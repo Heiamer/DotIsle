@@ -34,9 +34,9 @@ func (a *App) island20Page(x, y, w float32) float32 {
 	// 3. 三套场景一键预设（纯净听歌 / 桌面效率 / 游戏防误触），终结新手面对 130 开关无从下手
 	cursor = a.islandPresets20(&t, x, cursor, w) + gap
 
-	// 4. 基座分段标签页（避免超长一屏堆叠，按场景清晰切换）
-	tabW := min(float32(390), w)
-	segmented60(&t, []string{"外观与模块", "空闲常驻条", "多屏与交互"}, x, cursor, tabW, 32, a.islandBaseTab, func(i int) {
+	// 4. 统一灵动岛分段标签页（合并原「灵动岛」与「通用设置 → 灵动岛」，告别两处割裂）
+	tabW := min(float32(540), max(float32(320), w-140))
+	segmented60(&t, []string{"外观与模块", "空闲常驻条", "多屏与交互", "材质与光效", "布局编辑器"}, x, cursor, tabW, 32, a.islandBaseTab, func(i int) {
 		a.islandBaseTab = i
 	})
 	Button60(&t, "前往扩展模块", x+w-128, cursor, 128, 32, "管理扩展模块 ›", "", 2, true, func() {
@@ -49,15 +49,21 @@ func (a *App) island20Page(x, y, w float32) float32 {
 		cursor = a.islandPersistent60(&t, x, cursor, w)
 	case 2:
 		cursor = a.islandMultiMonitor60(&t, x, cursor, w) + gap
-		// 引导进入完整停靠形态与手势细节
-		const tipH float32 = 64
-		card60(&t, x, cursor, w, tipH, themes.RadiusCard60)
-		heading60("停靠形态、材质取色与高阶手势", x+18, cursor+13, 14, t.text, max(160, w-180))
-		label60("支持顶栏/侧边/任务栏自由拖拽变形，也可在通用设置里微调材质与动画曲线。", x+18, cursor+36, 12, t.secondary, 400, max(160, w-180)).Style(style.Overflow(style.Clip))
-		Button60(&t, "打开高阶设置", x+w-126, cursor+16, 108, 32, "展开高阶设置", "", 1, true, func() {
-			a.openSettings(130)
+		cursor = a.islandSettingsBody(&a.Palette, x, cursor, w, 2)
+	case 3:
+		subW := min(float32(360), w)
+		segmented60(&t, []string{"尺寸与排版", "材质与取色", "光效与动效"}, x, cursor, subW, 30, a.islandAdvSubTab, func(i int) {
+			a.islandAdvSubTab = i
 		})
-		cursor += tipH
+		cursor += 42
+		subMap := [3]uint8{0, 1, 3} // 128=尺寸与排版, 129=材质与取色, 131=光效与动效
+		subIdx := a.islandAdvSubTab
+		if subIdx < 0 || subIdx >= len(subMap) {
+			subIdx = 0
+		}
+		cursor = a.islandSettingsBody(&a.Palette, x, cursor, w, subMap[subIdx])
+	case 4:
+		cursor = a.islandSettingsBody(&a.Palette, x, cursor, w, 7)
 	default:
 		// 桌面黄金双栏：左 55% 外观与几何，右 45% 上岛模块与拖拽排序（全部即时生效！）
 		if w >= 780 {
@@ -72,6 +78,25 @@ func (a *App) island20Page(x, y, w float32) float32 {
 		}
 	}
 	return cursor
+}
+
+// openUnifiedIslandSetting 将原设置面板中的灵动岛子页（128..135）直接路由到统一的灵动岛主页面对应分段。
+func (a *App) openUnifiedIslandSetting(tab uint8) {
+	switch tab {
+	case 128:
+		a.islandBaseTab, a.islandAdvSubTab = 3, 0
+	case 129:
+		a.islandBaseTab, a.islandAdvSubTab = 3, 1
+	case 130:
+		a.islandBaseTab = 2
+	case 131:
+		a.islandBaseTab, a.islandAdvSubTab = 3, 2
+	case 135:
+		a.islandBaseTab = 4
+	default:
+		a.islandBaseTab = 0
+	}
+	a.navigate(PageIsland60)
 }
 
 // islandPresets20 渲染 3 套一键场景预设，帮助新用户 1 秒配好灵动岛。
@@ -114,9 +139,9 @@ func (a *App) renderPresetCard20(t *tokens60, x, y, w, h float32, key, title, ba
 	} else {
 		btn.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Hover(style.Of(style.BorderWidth(1), style.BorderColor(Col(t.blue)))))
 	}
-	btn.OnClick(func() {
+	btn.OnClick(wrapClick(func() {
 		a.applyScenePreset20(key)
-	})
+	}))
 	btn.Children(func() {
 		heading60(title, 14, 13, 14, t.text, max(80, w-84)).IgnoreInput(true)
 		tag := badge

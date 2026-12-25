@@ -246,10 +246,18 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	ui.ScrollView().Key("settings-navigation").Style(s.Position(s.Absolute), s.Left(ox+12), s.Top(top), s.Width(w-24), s.Height(max(60, oy+h-top-14))).
 		Scrollbars(false).TrackScroll(ensureScroll(&state.navScroll)).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box().Style(s.Width(w-24), s.Height(float32(len(settingsCategories))*sidebarPitch60)).Children(func() {
-				for i, category := range settingsCategories {
+			visible := make([]int, 0, len(settingsCategories))
+			for i, category := range settingsCategories {
+				if a.Shell60 && category.name == "灵动岛" {
+					continue
+				}
+				visible = append(visible, i)
+			}
+			ui.Box().Style(s.Width(w-24), s.Height(float32(len(visible))*sidebarPitch60), s.NoShrink(true)).Children(func() {
+				for rowIdx, i := range visible {
+					category := settingsCategories[i]
 					tab := category.sections[0].tab
-					a.settingsNavItem(t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(i)*sidebarPitch60, i == active, func() {
+					a.settingsNavItem(t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(rowIdx)*sidebarPitch60, i == active, func() {
 						if i != active {
 							a.openSettings(tab)
 						}
@@ -264,11 +272,18 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 			label60("没有匹配的设置", 6, 6, 13, t.secondary, 400, w-36)
 			return
 		}
-		ui.Box().Style(s.Width(w-24), s.Height(float32(len(matches))*sidebarPitch60)).Children(func() {
+		ui.Box().Style(s.Width(w-24), s.Height(float32(len(matches))*sidebarPitch60), s.NoShrink(true)).Children(func() {
 			for i, tab := range matches {
+				tab := tab
 				category, section := settingLocation(tab)
 				a.settingsNavItem(t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
-					w-24, float32(i)*sidebarPitch60, false, func() { a.openSettings(tab) })
+					w-24, float32(i)*sidebarPitch60, false, func() {
+						if a.Shell60 && tab >= TabIslandFirst && tab <= TabIslandLast {
+							a.openUnifiedIslandSetting(tab)
+							return
+						}
+						a.openSettings(tab)
+					})
 			}
 		})
 	})
