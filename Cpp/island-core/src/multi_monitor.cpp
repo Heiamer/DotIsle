@@ -406,7 +406,6 @@ void SecondaryHostManager::clearAll() {
     if (!impl_) return;
     impl_->instances.clear();
     impl_->cachedFullscreen.clear();
-    impl_->topologyCache.invalidate();
 }
 
 void SecondaryHostManager::invalidateTopology() {

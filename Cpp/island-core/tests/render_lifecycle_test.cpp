@@ -289,9 +289,12 @@ void testTopologyCacheHotplugImmediateCleanup() {
     // Hot-unplug occurs at t=1120ms -> invalidate() triggers IMMEDIATE refresh (zero 2.5s stale lag)
     cache.invalidate();
     CHECK(cache.shouldRefreshMonitors(1120, false, false));
-    CHECK(cache.shouldRefreshProbes(1120, false));
     cache.markMonitorsRefreshed(1120);
     CHECK(!cache.isDirty());
+    // Probes must still refresh immediately after markMonitorsRefreshed()
+    CHECK(cache.shouldRefreshProbes(1120, false));
+    cache.markProbesRefreshed(1120);
+    CHECK(!cache.shouldRefreshProbes(1120, false));
 
     // Pending force reset is preserved and consumed cleanly
     cache.requestForceReset();
