@@ -221,8 +221,8 @@ func (a *App) quickCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		a.openSettings(TabRoot)
 	})
 
-	visible := a.State["islandVisible"] != false
-	notifyOn := a.settings()["SystemNotificationsEnabled"] != false
+	islandOn := a.islandMasterEnabled()
+	notifyOn := a.settings()["NotificationsEnabled"] != false
 	fullHide := a.settings()["HideIslandWhenFullscreen"] != false
 
 	rows := [3]struct {
@@ -231,11 +231,11 @@ func (a *App) quickCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		on                  bool
 		toggle              func()
 	}{
-		{"灵动岛显示", "在屏幕顶部悬浮显示灵动岛", "island", t.blue, visible, func() {
+		{"灵动岛显示", "在屏幕顶部悬浮显示灵动岛", "island", t.blue, islandOn, func() {
 			a.command("toggleVisibility", nil)
 		}},
 		{"系统通知上岛", "实时接收并柔和弹出应用消息", "bell", t.focus, notifyOn, func() {
-			a.pushNative("SystemNotificationsEnabled", !notifyOn)
+			a.pushNative("NotificationsEnabled", !notifyOn)
 		}},
 		{"全屏自动隐藏", "全屏游戏或看视频时自动收起", "dark_mode", t.green, fullHide, func() {
 			a.pushNative("HideIslandWhenFullscreen", !fullHide)

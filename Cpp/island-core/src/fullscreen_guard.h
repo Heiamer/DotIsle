@@ -267,4 +267,37 @@ private:
     std::uint64_t triggerProcessCreateTime_ = 0;
 };
 
+/// 运行时门控输入：显式分离用户主开关（enabled）、全屏实际抑制（suppressedByFullscreen）与其他暂停条件。
+/// 当 HideIslandWhenFullscreen=false（opt-out）时，suppressedByFullscreen 恒为 false，不受裸全屏探测误拦。
+struct RuntimeGateInput {
+    bool enabled = true;                 ///< 用户主开关（与全屏临时抑制解耦）
+    bool manualHidden = false;           ///< 用户手动临时隐藏
+    bool sessionLocked = false;          ///< 系统锁屏状态
+    bool suppressedByFullscreen = false; ///< 全屏免打扰实际抑制状态（EvaluationResult::active）
+    bool osdEnabled = true;              ///< 系统状态提示开关
+    bool pauseNotifications = false;     ///< 暂停通知开关
+};
+
+/// 是否允许告警/通知弹窗、预览与提示音投递。
+constexpr bool allowAlerts(const RuntimeGateInput& in) noexcept {
+    return in.enabled && !in.manualHidden && !in.sessionLocked &&
+           !in.suppressedByFullscreen && !in.pauseNotifications;
+}
+
+/// 是否允许系统状态提示（OSD）监控、展示与预览。
+constexpr bool allowOsd(const RuntimeGateInput& in) noexcept {
+    return in.enabled && !in.manualHidden && !in.sessionLocked &&
+           !in.suppressedByFullscreen && in.osdEnabled;
+}
+
+/// 是否允许 Quick Open 快捷提醒热键打开与内容提交。
+constexpr bool allowQuickOpen(const RuntimeGateInput& in) noexcept {
+    return !in.sessionLocked && !in.suppressedByFullscreen && !in.manualHidden;
+}
+
+/// 是否允许实时预览与投递回执等活动态更新。
+constexpr bool allowLiveUpdates(const RuntimeGateInput& in) noexcept {
+    return !in.manualHidden && !in.sessionLocked && !in.suppressedByFullscreen;
+}
+
 } // namespace island::fullscreen

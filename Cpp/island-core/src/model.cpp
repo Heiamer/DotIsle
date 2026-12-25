@@ -1,5 +1,6 @@
 #include "model.h"
 #include "telemetry_policy.h"
+#include "fullscreen_guard.h"
 #include "config_backup.h"
 #include "settings_merge.h"
 #include <shellapi.h>
@@ -994,10 +995,14 @@ bool Model::reloadSettings(Text* outError) {
             return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
         };
         fileShelf.setMaxItems(FileShelf::clampMaxItems(safeNum(config, L"FileShelfMaxItems", 24.)));
-        clipboardHistory.configure(
-            ClipboardHistory::clampMaxItems(safeNum(config, L"ClipboardMaxItems", 50.)),
-            ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.)),
-            safeB(L"ClipboardExcludeSensitive", true));
+        const unsigned clipMaxItems = ClipboardHistory::clampMaxItems(safeNum(config, L"ClipboardMaxItems", 50.));
+        const unsigned clipMaxBytes = ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.));
+        const bool clipExcludeSensitive = safeB(L"ClipboardExcludeSensitive", true);
+        if (!directory.empty()) {
+            clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+        } else {
+            clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+        }
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.)));
@@ -1422,7 +1427,13 @@ void Model::startCenter(bool warm) {
 }
 
 bool Model::allowAlerts() const {
-    return enabled && !server.manual && !server.fullscreen && !server.locked && !config.GetNamedBoolean(L"PauseNotifications");
+    fullscreen::RuntimeGateInput gate{};
+    gate.enabled = enabled;
+    gate.manualHidden = server.manual.load();
+    gate.sessionLocked = server.locked.load();
+    gate.suppressedByFullscreen = server.fullscreenSuppressed.load();
+    gate.pauseNotifications = config.GetNamedBoolean(L"PauseNotifications");
+    return fullscreen::allowAlerts(gate);
 }
 
 bool Model::testPipe() const {
@@ -1691,7 +1702,7 @@ void Model::publish(bool animate) {
     if (!practice.active && selected.starts_with(L"plugincard:")) {
         presentPluginCard(pluginCards, selected, next);
     }
-    if (!enabled || server.manual || server.fullscreen || server.locked || GetTickCount64()>=noticeUntil) { noticeKind.clear(); noticeUntil=0; }
+    if (!enabled || server.manual || server.fullscreenSuppressed || server.locked || GetTickCount64()>=noticeUntil) { noticeKind.clear(); noticeUntil=0; }
     bool bottom = noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")==L"Bottom";
     if (bottom) animate = false;
     if (bottom) {
@@ -1702,6 +1713,7 @@ void Model::publish(bool animate) {
         if (!noticeKind.empty()) next = notice;
     }
     next.enabled = enabled;
+    next.suppressedByFullscreen = server.fullscreenSuppressed.load();
     if (!deliveries.empty()) {
         const auto& expected = deliveries.back().card;
         if (expected.card==next.card && expected.id==next.id && expected.title==next.title) next.delivery = presenting;
@@ -2353,7 +2365,12 @@ void Model::session(bool lock,const Object& value,const Object& response) {
 }
 
 void Model::preview(View command,const Object& value) {
-    require(enabled && !server.manual && !server.locked && !server.fullscreen,L"灵动岛已暂停提示");
+    fullscreen::RuntimeGateInput gate{};
+    gate.enabled = enabled;
+    gate.manualHidden = server.manual.load();
+    gate.sessionLocked = server.locked.load();
+    gate.suppressedByFullscreen = server.fullscreenSuppressed.load();
+    require(fullscreen::allowAlerts(gate),L"灵动岛已暂停提示");
     Activity card;
     card.card = Card::notice;
     auto kind = field(value,L"kind");
@@ -2611,7 +2628,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     if (command==L"islandPreview" || command==L"playbackProgressPreview" || command==L"musicLayoutPreview") {
         bool bar = command==L"playbackProgressPreview";
         bool layout = command==L"musicLayoutPreview";
-        require((layout || bar || server.visible) && !server.manual && !server.fullscreen && !server.locked,L"当前没有可预览的内容");
+        require((layout || bar || server.visible) &&
+            fullscreen::allowLiveUpdates({enabled, server.manual.load(), server.locked.load(), server.fullscreenSuppressed.load()}),
+            L"当前没有可预览的内容");
         auto request = std::make_shared<Settings::Preview>();
         if (layout) {
             validateLayout(value);
@@ -2835,13 +2854,21 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         std::filesystem::path dest;
         auto destStr = field(value, L"path");
         if (!destStr.empty()) dest = Path(destStr);
+        backup::ExportOptions opts;
+        if (auto ic = value.TryLookup(L"includeClipboard"); ic && ic.ValueType()==JsonValueType::Boolean) {
+            opts.includeClipboard = ic.GetBoolean();
+        }
+        opts.includeClipboardImages = opts.includeClipboard;
+        if (auto ici = value.TryLookup(L"includeClipboardImages"); ici && ici.ValueType()==JsonValueType::Boolean) {
+            opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
+        }
         backup::JsonValue currentJson;
         const std::string configUtf8 = winrt::to_string(config.Stringify());
         const backup::JsonValue* overridePtr = nullptr;
         if (!invalidSettings && backup::parseJsonStrict(configUtf8, currentJson, nullptr) && currentJson.isObject()) {
             overridePtr = &currentJson;
         }
-        auto exp = backup::exportConfigBackup(directory, dest, overridePtr);
+        auto exp = backup::exportConfigBackupWithOptions(directory, dest, overridePtr, opts);
         if (!exp.success) {
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"errorCode", str(winrt::to_hstring(exp.error.code)));
@@ -2853,6 +2880,28 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"exportedAt", str(winrt::to_hstring(exp.bundle.exportedAt)));
         response.SetNamedValue(L"checksum", str(winrt::to_hstring(exp.bundle.checksum)));
         response.SetNamedValue(L"strippedCount", num(static_cast<double>(exp.strippedSensitiveCount)));
+        response.SetNamedValue(L"clipboardEntryCount", num(static_cast<double>(exp.clipboardEntryCount)));
+        response.SetNamedValue(L"clipboardImageCount", num(static_cast<double>(exp.clipboardImageCount)));
+        response.SetNamedValue(L"skippedImageCount", num(static_cast<double>(exp.skippedImageCount)));
+        Array catArr;
+        for (const auto& cat : exp.strippedCategories) {
+            Object co;
+            co.SetNamedValue(L"category", str(winrt::to_hstring(cat.category)));
+            co.SetNamedValue(L"labelZh", str(winrt::to_hstring(cat.labelZh)));
+            co.SetNamedValue(L"count", num(static_cast<double>(cat.count)));
+            catArr.Append(co);
+        }
+        response.SetNamedValue(L"strippedCategories", catArr);
+        Array hintArr;
+        for (const auto& h : exp.reenterCredentials) {
+            Object ho;
+            ho.SetNamedValue(L"id", str(winrt::to_hstring(h.id)));
+            ho.SetNamedValue(L"titleZh", str(winrt::to_hstring(h.titleZh)));
+            ho.SetNamedValue(L"locationZh", str(winrt::to_hstring(h.locationZh)));
+            ho.SetNamedValue(L"reasonZh", str(winrt::to_hstring(h.reasonZh)));
+            hintArr.Append(ho);
+        }
+        response.SetNamedValue(L"reenterCredentials", hintArr);
         if (!exp.outputPath.empty()) {
             response.SetNamedValue(L"path", str(exp.outputPath.wstring()));
         } else {
@@ -2880,6 +2929,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"errorCode", str(winrt::to_hstring(imp.error.code)));
             response.SetNamedValue(L"message", str(winrt::to_hstring(imp.error.messageZh)));
+            response.SetNamedValue(L"transactionRolledBack", flag(imp.transactionRolledBack));
             return;
         }
         Text reloadErr;
@@ -2894,7 +2944,19 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"appVersion", str(winrt::to_hstring(imp.appVersion)));
         response.SetNamedValue(L"checksum", str(winrt::to_hstring(imp.checksum)));
         response.SetNamedValue(L"strippedCount", num(static_cast<double>(imp.strippedSensitiveCount)));
+        response.SetNamedValue(L"clipboardRestoredCount", num(static_cast<double>(imp.clipboardRestoredCount)));
+        response.SetNamedValue(L"clipboardImageRestoredCount", num(static_cast<double>(imp.clipboardImageRestoredCount)));
         if (!imp.rollbackPath.empty()) response.SetNamedValue(L"rollbackPath", str(imp.rollbackPath.wstring()));
+        Array hintArr;
+        for (const auto& h : imp.reenterCredentials) {
+            Object ho;
+            ho.SetNamedValue(L"id", str(winrt::to_hstring(h.id)));
+            ho.SetNamedValue(L"titleZh", str(winrt::to_hstring(h.titleZh)));
+            ho.SetNamedValue(L"locationZh", str(winrt::to_hstring(h.locationZh)));
+            ho.SetNamedValue(L"reasonZh", str(winrt::to_hstring(h.reasonZh)));
+            hintArr.Append(ho);
+        }
+        response.SetNamedValue(L"reenterCredentials", hintArr);
         response.SetNamedValue(L"stateGeneration", num(stateGeneration));
         return;
     } else if (command==L"factoryResetConfig") {
@@ -3742,7 +3804,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
 }
 
 void Model::hotkey() {
-    if (binding.pressed() && !server.locked && !server.fullscreen && !server.manual) PostMessageW(window,Settings::quickOpen,0,0);
+    if (binding.pressed() &&
+        fullscreen::allowQuickOpen({enabled, server.manual.load(), server.locked.load(), server.fullscreenSuppressed.load()})) {
+        PostMessageW(window,Settings::quickOpen,0,0);
+    }
 }
 
 void Model::input() {
@@ -3758,7 +3823,7 @@ void Model::input() {
                 auto reply = std::make_shared<Settings::QuickReply>();
                 reply->request = static_cast<unsigned>(event.revision);
                 try {
-                    require(!server.locked && !server.fullscreen && !server.manual,L"当前无法添加提醒");
+                    require(fullscreen::allowQuickOpen({enabled, server.manual.load(), server.locked.load(), server.fullscreenSuppressed.load()}),L"当前无法添加提醒");
                     if (event.command==L"quickParse") {
                         value.SetNamedValue(L"text",str(event.id));
                         dispatch(L"quickReminderPreview",value,response);
@@ -3795,7 +3860,13 @@ void Model::input() {
             else if (event.command==L"displays") refreshDisplays();
             else if (event.command==L"placement") rememberPosition();
             else if (event.command==L"caps" || event.command==L"num") {
-                if (!enabled || server.manual || !server.osdEnabled || server.locked || server.fullscreen) continue;
+                fullscreen::RuntimeGateInput osdGate{};
+                osdGate.enabled = enabled;
+                osdGate.manualHidden = server.manual.load();
+                osdGate.sessionLocked = server.locked.load();
+                osdGate.suppressedByFullscreen = server.fullscreenSuppressed.load();
+                osdGate.osdEnabled = server.osdEnabled.load();
+                if (!fullscreen::allowOsd(osdGate)) continue;
                 value.SetNamedValue(L"kind",str(event.command));
                 value.SetNamedValue(L"on",flag(event.id==L"on"));
                 preview(L"osdPreview",value);
