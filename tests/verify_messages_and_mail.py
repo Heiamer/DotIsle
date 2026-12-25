@@ -6,8 +6,8 @@ from pathlib import Path
 import time
 import uuid
 
-from verify_pomodoro import Runtime
-from verify_unified_center import stop, wait
+from e2e_harness import Runtime
+from e2e_harness import stop, wait
 
 from verify_relay_balance import protect
 

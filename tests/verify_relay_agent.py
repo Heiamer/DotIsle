@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 from verify_relay_balance import seal
 
 

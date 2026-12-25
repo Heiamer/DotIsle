@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from benchmark_idle_reminders import sample
-from verify_pomodoro import Runtime
-from verify_unified_center import children, host, wait, user, widget_windows, WindowCallback
+from e2e_harness import Runtime
+from e2e_harness import children, host, wait, user, widget_windows, WindowCallback
 
 
 def center_window(pid):

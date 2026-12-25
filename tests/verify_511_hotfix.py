@@ -11,8 +11,8 @@ import uuid
 
 from PIL import Image
 from benchmark_center import center_window
-from verify_pomodoro import Runtime
-from verify_unified_center import Process, center_children, children, host, snapshot, stop, user, wait, widget_windows
+from e2e_harness import Runtime
+from e2e_harness import Process, center_children, children, host, snapshot, stop, user, wait, widget_windows
 
 
 def assert_detached(pid):
