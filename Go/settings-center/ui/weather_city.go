@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"dotisle/settings/island"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -147,11 +148,14 @@ func (a *App) saveCityPrompt() {
 	})
 }
 
-func (a *App) cityPromptView(c *ui.Context) {
+func (a *App) cityPromptView() {
+	c := ui.Current()
 	draft := a.cityPrompt
 	t := theme60(&a.Palette)
 	open := true
-	w, _ := c.Size()
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+	_sz := c.Size().Get()
+	w, _ := _sz.Width, _sz.Height
 	dw, dh := min(float32(460), w-32), float32(334)
 	if draft.location != "" {
 		dh += 20
@@ -159,51 +163,63 @@ func (a *App) cityPromptView(c *ui.Context) {
 	if draft.error != "" {
 		dh += 20
 	}
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .32))
-		panel.Width(dw).Height(dh)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(s.Background(AlphaCol(0, .32)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(s.Width(dw)).Style(s.Height(dh))
 		modalSurface60(&panel, &t)
 		panel.Children(func() {
-			heading60(c, "设置所在城市", 24, 23, 17, t.text, dw-96)
-			label60(c, "填写城市后，查看当地天气和降水提醒。", 24, 49, 13, t.secondary, 400, dw-48)
-			close := ui.ButtonBase(c).Key("city-dismiss").Absolute().Left(dw - 52).Top(16).Width(28).Height(28).
-				Radius(8).Background(Col(t.inset)).Label("稍后填写城市").Disabled(draft.saving)
-			if close.Hovered() && !draft.saving {
-				close.Background(Col(t.control))
+			heading60("设置所在城市", 24, 23, 17, t.text, dw-96)
+			label60("填写城市后，查看当地天气和降水提醒。", 24, 49, 13, t.secondary, 400, dw-48)
+			// TODO(mygo 1.0): .Left(dw - 52) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			close := ui.ButtonBase().Key("city-dismiss").Style(s.Position(s.Absolute), s.Left(dw-52), s.Top(16), s.Width(28), s.Height(28), s.Radius(8), s.Background(Col(t.inset))).Label("稍后填写城市").Disabled(draft.saving)
+			if !draft.saving {
+				close.Style(s.Hover(s.Background(Col(t.control))))
 			}
-			if close.Clicked() && !draft.saving {
-				open = false
-			}
-			close.Children(func() { icon60(c, "close", 7, 7, 14, t.secondary).IgnoreInput(true) })
+			close.OnClick(func() {
+				if !draft.saving {
+					open = false
+					a.cityPrompt = nil
+					a.requestRebuild()
+				}
+			})
+			close.Children(func() { icon60("close", 7, 7, 14, t.secondary).IgnoreInput(true) })
 
-			label60(c, "城市", 24, 83, 12, t.text, 500, dw-48)
+			label60("城市", 24, 83, 12, t.text, 500, dw-48)
 			const inputTop, inputH, locationTop = 104, 40, 172
-			ui.Box(c).Absolute().Left(24).Top(inputTop).Width(dw-48).Height(inputH).Radius(8).
-				Background(Col(t.inset)).Border(1, Col(t.border)).IgnoreInput(true)
-			input := ui.TextInputBase(c, &draft.text).Absolute().Left(35).Top(inputTop+9).
-				Width(dw-70).Height(22).FixedLineHeight(22).Font(textFamily60("城市")).FontSize(14).
-				Placeholder("例如 上海 / Beijing").TextColor(Col(t.text)).Background(ui.Transparent).
-				Border(0, ui.Transparent).MaxLength(64).Label("城市 · 例如 上海 / Beijing").Disabled(draft.saving)
-			FieldOutline(c, 24, inputTop, dw-48, inputH, 8, input.Focused() && !draft.saving, t.blue)
+			// TODO(mygo 1.0): .Width(dw - 48) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(Col(t.border)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(inputTop), s.Width(dw-48), s.Height(inputH), s.Radius(8), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(Col(t.border))).IgnoreInput(true)
+			textSig := ui.NewSignal(draft.text)
+			ui.Effect(func() { draft.text = textSig.Get() })
+			input := ui.TextInputBase(textSig).
+				Placeholder("例如 上海 / Beijing").
+				MaxLength(64).Style(s.Position(s.Absolute), s.Left(35), s.Top(inputTop+9), s.Width(dw-70), s.Height(22), s.FixedLineHeight(22), s.Font(textFamily60("城市")), s.FontSize(14), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("城市 · 例如 上海 / Beijing").Disabled(draft.saving)
+			FieldOutline(24, inputTop, dw-48, inputH, 8, input.Focused() && !draft.saving, t.blue)
 
 			locationLabel := "定位当前城市"
 			if draft.locating {
 				locationLabel = "正在定位…"
 			}
-			Button60(c, &t, locationLabel, 24, locationTop, 112, 30, locationLabel, "", 3, !draft.locating && !draft.saving, func() {
+			Button60(&t, locationLabel, 24, locationTop, 112, 30, locationLabel, "", 3, !draft.locating && !draft.saving, func() {
 				a.requestWeatherLocation(draft)
 			}).Label("定位当前城市")
-			label60(c, "按网络 IP 估算（wttr.in），不上传 GPS。", 148, locationTop+7, 12, t.secondary, 400, dw-172)
+			label60("按网络 IP 估算（wttr.in），不上传 GPS。", 148, locationTop+7, 12, t.secondary, 400, dw-172)
 			statusY := float32(213)
 			if draft.location != "" {
-				label60(c, "定位结果："+draft.location+" · 请确认或直接修改", 24, statusY, 12, t.secondary, 400, dw-48)
+				label60("定位结果："+draft.location+" · 请确认或直接修改", 24, statusY, 12, t.secondary, 400, dw-48)
 				statusY += 20
 			}
 			if draft.error != "" {
-				label60(c, draft.error, 24, statusY, 12, t.red, 400, dw-48)
+				label60(draft.error, 24, statusY, 12, t.red, 400, dw-48)
 			}
-			rule60(c, &t, 24, dh-61, dw-48)
-			Button60(c, &t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, func() { open = false })
+			rule60(&t, 24, dh-61, dw-48)
+			Button60(&t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, func() { open = false })
 			label := "保存城市"
 			kind := 0
 			if draft.saving {
@@ -212,7 +228,7 @@ func (a *App) cityPromptView(c *ui.Context) {
 			if draft.saving || !a.Connected {
 				kind = 1
 			}
-			Button60(c, &t, "保存城市", dw-118, dh-47, 94, 32, label, "", kind, !draft.saving && a.Connected, a.saveCityPrompt).
+			Button60(&t, "保存城市", dw-118, dh-47, 94, 32, label, "", kind, !draft.saving && a.Connected, a.saveCityPrompt).
 				Label("保存城市")
 		})
 	})

@@ -19,7 +19,7 @@ func TestSponsorDialogEmbeddedQRAndNoAfdian(t *testing.T) {
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 	a.Palette.ReducedMotion = true
 
-	tt := ui.NewTester(func(c *ui.Context) { a.sponsorDialogView(c, 920, 720) }, 920, 720)
+	tt := ui.NewTester(a.viewDynamic(func() { a.sponsorDialogView(920, 720) }), 920, 720)
 	tt.Frame()
 
 	for _, want := range []string{

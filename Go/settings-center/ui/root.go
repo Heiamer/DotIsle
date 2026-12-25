@@ -18,6 +18,7 @@ import (
 	"dotisle/settings/localapi"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,8 +28,8 @@ import (
 // production control center migrates in vertical slices.
 var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置", "插件"}
 
-// Pages60 为 COUI 17 2.0 控制中心导航轨路由列表。
-var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒", "日历同步"}
+// Pages60 为控制中心导航轨路由列表。
+var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "通用设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒", "日历同步", "扩展模块"}
 
 const (
 	PageHome = iota
@@ -46,8 +47,10 @@ const (
 	PageHydration60
 	PageSedentary60
 	PageCalendar60
+	PageModules60
 )
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // App is the whole control center state; the view reads it, click handlers and
 // the island pump mutate it on the main thread through Window.Update.
 type App struct {
@@ -108,6 +111,10 @@ type App struct {
 	quotaSearch60         string
 	quotaTab60            int
 	islandPreview60       int
+	islandBaseTab         int // 灵动岛统一工作台分段 Tab: 0=外观与模块, 1=空闲常驻条, 2=多屏与交互, 3=材质与光效, 4=布局编辑器
+	islandAdvSubTab       int // 材质与光效子分段: 0=尺寸与排版(128), 1=材质与取色(129), 2=光效与动效(131)
+	activePreset20        string
+	modulesFilter20       int // 扩展模块中心分类筛选: 0=全部, 1=影音与系统, 2=效率与桌面, 3=连接与智能, 4=健康与生态
 	nativeIslandPreview60 nativeIslandPreview60
 	islandModuleDrag60    islandModuleDrag60
 	islandDraft           islandDraft60
@@ -117,7 +124,7 @@ type App struct {
 	layoutDraft60         []string
 	calendarMonthOffset60 int
 	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
-	topSearchQuery20      string // COUI 17 TopAppBarSearchBar 顶栏联动搜索词
+	topSearchQuery20      string // 全局实时搜索词
 
 	todoDialog  bool
 	editTodoID  string
@@ -195,7 +202,7 @@ type App struct {
 }
 
 // scrollY is the current page's scroll offset (gallery culling).
-func (a *App) scrollY() float32 { return a.Scroll[a.centerPage()].Y }
+func (a *App) scrollY() float32 { return ensureScroll(&a.Scroll[a.centerPage()]).Y() }
 
 // traceEvent appends one debug line when DOTISLE_TRACE_UI is set.
 func traceEvent(format string, args ...any) {
@@ -621,6 +628,7 @@ func (a *App) islandMasterEnabled() bool {
 
 // Refresh only queues a frame for a visible visit, never for the tray host.
 func (a *App) Refresh() {
+	a.requestRebuild()
 	if a.Win != nil && (a.centerVisible || a.ShowCenter == nil) {
 		a.Win.Invalidate()
 	}
@@ -732,6 +740,7 @@ func (a *App) navigate(page int) {
 		a.settingsPanel = settingsPanelState{}
 	}
 	a.Page = page
+	a.requestRebuild()
 }
 
 func (a *App) dismissPageDialogs60() {
@@ -753,6 +762,7 @@ func (a *App) openSettings(tab uint8) {
 	a.navigationOpen, a.paletteOpen = false, false
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings && tab == TabRoot {
+		a.requestRebuild()
 		return
 	}
 	if a.Page != PageSettings {
@@ -764,15 +774,16 @@ func (a *App) openSettings(tab uint8) {
 		a.settingsPanel = settingsPanelState{returnPage: a.Page}
 	}
 	if a.Page != PageSettings || a.SettingsTab != tab {
-		a.settingsPanel.scroll, a.settingsPanel.bodyHeight = ui.ScrollState{}, 0
+		a.settingsPanel.scroll, a.settingsPanel.bodyHeight = *ui.NewScrollState(), 0
 	}
 	if a.settingsPanel.query != "" {
-		a.settingsPanel.query, a.settingsPanel.navScroll = "", ui.ScrollState{}
+		a.settingsPanel.query, a.settingsPanel.navScroll = "", *ui.NewScrollState()
 	}
 	a.Page, a.SettingsTab = PageSettings, tab
 	if tab >= TabIslandFirst && tab <= TabIslandLast {
 		a.IslandTab = tab - TabIslandFirst
 	}
+	a.requestRebuild()
 }
 
 func (a *App) toggleDark() {
@@ -891,11 +902,27 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// View builds one frame of the whole window. A build panic is logged instead of
-// tearing the frame down, so integration issues surface in the log file.
-func (a *App) View(c *ui.Context) {
+// View builds the reactive control center view tree in MyGo v1.0.
+func (a *App) View() {
+	st := a.signals()
+	ui.Dynamic(func() {
+		_ = st.rev.Get()
+		_ = ui.Current().Size().Get()
+		prevApp := currentBuildApp
+		currentBuildApp = a
+		st.building = true
+		defer func() {
+			st.building = false
+			currentBuildApp = prevApp
+		}()
+		a.viewBody()
+	})
+}
+
+func (a *App) viewBody() {
+	c := ui.Current()
 	if a.Shell60 {
-		a.view60(c)
+		a.view60()
 		return
 	}
 	defer func() {
@@ -914,125 +941,135 @@ func (a *App) View(c *ui.Context) {
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 	a.syncBackdropTheme()
 	s := &a.Palette.Scheme
-	w32, h32 := c.Size()
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+	_sz := c.Size().Get()
+	w32, h32 := _sz.Width, _sz.Height
 	w, h := w32, h32
 
 	// The theme drives only MyGo's own defaults; every control below is styled
 	// from the palette directly.
-	t := *c.Theme()
+	t := baseTheme(a.Palette.Dark)
 	t.Dark = a.Palette.Dark
 	t.Background = Col(s.Surface)
-	c.Root().Background(Col(s.Surface))
-	if a.materialActive(c) {
-		t.Background = ui.Transparent
-		c.Root().Background(ui.Transparent)
+	// TODO(mygo 1.0): .Background(Col(s.Surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	c.Root().Style(style.Background(Col(s.Surface)))
+	if a.materialActive() {
+		t.Background = style.Transparent
+		c.Root().Style(style.Background(style.Transparent))
 	}
 	t.Font = UIFont
 	t.Surface, t.SurfaceHover, t.SurfacePressed = Col(s.Container), Col(s.High), Col(s.SecondaryContainer)
 	t.Text, t.TextMuted = Col(s.OnSurface), Col(s.OnSurfaceVariant)
 	t.Accent, t.AccentText = Col(s.Primary), Col(s.OnPrimary)
 	t.AccentHover, t.AccentPressed, t.InactiveAccent = Col(mix(s.Primary, s.OnPrimary, .1)), Col(mix(s.Primary, s.OnPrimary, .1)), Col(s.Primary)
-	t.Border, t.Focus = ui.Transparent, Col(s.Primary)
+	t.Border, t.Focus = style.Transparent, Col(s.Primary)
 	t.Radius, t.Spacing = FieldRadius, 4
 	t.DisableAutoDimming = true
 	t.FontSize = 14
-	c.SetTheme(&t)
+	a.applyTheme(c, t)
 
 	// Frame trace: w/h per build, page markers on navigation (debug aid).
 	traceFrame(w, h, a.Page)
 
 	a.frameNow = c.Now()
-	root := ui.Box(c).Fill()
+	root := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
 	root.Children(func() {
-		opaqueOpening := a.prepareOpening(c)
+		opaqueOpening := a.prepareOpening()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !opaqueOpening {
-			page := ui.Box(c).Key("page-surface").Absolute().Left(0).Top(0).Width(w).Height(h)
+			// TODO(mygo 1.0): .Width(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			page := ui.Box().Key("page-surface").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h))
 			if a.navigationOpen || a.Page == PageSettings {
 				page.IgnoreInput(true).AccessHidden(true).Disabled(true).DimDisabled(false)
 			}
 			page.Children(func() {
-				if !a.materialActive(c) || opticalReduced(c, &a.Palette) {
-					ui.Box(c).Fill().Background(Col(s.Surface)).IgnoreInput(true)
+				if !a.materialActive() || opticalReduced(&a.Palette) {
+					// TODO(mygo 1.0): .Background(Col(s.Surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(s.Surface))).IgnoreInput(true)
 				}
-				a.paintLightField(c, w, h)
-				if a.materialActive(c) && a.leafBool("ControlCenterDynamicColorEnabled", false) {
-					ui.Box(c).Absolute().Fill().Background(AlphaCol(s.Surface, .42)).IgnoreInput(true)
+				a.paintLightField(w, h)
+				if a.materialActive() && a.leafBool("ControlCenterDynamicColorEnabled", false) {
+					// TODO(mygo 1.0): .Background(AlphaCol(s.Surface, .42)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(AlphaCol(s.Surface, .42))).IgnoreInput(true)
 				}
-				a.paintBackground(c, w, h)
-				a.header(c, w, h)
-				a.content(c, w, h)
+				a.paintBackground(w, h)
+				a.header(w, h)
+				a.content(w, h)
 				if a.Page != PageSettings {
-					a.paletteView(c, w, h)
-					a.overviewManager(c)
+					a.paletteView(w, h)
+					a.overviewManager()
 				}
 			})
 		}
 		if a.Page != PageSettings {
-			a.titlebar(c, w, h)
+			a.titlebar(w, h)
 		}
 		if !opaqueOpening {
-			a.navigation(c, w, h)
-			a.settingsPanelView(c, w, h)
-			a.dialogViews(c, w, h)
-			a.toastView(c, &a.Palette)
+			a.navigation(w, h)
+			a.settingsPanelView(w, h)
+			a.dialogViews(w, h)
+			a.toastView(&a.Palette)
 		}
-		a.opening(c, w, h)
+		a.opening(w, h)
 	})
 }
 
-func (a *App) titleGlassButton(c *ui.Context, label string, x, y, w, h float32, iconName string, onClick func()) {
+func (a *App) titleGlassButton(label string, x, y, w, h float32, iconName string, onClick func()) {
 	s := &a.Palette.Scheme
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).Label(label).Cursor(ui.CursorPointer)
+	e := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center), style.Cursor(style.CursorPointer)).Label(label)
 	if !a.Palette.HighContrast {
 		bg := AlphaCol(0xFFFFFF, 0.62)
+		hoverBg := AlphaCol(0xFFFFFF, 0.84)
 		border := AlphaCol(0x1E293B, 0.11)
 		rim := AlphaCol(0xFFFFFF, 0.96)
 		if a.Palette.Dark {
 			bg = AlphaCol(0xFFFFFF, 0.07)
+			hoverBg = AlphaCol(0xFFFFFF, 0.13)
 			border = AlphaCol(0xFFFFFF, 0.11)
 			rim = AlphaCol(0xFFFFFF, 0.14)
 		}
-		if e.Hovered() {
-			if a.Palette.Dark {
-				bg = AlphaCol(0xFFFFFF, 0.13)
-			} else {
-				bg = AlphaCol(0xFFFFFF, 0.84)
-			}
-		}
-		e.Background(bg).Radius(12).Border(1, border).
-			BorderConicGradient(opticalFresnelConic(a.Palette.Dark)).
-			InsetShadow(0, 1, 0, 0, rim)
+		e.Style(
+			style.Background(bg),
+			style.Hover(style.Background(hoverBg)),
+			style.Pressed(style.Scale(0.95)),
+			style.Radius(12),
+			style.BorderWidth(1),
+			style.BorderColor(border),
+			ui.BorderGradient(opticalFresnelConic(a.Palette.Dark)),
+			style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: rim, Inset: true}),
+			ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+		)
 		elevationStyle(&e, &a.Palette, elevationControl)
 	} else {
-		e.Background(Col(s.Container)).Radius(12).Border(1, Col(s.Outline))
+		e.Style(style.Background(Col(s.Container)), style.Radius(12), style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
 	}
-	pressMotion(c, &a.Palette, &e, true)
-	if onClick != nil && e.Clicked() {
-		onClick()
+	pressMotion(&a.Palette, &e, true)
+	if onClick != nil {
+		e.OnClick(onClick)
 	}
 	e.Children(func() {
-		ui.Icon(c, Symbol(iconName)).FontSize(18).TextColor(Col(s.OnSurface))
+		ui.Icon(Symbol(iconName)).Style(style.FontSize(18), style.TextColor(Col(s.OnSurface)))
 	})
 }
 
 // titlebar is the 52px drag strip plus optical glass navigation & caption controls.
-func (a *App) titlebar(c *ui.Context, w, h float32) {
+func (a *App) titlebar(w, h float32) {
 	s := &a.Palette.Scheme
 	side := a.sidebarWidth(w)
-	bar := ui.Box(c).Absolute().Left(side).Top(0).Width(w - side).Height(TitlebarH).DragWindow()
-	if opticalReduced(c, &a.Palette) {
-		bar.Background(Col(s.Surface))
+	bar := ui.Box().Style(style.Position(style.Absolute), style.Left(side), style.Top(0), style.Width(w-side), style.Height(TitlebarH)).DragWindow()
+	if opticalReduced(&a.Palette) {
+		bar.Style(style.Background(Col(s.Surface)))
 	}
-	a.titleGlassButton(c, "打开导航", 12, 8, 36, 36, "menu", func() { a.ToggleNavigation() })
+	a.titleGlassButton("打开导航", 12, 8, 36, 36, "menu", func() { a.ToggleNavigation() })
 	themeX := w - 142
-	a.titleGlassButton(c, "切换明暗主题", themeX, 8, 34, 34, darkModeIcon(a.Palette.Dark), a.toggleDark)
-	a.captionButton(c, w-92, "最小化窗口", "minimize", false, func() {
+	a.titleGlassButton("切换明暗主题", themeX, 8, 34, 34, darkModeIcon(a.Palette.Dark), a.toggleDark)
+	a.captionButton(w-92, "最小化窗口", "minimize", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	a.captionButton(c, w-46, "关闭窗口", "close", true, func() {
+	a.captionButton(w-46, "关闭窗口", "close", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
 		}
@@ -1040,33 +1077,31 @@ func (a *App) titlebar(c *ui.Context, w, h float32) {
 }
 
 // captionButton draws one 46×52 window control with glass hover highlight.
-func (a *App) captionButton(c *ui.Context, x float32, label, iconName string, close bool, onClick func()) {
+func (a *App) captionButton(x float32, label, iconName string, close bool, onClick func()) {
 	s := &a.Palette.Scheme
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(0).Width(46).Height(TitlebarH).
-		Justify(ui.Center).AlignItems(ui.Center).Label(label)
-	fg := Col(s.OnSurfaceVariant)
-	if e.Hovered() {
-		if close {
-			e.Background(AlphaCol(0xE11D48, 0.88))
-			fg = Col(0xFFFFFF)
-		} else if a.Palette.Dark {
-			e.Background(AlphaCol(0xFFFFFF, 0.09))
-			fg = Col(s.OnSurface)
-		} else {
-			e.Background(AlphaCol(0x111827, 0.05))
-			fg = Col(s.OnSurface)
-		}
+	hoverBg := AlphaCol(0x111827, 0.05)
+	if close {
+		hoverBg = AlphaCol(0xE11D48, 0.88)
+	} else if a.Palette.Dark {
+		hoverBg = AlphaCol(0xFFFFFF, 0.09)
 	}
-	if onClick != nil && e.Clicked() {
-		onClick()
+	e := ui.ButtonBase().Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(0), style.Width(46), style.Height(TitlebarH), style.Justify(style.Center), style.Align(style.Center),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(hoverBg)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	).Label(label)
+	fg := Col(s.OnSurfaceVariant)
+	if onClick != nil {
+		e.OnClick(onClick)
 	}
 	e.Children(func() {
-		ui.Icon(c, Symbol(iconName)).FontSize(18).TextColor(fg)
+		ui.Icon(Symbol(iconName)).Style(style.FontSize(18), style.TextColor(fg))
 	})
 }
 
 // header is the minimalist architectural page title and floating search bar.
-func (a *App) header(c *ui.Context, w, h float32) {
+func (a *App) header(w, h float32) {
 	s := &a.Palette.Scheme
 	x := a.sidebarWidth(w) + 32
 	page := a.centerPage()
@@ -1074,52 +1109,53 @@ func (a *App) header(c *ui.Context, w, h float32) {
 	if page == PageHome {
 		title, desc = "概览", "音乐、计时与待办事项"
 	}
-	Label(c, title, x, TitleY-3, 24, s.OnSurface, true, w-x-220)
-	Label(c, desc, x, SubtitleY+2, 13, s.OnSurfaceVariant, false, w-x-210)
+	Label(title, x, TitleY-3, 24, s.OnSurface, true, w-x-220)
+	Label(desc, x, SubtitleY+2, 13, s.OnSurfaceVariant, false, w-x-210)
 	searchX := w - 252
 	if page == PageTodos {
 		searchX = w - 430
-		Button(c, &a.Palette, "新建待办", w-178, TodoActionY, 146, 40, "新建待办", "add", false, true, func() { a.openTodoDialog("") })
+		Button(&a.Palette, "新建待办", w-178, TodoActionY, 146, 40, "新建待办", "add", false, true, func() { a.openTodoDialog("") })
 	}
-	search := ui.ButtonBase(c).Absolute().Left(searchX).Top(TodoActionY).Width(220).Height(40).
-		Label("搜索与跳转").Cursor(ui.CursorPointer).Hidden(a.paletteOpen)
+	search := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(searchX), style.Top(TodoActionY), style.Width(220), style.Height(40), style.Cursor(style.CursorPointer)).Label("搜索与跳转").Hidden(a.paletteOpen)
 	if !a.Palette.HighContrast {
 		bg := AlphaCol(0xFFFFFF, 0.62)
+		hoverBg := AlphaCol(0xFFFFFF, 0.84)
 		rim := AlphaCol(0xFFFFFF, 0.96)
 		if a.Palette.Dark {
 			bg = AlphaCol(0xFFFFFF, 0.07)
+			hoverBg = AlphaCol(0xFFFFFF, 0.11)
 			rim = AlphaCol(0xFFFFFF, 0.12)
 		}
-		if search.Hovered() {
-			if a.Palette.Dark {
-				bg = AlphaCol(0xFFFFFF, 0.11)
-			} else {
-				bg = AlphaCol(0xFFFFFF, 0.84)
-			}
-		}
-		search.Background(bg).Radius(14).Border(1, AlphaCol(0xFFFFFF, 0.82)).
-			BorderConicGradient(opticalFresnelConic(a.Palette.Dark)).
-			InsetShadow(0, 1, 0, 0, rim)
+		search.Style(
+			style.Background(bg),
+			style.Hover(style.Background(hoverBg)),
+			style.Pressed(style.Scale(0.98)),
+			style.Radius(14),
+			style.BorderWidth(1),
+			style.BorderColor(AlphaCol(0xFFFFFF, 0.82)),
+			ui.BorderGradient(opticalFresnelConic(a.Palette.Dark)),
+			style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: rim, Inset: true}),
+			ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+		)
 		elevationStyle(&search, &a.Palette, elevationControl)
 	} else {
 		surfaceStyle(&search, &a.Palette, s.Container, FieldRadius)
 	}
-	if search.Clicked() {
+	search.OnClick(func() {
 		a.togglePalette()
-	}
+	})
 	search.Children(func() {
-		Icon(c, "search", 14, 11, 17, s.OnSurfaceVariant)
-		Label(c, "搜索...", 40, 11, 13, s.OnSurfaceVariant, false, 100)
-		if !opticalReduced(c, &a.Palette) {
+		Icon("search", 14, 11, 17, s.OnSurfaceVariant)
+		Label("搜索...", 40, 11, 13, s.OnSurfaceVariant, false, 100)
+		if !opticalReduced(&a.Palette) {
 			kbdBg := AlphaCol(0x111827, 0.045)
 			kbdBorder := AlphaCol(0x111827, 0.06)
 			if a.Palette.Dark {
 				kbdBg = AlphaCol(0xFFFFFF, 0.07)
 				kbdBorder = AlphaCol(0xFFFFFF, 0.10)
 			}
-			ui.Box(c).Absolute().Left(154).Top(9).Width(52).Height(22).Radius(7).
-				Background(kbdBg).Border(1, kbdBorder).IgnoreInput(true)
-			CenteredText(c, "Ctrl K", 154, 9, 52, 22, 11, s.OnSurfaceVariant, false).IgnoreInput(true)
+			ui.Box().Style(style.Position(style.Absolute), style.Left(154), style.Top(9), style.Width(52), style.Height(22), style.Radius(7), style.Background(kbdBg), style.BorderWidth(1), style.BorderColor(kbdBorder)).IgnoreInput(true)
+			CenteredText("Ctrl K", 154, 9, 52, 22, 11, s.OnSurfaceVariant, false).IgnoreInput(true)
 		}
 	})
 }
@@ -1157,7 +1193,7 @@ func islandToggleText(p *prefs.Preferences) string {
 }
 
 // content reserves the sidebar and gives every page a bounded scroll viewport.
-func (a *App) content(c *ui.Context, w, h float32) {
+func (a *App) content(w, h float32) {
 	frame := desktop.Grid{Width: w, Height: h, Left: a.sidebarWidth(w) + 28, Right: 28, Top: ContentTop, Bottom: 24}.Resolve()
 	clipH = float64(frame.Height)
 	bodyW := frame.Width
@@ -1166,27 +1202,27 @@ func (a *App) content(c *ui.Context, w, h float32) {
 	if base == PageHome {
 		route += "-" + a.overview.config.View
 	}
-	body := ui.Box(c).Key(route).Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
-	initial := float32(1)
-	if a.contentMounted {
-		initial = 0
+	bodyAttrs := []style.Attr{
+		style.Position(style.Absolute), style.Left(frame.X), style.Top(frame.Y), style.Width(bodyW), style.Height(frame.Height),
+		style.Overflow(style.Clip),
 	}
-	progress := appTweenValue(c, body, "entrance", initial, 1, motionPage, a.Palette.ReducedMotion)
-	body.Translate(0, 12*(1-progress))
+	if a.contentMounted && !a.Palette.ReducedMotion && !ui.Current().Preferences().ReduceMotion {
+		bodyAttrs = append(bodyAttrs, style.Enter(style.Opacity(0), style.Y(10)), ui.Animate(&ui.Transition{Animation: ui.Smooth}))
+	}
+	body := ui.Box().Key(route).Style(bodyAttrs...)
 	a.contentMounted = true
-	body.Clip()
 	body.Children(func() {
 		if base == PageHome && a.overview.config.View == "scroll" {
-			a.overviewPage(c, 4, 9, bodyW-8)
+			a.overviewPage(4, 9, bodyW-8)
 			return
 		}
-		scroller := ui.Scroll(c).Scrollbars(false).Fill().TrackScroll(&a.Scroll[base])
+		scroller := ui.ScrollView().Scrollbars(false).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(ensureScroll(&a.Scroll[base]))
 		scroller.Children(func() {
-			page := ui.Box(c).FillWidth().Height(a.contentH[base])
+			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]))
 			page.Children(func() {
-				if measured := a.pageBody(c, bodyW+64, base) + 20; measured != a.contentH[base] {
+				if measured := a.pageBody(bodyW+64, base) + 20; measured != a.contentH[base] {
 					a.contentH[base] = measured
-					c.AnimationFrame()
+					a.requestAnimFrame()
 				}
 			})
 		})
@@ -1194,22 +1230,22 @@ func (a *App) content(c *ui.Context, w, h float32) {
 }
 
 // pageBody measures each page so every action remains reachable in small windows.
-func (a *App) pageBody(c *ui.Context, w float32, page int) float32 {
+func (a *App) pageBody(w float32, page int) float32 {
 	// Rust: x=36 in window coords (clip at 32), y = content_top + 9 - scroll.
 	x, y := float32(4), float32(9)
 	switch page {
 	case PageHome:
-		return a.overviewPage(c, x, y, w-72)
+		return a.overviewPage(x, y, w-72)
 	case PagePlugins:
-		return a.pluginsPage(c, x, y, w-72)
+		return a.pluginsPage(x, y, w-72)
 	case PageWidgets:
-		return a.widgetsPage(c, x, y, w-72)
+		return a.widgetsPage(x, y, w-72)
 	case PageFocus:
-		return a.focusPage(c, x, y, w-72)
+		return a.focusPage(x, y, w-72)
 	case PageTodos:
-		return a.todosPage(c, x, y, w-72)
+		return a.todosPage(x, y, w-72)
 	case PageNotifications:
-		return a.notificationsPage(c, x, y, w-72)
+		return a.notificationsPage(x, y, w-72)
 	}
 	return 0
 }

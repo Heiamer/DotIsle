@@ -14,9 +14,9 @@ import (
 
 // widgetLibraryTester renders the production panel at the given content width.
 func widgetLibraryTester(app *App, w, h int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		app.widgetLibraryPanel(c, &app.Palette, 0, 0, float32(w))
-	}, w, h)
+	return ui.NewTester(app.viewDynamic(func() {
+		app.widgetLibraryPanel(&app.Palette, 0, 0, float32(w))
+	}), float32(w), float32(h))
 }
 
 func TestPreviewContentUsesPlacementReadingsAndIsolatesExamples(t *testing.T) {
@@ -439,6 +439,7 @@ func TestWidgetLibraryOpacitySliderUsesInverseMapping(t *testing.T) {
 	}
 	for _, raw := range []string{"0.05", "1.00", "0.525"} {
 		app.setWidgetLibraryValue("_opacity", raw)
+		app.Refresh()
 		tt.Frame()
 		st = sliderDrags["WidgetLibraryOpacity"]
 		value := app.widgetLibraryOpacity()
@@ -453,8 +454,9 @@ func TestWidgetLibraryOpacitySliderUsesInverseMapping(t *testing.T) {
 	// A pointer release at the track midpoint commits 52.5%; the next frame
 	// keeps the thumb at the inverse-mapped fraction instead of jumping to it.
 	app.setWidgetLibraryValue("_opacity", "0.88")
+	app.Refresh()
 	tt.Frame()
-	tt.ClickAt(463+365/2, 185)
+	tt.ClickAt(ui.Point{X: 463 + 365/2, Y: 185})
 	tt.Frame()
 	got := app.widgetLibraryOpacity()
 	if math.Abs(got-0.525) > 0.02 {
@@ -480,22 +482,22 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 		}
 	}
 	for i := range app.Scroll {
-		app.Scroll[i].Y = 600 // gallery cards start below the initial viewport
+		app.Scroll[i].ScrollTo(0, 600) // gallery cards start below the initial viewport
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		app.appleWidgetsGallery(c, 0, 0, 900)
-	}, 900, 1400)
+	tt := ui.NewTester(app.viewDynamic(func() {
+		app.appleWidgetsGallery(0, 0, 900)
+	}), 900, 1400)
 	if kind, ok := app.widgetLibrarySelectedKind(app.widgetLibraryEntries()); !ok || kind != "clock" {
 		t.Fatalf("gallery initial selection = %q, %v; want clock", kind, ok)
 	}
 	// The first card's preview stage is the explicit selection target.
-	tt.ClickAt(60, 690)
+	tt.ClickAt(ui.Point{X: 60, Y: 690})
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "clock" {
 		t.Fatalf("first card selected %q, want clock", got)
 	}
 	// The second card is calendar; clicking its stage moves the selection.
-	tt.ClickAt(500, 690)
+	tt.ClickAt(ui.Point{X: 500, Y: 690})
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "calendar" {
 		t.Fatalf("second card selected %q, want calendar", got)

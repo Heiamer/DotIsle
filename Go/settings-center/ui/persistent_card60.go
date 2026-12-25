@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"dotisle/settings/themes"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -74,37 +75,40 @@ func persistentEnabled60(widgets []any) []string {
 }
 
 // persistentSwitchRow60 是一整行都能点的大开关，比小拨钮更好点、更好懂。
-func persistentSwitchRow60(c *ui.Context, t *tokens60, key, title string, x, y, w, h float32, on bool, onClick func()) {
-	btn := ui.ButtonBase(c).Key(key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).
-		Background(Col(t.inset)).Label(title).Cursor(ui.CursorPointer)
+func persistentSwitchRow60(t *tokens60, key, title string, x, y, w, h float32, on bool, onClick func()) {
+	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	btn := ui.ButtonBase().Key(key).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(12), s.Background(Col(t.inset)), s.Cursor(s.CursorPointer)).Label(title)
 	if t.highContrast {
-		btn.Border(1, Col(t.border))
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		btn.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
 	}
-	if btn.Hovered() {
-		btn.Background(Col(mix(t.inset, t.text, .04)))
-	}
-	if btn.Clicked() && onClick != nil {
-		onClick()
+	btn.Style(s.Hover(s.Background(Col(mix(t.inset, t.text, .04)))))
+	if onClick != nil {
+		btn.OnClick(onClick)
 	}
 	btn.Children(func() {
-		ui.Box(c).Absolute().Left(16).Top(0).Width(w - 90).Height(h).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
-			ui.Text(c, title).Font(textFamily60(title)).FontSize(14).FixedLineHeight(19).TextColor(Col(t.text)).FontWeight(500).SingleLine()
+		ui.Box().Style(s.Position(s.Absolute), s.Left(16), s.Top(0), s.Width(w-90), s.Height(h), s.Justify(s.Center), s.Align(s.Start)).IgnoreInput(true).Children(func() {
+			// TODO(mygo 1.0): .TextColor(Col(t.text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(title).Style(s.Font(textFamily60(title)), s.FontSize(14), s.FixedLineHeight(19), s.TextColor(Col(t.text)), s.FontWeight(500), s.SingleLine(true))
 		})
 		track := t.switchOff
 		if on {
 			track = t.blue
 		}
-		trackBox := ui.Box(c).Absolute().Left(w - 56).Top((h - 24) / 2).Width(40).Height(24).Radius(12).Background(Col(track)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Background(Col(track)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		trackBox := ui.Box().Style(s.Position(s.Absolute), s.Left(w-56), s.Top((h-24)/2), s.Width(40), s.Height(24), s.Radius(12), s.Background(Col(track))).IgnoreInput(true)
 		if t.highContrast {
-			trackBox.Border(1, Col(t.border))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			trackBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
 		}
 		knobX := float32(2)
 		if on {
 			knobX = 18
 		}
-		knob := ui.Box(c).Absolute().Left(w - 56 + knobX).Top((h-24)/2 + 2).Width(20).Height(20).Radius(10).Background(Col(toggleThumbColor60(t, on))).IgnoreInput(true)
+		knob := ui.Box().Style(s.Position(s.Absolute), s.Left(w-56+knobX), s.Top((h-24)/2+2), s.Width(20), s.Height(20), s.Radius(10), s.Background(Col(toggleThumbColor60(t, on)))).IgnoreInput(true)
 		if !t.highContrast {
-			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20))
+			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+			knob.Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(0x000000, .20)}))
 		}
 	})
 }
@@ -114,14 +118,14 @@ func previewTextWidth60(text string) float32 {
 	return textWidth60(text, 13) + 14
 }
 
-func previewText60(c *ui.Context, text string, x, y, w, h float32, rgb uint32, weight int) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-		ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(13).FixedLineHeight(17).TextColor(Col(rgb)).FontWeight(weight).SingleLine()
+func previewText60(text string, x, y, w, h float32, rgb uint32, weight int) {
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Justify(s.Center), s.Align(s.Center)).IgnoreInput(true).Children(func() {
+		ui.Text(text).Style(s.Font(textFamily60(text)), s.FontFeatures("tnum"), s.FontSize(13), s.FixedLineHeight(17), s.TextColor(Col(rgb)), s.FontWeight(s.Weight(weight)), s.SingleLine(true))
 	})
 }
 
 // persistentStripPreview60 画出小条在屏幕上的样子（示例数据），改选项时立即变化。
-func persistentStripPreview60(c *ui.Context, t *tokens60, x, y, w float32, layoutStyle string, widgets []any, mode string) {
+func persistentStripPreview60(t *tokens60, x, y, w float32, layoutStyle string, widgets []any, mode string) {
 	const pillH float32 = 54
 	const darkBg uint32 = 0x1B1F25
 	const darkInk uint32 = 0xFFFFFF
@@ -130,36 +134,44 @@ func persistentStripPreview60(c *ui.Context, t *tokens60, x, y, w float32, layou
 	if mode == "active_only" {
 		const pillW float32 = 260
 		px := x + (w-pillW)/2
-		ui.Box(c).Absolute().Left(px).Top(y).Width(pillW).Height(pillH).Radius(21).Background(Col(t.control)).IgnoreInput(true)
-		previewText60(c, "小条已关闭", px, y, pillW, pillH, t.secondary, 400)
+		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(t.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(t.control))).IgnoreInput(true)
+		previewText60("小条已关闭", px, y, pillW, pillH, t.secondary, 400)
 		return
 	}
 
 	enabled := persistentEnabled60(widgets)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(enabled) == 0 {
 		const pillW float32 = 280
 		px := x + (w-pillW)/2
-		ui.Box(c).Absolute().Left(px).Top(y).Width(pillW).Height(pillH).Radius(21).Background(Col(darkBg)).Border(1, AlphaCol(0xFFFFFF, .12)).IgnoreInput(true)
-		previewText60(c, "还没有选内容", px, y, pillW, pillH, 0xB8C0CC, 400)
+		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, .12))).IgnoreInput(true)
+		previewText60("还没有选内容", px, y, pillW, pillH, 0xB8C0CC, 400)
 		return
 	}
 
 	if layoutStyle == "compact_pager" {
 		const pillW float32 = 260
 		px := x + (w-pillW)/2
-		ui.Box(c).Absolute().Left(px).Top(y).Width(pillW).Height(pillH).Radius(21).Background(Col(darkBg)).Border(1, AlphaCol(0xFFFFFF, .12)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, .12))).IgnoreInput(true)
 		id := enabled[0]
 		text := persistentSample60(id)
 		tw := previewTextWidth60(text)
 		startX := px + (pillW-tw)/2
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if persistentWidgetHasDetail(id) {
-			ui.Box(c).Absolute().Left(startX - 5).Top(y + 24).Width(6).Height(6).Radius(3).Background(Col(accent)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(startX - 5) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(startX-5), s.Top(y+24), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(accent))).IgnoreInput(true)
 		}
-		previewText60(c, text, startX, y-2, tw, pillH, darkInk, 500)
+		previewText60(text, startX, y-2, tw, pillH, darkInk, 500)
 		dots := len(enabled)
 		if dots > 8 {
 			dots = 8
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if dots > 1 {
 			const dotSize float32 = 4
 			const gap float32 = 6
@@ -170,7 +182,8 @@ func persistentStripPreview60(c *ui.Context, t *tokens60, x, y, w float32, layou
 				if i == 0 {
 					col = Col(accent)
 				}
-				ui.Box(c).Absolute().Left(dx + float32(i)*(dotSize+gap)).Top(y + 44).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(col).IgnoreInput(true)
+				// TODO(mygo 1.0): .Left(dx + float32(i)*(dotSize+gap)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Position(s.Absolute), s.Left(dx+float32(i)*(dotSize+gap)), s.Top(y+44), s.Width(dotSize), s.Height(dotSize), s.Radius(dotSize/2), s.Background(col)).IgnoreInput(true)
 			}
 		}
 		return
@@ -241,19 +254,23 @@ func persistentStripPreview60(c *ui.Context, t *tokens60, x, y, w float32, layou
 		pillW = w
 	}
 	px := x + (w-pillW)/2
-	ui.Box(c).Absolute().Left(px).Top(y).Width(pillW).Height(pillH).Radius(21).Background(Col(darkBg)).Border(1, AlphaCol(0xFFFFFF, .12)).IgnoreInput(true)
+	// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Width(pillW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, .12))).IgnoreInput(true)
 	cx := px + padX
 	for i, ch := range chips {
 		if i > 0 {
 			cx += gap
-			ui.Box(c).Absolute().Left(cx - gap/2).Top(y + 16).Width(1).Height(22).Background(AlphaCol(0xFFFFFF, .18)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(cx - gap/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(cx-gap/2), s.Top(y+16), s.Width(1), s.Height(22), s.Background(AlphaCol(0xFFFFFF, .18))).IgnoreInput(true)
 		}
 		tx := cx
 		if ch.detail {
-			ui.Box(c).Absolute().Left(tx).Top(y + 24).Width(6).Height(6).Radius(3).Background(Col(accent)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(tx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(tx), s.Top(y+24), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(accent))).IgnoreInput(true)
 			tx += 11
 		}
-		previewText60(c, ch.text, tx, y, ch.textW, pillH, darkInk, 500)
+		previewText60(ch.text, tx, y, ch.textW, pillH, darkInk, 500)
 		cx += ch.w
 	}
 }
@@ -273,30 +290,30 @@ func persistent60CardHeight(mode string, widgetCount int) float32 {
 
 // islandPersistent60 把「屏幕小条」直接放在「灵动岛」页，用直白的大白话和实时预览，
 // 不暴露交互模式：待办提醒 / AI 额度固定点一下打开，其余内容只显示且不挡鼠标。
-func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 	cfg := a.persistentConfigSnapshot()
 	mode := persistentStr(cfg, "mode", "always_on")
 	layoutStyle := persistentStr(cfg, "layout_style", "inline_strip")
 	expandTrigger := persistentStr(cfg, "expand_trigger", "hover")
 	widgets, _ := cfg["widgets"].([]any)
 	cardH := persistent60CardHeight(mode, len(widgets))
-	card60(c, t, x, y, w, cardH, themes.RadiusCard60)
+	card60(t, x, y, w, cardH, themes.RadiusCard60)
 
 	const pad float32 = 22
 	innerW := w - pad*2
 	ix := x + pad
 	iy := y + 18
-	heading60(c, "屏幕小条", ix, iy, 15, t.text, innerW-120)
-	Button60(c, t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
+	heading60("屏幕小条", ix, iy, 15, t.text, innerW-120)
+	Button60(t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
 		a.openSettings(130)
 	})
 	iy += 24
-	label60(c, "把一排常用信息放在屏幕上，随时都能看到。", ix, iy, 12, t.secondary, 400, innerW)
+	label60("把一排常用信息放在屏幕上，随时都能看到。", ix, iy, 12, t.secondary, 400, innerW)
 	iy += 22
 
 	// 1. 一个总开关
 	on := mode != "active_only"
-	persistentSwitchRow60(c, t, "pm-show", "在屏幕上显示小条", ix, iy, innerW, 56, on, func() {
+	persistentSwitchRow60(t, "pm-show", "在屏幕上显示小条", ix, iy, innerW, 56, on, func() {
 		if on {
 			cfg["mode"] = "active_only"
 		} else {
@@ -307,7 +324,7 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 	iy += 56 + 14
 
 	// 2. 实时预览
-	persistentStripPreview60(c, t, ix, iy, innerW, layoutStyle, widgets, mode)
+	persistentStripPreview60(t, ix, iy, innerW, layoutStyle, widgets, mode)
 	iy += 54 + 6
 	enabled := persistentEnabled60(widgets)
 	hasDetail := false
@@ -329,17 +346,20 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 	} else if hasDetail {
 		caption = "这就是小条在屏幕上的样子，带蓝点的内容点一下就能打开。"
 	}
-	label60(c, caption, ix, iy, 12, t.secondary, 400, innerW)
+	label60(caption, ix, iy, 12, t.secondary, 400, innerW)
 	iy += 16 + 16
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if on {
 		// 3. 显示什么？
-		label60(c, "小条上显示什么？", ix, iy, 13, t.text, 500, innerW)
+		label60("小条上显示什么？", ix, iy, 13, t.text, 500, innerW)
 		iy += 22
-		label60(c, "打开想看的内容，点 ↑ ↓ 可以换顺序。", ix, iy, 12, t.secondary, 400, innerW)
+		label60("打开想看的内容，点 ↑ ↓ 可以换顺序。", ix, iy, 12, t.secondary, 400, innerW)
 		iy += 16 + 6
 		slotH := float32(len(widgets))*52 + 8
-		ui.Box(c).Absolute().Left(ix).Top(iy).Width(innerW).Height(slotH).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Height(slotH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Position(s.Absolute), s.Left(ix), s.Top(iy), s.Width(innerW), s.Height(slotH), s.Radius(10), s.Background(Col(t.inset))).IgnoreInput(true)
 		// 遍历副本，避免同帧内点击上移/下移交换 widgets 时重复渲染同一个 key。
 		ordered := append([]any(nil), widgets...)
 		for idx, raw := range ordered {
@@ -352,20 +372,20 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 			en := persistentBool(item, "enabled", false)
 			ry := iy + 4 + float32(idx)*52
 			if idx > 0 {
-				rule60(c, t, ix+12, ry, innerW-24)
+				rule60(t, ix+12, ry, innerW-24)
 			}
-			label60(c, persistentWidgetLabel(wid), ix+12, ry+8, 13, t.text, 500, innerW-132)
-			label60(c, persistentWidgetDesc(wid), ix+12, ry+27, 12, t.secondary, 400, innerW-132)
+			label60(persistentWidgetLabel(wid), ix+12, ry+8, 13, t.text, 500, innerW-132)
+			label60(persistentWidgetDesc(wid), ix+12, ry+27, 12, t.secondary, 400, innerW-132)
 
 			// 上移 / 下移排序
-			Button60(c, t, "上移"+wid, ix+innerW-112, ry+14, 24, 24, "↑", "", 3, idx > 0, func() {
+			Button60(t, "上移"+wid, ix+innerW-112, ry+14, 24, 24, "↑", "", 3, idx > 0, func() {
 				if idx > 0 {
 					widgets[idx-1], widgets[idx] = widgets[idx], widgets[idx-1]
 					cfg["widgets"] = widgets
 					a.commitPersistentConfig(cfg)
 				}
 			}).Label("上移 " + persistentWidgetLabel(wid))
-			Button60(c, t, "下移"+wid, ix+innerW-86, ry+14, 24, 24, "↓", "", 3, idx < len(widgets)-1, func() {
+			Button60(t, "下移"+wid, ix+innerW-86, ry+14, 24, 24, "↓", "", 3, idx < len(widgets)-1, func() {
 				if idx < len(widgets)-1 {
 					widgets[idx+1], widgets[idx] = widgets[idx], widgets[idx+1]
 					cfg["widgets"] = widgets
@@ -373,7 +393,7 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 				}
 			}).Label("下移 " + persistentWidgetLabel(wid))
 
-			toggle60(c, t, ix+innerW-52, ry+14, en, func() {
+			toggle60(t, ix+innerW-52, ry+14, en, func() {
 				item["enabled"] = !en
 				if layoutStyle == "compact_pager" {
 					cfg["idle_content"] = "widget_pager"
@@ -388,18 +408,18 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 		if layoutStyle == "compact_pager" {
 			hint = "滚动鼠标滚轮可以换内容；点「待办提醒」或「AI 额度」就能打开它，其他内容只是看看。"
 		}
-		label60(c, hint, ix, iy, 12, t.secondary, 400, innerW)
+		label60(hint, ix, iy, 12, t.secondary, 400, innerW)
 		iy += 16 + 16
 
 		// 4. 小条怎么显示？
-		label60(c, "小条怎么显示？", ix, iy, 13, t.text, 500, innerW)
+		label60("小条怎么显示？", ix, iy, 13, t.text, 500, innerW)
 		iy += 22
 		layouts := []string{"inline_strip", "compact_pager"}
 		layoutIdx := 0
 		if layoutStyle == "compact_pager" {
 			layoutIdx = 1
 		}
-		segmented60(c, t, []string{"全部放在一排", "一次只看一个"}, ix, iy, innerW, 36, layoutIdx, func(i int) {
+		segmented60(t, []string{"全部放在一排", "一次只看一个"}, ix, iy, innerW, 36, layoutIdx, func(i int) {
 			cfg["layout_style"] = layouts[i]
 			if layouts[i] == "compact_pager" {
 				cfg["idle_content"] = "widget_pager"
@@ -408,17 +428,17 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 			a.commitPersistentConfig(cfg)
 		})
 		iy += 36
-		label60(c, persistentLayoutDesc(layoutStyle), ix, iy+8, 12, t.secondary, 400, innerW)
+		label60(persistentLayoutDesc(layoutStyle), ix, iy+8, 12, t.secondary, 400, innerW)
 		iy += 8 + 16 + 16
 
 		// 5. 怎么打开待办和 AI 额度？
-		label60(c, "怎么打开待办和 AI 额度？", ix, iy, 13, t.text, 500, innerW)
+		label60("怎么打开待办和 AI 额度？", ix, iy, 13, t.text, 500, innerW)
 		iy += 22
 		triggerIdx := 0
 		if expandTrigger == "click" {
 			triggerIdx = 1
 		}
-		segmented60(c, t, []string{"鼠标移上去就打开", "点一下才打开"}, ix, iy, innerW, 36, triggerIdx, func(i int) {
+		segmented60(t, []string{"鼠标移上去就打开", "点一下才打开"}, ix, iy, innerW, 36, triggerIdx, func(i int) {
 			if i == 0 {
 				cfg["expand_trigger"] = "hover"
 			} else {
@@ -427,7 +447,7 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 			a.commitPersistentConfig(cfg)
 		})
 		iy += 36
-		label60(c, persistentTriggerDesc(expandTrigger), ix, iy+8, 12, t.secondary, 400, innerW)
+		label60(persistentTriggerDesc(expandTrigger), ix, iy+8, 12, t.secondary, 400, innerW)
 		iy += 8 + 16 + 16
 	}
 	return y + cardH

@@ -16,6 +16,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -342,8 +343,8 @@ func (a *App) syncIslandNative60(d *islandDraft60) {
 	}
 }
 
-func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
-	Button60(c, t, "重置默认", right-216, 18, 96, 34, "重置默认", "", 1, true, func() {
+func (a *App) islandHeader60(t *tokens60, right float32) {
+	Button60(t, "重置默认", right-216, 18, 96, 34, "重置默认", "", 1, true, func() {
 		d := a.islandDraft
 		d.sizeMode = "classic"
 		d.topGap = 3
@@ -355,10 +356,10 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 		d.dirty = true
 		a.islandDraft = d
 	})
-	Button60(c, t, "应用更改", right-110, 18, 110, 34, "应用更改", "", 0, true, a.applyIsland60)
+	Button60(t, "应用更改", right-110, 18, 110, 34, "应用更改", "", 0, true, a.applyIsland60)
 }
 
-func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
+func (a *App) island60Page(x, y, w float32) float32 {
 	a.ensureIslandDraft60()
 	t := theme60(&a.Palette)
 	const verticalGap float32 = 16
@@ -366,57 +367,58 @@ func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 	cursor := y
 
 	// 分区 1：新手快速上手与交互速查（直击 Issue #30 痛点：解决初次上手懵懂与找不到教程问题）
-	cursor = couiCategory60(c, &t, "快速上手与交互指南", x, cursor, w)
-	cursor = a.islandQuickGuide60(c, &t, x, cursor, w) + verticalGap
+	cursor = couiCategory60(&t, "快速上手与交互指南", x, cursor, w)
+	cursor = a.islandQuickGuide60(&t, x, cursor, w) + verticalGap
 
 	// 分区 2：灵动岛实时预览与屏幕小条
-	cursor = couiCategory60(c, &t, "灵动岛实时预览与屏幕常驻", x, cursor, w)
+	cursor = couiCategory60(&t, "灵动岛实时预览与屏幕常驻", x, cursor, w)
 	previewH := float32(208)
-	a.islandPreviewCard60(c, &t, x, cursor, w, previewH)
+	a.islandPreviewCard60(&t, x, cursor, w, previewH)
 	cursor += previewH + verticalGap
-	cursor = a.islandPersistent60(c, &t, x, cursor, w) + verticalGap
+	cursor = a.islandPersistent60(&t, x, cursor, w) + verticalGap
 
 	// 分区 3：媒体播放与实时状态（从原概览页拆入，与灵动岛自然联动）
-	cursor = couiCategory60(c, &t, "媒体播放与系统状态", x, cursor, w)
+	cursor = couiCategory60(&t, "媒体播放与系统状态", x, cursor, w)
 	const mediaH float32 = 246
 	if w >= 720 {
 		musicW := (w - columnGap) * 580 / 950
 		statusW := w - columnGap - musicW
-		a.musicCard60(c, &t, x, cursor, musicW, mediaH)
-		a.islandLiveStatusCard60(c, &t, x+musicW+columnGap, cursor, statusW, mediaH)
+		a.musicCard60(&t, x, cursor, musicW, mediaH)
+		a.islandLiveStatusCard60(&t, x+musicW+columnGap, cursor, statusW, mediaH)
 		cursor += mediaH + verticalGap
 	} else {
-		a.musicCard60(c, &t, x, cursor, w, mediaH)
+		a.musicCard60(&t, x, cursor, w, mediaH)
 		cursor += mediaH + verticalGap
-		a.islandLiveStatusCard60(c, &t, x, cursor, w, mediaH)
+		a.islandLiveStatusCard60(&t, x, cursor, w, mediaH)
 		cursor += mediaH + verticalGap
 	}
 
 	// 分区 4：形态外观与上岛模块编排
-	cursor = couiCategory60(c, &t, "外观样式与模块编排", x, cursor, w)
+	cursor = couiCategory60(&t, "外观样式与模块编排", x, cursor, w)
 	lowerH := float32(450)
 	leftW := (w - columnGap) * 570 / 950
 	rightW := w - columnGap - leftW
-	a.islandAppearance60(c, &t, x, cursor, leftW, lowerH)
-	a.islandModules60(c, &t, x+leftW+columnGap, cursor, rightW, lowerH)
+	a.islandAppearance60(&t, x, cursor, leftW, lowerH)
+	a.islandModules60(&t, x+leftW+columnGap, cursor, rightW, lowerH)
 	return cursor + lowerH
 }
 
 // islandQuickGuide60 渲染 COUI 17 风格的新手速查与实操引导卡（支持展开/收起）。
-func (a *App) islandQuickGuide60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+func (a *App) islandQuickGuide60(t *tokens60, x, y, w float32) float32 {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.guideCollapsed60 {
 		const compactH float32 = 60
-		card60(c, t, x, y, w, compactH, themes.RadiusCard60)
-		ui.Box(c).Absolute().Left(x + 18).Top(y + 14).Width(32).Height(32).Radius(16).
-			Background(Col(t.rowActive)).IgnoreInput(true).Children(func() {
-			icon60(c, "play_arrow", 8, 8, 16, t.blue)
+		card60(t, x, y, w, compactH, themes.RadiusCard60)
+		// TODO(mygo 1.0): .Background(Col(t.rowActive)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Position(s.Absolute), s.Left(x+18), s.Top(y+14), s.Width(32), s.Height(32), s.Radius(16), s.Background(Col(t.rowActive))).IgnoreInput(true).Children(func() {
+			icon60("play_arrow", 8, 8, 16, t.blue)
 		})
-		heading60(c, "交互速查与 30 秒实操教程", x+60, y+12, 14, t.text, max(120, w-290))
-		label60(c, "点击/悬停展开 · 滚轮切活动 · 拖向屏边贴边 · 右键隐藏", x+60, y+34, 12, t.secondary, 400, max(120, w-290)).Clip()
-		Button60(c, t, "展开指南", x+w-206, y+14, 78, 32, "展开指南", "", 1, true, func() {
+		heading60("交互速查与 30 秒实操教程", x+60, y+12, 14, t.text, max(120, w-290))
+		label60("点击/悬停展开 · 滚轮切活动 · 拖向屏边贴边 · 右键隐藏", x+60, y+34, 12, t.secondary, 400, max(120, w-290)).Style(s.Overflow(s.Clip))
+		Button60(t, "展开指南", x+w-206, y+14, 78, 32, "展开指南", "", 1, true, func() {
 			a.guideCollapsed60 = false
 		})
-		Button60(c, t, "实操教程", x+w-120, y+14, 102, 32, "实操教程", "play_arrow", 0, true, func() {
+		Button60(t, "实操教程", x+w-120, y+14, 102, 32, "实操教程", "play_arrow", 0, true, func() {
 			a.startGestureTutorial()
 			a.Refresh()
 		})
@@ -424,18 +426,18 @@ func (a *App) islandQuickGuide60(c *ui.Context, t *tokens60, x, y, w float32) fl
 	}
 
 	const guideH float32 = 166
-	card60(c, t, x, y, w, guideH, themes.RadiusCard60)
-	ui.Box(c).Absolute().Left(x + 20).Top(y + 18).Width(36).Height(36).Radius(18).
-		Background(Col(t.rowActive)).IgnoreInput(true).Children(func() {
-		icon60(c, "play_arrow", 10, 10, 16, t.blue)
+	card60(t, x, y, w, guideH, themes.RadiusCard60)
+	// TODO(mygo 1.0): .Background(Col(t.rowActive)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(y+18), s.Width(36), s.Height(36), s.Radius(18), s.Background(Col(t.rowActive))).IgnoreInput(true).Children(func() {
+		icon60("play_arrow", 10, 10, 16, t.blue)
 	})
-	heading60(c, "不知道怎么用？30 秒看懂点屿全部手势", x+66, y+16, 15, t.text, max(140, w-320))
-	label60(c, "所有修改实时生效于屏幕顶部灵动岛，点击右侧按钮可直接真机演练", x+66, y+38, 12, t.secondary, 400, max(140, w-320)).Clip()
+	heading60("不知道怎么用？30 秒看懂点屿全部手势", x+66, y+16, 15, t.text, max(140, w-320))
+	label60("所有修改实时生效于屏幕顶部灵动岛，点击右侧按钮可直接真机演练", x+66, y+38, 12, t.secondary, 400, max(140, w-320)).Style(s.Overflow(s.Clip))
 
-	Button60(c, t, "收起指南", x+w-226, y+18, 72, 34, "收起", "", 1, true, func() {
+	Button60(t, "收起指南", x+w-226, y+18, 72, 34, "收起", "", 1, true, func() {
 		a.guideCollapsed60 = true
 	})
-	Button60(c, t, "开始 30 秒教程", x+w-146, y+18, 126, 34, "30 秒教程", "play_arrow", 0, true, func() {
+	Button60(t, "开始 30 秒教程", x+w-146, y+18, 126, 34, "30 秒教程", "play_arrow", 0, true, func() {
 		a.startGestureTutorial()
 		a.Refresh()
 	})
@@ -452,41 +454,44 @@ func (a *App) islandQuickGuide60(c *ui.Context, t *tokens60, x, y, w float32) fl
 	stepW := (w - 40 - gap*2) / 3
 	stepY := y + 68
 	const stepH float32 = 80
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, step := range steps {
 		sx := x + 20 + float32(i)*(stepW+gap)
-		ui.Box(c).Absolute().Left(sx).Top(stepY).Width(stepW).Height(stepH).Radius(themes.RadiusInset60).
-			Background(Col(t.inset)).IgnoreInput(true)
-		chip60(c, t, step.badge, sx+12, stepY+10, 82, 22, step.color, false)
-		heading60(c, step.title, sx+12, stepY+36, 13, t.text, stepW-24)
-		label60(c, step.detail, sx+12, stepY+56, 12, t.secondary, 400, stepW-24).Clip()
+		// TODO(mygo 1.0): .Left(sx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(stepW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Position(s.Absolute), s.Left(sx), s.Top(stepY), s.Width(stepW), s.Height(stepH), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
+		chip60(t, step.badge, sx+12, stepY+10, 82, 22, step.color, false)
+		heading60(step.title, sx+12, stepY+36, 13, t.text, stepW-24)
+		label60(step.detail, sx+12, stepY+56, 12, t.secondary, 400, stepW-24).Style(s.Overflow(s.Clip))
 	}
 	return y + guideH
 }
 
 // islandLiveStatusCard60 承接原概览页的系统实时状态（天气、电池、连接）并提供直达常用设置的快捷胶囊。
-func (a *App) islandLiveStatusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, themes.RadiusCard60)
-	heading60(c, "系统实时状态", x+20, y+18, 15, t.text, w-120)
-	Button60(c, t, "更多设置", x+w-92, y+14, 72, 28, "设置 ›", "", 2, true, func() {
+func (a *App) islandLiveStatusCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, themes.RadiusCard60)
+	heading60("系统实时状态", x+20, y+18, 15, t.text, w-120)
+	Button60(t, "更多设置", x+w-92, y+14, 72, 28, "设置 ›", "", 2, true, func() {
 		a.openSettings(TabRoot)
 	})
 
 	// 复用原概览页实时状态主体（天气 / 电量 / 运行连接）
-	ui.Box(c).Absolute().Left(x + 16).Top(y + 52).Width(w - 32).Height(136).Radius(themes.RadiusInset60).
-		Background(Col(t.inset)).IgnoreInput(true)
-	a.statusBody60(c, t, x+16, y+52, w-32, 136)
+	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+16), s.Top(y+52), s.Width(w-32), s.Height(136), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
+	a.statusBody60(t, x+16, y+52, w-32, 136)
 
 	// 底部快捷跳转胶囊：消除找不到音乐/通知/外观设置的困扰
 	btnY := y + h - 46
 	const gap float32 = 8
 	bw := (w - 32 - gap*2) / 3
-	Button60(c, t, "音乐与歌词设置", x+16, btnY, bw, 32, "音乐歌词", "", 1, true, func() {
+	Button60(t, "音乐与歌词设置", x+16, btnY, bw, 32, "音乐歌词", "", 1, true, func() {
 		a.openSettings(132)
 	})
-	Button60(c, t, "通知与提醒设置", x+16+bw+gap, btnY, bw, 32, "通知提醒", "", 1, true, func() {
+	Button60(t, "通知与提醒设置", x+16+bw+gap, btnY, bw, 32, "通知提醒", "", 1, true, func() {
 		a.openSettings(2)
 	})
-	Button60(c, t, "灵动岛高级设置", x+16+(bw+gap)*2, btnY, bw, 32, "高级设置", "", 1, true, func() {
+	Button60(t, "灵动岛高级设置", x+16+(bw+gap)*2, btnY, bw, 32, "高级设置", "", 1, true, func() {
 		a.openSettings(128)
 	})
 }
@@ -494,21 +499,22 @@ func (a *App) islandLiveStatusCard60(c *ui.Context, t *tokens60, x, y, w, h floa
 // ---------------------------------------------------------------------------
 // Live preview
 
-func (a *App) islandPreviewCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 14)
-	heading60(c, "灵动岛实时预览", x+22, y+16, 15, t.text, w-260)
-	segmented60(c, t, []string{"收起", "双活", "展开"}, x+w-194, y+12, 172, 30, a.islandPreview60, func(i int) {
+func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 14)
+	heading60("灵动岛实时预览", x+22, y+16, 15, t.text, w-260)
+	segmented60(t, []string{"收起", "双活", "展开"}, x+w-194, y+12, 172, 30, a.islandPreview60, func(i int) {
 		a.islandPreview60 = i
 	})
 	state := &a.nativeIslandPreview60
 	if !a.Connected {
 		state.frame = nil
 	} else {
-		a.requestIslandPreview60(c)
+		a.requestIslandPreview60()
 	}
 	areaH := h - 52
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.Connected && state.frame != nil && state.mode == a.islandPreview60 {
-		ui.Image(c, state.frame.Bitmap).Absolute().Left(x + 12).Top(y + 46).Width(w - 24).Height(areaH).Fit(ui.Contain).IgnoreInput(true)
+		ui.Image(state.frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x+12), s.Top(y+46), s.Width(w-24), s.Height(areaH)).IgnoreInput(true)
 		return
 	}
 	message := "正在连接灵动岛…"
@@ -518,7 +524,7 @@ func (a *App) islandPreviewCard60(c *ui.Context, t *tokens60, x, y, w, h float32
 			message = state.err
 		}
 	}
-	centered60(c, message, x+14, y+46, w-28, areaH, 13, t.secondary, 400).IgnoreInput(true)
+	centered60(message, x+14, y+46, w-28, areaH, 13, t.secondary, 400).IgnoreInput(true)
 }
 
 type nativeIslandPreview60 struct {
@@ -542,7 +548,8 @@ func (a *App) islandPreviewCache60(options map[string]any) (string, bool) {
 	return key, static
 }
 
-func (a *App) requestIslandPreview60(c *ui.Context) {
+func (a *App) requestIslandPreview60() {
+	c := ui.Current()
 	if a.Win == nil || !a.centerVisible {
 		return
 	}
@@ -562,7 +569,8 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 		interval = 2 * time.Second
 	}
 	if remaining := interval - time.Since(state.at); remaining > 0 {
-		c.After(remaining)
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+		c.After(remaining, a.requestRebuild)
 		return
 	}
 	state.pending, state.at = true, time.Now()
@@ -597,24 +605,24 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 // ---------------------------------------------------------------------------
 // 外观与几何 / 上岛模块
 
-func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, themes.RadiusCard60)
-	heading60(c, "外观与几何", x+22, y+18, 15, t.text, 160)
+func (a *App) islandAppearance60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, themes.RadiusCard60)
+	heading60("外观与几何", x+22, y+18, 15, t.text, 160)
 	d := a.islandDraft
 
 	// 严格按 §6.4 行高：形态 56、两条滑块各 72、两个开关行各 56
 	curY := y + 48
 	// 行 1：岛屿形态（高 56，已移除迷你胶囊，统一为顶部/侧边自适应悬浮灵动岛）
-	label60(c, "岛屿形态", x+22, curY+8, 13, t.text, 500, 140)
-	label60(c, "支持顶部悬浮与沿左右屏边拖拽吸附", x+22, curY+28, 12, t.secondary, 400, 260)
-	rightLabel60(c, "标准灵动岛", x+w-22-140, curY+18, 140, 12, t.secondary, true)
+	label60("岛屿形态", x+22, curY+8, 13, t.text, 500, 140)
+	label60("支持顶部悬浮与沿左右屏边拖拽吸附", x+22, curY+28, 12, t.secondary, 400, 260)
+	rightLabel60("标准灵动岛", x+w-22-140, curY+18, 140, 12, t.secondary, true)
 	curY += 56
-	rule60(c, t, x+22, curY, w-44)
+	rule60(t, x+22, curY, w-44)
 
 	// 行 2：顶部悬空距滑块（高 72，数值采用 secondary tnum，不再用蓝色）
-	label60(c, "顶部悬空距", x+22, curY+14, 13, t.text, 500, 160)
-	rightLabel60(c, fmt.Sprintf("%.0f px", d.topGap), x+w-22-72, curY+14, 72, 13, t.secondary, false)
-	slider60(c, t, "island-top-gap", x+22, curY+38, w-44, 24, d.topGap, 0, 24, func(value float64) {
+	label60("顶部悬空距", x+22, curY+14, 13, t.text, 500, 160)
+	rightLabel60(fmt.Sprintf("%.0f px", d.topGap), x+w-22-72, curY+14, 72, 13, t.secondary, false)
+	slider60(t, "island-top-gap", x+22, curY+38, w-44, 24, d.topGap, 0, 24, func(value float64) {
 		d := a.islandDraft
 		d.topGap = math.Round(value)
 		d.dirty = true
@@ -623,46 +631,48 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	curY += 72
 
 	// 行 3：展开圆角半径滑块（高 72，数值采用 secondary tnum）
-	label60(c, "展开圆角半径", x+22, curY+14, 13, t.text, 500, 160)
-	rightLabel60(c, fmt.Sprintf("%.0f px", d.cornerRadius), x+w-22-72, curY+14, 72, 13, t.secondary, false)
-	slider60(c, t, "island-corner", x+22, curY+38, w-44, 24, d.cornerRadius, 8, 48, func(value float64) {
+	label60("展开圆角半径", x+22, curY+14, 13, t.text, 500, 160)
+	rightLabel60(fmt.Sprintf("%.0f px", d.cornerRadius), x+w-22-72, curY+14, 72, 13, t.secondary, false)
+	slider60(t, "island-corner", x+22, curY+38, w-44, 24, d.cornerRadius, 8, 48, func(value float64) {
 		d := a.islandDraft
 		d.cornerRadius = math.Round(value)
 		d.dirty = true
 		a.islandDraft = d
 	})
 	curY += 72
-	rule60(c, t, x+22, curY, w-44)
+	rule60(t, x+22, curY, w-44)
 
 	// 行 4：双活分离卫星岛开关（高 56）
-	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
-	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, x+w-22-40, curY+16, d.dualSatellite, func() {
+	label60("双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
+	label60("同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
+	toggle60(t, x+w-22-40, curY+16, d.dualSatellite, func() {
 		d := a.islandDraft
 		d.dualSatellite = !d.dualSatellite
 		d.dirty = true
 		a.islandDraft = d
 	})
 	curY += 56
-	rule60(c, t, x+22, curY, w-44)
+	rule60(t, x+22, curY, w-44)
 
 	// 行 5：全屏应用自动隐藏开关（高 56）
-	label60(c, "全屏应用自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
-	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, x+w-22-40, curY+16, d.hideFullscreen, func() {
+	label60("全屏应用自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
+	label60("检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
+	toggle60(t, x+w-22-40, curY+16, d.hideFullscreen, func() {
 		d := a.islandDraft
 		d.hideFullscreen = !d.hideFullscreen
 		d.dirty = true
 		a.islandDraft = d
 	})
 	curY += 56
-	rule60(c, t, x+22, curY, w-44)
-	label60(c, "显示器", x+22, curY+19, 13, t.text, 500, 80)
-	a.islandDisplayPicker(c, x+w-22-210, curY+12, 210, 32)
+	rule60(t, x+22, curY, w-44)
+	label60("显示器", x+22, curY+19, 13, t.text, 500, 80)
+	a.islandDisplayPicker(x+w-22-210, curY+12, 210, 32)
 }
 
+var slider60Signals = map[string]*ui.Signal[float64]{}
+
 // slider60 按 §2.5 规格渲染滑块：bg.inset 轨道 + accent 填充 + 18px 白色带投影圆钮。
-func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, value, minV, maxV float64, onCommit func(float64)) {
+func slider60(t *tokens60, label string, x, y, w, h float32, value, minV, maxV float64, onCommit func(float64)) {
 	st := sliderDrags[label]
 	if st == nil {
 		st = &sliderDrag{}
@@ -674,45 +684,73 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 		}
 		return clamp01((v - minV) / (maxV - minV))
 	}
-	knob := ui.SliderBase(c, &st.frac, 0, 1).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Label(label).FocusRing(false)
-	btn, down := knob.PressedButton()
-	pressed := down && btn == 0
-	if pressed {
-		st.held = true
+	if !st.held && (!st.saw || st.commit != fracOf(value)) {
 		st.commit = fracOf(value)
 		st.saw = true
-	} else if st.held {
-		st.held = false
-		if onCommit != nil {
-			onCommit(minV + clamp01(st.frac)*(maxV-minV))
+		st.frac = fracOf(value)
+	}
+	fracSig := slider60Signals[label]
+	if fracSig == nil {
+		fracSig = ui.NewSignal(st.frac)
+		slider60Signals[label] = fracSig
+	} else if !st.held && fracSig.Peek() != st.frac {
+		fracSig.Set(st.frac)
+	}
+	knob := ui.SliderBase(fracSig, 0, 1).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).
+		Label(label).FocusRing(false)
+	knob.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Button != 0 {
+			return
 		}
-		st.commit = clamp01(st.frac)
-		st.saw = true
-	} else {
-		if !st.saw || st.commit != fracOf(value) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			st.held = true
 			st.commit = fracOf(value)
 			st.saw = true
-			st.frac = fracOf(value)
+		case ui.PointerRelease, ui.PointerCancel:
+			if st.held {
+				st.held = false
+				st.frac = clamp01(fracSig.Peek())
+				if onCommit != nil {
+					onCommit(minV + st.frac*(maxV-minV))
+				}
+				st.commit = st.frac
+				st.saw = true
+			}
 		}
-	}
+	})
+	knob.OnChange(func() {
+		st.frac = clamp01(fracSig.Peek())
+		if !st.held {
+			if onCommit != nil {
+				onCommit(minV + st.frac*(maxV-minV))
+			}
+			st.commit = st.frac
+			st.saw = true
+		}
+	})
 	st.prev = st.frac
 	st.hadPrev = true
 	knob.Children(func() {
-		// COUI 17 招牌粗胶囊大滑块：饱满胶囊轨道 + 主题色胶囊填充 + 内嵌纯白带投影圆滑块
-		trackH := min(float32(24), max(float32(20), h))
+		// Quiet Desktop Craft 桌面精致滑块：4px 细腻轨道 + 主题色填充 + 14px 带描边圆柄
+		const trackH float32 = 4
+		const thumbSize float32 = 14
 		trackY := (h - trackH) / 2
-		trackBox := ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(Col(t.control)).IgnoreInput(true)
+		trackBox := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(trackY), s.Width(w), s.Height(trackH), s.Radius(trackH/2), s.Background(Col(t.control))).IgnoreInput(true)
 		if t.highContrast {
-			trackBox.Border(1, Col(t.border))
+			trackBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
 		}
-		fillW := trackH + float32(st.frac)*max(float32(0), w-trackH)
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackH / 2).Background(Col(t.blue)).IgnoreInput(true)
-		dotSize := trackH - 6
-		kx := fillW - 3 - dotSize
-		knobDot := ui.Box(c).Absolute().Left(kx).Top(trackY + 3).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(Col(t.onBlue)).IgnoreInput(true)
-		if !t.dark && !t.highContrast {
-			knobDot.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
+		usableW := max(float32(0), w-thumbSize)
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(trackY), s.Width(func() float32 {
+			return min(w, float32(fracSig.Get())*usableW+thumbSize/2)
+		}), s.Height(trackH), s.Radius(trackH/2), s.Background(Col(t.blue))).IgnoreInput(true)
+		knobDot := ui.Box().Style(s.Position(s.Absolute), s.Left(func() float32 {
+			return float32(fracSig.Get()) * usableW
+		}), s.Top((h-thumbSize)/2), s.Width(thumbSize), s.Height(thumbSize), s.Radius(thumbSize/2), s.Background(Col(0xFFFFFF)), s.BorderWidth(2), s.BorderColor(Col(t.blue))).IgnoreInput(true)
+		if t.highContrast {
+			knobDot.Style(s.Background(Col(t.onBlue))).Style(s.BorderWidth(2), s.BorderColor(Col(t.border)))
+		} else if !t.dark {
+			knobDot.Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .20)}))
 		}
 	})
 }
@@ -732,60 +770,80 @@ func islandModuleHasNativeToggle60(key string) bool {
 	}
 }
 
-func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, themes.RadiusCard60)
-	heading60(c, "上岛模块", x+22, y+18, 15, t.text, 180)
+func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, themes.RadiusCard60)
+	heading60("上岛模块", x+22, y+18, 15, t.text, 180)
 	const rowH float32 = 60
 	drag := &a.islandModuleDrag60
 	for i, key := range a.islandDraft.order {
+		idx := i
+		modKey := key
 		label := islandModuleLabels60[key]
 		cursor := y + 52 + float32(i)*rowH
-		handle := ui.ButtonBase(c.Key("island-module-handle-" + key)).Absolute().Left(x + 16).Top(cursor + 12).Width(24).Height(36).Radius(6).Label("拖动调整" + label[0] + "顺序").Cursor(ui.CursorGrab)
-		handle.HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputPointerUp && ev.Canceled && drag.key == key {
-				*drag = islandModuleDrag60{}
+		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(s.Position(s.Absolute), s.Left(x+16), s.Top(cursor+12), s.Width(24), s.Height(36), s.Radius(6), s.Cursor(s.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
+		var startY float32
+		handle.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button != 0 {
+					return
+				}
+				*drag = islandModuleDrag60{key: modKey, target: idx}
+				startY = ev.Window.Y
+				a.requestRebuild()
+			case ui.PointerMove:
+				if drag.key != modKey {
+					return
+				}
+				drag.dy = ev.Window.Y - startY
+				nextTarget := min(len(a.islandDraft.order)-1, max(0, idx+int(math.Round(float64(drag.dy/rowH)))))
+				if nextTarget != drag.target {
+					drag.target = nextTarget
+					a.requestRebuild()
+				}
+			case ui.PointerRelease:
+				if drag.key == modKey {
+					a.moveIslandModule60(idx, drag.target)
+					*drag = islandModuleDrag60{}
+					a.requestRebuild()
+				}
+			case ui.PointerCancel:
+				if drag.key == modKey {
+					*drag = islandModuleDrag60{}
+					a.requestRebuild()
+				}
 			}
-			return false
 		})
-		if _, dy, held := handle.Dragged(); held {
-			if drag.key != key {
-				*drag = islandModuleDrag60{key: key, target: i}
-			}
-			drag.dy += dy
-			drag.target = min(len(a.islandDraft.order)-1, max(0, i+int(math.Round(float64(drag.dy/rowH)))))
-			handle.Cursor(ui.CursorGrabbing)
-		} else if drag.key == key {
-			a.moveIslandModule60(i, drag.target)
-			*drag = islandModuleDrag60{}
-			c.AnimationFrame()
-		}
 		if drag.key != "" && drag.target == i {
-			ui.Box(c).Absolute().Left(x + 44).Top(cursor + 2).Width(w - 66).Height(rowH - 4).Radius(8).Background(Col(t.rowActive)).IgnoreInput(true)
+			ui.Box().Style(s.Position(s.Absolute), s.Left(x+44), s.Top(cursor+2), s.Width(w-66), s.Height(rowH-4), s.Radius(8), s.Background(Col(t.rowActive))).IgnoreInput(true)
 		} else if i > 0 {
-			rule60(c, t, x+22, cursor, w-44)
+			rule60(t, x+22, cursor, w-44)
 		}
 		dotColor := t.muted
-		if drag.key == key || handle.Hovered() {
-			handle.Background(Col(t.rowActive))
+		if drag.key == key {
+			handle.Style(s.Background(Col(t.rowActive)), s.Cursor(s.CursorGrabbing))
 			dotColor = t.blue
+		} else {
+			handle.Style(s.Hover(s.Background(Col(t.rowActive))))
 		}
 		handle.Children(func() {
 			for col := 0; col < 2; col++ {
 				for row := 0; row < 3; row++ {
-					ui.Box(c).Absolute().Left(8 + float32(col)*5).Top(10 + float32(row)*6.5).Width(2.5).Height(2.5).Radius(1.25).Background(Col(dotColor)).IgnoreInput(true)
+					ui.Box().Style(s.Position(s.Absolute), s.Left(8+float32(col)*5), s.Top(10+float32(row)*6.5), s.Width(2.5), s.Height(2.5), s.Radius(1.25), s.Background(Col(dotColor))).IgnoreInput(true)
 				}
 			}
 		})
-		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-138)
-		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-138)
+		label60(label[0], x+46, cursor+10, 13, t.text, 500, w-138)
+		label60(label[1], x+46, cursor+31, 12, t.secondary, 400, w-138)
 		if islandModuleHasNativeToggle60(key) {
 			on := a.islandDraft.modules[key]
-			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+18, on, func() {
+			// TODO(mygo 1.0): toggle60 no longer takes a context: give the key to the element it makes with .Key
+			toggle60(t, x+w-62, cursor+18, on, func() {
 				a.islandDraft.modules[key] = !on
 				a.islandDraft.dirty = true
 			}).Label(label[0])
 		} else {
-			chip60(c, t, "核心常驻", x+w-88, cursor+19, 66, 22, t.blue, false)
+			chip60(t, "核心常驻", x+w-88, cursor+19, 66, 22, t.blue, false)
 		}
 	}
 }

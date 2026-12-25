@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -168,6 +169,7 @@ func (a *App) commitPersistentConfig(cfg map[string]any) {
 	}
 	a.State["persistent"] = cfg
 	a.command("updatePersistent", map[string]any{"persistent": cfg})
+	a.Refresh()
 }
 
 func persistentStr(cfg map[string]any, key, def string) string {
@@ -195,7 +197,7 @@ func persistentInt(cfg map[string]any, key string, def int) int {
 }
 
 // persistentSegBar 渲染无边框胶囊分段控件（r=999px，槽底 #F4F5F7，选中纯白块 #FFFFFF）。
-func persistentSegBar(c *ui.Context, p *Palette, key string, x, y, w float32, items [][2]string, current string, onPick func(string)) {
+func persistentSegBar(p *Palette, key string, x, y, w float32, items [][2]string, current string, onPick func(string)) {
 	trackCol := uint32(0xF4F5F7)
 	activeCol := uint32(0xFFFFFF)
 	textCol := p.Scheme.OnSurface
@@ -205,7 +207,7 @@ func persistentSegBar(c *ui.Context, p *Palette, key string, x, y, w float32, it
 		activeCol = p.Scheme.Container
 	}
 	const h = float32(36)
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(h / 2).Background(Col(trackCol)).IgnoreInput(true)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(h/2), style.Background(Col(trackCol))).IgnoreInput(true)
 	n := len(items)
 	if n == 0 {
 		return
@@ -215,22 +217,24 @@ func persistentSegBar(c *ui.Context, p *Palette, key string, x, y, w float32, it
 		it := it
 		sx := x + 3 + float32(i)*segW
 		sel := current == it[1]
-		btn := ui.ButtonBase(c).Key(key + "-" + it[1]).Absolute().Left(sx).Top(y + 3).Width(segW).Height(h - 6).
-			Radius((h - 6) / 2).Label(it[0]).Cursor(ui.CursorPointer)
+		// TODO(mygo 1.0): .Left(sx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(segW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		btn := ui.ButtonBase().Key(key+"-"+it[1]).Style(style.Position(style.Absolute), style.Left(sx), style.Top(y+3), style.Width(segW), style.Height(h-6), style.Radius((h-6)/2), style.Cursor(style.CursorPointer)).Label(it[0])
 		if sel {
-			btn.Background(Col(activeCol))
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			btn.Style(style.Background(Col(activeCol)))
 		}
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			onPick(it[1])
-		}
+		})
 		btn.Children(func() {
-			CenteredText(c, it[0], 0, 0, segW, h-6, 12, boolColor(sel, textCol, subCol), sel).IgnoreInput(true)
+			CenteredText(it[0], 0, 0, segW, h-6, 12, boolColor(sel, textCol, subCol), sel).IgnoreInput(true)
 		})
 	}
 }
 
 // persistentModeCard 严格按 §8 规范渲染「常驻小条」独立卡片（#FFFFFF 无边框，r=24px，内边距 20px）。
-func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	cfg := a.persistentConfigSnapshot()
 	mode := persistentStr(cfg, "mode", "always_on")
@@ -274,17 +278,17 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 		cardBg = s.Container
 		slotBg = s.High
 	}
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(curH).Radius(24).Background(Col(cardBg)).IgnoreInput(true)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(curH), style.Radius(24), style.Background(Col(cardBg))).IgnoreInput(true)
 
 	ix := x + 20
 	iy := y + 20
-	Label(c, "屏幕小条", ix, iy, 16, s.OnSurface, true, innerW)
+	Label("屏幕小条", ix, iy, 16, s.OnSurface, true, innerW)
 	iy += 36
 
 	// 1. 什么时候显示？
-	Label(c, "什么时候显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+	Label("什么时候显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 	iy += 20
-	persistentSegBar(c, p, "pm-mode", ix, iy, innerW, [][2]string{
+	persistentSegBar(p, "pm-mode", ix, iy, innerW, [][2]string{
 		{"一直显示", "always_on"},
 		{"关闭", "active_only"},
 	}, mode, func(v string) {
@@ -292,14 +296,15 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 		a.commitPersistentConfig(cfg)
 	})
 	iy += 36 + 6
-	Label(c, persistentModeDesc(mode), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
+	Label(persistentModeDesc(mode), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
 	iy += 18 + 12
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if mode != "active_only" {
 		// 2. 小条怎么显示？
-		Label(c, "小条怎么显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		Label("小条怎么显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 20
-		persistentSegBar(c, p, "pm-layout", ix, iy, innerW, [][2]string{
+		persistentSegBar(p, "pm-layout", ix, iy, innerW, [][2]string{
 			{"全部放在一排", "inline_strip"},
 			{"一次只看一个", "compact_pager"},
 		}, layoutStyle, func(v string) {
@@ -311,13 +316,13 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			a.commitPersistentConfig(cfg)
 		})
 		iy += 36 + 6
-		Label(c, persistentLayoutDesc(layoutStyle), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
+		Label(persistentLayoutDesc(layoutStyle), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
 		iy += 18 + 12
 
 		// 3. 怎么打开待办和 AI 额度？
-		Label(c, "怎么打开待办和 AI 额度？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		Label("怎么打开待办和 AI 额度？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 20
-		persistentSegBar(c, p, "pm-trigger", ix, iy, innerW, [][2]string{
+		persistentSegBar(p, "pm-trigger", ix, iy, innerW, [][2]string{
 			{"鼠标移上去就打开", "hover"},
 			{"点一下才打开", "click"},
 		}, expandTrigger, func(v string) {
@@ -325,13 +330,13 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			a.commitPersistentConfig(cfg)
 		})
 		iy += 36 + 6
-		Label(c, persistentTriggerDesc(expandTrigger), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
+		Label(persistentTriggerDesc(expandTrigger), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
 		iy += 18 + 12
 
 		if expandTrigger == "hover" {
-			Label(c, fmt.Sprintf("鼠标停留多久才打开（%.1f 秒）", float64(hoverDelay)/1000), ix, iy, 12, s.OnSurface, false, innerW-160)
+			Label(fmt.Sprintf("鼠标停留多久才打开（%.1f 秒）", float64(hoverDelay)/1000), ix, iy, 12, s.OnSurface, false, innerW-160)
 			frac := clamp01(float64(hoverDelay-150) / 450.0)
-			Slider(c, p, "pm-hover-delay", ix+160, iy-4, innerW-160, 26, frac, true, func(f float64) {
+			Slider(p, "pm-hover-delay", ix+160, iy-4, innerW-160, 26, frac, true, func(f float64) {
 				ms := int(math.Round(150 + clamp01(f)*450))
 				cfg["hover_expand_delay_ms"] = float64(ms)
 				a.commitPersistentConfig(cfg)
@@ -339,16 +344,16 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			iy += 26 + 12
 		}
 
-		ToggleRow(c, p, "pm-reduced-motion", ix, iy, innerW, "减弱动画", "少一些弹跳和缩放，看起来更安静。", reducedMotion, func() {
+		ToggleRow(p, "pm-reduced-motion", ix, iy, innerW, "减弱动画", "少一些弹跳和缩放，看起来更安静。", reducedMotion, func() {
 			cfg["reduced_motion"] = !reducedMotion
 			a.commitPersistentConfig(cfg)
 		})
 		iy += 50
 
 		if layoutStyle == "compact_pager" {
-			Label(c, "平时显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+			Label("平时显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 			iy += 20
-			persistentSegBar(c, p, "pm-idle", ix, iy, innerW, [][2]string{
+			persistentSegBar(p, "pm-idle", ix, iy, innerW, [][2]string{
 				{"时间日期", "clock"},
 				{"什么都不显示", "blank"},
 				{"选中的内容", "widget_pager"},
@@ -357,15 +362,15 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 48
-			ToggleRow(c, p, "pm-wheel", ix, iy, innerW, "滚轮切换内容", "用鼠标滚轮切换显示的内容。", wheelPaging, func() {
+			ToggleRow(p, "pm-wheel", ix, iy, innerW, "滚轮切换内容", "用鼠标滚轮切换显示的内容。", wheelPaging, func() {
 				cfg["wheel_paging_enabled"] = !wheelPaging
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 44
 		} else {
-			Label(c, "一行最多显示几个？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+			Label("一行最多显示几个？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 			iy += 20
-			persistentSegBar(c, p, "pm-max-tiles", ix, iy, innerW, [][2]string{
+			persistentSegBar(p, "pm-max-tiles", ix, iy, innerW, [][2]string{
 				{"2 个", "2"},
 				{"4 个", "4"},
 				{"6 个", "6"},
@@ -379,12 +384,12 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 				}
 			})
 			iy += 48
-			ToggleRow(c, p, "pm-compress", ix, iy, innerW, "放音乐时自动缩短", "放音乐或计时时，小条自动变短。", stripCompress, func() {
+			ToggleRow(p, "pm-compress", ix, iy, innerW, "放音乐时自动缩短", "放音乐或计时时，小条自动变短。", stripCompress, func() {
 				cfg["strip_compress_on_media"] = !stripCompress
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 44
-			ToggleRow(c, p, "pm-avoid-max", ix, iy, innerW, "窗口最大化时变淡", "窗口最大化时自动变淡，减少遮挡。", avoidMaximized, func() {
+			ToggleRow(p, "pm-avoid-max", ix, iy, innerW, "窗口最大化时变淡", "窗口最大化时自动变淡，减少遮挡。", avoidMaximized, func() {
 				cfg["avoid_maximized"] = !avoidMaximized
 				a.commitPersistentConfig(cfg)
 			})
@@ -392,16 +397,17 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 		}
 
 		// 4. 小条上显示什么？（内嵌 #F4F5F7 圆角槽 r=16px）
-		Label(c, "小条上显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		Label("小条上显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 22
 		hint := "在屏幕上点「待办提醒」或「AI 额度」，就能打开它；其他内容只是看看，不会挡住鼠标。"
 		if layoutStyle == "compact_pager" {
 			hint = "滚动鼠标滚轮可以换内容；点「待办提醒」或「AI 额度」就能打开它，其他内容只是看看。"
 		}
-		Label(c, hint, ix+2, iy, 12, s.OnSurfaceVariant, false, innerW-4)
+		Label(hint, ix+2, iy, 12, s.OnSurfaceVariant, false, innerW-4)
 		iy += 20 + 8
 		slotH := float32(len(widgets))*52 + 8
-		ui.Box(c).Absolute().Left(ix).Top(iy).Width(innerW).Height(slotH).Radius(16).Background(Col(slotBg)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Height(slotH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(ix), style.Top(iy), style.Width(innerW), style.Height(slotH), style.Radius(16), style.Background(Col(slotBg))).IgnoreInput(true)
 
 		// 遍历副本，避免同帧内点击上移/下移交换 widgets 时重复渲染同一个 key。
 		ordered := append([]any(nil), widgets...)
@@ -415,49 +421,61 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			en := persistentBool(item, "enabled", false)
 			ry := iy + 4 + float32(idx)*52
 
-			Label(c, persistentWidgetLabel(wid), ix+14, ry+8, 13, s.OnSurface, true, innerW-136)
-			Label(c, persistentWidgetDesc(wid), ix+14, ry+27, 11, s.OnSurfaceVariant, false, innerW-136)
+			Label(persistentWidgetLabel(wid), ix+14, ry+8, 13, s.OnSurface, true, innerW-136)
+			Label(persistentWidgetDesc(wid), ix+14, ry+27, 11, s.OnSurfaceVariant, false, innerW-136)
 
 			// 上移 / 下移排序按钮
-			upBtn := ui.ButtonBase(c).Key("pm-up-" + wid).Absolute().Left(ix + innerW - 112).Top(ry + 14).Width(24).Height(24).Radius(12).Label("上移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
+			// TODO(mygo 1.0): .Top(ry + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			upBtn := ui.ButtonBase().Key("pm-up-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-112), style.Top(ry+14), style.Width(24), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer)).Label("上移 " + persistentWidgetLabel(wid))
 			if idx == 0 {
-				upBtn.Disabled(true).Opacity(0.35)
+				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+				upBtn.Disabled(true).Style(ui.LiveOpacity(0.35))
 			}
-			if upBtn.Clicked() && idx > 0 {
-				widgets[idx-1], widgets[idx] = widgets[idx], widgets[idx-1]
-				cfg["widgets"] = widgets
-				a.commitPersistentConfig(cfg)
-			}
-			upBtn.Children(func() { CenteredText(c, "↑", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
+			upBtn.OnClick(func() {
+				if idx > 0 {
+					widgets[idx-1], widgets[idx] = widgets[idx], widgets[idx-1]
+					cfg["widgets"] = widgets
+					a.commitPersistentConfig(cfg)
+					a.requestRebuild()
+				}
+			})
+			upBtn.Children(func() { CenteredText("↑", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
-			dnBtn := ui.ButtonBase(c).Key("pm-dn-" + wid).Absolute().Left(ix + innerW - 86).Top(ry + 14).Width(24).Height(24).Radius(12).Label("下移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
+			// TODO(mygo 1.0): .Top(ry + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			dnBtn := ui.ButtonBase().Key("pm-dn-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-86), style.Top(ry+14), style.Width(24), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer)).Label("下移 " + persistentWidgetLabel(wid))
 			if idx == len(widgets)-1 {
-				dnBtn.Disabled(true).Opacity(0.35)
+				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+				dnBtn.Disabled(true).Style(ui.LiveOpacity(0.35))
 			}
-			if dnBtn.Clicked() && idx < len(widgets)-1 {
-				widgets[idx+1], widgets[idx] = widgets[idx], widgets[idx+1]
-				cfg["widgets"] = widgets
-				a.commitPersistentConfig(cfg)
-			}
-			dnBtn.Children(func() { CenteredText(c, "↓", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
+			dnBtn.OnClick(func() {
+				if idx < len(widgets)-1 {
+					widgets[idx+1], widgets[idx] = widgets[idx], widgets[idx+1]
+					cfg["widgets"] = widgets
+					a.commitPersistentConfig(cfg)
+					a.requestRebuild()
+				}
+			})
+			dnBtn.Children(func() { CenteredText("↓", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
 			// 显示开关（#1677FF 选中态）
-			enBtn := ui.ButtonBase(c).Key("pm-en-" + wid).Absolute().Left(ix + innerW - 64).Top(ry + 14).Width(46).Height(24).
-				Radius(12).Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))).Label("显示 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
-			if enBtn.Clicked() {
+			// TODO(mygo 1.0): .Top(ry + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			enBtn := ui.ButtonBase().Key("pm-en-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-64), style.Top(ry+14), style.Width(46), style.Height(24), style.Radius(12), style.Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))), style.Cursor(style.CursorPointer)).Label("显示 " + persistentWidgetLabel(wid))
+			// TODO(mygo 1.0): this handler changes item["enabled"], cfg["idle_content"], cfg["widgets"], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			enBtn.OnClick(func() {
 				item["enabled"] = !en
 				if layoutStyle == "compact_pager" {
 					cfg["idle_content"] = "widget_pager"
 				}
 				cfg["widgets"] = widgets
 				a.commitPersistentConfig(cfg)
-			}
+			})
 			enBtn.Children(func() {
 				knobX := float32(3)
 				if en {
 					knobX = 25
 				}
-				ui.Box(c).Absolute().Left(knobX).Top(3).Width(18).Height(18).Radius(9).Background(Col(0xFFFFFF)).IgnoreInput(true)
+				ui.Box().Style(style.Position(style.Absolute), style.Left(knobX), style.Top(3), style.Width(18), style.Height(18), style.Radius(9), style.Background(Col(0xFFFFFF))).IgnoreInput(true)
 			})
 		}
 	}

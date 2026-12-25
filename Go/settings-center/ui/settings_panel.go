@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -111,6 +112,7 @@ func (a *App) searchSettings(query string, matches []uint8) []uint8 {
 	return matches
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type settingsPanelState struct {
 	returnPage        int
 	query             string
@@ -131,7 +133,7 @@ func (a *App) closeSettings() {
 	}
 }
 
-func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
+func (a *App) settingsPanelView(w, h float32) {
 	if a.Page != PageSettings {
 		return
 	}
@@ -145,55 +147,58 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 	group := settingsCategories[category]
 	// COUI 17 桌面双栏设置页：左侧 208dp 设置分类侧栏（与主界面侧栏等宽对齐），右侧 60dp 单行顶栏 + 24dp 卡片流
 	side := couiDesktopSideW
-	ui.Overlay(c, func() {
-		back := ui.Box(c).Key("settings-overlay").Absolute().Fill().Modal().Role(ui.RoleDialog).
-			Label("点屿设置面板").Background(Col(t.canvas))
-		if back.OverlayShortcut(0, ui.KeyEscape) {
+	ui.Overlay(func() {
+		back := ui.Box().Key("settings-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(t.canvas))).Modal().Role(ui.RoleDialog).
+			Label("点屿设置面板")
+		back.OverlayShortcut(0, ui.KeyEscape, func() {
 			a.closeSettings()
-			c.AnimationFrame()
-			return
-		}
+			a.requestRebuild()
+		})
 		back.Children(func() {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(side).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
-			ui.Box(c).Absolute().Left(side - 1).Top(0).Width(1).Height(h).IgnoreInput(true).
-				Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))
-			ui.Box(c).Absolute().Left(side).Top(0).Width(w - side).Height(couiDesktopTopH).DragWindow()
-			a.settingsSidebar20(c, &t, 0, 0, side, h, category)
+			// TODO(mygo 1.0): .Background(Col(t.sidebar)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(side), s.Height(h), s.Background(Col(t.sidebar))).IgnoreInput(true)
+			// TODO(mygo 1.0): .Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(side-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+
+			ui.Box().Style(s.Position(s.Absolute), s.Left(side), s.Top(0), s.Width(w-side), s.Height(couiDesktopTopH)).DragWindow()
+			a.settingsSidebar20(&t, 0, 0, side, h, category)
 
 			x := side + couiDesktopPadX
 			bodyW := max(float32(360), w-x-couiDesktopPadX)
 			top := couiDesktopTopH + 6
-			heading60(c, group.name, x, 17, 20, t.text, 220)
+			heading60(group.name, x, 17, 20, t.text, 220)
 			gw := textWidth60(group.name, 20)
-			label60(c, section.detail, x+gw+14, 22, 12, t.secondary, 400, max(120, bodyW-gw-140)).Clip()
+			label60(section.detail, x+gw+14, 22, 12, t.secondary, 400, max(120, bodyW-gw-140)).Style(s.Overflow(s.Clip))
 			if len(group.sections) > 1 {
-				top = a.settingsSubcategories(c, &t, group.sections, section.tab, x, couiDesktopTopH+2, bodyW) + 12
+				top = a.settingsSubcategories(&t, group.sections, section.tab, x, couiDesktopTopH+2, bodyW) + 12
 			}
 			bodyBottom := h - 16
 			if section.tab == tabExtensions {
 				bodyBottom = h - extensionFooterHeight
 			}
-			ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
-				Width(bodyW + 14).Height(max(0, bodyBottom-top)).Scrollbars(false).TrackScroll(&state.scroll).
+			// TODO(mygo 1.0): .Width(bodyW + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.ScrollView().Key("settings-body-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(x-3), s.Top(top), s.Width(bodyW+14), s.Height(max(0, bodyBottom-top))).Scrollbars(false).TrackScroll(ensureScroll(&state.scroll)).
 				Label("设置选项").Children(func() {
-				ui.Box(c).Width(bodyW + 9).Height(state.bodyHeight).Children(func() {
-					height := a.settingsBody(c, &p, section.tab, 3, 5, bodyW) + 16
+				// TODO(mygo 1.0): .Width(bodyW + 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Height(state.bodyHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(bodyW+9), s.Height(state.bodyHeight)).Children(func() {
+					height := a.settingsBody(&p, section.tab, 3, 5, bodyW) + 16
 					if state.bodyHeight != height {
 						state.bodyHeight = height
-						c.AnimationFrame()
+						a.requestAnimFrame()
 					}
 				})
 			})
 			if section.tab == tabExtensions {
-				a.extensionFooter(c, &t, x, bodyBottom, bodyW)
+				a.extensionFooter(&t, x, bodyBottom, bodyW)
 			}
-			Button60(c, &t, "关闭设置", w-158, 14, 76, 32, "返回", "", 1, true, a.closeSettings).Label("关闭设置")
-			caption60(c, &t, w-68, 16, "minimize", false, func() {
+			Button60(&t, "关闭设置", w-158, 14, 76, 32, "返回", "", 1, true, a.closeSettings).Label("关闭设置")
+			caption60(&t, w-68, 16, "minimize", false, func() {
 				if a.Win != nil {
 					a.Win.Minimize()
 				}
 			})
-			caption60(c, &t, w-42, 16, "close", true, func() {
+			caption60(&t, w-42, 16, "close", true, func() {
 				if a.Win != nil {
 					a.Win.Hide()
 				}
@@ -202,41 +207,57 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 	})
 }
 
-func (a *App) settingsSidebar20(c *ui.Context, t *tokens60, ox, oy, w, h float32, active int) {
+func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	state := &a.settingsPanel
-	heading60(c, "系统设置", ox+18, oy+16, 16, t.text, w-36)
-	searchBox := ui.Box(c).Absolute().Left(ox + 14).Top(oy + 48).Width(w - 28).Height(36).Radius(18).
-		Background(Col(t.inset)).IgnoreInput(true)
+	heading60("系统设置", ox+18, oy+16, 16, t.text, w-36)
+	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(36), s.Radius(18), s.Background(Col(t.inset))).IgnoreInput(true)
 	if t.highContrast {
-		searchBox.Border(1, Col(t.border))
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
 	}
-	icon60(c, "search", ox+26, oy+58, 15, t.secondary).IgnoreInput(true)
-	old := state.query
-	ui.TextInputBase(c, &state.query).Absolute().Left(ox+47).Top(oy+57).Width(w-68).Height(19).FixedLineHeight(19).
-		Placeholder("搜索设置…").Font(textFamily60("搜索设置")).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).
-		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
-		if k.Mods != 0 || k.Key != ui.KeyEnter {
+	icon60("search", ox+26, oy+58, 15, t.secondary).IgnoreInput(true)
+	querySig := ui.NewSignal(state.query)
+	ui.TextInputBase(querySig).
+		Placeholder("搜索设置…").
+		OnChange(func() {
+			v := querySig.Peek()
+			if v != state.query {
+				state.query = v
+				state.navScroll = ui.ScrollState{}
+				a.requestRebuild()
+			}
+		}).
+		OnTextKey(func(k ui.TextKey) bool {
+			if k.Mods != 0 || k.Key != ui.KeyEnter {
+				return false
+			}
+			query := strings.TrimSpace(k.Text())
+			if matches := a.searchSettings(query, nil); query != "" && len(matches) != 0 {
+				a.openSettings(matches[0])
+				a.requestRebuild()
+				return true
+			}
 			return false
-		}
-		query := strings.TrimSpace(k.Text())
-		if matches := a.searchSettings(query, nil); query != "" && len(matches) != 0 {
-			a.openSettings(matches[0])
-			return true
-		}
-		return false
-	})
-	if old != state.query {
-		state.navScroll = ui.ScrollState{}
-	}
+		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
+
 	query := strings.TrimSpace(state.query)
 	top := oy + 96
-	ui.Scroll(c).Key("settings-navigation").Absolute().Left(ox + 12).Top(top).Width(w - 24).Height(max(60, oy+h-top-14)).
-		Scrollbars(false).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
+	ui.ScrollView().Key("settings-navigation").Style(s.Position(s.Absolute), s.Left(ox+12), s.Top(top), s.Width(w-24), s.Height(max(60, oy+h-top-14))).
+		Scrollbars(false).TrackScroll(ensureScroll(&state.navScroll)).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box(c).Width(w - 24).Height(float32(len(settingsCategories)) * sidebarPitch60).Children(func() {
-				for i, category := range settingsCategories {
+			visible := make([]int, 0, len(settingsCategories))
+			for i, category := range settingsCategories {
+				if a.Shell60 && category.name == "灵动岛" {
+					continue
+				}
+				visible = append(visible, i)
+			}
+			ui.Box().Style(s.Width(w-24), s.Height(float32(len(visible))*sidebarPitch60), s.NoShrink(true)).Children(func() {
+				for rowIdx, i := range visible {
+					category := settingsCategories[i]
 					tab := category.sections[0].tab
-					a.settingsNavItem(c, t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(i)*sidebarPitch60, i == active, func() {
+					a.settingsNavItem(t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(rowIdx)*sidebarPitch60, i == active, func() {
 						if i != active {
 							a.openSettings(tab)
 						}
@@ -248,105 +269,177 @@ func (a *App) settingsSidebar20(c *ui.Context, t *tokens60, ox, oy, w, h float32
 		var buffer [24]uint8
 		matches := a.searchSettings(query, buffer[:0])
 		if len(matches) == 0 {
-			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, w-36)
+			label60("没有匹配的设置", 6, 6, 13, t.secondary, 400, w-36)
 			return
 		}
-		ui.Box(c).Width(w - 24).Height(float32(len(matches)) * sidebarPitch60).Children(func() {
+		ui.Box().Style(s.Width(w-24), s.Height(float32(len(matches))*sidebarPitch60), s.NoShrink(true)).Children(func() {
 			for i, tab := range matches {
+				tab := tab
 				category, section := settingLocation(tab)
-				a.settingsNavItem(c, t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
-					w-24, float32(i)*sidebarPitch60, false, func() { a.openSettings(tab) })
+				a.settingsNavItem(t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
+					w-24, float32(i)*sidebarPitch60, false, func() {
+						if a.Shell60 && tab >= TabIslandFirst && tab <= TabIslandLast {
+							a.openUnifiedIslandSetting(tab)
+							return
+						}
+						a.openSettings(tab)
+					})
 			}
 		})
 	})
 }
 
-func (a *App) settingsNavItem(c *ui.Context, t *tokens60, label, name, icon string, w, y float32, selected bool, action func()) {
+func (a *App) settingsNavItem(t *tokens60, label, name, icon string, w, y float32, selected bool, action func()) {
 	ink, iconInk, weight := t.text, t.secondary, 500
-	e := ui.ButtonBase(c).Key(label).Absolute().Left(0).Top(y).Width(w).Height(sidebarItemH60).Radius(sidebarItemH60 / 2).
-		Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
+	e := ui.ButtonBase().Key(label).Style(s.Position(s.Absolute), s.Left(0), s.Top(y), s.Width(w), s.Height(sidebarItemH60), s.Radius(sidebarItemH60/2), s.Cursor(s.CursorPointer)).Label(label).AccessSelected(selected)
 	if selected {
 		ink, iconInk, weight = t.blue, t.blue, 600
-		e.Background(Col(t.rowActive))
-	} else if e.Hovered() {
-		e.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		e.Style(s.Background(Col(t.rowActive)))
+	} else {
+		e.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
 	}
-	if e.Clicked() {
+	e.OnClick(func() {
 		action()
-	}
+		a.requestRebuild()
+	})
 	e.Children(func() {
-		icon60(c, icon, 14, (sidebarItemH60-16)/2, 16, iconInk).IgnoreInput(true)
-		label60(c, name, 38, (sidebarItemH60-18)/2, 14, ink, weight, w-46).IgnoreInput(true)
+		icon60(icon, 14, (sidebarItemH60-16)/2, 16, iconInk).IgnoreInput(true)
+		label60(name, 38, (sidebarItemH60-18)/2, 14, ink, weight, w-46).IgnoreInput(true)
 	})
 }
 
-func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []settingSection, active uint8, x, y, w float32) float32 {
+// settingsInlinePage60 将系统设置以非模态方式直接渲染在主内容区，主侧边栏始终保持可见。
+func (a *App) settingsInlinePage60(x, y, w float32) float32 {
+	p := a.Palette
+	t := theme60(&p)
+	if !p.DynamicColor || p.HighContrast {
+		syncSchemeFromTokens60(&p.Scheme, &t)
+	}
+	category, section := settingLocation(settingLeaf(a.SettingsTab))
+	group := settingsCategories[category]
+
+	// 顶部一级分类标签栏（自动换行，8dp 桌面圆角）
 	left := x
-	for _, section := range sections {
-		bw := textWidth60(section.name, 13) + 26
+	curY := y + 2
+	for i, cat := range settingsCategories {
+		bw := textWidth60(cat.name, 13) + 24
 		if left > x && left+bw > x+w {
-			left, y = x, y+38
+			left, curY = x, curY+36
 		}
-		selected := section.tab == active
-		e := ui.ButtonBase(c).Key("settings-section-" + strconv.Itoa(int(section.tab))).Absolute().Left(left).Top(y).
-			Width(bw).Height(32).Radius(16).Label("设置分组 " + section.name).AccessSelected(selected).
-			Cursor(ui.CursorPointer)
-		base, ink, weight := t.surface, t.secondary, 500
+		selected := i == category
+		tab := cat.sections[0].tab
+		btn := ui.ButtonBase().Key("settings-inline-cat-"+strconv.Itoa(i)).Style(s.Position(s.Absolute), s.Left(left), s.Top(curY), s.Width(bw), s.Height(30), s.Radius(8), s.Cursor(s.CursorPointer)).Label("设置分类 " + cat.name).AccessSelected(selected)
 		if selected {
-			base, ink, weight = t.rowActive, t.blue, 600
-		} else if e.Hovered() {
-			base = t.hover
+			btn.Style(s.Background(Col(t.rowActive)))
+		} else {
+			btn.Style(
+				s.Background(Col(t.surface)),
+				s.BorderWidth(1),
+				s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
+				s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
+			)
 		}
-		e.Background(Col(base))
-		if e.Clicked() {
-			a.openSettings(section.tab)
+		btn.OnClick(func() {
+			if !selected {
+				a.openSettings(tab)
+				a.requestRebuild()
+			}
+		})
+		ink, weight := t.secondary, 500
+		if selected {
+			ink, weight = t.blue, 600
 		}
-		e.Children(func() { centered60(c, section.name, 0, 0, bw, 32, 13, ink, weight).IgnoreInput(true) })
+		btn.Children(func() {
+			centered60(cat.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true)
+		})
 		left += bw + 8
 	}
-	return y + 32
+	curY += 42
+
+	if len(group.sections) > 1 {
+		curY = a.settingsSubcategories(&t, group.sections, section.tab, x, curY, w) + 12
+	}
+	endY := a.settingsBody(&p, section.tab, x, curY, w)
+	return endY + 12
 }
 
-func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32) float32 {
+func (a *App) settingsSubcategories(t *tokens60, sections []settingSection, active uint8, x, y, w float32) float32 {
+	left := x
+	for _, section := range sections {
+		bw := textWidth60(section.name, 13) + 24
+		if left > x && left+bw > x+w {
+			left, y = x, y+36
+		}
+		selected := section.tab == active
+		e := ui.ButtonBase().Key("settings-section-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(left), s.Top(y), s.Width(bw), s.Height(30), s.Radius(8), s.Cursor(s.CursorPointer)).Label("设置分组 " + section.name).AccessSelected(selected)
+
+		base, ink, weight := t.inset, t.secondary, 500
+		if selected {
+			base, ink, weight = t.rowActive, t.blue, 600
+			e.Style(s.Background(Col(base)))
+		} else {
+			e.Style(s.Background(Col(base)), s.Hover(s.Background(Col(t.hover))))
+		}
+		e.OnClick(func() {
+			a.openSettings(section.tab)
+			a.requestRebuild()
+		})
+		e.Children(func() { centered60(section.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true) })
+		left += bw + 8
+	}
+	return y + 30
+}
+
+func (a *App) settingsBody(p *Palette, tab uint8, x, y, w float32) float32 {
 	switch {
 	case tab == tabExtensions:
-		return a.extensionSettings(c, p, x, y, w)
+		return a.extensionSettings(p, x, y, w)
 	case tab == tabShelfClipboardInbox:
-		return a.shelfClipboardInboxSettings(c, p, x, y, w)
+		return a.shelfClipboardInboxSettings(p, x, y, w)
 	case tab == TabLayoutEditor:
-		return a.musicLayoutEditor(c, p, x, y, w)
+		return a.musicLayoutEditor(p, x, y, w)
 	case tab >= TabIslandFirst && tab <= TabIslandLast:
-		return a.islandSettingsBody(c, p, x, y, w, tab-TabIslandFirst)
+		return a.islandSettingsBody(p, x, y, w, tab-TabIslandFirst)
 	default:
-		return a.leafSettingsBody(c, p, x, y, w, tab)
+		return a.leafSettingsBody(p, x, y, w, tab)
 	}
 }
 
-func settingCard(c *ui.Context, x, y, w, h float32, ink uint32) ui.Element {
-	// 正宗 COUI 17 Card：24dp 大圆角纯白/深灰无边框卡片（仅高对比度模式保留描边）
-	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(24).
-		Background(Col(ink))
+func settingCard(x, y, w, h float32, ink uint32) ui.Element {
+	// Quiet Desktop Craft 桌面设置卡片：12dp 圆角 + 极细轮廓线
+	c := ui.Current()
+	card := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(12), s.Background(Col(ink)))
 	if c.Preferences().HighContrast {
-		card.Border(1, c.Theme().Border)
-	} else if !c.Theme().Dark {
-		card.Shadow(0, 2, 10, 0, AlphaCol(0x000000, 0.03))
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		card.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	} else {
+		if c.Theme().Dark {
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			card.Style(s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.08)))
+		} else {
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			card.Style(s.BorderWidth(1), s.BorderColor(AlphaCol(0x000000, 0.07)))
+			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+			card.Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: AlphaCol(0x000000, 0.03)}))
+		}
 	}
 	return card
 }
 
-func settingSeparator(c *ui.Context, p *Palette, x, y, w float32) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(1).Background(AlphaCol(p.Scheme.OnSurface, .09)).IgnoreInput(true)
+func settingSeparator(p *Palette, x, y, w float32) {
+	// TODO(mygo 1.0): .Background(AlphaCol(p.Scheme.OnSurface, .09)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(1), s.Background(AlphaCol(p.Scheme.OnSurface, .09))).IgnoreInput(true)
 }
 
 const settingToggleH float32 = 58
 
-func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x, y, w float32, on bool, toggle func()) {
+func settingToggleRow(p *Palette, label, title, detail string, x, y, w float32, on bool, toggle func()) {
 	if detail == "" {
-		Label(c, title, x, y+(settingToggleH-LineHeight(14))/2, 14, p.Scheme.OnSurface, false, w-66)
+		Label(title, x, y+(settingToggleH-LineHeight(14))/2, 14, p.Scheme.OnSurface, false, w-66)
 	} else {
-		Label(c, title, x, y+10, 14, p.Scheme.OnSurface, false, w-66)
-		Label(c, detail, x, y+31, 12, p.Scheme.OnSurfaceVariant, false, w-66)
+		Label(title, x, y+10, 14, p.Scheme.OnSurface, false, w-66)
+		Label(detail, x, y+31, 12, p.Scheme.OnSurfaceVariant, false, w-66)
 	}
 	t := theme60(p)
-	toggle60(c, &t, x+w-51, y+(settingToggleH-24)/2, on, toggle).Label(label)
+	toggle60(&t, x+w-51, y+(settingToggleH-24)/2, on, toggle).Label(label)
 }

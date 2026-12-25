@@ -48,9 +48,9 @@ func TestMailWorkbenchFiltersAndInlinePreview(t *testing.T) {
 	a.mail.filterTab = 0
 
 	// 渲染智能邮箱工作台并确认核心元素可见
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.mail20Page(c, 16, 16, 940)
-	}, 980, 720)
+	tt := ui.NewTester(a.viewDynamic(func() {
+		a.mail20Page(16, 16, 940)
+	}), 980, 720)
 	tt.Frame()
 
 	for _, want := range []string{"智能邮箱助手", "收件箱", "新邮件上岛", "验证码上岛", "网页邮箱"} {
@@ -72,6 +72,7 @@ func TestMailWorkbenchFiltersAndInlinePreview(t *testing.T) {
 		preview:       sealed,
 		extractedCode: "654321",
 	}
+	a.Refresh()
 	tt.Frame()
 
 	for _, want := range []string{"标为已读", "加星标", "654321"} {

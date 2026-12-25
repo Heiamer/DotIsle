@@ -18,6 +18,7 @@ type Palette60 struct {
 	BgCanvas          uint32
 	BgSurface         uint32
 	BorderSurface     AlphaColor60
+	BorderControl     uint32 // 活跃控件边界（输入框/下拉框等），严格满足 WCAG 2.2 SC 1.4.11 >= 3.0:1
 	ShadowSurface     AlphaColor60
 	HasSurfaceShadow  bool
 	BgInset           uint32
@@ -46,24 +47,23 @@ type Palette60 struct {
 	SemMusic    uint32 // 歌词高亮、音浪
 }
 
-// 间距与布局常量（严格对齐 ColorOS 17 / COUI 17 设计规范），单位为 DIP。
+// 间距与布局常量（Quiet Desktop Craft 桌面级紧凑标尺），单位为 DIP。
 const (
 	Grid60       float32 = 4
-	CardPad60    float32 = 20
-	CardGap60    float32 = 16
+	CardPad60    float32 = 18
+	CardGap60    float32 = 14
 	PageX60      float32 = 24
 	PageTop60    float32 = 16
 	PageBottom60 float32 = 24
-	RowHeight44  float32 = 48
-	RowHeight56  float32 = 58
+	RowHeight44  float32 = 46
+	RowHeight56  float32 = 54
 
-	// COUI 17 COUIRoundCorner 圆角阶梯：卡片 XXL=24dp，内嵌容器 L=16dp，
-	// 控件/导航项 M=12dp（按钮与分段控件在渲染层自动使用全胶囊 h/2），标签 S=8dp。
-	RadiusCard60    float32 = 24
-	RadiusInset60   float32 = 16
-	RadiusControl60 float32 = 12
-	RadiusSegment60 float32 = 12
-	RadiusTag60     float32 = 8
+	// 桌面端圆角阶梯：卡片 12dp，内嵌容器 10dp，按钮/分段控件 8dp，徽章标签 6dp。
+	RadiusCard60    float32 = 12
+	RadiusInset60   float32 = 10
+	RadiusControl60 float32 = 8
+	RadiusSegment60 float32 = 8
+	RadiusTag60     float32 = 6
 
 	MinFontSize60  float32 = 12
 	CJKMaxWeight60 int     = 600
@@ -90,32 +90,33 @@ func BlendAlpha60(fg AlphaColor60, bg uint32) uint32 {
 	return blend(16) | blend(8) | blend(0)
 }
 
-// Tokens60 返回指定主题（浅色或暗色）对应的权威设计令牌集合，
-// 保留 DotIsle 中性蓝/浅暗视觉层次，并校准全部文本对 >= 4.5:1（WCAG 2.2 SC 1.4.3）
-// 及控件边框/开关轨道/焦点指示器 >= 3.0:1（WCAG 2.2 SC 1.4.11）。
+// Tokens60 返回指定主题（浅色或暗色）对应的权威设计令牌集合（Quiet Desktop Craft），
+// 校准全部文本对 >= 4.5:1（WCAG 2.2 SC 1.4.3）及活跃控件边界/开关轨道/焦点指示器 >= 3.0:1
+// （WCAG 2.2 SC 1.4.11），同时将纯装饰性容器描边与行间分割线保持在柔和的 6%~8% 发丝质感。
 func Tokens60(dark bool) Palette60 {
 	if dark {
 		return Palette60{
 			Dark:              true,
-			BgSidebar:         0x1E1E1E,
-			BgCanvas:          0x0B0B0D,
-			BgSurface:         0x1A1A1A,
-			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.44},
+			BgSidebar:         0x141518,
+			BgCanvas:          0x181A1E,
+			BgSurface:         0x202329,
+			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.08},
+			BorderControl:     0x7D8594,
 			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
 			HasSurfaceShadow:  false,
-			BgInset:           0x242427,
-			BgControl:         0x2E2E32,
-			BgControlSelected: 0x44444A,
+			BgInset:           0x282C34,
+			BgControl:         0x303540,
+			BgControlSelected: 0x434956,
 			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
 			HasSelectedShadow: false,
-			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.08},
-			BgRowActive:       AlphaColor60{RGB: 0x5EB0FF, Alpha: 0.16},
-			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.44},
-			SwitchTrackOff:    0x767880,
-			TextPrimary:       0xF0F1F3,
-			TextSecondary:     0xB8BCC4,
-			TextTertiary:      0xA2A6AE,
-			Accent:            0x5EB0FF,
+			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.06},
+			BgRowActive:       AlphaColor60{RGB: 0x5B9BFF, Alpha: 0.16},
+			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.07},
+			SwitchTrackOff:    0x7D8594,
+			TextPrimary:       0xF3F4F6,
+			TextSecondary:     0xB4BCC8,
+			TextTertiary:      0xABB3C0,
+			Accent:            0x5B9BFF,
 			AccentTextOn:      0x0A1018,
 			SemFocus:          0xA59BFF,
 			SemWater:          0x52C4FF,
@@ -127,25 +128,26 @@ func Tokens60(dark bool) Palette60 {
 	}
 	return Palette60{
 		Dark:              false,
-		BgSidebar:         0xFAFAFA,
-		BgCanvas:          0xF0F1F2,
+		BgSidebar:         0xF3F4F6,
+		BgCanvas:          0xF8F9FA,
 		BgSurface:         0xFFFFFF,
-		BorderSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.48},
+		BorderSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.07},
+		BorderControl:     0x838B97,
 		ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.03},
 		HasSurfaceShadow:  true,
-		BgInset:           0xF2F3F5,
-		BgControl:         0xE8E9EC,
+		BgInset:           0xEFF1F4,
+		BgControl:         0xE5E7EB,
 		BgControlSelected: 0xFFFFFF,
 		ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0.08},
 		HasSelectedShadow: true,
-		BgRowHover:        AlphaColor60{RGB: 0x000000, Alpha: 0.06},
-		BgRowActive:       AlphaColor60{RGB: 0x005EC4, Alpha: 0.12},
-		Divider:           AlphaColor60{RGB: 0x000000, Alpha: 0.48},
-		SwitchTrackOff:    0x83868D,
-		TextPrimary:       0x191919,
-		TextSecondary:     0x595C62,
-		TextTertiary:      0x666970,
-		Accent:            0x005EC4,
+		BgRowHover:        AlphaColor60{RGB: 0x000000, Alpha: 0.045},
+		BgRowActive:       AlphaColor60{RGB: 0x2563EB, Alpha: 0.10},
+		Divider:           AlphaColor60{RGB: 0x000000, Alpha: 0.06},
+		SwitchTrackOff:    0x737B87,
+		TextPrimary:       0x111827,
+		TextSecondary:     0x4B5563,
+		TextTertiary:      0x555D6B,
+		Accent:            0x1D5BD6,
 		AccentTextOn:      0xFFFFFF,
 		SemFocus:          0x4E3CE8,
 		SemWater:          0x00669E,
@@ -165,6 +167,7 @@ func HighContrastTokens60(dark bool) Palette60 {
 			BgCanvas:          0x000000,
 			BgSurface:         0x000000,
 			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 1.0},
+			BorderControl:     0xFFFFFF,
 			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
 			HasSurfaceShadow:  false,
 			BgInset:           0x121212,
@@ -195,6 +198,7 @@ func HighContrastTokens60(dark bool) Palette60 {
 		BgCanvas:          0xFFFFFF,
 		BgSurface:         0xFFFFFF,
 		BorderSurface:     AlphaColor60{RGB: 0x000000, Alpha: 1.0},
+		BorderControl:     0x000000,
 		ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
 		HasSurfaceShadow:  false,
 		BgInset:           0xF5F5F5,
@@ -234,4 +238,117 @@ func (p Palette60) SemTagBgAlpha() float64 {
 		return 0.18
 	}
 	return 0.12
+}
+
+// 间距阶梯（严格 4pt 网格）与标准控件高度阶梯（DIP）。
+const (
+	SpaceXS60 float32 = 4
+	SpaceSM60 float32 = 8
+	SpaceMD60 float32 = 12
+	SpaceLG60 float32 = 16
+	SpaceXL60 float32 = 24
+
+	ControlHSM60 float32 = 30
+	ControlHMD60 float32 = 36
+	ControlHLG60 float32 = 40
+)
+
+// TypeStyle60 定义受控字阶令牌（所有字号 >= MinFontSize60，字重 <= CJKMaxWeight60）。
+type TypeStyle60 struct {
+	Size       float32
+	Weight     int
+	LineHeight float32
+}
+
+var (
+	TypePageTitle60    = TypeStyle60{Size: 20, Weight: 600, LineHeight: 28}
+	TypeSectionTitle60 = TypeStyle60{Size: 15, Weight: 600, LineHeight: 21}
+	TypeBody60         = TypeStyle60{Size: 13.5, Weight: 400, LineHeight: 19}
+	TypeBodyStrong60   = TypeStyle60{Size: 13.5, Weight: 500, LineHeight: 19}
+	TypeCaption60      = TypeStyle60{Size: 12, Weight: 400, LineHeight: 17}
+	TypeBadge60        = TypeStyle60{Size: 12, Weight: 500, LineHeight: 16}
+)
+
+// MotionSpec60 定义交互动效时长令牌（毫秒）；减少动态效果模式下所有非必要过渡归零。
+type MotionSpec60 struct {
+	HoverMs int
+	PressMs int
+	ModalMs int
+}
+
+// MotionTokens60 返回当前动态效果偏好对应的交互动效时长令牌。
+func MotionTokens60(reducedMotion bool) MotionSpec60 {
+	if reducedMotion {
+		return MotionSpec60{HoverMs: 0, PressMs: 0, ModalMs: 0}
+	}
+	return MotionSpec60{HoverMs: 120, PressMs: 80, ModalMs: 180}
+}
+
+// StatusTone60 标识组件级语义状态色调（用于徽章、状态横幅、提示条）。
+type StatusTone60 int
+
+const (
+	ToneNeutral StatusTone60 = iota
+	ToneAccent
+	ToneSuccess
+	ToneWarning
+	ToneCritical
+)
+
+// ToneColors60 为某个 StatusTone60 派生出的前景色、已合成背景色与边框色。
+type ToneColors60 struct {
+	Foreground uint32
+	Background uint32
+	Border     uint32
+}
+
+// StatusTone 将语义状态映射到当前调色板（兼容浅色/暗色/高对比度），确保前景在背景上满足 WCAG 对比度。
+func (p Palette60) StatusTone(tone StatusTone60) ToneColors60 {
+	highContrast := !p.HasSurfaceShadow && p.BorderSurface.Alpha >= 0.99
+	if tone == ToneNeutral {
+		bg := p.BgInset
+		border := BlendAlpha60(p.BorderSurface, p.BgSurface)
+		if highContrast {
+			border = p.BorderControl
+		}
+		return ToneColors60{
+			Foreground: p.TextSecondary,
+			Background: bg,
+			Border:     border,
+		}
+	}
+
+	var fg uint32
+	switch tone {
+	case ToneAccent:
+		fg = p.Accent
+	case ToneSuccess:
+		fg = p.SemHealth
+	case ToneWarning:
+		fg = p.SemWarning
+	case ToneCritical:
+		fg = p.SemCritical
+	default:
+		fg = p.TextSecondary
+	}
+
+	if highContrast {
+		return ToneColors60{
+			Foreground: fg,
+			Background: p.BgSurface,
+			Border:     fg,
+		}
+	}
+
+	bgAlpha := 0.10
+	if p.Dark {
+		bgAlpha = 0.13
+	}
+	bg := BlendAlpha60(AlphaColor60{RGB: fg, Alpha: bgAlpha}, p.BgSurface)
+	border := BlendAlpha60(AlphaColor60{RGB: fg, Alpha: 0.28}, p.BgSurface)
+	return ToneColors60{
+		Foreground: fg,
+		Background: bg,
+		Border:     border,
+	}
 }

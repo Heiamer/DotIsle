@@ -12,6 +12,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -305,13 +306,24 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 		t.Fatalf("devices toggle has non-visible bounds: %+v", devToggle.Bounds)
 	}
 	before := a.islandDraft.modules["devices"]
-	tt.ClickAt(devToggle.Bounds.X+devToggle.Bounds.W/2, devToggle.Bounds.Y+devToggle.Bounds.H/2)
+	var sentDeviceReminders *bool
+	a.onRequest = func(name string, value any) (map[string]any, error) {
+		if name == "update" {
+			if m, ok := value.(map[string]any); ok && m["key"] == "DeviceRemindersEnabled" {
+				if b, ok := m["value"].(bool); ok {
+					sentDeviceReminders = &b
+				}
+			}
+		}
+		return map[string]any{"success": true}, nil
+	}
+	tt.ClickAt(ui.Point{X: devToggle.Bounds.X + devToggle.Bounds.W/2, Y: devToggle.Bounds.Y + devToggle.Bounds.H/2})
 	tt.Frame()
 	if a.islandDraft.modules["devices"] == before {
 		t.Fatalf("clicking devices toggle did not flip draft state (remained %v)", before)
 	}
-	if !a.islandDraft.dirty {
-		t.Fatal("clicking devices toggle did not mark islandDraft dirty")
+	if sentDeviceReminders == nil || *sentDeviceReminders != !before {
+		t.Fatalf("clicking devices toggle did not immediately apply DeviceRemindersEnabled=%v (got %v)", !before, sentDeviceReminders)
 	}
 }
 
@@ -414,7 +426,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 
 			// 1. Overview page: verify completed todo check icon, calendar "today" badge, and seekbar knob pixels.
 			a.Page = PageOverview60
-			tt := ui.NewTester(a.view60, 1220, 1600)
+			tt := ui.NewTester(a.viewDynamic(a.view60), 1220, 1600)
 			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			tt.Frame()
 			tt.Frame()
@@ -504,7 +516,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 2. Settings panel (Window tab 4): verify Scheme high-contrast sync, primary "选择字体" button,
 			//    and tonal "关闭设置" button border in High Contrast mode.
 			a.openSettings(4)
-			ttSettings := ui.NewTester(a.view60, 1220, 2200)
+			ttSettings := ui.NewTester(a.viewDynamic(a.view60), 1220, 2200)
 			ttSettings.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttSettings.Frame()
 			ttSettings.Frame()
@@ -548,7 +560,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 2b. Settings Island Size tab (TabIslandFirst = 128, pages_island.go:137 -> default_style.go:122):
 			//     verify sliderVisual thumb uses s.OnPrimary (not hardcoded 0xFFFFFF) on tok.blue fill.
 			a.openSettings(TabIslandFirst)
-			ttIslandSettings := ui.NewTester(a.view60, 1220, 1600)
+			ttIslandSettings := ui.NewTester(a.viewDynamic(a.view60), 1220, 1600)
 			ttIslandSettings.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttIslandSettings.Frame()
 			ttIslandSettings.Frame()
@@ -567,7 +579,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			a.closeSettings()
 			a.Page = PageWidgets
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(0.5)))
-			ttWidgets := ui.NewTester(a.view60, 1220, 1400)
+			ttWidgets := ui.NewTester(a.viewDynamic(a.view60), 1220, 1400)
 			ttWidgets.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttWidgets.Frame()
 			ttWidgets.Frame()
@@ -600,7 +612,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 2d. Widgets page scrolled to gallery cards (Y=1080, desktop_apple.go):
 			//     verify enabled card "添加到桌面" buttons render tok.blue/tok.onBlue with WCAG text
 			//     contrast (>= 4.5:1 / >= 7.0:1) and opaque border in HighContrast mode.
-			a.Scroll[PageWidgets].Y = 1080
+			a.Scroll[PageWidgets].ScrollTo(0, 1080)
 			ttWidgets.Frame()
 			ttWidgets.Frame()
 			assertNoView60Panic(t, beforePanics)
@@ -637,10 +649,11 @@ func TestRenderedControlsContrast60(t *testing.T) {
 
 			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
 			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.
-			ttSwitch := ui.NewTester(func(c *ui.Context) {
-				root := ui.Box(c).Fill().Background(Col(tok.surface))
+			ttSwitch := ui.NewTester(func() {
+				// TODO(mygo 1.0): .Background(Col(tok.surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				root := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(tok.surface)))
 				root.Children(func() {
-					persistentSwitchRow60(c, &tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
+					persistentSwitchRow60(&tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
 				})
 			}, 460, 96)
 			ttSwitch.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
@@ -686,8 +699,8 @@ func TestCaptionButtons60OmitsMaximize(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60 = true
 	tok := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.captionButtons60(c, &tok, 1220)
+	tt := ui.NewTester(func() {
+		a.captionButtons60(&tok, 1220)
 	}, 1220, 64)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -717,8 +730,8 @@ func TestIslandModules60NativeToggleMapping(t *testing.T) {
 
 	a := applyTestApp60(t)
 	tok := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.islandModules60(c, &tok, 0, 0, 440, 380)
+	tt := ui.NewTester(func() {
+		a.islandModules60(&tok, 0, 0, 440, 380)
 	}, 460, 400)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -750,8 +763,8 @@ func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
 
 	// 1. Custom wallpaper section must return immediately without rendering controls.
 	var bgEndY float32
-	ttBg := ui.NewTester(func(c *ui.Context) {
-		bgEndY = a.backgroundSettingsBody(c, &a.Palette, 0, 20, 680)
+	ttBg := ui.NewTester(func() {
+		bgEndY = a.backgroundSettingsBody(&a.Palette, 0, 20, 680)
 	}, 720, 600)
 	ttBg.SetPreferences(ui.Preferences{ReduceMotion: true})
 	ttBg.Frame()
@@ -766,8 +779,8 @@ func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
 	}
 
 	// 2. Window settings must omit FontScope chips while keeping working IslandFontFamily picker.
-	ttWin := ui.NewTester(func(c *ui.Context) {
-		a.windowBody(c, &a.Palette, 0, 0, 680)
+	ttWin := ui.NewTester(func() {
+		a.windowBody(&a.Palette, 0, 0, 680)
 	}, 720, 1800)
 	ttWin.SetPreferences(ui.Preferences{ReduceMotion: true})
 	ttWin.Frame()
@@ -822,7 +835,7 @@ func TestHighContrastWiringAndOpaqueTokens60(t *testing.T) {
 	a.State["pendingPage"] = ""
 	a.settings()["DynamicColorHighContrast"] = false
 	beforePanics := view60PanicCount.Load()
-	tt := ui.NewTester(a.view60, 1220, 760)
+	tt := ui.NewTester(a.viewDynamic(a.view60), 1220, 760)
 	tt.SetPreferences(ui.Preferences{HighContrast: true, ReduceMotion: true})
 	tt.Frame()
 	assertNoView60Panic(t, beforePanics)

@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -64,18 +65,26 @@ func deckCardHeight(viewport float64) float64 {
 	return h
 }
 
+var (
+	deckSpring     appSpring
+	deckSpringInit bool
+)
+
 // homePage gives every page the same shell and content bounds, including empty pages.
-func (a *App) homePage(c *ui.Context, x, y, w, viewportH float32) {
+func (a *App) homePage(x, y, w, viewportH float32) {
+	c := ui.Current()
 	pages := a.scrollPages()
 	count := len(pages)
 	cardW := min(w, 980)
 	x += (w - cardW) / 2
 	h := float32(deckCardHeight(clipH + float64(ContentTop) + 24))
 
-	motion := ui.Box(c).Key("deck-motion").Width(0).Height(0).IgnoreInput(true)
-	spring := ui.Local(motion, "position", func() appSpring {
-		return appSpring{value: deckPos, target: deckPos, at: c.Now()}
-	})
+	ui.Box().Key("deck-motion").Style(s.Width(0), s.Height(0)).IgnoreInput(true)
+	if !deckSpringInit {
+		deckSpring = appSpring{value: deckPos, target: deckPos, at: c.Now()}
+		deckSpringInit = true
+	}
+	spring := &deckSpring
 	if deckSpringIdle {
 		deckTarget = deckPos
 		spring.jump(deckPos, c.Now())
@@ -84,7 +93,7 @@ func (a *App) homePage(c *ui.Context, x, y, w, viewportH float32) {
 		a.deckTo(deckSnap(deckTarget), false)
 	}
 	if deckTarget != deckSnap(deckTarget) {
-		c.After(160 * time.Millisecond)
+		c.After(160*time.Millisecond, a.requestRebuild)
 	}
 	reduced := a.reducedMotion()
 	if deckVel != 0 {
@@ -95,7 +104,7 @@ func (a *App) homePage(c *ui.Context, x, y, w, viewportH float32) {
 		deckPos = deckTarget
 		deckSpringIdle = true
 	} else {
-		c.AnimationFrame()
+		a.requestAnimFrame()
 	}
 	// Four persistent slots recycle offscreen. Their layer state must survive
 	// a ring seam instead of leaving new native textures for the next GC.
@@ -125,14 +134,18 @@ func (a *App) homePage(c *ui.Context, x, y, w, viewportH float32) {
 		if count == 1 {
 			identity = 0
 		}
-		card := ui.ButtonBase(c).Role(ui.RoleGroup).Key("deck-slot-"+itoa(identity)).Label("浏览"+overviewName(pages[i])+"卡片").Absolute().Left(x).Top(y).
-			Width(cardW).Height(h).Translate(0, float32(dy)).Hidden(hidden)
-		dragged := a.deckGesture(c, card, count, h)
-		if card.Clicked() && !dragged && math.Abs(d) >= .5 {
-			a.deckTo(float64(slot)*deckStep, false)
-		}
+		card := ui.ButtonBase().Role(ui.RoleGroup).Key("deck-slot-"+itoa(identity)).Label("浏览"+overviewName(pages[i])+"卡片").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(cardW), s.Height(h), s.X(0), s.Y(float32(dy))).Hidden(hidden)
+		wasDragged := a.deckGesture(card, count, h)
+		targetSlot := slot
+		dist := d
+		card.OnClick(func() {
+			if !wasDragged() && math.Abs(dist) >= .5 {
+				a.deckTo(float64(targetSlot)*deckStep, false)
+				a.requestAnimFrame()
+			}
+		})
 		if !hidden {
-			card.Children(func() { a.deckCard(c, pages[i], cardW, h, d) })
+			card.Children(func() { a.deckCard(pages[i], cardW, h, d) })
 		}
 	}
 }
@@ -142,44 +155,86 @@ func deckGeometry(d float64, h float32) (float64, float32) {
 	return d * (float64(h) + deckGap), h
 }
 
+var (
+	deckDragging     bool
+	deckMoved        bool
+	deckDragLastY    float32
+	deckDragLastTime float64
+	deckDragVy       float32
+)
+
 // The deck ancestor and card backgrounds accept drags; nested buttons retain
 // their own presses. Release projects a short fling and never selects a card.
-func (a *App) deckGesture(c *ui.Context, handle ui.Element, count int, h float32) bool {
-	_, dy, held := handle.Dragged()
+func (a *App) deckGesture(handle ui.Element, count int, h float32) func() bool {
+	c := ui.Current()
 	if count < 2 {
-		return false
+		return func() bool { return false }
 	}
 	factor := deckStep / (float64(h) + deckGap)
-	if held {
-		deckLastInput = c.Now()
-		if dy != 0 {
-			a.deckTo(deckPos-float64(dy)*factor, true)
-			c.AnimationFrame()
+	handle.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			deckDragging = true
+			deckMoved = false
+			deckDragLastY = ev.Window.Y
+			deckDragLastTime = ev.Time
+			deckDragVy = 0
+			deckLastInput = c.Now()
+		case ui.PointerMove:
+			if !deckDragging {
+				return
+			}
+			dy := ev.Window.Y - deckDragLastY
+			if dy != 0 {
+				deckMoved = true
+			}
+			if ev.Time > deckDragLastTime {
+				if dt := (ev.Time - deckDragLastTime) / 1000.0; dt > 0 {
+					deckDragVy = dy / float32(dt)
+				}
+			}
+			deckDragLastY = ev.Window.Y
+			deckDragLastTime = ev.Time
+			deckLastInput = c.Now()
+			if dy != 0 {
+				next := deckPos - float64(dy)*factor
+				deckPos, deckTarget, deckVel, deckSpringIdle = next, next, 0, true
+			}
+		case ui.PointerRelease:
+			if !deckDragging {
+				return
+			}
+			deckDragging = false
+			if deckMoved {
+				projection := clampF64(-float64(deckDragVy)*factor*.12, -deckStep, deckStep)
+				a.deckTo(deckSnap(deckPos+projection), false)
+				deckVel = clampF64(-float64(deckDragVy)*factor, -10000, 10000)
+				a.requestAnimFrame()
+			}
+		case ui.PointerCancel:
+			if !deckDragging {
+				return
+			}
+			deckDragging = false
+			a.deckTo(deckSnap(deckPos), false)
+			a.requestAnimFrame()
 		}
-	}
-	if _, vy, ended := handle.DragEnded(); ended {
-		projection := clampF64(-float64(vy)*factor*.12, -deckStep, deckStep)
-		a.deckTo(deckSnap(deckPos+projection), false)
-		deckVel = clampF64(-float64(vy)*factor, -10000, 10000)
-		c.AnimationFrame()
-		return true
-	}
-	if handle.PressCanceled() {
-		a.deckTo(deckSnap(deckPos), false)
-		c.AnimationFrame()
-		return true
-	}
-	return held
+	})
+	return func() bool { return deckDragging || deckMoved }
 }
 
-func (a *App) deckScroll(ev ui.InputEvent, h float32) bool {
-	if ev.Kind != ui.InputScroll {
-		return false
-	}
+func (a *App) deckScroll(ev ui.ScrollEvent, h float32) bool {
 	if len(a.scrollPages()) < 2 || ev.DY == 0 {
 		return true
 	}
-	deckLastInput = ev.Time
+	if !a.frameNow.IsZero() {
+		deckLastInput = a.frameNow
+	} else {
+		deckLastInput = time.Now()
+	}
 	if ev.Precise {
 		a.deckTo(deckPos+float64(ev.DY)*deckStep/(float64(h)+deckGap), true)
 	} else {
@@ -191,6 +246,7 @@ func (a *App) deckScroll(ev ui.InputEvent, h float32) bool {
 		center := deckSnap(deckPos)
 		a.deckTo(clampF64(deckSnap(from)+direction, center-2*deckStep, center+2*deckStep), false)
 	}
+	a.requestAnimFrame()
 	return true
 }
 
@@ -221,6 +277,7 @@ func clampF64(v, lo, hi float64) float64 {
 
 // deckTo moves the ring, snapping immediately when immediate is set.
 func (a *App) deckTo(target float64, immediate bool) {
+	deckDragging = false
 	deckTarget = target
 	if immediate {
 		deckPos = target
@@ -229,17 +286,17 @@ func (a *App) deckTo(target float64, immediate bool) {
 	} else {
 		deckSpringIdle = false
 	}
+	a.requestRebuild()
 }
 
 // The same complete card surface moves through the viewport; only the closest
 // page owns controls. Neighbour content remains visible without duplicate titles.
-func (a *App) deckCard(c *ui.Context, key string, w, h float32, d float64) {
-	a.overviewCardSurface(c, overviewRect{key, 0, 0, w, h})
-	ui.Box(c).Key("deck-body").Absolute().Left(0).Top(0).Width(w).Height(h).
-		ClipInset(0, 12, 12, 12, 0).
+func (a *App) deckCard(key string, w, h float32, d float64) {
+	a.overviewCardSurface(overviewRect{key, 0, 0, w, h})
+	ui.Box().Key("deck-body").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(w), s.Height(h), s.ClipInset(s.Inset{Top: 0, Right: 12, Bottom: 12, Left: 12, Radius: 0})).
 		IgnoreInput(math.Abs(d) >= .5).AccessHidden(math.Abs(d) >= .5).Children(func() {
-		ui.Box(c).Key("deck-content").Width(w).Height(h).Children(func() {
-			a.renderOverviewCardBody(c, overviewRect{key, 0, 0, w, h})
+		ui.Box().Key("deck-content").Style(s.Width(w), s.Height(h)).Children(func() {
+			a.renderOverviewCardBody(overviewRect{key, 0, 0, w, h})
 		})
 	})
 }

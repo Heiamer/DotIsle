@@ -71,9 +71,9 @@ func TestImAggregatorCard7PlatformsAndWeChatCompliance(t *testing.T) {
 		},
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		tokens := theme60(&app.Palette)
-		app.imAggregatorCard60(c, &tokens, 24, 24, 680)
+		app.imAggregatorCard60(&tokens, 24, 24, 680)
 	}, 960, 1100)
 	tester.Frame()
 

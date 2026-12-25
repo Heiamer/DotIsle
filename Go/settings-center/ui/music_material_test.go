@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -35,9 +36,9 @@ func TestAlbumMaterialHasNoWhiteCornerCrescents(t *testing.T) {
 	a := newTestApp(t)
 	a.State["musicPreview"] = map[string]any{"coverPath": "corner-fixture"}
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Absolute().Fill().Background(Col(0xf5f5f5))
-		a.overviewCardSurface(c, overviewRect{"music", 20, 20, 280, 264})
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(0xf5f5f5)))
+		a.overviewCardSurface(overviewRect{"music", 20, 20, 280, 264})
 	}, 320, 304)
 	tt.Frame()
 	// These pixels are inside the continuous curve, outside the old circular clip.

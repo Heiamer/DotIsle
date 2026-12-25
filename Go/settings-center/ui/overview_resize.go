@@ -2,6 +2,7 @@ package ui
 
 import (
 	"dotisle/settings/prefs"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"math"
 )
@@ -53,6 +54,7 @@ func (a *App) setOverviewView(view string) {
 	a.cancelOverviewGesture()
 	a.overview.edit = false
 	a.overview.config.View = view
+	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 	a.Scroll[PageHome] = ui.ScrollState{}
 	a.saveOverview()
 }
@@ -75,19 +77,20 @@ func (a *App) finishOverviewResize(commit bool) {
 	st.resizing = ""
 }
 
-func (a *App) overviewResizeHandle(c *ui.Context, r overviewRect, canvas float32) {
+func (a *App) overviewResizeHandle(r overviewRect, canvas float32) {
 	st, s := &a.overview, &a.Palette.Scheme
 	if !st.edit {
 		return
 	}
 	x, y := r.x+r.w-34, r.y+r.h-34
-	handle := ui.ButtonBase(c).Key("resize-" + r.key).Absolute().Left(x).Top(y).Width(34).Height(34).
-		Radius(12).Label("调整大小" + overviewName(r.key)).Cursor(ui.CursorResizeNWSE)
-	handle.HandleInput(func(ev ui.InputEvent) bool {
+	// TODO(mygo 1.0): .Left(x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Top(y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	handle := ui.ButtonBase().Key("resize-"+r.key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(34), style.Height(34), style.Radius(12), style.Cursor(style.CursorResizeNWSE)).Label("调整大小" + overviewName(r.key))
+	handle.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
-		case ui.InputPointerDown:
+		case ui.PointerPress:
 			if ev.Button != 0 || st.dragging != "" {
-				return false
+				return
 			}
 			st.resizing = r.key
 			st.resizeStartX = x + ev.X
@@ -95,30 +98,39 @@ func (a *App) overviewResizeHandle(c *ui.Context, r overviewRect, canvas float32
 			st.resizeInitialW, st.resizeInitialH = r.w, r.h
 			st.resizeW, st.resizeH = r.w, r.h
 			st.resizeCanvas = canvas
-			return false
-		case ui.InputPointerMove:
+		case ui.PointerMove:
 			if st.resizing != r.key {
-				return false
+				return
 			}
 			minimum := 3*(canvas+16)/float32(overviewColumns(canvas)) - 16
 			st.resizeW = max(minimum, min(canvas-r.x+st.resizeOrigin, st.resizeInitialW+x+ev.X-st.resizeStartX))
 			st.resizeH = max(overviewCardHeight, min(float32(560), st.resizeInitialH+y+ev.Y-st.resizeStartY))
-			return true
-		case ui.InputPointerUp:
+		case ui.PointerRelease:
 			if st.resizing == r.key {
-				a.finishOverviewResize(!ev.Canceled)
-				return false
+				a.finishOverviewResize(true)
+				a.requestRebuild()
+			}
+		case ui.PointerCancel:
+			if st.resizing == r.key {
+				a.finishOverviewResize(false)
+				a.requestRebuild()
 			}
 		}
-		return false
 	})
 	handle.Children(func() {
 		for i := 0; i < 3; i++ {
-			ui.Box(c).Absolute().Left(13 + float32(i)*4).Top(24 - float32(i)*4).Width(3).Height(3).Radius(1.5).Background(AlphaCol(s.OnSurface, .45)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Background(AlphaCol(s.OnSurface, .45)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(13+float32(i)*4), style.Top(24-float32(i)*4), style.Width(3), style.Height(3), style.Radius(1.5), style.Background(AlphaCol(s.OnSurface, .45))).IgnoreInput(true)
 		}
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.resizing == r.key {
-		ui.Box(c).Absolute().Left(r.x).Top(r.y).Width(st.resizeW).Height(st.resizeH).Radius(22).
-			Background(AlphaCol(s.Primary, .035)).Border(2, AlphaCol(s.Primary, .7)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(r.x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(r.y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(st.resizeW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Height(st.resizeH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(AlphaCol(s.Primary, .035)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(AlphaCol(s.Primary, .7)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(r.x), style.Top(r.y), style.Width(st.resizeW), style.Height(st.resizeH), style.Radius(22), style.Background(AlphaCol(s.Primary, .035)), style.BorderWidth(2), style.BorderColor(AlphaCol(s.Primary, .7))).IgnoreInput(true)
 	}
 }

@@ -181,11 +181,11 @@ func TestOverviewQuickCardNotificationKeyContract(t *testing.T) {
 	cy := btn.Bounds.Y + btn.Bounds.H/2
 
 	// First click: NotificationsEnabled was false -> must send NotificationsEnabled=true
-	tt.ClickAt(cx, cy)
+	tt.ClickAt(ui.Point{X: cx, Y: cy})
 	tt.Frame()
 
 	// Second click: NotificationsEnabled is now true -> must send NotificationsEnabled=false
-	tt.ClickAt(cx, cy)
+	tt.ClickAt(ui.Point{X: cx, Y: cy})
 	tt.Frame()
 
 	if len(updates) != 2 {
