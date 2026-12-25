@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dotisle/settings/diagnostics"
 )
 
 const maxBody = 48 << 10
@@ -36,6 +38,26 @@ type Server struct {
 	subMu                     sync.Mutex
 	subscribers               int
 	subObserver               func(bool)
+	diagMu                    sync.RWMutex
+	diagProvider              func() diagnostics.DiagnosticBundle
+}
+
+// SetDiagnosticsProvider registers a callback returning the current redacted
+// diagnostic bundle for GET /api/v1/diagnostics and /api/v1/diagnostics/export.
+func (s *Server) SetDiagnosticsProvider(fn func() diagnostics.DiagnosticBundle) {
+	s.diagMu.Lock()
+	s.diagProvider = fn
+	s.diagMu.Unlock()
+}
+
+func (s *Server) currentDiagnostics() (diagnostics.DiagnosticBundle, bool) {
+	s.diagMu.RLock()
+	fn := s.diagProvider
+	s.diagMu.RUnlock()
+	if fn == nil {
+		return diagnostics.DiagnosticBundle{}, false
+	}
+	return fn(), true
 }
 
 func Start(data string, bridge Bridge) (*Server, error) {
@@ -142,7 +164,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		send(w, 200, map[string]any{"apiVersion": 1, "commands": featureCommands,
-			"endpoints": []string{"GET /api/v1/capabilities", "GET /api/v1/status", "GET /api/v1/state", "POST /api/v1/display", "DELETE /api/v1/display/{id}", "POST /api/v1/commands/{name}", "GET /api/v1/ws"},
+			"endpoints": []string{"GET /api/v1/capabilities", "GET /api/v1/status", "GET /api/v1/state", "GET /api/v1/diagnostics", "GET /api/v1/diagnostics/export", "POST /api/v1/display", "DELETE /api/v1/display/{id}", "POST /api/v1/commands/{name}", "GET /api/v1/ws"},
 			"display": map[string]any{
 				"maxItems": 16, "ttlSeconds": []int{1, 3600}, "defaultTtlSeconds": 15,
 				"fields":  []string{"id", "title", "detail", "ttlSeconds", "activate", "icon", "progress", "indeterminate", "link", "url", "path", "options", "buttons"},
@@ -161,6 +183,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/v1/status":
 		if method(http.MethodGet) {
 			s.call(w, r, "apiDisplayStatus", nil)
+		}
+	case path == "/api/v1/diagnostics":
+		if method(http.MethodGet) {
+			s.serveDiagnostics(w)
+		}
+	case path == "/api/v1/diagnostics/export":
+		if method(http.MethodGet) {
+			s.serveDiagnosticsExport(w, r)
 		}
 	case path == "/api/v1/display":
 		if method(http.MethodPost) {
@@ -227,7 +257,12 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, name string, value
 	}
 	reply, err := s.bridge(name, value)
 	if err != nil {
-		fail(w, 503, "native connection unavailable or reply lost")
+		connErr := diagnostics.ClassifyConnError(err, name, "localapi", time.Now())
+		send(w, 503, map[string]any{
+			"success": false,
+			"error":   "native connection unavailable or reply lost",
+			"connErr": connErr,
+		})
 		return
 	}
 	if reply["success"] != true {
@@ -239,4 +274,50 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, name string, value
 		return
 	}
 	send(w, 200, reply)
+}
+
+func (s *Server) serveDiagnostics(w http.ResponseWriter) {
+	bundle, ok := s.currentDiagnostics()
+	if !ok {
+		bundle = diagnostics.BuildBundle(diagnostics.BundleInput{})
+	}
+	send(w, 200, map[string]any{
+		"success":     true,
+		"diagnostics": bundle,
+	})
+}
+
+func (s *Server) serveDiagnosticsExport(w http.ResponseWriter, r *http.Request) {
+	bundle, ok := s.currentDiagnostics()
+	if !ok {
+		bundle = diagnostics.BuildBundle(diagnostics.BundleInput{})
+	}
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "zip"
+	}
+	switch format {
+	case "json":
+		raw, err := diagnostics.ExportJSON(bundle)
+		if err != nil {
+			fail(w, 500, "failed to export diagnostics json")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="dotisle-diagnostics.json"`)
+		w.WriteHeader(200)
+		_, _ = w.Write(raw)
+	case "zip":
+		raw, err := diagnostics.ExportZIP(bundle)
+		if err != nil {
+			fail(w, 500, "failed to export diagnostics zip")
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="dotisle-diagnostics.zip"`)
+		w.WriteHeader(200)
+		_, _ = w.Write(raw)
+	default:
+		fail(w, 400, "unsupported diagnostics export format (use zip or json)")
+	}
 }

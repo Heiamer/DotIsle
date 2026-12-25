@@ -20,6 +20,7 @@
 #include "notification_inbox.h"
 #include "ipc_snapshot_cache.h"
 #include "async_telemetry.h"
+#include "diagnostics_core.h"
 #include "module_management.h"
 #include "module_inspect.h"
 #include <map>
@@ -143,6 +144,10 @@ private:
     }
     Array monitors;
     Text selected = L"music", preferred, error, pendingPage, noticeKind, shelfPrevSelected;
+    diagnostics::ErrorRingBuffer errorRing{64};
+    void recordRuntimeError(diagnostics::ErrorCategory category, std::string_view code, View message, View context = {});
+    Array recentErrorsJson() const;
+    Object errorSummaryJson() const;
     bool shelfDragHover = false;
     std::shared_ptr<const Artwork> lastCoverArt;
     std::shared_ptr<const Artwork> requestedCoverArt;

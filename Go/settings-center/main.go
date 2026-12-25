@@ -12,6 +12,7 @@ import (
 
 	"dotisle/settings/consent"
 	"dotisle/settings/desktop"
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"dotisle/settings/localapi"
 	"dotisle/settings/lyrics"
@@ -108,11 +109,17 @@ func main() {
 		Data:               data,
 		StartupRecovery:    startupRec,
 		StartupRecoveryErr: startupRecErr,
+		ConnTracker:        diagnostics.NewConnStatusTracker(),
+		ErrorRing:          diagnostics.NewErrorRingBuffer(64),
 		Shell60:            true,
 		Page:               ui.PageOverview60,
 		SettingsTab:        ui.TabRoot,
 		EnableCityPrompt:   true,
 	}
+	if prefsLoadErr != nil {
+		app.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_STARTUP_LOAD_FAILED", prefsLoadErr.Error(), "startup")
+	}
+	app.SyncPrefsDiagnostics()
 	app.LoadStartupSettings()
 	defer app.StopMail()
 
@@ -133,6 +140,7 @@ func main() {
 				return nil, err
 			}
 			srv.SetSubscriberObserver(pumpCtrl.SetHasSubscribers)
+			srv.SetDiagnosticsProvider(app.BuildDiagnosticBundle)
 			return srv, nil
 		},
 	}
@@ -216,10 +224,10 @@ func main() {
 				if initial.Err == "" {
 					watchOwner(initial.ProcessID)
 					publishAPI(initial)
-					app.ApplyPacket(cloneSnapshot(initial.Raw), true, "")
+					app.ApplyPacketWithError(cloneSnapshot(initial.Raw), true, "", nil)
 					startupMark("first-state")
 				} else {
-					app.ApplyPacket(nil, false, initial.Err)
+					app.ApplyPacketWithError(nil, false, initial.Err, initial.ConnError)
 				}
 			}
 		default:
@@ -255,11 +263,11 @@ func main() {
 						return
 					}
 					if st.Err != "" {
-						app.ApplyPacket(nil, false, st.Err)
+						app.ApplyPacketWithError(nil, false, st.Err, st.ConnError)
 					} else {
 						watchOwner(st.ProcessID)
 						publishAPI(st)
-						app.ApplyPacket(cloneSnapshot(st.Raw), true, "")
+						app.ApplyPacketWithError(cloneSnapshot(st.Raw), true, "", nil)
 						if firstState {
 							startupMark("first-state")
 							firstState = false

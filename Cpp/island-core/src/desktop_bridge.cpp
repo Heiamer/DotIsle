@@ -1,6 +1,7 @@
 #include "widget_grid.h"
 #include "desktop_widget_scheduler.h"
 #include "d2d_layered_util.h"
+#include "desktop_widget_sync.h"
 #include "desktop_render_cache.h"
 #include "handles.h"
 #include "utf8_util.h"
@@ -2910,17 +2911,24 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         }
         const uint32_t tileCols[4]{c.blue, c.green, kOrange, kPurple};
         const wchar_t* tileGlyphs[4]{L"grid", L"folder", L"note", L"spark"};
+        std::wstring gridModeRaw = safeField(d.config, L"caption");
+        if (gridModeRaw.empty()) gridModeRaw = safeField(d.config, L"gridMode");
+        const int gridSide = desktop_widget::resolveAppFolderGridSide(gridModeRaw);
+        const int totalSlots = gridSide * gridSide;
         auto drawCluster = [&](float ox, float oy, float boxSide) {
-            const float gap = 8.f;
-            const float cell = (boxSide - gap) * 0.5f;
-            for (int i = 0; i < 4; ++i) {
-                float tx = ox + static_cast<float>(i % 2) * (cell + gap);
-                float ty = oy + static_cast<float>(i / 2) * (cell + gap);
+            const float gap = gridSide >= 3 ? 5.f : 8.f;
+            const float cell = (boxSide - gap * static_cast<float>(gridSide - 1)) / static_cast<float>(gridSide);
+            const float radius = gridSide >= 3 ? 9.f : 14.f;
+            for (int i = 0; i < totalSlots; ++i) {
+                float tx = ox + static_cast<float>(i % gridSide) * (cell + gap);
+                float ty = oy + static_cast<float>(i / gridSide) * (cell + gap);
                 bool hasItem = static_cast<uint32_t>(i) < count;
-                brush->SetColor(D2D1::ColorF(hasItem ? tileCols[i] : c.pillBg, hasItem ? 0.20f : c.pillBgAlpha));
-                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + cell, ty + cell), 14.f, 14.f), brush);
-                drawGlyph(d2d, rt, brush, tileGlyphs[i], tx + cell * 0.5f, ty + cell * 0.5f, cell * 0.38f,
-                          hasItem ? tileCols[i] : c.textSecondary, hasItem ? 1.f : c.textSecondaryAlpha);
+                const uint32_t col = tileCols[static_cast<size_t>(i % 4)];
+                const wchar_t* glyph = tileGlyphs[static_cast<size_t>(i % 4)];
+                brush->SetColor(D2D1::ColorF(hasItem ? col : c.pillBg, hasItem ? 0.20f : c.pillBgAlpha));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + cell, ty + cell), radius, radius), brush);
+                drawGlyph(d2d, rt, brush, glyph, tx + cell * 0.5f, ty + cell * 0.5f, cell * 0.38f,
+                          hasItem ? col : c.textSecondary, hasItem ? 1.f : c.textSecondaryAlpha);
             }
         };
         if (isSmall) {
@@ -3477,7 +3485,13 @@ struct WidgetWindow {
     std::vector<WidgetWindow*>* peers = nullptr;
     bool needsPlacement = true;
     bool autoPlace = true;
+    bool hasSavedCoords = false;
     POINT saved{LONG_MIN,LONG_MIN};
+    std::wstring targetDisplay;
+    std::wstring savedDisplay;
+    std::wstring stackId;
+    int stackOrder = 0;
+    bool stackVisible = true;
     RECT workArea{};
     SIZE pixels() const {
         const float eff = effectiveScale();
@@ -3513,13 +3527,16 @@ struct WidgetWindow {
     }
 };
 
-void sendWidgetCommand(View command, const Object& value) {
+bool sendWidgetCommand(View command, const Object& value) {
     Object request;
     request.SetNamedValue(L"command",str(command));
     request.SetNamedValue(L"value",value);
     auto message = wideToUtf8(request.Stringify()) + "\n";
     DWORD written = 0;
-    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),message.data(),static_cast<DWORD>(message.size()),&written,nullptr);
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (out == nullptr || out == INVALID_HANDLE_VALUE) return false;
+    if (!WriteFile(out, message.data(), static_cast<DWORD>(message.size()), &written, nullptr)) return false;
+    return written == static_cast<DWORD>(message.size());
 }
 
 void toggleNoise(const Text& id) {
@@ -3709,17 +3726,20 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
             value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
             value.SetNamedValue(L"revision",widget.timer.Lookup(L"revision"));
             value.SetNamedValue(L"action",str(L"toggle"));
-            return sendWidgetCommand(L"timerAction",value);
+            sendWidgetCommand(L"timerAction",value);
+            return;
         }
         auto timer=Object::Parse(LR"({"mode":"pomodoro","rounds":1,"rest":300})");
         auto seconds=num(reading(widget.config,L"minutes",25)*60);
         timer.SetNamedValue(L"focus",seconds);
         timer.SetNamedValue(L"duration",seconds);
-        return sendWidgetCommand(L"timerCreate",timer);
+        sendWidgetCommand(L"timerCreate",timer);
+        return;
     }
     if (choice>=18 && choice<=20) {
         value.SetNamedValue(L"action",str(choice==18 ? L"previous" : choice==19 ? L"toggle" : L"next"));
-        return sendWidgetCommand(L"media",value);
+        sendWidgetCommand(L"media",value);
+        return;
     }
 }
 
@@ -3822,10 +3842,17 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
             value.SetNamedValue(L"action",str(L"todoEdit"));
             value.SetNamedValue(L"id",str(L""));
         }
-        return sendWidgetCommand(L"settings",value);
+        sendWidgetCommand(L"settings",value);
+        return;
     }
-    if (choice==2) return sendWidgetCommand(L"weatherRefresh",value);
-    if (choice==3) return sendWidgetCommand(L"hydrationRecord",value);
+    if (choice==2) {
+        sendWidgetCommand(L"weatherRefresh",value);
+        return;
+    }
+    if (choice==3) {
+        sendWidgetCommand(L"hydrationRecord",value);
+        return;
+    }
     if (choice==4 || choice==5) {
         SYSTEMTIME now{};
         GetLocalTime(&now);
@@ -3840,7 +3867,8 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     if (choice>=11 && choice<=13) {
         value.SetNamedValue(L"step",num(choice==11 ? 10 : choice==12 ? 0 : 5));
         value.SetNamedValue(L"mute",flag(choice==13));
-        return sendWidgetCommand(L"widgetVolume",value);
+        sendWidgetCommand(L"widgetVolume",value);
+        return;
     }
     if (choice==24 || (choice>=100 && choice<=108)) {
         if (choice>=100) target=items.GetStringAt(choice-100);
@@ -3856,7 +3884,10 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         value.SetNamedValue(L"x",num(widget.x));
         value.SetNamedValue(L"y",num(widget.y));
     }
-    if (choice==38) return sendWidgetCommand(L"widgetRemove",value);
+    if (choice==38) {
+        sendWidgetCommand(L"widgetRemove",value);
+        return;
+    }
     if (choice>=300) {
         value.SetNamedValue(L"scale",num((choice-200)/100.));
         value.SetNamedValue(L"opacity",num(widget.opacity));
@@ -3900,6 +3931,52 @@ std::vector<mm_runtime::MonitorGeometry> enumerateWidgetMonitors() {
     return list;
 }
 
+std::vector<desktop_widget::WidgetDisplayDescriptor> enumerateWidgetDisplayDescriptors(const Object& parsedRoot) {
+    std::vector<desktop_widget::WidgetDisplayDescriptor> list;
+    std::unordered_map<std::string, std::string> deviceToId;
+    if (parsedRoot) {
+        if (auto dispArr = namedArr(parsedRoot, L"displays")) {
+            for (uint32_t i = 0; i < dispArr.Size(); ++i) {
+                if (dispArr.GetAt(i).ValueType() != JsonValueType::Object) continue;
+                auto dObj = dispArr.GetObjectAt(i);
+                const std::string dev = wideToUtf8(safeField(dObj, L"device"));
+                const std::string id = wideToUtf8(safeField(dObj, L"id"));
+                if (!dev.empty() && !id.empty()) {
+                    deviceToId[dev] = id;
+                }
+            }
+        }
+    }
+    struct EnumCtx {
+        std::vector<desktop_widget::WidgetDisplayDescriptor>* out;
+        const std::unordered_map<std::string, std::string>* deviceToId;
+    } ctx{&list, &deviceToId};
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR mon, HDC, LPRECT, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<EnumCtx*>(lp);
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(mon, &info)) {
+            desktop_widget::WidgetDisplayDescriptor d{};
+            d.device = wideToUtf8(info.szDevice);
+            if (auto it = c->deviceToId->find(d.device); it != c->deviceToId->end()) {
+                d.id = it->second;
+            } else {
+                d.id = d.device;
+            }
+            d.workArea = {info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom};
+            d.monitorBounds = {info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom};
+            d.primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            UINT dx = 96, dy = 96;
+            if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+                d.dpi = mm_runtime::sanitizeDpi(dx);
+            }
+            c->out->push_back(std::move(d));
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return list;
+}
+
 void positionWidget(WidgetWindow& widget, RECT rect, bool save) {
     widget.x = rect.left;
     widget.y = rect.top;
@@ -3915,7 +3992,10 @@ void positionWidget(WidgetWindow& widget, RECT rect, bool save) {
     position.SetNamedValue(L"id",str(widget.id));
     position.SetNamedValue(L"x",num(widget.x));
     position.SetNamedValue(L"y",num(widget.y));
-    sendWidgetCommand(L"widgetUpdate",position);
+    if (!sendWidgetCommand(L"widgetUpdate",position)) {
+        widget.needsPlacement = true;
+        widget.dirty = true;
+    }
     widget.autoPlace = false;
 }
 
@@ -4086,7 +4166,11 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (self->x!=self->dragStartWin.x || self->y!=self->dragStartWin.y) {
                 try {
                     std::vector<RECT> occupied;
-                    for (auto* peer : *self->peers) if (peer != self) occupied.push_back(peer->bounds());
+                    for (auto* peer : *self->peers) {
+                        if (peer != self && desktop_widget::widgetOccupiesCollisionSlot(peer->stackVisible)) {
+                            occupied.push_back(peer->bounds());
+                        }
+                    }
                     const auto size = self->pixels();
                     const auto work = availableSpace(self->x + size.cx/2,self->y + size.cy/2);
                     const UINT targetDpi = monitorDpiForPoint(self->x + size.cx/2, self->y + size.cy/2);
@@ -4433,9 +4517,39 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         std::map<std::wstring, std::unique_ptr<WidgetWindow>> windows;
         std::vector<WidgetWindow*> peers;
         std::vector<desktop_widget::WidgetScheduleEntry> scheduleEntries;
+        desktop_widget::WidgetPositionPersistQueue persistQueue{250};
         uint64_t seenVersion = 0;
         uint64_t historyGeneration = 0;
         Object parsedRoot{nullptr};
+
+        auto flushPositionEntries = [&](const std::vector<desktop_widget::PendingWidgetPosition>& entries, std::uint64_t nowMs) {
+            for (const auto& entry : entries) {
+                std::wstring wid = utf8ToWide(reinterpret_cast<const uint8_t*>(entry.id.data()), entry.id.size());
+                Object position;
+                position.SetNamedValue(L"id", str(wid));
+                position.SetNamedValue(L"x", num(entry.x));
+                position.SetNamedValue(L"y", num(entry.y));
+                if (!entry.displayId.empty()) {
+                    Object dispPos;
+                    std::wstring wdisp = utf8ToWide(reinterpret_cast<const uint8_t*>(entry.displayId.data()), entry.displayId.size());
+                    dispPos.SetNamedValue(L"display", str(wdisp));
+                    position.SetNamedValue(L"displayPosition", dispPos);
+                }
+                const bool wrote = sendWidgetCommand(L"widgetUpdate", position);
+                if (!desktop_widget::persistWriteCommitted(wrote)) {
+                    persistQueue.enqueue(entry.id, entry.x, entry.y, entry.displayId, nowMs);
+                    if (auto wit = windows.find(wid); wit != windows.end()) {
+                        wit->second->needsPlacement = true;
+                        wit->second->dirty = true;
+                    }
+                    continue;
+                }
+                // Do not mark saved/hasSavedCoords here. The host may still reject
+                // widgetUpdate (invalidSettings / pipe error after the stdout write).
+                // Snapshot acknowledgeSaved is the source of truth; until then the
+                // next sync re-enqueues if placed coordinates still differ.
+            }
+        };
 
         auto syncWidgets = [&](bool forceRepaint) -> std::uint32_t {
             bool snapshotUpdated = false;
@@ -4486,8 +4600,11 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             }
             std::map<std::wstring, bool> alive;
             peers.clear();
+            const ULONGLONG syncNowMs = GetTickCount64();
             if (widgetSystemOn) {
+                const auto displayDescriptors = enumerateWidgetDisplayDescriptors(parsedRoot);
                 auto arr = namedArr(parsedRoot, L"desktopWidgets");
+                std::vector<desktop_widget::SmartStackMember> stackMembers;
                 for (uint32_t i = 0; arr && i < arr.Size(); ++i) {
                     if (arr.GetAt(i).ValueType() != JsonValueType::Object) continue;
                     auto item = arr.GetObjectAt(i);
@@ -4503,6 +4620,15 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     resolveWidgetSize(kind,size);
                     auto [w, h] = widgetDimensions(size);
                     auto cfg = namedObj(item, L"config");
+                    std::wstring nextDisplay;
+                    if (auto dp = namedObj(item, L"displayPosition")) {
+                        nextDisplay = safeField(dp, L"display");
+                    }
+                    std::wstring nextStackId = safeField(item, L"stackId");
+                    int nextStackOrder = static_cast<int>(std::lround(item.GetNamedNumber(L"stackOrder", 0.0)));
+                    stackMembers.push_back(desktop_widget::SmartStackMember{
+                        wideToUtf8(id), wideToUtf8(nextStackId), nextStackOrder, false
+                    });
 
                     auto it = windows.find(id);
                     if (it == windows.end()) {
@@ -4518,14 +4644,28 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         ww->scale=scale;
                         ww->x=static_cast<int>(item.GetNamedNumber(L"x",24));
                         ww->y=static_cast<int>(item.GetNamedNumber(L"y",24));
+                        ww->targetDisplay = nextDisplay;
+                        ww->savedDisplay = nextDisplay;
+                        ww->stackId = nextStackId;
+                        ww->stackOrder = nextStackOrder;
                         ww->dpi = monitorDpiForPoint(ww->x, ww->y);
                         const auto initPx = ww->pixels();
-                        const auto monitors = enumerateWidgetMonitors();
-                        const auto clamped = mm_runtime::clampWindowRectToMonitors(
-                            {ww->x, ww->y, ww->x + initPx.cx, ww->y + initPx.cy}, monitors, false);
-                        ww->x = clamped.left;
-                        ww->y = clamped.top;
-                        ww->dpi = monitorDpiForPoint(ww->x, ww->y);
+                        if (!nextDisplay.empty()) {
+                            const auto targetMatch = desktop_widget::resolveTargetMonitorMatch(
+                                displayDescriptors, wideToUtf8(nextDisplay), ww->x, ww->y);
+                            if (desktop_widget::shouldProjectOntoSavedMonitor(wideToUtf8(nextDisplay), targetMatch)) {
+                                desktop_widget::projectPointIntoWorkArea(
+                                    ww->x, ww->y, initPx.cx, initPx.cy, targetMatch.monitor->workArea);
+                                ww->dpi = targetMatch.monitor->dpi;
+                            }
+                        } else {
+                            const auto monitors = enumerateWidgetMonitors();
+                            const auto clamped = mm_runtime::clampWindowRectToMonitors(
+                                {ww->x, ww->y, ww->x + initPx.cx, ww->y + initPx.cy}, monitors, false);
+                            ww->x = clamped.left;
+                            ww->y = clamped.top;
+                            ww->dpi = monitorDpiForPoint(ww->x, ww->y);
+                        }
                         ww->peers = &peers;
                         ww->dirty = true;
                         const auto createPx = ww->pixels();
@@ -4551,6 +4691,18 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             it->second->w = w;
                             it->second->h = h;
                             it->second->scale = scale;
+                            it->second->dirty = true;
+                        }
+                        if (it->second->targetDisplay != nextDisplay) {
+                            it->second->targetDisplay = nextDisplay;
+                            it->second->savedDisplay = nextDisplay;
+                            it->second->needsPlacement = true;
+                            it->second->dirty = true;
+                        }
+                        if (it->second->stackId != nextStackId || it->second->stackOrder != nextStackOrder) {
+                            it->second->stackId = nextStackId;
+                            it->second->stackOrder = nextStackOrder;
+                            it->second->needsPlacement = true;
                             it->second->dirty = true;
                         }
                         it->second->config = cfg;
@@ -4595,17 +4747,28 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         widget.timer = timer;
                     }
                     peers.push_back(&widget);
+                    const bool hasXY = item.HasKey(L"x") && item.HasKey(L"y");
                     const POINT saved{static_cast<long>(item.GetNamedNumber(L"x",24)),
                                       static_cast<long>(item.GetNamedNumber(L"y",24))};
-                    if (!widget.dragging && (saved.x != widget.saved.x || saved.y != widget.saved.y)) {
+                    persistQueue.acknowledgeSaved(wideToUtf8(widget.id), saved.x, saved.y, wideToUtf8(nextDisplay));
+                    if (!widget.dragging && (saved.x != widget.saved.x || saved.y != widget.saved.y || widget.hasSavedCoords != hasXY)) {
                         widget.saved = saved;
+                        widget.hasSavedCoords = hasXY;
                         widget.x = saved.x;
                         widget.y = saved.y;
                         widget.needsPlacement = true;
-                        widget.autoPlace = !(item.HasKey(L"x") && item.HasKey(L"y"));
+                        widget.autoPlace = !hasXY;
                     }
                     if (!widget.dragging) {
-                        auto area = availableSpace(widget.x,widget.y);
+                        RECT area = availableSpace(widget.x,widget.y);
+                        if (!widget.targetDisplay.empty()) {
+                            const auto targetMatch = desktop_widget::resolveTargetMonitorMatch(
+                                displayDescriptors, wideToUtf8(widget.targetDisplay), widget.x, widget.y);
+                            if (targetMatch.monitor) {
+                                area = {targetMatch.monitor->workArea.left, targetMatch.monitor->workArea.top,
+                                        targetMatch.monitor->workArea.right, targetMatch.monitor->workArea.bottom};
+                            }
+                        }
                         const UINT curDpi = monitorDpiForPoint(widget.x, widget.y);
                         if (curDpi != widget.dpi) {
                             widget.dpi = curDpi;
@@ -4613,6 +4776,21 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             widget.dirty = true;
                         }
                         widget.needsPlacement |= !EqualRect(&area,&widget.workArea);
+                    }
+                }
+                const auto stackDecisions = desktop_widget::resolveSmartStackVisibility(stackMembers);
+                for (auto* widget : peers) {
+                    const std::string utf8Id = wideToUtf8(widget->id);
+                    bool visible = true;
+                    if (auto sit = stackDecisions.find(utf8Id); sit != stackDecisions.end()) {
+                        visible = sit->second.visible;
+                    }
+                    if (widget->stackVisible != visible) {
+                        widget->stackVisible = visible;
+                        if (widget->hwnd) {
+                            ShowWindow(widget->hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+                        }
+                        if (visible) widget->dirty = true;
                     }
                 }
                 // Reserve locked and settled windows before placing new or resized cards.
@@ -4624,20 +4802,42 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 std::stable_sort(peers.begin(),peers.end(),[&](auto* a,auto* b) { return priority(a) < priority(b); });
                 std::vector<RECT> occupied;
                 for (auto* widget : peers) {
+                    if (!widget->stackVisible) continue;
                     if (!widget->dragging && widget->needsPlacement) {
-                        auto rect = widget_grid::place(availableSpace(widget->x,widget->y),{widget->x,widget->y},
+                        RECT workRect = availableSpace(widget->x, widget->y);
+                        const std::string savedTargetDisplay = wideToUtf8(widget->targetDisplay);
+                        const auto targetMatch = desktop_widget::resolveTargetMonitorMatch(
+                            displayDescriptors, savedTargetDisplay, widget->x, widget->y);
+                        if (targetMatch.monitor) {
+                            workRect = {targetMatch.monitor->workArea.left, targetMatch.monitor->workArea.top,
+                                        targetMatch.monitor->workArea.right, targetMatch.monitor->workArea.bottom};
+                            const auto px = widget->pixels();
+                            if (desktop_widget::shouldProjectOntoSavedMonitor(savedTargetDisplay, targetMatch)) {
+                                desktop_widget::projectPointIntoWorkArea(
+                                    widget->x, widget->y, px.cx, px.cy, targetMatch.monitor->workArea);
+                            }
+                        }
+                        const std::string persistDispId = desktop_widget::persistableDisplayId(savedTargetDisplay, targetMatch);
+                        auto rect = widget_grid::place(workRect,{widget->x,widget->y},
                             widget->pixels(),widget->effectiveScale(),occupied,widget->autoPlace,widget->locked);
                         positionWidget(*widget,rect,false);
+                        if (desktop_widget::shouldPersistPlacedPosition(
+                                rect.left, rect.top, widget->saved.x, widget->saved.y,
+                                widget->hasSavedCoords, persistDispId, wideToUtf8(widget->savedDisplay))) {
+                            persistQueue.enqueue(wideToUtf8(widget->id), rect.left, rect.top, persistDispId, syncNowMs);
+                        }
                         widget->needsPlacement = false;
                         widget->autoPlace = false;
                         widget->dirty = true;
                     }
                     occupied.push_back(widget->bounds());
                 }
+                flushPositionEntries(persistQueue.collectDue(syncNowMs), syncNowMs);
             }
 
             for (auto it = windows.begin(); it != windows.end();) {
                 if (!alive.contains(it->first)) {
+                    persistQueue.remove(wideToUtf8(it->first));
                     if (editor.widget==it->second.get() && editor.window) DestroyWindow(editor.window);
                     if (noiseOwner==it->first) toggleNoise(noiseOwner);
                     it = windows.erase(it);
@@ -4661,7 +4861,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
             if (wic && d2d && fonts.dw) {
                 for (auto& [id, ww] : windows) {
-                    if (!ww->hwnd) continue;
+                    if (!ww->hwnd || !ww->stackVisible) continue;
                     const bool flipActive = !ww->previousClock.empty();
                     const std::uint64_t renderHash = computeWidgetRenderHash(*ww, parsedRoot, wdRoot, clockNow, historyGeneration);
                     const bool needPaint = desktop_widget::shouldRepaintWidget(
@@ -4720,12 +4920,17 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
             SYSTEMTIME afterSt{};
             GetLocalTime(&afterSt);
+            const std::uint64_t afterTickMs = GetTickCount64();
             desktop_widget::LocalClockTime afterNow{
                 afterSt.wYear, afterSt.wMonth, afterSt.wDay,
                 afterSt.wHour, afterSt.wMinute, afterSt.wSecond, afterSt.wMilliseconds,
-                GetTickCount64()
+                afterTickMs
             };
-            return desktop_widget::computeDesktopWaitTimeoutMs(scheduleEntries, afterNow);
+            const std::uint32_t schedWait = desktop_widget::computeDesktopWaitTimeoutMs(scheduleEntries, afterNow);
+            if (auto persistWait = persistQueue.nextWaitMs(afterTickMs)) {
+                return std::min(schedWait, *persistWait);
+            }
+            return schedWait;
         };
 
         while (!g_stop.load(std::memory_order_acquire)) {
@@ -4747,6 +4952,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             }
         }
 
+        flushPositionEntries(persistQueue.flushAll(), GetTickCount64());
         if (editor.window) DestroyWindow(editor.window);
         if (!noiseOwner.empty()) toggleNoise(noiseOwner);
         history={};
