@@ -46,6 +46,7 @@ struct CalendarSource {
     std::string username;
     bool enabled = true;
     bool hasCredential = false;
+    bool operator==(const CalendarSource&) const noexcept = default;
 };
 
 struct CalendarEvent {
@@ -218,6 +219,7 @@ public:
         const std::filesystem::path& dataDir,
         int64_t nowSec);
     CalendarSyncSnapshot snapshot(const CalendarConfig& cfg, int64_t nowSec) const;
+    uint64_t snapshotRevision() const noexcept { return stateRev_.load(std::memory_order_acquire); }
     std::optional<CalendarCountdown> activeCountdown(const CalendarConfig& cfg, int64_t nowSec) const;
     void removeSource(const std::string& sourceId, const std::filesystem::path& dataDir);
     void stop();
@@ -240,6 +242,7 @@ private:
     uint64_t latestGen_ = 0;
     bool stopping_ = false;
     std::atomic<bool> pending_{false};
+    std::atomic<uint64_t> stateRev_{1};
     std::atomic<int64_t> nextPollSec_{0};
     int64_t lastPollSec_ = 0;
     DnsResolverFn customDns_;

@@ -1160,6 +1160,62 @@ static void checkBackupResetAndClipboardSync() {
     DestroyWindow(host);
 }
 
+static void checkIpcSnapshotCacheAndAsyncTelemetry() {
+    auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "ipc snapshot cache test host");
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.ipc_cache";
+        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        Model model(server, host);
+
+        Object s1;
+        model.snapshot(s1);
+        auto d1 = model.perfDiagnostics();
+        const double todosAfter1 = d1.GetNamedNumber(L"todosRebuilds", -1);
+        const double rulesAfter1 = d1.GetNamedNumber(L"rulesRebuilds", -1);
+        const double timersAfter1 = d1.GetNamedNumber(L"timersRebuilds", -1);
+        const double notifsAfter1 = d1.GetNamedNumber(L"notificationsRebuilds", -1);
+        expect(todosAfter1 == 1.0 && rulesAfter1 == 1.0 && timersAfter1 == 1.0 && notifsAfter1 == 1.0,
+               "first snapshot builds each collection list once");
+
+        // 连续多次未变更快照：各集合缓存全部命中，不重复 Stringify+Parse
+        for (int i = 0; i < 8; ++i) {
+            Object sx;
+            model.snapshot(sx);
+        }
+        auto d2 = model.perfDiagnostics();
+        expect(d2.GetNamedNumber(L"todosRebuilds", -1) == 1.0, "repeated unchanged snapshots hit todos list cache");
+        expect(d2.GetNamedNumber(L"rulesRebuilds", -1) == 1.0, "repeated unchanged snapshots hit rules list cache");
+        expect(d2.GetNamedNumber(L"timersRebuilds", -1) == 1.0, "repeated unchanged snapshots hit timers list cache");
+        expect(d2.GetNamedNumber(L"notificationsRebuilds", -1) == 1.0, "repeated unchanged snapshots hit notifications list cache");
+
+        // 变更待办：仅 todos 重建次数递增并立即在快照中可见，rules/timers/notifications 保持缓存命中
+        Object addTodo;
+        addTodo.SetNamedValue(L"title", str(L"缓存失效验证待办"));
+        addTodo.SetNamedValue(L"date", str(L"2026-12-25"));
+        addTodo.SetNamedValue(L"time", str(L"09:30"));
+        addTodo.SetNamedValue(L"repeat", str(L"none"));
+        Object addResp;
+        addResp.SetNamedValue(L"success", flag(true));
+        model.dispatch(L"todoSave", addTodo, addResp);
+
+        Object s3;
+        model.snapshot(s3);
+        auto todos = s3.GetNamedArray(L"todos");
+        expect(todos.Size() == 1 && field(todos.GetObjectAt(0), L"title") == L"缓存失效验证待办",
+               "todoSave immediately reflected in next snapshot");
+        auto d3 = model.perfDiagnostics();
+        expect(d3.GetNamedNumber(L"todosRebuilds", -1) >= 2.0, "todos cache invalidated after todoSave");
+        expect(d3.GetNamedNumber(L"rulesRebuilds", -1) == 1.0, "rules cache untouched by todoSave");
+        expect(d3.GetNamedNumber(L"timersRebuilds", -1) == 1.0, "timers cache untouched by todoSave");
+        expect(d3.GetNamedNumber(L"notificationsRebuilds", -1) == 1.0, "notifications cache untouched by todoSave");
+        expect(d3.GetNamedNumber(L"telemetryAsyncDispatches", 0) >= 1.0, "metrics dispatched asynchronously");
+    }
+    DestroyWindow(host);
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -1181,6 +1237,7 @@ int main() {
         checkSettingsGuardAndMigration();
         checkSessionAndExplorerLifecycle();
         checkBackupResetAndClipboardSync();
+        checkIpcSnapshotCacheAndAsyncTelemetry();
     } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
       catch (const winrt::hresult_error& error) { std::fprintf(stderr,"%s\n",winrt::to_string(error.message()).c_str()); return 1; }
       catch (const wchar_t* error) { std::fwprintf(stderr,L"%ls\n",error); return 1; }
