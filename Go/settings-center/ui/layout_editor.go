@@ -429,6 +429,7 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 	}
 	knob := ui.SliderBase(st.sig, lo, hi).Style(style.Position(style.Absolute), style.Left(x), style.Top(y+24), style.Width(w), style.Height(28)).Label("布局" + label).
 		Disabled(e.Pending).DimDisabled(false).FocusRing(false)
+	app := currentBuildApp
 	knob.OnPointer(func(ev ui.PointerEvent) {
 		if e.Pending || ev.Button != 0 {
 			return
@@ -452,6 +453,9 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 				e.refresh()
 				if layoutJSON(e.Draft) != st.Before {
 					e.record(st.Before)
+				}
+				if app != nil {
+					app.Refresh()
 				}
 			}
 		}

@@ -209,7 +209,7 @@ func Button(p *Palette, label string, x, y, w, h float32, text, iconName string,
 	}
 	pressMotion(p, &e, enabled)
 	if enabled && onClick != nil {
-		e.OnClick(onClick)
+		e.OnClick(wrapClick(onClick))
 	}
 	e.Children(func() {
 		if iconName != "" {
@@ -258,7 +258,7 @@ func IconButton(p *Palette, label string, x, y, w, h float32, iconName string, f
 	}
 	pressMotion(p, &e, enabled)
 	if enabled && onClick != nil {
-		e.OnClick(onClick)
+		e.OnClick(wrapClick(onClick))
 	}
 	e.Children(func() {
 		ui.Icon(Symbol(iconName)).Style(style.FontSize(18), style.TextColor(Col(fgRGB)))
@@ -293,7 +293,7 @@ func Chip(p *Palette, label string, x, y, w, h float32, text string, selected bo
 	}
 	hoverLayer(&e, bg, s.OnSurface, true)
 	if onClick != nil {
-		e.OnClick(onClick)
+		e.OnClick(wrapClick(onClick))
 	}
 	e.Children(func() {
 		t := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(14), style.FixedLineHeight(LineHeight(14)), style.TextColor(fg), style.SingleLine(true))
@@ -337,7 +337,7 @@ func Switch(p *Palette, label string, x, y float32, on bool, onClick func()) *ui
 		hoverLayer(&e, Col(track), s.OnSurface, true)
 	}
 	if onClick != nil {
-		e.OnClick(onClick)
+		e.OnClick(wrapClick(onClick))
 	}
 	thumbOffset := float32(0)
 	if on {

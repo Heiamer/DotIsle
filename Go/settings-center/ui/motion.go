@@ -26,8 +26,13 @@ func entranceMotion(p *Palette, e *ui.Element, distance float32, duration time.D
 // Popovers have a new overlay parent, so seed their pose explicitly rather
 // than relying on a Transition whose parent has not appeared yet.
 func popoverMotion(p *Palette, e *ui.Element) {
-	progress := appTweenValue(*e, "popover-entered", 0, 1, motionStandard, p.ReducedMotion)
-	e.Style(style.X(0), style.Y(8*(1-progress)), style.Scale(.985+.015*progress))
+	if p != nil && p.ReducedMotion {
+		return
+	}
+	e.Style(
+		style.Enter(style.Y(8), style.Scale(.985)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	)
 }
 
 func pressMotion(p *Palette, e *ui.Element, enabled bool) {
