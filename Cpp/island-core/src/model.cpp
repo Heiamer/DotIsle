@@ -4387,8 +4387,10 @@ void Model::tick() {
             }
         }
     }
-    const bool imDisplaySuppressed = server.locked || server.fullscreen || server.fullscreenSuppressed;
-    imAggregator.setDisplaySuppressed(server.locked, server.fullscreen || server.fullscreenSuppressed);
+    const bool imLocked = server.locked.load();
+    const bool imFullscreenSuppressed = server.fullscreenSuppressed.load();
+    const bool imDisplaySuppressed = imLocked || imFullscreenSuppressed;
+    imAggregator.setDisplaySuppressed(imLocked, imFullscreenSuppressed);
     while (!notifications.imSignals.empty()) {
         auto ev = std::move(notifications.imSignals.front());
         notifications.imSignals.pop_front();
