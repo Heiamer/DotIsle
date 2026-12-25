@@ -125,7 +125,7 @@ jobs:
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-release-build'
           cmake -S $cpp -B $bld -A x64
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
-          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test render_lifecycle_test
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
           ctest --test-dir $bld -C Release --output-on-failure --timeout 90
           if ($LASTEXITCODE -ne 0) { throw 'CTest Release failed' }
@@ -183,7 +183,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO" `
             -DCMAKE_SHARED_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO"
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
-          cmake --build $bld --config Release --parallel --target LyricIsland dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test render_lifecycle_test
+          cmake --build $bld --config Release --parallel --target LyricIsland dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ ASan build failed' }
           $asanDll = 'clang_rt.asan_dynamic-x86_64.dll'
           $asanFound = $null
