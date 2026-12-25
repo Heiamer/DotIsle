@@ -82,46 +82,61 @@ func TestShell60SettingsSearchRoutingAndNoHijack132(t *testing.T) {
 
 func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
 	RegisterFonts()
-	a := newTestApp(t)
-	a.Shell60 = true
-	a.State["pendingPage"] = ""
-	a.Page = PageOverview60
-	a.openSettings(TabRoot)
 
-	tt := ui.NewTester(a.viewDynamic(func() {
-		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			a.settingsPanelView(1024, 720)
-		})
-	}), 1024, 720)
-	tt.Frame()
+	t.Run("clicking search result 播放器与同步 keeps tab 132 in PageSettings", func(t *testing.T) {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.State["pendingPage"] = ""
+		a.Page = PageOverview60
+		a.openSettings(TabRoot)
 
-	// Searching for "播放器与同步" (tab 132) and clicking result stays in PageSettings tab 132.
-	if err := tt.Click("搜索设置"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("播放器与同步")
-	tt.Frame()
-	if err := tt.Click("设置搜索结果 播放器与同步"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.Page != PageSettings || a.SettingsTab != 132 {
-		t.Fatalf("clicking search result 播放器与同步 under Shell60: got (page=%d, tab=%d), want (PageSettings=%d, 132)",
-			a.Page, a.SettingsTab, PageSettings)
-	}
+		tt := ui.NewTester(a.viewDynamic(func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.settingsPanelView(1024, 720)
+			})
+		}), 1024, 720)
+		tt.Frame()
 
-	// Searching for "布局编辑器" (tab 135) and pressing Enter routes to PageIsland60 + islandBaseTab == 4.
-	if err := tt.Click("搜索设置"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("布局编辑器")
-	tt.Frame()
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if a.Page != PageIsland60 || a.islandBaseTab != 4 {
-		t.Fatalf("pressing Enter on search 布局编辑器 under Shell60: got (page=%d, baseTab=%d), want (PageIsland60=%d, 4)",
-			a.Page, a.islandBaseTab, PageIsland60)
-	}
+		if err := tt.Click("搜索设置"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("播放器与同步")
+		tt.Frame()
+		if err := tt.Click("设置搜索结果 播放器与同步"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.Page != PageSettings || a.SettingsTab != 132 {
+			t.Fatalf("clicking search result 播放器与同步 under Shell60: got (page=%d, tab=%d), want (PageSettings=%d, 132)",
+				a.Page, a.SettingsTab, PageSettings)
+		}
+	})
+
+	t.Run("pressing Enter on search 布局编辑器 routes to PageIsland60 tab 4", func(t *testing.T) {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.State["pendingPage"] = ""
+		a.Page = PageOverview60
+		a.openSettings(TabRoot)
+
+		tt := ui.NewTester(a.viewDynamic(func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.settingsPanelView(1024, 720)
+			})
+		}), 1024, 720)
+		tt.Frame()
+
+		if err := tt.Click("搜索设置"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("布局编辑器")
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if a.Page != PageIsland60 || a.islandBaseTab != 4 {
+			t.Fatalf("pressing Enter on search 布局编辑器 under Shell60: got (page=%d, baseTab=%d), want (PageIsland60=%d, 4)",
+				a.Page, a.islandBaseTab, PageIsland60)
+		}
+	})
 }
 
 func TestOnLayoutEditorAndPreviewLifecycleInShell60(t *testing.T) {
