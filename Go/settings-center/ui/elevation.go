@@ -1,6 +1,9 @@
 package ui
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 type surfaceElevation uint8
 
@@ -13,7 +16,7 @@ const (
 
 // Shadows are static GPU primitives; elevation follows the top-left 32deg natural daylight.
 func elevationStyle(e *ui.Element, p *Palette, level surfaceElevation) {
-	e.NoShadow()
+	e.Style(style.Shadow(style.BoxShadow{}))
 	shadowRGB := uint32(0x1E293B)
 	contact, ambient := .055, .085
 	if p != nil && p.Dark {
@@ -22,16 +25,24 @@ func elevationStyle(e *ui.Element, p *Palette, level surfaceElevation) {
 	}
 	switch level {
 	case elevationControl:
-		e.Shadow(0, 1, 2, 0, AlphaCol(shadowRGB, contact)).
-			Shadow(0, 3, 8, -2, AlphaCol(shadowRGB, ambient*0.5))
+		e.Style(style.Shadow(
+			style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(shadowRGB, contact)},
+			style.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: -2, Color: AlphaCol(shadowRGB, ambient*0.5)},
+		))
 	case elevationCard:
-		e.Shadow(0, 1, 3, 0, AlphaCol(shadowRGB, contact)).
-			Shadow(1, 10, 26, -8, AlphaCol(shadowRGB, ambient))
+		e.Style(style.Shadow(
+			style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(shadowRGB, contact)},
+			style.BoxShadow{X: 1, Y: 10, Blur: 26, Spread: -8, Color: AlphaCol(shadowRGB, ambient)},
+		))
 	case elevationPopover:
-		e.Shadow(0, 3, 8, -1, AlphaCol(shadowRGB, contact*1.4)).
-			Shadow(1, 18, 42, -8, AlphaCol(shadowRGB, ambient*1.55))
+		e.Style(style.Shadow(
+			style.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: -1, Color: AlphaCol(shadowRGB, contact*1.4)},
+			style.BoxShadow{X: 1, Y: 18, Blur: 42, Spread: -8, Color: AlphaCol(shadowRGB, ambient*1.55)},
+		))
 	case elevationDialog:
-		e.Shadow(0, 4, 12, -1, AlphaCol(shadowRGB, contact*1.65)).
-			Shadow(2, 26, 64, -10, AlphaCol(shadowRGB, ambient*1.90))
+		e.Style(style.Shadow(
+			style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -1, Color: AlphaCol(shadowRGB, contact*1.65)},
+			style.BoxShadow{X: 2, Y: 26, Blur: 64, Spread: -10, Color: AlphaCol(shadowRGB, ambient*1.90)},
+		))
 	}
 }

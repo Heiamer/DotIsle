@@ -8,66 +8,67 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 const overviewCardHeight float32 = 264
 
-func (a *App) renderOverviewCard(c *ui.Context, r overviewRect) {
-	a.overviewCardSurface(c, r)
-	a.renderOverviewCardBody(c, r)
+func (a *App) renderOverviewCard(r overviewRect) {
+	a.overviewCardSurface(r)
+	a.renderOverviewCardBody(r)
 }
 
 // A scrolling page owns its shell; nested information tiles still use the
 // complete renderer above, so their individual surfaces remain intact.
-func (a *App) renderOverviewCardBody(c *ui.Context, r overviewRect) {
+func (a *App) renderOverviewCardBody(r overviewRect) {
 	if strings.HasPrefix(r.key, "plugin:") {
-		a.pluginCard(c, r)
+		a.pluginCard(r)
 		return
 	}
 	if overviewIsMore(r.key) {
-		a.overviewMore(c, r)
+		a.overviewMore(r)
 		return
 	}
 	if r.h < 180 {
-		Label(c, overviewName(r.key), r.x+20, r.y+20, 14, a.Palette.Scheme.OnSurface, true, r.w-40)
+		Label(overviewName(r.key), r.x+20, r.y+20, 14, a.Palette.Scheme.OnSurface, true, r.w-40)
 		return
 	}
 	switch r.key {
 	case "aiQuota":
-		a.dashboardQuota(c, r)
+		a.dashboardQuota(r)
 	case "music":
 		previous := a.Palette
 		a.Palette = a.musicCardPalette()
 		defer func() { a.Palette = previous }()
-		a.dashboardMusic(c, r)
+		a.dashboardMusic(r)
 	case "widget:system":
-		a.dashboardSystem(c, r)
+		a.dashboardSystem(r)
 	case "focus":
-		a.dashboardFocus(c, r)
+		a.dashboardFocus(r)
 	case "todos":
-		a.dashboardTodos(c, r)
+		a.dashboardTodos(r)
 	case "quick":
-		a.dashboardQuick(c, r)
+		a.dashboardQuick(r)
 	case "clock":
-		a.overviewClock(c, r)
+		a.overviewClock(r)
 	case "information":
-		a.overviewInformation(c, r)
+		a.overviewInformation(r)
 	default:
-		a.overviewExtra(c, r)
+		a.overviewExtra(r)
 	}
 }
 
-func (a *App) cardHeader(c *ui.Context, r overviewRect, title string) {
+func (a *App) cardHeader(r overviewRect, title string) {
 	s := &a.Palette.Scheme
 	if r.w >= 620 {
-		overviewText(c, title, r.x+overviewInset, r.y+20, r.w-160, overviewTitle, s.OnSurface, 1)
+		overviewText(title, r.x+overviewInset, r.y+20, r.w-160, overviewTitle, s.OnSurface, 1)
 		return
 	}
-	Label(c, title, r.x+20, r.y+18, 15, s.OnSurface, true, r.w-80)
+	Label(title, r.x+20, r.y+18, 15, s.OnSurface, true, r.w-80)
 }
 
-func cardBadge(c *ui.Context, p *Palette, text string, x, y, w float32, active bool) {
+func cardBadge(p *Palette, text string, x, y, w float32, active bool) {
 	bg := AlphaCol(0x111827, 0.05)
 	fg := p.Scheme.OnSurfaceVariant
 	if p.Dark {
@@ -83,23 +84,23 @@ func cardBadge(c *ui.Context, p *Palette, text string, x, y, w float32, active b
 			fg = p.Scheme.Primary
 		}
 	}
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(24).Radius(12).Background(bg).IgnoreInput(true)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(24), style.Radius(12), style.Background(bg)).IgnoreInput(true)
 	if active {
-		ui.Box(c).Absolute().Left(x + 9).Top(y + 9.5).Width(5).Height(5).Radius(2.5).Background(Col(0x10B981)).IgnoreInput(true)
-		CenteredText(c, text, x+6, y, w-6, 24, 10, fg, true).IgnoreInput(true)
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+9), style.Top(y+9.5), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(Col(0x10B981))).IgnoreInput(true)
+		CenteredText(text, x+6, y, w-6, 24, 10, fg, true).IgnoreInput(true)
 		return
 	}
-	CenteredText(c, text, x, y, w, 24, 10, fg, true).IgnoreInput(true)
+	CenteredText(text, x, y, w, 24, 10, fg, true).IgnoreInput(true)
 }
 
-func (a *App) dashboardMusic(c *ui.Context, r overviewRect) {
+func (a *App) dashboardMusic(r overviewRect) {
 	if expandedOverview(r) {
-		a.expandedMusic(c, r)
+		a.expandedMusic(r)
 		return
 	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(c, r, "音乐")
+	a.cardHeader(r, "音乐")
 	status := "未播放"
 	if a.hasTrack() {
 		status = "已暂停"
@@ -107,13 +108,16 @@ func (a *App) dashboardMusic(c *ui.Context, r overviewRect) {
 			status = "播放中"
 		}
 	}
-	cardBadge(c, p, status, x+w-84, y+14, 64, a.playing())
+	cardBadge(p, status, x+w-84, y+14, 64, a.playing())
 	cover, tx, titleSize := float32(64), float32(100), float32(18)
 	if w < 360 {
 		cover, tx, titleSize = 44, 76, 15
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bmp := a.coverBitmap(); bmp != nil {
-		ui.Image(c, bmp).Absolute().Left(x + 20).Top(y + 52).Width(cover).Height(cover).Fit(ui.Cover).Radius(12)
+		// TODO(mygo 1.0): .Left(x + 20) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(y + 52) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Image(bmp).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+52), style.Width(cover), style.Height(cover), style.Radius(12))
 	} else {
 		coverBg := AlphaCol(0x111827, 0.045)
 		coverBorder := AlphaCol(0x111827, 0.06)
@@ -121,16 +125,17 @@ func (a *App) dashboardMusic(c *ui.Context, r overviewRect) {
 			coverBg = AlphaCol(0xFFFFFF, 0.07)
 			coverBorder = AlphaCol(0xFFFFFF, 0.09)
 		}
-		ui.Box(c).Absolute().Left(x+20).Top(y+52).Width(cover).Height(cover).Radius(12).
-			Background(coverBg).Border(1, coverBorder)
-		Icon(c, "music_note", x+20+(cover-24)/2, y+52+(cover-24)/2, 24, s.OnSurfaceVariant)
+		// TODO(mygo 1.0): .Left(x + 20) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(y + 52) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+52), style.Width(cover), style.Height(cover), style.Radius(12), style.Background(coverBg), style.BorderWidth(1), style.BorderColor(coverBorder))
+		Icon("music_note", x+20+(cover-24)/2, y+52+(cover-24)/2, 24, s.OnSurfaceVariant)
 	}
 	title, artist := a.trackTitle(), a.trackArtist()
 	if !a.hasTrack() {
 		title, artist = "还没有播放音乐", "打开播放器后自动连接"
 	}
-	Label(c, title, x+tx, y+55, titleSize, s.OnSurface, true, w-tx-20)
-	Label(c, artist, x+tx, y+84, 11, s.OnSurfaceVariant, false, w-tx-20)
+	Label(title, x+tx, y+55, titleSize, s.OnSurface, true, w-tx-20)
+	Label(artist, x+tx, y+84, 11, s.OnSurfaceVariant, false, w-tx-20)
 	lyric := stateString(a.lyricFrame(), "", "currentLine")
 	if lyric == "" {
 		lyric = "等待歌词"
@@ -138,36 +143,36 @@ func (a *App) dashboardMusic(c *ui.Context, r overviewRect) {
 			lyric = "播放器就绪后，歌曲与歌词会同步到这里"
 		}
 	}
-	Label(c, lyric, x+20, y+127, 13, s.OnSurfaceVariant, false, w-40)
-	Label(c, stateString(a.lyricFrame(), "", "currentTranslation"), x+20, y+148, 10, s.OnSurfaceVariant, false, w-40)
+	Label(lyric, x+20, y+127, 13, s.OnSurfaceVariant, false, w-40)
+	Label(stateString(a.lyricFrame(), "", "currentTranslation"), x+20, y+148, 10, s.OnSurfaceVariant, false, w-40)
 	fraction, duration := a.mediaFraction()
-	Seekbar(c, p, "播放进度", x+20, y+r.h-98, w-40, 20, fraction, stateBool(a.State, "canSeek"), func(f float64) { a.seekTo(f, duration) })
-	Label(c, formatTimerTime(int64(a.interpolatedPosition())), x+20, y+r.h-79, 10, s.OnSurfaceVariant, false, 48)
-	Label(c, formatTimerTime(int64(duration)), x+w-62, y+r.h-79, 10, s.OnSurfaceVariant, false, 44)
-	a.dashboardTransport(c, x+(w-172)/2, y+r.h-56)
+	Seekbar(p, "播放进度", x+20, y+r.h-98, w-40, 20, fraction, stateBool(a.State, "canSeek"), func(f float64) { a.seekTo(f, duration) })
+	Label(formatTimerTime(int64(a.interpolatedPosition())), x+20, y+r.h-79, 10, s.OnSurfaceVariant, false, 48)
+	Label(formatTimerTime(int64(duration)), x+w-62, y+r.h-79, 10, s.OnSurfaceVariant, false, 44)
+	a.dashboardTransport(x+(w-172)/2, y+r.h-56)
 }
 
-func (a *App) dashboardTransport(c *ui.Context, x, y float32) {
+func (a *App) dashboardTransport(x, y float32) {
 	p := &a.Palette
 	enabled := a.hasTrack()
-	IconButton(c, p, "上一首", x, y+2, 40, 40, "skip_previous", false, enabled, func() { a.mediaCommand("previous") })
+	IconButton(p, "上一首", x, y+2, 40, 40, "skip_previous", false, enabled, func() { a.mediaCommand("previous") })
 	icon, label := "play_arrow", "开始播放"
 	if a.playing() {
 		icon, label = "pause", "暂停播放"
 	}
-	IconButton(c, p, label, x+64, y, 44, 44, icon, true, enabled, func() { a.mediaCommand("toggle") })
-	IconButton(c, p, "下一首", x+132, y+2, 40, 40, "skip_next", false, enabled, func() { a.mediaCommand("next") })
+	IconButton(p, label, x+64, y, 44, 44, icon, true, enabled, func() { a.mediaCommand("toggle") })
+	IconButton(p, "下一首", x+132, y+2, 40, 40, "skip_next", false, enabled, func() { a.mediaCommand("next") })
 }
 
-func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
+func (a *App) dashboardFocus(r overviewRect) {
 	if expandedOverview(r) {
-		a.expandedFocus(c, r)
+		a.expandedFocus(r)
 		return
 	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(c, r, "专注计时")
-	IconButton(c, p, "打开全部计时", x+w-50, y+10, 32, 32, "timer", false, true, func() { a.navigate(PageFocus) })
+	a.cardHeader(r, "专注计时")
+	IconButton(p, "打开全部计时", x+w-50, y+10, 32, 32, "timer", false, true, func() { a.navigate(PageFocus) })
 	var timer *goTimer
 	if items := a.timerItems(); len(items) > 0 {
 		timer = &items[0]
@@ -189,8 +194,10 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 	if p.HighContrast {
 		ringInk, ringTrack = s.Primary, mix(s.Container, s.OnSurface, .08)
 	}
-	ui.Box(c).Absolute().Left(x + w - 76).Top(y + 56).Width(56).Height(56).Radius(28).Background(ringWell).IgnoreInput(true)
-	widgetCircle(c, x+w-74, y+58, 52, progress, ringInk, ringTrack)
+	// TODO(mygo 1.0): .Left(x + w - 76) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Top(y + 56) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-76), style.Top(y+56), style.Width(56), style.Height(56), style.Radius(28), style.Background(ringWell)).IgnoreInput(true)
+	widgetCircle(x+w-74, y+58, 52, progress, ringInk, ringTrack)
 	ringLabel := "就绪"
 	if timer != nil {
 		if progress > 0 {
@@ -199,9 +206,9 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 			ringLabel = "进行"
 		}
 	}
-	CenteredText(c, ringLabel, x+w-74, y+73, 52, 20, 10, s.OnSurfaceVariant, true).IgnoreInput(true)
-	Label(c, clock, x+20, y+52, 42, s.OnSurface, true, w-106)
-	Label(c, detail, x+22, y+110, 11.5, s.OnSurfaceVariant, false, w-44)
+	CenteredText(ringLabel, x+w-74, y+73, 52, 20, 10, s.OnSurfaceVariant, true).IgnoreInput(true)
+	Label(clock, x+20, y+52, 42, s.OnSurface, true, w-106)
+	Label(detail, x+22, y+110, 11.5, s.OnSurfaceVariant, false, w-44)
 	if timer == nil {
 		trayBg := AlphaCol(0x111827, 0.04)
 		trayRim := AlphaCol(0x111827, 0.06)
@@ -209,32 +216,42 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 			trayBg = AlphaCol(0xFFFFFF, 0.055)
 			trayRim = AlphaCol(0xFFFFFF, 0.08)
 		}
-		ui.Box(c).Absolute().Left(x+20).Top(y+144).Width(w-40).Height(38).Radius(19).
-			Background(trayBg).Border(1, trayRim).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(x + 20) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(y + 144) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(w - 40) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+144), style.Width(w-40), style.Height(38), style.Radius(19), style.Background(trayBg), style.BorderWidth(1), style.BorderColor(trayRim)).IgnoreInput(true)
 		chipW := (w - 48) / 3
 		for i, minutes := range []int{15, 25, 45} {
 			xx := x + 24 + float32(i)*chipW
 			selected := deckMinutes == minutes
-			button := ui.ButtonBase(c).Absolute().Left(xx).Top(y + 148).Width(chipW).Height(30).Radius(15).
-				Label(fmt.Sprintf("概览专注 %d 分钟", minutes)).Cursor(ui.CursorPointer)
-			bg, fg := ui.Transparent, s.OnSurfaceVariant
+			// TODO(mygo 1.0): .Left(xx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(y + 148) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(chipW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			button := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(xx), style.Top(y+148), style.Width(chipW), style.Height(30), style.Radius(15), style.Cursor(style.CursorPointer)).Label(fmt.Sprintf("概览专注 %d 分钟", minutes))
+			bg, fg := style.Transparent, s.OnSurfaceVariant
 			if selected {
 				if p.HighContrast {
 					bg, fg = Col(mix(s.Container, s.Primary, .12)), s.Primary
 				} else if p.Dark {
 					bg, fg = AlphaCol(0xFFFFFF, 0.16), 0xFFFFFF
-					button.Border(1, AlphaCol(0xFFFFFF, 0.18)).Shadow(0, 1, 3, 0, AlphaCol(0x000000, 0.25))
+					// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+					// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					button.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.18))).Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, 0.25)}))
 				} else {
 					bg, fg = Col(0xFFFFFF), 0x16181D
-					button.Border(1, AlphaCol(0x111827, 0.08)).Shadow(0, 1, 3, 0, AlphaCol(0x111827, 0.10))
+					// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+					// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					button.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(0x111827, 0.08))).Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x111827, 0.10)}))
 				}
 			}
-			button.Background(bg)
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			button.Style(style.Background(bg))
 			hoverLayer(&button, bg, s.OnSurface, true)
-			if button.Clicked() {
+			// TODO(mygo 1.0): this handler changes deckMinutes, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			button.OnClick(func() {
 				deckMinutes = minutes
-			}
-			button.Children(func() { CenteredText(c, fmt.Sprintf("%d 分钟", minutes), 0, 0, chipW, 30, 12, fg, selected) })
+			})
+			button.Children(func() { CenteredText(fmt.Sprintf("%d 分钟", minutes), 0, 0, chipW, 30, 12, fg, selected) })
 		}
 	}
 	label, icon := "开始专注", "play_arrow"
@@ -250,7 +267,7 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 			label = "再来一轮"
 		}
 	}
-	Button(c, p, "专注主操作", x+20, y+r.h-56, w-40, 40, label, icon, false, a.Connected, func() {
+	Button(p, "专注主操作", x+20, y+r.h-56, w-40, 40, label, icon, false, a.Connected, func() {
 		if timer == nil {
 			a.command("timerCreate", a.quickFocusValue())
 			return
@@ -259,19 +276,19 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 	})
 }
 
-func (a *App) dashboardTodos(c *ui.Context, r overviewRect) {
+func (a *App) dashboardTodos(r overviewRect) {
 	if r.w >= 620 && a.pendingTodos() == 0 {
-		a.overviewEmpty(c, r, false)
+		a.overviewEmpty(r, false)
 		return
 	}
 	if expandedOverview(r) {
-		a.expandedTodos(c, r)
+		a.expandedTodos(r)
 		return
 	}
 	p := &a.Palette
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(c, r, "待办事项")
-	IconButton(c, p, "添加待办", x+w-50, y+10, 32, 32, "add", false, true, func() { a.openTodoDialog("") })
+	a.cardHeader(r, "待办事项")
+	IconButton(p, "添加待办", x+w-50, y+10, 32, 32, "add", false, true, func() { a.openTodoDialog("") })
 	today, _ := a.todoNow()
 	items := a.todoItems()
 	slices.SortStableFunc(items, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
@@ -282,26 +299,26 @@ func (a *App) dashboardTodos(c *ui.Context, r overviewRect) {
 		}
 	}
 	if len(pending) == 0 {
-		a.todoAgendaEmpty(c, r)
+		a.todoAgendaEmpty(r)
 	}
 	rows := int((r.h - 100) / 64)
 	for i, item := range pending {
 		if i >= rows {
 			break
 		}
-		a.todoAgendaRow(c, item, i, x+10, y+48+float32(i)*64, w-20, 58, i == 0, false)
+		a.todoAgendaRow(item, i, x+10, y+48+float32(i)*64, w-20, 58, i == 0, false)
 	}
-	widgetTextAction(c, p, "概览全部待办", "全部待办 · "+itoa(len(pending)), x+22, y+r.h-40, w-44, func() { a.navigate(PageTodos) })
+	widgetTextAction(p, "概览全部待办", "全部待办 · "+itoa(len(pending)), x+22, y+r.h-40, w-44, func() { a.navigate(PageTodos) })
 }
 
-func (a *App) dashboardQuick(c *ui.Context, r overviewRect) {
+func (a *App) dashboardQuick(r overviewRect) {
 	if expandedOverview(r) {
-		a.expandedQuick(c, r)
+		a.expandedQuick(r)
 		return
 	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(c, r, "快捷设置")
+	a.cardHeader(r, "快捷设置")
 	rows := []struct {
 		title, detail, icon string
 		on                  bool
@@ -311,6 +328,7 @@ func (a *App) dashboardQuick(c *ui.Context, r overviewRect) {
 		{"勿扰模式", "暂停通知提醒", "volume_up", a.notificationsPaused(), func() { a.pushNative("PauseNotifications", !a.notificationsPaused()) }},
 		{"深色外观", "控制中心显示主题", "dark_mode", a.Palette.Dark, a.toggleDark},
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, row := range rows {
 		top := y + 52 + float32(i)*66
 		rowBg := AlphaCol(0x111827, 0.032)
@@ -327,8 +345,10 @@ func (a *App) dashboardQuick(c *ui.Context, r overviewRect) {
 				rowRim = AlphaCol(0xFFFFFF, 0.16)
 			}
 		}
-		ui.Box(c).Absolute().Left(x+14).Top(top).Width(w-28).Height(58).Radius(16).
-			Background(rowBg).Border(1, rowRim).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(x + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(top) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(w - 28) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+14), style.Top(top), style.Width(w-28), style.Height(58), style.Radius(16), style.Background(rowBg), style.BorderWidth(1), style.BorderColor(rowRim)).IgnoreInput(true)
 		bg := AlphaCol(0x111827, 0.055)
 		fg := s.OnSurfaceVariant
 		if p.Dark {
@@ -343,10 +363,12 @@ func (a *App) dashboardQuick(c *ui.Context, r overviewRect) {
 				bg, fg = Col(0x16181D), 0xFFFFFF
 			}
 		}
-		ui.Box(c).Absolute().Left(x + 24).Top(top + 12).Width(34).Height(34).Radius(12).Background(bg).IgnoreInput(true)
-		Icon(c, row.icon, x+32, top+20, 18, fg)
-		Label(c, row.title, x+68, top+10, 13.5, s.OnSurface, true, w-146)
-		Label(c, row.detail, x+68, top+32, 10.5, s.OnSurfaceVariant, false, w-146)
-		Switch(c, p, row.title, x+w-68, top+16, row.on, row.action)
+		// TODO(mygo 1.0): .Left(x + 24) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(top + 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+24), style.Top(top+12), style.Width(34), style.Height(34), style.Radius(12), style.Background(bg)).IgnoreInput(true)
+		Icon(row.icon, x+32, top+20, 18, fg)
+		Label(row.title, x+68, top+10, 13.5, s.OnSurface, true, w-146)
+		Label(row.detail, x+68, top+32, 10.5, s.OnSurfaceVariant, false, w-146)
+		Switch(p, row.title, x+w-68, top+16, row.on, row.action)
 	}
 }

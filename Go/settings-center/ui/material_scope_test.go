@@ -205,7 +205,7 @@ func TestMaterialScopeCapture(t *testing.T) {
 	tt := ui.NewTester(a.View, WindowW, WindowH)
 	tt.Frame()
 	tt.Frame()
-	tt.Scroll(float32(WindowW)/2, 420, 0, float32(a.settingsPanel.bodyHeight)*0.40)
+	tt.Scroll(ui.Point{X: float32(WindowW) / 2, Y: 420}, 0, float32(a.settingsPanel.bodyHeight)*0.40)
 	tt.Frame()
 	tt.Advance(400 * time.Millisecond)
 	tt.Frame()

@@ -52,7 +52,7 @@ func TestSetupDialogsKeepFieldsAndActionsSeparated(t *testing.T) {
 					}
 				}
 				for _, size := range [][2]int{{900, 640}, {1200, 800}} {
-					tt := ui.NewTester(a.View, size[0], size[1])
+					tt := ui.NewTester(a.View, float32(size[0]), float32(size[1]))
 					tt.Frame()
 					if kind == "mail" {
 						a, okA := tt.Find("邮箱地址")

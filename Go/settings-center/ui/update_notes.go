@@ -8,9 +8,11 @@ import (
 	"strings"
 
 	"dotisle/settings/prefs"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type updateNotes struct {
 	version, channel, source string
 	paragraphs               []string
@@ -137,7 +139,7 @@ func (a *App) confirmUpdateDownload() {
 	a.command("updateDownload", map[string]any{"version": notes.version, "channel": notes.channel})
 }
 
-func (a *App) updateNotesView(c *ui.Context, w, h float32) {
+func (a *App) updateNotesView(w, h float32) {
 	notes := a.updateNotes
 	p := &a.Palette
 	s := &p.Scheme
@@ -155,36 +157,43 @@ func (a *App) updateNotesView(c *ui.Context, w, h float32) {
 			meta += "  ·  " + notes.source
 		}
 	}
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .36))
-		panel.Width(dw).Height(dh).Label(title)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .36)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(dw)).Style(style.Height(dh)).Label(title)
 		overlayStyle(&panel, p)
 		panel.Children(func() {
-			Label(c, title, 28, 24, 22, s.OnSurface, true, dw-100)
-			Label(c, meta, 28, 63, 13, s.OnSurfaceVariant, false, dw-56)
-			IconButton(c, p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, func() { open = false })
-			ui.Scroll(c).Scrollbars(false).Key("release-notes-body").Absolute().Left(28).Top(103).Width(dw - 56).Height(dh - 185).
+			Label(title, 28, 24, 22, s.OnSurface, true, dw-100)
+			Label(meta, 28, 63, 13, s.OnSurfaceVariant, false, dw-56)
+			IconButton(p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, func() { open = false })
+			ui.ScrollView().Scrollbars(false).Key("release-notes-body").Style(style.Position(style.Absolute), style.Left(28), style.Top(103), style.Width(dw-56), style.Height(dh-185)).
 				TrackScroll(&notes.scroll).Label("更新内容").Children(func() {
 				paragraphs := notes.paragraphs
 				if len(paragraphs) == 0 {
 					paragraphs = []string{"这个版本没有提供更新说明。"}
 				}
-				ui.Box(c).Width(dw - 72).Gap(10).Children(func() {
+				ui.Box().Style(style.Width(dw-72), style.Gap(10)).Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, text := range paragraphs {
-						ui.Text(c, text).Width(dw - 72).Font(textFamily(text)).FontSize(14).FixedLineHeight(23).TextColor(Col(s.OnSurface))
+						// TODO(mygo 1.0): .Font(textFamily(text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .TextColor(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(text).Style(style.Width(dw-72), style.Font(textFamily(text)), style.FontSize(14), style.FixedLineHeight(23), style.TextColor(Col(s.OnSurface)))
 					}
 				})
 			})
 			if notes.channel == "" {
-				Button(c, p, "已读更新内容", dw-136, dh-62, 108, 40, "知道了", "", false, true, func() { open = false })
+				Button(p, "已读更新内容", dw-136, dh-62, 108, 40, "知道了", "", false, true, func() { open = false })
 				return
 			}
-			Button(c, p, "稍后更新", dw-270, dh-62, 102, 40, "稍后", "", true, !a.updateDownloading, func() { open = false })
+			Button(p, "稍后更新", dw-270, dh-62, 102, 40, "稍后", "", true, !a.updateDownloading, func() { open = false })
 			label := "确认下载"
 			if a.updateDownloading {
 				label = "正在启动…"
 			}
-			Button(c, p, "确认下载更新", dw-156, dh-62, 128, 40, label, "", false, !a.updateDownloading && a.Connected, a.confirmUpdateDownload)
+			Button(p, "确认下载更新", dw-156, dh-62, 128, 40, label, "", false, !a.updateDownloading && a.Connected, a.confirmUpdateDownload)
 		})
 	})
 	if !open {

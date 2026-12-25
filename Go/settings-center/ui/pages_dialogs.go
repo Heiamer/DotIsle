@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"dotisle/settings/island"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -113,7 +114,7 @@ func parseRuleMinutes(s string) uint32 {
 // and 解析时间 at h-70. The parse (quickReminderPreview) re-sends whenever the
 // text changes so the preview follows typing; 解析时间 sends it again like
 // Action::SaveModal does.
-func (a *App) quickReminderDialog(c *ui.Context, w, h float32) {
+func (a *App) quickReminderDialog(w, h float32) {
 	_ = w // DialogBase centers the 560x380 panel over the window
 	_ = h
 	// First frame after the flag went up: Action::QuickReminder opens with a
@@ -141,31 +142,35 @@ func (a *App) quickReminderDialog(c *ui.Context, w, h float32) {
 	s := &p.Scheme
 	const dw, dh = float32(560), float32(380)
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, 0.5))
-		panel.Width(dw).Height(dh)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
-			Label(c, "一句话快速提醒", 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(c, p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
+			Label("一句话快速提醒", 28, 24, 20, s.OnSurface, true, dw-110)
+			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
 				open = false
 			})
-			a.dialogField(c, p, 28, 88, dw-56, "例如：20分钟后取快递", &dialogUI.quickText, 300)
-			Label(c, "支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 166, 12,
+			a.dialogField(p, 28, 88, dw-56, "例如：20分钟后取快递", &dialogUI.quickText, 300)
+			Label("支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 166, 12,
 				s.OnSurfaceVariant, false, dw-56)
 			if dialogUI.quickToken != "" {
-				Label(c, fmt.Sprintf("%s %s · %s", dialogUI.quickDate, dialogUI.quickTime,
+				Label(fmt.Sprintf("%s %s · %s", dialogUI.quickDate, dialogUI.quickTime,
 					dialogUI.quickTitle), 28, 206, 17, s.Primary, true, dw-56)
-				Button(c, p, "确认创建提醒", 28, 250, 196, 44, "确认创建提醒", "check", true, true,
+				Button(p, "确认创建提醒", 28, 250, 196, 44, "确认创建提醒", "check", true, true,
 					a.sendQuickCommit)
 			}
 			if dialogUI.quickErr != "" {
-				Label(c, dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
+				Label(dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
-			Button(c, p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
+			Button(p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
 				open = false
 			})
-			Button(c, p, "解析时间", dw-140, dh-70, 112, 44, "解析时间", "", false, true,
+			Button(p, "解析时间", dw-140, dh-70, 112, 44, "解析时间", "", false, true,
 				a.sendQuickPreview)
 		})
 	})
@@ -243,7 +248,7 @@ func (a *App) sendQuickCommit() {
 // mode line at y+480, error at h-104 and the cancel/save pair at h-70. editID
 // is the rule being edited ("" = new rule); the draft prefills on every open
 // and whenever the edit target changes.
-func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
+func (a *App) ruleDialog(w, h float32, editID string) {
 	_ = w // DialogBase centers the 560x620 panel over the window
 	_ = h
 	// First frame after the flag went up (Action::EditRule) or a new edit
@@ -258,17 +263,21 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 	s := &p.Scheme
 	const dw, dh = float32(560), float32(620)
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, 0.5))
-		panel.Width(dw).Height(dh)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {
 			title := "新建应用提醒"
 			if editID != "" {
 				title = "编辑应用提醒"
 			}
-			Label(c, title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(c, p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
+			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
+			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
 				open = false
 			})
 			labels := [5]string{
@@ -282,9 +291,9 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 				&dialogUI.ruleMsg, &dialogUI.ruleCool, &dialogUI.ruleThresh}
 			maxs := [5]int{60, 260, 200, 3, 3}
 			for i := 0; i < 5; i++ {
-				a.dialogField(c, p, 28, 88+float32(i)*74, dw-56, labels[i], values[i], maxs[i])
+				a.dialogField(p, 28, 88+float32(i)*74, dw-56, labels[i], values[i], maxs[i])
 			}
-			Chip(c, p, "按前台累计时长触发", 28, 470, 232, 38, "按前台累计时长触发",
+			Chip(p, "按前台累计时长触发", 28, 470, 232, 38, "按前台累计时长触发",
 				dialogUI.ruleDaily, func() {
 					dialogUI.ruleDaily = !dialogUI.ruleDaily
 				})
@@ -292,20 +301,20 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 			if dialogUI.ruleDaily {
 				way = "当前方式：每天累计前台使用时长"
 			}
-			Label(c, way, 280, 480, 12, s.OnSurfaceVariant, false, dw-308)
+			Label(way, 280, 480, 12, s.OnSurfaceVariant, false, dw-308)
 			if dialogUI.ruleErr != "" {
-				Label(c, dialogUI.ruleErr, 28, dh-104, 12, s.Error, true, dw-56)
+				Label(dialogUI.ruleErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
 			if editID != "" {
 				// The delete entry: appRuleAction "delete" (lyric-native main.rs
 				// handles disable/enable/delete with the revision guard).
-				Button(c, p, "删除应用提醒", 28, dh-70, 96, 44, "删除", "", true, true,
+				Button(p, "删除应用提醒", 28, dh-70, 96, 44, "删除", "", true, true,
 					a.sendRuleDelete)
 			}
-			Button(c, p, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
+			Button(p, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
 				open = false
 			})
-			Button(c, p, "保存应用提醒", dw-140, dh-70, 112, 44, "保存", "", false, true,
+			Button(p, "保存应用提醒", dw-140, dh-70, 112, 44, "保存", "", false, true,
 				a.sendRuleSave)
 		})
 	})

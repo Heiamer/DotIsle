@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -126,12 +127,13 @@ func (a *App) resolveLightFieldPalette() (baseTL, baseBR, keyLight, airTint, war
 }
 
 // paintLightField 在底层绘制自然建筑方向光场，确保无头测试静态稳定且尊重无障碍降级开关。
-func (a *App) paintLightField(c *ui.Context, w, h float32) {
-	if opticalReduced(c, &a.Palette) || w <= 0 || h <= 0 {
+func (a *App) paintLightField(w, h float32) {
+	if opticalReduced(&a.Palette) || w <= 0 || h <= 0 {
 		return
 	}
 
 	st := &a.lightField
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.canvas == nil {
 		st.canvas = ui.NewCanvas(lightFieldCanvasW, lightFieldCanvasH)
 	}
@@ -148,7 +150,7 @@ func (a *App) paintLightField(c *ui.Context, w, h float32) {
 		darkF = 1
 	}
 	opacity := float32(1)
-	if a.materialActive(c) {
+	if a.materialActive() {
 		if dark {
 			opacity = 0.86
 		} else {
@@ -156,8 +158,7 @@ func (a *App) paintLightField(c *ui.Context, w, h float32) {
 		}
 	}
 
-	box := ui.Box(c).Key("lightfield-bg").Absolute().Left(0).Top(0).Width(w).Height(h).
-		Opacity(opacity).IgnoreInput(true)
+	box := ui.Box().Key("lightfield-bg").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(w), s.Height(h), s.Opacity(opacity)).IgnoreInput(true)
 	box.Draw(func(pc *ui.Painter, r ui.Rect) {
 		if needRedraw {
 			st.canvas.Draw(pc, func(cp *ui.Painter) {

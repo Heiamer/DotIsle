@@ -51,8 +51,8 @@ func TestAiSessionCardTogglesAndActions(t *testing.T) {
 	}
 
 	tkn := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.quotaSessions60(c, &tkn, 16, 16, 560)
+	tt := ui.NewTester(func() {
+		a.quotaSessions60(&tkn, 16, 16, 560)
 	}, 600, 420)
 	tt.Frame()
 
@@ -103,8 +103,8 @@ func TestAiSessionCardHonestEmptyState(t *testing.T) {
 		"sessions": []any{},
 	}
 	tkn := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.quotaSessions60(c, &tkn, 16, 16, 560)
+	tt := ui.NewTester(func() {
+		a.quotaSessions60(&tkn, 16, 16, 560)
 	}, 600, 360)
 	tt.Frame()
 
@@ -166,8 +166,8 @@ func TestAiSessionCardCompactingStaleAndHandoff(t *testing.T) {
 	}
 
 	tkn := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.quotaSessions60(c, &tkn, 16, 16, 680)
+	tt := ui.NewTester(func() {
+		a.quotaSessions60(&tkn, 16, 16, 680)
 	}, 720, 560)
 	tt.Frame()
 

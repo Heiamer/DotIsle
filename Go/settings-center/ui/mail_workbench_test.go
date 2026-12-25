@@ -48,8 +48,8 @@ func TestMailWorkbenchFiltersAndInlinePreview(t *testing.T) {
 	a.mail.filterTab = 0
 
 	// 渲染智能邮箱工作台并确认核心元素可见
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.mail20Page(c, 16, 16, 940)
+	tt := ui.NewTester(func() {
+		a.mail20Page(16, 16, 940)
 	}, 980, 720)
 	tt.Frame()
 

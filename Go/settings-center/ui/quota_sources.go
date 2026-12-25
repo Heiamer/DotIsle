@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
 )
@@ -83,10 +84,10 @@ func quotaTriggerValue(id string) any {
 	return id
 }
 
-func (a *App) quotaAgentPicker(c *ui.Context, x, y, w float32, paged bool) {
+func (a *App) quotaAgentPicker(x, y, w float32, paged bool) {
 	v, p := &a.quotaSources, &a.Palette
-	Label(c, "上岛触发方式", x, y, 14, p.Scheme.OnSurface, true, w)
-	Label(c, "绑定后随指定 Agent 启动检测并上岛；选「不上岛」只定时检测。", x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
+	Label("上岛触发方式", x, y, 14, p.Scheme.OnSurface, true, w)
+	Label("绑定后随指定 Agent 启动检测并上岛；选「不上岛」只定时检测。", x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
 	const gap = 8
 	const columns = 4
 	cell := (w - (columns-1)*gap) / columns
@@ -101,13 +102,13 @@ func (a *App) quotaAgentPicker(c *ui.Context, x, y, w float32, paged bool) {
 		page = min(max(v.triggerPage, 0), pages-1)
 	}
 	for i, option := range options[page*perPage : min((page+1)*perPage, len(options))] {
-		Button(c, p, "上岛触发："+option.name, x+float32(i%columns)*(cell+gap), y+48+40*float32(i/columns), cell, 34,
+		Button(p, "上岛触发："+option.name, x+float32(i%columns)*(cell+gap), y+48+40*float32(i/columns), cell, 34,
 			option.name, "", v.trigger != option.id, !v.busy, func() { v.trigger = option.id; a.Refresh() })
 	}
 	if pages > 1 {
-		IconButton(c, p, "上一页 Agent", x, y+132, 28, 28, "arrow_back", false, page > 0, func() { v.triggerPage--; a.Refresh() })
-		Label(c, fmt.Sprintf("%d / %d", page+1, pages), x+38, y+137, 12, p.Scheme.OnSurfaceVariant, false, 42)
-		IconButton(c, p, "下一页 Agent", x+83, y+132, 28, 28, "arrow_forward", false, page+1 < pages, func() { v.triggerPage++; a.Refresh() })
+		IconButton(p, "上一页 Agent", x, y+132, 28, 28, "arrow_back", false, page > 0, func() { v.triggerPage--; a.Refresh() })
+		Label(fmt.Sprintf("%d / %d", page+1, pages), x+38, y+137, 12, p.Scheme.OnSurfaceVariant, false, 42)
+		IconButton(p, "下一页 Agent", x+83, y+132, 28, 28, "arrow_forward", false, page+1 < pages, func() { v.triggerPage++; a.Refresh() })
 	}
 }
 
@@ -333,7 +334,7 @@ func (a *App) addQuotaSource() {
 	})
 }
 
-func (a *App) quotaSourcesDialog(c *ui.Context) {
+func (a *App) quotaSourcesDialog() {
 	v, p := &a.quotaSources, &a.Palette
 	s := &p.Scheme
 	state, _ := a.State["aiQuota"].(map[string]any)
@@ -348,37 +349,42 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 	} else if v.editingTrigger != "" {
 		h = 402
 	}
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .42))
-		panel.Width(w).Height(h)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .42)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(w)).Style(style.Height(h))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
-			Label(c, "AI 额度来源", 24, 22, 21, s.OnSurface, true, w-110)
-			IconButton(c, p, "关闭额度来源", w-67, 14, 44, 44, "close", false, !v.busy, func() { open = false })
+			Label("AI 额度来源", 24, 22, 21, s.OnSurface, true, w-110)
+			IconButton(p, "关闭额度来源", w-67, 14, 44, 44, "close", false, !v.busy, func() { open = false })
 			if v.editingTrigger != "" {
-				Button(c, p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, true, func() {
+				Button(p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, true, func() {
 					v.editingTrigger, v.trigger = "", ""
 					a.Refresh()
 				})
-				quotaLogo(c, p.Dark, 24, 121, 26, v.editingProvider)
-				Label(c, v.title, 60, 124, 17, s.OnSurface, true, w-276)
+				quotaLogo(p.Dark, 24, 121, 26, v.editingProvider)
+				Label(v.title, 60, 124, 17, s.OnSurface, true, w-276)
 				if v.suggestedAgent != "" {
-					Button(c, p, "跟随本渠道客户端", w-193, 111, 169, 34, "跟随本渠道客户端", "", false, a.Connected, func() {
+					Button(p, "跟随本渠道客户端", w-193, 111, 169, 34, "跟随本渠道客户端", "", false, a.Connected, func() {
 						v.trigger = v.suggestedAgent
 						v.triggerPage = quotaAgentPage(v.trigger)
 						a.Refresh()
 					})
 				}
-				a.quotaAgentPicker(c, 24, 163, w-48, true)
-				Button(c, p, "保存上岛触发方式", w-168, h-58, 144, 36, "保存上岛设置", "", true, a.Connected, func() {
+				a.quotaAgentPicker(24, 163, w-48, true)
+				Button(p, "保存上岛触发方式", w-168, h-58, 144, 36, "保存上岛设置", "", true, a.Connected, func() {
 					a.command("aiQuotaSourceTrigger", map[string]any{"id": v.editingTrigger, "agent": quotaTriggerValue(v.trigger)})
 					v.editingTrigger, v.trigger = "", ""
 					a.Refresh()
 				})
 				return
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.selected != "" {
-				Button(c, p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, !v.busy, func() {
+				Button(p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, !v.busy, func() {
 					v.selected = ""
 					v.mode = ""
 					v.authKind = ""
@@ -392,68 +398,72 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					v.status = ""
 					a.Refresh()
 				})
-				quotaLogo(c, p.Dark, 24, 121, 26, v.selected)
-				Label(c, v.title, 60, 124, 17, s.OnSurface, true, w-84)
+				quotaLogo(p.Dark, 24, 121, 26, v.selected)
+				Label(v.title, 60, 124, 17, s.OnSurface, true, w-84)
 				if !selectedCap.SamplerImplemented && !selectedCap.SupportsLocalToggle {
 					// 防御性门禁：无论从哪个入口预选，未完成原生转译的来源一律不渲染
 					// 表单与提交按钮——addQuotaSource 必然拒绝，避免用户白填后失败。
-					Label(c, "该来源待原生转译，暂不支持添加。", 24, 168, 13, s.OnSurfaceVariant, false, w-48)
-					Label(c, v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-48)
+					Label("该来源待原生转译，暂不支持添加。", 24, 168, 13, s.OnSurfaceVariant, false, w-48)
+					Label(v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-48)
 					return
 				}
 				if selectedCap.AuthKind == "script" {
-					Label(c, "只运行你信任的脚本；脚本只看指定接口的 JSON，不读取密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
+					Label("只运行你信任的脚本；脚本只看指定接口的 JSON，不读取密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
 					const firstFieldY float32 = 175
 					const fieldStep = dialogFieldHeight + 12
 					const scriptLabelY = firstFieldY + 2*fieldStep + dialogFieldHeight + 12
-					a.dialogFieldInput(c, p, 24, firstFieldY, w-48, "显示名（可选）", &v.name, 50, false, v.busy)
-					a.dialogFieldInput(c, p, 24, firstFieldY+fieldStep, w-48, "指定 HTTPS JSON 地址（可选）", &v.site, 512, false, v.busy)
-					a.dialogFieldInput(c, p, 24, firstFieldY+2*fieldStep, w-48, "仅发往该地址的 Bearer 密钥（可选）", &v.secret, 1024, true, v.busy)
-					Label(c, "JavaScript · fetchUsage(ctx)", 24, scriptLabelY, 13, s.OnSurface, true, w-48)
-					field := ui.TextArea(c, &v.code).Absolute().Left(24).Top(scriptLabelY + 22).Width(w - 48).Height(88).Label("自定义额度脚本").Placeholder("async function fetchUsage(ctx) { … }")
+					a.dialogFieldInput(p, 24, firstFieldY, w-48, "显示名（可选）", &v.name, 50, false, v.busy)
+					a.dialogFieldInput(p, 24, firstFieldY+fieldStep, w-48, "指定 HTTPS JSON 地址（可选）", &v.site, 512, false, v.busy)
+					a.dialogFieldInput(p, 24, firstFieldY+2*fieldStep, w-48, "仅发往该地址的 Bearer 密钥（可选）", &v.secret, 1024, true, v.busy)
+					Label("JavaScript · fetchUsage(ctx)", 24, scriptLabelY, 13, s.OnSurface, true, w-48)
+					codeSig := ui.NewSignal(v.code)
+					ui.Effect(func() { v.code = codeSig.Get() })
+					field := ui.TextArea(codeSig).Placeholder("async function fetchUsage(ctx) { … }").Style(style.Position(style.Absolute), style.Left(24), style.Top(scriptLabelY+22), style.Width(w-48), style.Height(88)).Label("自定义额度脚本")
 					fieldStyle(&field, p)
 					field.Disabled(v.busy)
-					Label(c, v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
-					Button(c, p, "保存并运行额度脚本", w-160, h-58, 136, 36, "保存并运行", "", false, !v.busy, a.addQuotaSource)
+					Label(v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
+					Button(p, "保存并运行额度脚本", w-160, h-58, 136, 36, "保存并运行", "", false, !v.busy, a.addQuotaSource)
 					return
 				}
 				if !selectedCap.RequiresDpapi {
-					Label(c, "添加后读取 "+v.title+" 的本机登录或已保存的凭据。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label("添加后读取 "+v.title+" 的本机登录或已保存的凭据。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else if selectedCap.AuthKind == "browser" {
-					Label(c, "在官网授权后读取额度。凭据由当前 Windows 用户加密保存。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label("在官网授权后读取额度。凭据由当前 Windows 用户加密保存。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else if selectedCap.AuthKind == "cloud-ak" {
 					hint := "填写有权查询套餐与余额的云访问密钥，不是模型 API Key。"
 					if v.selected == "aliyun-bss" {
 						hint = "填写只读云访问密钥，不是模型 API Key；RAM 用户需授予 AliyunBSSReadOnlyAccess。"
 					}
-					Label(c, hint, 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label(hint, 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else {
-					Label(c, "密钥由 Windows 用户级加密保存，不通过设置管道传输。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label("密钥由 Windows 用户级加密保存，不通过设置管道传输。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				}
-				a.dialogField(c, p, 24, 186, w-48, "显示名（可选）", &v.name, 50)
+				a.dialogField(p, 24, 186, w-48, "显示名（可选）", &v.name, 50)
 				const secondFieldY = 186 + dialogFieldHeight + 12
 				top := secondFieldY
 				if selectedCap.Mode == "relay" {
-					a.dialogField(c, p, 24, secondFieldY, w-48, "API 站点 · 使用 HTTPS，本机可用 HTTP", &v.site, 512)
+					a.dialogField(p, 24, secondFieldY, w-48, "API 站点 · 使用 HTTPS，本机可用 HTTP", &v.site, 512)
 					top = secondFieldY + dialogFieldHeight + 12
 				}
 				if selectedCap.RequiresDpapi && selectedCap.AuthKind != "browser" {
 					label := "额度 API 密钥"
 					if selectedCap.AuthKind == "cloud-ak" {
-						a.dialogField(c, p, 24, secondFieldY, w-48, "云 Access Key ID", &v.accessKey, 256)
+						a.dialogField(p, 24, secondFieldY, w-48, "云 Access Key ID", &v.accessKey, 256)
 						label = "云 Secret Access Key（加密保存）"
 						top = secondFieldY + dialogFieldHeight + 12
 					}
-					field := ui.TextInput(c, &v.secret).Absolute().Left(24).Top(top).Width(w - 48).Height(40).Label(label).Placeholder(label).Password()
+					secretSig := ui.NewSignal(v.secret)
+					ui.Effect(func() { v.secret = secretSig.Get() })
+					field := ui.TextInput(secretSig).Placeholder(label).Password(true).Style(style.Position(style.Absolute), style.Left(24), style.Top(top), style.Width(w-48), style.Height(40)).Label(label)
 					fieldStyle(&field, p)
 					field.Disabled(v.busy)
 				}
 				if quotaRelaySource(v.selected, selectedCap.Mode) {
-					a.quotaAgentPicker(c, 24, 399, w-48, true)
+					a.quotaAgentPicker(24, 399, w-48, true)
 				}
-				Label(c, v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
+				Label(v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
 				if v.cancel != nil {
-					Button(c, p, "取消官网授权", w-160, h-58, 136, 36, "取消授权", "", false, true, func() {
+					Button(p, "取消官网授权", w-160, h-58, 136, 36, "取消授权", "", false, true, func() {
 						if v.cancel != nil {
 							v.cancel()
 						}
@@ -463,14 +473,14 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					if selectedCap.AuthKind == "browser" {
 						label = "前往官网授权"
 					}
-					Button(c, p, "添加此额度来源", w-160, h-58, 136, 36, label, "", false, !v.busy, a.addQuotaSource)
+					Button(p, "添加此额度来源", w-160, h-58, 136, 36, label, "", false, !v.busy, a.addQuotaSource)
 				}
 				return
 			}
 			if v.status != "" {
-				Label(c, v.status, 24, 61, 12, s.OnSurfaceVariant, false, w-48)
+				Label(v.status, 24, 61, 12, s.OnSurfaceVariant, false, w-48)
 			} else {
-				Label(c, "全部来源目录 · 选择渠道配置；只读取已启用并授权的来源。", 24, 61, 12, s.OnSurfaceVariant, false, w-48)
+				Label("全部来源目录 · 选择渠道配置；只读取已启用并授权的来源。", 24, 61, 12, s.OnSurfaceVariant, false, w-48)
 			}
 			type item struct {
 				id, provider, title, kind, agent, suggested string
@@ -507,21 +517,21 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 			page := min(max(v.page, 0), lastPage)
 			for i, entry := range rows[min(page*perPage, len(rows)):min((page+1)*perPage, len(rows))] {
 				y := float32(102 + i*49)
-				quotaLogo(c, p.Dark, 24, y+4, 27, entry.provider)
+				quotaLogo(p.Dark, 24, y+4, 27, entry.provider)
 				if entry.configured {
-					Label(c, entry.title, 61, y-1, 14, s.OnSurface, true, w-334)
+					Label(entry.title, 61, y-1, 14, s.OnSurface, true, w-334)
 					summary := "定时检测 · 不上岛"
 					if entry.agent != "" {
 						summary = quotaAgentName(entry.agent) + " · 启动时上岛"
 					}
-					Label(c, summary, 61, y+20, 12, s.OnSurfaceVariant, false, w-334)
+					Label(summary, 61, y+20, 12, s.OnSurfaceVariant, false, w-334)
 				} else {
-					Label(c, entry.title, 61, y+9, 14, s.OnSurface, true, w-231)
+					Label(entry.title, 61, y+9, 14, s.OnSurface, true, w-231)
 				}
 				switch entry.kind {
 				case "saved":
 					{
-						Button(c, p, "修改检测方式 "+entry.title, w-254, y, 110, 35, "检测方式", "", false, a.Connected, func() {
+						Button(p, "修改检测方式 "+entry.title, w-254, y, 110, 35, "检测方式", "", false, a.Connected, func() {
 							v.editingTrigger, v.trigger, v.title = entry.id, entry.agent, entry.title
 							v.editingProvider = entry.provider
 							v.suggestedAgent = entry.suggested
@@ -529,13 +539,13 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 							a.Refresh()
 						})
 					}
-					Button(c, p, "移除已配置来源 "+entry.title, w-136, y, 112, 35, "移除来源", "", false, a.Connected, func() { a.command("aiQuotaSourceRemove", map[string]any{"id": entry.id}) })
+					Button(p, "移除已配置来源 "+entry.title, w-136, y, 112, 35, "移除来源", "", false, a.Connected, func() { a.command("aiQuotaSourceRemove", map[string]any{"id": entry.id}) })
 				case "local":
-					Label(c, "内置本机读取", w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
+					Label("内置本机读取", w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
 				case "pending":
-					Label(c, "待原生转译", w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
+					Label("待原生转译", w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
 				default:
-					Button(c, p, "配置 "+entry.title, w-136, y, 112, 35, "配置", "", false, a.Connected, func() {
+					Button(p, "配置 "+entry.title, w-136, y, 112, 35, "配置", "", false, a.Connected, func() {
 						v.selected = entry.id
 						v.trigger = ""
 						v.triggerPage = 0
@@ -555,9 +565,9 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					})
 				}
 			}
-			Label(c, fmt.Sprintf("第 %d / %d 页", page+1, lastPage+1), 24, h-46, 12, s.OnSurfaceVariant, false, 160)
-			IconButton(c, p, "上一页额度来源", w-110, h-58, 36, 36, "arrow_back", false, page > 0, func() { v.page = page - 1; a.Refresh() })
-			IconButton(c, p, "下一页额度来源", w-64, h-58, 36, 36, "arrow_forward", false, page < lastPage, func() { v.page = page + 1; a.Refresh() })
+			Label(fmt.Sprintf("第 %d / %d 页", page+1, lastPage+1), 24, h-46, 12, s.OnSurfaceVariant, false, 160)
+			IconButton(p, "上一页额度来源", w-110, h-58, 36, 36, "arrow_back", false, page > 0, func() { v.page = page - 1; a.Refresh() })
+			IconButton(p, "下一页额度来源", w-64, h-58, 36, 36, "arrow_forward", false, page < lastPage, func() { v.page = page + 1; a.Refresh() })
 		})
 	})
 	if !open && !v.busy {

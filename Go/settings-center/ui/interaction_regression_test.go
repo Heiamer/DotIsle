@@ -13,9 +13,9 @@ import (
 func TestOverviewCatalogDrawer(t *testing.T) {
 	for _, width := range []int{900, 1200} {
 		a := newTestApp(t)
-		tt := ui.NewTester(a.View, width, 680)
+		tt := ui.NewTester(a.View, float32(width), float32(680))
 		r, _ := tt.Find("自定义概览组件")
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
 		panel, ok := tt.Find("概览组件预览栏")
 		if !ok || panel.X < float32(width)/3 || panel.Y != 0 || panel.H != 680 {
@@ -25,14 +25,14 @@ func TestOverviewCatalogDrawer(t *testing.T) {
 		if !ok {
 			t.Fatal("missing preview")
 		}
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
 		for _, key := range a.overview.config.Cards {
 			if key == "music" {
 				t.Fatal("preview interior swallowed card selection")
 			}
 		}
-		tt.Scroll(float32(width)-160, 400, 0, 10000)
+		tt.Scroll(ui.Point{X: float32(width) - 160, Y: 400}, 0, 10000)
 		tt.Frame()
 		last := ""
 		for _, key := range a.catalogIDs() {
@@ -67,21 +67,21 @@ func TestLongListsRemainReachable(t *testing.T) {
 	if tt.HasText("通知499") {
 		t.Fatal("offscreen notification was built")
 	}
-	tt.Scroll(800, 500, 0, 100000)
+	tt.Scroll(ui.Point{X: 800, Y: 500}, 0, 100000)
 	tt.Frame()
 	if !tt.HasText("通知499") || tt.HasText("通知0") {
 		t.Fatal("notification viewport did not reach its final row")
 	}
 	a.Page = PageTodos
-	tt.Move(800, 490)
+	tt.MoveTo(ui.Point{X: 800, Y: 490})
 	tt.Frame()
-	tt.Scroll(800, 500, 0, 100000)
+	tt.Scroll(ui.Point{X: 800, Y: 500}, 0, 100000)
 	tt.Frame()
 	r, ok := tt.Find("edit-todo-99")
 	if !ok {
 		t.Fatal("last todo cannot be reached")
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if !a.todoDialog || todoDialogDraft.id != "99" || todoDialogDraft.title != "待办99" {
 		t.Fatal("recycled todo row lost its edit target")
@@ -101,7 +101,7 @@ func TestDeckMotionSettlesAndHonorsReducedMotion(t *testing.T) {
 		tt := ui.NewTester(a.View, 1200, 800)
 		tt.Frame()
 		r, _ := tt.Find("下一张概览卡片")
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		if reduced {
 			tt.Frame()
 			if math.Abs(deckPos-deckStep) > .01 {
