@@ -355,7 +355,7 @@ static void checkDevices() {
         // 5d. 析构与停机必须取消并同步 join 活跃工作线程（绝不 detach 导致悬空访问或 COM 线程泄漏）
         {
             std::atomic<bool> entered{false};
-            std::atomic<bool> sawCancel{false};
+            std::atomic<bool> sawCancel5d{false};
             std::atomic<bool> exited{false};
             std::atomic<int> exitHooks5d{0};
             {
@@ -366,7 +366,7 @@ static void checkDevices() {
                     while (!cancelled.load(std::memory_order_acquire)) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     }
-                    sawCancel.store(true, std::memory_order_release);
+                    sawCancel5d.store(true, std::memory_order_release);
                     std::this_thread::sleep_for(std::chrono::milliseconds(30));
                     exited.store(true, std::memory_order_release);
                     return false;
@@ -376,7 +376,7 @@ static void checkDevices() {
                 }
                 expect(entered.load(std::memory_order_acquire), "destructor join task entered");
             }
-            expect(sawCancel.load(std::memory_order_acquire) && exited.load(std::memory_order_acquire) &&
+            expect(sawCancel5d.load(std::memory_order_acquire) && exited.load(std::memory_order_acquire) &&
                    exitHooks5d.load(std::memory_order_acquire) == 1,
                    "AsyncScanRunner destructor must cancel and join worker before returning");
         }

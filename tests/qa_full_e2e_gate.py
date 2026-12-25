@@ -17,10 +17,8 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -28,169 +26,37 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+# 支持脚本作为顶层或模块导入
+TESTS_DIR = Path(__file__).resolve().parent
+TOOLS_DIR = TESTS_DIR.parent / "tools"
+for _dir in (TESTS_DIR, TOOLS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
-def configure_utf8_io() -> None:
-    """确保 Windows 默认非 UTF-8 控制台下输出中文不触发 UnicodeEncodeError。"""
-    for stream_name in ("stdout", "stderr"):
-        stream = getattr(sys, stream_name, None)
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
+import qa_process_e2e
+from verification_contract import (
+    configure_utf8_io,
+    load_verification_contract,
+    verify_runtime_layout,
+    verify_source_contract,
+)
 
 configure_utf8_io()
 
-# 支持脚本作为顶层或模块导入
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-import qa_process_e2e
-
-CRYSTAL_HLSL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
-
-REQUIRED_BINARIES = {
-    "LyricIsland.exe",
-    "LyricIsland.Center.exe",
-    "DotIsle.Updater.exe",
-    "dotisle_core.dll",
-    "dotisle_desktop.dll",
-}
-
-FORBIDDEN_BINARIES = {
-    "island_poc.exe",
-    "lyricisland.settings.exe",
-    "lyricisland.updater.exe",
-    "dotisle_settings.dll",
-    "e_sqlite3.dll",
-    "dotisle.center.native.exe",
-}
-
-REQUIRED_DESKTOP_EXPORTS = [
-    "dotisle_desktop_run",
-    "dotisle_desktop_snapshot",
-    "dotisle_desktop_stop",
-    "dotisle_desktop_layout",
-    "dotisle_desktop_verify",
-    "dotisle_desktop_abi",
-    "dotisle_desktop_preview",
-]
-
-REQUIRED_RUNTIME_PATHS = [
-    "Portable.json",
-    "LICENSE",
-    "THIRD-PARTY-NOTICES.md",
-    "Assets/UpdateSources.json",
-    "Assets/DotIsle-Tray.ico",
-    "Assets/DemoCover.png",
-    "Assets/Fonts/NotoSansSC.ttf",
-    "Assets/Fonts/NotoSansJP.ttf",
-    "Assets/MaterialSymbols/play_arrow.svg",
-    "Assets/MaterialSymbols/pause.svg",
-    "Assets/MaterialSymbols/skip_previous.svg",
-    "Assets/MaterialSymbols/skip_next.svg",
-    "Assets/Sounds",
-    "Assets/TransportIcons",
-    "Assets/DeviceIcons",
-    "licenses",
-]
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest().upper()
+VERIFICATION_CONTRACT = load_verification_contract()
+CRYSTAL_HLSL_SHA256 = VERIFICATION_CONTRACT.crystal_shader_sha256
+REQUIRED_BINARIES = set(VERIFICATION_CONTRACT.required_binaries)
+FORBIDDEN_BINARIES = set(VERIFICATION_CONTRACT.forbidden_binaries)
+REQUIRED_DESKTOP_EXPORTS = list(VERIFICATION_CONTRACT.required_desktop_exports)
+REQUIRED_RUNTIME_PATHS = list(VERIFICATION_CONTRACT.required_runtime_paths)
 
 
 def check_source_gate(repo: Path, version: str) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": []}
-    cmake = repo / "Cpp" / "island-core" / "CMakeLists.txt"
-    if not cmake.is_file():
-        res["ok"] = False
-        res["errors"].append(f"缺少 CMakeLists.txt: {cmake}")
-    else:
-        txt = cmake.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r"project\(\s*island_core\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", txt)
-        cmake_ver = m.group(1) if m else ""
-        res["cmake_version"] = cmake_ver
-        base_ver = version.split("-")[0]
-        if cmake_ver != base_ver:
-            res["ok"] = False
-            res["errors"].append(f"CMakeLists.txt 版本 ({cmake_ver}) 与目标版本 ({base_ver}) 不一致")
-
-    shader = repo / "Cpp" / "island-core" / "shaders" / "crystal.hlsl"
-    if not shader.is_file():
-        res["ok"] = False
-        res["errors"].append(f"缺少受保护着色器: {shader}")
-    else:
-        digest = sha256_file(shader)
-        res["crystal_hlsl_sha256"] = digest
-        if digest != CRYSTAL_HLSL_SHA256:
-            res["ok"] = False
-            res["errors"].append(f"crystal.hlsl SHA-256 不匹配: 实际 {digest} != 锁定 {CRYSTAL_HLSL_SHA256}")
-
-    return res
+    return verify_source_contract(repo, version, VERIFICATION_CONTRACT)
 
 
 def check_runtime_directory(runtime: Path) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": [], "binaries": {}}
-    if not runtime.is_dir():
-        return {"ok": False, "errors": [f"运行时目录不存在: {runtime}"], "binaries": {}}
-
-    found_bins = {
-        p.name
-        for p in runtime.iterdir()
-        if p.is_file() and p.suffix.lower() in {".exe", ".dll"}
-    }
-    missing = sorted(REQUIRED_BINARIES - found_bins)
-    extra = sorted(found_bins - REQUIRED_BINARIES)
-    forbidden = sorted(b for b in found_bins if b.lower() in FORBIDDEN_BINARIES)
-
-    if missing:
-        res["ok"] = False
-        res["errors"].append(f"缺少正式二进制: {', '.join(missing)}")
-    if forbidden:
-        res["ok"] = False
-        res["errors"].append(f"发现禁止的旧架构或调试二进制: {', '.join(forbidden)}")
-    if extra:
-        res["ok"] = False
-        res["errors"].append(f"根目录存在非白名单二进制: {', '.join(extra)}")
-
-    for name in sorted(REQUIRED_BINARIES & found_bins):
-        p = runtime / name
-        size = p.stat().st_size
-        if size <= 0:
-            res["ok"] = False
-            res["errors"].append(f"二进制文件为空: {name}")
-        res["binaries"][name] = {"size": size, "sha256": sha256_file(p)}
-
-    for rel in REQUIRED_RUNTIME_PATHS:
-        target = runtime / rel
-        if not target.exists():
-            res["ok"] = False
-            res["errors"].append(f"缺少必需随包资源: {rel}")
-
-    sounds_dir = runtime / "Assets" / "Sounds"
-    if sounds_dir.is_dir() and not any(sounds_dir.glob("*.wav")):
-        res["ok"] = False
-        res["errors"].append("Assets/Sounds 目录缺少 .wav 音频资源")
-
-    data_dir = runtime / "Data"
-    if data_dir.is_dir():
-        leaked = [
-            p.relative_to(runtime).as_posix()
-            for p in data_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in {".json", ".db", ".log", ".sqlite"}
-        ]
-        if leaked:
-            res["ok"] = False
-            res["errors"].append(f"检测到私有数据文件泄漏: {', '.join(leaked[:8])}")
-
-    return res
+    return verify_runtime_layout(runtime, VERIFICATION_CONTRACT)
 
 
 def check_package_zip(zip_path: Path) -> dict[str, Any]:
