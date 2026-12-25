@@ -62,7 +62,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
                      "inboxMarkRead", "inboxMarkAllRead", "inboxRemove", "inboxClear", "inboxAction",
                      "inboxRefresh"),
     "updates": ("updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel",
-                "updateReview", "updateInstall"),
+                "updateReview", "updateInstall", "updateSkip", "updateUnskip"),
 }
 
 BUILTIN_ICONS = (
