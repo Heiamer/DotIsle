@@ -319,6 +319,45 @@ void testAsyncAssetLoaderAndBoundaryCases() {
               isSupportedPhotoExtension(L".png") && isSupportedPhotoExtension(L".BMP") &&
               !isSupportedPhotoExtension(L".exe") && !isSupportedPhotoExtension(L".txt"),
               "photo_catalog: supported extension filter matches jpg/jpeg/png/bmp case-insensitively");
+        catalog.erase(L"C:\\Photos");
+        check(!catalog.getValid(L"C:\\Photos", 30'000ULL).has_value(),
+              "photo_catalog: erase drops a cached folder listing immediately");
+    }
+
+    // 5. waitFor 等到后台完成；shutdown 之后 ensureRunning 可再次加载
+    {
+        AsyncLoaderConfig cfg{};
+        cfg.maxCacheEntries = 2;
+        cfg.failureCooldownMs = 50ULL;
+        AsyncAssetLoader<std::wstring, DecodedBgraImage> loader(
+            cfg,
+            [](const std::wstring&) -> std::optional<DecodedBgraImage> {
+                DecodedBgraImage img;
+                img.width = 2;
+                img.height = 2;
+                img.pixels.assign(2 * 2 * 4, 0x7fu);
+                return img;
+            },
+            [](const DecodedBgraImage& img) { return img.valid(); },
+            [](const DecodedBgraImage& img) { return img.byteSize(); });
+
+        const auto pending = loader.tryGetOrEnqueue(L"wait.icon", 1000ULL);
+        check(pending.status == AsyncLookupStatus::Pending || pending.status == AsyncLookupStatus::Ready,
+              "async_loader: waitFor setup request accepted");
+        const auto waited = loader.waitFor(L"wait.icon", 2000ULL);
+        check(waited.status == AsyncLookupStatus::Ready && waited.value.has_value() && waited.value->valid(),
+              "async_loader: waitFor returns Ready after background decode");
+
+        loader.shutdown();
+        const auto stopped = loader.tryGetOrEnqueue(L"after.stop", 1100ULL);
+        check(stopped.status == AsyncLookupStatus::Pending && !loader.peek(L"after.stop").has_value(),
+              "async_loader: stopped loader does not start a new decode");
+        loader.ensureRunning();
+        (void)loader.tryGetOrEnqueue(L"after.stop", 1200ULL);
+        const auto restarted = loader.waitFor(L"after.stop", 2000ULL);
+        check(restarted.status == AsyncLookupStatus::Ready && restarted.value.has_value(),
+              "async_loader: ensureRunning restarts worker after shutdown");
+        loader.shutdown();
     }
 }
 

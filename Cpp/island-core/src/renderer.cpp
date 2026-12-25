@@ -1808,8 +1808,12 @@ struct Renderer::Resources {
         if (auto cachedBmp = appIconBitmapCache.get(cacheKey)) {
             return *cachedBmp;
         }
-        // 2. 非阻塞查询后台异步解码缓存；未命中时仅投递后台任务并立即返回，就绪后自动触发失效重绘
+        // 2. 查询后台异步解码缓存；一次性预览和首帧等待解码完成，避免通知卡先画出回退字。
+        appIconAsyncService().loader.ensureRunning();
         auto lookup = appIconAsyncService().loader.tryGetOrEnqueue(cacheKey, GetTickCount64());
+        if (lookup.status == async_cache::AsyncLookupStatus::Pending) {
+            lookup = appIconAsyncService().loader.waitFor(cacheKey, 800);
+        }
         if (lookup.status != async_cache::AsyncLookupStatus::Ready ||
             !lookup.value.has_value() || !lookup.value->valid()) {
             return {};
