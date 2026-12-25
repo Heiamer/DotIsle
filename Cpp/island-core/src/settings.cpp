@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "pipe_security_win32.h"
 #include "settings_merge.h"
 #include "host.h"
 #include "media.h"
@@ -281,8 +282,15 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
 
 static void serve(Settings& server, HWND window, std::promise<void>& started) {
     const auto path = L"\\\\.\\pipe\\" + server.name;
+    std::wstring secErr;
+    auto pipeSec = pipe_security::PipeSecurityDescriptor::createForCurrentUser(&secErr);
+    if (!pipeSec || !pipeSec->attributes()) {
+        std::fprintf(stderr, "control pipe security descriptor creation failed\n");
+        SetLastError(ERROR_ACCESS_DENIED);
+        winrt::throw_last_error();
+    }
     Handle pipe(CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,1,65536,65536,0,nullptr));
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, pipeSec->attributes()));
     if (pipe.value == INVALID_HANDLE_VALUE) winrt::throw_last_error();
     Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));
     if (!ready.value) winrt::throw_last_error();
@@ -324,6 +332,10 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         DWORD bytes{};
         bool connected = io([&](OVERLAPPED* async){ return ConnectNamedPipe(pipe.value,async); },INFINITE,bytes);
         if (!connected && GetLastError()!=ERROR_PIPE_CONNECTED) {
+            DisconnectNamedPipe(pipe.value);
+            continue;
+        }
+        if (!pipe_security::verifyConnectedPipeClient(pipe.value)) {
             DisconnectNamedPipe(pipe.value);
             continue;
         }
