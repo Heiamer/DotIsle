@@ -331,19 +331,26 @@ void testWindowsModelIpcParityAndDockSync() {
             Object r1;
             model.dispatch(L"update", p1, r1);
 
+            Object afterAlign;
+            model.snapshot(afterAlign);
+            auto s1 = afterAlign.GetNamedObject(L"settings");
+            CHECK(field(s1, L"TaskbarDockAlign") == L"Left");
+            CHECK(field(s1.GetNamedObject(L"taskbar"), L"alignMode") == L"Left");
+
             Object p2;
             p2.SetNamedValue(L"key", str(L"TaskbarPosition"));
             p2.SetNamedValue(L"value", num(28.0));
             Object r2;
             model.dispatch(L"update", p2, r2);
 
-            Object after;
-            model.snapshot(after);
-            auto s = after.GetNamedObject(L"settings");
-            CHECK(field(s, L"TaskbarDockAlign") == L"Left");
-            CHECK(field(s.GetNamedObject(L"taskbar"), L"alignMode") == L"Left");
-            CHECK(s.GetNamedNumber(L"TaskbarPosition", -1.0) == 28.0);
-            CHECK(s.GetNamedObject(L"taskbar").GetNamedNumber(L"positionPct", -1.0) == 28.0);
+            Object afterPos;
+            model.snapshot(afterPos);
+            auto s2 = afterPos.GetNamedObject(L"settings");
+            CHECK(s2.GetNamedNumber(L"TaskbarPosition", -1.0) == 28.0);
+            CHECK(s2.GetNamedObject(L"taskbar").GetNamedNumber(L"positionPct", -1.0) == 28.0);
+            // Updating TaskbarPosition switches alignment to Free on both canonical and legacy keys
+            CHECK(field(s2, L"TaskbarDockAlign") == L"Free");
+            CHECK(field(s2.GetNamedObject(L"taskbar"), L"alignMode") == L"Free");
         }
 
         // 6. All 5 dock input handlers must invalidate centerSettings snapshot immediately
@@ -393,6 +400,8 @@ void testWindowsModelIpcParityAndDockSync() {
             const double cx = s.GetNamedNumber(L"CenterX", 0.0);
             CHECK(cx > 0.64 && cx < 0.66);
         }
+
+        model.shutdown();
     }
 
     DestroyWindow(host);
