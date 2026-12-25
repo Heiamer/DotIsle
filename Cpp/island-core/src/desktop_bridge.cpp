@@ -3643,8 +3643,12 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
 }
 
 void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
-    if (g_stop.load(std::memory_order_acquire) || !g_widgetMenuLifecycle.beginMenu()) return;
+    if (g_stop.load(std::memory_order_acquire)) return;
     g_activeMenuHwnd.store(widget.hwnd, std::memory_order_release);
+    if (!g_widgetMenuLifecycle.beginMenu()) {
+        g_activeMenuHwnd.store(nullptr, std::memory_order_release);
+        return;
+    }
     struct MenuScope {
         ~MenuScope() noexcept {
             g_activeMenuHwnd.store(nullptr, std::memory_order_release);
@@ -3721,6 +3725,7 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     separator();
     add(37,L"管理小组件");
     add(38,L"删除小组件");
+    if (g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     UINT choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,cursor.x,cursor.y,widget.hwnd,nullptr);
     if (!choice || g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     if (choice==43) return arrangeWidgets(widget);
