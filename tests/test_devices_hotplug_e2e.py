@@ -526,35 +526,48 @@ class TestDevicesHotplugE2E(unittest.TestCase):
 
     def test_compile_and_run_cpp23_e2e_harness(self) -> None:
         compiler = shutil.which("g++") or shutil.which("clang++")
-        if compiler is None and sys.platform == "win32":
-            # Windows CI 已在 cpp-release-build-and-test 与 cpp-asan-build-and-test 作业中以 MSVC C++23 + ASan 运行完整 activity_test
-            self.assertTrue((REPO_ROOT / "Cpp" / "island-core" / "tests" / "activity.cpp").is_file())
-            return
+        cl = shutil.which("cl") if sys.platform == "win32" else None
 
-        self.assertIsNotNone(compiler, "Linux 环境下必须具备 g++ 或 clang++ 以运行 C++23 + ASan/UBSan 测试")
         with tempfile.TemporaryDirectory(prefix="dotisle-hotplug-e2e-") as tmp:
             tmp_path = Path(tmp)
             src_file = tmp_path / "hotplug_e2e.cpp"
             bin_file = tmp_path / ("hotplug_e2e.exe" if os.name == "nt" else "hotplug_e2e")
             src_file.write_text(CPP_E2E_HARNESS, encoding="utf-8")
 
-            cmd = [
-                compiler,
-                "-std=c++23",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-pthread",
-                f"-I{SRC_DIR}",
-                str(src_file),
-                "-o",
-                str(bin_file),
-            ]
-            if sys.platform.startswith("linux"):
-                cmd.insert(2, "-fsanitize=address,undefined")
-                cmd.insert(3, "-fno-omit-frame-pointer")
+            if compiler is not None:
+                cmd = [
+                    compiler,
+                    "-std=c++23",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-pthread",
+                    f"-I{SRC_DIR}",
+                    str(src_file),
+                    "-o",
+                    str(bin_file),
+                ]
+                if sys.platform.startswith("linux"):
+                    cmd.insert(2, "-fsanitize=address,undefined")
+                    cmd.insert(3, "-fno-omit-frame-pointer")
+                build = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            elif cl is not None:
+                cmd = [
+                    cl,
+                    "/nologo",
+                    "/std:c++23",
+                    "/utf-8",
+                    "/EHsc",
+                    "/W4",
+                    "/WX",
+                    f"/I{SRC_DIR}",
+                    str(src_file),
+                    f"/Fe:{bin_file}",
+                ]
+                build = subprocess.run(cmd, cwd=str(tmp_path), capture_output=True, text=True, check=False)
+            else:
+                self.fail("当前环境未找到可用的 C++23 编译器（g++ / clang++ / MSVC cl.exe），拒绝静默跳过热插拔 E2E")
 
-            build = subprocess.run(cmd, capture_output=True, text=True, check=False)
             self.assertEqual(build.returncode, 0, f"C++23 编译失败:\n{build.stdout}\n{build.stderr}")
 
             run = subprocess.run([str(bin_file)], capture_output=True, text=True, timeout=30, check=False)
@@ -562,11 +575,35 @@ class TestDevicesHotplugE2E(unittest.TestCase):
             self.assertIn("ALL_HOTPLUG_E2E_PASSED", run.stdout)
 
     def test_mingw_win32_cross_compile_if_available(self) -> None:
+        if sys.platform == "win32":
+            cl = shutil.which("cl")
+            self.assertIsNotNone(cl, "Windows 环境下必须具备 MSVC cl.exe 以执行原生 Win32 编译检查")
+            assert cl is not None
+            with tempfile.TemporaryDirectory(prefix="dotisle-hotplug-msvc-") as tmp:
+                tmp_path = Path(tmp)
+                src_file = tmp_path / "hotplug_win32_check.cpp"
+                obj_file = tmp_path / "hotplug_win32_check.obj"
+                src_file.write_text(CPP_E2E_HARNESS, encoding="utf-8")
+                cmd = [
+                    cl,
+                    "/nologo",
+                    "/std:c++23",
+                    "/utf-8",
+                    "/EHsc",
+                    "/W4",
+                    "/WX",
+                    "/c",
+                    f"/I{SRC_DIR}",
+                    str(src_file),
+                    f"/Fo:{obj_file}",
+                ]
+                res = subprocess.run(cmd, cwd=str(tmp_path), capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, f"MSVC Win32 编译失败:\n{res.stdout}\n{res.stderr}")
+            return
+
         mingw = shutil.which("x86_64-w64-mingw32-g++-posix") or shutil.which("x86_64-w64-mingw32-g++")
         if mingw is None:
-            if sys.platform == "win32":
-                return
-            self.skipTest("当前环境未安装 x86_64-w64-mingw32-g++")
+            self.skipTest("当前 Linux 环境未安装 x86_64-w64-mingw32-g++（Windows CI 原生 MSVC 路径已强制覆盖）")
 
         with tempfile.TemporaryDirectory(prefix="dotisle-hotplug-mingw-") as tmp:
             tmp_path = Path(tmp)

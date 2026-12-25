@@ -85,7 +85,7 @@ def main() -> int:
         data = json.loads(raw)
         if not isinstance(data, dict):
             return 0
-    except Exception:
+    except ValueError:
         return 0
 
     payload, waits = build_edge_payload(
