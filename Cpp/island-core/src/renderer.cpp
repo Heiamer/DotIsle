@@ -1,5 +1,7 @@
 #include "renderer.h"
 #include "render_lifecycle.h"
+#include "async_asset_cache.h"
+#include "renderer_resource_cache.h"
 #include "wic_decode_guard.h"
 #include "quota_logos.h"
 #include "format_log.h"
@@ -45,6 +47,236 @@ namespace fs = std::filesystem;
 
 namespace {
 thread_local winrt::Windows::System::DispatcherQueueController g_threadDqController{nullptr};
+
+std::mutex g_systemAccentMutex;
+render_cache::SystemAccentCache g_systemAccentCache{30'000ULL};
+
+std::optional<async_cache::DecodedBgraImage> decodeWicSourceToBgra(
+    IWICImagingFactory* wic, IWICBitmapSource* source) {
+    if (!wic || !source) return std::nullopt;
+    UINT w = 0, h = 0;
+    if (FAILED(source->GetSize(&w, &h)) || w == 0 || h == 0 ||
+        w > async_cache::kMaxDecodedImageDim || h > async_cache::kMaxDecodedImageDim) {
+        return std::nullopt;
+    }
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(wic->CreateFormatConverter(&conv)) ||
+        FAILED(conv->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                nullptr, 0, WICBitmapPaletteTypeCustom))) {
+        return std::nullopt;
+    }
+    const UINT stride = w * 4u;
+    const std::size_t totalBytes = static_cast<std::size_t>(stride) * static_cast<std::size_t>(h);
+    if (totalBytes > async_cache::kMaxDecodedImageBytes) return std::nullopt;
+    async_cache::DecodedBgraImage out;
+    out.width = w;
+    out.height = h;
+    out.pixels.resize(totalBytes);
+    if (FAILED(conv->CopyPixels(nullptr, stride, static_cast<UINT>(totalBytes), out.pixels.data()))) {
+        return std::nullopt;
+    }
+    return out.valid() ? std::optional<async_cache::DecodedBgraImage>(std::move(out)) : std::nullopt;
+}
+
+std::optional<async_cache::DecodedBgraImage> decodeImageFileToBgra(const fs::path& path, UINT maxDim) {
+    if (path.empty() || !fs::is_regular_file(path)) return std::nullopt;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame))) {
+        return std::nullopt;
+    }
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return std::nullopt;
+    ComPtr<IWICBitmapSource> src = frame;
+    if (maxDim > 0 && (w > maxDim || h > maxDim)) {
+        const float scale = static_cast<float>(maxDim) / static_cast<float>(std::max(w, h));
+        const UINT sw = std::max<UINT>(1u, static_cast<UINT>(std::lround(w * scale)));
+        const UINT sh = std::max<UINT>(1u, static_cast<UINT>(std::lround(h * scale)));
+        ComPtr<IWICBitmapScaler> scaler;
+        if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
+            SUCCEEDED(scaler->Initialize(frame.Get(), sw, sh, WICBitmapInterpolationModeFant))) {
+            src = scaler;
+        }
+    }
+    return decodeWicSourceToBgra(wic.Get(), src.Get());
+}
+
+std::optional<async_cache::DecodedBgraImage> decodeHBitmapToBgra(HBITMAP hbmp) {
+    if (!hbmp) return std::nullopt;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> wicBmp;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &wicBmp))) {
+        return std::nullopt;
+    }
+    return decodeWicSourceToBgra(wic.Get(), wicBmp.Get());
+}
+
+std::optional<async_cache::DecodedBgraImage> decodeHIconToBgra(HICON hicon) {
+    if (!hicon) return std::nullopt;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> wicBmp;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateBitmapFromHICON(hicon, &wicBmp))) {
+        return std::nullopt;
+    }
+    return decodeWicSourceToBgra(wic.Get(), wicBmp.Get());
+}
+
+std::optional<async_cache::DecodedBgraImage> decodeIconFromParsingNameWorker(const std::wstring& parseName) {
+    ComPtr<IShellItemImageFactory> iconFactory;
+    if (FAILED(SHCreateItemFromParsingName(parseName.c_str(), nullptr, IID_PPV_ARGS(&iconFactory)))) return std::nullopt;
+    HBITMAP rawBmp{};
+    SIZE sz{96, 96};
+    if (FAILED(iconFactory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &rawBmp)) || !rawBmp) return std::nullopt;
+    UniqueGdiObj<HBITMAP> hbmp(rawBmp);
+    return decodeHBitmapToBgra(hbmp.get());
+}
+
+std::optional<async_cache::DecodedBgraImage> decodeIconFromExePathWorker(const std::wstring& exePath) {
+    if (exePath.empty() || !fs::is_regular_file(exePath)) return std::nullopt;
+    if (auto bmp = decodeIconFromParsingNameWorker(exePath)) return bmp;
+    HICON rawIcon{};
+    if (ExtractIconExW(exePath.c_str(), 0, &rawIcon, nullptr, 1) > 0 && rawIcon) {
+        UniqueIcon hIcon(rawIcon);
+        return decodeHIconToBgra(hIcon.get());
+    }
+    return std::nullopt;
+}
+
+std::wstring findRunningExeForAppIdWorker(const std::wstring& appId) {
+    auto toLower = [](std::wstring s) {
+        std::ranges::transform(s, s.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+        return s;
+    };
+    std::wstring low = toLower(appId);
+    if (auto bang = low.find(L'!'); bang != std::wstring::npos) low = low.substr(0, bang);
+    std::wstring file = toLower(fs::path(low).filename().wstring());
+    std::wstring stem = toLower(fs::path(low).stem().wstring());
+    std::vector<std::wstring> needles;
+    if (!file.empty()) needles.push_back(file);
+    if (!stem.empty() && stem != file) needles.push_back(stem);
+    if (low.find(L"netease") != std::wstring::npos || low.find(L"cloudmusic") != std::wstring::npos) {
+        needles.push_back(L"cloudmusic.exe");
+    }
+    if (low.find(L"qqmusic") != std::wstring::npos) needles.push_back(L"qqmusic.exe");
+    if (low.find(L"kugou") != std::wstring::npos) needles.push_back(L"kugou.exe");
+    if (low.find(L"kuwo") != std::wstring::npos) needles.push_back(L"kwmusic.exe");
+    if (low.find(L"spotify") != std::wstring::npos) needles.push_back(L"spotify.exe");
+
+    UniqueHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!snap) return {};
+    std::wstring matchedPath;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    if (Process32FirstW(snap.get(), &pe)) {
+        do {
+            std::wstring procFile = toLower(pe.szExeFile);
+            std::wstring procStem = toLower(fs::path(procFile).stem().wstring());
+            bool hit = false;
+            for (const auto& n : needles) {
+                if (n.empty()) continue;
+                if (procFile == n || procStem == n || (n.size() >= 4 && procStem.find(n) != std::wstring::npos)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) continue;
+            UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID));
+            if (!proc) continue;
+            wchar_t buf[MAX_PATH * 2]{};
+            DWORD len = ARRAYSIZE(buf);
+            if (QueryFullProcessImageNameW(proc.get(), 0, buf, &len) && len > 0) {
+                matchedPath.assign(buf, len);
+            }
+            if (!matchedPath.empty()) break;
+        } while (Process32NextW(snap.get(), &pe));
+    }
+    return matchedPath;
+}
+
+struct AppIconAsyncService {
+    std::mutex hwndsMu;
+    std::vector<HWND> notifyHwnds;
+    async_cache::AsyncAssetLoader<std::wstring, async_cache::DecodedBgraImage> loader;
+
+    AppIconAsyncService()
+        : loader(
+              async_cache::AsyncLoaderConfig{
+                  /*maxCacheEntries=*/64,
+                  /*maxCacheBytes=*/16u * 1024u * 1024u,
+                  /*maxQueueDepth=*/64,
+                  /*maxNegativeEntries=*/128,
+                  /*failureCooldownMs=*/30'000ULL,
+              },
+              [](const std::wstring& key) { return decodeAppIconWorker(key); },
+              [](const async_cache::DecodedBgraImage& img) { return img.valid(); },
+              [](const async_cache::DecodedBgraImage& img) { return img.byteSize(); },
+              [this](const std::wstring&) { notifyReady(); },
+              []() { (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); },
+              []() { CoUninitialize(); }) {}
+
+    static std::optional<async_cache::DecodedBgraImage> decodeAppIconWorker(const std::wstring& key) {
+        if (key.empty()) return std::nullopt;
+        constexpr std::wstring_view kFilePrefix = L"__file__:";
+        if (key.starts_with(kFilePrefix)) {
+            return decodeImageFileToBgra(fs::path(key.substr(kFilePrefix.size())), 96);
+        }
+        // 1. 优先通过 shell:AppsFolder\<AUMID> 提取 UWP / MSIX / 已注册应用的高清图标
+        if (auto bmp = decodeIconFromParsingNameWorker(L"shell:AppsFolder\\" + key)) return bmp;
+        // 2. 若 appId 本身是本地可执行文件路径，直接提取图标
+        if (key.find(L'\\') != std::wstring::npos || key.find(L'/') != std::wstring::npos) {
+            if (auto bmp = decodeIconFromExePathWorker(key)) return bmp;
+        }
+        // 3. 桌面版 Win32 应用：在后台线程匹配运行进程可执行路径并提取图标
+        if (auto exePath = findRunningExeForAppIdWorker(key); !exePath.empty()) {
+            if (auto bmp = decodeIconFromExePathWorker(exePath)) return bmp;
+        }
+        return std::nullopt;
+    }
+
+    void registerWindow(HWND hwnd) {
+        if (!hwnd) return;
+        std::lock_guard lk(hwndsMu);
+        if (std::ranges::find(notifyHwnds, hwnd) == notifyHwnds.end()) {
+            notifyHwnds.push_back(hwnd);
+        }
+    }
+
+    void unregisterWindow(HWND hwnd) noexcept {
+        if (!hwnd) return;
+        std::lock_guard lk(hwndsMu);
+        std::erase(notifyHwnds, hwnd);
+    }
+
+    void notifyReady() {
+        std::vector<HWND> targets;
+        {
+            std::lock_guard lk(hwndsMu);
+            targets = notifyHwnds;
+        }
+        for (HWND hwnd : targets) {
+            if (hwnd && IsWindow(hwnd)) {
+                PostMessageW(hwnd, Renderer::asyncAssetReadyMessage, 0, 0);
+            }
+        }
+    }
+
+    void shutdown() noexcept {
+        {
+            std::lock_guard lk(hwndsMu);
+            notifyHwnds.clear();
+        }
+        loader.shutdown();
+    }
+};
+
+AppIconAsyncService& appIconAsyncService() {
+    static AppIconAsyncService svc;
+    return svc;
+}
 }
 
 struct Renderer::Device {
@@ -154,8 +386,15 @@ struct Renderer::Resources {
     std::chrono::steady_clock::time_point wallpaperCheckedAt{};
     bool wallpaperInit = false;
     ComPtr<ID2D1BitmapBrush1> couiNoiseBrush;
-    struct SquircleSlot { float l = 0, t = 0, r = 0, b = 0, rad = -1; ComPtr<ID2D1PathGeometry> geo; };
-    std::array<SquircleSlot, 2> squircleCache;
+    render_cache::DeviceResourceLruCache<render_cache::SquircleCacheKey, ComPtr<ID2D1PathGeometry>, render_cache::SquircleCacheKeyHash> squircleCache{16};
+    render_cache::DeviceResourceLruCache<render_cache::GradientBrushCacheKey, ComPtr<ID2D1LinearGradientBrush>, render_cache::GradientBrushCacheKeyHash> linearGradCache{32};
+    render_cache::DeviceResourceLruCache<render_cache::GradientBrushCacheKey, ComPtr<ID2D1RadialGradientBrush>, render_cache::GradientBrushCacheKeyHash> radialGradCache{24};
+    render_cache::DeviceResourceLruCache<render_cache::ArcGeometryCacheKey, ComPtr<ID2D1PathGeometry>, render_cache::ArcGeometryCacheKeyHash> arcGeoCache{32};
+    render_cache::DeviceResourceLruCache<render_cache::RoundedRectGeoCacheKey, ComPtr<ID2D1RoundedRectangleGeometry>, render_cache::RoundedRectGeoCacheKeyHash> roundedRectGeoCache{24};
+    render_cache::DeviceResourceLruCache<render_cache::DashStrokeStyleCacheKey, ComPtr<ID2D1StrokeStyle>, render_cache::DashStrokeStyleCacheKeyHash> dashStrokeStyleCache{24};
+    ComPtr<ID2D1StrokeStyle> roundCapStrokeStyle;
+    ComPtr<ID2D1StrokeStyle> shelfDashStrokeStyle;
+    async_cache::BoundedLruCache<std::wstring, ComPtr<ID2D1Bitmap1>> appIconBitmapCache{64};
     // 侧边吸附方案一有界 COM 缓存（零每帧分配，随 Resources 析构或设备重置自动释放）
     ComPtr<ID2D1Layer> sideFeatherLayer;
     ComPtr<ID2D1Layer> shellLayer;
@@ -493,6 +732,7 @@ struct Renderer::Resources {
 
     void setup(HWND window, UINT dpi,const Renderer* anchor,bool layoutPreview,float widthDp,float heightDp, Device* retained) {
         hostWindow = window;
+        if (window) appIconAsyncService().registerWindow(window);
         surfaceW = widthDp;
         surfaceH = heightDp;
         const float resolution = static_cast<float>(dpi);
@@ -725,8 +965,106 @@ struct Renderer::Resources {
     }
 
     ~Resources() noexcept {
+        appIconAsyncService().unregisterWindow(hostWindow);
         if (dc) dc->SetTarget(nullptr);
         teardownComposition();
+    }
+
+    ID2D1LinearGradientBrush* getCachedLinearGradient(
+        std::initializer_list<D2D1_GRADIENT_STOP> stops, D2D1_POINT_2F startPt, D2D1_POINT_2F endPt) {
+        if (!dc || stops.size() == 0 || stops.size() > render_cache::kMaxCachedGradientStops) return nullptr;
+        render_cache::GradientBrushCacheKey key{};
+        key.stopCount = static_cast<std::uint8_t>(stops.size());
+        std::size_t idx = 0;
+        for (const auto& s : stops) {
+            key.stops[idx++] = render_cache::makeGradientStopKey(s.position, s.color.r, s.color.g, s.color.b, s.color.a);
+        }
+        if (auto* cachedBrush = linearGradCache.find(key); cachedBrush && *cachedBrush) {
+            (*cachedBrush)->SetStartPoint(startPt);
+            (*cachedBrush)->SetEndPoint(endPt);
+            return cachedBrush->Get();
+        }
+        ComPtr<ID2D1GradientStopCollection> coll;
+        ComPtr<ID2D1LinearGradientBrush> brush;
+        if (FAILED(dc->CreateGradientStopCollection(stops.begin(), static_cast<UINT32>(stops.size()), &coll)) ||
+            FAILED(dc->CreateLinearGradientBrush(LinearGradientBrushProperties(startPt, endPt), coll.Get(), &brush)) ||
+            !brush) {
+            return nullptr;
+        }
+        return linearGradCache.put(key, std::move(brush)).Get();
+    }
+
+    ID2D1RadialGradientBrush* getCachedRadialGradient(
+        std::initializer_list<D2D1_GRADIENT_STOP> stops, D2D1_POINT_2F center, float rx, float ry) {
+        if (!dc || stops.size() == 0 || stops.size() > render_cache::kMaxCachedGradientStops) return nullptr;
+        render_cache::GradientBrushCacheKey key{};
+        key.stopCount = static_cast<std::uint8_t>(stops.size());
+        std::size_t idx = 0;
+        for (const auto& s : stops) {
+            key.stops[idx++] = render_cache::makeGradientStopKey(s.position, s.color.r, s.color.g, s.color.b, s.color.a);
+        }
+        if (auto* cachedBrush = radialGradCache.find(key); cachedBrush && *cachedBrush) {
+            (*cachedBrush)->SetCenter(center);
+            (*cachedBrush)->SetRadiusX(rx);
+            (*cachedBrush)->SetRadiusY(ry);
+            return cachedBrush->Get();
+        }
+        ComPtr<ID2D1GradientStopCollection> coll;
+        ComPtr<ID2D1RadialGradientBrush> brush;
+        if (FAILED(dc->CreateGradientStopCollection(stops.begin(), static_cast<UINT32>(stops.size()), &coll)) ||
+            FAILED(dc->CreateRadialGradientBrush(RadialGradientBrushProperties(center, Point2F(), rx, ry), coll.Get(), &brush)) ||
+            !brush) {
+            return nullptr;
+        }
+        return radialGradCache.put(key, std::move(brush)).Get();
+    }
+
+    ComPtr<ID2D1RoundedRectangleGeometry> getCachedRoundedRectGeometry(const D2D1_RECT_F& rect, float rx, float ry) {
+        if (!factory) return nullptr;
+        const auto key = render_cache::makeRoundedRectGeoCacheKey(rect.left, rect.top, rect.right, rect.bottom, rx, ry);
+        if (auto* cachedGeo = roundedRectGeoCache.find(key); cachedGeo && *cachedGeo) {
+            return *cachedGeo;
+        }
+        ComPtr<ID2D1RoundedRectangleGeometry> geo;
+        if (FAILED(factory->CreateRoundedRectangleGeometry(RoundedRect(rect, rx, ry), &geo)) || !geo) {
+            return nullptr;
+        }
+        return roundedRectGeoCache.put(key, std::move(geo));
+    }
+
+    ID2D1StrokeStyle* getRoundCapStrokeStyle() {
+        if (!roundCapStrokeStyle && factory) {
+            auto props = StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND);
+            factory->CreateStrokeStyle(props, nullptr, 0, &roundCapStrokeStyle);
+        }
+        return roundCapStrokeStyle.Get();
+    }
+
+    ID2D1StrokeStyle* getShelfDashStrokeStyle() {
+        if (!shelfDashStrokeStyle && factory) {
+            float dashes[]{5.f, 4.f};
+            auto sp = StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
+            factory->CreateStrokeStyle(sp, dashes, ARRAYSIZE(dashes), &shelfDashStrokeStyle);
+        }
+        return shelfDashStrokeStyle.Get();
+    }
+
+    ID2D1StrokeStyle* getCachedDashStrokeStyle(float dash0, float dash1) {
+        if (!factory) return nullptr;
+        const auto key = render_cache::makeDashStrokeStyleCacheKey(dash0, dash1, static_cast<std::uint32_t>(D2D1_CAP_STYLE_ROUND));
+        if (auto* cachedStyle = dashStrokeStyleCache.find(key); cachedStyle && *cachedStyle) {
+            return cachedStyle->Get();
+        }
+        float dashes[2]{dash0, dash1};
+        D2D1_STROKE_STYLE_PROPERTIES props = StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+            D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
+        ComPtr<ID2D1StrokeStyle> style;
+        if (FAILED(factory->CreateStrokeStyle(props, dashes, 2, &style)) || !style) {
+            return nullptr;
+        }
+        return dashStrokeStyleCache.put(key, std::move(style)).Get();
     }
 
     ComPtr<ID2D1Bitmap1> loadBitmap(const fs::path& path,UINT size) {
@@ -1463,22 +1801,39 @@ struct Renderer::Resources {
     }
 
     ComPtr<ID2D1Bitmap1> loadAppIcon(const std::wstring& appId) {
-        if (appId.empty()) {
-            auto brand = demoCover.parent_path() / L"LyricIsland-v3.png";
-            if (fs::is_regular_file(brand)) {
-                try { return loadBitmap(brand, 96); } catch (...) {}
-            }
+        if (!dc) return {};
+        std::wstring cacheKey = appId;
+        if (cacheKey.empty()) {
+            cacheKey = L"__file__:" + (demoCover.parent_path() / L"LyricIsland-v3.png").wstring();
+        }
+        // 1. 设备本地 D2D 位图有界 LRU 命中：零 I/O、零上传
+        if (auto cachedBmp = appIconBitmapCache.get(cacheKey)) {
+            return *cachedBmp;
+        }
+        // 2. 查询后台异步解码缓存；一次性预览和首帧等待解码完成，避免通知卡先画出回退字。
+        appIconAsyncService().loader.ensureRunning();
+        auto lookup = appIconAsyncService().loader.tryGetOrEnqueue(cacheKey, GetTickCount64());
+        if (lookup.status == async_cache::AsyncLookupStatus::Pending) {
+            lookup = appIconAsyncService().loader.waitFor(cacheKey, 800);
+        }
+        if (lookup.status != async_cache::AsyncLookupStatus::Ready ||
+            !lookup.value.has_value() || !lookup.value->valid()) {
             return {};
         }
-        // 1. 优先通过 shell:AppsFolder\<AUMID> 提取 UWP / MSIX / 已注册应用的高清图标
-        if (auto bmp = loadIconFromParsingName(L"shell:AppsFolder\\" + appId)) return bmp;
-        // 2. 若 appId 本身是本地可执行文件路径，直接提取图标
-        if (appId.contains(L'\\') || appId.contains(L'/')) {
-            if (auto bmp = loadIconFromExePath(appId)) return bmp;
-        }
-        // 3. 桌面版 Win32 应用（如网易云 cloudmusic.exe、QQ 音乐等）：匹配当前运行进程的可执行文件路径提取图标
-        if (auto exePath = findRunningExeForAppId(appId); !exePath.empty()) {
-            if (auto bmp = loadIconFromExePath(exePath)) return bmp;
+        const auto& img = *lookup.value;
+        ComPtr<ID2D1Bitmap1> bmp;
+        auto props = BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE,
+            PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.f, 96.f);
+        if (SUCCEEDED(dc->CreateBitmap(
+                SizeU(img.width, img.height),
+                img.pixels.data(),
+                img.width * 4u,
+                props,
+                &bmp)) && bmp) {
+            appIconBitmapCache.put(cacheKey, bmp);
+            return bmp;
         }
         return {};
     }
@@ -1489,6 +1844,8 @@ struct Renderer::Resources {
             std::wstring key = card.id.empty() ? L"__brand__" : card.id;
             if (displayedNoticeId != key) {
                 displayedNoticeId = key;
+                noticeIcon = loadAppIcon(card.id);
+            } else if (!noticeIcon) {
                 noticeIcon = loadAppIcon(card.id);
             }
         } else if (!displayedNoticeId.empty()) {
@@ -1559,23 +1916,17 @@ struct Renderer::Resources {
         // 内部电量填充（带精确圆角裁切）
         const float fillW = bodyW * level;
         if (fillW > 0.5f) {
-            ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
-            if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(RoundedRect(bodyRect, rad, rad), &clipGeo))) {
+            if (auto clipGeo = getCachedRoundedRectGeometry(bodyRect, rad, rad)) {
                 dc->PushLayer(LayerParameters(bodyRect, clipGeo.Get()), nullptr);
                 if (charging) {
-                    ComPtr<ID2D1GradientStopCollection> stops;
-                    D2D1_GRADIENT_STOP gs[] = {
-                        {0.0f, ColorF(0x5afeb6u, alpha)},
-                        {0.5f, ColorF(0x62fd6bu, alpha)},
-                        {1.0f, ColorF(0x63ff39u, alpha)},
-                    };
-                    if (SUCCEEDED(dc->CreateGradientStopCollection(gs, ARRAYSIZE(gs), &stops))) {
-                        ComPtr<ID2D1LinearGradientBrush> grad;
-                        if (SUCCEEDED(dc->CreateLinearGradientBrush(
-                                LinearGradientBrushProperties(Point2F(x, y), Point2F(x + std::max(4.f, fillW), y)),
-                                stops.Get(), &grad))) {
-                            dc->FillRectangle(RectF(x, y, x + fillW, y + bodyH), grad.Get());
-                        }
+                    if (auto* grad = getCachedLinearGradient(
+                            {
+                                {0.0f, ColorF(0x5afeb6u, alpha)},
+                                {0.5f, ColorF(0x62fd6bu, alpha)},
+                                {1.0f, ColorF(0x63ff39u, alpha)},
+                            },
+                            Point2F(x, y), Point2F(x + std::max(4.f, fillW), y))) {
+                        dc->FillRectangle(RectF(x, y, x + fillW, y + bodyH), grad);
                     }
                 } else {
                     ink->SetColor(ColorF(fillColor));
@@ -1885,21 +2236,27 @@ struct Renderer::Resources {
         float sweep = (pct / 100.f) * 2.f * std::numbers::pi_v<float>;
         float startA = -std::numbers::pi_v<float> * 0.5f;
         float endA = startA + sweep;
-        ComPtr<ID2D1PathGeometry> geo;
-        ComPtr<ID2D1GeometrySink> sink;
-        if (SUCCEEDED(factory->CreatePathGeometry(&geo)) && SUCCEEDED(geo->Open(&sink))) {
-            sink->BeginFigure(Point2F(cx + std::cos(startA) * radius, cy + std::sin(startA) * radius), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink->AddArc(ArcSegment(
-                Point2F(cx + std::cos(endA) * radius, cy + std::sin(endA) * radius),
-                SizeF(radius, radius), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                sweep > std::numbers::pi_v<float> ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            if (SUCCEEDED(sink->Close())) {
-                ComPtr<ID2D1StrokeStyle> style;
-                auto props = StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND);
-                factory->CreateStrokeStyle(props, nullptr, 0, &style);
-                dc->DrawGeometry(geo.Get(), ink.Get(), strokeW, style.Get());
+        const auto arcKey = render_cache::makeArcGeometryCacheKey(cx, cy, radius, pct);
+        ID2D1PathGeometry* arcGeo = nullptr;
+        if (auto* cachedArc = arcGeoCache.find(arcKey); cachedArc && *cachedArc) {
+            arcGeo = cachedArc->Get();
+        } else {
+            ComPtr<ID2D1PathGeometry> geo;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(factory->CreatePathGeometry(&geo)) && SUCCEEDED(geo->Open(&sink))) {
+                sink->BeginFigure(Point2F(cx + std::cos(startA) * radius, cy + std::sin(startA) * radius), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddArc(ArcSegment(
+                    Point2F(cx + std::cos(endA) * radius, cy + std::sin(endA) * radius),
+                    SizeF(radius, radius), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    sweep > std::numbers::pi_v<float> ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                if (SUCCEEDED(sink->Close())) {
+                    arcGeo = arcGeoCache.put(arcKey, std::move(geo)).Get();
+                }
             }
+        }
+        if (arcGeo) {
+            dc->DrawGeometry(arcGeo, ink.Get(), strokeW, getRoundCapStrokeStyle());
         }
     }
 
@@ -2122,13 +2479,8 @@ struct Renderer::Resources {
                 ink->SetColor(ColorF(icnBlue));
                 ink->SetOpacity(0.14f * ea);
                 dc->FillRoundedRectangle(RoundedRect(dropRc, 16.f, 16.f), ink.Get());
-                ComPtr<ID2D1StrokeStyle> dashStyle;
-                float dashes[]{5.f, 4.f};
-                auto sp = StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                    D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
-                factory->CreateStrokeStyle(sp, dashes, ARRAYSIZE(dashes), &dashStyle);
                 ink->SetOpacity(0.78f * ea);
-                dc->DrawRoundedRectangle(RoundedRect(dropRc, 16.f, 16.f), ink.Get(), 1.6f, dashStyle.Get());
+                dc->DrawRoundedRectangle(RoundedRect(dropRc, 16.f, 16.f), ink.Get(), 1.6f, getShelfDashStrokeStyle());
                 drawCachedText(21, L"⬇  松开鼠标，放入文件中转站", 14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     dropRc.left + 12.f, dropRc.top, dropRc.right - dropRc.left - 24.f, dropRc.bottom - dropRc.top,
                     DWRITE_TEXT_ALIGNMENT_CENTER, icnSky, ea);
@@ -2569,21 +2921,29 @@ struct Renderer::Resources {
     unsigned resolveAccent(const Activity& card) const {
         if (card.colorSource == L"Custom") return card.seedColor;
         if (card.colorSource == L"System") {
-            DWORD color = 0;
-            BOOL opaque = FALSE;
-            if (SUCCEEDED(DwmGetColorizationColor(&color, &opaque))) return color & 0xffffffu;
+            std::lock_guard lk(g_systemAccentMutex);
+            return g_systemAccentCache.resolve(
+                GetTickCount64(),
+                extractedAccent,
+                [](std::uint32_t& outRgb) noexcept -> bool {
+                    DWORD color = 0;
+                    BOOL opaque = FALSE;
+                    if (SUCCEEDED(DwmGetColorizationColor(&color, &opaque))) {
+                        outRgb = color & 0xffffffu;
+                        return true;
+                    }
+                    return false;
+                });
         }
         return extractedAccent;
     }
 
-    // G2 连续自由曲率超椭圆路径生成器（带两槽几何缓存，避免每帧重复 COM 堆分配）
+    // G2 连续自由曲率超椭圆路径生成器（带按设备生命周期管理的有界 LRU 几何缓存，避免每帧重复 COM 堆分配）
     ComPtr<ID2D1PathGeometry> createSquircleGeometry(const D2D1_RECT_F& rect, float radius) {
         const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
-        for (auto& slot : squircleCache) {
-            if (slot.geo && std::abs(slot.l - l) < 0.05f && std::abs(slot.t - t) < 0.05f &&
-                std::abs(slot.r - ri) < 0.05f && std::abs(slot.b - b) < 0.05f && std::abs(slot.rad - radius) < 0.05f) {
-                return slot.geo;
-            }
+        const auto key = render_cache::makeSquircleCacheKey(l, t, ri, b, radius);
+        if (auto* cachedGeo = squircleCache.find(key); cachedGeo && *cachedGeo) {
+            return *cachedGeo;
         }
         const float w = std::max(1.f, ri - l);
         const float h = std::max(1.f, b - t);
@@ -2611,9 +2971,7 @@ struct Renderer::Resources {
         sink->AddBezier(BezierSegment(Point2F(l, t + cY), Point2F(l + cX, t), Point2F(l + extX, t)));
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
         if (FAILED(sink->Close())) return nullptr;
-        squircleCache[1] = std::move(squircleCache[0]);
-        squircleCache[0] = SquircleSlot{l, t, ri, b, radius, geo};
-        return geo;
+        return squircleCache.put(key, std::move(geo));
     }
 
     void paintShell(const D2D1_RECT_F& rect, float radius, const Activity& card, bool isPopup, bool isExpanded,
@@ -2665,17 +3023,10 @@ struct Renderer::Resources {
                 return g;
             }
             if (squircle) return squircle;
-            ComPtr<ID2D1RoundedRectangleGeometry> rr;
-            if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(shell, &rr))) return rr;
-            return nullptr;
+            return getCachedRoundedRectGeometry(rect, radius, radius);
         };
-        auto makeGrad = [&](std::initializer_list<D2D1_GRADIENT_STOP> stops) -> ComPtr<ID2D1LinearGradientBrush> {
-            ComPtr<ID2D1GradientStopCollection> coll;
-            ComPtr<ID2D1LinearGradientBrush> brush;
-            if (SUCCEEDED(dc->CreateGradientStopCollection(stops.begin(), static_cast<UINT32>(stops.size()), &coll))) {
-                dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(rect.left, rect.top), Point2F(rect.left, rect.bottom)), coll.Get(), &brush);
-            }
-            return brush;
+        auto makeGrad = [&](std::initializer_list<D2D1_GRADIENT_STOP> stops) -> ID2D1LinearGradientBrush* {
+            return getCachedLinearGradient(stops, Point2F(rect.left, rect.top), Point2F(rect.left, rect.bottom));
         };
         auto mixColor = [](unsigned baseRgb, unsigned tintRgb, float t) -> unsigned {
             auto ch = [&](int shift) -> unsigned {
@@ -2795,7 +3146,7 @@ struct Renderer::Resources {
             unsigned lfTop = useMonet ? mixColor(0x050609u, monetTop, isExpanded ? 0.65f : 0.85f) : 0x050609u;
             unsigned lfMid = useMonet ? mixColor(0x0a0d16u, monetTop, isExpanded ? 0.72f : 0.90f) : 0x0a0d16u;
             unsigned lfBot = useMonet ? mixColor(0x162036u, monetBot, isExpanded ? 0.78f : 0.92f) : 0x162036u;
-            ComPtr<ID2D1LinearGradientBrush> grad = (rect.bottom - rect.top) > 64.f
+            ID2D1LinearGradientBrush* grad = (rect.bottom - rect.top) > 64.f
                 ? makeGrad({
                     {0.00f, ColorF(lfTop, 0.94f)},
                     {0.42f, ColorF(lfMid, 0.88f)},
@@ -2807,9 +3158,9 @@ struct Renderer::Resources {
                     {0.55f, ColorF(lfMid, 0.88f)},
                     {1.00f, ColorF(lfBot, 0.80f)}
                   });
-            if (grad) fillShellShape(grad.Get());
-            if (auto sheen = makeGrad({{0.00f, ColorF(0xffffffu, 0.14f)}, {0.36f, ColorF(0xffffffu, 0.04f)}, {1.00f, ColorF(0xffffffu, 0.0f)}})) {
-                fillShellShape(sheen.Get());
+            if (grad) fillShellShape(grad);
+            if (auto* sheen = makeGrad({{0.00f, ColorF(0xffffffu, 0.14f)}, {0.36f, ColorF(0xffffffu, 0.04f)}, {1.00f, ColorF(0xffffffu, 0.0f)}})) {
+                fillShellShape(sheen);
             }
         } else if (isAcrylic) {
             float alpha = isExpanded
@@ -2838,13 +3189,13 @@ struct Renderer::Resources {
                     }
                 }
                 // ColorOS 17 流体云四段上实黑下透雾渐变
-                if (auto grad = makeGrad({
+                if (auto* grad = makeGrad({
                         {0.00f, ColorF(0x020204u, 0.96f)},
                         {0.34f, ColorF(0x060608u, 0.86f)},
                         {0.68f, ColorF(0x16161au, 0.56f)},
                         {1.00f, ColorF(0x242226u, 0.44f)}
                     })) {
-                    fillShellShape(grad.Get());
+                    fillShellShape(grad);
                 }
             } else if (card.card != Card::music && !useMonet) {
                 // 非音乐活动采用 islandcn 纯黑硬件基底（#000000），最大化黑底上语义强调色与白字对比度
@@ -2878,26 +3229,26 @@ struct Renderer::Resources {
                 const float neckAlpha = isExpanded ? (useWucHostBackdrop ? 0.44f : 0.84f) : 0.88f;
                 const float midAlpha = isExpanded ? (useWucHostBackdrop ? 0.30f : 0.76f) : 0.86f;
                 const float botAlpha = isExpanded ? (useWucHostBackdrop ? 0.24f : 0.62f) : 0.78f;
-                if (auto grad = makeGrad({
+                if (auto* grad = makeGrad({
                         {0.00f, ColorF(glassTop, topAlpha)},
                         {0.24f, ColorF(glassMid, neckAlpha)},
                         {0.58f, ColorF(glassBase, midAlpha)},
                         {1.00f, ColorF(glassBot, botAlpha)}
                     })) {
-                    fillShellShape(grad.Get());
+                    fillShellShape(grad);
                 } else {
                     ink->SetColor(ColorF(glassTop));
                     ink->SetOpacity(topAlpha);
                     fillShellShape(ink.Get());
                 }
-                // CouiGlassPanelDefaults firstColor (#515151) 柔雾亮度提升层 + slightDither (±0.005)
+                // 柔雾亮度提升层 + 微噪点防色带
                 if (isExpanded) {
-                    if (auto lumLift = makeGrad({
+                    if (auto* lumLift = makeGrad({
                             {0.00f, ColorF(0x515151u, 0.00f)},
                             {0.42f, ColorF(0x515151u, useWucHostBackdrop ? 0.05f : 0.08f)},
                             {1.00f, ColorF(0x515151u, useWucHostBackdrop ? 0.11f : 0.18f)}
                         })) {
-                        fillShellShape(lumLift.Get());
+                        fillShellShape(lumLift);
                     }
                     if (auto* noiseBrush = ensureCouiNoiseBrush()) {
                         noiseBrush->SetOpacity(0.022f);
@@ -2926,20 +3277,20 @@ struct Renderer::Resources {
 
         // 动态莫奈氛围径向辉光（克制通透，不发灰不吞字；实时玻璃态下极克制避免染脏背后真色彩）
         if (useMonet) {
-            ComPtr<ID2D1GradientStopCollection> auraStops;
             const bool liveGlassMusic = useWucHostBackdrop && isExpanded && card.card == Card::music;
             const float peakAlpha = liveGlassMusic ? 0.08f : (isExpanded ? 0.18f : 0.22f);
             const float midAlpha = liveGlassMusic ? 0.02f : (isExpanded ? 0.05f : 0.07f);
-            D2D1_GRADIENT_STOP stops[]{{0.0f, ColorF(monetGlow, peakAlpha)}, {0.62f, ColorF(monetGlow, midAlpha)}, {1.0f, ColorF(monetGlow, 0.0f)}};
-            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &auraStops))) {
-                ComPtr<ID2D1RadialGradientBrush> aura;
-                float rx = (rect.right - rect.left) * (isExpanded ? 0.55f : 0.65f);
-                float ry = (rect.bottom - rect.top) * (isExpanded ? 0.85f : 1.10f);
-                if (SUCCEEDED(dc->CreateRadialGradientBrush(
-                        RadialGradientBrushProperties(Point2F(rect.left + (rect.right - rect.left) * 0.18f, rect.top + (rect.bottom - rect.top) * 0.30f), Point2F(), rx, ry),
-                        auraStops.Get(), &aura))) {
-                    fillShellShape(aura.Get());
-                }
+            const float rx = (rect.right - rect.left) * (isExpanded ? 0.55f : 0.65f);
+            const float ry = (rect.bottom - rect.top) * (isExpanded ? 0.85f : 1.10f);
+            if (auto* aura = getCachedRadialGradient(
+                    {
+                        {0.0f, ColorF(monetGlow, peakAlpha)},
+                        {0.62f, ColorF(monetGlow, midAlpha)},
+                        {1.0f, ColorF(monetGlow, 0.0f)},
+                    },
+                    Point2F(rect.left + (rect.right - rect.left) * 0.18f, rect.top + (rect.bottom - rect.top) * 0.30f),
+                    rx, ry)) {
+                fillShellShape(aura);
             }
         }
 
@@ -3019,60 +3370,50 @@ struct Renderer::Resources {
             ink->SetOpacity(isLightField ? 0.38f : 0.28f);
             drawShellBorder(ink.Get(), 1.0f / scale, 0.f);
         } else {
-            // 1) CouiGlassPanelDefaults innerGlowAlpha (0.12f) + edgeWidthDp (3.5f) 柔和玻璃内辉光边
+            // 1) 柔和玻璃内辉光边
             if (isExpanded) {
-                if (auto innerGlow = makeGrad({
+                if (auto* innerGlow = makeGrad({
                         {0.00f, ColorF(0xffffffu, 0.12f)},
                         {0.35f, ColorF(0xffffffu, 0.03f)},
                         {0.72f, ColorF(0xffffffu, 0.02f)},
                         {1.00f, ColorF(0xffffffu, 0.09f)}
                     })) {
-                    drawShellBorder(innerGlow.Get(), 3.5f, 0.f);
+                    drawShellBorder(innerGlow, 3.5f, 0.f);
                 }
             }
-            // 2) CouiContourPresets 双光轮廓边（edgeAlpha=0.8f -> near 0.7 / far 0.6 比例），切歌涟漪时柔和脉动
+            // 2) 双光轮廓边（edgeAlpha=0.8f -> near 0.7 / far 0.6 比例），切歌涟漪时柔和脉动
             float rippleBoost = (crystalParams && card.card == Card::music && crystalParams->rippleAge >= 0.f && crystalParams->rippleAge < 0.72f)
                 ? 0.16f * std::sin(std::clamp(crystalParams->rippleAge / 0.72f, 0.f, 1.f) * std::numbers::pi_v<float>)
                 : 0.f;
-            if (auto bloomBorder = makeGrad({
+            if (auto* bloomBorder = makeGrad({
                     {0.00f, ColorF(0xffffffu, (isLightField ? 0.42f : 0.34f) + rippleBoost)},
                     {0.22f, ColorF(0xffffffu, 0.10f + rippleBoost * 0.4f)},
                     {0.62f, ColorF(0xffffffu, 0.04f)},
                     {1.00f, ColorF(0xffffffu, (isLightField ? 0.28f : 0.20f) + rippleBoost * 0.5f)}
                 })) {
-                drawShellBorder(bloomBorder.Get(), isExpanded ? 1.25f / scale : 1.0f / scale, 0.f);
+                drawShellBorder(bloomBorder, isExpanded ? 1.25f / scale : 1.0f / scale, 0.f);
             }
         }
 
         // 1:1 复刻原版 ColorOS 17 Z2 随指弥散光层（150px 径向纯白 9%）+ Z6 近场 1px 光学边（120px 径向纯白 36%）
         if (hasCursor && cursorX >= rect.left && cursorX <= rect.right && cursorY >= rect.top && cursorY <= rect.bottom) {
-            ComPtr<ID2D1GradientStopCollection> z2Stops;
-            D2D1_GRADIENT_STOP s2[] = {
-                {0.00f, ColorF(0xffffffu, 0.09f)},
-                {0.50f, ColorF(0xffffffu, 0.035f)},
-                {1.00f, ColorF(0xffffffu, 0.0f)},
-            };
-            if (SUCCEEDED(dc->CreateGradientStopCollection(s2, ARRAYSIZE(s2), &z2Stops))) {
-                ComPtr<ID2D1RadialGradientBrush> z2;
-                if (SUCCEEDED(dc->CreateRadialGradientBrush(
-                        RadialGradientBrushProperties(Point2F(cursorX, cursorY), Point2F(), 150.f, 150.f),
-                        z2Stops.Get(), &z2))) {
-                    fillShellShape(z2.Get());
-                }
+            if (auto* z2 = getCachedRadialGradient(
+                    {
+                        {0.00f, ColorF(0xffffffu, 0.09f)},
+                        {0.50f, ColorF(0xffffffu, 0.035f)},
+                        {1.00f, ColorF(0xffffffu, 0.0f)},
+                    },
+                    Point2F(cursorX, cursorY), 150.f, 150.f)) {
+                fillShellShape(z2);
             }
-            ComPtr<ID2D1GradientStopCollection> z6Stops;
-            D2D1_GRADIENT_STOP s6[] = {
-                {0.00f, ColorF(0xffffffu, 0.36f)},
-                {0.55f, ColorF(0xffffffu, 0.12f)},
-                {1.00f, ColorF(0xffffffu, 0.0f)},
-            };
-            if (SUCCEEDED(dc->CreateGradientStopCollection(s6, ARRAYSIZE(s6), &z6Stops))) {
-                ComPtr<ID2D1RadialGradientBrush> z6;
-                if (SUCCEEDED(dc->CreateRadialGradientBrush(
-                        RadialGradientBrushProperties(Point2F(cursorX, cursorY), Point2F(), 120.f, 120.f),
-                        z6Stops.Get(), &z6))) {
-                    drawShellBorder(z6.Get(), 1.0f, 0.5f);
-                }
+            if (auto* z6 = getCachedRadialGradient(
+                    {
+                        {0.00f, ColorF(0xffffffu, 0.36f)},
+                        {0.55f, ColorF(0xffffffu, 0.12f)},
+                        {1.00f, ColorF(0xffffffu, 0.0f)},
+                    },
+                    Point2F(cursorX, cursorY), 120.f, 120.f)) {
+                drawShellBorder(z6, 1.0f, 0.5f);
             }
         }
         ink->SetColor(ColorF(ColorF::White));
@@ -3280,15 +3621,10 @@ struct Renderer::Resources {
             if (p > 0.005f) {
                 float filled = std::max(strokeW, perim * p);
                 float gap = std::max(0.01f, perim - filled + 4.f);
-                float dashes[2]{filled / strokeW, gap / strokeW};
-                D2D1_STROKE_STYLE_PROPERTIES props = StrokeStyleProperties(
-                    D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                    D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
-                ComPtr<ID2D1StrokeStyle> dashStyle;
-                if (SUCCEEDED(factory->CreateStrokeStyle(props, dashes, 2, &dashStyle))) {
+                if (auto* dashStyle = getCachedDashStrokeStyle(filled / strokeW, gap / strokeW)) {
                     ink->SetColor(ColorF(accentRgb));
                     ink->SetOpacity(0.96f);
-                    dc->DrawRoundedRectangle(RoundedRect(ir, irad, irad), ink.Get(), strokeW, dashStyle.Get());
+                    dc->DrawRoundedRectangle(RoundedRect(ir, irad, irad), ink.Get(), strokeW, dashStyle);
                 }
             }
         }
@@ -4124,9 +4460,13 @@ struct Renderer::Resources {
         prepareActivity(frame);
         if (!frame.bottom) {
             updateCover(frame);
-            if (frame.live && !frame.live->source.empty() && displayedSource != frame.live->source) {
-                displayedSource = frame.live->source;
-                sourceIcon = loadAppIcon(displayedSource);
+            if (frame.live && !frame.live->source.empty()) {
+                if (displayedSource != frame.live->source) {
+                    displayedSource = frame.live->source;
+                    sourceIcon = loadAppIcon(displayedSource);
+                } else if (!sourceIcon) {
+                    sourceIcon = loadAppIcon(displayedSource);
+                }
             }
         }
         if (frame.live) updateText(frame);
@@ -4953,10 +5293,11 @@ struct Renderer::Resources {
             if (srcId != displayedSource) {
                 displayedSource = srcId;
                 sourceIcon = srcId.empty() ? nullptr : loadAppIcon(srcId);
+            } else if (!srcId.empty() && !sourceIcon) {
+                sourceIcon = loadAppIcon(srcId);
             }
             if (sourceIcon) {
-                ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
-                if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(RoundedRect(RectF(badge, 18, badge + 30, 48), 7.f, 7.f), &clipGeo))) {
+                if (auto clipGeo = getCachedRoundedRectGeometry(RectF(badge, 18, badge + 30, 48), 7.f, 7.f)) {
                     dc->PushLayer(LayerParameters1(RectF(badge, 18, badge + 30, 48), clipGeo.Get()), nullptr);
                     dc->DrawBitmap(sourceIcon.Get(), RectF(badge, 18, badge + 30, 48), expanded, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
                     dc->PopLayer();
@@ -5052,6 +5393,13 @@ void Renderer::PauseRenderer() {
     paused = true;
     resources->stripLayoutCache.clear();
     resources->uiFmtCache.clear();
+    resources->linearGradCache.clear();
+    resources->radialGradCache.clear();
+    resources->arcGeoCache.clear();
+    resources->roundedRectGeoCache.clear();
+    resources->dashStrokeStyleCache.clear();
+    resources->squircleCache.clear();
+    resources->appIconBitmapCache.clear();
     resources->shellLayer.Reset();
     resources->sideFeatherLayer.Reset();
     resources->satellite.Reset();
@@ -5066,6 +5414,17 @@ void Renderer::ResetRenderer() {
     resources.reset();
     retainedDevice.reset();
     paused = false;
+}
+void Renderer::notifySystemAccentChanged(unsigned rgb) noexcept {
+    std::lock_guard lk(g_systemAccentMutex);
+    g_systemAccentCache.onDwmColorizationChanged(rgb, GetTickCount64());
+}
+void Renderer::invalidateSystemAccent() noexcept {
+    std::lock_guard lk(g_systemAccentMutex);
+    g_systemAccentCache.invalidate();
+}
+void Renderer::shutdownAsyncWorkers() noexcept {
+    appIconAsyncService().shutdown();
 }
 void Renderer::shutdownThreadDispatcherQueue() noexcept {
     auto controller = std::move(g_threadDqController);
