@@ -186,14 +186,16 @@ class MockExpandedIpcPipe:
             return {
                 "success": True,
                 "aiSessions": {
-                    "enabled": bool(val.get("enabled", True)),
-                    "activeWindowSec": active_w,
-                    "approvalTimeoutSec": timeout_s_val,
+                    "settings": {
+                        "enabled": bool(val.get("enabled", True)),
+                        "activeWindowSec": active_w,
+                        "approvalTimeoutSec": timeout_s_val,
+                    },
                     "sessions": [],
                 },
             }
         if command == "aiSessionRefresh":
-            return {"success": True, "aiSessions": {"enabled": True, "sessions": []}}
+            return {"success": True, "aiSessions": {"settings": {"enabled": True}, "sessions": []}}
         if command == "aiSessionRespond":
             return {"success": False, "message": "未找到对应会话"}
         if command == "aiSessionFocus":
