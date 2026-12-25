@@ -308,10 +308,22 @@ def run_unit_stage(
     steps: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    # 1. Python 单元测试（显式排除自我递归）
+    # 1. Python 单元测试（与 ci.yml 对齐，排除需要预编译 C++ 测试可执行文件的 4 个原生 E2E 模块）
+    excluded_native_e2e = {
+        "test_ai_session_hooks_e2e.py",
+        "test_config_migration_e2e.py",
+        "test_devices_hotplug_e2e.py",
+        "test_media_polling_e2e.py",
+    }
+    py_modules = sorted(
+        f"tests.{p.stem}"
+        for p in (repo_root / "tests").glob("test_*.py")
+        if p.name not in excluded_native_e2e
+    )
+    py_cmd = [sys.executable, "-m", "unittest", *py_modules, "-v"]
     py_step = _run_subprocess_step(
         "python-unittest",
-        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"],
+        py_cmd,
         cwd=repo_root,
         timeout_s=300.0,
     )
@@ -323,12 +335,29 @@ def run_unit_stage(
     if go_bin is None:
         errors.append("未找到 go 可执行文件，无法执行 Go 单元测试与 Fuzz 烟测")
     else:
-        go_pkgs = ["./..."] if os.name == "nt" else GO_LINUX_TEST_PACKAGES
-        go_cmd = [go_bin, "test", "-count=1"]
-        if os.name != "nt":
-            go_cmd.append("-race")
-        go_cmd.extend(go_pkgs)
-        steps.append(_run_subprocess_step("go-unit-tests", go_cmd, cwd=go_dir, timeout_s=240.0))
+        if os.name == "nt":
+            with tempfile.TemporaryDirectory(prefix="dotisle-go-mod-") as mod_tmp:
+                mod_file = Path(mod_tmp) / "center.mod"
+                patch_step = _run_subprocess_step(
+                    "go-mygo-patch",
+                    [go_bin, "run", "./cmd/mygo-patch", "-out", str(mod_file)],
+                    cwd=go_dir,
+                    timeout_s=120.0,
+                )
+                steps.append(patch_step)
+                if patch_step["ok"]:
+                    go_cmd = [
+                        go_bin,
+                        "test",
+                        f"-modfile={mod_file}",
+                        "-tags=dotisle_mygo_fontfile",
+                        "-count=1",
+                        "./...",
+                    ]
+                    steps.append(_run_subprocess_step("go-unit-tests", go_cmd, cwd=go_dir, timeout_s=240.0))
+        else:
+            go_cmd = [go_bin, "test", "-count=1", "-race", *GO_LINUX_TEST_PACKAGES]
+            steps.append(_run_subprocess_step("go-unit-tests", go_cmd, cwd=go_dir, timeout_s=240.0))
 
         if not skip_fuzz:
             for pkg, target in GO_FUZZ_TARGETS:

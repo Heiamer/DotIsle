@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"time"
@@ -26,7 +27,41 @@ func field(state map[string]any, path ...string) any {
 	return nil
 }
 
+func runSingleCommand(pipeName, command, rawValue string) int {
+	if pipeName != "" {
+		_ = os.Setenv("LYRICISLAND_TEST_PIPE", pipeName)
+	}
+	var payload any
+	if rawValue != "" {
+		if err := json.Unmarshal([]byte(rawValue), &payload); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid -value JSON: %v\n", err)
+			return 2
+		}
+	}
+	reply, err := island.Request(command, payload)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pipe request failed: %v\n", err)
+		return 1
+	}
+	out, err := json.Marshal(reply)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "marshal reply failed: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(out))
+	return 0
+}
+
 func main() {
+	pipeFlag := flag.String("pipe", "", "override target named pipe via LYRICISLAND_TEST_PIPE")
+	cmdFlag := flag.String("cmd", "", "single IPC command to execute and print raw JSON reply")
+	valFlag := flag.String("value", "", "optional JSON-encoded value payload for -cmd")
+	flag.Parse()
+
+	if *cmdFlag != "" {
+		os.Exit(runSingleCommand(*pipeFlag, *cmdFlag, *valFlag))
+	}
+
 	pass, fail := 0, 0
 	check := func(name string, ok bool, detail string) {
 		if ok {
