@@ -2,6 +2,7 @@
 #include "desktop_widget_scheduler.h"
 #include "desktop_widget_sync.h"
 #include "desktop_render_cache.h"
+#include "async_asset_cache.h"
 #include "multimonitor_runtime_core.h"
 #include "quota_logos.h"
 #include "session_lifecycle.h"
@@ -71,6 +72,7 @@ std::string g_lastSnapshot;
 std::atomic<uint64_t> g_snapVersion{0};
 std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
+std::atomic<uint64_t> g_photoCacheGeneration{0};
 
 #include <roapi.h>
 #pragma comment(lib, "runtimeobject.lib")
@@ -1510,35 +1512,211 @@ Text timeLeft(const Text& date, const SYSTEMTIME& now, bool timed) {
 thread_local Text noiseOwner;
 thread_local std::array<std::vector<float>,5> history;
 
-bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
-    if (folder.empty()) return false;
-    std::error_code ec;
-    std::vector<Path> files;
-    for (std::filesystem::directory_iterator it(Path(folder),ec),end; !ec && it!=end && files.size()<512; it.increment(ec)) {
-        auto ext=it->path().extension().wstring();
-        std::ranges::transform(ext,ext.begin(),[](wchar_t ch){return std::towlower(ch);});
-        if (ext==L".jpg" || ext==L".jpeg" || ext==L".png" || ext==L".bmp") files.push_back(it->path());
+namespace {
+
+struct PhotoAsyncService {
+    std::mutex catalogMu;
+    island::async_cache::PhotoFolderCatalogCache catalog{16, 60'000ULL};
+    island::async_cache::AsyncAssetLoader<
+        island::async_cache::PhotoRequestKey,
+        island::async_cache::DecodedPhotoFrame,
+        island::async_cache::PhotoRequestKeyHash> loader;
+
+    PhotoAsyncService()
+        : loader(
+              island::async_cache::AsyncLoaderConfig{
+                  /*maxCacheEntries=*/16,
+                  /*maxCacheBytes=*/32u * 1024u * 1024u,
+                  /*maxQueueDepth=*/16,
+                  /*maxNegativeEntries=*/64,
+                  /*failureCooldownMs=*/15'000ULL,
+              },
+              [this](const island::async_cache::PhotoRequestKey& key) { return loadPhotoOnWorker(key); },
+              [](const island::async_cache::DecodedPhotoFrame& f) { return f.valid(); },
+              [](const island::async_cache::DecodedPhotoFrame& f) { return f.byteSize(); },
+              [](const island::async_cache::PhotoRequestKey&) {
+                  g_photoCacheGeneration.fetch_add(1, std::memory_order_release);
+                  std::lock_guard wlk(g_wakeMutex);
+                  if (g_wakeEvent) SetEvent(g_wakeEvent);
+              },
+              []() {
+                  (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+              },
+              []() {
+                  CoUninitialize();
+              }) {}
+
+    std::optional<island::async_cache::DecodedPhotoFrame> loadPhotoOnWorker(
+        const island::async_cache::PhotoRequestKey& key) {
+        if (key.folder.empty() || key.targetW == 0 || key.targetH == 0) return std::nullopt;
+        const uint64_t nowMs = GetTickCount64();
+        std::vector<std::wstring> files;
+        {
+            std::lock_guard lk(catalogMu);
+            if (auto cached = catalog.getValid(key.folder, nowMs)) {
+                files = std::move(*cached);
+            }
+        }
+        auto scanFolder = [&]() {
+            files.clear();
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(Path(key.folder), ec), end;
+                 !ec && it != end && files.size() < 512;
+                 it.increment(ec)) {
+                auto ext = it->path().extension().wstring();
+                if (island::async_cache::isSupportedPhotoExtension(ext)) {
+                    files.push_back(it->path().wstring());
+                }
+            }
+        };
+        if (files.empty()) {
+            scanFolder();
+            if (files.empty()) return std::nullopt;
+            std::lock_guard lk(catalogMu);
+            catalog.put(key.folder, files, nowMs);
+        }
+        std::wstring filePath = files[key.minuteBucket % files.size()];
+        {
+            std::error_code existsEc;
+            if (!std::filesystem::exists(filePath, existsEc) || existsEc) {
+                {
+                    std::lock_guard lk(catalogMu);
+                    catalog.erase(key.folder);
+                }
+                scanFolder();
+                if (files.empty()) return std::nullopt;
+                {
+                    std::lock_guard lk(catalogMu);
+                    catalog.put(key.folder, files, GetTickCount64());
+                }
+                filePath = files[key.minuteBucket % files.size()];
+            }
+        }
+        ComPtr<IWICImagingFactory> factory;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICBitmapScaler> scaler;
+        ComPtr<IWICFormatConverter> converter;
+        UINT width = 0, height = 0;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->CreateDecoderFromFilename(filePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+            FAILED(decoder->GetFrame(0, &frame)) ||
+            FAILED(frame->GetSize(&width, &height)) || !width || !height) {
+            return std::nullopt;
+        }
+        const float w = static_cast<float>(key.targetW);
+        const float h = static_cast<float>(key.targetH);
+        const float scale = std::max(w / static_cast<float>(width), h / static_cast<float>(height));
+        const float dw = static_cast<float>(width) * scale;
+        const float dh = static_cast<float>(height) * scale;
+        if (std::max(dw, dh) > 4096.f) return std::nullopt;
+        const UINT scaledW = std::max<UINT>(1u, static_cast<UINT>(dw * 2.f));
+        const UINT scaledH = std::max<UINT>(1u, static_cast<UINT>(dh * 2.f));
+        if (scaledW > island::async_cache::kMaxDecodedImageDim || scaledH > island::async_cache::kMaxDecodedImageDim) {
+            return std::nullopt;
+        }
+        if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+            FAILED(scaler->Initialize(frame.Get(), scaledW, scaledH, WICBitmapInterpolationModeLinear)) ||
+            FAILED(factory->CreateFormatConverter(&converter)) ||
+            FAILED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
+            return std::nullopt;
+        }
+        island::async_cache::DecodedPhotoFrame out;
+        out.image.width = scaledW;
+        out.image.height = scaledH;
+        const UINT stride = scaledW * 4u;
+        const size_t totalBytes = static_cast<size_t>(stride) * static_cast<size_t>(scaledH);
+        if (totalBytes > island::async_cache::kMaxDecodedImageBytes) return std::nullopt;
+        out.image.pixels.resize(totalBytes);
+        if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(totalBytes), out.image.pixels.data()))) {
+            return std::nullopt;
+        }
+        out.drawWidth = dw;
+        out.drawHeight = dh;
+        out.sourcePath = filePath;
+        std::error_code metaEc;
+        out.sourceSize = static_cast<std::uint64_t>(std::filesystem::file_size(filePath, metaEc));
+        if (metaEc) out.sourceSize = 0;
+        const auto mtime = std::filesystem::last_write_time(filePath, metaEc);
+        out.sourceMtime = metaEc ? 0 : static_cast<std::uint64_t>(mtime.time_since_epoch().count());
+        return out.valid() ? std::optional<island::async_cache::DecodedPhotoFrame>(std::move(out)) : std::nullopt;
     }
-    if (files.empty()) return false;
-    auto& file=files[GetTickCount64()/60000%files.size()];
-    ComPtr<IWICImagingFactory> factory;
-    ComPtr<IWICBitmapDecoder> decoder;
-    ComPtr<IWICBitmapFrameDecode> frame;
-    ComPtr<IWICBitmapScaler> scaler;
-    ComPtr<IWICFormatConverter> converter;
+
+    void restart() {
+        {
+            std::lock_guard lk(catalogMu);
+            catalog.clear();
+        }
+        loader.restart();
+    }
+
+    void shutdown() noexcept {
+        loader.shutdown();
+        std::lock_guard lk(catalogMu);
+        catalog.clear();
+    }
+};
+
+PhotoAsyncService& photoAsyncService() {
+    static PhotoAsyncService svc;
+    return svc;
+}
+
+} // namespace
+
+bool photoSourceStillCurrent(const island::async_cache::DecodedPhotoFrame& photo) {
+    if (photo.sourcePath.empty()) return false;
+    std::error_code ec;
+    if (!std::filesystem::exists(photo.sourcePath, ec) || ec) return false;
+    const auto size = static_cast<std::uint64_t>(std::filesystem::file_size(photo.sourcePath, ec));
+    if (ec || size != photo.sourceSize) return false;
+    const auto mtime = std::filesystem::last_write_time(photo.sourcePath, ec);
+    if (ec) return false;
+    return static_cast<std::uint64_t>(mtime.time_since_epoch().count()) == photo.sourceMtime;
+}
+
+bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
+    if (!rt || folder.empty() || w <= 0.f || h <= 0.f) return false;
+    photoAsyncService().loader.ensureRunning();
+    const uint64_t nowMs = GetTickCount64();
+    island::async_cache::PhotoRequestKey key{
+        folder,
+        static_cast<uint32_t>(std::max(1L, std::lround(w))),
+        static_cast<uint32_t>(std::max(1L, std::lround(h))),
+        nowMs / 60000ULL,
+    };
+    auto lookup = photoAsyncService().loader.tryGetOrEnqueue(key, nowMs);
+    if (lookup.status == island::async_cache::AsyncLookupStatus::Ready && lookup.value.has_value() &&
+        lookup.value->valid() && !photoSourceStillCurrent(*lookup.value)) {
+        photoAsyncService().loader.invalidate(key);
+        {
+            std::lock_guard lk(photoAsyncService().catalogMu);
+            photoAsyncService().catalog.erase(folder);
+        }
+        lookup = photoAsyncService().loader.tryGetOrEnqueue(key, GetTickCount64());
+    }
+    // 一次性预览和实况首帧都等到解码完成，避免已配置相册被画成“相册待配置”。
+    if (lookup.status == island::async_cache::AsyncLookupStatus::Pending) {
+        lookup = photoAsyncService().loader.waitFor(key, 800);
+    }
+    if (lookup.status != island::async_cache::AsyncLookupStatus::Ready || !lookup.value.has_value() || !lookup.value->valid()) {
+        return false;
+    }
+    const auto& photo = *lookup.value;
     ComPtr<ID2D1Bitmap> image;
-    UINT width=0,height=0;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))) ||
-        FAILED(factory->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder)) ||
-        FAILED(decoder->GetFrame(0,&frame)) || FAILED(frame->GetSize(&width,&height)) || !width || !height) return false;
-    float scale=std::max(w/width,h/height);
-    float dw=width*scale, dh=height*scale;
-    if (std::max(dw,dh)>4096 || FAILED(factory->CreateBitmapScaler(&scaler)) ||
-        FAILED(scaler->Initialize(frame.Get(),UINT(dw*2),UINT(dh*2),WICBitmapInterpolationModeLinear)) ||
-        FAILED(factory->CreateFormatConverter(&converter)) ||
-        FAILED(converter->Initialize(scaler.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom)) ||
-        FAILED(rt->CreateBitmapFromWicBitmap(converter.Get(),&image))) return false;
-    rt->DrawBitmap(image.Get(),D2D1::RectF((w-dw)/2,(h-dh)/2,(w+dw)/2,(h+dh)/2));
+    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(rt->CreateBitmap(
+            D2D1::SizeU(photo.image.width, photo.image.height),
+            photo.image.pixels.data(),
+            photo.image.width * 4u,
+            props,
+            &image)) || !image) {
+        return false;
+    }
+    const float dw = photo.drawWidth;
+    const float dh = photo.drawHeight;
+    rt->DrawBitmap(image.Get(), D2D1::RectF((w - dw) / 2.f, (h - dh) / 2.f, (w + dw) / 2.f, (h + dh) / 2.f));
     return true;
 }
 
@@ -4243,6 +4421,8 @@ std::uint64_t computeWidgetRenderHash(
         h.mixByte(noiseOwner == ww.id ? 1u : 0u);
     } else if (k == L"plugin") {
         hashNamedJson(h, parsedRoot, L"plugins");
+    } else if (k == L"photoFrame") {
+        h.mixU64(g_photoCacheGeneration.load(std::memory_order_acquire));
     }
     return h.finish();
 }
@@ -4399,6 +4579,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         }
         struct WakeCleanup {
             ~WakeCleanup() noexcept {
+                photoAsyncService().shutdown();
                 std::lock_guard wlk(g_wakeMutex);
                 if (g_wakeEvent) {
                     CloseHandle(g_wakeEvent);
@@ -4409,6 +4590,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 std::string{}.swap(g_lastSnapshot);
             }
         } wakeGuard;
+        photoAsyncService().restart();
 
         WNDCLASSW wc{};
         wc.lpfnWndProc = widgetWndProc;
