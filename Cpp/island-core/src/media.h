@@ -23,11 +23,13 @@ private:
         double seconds;
     };
     void poll(std::stop_token stop, HWND window, const Settings& settings);
+    void notifyWake();
     uint64_t sequence{};
     std::mutex mutex;
     std::condition_variable_any signal;
     std::deque<Command> commands;
     bool suspended = false;
+    bool wakeRequested = false;
     std::jthread worker;
 };
 }

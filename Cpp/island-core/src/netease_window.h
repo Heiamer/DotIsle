@@ -19,6 +19,9 @@ public:
     /// 后台无焦点拖动网易云播放进度条至 seconds（总时长 duration）。
     /// 自动处理 WS_EX_NOACTIVATE 焦点保护、最小化 0x0 宿主临时恢复、以及 HSHELL_FLASH 任务栏闪烁抑制。
     static bool seek(const NeteaseTarget& target, double seconds, double duration, std::string* errorOut = nullptr);
+
+    /// 停止并回收任务栏闪烁抑制钩子线程与隐藏消息窗口（退出时调用，幂等安全）。
+    static void shutdownAttentionGuard() noexcept;
 };
 
 } // namespace island
