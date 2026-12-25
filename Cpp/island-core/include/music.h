@@ -35,8 +35,11 @@ struct Playback {
 enum class Control {
     none, surface, like, previous, play, next, audio, seek,
     primary, auxiliary, cycle, translation, settings, sessionSwitch,
-    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter, extensionFirst, extensionSecond, extensionThird, extensionFourth
+    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter,
+    extensionFirst, extensionSecond, extensionThird, extensionFourth,
+    extensionFifth, extensionSixth, extensionSeventh, extensionEighth
 };
+inline constexpr unsigned kMaxExtensionButtons = 8;
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
     {35,Control::previous},{36,Control::play},{37,Control::next},{38,Control::translation},{39,Control::settings},{41,Control::like},{48,Control::audio}};
 
@@ -57,7 +60,12 @@ inline Control extensionButtonControl(unsigned index) {
     case 0: return Control::extensionFirst;
     case 1: return Control::extensionSecond;
     case 2: return Control::extensionThird;
-    default: return Control::extensionFourth;
+    case 3: return Control::extensionFourth;
+    case 4: return Control::extensionFifth;
+    case 5: return Control::extensionSixth;
+    case 6: return Control::extensionSeventh;
+    case 7: return Control::extensionEighth;
+    default: return Control::none;
     }
 }
 
@@ -67,8 +75,16 @@ inline int extensionButtonIndex(Control control) {
     case Control::extensionSecond: return 1;
     case Control::extensionThird: return 2;
     case Control::extensionFourth: return 3;
+    case Control::extensionFifth: return 4;
+    case Control::extensionSixth: return 5;
+    case Control::extensionSeventh: return 6;
+    case Control::extensionEighth: return 7;
     default: return -1;
     }
+}
+
+inline bool isExtensionButtonControl(Control control) noexcept {
+    return extensionButtonIndex(control) >= 0;
 }
 
 inline std::wstring pluginActionKey(const Activity& card, Control control) {

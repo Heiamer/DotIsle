@@ -1,5 +1,6 @@
 #include "ai_session.h"
 #include "ai_session_hooks.h"
+#include "ai_session_routing.h"
 #include "pipe_security_win32.h"
 
 #ifdef _WIN32
@@ -1700,6 +1701,7 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
 
     AiSession sessionCopy;
     std::string targetToken;
+    std::string fb;
     SearchPaths pathsSnapshot;
     ApprovalCallback approvalCb;
     {
@@ -1720,6 +1722,7 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
             return res;
         }
         targetToken = !expectedToken.empty() ? std::string(expectedToken) : it->pendingToken;
+        std::string previewDecision;
         if (!targetToken.empty()) {
             auto pit = pendingHooks_.find(it->id);
             if (pit == pendingHooks_.end()) {
@@ -1735,13 +1738,22 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
                 return res;
             }
             sessionCopy = (*qit)->session;
-            if (buildHookDecisionJson(sessionCopy, res.action, reply).size() > hooks::kMaxHookResponseWireBytes) {
+            previewDecision = buildHookDecisionJson(sessionCopy, res.action, reply);
+            if (previewDecision.size() > hooks::kMaxHookResponseWireBytes) {
                 res.message = "响应载荷超过原子发送上限（256 KiB），请精简回答或交还终端处理";
                 return res;
             }
         } else {
             sessionCopy = *it;
         }
+        const auto validation = routing::validateAndClassifyRespond(
+            sessionCopy.promptKind, res.action, reply, previewDecision);
+        if (!validation.ok) {
+            res.message = validation.errorMessage;
+            return res;
+        }
+        res.action = validation.normalizedAction;
+        fb = validation.feedback;
         pathsSnapshot = customPaths_ ? paths_ : defaultSearchPaths(paths_.dataDir);
         approvalCb = approvalCallback_;
     }
@@ -1781,10 +1793,6 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
         }
     }
 
-    const bool isHandoff = hooks::isHandoffOrCancelAction(res.action);
-    std::string fb = isHandoff
-                         ? "已交还终端"
-                         : ((res.action == "approve") ? "已批准" : ((res.action == "reject") ? "已拒绝" : "已回复"));
     std::shared_ptr<PendingHookRequest> pendingToNotify;
     std::string hookDecisionPayload;
     {
@@ -1812,6 +1820,13 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
                 res.message = "响应载荷超过原子发送上限（256 KiB），请精简回答或交还终端处理";
                 return res;
             }
+            const auto finalValidation = routing::validateAndClassifyRespond(
+                pendingToNotify->session.promptKind, res.action, reply, hookDecisionPayload);
+            if (!finalValidation.ok) {
+                res.message = finalValidation.errorMessage;
+                return res;
+            }
+            fb = finalValidation.feedback;
             // 在 mutex_ 持锁期间原子写入 decided/responseJson，消除与 stopHookServer() 的竞态窗口
             {
                 std::lock_guard plock(pendingToNotify->mtx);
