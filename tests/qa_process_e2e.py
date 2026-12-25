@@ -1002,7 +1002,7 @@ def verify_expanded_ipc_commands_contract(
         str(r_ai_ref)[:160],
     )
 
-    r_ai_resp_bad = client.request("aiSessionRespond", {"sessionId": "nonexistent-session", "action": "allow"})
+    r_ai_resp_bad = client.request("aiSessionRespond", {"sessionId": "nonexistent-session", "action": "approve"})
     res.record(
         "ipc: aiSessionRespond 拒绝未知会话 ID",
         r_ai_resp_bad.get("success") is False,
@@ -1291,12 +1291,12 @@ def verify_agent_hook_pipe_roundtrip(
             "aiSessionRespond",
             {
                 "sessionId": str(matched_session["id"]),
-                "action": "allow",
+                "action": "approve",
                 "pendingToken": str(matched_session["pendingToken"]),
             },
         )
         res.record(
-            "agent-hook: aiSessionRespond(allow) 批准挂起审批请求",
+            "agent-hook: aiSessionRespond(approve) 批准挂起审批请求",
             r_allow.get("success") is True,
             str(r_allow)[:160],
         )
