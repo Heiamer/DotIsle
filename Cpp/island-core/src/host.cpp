@@ -492,6 +492,17 @@ struct Host {
     UINT trayCreated = RegisterWindowMessageW(L"TaskbarCreated");
     session_lifecycle::TrayRecoveryState trayRecovery;
     session_lifecycle::SessionEndCoordinator sessionEnd;
+    session_lifecycle::ModalMenuLifecycle menuLifecycle;
+
+    void requestExit() {
+        closing = true;
+        menuLifecycle.requestShutdown([this] {
+            EndMenu();
+            if (window) {
+                SendMessageW(window, WM_CANCELMODE, 0, 0);
+            }
+        });
+    }
     bool demoDual = false, hovering = false;
     Clock::time_point hoverLeaveAt{}, edgeEnterAt{}, edgeLeaveAt{}, pagerScrolledAt{}, hoverEnterAt{};
     bool hoverLeaving = false, hoverEntering = false, edgeEntering = false, edgeLeaving = false, edgeRevealed = false, regionStrip = false;
@@ -802,6 +813,11 @@ struct Host {
     }
 
     void trayMenu() {
+        if (closing || !menuLifecycle.beginMenu()) return;
+        struct MenuScope {
+            session_lifecycle::ModalMenuLifecycle& lc;
+            ~MenuScope() noexcept { lc.endMenu(); }
+        } menuScope{menuLifecycle};
         POINT cursor{};
         GetCursorPos(&cursor);
         auto menu = CreatePopupMenu();
@@ -822,6 +838,7 @@ struct Host {
         auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
         DestroyMenu(menu);
         PostMessageW(window, WM_NULL, 0, 0);
+        if (closing || menuLifecycle.isShutdownRequested()) return;
         switch (result) {
         case 1: settings.send(L"expand"); break;
         case 2: settings.send(L"toggleVisibility"); break;
@@ -961,7 +978,7 @@ struct Host {
             refreshActivity(false);
             if (settings.tier==0) opening = frame.dual;
             break;
-        case 5: closing = true; break;
+        case 5: requestExit(); break;
         case 6: settings.playing = frame.playing = !frame.playing; break;
         case 7: settings.liked = frame.liked = !frame.liked; break;
         case 8: settings.muted = frame.muted = !frame.muted; break;
@@ -1553,7 +1570,7 @@ struct Host {
 
     void handleEndSession() {
         sessionEnd.onEndSession(true, [this] {
-            closing = true;
+            requestExit();
             trayRecovery.reset();
             if (icon.hWnd) {
                 Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -1669,7 +1686,7 @@ struct Host {
                 if (param==WM_LBUTTONUP) host->settings.send(L"settings");
                 return 0;
             case Media::changed: host->refreshMedia(); return 0;
-            case WM_CLOSE: host->closing = true; return 0;
+            case WM_CLOSE: host->requestExit(); return 0;
             case WM_DPICHANGED: {
                 const UINT newDpi = render_lifecycle::sanitizeDpi(LOWORD(key));
                 if (host->dragging) {

@@ -278,7 +278,9 @@ std::optional<std::string> httpRequestExternalSecure(
     const std::wstring& method,
     const std::vector<std::pair<std::wstring, std::wstring>>& headers,
     const std::string& body,
-    int timeoutMs = 2500) {
+    int timeoutMs = 2500,
+    calendar::CancelGroup* cancelGroup = nullptr) {
+    if (cancelGroup && cancelGroup->isCancelled()) return std::nullopt;
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -363,6 +365,12 @@ std::optional<std::string> httpRequestExternalSecure(
     }
 
     QuotaAsyncCloser closer{ctx};
+    calendar::CancelGroup::ScopedRegistration cancelReg(cancelGroup, [weakCtx = std::weak_ptr<QuotaWinHttpAsyncContext>(ctx)] {
+        if (auto c = weakCtx.lock()) {
+            c->onCancelled();
+        }
+    });
+    if (!cancelReg.registered()) return std::nullopt;
 
     LPVOID bodyPtr = body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data());
     DWORD bodyLen = static_cast<DWORD>(body.size());
@@ -434,14 +442,63 @@ std::optional<std::string> httpRequestExternalSecure(
     return resp;
 }
 
-/// 仅限本机 Antigravity 守护进程（127.0.0.1）使用的本地 WinHTTP 请求。
+void CALLBACK localDaemonWinHttpAsyncCallback(
+    HINTERNET /*hInternet*/,
+    DWORD_PTR dwContext,
+    DWORD dwInternetStatus,
+    LPVOID lpvStatusInformation,
+    DWORD dwStatusInformationLength) {
+    if (dwContext == 0) return;
+    auto* holder = reinterpret_cast<std::shared_ptr<QuotaWinHttpAsyncContext>*>(dwContext);
+    if (!holder || !(*holder)) return;
+    std::shared_ptr<QuotaWinHttpAsyncContext> ctx = *holder;
+
+    switch (dwInternetStatus) {
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::SendComplete);
+        break;
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::HeadersAvailable);
+        break;
+    case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: {
+        DWORD avail = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(DWORD)) {
+            avail = *reinterpret_cast<const DWORD*>(lpvStatusInformation);
+        }
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::DataAvailable, static_cast<uint32_t>(avail));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::ReadComplete, static_cast<uint32_t>(dwStatusInformationLength));
+        break;
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
+        DWORD errCode = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(WINHTTP_ASYNC_RESULT)) {
+            errCode = reinterpret_cast<const WINHTTP_ASYNC_RESULT*>(lpvStatusInformation)->dwError;
+        }
+        ctx->onRequestError(static_cast<uint32_t>(errCode));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: {
+        std::unique_ptr<std::shared_ptr<QuotaWinHttpAsyncContext>> ownedHolder(holder);
+        ctx->onHandleClosing();
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/// 仅限本机 Antigravity 守护进程（127.0.0.1）使用的可取消异步本地 WinHTTP 请求。
 std::optional<std::string> httpRequestLocalDaemon(
     const std::wstring& url,
     const std::wstring& method,
     const std::vector<std::pair<std::wstring, std::wstring>>& headers,
     const std::string& body,
     bool ignoreSelfSigned = true,
-    int timeoutMs = 1200) {
+    int timeoutMs = 1200,
+    calendar::CancelGroup* cancelGroup = nullptr) {
+    if (cancelGroup && cancelGroup->isCancelled()) return std::nullopt;
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -454,7 +511,7 @@ std::optional<std::string> httpRequestLocalDaemon(
     if (std::wstring_view(host, uc.dwHostNameLength) != L"127.0.0.1") return std::nullopt;
 
     UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.4", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     if (!hSession) return std::nullopt;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
 
@@ -462,50 +519,114 @@ std::optional<std::string> httpRequestLocalDaemon(
     if (!hConnect) return std::nullopt;
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr,
-                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-    if (!hReq) return std::nullopt;
+    HINTERNET rawReq = WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr,
+                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!rawReq) return std::nullopt;
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(hReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
+    WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
     if (ignoreSelfSigned && uc.nScheme == INTERNET_SCHEME_HTTPS) {
         DWORD secFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
                          SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
-        WinHttpSetOption(hReq.get(), WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
+        WinHttpSetOption(rawReq, WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
     }
 
+    std::wstring headerBlock;
+    WStringZeroGuard headerZeroer{headerBlock};
     for (const auto& [k, v] : headers) {
-        std::wstring hdr = k + L": " + v + L"\r\n";
-        WinHttpAddRequestHeaders(hReq.get(), hdr.c_str(), static_cast<DWORD>(hdr.size()), WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-    }
-
-    BOOL ok = WinHttpSendRequest(hReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                 body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data()),
-                                 static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);
-    if (ok) ok = WinHttpReceiveResponse(hReq.get(), nullptr);
-
-    std::optional<std::string> out;
-    if (ok) {
-        DWORD statusCode = 0, statusSize = sizeof(statusCode);
-        WinHttpQueryHeaders(hReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
-        if (statusCode >= 200 && statusCode < 300) {
-            std::string resp;
-            for (;;) {
-                DWORD avail = 0;
-                if (!WinHttpQueryDataAvailable(hReq.get(), &avail) || avail == 0) break;
-                if (resp.size() + avail > 512 * 1024) break;
-                size_t cur = resp.size();
-                resp.resize(cur + avail);
-                DWORD got = 0;
-                if (!WinHttpReadData(hReq.get(), resp.data() + cur, avail, &got)) break;
-                resp.resize(cur + got);
-                if (got == 0) break;
-            }
-            out = std::move(resp);
+        if (k.find_first_of(L"\r\n") != std::wstring::npos || v.find_first_of(L"\r\n") != std::wstring::npos) {
+            continue;
         }
+        headerBlock += k;
+        headerBlock += L": ";
+        headerBlock += v;
+        headerBlock += L"\r\n";
     }
-    return out;
+
+    auto ctx = std::make_shared<QuotaWinHttpAsyncContext>(rawReq, QuotaWinHttpCloseOp{});
+    auto* callbackHolder = new std::shared_ptr<QuotaWinHttpAsyncContext>(ctx);
+    DWORD_PTR dwCtx = reinterpret_cast<DWORD_PTR>(callbackHolder);
+    if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &dwCtx, sizeof(dwCtx))) {
+        delete callbackHolder;
+        WinHttpCloseHandle(rawReq);
+        return std::nullopt;
+    }
+
+    const DWORD cbFlags = WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+    if (WinHttpSetStatusCallback(rawReq, localDaemonWinHttpAsyncCallback, cbFlags, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+        DWORD_PTR zeroCtx = 0;
+        WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &zeroCtx, sizeof(zeroCtx));
+        delete callbackHolder;
+        WinHttpCloseHandle(rawReq);
+        return std::nullopt;
+    }
+
+    QuotaAsyncCloser closer{ctx};
+    calendar::CancelGroup::ScopedRegistration cancelReg(cancelGroup, [weakCtx = std::weak_ptr<QuotaWinHttpAsyncContext>(ctx)] {
+        if (auto c = weakCtx.lock()) {
+            c->onCancelled();
+        }
+    });
+    if (!cancelReg.registered()) return std::nullopt;
+
+    LPVOID bodyPtr = body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data());
+    DWORD bodyLen = static_cast<DWORD>(body.size());
+    ctx->prepareStage(calendar::AsyncWinHttpStage::SendComplete);
+    const bool sendStarted = ctx->withHandle([&](HINTERNET h) {
+        return WinHttpSendRequest(
+            h,
+            headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
+            headerBlock.empty() ? 0 : static_cast<DWORD>(headerBlock.size()),
+            bodyPtr,
+            bodyLen,
+            bodyLen,
+            dwCtx) != FALSE;
+    });
+    if (!sendStarted || !ctx->waitForStage().completed) return std::nullopt;
+
+    ctx->prepareStage(calendar::AsyncWinHttpStage::HeadersAvailable);
+    const bool recvStarted = ctx->withHandle([](HINTERNET h) {
+        return WinHttpReceiveResponse(h, nullptr) != FALSE;
+    });
+    if (!recvStarted || !ctx->waitForStage().completed) return std::nullopt;
+
+    DWORD statusCode = 0, statusSize = sizeof(statusCode);
+    const bool statusOk = ctx->withHandle([&](HINTERNET h) {
+        return WinHttpQueryHeaders(h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                   WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX) != FALSE;
+    });
+    if (!statusOk || statusCode < 200 || statusCode >= 300) return std::nullopt;
+
+    std::string resp;
+    for (;;) {
+        ctx->prepareStage(calendar::AsyncWinHttpStage::DataAvailable);
+        const bool availStarted = ctx->withHandle([](HINTERNET h) {
+            return WinHttpQueryDataAvailable(h, nullptr) != FALSE;
+        });
+        if (!availStarted) return std::nullopt;
+        const auto availRes = ctx->waitForStage();
+        if (!availRes.completed) return std::nullopt;
+        if (availRes.value == 0) break;
+        const DWORD toRead = std::min<DWORD>(availRes.value, static_cast<DWORD>(512 * 1024 - std::min<size_t>(resp.size(), 512 * 1024)));
+        if (toRead == 0) break;
+
+        const size_t cur = resp.size();
+        resp.resize(cur + toRead);
+        ctx->prepareStage(calendar::AsyncWinHttpStage::ReadComplete);
+        const bool readStarted = ctx->withHandle([&](HINTERNET h) {
+            return WinHttpReadData(h, resp.data() + cur, toRead, nullptr) != FALSE;
+        });
+        if (!readStarted) return std::nullopt;
+        const auto readRes = ctx->waitForStage();
+        if (!readRes.completed) return std::nullopt;
+        if (readRes.value == 0) {
+            resp.resize(cur);
+            break;
+        }
+        resp.resize(cur + readRes.value);
+        if (resp.size() >= 512 * 1024) break;
+    }
+    return resp;
 }
 
 // ---------- DPAPI 凭证解密（对照 ai_quota_sources.rs） ----------
@@ -1046,8 +1167,9 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     return std::nullopt;
 }
 
-LocalReading sampleAntigravity(int64_t nowSec) {
+LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"等待 Antigravity 启动", L"", -1.0, -1.0, nowSec, {}};
+    if (cancelGroup && cancelGroup->isCancelled()) return blank;
     auto up = envVar(L"USERPROFILE");
     if (!up.empty()) {
         std::error_code ec;
@@ -1092,11 +1214,12 @@ LocalReading sampleAntigravity(int64_t nowSec) {
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
                 for (const auto& u : urls) {
+                    if (cancelGroup && cancelGroup->isCancelled()) return blank;
                     auto resp = httpRequestLocalDaemon(u, L"POST", {
                         {L"Content-Type", L"application/json"},
                         {L"Connect-Protocol-Version", L"1"},
                         {L"X-Codeium-Csrf-Token", token}
-                    }, "{}", true, 1200);
+                    }, "{}", true, 1200, cancelGroup);
                     if (!resp) continue;
                     JsonObject root{nullptr};
                     if (!JsonObject::TryParse(utf8ToWide(*resp), root) || !root) continue;
@@ -1129,7 +1252,8 @@ LocalReading sampleCursor(int64_t nowSec) {
 LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider,
                                    const std::wstring& site, const std::wstring& name,
                                    const std::wstring& legacyPlaintextToken,
-                                   const std::filesystem::path& dataDir, int64_t nowSec) {
+                                   const std::filesystem::path& dataDir, int64_t nowSec,
+                                   calendar::CancelGroup* cancelGroup) {
     const auto* info = ai_quota::findProvider(provider);
     std::wstring displayName = !name.empty() ? name : (info ? std::wstring(info->name) : provider);
     LocalReading r{id, provider, displayName, L"等待检测", L"", -1.0, -1.0, nowSec, {}};
@@ -1179,7 +1303,7 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     WStringZeroGuard bearerZeroer{bearer};
 
     if (provider == L"deepseek") {
-        auto resp = httpRequestExternalSecure(L"https://api.deepseek.com/user/balance", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = httpRequestExternalSecure(L"https://api.deepseek.com/user/balance", L"GET", {{L"Authorization", bearer}}, "", 2500, cancelGroup);
         if (!resp) { r.status = L"请求失败"; return r; }
         JsonObject doc{nullptr};
         if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -1200,7 +1324,7 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"openrouter") {
-        auto resp = httpRequestExternalSecure(L"https://openrouter.ai/api/v1/credits", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = httpRequestExternalSecure(L"https://openrouter.ai/api/v1/credits", L"GET", {{L"Authorization", bearer}}, "", 2500, cancelGroup);
         if (resp) {
             JsonObject doc{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -1219,7 +1343,7 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"kimi-platform") {
-        auto resp = httpRequestExternalSecure(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = httpRequestExternalSecure(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "", 2500, cancelGroup);
         if (resp) {
             JsonObject doc{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -1235,8 +1359,8 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"newapi" || provider == L"sub2api") {
-        auto sub = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "");
-        auto usg = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "");
+        auto sub = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "", 2500, cancelGroup);
+        auto usg = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "", 2500, cancelGroup);
         if (sub && usg) {
             JsonObject sd{nullptr}, ud{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*sub), sd) && JsonObject::TryParse(utf8ToWide(*usg), ud)) {
@@ -1267,6 +1391,7 @@ void AiQuotaMonitor::stop() {
         std::lock_guard lock(mutex);
         stopping = true;
     }
+    cancelGroup.cancel();
     cv.notify_all();
     if (worker.joinable()) {
         worker.request_stop();
@@ -1443,7 +1568,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             };
             if (job.codex && !stop.stop_requested()) fresh.push_back(convert(sampleCodex(stop, nowSec)));
             if (job.claude && !stop.stop_requested()) fresh.push_back(convert(sampleClaude(nowSec)));
-            if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec)));
+            if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec, &cancelGroup)));
             if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec)));
             for (auto& pj : job.profiles) {
                 if (stop.stop_requested()) {
@@ -1451,7 +1576,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                     continue;
                 }
                 fresh.push_back(convert(sampleExternalProfile(
-                    pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec)));
+                    pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec, &cancelGroup)));
                 secureZeroWString(pj.legacyPlaintextToken);
             }
         }

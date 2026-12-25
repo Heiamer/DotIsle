@@ -23,6 +23,18 @@ type appFolderEditor struct {
 	failedItems      string
 	retryAfter       time.Time
 	previewErr       string
+	gen              uint64
+}
+
+func (a *App) clearAppFolderPreviewCache() {
+	if a.widgetEditor == nil {
+		return
+	}
+	state := &a.widgetEditor.appFolder
+	state.gen++
+	state.bitmaps = nil
+	state.previewed = ""
+	state.loading = false
 }
 
 func appFolderConfigItems(config map[string]any) []string {
@@ -116,13 +128,20 @@ func (a *App) triggerAppFolderPreviewLoad(state *appFolderEditor, items []string
 	}
 	state.loading = true
 	value := state.items
+	gen := state.gen
 	a.startAsync(func() {
 		bitmaps := load(items)
 		a.applyAsync(func() {
+			if state.gen != gen {
+				return
+			}
 			state.loading, state.previewed, state.bitmaps = false, value, bitmaps
 			state.failedItems, state.retryAfter, state.previewErr = "", time.Time{}, ""
 		})
 	}, func(any) {
+		if state.gen != gen {
+			return
+		}
 		state.loading = false
 		state.failedItems = value
 		state.retryAfter = time.Now().Add(appFolderPreviewPanicBackoff)
