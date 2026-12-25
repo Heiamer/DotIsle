@@ -534,7 +534,21 @@ class TestDevicesHotplugE2E(unittest.TestCase):
             bin_file = tmp_path / ("hotplug_e2e.exe" if os.name == "nt" else "hotplug_e2e")
             src_file.write_text(CPP_E2E_HARNESS, encoding="utf-8")
 
-            if compiler is not None:
+            if sys.platform == "win32" and cl is not None:
+                cmd = [
+                    cl,
+                    "/nologo",
+                    "/std:c++23",
+                    "/utf-8",
+                    "/EHsc",
+                    "/W4",
+                    "/WX",
+                    f"/I{SRC_DIR}",
+                    str(src_file),
+                    f"/Fe:{bin_file}",
+                ]
+                build = subprocess.run(cmd, cwd=str(tmp_path), capture_output=True, text=True, check=False)
+            elif compiler is not None:
                 cmd = [
                     compiler,
                     "-std=c++23",
@@ -551,20 +565,6 @@ class TestDevicesHotplugE2E(unittest.TestCase):
                     cmd.insert(2, "-fsanitize=address,undefined")
                     cmd.insert(3, "-fno-omit-frame-pointer")
                 build = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            elif cl is not None:
-                cmd = [
-                    cl,
-                    "/nologo",
-                    "/std:c++23",
-                    "/utf-8",
-                    "/EHsc",
-                    "/W4",
-                    "/WX",
-                    f"/I{SRC_DIR}",
-                    str(src_file),
-                    f"/Fe:{bin_file}",
-                ]
-                build = subprocess.run(cmd, cwd=str(tmp_path), capture_output=True, text=True, check=False)
             else:
                 self.fail("当前环境未找到可用的 C++23 编译器（g++ / clang++ / MSVC cl.exe），拒绝静默跳过热插拔 E2E")
 

@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -142,7 +143,11 @@ def strict_rmtree(path: Path, *, retries: int = 20, delay: float = 0.2) -> None:
             last_error = exc
             if attempt + 1 < retries:
                 time.sleep(delay)
-    raise RuntimeError(f"Failed to clean directory (possible leaked file handle): {path} ({last_error})") from last_error
+    msg = f"Failed to clean directory (possible leaked file handle): {path} ({last_error})"
+    if sys.exc_info()[0] is not None:
+        print(f"[matrix] cleanup warning (preserving primary failure): {msg}", flush=True)
+        return
+    raise RuntimeError(msg) from last_error
 
 
 def reset_scratch_dir(base: Path) -> None:
@@ -511,6 +516,21 @@ class Session:
             if not wait_pid_gone(target_pid, 5):
                 terminate_pid(target_pid)
                 wait_pid_gone(target_pid, 3)
+        else:
+            # Handle relaunched instance whose PID replaced self.pid before failure.
+            try:
+                live = pipe_request(self.pipe, "state", timeout=1.5, connect_timeout=0.3)
+                live_pid = int(live.get("processId") or 0) if isinstance(live, dict) else 0
+                if live_pid and pid_alive(live_pid):
+                    try:
+                        pipe_request(self.pipe, "exit", timeout=2, connect_timeout=0.5, allow_closed=True)
+                    except (OSError, TimeoutError):
+                        pass
+                    if not wait_pid_gone(live_pid, 5):
+                        terminate_pid(live_pid)
+                        wait_pid_gone(live_pid, 3)
+            except (OSError, TimeoutError, ValueError):
+                pass
         if self.proc is not None and self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -631,7 +651,12 @@ def run_updater(
         sha,
     ]
     proc = subprocess.Popen(cmd, cwd=updater.parent, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return proc.wait(timeout=timeout)
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
 
 
 def updater_logs(target: Path, version: str) -> list[Path]:
