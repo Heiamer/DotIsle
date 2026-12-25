@@ -305,13 +305,24 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 		t.Fatalf("devices toggle has non-visible bounds: %+v", devToggle.Bounds)
 	}
 	before := a.islandDraft.modules["devices"]
+	var sentDeviceReminders *bool
+	a.onRequest = func(name string, value any) (map[string]any, error) {
+		if name == "update" {
+			if m, ok := value.(map[string]any); ok && m["key"] == "DeviceRemindersEnabled" {
+				if b, ok := m["value"].(bool); ok {
+					sentDeviceReminders = &b
+				}
+			}
+		}
+		return map[string]any{"success": true}, nil
+	}
 	tt.ClickAt(devToggle.Bounds.X+devToggle.Bounds.W/2, devToggle.Bounds.Y+devToggle.Bounds.H/2)
 	tt.Frame()
 	if a.islandDraft.modules["devices"] == before {
 		t.Fatalf("clicking devices toggle did not flip draft state (remained %v)", before)
 	}
-	if !a.islandDraft.dirty {
-		t.Fatal("clicking devices toggle did not mark islandDraft dirty")
+	if sentDeviceReminders == nil || *sentDeviceReminders != !before {
+		t.Fatalf("clicking devices toggle did not immediately apply DeviceRemindersEnabled=%v (got %v)", !before, sentDeviceReminders)
 	}
 }
 

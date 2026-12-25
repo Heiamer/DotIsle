@@ -327,10 +327,6 @@ func (a *App) settingsInlinePage60(c *ui.Context, x, y, w float32) float32 {
 		curY = a.settingsSubcategories(c, &t, group.sections, section.tab, x, curY, w) + 12
 	}
 	endY := a.settingsBody(c, &p, section.tab, x, curY, w)
-	if section.tab == tabExtensions {
-		a.extensionFooter(c, &t, x, endY+12, w)
-		endY += extensionFooterHeight + 12
-	}
 	return endY + 12
 }
 
