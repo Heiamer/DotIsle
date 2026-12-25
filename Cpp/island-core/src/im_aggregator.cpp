@@ -489,6 +489,83 @@ BOOL CALLBACK findImWindowProc(HWND hwnd, LPARAM lp) {
     return TRUE;
 }
 
+// 线程级 UIA COM 会话缓存：在 UiaWorker 线程生命周期内复用 IUIAutomation / IUIAutomation2，
+// 作用域严格嵌套在 ScopedCoInit 之内，线程退出时先释放全部 COM 接口再 CoUninitialize()。
+struct ThreadUiaSession {
+    ComPtr<IUIAutomation> automation;
+    ComPtr<IUIAutomation2> automation2;
+    int lastBudgetMs = -1;
+
+    IUIAutomation* acquire(int budgetMs, HRESULT* hrOut = nullptr) {
+        if (!automation) {
+            HRESULT hr = E_FAIL;
+            ComPtr<IUIAutomation2> a2;
+            hr = CoCreateInstance(
+                __uuidof(CUIAutomation8),
+                nullptr,
+                CLSCTX_INPROC_SERVER,
+                __uuidof(IUIAutomation2),
+                reinterpret_cast<void**>(a2.put()));
+            if (SUCCEEDED(hr) && a2) {
+                ComPtr<IUIAutomation> a1;
+                hr = a2->QueryInterface(
+                    __uuidof(IUIAutomation),
+                    reinterpret_cast<void**>(a1.put()));
+                if (SUCCEEDED(hr) && a1) {
+                    automation2 = std::move(a2);
+                    automation = std::move(a1);
+                }
+            }
+            if (!automation) {
+                hr = CoCreateInstance(
+                    __uuidof(CUIAutomation),
+                    nullptr,
+                    CLSCTX_INPROC_SERVER,
+                    __uuidof(IUIAutomation),
+                    reinterpret_cast<void**>(automation.put()));
+            }
+            if (hrOut) *hrOut = hr;
+            lastBudgetMs = -1;
+            if (!automation) {
+                return nullptr;
+            }
+        } else if (hrOut) {
+            *hrOut = S_OK;
+        }
+        if (automation2 && lastBudgetMs != budgetMs) {
+            automation2->put_ConnectionTimeout(static_cast<DWORD>(budgetMs));
+            automation2->put_TransactionTimeout(static_cast<DWORD>(budgetMs));
+            lastBudgetMs = budgetMs;
+        }
+        return automation.get();
+    }
+
+    void reset() noexcept {
+        automation.reset();
+        automation2.reset();
+        lastBudgetMs = -1;
+    }
+};
+
+thread_local ThreadUiaSession* gThreadUiaSession = nullptr;
+
+class ScopedThreadUiaSession {
+public:
+    ScopedThreadUiaSession() noexcept : prev_(gThreadUiaSession) {
+        gThreadUiaSession = &session_;
+    }
+    ~ScopedThreadUiaSession() noexcept {
+        gThreadUiaSession = prev_;
+        session_.reset();
+    }
+    ScopedThreadUiaSession(const ScopedThreadUiaSession&) = delete;
+    ScopedThreadUiaSession& operator=(const ScopedThreadUiaSession&) = delete;
+
+private:
+    ThreadUiaSession session_;
+    ThreadUiaSession* prev_ = nullptr;
+};
+
 #endif // _WIN32
 
 } // namespace
@@ -519,6 +596,11 @@ void ImConfig::setPlatformEnabled(ImPlatform platform, bool value) noexcept {
         case ImPlatform::WeCom: wecom = value; break;
         case ImPlatform::Unknown: break;
     }
+}
+
+bool ImConfig::needsActiveWindowPolling() const noexcept {
+    // 仅微信使用后台 UIA 主动会话轮询；QQ/Telegram/Discord 走系统 Toast，钉钉/飞书/企微走任务栏闪烁。
+    return enabled && uiaReadBody && wechat;
 }
 
 void ImConfig::normalize() noexcept {
@@ -1002,34 +1084,11 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
         ? std::clamp(std::max(request.timeoutMs, 1500), 150, 2000)
         : std::clamp(request.timeoutMs, 50, 2000);
 
-    ComPtr<IUIAutomation> automation;
+    ThreadUiaSession localSession;
+    ThreadUiaSession* session = gThreadUiaSession ? gThreadUiaSession : &localSession;
     HRESULT hr = E_FAIL;
-    {
-        ComPtr<IUIAutomation2> automation2;
-        hr = CoCreateInstance(
-            __uuidof(CUIAutomation8),
-            nullptr,
-            CLSCTX_INPROC_SERVER,
-            __uuidof(IUIAutomation2),
-            reinterpret_cast<void**>(automation2.put()));
-        if (SUCCEEDED(hr) && automation2) {
-            // 设置 Win32 UIA 底层连接与事务超时，防止挂起窗口导致 COM 调用阻塞长达 20 秒
-            automation2->put_ConnectionTimeout(static_cast<DWORD>(budgetMs));
-            automation2->put_TransactionTimeout(static_cast<DWORD>(budgetMs));
-            hr = automation2->QueryInterface(
-                __uuidof(IUIAutomation),
-                reinterpret_cast<void**>(automation.put()));
-        }
-    }
-    if (FAILED(hr) || !automation) {
-        hr = CoCreateInstance(
-            __uuidof(CUIAutomation),
-            nullptr,
-            CLSCTX_INPROC_SERVER,
-            __uuidof(IUIAutomation),
-            reinterpret_cast<void**>(automation.put()));
-    }
-    if (FAILED(hr) || !automation) {
+    IUIAutomation* automation = session->acquire(budgetMs, &hr);
+    if (!automation) {
         result.status = (hr == E_ACCESSDENIED) ? UiaStatus::AccessDenied : UiaStatus::Unavailable;
         result.reason = std::wstring(uiaStatusDefaultReason(result.status));
         return result;
@@ -1043,7 +1102,7 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
             gWeChatBaselineCache,
             gWeChatBaselineMu,
             [&](uintptr_t, int) -> wechat4::WeChatSessionSnapshot {
-                return wechat4::captureWeChat4SessionSnapshot(automation.get(), hwnd);
+                return wechat4::captureWeChat4SessionSnapshot(automation, hwnd);
             },
             steadyNowMs,
             [](int delayMs) {
@@ -1056,6 +1115,9 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
     ComPtr<IUIAutomationElement> root;
     hr = automation->ElementFromHandle(hwnd, root.put());
     if (FAILED(hr) || !root) {
+        if (hr == RPC_E_DISCONNECTED || hr == CO_E_OBJNOTCONNECTED) {
+            session->reset();
+        }
         result.status = (hr == E_ACCESSDENIED) ? UiaStatus::AccessDenied : UiaStatus::Unavailable;
         result.reason = std::wstring(uiaStatusDefaultReason(result.status));
         return result;
@@ -1144,13 +1206,16 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
         varTextType.vt = VT_I4;
         varTextType.lVal = UIA_TextControlTypeId;
         ComPtr<IUIAutomationCondition> textCond;
+        ComPtr<IUIAutomationCacheRequest> nameCache;
 
         if (SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, varListType, listCond.put())) &&
             SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, varItemType, itemCond.put())) &&
             SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, varTextType, textCond.put())) &&
-            listCond && itemCond && textCond) {
+            SUCCEEDED(automation->CreateCacheRequest(nameCache.put())) &&
+            listCond && itemCond && textCond && nameCache) {
+            nameCache->AddProperty(UIA_NamePropertyId);
             ComPtr<IUIAutomationElementArray> lists;
-            if (SUCCEEDED(root->FindAll(TreeScope_Descendants, listCond.get(), lists.put())) && lists) {
+            if (SUCCEEDED(root->FindAllBuildCache(TreeScope_Descendants, listCond.get(), nameCache.get(), lists.put())) && lists) {
                 int listCount = 0;
                 lists->get_Length(&listCount);
                 const int maxLists = std::min(listCount, 8);
@@ -1162,14 +1227,14 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                     if (FAILED(lists->GetElement(li, listEl.put())) || !listEl) continue;
 
                     ScopedBstr listName;
-                    listEl->get_CurrentName(listName.put());
+                    listEl->get_CachedName(listName.put());
                     std::wstring listNameStr = listName.get() ? toLowerCopy(sanitizeText(listName.view(), 64)) : std::wstring{};
                     const bool isMsgList = (listNameStr.find(L"消息") != std::wstring::npos ||
                                             listNameStr.find(L"message") != std::wstring::npos ||
                                             listNameStr.find(L"chat") != std::wstring::npos);
 
                     ComPtr<IUIAutomationElementArray> items;
-                    if (FAILED(listEl->FindAll(TreeScope_Children, itemCond.get(), items.put())) || !items) continue;
+                    if (FAILED(listEl->FindAllBuildCache(TreeScope_Children, itemCond.get(), nameCache.get(), items.put())) || !items) continue;
                     int itemCount = 0;
                     items->get_Length(&itemCount);
                     if (itemCount <= 0) continue;
@@ -1183,7 +1248,7 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                             if (FAILED(items->GetElement(ii, itemEl.put())) || !itemEl) continue;
 
                             ScopedBstr itemName;
-                            itemEl->get_CurrentName(itemName.put());
+                            itemEl->get_CachedName(itemName.put());
                             std::wstring itemTitle = itemName.get() ? sanitizeText(itemName.view(), 240) : std::wstring{};
                             // 严格跳过已设置消息免打扰/静音的群组与联系人
                             if (itemTitle.find(L"免打扰") != std::wstring::npos ||
@@ -1197,7 +1262,7 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                             // 读取该会话项内部子 Text（微信 3.9/4.0、飞书、钉钉常见结构：[联系人, 时间, 摘要, 未读数字]）
                             std::vector<std::wstring> parts;
                             ComPtr<IUIAutomationElementArray> subTexts;
-                            if (SUCCEEDED(itemEl->FindAll(TreeScope_Descendants, textCond.get(), subTexts.put())) && subTexts) {
+                            if (SUCCEEDED(itemEl->FindAllBuildCache(TreeScope_Descendants, textCond.get(), nameCache.get(), subTexts.put())) && subTexts) {
                                 int tc = 0;
                                 subTexts->get_Length(&tc);
                                 const int maxSub = std::min(tc, 10);
@@ -1205,7 +1270,7 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                                     ComPtr<IUIAutomationElement> tEl;
                                     if (FAILED(subTexts->GetElement(ti, tEl.put())) || !tEl) continue;
                                     ScopedBstr tn;
-                                    if (FAILED(tEl->get_CurrentName(tn.put())) || !tn.get()) continue;
+                                    if (FAILED(tEl->get_CachedName(tn.put())) || !tn.get()) continue;
                                     std::wstring ts = sanitizeText(tn.view(), 180);
                                     if (ts.empty()) continue;
                                     if (ts.find(L"免打扰") != std::wstring::npos || ts.find(L"已静音") != std::wstring::npos) {
@@ -1240,7 +1305,7 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                             ComPtr<IUIAutomationElement> itemEl;
                             if (FAILED(items->GetElement(ii, itemEl.put())) || !itemEl) continue;
                             ScopedBstr itemName;
-                            if (SUCCEEDED(itemEl->get_CurrentName(itemName.put())) && itemName.get()) {
+                            if (SUCCEEDED(itemEl->get_CachedName(itemName.put())) && itemName.get()) {
                                 std::wstring txt = sanitizeText(itemName.view(), 240);
                                 if (!isUiChromeNoise(txt) && !isPureUnreadBadge(txt)) {
                                     fallbackMsgBody = std::move(txt);
@@ -1316,6 +1381,10 @@ FocusResult defaultWindowsFocusWindow(uintptr_t windowHandle, std::wstring_view 
 
 std::vector<ActiveImWindow> defaultActiveWindowScanner(const ImConfig& cfg) {
     std::vector<ActiveImWindow> found;
+    // 零功耗闲置守卫：微信/IM 主动轮询关闭时直接返回，绝不执行 EnumWindows / OpenProcess
+    if (!cfg.needsActiveWindowPolling()) {
+        return found;
+    }
 #ifndef _WIN32
     (void)cfg;
 #else
@@ -1387,6 +1456,7 @@ struct UiaWorker::Impl {
     void loop() {
 #ifdef _WIN32
         ScopedCoInit coInit(COINIT_MULTITHREADED);
+        ScopedThreadUiaSession uiaSession;
 #endif
         while (true) {
             UiaProbeRequest req;
@@ -1461,6 +1531,16 @@ void UiaWorker::stop() {
     }
 }
 
+bool UiaWorker::isRunning() const {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return impl_->running;
+}
+
+size_t UiaWorker::pendingCount() const {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return impl_->pending.size();
+}
+
 bool UiaWorker::enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, UiaStatus* failStatusOut) {
     std::lock_guard<std::mutex> lock(impl_->mu);
     if (impl_->joining) {
@@ -1523,38 +1603,61 @@ ImAggregator::ImAggregator(UiaProbeFn uiaProbe, WindowFocusFn focusFn)
 }
 
 ImAggregator::~ImAggregator() {
-    worker_.stop();
+    stopWorker();
 }
 
 void ImAggregator::configure(const ImConfig& config) {
-    std::lock_guard<std::mutex> lock(mu_);
-    config_ = config;
-    config_.normalize();
+    bool shouldRestoreWeChatGate = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        config_ = config;
+        config_.normalize();
+        shouldRestoreWeChatGate = (!config_.enabled || !config_.wechat || !config_.uiaReadBody);
+        if (shouldRestoreWeChatGate) {
+            clearWeChatBaselineCache();
+            activePolls_.erase(L"poll:wechat");
+        }
+        if (!config_.enabled || !config_.uiaReadBody) {
+            activePolls_.clear();
+        }
+        if (!config_.uiaReadBody) {
+            uiaLastStatus_ = UiaStatus::Disabled;
+            uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Disabled));
+        } else if (uiaLastStatus_ == UiaStatus::Disabled) {
+            uiaLastStatus_ = UiaStatus::Ok;
+            uiaLastReason_ = L"已启用实时正文读取（仅在非免打扰新消息到达时按需触发）";
+        }
+        sortAndTrimLocked();
+    }
 #ifdef _WIN32
-    if (!config_.enabled || !config_.wechat || !config_.uiaReadBody) {
+    if (shouldRestoreWeChatGate) {
         wechat4::AccessibilityGate::instance().restore();
     }
 #endif
-    if (!config_.enabled || !config_.wechat || !config_.uiaReadBody) {
-        clearWeChatBaselineCache();
-        activePolls_.erase(L"poll:wechat");
-    }
-    if (!config_.enabled || !config_.uiaReadBody) {
-        activePolls_.clear();
-    }
-    if (!config_.uiaReadBody) {
-        uiaLastStatus_ = UiaStatus::Disabled;
-        uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Disabled));
-    } else if (uiaLastStatus_ == UiaStatus::Disabled) {
-        uiaLastStatus_ = UiaStatus::Ok;
-        uiaLastReason_ = L"已启用实时正文读取（仅在非免打扰新消息到达时按需触发）";
-    }
-    sortAndTrimLocked();
 }
 
 ImConfig ImAggregator::config() const {
     std::lock_guard<std::mutex> lock(mu_);
     return config_;
+}
+
+void ImAggregator::setDisplaySuppressed(bool locked, bool fullscreen) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    displayLocked_ = locked;
+    displayFullscreen_ = fullscreen;
+}
+
+bool ImAggregator::isDisplaySuppressed() const noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    return displayLocked_ || displayFullscreen_;
+}
+
+bool ImAggregator::isWorkerRunning() const {
+    return worker_.isRunning();
+}
+
+size_t ImAggregator::pendingProbeCount() const {
+    return worker_.pendingCount();
 }
 
 ImAggregator::DedupeRecord* ImAggregator::findDedupeLocked(std::wstring_view convId) {
@@ -2476,6 +2579,9 @@ bool ImAggregator::requestUiaProbeAsync(std::wstring_view conversationId, int64_
                                          uiaLastReason_);
             return false;
         }
+        if (displayLocked_ || displayFullscreen_) {
+            return false;
+        }
         auto* conv = findConversationLocked(conversationId);
         if (!conv || !platformAllowsUiaProbe(conv->platform)) {
             scheduleHonestFallbackLocked(conv,
@@ -2513,7 +2619,8 @@ void ImAggregator::pollActiveWindows(int64_t nowMs) {
     ActiveWindowScannerFn scanner;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (!config_.enabled || !config_.uiaReadBody) return;
+        // 零功耗闲置与锁屏/全屏门控：未开启微信主动轮询或处于锁屏/全屏状态时立即返回，零桌面窗口扫描开销
+        if (!config_.needsActiveWindowPolling() || displayLocked_ || displayFullscreen_) return;
         const int scanInterval = std::max(1500, config_.uiaThrottleMs);
         if (lastActiveScanMs_ > 0 && nowMs - lastActiveScanMs_ < scanInterval) return;
         lastActiveScanMs_ = nowMs;
@@ -3021,7 +3128,13 @@ size_t ImAggregator::pollUiaResults() {
 }
 
 void ImAggregator::stopWorker() {
+#ifdef _WIN32
+    wechat4::AccessibilityGate::instance().cancelPending();
+#endif
     worker_.stop();
+#ifdef _WIN32
+    wechat4::AccessibilityGate::instance().restore();
+#endif
 }
 
 bool ImAggregator::markRead(std::wstring_view conversationId) {
@@ -3269,6 +3382,8 @@ ImSettingsLoadResult loadImConfigFromSettingsFile(const std::filesystem::path& s
         res.config.wecom = getBool(im, "wecom", res.config.wecom);
         res.config.dedupeWindowSeconds = getInt(im, "dedupeWindowSeconds", res.config.dedupeWindowSeconds);
         res.config.uiaTimeoutMs = getInt(im, "uiaTimeoutMs", res.config.uiaTimeoutMs);
+        res.config.uiaThrottleMs = getInt(im, "uiaThrottleMs", res.config.uiaThrottleMs);
+        res.config.maxConversations = getInt(im, "maxConversations", res.config.maxConversations);
     } else {
         // State 2: Upgrade from 5.6.2 (no ImAggregator object, migrate legacy *MessageHintsEnabled)
         res.migratedFromLegacy = true;
@@ -3338,6 +3453,8 @@ bool saveImConfigToSettingsFile(const std::filesystem::path& settingsPath, const
     imObj.objVal["wecom"] = makeBool(normalized.wecom);
     imObj.objVal["dedupeWindowSeconds"] = makeNum(normalized.dedupeWindowSeconds);
     imObj.objVal["uiaTimeoutMs"] = makeNum(normalized.uiaTimeoutMs);
+    imObj.objVal["uiaThrottleMs"] = makeNum(normalized.uiaThrottleMs);
+    imObj.objVal["maxConversations"] = makeNum(normalized.maxConversations);
 
     root.objVal["ImAggregator"] = std::move(imObj);
     root.objVal["WeChatMessageHintsEnabled"] = makeBool(normalized.wechat);
@@ -3370,6 +3487,50 @@ bool saveImConfigToSettingsFile(const std::filesystem::path& settingsPath, const
         std::filesystem::remove(tmpPath, ec);
         if (errorOut) *errorOut = L"替换设置文件失败，原文件已保留";
         return false;
+    }
+    return true;
+}
+
+bool syncFlatImToggle(ImConfig& config, std::wstring_view flatKey, bool value) noexcept {
+    if (flatKey == L"WeChatMessageHintsEnabled") {
+        config.wechat = value;
+        return true;
+    }
+    if (flatKey == L"WeComMessageHintsEnabled") {
+        config.wecom = value;
+        return true;
+    }
+    if (flatKey == L"FeishuMessageHintsEnabled") {
+        config.feishu = value;
+        return true;
+    }
+    if (flatKey == L"DingTalkMessageHintsEnabled") {
+        config.dingtalk = value;
+        return true;
+    }
+    return false;
+}
+
+bool applyFlatImToggleToSettingsFile(const std::filesystem::path& settingsPath,
+                                     std::wstring_view flatKey,
+                                     bool value,
+                                     ImConfig* updatedConfigOut,
+                                     std::wstring* errorOut) {
+    auto loaded = loadImConfigFromSettingsFile(settingsPath);
+    if (!loaded.ok || loaded.corrupted) {
+        if (errorOut) *errorOut = loaded.error;
+        return false;
+    }
+    if (!syncFlatImToggle(loaded.config, flatKey, value)) {
+        if (errorOut) *errorOut = L"不支持的扁平 IM 开关字段";
+        return false;
+    }
+    loaded.config.normalize();
+    if (!saveImConfigToSettingsFile(settingsPath, loaded.config, errorOut)) {
+        return false;
+    }
+    if (updatedConfigOut) {
+        *updatedConfigOut = loaded.config;
     }
     return true;
 }

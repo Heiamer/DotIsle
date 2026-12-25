@@ -11,6 +11,7 @@
 #include "online_lyrics.h"
 #include "lyrics.h"
 #include "netease_cdp.h"
+#include "netease_window.h"
 #include "activation.h"
 #include "sound.h"
 #include "sources.h"
@@ -607,6 +608,8 @@ static void checkNotifications() {
     expect(NeteaseCdp::validWebSocketPath("ws://127.0.0.1:9223/devtools/page/ABC-123", 9223, wsPath) && wsPath == "/devtools/page/ABC-123", "cdp valid ws path");
     expect(!NeteaseCdp::validWebSocketPath("ws://192.168.1.2:9223/devtools/page/ABC", 9223, wsPath), "cdp rejected remote host");
     expect(NeteaseCdp::validSongId(L"2680959706") && !NeteaseCdp::validSongId(L"abc"), "cdp song id validation");
+    NeteaseWindow::shutdownAttentionGuard();
+    NeteaseWindow::shutdownAttentionGuard();
     expect(!favoriteNeteaseTrack(L"Afterglow", L"Spotify", false).success, "non-netease favorite rejected");
     auto policy = Object::Parse(LR"({"NotificationWhitelistEnabled":true,"NotificationBlacklistEnabled":true,"NotificationAllowedApps":["Example","Blocked"],"NotificationBlockedApps":["blocked"]})");
     expect(Notifications::allows(policy,L"example",L"Test"),"allowed source lost");
