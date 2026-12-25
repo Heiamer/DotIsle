@@ -41,6 +41,9 @@ public:
     /// 停止后台线程（仅在进程退出析构时调用）。
     void stop();
 
+    /// 返回单调递增的快照版本号（每次 readings / pending 变更递增）。
+    uint64_t snapshotRevision() const noexcept { return stateRev.load(std::memory_order_acquire); }
+
     /// 任务栏/侧边空闲态轻量配额主摘要（供空闲三级回退链使用）。
     struct PrimarySummary {
         bool configured = false;         // 用户已启用且至少配置了一个来源
@@ -96,7 +99,9 @@ private:
     uint64_t latestGen = 0;
     bool stopping = false;
     std::atomic<bool> pending{false};
+    std::atomic<uint64_t> stateRev{1};
     int64_t lastPollSec = 0;
+    Array cachedCatalog{nullptr};
     std::jthread worker;
 
     static Object readingToJson(const Reading& r);

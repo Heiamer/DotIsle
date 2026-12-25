@@ -55,9 +55,15 @@ void Notifications::clear(View kind) {
 }
 
 Array Notifications::list() const {
+    if (cachedList && cachedDocRev == history.revision) {
+        return cachedList;
+    }
     Array events;
     for (unsigned index=history.items.Size(); index>0; --index) events.Append(history.items.GetAt(index-1));
-    return events;
+    cachedList = events;
+    cachedDocRev = history.revision;
+    ++listRebuildCount;
+    return cachedList;
 }
 
 void Notifications::record(View kind,const Activity& card,const Tasks& clock) {

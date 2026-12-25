@@ -24,6 +24,12 @@ struct Rules {
     unsigned segment = 0;
     ULONGLONG nextPoll = 0, lastAwake = 0;
     std::deque<Activity> alerts;
+    uint64_t usageRevision = 1;
+    mutable Array cachedList{nullptr};
+    mutable uint64_t cachedDocRev = 0;
+    mutable uint64_t cachedUsageRev = 0;
+    mutable Text cachedDate;
+    mutable uint64_t listRebuildCount = 0;
     void load(const Path& directory, View today);
     void operate(View command,const Object& value,const Object& response);
     void poll(const Tasks& clock,ULONGLONG awake,bool entry,bool daily,bool allowed);
