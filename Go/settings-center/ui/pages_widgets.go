@@ -366,13 +366,13 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	ui.TextInputBase(c, &a.widgetLibraryState().query).
 		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
 		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(s.OnSurface)).
-		Placeholder("搜索组件名称或 kind").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
+		Placeholder("搜索时钟、天气、网速等组件…").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
 
 	categories := []struct {
 		key, label string
 		width      float32
 	}{
-		{"全部", "全部 (26)", 108},
+		{"全部", fmt.Sprintf("全部 (%d)", len(widgetKindLabels)), 108},
 		{"效率与日程", "效率与日程", 126},
 		{"音乐与桌搭", "音乐与桌搭", 126},
 		{"硬件与性能", "硬件与性能", 126},

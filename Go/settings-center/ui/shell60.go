@@ -142,30 +142,22 @@ func (a *App) view60(c *ui.Context) {
 		opaqueOpening := a.prepareOpening(c)
 		if !opaqueOpening {
 			page := ui.Box(c).Key("page-surface-60").Absolute().Left(0).Top(0).Width(w).Height(h)
-			if a.Page == PageSettings {
-				page.IgnoreInput(true).AccessHidden(true).Disabled(true).DimDisabled(false)
-			}
 			page.Children(func() {
 				ui.Box(c).Fill().Background(Col(t.canvas)).IgnoreInput(true)
-				if a.Page != PageSettings {
-					a.couiDesktopSidebar20(c, &t, h)
-					a.couiDesktopHeader20(c, &t, w)
-					a.content60(c, &t, w, h)
-				}
+				a.couiDesktopSidebar20(c, &t, h)
+				a.couiDesktopHeader20(c, &t, w)
+				a.content60(c, &t, w, h)
 			})
 		}
 		if !opaqueOpening {
-			a.settingsPanelView(c, w, h)
 			a.dialogViews(c, w, h)
 			if a.Page == PageFocus60 || a.Page == PageFocus || a.Page == PageTodos {
 				a.focusDialogs(c)
 			}
 			a.toastView(c, pal)
-			if a.Page != PageSettings {
-				a.paletteView(c, w, h)
-				if (a.Page == PageOverview60 || a.Page == PageHome) && a.layoutEdit60 {
-					a.layoutEditor60(c, &t, w, h)
-				}
+			a.paletteView(c, w, h)
+			if (a.Page == PageOverview60 || a.Page == PageHome) && a.layoutEdit60 {
+				a.layoutEditor60(c, &t, w, h)
 			}
 		}
 		a.opening(c, w, h)
@@ -379,9 +371,7 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float3
 func (a *App) header60(c *ui.Context, t *tokens60, w, h float32) {
 	// Drag strip sits under the controls; later children win input.
 	dragY := float32(0)
-	if a.Page != PageSettings {
-		ui.Box(c).Absolute().Left(sidebarW60).Top(dragY).Width(w - sidebarW60).Height(68).DragWindow()
-	}
+	ui.Box(c).Absolute().Left(sidebarW60).Top(dragY).Width(w - sidebarW60).Height(68).DragWindow()
 	page := a.Page
 	title, subtitle := a.title60(page)
 	// COUI 17 TopAppBar 醒目主标题 + 清晰场景副标题
@@ -448,8 +438,11 @@ func (a *App) title60(page int) (string, string) {
 		return "通知", pageDescription(PageNotifications)
 	case PagePlugins:
 		return "插件", pageDescription(PagePlugins)
+	case PageModules60:
+		return "扩展模块", "灵动岛是基座，按需开关你需要的功能模块；关闭即释放后台资源"
 	case PageSettings:
-		return "系统设置", pageDescription(PageSettings)
+		_, sec := settingLocation(settingLeaf(a.SettingsTab))
+		return "通用设置", sec.detail
 	}
 	return Pages[page%len(Pages)], date
 }
@@ -530,10 +523,22 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool
 // Scrolling content
 
 func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
-	base := a.centerPage()
-	// 桌面端高屏效工作台：紧贴 208dp 侧栏与 60dp 单行顶栏，铺满可用宽度（留 22dp 舒适边距）
-	bodyX := couiDesktopSideW + couiDesktopPadX
-	bodyW := max(float32(520), w-bodyX-couiDesktopPadX)
+	base := a.Page
+	if base < 0 || base >= len(a.Scroll) {
+		base = a.centerPage()
+	}
+	// Quiet Desktop Craft 桌面工作台：紧贴 216dp 侧栏与 54dp 单行顶栏，超宽屏居中收敛阅读宽度
+	availX := couiDesktopSideW + couiDesktopPadX
+	availW := max(float32(520), w-availX-couiDesktopPadX)
+	bodyW := availW
+	maxW := float32(1040)
+	if base == PageWidgets || base == PageFocus60 || base == PageFocus {
+		maxW = 1140
+	}
+	if bodyW > maxW {
+		bodyW = maxW
+	}
+	bodyX := availX + (availW-bodyW)/2
 	clipTop := couiDesktopTopH
 	clipHeight := max(float32(200), h-clipTop-14)
 	clipH = float64(clipHeight)
@@ -548,7 +553,7 @@ func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
 	a.contentMounted = true
 	body.Clip()
 	body.Children(func() {
-		scroller := ui.Scroll(c).Scrollbars(false).Fill().TrackScroll(&a.Scroll[base])
+		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
 			page.Children(func() {
@@ -589,6 +594,10 @@ func (a *App) pageBody60WithTop(c *ui.Context, w float32, page int, y float32) f
 		return a.overview60Page(c, x, y, w)
 	case PageIsland60:
 		return a.island20Page(c, x, y, w)
+	case PageModules60:
+		return a.modulesHubPage(c, x, y, w)
+	case PageSettings:
+		return a.settingsInlinePage60(c, x, y, w)
 	case PageFocus60, PageFocus, PageTodos:
 		return a.focus20Page(c, x, y, w)
 	case PageQuota60:
@@ -641,15 +650,18 @@ func couiCategory60(c *ui.Context, t *tokens60, title string, x, y, w float32) f
 }
 
 func card60(c *ui.Context, t *tokens60, x, y, w, h, radius float32) *ui.Element {
-	// 正宗 COUI 17 Flat Card：24dp (COUIRoundCorner.XXL) 大圆角、纯白/深灰无生硬描边
-	if radius <= 0 || radius == 14 || radius == 16 {
+	// Quiet Desktop Craft 桌面卡片：统一 12dp 利落圆角 + 极细 1px 发丝边框
+	if radius <= 0 || radius == 14 || radius == 16 || radius == 24 {
 		radius = themes.RadiusCard60
 	}
 	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(t.surface))
 	if t.highContrast {
 		card.Border(1, Col(t.border))
-	} else if !t.dark && t.spec.HasSurfaceShadow {
-		card.Shadow(0, 2, 10, 0, AlphaCol(0x000000, 0.03))
+	} else {
+		card.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+		if !t.dark && t.spec.HasSurfaceShadow {
+			card.Shadow(0, 1, 4, 0, AlphaCol(0x000000, 0.03))
+		}
 	}
 	return &card
 }
@@ -771,9 +783,9 @@ func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Elem
 func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
 	var bg ui.Color = ui.Transparent
 	ink := t.blue
-	radius := h / 2 // COUI 17 默认软胶囊圆角 (drawableRadius = -1)
-	if radius < 10 {
-		radius = 10
+	radius := themes.RadiusControl60 // 桌面端统一 8dp 利落圆角
+	if h/2 < radius {
+		radius = h / 2
 	}
 	switch kind {
 	case 0:
@@ -892,9 +904,9 @@ func switchRow60(c *ui.Context, t *tokens60, label string, x, y, w float32, on b
 }
 
 func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
-	// COUI 17 SegmentButton：全胶囊轨道 + 全胶囊选中滑块
-	outerR := h / 2
-	innerR := max(float32(6), (h-4)/2)
+	// Quiet Desktop Craft 桌面分段控件：8dp 外轨 + 6dp 选中滑块
+	outerR := themes.RadiusSegment60
+	innerR := max(float32(5), outerR-2)
 	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(outerR).Background(Col(t.control)).IgnoreInput(true)
 	segW := (w - 4) / float32(len(labels))
 	position := appSpringValue(c, track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)

@@ -280,18 +280,72 @@ func (a *App) settingsNavItem(c *ui.Context, t *tokens60, label, name, icon stri
 	})
 }
 
+// settingsInlinePage60 将系统设置以非模态方式直接渲染在主内容区，主侧边栏始终保持可见。
+func (a *App) settingsInlinePage60(c *ui.Context, x, y, w float32) float32 {
+	p := a.Palette
+	t := theme60(&p)
+	if !p.DynamicColor || p.HighContrast {
+		syncSchemeFromTokens60(&p.Scheme, &t)
+	}
+	category, section := settingLocation(settingLeaf(a.SettingsTab))
+	group := settingsCategories[category]
+
+	// 顶部一级分类标签栏（自动换行，8dp 桌面圆角）
+	left := x
+	curY := y + 2
+	for i, cat := range settingsCategories {
+		bw := textWidth60(cat.name, 13) + 24
+		if left > x && left+bw > x+w {
+			left, curY = x, curY+36
+		}
+		selected := i == category
+		tab := cat.sections[0].tab
+		btn := ui.ButtonBase(c).Key("settings-inline-cat-" + strconv.Itoa(i)).Absolute().Left(left).Top(curY).
+			Width(bw).Height(30).Radius(8).Label("设置分类 " + cat.name).AccessSelected(selected).Cursor(ui.CursorPointer)
+		if selected {
+			btn.Background(Col(t.rowActive))
+		} else if btn.Hovered() {
+			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		} else {
+			btn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+		}
+		if btn.Clicked() && !selected {
+			a.openSettings(tab)
+		}
+		ink, weight := t.secondary, 500
+		if selected {
+			ink, weight = t.blue, 600
+		}
+		btn.Children(func() {
+			centered60(c, cat.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true)
+		})
+		left += bw + 8
+	}
+	curY += 42
+
+	if len(group.sections) > 1 {
+		curY = a.settingsSubcategories(c, &t, group.sections, section.tab, x, curY, w) + 12
+	}
+	endY := a.settingsBody(c, &p, section.tab, x, curY, w)
+	if section.tab == tabExtensions {
+		a.extensionFooter(c, &t, x, endY+12, w)
+		endY += extensionFooterHeight + 12
+	}
+	return endY + 12
+}
+
 func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []settingSection, active uint8, x, y, w float32) float32 {
 	left := x
 	for _, section := range sections {
-		bw := textWidth60(section.name, 13) + 26
+		bw := textWidth60(section.name, 13) + 24
 		if left > x && left+bw > x+w {
-			left, y = x, y+38
+			left, y = x, y+36
 		}
 		selected := section.tab == active
 		e := ui.ButtonBase(c).Key("settings-section-" + strconv.Itoa(int(section.tab))).Absolute().Left(left).Top(y).
-			Width(bw).Height(32).Radius(16).Label("设置分组 " + section.name).AccessSelected(selected).
+			Width(bw).Height(30).Radius(8).Label("设置分组 " + section.name).AccessSelected(selected).
 			Cursor(ui.CursorPointer)
-		base, ink, weight := t.surface, t.secondary, 500
+		base, ink, weight := t.inset, t.secondary, 500
 		if selected {
 			base, ink, weight = t.rowActive, t.blue, 600
 		} else if e.Hovered() {
@@ -301,10 +355,10 @@ func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []setti
 		if e.Clicked() {
 			a.openSettings(section.tab)
 		}
-		e.Children(func() { centered60(c, section.name, 0, 0, bw, 32, 13, ink, weight).IgnoreInput(true) })
+		e.Children(func() { centered60(c, section.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true) })
 		left += bw + 8
 	}
-	return y + 32
+	return y + 30
 }
 
 func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32) float32 {
@@ -323,13 +377,18 @@ func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32
 }
 
 func settingCard(c *ui.Context, x, y, w, h float32, ink uint32) ui.Element {
-	// 正宗 COUI 17 Card：24dp 大圆角纯白/深灰无边框卡片（仅高对比度模式保留描边）
-	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(24).
+	// Quiet Desktop Craft 桌面设置卡片：12dp 圆角 + 极细轮廓线
+	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).
 		Background(Col(ink))
 	if c.Preferences().HighContrast {
 		card.Border(1, c.Theme().Border)
-	} else if !c.Theme().Dark {
-		card.Shadow(0, 2, 10, 0, AlphaCol(0x000000, 0.03))
+	} else {
+		if c.Theme().Dark {
+			card.Border(1, AlphaCol(0xFFFFFF, 0.08))
+		} else {
+			card.Border(1, AlphaCol(0x000000, 0.07))
+			card.Shadow(0, 1, 4, 0, AlphaCol(0x000000, 0.03))
+		}
 	}
 	return card
 }

@@ -109,7 +109,7 @@ func main() {
 		StartupRecovery:    startupRec,
 		StartupRecoveryErr: startupRecErr,
 		Shell60:            true,
-		Page:               ui.PageOverview60,
+		Page:               ui.PageIsland60,
 		SettingsTab:        ui.TabRoot,
 		EnableCityPrompt:   true,
 	}

@@ -21,8 +21,8 @@ import (
 // production control center migrates in vertical slices.
 var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置", "插件"}
 
-// Pages60 为 COUI 17 2.0 控制中心导航轨路由列表。
-var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒", "日历同步"}
+// Pages60 为控制中心导航轨路由列表。
+var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "通用设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒", "日历同步", "扩展模块"}
 
 const (
 	PageHome = iota
@@ -40,6 +40,7 @@ const (
 	PageHydration60
 	PageSedentary60
 	PageCalendar60
+	PageModules60
 )
 
 // App is the whole control center state; the view reads it, click handlers and
@@ -94,6 +95,9 @@ type App struct {
 	quotaSearch60         string
 	quotaTab60            int
 	islandPreview60       int
+	islandBaseTab         int // 灵动岛基座分段 Tab: 0=总览与预设, 1=外观与位置, 2=交互与手势, 3=空闲常驻条
+	activePreset20        string
+	modulesFilter20       int // 扩展模块中心分类筛选: 0=全部, 1=影音与系统, 2=效率与桌面, 3=连接与智能, 4=健康与生态
 	nativeIslandPreview60 nativeIslandPreview60
 	islandModuleDrag60    islandModuleDrag60
 	islandDraft           islandDraft60
@@ -103,7 +107,7 @@ type App struct {
 	layoutDraft60         []string
 	calendarMonthOffset60 int
 	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
-	topSearchQuery20      string // COUI 17 TopAppBarSearchBar 顶栏联动搜索词
+	topSearchQuery20      string // 全局实时搜索词
 
 	todoDialog  bool
 	editTodoID  string

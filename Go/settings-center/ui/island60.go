@@ -699,19 +699,25 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 	st.prev = st.frac
 	st.hadPrev = true
 	knob.Children(func() {
-		// COUI 17 招牌粗胶囊大滑块：饱满胶囊轨道 + 主题色胶囊填充 + 内嵌纯白带投影圆滑块
-		trackH := min(float32(24), max(float32(20), h))
+		// Quiet Desktop Craft 桌面精致滑块：4px 细腻轨道 + 主题色填充 + 14px 带描边圆柄
+		const trackH float32 = 4
+		const thumbSize float32 = 14
 		trackY := (h - trackH) / 2
 		trackBox := ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(Col(t.control)).IgnoreInput(true)
 		if t.highContrast {
 			trackBox.Border(1, Col(t.border))
 		}
-		fillW := trackH + float32(st.frac)*max(float32(0), w-trackH)
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackH / 2).Background(Col(t.blue)).IgnoreInput(true)
-		dotSize := trackH - 6
-		kx := fillW - 3 - dotSize
-		knobDot := ui.Box(c).Absolute().Left(kx).Top(trackY + 3).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(Col(t.onBlue)).IgnoreInput(true)
-		if !t.dark && !t.highContrast {
+		usableW := max(float32(0), w-thumbSize)
+		kx := float32(st.frac) * usableW
+		fillW := kx + thumbSize/2
+		if fillW > 0 {
+			ui.Box(c).Absolute().Left(0).Top(trackY).Width(min(w, fillW)).Height(trackH).Radius(trackH / 2).Background(Col(t.blue)).IgnoreInput(true)
+		}
+		knobDot := ui.Box(c).Absolute().Left(kx).Top((h-thumbSize)/2).Width(thumbSize).Height(thumbSize).Radius(thumbSize/2).
+			Background(Col(0xFFFFFF)).Border(2, Col(t.blue)).IgnoreInput(true)
+		if t.highContrast {
+			knobDot.Background(Col(t.onBlue)).Border(2, Col(t.border))
+		} else if !t.dark {
 			knobDot.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
 		}
 	})
