@@ -88,11 +88,11 @@ func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
 	a.Page = PageOverview60
 	a.openSettings(TabRoot)
 
-	tt := ui.NewTester(func() {
+	tt := ui.NewTester(a.viewDynamic(func() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			a.settingsPanelView(1024, 720)
 		})
-	}, 1024, 720)
+	}), 1024, 720)
 	tt.Frame()
 
 	// Searching for "播放器与同步" (tab 132) and clicking result stays in PageSettings tab 132.
@@ -179,7 +179,7 @@ func TestUnifiedIslandTab4RendersLayoutEditor(t *testing.T) {
 	a.Page = PageIsland60
 	a.islandBaseTab = 4
 
-	tt := ui.NewTester(func() { a.island20Page(16, 16, 940) }, 980, 1200)
+	tt := ui.NewTester(a.viewDynamic(func() { a.island20Page(16, 16, 940) }), 980, 1200)
 	tt.Frame()
 
 	if a.musicEditor == nil {
