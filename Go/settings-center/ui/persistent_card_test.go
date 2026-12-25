@@ -16,9 +16,9 @@ func TestPersistentModeCardDefaultsAndMutations(t *testing.T) {
 		lastVal, _ = value.(map[string]any)
 	}
 
-	tt := ui.NewTester(func() {
+	tt := ui.NewTester(app.viewDynamic(func() {
 		app.persistentModeCard(&app.Palette, 0, 0, 760)
-	}, 780, 1600)
+	}), 780, 1600)
 	tt.Frame()
 
 	// 0. 默认为平时隐藏（active_only），点击「一直显示」后出现其它选项
@@ -150,9 +150,9 @@ func TestPersistentWidgetToggleAndLayout(t *testing.T) {
 	app.State["IslandKeepVisibleEnabled"] = true
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	app.onCommand = func(name string, value any) {}
-	tt := ui.NewTester(func() {
+	tt := ui.NewTester(app.viewDynamic(func() {
 		app.persistentModeCard(&app.Palette, 0, 0, 760)
-	}, 780, 1600)
+	}), 780, 1600)
 	tt.Frame()
 
 	if mode := app.persistentConfigSnapshot()["mode"]; mode != "always_on" {
@@ -216,9 +216,9 @@ func TestIslandPersistent60CardDirectAccess(t *testing.T) {
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	app.onCommand = func(name string, value any) {}
 	tok := theme60(&app.Palette)
-	tt := ui.NewTester(func() {
+	tt := ui.NewTester(app.viewDynamic(func() {
 		app.islandPersistent60(&tok, 0, 0, 900)
-	}, 920, 1500)
+	}), 920, 1500)
 	tt.Frame()
 
 	// 预览里直接画出小条的样子，默认开着时钟 / CPU / 内存 / 网速。
