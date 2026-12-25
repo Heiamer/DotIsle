@@ -10,6 +10,7 @@
 #include <vector>
 #include "activity.h"
 #include "music.h"
+#include "hotkey_engine.h"
 
 namespace island {
 class Media;
@@ -30,6 +31,24 @@ struct Settings {
     static constexpr UINT deviceChanged = WM_APP+54;
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
     static constexpr UINT shelfDragStart = WM_APP+57;
+    static constexpr UINT hotkeysChanged = WM_APP+59;
+    struct HotkeyApplyRequest {
+        hotkey_engine::HotkeyConfigMap config;
+        std::string externalQuickHotkey;
+        bool rollbackOnFailure = false;
+        std::promise<hotkey_engine::HotkeyRegistrationReport> result;
+        std::mutex applyMutex;
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> finished{false};
+        uint64_t generation = 0;
+    };
+    mutable std::mutex hotkeyLock;
+    hotkey_engine::HotkeyConfigMap desiredHotkeys = hotkey_engine::HotkeyConfigMap::defaults();
+    std::string desiredQuickHotkey;
+    hotkey_engine::HotkeyRegistrationReport hotkeyReport{};
+    std::atomic<uint64_t> hotkeyReportRevision{0};
+    std::atomic<uint64_t> hotkeyApplyGeneration{0};
+    std::atomic<std::shared_ptr<HotkeyApplyRequest>> pendingHotkeyApply;
     std::atomic<std::shared_ptr<const std::vector<std::wstring>>> pendingShelfDrag;
     std::atomic<bool> clipboardEnabled{false};
     std::atomic<bool> fileShelfEnabled{true};
