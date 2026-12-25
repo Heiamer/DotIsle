@@ -151,6 +151,7 @@ void testModuleManagementPeAndLifecycle() {
     CHECK(applyRes.success);
     CHECK(applyRes.shouldExitForApply);
     CHECK(mgr.state().phase == "applying");
+    CHECK(std::filesystem::is_regular_file(mm::ModuleManager::pendingApplyPath(dataDir)));
     const auto bakPath = mm::ModuleManager::backupPath(dataDir, "core");
     CHECK(std::filesystem::is_regular_file(bakPath));
     CHECK(readBytes(bakPath) == origCore);
@@ -165,8 +166,8 @@ void testModuleManagementPeAndLifecycle() {
     // Test-pipe apply validates and clears staged state without exit
     const auto testApply = mgr.apply(appDir, dataDir, true);
     CHECK(testApply.success);
-    CHECK(!testApply.shouldExitForApply);
-    CHECK(mgr.state().phase == "idle");
+    CHECK(testApply.shouldExitForApply);
+    CHECK(mgr.state().phase == "applying");
 
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
@@ -221,6 +222,17 @@ void testSettingsMergePartialAndAliases() {
     CHECK(obj.at("TaskbarPosition").asNumber() == 35.0);
     CHECK(obj.at("taskbar").asObject().at("positionPct").asNumber() == 35.0);
 
+    // 4b. Explicit 0 / Auto must survive nested non-default aliases
+    bk::JsonValue explicitZero;
+    CHECK(bk::parseJsonStrict(
+        R"({"TaskbarPosition":0,"TaskbarDockAlign":"Auto","taskbar":{"positionPct":42,"alignMode":"Left"}})",
+        explicitZero, nullptr));
+    const auto explicitNorm = sm::normalizeSettingsJsonValue(explicitZero);
+    CHECK(explicitNorm.asObject().at("TaskbarPosition").asNumber() == 0.0);
+    CHECK(explicitNorm.asObject().at("taskbar").asObject().at("positionPct").asNumber() == 0.0);
+    CHECK(explicitNorm.asObject().at("TaskbarDockAlign").asString() == "Auto");
+    CHECK(explicitNorm.asObject().at("taskbar").asObject().at("alignMode").asString() == "Auto");
+
     // 5. Idempotent reload
     const auto reloaded = sm::normalizeSettingsJsonValue(normalized);
     CHECK(bk::serializePrettyJson(reloaded) == bk::serializePrettyJson(normalized));
@@ -263,6 +275,7 @@ void testWindowsModelIpcParityAndDockSync() {
         for (const wchar_t* key : requiredTopKeys) {
             CHECK(snap.HasKey(key));
         }
+        CHECK(snap.GetNamedValue(L"desktopWidgetError").ValueType() == JsonValueType::Null);
 
         // 2. Module management commands dispatch cleanly
         Object response;
@@ -399,6 +412,25 @@ void testWindowsModelIpcParityAndDockSync() {
             auto s = after.GetNamedObject(L"settings");
             const double cx = s.GetNamedNumber(L"CenterX", 0.0);
             CHECK(cx > 0.64 && cx < 0.66);
+        }
+
+        // desktopWidgetError is populated from real invalid desktop widget config
+        {
+            Object bad;
+            bad.SetNamedValue(L"id", str(L"broken-widget"));
+            bad.SetNamedValue(L"kind", str(L""));
+            Object addResp;
+            model.dispatch(L"widgetAdd", bad, addResp);
+            Object afterBad;
+            model.snapshot(afterBad);
+            CHECK(afterBad.GetNamedValue(L"desktopWidgetError").ValueType() == JsonValueType::String);
+            Object remove;
+            remove.SetNamedValue(L"id", str(L"broken-widget"));
+            Object removeResp;
+            model.dispatch(L"widgetRemove", remove, removeResp);
+            Object afterRemove;
+            model.snapshot(afterRemove);
+            CHECK(afterRemove.GetNamedValue(L"desktopWidgetError").ValueType() == JsonValueType::Null);
         }
 
         model.shutdown();

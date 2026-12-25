@@ -300,8 +300,8 @@ int main() {
         using island::WnfStateName;
 
         // 15.0 默认兜底对账周期严格小于 10s 新鲜度窗口
-        CHECK(kDefaultWnfReconcileIntervalMs < kDefaultToastFreshnessWindowMs,
-              "15.0 default WNF reconcile interval is strictly shorter than 10s freshness window");
+        static_assert(kDefaultWnfReconcileIntervalMs < kDefaultToastFreshnessWindowMs,
+                      "15.0 default WNF reconcile interval is strictly shorter than 10s freshness window");
 
         WnfNotificationGate gate;
 

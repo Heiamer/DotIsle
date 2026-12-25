@@ -280,6 +280,10 @@ static std::string reply(const Settings& server, Model& model,
     state.SetNamedValue(L"success",JsonValue::CreateBooleanValue(true));
     if (command!=L"state") {
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
+        if (command == L"moduleApply" && state.GetNamedBoolean(L"success", false) &&
+            state.GetNamedBoolean(L"shouldExitForApply", false)) {
+            exitRequested = true;
+        }
         return winrt::to_string(state.Stringify())+"\n";
     }
     auto appendRenderFrames = [](std::string_view prefix, uint64_t frames) {

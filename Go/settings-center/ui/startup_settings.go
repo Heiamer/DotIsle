@@ -1,11 +1,6 @@
 package ui
 
 import (
-	"encoding/json"
-	"io"
-	"os"
-	"path/filepath"
-
 	"dotisle/settings/prefs"
 )
 
@@ -17,17 +12,8 @@ func (a *App) LoadStartupSettings() {
 	}
 	a.startupSettingsLoaded = true
 	a.startupSignatureEnabled = true
-	file, err := os.Open(filepath.Join(a.Data, "settings.json"))
-	if err != nil {
-		return
-	}
-	defer file.Close()
-	raw, err := io.ReadAll(io.LimitReader(file, 1024*1024+1))
-	if err != nil || len(raw) > 1024*1024 {
-		return
-	}
-	var settings map[string]any
-	if json.Unmarshal(prefs.StripUTF8BOM(raw), &settings) != nil || settings == nil {
+	settings, err := prefs.LoadSettingsMap(a.Data)
+	if err != nil || settings == nil {
 		return
 	}
 	if enabled, ok := settings["StartupSignatureEnabled"].(bool); ok {

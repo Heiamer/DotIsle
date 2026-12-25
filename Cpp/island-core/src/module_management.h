@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -11,6 +12,12 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace island::module_mgmt {
 
@@ -125,6 +132,14 @@ inline PeValidationResult validatePeDllBytes(const std::vector<uint8_t>& bytes) 
     return res;
 }
 
+inline bool processIs64Bit() noexcept {
+#if defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__)
+    return true;
+#else
+    return false;
+#endif
+}
+
 inline PeValidationResult validatePeDllFile(const std::filesystem::path& filePath) {
     PeValidationResult res{};
     if (!isSafeModulePath(filePath)) {
@@ -236,6 +251,15 @@ public:
             refreshItemsFlags(appDir, dataDir);
             return {false, pe.errorZh, false};
         }
+        if (pe.is64Bit != processIs64Bit()) {
+            state_.phase = "failed";
+            state_.stagedId.clear();
+            state_.stagedPath.clear();
+            state_.stagedIsRollback = false;
+            state_.message = "模块 DLL 架构与当前进程不匹配";
+            refreshItemsFlags(appDir, dataDir);
+            return {false, state_.message, false};
+        }
 
         std::filesystem::path finalStagePath = sourcePath;
         if (!dataDir.empty()) {
@@ -318,24 +342,17 @@ public:
         if (state_.phase != "staged" || state_.stagedId.empty() || state_.stagedPath.empty()) {
             return {false, "当前没有已暂存的模块更新", false};
         }
-        const auto pe = validatePeDllFile(std::filesystem::path(state_.stagedPath));
+        const auto stagedPath = std::filesystem::path(state_.stagedPath);
+        const auto pe = validatePeDllFile(stagedPath);
         if (!pe.valid) {
             state_.phase = "failed";
             state_.message = "暂存模块校验失败：" + pe.errorZh;
             return {false, state_.message, false};
         }
-        if (isTestPipe) {
-            if (!dataDir.empty()) {
-                writeJournal(dataDir, "completed", state_.stagedId, "测试管道已校验并模拟应用暂存模块");
-            }
-            state_.phase = "idle";
-            const std::string appliedId = state_.stagedId;
-            state_.stagedId.clear();
-            state_.stagedPath.clear();
-            state_.stagedIsRollback = false;
-            state_.message = "模块 " + appliedId + " 暂存校验已完成";
-            refreshItemsFlags(appDir, dataDir);
-            return {true, state_.message, false};
+        if (pe.is64Bit != processIs64Bit()) {
+            state_.phase = "failed";
+            state_.message = "暂存模块架构与当前进程不匹配";
+            return {false, state_.message, false};
         }
         const auto* desc = findModule(state_.stagedId);
         if (!desc) {
@@ -343,20 +360,91 @@ public:
             state_.message = "未知模块标识";
             return {false, state_.message, false};
         }
-        // Snapshot current DLL as rollback backup if present on disk.
-        if (!appDir.empty() && !dataDir.empty()) {
-            std::error_code ec;
+        if (dataDir.empty()) {
+            state_.phase = "failed";
+            state_.message = "未启用持久化数据目录，无法安装模块";
+            return {false, state_.message, false};
+        }
+        std::error_code ec;
+        if (!appDir.empty()) {
             const auto liveDll = appDir / desc->fileName;
             if (std::filesystem::is_regular_file(liveDll, ec)) {
                 const auto bak = backupPath(dataDir, desc->id);
                 std::filesystem::create_directories(bak.parent_path(), ec);
+                if (ec) {
+                    state_.phase = "failed";
+                    state_.message = "无法创建模块备份目录";
+                    return {false, state_.message, false};
+                }
+                ec.clear();
                 std::filesystem::copy_file(liveDll, bak,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    state_.phase = "failed";
+                    state_.message = "备份当前模块 DLL 失败";
+                    return {false, state_.message, false};
+                }
+            }
+        }
+        if (!writePendingApply(dataDir, appDir, desc->id, desc->fileName, stagedPath, state_.stagedIsRollback)) {
+            state_.phase = "failed";
+            state_.message = "无法写入模块安装事务文件";
+            return {false, state_.message, false};
+        }
+        writeJournal(dataDir, "applying", state_.stagedId, "正在准备重启并安装模块");
+        state_.phase = "applying";
+        state_.message = "正在准备重启并安装模块 " + state_.stagedId;
+        (void)isTestPipe;
+        return {true, state_.message, true};
+    }
+
+    bool completeStartup(const std::filesystem::path& appDir,
+                         const std::filesystem::path& dataDir,
+                         bool modulesReady,
+                         std::string_view errorZh) {
+        if (dataDir.empty()) return modulesReady;
+        const auto pending = pendingApplyPath(dataDir);
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(pending, ec)) {
+            return modulesReady;
+        }
+        const auto parsed = readPendingApply(dataDir);
+        if (modulesReady) {
+            writeJournal(dataDir, parsed.rollbackFailed ? "failed" : "completed",
+                         parsed.id, parsed.rollbackFailed ? "启动失败已自动回滚到上一版本模块" : "模块安装完成");
+            std::filesystem::remove(pending, ec);
+            std::filesystem::remove_all(dataDir / "Cache" / "ModuleStage", ec);
+            state_.phase = "idle";
+            state_.stagedId.clear();
+            state_.stagedPath.clear();
+            state_.stagedIsRollback = false;
+            state_.message = parsed.rollbackFailed ? "模块启动失败，已恢复上一版本" : "模块安装完成";
+            refresh(appDir, dataDir);
+            return true;
+        }
+        if (!parsed.id.empty() && !parsed.backup.empty() &&
+            std::filesystem::is_regular_file(parsed.backup, ec) && !appDir.empty()) {
+            const auto* desc = findModule(parsed.id);
+            if (desc) {
+                const auto liveDll = appDir / desc->fileName;
+                ec.clear();
+                std::filesystem::copy_file(parsed.backup, liveDll,
                                            std::filesystem::copy_options::overwrite_existing, ec);
             }
         }
-        state_.phase = "applying";
-        state_.message = "正在准备重启并安装模块 " + state_.stagedId;
-        return {true, state_.message, true};
+        writePendingApply(dataDir, appDir, parsed.id, parsed.fileName, parsed.backup, true, true,
+                          parsed.exe, parsed.args, parsed.cwd);
+        writeJournal(dataDir, "rolling_back", parsed.id,
+                     errorZh.empty() ? "新模块启动失败，正在回滚" : std::string(errorZh));
+        return false;
+    }
+
+    void markFailed(std::string message) {
+        state_.phase = "failed";
+        state_.stagedId.clear();
+        state_.stagedPath.clear();
+        state_.stagedIsRollback = false;
+        state_.message = std::move(message);
     }
 
     const ModuleManagementState& state() const noexcept { return state_; }
@@ -364,6 +452,98 @@ public:
     static std::filesystem::path backupPath(const std::filesystem::path& dataDir,
                                             std::string_view id) {
         return dataDir / "Cache" / "ModuleBackups" / std::string(id) / "previous.dll";
+    }
+
+    static std::filesystem::path pendingApplyPath(const std::filesystem::path& dataDir) {
+        return dataDir / "Cache" / "ModuleStage" / "pending-apply.txt";
+    }
+
+    struct PendingApply {
+        std::string id;
+        std::string fileName;
+        std::string staged;
+        std::string live;
+        std::string backup;
+        std::string exe;
+        std::string args;
+        std::string cwd;
+        bool rollback = false;
+        bool rollbackFailed = false;
+    };
+
+    static PendingApply readPendingApply(const std::filesystem::path& dataDir) {
+        PendingApply out{};
+        std::ifstream in(pendingApplyPath(dataDir), std::ios::binary);
+        if (!in) return out;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const auto key = line.substr(0, eq);
+            const auto value = line.substr(eq + 1);
+            if (key == "id") out.id = value;
+            else if (key == "fileName") out.fileName = value;
+            else if (key == "staged") out.staged = value;
+            else if (key == "live") out.live = value;
+            else if (key == "backup") out.backup = value;
+            else if (key == "exe") out.exe = value;
+            else if (key == "args") out.args = value;
+            else if (key == "cwd") out.cwd = value;
+            else if (key == "rollback") out.rollback = (value == "1");
+            else if (key == "rollbackFailed") out.rollbackFailed = (value == "1");
+        }
+        return out;
+    }
+
+    static bool writePendingApply(const std::filesystem::path& dataDir,
+                                  const std::filesystem::path& appDir,
+                                  std::string_view id,
+                                  std::string_view fileName,
+                                  const std::filesystem::path& staged,
+                                  bool rollback,
+                                  bool rollbackFailed = false,
+                                  std::string_view exe = {},
+                                  std::string_view args = {},
+                                  std::string_view cwd = {}) {
+        std::error_code ec;
+        const auto stageDir = dataDir / "Cache" / "ModuleStage";
+        std::filesystem::create_directories(stageDir, ec);
+        if (ec) return false;
+        std::ofstream out(pendingApplyPath(dataDir), std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        const auto live = appDir.empty() ? std::filesystem::path{} : (appDir / std::string(fileName));
+        out << "id=" << id << "\n"
+            << "fileName=" << fileName << "\n"
+            << "staged=" << staged.string() << "\n"
+            << "live=" << live.string() << "\n"
+            << "backup=" << backupPath(dataDir, id).string() << "\n"
+            << "exe=" << exe << "\n"
+            << "args=" << args << "\n"
+            << "cwd=" << cwd << "\n"
+            << "rollback=" << (rollback ? "1" : "0") << "\n"
+            << "rollbackFailed=" << (rollbackFailed ? "1" : "0") << "\n";
+        return static_cast<bool>(out);
+    }
+
+    static bool applyPendingFiles(const std::filesystem::path& dataDir, std::string& errorZh) {
+        const auto pending = readPendingApply(dataDir);
+        if (pending.staged.empty() || pending.live.empty()) {
+            errorZh = "模块安装事务缺少暂存或目标路径";
+            return false;
+        }
+        std::error_code ec;
+        const auto live = std::filesystem::path(pending.live);
+        std::filesystem::create_directories(live.parent_path(), ec);
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            ec.clear();
+            std::filesystem::copy_file(pending.staged, live,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            if (!ec) return true;
+            SleepMs(50);
+        }
+        errorZh = "替换模块 DLL 失败";
+        return false;
     }
 
 private:
@@ -382,6 +562,15 @@ private:
         }
     }
 
+    static void SleepMs(unsigned ms) {
+#ifdef _WIN32
+        Sleep(ms);
+#else
+        (void)ms;
+#endif
+    }
+
+public:
     static void writeJournal(const std::filesystem::path& dataDir,
                              std::string_view phase,
                              std::string_view id,
@@ -390,9 +579,14 @@ private:
         std::filesystem::create_directories(dataDir, ec);
         std::ofstream out(dataDir / "module-update-result.json", std::ios::binary | std::ios::trunc);
         if (!out) return;
+        const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
         out << "{\"phase\":\"" << phase << "\",\"id\":\"" << id
-            << "\",\"message\":\"" << message << "\"}\n";
+            << "\",\"message\":\"" << message << "\",\"stamp\":" << stamp << "}\n";
     }
+
+private:
 
     ModuleManagementState state_;
 };

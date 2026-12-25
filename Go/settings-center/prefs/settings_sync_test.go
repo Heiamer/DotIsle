@@ -159,3 +159,43 @@ func TestDualStoreRoundTripAndReloadConsistency(t *testing.T) {
 		t.Fatalf("SyncPreferencesToSettings drift: %#v", projected)
 	}
 }
+
+func TestExplicitZeroAndAutoSurviveAliasSync(t *testing.T) {
+	s := NormalizeSyncedSettingsMap(map[string]any{
+		"TaskbarPosition":  0.0,
+		"taskbar":          map[string]any{"positionPct": 42.0, "alignMode": "Left"},
+		"TaskbarDockAlign": "Auto",
+	})
+	if s["TaskbarPosition"] != 0.0 {
+		t.Fatalf("explicit TaskbarPosition=0 was clobbered: %v", s["TaskbarPosition"])
+	}
+	tb := s["taskbar"].(map[string]any)
+	if tb["positionPct"] != 0.0 {
+		t.Fatalf("nested positionPct should follow explicit 0, got %v", tb["positionPct"])
+	}
+	if s["TaskbarDockAlign"] != "Auto" || tb["alignMode"] != "Auto" {
+		t.Fatalf("explicit TaskbarDockAlign=Auto was clobbered: flat=%v nested=%v", s["TaskbarDockAlign"], tb["alignMode"])
+	}
+}
+
+func TestMotionMigrationDoesNotOverrideNestedAndClampsLikeCpp(t *testing.T) {
+	s := NormalizeSyncedSettingsMap(map[string]any{
+		"MotionDuration": 100.0,
+		"Motion": map[string]any{
+			"Duration":         510.0,
+			"CollapseDuration": 90.0,
+			"Spring":           map[string]any{"Stiffness": 50.0, "Damping": 4.0, "Mass": 0.1},
+		},
+	})
+	motion := s["Motion"].(map[string]any)
+	if motion["Duration"] != 510.0 {
+		t.Fatalf("nested Duration should win over flat alias, got %v", motion["Duration"])
+	}
+	if motion["CollapseDuration"] != 150.0 {
+		t.Fatalf("CollapseDuration should clamp to 150, got %v", motion["CollapseDuration"])
+	}
+	spring := motion["Spring"].(map[string]any)
+	if spring["Stiffness"] != 100.0 || spring["Damping"] != 10.0 || spring["Mass"] != 0.3 {
+		t.Fatalf("spring clamps drifted from C++: %#v", spring)
+	}
+}

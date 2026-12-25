@@ -94,21 +94,32 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	motion := ensureSubMap(merged, "Motion")
 	spring := ensureSubMap(motion, "Spring")
 
-	migrateNum := func(flatKey string, target map[string]any, targetKey string, lo, hi float64) {
+	defaults := CoreDefaultsMap()
+	defMotion, _ := defaults["Motion"].(map[string]any)
+	defSpring, _ := defMotion["Spring"].(map[string]any)
+	migrateNum := func(flatKey string, target map[string]any, defObj map[string]any, targetKey string) {
 		if raw, exists := merged[flatKey]; exists {
 			if f, ok := asFiniteFloat(raw); ok {
-				target[targetKey] = clamp(f, lo, hi)
+				nestedUnchanged := true
+				if cur, ok := asFiniteFloat(target[targetKey]); ok {
+					if def, dok := asFiniteFloat(defObj[targetKey]); dok {
+						nestedUnchanged = cur == def
+					}
+				}
+				if nestedUnchanged {
+					target[targetKey] = f
+				}
 			}
 			delete(merged, flatKey)
 		}
 	}
-	migrateNum("MotionRadius", motion, "Radius", 8, 48)
-	migrateNum("MotionDuration", motion, "Duration", 120, 1200)
-	migrateNum("MotionCollapseDuration", motion, "CollapseDuration", 120, 1200)
-	migrateNum("MotionGap", motion, "Gap", 0, 24)
-	migrateNum("SpringStiffness", spring, "Stiffness", 80, 1000)
-	migrateNum("SpringDamping", spring, "Damping", 6, 80)
-	migrateNum("SpringMass", spring, "Mass", 0.2, 5.0)
+	migrateNum("MotionRadius", motion, defMotion, "Radius")
+	migrateNum("MotionDuration", motion, defMotion, "Duration")
+	migrateNum("MotionCollapseDuration", motion, defMotion, "CollapseDuration")
+	migrateNum("MotionGap", motion, defMotion, "Gap")
+	migrateNum("SpringStiffness", spring, defSpring, "Stiffness")
+	migrateNum("SpringDamping", spring, defSpring, "Damping")
+	migrateNum("SpringMass", spring, defSpring, "Mass")
 	if rawLock, exists := merged["MotionLock"]; exists {
 		if b, ok := rawLock.(bool); ok {
 			motion["Lock"] = b
@@ -118,6 +129,21 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	if _, ok := motion["Lock"].(bool); !ok {
 		motion["Lock"] = false
 	}
+	clampMotion := func(target map[string]any, key string, lo, hi, fallback float64) {
+		f, ok := asFiniteFloat(target[key])
+		if !ok {
+			target[key] = fallback
+			return
+		}
+		target[key] = clamp(f, lo, hi)
+	}
+	clampMotion(motion, "Radius", 8, 48, 30)
+	clampMotion(motion, "Duration", 250, 1200, 480)
+	clampMotion(motion, "CollapseDuration", 150, 700, 440)
+	clampMotion(motion, "Gap", 0, 24, 8)
+	clampMotion(spring, "Stiffness", 100, 1000, 380)
+	clampMotion(spring, "Damping", 10, 80, 28)
+	clampMotion(spring, "Mass", 0.3, 2.0, 0.8)
 
 	// Ensure DesktopWidgetSizes is always a map.
 	if _, ok := merged["DesktopWidgetSizes"].(map[string]any); !ok {
@@ -157,11 +183,24 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	flatAlign, _ := merged["TaskbarDockAlign"].(string)
 	nestedAlign, _ := tb["alignMode"].(string)
 	align := "Auto"
-	if validAlign(flatAlign) {
-		align = flatAlign
+	flatAlignExplicit, nestedAlignExplicit := false, false
+	if in != nil {
+		_, flatAlignExplicit = in["TaskbarDockAlign"]
+		if nested, ok := in["taskbar"].(map[string]any); ok {
+			_, nestedAlignExplicit = nested["alignMode"]
+		}
 	}
-	if validAlign(nestedAlign) && (align == "Auto" || (in != nil && in["TaskbarDockAlign"] == nil)) {
+	if flatAlignExplicit && validAlign(flatAlign) {
+		align = flatAlign
+	} else if nestedAlignExplicit && validAlign(nestedAlign) {
 		align = nestedAlign
+	} else {
+		if validAlign(flatAlign) {
+			align = flatAlign
+		}
+		if validAlign(nestedAlign) && align == "Auto" && nestedAlign != "Auto" {
+			align = nestedAlign
+		}
 	}
 	merged["TaskbarDockAlign"] = align
 	tb["alignMode"] = align
@@ -169,11 +208,24 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	flatPos, hasFlatPos := asFiniteFloat(merged["TaskbarPosition"])
 	nestedPos, hasNestedPos := asFiniteFloat(tb["positionPct"])
 	pos := 0.0
-	if hasFlatPos {
-		pos = clamp(flatPos, 0, 100)
+	flatPosExplicit, nestedPosExplicit := false, false
+	if in != nil {
+		_, flatPosExplicit = in["TaskbarPosition"]
+		if nested, ok := in["taskbar"].(map[string]any); ok {
+			_, nestedPosExplicit = nested["positionPct"]
+		}
 	}
-	if hasNestedPos && (pos == 0 || (in != nil && in["TaskbarPosition"] == nil)) {
+	if flatPosExplicit && hasFlatPos {
+		pos = clamp(flatPos, 0, 100)
+	} else if nestedPosExplicit && hasNestedPos {
 		pos = clamp(nestedPos, 0, 100)
+	} else {
+		if hasFlatPos {
+			pos = clamp(flatPos, 0, 100)
+		}
+		if hasNestedPos && pos == 0 && nestedPos != 0 {
+			pos = clamp(nestedPos, 0, 100)
+		}
 	}
 	merged["TaskbarPosition"] = pos
 	tb["positionPct"] = pos
@@ -324,7 +376,7 @@ func LoadSettingsMap(dataDir string) (map[string]any, error) {
 		return nil, err
 	}
 	in := make(map[string]any)
-	if err := json.Unmarshal(raw, &in); err != nil {
+	if err := json.Unmarshal(StripUTF8BOM(raw), &in); err != nil {
 		return nil, err
 	}
 	return NormalizeSyncedSettingsMap(in), nil

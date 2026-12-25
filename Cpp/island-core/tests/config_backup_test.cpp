@@ -843,6 +843,7 @@ int main() {
           "CustomR6Carrier9": "secretValueSerialized=r6-ser-1",
           "CustomR6Carrier10": "passwordHashSalted=r6-salt-1",
           "CustomR6Carrier11": "secretValueDeserialized=r6-deser-1",
+        )" R"(
           "CustomR6Carrier12": "passwordHashUnsalted=r6-unsalt-1",
           "CustomR6Carrier13": "apiKeyUnsealed=r6-unseal-1",
           "CustomR6Carrier14": "privateKeyUnwrapped=r6-unwrap-1",
