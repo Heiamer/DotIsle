@@ -370,7 +370,9 @@ static std::string reply(const Settings& server, Model& model,
     const uint64_t liveFrames = server.frames.load(std::memory_order_relaxed);
     if (!encoded.empty() && encoded.back() == '}') {
         encoded.pop_back();
-        stateCache.store(buildStateResponseKey(server, model), encoded);
+        if (buildStateResponseKey(server, model) == responseKey) {
+            stateCache.store(responseKey, encoded);
+        }
         return appendRenderFrames(encoded, liveFrames);
     }
     state.SetNamedValue(L"renderFrames",JsonValue::CreateNumberValue(static_cast<double>(liveFrames)));
