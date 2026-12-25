@@ -31,7 +31,7 @@ struct Settings {
     static constexpr UINT deviceChanged = WM_APP+54;
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
     static constexpr UINT shelfDragStart = WM_APP+57;
-    static constexpr UINT hotkeysChanged = WM_APP+58;
+    static constexpr UINT hotkeysChanged = WM_APP+59;
     struct HotkeyApplyRequest {
         hotkey_engine::HotkeyConfigMap config;
         std::string externalQuickHotkey;
