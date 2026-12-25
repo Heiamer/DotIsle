@@ -12,7 +12,7 @@ var featureCommands = map[string][]string{
 	"extensions":    {"extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure", "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger", "aiSessionConfigure", "aiSessionRefresh", "aiSessionRespond", "aiSessionFocus", "calendarConfigure", "calendarRefresh", "calendarSourceAdd", "calendarSourceRemove", "calendarOpenMeeting", "mailNotify", "pluginCardsRefresh", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"},
 	"widgets":       {"widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet", "overviewWidgetRemove"},
 	"productivity":  {"shelfAdd", "shelfRemove", "shelfClear", "shelfOpen", "shelfReveal", "shelfDragOut", "clipboardCapture", "clipboardCopy", "clipboardPin", "clipboardRemove", "clipboardClear", "inboxMarkRead", "inboxMarkAllRead", "inboxRemove", "inboxClear", "inboxAction", "inboxRefresh"},
-	"updates":       {"updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel", "updateReview", "updateInstall", "updateUnskip"},
+	"updates":       {"updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel", "updateReview", "updateInstall", "updateSkip", "updateUnskip"},
 }
 
 var publicCommands = func() map[string]bool {

@@ -2564,15 +2564,24 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 			target[key] = json.Number(b.String())
 		}
 	}
-	if motionObj, ok := dst["Motion"].(map[string]any); ok {
+	if rawMotion, ok := dst["Motion"].(map[string]any); ok {
+		motionObj := make(map[string]any, len(rawMotion)+1)
+		for k, v := range rawMotion {
+			motionObj[k] = v
+		}
 		clampNested(motionObj, "Radius", 8, 48, 30)
 		clampNested(motionObj, "Duration", 250, 1200, 480)
 		clampNested(motionObj, "CollapseDuration", 150, 700, 440)
 		clampNested(motionObj, "Gap", 0, 24, 8)
-		if springObj, ok := motionObj["Spring"].(map[string]any); ok {
+		if rawSpring, ok := motionObj["Spring"].(map[string]any); ok {
+			springObj := make(map[string]any, len(rawSpring)+3)
+			for k, v := range rawSpring {
+				springObj[k] = v
+			}
 			clampNested(springObj, "Stiffness", 100, 1000, 380)
 			clampNested(springObj, "Damping", 10, 80, 28)
 			clampNested(springObj, "Mass", 0.3, 2.0, 0.8)
+			motionObj["Spring"] = springObj
 		} else {
 			motionObj["Spring"] = map[string]any{
 				"Stiffness": json.Number("380"),
@@ -2580,6 +2589,7 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 				"Mass":      json.Number("0.8"),
 			}
 		}
+		dst["Motion"] = motionObj
 	}
 
 	if r, ok := toFloat64Value(dst["CapsuleCornerRadius"]); !ok || r <= 0 {

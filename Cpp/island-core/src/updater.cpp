@@ -485,7 +485,7 @@ void UpdaterService::cancel() {
 bool UpdaterService::skip(std::wstring version) {
     {
         std::scoped_lock lock(mu);
-        if (st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
             return false;
         }
         std::wstring target = version.empty() ? st.version : sanitizeSemverVersion(version);
@@ -501,7 +501,7 @@ bool UpdaterService::skip(std::wstring version) {
 bool UpdaterService::unskip() {
     {
         std::scoped_lock lock(mu);
-        if (st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
             return false;
         }
         st.skippedVersion.clear();

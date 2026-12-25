@@ -1253,7 +1253,7 @@ bool Model::reloadSettings(Text* outError) {
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.)));
-        notifications.prune(integer(config, L"NotificationHistoryDays", 7, 1, 30));
+        notifications.prune(static_cast<unsigned>(std::lround(std::clamp(safeNum(config, L"NotificationHistoryDays", 7.), 1., 30.))));
         notificationInbox.syncFromNotifications(notifications);
     }
     if (server.media && !testPipe()) {
@@ -4026,15 +4026,17 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"message",str(L"已取消更新"));
         } else if (command==L"updateSkip") {
             auto targetVer = payload && payload.ValueType()==JsonValueType::String ? Text(payload.GetString()) : field(value,L"version");
-            updater.skip(std::move(targetVer));
-            response.SetNamedValue(L"skipped",flag(true));
+            const bool ok = updater.skip(std::move(targetVer));
+            response.SetNamedValue(L"success",flag(ok));
+            response.SetNamedValue(L"skipped",flag(ok));
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
-            response.SetNamedValue(L"message",str(L"已跳过此次更新"));
+            response.SetNamedValue(L"message",str(ok ? L"已跳过此次更新" : L"当前正在检查、下载或安装更新，无法跳过"));
         } else if (command==L"updateUnskip") {
-            updater.unskip();
-            response.SetNamedValue(L"unskipped",flag(true));
+            const bool ok = updater.unskip();
+            response.SetNamedValue(L"success",flag(ok));
+            response.SetNamedValue(L"unskipped",flag(ok));
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
-            response.SetNamedValue(L"message",str(L"已恢复此次更新"));
+            response.SetNamedValue(L"message",str(ok ? L"已恢复此次更新" : L"当前正在检查、下载或安装更新，无法恢复"));
         } else if (command==L"updateReview") {
             auto notes = updater.releaseNotesReply();
             response.SetNamedValue(L"version",notes.Lookup(L"version"));
