@@ -671,9 +671,12 @@ func boolInt(b bool) int {
 
 // View builds the reactive control center view tree in MyGo v1.0.
 func (a *App) View() {
+	st := a.signals()
 	ui.Dynamic(func() {
-		_ = a.signals().rev.Get()
+		_ = st.rev.Get()
 		_ = ui.Current().Size().Get()
+		st.building = true
+		defer func() { st.building = false }()
 		a.viewBody()
 	})
 }
@@ -707,7 +710,7 @@ func (a *App) viewBody() {
 
 	// The theme drives only MyGo's own defaults; every control below is styled
 	// from the palette directly.
-	t := *c.Theme()
+	t := baseTheme(a.Palette.Dark)
 	t.Dark = a.Palette.Dark
 	t.Background = Col(s.Surface)
 	// TODO(mygo 1.0): .Background(Col(s.Surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
