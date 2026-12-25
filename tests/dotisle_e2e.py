@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """DotIsle 控制中心全功能快测脚本。
 
 对运行中的 island（LyricIsland.exe）逐项验证控制中心依赖的全部管道命令契约。
@@ -54,11 +53,11 @@ class Tester:
         else:
             self.fail += 1
             self.failures.append((name, detail))
-            print("FAIL  %s  %s" % (name, detail))
+            print(f"FAIL  {name}  {detail}")
 
     def summary(self):
         print("---")
-        print("PASS=%d FAIL=%d" % (self.pass_, self.fail))
+        print(f"PASS={self.pass_} FAIL={self.fail}")
         return self.fail == 0
 
 
@@ -181,7 +180,6 @@ def main():
         ("WorkflowModules", [{"id":"e2e-a","name":"专注","minutes":25,"kind":1},{"id":"e2e-b","name":"休息","minutes":5,"kind":2}], [{"id":"e2e-a","name":"专注","minutes":25,"kind":1},{"id":"e2e-b","name":"休息","minutes":5,"kind":2}]),
     ]
     st = wait_apply(client)
-    ok_all = True
     for key, value, expect in roundtrips:
         sent = upd(key, value)
         st = wait_apply(client)
@@ -193,10 +191,8 @@ def main():
             ok = sent and [x.get("id") for x in (got or [])] == [x["id"] for x in expect]
         else:
             ok = sent and got == expect
-        if not ok:
-            ok_all = False
-        t.check("update %s = %r" % (key, expect), ok,
-                "sent=%s got=%r reply=%r" % (sent, got, last_reply.get("message")))
+        t.check(f"update {key} = {expect!r}", ok,
+                f"sent={sent} got={got!r} reply={last_reply.get('message')!r}")
         # remember last reply message for diagnostics
 
     # 列表键
@@ -207,7 +203,7 @@ def main():
         sent = upd(key, value)
         st = wait_apply(client)
         got = setting(key)
-        t.check("update %s = %r" % (key, value), sent and got == value, "got=%r" % (got,))
+        t.check(f"update {key} = {value!r}", sent and got == value, f"got={got!r}")
 
     # 还原默认值，避免污染下一次测试
     for key, value in [("SettingsTheme", "System"), ("IslandSizeMode", "Classic"),
@@ -230,7 +226,7 @@ def main():
     time.sleep(0.7)
     st = wait_apply(client)
     shown = st.get("islandEnabled")
-    t.check("toggleVisibility 翻转", hidden != shown, "hide=%r show=%r" % (hidden, shown))
+    t.check("toggleVisibility 翻转", hidden != shown, f"hide={hidden!r} show={shown!r}")
 
     # ---- 3. 待办生命周期 ---------------------------------------------------
     r = client.request("todoSave", {"id": "", "title": "e2e 待办", "content": "内容",
@@ -310,7 +306,6 @@ def main():
         t.check("appRuleAction disable", r.get("success") is True, str(r)[:120])
         time.sleep(0.15)
         st = wait_apply(client)
-        rev = 0
         for rule in st.get("appRules") or []:
             if rule.get("id") == rule_id:
                 rule_rev = rule.get("revision", 0)
@@ -370,7 +365,7 @@ def main():
     client.close()
     ok = t.summary()
     for name, detail in t.failures:
-        print("  失败项: %s %s" % (name, detail))
+        print(f"  失败项: {name} {detail}")
     if island_proc:
         island_proc.kill()
     sys.exit(0 if ok else 1)

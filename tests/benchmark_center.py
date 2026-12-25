@@ -65,7 +65,9 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
         assert not app.request('state')['islandVisible']
         before = sample(app.process)
         warm_center = None
-        child = lambda: next((p['pid'] for p in children(app) if p['name'] == 'LyricIsland.Center.exe'), None)
+
+        def child():
+            return next((p['pid'] for p in children(app) if p['name'] == 'LyricIsland.Center.exe'), None)
         if widgets:
             assert app.request('widgetAdd', {'kind': 'note', 'size': 'medium', 'style': 'original'})['success']
             pid = wait(child, 'warm desktop host')
