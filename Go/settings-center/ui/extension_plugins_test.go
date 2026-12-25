@@ -15,7 +15,13 @@ func TestPluginOverviewButtonSendsDeclaredAction(t *testing.T) {
 	a.onCommand = func(name string, value any) { command = name; args = value.(map[string]any) }
 	button := map[string]any{"kind": "button", "id": "pause", "label": "暂停计时", "enabled": true}
 	test := ui.NewTester(func() {
-		a.drawPluginBlocks("example.interactive", []any{button}, 16, 16, 320, 150)
+		st := a.signals()
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			st.building = true
+			defer func() { st.building = false }()
+			a.drawPluginBlocks("example.interactive", []any{button}, 16, 16, 320, 150)
+		})
 	}, 360, 190)
 	test.Frame()
 	if err := test.Click("插件按钮 example.interactive pause"); err != nil {
@@ -26,6 +32,7 @@ func TestPluginOverviewButtonSendsDeclaredAction(t *testing.T) {
 	}
 	command = ""
 	button["enabled"] = false
+	a.Refresh()
 	test.Frame()
 	_ = test.Click("插件按钮 example.interactive pause")
 	if command != "" {

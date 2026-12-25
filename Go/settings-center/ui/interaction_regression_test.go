@@ -73,6 +73,7 @@ func TestLongListsRemainReachable(t *testing.T) {
 		t.Fatal("notification viewport did not reach its final row")
 	}
 	a.Page = PageTodos
+	a.Refresh()
 	tt.MoveTo(ui.Point{X: 800, Y: 490})
 	tt.Frame()
 	tt.Scroll(ui.Point{X: 800, Y: 500}, 0, 100000)

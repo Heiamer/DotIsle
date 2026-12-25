@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"reflect"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -24,23 +25,36 @@ func baseTheme(dark bool) ui.Theme {
 }
 
 var (
-	v1SignalsMu  sync.Mutex
-	v1Signals    = map[*App]*v1AppSignals{}
-	v1ScrollMu   sync.Mutex
-	v1ScrollInit = map[*ui.ScrollState]bool{}
+	v1SignalsMu     sync.Mutex
+	v1Signals       = map[*App]*v1AppSignals{}
+	currentBuildApp *App
 )
 
 func ensureScroll(st *ui.ScrollState) *ui.ScrollState {
 	if st == nil {
 		return ui.NewScrollState()
 	}
-	v1ScrollMu.Lock()
-	if !v1ScrollInit[st] {
+	// Field 0 of ui.ScrollState is the internal signal pointer (`place`).
+	// Checking it directly detects zero-value structs even after a value reset.
+	if reflect.ValueOf(st).Elem().Field(0).IsNil() {
 		*st = *ui.NewScrollState()
-		v1ScrollInit[st] = true
 	}
-	v1ScrollMu.Unlock()
 	return st
+}
+
+// wrapClick binds an onClick handler to the currently building App so state
+// mutations made inside legacy callbacks trigger a MyGo v1.0 reactive rebuild.
+func wrapClick(fn func()) func() {
+	if fn == nil {
+		return nil
+	}
+	app := currentBuildApp
+	return func() {
+		fn()
+		if app != nil {
+			app.Refresh()
+		}
+	}
 }
 
 func (a *App) signals() *v1AppSignals {
@@ -106,7 +120,11 @@ func insetShadowAttr(x, y, blur float32, col s.Color) s.Attr {
 // requestAnimFrame schedules a single next-frame rebuild via MyGo v1.0's ui.OnFrame.
 func requestAnimFrame(fn func()) {
 	if fn == nil {
-		return
+		if currentBuildApp == nil {
+			return
+		}
+		app := currentBuildApp
+		fn = app.requestRebuild
 	}
 	ui.OnFrame(func(ui.Frame) bool {
 		fn()

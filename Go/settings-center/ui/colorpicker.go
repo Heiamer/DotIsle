@@ -323,22 +323,23 @@ func (a *App) colorPickerView(w, h float32) {
 	}
 }
 
+var padDragging bool
+
 // PointerPosition is local to the element. Keep capture when dragging outside.
 func padClick(e *ui.Element, w, h float32, onPoint func(fx, fy float64)) {
-	var down bool
 	e.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button == 0 {
-				down = true
+				padDragging = true
 				onPoint(clamp01(float64(ev.X/w)), clamp01(float64(ev.Y/h)))
 			}
 		case ui.PointerMove:
-			if down && ev.Button == 0 {
+			if padDragging && ev.Button == 0 {
 				onPoint(clamp01(float64(ev.X/w)), clamp01(float64(ev.Y/h)))
 			}
 		case ui.PointerRelease, ui.PointerCancel:
-			down = false
+			padDragging = false
 		}
 	})
 }

@@ -128,10 +128,12 @@ func (a *App) syncGesturePractice(state map[string]any) {
 	if p, ok := state["gesturePractice"].(map[string]any); ok && p["id"] == t.id {
 		t.applyPractice(p)
 		t.observed = true
+		a.Refresh()
 	} else if t.observed && !t.pending {
 		// A native timeout or desktop lock ended the temporary lesson.
 		t.step, t.index, t.total, t.observed = "", 0, 0, false
 		t.error = "练习已结束，灵动岛已恢复。可以重新开始。"
+		a.Refresh()
 	}
 }
 

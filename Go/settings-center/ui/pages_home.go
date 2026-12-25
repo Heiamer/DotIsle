@@ -155,6 +155,14 @@ func deckGeometry(d float64, h float32) (float64, float32) {
 	return d * (float64(h) + deckGap), h
 }
 
+var (
+	deckDragging     bool
+	deckMoved        bool
+	deckDragLastY    float32
+	deckDragLastTime float64
+	deckDragVy       float32
+)
+
 // The deck ancestor and card backgrounds accept drags; nested buttons retain
 // their own presses. Release projects a short fling and never selects a card.
 func (a *App) deckGesture(handle ui.Element, count int, h float32) func() bool {
@@ -163,73 +171,70 @@ func (a *App) deckGesture(handle ui.Element, count int, h float32) func() bool {
 		return func() bool { return false }
 	}
 	factor := deckStep / (float64(h) + deckGap)
-	var (
-		dragging bool
-		moved    bool
-		lastY    float32
-		lastTime float64
-		vy       float32
-	)
 	handle.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button != 0 {
 				return
 			}
-			dragging = true
-			moved = false
-			lastY = ev.Window.Y
-			lastTime = ev.Time
-			vy = 0
+			deckDragging = true
+			deckMoved = false
+			deckDragLastY = ev.Window.Y
+			deckDragLastTime = ev.Time
+			deckDragVy = 0
 			deckLastInput = c.Now()
 		case ui.PointerMove:
-			if !dragging {
+			if !deckDragging {
 				return
 			}
-			dy := ev.Window.Y - lastY
+			dy := ev.Window.Y - deckDragLastY
 			if dy != 0 {
-				moved = true
+				deckMoved = true
 			}
-			if ev.Time > lastTime {
-				if dt := (ev.Time - lastTime) / 1000.0; dt > 0 {
-					vy = dy / float32(dt)
+			if ev.Time > deckDragLastTime {
+				if dt := (ev.Time - deckDragLastTime) / 1000.0; dt > 0 {
+					deckDragVy = dy / float32(dt)
 				}
 			}
-			lastY = ev.Window.Y
-			lastTime = ev.Time
+			deckDragLastY = ev.Window.Y
+			deckDragLastTime = ev.Time
 			deckLastInput = c.Now()
 			if dy != 0 {
 				a.deckTo(deckPos-float64(dy)*factor, true)
 				a.requestAnimFrame()
 			}
 		case ui.PointerRelease:
-			if !dragging {
+			if !deckDragging {
 				return
 			}
-			dragging = false
-			if moved {
-				projection := clampF64(-float64(vy)*factor*.12, -deckStep, deckStep)
+			deckDragging = false
+			if deckMoved {
+				projection := clampF64(-float64(deckDragVy)*factor*.12, -deckStep, deckStep)
 				a.deckTo(deckSnap(deckPos+projection), false)
-				deckVel = clampF64(-float64(vy)*factor, -10000, 10000)
+				deckVel = clampF64(-float64(deckDragVy)*factor, -10000, 10000)
 				a.requestAnimFrame()
 			}
 		case ui.PointerCancel:
-			if !dragging {
+			if !deckDragging {
 				return
 			}
-			dragging = false
+			deckDragging = false
 			a.deckTo(deckSnap(deckPos), false)
 			a.requestAnimFrame()
 		}
 	})
-	return func() bool { return dragging || moved }
+	return func() bool { return deckDragging || deckMoved }
 }
 
 func (a *App) deckScroll(ev ui.ScrollEvent, h float32) bool {
 	if len(a.scrollPages()) < 2 || ev.DY == 0 {
 		return true
 	}
-	deckLastInput = time.Now()
+	if !a.frameNow.IsZero() {
+		deckLastInput = a.frameNow
+	} else {
+		deckLastInput = time.Now()
+	}
 	if ev.Precise {
 		a.deckTo(deckPos+float64(ev.DY)*deckStep/(float64(h)+deckGap), true)
 	} else {
@@ -280,6 +285,7 @@ func (a *App) deckTo(target float64, immediate bool) {
 	} else {
 		deckSpringIdle = false
 	}
+	a.requestRebuild()
 }
 
 // The same complete card surface moves through the viewport; only the closest

@@ -122,6 +122,7 @@ func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 
 	// 6. 验证凭据重填清单展示
 	a.backup.reenterCredentials = a.backup.pendingImportPreview.ReenterCredentials
+	a.Refresh()
 	tt.Frame()
 	if !tt.HasText("需在新电脑重新填写的凭据清单") {
 		t.Fatalf("expected credential re-entry checklist to render; got %v", tt.Texts())
