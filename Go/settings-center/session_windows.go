@@ -169,6 +169,7 @@ func startSessionWatcher(handler *sessionShutdown) func() {
 		sessionWatcherMu.Lock()
 		delete(sessionWatcherCallbacks, hwnd)
 		sessionWatcherMu.Unlock()
+		procDestroyWindow.Call(hwnd)
 		procUnregisterClassW.Call(uintptr(unsafe.Pointer(className)), hInst)
 		runtime.KeepAlive(className)
 	}()

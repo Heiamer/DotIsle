@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"runtime/debug"
-	"sync"
 	"time"
 
 	"dotisle/settings/consent"
@@ -120,42 +119,19 @@ func main() {
 	host := desktop.New(data)
 	defer host.Stop()
 	center := &centerWindow{app: app, allowIdleExit: os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1", released: *warm}
-	var apiMu sync.Mutex
-	var api *localapi.Server
-	closeAPI := func() {
-		apiMu.Lock()
-		service := api
-		api = nil
-		apiMu.Unlock()
-		if service != nil {
-			service.Close()
-		}
+	apiLifecycle := &localAPILifecycle{
+		startFn: func() (localAPIService, error) {
+			return localapi.Start(data, island.Request)
+		},
 	}
+	closeAPI := apiLifecycle.Close
 	// Start only once the native state pump has identified the owning instance.
 	publishAPI := func(state *island.State) {
-		apiMu.Lock()
-		service := api
-		apiMu.Unlock()
-		if service == nil {
-			started, err := localapi.Start(data, island.Request)
-			if err != nil {
-				log.Printf("local API: %v", err)
-				return
-			}
-			apiMu.Lock()
-			if api == nil {
-				api = started
-				service = started
-			} else {
-				service = api
-			}
-			apiMu.Unlock()
-			if service != started {
-				started.Close()
-			}
+		if _, err := apiLifecycle.Publish(cloneSnapshot(state.Raw), func() {
 			center.allowIdleExit = false
+		}); err != nil {
+			log.Printf("local API: %v", err)
 		}
-		service.Publish(cloneSnapshot(state.Raw))
 	}
 	defer closeAPI()
 	shutdown := &sessionShutdown{

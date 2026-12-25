@@ -113,3 +113,76 @@ func TestSessionShutdownRemovesStaleEndpointWithoutActiveServer(t *testing.T) {
 		t.Fatalf("expected stale api-endpoint.json to be removed, stat err=%v", err)
 	}
 }
+
+func TestLocalAPILifecyclePreventsRestartAfterCloseAndInFlightRace(t *testing.T) {
+	dir := t.TempDir()
+	endpoint := filepath.Join(dir, "api-endpoint.json")
+
+	// 1. Publish after Close must never start a new localapi server or recreate api-endpoint.json.
+	var starts atomic.Int32
+	lc := &localAPILifecycle{
+		startFn: func() (localAPIService, error) {
+			starts.Add(1)
+			return localapi.Start(dir, func(string, any) (map[string]any, error) {
+				return map[string]any{"success": true}, nil
+			})
+		},
+	}
+	ok, err := lc.Publish(map[string]any{"ok": true}, nil)
+	if err != nil || !ok {
+		t.Fatalf("initial Publish failed: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Stat(endpoint); err != nil {
+		t.Fatalf("expected endpoint after initial Publish: %v", err)
+	}
+	lc.Close()
+	if _, err := os.Stat(endpoint); !os.IsNotExist(err) {
+		t.Fatalf("expected endpoint removed on Close, err=%v", err)
+	}
+
+	ok, err = lc.Publish(map[string]any{"ok": true}, nil)
+	if err != nil || ok {
+		t.Fatalf("Publish after Close must be ignored: ok=%v err=%v", ok, err)
+	}
+	if starts.Load() != 1 {
+		t.Fatalf("expected localapi.Start to run once, got %d", starts.Load())
+	}
+	if _, err := os.Stat(endpoint); !os.IsNotExist(err) {
+		t.Fatalf("Publish after Close must not recreate api-endpoint.json, err=%v", err)
+	}
+
+	// 2. Close racing with an in-flight startFn must immediately close the newly started server.
+	dir2 := t.TempDir()
+	endpoint2 := filepath.Join(dir2, "api-endpoint.json")
+	startedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	lcRace := &localAPILifecycle{
+		startFn: func() (localAPIService, error) {
+			srv, err := localapi.Start(dir2, func(string, any) (map[string]any, error) {
+				return map[string]any{"success": true}, nil
+			})
+			close(startedCh)
+			<-releaseCh
+			return srv, err
+		},
+	}
+	var pubOK bool
+	var pubErr error
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		pubOK, pubErr = lcRace.Publish(map[string]any{"race": true}, nil)
+	}()
+	<-startedCh
+	lcRace.Close()
+	close(releaseCh)
+	wg.Wait()
+
+	if pubErr != nil || pubOK {
+		t.Fatalf("in-flight Publish racing Close must not publish: ok=%v err=%v", pubOK, pubErr)
+	}
+	if _, err := os.Stat(endpoint2); !os.IsNotExist(err) {
+		t.Fatalf("in-flight localapi server must be closed immediately on Close race, stat err=%v", err)
+	}
+}
