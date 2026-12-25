@@ -113,6 +113,8 @@ func TestWorkerServeProtocolBoundaries(t *testing.T) {
 	t.Run("ping and unknown op responses", func(t *testing.T) {
 		inR, inW := io.Pipe()
 		outR, outW := io.Pipe()
+		defer func() { _ = inW.Close() }()
+		defer func() { _ = outR.Close() }()
 		done := make(chan error, 1)
 		go func() {
 			done <- serve(inR, outW, newClient())

@@ -333,7 +333,7 @@ class ManagedIslandProcess:
         if self.proc is not None:
             for pipe in (self.proc.stdout, self.proc.stderr):
                 if pipe is not None and not pipe.closed:
-                    with contextlib.suppress(OSError):
+                    with contextlib.suppress(OSError, ValueError, RuntimeError):
                         pipe.close()
 
     def stdout_tail(self) -> str:
