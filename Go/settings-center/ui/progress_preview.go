@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dotisle/settings/island"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -90,7 +91,7 @@ func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progre
 	return "正在读取原生预览…", true
 }
 
-func (a *App) drawProgressPreview(c *ui.Context, p *Palette, x, y, w float32, thumbOn bool) {
+func (a *App) drawProgressPreview(p *Palette, x, y, w float32, thumbOn bool) {
 	key := progressPreviewKey{
 		Width: min(1200, max(80, int(w+.5))), Bar: a.islandString("ProgressBarStyle", "Normal"),
 		Thumb: a.islandString("ProgressBarThumb", "Pill"), ThumbOn: thumbOn,
@@ -100,11 +101,12 @@ func (a *App) drawProgressPreview(c *ui.Context, p *Palette, x, y, w float32, th
 	state := &a.progressPreview
 	if !a.Connected {
 		state.bitmap = nil
-		Label(c, "连接灵动岛后显示预览", x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
+		Label("连接灵动岛后显示预览", x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if state.key == key && state.bitmap != nil {
-		ui.Image(c, state.bitmap).Absolute().Left(x).Top(y).Width(w).Height(28).Label("播放进度条预览").IgnoreInput(true)
+		ui.Image(state.bitmap).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(28)).Label("播放进度条预览").IgnoreInput(true)
 		return
 	}
 	label := "正在读取原生预览…"
@@ -114,5 +116,5 @@ func (a *App) drawProgressPreview(c *ui.Context, p *Palette, x, y, w float32, th
 	} else if a.Win != nil && a.centerVisible && !state.loading {
 		label, _ = a.triggerProgressPreviewLoad(state, key, now, fetchProgressPreviewBitmap)
 	}
-	Label(c, label, x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
+	Label(label, x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 }

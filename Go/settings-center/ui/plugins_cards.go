@@ -5,7 +5,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 type pluginCardView struct {
@@ -111,13 +111,13 @@ func (a *App) savePluginCards(cfg prefs.PluginCardsSettings) {
 }
 
 // pluginCardsSection60 在「系统设置 → 扩展管理」与插件视图中渲染轻量插件卡片生态面板。
-func (a *App) pluginCardsSection60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+func (a *App) pluginCardsSection60(t *tokens60, x, y, w float32) float32 {
 	cfg := a.pluginCardsConfig()
 	snap := a.pluginCardsSnapshot()
 	canWrite := a.Connected || a.onCommand != nil
 	effectiveEnabled := snap.Enabled
 
-	cursor := couiCategory60(c, t, "轻量插件卡片（沙箱 JSON 协议）", x, y, w)
+	cursor := couiCategory60(t, "轻量插件卡片（沙箱 JSON 协议）", x, y, w)
 
 	const maxVisibleDiags = 5
 	shownCards := len(snap.Cards)
@@ -141,24 +141,23 @@ func (a *App) pluginCardsSection60(c *ui.Context, t *tokens60, x, y, w float32) 
 		}
 	}
 
-	card60(c, t, x, cursor, w, cardH, themes.RadiusCard60)
+	card60(t, x, cursor, w, cardH, themes.RadiusCard60)
 
-	heading60(c, "本地只读插件卡片", x+20, cursor+16, 15, t.text, w-210)
-	label60(c, "自动扫描沙箱目录内 manifest.json + state.json，零脚本安全上岛", x+20, cursor+38, 12, t.secondary, 400, w-210).Clip()
+	heading60("本地只读插件卡片", x+20, cursor+16, 15, t.text, w-210)
+	label60("自动扫描沙箱目录内 manifest.json + state.json，零脚本安全上岛", x+20, cursor+38, 12, t.secondary, 400, w-210).Style(s.Overflow(s.Clip))
 
-	c.Key("pc-refresh-btn")
-	Button60(c, t, "重新扫描插件卡片", x+w-156, cursor+16, 86, 30, "重新扫描", "", 1, canWrite, func() {
+	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+	Button60(t, "重新扫描插件卡片", x+w-156, cursor+16, 86, 30, "重新扫描", "", 1, canWrite, func() {
 		a.command("pluginCardsRefresh", map[string]any{})
-	}).Label("重新扫描插件卡片").Radius(15)
-	c.Key("pc-enabled-toggle")
-	toggle60(c, t, x+w-60, cursor+19, effectiveEnabled, func() {
+	}).Label("重新扫描插件卡片").Style(s.Radius(15))
+	toggle60(t, x+w-60, cursor+19, effectiveEnabled, func() {
 		next := cfg
 		next.Enabled = !effectiveEnabled
 		a.savePluginCards(next)
 	}).Disabled(!canWrite).Label("轻量插件卡片开关")
 
 	rowY := cursor + 66
-	rule60(c, t, x+20, rowY, w-40)
+	rule60(t, x+20, rowY, w-40)
 	rowY += 10
 
 	dirText := snap.Directory
@@ -167,7 +166,7 @@ func (a *App) pluginCardsSection60(c *ui.Context, t *tokens60, x, y, w float32) 
 	}
 	summary := fmt.Sprintf("目录：%s · 已发现 %d · 有效 %d · 拦截 %d",
 		dirText, snap.DiscoveredPlugins, snap.ValidPlugins, snap.RejectedPlugins)
-	label60(c, summary, x+20, rowY, 12, t.secondary, 400, w-40).Clip()
+	label60(summary, x+20, rowY, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 	rowY += 26
 
 	if shownCards == 0 {
@@ -175,7 +174,7 @@ func (a *App) pluginCardsSection60(c *ui.Context, t *tokens60, x, y, w float32) 
 		if !effectiveEnabled {
 			emptyHint = "轻量插件卡片已关闭，开启后将自动加载本地只读插件卡片。"
 		}
-		label60(c, emptyHint, x+20, rowY+4, 12, t.secondary, 400, w-40).Clip()
+		label60(emptyHint, x+20, rowY+4, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 		rowY += 34
 	} else {
 		for i := 0; i < shownCards; i++ {
@@ -195,26 +194,26 @@ func (a *App) pluginCardsSection60(c *ui.Context, t *tokens60, x, y, w float32) 
 			if sub == "" {
 				sub = item.PluginID
 			}
-			label60(c, fmt.Sprintf("%s（%s）", title, item.PluginID), x+20, rowY+2, 13, t.text, 600, w-150).Clip()
-			label60(c, rightVal, x+w-120, rowY+2, 12.5, t.blue, 600, 100).Clip()
-			label60(c, sub, x+20, rowY+21, 11.5, t.secondary, 400, w-40).Clip()
+			label60(fmt.Sprintf("%s（%s）", title, item.PluginID), x+20, rowY+2, 13, t.text, 600, w-150).Style(s.Overflow(s.Clip))
+			label60(rightVal, x+w-120, rowY+2, 12.5, t.blue, 600, 100).Style(s.Overflow(s.Clip))
+			label60(sub, x+20, rowY+21, 11.5, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 			rowY += 46
 		}
 		rowY += 8
 	}
 
 	if shownDiags > 0 {
-		rule60(c, t, x+20, rowY, w-40)
+		rule60(t, x+20, rowY, w-40)
 		rowY += 8
-		label60(c, fmt.Sprintf("安全校验与诊断日志（共 %d 条）", len(snap.Diagnostics)), x+20, rowY, 12, t.red, 600, w-40).Clip()
+		label60(fmt.Sprintf("安全校验与诊断日志（共 %d 条）", len(snap.Diagnostics)), x+20, rowY, 12, t.red, 600, w-40).Style(s.Overflow(s.Clip))
 		rowY += 20
 		for i := 0; i < shownDiags; i++ {
 			d := snap.Diagnostics[i]
-			label60(c, fmt.Sprintf("[%s] %s: %s", d.Code, d.PluginID, d.Message), x+20, rowY, 11.5, t.secondary, 400, w-40).Clip()
+			label60(fmt.Sprintf("[%s] %s: %s", d.Code, d.PluginID, d.Message), x+20, rowY, 11.5, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 			rowY += 22
 		}
 		if len(snap.Diagnostics) > shownDiags {
-			label60(c, fmt.Sprintf("其余 %d 条诊断已折叠", len(snap.Diagnostics)-shownDiags), x+20, rowY, 11.5, t.secondary, 400, w-40).Clip()
+			label60(fmt.Sprintf("其余 %d 条诊断已折叠", len(snap.Diagnostics)-shownDiags), x+20, rowY, 11.5, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 		}
 	}
 

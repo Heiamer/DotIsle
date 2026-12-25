@@ -73,11 +73,13 @@ func TestPluginCardsPersistAndRemovedPluginsStayInert(t *testing.T) {
 		t.Fatal("plugin blocks were not rendered")
 	}
 	a.State["plugins"] = []any{}
+	a.Refresh()
 	tt.Frame()
 	if !tt.HasText("插件未启用或已移除") {
 		t.Fatal("removed plugin is still live")
 	}
 	a.Page = PagePlugins
+	a.Refresh()
 	tt.Frame()
 	if _, ok := tt.Find("安装插件"); !ok {
 		t.Fatal("plugin manager missing")

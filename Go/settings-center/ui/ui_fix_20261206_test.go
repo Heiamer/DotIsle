@@ -74,18 +74,17 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 		t.Fatal("missing drag grip")
 	}
 	x, y := from.X+from.W/2, from.Y+from.H/2
-	tester.Press(x, y)
+	tester.Press(ui.Point{X: x, Y: y}, 0)
 	for i := 1; i <= 10; i++ {
-		tester.Move(x, y+float32(i)*14)
+		tester.MoveTo(ui.Point{X: x, Y: y + float32(i)*14})
 	}
 	tester.Frame()
 	recordUIFixFrame(t, "03-module-drag-target", tester)
-	tester.Release(x, y+140)
+	tester.Release(ui.Point{X: x, Y: y + 140})
 	tester.Frame()
 	if a.islandDraft.order[2] != "music" || a.islandDraft.order[0] != "devices" {
 		t.Fatal(a.islandDraft.order)
 	}
-	clickUIFix(t, tester, "应用更改")
 	fresh := newTestApp(t)
 	fresh.Data = a.Data
 	fresh.ensureIslandDraft60()

@@ -1,6 +1,9 @@
 package ui
 
-import "github.com/egoist/mygo/ui"
+import (
+	mygostyle "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 const overviewInset float32 = 24
 
@@ -18,37 +21,41 @@ var (
 )
 
 // Fixed line boxes preserve the same baseline rhythm across all deck pages.
-func overviewText(c *ui.Context, text string, x, y, w float32, style overviewType, color uint32, lines int, align ...ui.Align) *ui.Element {
-	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(style.line * float32(lines))
+func overviewText(text string, x, y, w float32, style overviewType, color uint32, lines int, align ...mygostyle.Alignment) *ui.Element {
+	// TODO(mygo 1.0): .Height(style.line * float32(lines)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	e := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y), mygostyle.Width(w), mygostyle.Height(style.line*float32(lines)))
 	e.Children(func() {
-		t := ui.Text(c, text).Font(textFamily(text)).FontSize(style.size).FixedLineHeight(style.line).
-			FontWeight(style.weight).TextColor(Col(color)).FontFeatures("tnum")
+		// TODO(mygo 1.0): .FontSize(style.size) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .FixedLineHeight(style.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FixedLineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .FontWeight(style.weight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		t := ui.Text(text).Style(mygostyle.Font(textFamily(text)), mygostyle.FontSize(style.size), mygostyle.FixedLineHeight(style.line), mygostyle.FontWeight(mygostyle.Weight(
+			style.weight)), mygostyle.TextColor(Col(color)), mygostyle.FontFeatures("tnum"))
 		if len(align) > 0 {
-			t.FillWidth().TextAlign(align[0])
+			t.Style(mygostyle.Width(mygostyle.Fill), mygostyle.TextAlign(align[0]))
 		}
 		if lines == 1 {
-			t.SingleLine()
+			t.Style(mygostyle.SingleLine(true))
 		} else {
-			t.MaxLines(lines)
+			t.Style(mygostyle.MaxLines(lines))
 		}
 	})
 	return &e
 }
 
-func (a *App) overviewEmpty(c *ui.Context, r overviewRect, notification bool) {
+func (a *App) overviewEmpty(r overviewRect, notification bool) {
 	s := &a.Palette.Scheme
 	title, message, detail := "待办事项", "暂无待办事项", "新建待办，安排今天的计划"
 	if notification {
 		title, message, detail = "通知记录", "还没有通知", "收到的通知与到期提醒会显示在这里"
 	}
-	a.cardHeader(c, r, title)
+	a.cardHeader(r, title)
 	y := r.y + 64 + (r.h-88-132)/2
-	overviewText(c, message, r.x+24, y, r.w-48, overviewType{22, 32, 600}, s.OnSurface, 1, ui.Center)
-	overviewText(c, detail, r.x+24, y+44, r.w-48, overviewCaption, s.OnSurfaceVariant, 1, ui.Center)
+	overviewText(message, r.x+24, y, r.w-48, overviewType{22, 32, 600}, s.OnSurface, 1, mygostyle.Center)
+	overviewText(detail, r.x+24, y+44, r.w-48, overviewCaption, s.OnSurfaceVariant, 1, mygostyle.Center)
 	if notification {
-		widgetTextAction(c, &a.Palette, "概览全部通知", "查看通知记录", r.x+(r.w-100)/2, y+88, 100, func() { a.navigate(PageNotifications) })
+		widgetTextAction(&a.Palette, "概览全部通知", "查看通知记录", r.x+(r.w-100)/2, y+88, 100, func() { a.navigate(PageNotifications) })
 	} else {
-		Button(c, &a.Palette, "概览空态添加待办", r.x+(r.w-144)/2, y+88, 144, 40, "新建待办", "add", false, true, func() { a.openTodoDialog("") })
+		Button(&a.Palette, "概览空态添加待办", r.x+(r.w-144)/2, y+88, 144, 40, "新建待办", "add", false, true, func() { a.openTodoDialog("") })
 	}
 }
 
@@ -62,9 +69,9 @@ func expandedGuides(r overviewRect) overviewGuides {
 	return overviewGuides{left, r.y + 64, r.y + r.h - overviewInset, visual, body, r.x + r.w - overviewInset - body}
 }
 
-func (a *App) overviewCount(c *ui.Context, g overviewGuides, count int, unit string) {
+func (a *App) overviewCount(g overviewGuides, count int, unit string) {
 	s := &a.Palette.Scheme
 	y := (g.top + g.bottom - 104) / 2
-	overviewText(c, itoa(count), g.left, y, g.visualW, overviewNumber, s.OnSurface, 1)
-	overviewText(c, unit, g.left, y+80, g.visualW, overviewBody, s.OnSurfaceVariant, 1)
+	overviewText(itoa(count), g.left, y, g.visualW, overviewNumber, s.OnSurface, 1)
+	overviewText(unit, g.left, y+80, g.visualW, overviewBody, s.OnSurfaceVariant, 1)
 }

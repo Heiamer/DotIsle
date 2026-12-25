@@ -30,7 +30,15 @@ func TestAboutNeoSwissLayoutAndInteractions(t *testing.T) {
 		}
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) { a.aboutBody(c, &a.Palette, 20, 16, 860) }, 900, 700)
+	tt := ui.NewTester(func() {
+		st := a.signals()
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			st.building = true
+			defer func() { st.building = false }()
+			a.aboutBody(&a.Palette, 20, 16, 860)
+		})
+	}, 900, 700)
 	tt.Frame()
 	tt.Frame()
 
@@ -47,11 +55,11 @@ func TestAboutNeoSwissLayoutAndInteractions(t *testing.T) {
 		"自动检查更新",
 		"重播开屏动画",
 	} {
-		if _, ok := tt.Access(label); !ok {
+		if _, ok := tt.AccessNamed(label); !ok {
 			t.Fatalf("缺少关于页核心控件: %s", label)
 		}
 	}
-	if _, ok := tt.Access("GITEE"); ok {
+	if _, ok := tt.AccessNamed("GITEE"); ok {
 		t.Fatal("GITEE 不应暴露在关于页 UI 中")
 	}
 	if tt.HasText("Kimi K") || tt.HasText("DotIsle D") || tt.HasText("纯几何") {
@@ -88,14 +96,15 @@ func TestAboutNeoSwissLayoutAndInteractions(t *testing.T) {
 		"receivedBytes": float64(18 * 1048576),
 		"totalBytes":    float64(36 * 1048576),
 	}
+	a.Refresh()
 	tt.Frame()
 	if !tt.HasText("下载中") {
 		t.Fatal("下载阶段应展示下载中状态胶囊")
 	}
 
-	narrow := ui.NewTester(func(c *ui.Context) { a.aboutBody(c, &a.Palette, 16, 16, 480) }, 520, 960)
+	narrow := ui.NewTester(func() { a.aboutBody(&a.Palette, 16, 16, 480) }, 520, 960)
 	narrow.Frame()
-	if _, ok := narrow.Access("DotIsle 字符矩阵动画"); !ok {
+	if _, ok := narrow.AccessNamed("DotIsle 字符矩阵动画"); !ok {
 		t.Fatal("窄屏模式下字符矩阵卡片缺失")
 	}
 }

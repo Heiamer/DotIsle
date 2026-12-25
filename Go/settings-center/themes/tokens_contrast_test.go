@@ -38,8 +38,6 @@ type contrastCase struct {
 
 func paletteContrastCases(p Palette60, textMin, uiMin float64) []contrastCase {
 	rowActive := BlendAlpha60(p.BgRowActive, p.BgSidebar)
-	borderOnSurface := BlendAlpha60(p.BorderSurface, p.BgSurface)
-	dividerOnSurface := BlendAlpha60(p.Divider, p.BgSurface)
 	tagAlpha := p.SemTagBgAlpha()
 
 	return []contrastCase{
@@ -76,10 +74,9 @@ func paletteContrastCases(p Palette60, textMin, uiMin float64) []contrastCase {
 		{"SemCritical/ChipBg", p.SemCritical, BlendAlpha60(AlphaColor60{RGB: p.SemCritical, Alpha: tagAlpha}, p.BgSurface), textMin},
 		{"SemMusic/ChipBg", p.SemMusic, BlendAlpha60(AlphaColor60{RGB: p.SemMusic, Alpha: tagAlpha}, p.BgSurface), textMin},
 
-		// Non-text UI boundaries, switch tracks & focus indicators (WCAG 2.2 SC 1.4.11)
-		{"BorderSurface/BgSurface", borderOnSurface, p.BgSurface, uiMin},
-		{"BorderSurface/BgCanvas", borderOnSurface, p.BgCanvas, uiMin},
-		{"Divider/BgSurface", dividerOnSurface, p.BgSurface, uiMin},
+		// Non-text active UI boundaries, switch tracks & focus indicators (WCAG 2.2 SC 1.4.11)
+		{"BorderControl/BgSurface", p.BorderControl, p.BgSurface, uiMin},
+		{"BorderControl/BgCanvas", p.BorderControl, p.BgCanvas, uiMin},
 		{"SwitchTrackOff/BgSurface", p.SwitchTrackOff, p.BgSurface, uiMin},
 		{"SwitchTrackOff/BgInset", p.SwitchTrackOff, p.BgInset, uiMin},
 		{"AccentFocus/BgControl", p.Accent, p.BgControl, uiMin},

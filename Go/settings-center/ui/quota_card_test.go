@@ -64,7 +64,7 @@ func TestLocalQuotaViewAndQuickReplyAreIndependentOptIns(t *testing.T) {
 			}
 		}
 	}
-	visual := ui.NewTester(func(c *ui.Context) { a.quotaPluginRow(c, 20, 20, 470) }, 510, 625)
+	visual := ui.NewTester(func() { a.quotaPluginRow(20, 20, 470) }, 510, 625)
 	for _, title := range []string{"Antigravity 额度", "Codex 快捷回复", "Antigravity 额度"} {
 		if err := visual.Click(title); err != nil {
 			t.Fatal(err)
@@ -137,6 +137,7 @@ func TestQuotaCardInOverviewAndSources(t *testing.T) {
 	}
 	save("overview-quota-balance")
 	a.quotaSources.open = true
+	a.Refresh()
 	tt.Frame()
 	save("quota-source-dialog")
 	if err := tt.Click("配置 New API 中转站"); err != nil {
@@ -227,7 +228,7 @@ func TestQuotaBalanceCurrencySavesIndependentlyOfQuotaThresholds(t *testing.T) {
 		writes = append(writes, unit)
 		settings["relayCurrency"] = unit
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.quotaPluginRow(c, 26, 30, 620) }, 672, 520)
+	tt := ui.NewTester(a.viewDynamic(func() { a.quotaPluginRow(26, 30, 620) }), 672, 520)
 	tt.Frame()
 	// Clicking the current choice is a no-op; switching also works in both directions.
 	for _, option := range []string{"美元余额提醒", "人民币余额提醒", "人民币余额提醒", "美元余额提醒", "人民币余额提醒", "积分余额提醒", "积分余额提醒"} {
@@ -312,6 +313,7 @@ func TestZCodeQuotaOverviewRendersOnlySelectedUnit(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 800)
 	check := func(want, reject, name string) {
 		t.Helper()
+		a.Refresh()
 		tt.Frame()
 		if _, ok := tt.Find(want); !ok || tt.HasText(reject) {
 			t.Fatalf("want %q without %q in the rendered card: %v", want, reject, tt.Texts())

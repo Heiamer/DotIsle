@@ -19,7 +19,7 @@ func HasHardwareRenderer() bool {
 
 // HardwareContent leaves unpatched development builds available for unit tests, but
 // refuses to open the production window when the hardware policy is unavailable.
-func HardwareContent(view func(*mygoui.Context), onFailure func(error), onPresent func(time.Time)) (*mygoui.Content, error) {
+func HardwareContent(view func(), onFailure func(error), onPresent func(time.Time)) (*mygoui.Content, error) {
 	content := mygoui.View(view)
 	if renderer, ok := any(content).(hardwareRenderer); ok {
 		renderer.RequireHardwareRendering(onFailure, onPresent)

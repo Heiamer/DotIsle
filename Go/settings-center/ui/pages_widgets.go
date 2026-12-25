@@ -16,6 +16,7 @@ import (
 
 	"dotisle/settings/desktop"
 	"dotisle/settings/themes"
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -233,6 +234,7 @@ func (a *App) widgetLibrarySelectedKind(entries []widgetLibraryEntry) (string, b
 
 func (a *App) setWidgetLibrarySelection(kind string) {
 	a.widgetLibraryState().selected = kind
+	a.Refresh()
 }
 
 // widgetLibraryCanAdd gates the production add button on connection, capacity
@@ -294,8 +296,8 @@ func (a *App) widgetSizeOf(kind string) string {
 func (a *App) widgetLibrarySize() string { return a.widgetLibraryValue("_defaultSize", "medium") }
 
 // widgetsPage mirrors desktop_cards.rs gallery at the same section rhythm.
-func (a *App) widgetsPage(c *ui.Context, x, y, w float32) float32 {
-	return a.appleWidgetsGallery(c, x, y, w)
+func (a *App) widgetsPage(x, y, w float32) float32 {
+	return a.appleWidgetsGallery(x, y, w)
 }
 
 // setWidgetSize persists the per-kind size choice through the island (WidgetSize).
@@ -307,20 +309,20 @@ func (a *App) setWidgetSize(kind, size string) {
 }
 
 // widgetStyleCard draws one style card: live widget preview, style label, add button.
-func (a *App) widgetStyleCard(c *ui.Context, p *Palette, x, y, cw float32, kind, size string, style int) {
+func (a *App) widgetStyleCard(p *Palette, x, y, cw float32, kind, size string, style int) {
 	s := &p.Scheme
-	Panel(c, p, x, y, cw, 250, s.Container)
+	Panel(p, x, y, cw, 250, s.Container)
 	dims := widgetDims(size)
 	pw, ph := dims[0], dims[1]
 	scale := float64(cw-32) / pw
 	if 150/ph < scale {
 		scale = 150 / ph
 	}
-	a.widgetPreview(c, p, kind, size, style,
+	a.widgetPreview(p, kind, size, style,
 		x+(cw-float32(pw*scale))/2, y+12, float32(pw*scale), float32(ph*scale))
-	Label(c, widgetStyleLabels[style], x+18, y+172, 15, s.OnSurface, true, cw-36)
+	Label(widgetStyleLabels[style], x+18, y+172, 15, s.OnSurface, true, cw-36)
 	styleKey := widgetStyleKeys[style]
-	Button(c, p, "add-"+kind+styleKey, x+16, y+206, cw-32, 32, "添加到桌面", "add", false,
+	Button(p, "add-"+kind+styleKey, x+16, y+206, cw-32, 32, "添加到桌面", "add", false,
 		a.widgetCount() < 16, func() {
 			a.command("widgetAdd", map[string]any{
 				"kind": kind, "size": size, "style": styleKey})
@@ -352,27 +354,35 @@ func widgetSizeGrid(size string) string {
 
 // widgetLibraryPanel 复刻 A4「控制中心 · 桌面小组件库」顶部控制区：
 // 分类胶囊、Apple 16px 尺寸规格、两档材质与透明度滑杆、添加到桌面。
-func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	const panelH float32 = 312
-	Panel(c, p, x, y, w, panelH, s.Container)
-	Label(c, "桌面小组件库", x+24, y+18, 17, s.OnSurface, true, w-340)
+	Panel(p, x, y, w, panelH, s.Container)
+	Label("桌面小组件库", x+24, y+18, 17, s.OnSurface, true, w-340)
 	// 真实搜索：中文名称与 kind 键都参与匹配；字段固定在卡片右缘内，窄宽度时收缩。
 	searchW := widgetLibrarySearchWidth(w)
 	searchX := x + w - 24 - searchW
-	ui.Box(c).Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
-		Background(Col(s.High)).IgnoreInput(true)
-	c.Key("wl-search")
-	ui.TextInputBase(c, &a.widgetLibraryState().query).
-		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
-		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(s.OnSurface)).
-		Placeholder("搜索组件名称或 kind").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
+	// TODO(mygo 1.0): .Left(searchX) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Width(searchW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX), mygostyle.Top(y+16), mygostyle.Width(searchW), mygostyle.Height(34), mygostyle.Radius(17), mygostyle.Background(Col(s.High))).IgnoreInput(true)
+	libState := a.widgetLibraryState()
+	querySig := ui.NewSignal(libState.query)
+	ui.Effect(func() {
+		if v := querySig.Get(); v != libState.query {
+			libState.query = v
+			a.Refresh()
+		}
+	})
+	ui.TextInputBase(querySig).
+		Placeholder("搜索时钟、天气、网速等组件…").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+14), mygostyle.Top(y+24), mygostyle.Width(searchW-28), mygostyle.Height(18), mygostyle.FixedLineHeight(18), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent)).Label("搜索组件").
+		FocusRing(false)
 
 	categories := []struct {
 		key, label string
 		width      float32
 	}{
-		{"全部", "全部 (26)", 108},
+		{"全部", fmt.Sprintf("全部 (%d)", len(widgetKindLabels)), 108},
 		{"效率与日程", "效率与日程", 126},
 		{"音乐与桌搭", "音乐与桌搭", 126},
 		{"硬件与性能", "硬件与性能", 126},
@@ -382,7 +392,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	for _, cat := range categories {
 		cat := cat
 		chipW := cat.width * catScale
-		Chip(c, p, "wl-cat-"+cat.key, cx, y+62, chipW, 30, cat.label,
+		Chip(p, "wl-cat-"+cat.key, cx, y+62, chipW, 30, cat.label,
 			a.widgetLibraryCategory() == cat.key, func() { a.setWidgetLibraryValue("_category", cat.key) })
 		cx += chipW + 8
 	}
@@ -401,25 +411,30 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	rightX := x + 24 + leftW + colGap
 	rightW := w - 24 - (rightX - x)
 
-	Label(c, "组件尺寸", x+24, y+106, 12, s.OnSurface, true, leftW)
+	Label("组件尺寸", x+24, y+106, 12, s.OnSurface, true, leftW)
 	count := widgetSizeOptions(selectedKind)
 	cardW := desktop.Grid{Width: leftW, Gap: 10, Columns: uint32(count)}.Resolve().Width
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, sz := range widgetSizes[:count] {
 		sz := sz
 		bx := x + 24 + float32(i)*(cardW+10)
 		by := y + 128
 		selected := resolvedWidgetSize(selectedKind, a.widgetLibrarySize()) == sz.key
-		card := ui.ButtonBase(c).Key("wl-size-" + sz.key).Absolute().Left(bx).Top(by).Width(cardW).Height(80).
-			Radius(12).Background(Col(s.High)).Label(sz.label + " " + widgetSizeGrid(sz.key)).Cursor(ui.CursorPointer)
+		// TODO(mygo 1.0): .Left(bx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(cardW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		card := ui.ButtonBase().Key("wl-size-"+sz.key).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(bx), mygostyle.Top(by), mygostyle.Width(cardW), mygostyle.Height(80), mygostyle.Radius(12), mygostyle.Background(Col(s.High)), mygostyle.Cursor(mygostyle.CursorPointer)).Label(sz.label + " " + widgetSizeGrid(sz.key))
 		if selected {
-			card.Border(1.5, Col(s.Primary))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			card.Style(mygostyle.BorderWidth(1.5), mygostyle.BorderColor(Col(s.Primary)))
 		} else {
-			card.Border(1, AlphaCol(s.OnSurface, 0.07))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			card.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(AlphaCol(s.OnSurface, 0.07)))
 		}
-		if card.Clicked() {
+		card.OnClick(func() {
 			a.setWidgetLibraryValue("_defaultSize", sz.key)
 			a.setWidgetLibraryValue("_sizeOverride", "1")
-		}
+		})
 		card.Children(func() {
 			pw, ph := float32(34), float32(34)
 			if sz.key == "medium" {
@@ -427,34 +442,36 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 			} else if sz.key == "large" {
 				pw, ph = 44, 44
 			}
-			ui.Box(c).Absolute().Left((cardW-pw)/2).Top(12).Width(pw).Height(ph).Radius(7).
-				Background(Col(s.Container)).Border(1, AlphaCol(s.Primary, 0.35)).IgnoreInput(true)
-			CenteredText(c, sz.label+" "+widgetSizeGrid(sz.key), 0, 54, cardW, 20, 10.5,
+			// TODO(mygo 1.0): .Left((cardW - pw) / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.Container)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(AlphaCol(s.Primary, 0.35)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left((cardW-pw)/2), mygostyle.Top(12), mygostyle.Width(pw), mygostyle.Height(ph), mygostyle.Radius(7), mygostyle.Background(Col(s.Container)), mygostyle.BorderWidth(1), mygostyle.BorderColor(AlphaCol(s.Primary, 0.35))).IgnoreInput(true)
+			CenteredText(sz.label+" "+widgetSizeGrid(sz.key), 0, 54, cardW, 20, 10.5,
 				boolColor(selected, s.Primary, s.OnSurfaceVariant), selected).IgnoreInput(true)
 		})
 	}
 
 	opacity := a.widgetLibraryOpacity()
-	Label(c, fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
+	Label(fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
 	mw := (rightW - float32(len(widgetMaterials)-1)*8) / float32(len(widgetMaterials))
 	for i, mat := range widgetMaterials {
 		mat := mat
-		Chip(c, p, "wl-mat-"+mat.key, rightX+float32(i)*(mw+8), y+128, mw, 34, mat.label,
+		Chip(p, "wl-mat-"+mat.key, rightX+float32(i)*(mw+8), y+128, mw, 34, mat.label,
 			a.widgetLibraryMaterial() == mat.key, func() { a.setWidgetLibraryValue("_material", mat.key) })
 	}
 	// The Slider works in 0..1 fractions; the committed 5..100% value and this
 	// callback are exact inverse mappings so the thumb does not move next frame.
-	Slider(c, p, "WidgetLibraryOpacity", rightX, y+172, rightW-48, 26,
+	Slider(p, "WidgetLibraryOpacity", rightX, y+172, rightW-48, 26,
 		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(fraction)))
 		})
-	Label(c, fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
+	Label(fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
 
-	Label(c, "拖动松开后自动对齐，右键可整理当前屏幕", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
+	Label("拖动松开后自动对齐，右键可整理当前屏幕", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
 	if w >= 560 {
-		Label(c, selectedLabel, x+w-24-132-12-160, y+panelH-68, 10.5, s.OnSurfaceVariant, false, 160)
+		Label(selectedLabel, x+w-24-132-12-160, y+panelH-68, 10.5, s.OnSurfaceVariant, false, 160)
 	}
-	Button(c, p, "wl-add", x+w-24-132, y+panelH-52, 132, 34, "+ 添加到桌面", "", false,
+	Button(p, "wl-add", x+w-24-132, y+panelH-52, 132, 34, "+ 添加到桌面", "", false,
 		a.widgetLibraryCanAdd(hasSelection), func() {
 			kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
 			if !ok {
@@ -476,10 +493,10 @@ func boolColor(flag bool, a, b uint32) uint32 {
 	return b
 }
 
-func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) widgetMaterialShowcase(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	Label(c, "两档材质对比", x, y, 14, s.OnSurface, true, w)
-	Label(c, "选择深浅底色，组件会根据内容调整色调。", x, y+24, 11, s.OnSurfaceVariant, false, w)
+	Label("两档材质对比", x, y, 14, s.OnSurface, true, w)
+	Label("选择深浅底色，组件会根据内容调整色调。", x, y+24, 11, s.OnSurfaceVariant, false, w)
 	top := y + 44
 	stageH := float32(122)
 	pad := float32(0)
@@ -488,39 +505,44 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 	cardH := float32(102)
 	type swatch struct {
 		mat      string
-		bg, line ui.Color
+		bg, line mygostyle.Color
 		ink, sub uint32
 	}
 	swatches := []swatch{
 		{"solidDark", Col(0x1E1F20), AlphaCol(0xFFFFFF, 0.10), 0xDDDDDE, 0x9A9A9B},
 		{"solidLight", Col(0xFFFFFF), AlphaCol(0, 0.10), 0x262626, 0x7F7F7F},
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, sw := range swatches {
 		sw := sw
 		bx := x + pad + float32(i)*(cardW+12)
 		on := a.widgetLibraryMaterial() == sw.mat
-		btn := ui.ButtonBase(c).Key("wl-showcase-" + sw.mat).Absolute().Left(bx).Top(cardTop).Width(cardW).Height(cardH).
-			Radius(15).Background(sw.bg).Cursor(ui.CursorPointer).Label("切换材质 " + widgetMaterialLabel(sw.mat))
+		// TODO(mygo 1.0): .Left(bx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(cardW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(sw.bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		btn := ui.ButtonBase().Key("wl-showcase-"+sw.mat).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(bx), mygostyle.Top(cardTop), mygostyle.Width(cardW), mygostyle.Height(cardH), mygostyle.Radius(15), mygostyle.Background(sw.bg), mygostyle.Cursor(mygostyle.CursorPointer)).Label("切换材质 " + widgetMaterialLabel(sw.mat))
 		if on {
-			btn.Border(2, Col(0x0088FF))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			btn.Style(mygostyle.BorderWidth(2), mygostyle.BorderColor(Col(0x0088FF)))
 		} else {
-			btn.Border(1, sw.line)
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			btn.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(sw.line))
 		}
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			a.setWidgetLibraryValue("_material", sw.mat)
-		}
+		})
 		btn.Children(func() {
 			labelX := float32(16)
 			if cardW >= 224 && a.Win != nil {
-				a.widgetPreviewWithMaterial(c, "clock", "small", sw.mat, 8, 8, 86, 86)
+				a.widgetPreviewWithMaterial("clock", "small", sw.mat, 8, 8, 86, 86)
 				labelX = 106
 			}
-			Label(c, widgetMaterialLabel(sw.mat), labelX, 28, 14, sw.ink, true, cardW-labelX-16).IgnoreInput(true)
-			Label(c, widgetMaterialEnglish(sw.mat), labelX, 53, 11, sw.sub, false, cardW-labelX-16).IgnoreInput(true)
+			Label(widgetMaterialLabel(sw.mat), labelX, 28, 14, sw.ink, true, cardW-labelX-16).IgnoreInput(true)
+			Label(widgetMaterialEnglish(sw.mat), labelX, 53, 11, sw.sub, false, cardW-labelX-16).IgnoreInput(true)
 			if on {
-				ui.Box(c).Absolute().Left(cardW - 26).Top(10).Width(16).Height(16).Radius(8).
-					Background(Col(0x0088FF)).IgnoreInput(true)
-				CenteredText(c, "✓", cardW-26, 10, 16, 16, 10, 0xFFFFFF, true).IgnoreInput(true)
+				// TODO(mygo 1.0): .Left(cardW - 26) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cardW-26), mygostyle.Top(10), mygostyle.Width(16), mygostyle.Height(16), mygostyle.Radius(8), mygostyle.Background(Col(0x0088FF))).IgnoreInput(true)
+				CenteredText("✓", cardW-26, 10, 16, 16, 10, 0xFFFFFF, true).IgnoreInput(true)
 			}
 		})
 	}
@@ -558,12 +580,12 @@ func widgetStyleScheme(style int, p *Palette) *widgetScheme {
 // widgetPreview draws one widget's real content into a scaled container at (x, y):
 // the interior renders at its 1:1 desktop size (pw×ph from Size::dimensions) and
 // the container applies the gallery scale, like the Rust append transform.
-func (a *App) widgetPreview(c *ui.Context, p *Palette, kind, size string, styleIndex int, x, y, w, h float32) {
-	a.appleDesktopPreview(c, p, kind, size, x, y, w, h)
+func (a *App) widgetPreview(p *Palette, kind, size string, styleIndex int, x, y, w, h float32) {
+	a.appleDesktopPreview(p, kind, size, x, y, w, h)
 }
 
 // widgetCardBody ports desktop_cards.rs fn card for the six native cards.
-func (a *App) widgetCardBody(c *ui.Context, ws *widgetScheme, kind, size string, ix, iy, iw, ih float32) {
+func (a *App) widgetCardBody(ws *widgetScheme, kind, size string, ix, iy, iw, ih float32) {
 	s := &ws.colors
 	bg := s.Container
 	if kind == "focus" {
@@ -571,78 +593,76 @@ func (a *App) widgetCardBody(c *ui.Context, ws *widgetScheme, kind, size string,
 	} else if kind == "music" {
 		bg = s.PrimaryContainer
 	}
-	wPanel(c, ws, ix, iy, iw, ih, bg)
+	wPanel(ws, ix, iy, iw, ih, bg)
 	x, y := ix+16, iy+16
 	w := iw - 32
 	big := size == "large"
 	small := size == "small"
-	wLabel(c, ws, kindLabel(kind), x, y, 12, s.OnSurfaceVariant, true, w)
+	wLabel(ws, kindLabel(kind), x, y, 12, s.OnSurfaceVariant, true, w)
 	switch kind {
 	case "clock":
-		a.widgetClock(c, ws, x, y, w, ix, iy, iw, big, small)
+		a.widgetClock(ws, x, y, w, ix, iy, iw, big, small)
 	case "calendar":
-		a.widgetCalendar(c, ws, x, y+22, w, ih-54, big)
+		a.widgetCalendar(ws, x, y+22, w, ih-54, big)
 	case "todos":
-		a.widgetTodos(c, ws, x, y, w, ix, iy, ih, big, small)
+		a.widgetTodos(ws, x, y, w, ix, iy, ih, big, small)
 	case "focus":
-		a.widgetFocus(c, ws, x, y, w, ix, iy, iw, ih, big, small)
+		a.widgetFocus(ws, x, y, w, ix, iy, iw, ih, big, small)
 	case "music":
-		a.widgetMusic(c, ws, x, y, w, ix, iy, iw, ih, big, small)
+		a.widgetMusic(ws, x, y, w, ix, iy, iw, ih, big, small)
 	case "system":
-		a.widgetSystem(c, ws, x, y, w, ix, iy, ih, big, small)
+		a.widgetSystem(ws, x, y, w, ix, iy, ih, big, small)
 	}
 }
 
 // widgetClock renders Kind::Clock: the large time, the date line and, on the
 // large size, the analog face at 239 below the panel top (desktop_cards.rs).
-func (a *App) widgetClock(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw float32, big, small bool) {
+func (a *App) widgetClock(ws *widgetScheme, x, y, w, ix, iy, iw float32, big, small bool) {
 	s := &ws.colors
 	now := time.Now()
 	hour, minute := now.Hour(), now.Minute()
-	wLabel(c, ws, twoDigits(hour)+":"+twoDigits(minute), x, y+31,
+	wLabel(ws, twoDigits(hour)+":"+twoDigits(minute), x, y+31,
 		boolSize(small, 34, 48), s.OnSurface, true, w)
 	month, day := int(now.Month()), now.Day()
-	wLabel(c, ws, itoa(month)+"月"+itoa(day)+"日 · "+widgetWeekdayLabel(now.Year(), month, day),
+	wLabel(ws, itoa(month)+"月"+itoa(day)+"日 · "+widgetWeekdayLabel(now.Year(), month, day),
 		x, y+boolSize(small, 88, 102), 11, s.OnSurfaceVariant, false, w)
 	if !big {
 		return
 	}
 	cx := ix + iw/2
 	cy := iy + 239
-	ui.Box(c).Absolute().Left(cx - 66).Top(cy - 66).Width(132).Height(132).
-		Radius(66).Background(Col(s.High))
+	// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cx-66), mygostyle.Top(cy-66), mygostyle.Width(132), mygostyle.Height(132), mygostyle.Radius(66), mygostyle.Background(Col(s.High)))
 	for i := 0; i < 12; i++ {
 		deg := float64(i) * 30
 		rad := deg * math.Pi / 180
-		ui.Box(c).Absolute().
-			Left(cx+float32(math.Sin(rad)*59)-1).Top(cy-float32(math.Cos(rad)*59)-3).
-			Width(2).Height(6).Radius(1).Background(Col(s.OnSurfaceVariant)).
-			TransformOrigin(0.5, 0.5).Rotate(float32(deg))
+		// TODO(mygo 1.0): .Left(cx + float32(math.Sin(rad)*59) - 1) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(cy - float32(math.Cos(rad)*59) - 3) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(s.OnSurfaceVariant)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cx+float32(math.Sin(rad)*59)-1), mygostyle.Top(cy-float32(math.Cos(rad)*59)-3), mygostyle.Width(2), mygostyle.Height(6), mygostyle.Radius(1), mygostyle.Background(Col(s.OnSurfaceVariant)), mygostyle.Origin(0.5, 0.5), mygostyle.Rotate(float32(deg)))
 	}
 	// Hour and minute hands, rotated bars pinned at the face center.
-	wHand(c, cx, cy, 34, 4, float64(hour%12)*30+float64(minute)*0.5, s.OnSurface)
-	wHand(c, cx, cy, 49, 3, float64(minute)*6, s.Primary)
-	ui.Box(c).Absolute().Left(cx - 4).Top(cy - 4).Width(8).Height(8).
-		Radius(4).Background(Col(s.Primary))
+	wHand(cx, cy, 34, 4, float64(hour%12)*30+float64(minute)*0.5, s.OnSurface)
+	wHand(cx, cy, 49, 3, float64(minute)*6, s.Primary)
+	// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cx-4), mygostyle.Top(cy-4), mygostyle.Width(8), mygostyle.Height(8), mygostyle.Radius(4), mygostyle.Background(Col(s.Primary)))
 }
 
 // wHand draws one clock hand: a bar standing on the face center, rotated clockwise.
-func wHand(c *ui.Context, cx, cy, length, width float32, degrees float64, rgb uint32) {
-	ui.Box(c).Absolute().Left(cx-width/2).Top(cy-length).Width(width).Height(length).
-		Radius(width/2).Background(Col(rgb)).
-		TransformOrigin(0.5, 1).Rotate(float32(degrees))
+func wHand(cx, cy, length, width float32, degrees float64, rgb uint32) {
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cx-width/2), mygostyle.Top(cy-length), mygostyle.Width(width), mygostyle.Height(length), mygostyle.Radius(width/2), mygostyle.Background(Col(rgb)), mygostyle.Origin(0.5, 1), mygostyle.Rotate(float32(degrees)))
 }
 
 // widgetCalendar renders Kind::Calendar: month header and the day grid with a
 // filled pill on today (desktop_cards.rs).
-func (a *App) widgetCalendar(c *ui.Context, ws *widgetScheme, x, y, w, h float32, big bool) {
-	drawWidgetCalendar(c, ws, x, y, w, h, time.Now(), big)
+func (a *App) widgetCalendar(ws *widgetScheme, x, y, w, h float32, big bool) {
+	drawWidgetCalendar(ws, x, y, w, h, time.Now(), big)
 }
 
-func drawWidgetCalendar(c *ui.Context, ws *widgetScheme, x, y, w, h float32, now time.Time, big bool) {
+func drawWidgetCalendar(ws *widgetScheme, x, y, w, h float32, now time.Time, big bool) {
 	s := &ws.colors
 	year, month, day := now.Year(), int(now.Month()), now.Day()
-	wLabel(c, ws, itoa(year)+" 年 "+itoa(month)+" 月", x, y,
+	wLabel(ws, itoa(year)+" 年 "+itoa(month)+" 月", x, y,
 		boolSize(big, 22, 18), s.Primary, true, w)
 	cw := w / 7
 	top := y + boolSize(big, 45, 32)
@@ -651,28 +671,33 @@ func drawWidgetCalendar(c *ui.Context, ws *widgetScheme, x, y, w, h float32, now
 	rows := (first + days + 6) / 7
 	ch := (y + h - top - headerH) / float32(rows)
 	for i, head := range [7]string{"一", "二", "三", "四", "五", "六", "日"} {
-		wCenter(c, ws, head, x+float32(i)*cw, top, cw, headerH, boolSize(big, 12, 10), s.OnSurfaceVariant, false)
+		wCenter(ws, head, x+float32(i)*cw, top, cw, headerH, boolSize(big, 12, 10), s.OnSurfaceVariant, false)
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for d := 1; d <= days; d++ {
 		n := first + d - 1
 		cellX := x + float32(n%7)*cw
 		cellY := top + headerH + float32(n/7)*ch
 		today := d == day
 		if today {
-			ui.Box(c).Absolute().Left(cellX + 1).Top(cellY).Width(cw - 2).Height(ch).
-				Radius(ch / 2).Background(Col(s.Primary))
+			// TODO(mygo 1.0): .Left(cellX + 1) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(cellY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Height(ch) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Radius(ch / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cellX+1), mygostyle.Top(cellY), mygostyle.Width(cw-2), mygostyle.Height(ch), mygostyle.Radius(ch/2), mygostyle.Background(Col(s.Primary)))
 		}
 		ink, bold := s.OnSurface, false
 		if today {
 			ink, bold = s.OnPrimary, true
 		}
-		wCenter(c, ws, itoa(d), cellX, cellY, cw, ch, boolSize(big, 15, 10), ink, bold)
+		wCenter(ws, itoa(d), cellX, cellY, cw, ch, boolSize(big, 15, 10), ink, bold)
 	}
 }
 
 // widgetTodos renders Kind::Todos: the pending count, the next rows and the add
 // button (desktop_cards.rs; live todo items, "清爽的一天" when empty).
-func (a *App) widgetTodos(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih float32, big, small bool) {
+func (a *App) widgetTodos(ws *widgetScheme, x, y, w, ix, iy, ih float32, big, small bool) {
 	s := &ws.colors
 	now, _ := a.todoNow()
 	items := []goTodo{}
@@ -687,10 +712,10 @@ func (a *App) widgetTodos(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih f
 		}
 		return cmp.Compare(a.Time, b.Time)
 	})
-	wLabel(c, ws, itoa(len(items))+" 件小事", x, y+24,
+	wLabel(ws, itoa(len(items))+" 件小事", x, y+24,
 		boolSize(small, 22, 27), s.OnSurface, true, w)
 	if len(items) == 0 {
-		wLabel(c, ws, "清爽的一天", x, y+71, 14, s.OnSurfaceVariant, false, w)
+		wLabel(ws, "清爽的一天", x, y+71, 14, s.OnSurfaceVariant, false, w)
 	}
 	rows := 1
 	if big {
@@ -698,29 +723,29 @@ func (a *App) widgetTodos(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih f
 	}
 	for i := 0; i < len(items) && i < rows; i++ {
 		ty := y + 67 + float32(i)*50
-		Icon(c, "check", x-2, ty+6, 24, s.OnSurfaceVariant)
-		wLabel(c, ws, items[i].Title, x+33, ty+7, 13, s.OnSurface, true, w-37)
+		Icon("check", x-2, ty+6, 24, s.OnSurfaceVariant)
+		wLabel(ws, items[i].Title, x+33, ty+7, 13, s.OnSurface, true, w-37)
 	}
-	wButton(c, ws, x, iy+ih-44, w, 30, "添加待办", "add", true)
+	wButton(ws, x, iy+ih-44, w, 30, "添加待办", "add", true)
 }
 
 // widgetFocus renders Kind::Focus: the timer clock, optional subtitle, primary
 // action button and the reset control (desktop_cards.rs).
-func (a *App) widgetFocus(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big, small bool) {
+func (a *App) widgetFocus(ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big, small bool) {
 	s := &ws.colors
 	timer := a.currentTimer()
 	clock := "25:00"
 	if timer != nil {
 		clock = timerClock(timer)
 	}
-	wLabel(c, ws, clock, x, y+27, boolSize(small, 32, 43), s.OnSurface, true, w)
+	wLabel(ws, clock, x, y+27, boolSize(small, 32, 43), s.OnSurface, true, w)
 	if big {
 		// Big cards carry the subtitle line between clock and button.
 		subtitle := "25 分钟专注 · 5 分钟休息"
 		if timer != nil {
 			subtitle = timerSubtitle(timer)
 		}
-		wLabel(c, ws, subtitle, x, y+111, 13, s.OnSurfaceVariant, false, w)
+		wLabel(ws, subtitle, x, y+111, 13, s.OnSurfaceVariant, false, w)
 	}
 	label, icon := "开始专注", "play_arrow"
 	if timer != nil {
@@ -739,15 +764,15 @@ func (a *App) widgetFocus(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw, 
 	if !small {
 		bw = w - 44
 	}
-	wButton(c, ws, x, iy+ih-53, bw, 38, label, icon, false)
+	wButton(ws, x, iy+ih-53, bw, 38, label, icon, false)
 	if !small {
-		Icon(c, "restart_alt", ix+iw-52+7, iy+ih-55+7, 24, s.OnSurfaceVariant)
+		Icon("restart_alt", ix+iw-52+7, iy+ih-55+7, 24, s.OnSurfaceVariant)
 	}
 }
 
 // widgetMusic renders Kind::Music: cover disc, track line, transport and — on the
 // large size — the current lyric line and the progress bar (desktop_cards.rs).
-func (a *App) widgetMusic(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big, small bool) {
+func (a *App) widgetMusic(ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big, small bool) {
 	s := &ws.colors
 	cover := float32(64)
 	if small {
@@ -761,26 +786,26 @@ func (a *App) widgetMusic(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw, 
 	} else if ws.face == "MiSans" {
 		radius = 16
 	}
-	ui.Box(c).Absolute().Left(x).Top(y + 27).Width(cover).Height(cover).
-		Radius(radius).Background(Col(recordBg))
+	// TODO(mygo 1.0): .Background(Col(recordBg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y+27), mygostyle.Width(cover), mygostyle.Height(cover), mygostyle.Radius(radius), mygostyle.Background(Col(recordBg)))
 	glyph := cover * 0.32
-	Icon(c, "music_note", x+(cover-glyph)/2, y+27+(cover-glyph)/2, glyph, s.OnSurfaceVariant)
+	Icon("music_note", x+(cover-glyph)/2, y+27+(cover-glyph)/2, glyph, s.OnSurfaceVariant)
 	tx, ty, tw := x, y+73, w
 	if !small {
 		tx, ty, tw = x+cover+12, y+30, w-cover-12
 	}
-	wLabel(c, ws, a.trackTitle(), tx, ty, boolSize(small, 13, 17), s.OnPrimaryContainer, true, tw)
+	wLabel(ws, a.trackTitle(), tx, ty, boolSize(small, 13, 17), s.OnPrimaryContainer, true, tw)
 	if !small {
-		wLabel(c, ws, a.trackArtist(), tx, ty+30, 12, s.OnPrimaryContainer, false, tw)
+		wLabel(ws, a.trackArtist(), tx, ty+30, 12, s.OnPrimaryContainer, false, tw)
 	}
 	if big {
 		line := stateString(a.lyricFrame(), "", "currentLine")
 		if line == "" {
 			line = "把耳朵交给音乐，把此刻留给自己。"
 		}
-		wLabel(c, ws, line, x, y+125, 16, s.OnPrimaryContainer, false, w)
+		wLabel(ws, line, x, y+125, 16, s.OnPrimaryContainer, false, w)
 		fraction, duration := a.mediaFraction()
-		a.widgetProgress(c, ws, x, y+185, w, 24, fraction, fraction*duration, duration)
+		a.widgetProgress(ws, x, y+185, w, 24, fraction, fraction*duration, duration)
 	}
 	// Transport: prev / play-pause (filled accent) / next, centered on the card.
 	by := iy + ih - 49
@@ -790,40 +815,41 @@ func (a *App) widgetMusic(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw, 
 	}
 	total := 3*bw + 2*gap
 	bx := ix + iw/2 - total/2
-	Icon(c, "skip_previous", bx+(bw-22)/2, by+(bw-22)/2, 22, s.OnSurface)
-	ui.Box(c).Absolute().Left(bx + bw + gap).Top(by).Width(bw).Height(bw).
-		Radius(bw / 2).Background(Col(s.Primary))
+	Icon("skip_previous", bx+(bw-22)/2, by+(bw-22)/2, 22, s.OnSurface)
+	// TODO(mygo 1.0): .Left(bx + bw + gap) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(bx+bw+gap), mygostyle.Top(by), mygostyle.Width(bw), mygostyle.Height(bw), mygostyle.Radius(bw/2), mygostyle.Background(Col(s.Primary)))
 	playIcon := "play_arrow"
 	if a.playing() {
 		playIcon = "pause"
 	}
-	Icon(c, playIcon, bx+bw+gap+(bw-24)/2, by+(bw-24)/2, 24, s.OnPrimary)
-	Icon(c, "skip_next", bx+2*(bw+gap)+(bw-22)/2, by+(bw-22)/2, 22, s.OnSurface)
+	Icon(playIcon, bx+bw+gap+(bw-24)/2, by+(bw-24)/2, 24, s.OnPrimary)
+	Icon("skip_next", bx+2*(bw+gap)+(bw-22)/2, by+(bw-22)/2, 22, s.OnSurface)
 }
 
 // widgetProgress draws the static music progress line with its time labels
 // (views.rs progress on the disabled slider look).
-func (a *App) widgetProgress(c *ui.Context, ws *widgetScheme, x, y, w, h float32, fraction, pos, duration float64) {
+func (a *App) widgetProgress(ws *widgetScheme, x, y, w, h float32, fraction, pos, duration float64) {
 	s := &ws.colors
 	mid := y + h/2 - 2.5
-	ui.Box(c).Absolute().Left(x).Top(mid).Width(float32(w)).Height(5).Radius(2.5).
-		Background(AlphaCol(s.Outline, 0.4))
-	ui.Box(c).Absolute().Left(x).Top(mid).Width(w * float32(clamp01(fraction))).Height(5).
-		Radius(2.5).Background(AlphaCol(s.Primary, 0.4))
-	wLabel(c, ws, widgetFormatTime(pos), x, y+h+2, 11, s.OnSurfaceVariant, false, 80)
-	e := ui.Box(c).Absolute().Left(x + w - 90).Top(y + h + 2).Width(90).Justify(ui.End)
+	// TODO(mygo 1.0): .Background(AlphaCol(s.Outline, 0.4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(mid), mygostyle.Width(float32(w)), mygostyle.Height(5), mygostyle.Radius(2.5), mygostyle.Background(AlphaCol(s.Outline, 0.4)))
+	// TODO(mygo 1.0): .Background(AlphaCol(s.Primary, 0.4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(mid), mygostyle.Width(w*float32(clamp01(fraction))), mygostyle.Height(5), mygostyle.Radius(2.5), mygostyle.Background(AlphaCol(s.Primary, 0.4)))
+	wLabel(ws, widgetFormatTime(pos), x, y+h+2, 11, s.OnSurfaceVariant, false, 80)
+	e := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+w-90), mygostyle.Top(y+h+2), mygostyle.Width(90), mygostyle.Justify(mygostyle.End))
 	e.Children(func() {
-		line := ui.Text(c, widgetFormatTime(duration)).FontSize(11).
-			FixedLineHeight(LineHeight(11)).TextColor(Col(s.OnSurfaceVariant)).SingleLine()
+		// TODO(mygo 1.0): .TextColor(Col(s.OnSurfaceVariant)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		line := ui.Text(widgetFormatTime(duration)).Style(mygostyle.FontSize(11), mygostyle.FixedLineHeight(LineHeight(11)), mygostyle.TextColor(Col(s.OnSurfaceVariant)), mygostyle.SingleLine(true))
 		if ws.face != "" {
-			line.Font(ws.face)
+			line.Style(mygostyle.Font(ws.face))
 		}
 	})
 }
 
 // widgetSystem renders Kind::System: CPU / memory / battery rows with meter bars
 // on the large size and the memory footnote (desktop_cards.rs).
-func (a *App) widgetSystem(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih float32, big, small bool) {
+func (a *App) widgetSystem(ws *widgetScheme, x, y, w, ix, iy, ih float32, big, small bool) {
 	s := &ws.colors
 	m := a.widgetSystemMetrics()
 	entries := []struct {
@@ -842,20 +868,24 @@ func (a *App) widgetSystem(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih 
 	for i := 0; i < count; i++ {
 		entry := entries[i]
 		ty := y + 31 + float32(i)*boolSize(big, 78, 34)
-		wLabel(c, ws, entry.title, x, ty, 12, s.OnSurfaceVariant, false, 65)
+		wLabel(ws, entry.title, x, ty, 12, s.OnSurfaceVariant, false, 65)
 		text := "暂无读数"
 		if entry.has {
 			text = itoa(int(math.Round(entry.value))) + "%"
 		}
-		wLabel(c, ws, text, x+boolSize(small, 54, 82), ty,
+		wLabel(ws, text, x+boolSize(small, 54, 82), ty,
 			boolSize(big, 22, 15), s.OnSurface, true, w-60)
 		if big {
-			ui.Box(c).Absolute().Left(x).Top(ty + 36).Width(w).Height(7).
-				Radius(3).Background(Col(s.High))
+			// TODO(mygo 1.0): .Top(ty + 36) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(ty+36), mygostyle.Width(w), mygostyle.Height(7), mygostyle.Radius(3), mygostyle.Background(Col(s.High)))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if entry.has {
 				fw := float32(math.Max(math.Min(entry.value, 100), 0)) / 100 * w
-				ui.Box(c).Absolute().Left(x).Top(ty + 36).Width(fw).Height(7).
-					Radius(3).Background(Col(s.Primary))
+				// TODO(mygo 1.0): .Top(ty + 36) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Width(fw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(ty+36), mygostyle.Width(fw), mygostyle.Height(7), mygostyle.Radius(3), mygostyle.Background(Col(s.Primary)))
 			}
 		}
 	}
@@ -864,7 +894,7 @@ func (a *App) widgetSystem(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih 
 		if m.hasSizes {
 			footer = fmt.Sprintf("内存 %.1f / %.1f GiB", m.usedGiB, m.totalGiB)
 		}
-		wLabel(c, ws, footer, x, iy+ih-43, 12, s.OnSurfaceVariant, false, w)
+		wLabel(ws, footer, x, iy+ih-43, 12, s.OnSurfaceVariant, false, w)
 	}
 }
 
@@ -907,12 +937,11 @@ func (a *App) widgetSystemMetrics() widgetMetricsSnapshot {
 // widgetExtrasBody ports widget_extras.rs render for the nine information
 // widgets: tinted rounded surface with a soft shadow, accent title and the
 // Apple-style hierarchy of values.
-func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size string, ix, iy, iw, ih float32) {
+func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, ih float32) {
 	dark := ws.colors.Surface < 0x808080
 	bg, fg, accent := extraColors(kind, dark)
-	ui.Box(c).Absolute().Left(ix).Top(iy).Width(iw).Height(ih).Radius(24).
-		Background(Col(bg)).
-		Shadow(0, 3, 7, 0, ui.RGBA(0, 0, 0, 0.09))
+	// TODO(mygo 1.0): .Background(Col(bg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(ix), mygostyle.Top(iy), mygostyle.Width(iw), mygostyle.Height(ih), mygostyle.Radius(24), mygostyle.Background(Col(bg)), mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 3, Blur: 7, Spread: 0, Color: mygostyle.RGBA(0, 0, 0, 0.09)}))
 	x, y := ix+16, iy+16
 	w := iw - 32
 	baseline := y + 24
@@ -927,7 +956,7 @@ func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size strin
 	case "worldClock":
 		title = "UTC"
 	}
-	wLabel(c, ws, title, x, y, 14, accent, true, w)
+	wLabel(ws, title, x, y, 14, accent, true, w)
 	switch kind {
 	case "note":
 		text := []string{"记下一点想法", "点击编辑便签"}
@@ -943,15 +972,15 @@ func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size strin
 			if i >= rows {
 				break
 			}
-			wLabel(c, ws, line, x, baseline+float32(i)*size*1.5, size, fg, false, w)
+			wLabel(ws, line, x, baseline+float32(i)*size*1.5, size, fg, false, w)
 		}
 	case "anniversary":
-		wLabel(c, ws, "值得期待", x, baseline+8, boolSize(small, 22, 28), fg, true, w)
-		wLabel(c, ws, "点击设置一个重要日期", x, baseline+66, 12, accent, false, w)
+		wLabel(ws, "值得期待", x, baseline+8, boolSize(small, 22, 28), fg, true, w)
+		wLabel(ws, "点击设置一个重要日期", x, baseline+66, 12, accent, false, w)
 	case "weather":
 		temperature := wdataFloat(data, "temperature", 18)
 		code := int(wdataFloat(data, "code", 2))
-		wLabel(c, ws, itoa(int(math.Round(temperature)))+"°", x, baseline+6,
+		wLabel(ws, itoa(int(math.Round(temperature)))+"°", x, baseline+6,
 			boolSize(small, 44, 52), fg, false, w)
 		label := "天气更新中"
 		switch {
@@ -970,7 +999,7 @@ func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size strin
 		case code >= 95 && code <= 99:
 			label = "雷雨"
 		}
-		wLabel(c, ws, label, x, bottom-38, 12, fg, false, w)
+		wLabel(ws, label, x, bottom-38, 12, fg, false, w)
 		if large {
 			high, hok := stateFloat(data, "high")
 			low, lok := stateFloat(data, "low")
@@ -979,23 +1008,23 @@ func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size strin
 				if stateString(data, "", "dailyRangeKind") == "available-hourly-samples" {
 					prefix = "预报范围 "
 				}
-				wLabel(c, ws, prefix+itoa(int(math.Round(high)))+"° / "+itoa(int(math.Round(low)))+"°", x, baseline+112, 14, fg, false, w)
+				wLabel(ws, prefix+itoa(int(math.Round(high)))+"° / "+itoa(int(math.Round(low)))+"°", x, baseline+112, 14, fg, false, w)
 			}
-			wLabel(c, ws, stateString(data, "天气来源待更新", "source"), x, bottom-62, 10, accent, false, w)
+			wLabel(ws, stateString(data, "天气来源待更新", "source"), x, bottom-62, 10, accent, false, w)
 		}
 		if !small {
 			name := "light_mode"
 			if int(wdataFloat(data, "day", 1)) == 0 {
 				name = "dark_mode"
 			}
-			Icon(c, name, ix+iw-77, baseline+7, 44, fg)
+			Icon(name, ix+iw-77, baseline+7, 44, fg)
 		}
 	case "today":
 		now := time.Now()
-		wLabel(c, ws, itoa(int(now.Month()))+"月"+itoa(now.Day())+"日", x, baseline,
+		wLabel(ws, itoa(int(now.Month()))+"月"+itoa(now.Day())+"日", x, baseline,
 			boolSize(small, 24, 30), fg, true, w)
-		wLabel(c, ws, itoa(a.pendingTodos())+" 件待办", x, baseline+52, 17, fg, true, w)
-		wLabel(c, ws, itoa(a.runningTimers())+" 个计时进行中", x, baseline+82, 12, accent, false, w)
+		wLabel(ws, itoa(a.pendingTodos())+" 件待办", x, baseline+52, 17, fg, true, w)
+		wLabel(ws, itoa(a.runningTimers())+" 个计时进行中", x, baseline+82, 12, accent, false, w)
 		if large {
 			row := 0
 			for _, t := range a.todoItems() {
@@ -1005,7 +1034,7 @@ func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size strin
 				if row >= 4 {
 					break
 				}
-				wLabel(c, ws, t.Title, x, baseline+132+float32(row)*30, 13, fg, false, w)
+				wLabel(ws, t.Title, x, baseline+132+float32(row)*30, 13, fg, false, w)
 				row++
 			}
 		}
@@ -1020,38 +1049,38 @@ func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size strin
 				status = "正在使用电池"
 			}
 		}
-		wLabel(c, ws, text, x, baseline, boolSize(small, 44, 52), fg, true, w)
-		wMeter(c, x, bottom-52, w-4, 13, float32(m.battery/100), accent, mix(bg, accent, 0.18))
-		wLabel(c, ws, status, x, bottom-31, 11, accent, false, w)
+		wLabel(ws, text, x, baseline, boolSize(small, 44, 52), fg, true, w)
+		wMeter(x, bottom-52, w-4, 13, float32(m.battery/100), accent, mix(bg, accent, 0.18))
+		wLabel(ws, status, x, bottom-31, 11, accent, false, w)
 	case "storage":
 		free := wdataFloat(data, "free", 128000000000)
 		total := wdataFloat(data, "total", 512000000000)
-		wLabel(c, ws, itoa(int(math.Round(free/1e9)))+" GB", x, baseline,
+		wLabel(ws, itoa(int(math.Round(free/1e9)))+" GB", x, baseline,
 			boolSize(small, 30, 40), fg, true, w)
-		wLabel(c, ws, "C: 可用空间", x, baseline+53, 12, accent, false, w)
-		wMeter(c, x, bottom-39, w, 8, float32(1-free/math.Max(total, 1)), accent, mix(bg, accent, 0.16))
+		wLabel(ws, "C: 可用空间", x, baseline+53, 12, accent, false, w)
+		wMeter(x, bottom-39, w, 8, float32(1-free/math.Max(total, 1)), accent, mix(bg, accent, 0.16))
 		if large {
-			wLabel(c, ws, "总容量 "+itoa(int(math.Round(total/1e9)))+" GB",
+			wLabel(ws, "总容量 "+itoa(int(math.Round(total/1e9)))+" GB",
 				x, baseline+110, 15, fg, false, w)
 		}
 	case "worldClock":
-		wLabel(c, ws, wdataString(data, "clock", "09:41"), x, baseline+4,
+		wLabel(ws, wdataString(data, "clock", "09:41"), x, baseline+4,
 			boolSize(small, 36, 56), fg, true, w)
-		wLabel(c, ws, wdataString(data, "date", "11月12日"), x, bottom-35, 12, accent, false, w)
+		wLabel(ws, wdataString(data, "date", "11月12日"), x, bottom-35, 12, accent, false, w)
 		if large {
 			name := "dark_mode"
 			if hour := wdataFloat(data, "hour", 9); hour >= 6 && hour < 18 {
 				name = "light_mode"
 			}
-			Icon(c, name, x, baseline+108, 52, accent)
+			Icon(name, x, baseline+108, 52, accent)
 		}
 	case "launcher":
-		wLabel(c, ws, "添加入口", x, baseline+8, boolSize(small, 20, 28), fg, true, w)
-		wLabel(c, ws, "点击选择常用程序或网页", x, bottom-32, 11, accent, false, w)
+		wLabel(ws, "添加入口", x, baseline+8, boolSize(small, 20, 28), fg, true, w)
+		wLabel(ws, "点击选择常用程序或网页", x, bottom-32, 11, accent, false, w)
 	case "focusStats":
 		todayMs, week := a.widgetFocusStats()
-		wLabel(c, ws, itoa(int(todayMs/60000)), x, baseline, boolSize(small, 39, 48), fg, true, w)
-		wLabel(c, ws, "分钟 · 今日专注", x, baseline+58, 11, accent, false, w)
+		wLabel(ws, itoa(int(todayMs/60000)), x, baseline, boolSize(small, 39, 48), fg, true, w)
+		wLabel(ws, "分钟 · 今日专注", x, baseline+58, 11, accent, false, w)
 		if large {
 			max := 1.0
 			for _, v := range week {
@@ -1066,10 +1095,14 @@ func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size strin
 					amount = week[i] / max
 				}
 				bh := float32(math.Max(amount*98, 3))
-				ui.Box(c).Absolute().Left(x + float32(i)*cw).Top(bottom - 51 - bh).
-					Width(cw - 8).Height(bh).Radius(5).Background(Col(accent))
+				// TODO(mygo 1.0): .Left(x + float32(i)*cw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Top(bottom - 51 - bh) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Width(cw - 8) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Height(bh) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(Col(accent)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+float32(i)*cw), mygostyle.Top(bottom-51-bh), mygostyle.Width(cw-8), mygostyle.Height(bh), mygostyle.Radius(5), mygostyle.Background(Col(accent)))
 			}
-			wLabel(c, ws, "近七天 · 番茄专注与流程计时", x, bottom-32, 11, accent, false, w)
+			wLabel(ws, "近七天 · 番茄专注与流程计时", x, bottom-32, 11, accent, false, w)
 		}
 	}
 }
@@ -1240,56 +1273,56 @@ func boolSize(flag bool, when, otherwise float32) float32 {
 
 // wPanel draws the widget surface with the style's corner language and the
 // on_surface hairline stroke (widgets.rs panel; Terminal skips the stroke).
-func wPanel(c *ui.Context, ws *widgetScheme, x, y, w, h float32, rgb uint32) {
-	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Radius(ws.radius).Background(Col(rgb))
+func wPanel(ws *widgetScheme, x, y, w, h float32, rgb uint32) {
+	// TODO(mygo 1.0): .Radius(ws.radius) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	e := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y), mygostyle.Width(w), mygostyle.Height(h), mygostyle.Radius(ws.radius), mygostyle.Background(Col(rgb)))
 	if !ws.terminal {
 		alpha := 0.045
 		if ws.colors.Surface < 0x808080 {
 			alpha = 0.075
 		}
-		e.Border(1, AlphaCol(ws.colors.OnSurface, alpha))
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		e.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(AlphaCol(ws.colors.OnSurface, alpha)))
 	}
 }
 
 // wLabel draws one single-line preview label with the style's type treatment
 // (widgets.rs label: the pixel size ramp and the Gallery serif display face).
-func wLabel(c *ui.Context, ws *widgetScheme, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) {
+func wLabel(ws *widgetScheme, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) {
 	size = rampSize(ws, size)
 	face := ws.face
 	if ws.serif != "" && size >= 20 {
 		face = ws.serif
 	}
-	e := ui.Box(c).Absolute().Left(x).Top(y).Width(maxw)
+	e := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y), mygostyle.Width(maxw))
 	e.Children(func() {
-		line := ui.Text(c, text).FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine()
+		line := ui.Text(text).Style(mygostyle.FontSize(size), mygostyle.FixedLineHeight(LineHeight(size)), mygostyle.TextColor(Col(rgb)), mygostyle.SingleLine(true))
 		if face != "" {
-			line.Font(face)
+			line.Style(mygostyle.Font(face))
 		}
 		if bold {
-			line.FontWeight(600)
+			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
+			line.Style(mygostyle.FontWeight(600))
 		}
 	})
 }
 
 // wCenter centers one line in a rect, like the calendar cells (text line_fixed).
-func wCenter(c *ui.Context, ws *widgetScheme, text string, x, y, w, h, size float32, rgb uint32, bold bool) {
+func wCenter(ws *widgetScheme, text string, x, y, w, h, size float32, rgb uint32, bold bool) {
 	size = rampSize(ws, size)
 	face := ws.face
 	if ws.serif != "" && size >= 20 {
 		face = ws.serif
 	}
-	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center)
+	e := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y), mygostyle.Width(w), mygostyle.Height(h), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center))
 	e.Children(func() {
-		line := ui.Text(c, text).FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine()
+		line := ui.Text(text).Style(mygostyle.FontSize(size), mygostyle.FixedLineHeight(LineHeight(size)), mygostyle.TextColor(Col(rgb)), mygostyle.SingleLine(true))
 		if face != "" {
-			line.Font(face)
+			line.Style(mygostyle.Font(face))
 		}
 		if bold {
-			line.FontWeight(600)
+			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
+			line.Style(mygostyle.FontWeight(600))
 		}
 	})
 }
@@ -1310,40 +1343,39 @@ func rampSize(ws *widgetScheme, size float32) float32 {
 
 // wButton draws a static preview pill button (widgets.rs button look: filled
 // primary or tonal container, 14px semibold label with an optional leading icon).
-func wButton(c *ui.Context, ws *widgetScheme, x, y, w, h float32, text, icon string, tonal bool) {
+func wButton(ws *widgetScheme, x, y, w, h float32, text, icon string, tonal bool) {
 	bg, fg := ws.colors.Primary, ws.colors.OnPrimary
 	if tonal {
 		bg, fg = ws.colors.SecondaryContainer, ws.colors.OnSecondaryContainer
 	}
-	e := ui.Row(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).Gap(8).
-		Radius(h / 2).Background(Col(bg))
+	// TODO(mygo 1.0): .Background(Col(bg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	e := ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y), mygostyle.Width(w), mygostyle.Height(h), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Radius(h/2), mygostyle.Background(Col(bg)))
 	e.Children(func() {
 		if icon != "" {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if svg := Symbol(icon); svg != nil {
-				ui.Icon(c, svg).FontSize(20).TextColor(Col(fg))
+				// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(svg).Style(mygostyle.FontSize(20), mygostyle.TextColor(Col(fg)))
 			}
 		}
-		line := ui.Text(c, text).Font(textFamily(text)).FontSize(14).FixedLineHeight(LineHeight(14)).
-			TextColor(Col(fg)).FontWeight(600).SingleLine()
+		// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		line := ui.Text(text).Style(mygostyle.Font(textFamily(text)), mygostyle.FontSize(14), mygostyle.FixedLineHeight(LineHeight(14)), mygostyle.TextColor(Col(fg)), mygostyle.FontWeight(600), mygostyle.SingleLine(true))
 		if ws.face != "" {
-			line.Font(ws.face)
+			line.Style(mygostyle.Font(ws.face))
 		}
 	})
 }
 
 // wMeter draws the rounded progress meter (widget_extras.rs meter).
-func wMeter(c *ui.Context, x, y, w, h, progress float32, accent, track uint32) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Radius(h / 2).Background(Col(track))
+func wMeter(x, y, w, h, progress float32, accent, track uint32) {
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y), mygostyle.Width(w), mygostyle.Height(h), mygostyle.Radius(h/2), mygostyle.Background(Col(track)))
 	if progress > 0 {
-		ui.Box(c).Absolute().Left(x).Top(y).Width(w * float32(clamp01(float64(progress)))).Height(h).
-			Radius(h / 2).Background(Col(accent))
+		ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(y), mygostyle.Width(w*float32(clamp01(float64(progress)))), mygostyle.Height(h), mygostyle.Radius(h/2), mygostyle.Background(Col(accent)))
 	}
 }
 
 // widgetRows lists the desktop widgets with size chips, material chips and remove (gallery tail).
-func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	raw, _ := a.State["desktopWidgets"].([]any)
 	displays := displayChoices(a.State)
@@ -1373,34 +1405,34 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		}
 		hidden, _ := widget["hidden"].(bool)
 		stackID := stateString(widget, "", "stackId")
-		Panel(c, p, x, y, w, 132, s.Container)
-		Label(c, fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
+		Panel(p, x, y, w, 132, s.Container)
+		Label(fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
 			x+22, y+16, 15, s.OnSurface, true, w-300)
-		Label(c, fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
+		Label(fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
 			x+22, y+42, 11, s.OnSurfaceVariant, false, w-300)
 		if stackCounts[stackID] >= 2 {
-			Chip(c, p, "wr-stack-"+id, x+w-346, y+12, 92, 26, "智能叠放 ("+itoa(stackCounts[stackID])+")", false, func() {
+			Chip(p, "wr-stack-"+id, x+w-346, y+12, 92, 26, "智能叠放 ("+itoa(stackCounts[stackID])+")", false, func() {
 				a.command("widgetUpdate", map[string]any{"id": id, "stackId": "", "stackOrder": 0})
 			})
 		}
-		IconButton(c, p, "编辑桌面组件 "+id, x+w-238, y+12, 40, 40, "edit", false, true, func() { a.openWidgetEditor(id) })
-		IconButton(c, p, "移除桌面组件 "+id, x+w-196, y+12, 40, 40, "delete", false, true, func() {
+		IconButton(p, "编辑桌面组件 "+id, x+w-238, y+12, 40, 40, "edit", false, true, func() { a.openWidgetEditor(id) })
+		IconButton(p, "移除桌面组件 "+id, x+w-196, y+12, 40, 40, "delete", false, true, func() {
 			a.command("widgetRemove", map[string]any{"id": id})
 		})
-		Switch(c, p, "显示桌面组件 "+id, x+w-78, y+18, !hidden, func() {
+		Switch(p, "显示桌面组件 "+id, x+w-78, y+18, !hidden, func() {
 			a.command("widgetUpdate", map[string]any{"id": id, "hidden": !hidden})
 		})
 		for i, sz := range widgetSizes[:widgetSizeOptions(kind)] {
 			sz := sz
-			Chip(c, p, "wr-"+id+sz.key, x+22+float32(i)*78, y+82, 72, 32, sz.label,
+			Chip(p, "wr-"+id+sz.key, x+22+float32(i)*78, y+82, 72, 32, sz.label,
 				size == sz.key, func() {
 					a.command("widgetUpdate", map[string]any{"id": id, "size": sz.key})
 				})
 		}
-		Label(c, "材质", x+278, y+90, 11, s.OnSurfaceVariant, true, 64)
+		Label("材质", x+278, y+90, 11, s.OnSurfaceVariant, true, 64)
 		for i, mat := range widgetMaterials {
 			mat := mat
-			Chip(c, p, "mat-"+id+mat.key, x+342+float32(i)*92, y+82, 86, 32, mat.label,
+			Chip(p, "mat-"+id+mat.key, x+342+float32(i)*92, y+82, 86, 32, mat.label,
 				curMat == mat.key, func() {
 					a.command("widgetUpdate", map[string]any{"id": id, "material": mat.key})
 				})

@@ -5,6 +5,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -86,7 +87,7 @@ func (a *App) notificationsPaused() bool {
 }
 
 // notificationsPage mirrors notification_center.rs render().
-func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
+func (a *App) notificationsPage(x, y, w float32) float32 {
 	p := &a.Palette
 	s := &p.Scheme
 	paused := a.notificationsPaused()
@@ -119,7 +120,7 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 		bottom += 44
 	}
 
-	page := ui.Box(c).Margin(y, 0, 0, x).Width(w).Height(bottom)
+	page := ui.Box().Style(style.Margin(y, 0, 0, x), style.Width(w), style.Height(bottom))
 	page.Children(func() {
 		// pause(): 暂停/恢复通知 → update PauseNotifications (Action::NativeEdit).
 		pauseLabel := "暂停通知"
@@ -128,11 +129,11 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 			pauseLabel = "恢复通知"
 			pauseIcon = "play_arrow"
 		}
-		Button(c, p, pauseLabel, 0, 0, 132, 40, pauseLabel, pauseIcon, true, true, func() {
+		Button(p, pauseLabel, 0, 0, 132, 40, pauseLabel, pauseIcon, true, true, func() {
 			a.pushNative("PauseNotifications", !paused)
 		})
 		// Action::SettingsTab(242): the 通知与提醒 group in settings_hub.
-		Button(c, p, "通知设置", 144, 0, 132, 40, "通知设置", "settings", true, true, func() {
+		Button(p, "通知设置", 144, 0, 132, 40, "通知设置", "settings", true, true, func() {
 			a.openSettings(242)
 		})
 		confirmClear := time.Since(noticeClearArmAt) < 4*time.Second
@@ -140,7 +141,7 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 		if confirmClear {
 			clearLabel = "确认清理？"
 		}
-		Button(c, p, "清理记录", w-144, 0, 144, 40, clearLabel, "delete", !confirmClear, len(events) > 0, func() {
+		Button(p, "清理记录", w-144, 0, 144, 40, clearLabel, "delete", !confirmClear, len(events) > 0, func() {
 			if time.Since(noticeClearArmAt) < 4*time.Second {
 				noticeClearArmAt = time.Time{}
 				a.command("historyClear", nil)
@@ -150,59 +151,62 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 			}
 		})
 		ly = 56
-		Segmented(c, p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })
+		Segmented(p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })
 		ly += 56
 		if banner {
 			detail := stateString(a.State, "连接后显示 Windows 通知访问状态", "notificationState", "message")
-			Panel(c, p, 0, ly, w, 72, s.High)
-			Label(c, detail, 22, ly+23, 13, s.OnSurfaceVariant, false, w-44)
+			Panel(p, 0, ly, w, 72, s.High)
+			Label(detail, 22, ly+23, 13, s.OnSurfaceVariant, false, w-44)
 			ly += 90
 		}
 		shown := 0
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, e := range events {
 			if kind != "" && e.Kind != kind {
 				continue
 			}
 			// Retain only visible rows, with identities independent of the viewport.
 			if y+ly+104 >= a.scrollY() && y+ly <= a.scrollY()+float32(clipH) {
-				ui.Box(c).Key("history-" + e.ID).Absolute().Left(0).Top(ly).Width(w).Height(104).Children(func() {
-					a.historyRow(c, p, e, 0, 0, w)
+				ui.Box().Key("history-"+e.ID).Style(style.Position(style.Absolute), style.Left(0), style.Top(ly), style.Width(w), style.Height(104)).Children(func() {
+					a.historyRow(p, e, 0, 0, w)
 				})
 			}
 			ly += 120
 			shown++
 		}
 		if shown == 0 {
-			Panel(c, p, 0, ly, w, 212, s.Container)
+			Panel(p, 0, ly, w, 212, s.Container)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if svg := Symbol("volume_up"); svg != nil {
-				ui.Icon(c, svg).FontSize(30).TextColor(Col(s.Primary)).Absolute().Left(26).Top(ly + 28)
+				// TODO(mygo 1.0): .TextColor(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(svg).Style(style.FontSize(30), style.TextColor(Col(s.Primary)), style.Position(style.Absolute), style.Left(26), style.Top(ly+28))
 			}
-			Label(c, "暂时没有这类通知", 26, ly+88, 16, s.OnSurface, true, w-52)
-			Label(c, "新收到的通知会自动出现在这里。", 26, ly+140, 13, s.OnSurfaceVariant, false, w-52)
+			Label("暂时没有这类通知", 26, ly+88, 16, s.OnSurface, true, w-52)
+			Label("新收到的通知会自动出现在这里。", 26, ly+140, 13, s.OnSurfaceVariant, false, w-52)
 			ly += 232
 		}
 		if errorText != "" {
-			Label(c, errorText, 4, ly, 13, s.Error, false, w-8)
+			Label(errorText, 4, ly, 13, s.Error, false, w-8)
 		}
 	})
 	return y + bottom
 }
 
 // historyRow is notification_center.rs row() with panel=true.
-func (a *App) historyRow(c *ui.Context, p *Palette, e goHistoryEvent, x, y, w float32) {
+func (a *App) historyRow(p *Palette, e goHistoryEvent, x, y, w float32) {
 	s := &p.Scheme
-	Panel(c, p, x, y, w, 104, s.Container)
+	Panel(p, x, y, w, 104, s.Container)
 	title := e.Title
 	if title == "" {
 		title = "通知"
 	}
 	textX, textW := x+24, w-204
 	if e.Kind == "notice" {
-		a.notificationRowIcon(c, e, x+24, y+33, 32, s.OnSurfaceVariant)
+		a.notificationRowIcon(e, x+24, y+33, 32, s.OnSurfaceVariant)
 		textX, textW = textX+46, textW-46
 	}
-	Label(c, title, textX, y+9, 16, s.OnSurface, true, textW)
-	Label(c, e.Body, textX, y+38, 12, s.OnSurfaceVariant, false, textW)
+	Label(title, textX, y+9, 16, s.OnSurface, true, textW)
+	Label(e.Body, textX, y+38, 12, s.OnSurfaceVariant, false, textW)
 	app := e.AppName
 	if app == "" {
 		app = "点屿"
@@ -210,13 +214,13 @@ func (a *App) historyRow(c *ui.Context, p *Palette, e goHistoryEvent, x, y, w fl
 			app = "未知来源"
 		}
 	}
-	Label(c, app+" · "+e.Date+" "+e.Clock, textX, y+65, 11, s.OnSurfaceVariant, false, textW)
+	Label(app+" · "+e.Date+" "+e.Clock, textX, y+65, 11, s.OnSurfaceVariant, false, textW)
 	if e.Kind == "notice" {
-		Button(c, p, "打开来源", x+w-156, y+25, 132, 40, "打开来源", "arrow_forward", true, e.AppID != "", func() {
+		Button(p, "打开来源", x+w-156, y+25, 132, 40, "打开来源", "arrow_forward", true, e.AppID != "", func() {
 			a.command("historyOpen", historyOpenPayload(e.ID, e.SourceID))
 		})
 	} else if e.TodoID != "" {
-		Button(c, p, "查看待办", x+w-156, y+25, 132, 40, "查看待办", "", true, true, func() {
+		Button(p, "查看待办", x+w-156, y+25, 132, 40, "查看待办", "", true, true, func() {
 			// Action::EditTodo(Some(id)): the shared Todo dialog, prefilled.
 			a.openTodoDialog(e.TodoID)
 		})

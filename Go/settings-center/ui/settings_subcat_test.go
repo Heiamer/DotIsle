@@ -10,8 +10,8 @@ import (
 func TestSettingsSubcategoriesClickable(t *testing.T) {
 	app := newTestApp(t)
 	app.openSettings(128) // 灵动岛 -> 尺寸与排版
-	tt := ui.NewTester(func(c *ui.Context) {
-		app.View(c)
+	tt := ui.NewTester(func() {
+		app.View()
 	}, 1180, 760)
 	tt.Frame()
 
