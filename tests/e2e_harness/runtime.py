@@ -115,7 +115,7 @@ class Runtime:
     def __init__(self, runtime: Path, data: Path, *, pipe_prefix: str = "LyricIsland.Settings.test.e2e.") -> None:
         self.runtime = Path(runtime).resolve()
         self.data = Path(data).resolve()
-        self.pipe = r"\\.\pipe\\" + pipe_prefix + uuid.uuid4().hex
+        self.pipe = "\\\\.\\pipe\\" + pipe_prefix + uuid.uuid4().hex
         self.process: subprocess.Popen[bytes] | None = None
         self.log: Any = None
 

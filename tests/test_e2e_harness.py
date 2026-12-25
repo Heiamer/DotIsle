@@ -334,6 +334,12 @@ class E2eHarnessTests(unittest.TestCase):
             strict_rmtree(target)
             self.assertFalse(target.exists())
 
+            from e2e_harness import Runtime
+
+            rt = Runtime(Path(tmp) / "rt", Path(tmp) / "data")
+            self.assertTrue(rt.pipe.startswith("\\\\.\\pipe\\LyricIsland.Settings.test."))
+            self.assertFalse(rt.pipe.startswith("\\\\.\\pipe\\\\"))
+
     def test_expanded_ipc_commands_contract_covers_all_new_commands(self) -> None:
         with tempfile.TemporaryDirectory(prefix="e2e-ipc-contract-") as tmp:
             data_dir = Path(tmp)
