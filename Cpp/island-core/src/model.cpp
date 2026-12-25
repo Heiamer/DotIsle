@@ -1,4 +1,5 @@
 #include "model.h"
+#include "ai_quota_catalog.h"
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
@@ -3571,6 +3572,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else if (command==L"aiQuotaSourceRemove") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
             auto id = field(value,L"id");
+            require(ai_quota::isValidQuotaSourceId(id), L"来源 ID 格式无效");
             auto next = Object::Parse(config.Stringify());
             auto list = next.GetNamedArray(L"AiQuotaSources",Array{});
             Array updated;
@@ -3586,6 +3588,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else if (command==L"aiQuotaSourceTrigger") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
             auto id = field(value,L"id");
+            require(ai_quota::isValidQuotaSourceId(id), L"来源 ID 格式无效");
             auto agent = field(value,L"agent");
             auto next = Object::Parse(config.Stringify());
             auto list = next.GetNamedArray(L"AiQuotaSources",Array{});

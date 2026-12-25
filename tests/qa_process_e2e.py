@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -294,6 +295,149 @@ class ManagedIslandProcess:
                 self.proc.wait(timeout=4)
 
 
+def inspect_named_pipe_dacl_sddl(pipe_name: str, timeout_s: float = 3.0) -> str:
+    """在真实 Windows 上读取目标命名管道的内核对象 DACL SDDL 字符串。"""
+    if os.name != "nt":
+        raise RuntimeError("inspect_named_pipe_dacl_sddl 仅支持在 Windows 上执行")
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    read_control = 0x00020000
+    open_existing = 3
+    invalid_handle = ctypes.c_void_p(-1).value
+    se_kernel_object = 6
+    dacl_security_information = 0x00000004
+    sddl_revision_1 = 1
+
+    kernel32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    advapi32.GetSecurityInfo.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetSecurityInfo.restype = ctypes.c_uint32
+
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = ctypes.c_int
+
+    pipe_path = rf"\\.\pipe\{pipe_name}"
+    deadline = time.monotonic() + timeout_s
+    handle = invalid_handle
+    last_err = 0
+    while time.monotonic() < deadline:
+        handle = kernel32.CreateFileW(pipe_path, read_control, 0, None, open_existing, 0, None)
+        if handle != invalid_handle and handle is not None:
+            break
+        last_err = ctypes.get_last_error()
+        time.sleep(0.05)
+
+    if handle == invalid_handle or handle is None:
+        raise OSError(f"无法打开命名管道读取 DACL: {pipe_path} (err={last_err})")
+
+    sd_ptr = ctypes.c_void_p()
+    sddl_ptr = ctypes.c_void_p()
+    try:
+        rc = advapi32.GetSecurityInfo(
+            handle,
+            se_kernel_object,
+            dacl_security_information,
+            None,
+            None,
+            None,
+            None,
+            ctypes.byref(sd_ptr),
+        )
+        if rc != 0 or not sd_ptr.value:
+            raise OSError(f"GetSecurityInfo 失败: rc={rc}")
+        ok = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd_ptr,
+            sddl_revision_1,
+            dacl_security_information,
+            ctypes.byref(sddl_ptr),
+            None,
+        )
+        if not ok or not sddl_ptr.value:
+            raise OSError(f"ConvertSecurityDescriptorToStringSecurityDescriptorW 失败: err={ctypes.get_last_error()}")
+        return ctypes.wstring_at(sddl_ptr.value)
+    finally:
+        if sddl_ptr.value:
+            kernel32.LocalFree(sddl_ptr)
+        if sd_ptr.value:
+            kernel32.LocalFree(sd_ptr)
+        kernel32.CloseHandle(handle)
+
+
+def verify_p2_security_hardening_contract(
+    client: PipeTransport,
+    data_dir: Path,
+    result: ScenarioResult,
+) -> None:
+    """P2 后端安全加固进程级契约校验（防 DPAPI 路径穿越删库 + 防本地 ICS UNC 路径）。"""
+    canary_path = data_dir / "mail-account.dpapi"
+    canary_bytes = b"DOTISLE_E2E_CANARY_MAIL_DPAPI_DO_NOT_DELETE"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    canary_path.write_bytes(canary_bytes)
+    canary_sha = sha256_bytes(canary_bytes)
+    try:
+        for attack_id in ("../mail-account", r"..\mail-account"):
+            rep = client.request("aiQuotaSourceRemove", {"id": attack_id})
+            result.record(
+                f"p2-sec: aiQuotaSourceRemove 拒绝穿越 ID ({attack_id})",
+                rep.get("success") is False,
+                f"reply={rep!r}",
+            )
+            intact = canary_path.is_file() and sha256_bytes(canary_path.read_bytes()) == canary_sha
+            result.record(
+                f"p2-sec: 穿越攻击 ({attack_id}) 后金丝雀 mail-account.dpapi 完好",
+                intact,
+                f"exists={canary_path.is_file()}",
+            )
+
+        unc_rep = client.request(
+            "calendarSourceAdd",
+            {
+                "id": "e2e-sec-unc",
+                "name": "UNC Attack",
+                "kind": "file",
+                "url": r"\\127.0.0.1\nonexistent-share\evil.ics",
+            },
+        )
+        result.record(
+            "p2-sec: calendarSourceAdd 拒绝本地 ICS UNC 路径",
+            unc_rep.get("success") is False,
+            f"reply={unc_rep!r}",
+        )
+    finally:
+        if canary_path.exists():
+            canary_path.unlink()
+
+
 def verify_corrupted_contract(
     client: PipeTransport,
     settings_path: Path,
@@ -383,6 +527,27 @@ def run_clean_install_scenario(
             res.record("clean: 落盘 SettingsTheme=Dark", disk.get("SettingsTheme") == "Dark", f"disk={disk.get('SettingsTheme')!r}")
             res.record("clean: 落盘 CompactWidth=320", float(disk.get("CompactWidth", -1)) == 320.0, f"disk={disk.get('CompactWidth')!r}")
             res.record("clean: 落盘 OffsetMilliseconds=-150", float(disk.get("OffsetMilliseconds", 0)) == -150.0, f"disk={disk.get('OffsetMilliseconds')!r}")
+
+        if os.name == "nt":
+            dacl_sddl = inspect_named_pipe_dacl_sddl(pipe1)
+            dacl_safe = (
+                dacl_sddl.startswith("D:")
+                and dacl_sddl.count("(A;;") == 2
+                and ";;;SY)" in dacl_sddl
+                and ";;;WD)" not in dacl_sddl
+                and ";;;AU)" not in dacl_sddl
+                and ";;;AN)" not in dacl_sddl
+                and ";;;BU)" not in dacl_sddl
+                and ";;;IU)" not in dacl_sddl
+                and ";;;NU)" not in dacl_sddl
+                and ";;;S-1-1-0)" not in dacl_sddl
+                and ";;;S-1-5-11)" not in dacl_sddl
+            )
+            res.record("p2-sec: 控制命名管道内核 DACL 显式隔离 (仅含 SY+当前用户 2 条 ACE 且无 WD/AU/AN)", dacl_safe, dacl_sddl)
+            ping_after_dacl = proc1.client.request("ping")
+            res.record("p2-sec: 控制命名管道同用户正常收发互通", ping_after_dacl.get("success") is True, str(ping_after_dacl)[:120])
+
+        verify_p2_security_hardening_contract(proc1.client, data_dir, res)
 
         ok_stop, stop_detail = proc1.graceful_stop()
         res.record("clean: 首次运行优雅退出 (exit=0)", ok_stop, stop_detail)
