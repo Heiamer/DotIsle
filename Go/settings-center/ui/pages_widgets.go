@@ -25,10 +25,11 @@ type widgetLibraryEntry struct{ kind, label string }
 // widgetLibraryState holds page-local search and selection state. It lives outside
 // App.State because TextInput needs a stable string pointer across state packets.
 type widgetLibraryState struct {
-	query    string
-	selected string
-	previews map[widgetPreviewKey]widgetPreviewResult
-	pending  bool
+	query      string
+	selected   string
+	previews   map[widgetPreviewKey]widgetPreviewResult
+	pending    bool
+	previewGen uint64
 }
 
 func (a *App) widgetLibraryState() *widgetLibraryState {

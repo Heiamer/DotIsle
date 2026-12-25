@@ -118,10 +118,22 @@ func main() {
 
 	host := desktop.New(data)
 	defer host.Stop()
-	center := &centerWindow{app: app, allowIdleExit: os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1", released: *warm}
+	pumpCtrl := island.NewPumpControl(!*warm)
+	defer pumpCtrl.Close()
+	center := &centerWindow{
+		app:           app,
+		allowIdleExit: os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1",
+		released:      *warm,
+		onVisibility:  pumpCtrl.SetWindowVisible,
+	}
 	apiLifecycle := &localAPILifecycle{
 		startFn: func() (localAPIService, error) {
-			return localapi.Start(data, island.Request)
+			srv, err := localapi.Start(data, island.Request)
+			if err != nil {
+				return nil, err
+			}
+			srv.SetSubscriberObserver(pumpCtrl.SetHasSubscribers)
+			return srv, nil
 		},
 	}
 	closeAPI := apiLifecycle.Close
@@ -149,7 +161,7 @@ func main() {
 	defer stopSessionWatcher()
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
-	snapshots := island.Run(data)
+	snapshots := island.RunWithControl(data, pumpCtrl)
 	// A missing settings pipe can take several retries. Watch the original owner
 	// independently so closing the island releases the singleton immediately.
 	watching := false

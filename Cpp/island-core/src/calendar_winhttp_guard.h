@@ -1,12 +1,15 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace island::calendar {
 
@@ -35,6 +38,7 @@ enum class AsyncWinHttpStage : uint8_t {
 struct AsyncWinHttpWaitResult {
     bool completed = false;
     bool ssrfBlocked = false;
+    bool cancelled = false;
     bool hasError = false;
     bool handleClosing = false;
     uint32_t value = 0;
@@ -123,6 +127,15 @@ public:
         requestClose();
     }
 
+    void onCancelled() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            cancelled_ = true;
+        }
+        cv_.notify_all();
+        requestClose();
+    }
+
     void onStageComplete(AsyncWinHttpStage stage, uint32_t value = 0) noexcept {
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
@@ -154,14 +167,15 @@ public:
     AsyncWinHttpWaitResult waitForStage() noexcept {
         std::unique_lock<std::mutex> lock(stateMutex_);
         cv_.wait(lock, [&]() {
-            return ssrfBlocked_ || hasError_ || handleClosing_ || stageCompleted_;
+            return ssrfBlocked_ || cancelled_ || hasError_ || handleClosing_ || stageCompleted_;
         });
         AsyncWinHttpWaitResult res{};
         res.ssrfBlocked = ssrfBlocked_;
+        res.cancelled = cancelled_;
         res.hasError = hasError_;
         res.handleClosing = handleClosing_;
         res.errorCode = errorCode_;
-        if (stageCompleted_ && !ssrfBlocked_ && !hasError_ && !handleClosing_) {
+        if (stageCompleted_ && !ssrfBlocked_ && !cancelled_ && !hasError_ && !handleClosing_) {
             res.completed = true;
             res.value = stageValue_;
         }
@@ -179,6 +193,11 @@ public:
     bool isSsrfBlocked() const noexcept {
         std::lock_guard<std::mutex> lock(stateMutex_);
         return ssrfBlocked_;
+    }
+
+    bool isCancelled() const noexcept {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return cancelled_;
     }
 
     bool isHandleClosing() const noexcept {
@@ -209,6 +228,7 @@ private:
     mutable std::mutex stateMutex_;
     std::condition_variable cv_;
     bool ssrfBlocked_ = false;
+    bool cancelled_ = false;
     bool handleClosing_ = false;
     bool hasError_ = false;
     uint32_t errorCode_ = 0;
@@ -216,6 +236,103 @@ private:
     bool stageCompleted_ = false;
     uint32_t stageValue_ = 0;
     std::string lastConnectedIp_;
+};
+
+/// 协作式请求取消组（纯 C++23，无 Win32 依赖）：
+/// 用于跟踪在途异步 WinHTTP 请求，在 shutdown()/cancel() 时立即关闭所有活跃请求句柄并唤醒等待线程；
+/// 所有取消回调均在释放内部互斥锁后执行，避免重入死锁。
+class CancelGroup {
+public:
+    CancelGroup() = default;
+    CancelGroup(const CancelGroup&) = delete;
+    CancelGroup& operator=(const CancelGroup&) = delete;
+
+    class ScopedRegistration {
+    public:
+        ScopedRegistration() = default;
+        ScopedRegistration(CancelGroup* group, std::function<void()> onCancel)
+            : group_(group) {
+            if (!group_) {
+                registered_ = true;
+                return;
+            }
+            std::lock_guard<std::mutex> lock(group_->mu_);
+            if (group_->cancelled_) {
+                group_ = nullptr;
+                registered_ = false;
+                return;
+            }
+            id_ = ++group_->nextId_;
+            group_->entries_.emplace_back(id_, std::move(onCancel));
+            registered_ = true;
+        }
+
+        ~ScopedRegistration() {
+            unregister();
+        }
+
+        ScopedRegistration(const ScopedRegistration&) = delete;
+        ScopedRegistration& operator=(const ScopedRegistration&) = delete;
+
+        bool registered() const noexcept { return registered_; }
+
+        void unregister() noexcept {
+            if (!group_ || id_ == 0) return;
+            std::lock_guard<std::mutex> lock(group_->mu_);
+            for (auto it = group_->entries_.begin(); it != group_->entries_.end(); ++it) {
+                if (it->first == id_) {
+                    group_->entries_.erase(it);
+                    break;
+                }
+            }
+            id_ = 0;
+            group_ = nullptr;
+        }
+
+    private:
+        CancelGroup* group_ = nullptr;
+        uint64_t id_ = 0;
+        bool registered_ = false;
+    };
+
+    bool isCancelled() const noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return cancelled_;
+    }
+
+    void cancel() noexcept {
+        std::vector<std::pair<uint64_t, std::function<void()>>> callbacks;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            cancelled_ = true;
+            callbacks.swap(entries_);
+        }
+        for (auto& [_, fn] : callbacks) {
+            if (fn) {
+                try {
+                    fn();
+                } catch (...) {
+                }
+            }
+        }
+    }
+
+    void reset() noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        cancelled_ = false;
+        entries_.clear();
+    }
+
+    size_t activeCount() const noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return entries_.size();
+    }
+
+private:
+    mutable std::mutex mu_;
+    bool cancelled_ = false;
+    uint64_t nextId_ = 0;
+    std::vector<std::pair<uint64_t, std::function<void()>>> entries_;
 };
 
 } // namespace island::calendar

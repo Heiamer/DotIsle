@@ -1,4 +1,6 @@
 #include "render_lifecycle.h"
+#include "session_lifecycle.h"
+#include "online_lyrics_pipe.h"
 
 #include <cassert>
 #include <cmath>
@@ -398,6 +400,74 @@ void testRuntimeDpiChangeAndInputRegionScaling() {
     ++g_passed;
 }
 
+void testModalMenuLifecycleUnwindOnShutdown() {
+    island::session_lifecycle::ModalMenuLifecycle lifecycle;
+    CHECK(!lifecycle.isMenuActive());
+    CHECK(!lifecycle.isShutdownRequested());
+
+    // Normal open/close cycle
+    CHECK(lifecycle.beginMenu());
+    CHECK(lifecycle.isMenuActive());
+    lifecycle.endMenu();
+    CHECK(!lifecycle.isMenuActive());
+
+    // Shutdown while menu is active must invoke cancel callback and return true
+    CHECK(lifecycle.beginMenu());
+    int cancelCalls = 0;
+    CHECK(lifecycle.requestShutdown([&]() { ++cancelCalls; }));
+    CHECK(cancelCalls == 1);
+    CHECK(lifecycle.isShutdownRequested());
+    lifecycle.endMenu();
+    CHECK(!lifecycle.isMenuActive());
+
+    // Repeated shutdown after menu ended does not re-trigger unwind
+    CHECK(!lifecycle.requestShutdown([&]() { ++cancelCalls; }));
+    CHECK(cancelCalls == 1);
+
+    // Opening a new modal menu after shutdown is rejected
+    CHECK(!lifecycle.beginMenu());
+    CHECK(!lifecycle.isMenuActive());
+
+    // Reset restores clean state
+    lifecycle.reset();
+    CHECK(!lifecycle.isShutdownRequested());
+    CHECK(lifecycle.beginMenu());
+    lifecycle.endMenu();
+    ++g_passed;
+}
+
+void testLyricsPipeLineBufferAndTimeout() {
+    namespace lp = island::lyrics_pipe;
+    lp::PipeLineBuffer buf(32);
+
+    // Partial chunks + CRLF + multi-line extraction
+    CHECK(buf.append("{\"a\":1"));
+    CHECK(!buf.takeLine().has_value());
+    CHECK(buf.append("}\r\n{\"b\":2}\npart"));
+    auto l1 = buf.takeLine();
+    CHECK(l1.has_value() && *l1 == "{\"a\":1}");
+    auto l2 = buf.takeLine();
+    CHECK(l2.has_value() && *l2 == "{\"b\":2}");
+    CHECK(!buf.takeLine().has_value());
+    CHECK(buf.size() == 4);
+
+    // Overflow protection: exceeding maxBytes marks overflowed and drops buffer; clear() resets
+    CHECK(!buf.append(std::string(40, 'x')));
+    CHECK(buf.overflowed());
+    CHECK(buf.size() == 0);
+    buf.clear();
+    CHECK(!buf.overflowed());
+    CHECK(buf.append("ok\n"));
+    auto l3 = buf.takeLine();
+    CHECK(l3.has_value() && *l3 == "ok");
+
+    // Deadline remaining milliseconds calculation
+    CHECK(lp::remainingTimeoutMs(1000, 1250) == 250u);
+    CHECK(lp::remainingTimeoutMs(1000, 1000) == 0u);
+    CHECK(lp::remainingTimeoutMs(1010, 1000) == 0u);
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -409,6 +479,8 @@ int main() {
     testTopologyCacheHotplugImmediateCleanup();
     testHostPresentationGatePreventsBlankFlash();
     testRuntimeDpiChangeAndInputRegionScaling();
+    testModalMenuLifecycleUnwindOnShutdown();
+    testLyricsPipeLineBufferAndTimeout();
     std::printf("render_lifecycle_test: %d/%d groups PASSED\n", g_passed, g_passed);
     return 0;
 }

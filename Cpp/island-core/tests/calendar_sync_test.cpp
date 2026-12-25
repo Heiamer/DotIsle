@@ -1226,6 +1226,134 @@ void testStopRaceAndRemoveSourceBackoffReset() {
     }
 }
 
+void testCancelGroupAndCoordinatorCancellation() {
+    // 1. CancelGroup basic registration, RAII auto-unregister, cancel-all, pre-cancelled reject, and reset
+    {
+        CancelGroup group;
+        CHECK(!group.isCancelled());
+        CHECK(group.activeCount() == 0);
+
+        std::atomic<int> cancelA{0};
+        std::atomic<int> cancelB{0};
+        std::atomic<int> cancelScoped{0};
+
+        {
+            CancelGroup::ScopedRegistration scoped(&group, [&]() { cancelScoped.fetch_add(1); });
+            CHECK(group.activeCount() == 1);
+        }
+        CHECK(group.activeCount() == 0);
+        CHECK(cancelScoped.load() == 0);
+
+        {
+            CancelGroup::ScopedRegistration regA(&group, [&]() { cancelA.fetch_add(1); });
+            CancelGroup::ScopedRegistration regB(&group, [&]() { cancelB.fetch_add(1); });
+            CHECK(group.activeCount() == 2);
+
+            group.cancel();
+            CHECK(group.isCancelled());
+            CHECK(group.activeCount() == 0);
+            CHECK(cancelA.load() == 1);
+            CHECK(cancelB.load() == 1);
+
+            // Second cancel is idempotent
+            group.cancel();
+            CHECK(cancelA.load() == 1);
+            CHECK(cancelB.load() == 1);
+
+            // Registering while already cancelled rejects registration cleanly
+            std::atomic<int> lateCancel{0};
+            CancelGroup::ScopedRegistration regLate(&group, [&]() { lateCancel.fetch_add(1); });
+            CHECK(!regLate.registered());
+            CHECK(lateCancel.load() == 0);
+            CHECK(group.activeCount() == 0);
+        }
+
+        // Reset allows new registrations
+        group.reset();
+        CHECK(!group.isCancelled());
+        std::atomic<int> afterReset{0};
+        {
+            CancelGroup::ScopedRegistration regAfter(&group, [&]() { afterReset.fetch_add(1); });
+            CHECK(group.activeCount() == 1);
+            CHECK(afterReset.load() == 0);
+        }
+        CHECK(group.activeCount() == 0);
+    }
+
+    // 2. AsyncRequestCoordinator wakes immediately from long waitForStage on CancelGroup::cancel()
+    {
+        struct DummyHandle {
+            std::atomic<int> closed{0};
+        };
+        DummyHandle dh;
+        using Coord = AsyncRequestCoordinator<DummyHandle*, std::function<bool(DummyHandle*)>>;
+        std::shared_ptr<Coord> coord;
+        coord = std::make_shared<Coord>(&dh, [&](DummyHandle* h) {
+            h->closed.fetch_add(1, std::memory_order_acq_rel);
+            coord->onHandleClosing();
+            return true;
+        });
+
+        CancelGroup group;
+        coord->prepareStage(AsyncWinHttpStage::ReadComplete);
+        std::atomic<bool> waiting{false};
+        AsyncWinHttpWaitResult waitRes;
+
+        std::thread waiter([&]() {
+            CancelGroup::ScopedRegistration reg(&group, [coord]() { coord->onCancelled(); });
+            waiting.store(true, std::memory_order_release);
+            waitRes = coord->waitForStage();
+        });
+
+        while (!waiting.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        const auto t0 = std::chrono::steady_clock::now();
+        group.cancel();
+        waiter.join();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+
+        CHECK(elapsedMs < 500);
+        CHECK(waitRes.cancelled);
+        CHECK(!waitRes.completed);
+        CHECK(!waitRes.ssrfBlocked);
+        CHECK(coord->isCancelled());
+        CHECK(dh.closed.load() == 1);
+    }
+
+    // 3. Concurrent CancelGroup stress test (register/unregister racing with cancel/reset)
+    {
+        CancelGroup group;
+        std::atomic<bool> stop{false};
+        std::atomic<int> cancelInvocations{0};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&]() {
+                while (!stop.load(std::memory_order_acquire)) {
+                    CancelGroup::ScopedRegistration reg(&group, [&]() {
+                        cancelInvocations.fetch_add(1, std::memory_order_relaxed);
+                    });
+                    std::this_thread::yield();
+                }
+            });
+        }
+        for (int i = 0; i < 40; ++i) {
+            group.cancel();
+            std::this_thread::yield();
+            group.reset();
+        }
+        stop.store(true, std::memory_order_release);
+        for (auto& w : workers) {
+            w.join();
+        }
+        CHECK(group.activeCount() == 0);
+        CHECK(cancelInvocations.load() >= 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1241,6 +1369,7 @@ int main() {
     testAsyncWinHttpCoordinatorConcurrency();
     testWorkerCancellationNoSpinAndRecovery();
     testStopRaceAndRemoveSourceBackoffReset();
+    testCancelGroupAndCoordinatorCancellation();
 #ifdef _WIN32
     testRealWinHttpSsrfCallbackLoopback();
 #endif

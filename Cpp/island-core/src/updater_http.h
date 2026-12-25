@@ -2,6 +2,7 @@
 // Windows WinHTTP 安全下载与手工重定向实现（禁止自动重定向，每一跳发请求前强制白名单校验）。
 #ifdef _WIN32
 
+#include "calendar_winhttp_guard.h"
 #include "updater_security.h"
 #include <windows.h>
 #include <winhttp.h>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,71 @@ struct UpdaterWinHttpHandle {
     UpdaterWinHttpHandle& operator=(const UpdaterWinHttpHandle&) = delete;
     operator HINTERNET() const { return h; }
 };
+
+struct UpdaterWinHttpCloseOp {
+    bool operator()(HINTERNET h) const noexcept {
+        return WinHttpCloseHandle(h) != FALSE;
+    }
+};
+
+using UpdaterWinHttpAsyncContext = calendar::AsyncRequestCoordinator<HINTERNET, UpdaterWinHttpCloseOp>;
+
+struct UpdaterAsyncCloser {
+    std::shared_ptr<UpdaterWinHttpAsyncContext> ctx;
+    ~UpdaterAsyncCloser() {
+        if (ctx) {
+            ctx->requestClose();
+            ctx->waitForHandleClosing();
+        }
+    }
+};
+
+inline void CALLBACK updaterWinHttpAsyncCallback(
+    HINTERNET /*hInternet*/,
+    DWORD_PTR dwContext,
+    DWORD dwInternetStatus,
+    LPVOID lpvStatusInformation,
+    DWORD dwStatusInformationLength) {
+    if (dwContext == 0) return;
+    auto* holder = reinterpret_cast<std::shared_ptr<UpdaterWinHttpAsyncContext>*>(dwContext);
+    if (!holder || !(*holder)) return;
+    std::shared_ptr<UpdaterWinHttpAsyncContext> ctx = *holder;
+
+    switch (dwInternetStatus) {
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::SendComplete);
+        break;
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::HeadersAvailable);
+        break;
+    case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: {
+        DWORD avail = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(DWORD)) {
+            avail = *reinterpret_cast<const DWORD*>(lpvStatusInformation);
+        }
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::DataAvailable, static_cast<uint32_t>(avail));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::ReadComplete, static_cast<uint32_t>(dwStatusInformationLength));
+        break;
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
+        DWORD errCode = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(WINHTTP_ASYNC_RESULT)) {
+            errCode = reinterpret_cast<const WINHTTP_ASYNC_RESULT*>(lpvStatusInformation)->dwError;
+        }
+        ctx->onRequestError(static_cast<uint32_t>(errCode));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: {
+        std::unique_ptr<std::shared_ptr<UpdaterWinHttpAsyncContext>> ownedHolder(holder);
+        ctx->onHandleClosing();
+        break;
+    }
+    default:
+        break;
+    }
+}
 
 inline bool updaterParseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, std::wstring& path,
                             bool& isHttps, bool allowLoopbackHttp = false) {
@@ -60,15 +127,20 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
                                 const std::function<void(uint64_t, uint64_t)>& progress = nullptr,
                                 const std::filesystem::path* saveToFile = nullptr,
                                 std::wstring* resolvedUrl = nullptr,
-                                bool allowLoopbackHttp = false) {
-    if (cancel && cancel->load(std::memory_order_acquire)) {
+                                bool allowLoopbackHttp = false,
+                                calendar::CancelGroup* cancelGroup = nullptr) {
+    auto isCancelled = [&]() -> bool {
+        return (cancel && cancel->load(std::memory_order_acquire)) ||
+               (cancelGroup && cancelGroup->isCancelled());
+    };
+    if (isCancelled()) {
         err = L"更新已取消";
         return false;
     }
 
     const DWORD accessType = allowLoopbackHttp ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     UpdaterWinHttpHandle session(
-        WinHttpOpen(L"DotIsle-Updater/5.6.4", accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+        WinHttpOpen(L"DotIsle-Updater/5.6.4", accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     if (!session) {
         err = L"无法初始化网络会话";
         return false;
@@ -77,7 +149,7 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
 
     std::wstring currentUrl = url;
     for (int hop = 0; hop <= kMaxUpdaterRedirects; ++hop) {
-        if (cancel && cancel->load(std::memory_order_acquire)) {
+        if (isCancelled()) {
             err = L"更新已取消";
             return false;
         }
@@ -97,32 +169,98 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
         }
 
         const DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
-        UpdaterWinHttpHandle req(WinHttpOpenRequest(connect, resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
-                                                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-        if (!req) {
+        HINTERNET rawReq = WinHttpOpenRequest(connect, resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
+                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!rawReq) {
             err = L"无法创建网络请求";
             return false;
         }
 
         // 彻底禁用 WinHTTP 自动重定向，确保跨源/降级跳转在连接建立前即被拦截。
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        if (!WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
+        if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
+            WinHttpCloseHandle(rawReq);
             err = L"无法配置安全重定向策略";
+            return false;
+        }
+
+        auto ctx = std::make_shared<UpdaterWinHttpAsyncContext>(rawReq, UpdaterWinHttpCloseOp{});
+        auto* callbackHolder = new std::shared_ptr<UpdaterWinHttpAsyncContext>(ctx);
+        DWORD_PTR dwCtx = reinterpret_cast<DWORD_PTR>(callbackHolder);
+        if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &dwCtx, sizeof(dwCtx))) {
+            delete callbackHolder;
+            WinHttpCloseHandle(rawReq);
+            err = L"无法初始化网络请求上下文";
+            return false;
+        }
+        const DWORD cbFlags = WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+        if (WinHttpSetStatusCallback(rawReq, updaterWinHttpAsyncCallback, cbFlags, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+            DWORD_PTR zeroCtx = 0;
+            WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &zeroCtx, sizeof(zeroCtx));
+            delete callbackHolder;
+            WinHttpCloseHandle(rawReq);
+            err = L"无法注册异步网络状态回调";
+            return false;
+        }
+
+        // buf 声明在 UpdaterAsyncCloser 之前，确保异步读缓冲区在 HANDLE_CLOSING 排空后才释放
+        std::vector<char> buf;
+        UpdaterAsyncCloser closer{ctx};
+        calendar::CancelGroup::ScopedRegistration cancelReg(cancelGroup, [weakCtx = std::weak_ptr<UpdaterWinHttpAsyncContext>(ctx)] {
+            if (auto c = weakCtx.lock()) {
+                c->onCancelled();
+            }
+        });
+        if (!cancelReg.registered() || isCancelled()) {
+            err = L"更新已取消";
             return false;
         }
 
         const wchar_t* hdrs =
             L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.4\r\n";
-        if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-            !WinHttpReceiveResponse(req, nullptr)) {
+        ctx->prepareStage(calendar::AsyncWinHttpStage::SendComplete);
+        const bool sendStarted = ctx->withHandle([&](HINTERNET h) {
+            return WinHttpSendRequest(h, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, dwCtx) != FALSE;
+        });
+        if (!sendStarted) {
+            err = (ctx->isCancelled() || isCancelled()) ? L"更新已取消" : L"连接更新源超时或失败";
+            return false;
+        }
+        const auto sendRes = ctx->waitForStage();
+        if (sendRes.cancelled || isCancelled()) {
+            err = L"更新已取消";
+            return false;
+        }
+        if (!sendRes.completed) {
+            err = L"连接更新源超时或失败";
+            return false;
+        }
+
+        ctx->prepareStage(calendar::AsyncWinHttpStage::HeadersAvailable);
+        const bool recvStarted = ctx->withHandle([](HINTERNET h) {
+            return WinHttpReceiveResponse(h, nullptr) != FALSE;
+        });
+        if (!recvStarted) {
+            err = (ctx->isCancelled() || isCancelled()) ? L"更新已取消" : L"连接更新源超时或失败";
+            return false;
+        }
+        const auto recvRes = ctx->waitForStage();
+        if (recvRes.cancelled || isCancelled()) {
+            err = L"更新已取消";
+            return false;
+        }
+        if (!recvRes.completed) {
             err = L"连接更新源超时或失败";
             return false;
         }
 
         DWORD status = 0, statusSize = sizeof(status);
-        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
-            err = L"无法读取更新源响应状态码";
+        const bool statusOk = ctx->withHandle([&](HINTERNET h) {
+            return WinHttpQueryHeaders(h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                       WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX) != FALSE;
+        });
+        if (!statusOk) {
+            err = (ctx->isCancelled() || isCancelled()) ? L"更新已取消" : L"无法读取更新源响应状态码";
             return false;
         }
 
@@ -132,16 +270,25 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
                 return false;
             }
             DWORD locBytes = 0;
-            if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
-                                     WINHTTP_NO_OUTPUT_BUFFER, &locBytes, WINHTTP_NO_HEADER_INDEX)) {
-                if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || locBytes == 0) {
-                    err = L"更新源重定向缺少目标地址";
-                    return false;
+            DWORD locErr = 0;
+            const bool locProbeOk = ctx->withHandle([&](HINTERNET h) {
+                if (WinHttpQueryHeaders(h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                        WINHTTP_NO_OUTPUT_BUFFER, &locBytes, WINHTTP_NO_HEADER_INDEX)) {
+                    return true;
                 }
+                locErr = GetLastError();
+                return false;
+            });
+            if (!locProbeOk && (locErr != ERROR_INSUFFICIENT_BUFFER || locBytes == 0)) {
+                err = L"更新源重定向缺少目标地址";
+                return false;
             }
             std::wstring locBuf(locBytes / sizeof(wchar_t) + 1, L'\0');
-            if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, locBuf.data(),
-                                     &locBytes, WINHTTP_NO_HEADER_INDEX)) {
+            const bool locReadOk = ctx->withHandle([&](HINTERNET h) {
+                return WinHttpQueryHeaders(h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, locBuf.data(),
+                                           &locBytes, WINHTTP_NO_HEADER_INDEX) != FALSE;
+            });
+            if (!locReadOk) {
                 err = L"无法读取更新源重定向地址";
                 return false;
             }
@@ -172,8 +319,10 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
 
         wchar_t finalUrl[kMaxUpdaterUrlLength + 1]{};
         DWORD finalUrlBytes = sizeof(finalUrl);
-        if (!WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrl, &finalUrlBytes) ||
-            !isAllowedUpdaterUrl(finalUrl, allowLoopbackHttp)) {
+        const bool urlOk = ctx->withHandle([&](HINTERNET h) {
+            return WinHttpQueryOption(h, WINHTTP_OPTION_URL, finalUrl, &finalUrlBytes) != FALSE;
+        });
+        if (!urlOk || !isAllowedUpdaterUrl(finalUrl, allowLoopbackHttp)) {
             err = L"更新源重定向目标不在安全白名单内";
             return false;
         }
@@ -185,8 +334,10 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
         uint64_t total = 0;
         wchar_t clBuf[64]{};
         DWORD clSize = sizeof(clBuf);
-        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clSize,
-                                WINHTTP_NO_HEADER_INDEX)) {
+        if (ctx->withHandle([&](HINTERNET h) {
+                return WinHttpQueryHeaders(h, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clSize,
+                                           WINHTTP_NO_HEADER_INDEX) != FALSE;
+            })) {
             total = _wcstoui64(clBuf, nullptr, 10);
         }
 
@@ -208,24 +359,51 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
         }
 
         uint64_t received = 0;
-        std::vector<char> buf(64 * 1024);
+        buf.resize(64 * 1024);
         for (;;) {
-            if (cancel && cancel->load(std::memory_order_acquire)) {
+            if (isCancelled()) {
                 err = L"更新已取消";
                 return false;
             }
-            DWORD avail = 0;
-            if (!WinHttpQueryDataAvailable(req, &avail)) {
+            ctx->prepareStage(calendar::AsyncWinHttpStage::DataAvailable);
+            const bool availStarted = ctx->withHandle([](HINTERNET h) {
+                return WinHttpQueryDataAvailable(h, nullptr) != FALSE;
+            });
+            if (!availStarted) {
+                err = (ctx->isCancelled() || isCancelled()) ? L"更新已取消" : L"读取更新数据失败";
+                return false;
+            }
+            const auto availRes = ctx->waitForStage();
+            if (availRes.cancelled || isCancelled()) {
+                err = L"更新已取消";
+                return false;
+            }
+            if (!availRes.completed) {
                 err = L"读取更新数据失败";
                 return false;
             }
+            const DWORD avail = static_cast<DWORD>(availRes.value);
             if (avail == 0) break;
+
             const DWORD toRead = static_cast<DWORD>(std::min<size_t>(avail, buf.size()));
-            DWORD got = 0;
-            if (!WinHttpReadData(req, buf.data(), toRead, &got)) {
+            ctx->prepareStage(calendar::AsyncWinHttpStage::ReadComplete);
+            const bool readStarted = ctx->withHandle([&](HINTERNET h) {
+                return WinHttpReadData(h, buf.data(), toRead, nullptr) != FALSE;
+            });
+            if (!readStarted) {
+                err = (ctx->isCancelled() || isCancelled()) ? L"更新已取消" : L"下载数据中断";
+                return false;
+            }
+            const auto readRes = ctx->waitForStage();
+            if (readRes.cancelled || isCancelled()) {
+                err = L"更新已取消";
+                return false;
+            }
+            if (!readRes.completed) {
                 err = L"下载数据中断";
                 return false;
             }
+            const DWORD got = static_cast<DWORD>(readRes.value);
             if (got == 0) break;
             received += got;
             if (received > maxBytes) {

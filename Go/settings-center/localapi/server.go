@@ -33,6 +33,9 @@ type Server struct {
 	events                    snapshotStream
 	commands                  chan struct{}
 	sockets                   chan struct{}
+	subMu                     sync.Mutex
+	subscribers               int
+	subObserver               func(bool)
 }
 
 func Start(data string, bridge Bridge) (*Server, error) {

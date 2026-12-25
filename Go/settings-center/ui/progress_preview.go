@@ -27,6 +27,15 @@ type progressPreviewState struct {
 	bitmap  *ui.Bitmap
 	loading bool
 	retry   time.Time
+	gen     uint64
+}
+
+func (a *App) clearProgressPreviewCache() {
+	a.progressPreview.gen++
+	a.progressPreview.bitmap = nil
+	a.progressPreview.key = progressPreviewKey{}
+	a.progressPreview.loading = false
+	a.progressPreview.retry = time.Time{}
 }
 
 const progressPreviewPanicBackoff = 10 * time.Second
@@ -56,9 +65,13 @@ func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progre
 		return "正在读取原生预览…", false
 	}
 	state.loading = true
+	gen := state.gen
 	a.startAsync(func() {
 		bitmap := fetch(key)
 		a.applyAsync(func() {
+			if state.gen != gen {
+				return
+			}
 			state.loading = false
 			if a.Page != PageSettings || a.SettingsTab != 133 || !a.Connected {
 				return
@@ -67,6 +80,9 @@ func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progre
 			state.retry = time.Now().Add(3 * time.Second)
 		})
 	}, func(any) {
+		if state.gen != gen {
+			return
+		}
 		state.loading = false
 		state.key, state.bitmap = key, nil
 		state.retry = time.Now().Add(progressPreviewPanicBackoff)
