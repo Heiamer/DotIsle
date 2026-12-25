@@ -813,7 +813,7 @@ std::wstring sanitizeText(std::wstring_view input, size_t maxCodePoints) {
             }
             continue;
         }
-        if ((ch >= 0x00 && ch < 0x20) || ch == 0x7F) {
+        if (static_cast<unsigned int>(ch) < 0x20u || ch == 0x7F) {
             continue;
         }
         if (ch == L' ') {

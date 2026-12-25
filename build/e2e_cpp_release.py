@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 点屿 DotIsle v3.0（纯 C++23 原生内核 + Go/MyGo 硬件控制中心）全链路发布 E2E 验收脚本。
 
@@ -27,59 +26,39 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# 锁定的 crystal.hlsl SHA-256（严禁修改）
-CRYSTAL_HLSL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
+TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from verification_contract import (
+    configure_utf8_io,
+    load_verification_contract,
+    sha256_file,
+    verify_runtime_layout,
+    verify_source_contract,
+)
+
+configure_utf8_io()
+
+VERIFICATION_CONTRACT = load_verification_contract()
+
+# 锁定的 crystal.hlsl SHA-256（来自单一权威契约 tools/verification_contract.json）
+CRYSTAL_HLSL_SHA256 = VERIFICATION_CONTRACT.crystal_shader_sha256
 
 # 正式交付包允许且必需的 5 个二进制文件
-REQUIRED_BINARIES = {
-    "LyricIsland.exe",
-    "LyricIsland.Center.exe",
-    "DotIsle.Updater.exe",
-    "dotisle_core.dll",
-    "dotisle_desktop.dll",
-}
+REQUIRED_BINARIES = set(VERIFICATION_CONTRACT.required_binaries)
 
 # 禁止出现的旧架构或调试残留文件名（小写匹配）
-FORBIDDEN_BINARIES = {
-    "island_poc.exe",
-    "lyricisland.settings.exe",
-    "lyricisland.updater.exe",
-    "dotisle_settings.dll",
-    "e_sqlite3.dll",
-}
+FORBIDDEN_BINARIES = set(VERIFICATION_CONTRACT.forbidden_binaries)
 
 # dotisle_desktop.dll 必须导出的 7 个 C ABI 符号
-REQUIRED_DESKTOP_EXPORTS = [
-    "dotisle_desktop_run",
-    "dotisle_desktop_snapshot",
-    "dotisle_desktop_stop",
-    "dotisle_desktop_layout",
-    "dotisle_desktop_verify",
-    "dotisle_desktop_abi",
-    "dotisle_desktop_preview",
-]
+REQUIRED_DESKTOP_EXPORTS = list(VERIFICATION_CONTRACT.required_desktop_exports)
 
-REQUIRED_RUNTIME_PATHS = [
-    "Portable.json",
-    "LICENSE",
-    "THIRD-PARTY-NOTICES.md",
-    "Assets/UpdateSources.json",
-    "Assets/DotIsle-Tray.ico",
-    "Assets/Fonts/NotoSansSC.ttf",
-    "licenses",
-]
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest().upper()
+REQUIRED_RUNTIME_PATHS = list(VERIFICATION_CONTRACT.required_runtime_paths)
 
 
 def parse_sha256_manifest(path: Path) -> dict[str, str]:
@@ -95,97 +74,35 @@ def parse_sha256_manifest(path: Path) -> dict[str, str]:
 
 
 def check_source_gate(repo: Path, version: str) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": []}
-    cmake = repo / "Cpp" / "island-core" / "CMakeLists.txt"
-    if not cmake.is_file():
-        res["ok"] = False
-        res["errors"].append(f"缺少 CMakeLists.txt: {cmake}")
-    else:
-        txt = cmake.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r"project\(\s*island_core\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", txt)
-        cmake_ver = m.group(1) if m else ""
-        res["cmake_version"] = cmake_ver
-        base_ver = version.split("-")[0]
-        if cmake_ver != base_ver:
-            res["ok"] = False
-            res["errors"].append(f"CMakeLists.txt 版本 ({cmake_ver}) 与目标版本 ({base_ver}) 不一致")
-
-    shader = repo / "Cpp" / "island-core" / "shaders" / "crystal.hlsl"
-    if not shader.is_file():
-        res["ok"] = False
-        res["errors"].append(f"缺少着色器: {shader}")
-    else:
-        digest = sha256_file(shader)
-        res["crystal_hlsl_sha256"] = digest
-        if digest != CRYSTAL_HLSL_SHA256:
-            res["ok"] = False
-            res["errors"].append(f"crystal.hlsl 哈希不匹配: 实际 {digest} != 锁定 {CRYSTAL_HLSL_SHA256}")
+    res = verify_source_contract(repo, version, VERIFICATION_CONTRACT)
 
     try:
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
         status = subprocess.check_output(["git", "status", "--short"], cwd=repo, text=True).strip()
         res["git_head"] = head
         res["git_dirty"] = bool(status)
-    except Exception as exc:
+    except (subprocess.SubprocessError, OSError) as exc:
         res["git_warning"] = str(exc)
 
     return res
 
 
 def check_runtime_gate(runtime: Path) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": [], "binaries": {}}
+    res = verify_runtime_layout(runtime, VERIFICATION_CONTRACT)
     if not runtime.is_dir():
-        return {"ok": False, "errors": [f"运行时目录不存在: {runtime}"]}
-
-    found_bins = {
-        p.name
-        for p in runtime.iterdir()
-        if p.is_file() and p.suffix.lower() in {".exe", ".dll"}
-    }
-    missing = sorted(REQUIRED_BINARIES - found_bins)
-    extra = sorted(found_bins - REQUIRED_BINARIES)
-    forbidden = sorted(b for b in found_bins if b.lower() in FORBIDDEN_BINARIES)
-
-    if missing:
-        res["ok"] = False
-        res["errors"].append(f"缺少正式二进制: {', '.join(missing)}")
-    if forbidden:
-        res["ok"] = False
-        res["errors"].append(f"发现禁止的旧架构或调试二进制: {', '.join(forbidden)}")
-    if extra:
-        res["ok"] = False
-        res["errors"].append(f"根目录存在非白名单二进制: {', '.join(extra)}")
-
-    for name in sorted(REQUIRED_BINARIES & found_bins):
-        p = runtime / name
-        size = p.stat().st_size
-        if size <= 0:
-            res["ok"] = False
-            res["errors"].append(f"二进制文件为空: {name}")
-        res["binaries"][name] = {"size": size, "sha256": sha256_file(p)}
-
-    for rel in REQUIRED_RUNTIME_PATHS:
-        target = runtime / rel
-        if not target.exists():
-            res["ok"] = False
-            res["errors"].append(f"缺少必需随包资源: {rel}")
-
-    # 校验私有用户数据未泄漏进运行时目录
-    data_dir = runtime / "Data"
-    if data_dir.is_dir():
-        leaked = [
-            str(p.relative_to(runtime))
-            for p in data_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in {".json", ".db", ".log", ".sqlite"}
-        ]
-        if leaked:
-            res["ok"] = False
-            res["errors"].append(f"检测到私有数据文件泄漏: {', '.join(leaked[:8])}")
+        return res
 
     # 校验 --module-check
     launcher = runtime / "LyricIsland.exe"
     if launcher.is_file():
-        proc = subprocess.run([str(launcher), "--module-check"], cwd=runtime, capture_output=True, text=True, timeout=20)
+        proc = subprocess.run(
+            [str(launcher), "--module-check"],
+            cwd=runtime,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
         res["module_check_exit"] = proc.returncode
         if proc.returncode != 0:
             res["ok"] = False
@@ -202,7 +119,7 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
             if missing_syms:
                 res["ok"] = False
                 res["errors"].append(f"dotisle_desktop.dll 缺少导出符号: {', '.join(missing_syms)}")
-        except Exception as exc:
+        except OSError as exc:
             res["ok"] = False
             res["errors"].append(f"加载 dotisle_desktop.dll 失败: {exc}")
 
@@ -212,7 +129,10 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
 def run_live_smoke(runtime: Path) -> dict[str, Any]:
     res: dict[str, Any] = {"ok": True, "errors": []}
     if os.name != "nt":
-        return {"ok": True, "skipped": "non-windows"}
+        return {
+            "ok": False,
+            "errors": [f"隔离冷启动实跑探针仅支持 Windows（当前平台: {sys.platform}），拒绝静默跳过"],
+        }
     with tempfile.TemporaryDirectory(prefix="dotisle-e2e-smoke-") as tmp:
         isolated = Path(tmp) / "DotIsle"
         shutil.copytree(runtime, isolated)
@@ -350,9 +270,7 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
         return h.hexdigest().upper()
 
     def parse_owner_repo(raw_val: str) -> str:
-        raw_val = (raw_val or "").strip().rstrip("/")
-        if raw_val.endswith(".git"):
-            raw_val = raw_val[:-4]
+        raw_val = (raw_val or "").strip().rstrip("/").removesuffix(".git")
         if "://" in raw_val:
             parts = [p for p in raw_val.split("/") if p]
             return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 2 else ""
@@ -431,7 +349,7 @@ def main() -> int:
     repo = Path(args.repo).resolve()
     report: dict[str, Any] = {
         "schema": "dotisle-cpp-e2e-v3.0",
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "timestamp_utc": datetime.now(UTC).isoformat(),
         "version": args.version,
         "repo": str(repo),
         "gates": {},

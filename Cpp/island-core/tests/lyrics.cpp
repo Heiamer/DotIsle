@@ -430,14 +430,14 @@ int testWordLinesBoundaryRegressions() {
             // 带标签 KRC: "歌\xE6 "、"歌\xC0\xAF" "A"、"歌\xED\xA0\x80" "A"、"歌\xF4\x90\x80\x80" "A"
             {
                 const std::string krcTrailingSpace = std::string("[0,1000]<0,500,0>") + std::string("歌\xE6 ", 5);
-                auto res = parseWordLines(krcTrailingSpace, "Krc");
-                CHECK(res.size() == 1);
-                CHECK(res[0].text == "歌");
-                CHECK(isValidUtf8(res[0].text));
-                CHECK(res[0].words.size() == 1);
-                CHECK(res[0].words[0].text == "歌 ");
-                CHECK(isValidUtf8(res[0].words[0].text));
-                CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
+                auto krcSpaceRes = parseWordLines(krcTrailingSpace, "Krc");
+                CHECK(krcSpaceRes.size() == 1);
+                CHECK(krcSpaceRes[0].text == "歌");
+                CHECK(isValidUtf8(krcSpaceRes[0].text));
+                CHECK(krcSpaceRes[0].words.size() == 1);
+                CHECK(krcSpaceRes[0].words[0].text == "歌 ");
+                CHECK(isValidUtf8(krcSpaceRes[0].words[0].text));
+                CHECK(isValidUtf8(serializeToEnhancedLrc(krcSpaceRes)));
             }
             {
                 const std::string krcEmbedded =
@@ -445,17 +445,17 @@ int testWordLinesBoundaryRegressions() {
                     "<200,200,0>" + std::string("歌\xED\xA0\x80" "B", 7) +
                     "<400,200,0>" + std::string("歌\xF4\x90\x80\x80" "C", 8) +
                     "<600,200,0>" + std::string("歌\xE6" "D", 5);
-                auto res = parseWordLines(krcEmbedded, "Krc");
-                CHECK(res.size() == 1);
-                CHECK(res[0].text == "歌A歌B歌C歌D");
-                CHECK(isValidUtf8(res[0].text));
-                CHECK(res[0].words.size() == 4);
-                CHECK(res[0].words[0].text == "歌A");
-                CHECK(res[0].words[1].text == "歌B");
-                CHECK(res[0].words[2].text == "歌C");
-                CHECK(res[0].words[3].text == "歌D");
-                for (const auto& w : res[0].words) CHECK(isValidUtf8(w.text));
-                CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
+                auto krcEmbRes = parseWordLines(krcEmbedded, "Krc");
+                CHECK(krcEmbRes.size() == 1);
+                CHECK(krcEmbRes[0].text == "歌A歌B歌C歌D");
+                CHECK(isValidUtf8(krcEmbRes[0].text));
+                CHECK(krcEmbRes[0].words.size() == 4);
+                CHECK(krcEmbRes[0].words[0].text == "歌A");
+                CHECK(krcEmbRes[0].words[1].text == "歌B");
+                CHECK(krcEmbRes[0].words[2].text == "歌C");
+                CHECK(krcEmbRes[0].words[3].text == "歌D");
+                for (const auto& w : krcEmbRes[0].words) CHECK(isValidUtf8(w.text));
+                CHECK(isValidUtf8(serializeToEnhancedLrc(krcEmbRes)));
             }
             // 带标签 YRC 与 YRC 降级 LRC 行
             {
@@ -463,30 +463,30 @@ int testWordLinesBoundaryRegressions() {
                     std::string("[0,1000](0,500,0)") + std::string("歌\xE6 ", 5) +
                     "(500,500,0)" + std::string("风\xC0\xAF" "A", 6) + "\n" +
                     "[00:02.00]" + std::string("月\xED\xA0\x80" "A", 7) + "\n";
-                auto res = parseWordLines(yrcEmbedded, "Yrc");
-                CHECK(res.size() == 2);
-                CHECK(res[0].text == "歌 风A");
-                CHECK(isValidUtf8(res[0].text));
-                CHECK(res[0].words.size() == 2);
-                CHECK(res[0].words[0].text == "歌 ");
-                CHECK(res[0].words[1].text == "风A");
-                CHECK(res[1].text == "月A");
-                CHECK(isValidUtf8(res[1].text));
-                CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
+                auto yrcEmbRes = parseWordLines(yrcEmbedded, "Yrc");
+                CHECK(yrcEmbRes.size() == 2);
+                CHECK(yrcEmbRes[0].text == "歌 风A");
+                CHECK(isValidUtf8(yrcEmbRes[0].text));
+                CHECK(yrcEmbRes[0].words.size() == 2);
+                CHECK(yrcEmbRes[0].words[0].text == "歌 ");
+                CHECK(yrcEmbRes[0].words[1].text == "风A");
+                CHECK(yrcEmbRes[1].text == "月A");
+                CHECK(isValidUtf8(yrcEmbRes[1].text));
+                CHECK(isValidUtf8(serializeToEnhancedLrc(yrcEmbRes)));
             }
             // 带标签 QRC 内嵌非法序列
             {
                 const std::string qrcEmbedded =
                     std::string("[0,1000]") + std::string("歌\xE6" "A", 5) + "(0,500)" +
                     std::string("风\xF4\x90\x80\x80" "B", 8) + "(500,500)";
-                auto res = parseWordLines(qrcEmbedded, "Qrc");
-                CHECK(res.size() == 1);
-                CHECK(res[0].text == "歌A风B");
-                CHECK(isValidUtf8(res[0].text));
-                CHECK(res[0].words.size() == 2);
-                CHECK(res[0].words[0].text == "歌A");
-                CHECK(res[0].words[1].text == "风B");
-                CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
+                auto qrcEmbRes = parseWordLines(qrcEmbedded, "Qrc");
+                CHECK(qrcEmbRes.size() == 1);
+                CHECK(qrcEmbRes[0].text == "歌A风B");
+                CHECK(isValidUtf8(qrcEmbRes[0].text));
+                CHECK(qrcEmbRes[0].words.size() == 2);
+                CHECK(qrcEmbRes[0].words[0].text == "歌A");
+                CHECK(qrcEmbRes[0].words[1].text == "风B");
+                CHECK(isValidUtf8(serializeToEnhancedLrc(qrcEmbRes)));
             }
             // LRC 正文内嵌非法序列（含合法字符 + 非法字节 + ASCII/空格）
             {
@@ -496,14 +496,14 @@ int testWordLinesBoundaryRegressions() {
                     "[00:03.00]" + std::string("歌\xC0\xAF" "A", 6) + "\n" +
                     "[00:04.00]" + std::string("歌\xED\xA0\x80\xF4\x90\x80\x80" "B", 11) + "\n" +
                     "[00:05.00]" + std::string("\xE6   \xC0\xAF", 6) + "\n";
-                auto res = parseLrcLines(lrcEmbedded);
-                CHECK(res.size() == 4);
-                CHECK(res[0].text == "歌");
-                CHECK(res[1].text == "歌A");
-                CHECK(res[2].text == "歌A");
-                CHECK(res[3].text == "歌B");
-                for (const auto& ln : res) CHECK(isValidUtf8(ln.text));
-                CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
+                auto lrcEmbRes = parseLrcLines(lrcEmbedded);
+                CHECK(lrcEmbRes.size() == 4);
+                CHECK(lrcEmbRes[0].text == "歌");
+                CHECK(lrcEmbRes[1].text == "歌A");
+                CHECK(lrcEmbRes[2].text == "歌A");
+                CHECK(lrcEmbRes[3].text == "歌B");
+                for (const auto& ln : lrcEmbRes) CHECK(isValidUtf8(ln.text));
+                CHECK(isValidUtf8(serializeToEnhancedLrc(lrcEmbRes)));
             }
             // 序列化路径兜底防御：即使外部手工构造含非法 UTF-8 的 LyricLine，输出仍保证合法 UTF-8
             {
