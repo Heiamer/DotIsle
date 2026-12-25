@@ -1,150 +1,30 @@
 """Real packaged runtime: Go owns the center and drives a desktop renderer."""
 import argparse
-import ctypes
-from ctypes import wintypes as w
 import json
 import os
 import subprocess
 import shutil
 import time
 from pathlib import Path
-from verify_pomodoro import Runtime
-
-kernel=ctypes.WinDLL('kernel32',use_last_error=True)
-kernel.CreateToolhelp32Snapshot.argtypes=[w.DWORD,w.DWORD]
-kernel.CreateToolhelp32Snapshot.restype=w.HANDLE
-kernel.CloseHandle.argtypes=[w.HANDLE]
-user=ctypes.WinDLL('user32',use_last_error=True)
-WindowCallback=ctypes.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
-user.EnumWindows.argtypes=[WindowCallback,w.LPARAM]
-user.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
-user.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
-user.GetClassNameW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
-user.IsWindowVisible.argtypes=[w.HWND]
-user.GetWindowRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
-user.GetWindowRgn.argtypes=[w.HWND,w.HANDLE]
-user.GetDpiForSystem.restype=w.UINT
-user.SetProcessDpiAwarenessContext.argtypes=[w.HANDLE]
-user.SetProcessDpiAwarenessContext(w.HANDLE(-4)) # Match the physical desktop region coordinates.
-gdi=ctypes.WinDLL('gdi32',use_last_error=True)
-gdi.CreateRectRgn.argtypes=[ctypes.c_int]*4
-gdi.CreateRectRgn.restype=w.HANDLE
-gdi.PtInRegion.argtypes=[w.HANDLE,ctypes.c_int,ctypes.c_int]
-gdi.DeleteObject.argtypes=[w.HANDLE]
-class Process(ctypes.Structure):
-    _fields_=[('size',w.DWORD),('usage',w.DWORD),('pid',w.DWORD),('heap',ctypes.c_size_t),('module',w.DWORD),('threads',w.DWORD),('parent',w.DWORD),('priority',w.LONG),('flags',w.DWORD),('name',w.WCHAR*260)]
-class Module(ctypes.Structure):
-    _fields_=[('size',w.DWORD),('id',w.DWORD),('pid',w.DWORD),('globalUse',w.DWORD),('use',w.DWORD),('base',ctypes.c_void_p),('bytes',w.DWORD),('handle',w.HMODULE),('name',w.WCHAR*256),('path',w.WCHAR*260)]
-for name, record in [('Process32FirstW',Process),('Process32NextW',Process),('Module32FirstW',Module),('Module32NextW',Module)]:
-    fn=getattr(kernel,name);fn.argtypes=[w.HANDLE,ctypes.POINTER(record)];fn.restype=w.BOOL
-
-def snapshot(flag,pid,record,prefix):
-    handle=kernel.CreateToolhelp32Snapshot(flag,pid)
-    if handle==ctypes.c_void_p(-1).value: return []
-    try:
-        row=record();row.size=ctypes.sizeof(row);items=[]
-        more=getattr(kernel,prefix+'FirstW')(handle,ctypes.byref(row))
-        while more:
-            items.append({name:getattr(row,name) for name in ('pid','name')+(('parent',) if record is Process else ())})
-            more=getattr(kernel,prefix+'NextW')(handle,ctypes.byref(row))
-        return items
-    finally: kernel.CloseHandle(handle)
-
-def children(app):
-    return [p for p in snapshot(2,0,Process,'Process32') if p['parent']==app.process.pid]
-
-def widget_windows(pid):
-    windows=[]
-    @WindowCallback
-    def collect(hwnd,_):
-        owner=w.DWORD()
-        user.GetWindowThreadProcessId(hwnd,ctypes.byref(owner))
-        if owner.value==pid and user.IsWindowVisible(hwnd):
-            title=ctypes.create_unicode_buffer(256)
-            user.GetWindowTextW(hwnd,title,len(title))
-            if title.value == 'DotIsle Allegro Canvas': windows.append(hwnd)
-        return True
-    user.EnumWindows(collect,0)
-    return windows
-
-
-def widget_coverage(pid, points):
-    # The current host batches widgets in one real HWND per occupied display.
-    # Probe its actual input region so a blank canvas or missing slot cannot pass.
-    covered=[False]*len(points)
-    for hwnd in widget_windows(pid):
-        bounds=w.RECT()
-        region=gdi.CreateRectRgn(0,0,0,0)
-        if not region:
-            continue
-        try:
-            if user.GetWindowRect(hwnd,ctypes.byref(bounds)) and user.GetWindowRgn(hwnd,region)>1:
-                for i,(x,y) in enumerate(points):
-                    covered[i] |= bool(gdi.PtInRegion(region,x-bounds.left,y-bounds.top))
-        finally:
-            gdi.DeleteObject(region)
-    return covered
-
-
-def real_center_window(pid):
-    matches=[]
-    @WindowCallback
-    def collect(hwnd,_):
-        owner=w.DWORD()
-        user.GetWindowThreadProcessId(hwnd,ctypes.byref(owner))
-        if owner.value==pid and user.IsWindowVisible(hwnd):
-            title=ctypes.create_unicode_buffer(256)
-            cls=ctypes.create_unicode_buffer(256)
-            user.GetWindowTextW(hwnd,title,len(title))
-            user.GetClassNameW(hwnd,cls,len(cls))
-            if title.value.startswith('点屿 · 控制中心') and cls.value and cls.value!='#32770':
-                matches.append(hwnd)
-        return True
-    user.EnumWindows(collect,0)
-    return bool(matches)
-
-def wait(predicate,label,seconds=35):
-    deadline=time.monotonic()+seconds
-    while time.monotonic()<deadline:
-        result=predicate()
-        if result: return result
-        time.sleep(.1)
-    raise AssertionError('Timed out: '+label)
-
-_WORKER_CACHE={}
-
-def is_lyrics_worker(pid):
-    if pid not in _WORKER_CACHE:
-        try:
-            cmd=subprocess.check_output(
-                ['powershell','-NoProfile','-Command',f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine'],
-                encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW,timeout=5)
-            _WORKER_CACHE[pid]='--lyrics-worker' in cmd
-        except Exception:
-            _WORKER_CACHE[pid]=False
-    return _WORKER_CACHE[pid]
-
-def center_children(app):
-    return [p for p in children(app) if p['name']=='LyricIsland.Center.exe' and not is_lyrics_worker(p['pid'])]
-
-def host(app):
-    centers=center_children(app)
-    if len(centers)!=1: return None
-    pid=centers[0]['pid']
-    workers=[p['pid'] for p in snapshot(2,0,Process,'Process32')
-             if p['parent']==pid and p['name']=='LyricIsland.Center.exe']
-    # Earlier packages loaded the renderer directly in the center.
-    for owner in workers or [pid]:
-        names={m['name'].lower() for m in snapshot(0x18,owner,Module,'Module32')}
-        if 'dotisle_desktop.dll' in names:
-            return owner
-    return None
-
-def stop(app):
-    if app.process is not None and app.process.poll() is None:
-        assert app.request('prepareUpdateExit')['success']
-        app.process.wait(timeout=20)
-    app.stop()
+from e2e_harness import (  # noqa: F401
+    Module,
+    Process,
+    Runtime,
+    WindowCallback,
+    center_children,
+    children,
+    gdi,
+    host,
+    is_lyrics_worker,
+    kernel,
+    real_center_window,
+    snapshot,
+    stop,
+    user,
+    wait,
+    widget_coverage,
+    widget_windows,
+)
 
 def run(args):
     app=Runtime(args.runtime,args.scratch/'data')

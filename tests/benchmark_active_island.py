@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 from benchmark_idle_reminders import sample
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 
 def run(runtime, root, scenario, material, seconds, *, lyric_glow=None):

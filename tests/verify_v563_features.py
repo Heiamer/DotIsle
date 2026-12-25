@@ -17,7 +17,7 @@ import time
 import traceback
 import uuid
 
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime, detect_runtime_version, write_consent_json
 
 EXPECTED_CRYSTAL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
 EXPECTED_ROOT_BINARIES = {
@@ -96,20 +96,11 @@ def run(args):
         os.environ["DOTISLE_FORCE_GSMTC_UNAVAILABLE"] = "1"
         app = Runtime(args.binary_dir, work_root / "data")
         app.data.mkdir(parents=True, exist_ok=True)
-        disclaimer = (args.source_dir / "Go" / "settings-center" / "consent" / "disclaimer.zh-CN.txt").read_text(encoding="utf-8")
-        runtime_files = args.binary_dir / "Assets" / "RuntimeFiles.json"
-        app_version = json.loads(runtime_files.read_text(encoding="utf-8"))["version"] if runtime_files.is_file() else "5.6.4"
-        (app.data / "consent.json").write_text(
-            json.dumps(
-                {
-                    "appVersion": app_version,
-                    "revision": "2026-11-17.1",
-                    "sha256": hashlib.sha256(disclaimer.encode()).hexdigest(),
-                    "accepted": True,
-                    "acceptedAtUnix": int(time.time()),
-                }
-            ),
-            encoding="utf-8",
+        app_version = detect_runtime_version(args.binary_dir, fallback="5.6.4")
+        write_consent_json(
+            app.data,
+            app_version=app_version,
+            disclaimer_path=args.source_dir / "Go" / "settings-center" / "consent" / "disclaimer.zh-CN.txt",
         )
         settings = {
             "AutoStart": False,

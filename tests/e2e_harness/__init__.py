@@ -1,0 +1,100 @@
+"""Shared Python E2E test harness for DotIsle.
+
+Centralizes Windows Named Pipe IPC clients, canonical consent.json fixtures,
+local HTTP mock update server, polling wait helpers, strict directory cleanup,
+and Win32 runtime/window inspection utilities.
+"""
+
+from __future__ import annotations
+
+from .consent import (
+    CONSENT_REVISION,
+    DEFAULT_DISCLAIMER_PATH,
+    DEFAULT_ISOLATED_SETTINGS,
+    build_consent_payload,
+    default_isolated_settings,
+    detect_runtime_version,
+    load_disclaimer_text,
+    write_consent_json,
+    write_isolated_settings,
+)
+from .mock_update import MockUpdateFeed
+from .pipe import (
+    TEST_PIPE_PREFIX,
+    PipeTransport,
+    WindowsNamedPipeClient,
+    build_isolated_env,
+    make_test_pipe_name,
+    validate_test_pipe_name,
+    wait_pipe_request,
+)
+from .polling import (
+    configure_utf8_io,
+    sha256_bytes,
+    sha256_file,
+    strict_rmtree,
+    wait_until,
+)
+from .runtime import (
+    Module,
+    Process,
+    Runtime,
+    WindowCallback,
+    center_children,
+    children,
+    gdi,
+    host,
+    is_lyrics_worker,
+    kernel,
+    native,
+    real_center_window,
+    snapshot,
+    stop,
+    user,
+    wait,
+    widget_coverage,
+    widget_windows,
+)
+
+__all__ = [
+    "CONSENT_REVISION",
+    "DEFAULT_DISCLAIMER_PATH",
+    "DEFAULT_ISOLATED_SETTINGS",
+    "TEST_PIPE_PREFIX",
+    "MockUpdateFeed",
+    "Module",
+    "PipeTransport",
+    "Process",
+    "Runtime",
+    "WindowCallback",
+    "WindowsNamedPipeClient",
+    "build_consent_payload",
+    "build_isolated_env",
+    "center_children",
+    "children",
+    "configure_utf8_io",
+    "default_isolated_settings",
+    "detect_runtime_version",
+    "gdi",
+    "host",
+    "is_lyrics_worker",
+    "kernel",
+    "load_disclaimer_text",
+    "make_test_pipe_name",
+    "native",
+    "real_center_window",
+    "sha256_bytes",
+    "sha256_file",
+    "snapshot",
+    "stop",
+    "strict_rmtree",
+    "user",
+    "validate_test_pipe_name",
+    "wait",
+    "wait_pipe_request",
+    "wait_until",
+    "widget_coverage",
+    "widget_windows",
+    "write_consent_json",
+    "write_isolated_settings",
+]

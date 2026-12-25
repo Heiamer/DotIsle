@@ -1,6 +1,6 @@
 """Check source switching and persistence through an isolated native pipe."""
 import argparse,json
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 def run(args):
  app=Runtime(args.runtime,args.scratch);report={"success":False,"checks":[]}

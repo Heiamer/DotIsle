@@ -7,8 +7,8 @@ from pathlib import Path
 import uuid
 import time
 
-from verify_pomodoro import Runtime
-from verify_unified_center import WindowCallback, stop, user, wait
+from e2e_harness import Runtime
+from e2e_harness import WindowCallback, stop, user, wait
 
 user.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
 user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
