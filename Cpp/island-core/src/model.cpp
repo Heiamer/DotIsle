@@ -5,6 +5,8 @@
 #include "fullscreen_guard.h"
 #include "config_backup.h"
 #include "settings_merge.h"
+#include "hotkey_engine.h"
+#include "usb_system_win32.h"
 #include <shellapi.h>
 #include "renderer.h"
 #include "media.h"
@@ -808,6 +810,131 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
     return true;
 }
 
+static hotkey_engine::HotkeyConfigMap hotkeyConfigFromSettings(const Object& config) {
+    auto cfg = hotkey_engine::HotkeyConfigMap::defaults();
+    if (auto raw = config.TryLookup(L"IslandHotkeys"); raw && raw.ValueType() == JsonValueType::Object) {
+        auto obj = raw.GetObject();
+        for (const auto& meta : hotkey_engine::kActionTable) {
+            const auto keyW = winrt::to_hstring(meta.id);
+            if (auto v = obj.TryLookup(keyW); v && v.ValueType() == JsonValueType::String) {
+                cfg.set(meta.action, winrt::to_string(v.GetString()));
+            }
+        }
+    }
+    auto validation = hotkey_engine::validateBindings(cfg);
+    return validation.ok ? validation.canonicalConfig : hotkey_engine::HotkeyConfigMap::defaults();
+}
+
+static Object hotkeyConfigToJson(const hotkey_engine::HotkeyConfigMap& cfg) {
+    Object o;
+    for (const auto& meta : hotkey_engine::kActionTable) {
+        o.SetNamedValue(winrt::to_hstring(meta.id), str(winrt::to_hstring(cfg.get(meta.action))));
+    }
+    return o;
+}
+
+static Object hotkeyReportToJson(const hotkey_engine::HotkeyConfigMap& cfg,
+                                 const hotkey_engine::HotkeyRegistrationReport& rep) {
+    Object root;
+    root.SetNamedValue(L"bindings", hotkeyConfigToJson(cfg));
+    root.SetNamedValue(L"revision", num(static_cast<double>(rep.revision)));
+    root.SetNamedValue(L"allSucceeded", flag(rep.allSucceeded));
+    root.SetNamedValue(L"registeredCount", num(static_cast<double>(rep.registeredCount)));
+    root.SetNamedValue(L"disabledCount", num(static_cast<double>(rep.disabledCount)));
+    root.SetNamedValue(L"failedCount", num(static_cast<double>(rep.failedCount)));
+    if (!rep.errorCode.empty()) root.SetNamedValue(L"errorCode", str(winrt::to_hstring(rep.errorCode)));
+    if (!rep.conflictHotkeyId.empty()) root.SetNamedValue(L"conflictHotkeyId", str(winrt::to_hstring(rep.conflictHotkeyId)));
+    if (!rep.messageZh.empty()) root.SetNamedValue(L"message", str(winrt::to_hstring(rep.messageZh)));
+    Array entries;
+    for (const auto& e : rep.entries) {
+        Object eo;
+        eo.SetNamedValue(L"actionId", str(winrt::to_hstring(e.actionId)));
+        eo.SetNamedValue(L"win32Id", num(static_cast<double>(e.win32Id)));
+        eo.SetNamedValue(L"hotkey", str(winrt::to_hstring(e.canonicalHotkey)));
+        eo.SetNamedValue(L"status", str(winrt::to_hstring(hotkey_engine::registrationStatusString(e.status))));
+        eo.SetNamedValue(L"systemError", num(static_cast<double>(e.systemError)));
+        eo.SetNamedValue(L"conflictHotkeyId", str(winrt::to_hstring(e.conflictHotkeyId)));
+        eo.SetNamedValue(L"message", str(winrt::to_hstring(e.messageZh)));
+        entries.Append(eo);
+    }
+    root.SetNamedValue(L"entries", entries);
+    return root;
+}
+
+static hotkey_engine::HotkeyRegistrationReport applyHotkeysOnHost(
+    Settings& server, HWND window, const hotkey_engine::HotkeyConfigMap& cfg,
+    const std::string& quickHotkey, bool rollbackOnFailure) {
+    auto req = std::make_shared<Settings::HotkeyApplyRequest>();
+    req->config = cfg;
+    req->externalQuickHotkey = quickHotkey;
+    req->rollbackOnFailure = rollbackOnFailure;
+    auto fut = req->result.get_future();
+    server.pendingHotkeyApply.store(req);
+    PostMessageW(window, Settings::hotkeysChanged, 0, 0);
+    if (server.wake.value) SetEvent(server.wake.value);
+    if (fut.wait_for(std::chrono::milliseconds(1500)) == std::future_status::ready) {
+        return fut.get();
+    }
+    server.pendingHotkeyApply.exchange(nullptr);
+    hotkey_engine::HotkeyRegistrationReport timeoutRep{};
+    timeoutRep.allSucceeded = false;
+    timeoutRep.errorCode = "HOTKEY_APPLY_TIMEOUT";
+    timeoutRep.messageZh = "等待主窗口应用热键超时";
+    return timeoutRep;
+}
+
+static Object usbDriveToJson(const usb_system::RemovableDriveInfo& d) {
+    Object o;
+    std::string letterStr = d.driveLetter ? std::string(1, d.driveLetter) : std::string{};
+    o.SetNamedValue(L"driveLetter", str(winrt::to_hstring(letterStr)));
+    o.SetNamedValue(L"rootPath", str(winrt::to_hstring(d.rootPath)));
+    o.SetNamedValue(L"volumeLabel", str(winrt::to_hstring(d.volumeLabel)));
+    o.SetNamedValue(L"deviceInstanceId", str(winrt::to_hstring(d.deviceInstanceId)));
+    o.SetNamedValue(L"busType", str(winrt::to_hstring(d.busType)));
+    o.SetNamedValue(L"totalBytes", num(static_cast<double>(d.totalBytes)));
+    o.SetNamedValue(L"freeBytes", num(static_cast<double>(d.freeBytes)));
+    o.SetNamedValue(L"isRemovable", flag(d.isRemovable));
+    o.SetNamedValue(L"isSystemDrive", flag(d.isSystemDrive));
+    o.SetNamedValue(L"ejectable", flag(d.ejectable));
+    return o;
+}
+
+static void writeUsbActionResultToJson(const usb_system::UsbActionResult& r, const Object& out) {
+    out.SetNamedValue(L"success", flag(r.ok));
+    out.SetNamedValue(L"drive", str(winrt::to_hstring(r.driveRoot)));
+    out.SetNamedValue(L"method", str(winrt::to_hstring(r.method)));
+    if (!r.errorCode.empty()) out.SetNamedValue(L"errorCode", str(winrt::to_hstring(r.errorCode)));
+    out.SetNamedValue(L"systemError", num(static_cast<double>(r.systemError)));
+    if (r.vetoType != 0) out.SetNamedValue(L"vetoType", num(static_cast<double>(r.vetoType)));
+    if (!r.vetoName.empty()) out.SetNamedValue(L"vetoName", str(winrt::to_hstring(r.vetoName)));
+    out.SetNamedValue(L"message", str(winrt::to_hstring(r.messageZh)));
+}
+
+static Object toggleStatusToJson(const usb_system::SystemToggleStatus& st) {
+    Object o;
+    o.SetNamedValue(L"target", str(winrt::to_hstring(usb_system::toggleKindId(st.kind))));
+    o.SetNamedValue(L"label", str(winrt::to_hstring(usb_system::toggleKindLabelZh(st.kind))));
+    o.SetNamedValue(L"supported", flag(st.supported));
+    o.SetNamedValue(L"available", flag(st.available));
+    o.SetNamedValue(L"enabled", st.enabled.has_value() ? flag(*st.enabled) : nil());
+    o.SetNamedValue(L"state", str(winrt::to_hstring(st.state)));
+    if (!st.errorCode.empty()) o.SetNamedValue(L"errorCode", str(winrt::to_hstring(st.errorCode)));
+    o.SetNamedValue(L"systemError", num(static_cast<double>(st.systemError)));
+    if (!st.messageZh.empty()) o.SetNamedValue(L"message", str(winrt::to_hstring(st.messageZh)));
+    return o;
+}
+
+static void writeToggleResultToJson(const usb_system::SystemToggleResult& r, const Object& out) {
+    out.SetNamedValue(L"success", flag(r.ok));
+    out.SetNamedValue(L"target", str(winrt::to_hstring(r.target)));
+    out.SetNamedValue(L"previousEnabled", r.previousEnabled.has_value() ? flag(*r.previousEnabled) : nil());
+    out.SetNamedValue(L"currentEnabled", r.currentEnabled.has_value() ? flag(*r.currentEnabled) : nil());
+    out.SetNamedValue(L"state", str(winrt::to_hstring(r.state)));
+    if (!r.errorCode.empty()) out.SetNamedValue(L"errorCode", str(winrt::to_hstring(r.errorCode)));
+    out.SetNamedValue(L"systemError", num(static_cast<double>(r.systemError)));
+    out.SetNamedValue(L"message", str(winrt::to_hstring(r.messageZh)));
+}
+
 Model::Model(Settings& settings,HWND host) : server(settings),window(host),config(defaults()) {
     wchar_t exe[32768]{};
     GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
@@ -827,6 +954,11 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     }
     imAggregator.configure(imConfigFromSettings(config));
     server.mediaPolicy.store(policyOf(config));
+    {
+        std::scoped_lock lock(server.hotkeyLock);
+        server.desiredHotkeys = hotkeyConfigFromSettings(config);
+        server.desiredQuickHotkey = winrt::to_string(field(config, L"QuickReminderHotkey"));
+    }
     if (server.media && !testPipe()) {
         try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
         catch (const wchar_t* message) { error = message; }
@@ -1245,6 +1377,11 @@ bool Model::reloadSettings(Text* outError) {
     }
     if (server.media && !testPipe()) {
         try { binding.change(Shortcut::parse(field(config, L"QuickReminderHotkey"))); } catch (...) {}
+    }
+    {
+        const auto reloadedHotkeys = hotkeyConfigFromSettings(config);
+        const auto reloadedQuick = winrt::to_string(field(config, L"QuickReminderHotkey"));
+        applyHotkeysOnHost(server, window, reloadedHotkeys, reloadedQuick, false);
     }
     refreshWidgetSources();
     markStateChanged();
@@ -2283,6 +2420,16 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"settings",centerSettings);
     state.SetNamedValue(L"quickHotkey",config.Lookup(L"QuickReminderHotkey"));
     state.SetNamedValue(L"quickHotkeyActive",flag(binding.active()));
+    {
+        hotkey_engine::HotkeyConfigMap curCfg;
+        hotkey_engine::HotkeyRegistrationReport curRep;
+        {
+            std::scoped_lock lock(server.hotkeyLock);
+            curCfg = server.desiredHotkeys;
+            curRep = server.hotkeyReport;
+        }
+        state.SetNamedValue(L"islandHotkeys", hotkeyReportToJson(curCfg, curRep));
+    }
     if (testPipe()) state.SetNamedValue(L"mutedCueCount",num(mutedCues));
     state.SetNamedValue(L"displays",monitors);
     state.SetNamedValue(L"islandEnabled",flag(enabled));
@@ -4093,6 +4240,143 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
         }
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
+    } else if (command==L"hotkeyStatus") {
+        hotkey_engine::HotkeyConfigMap curCfg;
+        hotkey_engine::HotkeyRegistrationReport curRep;
+        {
+            std::scoped_lock lock(server.hotkeyLock);
+            curCfg = server.desiredHotkeys;
+            curRep = server.hotkeyReport;
+        }
+        response.SetNamedValue(L"islandHotkeys", hotkeyReportToJson(curCfg, curRep));
+    } else if (command==L"hotkeyUpdate" || command==L"hotkeyReset") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        const auto prevCfg = hotkeyConfigFromSettings(config);
+        auto nextCfg = (command == L"hotkeyReset") ? hotkey_engine::HotkeyConfigMap::defaults() : prevCfg;
+        const std::string quickKey = winrt::to_string(field(config, L"QuickReminderHotkey"));
+        if (command == L"hotkeyUpdate") {
+            if (auto bVal = value.TryLookup(L"bindings"); bVal && bVal.ValueType() == JsonValueType::Object) {
+                auto bObj = bVal.GetObject();
+                for (auto pair : bObj) {
+                    const std::string actKey = winrt::to_string(pair.Key());
+                    auto act = hotkey_engine::parseActionId(actKey);
+                    if (!act) {
+                        response.SetNamedValue(L"success", flag(false));
+                        response.SetNamedValue(L"errorCode", str(L"UNKNOWN_ACTION"));
+                        response.SetNamedValue(L"message", str(L"未知的热键动作 ID"));
+                        return;
+                    }
+                    if (!pair.Value() || pair.Value().ValueType() != JsonValueType::String) {
+                        response.SetNamedValue(L"success", flag(false));
+                        response.SetNamedValue(L"errorCode", str(L"INVALID_FIELD_TYPE"));
+                        response.SetNamedValue(L"message", str(L"热键值必须为字符串"));
+                        return;
+                    }
+                    nextCfg.set(*act, winrt::to_string(pair.Value().GetString()));
+                }
+            } else {
+                const std::string actKey = winrt::to_string(field(value, L"action"));
+                auto act = hotkey_engine::parseActionId(actKey);
+                if (!act) {
+                    response.SetNamedValue(L"success", flag(false));
+                    response.SetNamedValue(L"errorCode", str(L"UNKNOWN_ACTION"));
+                    response.SetNamedValue(L"message", str(L"缺少有效的热键动作 ID（action 或 bindings）"));
+                    return;
+                }
+                auto hkVal = value.TryLookup(L"hotkey");
+                if (!hkVal || hkVal.ValueType() != JsonValueType::String) {
+                    response.SetNamedValue(L"success", flag(false));
+                    response.SetNamedValue(L"errorCode", str(L"INVALID_FIELD_TYPE"));
+                    response.SetNamedValue(L"message", str(L"hotkey 字段必须为字符串（空字符串表示禁用）"));
+                    return;
+                }
+                nextCfg.set(*act, winrt::to_string(hkVal.GetString()));
+            }
+        }
+        const auto validation = hotkey_engine::validateBindings(nextCfg, quickKey);
+        if (!validation.ok) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(validation.errorCode)));
+            if (!validation.actionId.empty()) response.SetNamedValue(L"actionId", str(winrt::to_hstring(validation.actionId)));
+            if (!validation.conflictActionId.empty()) response.SetNamedValue(L"conflictHotkeyId", str(winrt::to_hstring(validation.conflictActionId)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(validation.messageZh)));
+            return;
+        }
+        const auto report = applyHotkeysOnHost(server, window, validation.canonicalConfig, quickKey, true);
+        if (!report.allSucceeded) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(report.errorCode)));
+            if (!report.conflictHotkeyId.empty()) response.SetNamedValue(L"conflictHotkeyId", str(winrt::to_hstring(report.conflictHotkeyId)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(report.messageZh)));
+            response.SetNamedValue(L"islandHotkeys", hotkeyReportToJson(prevCfg, report));
+            return;
+        }
+        auto next = Object::Parse(config.Stringify());
+        next.SetNamedValue(L"IslandHotkeys", hotkeyConfigToJson(validation.canonicalConfig));
+        try {
+            saveSettings(next);
+        } catch (...) {
+            applyHotkeysOnHost(server, window, prevCfg, quickKey, false);
+            throw;
+        }
+        config = next;
+        centerSettings = nullptr;
+        markStateChanged();
+        response.SetNamedValue(L"islandHotkeys", hotkeyReportToJson(validation.canonicalConfig, report));
+        response.SetNamedValue(L"message", str(command == L"hotkeyReset" ? L"全局热键已恢复默认" : L"全局热键已更新"));
+    } else if (command==L"usbList") {
+        auto dispatcher = usb_system::makeWin32UsbDispatcher();
+        auto drives = dispatcher.listRemovableDrives();
+        Array arr;
+        for (const auto& d : drives) arr.Append(usbDriveToJson(d));
+        response.SetNamedValue(L"drives", arr);
+        response.SetNamedValue(L"count", num(static_cast<double>(drives.size())));
+    } else if (command==L"usbEject" || command==L"usbOpen") {
+        std::string driveStr;
+        if (payload && payload.ValueType() == JsonValueType::String) {
+            driveStr = winrt::to_string(payload.GetString());
+        } else {
+            driveStr = winrt::to_string(field(value, L"drive"));
+        }
+        auto dispatcher = usb_system::makeWin32UsbDispatcher();
+        auto res = (command == L"usbEject") ? dispatcher.eject(driveStr) : dispatcher.openDrive(driveStr);
+        writeUsbActionResultToJson(res, response);
+    } else if (command==L"systemToggleStatus") {
+        auto dispatcher = usb_system::makeWin32SystemToggleDispatcher();
+        const auto targetW = field(value, L"target");
+        if (!targetW.empty()) {
+            auto parsed = usb_system::parseSystemToggleTarget(winrt::to_string(targetW));
+            if (!parsed) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"errorCode", str(L"INVALID_TARGET"));
+                response.SetNamedValue(L"message", str(L"不支持的系统开关目标"));
+                return;
+            }
+            response.SetNamedValue(L"toggle", toggleStatusToJson(dispatcher.query(*parsed)));
+        } else {
+            Array arr;
+            for (const auto& st : dispatcher.queryAll()) {
+                arr.Append(toggleStatusToJson(st));
+            }
+            response.SetNamedValue(L"toggles", arr);
+        }
+    } else if (command==L"systemToggle") {
+        const std::string target = winrt::to_string(field(value, L"target"));
+        std::string mode = winrt::to_string(field(value, L"action"));
+        if (mode.empty()) {
+            if (auto en = value.TryLookup(L"enabled"); en && en.ValueType() == JsonValueType::Boolean) {
+                mode = en.GetBoolean() ? "enable" : "disable";
+            } else {
+                mode = "toggle";
+            }
+        }
+        auto dispatcher = usb_system::makeWin32SystemToggleDispatcher();
+        auto res = dispatcher.execute(target, mode);
+        if (res.ok && res.target == "micMute" && res.currentEnabled.has_value()) {
+            metrics.micMuted = *res.currentEnabled;
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
+        }
+        writeToggleResultToJson(res, response);
     } else if (command==L"focusResume") session(false,value,response);
     else if (command==L"focusResumeDismiss") resume = nullptr;
     else if (command==L"osdPreview" || command==L"notificationPreview" || command==L"devicePreview") preview(command,value);

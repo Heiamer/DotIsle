@@ -590,6 +590,28 @@ struct Host {
     }
 
     bool shelfDropTargetHover = false;
+    std::unique_ptr<hotkey_engine::HotkeyRuntimeManager> hotkeyManager;
+    bool demoTrackHotkeyRegistered = false;
+
+    void applyPendingHotkeys() {
+        auto req = settings.pendingHotkeyApply.exchange(nullptr);
+        if (!req) return;
+        hotkey_engine::HotkeyRegistrationReport report{};
+        if (hotkeyManager) {
+            report = hotkeyManager->applyConfig(req->config, req->externalQuickHotkey, req->rollbackOnFailure);
+            std::scoped_lock lock(settings.hotkeyLock);
+            settings.desiredHotkeys = hotkeyManager->activeConfig();
+            settings.hotkeyReport = hotkeyManager->report();
+            settings.hotkeyReportRevision.store(settings.hotkeyReport.revision, std::memory_order_release);
+        } else {
+            report.allSucceeded = false;
+            report.errorCode = "HOST_NOT_READY";
+            report.messageZh = "宿主窗口尚未就绪";
+        }
+        try {
+            req->result.set_value(std::move(report));
+        } catch (...) {}
+    }
     bool sysDragActive = false;
     bool sysDragRejected = false;
     bool topDragReady = false;
@@ -1651,6 +1673,9 @@ struct Host {
                 host->fullscreenDirty = true;
                 host->lockKeysDirty = true;
                 return 0;
+            case Settings::hotkeysChanged:
+                host->applyPendingHotkeys();
+                return 0;
             case WM_WTSSESSION_CHANGE:
                 if (key == WTS_SESSION_LOCK) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -1979,12 +2004,51 @@ struct Host {
             frame.progress = frame.duration = 0;
             media->start(window,settings);
         }
-        for (int id=1; id<=5; ++id) {
-            if (media && id==2) continue;
-            if (!RegisterHotKey(window,id,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F6+id))
-                std::fprintf(stderr,"Hotkey Ctrl+Alt+F%d unavailable\n",id+6);
+        hotkeyManager = std::make_unique<hotkey_engine::HotkeyRuntimeManager>(
+            [this](int win32Id, uint32_t mods, uint32_t vk, uint32_t& outSysErr) -> bool {
+                if (RegisterHotKey(window, win32Id, static_cast<UINT>(mods), static_cast<UINT>(vk)) != FALSE) {
+                    outSysErr = 0;
+                    return true;
+                }
+                outSysErr = static_cast<uint32_t>(GetLastError());
+                return false;
+            },
+            [this](int win32Id) -> bool {
+                return UnregisterHotKey(window, win32Id) != FALSE;
+            });
+        {
+            hotkey_engine::HotkeyConfigMap initialHotkeys;
+            std::string initialQuick;
+            {
+                std::scoped_lock lock(settings.hotkeyLock);
+                initialHotkeys = settings.desiredHotkeys;
+                initialQuick = settings.desiredQuickHotkey;
+            }
+            const auto report = hotkeyManager->applyConfig(initialHotkeys, initialQuick, false);
+            {
+                std::scoped_lock lock(settings.hotkeyLock);
+                settings.desiredHotkeys = hotkeyManager->activeConfig();
+                settings.hotkeyReport = report;
+                settings.hotkeyReportRevision.store(report.revision, std::memory_order_release);
+            }
+            for (const auto& entry : report.entries) {
+                if (entry.status == hotkey_engine::RegistrationStatus::Conflict ||
+                    entry.status == hotkey_engine::RegistrationStatus::Failed) {
+                    std::fprintf(stderr, "Hotkey %s (%s) unavailable (err=%u)\n",
+                                 entry.actionId.c_str(), entry.canonicalHotkey.c_str(),
+                                 static_cast<unsigned>(entry.systemError));
+                }
+            }
         }
-        std::printf("pipe=%ls Ctrl+Alt+F7 tier, %sF9 suspend, F10 dual, F11 exit\n",settings.name.c_str(),media ? "live media, " : "F8 track, ");
+        if (!media) {
+            demoTrackHotkeyRegistered = RegisterHotKey(window, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8) != FALSE;
+            if (!demoTrackHotkeyRegistered) std::fprintf(stderr, "Hotkey Ctrl+Alt+F8 unavailable\n");
+        }
+        std::printf("pipe=%ls hotkeys initialized (%zu registered, %zu disabled, %zu failed)\n",
+                    settings.name.c_str(),
+                    hotkeyManager->report().registeredCount,
+                    hotkeyManager->report().disabledCount,
+                    hotkeyManager->report().failedCount);
         std::fflush(stdout);
     }
 
@@ -2025,7 +2089,14 @@ struct Host {
             }
             trayIcon.reset();
             WTSUnRegisterSessionNotification(window);
-            for (int id=1; id<=5; ++id) UnregisterHotKey(window,id);
+            if (hotkeyManager) {
+                hotkeyManager->unregisterAll();
+                hotkeyManager.reset();
+            }
+            if (demoTrackHotkeyRegistered) {
+                UnregisterHotKey(window, 2);
+                demoTrackHotkeyRegistered = false;
+            }
             DestroyWindow(window);
             UnregisterClassW(L"DotIsle.Core.Poc",GetModuleHandleW(nullptr));
         }
