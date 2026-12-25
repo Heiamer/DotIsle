@@ -70,7 +70,7 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
         "CalendarSources":[],
         "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
-        "DesktopWidgets":[],
+        "DesktopWidgets":[],"DesktopWidgetSizes":{},
         "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
         "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
@@ -92,7 +92,7 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "FileShelfEnabled":true,"FileShelfMaxItems":24,
         "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
         "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
-        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Gap":8,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
+        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Gap":8,"Lock":false,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
         "MusicCustomLayout":{"version":1,"enabled":false,"alignment":0,"gap":8,"coverSize":56,"showCover":true,"modules":[{"kind":"header","visible":true},{"kind":"lyrics","visible":true},{"kind":"translation","visible":true},{"kind":"status","visible":true},{"kind":"progress","visible":true},{"kind":"controls","visible":true}],"controls":[9,16,3,4,5,6,7],"transportTheme":"Layered","barStyle":"Normal","thumbStyle":"Pill","thumbEnabled":false,"thumbSpin":false},
         "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
         "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
@@ -336,6 +336,25 @@ inline void migrateMediaFields(backup::JsonValue &config,
   sanitizeKey("LocalFolders", true, 32767);
 }
 
+// Bounded recursive partial object merge: merges incoming partial patch into
+// existing object in-place without clobbering sibling nested keys (such as
+// taskbar.noLyricDisplay.{searching,instrumental,notFound,customText,hideSearchingHint}).
+inline void mergePartialObject(backup::JsonValue &existing,
+                               const backup::JsonValue &incoming,
+                               int depth = 0) {
+  if (!existing.isObject() || !incoming.isObject()) return;
+  if (depth >= kMaxSettingsMergeDepth) return;
+  auto &dstObj = existing.asObject();
+  for (const auto &[k, v] : incoming.asObject()) {
+    auto it = dstObj.find(k);
+    if (it != dstObj.end() && it->second.isObject() && v.isObject()) {
+      mergePartialObject(it->second, v, depth + 1);
+    } else {
+      dstObj[k] = v;
+    }
+  }
+}
+
 inline void sanitizeMotionObject(backup::JsonValue &config,
                                  const backup::JsonValue &defaultsObj) {
   if (!config.isObject() || !defaultsObj.isObject()) return;
@@ -347,9 +366,61 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
   auto mIt = obj.find("Motion");
   if (mIt == obj.end() || !mIt->second.isObject()) {
     obj["Motion"] = defMotion;
-    return;
+    mIt = obj.find("Motion");
   }
   auto &motion = mIt->second.asObject();
+
+  // Migrate legacy flat Motion*/Spring* aliases into nested Motion only when the
+  // nested field is still at its default, then erase flat shadow keys so stale
+  // aliases can never override canonical nested Motion values.
+  auto absorbFlatNumber = [&](const char *flatKey,
+                              backup::JsonValue::Object &target,
+                              const backup::JsonValue::Object &defObj,
+                              const char *nestedKey) {
+    auto fIt = obj.find(flatKey);
+    if (fIt == obj.end()) return;
+    if (fIt->second.isNumber() && std::isfinite(fIt->second.asNumber())) {
+      auto tIt = target.find(nestedKey);
+      const bool nestedUnchanged =
+          (tIt == target.end() || !tIt->second.isNumber() ||
+           tIt->second.asNumber() == defObj.at(nestedKey).asNumber());
+      if (nestedUnchanged) {
+        target[nestedKey] = fIt->second;
+      }
+    }
+    obj.erase(fIt);
+  };
+
+  auto sItPre = motion.find("Spring");
+  if (sItPre == motion.end() || !sItPre->second.isObject()) {
+    motion["Spring"] = defMotionObj.at("Spring");
+    sItPre = motion.find("Spring");
+  }
+  auto &springPre = sItPre->second.asObject();
+
+  absorbFlatNumber("MotionRadius", motion, defMotionObj, "Radius");
+  absorbFlatNumber("MotionDuration", motion, defMotionObj, "Duration");
+  absorbFlatNumber("MotionCollapseDuration", motion, defMotionObj, "CollapseDuration");
+  absorbFlatNumber("MotionGap", motion, defMotionObj, "Gap");
+  absorbFlatNumber("SpringStiffness", springPre, defSpringObj, "Stiffness");
+  absorbFlatNumber("SpringDamping", springPre, defSpringObj, "Damping");
+  absorbFlatNumber("SpringMass", springPre, defSpringObj, "Mass");
+
+  if (auto fcIt = obj.find("MotionCurve"); fcIt != obj.end()) {
+    if (motion.find("Curve") == motion.end() || motion["Curve"].isNull()) {
+      motion["Curve"] = fcIt->second;
+    }
+    obj.erase(fcIt);
+  }
+  if (auto flIt = obj.find("MotionLock"); flIt != obj.end()) {
+    if (flIt->second.isBool()) {
+      auto lIt = motion.find("Lock");
+      if (lIt == motion.end() || !lIt->second.isBool() || !lIt->second.asBool()) {
+        motion["Lock"] = flIt->second;
+      }
+    }
+    obj.erase(flIt);
+  }
 
   auto clampMotionField = [&](backup::JsonValue::Object &target,
                               const backup::JsonValue::Object &defObj,
@@ -367,6 +438,10 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
   clampMotionField(motion, defMotionObj, "Duration", 250.0, 1200.0);
   clampMotionField(motion, defMotionObj, "CollapseDuration", 150.0, 700.0);
   clampMotionField(motion, defMotionObj, "Gap", 0.0, 24.0);
+
+  if (auto lIt = motion.find("Lock"); lIt == motion.end() || !lIt->second.isBool()) {
+    motion["Lock"] = backup::JsonValue(false);
+  }
 
   if (auto cIt = motion.find("Curve"); cIt != motion.end() && !cIt->second.isNull()) {
     bool validCurve = false;
@@ -393,6 +468,61 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
     clampMotionField(spring, defSpringObj, "Stiffness", 100.0, 1000.0);
     clampMotionField(spring, defSpringObj, "Damping", 10.0, 80.0);
     clampMotionField(spring, defSpringObj, "Mass", 0.3, 2.0);
+  }
+}
+
+// Keep paired flat/nested dock & taskbar aliases consistent after normalization.
+inline void syncBidirectionalAliases(backup::JsonValue &config) {
+  if (!config.isObject()) return;
+  auto &dst = config.asObject();
+
+  // dockMode <-> TaskbarModeEnabled
+  std::string dm = "Top";
+  if (auto it = dst.find("dockMode"); it != dst.end() && it->second.isString()) {
+    const auto &s = it->second.asString();
+    if (s == "Top" || s == "Side" || s == "Taskbar") dm = s;
+  }
+  const bool tbEnabled = (dst.find("TaskbarModeEnabled") != dst.end() &&
+                          dst["TaskbarModeEnabled"].isBool() &&
+                          dst["TaskbarModeEnabled"].asBool());
+  if (dm == "Top" && tbEnabled) {
+    dm = "Taskbar";
+  }
+  dst["dockMode"] = backup::JsonValue(dm);
+  dst["TaskbarModeEnabled"] = backup::JsonValue(dm == "Taskbar");
+
+  // TaskbarDockAlign <-> taskbar.alignMode and TaskbarPosition <-> taskbar.positionPct
+  if (auto tbIt = dst.find("taskbar"); tbIt != dst.end() && tbIt->second.isObject()) {
+    auto &tb = tbIt->second.asObject();
+    auto alignIt = tb.find("alignMode");
+    auto flatAlignIt = dst.find("TaskbarDockAlign");
+    std::string align = "Auto";
+    if (flatAlignIt != dst.end() && flatAlignIt->second.isString()) {
+      const auto &s = flatAlignIt->second.asString();
+      if (s == "Free" || s == "Auto" || s == "Left" || s == "Right") align = s;
+    }
+    if (alignIt != tb.end() && alignIt->second.isString()) {
+      const auto &s = alignIt->second.asString();
+      if ((s == "Free" || s == "Auto" || s == "Left" || s == "Right") &&
+          align == "Auto" && s != "Auto") {
+        align = s;
+      }
+    }
+    tb["alignMode"] = backup::JsonValue(align);
+    dst["TaskbarDockAlign"] = backup::JsonValue(align);
+
+    double pos = 0.0;
+    if (auto pIt = dst.find("TaskbarPosition");
+        pIt != dst.end() && pIt->second.isNumber() && std::isfinite(pIt->second.asNumber())) {
+      pos = std::clamp(pIt->second.asNumber(), 0.0, 100.0);
+    }
+    if (auto npIt = tb.find("positionPct");
+        npIt != tb.end() && npIt->second.isNumber() && std::isfinite(npIt->second.asNumber())) {
+      const double nestedPos = std::clamp(npIt->second.asNumber(), 0.0, 100.0);
+      if (pos == 0.0 && nestedPos != 0.0) pos = nestedPos;
+    }
+    tb["positionPct"] = backup::JsonValue(pos);
+    dst["TaskbarPosition"] = backup::JsonValue(pos);
   }
 }
 
@@ -483,6 +613,8 @@ inline backup::JsonValue normalizeSettingsJsonValue(
        it->second.asString() != "Dark")) {
     dst["SettingsTheme"] = backup::JsonValue(std::string("System"));
   }
+
+  syncBidirectionalAliases(merged);
 
   if (stripSensitive) {
     backup::stripSensitiveFields(merged);
