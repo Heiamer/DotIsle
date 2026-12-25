@@ -169,6 +169,7 @@ func (a *App) commitPersistentConfig(cfg map[string]any) {
 	}
 	a.State["persistent"] = cfg
 	a.command("updatePersistent", map[string]any{"persistent": cfg})
+	a.Refresh()
 }
 
 func persistentStr(cfg map[string]any, key, def string) string {

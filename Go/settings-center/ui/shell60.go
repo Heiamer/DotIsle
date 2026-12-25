@@ -136,7 +136,7 @@ func (a *App) view60() {
 	th.Radius, th.Spacing = FieldRadius, 4
 	th.DisableAutoDimming = true
 	th.FontSize = 14
-	c.SetTheme(&th)
+	a.applyTheme(c, th)
 	// TODO(mygo 1.0): .Background(Col(t.canvas)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	c.Root().Style(style.Background(Col(t.canvas)))
 	traceFrame(w, h, a.Page)
