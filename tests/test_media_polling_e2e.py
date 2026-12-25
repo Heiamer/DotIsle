@@ -73,8 +73,8 @@ class TestMediaPollingBackoffAndLeaksE2E(unittest.TestCase):
     def test_compile_and_run_media_fallback_and_polling_suite(self) -> None:
         if sys.platform.startswith("linux"):
             gpp = shutil.which("g++")
-            if not gpp:
-                self.skipTest("g++ not available on Linux")
+            self.assertIsNotNone(gpp, "Linux 环境下必须具备 g++ 以编译运行 media_fallback_test")
+            assert gpp is not None
             with tempfile.TemporaryDirectory(prefix="dotisle_media_poll_") as tmp:
                 exe = Path(tmp) / "media_fallback_test"
                 cmd = [
@@ -127,16 +127,34 @@ class TestMediaPollingBackoffAndLeaksE2E(unittest.TestCase):
                     self.assertEqual(cross.returncode, 0, f"MinGW cross-compile failed:\n{cross.stdout}\n{cross.stderr}")
                     self.assertTrue(win_exe.is_file() and win_exe.stat().st_size > 0)
         elif os.name == "nt":
-            # Windows CI 已在 cpp-release-build-and-test 与 cpp-asan-build-and-test 中以 MSVC C++23 + ASan
-            # 运行完整 media_fallback_test 与 activity_test；此处校验源码测试入口完整性。
-            test_src = MEDIA_FALLBACK_TEST.read_text(encoding="utf-8")
-            for fn in (
-                "testMediaPollAdaptiveBackoffAndReset",
-                "testNeteaseNativeAndCdpProbeBackoff",
-                "testExpiringPidMapLongRunCleanup",
-                "testAttentionGuardControllerLifecycle",
-            ):
-                self.assertIn(fn, test_src)
+            candidates: list[Path] = []
+            explicit_exe = os.environ.get("DOTISLE_MEDIA_FALLBACK_TEST_EXE", "").strip()
+            bin_dir = os.environ.get("DOTISLE_CPP_TEST_BIN_DIR", "").strip()
+            if explicit_exe:
+                exe_path = Path(explicit_exe)
+                self.assertTrue(exe_path.is_file(), f"指定的 media_fallback_test.exe 不存在: {exe_path}")
+                candidates.append(exe_path)
+            elif bin_dir:
+                exe_path = Path(bin_dir) / "media_fallback_test.exe"
+                self.assertTrue(
+                    exe_path.is_file(),
+                    f"DOTISLE_CPP_TEST_BIN_DIR 中缺少 media_fallback_test.exe: {exe_path}",
+                )
+                candidates.append(exe_path)
+            else:
+                candidates = list(REPO_ROOT.glob("Cpp/island-core/**/media_fallback_test.exe"))
+
+            self.assertTrue(
+                candidates,
+                "Windows 下必须提供已构建的 media_fallback_test.exe（通过 DOTISLE_MEDIA_FALLBACK_TEST_EXE 或 DOTISLE_CPP_TEST_BIN_DIR），严禁仅做静态回退",
+            )
+            run = subprocess.run([str(candidates[0])], capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(run.returncode, 0, f"media_fallback_test.exe failed:\n{run.stdout}\n{run.stderr}")
+            match = re.search(r"media_fallback_test:\s*(\d+)\s*passed,\s*(\d+)\s*failed", run.stdout)
+            self.assertIsNotNone(match, f"unexpected stdout: {run.stdout}")
+            assert match is not None
+            self.assertGreaterEqual(int(match.group(1)), 2000)
+            self.assertEqual(int(match.group(2)), 0)
 
 
 if __name__ == "__main__":
