@@ -170,6 +170,7 @@ if(BUILD_TESTING)
 
   add_executable(code_health_core_test tests/code_health_core_test.cpp)
   target_include_directories(code_health_core_test PRIVATE include src)
+  target_compile_definitions(code_health_core_test PRIVATE DOTISLE_D2D_LAYERED_PURE_ONLY)
   add_test(NAME code_health_core COMMAND code_health_core_test)
 
   if(WIN32)

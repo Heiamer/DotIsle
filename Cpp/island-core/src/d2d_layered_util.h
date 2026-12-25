@@ -7,7 +7,7 @@
 #include <limits>
 #include <vector>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(DOTISLE_D2D_LAYERED_PURE_ONLY)
 #include "desktop_render_cache.h"
 #include "handles.h"
 #include <d2d1.h>
@@ -65,7 +65,7 @@ struct SquircleMetrics {
     return bgraBytes >= stride * sh;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(DOTISLE_D2D_LAYERED_PURE_ONLY)
 
 /// 构建平滑 Squircle D2D 路径几何（保持既有 extFactor 参数与像素渲染严格一致）。
 inline Microsoft::WRL::ComPtr<ID2D1PathGeometry> makeSquircle(
