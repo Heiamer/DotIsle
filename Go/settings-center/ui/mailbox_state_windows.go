@@ -238,14 +238,20 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 		if initial != nil {
 			cursor.Observe(*initial)
 		}
-		for ctx.Err() == nil {
-			request, stop := context.WithTimeout(ctx, 14*time.Second)
-			inbox, err := mailbox.Recent(request, account)
-			stop()
-			if ctx.Err() != nil {
-				return
+		pollOnce := func() (interval time.Duration, ok bool) {
+			pollCtx, stopPoll := context.WithTimeout(ctx, 30*time.Second)
+			defer stopPoll()
+			session, err := mailbox.Open(pollCtx, account)
+			var inbox mailbox.Inbox
+			if err == nil {
+				defer session.Close()
+				inbox, err = session.Recent()
 			}
-			status, interval := "已连接 · 只读收件箱", 45*time.Second
+			if ctx.Err() != nil {
+				return 0, false
+			}
+			status := "已连接 · 只读收件箱"
+			interval = 45 * time.Second
 			if err != nil {
 				status, interval = err.Error(), 90*time.Second
 			}
@@ -273,9 +279,7 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 					for _, msg := range fresh {
 						var text string
 						if otpOn {
-							req, cancelBody := context.WithTimeout(ctx, 12*time.Second)
-							text, _ = mailbox.Body(req, account, inbox.Validity, msg.UID)
-							cancelBody()
+							text, _ = session.Body(inbox.Validity, msg.UID)
 							if ctx.Err() != nil {
 								break
 							}
@@ -312,7 +316,11 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 					}
 				}
 			}
-			if ctx.Err() != nil {
+			return interval, ctx.Err() == nil
+		}
+		for ctx.Err() == nil {
+			interval, keepGoing := pollOnce()
+			if !keepGoing || ctx.Err() != nil {
 				return
 			}
 			timer := time.NewTimer(interval)

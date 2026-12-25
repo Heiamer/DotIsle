@@ -18,6 +18,7 @@ if str(TESTS_DIR) not in sys.path:
 
 import qa_full_e2e_gate
 import qa_process_e2e
+import verify_update_matrix
 
 
 def create_valid_runtime_fixture(root: Path) -> None:
@@ -78,7 +79,13 @@ class MockUpgradePipe:
             "TaskbarPosition": 100,
             "TaskbarWidth": 220,
             "CapsuleCornerRadius": 21,
+            "IslandTopGap": 24,
             "TaskbarStyle": "Transparent",
+            "Motion": {
+                "Radius": 40,
+                "Gap": 24,
+                "Spring": {"Stiffness": 400, "Damping": 26, "Mass": 0.3},
+            },
         }
 
     def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
@@ -275,6 +282,61 @@ class FullE2eGateScriptTests(unittest.TestCase):
             saved = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertTrue(saved["ok"])
             self.assertTrue(saved["gates"]["package_zip"]["ok"])
+
+
+class UpdateMatrixScriptTests(unittest.TestCase):
+    def test_cli_parameterization_and_dynamic_version_detection(self) -> None:
+        parser = verify_update_matrix.build_arg_parser()
+        args = parser.parse_args(
+            [
+                "--runtime",
+                "/tmp/dotisle-portable",
+                "--package-zip",
+                "/tmp/LyricIsland-5.6.4-Portable.zip",
+                "--suite",
+                "ci",
+            ]
+        )
+        self.assertEqual(args.runtime, Path("/tmp/dotisle-portable"))
+        self.assertEqual(args.package_zip, Path("/tmp/LyricIsland-5.6.4-Portable.zip"))
+        self.assertEqual(args.suite, "ci")
+        self.assertEqual(verify_update_matrix.bump_patch_version("5.6.4", 1), "5.6.5")
+        self.assertEqual(verify_update_matrix.bump_patch_version("5.6.4-rc1", 2), "5.6.6")
+
+        with tempfile.TemporaryDirectory(prefix="matrix-ver-") as tmp:
+            runtime = Path(tmp) / "DotIsle-5.6.4"
+            (runtime / "Assets").mkdir(parents=True)
+            (runtime / "Assets" / "RuntimeFiles.json").write_text(
+                json.dumps({"schemaVersion": 1, "version": "5.6.4", "files": {}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(verify_update_matrix.detect_runtime_version(runtime), "5.6.4")
+
+    def test_strict_rmtree_does_not_silently_ignore_cleanup_errors(self) -> None:
+        source = (TESTS_DIR / "verify_update_matrix.py").read_text(encoding="utf-8")
+        self.assertNotIn("ignore_errors=True", source)
+        self.assertNotIn("publish\" / \"release-output", source)
+
+        with tempfile.TemporaryDirectory(prefix="matrix-clean-") as tmp:
+            victim = Path(tmp) / "dir"
+            victim.mkdir()
+            (victim / "file.txt").write_text("ok", encoding="utf-8")
+            verify_update_matrix.strict_rmtree(victim)
+            self.assertFalse(victim.exists())
+
+            locked_dir = Path(tmp) / "locked"
+            locked_dir.mkdir()
+            original_rmtree = verify_update_matrix.shutil.rmtree
+            try:
+                def failing_rmtree(_path: Path) -> None:
+                    raise PermissionError("simulated leaked file handle")
+
+                verify_update_matrix.shutil.rmtree = failing_rmtree  # type: ignore[assignment]
+                with self.assertRaises(RuntimeError) as caught:
+                    verify_update_matrix.strict_rmtree(locked_dir, retries=2, delay=0.01)
+                self.assertIn("leaked file handle", str(caught.exception))
+            finally:
+                verify_update_matrix.shutil.rmtree = original_rmtree
 
 
 if __name__ == "__main__":

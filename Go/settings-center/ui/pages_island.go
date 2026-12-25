@@ -123,6 +123,32 @@ func (a *App) islandMaterialChoices(c *ui.Context, p *Palette, settings map[stri
 	return y + 124
 }
 
+// islandRangeCommitValue quantizes slider fraction f in [0,1] into the valid
+// range [min, max]. Fractional ranges (span <= 5, e.g. SpringMass 0.3..2.0)
+// preserve 0.1 step precision instead of rounding to invalid integers like 0.
+func islandRangeCommitValue(min, max, f float64) float64 {
+	f = clamp01(f)
+	raw := min + f*(max-min)
+	if max-min <= 5 {
+		v := math.Round(raw*10) / 10
+		if v < min {
+			v = min
+		}
+		if v > max {
+			v = max
+		}
+		return math.Round(v*10) / 10
+	}
+	v := math.Round(raw)
+	if v < min {
+		v = min
+	}
+	if v > max {
+		v = max
+	}
+	return v
+}
+
 // islandRange is the slider row: title, live value at the right, slider below.
 func (a *App) islandRange(c *ui.Context, p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string) float32 {
 	s := &p.Scheme
@@ -135,7 +161,7 @@ func (a *App) islandRange(c *ui.Context, p *Palette, x, y, w float32, title, key
 	}
 	Label(c, trimFloat(value)+" "+unit, x+w-132, y+14, 13, s.Primary, true, 108)
 	Slider(c, p, key, x+24, y+52, w-48, 28, (value-min)/(max-min), true, func(f float64) {
-		a.pushNative(key, math.Round(min+f*(max-min)))
+		a.pushNative(key, islandRangeCommitValue(min, max, f))
 	})
 	return y + 112
 }
@@ -231,7 +257,7 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	}
 	y += 166
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
-		"计时数字等宽", "灵动岛与桌面组件的番茄钟、倒计时和秒表使用等宽数字，秒数跳动时不抖动。", "TimerMonoDigits", false}})
+		"计时数字等宽", "灵动岛与桌面组件的番茄钟、倒计时和秒表使用等宽数字，秒数跳动时不抖动。", "TimerMonoDigits", true}})
 	y = a.islandHeading(c, p, "歌词显示", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"逐字高亮", "跟随演唱进度点亮原文。", "WordHighlight", true},
@@ -263,7 +289,7 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	})
 	y = a.islandHeading(c, p, "固定颜色", x, y, w)
 	y = a.islandColorRow(c, p, x, y, w, "展开卡片文字", "ExpandedTextColor", "#FFFFFF")
-	y = a.islandColorRow(c, p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#FFFFFF")
+	y = a.islandColorRow(c, p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#A9E6CD")
 	y = a.islandColorRow(c, p, x, y, w, "歌词进度高亮", "LyricProgressColor", "#DDF6FF")
 	y = a.islandHeading(c, p, "卡片与弹窗材质", x, y, w)
 	materialSettings := migrateIslandMaterialSettings60(a.settings())
@@ -375,9 +401,9 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	y = a.islandRange(c, p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
 	y = a.islandRange(c, p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
 	y = a.islandRange(c, p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
-	y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 420, 100, 1000, "")
-	y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 30, 10, 80, "")
-	y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 20, 8, 48, "px")
+	y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 380, 100, 1000, "")
+	y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 28, 10, 80, "")
+	y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 21, 8, 32, "px")
 	return y
 }
 

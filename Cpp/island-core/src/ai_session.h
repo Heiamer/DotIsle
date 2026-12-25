@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ai_session_jsonl_tail.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -221,7 +223,25 @@ public:
     FocusResult focusWindow(std::string_view sessionId);
 
 private:
-    struct CachedFileEntry;
+    struct CachedParsedState {
+        bool recognized = false;
+        bool terminal = false;
+        SessionStatus status = SessionStatus::Running;
+        std::string currentTool;
+        std::string approvalId;
+        std::string approvalPrompt;
+        std::string project;
+        std::string sessionId;
+        int64_t timestampSec = 0;
+    };
+
+    struct CachedFileEntry {
+        bool isJsonl = false;
+        std::filesystem::file_time_type mtime{};
+        uintmax_t fileSize = 0;
+        JsonlTailCursor<CachedParsedState> jsonlCursor{};
+        std::optional<AiSession> cachedTemplate;
+    };
 
     mutable std::mutex mutex_;
     Config config_{};
@@ -233,7 +253,7 @@ private:
     std::vector<AiSession> sessions_;
     std::vector<std::pair<std::string, std::string>> resolvedApprovals_; // (sessionId, approvalKey)
     std::vector<std::tuple<std::string, std::string, int64_t>> feedbackCache_; // (sessionId, feedback, atSec)
-    std::unordered_map<std::wstring, std::tuple<std::filesystem::file_time_type, uintmax_t, std::optional<AiSession>>> fileCache_;
+    std::unordered_map<std::wstring, CachedFileEntry> fileCache_;
 
     struct PendingHookRequest {
         std::string token;
