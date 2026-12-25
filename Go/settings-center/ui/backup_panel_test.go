@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
@@ -212,5 +214,162 @@ func TestBackupPanelReceivesStartupRecoveryFromPrefsLoadWithRecovery(t *testing.
 
 	if !tt.HasText("检测到上次配置迁移未完成，已自动回滚并恢复原有配置与数据") {
 		t.Fatalf("expected startup recovery notice passed from main.go to render; got %v", tt.Texts())
+	}
+}
+
+func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
+	dataDir := t.TempDir()
+	prefsPath, _, _ := prefs.Paths(dataDir)
+
+	initial := prefs.Default()
+	initial.Dark = false
+	initial.Monet = true
+	initial.ControlCenterTheme = "Original"
+	if err := prefs.Save(prefsPath, &initial); err != nil {
+		t.Fatalf("save initial prefs: %v", err)
+	}
+
+	a := &App{
+		Prefs:                 initial,
+		Data:                  dataDir,
+		Connected:             true,
+		layoutLoaded:          true,
+		startupSettingsLoaded: true,
+	}
+	a.overview.loaded = true
+	a.islandDraft.loaded = true
+
+	done := make(chan struct{}, 4)
+	a.onApplyAsync = func(fn func()) {
+		fn()
+		done <- struct{}{}
+	}
+	waitAsync := func(step string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for async callback in %s", step)
+		}
+	}
+
+	// 1. importBackupFromPath 成功后必须立即从磁盘热重载 preferences.json，后续 savePrefs 不覆写恢复字段
+	a.onAsyncRequest = func(name string, _ any) (map[string]any, error) {
+		if name != "importConfigBackup" {
+			t.Fatalf("unexpected IPC command: %s", name)
+		}
+		restored := prefs.Default()
+		restored.Dark = true
+		restored.Monet = false
+		restored.ControlCenterTheme = "Gallery"
+		if err := prefs.Save(prefsPath, &restored); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"success":      true,
+			"reloaded":     true,
+			"rollbackPath": filepath.Join(dataDir, "backups", "auto-backup-test.json"),
+		}, nil
+	}
+
+	a.importBackupFromPath(filepath.Join(dataDir, "backup.json"))
+	waitAsync("importBackupFromPath")
+
+	if a.backup.statusError {
+		t.Fatalf("expected import to succeed cleanly, got error: %s", a.backup.statusText)
+	}
+	if !a.Prefs.Dark || a.Prefs.Monet || a.Prefs.ControlCenterTheme != "Gallery" {
+		t.Fatalf("expected in-memory prefs hot-reloaded after import, got dark=%v monet=%v theme=%q",
+			a.Prefs.Dark, a.Prefs.Monet, a.Prefs.ControlCenterTheme)
+	}
+	if a.overview.loaded || a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
+		t.Fatal("expected cached local store flags to reset after import hot-reload")
+	}
+
+	// 修改另一偏好并保存：不得用旧内存覆写刚恢复的 Dark/Monet/ControlCenterTheme
+	a.Prefs.Translation = false
+	if !a.savePrefs() {
+		t.Fatal("expected savePrefs to succeed after import reload")
+	}
+	onDiskAfterImportSave, err := prefs.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load prefs after post-import save: %v", err)
+	}
+	if !onDiskAfterImportSave.Dark || onDiskAfterImportSave.Monet ||
+		onDiskAfterImportSave.ControlCenterTheme != "Gallery" || onDiskAfterImportSave.Translation {
+		t.Fatalf("post-import savePrefs corrupted restored prefs on disk: %+v", onDiskAfterImportSave)
+	}
+
+	// 2. confirmFactoryReset 成功后必须立即从磁盘热重载 preferences.json，后续 savePrefs 不回写旧内存
+	a.overview.loaded = true
+	a.layoutLoaded = true
+	a.islandDraft.loaded = true
+	a.startupSettingsLoaded = true
+	a.onAsyncRequest = func(name string, _ any) (map[string]any, error) {
+		if name != "factoryResetConfig" {
+			t.Fatalf("unexpected IPC command: %s", name)
+		}
+		if err := os.Remove(prefsPath); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		return map[string]any{
+			"success":      true,
+			"reset":        true,
+			"rollbackPath": filepath.Join(dataDir, "backups", "auto-reset-test.json"),
+		}, nil
+	}
+
+	a.confirmFactoryReset()
+	waitAsync("confirmFactoryReset")
+
+	if a.backup.statusError {
+		t.Fatalf("expected factory reset to succeed cleanly, got error: %s", a.backup.statusText)
+	}
+	if a.Prefs.Dark || !a.Prefs.Monet || a.Prefs.ControlCenterTheme != "Original" {
+		t.Fatalf("expected in-memory prefs reloaded to defaults after factory reset, got dark=%v monet=%v theme=%q",
+			a.Prefs.Dark, a.Prefs.Monet, a.Prefs.ControlCenterTheme)
+	}
+	if a.overview.loaded || a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
+		t.Fatal("expected cached local store flags to reset after factory reset reload")
+	}
+	a.Prefs.WordHighlight = false
+	if !a.savePrefs() {
+		t.Fatal("expected savePrefs to succeed after factory reset reload")
+	}
+	onDiskAfterResetSave, err := prefs.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load prefs after post-reset save: %v", err)
+	}
+	if onDiskAfterResetSave.Dark || !onDiskAfterResetSave.Monet ||
+		onDiskAfterResetSave.ControlCenterTheme != "Original" || onDiskAfterResetSave.WordHighlight {
+		t.Fatalf("post-reset savePrefs overwrote disk with stale pre-reset prefs: %+v", onDiskAfterResetSave)
+	}
+
+	// 3. 负向用例：磁盘 preferences.json 损坏时不得吞错伪成功，必须显式报错并进入只读保护
+	corruptRaw := []byte(`{"schema":3,"dark":true`)
+	a.onAsyncRequest = func(name string, _ any) (map[string]any, error) {
+		if err := os.WriteFile(prefsPath, corruptRaw, 0o600); err != nil {
+			return nil, err
+		}
+		return map[string]any{"success": true, "reloaded": true}, nil
+	}
+	a.importBackupFromPath(filepath.Join(dataDir, "corrupt_prefs_backup.json"))
+	waitAsync("importBackupFromPath-corrupt")
+
+	if !a.backup.statusError {
+		t.Fatal("expected statusError == true when preferences.json reload fails after import")
+	}
+	if !a.PrefsReadOnly {
+		t.Fatal("expected PrefsReadOnly == true when preferences.json is corrupt")
+	}
+	if a.savePrefs() {
+		t.Fatal("expected savePrefs to refuse writing while PrefsReadOnly is active")
+	}
+	preserved, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatalf("read preserved corrupt prefs: %v", err)
+	}
+	if !bytes.Equal(preserved, corruptRaw) {
+		t.Fatalf("corrupt preferences.json was modified: got %q want %q", preserved, corruptRaw)
 	}
 }
