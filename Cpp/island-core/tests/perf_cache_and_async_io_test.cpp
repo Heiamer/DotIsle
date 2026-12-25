@@ -1,0 +1,333 @@
+#include "async_asset_cache.h"
+#include "renderer_resource_cache.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+int g_passed = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* name, const char* detail = "") {
+    if (cond) {
+        ++g_passed;
+        std::printf("[PASS] %s\n", name);
+    } else {
+        ++g_failed;
+        std::fprintf(stderr, "[FAIL] %s%s%s\n", name, detail[0] ? ": " : "", detail);
+    }
+}
+
+void testD2dResourceLruCache() {
+    using namespace island::render_cache;
+
+    // 1. 渐变画刷缓存键：稳态多帧命中率 > 95%，任一停靠点参数变化精准失效
+    {
+        DeviceResourceLruCache<GradientBrushCacheKey, int, GradientBrushCacheKeyHash> cache(4);
+
+        GradientBrushCacheKey k1{};
+        k1.stopCount = 3;
+        k1.stops[0] = makeGradientStopKey(0.0f, 0.02f, 0.02f, 0.03f, 0.94f);
+        k1.stops[1] = makeGradientStopKey(0.5f, 0.08f, 0.08f, 0.10f, 0.86f);
+        k1.stops[2] = makeGradientStopKey(1.0f, 0.15f, 0.15f, 0.16f, 0.78f);
+
+        check(cache.find(k1) == nullptr, "d2d_lru: initial gradient lookup is a miss");
+        cache.put(k1, 101);
+
+        int hitsOk = 0;
+        for (int i = 0; i < 60; ++i) {
+            if (auto* v = cache.find(k1); v && *v == 101) ++hitsOk;
+        }
+        check(hitsOk == 60 && cache.hitRate() > 0.95,
+              "d2d_lru: 60 steady frames achieve >95% hit rate with zero rebuilds");
+
+        // 变更任一 alpha 参数触发未命中并写入新条目
+        GradientBrushCacheKey k2 = k1;
+        k2.stops[2] = makeGradientStopKey(1.0f, 0.15f, 0.15f, 0.16f, 0.62f);
+        check(cache.find(k2) == nullptr, "d2d_lru: gradient stop alpha change invalidates cache");
+        cache.put(k2, 202);
+        check(cache.find(k1) != nullptr && *cache.find(k1) == 101 &&
+              cache.find(k2) != nullptr && *cache.find(k2) == 202,
+              "d2d_lru: distinct gradient stop sets coexist independently");
+
+        // 超过容量上限 4 时严格按 LRU 淘汰最久未用条目
+        GradientBrushCacheKey k3 = k1; k3.stops[0].rBits = floatBitsNormalized(0.11f);
+        GradientBrushCacheKey k4 = k1; k4.stops[0].rBits = floatBitsNormalized(0.22f);
+        GradientBrushCacheKey k5 = k1; k5.stops[0].rBits = floatBitsNormalized(0.33f);
+        // 先访问 k2 使其比 k1 更热，再插入 k3/k4/k5 挤出 k1
+        (void)cache.find(k2);
+        cache.put(k3, 303);
+        cache.put(k4, 404);
+        cache.put(k5, 505);
+        check(cache.size() == 4 && cache.evictions() == 1 &&
+              cache.find(k1) == nullptr && cache.find(k2) != nullptr && cache.find(k5) != nullptr,
+              "d2d_lru: capacity upper bound enforces LRU eviction order");
+
+        // 设备丢失 / DPI 变更触发 epoch 递增时全量清空
+        cache.onDeviceReset(1);
+        check(cache.size() == 0 && cache.deviceEpoch() == 1 && cache.find(k2) == nullptr,
+              "d2d_lru: device reset epoch bump clears all cached resources");
+    }
+
+    // 2. 环形进度弧 / 超椭圆 / 圆角裁剪 / 虚线描边键区分度与 -0.0f 规范化
+    {
+        const auto a1 = makeArcGeometryCacheKey(20.f, 20.f, 12.f, 45.f);
+        const auto a2 = makeArcGeometryCacheKey(20.f, 20.f, 12.f, 45.f);
+        const auto a3 = makeArcGeometryCacheKey(20.f, 20.f, 12.f, 46.f);
+        const auto aNegZero = makeArcGeometryCacheKey(-0.0f, 0.0f, 12.f, 45.f);
+        const auto aPosZero = makeArcGeometryCacheKey(0.0f, 0.0f, 12.f, 45.f);
+        check(a1 == a2 && !(a1 == a3) && aNegZero == aPosZero,
+              "d2d_keys: arc geometry key separates pct changes and normalizes -0.0f");
+
+        const auto s1 = makeSquircleCacheKey(10.0f, 14.0f, 410.0f, 174.0f, 28.0f);
+        const auto s2 = makeSquircleCacheKey(10.01f, 14.0f, 410.0f, 174.0f, 28.0f);
+        const auto s3 = makeSquircleCacheKey(10.0f, 14.0f, 420.0f, 174.0f, 28.0f);
+        check(s1 == s2 && !(s1 == s3),
+              "d2d_keys: squircle key tolerates sub-0.05px jitter and invalidates on resize");
+
+        const auto d1 = makeDashStrokeStyleCacheKey(10.f, 4.f, 2u);
+        const auto d2 = makeDashStrokeStyleCacheKey(12.f, 4.f, 2u);
+        check(!(d1 == d2), "d2d_keys: dash stroke style key distinguishes dash length changes");
+
+        const auto r1 = makeRoundedRectGeoCacheKey(0.f, 0.f, 100.f, 40.f, 20.f, 20.f);
+        const auto r2 = makeRoundedRectGeoCacheKey(0.f, 0.f, 100.f, 40.f, 16.f, 16.f);
+        check(!(r1 == r2), "d2d_keys: rounded rect clip key distinguishes corner radius changes");
+    }
+}
+
+void testSystemAccentCache() {
+    using namespace island::render_cache;
+
+    SystemAccentCache cache(30'000ULL);
+    int dwmCalls = 0;
+    auto fakeDwm = [&](std::uint32_t& outRgb) -> bool {
+        ++dwmCalls;
+        outRgb = 0xff112233u;
+        return true;
+    };
+
+    // 首次查询触发一次 DWM 读取，随后 120 帧内零 DWM 调用
+    const std::uint32_t first = cache.resolve(1'000ULL, 0xabcdefu, fakeDwm);
+    for (int i = 0; i < 120; ++i) {
+        const std::uint32_t cached = cache.resolve(1'000ULL + static_cast<std::uint64_t>(i * 16), 0xabcdefu, fakeDwm);
+        if (cached != 0x112233u) {
+            check(false, "accent_cache: steady frame returned unexpected rgb");
+            return;
+        }
+    }
+    check(first == 0x112233u && dwmCalls == 1 && cache.cacheHits() == 120,
+          "accent_cache: 120 steady frames invoke DWM query exactly once");
+
+    // 收到 WM_DWMCOLORIZATIONCOLORCHANGED 立即更新，且无需同步 DWM 查询
+    cache.onDwmColorizationChanged(0xaa445566u, 5'000ULL);
+    const std::uint32_t afterEvent = cache.resolve(5'016ULL, 0xabcdefu, fakeDwm);
+    check(afterEvent == 0x445566u && dwmCalls == 1 && cache.eventUpdates() == 1,
+          "accent_cache: WM_DWMCOLORIZATIONCOLORCHANGED updates immediately with zero DWM query");
+
+    // 超过 30s 低频刷新阈值后重新查询
+    const std::uint32_t afterTtl = cache.resolve(36'000ULL, 0xabcdefu, fakeDwm);
+    check(afterTtl == 0x112233u && dwmCalls == 2,
+          "accent_cache: low-frequency TTL expiration refreshes DWM colorization");
+
+    // DWM 查询失败时安全降级到已有缓存或 fallback，不崩溃也不忙等
+    cache.reset();
+    int failCalls = 0;
+    auto failingDwm = [&](std::uint32_t&) -> bool {
+        ++failCalls;
+        return false;
+    };
+    const std::uint32_t fb1 = cache.resolve(40'000ULL, 0xa9e6cdu, failingDwm);
+    check(fb1 == 0xa9e6cdu && failCalls == 1,
+          "accent_cache: DWM failure safely falls back without corrupting cache");
+}
+
+void testAsyncAssetLoaderAndBoundaryCases() {
+    using namespace island::async_cache;
+
+    // 1. DecodedBgraImage 尺寸与字节校验（拒绝 0x0、超大尺寸与截断像素缓冲）
+    {
+        DecodedBgraImage good{4, 4, std::vector<std::uint8_t>(4 * 4 * 4, 255)};
+        DecodedBgraImage zeroDim{0, 4, {}};
+        DecodedBgraImage hugeDim{5000, 10, std::vector<std::uint8_t>(5000 * 10 * 4, 0)};
+        DecodedBgraImage truncated{4, 4, std::vector<std::uint8_t>(10, 0)};
+        check(good.valid() && !zeroDim.valid() && !hugeDim.valid() && !truncated.valid(),
+              "async_cache: DecodedBgraImage rejects zero, oversized, and truncated buffers");
+    }
+
+    // 2. 异步加载：首次非阻塞返回 Pending，后台解码完成后命中缓存且零重复 I/O；损坏/缺失/异常安全降级且不缓存坏句柄
+    {
+        std::atomic<int> loadCalls{0};
+        std::atomic<int> readyCallbacks{0};
+        std::mutex readyMu;
+        std::condition_variable readyCv;
+
+        AsyncLoaderConfig cfg{};
+        cfg.maxCacheEntries = 2;
+        cfg.maxCacheBytes = 1024 * 1024;
+        cfg.failureCooldownMs = 5'000ULL;
+
+        AsyncAssetLoader<std::wstring, DecodedBgraImage> loader(
+            cfg,
+            [&](const std::wstring& key) -> std::optional<DecodedBgraImage> {
+                loadCalls.fetch_add(1, std::memory_order_relaxed);
+                if (key == L"missing_app") {
+                    return std::nullopt;
+                }
+                if (key == L"corrupt_img") {
+                    // 返回损坏尺寸的缓冲，validator 必须拦截且不写入正向缓存
+                    return DecodedBgraImage{16, 16, std::vector<std::uint8_t>(3, 0)};
+                }
+                if (key == L"throwing_shell") {
+                    throw std::runtime_error("simulated shell COM exception");
+                }
+                DecodedBgraImage img;
+                img.width = 4;
+                img.height = 4;
+                img.pixels.assign(4 * 4 * 4, static_cast<std::uint8_t>(key.size()));
+                return img;
+            },
+            [](const DecodedBgraImage& img) { return img.valid(); },
+            [](const DecodedBgraImage& img) { return img.byteSize(); },
+            [&](const std::wstring&) {
+                readyCallbacks.fetch_add(1, std::memory_order_relaxed);
+                std::lock_guard lk(readyMu);
+                readyCv.notify_all();
+            });
+
+        const auto r0 = loader.tryGetOrEnqueue(L"app.alpha", 1000ULL);
+        check(r0.status == AsyncLookupStatus::Pending && !r0.value.has_value(),
+              "async_loader: first request is non-blocking Pending");
+
+        // 并发期间重复请求同一键不重复入队
+        const auto rDup = loader.tryGetOrEnqueue(L"app.alpha", 1001ULL);
+        check(rDup.status == AsyncLookupStatus::Pending || rDup.status == AsyncLookupStatus::Ready,
+              "async_loader: in-flight duplicate request does not block");
+
+        {
+            std::unique_lock lk(readyMu);
+            readyCv.wait_for(lk, std::chrono::seconds(3), [&]() {
+                return readyCallbacks.load(std::memory_order_relaxed) >= 1;
+            });
+        }
+
+        const auto rHit = loader.tryGetOrEnqueue(L"app.alpha", 1050ULL);
+        const auto rHit2 = loader.tryGetOrEnqueue(L"app.alpha", 1060ULL);
+        check(rHit.status == AsyncLookupStatus::Ready && rHit.value.has_value() && rHit.value->valid() &&
+              rHit2.status == AsyncLookupStatus::Ready && loadCalls.load() == 1,
+              "async_loader: completed item serves subsequent hits with zero repeated I/O");
+
+        // 缺失 / 损坏 / 抛异常 均安全降级、工作线程存活、且不污染正向 LRU 缓存
+        (void)loader.tryGetOrEnqueue(L"missing_app", 1100ULL);
+        (void)loader.tryGetOrEnqueue(L"corrupt_img", 1100ULL);
+        (void)loader.tryGetOrEnqueue(L"throwing_shell", 1100ULL);
+        (void)loader.tryGetOrEnqueue(L"app.beta", 1100ULL);
+
+        {
+            std::unique_lock lk(readyMu);
+            readyCv.wait_for(lk, std::chrono::seconds(3), [&]() {
+                return readyCallbacks.load(std::memory_order_relaxed) >= 2;
+            });
+        }
+
+        const auto st = loader.stats();
+        check(st.jobsFailed == 3 && st.cachedEntries == 2 &&
+              !loader.peek(L"missing_app").has_value() &&
+              !loader.peek(L"corrupt_img").has_value() &&
+              !loader.peek(L"throwing_shell").has_value() &&
+              loader.peek(L"app.beta").has_value(),
+              "async_loader: missing/corrupt/throwing loads never cache bad handles and worker stays alive");
+
+        // 负向冷却期内重复请求不再触发后台 I/O
+        const int loadsBeforeCooldownCheck = loadCalls.load();
+        const auto rCool = loader.tryGetOrEnqueue(L"corrupt_img", 1200ULL);
+        check(rCool.status == AsyncLookupStatus::FailedCooldown && loadCalls.load() == loadsBeforeCooldownCheck,
+              "async_loader: failed key stays in cooldown without spinning background worker");
+
+        // 容量上限 2：插入第 3 个有效图标后 LRU 淘汰最旧项
+        (void)loader.tryGetOrEnqueue(L"app.gamma", 1300ULL);
+        {
+            std::unique_lock lk(readyMu);
+            readyCv.wait_for(lk, std::chrono::seconds(3), [&]() {
+                return readyCallbacks.load(std::memory_order_relaxed) >= 3;
+            });
+        }
+        check(loader.stats().cachedEntries == 2 && loader.peek(L"app.gamma").has_value(),
+              "async_loader: positive LRU cache enforces bounded entry count");
+
+        loader.shutdown();
+    }
+
+    // 3. 多线程并发读写 + 关闭安全（ASan / UBSan / TSan 竞态压测）
+    {
+        AsyncLoaderConfig cfg{};
+        cfg.maxCacheEntries = 8;
+        cfg.maxQueueDepth = 32;
+        cfg.failureCooldownMs = 50ULL;
+
+        AsyncAssetLoader<PhotoRequestKey, DecodedPhotoFrame, PhotoRequestKeyHash> photoLoader(
+            cfg,
+            [](const PhotoRequestKey& k) -> std::optional<DecodedPhotoFrame> {
+                if (k.folder == L"/empty_dir") return std::nullopt;
+                DecodedPhotoFrame f;
+                f.image.width = 8;
+                f.image.height = 8;
+                f.image.pixels.assign(8 * 8 * 4, 0x80u);
+                f.drawWidth = static_cast<float>(k.targetW);
+                f.drawHeight = static_cast<float>(k.targetH);
+                return f;
+            },
+            [](const DecodedPhotoFrame& f) { return f.valid(); },
+            [](const DecodedPhotoFrame& f) { return f.byteSize(); });
+
+        std::vector<std::thread> readers;
+        for (int t = 0; t < 4; ++t) {
+            readers.emplace_back([&, t]() {
+                for (int i = 0; i < 60; ++i) {
+                    PhotoRequestKey key{
+                        (i % 7 == 0) ? L"/empty_dir" : (L"/photos_" + std::to_wstring((t + i) % 6)),
+                        164u,
+                        164u,
+                        static_cast<std::uint64_t>(i % 3),
+                    };
+                    (void)photoLoader.tryGetOrEnqueue(key, static_cast<std::uint64_t>(1000 + i));
+                }
+            });
+        }
+        for (auto& th : readers) th.join();
+        photoLoader.shutdown();
+        check(photoLoader.stats().cachedEntries <= 8,
+              "async_loader: concurrent multi-thread photo requests are race-free and bounded");
+    }
+
+    // 4. PhotoFolderCatalogCache TTL 失效与扩展名过滤
+    {
+        PhotoFolderCatalogCache catalog(2, 60'000ULL);
+        catalog.put(L"C:\\Photos", {L"a.jpg", L"b.png"}, 1'000ULL);
+        check(catalog.getValid(L"C:\\Photos", 30'000ULL).has_value() &&
+              !catalog.getValid(L"C:\\Photos", 61'000ULL).has_value(),
+              "photo_catalog: folder listing respects TTL expiration");
+        check(isSupportedPhotoExtension(L".JPG") && isSupportedPhotoExtension(L".jpeg") &&
+              isSupportedPhotoExtension(L".png") && isSupportedPhotoExtension(L".BMP") &&
+              !isSupportedPhotoExtension(L".exe") && !isSupportedPhotoExtension(L".txt"),
+              "photo_catalog: supported extension filter matches jpg/jpeg/png/bmp case-insensitively");
+    }
+}
+
+} // namespace
+
+int main() {
+    testD2dResourceLruCache();
+    testSystemAccentCache();
+    testAsyncAssetLoaderAndBoundaryCases();
+    std::printf("\nSummary: %d passed, %d failed\n", g_passed, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

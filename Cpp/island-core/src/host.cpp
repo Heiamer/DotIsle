@@ -1702,7 +1702,21 @@ struct Host {
                     render_lifecycle::SystemLifecycleEvent::DpiChange, true, host->dragging));
                 return 0;
             }
+            case WM_DWMCOLORIZATIONCOLORCHANGED:
+                Renderer::notifySystemAccentChanged(static_cast<unsigned>(key & 0xffffffu));
+                host->dirty = true;
+                return 0;
+            case Renderer::asyncAssetReadyMessage:
+                host->dirty = true;
+                return 0;
             case WM_DISPLAYCHANGE: case WM_SETTINGCHANGE:
+                if (message == WM_SETTINGCHANGE && param != 0) {
+                    const auto* settingName = reinterpret_cast<const wchar_t*>(param);
+                    if (wcscmp(settingName, L"ImmersiveColorSet") == 0) {
+                        Renderer::invalidateSystemAccent();
+                        host->dirty = true;
+                    }
+                }
                 if (message==WM_DISPLAYCHANGE || key==SPI_SETWORKAREA) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                         message == WM_DISPLAYCHANGE ? render_lifecycle::SystemLifecycleEvent::DisplayChange : render_lifecycle::SystemLifecycleEvent::WorkAreaChange,
@@ -3733,6 +3747,7 @@ int run(bool standalone) noexcept {
     } catch (HRESULT result) { error = result; }
       catch (const winrt::hresult_error& exception) { error = exception.code(); }
       catch (...) { error = E_FAIL; }
+    Renderer::shutdownAsyncWorkers();
     Renderer::shutdownThreadDispatcherQueue();
     if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
