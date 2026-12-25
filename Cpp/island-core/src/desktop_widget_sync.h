@@ -146,22 +146,36 @@ inline bool equalsIgnoreCaseAscii(std::string_view a, std::string_view b) noexce
     return true;
 }
 
+inline bool displayDescriptorMatchesId(const WidgetDisplayDescriptor& display, std::string_view savedDisplayId) noexcept {
+    if (savedDisplayId.empty()) return false;
+    return (!display.id.empty() && equalsIgnoreCaseAscii(savedDisplayId, display.id)) ||
+           (!display.device.empty() && equalsIgnoreCaseAscii(savedDisplayId, display.device));
+}
+
+struct TargetMonitorMatch {
+    std::optional<WidgetDisplayDescriptor> monitor;
+    bool matchedSavedDisplay = false;
+};
+
 // Resolves the target monitor for a widget based on persisted displayPosition.display
 // (matching either display id or device name case-insensitively), falling back to
 // the monitor containing fallbackX/fallbackY, then to the primary monitor.
-inline std::optional<WidgetDisplayDescriptor> resolveTargetMonitor(
+// matchedSavedDisplay is true only when the saved id/device is currently present.
+inline TargetMonitorMatch resolveTargetMonitorMatch(
     const std::vector<WidgetDisplayDescriptor>& displays,
     std::string_view savedDisplayId,
     int fallbackX,
     int fallbackY) {
-    if (displays.empty()) return std::nullopt;
+    TargetMonitorMatch result;
+    if (displays.empty()) return result;
 
     if (!savedDisplayId.empty()) {
         for (const auto& d : displays) {
             if (!d.workArea.valid()) continue;
-            if ((!d.id.empty() && equalsIgnoreCaseAscii(savedDisplayId, d.id)) ||
-                (!d.device.empty() && equalsIgnoreCaseAscii(savedDisplayId, d.device))) {
-                return d;
+            if (displayDescriptorMatchesId(d, savedDisplayId)) {
+                result.monitor = d;
+                result.matchedSavedDisplay = true;
+                return result;
             }
         }
     }
@@ -170,18 +184,62 @@ inline std::optional<WidgetDisplayDescriptor> resolveTargetMonitor(
         if (!d.workArea.valid()) continue;
         if (d.monitorBounds.valid() ? d.monitorBounds.containsPoint(fallbackX, fallbackY)
                                     : d.workArea.containsPoint(fallbackX, fallbackY)) {
-            return d;
+            result.monitor = d;
+            return result;
         }
     }
 
     for (const auto& d : displays) {
-        if (d.primary && d.workArea.valid()) return d;
+        if (d.primary && d.workArea.valid()) {
+            result.monitor = d;
+            return result;
+        }
     }
 
     for (const auto& d : displays) {
-        if (d.workArea.valid()) return d;
+        if (d.workArea.valid()) {
+            result.monitor = d;
+            return result;
+        }
     }
-    return std::nullopt;
+    return result;
+}
+
+inline std::optional<WidgetDisplayDescriptor> resolveTargetMonitor(
+    const std::vector<WidgetDisplayDescriptor>& displays,
+    std::string_view savedDisplayId,
+    int fallbackX,
+    int fallbackY) {
+    return resolveTargetMonitorMatch(displays, savedDisplayId, fallbackX, fallbackY).monitor;
+}
+
+// Display id that may be written back after placement.
+// Widgets without an explicit targetDisplay stay unpinned so cross-monitor drags
+// are not snapped back. When a saved monitor is temporarily missing, keep the
+// original id so reconnecting that monitor restores the widget there.
+inline std::string persistableDisplayId(
+    std::string_view savedTargetDisplay,
+    const TargetMonitorMatch& resolved) {
+    if (savedTargetDisplay.empty()) return {};
+    if (!resolved.matchedSavedDisplay) return std::string(savedTargetDisplay);
+    if (resolved.monitor && !resolved.monitor->id.empty()) return resolved.monitor->id;
+    return std::string(savedTargetDisplay);
+}
+
+inline bool shouldProjectOntoSavedMonitor(
+    std::string_view savedTargetDisplay,
+    const TargetMonitorMatch& resolved) noexcept {
+    return !savedTargetDisplay.empty() && resolved.matchedSavedDisplay && resolved.monitor.has_value();
+}
+
+// Hidden smart-stack members must not occupy collision slots during drag or placement.
+inline bool widgetOccupiesCollisionSlot(bool stackVisible) noexcept {
+    return stackVisible;
+}
+
+// Local saved coordinates may be treated as persisted only after the IPC write succeeds.
+inline bool persistWriteCommitted(bool writeSucceeded) noexcept {
+    return writeSucceeded;
 }
 
 // Projects a widget's top-left point into targetWorkArea if it is outside.

@@ -165,6 +165,16 @@ func TestRedactionAndBundleExportJSONAndZIP(t *testing.T) {
 		t.Fatalf("non-sensitive config fields missing from JSON")
 	}
 
+	jsonQuoted := RedactText(`{"password":"json-secret-pw","token": "json-token-val","apiKey": "json-api-key","authorization": "Bearer json-auth"}`, 1024)
+	for _, secret := range []string{"json-secret-pw", "json-token-val", "json-api-key", "json-auth"} {
+		if strings.Contains(jsonQuoted, secret) {
+			t.Fatalf("JSON quoted secret %q leaked after redaction: %s", secret, jsonQuoted)
+		}
+	}
+	if !strings.Contains(jsonQuoted, "[REDACTED]") {
+		t.Fatalf("JSON quoted keys must emit redacted marker, got %s", jsonQuoted)
+	}
+
 	rawZIP, err := ExportZIP(bundle)
 	if err != nil {
 		t.Fatal(err)

@@ -186,13 +186,20 @@ inline std::string redactKeyValueSecrets(std::string_view input) {
             if (matchPrefixIgnoreCase(input, i, key)) {
                 const bool boundaryBefore = (i == 0) || !std::isalnum(static_cast<unsigned char>(input[i - 1]));
                 std::size_t after = i + key.size();
+                // JSON keys are quoted: {"password":"secret"} / {"token": "abc"}.
+                if (after < input.size() && (input[after] == '"' || input[after] == '\'')) {
+                    ++after;
+                }
+                while (after < input.size() && (input[after] == ' ' || input[after] == '\t')) {
+                    ++after;
+                }
                 if (boundaryBefore && after < input.size() && (input[after] == '=' || input[after] == ':')) {
                     const char delim = input[after];
-                    out.append(input.substr(i, key.size()));
+                    out.append(input.substr(i, after - i));
                     out.push_back(delim);
                     ++after;
-                    while (after < input.size() && input[after] == ' ') {
-                        out.push_back(' ');
+                    while (after < input.size() && (input[after] == ' ' || input[after] == '\t')) {
+                        out.push_back(input[after]);
                         ++after;
                     }
                     if (after < input.size() && (input[after] == '"' || input[after] == '\'')) {

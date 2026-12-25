@@ -3507,7 +3507,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         diag.SetNamedValue(L"configSnapshot", cfgSnap);
         if (!directory.empty()) {
             auto out = directory / L"dotisle-diagnostics.json";
-            try { saveJson(out, diag); response.SetNamedValue(L"path", str(out.wstring())); }
+            try {
+                saveJson(out, diag);
+                response.SetNamedValue(L"path", str(utf8ToWideModel(
+                    diagnostics::redactSensitiveText(wideToUtf8Model(out.wstring()), 512))));
+            }
             catch (...) {
                 recordRuntimeError(diagnostics::ErrorCategory::Storage, "DIAGNOSTICS_WRITE_FAILED",
                                    L"诊断包写入失败", L"collectLogs");

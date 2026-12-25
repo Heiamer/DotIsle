@@ -11,7 +11,7 @@ import (
 var (
 	reBearer     = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*`)
 	reKeyPrefix  = regexp.MustCompile(`\b(?:sk-|ghp_|gho_|ghu_|ghs_|ghr_|AIza|xoxb-|xoxp-)[A-Za-z0-9_\-]{6,}`)
-	reKVSecret   = regexp.MustCompile(`(?i)\b(password|passwd|token|secret|cookie|apikey|api_key|authorization|access_key)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s&,;}]+)`)
+	reKVSecret   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])("?)(password|passwd|token|secret|cookie|apikey|api_key|authorization|access_key)("?)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s&,;}]+)`)
 	reEmail      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reWinUser    = regexp.MustCompile(`(?i)([/\\]users[/\\])([^/\\"' \t\r\n]+)`)
 	sensitiveKey = []string{
@@ -53,7 +53,7 @@ func RedactText(input string, maxBytes int) string {
 	}
 	s := reBearer.ReplaceAllString(input, "Bearer [REDACTED]")
 	s = reKeyPrefix.ReplaceAllString(s, "[REDACTED_KEY]")
-	s = reKVSecret.ReplaceAllString(s, "${1}${2}[REDACTED]")
+	s = reKVSecret.ReplaceAllString(s, "${1}${2}${3}${4}${5}[REDACTED]")
 	s = reEmail.ReplaceAllString(s, "[REDACTED_EMAIL]")
 	s = reWinUser.ReplaceAllStringFunc(s, func(m string) string {
 		parts := reWinUser.FindStringSubmatch(m)
