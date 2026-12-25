@@ -59,7 +59,8 @@ func TestCOUI17MultiMonitorAndPluginCardsReachable(t *testing.T) {
 		gotCmd = name
 	}
 
-	// 1. 验证 COUI 17 island20Page 真实渲染多显示器卡片与副屏列表
+	// 1. 验证 COUI 17 island20Page 切换到「多屏与交互」分段后真实渲染多显示器卡片与副屏列表
+	a.islandBaseTab = 2
 	ttIsland := ui.NewTester(func(c *ui.Context) {
 		a.island20Page(c, 16, 16, 940)
 	}, 980, 1400)

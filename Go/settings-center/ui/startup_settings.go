@@ -16,7 +16,7 @@ func (a *App) LoadStartupSettings() {
 		return
 	}
 	a.startupSettingsLoaded = true
-	a.startupSignatureEnabled = false
+	a.startupSignatureEnabled = true
 	file, err := os.Open(filepath.Join(a.Data, "settings.json"))
 	if err != nil {
 		return
@@ -40,5 +40,5 @@ func (a *App) signatureEnabled() bool {
 	if enabled, ok := a.settings()["StartupSignatureEnabled"].(bool); ok {
 		return enabled
 	}
-	return a.startupSettingsLoaded && a.startupSignatureEnabled
+	return !a.startupSettingsLoaded || a.startupSignatureEnabled
 }

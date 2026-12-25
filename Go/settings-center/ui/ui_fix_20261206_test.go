@@ -85,7 +85,6 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	if a.islandDraft.order[2] != "music" || a.islandDraft.order[0] != "devices" {
 		t.Fatal(a.islandDraft.order)
 	}
-	clickUIFix(t, tester, "应用更改")
 	fresh := newTestApp(t)
 	fresh.Data = a.Data
 	fresh.ensureIslandDraft60()
