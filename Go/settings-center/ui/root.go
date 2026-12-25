@@ -606,6 +606,7 @@ func (a *App) reloadProtectedPrefs() error {
 	a.overview.loaded = false
 	a.layoutLoaded = false
 	a.islandDraft.loaded = false
+	a.startupSettingsLoaded = false
 	return nil
 }
 
