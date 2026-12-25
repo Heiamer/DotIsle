@@ -1,0 +1,408 @@
+"""Static security & CTest build-coverage gate for DotIsle GitHub Actions workflows.
+
+Verifies:
+1. No `.github/workflows/*.yml` step interpolates `${{ ... }}` directly inside a `run:` script.
+2. Release workflows (`windows-cpp-release.yml`, `publish-release-mirrors.yml`) pass untrusted
+   inputs/refs through `env:` and validate them with strict `\\A...\\z` whitelist regexes.
+3. Release and PR workflows that invoke `ctest` build 100% of the `add_test` targets registered
+   in `Cpp/island-core/CMakeLists.txt` (zero omissions).
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shlex
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+EXPR_RE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
+VERSION_RE = re.compile(r"\A\d+\.\d+\.\d+(?:-rc[1-9]\d*)?\Z")
+TAG_RE = re.compile(r"\Av\d+\.\d+\.\d+(?:-rc[1-9]\d*)?\Z")
+CHANNELS_RE = re.compile(r"\A(?:gitee|gitcode)(?:,(?:gitee|gitcode))*\Z")
+BOOL_INPUT_RE = re.compile(r"\A(?:|true|false)\Z")
+
+ADD_TEST_RE = re.compile(
+    r"add_test\(\s*NAME\s+([A-Za-z0-9_.-]+)\s+COMMAND\s+([A-Za-z0-9_.-]+)\b"
+)
+ADD_EXECUTABLE_RE = re.compile(
+    r"add_executable\(\s*([A-Za-z0-9_.-]+)\s+([^)]*)\)",
+    re.DOTALL,
+)
+ADD_DEPENDENCIES_RE = re.compile(
+    r"add_dependencies\(\s*([A-Za-z0-9_.-]+)\s+([^)]+)\)",
+    re.DOTALL,
+)
+
+CMAKE_BUILD_VALUE_FLAGS = frozenset({"--build", "--config", "--preset", "-j"})
+
+
+def configure_utf8_io() -> None:
+    """Ensure Windows non-UTF-8 consoles do not fail on UTF-8 output."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+@dataclass
+class CMakeCTestInfo:
+    test_targets: dict[str, str] = field(default_factory=dict)
+    excluded_from_all: set[str] = field(default_factory=set)
+    dependencies: dict[str, set[str]] = field(default_factory=dict)
+
+
+def is_valid_release_version(value: str) -> bool:
+    return bool(VERSION_RE.fullmatch(value))
+
+
+def is_valid_release_tag(value: str) -> bool:
+    return bool(TAG_RE.fullmatch(value))
+
+
+def is_valid_release_channels(value: str) -> bool:
+    return bool(CHANNELS_RE.fullmatch(value))
+
+
+def is_valid_bool_input(value: str) -> bool:
+    return bool(BOOL_INPUT_RE.fullmatch(value))
+
+
+def load_workflow_yaml(path: Path) -> dict[str, Any]:
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise TypeError(f"Workflow YAML must be a mapping: {path}")
+    return loaded
+
+
+def scan_workflow_run_interpolations(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Return errors if any job step `run:` block contains `${{ ... }}` interpolation."""
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        steps = job.get("steps") or []
+        if not isinstance(steps, list):
+            continue
+        for idx, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                continue
+            run_script = step.get("run")
+            if not isinstance(run_script, str):
+                continue
+            step_name = step.get("name") or f"step #{idx}"
+            for match in EXPR_RE.finditer(run_script):
+                expr = match.group(1).strip()
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: "
+                    f"forbidden inline expression `${{{{ {expr} }}}}` inside `run:` script"
+                )
+    return errors
+
+
+def _find_step(data: dict[str, Any], job_id: str, step_name: str) -> dict[str, Any] | None:
+    jobs = data.get("jobs") or {}
+    job = jobs.get(job_id) if isinstance(jobs, dict) else None
+    if not isinstance(job, dict):
+        return None
+    for step in job.get("steps") or []:
+        if isinstance(step, dict) and step.get("name") == step_name:
+            return step
+    return None
+
+
+def validate_release_env_hardening(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Verify release workflows pass untrusted values via `env:` and validate with `\\A...\\z`."""
+    errors: list[str] = []
+    if workflow_name == "windows-cpp-release.yml":
+        ver_step = _find_step(
+            data, "release", "Resolve release version and mirror availability"
+        )
+        if ver_step is None:
+            errors.append(
+                "windows-cpp-release.yml: missing 'Resolve release version and mirror availability' step"
+            )
+        else:
+            env = ver_step.get("env") or {}
+            run_script = str(ver_step.get("run") or "")
+            if env.get("RELEASE_INPUT_VERSION") != "${{ inputs.version }}":
+                errors.append(
+                    "windows-cpp-release.yml: version step must bind RELEASE_INPUT_VERSION via env"
+                )
+            if env.get("RELEASE_REF_NAME") != "${{ github.ref_name }}":
+                errors.append(
+                    "windows-cpp-release.yml: version step must bind RELEASE_REF_NAME via env"
+                )
+            if r"\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z" not in run_script:
+                errors.append(
+                    "windows-cpp-release.yml: version step must validate input version with \\A...\\z regex"
+                )
+            if r"\Av\d+\.\d+\.\d+(-rc[1-9]\d*)?\z" not in run_script:
+                errors.append(
+                    "windows-cpp-release.yml: version step must validate tag ref with \\Av...\\z regex"
+                )
+
+        for step_name in (
+            "Create or refresh GitHub draft release and upload public assets",
+            "Publish to GitCode and Gitee mirrors (Three-Mirror Convention)",
+        ):
+            step = _find_step(data, "release", step_name)
+            if step is None:
+                errors.append(f"windows-cpp-release.yml: missing '{step_name}' step")
+                continue
+            env = step.get("env") or {}
+            run_script = str(step.get("run") or "")
+            if env.get("REPLACE_EXISTING") != "${{ inputs.replace_existing }}":
+                errors.append(
+                    f"windows-cpp-release.yml [{step_name}]: must bind REPLACE_EXISTING via env"
+                )
+            if r"\A(|true|false)\z" not in run_script:
+                errors.append(
+                    f"windows-cpp-release.yml [{step_name}]: must validate REPLACE_EXISTING with \\A(|true|false)\\z"
+                )
+
+    elif workflow_name == "publish-release-mirrors.yml":
+        ver_step = _find_step(data, "mirrors", "Resolve release version")
+        if ver_step is None:
+            errors.append(
+                "publish-release-mirrors.yml: missing 'Resolve release version' step"
+            )
+        else:
+            env = ver_step.get("env") or {}
+            run_script = str(ver_step.get("run") or "")
+            if env.get("RELEASE_INPUT_VERSION") != "${{ inputs.version }}":
+                errors.append(
+                    "publish-release-mirrors.yml: version step must bind RELEASE_INPUT_VERSION via env"
+                )
+            if r"\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z" not in run_script:
+                errors.append(
+                    "publish-release-mirrors.yml: version step must validate input version with \\A...\\z regex"
+                )
+
+        pub_step = _find_step(data, "mirrors", "Publish to Gitee and GitCode mirrors")
+        if pub_step is None:
+            errors.append(
+                "publish-release-mirrors.yml: missing 'Publish to Gitee and GitCode mirrors' step"
+            )
+        else:
+            env = pub_step.get("env") or {}
+            run_script = str(pub_step.get("run") or "")
+            if env.get("RELEASE_CHANNELS") != "${{ inputs.channels }}":
+                errors.append(
+                    "publish-release-mirrors.yml: publish step must bind RELEASE_CHANNELS via env"
+                )
+            if env.get("REPLACE_EXISTING") != "${{ inputs.replace }}":
+                errors.append(
+                    "publish-release-mirrors.yml: publish step must bind REPLACE_EXISTING via env"
+                )
+            if r"\A(gitee|gitcode)(,(gitee|gitcode))*\z" not in run_script:
+                errors.append(
+                    "publish-release-mirrors.yml: publish step must validate RELEASE_CHANNELS with strict whitelist"
+                )
+            if r"\A(|true|false)\z" not in run_script:
+                errors.append(
+                    "publish-release-mirrors.yml: publish step must validate REPLACE_EXISTING with \\A(|true|false)\\z"
+                )
+
+    return errors
+
+
+def parse_cmake_ctest_targets(cmake_text: str) -> CMakeCTestInfo:
+    """Parse `add_test`, `add_executable(..., EXCLUDE_FROM_ALL)`, and `add_dependencies`."""
+    # Strip `#` comments line by line so commented-out lines are ignored.
+    cleaned_lines = [line.split("#", 1)[0] for line in cmake_text.splitlines()]
+    cleaned = "\n".join(cleaned_lines)
+
+    info = CMakeCTestInfo()
+    for match in ADD_TEST_RE.finditer(cleaned):
+        test_name, target = match.group(1), match.group(2)
+        info.test_targets[test_name] = target
+
+    for match in ADD_EXECUTABLE_RE.finditer(cleaned):
+        target, args = match.group(1), match.group(2)
+        tokens = args.split()
+        if "EXCLUDE_FROM_ALL" in tokens:
+            info.excluded_from_all.add(target)
+
+    for match in ADD_DEPENDENCIES_RE.finditer(cleaned):
+        target = match.group(1)
+        deps = [tok for tok in match.group(2).split() if tok]
+        info.dependencies.setdefault(target, set()).update(deps)
+
+    return info
+
+
+def _parse_cmake_build_targets(command_line: str) -> tuple[bool, set[str]]:
+    """Return `(builds_all_default_targets, explicit_targets)` for a `cmake --build` line."""
+    tokens = shlex.split(command_line, posix=True)
+    explicit_targets: set[str] = set()
+    has_target_flag = False
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("--target", "-t"):
+            has_target_flag = True
+            i += 1
+            while i < len(tokens) and not tokens[i].startswith("-"):
+                explicit_targets.add(tokens[i])
+                i += 1
+            continue
+        if tok.startswith("--target="):
+            has_target_flag = True
+            val = tok.split("=", 1)[1]
+            if val:
+                explicit_targets.add(val)
+            i += 1
+            continue
+        if tok in CMAKE_BUILD_VALUE_FLAGS:
+            i += 2
+            continue
+        i += 1
+    return (not has_target_flag), explicit_targets
+
+
+def _expand_dependencies(
+    roots: set[str], dependencies: dict[str, set[str]]
+) -> set[str]:
+    visited = set(roots)
+    stack = list(roots)
+    while stack:
+        cur = stack.pop()
+        for dep in dependencies.get(cur, ()):
+            if dep not in visited:
+                visited.add(dep)
+                stack.append(dep)
+    return visited
+
+
+def verify_workflow_ctest_coverage(
+    workflow_name: str, data: dict[str, Any], cmake_info: CMakeCTestInfo
+) -> list[str]:
+    """Verify every step running `ctest` builds 100% of registered CMake CTest targets."""
+    errors: list[str] = []
+    if not cmake_info.test_targets:
+        return [f"{workflow_name}: no add_test targets parsed from CMakeLists.txt"]
+
+    required_targets = set(cmake_info.test_targets.values())
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        for idx, step in enumerate(job.get("steps") or [], start=1):
+            if not isinstance(step, dict):
+                continue
+            run_script = step.get("run")
+            if not isinstance(run_script, str):
+                continue
+            if not re.search(r"(?m)^\s*ctest\b", run_script):
+                continue
+
+            step_name = step.get("name") or f"step #{idx}"
+            # Join PowerShell backtick line continuations before scanning `cmake --build`.
+            joined = re.sub(r"`\r?\n\s*", " ", run_script)
+            build_lines = [
+                line.strip()
+                for line in joined.splitlines()
+                if re.match(r"^\s*cmake\s+--build\b", line)
+            ]
+            if not build_lines:
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: runs `ctest` without `cmake --build`"
+                )
+                continue
+
+            builds_all = False
+            explicit_targets: set[str] = set()
+            for bline in build_lines:
+                is_all, targets = _parse_cmake_build_targets(bline)
+                if is_all:
+                    builds_all = True
+                else:
+                    explicit_targets.update(targets)
+
+            if builds_all:
+                excluded = sorted(required_targets & cmake_info.excluded_from_all)
+                if excluded:
+                    errors.append(
+                        f"{workflow_name} [{job_id} / {step_name}]: full build omits EXCLUDE_FROM_ALL CTest targets: {', '.join(excluded)}"
+                    )
+            else:
+                covered = _expand_dependencies(explicit_targets, cmake_info.dependencies)
+                missing = sorted(required_targets - covered)
+                if missing:
+                    errors.append(
+                        f"{workflow_name} [{job_id} / {step_name}]: `--target` build omits {len(missing)} CTest target(s): {', '.join(missing)}"
+                    )
+    return errors
+
+
+def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
+    errors: list[str] = []
+    workflows_dir = repo_root / ".github" / "workflows"
+    cmake_path = repo_root / "Cpp" / "island-core" / "CMakeLists.txt"
+
+    if not workflows_dir.is_dir():
+        return False, [f"Missing workflows directory: {workflows_dir}"]
+    if not cmake_path.is_file():
+        return False, [f"Missing CMakeLists.txt: {cmake_path}"]
+
+    cmake_info = parse_cmake_ctest_targets(cmake_path.read_text(encoding="utf-8"))
+    workflow_files = sorted(workflows_dir.glob("*.yml"))
+    if not workflow_files:
+        return False, [f"No workflow YAML files found in {workflows_dir}"]
+
+    for wf_path in workflow_files:
+        try:
+            data = load_workflow_yaml(wf_path)
+        except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+            errors.append(f"{wf_path.name}: failed to parse YAML: {exc}")
+            continue
+        errors.extend(scan_workflow_run_interpolations(wf_path.name, data))
+        errors.extend(validate_release_env_hardening(wf_path.name, data))
+        errors.extend(verify_workflow_ctest_coverage(wf_path.name, data, cmake_info))
+
+    return (len(errors) == 0), errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    configure_utf8_io()
+    parser = argparse.ArgumentParser(
+        description="Validate GitHub Actions release workflow security and CTest target coverage."
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="Repository root path (defaults to parent of tools/).",
+    )
+    args = parser.parse_args(argv)
+    passed, errors = run_all_checks(args.repo_root.resolve())
+    if passed:
+        print("Release workflow security & CTest coverage gate: PASS")
+        return 0
+    print("Release workflow security & CTest coverage gate: FAIL")
+    for err in errors:
+        print(f"  - {err}")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
