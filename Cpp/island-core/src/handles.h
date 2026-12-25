@@ -1,4 +1,5 @@
-#pragma once
+#ifndef ISLAND_HANDLES_CORE_H
+#define ISLAND_HANDLES_CORE_H
 #include "unique_resource_core.h"
 
 #ifdef _WIN32
@@ -62,28 +63,6 @@ struct ModuleTraits {
     static void close(HMODULE mod) noexcept { FreeLibrary(mod); }
 };
 
-#if defined(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY)
-struct WinHttpTraits {
-    static constexpr HINTERNET invalid() noexcept { return nullptr; }
-    static constexpr HINTERNET normalize(HINTERNET h) noexcept { return h; }
-    static void close(HINTERNET h) noexcept { WinHttpCloseHandle(h); }
-};
-#endif
-
-#if defined(BCRYPT_SHA256_ALGORITHM)
-struct BCryptAlgTraits {
-    static constexpr BCRYPT_ALG_HANDLE invalid() noexcept { return nullptr; }
-    static constexpr BCRYPT_ALG_HANDLE normalize(BCRYPT_ALG_HANDLE h) noexcept { return h; }
-    static void close(BCRYPT_ALG_HANDLE h) noexcept { BCryptCloseAlgorithmProvider(h, 0); }
-};
-
-struct BCryptHashTraits {
-    static constexpr BCRYPT_HASH_HANDLE invalid() noexcept { return nullptr; }
-    static constexpr BCRYPT_HASH_HANDLE normalize(BCRYPT_HASH_HANDLE h) noexcept { return h; }
-    static void close(BCRYPT_HASH_HANDLE h) noexcept { BCryptDestroyHash(h); }
-};
-#endif
-
 } // namespace detail
 
 /// 统一 Win32 内核句柄 RAII 守卫（兼容 nullptr 与 INVALID_HANDLE_VALUE 双空值）。
@@ -110,19 +89,6 @@ using UniqueMenu = UniqueResource<HMENU, detail::MenuTraits>;
 
 /// 统一 HMODULE RAII 守卫（析构自动 FreeLibrary）。
 using UniqueModule = UniqueResource<HMODULE, detail::ModuleTraits>;
-
-#if defined(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY)
-/// 统一 WinHTTP HINTERNET RAII 守卫（声明顺序为 Session -> Connect -> Request 时，析构严格逆序关闭）。
-using UniqueWinHttp = UniqueResource<HINTERNET, detail::WinHttpTraits>;
-#endif
-
-#if defined(BCRYPT_SHA256_ALGORITHM)
-/// 统一 BCrypt 算法句柄 RAII 守卫（析构自动 BCryptCloseAlgorithmProvider）。
-using UniqueBCryptAlg = UniqueResource<BCRYPT_ALG_HANDLE, detail::BCryptAlgTraits>;
-
-/// 统一 BCrypt 哈希句柄 RAII 守卫（析构自动 BCryptDestroyHash）。
-using UniqueBCryptHash = UniqueResource<BCRYPT_HASH_HANDLE, detail::BCryptHashTraits>;
-#endif
 
 /// 窗口区域像素几何键：用于 SetWindowRgn 脏标记去重，避免未变更时重复创建/销毁 HRGN。
 struct WindowRegionKey {
@@ -191,4 +157,45 @@ inline ResourceSnapshot captureResourceSnapshot() noexcept {
 }
 
 } // namespace island
+#endif // _WIN32
+#endif // ISLAND_HANDLES_CORE_H
+
+#ifdef _WIN32
+#if defined(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY) && !defined(ISLAND_UNIQUE_WINHTTP_DEFINED)
+#define ISLAND_UNIQUE_WINHTTP_DEFINED
+namespace island {
+namespace detail {
+struct WinHttpTraits {
+    static constexpr HINTERNET invalid() noexcept { return nullptr; }
+    static constexpr HINTERNET normalize(HINTERNET h) noexcept { return h; }
+    static void close(HINTERNET h) noexcept { WinHttpCloseHandle(h); }
+};
+} // namespace detail
+/// 统一 WinHTTP HINTERNET RAII 守卫（声明顺序为 Session -> Connect -> Request 时，析构严格逆序关闭）。
+using UniqueWinHttp = UniqueResource<HINTERNET, detail::WinHttpTraits>;
+} // namespace island
+#endif
+
+#if defined(BCRYPT_SHA256_ALGORITHM) && !defined(ISLAND_UNIQUE_BCRYPT_DEFINED)
+#define ISLAND_UNIQUE_BCRYPT_DEFINED
+namespace island {
+namespace detail {
+struct BCryptAlgTraits {
+    static constexpr BCRYPT_ALG_HANDLE invalid() noexcept { return nullptr; }
+    static constexpr BCRYPT_ALG_HANDLE normalize(BCRYPT_ALG_HANDLE h) noexcept { return h; }
+    static void close(BCRYPT_ALG_HANDLE h) noexcept { BCryptCloseAlgorithmProvider(h, 0); }
+};
+
+struct BCryptHashTraits {
+    static constexpr BCRYPT_HASH_HANDLE invalid() noexcept { return nullptr; }
+    static constexpr BCRYPT_HASH_HANDLE normalize(BCRYPT_HASH_HANDLE h) noexcept { return h; }
+    static void close(BCRYPT_HASH_HANDLE h) noexcept { BCryptDestroyHash(h); }
+};
+} // namespace detail
+/// 统一 BCrypt 算法句柄 RAII 守卫（析构自动 BCryptCloseAlgorithmProvider）。
+using UniqueBCryptAlg = UniqueResource<BCRYPT_ALG_HANDLE, detail::BCryptAlgTraits>;
+/// 统一 BCrypt 哈希句柄 RAII 守卫（析构自动 BCryptDestroyHash）。
+using UniqueBCryptHash = UniqueResource<BCRYPT_HASH_HANDLE, detail::BCryptHashTraits>;
+} // namespace island
+#endif
 #endif // _WIN32
