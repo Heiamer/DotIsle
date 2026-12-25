@@ -309,7 +309,9 @@ type PumpControl struct {
 	windowVisible  bool
 	hasSubscribers bool
 	closed         bool
+	closedCh       chan struct{}
 	wakeEvent      windows.Handle
+	wg             sync.WaitGroup
 }
 
 // NewPumpControl creates a PumpControl initialized with the control center's
@@ -318,6 +320,7 @@ func NewPumpControl(windowVisible bool) *PumpControl {
 	ev, _ := windows.CreateEvent(nil, 0, 0, nil)
 	return &PumpControl{
 		windowVisible: windowVisible,
+		closedCh:      make(chan struct{}),
 		wakeEvent:     ev,
 	}
 }
@@ -384,7 +387,8 @@ func (c *PumpControl) Wake() {
 	}
 }
 
-// Close releases the internal Win32 wake event handle.
+// Close signals the state pump worker to exit, waits for it to stop waiting on
+// wakeEvent, and then releases the internal Win32 wake event handle.
 func (c *PumpControl) Close() {
 	if c == nil {
 		return
@@ -395,13 +399,38 @@ func (c *PumpControl) Close() {
 		return
 	}
 	c.closed = true
+	if c.closedCh != nil {
+		close(c.closedCh)
+	}
 	ev := c.wakeEvent
-	c.wakeEvent = 0
 	c.mu.Unlock()
 	if ev != 0 {
 		_ = windows.SetEvent(ev)
+	}
+	c.wg.Wait()
+	c.mu.Lock()
+	ev = c.wakeEvent
+	c.wakeEvent = 0
+	c.mu.Unlock()
+	if ev != 0 {
 		_ = windows.CloseHandle(ev)
 	}
+}
+
+func (c *PumpControl) isClosed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *PumpControl) done() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	return c.closedCh
 }
 
 func (c *PumpControl) wakeHandle() windows.Handle {
@@ -416,6 +445,15 @@ func (c *PumpControl) wakeHandle() windows.Handle {
 	return c.wakeEvent
 }
 
+func sendState(out chan<- *State, ctrl *PumpControl, s *State) bool {
+	select {
+	case out <- s:
+		return true
+	case <-ctrl.done():
+		return false
+	}
+}
+
 // Run connects to the island, keeps a fresh state flowing and reports packets on a
 // channel until the owning island exits. Commands use Request separately from the state pump.
 func Run(data string) <-chan *State {
@@ -426,7 +464,15 @@ func Run(data string) <-chan *State {
 // controlled by ctrl.
 func RunWithControl(data string, ctrl *PumpControl) <-chan *State {
 	out := make(chan *State, 1)
-	go worker(data, ctrl, out)
+	if ctrl != nil {
+		ctrl.wg.Add(1)
+	}
+	go func() {
+		if ctrl != nil {
+			defer ctrl.wg.Done()
+		}
+		worker(data, ctrl, out)
+	}()
 	return out
 }
 
@@ -440,6 +486,9 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 		if islandRunning() {
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
+				if ctrl.isClosed() {
+					return
+				}
 				if initial, err = request("state", nil); err == nil {
 					break
 				}
@@ -482,7 +531,13 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 	var previous map[string]any
 	lastError := ""
 	for {
+		if ctrl.isClosed() {
+			return
+		}
 		state, err := request("state", nil)
+		if ctrl.isClosed() {
+			return
+		}
 		ctx := ctrl.Context()
 		delay := 600 * time.Millisecond
 		if !ctx.WindowVisible && !ctx.HasSubscribers {
@@ -491,27 +546,31 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 		if err != nil {
 			PumpTrace("state err=%v", err)
 			if lastError != err.Error() {
-				out <- &State{Err: err.Error()}
+				if !sendState(out, ctrl, &State{Err: err.Error()}) {
+					return
+				}
 			}
 			lastError = err.Error()
 		} else {
 			s := decode(state)
 			if pid != 0 && s.ProcessID != pid {
-				out <- &State{Exited: true}
+				sendState(out, ctrl, &State{Exited: true})
 				return
 			}
 			pid = s.ProcessID
 			syncOwnerHandle(pid)
 			if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
 				PumpTrace("island data %q does not match center %q; stopping", dir, data)
-				out <- &State{Err: "控制中心与当前点屿实例不匹配。", Exited: true}
+				sendState(out, ctrl, &State{Err: "控制中心与当前点屿实例不匹配。", Exited: true})
 				return
 			}
 			mm, _ := state["moduleManagement"].(map[string]any)
 			PumpTrace("state ok pid=%d phase=%v", pid, mm["phase"])
 			delay = PollIntervalForContext(state, ctx)
 			if lastError != "" || !sameSnapshot(previous, state) {
-				out <- s
+				if !sendState(out, ctrl, s) {
+					return
+				}
 			}
 			previous, lastError = state, ""
 		}
@@ -528,20 +587,28 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 		}
 		if ctrlWake := ctrl.wakeHandle(); ctrlWake != 0 {
 			handles = append(handles, ctrlWake)
+		} else if ctrl.isClosed() {
+			return
 		}
 		if len(handles) > 0 {
 			status, waitErr := windows.WaitForMultipleObjects(handles, false, uint32(delay/time.Millisecond))
+			if ctrl.isClosed() {
+				return
+			}
 			if ownerIdx >= 0 && waitErr == nil && status == uint32(windows.WAIT_OBJECT_0)+uint32(ownerIdx) {
 				PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
-				out <- &State{Exited: true}
+				sendState(out, ctrl, &State{Exited: true})
 				return
 			}
 		} else {
 			time.Sleep(delay)
 		}
+		if ctrl.isClosed() {
+			return
+		}
 		if pid != 0 && ownerProc == 0 && !processAlive(pid) {
 			PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
-			out <- &State{Exited: true}
+			sendState(out, ctrl, &State{Exited: true})
 			return
 		}
 	}

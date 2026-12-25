@@ -92,10 +92,13 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 	a.startAsync(func() {
 		img, err := desktop.Preview(json.RawMessage(payload))
 		a.applyAsync(func() {
-			if state.previewGen != gen || a.Win == nil || !a.centerVisible {
+			if state.previewGen != gen {
 				return
 			}
 			state.pending = false
+			if a.Win == nil || !a.centerVisible {
+				return
+			}
 			if state.previews == nil {
 				state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
 			}
@@ -122,10 +125,13 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 			state.previews[key] = result
 		})
 	}, func(any) {
-		if state.previewGen != gen || a.Win == nil || !a.centerVisible {
+		if state.previewGen != gen {
 			return
 		}
 		state.pending = false
+		if a.Win == nil || !a.centerVisible {
+			return
+		}
 		if state.previews == nil {
 			state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
 		}

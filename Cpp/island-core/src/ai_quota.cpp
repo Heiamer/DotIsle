@@ -364,6 +364,7 @@ std::optional<std::string> httpRequestExternalSecure(
         return std::nullopt;
     }
 
+    std::string resp;
     QuotaAsyncCloser closer{ctx};
     calendar::CancelGroup::ScopedRegistration cancelReg(cancelGroup, [weakCtx = std::weak_ptr<QuotaWinHttpAsyncContext>(ctx)] {
         if (auto c = weakCtx.lock()) {
@@ -410,7 +411,6 @@ std::optional<std::string> httpRequestExternalSecure(
     });
     if (!statusOk || statusCode < 200 || statusCode >= 300) return std::nullopt;
 
-    std::string resp;
     for (;;) {
         ctx->prepareStage(calendar::AsyncWinHttpStage::DataAvailable);
         const bool availStarted = ctx->withHandle([](HINTERNET h) {
@@ -561,6 +561,7 @@ std::optional<std::string> httpRequestLocalDaemon(
         return std::nullopt;
     }
 
+    std::string resp;
     QuotaAsyncCloser closer{ctx};
     calendar::CancelGroup::ScopedRegistration cancelReg(cancelGroup, [weakCtx = std::weak_ptr<QuotaWinHttpAsyncContext>(ctx)] {
         if (auto c = weakCtx.lock()) {
@@ -597,7 +598,6 @@ std::optional<std::string> httpRequestLocalDaemon(
     });
     if (!statusOk || statusCode < 200 || statusCode >= 300) return std::nullopt;
 
-    std::string resp;
     for (;;) {
         ctx->prepareStage(calendar::AsyncWinHttpStage::DataAvailable);
         const bool availStarted = ctx->withHandle([](HINTERNET h) {
