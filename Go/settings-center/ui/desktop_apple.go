@@ -1,9 +1,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -222,7 +223,7 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 					items = append(items, t)
 				}
 			}
-			sort.SliceStable(items, func(i, j int) bool { return items[i].Date+items[i].Time < items[j].Date+items[j].Time })
+			slices.SortStableFunc(items, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
 			rows := 2
 			if small {
 				rows = 1

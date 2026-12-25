@@ -3,14 +3,15 @@
 package ui
 
 import (
-	"syscall"
 	"unicode/utf16"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	clipUser32        = syscall.NewLazyDLL("user32.dll")
-	clipKernel32      = syscall.NewLazyDLL("kernel32.dll")
+	clipUser32        = windows.NewLazySystemDLL("user32.dll")
+	clipKernel32      = windows.NewLazySystemDLL("kernel32.dll")
 	procOpenClip      = clipUser32.NewProc("OpenClipboard")
 	procCloseClip     = clipUser32.NewProc("CloseClipboard")
 	procEmptyClip     = clipUser32.NewProc("EmptyClipboard")
