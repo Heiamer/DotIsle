@@ -1384,6 +1384,7 @@ struct Host {
         case Control::residentFocus: settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::cycle: pendingSwitchDir = 1; settings.send(L"islandCycle"); break;
         case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
+        case Control::extensionFifth: case Control::extensionSixth: case Control::extensionSeventh: case Control::extensionEighth:
             if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) {
                 auto cmd = card.id.starts_with(L"ai_session:") ? L"aiSessionAction"
                     : (card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick");
@@ -3409,6 +3410,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
+        case Control::extensionFifth: case Control::extensionSixth: case Control::extensionSeventh: case Control::extensionEighth:
             if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) {
                 auto cmd = card.id.starts_with(L"ai_session:") ? L"aiSessionAction"
                     : (card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick");
@@ -3698,6 +3700,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
+        case Control::extensionFifth: case Control::extensionSixth: case Control::extensionSeventh: case Control::extensionEighth:
             if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) {
                 auto cmd = card.id.starts_with(L"ai_session:") ? L"aiSessionAction"
                     : (card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick");
