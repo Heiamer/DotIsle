@@ -3,7 +3,6 @@
 usage: sheet.py <prefix> <count> <cols> <rows> [out]
 Samples <rows*cols> frames evenly from 0..count-1.
 """
-import glob
 import os
 import sys
 

@@ -39,6 +39,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: pwsh
@@ -268,6 +270,15 @@ jobs:
             --assets "publish/public-release" `
             --report "validation/e2e-cpp-report.json"
           if($LASTEXITCODE -ne 0){throw 'C++ 3.0 E2E acceptance gate failed'}
+
+      - name: Generate SLSA build provenance attestations
+        if: ${{ !inputs.verify_only }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            publish/public-release/*.7z
+            publish/public-release/*.zip
+            publish/public-release/*.exe
 
       - name: Upload release artifacts and E2E reports
         if: always()

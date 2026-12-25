@@ -232,6 +232,8 @@ TODO 待补充测试结果，总计 X 项，通过 X 项。
             pr_title=VALID_PR_TITLE,
             pr_body=silent_body,
             changed_files=[
+                ".pre-commit-config.yaml",
+                "ruff.toml",
                 "tools/pr_gate.py",
                 "tools/verification_contract.json",
                 ".github/workflows/ci.yml",
@@ -243,6 +245,8 @@ TODO 待补充测试结果，总计 X 项，通过 X 项。
         redline = report.checks[3]
         self.assertFalse(redline.passed)
         joined = "\n".join(redline.details)
+        self.assertIn(".pre-commit-config.yaml", joined)
+        self.assertIn("ruff.toml", joined)
         self.assertIn("tools/pr_gate.py", joined)
         self.assertIn("tools/verification_contract.json", joined)
         self.assertIn(".github/workflows/ci.yml", joined)
