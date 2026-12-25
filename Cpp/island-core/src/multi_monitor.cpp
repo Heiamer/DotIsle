@@ -9,7 +9,10 @@
 #ifdef _WIN32
 #include "activity.h"
 #include "renderer.h"
+#include "render_lifecycle.h"
 #include <shellscalingapi.h>
+#include <winrt/base.h>
+#include <cstdio>
 #include <format>
 #endif
 
@@ -373,6 +376,7 @@ struct SecondaryHostManager::Impl {
         Rect lastBounds{};
         bool visible = false;
         bool lastTopmost = true;
+        render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
 
         void destroy() {
             if (window) {
@@ -390,10 +394,9 @@ struct SecondaryHostManager::Impl {
 
     std::map<std::wstring, std::unique_ptr<Instance>> instances;
     std::vector<MonitorInfo> cachedMonitors;
-    ULONGLONG lastMonitorEnumMs = 0;
     std::map<std::wstring, bool> cachedFullscreen;
     std::wstring cachedActiveMonId;
-    ULONGLONG lastProbeMs = 0;
+    render_lifecycle::TopologyCacheState topologyCache;
 };
 
 SecondaryHostManager::SecondaryHostManager() : impl_(std::make_unique<Impl>()) {}
@@ -403,6 +406,12 @@ void SecondaryHostManager::clearAll() {
     if (!impl_) return;
     impl_->instances.clear();
     impl_->cachedFullscreen.clear();
+    impl_->topologyCache.invalidate();
+}
+
+void SecondaryHostManager::invalidateTopology() {
+    if (!impl_) return;
+    impl_->topologyCache.invalidate();
 }
 
 std::size_t SecondaryHostManager::activeWindowCount() const {
@@ -425,11 +434,16 @@ void SecondaryHostManager::sync(
         return;
     }
 
-    const ULONGLONG nowMs = GetTickCount64();
-    // 节流显示器枚举（每 2500ms 或 forceReset 时刷新），禁止 120Hz 热路径每帧调用 EnumDisplayDevicesW
-    if (forceReset || impl_->cachedMonitors.empty() || nowMs - impl_->lastMonitorEnumMs >= 2500) {
-        impl_->cachedMonitors = enumeratePhysicalMonitors();
-        impl_->lastMonitorEnumMs = nowMs;
+    const uint64_t nowMs = static_cast<uint64_t>(GetTickCount64());
+    const bool effectiveForceReset = impl_->topologyCache.consumeForceReset(forceReset);
+    // 节流显示器枚举（每 2500ms），但在 forceReset 或拓扑脏标记（热拔插/唤醒/DPI变化）时立即刷新，杜绝残留旧显示器 2.5s
+    if (impl_->topologyCache.shouldRefreshMonitors(nowMs, effectiveForceReset, impl_->cachedMonitors.empty())) {
+        try {
+            impl_->cachedMonitors = enumeratePhysicalMonitors();
+        } catch (...) {
+            impl_->cachedMonitors.clear();
+        }
+        impl_->topologyCache.markMonitorsRefreshed(nowMs);
     }
     const auto& monitors = impl_->cachedMonitors;
     if (monitors.size() <= 1) {
@@ -437,8 +451,8 @@ void SecondaryHostManager::sync(
         return;
     }
 
-    // 节流全屏与前台显示器检测（每 250ms 或 forceReset 时刷新）
-    if (forceReset || nowMs - impl_->lastProbeMs >= 250) {
+    // 节流全屏与前台显示器检测（每 250ms 或 forceReset/拓扑变化时立即刷新）
+    if (impl_->topologyCache.shouldRefreshProbes(nowMs, effectiveForceReset)) {
         impl_->cachedFullscreen.clear();
         for (const auto& monitor : monitors) {
             HWND secondaryWindow = nullptr;
@@ -449,7 +463,7 @@ void SecondaryHostManager::sync(
                 reinterpret_cast<HMONITOR>(monitor.nativeHandle), primaryWindow, secondaryWindow);
         }
         impl_->cachedActiveMonId = foregroundMonitorId(monitors);
-        impl_->lastProbeMs = nowMs;
+        impl_->topologyCache.markProbesRefreshed(nowMs);
     }
 
     PlacementParams params;
@@ -521,8 +535,14 @@ void SecondaryHostManager::sync(
         if (!slot) slot = std::make_unique<Impl::Instance>();
 
         const UINT targetDpi = plan.monitor.dpi;
-        if (slot->window && (forceReset || slot->dpi != targetDpi)) {
+        if (effectiveForceReset) {
+            slot->recovery.reset();
+        }
+        if (slot->window && (effectiveForceReset || slot->dpi != targetDpi)) {
             slot->destroy();
+        }
+        if (!slot->recovery.canAttempt(nowMs)) {
+            continue;
         }
 
         const Renderer* anchorRenderer = mainRenderer.active() ? &mainRenderer : nullptr;
@@ -543,7 +563,10 @@ void SecondaryHostManager::sync(
                     nullptr,
                     GetModuleHandleW(nullptr),
                     nullptr);
-                if (!slot->window) continue;
+                if (!slot->window) {
+                    slot->recovery.recordFailure(nowMs, static_cast<int32_t>(HRESULT_FROM_WIN32(GetLastError())));
+                    continue;
+                }
                 slot->dpi = targetDpi;
                 slot->lastTopmost = card.topmost;
                 slot->renderer.ResumeRenderer(slot->window, targetDpi, anchorRenderer);
@@ -567,6 +590,7 @@ void SecondaryHostManager::sync(
             }
 
             if (slot->renderer.draw(secondaryFrame)) {
+                slot->recovery.recordSuccess();
                 if (!slot->visible) {
                     SetWindowPos(
                         slot->window,
@@ -580,9 +604,27 @@ void SecondaryHostManager::sync(
                     slot->lastTopmost = card.topmost;
                 }
             }
-        } catch (...) {
-            // 隔离单块副屏的 DXGI/DComp 异常，防止影响主屏灵动岛主循环
+        } catch (HRESULT hr) {
+            const HRESULT removedReason = slot->renderer.deviceRemovedReason();
             slot->destroy();
+            slot->recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
+            std::fprintf(stderr, "[DotIsle] secondary island HRESULT 0x%08lX (removed=0x%08lX), backoff %llu ms (#%u)\n",
+                static_cast<unsigned long>(hr), static_cast<unsigned long>(removedReason),
+                static_cast<unsigned long long>(slot->recovery.lastDelayMs()), slot->recovery.consecutiveFailures());
+        } catch (const winrt::hresult_error& we) {
+            const HRESULT hr = static_cast<HRESULT>(we.code());
+            const HRESULT removedReason = slot->renderer.deviceRemovedReason();
+            slot->destroy();
+            slot->recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
+            std::fprintf(stderr, "[DotIsle] secondary island winrt 0x%08lX, backoff %llu ms (#%u)\n",
+                static_cast<unsigned long>(hr),
+                static_cast<unsigned long long>(slot->recovery.lastDelayMs()), slot->recovery.consecutiveFailures());
+        } catch (...) {
+            const HRESULT removedReason = slot->renderer.deviceRemovedReason();
+            slot->destroy();
+            slot->recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
+            std::fprintf(stderr, "[DotIsle] secondary island unexpected error, backoff %llu ms (#%u)\n",
+                static_cast<unsigned long long>(slot->recovery.lastDelayMs()), slot->recovery.consecutiveFailures());
         }
     }
 }
