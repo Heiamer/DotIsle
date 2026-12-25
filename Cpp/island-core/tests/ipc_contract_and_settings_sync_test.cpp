@@ -1,0 +1,461 @@
+#include "module_management.h"
+#include "settings_merge.h"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include "host.h"
+#include "model.h"
+#include <windows.h>
+#endif
+
+namespace mm = island::module_mgmt;
+namespace sm = island::settings_merge;
+namespace bk = island::backup;
+
+namespace {
+
+int g_passed = 0;
+
+void checkImpl(bool cond, const char* expr, int line) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL at %s:%d: %s\n", __FILE__, line, expr);
+        std::fflush(stderr);
+        std::abort();
+    }
+}
+
+#define CHECK(expr) checkImpl((expr), #expr, __LINE__)
+
+// Build a minimal valid PE32+ (x64) or PE32 (x86) DLL image in memory for real PE validator testing.
+std::vector<uint8_t> buildSyntheticPeDll(bool is64Bit, bool setDllFlag = true, uint8_t payloadByte = 0xAAu) {
+    std::vector<uint8_t> img(256u, 0u);
+    img[0] = 'M';
+    img[1] = 'Z';
+    const uint32_t peOffset = 0x80u;
+    img[0x3Cu] = static_cast<uint8_t>(peOffset & 0xFFu);
+    img[0x3Du] = static_cast<uint8_t>((peOffset >> 8u) & 0xFFu);
+    img[0x3Eu] = static_cast<uint8_t>((peOffset >> 16u) & 0xFFu);
+    img[0x3Fu] = static_cast<uint8_t>((peOffset >> 24u) & 0xFFu);
+
+    img[peOffset + 0] = 'P';
+    img[peOffset + 1] = 'E';
+    img[peOffset + 2] = 0;
+    img[peOffset + 3] = 0;
+
+    const uint16_t machine = is64Bit ? 0x8664u : 0x014Cu;
+    img[peOffset + 4] = static_cast<uint8_t>(machine & 0xFFu);
+    img[peOffset + 5] = static_cast<uint8_t>((machine >> 8u) & 0xFFu);
+
+    const uint16_t optSize = 32u;
+    img[peOffset + 20] = static_cast<uint8_t>(optSize & 0xFFu);
+    img[peOffset + 21] = static_cast<uint8_t>((optSize >> 8u) & 0xFFu);
+
+    const uint16_t characteristics = setDllFlag ? 0x2002u : 0x0002u;
+    img[peOffset + 22] = static_cast<uint8_t>(characteristics & 0xFFu);
+    img[peOffset + 23] = static_cast<uint8_t>((characteristics >> 8u) & 0xFFu);
+
+    const uint16_t optMagic = is64Bit ? 0x020Bu : 0x010Bu;
+    img[peOffset + 24] = static_cast<uint8_t>(optMagic & 0xFFu);
+    img[peOffset + 25] = static_cast<uint8_t>((optMagic >> 8u) & 0xFFu);
+
+    img[240u] = payloadByte;
+    return img;
+}
+
+void writeBytes(const std::filesystem::path& path, const std::vector<uint8_t>& data) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    CHECK(out.is_open());
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    CHECK(out.good());
+}
+
+std::vector<uint8_t> readBytes(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    CHECK(in.is_open());
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::filesystem::path makeTempDir(const char* prefix) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto dir = std::filesystem::temp_directory_path() /
+               (std::string("dotisle_") + prefix + "_" + std::to_string(stamp));
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+void testModuleManagementPeAndLifecycle() {
+    // 1. PE validator rejects invalid inputs and accepts real PE32/PE32+ DLL headers
+    CHECK(!mm::validatePeDllBytes({}).valid);
+    CHECK(!mm::validatePeDllBytes(std::vector<uint8_t>(32, 0)).valid);
+    CHECK(!mm::validatePeDllBytes(buildSyntheticPeDll(true, false)).valid);
+    const auto pe64 = mm::validatePeDllBytes(buildSyntheticPeDll(true, true));
+    CHECK(pe64.valid && pe64.is64Bit);
+    const auto pe32 = mm::validatePeDllBytes(buildSyntheticPeDll(false, true));
+    CHECK(pe32.valid && !pe32.is64Bit);
+
+    // 2. Path safety guard
+    CHECK(!mm::isSafeModulePath(""));
+    CHECK(!mm::isSafeModulePath("foo.exe"));
+    CHECK(!mm::isSafeModulePath("../evil.dll"));
+    CHECK(mm::isSafeModulePath("C:/safe/dotisle_core.dll"));
+
+    // 3. Full ModuleManager lifecycle on real disk files
+    const auto root = makeTempDir("modmgmt");
+    const auto appDir = root / "app";
+    const auto dataDir = root / "data";
+    const auto incomingDir = root / "incoming";
+    std::filesystem::create_directories(appDir);
+    std::filesystem::create_directories(dataDir);
+    std::filesystem::create_directories(incomingDir);
+
+    const auto origCore = buildSyntheticPeDll(true, true, 0x11u);
+    const auto newCore = buildSyntheticPeDll(true, true, 0x22u);
+    const auto badDll = std::vector<uint8_t>{'N', 'O', 'T', 'P', 'E'};
+    writeBytes(appDir / "dotisle_core.dll", origCore);
+    writeBytes(incomingDir / "dotisle_core_v2.dll", newCore);
+    writeBytes(incomingDir / "corrupt.dll", badDll);
+
+    mm::ModuleManager mgr;
+    mgr.refresh(appDir, dataDir);
+    CHECK(mgr.state().items.size() == mm::kModuleCatalog.size());
+
+    // Reject unknown module and corrupt PE
+    CHECK(!mgr.stage(appDir, dataDir, "unknown_mod", incomingDir / "dotisle_core_v2.dll").success);
+    CHECK(!mgr.stage(appDir, dataDir, "core", incomingDir / "corrupt.dll").success);
+
+    // Stage valid PE DLL -> cancel -> verify cleared
+    const auto st1 = mgr.stage(appDir, dataDir, "core", incomingDir / "dotisle_core_v2.dll");
+    CHECK(st1.success);
+    CHECK(mgr.state().phase == "staged");
+    CHECK(mgr.state().stagedId == "core");
+    const auto cancelRes = mgr.cancel(appDir, dataDir);
+    CHECK(cancelRes.success);
+    CHECK(mgr.state().phase == "idle");
+    CHECK(mgr.state().stagedId.empty());
+
+    // Rollback without backup must fail cleanly (no fake success)
+    CHECK(!mgr.rollback(appDir, dataDir, "core").success);
+
+    // Stage -> Apply (non-test-pipe) -> creates real backup of live DLL and requests restart/apply
+    CHECK(mgr.stage(appDir, dataDir, "core", incomingDir / "dotisle_core_v2.dll").success);
+    const auto applyRes = mgr.apply(appDir, dataDir, false);
+    CHECK(applyRes.success);
+    CHECK(applyRes.shouldExitForApply);
+    CHECK(mgr.state().phase == "applying");
+    CHECK(std::filesystem::is_regular_file(mm::ModuleManager::pendingApplyPath(dataDir)));
+    const auto bakPath = mm::ModuleManager::backupPath(dataDir, "core");
+    CHECK(std::filesystem::is_regular_file(bakPath));
+    CHECK(readBytes(bakPath) == origCore);
+
+    // Rollback stages the backed-up original DLL
+    const auto rbRes = mgr.rollback(appDir, dataDir, "core");
+    CHECK(rbRes.success);
+    CHECK(mgr.state().phase == "staged");
+    CHECK(mgr.state().stagedIsRollback);
+    CHECK(readBytes(std::filesystem::path(mgr.state().stagedPath)) == origCore);
+
+    // Test-pipe apply validates and clears staged state without exit
+    const auto testApply = mgr.apply(appDir, dataDir, true);
+    CHECK(testApply.success);
+    CHECK(testApply.shouldExitForApply);
+    CHECK(mgr.state().phase == "applying");
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    ++g_passed;
+}
+
+void testSettingsMergePartialAndAliases() {
+    // 1. Canonical defaults include Motion.Lock and DesktopWidgetSizes
+    auto merged = sm::canonicalDefaultSettingsObject();
+    CHECK(merged.isObject());
+    CHECK(merged.asObject().count("DesktopWidgetSizes") == 1u);
+    CHECK(merged.asObject().at("Motion").asObject().count("Lock") == 1u);
+    CHECK(merged.asObject().at("Motion").asObject().at("Lock").asBool() == false);
+
+    // 2. Partial nested update on taskbar.noLyricDisplay preserves sibling keys
+    bk::JsonValue patch;
+    CHECK(bk::parseJsonStrict(
+        R"({"noLyricDisplay":{"searching":"Artist","hideSearchingHint":true}})",
+        patch, nullptr));
+    sm::mergePartialObject(merged.asObject().at("taskbar"), patch);
+    const auto& tb = merged.asObject().at("taskbar").asObject();
+    const auto& nld = tb.at("noLyricDisplay").asObject();
+    CHECK(nld.at("searching").asString() == "Artist");
+    CHECK(nld.at("hideSearchingHint").asBool() == true);
+    CHECK(nld.at("instrumental").asString() == "Title");
+    CHECK(nld.at("notFound").asString() == "Title");
+    CHECK(tb.at("alignMode").asString() == "Auto");
+
+    // 3. Flat Motion* / Spring* / MotionLock aliases migrate into Motion and are deduplicated
+    bk::JsonValue legacy;
+    CHECK(bk::parseJsonStrict(
+        R"({"MotionRadius":24,"MotionDuration":520,"MotionLock":true,"SpringStiffness":420,"TaskbarDockAlign":"Left","TaskbarPosition":35,"dockMode":"Taskbar"})",
+        legacy, nullptr));
+    const auto normalized = sm::normalizeSettingsJsonValue(legacy);
+    const auto& obj = normalized.asObject();
+    CHECK(obj.count("MotionRadius") == 0u);
+    CHECK(obj.count("MotionDuration") == 0u);
+    CHECK(obj.count("MotionLock") == 0u);
+    CHECK(obj.count("SpringStiffness") == 0u);
+
+    const auto& mot = obj.at("Motion").asObject();
+    CHECK(mot.at("Radius").asNumber() == 24.0);
+    CHECK(mot.at("Duration").asNumber() == 520.0);
+    CHECK(mot.at("Lock").asBool() == true);
+    CHECK(mot.at("Spring").asObject().at("Stiffness").asNumber() == 420.0);
+
+    // 4. Bidirectional alias sync
+    CHECK(obj.at("dockMode").asString() == "Taskbar");
+    CHECK(obj.at("TaskbarModeEnabled").asBool() == true);
+    CHECK(obj.at("TaskbarDockAlign").asString() == "Left");
+    CHECK(obj.at("taskbar").asObject().at("alignMode").asString() == "Left");
+    CHECK(obj.at("TaskbarPosition").asNumber() == 35.0);
+    CHECK(obj.at("taskbar").asObject().at("positionPct").asNumber() == 35.0);
+
+    // 4b. Explicit 0 / Auto must survive nested non-default aliases
+    bk::JsonValue explicitZero;
+    CHECK(bk::parseJsonStrict(
+        R"({"TaskbarPosition":0,"TaskbarDockAlign":"Auto","taskbar":{"positionPct":42,"alignMode":"Left"}})",
+        explicitZero, nullptr));
+    const auto explicitNorm = sm::normalizeSettingsJsonValue(explicitZero);
+    CHECK(explicitNorm.asObject().at("TaskbarPosition").asNumber() == 0.0);
+    CHECK(explicitNorm.asObject().at("taskbar").asObject().at("positionPct").asNumber() == 0.0);
+    CHECK(explicitNorm.asObject().at("TaskbarDockAlign").asString() == "Auto");
+    CHECK(explicitNorm.asObject().at("taskbar").asObject().at("alignMode").asString() == "Auto");
+
+    // 5. Idempotent reload
+    const auto reloaded = sm::normalizeSettingsJsonValue(normalized);
+    CHECK(bk::serializePrettyJson(reloaded) == bk::serializePrettyJson(normalized));
+    ++g_passed;
+}
+
+#ifdef _WIN32
+
+void testWindowsModelIpcParityAndDockSync() {
+    using namespace island;
+
+    const auto tempRoot = makeTempDir("model_ipc");
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.ipc_parity";
+    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+    HWND host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(host != nullptr);
+
+    {
+        Model model(server, host);
+
+        // 1. Top-level state keys previously missing must all exist in model.snapshot
+        Object snap;
+        model.snapshot(snap);
+        const wchar_t* requiredTopKeys[] = {
+            L"battery",
+            L"moduleManagement",
+            L"moduleVersions",
+            L"desktopWidgetError",
+            L"desktopWidgetSizes",
+            L"songId",
+            L"weatherCity",
+            L"systemHighContrast",
+            L"systemReduceMotion",
+            L"artworkSeed",
+            L"systemAccent",
+        };
+        for (const wchar_t* key : requiredTopKeys) {
+            CHECK(snap.HasKey(key));
+        }
+        CHECK(snap.GetNamedValue(L"desktopWidgetError").ValueType() == JsonValueType::Null);
+
+        // 2. Module management commands dispatch cleanly
+        Object response;
+        model.dispatch(L"moduleRefresh", Object{}, response);
+        CHECK(response.GetNamedBoolean(L"success", false));
+        CHECK(response.HasKey(L"moduleManagement"));
+        CHECK(response.HasKey(L"moduleVersions"));
+
+        // Stage with invalid path must fail cleanly (not fake success)
+        Object badStage;
+        badStage.SetNamedValue(L"id", str(L"core"));
+        badStage.SetNamedValue(L"path", str(L"C:\\nonexistent\\bad.dll"));
+        Object badResp;
+        model.dispatch(L"moduleStage", badStage, badResp);
+        CHECK(!badResp.GetNamedBoolean(L"success", true));
+        CHECK(badResp.HasKey(L"moduleManagement"));
+
+        Object cancelResp;
+        model.dispatch(L"moduleCancel", Object{}, cancelResp);
+        CHECK(cancelResp.GetNamedBoolean(L"success", false));
+
+        // 3. Nested taskbar.noLyricDisplay partial update preserves sibling keys
+        {
+            Object nldPatch;
+            nldPatch.SetNamedValue(L"searching", str(L"Artist"));
+            nldPatch.SetNamedValue(L"hideSearchingHint", flag(true));
+            Object tbPatch;
+            tbPatch.SetNamedValue(L"noLyricDisplay", nldPatch);
+            Object payload;
+            payload.SetNamedValue(L"key", str(L"taskbar"));
+            payload.SetNamedValue(L"value", tbPatch);
+            Object resp;
+            model.dispatch(L"update", payload, resp);
+
+            Object after;
+            model.snapshot(after);
+            auto tb = after.GetNamedObject(L"settings").GetNamedObject(L"taskbar");
+            auto nld = tb.GetNamedObject(L"noLyricDisplay");
+            CHECK(field(nld, L"searching") == L"Artist");
+            CHECK(nld.GetNamedBoolean(L"hideSearchingHint", false) == true);
+            CHECK(field(nld, L"instrumental") == L"Title");
+            CHECK(field(nld, L"notFound") == L"Title");
+            CHECK(field(tb, L"alignMode") == L"Auto");
+        }
+
+        // 4. MotionLock flat alias updates Motion.Lock without leaving a flat MotionLock key
+        {
+            Object payload;
+            payload.SetNamedValue(L"key", str(L"MotionLock"));
+            payload.SetNamedValue(L"value", flag(true));
+            Object resp;
+            model.dispatch(L"update", payload, resp);
+
+            Object after;
+            model.snapshot(after);
+            auto s = after.GetNamedObject(L"settings");
+            CHECK(!s.HasKey(L"MotionLock"));
+            CHECK(s.GetNamedObject(L"Motion").GetNamedBoolean(L"Lock", false) == true);
+        }
+
+        // 5. Bidirectional TaskbarDockAlign / TaskbarPosition sync
+        {
+            Object p1;
+            p1.SetNamedValue(L"key", str(L"TaskbarDockAlign"));
+            p1.SetNamedValue(L"value", str(L"Left"));
+            Object r1;
+            model.dispatch(L"update", p1, r1);
+
+            Object afterAlign;
+            model.snapshot(afterAlign);
+            auto s1 = afterAlign.GetNamedObject(L"settings");
+            CHECK(field(s1, L"TaskbarDockAlign") == L"Left");
+            CHECK(field(s1.GetNamedObject(L"taskbar"), L"alignMode") == L"Left");
+
+            Object p2;
+            p2.SetNamedValue(L"key", str(L"TaskbarPosition"));
+            p2.SetNamedValue(L"value", num(28.0));
+            Object r2;
+            model.dispatch(L"update", p2, r2);
+
+            Object afterPos;
+            model.snapshot(afterPos);
+            auto s2 = afterPos.GetNamedObject(L"settings");
+            CHECK(s2.GetNamedNumber(L"TaskbarPosition", -1.0) == 28.0);
+            CHECK(s2.GetNamedObject(L"taskbar").GetNamedNumber(L"positionPct", -1.0) == 28.0);
+            // Updating TaskbarPosition switches alignment to Free on both canonical and legacy keys
+            CHECK(field(s2, L"TaskbarDockAlign") == L"Free");
+            CHECK(field(s2.GetNamedObject(L"taskbar"), L"alignMode") == L"Free");
+        }
+
+        // 6. All 5 dock input handlers must invalidate centerSettings snapshot immediately
+        auto sendInput = [&](const wchar_t* command, const wchar_t* id = L"", double rev = 0.0) {
+            CHECK(server.send(command, id, rev));
+            model.input();
+        };
+        {
+            sendInput(L"sideDockSnap", L"Right", 0.62);
+            Object after;
+            model.snapshot(after);
+            auto s = after.GetNamedObject(L"settings");
+            CHECK(field(s, L"dockMode") == L"Side");
+            CHECK(field(s.GetNamedObject(L"sideDock"), L"edge") == L"Right");
+        }
+        {
+            sendInput(L"sideDockMoveY", L"", 0.35);
+            Object after;
+            model.snapshot(after);
+            auto s = after.GetNamedObject(L"settings");
+            const double y = s.GetNamedObject(L"sideDock").GetNamedNumber(L"yRatio", 0.0);
+            CHECK(y > 0.34 && y < 0.36);
+        }
+        {
+            sendInput(L"taskbarSnap", L"", 22.0);
+            Object after;
+            model.snapshot(after);
+            auto s = after.GetNamedObject(L"settings");
+            CHECK(field(s, L"dockMode") == L"Taskbar");
+            CHECK(s.GetNamedBoolean(L"TaskbarModeEnabled", false) == true);
+            CHECK(s.GetNamedNumber(L"TaskbarPosition", -1.0) == 22.0);
+            CHECK(s.GetNamedObject(L"taskbar").GetNamedNumber(L"positionPct", -1.0) == 22.0);
+        }
+        {
+            sendInput(L"sideDockDetach", L"", 0.0);
+            Object after;
+            model.snapshot(after);
+            auto s = after.GetNamedObject(L"settings");
+            CHECK(field(s, L"dockMode") == L"Top");
+            CHECK(s.GetNamedBoolean(L"TaskbarModeEnabled", true) == false);
+        }
+        {
+            sendInput(L"topEdgeMoveX", L"", 0.65);
+            Object after;
+            model.snapshot(after);
+            auto s = after.GetNamedObject(L"settings");
+            const double cx = s.GetNamedNumber(L"CenterX", 0.0);
+            CHECK(cx > 0.64 && cx < 0.66);
+        }
+
+        // desktopWidgetError is populated from real invalid desktop widget config
+        {
+            Object bad;
+            bad.SetNamedValue(L"id", str(L"broken-widget"));
+            bad.SetNamedValue(L"kind", str(L""));
+            Object addResp;
+            model.dispatch(L"widgetAdd", bad, addResp);
+            Object afterBad;
+            model.snapshot(afterBad);
+            CHECK(afterBad.GetNamedValue(L"desktopWidgetError").ValueType() == JsonValueType::String);
+            Object remove;
+            remove.SetNamedValue(L"id", str(L"broken-widget"));
+            Object removeResp;
+            model.dispatch(L"widgetRemove", remove, removeResp);
+            Object afterRemove;
+            model.snapshot(afterRemove);
+            CHECK(afterRemove.GetNamedValue(L"desktopWidgetError").ValueType() == JsonValueType::Null);
+        }
+
+        model.shutdown();
+    }
+
+    DestroyWindow(host);
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    ++g_passed;
+}
+
+#endif // _WIN32
+
+} // namespace
+
+int main() {
+#ifdef _WIN32
+    winrt::init_apartment();
+#endif
+    testModuleManagementPeAndLifecycle();
+    testSettingsMergePartialAndAliases();
+#ifdef _WIN32
+    testWindowsModelIpcParityAndDockSync();
+    winrt::uninit_apartment();
+#endif
+    std::printf("ipc_contract_and_settings_sync_test: %d/%d groups PASSED\n", g_passed, g_passed);
+    return 0;
+}

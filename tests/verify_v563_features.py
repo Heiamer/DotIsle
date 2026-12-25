@@ -125,7 +125,7 @@ def run(args):
         app.start(preserve_settings=True)
 
         # 2.1 PR #238: 验证 GSMTC 缺失时自动切入降级通道且 exclusiveAdapters 保持可用
-        st = wait_until(
+        wait_until(
             app,
             lambda s: isinstance(s.get("capabilities"), dict)
             and s["capabilities"].get("gsmtc") is False

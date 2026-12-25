@@ -1,10 +1,13 @@
-"""Static security & CTest build-coverage gate for DotIsle GitHub Actions workflows.
+"""Static security, provenance & CTest build-coverage gate for DotIsle GitHub Actions workflows.
 
 Verifies:
 1. No `.github/workflows/*.yml` step interpolates `${{ ... }}` directly inside a `run:` script.
 2. Release workflows (`windows-cpp-release.yml`, `publish-release-mirrors.yml`) pass untrusted
    inputs/refs through `env:` and validate them with strict `\\A...\\z` whitelist regexes.
-3. Release and PR workflows that invoke `ctest` build 100% of the `add_test` targets registered
+3. `windows-cpp-release.yml` configures least-privilege OIDC permissions and SLSA build provenance
+   attestations (`actions/attest-build-provenance`) for packaged Windows release archives/installers.
+4. Every `python <script.py>` referenced by `.github/workflows/*.yml` exists in the repository.
+5. Release and PR workflows that invoke `ctest` build 100% of the `add_test` targets registered
    in `Cpp/island-core/CMakeLists.txt` (zero omissions).
 """
 
@@ -45,6 +48,10 @@ ADD_DEPENDENCIES_RE = re.compile(
 )
 
 CMAKE_BUILD_VALUE_FLAGS = frozenset({"--build", "--config", "--preset", "-j"})
+PYTHON_SCRIPT_REF_RE = re.compile(
+    r"(?:^|[;&|]\s*|\s)(?:python3?|py)\s+(?:-[A-Za-z]+\s+)*([A-Za-z0-9_./-]+\.py)\b",
+    re.MULTILINE,
+)
 
 
 @dataclass
@@ -217,6 +224,83 @@ def validate_release_env_hardening(
     return errors
 
 
+def validate_release_provenance(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Verify `windows-cpp-release.yml` configures OIDC permissions and SLSA build provenance."""
+    if workflow_name != "windows-cpp-release.yml":
+        return []
+
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    build_job = jobs.get("build") if isinstance(jobs, dict) else None
+    if not isinstance(build_job, dict):
+        return ["windows-cpp-release.yml: missing 'build' job for provenance attestation"]
+
+    perms = build_job.get("permissions") or {}
+    if not isinstance(perms, dict):
+        perms = {}
+    if perms.get("contents") != "read":
+        errors.append("windows-cpp-release.yml [build]: permissions.contents must remain 'read'")
+    if perms.get("id-token") != "write":
+        errors.append("windows-cpp-release.yml [build]: missing permissions.id-token: write for OIDC attestation")
+    if perms.get("attestations") != "write":
+        errors.append("windows-cpp-release.yml [build]: missing permissions.attestations: write for provenance")
+
+    attest_steps = [
+        step
+        for step in (build_job.get("steps") or [])
+        if isinstance(step, dict)
+        and str(step.get("uses") or "").startswith("actions/attest-build-provenance@")
+    ]
+    if not attest_steps:
+        errors.append(
+            "windows-cpp-release.yml [build]: missing `actions/attest-build-provenance` step"
+        )
+        return errors
+
+    subject_path = str((attest_steps[0].get("with") or {}).get("subject-path") or "")
+    for required_glob in (
+        "publish/public-release/*.7z",
+        "publish/public-release/*.zip",
+        "publish/public-release/*.exe",
+    ):
+        if required_glob not in subject_path:
+            errors.append(
+                f"windows-cpp-release.yml [build]: attest-build-provenance subject-path missing `{required_glob}`"
+            )
+    return errors
+
+
+def verify_workflow_script_references(
+    workflow_name: str, data: dict[str, Any], repo_root: Path
+) -> list[str]:
+    """Verify every `python <path.py>` referenced in workflow steps exists in the repository."""
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        for idx, step in enumerate(job.get("steps") or [], start=1):
+            if not isinstance(step, dict):
+                continue
+            run_script = step.get("run")
+            if not isinstance(run_script, str):
+                continue
+            step_name = step.get("name") or f"step #{idx}"
+            for match in PYTHON_SCRIPT_REF_RE.finditer(run_script):
+                script_rel = match.group(1).strip()
+                if not (repo_root / script_rel).is_file():
+                    errors.append(
+                        f"{workflow_name} [{job_id} / {step_name}]: "
+                        f"referenced Python script does not exist: `{script_rel}`"
+                    )
+    return errors
+
+
 def parse_cmake_ctest_targets(cmake_text: str) -> CMakeCTestInfo:
     """Parse `add_test`, `add_executable(..., EXCLUDE_FROM_ALL)`, and `add_dependencies`."""
     # Strip `#` comments line by line so commented-out lines are ignored.
@@ -372,6 +456,8 @@ def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
             continue
         errors.extend(scan_workflow_run_interpolations(wf_path.name, data))
         errors.extend(validate_release_env_hardening(wf_path.name, data))
+        errors.extend(validate_release_provenance(wf_path.name, data))
+        errors.extend(verify_workflow_script_references(wf_path.name, data, repo_root))
         errors.extend(verify_workflow_ctest_coverage(wf_path.name, data, cmake_info))
 
     return (len(errors) == 0), errors
