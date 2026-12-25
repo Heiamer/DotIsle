@@ -4,6 +4,7 @@ package ui
 import (
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -231,7 +232,7 @@ func (a *App) buildOpeningMatrixCache(w, h float32) *openingMatrixCache {
 }
 
 // drawMatrixBgGlyph 用极速微几何绘制背景字符（0='·', 1='+', 2=':', 3='-'）。
-func drawMatrixBgGlyph(pc *ui.Painter, kind uint8, cx, cy, cell float32, col ui.Color) {
+func drawMatrixBgGlyph(pc *ui.Painter, kind uint8, cx, cy, cell float32, col style.Color) {
 	switch kind {
 	case 0: // '·'
 		s := max(float32(1.2), cell*0.22)
@@ -254,7 +255,7 @@ func drawMatrixBgGlyph(pc *ui.Painter, kind uint8, cx, cy, cell float32, col ui.
 }
 
 // drawMatrixScrambleGlyph 绘制解码波跳变字符（0='#', 1='D', 2='□', 3='▲', 4=':', 5='+', 6='·'）。
-func drawMatrixScrambleGlyph(pc *ui.Painter, kind int, cx, cy, cell float32, col ui.Color) {
+func drawMatrixScrambleGlyph(pc *ui.Painter, kind int, cx, cy, cell float32, col style.Color) {
 	switch kind {
 	case 0: // '#'
 		th := max(float32(0.9), cell*0.14)
@@ -298,7 +299,7 @@ func drawMatrixScrambleGlyph(pc *ui.Painter, kind int, cx, cy, cell float32, col
 }
 
 // paintMatrixOpening 绘制全屏字符拼字 → 原生 Rossela 字标变身开屏动画（严格对齐 dotisle (1).html）。
-func (a *App) paintMatrixOpening(c *ui.Context, w, h float32, elapsed float64, reduced bool) {
+func (a *App) paintMatrixOpening(w, h float32, elapsed float64, reduced bool) {
 	if w <= 0 || h <= 0 {
 		return
 	}
@@ -313,13 +314,14 @@ func (a *App) paintMatrixOpening(c *ui.Context, w, h float32, elapsed float64, r
 	}
 	accentRGB := a.Palette.Scheme.Primary
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if reduced || a.Palette.HighContrast {
 		cache := a.buildOpeningMatrixCache(w, h)
 		_, globalAlpha := sigInk(elapsed, true)
 		if globalAlpha <= 0.002 {
 			return
 		}
-		ui.Box(c).Absolute().Left(0).Top(0).Width(w).Height(h).Label("Dotisle Rossela 字标").IgnoreInput(true).
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Label("Dotisle Rossela 字标").IgnoreInput(true).
 			Draw(func(pc *ui.Painter, _ ui.Rect) {
 				tr := func(pt sigPoint) (float32, float32) {
 					return float32(cache.tx + pt.x*cache.scale), float32(cache.ty + pt.y*cache.scale)
@@ -350,7 +352,7 @@ func (a *App) paintMatrixOpening(c *ui.Context, w, h float32, elapsed float64, r
 	glyphAlpha := (1.0 - morph) * globalAlpha
 	vectorAlpha := morph * globalAlpha
 
-	ui.Box(c).Absolute().Left(0).Top(0).Width(w).Height(h).Label("Dotisle Rossela 字标").IgnoreInput(true).
+	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Label("Dotisle Rossela 字标").IgnoreInput(true).
 		Draw(func(pc *ui.Painter, _ ui.Rect) {
 			// Layer 1: 全屏均匀字符矩阵 + 锐利方格拼出 Rossela 字标
 			if glyphAlpha > 0.002 {

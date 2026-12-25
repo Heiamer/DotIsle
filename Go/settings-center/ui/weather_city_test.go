@@ -148,7 +148,7 @@ func TestCityPromptRendersAndDismisses(t *testing.T) {
 	if !ok {
 		t.Fatal("defer button missing")
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a.cityPrompt != nil {
 		t.Fatal("defer did not dismiss")

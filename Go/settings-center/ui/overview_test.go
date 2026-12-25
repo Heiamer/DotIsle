@@ -19,30 +19,30 @@ func TestOverviewSwitchAndCardSelectionPersist(t *testing.T) {
 	if !ok {
 		t.Fatal("missing view selector")
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	saved, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
 	if err != nil || saved.View != "scroll" {
 		t.Fatalf("view not saved: %+v %v", saved, err)
 	}
 	before := deckPos
-	tt.Scroll(700, 430, 0, 240)
+	tt.Scroll(ui.Point{X: 700, Y: 430}, 0, 240)
 	tt.Advance(32 * time.Millisecond)
 	tt.Frame()
 	if deckPos == before {
 		t.Fatal("scroll view swallowed wheel input")
 	}
 	r, _ = tt.Find("卡片视图")
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	r, _ = tt.Find("自定义概览组件")
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	r, ok = tt.Find("显示音乐")
 	if !ok {
 		t.Fatal("missing card choice")
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	saved, err = prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
 	if err != nil {
@@ -91,7 +91,7 @@ func TestOverviewLongPressReorderPersists(t *testing.T) {
 		if !ok {
 			t.Fatal("missing card handle")
 		}
-		tt.Press(r.X+40, r.Y+24)
+		tt.Press(ui.Point{X: r.X + 40, Y: r.Y + 24}, 0)
 		tt.Advance(500 * time.Millisecond)
 		tt.Frame()
 		if !a.overview.edit || a.overview.dragging == "" {
@@ -105,9 +105,9 @@ func TestOverviewLongPressReorderPersists(t *testing.T) {
 		if !ok {
 			t.Fatal("missing destination")
 		}
-		tt.Move(dest.X+dest.W/2, dest.Y+80)
+		tt.MoveTo(ui.Point{X: dest.X + dest.W/2, Y: dest.Y + 80})
 		tt.Frame()
-		tt.Release(dest.X+dest.W/2, dest.Y+80)
+		tt.Release(ui.Point{X: dest.X + dest.W/2, Y: dest.Y + 80})
 		tt.Frame()
 		saved, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
 		if err != nil {
@@ -124,13 +124,13 @@ func TestOverviewShortPressKeepsLayout(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 	r, _ := tt.Find("长按排列音乐")
-	tt.ClickAt(r.X+40, r.Y+20)
+	tt.ClickAt(ui.Point{X: r.X + 40, Y: r.Y + 20})
 	tt.Frame()
 	if a.overview.edit {
 		t.Fatal("a short press entered edit mode")
 	}
 	r, _ = tt.Find("添加待办")
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if !a.todoDialog {
 		t.Fatal("card handle swallowed the add action")
@@ -142,15 +142,15 @@ func TestOverviewCrossRowReorderAndEscape(t *testing.T) {
 		a := newTestApp(t)
 		a.loadOverview()
 		a.overview.config.Cards = []string{"music", "clock", "todos", "focus", "quick"}
-		tt := ui.NewTester(a.View, width, 800)
+		tt := ui.NewTester(a.View, float32(width), float32(800))
 		tt.Frame()
 		r, _ := tt.Find("长按排列音乐")
-		tt.Press(r.X+30, r.Y+20)
+		tt.Press(ui.Point{X: r.X + 30, Y: r.Y + 20}, 0)
 		tt.Advance(500 * time.Millisecond)
 		tt.Frame()
 		dest, _ := tt.Find("长按排列待办事项")
-		tt.Move(dest.X+dest.W/2, dest.Y+100)
-		tt.Release(dest.X+dest.W/2, dest.Y+100)
+		tt.MoveTo(ui.Point{X: dest.X + dest.W/2, Y: dest.Y + 100})
+		tt.Release(ui.Point{X: dest.X + dest.W/2, Y: dest.Y + 100})
 		tt.Frame()
 		if a.overview.config.Cards[2] != "music" {
 			t.Fatalf("%d cross-row drop: %v", width, a.overview.config.Cards)

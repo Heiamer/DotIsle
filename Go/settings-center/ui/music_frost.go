@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"image"
 )
@@ -53,20 +54,23 @@ func albumSeed(pixels *image.NRGBA) uint32 {
 	return uint32(colors[best][0]/weights[best])<<16 | uint32(colors[best][1]/weights[best])<<8 | uint32(colors[best][2]/weights[best])
 }
 
-func (a *App) overviewCardSurface(c *ui.Context, r overviewRect) {
+func (a *App) overviewCardSurface(r overviewRect) {
 	if r.key != "music" || a.coverBitmap() == nil {
-		appleWidgetSurface(c, &a.Palette, r)
+		appleWidgetSurface(&a.Palette, r)
 		return
 	}
 	bmp := coverFrostBitmap()
 	if bmp == nil {
-		appleWidgetSurface(c, &a.Palette, r)
+		appleWidgetSurface(&a.Palette, r)
 		return
 	}
 	// The material owns the surface. A white card beneath a circular clip
 	// exposes four white crescents because continuous corners have a different path.
-	card := ui.Box(c).Absolute().Left(r.x).Top(r.y).Width(r.w).Height(r.h).
-		Radius(CardRadius).Background(ui.Transparent).IgnoreInput(true)
+	// TODO(mygo 1.0): .Left(r.x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Top(r.y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Width(r.w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Height(r.h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	card := ui.Box().Style(s.Position(s.Absolute), s.Left(r.x), s.Top(r.y), s.Width(r.w), s.Height(r.h), s.Radius(CardRadius), s.Background(s.Transparent)).IgnoreInput(true)
 	elevationStyle(&card, &a.Palette, elevationCard)
 
 	card.Draw(func(pc *ui.Painter, box ui.Rect) {

@@ -16,8 +16,8 @@ func TestPersistentModeCardDefaultsAndMutations(t *testing.T) {
 		lastVal, _ = value.(map[string]any)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		app.persistentModeCard(c, &app.Palette, 0, 0, 760)
+	tt := ui.NewTester(func() {
+		app.persistentModeCard(&app.Palette, 0, 0, 760)
 	}, 780, 1600)
 	tt.Frame()
 
@@ -150,8 +150,8 @@ func TestPersistentWidgetToggleAndLayout(t *testing.T) {
 	app.State["IslandKeepVisibleEnabled"] = true
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	app.onCommand = func(name string, value any) {}
-	tt := ui.NewTester(func(c *ui.Context) {
-		app.persistentModeCard(c, &app.Palette, 0, 0, 760)
+	tt := ui.NewTester(func() {
+		app.persistentModeCard(&app.Palette, 0, 0, 760)
 	}, 780, 1600)
 	tt.Frame()
 
@@ -216,8 +216,8 @@ func TestIslandPersistent60CardDirectAccess(t *testing.T) {
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	app.onCommand = func(name string, value any) {}
 	tok := theme60(&app.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		app.islandPersistent60(c, &tok, 0, 0, 900)
+	tt := ui.NewTester(func() {
+		app.islandPersistent60(&tok, 0, 0, 900)
 	}, 920, 1500)
 	tt.Frame()
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"dotisle/settings/themes"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -170,7 +171,7 @@ func (a *App) hubModulesCatalog() []hubModuleSpec {
 }
 
 // modulesHubPage 渲染 v3.0「扩展模块」总览与一键启停画廊。
-func (a *App) modulesHubPage(c *ui.Context, x, y, w float32) float32 {
+func (a *App) modulesHubPage(x, y, w float32) float32 {
 	t := theme60(&a.Palette)
 	catalog := a.hubModulesCatalog()
 	const gap float32 = 14
@@ -184,10 +185,10 @@ func (a *App) modulesHubPage(c *ui.Context, x, y, w float32) float32 {
 		}
 	}
 	const bannerH float32 = 64
-	card60(c, &t, x, cursor, w, bannerH, themes.RadiusCard60)
-	heading60(c, "灵动岛是基座，按需插拔你需要的功能模块", x+18, cursor+13, 14, t.text, max(160, w-140))
-	label60(c, "打开的模块自动出现在左侧导航栏；关闭的模块彻底停止后台监听，零内存占用。", x+18, cursor+36, 12, t.secondary, 400, max(160, w-140)).Clip()
-	chip60(c, &t, fmt.Sprintf("已开 %d / %d", enabledCnt, len(catalog)), x+w-102, cursor+21, 84, 24, t.blue, false)
+	card60(&t, x, cursor, w, bannerH, themes.RadiusCard60)
+	heading60("灵动岛是基座，按需插拔你需要的功能模块", x+18, cursor+13, 14, t.text, max(160, w-140))
+	label60("打开的模块自动出现在左侧导航栏；关闭的模块彻底停止后台监听，零内存占用。", x+18, cursor+36, 12, t.secondary, 400, max(160, w-140)).Style(s.Overflow(s.Clip))
+	chip60(&t, fmt.Sprintf("已开 %d / %d", enabledCnt, len(catalog)), x+w-102, cursor+21, 84, 24, t.blue, false)
 	cursor += bannerH + gap
 
 	// 分类筛选条
@@ -196,24 +197,28 @@ func (a *App) modulesHubPage(c *ui.Context, x, y, w float32) float32 {
 	for i, name := range filters {
 		bw := textWidth60(name, 13) + 24
 		selected := a.modulesFilter20 == i
-		btn := ui.ButtonBase(c).Key(fmt.Sprintf("mod-hub-filter-%d", i)).Absolute().Left(fx).Top(cursor).
-			Width(bw).Height(30).Radius(themes.RadiusControl60).Label("筛选 " + name).Cursor(ui.CursorPointer)
+		// TODO(mygo 1.0): .Width(bw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		btn := ui.ButtonBase().Key(fmt.Sprintf("mod-hub-filter-%d", i)).Style(s.Position(s.Absolute), s.Left(fx), s.Top(cursor), s.Width(bw), s.Height(30), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer)).Label("筛选 " + name)
 		if selected {
-			btn.Background(Col(t.rowActive))
-		} else if btn.Hovered() {
-			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+			btn.Style(s.Background(Col(t.rowActive)))
 		} else {
-			btn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+			btn.Style(
+				s.Background(Col(t.surface)),
+				s.BorderWidth(1),
+				s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
+				s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
+			)
 		}
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			a.modulesFilter20 = i
-		}
+			a.requestRebuild()
+		})
 		ink, weight := t.secondary, 500
 		if selected {
 			ink, weight = t.blue, 600
 		}
 		btn.Children(func() {
-			centered60(c, name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true)
+			centered60(name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true)
 		})
 		fx += bw + 8
 	}
@@ -241,7 +246,7 @@ func (a *App) modulesHubPage(c *ui.Context, x, y, w float32) float32 {
 		if len(items) == 0 {
 			continue
 		}
-		cursor = couiCategory60(c, &t, g, x-12, cursor, w)
+		cursor = couiCategory60(&t, g, x-12, cursor, w)
 		for i, m := range items {
 			m := m
 			col := i % cols
@@ -249,23 +254,26 @@ func (a *App) modulesHubPage(c *ui.Context, x, y, w float32) float32 {
 			cx := x + float32(col)*(colW+gap)
 			cy := cursor + float32(row)*(cardH+gap)
 			on := m.isEnabled(a)
-			card60(c, &t, cx, cy, colW, cardH, themes.RadiusCard60)
+			card60(&t, cx, cy, colW, cardH, themes.RadiusCard60)
 
 			// 图标 + 名称 + 状态点
-			ui.Box(c).Absolute().Left(cx + 16).Top(cy + 16).Width(32).Height(32).Radius(8).
-				Background(Col(t.inset)).IgnoreInput(true).Children(func() {
+			// TODO(mygo 1.0): .Left(cx + 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(cy + 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(cx+16), s.Top(cy+16), s.Width(32), s.Height(32), s.Radius(8), s.Background(Col(t.inset))).IgnoreInput(true).Children(func() {
 				iconColor := t.secondary
 				if on {
 					iconColor = t.blue
 				}
-				icon60(c, m.icon, 8, 8, 16, iconColor)
+				icon60(m.icon, 8, 8, 16, iconColor)
 			})
-			heading60(c, m.name, cx+58, cy+16, 14, t.text, max(80, colW-130)).Clip()
-			label60(c, m.desc, cx+58, cy+38, 12, t.secondary, 400, max(100, colW-74)).Clip()
+			heading60(m.name, cx+58, cy+16, 14, t.text, max(80, colW-130)).Style(s.Overflow(s.Clip))
+			label60(m.desc, cx+58, cy+38, 12, t.secondary, 400, max(100, colW-74)).Style(s.Overflow(s.Clip))
 
 			if m.toggleable {
 				available := (a.Connected || a.onCommand != nil) && !a.extensionPending[m.id]
-				toggle60(c.Key("hub-mod-toggle-"+m.id), &t, cx+colW-56, cy+16, on, func() {
+				// TODO(mygo 1.0): toggle60 no longer takes a context: give the key to the element it makes with .Key
+				toggle60(&t, cx+colW-56, cy+16, on, func() {
 					if available && m.onToggle != nil {
 						m.onToggle(a, !on)
 					}
@@ -273,7 +281,7 @@ func (a *App) modulesHubPage(c *ui.Context, x, y, w float32) float32 {
 			}
 
 			// 底部状态 + 配置入口
-			rule60(c, &t, cx+16, cy+cardH-40, colW-32)
+			rule60(&t, cx+16, cy+cardH-40, colW-32)
 			statusTxt := "未启用 · 零后台占用"
 			statusCol := t.muted
 			if m.statusLabel != nil {
@@ -283,13 +291,13 @@ func (a *App) modulesHubPage(c *ui.Context, x, y, w float32) float32 {
 				statusTxt = "运行中 · 已显示在侧栏"
 				statusCol = t.green
 			}
-			label60(c, statusTxt, cx+16, cy+cardH-28, 12, statusCol, 500, colW-118).Clip()
+			label60(statusTxt, cx+16, cy+cardH-28, 12, statusCol, 500, colW-118).Style(s.Overflow(s.Clip))
 
 			actText := "打开配置 ›"
 			if m.toggleable && !on {
 				actText = "启用并配置 ›"
 			}
-			Button60(c, &t, "配置"+m.name, cx+colW-104, cy+cardH-35, 92, 28, actText, "", 2, true, func() {
+			Button60(&t, "配置"+m.name, cx+colW-104, cy+cardH-35, 92, 28, actText, "", 2, true, func() {
 				if m.openAction != nil {
 					m.openAction(a)
 				}

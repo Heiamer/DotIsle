@@ -19,8 +19,8 @@ func TestShelfClipboardInboxCOUI17RenderAndCommands(t *testing.T) {
 		cmds = append(cmds, name)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.shelfClipboardInboxSettings(c, &a.Palette, 20, 20, 760)
+	tt := ui.NewTester(func() {
+		a.shelfClipboardInboxSettings(&a.Palette, 20, 20, 760)
 	}, 960, 1100)
 	tt.Frame()
 

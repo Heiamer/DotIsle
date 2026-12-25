@@ -2,24 +2,25 @@ package ui
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 const timerStudioHeight = 356
 
-func (a *App) timerCards(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float32) {
+func (a *App) timerCards(p *Palette, t *goTimer, lx, ly, w float32) {
 	s := &p.Scheme
 	left := (w - 16) * .54
 	right := w - left - 16
 	rx := lx + left + 16
-	appleWidgetSurface(c, p, overviewRect{"", lx, ly, left, timerStudioHeight})
-	appleWidgetSurface(c, p, overviewRect{"", rx, ly, right, timerStudioHeight})
+	appleWidgetSurface(p, overviewRect{"", lx, ly, left, timerStudioHeight})
+	appleWidgetSurface(p, overviewRect{"", rx, ly, right, timerStudioHeight})
 	mode := []string{"番茄钟", "倒计时", "秒表"}[max(0, min(focusUI.mode, 2))]
 	title := mode
 	if t != nil && t.Name != "" {
 		title = t.Name
 	}
-	Label(c, title, lx+24, ly+20, 15, s.OnSurface, true, left-136)
+	Label(title, lx+24, ly+20, 15, s.OnSurface, true, left-136)
 	status := "准备就绪"
 	pillBg := AlphaCol(s.OnSurface, .06)
 	pillFg := s.OnSurfaceVariant
@@ -38,13 +39,17 @@ func (a *App) timerCards(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float3
 			dotCol = s.Primary
 		}
 	}
-	pill := ui.Box(c).Absolute().Left(lx + left - 102).Top(ly + 17).Width(78).Height(26).Radius(13).Background(pillBg).IgnoreInput(true)
+	// TODO(mygo 1.0): .Left(lx + left - 102) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(pillBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	pill := ui.Box().Style(style.Position(style.Absolute), style.Left(lx+left-102), style.Top(ly+17), style.Width(78), style.Height(26), style.Radius(13), style.Background(pillBg)).IgnoreInput(true)
 	if !p.HighContrast {
-		pill.Border(1, AlphaCol(pillFg, .18))
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		pill.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(pillFg, .18)))
 	}
 	pill.Children(func() {
-		ui.Box(c).Absolute().Left(10).Top(10).Width(6).Height(6).Radius(3).Background(Col(dotCol)).IgnoreInput(true)
-		Label(c, status, 22, 5, 11, pillFg, true, 52)
+		// TODO(mygo 1.0): .Background(Col(dotCol)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(dotCol))).IgnoreInput(true)
+		Label(status, 22, 5, 11, pillFg, true, 52)
 	})
 	clock := formatTimerTime(int64(focusUI.minutes * 60))
 	if focusUI.seconds > 0 {
@@ -67,26 +72,28 @@ func (a *App) timerCards(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float3
 		ink = s.OnSurface
 	}
 	// 内环微光垫底，增强计时舞台空间层次
-	ui.Box(c).Absolute().Left(cx + 12).Top(cy + 12).Width(ringSize - 24).Height(ringSize - 24).
-		Radius((ringSize - 24) / 2).Background(AlphaCol(ink, .04)).IgnoreInput(true)
-	widgetCircle(c, cx, cy, ringSize, fraction, ink, mix(s.Container, s.OnSurface, .06))
+	// TODO(mygo 1.0): .Left(cx + 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Radius((ringSize - 24) / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(AlphaCol(ink, .04)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(cx+12), style.Top(cy+12), style.Width(ringSize-24), style.Height(ringSize-24), style.Radius((ringSize-24)/2), style.Background(AlphaCol(ink, .04))).IgnoreInput(true)
+	widgetCircle(cx, cy, ringSize, fraction, ink, mix(s.Container, s.OnSurface, .06))
 	size := float32(42)
 	if len(clock) > 5 {
 		size = 32
 	}
-	CenteredText(c, clock, cx-24, cy+56, ringSize+48, 64, size, s.OnSurface, true)
+	CenteredText(clock, cx-24, cy+56, ringSize+48, 64, size, s.OnSurface, true)
 	subtitle := []string{"专注当下", "到时提醒", "正向计时"}[max(0, min(focusUI.mode, 2))]
 	if t != nil {
 		subtitle = t.subtitle()
 	}
-	CenteredText(c, subtitle, lx+24, cy+121, left-48, 22, 11.5, s.OnSurfaceVariant, false)
+	CenteredText(subtitle, lx+24, cy+121, left-48, 22, 11.5, s.OnSurfaceVariant, false)
 	if focusUI.mode == 0 {
 		rounds, round := int64(max(focusUI.rounds, 1)), int64(0)
 		if t != nil {
 			rounds, round = max64(t.Rounds, 1), max64(t.Round, 0)
 		}
 		if rounds > 8 {
-			CenteredText(c, fmt.Sprintf("第 %d / %d 轮", round, rounds), lx+24, ly+258, left-48, 22, 11, s.Primary, true)
+			CenteredText(fmt.Sprintf("第 %d / %d 轮", round, rounds), lx+24, ly+258, left-48, 22, 11, s.Primary, true)
 		}
 		dots := int(min(rounds, 8))
 		for i := 0; i < dots && rounds <= 8; i++ {
@@ -98,7 +105,9 @@ func (a *App) timerCards(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float3
 				color = s.Primary
 				dotW = 14
 			}
-			ui.Box(c).Absolute().Left(lx + left/2 - float32(dots*15)/2 + float32(i*15) + 2).Top(ly + 264).Width(dotW).Height(7).Radius(3.5).Background(Col(color)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(lx + left/2 - float32(dots*15)/2 + float32(i*15) + 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(color)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(lx+left/2-float32(dots*15)/2+float32(i*15)+2), style.Top(ly+264), style.Width(dotW), style.Height(7), style.Radius(3.5), style.Background(Col(color))).IgnoreInput(true)
 		}
 	}
 	label, icon := "开始计时", "play_arrow"
@@ -112,20 +121,20 @@ func (a *App) timerCards(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float3
 			label = "重新开始"
 		}
 	}
-	Button(c, p, label, lx+24, ly+292, left-104, 44, label, icon, false, a.Connected, func() {
+	Button(p, label, lx+24, ly+292, left-104, 44, label, icon, false, a.Connected, func() {
 		if t != nil {
 			a.timerAction(t.ID, t.primaryAction())
 		} else {
 			a.startTimer("")
 		}
 	})
-	IconButton(c, p, "重置计时", lx+left-68, ly+292, 44, 44, "restart_alt", false, t != nil, func() {
+	IconButton(p, "重置计时", lx+left-68, ly+292, 44, 44, "restart_alt", false, t != nil, func() {
 		if t != nil {
 			a.timerAction(t.ID, "reset")
 		}
 	})
 	if focusUI.mode == 2 {
-		Label(c, "分段记录", rx+24, ly+22, 15, s.OnSurface, true, right-48)
+		Label("分段记录", rx+24, ly+22, 15, s.OnSurface, true, right-48)
 		count := 0
 		latest := int64(0)
 		if t != nil {
@@ -137,27 +146,38 @@ func (a *App) timerCards(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float3
 				}
 			}
 		}
-		statBox := ui.Box(c).Absolute().Left(rx + 24).Top(ly + 64).Width(right - 48).Height(196).Radius(16).Background(AlphaCol(s.OnSurface, .035)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(rx + 24) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(right - 48) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(AlphaCol(s.OnSurface, .035)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		statBox := ui.Box().Style(style.Position(style.Absolute), style.Left(rx+24), style.Top(ly+64), style.Width(right-48), style.Height(196), style.Radius(16), style.Background(AlphaCol(s.OnSurface, .035))).IgnoreInput(true)
 		if !p.HighContrast {
-			statBox.Border(1, AlphaCol(s.OnSurface, .06))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			statBox.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(s.OnSurface, .06)))
 		}
-		Label(c, fmt.Sprintf("%02d", count), rx+42, ly+82, 46, s.OnSurface, true, right-84)
-		Label(c, "已记录分段", rx+42, ly+138, 12, s.OnSurfaceVariant, false, right-84)
-		ui.Box(c).Absolute().Left(rx + 42).Top(ly + 172).Width(right - 84).Height(1).Background(AlphaCol(s.OnSurface, .08)).IgnoreInput(true)
-		Label(c, "最近一段", rx+42, ly+186, 12, s.OnSurfaceVariant, false, right-84)
-		Label(c, formatTimerTime(latest/1000), rx+42, ly+210, 26, s.Primary, true, right-84)
-		Button(c, p, "记录分段", rx+24, ly+292, right-48, 44, "记录分段", "add", true, t != nil && t.Running && a.Connected, func() {
+		Label(fmt.Sprintf("%02d", count), rx+42, ly+82, 46, s.OnSurface, true, right-84)
+		Label("已记录分段", rx+42, ly+138, 12, s.OnSurfaceVariant, false, right-84)
+		// TODO(mygo 1.0): .Left(rx + 42) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(right - 84) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(AlphaCol(s.OnSurface, .08)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(rx+42), style.Top(ly+172), style.Width(right-84), style.Height(1), style.Background(AlphaCol(s.OnSurface, .08))).IgnoreInput(true)
+		Label("最近一段", rx+42, ly+186, 12, s.OnSurfaceVariant, false, right-84)
+		Label(formatTimerTime(latest/1000), rx+42, ly+210, 26, s.Primary, true, right-84)
+		Button(p, "记录分段", rx+24, ly+292, right-48, 44, "记录分段", "add", true, t != nil && t.Running && a.Connected, func() {
 			if t != nil {
 				a.timerAction(t.ID, "lap")
 			}
 		})
 		return
 	}
-	Label(c, "设定时长", rx+24, ly+22, 15, s.OnSurface, true, right-120)
-	widgetTextAction(c, p, "调整参数", "自定义", rx+right-94, ly+14, 72, a.openTimerPrefs)
-	dialBox := ui.Box(c).Absolute().Left(rx + 24).Top(ly + 58).Width(right - 48).Height(104).Radius(18).Background(AlphaCol(s.OnSurface, .035)).IgnoreInput(true)
+	Label("设定时长", rx+24, ly+22, 15, s.OnSurface, true, right-120)
+	widgetTextAction(p, "调整参数", "自定义", rx+right-94, ly+14, 72, a.openTimerPrefs)
+	// TODO(mygo 1.0): .Left(rx + 24) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Width(right - 48) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(AlphaCol(s.OnSurface, .035)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	dialBox := ui.Box().Style(style.Position(style.Absolute), style.Left(rx+24), style.Top(ly+58), style.Width(right-48), style.Height(104), style.Radius(18), style.Background(AlphaCol(s.OnSurface, .035))).IgnoreInput(true)
 	if !p.HighContrast {
-		dialBox.Border(1, AlphaCol(s.OnSurface, .06))
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		dialBox.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(s.OnSurface, .06)))
 	}
 	display := fmt.Sprintf("%d", focusUI.minutes)
 	unit := "分钟"
@@ -165,20 +185,23 @@ func (a *App) timerCards(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float3
 		display = formatTimerTime(int64(focusUI.seconds))
 		unit = "分 : 秒"
 	}
-	CenteredText(c, display, rx+72, ly+68, right-144, 62, 44, s.OnSurface, true)
-	CenteredText(c, unit, rx+72, ly+128, right-144, 22, 11.5, s.OnSurfaceVariant, false)
-	IconButton(c, p, "减少一分钟", rx+34, ly+90, 40, 40, "arrow_back", false, focusUI.minutes > 1, func() { focusUI.minutes = max(1, focusUI.minutes-1); focusUI.seconds = 0; focusUI.selected = "" })
-	IconButton(c, p, "增加一分钟", rx+right-74, ly+90, 40, 40, "add", false, focusUI.minutes < 240, func() { focusUI.minutes = min(240, focusUI.minutes+1); focusUI.seconds = 0; focusUI.selected = "" })
+	CenteredText(display, rx+72, ly+68, right-144, 62, 44, s.OnSurface, true)
+	CenteredText(unit, rx+72, ly+128, right-144, 22, 11.5, s.OnSurfaceVariant, false)
+	IconButton(p, "减少一分钟", rx+34, ly+90, 40, 40, "arrow_back", false, focusUI.minutes > 1, func() { focusUI.minutes = max(1, focusUI.minutes-1); focusUI.seconds = 0; focusUI.selected = "" })
+	IconButton(p, "增加一分钟", rx+right-74, ly+90, 40, 40, "add", false, focusUI.minutes < 240, func() { focusUI.minutes = min(240, focusUI.minutes+1); focusUI.seconds = 0; focusUI.selected = "" })
 	cw := (right - 56) / 2
 	for i, minutes := range []int{5, 15, 25, 45} {
-		Chip(c, p, fmt.Sprintf("%d 分钟", minutes), rx+24+float32(i%2)*(cw+8), ly+180+float32(i/2)*48, cw, 38, fmt.Sprintf("%d 分钟", minutes), focusUI.minutes == minutes && focusUI.seconds == 0, func() { focusUI.minutes = minutes; focusUI.seconds = 0; focusUI.selected = "" })
+		Chip(p, fmt.Sprintf("%d 分钟", minutes), rx+24+float32(i%2)*(cw+8), ly+180+float32(i/2)*48, cw, 38, fmt.Sprintf("%d 分钟", minutes), focusUI.minutes == minutes && focusUI.seconds == 0, func() { focusUI.minutes = minutes; focusUI.seconds = 0; focusUI.selected = "" })
 	}
 	detail := "计时结束后将在灵动岛提醒你"
 	if focusUI.mode == 0 {
 		detail = fmt.Sprintf("%d 轮专注  ·  每轮休息 %d 分钟", focusUI.rounds, focusUI.rest/60)
 	}
-	summaryPill := ui.Box(c).Absolute().Left(rx + 24).Top(ly + 292).Width(right - 48).Height(40).Radius(12).Background(AlphaCol(s.OnSurface, .04)).IgnoreInput(true)
+	// TODO(mygo 1.0): .Left(rx + 24) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Width(right - 48) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(AlphaCol(s.OnSurface, .04)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	summaryPill := ui.Box().Style(style.Position(style.Absolute), style.Left(rx+24), style.Top(ly+292), style.Width(right-48), style.Height(40), style.Radius(12), style.Background(AlphaCol(s.OnSurface, .04))).IgnoreInput(true)
 	summaryPill.Children(func() {
-		CenteredText(c, detail, 12, 9, right-72, 22, 12, s.OnSurfaceVariant, false)
+		CenteredText(detail, 12, 9, right-72, 22, 12, s.OnSurfaceVariant, false)
 	})
 }

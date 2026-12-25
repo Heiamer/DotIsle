@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"dotisle/settings/prefs"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -105,16 +106,17 @@ func Verify(output string) (err error) {
 			view := a.View
 			if route.name == "motion-curve-editor" {
 				a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-				view = func(c *ui.Context) {
-					ui.Box(c).Absolute().Fill().Background(Col(a.Palette.Scheme.Surface))
-					a.motionCurveEditor(c, &a.Palette, 32, 32, WindowW-64)
+				view = func() {
+					// TODO(mygo 1.0): .Background(Col(a.Palette.Scheme.Surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(a.Palette.Scheme.Surface)))
+					a.motionCurveEditor(&a.Palette, 32, 32, WindowW-64)
 				}
 			}
 			tw, th := WindowW, WindowH
 			if route.page >= PageOverview60 && route.page <= PageSedentary60 {
 				tw, th = WindowW60, WindowH60
 			}
-			tt := ui.NewTester(view, tw, th)
+			tt := ui.NewTester(view, float32(tw), float32(th))
 			tt.Frame()
 			tt.Frame()
 			if len(tt.Texts()) < 5 {

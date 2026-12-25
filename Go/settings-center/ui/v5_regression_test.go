@@ -54,7 +54,7 @@ func TestOneScrollPageAndHiddenNavigation(t *testing.T) {
 	deckPos, deckTarget, deckSpringIdle = 0, 0, true
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
-	tt.Scroll(700, 430, 0, 240)
+	tt.Scroll(ui.Point{X: 700, Y: 430}, 0, 240)
 	tt.Advance(400 * time.Millisecond)
 	tt.Frame()
 	if deckPos != 0 {
@@ -66,10 +66,10 @@ func TestOneScrollPageAndHiddenNavigation(t *testing.T) {
 	if a.sidebarWidth(1200) != 0 || a.navigationOpen {
 		t.Fatal("navigation must start hidden")
 	}
-	if _, ok := tt.Access("切换到概览"); ok {
+	if _, ok := tt.AccessNamed("切换到概览"); ok {
 		t.Fatal("hidden menu left navigation on screen")
 	}
-	button, ok := tt.Access("打开导航")
+	button, ok := tt.AccessNamed("打开导航")
 	if !ok || button.Bounds.X != 12 || button.Bounds.Y != 8 {
 		t.Fatal("menu button not in upper-left corner")
 	}
@@ -81,7 +81,7 @@ func TestOneScrollPageAndHiddenNavigation(t *testing.T) {
 		t.Fatal("menu consumed page width")
 	}
 	for _, name := range Pages {
-		if _, ok := tt.Access("切换到" + name); !ok {
+		if _, ok := tt.AccessNamed("切换到" + name); !ok {
 			t.Fatal("missing menu item", name)
 		}
 	}
@@ -95,7 +95,7 @@ func TestOneScrollPageAndHiddenNavigation(t *testing.T) {
 	if a.sidebarWidth(900) != 0 {
 		t.Fatal("legacy expanded layout reserved space")
 	}
-	if _, ok := tt.Access("最大化窗口"); ok {
+	if _, ok := tt.AccessNamed("最大化窗口"); ok {
 		t.Fatal("fixed window exposes maximize")
 	}
 

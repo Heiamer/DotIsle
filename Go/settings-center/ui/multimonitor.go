@@ -6,7 +6,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 type mmDisplayItem struct {
@@ -89,7 +89,7 @@ func (a *App) saveMultiMonitor(cfg prefs.MultiMonitorSettings) {
 }
 
 // islandMultiMonitor60 在 COUI 17 灵动岛工作台渲染多显示器管理与副屏灵动岛设置卡片。
-func (a *App) islandMultiMonitor60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 	cfg := a.multiMonitorConfig()
 	displays := a.multiMonitorDisplays()
 	canWrite := a.Connected || a.onCommand != nil
@@ -101,7 +101,7 @@ func (a *App) islandMultiMonitor60(c *ui.Context, t *tokens60, x, y, w float32) 
 		}
 	}
 
-	cursor := couiCategory60(c, t, "多显示器与副屏灵动岛", x, y, w)
+	cursor := couiCategory60(t, "多显示器与副屏灵动岛", x, y, w)
 
 	const headerH = float32(72)
 	const modeH = float32(82)
@@ -112,23 +112,23 @@ func (a *App) islandMultiMonitor60(c *ui.Context, t *tokens60, x, y, w float32) 
 		extraH = float32(34) + float32(len(secondary))*dispRowH
 	}
 	cardH := headerH + modeH + fsRowH + extraH + 10
-	card60(c, t, x, cursor, w, cardH, themes.RadiusCard60)
+	card60(t, x, cursor, w, cardH, themes.RadiusCard60)
 
 	// 1. 总开关
-	heading60(c, "副屏灵动岛", x+20, cursor+16, 15, t.text, w-120)
-	label60(c, "支持在指定副屏镜像、仅主屏弹窗或随当前活动屏幕智能路由显示", x+20, cursor+40, 12, t.secondary, 400, w-120).Clip()
-	c.Key("mm-enabled-toggle")
-	toggle60(c, t, x+w-62, cursor+22, cfg.Enabled, func() {
+	heading60("副屏灵动岛", x+20, cursor+16, 15, t.text, w-120)
+	label60("支持在指定副屏镜像、仅主屏弹窗或随当前活动屏幕智能路由显示", x+20, cursor+40, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+	toggle60(t, x+w-62, cursor+22, cfg.Enabled, func() {
 		next := cfg
 		next.Enabled = !cfg.Enabled
 		a.saveMultiMonitor(next)
 	}).Disabled(!canWrite).Label("副屏灵动岛总开关")
 
 	rowY := cursor + headerH
-	rule60(c, t, x+20, rowY, w-40)
+	rule60(t, x+20, rowY, w-40)
 
 	// 2. 路由模式分段选择
-	label60(c, "多屏消息与展开路由模式", x+20, rowY+12, 13, t.text, 600, w-40).Clip()
+	label60("多屏消息与展开路由模式", x+20, rowY+12, 13, t.text, 600, w-40).Style(s.Overflow(s.Clip))
 	modeLabels := []string{"全屏镜像", "仅主屏通知", "跟随活动屏"}
 	modeKeys := []string{"Mirror", "PrimaryOnly", "ActiveMonitor"}
 	selectedMode := 0
@@ -138,7 +138,7 @@ func (a *App) islandMultiMonitor60(c *ui.Context, t *tokens60, x, y, w float32) 
 			break
 		}
 	}
-	segmented60(c, t, modeLabels, x+20, rowY+38, w-40, 34, selectedMode, func(idx int) {
+	segmented60(t, modeLabels, x+20, rowY+38, w-40, 34, selectedMode, func(idx int) {
 		if !canWrite || idx < 0 || idx >= len(modeKeys) {
 			return
 		}
@@ -148,43 +148,41 @@ func (a *App) islandMultiMonitor60(c *ui.Context, t *tokens60, x, y, w float32) 
 	})
 
 	rowY += modeH
-	rule60(c, t, x+20, rowY, w-40)
+	rule60(t, x+20, rowY, w-40)
 
 	// 3. 逐屏全屏隐藏
-	label60(c, "逐屏全屏自动隐藏", x+20, rowY+11, 13, t.text, 600, w-120).Clip()
-	label60(c, "仅隐藏正在全屏游戏或全屏视频的那一块屏幕上的灵动岛，不影响其余屏幕", x+20, rowY+31, 12, t.secondary, 400, w-120).Clip()
-	c.Key("mm-fs-hide-toggle")
-	toggle60(c, t, x+w-62, rowY+15, cfg.PerMonitorFullscreenHide, func() {
+	label60("逐屏全屏自动隐藏", x+20, rowY+11, 13, t.text, 600, w-120).Style(s.Overflow(s.Clip))
+	label60("仅隐藏正在全屏游戏或全屏视频的那一块屏幕上的灵动岛，不影响其余屏幕", x+20, rowY+31, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+	toggle60(t, x+w-62, rowY+15, cfg.PerMonitorFullscreenHide, func() {
 		next := cfg
 		next.PerMonitorFullscreenHide = !cfg.PerMonitorFullscreenHide
 		a.saveMultiMonitor(next)
 	}).Disabled(!canWrite).Label("逐屏全屏隐藏开关")
 
 	rowY += fsRowH
-	rule60(c, t, x+20, rowY, w-40)
+	rule60(t, x+20, rowY, w-40)
 
 	// 4. 副屏列表
 	if len(secondary) == 0 {
-		label60(c, "当前仅检测到主显示器，接入扩展副屏后可在此单独启用副屏灵动岛。", x+20, rowY+16, 12, t.secondary, 400, w-40).Clip()
+		label60("当前仅检测到主显示器，接入扩展副屏后可在此单独启用副屏灵动岛。", x+20, rowY+16, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 		return cursor + cardH
 	}
 
-	label60(c, fmt.Sprintf("选择启用副屏（已检测到 %d 块扩展屏）", len(secondary)), x+20, rowY+10, 12, t.secondary, 500, w-40).Clip()
+	label60(fmt.Sprintf("选择启用副屏（已检测到 %d 块扩展屏）", len(secondary)), x+20, rowY+10, 12, t.secondary, 500, w-40).Style(s.Overflow(s.Clip))
 	rowY += 34
 	for i, d := range secondary {
 		d := d
 		if i > 0 {
-			rule60(c, t, x+20, rowY, w-40)
+			rule60(t, x+20, rowY, w-40)
 		}
 		on := containsDisplayID(cfg.EnabledDisplays, d.id, d.device)
-		label60(c, d.label, x+20, rowY+8, 13, t.text, 600, w-120).Clip()
+		label60(d.label, x+20, rowY+8, 13, t.text, 600, w-120).Style(s.Overflow(s.Clip))
 		statusText := "未启用副屏灵动岛"
 		if on {
 			statusText = "已启用副屏灵动岛"
 		}
-		label60(c, statusText, x+20, rowY+27, 11.5, t.secondary, 400, w-120).Clip()
-		c.Key("mm-disp-" + d.id)
-		toggle60(c, t, x+w-62, rowY+12, on, func() {
+		label60(statusText, x+20, rowY+27, 11.5, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+		toggle60(t, x+w-62, rowY+12, on, func() {
 			a.saveMultiMonitor(toggleSecondaryDisplay(cfg, d.id, d.device))
 		}).Disabled(!canWrite).Label("副屏开关 " + d.label)
 		rowY += dispRowH

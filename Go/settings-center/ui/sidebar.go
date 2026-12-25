@@ -2,6 +2,7 @@ package ui
 
 import (
 	"dotisle/settings/prefs"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"os"
 	"path/filepath"
@@ -17,9 +18,10 @@ var navigationPages = [...]struct {
 	{PageTodos, "checklist"}, {PageNotifications, "bell"}, {PagePlugins, "puzzle"}, {PageSettings, "settings"},
 }
 
-func sidebarIcon(c *ui.Context, name string, x, y, size float32, rgb uint32) {
+func sidebarIcon(name string, x, y, size float32, rgb uint32) {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if svg := Symbol(name); svg != nil {
-		ui.Icon(c, svg).Absolute().Left(x).Top(y).Width(size).Height(size).FontSize(size).TextColor(Col(rgb))
+		ui.Icon(svg).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(size), style.Height(size), style.FontSize(size), style.TextColor(Col(rgb)))
 	}
 }
 
@@ -62,51 +64,56 @@ func (a *App) ToggleNavigation() {
 		a.cancelOverviewGesture()
 		a.paletteOpen = false
 	}
+	a.requestRebuild()
 }
 
-func (a *App) navigation(c *ui.Context, w, h float32) {
+func (a *App) navigation(w, h float32) {
 	if !a.navigationOpen {
 		return
 	}
-	ui.Overlay(c, func() {
-		menu := ui.Box(c).Key("navigation-overlay").Absolute().Left(0).Top(0).
-			Width(w).Height(h).Modal().Role(ui.RoleDialog).Label("页面导航")
-		if menu.OverlayShortcut(0, ui.KeyEscape) {
+	ui.Overlay(func() {
+		menu := ui.Box().Key("navigation-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Modal().Role(ui.RoleDialog).Label("页面导航")
+		menu.OverlayShortcut(0, ui.KeyEscape, func() {
 			a.navigationOpen = false
-			c.AnimationFrame()
-			return
-		}
+			a.requestRebuild()
+		})
 		menu.Children(func() {
 			panelW := min(navigationPanelW, w)
-			outside := ui.ButtonBase(c).Absolute().Left(panelW).Top(0).
-				Width(w - panelW).Height(h).Label("收起导航").Background(ui.Transparent)
-			if outside.Clicked() {
+			outside := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(panelW), style.Top(0), style.Width(w-panelW), style.Height(h), style.Background(style.Transparent)).Label("收起导航")
+			outside.OnClick(func() {
 				a.navigationOpen = false
-			}
+				a.requestRebuild()
+			})
 			// 全高贴边建筑玻璃抽屉：几何严格契合 (0, 0, panelW, h) 且绝不扰动右侧页面像素；
 			// 直接绘制高密度冰白/曜石霜膜，避免动画中抓取下层画面。
-			panel := ui.Box(c).Key("navigation-panel").Absolute().Left(0).Top(0).
-				Width(panelW).Height(h).Radius(0).Clip().Label("侧边导航栏")
-			progress := appTweenValue(c, panel, "entered", 0, 1, motionStandard, a.reducedMotion())
-			panel.Translate(-24*(1-progress), 0)
+			panel := ui.Box().Key("navigation-panel").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(panelW), style.Height(h), style.Radius(0), style.Overflow(style.Clip)).Label("侧边导航栏")
+			progress := appTweenValue(panel, "entered", 0, 1, motionStandard, a.reducedMotion())
+			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+			panel.Style(style.X(-24*(1-progress)), style.Y(0))
 			p := a.Palette
 			s := &p.Scheme
 			t := theme60(&p)
 			t.text = s.OnSurface
-			reduced := opticalReduced(c, &p)
+			reduced := opticalReduced(&p)
 			if reduced {
-				panel.Background(Col(s.Surface)).Border(1, Col(s.Outline))
+				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				panel.Style(style.Background(Col(s.Surface))).Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
 			} else {
-				panel.Background(opticalOverlayFill(&p))
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				panel.Style(style.Background(opticalOverlayFill(&p)))
 				if p.Dark {
-					panel.Shadow(8, 0, 28, -4, AlphaCol(0x000000, 0.36))
+					// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+					panel.Style(style.Shadow(style.BoxShadow{X: 8, Y: 0, Blur: 28, Spread: -4, Color: AlphaCol(0x000000, 0.36)}))
 				} else {
-					panel.Shadow(8, 0, 28, -4, AlphaCol(0x1E293B, 0.10))
+					// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+					panel.Style(style.Shadow(style.BoxShadow{X: 8, Y: 0, Blur: 28, Spread: -4, Color: AlphaCol(0x1E293B, 0.10)}))
 				}
 			}
 			panel.Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if !reduced {
-					ui.Box(c).Absolute().Fill().IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+					ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
 						sheen := AlphaCol(0xFFFFFF, 0.22)
 						edge := AlphaCol(0x1E293B, 0.10)
 						if p.Dark {
@@ -121,13 +128,12 @@ func (a *App) navigation(c *ui.Context, w, h float32) {
 						pc.Line(r.X+r.W-0.5, r.Y, r.X+r.W-0.5, r.Y+r.H, 1, edge)
 					})
 				}
-				Label(c, "点屿", 20, 18, 20, s.OnSurface, true, panelW-76).IgnoreInput(true)
-				Label(c, "控制中心", 20, 46, 12, s.OnSurfaceVariant, false, panelW-76).IgnoreInput(true)
-				IconButton(c, &p, "关闭导航", panelW-50, 18, 34, 34, "close", false, true, func() { a.navigationOpen = false })
-				settingSeparator(c, &p, 18, 74, panelW-36)
-				ui.Scroll(c).Key("navigation-pages").Absolute().Left(10).Top(86).
-					Width(panelW - 20).Height(max(0, h-98)).Scrollbars(false).Children(func() {
-					ui.Box(c).Width(panelW - 20).Height(float32(len(navigationPages)) * 43).Children(func() {
+				Label("点屿", 20, 18, 20, s.OnSurface, true, panelW-76).IgnoreInput(true)
+				Label("控制中心", 20, 46, 12, s.OnSurfaceVariant, false, panelW-76).IgnoreInput(true)
+				IconButton(&p, "关闭导航", panelW-50, 18, 34, 34, "close", false, true, func() { a.navigationOpen = false })
+				settingSeparator(&p, 18, 74, panelW-36)
+				ui.ScrollView().Key("navigation-pages").Style(style.Position(style.Absolute), style.Left(10), style.Top(86), style.Width(panelW-20), style.Height(max(0, h-98))).Scrollbars(false).Children(func() {
+					ui.Box().Style(style.Width(panelW-20), style.Height(float32(len(navigationPages))*43)).Children(func() {
 						row := float32(0)
 						for _, entry := range navigationPages {
 							page := entry.page
@@ -135,7 +141,7 @@ func (a *App) navigation(c *ui.Context, w, h float32) {
 								continue
 							}
 							name := Pages[page]
-							a.settingsNavItem(c, &t, "切换到"+name, name, entry.icon, panelW-20, row*43, a.Page == page, func() {
+							a.settingsNavItem(&t, "切换到"+name, name, entry.icon, panelW-20, row*43, a.Page == page, func() {
 								if page == PageSettings {
 									a.openSettings(TabRoot)
 								} else {

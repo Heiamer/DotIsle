@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"dotisle/settings/desktop"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -51,25 +52,26 @@ func (a *App) clearWidgetPreviewCache() {
 	a.widgetLibrary.pending = false
 }
 
-func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h float32) bool {
-	return a.widgetPreviewWithMaterial(c, kind, size, a.widgetLibraryMaterial(), x, y, w, h)
+func (a *App) nativeWidgetPreview(kind, size string, x, y, w, h float32) bool {
+	return a.widgetPreviewWithMaterial(kind, size, a.widgetLibraryMaterial(), x, y, w, h)
 }
 
-func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material string, x, y, w, h float32) bool {
+func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h float32) bool {
 	state := a.widgetLibraryState()
 	snapshot, source, example := a.previewContent(kind)
 	id := stateString(source, "library-"+kind, "id")
 	revision, _ := source["revision"].(float64)
 	key := widgetPreviewKey{kind, size, material, id, a.widgetLibraryOpacity(), revision}
 	result, cached := state.previews[key]
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if result.bitmap != nil {
-		ui.Image(c, result.bitmap).Absolute().Left(x).Top(y).Width(w).Height(h).Fit(ui.Contain).IgnoreInput(true)
+		ui.Image(result.bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true)
 	} else {
 		label := "正在加载预览…"
 		if cached {
 			label = "预览不可用"
 		}
-		CenteredText(c, label, x, y, w, h, 12, 0xFFFFFF, false).IgnoreInput(true)
+		CenteredText(label, x, y, w, h, 12, 0xFFFFFF, false).IgnoreInput(true)
 	}
 	refresh := time.Minute
 	if source != nil && !example {
@@ -119,6 +121,7 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 				delete(state.previews, oldest)
 			}
 			result := widgetPreviewResult{at: time.Now()}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if err == nil {
 				result.bitmap = ui.NewBitmap(img)
 			}

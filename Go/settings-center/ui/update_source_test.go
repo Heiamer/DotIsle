@@ -15,14 +15,14 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	a.Palette.ReducedMotion = true
 	var commands []string
 	a.onCommand = func(name string, value any) { commands = append(commands, name+":"+value.(string)) }
-	tt := ui.NewTester(func(c *ui.Context) { a.aboutBody(c, &a.Palette, 20, 0, 600) }, 640, 780)
+	tt := ui.NewTester(func() { a.aboutBody(&a.Palette, 20, 0, 600) }, 640, 780)
 	tt.Frame()
 	for _, label := range []string{"GITCODE", "GITHUB"} {
-		if _, ok := tt.Access(label); !ok {
+		if _, ok := tt.AccessNamed(label); !ok {
 			t.Fatal("missing update source", label)
 		}
 	}
-	if _, ok := tt.Access("GITEE"); ok {
+	if _, ok := tt.AccessNamed("GITEE"); ok {
 		t.Fatal("GITEE should be built-in only and hidden from UI")
 	}
 	if err := tt.Click("GITCODE"); err != nil {
@@ -90,7 +90,7 @@ func TestUpdateSourceProductionPageCapture(t *testing.T) {
 		a.State["softwareUpdate"] = map[string]any{"phase": "idle", "message": "检查此渠道可用的新版本"}
 		tt := ui.NewTester(a.View, 900, 780)
 		tt.Frame()
-		tt.Scroll(780, 430, 0, 390)
+		tt.Scroll(ui.Point{X: 780, Y: 430}, 0, 390)
 		tt.Frame()
 		tt.Frame()
 		if !tt.HasText("GITCODE") || !tt.HasText("GITHUB") || tt.HasText("GITEE") {

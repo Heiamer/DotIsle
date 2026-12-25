@@ -26,7 +26,7 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, 1060, 760)
 	tt.Frame()
-	tt.Scroll(820, 460, 0, 550)
+	tt.Scroll(ui.Point{X: 820, Y: 460}, 0, 550)
 	tt.Frame()
 	if err := tt.Click(key); err != nil {
 		t.Fatal(err)

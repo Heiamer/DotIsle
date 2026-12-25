@@ -31,10 +31,10 @@ func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 	}
 
 	// 1. 验证「常规与窗口」页面真实渲染出配置备份与恢复卡片（含剪贴板历史及图片开关）
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
+	tt := ui.NewTester(func() {
+		a.backupSettingsSection(&a.Palette, 20, 20, 720)
 		if a.backup.confirmResetOpen {
-			a.factoryResetDialog(c, 960, 900)
+			a.factoryResetDialog(960, 900)
 		}
 	}, 960, 900)
 	tt.Frame()
@@ -147,8 +147,8 @@ func TestBackupPanelStartupPendingTransactionRecovery(t *testing.T) {
 		]
 	}`, hex.EncodeToString(bakSum[:]), hex.EncodeToString(stgSum[:]))), 0o644)
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
+	tt := ui.NewTester(func() {
+		a.backupSettingsSection(&a.Palette, 20, 20, 720)
 	}, 960, 720)
 	tt.Frame()
 
@@ -207,8 +207,8 @@ func TestBackupPanelReceivesStartupRecoveryFromPrefsLoadWithRecovery(t *testing.
 	a.Data = dataDir
 	a.StartupRecovery = rec
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
+	tt := ui.NewTester(func() {
+		a.backupSettingsSection(&a.Palette, 20, 20, 720)
 	}, 960, 720)
 	tt.Frame()
 

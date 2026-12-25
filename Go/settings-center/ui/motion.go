@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,44 +18,39 @@ const (
 	motionPage     = 420 * time.Millisecond
 )
 
-func entranceMotion(c *ui.Context, p *Palette, e *ui.Element, distance float32, duration time.Duration, initial float32) {
-	progress := appTweenValue(c, *e, "entrance", initial, 1, duration, p.ReducedMotion)
-	e.Translate(0, distance*(1-progress)).Scale(.995+.005*progress, .995+.005*progress).Opacity(progress)
+func entranceMotion(p *Palette, e *ui.Element, distance float32, duration time.Duration, initial float32) {
+	progress := appTweenValue(*e, "entrance", initial, 1, duration, p.ReducedMotion)
+	e.Style(style.X(0), style.Y(distance*(1-progress)), style.Scale(.995+.005*progress), ui.LiveOpacity(progress))
 }
 
 // Popovers have a new overlay parent, so seed their pose explicitly rather
 // than relying on a Transition whose parent has not appeared yet.
-func popoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
-	progress := appTweenValue(c, *e, "popover-entered", 0, 1, motionStandard, p.ReducedMotion)
-	e.Translate(0, 8*(1-progress)).Scale(.985+.015*progress, .985+.015*progress)
+func popoverMotion(p *Palette, e *ui.Element) {
+	progress := appTweenValue(*e, "popover-entered", 0, 1, motionStandard, p.ReducedMotion)
+	e.Style(style.X(0), style.Y(8*(1-progress)), style.Scale(.985+.015*progress))
 }
 
-func pressMotion(c *ui.Context, p *Palette, e *ui.Element, enabled bool) {
-	if !enabled {
+func pressMotion(p *Palette, e *ui.Element, enabled bool) {
+	if !enabled || (p != nil && p.ReducedMotion) {
 		return
 	}
-	scale := float32(1)
-	duration := motionSettle
-	if e.Pressed() {
-		scale = .97
-		duration = motionQuick
-	}
-	scale = appTweenValue(c, *e, "press-scale", 1, scale, duration, p.ReducedMotion)
-	e.Scale(scale, scale)
+	e.Style(style.Pressed(style.Scale(float32(0.97))))
 }
 
-func micaActive(c *ui.Context) bool {
+func micaActive() bool {
+	c := ui.Current()
 	p := c.Preferences()
-	return c.Vibrancy() && !p.ReduceTransparency && !p.HighContrast
+	return c.Vibrancy().Get() && !p.ReduceTransparency && !p.HighContrast
 }
 
-func (a *App) materialActive(c *ui.Context) bool {
-	return micaActive(c) && (!a.backdropChecked || a.backdropMica)
+func (a *App) materialActive() bool {
+	return micaActive() && (!a.backdropChecked || a.backdropMica)
 }
 
 // prepareOpening starts its clock on the first frame. The opaque phase skips
 // all underlying page work, exactly as the 3.5.1 renderer did.
-func (a *App) prepareOpening(c *ui.Context) bool {
+func (a *App) prepareOpening() bool {
+	c := ui.Current()
 	if !a.signatureEnabled() {
 		a.signaturePending = false
 		a.signatureStart = time.Time{}
@@ -71,17 +67,23 @@ func (a *App) prepareOpening(c *ui.Context) bool {
 	}
 	reduced := a.reducedMotion()
 	elapsed := c.Now().Sub(a.signatureStart).Seconds()
-	if elapsed >= signatureDuration(reduced) || c.Shortcut(0, ui.KeyEscape) {
+	if elapsed >= signatureDuration(reduced) {
 		a.signatureStart = time.Time{}
 		a.resetOpeningLight()
-		c.AnimationFrame()
+		a.requestAnimFrame()
 		return false
 	}
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		a.signatureStart = time.Time{}
+		a.resetOpeningLight()
+		a.requestAnimFrame()
+	})
 	_, alpha := sigInk(elapsed, reduced)
 	return alpha >= .999
 }
 
-func (a *App) opening(c *ui.Context, w, h float32) {
+func (a *App) opening(w, h float32) {
+	c := ui.Current()
 	if a.signatureStart.IsZero() {
 		return
 	}
@@ -89,16 +91,14 @@ func (a *App) opening(c *ui.Context, w, h float32) {
 	elapsed := c.Now().Sub(a.signatureStart).Seconds()
 	_, alpha := sigInk(elapsed, reduced)
 	s := &a.Palette.Scheme
-	cover := ui.ButtonBase(c).Key("opening-cover").Absolute().Left(0).Top(0).
-		Width(w).Height(h).Background(Col(s.Surface)).Opacity(float32(alpha)).Label("跳过开屏动画")
-	if cover.Clicked() {
+	cover := ui.ButtonBase().Key("opening-cover").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h), style.Background(Col(s.Surface)), style.Opacity(float32(alpha))).Label("跳过开屏动画")
+	cover.OnClick(func() {
 		a.signatureStart = time.Time{}
 		a.resetOpeningLight()
-		c.AnimationFrame()
-		return
-	}
+		a.requestAnimFrame()
+	})
 	cover.Children(func() {
-		a.paintMatrixOpening(c, w, h, elapsed, reduced)
+		a.paintMatrixOpening(w, h, elapsed, reduced)
 		wordW := min(w*0.62, float32(460))
 		wordH := wordW * float32(matrixViewBoxH/matrixViewBoxW)
 		if maxH := h * 0.66; wordH > maxH {
@@ -112,7 +112,7 @@ func (a *App) opening(c *ui.Context, w, h float32) {
 			exitFade := float32(1 - clampF64((tNorm-0.84)/0.16, 0, 1))
 			versionAlpha = vt * exitFade * 0.72
 		}
-		CenteredText(c, stateString(a.State, "1.0.0", "version"), 0, wordY+wordH+20, w, 24, 12, s.OnSurfaceVariant, false).Opacity(versionAlpha)
+		CenteredText(stateString(a.State, "1.0.0", "version"), 0, wordY+wordH+20, w, 24, 12, s.OnSurfaceVariant, false).Style(style.Opacity(versionAlpha))
 	})
-	c.AnimationFrame()
+	a.requestAnimFrame()
 }

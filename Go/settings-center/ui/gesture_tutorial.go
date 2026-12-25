@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"dotisle/settings/island"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -186,7 +187,7 @@ func (a *App) gesturePracticeAction(action string) {
 	})
 }
 
-func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
+func (a *App) gestureTutorialView(w, h float32) {
 	t := a.gestureTutorial
 	if t == nil {
 		return
@@ -213,13 +214,18 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 			}
 		}
 	}
-	ui.Overlay(c, func() {
-		back := ui.Box(c).Key("gesture-tutorial-overlay").Absolute().Fill().Modal().Role(ui.RoleDialog).Label("灵动岛实操教程").Background(AlphaCol(0, .36))
-		if back.OverlayShortcut(0, ui.KeyEscape) && !t.mandatory {
-			a.cancelGestureTutorial()
+	ui.Overlay(func() {
+		back := ui.Box().Key("gesture-tutorial-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(AlphaCol(0, .36))).Modal().Role(ui.RoleDialog).Label("灵动岛实操教程")
+		if !t.mandatory {
+			back.OverlayShortcut(0, ui.KeyEscape, func() {
+				a.cancelGestureTutorial()
+				a.requestRebuild()
+			})
 		}
 		back.Children(func() {
-			panel := ui.Box(c).Absolute().Left((w - pw) / 2).Top(max(float32(16), (h-ph)/2)).Width(pw).Height(ph)
+			// TODO(mygo 1.0): .Left((w - pw) / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(max(float32(16), (h-ph)/2)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			panel := ui.Box().Style(s.Position(s.Absolute), s.Left((w-pw)/2), s.Top(max(float32(16), (h-ph)/2)), s.Width(pw), s.Height(ph))
 			modalSurface60(&panel, &colors)
 			panel.Children(func() {
 				heading := "点屿 DotIsle · 灵动岛实操教程"
@@ -229,14 +235,17 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 				if t.step != "" && t.step != "done" {
 					heading = fmt.Sprintf("点屿实操教程 · 第 %d / %d 步", t.index+1, t.total)
 				}
-				label60(c, heading, 24, 22, 13, colors.blue, 600, pw-48)
-				heading60(c, copy.title, 24, 52, 21, colors.text, pw-48)
-				ui.Box(c).Absolute().Left(24).Top(88).Width(pw - 48).Children(func() {
-					ui.Text(c, copy.detail).Font(textFamily60(copy.detail)).FontSize(13).FixedLineHeight(20).TextColor(Col(colors.secondary))
+				label60(heading, 24, 22, 13, colors.blue, 600, pw-48)
+				heading60(copy.title, 24, 52, 21, colors.text, pw-48)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(88), s.Width(pw-48)).Children(func() {
+					// TODO(mygo 1.0): .Font(textFamily60(copy.detail)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .TextColor(Col(colors.secondary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(copy.detail).Style(s.Font(textFamily60(copy.detail)), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(Col(colors.secondary)))
 				})
 
 				// 步骤进度条（实操进行中与完成态显示）
 				cardTop := float32(158)
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if t.total > 0 {
 					barWidth := (pw - 48 - float32(t.total-1)*6) / float32(t.total)
 					for i := 0; i < t.total; i++ {
@@ -244,43 +253,54 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 						if i <= t.index {
 							ink = colors.blue
 						}
-						ui.Box(c).Absolute().Left(24 + float32(i)*(barWidth+6)).Top(154).Width(barWidth).Height(4).Radius(2).Background(Col(ink))
+						// TODO(mygo 1.0): .Left(24 + float32(i)*(barWidth+6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Width(barWidth) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Background(Col(ink)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(s.Position(s.Absolute), s.Left(24+float32(i)*(barWidth+6)), s.Top(154), s.Width(barWidth), s.Height(4), s.Radius(2), s.Background(Col(ink)))
 					}
 					cardTop = 170
 				}
 
 				// 卡片 1：核心操作要点
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if copy.actionHint != "" {
-					ui.Box(c).Absolute().Left(24).Top(cardTop).Width(pw - 48).Height(68).Radius(12).Background(Col(colors.control)).Children(func() {
-						label60(c, "操作要点", 14, 10, 11.5, colors.blue, 600, pw-76)
-						ui.Box(c).Absolute().Left(14).Top(28).Width(pw - 76).Children(func() {
-							ui.Text(c, copy.actionHint).Font(textFamily60(copy.actionHint)).FontSize(12.5).FixedLineHeight(18).TextColor(Col(colors.text))
+					// TODO(mygo 1.0): .Background(Col(colors.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cardTop), s.Width(pw-48), s.Height(68), s.Radius(12), s.Background(Col(colors.control))).Children(func() {
+						label60("操作要点", 14, 10, 11.5, colors.blue, 600, pw-76)
+						ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
+							// TODO(mygo 1.0): .Font(textFamily60(copy.actionHint)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							// TODO(mygo 1.0): .TextColor(Col(colors.text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(copy.actionHint).Style(s.Font(textFamily60(copy.actionHint)), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(Col(colors.text)))
 						})
 					})
 					cardTop += 78
 				}
 
 				// 卡片 2：进阶技巧与功能提示
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if copy.proTip != "" {
-					ui.Box(c).Absolute().Left(24).Top(cardTop).Width(pw - 48).Height(68).Radius(12).Background(AlphaCol(colors.blue, .08)).Children(func() {
-						label60(c, "实用技巧", 14, 10, 11.5, colors.blue, 600, pw-76)
-						ui.Box(c).Absolute().Left(14).Top(28).Width(pw - 76).Children(func() {
-							ui.Text(c, copy.proTip).Font(textFamily60(copy.proTip)).FontSize(12.5).FixedLineHeight(18).TextColor(Col(colors.secondary))
+					// TODO(mygo 1.0): .Background(AlphaCol(colors.blue, .08)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cardTop), s.Width(pw-48), s.Height(68), s.Radius(12), s.Background(AlphaCol(colors.blue, .08))).Children(func() {
+						label60("实用技巧", 14, 10, 11.5, colors.blue, 600, pw-76)
+						ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
+							// TODO(mygo 1.0): .Font(textFamily60(copy.proTip)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							// TODO(mygo 1.0): .TextColor(Col(colors.secondary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(copy.proTip).Style(s.Font(textFamily60(copy.proTip)), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(Col(colors.secondary)))
 						})
 					})
 				}
 
 				statusY := ph - 98
 				if t.error != "" {
-					label60(c, t.error, 24, statusY, 12, colors.red, 500, pw-48)
+					label60(t.error, 24, statusY, 12, colors.red, 500, pw-48)
 				} else if t.step != "" && t.step != "done" {
-					label60(c, "等待你在屏幕顶部的灵动岛上完成当前操作，完成后自动进入下一步…", 24, statusY, 12, colors.blue, 500, pw-48)
+					label60("等待你在屏幕顶部的灵动岛上完成当前操作，完成后自动进入下一步…", 24, statusY, 12, colors.blue, 500, pw-48)
 				} else if t.step == "" {
-					label60(c, "完成或跳过后将写入本机数据目录，日后启动与升级不再重复弹出。", 24, statusY, 12, colors.secondary, 400, pw-48)
+					label60("完成或跳过后将写入本机数据目录，日后启动与升级不再重复弹出。", 24, statusY, 12, colors.secondary, 400, pw-48)
 				}
 
-				rule60(c, &colors, 24, ph-72, pw-48)
-				Button60(c, &colors, "跳过教程", 24, ph-58, 112, 36, "跳过教程", "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
+				rule60(&colors, 24, ph-72, pw-48)
+				Button60(&colors, "跳过教程", 24, ph-58, 112, 36, "跳过教程", "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
 				if t.step == "" || t.step == "done" {
 					label, action := "开始练习", "start"
 					if t.step == "done" {
@@ -289,7 +309,7 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 					if t.pending {
 						label = "请稍候…"
 					}
-					Button60(c, &colors, label, pw-164, ph-58, 140, 36, label, "", 0, !t.pending && a.Connected, func() { a.gesturePracticeAction(action) })
+					Button60(&colors, label, pw-164, ph-58, 140, 36, label, "", 0, !t.pending && a.Connected, func() { a.gesturePracticeAction(action) })
 				}
 			})
 		})

@@ -18,7 +18,7 @@ func TestMenuIsModalAndClosesForExternalRoutes(t *testing.T) {
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	if _, ok := tt.Access("自定义概览组件"); ok {
+	if _, ok := tt.AccessNamed("自定义概览组件"); ok {
 		t.Fatal("background is still accessible")
 	}
 	tt.Key(ui.Ctrl, ui.KeyK)
@@ -53,7 +53,7 @@ func TestMenuFollowsThemeAndLeavesRightUnchanged(t *testing.T) {
 		}
 		for _, hover := range []bool{false, true} {
 			if hover {
-				tt.Move(label.X+label.W/2, label.Y+label.H/2)
+				tt.MoveTo(ui.Point{X: label.X + label.W/2, Y: label.Y + label.H/2})
 				tt.Frame()
 			}
 			img := tt.Image()

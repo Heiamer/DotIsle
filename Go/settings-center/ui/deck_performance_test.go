@@ -18,7 +18,7 @@ func TestDeckKeepsContentLayoutAndHidesOutgoingControls(t *testing.T) {
 	deckPos, deckTarget, deckDragY, deckSpringIdle = 0, 0, 0, true
 	defer func() { deckPos, deckTarget, deckDragY, deckSpringIdle = 0, 0, 0, true }()
 	// Hold the simulated gesture so the idle snap cannot replace its phase.
-	tt := ui.NewTester(func(c *ui.Context) { deckLastInput = c.Now(); a.View(c) }, 1200, 800)
+	tt := ui.NewTester(func() { c := ui.Current(); deckLastInput = c.Now(); a.View() }, 1200, 800)
 	before, ok := tt.Find("还没有播放音乐")
 	if !ok {
 		t.Fatal("focused music body missing")
@@ -33,12 +33,12 @@ func TestDeckKeepsContentLayoutAndHidesOutgoingControls(t *testing.T) {
 	}
 	a.deckTo(deckStep*.6, true)
 	tt.Frame()
-	if _, ok := tt.Access("上一首"); ok {
+	if _, ok := tt.AccessNamed("上一首"); ok {
 		t.Fatal("outgoing music controls can still receive input")
 	}
 	a.deckTo(deckStep, true)
 	tt.Frame()
-	if _, ok := tt.Access("概览专注 15 分钟"); !ok {
+	if _, ok := tt.AccessNamed("概览专注 15 分钟"); !ok {
 		t.Fatal("incoming focused page controls are unavailable")
 	}
 	a.StepOverview(1)
@@ -55,7 +55,7 @@ func TestUnavailableNativeMicaUsesOpaqueFallback(t *testing.T) {
 	a.backdropChecked = true
 	a.backdropMica = false
 	active := true
-	tt := ui.NewTester(func(c *ui.Context) { active = a.materialActive(c) }, 200, 120)
+	tt := ui.NewTester(func() { active = a.materialActive() }, 200, 120)
 	tt.SetVibrancy(true)
 	tt.Frame()
 	if active {
@@ -75,16 +75,16 @@ func TestDeckDragWheelReversalAndWrap(t *testing.T) {
 		t.Fatal("missing card drag target")
 	}
 	x, y := r.X+r.W/2, r.Y+28
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	tt.Advance(16 * time.Millisecond)
-	tt.Move(x, y-100)
+	tt.MoveTo(ui.Point{X: x, Y: y - 100})
 	tt.Frame()
 	if deckPos < 50 {
 		t.Fatalf("upward drag did not move to next page: %v", deckPos)
 	}
 	tt.Advance(16 * time.Millisecond)
-	tt.Move(x, y-240)
-	tt.Release(x, y-240)
+	tt.MoveTo(ui.Point{X: x, Y: y - 240})
+	tt.Release(ui.Point{X: x, Y: y - 240})
 	tt.Advance(time.Second)
 	if deckPos < deckStep || deckPos != deckSnap(deckPos) {
 		t.Fatalf("release did not snap forward: %v", deckPos)
@@ -92,12 +92,12 @@ func TestDeckDragWheelReversalAndWrap(t *testing.T) {
 	// A wheel notch must turn a page, even when its DIP delta is small.
 	a.deckTo(0, true)
 	tt.Frame()
-	tt.Wheel(700, 450, 0, 30)
+	tt.Wheel(ui.Point{X: 700, Y: 450}, 0, 30, false, 0)
 	tt.Advance(60 * time.Millisecond)
 	if deckTarget != deckStep {
 		t.Fatalf("wheel notch did not target one page: %v", deckTarget)
 	}
-	tt.Wheel(700, 450, 0, -30)
+	tt.Wheel(ui.Point{X: 700, Y: 450}, 0, -30, false, 0)
 	tt.Advance(time.Second)
 	if deckPos > 0 || deckPos != deckSnap(deckPos) {
 		t.Fatalf("wheel reversal continued toward the old target: %v", deckPos)
@@ -110,11 +110,11 @@ func TestDeckDragWheelReversalAndWrap(t *testing.T) {
 		t.Fatal("wrapped music page missing")
 	}
 	x, y = r.X+r.W/2, r.Y+28
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	tt.Advance(16 * time.Millisecond)
-	tt.Move(x, y-100)
+	tt.MoveTo(ui.Point{X: x, Y: y - 100})
 	tt.Advance(16 * time.Millisecond)
-	tt.Move(x, y-200)
+	tt.MoveTo(ui.Point{X: x, Y: y - 200})
 	tt.Frame()
 	if deckPos <= float64(len(a.scrollPages()))*deckStep+80 {
 		t.Fatalf("drag lost capture at wrap seam: %v", deckPos)
@@ -139,14 +139,14 @@ func TestInformationScrollConsumesWheelBeforeDeck(t *testing.T) {
 		t.Fatal("missing information scroll area")
 	}
 	x, y := r.X+r.W/2, r.Y+100
-	tt.Scroll(x, y, 0, 140)
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, 140)
 	tt.Frame()
-	if a.overview.informationScroll.Y <= 0 || deckTarget != 4*deckStep {
+	if a.overview.informationScroll.Y() <= 0 || deckTarget != 4*deckStep {
 		t.Fatalf("inner scrolling changed the deck: inner=%v deck=%v", a.overview.informationScroll, deckTarget)
 	}
-	tt.Scroll(x, y, 0, 100000)
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, 100000)
 	tt.Frame()
-	tt.Wheel(x, y, 0, 30)
+	tt.Wheel(ui.Point{X: x, Y: y}, 0, 30, false, 0)
 	tt.Advance(time.Second)
 	if deckPos == 4*deckStep {
 		t.Fatal("information scroll boundary trapped the deck")
@@ -178,9 +178,9 @@ func TestDeckInteractionProfile(t *testing.T) {
 	deckPos, deckTarget, deckDragY, deckSpringIdle = 0, 0, 0, true
 	defer func() { deckPos, deckTarget, deckDragY, deckSpringIdle = 0, 0, 0, true }()
 	builds, buildTime := 0, time.Duration(0)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		start := time.Now()
-		a.View(c)
+		a.View()
 		buildTime += time.Since(start)
 		builds++
 	}, 1200, 800)

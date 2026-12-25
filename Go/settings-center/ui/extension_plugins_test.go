@@ -14,8 +14,8 @@ func TestPluginOverviewButtonSendsDeclaredAction(t *testing.T) {
 	var args map[string]any
 	a.onCommand = func(name string, value any) { command = name; args = value.(map[string]any) }
 	button := map[string]any{"kind": "button", "id": "pause", "label": "暂停计时", "enabled": true}
-	test := ui.NewTester(func(c *ui.Context) {
-		a.drawPluginBlocks(c, "example.interactive", []any{button}, 16, 16, 320, 150)
+	test := ui.NewTester(func() {
+		a.drawPluginBlocks("example.interactive", []any{button}, 16, 16, 320, 150)
 	}, 360, 190)
 	test.Frame()
 	if err := test.Click("插件按钮 example.interactive pause"); err != nil {
@@ -56,7 +56,7 @@ func TestExtensionImportFooterStaysOutsideScroll(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	test.Scroll(780, 400, 0, 100000)
+	test.Scroll(ui.Point{X: 780, Y: 400}, 0, 100000)
 	test.Frame()
 	after, ok := test.Find("导入插件")
 	if !ok || before != after {

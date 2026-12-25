@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,6 +13,7 @@ type motionCurveDraft struct {
 	points   [4]float64
 	dragging int
 	before   [4]float64
+	lastWin  ui.Point
 }
 
 func (a *App) configuredMotionCurve() ([4]float64, bool) {
@@ -27,7 +29,7 @@ func (a *App) configuredMotionCurve() ([4]float64, bool) {
 	return points, true
 }
 
-func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) motionCurveEditor(p *Palette, x, y, w float32) float32 {
 	points, custom := a.configuredMotionCurve()
 	if a.curveDraft == nil {
 		a.curveDraft = &motionCurveDraft{points: points, dragging: -1}
@@ -37,9 +39,9 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 		draft.points = points
 	}
 	s := &p.Scheme
-	Panel(c, p, x, y, w, 244, s.Container)
+	Panel(p, x, y, w, 244, s.Container)
 	graphX, graphY, graphW, graphH := x+44, y+28, w-88, float32(158)
-	ui.Box(c).Key("motion-curve-graph").Absolute().Left(graphX).Top(graphY).Width(graphW).Height(graphH).Draw(func(pc *ui.Painter, r ui.Rect) {
+	ui.Box().Key("motion-curve-graph").Style(style.Position(style.Absolute), style.Left(graphX), style.Top(graphY), style.Width(graphW), style.Height(graphH)).Draw(func(pc *ui.Painter, r ui.Rect) {
 		var grid, path ui.Path
 		for i := 0; i <= 4; i++ {
 			d := float32(i) / 4
@@ -84,26 +86,42 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 	})
 	for i := 0; i < 2; i++ {
 		index := i
-		handle := ui.ButtonBase(c).Key(fmt.Sprint("curve-handle-", i)).Absolute().Left(graphX+float32(draft.points[i*2])*graphW-12).Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12).Width(24).Height(24).Radius(12).Label(fmt.Sprintf("曲线控制点%d", i+1)).Background(Col(s.Primary)).Border(5, Col(s.Container))
-		if dx, dy, active := handle.Dragged(); active && (dx != 0 || dy != 0) {
-			if draft.dragging < 0 {
-				draft.before = draft.points
-				draft.dragging = index
+		handle := ui.ButtonBase().Key(fmt.Sprint("curve-handle-", i)).Style(style.Position(style.Absolute), style.Left(graphX+float32(draft.points[i*2])*graphW-12), style.Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(s.Primary)), style.BorderWidth(5), style.BorderColor(Col(s.Container))).Label(fmt.Sprintf("曲线控制点%d", i+1))
+		handle.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					draft.before = draft.points
+					draft.dragging = index
+					draft.lastWin = ev.Window
+				}
+			case ui.PointerMove:
+				if draft.dragging == index && ev.Button == 0 {
+					dx := ev.Window.X - draft.lastWin.X
+					dy := ev.Window.Y - draft.lastWin.Y
+					draft.lastWin = ev.Window
+					if dx != 0 || dy != 0 {
+						draft.points[index*2] = clamp01(draft.points[index*2] + float64(dx/graphW))
+						draft.points[index*2+1] = clamp01(draft.points[index*2+1] - float64(dy/graphH))
+						a.requestRebuild()
+					}
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if draft.dragging == index {
+					draft.dragging = -1
+					if draft.points != draft.before {
+						a.pushNative("MotionCurve", draft.points)
+					}
+					a.requestRebuild()
+				}
 			}
-			draft.points[i*2] = clamp01(draft.points[i*2] + float64(dx/graphW))
-			draft.points[i*2+1] = clamp01(draft.points[i*2+1] - float64(dy/graphH))
-		} else if draft.dragging == index && !active && !handle.Pressed() {
-			draft.dragging = -1
-			if draft.points != draft.before {
-				a.pushNative("MotionCurve", draft.points)
-			}
-		}
+		})
 	}
 	text := "原版弹簧 · 拖动控制点可切换为自定义曲线"
 	if custom {
 		text = fmt.Sprintf("自定义曲线 · %.2f, %.2f, %.2f, %.2f", points[0], points[1], points[2], points[3])
 	}
-	Label(c, text, x+24, y+208, 12, s.OnSurfaceVariant, false, w-48)
+	Label(text, x+24, y+208, 12, s.OnSurfaceVariant, false, w-48)
 	y += 260
 	for i, preset := range []struct {
 		name  string
@@ -115,7 +133,7 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 			selected = custom && points == value
 		}
 		cw := (w - 24) / 4
-		Chip(c, p, "动效曲线"+preset.name, x+float32(i)*(cw+8), y, cw, 38, preset.name, selected, func() { a.pushNative("MotionCurve", v) })
+		Chip(p, "动效曲线"+preset.name, x+float32(i)*(cw+8), y, cw, 38, preset.name, selected, func() { a.pushNative("MotionCurve", v) })
 	}
 	return y + 58
 }

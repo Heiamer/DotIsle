@@ -57,14 +57,29 @@ func (s *appSpring) sample(now time.Time, target, stiffness, damping float64, re
 	return float32(s.value)
 }
 
-func appSpringValue(c *ui.Context, e ui.Element, key string, target float32, duration time.Duration, reduced bool) float32 {
-	s := ui.Local(e, key, func() appSpring {
-		return appSpring{value: float64(target), target: float64(target), at: c.Now()}
-	})
+type appMotionKey struct {
+	el  ui.Element
+	key string
+}
+
+var (
+	appSprings = map[appMotionKey]*appSpring{}
+	appTweens  = map[appMotionKey]*appTween{}
+)
+
+func appSpringValue(e ui.Element, key string, target float32, duration time.Duration, reduced bool) float32 {
+	c := ui.Current()
+	mk := appMotionKey{el: e, key: key}
+	s, ok := appSprings[mk]
+	if !ok {
+		s = &appSpring{value: float64(target), target: float64(target), at: c.Now()}
+		appSprings[mk] = s
+		ui.OnCleanup(func() { delete(appSprings, mk) })
+	}
 	omega := 2 * math.Pi / duration.Seconds()
 	value := s.sample(c.Now(), float64(target), omega*omega, 1, reduced)
 	if !s.settled() {
-		c.AnimationFrame()
+		requestAnimFrame(nil)
 	}
 	return value
 }
@@ -75,10 +90,15 @@ type appTween struct {
 	duration            time.Duration
 }
 
-func appTweenValue(c *ui.Context, e ui.Element, key string, initial, target float32, duration time.Duration, reduced bool) float32 {
-	s := ui.Local(e, key, func() appTween {
-		return appTween{value: initial, from: initial, target: initial, start: c.Now(), duration: duration}
-	})
+func appTweenValue(e ui.Element, key string, initial, target float32, duration time.Duration, reduced bool) float32 {
+	c := ui.Current()
+	mk := appMotionKey{el: e, key: key}
+	s, ok := appTweens[mk]
+	if !ok {
+		s = &appTween{value: initial, from: initial, target: initial, start: c.Now(), duration: duration}
+		appTweens[mk] = s
+		ui.OnCleanup(func() { delete(appTweens, mk) })
+	}
 	if reduced {
 		s.value, s.from, s.target = target, target, target
 		return target
@@ -89,7 +109,7 @@ func appTweenValue(c *ui.Context, e ui.Element, key string, initial, target floa
 		s.from, s.target, s.start, s.duration = s.value, target, c.Now(), duration
 	}
 	if s.value != s.target {
-		c.AnimationFrame()
+		requestAnimFrame(nil)
 	}
 	return s.value
 }

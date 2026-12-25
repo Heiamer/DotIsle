@@ -52,7 +52,8 @@ func main() {
 	auditSlot := -1
 	mygo.App.WhenReady(func() {
 		center.RegisterFonts()
-		win := mygo.NewWindow(mygo.WindowOptions{Title: "点屿 · 控制中心预览", Width: center.WindowW, Height: center.WindowH, MinWidth: center.WindowW, MinHeight: center.WindowH, MaxWidth: center.WindowW, MaxHeight: center.WindowH, DisableResize: true, DisableMaximize: true, DisableFullScreen: true, Frameless: true, Vibrancy: mygo.VibrancyMica, Content: ui.View(func(c *ui.Context) {
+		win := mygo.NewWindow(mygo.WindowOptions{Title: "点屿 · 控制中心预览", Width: center.WindowW, Height: center.WindowH, MinWidth: center.WindowW, MinHeight: center.WindowH, MaxWidth: center.WindowW, MaxHeight: center.WindowH, DisableResize: true, DisableMaximize: true, DisableFullScreen: true, Frameless: true, Vibrancy: mygo.VibrancyMica, Content: ui.View(func() {
+			c := ui.Current()
 			if *audit != "" {
 				if auditStart.IsZero() {
 					auditStart = c.Now()
@@ -75,12 +76,15 @@ func main() {
 					log.Printf("audit deck slot=%d systemReducedMotion=%t appReducedMotion=%t", slot, c.Preferences().ReduceMotion, a.Prefs.ReducedMotion)
 					auditSlot = slot
 				}
-				a.View(c)
+				a.View()
 				if elapsed < 6*time.Second {
-					c.AnimationFrame()
+					ui.OnFrame(func(ui.Frame) bool {
+						a.Refresh()
+						return false
+					})
 				}
 			} else {
-				a.View(c)
+				a.View()
 			}
 		})})
 		if err := win.SetIcon(center.AppIcon); err != nil {

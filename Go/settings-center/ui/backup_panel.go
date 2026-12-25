@@ -7,6 +7,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,12 +69,12 @@ func (a *App) checkPendingBackupRecovery() {
 }
 
 // backupSettingsSection 在「系统设置 → 常规与窗口」末尾渲染配置备份、一键迁机恢复与出厂重置卡片。
-func (a *App) backupSettingsSection(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) backupSettingsSection(p *Palette, x, y, w float32) float32 {
 	a.checkPendingBackupRecovery()
 	t := theme60(p)
 	canAct := (a.Connected || a.onCommand != nil) && !a.backup.busy
 
-	cursor := couiCategory60(c, &t, "配置备份与恢复", x, y+8, w)
+	cursor := couiCategory60(&t, "配置备份与恢复", x, y+8, w)
 
 	cardH := float32(304)
 	if a.backup.confirmImportOpen {
@@ -85,111 +86,107 @@ func (a *App) backupSettingsSection(c *ui.Context, p *Palette, x, y, w float32) 
 	if len(a.backup.reenterCredentials) > 0 {
 		cardH += 44 + float32(len(a.backup.reenterCredentials))*42
 	}
-	card60(c, &t, x, cursor, w, cardH, themes.RadiusCard60)
+	card60(&t, x, cursor, w, cardH, themes.RadiusCard60)
 
 	// 0. 导出开关：包含剪贴板历史及图片
 	rowY := cursor + 14
-	label60(c, "包含剪贴板历史及图片", x+20, rowY+2, 14, t.text, 600, w-120).Clip()
-	label60(c, "开启后导出包将安全打包剪贴板文本与关联图片（自动校验格式、体积并拦截路径穿越）", x+20, rowY+24, 12, t.secondary, 400, w-120).Clip()
-	Switch(c, p, "切换包含剪贴板历史及图片", x+w-64, rowY+12, a.backup.includeClipboard, func() {
+	label60("包含剪贴板历史及图片", x+20, rowY+2, 14, t.text, 600, w-120).Style(style.Overflow(style.Clip))
+	label60("开启后导出包将安全打包剪贴板文本与关联图片（自动校验格式、体积并拦截路径穿越）", x+20, rowY+24, 12, t.secondary, 400, w-120).Style(style.Overflow(style.Clip))
+	Switch(p, "切换包含剪贴板历史及图片", x+w-64, rowY+12, a.backup.includeClipboard, func() {
 		a.backup.includeClipboard = !a.backup.includeClipboard
 		a.Refresh()
 	})
 
 	rowY += 64
-	rule60(c, &t, x+20, rowY, w-40)
+	rule60(&t, x+20, rowY, w-40)
 	rowY += 12
 
 	// 1. 导出配置备份
-	label60(c, "导出配置备份", x+20, rowY+2, 14, t.text, 600, w-170).Clip()
-	label60(c, "自动脱敏移除邮箱授权码、API Key、Cookie、DPAPI 密文与日志路径，附带 SHA-256 校验和", x+20, rowY+24, 12, t.secondary, 400, w-170).Clip()
-	c.Key("backup-export-btn")
-	Button60(c, &t, "执行导出备份", x+w-132, rowY+8, 112, 34, "导出备份", "", 0, canAct, func() {
+	label60("导出配置备份", x+20, rowY+2, 14, t.text, 600, w-170).Style(style.Overflow(style.Clip))
+	label60("自动脱敏移除邮箱授权码、API Key、Cookie、DPAPI 密文与日志路径，附带 SHA-256 校验和", x+20, rowY+24, 12, t.secondary, 400, w-170).Style(style.Overflow(style.Clip))
+	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+	Button60(&t, "执行导出备份", x+w-132, rowY+8, 112, 34, "导出备份", "", 0, canAct, func() {
 		a.chooseExportBackupPath()
-	}).Label("执行导出备份").Radius(17)
+	}).Label("执行导出备份").Style(style.Radius(17))
 
 	rowY += 64
-	rule60(c, &t, x+20, rowY, w-40)
+	rule60(&t, x+20, rowY, w-40)
 	rowY += 12
 
 	// 2. 导入配置备份
-	label60(c, "导入配置备份", x+20, rowY+2, 14, t.text, 600, w-170).Clip()
-	label60(c, "校验版本与 SHA-256 后弹出覆盖确认，采用两阶段事务写入并在崩溃时自动回滚恢复", x+20, rowY+24, 12, t.secondary, 400, w-170).Clip()
-	c.Key("backup-import-btn")
-	Button60(c, &t, "执行导入恢复", x+w-132, rowY+8, 112, 34, "导入恢复", "", 1, canAct, func() {
+	label60("导入配置备份", x+20, rowY+2, 14, t.text, 600, w-170).Style(style.Overflow(style.Clip))
+	label60("校验版本与 SHA-256 后弹出覆盖确认，采用两阶段事务写入并在崩溃时自动回滚恢复", x+20, rowY+24, 12, t.secondary, 400, w-170).Style(style.Overflow(style.Clip))
+	Button60(&t, "执行导入恢复", x+w-132, rowY+8, 112, 34, "导入恢复", "", 1, canAct, func() {
 		a.chooseImportBackupPath()
-	}).Label("执行导入恢复").Radius(17)
+	}).Label("执行导入恢复").Style(style.Radius(17))
 
 	rowY += 64
-	rule60(c, &t, x+20, rowY, w-40)
+	rule60(&t, x+20, rowY, w-40)
 	rowY += 12
 
 	// 3. 恢复出厂设置
-	label60(c, "恢复出厂设置", x+20, rowY+2, 14, t.text, 600, w-170).Clip()
-	label60(c, "重置全部配置为默认值，需二次确认且重置前自动留存安全回滚点", x+20, rowY+24, 12, t.secondary, 400, w-170).Clip()
-	c.Key("backup-reset-btn")
-	Button60(c, &t, "执行恢复出厂", x+w-132, rowY+8, 112, 34, "恢复出厂", "", 1, canAct, func() {
+	label60("恢复出厂设置", x+20, rowY+2, 14, t.text, 600, w-170).Style(style.Overflow(style.Clip))
+	label60("重置全部配置为默认值，需二次确认且重置前自动留存安全回滚点", x+20, rowY+24, 12, t.secondary, 400, w-170).Style(style.Overflow(style.Clip))
+	Button60(&t, "执行恢复出厂", x+w-132, rowY+8, 112, 34, "恢复出厂", "", 1, canAct, func() {
 		a.backup.confirmResetOpen = true
 		a.Refresh()
-	}).Label("执行恢复出厂").Radius(17)
+	}).Label("执行恢复出厂").Style(style.Radius(17))
 
 	// 4. 导入覆盖二次确认区块
 	if a.backup.confirmImportOpen {
 		rowY += 64
-		rule60(c, &t, x+20, rowY, w-40)
+		rule60(&t, x+20, rowY, w-40)
 		rowY += 12
 		pv := a.backup.pendingImportPreview
 		clipDesc := "不含剪贴板历史"
 		if pv.IncludesClipboard {
 			clipDesc = fmt.Sprintf("含 %d 条剪贴板历史与 %d 张图片", pv.ClipboardEntryCount, pv.ClipboardImageCount)
 		}
-		label60(c, "确认覆盖导入该配置备份？", x+20, rowY, 13.5, t.text, 600, w-250).Clip()
+		label60("确认覆盖导入该配置备份？", x+20, rowY, 13.5, t.text, 600, w-250).Style(style.Overflow(style.Clip))
 		summary := fmt.Sprintf("来源版本 v%s · 导出时间 %s · %s（导入前将自动留存回滚点）", pv.AppVersion, pv.ExportedAt, clipDesc)
-		label60(c, summary, x+20, rowY+22, 12, t.secondary, 400, w-40).Clip()
-		label60(c, a.backup.pendingImportPath, x+20, rowY+42, 11.5, t.secondary, 400, w-250).Clip()
+		label60(summary, x+20, rowY+22, 12, t.secondary, 400, w-40).Style(style.Overflow(style.Clip))
+		label60(a.backup.pendingImportPath, x+20, rowY+42, 11.5, t.secondary, 400, w-250).Style(style.Overflow(style.Clip))
 
-		c.Key("backup-import-cancel")
-		Button60(c, &t, "取消覆盖导入", x+w-230, rowY+48, 96, 32, "取消", "", 1, !a.backup.busy, func() {
+		Button60(&t, "取消覆盖导入", x+w-230, rowY+48, 96, 32, "取消", "", 1, !a.backup.busy, func() {
 			a.backup.confirmImportOpen = false
 			a.backup.pendingImportPath = ""
 			a.Refresh()
-		}).Label("取消覆盖导入").Radius(16)
+		}).Label("取消覆盖导入").Style(style.Radius(16))
 
-		c.Key("backup-import-confirm")
-		Button60(c, &t, "确认覆盖导入", x+w-124, rowY+48, 104, 32, "确认导入", "", 0, canAct, func() {
+		Button60(&t, "确认覆盖导入", x+w-124, rowY+48, 104, 32, "确认导入", "", 0, canAct, func() {
 			target := a.backup.pendingImportPath
 			a.backup.confirmImportOpen = false
 			a.importBackupFromPath(target)
-		}).Label("确认覆盖导入").Radius(16)
+		}).Label("确认覆盖导入").Style(style.Radius(16))
 		rowY += 44
 	}
 
 	// 5. 状态反馈区块
 	if a.backup.statusText != "" {
 		rowY += 64
-		rule60(c, &t, x+20, rowY, w-40)
+		rule60(&t, x+20, rowY, w-40)
 		rowY += 10
 		col := t.blue
 		if a.backup.statusError {
 			col = t.red
 		}
-		label60(c, a.backup.statusText, x+20, rowY, 12.5, col, 600, w-40).Clip()
+		label60(a.backup.statusText, x+20, rowY, 12.5, col, 600, w-40).Style(style.Overflow(style.Clip))
 		if a.backup.statusDetail != "" {
-			label60(c, a.backup.statusDetail, x+20, rowY+20, 11.5, t.secondary, 400, w-40).Clip()
+			label60(a.backup.statusDetail, x+20, rowY+20, 11.5, t.secondary, 400, w-40).Style(style.Overflow(style.Clip))
 		}
 	}
 
 	// 6. 迁移后需在新电脑重新填写的凭据清单
 	if len(a.backup.reenterCredentials) > 0 {
 		rowY += 56
-		rule60(c, &t, x+20, rowY, w-40)
+		rule60(&t, x+20, rowY, w-40)
 		rowY += 12
-		label60(c, "需在新电脑重新填写的凭据清单", x+20, rowY, 13, t.text, 600, w-40).Clip()
+		label60("需在新电脑重新填写的凭据清单", x+20, rowY, 13, t.text, 600, w-40).Style(style.Overflow(style.Clip))
 		rowY += 24
 		for _, hint := range a.backup.reenterCredentials {
 			titleLine := fmt.Sprintf("• %s（位置：%s）", hint.TitleZh, hint.LocationZh)
-			label60(c, titleLine, x+24, rowY, 12, t.blue, 600, w-48).Clip()
-			label60(c, hint.ReasonZh, x+32, rowY+18, 11.5, t.secondary, 400, w-56).Clip()
+			label60(titleLine, x+24, rowY, 12, t.blue, 600, w-48).Style(style.Overflow(style.Clip))
+			label60(hint.ReasonZh, x+32, rowY+18, 11.5, t.secondary, 400, w-56).Style(style.Overflow(style.Clip))
 			rowY += 42
 		}
 	}
@@ -198,34 +195,38 @@ func (a *App) backupSettingsSection(c *ui.Context, p *Palette, x, y, w float32) 
 }
 
 // factoryResetDialog 渲染恢复出厂设置的二次确认弹窗（正文采用多行自动换行，不截断关键提示）。
-func (a *App) factoryResetDialog(c *ui.Context, width, height float32) {
+func (a *App) factoryResetDialog(width, height float32) {
 	p := &a.Palette
 	s := &p.Scheme
 	t := theme60(p)
 	dw, dh := min(width-48, float32(480)), min(height-48, float32(256))
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .38))
-		panel.Width(dw).Height(dh).Label("恢复出厂设置确认")
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .38)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(dw)).Style(style.Height(dh)).Label("恢复出厂设置确认")
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {
-			heading60(c, "确认恢复出厂设置？", 24, 22, 17, t.text, dw-48)
-			bodyBox := ui.Box(c).Absolute().Left(24).Top(56).Width(dw - 48).Height(112)
+			heading60("确认恢复出厂设置？", 24, 22, 17, t.text, dw-48)
+			bodyBox := ui.Box().Style(style.Position(style.Absolute), style.Left(24), style.Top(56), style.Width(dw-48), style.Height(112))
 			bodyBox.Children(func() {
-				ui.Text(c, "此操作会将灵动岛外观、通知规则、多显示器、插件卡片与扩展开关全部恢复为出厂默认值。确认前不会修改任何现有配置；确认后系统会自动在数据目录 backups/ 中留存一份安全回滚点，方便随时恢复。").
-					Font(UIFont).FontSize(13).FixedLineHeight(20).TextColor(Col(s.OnSurfaceVariant))
+				// TODO(mygo 1.0): .TextColor(Col(s.OnSurfaceVariant)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("此操作会将灵动岛外观、通知规则、多显示器、插件卡片与扩展开关全部恢复为出厂默认值。确认前不会修改任何现有配置；确认后系统会自动在数据目录 backups/ 中留存一份安全回滚点，方便随时恢复。").
+					Style(style.Font(UIFont), style.FontSize(13), style.FixedLineHeight(20), style.TextColor(Col(s.OnSurfaceVariant)))
 			})
 
-			c.Key("backup-reset-cancel")
-			Button60(c, &t, "取消恢复出厂", dw-220, dh-56, 92, 36, "取消", "", 1, !a.backup.busy, func() {
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+			Button60(&t, "取消恢复出厂", dw-220, dh-56, 92, 36, "取消", "", 1, !a.backup.busy, func() {
 				a.backup.confirmResetOpen = false
 				a.Refresh()
-			}).Label("取消恢复出厂").Radius(18)
+			}).Label("取消恢复出厂").Style(style.Radius(18))
 
-			c.Key("backup-reset-confirm")
-			Button60(c, &t, "确认恢复出厂", dw-118, dh-56, 94, 36, "确认重置", "", 0, !a.backup.busy, func() {
+			Button60(&t, "确认恢复出厂", dw-118, dh-56, 94, 36, "确认重置", "", 0, !a.backup.busy, func() {
 				a.confirmFactoryReset()
-			}).Label("确认恢复出厂").Radius(18)
+			}).Label("确认恢复出厂").Style(style.Radius(18))
 		})
 	})
 	if !open && !a.backup.busy {

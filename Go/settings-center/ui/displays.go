@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,19 +41,19 @@ func displaySelection(choices []displayChoice, saved string) (id, label string) 
 	return "", "已回退到主显示器"
 }
 
-func (a *App) islandDisplayPicker(c *ui.Context, x, y, w, h float32) {
+func (a *App) islandDisplayPicker(x, y, w, h float32) {
 	choices := displayChoices(a.State)
 	selected, label := displaySelection(choices, a.islandString("Display", ""))
-	ui.PopoverMenuButton(c, label, func(m *ui.Menu) {
-		if m.Item("主显示器（默认）").Checked(selected == "").Chosen() {
+	ui.PopoverMenuButton(label, func(m *ui.Menu) {
+		m.Item("主显示器（默认）").Checked(selected == "").OnClick(func() {
 			a.pushNative("Display", "")
-		}
+		})
 		for _, display := range choices {
-			if m.Item(display.label).Checked(selected == display.id).Chosen() {
+			m.Item(display.label).Checked(selected == display.id).OnClick(func() {
 				a.pushNative("Display", display.id)
-			}
+			})
 		}
-	}).Label("显示器 · " + label).Absolute().Left(x).Top(y).Width(w).Height(h)
+	}).Label("显示器 · "+label).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h))
 }
 
 func widgetDisplayLabel(choices []displayChoice, widget map[string]any) string {

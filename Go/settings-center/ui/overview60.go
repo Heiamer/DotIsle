@@ -12,6 +12,7 @@ import (
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -61,17 +62,17 @@ func (u *usageTracker60) observe(state map[string]any, now time.Time) {
 	u.lastToday, u.lastFocus = today, focusTotal
 }
 
-func (a *App) overviewHeader60(c *ui.Context, t *tokens60, right float32) {
+func (a *App) overviewHeader60(t *tokens60, right float32) {
 	const buttonW, segmentW = 86, 152
-	segmented60(c, t, []string{"卡片视图", "滚动视图"}, right-buttonW-12-segmentW, 19, segmentW, 31, a.homeView60, func(i int) {
+	segmented60(t, []string{"卡片视图", "滚动视图"}, right-buttonW-12-segmentW, 19, segmentW, 31, a.homeView60, func(i int) {
 		a.homeView60 = i
 		a.layout.OverviewView = [...]string{"cards", "scroll"}[i]
 		a.saveCenterLayout60()
 	})
-	Button60(c, t, "编辑布局", right-buttonW, 21, buttonW, 27, "编辑布局", "", 1, true, func() {
+	Button60(t, "编辑布局", right-buttonW, 21, buttonW, 27, "编辑布局", "", 1, true, func() {
 		a.layoutEdit60 = true
 		a.layoutDraft60 = a.visibleCards60()
-	}).Radius(13.5)
+	}).Style(style.Radius(13.5))
 }
 
 var defaultCards60 = []string{"music", "usage", "todos", "focus", "calendar", "quick"}
@@ -135,13 +136,13 @@ func (a *App) saveCenterLayout60() {
 	}
 }
 
-func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
+func (a *App) overview60Page(x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
 	const gap float32 = 16
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
-		label60(c, "没有显示的概览卡片", x, y+18, 14, t.secondary, 400, w)
+		label60("没有显示的概览卡片", x, y+18, 14, t.secondary, 400, w)
 		return y + 54
 	}
 	cursor := y
@@ -151,7 +152,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 			if key == "todos" || key == "focus" || key == "calendar" {
 				height = 409
 			}
-			a.overviewItem60(c, &t, key, x, cursor, w, height)
+			a.overviewItem60(&t, key, x, cursor, w, height)
 			cursor += height + gap
 		}
 		return cursor - gap
@@ -180,7 +181,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 			count := end - start
 			width := desktop.Grid{Width: w, Gap: gap, Columns: uint32(count)}.Resolve().Width
 			for index, key := range keys[start:end] {
-				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, group.height)
+				a.overviewItem60(&t, key, x+float32(index)*(width+gap), cursor, width, group.height)
 			}
 			cursor += group.height + gap
 		}
@@ -188,36 +189,37 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	return cursor - gap
 }
 
-func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h float32) {
-	ui.Box(c).Key("overview-card-" + key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(24).Clip().Children(func() {
+func (a *App) overviewItem60(t *tokens60, key string, x, y, w, h float32) {
+	ui.Box().Key("overview-card-"+key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(24), style.Overflow(style.Clip)).Children(func() {
 		switch key {
 		case "music":
-			a.musicCard60(c, t, 0, 0, w, h)
+			a.musicCard60(t, 0, 0, w, h)
 		case "usage":
-			a.usageCard60(c, t, 0, 0, w, h)
+			a.usageCard60(t, 0, 0, w, h)
 		case "todos":
-			a.todosCard60(c, t, 0, 0, w, h)
+			a.todosCard60(t, 0, 0, w, h)
 		case "focus":
-			a.focusCard60(c, t, 0, 0, w, h)
+			a.focusCard60(t, 0, 0, w, h)
 		case "calendar":
-			card60(c, t, 0, 0, w, h, 24)
-			a.calendarBody60(c, t, 0, 0, w, 236)
+			card60(t, 0, 0, w, h, 24)
+			a.calendarBody60(t, 0, 0, w, 236)
 			statusY := h - 164
-			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(16).Background(Col(t.inset)).IgnoreInput(true)
-			a.statusBody60(c, t, 20, statusY, w-40, 144)
+			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(statusY), style.Width(w-40), style.Height(144), style.Radius(16), style.Background(Col(t.inset))).IgnoreInput(true)
+			a.statusBody60(t, 20, statusY, w-40, 144)
 		case "quick":
-			a.quickCard60(c, t, 0, 0, w, h)
+			a.quickCard60(t, 0, 0, w, h)
 		default:
-			a.renderOverviewCard(c, overviewRect{key, 0, 0, w, h})
+			a.renderOverviewCard(overviewRect{key, 0, 0, w, h})
 		}
 	})
 }
 
 // quickCard60 以正宗 COUI 17 风格重做概览底部的「快捷设置」卡片，替代旧 5.x 黑方块样式。
-func (a *App) quickCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 24)
-	heading60(c, "快捷设置", x+20, y+18, 15, t.text, 140)
-	Button60(c, t, "全部设置", x+w-88, y+14, 68, 28, "设置 ›", "", 2, true, func() {
+func (a *App) quickCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 24)
+	heading60("快捷设置", x+20, y+18, 15, t.text, 140)
+	Button60(t, "全部设置", x+w-88, y+14, 68, 28, "设置 ›", "", 2, true, func() {
 		a.openSettings(TabRoot)
 	})
 
@@ -244,36 +246,41 @@ func (a *App) quickCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 
 	const rowH float32 = 66
 	startY := y + 54
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, row := range rows {
 		row := row
 		ry := startY + float32(i)*rowH
 		if i > 0 {
-			rule60(c, t, x+68, ry, w-88)
+			rule60(t, x+68, ry, w-88)
 		}
-		ui.Box(c).Absolute().Left(x + 20).Top(ry + 15).Width(36).Height(36).Radius(12).
-			Background(AlphaCol(row.color, t.spec.SemIconBgAlpha())).IgnoreInput(true).Children(func() {
-			icon60(c, row.icon, 9, 9, 18, row.color)
+		// TODO(mygo 1.0): .Top(ry + 15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(AlphaCol(row.color, t.spec.SemIconBgAlpha())) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(ry+15), style.Width(36), style.Height(36), style.Radius(12), style.Background(AlphaCol(row.color, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
+			icon60(row.icon, 9, 9, 18, row.color)
 		})
-		label60(c, row.title, x+68, ry+14, 14, t.text, 500, w-146)
-		label60(c, row.detail, x+68, ry+36, 12, t.secondary, 400, w-146).Clip()
-		toggle60(c, t, x+w-62, ry+20, row.on, row.toggle).Label(row.title)
+		label60(row.title, x+68, ry+14, 14, t.text, 500, w-146)
+		label60(row.detail, x+68, ry+36, 12, t.secondary, 400, w-146).Style(style.Overflow(style.Clip))
+		toggle60(t, x+w-62, ry+20, row.on, row.toggle).Label(row.title)
 	}
 }
 
 // ---------------------------------------------------------------------------
 // Music
 
-func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
+func (a *App) musicCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 16)
 	cover := float32(152)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bmp := a.coverBitmap(); bmp != nil {
-		ui.Image(c, bmp).Absolute().Left(x + 20).Top(y + (h-cover)/2).Width(cover).Height(cover).Fit(ui.Cover).Radius(16)
+		// TODO(mygo 1.0): .Top(y + (h-cover)/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Image(bmp).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+(h-cover)/2), style.Width(cover), style.Height(cover), style.Radius(16))
 	} else {
 		// P0-4：无封面时采用内嵌槽底色与居中 28px 音符图标（text.tertiary）
-		box := ui.Box(c).Absolute().Left(x + 20).Top(y + (h-cover)/2).Width(cover).Height(cover).Radius(16).
-			Background(Col(t.inset))
+		// TODO(mygo 1.0): .Top(y + (h-cover)/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		box := ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+(h-cover)/2), style.Width(cover), style.Height(cover), style.Radius(16), style.Background(Col(t.inset)))
 		box.Children(func() {
-			icon60(c, "music_note", cover/2-14, cover/2-14, 28, t.muted)
+			icon60("music_note", cover/2-14, cover/2-14, 28, t.muted)
 		})
 	}
 	rightX := x + 190
@@ -291,24 +298,26 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		dot = t.green
 	}
 	// §6.1 删除右上黑色胶囊，改用纯文字（sem.health 圆点 + 12 secondary “● 岛上播放中”）
-	label60(c, status, rightX, y+20, 12, statusInk, 400, 100)
+	label60(status, rightX, y+20, 12, statusInk, 400, 100)
 	pillTw := textWidth60(pillText, 12) + 4
 	dotX := rightX + rightW - pillTw - 12
-	ui.Box(c).Absolute().Left(dotX).Top(y + 26).Width(6).Height(6).Radius(3).Background(Col(dot)).IgnoreInput(true)
-	rightLabel60(c, pillText, rightX+rightW-pillTw, y+20, pillTw, 12, t.secondary, false)
+	// TODO(mygo 1.0): .Left(dotX) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(Col(dot)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(dotX), style.Top(y+26), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(dot))).IgnoreInput(true)
+	rightLabel60(pillText, rightX+rightW-pillTw, y+20, pillTw, 12, t.secondary, false)
 
-	heading60(c, a.trackTitle(), rightX, y+44, 20, t.text, rightW)
+	heading60(a.trackTitle(), rightX, y+44, 20, t.text, rightW)
 	artist := a.trackArtist()
 	if player := stateString(a.State, "", "player"); player != "" && a.hasTrack() {
 		artist += " · " + player
 	}
-	label60(c, artist, rightX, y+74, 13, t.secondary, 400, rightW)
+	label60(artist, rightX, y+74, 13, t.secondary, 400, rightW)
 
 	line := stateString(a.lyricFrame(), "歌词会在歌曲播放后自动匹配", "currentLine")
 	translation := stateString(a.lyricFrame(), "", "currentTranslation")
-	label60(c, line, rightX, y+100, 13, t.text, 500, rightW)
+	label60(line, rightX, y+100, 13, t.text, 500, rightW)
 	if translation != "" {
-		label60(c, translation, rightX, y+121, 13, t.secondary, 400, rightW)
+		label60(translation, rightX, y+121, 13, t.secondary, 400, rightW)
 	}
 
 	position, duration := a.interpolatedPosition(), float64(0)
@@ -320,9 +329,9 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		fraction = clamp01(position / duration)
 	}
 	canSeek := a.Connected && hasTrack && duration > 0 && stateBool(a.State, "canSeek")
-	label60(c, clock60(position), rightX, y+148, 12, t.secondary, 400, 42)
-	rightLabel60(c, clock60(duration), rightX+rightW-42, y+148, 42, 12, t.secondary, false)
-	a.overviewSeekbar60(c, t, rightX+38, y+147, rightW-80, 20, fraction, canSeek, func(f float64) {
+	label60(clock60(position), rightX, y+148, 12, t.secondary, 400, 42)
+	rightLabel60(clock60(duration), rightX+rightW-42, y+148, 42, 12, t.secondary, false)
+	a.overviewSeekbar60(t, rightX+38, y+147, rightW-80, 20, fraction, canSeek, func(f float64) {
 		a.seekTo(f, duration)
 	})
 
@@ -344,6 +353,7 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	// §6.1 三控键（24px）居中右侧内容区
 	groupW := float32(len(controls)*36 + (len(controls)-1)*18)
 	startX := rightX + (rightW-groupW)/2
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, control := range controls {
 		bx := startX + float32(i)*54
 		ink := t.text
@@ -351,32 +361,34 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			ink = t.muted
 		}
 		if control.enabled {
-			btn := ui.ButtonBase(c).Absolute().Left(bx).Top(y + 178).Width(36).Height(36).Radius(18).Label(control.label).Cursor(ui.CursorPointer)
-			if btn.Hovered() {
-				btn.Background(Col(t.hover))
+			btn := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(bx), style.Top(y+178), style.Width(36), style.Height(36), style.Radius(18), style.Cursor(style.CursorPointer), style.Hover(style.Background(Col(t.hover)))).Label(control.label)
+			if control.action != nil {
+				act := control.action
+				btn.OnClick(func() {
+					act()
+					a.requestRebuild()
+				})
 			}
-			if btn.Clicked() && control.action != nil {
-				control.action()
-			}
-			btn.Children(func() { drawMusicControl60(c, control.slot, ink, playing) })
+			btn.Children(func() { drawMusicControl60(control.slot, ink, playing) })
 		} else {
-			box := ui.Box(c).Absolute().Left(bx).Top(y + 178).Width(36).Height(36).Label(control.label).IgnoreInput(true)
-			box.Children(func() { drawMusicControl60(c, control.slot, ink, playing) })
+			box := ui.Box().Style(style.Position(style.Absolute), style.Left(bx), style.Top(y+178), style.Width(36), style.Height(36)).Label(control.label).IgnoreInput(true)
+			box.Children(func() { drawMusicControl60(control.slot, ink, playing) })
 		}
 	}
 	// 右下角改为可点击“展开到岛”图标按钮（带 tooltip）
-	expandBtn := ui.ButtonBase(c).Absolute().Left(rightX + rightW - 32).Top(y + 180).Width(32).Height(32).Radius(8).
-		Label("展开到岛").Cursor(ui.CursorPointer)
-	expandInk := t.secondary
-	if expandBtn.Hovered() {
-		expandBtn.Background(Col(t.hover))
-		expandInk = t.text
-	}
-	if expandBtn.Clicked() {
+	expandHover := ui.NewSignal(false)
+	expandBtn := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(rightX+rightW-32), style.Top(y+180), style.Width(32), style.Height(32), style.Radius(8), style.Cursor(style.CursorPointer), style.Hover(style.Background(Col(t.hover)))).Label("展开到岛").OnHover(func(in bool) {
+		expandHover.Set(in)
+	})
+	expandBtn.OnClick(func() {
 		a.command("toggleVisibility", nil)
-	}
+	})
 	expandBtn.Children(func() {
-		ui.Box(c).Absolute().Left(6).Top(6).Width(20).Height(20).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(6), style.Top(6), style.Width(20), style.Height(20)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+			expandInk := t.secondary
+			if expandHover.Get() {
+				expandInk = t.text
+			}
 			var p ui.Path
 			// 右上外展方框 + 对角展开箭头
 			p.MoveTo(r.X+11, r.Y+4)
@@ -392,12 +404,11 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			pc.StrokePath(&p, 1.5, Col(expandInk))
 		})
 	})
-	if expandBtn.Hovered() {
+	ui.Show(expandHover.Get, func() {
 		tipW := float32(72)
-		ui.Box(c).Absolute().Left(rightX + rightW - tipW).Top(y + 148).Width(tipW).Height(24).Radius(6).
-			Background(Col(t.control)).IgnoreInput(true)
-		centered60(c, "展开到岛", rightX+rightW-tipW, y+148, tipW, 24, 12, t.text, 500).IgnoreInput(true)
-	}
+		ui.Box().Style(style.Position(style.Absolute), style.Left(rightX+rightW-tipW), style.Top(y+148), style.Width(tipW), style.Height(24), style.Radius(6), style.Background(Col(t.control))).IgnoreInput(true)
+		centered60("展开到岛", rightX+rightW-tipW, y+148, tipW, 24, 12, t.text, 500).IgnoreInput(true)
+	})
 }
 
 func (a *App) musicStatus60() (string, string) {
@@ -413,44 +424,51 @@ func (a *App) musicStatus60() (string, string) {
 // overviewSeekbar60 uses the shared slider gesture (click, drag preview and one
 // release commit) while preserving the B card's 4 DIP rail geometry. Disabled
 // bars fall back to a plain box with no input and no pointer affordance.
-func (a *App) overviewSeekbar60(c *ui.Context, t *tokens60, x, y, w, h float32, fraction float64, enabled bool, onCommit func(float64)) {
-	control := sliderControl(c, &a.Palette, "概览播放进度", x, y, w, h, fraction, enabled, onCommit,
-		func(c *ui.Context, _ *Palette, w, h float32, frac float64, enabled, _ bool) {
+func (a *App) overviewSeekbar60(t *tokens60, x, y, w, h float32, fraction float64, enabled bool, onCommit func(float64)) {
+	control := sliderControl(&a.Palette, "概览播放进度", x, y, w, h, fraction, enabled, onCommit,
+		func(_ *Palette, w, h float32, frac float64, enabled, _ bool) {
 			railX, railW := float32(4), w-8
 			railY := (h - 4) / 2
-			var track, fill ui.Color
+			var track, fill style.Color
 			if enabled {
 				track, fill = Col(t.inset), Col(t.blue)
 			} else {
 				track, fill = AlphaCol(t.muted, .22), AlphaCol(t.muted, .40)
 			}
-			ui.Box(c).Absolute().Left(railX).Top(railY).Width(railW).Height(4).Radius(2).Background(track).IgnoreInput(true)
+			// TODO(mygo 1.0): .Background(track) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(railX), style.Top(railY), style.Width(railW), style.Height(4), style.Radius(2), style.Background(track)).IgnoreInput(true)
 			if frac > 0 {
-				ui.Box(c).Absolute().Left(railX).Top(railY).Width(railW * float32(clamp01(frac))).Height(4).Radius(2).Background(fill).IgnoreInput(true)
+				// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(railX), style.Top(railY), style.Width(railW*float32(clamp01(frac))), style.Height(4), style.Radius(2), style.Background(fill)).IgnoreInput(true)
 			}
 			if enabled {
-				knob := ui.Box(c).Absolute().Left(railX + float32(clamp01(frac))*(railW-10)).Top((h - 10) / 2).
-					Width(10).Height(10).Radius(5).Background(Col(t.onBlue)).IgnoreInput(true)
-				knob.Border(1, Col(t.blue))
+				// TODO(mygo 1.0): .Left(railX + float32(clamp01(frac))*(railW-10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(Col(t.onBlue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				knob := ui.Box().Style(style.Position(style.Absolute), style.Left(railX+float32(clamp01(frac))*(railW-10)), style.Top((h-10)/2), style.Width(10), style.Height(10), style.Radius(5), style.Background(Col(t.onBlue))).IgnoreInput(true)
+				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+				knob.Style(style.BorderWidth(1), style.BorderColor(Col(t.blue)))
 				if !t.dark && !t.highContrast {
-					knob.Shadow(0, 1, 3, 0, AlphaCol(0x0F172A, .18))
+					// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
+					knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x0F172A, .18)}))
 				}
 			}
 		})
 	if enabled {
-		control.Cursor(ui.CursorPointer)
+		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+		control.Style(style.Cursor(style.CursorPointer))
 	} else {
 		// Disabled seek: no pointer affordance and no hit-test interception.
 		control.IgnoreInput(true)
-		control.Cursor(ui.CursorDefault)
+		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+		control.Style(style.Cursor(style.CursorDefault))
 	}
 }
 
 // drawMusicControl60 paints the four fixed 34 DIP control slots. Previous and
 // next use the reference's double-triangle geometry; the heart is an outline
 // because the native pipe exposes no favorite command.
-func drawMusicControl60(c *ui.Context, index int, ink uint32, playing bool) {
-	ui.Box(c).Absolute().Left(0).Top(0).Width(36).Height(36).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+func drawMusicControl60(index int, ink uint32, playing bool) {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(36), style.Height(36)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
 		cx, cy := r.X+r.W/2, r.Y+r.H/2
 		switch index {
 		case 0:
@@ -516,42 +534,44 @@ func clock60(seconds float64) string {
 // ---------------------------------------------------------------------------
 // Usage
 
-func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
+func (a *App) usageCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 16)
 	screen, _ := a.State["screenTime"].(map[string]any)
 	today, known := stateFloat(screen, "todayMs")
 	todayText := "正在连接"
 	if known {
 		todayText = compactDuration60(today)
 	}
-	heading60(c, "今日用机时长", x+20, y+14, 15, t.text, 160)
-	rightLabel60(c, todayText, x+w-176, y+14, 156, 18, t.text, true)
-	label60(c, "00:00 至 23:00 活跃与专注分布", x+20, y+34, 12, t.secondary, 400, 220)
+	heading60("今日用机时长", x+20, y+14, 15, t.text, 160)
+	rightLabel60(todayText, x+w-176, y+14, 156, 18, t.text, true)
+	label60("00:00 至 23:00 活跃与专注分布", x+20, y+34, 12, t.secondary, 400, 220)
 	// 图例置于标题大数字下方右侧：留出清晰垂直间距避免与大数字底边重叠
 	legendY := y + 36
-	ui.Box(c).Absolute().Left(x + w - 122).Top(legendY + 5).Width(6).Height(6).Radius(3).
-		Background(Col(t.green)).IgnoreInput(true)
-	label60(c, "活跃", x+w-112, legendY, 12, t.secondary, 400, 36)
-	ui.Box(c).Absolute().Left(x + w - 70).Top(legendY + 5).Width(6).Height(6).Radius(3).
-		Background(Col(t.blue)).IgnoreInput(true)
-	label60(c, "专注", x+w-60, legendY, 12, t.secondary, 400, 40)
+	// TODO(mygo 1.0): .Background(Col(t.green)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-122), style.Top(legendY+5), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.green))).IgnoreInput(true)
+	label60("活跃", x+w-112, legendY, 12, t.secondary, 400, 36)
+	// TODO(mygo 1.0): .Background(Col(t.blue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-70), style.Top(legendY+5), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.blue))).IgnoreInput(true)
+	label60("专注", x+w-60, legendY, 12, t.secondary, 400, 40)
 
 	if !known {
-		label60(c, "等待用机数据", x+20, y+88, 13, t.muted, 400, w-40)
+		label60("等待用机数据", x+20, y+88, 13, t.muted, 400, w-40)
 	} else {
-		a.usageChart60(c, t, x+20, y+68, w-40, 96)
+		a.usageChart60(t, x+20, y+68, w-40, 96)
 	}
 
 	tileY := y + h - 58
 	tileW := desktop.Grid{Width: w, Left: 20, Right: 20, Gap: 12, Columns: 2}.Resolve().Width
 	for i := 0; i < 2; i++ {
-		ui.Box(c).Absolute().Left(x + 20 + float32(i)*(tileW+12)).Top(tileY).Width(tileW).Height(42).Radius(10).
-			Background(Col(t.inset)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(x + 20 + float32(i)*(tileW+12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(tileW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+20+float32(i)*(tileW+12)), style.Top(tileY), style.Width(tileW), style.Height(42), style.Radius(10), style.Background(Col(t.inset))).IgnoreInput(true)
 	}
-	label60(c, "深度专注", x+32, tileY+13, 12, t.secondary, 400, 72)
+	label60("深度专注", x+32, tileY+13, 12, t.secondary, 400, 72)
 	focusMs := a.focusToday60()
-	rightLabel60(c, compactDuration60(focusMs), x+20+tileW-94, tileY+11, 82, 15, t.text, true)
-	label60(c, "较昨日", x+32+tileW+12, tileY+13, 12, t.secondary, 400, 60)
+	rightLabel60(compactDuration60(focusMs), x+20+tileW-94, tileY+11, 82, 15, t.text, true)
+	label60("较昨日", x+32+tileW+12, tileY+13, 12, t.secondary, 400, 60)
 	compare := "暂无对比"
 	color := t.muted
 	if yesterday, ok := stateFloat(screen, "yesterdayMs"); ok && yesterday > 0 {
@@ -564,10 +584,10 @@ func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			color = t.red
 		}
 	}
-	rightLabel60(c, compare, x+32+2*tileW-94, tileY+11, 82, 15, color, true)
+	rightLabel60(compare, x+32+2*tileW-94, tileY+11, 82, 15, color, true)
 }
 
-func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+func (a *App) usageChart60(t *tokens60, x, y, w, h float32) {
 	active, focus := a.hourlyUsage60()
 	maxMs := float64(60 * 60 * 1000)
 	for i := 0; i < 24; i++ {
@@ -578,7 +598,8 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	plotX, plotY, plotW, plotH := x+49, y+6, w-53, h-24
 	for _, frac := range []float32{.33, .66, 1} {
 		gridY := plotY + plotH*(1-frac)
-		grid := ui.Box(c).Absolute().Left(plotX).Top(gridY).Width(plotW).Height(1).IgnoreInput(true)
+		// TODO(mygo 1.0): .Top(gridY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		grid := ui.Box().Style(style.Position(style.Absolute), style.Left(plotX), style.Top(gridY), style.Width(plotW), style.Height(1)).IgnoreInput(true)
 		grid.Draw(func(pc *ui.Painter, r ui.Rect) {
 			var line ui.Path
 			line.MoveTo(r.X, r.Y+.5)
@@ -593,7 +614,7 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		text string
 		frac float32
 	}{{topLabel, 1}, {midLabel, .5}, {"0分钟", 0}} {
-		label60(c, label.text, x, plotY+plotH*(1-label.frac)-8, 12, t.muted, 400, 46)
+		label60(label.text, x, plotY+plotH*(1-label.frac)-8, 12, t.muted, 400, 46)
 	}
 	// B uses the activity and focus colors on the same measured hourly scale.
 	barW := float32(8)
@@ -615,8 +636,12 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		if barH > plotH {
 			barH = plotH
 		}
-		ui.Box(c).Absolute().Left(bx).Top(plotY + plotH - barH).Width(barW).Height(barH).Radius(3).
-			Background(Col(t.green)).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(bx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(plotY + plotH - barH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Height(barH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(t.green)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(bx), style.Top(plotY+plotH-barH), style.Width(barW), style.Height(barH), style.Radius(3), style.Background(Col(t.green))).IgnoreInput(true)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if focus[i] > 0 {
 			focusH := float32(focus[i]/maxMs) * plotH
 			if focusH < 3 {
@@ -625,8 +650,11 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			if focusH > barH {
 				focusH = barH
 			}
-			ui.Box(c).Absolute().Left(bx).Top(plotY + plotH - focusH).Width(barW).Height(focusH).Radius(3).
-				Background(Col(t.blue)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(bx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(plotY + plotH - focusH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Height(focusH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(t.blue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(bx), style.Top(plotY+plotH-focusH), style.Width(barW), style.Height(focusH), style.Radius(3), style.Background(Col(t.blue))).IgnoreInput(true)
 		}
 	}
 	labels := []struct {
@@ -656,7 +684,7 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		if mark.hour == nearest.hour {
 			ink, weight = t.blue, 500
 		}
-		label60(c, mark.text, lx, plotY+plotH+4, 12, ink, weight, 46)
+		label60(mark.text, lx, plotY+plotH+4, 12, ink, weight, 46)
 	}
 }
 
@@ -752,8 +780,8 @@ func (a *App) focusTask60() (goTodo, bool) {
 	return goTodo{}, false
 }
 
-func (a *App) todosCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
+func (a *App) todosCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 16)
 	date, _ := a.todoNow()
 	items := a.todayTodos60()
 	total, done := len(items), 0
@@ -762,17 +790,17 @@ func (a *App) todosCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			done++
 		}
 	}
-	heading60(c, "今日待办", x+20, y+16, 15, t.text, 140)
-	Button60(c, t, "全部", x+w-72, y+12, 56, 28, "全部 ›", "", 2, true, func() {
+	heading60("今日待办", x+20, y+16, 15, t.text, 140)
+	Button60(t, "全部", x+w-72, y+12, 56, 28, "全部 ›", "", 2, true, func() {
 		a.todoFilter60 = 0
 		a.navigate(PageFocus60)
 	})
-	label60(c, fmt.Sprintf("%d / %d", done, total), x+20, y+44, 13, t.secondary, 400, 120)
+	label60(fmt.Sprintf("%d / %d", done, total), x+20, y+44, 13, t.secondary, 400, 120)
 	frac := 0.0
 	if total > 0 {
 		frac = float64(done) / float64(total)
 	}
-	progressBar60(c, t, x+20, y+68, w-40, 4, frac, t.blue, t.inset)
+	progressBar60(t, x+20, y+68, w-40, 4, frac, t.blue, t.inset)
 
 	listY := y + 84
 	rowH := float32(44)
@@ -782,29 +810,37 @@ func (a *App) todosCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		maxRows = 1
 	}
 	if total == 0 {
-		label60(c, "今天还没有待办", x+20, listY+16, 13, t.text, 600, w-40)
-		label60(c, "在下方写下一件要做的事。", x+20, listY+40, 12, t.secondary, 400, w-40)
+		label60("今天还没有待办", x+20, listY+16, 13, t.text, 600, w-40)
+		label60("在下方写下一件要做的事。", x+20, listY+40, 12, t.secondary, 400, w-40)
 	} else {
 		for i, todo := range items {
 			if i >= maxRows {
 				break
 			}
-			a.todoRow60(c, t, todo, x+12, listY+float32(i)*rowH, w-24, rowH, date)
+			a.todoRow60(t, todo, x+12, listY+float32(i)*rowH, w-24, rowH, date)
 		}
 	}
-	field := ui.Box(c).Absolute().Left(x + 16).Top(inputY).Width(w - 32).Height(40).Radius(10).Background(Col(t.inset))
+	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	field := ui.Box().Style(style.Position(style.Absolute), style.Left(x+16), style.Top(inputY), style.Width(w-32), style.Height(40), style.Radius(10), style.Background(Col(t.inset)))
 	field.Children(func() {
-		icon60(c, "plus", 12, 12, 16, t.blue)
-		input := ui.TextInputBase(c, &a.overviewTodoDraft).Absolute().Left(34).Top(11).Width(w-76).Height(18).FixedLineHeight(18).
-			Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
-			Placeholder("添加待办，回车同步到岛").Label("添加今日待办")
-		if input.Submitted() {
-			a.sendQuickTodo60()
-		}
+		icon60("plus", 12, 12, 16, t.blue)
+		draftSig := ui.NewSignal(a.overviewTodoDraft)
+		ui.Effect(func() {
+			a.overviewTodoDraft = draftSig.Get()
+		})
+		ui.TextInputBase(draftSig).
+			Placeholder("添加待办，回车同步到岛").
+			OnSubmit(func() {
+				a.sendQuickTodo60()
+				draftSig.Set(a.overviewTodoDraft)
+				a.requestRebuild()
+			}).
+			Style(style.Position(style.Absolute), style.Left(34), style.Top(11), style.Width(w-76), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+			Label("添加今日待办")
 	})
 }
 
-func (a *App) todoRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h float32, date string) {
+func (a *App) todoRow60(t *tokens60, todo goTodo, x, y, w, h float32, date string) {
 	done := todoDone(todo, date)
 	selected := a.focusTaskID60 == todo.ID
 	if !selected && a.focusTaskID60 == "" {
@@ -812,31 +848,36 @@ func (a *App) todoRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h floa
 			selected = true
 		}
 	}
-	row := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(10).Label("选择待办：" + todo.Title).Cursor(ui.CursorPointer)
+	row := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(10), style.Cursor(style.CursorPointer)).Label("选择待办：" + todo.Title)
 	if selected {
-		row.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha))
-	} else if row.Hovered() {
-		row.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		row.Style(style.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha)))
+	} else {
+		row.Style(style.Hover(style.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
 	}
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.focusTaskID60 = todo.ID
-	}
+		a.requestRebuild()
+	})
 	row.Children(func() {
-		check := ui.ButtonBase(c).Absolute().Left(10).Top((h - 16) / 2).Width(16).Height(16).Radius(8).
-			Label("完成：" + todo.Title).Cursor(ui.CursorPointer)
-		if check.Clicked() {
+		check := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(10), style.Top((h-16)/2), style.Width(16), style.Height(16), style.Radius(8), style.Cursor(style.CursorPointer)).Label("完成：" + todo.Title)
+		check.OnClick(func() {
 			a.command("todoComplete", map[string]any{"id": todo.ID, "completed": !done})
-		}
+		})
 		check.Children(func() {
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case done:
-				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Background(Col(t.blue)).IgnoreInput(true)
-				icon60(c, "check", 2, 2, 12, t.onBlue)
+				// TODO(mygo 1.0): .Background(Col(t.blue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(16), style.Height(16), style.Radius(8), style.Background(Col(t.blue))).IgnoreInput(true)
+				icon60("check", 2, 2, 12, t.onBlue)
 			case selected:
-				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.8, Col(t.focus)).IgnoreInput(true)
-				ui.Box(c).Absolute().Left(5).Top(5).Width(6).Height(6).Radius(3).Background(Col(t.focus)).IgnoreInput(true)
+				// TODO(mygo 1.0): .Border(Col(t.focus)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(16), style.Height(16), style.Radius(8), style.BorderWidth(1.8), style.BorderColor(Col(t.focus))).IgnoreInput(true)
+				// TODO(mygo 1.0): .Background(Col(t.focus)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(5), style.Top(5), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.focus))).IgnoreInput(true)
 			default:
-				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.5, AlphaCol(t.muted, .55)).IgnoreInput(true)
+				// TODO(mygo 1.0): .Border(AlphaCol(t.muted, .55)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(16), style.Height(16), style.Radius(8), style.BorderWidth(1.5), style.BorderColor(AlphaCol(t.muted, .55))).IgnoreInput(true)
 			}
 		})
 		title := todo.Title
@@ -850,7 +891,7 @@ func (a *App) todoRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h floa
 		} else if selected {
 			weight = 500
 		}
-		label60(c, title, 34, (h-18)/2, 13, titleColor, weight, w-96)
+		label60(title, 34, (h-18)/2, 13, titleColor, weight, w-96)
 		right := todo.Time
 		if right == "" {
 			right = "今日"
@@ -869,7 +910,7 @@ func (a *App) todoRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h floa
 			}
 			ink, bold = t.focus, true
 		}
-		rightLabel60(c, right, w-58, (h-16)/2, 48, 12, ink, bold)
+		rightLabel60(right, w-58, (h-16)/2, 48, 12, ink, bold)
 	})
 }
 
@@ -899,9 +940,9 @@ func (a *App) sendQuickTodo60() {
 // ---------------------------------------------------------------------------
 // Focus timer
 
-func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
-	heading60(c, "专注计时", x+20, y+16, 15, t.text, 120)
+func (a *App) focusCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 16)
+	heading60("专注计时", x+20, y+16, 15, t.text, 120)
 	task, hasTask := a.focusTask60()
 	timer, hasTimer := a.currentGoTimer60()
 	if hasTimer {
@@ -915,7 +956,7 @@ func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	if hasTask {
 		taskTitle = task.Title
 	}
-	label60(c, taskTitle, x+20, y+38, 12, t.secondary, 400, w-40)
+	label60(taskTitle, x+20, y+38, 12, t.secondary, 400, w-40)
 
 	remaining, total := fmt.Sprintf("%02d:00", deckMinutes), fmt.Sprintf("番茄钟 · %d 分钟", deckMinutes)
 	fraction := 0.0
@@ -937,14 +978,14 @@ func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	dialSize := min(float32(134), w-40)
 	dialX := x + (w-dialSize)/2
 	dialY := y + 92
-	a.dial60(c, t, dialX, dialY, dialSize, fraction, remaining, total)
+	a.dial60(t, dialX, dialY, dialSize, fraction, remaining, total)
 
 	presetY := y + 270
-	segmented60(c, t, []string{"15 分", "25 分", "45 分"}, x+18, presetY, w-36, 32, map[int]int{15: 0, 25: 1, 45: 2}[deckMinutes], func(i int) {
+	segmented60(t, []string{"15 分", "25 分", "45 分"}, x+18, presetY, w-36, 32, map[int]int{15: 0, 25: 1, 45: 2}[deckMinutes], func(i int) {
 		deckMinutes = []int{15, 25, 45}[i]
 	})
 	if a.extensionEnabled(PageHydration60) {
-		switchRow60(c, t, "结束后提醒喝水", x+20, y+310, w-40, true, func() {
+		switchRow60(t, "结束后提醒喝水", x+20, y+310, w-40, true, func() {
 			if a.Connected {
 				a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "enabled": false})
 			}
@@ -966,7 +1007,7 @@ func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			label = "重新开始"
 		}
 	}
-	Button60(c, t, label, x+18, actionY, w-36, 40, label, "", 0, true, func() {
+	Button60(t, label, x+18, actionY, w-36, 40, label, "", 0, true, func() {
 		if !hasTimer {
 			payload := map[string]any{"mode": "pomodoro", "duration": deckMinutes * 60, "focus": deckMinutes * 60, "rest": 300, "rounds": 1}
 			if hasTask {
@@ -980,7 +1021,7 @@ func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			return
 		}
 		a.timerAction(timer.ID, action)
-	}).Radius(20)
+	}).Style(style.Radius(20))
 }
 
 func (a *App) todoByID60(id string) (goTodo, bool) {
@@ -995,27 +1036,27 @@ func (a *App) todoByID60(id string) (goTodo, bool) {
 	return goTodo{}, false
 }
 
-func (a *App) dial60(c *ui.Context, t *tokens60, x, y, size float32, fraction float64, value, subtitle string) {
-	a.focusRing60(c, t, x, y, size, fraction)
-	centeredWeight60(c, value, x, y+size/2-26, size, 42, 34, t.text, 600)
-	centered60(c, subtitle, x, y+size/2+18, size, 20, 12, t.secondary, 400)
+func (a *App) dial60(t *tokens60, x, y, size float32, fraction float64, value, subtitle string) {
+	a.focusRing60(t, x, y, size, fraction)
+	centeredWeight60(value, x, y+size/2-26, size, 42, 34, t.text, 600)
+	centered60(subtitle, x, y+size/2+18, size, 20, 12, t.secondary, 400)
 }
 
 // ---------------------------------------------------------------------------
 // Calendar and live status
 
-func (a *App) calendarCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
-	a.calendarBody60(c, t, x, y, w, h)
+func (a *App) calendarCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 16)
+	a.calendarBody60(t, x, y, w, h)
 }
 
-func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+func (a *App) calendarBody60(t *tokens60, x, y, w, h float32) {
 	now := a.now60()
 	viewMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, a.calendarMonthOffset60, 0)
 	monthLabel := fmt.Sprintf("%d 年 %d 月", viewMonth.Year(), int(viewMonth.Month()))
-	heading60(c, monthLabel, x+20, y+16, 15, t.text, w-120)
+	heading60(monthLabel, x+20, y+16, 15, t.text, w-120)
 	if a.calendarMonthOffset60 != 0 {
-		Button60(c, t, "回到今天", x+w-84, y+12, 68, 28, "回到今天", "", 2, true, func() {
+		Button60(t, "回到今天", x+w-84, y+12, 68, 28, "回到今天", "", 2, true, func() {
 			a.calendarMonthOffset60 = 0
 		})
 	}
@@ -1023,7 +1064,7 @@ func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	names := [...]string{"日", "一", "二", "三", "四", "五", "六"}
 	cellW := (w - 32) / 7
 	for i, name := range names {
-		centered60(c, name, x+16+float32(i)*cellW, y+44, cellW, 18, 12, t.muted, 400)
+		centered60(name, x+16+float32(i)*cellW, y+44, cellW, 18, 12, t.muted, 400)
 	}
 	first := viewMonth
 	offset := int(first.Weekday())
@@ -1034,6 +1075,7 @@ func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		rowH = 25
 	}
 	gridY := y + 66
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for day := 1; day <= days; day++ {
 		index := offset + day - 1
 		row, col := index/7, index%7
@@ -1041,22 +1083,25 @@ func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		cy := gridY + float32(row)*rowH
 		today := a.calendarMonthOffset60 == 0 && day == now.Day()
 		if today {
-			ui.Box(c).Absolute().Left(cx + cellW/2 - 12).Top(cy + (rowH-24)/2).Width(24).Height(24).Radius(12).Background(Col(t.blue)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(cx + cellW/2 - 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(cy + (rowH-24)/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(t.blue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(cx+cellW/2-12), style.Top(cy+(rowH-24)/2), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(t.blue))).IgnoreInput(true)
 		}
 		ink, weight := t.text, 400
 		if today {
 			ink, weight = t.onBlue, 600
 		}
-		centered60(c, fmt.Sprintf("%d", day), cx, cy, cellW, rowH, 13, ink, weight)
+		centered60(fmt.Sprintf("%d", day), cx, cy, cellW, rowH, 13, ink, weight)
 	}
 }
 
-func (a *App) statusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
-	a.statusBody60(c, t, x, y, w, h)
+func (a *App) statusCard60(t *tokens60, x, y, w, h float32) {
+	card60(t, x, y, w, h, 16)
+	a.statusBody60(t, x, y, w, h)
 }
 
-func (a *App) statusBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+func (a *App) statusBody60(t *tokens60, x, y, w, h float32) {
 	kinds := []string{"system", "weather", "device"}
 	if a.extensionEnabled(PageHydration60) {
 		kinds = append(kinds, "water")
@@ -1068,13 +1113,13 @@ func (a *App) statusBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	rowH := (h - padY*2) / float32(len(kinds))
 	for i, kind := range kinds {
 		if i > 0 {
-			rule60(c, t, x+44, y+padY+float32(i)*rowH, w-60)
+			rule60(t, x+44, y+padY+float32(i)*rowH, w-60)
 		}
-		a.statusRow60(c, t, x, y+padY+float32(i)*rowH, w, rowH, kind)
+		a.statusRow60(t, x, y+padY+float32(i)*rowH, w, rowH, kind)
 	}
 }
 
-func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind string) {
+func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 	textTop := y + (h-18)/2
 	iconTop := y + (h-16)/2
 	switch kind {
@@ -1087,20 +1132,20 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 		if m.hasMemory {
 			ram = fmt.Sprintf("%.0f%%", m.memory)
 		}
-		icon60(c, "memory", x+16, iconTop, 16, t.blue)
-		label60(c, "CPU  "+cpu, x+44, textTop, 13, t.text, 500, w/2-38)
-		rightLabel60(c, "内存  "+ram, x+w/2, textTop, w/2-16, 13, t.text, false)
+		icon60("memory", x+16, iconTop, 16, t.blue)
+		label60("CPU  "+cpu, x+44, textTop, 13, t.text, 500, w/2-38)
+		rightLabel60("内存  "+ram, x+w/2, textTop, w/2-16, 13, t.text, false)
 	case "weather":
 		weather, _ := a.State["weather"].(map[string]any)
 		city := stateString(weather, "", "city")
 		temp, tok := stateFloat(weather, "temperature")
-		edit := ui.ButtonBase(c).Key("overview-weather-city").Absolute().Left(x).Top(y).Width(w).Height(h).
-			Label("设置天气城市").Cursor(ui.CursorPointer).Disabled(!a.Connected)
-		if edit.Clicked() {
+		edit := ui.ButtonBase().Key("overview-weather-city").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Cursor(style.CursorPointer)).Label("设置天气城市").Disabled(!a.Connected)
+		// TODO(mygo 1.0): this handler changes a.cityPromptAsked, a.cityPrompt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		edit.OnClick(func() {
 			a.cityPromptAsked = true
 			a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
-		}
-		icon60(c, "light_mode", x+16, iconTop, 16, t.orange)
+		})
+		icon60("light_mode", x+16, iconTop, 16, t.orange)
 		if city == "" || !tok {
 			label, action := "当地天气", "设置城市"
 			if configured := a.configuredWeatherCity(); configured != "" {
@@ -1109,11 +1154,11 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 					label, action = "天气获取失败", "重新设置"
 				}
 			}
-			label60(c, label, x+44, textTop, 13, t.secondary, 400, w-122).IgnoreInput(true)
-			rightLabel60(c, action, x+w-100, textTop, 84, 12, t.blue, false).IgnoreInput(true)
+			label60(label, x+44, textTop, 13, t.secondary, 400, w-122).IgnoreInput(true)
+			rightLabel60(action, x+w-100, textTop, 84, 12, t.blue, false).IgnoreInput(true)
 			return
 		}
-		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, t.text, 400, w-122).IgnoreInput(true)
+		label60(fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, t.text, 400, w-122).IgnoreInput(true)
 		high, hok := stateFloat(weather, "high")
 		low, lok := stateFloat(weather, "low")
 		right := "实时"
@@ -1123,7 +1168,7 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 		if stateBool(weather, "stale") {
 			right = "待更新"
 		}
-		rightLabel60(c, right, x+w-92, textTop+1, 76, 12, t.secondary, false).IgnoreInput(true)
+		rightLabel60(right, x+w-92, textTop+1, 76, 12, t.secondary, false).IgnoreInput(true)
 	case "device":
 		devices := a.wirelessBatteries()
 		icon := "headphones"
@@ -1146,13 +1191,13 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 				}
 			}
 		}
-		icon60(c, icon, x+16, iconTop, 16, t.text)
-		label60(c, name, x+44, textTop, 13, t.text, 400, w-128)
+		icon60(icon, x+16, iconTop, 16, t.text)
+		label60(name, x+44, textTop, 13, t.text, 400, w-128)
 		if known {
-			ring60(c, x+w-34, y+(h-18)/2, 18, 2.2, pct/100, ink, t.inset)
-			rightLabel60(c, fmt.Sprintf("%.0f%%", pct), x+w-88, textTop, 46, 13, ink, true)
+			ring60(x+w-34, y+(h-18)/2, 18, 2.2, pct/100, ink, t.inset)
+			rightLabel60(fmt.Sprintf("%.0f%%", pct), x+w-88, textTop, 46, 13, ink, true)
 		} else {
-			rightLabel60(c, "—", x+w-66, textTop, 50, 13, t.muted, false)
+			rightLabel60("—", x+w-66, textTop, 50, 13, t.muted, false)
 		}
 	case "water":
 		hydration, _ := a.State["hydrationToday"].(map[string]any)
@@ -1169,19 +1214,15 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 				}
 			}
 		}
-		icon60(c, "eco", x+16, iconTop, 16, t.water)
-		label60(c, fmt.Sprintf("%.0f / %.0f mL", drank, goal), x+44, textTop, 13, t.text, 400, w-146)
+		icon60("eco", x+16, iconTop, 16, t.water)
+		label60(fmt.Sprintf("%.0f / %.0f mL", drank, goal), x+44, textTop, 13, t.text, 400, w-146)
 		action := fmt.Sprintf("+%.0f mL", serving)
-		btn := ui.ButtonBase(c).Absolute().Left(x + w - 92).Top(y + (h-28)/2).Width(76).Height(28).Radius(8).
-			Background(Col(t.control)).Label("记录喝水").Cursor(ui.CursorPointer)
-		if btn.Hovered() {
-			btn.Background(Col(mix(t.control, t.text, .06)))
-		}
-		if btn.Clicked() {
+		btn := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+w-92), style.Top(y+(h-28)/2), style.Width(76), style.Height(28), style.Radius(8), style.Background(Col(t.control)), style.Cursor(style.CursorPointer), style.Hover(style.Background(Col(mix(t.control, t.text, .06))))).Label("记录喝水")
+		btn.OnClick(func() {
 			a.command("hydrationRecord", nil)
-		}
+		})
 		btn.Children(func() {
-			centered60(c, action, 0, 0, 76, 28, 12, t.text, 500)
+			centered60(action, 0, 0, 76, 28, 12, t.text, 500)
 		})
 	}
 }
@@ -1207,26 +1248,33 @@ func weatherLabel60(weather map[string]any) string {
 	return "天气更新中"
 }
 
-func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
+func (a *App) layoutEditor60(t *tokens60, w, h float32) {
 	const width float32 = 480
 	height := min(float32(550), h-32)
 	listH := height - 155
-	ui.DialogBase(c, &a.layoutEdit60, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .30))
-		panel.Width(width).Height(height)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep a.layoutEdit60 in a *ui.Signal and pass it
+	dialogBaseCompat(&a.layoutEdit60, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .30)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(width)).Style(style.Height(height))
 		modalSurface60(&panel, t)
 		panel.Children(func() {
-			heading60(c, "自定义概览布局", 26, 22, 20, t.text, 300)
-			label60(c, "选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
+			heading60("自定义概览布局", 26, 22, 20, t.text, 300)
+			label60("选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
 			options := a.overviewOptions60()
-			ui.Scroll(c).Key("overview-visibility-list").Absolute().Left(24).Top(80).Width(width - 48).Height(listH).Children(func() {
-				ui.Box(c).FillWidth().Height(float32(len(options)) * 42).Children(func() {
+			// TODO(mygo 1.0): .Height(listH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.ScrollView().Key("overview-visibility-list").Style(style.Position(style.Absolute), style.Left(24), style.Top(80), style.Width(width-48), style.Height(listH)).Children(func() {
+				// TODO(mygo 1.0): .Height(float32(len(options)) * 42) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Width(style.Fill), style.Height(float32(len(options))*42)).Children(func() {
 					for i, key := range options {
 						rowY := float32(i) * 42
 						label := overviewLabel60(key)
-						label60(c, label, 6, rowY+10, 13, t.text, 400, 322)
+						label60(label, 6, rowY+10, 13, t.text, 400, 322)
 						on := containsString(a.layoutDraft60, key)
-						toggle60(c.Key("overview-visibility-"+key), t, width-104, rowY+6, on, func() {
+						// TODO(mygo 1.0): toggle60 no longer takes a context: give the key to the element it makes with .Key
+						toggle60(t, width-104, rowY+6, on, func() {
 							if on {
 								a.layoutDraft60 = removeString(a.layoutDraft60, key)
 							} else {
@@ -1237,11 +1285,11 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 				})
 			})
 			footer := height - 58
-			Button60(c, t, "恢复默认", 26, footer, 100, 36, "恢复默认", "", 1, true, func() {
+			Button60(t, "恢复默认", 26, footer, 100, 36, "恢复默认", "", 1, true, func() {
 				a.layoutDraft60 = append([]string{}, defaultCards60...)
 			})
-			Button60(c, t, "取消", 260, footer, 88, 36, "取消", "", 1, true, func() { a.layoutEdit60 = false })
-			Button60(c, t, "保存", 358, footer, 96, 36, "保存", "", 0, true, func() {
+			Button60(t, "取消", 260, footer, 88, 36, "取消", "", 1, true, func() { a.layoutEdit60 = false })
+			Button60(t, "保存", 358, footer, 96, 36, "保存", "", 0, true, func() {
 				saved := make([]string, 0, len(a.layoutDraft60))
 				for _, key := range options {
 					if containsString(a.layoutDraft60, key) {

@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,22 +28,24 @@ func scheduleText(config map[string]any, now time.Time) (string, string, string)
 	return text, "距离 " + stateString(config, "重要日程", "title"), at.Format("1月2日 15:04")
 }
 
-func (a *App) scheduleCard(c *ui.Context, config map[string]any, x, y, w, h float32, small bool) {
+func (a *App) scheduleCard(config map[string]any, x, y, w, h float32, small bool) {
+	c := ui.Current()
 	s := &a.Palette.Scheme
-	c.After(time.Minute)
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+	c.After(time.Minute, a.requestRebuild)
 	text, detail, date := scheduleText(config, time.Now())
 	size := float32(32)
 	if small || w < 220 {
 		size = 23
 	}
-	Label(c, text, x, y+4, size, s.OnSurface, true, w)
+	Label(text, x, y+4, size, s.OnSurface, true, w)
 	detailY := float32(50)
 	if small {
 		detailY = 39
 	}
-	Label(c, detail, x, y+detailY, 12, s.OnSurfaceVariant, false, w)
+	Label(detail, x, y+detailY, 12, s.OnSurfaceVariant, false, w)
 	if date != "" {
-		Label(c, date, x, y+detailY+25, 11, s.Primary, false, w)
+		Label(date, x, y+detailY+25, 11, s.Primary, false, w)
 	}
 }
 
@@ -54,7 +57,7 @@ func usageDuration(ms float64) string {
 	return fmt.Sprintf("%d分钟", m)
 }
 
-func (a *App) screenTimeCard(c *ui.Context, x, y, w, h float32, small bool) {
+func (a *App) screenTimeCard(x, y, w, h float32, small bool) {
 	p, s := &a.Palette, &a.Palette.Scheme
 	data, _ := a.State["screenTime"].(map[string]any)
 	today, known := stateFloat(data, "todayMs")
@@ -69,8 +72,8 @@ func (a *App) screenTimeCard(c *ui.Context, x, y, w, h float32, small bool) {
 	if small || w < 220 {
 		size = 24
 	}
-	Label(c, text, x, y+2, size, s.OnSurface, true, w)
-	Label(c, "今日活跃用机", x, y+44, 11, s.OnSurfaceVariant, false, w)
+	Label(text, x, y+2, size, s.OnSurface, true, w)
+	Label("今日活跃用机", x, y+44, 11, s.OnSurfaceVariant, false, w)
 	yesterday := "昨日暂无记录"
 	if v, ok := stateFloat(data, "yesterdayMs"); ok {
 		yesterday = "昨日 " + usageDuration(v)
@@ -83,13 +86,14 @@ func (a *App) screenTimeCard(c *ui.Context, x, y, w, h float32, small bool) {
 		if p.Dark {
 			pillBg = AlphaCol(0xFFFFFF, 0.065)
 		}
-		ui.Box(c).Absolute().Left(x).Top(y + 72).Width(w*.42 - 8).Height(28).Radius(10).Background(pillBg).IgnoreInput(true)
-		Label(c, yesterday, x+10, y+79, 11, s.OnSurfaceVariant, false, w*.42-24)
-		ui.Box(c).Absolute().Left(x + 2).Top(y + h - 20).Width(5).Height(5).Radius(2.5).Background(AlphaCol(s.Primary, 0.72)).IgnoreInput(true)
-		Label(c, "仅统计点屿运行期间", x+12, y+h-23, 10, s.OnSurfaceVariant, false, w*.45)
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+72), style.Width(w*.42-8), style.Height(28), style.Radius(10), style.Background(pillBg)).IgnoreInput(true)
+		Label(yesterday, x+10, y+79, 11, s.OnSurfaceVariant, false, w*.42-24)
+		// TODO(mygo 1.0): .Background(AlphaCol(s.Primary, 0.72)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+2), style.Top(y+h-20), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(AlphaCol(s.Primary, 0.72))).IgnoreInput(true)
+		Label("仅统计点屿运行期间", x+12, y+h-23, 10, s.OnSurfaceVariant, false, w*.45)
 	}
 	if h < 190 {
-		Label(c, yesterday, x, y+74, 11, s.OnSurfaceVariant, false, w)
+		Label(yesterday, x, y+74, 11, s.OnSurfaceVariant, false, w)
 	}
 	if !small && h >= 135 {
 		week, _ := data["week"].([]any)
@@ -103,14 +107,16 @@ func (a *App) screenTimeCard(c *ui.Context, x, y, w, h float32, small bool) {
 		if h > 190 || split {
 			chartH = 88
 			if !split {
-				Label(c, yesterday, x, y+76, 12, s.OnSurfaceVariant, false, w)
+				Label(yesterday, x, y+76, 12, s.OnSurfaceVariant, false, w)
 			}
 		}
 		base := y + h - 25
 		// 两条极淡水平刻度线提升数据图表参考精度
 		for _, frac := range []float32{0.5, 1.0} {
 			gy := base - chartH*frac
-			ui.Box(c).Absolute().Left(chartX).Top(gy).Width(chartW).Height(1).Background(AlphaCol(s.OnSurface, 0.055)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Top(gy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(AlphaCol(s.OnSurface, 0.055)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(chartX), style.Top(gy), style.Width(chartW), style.Height(1), style.Background(AlphaCol(s.OnSurface, 0.055))).IgnoreInput(true)
 		}
 		bw := ((chartW - 36) / 7)
 		if bw < 6 {
@@ -129,7 +135,9 @@ func (a *App) screenTimeCard(c *ui.Context, x, y, w, h float32, small bool) {
 		for i := 0; i < 7; i++ {
 			bx := chartX + float32(i)*(bw+gap)
 			// 满高圆角背景轨道槽，避免无记录的日子完全隐形
-			ui.Box(c).Absolute().Left(bx).Top(base - chartH).Width(bw).Height(chartH).Radius(4).Background(trackBg).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(bx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(bw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(bx), style.Top(base-chartH), style.Width(bw), style.Height(chartH), style.Radius(4), style.Background(trackBg)).IgnoreInput(true)
 			v, ok := float64(0), false
 			if i < len(week) {
 				v, ok = week[i].(float64)
@@ -143,17 +151,23 @@ func (a *App) screenTimeCard(c *ui.Context, x, y, w, h float32, small bool) {
 			if i == 6 {
 				barCol = s.Primary
 			}
-			ui.Box(c).Absolute().Left(bx).Top(base - barH).Width(bw).Height(barH).Radius(4).Background(Col(barCol)).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(bx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(bw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(barCol)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(bx), style.Top(base-barH), style.Width(bw), style.Height(barH), style.Radius(4), style.Background(Col(barCol))).IgnoreInput(true)
 			if i == 6 {
-				ui.Box(c).Absolute().Left(bx + (bw-4)/2).Top(base - chartH - 8).Width(4).Height(4).Radius(2).Background(Col(s.Primary)).IgnoreInput(true)
+				// TODO(mygo 1.0): .Left(bx + (bw-4)/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Top(base - chartH - 8) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(bx+(bw-4)/2), style.Top(base-chartH-8), style.Width(4), style.Height(4), style.Radius(2), style.Background(Col(s.Primary))).IgnoreInput(true)
 			}
 			wd := now.AddDate(0, 0, i-6).Weekday()
 			lbl := dayNames[wd]
 			if i == 6 {
 				lbl = "今"
 			}
-			CenteredText(c, lbl, bx-2, base+4, bw+4, 16, 9.5, s.OnSurfaceVariant, i == 6)
+			CenteredText(lbl, bx-2, base+4, bw+4, 16, 9.5, s.OnSurfaceVariant, i == 6)
 		}
-		Label(c, "近7天", chartX, y+4, 10, s.OnSurfaceVariant, false, chartW)
+		Label("近7天", chartX, y+4, 10, s.OnSurfaceVariant, false, chartW)
 	}
 }

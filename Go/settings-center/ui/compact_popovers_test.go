@@ -26,7 +26,7 @@ func TestCompactSearchKeyboardAndDismissal(t *testing.T) {
 	if tt.HasText("搜索...") {
 		t.Fatal("the collapsed search entry duplicated the open input")
 	}
-	if _, ok := tt.Access("自定义概览组件"); ok {
+	if _, ok := tt.AccessNamed("自定义概览组件"); ok {
 		t.Fatal("background controls are still accessible")
 	}
 	if tt.Image().RGBAAt(100, 400) != before {
@@ -53,7 +53,7 @@ func TestCompactSearchKeyboardAndDismissal(t *testing.T) {
 	}
 	tt.Key(ui.Ctrl, ui.KeyK)
 	tt.Frame()
-	tt.ClickAt(200, 400)
+	tt.ClickAt(ui.Point{X: 200, Y: 400})
 	tt.Frame()
 	if a.paletteOpen {
 		t.Fatal("outside click did not dismiss search")
@@ -89,17 +89,17 @@ func TestCompactColorPickerDragAndHexStaySynchronized(t *testing.T) {
 	if !ok {
 		t.Fatal("HSV pad missing")
 	}
-	tt.Press(pad.X+pad.W*.25, pad.Y+pad.H*.25)
+	tt.Press(ui.Point{X: pad.X + pad.W*.25, Y: pad.Y + pad.H*.25}, 0)
 	tt.Frame()
 	if math.Abs(a.picker.hsv.s-.25) > .01 || math.Abs(a.picker.hsv.v-.75) > .01 {
 		t.Fatal("pointer was not normalized in local coordinates", a.picker.hsv)
 	}
-	tt.Move(pad.X+pad.W+40, pad.Y+pad.H+40)
+	tt.MoveTo(ui.Point{X: pad.X + pad.W + 40, Y: pad.Y + pad.H + 40})
 	tt.Frame()
 	if a.picker.hsv.s != 1 || a.picker.hsv.v != 0 {
 		t.Fatal("drag lost capture at the edge", a.picker.hsv)
 	}
-	tt.Release(pad.X+pad.W+40, pad.Y+pad.H+40)
+	tt.Release(ui.Point{X: pad.X + pad.W + 40, Y: pad.Y + pad.H + 40})
 	tt.Frame()
 	if err := tt.Click("HEX 色值"); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestCompactColorPickerDragAndHexStaySynchronized(t *testing.T) {
 	if a.picker.hex != "#F3D79B" {
 		t.Fatal("reset did not restore the setting default")
 	}
-	tt.ClickAt(100, 400)
+	tt.ClickAt(ui.Point{X: 100, Y: 400})
 	tt.Frame()
 	if a.picker != nil {
 		t.Fatal("outside click did not save and dismiss the picker")
@@ -135,7 +135,7 @@ func TestCompactColorPickerRejectsInvalidHexAndEscapeCancels(t *testing.T) {
 	tt.Key(ui.Ctrl, ui.KeyA)
 	tt.Type("#XYZ")
 	tt.Frame()
-	tt.ClickAt(100, 400)
+	tt.ClickAt(ui.Point{X: 100, Y: 400})
 	tt.Frame()
 	if a.picker == nil || a.picker.err == "" {
 		t.Fatal("invalid HEX was accepted")

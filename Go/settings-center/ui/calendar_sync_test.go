@@ -147,9 +147,9 @@ func TestCalendarPageCOUI17HeaderAndFormSubmit(t *testing.T) {
 	}
 
 	tkn := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.calendarHeader60(c, &tkn, 960, 14)
-		a.calendar60Page(c, 16, 64, 940)
+	tt := ui.NewTester(func() {
+		a.calendarHeader60(&tkn, 960, 14)
+		a.calendar60Page(16, 64, 940)
 	}, 980, 960)
 	tt.Frame()
 

@@ -33,7 +33,7 @@ func TestDefaultSidebarNavigation(t *testing.T) {
 	for _, width := range []int{900, 1200} {
 		a := newTestApp(t)
 		a.State["pendingPage"] = ""
-		tt := ui.NewTester(a.View, width, 800)
+		tt := ui.NewTester(a.View, float32(width), float32(800))
 		tt.Frame()
 		for _, page := range []int{PageTodos, PageFocus, PageNotifications, PageSettings, PageHome, PageHome} {
 			if err := tt.Click("打开导航"); err != nil {
@@ -44,7 +44,7 @@ func TestDefaultSidebarNavigation(t *testing.T) {
 			if !ok {
 				t.Fatalf("%d: missing navigation %s", width, Pages[page])
 			}
-			tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+			tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 			tt.Frame()
 			if a.Page != page || a.navigationOpen {
 				t.Fatalf("%d: sidebar did not navigate to %s", width, Pages[page])
@@ -145,7 +145,7 @@ func TestDefaultDesignCaptures(t *testing.T) {
 		a.Prefs.Dark = tc.dark
 		a.Page, a.SettingsTab = tc.page, tc.tab
 		a.IslandTab = 0
-		tt := ui.NewTester(a.View, tc.width, tc.height)
+		tt := ui.NewTester(a.View, float32(tc.width), float32(tc.height))
 		tt.Frame()
 		f, err := os.Create(filepath.Join(output, tc.name+".png"))
 		if err != nil {

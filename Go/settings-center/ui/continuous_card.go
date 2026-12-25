@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -36,7 +37,7 @@ func continuousCardPath(r ui.Rect, radius float32) *ui.Path {
 // A tinted surface over the shared light field: one continuous outline, no
 // per-card backdrop capture or blurred intermediate surface.
 func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) {
-	e.Background(ui.Transparent).Radius(radius).Border(0, ui.Transparent).NoShadow()
+	e.Style(s.Background(s.Transparent), s.Radius(radius), s.BorderWidth(0), s.BorderColor(s.Transparent), s.Shadow(s.BoxShadow{}))
 	elevationStyle(e, p, elevationCard)
 	highContrast := p != nil && p.HighContrast
 	dark := p != nil && p.Dark
@@ -47,8 +48,8 @@ func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) 
 	spot := AlphaCol(0xFFFFFF, 0.38)
 	if dark {
 		fill = AlphaCol(0x161921, 0.82)
-		border = ui.Transparent
-		sheenFrom = ui.Transparent
+		border = s.Transparent
+		sheenFrom = s.Transparent
 		spot = AlphaCol(0xFFFFFF, 0.025)
 	}
 	if highContrast {
@@ -60,7 +61,18 @@ func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) 
 		return
 	}
 
-	px, py, over := e.PointerPosition()
+	type cardPointer struct {
+		x, y float32
+		over bool
+	}
+	ptr := ui.NewSignal(cardPointer{})
+	e.OnPointerMove(func(x, y float32) {
+		ptr.Set(cardPointer{x: x, y: y, over: true})
+	}).OnHover(func(in bool) {
+		if !in {
+			ptr.Set(cardPointer{})
+		}
+	})
 	e.Draw(func(pc *ui.Painter, r ui.Rect) {
 		if r.W <= 4 || r.H <= 4 {
 			return
@@ -74,12 +86,13 @@ func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) 
 		// full-card path clip. These fills use the D3D rounded rectangle shader.
 		inner := ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
 		ir := max(float32(0), radius-1)
-		pc.FillGradient(inner, ui.LinearGradient{From: sheenFrom, To: ui.Transparent, Angle: 150}, ir)
-		if over {
+		pc.FillGradient(inner, ui.LinearGradient{From: sheenFrom, To: s.Transparent, Angle: 150}, ir)
+		cur := ptr.Get()
+		if cur.over {
 			pc.FillRadialGradient(inner, ui.RadialGradient{
-				Center: ui.Point{X: clamp01F(px / r.W), Y: clamp01F(py / r.H)},
+				Center: ui.Point{X: clamp01F(cur.x / r.W), Y: clamp01F(cur.y / r.H)},
 				Radius: min(max(r.W, r.H)*0.44, float32(185)),
-				Stops:  []ui.GradientStop{{Color: spot, At: 0}, {Color: ui.Transparent, At: 1}},
+				Stops:  []ui.GradientStop{{Color: spot, At: 0}, {Color: s.Transparent, At: 1}},
 			}, ir)
 		}
 	})
@@ -87,7 +100,7 @@ func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) 
 
 // Limit curve evaluation to the four corner tiles. A full-card path makes
 // every interior pixel run the general path shader while the deck changes size.
-func paintContinuousCard(pc *ui.Painter, r ui.Rect, radius float32, fill, border ui.Color) {
+func paintContinuousCard(pc *ui.Painter, r ui.Rect, radius float32, fill, border s.Color) {
 	a := max(float32(0), min(radius, min(r.W, r.H)/2))
 	if a == 0 {
 		pc.Fill(r, fill, 0)

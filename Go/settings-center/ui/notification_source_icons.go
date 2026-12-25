@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,13 +26,14 @@ func (a *App) clearNotificationIconCache() {
 	a.notificationIcons = nil
 }
 
-func (a *App) notificationRowIcon(c *ui.Context, e goHistoryEvent, x, y, size float32, fallback uint32) {
+func (a *App) notificationRowIcon(e goHistoryEvent, x, y, size float32, fallback uint32) {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bitmap := a.notificationSourceBitmap(e, size); bitmap != nil {
-		ui.Image(c, bitmap).Absolute().Left(x).Top(y).Width(size).Height(size).
-			Fit(ui.Contain).Radius(size * .22).IgnoreInput(true)
+		ui.Image(bitmap).
+			Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size), s.Radius(size*.22)).IgnoreInput(true)
 		return
 	}
-	Icon(c, "volume_up", x, y, size, fallback)
+	Icon("volume_up", x, y, size, fallback)
 }
 
 func (a *App) notificationSourceBitmap(e goHistoryEvent, size float32) *ui.Bitmap {

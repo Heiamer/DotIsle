@@ -61,6 +61,7 @@ func (a *App) syncExtensionPages() {
 		a.widgetEditor, a.overviewEditor = nil, nil
 		a.widgetExamples, a.widgetLibrary = nil, nil
 		a.widgetSizes = nil
+		// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 		a.Scroll[PageWidgets] = ui.ScrollState{}
 		a.contentH[PageWidgets] = 0
 		if !a.overview.widgetsDisabled {
@@ -94,29 +95,29 @@ func (a *App) toggleExtension(id string, enabled bool) {
 	})
 }
 
-func (a *App) extensionSettings(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) extensionSettings(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
 	const rowH = float32(68)
-	card60(c, &t, x, y, w, rowH*float32(len(extensions60)), 16)
+	card60(&t, x, y, w, rowH*float32(len(extensions60)), 16)
 	for i, extension := range extensions60 {
 		rowY := y + rowH*float32(i)
 		if i > 0 {
-			rule60(c, &t, x+48, rowY, w-64)
+			rule60(&t, x+48, rowY, w-64)
 		}
-		icon60(c, extension.icon, x+17, rowY+23, 20, t.blue)
-		label60(c, extension.name, x+48, rowY+12, 14, t.text, 600, w-120)
-		label60(c, extension.detail, x+48, rowY+34, 12, t.secondary, 400, w-120)
+		icon60(extension.icon, x+17, rowY+23, 20, t.blue)
+		label60(extension.name, x+48, rowY+12, 14, t.text, 600, w-120)
+		label60(extension.detail, x+48, rowY+34, 12, t.secondary, 400, w-120)
 		enabled := a.extensionEnabled(extension.page)
 		available := (a.Connected || a.onCommand != nil) && !a.extensionPending[extension.id]
 		status := "已关闭"
 		if enabled {
 			status = "已启用"
 		}
-		toggle60(c, &t, x+w-56, rowY+22, enabled, func() {
+		toggle60(&t, x+w-56, rowY+22, enabled, func() {
 			if available {
 				a.toggleExtension(extension.id, !enabled)
 			}
 		}).Label(extension.name + " · " + status).Disabled(!available)
 	}
-	return a.extensionPluginRows(c, &t, x, y+rowH*float32(len(extensions60)), w)
+	return a.extensionPluginRows(&t, x, y+rowH*float32(len(extensions60)), w)
 }

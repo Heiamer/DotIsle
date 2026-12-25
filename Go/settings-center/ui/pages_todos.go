@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"dotisle/settings/island"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -117,7 +118,7 @@ func (a *App) openTodoDialog(id string) {
 
 // todosPage mirrors views.rs fn todos at Original geometry. x/y/w arrive from
 // root.go pageBody; everything below is positioned relative to them.
-func (a *App) todosPage(c *ui.Context, x, y, w float32) float32 {
+func (a *App) todosPage(x, y, w float32) float32 {
 	p := &a.Palette
 	s := &p.Scheme
 	todos := a.todoItems()
@@ -151,7 +152,8 @@ func (a *App) todosPage(c *ui.Context, x, y, w float32) float32 {
 	} else {
 		bottom = 112 + float32(len(todos))*90
 	}
-	page := ui.Box(c).Margin(y, 0, 0, x).Width(w).Height(bottom)
+	// TODO(mygo 1.0): .Height(bottom) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	page := ui.Box().Style(style.Margin(y, 0, 0, x), style.Width(w), style.Height(bottom))
 	page.Children(func() {
 		// 顶部极简光学统计概览三卡（待完成 / 今日待办 / 已完成）
 		cardW := (w - 24) / 3
@@ -165,27 +167,28 @@ func (a *App) todosPage(c *ui.Context, x, y, w float32) float32 {
 		}
 		for i, st := range stats {
 			sx := float32(i) * (cardW + 12)
-			appleWidgetSurface(c, p, overviewRect{"", sx, 0, cardW, 74})
-			Label(c, st.num, sx+20, 12, 26, st.accent, true, cardW-40)
-			Label(c, st.label, sx+20, 44, 12, s.OnSurfaceVariant, false, cardW-40)
+			appleWidgetSurface(p, overviewRect{"", sx, 0, cardW, 74})
+			Label(st.num, sx+20, 12, 26, st.accent, true, cardW-40)
+			Label(st.label, sx+20, 44, 12, s.OnSurfaceVariant, false, cardW-40)
 		}
-		Label(c, fmt.Sprintf("%d 件未完成 · 共 %d 件", pending, len(todos)), 0, 86, 12.5, s.OnSurfaceVariant, false, w)
+		Label(fmt.Sprintf("%d 件未完成 · 共 %d 件", pending, len(todos)), 0, 86, 12.5, s.OnSurfaceVariant, false, w)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(todos) == 0 {
-			appleWidgetSurface(c, p, overviewRect{"", 0, 114, w, 336})
-			ui.Box(c).Absolute().Left(w/2 - 42).Top(178).Width(84).Height(84).
-				Radius(42).Background(AlphaCol(s.Primary, .12)).IgnoreInput(true)
+			appleWidgetSurface(p, overviewRect{"", 0, 114, w, 336})
+			// TODO(mygo 1.0): .Background(AlphaCol(s.Primary, .12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(w/2-42), style.Top(178), style.Width(84), style.Height(84), style.Radius(42), style.Background(AlphaCol(s.Primary, .12))).IgnoreInput(true)
 			if svg := Symbol("eco"); svg != nil {
-				ui.Icon(c, svg).FontSize(42).TextColor(Col(s.Primary)).
-					Absolute().Left(w/2 - 21).Top(199)
+				// TODO(mygo 1.0): .TextColor(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(svg).Style(style.FontSize(42), style.TextColor(Col(s.Primary)), style.Position(style.Absolute), style.Left(w/2-21), style.Top(199))
 			}
-			CenteredText(c, "心里，少一点牵挂", 0, 286, w, 40, 17, s.OnSurface, true)
-			CenteredText(c, "点击右上角「新建待办」，记下第一件重要的事。", 0, 334, w, 28, 13, s.OnSurfaceVariant, false)
+			CenteredText("心里，少一点牵挂", 0, 286, w, 40, 17, s.OnSurface, true)
+			CenteredText("点击右上角「新建待办」，记下第一件重要的事。", 0, 334, w, 28, 13, s.OnSurfaceVariant, false)
 			return
 		}
 		top := float32(114)
 		for index, item := range todos {
 			if y+top+78 >= a.scrollY() && y+top <= a.scrollY()+float32(clipH) {
-				a.todoAgendaRow(c, item, index, 0, top, w, 78, index == 0, true)
+				a.todoAgendaRow(item, index, 0, top, w, 78, index == 0, true)
 			}
 			top += 90
 		}
@@ -194,14 +197,17 @@ func (a *App) todosPage(c *ui.Context, x, y, w float32) float32 {
 }
 
 // winSize returns the current window size for dialog centering.
-func winSize(c *ui.Context) (float32, float32) {
-	w, h := c.Size()
+func winSize() (float32, float32) {
+	c := ui.Current()
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+	_sz := c.Size().Get()
+	w, h := _sz.Width, _sz.Height
 	return w, h
 }
 
 // todoDialogView is views.rs dialog for DialogKind::Todo: a 560×552 surface card
 // centered over a 0.38 black backdrop (DialogBase, escape/outside click closes).
-func (a *App) todoDialogView(c *ui.Context, w, h float32) {
+func (a *App) todoDialogView(w, h float32) {
 	if !a.todoDialog {
 		todoDialogDraft.initialized = false
 		return
@@ -213,33 +219,39 @@ func (a *App) todoDialogView(c *ui.Context, w, h float32) {
 	s := &p.Scheme
 	const dw, dh = float32(560), float32(552)
 	open := a.todoDialog
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, 0.5))
-		panel.Width(dw).Height(dh)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
 			title := "记下一件事"
 			if todoDialogDraft.id != "" {
 				title = "编辑待办"
 			}
-			Label(c, title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(c, p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
+			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
+			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
 				open = false
 			})
 			labels := [4]string{"要记住的事", "日期 · YYYY-MM-DD", "时间 · HH:MM", "备注"}
 			values := [4]*string{&todoDialogDraft.title, &todoDialogDraft.date,
 				&todoDialogDraft.clock, &todoDialogDraft.content}
 			maxs := [4]int{120, 10, 5, 2048}
-			var titleInput ui.Element
+			var titleInput *ui.TextInputElement
 			for i := 0; i < 4; i++ {
 				fy := 88 + float32(i)*84
-				field := ui.Box(c).Absolute().Left(28).Top(fy).Width(dw - 56).Height(68).
-					Radius(12).Background(Col(s.High))
-				input := ui.TextInputBase(c, values[i]).Absolute().Left(42).Top(fy + 26).
-					Width(dw - 56 - 28).Height(36).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).
-					MaxLength(maxs[i])
+				field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(fy), style.Width(dw-56), style.Height(68), style.Radius(12), style.Background(Col(s.High)))
+				valPtr := values[i]
+				valSig := ui.NewSignal(*valPtr)
+				ui.Effect(func() { *valPtr = valSig.Get() })
+				ti := ui.TextInputBase(valSig).MaxLength(maxs[i])
+				input := ti.Style(style.Position(style.Absolute), style.Left(42), style.Top(fy+26), style.Width(dw-56-28), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+
 				if i == 0 {
-					titleInput = input
+					titleInput = ti
 				}
 				surfaceStyle(&field, p, s.Container, FieldRadius)
 				// draw::outline(rect, 12, primary, 2) for the active field, built on
@@ -247,23 +259,23 @@ func (a *App) todoDialogView(c *ui.Context, w, h float32) {
 				// the same children: a box inserted on focus shifted the identity of
 				// the 保存/取消 buttons and swallowed the press that hit them
 				// (kit.go FieldOutline).
-				FieldOutline(c, 28, fy, dw-56, 68, 12, input.Focused(), s.Primary)
-				Label(c, labels[i], 42, fy+8, 12, s.OnSurfaceVariant, true, dw-88)
+				FieldOutline(28, fy, dw-56, 68, 12, input.Focused(), s.Primary)
+				Label(labels[i], 42, fy+8, 12, s.OnSurfaceVariant, true, dw-88)
 			}
 			// Enter in the title offers the same save action as the button.
-			if titleInput.Submitted() {
+			titleInput.OnSubmit(func() {
 				a.sendTodoSave()
-			}
-			Chip(c, p, "每天重复", 28, 432, 128, 40, "每天重复", todoDialogDraft.daily, func() {
+			})
+			Chip(p, "每天重复", 28, 432, 128, 40, "每天重复", todoDialogDraft.daily, func() {
 				todoDialogDraft.daily = !todoDialogDraft.daily
 			})
 			if todoDialogDraft.err != "" {
-				Label(c, todoDialogDraft.err, 28, dh-104, 12, s.Error, true, dw-56)
+				Label(todoDialogDraft.err, 28, dh-104, 12, s.Error, true, dw-56)
 			}
-			Button(c, p, "取消待办", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
+			Button(p, "取消待办", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
 				open = false
 			})
-			Button(c, p, "保存待办", dw-140, dh-70, 112, 44, "保存", "", false, true, func() {
+			Button(p, "保存待办", dw-140, dh-70, 112, 44, "保存", "", false, true, func() {
 				a.sendTodoSave()
 			})
 		})

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"dotisle/settings/island"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
 )
@@ -139,7 +140,7 @@ func availableDrives() []string {
 	return out
 }
 
-func (a *App) overviewEditorView(c *ui.Context) {
+func (a *App) overviewEditorView() {
 	e, p := a.overviewEditor, &a.Palette
 	s := &p.Scheme
 	chips := []string(nil)
@@ -156,36 +157,45 @@ func (a *App) overviewEditorView(c *ui.Context) {
 		height = 460
 	}
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .4))
-		panel.Width(560).Height(height)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .4)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(560)).Style(style.Height(height))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
-			Label(c, "设置"+kindLabel(e.kind)+"组件", 28, 24, 20, s.OnSurface, true, 480)
-			a.dialogField(c, p, 28, 78, 504, "标题（可选）", &e.title, 60)
+			Label("设置"+kindLabel(e.kind)+"组件", 28, 24, 20, s.OnSurface, true, 480)
+			a.dialogField(p, 28, 78, 504, "标题（可选）", &e.title, 60)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if e.field == "text" {
-				field := ui.Box(c).Absolute().Left(28).Top(158).Width(504).Height(122)
+				field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(158), style.Width(504), style.Height(122))
 				surfaceStyle(&field, p, s.Container, FieldRadius)
-				Label(c, e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
-				ui.TextAreaBase(c, &e.value).Absolute().Left(42).Top(190).Width(476).Height(78).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).MaxLength(e.limit)
+				Label(e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
+				valSig := ui.NewSignal(e.value)
+				ui.Effect(func() {
+					e.value = valSig.Get()
+				})
+				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
 			} else if e.field != "" {
-				a.dialogField(c, p, 28, 158, 504, e.label, &e.value, e.limit)
+				a.dialogField(p, 28, 158, 504, e.label, &e.value, e.limit)
 			}
 			if len(chips) > 0 {
 				cw := (504 - float32(len(chips)-1)*8) / float32(len(chips))
 				for i, chip := range chips {
 					value := chip
-					Chip(c, p, "选择"+chip, 28+float32(i)*(cw+8), 234, cw, 36, chip, strings.EqualFold(e.value, chip), func() { e.value = value })
+					Chip(p, "选择"+chip, 28+float32(i)*(cw+8), 234, cw, 36, chip, strings.EqualFold(e.value, chip), func() { e.value = value })
 				}
 			}
 			if e.kind == "launcher" {
-				Button(c, p, "选择快捷启动目标", 28, 234, 160, 36, "选择程序", "folder_open", true, true, func() { a.pickLauncherTarget(e) })
+				Button(p, "选择快捷启动目标", 28, 234, 160, 36, "选择程序", "folder_open", true, true, func() { a.pickLauncherTarget(e) })
 			}
 			if e.err != "" {
-				Label(c, e.err, 28, height-82, 12, s.Error, false, 504)
+				Label(e.err, 28, height-82, 12, s.Error, false, 504)
 			}
-			Button(c, p, "取消设置组件", 316, height-56, 96, 40, "取消", "", true, !e.saving, func() { open = false })
-			Button(c, p, "保存组件设置", 424, height-56, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveOverviewEditor(e) })
+			Button(p, "取消设置组件", 316, height-56, 96, 40, "取消", "", true, !e.saving, func() { open = false })
+			Button(p, "保存组件设置", 424, height-56, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveOverviewEditor(e) })
 		})
 	})
 	if !open && !e.saving {

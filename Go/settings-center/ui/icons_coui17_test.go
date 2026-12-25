@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,9 +28,9 @@ func TestCOUI17ControlIconsParseAndRender(t *testing.T) {
 			t.Fatalf("COUI 17 SVG 图标解析失败: %s", name)
 		}
 		// 逐个图标单独渲染并校验可见像素数，彻底拦截 stroke-only 或不兼容语法导致的隐形图标
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(32).Height(32).Background(Col(0xFFFFFF))
-			Icon(c, name, 4, 4, 24, 0x000000)
+		tt := ui.NewTester(func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(32), s.Height(32), s.Background(Col(0xFFFFFF)))
+			Icon(name, 4, 4, 24, 0x000000)
 		}, 32, 32)
 		tt.Frame()
 		img := tt.Image()
@@ -52,9 +53,9 @@ func TestCOUI17ControlIconsParseAndRender(t *testing.T) {
 
 	custom := []string{"overview", "island", "plus", "mail", "water", "stand"}
 	for _, name := range custom {
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(32).Height(32).Background(Col(0xFFFFFF))
-			icon60(c, name, 4, 4, 24, 0x000000)
+		tt := ui.NewTester(func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(32), s.Height(32), s.Background(Col(0xFFFFFF)))
+			icon60(name, 4, 4, 24, 0x000000)
 		}, 32, 32)
 		tt.Frame()
 		img := tt.Image()

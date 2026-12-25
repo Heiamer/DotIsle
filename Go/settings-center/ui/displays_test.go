@@ -34,7 +34,7 @@ func TestIslandDisplayPickerSendsNativeSettingImmediately(t *testing.T) {
 		command = name
 		setting = value.(map[string]any)
 	}}
-	tt := ui.NewTester(func(c *ui.Context) { app.islandDisplayPicker(c, 20, 20, 210, 36) }, 640, 480)
+	tt := ui.NewTester(func() { app.islandDisplayPicker(20, 20, 210, 36) }, 640, 480)
 	if err := tt.Click("显示器 · 主显示器（默认）"); err != nil {
 		t.Fatal(err)
 	}

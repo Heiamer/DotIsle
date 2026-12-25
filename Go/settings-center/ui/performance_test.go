@@ -28,11 +28,11 @@ func TestInteractionProfile(t *testing.T) {
 		a.State["todos"], a.State["notificationHistory"] = todos, history
 		builds := 0
 		buildTime := time.Duration(0)
-		tt := ui.NewTester(func(c *ui.Context) { start := time.Now(); a.View(c); buildTime += time.Since(start); builds++ }, 1200, 800)
+		tt := ui.NewTester(func() { start := time.Now(); a.View(); buildTime += time.Since(start); builds++ }, 1200, 800)
 		builds, buildTime = 0, 0
 		start := time.Now()
 		for i := 0; i < 20; i++ {
-			tt.Scroll(800, 500, 0, 24)
+			tt.Scroll(ui.Point{X: 800, Y: 500}, 0, 24)
 			tt.Frame()
 		}
 		if builds == 0 {

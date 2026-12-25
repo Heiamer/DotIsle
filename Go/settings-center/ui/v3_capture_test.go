@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"dotisle/settings/prefs"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -218,13 +219,14 @@ func TestV3SurfaceCaptures(t *testing.T) {
 					focusUI.mode = index
 				}
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				var phase int
 				if _, err := fmt.Sscanf(tc.variant, "phase-%d", &phase); err == nil {
 					deckLastInput = c.Now()
 				}
-				a.View(c)
-			}, tc.width, tc.height)
+				a.View()
+			}, float32(tc.width), float32(tc.height))
 			tt.Frame()
 			tt.Frame()
 			if tc.scroll > 0 {
@@ -232,7 +234,7 @@ func TestV3SurfaceCaptures(t *testing.T) {
 				if tc.scroll == 2 {
 					amount = 100000
 				}
-				tt.Scroll(float32(tc.width-100), 400, 0, amount)
+				tt.Scroll(ui.Point{X: float32(tc.width - 100), Y: 400}, 0, amount)
 				tt.Frame()
 				tt.Frame()
 			}
@@ -281,21 +283,25 @@ func TestWidgetExamplesCaptures(t *testing.T) {
 		t.Run(size, func(t *testing.T) {
 			a := newTestApp(t)
 			preview := a.widgetGalleryExamples(time.Now())
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
 				a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 				preview.Palette = a.Palette
-				ui.Box(c).Absolute().Fill().Background(Col(a.Palette.Scheme.Surface))
+				// TODO(mygo 1.0): .Background(Col(a.Palette.Scheme.Surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(a.Palette.Scheme.Surface)))
+				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for i, entry := range widgetKindLabels {
 					x, y := float32(i%3)*390+12, float32(i/3)*226+12
 					dims := widgetDims(size)
 					scale := float32(168 / dims[1])
 					w, h := float32(dims[0])*scale, float32(dims[1])*scale
-					ui.Box(c).Key(entry.kind).Absolute().Left(x).Top(y).Width(370).Height(210).Children(func() {
-						preview.widgetPreview(c, &a.Palette, entry.kind, size, 0, (370-w)/2, 0, w, h)
-						Label(c, entry.label+" · "+size, 12, 184, 12, a.Palette.Scheme.OnSurface, true, 346)
+					// TODO(mygo 1.0): .Left(x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Top(y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Key(entry.kind).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(370), s.Height(210)).Children(func() {
+						preview.widgetPreview(&a.Palette, entry.kind, size, 0, (370-w)/2, 0, w, h)
+						Label(entry.label+" · "+size, 12, 184, 12, a.Palette.Scheme.OnSurface, true, 346)
 					})
 				}
-			}, 1180, ((len(widgetKindLabels)+2)/3)*226+12)
+			}, 1180, float32(((len(widgetKindLabels)+2)/3)*226+12))
 			tt.Frame()
 			f, err := os.Create(filepath.Join(output, "widget-examples-"+size+".png"))
 			if err != nil {

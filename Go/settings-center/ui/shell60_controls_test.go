@@ -12,6 +12,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -316,7 +317,7 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 		}
 		return map[string]any{"success": true}, nil
 	}
-	tt.ClickAt(devToggle.Bounds.X+devToggle.Bounds.W/2, devToggle.Bounds.Y+devToggle.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: devToggle.Bounds.X + devToggle.Bounds.W/2, Y: devToggle.Bounds.Y + devToggle.Bounds.H/2})
 	tt.Frame()
 	if a.islandDraft.modules["devices"] == before {
 		t.Fatalf("clicking devices toggle did not flip draft state (remained %v)", before)
@@ -611,7 +612,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 2d. Widgets page scrolled to gallery cards (Y=1080, desktop_apple.go):
 			//     verify enabled card "添加到桌面" buttons render tok.blue/tok.onBlue with WCAG text
 			//     contrast (>= 4.5:1 / >= 7.0:1) and opaque border in HighContrast mode.
-			a.Scroll[PageWidgets].Y = 1080
+			a.Scroll[PageWidgets].ScrollTo(0, 1080)
 			ttWidgets.Frame()
 			ttWidgets.Frame()
 			assertNoView60Panic(t, beforePanics)
@@ -648,10 +649,11 @@ func TestRenderedControlsContrast60(t *testing.T) {
 
 			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
 			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.
-			ttSwitch := ui.NewTester(func(c *ui.Context) {
-				root := ui.Box(c).Fill().Background(Col(tok.surface))
+			ttSwitch := ui.NewTester(func() {
+				// TODO(mygo 1.0): .Background(Col(tok.surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				root := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(tok.surface)))
 				root.Children(func() {
-					persistentSwitchRow60(c, &tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
+					persistentSwitchRow60(&tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
 				})
 			}, 460, 96)
 			ttSwitch.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
@@ -697,8 +699,8 @@ func TestCaptionButtons60OmitsMaximize(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60 = true
 	tok := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.captionButtons60(c, &tok, 1220)
+	tt := ui.NewTester(func() {
+		a.captionButtons60(&tok, 1220)
 	}, 1220, 64)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -728,8 +730,8 @@ func TestIslandModules60NativeToggleMapping(t *testing.T) {
 
 	a := applyTestApp60(t)
 	tok := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.islandModules60(c, &tok, 0, 0, 440, 380)
+	tt := ui.NewTester(func() {
+		a.islandModules60(&tok, 0, 0, 440, 380)
 	}, 460, 400)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -761,8 +763,8 @@ func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
 
 	// 1. Custom wallpaper section must return immediately without rendering controls.
 	var bgEndY float32
-	ttBg := ui.NewTester(func(c *ui.Context) {
-		bgEndY = a.backgroundSettingsBody(c, &a.Palette, 0, 20, 680)
+	ttBg := ui.NewTester(func() {
+		bgEndY = a.backgroundSettingsBody(&a.Palette, 0, 20, 680)
 	}, 720, 600)
 	ttBg.SetPreferences(ui.Preferences{ReduceMotion: true})
 	ttBg.Frame()
@@ -777,8 +779,8 @@ func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
 	}
 
 	// 2. Window settings must omit FontScope chips while keeping working IslandFontFamily picker.
-	ttWin := ui.NewTester(func(c *ui.Context) {
-		a.windowBody(c, &a.Palette, 0, 0, 680)
+	ttWin := ui.NewTester(func() {
+		a.windowBody(&a.Palette, 0, 0, 680)
 	}, 720, 1800)
 	ttWin.SetPreferences(ui.Preferences{ReduceMotion: true})
 	ttWin.Frame()

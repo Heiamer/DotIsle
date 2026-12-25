@@ -35,7 +35,7 @@ func TestQuotaRules60UnavailableAndInert(t *testing.T) {
 	before := a.toast
 	// 点击原左下方区域不得触发任何提示或写入配置。
 	for _, y := range []float32{459, 514, 569} {
-		tt.ClickAt(504, y)
+		tt.ClickAt(ui.Point{X: 504, Y: y})
 		tt.Frame()
 	}
 	if a.toast != before {

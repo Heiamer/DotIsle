@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dotisle/settings/island"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -184,7 +185,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	})
 }
 
-func (a *App) widgetEditorView(c *ui.Context) {
+func (a *App) widgetEditorView() {
 	e, p := a.widgetEditor, &a.Palette
 	s := &p.Scheme
 	open := true
@@ -195,35 +196,42 @@ func (a *App) widgetEditorView(c *ui.Context) {
 	}
 	height += 78
 	errorTop += 78
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .4))
-		panel.Width(560).Height(height)
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .4)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(560)).Style(style.Height(height))
 		if e.kind == "appFolder" {
 			setupDialogStyle(&panel, p)
 		} else {
 			overlayStyle(&panel, p)
 		}
 		panel.Children(func() {
-			Label(c, "编辑"+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
-			a.dialogField(c, p, 28, 78, 504, "标题", &e.title, 60)
+			Label("编辑"+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
+			a.dialogField(p, 28, 78, 504, "标题", &e.title, 60)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if e.field == "text" {
-				field := ui.Box(c).Absolute().Left(28).Top(158).Width(504).Height(122)
+				field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(158), style.Width(504), style.Height(122))
 				surfaceStyle(&field, p, s.Container, FieldRadius)
-				Label(c, e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
-				ui.TextAreaBase(c, &e.value).Absolute().Left(42).Top(190).Width(476).Height(78).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).MaxLength(e.limit)
+				Label(e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
+				valSig := ui.NewSignal(e.value)
+				ui.Effect(func() { e.value = valSig.Get() })
+				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
 			} else if e.field != "" {
-				a.dialogField(c, p, 28, configTop, 504, e.label, &e.value, e.limit)
+				a.dialogField(p, 28, configTop, 504, e.label, &e.value, e.limit)
 			}
 			if e.kind == "appFolder" {
-				a.appFolderEditorFields(c, p, e, configTop+dialogFieldHeight+14)
+				a.appFolderEditorFields(p, e, configTop+dialogFieldHeight+14)
 			}
-			a.dialogField(c, p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
-			a.dialogField(c, p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
+			a.dialogField(p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
+			a.dialogField(p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
 			if e.err != "" {
-				Label(c, e.err, 28, errorTop, 12, s.Error, false, 504)
+				Label(e.err, 28, errorTop, 12, s.Error, false, 504)
 			}
-			Button(c, p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, func() { open = false })
-			Button(c, p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
+			Button(p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, func() { open = false })
+			Button(p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
 		})
 	})
 	if !open && !e.saving {

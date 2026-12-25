@@ -53,7 +53,7 @@ func verifyDesign(output, data, cover string, coverage *[]map[string]any) error 
 		a.overview.loaded, a.overview.config = true, prefs.DefaultOverview()
 		a.overview.config.View = "scroll"
 		deckPos, deckTarget, deckSpringIdle = 0, 0, true
-		tt := ui.NewTester(func(c *ui.Context) { deckLastInput = c.Now(); a.View(c) }, WindowW, WindowH)
+		tt := ui.NewTester(func() { c := ui.Current(); deckLastInput = c.Now(); a.View() }, WindowW, WindowH)
 		var bounds ui.Rect
 		for i, key := range a.scrollPages() {
 			a.deckTo(float64(i)*deckStep, true)
@@ -87,6 +87,7 @@ func verifyDesign(output, data, cover string, coverage *[]map[string]any) error 
 		}
 		for tab := 0; tab < 5; tab++ {
 			a.musicEditor.Tab = tab
+			// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 			a.musicEditor.Scroll = ui.ScrollState{}
 			tt.Frame()
 			tt.Frame()

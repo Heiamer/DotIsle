@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dotisle/settings/prefs"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 )
@@ -108,7 +109,7 @@ func (a *App) wallpaperPixelCap() (int, int) {
 // paintBackground fills the surface below the titlebar with the wallpaper
 // (background.rs paint): opacity layer, Contain/Cover fit, brightness overlay and
 // the top veil. Called inside the root's children, before the titlebar.
-func (a *App) paintBackground(c *ui.Context, w, h float32) {
+func (a *App) paintBackground(w, h float32) {
 	bg := a.backgroundSlot()
 	bmp, _ := a.wallpaper()
 	if bmp == nil {
@@ -119,17 +120,20 @@ func (a *App) paintBackground(c *ui.Context, w, h float32) {
 	regionH := h - rTop
 
 	// One translucent layer carries the opacity; the image fits inside it.
-	layer := ui.Box(c).Absolute().Left(0).Top(rTop).Width(w).Height(regionH).
-		Opacity(float32(bg.Opacity))
+	// TODO(mygo 1.0): .Opacity(float32(bg.Opacity)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	layer := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(rTop), style.Width(w), style.Height(regionH), style.Opacity(float32(bg.Opacity)))
 	layer.Children(func() {
-		ui.Image(c, bmp).Fill().Fit(fitOf(bg.Mode))
+		ui.Image(bmp).Fit(fitOf(bg.Mode)).Style(style.Width(style.Fill), style.Height(style.Fill))
 		// Brightness dims with black and lifts with white (background.rs). The overlay
 		// must be absolute: a Fill child after the image would be laid out below it,
 		// outside the layer, and the slider would do nothing.
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if bg.Brightness < 1 {
-			ui.Box(c).Absolute().Fill().Background(AlphaCol(0x000000, 1-bg.Brightness))
+			// TODO(mygo 1.0): .Background(AlphaCol(0x000000, 1-bg.Brightness)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(AlphaCol(0x000000, 1-bg.Brightness)))
 		} else if bg.Brightness > 1 {
-			ui.Box(c).Absolute().Fill().Background(AlphaCol(0xFFFFFF, bg.Brightness-1))
+			// TODO(mygo 1.0): .Background(AlphaCol(0xFFFFFF, bg.Brightness-1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(AlphaCol(0xFFFFFF, bg.Brightness-1)))
 		}
 	})
 
@@ -143,7 +147,9 @@ func (a *App) paintBackground(c *ui.Context, w, h float32) {
 	if fadeEnd <= fadeStart {
 		return
 	}
-	ui.Box(c).Absolute().Left(0).Top(rTop + fadeStart).Width(w).Height(fadeEnd - fadeStart).
+	// TODO(mygo 1.0): .Top(rTop + fadeStart) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Height(fadeEnd - fadeStart) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(rTop+fadeStart), style.Width(w), style.Height(fadeEnd-fadeStart)).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			pc.FillGradient(r, ui.LinearGradient{
 				From:  AlphaCol(s.Surface, 0.9),

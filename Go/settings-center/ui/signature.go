@@ -3,6 +3,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 	"math"
@@ -250,10 +251,11 @@ func (a *App) resetOpeningLight() {
 	a.openingLightValid = false
 }
 
-func (a *App) paintOpeningLight(c *ui.Context, w, h float32, t float64, reduced bool) {
-	if reduced || opticalReduced(c, &a.Palette) || w <= 0 || h <= 0 {
+func (a *App) paintOpeningLight(w, h float32, t float64, reduced bool) {
+	if reduced || opticalReduced(&a.Palette) || w <= 0 || h <= 0 {
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.openingCanvas == nil {
 		a.openingCanvas = ui.NewCanvas(openingLightW, openingLightH)
 		a.openingLightValid = false
@@ -277,7 +279,7 @@ func (a *App) paintOpeningLight(c *ui.Context, w, h float32, t float64, reduced 
 	baseRGB := rgbVec3(baseCol)
 	accentRGB := rgbVec3(accentCol)
 
-	ui.Box(c).Absolute().Left(0).Top(0).Width(w).Height(h).IgnoreInput(true).
+	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(w), s.Height(h)).IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			if needRedraw {
 				a.openingCanvas.Draw(pc, func(cp *ui.Painter) {
@@ -321,9 +323,9 @@ func sigPrismGradientStops(center float64, dark bool, env float64) []ui.Gradient
 		{center + 0.09, warmRGB, warmA},
 		{center + 0.17, warmRGB, 0},
 	}
-	sampleAt := func(x float64) ui.Color {
+	sampleAt := func(x float64) s.Color {
 		if x <= pts[0].at || x >= pts[len(pts)-1].at {
-			return ui.Transparent
+			return s.Transparent
 		}
 		for i := 0; i < len(pts)-1; i++ {
 			a, b := pts[i], pts[i+1]
@@ -338,7 +340,7 @@ func sigPrismGradientStops(center float64, dark bool, env float64) []ui.Gradient
 				return AlphaCol(rgb, al)
 			}
 		}
-		return ui.Transparent
+		return s.Transparent
 	}
 	stops := []ui.GradientStop{{Color: sampleAt(0), At: 0}}
 	for _, p := range pts {
@@ -350,7 +352,7 @@ func sigPrismGradientStops(center float64, dark bool, env float64) []ui.Gradient
 	return stops
 }
 
-func sigDrawStarGlint(pc *ui.Painter, cx, cy, arm, rotRad float32, c ui.Color) {
+func sigDrawStarGlint(pc *ui.Painter, cx, cy, arm, rotRad float32, c s.Color) {
 	waist := arm * 0.13
 	cosR := float32(math.Cos(float64(rotRad)))
 	sinR := float32(math.Sin(float64(rotRad)))
@@ -445,9 +447,9 @@ func wordmarkBuild() {
 		}
 	})
 }
-func drawWordmark(c *ui.Context, x, y, w, h float32, rgb uint32) {
+func drawWordmark(x, y, w, h float32, rgb uint32) {
 	wordmarkBuild()
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Label("Dotisle Rossela 字标").IgnoreInput(true).
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).Label("Dotisle Rossela 字标").IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			scale := min(r.W/signatureWidth, r.H/signatureHeight)
 			tr := func(pt sigPoint) (float32, float32) {
@@ -458,13 +460,13 @@ func drawWordmark(c *ui.Context, x, y, w, h float32, rgb uint32) {
 			}
 		})
 }
-func (a *App) drawSignature(c *ui.Context, x, y, w, h float32, elapsed float64, reduced bool) {
+func (a *App) drawSignature(x, y, w, h float32, elapsed float64, reduced bool) {
 	_, alpha := sigInk(elapsed, reduced)
 	if elapsed < 0 || alpha <= 0 {
 		return
 	}
 	if reduced || a.Palette.HighContrast {
-		drawWordmark(c, x, y, w, h, a.Palette.Scheme.OnSurface)
+		drawWordmark(x, y, w, h, a.Palette.Scheme.OnSurface)
 		return
 	}
 	wordmarkBuild()
@@ -473,7 +475,7 @@ func (a *App) drawSignature(c *ui.Context, x, y, w, h float32, elapsed float64, 
 	inkRGB := a.Palette.Scheme.OnSurface
 	dark := a.Palette.Dark
 
-	ui.Box(c).Absolute().Left(x - pad).Top(y - pad).Width(w + pad*2).Height(h + pad*2).Label("Dotisle Rossela 字标").IgnoreInput(true).
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x-pad), s.Top(y-pad), s.Width(w+pad*2), s.Height(h+pad*2)).Label("Dotisle Rossela 字标").IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			baseScale := float64(min(w/signatureWidth, h/signatureHeight))
 			cx0 := float64(r.X + r.W/2)

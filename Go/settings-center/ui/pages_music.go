@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -469,13 +470,13 @@ func (a *App) mediaCommand(action string) {
 }
 
 // musicPage mirrors views.rs fn music at Original geometry.
-func (a *App) musicPage(c *ui.Context, x, y, w float32) {
+func (a *App) musicPage(x, y, w float32) {
 	p := &a.Palette
 	s := &p.Scheme
 	hasTrack := a.hasTrack()
 
-	Panel(c, p, x, y, w, 300, s.PrimaryContainer)
-	a.recordDisc(c, x+24, y+24, 252, 252)
+	Panel(p, x, y, w, 300, s.PrimaryContainer)
+	a.recordDisc(x+24, y+24, 252, 252)
 	px := x + 310
 	avail := w - 340
 	status := "等待播放器"
@@ -484,28 +485,28 @@ func (a *App) musicPage(c *ui.Context, x, y, w float32) {
 	} else if hasTrack {
 		status = "正在播放"
 	}
-	Label(c, status, px, y+25, 12, s.OnPrimaryContainer, true, avail)
-	Label(c, a.trackTitle(), px, y+60, 36, s.OnPrimaryContainer, true, avail)
-	Label(c, a.trackArtist(), px, y+113, 16, s.OnPrimaryContainer, false, avail)
+	Label(status, px, y+25, 12, s.OnPrimaryContainer, true, avail)
+	Label(a.trackTitle(), px, y+60, 36, s.OnPrimaryContainer, true, avail)
+	Label(a.trackArtist(), px, y+113, 16, s.OnPrimaryContainer, false, avail)
 
 	// Progress with the interpolated position; the knob previews the drag and
 	// commits the absolute-second seek on release.
 	fraction, duration := a.mediaFraction()
-	Seekbar(c, p, "播放进度", px, y+164, avail, 28, fraction,
+	Seekbar(p, "播放进度", px, y+164, avail, 28, fraction,
 		hasTrack && stateBool(a.State, "canSeek"), func(f float64) {
 			a.seekTo(f, duration)
 		})
-	a.playerControls(c, px+avail/2-88, y+218, true)
+	a.playerControls(px+avail/2-88, y+218, true)
 
 	body := float32(320)
 	if hasTrack && !stateBool(a.State, "canSeek") {
 		statusText := stateString(a.State, "播放器尚未提供静默进度通道", "seekStatus")
-		Panel(c, p, x, y+body, w, 64, s.Container)
-		Label(c, "播放进度", x+24, y+body+12, 15, s.OnSurface, true, 200)
-		Label(c, statusText, x+24, y+body+38, 12, s.OnSurfaceVariant, false, w-280)
+		Panel(p, x, y+body, w, 64, s.Container)
+		Label("播放进度", x+24, y+body+12, 15, s.OnSurface, true, 200)
+		Label(statusText, x+24, y+body+38, 12, s.OnSurfaceVariant, false, w-280)
 		if src := stateString(a.State, "", "player"); equalFold(src, "cloudmusic.exe") &&
 			statusText == "播放器尚未提供静默进度通道" {
-			Button(c, p, "查看连接状态", x+w-216, y+body+10, 192, 44,
+			Button(p, "查看连接状态", x+w-216, y+body+10, 192, 44,
 				"查看连接状态", "", true, true, func() {
 					a.command("neteaseEnableSilent", nil)
 				})
@@ -514,37 +515,38 @@ func (a *App) musicPage(c *ui.Context, x, y, w float32) {
 	}
 
 	// Lyric card with the word-scan highlight clip and translation.
-	Panel(c, p, x, y+body, w, 194, s.Container)
-	Label(c, "歌词", x+26, y+body+22, 13, s.OnSurfaceVariant, true, 100)
+	Panel(p, x, y+body, w, 194, s.Container)
+	Label("歌词", x+26, y+body+22, 13, s.OnSurfaceVariant, true, 100)
 	line := stateString(a.lyricFrame(), "把耳朵交给音乐，把此刻留给自己。", "currentLine")
-	Label(c, line, x+26, y+body+56, 28, s.OnSurface, true, w-52)
+	Label(line, x+26, y+body+56, 28, s.OnSurface, true, w-52)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.Prefs.WordHighlight && hasTrack {
 		scan, _ := stateFloat(a.lyricFrame(), "wordScanProgress")
 		if scan > 0 {
-			ui.Box(c).Absolute().Left(x + 26).Top(y + body + 54).
-				Width(float32(float64(w-52) * scan)).Height(45).Clip().Children(func() {
-				ui.Text(c, line).FontSize(28).FixedLineHeight(LineHeight(28)).
-					TextColor(Col(s.Primary)).FontWeight(500).SingleLine()
+			// TODO(mygo 1.0): .Width(float32(float64(w-52) * scan)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(x+26), style.Top(y+body+54), style.Width(float32(float64(w-52)*scan)), style.Height(45), style.Overflow(style.Clip)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(line).Style(style.FontSize(28), style.FixedLineHeight(LineHeight(28)), style.TextColor(Col(s.Primary)), style.FontWeight(500), style.SingleLine(true))
 			})
 		}
 	}
 	if a.Prefs.Translation {
-		Label(c, stateString(a.lyricFrame(), "", "currentTranslation"),
+		Label(stateString(a.lyricFrame(), "", "currentTranslation"),
 			x+28, y+body+105, 14, s.OnSurfaceVariant, false, w-56)
 	}
-	Label(c, stateString(a.lyricFrame(), "歌词会在歌曲播放后自动匹配", "nextLine"),
+	Label(stateString(a.lyricFrame(), "歌词会在歌曲播放后自动匹配", "nextLine"),
 		x+28, y+body+147, 18, s.OnSurfaceVariant, false, w-56)
 
 	// Offset card: ±100 ms lyric sync (Action::Offset).
 	oy := y + body + 214
-	Panel(c, p, x, oy, w, 72, s.High)
-	Label(c, "歌词同步", x+24, oy+13, 15, s.OnSurface, true, 200)
-	Label(c, "向左提前，向右延后 · 每次 100 ms", x+24, oy+39, 12, s.OnSurfaceVariant, false, w-300)
-	IconButton(c, p, "歌词提前 100 毫秒", x+w-238, oy+14, 44, 44, "arrow_back", false, true, func() {
+	Panel(p, x, oy, w, 72, s.High)
+	Label("歌词同步", x+24, oy+13, 15, s.OnSurface, true, 200)
+	Label("向左提前，向右延后 · 每次 100 ms", x+24, oy+39, 12, s.OnSurfaceVariant, false, w-300)
+	IconButton(p, "歌词提前 100 毫秒", x+w-238, oy+14, 44, 44, "arrow_back", false, true, func() {
 		a.shiftOffset(-100)
 	})
-	CenteredText(c, formatOffset(a.Prefs.OffsetMs), x+w-187, oy+14, 120, 44, 15, s.Primary, true)
-	IconButton(c, p, "歌词延后 100 毫秒", x+w-60, oy+14, 44, 44, "arrow_forward", false, true, func() {
+	CenteredText(formatOffset(a.Prefs.OffsetMs), x+w-187, oy+14, 120, 44, 15, s.Primary, true)
+	IconButton(p, "歌词延后 100 毫秒", x+w-60, oy+14, 44, 44, "arrow_forward", false, true, func() {
 		a.shiftOffset(100)
 	})
 }
@@ -614,20 +616,25 @@ func equalFold(a, b string) bool {
 }
 
 // recordDisc is views.rs record: the 15px-radius cover, or the tonal placeholder.
-func (a *App) recordDisc(c *ui.Context, x, y, w, h float32) {
+func (a *App) recordDisc(x, y, w, h float32) {
 	p := &a.Palette
 	s := &p.Scheme
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bmp := a.coverBitmap(); bmp != nil {
-		ui.Image(c, bmp).Absolute().Left(x).Top(y).Width(w).Height(h).
-			Fit(ui.Cover).Radius(15)
+		ui.Image(bmp).
+			Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(15))
 		return
 	}
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Radius(15).Background(Col(s.SecondaryContainer)).Children(func() {
+	// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(15), style.Background(Col(s.SecondaryContainer))).Children(func() {
 		size := float32(float64(minF(w, h)) * 0.32)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if svg := Symbol("music_note"); svg != nil {
-			ui.Icon(c, svg).FontSize(size).TextColor(Col(s.OnSurfaceVariant)).
-				Absolute().Left((w - size) / 2).Top((h - size) / 2)
+			// TODO(mygo 1.0): .FontSize(size) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextColor(Col(s.OnSurfaceVariant)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Left((w - size) / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top((h - size) / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(svg).Style(style.FontSize(size), style.TextColor(Col(s.OnSurfaceVariant)), style.Position(style.Absolute), style.Left((w-size)/2), style.Top((h-size)/2))
 		}
 	})
 }
@@ -640,7 +647,7 @@ func minF(a, b float32) float32 {
 }
 
 // playerControls is views.rs player_controls: Reef transport at 64px play.
-func (a *App) playerControls(c *ui.Context, x, y float32, large bool) {
+func (a *App) playerControls(x, y float32, large bool) {
 	p := &a.Palette
 	s := &p.Scheme
 	playing := stateBool(a.State, "isPlaying")
@@ -653,17 +660,20 @@ func (a *App) playerControls(c *ui.Context, x, y float32, large bool) {
 	enabled := hasTrack
 
 	// Prev (Reef: bare icon).
-	prev := ui.ButtonBase(c).Absolute().Left(x).Top(y + pad).Width(44).Height(44).
-		Justify(ui.Center).AlignItems(ui.Center).Radius(22).Label("上一首")
+	// TODO(mygo 1.0): .Top(y + pad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	prev := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+pad), style.Width(44), style.Height(44), style.Justify(style.Center), style.Align(style.Center), style.Radius(22)).Label("上一首")
 	if !enabled {
 		prev.Disabled(true)
 	}
-	hoverLayer(&prev, ui.Transparent, s.OnSurface, enabled)
-	if enabled && prev.Clicked() {
-		a.mediaCommand("previous")
-	}
+	hoverLayer(&prev, style.Transparent, s.OnSurface, enabled)
+	prev.OnClick(func() {
+		if enabled {
+			a.mediaCommand("previous")
+		}
+	})
 	prev.Children(func() {
-		ui.Icon(c, Symbol("skip_previous")).FontSize(22).TextColor(Col(s.OnSurface))
+		// TODO(mygo 1.0): .TextColor(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(Symbol("skip_previous")).Style(style.FontSize(22), style.TextColor(Col(s.OnSurface)))
 	})
 
 	// Play/pause (Reef: accent fill, radius morphs square while playing).
@@ -677,32 +687,37 @@ func (a *App) playerControls(c *ui.Context, x, y float32, large bool) {
 	if playing {
 		radius = size * 0.28
 	}
-	play := ui.ButtonBase(c).Absolute().Left(x + 56).Top(y).Width(size).Height(size).
-		Justify(ui.Center).AlignItems(ui.Center).Radius(radius).
-		Background(Col(s.Primary)).Label(map[bool]string{true: "暂停播放", false: "开始播放"}[playing])
+	// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	play := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+56), style.Top(y), style.Width(size), style.Height(size), style.Justify(style.Center), style.Align(style.Center), style.Radius(radius), style.Background(Col(s.Primary))).Label(map[bool]string{true: "暂停播放", false: "开始播放"}[playing])
 	if !enabled {
 		play.Disabled(true)
 	}
 	hoverLayer(&play, Col(s.Primary), s.OnPrimary, enabled)
-	if enabled && play.Clicked() {
-		a.mediaCommand("toggle")
-	}
+	play.OnClick(func() {
+		if enabled {
+			a.mediaCommand("toggle")
+		}
+	})
 	play.Children(func() {
-		ui.Icon(c, Symbol(playGlyph)).FontSize(24).TextColor(Col(s.OnPrimary))
+		// TODO(mygo 1.0): .TextColor(Col(s.OnPrimary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(Symbol(playGlyph)).Style(style.FontSize(24), style.TextColor(Col(s.OnPrimary)))
 	})
 
 	// Next (Reef: bare icon).
-	next := ui.ButtonBase(c).Absolute().Left(x + size + 68).Top(y + pad).Width(44).Height(44).
-		Justify(ui.Center).AlignItems(ui.Center).Radius(22).Label("下一首")
+	// TODO(mygo 1.0): .Top(y + pad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	next := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+size+68), style.Top(y+pad), style.Width(44), style.Height(44), style.Justify(style.Center), style.Align(style.Center), style.Radius(22)).Label("下一首")
 	if !enabled {
 		next.Disabled(true)
 	}
-	hoverLayer(&next, ui.Transparent, s.OnSurface, enabled)
-	if enabled && next.Clicked() {
-		a.mediaCommand("next")
-	}
+	hoverLayer(&next, style.Transparent, s.OnSurface, enabled)
+	next.OnClick(func() {
+		if enabled {
+			a.mediaCommand("next")
+		}
+	})
 	next.Children(func() {
-		ui.Icon(c, Symbol("skip_next")).FontSize(22).TextColor(Col(s.OnSurface))
+		// TODO(mygo 1.0): .TextColor(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(Symbol("skip_next")).Style(style.FontSize(22), style.TextColor(Col(s.OnSurface)))
 	})
 }
 

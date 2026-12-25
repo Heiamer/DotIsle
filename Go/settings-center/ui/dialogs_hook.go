@@ -11,6 +11,7 @@ import (
 
 	"dotisle/settings/island"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -133,63 +134,63 @@ func (a *App) pickModuleDLL(id string) {
 
 // dialogViews renders whichever modal the page layer requested. Call from the root
 // after the page content so dialogs paint on top.
-func (a *App) dialogViews(c *ui.Context, w, h float32) {
+func (a *App) dialogViews(w, h float32) {
 	if a.gestureTutorial != nil && a.gestureTutorial.mandatory {
-		a.gestureTutorialView(c, w, h)
+		a.gestureTutorialView(w, h)
 		return
 	}
 	if a.wechatWarning != nil {
-		a.wechatWarningView(c, w, h)
+		a.wechatWarningView(w, h)
 		return
 	}
 	if a.backup.confirmResetOpen {
-		a.factoryResetDialog(c, w, h)
+		a.factoryResetDialog(w, h)
 		return
 	}
 	a.considerInstalledNotes()
 	if a.showSponsorDialog {
-		a.sponsorDialogView(c, w, h)
+		a.sponsorDialogView(w, h)
 		return
 	}
 	if a.updateNotes != nil {
-		a.updateNotesView(c, w, h)
+		a.updateNotesView(w, h)
 		return
 	}
 	if a.quotaSources.open {
-		a.quotaSourcesDialog(c)
+		a.quotaSourcesDialog()
 		return
 	}
 	if a.mailOpen {
-		a.mailDialog(c)
+		a.mailDialog()
 		return
 	}
 	a.maybePromptCity()
 	if a.cityPrompt != nil {
-		a.cityPromptView(c)
+		a.cityPromptView()
 		return
 	}
 	if a.picker != nil {
-		a.colorPickerView(c, w, h)
+		a.colorPickerView(w, h)
 	}
 	if a.showRuleDialog {
-		a.ruleDialog(c, w, h, a.ruleEditID)
+		a.ruleDialog(w, h, a.ruleEditID)
 	}
 	if a.showQuickReminder {
-		a.quickReminderDialog(c, w, h)
+		a.quickReminderDialog(w, h)
 	}
 	if a.widgetEditor != nil {
-		a.widgetEditorView(c)
+		a.widgetEditorView()
 	}
 	if a.overviewEditor != nil {
-		a.overviewEditorView(c)
+		a.overviewEditorView()
 	}
 	if a.todoDialog {
-		a.todoDialogView(c, w, h)
+		a.todoDialogView(w, h)
 	}
 	if a.fontPicker != nil {
-		a.fontPickerView(c, w, h)
+		a.fontPickerView(w, h)
 	}
-	a.gestureTutorialView(c, w, h)
+	a.gestureTutorialView(w, h)
 }
 
 // StartSignature marks the wordmark cover start (called once on window ready).
@@ -205,7 +206,8 @@ func (a *App) StartSignature() {
 // The viewport is built even when the message just expired: MyGo keeps a
 // toast for four seconds, and handing it back to the default look in that
 // last second showed the black block again.
-func (a *App) toastView(c *ui.Context, p *Palette) {
+func (a *App) toastView(p *Palette) {
+	c := ui.Current()
 	if a.toast != "" {
 		if time.Since(a.toastAt) > 3*time.Second {
 			c.CloseToast(a.toast)
@@ -215,17 +217,20 @@ func (a *App) toastView(c *ui.Context, p *Palette) {
 		}
 	}
 	s := &p.Scheme
-	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Bottom(26).AlignItems(ui.Center).Gap(8)
-		for _, t := range toasts {
-			parts := ui.ToastBase(c, t)
-			box := parts.Root.Padding(10, 16).Radius(14).
-				Background(Col(s.Container)).Border(1, Col(s.OutlineVariant)).
-				Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
-			box.Children(func() {
-				ui.Text(c, t.Title).Font(UIFont).FontSize(13).TextColor(Col(s.OnSurface))
-			})
-		}
+	ui.ToastViewportBase(func(viewport ui.Element) {
+		viewport.Style(style.Bottom(26), style.Align(style.Center), style.Gap(8))
+	}, func(parts ui.ToastParts) {
+		box := parts.Root.Style(
+			style.Padding(10, 16),
+			style.Radius(14),
+			style.Background(Col(s.Container)),
+			style.BorderWidth(1),
+			style.BorderColor(Col(s.OutlineVariant)),
+			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}),
+		)
+		box.Children(func() {
+			ui.Text(parts.Title).Style(style.Font(UIFont), style.FontSize(13), style.TextColor(Col(s.OnSurface)))
+		})
 	})
 }
 

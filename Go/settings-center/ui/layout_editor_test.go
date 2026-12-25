@@ -51,14 +51,14 @@ func TestLayoutSlidersStayBesidePreviewAndCreateOneUndoPerGesture(t *testing.T) 
 		t.Fatal("position slider escaped inspector", preview, r)
 	}
 	before := layoutJSON(a.musicEditor.Draft)
-	tt.Press(r.X+r.W*.2, r.Y+r.H/2)
+	tt.Press(ui.Point{X: r.X + r.W*.2, Y: r.Y + r.H/2}, 0)
 	tt.Frame()
-	tt.Move(r.X+r.W*.6, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W*.6, Y: r.Y + r.H/2})
 	tt.Frame()
 	if layoutJSON(a.musicEditor.Draft) == before || len(a.musicEditor.Undo) != 0 {
 		t.Fatal("slider did not stream its draft during drag")
 	}
-	tt.Release(r.X+r.W*.6, r.Y+r.H/2)
+	tt.Release(ui.Point{X: r.X + r.W*.6, Y: r.Y + r.H/2})
 	tt.Frame()
 	if len(a.musicEditor.Undo) != 1 {
 		t.Fatal("slider created more than one undo entry", len(a.musicEditor.Undo))
@@ -74,7 +74,7 @@ func TestLayoutSlidersStayBesidePreviewAndCreateOneUndoPerGesture(t *testing.T) 
 		t.Fatal("slider ignored undo snapshot")
 	}
 	r, _ = tt.Find("布局宽度")
-	tt.ClickAt(r.X+r.W*.4, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W*.4, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a.musicEditor.Geometry[0].W == 300 {
 		t.Fatal("clicking width slider did not change geometry")
@@ -91,16 +91,16 @@ func TestMusicLayoutClickDragUndoAndRedo(t *testing.T) {
 		t.Fatal("layout element missing", tt.Texts())
 	}
 	x, y := r.X+r.W/2, r.Y+r.H/2
-	tt.ClickAt(x, y)
+	tt.ClickAt(ui.Point{X: x, Y: y})
 	tt.Frame()
 	if layoutJSON(a.musicEditor.Draft) != before || len(a.musicEditor.Undo) != 0 || a.musicEditor.Selected != 1 {
 		t.Fatal("selection changed layout or created undo history")
 	}
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	tt.Frame()
-	tt.Move(x+36, y+18)
+	tt.MoveTo(ui.Point{X: x + 36, Y: y + 18})
 	tt.Frame()
-	tt.Release(x+36, y+18)
+	tt.Release(ui.Point{X: x + 36, Y: y + 18})
 	tt.Frame()
 	after := layoutJSON(a.musicEditor.Draft)
 	if after == before || len(a.musicEditor.Undo) != 1 || !a.musicEditor.Draft.Enabled {

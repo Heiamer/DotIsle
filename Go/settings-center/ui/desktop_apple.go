@@ -10,16 +10,17 @@ import (
 
 	"dotisle/settings/desktop"
 	"dotisle/settings/themes"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
+func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
-	Label(c, "桌面组件库", x, y, 18, s.OnSurface, true, w)
-	Label(c, "选择外观和组件，添加后可在桌面右键调整大小。", x, y+34, 12, s.OnSurfaceVariant, false, w)
+	Label("桌面组件库", x, y, 18, s.OnSurface, true, w)
+	Label("选择外观和组件，添加后可在桌面右键调整大小。", x, y+34, 12, s.OnSurfaceVariant, false, w)
 	y += 76
-	y = a.widgetLibraryPanel(c, p, x, y, w) + 22
-	y = a.widgetMaterialShowcase(c, p, x, y, w) + 30
+	y = a.widgetLibraryPanel(p, x, y, w) + 22
+	y = a.widgetMaterialShowcase(p, x, y, w) + 30
 
 	entries := a.widgetLibraryEntries()
 	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
@@ -33,7 +34,7 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	if hasSelection {
 		title += " · 已选 " + widgetKindLabel(selectedKind)
 	}
-	Label(c, title, x, y, 16, s.OnSurface, true, w)
+	Label(title, x, y, 16, s.OnSurface, true, w)
 	columns := 2
 	if w < 852 {
 		columns = 1
@@ -49,10 +50,11 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	if p.HighContrast {
 		stageColor = t.inset
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(entries) == 0 {
 		// Empty search/category state: no card and no add target, never a hidden kind.
-		Panel(c, p, x, y+30, w, 92, s.Container)
-		Label(c, "没有匹配的组件", x+24, y+50, 14, s.OnSurface, true, w-48)
+		Panel(p, x, y+30, w, 92, s.Container)
+		Label("没有匹配的组件", x+24, y+50, 14, s.OnSurface, true, w-48)
 		hint := "清空搜索或切换分类以继续选择；不会自动添加任何组件。"
 		if q := strings.TrimSpace(a.widgetLibraryState().query); q != "" {
 			if len(q) > 48 {
@@ -60,10 +62,10 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			}
 			hint = fmt.Sprintf("没有中文名称或 kind 键匹配「%s」；清空搜索或切换分类后重试，不会自动添加组件。", q)
 		}
-		Label(c, hint, x+24, y+75, 11, s.OnSurfaceVariant, false, w-48)
+		Label(hint, x+24, y+75, 11, s.OnSurfaceVariant, false, w-48)
 		y += 134
 	} else {
-		Label(c, "标有「示例」的内容只用于预览。", x, y+26, 11, s.OnSurfaceVariant, false, w)
+		Label("标有「示例」的内容只用于预览。", x, y+26, 11, s.OnSurfaceVariant, false, w)
 		y += 58
 		type galleryCard struct {
 			widgetLibraryEntry
@@ -92,8 +94,12 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			if p.HighContrast {
 				cardBorder = Col(t.border)
 			}
-			ui.Box(c).Absolute().Left(xx).Top(yy).Width(cw).Height(cardH).Radius(18).
-				Background(Col(s.Container)).Border(1, cardBorder).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(xx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(yy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(cw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.Container)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(cardBorder) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy), style.Width(cw), style.Height(cardH), style.Radius(18), style.Background(Col(s.Container)), style.BorderWidth(1), style.BorderColor(cardBorder)).IgnoreInput(true)
 			// The preview stage is the explicit selection target; it keeps native proportions.
 			size := entry.size
 			dims := widgetDims(size)
@@ -104,27 +110,32 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			if v := float32(176) / float32(dims[1]); v < scale {
 				scale = v
 			}
-			stage := ui.ButtonBase(c).Key("select-" + entry.kind + ":" + size).Absolute().Left(xx + 12).Top(yy + 12).
-				Width(cw - 24).Height(184).Radius(14).Background(Col(stageColor)).Cursor(ui.CursorPointer)
+			// TODO(mygo 1.0): .Left(xx + 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(yy + 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(cw - 24) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			stage := ui.ButtonBase().Key("select-"+entry.kind+":"+size).Style(style.Position(style.Absolute), style.Left(xx+12), style.Top(yy+12), style.Width(cw-24), style.Height(184), style.Radius(14), style.Background(Col(stageColor)), style.Cursor(style.CursorPointer))
 			if selected {
-				stage.Border(2, Col(accent))
+				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+				stage.Style(style.BorderWidth(2), style.BorderColor(Col(accent)))
 			} else if p.HighContrast {
-				stage.Border(1, Col(t.border))
+				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+				stage.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
 			}
-			if stage.Clicked() {
+			stage.OnClick(func() {
 				a.setWidgetLibrarySelection(entry.kind)
 				a.setWidgetSize(entry.kind, size)
 				a.setWidgetLibraryValue("_defaultSize", size)
-			}
+			})
 			detail := fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1]))
 			stage.Children(func() {
-				if a.nativeWidgetPreview(c, entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {
+				if a.nativeWidgetPreview(entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {
 					detail += " · 示例"
 				}
 			})
-			Label(c, entry.label, xx+16, yy+209, 13, s.OnSurface, true, cw-138)
-			Label(c, detail, xx+16, yy+231, 11, s.OnSurfaceVariant, false, cw-138)
-			Button60(c.Key("add-"+entry.kind+size+"Original"), &t, "add-"+entry.kind+size+"Original",
+			Label(entry.label, xx+16, yy+209, 13, s.OnSurface, true, cw-138)
+			Label(detail, xx+16, yy+231, 11, s.OnSurfaceVariant, false, cw-138)
+			// TODO(mygo 1.0): Button60 no longer takes a context: give the key to the element it makes with .Key
+			Button60(&t, "add-"+entry.kind+size+"Original",
 				xx+cw-116, yy+215, 100, 30, "添加到桌面", "", 0, a.widgetLibraryCanAdd(true), func() {
 					a.setWidgetLibrarySelection(entry.kind)
 					a.setWidgetSize(entry.kind, size)
@@ -137,17 +148,17 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		y += float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
 	}
 	if msg := stateString(a.State, "", "desktopWidgetError"); msg != "" {
-		Label(c, msg, x, y, 12, s.Error, false, w)
+		Label(msg, x, y, 12, s.Error, false, w)
 		y += 36
 	}
-	Label(c, "已摆放组件 · "+itoa(a.widgetCount()), x, y, 18, s.OnSurface, true, w)
+	Label("已摆放组件 · "+itoa(a.widgetCount()), x, y, 18, s.OnSurface, true, w)
 	y += 48
-	return a.widgetRows(c, p, x, y, w)
+	return a.widgetRows(p, x, y, w)
 }
 
 // widgetPreviewMaterialPalette 返回组件库当前选定材质在炫彩壁纸舞台上的表面、边框与高可读文本配色。
 // 对外只提供纯黑曜石 / 纯白极简两档不透明材质。
-func (a *App) widgetPreviewMaterialPalette(base *Palette) (ui.Color, ui.Color, themes.Scheme) {
+func (a *App) widgetPreviewMaterialPalette(base *Palette) (style.Color, style.Color, themes.Scheme) {
 	mat := a.widgetLibraryMaterial()
 	scheme := base.Scheme
 	switch mat {
@@ -166,7 +177,7 @@ func (a *App) widgetPreviewMaterialPalette(base *Palette) (ui.Color, ui.Color, t
 	}
 }
 
-func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, x, y, w, h float32) {
+func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h float32) {
 	dims := widgetDims(size)
 	pw, ph := float32(dims[0]), float32(dims[1])
 	scale := w / pw
@@ -178,15 +189,24 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 	a.Palette = matPalette
 	defer func() { a.Palette = savedPalette }()
 
-	ui.Box(c).Absolute().Left(x).Top(y).Width(pw).Height(ph).TransformOrigin(0, 0).Scale(scale, scale).IgnoreInput(true).Children(func() {
+	// TODO(mygo 1.0): .Width(pw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Height(ph) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+	// TODO(mygo 1.0): a transform's origin is an attribute in 1.0 (s.Origin(x, y), fractions of the box, its center when not set)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(pw), style.Height(ph), style.Origin(0, 0), style.Scale(scale)).IgnoreInput(true).Children(func() {
 		r := overviewRect{"", 8, 8, pw - 16, ph - 16}
-		ui.Box(c).Absolute().Left(r.x).Top(r.y).Width(r.w).Height(r.h).Radius(24).
-			Background(bgCol).Border(1.2, rimCol).IgnoreInput(true)
+		// TODO(mygo 1.0): .Left(r.x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(r.y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(r.w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Height(r.h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(bgCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(rimCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(r.x), style.Top(r.y), style.Width(r.w), style.Height(r.h), style.Radius(24), style.Background(bgCol), style.BorderWidth(1.2), style.BorderColor(rimCol)).IgnoreInput(true)
 		s := &matPalette.Scheme
 		xx, yy, ww := float32(24), float32(24), pw-48
 		small, large := size == "small", size == "large"
 		if kind != "calendar" || small {
-			Label(c, kindLabel(kind), xx, yy, 12, s.OnSurfaceVariant, true, ww)
+			Label(kindLabel(kind), xx, yy, 12, s.OnSurfaceVariant, true, ww)
 		}
 		src := a.overviewWidgetSource(kind)
 		config, data := src.config, src.data
@@ -195,25 +215,25 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			if small {
 				font = 36
 			}
-			Label(c, text, xx, yy+30, font, s.OnSurface, true, ww)
-			Label(c, detail, xx, yy+95, 11, s.OnSurfaceVariant, false, ww)
+			Label(text, xx, yy+30, font, s.OnSurface, true, ww)
+			Label(detail, xx, yy+95, 11, s.OnSurfaceVariant, false, ww)
 		}
 		switch kind {
 		case "schedule":
-			a.scheduleCard(c, config, xx, yy+30, ww, ph-yy-50, small)
+			a.scheduleCard(config, xx, yy+30, ww, ph-yy-50, small)
 		case "screenTime":
-			a.screenTimeCard(c, xx, yy+30, ww, ph-yy-50, small)
+			a.screenTimeCard(xx, yy+30, ww, ph-yy-50, small)
 		case "clock":
 			now := time.Now()
 			value(now.Format("15:04"), now.Format("1月2日")+" · "+[]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()])
 		case "calendar":
 			now := time.Now()
 			if small {
-				Label(c, []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()], xx, yy+28, 13, s.Primary, true, ww)
-				Label(c, itoa(now.Day()), xx, yy+48, 58, s.OnSurface, false, ww)
+				Label([]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()], xx, yy+28, 13, s.Primary, true, ww)
+				Label(itoa(now.Day()), xx, yy+48, 58, s.OnSurface, false, ww)
 			} else {
 				ws := &widgetScheme{colors: p.Scheme}
-				a.widgetCalendar(c, ws, xx, yy, ww, ph-48, large)
+				a.widgetCalendar(ws, xx, yy, ww, ph-48, large)
 			}
 		case "todos":
 			today, _ := a.todoNow()
@@ -236,12 +256,13 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 					break
 				}
 				if small {
-					ui.Box(c).Absolute().Left(xx).Top(yy + 30).Width(4).Height(54).Radius(2).Background(Col(todoAccent(t, i))).IgnoreInput(true)
-					Label(c, t.Title, xx+12, yy+28, 15, s.OnSurface, true, ww-12)
-					Label(c, todoTimeLabel(t, today), xx+12, yy+63, 11, s.OnSurfaceVariant, false, ww-12)
+					// TODO(mygo 1.0): .Background(Col(todoAccent(t, i))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+30), style.Width(4), style.Height(54), style.Radius(2), style.Background(Col(todoAccent(t, i)))).IgnoreInput(true)
+					Label(t.Title, xx+12, yy+28, 15, s.OnSurface, true, ww-12)
+					Label(todoTimeLabel(t, today), xx+12, yy+63, 11, s.OnSurfaceVariant, false, ww-12)
 					continue
 				}
-				a.todoAgendaRow(c, t, i, xx-6, yy+27+float32(i)*55, ww+12, 49, i == 0, false)
+				a.todoAgendaRow(t, i, xx-6, yy+27+float32(i)*55, ww+12, 49, i == 0, false)
 			}
 		case "focus":
 			clock, detail, progress := "25:00", "准备开始", float64(0)
@@ -262,10 +283,10 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			} else if small {
 				cx, cy = pw-24-ring, yy-6
 			}
-			widgetCircle(c, cx, cy, ring, progress, s.Primary, s.High)
+			widgetCircle(cx, cy, ring, progress, s.Primary, s.High)
 			if large {
-				CenteredText(c, clock, cx, cy+(ring-60)/2, ring, 60, 40, s.OnSurface, true)
-				CenteredText(c, detail, xx, cy+ring+12, ww, 24, 11, s.OnSurfaceVariant, false)
+				CenteredText(clock, cx, cy+(ring-60)/2, ring, 60, 40, s.OnSurface, true)
+				CenteredText(detail, xx, cy+ring+12, ww, 24, 11, s.OnSurfaceVariant, false)
 			} else {
 				font := float32(38)
 				textW := ww - ring - 12
@@ -273,14 +294,14 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 					font, textW = 30, ww
 				}
 				clockY := yy + 23
-				Label(c, clock, xx, clockY, font, s.OnSurface, true, textW)
-				Label(c, detail, xx, clockY+LineHeight(font)+5, 10, s.OnSurfaceVariant, false, textW)
+				Label(clock, xx, clockY, font, s.OnSurface, true, textW)
+				Label(detail, xx, clockY+LineHeight(font)+5, 10, s.OnSurfaceVariant, false, textW)
 			}
 			label, icon := "开始专注", "play_arrow"
 			if ts := a.timerItems(); len(ts) > 0 && ts[0].Running {
 				label, icon = "暂停专注", "pause"
 			}
-			wButton(c, &widgetScheme{colors: p.Scheme}, xx, ph-52, ww, 30, label, icon, false)
+			wButton(&widgetScheme{colors: p.Scheme}, xx, ph-52, ww, 30, label, icon, false)
 		case "music":
 			cover := float32(60)
 			if small {
@@ -289,11 +310,13 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			if large {
 				cover = 100
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if bmp := a.coverBitmap(); bmp != nil {
-				ui.Image(c, bmp).Absolute().Left(xx).Top(yy + 27).Width(cover).Height(cover).Fit(ui.Cover).Radius(12)
+				ui.Image(bmp).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+27), style.Width(cover), style.Height(cover), style.Radius(12))
 			} else {
-				ui.Box(c).Absolute().Left(xx).Top(yy + 27).Width(cover).Height(cover).Radius(12).Background(Col(s.High))
-				Icon(c, "music_note", xx+cover/2-10, yy+27+cover/2-10, 20, s.OnSurfaceVariant)
+				// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+27), style.Width(cover), style.Height(cover), style.Radius(12), style.Background(Col(s.High)))
+				Icon("music_note", xx+cover/2-10, yy+27+cover/2-10, 20, s.OnSurfaceVariant)
 			}
 			tx, ty := xx+cover+12, yy+29
 			if small {
@@ -306,12 +329,12 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			if !a.hasTrack() {
 				title = "还没有播放音乐"
 			}
-			Label(c, title, tx, ty, 12, s.OnSurface, true, pw-tx-24)
+			Label(title, tx, ty, 12, s.OnSurface, true, pw-tx-24)
 			if !small {
-				Label(c, a.trackArtist(), tx, ty+26, 11, s.OnSurfaceVariant, false, pw-tx-24)
+				Label(a.trackArtist(), tx, ty+26, 11, s.OnSurfaceVariant, false, pw-tx-24)
 			}
 			for i, icon := range []string{"skip_previous", "play_arrow", "skip_next"} {
-				Icon(c, icon, pw/2-58+float32(i)*46, ph-43, 20, s.OnSurface)
+				Icon(icon, pw/2-58+float32(i)*46, ph-43, 20, s.OnSurface)
 			}
 		case "system":
 			m := a.widgetSystemMetrics()
@@ -324,18 +347,18 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				if small {
 					x, y, cw = xx, yy+28+float32(i)*50, ww
 				}
-				Label(c, row.name, x, y, 11, s.OnSurfaceVariant, false, cw)
+				Label(row.name, x, y, 11, s.OnSurfaceVariant, false, cw)
 				text := "—"
 				if row.ok {
 					text = fmt.Sprintf("%.0f%%", row.v)
 				}
-				Label(c, text, x, y+19, 25, s.OnSurface, true, cw)
+				Label(text, x, y+19, 25, s.OnSurface, true, cw)
 			}
 		case "wireless":
 			devices := a.wirelessBatteries()
 			if len(devices) == 0 {
-				Icon(c, "headphones", xx, yy+34, 28, s.OnSurfaceVariant)
-				Label(c, "暂无连接的设备", xx, yy+78, 14, s.OnSurface, true, ww)
+				Icon("headphones", xx, yy+34, 28, s.OnSurfaceVariant)
+				Label("暂无连接的设备", xx, yy+78, 14, s.OnSurface, true, ww)
 			}
 			cols := 2
 			if small {
@@ -359,7 +382,7 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				if d.known {
 					fraction = d.percent / 100
 				}
-				widgetCircle(c, x+(cw-ring)/2, y, ring, fraction, s.Primary, s.High)
+				widgetCircle(x+(cw-ring)/2, y, ring, fraction, s.Primary, s.High)
 				icon := "headphones"
 				if d.kind == "mouse" {
 					icon = "mouse"
@@ -370,16 +393,17 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				if d.kind == "gamepad" {
 					icon = "gamepad"
 				}
-				Icon(c, icon, x+(cw-24)/2, y+(ring-24)/2, 24, s.OnSurface)
+				Icon(icon, x+(cw-24)/2, y+(ring-24)/2, 24, s.OnSurface)
 				text := "—"
 				if d.known {
 					text = fmt.Sprintf("%.0f%%", d.percent)
 				}
-				CenteredText(c, text, x, y+ring+7, cw, 27, 20, s.OnSurface, true)
-				CenteredText(c, d.name, x, y+ring+34, cw, 18, 10, s.OnSurfaceVariant, false)
+				CenteredText(text, x, y+ring+7, cw, 27, 20, s.OnSurface, true)
+				CenteredText(d.name, x, y+ring+34, cw, 18, 10, s.OnSurfaceVariant, false)
 			}
 		case "note":
-			ui.Box(c).Absolute().Left(xx).Top(yy + 27).Width(ww).Height(3).Radius(1.5).Background(Col(0xE9BD51))
+			// TODO(mygo 1.0): .Width(ww) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+27), style.Width(ww), style.Height(3), style.Radius(1.5), style.Background(Col(0xE9BD51)))
 			text := stateString(config, "", "text")
 			if text == "" {
 				break
@@ -388,12 +412,12 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				if i >= 3 && !large {
 					break
 				}
-				Label(c, line, xx, yy+43+float32(i)*23, 14, s.OnSurface, false, ww)
+				Label(line, xx, yy+43+float32(i)*23, 14, s.OnSurface, false, ww)
 			}
 		case "anniversary":
 			date, days, err := calendarDateDistance(stateString(config, "", "date"), time.Now())
 			if err != nil {
-				Label(c, "设置重要日期", xx, yy+49, 16, s.OnSurface, true, ww)
+				Label("设置重要日期", xx, yy+49, 16, s.OnSurface, true, ww)
 			} else {
 				if days < 0 {
 					days = -days
@@ -404,8 +428,8 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			if t, ok := stateFloat(data, "temperature"); ok {
 				value(fmt.Sprintf("%.0f°", t), stateString(data, "天气", "city"))
 			} else {
-				Icon(c, "light_mode", xx, yy+32, 32, s.Primary)
-				Label(c, "等待天气数据", xx, yy+83, 14, s.OnSurface, true, ww)
+				Icon("light_mode", xx, yy+32, 32, s.Primary)
+				Label("等待天气数据", xx, yy+83, 14, s.OnSurface, true, ww)
 			}
 		case "battery":
 			raw, _ := a.State["systemMetrics"].(map[string]any)
@@ -418,14 +442,15 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			if free, ok := stateFloat(data, "free"); ok {
 				value(fmt.Sprintf("%.0f", free/1e9), "GB 可用")
 			} else {
-				Label(c, "暂无磁盘读数", xx, yy+57, 16, s.OnSurface, true, ww)
+				Label("暂无磁盘读数", xx, yy+57, 16, s.OnSurface, true, ww)
 			}
 		case "worldClock":
 			value(stateString(data, "—", "clock"), stateString(data, "选择城市", "city"))
 		case "launcher":
-			ui.Box(c).Absolute().Left(xx).Top(yy + 33).Width(50).Height(50).Radius(25).Background(Col(s.High))
-			Icon(c, "arrow_forward", xx+12, yy+45, 26, s.Primary)
-			Label(c, stateString(config, "常用入口", "title"), xx, yy+95, 16, s.OnSurface, true, ww)
+			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+33), style.Width(50), style.Height(50), style.Radius(25), style.Background(Col(s.High)))
+			Icon("arrow_forward", xx+12, yy+45, 26, s.Primary)
+			Label(stateString(config, "常用入口", "title"), xx, yy+95, 16, s.OnSurface, true, ww)
 		case "today":
 			for i, row := range []struct {
 				n     int
@@ -435,8 +460,8 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				if small {
 					x, y, cw = xx, yy+26+float32(i)*48, ww
 				}
-				Label(c, itoa(row.n), x, y, 27, s.Primary, true, cw)
-				Label(c, row.label, x, y+38, 10, s.OnSurfaceVariant, false, cw)
+				Label(itoa(row.n), x, y, 27, s.Primary, true, cw)
+				Label(row.label, x, y+38, 10, s.OnSurfaceVariant, false, cw)
 			}
 		case "focusStats":
 			root, _ := a.State["widgetData"].(map[string]any)
@@ -457,16 +482,25 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			} else if large {
 				dy = yy + 48
 			}
-			ui.Box(c).Absolute().Left(dx).Top(dy).Width(dial).Height(dial).Radius(dial / 2).Background(Col(s.High))
-			ui.Box(c).Absolute().Left(dx + dial/2 - 2).Top(dy + dial*0.18).Width(4).Height(dial * 0.34).Radius(2).Background(Col(s.OnSurface))
-			ui.Box(c).Absolute().Left(dx + dial/2).Top(dy + dial/2 - 1).Width(dial * 0.30).Height(3).Radius(1.5).Background(Col(0xFF9F0A))
-			ui.Box(c).Absolute().Left(dx + dial/2 - 4).Top(dy + dial/2 - 4).Width(8).Height(8).Radius(4).Background(Col(0xFF9F0A))
+			// TODO(mygo 1.0): .Left(dx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(dx), style.Top(dy), style.Width(dial), style.Height(dial), style.Radius(dial/2), style.Background(Col(s.High)))
+			// TODO(mygo 1.0): .Left(dx + dial/2 - 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(dy + dial*0.18) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(dx+dial/2-2), style.Top(dy+dial*0.18), style.Width(4), style.Height(dial*0.34), style.Radius(2), style.Background(Col(s.OnSurface)))
+			// TODO(mygo 1.0): .Left(dx + dial/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(dy + dial/2 - 1) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(dx+dial/2), style.Top(dy+dial/2-1), style.Width(dial*0.30), style.Height(3), style.Radius(1.5), style.Background(Col(0xFF9F0A)))
+			// TODO(mygo 1.0): .Left(dx + dial/2 - 4) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(dy + dial/2 - 4) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(dx+dial/2-4), style.Top(dy+dial/2-4), style.Width(8), style.Height(8), style.Radius(4), style.Background(Col(0xFF9F0A)))
 			if !small && !large {
 				rx := dx + dial + 20
 				rw := pw - 24 - rx
-				Label(c, []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()], rx, yy+34, 13, 0xFF9F0A, true, rw)
-				Label(c, now.Format("1月2日"), rx, yy+58, 24, s.OnSurface, true, rw)
-				Label(c, now.Format("15:04:05"), rx, yy+94, 12, s.OnSurfaceVariant, false, rw)
+				Label([]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()], rx, yy+34, 13, 0xFF9F0A, true, rw)
+				Label(now.Format("1月2日"), rx, yy+58, 24, s.OnSurface, true, rw)
+				Label(now.Format("15:04:05"), rx, yy+94, 12, s.OnSurfaceVariant, false, rw)
 			}
 		case "activityRings":
 			outer := float32(82)
@@ -478,9 +512,9 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			if !small && !large {
 				rx = xx + 10
 			}
-			widgetCircle(c, rx, ry, outer, 0.72, 0xFA114F, s.High)
-			widgetCircle(c, rx+11, ry+11, outer-22, 0.58, 0x30D158, s.High)
-			widgetCircle(c, rx+22, ry+22, outer-44, 0.84, 0x32ADE6, s.High)
+			widgetCircle(rx, ry, outer, 0.72, 0xFA114F, s.High)
+			widgetCircle(rx+11, ry+11, outer-22, 0.58, 0x30D158, s.High)
+			widgetCircle(rx+22, ry+22, outer-44, 0.84, 0x32ADE6, s.High)
 			if !small {
 				lx, ly, lw := rx+outer+18, yy+32, pw-24-(rx+outer+18)
 				if large {
@@ -490,8 +524,11 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 					lbl string
 					col uint32
 				}{{"专注  72%", 0xFA114F}, {"待办  58%", 0x30D158}, {"活跃  84%", 0x32ADE6}} {
-					ui.Box(c).Absolute().Left(lx).Top(ly + float32(i)*30 + 5).Width(8).Height(8).Radius(4).Background(Col(row.col))
-					Label(c, row.lbl, lx+14, ly+float32(i)*30, 12, s.OnSurface, true, lw-14)
+					// TODO(mygo 1.0): .Left(lx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Top(ly + float32(i)*30 + 5) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Background(Col(row.col)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Position(style.Absolute), style.Left(lx), style.Top(ly+float32(i)*30+5), style.Width(8), style.Height(8), style.Radius(4), style.Background(Col(row.col)))
+					Label(row.lbl, lx+14, ly+float32(i)*30, 12, s.OnSurface, true, lw-14)
 				}
 			}
 		case "quickDock":
@@ -509,26 +546,37 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			for i, tile := range tiles {
 				tx := xx + float32(i%2)*(tw+gap)
 				ty := yy + 26 + float32(i/2)*(th+gap)
-				ui.Box(c).Absolute().Left(tx).Top(ty).Width(tw).Height(th).Radius(14).Background(Col(s.High))
-				Icon(c, tile.icon, tx+12, ty+th/2-9, 18, tile.tint)
+				// TODO(mygo 1.0): .Left(tx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Top(ty) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Width(tw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Height(th) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(tx), style.Top(ty), style.Width(tw), style.Height(th), style.Radius(14), style.Background(Col(s.High)))
+				Icon(tile.icon, tx+12, ty+th/2-9, 18, tile.tint)
 				if !small {
-					Label(c, tile.label, tx+36, ty+th/2-8, 12, s.OnSurface, true, tw-42)
+					Label(tile.label, tx+36, ty+th/2-8, 12, s.OnSurface, true, tw-42)
 				}
 			}
 		case "quote":
-			Label(c, "“", xx+2, yy+22, 26, s.Primary, true, 24)
+			Label("“", xx+2, yy+22, 26, s.Primary, true, 24)
 			quoteText := stateString(config, "少即是多，让桌面留出呼吸的秩序。", "text")
-			Label(c, quoteText, xx+22, yy+34, 14, s.OnSurface, false, ww-26)
-			Label(c, "Apple Design · 点击切换", xx+2, ph-40, 10, s.OnSurfaceVariant, false, ww)
+			Label(quoteText, xx+22, yy+34, 14, s.OnSurface, false, ww-26)
+			Label("Apple Design · 点击切换", xx+2, ph-40, 10, s.OnSurfaceVariant, false, ww)
 		case "photoFrame":
-			ui.Box(c).Absolute().Left(xx).Top(yy + 26).Width(ww).Height(ph - yy - 68).Radius(14).Background(Col(s.High))
-			Icon(c, "light_mode", xx+ww/2-14, yy+(ph-yy-68)/2+4, 28, 0xF59E0B)
-			CenteredText(c, "拖入照片或目录", xx, yy+(ph-yy-68)/2+36, ww, 20, 11, s.OnSurface, true)
-			Label(c, stateString(config, "桌面相框 · 点击切换", "caption"), xx+2, ph-36, 11, s.OnSurfaceVariant, false, ww)
+			// TODO(mygo 1.0): .Width(ww) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Height(ph - yy - 68) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+26), style.Width(ww), style.Height(ph-yy-68), style.Radius(14), style.Background(Col(s.High)))
+			Icon("light_mode", xx+ww/2-14, yy+(ph-yy-68)/2+4, 28, 0xF59E0B)
+			CenteredText("拖入照片或目录", xx, yy+(ph-yy-68)/2+36, ww, 20, 11, s.OnSurface, true)
+			Label(stateString(config, "桌面相框 · 点击切换", "caption"), xx+2, ph-36, 11, s.OnSurfaceVariant, false, ww)
 		case "dropzone":
-			ui.Box(c).Absolute().Left(xx).Top(yy + 26).Width(ww).Height(ph - yy - 56).Radius(16).Background(Col(s.High))
-			Icon(c, "arrow_forward", xx+ww/2-12, yy+(ph-yy-56)/2, 24, 0x06B6D4)
-			CenteredText(c, "拖放文件至此暂存", xx, yy+(ph-yy-56)/2+28, ww, 20, 12, s.OnSurface, true)
+			// TODO(mygo 1.0): .Width(ww) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Height(ph - yy - 56) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+26), style.Width(ww), style.Height(ph-yy-56), style.Radius(16), style.Background(Col(s.High)))
+			Icon("arrow_forward", xx+ww/2-12, yy+(ph-yy-56)/2, 24, 0x06B6D4)
+			CenteredText("拖放文件至此暂存", xx, yy+(ph-yy-56)/2+28, ww, 20, 12, s.OnSurface, true)
 		case "systemPro":
 			m := a.widgetSystemMetrics()
 			cols := 3
@@ -546,12 +594,15 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			}
 			for i := 0; i < cols; i++ {
 				cx := xx + float32(i)*(cw+6)
-				ui.Box(c).Absolute().Left(cx).Top(yy + 26).Width(cw).Height(52).Radius(12).Background(Col(s.High))
-				Label(c, cards[i].name, cx+8, yy+31, 9, s.OnSurfaceVariant, true, cw-16)
-				Label(c, cards[i].val, cx+8, yy+46, 17, s.OnSurface, true, cw-16)
+				// TODO(mygo 1.0): .Left(cx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Width(cw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Position(style.Absolute), style.Left(cx), style.Top(yy+26), style.Width(cw), style.Height(52), style.Radius(12), style.Background(Col(s.High)))
+				Label(cards[i].name, cx+8, yy+31, 9, s.OnSurfaceVariant, true, cw-16)
+				Label(cards[i].val, cx+8, yy+46, 17, s.OnSurface, true, cw-16)
 			}
-			wMeter(c, xx, ph-56, ww, 6, float32(m.cpu/100), 0x10B981, s.High)
-			Label(c, "↓ 512 KB/s   ↑ 48 KB/s", xx+2, ph-40, 10, s.OnSurfaceVariant, true, ww)
+			wMeter(xx, ph-56, ww, 6, float32(m.cpu/100), 0x10B981, s.High)
+			Label("↓ 512 KB/s   ↑ 48 KB/s", xx+2, ph-40, 10, s.OnSurfaceVariant, true, ww)
 		case "appFolder":
 			type appTile struct {
 				top, bot uint32
@@ -575,7 +626,7 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				for i := 0; i < 9; i++ {
 					cx := ox + float32(i%3)*(cell+gap)
 					cy := oy + float32(i/3)*(cell+gap)
-					paintAppFolderTile(c, cx, cy, cell, 17, tiles[i].top, tiles[i].bot, tiles[i].glyph)
+					paintAppFolderTile(cx, cy, cell, 17, tiles[i].top, tiles[i].bot, tiles[i].glyph)
 				}
 			} else if small {
 				// 小尺寸确保从 yy+26 起铺设 2×2 网格，与顶部“应用文件夹”标题保持充分间距绝不重叠。
@@ -586,7 +637,7 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				for i := 0; i < 4; i++ {
 					cx := ox + float32(i%2)*(iconS+gap)
 					cy := oy + float32(i/2)*(iconS+gap)
-					paintAppFolderTile(c, cx, cy, iconS, 12, tiles[i].top, tiles[i].bot, tiles[i].glyph)
+					paintAppFolderTile(cx, cy, iconS, 12, tiles[i].top, tiles[i].bot, tiles[i].glyph)
 				}
 			} else {
 				gap := float32(10)
@@ -595,7 +646,7 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 				cy := yy + 38
 				for i := 0; i < 4; i++ {
 					cx := ox + float32(i)*(iconS+gap)
-					paintAppFolderTile(c, cx, cy, iconS, 15, tiles[i].top, tiles[i].bot, tiles[i].glyph)
+					paintAppFolderTile(cx, cy, iconS, 15, tiles[i].top, tiles[i].bot, tiles[i].glyph)
 				}
 			}
 		}
@@ -603,25 +654,25 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 }
 
 // paintAppFolderTile 绘制 macOS/iOS 级立体渐变圆角磁贴与居中纯白矢量微图标。
-func paintAppFolderTile(c *ui.Context, x, y, size, radius float32, topCol, botCol uint32, glyph string) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).Radius(radius).IgnoreInput(true).
+func paintAppFolderTile(x, y, size, radius float32, topCol, botCol uint32, glyph string) {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(size), style.Height(size), style.Radius(radius)).IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			pc.Clip(r, radius, func() {
 				pc.FillGradient(r, ui.LinearGradient{From: Col(topCol), To: Col(botCol), Angle: 180}, 0)
 				topHalf := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H * 0.45}
 				pc.FillGradient(topHalf, ui.LinearGradient{From: AlphaCol(0xFFFFFF, 0.28), To: AlphaCol(0xFFFFFF, 0), Angle: 180}, 0)
 			})
-			pc.Stroke(r, AlphaCol(0xFFFFFF, 0.35), radius, 0.8)
+			pc.Border(r, AlphaCol(0xFFFFFF, 0.35), 0.8, radius)
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			s := r.W * 0.46
 			white := AlphaCol(0xFFFFFF, 0.96)
 			sw := max(1.5, s*0.11)
-			fillCircle := func(x, y, rad float32, c ui.Color) {
+			fillCircle := func(x, y, rad float32, c style.Color) {
 				var cp ui.Path
 				cp.Circle(x, y, rad)
 				pc.FillPath(&cp, c)
 			}
-			strokeCircle := func(x, y, rad, width float32, c ui.Color) {
+			strokeCircle := func(x, y, rad, width float32, c style.Color) {
 				var cp ui.Path
 				cp.Circle(x, y, rad)
 				pc.StrokePath(&cp, width, c)
@@ -646,7 +697,7 @@ func paintAppFolderTile(c *ui.Context, x, y, size, radius float32, topCol, botCo
 				pc.StrokePath(&p, sw, white)
 			case "mail":
 				bw, bh := s*0.86, s*0.64
-				pc.Stroke(ui.Rect{X: cx - bw/2, Y: cy - bh/2, W: bw, H: bh}, white, s*0.1, sw)
+				pc.Border(ui.Rect{X: cx - bw/2, Y: cy - bh/2, W: bw, H: bh}, white, sw, s*0.1)
 				var p ui.Path
 				p.MoveTo(cx-bw/2+1, cy-bh/2+1)
 				p.LineTo(cx, cy+bh*0.12)

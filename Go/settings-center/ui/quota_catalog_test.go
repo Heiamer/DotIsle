@@ -124,15 +124,15 @@ func TestQuota60CursorToggleDispatchesConfigure(t *testing.T) {
 	}
 
 	t60 := theme60(&a.Palette)
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.quotaAgents60(c, &t60, 20, 20, 320, a.State["aiQuota"].(map[string]any), settings, nil)
+	tt := ui.NewTester(func() {
+		a.quotaAgents60(&t60, 20, 20, 320, a.State["aiQuota"].(map[string]any), settings, nil)
 	}, 360, 340)
 	tt.Frame()
 	if !tt.HasText("Cursor") {
 		t.Fatalf("Cursor agent row not rendered: %v", tt.Texts())
 	}
 	// 第 4 行（index=3）为 Cursor，开关中心位于 x = 20 + 320 - 60 + 20 = 300, y = 20 + 64 + 3*52 + 12 + 12 = 264
-	tt.ClickAt(300, 264)
+	tt.ClickAt(ui.Point{X: 300, Y: 264})
 	tt.Frame()
 	if gotCmd != "aiQuotaConfigure" || gotPayload["cursor"] != true || gotPayload["enabled"] != true {
 		t.Fatalf("cursor toggle failed: cmd=%q payload=%+v toast=%q", gotCmd, gotPayload, a.toast)
@@ -166,7 +166,7 @@ func TestQuotaPluginRowCursorToggleDispatchesConfigure(t *testing.T) {
 		}
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) { a.quotaPluginRow(c, 20, 20, 470) }, 510, 680)
+	tt := ui.NewTester(func() { a.quotaPluginRow(20, 20, 470) }, 510, 680)
 	tt.Frame()
 	if err := tt.Click("Cursor 本机额度"); err != nil {
 		t.Fatalf("Cursor 本机额度 button missing: %v", err)
