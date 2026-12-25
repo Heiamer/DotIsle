@@ -173,6 +173,41 @@ class ProcessE2eScriptTests(unittest.TestCase):
         custom = parser.parse_args(["--exe", "LyricIsland.exe", "--expected-version", "5.6.5"])
         self.assertEqual(custom.expected_version, "5.6.5")
 
+    def test_p2_security_hardening_contract_passes_when_blocked(self) -> None:
+        class HardenedPipe:
+            def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+                if command == "aiQuotaSourceRemove":
+                    return {"success": False, "message": "来源 ID 格式无效"}
+                if command == "calendarSourceAdd":
+                    return {"success": False, "message": "本地 .ics 日历文件无效或不存在"}
+                return {"success": True}
+
+        with tempfile.TemporaryDirectory(prefix="e2e-p2-sec-ok-") as tmp:
+            data_dir = Path(tmp)
+            result = qa_process_e2e.ScenarioResult(scenario="clean_install", passed=True)
+            qa_process_e2e.verify_p2_security_hardening_contract(HardenedPipe(), data_dir, result)
+            self.assertTrue(result.passed, msg=str(result.to_dict()))
+            self.assertFalse((data_dir / "mail-account.dpapi").exists())
+
+    def test_p2_security_hardening_contract_fails_if_canary_deleted(self) -> None:
+        class VulnerablePipe:
+            def __init__(self, data_dir: Path) -> None:
+                self.data_dir = data_dir
+
+            def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+                if command == "aiQuotaSourceRemove":
+                    canary = self.data_dir / "mail-account.dpapi"
+                    if canary.exists():
+                        canary.unlink()
+                    return {"success": True}
+                return {"success": False}
+
+        with tempfile.TemporaryDirectory(prefix="e2e-p2-sec-vuln-") as tmp:
+            data_dir = Path(tmp)
+            result = qa_process_e2e.ScenarioResult(scenario="clean_install", passed=True)
+            qa_process_e2e.verify_p2_security_hardening_contract(VulnerablePipe(data_dir), data_dir, result)
+            self.assertFalse(result.passed)
+
 
 class FullE2eGateScriptTests(unittest.TestCase):
     def test_source_gate_passes_on_real_repo_564(self) -> None:

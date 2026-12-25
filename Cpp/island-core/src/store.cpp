@@ -50,6 +50,7 @@ void Document::load(const Path& file,unsigned capacity,void (*validate)(const Ob
             validate(obj);
         }
         items = next;
+        ++revision;
     } catch (...) { error = file.filename().wstring()+L" 读取失败，原文件已保留"; }
 }
 
@@ -57,5 +58,6 @@ void Document::commit(const Array& next) {
     require(error.empty(),L"数据损坏，原文件已保留");
     saveJson(path,next);
     items = next;
+    ++revision;
 }
 }
