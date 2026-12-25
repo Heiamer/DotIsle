@@ -11,8 +11,16 @@ import (
 // Keeping them in a side table avoids adding unexported fields that might interfere
 // with struct literals in tests.
 type v1AppSignals struct {
-	rev     *ui.Signal[uint64]
-	pageSig *ui.Signal[int]
+	rev      *ui.Signal[uint64]
+	pageSig  *ui.Signal[int]
+	building bool
+}
+
+func baseTheme(dark bool) ui.Theme {
+	if dark {
+		return *ui.DarkTheme()
+	}
+	return *ui.LightTheme()
 }
 
 var (
@@ -41,6 +49,9 @@ func (a *App) requestRebuild() {
 		return
 	}
 	st := a.signals()
+	if st.building {
+		return
+	}
 	if st.pageSig.Peek() != a.Page {
 		st.pageSig.Set(a.Page)
 	}
