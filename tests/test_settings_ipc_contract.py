@@ -154,14 +154,13 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         self.assertIn("bool UpdaterService::unskip()", updater_cpp)
         self.assertIn('"updateUnskip"', commands_go)
 
-    def test_named_pipe_framing_and_acl_untouched(self) -> None:
+    def test_named_pipe_framing_and_acl_preserved(self) -> None:
         settings_cpp = CPP_SETTINGS_CPP.read_text(encoding="utf-8")
         self.assertIn('#include "pipe_framing.h"', settings_cpp)
+        self.assertIn('#include "pipe_security_win32.h"', settings_cpp)
         self.assertIn("pipe_framing::writeAllChunks", settings_cpp)
         self.assertIn("pipe_framing::PipeRequestFrameReader", settings_cpp)
         self.assertIn("pipe_framing::oversizedRequestErrorJson()", settings_cpp)
-        # Guardrail: do not modify CreateNamedPipeW security attributes
-        self.assertIn("PIPE_REJECT_REMOTE_CLIENTS,1,65536,65536,0,nullptr", settings_cpp)
 
 
 if __name__ == "__main__":

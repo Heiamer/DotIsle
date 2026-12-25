@@ -1,5 +1,6 @@
 #include "ai_session.h"
 #include "ai_session_hooks.h"
+#include "pipe_security_win32.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -2152,14 +2153,27 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
     hookStopEvent_ = static_cast<void*>(stopEv);
 
     hookAcceptThread_ = std::thread([this, gen, stopEv] {
+        std::wstring secErr;
+        auto pipeSec = pipe_security::PipeSecurityDescriptor::createForCurrentUser(&secErr);
+        if (!pipeSec || !pipeSec->attributes()) {
+            // 安全描述符构造失败时严禁降级为 nullptr 默认 DACL，显式报错并终止监听
+            std::fprintf(stderr, "agent hook pipe security descriptor creation failed; refusing to start insecure pipe\n");
+            return;
+        }
         HANDLE connectEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        bool isFirstInstance = true;
         while (!hookStop_.load(std::memory_order_acquire)) {
+            DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+            if (isFirstInstance) {
+                openMode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+            }
             HANDLE pipe = CreateNamedPipeW(
                 hookPipeName_.c_str(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                openMode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 static_cast<DWORD>(hooks::kMaxConcurrentHookClients),
-                static_cast<DWORD>(hooks::kMaxHookResponseWireBytes), 65536, 0, nullptr);
+                static_cast<DWORD>(hooks::kMaxHookResponseWireBytes), 65536, 0,
+                pipeSec->attributes());
             if (pipe == INVALID_HANDLE_VALUE) {
                 if (stopEv) {
                     if (WaitForSingleObject(stopEv, 100) == WAIT_OBJECT_0) break;
@@ -2168,6 +2182,7 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
                 }
                 continue;
             }
+            isFirstInstance = false;
 
             ResetEvent(connectEv);
             OVERLAPPED ov{};
@@ -2198,6 +2213,12 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
             if (hookStop_.load(std::memory_order_acquire) || !connected) {
                 CloseHandle(pipe);
                 if (hookStop_.load(std::memory_order_acquire)) break;
+                continue;
+            }
+
+            if (!pipe_security::verifyConnectedPipeClient(pipe)) {
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
                 continue;
             }
 
