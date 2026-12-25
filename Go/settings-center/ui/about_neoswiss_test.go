@@ -30,7 +30,15 @@ func TestAboutNeoSwissLayoutAndInteractions(t *testing.T) {
 		}
 	}
 
-	tt := ui.NewTester(func() { a.aboutBody(&a.Palette, 20, 16, 860) }, 900, 700)
+	tt := ui.NewTester(func() {
+		st := a.signals()
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			st.building = true
+			defer func() { st.building = false }()
+			a.aboutBody(&a.Palette, 20, 16, 860)
+		})
+	}, 900, 700)
 	tt.Frame()
 	tt.Frame()
 
@@ -88,6 +96,7 @@ func TestAboutNeoSwissLayoutAndInteractions(t *testing.T) {
 		"receivedBytes": float64(18 * 1048576),
 		"totalBytes":    float64(36 * 1048576),
 	}
+	a.Refresh()
 	tt.Frame()
 	if !tt.HasText("下载中") {
 		t.Fatal("下载阶段应展示下载中状态胶囊")

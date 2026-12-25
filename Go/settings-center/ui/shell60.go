@@ -124,7 +124,7 @@ func (a *App) view60() {
 	_sz := c.Size().Get()
 	w, h := _sz.Width, _sz.Height
 
-	th := *c.Theme()
+	th := baseTheme(pal.Dark)
 	th.Dark = pal.Dark
 	th.Background = Col(t.canvas)
 	th.Font = UIFont

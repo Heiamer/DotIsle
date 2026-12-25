@@ -32,10 +32,16 @@ func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 
 	// 1. 验证「常规与窗口」页面真实渲染出配置备份与恢复卡片（含剪贴板历史及图片开关）
 	tt := ui.NewTester(func() {
-		a.backupSettingsSection(&a.Palette, 20, 20, 720)
-		if a.backup.confirmResetOpen {
-			a.factoryResetDialog(960, 900)
-		}
+		st := a.signals()
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			st.building = true
+			defer func() { st.building = false }()
+			a.backupSettingsSection(&a.Palette, 20, 20, 720)
+			if a.backup.confirmResetOpen {
+				a.factoryResetDialog(960, 900)
+			}
+		})
 	}, 960, 900)
 	tt.Frame()
 
