@@ -2667,6 +2667,7 @@ void CalendarSyncMonitor::triggerRefresh(
         lastPollSec_ = 0;
         pending_.store(false);
         nextPollSec_.store(0, std::memory_order_release);
+        stateRev_.fetch_add(1, std::memory_order_release);
         return;
     }
     if (!force && lastPollSec_ > 0 && (now - lastPollSec_) < static_cast<int64_t>(clamped.refreshMinutes) * 60) {
@@ -2680,6 +2681,7 @@ void CalendarSyncMonitor::triggerRefresh(
     nextJob_.sources = sources;
     nextJob_.dataDir = dataDir;
     pending_.store(true);
+    stateRev_.fetch_add(1, std::memory_order_release);
 
     if (!worker_.joinable()) {
         stopping_ = false;
@@ -2929,6 +2931,7 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
     lastSyncSec_ = nowSec;
     lastError_ = firstError;
     pending_.store(false);
+    stateRev_.fetch_add(1, std::memory_order_release);
 }
 
 void CalendarSyncMonitor::workerLoop(std::stop_token stopToken) {

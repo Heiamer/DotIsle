@@ -558,9 +558,13 @@ static Object calendarCountdownToJson(const calendar::CalendarCountdown& cd) {
 static Object calendarSnapshotJson(
     const calendar::CalendarSyncMonitor& monitor,
     const Object& config,
-    const Path& dataDir) {
+    const Path& dataDir,
+    const std::vector<calendar::CalendarSource>* cachedSources = nullptr) {
     auto cfg = calendarConfigFromJson(config);
-    auto sources = calendarSourcesFromJson(config, dataDir, true);
+    std::vector<calendar::CalendarSource> ownedSources;
+    const auto& sources = cachedSources
+        ? *cachedSources
+        : (ownedSources = calendarSourcesFromJson(config, dataDir, true));
     auto snap = monitor.snapshot(cfg, unixNowModel());
 
     Object root;
@@ -892,7 +896,20 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             SetEvent(server.wake.value);
         });
     }
-    metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+    if (testPipe()) {
+        auto delayEnv = environment(L"DOTISLE_TEST_TELEMETRY_DELAY_MS");
+        if (!delayEnv.empty()) {
+            try {
+                unsigned long parsed = std::stoul(delayEnv);
+                testTelemetryDelayMs = std::min<uint64_t>(parsed, 2000);
+            } catch (...) {
+                testTelemetryDelayMs = 0;
+            }
+        }
+    }
+    startAsyncWorkers();
+    refreshEnvironmentCache(GetTickCount64());
+    requestMetricsAsync(GetTickCount64(),desktopGpu,desktopNet,desktopDisk,false,false,true);
     publish();
     // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程；损坏配置只读态（State C）下禁止自动弹出
     if (server.media && !testPipe() && !invalidSettings && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
@@ -904,6 +921,224 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     } else if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
         try { startCenter(true); } catch (...) { error=L"无法启动本地 API 和控制中心"; }
     }
+}
+
+Model::~Model() {
+    stopAsyncWorkers();
+}
+
+void Model::startAsyncWorkers() {
+    auto delayMs = testTelemetryDelayMs;
+    auto sampler = std::make_shared<SystemMetrics>();
+    auto metricsComInit = std::make_shared<bool>(false);
+    metricsWorker.start(
+        [sampler, delayMs](const async_telemetry::MetricsSampleRequest& req,
+                           const std::atomic<bool>& cancelled,
+                           async_telemetry::SystemMetricsSnapshot& out) -> bool {
+            if (delayMs > 0) {
+                for (uint64_t waited = 0; waited < delayMs; waited += 5) {
+                    if (cancelled.load(std::memory_order_acquire)) return false;
+                    Sleep(5);
+                }
+            }
+            if (cancelled.load(std::memory_order_acquire)) return false;
+            sampler->sample(req.nowMs, req.collectGpu, req.collectNet, req.collectDisk, req.collectMic);
+            if (cancelled.load(std::memory_order_acquire)) return false;
+            out = sampler->exportSnapshot(req.nowMs);
+            if (req.collectVolume) {
+                Volume v;
+                v.apply();
+                out.volumeSampled = (v.level >= 0);
+                out.volumeLevel = v.level;
+                out.volumeMuted = v.muted;
+            }
+            return !cancelled.load(std::memory_order_acquire);
+        },
+        async_telemetry::coalesceMetricsRequest,
+        [metricsComInit]() {
+            HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            *metricsComInit = SUCCEEDED(hr);
+        },
+        [sampler, metricsComInit]() {
+            // 在工作线程退出且 COM 反初始化之前释放 PDH 句柄
+            if (sampler->pdhQuery) {
+                sampler->~SystemMetrics();
+                new (sampler.get()) SystemMetrics();
+            }
+            if (*metricsComInit) {
+                CoUninitialize();
+                *metricsComInit = false;
+            }
+        });
+
+    batteryWorker.start(
+        [delayMs](const async_telemetry::BatterySampleRequest&,
+                  const std::atomic<bool>& cancelled,
+                  std::vector<WirelessBattery>& out) -> bool {
+            if (delayMs > 0) {
+                for (uint64_t waited = 0; waited < delayMs; waited += 5) {
+                    if (cancelled.load(std::memory_order_acquire)) return false;
+                    Sleep(5);
+                }
+            }
+            if (cancelled.load(std::memory_order_acquire)) return false;
+            out = queryWirelessBatteries();
+            return !cancelled.load(std::memory_order_acquire);
+        });
+
+    auto coverComInit = std::make_shared<bool>(false);
+    coverWorker.start(
+        [](const CoverWriteRequest& req,
+           const std::atomic<bool>& cancelled,
+           CoverWriteResult& out) -> bool {
+            std::error_code ec;
+            if (!req.oldPath.empty()) {
+                std::filesystem::remove(req.oldPath, ec);
+            }
+            if (!req.art || cancelled.load(std::memory_order_acquire)) {
+                out.art = nullptr;
+                out.coverPath.clear();
+                return true;
+            }
+            std::filesystem::create_directories(req.cacheDir, ec);
+            auto nextPath = req.cacheDir / (L"cover-preview-" + std::to_wstring(req.seq) + L".png");
+            if (cancelled.load(std::memory_order_acquire)) return false;
+            if (!saveCoverPreviewPng(*req.art, nextPath)) {
+                return false;
+            }
+            out.art = req.art;
+            out.coverPath = std::move(nextPath);
+            return true;
+        },
+        {},
+        [coverComInit]() {
+            HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            *coverComInit = SUCCEEDED(hr);
+        },
+        [coverComInit]() {
+            if (*coverComInit) {
+                CoUninitialize();
+                *coverComInit = false;
+            }
+        });
+}
+
+void Model::stopAsyncWorkers() {
+    coverWorker.stop();
+    batteryWorker.stop();
+    metricsWorker.stop();
+}
+
+bool Model::requestMetricsAsync(ULONGLONG now, bool collectGpu, bool collectNet, bool collectDisk,
+                                bool collectMic, bool collectVolume, bool force) {
+    if (!force && now < nextMetricsRequest && !collectVolume) return false;
+    nextMetricsRequest = now + 1000;
+    async_telemetry::MetricsSampleRequest req{};
+    req.nowMs = now;
+    req.collectGpu = collectGpu;
+    req.collectNet = collectNet;
+    req.collectDisk = collectDisk;
+    req.collectMic = collectMic;
+    req.collectVolume = collectVolume;
+    return metricsWorker.request(req);
+}
+
+bool Model::requestBatteriesAsync(ULONGLONG now) {
+    return batteryWorker.request(async_telemetry::BatterySampleRequest{now});
+}
+
+void Model::refreshEnvironmentCache(ULONGLONG now) {
+    if (!centerFrontendCache.isFresh(now)) {
+        const bool exists = std::filesystem::is_regular_file(center);
+        if (centerFrontendCache.update(exists, now)) {
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Environment);
+        }
+    }
+    auto theme = field(config, L"SettingsTheme");
+    if (theme == L"System" && !systemDarkCache.isFresh(now)) {
+        DWORD light = 1, size = sizeof(light);
+        RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+        if (systemDarkCache.update(light == 0, now)) {
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Environment);
+        }
+    }
+    if (!calendarSourcesCache.isFresh(now)) {
+        auto parsed = calendarSourcesFromJson(config, testPipe() ? Path{} : directory, true);
+        if (calendarSourcesCache.update(std::move(parsed), now)) {
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Calendar);
+        }
+    }
+}
+
+bool Model::drainAsyncResults() {
+    bool changed = false;
+    if (auto latest = metricsWorker.takeLatest()) {
+        const auto& next = latest->value;
+        const bool visualDelta =
+            next.cpuPercent != metrics.cpuPercent ||
+            next.memPercent != metrics.memPercent ||
+            next.gpuPercent != metrics.gpuPercent ||
+            next.diskPercent != metrics.diskPercent ||
+            next.hostBatteryPercent != metrics.hostBatteryPercent ||
+            next.hostBatteryCharging != metrics.hostBatteryCharging ||
+            next.micMuted != metrics.micMuted ||
+            next.micInUse != metrics.micInUse ||
+            std::abs(next.netRxKbps - metrics.netRxKbps) > 0.2 ||
+            std::abs(next.netTxKbps - metrics.netTxKbps) > 0.2 ||
+            std::abs(next.diskReadKbps - metrics.diskReadKbps) > 0.2 ||
+            std::abs(next.diskWriteKbps - metrics.diskWriteKbps) > 0.2;
+        metrics = next;
+        if (next.volumeSampled) {
+            desktopVolume.level = next.volumeLevel;
+            desktopVolume.muted = next.volumeMuted;
+        }
+        cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
+        if (visualDelta) changed = true;
+    }
+    if (auto bat = batteryWorker.takeLatest()) {
+        batteries = std::move(bat->value);
+        cachedBatteries = nullptr;
+        cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
+        changed = true;
+    }
+    if (auto cov = coverWorker.takeLatest()) {
+        if (cov->value.art == requestedCoverArt) {
+            lastCoverArt = cov->value.art;
+            lastCoverPath = std::move(cov->value.coverPath);
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Media);
+            changed = true;
+        }
+    }
+    refreshEnvironmentCache(GetTickCount64());
+    return changed;
+}
+
+uint64_t Model::stateRevision() const noexcept {
+    return cacheTracker.modelRevision();
+}
+
+Object Model::perfDiagnostics() const {
+    const auto diag = cacheTracker.diagnostics();
+    Object out;
+    out.SetNamedValue(L"modelRevision", num(static_cast<double>(diag.modelRevision)));
+    out.SetNamedValue(L"snapshotFullHits", num(static_cast<double>(diag.fullHits)));
+    out.SetNamedValue(L"snapshotFullMisses", num(static_cast<double>(diag.fullMisses)));
+    out.SetNamedValue(L"todosRebuilds", num(static_cast<double>(tasks.listRebuildCount)));
+    out.SetNamedValue(L"rulesRebuilds", num(static_cast<double>(automation.listRebuildCount)));
+    out.SetNamedValue(L"timersRebuilds", num(static_cast<double>(focus.listRebuildCount)));
+    out.SetNamedValue(L"notificationsRebuilds", num(static_cast<double>(notifications.listRebuildCount)));
+    out.SetNamedValue(L"centerFrontendProbes", num(static_cast<double>(centerFrontendCache.probeCount())));
+    out.SetNamedValue(L"systemDarkProbes", num(static_cast<double>(systemDarkCache.probeCount())));
+    out.SetNamedValue(L"calendarSourcesProbes", num(static_cast<double>(calendarSourcesCache.probeCount())));
+    out.SetNamedValue(L"telemetryAsyncDispatches", num(static_cast<double>(metricsWorker.submittedCount())));
+    out.SetNamedValue(L"telemetryCompletedSamples", num(static_cast<double>(metricsWorker.completedCount())));
+    out.SetNamedValue(L"batteryAsyncDispatches", num(static_cast<double>(batteryWorker.submittedCount())));
+    out.SetNamedValue(L"batteryCompletedSamples", num(static_cast<double>(batteryWorker.completedCount())));
+    out.SetNamedValue(L"coverAsyncWrites", num(static_cast<double>(coverWorker.submittedCount())));
+    out.SetNamedValue(L"coverCompletedWrites", num(static_cast<double>(coverWorker.completedCount())));
+    return out;
 }
 
 void Model::advancePractice(View step) {
@@ -933,6 +1168,13 @@ void Model::markStateChanged() {
     stateGeneration += 1.0;
     server.generation.fetch_add(1, std::memory_order_relaxed);
     centerSettings = nullptr;
+    cachedPluginCards = nullptr;
+    cachedOverviewWidgets = nullptr;
+    cachedPersistent = nullptr;
+    cachedPersistentActivity.reset();
+    systemDarkCache.invalidate();
+    calendarSourcesCache.invalidate();
+    cacheTracker.markAllDirty();
     if (server.wake.value) SetEvent(server.wake.value);
 }
 
@@ -1472,6 +1714,7 @@ Text Model::weatherCity() const {
 }
 
 void Model::publish(bool animate) {
+    cacheTracker.markDirty(ipc_cache::SnapshotDomain::Dynamic);
     if (!allowAlerts()) {
         sounds.poll(false);
         deliveries.clear();
@@ -1999,9 +2242,14 @@ void Model::publish(bool animate) {
 }
 
 void Model::snapshot(const Object& state) {
+    const auto now = GetTickCount64();
+    drainAsyncResults();
     extensions.snapshot(state);
-    pluginCards.refresh(GetTickCount64(), false);
-    state.SetNamedValue(L"pluginCards", pluginCardsSnapshotObject(pluginCards));
+    if (!cachedPluginCards || cacheTracker.needsRebuild(ipc_cache::SnapshotDomain::PluginCards)) {
+        cachedPluginCards = pluginCardsSnapshotObject(pluginCards);
+        cacheTracker.markBuilt(ipc_cache::SnapshotDomain::PluginCards);
+    }
+    state.SetNamedValue(L"pluginCards", cachedPluginCards);
     if (!centerSettings) {
         Object settings;
         for (auto pair : config) settings.SetNamedValue(pair.Key(),pair.Value());
@@ -2013,6 +2261,8 @@ void Model::snapshot(const Object& state) {
         }
         settings.SetNamedValue(L"SelectedSources",str(selectedSources));
         centerSettings = settings;
+        cachedOverviewWidgets = nullptr;
+        cacheTracker.markDirty(ipc_cache::SnapshotDomain::Settings);
     }
     state.SetNamedValue(L"settings",centerSettings);
     state.SetNamedValue(L"quickHotkey",config.Lookup(L"QuickReminderHotkey"));
@@ -2047,8 +2297,13 @@ void Model::snapshot(const Object& state) {
     snapshotFlags.desktopDisk = desktopDisk;
     snapshotFlags.desktopAudio = desktopAudio;
     const auto snapshotProbe = telemetry::evaluateProbes(snapshotVis, snapshotFlags);
-    if (snapshotProbe.sampleSnapshotMetrics) {
-        metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+    bool wantVolumePoll = false;
+    if (desktopAudio && snapshotProbe.sampleSnapshotVolume && now >= nextVolume) {
+        wantVolumePoll = true;
+        nextVolume = now + 1000;
+    }
+    if (snapshotProbe.sampleSnapshotMetrics || wantVolumePoll) {
+        requestMetricsAsync(now, desktopGpu, desktopNet, desktopDisk, false, wantVolumePoll);
     }
     Object systemMetrics;
     if (metrics.cpuPercent >= 0) systemMetrics.SetNamedValue(L"cpuPercent",num(metrics.cpuPercent));
@@ -2063,14 +2318,6 @@ void Model::snapshot(const Object& state) {
     metric(L"rxKiB",metrics.netRxKbps);
     metric(L"txKiB",metrics.netTxKbps);
     if (desktopAudio) {
-        if (snapshotProbe.sampleSnapshotVolume) {
-            const auto nowVolume = GetTickCount64();
-            if (nowVolume >= nextVolume) {
-                desktopVolume.level = -1;
-                desktopVolume.apply();
-                nextVolume = nowVolume + 1000;
-            }
-        }
         metric(L"volume",desktopVolume.level);
         systemMetrics.SetNamedValue(L"muted",flag(desktopVolume.muted));
     }
@@ -2121,18 +2368,17 @@ void Model::snapshot(const Object& state) {
     }
     if (!testPipe() && !directory.empty()) {
         auto art = live ? live->artwork : nullptr;
-        if (art != lastCoverArt) {
-            lastCoverArt = art;
-            std::error_code ec;
-            if (!lastCoverPath.empty()) {
-                std::filesystem::remove(lastCoverPath, ec);
+        if (art != requestedCoverArt) {
+            requestedCoverArt = art;
+            Path oldPath = lastCoverPath;
+            if (!art) {
+                lastCoverArt.reset();
                 lastCoverPath.clear();
-            }
-            if (art) {
-                auto cacheDir = directory / L"cache";
-                std::filesystem::create_directories(cacheDir, ec);
-                auto nextPath = cacheDir / (L"cover-preview-" + std::to_wstring(++coverSeq) + L".png");
-                if (saveCoverPreviewPng(*art, nextPath)) lastCoverPath = std::move(nextPath);
+                if (!oldPath.empty()) {
+                    coverWorker.request(CoverWriteRequest{nullptr, {}, std::move(oldPath), 0});
+                }
+            } else {
+                coverWorker.request(CoverWriteRequest{art, directory / L"cache", std::move(oldPath), ++coverSeq});
             }
         }
     }
@@ -2155,7 +2401,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"pendingPage",pendingPage.empty() ? nil() : str(pendingPage));
     state.SetNamedValue(L"pendingRequestId",num(pendingId));
     if (pendingAction) state.SetNamedValue(L"pendingCenterAction",pendingAction);
-    state.SetNamedValue(L"centerFrontend",str(std::filesystem::is_regular_file(center) ? L"go" : L"missing"));
+    state.SetNamedValue(L"centerFrontend",str(centerFrontendCache.hasValue() && centerFrontendCache.value() ? L"go" : L"missing"));
     state.SetNamedValue(L"bottomOsdVisible",flag(server.bottomVisible));
     state.SetNamedValue(L"dockMode",str(activity->dockMode));
     state.SetNamedValue(L"taskbarMode",flag(activity->taskbar.enabled));
@@ -2177,18 +2423,22 @@ void Model::snapshot(const Object& state) {
         idleStatus.SetNamedValue(L"subtitle", str(activity->idleState.subtitle));
         state.SetNamedValue(L"idleFallbackStatus", idleStatus);
     }
-    Array batteryList;
-    for (const auto& bat : batteries) {
-        Object item;
-        item.SetNamedValue(L"id",str(bat.id));
-        item.SetNamedValue(L"name",str(bat.name));
-        item.SetNamedValue(L"percent",num(bat.percent));
-        item.SetNamedValue(L"batteryPercent",num(bat.percent));
-        item.SetNamedValue(L"connected",flag(true));
-        batteryList.Append(item);
+    if (!cachedBatteries || cacheTracker.needsRebuild(ipc_cache::SnapshotDomain::Telemetry)) {
+        Array batteryList;
+        for (const auto& bat : batteries) {
+            Object item;
+            item.SetNamedValue(L"id",str(bat.id));
+            item.SetNamedValue(L"name",str(bat.name));
+            item.SetNamedValue(L"percent",num(bat.percent));
+            item.SetNamedValue(L"batteryPercent",num(bat.percent));
+            item.SetNamedValue(L"connected",flag(true));
+            batteryList.Append(item);
+        }
+        cachedBatteries = batteryList;
+        cacheTracker.markBuilt(ipc_cache::SnapshotDomain::Telemetry);
     }
-    state.SetNamedValue(L"deviceBatteries",batteryList);
-    systemMetrics.SetNamedValue(L"wirelessDevices",batteryList);
+    state.SetNamedValue(L"deviceBatteries",cachedBatteries);
+    systemMetrics.SetNamedValue(L"wirelessDevices",cachedBatteries);
     state.SetNamedValue(L"systemMetrics",systemMetrics);
     state.SetNamedValue(L"reminderPlugins",config.GetNamedObject(L"ReminderPlugins",Object{}));
     Object hydrationObj;
@@ -2200,26 +2450,33 @@ void Model::snapshot(const Object& state) {
         config.GetNamedArray(L"AiQuotaSources",Array{}),
         testPipe() ? Path{} : directory));
     state.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
-    state.SetNamedValue(L"calendarSync", calendarSnapshotJson(calendarSync, config, testPipe() ? Path{} : directory));
+    state.SetNamedValue(L"calendarSync", calendarSnapshotJson(
+        calendarSync, config, testPipe() ? Path{} : directory,
+        calendarSourcesCache.hasValue() ? &calendarSourcesCache.value() : nullptr));
     auto desktop = config.GetNamedArray(L"DesktopWidgets",Array{});
-    auto overview = config.GetNamedArray(L"OverviewWidgets",Array{});
-    // Older centers look up weather by tile ID even for a global city.
     auto city = weatherCity();
-    if (!city.empty()) {
-        auto tiles = Array{};
-        Object tile{nullptr};
-        for (auto entry : overview) {
-            if (entry.ValueType() == JsonValueType::Object && field(entry.GetObject(),L"kind") == L"weather") {
-                tile = Object::Parse(entry.Stringify());
-            } else tiles.Append(entry);
+    if (!cachedOverviewWidgets || cacheTracker.needsRebuild(ipc_cache::SnapshotDomain::Settings)) {
+        auto overview = config.GetNamedArray(L"OverviewWidgets",Array{});
+        // Older centers look up weather by tile ID even for a global city.
+        if (!city.empty()) {
+            auto tiles = Array{};
+            Object tile{nullptr};
+            for (auto entry : overview) {
+                if (entry.ValueType() == JsonValueType::Object && field(entry.GetObject(),L"kind") == L"weather") {
+                    tile = Object::Parse(entry.Stringify());
+                } else tiles.Append(entry);
+            }
+            if (!tile) tile = Object::Parse(LR"({"kind":"weather","id":"overview-weather"})");
+            auto options = widgetOptions(tile);
+            options.SetNamedValue(L"city",str(city));
+            tile.SetNamedValue(L"config",options);
+            tiles.Append(tile);
+            overview = tiles;
         }
-        if (!tile) tile = Object::Parse(LR"({"kind":"weather","id":"overview-weather"})");
-        auto options = widgetOptions(tile);
-        options.SetNamedValue(L"city",str(city));
-        tile.SetNamedValue(L"config",options);
-        tiles.Append(tile);
-        overview = tiles;
+        cachedOverviewWidgets = overview;
+        cacheTracker.markBuilt(ipc_cache::SnapshotDomain::Settings);
     }
+    auto overview = cachedOverviewWidgets;
     state.SetNamedValue(L"desktopWidgets",desktop);
     state.SetNamedValue(L"overviewWidgets",overview);
     {
@@ -2243,8 +2500,8 @@ void Model::snapshot(const Object& state) {
         }
         state.SetNamedValue(L"widgetData",data);
     }
-    // 下发常驻模式完整配置对象给控制中心
-    {
+    // 下发常驻模式完整配置对象给控制中心（按 activity 快照指针缓存，避免 90ms 重复重建）
+    if (!cachedPersistent || cachedPersistentActivity != activity) {
         const auto& pc = activity->persistent;
         Object po;
         po.SetNamedValue(L"mode", str(persistent::modeToString(pc.mode)));
@@ -2269,8 +2526,10 @@ void Model::snapshot(const Object& state) {
             wa.Append(wi);
         }
         po.SetNamedValue(L"widgets", wa);
-        state.SetNamedValue(L"persistent", po);
+        cachedPersistent = po;
+        cachedPersistentActivity = activity;
     }
+    state.SetNamedValue(L"persistent", cachedPersistent);
     state.SetNamedValue(L"version",str(L"5.6.4"));
     state.SetNamedValue(L"bundleVersion",str(L"5.6.4"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
@@ -2300,9 +2559,8 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"historyError",historyError.empty() ? nil() : str(historyError));
     state.SetNamedValue(L"capsuleAlertVisible",flag((noticeKind==L"devicePreview" || noticeKind==L"device") && server.visible));
     auto theme = field(config,L"SettingsTheme");
-    DWORD light = 1, size = sizeof(light);
-    if (theme==L"System") RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&size);
-    state.SetNamedValue(L"settingsDark",flag(theme==L"Dark" || !light));
+    const bool darkMode = theme==L"Dark" || (theme==L"System" && systemDarkCache.hasValue() && systemDarkCache.value());
+    state.SetNamedValue(L"settingsDark",flag(darkMode));
 }
 
 void Model::session(bool lock,const Object& value,const Object& response) {
@@ -2373,6 +2631,26 @@ void Model::preview(View command,const Object& value) {
 }
 
 void Model::dispatch(View command,const IJsonValue& payload,const Object& response) {
+    struct DispatchCacheGuard {
+        Model& self;
+        View cmd;
+        ~DispatchCacheGuard() {
+            self.cacheTracker.markDirty(ipc_cache::SnapshotDomain::Dynamic);
+            if (!self.centerSettings) {
+                self.cachedOverviewWidgets = nullptr;
+                self.systemDarkCache.invalidate();
+                self.calendarSourcesCache.invalidate();
+                self.cacheTracker.markDirty(ipc_cache::SnapshotDomain::Settings);
+            }
+            if (cmd.starts_with(L"calendar")) {
+                self.calendarSourcesCache.invalidate();
+                self.cacheTracker.markDirty(ipc_cache::SnapshotDomain::Calendar);
+            } else if (cmd.starts_with(L"pluginCard")) {
+                self.cachedPluginCards = nullptr;
+                self.cacheTracker.markDirty(ipc_cache::SnapshotDomain::PluginCards);
+            }
+        }
+    } dispatchGuard{*this, command};
     if (command == L"checkUpdate") command = L"updateCheck";
     if (command == L"updateApply") command = L"updateInstall";
     auto value = payload && payload.ValueType()==JsonValueType::Object ? payload.GetObject() : Object{};
@@ -2815,7 +3093,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         noticeKind.clear();
     } else if (command==L"synchronize") {
         refreshDisplays();
-        metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+        requestMetricsAsync(GetTickCount64(),desktopGpu,desktopNet,desktopDisk,false,false,true);
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"reloadSettings") {
         Text reloadErr;
@@ -3766,7 +4044,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         centerSettings = nullptr;
         response.SetNamedValue(L"message", str(L"常驻模式配置已保存"));
     } else if (command==L"toggleMicMute") {
-        metrics.toggleMicMute();
+        bool nextMuted = metrics.micMuted;
+        if (toggleSystemMicMute(nextMuted)) {
+            metrics.micMuted = nextMuted;
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
+        }
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
     } else if (command==L"focusResume") session(false,value,response);
     else if (command==L"focusResumeDismiss") resume = nullptr;
@@ -4184,9 +4466,14 @@ DWORD Model::delay() const {
 
 void Model::tick() {
     auto tickTime = GetTickCount64();
+    const bool asyncChanged = drainAsyncResults();
     bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
     if (feedbackExpired) extensionFeedbackUntil = 0;
     const bool pluginCardsChanged = pluginCards.refresh(tickTime);
+    if (pluginCardsChanged) {
+        cachedPluginCards = nullptr;
+        cacheTracker.markDirty(ipc_cache::SnapshotDomain::PluginCards);
+    }
     if (extensions.refresh(tickTime) || pluginCardsChanged || feedbackExpired) {
         publish(false);
         SetEvent(server.wake.value);
@@ -4205,7 +4492,9 @@ void Model::tick() {
     dirtyTimers |= running;
     lastTick = now;
     bool minute = tasks.refresh();
-    bool changed = phase;
+    if (minute) cacheTracker.markDirty(ipc_cache::SnapshotDomain::Todos);
+    if (running) cacheTracker.markDirty(ipc_cache::SnapshotDomain::Timers);
+    bool changed = phase || asyncChanged;
     ULONGLONG awake{};
     QueryUnbiasedInterruptTime(&awake);
     awake /= 10000;
@@ -4268,18 +4557,10 @@ void Model::tick() {
     }
     const auto tickProbe = telemetry::evaluateProbes(telemetryVis, telemetryFlags);
     if (tickProbe.sampleTickMetrics) {
-        const int prevCpu = metrics.cpuPercent, prevMem = metrics.memPercent, prevGpu = metrics.gpuPercent, prevBat = metrics.hostBatteryPercent;
-        const bool prevMicM = metrics.micMuted, prevMicU = metrics.micInUse;
-        const double prevNetRx = metrics.netRxKbps, prevDiskR = metrics.diskReadKbps;
-        metrics.sample(now, tickProbe.collectGpu, tickProbe.collectNet, tickProbe.collectDisk, tickProbe.collectMic);
-        if (metrics.cpuPercent != prevCpu || metrics.memPercent != prevMem || metrics.gpuPercent != prevGpu
-            || metrics.hostBatteryPercent != prevBat || metrics.micMuted != prevMicM || metrics.micInUse != prevMicU
-            || std::abs(metrics.netRxKbps - prevNetRx) > 0.2 || std::abs(metrics.diskReadKbps - prevDiskR) > 0.2) {
-            changed = true;
-        }
+        requestMetricsAsync(now, tickProbe.collectGpu, tickProbe.collectNet, tickProbe.collectDisk, tickProbe.collectMic, false);
     }
     if (tickProbe.sampleDesktopBattery && now >= nextBattery) {
-        batteries = queryWirelessBatteries();
+        requestBatteriesAsync(now);
         nextBattery = now + 30000;
     }
     if (selected == L"resident" && now >= residentSwitchAt) {
@@ -4307,8 +4588,10 @@ void Model::tick() {
     if (minute && tasks.today!=automation.date) {
         automation.date = tasks.today;
         automation.usage.Clear();
+        ++automation.usageRevision;
         automation.dirty = true;
         automation.stop();
+        cacheTracker.markDirty(ipc_cache::SnapshotDomain::Rules);
     }
     if (!allow) automation.alerts.clear();
     try {
@@ -4466,13 +4749,11 @@ void Model::tick() {
         const auto dockProbe = telemetry::evaluateProbes(telemetryVis, telemetryFlags);
         if (dockProbe.sampleDockIdleMetrics && now >= nextIdlePoll) {
             nextIdlePoll = now + 1500;
-            metrics.sample(now, false, true, false, false);
-            changed = true;
+            requestMetricsAsync(now, false, true, false, false, false);
         }
         if (dockProbe.sampleDockIdleBattery && now >= nextDockBattery) {
             nextDockBattery = now + 10000;
-            batteries = queryWirelessBatteries();
-            changed = true;
+            requestBatteriesAsync(now);
         }
     }
     if (changed || minute || (noticeUntil && now>=noticeUntil) || (running && now-lastPaint>=1000)) {
