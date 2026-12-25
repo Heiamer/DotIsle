@@ -20,6 +20,7 @@ public:
 
     void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {});
     Object snapshot() const;
+    uint64_t snapshotRevision() const noexcept { return stateRev.load(std::memory_order_acquire); }
     bool transferring() const;
     Object releaseNotesReply() const;
 
@@ -67,6 +68,7 @@ private:
     std::function<void()> onChanged;
     std::atomic<bool> cancelFlag{false};
     std::atomic<uint64_t> generation{0};
+    std::atomic<uint64_t> stateRev{1};
     std::atomic<bool> workerRunning{false};
     std::thread worker;
 };

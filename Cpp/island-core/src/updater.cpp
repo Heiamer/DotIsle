@@ -142,6 +142,7 @@ void UpdaterService::configure(const Path& dir, std::function<void()> onStateCha
 }
 
 void UpdaterService::notify() {
+    stateRev.fetch_add(1, std::memory_order_release);
     std::function<void()> cb;
     {
         std::scoped_lock lock(mu);
