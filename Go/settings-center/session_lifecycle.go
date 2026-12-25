@@ -89,3 +89,71 @@ func (s *sessionShutdown) HasEnded() bool {
 	defer s.mu.Unlock()
 	return s.ended
 }
+
+// localAPIService abstracts localapi.Server for lifecycle coordination and tests.
+type localAPIService interface {
+	Publish(snapshot map[string]any)
+	Close()
+}
+
+// localAPILifecycle serializes lazy startup and shutdown of the local API server
+// so that once Close() is invoked (e.g., on WM_ENDSESSION or owner exit), concurrent
+// or subsequent Publish() calls never recreate api-endpoint.json or leak a server.
+type localAPILifecycle struct {
+	mu      sync.Mutex
+	service localAPIService
+	closed  bool
+	startFn func() (localAPIService, error)
+}
+
+func (l *localAPILifecycle) Publish(snapshot map[string]any, onStarted func()) (bool, error) {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return false, nil
+	}
+	service := l.service
+	startFn := l.startFn
+	l.mu.Unlock()
+
+	if service == nil {
+		if startFn == nil {
+			return false, nil
+		}
+		started, err := startFn()
+		if err != nil {
+			return false, err
+		}
+		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			started.Close()
+			return false, nil
+		}
+		if l.service == nil {
+			l.service = started
+			service = started
+		} else {
+			service = l.service
+		}
+		l.mu.Unlock()
+		if service != started {
+			started.Close()
+		} else if onStarted != nil {
+			onStarted()
+		}
+	}
+	service.Publish(snapshot)
+	return true, nil
+}
+
+func (l *localAPILifecycle) Close() {
+	l.mu.Lock()
+	l.closed = true
+	service := l.service
+	l.service = nil
+	l.mu.Unlock()
+	if service != nil {
+		service.Close()
+	}
+}
