@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """DotIsle 原生 AI 会话审批与状态钩子 E2E 验证套件（兼容 Linux 与 Windows CI）。"""
 
 from __future__ import annotations
@@ -8,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -124,56 +124,57 @@ class AiSessionHooksE2ETest(unittest.TestCase):
         self.assertIn('L"运行超时"', renderer_cpp)
         self.assertIn('L"上下文压缩中"', renderer_cpp)
 
+    def test_agent_hook_bridge_cli_handles_malformed_input_safely(self) -> None:
+        """所有平台验证桥接脚本 CLI 畸形输入与未知参数均静默安全退出（绝不阻断上游 Agent）。"""
+        py_exe = sys.executable or shutil.which("python") or "python"
+        cli_res = subprocess.run(
+            [py_exe, str(BRIDGE_SCRIPT), "--source", "claude"],
+            input="{broken json",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_res.returncode, 0)
+        self.assertEqual(cli_res.stdout, "")
+        unknown_arg = subprocess.run(
+            [py_exe, str(BRIDGE_SCRIPT), "--unknown-flag-safe-ignore"],
+            input="{}",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(unknown_arg.returncode, 0)
+        self.assertEqual(unknown_arg.stdout, "")
+
     def test_cpp23_asan_ubsan_and_behavioral_protocol_e2e(self) -> None:
-        """运行 C++23 真实行为测试（Linux 下以 ASan+UBSan 编译执行全部 17 组单测与独立探针；Windows 下执行已构建的 ai_session_test.exe 或跳过编译）。"""
-        gxx = shutil.which("g++")
-        if os.name != "posix" or not gxx:
-            # Windows 下严格区分“已执行 C++ 构建但缺 exe（构建失败）”与“纯 Python 环境（未配置 C++ 构建目录）”
+        """运行 C++23 真实行为测试（Linux 下以 ASan+UBSan 编译执行全部 18 组单测与独立探针；Windows 下强制执行已构建的 ai_session_test.exe）。"""
+        if os.name != "posix":
+            candidates: list[Path] = []
             explicit_exe = os.environ.get("DOTISLE_AI_SESSION_TEST_EXE", "").strip()
-            expect_exe = os.environ.get("DOTISLE_EXPECT_AI_SESSION_TEST_EXE", "").strip() == "1"
+            bin_dir = os.environ.get("DOTISLE_CPP_TEST_BIN_DIR", "").strip()
             if explicit_exe:
                 exe_path = Path(explicit_exe)
-                self.assertTrue(exe_path.is_file(), f"指定的 ai_session_test.exe 不存在（疑似构建失败）: {exe_path}")
-                candidates = [exe_path]
+                self.assertTrue(exe_path.is_file(), f"指定的 ai_session_test.exe 不存在: {exe_path}")
+                candidates.append(exe_path)
+            elif bin_dir:
+                exe_path = Path(bin_dir) / "ai_session_test.exe"
+                self.assertTrue(exe_path.is_file(), f"DOTISLE_CPP_TEST_BIN_DIR 中缺少 ai_session_test.exe: {exe_path}")
+                candidates.append(exe_path)
             else:
                 candidates = list(REPO_ROOT.glob("Cpp/island-core/**/ai_session_test.exe"))
 
-            if candidates:
-                res = subprocess.run([str(candidates[0])], capture_output=True, text=True, check=False)
-                self.assertEqual(res.returncode, 0, f"ai_session_test.exe 失败:\n{res.stdout}\n{res.stderr}")
-                self.assertIn("ALL 17 TEST GROUPS PASSED", res.stdout)
-            else:
-                # 若存在任意 CMake/Ninja/MSVC 构建目录或对象文件，说明本应生成 ai_session_test.exe 却缺失 -> 必须报失败
-                build_markers = (
-                    list(REPO_ROOT.glob("Cpp/island-core/**/CMakeCache.txt"))
-                    + list(REPO_ROOT.glob("Cpp/island-core/**/build.ninja"))
-                    + list(REPO_ROOT.glob("Cpp/island-core/**/ai_session*.obj"))
-                )
-                self.assertFalse(
-                    expect_exe or bool(build_markers),
-                    f"检测到 C++ 构建目录/产物但缺少 ai_session_test.exe（构建失败导致未生成目标）: {build_markers[:3]}",
-                )
-                # 纯 Python CI job（无 C++ 构建目录）：验证桥接脚本 CLI 畸形输入与未知参数均静默安全退出（绝不阻断上游 Agent）
-                py_exe = shutil.which("python") or "python"
-                cli_res = subprocess.run(
-                    [py_exe, str(BRIDGE_SCRIPT), "--source", "claude"],
-                    input="{broken json",
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(cli_res.returncode, 0)
-                self.assertEqual(cli_res.stdout, "")
-                unknown_arg = subprocess.run(
-                    [py_exe, str(BRIDGE_SCRIPT), "--unknown-flag-safe-ignore"],
-                    input="{}",
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(unknown_arg.returncode, 0)
-                self.assertEqual(unknown_arg.stdout, "")
+            self.assertTrue(
+                candidates,
+                "Windows 下必须提供已构建的 ai_session_test.exe（通过 DOTISLE_AI_SESSION_TEST_EXE 或 DOTISLE_CPP_TEST_BIN_DIR），严禁静默跳过",
+            )
+            res = subprocess.run([str(candidates[0])], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, f"ai_session_test.exe 失败:\n{res.stdout}\n{res.stderr}")
+            self.assertIn("ALL 18 TEST GROUPS PASSED", res.stdout)
             return
+
+        gxx = shutil.which("g++")
+        self.assertIsNotNone(gxx, "POSIX 环境下必须具备 g++ 以运行 ai_session C++23 ASan/UBSan 测试")
+        assert gxx is not None
 
         with tempfile.TemporaryDirectory(prefix="dotisle_ai_hooks_e2e_") as tmp_dir:
             tmp = Path(tmp_dir)

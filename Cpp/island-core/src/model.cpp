@@ -880,7 +880,11 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     }, testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{});
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
-    hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
+    {
+        auto wv = config.TryLookup(L"WaterMl");
+        const double rawWater = (wv && wv.ValueType() == JsonValueType::Number && std::isfinite(wv.GetNumber())) ? wv.GetNumber() : 0.0;
+        hydrationDrankMl = static_cast<int>(std::lround(std::clamp(rawWater, 0.0, 50000.0)));
+    }
     const auto aiCfg = aiSessionConfigFrom(config);
     aiSessions.setConfig(aiCfg);
     aiSessions.setSearchPaths(ai_session::defaultSearchPaths(directory));
@@ -1249,6 +1253,7 @@ bool Model::reloadSettings(Text* outError) {
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.)));
+        notifications.prune(static_cast<unsigned>(std::lround(std::clamp(safeNum(config, L"NotificationHistoryDays", 7.), 1., 30.))));
         notificationInbox.syncFromNotifications(notifications);
     }
     if (server.media && !testPipe()) {
@@ -1463,9 +1468,10 @@ bool Model::configure(View command,const Object& value) {
         } else if (motion) {
             const struct { View name; double low,high; } ranges[]{
                 {L"MotionRadius",8,48},{L"MotionDuration",250,1200},{L"MotionCollapseDuration",150,700},
+                {L"MotionGap",0,24},
                 {L"SpringStiffness",100,1000},{L"SpringMass",0.3,2},{L"SpringDamping",10,80}};
             auto match = std::ranges::find_if(ranges,[&](auto& item){return item.name==key;});
-            require(match!=std::end(ranges) && data.GetNumber()>=match->low && data.GetNumber()<=match->high,L"动画参数无效");
+            require(match!=std::end(ranges) && std::isfinite(data.GetNumber()) && data.GetNumber()>=match->low && data.GetNumber()<=match->high,L"动画参数无效");
             auto options = next.GetNamedObject(L"Motion");
             if (key.starts_with(L"Spring")) {
                 auto spring = options.GetNamedObject(L"Spring",Object{});
@@ -1502,7 +1508,7 @@ bool Model::configure(View command,const Object& value) {
         else if (key==L"IslandOpacity") require(data.GetNumber()>=25 && data.GetNumber()<=100,L"无效透明度");
         else if (key==L"FontSize") require(data.GetNumber()>=11 && data.GetNumber()<=20,L"无效字号");
         else if (key==L"CompactWidth" || key==L"AutoCompactMaxWidth") require(data.GetNumber()>=140 && data.GetNumber()<=480,L"胶囊宽度须在 140 和 480 之间");
-        else if (key==L"OffsetMilliseconds") require(std::abs(data.GetNumber())<=5000,L"偏移量过大");
+        else if (key==L"OffsetMilliseconds") require(std::isfinite(data.GetNumber()) && std::abs(data.GetNumber())<=10000,L"偏移量须在 -10000 和 10000 之间");
         else if (key==L"FileShelfMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=FileShelf::kMinItems && data.GetNumber()<=FileShelf::kMaxItems,L"暂存架上限须在 5 和 100 之间");
         else if (key==L"ClipboardMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItems && data.GetNumber()<=ClipboardHistory::kMaxItems,L"剪贴板条数上限须在 5 和 200 之间");
         else if (key==L"ClipboardMaxItemBytes") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItemBytes && data.GetNumber()<=ClipboardHistory::kMaxItemBytes,L"单条剪贴板大小须在 1024 和 262144 字节之间");
@@ -3286,7 +3292,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     } else if (command==L"historyOpen") {
         auto id = field(value,L"id");
+        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) {
+            id = Text(payload.GetString());
+        }
         auto source = field(value,L"sourceId");
+        if (source.empty()) source = field(value,L"appId");
         if (source.empty() && !id.empty()) {
             for (auto item : notifications.history.items) {
                 auto obj = item.GetObject();
@@ -3301,8 +3311,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         if (testPipe()) {
             response.SetNamedValue(L"activated",flag(false));
             response.SetNamedValue(L"skippedForTest",flag(true));
+            response.SetNamedValue(L"sourceId",str(source));
         } else {
             response.SetNamedValue(L"activated",flag(activateApplication(source)));
+            response.SetNamedValue(L"sourceId",str(source));
         }
         return;
     } else if (command==L"imConfigure") {
@@ -3973,7 +3985,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         config = next;
         centerSettings = nullptr;
     } else if (command==L"updateChannel" || command==L"updateSource" || command==L"updateCheck" ||
-               command==L"updateDownload" || command==L"updateCancel" || command==L"updateInstall" || command==L"updateReview") {
+               command==L"updateDownload" || command==L"updateCancel" || command==L"updateInstall" ||
+               command==L"updateReview" || command==L"updateSkip" || command==L"updateUnskip") {
         auto curCh = field(config,L"UpdateChannel",L"stable");
         auto curSrc = field(config,L"UpdateSource",L"gitcode");
         if (command==L"updateChannel") {
@@ -4011,6 +4024,19 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             updater.cancel();
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
             response.SetNamedValue(L"message",str(L"已取消更新"));
+        } else if (command==L"updateSkip") {
+            auto targetVer = payload && payload.ValueType()==JsonValueType::String ? Text(payload.GetString()) : field(value,L"version");
+            const bool ok = updater.skip(std::move(targetVer));
+            response.SetNamedValue(L"success",flag(ok));
+            response.SetNamedValue(L"skipped",flag(ok));
+            response.SetNamedValue(L"softwareUpdate",updater.snapshot());
+            response.SetNamedValue(L"message",str(ok ? L"已跳过此次更新" : L"当前正在检查、下载或安装更新，无法跳过"));
+        } else if (command==L"updateUnskip") {
+            const bool ok = updater.unskip();
+            response.SetNamedValue(L"success",flag(ok));
+            response.SetNamedValue(L"unskipped",flag(ok));
+            response.SetNamedValue(L"softwareUpdate",updater.snapshot());
+            response.SetNamedValue(L"message",str(ok ? L"已恢复此次更新" : L"当前正在检查、下载或安装更新，无法恢复"));
         } else if (command==L"updateReview") {
             auto notes = updater.releaseNotesReply();
             response.SetNamedValue(L"version",notes.Lookup(L"version"));
