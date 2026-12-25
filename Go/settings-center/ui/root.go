@@ -97,7 +97,8 @@ type App struct {
 	quotaSearch60         string
 	quotaTab60            int
 	islandPreview60       int
-	islandBaseTab         int // 灵动岛基座分段 Tab: 0=总览与预设, 1=外观与位置, 2=交互与手势, 3=空闲常驻条
+	islandBaseTab         int // 灵动岛统一工作台分段 Tab: 0=外观与模块, 1=空闲常驻条, 2=多屏与交互, 3=材质与光效, 4=布局编辑器
+	islandAdvSubTab       int // 材质与光效子分段: 0=尺寸与排版(128), 1=材质与取色(129), 2=光效与动效(131)
 	activePreset20        string
 	modulesFilter20       int // 扩展模块中心分类筛选: 0=全部, 1=影音与系统, 2=效率与桌面, 3=连接与智能, 4=健康与生态
 	nativeIslandPreview60 nativeIslandPreview60
