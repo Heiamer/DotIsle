@@ -937,6 +937,7 @@ void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem:
         std::erase_if(readings, [&](const Reading& r) { return r.id == id; });
     }
     (void)ai_quota::removeQuotaDpapiFileSafe(dataDir, id);
+    stateRev.fetch_add(1, std::memory_order_release);
 }
 
 void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& profilesArr,
@@ -947,6 +948,7 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
         readings.clear();
         nextJob.enabled = false;
         pending.store(false, std::memory_order_release);
+        stateRev.fetch_add(1, std::memory_order_release);
         return;
     }
     int64_t nowSec = unixNowSec();
@@ -974,6 +976,7 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
         job.gen = ++latestGen;
         nextJob = std::move(job);
         pending.store(true, std::memory_order_release);
+        stateRev.fetch_add(1, std::memory_order_release);
         if (!worker.joinable()) {
             stopping = false;
             worker = std::jthread([this](std::stop_token st) { workerLoop(st); });
@@ -1060,6 +1063,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                 }
                 readings = std::move(fresh);
                 pending.store(false, std::memory_order_release);
+                stateRev.fetch_add(1, std::memory_order_release);
             }
         }
     }
@@ -1099,7 +1103,8 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     out.SetNamedValue(L"pending", JsonValue::CreateBooleanValue(isPending));
     out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false) ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
-    out.SetNamedValue(L"catalog", catalog());
+    if (!cachedCatalog) cachedCatalog = catalog();
+    out.SetNamedValue(L"catalog", cachedCatalog);
     out.SetNamedValue(L"profiles", profilesArr ? profilesArr : Array{});
     return out;
 }
