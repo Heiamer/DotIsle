@@ -431,6 +431,21 @@ func (a *App) importBackupFromPath(srcPath string) {
 		}
 		rb := stateString(reply, "", "rollbackPath")
 		a.backup.lastRollbackPath = rb
+		hints := parseCredentialHintsFromReply(reply)
+		if len(hints) == 0 && len(previewHints) > 0 {
+			hints = previewHints
+		}
+		a.backup.reenterCredentials = hints
+		if strings.TrimSpace(a.Data) != "" {
+			if reloadErr := a.reloadProtectedPrefs(); reloadErr != nil {
+				a.backup.statusError = true
+				a.backup.statusText = "配置备份已导入，但偏好设置热重载失败：" + reloadErr.Error()
+				a.backup.statusDetail = srcPath
+				a.pushToast("偏好设置热重载失败")
+				return
+			}
+			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+		}
 		a.backup.statusError = false
 		a.backup.statusText = "配置备份已导入并实时热重载"
 		if rb != "" {
@@ -438,11 +453,6 @@ func (a *App) importBackupFromPath(srcPath string) {
 		} else {
 			a.backup.statusDetail = srcPath
 		}
-		hints := parseCredentialHintsFromReply(reply)
-		if len(hints) == 0 && len(previewHints) > 0 {
-			hints = previewHints
-		}
-		a.backup.reenterCredentials = hints
 		a.pushToast("配置已恢复并生效")
 	})
 }
@@ -464,6 +474,16 @@ func (a *App) confirmFactoryReset() {
 		rb := stateString(reply, "", "rollbackPath")
 		a.backup.lastRollbackPath = rb
 		a.backup.reenterCredentials = nil
+		if strings.TrimSpace(a.Data) != "" {
+			if reloadErr := a.reloadProtectedPrefs(); reloadErr != nil {
+				a.backup.statusError = true
+				a.backup.statusText = "已恢复出厂配置，但偏好设置热重载失败：" + reloadErr.Error()
+				a.backup.statusDetail = ""
+				a.pushToast("偏好设置热重载失败")
+				return
+			}
+			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+		}
 		a.backup.statusError = false
 		a.backup.statusText = "已恢复出厂默认配置并实时热重载"
 		if rb != "" {

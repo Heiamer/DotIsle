@@ -535,7 +535,7 @@ func (a *App) islandPreviewCache60(options map[string]any) (string, bool) {
 	key := layoutJSON([]any{
 		options, a.State["activeComponent"], a.State["components"],
 		a.State["songId"], a.State["title"], a.State["artist"], a.State["isPlaying"],
-		a.State["fullscreenSuppressed"], frame["currentLine"], frame["currentTranslation"],
+		a.islandSuppressedByFullscreen(), frame["currentLine"], frame["currentTranslation"],
 		a.musicPreviewAppearance(),
 	})
 	static := a.islandPreview60 != 1 && a.State["isPlaying"] != true && a.State["activeComponent"] == "music"
