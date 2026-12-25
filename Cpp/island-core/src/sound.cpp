@@ -53,13 +53,13 @@ Chime Chime::decode(std::span<const uint8_t> bytes,double volume) {
 }
 
 static Chime load(const Path& path,double volume) {
-    Handle file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
-    require(file.value!=INVALID_HANDLE_VALUE && GetFileType(file.value)==FILE_TYPE_DISK,L"找不到本地音效文件");
+    UniqueHandle file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+    require(static_cast<bool>(file) && GetFileType(file.get())==FILE_TYPE_DISK,L"找不到本地音效文件");
     LARGE_INTEGER size{};
-    require(GetFileSizeEx(file.value,&size) && size.QuadPart>=12 && size.QuadPart<=maxBytes,L"音效文件大小无效");
+    require(GetFileSizeEx(file.get(),&size) && size.QuadPart>=12 && size.QuadPart<=maxBytes,L"音效文件大小无效");
     std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
     DWORD read{};
-    require(ReadFile(file.value,bytes.data(),static_cast<DWORD>(bytes.size()),&read,nullptr) && read==bytes.size(),L"无法读取音效文件");
+    require(ReadFile(file.get(),bytes.data(),static_cast<DWORD>(bytes.size()),&read,nullptr) && read==bytes.size(),L"无法读取音效文件");
     return Chime::decode(bytes,volume);
 }
 
