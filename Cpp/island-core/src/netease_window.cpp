@@ -1,4 +1,5 @@
 #include "netease_window.h"
+#include "media_polling.h"
 #include <objbase.h>
 #include <ole2.h>
 #include <uiautomation.h>
@@ -7,6 +8,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <thread>
 
@@ -77,13 +80,16 @@ HWND NeteaseWindow::findMainWindow(const NeteaseTarget& target) {
 
 namespace {
 
-// ---------- 任务栏闪烁抑制器（对应 netease_attention.rs） ----------
+// ---------- 任务栏闪烁抑制器（受控可回收生命周期，杜绝 detached hook 线程泄漏） ----------
 
 struct AttentionState {
-    std::atomic<intptr_t> root{0};
-    std::atomic<DWORD> pid{0};
-    std::atomic<ULONGLONG> untilMs{0};
+    std::mutex readyMutex;
+    std::condition_variable readyCv;
+    bool initialized = false;
+    HWND hwnd = nullptr;
+    DWORD threadId = 0;
     std::atomic<UINT> shellMsg{0};
+    media_polling::AttentionGuardController controller;
 };
 
 AttentionState& attentionState() {
@@ -92,17 +98,22 @@ AttentionState& attentionState() {
 }
 
 LRESULT CALLBACK attentionWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_CLOSE) {
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    if (msg == WM_DESTROY) {
+        PostQuitMessage(0);
+        return 0;
+    }
     auto& s = attentionState();
     const UINT shell = s.shellMsg.load(std::memory_order_acquire);
     if (shell != 0 && msg == shell && wp == 0x8006) { // HSHELL_FLASH
         HWND target = reinterpret_cast<HWND>(lp);
         DWORD owner = 0;
         GetWindowThreadProcessId(target, &owner);
-        const intptr_t expRoot = s.root.load(std::memory_order_acquire);
-        const DWORD expPid = s.pid.load(std::memory_order_acquire);
-        const ULONGLONG until = s.untilMs.load(std::memory_order_acquire);
-        if (expRoot != 0 && reinterpret_cast<intptr_t>(target) == expRoot &&
-            expPid != 0 && owner == expPid && GetTickCount64() <= until) {
+        const uint64_t targetHandle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target));
+        if (s.controller.shouldSuppressFlash(targetHandle, static_cast<uint32_t>(owner), GetTickCount64())) {
             FLASHWINFO fi{};
             fi.cbSize = sizeof(fi);
             fi.hwnd = target;
@@ -114,34 +125,79 @@ LRESULT CALLBACK attentionWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void armAttentionGuard(HWND root, DWORD pid) {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        std::thread([] {
+    auto& s = attentionState();
+    const uint64_t rootHandle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(root));
+    const uint64_t untilMs = GetTickCount64() + 600;
+    s.controller.arm(
+        rootHandle,
+        static_cast<uint32_t>(pid),
+        untilMs,
+        [&s](const std::atomic<bool>& stopFlag) {
+            constexpr wchar_t kClassName[] = L"DotIsle.NetEase.SeekAttention.v1";
+            HINSTANCE hInst = GetModuleHandleW(nullptr);
             WNDCLASSW wc{};
             wc.lpfnWndProc = attentionWndProc;
-            wc.hInstance = GetModuleHandleW(nullptr);
-            wc.lpszClassName = L"DotIsle.NetEase.SeekAttention.v1";
-            if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
-            HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
-            if (!hwnd) return;
-            UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
-            if (shell != 0 && RegisterShellHookWindow(hwnd)) {
-                attentionState().shellMsg.store(shell, std::memory_order_release);
+            wc.hInstance = hInst;
+            wc.lpszClassName = kClassName;
+            const bool registered = RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+            HWND hwnd = registered
+                ? CreateWindowExW(0, kClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, hInst, nullptr)
+                : nullptr;
+            bool hooked = false;
+            if (hwnd) {
+                UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
+                if (shell != 0 && RegisterShellHookWindow(hwnd)) {
+                    hooked = true;
+                    s.shellMsg.store(shell, std::memory_order_release);
+                }
+            }
+            {
+                std::lock_guard lock(s.readyMutex);
+                s.hwnd = hwnd;
+                s.threadId = GetCurrentThreadId();
+                s.initialized = true;
+            }
+            s.readyCv.notify_all();
+
+            if (hwnd && hooked && !stopFlag.load(std::memory_order_acquire)) {
                 MSG msg{};
-                while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                while (!stopFlag.load(std::memory_order_acquire) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-                DeregisterShellHookWindow(hwnd);
             }
-            DestroyWindow(hwnd);
-        }).detach();
-    });
-    auto& s = attentionState();
-    s.untilMs.store(0, std::memory_order_release);
-    s.root.store(reinterpret_cast<intptr_t>(root), std::memory_order_release);
-    s.pid.store(pid, std::memory_order_release);
-    s.untilMs.store(GetTickCount64() + 600, std::memory_order_release);
+
+            s.shellMsg.store(0, std::memory_order_release);
+            if (hwnd) {
+                if (hooked) DeregisterShellHookWindow(hwnd);
+                if (IsWindow(hwnd)) DestroyWindow(hwnd);
+            }
+            if (registered) {
+                UnregisterClassW(kClassName, hInst);
+            }
+            {
+                std::lock_guard lock(s.readyMutex);
+                s.hwnd = nullptr;
+                s.threadId = 0;
+                s.initialized = false;
+            }
+            s.readyCv.notify_all();
+        },
+        [&s]() {
+            HWND targetHwnd = nullptr;
+            DWORD targetTid = 0;
+            {
+                std::unique_lock lock(s.readyMutex);
+                s.readyCv.wait_for(lock, std::chrono::milliseconds(500), [&s] { return s.initialized; });
+                targetHwnd = s.hwnd;
+                targetTid = s.threadId;
+            }
+            if (targetHwnd && IsWindow(targetHwnd)) {
+                PostMessageW(targetHwnd, WM_CLOSE, 0, 0);
+            } else if (targetTid != 0) {
+                PostThreadMessageW(targetTid, WM_QUIT, 0, 0);
+            }
+        });
 }
 
 // ---------- RAII 焦点与尺寸保护 ----------
@@ -463,6 +519,10 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
     // 等待 CEF 在 NOACTIVATE 下消费完整点击手势
     Sleep(180);
     return true;
+}
+
+void NeteaseWindow::shutdownAttentionGuard() noexcept {
+    attentionState().controller.shutdown();
 }
 
 } // namespace island

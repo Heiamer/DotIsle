@@ -2,6 +2,7 @@
 #include <utility>
 #include "handles.h"
 #include "media.h"
+#include "netease_window.h"
 #include "morph.h"
 #include "renderer.h"
 #include "system.h"
@@ -1655,6 +1656,7 @@ struct Host {
             settings.worker.join();
         }
         media.reset();
+        NeteaseWindow::shutdownAttentionGuard();
         renderer.ResetRenderer();
         if (window) {
             if (clipboardListening) {
