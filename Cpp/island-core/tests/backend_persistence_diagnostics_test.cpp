@@ -99,6 +99,58 @@ void testTargetMonitorResolutionAndProjection() {
     check(x == 1920 && y == 100, "widget from primary monitor should project into external monitor workArea");
 }
 
+void testMonitorPinningAndDisconnectedSavedDisplay() {
+    std::vector<WidgetDisplayDescriptor> displays = {
+        {"mon-primary", "\\\\.\\DISPLAY1", {0, 0, 1920, 1040}, {0, 0, 1920, 1080}, true, 96},
+        {"mon-external", "\\\\.\\DISPLAY2", {1920, 0, 3840, 1040}, {1920, 0, 3840, 1080}, false, 144},
+    };
+
+    // Cross-monitor drag with empty targetDisplay must not pin the widget to the
+    // monitor resolved during the first placement.
+    auto emptyMatch = resolveTargetMonitorMatch(displays, "", 100, 100);
+    check(emptyMatch.monitor.has_value() && emptyMatch.monitor->id == "mon-primary",
+          "empty targetDisplay still resolves a fallback monitor for placement");
+    check(!emptyMatch.matchedSavedDisplay, "empty targetDisplay must not count as a saved-monitor match");
+    check(persistableDisplayId("", emptyMatch).empty(),
+          "empty targetDisplay must persist an unset display id");
+    check(!shouldProjectOntoSavedMonitor("", emptyMatch),
+          "empty targetDisplay must not project/snap the widget onto the resolved monitor");
+    check(!shouldPersistPlacedPosition(2100, 80, 2100, 80, true, persistableDisplayId("", emptyMatch), ""),
+          "unchanged coords with empty display must not rewrite a pinned monitor id");
+
+    auto draggedMatch = resolveTargetMonitorMatch(displays, "", 2100, 80);
+    check(draggedMatch.monitor.has_value() && draggedMatch.monitor->id == "mon-external",
+          "after a cross-monitor drag the fallback monitor follows the current point");
+    check(persistableDisplayId("", draggedMatch).empty(),
+          "cross-monitor drag with empty targetDisplay must keep display unset");
+    check(shouldPersistPlacedPosition(2100, 80, 100, 100, true, persistableDisplayId("", draggedMatch), ""),
+          "cross-monitor drag must persist the new coordinates");
+
+    // Temporarily disconnected saved monitor: keep the original id, do not overwrite
+    // with the fallback/primary monitor.
+    std::vector<WidgetDisplayDescriptor> primaryOnly = {displays.front()};
+    auto missingMatch = resolveTargetMonitorMatch(primaryOnly, "mon-external", 2100, 80);
+    check(missingMatch.monitor.has_value() && missingMatch.monitor->primary,
+          "missing saved monitor falls back to the remaining primary monitor");
+    check(!missingMatch.matchedSavedDisplay, "disconnected saved monitor must not report a match");
+    check(persistableDisplayId("mon-external", missingMatch) == "mon-external",
+          "fallback placement must not overwrite the saved targetDisplay");
+    check(!shouldProjectOntoSavedMonitor("mon-external", missingMatch),
+          "disconnected saved monitor must not project using the fallback monitor as if it matched");
+    check(!shouldPersistPlacedPosition(100, 100, 100, 100, true,
+                                       persistableDisplayId("mon-external", missingMatch), "mon-external"),
+          "preserving the saved display id must not trigger a fallback-monitor rewrite");
+
+    auto restored = resolveTargetMonitorMatch(displays, persistableDisplayId("mon-external", missingMatch), 100, 100);
+    check(restored.matchedSavedDisplay && restored.monitor && restored.monitor->id == "mon-external",
+          "reconnecting the external monitor must restore the original saved targetDisplay");
+
+    check(!widgetOccupiesCollisionSlot(false), "hidden smart-stack members must be skipped in collision sets");
+    check(widgetOccupiesCollisionSlot(true), "visible widgets occupy collision slots");
+    check(!persistWriteCommitted(false), "failed IPC writes must not be treated as persisted");
+    check(persistWriteCommitted(true), "successful IPC writes may proceed to snapshot confirmation");
+}
+
 void testSmartStackVisibilityAndOrdering() {
     std::vector<SmartStackMember> members = {
         {"w-clock", "stack-A", 2, false},
@@ -187,6 +239,15 @@ void testDiagnosticsRedactionAndUtf8Safety() {
     check(safe.find("AlicePrivate") == std::string::npos, "Windows username in path must be redacted");
     check(safe.find("[REDACTED]") != std::string::npos, "redacted marker must be present");
 
+    const std::string jsonSecrets =
+        R"({"password":"json-secret-pw","token": "json-token-val","apiKey": "json-api-key","authorization": "Bearer json-auth"})";
+    const std::string jsonSafe = redactSensitiveText(jsonSecrets, 1024);
+    check(jsonSafe.find("json-secret-pw") == std::string::npos, "JSON quoted password key must be redacted");
+    check(jsonSafe.find("json-token-val") == std::string::npos, "JSON quoted token key must be redacted");
+    check(jsonSafe.find("json-api-key") == std::string::npos, "JSON quoted apiKey must be redacted");
+    check(jsonSafe.find("json-auth") == std::string::npos, "JSON quoted authorization key must be redacted");
+    check(jsonSafe.find("[REDACTED]") != std::string::npos, "JSON redaction must emit the redacted marker");
+
     check(isSensitiveKey("apiToken"), "apiToken must be classified sensitive");
     check(isSensitiveKey("imapPassword"), "imapPassword must be classified sensitive");
     check(isSensitiveKey("CookieHeader"), "CookieHeader must be classified sensitive");
@@ -222,6 +283,7 @@ void testDiagnosticsRedactionAndUtf8Safety() {
 int main() {
     testDebouncedPersistQueueAndDuplicateCollision();
     testTargetMonitorResolutionAndProjection();
+    testMonitorPinningAndDisconnectedSavedDisplay();
     testSmartStackVisibilityAndOrdering();
     testAppFolderGridSideParsing();
     testErrorRingBufferOverflowAndConcurrency();
@@ -231,6 +293,6 @@ int main() {
         std::cerr << "backend_persistence_diagnostics_test FAILED with " << g_failed << " error(s)\n";
         return 1;
     }
-    std::cout << "backend_persistence_diagnostics_test PASSED (6/6 suites)\n";
+    std::cout << "backend_persistence_diagnostics_test PASSED (7/7 suites)\n";
     return 0;
 }

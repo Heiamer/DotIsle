@@ -17,6 +17,14 @@ func (a *App) appearanceBody(c *ui.Context, p *Palette, x, y, w float32) float32
 			}
 		})
 		y += 38
+		Button(c, p, "备份并覆盖损坏偏好", x+4, y, 180, 32, "备份并覆盖", "", true, true, func() {
+			if err := a.confirmOverwriteCorruptPrefs(); err != nil {
+				a.pushToast("损坏偏好覆盖失败：" + err.Error())
+			} else {
+				a.pushToast("已备份损坏偏好并写入当前配置")
+			}
+		})
+		y += 38
 	}
 	Label(c, "外观模式", x+4, y, 14, s.OnSurface, true, w-8)
 	y += 34

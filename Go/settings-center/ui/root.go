@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -434,6 +436,51 @@ func (a *App) SyncPrefsDiagnostics() {
 	a.diagMu.Unlock()
 }
 
+func diagnosticLogFiles(dataDir string) []string {
+	seen := map[string]bool{}
+	var files []string
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" || seen[path] {
+			return
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			return
+		}
+		seen[path] = true
+		files = append(files, path)
+	}
+	add(asyncPanicLogPath(dataDir))
+	if dir := strings.TrimSpace(dataDir); dir != "" {
+		logsDir := filepath.Join(dir, "logs")
+		if entries, err := os.ReadDir(logsDir); err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				name := strings.ToLower(entry.Name())
+				if strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".txt") {
+					add(filepath.Join(logsDir, entry.Name()))
+				}
+			}
+		}
+	}
+	add(filepath.Join(os.TempDir(), "dotisle-desktop-host.log"))
+	return files
+}
+
+func (a *App) nativeDiagnosticsSnapshot() map[string]any {
+	reply, err := a.requestIslandAsync("collectLogs", map[string]any{})
+	if err != nil || reply == nil {
+		return nil
+	}
+	if diag, ok := reply["diagnostics"].(map[string]any); ok {
+		return diag
+	}
+	return nil
+}
+
 // BuildDiagnosticBundle builds a redacted diagnostic bundle safe to serve from
 // localapi or export to JSON/ZIP on any goroutine.
 func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
@@ -446,14 +493,16 @@ func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 	a.diagMu.RUnlock()
 
 	return diagnostics.BuildBundle(diagnostics.BundleInput{
-		AppVersion:     ver,
-		DataDir:        a.Data,
-		Now:            time.Now().UTC(),
-		ConnStatus:     a.ConnTracker.Snapshot(),
-		PrefsStatus:    prefsStatus,
-		ConfigSnapshot: cfgSnap,
-		PrefsSnapshot:  prefsSnap,
-		ErrorRing:      a.ErrorRing.Snapshot(),
+		AppVersion:        ver,
+		DataDir:           a.Data,
+		Now:               time.Now().UTC(),
+		ConnStatus:        a.ConnTracker.Snapshot(),
+		PrefsStatus:       prefsStatus,
+		ConfigSnapshot:    cfgSnap,
+		PrefsSnapshot:     prefsSnap,
+		NativeDiagnostics: a.nativeDiagnosticsSnapshot(),
+		ErrorRing:         a.ErrorRing.Snapshot(),
+		LogFiles:          diagnosticLogFiles(a.Data),
 	})
 }
 
@@ -764,6 +813,37 @@ func (a *App) savePrefs() bool {
 	}
 	a.SyncPrefsDiagnostics()
 	return true
+}
+
+// confirmOverwriteCorruptPrefs backs up a corrupt preferences.json and then writes
+// the current in-memory preferences. Ordinary Save remains blocked while read-only.
+func (a *App) confirmOverwriteCorruptPrefs() error {
+	path, _, _ := prefs.Paths(a.Data)
+	if !a.PrefsReadOnly && !prefs.IsCorrupt(path) {
+		return prefs.ErrPrefs("当前偏好文件未处于损坏只读保护")
+	}
+	if _, err := prefs.SaveConfirmedOverwrite(path, &a.Prefs); err != nil {
+		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_CONFIRMED_OVERWRITE_FAILED", err.Error(), "confirmOverwriteCorruptPrefs")
+		a.SyncPrefsDiagnostics()
+		return err
+	}
+	loaded, _, loadErr := prefs.LoadWithRecovery(path)
+	if loadErr != nil {
+		a.PrefsLoadErr = loadErr
+		a.PrefsReadOnly = prefs.IsCorrupt(path)
+		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_OVERWRITE_RELOAD_FAILED", loadErr.Error(), "confirmOverwriteCorruptPrefs")
+		a.SyncPrefsDiagnostics()
+		return loadErr
+	}
+	a.Prefs = loaded
+	a.PrefsReadOnly = false
+	a.PrefsLoadErr = nil
+	a.overview.loaded = false
+	a.layoutLoaded = false
+	a.islandDraft.loaded = false
+	a.startupSettingsLoaded = false
+	a.SyncPrefsDiagnostics()
+	return nil
 }
 
 // reloadProtectedPrefs 从磁盘重新加载偏好配置：当用户在外部修复了损坏配置或解除只读锁后，
