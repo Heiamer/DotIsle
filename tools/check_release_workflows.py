@@ -20,6 +20,12 @@ from typing import Any
 
 import yaml
 
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from verification_contract import configure_utf8_io
+
 EXPR_RE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
 VERSION_RE = re.compile(r"\A\d+\.\d+\.\d+(?:-rc[1-9]\d*)?\Z")
 TAG_RE = re.compile(r"\Av\d+\.\d+\.\d+(?:-rc[1-9]\d*)?\Z")
@@ -39,17 +45,6 @@ ADD_DEPENDENCIES_RE = re.compile(
 )
 
 CMAKE_BUILD_VALUE_FLAGS = frozenset({"--build", "--config", "--preset", "-j"})
-
-
-def configure_utf8_io() -> None:
-    """Ensure Windows non-UTF-8 consoles do not fail on UTF-8 output."""
-    for stream_name in ("stdout", "stderr"):
-        stream = getattr(sys, stream_name, None)
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
 
 
 @dataclass

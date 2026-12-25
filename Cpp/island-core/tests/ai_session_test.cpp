@@ -1552,9 +1552,9 @@ int main() {
             CHECK(partialReply == expectedJson);
             auto parsedPartial = hooks::parseJson(partialReply);
             CHECK(parsedPartial.has_value());
-            const auto* pHso = parsedPartial->get("hookSpecificOutput");
-            CHECK(pHso != nullptr && pHso->str("permissionDecision") == std::optional<std::string>("allow"));
-            const auto* pAns = pHso->get("updatedInput") ? pHso->get("updatedInput")->get("answers") : nullptr;
+            const auto* partialHso = parsedPartial->get("hookSpecificOutput");
+            CHECK(partialHso != nullptr && partialHso->str("permissionDecision") == std::optional<std::string>("allow"));
+            const auto* pAns = partialHso->get("updatedInput") ? partialHso->get("updatedInput")->get("answers") : nullptr;
             CHECK(pAns != nullptr && pAns->str("Partial payload?") == std::optional<std::string>(kLargeAnswer));
         }
 
@@ -1654,12 +1654,12 @@ int main() {
             CHECK(hookTracker.respond(fullSid, "reply", exactAnswer).ok);
             auto t0 = std::chrono::steady_clock::now();
             hookTracker.stopHookServer();
-            auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                              std::chrono::steady_clock::now() - t0)
-                              .count();
+            auto exactStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - t0)
+                                   .count();
             stopFinished.store(true, std::memory_order_release);
             exactClient.join();
-            CHECK(stopMs < 1500);
+            CHECK(exactStopMs < 1500);
             CHECK(exactReply.size() == hooks::kMaxHookResponseWireBytes);
             CHECK(exactReply == expectedExact);
             auto parsedExact = hooks::parseJson(exactReply);
@@ -1716,12 +1716,12 @@ int main() {
             }
             auto t0 = std::chrono::steady_clock::now();
             hookTracker.stopHookServer();
-            auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                              std::chrono::steady_clock::now() - t0)
-                              .count();
+            auto overStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - t0)
+                                  .count();
             stopFinished.store(true, std::memory_order_release);
             for (auto& t : overThreads) t.join();
-            CHECK(stopMs < 2000);
+            CHECK(overStopMs < 2000);
             for (int idx = 0; idx < kOverClients; ++idx) {
                 CHECK(overReplies[static_cast<size_t>(idx)] == "{}");
                 CHECK(hooks::parseJson(overReplies[static_cast<size_t>(idx)]).has_value());
