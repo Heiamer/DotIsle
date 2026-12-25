@@ -293,11 +293,9 @@ func (a *App) overviewHandle(r overviewRect, rects []overviewRect) {
 							st.dragging = key
 							st.target = key
 							st.pointerX, st.pointerY = st.startX, st.startY
-							a.requestRebuild()
 						}
 					})
 				}
-				a.requestRebuild()
 			}
 		case ui.PointerMove:
 			if st.pressed != r.key || st.resizing != "" {
@@ -513,7 +511,7 @@ func (a *App) overviewManager() {
 				TrackScroll(catalogScroll).Label("滚动组件预览")
 			catalog.Children(func() {
 				// TODO(mygo 1.0): .Height(a.overview.catalogHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				body := ui.Box().Style(style.Width(dw), style.Height(a.overview.catalogHeight))
+				body := ui.Box().Style(style.Width(dw), style.Height(a.overview.catalogHeight), style.NoShrink(true))
 				body.Children(func() {
 					y := float32(22)
 					for _, wide := range []bool{true, false} {
@@ -546,8 +544,7 @@ func (a *App) overviewManager() {
 					}
 					if y != a.overview.catalogHeight {
 						a.overview.catalogHeight = y
-						// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-						a.requestAnimFrame()
+						body.Style(style.Height(y))
 					}
 				})
 			})

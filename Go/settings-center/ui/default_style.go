@@ -214,7 +214,7 @@ func SegmentedKeyed(p *Palette, id string, x, y, w float32, labels []string, sel
 			hoverLayer(&tab, bg, s.OnSurface, true)
 			if onPick != nil {
 				idx := i
-				tab.OnClick(func() { onPick(idx) })
+				tab.OnClick(wrapClick(func() { onPick(idx) }))
 			}
 			tab.Children(func() {
 				ui.Text(label).Style(style.Font(textFamily(label)), style.FontSize(14), style.FontWeight(500), style.TextColor(Col(fg)), style.SingleLine(true))
@@ -227,7 +227,7 @@ func CheckControl(p *Palette, label string, x, y float32, selected bool, onClick
 	s := &p.Scheme
 	hit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(36), style.Height(36), style.Radius(12), style.Cursor(style.CursorPointer)).Label(label)
 	if onClick != nil {
-		hit.OnClick(onClick)
+		hit.OnClick(wrapClick(onClick))
 	}
 	hit.Children(func() {
 		box := ui.Box().Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(16), style.Height(16), style.Radius(6))
