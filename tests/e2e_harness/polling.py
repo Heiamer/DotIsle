@@ -8,9 +8,6 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
-
-T = TypeVar("T")
 
 
 def configure_utf8_io() -> None:
@@ -78,7 +75,7 @@ def strict_rmtree(
     raise RuntimeError(msg) from last_error
 
 
-def wait_until(
+def wait_until[T](
     predicate: Callable[[], T],
     *,
     timeout: float = 20.0,

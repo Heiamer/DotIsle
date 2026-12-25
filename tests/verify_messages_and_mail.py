@@ -64,7 +64,8 @@ def run(runtime, output, mail_only=False):
         path.write_text(json.dumps(settings), encoding='utf-8')
         emit(0, 'Feishu', 'Startup sender', 'Must not replay')
         app.launch(env={'LYRICISLAND_DESKTOP_TOAST_FIXTURE': str(snapshots), 'LOCALAPPDATA': str(fixture / 'Local')})
-        state = lambda: app.request('state')
+        def state():
+            return app.request('state')
         if mail_only:
             verify_encrypted_mail(app, state, report)
             report['success'] = True
