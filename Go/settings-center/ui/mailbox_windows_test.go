@@ -67,6 +67,7 @@ func TestMailAccountsSwitchAndRemoveIndependently(t *testing.T) {
 			if !a.mail.acceptsRead(oldRead) {
 				t.Fatal("active account cannot read its mail")
 			}
+			a.Refresh()
 			tt.Frame()
 			click("返回收件箱")
 			click("邮箱账户")

@@ -178,6 +178,7 @@ func TestOverviewMusic60EmptyStatusIsNotPlaying(t *testing.T) {
 	}
 
 	a.State["title"], a.State["artist"], a.State["isPlaying"] = "夜曲", "周杰伦", false
+	a.Refresh()
 	tt.Frame()
 	if !tt.HasText("已暂停") || !tt.HasText("岛上已暂停") {
 		t.Fatalf("paused status missing: %v", tt.Texts())

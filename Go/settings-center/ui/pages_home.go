@@ -201,7 +201,6 @@ func (a *App) deckGesture(handle ui.Element, count int, h float32) func() bool {
 			deckLastInput = c.Now()
 			if dy != 0 {
 				a.deckTo(deckPos-float64(dy)*factor, true)
-				a.requestAnimFrame()
 			}
 		case ui.PointerRelease:
 			if !deckDragging {
@@ -285,7 +284,9 @@ func (a *App) deckTo(target float64, immediate bool) {
 	} else {
 		deckSpringIdle = false
 	}
-	a.requestRebuild()
+	if !deckDragging {
+		a.requestRebuild()
+	}
 }
 
 // The same complete card surface moves through the viewport; only the closest

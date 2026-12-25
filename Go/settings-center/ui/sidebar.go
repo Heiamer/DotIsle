@@ -87,9 +87,12 @@ func (a *App) navigation(w, h float32) {
 			// 全高贴边建筑玻璃抽屉：几何严格契合 (0, 0, panelW, h) 且绝不扰动右侧页面像素；
 			// 直接绘制高密度冰白/曜石霜膜，避免动画中抓取下层画面。
 			panel := ui.Box().Key("navigation-panel").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(panelW), style.Height(h), style.Radius(0), style.Overflow(style.Clip)).Label("侧边导航栏")
-			progress := appTweenValue(panel, "entered", 0, 1, motionStandard, a.reducedMotion())
-			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-			panel.Style(style.X(-24*(1-progress)), style.Y(0))
+			if !a.reducedMotion() {
+				panel.Style(
+					style.Enter(style.X(-24)),
+					ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+				)
+			}
 			p := a.Palette
 			s := &p.Scheme
 			t := theme60(&p)

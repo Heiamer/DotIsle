@@ -114,18 +114,19 @@ func (a *App) overviewInformation(r overviewRect) {
 	// TODO(mygo 1.0): .Width(r.w - 40) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Height(r.h - 70) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	scroll := a.overview.informationScrollState()
-	ui.ScrollView().Scrollbars(false).Key("information-mosaic").Style(s.Position(s.Absolute), s.Left(r.x+20), s.Top(r.y+54), s.Width(r.w-40), s.Height(r.h-70)).
+	contentH := float32(rows)*(tileH+12) - 12
+	viewH := r.h - 70
+	ui.ScrollView().Scrollbars(false).Key("information-mosaic").Style(s.Position(s.Absolute), s.Left(r.x+20), s.Top(r.y+54), s.Width(r.w-40), s.Height(viewH)).
 		TrackScroll(scroll).Label("滚动信息组件").OnScroll(func(ev ui.ScrollEvent) bool {
-		if (ev.DY > 0 && scroll.Y() < scroll.MaxY()) || (ev.DY < 0 && scroll.Y() > 0) {
-			scroll.ScrollTo(0, max(float32(0), min(scroll.MaxY(), scroll.Y()+ev.DY)))
+		maxY := max(scroll.MaxY(), max(float32(0), contentH-viewH))
+		if (ev.DY > 0 && scroll.Y() < maxY) || (ev.DY < 0 && scroll.Y() > 0) {
+			scroll.ScrollTo(0, max(float32(0), min(maxY, scroll.Y()+ev.DY)))
 			a.requestRebuild()
 			return true
 		}
 		return false
 	}).Children(func() {
-		// TODO(mygo 1.0): .Width(r.w - 40) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Height(float32(rows)*(tileH+12) - 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Width(r.w-40), s.Height(float32(rows)*(tileH+12)-12), s.NoShrink(true)).Children(func() {
+		ui.Box().Style(s.Width(r.w-40), s.Height(contentH), s.NoShrink(true)).Children(func() {
 			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i, key := range keys {
 				top := float32(i/columns) * (tileH + 12)

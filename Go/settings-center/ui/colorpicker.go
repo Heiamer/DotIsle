@@ -205,7 +205,6 @@ func (a *App) colorPickerView(w, h float32) {
 				padClick(&pad, padW, padH, func(x, y float64) {
 					p.hsv.s, p.hsv.v = x, 1-y
 					p.updateHex()
-					a.requestRebuild()
 				})
 				pad.OnShortcut(0, ui.KeyLeft, func() {
 					p.hsv.s = clamp01(p.hsv.s - .01)
