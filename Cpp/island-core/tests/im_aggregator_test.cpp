@@ -4795,6 +4795,296 @@ int main() {
         }
     }
 
+    // 11. 零功耗闲置与锁屏/全屏门控：默认 wechat=false 或禁用态零桌面扫描；锁屏/全屏暂停扫描与 UIA 入队，解除后立即恢复
+    {
+        std::atomic<int> scanCalls{0};
+        std::atomic<int> probeCalls{0};
+        ImAggregator agg(
+            [&](const UiaProbeRequest&) -> UiaProbeResult {
+                probeCalls.fetch_add(1);
+                UiaProbeResult r;
+                r.status = UiaStatus::Empty;
+                return r;
+            },
+            [](uintptr_t, std::wstring_view, ImPlatform) { return FocusResult{}; });
+        agg.setActiveWindowScannerFn([&](const ImConfig&) -> std::vector<ActiveImWindow> {
+            scanCalls.fetch_add(1);
+            return {ActiveImWindow{ImPlatform::WeChat, 0x9001, L"微信"}};
+        });
+
+        // 11a. 默认配置（enabled=true, uiaReadBody=true, wechat=false）必须零扫描
+        ImConfig defaultCfg;
+        CHECK(!defaultCfg.needsActiveWindowPolling(), "default ImConfig with wechat=false must not need active polling");
+        agg.configure(defaultCfg);
+        agg.pollActiveWindows(10000);
+        agg.pollActiveWindows(15000);
+        agg.pollActiveWindows(20000);
+        CHECK(scanCalls.load() == 0, "zero desktop scans when wechat is disabled by default");
+
+        // 11b. 总开关关闭或 UIA 关闭时，即便 wechat=true 亦必须零扫描
+        ImConfig disabledMaster = defaultCfg;
+        disabledMaster.enabled = false;
+        disabledMaster.wechat = true;
+        CHECK(!disabledMaster.needsActiveWindowPolling(), "enabled=false disables active polling");
+        agg.configure(disabledMaster);
+        agg.pollActiveWindows(25000);
+        CHECK(scanCalls.load() == 0, "zero desktop scans when enabled=false");
+
+        ImConfig disabledUia = defaultCfg;
+        disabledUia.enabled = true;
+        disabledUia.uiaReadBody = false;
+        disabledUia.wechat = true;
+        CHECK(!disabledUia.needsActiveWindowPolling(), "uiaReadBody=false disables active polling");
+        agg.configure(disabledUia);
+        agg.pollActiveWindows(30000);
+        CHECK(scanCalls.load() == 0, "zero desktop scans when uiaReadBody=false");
+
+        // 11c. 启用微信 + UIA 后，锁屏与全屏状态下门控暂停扫描与异步 UIA 探测
+        ImConfig activeCfg = defaultCfg;
+        activeCfg.enabled = true;
+        activeCfg.uiaReadBody = true;
+        activeCfg.wechat = true;
+        CHECK(activeCfg.needsActiveWindowPolling(), "enabled+uia+wechat requires active polling");
+        agg.configure(activeCfg);
+
+        ImRawEvent wxFlash;
+        wxFlash.platform = ImPlatform::WeChat;
+        wxFlash.appId = L"Weixin.exe";
+        wxFlash.windowTitle = L"微信";
+        wxFlash.windowHandle = 0x9001;
+        wxFlash.timestampMs = 1766220000000LL;
+        auto ing = agg.ingest(wxFlash);
+        CHECK(ing.accepted && ing.shouldProbeUia, "WeChat flash ingested");
+
+        agg.setDisplaySuppressed(true, false);
+        CHECK(agg.isDisplaySuppressed(), "locked state sets display suppressed");
+        agg.pollActiveWindows(35000);
+        CHECK(scanCalls.load() == 0, "locked state gates out active window scan");
+        CHECK(!agg.requestUiaProbeAsync(ing.conversationId, 35000), "locked state gates out async UIA probe");
+
+        agg.setDisplaySuppressed(false, true);
+        CHECK(agg.isDisplaySuppressed(), "fullscreen state sets display suppressed");
+        agg.pollActiveWindows(40000);
+        CHECK(scanCalls.load() == 0, "fullscreen state gates out active window scan");
+        CHECK(!agg.requestUiaProbeAsync(ing.conversationId, 40000), "fullscreen state gates out async UIA probe");
+        CHECK(probeCalls.load() == 0, "zero UIA probes executed while locked or fullscreen");
+
+        // 11d. 解除锁屏/全屏后立即恢复扫描
+        agg.setDisplaySuppressed(false, false);
+        CHECK(!agg.isDisplaySuppressed(), "suppression cleared");
+        agg.pollActiveWindows(40500);
+        CHECK(scanCalls.load() == 1, "active window scan resumes immediately once suppression clears");
+        agg.stopWorker();
+    }
+
+    // 12. AccessibilityGate 生产等待控制器（GateWaitController）：可取消快速唤醒与无锁休眠
+    {
+        wechat4::GateWaitController ctrl;
+        std::mutex externalStateMu;
+        std::atomic<bool> enteredWait{false};
+        std::atomic<bool> waitResult{true};
+        const uint64_t epoch = ctrl.beginWait();
+
+        const auto t0 = std::chrono::steady_clock::now();
+        std::thread waiter([&]() {
+            waitResult.store(ctrl.waitUntil(
+                epoch,
+                std::chrono::milliseconds(10000),
+                std::chrono::milliseconds(120),
+                [&]() {
+                    enteredWait.store(true);
+                    return false;
+                }));
+        });
+
+        while (!enteredWait.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        // 确认等待期间可无阻塞获取外部状态锁并立刻触发取消唤醒
+        {
+            std::unique_lock<std::mutex> lk(externalStateMu, std::try_to_lock);
+            CHECK(lk.owns_lock(), "external state mutex is not held during GateWaitController sleep");
+        }
+        ctrl.cancel();
+        waiter.join();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - t0)
+                                   .count();
+        CHECK(!waitResult.load(), "GateWaitController::waitUntil returns false when cancelled");
+        CHECK(elapsedMs < 800, "GateWaitController wakes promptly on cancel instead of blocking up to 10s");
+
+        // 正常轮询成功路径：第 2 次回调返回 true -> waitUntil 返回 true
+        const uint64_t epoch2 = ctrl.beginWait();
+        int polls = 0;
+        const bool ok = ctrl.waitUntil(
+            epoch2,
+            std::chrono::milliseconds(1000),
+            std::chrono::milliseconds(15),
+            [&]() { return ++polls >= 2; });
+        CHECK(ok && polls == 2, "GateWaitController succeeds cleanly when pollFn becomes true");
+
+        // 竞态边界：pollFn 执行期间被取消 -> 必须返回 false
+        const uint64_t epoch3 = ctrl.beginWait();
+        const bool raceRes = ctrl.waitUntil(
+            epoch3,
+            std::chrono::milliseconds(1000),
+            std::chrono::milliseconds(15),
+            [&]() {
+                ctrl.cancel();
+                return true;
+            });
+        CHECK(!raceRes, "GateWaitController respects cancellation racing with pollFn returning true");
+    }
+
+    // 13. 周期持久化检查点不拆毁 IM Worker 且不丢待处理探测任务，仅显式 stopWorker 才回收
+    {
+        std::mutex gateMu;
+        std::condition_variable gateCv;
+        bool releaseFirst = false;
+        std::atomic<bool> firstStarted{false};
+        std::atomic<int> completedProbes{0};
+
+        ImAggregator agg(
+            [&](const UiaProbeRequest& req) -> UiaProbeResult {
+                if (req.windowHandle == 0xA101) {
+                    firstStarted.store(true);
+                    std::unique_lock<std::mutex> lk(gateMu);
+                    gateCv.wait_for(lk, std::chrono::seconds(3), [&]() { return releaseFirst; });
+                }
+                completedProbes.fetch_add(1);
+                UiaProbeResult r;
+                r.status = UiaStatus::Ok;
+                r.hasVerifiedBody = true;
+                r.sender = (req.windowHandle == 0xA101) ? L"好友一" : L"好友二";
+                r.body = (req.windowHandle == 0xA101) ? L"第一条正文" : L"第二条正文";
+                return r;
+            },
+            [](uintptr_t, std::wstring_view, ImPlatform) { return FocusResult{}; });
+
+        ImConfig cfg;
+        cfg.enabled = true;
+        cfg.uiaReadBody = true;
+        cfg.feishu = true;
+        cfg.dingtalk = true;
+        cfg.uiaThrottleMs = 200;
+        agg.configure(cfg);
+
+        ImRawEvent ev1;
+        ev1.platform = ImPlatform::Feishu;
+        ev1.appId = L"Feishu.exe";
+        ev1.sender = L"好友一";
+        ev1.windowHandle = 0xA101;
+        ev1.timestampMs = 1766230001000LL;
+        auto i1 = agg.ingest(ev1);
+
+        ImRawEvent ev2;
+        ev2.platform = ImPlatform::DingTalk;
+        ev2.appId = L"DingTalk.exe";
+        ev2.sender = L"好友二";
+        ev2.windowHandle = 0xA102;
+        ev2.timestampMs = 1766230002000LL;
+        auto i2 = agg.ingest(ev2);
+
+        CHECK(agg.requestUiaProbeAsync(i1.conversationId, 1000), "enqueue probe 1");
+        for (int i = 0; i < 100 && !firstStarted.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(firstStarted.load(), "worker picked up probe 1");
+        CHECK(agg.requestUiaProbeAsync(i2.conversationId, 1000), "enqueue probe 2 while probe 1 in flight");
+        CHECK(agg.isWorkerRunning(), "worker running before periodic checkpoint");
+        CHECK(agg.pendingProbeCount() == 1, "probe 2 remains queued in worker");
+
+        // 模拟周期持久化检查点（隔离临时路径写盘，不调用 stopWorker）
+        const auto tmpDir = std::filesystem::temp_directory_path() / "dotisle_im_flush_worker_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir, ec);
+        const auto checkpointSettings = tmpDir / "settings.json";
+        CHECK(saveImConfigToSettingsFile(checkpointSettings, cfg), "periodic settings checkpoint save succeeds");
+        CHECK(agg.isWorkerRunning(), "worker remains alive across periodic persistence");
+        CHECK(agg.pendingProbeCount() == 1, "queued probe 2 is not dropped across periodic persistence");
+
+        // 释放阻塞探测，验证两条在途与排队任务全部完成
+        {
+            std::lock_guard<std::mutex> lk(gateMu);
+            releaseFirst = true;
+        }
+        gateCv.notify_all();
+        for (int i = 0; i < 100 && completedProbes.load() < 2; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(completedProbes.load() == 2, "both in-flight and queued probes complete cleanly");
+        (void)agg.pollUiaUpdates();
+        auto c1 = agg.findConversation(i1.conversationId);
+        auto c2 = agg.findConversation(i2.conversationId);
+        CHECK(c1.has_value() && c1->body == L"第一条正文", "probe 1 result applied");
+        CHECK(c2.has_value() && c2->body == L"第二条正文", "probe 2 result applied without loss");
+
+        // 显式 shutdown / stopWorker 后回收线程
+        agg.stopWorker();
+        CHECK(!agg.isWorkerRunning() && agg.pendingProbeCount() == 0, "stopWorker cleanly shuts down worker");
+        std::filesystem::remove_all(tmpDir, ec);
+    }
+
+    // 14. 扁平与嵌套 IM 开关双向同步与重启后不回退（使用隔离临时目录）
+    {
+        const auto tmpDir = std::filesystem::temp_directory_path() / "dotisle_im_flat_sync_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir, ec);
+        const auto settingsPath = tmpDir / "settings.json";
+
+        ImConfig initial;
+        CHECK(initial.enabled && initial.uiaReadBody && !initial.wechat &&
+                  initial.feishu && initial.dingtalk && initial.wecom &&
+                  initial.uiaThrottleMs == 1200 && initial.maxConversations == 24,
+              "C++ ImConfig canonical defaults verified");
+        CHECK(saveImConfigToSettingsFile(settingsPath, initial), "save initial settings");
+
+        ImConfig afterFeishu;
+        CHECK(applyFlatImToggleToSettingsFile(settingsPath, L"FeishuMessageHintsEnabled", false, &afterFeishu) &&
+                  !afterFeishu.feishu,
+              "flat Feishu toggle syncs nested ImAggregator.feishu=false");
+        ImConfig afterDing;
+        CHECK(applyFlatImToggleToSettingsFile(settingsPath, L"DingTalkMessageHintsEnabled", false, &afterDing) &&
+                  !afterDing.dingtalk,
+              "flat DingTalk toggle syncs nested ImAggregator.dingtalk=false");
+        ImConfig afterWeCom;
+        CHECK(applyFlatImToggleToSettingsFile(settingsPath, L"WeComMessageHintsEnabled", false, &afterWeCom) &&
+                  !afterWeCom.wecom,
+              "flat WeCom toggle syncs nested ImAggregator.wecom=false");
+        ImConfig afterWeChat;
+        CHECK(applyFlatImToggleToSettingsFile(settingsPath, L"WeChatMessageHintsEnabled", true, &afterWeChat) &&
+                  afterWeChat.wechat,
+              "flat WeChat toggle syncs nested ImAggregator.wechat=true");
+
+        // 模拟重启重新加载 settings.json：所有扁平切换必须保留，不得回退
+        auto reloaded = loadImConfigFromSettingsFile(settingsPath);
+        CHECK(reloaded.ok && !reloaded.corrupted, "reloaded settings valid");
+        CHECK(!reloaded.config.feishu && !reloaded.config.dingtalk && !reloaded.config.wecom &&
+                  reloaded.config.wechat && reloaded.config.enabled && reloaded.config.uiaReadBody &&
+                  reloaded.config.uiaThrottleMs == 1200 && reloaded.config.maxConversations == 24,
+              "reloaded settings preserve flat-to-nested IM toggles without reverting on restart");
+
+        // 负向验证：未知扁平键拒绝；损坏 JSON 拒绝覆盖并逐字节保留
+        CHECK(!applyFlatImToggleToSettingsFile(settingsPath, L"UnknownToggleKey", false),
+              "unknown flat toggle key rejected");
+        const auto corruptPath = tmpDir / "corrupt_settings.json";
+        const std::string corruptPayload = "{\"ImAggregator\": BROKEN_JSON";
+        {
+            std::ofstream ofs(corruptPath, std::ios::binary | std::ios::trunc);
+            ofs << corruptPayload;
+        }
+        CHECK(!applyFlatImToggleToSettingsFile(corruptPath, L"FeishuMessageHintsEnabled", false),
+              "corrupted settings.json rejects flat toggle write");
+        CHECK(readAllBytes(corruptPath) == corruptPayload,
+              "corrupted settings.json preserved byte-for-byte");
+
+        std::filesystem::remove_all(tmpDir, ec);
+    }
+
     if (g_failures > 0) {
         std::fprintf(stderr, "im_aggregator_test FAILED with %d failure(s).\n", g_failures);
         return 1;
