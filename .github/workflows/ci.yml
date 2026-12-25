@@ -39,17 +39,16 @@ jobs:
 
       - name: Verify locked crystal.hlsl shader SHA-256
         run: |
-          $hash = (Get-FileHash 'Cpp/island-core/shaders/crystal.hlsl' -Algorithm SHA256).Hash
-          Write-Host "CRYSTAL_SHA256=$hash"
-          if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3') {
-            throw "crystal.hlsl checksum mismatch: $hash"
-          }
+          python tools/verification_contract.py verify-shader --repo "$env:GITHUB_WORKSPACE"
+          if ($LASTEXITCODE -ne 0) { throw 'crystal.hlsl checksum verification failed' }
 
       - name: Python syntax and Ruff lint check (expanded scope)
         run: |
           $lintFiles = @(
             'tools/pr_gate.py',
             'tools/check_release_workflows.py',
+            'tools/verification_contract.py',
+            'build/e2e_cpp_release.py',
             'sdk/python/dotisle/__init__.py',
             'sdk/python/tests/test_client.py',
             'sdk/agent-hook/dotisle-agent-hook.py',
@@ -59,6 +58,7 @@ jobs:
             'tests/verify_ipc_snapshot_async_e2e.py',
             'tests/verify_update_matrix.py',
             'tests/test_pr_gate.py',
+            'tests/test_verification_contract.py',
             'tests/test_e2e_scripts.py',
             'tests/test_fullscreen_auto_hide.py',
             'tests/test_ipc_snapshot_async_telemetry_e2e.py',
@@ -247,12 +247,9 @@ jobs:
           cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
             -DCMAKE_C_COMPILER=cl `
             -DCMAKE_CXX_COMPILER=cl `
-            -DCMAKE_C_FLAGS="/fsanitize=address /Zi" `
-            -DCMAKE_CXX_FLAGS="/fsanitize=address /Zi" `
-            -DCMAKE_EXE_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO" `
-            -DCMAKE_SHARED_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO"
+            -DDOTISLE_ENABLE_ASAN=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
-          cmake --build $bld --config Release --parallel --target LyricIsland dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ ASan build failed' }
           $asanDll = 'clang_rt.asan_dynamic-x86_64.dll'
           $asanFound = $null

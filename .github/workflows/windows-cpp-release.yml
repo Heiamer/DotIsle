@@ -111,11 +111,8 @@ jobs:
 
       - name: Verify locked crystal.hlsl shader SHA-256
         run: |
-          $hash=(Get-FileHash 'Cpp/island-core/shaders/crystal.hlsl' -Algorithm SHA256).Hash
-          Write-Host "CRYSTAL_SHA256=$hash"
-          if($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3'){
-            throw "crystal.hlsl checksum mismatch: $hash"
-          }
+          python tools/verification_contract.py verify-shader --repo "$env:GITHUB_WORKSPACE"
+          if($LASTEXITCODE -ne 0){throw 'crystal.hlsl checksum verification failed'}
 
       - name: Build C++23 native core, desktop bridge, updater and run CTest
         run: |
