@@ -119,26 +119,34 @@ func main() {
 	host := desktop.New(data)
 	defer host.Stop()
 	center := &centerWindow{app: app, allowIdleExit: os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1", released: *warm}
-	var api *localapi.Server
-	closeAPI := func() {
-		if api != nil {
-			api.Close()
-		}
+	apiLifecycle := &localAPILifecycle{
+		startFn: func() (localAPIService, error) {
+			return localapi.Start(data, island.Request)
+		},
 	}
+	closeAPI := apiLifecycle.Close
 	// Start only once the native state pump has identified the owning instance.
 	publishAPI := func(state *island.State) {
-		if api == nil {
-			service, err := localapi.Start(data, island.Request)
-			if err != nil {
-				log.Printf("local API: %v", err)
-				return
-			}
-			api = service
+		if _, err := apiLifecycle.Publish(cloneSnapshot(state.Raw), func() {
 			center.allowIdleExit = false
+		}); err != nil {
+			log.Printf("local API: %v", err)
 		}
-		api.Publish(cloneSnapshot(state.Raw))
 	}
 	defer closeAPI()
+	shutdown := &sessionShutdown{
+		dataDir:  data,
+		closeAPI: closeAPI,
+		stopHost: host.Stop,
+		stopMail: app.StopMail,
+		quitApp: func() {
+			go mygo.RunOnMain(func() {
+				mygo.App.Quit()
+			})
+		},
+	}
+	stopSessionWatcher := startSessionWatcher(shutdown)
+	defer stopSessionWatcher()
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.Run(data)
@@ -158,6 +166,7 @@ func main() {
 			status, err := windows.WaitForSingleObject(handle, windows.INFINITE)
 			windows.CloseHandle(handle)
 			if err == nil && status == windows.WAIT_OBJECT_0 {
+				closeAPI()
 				// MyGo may keep its resident loop alive after the last window closes.
 				time.AfterFunc(1500*time.Millisecond, func() { os.Exit(0) })
 				mygo.RunOnMain(func() {
@@ -187,6 +196,7 @@ func main() {
 				if initial.Exited {
 					// No matching native process owns this center. Quit may arrive
 					// before the native event loop starts, so end this stray host now.
+					closeAPI()
 					host.Stop()
 
 					os.Exit(0)
@@ -259,6 +269,7 @@ func main() {
 		os.Exit(1)
 	}
 	if center.idleExit {
+		closeAPI()
 		host.Stop()
 		os.Exit(35) // lyric-native replays an open request that raced this exit.
 	}
