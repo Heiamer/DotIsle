@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -150,15 +151,17 @@ func (a *App) triggerAppFolderPreviewLoad(state *appFolderEditor, items []string
 	return true
 }
 
-func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorState, y float32) {
+func (a *App) appFolderEditorFields(p *Palette, e *widgetEditorState, y float32) {
 	state := &e.appFolder
 	s := &p.Scheme
-	Label(c, "应用条目 · 每行一条，图标路径可省略", 28, y, 12, s.OnSurfaceVariant, true, 504)
-	Label(c, "名称|目标|图标路径", 28, y+18, 11, s.OnSurfaceVariant, false, 504)
-	field := ui.Box(c).Absolute().Left(28).Top(y + 38).Width(504).Height(88)
+	Label("应用条目 · 每行一条，图标路径可省略", 28, y, 12, s.OnSurfaceVariant, true, 504)
+	Label("名称|目标|图标路径", 28, y+18, 11, s.OnSurfaceVariant, false, 504)
+	field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(y+38), style.Width(504), style.Height(88))
 	surfaceStyle(&field, p, s.Container, FieldRadius)
-	ui.TextAreaBase(c, &state.items).Absolute().Left(40).Top(y + 46).Width(480).Height(72).
-		Font(UIFont).FontSize(13).TextColor(Col(s.OnSurface)).MaxLength(16*1024 + 15)
+	itemsSig := ui.NewSignal(state.items)
+	ui.Effect(func() { state.items = itemsSig.Get() })
+	ui.TextAreaBase(itemsSig).
+		MaxLength(16*1024+15).Style(style.Position(style.Absolute), style.Left(40), style.Top(y+46), style.Width(480), style.Height(72), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(s.OnSurface)))
 
 	items, _ := parseAppFolderEditorItems(state.items)
 	items = items[:min(len(items), 9)]
@@ -166,13 +169,14 @@ func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorSt
 		a.triggerAppFolderPreviewLoad(state, items, time.Now(), loadAppFolderPreviewBitmaps)
 	}
 	x, previewY := float32(28), y+158
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, item := range items {
 		if strings.TrimSpace(item) == "" {
 			continue
 		}
 		name, path := appFolderPreviewEntry(item)
 		if bitmap := state.bitmaps[path]; bitmap != nil && state.previewed == state.items {
-			ui.Image(c, bitmap).Absolute().Left(x).Top(previewY).Width(32).Height(32).Fit(ui.Contain).Radius(7).Label(name).IgnoreInput(true)
+			ui.Image(bitmap).Fit(ui.Contain).Style(style.Position(style.Absolute), style.Left(x), style.Top(previewY), style.Width(32), style.Height(32), style.Radius(7)).Label(name).IgnoreInput(true)
 		} else {
 			initial, _ := utf8.DecodeRuneInString(name)
 			if name == "" {
@@ -185,8 +189,9 @@ func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorSt
 			for _, b := range []byte(name) {
 				hash = hash*31 + uint(b)
 			}
-			ui.Box(c).Absolute().Left(x).Top(previewY).Width(32).Height(32).Radius(7).Background(Col(palette[hash%uint(len(palette))])).IgnoreInput(true)
-			CenteredText(c, string(initial), x, previewY, 32, 32, 14, 0xFFFFFF, true).Label(name).IgnoreInput(true)
+			// TODO(mygo 1.0): .Background(Col(palette[hash%uint(len(palette))])) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(previewY), style.Width(32), style.Height(32), style.Radius(7), style.Background(Col(palette[hash%uint(len(palette))]))).IgnoreInput(true)
+			CenteredText(string(initial), x, previewY, 32, 32, 14, 0xFFFFFF, true).Label(name).IgnoreInput(true)
 		}
 		x += 38
 	}
@@ -197,6 +202,6 @@ func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorSt
 			hint = state.previewErr
 			hintColor = s.Error
 		}
-		Label(c, hint, 28, previewY-20, 11, hintColor, false, 504)
+		Label(hint, 28, previewY-20, 11, hintColor, false, 504)
 	}
 }

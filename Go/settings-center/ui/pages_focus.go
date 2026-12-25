@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"dotisle/settings/island"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -546,7 +547,7 @@ func (a *App) sendTimerCreate(payload map[string]any) {
 // ---- the page ----
 
 // focusPage mirrors timer_surface.rs render() + workflow.rs hero_full.
-func (a *App) focusPage(c *ui.Context, x, y, w float32) float32 {
+func (a *App) focusPage(x, y, w float32) float32 {
 	focusUI.mode = max(0, min(3, focusUI.mode))
 	p := &a.Palette
 	s := &p.Scheme
@@ -566,7 +567,7 @@ func (a *App) focusPage(c *ui.Context, x, y, w float32) float32 {
 	{
 		by := float32(64)
 		if focusUI.mode == 3 {
-			by = a.workflowHeight(c, w, runningWorkflow)
+			by = a.workflowHeight(w, runningWorkflow)
 		} else {
 			by += timerStudioHeight
 			if focusUI.mode == 2 && selected != nil && len(selected.Laps) > 0 {
@@ -584,19 +585,19 @@ func (a *App) focusPage(c *ui.Context, x, y, w float32) float32 {
 		}
 	}
 
-	page := ui.Box(c).Margin(y, 0, 0, x).Width(w).Height(bottom)
+	page := ui.Box().Style(style.Margin(y, 0, 0, x), style.Width(w), style.Height(bottom))
 	page.Children(func() {
-		Segmented(c, p, 0, 0, w, []string{"番茄钟", "倒计时", "秒表", "流程"}, focusUI.mode, func(index int) {
+		Segmented(p, 0, 0, w, []string{"番茄钟", "倒计时", "秒表", "流程"}, focusUI.mode, func(index int) {
 			focusUI.mode, focusUI.selected = index, ""
 		})
 
 		if focusUI.mode == 3 {
-			a.workflowHeroFull(c, p, selected, 0, 64, w)
+			a.workflowHeroFull(p, selected, 0, 64, w)
 		} else {
-			a.timerCards(c, p, selected, 0, 64, w)
+			a.timerCards(p, selected, 0, 64, w)
 			ly := float32(64 + timerStudioHeight + 24)
 			if focusUI.mode == 2 && selected != nil && len(selected.Laps) > 0 {
-				Label(c, "分段记录", 0, ly, 16, s.OnSurface, true, w-8)
+				Label("分段记录", 0, ly, 16, s.OnSurface, true, w-8)
 				ly += 40
 				laps := selected.Laps
 				start := len(laps) - 10
@@ -608,19 +609,19 @@ func (a *App) focusPage(c *ui.Context, x, y, w float32) float32 {
 					if index > 0 {
 						previous = laps[index-1]
 					}
-					Panel(c, p, 0, ly, w, 48, s.Container)
-					Label(c, fmt.Sprintf("第 %d 段", index+1), 20, ly+13, 14, s.OnSurface, false, 120)
-					Label(c, fmt.Sprintf("%s · 总计 %s",
+					Panel(p, 0, ly, w, 48, s.Container)
+					Label(fmt.Sprintf("第 %d 段", index+1), 20, ly+13, 14, s.OnSurface, false, 120)
+					Label(fmt.Sprintf("%s · 总计 %s",
 						formatTimerTime((laps[index]-previous)/1000),
 						formatTimerTime(laps[index]/1000)), 160, ly+13, 14, s.OnSurfaceVariant, false, w-180)
 					ly += 56
 				}
 				ly += 12
 			}
-			a.timerList(c, p, timers, ly, w)
+			a.timerList(p, timers, ly, w)
 		}
 	})
-	a.focusDialogs(c)
+	a.focusDialogs()
 	return y + bottom
 }
 
@@ -641,20 +642,20 @@ func (a *App) startTimer(_ string) {
 }
 
 // timerList is the 计时列表 block of timer_surface.rs.
-func (a *App) timerList(c *ui.Context, p *Palette, timers []goTimer, ly, w float32) {
+func (a *App) timerList(p *Palette, timers []goTimer, ly, w float32) {
 	s := &p.Scheme
-	Label(c, "计时列表", 0, ly+8, 20, s.OnSurface, true, w-176)
-	Button(c, p, "新建计时", w-148, ly, 148, 44, "新建计时", "add", true, len(timers) < 8, func() {
+	Label("计时列表", 0, ly+8, 20, s.OnSurface, true, w-176)
+	Button(p, "新建计时", w-148, ly, 148, 44, "新建计时", "add", true, len(timers) < 8, func() {
 		a.startTimer("")
 	})
 	ly += 60
 	for i := range timers {
 		t := &timers[i]
-		appleWidgetSurface(c, p, overviewRect{"", 0, ly, w, 86})
-		sel := ui.ButtonBase(c).Absolute().Left(0).Top(ly).Width(w - 132).Height(86).
-			Label("选择" + t.Name).Cursor(ui.CursorPointer)
-		hoverLayer(&sel, ui.Transparent, s.OnSurface, true)
-		if sel.Clicked() {
+		appleWidgetSurface(p, overviewRect{"", 0, ly, w, 86})
+		sel := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(0), style.Top(ly), style.Width(w-132), style.Height(86), style.Cursor(style.CursorPointer)).Label("选择" + t.Name)
+		hoverLayer(&sel, style.Transparent, s.OnSurface, true)
+		// TODO(mygo 1.0): this handler changes focusUI.selected, focusUI.mode, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		sel.OnClick(func() {
 			// Action::SelectTimer re-maps the mode from the timer.
 			focusUI.selected = t.ID
 			switch t.Mode {
@@ -667,30 +668,30 @@ func (a *App) timerList(c *ui.Context, p *Palette, timers []goTimer, ly, w float
 			default:
 				focusUI.mode = 0
 			}
-		}
+		})
 		running := uint32(s.Outline)
 		if t.Running {
 			running = s.Primary
 		}
-		ui.Box(c).Absolute().Left(18).Top(ly + 21).Width(4).Height(44).
-			Radius(2).Background(Col(running)).IgnoreInput(true)
-		Label(c, t.Name, 36, ly+16, 15.5, s.OnSurface, true, w-340)
-		Label(c, t.subtitle(), 36, ly+48, 12, s.OnSurfaceVariant, false, w-340)
-		Label(c, t.clock(), w-300, ly+25, 25, s.Primary, true, 160)
+		// TODO(mygo 1.0): .Background(Col(running)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(18), style.Top(ly+21), style.Width(4), style.Height(44), style.Radius(2), style.Background(Col(running))).IgnoreInput(true)
+		Label(t.Name, 36, ly+16, 15.5, s.OnSurface, true, w-340)
+		Label(t.subtitle(), 36, ly+48, 12, s.OnSurfaceVariant, false, w-340)
+		Label(t.clock(), w-300, ly+25, 25, s.Primary, true, 160)
 		playIcon := "play_arrow"
 		if t.Running {
 			playIcon = "pause"
 		}
-		IconButton(c, p, "切换计时状态", w-120, ly+21, 44, 44, playIcon, false, true, func() {
+		IconButton(p, "切换计时状态", w-120, ly+21, 44, 44, playIcon, false, true, func() {
 			a.timerAction(t.ID, t.primaryAction())
 		})
-		IconButton(c, p, "移除计时器", w-64, ly+21, 44, 44, "delete", false, true, func() {
+		IconButton(p, "移除计时器", w-64, ly+21, 44, 44, "delete", false, true, func() {
 			a.timerAction(t.ID, "delete")
 		})
 		ly += 100
 	}
 	if len(timers) == 0 {
-		Label(c, "还没有计时，开始一段属于自己的时间。", 0, ly+8, 13, s.OnSurfaceVariant, false, w)
+		Label("还没有计时，开始一段属于自己的时间。", 0, ly+8, 13, s.OnSurfaceVariant, false, w)
 	}
 }
 
@@ -757,7 +758,8 @@ func (a *App) saveTimerPrefs() {
 var focusMsg string
 
 // workflowHeight computes the absolute content bottom of the mode-3 branch.
-func (a *App) workflowHeight(c *ui.Context, w float32, running bool) float32 {
+func (a *App) workflowHeight(w float32, running bool) float32 {
+	c := ui.Current()
 	_ = c
 	if running {
 		return 64 + 392
@@ -777,16 +779,16 @@ func (a *App) workflowHeight(c *ui.Context, w float32, running bool) float32 {
 }
 
 // workflowHeroFull is workflow.rs hero_full.
-func (a *App) workflowHeroFull(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float32) {
+func (a *App) workflowHeroFull(p *Palette, t *goTimer, lx, ly, w float32) {
 	if t != nil && t.Mode == "workflow" {
-		a.runningFull(c, p, t, lx, ly, w)
+		a.runningFull(p, t, lx, ly, w)
 		return
 	}
-	a.editorFull(c, p, lx, ly, w)
+	a.editorFull(p, lx, ly, w)
 }
 
 // heroButton is workflow.rs hero_button: pill with radius h/2-8, 13.5px bold label.
-func heroButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, icon string, primary, enabled bool, onClick func()) {
+func heroButton(p *Palette, label string, x, y, w, h float32, icon string, primary, enabled bool, onClick func()) {
 	s := &p.Scheme
 	bg, fg := uint32(s.High), uint32(s.OnSurfaceVariant)
 	if enabled {
@@ -796,35 +798,35 @@ func heroButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, ico
 			bg, fg = s.Surface, s.OnSurface
 		}
 	}
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Radius(ButtonRadius).Background(Col(bg)).Label(label).Cursor(ui.CursorPointer)
+	// TODO(mygo 1.0): .Background(Col(bg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	e := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center), style.Radius(ButtonRadius), style.Background(Col(bg)), style.Cursor(style.CursorPointer)).Label(label)
 	if !enabled {
 		e.Disabled(true)
 	}
 	hoverLayer(&e, Col(bg), fg, enabled)
-	if enabled && onClick != nil && e.Clicked() {
-		onClick()
+	if enabled && onClick != nil {
+		e.OnClick(onClick)
 	}
 	e.Children(func() {
 		if icon != "" {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if svg := Symbol(icon); svg != nil {
-				ui.Icon(c, svg).FontSize(18).TextColor(Col(fg)).Absolute().Left(16).Top((h - 18) / 2)
+				// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(svg).Style(style.FontSize(18), style.TextColor(Col(fg)), style.Position(style.Absolute), style.Left(16), style.Top((h-18)/2))
 			}
-			ui.Box(c).Absolute().Left(32).Top(0).Width(w - 40).Height(h).
-				Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, label).Font(textFamily(label)).FontSize(13.5).FixedLineHeight(LineHeight(13.5)).
-					TextColor(Col(fg)).FontWeight(500).SingleLine()
+			ui.Box().Style(style.Position(style.Absolute), style.Left(32), style.Top(0), style.Width(w-40), style.Height(h), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(label).Style(style.Font(textFamily(label)), style.FontSize(13.5), style.FixedLineHeight(LineHeight(13.5)), style.TextColor(Col(fg)), style.FontWeight(500), style.SingleLine(true))
 			})
 			return
 		}
-		ui.Text(c, label).Font(textFamily(label)).FontSize(13.5).FixedLineHeight(LineHeight(13.5)).
-			TextColor(Col(fg)).FontWeight(500).SingleLine()
+		// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).Style(style.Font(textFamily(label)), style.FontSize(13.5), style.FixedLineHeight(LineHeight(13.5)), style.TextColor(Col(fg)), style.FontWeight(500), style.SingleLine(true))
 	})
 }
 
 // quickChip is workflow.rs quick_chip: 18px-radius add chip with a leading plus.
-func quickChip(c *ui.Context, p *Palette, label string, x, y, w float32, enabled bool, onClick func()) {
+func quickChip(p *Palette, label string, x, y, w float32, enabled bool, onClick func()) {
 	s := &p.Scheme
 	bg := uint32(s.Container)
 	fg := uint32(s.OnSurface)
@@ -832,50 +834,53 @@ func quickChip(c *ui.Context, p *Palette, label string, x, y, w float32, enabled
 	if !enabled {
 		bg, fg, plus = s.High, s.OnSurfaceVariant, s.Outline
 	}
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(36).
-		Label(label).Cursor(ui.CursorPointer).Radius(18).Background(Col(bg))
+	// TODO(mygo 1.0): .Background(Col(bg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	e := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(36), style.Cursor(style.CursorPointer), style.Radius(18), style.Background(Col(bg))).Label(label)
 	if !enabled {
 		e.Disabled(true)
 	}
 	hoverLayer(&e, Col(bg), s.OnSurface, enabled)
-	if enabled && onClick != nil && e.Clicked() {
-		onClick()
+	if enabled && onClick != nil {
+		e.OnClick(onClick)
 	}
 	e.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if svg := Symbol("add"); svg != nil {
-			ui.Icon(c, svg).FontSize(16).TextColor(Col(plus)).Absolute().Left(13).Top(10)
+			// TODO(mygo 1.0): .TextColor(Col(plus)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(svg).Style(style.FontSize(16), style.TextColor(Col(plus)), style.Position(style.Absolute), style.Left(13), style.Top(10))
 		}
-		ui.Box(c).Absolute().Left(34).Top(0).Width(w - 42).Height(36).
-			Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, label).Font(textFamily(label)).FontSize(12.5).FixedLineHeight(LineHeight(12.5)).TextColor(Col(fg)).SingleLine()
+		ui.Box().Style(style.Position(style.Absolute), style.Left(34), style.Top(0), style.Width(w-42), style.Height(36), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(label).Style(style.Font(textFamily(label)), style.FontSize(12.5), style.FixedLineHeight(LineHeight(12.5)), style.TextColor(Col(fg)), style.SingleLine(true))
 		})
 	})
 }
 
 // rowStep is workflow.rs row_step: a 2px minus line or a 16px plus icon.
-func rowStep(c *ui.Context, p *Palette, x, y, w, h float32, plus bool, label string, enabled bool, onClick func()) {
+func rowStep(p *Palette, x, y, w, h float32, plus bool, label string, enabled bool, onClick func()) {
 	s := &p.Scheme
 	fg := uint32(s.OnSurface)
 	if !enabled {
 		fg = s.Outline
 	}
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).Radius(10).Label(label).Cursor(ui.CursorPointer)
+	e := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center), style.Radius(10), style.Cursor(style.CursorPointer)).Label(label)
 	if !enabled {
 		e.Disabled(true)
 	}
-	hoverLayer(&e, ui.Transparent, s.OnSurface, enabled)
-	if enabled && onClick != nil && e.Clicked() {
-		onClick()
+	hoverLayer(&e, style.Transparent, s.OnSurface, enabled)
+	if enabled && onClick != nil {
+		e.OnClick(onClick)
 	}
 	e.Children(func() {
 		if plus {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if svg := Symbol("add"); svg != nil {
-				ui.Icon(c, svg).FontSize(16).TextColor(Col(fg))
+				// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(svg).Style(style.FontSize(16), style.TextColor(Col(fg)))
 			}
 			return
 		}
-		ui.Box(c).Width(w).Height(h).Draw(func(pc *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(w), style.Height(h)).Draw(func(pc *ui.Painter, r ui.Rect) {
 			var path ui.Path
 			path.MoveTo(r.X+r.W/2-6, r.Y+r.H/2)
 			path.LineTo(r.X+r.W/2+6, r.Y+r.H/2)
@@ -885,46 +890,46 @@ func rowStep(c *ui.Context, p *Palette, x, y, w, h float32, plus bool, label str
 }
 
 // rowIcon is workflow.rs row_icon: an 18px glyph on a 10px-radius hit box.
-func rowIcon(c *ui.Context, p *Palette, x, y, w, h float32, icon, label string, enabled bool, onClick func()) {
+func rowIcon(p *Palette, x, y, w, h float32, icon, label string, enabled bool, onClick func()) {
 	s := &p.Scheme
 	fg := uint32(s.OnSurfaceVariant)
 	if !enabled {
 		fg = s.Outline
 	}
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).Radius(10).Label(label).Cursor(ui.CursorPointer)
+	e := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center), style.Radius(10), style.Cursor(style.CursorPointer)).Label(label)
 	if !enabled {
 		e.Disabled(true)
 	}
-	hoverLayer(&e, ui.Transparent, s.OnSurfaceVariant, enabled)
-	if enabled && onClick != nil && e.Clicked() {
-		onClick()
+	hoverLayer(&e, style.Transparent, s.OnSurfaceVariant, enabled)
+	if enabled && onClick != nil {
+		e.OnClick(onClick)
 	}
 	e.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if svg := Symbol(icon); svg != nil {
-			ui.Icon(c, svg).FontSize(18).TextColor(Col(fg))
+			// TODO(mygo 1.0): .TextColor(Col(fg)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(svg).Style(style.FontSize(18), style.TextColor(Col(fg)))
 		}
 	})
 }
 
 // rowChevron is workflow.rs row_chevron: a stroked 2px round-cap chevron.
-func rowChevron(c *ui.Context, p *Palette, x, y, w, h float32, up bool, label string, enabled bool, onClick func()) {
+func rowChevron(p *Palette, x, y, w, h float32, up bool, label string, enabled bool, onClick func()) {
 	s := &p.Scheme
 	fg := uint32(s.OnSurfaceVariant)
 	if !enabled {
 		fg = s.Outline
 	}
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Radius(8).Label(label).Cursor(ui.CursorPointer)
+	e := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(8), style.Cursor(style.CursorPointer)).Label(label)
 	if !enabled {
 		e.Disabled(true)
 	}
-	hoverLayer(&e, ui.Transparent, s.OnSurfaceVariant, enabled)
-	if enabled && onClick != nil && e.Clicked() {
-		onClick()
+	hoverLayer(&e, style.Transparent, s.OnSurfaceVariant, enabled)
+	if enabled && onClick != nil {
+		e.OnClick(onClick)
 	}
 	e.Children(func() {
-		ui.Box(c).Width(w).Height(h).Draw(func(pc *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(w), style.Height(h)).Draw(func(pc *ui.Painter, r ui.Rect) {
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			var path ui.Path
 			if up {
@@ -999,7 +1004,7 @@ func (a *App) wfEditCopy(id string) {
 }
 
 // editorFull is workflow.rs editor_full.
-func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
+func (a *App) editorFull(p *Palette, lx, ly, w float32) {
 	s := &p.Scheme
 	stages := workflowUI.stages
 	library := a.modules()
@@ -1008,14 +1013,14 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 	if wide {
 		heroH = 132
 	}
-	Panel(c, p, lx, ly, w, heroH, s.PrimaryContainer)
-	Label(c, "总时长", lx+32, ly+18, 12, s.OnPrimaryContainer, true, w-560)
+	Panel(p, lx, ly, w, heroH, s.PrimaryContainer)
+	Label("总时长", lx+32, ly+18, 12, s.OnPrimaryContainer, true, w-560)
 	clock := formatTimerTime(int64(wfTotalMinutes(stages)) * 60)
 	clockSize := float32(42)
 	if wide {
 		clockSize = 46
 	}
-	Label(c, clock, lx+32, ly+36, clockSize, s.OnPrimaryContainer, true, 260)
+	Label(clock, lx+32, ly+36, clockSize, s.OnPrimaryContainer, true, 260)
 	label := wfSummary(stages)
 	if strings.TrimSpace(workflowUI.templateName) != "" {
 		label = fmt.Sprintf("%s · 模板「%s」", label, workflowUI.templateName)
@@ -1024,7 +1029,7 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 	if wide {
 		sumY = ly + 96
 	}
-	Label(c, label, lx+34, sumY, 12, s.OnPrimaryContainer, false, w-72)
+	Label(label, lx+34, sumY, 12, s.OnPrimaryContainer, false, w-72)
 
 	startEnabled := len(stages) >= wfStageMin
 	addEnabled := len(stages) < wfStageMax
@@ -1032,7 +1037,7 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 		cy := ly + heroH/2 - 22
 		gap := float32(8)
 		rx := lx + w - 28 - 44
-		IconButton(c, p, "重置编排", rx, cy, 44, 44, "restart_alt", false, true, a.wfDraftReset)
+		IconButton(p, "重置编排", rx, cy, 44, 44, "restart_alt", false, true, a.wfDraftReset)
 		rx -= gap + 108
 		startX := rx
 		rx -= gap + 108
@@ -1041,14 +1046,14 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 		saveX := rx
 		rx -= gap + 96
 		libX := rx
-		heroButton(c, p, "模板库", libX, cy, 96, 44, "", false, true, func() {
+		heroButton(p, "模板库", libX, cy, 96, 44, "", false, true, func() {
 			focusDialog.kind = fdTemplates
 		})
-		heroButton(c, p, "保存模板", saveX, cy, 108, 44, "", false, true, a.openTemplateDialog)
-		heroButton(c, p, "添加阶段", addX, cy, 108, 44, "add", false, addEnabled, func() {
+		heroButton(p, "保存模板", saveX, cy, 108, 44, "", false, true, a.openTemplateDialog)
+		heroButton(p, "添加阶段", addX, cy, 108, 44, "add", false, addEnabled, func() {
 			a.openStageDialog(-1)
 		})
-		heroButton(c, p, "开始流程", startX, cy, 108, 44, "play_arrow", true, startEnabled, a.startWorkflow)
+		heroButton(p, "开始流程", startX, cy, 108, 44, "play_arrow", true, startEnabled, a.startWorkflow)
 	} else {
 		cy := ly + heroH - 66
 		gap := float32(8)
@@ -1060,32 +1065,32 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 			start = 190
 		}
 		bw := (w - 56 - start - 4*gap) / 4
-		heroButton(c, p, "开始流程", lx+28, cy, start, 44, "play_arrow", true, startEnabled, a.startWorkflow)
-		heroButton(c, p, "添加阶段", lx+28+start+gap, cy, bw, 44, "", false, addEnabled, func() {
+		heroButton(p, "开始流程", lx+28, cy, start, 44, "play_arrow", true, startEnabled, a.startWorkflow)
+		heroButton(p, "添加阶段", lx+28+start+gap, cy, bw, 44, "", false, addEnabled, func() {
 			a.openStageDialog(-1)
 		})
-		heroButton(c, p, "保存模板", lx+28+start+2*gap+bw, cy, bw, 44, "", false, true, a.openTemplateDialog)
-		heroButton(c, p, "模板库", lx+28+start+3*gap+2*bw, cy, bw, 44, "", false, true, func() {
+		heroButton(p, "保存模板", lx+28+start+2*gap+bw, cy, bw, 44, "", false, true, a.openTemplateDialog)
+		heroButton(p, "模板库", lx+28+start+3*gap+2*bw, cy, bw, 44, "", false, true, func() {
 			focusDialog.kind = fdTemplates
 		})
-		IconButton(c, p, "重置编排", lx+w-28-44, cy, 44, 44, "restart_alt", false, true, a.wfDraftReset)
+		IconButton(p, "重置编排", lx+w-28-44, cy, 44, 44, "restart_alt", false, true, a.wfDraftReset)
 	}
 
 	cy := ly + heroH + 18
-	Label(c, "流程阶段", lx, cy, 16, s.OnSurface, true, 120)
-	Label(c, fmt.Sprintf("%d / %d", len(stages), wfStageMax), lx+88, cy+2, 12, s.OnSurfaceVariant, false, 86)
-	Button(c, p, "管理模块库", lx+w-152, cy-8, 152, 38, "管理模块库", "settings", true, true, func() {
+	Label("流程阶段", lx, cy, 16, s.OnSurface, true, 120)
+	Label(fmt.Sprintf("%d / %d", len(stages), wfStageMax), lx+88, cy+2, 12, s.OnSurfaceVariant, false, 86)
+	Button(p, "管理模块库", lx+w-152, cy-8, 152, 38, "管理模块库", "settings", true, true, func() {
 		focusDialog.kind = fdModules
 	})
-	Label(c, "点阶段名称可改名称与时长", lx+186, cy+2, 11, s.OnSurfaceVariant, false, w-350)
+	Label("点阶段名称可改名称与时长", lx+186, cy+2, 11, s.OnSurfaceVariant, false, w-350)
 	cy += 30
 	for i, stage := range stages {
-		a.stageRowFull(c, p, i, stage, len(stages), lx, cy, w)
+		a.stageRowFull(p, i, stage, len(stages), lx, cy, w)
 		cy += 72
 	}
 	cy += 6
-	Label(c, "快速添加", lx, cy, 15, s.OnSurface, true, 100)
-	Label(c, "点一下追加到流程末尾", lx+82, cy+2, 11, s.OnSurfaceVariant, false, 180)
+	Label("快速添加", lx, cy, 15, s.OnSurface, true, 100)
+	Label("点一下追加到流程末尾", lx+82, cy+2, 11, s.OnSurfaceVariant, false, 180)
 	cy += 26
 	cols := 3
 	if w >= 880 {
@@ -1096,7 +1101,7 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 	for i, module := range library {
 		cx := lx + float32(i%cols)*(cw+gap)
 		ry := cy + float32(i/cols)*44
-		quickChip(c, p, fmt.Sprintf("%s · %d 分", module.Name, module.Minutes), cx, ry, cw, addEnabled, func(m goModule) func() {
+		quickChip(p, fmt.Sprintf("%s · %d 分", module.Name, module.Minutes), cx, ry, cw, addEnabled, func(m goModule) func() {
 			return func() {
 				if err := wfAddStage(wfStageDraft{m.Name, m.Minutes}); err != nil {
 					focusMsg = err.Error()
@@ -1105,21 +1110,21 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 		}(module))
 	}
 	custom := len(library)
-	quickChip(c, p, "自定义阶段", lx+float32(custom%cols)*(cw+gap),
+	quickChip(p, "自定义阶段", lx+float32(custom%cols)*(cw+gap),
 		cy+float32(custom/cols)*44, cw, addEnabled, func() { a.openStageDialog(-1) })
 }
 
 // stageRowFull is workflow.rs stage_row_full (ROW_H = 64).
-func (a *App) stageRowFull(c *ui.Context, p *Palette, index int, stage wfStageDraft, count int, lx, ly, w float32) {
+func (a *App) stageRowFull(p *Palette, index int, stage wfStageDraft, count int, lx, ly, w float32) {
 	s := &p.Scheme
-	ui.Box(c).Absolute().Left(lx).Top(ly).Width(w).Height(64).
-		Radius(20).Background(Col(s.Surface))
-	ui.Box(c).Absolute().Left(lx + 20).Top(ly + 14).Width(36).Height(36).
-		Radius(18).Background(Col(s.SecondaryContainer))
-	CenteredText(c, fmt.Sprintf("%d", index+1), lx+20, ly+14, 36, 36, 13, s.OnSecondaryContainer, true)
+	// TODO(mygo 1.0): .Background(Col(s.Surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(lx), style.Top(ly), style.Width(w), style.Height(64), style.Radius(20), style.Background(Col(s.Surface)))
+	// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(lx+20), style.Top(ly+14), style.Width(36), style.Height(36), style.Radius(18), style.Background(Col(s.SecondaryContainer)))
+	CenteredText(fmt.Sprintf("%d", index+1), lx+20, ly+14, 36, 36, 13, s.OnSecondaryContainer, true)
 	if index+1 < count {
-		ui.Box(c).Absolute().Left(lx + 37.3).Top(ly + 52).Width(1.4).Height(20).
-			Background(Col(s.Outline))
+		// TODO(mygo 1.0): .Background(Col(s.Outline)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(lx+37.3), style.Top(ly+52), style.Width(1.4), style.Height(20), style.Background(Col(s.Outline)))
 	}
 	name := strings.TrimSpace(stage.Name)
 	if name == "" {
@@ -1129,38 +1134,38 @@ func (a *App) stageRowFull(c *ui.Context, p *Palette, index int, stage wfStageDr
 	if editW < 120 {
 		editW = 120
 	}
-	edit := ui.ButtonBase(c).Absolute().Left(lx + 60).Top(ly + 4).Width(editW + 8).Height(56).
-		Label("编辑阶段").Cursor(ui.CursorPointer)
-	if edit.Clicked() {
+	// TODO(mygo 1.0): .Width(editW + 8) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	edit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(lx+60), style.Top(ly+4), style.Width(editW+8), style.Height(56), style.Cursor(style.CursorPointer)).Label("编辑阶段")
+	edit.OnClick(func() {
 		a.openStageDialog(index)
-	}
-	Label(c, name, lx+68, ly+11, 16, s.OnSurface, true, editW)
-	Label(c, fmt.Sprintf("%d 分钟", stage.Minutes), lx+68, ly+37, 12, s.OnSurfaceVariant, false, editW)
+	})
+	Label(name, lx+68, ly+11, 16, s.OnSurface, true, editW)
+	Label(fmt.Sprintf("%d 分钟", stage.Minutes), lx+68, ly+37, 12, s.OnSurfaceVariant, false, editW)
 	pillX := lx + w - 296
-	ui.Box(c).Absolute().Left(pillX).Top(ly + 14).Width(176).Height(36).
-		Radius(18).Background(Col(s.High))
-	rowStep(c, p, pillX+4, ly+16, 32, 32, false, "减少 5 分钟", stage.Minutes > 1, func() {
+	// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(pillX), style.Top(ly+14), style.Width(176), style.Height(36), style.Radius(18), style.Background(Col(s.High)))
+	rowStep(p, pillX+4, ly+16, 32, 32, false, "减少 5 分钟", stage.Minutes > 1, func() {
 		if err := wfNudgeStage(index, -wfStageStep); err != nil {
 			focusMsg = err.Error()
 		}
 	})
-	CenteredText(c, fmt.Sprintf("%d 分钟", stage.Minutes), pillX+38, ly+16, 100, 32, 12.5, s.OnSurface, true)
-	rowStep(c, p, pillX+176-36, ly+16, 32, 32, true, "增加 5 分钟", stage.Minutes < wfStageMaxMin, func() {
+	CenteredText(fmt.Sprintf("%d 分钟", stage.Minutes), pillX+38, ly+16, 100, 32, 12.5, s.OnSurface, true)
+	rowStep(p, pillX+176-36, ly+16, 32, 32, true, "增加 5 分钟", stage.Minutes < wfStageMaxMin, func() {
 		if err := wfNudgeStage(index, wfStageStep); err != nil {
 			focusMsg = err.Error()
 		}
 	})
-	rowChevron(c, p, lx+w-108, ly+8, 28, 24, true, "上移阶段", index > 0, func() {
+	rowChevron(p, lx+w-108, ly+8, 28, 24, true, "上移阶段", index > 0, func() {
 		if err := wfMoveStage(index, -1); err != nil {
 			focusMsg = err.Error()
 		}
 	})
-	rowIcon(c, p, lx+w-44, ly+16, 32, 32, "delete", "删除阶段", count > wfStageMin, func() {
+	rowIcon(p, lx+w-44, ly+16, 32, 32, "delete", "删除阶段", count > wfStageMin, func() {
 		if err := wfDeleteStage(index); err != nil {
 			focusMsg = err.Error()
 		}
 	})
-	rowChevron(c, p, lx+w-108, ly+32, 28, 24, false, "下移阶段", index+1 < count, func() {
+	rowChevron(p, lx+w-108, ly+32, 28, 24, false, "下移阶段", index+1 < count, func() {
 		if err := wfMoveStage(index, 1); err != nil {
 			focusMsg = err.Error()
 		}
@@ -1168,7 +1173,7 @@ func (a *App) stageRowFull(c *ui.Context, p *Palette, index int, stage wfStageDr
 }
 
 // runningFull is workflow.rs running_full (392px panel).
-func (a *App) runningFull(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float32) {
+func (a *App) runningFull(p *Palette, t *goTimer, lx, ly, w float32) {
 	s := &p.Scheme
 	count, index, waiting := 0, 0, false
 	stageName := "阶段"
@@ -1180,22 +1185,23 @@ func (a *App) runningFull(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float
 			stageName = st.Name
 		}
 	}
-	Panel(c, p, lx, ly, w, 392, s.PrimaryContainer)
-	CenteredText(c, "流程进行中", lx+24, ly+20, w-48, 24, 13, s.OnPrimaryContainer, true)
-	CenteredText(c, stageName, lx+24, ly+48, w-48, 40, 30, s.OnPrimaryContainer, true)
-	CenteredText(c, formatTimerTime((t.remainingMs()+999)/1000), lx+24, ly+94, w-48, 80, 64, s.OnPrimaryContainer, true)
-	CenteredText(c, fmt.Sprintf("第 %d / %d 阶段 · 已过 %s", index+1, count,
+	Panel(p, lx, ly, w, 392, s.PrimaryContainer)
+	CenteredText("流程进行中", lx+24, ly+20, w-48, 24, 13, s.OnPrimaryContainer, true)
+	CenteredText(stageName, lx+24, ly+48, w-48, 40, 30, s.OnPrimaryContainer, true)
+	CenteredText(formatTimerTime((t.remainingMs()+999)/1000), lx+24, ly+94, w-48, 80, 64, s.OnPrimaryContainer, true)
+	CenteredText(fmt.Sprintf("第 %d / %d 阶段 · 已过 %s", index+1, count,
 		formatTimerTime(t.ElapsedMs/1000)), lx+24, ly+178, w-48, 22, 13, s.OnPrimaryContainer, false)
-	ui.Box(c).Absolute().Left(lx + 40).Top(ly + 210).Width(w - 80).Height(8).
-		Radius(4).Background(Col(s.SecondaryContainer))
+	// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(lx+40), style.Top(ly+210), style.Width(w-80), style.Height(8), style.Radius(4), style.Background(Col(s.SecondaryContainer)))
 	fill := float32(t.progress()) * (w - 80)
 	if fill < 0.001 {
 		fill = 0.001
 	}
-	ui.Box(c).Absolute().Left(lx + 40).Top(ly + 210).Width(fill).Height(8).
-		Radius(4).Background(Col(s.Primary))
-	ui.Box(c).Absolute().Left(lx + 40).Top(ly + 232).Width(w - 80).Height(44).
-		Radius(22).Background(Col(s.SecondaryContainer))
+	// TODO(mygo 1.0): .Width(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(lx+40), style.Top(ly+210), style.Width(fill), style.Height(8), style.Radius(4), style.Background(Col(s.Primary)))
+	// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(lx+40), style.Top(ly+232), style.Width(w-80), style.Height(44), style.Radius(22), style.Background(Col(s.SecondaryContainer)))
 	text := "已暂停，继续后重新开始计时。"
 	switch {
 	case t.Finished:
@@ -1205,7 +1211,7 @@ func (a *App) runningFull(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float
 	case t.Running:
 		text = "正在专注，阶段完成后由你点「下一阶段」。"
 	}
-	CenteredText(c, text, lx+40, ly+232, w-80, 44, 12.5, s.OnSecondaryContainer, true)
+	CenteredText(text, lx+40, ly+232, w-80, 44, 12.5, s.OnSecondaryContainer, true)
 	active := !t.Finished
 	gap := float32(8)
 	top := ly + 292
@@ -1218,24 +1224,24 @@ func (a *App) runningFull(c *ui.Context, p *Palette, t *goTimer, lx, ly, w float
 	if t.Running {
 		primaryIcon = "pause"
 	}
-	Button(c, p, primaryLabel, lx+40, top, bw, 44, primaryLabel, primaryIcon, false, active, func() {
+	Button(p, primaryLabel, lx+40, top, bw, 44, primaryLabel, primaryIcon, false, active, func() {
 		a.timerAction(t.ID, t.primaryAction())
 	})
-	heroButton(c, p, "跳过本阶段", lx+40+bw+gap, top, bw, 44, "", false, active, func() {
+	heroButton(p, "跳过本阶段", lx+40+bw+gap, top, bw, 44, "", false, active, func() {
 		a.timerAction(t.ID, "skip")
 	})
 	top2 := top + 52
 	bw4 := (w - 80 - 3*gap) / 4
-	heroButton(c, p, "延长 5 分钟", lx+40, top2, bw4, 44, "", false, active, func() {
+	heroButton(p, "延长 5 分钟", lx+40, top2, bw4, 44, "", false, active, func() {
 		a.timerAction(t.ID, "extend5")
 	})
-	heroButton(c, p, "结束流程", lx+40+bw4+gap, top2, bw4, 44, "", false, active, func() {
+	heroButton(p, "结束流程", lx+40+bw4+gap, top2, bw4, 44, "", false, active, func() {
 		a.timerAction(t.ID, "end")
 	})
-	heroButton(c, p, "编辑副本", lx+40+2*(bw4+gap), top2, bw4, 44, "", false, true, func() {
+	heroButton(p, "编辑副本", lx+40+2*(bw4+gap), top2, bw4, 44, "", false, true, func() {
 		a.wfEditCopy(t.ID)
 	})
-	heroButton(c, p, "回到编排", lx+40+3*(bw4+gap), top2, bw4, 44, "", false, true, func() {
+	heroButton(p, "回到编排", lx+40+3*(bw4+gap), top2, bw4, 44, "", false, true, func() {
 		focusUI.mode = 3 // Action::Mode(3) also clears the selection
 		focusUI.selected = ""
 	})
@@ -1341,36 +1347,36 @@ func (a *App) loadTemplate(id string) {
 }
 
 // focusDialogs renders the timer/workflow dialogs (views.rs dialog sizes).
-func (a *App) focusDialogs(c *ui.Context) {
+func (a *App) focusDialogs() {
 	switch focusDialog.kind {
 	case fdTimerPrefs:
 		open := true
-		a.dialogCard(c, &open, 560, 496, func(p *Palette) {
+		a.dialogCard(&open, 560, 496, func(p *Palette) {
 			s := &p.Scheme
-			Label(c, "计时参数", 28, 24, 20, s.OnSurface, true, 450)
-			IconButton(c, p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+			Label("计时参数", 28, 24, 20, s.OnSurface, true, 450)
+			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
 			labels := [3]string{focusDialog.pLabel0, "番茄钟休息时长 · 秒", "番茄钟轮数 · 1–16"}
 			values := [3]*string{&focusDialog.pSecs, &focusDialog.pRest, &focusDialog.pRounds}
 			maxs := [3]int{6, 4, 2}
 			for i := 0; i < 3; i++ {
-				a.dialogField(c, p, 28, 88+float32(i)*84, 560-56, labels[i], values[i], maxs[i])
+				a.dialogField(p, 28, 88+float32(i)*84, 560-56, labels[i], values[i], maxs[i])
 			}
-			Chip(c, p, "番茄钟正向计时", 28, 356, 196, 38, "番茄钟正向计时", focusDialog.pUp, func() {
+			Chip(p, "番茄钟正向计时", 28, 356, 196, 38, "番茄钟正向计时", focusDialog.pUp, func() {
 				focusDialog.pUp = !focusDialog.pUp
 			})
-			Label(c, "时长参数用于下一次新建计时。", 28, 404, 12, s.OnSurfaceVariant, false, 560-56)
+			Label("时长参数用于下一次新建计时。", 28, 404, 12, s.OnSurfaceVariant, false, 560-56)
 			if focusDialog.pErr != "" {
-				Label(c, focusDialog.pErr, 28, 496-104, 12, s.Error, true, 560-56)
+				Label(focusDialog.pErr, 28, 496-104, 12, s.Error, true, 560-56)
 			}
-			Button(c, p, "取消计时参数", 560-248, 496-70, 96, 44, "取消", "", true, true, func() { open = false })
-			Button(c, p, "保存计时参数", 560-140, 496-70, 112, 44, "保存", "", false, true, a.saveTimerPrefs)
+			Button(p, "取消计时参数", 560-248, 496-70, 96, 44, "取消", "", true, true, func() { open = false })
+			Button(p, "保存计时参数", 560-140, 496-70, 112, 44, "保存", "", false, true, a.saveTimerPrefs)
 		})
 		if !open {
 			fdClose()
 		}
 	case fdStage:
 		open := true
-		a.dialogCard(c, &open, 560, 360, func(p *Palette) {
+		a.dialogCard(&open, 560, 360, func(p *Palette) {
 			s := &p.Scheme
 			title := "添加阶段"
 			nameLabel := "阶段名称 · 留空自动命名"
@@ -1378,66 +1384,69 @@ func (a *App) focusDialogs(c *ui.Context) {
 				title = "编辑阶段"
 				nameLabel = "阶段名称"
 			}
-			Label(c, title, 28, 24, 20, s.OnSurface, true, 450)
-			IconButton(c, p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
-			a.dialogField(c, p, 28, 88, 560-56, nameLabel, &focusDialog.sName, 40)
-			a.dialogField(c, p, 28, 172, 560-56, "分钟 · 1–240", &focusDialog.sMins, 3)
+			Label(title, 28, 24, 20, s.OnSurface, true, 450)
+			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+			a.dialogField(p, 28, 88, 560-56, nameLabel, &focusDialog.sName, 40)
+			a.dialogField(p, 28, 172, 560-56, "分钟 · 1–240", &focusDialog.sMins, 3)
 			if focusDialog.sErr != "" {
-				Label(c, focusDialog.sErr, 28, 360-104, 12, s.Error, true, 560-56)
+				Label(focusDialog.sErr, 28, 360-104, 12, s.Error, true, 560-56)
 			}
-			Button(c, p, "取消阶段", 560-248, 360-70, 96, 44, "取消", "", true, true, func() { open = false })
-			Button(c, p, "保存阶段", 560-140, 360-70, 112, 44, "保存阶段", "", false, true, a.submitStageDialog)
+			Button(p, "取消阶段", 560-248, 360-70, 96, 44, "取消", "", true, true, func() { open = false })
+			Button(p, "保存阶段", 560-140, 360-70, 112, 44, "保存阶段", "", false, true, a.submitStageDialog)
 		})
 		if !open {
 			closeStageDialog60()
 		}
 	case fdWorkflow60:
-		a.workflowDialog60(c)
+		a.workflowDialog60()
 	case fdTemplate:
 		open := true
-		a.dialogCard(c, &open, 560, 360, func(p *Palette) {
+		a.dialogCard(&open, 560, 360, func(p *Palette) {
 			s := &p.Scheme
-			Label(c, "保存流程模板", 28, 24, 20, s.OnSurface, true, 450)
-			IconButton(c, p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
-			a.dialogField(c, p, 28, 88, 560-56, "模板名称", &focusDialog.tName, 60)
+			Label("保存流程模板", 28, 24, 20, s.OnSurface, true, 450)
+			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+			a.dialogField(p, 28, 88, 560-56, "模板名称", &focusDialog.tName, 60)
 			if workflowUI.templateID != "" {
-				Chip(c, p, "覆盖已加载模板", 28, 176, 176, 40, "覆盖已加载模板", focusDialog.tOverwrite, func() {
+				Chip(p, "覆盖已加载模板", 28, 176, 176, 40, "覆盖已加载模板", focusDialog.tOverwrite, func() {
 					focusDialog.tOverwrite = !focusDialog.tOverwrite
 				})
 				hint := "不覆盖时，会另存为一个新模板。"
 				if focusDialog.tOverwrite {
 					hint = "保存后更新当前模板；正在运行的流程实例不受影响。"
 				}
-				Label(c, hint, 28, 226, 12, s.OnSurfaceVariant, false, 560-56)
+				Label(hint, 28, 226, 12, s.OnSurfaceVariant, false, 560-56)
 			}
 			if focusDialog.tErr != "" {
-				Label(c, focusDialog.tErr, 28, 360-104, 12, s.Error, true, 560-56)
+				Label(focusDialog.tErr, 28, 360-104, 12, s.Error, true, 560-56)
 			}
-			Button(c, p, "取消模板", 560-248, 360-70, 96, 44, "取消", "", true, true, func() { open = false })
-			Button(c, p, "保存模板", 560-140, 360-70, 112, 44, "保存模板", "", false, true, a.submitTemplateDialog)
+			Button(p, "取消模板", 560-248, 360-70, 96, 44, "取消", "", true, true, func() { open = false })
+			Button(p, "保存模板", 560-140, 360-70, 112, 44, "保存模板", "", false, true, a.submitTemplateDialog)
 		})
 		if !open {
 			fdClose()
 		}
 	case fdTemplates:
-		a.templatesDialog(c)
+		a.templatesDialog()
 	case fdModules:
-		a.modulesDialog(c)
+		a.modulesDialog()
 	case fdModuleEdit:
-		a.moduleEditDialog(c)
+		a.moduleEditDialog()
 	}
 }
 
 // dialogCard is the shared 560-wide dialog surface (views.rs dialog panel).
-func (a *App) dialogCard(c *ui.Context, open *bool, dw, dh float32, build func(p *Palette)) {
+func (a *App) dialogCard(open *bool, dw, dh float32, build func(p *Palette)) {
 	p := &a.Palette
-	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, 0.5))
-		panel.Width(dw).Height(dh)
+	dialogBaseCompat(open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		if a.Shell60 {
 			t := theme60(p)
 			modalSurface60(&panel, &t)
-			modalMotion60(c, &t, &backdrop, &panel)
+			modalMotion60(&t, &backdrop, &panel)
 		} else {
 			overlayStyle(&panel, p)
 		}
@@ -1449,31 +1458,33 @@ func (a *App) dialogCard(c *ui.Context, open *bool, dw, dh float32, build func(p
 // 11px primary label, 15px value input.
 const dialogFieldHeight float32 = 68
 
-func (a *App) dialogField(c *ui.Context, p *Palette, x, y, w float32, label string, value *string, max int) {
-	a.dialogFieldInput(c, p, x, y, w, label, value, max, false, false)
+func (a *App) dialogField(p *Palette, x, y, w float32, label string, value *string, max int) {
+	a.dialogFieldInput(p, x, y, w, label, value, max, false, false)
 }
 
-func (a *App) dialogFieldInput(c *ui.Context, p *Palette, x, y, w float32, label string, value *string, max int, password, disabled bool) {
+func (a *App) dialogFieldInput(p *Palette, x, y, w float32, label string, value *string, max int, password, disabled bool) {
 	s := &p.Scheme
-	field := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(dialogFieldHeight)
+	field := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(dialogFieldHeight))
 	surfaceStyle(&field, p, s.Container, FieldRadius)
-	input := ui.TextInputBase(c, value).Absolute().Left(x + 14).Top(y + 26).
-		Width(w - 28).Height(36).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).MaxLength(max).Label(label)
+	valSig := ui.NewSignal(*value)
+	ui.Effect(func() { *value = valSig.Get() })
+	ti := ui.TextInputBase(valSig).MaxLength(max)
 	if password {
-		input.Password()
+		ti.Password(true)
 	}
+	input := ti.Style(style.Position(style.Absolute), style.Left(x+14), style.Top(y+26), style.Width(w-28), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(label)
 	if disabled {
 		input.Disabled(true)
 	}
 	// Built on every frame, transparent while unfocused: inserting this box on
 	// focus shifted the identity of the panel's later children and dropped the
 	// press already bound to the dialog's buttons (kit.go FieldOutline).
-	FieldOutline(c, x, y, w, dialogFieldHeight, 12, input.Focused(), s.Primary)
-	Label(c, label, x+14, y+8, 12, s.OnSurfaceVariant, true, w-28)
+	FieldOutline(x, y, w, dialogFieldHeight, 12, input.Focused(), s.Primary)
+	Label(label, x+14, y+8, 12, s.OnSurfaceVariant, true, w-28)
 }
 
 // templatesDialog is views.rs templates_dialog.
-func (a *App) templatesDialog(c *ui.Context) {
+func (a *App) templatesDialog() {
 	p := &a.Palette
 	s := &p.Scheme
 	templates := a.templates()
@@ -1482,7 +1493,7 @@ func (a *App) templatesDialog(c *ui.Context) {
 		shown = 16
 	}
 	rows := (shown + 1) / 2
-	_, wh := winSize(c)
+	_, wh := winSize()
 	dh := 100 + float32(rows)*58 + 76
 	if dh < 250 {
 		dh = 250
@@ -1492,40 +1503,43 @@ func (a *App) templatesDialog(c *ui.Context) {
 	}
 	const dw = float32(620)
 	open := true
-	a.dialogCard(c, &open, dw, dh, func(p *Palette) {
-		Label(c, "流程模板", 28, 24, 20, s.OnSurface, true, dw-110)
-		IconButton(c, p, "关闭模板库", dw-68, 20, 44, 44, "close", false, true, func() { open = false })
+	a.dialogCard(&open, dw, dh, func(p *Palette) {
+		Label("流程模板", 28, 24, 20, s.OnSurface, true, dw-110)
+		IconButton(p, "关闭模板库", dw-68, 20, 44, 44, "close", false, true, func() { open = false })
 		hint := "加载会复制成当前草稿；删除不影响正在运行的流程。"
 		if len(templates) == 0 {
 			hint = "还没有保存的模板。"
 		}
-		Label(c, hint, 28, 74, 13, s.OnSurfaceVariant, false, dw-56)
+		Label(hint, 28, 74, 13, s.OnSurfaceVariant, false, dw-56)
 		if len(templates) == 0 {
-			Label(c, "编排好阶段后，点「保存为模板」即可在这里复用。", 28, 126, 15, s.OnSurface, false, dw-56)
+			Label("编排好阶段后，点「保存为模板」即可在这里复用。", 28, 126, 15, s.OnSurface, false, dw-56)
 			return
 		}
 		cw := (dw - 64) / 2
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, t := range templates {
 			if i >= 16 {
 				break
 			}
 			cx := 28 + float32(i%2)*(cw+8)
 			cy := 104 + float32(i/2)*58
-			ui.Box(c).Absolute().Left(cx).Top(cy).Width(cw).Height(50).
-				Radius(14).Background(Col(s.High))
-			Label(c, t.Name, cx+14, cy+6, 15, s.OnSurface, true, cw-160)
-			Label(c, wfSummaryOf(t.Stages), cx+14, cy+28, 11, s.OnSurfaceVariant, false, cw-160)
-			Button(c, p, "加载", cx+cw-136, cy+7, 76, 36, "加载", "", true, true, func() {
+			// TODO(mygo 1.0): .Left(cx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(cy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cw), style.Height(50), style.Radius(14), style.Background(Col(s.High)))
+			Label(t.Name, cx+14, cy+6, 15, s.OnSurface, true, cw-160)
+			Label(wfSummaryOf(t.Stages), cx+14, cy+28, 11, s.OnSurfaceVariant, false, cw-160)
+			Button(p, "加载", cx+cw-136, cy+7, 76, 36, "加载", "", true, true, func() {
 				a.loadTemplate(t.ID)
 				if a.Shell60 {
 					a.openWorkflow60(nil)
 				}
 			})
-			IconButton(c, p, "删除模板", cx+cw-52, cy+7, 40, 36, "delete", false, true, func() {
+			IconButton(p, "删除模板", cx+cw-52, cy+7, 40, 36, "delete", false, true, func() {
 				a.command("workflowTemplateDelete", t.ID)
 			})
 		}
-		Button(c, p, "关闭模板", dw-140, dh-62, 112, 44, "关闭", "", true, true, func() { open = false })
+		Button(p, "关闭模板", dw-140, dh-62, 112, 44, "关闭", "", true, true, func() { open = false })
 	})
 	if !open {
 		fdClose()
@@ -1542,10 +1556,13 @@ func wfSummaryOf(stages []goStage) string {
 }
 
 // modulesDialog is tool_preferences.rs modules_dialog (640×480).
-func (a *App) modulesDialog(c *ui.Context) {
+func (a *App) modulesDialog() {
+	c := ui.Current()
 	p := &a.Palette
 	s := &p.Scheme
-	width, height := c.Size()
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+	_sz := c.Size().Get()
+	width, height := _sz.Width, _sz.Height
 	dw, dh := min(float32(640), width-24), min(float32(420), height-24)
 	t := theme60(p)
 	library := a.modules()
@@ -1558,14 +1575,15 @@ func (a *App) modulesDialog(c *ui.Context) {
 	}
 	page := focusUI.modulePage
 	open := true
-	a.dialogCard(c, &open, dw, dh, func(p *Palette) {
-		Label(c, "流程模块库", 28, 24, 20, s.OnSurface, true, 280)
-		Button60(c, &t, "新建模块", dw-182, 18, 112, 32, "新建模块", "add", 0, len(library) < 24, func() {
+	a.dialogCard(&open, dw, dh, func(p *Palette) {
+		Label("流程模块库", 28, 24, 20, s.OnSurface, true, 280)
+		Button60(&t, "新建模块", dw-182, 18, 112, 32, "新建模块", "add", 0, len(library) < 24, func() {
 			a.openModuleDialog(-1)
 		})
-		IconButton(c, p, "关闭模块库", dw-72, 20, 44, 44, "close", false, true, func() { open = false })
-		Label(c, "供编排流程时快速添加的阶段", 28, 74, 13, s.OnSurfaceVariant, false, dw-56)
+		IconButton(p, "关闭模块库", dw-72, 20, 44, 44, "close", false, true, func() { open = false })
+		Label("供编排流程时快速添加的阶段", 28, 74, 13, s.OnSurfaceVariant, false, dw-56)
 		cw := (dw - 64) / 2
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for index, module := range library {
 			if index < page*8 || index >= page*8+8 {
 				continue
@@ -1573,28 +1591,31 @@ func (a *App) modulesDialog(c *ui.Context) {
 			cell := index - page*8
 			cx := 28 + float32(cell%2)*(cw+8)
 			cy := 97 + float32(cell/2)*57
-			ui.Box(c).Absolute().Left(cx).Top(cy).Width(cw).Height(49).
-				Radius(10).Background(Col(t.inset))
-			Label(c, module.Name, cx+14, cy+7, 15, s.OnSurface, true, cw-106)
-			Label(c, fmt.Sprintf("%d 分钟", module.Minutes), cx+14, cy+27, 11, s.OnSurfaceVariant, false, cw-106)
-			IconButton(c, p, "编辑模块", cx+cw-86, cy+6, 36, 36, "settings", false, true, func() {
+			// TODO(mygo 1.0): .Left(cx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(cy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(cw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cw), style.Height(49), style.Radius(10), style.Background(Col(t.inset)))
+			Label(module.Name, cx+14, cy+7, 15, s.OnSurface, true, cw-106)
+			Label(fmt.Sprintf("%d 分钟", module.Minutes), cx+14, cy+27, 11, s.OnSurfaceVariant, false, cw-106)
+			IconButton(p, "编辑模块", cx+cw-86, cy+6, 36, 36, "settings", false, true, func() {
 				a.openModuleDialog(index)
 			})
-			IconButton(c, p, "删除模块", cx+cw-46, cy+8, 36, 40, "delete", false, true, func() {
+			IconButton(p, "删除模块", cx+cw-46, cy+8, 36, 40, "delete", false, true, func() {
 				a.removeModule(index)
 			})
 		}
 		if len(library) == 0 {
-			CenteredText(c, "模块库为空，可以新建一个模块。", 28, 178, dw-56, 44, 16, s.OnSurfaceVariant, false)
+			CenteredText("模块库为空，可以新建一个模块。", 28, 178, dw-56, 44, 16, s.OnSurfaceVariant, false)
 		}
-		Button(c, p, "上一页", 28, dh-68, 100, 40, "上一页", "", true, page > 0, func() {
+		Button(p, "上一页", 28, dh-68, 100, 40, "上一页", "", true, page > 0, func() {
 			focusUI.modulePage = page - 1
 		})
-		CenteredText(c, fmt.Sprintf("%d / %d", page+1, pages), 140, dh-68, 88, 40, 13, s.OnSurfaceVariant, false)
-		Button(c, p, "下一页", 240, dh-68, 100, 40, "下一页", "", true, page+1 < pages, func() {
+		CenteredText(fmt.Sprintf("%d / %d", page+1, pages), 140, dh-68, 88, 40, 13, s.OnSurfaceVariant, false)
+		Button(p, "下一页", 240, dh-68, 100, 40, "下一页", "", true, page+1 < pages, func() {
 			focusUI.modulePage = page + 1
 		})
-		Button60(c, &t, "完成模块库", dw-124, dh-57, 96, 36, "完成", "", 0, true, func() { open = false })
+		Button60(&t, "完成模块库", dw-124, dh-57, 96, 36, "完成", "", 0, true, func() { open = false })
 	})
 	if !open {
 		closeStageDialog60()
@@ -1663,24 +1684,24 @@ func (a *App) removeModule(index int) {
 }
 
 // moduleEditDialog is views.rs dialog for DialogKind::WorkflowModule (340px).
-func (a *App) moduleEditDialog(c *ui.Context) {
+func (a *App) moduleEditDialog() {
 	p := &a.Palette
 	s := &p.Scheme
 	open := true
-	a.dialogCard(c, &open, 560, 340, func(p *Palette) {
+	a.dialogCard(&open, 560, 340, func(p *Palette) {
 		title := "新建模块"
 		if focusDialog.mIndex >= 0 {
 			title = "编辑模块"
 		}
-		Label(c, title, 28, 24, 20, s.OnSurface, true, 450)
-		IconButton(c, p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
-		a.dialogField(c, p, 28, 88, 560-56, "模块名称", &focusDialog.mName, 40)
-		a.dialogField(c, p, 28, 172, 560-56, "时长 · 分钟", &focusDialog.mMins, 3)
+		Label(title, 28, 24, 20, s.OnSurface, true, 450)
+		IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+		a.dialogField(p, 28, 88, 560-56, "模块名称", &focusDialog.mName, 40)
+		a.dialogField(p, 28, 172, 560-56, "时长 · 分钟", &focusDialog.mMins, 3)
 		if focusDialog.mErr != "" {
-			Label(c, focusDialog.mErr, 28, 340-104, 12, s.Error, true, 560-56)
+			Label(focusDialog.mErr, 28, 340-104, 12, s.Error, true, 560-56)
 		}
-		Button(c, p, "取消模块", 560-248, 340-70, 96, 44, "取消", "", true, true, func() { open = false })
-		Button(c, p, "保存模块", 560-140, 340-70, 112, 44, "保存", "", false, true, a.saveModule)
+		Button(p, "取消模块", 560-248, 340-70, 96, 44, "取消", "", true, true, func() { open = false })
+		Button(p, "保存模块", 560-140, 340-70, 112, 44, "保存", "", false, true, a.saveModule)
 	})
 	if !open {
 		focusDialog.kind = fdModules

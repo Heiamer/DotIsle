@@ -22,5 +22,6 @@ func registerFontFile(path, family string) error {
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 64<<20 {
 		return fmt.Errorf("invalid font file: %s", path)
 	}
+	// TODO(mygo 1.0): ui.RegisterFontFile is not in 1.0: see docs/ui/migration.md
 	return ui.RegisterFontFile(path, family)
 }

@@ -4,6 +4,7 @@ import (
 	"image"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,14 +30,16 @@ func TestShell60ResolvedFontWeightsDistinct(t *testing.T) {
 		t.Skip("shared font assets unavailable")
 	}
 	weights := []int{400, 500, 600, 700}
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255))
+	view := func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255)))
 		for i, weight := range weights {
 			y := float32(16 + i*70)
-			ui.Text(c, "25:00").Font("Google Sans Flex").FontSize(48).FontWeight(weight).
-				SingleLine().TextColor(ui.RGB(0, 0, 0)).Absolute().Left(24).Top(y)
-			ui.Text(c, "专注计时").Font("Noto Sans SC").FontSize(48).FontWeight(weight).
-				SingleLine().TextColor(ui.RGB(0, 0, 0)).Absolute().Left(260).Top(y)
+			// TODO(mygo 1.0): .FontWeight(weight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("25:00").Style(s.Font("Google Sans Flex"), s.FontSize(48), s.FontWeight(s.Weight(weight)), s.SingleLine(true), s.TextColor(s.RGB(0, 0, 0)), s.Position(s.Absolute), s.Left(24), s.Top(y))
+			// TODO(mygo 1.0): .FontWeight(weight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("专注计时").Style(s.Font("Noto Sans SC"), s.FontSize(48), s.FontWeight(s.Weight(weight)), s.SingleLine(true), s.TextColor(s.RGB(0, 0, 0)), s.Position(s.Absolute), s.Left(260), s.Top(y))
 		}
 	}
 	tt := ui.NewTester(view, 540, 4*70+40)
@@ -79,14 +82,16 @@ func TestShell60SegoeUIVariableAndClamps(t *testing.T) {
 	}
 	RegisterFonts()
 	weights := []int{400, 500, 600}
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255))
+	view := func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255)))
 		for i, weight := range weights {
 			y := float32(16 + i*70)
-			ui.Text(c, "18:42").Font(UIFont).FontFeatures("tnum").FontSize(48).FontWeight(weight).
-				SingleLine().TextColor(ui.RGB(0, 0, 0)).Absolute().Left(24).Top(y)
-			ui.Text(c, "点屿 12月2日").Font(textFamily60("点屿 12月2日")).FontFeatures("tnum").FontSize(32).FontWeight(weight).
-				SingleLine().TextColor(ui.RGB(0, 0, 0)).Absolute().Left(220).Top(y)
+			// TODO(mygo 1.0): .FontWeight(weight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("18:42").Style(s.Font(UIFont), s.FontFeatures("tnum"), s.FontSize(48), s.FontWeight(s.Weight(weight)), s.SingleLine(true), s.TextColor(s.RGB(0, 0, 0)), s.Position(s.Absolute), s.Left(24), s.Top(y))
+			// TODO(mygo 1.0): .FontWeight(weight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("点屿 12月2日").Style(s.Font(textFamily60("点屿 12月2日")), s.FontFeatures("tnum"), s.FontSize(32), s.FontWeight(s.Weight(weight)), s.SingleLine(true), s.TextColor(s.RGB(0, 0, 0)), s.Position(s.Absolute), s.Left(220), s.Top(y))
 		}
 	}
 	tt := ui.NewTester(view, 540, 3*70+40)

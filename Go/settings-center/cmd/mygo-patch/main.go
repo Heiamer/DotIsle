@@ -15,7 +15,7 @@ import (
 )
 
 const modulePath = "github.com/egoist/mygo"
-const moduleVersion = "v0.11.1"
+const moduleVersion = "v1.0.0-beta.16"
 
 type edit struct{ from, to string }
 
@@ -43,26 +43,26 @@ var patches = map[string][]edit{
 	// existing ThinBoost addition on top.
 	"internal/gpu/gpu.go": {
 		{`				boost := float32(0)
-				if g.Thin {
+				if g.Thin && !g.Shape {
 					boost = scene.ThinBoost
-				}`, `				boost := s.Text.Boost
-				if g.Thin {
+				}`, `				boost := s.Text.Of(g).Boost
+				if g.Thin && !g.Shape {
 					boost += scene.ThinBoost
 				}`},
 		{`		boost := float32(0)
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost = scene.ThinBoost
-		}`, `		boost := s.Text.Boost
-		if g.Thin {
+		}`, `		boost := text.Boost
+		if g.Thin && !g.Shape {
 			boost += scene.ThinBoost
 		}`},
 	},
 	"internal/raster/effect.go": {
 		{`		boost := float32(0)
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost = scene.ThinBoost
 		}`, `		boost := text.Boost
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost += scene.ThinBoost
 		}`},
 	},
@@ -71,28 +71,28 @@ var patches = map[string][]edit{
 		if g.Subpixel {
 			contrast = text.SubpixelContrast
 		}
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost = scene.ThinBoost
 		}`, `		contrast, boost := text.Contrast, text.Boost
 		if g.Subpixel {
 			contrast = text.SubpixelContrast
 		}
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost += scene.ThinBoost
 		}`},
 	},
 	"internal/raster/transform.go": {
-		{`				contrast, boost := r.s.Text.Contrast, float32(0)
-				if g.Thin {
+		{`				contrast, boost := text.Contrast, float32(0)
+				if g.Thin && !g.Shape {
 					boost = scene.ThinBoost
-				}`, `				contrast, boost := r.s.Text.Contrast, r.s.Text.Boost
-				if g.Thin {
+				}`, `				contrast, boost := text.Contrast, text.Boost
+				if g.Thin && !g.Shape {
 					boost += scene.ThinBoost
 				}`},
 	},
 	"internal/gpu/d3d11/device/device.go": {
-		{`"fmt"
-	"syscall"`, `"fmt"
+		{`"strings"
+	"syscall"`, `"strings"
 	"sync/atomic"
 	"syscall"`},
 		{`func New() (device, context uintptr, software bool, err error) {
@@ -125,36 +125,60 @@ func RequireHardware() { hardwareOnly.Store(true) }`},
 }`},
 	},
 	"ui/window.go": {
+		{`import (
+	"log"`, `import (
+	"errors"
+	"log"`},
 		{`type Content struct {
-	view func(*context)
+	view func()
 }`, `type Content struct {
-	view func(*context)
+	view       func()
 	gpuFailure func(error)
 	gpuPresent func(time.Time)
 }`},
 		{`h := &windowHost{conn: conn}`, `h := &windowHost{conn: conn, gpuFailure: v.gpuFailure, gpuPresent: v.gpuPresent}`},
-		{`gpu  gpuRenderer`, `gpu  gpuRenderer
+		{`gpu   gpuRenderer`, `gpu        gpuRenderer
 	gpuFailure func(error)
 	gpuPresent func(time.Time)
-	gpuErr error
-	gpuFailed bool`},
-		{`if h.detached {
-		return false // the window closed: it draws nothing more`, `if h.detached || h.gpuFailed {
-		return false // no further frames after closing or a terminal GPU error`},
-		{`defer h.ready()
-	if h.render(s) {`, `if h.render(s) {
+	gpuErr     error
+	gpuFailed  bool`},
+		{`func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+	if h.detached {
+		return false
+	}`, `func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+	if h.detached || h.gpuFailed {
+		return false
+	}`},
+		{`	defer h.ready()
+	if w := wideOn.Load(); w != nil {
+		w.host(h, s)
+	}
+	h.presents++
+	h.deferred = false
+	if h.render(s) {`, `	if w := wideOn.Load(); w != nil {
+		w.host(h, s)
+	}
+	h.presents++
+	h.deferred = false
+	if h.render(s) {
 		defer h.ready()`},
-		{`h.path = "drawn in memory"
-	damage := h.soft.Render(s)`, `if h.gpuFailure != nil {
+		{`	h.soft.Snap = true
+	damage := h.soft.Render(s)`, `	if h.gpuFailure != nil {
 		// Don't show a blank first frame or execute the software rasterizer.
 		h.gpuFailed = true
 		err := h.gpuErr
-		if err == nil { err = errors.New("no hardware renderer") }
-		if h.conn.Post != nil { h.conn.Post(func() { h.gpuFailure(err) }) } else { h.gpuFailure(err) }
+		if err == nil {
+			err = errors.New("no hardware renderer")
+		}
+		if h.conn.Post != nil {
+			h.conn.Post(func() { h.gpuFailure(err) })
+		} else {
+			h.gpuFailure(err)
+		}
 		return
 	}
 	defer h.ready()
-	h.path = "drawn in memory"
+	h.soft.Snap = true
 	damage := h.soft.Render(s)`},
 		{`log.Printf("mygo: drawing without the GPU: %v", err)
 		g.Release()`, `h.gpuErr = err
@@ -192,9 +216,17 @@ func RequireHardware() { hardwareOnly.Store(true) }`},
 		if p, ok := r.(interface{ SetPresentObserver(func(time.Time)) }); ok { p.SetPresentObserver(h.gpuPresent) }
 	}`},
 		{`func (h *windowHost) requestFrame() {
-	h.frameAsked`, `func (h *windowHost) requestFrame() {
-	if h.gpuFailed { return }
-	h.frameAsked`},
+	if !h.detached {
+		h.conn.Surface.RequestFrame()
+	}
+}`, `func (h *windowHost) requestFrame() {
+	if h.gpuFailed {
+		return
+	}
+	if !h.detached {
+		h.conn.Surface.RequestFrame()
+	}
+}`},
 	},
 	"internal/gpu/transform.go": {
 		{`const idleMaskBytes = 32 << 20`, `// DotIsle: keep two MiB of old clip masks per builder. Current masks are untouched.
@@ -202,10 +234,10 @@ const idleMaskBytes = 2 << 20`},
 	},
 	"internal/gpu/d3d11/d3d11.go": {
 		{`"os"
-	"sync"`, `"cmp"
+	"syscall"`, `"cmp"
 	"os"
 	"slices"
-	"sync"`},
+	"syscall"`},
 		{`if r.frame-r.swept >= sweepEvery {`, `if r.presentObserver != nil && uint32(hr) == 0 && !r.dev.warp { r.presentObserver(time.Now()) }
 	r.trimIdleTextures()
 	if r.frame-r.swept >= sweepEvery {`},
@@ -275,7 +307,7 @@ func (r *Renderer) trimIdleTextures() {
 	// even stroke weights and soft edges instead of snapping to whole
 	// pixels. DWRITE_GRID_FIT_MODE_NO_GRID_FIT.
 	gridFitModeNone = 1`},
-		{`func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
+		{`func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bool) bitmap {
 	e.settings()
 	index := uint16(id)
 	var advance float32
@@ -289,6 +321,16 @@ func (r *Renderer) trimIdleTextures() {
 		}
 	}
 	mode, gridFit := e.mode(f, scale)
+	ratio := float64(1)
+	if !hint && mode != renderingModeAliased {
+		gridFit = gridFitModeDisabled
+		em := float64(run.fontEmSize)
+		if ppem := math.Round(2 * em); ppem >= 1 && f.usesIntegerPPEM() {
+			ratio = em / ppem
+			run.fontEmSize = float32(ppem)
+			dx /= float32(ratio)
+		}
+	}
 	subpixel = subpixel && e.clearType
 	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
@@ -301,14 +343,14 @@ func (r *Renderer) trimIdleTextures() {
 		if pix == nil {
 			return bitmap{}
 		}
-		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}
+		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}.scaleCoverage(ratio)
 	}
 	alpha := e.alpha(a, r)
 	if alpha == nil {
 		return bitmap{}
 	}
-	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}
-}`, `func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
+	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}.scaleCoverage(ratio)
+}`, `func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bool) bitmap {
 	e.settings()
 	subpixel = subpixel && e.clearType
 	index := uint16(id)
@@ -319,7 +361,7 @@ func (r *Renderer) trimIdleTextures() {
 	// Vello's analytic antialiasing; supersampling multiplies the levels its
 	// rasterizer can express. Color and ClearType glyphs keep their paths.
 	super := 1
-	if dotisleMacOSText() && !subpixel && !f.color {
+	if hint && dotisleMacOSText() && !subpixel && !f.color {
 		super = dotisleTextSupersample()
 	}
 	run := dwGlyphRun{fontFace: f.native, fontEmSize: f.Size * scale * float32(super), glyphCount: 1, glyphIndices: &index, glyphAdvances: &advance}
@@ -333,7 +375,16 @@ func (r *Renderer) trimIdleTextures() {
 	}
 	dx *= float32(super)
 	mode, gridFit := e.mode(f, scale*float32(super))
-	if dotisleMacOSText() && dotisleTextGridFit() == "none" {
+	ratio := float64(1)
+	if !hint && mode != renderingModeAliased {
+		gridFit = gridFitModeDisabled
+		em := float64(run.fontEmSize)
+		if ppem := math.Round(2 * em); ppem >= 1 && f.usesIntegerPPEM() {
+			ratio = em / ppem
+			run.fontEmSize = float32(ppem)
+			dx /= float32(ratio)
+		}
+	} else if dotisleMacOSText() && dotisleTextGridFit() == "none" {
 		gridFit = gridFitModeNone
 	}
 	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
@@ -347,7 +398,7 @@ func (r *Renderer) trimIdleTextures() {
 		if pix == nil {
 			return bitmap{}
 		}
-		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}
+		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}.scaleCoverage(ratio)
 	}
 	alpha := e.alpha(a, r)
 	if alpha == nil {
@@ -358,7 +409,7 @@ func (r *Renderer) trimIdleTextures() {
 		alpha, w, h, left, top = dotisleDownsample2(alpha, w, h, int(r.left), int(r.top))
 		return bitmap{left: left, top: top, w: w, h: h, pix: alpha}
 	}
-	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}
+	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}.scaleCoverage(ratio)
 }`},
 		{`	e.clearType = !e.aliased && kind == feFontSmoothingClearType && geometry != pixelGeometryFlat
 }`, `	e.clearType = !e.aliased && kind == feFontSmoothingClearType && geometry != pixelGeometryFlat
@@ -408,7 +459,8 @@ func (s *System) RegisterFontFile(path, family string) error {
 		appFonts.fonts = append(appFonts.fonts, appFontData{path: path, family: family})
 	}
 	appFonts.mu.Unlock()
-	s.fontsChanged()
+	registeringFonts.Do(func() { appFontsRegistered, layoutFontStale = forgetAppFonts, (*System).staleFont })
+	s.forgetRegistered(nil)
 	return nil
 }
 
@@ -657,7 +709,7 @@ import (
 func TestDotIsleHardwareOnly(t *testing.T) {
     t.Run("hardware ignores software override", func(t *testing.T) {
         r := &testGPU{}
-        h, s, frame := gpuHost(t, func() (gpuRenderer, error) { return r, nil })
+        h, s, frame := windowGPUHost(t, nil, func() (gpuRenderer, error) { return r, nil })
         t.Setenv("MYGO_GPU", "0")
         h.gpuFailure = func(err error) { t.Fatal(err) }
         frame()
@@ -665,7 +717,7 @@ func TestDotIsleHardwareOnly(t *testing.T) {
     })
     t.Run("no device", func(t *testing.T) {
         calls := 0
-        h, s, frame := gpuHost(t, func() (gpuRenderer, error) { return nil, errors.New("no device") })
+        h, s, frame := windowGPUHost(t, nil, func() (gpuRenderer, error) { return nil, errors.New("no device") })
         h.gpuFailure = func(error) { calls++ }
         frame()
         frame()
@@ -674,7 +726,7 @@ func TestDotIsleHardwareOnly(t *testing.T) {
     t.Run("removed device cannot fall back to WARP", func(t *testing.T) {
         hw, sw := &testGPU{}, &softGPU{}
         lost := false
-        h, s, frame := gpuHost(t, func() (gpuRenderer, error) {
+        h, s, frame := windowGPUHost(t, nil, func() (gpuRenderer, error) {
             if lost { return sw, nil }
             return hw, nil
         })

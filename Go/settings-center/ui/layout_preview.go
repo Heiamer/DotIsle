@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -166,7 +167,7 @@ func (e *musicEditor) editorElements() []musicElement {
 	return out
 }
 
-func (a *App) drawLayoutPreview(c *ui.Context, p *Palette, e *musicEditor, x, y, w, h float32) {
+func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) {
 	frame := e.Preview
 	if frame == nil {
 		if a.Win == nil {
@@ -179,33 +180,56 @@ func (a *App) drawLayoutPreview(c *ui.Context, p *Palette, e *musicEditor, x, y,
 			} else if e.PreviewError != "" {
 				label = e.PreviewError
 			}
-			Label(c, label, x+32, y+h/2-10, 13, p.Scheme.OnSurfaceVariant, false, w-64)
+			Label(label, x+32, y+h/2-10, 13, p.Scheme.OnSurfaceVariant, false, w-64)
 			return
 		}
 	}
 	width, height, pad := float32(frame.Width), float32(frame.Height), float32(frame.Padding)
 	cw, ch := width+2*pad, height+2*pad
 	scale := min((w-52)/cw, (h-16)/max(ch, 1))
-	ui.Box(c).Key("music-layout-canvas").Absolute().Left(x+(w-scale*cw)/2).Top(y+(h-scale*ch)/2).
-		Width(cw).Height(ch).TransformOrigin(0, 0).Scale(scale, scale).Label("灵动岛布局实时预览").Children(func() {
+	ui.Box().Key("music-layout-canvas").Style(s.Position(s.Absolute), s.Left(x+(w-scale*cw)/2), s.Top(y+(h-scale*ch)/2), s.Width(cw), s.Height(ch), s.Origin(0, 0), s.Scale(scale)).Label("灵动岛布局实时预览").Children(func() {
 		if frame.Bitmap != nil {
-			ui.Image(c, frame.Bitmap).Absolute().Fill().IgnoreInput(true)
+			ui.Image(frame.Bitmap).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).IgnoreInput(true)
 		}
 		for _, element := range frame.Elements {
-			node := ui.ButtonBase(c).Key(fmt.Sprintf("music-layout-%d", element.ID)).Absolute().
-				Left(pad + float32(element.X)).Top(pad + float32(element.Y)).Width(float32(element.W)).Height(float32(element.H)).
-				Label("布局元素" + element.Label).Radius(5).FocusRing(false)
+			node := ui.ButtonBase().Key(fmt.Sprintf("music-layout-%d", element.ID)).Style(s.Position(s.Absolute), s.Left(pad+float32(element.X)), s.Top(pad+float32(element.Y)), s.Width(float32(element.W)), s.Height(float32(element.H)), s.Radius(5)).Label("布局元素" + element.Label).FocusRing(false)
 			if e.Selected == element.ID {
-				node.Border(1.5, Col(p.Scheme.Primary))
+				node.Style(s.BorderWidth(1.5), s.BorderColor(Col(p.Scheme.Primary)))
 			}
 			if !e.Pending {
-				if node.Pressed() {
-					e.Selected, e.Tab, e.Scroll = element.ID, 0, ui.ScrollState{}
-				}
-				dx, dy, dragged := node.Dragged()
+				elem := element
 				designScale := 400 / width
-				element.X *= float64(designScale)
-				e.drag(element, dx*designScale, dy, dragged || node.Pressed())
+				elem.X *= float64(designScale)
+				var dragging bool
+				var lastX, lastY float32
+				node.OnPointer(func(ev ui.PointerEvent) {
+					if e.Pending {
+						return
+					}
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button != 0 {
+							return
+						}
+						e.Selected, e.Tab, e.Scroll = elem.ID, 0, *ui.NewScrollState()
+						dragging = true
+						lastX, lastY = ev.Window.X, ev.Window.Y
+					case ui.PointerMove:
+						if !dragging {
+							return
+						}
+						dx := (ev.Window.X - lastX) / max(scale, 0.01)
+						dy := (ev.Window.Y - lastY) / max(scale, 0.01)
+						lastX, lastY = ev.Window.X, ev.Window.Y
+						e.drag(elem, dx*designScale, dy, true)
+					case ui.PointerRelease, ui.PointerCancel:
+						if dragging {
+							dragging = false
+							e.drag(elem, 0, 0, false)
+							a.requestRebuild()
+						}
+					}
+				})
 			}
 		}
 	})

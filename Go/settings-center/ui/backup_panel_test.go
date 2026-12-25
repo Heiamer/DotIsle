@@ -31,11 +31,17 @@ func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 	}
 
 	// 1. 验证「常规与窗口」页面真实渲染出配置备份与恢复卡片（含剪贴板历史及图片开关）
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
-		if a.backup.confirmResetOpen {
-			a.factoryResetDialog(c, 960, 900)
-		}
+	tt := ui.NewTester(func() {
+		st := a.signals()
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			st.building = true
+			defer func() { st.building = false }()
+			a.backupSettingsSection(&a.Palette, 20, 20, 720)
+			if a.backup.confirmResetOpen {
+				a.factoryResetDialog(960, 900)
+			}
+		})
 	}, 960, 900)
 	tt.Frame()
 
@@ -116,6 +122,7 @@ func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 
 	// 6. 验证凭据重填清单展示
 	a.backup.reenterCredentials = a.backup.pendingImportPreview.ReenterCredentials
+	a.Refresh()
 	tt.Frame()
 	if !tt.HasText("需在新电脑重新填写的凭据清单") {
 		t.Fatalf("expected credential re-entry checklist to render; got %v", tt.Texts())
@@ -147,8 +154,8 @@ func TestBackupPanelStartupPendingTransactionRecovery(t *testing.T) {
 		]
 	}`, hex.EncodeToString(bakSum[:]), hex.EncodeToString(stgSum[:]))), 0o644)
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
+	tt := ui.NewTester(func() {
+		a.backupSettingsSection(&a.Palette, 20, 20, 720)
 	}, 960, 720)
 	tt.Frame()
 
@@ -207,8 +214,8 @@ func TestBackupPanelReceivesStartupRecoveryFromPrefsLoadWithRecovery(t *testing.
 	a.Data = dataDir
 	a.StartupRecovery = rec
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
+	tt := ui.NewTester(func() {
+		a.backupSettingsSection(&a.Palette, 20, 20, 720)
 	}, 960, 720)
 	tt.Frame()
 

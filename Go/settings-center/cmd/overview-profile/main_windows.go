@@ -103,7 +103,8 @@ func main() {
 		capture("ready")
 		center.RegisterFonts()
 		capture("fonts")
-		view := func(c *ui.Context) {
+		view := func() {
+			c := ui.Current()
 			unique := !c.Now().Equal(previous)
 			if unique && phase == 0 {
 				if !previous.IsZero() {
@@ -119,7 +120,7 @@ func main() {
 				a.PreviewOverviewProgress(progress, c.Now())
 			}
 			at := time.Now()
-			a.View(c)
+			a.View()
 			if unique && phase == 0 {
 				buildUs = append(buildUs, float64(time.Since(at).Microseconds()))
 			}
@@ -132,9 +133,12 @@ func main() {
 					phase = 1
 					phaseAt = c.Now()
 				}
-				c.AnimationFrame()
+				ui.OnFrame(func(ui.Frame) bool {
+					a.Refresh()
+					return false
+				})
 			} else if c.Now().Sub(phaseAt) < 3*time.Second {
-				c.After(100 * time.Millisecond)
+				c.After(100*time.Millisecond, a.Refresh)
 			} else if phase == 1 {
 				capture("idle-natural")
 				// Diagnostic only: distinguish live objects from delayed heap release.
@@ -142,7 +146,10 @@ func main() {
 				capture("idle-forced-gc")
 				phase = 2
 				phaseAt = c.Now()
-				c.AnimationFrame()
+				ui.OnFrame(func(ui.Frame) bool {
+					a.Refresh()
+					return false
+				})
 			} else {
 				capture("final")
 				mygo.App.Quit()

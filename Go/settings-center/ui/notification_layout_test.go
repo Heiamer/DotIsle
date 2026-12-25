@@ -60,10 +60,10 @@ func TestNotificationDialogCaptures(t *testing.T) {
 				tt.Frame()
 				tt.Frame()
 				if kind == "allowed-apps-editor" {
-					a.settingsPanel.scroll.Y = 412
+					a.settingsPanel.scroll.ScrollTo(0, 412)
 					tt.Frame()
 				} else if kind == "blocked-apps-editor" {
-					a.settingsPanel.scroll.Y = 504
+					a.settingsPanel.scroll.ScrollTo(0, 504)
 					tt.Frame()
 				}
 				if err := saveCapture60(out, t.Name()[len("TestNotificationDialogCaptures/"):], tt.Image(), tt.Texts()); err != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"dotisle/settings/prefs"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,8 +25,8 @@ func TestCardResizePersistsAndCancellationKeepsSavedSize(t *testing.T) {
 			if !ok {
 				t.Fatal("missing resize grip")
 			}
-			tt.Press(r.X+17, r.Y+17)
-			tt.Move(r.X-100, r.Y+89)
+			tt.Press(ui.Point{X: r.X + 17, Y: r.Y + 17}, 0)
+			tt.MoveTo(ui.Point{X: r.X - 100, Y: r.Y + 89})
 			tt.Frame()
 			if a.overview.resizing != "music" || a.overview.resizeH <= overviewCardHeight {
 				t.Fatal("resize did not track pointer")
@@ -36,7 +37,7 @@ func TestCardResizePersistsAndCancellationKeepsSavedSize(t *testing.T) {
 			if cancel == "capture" {
 				tt.CancelPress()
 			}
-			tt.Release(r.X-100, r.Y+89)
+			tt.Release(ui.Point{X: r.X - 100, Y: r.Y + 89})
 			tt.Frame()
 			saved, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
 			if err != nil {
@@ -87,9 +88,9 @@ func TestSignaturePaintAndOpeningLifecycle(t *testing.T) {
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 	// A partial first letter must paint at the centered destination, not its
 	// untransformed source coordinates. This catches the original clipped ink.
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(255, 255, 255))
-		a.drawSignature(c, 136, 60, 328, 166, .28, false)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255)))
+		a.drawSignature(136, 60, 328, 166, .28, false)
 	}, 600, 220)
 	dark := 0
 	img := tt.Image()
@@ -130,7 +131,7 @@ func TestSignaturePaintAndOpeningLifecycle(t *testing.T) {
 func TestSeekbarTracksFirstEnabledPacket(t *testing.T) {
 	p := BuildPalette(&prefs.Preferences{}, nil, nil)
 	value, enabled := 0.0, false
-	tt := ui.NewTester(func(c *ui.Context) { Seekbar(c, &p, "packet-sync-regression", 10, 10, 200, 20, value, enabled, nil) }, 230, 40)
+	tt := ui.NewTester(func() { Seekbar(&p, "packet-sync-regression", 10, 10, 200, 20, value, enabled, nil) }, 230, 40)
 	value, enabled = .6, true
 	tt.Frame()
 	tt.Frame()

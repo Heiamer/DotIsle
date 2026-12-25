@@ -12,33 +12,34 @@ import (
 	"strings"
 
 	"dotisle/settings/prefs"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // leafSettingsBody dispatches one leaf tab (views.rs fn settings + extra) and
 // returns the content height for the scroll bounds.
-func (a *App) leafSettingsBody(c *ui.Context, p *Palette, x, y, w float32, tab uint8) float32 {
+func (a *App) leafSettingsBody(p *Palette, x, y, w float32, tab uint8) float32 {
 	switch tab {
 	case 0:
-		return a.appearanceBody(c, p, x, y, w)
+		return a.appearanceBody(p, x, y, w)
 	case 1:
-		return a.lyricBody(c, p, x, y, w)
+		return a.lyricBody(p, x, y, w)
 	case 2:
-		return a.notificationPrefsBody(c, p, x, y, w)
+		return a.notificationPrefsBody(p, x, y, w)
 	case 3:
-		return a.aboutBody(c, p, x, y, w)
+		return a.aboutBody(p, x, y, w)
 	case 4:
-		return a.windowBody(c, p, x, y, w)
+		return a.windowBody(p, x, y, w)
 	case 5:
-		return a.devicesBody(c, p, x, y, w)
+		return a.devicesBody(p, x, y, w)
 	case 6:
-		return a.soundsBody(c, p, x, y, w)
+		return a.soundsBody(p, x, y, w)
 	case 7:
-		return a.appRulesBody(c, p, x, y, w)
+		return a.appRulesBody(p, x, y, w)
 	case 8:
-		return a.focusPrefsBody(c, p, x, y, w)
+		return a.focusPrefsBody(p, x, y, w)
 	case 9:
-		return a.moduleManagerBody(c, p, x, y, w)
+		return a.moduleManagerBody(p, x, y, w)
 	}
 	return y
 }
@@ -51,22 +52,22 @@ type leafToggleRow struct {
 }
 
 // leafHeading is the 21px section title, +44 advance.
-func leafHeading(c *ui.Context, p *Palette, title string, x, y, w float32) float32 {
-	Label(c, title, x+16, y+3, 14, p.Scheme.OnSurfaceVariant, true, w-32)
+func leafHeading(p *Palette, title string, x, y, w float32) float32 {
+	Label(title, x+16, y+3, 14, p.Scheme.OnSurfaceVariant, true, w-32)
 	return y + 31
 }
 
 // leafToggles is the toggle panel: rows*76+12, each row 76 DIP with its switch.
-func (a *App) leafToggles(c *ui.Context, p *Palette, x, y, w float32, rows []leafToggleRow) float32 {
+func (a *App) leafToggles(p *Palette, x, y, w float32, rows []leafToggleRow) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, float32(len(rows))*settingToggleH, s.Container)
+	settingCard(x, y, w, float32(len(rows))*settingToggleH, s.Container)
 	for i, row := range rows {
 		on := a.leafBool(row.key, row.def)
 		top := y + float32(i)*settingToggleH
 		if i != 0 {
-			settingSeparator(c, p, x+16, top, w-32)
+			settingSeparator(p, x+16, top, w-32)
 		}
-		settingToggleRow(c, p, row.key, row.title, row.detail, x+16, top, w-32, on, func() {
+		settingToggleRow(p, row.key, row.title, row.detail, x+16, top, w-32, on, func() {
 			if row.key == wechatHintsKey {
 				if !on {
 					a.openWechatWarning()
@@ -83,24 +84,24 @@ func (a *App) leafToggles(c *ui.Context, p *Palette, x, y, w float32, rows []lea
 }
 
 // leafAction is the 96px panel with a trailing tonal button, +112 advance.
-func leafAction(c *ui.Context, p *Palette, x, y, w float32, title, detail, label string, onClick func()) float32 {
+func leafAction(p *Palette, x, y, w float32, title, detail, label string, onClick func()) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 70, s.Container)
+	settingCard(x, y, w, 70, s.Container)
 	textY := float32(13)
 	if detail == "" {
 		textY = 25
 	}
-	Label(c, title, x+16, y+textY, 14, s.OnSurface, false, w-184)
-	Label(c, detail, x+16, y+39, 12, s.OnSurfaceVariant, false, w-184)
-	Button(c, p, title, x+w-158, y+17, 142, 36, label, "", true, true, onClick)
+	Label(title, x+16, y+textY, 14, s.OnSurface, false, w-184)
+	Label(detail, x+16, y+39, 12, s.OnSurfaceVariant, false, w-184)
+	Button(p, title, x+w-158, y+17, 142, 36, label, "", true, true, onClick)
 	return y + 83
 }
 
 // leafChoices is the 108px choice panel with full-width chips (38 high), +124.
-func leafChoices(c *ui.Context, p *Palette, x, y, w float32, title string, options [][2]string, current string, onPick func(value string)) float32 {
+func leafChoices(p *Palette, x, y, w float32, title string, options [][2]string, current string, onPick func(value string)) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 108, s.Container)
-	Label(c, title, x+24, y+14, 14, s.OnSurface, true, w-48)
+	settingCard(x, y, w, 108, s.Container)
+	Label(title, x+24, y+14, 14, s.OnSurface, true, w-48)
 	labels := make([]string, len(options))
 	selected := -1
 	for i, opt := range options {
@@ -109,32 +110,31 @@ func leafChoices(c *ui.Context, p *Palette, x, y, w float32, title string, optio
 			selected = i
 		}
 	}
-	Segmented(c, p, x+24, y+52, w-48, labels, selected, func(i int) { onPick(options[i][1]) })
+	Segmented(p, x+24, y+52, w-48, labels, selected, func(i int) { onPick(options[i][1]) })
 	return y + 124
 }
 
 // leafRange is the 96px slider panel: 15px title, "{v:.1} {unit}" trailing at the
 // right (13 bold primary), settings slider below; commits the rounded value.
-func (a *App) leafRange(c *ui.Context, p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string, onCommit func(float64)) float32 {
+func (a *App) leafRange(p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string, onCommit func(float64)) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 96, s.Container)
+	settingCard(x, y, w, 96, s.Container)
 	committed := a.leafFloat(key, def)
 	value := min + (max-min)*leafSliderFrac(key, committed, min, max)
-	Label(c, title, x+24, y+14, 15, s.OnSurface, false, w-160)
-	leafTrailingLabel(c, fmt.Sprintf("%.1f %s", value, unit), x+w-24, y+14, 13, s.Primary, true, 108)
-	leafSettingsSlider(c, p, title, key, x+24, y+52, w-48, min, max, committed, onCommit)
+	Label(title, x+24, y+14, 15, s.OnSurface, false, w-160)
+	leafTrailingLabel(fmt.Sprintf("%.1f %s", value, unit), x+w-24, y+14, 13, s.Primary, true, 108)
+	leafSettingsSlider(p, title, key, x+24, y+52, w-48, min, max, committed, onCommit)
 	return y + 112
 }
 
 // leafTrailingLabel right-aligns one line inside a max-width box (trailing_label).
-func leafTrailingLabel(c *ui.Context, text string, right, y, size float32, rgb uint32, bold bool, maxw float32) {
-	e := ui.Box(c).Absolute().Left(right - maxw).Top(y).Width(maxw).Height(LineHeight(size)).
-		Justify(ui.End).AlignItems(ui.Start)
+func leafTrailingLabel(text string, right, y, size float32, rgb uint32, bold bool, maxw float32) {
+	e := ui.Box().Style(style.Position(style.Absolute), style.Left(right-maxw), style.Top(y), style.Width(maxw), style.Height(LineHeight(size)), style.Justify(style.End), style.Align(style.Start))
 	e.Children(func() {
-		t := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine()
+		t := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(Col(rgb)), style.SingleLine(true))
 		if bold {
-			t.FontWeight(500)
+			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
+			t.Style(style.FontWeight(500))
 		}
 	})
 }
@@ -189,17 +189,16 @@ func leafFraction(v, min, max float64) float64 {
 // leafSettingsSlider mirrors settings_slider::render: outline_variant pill track,
 // primary fill up to the thumb centre plus its radius, white thumb with the same
 // shadow, engagement growth while pressed.
-func leafSettingsSlider(c *ui.Context, p *Palette, label, key string, x, y, w float32, min, max, committed float64, onCommit func(float64)) {
+func leafSettingsSlider(p *Palette, label, key string, x, y, w float32, min, max, committed float64, onCommit func(float64)) {
 	st := leafSliderStateFor(key, committed, min, max)
-	knob := ui.SliderBase(c, &st.frac, 0, 1).Absolute().Left(x).Top(y).Width(w).Height(28).
+	fracSig := ui.NewSignal(st.frac)
+	ui.Effect(func() { st.frac = fracSig.Get() })
+	knob := ui.SliderBase(fracSig, 0, 1).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(28)).
 		Label(label).FocusRing(false)
 	frac := st.frac
 	prev, hadPrev := st.prev, st.hadPrev
-	// PressedButton follows the captured press wherever the pointer goes;
-	// Pressed() drops it outside the 28px band and would commit mid-gesture.
-	btn, down := knob.PressedButton()
-	pressed := down && btn == 0
-	knob.Children(func() { sliderVisual(c, p, w, 28, frac, true, pressed) })
+	pressed := st.held
+	knob.Children(func() { sliderVisual(p, w, 28, frac, true, pressed) })
 	// Release commit mirrors kit.Slider: the held flag ends the gesture exactly
 	// once even when the last move was already built before the up arrived (a
 	// paused real release, or every PostMessage-driven drag); frac != prev alone
@@ -224,8 +223,26 @@ func leafSettingsSlider(c *ui.Context, p *Palette, label, key string, x, y, w fl
 		// rewind made every press re-commit the same value forever.
 		if rewind {
 			st.frac = leafFraction(v, min, max)
+			fracSig.Set(st.frac)
 		}
 	}
+	knob.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				st.held = true
+				st.commit = committed
+				st.sawCommit = true
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if st.held {
+				st.held = false
+				if onCommit != nil {
+					commitFrac(st.frac, true)
+				}
+			}
+		}
+	})
 	if pressed {
 		st.held = true
 		st.commit = committed
@@ -323,9 +340,9 @@ func (a *App) leafCommitEdit(key, text string) {
 
 // leafEditRow is the Action::EditSetting row; the button unfolds an inline field
 // (the Rust dialog equivalent) and Enter or 保存 commits the native edit.
-func (a *App) leafEditRow(c *ui.Context, p *Palette, x, y, w float32, key, title, detail, button, hint string) float32 {
+func (a *App) leafEditRow(p *Palette, x, y, w float32, key, title, detail, button, hint string) float32 {
 	s := &p.Scheme
-	y = leafAction(c, p, x, y, w, title, detail, button, func() {
+	y = leafAction(p, x, y, w, title, detail, button, func() {
 		leafEditOpen[key] = !leafEditOpen[key]
 	})
 	if !leafEditOpen[key] {
@@ -342,17 +359,18 @@ func (a *App) leafEditRow(c *ui.Context, p *Palette, x, y, w float32, key, title
 		st.lastNative = native
 		st.seeded = true
 	}
-	settingCard(c, x, y, w, 96, s.Container)
-	input := ui.TextInput(c, &st.text).Absolute().Left(x + 24).Top(y + 16).Width(w - 184).Height(48).
-		FontSize(14).TextColor(Col(s.OnSurface)).Placeholder(hint)
-	fieldStyle(&input, p)
-	st.focused = input.Focused()
-	if input.Submitted() {
+	settingCard(x, y, w, 96, s.Container)
+	textSig := ui.NewSignal(st.text)
+	ui.Effect(func() { st.text = textSig.Get() })
+	ti := ui.TextInput(textSig).Placeholder(hint).OnSubmit(func() {
 		a.leafCommitEdit(key, st.text)
 		leafEditOpen[key] = false
-		return y + 112
-	}
-	Button(c, p, "保存"+key, x+w-152, y+18, 128, 44, "保存", "check", true, true, func() {
+		a.requestRebuild()
+	})
+	input := ti.Style(style.Position(style.Absolute), style.Left(x+24), style.Top(y+16), style.Width(w-184), style.Height(48), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+	fieldStyle(&input, p)
+	st.focused = input.Focused()
+	Button(p, "保存"+key, x+w-152, y+18, 128, 44, "保存", "check", true, true, func() {
 		a.leafCommitEdit(key, st.text)
 		leafEditOpen[key] = false
 	})
@@ -393,7 +411,7 @@ func leafStr(v any, def string) string {
 
 // backgroundSettingsBody is background.rs settings: the panel is 132 when empty and
 // 488 once a picture is loaded. Original renders slot 0 (themes.rs background_slot).
-func (a *App) backgroundSettingsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) backgroundSettingsBody(p *Palette, x, y, w float32) float32 {
 	// Shell60 paints an opaque canvas and never calls paintBackground; hide this
 	// dead wallpaper panel while keeping prefs.Backgrounds deserializable.
 	if a.Shell60 {
@@ -410,19 +428,19 @@ func (a *App) backgroundSettingsBody(c *ui.Context, p *Palette, x, y, w float32)
 	if !loaded {
 		height = 132
 	}
-	settingCard(c, x, y, w, height, s.Container)
-	Label(c, "自定义图片背景", x+24, y+16, 14, s.OnSurface, true, w-380)
-	Label(c, "仅用于「默认」 · 支持 PNG / JPEG / BMP", x+24, y+46, 12, s.OnSurfaceVariant, false, w-380)
+	settingCard(x, y, w, height, s.Container)
+	Label("自定义图片背景", x+24, y+16, 14, s.OnSurface, true, w-380)
+	Label("仅用于「默认」 · 支持 PNG / JPEG / BMP", x+24, y+46, 12, s.OnSurfaceVariant, false, w-380)
 	// Action::BackgroundPick: native file dialog, then the Rust import flow
 	// (copy into Data/Backgrounds, set path+enabled, persist preferences.json).
 	pickLabel := "选择图片"
 	if loaded {
 		pickLabel = "更换图片"
 	}
-	Button(c, p, "更换背景图片", x+w-300, y+20, 140, 44, pickLabel, "folder", false, true, func() {
+	Button(p, "更换背景图片", x+w-300, y+20, 140, 44, pickLabel, "folder", false, true, func() {
 		a.pickBackgroundImage()
 	})
-	Button(c, p, "恢复默认背景", x+w-148, y+20, 124, 44, "恢复默认", "", true, loaded, func() {
+	Button(p, "恢复默认背景", x+w-148, y+20, 124, 44, "恢复默认", "", true, loaded, func() {
 		a.Prefs.Backgrounds[slot] = prefs.Background{Opacity: 0.3, Brightness: 1, Mode: "Cover"}
 		a.savePrefs()
 	})
@@ -434,21 +452,21 @@ func (a *App) backgroundSettingsBody(c *ui.Context, p *Palette, x, y, w float32)
 	} else if loaded {
 		status = "图片已保存在本机，切换主题后仍会保留"
 	}
-	Label(c, status, x+24, y+90, 12, statusColor, false, w-48)
+	Label(status, x+24, y+90, 12, statusColor, false, w-48)
 	if !loaded {
 		return y + 148
 	}
-	ToggleRow(c, p, "使用图片背景", x+24, y+120, w-48, "使用图片背景", "关闭后保留图片与参数", bg.Enabled, func() {
+	ToggleRow(p, "使用图片背景", x+24, y+120, w-48, "使用图片背景", "关闭后保留图片与参数", bg.Enabled, func() {
 		bg.Enabled = !bg.Enabled
 		a.savePrefs()
 	})
 	// BackgroundMode: Cover / Contain chips.
 	cw := (w - 56) / 2
-	Chip(c, p, "背景填满", x+24, y+200, cw, 40, "填满 · 居中裁切", bg.Mode != "Contain", func() {
+	Chip(p, "背景填满", x+24, y+200, cw, 40, "填满 · 居中裁切", bg.Mode != "Contain", func() {
 		bg.Mode = "Cover"
 		a.savePrefs()
 	})
-	Chip(c, p, "背景适应", x+24+cw+8, y+200, cw, 40, "适应 · 完整显示", bg.Mode == "Contain", func() {
+	Chip(p, "背景适应", x+24+cw+8, y+200, cw, 40, "适应 · 完整显示", bg.Mode == "Contain", func() {
 		bg.Mode = "Contain"
 		a.savePrefs()
 	})
@@ -466,9 +484,9 @@ func (a *App) backgroundSettingsBody(c *ui.Context, p *Palette, x, y, w float32)
 	for i, row := range rows {
 		yy := y + 256 + float32(i)*72
 		v := row.max * leafSliderFrac(row.key, row.v, 0, row.max)
-		Label(c, row.title, x+24, yy, 14, s.OnSurface, false, w-200)
-		leafTrailingLabel(c, fmt.Sprintf("%.0f%s", v, row.unit), x+w-24, yy, 12, s.OnSurfaceVariant, false, 88)
-		leafSettingsSlider(c, p, row.title, row.key, x+24, yy+30, w-48, 0, row.max, row.v, func(out float64) {
+		Label(row.title, x+24, yy, 14, s.OnSurface, false, w-200)
+		leafTrailingLabel(fmt.Sprintf("%.0f%s", v, row.unit), x+w-24, yy, 12, s.OnSurfaceVariant, false, 88)
+		leafSettingsSlider(p, row.title, row.key, x+24, yy+30, w-48, 0, row.max, row.v, func(out float64) {
 			b := &a.Prefs.Backgrounds[slot]
 			switch row.key {
 			case "BackgroundOpacity":
@@ -491,9 +509,9 @@ func (a *App) backgroundSettingsBody(c *ui.Context, p *Palette, x, y, w float32)
 }
 
 // appearanceColorsBody is appearance.rs render (Original branch).
-func (a *App) appearanceColorsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = leafChoices(c, p, x, y, w, "外观模式", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}},
+	y = leafChoices(p, x, y, w, "外观模式", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}},
 		a.leafString("SettingsTheme", "System"), func(value string) {
 			before := a.Prefs
 			if value != "System" {
@@ -505,13 +523,13 @@ func (a *App) appearanceColorsBody(c *ui.Context, p *Palette, x, y, w float32) f
 			}
 			a.pushNative("SettingsTheme", value)
 		})
-	settingCard(c, x, y, w, 164, s.Container)
+	settingCard(x, y, w, 164, s.Container)
 	contrast := a.leafBool("DynamicColorHighContrast", false)
-	ToggleRow(c, p, "增强颜色对比", x+24, y+8, w-48, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() {
+	ToggleRow(p, "增强颜色对比", x+24, y+8, w-48, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() {
 		a.pushNative("DynamicColorHighContrast", !contrast)
 	})
 	animationOn := a.leafBool("Animation", !a.Prefs.ReducedMotion)
-	ToggleRow(c, p, "减少动态效果", x+24, y+88, w-48, "减少动态效果", "保留状态反馈，减少弹性与过渡", !animationOn, func() {
+	ToggleRow(p, "减少动态效果", x+24, y+88, w-48, "减少动态效果", "保留状态反馈，减少弹性与过渡", !animationOn, func() {
 		before := a.Prefs
 		a.Prefs.ReducedMotion = animationOn
 		if !a.savePrefs() {
@@ -521,7 +539,7 @@ func (a *App) appearanceColorsBody(c *ui.Context, p *Palette, x, y, w float32) f
 		a.pushNative("Animation", !animationOn)
 	})
 	y += 180
-	Label(c, "控制中心配色独立于专辑封面与系统强调色。", x+4, y, 12, s.OnSurfaceVariant, false, w-8)
+	Label("控制中心配色独立于专辑封面与系统强调色。", x+4, y, 12, s.OnSurfaceVariant, false, w-8)
 	return y + 30
 }
 
@@ -541,11 +559,11 @@ func (a *App) artworkSeed() float64 {
 
 // ---- tab 1 · 歌词与本地文件 (views.rs group + extra tab 1) -----------------------------
 
-func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{{"当前歌词柔光", "只在音乐展开卡片的当前歌词周围加柔光。", "MusicLyricGlow", true}})
+func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{{"当前歌词柔光", "只在音乐展开卡片的当前歌词周围加柔光。", "MusicLyricGlow", true}})
 	s := &p.Scheme
 	// views.rs group(): title 20 bold, panel rows*80+16, 0.5px separators.
-	Label(c, "聆听偏好", x, y+5, 20, s.OnSurface, true, w)
+	Label("聆听偏好", x, y+5, 20, s.OnSurface, true, w)
 	y += 48
 	rows := [][2]string{
 		{"显示翻译", "Translation"},
@@ -558,11 +576,11 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		"使用现有音乐服务补全歌曲信息和歌词",
 	}
 	stored := [3]*bool{&a.Prefs.Translation, &a.Prefs.WordHighlight, &a.Prefs.Online}
-	settingCard(c, x, y, w, float32(len(rows)*80+16), s.Container)
+	settingCard(x, y, w, float32(len(rows)*80+16), s.Container)
 	for i, row := range rows {
 		key := row[1]
 		on := a.leafBool(key, *stored[i])
-		ToggleRow(c, p, key, x+24, y+8+float32(i)*80, w-48, row[0], details[i], on, func() {
+		ToggleRow(p, key, x+24, y+8+float32(i)*80, w-48, row[0], details[i], on, func() {
 			before := a.Prefs
 			*stored[i] = !on
 			if !a.savePrefs() {
@@ -572,37 +590,40 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 			a.pushNative(key, !on)
 		})
 		if i+1 < len(rows) {
-			ui.Box(c).Absolute().Left(x + 24).Top(y + 88 + float32(i)*80).Width(w - 48).Height(1).
-				Background(AlphaCol(s.Outline, 0.5))
+			// TODO(mygo 1.0): .Top(y + 88 + float32(i)*80) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(AlphaCol(s.Outline, 0.5)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(x+24), style.Top(y+88+float32(i)*80), style.Width(w-48), style.Height(1), style.Background(AlphaCol(s.Outline, 0.5)))
 		}
 	}
 	y += float32(len(rows)*80+16) + 28
 	// 本地歌词 folder panel.
 	folders := a.localLyricFolders()
-	settingCard(c, x, y, w, 88, s.Container)
-	Label(c, "本地歌词", x+24, y+16, 17, s.OnSurface, true, w-220)
-	Label(c, fmt.Sprintf("%d 个文件夹 · 支持本地歌词优先匹配", len(folders)),
+	settingCard(x, y, w, 88, s.Container)
+	Label("本地歌词", x+24, y+16, 17, s.OnSurface, true, w-220)
+	Label(fmt.Sprintf("%d 个文件夹 · 支持本地歌词优先匹配", len(folders)),
 		x+24, y+48, 12, s.OnSurfaceVariant, false, w-220)
 	// Action::Paths: native directory picker, then append to LocalFolders.
-	Button(c, p, "管理歌词文件夹", x+w-172, y+22, 148, 44, "管理文件夹", "folder", true, a.Connected && !a.localFoldersPending, func() {
+	Button(p, "管理歌词文件夹", x+w-172, y+22, 148, 44, "管理文件夹", "folder", true, a.Connected && !a.localFoldersPending, func() {
 		a.pickLocalFolder()
 	})
 	y += 116
-	Label(c, "同步偏移与播放器来源在「音乐与歌词」中统一管理。", x, y, 13, s.OnSurfaceVariant, false, w)
+	Label("同步偏移与播放器来源在「音乐与歌词」中统一管理。", x, y, 13, s.OnSurfaceVariant, false, w)
 	y += 30
 	// Folder list with working per-folder removal (NativeEdit LocalFolders array).
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(folders) > 0 {
 		h := float32(len(folders))*56 + 16
-		settingCard(c, x, y, w, h, s.Container)
+		settingCard(x, y, w, h, s.Container)
 		for i, folder := range folders {
 			rowY := y + 8 + float32(i)*56
-			inner := ui.Box(c).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
-				Radius(16).Background(Col(s.Container))
+			// TODO(mygo 1.0): .Top(rowY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.Container)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			inner := ui.Box().Style(style.Position(style.Absolute), style.Left(x+8), style.Top(rowY), style.Width(w-16), style.Height(52), style.Radius(16), style.Background(Col(s.Container)))
 			inner.Children(func() {
-				Label(c, folder, 16, 15, 13, s.OnSurface, false, w-150)
+				Label(folder, 16, 15, 13, s.OnSurface, false, w-150)
 			})
 			index := i
-			IconButton(c, p, "移除歌词文件夹", x+w-64, rowY+6, 44, 44, "close", false, a.Connected && !a.localFoldersPending, func() {
+			IconButton(p, "移除歌词文件夹", x+w-64, rowY+6, 44, 44, "close", false, a.Connected && !a.localFoldersPending, func() {
 				remaining := make([]string, 0, len(folders)-1)
 				remaining = append(remaining, folders[:index]...)
 				remaining = append(remaining, folders[index+1:]...)
@@ -612,7 +633,7 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		y += h + 16
 	}
 	// preferences_ui.rs extra(tab 1): Action::IslandSettings(4) → tab 132.
-	y = leafAction(c, p, x, y, w, "播放器与歌词来源", "管理播放器排除列表、在线补全与同步偏移。", "播放器与同步", func() {
+	y = leafAction(p, x, y, w, "播放器与歌词来源", "管理播放器排除列表、在线补全与同步偏移。", "播放器与同步", func() {
 		a.openSettings(132)
 	})
 	return y
@@ -620,9 +641,9 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 
 // ---- tab 2 · 应用通知与历史 (preferences_ui.rs extra tab 2) -----------------------------
 
-func (a *App) notificationPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = leafHeading(c, p, "应用通知", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+func (a *App) notificationPrefsBody(p *Palette, x, y, w float32) float32 {
+	y = leafHeading(p, "应用通知", x, y, w)
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"验证码灵动岛", "识别通知中的验证码，点击即可复制；遵循应用筛选和暂停设置。", "VerificationCodeEnabled", true},
 		{"接收应用通知", "在灵动岛显示 Windows 通知。", "NotificationsEnabled", true},
 		{"暂停通知", "暂时暂停应用通知与到期提醒。", "PauseNotifications", false},
@@ -630,34 +651,34 @@ func (a *App) notificationPrefsBody(c *ui.Context, p *Palette, x, y, w float32) 
 		{"只接收允许列表", "开启后仅接收列表中的应用。", "NotificationWhitelistEnabled", false},
 		{"屏蔽指定应用", "开启后忽略屏蔽列表中的应用。", "NotificationBlacklistEnabled", false},
 	})
-	y = a.leafEditRow(c, p, x, y, w, "NotificationAllowedApps",
+	y = a.leafEditRow(p, x, y, w, "NotificationAllowedApps",
 		"通知允许列表", "应用标识用分号分隔。", "编辑列表", "通知允许列表 · 分号分隔")
-	y = a.leafEditRow(c, p, x, y, w, "NotificationBlockedApps",
+	y = a.leafEditRow(p, x, y, w, "NotificationBlockedApps",
 		"通知屏蔽列表", "应用标识用分号分隔。", "编辑列表", "通知屏蔽列表 · 分号分隔")
-	y = leafAction(c, p, x, y, w, "通知预览", "用本地示例检查横幅外观。", "预览通知", func() {
+	y = leafAction(p, x, y, w, "通知预览", "用本地示例检查横幅外观。", "预览通知", func() {
 		a.command("notificationPreview", nil)
 	})
-	y = leafHeading(c, p, "消息灵动岛", x, y, w)
+	y = leafHeading(p, "消息灵动岛", x, y, w)
 	t60 := theme60(p)
-	y += a.imAggregatorCard60(c, &t60, x, y, w) + 16
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	y += a.imAggregatorCard60(&t60, x, y, w) + 16
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"微信", "默认关闭；存在账号风控风险，开启前需阅读并确认风控警告。", wechatHintsKey, false},
 		{"飞书", "需在飞书中开启 Windows 系统通知。", "FeishuMessageHintsEnabled", true},
 		{"钉钉", "需在钉钉中开启 Windows 系统通知。", "DingTalkMessageHintsEnabled", true},
 		{"企业微信", "仅提醒有新消息，不读取聊天内容。", "WeComMessageHintsEnabled", true},
 	})
 	if status := stateString(a.State, "", "notificationState", "desktopToast", "message"); status != "" {
-		Label(c, status, x+8, y, 12, p.Scheme.OnSurfaceVariant, false, w-16)
+		Label(status, x+8, y, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 		y += 25
 	}
-	y = leafHeading(c, p, "通知记录", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	y = leafHeading(p, "通知记录", x, y, w)
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"保留通知历史", "仅保留点屿实际接收的记录。", "NotificationHistoryEnabled", true},
 	})
-	y = a.leafRange(c, p, x, y, w, "历史保留时间", "NotificationHistoryDays", 7, 1, 30, "天", func(v float64) {
+	y = a.leafRange(p, x, y, w, "历史保留时间", "NotificationHistoryDays", 7, 1, 30, "天", func(v float64) {
 		a.pushNative("NotificationHistoryDays", int(v))
 	})
-	y = leafAction(c, p, x, y, w, "通知中心", "查看与清理已接收的记录。", "打开通知中心", func() {
+	y = leafAction(p, x, y, w, "通知中心", "查看与清理已接收的记录。", "打开通知中心", func() {
 		a.navigate(PageNotifications)
 	})
 	return y
@@ -713,31 +734,31 @@ func leafUpdateStatus(phase string) string {
 
 // ---- tab 4 · 启动、窗口与字体 (preferences_ui.rs extra tab 4) ---------------------------
 
-func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = leafHeading(c, p, "启动与窗口", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	y = leafHeading(p, "启动与窗口", x, y, w)
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
 		{"设置开场动画", "全屏字符矩阵解码拼字并变身 Rossela 字标，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
 		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	})
-	y = leafHeading(c, p, "天气与日常", x, y, w)
-	y = leafAction(c, p, x, y, w, "所在城市", "定位后确认，或手动设置天气和降水提醒的城市。", "设置城市", func() {
+	y = leafHeading(p, "天气与日常", x, y, w)
+	y = leafAction(p, x, y, w, "所在城市", "定位后确认，或手动设置天气和降水提醒的城市。", "设置城市", func() {
 		a.cityPromptAsked = true
 		a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
 		a.Refresh()
 	})
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"降水与降雪提醒", "提前约两小时提醒预计降水时段，精度随小时或三小时来源而定。", "WeatherAlertsEnabled", true},
 	})
-	y = leafAction(c, p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(PageHome) })
-	y = leafChoices(c, p, x, y, w, "控制中心打开页面", [][2]string{
+	y = leafAction(p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(PageHome) })
+	y = leafChoices(p, x, y, w, "控制中心打开页面", [][2]string{
 		{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"},
 		{"待办", "todos"}, {"设置", "settings"},
 	}, a.leafString("ControlCenterStartPage", "overview"), func(value string) {
 		a.pushNative("ControlCenterStartPage", value)
 	})
-	y = leafChoices(c, p, x, y, w, "界面主题", [][2]string{
+	y = leafChoices(p, x, y, w, "界面主题", [][2]string{
 		{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"},
 	}, a.leafString("SettingsTheme", "System"), func(value string) {
 		before := a.Prefs
@@ -750,10 +771,10 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		}
 		a.pushNative("SettingsTheme", value)
 	})
-	y = leafHeading(c, p, "快速提醒", x, y, w)
+	y = leafHeading(p, "快速提醒", x, y, w)
 	// TODO: Action::QuickReminder opens the 一句话快速提醒 dialog (field, preview and
 	// quickReminderCommit); the dialog flow lands before this button can work.
-	Button(c, p, "快速提醒", x, y, 180, 44, "一句话创建提醒", "add", false, true, func() {
+	Button(p, "快速提醒", x, y, 180, 44, "一句话创建提醒", "add", false, true, func() {
 		a.showQuickReminder = true
 	})
 	y += 64
@@ -762,53 +783,53 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	if hotkeyDetail == "" {
 		hotkeyDetail = "尚未设置"
 	}
-	y = a.leafEditRow(c, p, x, y, w, "QuickReminderHotkey",
+	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey",
 		"全局快捷键", hotkeyDetail, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
-	y = leafAction(c, p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
+	y = leafAction(p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
 		a.command("resetAppearance", nil)
 	})
-	y = leafHeading(c, p, "字体", x, y, w)
+	y = leafHeading(p, "字体", x, y, w)
 	family := a.leafString("IslandFontFamily", "")
 	if family == "" {
 		family = "默认字体"
 	}
 	if a.Shell60 {
-		settingCard(c, x, y, w, 84, s.Container)
-		Label(c, "灵动岛字体", x+24, y+16, 14, s.OnSurface, true, w-160)
-		Label(c, fmt.Sprintf("当前字体：%s · 仅作用于灵动岛显示", family), x+24, y+44, 12, s.OnSurfaceVariant, false, w-160)
-		Button(c, p, "选择字体", x+w-124, y+25, 100, 34, "选择字体", "", false, a.Connected, func() {
+		settingCard(x, y, w, 84, s.Container)
+		Label("灵动岛字体", x+24, y+16, 14, s.OnSurface, true, w-160)
+		Label(fmt.Sprintf("当前字体：%s · 仅作用于灵动岛显示", family), x+24, y+44, 12, s.OnSurfaceVariant, false, w-160)
+		Button(p, "选择字体", x+w-124, y+25, 100, 34, "选择字体", "", false, a.Connected, func() {
 			a.openFontPicker()
 		})
 		y += 100
 	} else {
 		// The font scope panel (132): scope chips write the local FontScope preference.
-		settingCard(c, x, y, w, 132, s.Container)
-		Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
-		Label(c, fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
-		Button(c, p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
+		settingCard(x, y, w, 132, s.Container)
+		Label("字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
+		Label(fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
+		Button(p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
 			a.openFontPicker()
 		})
 		scopeCw := (w - 48 - 16) / 3
 		for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
 			value := opt[1]
-			Chip(c, p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
+			Chip(p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
 				a.Prefs.FontScope == value, func() {
 					a.Prefs.FontScope = value
 					a.savePrefs()
 				})
 		}
-		Label(c, "换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
+		Label("换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
 		y += 148
 	}
-	y = a.backupSettingsSection(c, p, x, y, w)
+	y = a.backupSettingsSection(p, x, y, w)
 	return y
 }
 
 // ---- tab 5 · 设备连接提醒 (preferences_ui.rs extra tab 5) -------------------------------
 
-func (a *App) devicesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = leafHeading(c, p, "设备连接", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+func (a *App) devicesBody(p *Palette, x, y, w float32) float32 {
+	y = leafHeading(p, "设备连接", x, y, w)
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"设备连接提醒", "识别设备接入和移除。", "DeviceRemindersEnabled", true},
 		{"耳机连接", "有线与蓝牙耳机接入时提醒。", "HeadphoneConnectionRemindersEnabled", true},
 		{"音响连接", "音响或扬声器接入时提醒。", "SpeakerConnectionRemindersEnabled", true},
@@ -817,10 +838,10 @@ func (a *App) devicesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		{"键盘连接", "休眠唤醒可能重复连接，原版默认关闭。", "KeyboardConnectionRemindersEnabled", false},
 		{"设备断开", "移除设备时也显示提醒。", "DeviceDisconnectRemindersEnabled", true},
 	})
-	y = leafAction(c, p, x, y, w, "设备提醒预览", "显示本地耳机连接示例。", "预览设备", func() {
+	y = leafAction(p, x, y, w, "设备提醒预览", "显示本地耳机连接示例。", "预览设备", func() {
 		a.command("devicePreview", map[string]any{"kind": "headphones", "connected": true})
 	})
-	y = leafAction(c, p, x, y, w, "系统状态提示", "大小写、小键盘、麦克风和触控板状态。", "前往设置", func() {
+	y = leafAction(p, x, y, w, "系统状态提示", "大小写、小键盘、麦克风和触控板状态。", "前往设置", func() {
 		a.openSettings(130)
 	})
 	return y
@@ -858,10 +879,10 @@ func leafDefaultCue(prefix string) string {
 // soundOpen keeps the accordion state (m.details); Rust defaults to all closed.
 var leafSoundOpen = [3]bool{}
 
-func (a *App) soundsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	Label(c, "12 款原创短音 · 柔和起落、统一音量", x, y+4, 13, s.OnSurfaceVariant, false, w-210)
-	Button(c, p, "恢复推荐音色", x+w-190, y-4, 190, 40, "恢复推荐音色", "", true, true, func() {
+	Label("12 款原创短音 · 柔和起落、统一音量", x, y+4, 13, s.OnSurfaceVariant, false, w-210)
+	Button(p, "恢复推荐音色", x+w-190, y-4, 190, 40, "恢复推荐音色", "", true, true, func() {
 		a.command("resetBuiltinSounds", nil)
 	})
 	y += 56
@@ -883,7 +904,7 @@ func (a *App) soundsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 			"DeviceVolume", "DeviceSoundPath", 55},
 	}
 	for _, sec := range sections {
-		y = a.soundSection(c, p, x, y, w, sec.index, sec.title, sec.prefix,
+		y = a.soundSection(p, x, y, w, sec.index, sec.title, sec.prefix,
 			sec.enabled, sec.kind, sec.volume, sec.path, sec.level)
 	}
 	return y
@@ -891,7 +912,7 @@ func (a *App) soundsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 
 // soundSection is preferences_ui.rs sound_section verbatim: 76px header, enabled
 // toggle, the 12-cue radio list, the volume range and the custom WAV editor.
-func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int,
+func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 	title, prefix, enabled, kind, volume, path string, level float64) float32 {
 	s := &p.Scheme
 	open := leafSoundOpen[index]
@@ -921,21 +942,21 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 		ink = s.OnSecondaryContainer
 	}
 	// Header: panel + hit area + title + detail + expand hint + preview button.
-	settingCard(c, x, y, w, 76, func() uint32 {
+	settingCard(x, y, w, 76, func() uint32 {
 		if open {
 			return s.SecondaryContainer
 		}
 		return s.Container
 	}())
-	headerHit := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w - 100).Height(76).
-		Label("切换" + title).Cursor(ui.CursorPointer)
-	hoverLayer(&headerHit, ui.Transparent, ink, true)
-	if headerHit.Clicked() {
+	headerHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w-100), style.Height(76), style.Cursor(style.CursorPointer)).Label("切换" + title)
+	hoverLayer(&headerHit, style.Transparent, ink, true)
+	// TODO(mygo 1.0): this handler changes leafSoundOpen[index], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	headerHit.OnClick(func() {
 		leafSoundOpen[index] = !leafSoundOpen[index]
-	}
-	Label(c, title, x+24, y+11, 17, ink, true, w-250)
+	})
+	Label(title, x+24, y+11, 17, ink, true, w-250)
 	volumeNow := math.Round(a.leafFloat(volume, level))
-	Label(c, fmt.Sprintf("%s · %d%%", func() string {
+	Label(fmt.Sprintf("%s · %d%%", func() string {
 		if custom {
 			return "自定义 WAV"
 		}
@@ -945,8 +966,8 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 	if open {
 		expand = "收起 ∧"
 	}
-	Label(c, expand, x+w-190, y+26, 12, ink, false, 80)
-	Button(c, p, "试听"+title, x+w-90, y+18, 70, 40, "试听", "", true, true, func() {
+	Label(expand, x+w-190, y+26, 12, ink, false, 80)
+	Button(p, "试听"+title, x+w-90, y+18, 70, 40, "试听", "", true, true, func() {
 		a.command(previewCommand, previewValue(""))
 	})
 	y += 88
@@ -954,56 +975,60 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 		return y + 12
 	}
 	// 启用提示音 toggle.
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"启用提示音", "温和提醒，不改变其他应用或系统音量。", enabled, true},
 	})
 	// The 12-cue list: 12*56+16 panel with 52px rows and the radio circles.
 	listH := float32(len(leafSoundCues))*56 + 16
-	settingCard(c, x, y, w, listH, s.Container)
+	settingCard(x, y, w, listH, s.Container)
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, cue := range leafSoundCues {
 		rowY := y + 8 + float32(i)*56
 		selected := !custom && current == cue[0]
 		rowInk := s.OnSurface
 		if selected {
 			rowInk = s.OnSecondaryContainer
-			ui.Box(c).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
-				Radius(16).Background(Col(s.SecondaryContainer))
+			// TODO(mygo 1.0): .Top(rowY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Position(style.Absolute), style.Left(x+8), style.Top(rowY), style.Width(w-16), style.Height(52), style.Radius(16), style.Background(Col(s.SecondaryContainer)))
 		}
 		cueID := cue[0]
 		// The hit layer spans the row like the selected background; the 试听 button
 		// is built after it, so it stays on top and keeps its own click target.
-		rowHit := ui.ButtonBase(c).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
-			Radius(16).Label("选择音色" + cue[1]).Cursor(ui.CursorPointer)
-		hoverLayer(&rowHit, ui.Transparent, rowInk, true)
-		if rowHit.Clicked() {
+		// TODO(mygo 1.0): .Top(rowY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		rowHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+8), style.Top(rowY), style.Width(w-16), style.Height(52), style.Radius(16), style.Cursor(style.CursorPointer)).Label("选择音色" + cue[1])
+		hoverLayer(&rowHit, style.Transparent, rowInk, true)
+		rowHit.OnClick(func() {
 			a.command("soundSelect", map[string]any{"category": prefix, "source": "Builtin", "kind": cueID})
-		}
+		})
 		// Radio: outer 9px ring, inner 4px dot when selected else 7px container.
 		radioY := rowY + 26
-		ui.Box(c).Absolute().Left(x + 32 - 9).Top(radioY - 9).Width(18).Height(18).Radius(9).
-			Background(func() ui.Color {
-				if selected {
-					return Col(s.Primary)
-				}
-				return Col(s.Outline)
-			}())
+		// TODO(mygo 1.0): .Top(radioY - 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(func() style.Color { if selected { return Col(s.Primary) }; return Col(s.Outline) }()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+32-9), style.Top(radioY-9), style.Width(18), style.Height(18), style.Radius(9), style.Background(func() style.Color {
+			if selected {
+				return Col(s.Primary)
+			}
+			return Col(s.Outline)
+		}()))
 		innerR := float32(7)
 		innerRGB := s.Container
 		if selected {
 			innerR = 4
 			innerRGB = s.OnPrimary
 		}
-		ui.Box(c).Absolute().Left(x + 32 - innerR).Top(radioY - innerR).Width(2 * innerR).Height(2 * innerR).
-			Radius(innerR).Background(Col(innerRGB))
-		Label(c, cue[1], x+54, rowY+7, 14, rowInk, true, w-200)
-		Label(c, cue[2], x+54, rowY+29, 11, rowInk, false, w-200)
-		Button(c, p, "试听音色"+cue[1], x+w-92, rowY+7, 68, 38, "试听", "", true, true, func() {
+		// TODO(mygo 1.0): .Top(radioY - innerR) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(innerRGB)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+32-innerR), style.Top(radioY-innerR), style.Width(2*innerR), style.Height(2*innerR), style.Radius(innerR), style.Background(Col(innerRGB)))
+		Label(cue[1], x+54, rowY+7, 14, rowInk, true, w-200)
+		Label(cue[2], x+54, rowY+29, 11, rowInk, false, w-200)
+		Button(p, "试听音色"+cue[1], x+w-92, rowY+7, 68, 38, "试听", "", true, true, func() {
 			a.command(previewCommand, previewValue(cueID))
 		})
 	}
 	y += listH + 16
 	// 音量 range.
-	y = a.leafRange(c, p, x, y, w, "音量", volume, level, 0, 100, "%", func(v float64) {
+	y = a.leafRange(p, x, y, w, "音量", volume, level, 0, 100, "%", func(v float64) {
 		a.pushNative(volume, int(v))
 	})
 	// 自定义 WAV editor (Action::EditSetting on the path key).
@@ -1011,9 +1036,9 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 	if wavDetail == "" {
 		wavDetail = "本地 PCM WAV · 可选"
 	}
-	y = a.leafEditRow(c, p, x, y, w, path, "自定义 WAV", wavDetail, "设置文件", "PCM WAV 完整路径 · 留空使用内置音色")
+	y = a.leafEditRow(p, x, y, w, path, "自定义 WAV", wavDetail, "设置文件", "PCM WAV 完整路径 · 留空使用内置音色")
 	if customPath != "" {
-		Button(c, p, "使用自定义音效"+title, x, y, leafMinF(w, 220), 40, "使用已保存的自定义文件", "", true, true, func() {
+		Button(p, "使用自定义音效"+title, x, y, leafMinF(w, 220), 40, "使用已保存的自定义文件", "", true, true, func() {
 			a.command("soundSelect", map[string]any{"category": prefix, "source": "Custom"})
 		})
 		y += 56
@@ -1030,17 +1055,17 @@ func leafMinF(a, b float32) float32 {
 
 // ---- tab 7 · 按应用提醒 (preferences_ui.rs extra tab 7) ---------------------------------
 
-func (a *App) appRulesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) appRulesBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = leafHeading(c, p, "按应用提醒", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	y = leafHeading(p, "按应用提醒", x, y, w)
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"进入应用时提醒", "进入指定应用时显示预设提醒。", "AppEntryRemindersEnabled", false},
 		{"前台使用时长提醒", "按每天累计前台使用时间提醒。", "AppUsageRemindersEnabled", false},
 	})
 	// TODO: Action::EditRule(None) opens the 新建应用提醒 dialog (name, path, message,
 	// cooldown and threshold fields, trigger chip, appRuleSave); the dialog flow
 	// lands before this button can work.
-	Button(c, p, "新建应用提醒", x, y, 176, 44, "新建应用提醒", "add", false, true, func() {
+	Button(p, "新建应用提醒", x, y, 176, 44, "新建应用提醒", "add", false, true, func() {
 		a.ruleEditID = ""
 		a.showRuleDialog = true
 	})
@@ -1053,12 +1078,12 @@ func (a *App) appRulesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		}
 		id := leafStr(rule["id"], "")
 		enabled := rule["enabled"] == true
-		settingCard(c, x, y, w, 164, s.Container)
-		Label(c, leafStr(rule["name"], "应用提醒"), x+24, y+14, 18, s.OnSurface, true, w-260)
-		Label(c, leafStr(rule["message"], ""), x+24, y+46, 13, s.OnSurfaceVariant, false, w-48)
-		Label(c, leafStr(rule["executablePath"], ""), x+24, y+74, 11, s.OnSurfaceVariant, false, w-48)
+		settingCard(x, y, w, 164, s.Container)
+		Label(leafStr(rule["name"], "应用提醒"), x+24, y+14, 18, s.OnSurface, true, w-260)
+		Label(leafStr(rule["message"], ""), x+24, y+46, 13, s.OnSurfaceVariant, false, w-48)
+		Label(leafStr(rule["executablePath"], ""), x+24, y+74, 11, s.OnSurfaceVariant, false, w-48)
 		// Action::EditRule(Some(id)): the rule dialog pre-fills from this row.
-		Button(c, p, "编辑规则"+id, x+24, y+110, 100, 36, "编辑", "", true, true, func() {
+		Button(p, "编辑规则"+id, x+24, y+110, 100, 36, "编辑", "", true, true, func() {
 			a.ruleEditID = id
 			a.showRuleDialog = true
 		})
@@ -1067,7 +1092,7 @@ func (a *App) appRulesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 			action, label = "disable", "停用"
 		}
 		revision := rule["revision"]
-		Button(c, p, label+"规则"+id, x+136, y+110, 120, 36, label, "", true, true, func() {
+		Button(p, label+"规则"+id, x+136, y+110, 120, 36, label, "", true, true, func() {
 			a.command("appRuleAction", map[string]any{"id": id, "action": action, "revision": revision})
 		})
 		y += 180
@@ -1077,10 +1102,10 @@ func (a *App) appRulesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 
 // ---- tab 8 · 计时与待办偏好 (preferences_ui.rs extra tab 8) ------------------------------
 
-func (a *App) focusPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) focusPrefsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = leafHeading(c, p, "待办与专注", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	y = leafHeading(p, "待办与专注", x, y, w)
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"待办到期提醒", "到期后显示提醒。", "TodoRemindersEnabled", true},
 		{"待办灵动岛组件", "有未完成待办时可切换到清单。", "TodoIslandEnabled", true},
 		{"专注正向计时", "为新建专注计时使用正向显示。", "FocusCountUp", false},
@@ -1088,14 +1113,16 @@ func (a *App) focusPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32
 	})
 	// 新待办默认颜色 row with the current color swatch; the full palette picker
 	// (Action::PickColor("TodoDefaultColor", …)) lands separately.
-	settingCard(c, x, y, w, 96, s.Container)
-	Label(c, "新待办默认颜色", x+24, y+16, 14, s.OnSurface, true, w-222)
-	Label(c, "单个待办仍保留各自颜色。", x+24, y+48, 12, s.OnSurfaceVariant, false, w-222)
+	settingCard(x, y, w, 96, s.Container)
+	Label("新待办默认颜色", x+24, y+16, 14, s.OnSurface, true, w-222)
+	Label("单个待办仍保留各自颜色。", x+24, y+48, 12, s.OnSurfaceVariant, false, w-222)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if rgb, ok := parseHexColor(a.leafString("TodoDefaultColor", "#F3D79B")); ok {
-		ui.Box(c).Absolute().Left(x+w-260).Top(y+34).Width(28).Height(28).
-			Radius(14).Border(1, Col(s.OutlineVariant)).Background(Col(rgb))
+		// TODO(mygo 1.0): .Border(Col(s.OutlineVariant)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(Col(rgb)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-260), style.Top(y+34), style.Width(28), style.Height(28), style.Radius(14), style.BorderWidth(1), style.BorderColor(Col(s.OutlineVariant)), style.Background(Col(rgb)))
 	}
-	entry := Button(c, p, "选择待办颜色", x+w-176, y+26, 152, 44, "选择颜色", "", true, true, func() {
+	entry := Button(p, "选择待办颜色", x+w-176, y+26, 152, 44, "选择颜色", "", true, true, func() {
 		current := a.leafString("TodoDefaultColor", "#F3D79B")
 		a.openPicker("TodoDefaultColor", "新待办默认颜色", hexValue(current), 0xF3D79B)
 	})
@@ -1137,7 +1164,7 @@ func (a *App) leafModuleVersion(id string) string {
 	return "尚未读取"
 }
 
-func (a *App) moduleManagerBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) moduleManagerBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	state, _ := a.State["moduleManagement"].(map[string]any)
 	if state == nil {
@@ -1146,33 +1173,33 @@ func (a *App) moduleManagerBody(c *ui.Context, p *Palette, x, y, w float32) floa
 	phase := leafStr(state["phase"], "idle")
 	busy := phase == "checking" || phase == "applying"
 	staged := phase == "staged"
-	Label(c, "每个功能独立更新，CORE 也可以替换", x, y, 19, s.OnSurface, true, w)
+	Label("每个功能独立更新，CORE 也可以替换", x, y, 19, s.OnSurface, true, w)
 	y += 34
-	Label(c, "只选择可信的内部 DLL。校验通过后重启安装，启动失败会恢复原模块。", x, y, 12, s.OnSurfaceVariant, false, w)
+	Label("只选择可信的内部 DLL。校验通过后重启安装，启动失败会恢复原模块。", x, y, 12, s.OnSurfaceVariant, false, w)
 	y += 32
-	settingCard(c, x, y, w, 132, s.Container)
-	Label(c, leafStr(state["message"], "连接主程序后可以查看模块版本"), x+20, y+16, 13, s.OnSurface, true, w-40)
-	Button(c, p, "刷新模块", x+20, y+66, 142, 42, "刷新模块", "", !busy, !busy, func() {
+	settingCard(x, y, w, 132, s.Container)
+	Label(leafStr(state["message"], "连接主程序后可以查看模块版本"), x+20, y+16, 13, s.OnSurface, true, w-40)
+	Button(p, "刷新模块", x+20, y+66, 142, 42, "刷新模块", "", !busy, !busy, func() {
 		a.command("moduleRefresh", nil)
 	})
-	Button(c, p, "安装并重启", x+178, y+66, 154, 42, "安装并重启", "", staged, staged, func() {
+	Button(p, "安装并重启", x+178, y+66, 154, 42, "安装并重启", "", staged, staged, func() {
 		a.command("moduleApply", map[string]any{"callerSettingsPid": os.Getpid()})
 	})
-	Button(c, p, "取消暂存", x+348, y+66, 142, 42, "取消暂存", "", staged, staged, func() {
+	Button(p, "取消暂存", x+348, y+66, 142, 42, "取消暂存", "", staged, staged, func() {
 		a.command("moduleCancel", nil)
 	})
 	y += 152
 	for _, mod := range leafModules {
 		id := mod[0]
-		settingCard(c, x, y, w, 112, s.Container)
-		Label(c, mod[1], x+20, y+15, 17, s.OnSurface, true, w-365)
-		Label(c, fmt.Sprintf("dotisle_%s.dll · %s · API 1", id, a.leafModuleVersion(id)),
+		settingCard(x, y, w, 112, s.Container)
+		Label(mod[1], x+20, y+15, 17, s.OnSurface, true, w-365)
+		Label(fmt.Sprintf("dotisle_%s.dll · %s · API 1", id, a.leafModuleVersion(id)),
 			x+20, y+55, 12, s.OnSurfaceVariant, false, w-365)
 		// platform::choose_module: native file dialog, then moduleStage {"id","path"}.
-		Button(c, p, "选择替换"+id, x+w-324, y+34, 142, 42, "选择替换 DLL", "", !busy, !busy, func() {
+		Button(p, "选择替换"+id, x+w-324, y+34, 142, 42, "选择替换 DLL", "", !busy, !busy, func() {
 			a.pickModuleDLL(id)
 		})
-		Button(c, p, "恢复上一版本"+id, x+w-166, y+34, 146, 42, "恢复上一版本", "", !busy, !busy, func() {
+		Button(p, "恢复上一版本"+id, x+w-166, y+34, 146, 42, "恢复上一版本", "", !busy, !busy, func() {
 			a.command("moduleRollback", map[string]any{"id": id})
 		})
 		y += 128

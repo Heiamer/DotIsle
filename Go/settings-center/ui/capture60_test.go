@@ -90,7 +90,7 @@ func TestShell60Captures(t *testing.T) {
 		{name: "S-settings-layouts", page: PageSettings, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.SettingsTab = 128
 			a.settingsPanel.bodyHeight = 1400
-			a.settingsPanel.scroll.Y = 260
+			a.settingsPanel.scroll.ScrollTo(0, 260)
 		}, want: []string{"双栏均衡", "宽幅歌词", "居中沉浸"}},
 		{name: "W-widgets-solid-dark", page: PageWidgets, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.setWidgetLibraryValue("_material", "solidDark")
@@ -99,7 +99,7 @@ func TestShell60Captures(t *testing.T) {
 			a.setWidgetLibraryValue("_material", "solidLight")
 			a.widgetLibraryState().query = "appFolder"
 			a.contentH[PageWidgets] = 1600
-			a.Scroll[PageWidgets].Y = 380
+			a.Scroll[PageWidgets].ScrollTo(0, 380)
 		}, want: []string{"应用文件夹", "添加到桌面"}},
 	}
 	manifest := []map[string]any{}
@@ -116,7 +116,7 @@ func TestShell60Captures(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(a)
 			}
-			tt := ui.NewTester(a.View, tc.width, tc.height)
+			tt := ui.NewTester(a.View, float32(tc.width), float32(tc.height))
 			tt.Frame()
 			tt.Frame()
 			for _, text := range tc.want {

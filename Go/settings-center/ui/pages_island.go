@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -58,22 +59,22 @@ func (a *App) islandFloat(key string, def float64) float64 {
 }
 
 // islandHeading is the 21px section title.
-func (a *App) islandHeading(c *ui.Context, p *Palette, title string, x, y, w float32) float32 {
-	Label(c, title, x+16, y+3, 14, p.Scheme.OnSurfaceVariant, true, w-32)
+func (a *App) islandHeading(p *Palette, title string, x, y, w float32) float32 {
+	Label(title, x+16, y+3, 14, p.Scheme.OnSurfaceVariant, true, w-32)
 	return y + 31
 }
 
 // islandToggles is the toggle panel: rows of 76 DIP with the switch at the right.
-func (a *App) islandToggles(c *ui.Context, p *Palette, x, y, w float32, rows []islandToggleRow) float32 {
+func (a *App) islandToggles(p *Palette, x, y, w float32, rows []islandToggleRow) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, float32(len(rows))*settingToggleH, s.Container)
+	settingCard(x, y, w, float32(len(rows))*settingToggleH, s.Container)
 	for i, row := range rows {
 		on := a.islandBool(row.key, row.def)
 		top := y + float32(i)*settingToggleH
 		if i != 0 {
-			settingSeparator(c, p, x+16, top, w-32)
+			settingSeparator(p, x+16, top, w-32)
 		}
-		settingToggleRow(c, p, row.key, row.title, row.detail, x+16, top, w-32, on, func() {
+		settingToggleRow(p, row.key, row.title, row.detail, x+16, top, w-32, on, func() {
 			a.pushNative(row.key, !on)
 		})
 	}
@@ -86,10 +87,10 @@ type islandToggleRow struct {
 }
 
 // islandChoices is the choice panel: title plus full-width chips.
-func (a *App) islandChoices(c *ui.Context, p *Palette, x, y, w float32, title, key, def string, options [][2]string) float32 {
+func (a *App) islandChoices(p *Palette, x, y, w float32, title, key, def string, options [][2]string) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 108, s.Container)
-	Label(c, title, x+24, y+15, 15, s.OnSurface, true, w-48)
+	settingCard(x, y, w, 108, s.Container)
+	Label(title, x+24, y+15, 15, s.OnSurface, true, w-48)
 	selected := a.islandString(key, def)
 	labels := make([]string, len(options))
 	index := -1
@@ -99,17 +100,17 @@ func (a *App) islandChoices(c *ui.Context, p *Palette, x, y, w float32, title, k
 			index = i
 		}
 	}
-	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, options[i][1]) })
+	SegmentedKeyed(p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, options[i][1]) })
 	return y + 124
 }
 
 // islandMaterialChoices is islandChoices with read-only legacy migration: a
 // stored LiquidGlass value displays as Acrylic and can only be changed back to
 // LightField or Acrylic. It never rewrites the saved value until the user acts.
-func (a *App) islandMaterialChoices(c *ui.Context, p *Palette, settings map[string]any, x, y, w float32, title, key, def string) float32 {
+func (a *App) islandMaterialChoices(p *Palette, settings map[string]any, x, y, w float32, title, key, def string) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 108, s.Container)
-	Label(c, title, x+24, y+15, 15, s.OnSurface, true, w-48)
+	settingCard(x, y, w, 108, s.Container)
+	Label(title, x+24, y+15, 15, s.OnSurface, true, w-48)
 	selected := materialSelectedValue60(settings, key, def)
 	labels := make([]string, len(materialOptions))
 	index := -1
@@ -119,7 +120,7 @@ func (a *App) islandMaterialChoices(c *ui.Context, p *Palette, settings map[stri
 			index = i
 		}
 	}
-	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, materialOptions[i][1]) })
+	SegmentedKeyed(p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, materialOptions[i][1]) })
 	return y + 124
 }
 
@@ -150,17 +151,17 @@ func islandRangeCommitValue(min, max, f float64) float64 {
 }
 
 // islandRange is the slider row: title, live value at the right, slider below.
-func (a *App) islandRange(c *ui.Context, p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string) float32 {
+func (a *App) islandRange(p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 96, s.Container)
+	settingCard(x, y, w, 96, s.Container)
 	value := a.islandFloat(key, def)
-	Label(c, title, x+24, y+14, 15, s.OnSurface, false, w-160)
+	Label(title, x+24, y+14, 15, s.OnSurface, false, w-160)
 	// While dragging, the live value mirrors the knob (settings_slider.rs trailing label).
 	if st := sliderDrags[key]; st != nil && math.Abs(st.frac-clamp01((value-min)/(max-min))) > 1e-6 {
 		value = min + st.frac*(max-min)
 	}
-	Label(c, trimFloat(value)+" "+unit, x+w-132, y+14, 13, s.Primary, true, 108)
-	Slider(c, p, key, x+24, y+52, w-48, 28, (value-min)/(max-min), true, func(f float64) {
+	Label(trimFloat(value)+" "+unit, x+w-132, y+14, 13, s.Primary, true, 108)
+	Slider(p, key, x+24, y+52, w-48, 28, (value-min)/(max-min), true, func(f float64) {
 		a.pushNative(key, islandRangeCommitValue(min, max, f))
 	})
 	return y + 112
@@ -176,18 +177,18 @@ func trimFloat(v float64) string {
 }
 
 // islandColorRow is the fixed-color row: swatch circle + hex button.
-func (a *App) islandColorRow(c *ui.Context, p *Palette, x, y, w float32, title, key, def string) float32 {
+func (a *App) islandColorRow(p *Palette, x, y, w float32, title, key, def string) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 74, s.Container)
+	settingCard(x, y, w, 74, s.Container)
 	value := a.islandString(key, def)
-	Label(c, title, x+24, y+24, 15, s.OnSurface, false, w-240)
+	Label(title, x+24, y+24, 15, s.OnSurface, false, w-240)
 	hex, ok := parseHexColor(value)
 	if !ok {
 		hex = s.Primary
 	}
-	ui.Box(c).Absolute().Left(x + w - 160).Top(y + 25).Width(24).Height(24).
-		Radius(12).Background(Col(hex))
-	entry := Button(c, p, key, x+w-138, y+16, 114, 42, value, "", true, true, func() {
+	// TODO(mygo 1.0): .Background(Col(hex)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+w-160), mygostyle.Top(y+25), mygostyle.Width(24), mygostyle.Height(24), mygostyle.Radius(12), mygostyle.Background(Col(hex)))
+	entry := Button(p, key, x+w-138, y+16, 114, 42, value, "", true, true, func() {
 		current := hexValue(value)
 		a.openPicker(key, title, current, hexValue(def))
 	})
@@ -196,70 +197,70 @@ func (a *App) islandColorRow(c *ui.Context, p *Palette, x, y, w float32, title, 
 }
 
 // islandSettingsBody renders one island tab (island_settings.rs render).
-func (a *App) islandSettingsBody(c *ui.Context, p *Palette, x, y, w float32, tab uint8) float32 {
+func (a *App) islandSettingsBody(p *Palette, x, y, w float32, tab uint8) float32 {
 	switch tab {
 	case 0:
-		return a.islandTabSize(c, p, x, y, w)
+		return a.islandTabSize(p, x, y, w)
 	case 1:
-		return a.islandTabMaterial(c, p, x, y, w)
+		return a.islandTabMaterial(p, x, y, w)
 	case 2:
-		return a.islandTabGestures(c, p, x, y, w)
+		return a.islandTabGestures(p, x, y, w)
 	case 3:
-		return a.islandTabMotion(c, p, x, y, w)
+		return a.islandTabMotion(p, x, y, w)
 	case 4:
-		return a.islandTabPlayers(c, p, x, y, w)
+		return a.islandTabPlayers(p, x, y, w)
 	case 5:
-		return a.islandTabProgress(c, p, x, y, w)
+		return a.islandTabProgress(p, x, y, w)
 	default:
-		return a.islandTabTransport(c, p, x, y, w)
+		return a.islandTabTransport(p, x, y, w)
 	}
 }
 
 // islandTabSize is tab 128: 尺寸与排版.
-func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
+func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{{
 		"随歌词调整灵动岛宽度", "根据当前歌词和译文自动伸缩；关闭后使用固定宽度。", "AutoCompactWidth", true}})
 	if a.Shell60 {
-		Button(c, p, "岛屿形态与位置", x, y, 182, 40, "岛屿形态与位置", "island", true, true, func() { a.navigate(PageIsland60) })
+		Button(p, "岛屿形态与位置", x, y, 182, 40, "岛屿形态与位置", "island", true, true, func() { a.navigate(PageIsland60) })
 		y += 52
 	}
-	y = a.islandHeading(c, p, "音乐展开排版", x, y, w)
-	Label(c, "音乐布局 · 光屿画廊（固定）", x, y, 12, p.Scheme.OnSurfaceVariant, false, w-8)
+	y = a.islandHeading(p, "音乐展开排版", x, y, w)
+	Label("音乐布局 · 光屿画廊（固定）", x, y, 12, p.Scheme.OnSurfaceVariant, false, w-8)
 	y += 30
-	y = a.islandHeading(c, p, "胶囊尺寸", x, y, w)
-	y = a.islandRange(c, p, x, y, w, "基础宽度", "CompactWidth", 260, 140, 480, "px")
-	y = a.islandRange(c, p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 140, 480, "px")
-	y = a.islandRange(c, p, x, y, w, "歌词字号", "FontSize", 14, 11, 20, "px")
-	Button(c, p, "推荐字号", x, y, 220, 44, "应用 V3 推荐字号 · 14", "", true, true, func() {
+	y = a.islandHeading(p, "胶囊尺寸", x, y, w)
+	y = a.islandRange(p, x, y, w, "基础宽度", "CompactWidth", 260, 140, 480, "px")
+	y = a.islandRange(p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 140, 480, "px")
+	y = a.islandRange(p, x, y, w, "歌词字号", "FontSize", 14, 11, 20, "px")
+	Button(p, "推荐字号", x, y, 220, 44, "应用 V3 推荐字号 · 14", "", true, true, func() {
 		a.pushNative("FontSize", 14.0)
 	})
 	y += 64
-	y = a.islandHeading(c, p, "字体", x, y, w)
+	y = a.islandHeading(p, "字体", x, y, w)
 	family := a.islandString("IslandFontFamily", defaultIslandFont)
 	familyLabel := "默认字体"
 	if family != defaultIslandFont {
 		familyLabel = family
 	}
-	settingCard(c, x, y, w, 150, p.Scheme.Container)
-	Label(c, "灵动岛字体", x+24, y+14, 15, p.Scheme.OnSurface, true, 200)
-	Label(c, familyLabel, x+w-262, y+14, 12, p.Scheme.OnSurfaceVariant, false, 240)
-	ui.Box(c).Absolute().Left(x + 24).Top(y + 42).Width(w - 48).Height(40).
-		Radius(10).Background(Col(p.Scheme.High)).Children(func() {
-		CenteredText(c, "The quick brown fox · 春夏秋冬", x, 0, w-48, 40, 18, p.Scheme.OnSurface, false)
+	settingCard(x, y, w, 150, p.Scheme.Container)
+	Label("灵动岛字体", x+24, y+14, 15, p.Scheme.OnSurface, true, 200)
+	Label(familyLabel, x+w-262, y+14, 12, p.Scheme.OnSurfaceVariant, false, 240)
+	// TODO(mygo 1.0): .Background(Col(p.Scheme.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+24), mygostyle.Top(y+42), mygostyle.Width(w-48), mygostyle.Height(40), mygostyle.Radius(10), mygostyle.Background(Col(p.Scheme.High))).Children(func() {
+		CenteredText("The quick brown fox · 春夏秋冬", x, 0, w-48, 40, 18, p.Scheme.OnSurface, false)
 	})
-	Button(c, p, "更改字体", x+24, y+94, 150, 42, "更改字体", "search", true, true, func() {
+	Button(p, "更改字体", x+24, y+94, 150, 42, "更改字体", "search", true, true, func() {
 		a.openFontPicker()
 	})
 	if family != defaultIslandFont {
-		Button(c, p, "恢复默认字体", x+184, y+94, 150, 42, "恢复默认", "", true, true, func() {
+		Button(p, "恢复默认字体", x+184, y+94, 150, 42, "恢复默认", "", true, true, func() {
 			a.pushNative("IslandFontFamily", defaultIslandFont)
 		})
 	}
 	y += 166
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{{
 		"计时数字等宽", "灵动岛与桌面组件的番茄钟、倒计时和秒表使用等宽数字，秒数跳动时不抖动。", "TimerMonoDigits", true}})
-	y = a.islandHeading(c, p, "歌词显示", x, y, w)
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandHeading(p, "歌词显示", x, y, w)
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"逐字高亮", "跟随演唱进度点亮原文。", "WordHighlight", true},
 		{"经典胶囊显示翻译", "收起时在原文下方显示译文。", "CompactTranslation", true},
 		{"中文双行", "没有翻译时显示下一句。", "ChineseTwoLine", true},
@@ -270,140 +271,140 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 }
 
 // islandTabMaterial is tab 129: 材质与取色.
-func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = a.islandHeading(c, p, "动态色彩", x, y, w)
-	y = a.islandChoices(c, p, x, y, w, "灵动岛颜色来源", "IslandColorSource", "Content",
+func (a *App) islandTabMaterial(p *Palette, x, y, w float32) float32 {
+	y = a.islandHeading(p, "动态色彩", x, y, w)
+	y = a.islandChoices(p, x, y, w, "灵动岛颜色来源", "IslandColorSource", "Content",
 		[][2]string{{"专辑封面", "Content"}, {"系统强调色", "System"}, {"自选主色", "Custom"}})
-	entry := Button(c, p, "选主色", x, y, 220, 44, "选择灵动岛主色", "", true, true, func() {
+	entry := Button(p, "选主色", x, y, 220, 44, "选择灵动岛主色", "", true, true, func() {
 		current := hexValue(a.islandString("IslandDynamicSeedColor", "#A9E6CD"))
 		a.openPicker("IslandDynamicSeedColor", "灵动岛动态主色", current, 0xA9E6CD)
 	})
 	a.anchorPicker(entry, "IslandDynamicSeedColor")
 	y += 64
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"胶囊动态色彩", "让收起时的胶囊本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
 		{"展开卡片动态色彩", "卡片和播放进度条跟随选定色源；关闭后进度条使用展开卡片组件色。", "ExpandedMonetEnabled", true},
 		{"歌词进度涂色", "跟随演唱进度填充原文歌词。", "WordHighlight", true},
 		{"歌词填色动态色彩", "使用同一来源的强调色，与展开卡片背景独立；关闭后使用下方自定填色。", "LyricColorFromCover", true},
 		{"封面磨砂叠层", "在玄墨水晶 / 亚克力 / 耀光玻璃展开卡片中叠加高级氛围色场封面。", "ExpandedCoverOverlay", false},
 	})
-	y = a.islandHeading(c, p, "固定颜色", x, y, w)
-	y = a.islandColorRow(c, p, x, y, w, "展开卡片文字", "ExpandedTextColor", "#FFFFFF")
-	y = a.islandColorRow(c, p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#A9E6CD")
-	y = a.islandColorRow(c, p, x, y, w, "歌词进度高亮", "LyricProgressColor", "#DDF6FF")
-	y = a.islandHeading(c, p, "卡片与弹窗材质", x, y, w)
+	y = a.islandHeading(p, "固定颜色", x, y, w)
+	y = a.islandColorRow(p, x, y, w, "展开卡片文字", "ExpandedTextColor", "#FFFFFF")
+	y = a.islandColorRow(p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#A9E6CD")
+	y = a.islandColorRow(p, x, y, w, "歌词进度高亮", "LyricProgressColor", "#DDF6FF")
+	y = a.islandHeading(p, "卡片与弹窗材质", x, y, w)
 	materialSettings := migrateIslandMaterialSettings60(a.settings())
 	for _, row := range []struct{ title, key, def string }{
 		{"经典胶囊", "ClassicCapsuleMaterial", islandMaterialDefaults60["ClassicCapsuleMaterial"]},
 		{"展开卡片", "IslandMaterial", islandMaterialDefaults60["IslandMaterial"]},
 		{"弹窗与提醒（通知 / 系统提示 / 验证码）", "PopupMaterial", islandMaterialDefaults60["PopupMaterial"]},
 	} {
-		y = a.islandMaterialChoices(c, p, materialSettings, x, y, w, row.title, row.key, row.def)
+		y = a.islandMaterialChoices(p, materialSettings, x, y, w, row.title, row.key, row.def)
 	}
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{})
-	y = a.islandHeading(c, p, "灵动岛透明度", x, y, w)
-	y = a.islandRange(c, p, x, y, w, "灵动岛整体透明度", "IslandOpacity", 100, 25, 100, "%")
-	y = a.islandHeading(c, p, "亚克力叠层", x, y, w)
-	y = a.islandRange(c, p, x, y, w, "展开卡片磨砂", "AcrylicCardFrost", 40, 0, 100, "%")
-	y = a.islandRange(c, p, x, y, w, "展开卡片叠层强度", "AcrylicCardOpacity", 60, 0, 100, "%")
-	y = a.islandRange(c, p, x, y, w, "胶囊磨砂", "AcrylicCapsuleFrost", 40, 0, 100, "%")
-	y = a.islandRange(c, p, x, y, w, "胶囊叠层强度", "AcrylicCapsuleOpacity", 0, 0, 100, "%")
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{})
+	y = a.islandHeading(p, "灵动岛透明度", x, y, w)
+	y = a.islandRange(p, x, y, w, "灵动岛整体透明度", "IslandOpacity", 100, 25, 100, "%")
+	y = a.islandHeading(p, "亚克力叠层", x, y, w)
+	y = a.islandRange(p, x, y, w, "展开卡片磨砂", "AcrylicCardFrost", 40, 0, 100, "%")
+	y = a.islandRange(p, x, y, w, "展开卡片叠层强度", "AcrylicCardOpacity", 60, 0, 100, "%")
+	y = a.islandRange(p, x, y, w, "胶囊磨砂", "AcrylicCapsuleFrost", 40, 0, 100, "%")
+	y = a.islandRange(p, x, y, w, "胶囊叠层强度", "AcrylicCapsuleOpacity", 0, 0, 100, "%")
 	return y
 }
 
 // islandTabGestures is tab 130: 交互与系统提示.
-func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	settingCard(c, x, y, w, 104, s.PrimaryContainer)
-	Label(c, "认识你的灵动岛", x+24, y+19, 18, s.OnPrimaryContainer, true, w-230)
-	Label(c, "在实际灵动岛上练习展开、切换、隐藏与找回", x+24, y+54, 12, s.OnPrimaryContainer, false, w-230)
-	Button(c, p, "练习手势", x+w-174, y+29, 150, 46, "练习手势", "play_arrow", false, true, a.startGestureTutorial)
+	settingCard(x, y, w, 104, s.PrimaryContainer)
+	Label("认识你的灵动岛", x+24, y+19, 18, s.OnPrimaryContainer, true, w-230)
+	Label("在实际灵动岛上练习展开、切换、隐藏与找回", x+24, y+54, 12, s.OnPrimaryContainer, false, w-230)
+	Button(p, "练习手势", x+w-174, y+29, 150, 46, "练习手势", "play_arrow", false, true, a.startGestureTutorial)
 	y += 128
-	y = a.islandHeading(c, p, "出现与退场", x, y, w)
+	y = a.islandHeading(p, "出现与退场", x, y, w)
 	on := a.islandBool("IslandKeepVisibleEnabled", false)
-	settingCard(c, x, y, w, 88, s.Container)
-	ToggleRow(c, p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
+	settingCard(x, y, w, 88, s.Container)
+	ToggleRow(p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
 		a.pushNative("IslandKeepVisibleEnabled", !on)
 	})
 	y += 104
 	if on {
-		y = a.islandHeading(c, p, "常驻轮播内容", x, y, w)
-		y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+		y = a.islandHeading(p, "常驻轮播内容", x, y, w)
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{
 			{"时间", "显示本地时间。当没有可轮播的内容时，也会显示时间。", "IslandResidentShowTime", true},
 			{"系统占用", "同时显示 CPU 与内存的当前占用率。", "IslandResidentShowSystem", false},
 			{"设备电量", "逐个显示已连接的无线设备。没有连接时跳过。", "IslandResidentShowDevices", false},
 		})
 	}
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"暂停音乐后隐藏", "有计时器等活动或开启常驻时继续显示。", "HideWhenPaused", true},
 		{"始终置顶", "不抢占键盘焦点。", "AlwaysOnTop", true},
 	})
-	y = a.islandHeading(c, p, "手势与位置", x, y, w)
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandHeading(p, "手势与位置", x, y, w)
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"悬停展开", "鼠标经过胶囊时展开当前活动。", "HoverExpand", false},
 		{"点击任意区域展开", "点击胶囊主体展开当前活动。", "ClickAnywhereExpand", true},
 		{"鼠标滚轮切换活动", "在灵动岛胶囊或卡片上滚动鼠标滚轮，切换音乐、计时与待办；与沿屏边拖拽吸附零冲突。", "SwipeActivities", true},
 	})
-	y = a.islandHeading(c, p, "隐藏行为", x, y, w)
-	y = a.islandChoices(c, p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
+	y = a.islandHeading(p, "隐藏行为", x, y, w)
+	y = a.islandChoices(p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
 		[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}, {"Mini", "Mini"}})
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"鼠标触碰边缘显示", "右键可隐藏灵动岛；设为无显示时可触碰边缘或用托盘找回。", "EdgeHoverRevealEnabled", false},
 		{"自由悬浮", "允许直接按住胶囊或卡片拖动到任意位置或屏幕，并自动保存。", "Floating", false},
 		{"点击封面或歌名打开播放器", "只影响音乐卡片的封面和标题。", "MusicClickOpenApp", false},
 	})
 	if !a.Shell60 {
-		y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{"全屏时自动隐藏", "减少全屏播放时的渲染开销，退出全屏后恢复。", "HideIslandWhenFullscreen", true}})
-		y = a.islandHeading(c, p, "多显示器位置", x, y, w)
-		settingCard(c, x, y, w, 64, p.Scheme.Container)
-		Label(c, "显示器", x+24, y+22, 15, p.Scheme.OnSurface, true, 100)
-		a.islandDisplayPicker(c, x+w-234, y+14, 210, 36)
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"全屏时自动隐藏", "减少全屏播放时的渲染开销，退出全屏后恢复。", "HideIslandWhenFullscreen", true}})
+		y = a.islandHeading(p, "多显示器位置", x, y, w)
+		settingCard(x, y, w, 64, p.Scheme.Container)
+		Label("显示器", x+24, y+22, 15, p.Scheme.OnSurface, true, 100)
+		a.islandDisplayPicker(x+w-234, y+14, 210, 36)
 		y += 80
 	}
-	y = a.persistentModeCard(c, p, x, y, w)
-	y = a.dockAndIdleCards(c, p, x, y, w)
-	y = a.islandHeading(c, p, "系统状态提示", x, y, w)
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.persistentModeCard(p, x, y, w)
+	y = a.dockAndIdleCards(p, x, y, w)
+	y = a.islandHeading(p, "系统状态提示", x, y, w)
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"系统状态提示", "大小写锁定、数字锁定、麦克风静音与触控板状态。", "SystemStateHintsEnabled", true},
 	})
-	y = a.islandChoices(c, p, x, y, w, "提示位置", "SystemStateHintPlacement", "Island",
+	y = a.islandChoices(p, x, y, w, "提示位置", "SystemStateHintPlacement", "Island",
 		[][2]string{{"灵动岛内", "Island"}, {"屏幕下方", "Bottom"}})
-	Button(c, p, "切换显示", x, y, 152, 44, "显示 / 隐藏", "dialpad", true, true, func() {
+	Button(p, "切换显示", x, y, 152, 44, "显示 / 隐藏", "dialpad", true, true, func() {
 		a.command("toggleVisibility", nil)
 	})
-	Button(c, p, "预览通知", x+168, y, 152, 44, "预览通知", "", true, true, func() {
+	Button(p, "预览通知", x+168, y, 152, 44, "预览通知", "", true, true, func() {
 		a.command("notificationPreview", nil)
 	})
 	return y + 64
 }
 
 // islandTabMotion is tab 131: 光效、动效与圆角.
-func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = a.islandHeading(c, p, "岛周围的光效", x, y, w)
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+func (a *App) islandTabMotion(p *Palette, x, y, w float32) float32 {
+	y = a.islandHeading(p, "岛周围的光效", x, y, w)
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"音乐光晕", "随音乐呼吸或跟随播放时的输出强弱律动，默认关闭。", "MusicGlowEnabled", false},
 		{"计时运行光晕", "经典岛计时运行时柔和呼吸，暂停后收敛。", "TimerGlowEnabled", false},
 		{"更新彩虹流光", "仅在下载与校验期间显示，结束后停止。", "UpdateGlowEnabled", false},
 	})
-	y = a.islandChoices(c, p, x, y, w, "音乐光晕方式", "MusicGlowMode", "Breath",
+	y = a.islandChoices(p, x, y, w, "音乐光晕方式", "MusicGlowMode", "Breath",
 		[][2]string{{"柔和呼吸", "Breath"}, {"音乐律动", "Rhythm"}})
-	Label(c, "仅经典岛显示外围光效，Mini 不显示。", x, y, 13, p.Scheme.OnSurfaceVariant, false, w)
+	Label("仅经典岛显示外围光效，Mini 不显示。", x, y, 13, p.Scheme.OnSurfaceVariant, false, w)
 	y += 36
-	y = a.islandHeading(c, p, "动效曲线与弹簧", x, y, w)
-	y = a.motionCurveEditor(c, p, x, y, w)
+	y = a.islandHeading(p, "动效曲线与弹簧", x, y, w)
+	y = a.motionCurveEditor(p, x, y, w)
 	// def/min/max mirror island_settings.rs motion rows; the ranges must stay
 	// inside config.rs validate_setting or the island silently rejects the commit
 	// and the knob snaps back (MotionDuration 250–1200, Collapse 150–700, Gap 0–24,
 	// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 8–48; 0 used to square
 	// the collapsed capsule and is now rejected natively, so the knob must not
 	// offer it).
-	y = a.islandRange(c, p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
-	y = a.islandRange(c, p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
-	y = a.islandRange(c, p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
-	y = a.islandRange(c, p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
-	y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 380, 100, 1000, "")
-	y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 28, 10, 80, "")
-	y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 21, 8, 32, "px")
+	y = a.islandRange(p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
+	y = a.islandRange(p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
+	y = a.islandRange(p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
+	y = a.islandRange(p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
+	y = a.islandRange(p, x, y, w, "弹簧刚度", "SpringStiffness", 380, 100, 1000, "")
+	y = a.islandRange(p, x, y, w, "弹簧阻尼", "SpringDamping", 28, 10, 80, "")
+	y = a.islandRange(p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 21, 8, 32, "px")
 	return y
 }
 
@@ -415,24 +416,24 @@ var playerGroups = [][2]any{
 }
 
 // islandTabPlayers is tab 132: 播放器与同步.
-func (a *App) islandTabPlayers(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) islandTabPlayers(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = a.islandHeading(c, p, "网易云进度拖动", x, y, w)
-	settingCard(c, x, y, w, 104, s.PrimaryContainer)
-	Label(c, "正常启动 · 自动连接", x+24, y+19, 18, s.OnPrimaryContainer, true, w-48)
-	Label(c, "正常启动网易云即可自动接入，后台、最小化和托盘均可拖动进度。", x+24, y+55, 12, s.OnPrimaryContainer, false, w-48)
+	y = a.islandHeading(p, "网易云进度拖动", x, y, w)
+	settingCard(x, y, w, 104, s.PrimaryContainer)
+	Label("正常启动 · 自动连接", x+24, y+19, 18, s.OnPrimaryContainer, true, w-48)
+	Label("正常启动网易云即可自动接入，后台、最小化和托盘均可拖动进度。", x+24, y+55, 12, s.OnPrimaryContainer, false, w-48)
 	y += 128
-	y = a.islandHeading(c, p, "响应哪些播放器", x, y, w)
-	Label(c, "选择响应范围；默认响应所有播放器，浏览器媒体单独控制。", x, y, 12, s.OnSurfaceVariant, false, w-8)
+	y = a.islandHeading(p, "响应哪些播放器", x, y, w)
+	Label("选择响应范围；默认响应所有播放器，浏览器媒体单独控制。", x, y, 12, s.OnSurfaceVariant, false, w-8)
 	y += 36
 	mode := a.islandString("PlayerResponseMode", "All")
-	settingCard(c, x, y, w, 108, s.Container)
-	Label(c, "响应范围", x+24, y+15, 15, s.OnSurface, true, w-48)
+	settingCard(x, y, w, 108, s.Container)
+	Label("响应范围", x+24, y+15, 15, s.OnSurface, true, w-48)
 	half := (w - 48 - 8) / 2
-	Chip(c, p, "PlayerAll", x+24, y+52, half, 38, "所有播放器", mode == "All", func() {
+	Chip(p, "PlayerAll", x+24, y+52, half, 38, "所有播放器", mode == "All", func() {
 		a.pushNative("PlayerResponseMode", "All")
 	})
-	Chip(c, p, "PlayerSelected", x+24+half+8, y+52, half, 38, "指定播放器", mode == "Selected", func() {
+	Chip(p, "PlayerSelected", x+24+half+8, y+52, half, 38, "指定播放器", mode == "Selected", func() {
 		a.pushNative("PlayerResponseMode", "Selected")
 	})
 	y += 124
@@ -441,13 +442,13 @@ func (a *App) islandTabPlayers(c *ui.Context, p *Palette, x, y, w float32) float
 		for _, group := range playerGroups {
 			title, _ := group[0].(string)
 			players, _ := group[1].([][2]string)
-			Label(c, title, x, y, 17, s.OnSurface, true, w)
+			Label(title, x, y, 17, s.OnSurface, true, w)
 			y += 36
 			cw := (w - 16) / 3
 			for i, player := range players {
 				pid := player[1]
 				on := strings.Contains(selected, strings.ToLower(pid))
-				Chip(c, p, "player-"+pid, x+float32(i%3)*(cw+8), y+float32(i/3)*50, cw, 42,
+				Chip(p, "player-"+pid, x+float32(i%3)*(cw+8), y+float32(i/3)*50, cw, 42,
 					player[0], on, func() {
 						a.togglePlayer(pid)
 					})
@@ -455,12 +456,12 @@ func (a *App) islandTabPlayers(c *ui.Context, p *Palette, x, y, w float32) float
 			y += float32((len(players)+2)/3)*50 + 20
 		}
 	}
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"浏览器媒体", "在浏览器中播放的音频也唤出灵动岛。", "BrowserMediaEnabled", false},
 	})
-	y = a.islandHeading(c, p, "歌词同步", x, y, w)
-	y = a.islandRange(c, p, x, y, w, "同步偏移", "OffsetMilliseconds", 0, -5000, 5000, "ms")
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandHeading(p, "歌词同步", x, y, w)
+	y = a.islandRange(p, x, y, w, "同步偏移", "OffsetMilliseconds", 0, -5000, 5000, "ms")
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"在线补全歌曲信息", "信息缺失时补全封面、歌名与歌词。", "OnlineSongInfo", true},
 	})
 	return y
@@ -512,33 +513,33 @@ var musicBarStyles = [][2]string{
 	{"厚重", "Thick"}, {"渐变", "Gradient"}, {"分段", "Segmented"}, {"圆点", "Dots"},
 }
 
-func (a *App) islandTabProgress(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) islandTabProgress(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{"进度条柔光", "只在已播放的进度周围显示柔光。", "ProgressBarGlow", true}})
-	y = a.islandHeading(c, p, "进度条样式", x, y, w)
-	y = a.styleChipGrid(c, p, x, y, w, musicBarStyles, "ProgressBarStyle", "Normal")
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{{"进度条柔光", "只在已播放的进度周围显示柔光。", "ProgressBarGlow", true}})
+	y = a.islandHeading(p, "进度条样式", x, y, w)
+	y = a.styleChipGrid(p, x, y, w, musicBarStyles, "ProgressBarStyle", "Normal")
 	thumbOn := a.islandBool("ProgressBarThumbEnabled", false)
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"显示滑块", "进度末端显示当前主题的滑块。", "ProgressBarThumbEnabled", false},
 		{"滑块自转", "滑块随播放缓慢旋转。", "ProgressBarThumbSpin", false},
 	})
 	if thumbOn {
-		y = a.islandHeading(c, p, "滑块样式", x, y, w)
-		y = a.styleChipGrid(c, p, x, y, w, leafProgressThumbs, "ProgressBarThumb", "Pill")
+		y = a.islandHeading(p, "滑块样式", x, y, w)
+		y = a.styleChipGrid(p, x, y, w, leafProgressThumbs, "ProgressBarThumb", "Pill")
 	}
 	// Live preview of the current bar and thumb style at full width.
-	settingCard(c, x, y, w, 72, s.Container)
-	a.drawProgressPreview(c, p, x+16, y+22, w-32, thumbOn)
+	settingCard(x, y, w, 72, s.Container)
+	a.drawProgressPreview(p, x+16, y+22, w-32, thumbOn)
 	return y + 88
 }
 
 // styleChipGrid lays out style chips four per row.
-func (a *App) styleChipGrid(c *ui.Context, p *Palette, x, y, w float32, styles [][2]string, key, def string) float32 {
+func (a *App) styleChipGrid(p *Palette, x, y, w float32, styles [][2]string, key, def string) float32 {
 	selected := a.islandString(key, def)
 	cw := (w - 48 - 3*8) / 4
 	for i, style := range styles {
 		value := style[1]
-		Chip(c, p, key+value, x+24+float32(i%4)*(cw+8), y+float32(i/4)*50, cw, 38, style[0],
+		Chip(p, key+value, x+24+float32(i%4)*(cw+8), y+float32(i/4)*50, cw, 38, style[0],
 			selected == value, func() {
 				a.pushNative(key, value)
 			})
@@ -557,14 +558,14 @@ func canonicalTransportTheme(value string) string {
 	}
 }
 
-func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = a.islandHeading(c, p, "播放按钮主题", x, y, w)
-	return transportCards(c, p, x+24, y, w-48, a.islandString("TransportTheme", "Layered"), func(value string) {
+func (a *App) islandTabTransport(p *Palette, x, y, w float32) float32 {
+	y = a.islandHeading(p, "播放按钮主题", x, y, w)
+	return transportCards(p, x+24, y, w-48, a.islandString("TransportTheme", "Layered"), func(value string) {
 		a.pushNative("TransportTheme", value)
 	})
 }
 
-func transportCards(c *ui.Context, p *Palette, x, y, w float32, selected string, choose func(string)) float32 {
+func transportCards(p *Palette, x, y, w float32, selected string, choose func(string)) float32 {
 	s := &p.Scheme
 	themes := [][2]string{
 		{"礁石", "Reef"}, {"细砂", "Sand"}, {"晨雾", "Mist"},
@@ -579,27 +580,33 @@ func transportCards(c *ui.Context, p *Palette, x, y, w float32, selected string,
 		cardX := x + float32(i%columns)*(cw+12)
 		cardY := y + float32(i/columns)*104
 		on := selected == value
-		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(cardY).Width(cw).Height(92).
-			Radius(16).Label("选择" + theme[0] + "主题")
+		// TODO(mygo 1.0): .Left(cardX) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Top(cardY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Width(cw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		card := ui.ButtonBase().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cardX), mygostyle.Top(cardY), mygostyle.Width(cw), mygostyle.Height(92), mygostyle.Radius(16)).Label("选择" + theme[0] + "主题")
 		if on {
-			card.Background(Col(s.PrimaryContainer)).Border(2, Col(s.Primary))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			card.Style(mygostyle.Background(Col(s.PrimaryContainer))).Style(mygostyle.BorderWidth(2), mygostyle.BorderColor(Col(s.Primary)))
 		} else {
-			card.Background(Col(s.Container)).Border(1, Col(s.OutlineVariant))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			card.Style(mygostyle.Background(Col(s.Container))).Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(Col(s.OutlineVariant)))
 		}
-		if card.Clicked() {
+		card.OnClick(func() {
 			choose(value)
-		}
+		})
 		card.Children(func() {
 			// Mini sample: accent play key plus two plain keys, per the theme fill.
 			playBg, playInk := Col(s.Primary), Col(s.OnPrimary)
-			playRadius, playBorder, playBorderW := float32(12), ui.Transparent, float32(0)
-			sideBg := ui.Transparent
+			playRadius, playBorder, playBorderW := float32(12), mygostyle.Transparent, float32(0)
+			sideBg := mygostyle.Transparent
 			sideRadius := float32(0)
 			switch value {
 			case "Layered":
 				playBg, playInk, playRadius = AlphaCol(s.OnSurface, .16), Col(s.OnSurface), 20
 			case "Sand":
-				playBg, playInk = ui.Transparent, Col(s.Primary)
+				playBg, playInk = mygostyle.Transparent, Col(s.Primary)
 				playBorder, playBorderW = Col(s.Primary), 1.1
 			case "Mist":
 				playBg, playInk = AlphaCol(s.Primary, .20), Col(s.Primary)
@@ -609,32 +616,34 @@ func transportCards(c *ui.Context, p *Palette, x, y, w float32, selected string,
 			case "Tide":
 				sideBg, sideRadius = AlphaCol(s.SecondaryContainer, .45), 14
 			case "Whitespace":
-				playBg, playInk = ui.Transparent, Col(s.Primary)
+				playBg, playInk = mygostyle.Transparent, Col(s.Primary)
 			case "Halo":
-				playBg, playInk = ui.Transparent, Col(s.Primary)
+				playBg, playInk = mygostyle.Transparent, Col(s.Primary)
 				playBorder, playBorderW = Col(s.Primary), 2.2
 			}
 			// Row, not the default column: a column stacks the three keys and pushes
 			// the play key onto the card's bottom edge.
-			key := ui.Box(c).Row().Absolute().Left(cw/2 - 62).Top(14).Width(124).Height(40)
-			key.Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
-				prev := ui.Box(c).Width(30).Height(30).Radius(sideRadius).Background(sideBg).
-					Justify(ui.Center).AlignItems(ui.Center)
+			// TODO(mygo 1.0): .Left(cw/2 - 62) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			key := ui.Box().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Position(mygostyle.Absolute), mygostyle.Left(cw/2-62), mygostyle.Top(14), mygostyle.Width(124), mygostyle.Height(40))
+			key.Style(mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+				prev := ui.Box().Style(mygostyle.Width(30), mygostyle.Height(30), mygostyle.Radius(sideRadius), mygostyle.Background(sideBg), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center))
 				prev.Children(func() {
-					ui.Icon(c, TransportSymbol(value, "prev")).FontSize(18).TextColor(Col(s.OnSurface))
+					// TODO(mygo 1.0): .TextColor(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(TransportSymbol(value, "prev")).Style(mygostyle.FontSize(18), mygostyle.TextColor(Col(s.OnSurface)))
 				})
-				play := ui.Box(c).Width(40).Height(40).Justify(ui.Center).AlignItems(ui.Center).
-					Radius(playRadius).Background(playBg).Border(playBorderW, playBorder)
+				// TODO(mygo 1.0): .Background(playBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				play := ui.Box().Style(mygostyle.Width(40), mygostyle.Height(40), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center), mygostyle.Radius(playRadius), mygostyle.Background(playBg), mygostyle.BorderWidth(playBorderW), mygostyle.BorderColor(playBorder))
 				play.Children(func() {
-					ui.Icon(c, TransportSymbol(value, "play")).FontSize(20).TextColor(playInk)
+					// TODO(mygo 1.0): .TextColor(playInk) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(TransportSymbol(value, "play")).Style(mygostyle.FontSize(20), mygostyle.TextColor(playInk))
 				})
-				playNext := ui.Box(c).Width(30).Height(30).Radius(sideRadius).Background(sideBg).
-					Justify(ui.Center).AlignItems(ui.Center)
+				playNext := ui.Box().Style(mygostyle.Width(30), mygostyle.Height(30), mygostyle.Radius(sideRadius), mygostyle.Background(sideBg), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center))
 				playNext.Children(func() {
-					ui.Icon(c, TransportSymbol(value, "next")).FontSize(18).TextColor(Col(s.OnSurface))
+					// TODO(mygo 1.0): .TextColor(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(TransportSymbol(value, "next")).Style(mygostyle.FontSize(18), mygostyle.TextColor(Col(s.OnSurface)))
 				})
 			})
-			CenteredText(c, theme[0], 0, 58, cw, 24, 12, s.OnSurface, on)
+			CenteredText(theme[0], 0, 58, cw, 24, 12, s.OnSurface, on)
 		})
 	}
 	return y + float32((len(themes)+columns-1)/columns)*104 + 16

@@ -32,15 +32,17 @@ func TestCOUI17AllUpgradedPagesRenderCleanly(t *testing.T) {
 
 	pages := []struct {
 		name     string
-		render   func(c *ui.Context)
+		render   func()
 		wantText string
 	}{
-		{"island20", func(c *ui.Context) { a.island20Page(c, 16, 16, 940) }, "30 秒教程"},
-		{"focus20", func(c *ui.Context) { a.focus20Page(c, 16, 16, 940) }, "待办清单"},
-		{"health20", func(c *ui.Context) { a.health20Page(c, 16, 16, 940) }, "喝水提醒"},
-		{"quota20", func(c *ui.Context) { a.quota20Page(c, 16, 16, 940) }, "AI 会话追踪"},
-		{"calendar60", func(c *ui.Context) { a.calendar60Page(c, 16, 16, 940) }, "日历同步与灵动岛日程倒计时"},
-		{"mail20", func(c *ui.Context) { a.mail20Page(c, 16, 16, 940) }, "智能邮箱助手"},
+		{"island20", func() { a.island20Page(16, 16, 940) }, "30 秒教程"},
+		{"modulesHub", func() { a.modulesHubPage(16, 16, 940) }, "灵动岛是基座"},
+		{"settingsInline", func() { a.settingsInlinePage60(16, 16, 940) }, "通用与窗口"},
+		{"focus20", func() { a.focus20Page(16, 16, 940) }, "待办清单"},
+		{"health20", func() { a.health20Page(16, 16, 940) }, "喝水提醒"},
+		{"quota20", func() { a.quota20Page(16, 16, 940) }, "AI 会话追踪"},
+		{"calendar60", func() { a.calendar60Page(16, 16, 940) }, "日历同步与灵动岛日程倒计时"},
+		{"mail20", func() { a.mail20Page(16, 16, 940) }, "智能邮箱助手"},
 	}
 
 	for _, tc := range pages {

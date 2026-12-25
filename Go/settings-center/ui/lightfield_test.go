@@ -22,9 +22,9 @@ func TestLightFieldRendersHorizonAurora(t *testing.T) {
 		} else {
 			a.settings()["SettingsTheme"] = "Light"
 		}
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
 			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-			a.paintLightField(c, 400, 260)
+			a.paintLightField(400, 260)
 		}, 400, 260)
 		tt.Frame()
 		img := tt.Image()
@@ -65,9 +65,9 @@ func TestOpticalCardHoverSpecularDoesNotBreakClick(t *testing.T) {
 	if !ok {
 		t.Fatal("missing search glass pill")
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if !a.paletteOpen {
 		t.Fatal("hover specular interfered with clicking glass pill")
@@ -152,7 +152,7 @@ func TestOpticalExtraCaptures(t *testing.T) {
 		// 3. 首页概览（悬停纯白丝绸微光）
 		a = newFixture(dark)
 		tt = ui.NewTester(a.View, WindowW, WindowH)
-		tt.Move(460, 290)
+		tt.MoveTo(ui.Point{X: 460, Y: 290})
 		tt.Frame()
 		save("home-hover-"+suffix, tt)
 
@@ -190,7 +190,7 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	// 滚动设置面板正文至「卡片与弹窗材质」区可见（设置页正文高度存储在 settingsPanel.bodyHeight）
-	tt.Scroll(float32(WindowW)/2, 420, 0, float32(a.settingsPanel.bodyHeight)*0.40)
+	tt.Scroll(ui.Point{X: float32(WindowW) / 2, Y: 420}, 0, float32(a.settingsPanel.bodyHeight)*0.40)
 	tt.Frame()
 	tt.Advance(400 * time.Millisecond)
 	tt.Frame()
@@ -221,7 +221,7 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "PopupMaterial"}
 	for i, key := range allKeys {
 		r := acrylicTabs[i]
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
 		if got := a.settings()[key]; got != "AcrylicClassic" {
 			t.Fatalf("%s did not switch to AcrylicClassic: got %v", key, got)
@@ -231,7 +231,7 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	// 分别点击四个控件的「耀光玻璃」，确认配置写入恢复材质
 	for i, key := range allKeys {
 		r := lumenTabs[i]
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
 		if got := a.settings()[key]; got != "LightField" {
 			t.Fatalf("%s did not switch to LightField: got %v", key, got)
@@ -241,7 +241,7 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	// 分别点击四个控件的「玄墨水晶」，确认写回新默认键
 	for i, key := range allKeys {
 		r := smokedTabs[i]
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
 		if got := a.settings()[key]; got != "SmokedCrystal" {
 			t.Fatalf("%s did not switch to SmokedCrystal: got %v", key, got)
