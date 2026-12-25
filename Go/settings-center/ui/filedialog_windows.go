@@ -7,8 +7,9 @@ package ui
 
 import (
 	"fmt"
-	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -49,12 +50,12 @@ type openFileName struct {
 }
 
 var (
-	comdlg32                = syscall.NewLazyDLL("comdlg32.dll")
+	comdlg32                = windows.NewLazySystemDLL("comdlg32.dll")
 	procGetOpenFileName     = comdlg32.NewProc("GetOpenFileNameW")
-	shell32                 = syscall.NewLazyDLL("shell32.dll")
+	shell32                 = windows.NewLazySystemDLL("shell32.dll")
 	procSHBrowseForFolder   = shell32.NewProc("SHBrowseForFolderW")
 	procSHGetPathFromIDList = shell32.NewProc("SHGetPathFromIDListW")
-	ole32                   = syscall.NewLazyDLL("ole32.dll")
+	ole32                   = windows.NewLazySystemDLL("ole32.dll")
 	procCoTaskMemFree       = ole32.NewProc("CoTaskMemFree")
 )
 
@@ -62,7 +63,7 @@ var (
 // terminated. Returns "" when cancelled.
 func openFileDialog(owner uintptr, title, filter, initialDir string) string {
 	utf16 := func(s string) *uint16 {
-		p, _ := syscall.UTF16PtrFromString(s)
+		p, _ := windows.UTF16PtrFromString(s)
 		return p
 	}
 	var filterBuf []uint16
@@ -90,7 +91,7 @@ func openFileDialog(owner uintptr, title, filter, initialDir string) string {
 	if r == 0 {
 		return ""
 	}
-	return syscall.UTF16ToString(fileBuf)
+	return windows.UTF16ToString(fileBuf)
 }
 
 type browseInfo struct {
@@ -106,7 +107,7 @@ type browseInfo struct {
 
 // openFolderDialog shows the shell folder picker; returns "" when cancelled.
 func openFolderDialog(owner uintptr, title string) string {
-	titlePtr, _ := syscall.UTF16PtrFromString(title)
+	titlePtr, _ := windows.UTF16PtrFromString(title)
 	display := make([]uint16, 260)
 	bi := browseInfo{
 		Owner:       owner,
@@ -124,7 +125,7 @@ func openFolderDialog(owner uintptr, title string) string {
 	if ok == 0 {
 		return ""
 	}
-	return syscall.UTF16ToString(pathBuf)
+	return windows.UTF16ToString(pathBuf)
 }
 
 var _ = fmt.Sprintf

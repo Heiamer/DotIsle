@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
-	"sort"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -167,8 +167,8 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
-	sort.Float64s(buildUs)
-	sort.Float64s(frameMs)
+	slices.Sort(buildUs)
+	slices.Sort(frameMs)
 	percentile := func(v []float64, p float64) float64 {
 		if len(v) == 0 {
 			return 0
@@ -184,7 +184,7 @@ func main() {
 		for i := range intervals {
 			intervals[i] = float64(presents[i+1].Sub(presents[i]).Microseconds()) / 1000
 		}
-		sort.Float64s(intervals)
+		slices.Sort(intervals)
 		report["dxgiPresents"] = len(presents)
 		report["dxgiPresentFPS"] = float64(len(presents)-1) / presents[len(presents)-1].Sub(presents[0]).Seconds()
 		report["dxgiPresentMedianMs"], report["dxgiPresentP95Ms"] = percentile(intervals, .5), percentile(intervals, .95)

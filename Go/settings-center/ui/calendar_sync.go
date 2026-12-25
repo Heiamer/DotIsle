@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -228,7 +228,7 @@ func discoverLocalIcsInDirs(dirs []string, limit int) []discoveredIcsFile {
 			found = append(found, discoveredIcsFile{Name: name, Path: full, ModTime: info.ModTime()})
 		}
 	}
-	sort.Slice(found, func(i, j int) bool { return found[i].ModTime.After(found[j].ModTime) })
+	slices.SortFunc(found, func(a, b discoveredIcsFile) int { return b.ModTime.Compare(a.ModTime) })
 	if limit > 0 && len(found) > limit {
 		found = found[:limit]
 	}

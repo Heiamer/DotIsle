@@ -4,9 +4,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 
 	"dotisle/settings/themes"
@@ -288,16 +289,16 @@ func (a *App) filteredQuotaReadings60(state map[string]any) []map[string]any {
 		}
 		filtered = append(filtered, row)
 	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		pi, oki := quotaPercentValue60(filtered[i])
-		pj, okj := quotaPercentValue60(filtered[j])
-		if !oki {
-			pi = -1
+	slices.SortStableFunc(filtered, func(a, b map[string]any) int {
+		pa, oka := quotaPercentValue60(a)
+		pb, okb := quotaPercentValue60(b)
+		if !oka {
+			pa = -1
 		}
-		if !okj {
-			pj = -1
+		if !okb {
+			pb = -1
 		}
-		return pi > pj
+		return cmp.Compare(pb, pa)
 	})
 	return filtered
 }
