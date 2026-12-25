@@ -170,7 +170,7 @@ func (a *App) updateNotesView(w, h float32) {
 			Label(meta, 28, 63, 13, s.OnSurfaceVariant, false, dw-56)
 			IconButton(p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, func() { open = false })
 			ui.ScrollView().Scrollbars(false).Key("release-notes-body").Style(style.Position(style.Absolute), style.Left(28), style.Top(103), style.Width(dw-56), style.Height(dh-185)).
-				TrackScroll(&notes.scroll).Label("更新内容").Children(func() {
+				TrackScroll(ensureScroll(&notes.scroll)).Label("更新内容").Children(func() {
 				paragraphs := notes.paragraphs
 				if len(paragraphs) == 0 {
 					paragraphs = []string{"这个版本没有提供更新说明。"}

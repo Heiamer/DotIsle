@@ -10,6 +10,7 @@ func (a *App) togglePalette() {
 	a.paletteOpen = !a.paletteOpen
 	a.paletteQuery = ""
 	a.paletteSelected = 0
+	a.Refresh()
 }
 
 func (a *App) paletteMatches() []int {

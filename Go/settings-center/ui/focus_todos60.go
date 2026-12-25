@@ -406,7 +406,7 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, maxH float32) float32 {
 	listH := listBottom - listTop
 	scrollArea := ui.Box().Style(s.Position(s.Absolute), s.Left(x+12), s.Top(listTop), s.Width(w-24), s.Height(listH), s.Overflow(s.Clip))
 	scrollArea.Children(func() {
-		scroller := ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(&a.Scroll[11])
+		scroller := ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(ensureScroll(&a.Scroll[11]))
 		scroller.Children(func() {
 			cursor := float32(0)
 			if !hasItems {

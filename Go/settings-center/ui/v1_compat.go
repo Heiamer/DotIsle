@@ -24,9 +24,24 @@ func baseTheme(dark bool) ui.Theme {
 }
 
 var (
-	v1SignalsMu sync.Mutex
-	v1Signals   = map[*App]*v1AppSignals{}
+	v1SignalsMu  sync.Mutex
+	v1Signals    = map[*App]*v1AppSignals{}
+	v1ScrollMu   sync.Mutex
+	v1ScrollInit = map[*ui.ScrollState]bool{}
 )
+
+func ensureScroll(st *ui.ScrollState) *ui.ScrollState {
+	if st == nil {
+		return ui.NewScrollState()
+	}
+	v1ScrollMu.Lock()
+	if !v1ScrollInit[st] {
+		*st = *ui.NewScrollState()
+		v1ScrollInit[st] = true
+	}
+	v1ScrollMu.Unlock()
+	return st
+}
 
 func (a *App) signals() *v1AppSignals {
 	v1SignalsMu.Lock()
