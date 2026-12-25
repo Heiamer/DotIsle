@@ -35,8 +35,10 @@
 #include <cwctype>
 #include <utility>
 #include <windowsx.h>
+#include <roapi.h>
 #pragma comment(lib,"winmm.lib")
 #pragma comment(lib,"shell32.lib")
+#pragma comment(lib, "runtimeobject.lib")
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -76,9 +78,6 @@ std::atomic<uint64_t> g_snapVersion{0};
 std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
 std::atomic<uint64_t> g_photoCacheGeneration{0};
-
-#include <roapi.h>
-#pragma comment(lib, "runtimeobject.lib")
 
 // 本模块（dotisle_desktop.dll）内 WinRT/COM 活动作用域计数与生命周期锁：
 // C++/WinRT 的 factory_cache（winrt::clear_factory_cache）是本模块级全局 SLIST。
@@ -4155,11 +4154,6 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra,
-                    WidgetGdiSurface* gdiCache = nullptr) {
-    island::d2d_util::presentLayered(hwnd, x, y, w, h, bgra, gdiCache);
-}
-
 void hashNamedJson(desktop_widget::ContentHasher& hasher, const Object& root, const wchar_t* key) {
     if (!root || !root.HasKey(key)) {
         hasher.mixByte(0);
@@ -4708,7 +4702,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, effScale, &ww->renderSurface)) {
                             ww->todoTargets = std::move(targets);
                             ww->pluginButtons = ww->kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
-                            presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(pxSz.cx), static_cast<UINT>(pxSz.cy), sharedPixels, &ww->gdiSurface);
+                            island::d2d_util::presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(pxSz.cx), static_cast<UINT>(pxSz.cy), sharedPixels, &ww->gdiSurface);
                             ww->dirty = false;
                             ww->hasPaintedOnce = true;
                             ww->lastRenderHash = renderHash;
