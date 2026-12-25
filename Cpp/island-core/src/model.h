@@ -33,6 +33,7 @@ public:
     void input();
     void hotkey();
     void flush();
+    void shutdown();
     DWORD delay() const;
     bool drainAsyncResults();
     uint64_t stateRevision() const noexcept;
