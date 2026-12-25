@@ -239,7 +239,6 @@ def make(name, instance, prep, points):
     def actions_build():
         pass
 
-    actions = []
     # points are constructed by caller as callables referencing instance explicitly
     return name, instance, prep_run, points
 

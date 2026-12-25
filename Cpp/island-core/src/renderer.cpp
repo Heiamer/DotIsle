@@ -284,7 +284,7 @@ struct Renderer::Device {
     ComPtr<IDWriteFontCollection1> collection;
     bool warp = false;
 
-    explicit Device(bool forceWarp = false) {
+    explicit Device(bool forceWarp = false, bool requireComposition = true) {
         auto tryDriver = [&](D3D_DRIVER_TYPE driver) -> HRESULT {
             composition.Reset();
             gpu.Reset();
@@ -295,7 +295,7 @@ struct Renderer::Device {
             hr = gpu.As(&dxgi);
             if (FAILED(hr)) return hr;
             hr = DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition));
-            if (FAILED(hr)) return hr;
+            if (FAILED(hr) && requireComposition) return hr;
             return S_OK;
         };
         auto cleanupPartial = [&]() noexcept {
@@ -325,17 +325,24 @@ struct Renderer::Device {
     }
 
     void loadFonts(const fs::path& dir) {
+        if (!write) {
+            check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(write.ReleaseAndGetAddressOf())));
+        }
         if (collection) return;
-        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(write.ReleaseAndGetAddressOf())));
+        std::error_code ec;
+        if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
         ComPtr<IDWriteFontSetBuilder1> builder;
         check(write->CreateFontSetBuilder(&builder));
-        for (const auto& item : fs::directory_iterator(dir)) {
+        bool addedAny = false;
+        for (const auto& item : fs::directory_iterator(dir, ec)) {
             const auto name = item.path().filename().wstring();
             if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" && name != L"NotoSansJP.ttf") continue;
             ComPtr<IDWriteFontFile> font;
             check(write->CreateFontFileReference(item.path().c_str(), nullptr, &font));
             check(builder->AddFontFile(font.Get()));
+            addedAny = true;
         }
+        if (!addedAny) return;
         ComPtr<IDWriteFontSet> fonts;
         check(builder->CreateFontSet(&fonts));
         check(write->CreateFontCollectionFromFontSet(fonts.Get(), &collection));
@@ -361,7 +368,7 @@ struct Renderer::Resources {
     bool useWucHostBackdrop = false;
     float lastOpacity = 1;
     ComPtr<ID2D1Effect> crystal;
-    ComPtr<ID2D1Bitmap1> cover, backdrop, deviceIcon, noticeIcon, sourceIcon, satellite;
+    ComPtr<ID2D1Bitmap1> cover, backdrop, deviceIcon, noticeIcon, sourceIcon, satellite, offscreenTarget;
     ComPtr<ID2D1Bitmap1> displayIconBitmap;
     std::wstring displayIconKey, displayIconFailed;
     D2D1_SIZE_U backdropSize{};
@@ -839,6 +846,10 @@ struct Renderer::Resources {
                 check(target->SetRoot(visual.Get()));
                 check(composition->Commit());
             }
+        } else {
+            auto targetProps = BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format, resolution, resolution);
+            check(dc->CreateBitmap(SizeU(desc.Width, desc.Height), nullptr, 0, targetProps, &offscreenTarget));
+            buffer = offscreenTarget;
         }
 
         wchar_t path[32768]{};
@@ -2896,6 +2907,32 @@ struct Renderer::Resources {
             drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
                 L"日历设置", 83, ea, origin, 13.f);
         }
+    }
+
+    void renderToBgra(const Frame& frame, UINT& outW, UINT& outH, std::vector<uint8_t>& outBgra) {
+        if (!offscreenTarget || !dc) throw E_UNEXPECTED;
+        dc->SetTarget(offscreenTarget.Get());
+        render(frame);
+        const auto sz = offscreenTarget->GetPixelSize();
+        outW = sz.width;
+        outH = sz.height;
+        ComPtr<ID2D1Bitmap1> staging;
+        const auto cpuProps = BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            scale * 96.f, scale * 96.f);
+        check(dc->CreateBitmap(sz, nullptr, 0, cpuProps, &staging));
+        check(staging->CopyFromBitmap(nullptr, offscreenTarget.Get(), nullptr));
+        D2D1_MAPPED_RECT mapped{};
+        check(staging->Map(D2D1_MAP_OPTIONS_READ, &mapped));
+        outBgra.resize(static_cast<std::size_t>(outW) * static_cast<std::size_t>(outH) * 4u);
+        const std::size_t rowBytes = static_cast<std::size_t>(outW) * 4u;
+        for (UINT y = 0; y < outH; ++y) {
+            std::memcpy(outBgra.data() + static_cast<std::size_t>(y) * rowBytes,
+                        mapped.bits + static_cast<std::size_t>(y) * mapped.pitch,
+                        rowBytes);
+        }
+        check(staging->Unmap());
     }
 
     bool paint(const Frame& frame, unsigned& captured) {
@@ -5482,6 +5519,27 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float
         retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
         buildWithCurrentDevice();
     }
+}
+void Renderer::ResumeRendererWarp(HWND window, UINT dpi, float surfaceWidth, float surfaceHeight) {
+    resources.reset();
+    paused = false;
+    if (!retainedDevice || !retainedDevice->warp || !retainedDevice->composition) {
+        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true, /*requireComposition=*/true);
+    }
+    auto next = std::make_unique<Resources>();
+    next->setup(window, dpi, nullptr, false, surfaceWidth, surfaceHeight, retainedDevice.get());
+    resources = std::move(next);
+}
+OffscreenPixelBuffer Renderer::renderOffscreenWarp(const Frame& frame, UINT dpi, float surfaceWidth, float surfaceHeight) {
+    if (!retainedDevice || !retainedDevice->warp) {
+        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true, /*requireComposition=*/false);
+    }
+    Resources offscreen;
+    offscreen.setup(nullptr, dpi, nullptr, true, surfaceWidth, surfaceHeight, retainedDevice.get());
+    OffscreenPixelBuffer out{};
+    out.usingWarp = retainedDevice->warp;
+    offscreen.renderToBgra(frame, out.width, out.height, out.bgra);
+    return out;
 }
 HRESULT Renderer::deviceRemovedReason() const noexcept {
     if (resources && resources->gpu) return resources->gpu->GetDeviceRemovedReason();

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Compare the popup-center probe reports before/after the 5.5.5 centering fix.
 
 Text extents use the probe's measured advance width (not the layout box), so a
@@ -288,7 +287,6 @@ def main():
             e = bucket[name]
             a = analyze(e)
             icon = a["icon_box"]
-            card = e["card"]
             cell = next((d["rect"] for d in draws_of(e)
                          if d["kind"] == "fill" and d["rect"][2] > 150 and 50 <= d["rect"][3] <= 60), None)
             title = next((t for t in a["texts"] if t["size"] == 15.0), None)
