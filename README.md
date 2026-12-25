@@ -85,7 +85,7 @@
 3. **自由定制**：进入 **控制中心 → 灵动岛 → 常驻与待机** 自由勾选并排序你的顶部状态长条；进入 **桌面组件** 挑选喜欢的组件添加到桌面。
 
 > [!NOTE]
-> 运行发行包**无需**安装任何额外的 C++ / Go / Python / .NET 运行时。完整运行时仅包含 5 个核心二进制文件：`LyricIsland.exe`、`LyricIsland.Center.exe`、`DotIsle.Updater.exe`、`dotisle_core.dll`、`dotisle_desktop.dll`。请保留程序同级目录下的所有 DLL 与 `Assets/` 资源目录。
+> 运行发行包**无需**安装任何额外的 C++ / Go / Python / .NET 运行时。完整运行时包含启动器与控制中心可执行文件，以及 `dotisle_core.dll`、`dotisle_desktop.dll` 和 13 个服务模块 DLL（如 `dotisle_focus.dll`）。请保留程序同级目录下的所有 DLL 与 `Assets/` 资源目录。
 
 ---
 

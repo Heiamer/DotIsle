@@ -9,7 +9,20 @@
     "LyricIsland.Center.exe",
     "DotIsle.Updater.exe",
     "dotisle_core.dll",
-    "dotisle_desktop.dll"
+    "dotisle_desktop.dll",
+    "dotisle_focus.dll",
+    "dotisle_todos.dll",
+    "dotisle_music.dll",
+    "dotisle_lyrics.dll",
+    "dotisle_notifications.dll",
+    "dotisle_history.dll",
+    "dotisle_automation.dll",
+    "dotisle_devices.dll",
+    "dotisle_osd.dll",
+    "dotisle_sound.dll",
+    "dotisle_widgets.dll",
+    "dotisle_themes.dll",
+    "dotisle_glow.dll"
   ],
   "forbidden_binaries": [
     "island_poc.exe",
