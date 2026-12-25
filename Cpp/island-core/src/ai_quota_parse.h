@@ -194,15 +194,21 @@ inline std::optional<ParsedQuotaReading> parseCodexLimitsJson(
         int64_t resetAt = 0;
         if (auto rIt = w.find("resets_at"); rIt != w.end()) {
             if (auto ts = parseQuotaTimestampSec(rIt->second)) resetAt = *ts;
-        } else if (auto rIt2 = w.find("resetsAt"); rIt2 != w.end()) {
-            if (auto ts = parseQuotaTimestampSec(rIt2->second)) resetAt = *ts;
-        } else if (auto ra = detail::jsonNum(w, "reset_after_seconds");
-                   ra && *ra >= 0.0 && *ra < 31536000.0 && sampledAt >= 0 &&
-                   sampledAt <= kMaxQuotaTimestampSec - static_cast<int64_t>(*ra)) {
-            resetAt = sampledAt + static_cast<int64_t>(*ra);
+        }
+        if (resetAt == 0) {
+            if (auto rIt2 = w.find("resetsAt"); rIt2 != w.end()) {
+                if (auto ts = parseQuotaTimestampSec(rIt2->second)) resetAt = *ts;
+            }
+        }
+        if (resetAt == 0) {
+            if (auto ra = detail::jsonNum(w, "reset_after_seconds");
+                ra && *ra >= 0.0 && *ra < 31536000.0 && sampledAt >= 0 &&
+                sampledAt <= kMaxQuotaTimestampSec - static_cast<int64_t>(*ra)) {
+                resetAt = sampledAt + static_cast<int64_t>(*ra);
+            }
         }
         if (resetAt > 0 && resetAt <= nowSec) continue;
-        if (used && mins && *mins > 0.0 && *mins <= 525600.0) {
+        if (used && mins && *mins >= 1.0 && *mins <= 525600.0) {
             const double left = 100.0 - std::clamp(*used, 0.0, 100.0);
             const uint64_t wm = static_cast<uint64_t>(*mins);
             std::string label = (wm == 300) ? "5h" : (wm == 10080 ? "weekly" : (std::to_string(wm) + "m"));
