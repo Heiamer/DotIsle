@@ -324,7 +324,10 @@ std::optional<std::string> httpRequestExternalSecure(
     if (!rawReq) return std::nullopt;
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
+    if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect))) {
+        WinHttpCloseHandle(rawReq);
+        return std::nullopt;
+    }
 
     std::wstring headerBlock;
     WStringZeroGuard headerZeroer{headerBlock};
@@ -405,9 +408,10 @@ std::optional<std::string> httpRequestExternalSecure(
         const bool availStarted = ctx->withHandle([](HINTERNET h) {
             return WinHttpQueryDataAvailable(h, nullptr) != FALSE;
         });
-        if (!availStarted) break;
+        if (!availStarted) return std::nullopt;
         const auto availRes = ctx->waitForStage();
-        if (!availRes.completed || availRes.ssrfBlocked || availRes.value == 0) break;
+        if (!availRes.completed || availRes.ssrfBlocked) return std::nullopt;
+        if (availRes.value == 0) break;
         const DWORD toRead = std::min<DWORD>(availRes.value, static_cast<DWORD>(512 * 1024 - std::min<size_t>(resp.size(), 512 * 1024)));
         if (toRead == 0) break;
 
@@ -417,12 +421,10 @@ std::optional<std::string> httpRequestExternalSecure(
         const bool readStarted = ctx->withHandle([&](HINTERNET h) {
             return WinHttpReadData(h, resp.data() + cur, toRead, nullptr) != FALSE;
         });
-        if (!readStarted) {
-            resp.resize(cur);
-            break;
-        }
+        if (!readStarted) return std::nullopt;
         const auto readRes = ctx->waitForStage();
-        if (!readRes.completed || readRes.ssrfBlocked || readRes.value == 0) {
+        if (!readRes.completed || readRes.ssrfBlocked) return std::nullopt;
+        if (readRes.value == 0) {
             resp.resize(cur);
             break;
         }
@@ -1444,7 +1446,10 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec)));
             if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec)));
             for (auto& pj : job.profiles) {
-                if (stop.stop_requested()) break;
+                if (stop.stop_requested()) {
+                    secureZeroWString(pj.legacyPlaintextToken);
+                    continue;
+                }
                 fresh.push_back(convert(sampleExternalProfile(
                     pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec)));
                 secureZeroWString(pj.legacyPlaintextToken);
