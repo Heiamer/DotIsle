@@ -1,0 +1,388 @@
+// 纯 C++23 更新器清单前置检查与失败自动恢复主程序单元测试（支持 Linux ASan/UBSan 与 Windows MSVC CTest）。
+// 覆盖：清单 URL 缺失、清单下载失败、清单格式损坏/缺少目标资产、用户取消、下载后摘要不匹配、
+// 预检顺序（关闭进程前完成校验/解压/包验证）、校验/解压/验证/部分替换/启动失败后的回滚与自动重启主程序、
+// 自动重启失败记录日志、无运行主程序（pid=0 & stopped=0）时不误拉起主程序、以及完整成功路径。
+
+#include "updater_core.h"
+
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+int g_passed = 0;
+
+#define CHECK(cond, msg)                                                      \
+    do {                                                                      \
+        if (!(cond)) {                                                        \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, (msg));    \
+            ++g_failures;                                                     \
+        } else {                                                              \
+            ++g_passed;                                                       \
+        }                                                                     \
+    } while (0)
+
+using namespace island::updater_core;
+
+const std::wstring kValidShaLower = L"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const std::wstring kValidShaUpper = L"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+const std::wstring kOtherSha = L"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+bool containsLog(const std::vector<std::wstring>& logs, std::wstring_view needle) {
+    for (const auto& line : logs) {
+        if (line.find(needle) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+void testDownloadPreflightManifestChecks() {
+    // 1. 清单 URL 缺失 -> 立即中止，绝不调用 fetchManifest，且错误信息不误报 checksum mismatch
+    {
+        int fetchCalls = 0;
+        DownloadPreflightInput in{
+            L"5.6.5",
+            L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-Portable.zip",
+            L"",
+            L"LyricIsland-5.6.5-Portable.zip",
+            false,
+        };
+        const auto res = runDownloadPreflight(in, [&](const std::wstring&, std::string&, std::wstring&) {
+            ++fetchCalls;
+            return true;
+        });
+        CHECK(res.status == DownloadPreflightStatus::MissingManifestUrl, "missing shaUrl must return MissingManifestUrl");
+        CHECK(fetchCalls == 0, "fetchManifest must not be called when shaUrl is empty");
+        CHECK(res.userMessage.find(L"清单") != std::wstring::npos, "error must mention manifest");
+        CHECK(res.userMessage.find(L"校验失败") == std::wstring::npos, "error must not mislead as checksum mismatch");
+    }
+
+    // 2. 清单网络下载失败 -> 立即中止并返回明确清单下载错误
+    {
+        int fetchCalls = 0;
+        DownloadPreflightInput in{
+            L"5.6.5",
+            L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-Portable.zip",
+            L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-SHA256.txt",
+            L"LyricIsland-5.6.5-Portable.zip",
+            false,
+        };
+        const auto res = runDownloadPreflight(in, [&](const std::wstring&, std::string&, std::wstring& err) {
+            ++fetchCalls;
+            err = L"HTTP 404";
+            return false;
+        });
+        CHECK(res.status == DownloadPreflightStatus::ManifestFetchFailed, "HTTP error must return ManifestFetchFailed");
+        CHECK(fetchCalls == 1, "fetchManifest called once");
+        CHECK(res.userMessage.find(L"HTTP 404") != std::wstring::npos, "error must propagate fetch error");
+        CHECK(res.userMessage.find(L"校验清单") != std::wstring::npos, "error must clarify manifest fetch failure");
+    }
+
+    // 3. 清单内容格式损坏 / 缺少目标资产 / 哈希长度不对 -> ManifestInvalidOrMissingAsset
+    {
+        const std::vector<std::string> badManifests = {
+            "",
+            "not-a-valid-manifest",
+            "12345  LyricIsland-5.6.5-Portable.zip\n",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  LyricIsland-5.6.5-Portable.zip\n",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  OtherFile.zip\n",
+        };
+        for (const auto& body : badManifests) {
+            DownloadPreflightInput in{
+                L"5.6.5",
+                L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-Portable.zip",
+                L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-SHA256.txt",
+                L"LyricIsland-5.6.5-Portable.zip",
+                false,
+            };
+            const auto res = runDownloadPreflight(in, [&](const std::wstring&, std::string& outBody, std::wstring&) {
+                outBody = body;
+                return true;
+            });
+            CHECK(res.status == DownloadPreflightStatus::ManifestInvalidOrMissingAsset,
+                  "corrupt or missing-asset manifest must return ManifestInvalidOrMissingAsset");
+            CHECK(res.expectedSha256.empty(), "expectedSha256 must be empty on invalid manifest");
+            CHECK(res.userMessage.find(L"格式无效") != std::wstring::npos, "error must mention invalid manifest format");
+        }
+    }
+
+    // 4. 用户取消 -> Cancelled
+    {
+        DownloadPreflightInput in{
+            L"5.6.5",
+            L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-Portable.zip",
+            L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-SHA256.txt",
+            L"LyricIsland-5.6.5-Portable.zip",
+            false,
+        };
+        const auto res = runDownloadPreflight(
+            in,
+            [](const std::wstring&, std::string&, std::wstring&) { return false; },
+            []() { return true; });
+        CHECK(res.status == DownloadPreflightStatus::Cancelled, "cancelled preflight must return Cancelled");
+    }
+
+    // 5. 合法清单（含 UTF-8 BOM 与 * 前缀和大写十六进制）-> Ok 且规范化为小写，随后校验下载包摘要
+    {
+        DownloadPreflightInput in{
+            L"v5.6.5",
+            L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-Portable.zip",
+            L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.5/LyricIsland-5.6.5-SHA256.txt",
+            L"LyricIsland-5.6.5-Portable.zip",
+            false,
+        };
+        const auto res = runDownloadPreflight(in, [](const std::wstring&, std::string& outBody, std::wstring&) {
+            outBody = "\xEF\xBB\xBF" "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF *LyricIsland-5.6.5-Portable.zip\r\n";
+            return true;
+        });
+        CHECK(res.status == DownloadPreflightStatus::Ok, "valid BOM manifest must succeed");
+        CHECK(res.safeVersion == L"5.6.5", "version normalized");
+        CHECK(res.expectedSha256 == kValidShaLower, "expectedSha256 normalized to lowercase");
+
+        std::wstring msg;
+        CHECK(verifyDownloadedDigest(res.expectedSha256, kValidShaUpper, msg), "case-insensitive digest match must pass");
+        CHECK(!verifyDownloadedDigest(res.expectedSha256, kOtherSha, msg), "mismatched digest must fail");
+        CHECK(msg.find(L"SHA-256 校验失败") != std::wstring::npos, "genuine mismatch must report SHA-256 checksum failure");
+    }
+}
+
+void testPreflightOrderingBeforeStopAndRecoveryOnParentExit() {
+    // 1. 预检（SHA-256、解压、包验证）必须在 stopDirectoryProcesses 之前执行
+    {
+        std::vector<std::string> events;
+        std::vector<std::wstring> logs;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/true, true, true};
+        ApplyCallbacks cb;
+        cb.log = [&](const std::wstring& l) { logs.push_back(l); };
+        cb.computePackageSha256 = [&]() {
+            events.push_back("sha");
+            return kValidShaUpper;
+        };
+        cb.extractPackage = [&](std::wstring&) {
+            events.push_back("extract");
+            return true;
+        };
+        cb.validatePayload = [&](std::wstring&, size_t& count) {
+            events.push_back("validate");
+            count = 12;
+            return true;
+        };
+        cb.waitForParentExit = [&]() { events.push_back("wait_parent"); };
+        cb.stopDirectoryProcesses = [&]() {
+            events.push_back("stop");
+            return StopProcessesResult{true, 1, L""};
+        };
+        cb.installFiles = [&](std::wstring&) {
+            events.push_back("install");
+            return true;
+        };
+        cb.launchMainApp = [&](bool confirm, std::wstring&) {
+            events.push_back(confirm ? "launch_new" : "launch_recover");
+            return true;
+        };
+        cb.cleanupObsoleteFiles = [&]() { events.push_back("cleanup_obsolete"); };
+        cb.cleanupStageDir = [&]() { events.push_back("cleanup_stage"); };
+        cb.cleanupBackupDir = [&]() { events.push_back("cleanup_backup"); };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(out.ok, "happy path apply must succeed");
+        CHECK(!out.attemptedRecovery, "no recovery on success");
+        const std::vector<std::string> expected = {
+            "sha", "extract", "validate", "wait_parent", "stop",
+            "install", "launch_new", "cleanup_obsolete", "cleanup_stage", "cleanup_backup",
+        };
+        CHECK(events == expected, "preflight (sha/extract/validate) must execute before stopDirectoryProcesses");
+    }
+
+    // 2. 父进程已交接退出（hasParentProcess=true）但 SHA-256 校验失败 -> 不调用 stop/extract，自动重启原主程序
+    {
+        std::vector<std::wstring> logs;
+        int stopCalls = 0, extractCalls = 0, recoverCalls = 0;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/true, true, true};
+        ApplyCallbacks cb;
+        cb.log = [&](const std::wstring& l) { logs.push_back(l); };
+        cb.computePackageSha256 = [&]() { return kOtherSha; };
+        cb.extractPackage = [&](std::wstring&) { ++extractCalls; return true; };
+        cb.stopDirectoryProcesses = [&]() { ++stopCalls; return StopProcessesResult{true, 0, L""}; };
+        cb.isMainAppRunning = [&]() { return false; };
+        cb.launchMainApp = [&](bool confirm, std::wstring&) {
+            if (!confirm) ++recoverCalls;
+            return true;
+        };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(!out.ok && out.failureStage == ApplyFailureStage::PackageShaMismatch, "SHA mismatch must fail at PackageShaMismatch");
+        CHECK(extractCalls == 0 && stopCalls == 0, "extract and stop must not run after SHA mismatch");
+        CHECK(out.attemptedRecovery && out.recoveredPreviousApp && recoverCalls == 1,
+              "must auto-relaunch preserved old DotIsle when parent process exited");
+        CHECK(containsLog(logs, L"已自动恢复启动原版本点屿主程序"), "recovery success must be logged");
+    }
+
+    // 3. 解压失败（hasParentProcess=true）-> 清理 stageDir 并自动重启原主程序
+    {
+        std::vector<std::wstring> logs;
+        int cleanupStage = 0, stopCalls = 0, recoverCalls = 0;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/true, true, true};
+        ApplyCallbacks cb;
+        cb.log = [&](const std::wstring& l) { logs.push_back(l); };
+        cb.computePackageSha256 = [&]() { return kValidShaLower; };
+        cb.extractPackage = [&](std::wstring& err) { err = L"解压更新包失败"; return false; };
+        cb.cleanupStageDir = [&]() { ++cleanupStage; };
+        cb.stopDirectoryProcesses = [&]() { ++stopCalls; return StopProcessesResult{true, 0, L""}; };
+        cb.isMainAppRunning = [&]() { return false; };
+        cb.launchMainApp = [&](bool confirm, std::wstring&) {
+            if (!confirm) ++recoverCalls;
+            return true;
+        };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(!out.ok && out.failureStage == ApplyFailureStage::ExtractFailed, "extract failure recorded");
+        CHECK(cleanupStage == 1 && stopCalls == 0, "stageDir cleaned and stop not called");
+        CHECK(out.attemptedRecovery && out.recoveredPreviousApp && recoverCalls == 1,
+              "extract failure after parent handoff must relaunch preserved DotIsle");
+    }
+
+    // 4. 包内容校验失败（hasParentProcess=true）-> 清理 stageDir 并自动重启原主程序
+    {
+        std::vector<std::wstring> logs;
+        int cleanupStage = 0, stopCalls = 0, recoverCalls = 0;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/true, true, true};
+        ApplyCallbacks cb;
+        cb.log = [&](const std::wstring& l) { logs.push_back(l); };
+        cb.computePackageSha256 = [&]() { return kValidShaLower; };
+        cb.extractPackage = [&](std::wstring&) { return true; };
+        cb.validatePayload = [&](std::wstring& err, size_t&) { err = L"更新文件摘要不符：README.md"; return false; };
+        cb.cleanupStageDir = [&]() { ++cleanupStage; };
+        cb.stopDirectoryProcesses = [&]() { ++stopCalls; return StopProcessesResult{true, 0, L""}; };
+        cb.isMainAppRunning = [&]() { return false; };
+        cb.launchMainApp = [&](bool confirm, std::wstring&) {
+            if (!confirm) ++recoverCalls;
+            return true;
+        };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(!out.ok && out.failureStage == ApplyFailureStage::PayloadValidationFailed, "validation failure recorded");
+        CHECK(cleanupStage == 1 && stopCalls == 0, "stageDir cleaned and stop not called");
+        CHECK(out.attemptedRecovery && out.recoveredPreviousApp && recoverCalls == 1,
+              "payload validation failure after parent handoff must relaunch preserved DotIsle");
+    }
+}
+
+void testPartialInstallFailureRollbackAndAutoRecovery() {
+    // 1. 关闭了同目录 DotIsle（stoppedCount=1, hasParentProcess=false）后发生部分文件替换失败 -> 必须回滚并自动重启原主程序
+    {
+        std::vector<std::wstring> logs;
+        int rollbackCalls = 0, cleanupStage = 0, recoverCalls = 0;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/false, true, true};
+        ApplyCallbacks cb;
+        cb.log = [&](const std::wstring& l) { logs.push_back(l); };
+        cb.computePackageSha256 = [&]() { return kValidShaLower; };
+        cb.extractPackage = [&](std::wstring&) { return true; };
+        cb.validatePayload = [&](std::wstring&, size_t& count) { count = 5; return true; };
+        cb.stopDirectoryProcesses = [&]() { return StopProcessesResult{true, 1, L""}; };
+        cb.installFiles = [&](std::wstring& err) { err = L"无法替换文件：dotisle_core.dll"; return false; };
+        cb.rollbackFiles = [&]() { ++rollbackCalls; };
+        cb.cleanupStageDir = [&]() { ++cleanupStage; };
+        cb.isMainAppRunning = [&]() { return false; };
+        cb.launchMainApp = [&](bool confirm, std::wstring&) {
+            if (!confirm) ++recoverCalls;
+            return true;
+        };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(!out.ok && out.failureStage == ApplyFailureStage::InstallFailed, "install failure recorded");
+        CHECK(out.stoppedProcesses && out.rolledBack && rollbackCalls == 1, "partial install must rollback");
+        CHECK(cleanupStage == 1, "stageDir cleaned after rollback");
+        CHECK(out.attemptedRecovery && out.recoveredPreviousApp && recoverCalls == 1,
+              "partial install failure after stopping DotIsle must auto-relaunch preserved DotIsle");
+        CHECK(containsLog(logs, L"文件替换失败：无法替换文件：dotisle_core.dll"), "copy error logged");
+        CHECK(containsLog(logs, L"已自动恢复启动原版本点屿主程序"), "recovery logged");
+    }
+
+    // 2. 离线 CLI 模式（hasParentProcess=false 且 stoppedCount=0）失败 -> 不应误拉起主程序（兼容 verify_update_matrix）
+    {
+        int rollbackCalls = 0, recoverCalls = 0;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/false, true, true};
+        ApplyCallbacks cb;
+        cb.computePackageSha256 = [&]() { return kValidShaLower; };
+        cb.extractPackage = [&](std::wstring&) { return true; };
+        cb.validatePayload = [&](std::wstring&, size_t& count) { count = 5; return true; };
+        cb.stopDirectoryProcesses = [&]() { return StopProcessesResult{true, 0, L""}; };
+        cb.installFiles = [&](std::wstring& err) { err = L"无法替换文件：README.md"; return false; };
+        cb.rollbackFiles = [&]() { ++rollbackCalls; };
+        cb.launchMainApp = [&](bool confirm, std::wstring&) {
+            if (!confirm) ++recoverCalls;
+            return true;
+        };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(!out.ok && out.failureStage == ApplyFailureStage::InstallFailed, "offline install failure recorded");
+        CHECK(rollbackCalls == 1, "offline partial install still rolls back");
+        CHECK(!out.attemptedRecovery && recoverCalls == 0, "must not launch app when no app was running or stopped");
+    }
+
+    // 3. 新版启动失败 -> 回滚并自动重启旧版；若自动重启本身也失败则清晰记录错误日志且不崩溃
+    {
+        std::vector<std::wstring> logs;
+        int rollbackCalls = 0;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/true, true, true};
+        ApplyCallbacks cb;
+        cb.log = [&](const std::wstring& l) { logs.push_back(l); };
+        cb.computePackageSha256 = [&]() { return kValidShaLower; };
+        cb.extractPackage = [&](std::wstring&) { return true; };
+        cb.validatePayload = [&](std::wstring&, size_t& count) { count = 5; return true; };
+        cb.stopDirectoryProcesses = [&]() { return StopProcessesResult{true, 0, L""}; };
+        cb.installFiles = [&](std::wstring&) { return true; };
+        cb.rollbackFiles = [&]() { ++rollbackCalls; };
+        cb.isMainAppRunning = [&]() { return false; };
+        cb.launchMainApp = [&](bool confirm, std::wstring& err) {
+            err = confirm ? L"新版启动后未能保持运行" : L"无法启动程序：5";
+            return false;
+        };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(!out.ok && out.failureStage == ApplyFailureStage::LaunchNewFailed, "launch failure recorded");
+        CHECK(rollbackCalls == 1 && out.rolledBack, "launch failure triggers rollback");
+        CHECK(out.attemptedRecovery && !out.recoveredPreviousApp, "failed recovery recorded honestly");
+        CHECK(out.recoveryError == L"无法启动程序：5", "recovery error preserved");
+        CHECK(containsLog(logs, L"自动重启原版本点屿主程序失败：无法启动程序：5"), "recovery failure logged");
+    }
+
+    // 4. 抛出未预期异常时（且已关闭主程序）仍自动尝试恢复主程序
+    {
+        std::vector<std::wstring> logs;
+        int recoverCalls = 0;
+        ApplyConfig cfg{L"5.6.5", kValidShaLower, /*hasParentProcess=*/true, true, true};
+        ApplyCallbacks cb;
+        cb.log = [&](const std::wstring& l) { logs.push_back(l); };
+        cb.computePackageSha256 = [&]() -> std::wstring { throw std::runtime_error("disk I/O error"); };
+        cb.isMainAppRunning = [&]() { return false; };
+        cb.launchMainApp = [&](bool confirm, std::wstring&) {
+            if (!confirm) ++recoverCalls;
+            return true;
+        };
+
+        const auto out = executeUpdaterApply(cfg, cb);
+        CHECK(!out.ok && out.failureStage == ApplyFailureStage::Exception, "exception captured cleanly");
+        CHECK(out.attemptedRecovery && out.recoveredPreviousApp && recoverCalls == 1,
+              "exception path must still auto-recover preserved DotIsle");
+        CHECK(containsLog(logs, L"更新异常：disk I/O error"), "exception message logged");
+    }
+}
+
+} // namespace
+
+int main() {
+    testDownloadPreflightManifestChecks();
+    testPreflightOrderingBeforeStopAndRecoveryOnParentExit();
+    testPartialInstallFailureRollbackAndAutoRecovery();
+
+    if (g_failures != 0) {
+        std::fprintf(stderr, "updater_core_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);
+        return 1;
+    }
+    std::printf("updater_core_test: ALL %d CHECKS PASSED\n", g_passed);
+    return 0;
+}
