@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -135,6 +136,7 @@ public:
         bool forceReset);
     std::size_t activeWindowCount() const;
     std::size_t visibleWindowCount() const;
+    std::optional<uint64_t> earliestBackoffWakeMs(uint64_t nowMs) const;
 
 private:
     struct Impl;

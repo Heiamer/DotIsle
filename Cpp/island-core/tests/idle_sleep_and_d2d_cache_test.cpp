@@ -134,6 +134,22 @@ void testHostIdleScheduler() {
         check(pCleanup.armWaitableTimer && pCleanup.timerDelayNs == 30'000'000'000LL,
               "host_idle: bottom OSD 30s renderer cleanup wakes before INFINITE sleep");
     }
+
+    // 9. 主屏空闲 + 副屏处于退避：必须按副屏最早退避截止时间武装 WaitableTimer，恢复后回到 INFINITE
+    {
+        LoopWaitInput secBackoff{};
+        secBackoff.nowNs = 50'000'000'000LL;
+        secBackoff.animationPaced = false;
+        secBackoff.hasRenderRetry = true;
+        secBackoff.renderRetryNs = secBackoff.nowNs + 100'000'000LL; // 副屏 100ms 退避
+        const auto pBackoff = computeLoopWaitPlan(secBackoff);
+        secBackoff.hasRenderRetry = false;
+        const auto pRecovered = computeLoopWaitPlan(secBackoff);
+        check(pBackoff.armWaitableTimer && pBackoff.timerDelayNs == 100'000'000LL &&
+                  pBackoff.msgWaitTimeoutMs == kInfiniteWaitMs &&
+                  !pRecovered.armWaitableTimer && pRecovered.msgWaitTimeoutMs == kInfiniteWaitMs,
+              "host_idle: secondary monitor backoff wakes idle main loop then returns to INFINITE after recovery");
+    }
 }
 
 void testDesktopWidgetScheduler() {

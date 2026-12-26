@@ -110,6 +110,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.updateNotes = nil
 		a.Refresh()
 	}
+	dirty := false
 	if plugins, ok := reply["plugins"]; ok {
 		if a.State == nil {
 			a.State = map[string]any{}
@@ -120,6 +121,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		}
 		next["plugins"] = plugins
 		a.State = next
+		dirty = true
 	}
 	if reminders, ok := reply["reminderPlugins"]; ok {
 		if a.State == nil {
@@ -127,6 +129,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		}
 		a.State["reminderPlugins"] = reminders
 		a.pushToast("已保存")
+		dirty = true
 	}
 	if today, ok := reply["hydrationToday"]; ok {
 		if a.State == nil {
@@ -134,38 +137,42 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		}
 		a.State["hydrationToday"] = today
 		a.pushToast(stateString(reply, "已记录喝水", "message"))
+		dirty = true
 	}
 	if quota, ok := reply["aiQuota"]; ok {
 		if a.State == nil {
 			a.State = map[string]any{}
 		}
 		a.State["aiQuota"] = quota
+		dirty = true
 	}
 	if sessions, ok := reply["aiSessions"]; ok {
 		if a.State == nil {
 			a.State = map[string]any{}
 		}
 		a.State["aiSessions"] = sessions
+		dirty = true
 	}
 	if cal, ok := reply["calendarSync"]; ok {
 		if a.State == nil {
 			a.State = map[string]any{}
 		}
 		a.State["calendarSync"] = cal
+		dirty = true
 	}
 	if imMessages, ok := reply["imMessages"]; ok {
 		if a.State == nil {
 			a.State = map[string]any{}
 		}
 		a.State["imMessages"] = imMessages
-		a.Refresh()
+		dirty = true
 	}
 	if pluginCards, ok := reply["pluginCards"]; ok {
 		if a.State == nil {
 			a.State = map[string]any{}
 		}
 		a.State["pluginCards"] = pluginCards
-		a.Refresh()
+		dirty = true
 	}
 	for _, key := range []string{"fileShelf", "clipboardHistory", "notificationInbox"} {
 		if snap, ok := reply[key]; ok {
@@ -173,8 +180,11 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 				a.State = map[string]any{}
 			}
 			a.State[key] = snap
-			a.Refresh()
+			dirty = true
 		}
+	}
+	if dirty {
+		a.Refresh()
 	}
 	return name == "moduleApply"
 }

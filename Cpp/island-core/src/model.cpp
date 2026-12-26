@@ -2450,7 +2450,16 @@ void Model::publish(bool animate) {
     next.floating = config.GetNamedBoolean(L"Floating");
     next.swipe = config.GetNamedBoolean(L"SwipeActivities");
     next.topFraction = std::clamp(config.GetNamedNumber(L"TopFraction"),0.,1.);
-    next.animation = config.GetNamedBoolean(L"Animation") && !config.GetNamedBoolean(L"ReduceMotionEnabled");
+    {
+        BOOL clientAnim = TRUE;
+        const bool systemReduceMotion =
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAnim, 0) != FALSE &&
+            clientAnim == FALSE;
+        next.animation = settings_merge::computeEffectiveAnimationEnabled(
+            config.GetNamedBoolean(L"Animation"),
+            config.GetNamedBoolean(L"ReduceMotionEnabled"),
+            systemReduceMotion);
+    }
     next.hideFullscreen = config.GetNamedBoolean(L"HideIslandWhenFullscreen");
     next.hoverExpand = config.GetNamedBoolean(L"HoverExpand");
     next.clickAnywhere = config.GetNamedBoolean(L"ClickAnywhereExpand");
@@ -4204,14 +4213,16 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto replyText = winrt::to_string(field(value,L"reply"));
             auto pendingTok = winrt::to_string(field(value,L"pendingToken"));
             auto res = aiSessions.respond(sid, act, replyText, 0, pendingTok);
+            auto fb = ai_session::routing::evaluateActionFeedback(
+                ai_session::routing::ActionFeedbackKind::Respond, sid, res.ok, res.message);
+            replyMsg = Text(winrt::to_hstring(fb.message));
             if (!res.ok) {
                 response.SetNamedValue(L"success", flag(false));
-                replyMsg = res.message.empty() ? L"审批操作失败" : Text(winrt::to_hstring(res.message));
-            } else {
-                replyMsg = Text(winrt::to_hstring(res.message));
-                extensionFeedbackId = L"ai_session:" + field(value,L"sessionId");
+            }
+            if (fb.shouldPublish) {
+                extensionFeedbackId = Text(winrt::to_hstring(fb.feedbackId));
                 extensionFeedback = replyMsg;
-                extensionFeedbackUntil = GetTickCount64() + 2600;
+                extensionFeedbackUntil = GetTickCount64() + fb.durationMs;
                 publish(false);
                 SetEvent(server.wake.value);
             }
@@ -4220,10 +4231,19 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto res = aiSessions.focusWindow(sid);
             response.SetNamedValue(L"focused", flag(res.ok));
             response.SetNamedValue(L"targetPid", num(static_cast<double>(res.targetPid)));
+            auto fb = ai_session::routing::evaluateActionFeedback(
+                ai_session::routing::ActionFeedbackKind::Focus, sid, res.ok, res.message);
+            replyMsg = Text(winrt::to_hstring(fb.message));
             if (!res.ok) {
                 response.SetNamedValue(L"success", flag(false));
             }
-            replyMsg = Text(winrt::to_hstring(res.message));
+            if (fb.shouldPublish) {
+                extensionFeedbackId = Text(winrt::to_hstring(fb.feedbackId));
+                extensionFeedback = replyMsg;
+                extensionFeedbackUntil = GetTickCount64() + fb.durationMs;
+                publish(false);
+                SetEvent(server.wake.value);
+            }
         }
         response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
         response.SetNamedValue(L"message", str(replyMsg));
@@ -5109,9 +5129,38 @@ void Model::input() {
                     continue;
                 }
                 const Text sid = Text(winrt::to_hstring(route.sessionId));
+                auto publishFallbackIfFailed = [&](const Text& targetSid, const wchar_t* defaultMsg) {
+                    if (auto okVal = response.TryLookup(L"success");
+                        okVal && okVal.ValueType() == JsonValueType::Boolean && !okVal.GetBoolean()) {
+                        const Text expectedId = L"ai_session:" + targetSid;
+                        const Text msg = field(response, L"message");
+                        if (extensionFeedbackId != expectedId || extensionFeedback.empty()) {
+                            extensionFeedbackId = expectedId;
+                            extensionFeedback = msg.empty() ? Text(defaultMsg) : msg;
+                            extensionFeedbackUntil = GetTickCount64() + 2600;
+                            publish(false);
+                            SetEvent(server.wake.value);
+                        }
+                    }
+                };
                 if (route.kind == ai_session::routing::ParsedActionRoute::Kind::Focus) {
                     value.SetNamedValue(L"sessionId", str(sid));
-                    dispatch(L"aiSessionFocus", value, response);
+                    try {
+                        dispatch(L"aiSessionFocus", value, response);
+                        publishFallbackIfFailed(sid, L"目标窗口已关闭或无法跳转");
+                    } catch (const wchar_t* message) {
+                        extensionFeedbackId = L"ai_session:" + sid;
+                        extensionFeedback = message;
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    } catch (...) {
+                        extensionFeedbackId = L"ai_session:" + sid;
+                        extensionFeedback = L"目标窗口已关闭或无法跳转";
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
                 } else {
                     value.SetNamedValue(L"sessionId", str(sid));
                     if (!route.pendingToken.empty()) {
@@ -5123,9 +5172,16 @@ void Model::input() {
                     }
                     try {
                         dispatch(L"aiSessionRespond", value, response);
+                        publishFallbackIfFailed(sid, L"审批操作失败（会话可能已过期或超时）");
                     } catch (const wchar_t* message) {
                         extensionFeedbackId = L"ai_session:" + sid;
                         extensionFeedback = message;
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    } catch (...) {
+                        extensionFeedbackId = L"ai_session:" + sid;
+                        extensionFeedback = L"审批操作失败（会话可能已过期或超时）";
                         extensionFeedbackUntil = GetTickCount64() + 2600;
                         publish(false);
                         SetEvent(server.wake.value);
@@ -5135,7 +5191,33 @@ void Model::input() {
             else if (event.command==L"aiSessionFocus") {
                 if (!event.id.empty()) {
                     value.SetNamedValue(L"sessionId", str(event.id));
-                    dispatch(L"aiSessionFocus", value, response);
+                    try {
+                        dispatch(L"aiSessionFocus", value, response);
+                        if (auto okVal = response.TryLookup(L"success");
+                            okVal && okVal.ValueType() == JsonValueType::Boolean && !okVal.GetBoolean()) {
+                            const Text expectedId = L"ai_session:" + event.id;
+                            const Text msg = field(response, L"message");
+                            if (extensionFeedbackId != expectedId || extensionFeedback.empty()) {
+                                extensionFeedbackId = expectedId;
+                                extensionFeedback = msg.empty() ? Text(L"目标窗口已关闭或无法跳转") : msg;
+                                extensionFeedbackUntil = GetTickCount64() + 2600;
+                                publish(false);
+                                SetEvent(server.wake.value);
+                            }
+                        }
+                    } catch (const wchar_t* message) {
+                        extensionFeedbackId = L"ai_session:" + event.id;
+                        extensionFeedback = message;
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    } catch (...) {
+                        extensionFeedbackId = L"ai_session:" + event.id;
+                        extensionFeedback = L"目标窗口已关闭或无法跳转";
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
                 }
             }
             else if (event.command==L"apiDisplayChoice") {
