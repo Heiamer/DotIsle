@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = REPO_ROOT / "tests"
@@ -143,6 +145,135 @@ class UnifiedGateTests(unittest.TestCase):
         self.assertEqual(args.max_handle_delta, 48)
         self.assertAlmostEqual(args.max_memory_mb_delta, 24.5)
         self.assertTrue(args.skip_fuzz)
+
+    def test_go_linux_test_packages_includes_themes(self) -> None:
+        self.assertIn("./themes", qa_unified_gate.GO_LINUX_TEST_PACKAGES)
+        self.assertEqual(
+            len(qa_unified_gate.GO_LINUX_TEST_PACKAGES),
+            len(set(qa_unified_gate.GO_LINUX_TEST_PACKAGES)),
+        )
+
+    def test_run_unit_stage_orchestrates_python_sdk_and_node_timeline_tests(self) -> None:
+        recorded: list[tuple[str, list[str], Path, dict[str, str] | None]] = []
+
+        def fake_run_step(
+            name: str,
+            cmd: list[str],
+            cwd: Path,
+            timeout_s: float = 300.0,
+            env: dict[str, str] | None = None,
+        ) -> dict[str, Any]:
+            recorded.append((name, list(cmd), cwd, env))
+            return {"name": name, "ok": True, "returncode": 0, "duration_s": 0.01, "detail": "ok"}
+
+        def fake_which(binary: str) -> str | None:
+            if binary == "node":
+                return "/usr/bin/node"
+            if binary == "go":
+                return "/usr/bin/go"
+            return None
+
+        with (
+            mock.patch.object(qa_unified_gate, "_run_subprocess_step", side_effect=fake_run_step),
+            mock.patch.object(qa_unified_gate.shutil, "which", side_effect=fake_which),
+        ):
+            res = qa_unified_gate.run_unit_stage(repo_root=REPO_ROOT, skip_fuzz=True)
+
+        self.assertTrue(res["ok"], msg=str(res))
+        self.assertEqual(res["errors"], [])
+
+        by_name = {name: (cmd, cwd, env) for name, cmd, cwd, env in recorded}
+        self.assertIn("python-unittest", by_name)
+        self.assertIn("python-sdk-unittest", by_name)
+        self.assertIn("node-netease-timeline-test", by_name)
+        self.assertIn("go-unit-tests", by_name)
+
+        sdk_cmd, sdk_cwd, sdk_env = by_name["python-sdk-unittest"]
+        self.assertEqual(
+            sdk_cmd,
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "sdk/python/tests",
+                "-p",
+                "test_*.py",
+                "-v",
+            ],
+        )
+        self.assertEqual(sdk_cwd, REPO_ROOT)
+        self.assertIsNotNone(sdk_env)
+        assert sdk_env is not None
+        first_pythonpath = sdk_env["PYTHONPATH"].split(os.pathsep)[0]
+        self.assertEqual(Path(first_pythonpath).resolve(), (REPO_ROOT / "sdk" / "python").resolve())
+
+        node_cmd, node_cwd, _ = by_name["node-netease-timeline-test"]
+        self.assertEqual(node_cmd, ["/usr/bin/node", "--test", "tests/netease-timeline.test.cjs"])
+        self.assertEqual(node_cwd, REPO_ROOT)
+
+    def test_run_unit_stage_fails_explicitly_when_node_missing(self) -> None:
+        recorded_names: list[str] = []
+
+        def fake_run_step(
+            name: str,
+            cmd: list[str],
+            cwd: Path,
+            timeout_s: float = 300.0,
+            env: dict[str, str] | None = None,
+        ) -> dict[str, Any]:
+            recorded_names.append(name)
+            return {"name": name, "ok": True, "returncode": 0, "duration_s": 0.01, "detail": "ok"}
+
+        def fake_which(binary: str) -> str | None:
+            if binary == "node":
+                return None
+            if binary == "go":
+                return "/usr/bin/go"
+            return None
+
+        with (
+            mock.patch.object(qa_unified_gate, "_run_subprocess_step", side_effect=fake_run_step),
+            mock.patch.object(qa_unified_gate.shutil, "which", side_effect=fake_which),
+        ):
+            res = qa_unified_gate.run_unit_stage(repo_root=REPO_ROOT, skip_fuzz=True)
+
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("node" in err.lower() for err in res["errors"]), msg=str(res["errors"]))
+        self.assertNotIn("node-netease-timeline-test", recorded_names)
+        self.assertIn("python-sdk-unittest", recorded_names)
+
+    def test_run_unit_stage_propagates_sdk_and_node_step_failures(self) -> None:
+        for failing_step in ("python-sdk-unittest", "node-netease-timeline-test"):
+            with self.subTest(failing_step=failing_step):
+                def fake_run_step(
+                    name: str,
+                    cmd: list[str],
+                    cwd: Path,
+                    timeout_s: float = 300.0,
+                    env: dict[str, str] | None = None,
+                    _target: str = failing_step,
+                ) -> dict[str, Any]:
+                    ok = name != _target
+                    return {
+                        "name": name,
+                        "ok": ok,
+                        "returncode": 0 if ok else 1,
+                        "duration_s": 0.01,
+                        "detail": "ok" if ok else "mock failure",
+                    }
+
+                def fake_which(binary: str) -> str | None:
+                    return f"/usr/bin/{binary}" if binary in ("node", "go") else None
+
+                with (
+                    mock.patch.object(qa_unified_gate, "_run_subprocess_step", side_effect=fake_run_step),
+                    mock.patch.object(qa_unified_gate.shutil, "which", side_effect=fake_which),
+                ):
+                    res = qa_unified_gate.run_unit_stage(repo_root=REPO_ROOT, skip_fuzz=True)
+
+                self.assertFalse(res["ok"], msg=f"expected failure when {failing_step} fails")
 
 
 if __name__ == "__main__":
