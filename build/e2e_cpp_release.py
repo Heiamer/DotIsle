@@ -334,7 +334,8 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
                             res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 必须为对象")
                         else:
                             if (
-                                type(inv.get("schemaVersion")) is not int
+                                not isinstance(inv.get("schemaVersion"), int)
+                                or isinstance(inv.get("schemaVersion"), bool)
                                 or inv.get("schemaVersion") != 1
                                 or inv.get("product") != "DotIsle"
                                 or inv.get("version") != version
