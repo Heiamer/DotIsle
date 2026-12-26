@@ -1,7 +1,9 @@
 #include "ai_session.h"
 #include "ai_session_hooks.h"
 #include "ai_session_routing.h"
+#include "json_escape.h"
 #include "pipe_security_win32.h"
+#include "utf8_util.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -331,26 +333,7 @@ std::optional<JsonNode> parseJson(std::string_view text) {
 }
 
 std::string jsonEscape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (unsigned char c : s) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20) {
-                char buf[8]{};
-                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                out += buf;
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
-        }
-    }
-    return out;
+    return island::json_util::jsonEscape(s);
 }
 
 std::optional<int64_t> extractTimestamp(const JsonNode& obj) {
@@ -923,12 +906,7 @@ constexpr LONG kStatusBufferOverflow = static_cast<LONG>(0x80000005UL);
 constexpr ULONG kMaxCommandLineBufferBytes = 128 * 1024;
 
 std::string wideToUtf8Local(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(w);
 }
 
 NtQueryInformationProcessFn loadNtQueryInformationProcess() {

@@ -120,7 +120,6 @@ func (a *App) view60() {
 		pal.BackgroundProminent = pal.Scheme
 	}
 	s := &pal.Scheme
-	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 	_sz := c.Size().Get()
 	w, h := _sz.Width, _sz.Height
 
@@ -137,7 +136,6 @@ func (a *App) view60() {
 	th.DisableAutoDimming = true
 	th.FontSize = 14
 	a.applyTheme(c, th)
-	// TODO(mygo 1.0): .Background(Col(t.canvas)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	c.Root().Style(style.Background(Col(t.canvas)))
 	traceFrame(w, h, a.Page)
 	a.frameNow = c.Now()
@@ -145,13 +143,9 @@ func (a *App) view60() {
 	root := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
 	root.Children(func() {
 		opaqueOpening := a.prepareOpening()
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !opaqueOpening {
-			// TODO(mygo 1.0): .Width(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			page := ui.Box().Key("page-surface-60").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h))
 			page.Children(func() {
-				// TODO(mygo 1.0): .Background(Col(t.canvas)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(t.canvas))).IgnoreInput(true)
 				a.couiDesktopSidebar20(&t, h)
 				a.couiDesktopHeader20(&t, w)
@@ -198,185 +192,6 @@ func (a *App) navSelected60(page int) bool {
 		return a.Page == PageHydration60 || a.Page == PageSedentary60
 	}
 	return a.Page == page
-}
-
-func (a *App) sidebar60(t *tokens60, w, h float32) {
-	// TODO(mygo 1.0): .Background(Col(t.sidebar)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(sidebarW60), style.Height(h), style.Background(Col(t.sidebar))).IgnoreInput(true)
-	// COUI 17 侧边栏与画布之间的柔和 1px 分隔线
-	// TODO(mygo 1.0): .Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(style.Position(style.Absolute), style.Left(sidebarW60-1), style.Top(0), style.Width(1), style.Height(h), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
-
-	// 顶部品牌标识区（支持拖动窗口）
-	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(sidebarW60), style.Height(56)).DragWindow()
-	// TODO(mygo 1.0): .Background(Col(t.blue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(style.Position(style.Absolute), style.Left(18), style.Top(20), style.Width(24), style.Height(24), style.Radius(8), style.Background(Col(t.blue))).IgnoreInput(true).Children(func() {
-		icon60("island", 4, 4, 16, t.onBlue)
-	})
-	heading60("点屿 DotIsle", 50, 21, 15, t.text, 148)
-
-	searchBg := t.inset
-	if t.dark && !t.highContrast {
-		searchBg = t.surface
-	}
-	searchBtn := ui.ButtonBase().Key("sidebar-search-capsule").Style(
-		style.Position(style.Absolute), style.Left(14), style.Top(58), style.Width(sidebarW60-28), style.Height(36), style.Radius(18), style.Cursor(style.CursorPointer),
-		style.Background(Col(searchBg)),
-		style.Hover(style.Background(Col(mix(searchBg, t.text, .05)))),
-		style.Pressed(style.Scale(0.98)),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
-	).Label("搜索功能与设置")
-	searchBtn.OnClick(func() {
-		a.paletteOpen = true
-		a.paletteQuery = ""
-		a.paletteSelected = 0
-		a.Refresh()
-	})
-	searchBtn.Children(func() {
-		icon60("search", 13, 10.5, 15, t.secondary)
-		label60("搜索功能与设置", 34, 9, 12, t.secondary, 400, 108).IgnoreInput(true)
-		rightLabel60("Ctrl+K", sidebarW60-28-56, 9, 44, 12, t.muted, false).IgnoreInput(true)
-	})
-
-	// 核心功能分组（已彻底移除「概览」，原概览功能拆分融入灵动岛与专注待办）
-	label60("核心功能", 22, 108, 12, t.muted, 500, 120)
-	items := []navItem60{
-		{PageIsland60, "灵动岛", "island", ""},
-		{PageFocus60, "专注与待办", "timer", ""},
-	}
-	if a.extensionEnabled(PageWidgets) {
-		items = append(items, navItem60{PageWidgets, "桌面组件", "folder", ""})
-	}
-	items = append(items, navItem60{PageSettings, "系统设置", "settings", ""})
-	y := float32(130)
-	a.navItems60(t, items, y)
-
-	var ext []navItem60
-	for _, extension := range extensions60 {
-		if extension.page == PageWidgets || !a.extensionEnabled(extension.page) {
-			continue
-		}
-		badge := ""
-		if extension.page == PageMail60 && len(a.mail.accounts) > 0 {
-			badge = "已连"
-		}
-		ext = append(ext, navItem60{extension.page, extension.name, extension.icon, badge})
-	}
-	if len(ext) > 0 {
-		y += float32(len(items))*sidebarPitch60 + 10
-		rule60(t, 20, y, sidebarW60-40)
-		label60("扩展模块", 22, y+10, 12, t.muted, 500, 120)
-		a.navItems60(t, ext, y+32)
-	}
-
-	// 侧边栏底部：新手实操教程快捷入口（直击 Issue #30）+ 赞助支持 + 运行状态
-	dotY := h - 26
-	sponsorY := dotY - 46
-	guideY := sponsorY - 44
-
-	guideBtn := ui.ButtonBase().Key("sidebar-gesture-guide").Style(
-		style.Position(style.Absolute), style.Left(14), style.Top(guideY), style.Width(sidebarW60-28), style.Height(36), style.Radius(18), style.Cursor(style.CursorPointer),
-		style.Background(Col(t.rowActive)),
-		style.Hover(style.Background(AlphaCol(t.blue, 0.20))),
-		style.Pressed(style.Scale(0.98)),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
-	).Label("30 秒交互实操教程")
-	guideBtn.OnClick(func() {
-		a.startGestureTutorial()
-		a.Refresh()
-	})
-	guideBtn.Children(func() {
-		icon60("play_arrow", 14, 10, 16, t.blue)
-		label60("30 秒实操教程", 36, 9, 13, t.blue, 600, 118).IgnoreInput(true)
-		rightLabel60("›", sidebarW60-28-24, 9, 12, 13, t.blue, true).IgnoreInput(true)
-	})
-
-	sponsorBtn := ui.ButtonBase().Key("sidebar-sponsor").Style(style.Position(style.Absolute), style.Left(14), style.Top(sponsorY), style.Width(sidebarW60-28), style.Height(36), style.Radius(18), style.Cursor(style.CursorPointer)).Label("赞助支持点屿")
-	sponsorBtn.Style(style.Background(Col(t.surface)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Hover(style.Background(Col(t.hover))), style.Pressed(style.Scale(0.98)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
-	sponsorBtn.OnClick(func() {
-		a.showSponsorDialog = true
-		a.Refresh()
-	})
-	sponsorBtn.Children(func() {
-		heartCol := uint32(0xFF4F7B)
-		if t.highContrast {
-			heartCol = t.red
-		}
-		ui.Box().Style(style.Position(style.Absolute), style.Left(14), style.Top(0), style.Width(18), style.Height(36), style.Justify(style.Center), style.Align(style.Center)).IgnoreInput(true).Children(func() {
-			ui.Text("♥").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(Col(heartCol))).IgnoreInput(true)
-		})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(36), style.Top(0), style.Width(104), style.Height(36), style.Justify(style.Center), style.Align(style.Start)).IgnoreInput(true).Children(func() {
-			ui.Text("赞助支持").Style(style.FontSize(13), style.FontWeight(500), style.TextColor(Col(t.text))).IgnoreInput(true)
-		})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(sidebarW60-28-26), style.Top(0), style.Width(18), style.Height(36), style.Justify(style.Center), style.Align(style.Center)).IgnoreInput(true).Children(func() {
-			ui.Text("›").Style(style.FontSize(13), style.FontWeight(500), style.TextColor(Col(t.muted))).IgnoreInput(true)
-		})
-	})
-
-	// 底部常驻运行状态指示
-	dotColor := t.green
-	statusText := "灵动岛运行中"
-	if !a.Connected {
-		dotColor = t.orange
-		statusText = "等待连接灵动岛"
-	}
-	ui.Box().Style(style.Position(style.Absolute), style.Left(22), style.Top(dotY), style.Width(7), style.Height(7), style.Radius(3.5), style.Background(Col(dotColor))).IgnoreInput(true)
-	label60(statusText, 36, dotY-5, 12, t.secondary, 400, 160)
-}
-
-func (a *App) navItems60(t *tokens60, items []navItem60, y float32) {
-	itemW := sidebarW60 - 28
-	for i, item := range items {
-		item := item
-		top := y + float32(i)*sidebarPitch60
-		selected := a.navSelected60(item.page)
-		// COUI 17 SideNavigationBar 胶囊圆角导航项：选中态采用柔和主色浅底 (containerThemeHalftone) + 主色字标
-		attrs := []style.Attr{
-			style.Position(style.Absolute), style.Left(14), style.Top(top), style.Width(itemW), style.Height(sidebarItemH60), style.Radius(sidebarItemH60 / 2), style.Cursor(style.CursorPointer),
-			style.Pressed(style.Scale(0.98)),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy}),
-		}
-		if selected {
-			attrs = append(attrs, style.Background(Col(t.rowActive)))
-		} else {
-			attrs = append(attrs, style.Background(style.Transparent), style.Hover(style.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
-		}
-		btn := ui.ButtonBase().Style(attrs...).Label(item.label)
-		btn.OnClick(func() {
-			if item.page == PageSettings {
-				a.openSettings(TabRoot)
-			} else {
-				a.navigate(item.page)
-			}
-		})
-		ink := t.text
-		iconInk := t.secondary
-		weight := 500
-		if selected {
-			ink = t.blue
-			iconInk = t.blue
-			weight = 600
-		}
-		btn.Children(func() {
-			icon60(item.icon, 14, (sidebarItemH60-16)/2, 16, iconInk)
-			titleBox := ui.Box().Style(style.Position(style.Absolute), style.Left(38), style.Top(0), style.Width(itemW-82), style.Height(sidebarItemH60), style.Justify(style.Center), style.Align(style.Start)).IgnoreInput(true)
-			titleBox.Children(func() {
-				// TODO(mygo 1.0): .Font(textFamily60(item.label)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .TextColor(Col(ink)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(item.label).Style(style.Font(textFamily60(item.label)), style.FontSize(14), style.FixedLineHeight(18), style.TextColor(Col(ink)), style.FontWeight(style.Weight(
-					weight)), style.SingleLine(true))
-			})
-			if item.badge != "" {
-				tagW := float32(40)
-				tagX := itemW - tagW - 8
-				tagY := (sidebarItemH60 - 22) / 2
-				// TODO(mygo 1.0): .Left(tagX) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(AlphaCol(t.green, t.spec.SemTagBgAlpha())) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(style.Position(style.Absolute), style.Left(tagX), style.Top(tagY), style.Width(tagW), style.Height(22), style.Radius(11), style.Background(AlphaCol(t.green, t.spec.SemTagBgAlpha()))).IgnoreInput(true)
-				centered60(item.badge, tagX, tagY, tagW, 22, 12, t.green, 500).IgnoreInput(true)
-			}
-		})
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -678,16 +493,12 @@ func card60(t *tokens60, x, y, w, h, radius float32) *ui.Element {
 	if radius <= 0 || radius == 14 || radius == 16 || radius == 24 {
 		radius = themes.RadiusCard60
 	}
-	// TODO(mygo 1.0): .Background(Col(t.surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	card := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(radius), style.Background(Col(t.surface)))
 	if t.highContrast {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 		card.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
 	} else {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 		card.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)))
 		if !t.dark && t.spec.HasSurfaceShadow {
-			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
 			card.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: AlphaCol(0x000000, 0.03)}))
 		}
 	}
@@ -737,10 +548,8 @@ func rightLabel60(text string, x, y, w, size float32, rgb uint32, bold bool) *ui
 	size = clampSize60(size)
 	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w))
 	e.Children(func() {
-		// TODO(mygo 1.0): .Font(textFamily60(text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		line := ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(Col(rgb)), style.SingleLine(true), style.Width(style.Fill), style.TextAlign(style.End))
 		if bold {
-			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 			line.Style(style.FontWeight(600))
 		}
 	})
@@ -761,7 +570,6 @@ func labelWeight60(text string, x, y, size float32, rgb uint32, weight int, maxw
 	weight = clampWeight60(weight)
 	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(maxw))
 	e.Children(func() {
-		// TODO(mygo 1.0): .Font(textFamily60(text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(Col(rgb)), style.SingleLine(true), style.FontWeight(style.Weight(
 			weight)))
 	})
@@ -781,7 +589,6 @@ func centeredWeight60(text string, x, y, w, h, size float32, rgb uint32, weight 
 	}
 	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center))
 	e.Children(func() {
-		// TODO(mygo 1.0): .Font(textFamily60(text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(lh), style.TextColor(Col(rgb)), style.FontWeight(style.Weight(
 			weight)), style.SingleLine(true))
 	})
@@ -1030,13 +837,11 @@ func chip60(t *tokens60, text string, x, y, w, h float32, color uint32, fill boo
 		bg = Col(color)
 		ink = t.onBlue
 	}
-	// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(themes.RadiusTag60), style.Background(bg)).IgnoreInput(true)
 	centered60(text, x, y, w, h, 12, ink, 500).IgnoreInput(true)
 }
 
 func rule60(t *tokens60, x, y, w float32) {
-	// TODO(mygo 1.0): .Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(1), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
 }
 
