@@ -273,3 +273,41 @@ func TestSameSnapshotRawIgnoresRenderFrames(t *testing.T) {
 		t.Fatalf("expected ok=false for nil prevRaw, got same=%v ok=%v", same, ok)
 	}
 }
+
+func TestReusedConnectionNeverReplaysMutationOnReplyEOF(t *testing.T) {
+	var mutations atomic.Int64
+	srv := &fakePipeServer{handler: func(req map[string]any, _ int) ([]byte, bool, bool) {
+		if req["command"] == "state" {
+			return []byte("{}\n"), false, false
+		}
+		mutations.Add(1)
+		return nil, true, true // command applied, but reply lost
+	}}
+	client := NewPersistentClient(PersistentClientConfig{Dial: srv.dial, RetryDelay: time.Millisecond})
+	defer client.Close()
+	if _, err := client.Do("state", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do("toggle", nil); err == nil {
+		t.Fatal("expected lost reply")
+	}
+	if got := mutations.Load(); got != 1 {
+		t.Fatalf("applied %d times, want exactly once", got)
+	}
+}
+
+func TestBusyClientReleasesSingleInstancePipe(t *testing.T) {
+	srv := &fakePipeServer{handler: func(map[string]any, int) ([]byte, bool, bool) {
+		return []byte("{}\n"), false, false
+	}}
+	client := NewPersistentClient(PersistentClientConfig{Dial: srv.dial})
+	defer client.Close()
+	for i := 0; i < 13; i++ {
+		if _, err := client.Do("state", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := srv.dials.Load(); got != 2 {
+		t.Fatalf("got %d dials; expected a yield after 12 replies", got)
+	}
+}
