@@ -15,6 +15,7 @@ import (
 	"dotisle/settings/desktop"
 	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
+	"dotisle/settings/localapi"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -261,7 +262,7 @@ func (a *App) logAsyncPanic(r any, stack []byte) {
 // native_sync.rs: timers→Focus, island→Settings tab128, and pageSeen ack.
 func (a *App) applyPendingPage() {
 	page, _ := a.State["pendingPage"].(string)
-	if page == "" {
+	if strings.TrimSpace(page) == "" {
 		a.lastPending = ""
 		return
 	}
@@ -281,75 +282,83 @@ func (a *App) applyPendingPage() {
 	a.lastPending = requestKey
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
-	switch page {
-	case "timers", "focus":
+	target, ok := localapi.ResolvePendingPage(page)
+	if !ok {
+		target = ""
+	}
+	switch target {
+	case localapi.PendingPageFocus:
 		if a.Shell60 {
 			a.navigate(PageFocus60)
 		} else {
 			a.navigate(PageFocus)
 		}
-	case "todos":
+	case localapi.PendingPageTodos:
 		if a.Shell60 {
 			a.todoFilter60 = 0
 			a.navigate(PageFocus60)
 		} else {
 			a.navigate(PageTodos)
 		}
-	case "overview":
+	case localapi.PendingPageOverview:
 		if a.Shell60 {
 			a.navigate(PageOverview60)
 		} else {
 			a.navigate(PageHome)
 		}
-	case "gestureTutorial":
+	case localapi.PendingPageGestureTutorial:
 		a.forceGestureTutorial()
-	case "plugins":
+	case localapi.PendingPagePlugins:
 		a.navigate(PagePlugins)
-	case "extensions":
+	case localapi.PendingPageExtensions:
 		a.openSettings(tabExtensions)
-	case "quota":
+	case localapi.PendingPageQuota:
 		a.navigate(PageQuota60)
-	case "mail":
+	case localapi.PendingPageMail:
 		if a.Shell60 {
 			a.navigate(PageMail60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "calendar":
+	case localapi.PendingPageCalendar:
 		if a.Shell60 {
 			a.navigate(PageCalendar60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "hydration", "water":
+	case localapi.PendingPageHydration:
 		if a.Shell60 {
 			a.navigate(PageHydration60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "sedentary", "stand", "reminders":
+	case localapi.PendingPageSedentary:
 		if a.Shell60 {
 			a.navigate(PageSedentary60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "widgets":
+	case localapi.PendingPageWidgets:
 		a.navigate(PageWidgets)
-	case "notifications":
+	case localapi.PendingPageNotifications:
 		a.navigate(PageNotifications)
-	case "island":
+	case localapi.PendingPageIsland:
 		if a.Shell60 {
 			a.navigate(PageIsland60)
 		} else {
 			a.openSettings(TabIslandFirst)
 		}
-	case "layout":
-		a.openSettings(TabLayoutEditor)
-	case "music", "lyrics":
+	case localapi.PendingPageLayout:
+		if a.Shell60 {
+			a.openUnifiedIslandSetting(TabLayoutEditor)
+		} else {
+			a.openSettings(TabLayoutEditor)
+		}
+	case localapi.PendingPageMusic:
 		a.openSettings(241)
-	case "about", "updates", "update":
+	case localapi.PendingPageAbout:
 		a.openSettings(3)
-	case "settings":
+	case localapi.PendingPageSettings:
 		a.openSettings(TabRoot)
 	default:
 		if a.Shell60 {
