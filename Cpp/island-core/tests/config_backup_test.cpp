@@ -1,3 +1,4 @@
+#include "clipboard_history_core.h"
 #include "config_backup.h"
 #include "pipe_framing.h"
 #include "settings_merge.h"
@@ -2222,18 +2223,29 @@ int main() {
         });
     CHECK(!stallRes, "22. writeAllChunks fails on zero-byte stall");
 
-    // historyOpen resolver: structured sourceId, structured id lookup, legacy string lookup, missing
+    // historyOpen resolver: structured sourceId, appId, ASCII whitespace trimming, whitespace-only rejection, legacy string lookup
     auto lookup = [](std::string_view id) -> std::string {
       if (id == "evt-1") return "App.WeChat";
+      if (id == "evt-ws") return "   \t\r\n  ";
       return {};
     };
-    CHECK(resolveHistoryOpenSource({"evt-1", "App.Direct"}, "", lookup) == "App.Direct",
+    CHECK(resolveHistoryOpenSource({"evt-1", "App.Direct", ""}, "", lookup) == "App.Direct",
           "22. historyOpen prefers explicit sourceId");
-    CHECK(resolveHistoryOpenSource({"evt-1", ""}, "", lookup) == "App.WeChat",
+    CHECK(resolveHistoryOpenSource({"evt-1", "  App.Direct \t\r\n", "App.Fallback"}, "", lookup) == "App.Direct",
+          "22. historyOpen trims ASCII whitespace on sourceId and prefers it over appId");
+    CHECK(resolveHistoryOpenSource({"evt-1", "   ", "  App.ViaAppId \n"}, "", lookup) == "App.ViaAppId",
+          "22. historyOpen falls back to trimmed appId when sourceId is whitespace-only");
+    CHECK(resolveHistoryOpenSource({"evt-1", "", ""}, "", lookup) == "App.WeChat",
           "22. historyOpen resolves sourceId by structured id");
-    CHECK(resolveHistoryOpenSource({"", ""}, "evt-1", lookup) == "App.WeChat",
-          "22. historyOpen backward-compatible bare string id resolves sourceId");
-    CHECK(resolveHistoryOpenSource({"missing", ""}, "", lookup).empty(),
+    CHECK(resolveHistoryOpenSource({"  evt-1\t", " ", "\r\n"}, "", lookup) == "App.WeChat",
+          "22. historyOpen trims ASCII whitespace on structured id");
+    CHECK(resolveHistoryOpenSource({"", "", ""}, "  evt-1 \n", lookup) == "App.WeChat",
+          "22. historyOpen backward-compatible bare string id trims ASCII whitespace");
+    CHECK(resolveHistoryOpenSource({"   ", "\t", "\r\n"}, "  \t\n ", lookup).empty(),
+          "22. historyOpen rejects whitespace-only payload");
+    CHECK(resolveHistoryOpenSource({"evt-ws", "", ""}, "", lookup).empty(),
+          "22. historyOpen rejects whitespace-only lookup result");
+    CHECK(resolveHistoryOpenSource({"missing", "", ""}, "", lookup).empty(),
           "22. historyOpen returns empty for missing source");
   }
 
@@ -2275,8 +2287,130 @@ int main() {
     CHECK(cs.at("Mass").asNumber() == 0.3, "23. Spring.Mass clamped to 0.3");
   }
 
+  // 24. clipboard_history_core imagePath sanitization, resolveExportOptions, and backup re-export image retention
+  {
+    using namespace island::clipboard_core;
+
+    // Valid relative paths
+    CHECK(sanitizeClipboardImagePath("clipboard_images/clip1.png") == "clipboard_images/clip1.png",
+          "24. valid clipboard_images/clip1.png accepted");
+    CHECK(sanitizeClipboardImagePath("clipboard_images\\clip_2.webp") == "clipboard_images/clip_2.webp",
+          "24. backslash normalized to forward slash");
+    CHECK(sanitizeClipboardImagePathWide(L"clipboard_images\\shot-1.png") == L"clipboard_images/shot-1.png",
+          "24. wide path normalized");
+
+    // Unsafe paths must all be rejected
+    const std::vector<std::string> unsafePaths = {
+        "",
+        "clip1.png",
+        "other_dir/clip1.png",
+        "clipboard_images/",
+        "clipboard_images/.",
+        "clipboard_images/..",
+        "clipboard_images/../settings.json",
+        "../clipboard_images/clip1.png",
+        "clipboard_images/sub/clip1.png",
+        "clipboard_images/a..b.png",
+        "/clipboard_images/clip1.png",
+        "\\clipboard_images\\clip1.png",
+        "\\\\server\\share\\clip1.png",
+        "C:/clipboard_images/clip1.png",
+        "C:\\clipboard_images\\clip1.png",
+        "C:clip1.png",
+        "clipboard_images/clip1.png:ads",
+        "clipboard_images/clip\x01.png",
+        "clipboard_images/clip\n.png",
+        " clipboard_images/clip1.png",
+        "clipboard_images/clip1.png ",
+        "clipboard_images/clip1.png.",
+        "clipboard_images/CON.png",
+        "clipboard_images/nul.jpg",
+        "clipboard_images/COM1.png",
+    };
+    for (const auto &bad : unsafePaths) {
+      CHECK(sanitizeClipboardImagePath(bad).empty(),
+            ("24. unsafe imagePath rejected: " + bad).c_str());
+    }
+    CHECK(sanitizeClipboardImagePathWide(L"clipboard_images/../evil.png").empty(),
+          "24. wide traversal rejected");
+    CHECK(sanitizeClipboardImagePathWide(L"C:\\clipboard_images\\a.png").empty(),
+          "24. wide drive letter rejected");
+    CHECK(sanitizeClipboardImagePathWide(L"clipboard_images/a\x07.png").empty(),
+          "24. wide control char rejected");
+
+    // backup::resolveExportOptions truth table
+    {
+      const auto d0 = resolveExportOptions();
+      CHECK(!d0.includeClipboard && !d0.includeClipboardImages,
+            "24. resolveExportOptions defaults to false/false");
+      const auto d1 = resolveExportOptions(true, std::nullopt);
+      CHECK(d1.includeClipboard && d1.includeClipboardImages,
+            "24. includeClipboard=true defaults includeClipboardImages=true");
+      const auto d2 = resolveExportOptions(true, false);
+      CHECK(d2.includeClipboard && !d2.includeClipboardImages,
+            "24. includeClipboard=true with includeClipboardImages=false");
+      const auto d3 = resolveExportOptions(false, true);
+      CHECK(!d3.includeClipboard && !d3.includeClipboardImages,
+            "24. includeClipboard=false forces includeClipboardImages=false");
+    }
+
+    // Backup import -> reload & rewrite clipboard_history.json via clipboard_history_core -> second export preserves image
+    const fs::path srcDir = makeTempDir("reexport_src");
+    const fs::path dstDir = makeTempDir("reexport_dst");
+    writeAll(srcDir / "settings.json", R"({"SettingsTheme":"Dark","ClipboardHistoryEnabled":true})");
+    writeAll(srcDir / "clipboard_history.json", R"([
+      {"id":"cb-img-1","text":"image-caption","pinned":false,"copiedAt":1700000100,"imagePath":"clipboard_images/clip1.png"}
+    ])");
+    const std::string pngBytes("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsample", 22);
+    writeAll(srcDir / "clipboard_images" / "clip1.png", pngBytes);
+
+    const auto opts = resolveExportOptions(true, true);
+    const auto exp1 = exportConfigBackupWithOptions(srcDir, {}, nullptr, opts);
+    CHECK(exp1.success && exp1.clipboardEntryCount == 1u && exp1.clipboardImageCount == 1u,
+          "24. first export includes clipboard entry and image");
+
+    const auto imp = importConfigBackupBytes(dstDir, exp1.json);
+    CHECK(imp.success && imp.clipboardRestoredCount == 1u && imp.clipboardImageRestoredCount == 1u,
+          "24. import restores clipboard entry and image");
+
+    // Simulate ClipboardHistory::load() + new capture + save() preserving sanitized imagePath
+    JsonValue reloadedClip;
+    CHECK(parseJsonStrict(readAll(dstDir / "clipboard_history.json"), reloadedClip) && reloadedClip.isArray(),
+          "24. restored clipboard_history.json parses cleanly");
+    JsonValue::Array rewritten;
+    for (const auto &entry : reloadedClip.asArray()) {
+      JsonValue::Object outObj = entry.asObject();
+      if (auto it = outObj.find("imagePath"); it != outObj.end() && it->second.isString()) {
+        const std::string safeImg = sanitizeClipboardImagePath(it->second.asString());
+        if (!safeImg.empty()) {
+          outObj["imagePath"] = JsonValue(safeImg);
+        } else {
+          outObj.erase(it);
+        }
+      }
+      rewritten.push_back(JsonValue(std::move(outObj)));
+    }
+    JsonValue::Object extraEntry;
+    extraEntry["id"] = JsonValue("cb-new-2");
+    extraEntry["text"] = JsonValue("post-import-text");
+    extraEntry["pinned"] = JsonValue(false);
+    extraEntry["copiedAt"] = JsonValue(1700000200);
+    rewritten.push_back(JsonValue(std::move(extraEntry)));
+    writeAll(dstDir / "clipboard_history.json", serializePrettyJson(JsonValue(std::move(rewritten))));
+
+    const auto exp2 = exportConfigBackupWithOptions(dstDir, {}, nullptr, opts);
+    CHECK(exp2.success && exp2.clipboardEntryCount == 2u && exp2.clipboardImageCount == 1u,
+          "24. second export after clipboard rewrite preserves clipboardImageCount == 1");
+    CHECK(exp2.json.find("clipboard_images/clip1.png") != std::string::npos,
+          "24. second export preserves imagePath reference");
+
+    std::error_code ec;
+    fs::remove_all(srcDir, ec);
+    fs::remove_all(dstDir, ec);
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 5 settings_merge/BOM/write-guard/pipe_framing suites, 23 total).\n");
+    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 6 settings_merge/BOM/write-guard/pipe_framing/clipboard_core suites, 24 total).\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",

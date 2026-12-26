@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -239,6 +240,115 @@ void testSettingsMergePartialAndAliases() {
     ++g_passed;
 }
 
+void testCanonicalBoundsAndStateCImmutability() {
+    // 1. Single-source-of-truth bounds table checks (aligned with Go CanonicalNumericBounds)
+    CHECK(sm::bounds::inRange(180.0, sm::bounds::kCompactWidth));
+    CHECK(sm::bounds::inRange(420.0, sm::bounds::kCompactWidth));
+    CHECK(!sm::bounds::inRange(179.9, sm::bounds::kCompactWidth));
+    CHECK(!sm::bounds::inRange(420.1, sm::bounds::kCompactWidth));
+    CHECK(!sm::bounds::inRange(std::numeric_limits<double>::quiet_NaN(), sm::bounds::kCompactWidth));
+
+    CHECK(sm::bounds::inRange(260.0, sm::bounds::kAutoCompactMaxWidth));
+    CHECK(sm::bounds::inRange(600.0, sm::bounds::kAutoCompactMaxWidth));
+    CHECK(!sm::bounds::inRange(259.9, sm::bounds::kAutoCompactMaxWidth));
+    CHECK(!sm::bounds::inRange(600.1, sm::bounds::kAutoCompactMaxWidth));
+
+    CHECK(sm::bounds::inRange(10.0, sm::bounds::kFontSize));
+    CHECK(sm::bounds::inRange(28.0, sm::bounds::kFontSize));
+    CHECK(!sm::bounds::inRange(9.9, sm::bounds::kFontSize));
+    CHECK(!sm::bounds::inRange(28.1, sm::bounds::kFontSize));
+
+    CHECK(sm::bounds::inRange(20.0, sm::bounds::kIslandOpacity));
+    CHECK(sm::bounds::inRange(100.0, sm::bounds::kIslandOpacity));
+    CHECK(!sm::bounds::inRange(19.9, sm::bounds::kIslandOpacity));
+    CHECK(!sm::bounds::inRange(100.1, sm::bounds::kIslandOpacity));
+
+    CHECK(sm::bounds::inRange(0.05, sm::bounds::kCenterX));
+    CHECK(sm::bounds::inRange(0.95, sm::bounds::kCenterX));
+    CHECK(!sm::bounds::inRange(0.04, sm::bounds::kCenterX));
+    CHECK(!sm::bounds::inRange(0.96, sm::bounds::kCenterX));
+
+    CHECK(sm::bounds::inRange(0.0, sm::bounds::kTopFraction));
+    CHECK(sm::bounds::inRange(0.95, sm::bounds::kTopFraction));
+    CHECK(!sm::bounds::inRange(-0.01, sm::bounds::kTopFraction));
+    CHECK(!sm::bounds::inRange(0.96, sm::bounds::kTopFraction));
+
+    // 2. normalizeSettingsJsonValue clamps low & high values identically to Go
+    bk::JsonValue lowIn;
+    CHECK(bk::parseJsonStrict(
+        R"({"CompactWidth":100,"AutoCompactMaxWidth":100,"FontSize":4,"IslandOpacity":5,"TopFraction":-0.5,"CenterX":0.0})",
+        lowIn, nullptr));
+    const auto lowOut = sm::normalizeSettingsJsonValue(lowIn);
+    CHECK(lowOut.asObject().at("CompactWidth").asNumber() == 180.0);
+    CHECK(lowOut.asObject().at("AutoCompactMaxWidth").asNumber() == 260.0);
+    CHECK(lowOut.asObject().at("FontSize").asNumber() == 10.0);
+    CHECK(lowOut.asObject().at("IslandOpacity").asNumber() == 20.0);
+    CHECK(lowOut.asObject().at("TopFraction").asNumber() == 0.0);
+    CHECK(lowOut.asObject().at("CenterX").asNumber() == 0.05);
+
+    bk::JsonValue highIn;
+    CHECK(bk::parseJsonStrict(
+        R"({"CompactWidth":999,"AutoCompactMaxWidth":999,"FontSize":99,"IslandOpacity":250,"TopFraction":1.5,"CenterX":1.5})",
+        highIn, nullptr));
+    const auto highOut = sm::normalizeSettingsJsonValue(highIn);
+    CHECK(highOut.asObject().at("CompactWidth").asNumber() == 420.0);
+    CHECK(highOut.asObject().at("AutoCompactMaxWidth").asNumber() == 600.0);
+    CHECK(highOut.asObject().at("FontSize").asNumber() == 28.0);
+    CHECK(highOut.asObject().at("IslandOpacity").asNumber() == 100.0);
+    CHECK(highOut.asObject().at("TopFraction").asNumber() == 0.95);
+    CHECK(highOut.asObject().at("CenterX").asNumber() == 0.95);
+
+    // 3. Floating <-> dragToSideDock / dockMode="Side" mutual exclusion
+    bk::JsonValue sideConflict;
+    CHECK(bk::parseJsonStrict(R"({"dockMode":"Side","Floating":true,"dragToSideDock":false})", sideConflict, nullptr));
+    const auto sideNorm = sm::normalizeSettingsJsonValue(sideConflict);
+    CHECK(sideNorm.asObject().at("Floating").asBool() == false);
+    CHECK(sideNorm.asObject().at("dragToSideDock").asBool() == true);
+
+    bk::JsonValue floatConflict;
+    CHECK(bk::parseJsonStrict(R"({"dockMode":"Top","Floating":true,"dragToSideDock":true})", floatConflict, nullptr));
+    const auto floatNorm = sm::normalizeSettingsJsonValue(floatConflict);
+    CHECK(floatNorm.asObject().at("Floating").asBool() == true);
+    CHECK(floatNorm.asObject().at("dragToSideDock").asBool() == false);
+
+    // 4. State A (empty), State B (legacy upgrade), State C (corrupt JSON / null SHA-256 immutability)
+    const auto stateA = sm::normalizeSettingsJsonValue(bk::JsonValue(bk::JsonValue::Object{}));
+    CHECK(stateA.asObject().at("CompactWidth").asNumber() == 260.0);
+    CHECK(sm::canPersistSettings(false, true));
+
+    bk::JsonValue stateBIn;
+    CHECK(bk::parseJsonStrict(R"({"SettingsTheme":"Dark","CompactWidth":315,"MotionRadius":20,"WaterMl":500})", stateBIn, nullptr));
+    const auto stateB = sm::normalizeSettingsJsonValue(stateBIn);
+    CHECK(stateB.asObject().at("SettingsTheme").asString() == "Dark");
+    CHECK(stateB.asObject().at("CompactWidth").asNumber() == 315.0);
+    CHECK(stateB.asObject().at("WaterMl").asNumber() == 500.0);
+    CHECK(stateB.asObject().at("Motion").asObject().at("Radius").asNumber() == 20.0);
+    CHECK(stateB.asObject().count("MotionRadius") == 0u);
+
+    const auto root = makeTempDir("state_c_settings");
+    const auto settingsPath = root / "settings.json";
+    const std::string corruptPayload = "{\"SettingsTheme\":\"Dark\",\"CompactWidth\":320";
+    writeBytes(settingsPath, std::vector<uint8_t>(corruptPayload.begin(), corruptPayload.end()));
+    const std::string beforeSha = bk::sha256Hex(corruptPayload);
+
+    bk::JsonValue parsedCorrupt;
+    const bool parsedOk = bk::parseJsonStrict(sm::stripUtf8Bom(corruptPayload), parsedCorrupt, nullptr);
+    CHECK(!parsedOk);
+    CHECK(!sm::canPersistSettings(true, true));
+    const auto diskBytes = readBytes(settingsPath);
+    const std::string afterSha = bk::sha256Hex(std::string(diskBytes.begin(), diskBytes.end()));
+    CHECK(beforeSha == afterSha);
+
+    // Literal null root must also be rejected as non-object
+    bk::JsonValue nullVal;
+    CHECK(bk::parseJsonStrict("null", nullVal, nullptr));
+    CHECK(!nullVal.isObject());
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    ++g_passed;
+}
+
 #ifdef _WIN32
 
 void testWindowsModelIpcParityAndDockSync() {
@@ -433,6 +543,47 @@ void testWindowsModelIpcParityAndDockSync() {
             CHECK(afterRemove.GetNamedValue(L"desktopWidgetError").ValueType() == JsonValueType::Null);
         }
 
+        // 7. Runtime IPC update bounds match canonical settings_merge::bounds table
+        {
+            auto expectUpdate = [&](const wchar_t* key, double val, bool wantSuccess) {
+                Object payload;
+                payload.SetNamedValue(L"key", str(key));
+                payload.SetNamedValue(L"value", num(val));
+                Object resp;
+                bool ok = true;
+                try {
+                    model.dispatch(L"update", payload, resp);
+                } catch (...) {
+                    ok = false;
+                }
+                CHECK(ok == wantSuccess);
+            };
+            expectUpdate(L"CompactWidth", 180.0, true);
+            expectUpdate(L"CompactWidth", 420.0, true);
+            expectUpdate(L"CompactWidth", 179.0, false);
+            expectUpdate(L"CompactWidth", 421.0, false);
+            expectUpdate(L"AutoCompactMaxWidth", 260.0, true);
+            expectUpdate(L"AutoCompactMaxWidth", 600.0, true);
+            expectUpdate(L"AutoCompactMaxWidth", 259.0, false);
+            expectUpdate(L"AutoCompactMaxWidth", 601.0, false);
+            expectUpdate(L"FontSize", 10.0, true);
+            expectUpdate(L"FontSize", 28.0, true);
+            expectUpdate(L"FontSize", 9.0, false);
+            expectUpdate(L"FontSize", 29.0, false);
+            expectUpdate(L"IslandOpacity", 20.0, true);
+            expectUpdate(L"IslandOpacity", 100.0, true);
+            expectUpdate(L"IslandOpacity", 19.0, false);
+            expectUpdate(L"IslandOpacity", 101.0, false);
+            expectUpdate(L"CenterX", 0.05, true);
+            expectUpdate(L"CenterX", 0.95, true);
+            expectUpdate(L"CenterX", 0.04, false);
+            expectUpdate(L"CenterX", 0.96, false);
+            expectUpdate(L"TopFraction", 0.0, true);
+            expectUpdate(L"TopFraction", 0.95, true);
+            expectUpdate(L"TopFraction", -0.01, false);
+            expectUpdate(L"TopFraction", 0.96, false);
+        }
+
         model.shutdown();
     }
 
@@ -452,6 +603,7 @@ int main() {
 #endif
     testModuleManagementPeAndLifecycle();
     testSettingsMergePartialAndAliases();
+    testCanonicalBoundsAndStateCImmutability();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
     winrt::uninit_apartment();

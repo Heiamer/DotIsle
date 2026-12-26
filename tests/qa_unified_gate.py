@@ -1,7 +1,7 @@
 """DotIsle 5.6.4 统一本地 / CI 验证门禁脚本。
 
 整合四阶段闭环校验，一条命令串联：
-1. `unit`：Python 单元测试、Go `-race` 单元测试与短时 Fuzz 烟测、可选 CMake CTest；
+1. `unit`：Python 单元测试、Python SDK 单元测试、Node 歌词时间轴单测、Go `-race` 单元测试与短时 Fuzz 烟测、可选 CMake CTest；
 2. `e2e`：调用 `tests/qa_process_e2e.py` 执行 `clean_install` / `upgrade` / `corrupted` 三态实机校验；
 3. `soak`：针对 `LyricIsland.exe` 执行多轮重复 IPC 稳定性压测，采样进程句柄数与 WorkingSet 内存增长；
 4. `cross_ipc`：验证 `LyricIsland.exe` 与独立 Go 进程（`pipeprobe` / `settings-center`）通过隔离命名管道的跨进程双向状态同步。
@@ -43,6 +43,7 @@ GO_LINUX_TEST_PACKAGES = [
     "./prefs",
     "./localapi",
     "./consent",
+    "./themes",
     "./cmd/mygo-patch",
 ]
 
@@ -268,12 +269,19 @@ class GoPipeProbeTransport:
         return parsed
 
 
-def _run_subprocess_step(name: str, cmd: list[str], cwd: Path, timeout_s: float = 300.0) -> dict[str, Any]:
+def _run_subprocess_step(
+    name: str,
+    cmd: list[str],
+    cwd: Path,
+    timeout_s: float = 300.0,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
     start = time.monotonic()
     try:
         proc = subprocess.run(
             cmd,
             cwd=str(cwd),
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -328,6 +336,50 @@ def run_unit_stage(
         timeout_s=300.0,
     )
     steps.append(py_step)
+
+    # 1.1 Python SDK 单元测试（通过 PYTHONPATH=sdk/python 执行 sdk/python/tests）
+    sdk_python_dir = repo_root / "sdk" / "python"
+    sdk_env = dict(os.environ)
+    existing_pythonpath = sdk_env.get("PYTHONPATH", "")
+    sdk_env["PYTHONPATH"] = (
+        f"{sdk_python_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(sdk_python_dir)
+    )
+    sdk_cmd = [
+        sys.executable,
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "sdk/python/tests",
+        "-p",
+        "test_*.py",
+        "-v",
+    ]
+    steps.append(
+        _run_subprocess_step(
+            "python-sdk-unittest",
+            sdk_cmd,
+            cwd=repo_root,
+            timeout_s=120.0,
+            env=sdk_env,
+        )
+    )
+
+    # 1.2 Node 歌词时间轴单测（测试文件存在时强制校验 node 可用，缺失时明确报错不静默跳过）
+    netease_timeline_test = repo_root / "tests" / "netease-timeline.test.cjs"
+    if netease_timeline_test.is_file():
+        node_bin = shutil.which("node")
+        if node_bin is None:
+            errors.append("未找到 node 可执行文件，无法执行 tests/netease-timeline.test.cjs 歌词时间轴单测")
+        else:
+            steps.append(
+                _run_subprocess_step(
+                    "node-netease-timeline-test",
+                    [node_bin, "--test", "tests/netease-timeline.test.cjs"],
+                    cwd=repo_root,
+                    timeout_s=120.0,
+                )
+            )
 
     # 2. Go 单元测试与短时 Fuzz 烟测
     go_dir = repo_root / "Go" / "settings-center"
