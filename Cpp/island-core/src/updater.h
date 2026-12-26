@@ -20,6 +20,7 @@ public:
     ~UpdaterService();
 
     void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {});
+    bool reloadPersistedState();
     Object snapshot() const;
     uint64_t snapshotRevision() const noexcept { return stateRev.load(std::memory_order_acquire); }
     bool transferring() const;
@@ -65,6 +66,7 @@ private:
     mutable std::mutex mu;
     State st;
     Path dataDir;
+    std::wstring persistedStateError;
     std::wstring testEndpoint;
     std::function<void()> onChanged;
     std::atomic<bool> cancelFlag{false};

@@ -100,24 +100,50 @@ bool writeAllChunks(std::string_view payload, ChunkWriter &&chunkWriter,
 }
 
 struct HistoryOpenRequest {
-  std::string id;
-  std::string sourceId;
+  std::string id{};
+  std::string sourceId{};
+  std::string appId{};
 };
+
+inline std::string_view trimAsciiWhitespace(std::string_view sv) noexcept {
+  auto isAsciiWs = [](unsigned char ch) noexcept {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' ||
+           ch == '\f';
+  };
+  while (!sv.empty() && isAsciiWs(static_cast<unsigned char>(sv.front()))) {
+    sv.remove_prefix(1);
+  }
+  while (!sv.empty() && isAsciiWs(static_cast<unsigned char>(sv.back()))) {
+    sv.remove_suffix(1);
+  }
+  return sv;
+}
 
 // Pure C++23 resolver for `historyOpen`: supports structured object payload
 // (`id`, `sourceId`, `appId`) as well as backward-compatible bare string ID.
-// If `sourceId` is missing, falls back to looking up the history entry by `id`.
+// Trims ASCII whitespace on all inputs and rejects whitespace-only payloads.
+// Priority: `sourceId` > `appId` > lookup by `id` (or `legacyStringId`).
 template <typename HistoryLookup>
 std::string resolveHistoryOpenSource(const HistoryOpenRequest &req,
                                      std::string_view legacyStringId,
                                      HistoryLookup &&lookupSourceById) {
-  if (!req.sourceId.empty()) {
-    return req.sourceId;
+  if (const std::string_view src = trimAsciiWhitespace(req.sourceId);
+      !src.empty()) {
+    return std::string(src);
   }
+  if (const std::string_view app = trimAsciiWhitespace(req.appId);
+      !app.empty()) {
+    return std::string(app);
+  }
+  const std::string_view trimmedId = trimAsciiWhitespace(req.id);
   const std::string_view effectiveId =
-      !req.id.empty() ? std::string_view(req.id) : legacyStringId;
+      !trimmedId.empty() ? trimmedId : trimAsciiWhitespace(legacyStringId);
   if (!effectiveId.empty()) {
-    return lookupSourceById(effectiveId);
+    const std::string lookedUp = lookupSourceById(effectiveId);
+    const std::string_view trimmedLookedUp = trimAsciiWhitespace(lookedUp);
+    if (!trimmedLookedUp.empty()) {
+      return std::string(trimmedLookedUp);
+    }
   }
   return {};
 }

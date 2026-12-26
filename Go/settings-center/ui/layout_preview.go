@@ -27,7 +27,10 @@ type layoutPreviewKey struct {
 }
 
 func (a *App) onLayoutEditor() bool {
-	return a.Page == PageSettings && a.SettingsTab == TabLayoutEditor
+	if a.Page == PageSettings && a.SettingsTab == TabLayoutEditor {
+		return true
+	}
+	return a.Shell60 && a.Page == PageIsland60 && a.islandBaseTab == 4
 }
 
 func (a *App) clearLayoutPreviewBitmap() {

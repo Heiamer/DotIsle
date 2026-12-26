@@ -115,9 +115,36 @@ int main() {
     std::string afterBytes((std::istreambuf_iterator<char>(verifyCorrupt)), std::istreambuf_iterator<char>());
     expect(afterBytes == corruptPayload, "corrupted clipboard_history.json preserved byte-for-byte");
 
+    // 5. imagePath preserved across load/record/persist and unsafe paths stripped
+    Path imgDir = makeTempDir(L"imgpath");
+    {
+        std::ofstream(imgDir / L"clipboard_history.json", std::ios::binary) << R"([
+            {"id":"cb-img-ok","text":"has-safe-image","pinned":false,"copiedAt":1700000100,"imagePath":"clipboard_images\\clip1.png"},
+            {"id":"cb-img-bad","text":"has-evil-image","pinned":false,"copiedAt":1700000090,"imagePath":"../settings.json"}
+        ])";
+    }
+    ClipboardHistory withImg;
+    withImg.load(imgDir, 20, 4096, true);
+    expect(withImg.items().size() == 2, "loaded both entries with imagePath");
+    expect(withImg.items()[0].imagePath == L"clipboard_images/clip1.png", "valid imagePath normalized and retained");
+    expect(withImg.items()[1].imagePath.empty(), "unsafe traversal imagePath stripped on load");
+    auto rNew = withImg.recordText(L"after-image-load");
+    expect(rNew.captured, "new text capture triggers persist");
+    ClipboardHistory reloadedImg;
+    reloadedImg.load(imgDir, 20, 4096, true);
+    bool foundSafeImg = false;
+    for (const auto& item : reloadedImg.items()) {
+        if (item.id == L"cb-img-ok" && item.imagePath == L"clipboard_images/clip1.png") {
+            foundSafeImg = true;
+        }
+        expect(item.imagePath.find(L"..") == Text::npos, "no traversal imagePath persisted");
+    }
+    expect(foundSafeImg, "valid imagePath survives persist and reload");
+
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::remove_all(corruptDir, ec);
+    std::filesystem::remove_all(imgDir, ec);
     CoUninitialize();
     std::printf("clipboard_history_test: ALL PASS\n");
     return 0;
