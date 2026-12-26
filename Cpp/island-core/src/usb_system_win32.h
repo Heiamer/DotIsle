@@ -4,6 +4,10 @@
 
 namespace island::usb_system {
 
+// Queries the real Windows system/windows/boot/app drive letters so callers
+// never rely on an empty/default SystemDriveContext.
+SystemDriveContext querySystemDriveContextWin32();
+
 // Returns a Win32-backed UsbActionDispatcher (real CM_Request_Device_EjectW /
 // IOCTL_STORAGE_EJECT_MEDIA / ShellExecuteW).
 UsbActionDispatcher makeWin32UsbDispatcher();

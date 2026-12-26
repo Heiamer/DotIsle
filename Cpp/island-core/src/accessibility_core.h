@@ -21,6 +21,58 @@ inline constexpr float kSatelliteRadiusDip = 21.f;
 inline constexpr float kExpandedHeightThresholdDip = 154.f;
 inline constexpr float kHiddenStripWidthDip = 72.f;
 inline constexpr float kHiddenStripHeightDip = 13.f;
+inline constexpr float kNoticeActionWidthDip = 54.f;
+
+enum class NoticeHitZone : uint8_t {
+    None = 0,
+    Primary = 1,
+    Eject = 2,
+    Dismiss = 3,
+};
+
+struct NoticeHotzones {
+    Box primary{};
+    Box eject{};
+    Box dismiss{};
+    bool hasEject = false;
+};
+
+// 通知/移动磁盘提醒卡片的单一事实来源无重叠几何切分：
+// - 最右侧最多 54 DIP 严格归属关闭按钮（dismiss），绝不被弹出动作劫持；
+// - 启用安全弹出（hasEject）时，紧邻 dismiss 左侧分配最多 54 DIP 作为弹出热区（eject）；
+// - 剩余左侧区域归属主动作热区（primary），三者严格相邻且零重叠。
+[[nodiscard]] inline NoticeHotzones computeNoticeHotzones(
+    float frameWidthDip,
+    float frameHeightDip,
+    bool hasEject) noexcept {
+    NoticeHotzones out{};
+    out.hasEject = hasEject;
+    const float w = std::max(0.f, frameWidthDip);
+    const float h = std::max(0.f, frameHeightDip);
+    const float dismissW = std::min(kNoticeActionWidthDip, w);
+    const float dismissX = w - dismissW;
+    const float ejectW = hasEject ? std::min(kNoticeActionWidthDip, dismissX) : 0.f;
+    const float ejectX = dismissX - ejectW;
+    const float primaryW = ejectX;
+
+    out.primary = {0.f, 0.f, primaryW, h};
+    out.eject = {ejectX, 0.f, ejectW, h};
+    out.dismiss = {dismissX, 0.f, dismissW, h};
+    return out;
+}
+
+[[nodiscard]] inline NoticeHitZone hitTestNoticeHotzones(
+    const NoticeHotzones& zones,
+    float xDip,
+    float yDip) noexcept {
+    auto contains = [](const Box& b, float x, float y) noexcept {
+        return b.width > 0.f && b.height > 0.f && b.contains(x, y);
+    };
+    if (contains(zones.dismiss, xDip, yDip)) return NoticeHitZone::Dismiss;
+    if (zones.hasEject && contains(zones.eject, xDip, yDip)) return NoticeHitZone::Eject;
+    if (contains(zones.primary, xDip, yDip)) return NoticeHitZone::Primary;
+    return NoticeHitZone::None;
+}
 
 struct RectD {
     double left = 0.0;
@@ -159,6 +211,7 @@ struct IslandAccessibilitySnapshot {
     float dpiScale = 1.f;
     double windowScreenLeft = 0.0;
     double windowScreenTop = 0.0;
+    usb_system::SystemDriveContext systemDriveContext{};
 };
 
 namespace detail {
@@ -387,7 +440,8 @@ inline void buildNoticeNodes(SemanticTree& tree, const IslandAccessibilitySnapsh
     const std::wstring summary = cardSummaryText(snap);
     const bool otp = isOtpNotice(card);
     const auto volumeBinding = usb_system::resolveVolumeNoticeActions(
-        card.device == DeviceKind::volume, card.running, card.id, card.detail);
+        card.device == DeviceKind::volume, card.running, card.id, card.detail, snap.systemDriveContext);
+    const auto zones = computeNoticeHotzones(snap.frameWidthDip, snap.frameHeightDip, volumeBinding.canEject);
 
     SemanticNode primary;
     primary.automationId = L"dotisle.notice.activate";
@@ -396,26 +450,23 @@ inline void buildNoticeNodes(SemanticTree& tree, const IslandAccessibilitySnapsh
                                                 : (L"查看通知：" + summary));
     primary.helpText = card.detail;
     primary.controlType = ControlType::Button;
-    primary.bounds = toScreenRectFromFrame(
-        snap,
-        {0.f, 0.f, std::max(40.f, snap.frameWidthDip - 54.f), snap.frameHeightDip});
+    primary.bounds = toScreenRectFromFrame(snap, zones.primary);
     primary.actionKind = NodeActionKind::NoticeActivate;
     primary.control = Control::surface;
     primary.actionParam = volumeBinding.canOpen ? volumeBinding.driveRoot : std::wstring{};
-    primary.enabled = true;
-    primary.focusable = true;
-    primary.invokable = true;
+    primary.enabled = zones.primary.width > 0.f;
+    primary.offscreen = zones.primary.width <= 0.f;
+    primary.focusable = zones.primary.width > 0.f;
+    primary.invokable = zones.primary.width > 0.f;
     appendNode(tree, std::move(primary));
 
-    if (volumeBinding.canEject) {
+    if (volumeBinding.canEject && zones.eject.width > 0.f) {
         SemanticNode eject;
         eject.automationId = L"dotisle.notice.eject";
         eject.name = L"安全弹出移动磁盘 " + volumeBinding.driveRoot;
         eject.helpText = card.detail;
         eject.controlType = ControlType::Button;
-        eject.bounds = toScreenRectFromFrame(
-            snap,
-            {std::max(0.f, snap.frameWidthDip - 108.f), 0.f, std::min(54.f, snap.frameWidthDip), snap.frameHeightDip});
+        eject.bounds = toScreenRectFromFrame(snap, zones.eject);
         eject.actionKind = NodeActionKind::NoticeEject;
         eject.control = Control::auxiliary;
         eject.actionParam = volumeBinding.driveRoot;
@@ -429,14 +480,13 @@ inline void buildNoticeNodes(SemanticTree& tree, const IslandAccessibilitySnapsh
     dismiss.automationId = L"dotisle.notice.dismiss";
     dismiss.name = L"关闭通知";
     dismiss.controlType = ControlType::Button;
-    dismiss.bounds = toScreenRectFromFrame(
-        snap,
-        {std::max(0.f, snap.frameWidthDip - 54.f), 0.f, std::min(54.f, snap.frameWidthDip), snap.frameHeightDip});
+    dismiss.bounds = toScreenRectFromFrame(snap, zones.dismiss);
     dismiss.actionKind = NodeActionKind::NoticeDismiss;
     dismiss.control = Control::close;
-    dismiss.enabled = true;
-    dismiss.focusable = true;
-    dismiss.invokable = true;
+    dismiss.enabled = zones.dismiss.width > 0.f;
+    dismiss.offscreen = zones.dismiss.width <= 0.f;
+    dismiss.focusable = zones.dismiss.width > 0.f;
+    dismiss.invokable = zones.dismiss.width > 0.f;
     appendNode(tree, std::move(dismiss));
 }
 

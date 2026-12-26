@@ -42,9 +42,39 @@ void testVerificationCodeDequeueAndUiaChain() {
     CHECK(extractVerificationCodeCore(L"【点屿】您的登录验证码为 482910，5分钟内有效") == L"482910");
     CHECK(extractVerificationCodeCore(L"Security OTP code: 7391") == L"7391");
     CHECK(extractVerificationCodeCore(L"动态码 12345678 请勿泄露") == L"12345678");
+    CHECK(extractVerificationCodeCore(L"Your passcode is 619042") == L"619042");
+    CHECK(extractVerificationCodeCore(L"482910 is your GitHub verification code. Valid for 10 minutes.") == L"482910");
     CHECK(extractVerificationCodeCore(L"今天 10:30 开产品评审会，会议室 302") == L"");
     CHECK(extractVerificationCodeCore(L"您的验证码 123 太短无效") == L"");
     CHECK(extractVerificationCodeCore(L"") == L"");
+
+    // 1b. 严格 ASCII 词边界负向测试：禁止英文子串误触发（shipping/shopping/vscode/hotspot/potpie）
+    CHECK(extractVerificationCodeCore(L"Your shipping order 20261226 has arrived") == L"");
+    CHECK(extractVerificationCodeCore(L"Weekend shopping deals up to 5000 points") == L"");
+    CHECK(extractVerificationCodeCore(L"VSCode 1.96.2026 update ready, build 884210") == L"");
+    CHECK(extractVerificationCodeCore(L"Personal hotspot connected: port 8080") == L"");
+    CHECK(extractVerificationCodeCore(L"Fresh potpie order #991234 is ready") == L"");
+    CHECK(!containsAsciiWordIgnoreCase(L"shipping", L"pin"));
+    CHECK(!containsAsciiWordIgnoreCase(L"shopping", L"pin"));
+    CHECK(!containsAsciiWordIgnoreCase(L"vscode", L"code"));
+    CHECK(!containsAsciiWordIgnoreCase(L"potpie", L"otp"));
+    CHECK(containsAsciiWordIgnoreCase(L"Your PIN: 4829", L"pin"));
+    CHECK(containsAsciiWordIgnoreCase(L"您的code是123456", L"code"));
+
+    // 1c. 真实银行短信与多数字混合短信：排除年份、银行卡尾号、金额与客服/通道号，精准取提示词邻近验证码
+    CHECK(extractVerificationCodeCore(
+              L"【招商银行】您尾号1234的储蓄卡于2026年12月26日申请快捷支付，验证码为 839201，5分钟内有效，如有疑问请致电95555。") == L"839201");
+    CHECK(extractVerificationCodeCore(
+              L"2026-12-26 【建设银行】尾号6789账户动态验证码：504912（通道号10698000）") == L"504912");
+    CHECK(extractVerificationCodeCore(
+              L"【工商银行】2026/12/26 尾号8812支出¥1280，如确认交易请输入校验码 947302，客服热线95588") == L"947302");
+    CHECK(extractVerificationCodeCore(
+              L"Your card ending in 4321 was charged $2500 on 2026-12-26. Enter OTP: 771905. Support: 80012345.") == L"771905");
+    // 仅有银行卡尾号、年份、金额、客服号而无真实验证码时，必须返回空字符串
+    CHECK(extractVerificationCodeCore(
+              L"【中国银行】您尾号4321的账户2026/12/26消费1280元，如非本人操作请致电95566，本次交易无需验证码。") == L"");
+    CHECK(extractVerificationCodeCore(
+              L"您的验证码已过期，请重新获取。订单号12345678，客服热线95588") == L"");
 
     // 2. 出队字段映射：严禁将已提取验证码覆写为当前时间
     CHECK(resolveDequeuedNoticeValue(L"482910", L"10:25") == L"482910");
@@ -264,43 +294,113 @@ void testVolumeNoticeCardActionBinding() {
     const auto sysDisk = resolveVolumeNoticeActions(true, true, L"volume:C:\\", L"Windows (C:\\)");
     CHECK(sysDisk.canOpen && !sysDisk.canEject);
 
+    // 非 C: 真实系统盘/安装盘上下文保护：Windows 装在 D:、应用装在 F: 时均禁止弹出
+    SystemDriveContext customSysCtx{};
+    customSysCtx.systemDrive = 'D';
+    customSysCtx.windowsDrive = 'D';
+    customSysCtx.bootDrive = 'G';
+    customSysCtx.appDrive = 'F';
+    CHECK(resolveVolumeNoticeActions(true, true, L"volume:D:\\", L"System (D:\\)", customSysCtx).canOpen);
+    CHECK(!resolveVolumeNoticeActions(true, true, L"volume:D:\\", L"System (D:\\)", customSysCtx).canEject);
+    CHECK(!resolveVolumeNoticeActions(true, true, L"volume:F:\\", L"AppDisk (F:\\)", customSysCtx).canEject);
+    CHECK(!resolveVolumeNoticeActions(true, true, L"volume:G:\\", L"BootDisk (G:\\)", customSysCtx).canEject);
+    CHECK(resolveVolumeNoticeActions(true, true, L"volume:E:\\", L"MyUSB (E:\\)", customSysCtx).canEject);
+
     const auto disconnected = resolveVolumeNoticeActions(true, false, L"volume:E:\\", L"MyUSB (E:\\)");
     CHECK(!disconnected.canOpen && !disconnected.canEject);
 
     const auto notVolume = resolveVolumeNoticeActions(false, true, L"volume:E:\\", L"MyUSB (E:\\)");
     CHECK(!notVolume.canOpen && !notVolume.canEject);
 
-    // 4. UIA 语义树验证：已连接移动磁盘暴露打开 + 安全弹出节点
-    island::Activity volCard;
-    volCard.card = island::Card::notice;
-    volCard.device = island::DeviceKind::volume;
-    volCard.id = L"volume:E:\\";
-    volCard.title = L"移动磁盘";
-    volCard.detail = L"MyUSB (E:\\)";
-    volCard.value = L"已连接";
-    volCard.running = true;
-    volCard.primary = L"usbOpen";
-    volCard.auxiliary = L"usbEject";
+    // 4. 单一事实来源几何热区与 UIA 边界 100% 一致、零重叠且最右侧 54 DIP 严格为关闭按钮
+    {
+        using namespace island::accessibility;
+        auto rectsOverlap = [](const RectD& a, const RectD& b) {
+            if (a.empty() || b.empty()) return false;
+            return a.left < b.left + b.width && b.left < a.left + a.width &&
+                   a.top < b.top + b.height && b.top < a.top + a.height;
+        };
 
-    island::accessibility::IslandAccessibilitySnapshot snap{};
-    snap.activity = std::make_shared<island::Activity>(volCard);
-    snap.visible = true;
-    snap.frameWidthDip = 292.f;
-    snap.frameHeightDip = 52.f;
-    const auto tree = island::accessibility::buildSemanticTree(snap);
-    const auto* openNode = tree.findByAutomationId(L"dotisle.notice.activate");
-    const auto* ejectNode = tree.findByAutomationId(L"dotisle.notice.eject");
-    CHECK(openNode != nullptr && openNode->name == L"打开移动磁盘 E:\\" && openNode->actionParam == L"E:\\");
-    CHECK(ejectNode != nullptr && ejectNode->name == L"安全弹出移动磁盘 E:\\" &&
-          ejectNode->actionKind == island::accessibility::NodeActionKind::NoticeEject &&
-          ejectNode->actionParam == L"E:\\");
+        // 4a. 常规宽度（292 x 52）带弹出按钮：primary=[0,184), eject=[184,238), dismiss=[238,292)
+        const auto zones = computeNoticeHotzones(292.f, 52.f, true);
+        CHECK(zones.primary.left == 0.f && zones.primary.width == 184.f);
+        CHECK(zones.eject.left == 184.f && zones.eject.width == 54.f);
+        CHECK(zones.dismiss.left == 238.f && zones.dismiss.width == 54.f);
+        CHECK(hitTestNoticeHotzones(zones, 10.f, 26.f) == NoticeHitZone::Primary);
+        CHECK(hitTestNoticeHotzones(zones, 183.5f, 26.f) == NoticeHitZone::Primary);
+        CHECK(hitTestNoticeHotzones(zones, 184.f, 26.f) == NoticeHitZone::Eject);
+        CHECK(hitTestNoticeHotzones(zones, 237.5f, 26.f) == NoticeHitZone::Eject);
+        // 最右侧 54 DIP 严格为 Dismiss，绝不误触发 Eject
+        CHECK(hitTestNoticeHotzones(zones, 238.f, 26.f) == NoticeHitZone::Dismiss);
+        CHECK(hitTestNoticeHotzones(zones, 291.5f, 26.f) == NoticeHitZone::Dismiss);
 
-    // 断开连接时不暴露安全弹出节点
-    volCard.running = false;
-    volCard.value = L"已断开";
-    snap.activity = std::make_shared<island::Activity>(volCard);
-    const auto discTree = island::accessibility::buildSemanticTree(snap);
-    CHECK(discTree.findByAutomationId(L"dotisle.notice.eject") == nullptr);
+        // 4b. 窄宽度边界（90 DIP 与 40 DIP）：零重叠且最右侧优先保障关闭按钮
+        const auto narrow90 = computeNoticeHotzones(90.f, 44.f, true);
+        CHECK(narrow90.primary.width == 0.f);
+        CHECK(narrow90.eject.left == 0.f && narrow90.eject.width == 36.f);
+        CHECK(narrow90.dismiss.left == 36.f && narrow90.dismiss.width == 54.f);
+        CHECK(hitTestNoticeHotzones(narrow90, 35.5f, 20.f) == NoticeHitZone::Eject);
+        CHECK(hitTestNoticeHotzones(narrow90, 36.f, 20.f) == NoticeHitZone::Dismiss);
+
+        const auto narrow40 = computeNoticeHotzones(40.f, 44.f, true);
+        CHECK(narrow40.primary.width == 0.f && narrow40.eject.width == 0.f);
+        CHECK(narrow40.dismiss.left == 0.f && narrow40.dismiss.width == 40.f);
+        CHECK(hitTestNoticeHotzones(narrow40, 20.f, 20.f) == NoticeHitZone::Dismiss);
+
+        // 4c. UIA 语义树验证：已连接移动磁盘暴露打开 + 安全弹出 + 关闭三个零重叠节点，且与 computeNoticeHotzones 100% 对齐
+        island::Activity volCard;
+        volCard.card = island::Card::notice;
+        volCard.device = island::DeviceKind::volume;
+        volCard.id = L"volume:E:\\";
+        volCard.title = L"移动磁盘";
+        volCard.detail = L"MyUSB (E:\\)";
+        volCard.value = L"已连接";
+        volCard.running = true;
+        volCard.primary = L"usbOpen";
+        volCard.auxiliary = L"usbEject";
+
+        IslandAccessibilitySnapshot snap{};
+        snap.activity = std::make_shared<island::Activity>(volCard);
+        snap.visible = true;
+        snap.frameWidthDip = 292.f;
+        snap.frameHeightDip = 52.f;
+        snap.systemDriveContext = customSysCtx;
+        const auto tree = buildSemanticTree(snap);
+        const auto* openNode = tree.findByAutomationId(L"dotisle.notice.activate");
+        const auto* ejectNode = tree.findByAutomationId(L"dotisle.notice.eject");
+        const auto* dismissNode = tree.findByAutomationId(L"dotisle.notice.dismiss");
+        CHECK(openNode != nullptr && openNode->name == L"打开移动磁盘 E:\\" && openNode->actionParam == L"E:\\");
+        CHECK(ejectNode != nullptr && ejectNode->name == L"安全弹出移动磁盘 E:\\" &&
+              ejectNode->actionKind == NodeActionKind::NoticeEject &&
+              ejectNode->actionParam == L"E:\\");
+        CHECK(dismissNode != nullptr && dismissNode->actionKind == NodeActionKind::NoticeDismiss);
+        if (openNode && ejectNode && dismissNode) {
+            CHECK(!rectsOverlap(openNode->bounds, ejectNode->bounds));
+            CHECK(!rectsOverlap(openNode->bounds, dismissNode->bounds));
+            CHECK(!rectsOverlap(ejectNode->bounds, dismissNode->bounds));
+            CHECK(openNode->bounds.left + openNode->bounds.width == ejectNode->bounds.left);
+            CHECK(ejectNode->bounds.left + ejectNode->bounds.width == dismissNode->bounds.left);
+            CHECK(openNode->bounds.width == 184.0);
+            CHECK(ejectNode->bounds.width == 54.0);
+            CHECK(dismissNode->bounds.width == 54.0);
+        }
+
+        // 受保护的安装盘 F: 不暴露安全弹出 UIA 节点
+        volCard.id = L"volume:F:\\";
+        volCard.detail = L"AppDisk (F:\\)";
+        snap.activity = std::make_shared<island::Activity>(volCard);
+        const auto protectedTree = buildSemanticTree(snap);
+        CHECK(protectedTree.findByAutomationId(L"dotisle.notice.eject") == nullptr);
+
+        // 断开连接时不暴露安全弹出节点
+        volCard.id = L"volume:E:\\";
+        volCard.detail = L"MyUSB (E:\\)";
+        volCard.running = false;
+        volCard.value = L"已断开";
+        snap.activity = std::make_shared<island::Activity>(volCard);
+        const auto discTree = buildSemanticTree(snap);
+        CHECK(discTree.findByAutomationId(L"dotisle.notice.eject") == nullptr);
+    }
 }
 
 void testCalendarMeetingUrlDomainPriority() {
@@ -347,12 +447,29 @@ void testCalendarMeetingUrlDomainPriority() {
     CHECK(selectBestMeetingUrl("", "https://meet.example.com/room-42", "") ==
           "https://meet.example.com/room-42");
 
-    // 6. 边界与畸形/SSRF 输入：拒绝 http://、内网 IP、localhost、空输入
+    // 6. 边界与畸形/SSRF 输入：拒绝 http://、内网 IPv4、IPv6 SSRF、localhost、空输入
     CHECK(extractMeetingUrl("http://zoom.us/j/123456").empty());
     CHECK(extractMeetingUrl("https://127.0.0.1/meet/room").empty());
     CHECK(extractMeetingUrl("https://localhost/teams").empty());
     CHECK(extractMeetingUrl("https://192.168.1.10/vc/123").empty());
+    CHECK(extractMeetingUrl("https://[::1]/meet/room").empty());
+    CHECK(extractMeetingUrl("https://[::1]").empty());
+    CHECK(extractMeetingUrl("https://[::ffff:127.0.0.1]/meet/room").empty());
+    CHECK(extractMeetingUrl("https://[::ffff:127.0.0.1]").empty());
+    CHECK(extractMeetingUrl("https://[fe80::1]/vc/123").empty());
     CHECK(extractMeetingUrl("").empty());
+
+    // 6b. 子域名伪造安全负向测试：evil-zoom.us 与 zoom.us.evil.com 绝不可冒充 Zoom 域名优先级
+    CHECK(meetingUrlDomainPriority("https://evil-zoom.us/j/12345678") <
+          meetingUrlDomainPriority("https://us02web.zoom.us/j/12345678"));
+    CHECK(meetingUrlDomainPriority("https://zoom.us.evil.com/j/12345678") <
+          meetingUrlDomainPriority("https://us02web.zoom.us/j/12345678"));
+    CHECK(meetingUrlDomainPriority("https://evil-zoom.us/j/12345678") == 10);
+    CHECK(meetingUrlDomainPriority("https://zoom.us.evil.com/j/12345678") == 10);
+    CHECK(extractMeetingUrl(
+              "钓鱼链接 https://evil-zoom.us/j/999 备用 https://zoom.us.evil.com/j/888 "
+              "真实会场 https://meet.google.com/abc-defg-hij") ==
+          "https://meet.google.com/abc-defg-hij");
 
     // 7. ICS 端到端解析验证
     const std::string ics =

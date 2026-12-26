@@ -1,5 +1,6 @@
 #include "devices.h"
 #include "usb_system_core.h"
+#include "usb_system_win32.h"
 #include <initguid.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -37,7 +38,8 @@ Activity deviceCard(DeviceKind kind,View label,bool connected,View driveRoot) {
     card.running = connected;
     if (kind == volume && connected) {
         const Text candidateId = driveRoot.empty() ? card.id : (Text(L"volume:") + Text(driveRoot));
-        const auto binding = usb_system::resolveVolumeNoticeActions(true, true, candidateId, card.detail);
+        const auto binding = usb_system::resolveVolumeNoticeActions(
+            true, true, candidateId, card.detail, usb_system::querySystemDriveContextWin32());
         if (binding.canOpen) {
             card.id = L"volume:" + binding.driveRoot;
             card.primary = L"usbOpen";

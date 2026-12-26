@@ -5564,6 +5564,7 @@ void Model::input() {
                 if (cardKey == L"shelf:main" || cardKey == L"clipboard:main" || cardKey == L"inbox:main") {
                     if (selected != cardKey) continue;
                     try {
+                        Text feedback = L"操作已完成";
                         if (cardKey == L"shelf:main") {
                             if (actionKey == L"clear") fileShelf.clear();
                             else if (actionKey.starts_with(L"open:")) fileShelf.openItem(actionKey.substr(5));
@@ -5599,7 +5600,16 @@ void Model::input() {
                                 }
                                 notificationInbox.syncFromNotifications(notifications);
                             } else if (actionKey == L"recoverPermission") {
-                                dispatch(L"notificationRecoverPermission", Object{}, response);
+                                Object recoverResp;
+                                dispatch(L"notificationRecoverPermission", Object{}, recoverResp);
+                                auto okVal = recoverResp.TryLookup(L"success");
+                                const bool ok = !okVal || okVal.ValueType() != JsonValueType::Boolean || okVal.GetBoolean();
+                                const Text msg = field(recoverResp, L"message");
+                                if (!ok) {
+                                    feedback = msg.empty() ? L"无法拉起 Windows 通知权限设置页" : msg;
+                                } else if (!msg.empty()) {
+                                    feedback = msg;
+                                }
                             } else if (actionKey.starts_with(L"markRead:")) {
                                 notificationInbox.markRead(actionKey.substr(9), true);
                             } else if (actionKey.starts_with(L"copyCode:")) {
@@ -5607,7 +5617,16 @@ void Model::input() {
                             } else if (actionKey.starts_with(L"muteApp:")) {
                                 Object muteVal;
                                 muteVal.SetNamedValue(L"id", str(actionKey.substr(8)));
-                                dispatch(L"inboxMuteApp", muteVal, response);
+                                Object muteResp;
+                                dispatch(L"inboxMuteApp", muteVal, muteResp);
+                                auto okVal = muteResp.TryLookup(L"success");
+                                const bool ok = !okVal || okVal.ValueType() != JsonValueType::Boolean || okVal.GetBoolean();
+                                const Text msg = field(muteResp, L"message");
+                                if (!ok) {
+                                    feedback = msg.empty() ? L"静音应用失败" : msg;
+                                } else if (!msg.empty()) {
+                                    feedback = msg;
+                                }
                             } else if (actionKey.starts_with(L"remove:")) {
                                 const auto remId = actionKey.substr(7);
                                 auto existingItem = notificationInbox.findItem(remId);
@@ -5617,7 +5636,7 @@ void Model::input() {
                                 }
                             }
                         }
-                        extensionFeedback = L"操作已完成";
+                        extensionFeedback = std::move(feedback);
                     } catch (const wchar_t* message) { extensionFeedback = message; }
                       catch (...) { extensionFeedback = L"操作失败"; }
                     extensionFeedbackId = cardKey;

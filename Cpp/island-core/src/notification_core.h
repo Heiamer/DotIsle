@@ -32,27 +32,175 @@ inline constexpr size_t kMaxAppIdChars = 300;
     return true;
 }
 
-[[nodiscard]] inline bool containsAsciiIgnoreCase(
+[[nodiscard]] inline bool isAsciiDigit(wchar_t ch) noexcept {
+    return ch >= L'0' && ch <= L'9';
+}
+
+[[nodiscard]] inline bool isAsciiAlphaNum(wchar_t ch) noexcept {
+    return (ch >= L'0' && ch <= L'9') ||
+           (ch >= L'A' && ch <= L'Z') ||
+           (ch >= L'a' && ch <= L'z');
+}
+
+[[nodiscard]] inline uint32_t toLowerAsciiCode(wchar_t ch) noexcept {
+    using UnsignedWChar = std::make_unsigned_t<wchar_t>;
+    uint32_t u = static_cast<uint32_t>(static_cast<UnsignedWChar>(ch));
+    if (u >= L'A' && u <= L'Z') {
+        u = u - L'A' + L'a';
+    }
+    return u;
+}
+
+[[nodiscard]] inline bool matchesAsciiWordAt(
+    std::wstring_view haystack,
+    size_t pos,
+    std::wstring_view needleLower) noexcept {
+    if (needleLower.empty() || pos + needleLower.size() > haystack.size()) {
+        return false;
+    }
+    if (pos > 0 && isAsciiAlphaNum(haystack[pos - 1])) {
+        return false;
+    }
+    const size_t end = pos + needleLower.size();
+    if (end < haystack.size() && isAsciiAlphaNum(haystack[end])) {
+        return false;
+    }
+    using UnsignedWChar = std::make_unsigned_t<wchar_t>;
+    for (size_t j = 0; j < needleLower.size(); ++j) {
+        if (toLowerAsciiCode(haystack[pos + j]) !=
+            static_cast<uint32_t>(static_cast<UnsignedWChar>(needleLower[j]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool containsAsciiWordIgnoreCase(
     std::wstring_view haystack,
     std::wstring_view needleLower) noexcept {
     if (needleLower.empty() || needleLower.size() > haystack.size()) {
         return false;
     }
-    using UnsignedWChar = std::make_unsigned_t<wchar_t>;
     const size_t limit = haystack.size() - needleLower.size();
     for (size_t i = 0; i <= limit; ++i) {
-        bool matched = true;
-        for (size_t j = 0; j < needleLower.size(); ++j) {
-            uint32_t ch = static_cast<uint32_t>(static_cast<UnsignedWChar>(haystack[i + j]));
-            if (ch >= L'A' && ch <= L'Z') {
-                ch = ch - L'A' + L'a';
-            }
-            if (ch != static_cast<uint32_t>(static_cast<UnsignedWChar>(needleLower[j]))) {
-                matched = false;
-                break;
-            }
+        if (matchesAsciiWordAt(haystack, i, needleLower)) {
+            return true;
         }
-        if (matched) {
+    }
+    return false;
+}
+
+[[nodiscard]] inline bool endsWithAsciiWordIgnoreCase(
+    std::wstring_view prefix,
+    std::wstring_view wordLower) noexcept {
+    if (wordLower.empty() || prefix.size() < wordLower.size()) {
+        return false;
+    }
+    const size_t pos = prefix.size() - wordLower.size();
+    if (pos > 0 && isAsciiAlphaNum(prefix[pos - 1])) {
+        return false;
+    }
+    using UnsignedWChar = std::make_unsigned_t<wchar_t>;
+    for (size_t j = 0; j < wordLower.size(); ++j) {
+        if (toLowerAsciiCode(prefix[pos + j]) !=
+            static_cast<uint32_t>(static_cast<UnsignedWChar>(wordLower[j]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool isExcludedNonOtpDigitRun(
+    std::wstring_view text,
+    size_t start,
+    size_t end) noexcept {
+    // 1. 排除紧贴日期/小数/版本号/连字符号码（如 2026-12-26、2026/12/26、1280.00、400-8888、010-12345678）
+    if (end < text.size()) {
+        const wchar_t next = text[end];
+        if (next == L'年' || next == L'元' || next == L'块' || next == L'%' ||
+            next == L'点' || next == L'分' || next == L'秒') {
+            return true;
+        }
+        if ((next == L'-' || next == L'/' || next == L'.') &&
+            end + 1 < text.size() && isAsciiDigit(text[end + 1])) {
+            return true;
+        }
+    }
+    if (start > 0) {
+        const wchar_t prev = text[start - 1];
+        if (prev == L'¥' || prev == L'￥' || prev == L'$' || prev == L'€' || prev == L'£') {
+            return true;
+        }
+        if ((prev == L'-' || prev == L'/' || prev == L'.') &&
+            start >= 2 && isAsciiDigit(text[start - 2])) {
+            return true;
+        }
+    }
+
+    // 2. 排除前缀明确指向银行卡尾号、客服/热线/通道号、订单号等非验证码上下文的数字
+    size_t pEnd = start;
+    while (pEnd > 0) {
+        const wchar_t ch = text[pEnd - 1];
+        if (ch == L' ' || ch == L'\t' || ch == L':' || ch == L'：' ||
+            ch == L'*' || ch == L'#' || ch == L'(' || ch == L'（' ||
+            ch == L'[' || ch == L'【' || ch == L'为' || ch == L'是') {
+            --pEnd;
+        } else {
+            break;
+        }
+    }
+    const std::wstring_view prefix = text.substr(0, pEnd);
+    static constexpr std::wstring_view kZhNegativePrefixes[] = {
+        L"尾号", L"卡号", L"账号", L"账户", L"银行卡", L"储蓄卡", L"信用卡",
+        L"客服热线", L"客服电话", L"服务热线", L"客服", L"热线", L"致电", L"拨打",
+        L"电话", L"详询", L"咨询", L"通道号", L"通道", L"短信号", L"接入号",
+        L"端口号", L"分机号", L"专线", L"服务号", L"工号", L"订单号", L"运单号",
+        L"单号", L"流水号", L"商户号", L"编号",
+    };
+    for (std::wstring_view neg : kZhNegativePrefixes) {
+        if (prefix.ends_with(neg)) {
+            return true;
+        }
+    }
+    static constexpr std::wstring_view kEnNegativePrefixes[] = {
+        L"ending in", L"card ending", L"card", L"account", L"acct",
+        L"hotline", L"support", L"call", L"tel", L"phone", L"order", L"no.",
+    };
+    for (std::wstring_view neg : kEnNegativePrefixes) {
+        if (endsWithAsciiWordIgnoreCase(prefix, neg)) {
+            return true;
+        }
+    }
+
+    // 3. 排除后缀明确为年份/货币/热线词的数字
+    size_t sStart = end;
+    while (sStart < text.size() && (text[sStart] == L' ' || text[sStart] == L'\t')) {
+        ++sStart;
+    }
+    const std::wstring_view suffix = text.substr(sStart);
+    if (suffix.starts_with(L"年") || suffix.starts_with(L"元") ||
+        suffix.starts_with(L"客服") || suffix.starts_with(L"热线") ||
+        suffix.starts_with(L"RMB") || suffix.starts_with(L"CNY") ||
+        suffix.starts_with(L"USD")) {
+        return true;
+    }
+    return false;
+}
+
+[[nodiscard]] inline bool hasSentenceBreakBetween(
+    std::wstring_view text,
+    size_t from,
+    size_t to) noexcept {
+    if (from >= to || to > text.size()) {
+        return false;
+    }
+    for (size_t i = from; i < to; ++i) {
+        const wchar_t ch = text[i];
+        if (ch == L'。' || ch == L'！' || ch == L'!' || ch == L'？' || ch == L'?' ||
+            ch == L'\n' || ch == L'\r' || ch == L';' || ch == L'；') {
+            return true;
+        }
+        if (ch == L'.' && (i + 1 >= to || text[i + 1] == L' ' || text[i + 1] == L'\t')) {
             return true;
         }
     }
@@ -63,33 +211,94 @@ inline constexpr size_t kMaxAppIdChars = 300;
     if (text.empty()) {
         return {};
     }
-    const bool hasHint =
-        text.find(L"验证码") != std::wstring_view::npos ||
-        text.find(L"校验码") != std::wstring_view::npos ||
-        text.find(L"动态码") != std::wstring_view::npos ||
-        text.find(L"确认码") != std::wstring_view::npos ||
-        containsAsciiIgnoreCase(text, L"code") ||
-        containsAsciiIgnoreCase(text, L"otp") ||
-        containsAsciiIgnoreCase(text, L"pin");
-    if (!hasHint) {
+
+    struct Span {
+        size_t start = 0;
+        size_t end = 0;
+    };
+
+    // 1. 收集所有验证码提示词位置（中文精确子串 + 英文严格 ASCII 词边界）
+    std::vector<Span> hints;
+    static constexpr std::wstring_view kZhHints[] = {
+        L"验证码", L"校验码", L"动态码", L"确认码", L"动态口令",
+        L"安全码", L"短信码", L"随机码", L"认证码", L"激活码",
+    };
+    for (std::wstring_view kw : kZhHints) {
+        size_t pos = 0;
+        while ((pos = text.find(kw, pos)) != std::wstring_view::npos) {
+            hints.push_back({pos, pos + kw.size()});
+            pos += kw.size();
+        }
+    }
+    static constexpr std::wstring_view kEnHints[] = {
+        L"passcode", L"code", L"otp", L"pin",
+    };
+    for (std::wstring_view kw : kEnHints) {
+        if (kw.size() > text.size()) continue;
+        const size_t limit = text.size() - kw.size();
+        for (size_t i = 0; i <= limit; ++i) {
+            if (matchesAsciiWordAt(text, i, kw)) {
+                hints.push_back({i, i + kw.size()});
+            }
+        }
+    }
+    if (hints.empty()) {
         return {};
     }
+
+    // 2. 扫描全部 4-8 位纯数字候选，排除年份/日期/银行卡尾号/金额/客服通道号，按提示词邻近度择优
+    bool found = false;
+    int bestTier = 99;
+    size_t bestDist = static_cast<size_t>(-1);
+    Span bestSpan{};
+
     size_t i = 0;
     while (i < text.size()) {
-        if (text[i] >= L'0' && text[i] <= L'9') {
+        if (isAsciiDigit(text[i])) {
             const size_t start = i;
-            while (i < text.size() && text[i] >= L'0' && text[i] <= L'9') {
+            while (i < text.size() && isAsciiDigit(text[i])) {
                 ++i;
             }
-            const size_t len = i - start;
-            if (len >= 4 && len <= 8) {
-                return std::wstring(text.substr(start, len));
+            const size_t end = i;
+            const size_t len = end - start;
+            if (len < 4 || len > 8) {
+                continue;
+            }
+            if (isExcludedNonOtpDigitRun(text, start, end)) {
+                continue;
+            }
+
+            for (const auto& h : hints) {
+                int tier = 99;
+                size_t dist = 0;
+                if (start >= h.end) {
+                    dist = start - h.end;
+                    const bool crossSentence = hasSentenceBreakBetween(text, h.end, start);
+                    tier = crossSentence ? 2 : 0;
+                } else if (end <= h.start) {
+                    dist = h.start - end;
+                    const bool crossSentence = hasSentenceBreakBetween(text, end, h.start);
+                    tier = crossSentence ? 3 : 1;
+                } else {
+                    continue;
+                }
+
+                if (!found || tier < bestTier || (tier == bestTier && dist < bestDist)) {
+                    found = true;
+                    bestTier = tier;
+                    bestDist = dist;
+                    bestSpan = {start, end};
+                }
             }
         } else {
             ++i;
         }
     }
-    return {};
+
+    if (!found) {
+        return {};
+    }
+    return std::wstring(text.substr(bestSpan.start, bestSpan.end - bestSpan.start));
 }
 
 // 实时通知横幅出队字段映射：
