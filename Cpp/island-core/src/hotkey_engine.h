@@ -32,7 +32,13 @@ enum class HotkeyAction : uint8_t {
   ToggleVisibility = 1,
   CycleActivity = 2,
   ExitApp = 3,
-  Count = 4
+  OpenClipboard = 4,
+  OpenFileShelf = 5,
+  ApproveAiSession = 6,
+  RejectAiSession = 7,
+  ToggleFocusTimer = 8,
+  JoinActiveMeeting = 9,
+  Count = 10
 };
 
 inline constexpr std::size_t kActionCount =
@@ -51,6 +57,12 @@ inline constexpr std::array<HotkeyActionMeta, kActionCount> kActionTable = {{
     {HotkeyAction::ToggleVisibility, 3, "toggleVisibility", "Ctrl+Alt+F9", "显示/隐藏灵动岛"},
     {HotkeyAction::CycleActivity, 4, "cycleActivity", "Ctrl+Alt+F10", "切换灵动岛活动"},
     {HotkeyAction::ExitApp, 5, "exitApp", "Ctrl+Alt+F11", "退出点屿"},
+    {HotkeyAction::OpenClipboard, 10, "openClipboard", "", "打开剪贴板历史"},
+    {HotkeyAction::OpenFileShelf, 11, "openFileShelf", "", "打开文件暂存架"},
+    {HotkeyAction::ApproveAiSession, 12, "approveAiSession", "", "批准 AI 会话请求"},
+    {HotkeyAction::RejectAiSession, 13, "rejectAiSession", "", "拒绝 AI 会话请求"},
+    {HotkeyAction::ToggleFocusTimer, 14, "toggleFocusTimer", "", "开始/暂停专注计时"},
+    {HotkeyAction::JoinActiveMeeting, 15, "joinActiveMeeting", "", "加入当前会议"},
 }};
 
 inline const HotkeyActionMeta& actionMeta(HotkeyAction action) noexcept {
@@ -489,6 +501,77 @@ inline std::string_view registrationStatusString(RegistrationStatus s) noexcept 
   return "failed";
 }
 
+inline std::string formatCanonicalHotkey(uint32_t modifiers, uint32_t vk) {
+  std::string keyName;
+  if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+    keyName.assign(1, static_cast<char>(vk));
+  } else if (vk >= 0x70u && vk <= 0x87u) {
+    keyName = "F" + std::to_string(vk - 0x70u + 1u);
+  } else {
+    for (const auto& entry : detail::kNamedKeys) {
+      if (entry.vk == vk) {
+        keyName.assign(entry.canonical);
+        break;
+      }
+    }
+  }
+  if (keyName.empty()) return {};
+  std::string canonical;
+  if ((modifiers & kModControl) != 0) canonical += "Ctrl+";
+  if ((modifiers & kModAlt) != 0) canonical += "Alt+";
+  if ((modifiers & kModShift) != 0) canonical += "Shift+";
+  if ((modifiers & kModWin) != 0) canonical += "Win+";
+  canonical += keyName;
+  return canonical;
+}
+
+inline std::string suggestAlternativeHotkey(
+    uint32_t conflictMods,
+    uint32_t conflictVk,
+    const std::vector<std::pair<uint32_t, uint32_t>>& occupiedCombos) {
+  const uint32_t cleanConflictMods =
+      conflictMods & (kModAlt | kModControl | kModShift | kModWin);
+  auto isUsed = [&](uint32_t m, uint32_t v) -> bool {
+    if (m == cleanConflictMods && v == conflictVk) return true;
+    for (const auto& [om, ov] : occupiedCombos) {
+      if ((om & (kModAlt | kModControl | kModShift | kModWin)) == m && ov == v) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  static constexpr std::array<uint32_t, 5> kModCandidates = {
+      kModControl | kModAlt | kModShift,
+      kModControl | kModShift,
+      kModAlt | kModShift,
+      kModControl | kModWin,
+      kModControl | kModAlt,
+  };
+
+  // 1. Prefer same primary key with an alternate modifier combination.
+  if (conflictVk != 0) {
+    for (uint32_t m : kModCandidates) {
+      if (isReservedSystemHotkey(m, conflictVk) || isUsed(m, conflictVk)) continue;
+      std::string formatted = formatCanonicalHotkey(m, conflictVk);
+      if (!formatted.empty()) return formatted;
+    }
+  }
+
+  // 2. Fallback to safe function keys F6..F12 with Ctrl+Alt+Shift or Ctrl+Alt.
+  static constexpr std::array<uint32_t, 7> kFallbackVks = {
+      0x75u, 0x76u, 0x77u, 0x78u, 0x79u, 0x7Au, 0x7Bu,
+  };
+  for (uint32_t m : {kModControl | kModAlt | kModShift, kModControl | kModAlt}) {
+    for (uint32_t vk : kFallbackVks) {
+      if (isReservedSystemHotkey(m, vk) || isUsed(m, vk)) continue;
+      std::string formatted = formatCanonicalHotkey(m, vk);
+      if (!formatted.empty()) return formatted;
+    }
+  }
+  return {};
+}
+
 struct HotkeyRegistrationEntry {
   HotkeyAction action = HotkeyAction::ToggleTier;
   int win32Id = 0;
@@ -497,6 +580,7 @@ struct HotkeyRegistrationEntry {
   RegistrationStatus status = RegistrationStatus::Disabled;
   uint32_t systemError = 0;
   std::string conflictHotkeyId;
+  std::string suggestedHotkey;
   std::string messageZh;
 };
 
@@ -508,6 +592,7 @@ struct HotkeyRegistrationReport {
   std::size_t failedCount = 0;
   std::string errorCode;
   std::string conflictHotkeyId;
+  std::string suggestedHotkey;
   std::string messageZh;
   std::array<HotkeyRegistrationEntry, kActionCount> entries{};
 };
@@ -523,6 +608,9 @@ inline backup::JsonValue reportToJsonValue(const HotkeyRegistrationReport& r) {
   if (!r.conflictHotkeyId.empty()) {
     root["conflictHotkeyId"] = backup::JsonValue(r.conflictHotkeyId);
   }
+  if (!r.suggestedHotkey.empty()) {
+    root["suggestedHotkey"] = backup::JsonValue(r.suggestedHotkey);
+  }
   if (!r.messageZh.empty()) root["message"] = backup::JsonValue(r.messageZh);
 
   backup::JsonValue::Array arr;
@@ -535,6 +623,9 @@ inline backup::JsonValue reportToJsonValue(const HotkeyRegistrationReport& r) {
     eo["status"] = backup::JsonValue(std::string(registrationStatusString(e.status)));
     eo["systemError"] = backup::JsonValue(static_cast<double>(e.systemError));
     eo["conflictHotkeyId"] = backup::JsonValue(e.conflictHotkeyId);
+    if (!e.suggestedHotkey.empty()) {
+      eo["suggestedHotkey"] = backup::JsonValue(e.suggestedHotkey);
+    }
     eo["message"] = backup::JsonValue(e.messageZh);
     arr.emplace_back(std::move(eo));
   }
@@ -595,9 +686,24 @@ class HotkeyRuntimeManager {
     initEmptyEntries(nextReport);
 
     std::array<std::optional<ParsedHotkey>, kActionCount> newlyActive{};
+    std::vector<std::pair<uint32_t, uint32_t>> occupiedCombos;
+    occupiedCombos.reserve(kActionCount + 1);
+    for (std::size_t idx = 0; idx < kActionCount; ++idx) {
+      if (!validation.parsed[idx].disabled) {
+        occupiedCombos.emplace_back(validation.parsed[idx].modifiers, validation.parsed[idx].vk);
+      }
+    }
+    if (!detail::trimAscii(externalQuickHotkey).empty()) {
+      auto extP = parseHotkey(externalQuickHotkey);
+      if (extP.valid && !extP.disabled) {
+        occupiedCombos.emplace_back(extP.modifiers, extP.vk);
+      }
+    }
+
     bool anyFailure = false;
     std::string firstErrCode;
     std::string firstConflictId;
+    std::string firstSuggestedHotkey;
     std::string firstMessageZh;
 
     for (std::size_t i = 0; i < kActionCount; ++i) {
@@ -632,10 +738,22 @@ class HotkeyRuntimeManager {
         if (sysErr == kSysErrHotkeyAlreadyRegistered) {
           entry.status = RegistrationStatus::Conflict;
           entry.conflictHotkeyId = std::string(meta.id);
+          entry.suggestedHotkey =
+              suggestAlternativeHotkey(p.modifiers, p.vk, occupiedCombos);
+          if (!entry.suggestedHotkey.empty()) {
+            auto sugParsed = parseHotkey(entry.suggestedHotkey);
+            if (sugParsed.valid && !sugParsed.disabled) {
+              occupiedCombos.emplace_back(sugParsed.modifiers, sugParsed.vk);
+            }
+          }
           entry.messageZh = "热键 " + p.canonical + " 已被其他程序占用（错误码 1409）";
+          if (!entry.suggestedHotkey.empty()) {
+            entry.messageZh += "，建议改用 " + entry.suggestedHotkey;
+          }
           if (firstErrCode.empty()) {
             firstErrCode = "OS_HOTKEY_CONFLICT";
             firstConflictId = entry.conflictHotkeyId;
+            firstSuggestedHotkey = entry.suggestedHotkey;
             firstMessageZh = entry.messageZh;
           }
         } else {
@@ -725,6 +843,7 @@ class HotkeyRuntimeManager {
       nextReport.allSucceeded = false;
       nextReport.errorCode = firstErrCode;
       nextReport.conflictHotkeyId = firstConflictId;
+      nextReport.suggestedHotkey = firstSuggestedHotkey;
       nextReport.messageZh = firstMessageZh;
       return nextReport;
     }
@@ -734,6 +853,7 @@ class HotkeyRuntimeManager {
     nextReport.allSucceeded = !anyFailure;
     nextReport.errorCode = firstErrCode;
     nextReport.conflictHotkeyId = firstConflictId;
+    nextReport.suggestedHotkey = firstSuggestedHotkey;
     nextReport.messageZh = firstMessageZh;
     report_ = nextReport;
     return nextReport;
@@ -769,6 +889,7 @@ class HotkeyRuntimeManager {
       r.entries[i].status = RegistrationStatus::Disabled;
       r.entries[i].systemError = 0;
       r.entries[i].conflictHotkeyId.clear();
+      r.entries[i].suggestedHotkey.clear();
       r.entries[i].messageZh = "未注册";
     }
   }
