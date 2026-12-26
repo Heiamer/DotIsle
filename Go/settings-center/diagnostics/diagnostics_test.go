@@ -394,4 +394,63 @@ func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
 		bigBundle.CrashDumps.SkippedFiles[0].SkippedReason != "exceeds_single_file_limit" {
 		t.Fatalf("expected oversized minidump to be skipped honestly, got %+v", bigBundle.CrashDumps)
 	}
+
+	// 4. Total 24 MiB crash payload quota boundary: two 13 MiB dumps (each <= 16 MiB, combined 26 MiB > 24 MiB)
+	quotaDir := t.TempDir()
+	quotaCrashDir := filepath.Join(quotaDir, "crashes")
+	if err := os.MkdirAll(quotaCrashDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const thirteenMiB int64 = 13 * 1024 * 1024
+	for i, name := range []string{
+		"dotisle-crash-20261226-100001-pid401.dmp",
+		"dotisle-crash-20261226-100002-pid402.dmp",
+	} {
+		p := filepath.Join(quotaCrashDir, name)
+		df, createErr := os.Create(p)
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		if err := df.Truncate(thirteenMiB); err != nil {
+			_ = df.Close()
+			t.Fatal(err)
+		}
+		_ = df.Close()
+		mt := time.Date(2026, 12, 26, 10, 0, i+1, 0, time.UTC)
+		_ = os.Chtimes(p, mt, mt)
+	}
+	quotaSummary, quotaPayloads := CollectCrashArtifacts(quotaCrashDir)
+	if quotaSummary.Count != 2 {
+		t.Fatalf("expected 2 dumps counted, got %d", quotaSummary.Count)
+	}
+	if len(quotaPayloads) != 1 {
+		t.Fatalf("expected exactly 1 dump packed within 24 MiB quota, got %d", len(quotaPayloads))
+	}
+	var totalPacked int64
+	for _, p := range quotaPayloads {
+		totalPacked += int64(len(p.Data))
+	}
+	if totalPacked > MaxTotalCrashPayloadBytes {
+		t.Fatalf("packed crash bytes %d exceeded 24 MiB quota %d", totalPacked, MaxTotalCrashPayloadBytes)
+	}
+	if len(quotaSummary.SkippedFiles) != 1 || quotaSummary.SkippedFiles[0].SkippedReason != "exceeds_bundle_crash_quota" {
+		t.Fatalf("expected second 13 MiB dump skipped for exceeds_bundle_crash_quota, got %+v", quotaSummary.SkippedFiles)
+	}
+
+	// 5. Symlinked crashes directory itself must be rejected
+	symRootDir := t.TempDir()
+	symTargetDir := filepath.Join(symRootDir, "real-crashes")
+	if err := os.MkdirAll(symTargetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symTargetDir, "dotisle-crash-20261226-100003-pid501.dmp"), []byte("MDMP-SYM"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symLinkDir := filepath.Join(symRootDir, "crashes-link")
+	if err := os.Symlink(symTargetDir, symLinkDir); err == nil {
+		symSummary, symPayloads := CollectCrashArtifacts(symLinkDir)
+		if symSummary.Count != 0 || len(symPayloads) != 0 {
+			t.Fatalf("symlinked crashes directory must be rejected, got summary=%+v payloads=%d", symSummary, len(symPayloads))
+		}
+	}
 }

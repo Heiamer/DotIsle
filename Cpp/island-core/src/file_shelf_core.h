@@ -81,6 +81,30 @@ inline std::vector<std::string> collectClearIds(
     return toRemove;
 }
 
+// Admission gate for adding a brand-new unpinned item:
+// Returns false when the shelf is already at/above maxItems and every slot is pinned,
+// preventing insert-then-immediate-evict ghost IDs.
+inline bool canAcceptNewUnpinnedItem(
+    const std::vector<ShelfMeta>& items,
+    size_t maxItems) noexcept {
+    if (maxItems == 0u) return false;
+    if (items.size() < maxItems) return true;
+    for (const auto& item : items) {
+        if (!item.pinned) return true;
+    }
+    return false;
+}
+
+// Distinguishes item removals from availability/state mutations (e.g. DROPEFFECT_MOVE
+// marking a moved file as missing while autoClearAfterDrag == false or item is pinned).
+struct DragCompletionSummary {
+    unsigned removedCount = 0;
+    bool availabilityChanged = false;
+    constexpr bool changed() const noexcept {
+        return removedCount > 0u || availabilityChanged;
+    }
+};
+
 // Capacity eviction policy (items ordered newest-first): evicts oldest unpinned
 // entries first; only evicts oldest pinned entries if pinned count alone exceeds maxItems.
 inline std::vector<std::string> collectEvictionIds(

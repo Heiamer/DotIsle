@@ -1,4 +1,6 @@
 #include "clipboard_history.h"
+#include "settings_merge.h"
+#include "utf8_util.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -132,25 +134,109 @@ int main() {
     auto blockedProc = reloaded.recordText(L"vault secret", false, L"KeePassXC.exe");
     expect(!blockedProc.captured && blockedProc.excludedForPrivacy, "password manager owner process is excluded");
 
-    // 3c. Arbitrary history entry ID copy-back, autoPaste flag, safe pasteToWindow rejection, and CF_HDROP drag-out path collection
+    // 3c. Arbitrary history entry ID copy-back, ClipboardAutoPaste settings.json persistence,
+    //     HWND+PID safe pasteToWindow rejection, and CF_HDROP drag-out path collection (including '&' and '\'')
     reloaded.configure(10, 4096, true, {L"customvault.exe"}, true);
     expect(reloaded.autoPasteEnabled(), "autoPasteEnabled reflects configured flag");
     expect(reloaded.snapshot().GetNamedBoolean(L"autoPaste", false), "snapshot exposes autoPaste flag");
-    expect(!ClipboardHistory::pasteToWindow(nullptr, nullptr), "pasteToWindow rejects null HWND");
+    expect(!ClipboardHistory::pasteToWindow(nullptr, 0, nullptr), "pasteToWindow rejects null HWND");
+    expect(!ClipboardHistory::isTargetWindowSafeForAutoPaste(nullptr, 0, nullptr),
+           "isTargetWindowSafeForAutoPaste rejects null HWND");
 
-    Path dragFile = dir / L"clip-drag-demo.txt";
+    // Own-process window and mismatched expectedPid must be strictly rejected
+    HWND ownTestHwnd = CreateWindowExW(
+        0, L"STATIC", L"dotisle-autopaste-self-test", WS_POPUP | WS_VISIBLE,
+        0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (ownTestHwnd) {
+        const uint32_t selfPid = static_cast<uint32_t>(GetCurrentProcessId());
+        expect(!ClipboardHistory::isTargetWindowSafeForAutoPaste(ownTestHwnd, selfPid, ownTestHwnd),
+               "isTargetWindowSafeForAutoPaste rejects own-process window");
+        expect(!ClipboardHistory::pasteToWindow(ownTestHwnd, selfPid, ownTestHwnd),
+               "pasteToWindow rejects own-process window");
+        expect(!ClipboardHistory::isTargetWindowSafeForAutoPaste(ownTestHwnd, selfPid + 12345u, nullptr),
+               "isTargetWindowSafeForAutoPaste rejects mismatched expectedPid");
+        DestroyWindow(ownTestHwnd);
+    }
+
+    // Real settings.json write/reload persistence for ClipboardAutoPaste
+    {
+        Path settingsDir = makeTempDir(L"settings-autopaste");
+        Path settingsFile = settingsDir / L"settings.json";
+        // Clean install default must be false
+        {
+            const auto defaults = settings_merge::canonicalDefaultSettingsObject();
+            const auto& defObj = defaults.asObject();
+            const auto itDef = defObj.find("ClipboardAutoPaste");
+            expect(itDef != defObj.end() && itDef->second.isBool() && !itDef->second.asBool(),
+                   "canonical default ClipboardAutoPaste is false");
+        }
+        auto readFileUtf8 = [](const Path& p) -> std::string {
+            std::ifstream in(p, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        // Write settings.json with ClipboardAutoPaste = true, reload from disk, and feed into ClipboardHistory
+        {
+            Object cfg;
+            cfg.SetNamedValue(L"ClipboardHistoryEnabled", flag(true));
+            cfg.SetNamedValue(L"ClipboardAutoPaste", flag(true));
+            saveJson(settingsFile, cfg);
+        }
+        {
+            const std::string rawUtf8 = readFileUtf8(settingsFile);
+            backup::JsonValue parsed;
+            std::string parseErr;
+            expect(backup::parseJsonStrict(rawUtf8, parsed, &parseErr) && parsed.isObject(),
+                   "reloaded settings.json parses cleanly");
+            const auto merged = settings_merge::normalizeSettingsJsonValue(parsed);
+            const auto& obj = merged.asObject();
+            const auto apIt = obj.find("ClipboardAutoPaste");
+            expect(apIt != obj.end() && apIt->second.isBool() && apIt->second.asBool(),
+                   "ClipboardAutoPaste=true persists and reloads from settings.json");
+
+            ClipboardHistory persistedAutoPaste;
+            persistedAutoPaste.load(settingsDir, 20, 4096, true, {}, apIt->second.asBool());
+            expect(persistedAutoPaste.autoPasteEnabled(),
+                   "ClipboardHistory loaded from persisted settings.json enables autoPaste");
+            expect(persistedAutoPaste.snapshot().GetNamedBoolean(L"autoPaste", false),
+                   "ClipboardHistory snapshot reflects persisted ClipboardAutoPaste=true");
+        }
+        // Toggle back to false, write & reload
+        {
+            Object cfg;
+            cfg.SetNamedValue(L"ClipboardHistoryEnabled", flag(true));
+            cfg.SetNamedValue(L"ClipboardAutoPaste", flag(false));
+            saveJson(settingsFile, cfg);
+            const std::string rawUtf8 = readFileUtf8(settingsFile);
+            backup::JsonValue parsed;
+            std::string parseErr;
+            expect(backup::parseJsonStrict(rawUtf8, parsed, &parseErr) && parsed.isObject(),
+                   "toggled settings.json parses cleanly");
+            const auto merged = settings_merge::normalizeSettingsJsonValue(parsed);
+            const auto& obj = merged.asObject();
+            const auto apIt = obj.find("ClipboardAutoPaste");
+            expect(apIt != obj.end() && apIt->second.isBool() && !apIt->second.asBool(),
+                   "ClipboardAutoPaste=false persists and reloads from settings.json");
+        }
+        std::error_code sEc;
+        std::filesystem::remove_all(settingsDir, sEc);
+    }
+
+    Path dragFile = dir / L"R&D O'Reilly demo.txt";
     {
         std::ofstream(dragFile) << "clipboard drag payload";
     }
-    auto realFileEntry = reloaded.recordFiles({dragFile.wstring(), L"\\\\server\\share\\evil.txt"}, L"explorer.exe", false);
-    expect(realFileEntry.captured && !realFileEntry.id.empty(), "records file entry containing local and UNC paths");
+    auto realFileEntry = reloaded.recordFiles(
+        {dragFile.wstring(), L"\\\\server\\share\\evil.txt", L"C:\\Temp\\..\\Windows\\win.ini"},
+        L"explorer.exe",
+        false);
+    expect(realFileEntry.captured && !realFileEntry.id.empty(), "records file entry containing local (&/') and unsafe paths");
     auto newerText = reloaded.recordText(L"newer top entry", false, L"notepad.exe");
     expect(newerText.captured && reloaded.items().front().id == newerText.id, "newer text becomes latest entry");
 
     // Operate on non-latest history entry by ID (not limited to index 0)
     auto draggable = reloaded.collectDraggablePaths(realFileEntry.id);
     expect(draggable.size() == 1 && draggable.front() == dragFile.wstring(),
-           "collectDraggablePaths extracts only existing safe local paths for arbitrary history file entry ID");
+           "collectDraggablePaths allows valid '&'/'\\'' local filenames and filters UNC/traversal paths");
     expect(reloaded.collectDraggablePaths(newerText.id).empty(),
            "collectDraggablePaths returns empty for non-files text entry");
     expect(reloaded.copyBackToSystemClipboard(textRes.id),

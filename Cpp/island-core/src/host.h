@@ -9,6 +9,7 @@
 #include <future>
 #include <vector>
 #include "activity.h"
+#include "clipboard_core.h"
 #include "music.h"
 #include "hotkey_engine.h"
 
@@ -59,8 +60,13 @@ struct Settings {
     std::atomic<bool> clipboardEnabled{false};
     std::atomic<bool> clipboardAutoPasteEnabled{false};
     std::atomic<bool> fileShelfEnabled{true};
-    std::atomic<std::uint64_t> lastExternalForegroundHwnd{0};
-    std::atomic<std::uint64_t> pendingAutoPasteTarget{0};
+    struct PendingAutoPaste {
+        std::uint64_t hwnd = 0;
+        std::uint32_t pid = 0;
+    };
+    mutable std::mutex focusTrackerLock;
+    clipboard_core::FocusWindowTracker focusTracker;
+    std::atomic<std::shared_ptr<const PendingAutoPaste>> pendingAutoPaste;
     struct QuickReply {
         unsigned request{};
         std::wstring token,message;

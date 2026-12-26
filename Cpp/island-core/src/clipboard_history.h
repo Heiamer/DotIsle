@@ -85,8 +85,13 @@ public:
     // Returns validated existing local file paths for a "files" history entry (for OLE drag-out).
     std::vector<Text> collectDraggablePaths(View id) const;
 
-    // Safely restores focus to a verified external window and sends Ctrl+V via SendInput.
-    static bool pasteToWindow(HWND targetHwnd, HWND selfWindow = nullptr);
+    // Pre-validates that targetHwnd belongs to expectedPid, is external/non-shell/visible/non-minimized,
+    // and no conflicting physical modifier keys (Shift/Alt/Win) are currently held.
+    static bool isTargetWindowSafeForAutoPaste(HWND targetHwnd, uint32_t expectedPid, HWND selfWindow = nullptr);
+
+    // Safely restores focus to a verified external window (HWND + PID binding) and sends Ctrl+V via SendInput,
+    // with physical modifier key safety check and partial-failure key-up cleanup.
+    static bool pasteToWindow(HWND targetHwnd, uint32_t expectedPid = 0, HWND selfWindow = nullptr);
 
     // Searches clipboard entries by keyword, kind ("text"/"image"/"files"/"all"), and pinned flag.
     Object search(View keyword, View kind = {}, bool pinnedOnly = false, unsigned limit = 50, unsigned offset = 0) const;

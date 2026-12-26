@@ -1016,17 +1016,23 @@ struct Host {
     }
 
     static void recordExternalForegroundWindow(Host* host, HWND hwnd) noexcept {
-        if (!host || !hwnd || hwnd == host->window || !IsWindow(hwnd)) return;
+        if (!host || !hwnd || !IsWindow(hwnd)) return;
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
-        if (pid == 0 || pid == GetCurrentProcessId()) return;
+        bool isShell = false;
         wchar_t clsBuf[128]{};
         const int clsLen = GetClassNameW(hwnd, clsBuf, ARRAYSIZE(clsBuf));
         if (clsLen > 0) {
             const std::string clsUtf8 = utf8::wideToUtf8(std::wstring_view(clsBuf, static_cast<size_t>(clsLen)));
-            if (clipboard_core::isShellWindowClassName(clsUtf8)) return;
+            isShell = clipboard_core::isShellWindowClassName(clsUtf8);
         }
-        host->settings.lastExternalForegroundHwnd.store(reinterpret_cast<std::uint64_t>(hwnd), std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(host->settings.focusTrackerLock);
+        host->settings.focusTracker.observeForeground(
+            reinterpret_cast<std::uint64_t>(hwnd),
+            static_cast<std::uint32_t>(pid),
+            static_cast<std::uint32_t>(GetCurrentProcessId()),
+            hwnd == host->window,
+            isShell);
     }
 
     static void CALLBACK onFullscreenGlobalWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG, DWORD, DWORD) {
@@ -1966,9 +1972,12 @@ struct Host {
                 return 0;
             }
             case Settings::clipboardAutoPaste: {
-                const auto targetRaw = host->settings.pendingAutoPasteTarget.exchange(0, std::memory_order_acq_rel);
-                if (targetRaw != 0) {
-                    ClipboardHistory::pasteToWindow(reinterpret_cast<HWND>(targetRaw), host->window);
+                auto pending = host->settings.pendingAutoPaste.exchange(nullptr, std::memory_order_acq_rel);
+                if (pending && pending->hwnd != 0 && pending->pid != 0) {
+                    ClipboardHistory::pasteToWindow(
+                        reinterpret_cast<HWND>(pending->hwnd),
+                        pending->pid,
+                        host->window);
                 }
                 return 0;
             }

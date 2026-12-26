@@ -3495,12 +3495,23 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             wantAutoPaste = ap.GetBoolean();
         }
         bool pasteScheduled = false;
-        if (wantAutoPaste && !testPipe()) {
-            const auto targetHwnd = server.lastExternalForegroundHwnd.load(std::memory_order_relaxed);
-            if (targetHwnd != 0) {
-                server.pendingAutoPasteTarget.store(targetHwnd, std::memory_order_release);
-                PostMessageW(window, Settings::clipboardAutoPaste, 0, 0);
-                pasteScheduled = true;
+        if (wantAutoPaste && !testPipe() && window != nullptr) {
+            clipboard_core::FocusWindowTracker::TrackedTarget target{};
+            {
+                std::lock_guard<std::mutex> lock(server.focusTrackerLock);
+                target = server.focusTracker.lastExternalTarget();
+            }
+            if (target.valid() &&
+                ClipboardHistory::isTargetWindowSafeForAutoPaste(
+                    reinterpret_cast<HWND>(target.hwnd), target.pid, window)) {
+                auto req = std::make_shared<Settings::PendingAutoPaste>(
+                    Settings::PendingAutoPaste{target.hwnd, target.pid});
+                server.pendingAutoPaste.store(req, std::memory_order_release);
+                if (PostMessageW(window, Settings::clipboardAutoPaste, 0, 0) != FALSE) {
+                    pasteScheduled = true;
+                } else {
+                    server.pendingAutoPaste.store(nullptr, std::memory_order_release);
+                }
             }
         }
         response.SetNamedValue(L"autoPasteScheduled", flag(pasteScheduled));
@@ -5348,11 +5359,12 @@ void Model::input() {
                         const DWORD dropEffect = event.revision > 0.0
                             ? static_cast<DWORD>(event.revision)
                             : static_cast<DWORD>(DROPEFFECT_NONE);
-                        if (fileShelf.onDragCompleted({event.id}, dropEffect, DRAGDROP_S_DROP) > 0) {
+                        const auto dragRes = fileShelf.onDragCompleted({event.id}, dropEffect, DRAGDROP_S_DROP);
+                        if (dragRes.changed()) {
                             if (fileShelf.items().empty() && !shelfDragHover && selected == L"shelf:main") {
                                 selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
                             }
-                            publish(true);
+                            publish(dragRes.removedCount > 0u);
                             SetEvent(server.wake.value);
                         }
                     } catch (...) {}
@@ -5447,19 +5459,40 @@ void Model::input() {
                             if (actionKey == L"clear") clipboardHistory.clear(false);
                             else if (actionKey.starts_with(L"copy:")) {
                                 if (clipboardHistory.copyBackToSystemClipboard(actionKey.substr(5), window) &&
-                                    clipboardHistory.autoPasteEnabled() && !testPipe()) {
-                                    const auto targetHwnd = server.lastExternalForegroundHwnd.load(std::memory_order_relaxed);
-                                    if (targetHwnd != 0) {
-                                        server.pendingAutoPasteTarget.store(targetHwnd, std::memory_order_release);
-                                        PostMessageW(window, Settings::clipboardAutoPaste, 0, 0);
+                                    clipboardHistory.autoPasteEnabled() && !testPipe() && window != nullptr) {
+                                    clipboard_core::FocusWindowTracker::TrackedTarget target{};
+                                    {
+                                        std::lock_guard<std::mutex> lock(server.focusTrackerLock);
+                                        target = server.focusTracker.lastExternalTarget();
+                                    }
+                                    if (target.valid() &&
+                                        ClipboardHistory::isTargetWindowSafeForAutoPaste(
+                                            reinterpret_cast<HWND>(target.hwnd), target.pid, window)) {
+                                        auto req = std::make_shared<Settings::PendingAutoPaste>(
+                                            Settings::PendingAutoPaste{target.hwnd, target.pid});
+                                        server.pendingAutoPaste.store(req, std::memory_order_release);
+                                        if (PostMessageW(window, Settings::clipboardAutoPaste, 0, 0) == FALSE) {
+                                            server.pendingAutoPaste.store(nullptr, std::memory_order_release);
+                                        }
                                     }
                                 }
                             } else if (actionKey.starts_with(L"paste:")) {
-                                if (clipboardHistory.copyBackToSystemClipboard(actionKey.substr(6), window) && !testPipe()) {
-                                    const auto targetHwnd = server.lastExternalForegroundHwnd.load(std::memory_order_relaxed);
-                                    if (targetHwnd != 0) {
-                                        server.pendingAutoPasteTarget.store(targetHwnd, std::memory_order_release);
-                                        PostMessageW(window, Settings::clipboardAutoPaste, 0, 0);
+                                if (clipboardHistory.copyBackToSystemClipboard(actionKey.substr(6), window) &&
+                                    !testPipe() && window != nullptr) {
+                                    clipboard_core::FocusWindowTracker::TrackedTarget target{};
+                                    {
+                                        std::lock_guard<std::mutex> lock(server.focusTrackerLock);
+                                        target = server.focusTracker.lastExternalTarget();
+                                    }
+                                    if (target.valid() &&
+                                        ClipboardHistory::isTargetWindowSafeForAutoPaste(
+                                            reinterpret_cast<HWND>(target.hwnd), target.pid, window)) {
+                                        auto req = std::make_shared<Settings::PendingAutoPaste>(
+                                            Settings::PendingAutoPaste{target.hwnd, target.pid});
+                                        server.pendingAutoPaste.store(req, std::memory_order_release);
+                                        if (PostMessageW(window, Settings::clipboardAutoPaste, 0, 0) == FALSE) {
+                                            server.pendingAutoPaste.store(nullptr, std::memory_order_release);
+                                        }
                                     }
                                 }
                             } else if (actionKey.starts_with(L"drag:")) {

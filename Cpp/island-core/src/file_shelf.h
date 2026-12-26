@@ -54,7 +54,8 @@ public:
     void clear(bool includePinned = false);
 
     // Checks filesystem existence for every staged item without fabricating missing entries.
-    void refreshAvailability();
+    // Returns true if any item's missing/isDirectory/sizeBytes state changed.
+    bool refreshAvailability();
 
     // Removes unpinned items whose real addedAtEpoch has exceeded ttlHours. Uses real system clock when nowSec <= 0.
     unsigned pruneExpired(int64_t nowSec = 0);
@@ -65,8 +66,12 @@ public:
     // Copies one staged item (or all existing items when id is empty) to Win32 clipboard as CF_HDROP.
     unsigned copyToClipboard(View id = {}, HWND owner = nullptr) const;
 
-    // Removes non-pinned dragged items when autoClearAfterDrag is enabled and dragResult == DRAGDROP_S_DROP with valid effect.
-    unsigned onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect, HRESULT dragResult = DRAGDROP_S_DROP);
+    // Removes non-pinned dragged items when autoClearAfterDrag is enabled and dragResult == DRAGDROP_S_DROP with valid effect,
+    // and refreshes availability on DROPEFFECT_MOVE. Reports both removedCount and availabilityChanged.
+    file_shelf_core::DragCompletionSummary onDragCompleted(
+        const std::vector<Text>& draggedPaths,
+        DWORD dropEffect,
+        HRESULT dragResult = DRAGDROP_S_DROP);
 
     // Opens a safe local file with ShellExecuteW (strictly blocks UNC/scripts/executables).
     void openItem(View id);

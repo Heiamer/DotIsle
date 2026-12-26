@@ -79,33 +79,43 @@ func crashStemLower(name string) string {
 	return strings.ToLower(strings.TrimSuffix(name, ext))
 }
 
-func readBoundedRegularFile(absDir, fileName string, maxBytes int64) ([]byte, bool, error) {
-	if !IsSafeCrashFileName(fileName) {
+func readBoundedRegularFile(root *os.Root, fileName string, maxBytes int64) ([]byte, bool, error) {
+	if root == nil || !IsSafeCrashFileName(fileName) {
 		return nil, false, os.ErrInvalid
 	}
-	fullPath := filepath.Join(absDir, fileName)
-	rel, err := filepath.Rel(absDir, fullPath)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.ContainsAny(rel, `/\`) {
-		return nil, false, os.ErrPermission
-	}
-	info, err := os.Lstat(fullPath)
+	lstatInfo, err := root.Lstat(fileName)
 	if err != nil {
 		return nil, false, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if lstatInfo.Mode()&os.ModeSymlink != 0 || !lstatInfo.Mode().IsRegular() {
 		return nil, false, os.ErrPermission
 	}
-	if info.Size() <= 0 {
+	if lstatInfo.Size() <= 0 {
 		return nil, false, nil
 	}
-	if info.Size() > maxBytes {
+	if lstatInfo.Size() > maxBytes {
 		return nil, true, nil
 	}
-	f, err := os.Open(fullPath)
+	f, err := root.Open(fileName)
 	if err != nil {
 		return nil, false, err
 	}
 	defer f.Close()
+
+	// Defense-in-depth against TOCTOU symlink/file replacement between Lstat and Open.
+	fstatInfo, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !fstatInfo.Mode().IsRegular() || !os.SameFile(lstatInfo, fstatInfo) {
+		return nil, false, os.ErrPermission
+	}
+	if fstatInfo.Size() <= 0 {
+		return nil, false, nil
+	}
+	if fstatInfo.Size() > maxBytes {
+		return nil, true, nil
+	}
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
@@ -149,6 +159,11 @@ func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload
 	if err != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
 		return summary, nil
 	}
+	root, err := os.OpenRoot(absDir)
+	if err != nil {
+		return summary, nil
+	}
+	defer root.Close()
 	entries, err := os.ReadDir(absDir)
 	if err != nil {
 		return summary, nil
@@ -169,12 +184,7 @@ func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload
 		if !IsSafeCrashFileName(name) {
 			continue
 		}
-		fullPath := filepath.Join(absDir, name)
-		rel, relErr := filepath.Rel(absDir, fullPath)
-		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.ContainsAny(rel, `/\`) {
-			continue
-		}
-		info, statErr := os.Lstat(fullPath)
+		info, statErr := root.Lstat(name)
 		if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			continue
 		}
@@ -223,7 +233,7 @@ func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload
 		if packedSummaryNames[sf.name] {
 			return
 		}
-		raw, tooBig, readErr := readBoundedRegularFile(absDir, sf.name, MaxCrashSummaryIncludeBytes)
+		raw, tooBig, readErr := readBoundedRegularFile(root, sf.name, MaxCrashSummaryIncludeBytes)
 		if readErr != nil || len(raw) == 0 && !tooBig {
 			return
 		}
@@ -294,7 +304,7 @@ func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload
 			})
 			continue
 		}
-		raw, tooBig, readErr := readBoundedRegularFile(absDir, df.name, MaxCrashDumpIncludeBytes)
+		raw, tooBig, readErr := readBoundedRegularFile(root, df.name, MaxCrashDumpIncludeBytes)
 		if readErr != nil || (len(raw) == 0 && !tooBig) {
 			continue
 		}
@@ -307,6 +317,20 @@ func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload
 				Included:      false,
 				SkippedReason: "exceeds_single_file_limit",
 			})
+			continue
+		}
+		if packedBytes+int64(len(raw)) > MaxTotalCrashPayloadBytes {
+			summary.SkippedFiles = append(summary.SkippedFiles, CrashArtifactInfo{
+				Name:          df.name,
+				Kind:          "minidump",
+				SizeBytes:     int64(len(raw)),
+				ModifiedAt:    df.modTime,
+				Included:      false,
+				SkippedReason: "exceeds_bundle_crash_quota",
+			})
+			if sf, ok := summariesByStem[crashStemLower(df.name)]; ok {
+				packSummary(sf)
+			}
 			continue
 		}
 		archivePath := "crashes/" + df.name

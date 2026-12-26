@@ -589,6 +589,10 @@ Text FileShelf::addPath(View rawPath) {
         }
     }
 
+    const bool hasEvictableUnpinned = std::ranges::any_of(entries, [](const ShelfItem& e) { return !e.pinned; });
+    require(entries.size() < maxEntries || hasEvictableUnpinned,
+            L"暂存架已满且所有条目均已固定，请先取消固定或删除部分条目后再添加");
+
     ShelfItem item;
     item.id = uniqueId(L"sh-");
     item.path = check.normalizedPath;
@@ -662,19 +666,32 @@ void FileShelf::clear(bool includePinned) {
     persist();
 }
 
-void FileShelf::refreshAvailability() {
+bool FileShelf::refreshAvailability() {
+    bool changed = false;
     for (auto& item : entries) {
         std::error_code ec;
         bool exists = std::filesystem::exists(item.path, ec);
-        item.missing = ec || !exists;
+        const bool nextMissing = ec || !exists;
+        if (item.missing != nextMissing) {
+            item.missing = nextMissing;
+            changed = true;
+        }
         if (!item.missing) {
-            item.isDirectory = std::filesystem::is_directory(item.path, ec);
+            const bool nextIsDir = std::filesystem::is_directory(item.path, ec);
+            if (!ec && item.isDirectory != nextIsDir) {
+                item.isDirectory = nextIsDir;
+                changed = true;
+            }
             if (!item.isDirectory) {
                 auto sz = std::filesystem::file_size(item.path, ec);
-                if (!ec) item.sizeBytes = sz;
+                if (!ec && item.sizeBytes != sz) {
+                    item.sizeBytes = sz;
+                    changed = true;
+                }
             }
         }
     }
+    return changed;
 }
 
 unsigned FileShelf::pruneExpired(int64_t nowSec) {
@@ -741,14 +758,17 @@ unsigned FileShelf::copyToClipboard(View id, HWND owner) const {
     return static_cast<unsigned>(paths.size());
 }
 
-unsigned FileShelf::onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect, HRESULT dragResult) {
+file_shelf_core::DragCompletionSummary FileShelf::onDragCompleted(
+    const std::vector<Text>& draggedPaths,
+    DWORD dropEffect,
+    HRESULT dragResult) {
+    file_shelf_core::DragCompletionSummary summary{};
     if (!storeError.empty() || draggedPaths.empty()) {
-        return 0;
+        return summary;
     }
     if (!file_shelf_core::isSuccessfulDrop(static_cast<long>(dragResult), static_cast<uint32_t>(dropEffect))) {
-        return 0;
+        return summary;
     }
-    unsigned removed = 0;
     if (file_shelf_core::shouldAutoClearAfterDrag(
             static_cast<long>(dragResult),
             static_cast<uint32_t>(dropEffect),
@@ -761,15 +781,15 @@ unsigned FileShelf::onDragCompleted(const std::vector<Text>& draggedPaths, DWORD
         std::erase_if(entries, [&](const ShelfItem& item) {
             return !item.pinned && draggedLower.contains(toLowerAscii(item.path));
         });
-        removed = static_cast<unsigned>(before - entries.size());
-        if (removed > 0) {
+        summary.removedCount = static_cast<unsigned>(before - entries.size());
+        if (summary.removedCount > 0) {
             persist();
         }
     }
     if ((dropEffect & DROPEFFECT_MOVE) != 0) {
-        refreshAvailability();
+        summary.availabilityChanged = refreshAvailability();
     }
-    return removed;
+    return summary;
 }
 
 void FileShelf::openItem(View id) {

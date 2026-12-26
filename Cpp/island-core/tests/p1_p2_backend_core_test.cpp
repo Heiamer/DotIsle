@@ -353,6 +353,23 @@ void testShelfPinMoveAndCancelDragBoundaries() {
       true);
   CHECK(autoClearMove.size() == 1 && autoClearMove[0] == "sh-normal-1");
 
+  // All-pinned full shelf must reject new unpinned additions (no ghost IDs)
+  std::vector<ShelfMeta> allPinnedFull = {
+      {"sh-pin-1", 1000, false, true, "C:\\a.txt"},
+      {"sh-pin-2", 2000, false, true, "C:\\b.txt"},
+      {"sh-pin-3", 3000, false, true, "C:\\c.txt"},
+  };
+  CHECK(!canAcceptNewUnpinnedItem(allPinnedFull, 3u));
+  CHECK(!canAcceptNewUnpinnedItem(allPinnedFull, 2u));
+  CHECK(canAcceptNewUnpinnedItem(allPinnedFull, 4u));
+  CHECK(canAcceptNewUnpinnedItem(items, 4u)); // has unpinned items that can be evicted
+  CHECK(!canAcceptNewUnpinnedItem(items, 0u));
+
+  // DragCompletionSummary distinguishes removals vs availability-only changes
+  CHECK(!(DragCompletionSummary{0u, false}).changed());
+  CHECK((DragCompletionSummary{0u, true}).changed());
+  CHECK((DragCompletionSummary{1u, false}).changed());
+
   // Cancelled drag clears NOTHING
   auto autoClearCancel = collectAutoClearIdsAfterDrag(
       items,
@@ -397,10 +414,24 @@ void testClipboardEntrySelectionAndAutoPasteStateMachine() {
   tracker.observeForeground(0x4004u, 7777u, selfPid, false, false);
   CHECK(tracker.lastExternalHwnd() == 0x4004u && tracker.lastExternalPid() == 7777u);
 
-  // 3. Auto-paste policy validation
-  PasteTargetCandidate validTarget{0x4004u, 7777u, true, true, false, false, false};
+  // 3. Auto-paste policy validation (including HWND + PID handle-reuse protection)
+  const auto tracked = tracker.lastExternalTarget();
+  CHECK(tracked.valid() && tracked.hwnd == 0x4004u && tracked.pid == 7777u);
+  PasteTargetCandidate validTarget{0x4004u, 7777u, true, true, false, false, false, 7777u};
   auto ok = evaluateAutoPaste(true, true, validTarget, selfPid);
   CHECK(ok.shouldPaste && ok.targetHwnd == 0x4004u);
+
+  // PID mismatch (OS reused the HWND for a different process) MUST be rejected
+  PasteTargetCandidate reusedHwndTarget{0x4004u, 8888u, true, true, false, false, false, 7777u};
+  auto reusedDecision = evaluateAutoPaste(true, true, reusedHwndTarget, selfPid);
+  CHECK(!reusedDecision.shouldPaste);
+
+  // Physical modifier key safety check
+  CHECK(!hasConflictingModifierHeld(ModifierKeyState{false, false, false, false}));
+  CHECK(!hasConflictingModifierHeld(ModifierKeyState{false, false, false, true}));
+  CHECK(hasConflictingModifierHeld(ModifierKeyState{true, false, false, false}));
+  CHECK(hasConflictingModifierHeld(ModifierKeyState{false, true, false, false}));
+  CHECK(hasConflictingModifierHeld(ModifierKeyState{false, false, true, false}));
 
   CHECK(!evaluateAutoPaste(false, true, validTarget, selfPid).shouldPaste);
   CHECK(!evaluateAutoPaste(true, false, validTarget, selfPid).shouldPaste);
@@ -421,11 +452,18 @@ void testClipboardEntrySelectionAndAutoPasteStateMachine() {
   CHECK(!evaluateAutoPaste(true, true, hiddenTarget, selfPid).shouldPaste);
 
   // 4. Local drag path safety validation for clipboard CF_HDROP drag-out
+  // Legitimate Windows filenames containing '&' or '\'' must be allowed,
+  // while UNC, device prefixes, ADS, illegal Windows chars, control chars, and '..' traversal are blocked.
   CHECK(isSafeLocalDragPath("C:\\Users\\Demo\\report.pdf"));
+  CHECK(isSafeLocalDragPath("C:\\Users\\R&D\\O'Reilly's Guide (v2).pdf"));
+  CHECK(isSafeLocalDragPath("D:\\Work\\A&B\\don't-drop.txt"));
   CHECK(!isSafeLocalDragPath("\\\\server\\share\\file.txt"));
   CHECK(!isSafeLocalDragPath("\\\\.\\PhysicalDrive0"));
   CHECK(!isSafeLocalDragPath("C:\\Temp\\file.txt:ads"));
-  CHECK(!isSafeLocalDragPath("C:\\Temp\\a.txt & calc.exe"));
+  CHECK(!isSafeLocalDragPath("C:\\Temp\\..\\Windows\\win.ini"));
+  CHECK(!isSafeLocalDragPath("C:\\Temp\\.."));
+  CHECK(!isSafeLocalDragPath("C:\\Temp\\bad|pipe.txt"));
+  CHECK(!isSafeLocalDragPath("C:\\Temp\\bad\nnewline.txt"));
   CHECK(!isSafeLocalDragPath("relative\\path.txt"));
 }
 

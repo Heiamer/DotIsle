@@ -811,17 +811,17 @@ int main() {
     expect(IsClipboardFormatAvailable(CF_HDROP) != FALSE, "system clipboard reports CF_HDROP available after copyToClipboard");
 
     // Cancelled drag (DRAGDROP_S_CANCEL or DROPEFFECT_NONE) must NOT clear item
-    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_CANCEL) == 0 &&
-               reloaded.items().size() == 1,
+    const auto cancelRes = reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_CANCEL);
+    expect(cancelRes.removedCount == 0 && !cancelRes.changed() && reloaded.items().size() == 1,
            "cancelled drag never auto-clears shelf item");
-    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_NONE, DRAGDROP_S_DROP) == 0 &&
-               reloaded.items().size() == 1,
+    const auto noneRes = reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_NONE, DRAGDROP_S_DROP);
+    expect(noneRes.removedCount == 0 && !noneRes.changed() && reloaded.items().size() == 1,
            "DROPEFFECT_NONE never auto-clears shelf item");
 
     // Pinned item is protected from auto-clear, TTL expiration, and default clear()
     expect(reloaded.setPinned(batId, true), "pins batId on shelf");
-    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_DROP) == 0 &&
-               reloaded.items().size() == 1,
+    const auto pinnedMovePresent = reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_DROP);
+    expect(pinnedMovePresent.removedCount == 0 && reloaded.items().size() == 1,
            "pinned item is protected from post-drag auto-clear on MOVE");
     const int64_t pinnedFutureSec = reloaded.items().front().addedAtEpoch + 48LL * 3600LL;
     expect(reloaded.pruneExpired(pinnedFutureSec) == 0 && reloaded.items().size() == 1,
@@ -830,10 +830,83 @@ int main() {
     expect(reloaded.items().size() == 1 && reloaded.items().front().pinned,
            "clear(false) protects pinned item");
 
+    // DROPEFFECT_MOVE when autoClearAfterDrag == false (default) or item is pinned:
+    // if the source file was actually moved away, onDragCompleted must report availabilityChanged == true
+    // so Model::input() triggers publish(false) and never leaves UI/IPC stale.
+    {
+        Path movedDefaultFile = dir / L"moved-default.txt";
+        {
+            std::ofstream(movedDefaultFile) << "will be moved away";
+        }
+        FileShelf defaultShelf;
+        defaultShelf.load(dir, 10, 0, false); // autoClearAfterDrag == false (default)
+        Text movedId = defaultShelf.addPath(movedDefaultFile.wstring());
+        expect(!movedId.empty(), "adds file to default-mode shelf");
+        std::filesystem::remove(movedDefaultFile);
+        const auto moveRes = defaultShelf.onDragCompleted({movedDefaultFile.wstring()}, DROPEFFECT_MOVE, DRAGDROP_S_DROP);
+        expect(moveRes.removedCount == 0 && moveRes.availabilityChanged && moveRes.changed(),
+               "DROPEFFECT_MOVE in default mode reports availabilityChanged=true when moved file disappears");
+        bool markedMissing = false;
+        for (const auto& item : defaultShelf.items()) {
+            if (item.id == movedId) markedMissing = item.missing;
+        }
+        expect(markedMissing, "moved file in default mode is marked missing after onDragCompleted");
+
+        // Also verify pinned item with autoClearAfterDrag == true reports availabilityChanged == true
+        Path movedPinnedFile = dir / L"moved-pinned.txt";
+        {
+            std::ofstream(movedPinnedFile) << "pinned file moved away";
+        }
+        defaultShelf.configure(10, 0, true);
+        Text movedPinnedId = defaultShelf.addPath(movedPinnedFile.wstring());
+        expect(defaultShelf.setPinned(movedPinnedId, true), "pins movedPinnedId");
+        std::filesystem::remove(movedPinnedFile);
+        const auto pinnedMoveRes = defaultShelf.onDragCompleted({movedPinnedFile.wstring()}, DROPEFFECT_MOVE, DRAGDROP_S_DROP);
+        expect(pinnedMoveRes.removedCount == 0 && pinnedMoveRes.availabilityChanged && pinnedMoveRes.changed(),
+               "DROPEFFECT_MOVE on pinned item reports availabilityChanged=true when moved file disappears");
+    }
+
+    // All-pinned full shelf MUST reject new unpinned additions instead of inserting & evicting (no ghost ID)
+    {
+        Path fullDir = makeTempDir(L"allpinned");
+        FileShelf fullShelf;
+        fullShelf.load(fullDir, FileShelf::kMinItems); // capacity = 5
+        std::vector<Text> pinnedIds;
+        for (unsigned i = 0; i < FileShelf::kMinItems; ++i) {
+            Path f = fullDir / (L"pin-" + std::to_wstring(i) + L".txt");
+            std::ofstream(f) << "pinned-" << i;
+            Text id = fullShelf.addPath(f.wstring());
+            expect(!id.empty() && fullShelf.setPinned(id, true), "adds and pins shelf slot");
+            pinnedIds.push_back(id);
+        }
+        Path extraFile = fullDir / L"extra-overflow.txt";
+        {
+            std::ofstream(extraFile) << "must be rejected";
+        }
+        bool rejectedFullPinned = false;
+        try {
+            (void)fullShelf.addPath(extraFile.wstring());
+        } catch (const wchar_t*) {
+            rejectedFullPinned = true;
+        }
+        expect(rejectedFullPinned, "all-pinned full shelf refuses addPath without returning a ghost ID");
+        expect(fullShelf.items().size() == FileShelf::kMinItems, "all-pinned full shelf keeps exact capacity");
+        expect(fullShelf.addPaths({extraFile.wstring()}) == 0, "addPaths returns 0 when all slots are pinned");
+        for (const auto& pid : pinnedIds) {
+            bool found = false;
+            for (const auto& item : fullShelf.items()) {
+                if (item.id == pid && item.pinned) found = true;
+            }
+            expect(found, "existing pinned items remain intact after rejected overflow addPath");
+        }
+        std::error_code cleanEc;
+        std::filesystem::remove_all(fullDir, cleanEc);
+    }
+
     // Unpin -> MOVE auto-clear succeeds
     expect(reloaded.setPinned(batId, false), "unpins batId");
-    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_DROP) == 1 &&
-               reloaded.items().empty(),
+    const auto unpinnedMoveRes = reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_DROP);
+    expect(unpinnedMoveRes.removedCount == 1 && unpinnedMoveRes.changed() && reloaded.items().empty(),
            "onDragCompleted auto-clears unpinned item on DROPEFFECT_MOVE");
 
     // Test pruneExpired with future timestamp

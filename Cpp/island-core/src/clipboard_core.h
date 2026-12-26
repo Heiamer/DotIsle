@@ -423,7 +423,21 @@ struct PasteTargetCandidate {
     bool minimized = false;
     bool isSelfWindow = false;
     bool isShellWindow = false;
+    uint32_t expectedPid = 0;
 };
+
+struct ModifierKeyState {
+    bool shiftDown = false;
+    bool altDown = false;
+    bool winDown = false;
+    bool ctrlDown = false;
+};
+
+// Rejects synthetic Ctrl+V when Shift/Alt/Win are physically held so we never
+// accidentally trigger Ctrl+Shift+V, Ctrl+Alt+V, or Win+Ctrl+V.
+inline bool hasConflictingModifierHeld(const ModifierKeyState& state) noexcept {
+    return state.shiftDown || state.altDown || state.winDown;
+}
 
 struct AutoPasteDecision {
     bool shouldPaste = false;
@@ -433,16 +447,22 @@ struct AutoPasteDecision {
 
 // Pure C++23 previous external foreground window tracker.
 // Ignores own-process windows and desktop/taskbar shell windows so auto-paste
-// always targets the user's real prior application window.
+// always targets the user's real prior application window (HWND + PID pair).
 class FocusWindowTracker {
 public:
+    struct TrackedTarget {
+        uint64_t hwnd = 0;
+        uint32_t pid = 0;
+        constexpr bool valid() const noexcept { return hwnd != 0 && pid != 0; }
+    };
+
     void observeForeground(
         uint64_t hwnd,
         uint32_t ownerPid,
         uint32_t selfPid,
         bool isSelfWindow,
         bool isShellWindow) noexcept {
-        if (hwnd == 0 || isSelfWindow || isShellWindow) return;
+        if (hwnd == 0 || ownerPid == 0 || isSelfWindow || isShellWindow) return;
         if (selfPid != 0 && ownerPid == selfPid) return;
         lastExternalHwnd_ = hwnd;
         lastExternalPid_ = ownerPid;
@@ -450,6 +470,7 @@ public:
 
     uint64_t lastExternalHwnd() const noexcept { return lastExternalHwnd_; }
     uint32_t lastExternalPid() const noexcept { return lastExternalPid_; }
+    TrackedTarget lastExternalTarget() const noexcept { return {lastExternalHwnd_, lastExternalPid_}; }
 
     void clear() noexcept {
         lastExternalHwnd_ = 0;
@@ -478,6 +499,9 @@ inline AutoPasteDecision evaluateAutoPaste(
     if (target.isSelfWindow || (selfPid != 0 && target.ownerPid == selfPid)) {
         return {false, 0, "安全拦截：禁止向自身进程窗口发送自动粘贴"};
     }
+    if (target.expectedPid != 0 && target.ownerPid != target.expectedPid) {
+        return {false, 0, "安全拦截：目标窗口进程 PID 已变更（句柄可能已被复用）"};
+    }
     if (target.isShellWindow) {
         return {false, 0, "跳过桌面或任务栏壳层窗口"};
     }
@@ -488,14 +512,16 @@ inline AutoPasteDecision evaluateAutoPaste(
 }
 
 // Validates that a clipboard file path is a safe local drive absolute path suitable for OLE drag-out.
+// Allows legitimate Windows filename characters such as '&' and '\'' while strictly blocking
+// control characters, Windows illegal path characters, path traversal segments (".."),
+// ADS streams (extra ':'), and UNC/device prefixes.
 inline bool isSafeLocalDragPath(std::string_view rawPath) {
     const std::string_view trimmed = trimAscii(rawPath);
     if (trimmed.size() < 3 || trimmed.size() > 32000u) return false;
     for (unsigned char ch : trimmed) {
         if (ch < 0x20u || ch == 0x7Fu) return false;
         switch (ch) {
-        case '|': case '<': case '>': case '&': case ';':
-        case '`': case '$': case '"': case '\'': case '*': case '?':
+        case '|': case '<': case '>': case '"': case '*': case '?':
             return false;
         default:
             break;
@@ -511,6 +537,19 @@ inline bool isSafeLocalDragPath(std::string_view rawPath) {
     }
     if (trimmed.find(':', 2) != std::string_view::npos) {
         return false;
+    }
+    // Strictly reject ".." path traversal segments
+    size_t pos = 3;
+    while (pos < trimmed.size()) {
+        const size_t sep = trimmed.find_first_of("\\/", pos);
+        const std::string_view segment = (sep == std::string_view::npos)
+            ? trimmed.substr(pos)
+            : trimmed.substr(pos, sep - pos);
+        if (segment == "..") {
+            return false;
+        }
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1;
     }
     if (trimmed.back() == '.' || trimmed.back() == ' ') {
         return false;

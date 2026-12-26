@@ -794,9 +794,24 @@ std::vector<Text> ClipboardHistory::collectDraggablePaths(View id) const {
     return result;
 }
 
-bool ClipboardHistory::pasteToWindow(HWND targetHwnd, HWND selfWindow) {
+namespace {
+
+clipboard_core::ModifierKeyState queryPhysicalModifierState() noexcept {
+    clipboard_core::ModifierKeyState mods{};
+    mods.shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    mods.altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    mods.winDown = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+    mods.ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    return mods;
+}
+
+clipboard_core::PasteTargetCandidate buildPasteTargetCandidate(
+    HWND targetHwnd,
+    uint32_t expectedPid,
+    HWND selfWindow) {
     clipboard_core::PasteTargetCandidate cand{};
     cand.hwnd = reinterpret_cast<uint64_t>(targetHwnd);
+    cand.expectedPid = expectedPid;
     cand.exists = (targetHwnd != nullptr && IsWindow(targetHwnd) != FALSE);
     if (cand.exists) {
         DWORD pid = 0;
@@ -812,18 +827,41 @@ bool ClipboardHistory::pasteToWindow(HWND targetHwnd, HWND selfWindow) {
                 wideToUtf8(View(clsBuf, static_cast<size_t>(clsLen))));
         }
     }
+    return cand;
+}
+
+} // namespace
+
+bool ClipboardHistory::isTargetWindowSafeForAutoPaste(HWND targetHwnd, uint32_t expectedPid, HWND selfWindow) {
     const uint32_t selfPid = static_cast<uint32_t>(GetCurrentProcessId());
+    const auto cand = buildPasteTargetCandidate(targetHwnd, expectedPid, selfWindow);
     const auto decision = clipboard_core::evaluateAutoPaste(true, true, cand, selfPid);
     if (!decision.shouldPaste) {
+        return false;
+    }
+    return !clipboard_core::hasConflictingModifierHeld(queryPhysicalModifierState());
+}
+
+bool ClipboardHistory::pasteToWindow(HWND targetHwnd, uint32_t expectedPid, HWND selfWindow) {
+    const uint32_t selfPid = static_cast<uint32_t>(GetCurrentProcessId());
+    const auto cand = buildPasteTargetCandidate(targetHwnd, expectedPid, selfWindow);
+    const auto decision = clipboard_core::evaluateAutoPaste(true, true, cand, selfPid);
+    if (!decision.shouldPaste) {
+        return false;
+    }
+
+    const auto mods = queryPhysicalModifierState();
+    if (clipboard_core::hasConflictingModifierHeld(mods)) {
         return false;
     }
 
     if (GetForegroundWindow() != targetHwnd) {
         SetForegroundWindow(targetHwnd);
     }
-    // Re-verify foreground window before injecting Ctrl+V: never paste into our own process.
+    // Re-verify foreground window and PID before injecting Ctrl+V: never paste into our own process
+    // or into a reused HWND now owned by a different process.
     HWND activeFg = GetForegroundWindow();
-    if (!activeFg || activeFg == selfWindow) {
+    if (!activeFg || activeFg == selfWindow || activeFg != targetHwnd) {
         return false;
     }
     DWORD activePid = 0;
@@ -831,8 +869,37 @@ bool ClipboardHistory::pasteToWindow(HWND targetHwnd, HWND selfWindow) {
     if (activePid == 0 || static_cast<uint32_t>(activePid) == selfPid) {
         return false;
     }
-    if (activeFg != targetHwnd) {
+    if (expectedPid != 0 && static_cast<uint32_t>(activePid) != expectedPid) {
         return false;
+    }
+
+    // Re-check physical modifier state immediately before SendInput.
+    const auto preSendMods = queryPhysicalModifierState();
+    if (clipboard_core::hasConflictingModifierHeld(preSendMods)) {
+        return false;
+    }
+
+    if (preSendMods.ctrlDown) {
+        // User is already physically holding Ctrl: inject only 'V' press/release so we never
+        // release the user's held Ctrl key or leave 'V' stuck on partial SendInput failure.
+        INPUT inputs[2]{};
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].ki.wVk = 'V';
+        inputs[1].type = INPUT_KEYBOARD;
+        inputs[1].ki.wVk = 'V';
+        inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        const UINT sent = SendInput(2, inputs, sizeof(INPUT));
+        if (sent < 2u) {
+            if (sent >= 1u) {
+                INPUT vUp{};
+                vUp.type = INPUT_KEYBOARD;
+                vUp.ki.wVk = 'V';
+                vUp.ki.dwFlags = KEYEVENTF_KEYUP;
+                SendInput(1, &vUp, sizeof(INPUT));
+            }
+            return false;
+        }
+        return true;
     }
 
     INPUT inputs[4]{};
@@ -846,7 +913,26 @@ bool ClipboardHistory::pasteToWindow(HWND targetHwnd, HWND selfWindow) {
     inputs[3].type = INPUT_KEYBOARD;
     inputs[3].ki.wVk = VK_CONTROL;
     inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    return SendInput(4, inputs, sizeof(INPUT)) == 4u;
+    const UINT sent = SendInput(4, inputs, sizeof(INPUT));
+    if (sent < 4u) {
+        // Force-release any key whose key-down was already injected to prevent stuck modifiers.
+        if (sent >= 2u && sent < 3u) {
+            INPUT vUp{};
+            vUp.type = INPUT_KEYBOARD;
+            vUp.ki.wVk = 'V';
+            vUp.ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(1, &vUp, sizeof(INPUT));
+        }
+        if (sent >= 1u) {
+            INPUT ctrlUp{};
+            ctrlUp.type = INPUT_KEYBOARD;
+            ctrlUp.ki.wVk = VK_CONTROL;
+            ctrlUp.ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(1, &ctrlUp, sizeof(INPUT));
+        }
+        return false;
+    }
+    return true;
 }
 
 Object ClipboardHistory::search(View keyword, View kind, bool pinnedOnly, unsigned limit, unsigned offset) const {
