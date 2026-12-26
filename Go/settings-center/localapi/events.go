@@ -118,6 +118,19 @@ func (s *Server) Publish(state map[string]any) {
 			return
 		}
 	}
+	s.publishEncoded(stateRaw)
+}
+
+// PublishRaw wraps already-serialized JSON object bytes from the native pipe
+// directly into an immutable snapshot event without deep-copying or re-marshaling.
+func (s *Server) PublishRaw(stateRaw []byte) {
+	if len(stateRaw) == 0 || !json.Valid(stateRaw) {
+		return
+	}
+	s.publishEncoded(stateRaw)
+}
+
+func (s *Server) publishEncoded(stateRaw []byte) {
 	s.events.Lock()
 	defer s.events.Unlock()
 	seq := s.events.latest.sequence + 1
