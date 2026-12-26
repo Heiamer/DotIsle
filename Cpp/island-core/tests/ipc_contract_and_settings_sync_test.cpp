@@ -601,8 +601,8 @@ void testWindowsModelIpcParityAndDockSync() {
             CHECK(su.GetNamedBoolean(L"autoCheckEnabled", true) == false);
             CHECK(su.GetNamedNumber(L"nextAutoCheckInSeconds", -1.0) == 0.0);
 
-            Object cancelResp;
-            model.dispatch(L"updateCancel", Object{}, cancelResp);
+            Object updCancelResp;
+            model.dispatch(L"updateCancel", Object{}, updCancelResp);
         }
 
         model.shutdown();
@@ -630,10 +630,10 @@ void testWindowsModelIpcParityAndDockSync() {
             svc.setAutoCheckScheduleState(false, 0ULL);
 
             CHECK(svc.checkAsync(L"stable", L"github") == true);
-            const auto snap = svc.snapshot();
-            CHECK(field(snap, L"phase") == L"checking");
-            CHECK(snap.GetNamedBoolean(L"autoCheckEnabled", true) == false);
-            CHECK(snap.GetNamedNumber(L"nextAutoCheckInSeconds", -1.0) == 0.0);
+            const auto svcSnap = svc.snapshot();
+            CHECK(field(svcSnap, L"phase") == L"checking");
+            CHECK(svcSnap.GetNamedBoolean(L"autoCheckEnabled", true) == false);
+            CHECK(svcSnap.GetNamedNumber(L"nextAutoCheckInSeconds", -1.0) == 0.0);
 
             // Second checkAsync while checking must return false (non-idle)
             CHECK(svc.checkAsync(L"stable", L"github") == false);
