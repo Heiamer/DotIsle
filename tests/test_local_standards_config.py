@@ -35,6 +35,7 @@ class LocalStandardsConfigTests(unittest.TestCase):
     def test_editorconfig_aligns_with_gitattributes(self) -> None:
         gitattributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
         self.assertIn(".editorconfig text eol=lf", gitattributes)
+        self.assertIn(".clang-format text eol=lf", gitattributes)
 
         editorconfig = (REPO_ROOT / ".editorconfig").read_text(encoding="utf-8")
         self.assertIn("root = true", editorconfig)
