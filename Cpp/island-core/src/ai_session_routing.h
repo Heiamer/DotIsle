@@ -352,4 +352,51 @@ inline RespondValidation validateAndClassifyRespond(PromptKind promptKind,
     return out;
 }
 
+enum class ActionFeedbackKind {
+    Respond,
+    Focus,
+};
+
+struct ActionFeedback {
+    bool shouldPublish = false;
+    std::string feedbackId;
+    std::string message;
+    uint64_t durationMs = 2600;
+
+    bool operator==(const ActionFeedback&) const = default;
+};
+
+/// 纯 C++23 AI 会话动作结果反馈决策：
+/// - 审批/回复（Respond）：无论成功还是失败（超时、会话过期、无待审批项）均发布反馈，空消息时补齐明确默认中文提示；
+/// - 跳转窗口（Focus）：失败（窗口句柄失效、进程已退出等）时必须发布明确失败原因，杜绝静默吞错；成功时保持安静切换。
+inline ActionFeedback evaluateActionFeedback(
+    ActionFeedbackKind kind,
+    std::string_view sessionId,
+    bool ok,
+    std::string_view rawMessage) {
+    ActionFeedback out{};
+    const std::string sid = trimAsciiCopy(sessionId);
+    const std::string msg = trimAsciiCopy(rawMessage);
+    if (kind == ActionFeedbackKind::Respond) {
+        out.shouldPublish = true;
+        out.feedbackId = sid.empty() ? std::string("ai_session") : ("ai_session:" + sid);
+        if (!msg.empty()) {
+            out.message = msg;
+        } else {
+            out.message = ok ? "操作已提交" : "审批操作失败（会话可能已过期或超时）";
+        }
+        return out;
+    }
+    // ActionFeedbackKind::Focus
+    if (!ok) {
+        out.shouldPublish = true;
+        out.feedbackId = sid.empty() ? std::string("ai_session") : ("ai_session:" + sid);
+        out.message = !msg.empty() ? msg : "目标窗口已关闭或无法跳转";
+    } else {
+        out.shouldPublish = false;
+        out.message = msg;
+    }
+    return out;
+}
+
 } // namespace island::ai_session::routing

@@ -658,6 +658,44 @@ bool isTrustedNeteaseCoverUrl(std::wstring_view url) {
     return lowHost == L"music.126.net" || lowHost.ends_with(L".music.126.net");
 }
 
+std::optional<std::wstring> normalizeTrustedNeteaseCoverUrl(std::wstring_view url) {
+    if (!isTrustedNeteaseCoverUrl(url)) return std::nullopt;
+
+    const bool isHttp = startsWithIgnoreCase(url, L"http://");
+    const std::wstring_view rest = isHttp ? url.substr(7) : url.substr(8);
+    const auto pathSep = rest.find_first_of(L"/?#");
+    const std::wstring_view authority = (pathSep == std::wstring_view::npos) ? rest : rest.substr(0, pathSep);
+    const std::wstring_view suffix = (pathSep == std::wstring_view::npos) ? std::wstring_view{} : rest.substr(pathSep);
+
+    std::wstring_view host = authority;
+    std::wstring_view port;
+    if (const auto colon = authority.rfind(L':'); colon != std::wstring_view::npos) {
+        host = authority.substr(0, colon);
+        port = authority.substr(colon + 1);
+    }
+
+    if (isHttp) {
+        // 仅允许将默认端口或 80/443 的受信任网易云 HTTP 链接升级为 HTTPS，拒绝非标准端口
+        if (!port.empty() && port != L"80" && port != L"443") {
+            return std::nullopt;
+        }
+    } else {
+        if (!port.empty() && port != L"443") {
+            return std::nullopt;
+        }
+    }
+
+    std::wstring out;
+    out.reserve(8 + host.size() + suffix.size() + 4);
+    out.append(L"https://");
+    out.append(host);
+    if (!isHttp && port == L"443") {
+        out.append(L":443");
+    }
+    out.append(suffix);
+    return out;
+}
+
 std::optional<NeteaseCdpParsed> parseNeteaseCdpTimelineJson(std::string_view json, uint64_t nowMs) {
     if (json.empty() || json.size() > 65536) return std::nullopt;
     std::unordered_map<std::string, SimpleJsonValue> fields;
@@ -693,8 +731,8 @@ std::optional<NeteaseCdpParsed> parseNeteaseCdpTimelineJson(std::string_view jso
     out.album = std::wstring(trimWide(getStr("album")));
 
     std::wstring rawCover = getStr("coverUrl");
-    if (!rawCover.empty() && isTrustedNeteaseCoverUrl(rawCover)) {
-        out.coverUrl = std::move(rawCover);
+    if (auto safeCover = normalizeTrustedNeteaseCoverUrl(rawCover)) {
+        out.coverUrl = std::move(*safeCover);
     }
 
     auto playingIt = fields.find("playing");
