@@ -489,7 +489,7 @@ void SecondaryHostManager::sync(
         impl_->lastPerMonitorFullscreenHide = card.multiMonitor.perMonitorFullscreenHide;
         impl_->fullscreenCache.markDirty();
     }
-    if (impl_->fullscreenCache.isDirty() || monitorsRefreshed || effectiveForceReset) {
+    if (impl_->fullscreenCache.isDirty() || impl_->cachedFullscreen.empty() || monitorsRefreshed || effectiveForceReset) {
         std::vector<fullscreen::MonitorDescriptor> descriptors;
         descriptors.reserve(monitors.size());
         for (const auto& monitor : monitors) {
