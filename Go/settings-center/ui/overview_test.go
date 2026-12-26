@@ -66,6 +66,7 @@ func TestScrollViewIsOptInPlugin(t *testing.T) {
 	a.Page = PagePlugins
 	a.Refresh()
 	tt.Frame()
+	tt.Frame() // retained layout measures contentH on the first plugins frame
 	if err := tt.Click("启用滚动视图"); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +77,7 @@ func TestScrollViewIsOptInPlugin(t *testing.T) {
 	}
 	a.Page = PageHome
 	a.Refresh()
+	tt.Frame()
 	tt.Frame()
 	if _, ok := tt.Find("滚动视图"); !ok {
 		t.Fatal("scroll view missing after enabling the plugin")

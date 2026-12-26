@@ -76,6 +76,8 @@ func TestLongListsRemainReachable(t *testing.T) {
 	a.Refresh()
 	tt.MoveTo(ui.Point{X: 800, Y: 490})
 	tt.Frame()
+	tt.Advance(motionPage)
+	tt.Frame()
 	tt.Scroll(ui.Point{X: 800, Y: 500}, 0, 100000)
 	tt.Frame()
 	r, ok := tt.Find("edit-todo-99")
