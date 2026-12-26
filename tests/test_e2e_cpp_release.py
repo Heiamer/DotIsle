@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import subprocess
@@ -461,7 +462,7 @@ class E2eCppReleasePublicMirrorsTests(unittest.TestCase):
                 dl_path = f"/{prefix}/download/{name}"
                 if dl_path in missing_dl:
                     continue
-                raw = ov_bytes.get(dl_path, (assets_dir / name).read_bytes())
+                raw = ov_bytes[dl_path] if dl_path in ov_bytes else (assets_dir / name).read_bytes()
                 headers = {"Content-Type": "application/octet-stream"}
                 headers.update(ov_headers.get(dl_path, {}))
                 routes[dl_path] = (200, raw, headers)
@@ -673,6 +674,245 @@ class E2eCppReleasePublicMirrorsTests(unittest.TestCase):
                     any("timed out" in e.lower() or "timeout" in e.lower() for e in res["platforms"]["gitee"]["errors"]),
                     msg=str(res["platforms"]["gitee"]["errors"]),
                 )
+
+
+class TestPublicMirrorsAdversarialRedTeam(unittest.TestCase):
+    """红队对抗性测试：覆盖清单路径穿越、大小写冲突、伪造 Content-Length、截断流、HTML 冒充二进制与畸形输入。"""
+
+    VERSION = "5.6.4"
+
+    def test_blocks_manifest_path_traversal_and_illegal_filenames(self) -> None:
+        fake_hash = "a" * 64
+        evil_names = [
+            "../evil.exe",
+            r"..\evil.exe",
+            "/etc/passwd",
+            r"C:\evil.exe",
+            "sub/nested.zip",
+            "..",
+            ".",
+        ]
+        for bad_name in evil_names:
+            with self.subTest(bad_name=bad_name):
+                entries, invalid = e2e_cpp_release.parse_sha256_manifest_text_strict(
+                    f"{fake_hash}  {bad_name}\n"
+                )
+                self.assertEqual(entries, {})
+                self.assertEqual(len(invalid), 1)
+
+        # 端到端镜像回验中清单夹带路径穿越行必须拦截
+        with tempfile.TemporaryDirectory(prefix="e2e-redteam-trav-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            ver = self.VERSION
+            orig_mf = (assets_dir / f"LyricIsland-{ver}-SHA256.txt").read_text(encoding="utf-8")
+            poisoned_mf = (orig_mf + f"{fake_hash}  ../evil.exe\n").encode("utf-8")
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_bytes={f"/gitee/download/LyricIsland-{ver}-SHA256.txt": poisoned_mf},
+                    )
+                )
+                res = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    None,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res["ok"])
+                self.assertTrue(
+                    any("非法校验行" in e for e in res["platforms"]["gitee"]["errors"]),
+                    msg=str(res["platforms"]["gitee"]["errors"]),
+                )
+
+    def test_blocks_manifest_case_collision_and_duplicate_entries(self) -> None:
+        h1 = "1" * 64
+        h2 = "2" * 64
+        ver = self.VERSION
+        # 1. 同清单大小写冲突
+        text = (
+            f"{h1}  LyricIsland-{ver}-Portable.zip\n"
+            f"{h2}  lyricisland-{ver}-portable.zip\n"
+        )
+        entries, invalid = e2e_cpp_release.parse_sha256_manifest_text_strict(text)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(len(invalid), 1)
+        self.assertIn("大小写冲突", invalid[0])
+
+        # 2. Release API 返回重复/大小写冲突附件名
+        with tempfile.TemporaryDirectory(prefix="e2e-redteam-dup-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, ver)
+            orig_zip = (assets_dir / f"LyricIsland-{ver}-Portable.zip").read_bytes()
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        mirror_names=[
+                            f"LyricIsland-{ver}-Portable.zip",
+                            f"lyricisland-{ver}-portable.zip",
+                            f"LyricIsland-{ver}-SHA256.txt",
+                        ],
+                        override_bytes={
+                            f"/gitcode/download/lyricisland-{ver}-portable.zip": orig_zip,
+                            f"/gitee/download/lyricisland-{ver}-portable.zip": orig_zip,
+                        },
+                    )
+                )
+                res = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    None,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res["ok"])
+                self.assertTrue(
+                    any("重复或大小写冲突" in e for e in res["platforms"]["gitee"]["errors"]),
+                    msg=str(res["platforms"]["gitee"]["errors"]),
+                )
+
+    def test_blocks_forged_content_length_and_truncated_stream(self) -> None:
+        ver = self.VERSION
+        with tempfile.TemporaryDirectory(prefix="e2e-redteam-cl-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, ver)
+            orig_zip = (assets_dir / f"LyricIsland-{ver}-Portable.zip").read_bytes()
+
+            # 1. 声称 Content-Length 比实际流大（模拟连接半途截断）
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_headers={
+                            f"/gitee/download/LyricIsland-{ver}-Portable.zip": {
+                                "Content-Length": str(len(orig_zip) + 4096),
+                                "Connection": "close",
+                            }
+                        },
+                    )
+                )
+                res = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res["ok"])
+                self.assertFalse(res["platforms"]["gitee"]["ok"])
+
+            # 2. 非法非数字 Content-Length 响应头必须 fail-closed（不可静默跳过）
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_headers={
+                            f"/gitee/download/LyricIsland-{ver}-Portable.zip": {
+                                "Content-Length": "not-a-number",
+                                "Connection": "close",
+                            }
+                        },
+                    )
+                )
+                res_bad_cl = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res_bad_cl["ok"])
+                self.assertFalse(res_bad_cl["platforms"]["gitee"]["ok"])
+
+    def test_blocks_html_landing_page_and_wrong_magic_impersonating_binary(self) -> None:
+        ver = self.VERSION
+        html_page = b"<!DOCTYPE html><html><head><title>Login</title></head><body>Anti-hotlink</body></html>"
+        html_sha = hashlib.sha256(html_page).hexdigest().lower()
+        forged_manifest = f"{html_sha}  LyricIsland-{ver}-Portable.zip\n".encode()
+
+        with tempfile.TemporaryDirectory(prefix="e2e-redteam-html-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, ver)
+
+            # 1. HTTP 200 HTML 落地页冒充 ZIP（即便远端清单也被同步伪造为 HTML 哈希，无本地 assets 时仍必须拦截）
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_bytes={
+                            f"/gitee/download/LyricIsland-{ver}-Portable.zip": html_page,
+                            f"/gitee/download/LyricIsland-{ver}-SHA256.txt": forged_manifest,
+                        },
+                        override_headers={
+                            f"/gitee/download/LyricIsland-{ver}-Portable.zip": {
+                                "Content-Type": "text/html; charset=utf-8",
+                            }
+                        },
+                    )
+                )
+                res_html = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    None,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res_html["ok"])
+                self.assertTrue(
+                    any("HTML" in e for e in res_html["platforms"]["gitee"]["errors"]),
+                    msg=str(res_html["platforms"]["gitee"]["errors"]),
+                )
+
+            # 2. 非 HTML 但魔数错误的二进制冒充 ZIP/EXE（application/octet-stream + 伪造清单哈希）
+            bogus_bin = b"NOT-A-REAL-ZIP-OR-EXE-PAYLOAD-1234567890"
+            bogus_sha = hashlib.sha256(bogus_bin).hexdigest().lower()
+            forged_bogus_mf = f"{bogus_sha}  LyricIsland-{ver}-Portable.zip\n".encode()
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_bytes={
+                            f"/gitee/download/LyricIsland-{ver}-Portable.zip": bogus_bin,
+                            f"/gitee/download/LyricIsland-{ver}-SHA256.txt": forged_bogus_mf,
+                        },
+                    )
+                )
+                res_magic = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    None,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res_magic["ok"])
+                self.assertTrue(
+                    any("魔数头无效" in e for e in res_magic["platforms"]["gitee"]["errors"]),
+                    msg=str(res_magic["platforms"]["gitee"]["errors"]),
+                )
+
+    def test_robustness_mixed_crlf_and_invalid_utf8_in_manifest(self) -> None:
+        h = "a" * 64
+        # 混合 CRLF / LF 合法清单应正常解析
+        entries, invalid = e2e_cpp_release.parse_sha256_manifest_text_strict(
+            f"{h}  DotIsle-5.6.4-Setup.exe\r\n{h}  LyricIsland-5.6.4-Portable.zip\n"
+        )
+        self.assertEqual(invalid, [])
+        self.assertEqual(len(entries), 2)
+
+        # 非法 UTF-8 字节序列通过 replace 解码不崩溃且被判为非法校验行
+        corrupt_text = b"\xff\xfe\x80 invalid-line\r\n".decode("utf-8", errors="replace")
+        entries_bad, invalid_bad = e2e_cpp_release.parse_sha256_manifest_text_strict(corrupt_text)
+        self.assertEqual(entries_bad, {})
+        self.assertEqual(len(invalid_bad), 1)
 
 
 if __name__ == "__main__":

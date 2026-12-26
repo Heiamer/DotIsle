@@ -1037,5 +1037,129 @@ class SupplyChainAndLeastPrivilegeAuditTests(unittest.TestCase):
         )
 
 
+class TestReleaseWorkflowsAdversarialRedTeam(unittest.TestCase):
+    """红队对抗性测试：覆盖 Workflow 弱化变形、Shell 吞错、防误报反例与畸形输入鲁棒性。"""
+
+    def test_blocks_continue_on_error_variants_at_job_and_step_level(self) -> None:
+        variants: list[object] = [
+            True,
+            "true",
+            "TRUE",
+            "${{ true }}",
+            "  ${{  true  }}  ",
+            '"${{ true }}"',
+            "'true'",
+        ]
+        for val in variants:
+            with self.subTest(continue_on_error=val):
+                wf = {
+                    "jobs": {
+                        "sec": {
+                            "continue-on-error": val,
+                            "steps": [
+                                {"name": "Check", "continue-on-error": val, "run": "python tools/pr_gate.py"}
+                            ],
+                        }
+                    }
+                }
+                errors = gate.validate_workflow_anti_weakening("synthetic.yml", wf)
+                self.assertEqual(len(errors), 2, msg=str(errors))
+                self.assertTrue(all("continue-on-error" in e for e in errors))
+
+    def test_blocks_if_false_variants_at_job_and_step_level(self) -> None:
+        variants: list[object] = [
+            False,
+            "false",
+            "FALSE",
+            "${{ false }}",
+            "  ${{  false  }}  ",
+            '"${{ false }}"',
+            "'false'",
+        ]
+        for val in variants:
+            with self.subTest(if_cond=val):
+                wf = {
+                    "jobs": {
+                        "sec": {
+                            "if": val,
+                            "steps": [{"name": "Disabled test", "if": val, "run": "pytest"}],
+                        }
+                    }
+                }
+                errors = gate.validate_workflow_anti_weakening("synthetic.yml", wf)
+                self.assertEqual(len(errors), 2, msg=str(errors))
+                self.assertTrue(all("if:" in e for e in errors))
+
+    def test_blocks_shell_error_swallowing_variants_in_run_steps(self) -> None:
+        swallow_cmds = [
+            "pytest || :",
+            "pytest || true",
+            "pytest || /bin/true",
+            "set +e\npytest",
+            "set +o errexit\npytest",
+            "pytest 2>/dev/null || exit 0",
+            "pytest; exit 0",
+        ]
+        for cmd in swallow_cmds:
+            with self.subTest(cmd=cmd):
+                wf = {
+                    "jobs": {
+                        "test": {
+                            "steps": [{"name": "Sneaky run", "run": cmd}],
+                        }
+                    }
+                }
+                errors = gate.validate_workflow_anti_weakening("synthetic.yml", wf)
+                self.assertGreaterEqual(len(errors), 1, msg=f"应拦截 Shell 吞错: {cmd}")
+                self.assertTrue(any("shell error-swallowing" in e for e in errors))
+
+    def test_benign_workflow_controls_pass_anti_weakening_check(self) -> None:
+        benign_wf = {
+            "jobs": {
+                "build": {
+                    "if": "${{ !inputs.verify_only }}",
+                    "continue-on-error": False,
+                    "steps": [
+                        {
+                            "name": "Run tests",
+                            "if": "always()",
+                            "continue-on-error": False,
+                            "run": (
+                                "# set +e in comment should not trigger\n"
+                                "set -euo pipefail\n"
+                                "python3 -m unittest discover -s tests -p 'test_*.py'\n"
+                            ),
+                        }
+                    ],
+                }
+            }
+        }
+        self.assertEqual(gate.validate_workflow_anti_weakening("benign.yml", benign_wf), [])
+
+    def test_handles_invalid_utf8_and_crlf_workflow_files_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wf-redteam-") as tmp:
+            root = Path(tmp)
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            cmake_dir = root / "Cpp" / "island-core"
+            cmake_dir.mkdir(parents=True)
+            (cmake_dir / "CMakeLists.txt").write_text(
+                "add_executable(sample_test tests/sample.cpp)\nadd_test(NAME sample COMMAND sample_test)\n",
+                encoding="utf-8",
+            )
+            # 非法 UTF-8 字节序列的 YAML 文件
+            (wf_dir / "corrupt.yml").write_bytes(b"name: \xff\xfe\x80\njobs:\n")
+            # 混合 CRLF/LF + 弱化语句
+            (wf_dir / "crlf_bad.yml").write_bytes(
+                b'name: CRLF\r\njobs:\r\n  t:\r\n    steps:\r\n      - name: s\r\n        run: "pytest || :"\n'
+            )
+            passed, errors, _ = gate.run_audit(root)
+            self.assertFalse(passed)
+            joined = "\n".join(errors)
+            self.assertIn("corrupt.yml", joined)
+            self.assertIn("crlf_bad.yml", joined)
+            self.assertIn("shell error-swallowing", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

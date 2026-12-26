@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -62,10 +63,44 @@ REQUIRED_RUNTIME_PATHS = list(VERIFICATION_CONTRACT.required_runtime_paths)
 
 
 SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
+ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+PE_MAGIC = b"MZ"
+HTML_PREFIXES = (b"<!doctype html", b"<html", b"<head", b"<script", b"<title", b"<body")
+
+
+def _validate_remote_payload(
+    asset_name: str,
+    head_sample: bytes,
+    content_type: str,
+    *,
+    is_manifest: bool,
+) -> None:
+    """拦截 HTTP 200 返回的 HTML 落地页/错误页以及魔数不符的伪造二进制产物。"""
+    ct_lower = content_type.lower()
+    if "text/html" in ct_lower or "application/xhtml+xml" in ct_lower:
+        raise ValueError(f"远端 {asset_name} 返回 HTML 响应（Content-Type={content_type!r}），疑似落地页或防盗链拦截")
+
+    probe = head_sample.lstrip()[:64].lower()
+    if any(probe.startswith(prefix) for prefix in HTML_PREFIXES):
+        raise ValueError(f"远端 {asset_name} 内容以 HTML 标签开头，疑似错误页或登录页冒充产物")
+
+    if is_manifest:
+        return
+
+    lower_name = asset_name.lower()
+    if lower_name.endswith(".zip"):
+        if not any(head_sample.startswith(magic) for magic in ZIP_MAGICS):
+            raise ValueError(f"远端 {asset_name} 魔数头无效（非合法 ZIP 归档）")
+    elif lower_name.endswith(".7z"):
+        if not head_sample.startswith(SEVENZIP_MAGIC):
+            raise ValueError(f"远端 {asset_name} 魔数头无效（非合法 7z 归档）")
+    elif lower_name.endswith(".exe") and not head_sample.startswith(PE_MAGIC):
+        raise ValueError(f"远端 {asset_name} 魔数头无效（非合法 Windows PE/MZ 可执行文件）")
 
 
 def parse_sha256_manifest_text_strict(text: str) -> tuple[dict[str, str], list[str]]:
     entries: dict[str, str] = {}
+    seen_lower: dict[str, str] = {}
     invalid_lines: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
@@ -74,10 +109,18 @@ def parse_sha256_manifest_text_strict(text: str) -> tuple[dict[str, str], list[s
         m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
         if m:
             name = m.group(2).strip()
-            if not name or name in {".", ".."} or any(c in name for c in "/\\:\0") or name in entries:
-                invalid_lines.append(f"第 {lineno} 行文件名无效或重复: {name[:80]}")
+            lower_name = name.lower()
+            if (
+                not name
+                or name in {".", ".."}
+                or any(c in name for c in "/\\:\0")
+                or name in entries
+                or lower_name in seen_lower
+            ):
+                invalid_lines.append(f"第 {lineno} 行文件名无效、重复或大小写冲突: {name[:80]}")
                 continue
             entries[name] = m.group(1).upper()
+            seen_lower[lower_name] = name
         else:
             invalid_lines.append(f"第 {lineno} 行格式无效: {line[:80]}")
     return entries, invalid_lines
@@ -448,28 +491,37 @@ def check_public_mirrors(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
 
-    def fetch_stream_sha256(url: str, *, capture_bytes: bool = False) -> tuple[str, int, bytes]:
+    def fetch_stream_sha256(url: str, *, capture_bytes: bool = False) -> tuple[str, int, bytes, bytes, str]:
         req = urllib.request.Request(url, headers={"User-Agent": "DotIsle-E2E-Verifier/3.0"})
         h = hashlib.sha256()
         chunks: list[bytes] = []
+        head_chunks: list[bytes] = []
+        head_len = 0
         total_read = 0
         with urllib.request.urlopen(req, timeout=download_timeout) as resp:
             content_length_hdr = resp.headers.get("Content-Length") if resp.headers else None
+            content_type = str(resp.headers.get("Content-Type") or "") if resp.headers else ""
             for chunk in iter(lambda: resp.read(256 * 1024), b""):
                 h.update(chunk)
                 total_read += len(chunk)
+                if head_len < 512:
+                    take = chunk[: 512 - head_len]
+                    head_chunks.append(take)
+                    head_len += len(take)
                 if capture_bytes:
                     chunks.append(chunk)
         if content_length_hdr is not None:
             try:
                 expected_len = int(content_length_hdr.strip())
-            except ValueError:
-                expected_len = -1
-            if expected_len >= 0 and total_read != expected_len:
-                raise ValueError(f"下载被截断: 实际读取 {total_read} 字节，Content-Length={expected_len}")
+            except ValueError as exc:
+                raise ValueError(f"非法 Content-Length 响应头: {content_length_hdr!r}") from exc
+            if expected_len < 0:
+                raise ValueError(f"非法负值 Content-Length 响应头: {content_length_hdr!r}")
+            if total_read != expected_len:
+                raise ValueError(f"下载被截断或 Content-Length 不匹配: 实际读取 {total_read} 字节，Content-Length={expected_len}")
         if total_read == 0:
             raise ValueError("远端附件内容为空（0 字节）")
-        return h.hexdigest().upper(), total_read, b"".join(chunks)
+        return h.hexdigest().upper(), total_read, b"".join(chunks), b"".join(head_chunks), content_type
 
     def parse_owner_repo(raw_val: str) -> str:
         raw_val = (raw_val or "").strip().rstrip("/").removesuffix(".git")
@@ -524,13 +576,22 @@ def check_public_mirrors(
                 continue
 
             remote_map: dict[str, str] = {}
+            remote_lower: dict[str, str] = {}
             for item in remote_assets:
                 if not isinstance(item, dict):
                     continue
                 aname = str(item.get("name") or "").strip()
                 dl = str(item.get("browser_download_url") or "").strip()
                 if aname and dl:
+                    lower_aname = aname.lower()
+                    if lower_aname in remote_lower:
+                        p_res["ok"] = False
+                        p_res["errors"].append(
+                            f"{plat} 远端附件列表存在重复或大小写冲突条目: {remote_lower[lower_aname]} vs {aname}"
+                        )
+                        continue
                     remote_map[aname] = dl
+                    remote_lower[lower_aname] = aname
 
             missing_assets = [name for name in expected_all if name not in remote_map]
             if missing_assets:
@@ -538,13 +599,17 @@ def check_public_mirrors(
                 p_res["errors"].append(f"{plat} 缺少预期发布产物: {', '.join(missing_assets)}")
 
             manifest_expected_hashes: dict[str, str] = {}
+            manifest_expected_lower: dict[str, tuple[str, str]] = {}
             for manifest_name, required_entries in required_manifests.items():
                 if manifest_name not in remote_map:
                     p_res["checked_assets"][manifest_name] = False
                     continue
                 try:
-                    remote_mf_hash, _, mf_bytes = fetch_stream_sha256(remote_map[manifest_name], capture_bytes=True)
-                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                    remote_mf_hash, _, mf_bytes, mf_head, mf_ct = fetch_stream_sha256(
+                        remote_map[manifest_name], capture_bytes=True
+                    )
+                    _validate_remote_payload(manifest_name, mf_head, mf_ct, is_manifest=True)
+                except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
                     p_res["ok"] = False
                     p_res["checked_assets"][manifest_name] = False
                     p_res["errors"].append(f"{plat} 下载清单 {manifest_name} 失败: {exc}")
@@ -576,11 +641,17 @@ def check_public_mirrors(
                             f"{plat} 清单 {manifest_name} 缺少必需产物校验项: {', '.join(missing_in_mf)}"
                         )
                     for fname, fhash in parsed.items():
-                        if fname in manifest_expected_hashes and manifest_expected_hashes[fname] != fhash:
-                            mf_ok = False
-                            p_res["ok"] = False
-                            p_res["errors"].append(f"{plat} 多份清单对 {fname} 声明的 SHA-256 不一致")
+                        lower_fname = fname.lower()
+                        if lower_fname in manifest_expected_lower:
+                            prev_name, prev_hash = manifest_expected_lower[lower_fname]
+                            if prev_hash != fhash or prev_name != fname:
+                                mf_ok = False
+                                p_res["ok"] = False
+                                p_res["errors"].append(
+                                    f"{plat} 多份清单对 {fname}（对比 {prev_name}）声明存在大小写或 SHA-256 冲突"
+                                )
                         manifest_expected_hashes[fname] = fhash
+                        manifest_expected_lower[lower_fname] = (fname, fhash)
                 p_res["checked_assets"][manifest_name] = mf_ok
 
             for bin_name in required_binaries:
@@ -588,8 +659,11 @@ def check_public_mirrors(
                     p_res["checked_assets"][bin_name] = False
                     continue
                 try:
-                    remote_bin_hash, _, _ = fetch_stream_sha256(remote_map[bin_name], capture_bytes=False)
-                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                    remote_bin_hash, _, _, bin_head, bin_ct = fetch_stream_sha256(
+                        remote_map[bin_name], capture_bytes=False
+                    )
+                    _validate_remote_payload(bin_name, bin_head, bin_ct, is_manifest=False)
+                except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
                     p_res["ok"] = False
                     p_res["checked_assets"][bin_name] = False
                     p_res["errors"].append(f"{plat} 流式下载二进制产物 {bin_name} 失败: {exc}")
@@ -620,7 +694,7 @@ def check_public_mirrors(
             if not p_res["checked_assets"] or any(name not in p_res["checked_assets"] for name in expected_all):
                 p_res["ok"] = False
                 p_res["errors"].append(f"{plat} 校验产物覆盖不完整，拒绝放行")
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
             p_res["ok"] = False
             p_res["errors"].append(f"匿名访问 {plat} 失败: {exc}")
 

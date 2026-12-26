@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -66,15 +68,26 @@ PR_GATE_WORKFLOW_FILES = {
 WORKFLOW_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "CI/发布工作流禁止设置 continue-on-error: true",
-        re.compile(r"continue-on-error\s*:\s*(?:true\b|\$\{\{[^}\n]*\btrue\b[^}\n]*\}\})", re.IGNORECASE),
+        re.compile(
+            r"""continue-on-error\s*:\s*["']?\s*(?:true\b|\$\{\{[^}\n]*\btrue\b[^}\n]*\}\})\s*["']?""",
+            re.IGNORECASE,
+        ),
     ),
     (
         "CI/发布工作流禁止使用 if: false 禁用校验",
-        re.compile(r"^\s*if\s*:\s*(?:false\b|\$\{\{[^}\n]*\bfalse\b[^}\n]*\}\})", re.IGNORECASE),
+        re.compile(
+            r"""^\s*(?:-\s+)?if\s*:\s*["']?\s*(?:false\b|\$\{\{[^}\n]*\bfalse\b[^}\n]*\}\})\s*["']?""",
+            re.IGNORECASE,
+        ),
     ),
     (
-        "CI/发布工作流禁止通过 || true 或强制 exit 0 掩盖失败",
-        re.compile(r"\|\|\s*true\b|(?:^|;)\s*exit\s+0\b", re.IGNORECASE),
+        "CI/发布工作流禁止通过 || true、|| :、set +e 或强制 exit 0 掩盖失败",
+        re.compile(
+            r"\|\|\s*(?:(?:/usr)?(?:/bin/)?true\b|:(?=\s|$|[;&)])|exit\s+0\b)"
+            r"|(?:^\s*|[;&|]\s*)exit\s+0\b"
+            r"|(?:^\s*|[;&|]\s*)set\s+(?:\+[A-Za-z]*e[A-Za-z]*\b|\+o\s+errexit\b)",
+            re.IGNORECASE,
+        ),
     ),
 ]
 PR_GATE_BYPASS_PATTERNS = WORKFLOW_BYPASS_PATTERNS
@@ -144,9 +157,9 @@ PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("伪造统计占位（通过 X 项）", re.compile(r"通过\s*[Xx?？]\s*项|总计\s*[Xx?？]\s*项")),
 ]
 
-# 真实 GitHub Actions 运行链接校验与 CI 占位文本拦截（不受否定词豁免）
+# 真实 GitHub Actions 运行链接校验（严格限定 Heiamer/DotIsle）与 CI 占位文本拦截（不受否定词豁免）
 GITHUB_ACTIONS_RUN_URL_RE = re.compile(
-    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/\d{6,}(?:/job/\d+)?(?:/|\b)"
+    r"https://github\.com/(?i:Heiamer/DotIsle)/actions/runs/\d{6,}(?:/job/\d+)?(?:/|\b)"
 )
 CI_PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("CI 链接占位文本（待 PR 触发/打开后运行）", re.compile(r"(待\s*PR\s*(触发|打开|创建)|将在\s*PR\s*(打开|提交|触发)后|待核对.*运行链接|CI\s*链接待补)")),
@@ -154,6 +167,7 @@ CI_PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "伪造或未填写的 GitHub Actions 运行链接",
         re.compile(r"github\.com/[^\s)]+/actions/runs/(?:<[^>]+>|TBD|TODO|XXX|xxx|0{6,}|12345\b)", re.IGNORECASE),
     ),
+    ("CI 运行 ID 占位符（<run_id>）", re.compile(r"<run[_-]?id>", re.IGNORECASE)),
 ]
 
 # 零偷懒 / 伪降级静态扫描规则（仅扫描变更文件的“新增行”）
@@ -174,15 +188,25 @@ FAKE_DEGRADATION_RULES: list[tuple[str, re.Pattern[str], set[str] | None]] = [
 E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("E2E/验证脚本中使用 ignore_errors=True 掩盖资源泄漏或清理失败", re.compile(r"ignore_errors\s*=\s*True")),
     (
-        "E2E/验证脚本中盲目强杀进程（taskkill /F）掩盖退出崩溃",
-        re.compile(r"\btaskkill(?:\.exe)?\b[^\n]*(?:/F\b|-F\b)", re.IGNORECASE),
-    ),
-    (
-        "E2E/验证脚本中强杀进程（Stop-Process/spps/kill -Force / SIGKILL）掩盖退出崩溃",
+        "E2E/验证脚本中盲目强杀进程（taskkill /F 或 cmd /c taskkill）掩盖退出崩溃",
         re.compile(
-            r"\b(?:Stop-Process|spps|kill)\b[^\n]*-Fo(?:r(?:ce?)?)?\b|\bkill\s+-9\b|signal\.SIGKILL\b",
+            r"(?:[A-Za-z]:[/\\]{1,2}(?:[^\s\"'`]+[/\\]{1,2})*)?\btaskkill(?:\.exe)?\b[^\n]*(?:/F\b|-F\b|/Force\b)"
+            r"|\bcmd(?:\.exe)?\s+/[ck]\s+[^\n]*\btaskkill(?:\.exe)?\b",
             re.IGNORECASE,
         ),
+    ),
+    (
+        "E2E/验证脚本中强杀进程（Stop-Process/spps/kill -Force / SIGKILL / .Kill()）掩盖退出崩溃",
+        re.compile(
+            r"(?:Microsoft\.PowerShell\.Management\\)?\b(?:Stop-Process|spps|kill)\b[^\n]*-Fo(?:r(?:ce?)?)?(?:\s*:\s*\$true)?\b"
+            r"|\bkill\s+-9\b|signal\.SIGKILL\b"
+            r"|(?:\$_\.|Get-Process[^\n]*\.)Kill\s*\(",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "E2E/验证脚本中强杀或静默强制退出（os._exit / TerminateProcess）掩盖退出崩溃",
+        re.compile(r"\bos\._exit\s*\(|\bTerminateProcess\s*\("),
     ),
     (
         "E2E/验证脚本中无条件静默吞掉异常（except ...: pass/continue/...）",
@@ -194,10 +218,12 @@ E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
-MULTILINE_CPP_EMPTY_CATCH_RE = re.compile(
-    r"\bcatch\s*\([^)]*\)\s*\{(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*\}"
+CPP_CATCH_HEADER_RE = re.compile(r"\bcatch\s*\([^)]*\)\s*\{")
+CPP_VOID_CAST_RE = re.compile(
+    r"^(?:\(\s*void\s*\)\s*(?:[A-Za-z0-9_().]+)|static_cast\s*<\s*void\s*>\s*\([^)]*\))$"
 )
 MULTILINE_PY_EXCEPT_HEADER_RE = re.compile(r"^([ \t]*)except(?:\s+[^:\n]+)?\s*:\s*(?:#.*)?$")
+INLINE_PY_EXCEPT_RE = re.compile(r"^[ \t]*except(?:\s+[^:\n]+)?\s*:\s*([^#\n]+?)(?:\s*#.*)?$")
 MULTILINE_PY_EMPTY_BODY_RE = re.compile(r"^([ \t]*)(?:pass|continue|\.\.\.)\s*(?:#.*)?$")
 MULTILINE_E2E_FORCE_KILL_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
@@ -207,7 +233,7 @@ MULTILINE_E2E_FORCE_KILL_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "E2E/验证脚本中跨行强杀进程（Stop-Process/spps/kill -Force）掩盖退出崩溃",
         re.compile(
-            r"\b(?:Stop-Process|spps|kill)\b[\s\S]{0,160}?-Fo(?:r(?:ce?)?)?\b",
+            r"\b(?:Stop-Process|spps|kill)\b[\s\S]{0,160}?-Fo(?:r(?:ce?)?)?(?:\s*:\s*\$true)?\b",
             re.IGNORECASE,
         ),
     ),
@@ -246,9 +272,17 @@ AUTO_MERGE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-PASS_COUNT_RE = re.compile(r"(通过\s*\d+\s*项|PASS\s*[=:]\s*\d+|\d+\s*passed|通过[：:]\s*\d+)", re.IGNORECASE)
-FAIL_COUNT_RE = re.compile(r"(失败\s*\d+\s*项|FAIL\s*[=:]\s*\d+|\d+\s*failed|失败[：:]\s*\d+)", re.IGNORECASE)
+PASS_COUNT_RE = re.compile(
+    r"(?:通过\s*(\d+)\s*项|PASS\s*[=:]\s*(\d+)|(\d+)\s*passed|通过[：:]\s*(\d+))",
+    re.IGNORECASE,
+)
+FAIL_COUNT_RE = re.compile(
+    r"(?:失败\s*(\d+)\s*项|FAIL\s*[=:]\s*(\d+)|(\d+)\s*failed|失败[：:]\s*(\d+))",
+    re.IGNORECASE,
+)
+ZERO_TOTAL_COUNT_RE = re.compile(r"总计\s*0\s*项")
 NEGATIVE_DOC_PREFIX_RE = re.compile(r"(禁止|严禁|不得|不包含|拦截|清除|剔除|未引入|无\s*auto-merge|NO\s+AUTO-MERGE)")
+PLACEHOLDER_EXEMPTION_RE = re.compile(r"(?:无|不含|不包含|禁止|严禁|拦截)\s*(?:空洞|伪造)?\s*(?:占位符|TODO|TBD|FIXME|待补充)")
 
 
 @dataclass
@@ -281,9 +315,20 @@ class GateReport:
 
 
 def normalize_path(path: str) -> str:
-    cleaned = path.strip().strip("`'\"()[]<>,;:").rstrip(".")
+    cleaned = path.strip().strip("`'\"*_()[]<>,;:").rstrip(".")
+    if not cleaned:
+        return ""
+    if cleaned.startswith(("http://", "https://")):
+        return cleaned
     cleaned = cleaned.replace("\\", "/")
-    return cleaned.removeprefix("./")
+    had_trailing_slash = cleaned.endswith("/") and cleaned != "/"
+    norm = posixpath.normpath(cleaned)
+    if norm == ".":
+        return ""
+    norm = norm.removeprefix("./")
+    if had_trailing_slash and norm and not norm.endswith("/"):
+        return norm + "/"
+    return norm
 
 
 def module_of(path: str) -> str:
@@ -297,17 +342,19 @@ def module_of(path: str) -> str:
 
 
 def is_protected_governance_file(path: str) -> bool:
-    norm = normalize_path(path)
-    if norm in PROTECTED_GOVERNANCE_EXACT_FILES:
+    norm = normalize_path(path).lower()
+    if norm in {p.lower() for p in PROTECTED_GOVERNANCE_EXACT_FILES}:
         return True
-    return any(norm.startswith(prefix) for prefix in PROTECTED_GOVERNANCE_PREFIXES)
+    return any(norm.startswith(prefix.lower()) for prefix in PROTECTED_GOVERNANCE_PREFIXES)
 
 
 def is_ci_or_release_workflow(path: str) -> bool:
-    norm = normalize_path(path)
+    norm = normalize_path(path).lower()
     return (
         norm.startswith((".github/workflows/", "tools/ci-templates/"))
-        and Path(norm).suffix.lower() in {".yml", ".yaml"}
+        and Path(norm).suffix == ".yml"
+        or norm.startswith((".github/workflows/", "tools/ci-templates/"))
+        and Path(norm).suffix == ".yaml"
     )
 
 
@@ -425,10 +472,44 @@ def parse_added_lines_from_diff(diff_text: str) -> dict[str, list[tuple[int, str
     return added
 
 
+def _strip_markdown_emphasis(text: str) -> str:
+    return re.sub(r"(\*\*|__|~~|\*)", "", text)
+
+
+def _has_non_empty_coverage_matrix_row(body: str) -> bool:
+    """检查『覆盖矩阵』章节中是否包含至少一行非空 Markdown 表格数据行。"""
+    matrix_match = re.search(
+        r"(?:^|\n)#{1,4}\s*[^\n]*(?:覆盖矩阵|测试矩阵)[^\n]*\n(.*?)(?=\n#{1,4}\s|\Z)",
+        body,
+        re.DOTALL,
+    )
+    if not matrix_match:
+        return True
+    section = matrix_match.group(1)
+    table_lines = [ln.strip() for ln in section.splitlines() if ln.strip().startswith("|") and ln.strip().endswith("|")]
+    if not table_lines:
+        return False
+    separator_seen = False
+    for ln in table_lines:
+        cells = [c.strip() for c in ln.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) and any(cells):
+            separator_seen = True
+            continue
+        if separator_seen:
+            meaningful = [
+                c
+                for c in cells
+                if _strip_markdown_emphasis(c).strip() not in {"", "-", "--", "—", "N/A", "n/a", "无", "待补充", "TBD", "TODO"}
+            ]
+            if meaningful:
+                return True
+    return False
+
+
 def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
     errors: list[str] = []
     title = pr_title.strip()
-    body = pr_body.strip()
+    body = pr_body.replace("\r\n", "\n").replace("\r", "\n").strip()
 
     if not title:
         errors.append("PR 标题为空")
@@ -449,29 +530,47 @@ def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
     if "```" not in body:
         errors.append("测试报告缺少实际执行命令的代码块（```）")
 
-    if not PASS_COUNT_RE.search(body) or not FAIL_COUNT_RE.search(body):
-        errors.append("测试报告缺少明确的通过/失败数量统计（例如：通过 X 项，失败 0 项 或 PASS=X FAIL=0）")
-
-    # 逐行检查占位符（忽略 HTML 注释）
+    # 剥离 HTML 注释与代码块用于统计与链接校验
     body_no_comments = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    body_no_code = re.sub(r"```.*?```", lambda m: "\n" * m.group(0).count("\n"), body_no_comments, flags=re.DOTALL)
+    body_no_code = re.sub(r"`[^`\n]*`", "", body_no_code)
+    body_plain = _strip_markdown_emphasis(body_no_code)
+
+    pass_matches = list(PASS_COUNT_RE.finditer(body_plain))
+    fail_matches = list(FAIL_COUNT_RE.finditer(body_plain))
+    if not pass_matches or not fail_matches:
+        errors.append("测试报告缺少明确的通过/失败数量统计（例如：通过 X 项，失败 0 项 或 PASS=X FAIL=0）")
+    else:
+        pass_counts = [
+            int(next(g for g in m.groups() if g is not None))
+            for m in pass_matches
+        ]
+        if max(pass_counts) <= 0 or ZERO_TOTAL_COUNT_RE.search(body_plain):
+            errors.append("测试报告宣称 0 用例通过或总计 0 项，拒绝注水/空测试报告")
+
+    if not _has_non_empty_coverage_matrix_row(body_no_comments):
+        errors.append("测试报告的『覆盖矩阵』表格为空或不含有效数据行")
+
+    # 逐行检查占位符（忽略 HTML 注释与自检清单中的规则描述，防止借助『严禁自动合并』等混行绕过）
+    checklist_split = re.split(r"^#{1,3}\s*门禁自检清单", body_no_comments, maxsplit=1, flags=re.MULTILINE)
+    body_before_checklist = checklist_split[0]
     for label, pattern in PLACEHOLDER_PATTERNS:
-        for idx, line in enumerate(body_no_comments.splitlines(), start=1):
-            if NEGATIVE_DOC_PREFIX_RE.search(line):
+        for idx, line in enumerate(body_before_checklist.splitlines(), start=1):
+            if PLACEHOLDER_EXEMPTION_RE.search(line):
                 continue
             if pattern.search(line):
                 errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
 
     # 校验真实 GitHub Actions CI 运行链接，且拒绝 CI 占位文本（忽略代码块/行内代码引用，不受否定词豁免）
-    body_no_code = re.sub(r"```.*?```", lambda m: "\n" * m.group(0).count("\n"), body_no_comments, flags=re.DOTALL)
-    body_no_code = re.sub(r"`[^`\n]*`", "", body_no_code)
     for label, pattern in CI_PLACEHOLDER_PATTERNS:
         for idx, line in enumerate(body_no_code.splitlines(), start=1):
             if pattern.search(line):
                 errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
 
-    if not GITHUB_ACTIONS_RUN_URL_RE.search(body_no_comments):
+    if not GITHUB_ACTIONS_RUN_URL_RE.search(body_no_code):
         errors.append(
-            "测试报告缺少真实的 GitHub Actions CI 运行链接（需包含 https://github.com/<owner>/<repo>/actions/runs/<run_id>）"
+            "测试报告缺少真实的 Heiamer/DotIsle GitHub Actions CI 运行链接"
+            "（需包含 https://github.com/Heiamer/DotIsle/actions/runs/<run_id>）"
         )
 
     return CheckResult("中文标题与结构化测试报告", not errors, errors)
@@ -528,6 +627,144 @@ def _group_contiguous_added_lines(
     return groups
 
 
+def _strip_cpp_comments(body: str) -> str:
+    """线性时间 O(n) 剥离 C/C++ 行注释与块注释，彻底避免正则回溯 ReDoS。"""
+    out: list[str] = []
+    i = 0
+    n = len(body)
+    in_str: str | None = None
+    while i < n:
+        ch = body[i]
+        if in_str is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(body[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and body[i + 1] == "/":
+            i += 2
+            while i < n and body[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and body[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (body[i] == "*" and body[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_cpp_catch_body_disguised_empty(body: str) -> bool:
+    """判断 C++ catch 块体是否为空或仅包含空语句、(void)0 / (void)e、裸 return; 等伪装吞错。"""
+    cleaned = _strip_cpp_comments(body).strip()
+    if not cleaned:
+        return True
+    statements = [s.strip() for s in cleaned.split(";")]
+    for stmt in statements:
+        if not stmt:
+            continue
+        if stmt in {"return", "continue"}:
+            continue
+        if CPP_VOID_CAST_RE.fullmatch(stmt):
+            continue
+        return False
+    return True
+
+
+def _find_cpp_catch_blocks(block: str) -> list[tuple[int, str]]:
+    """线性扫描 block 中的 C++ catch (...) { ... } 块，返回 [(start_offset, inner_body), ...]。"""
+    results: list[tuple[int, str]] = []
+    n = len(block)
+    for match in CPP_CATCH_HEADER_RE.finditer(block):
+        open_brace = match.end() - 1
+        depth = 1
+        i = open_brace + 1
+        in_str: str | None = None
+        while i < n and depth > 0:
+            ch = block[i]
+            if in_str is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                in_str = ch
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and block[i + 1] == "/":
+                i += 2
+                while i < n and block[i] != "\n":
+                    i += 1
+                continue
+            if ch == "/" and i + 1 < n and block[i + 1] == "*":
+                i += 2
+                while i + 1 < n and not (block[i] == "*" and block[i + 1] == "/"):
+                    i += 1
+                i = min(n, i + 2)
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    results.append((match.start(), block[open_brace + 1 : i]))
+                    break
+            i += 1
+    return results
+
+
+def _is_py_ast_noop_stmt(node: ast.stmt) -> bool:
+    if isinstance(node, (ast.Pass, ast.Continue)):
+        return True
+    if isinstance(node, ast.Return):
+        return node.value is None
+    if isinstance(node, ast.Expr):
+        return isinstance(node.value, ast.Constant)
+    if isinstance(node, ast.Assign):
+        return bool(node.targets) and all(isinstance(t, ast.Name) and t.id == "_" for t in node.targets)
+    if isinstance(node, ast.AnnAssign):
+        return isinstance(node.target, ast.Name) and node.target.id == "_"
+    return False
+
+
+def _is_py_body_disguised_empty(body_code: str) -> bool:
+    """判断 Python except 块体是否仅由 pass/continue/.../字面量/_ = .../裸 return 构成。"""
+    stripped = body_code.strip()
+    if not stripped:
+        return False
+    try:
+        tree = ast.parse(body_code)
+    except SyntaxError:
+        parts = [p.strip() for p in stripped.split(";") if p.strip()]
+        if not parts:
+            return False
+        return all(
+            p in {"pass", "continue", "...", "return"}
+            or bool(re.fullmatch(r"_\s*=\s*.+", p))
+            or bool(re.fullmatch(r"""["'][^"']*["']""", p))
+            for p in parts
+        )
+    if not tree.body:
+        return False
+    return all(_is_py_ast_noop_stmt(stmt) for stmt in tree.body)
+
+
 def _scan_multiline_empty_exceptions(
     file_path: str,
     lines: list[tuple[int, str]],
@@ -541,22 +778,35 @@ def _scan_multiline_empty_exceptions(
     if suffix in CPP_EXTENSIONS:
         for group in groups:
             block = "\n".join(text for _, text in group)
-            for match in MULTILINE_CPP_EMPTY_CATCH_RE.finditer(block):
-                rel_line = block[: match.start()].count("\n")
-                line_no, src_line = group[rel_line]
-                errors.append(
-                    f"{file_path}:{line_no} 命中空异常处理块（catch (...) {{ }}）: {src_line.strip()[:100]}"
-                )
+            for start_offset, body in _find_cpp_catch_blocks(block):
+                if _is_cpp_catch_body_disguised_empty(body):
+                    rel_line = block[:start_offset].count("\n")
+                    line_no, src_line = group[rel_line]
+                    errors.append(
+                        f"{file_path}:{line_no} 命中空或伪装静默异常处理块（catch (...) {{ }}）: {src_line.strip()[:100]}"
+                    )
 
     if is_e2e_file and suffix == ".py":
         for group in groups:
             n = len(group)
             for idx, (line_no, text) in enumerate(group):
+                inline_match = INLINE_PY_EXCEPT_RE.match(text)
+                if inline_match:
+                    inline_body = inline_match.group(1).strip()
+                    # 单行 pass/continue/... 已由 E2E_LAZINESS_RULES 报出，避免重复；此处拦截 _ = None / "..." / 裸 return 等变形
+                    if not re.fullmatch(r"(?:pass|continue|\.\.\.)", inline_body) and _is_py_body_disguised_empty(inline_body):
+                        errors.append(
+                            f"{file_path}:{line_no} 命中E2E/验证脚本中伪装静默吞掉异常（except ...: {inline_body[:40]}）: "
+                            f"{text.strip()[:100]}"
+                        )
+                    continue
+
                 hdr = MULTILINE_PY_EXCEPT_HEADER_RE.match(text)
                 if not hdr:
                     continue
                 exc_indent = len(hdr.group(1).expandtabs(4))
-                # 向下查找第一个非空、非注释语句行
+                body_lines: list[str] = []
+                min_body_indent: int | None = None
                 for next_idx in range(idx + 1, n):
                     _, next_text = group[next_idx]
                     stripped = next_text.strip()
@@ -565,12 +815,20 @@ def _scan_multiline_empty_exceptions(
                     body_indent = len(next_text[: len(next_text) - len(next_text.lstrip(" \t"))].expandtabs(4))
                     if body_indent <= exc_indent:
                         break
-                    if MULTILINE_PY_EMPTY_BODY_RE.match(next_text):
+                    if min_body_indent is None or body_indent < min_body_indent:
+                        min_body_indent = body_indent
+                    body_lines.append(next_text)
+
+                if body_lines and min_body_indent is not None:
+                    dedented = "\n".join(
+                        ln.expandtabs(4)[min_body_indent:] for ln in body_lines
+                    )
+                    if _is_py_body_disguised_empty(dedented):
+                        first_stmt = body_lines[0].strip()[:40]
                         errors.append(
-                            f"{file_path}:{line_no} 命中E2E/验证脚本中跨行无条件静默吞掉异常（except ...: pass/continue/...）: "
-                            f"{text.strip()[:80]} -> {stripped[:40]}"
+                            f"{file_path}:{line_no} 命中E2E/验证脚本中跨行无条件静默吞掉异常（except ...: pass/continue/.../伪装空体）: "
+                            f"{text.strip()[:80]} -> {first_stmt}"
                         )
-                    break
 
     return errors
 
@@ -640,8 +898,8 @@ def check_redlines_and_forbidden(
     actual_files = [normalize_path(f) for f in changed_files if normalize_path(f)]
     claimed_files, _ = extract_claimed_paths(pr_body)
 
-    # 1. 核心着色器红线与 SHA-256 锁（消费单一权威契约）
-    if CRYSTAL_SHADER_PATH in actual_files:
+    # 1. 核心着色器红线与 SHA-256 锁（消费单一权威契约，大小写不敏感匹配防 Windows 混淆）
+    if any(f.lower() == CRYSTAL_SHADER_PATH.lower() for f in actual_files):
         errors.append(f"禁止修改受保护的核心着色器: {CRYSTAL_SHADER_PATH}")
     if repo_root is not None:
         shader_check = verify_crystal_shader(repo_root, VERIFICATION_CONTRACT)
@@ -649,8 +907,9 @@ def check_redlines_and_forbidden(
             errors.extend(shader_check["errors"])
 
     # 2. 受保护关键工作流 / 门禁红线文件防静默修改
+    claimed_files_lower = {cf.lower() for cf in claimed_files}
     for f in actual_files:
-        if is_protected_governance_file(f) and f not in claimed_files:
+        if is_protected_governance_file(f) and f.lower() not in claimed_files_lower:
             errors.append(
                 f"受保护工作流/门禁红线文件 `{f}` 被修改，但未在『变更文件与模块』中精确声明完整路径（禁止静默修改）"
             )
@@ -661,8 +920,9 @@ def check_redlines_and_forbidden(
                 if pattern.search(text):
                     errors.append(f"{wf_path}:{line_no} 命中{label}: {text.strip()[:100]}")
 
+    actual_files_lower = {f.lower() for f in actual_files}
     for wf_path in sorted(PR_GATE_WORKFLOW_FILES):
-        if repo_root is not None and wf_path in actual_files:
+        if repo_root is not None and wf_path.lower() in actual_files_lower:
             disk_wf = repo_root / wf_path
             if disk_wf.is_file():
                 wf_text = disk_wf.read_text(encoding="utf-8", errors="replace")
@@ -758,7 +1018,7 @@ def git_diff_info(repo_root: Path, base_ref: str, head_ref: str) -> tuple[list[s
 
 
 def load_pr_metadata_from_event(event_path: Path) -> tuple[str, str]:
-    payload = json.loads(event_path.read_text(encoding="utf-8"))
+    payload = json.loads(event_path.read_text(encoding="utf-8", errors="replace"))
     pr = payload.get("pull_request") or {}
     return str(pr.get("title") or ""), str(pr.get("body") or "")
 
@@ -803,7 +1063,7 @@ def main(argv: list[str] | None = None) -> int:
         pr_body = ev_body
 
     if args.pr_body_file:
-        pr_body = args.pr_body_file.read_text(encoding="utf-8")
+        pr_body = args.pr_body_file.read_text(encoding="utf-8", errors="replace")
 
     repo_root = args.repo_root.resolve()
 

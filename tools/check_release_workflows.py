@@ -59,6 +59,20 @@ PYTHON_SCRIPT_REF_RE = re.compile(
     r"(?:^|[;&|]\s*|\s)(?:python3?|py)\s+(?:-[A-Za-z]+\s+)*([A-Za-z0-9_./-]+\.py)\b",
     re.MULTILINE,
 )
+CONTINUE_ON_ERROR_TRUE_RE = re.compile(
+    r"""^\s*["']?\s*(?:true|\$\{\{[^}\n]*\btrue\b[^}\n]*\}\})\s*["']?\s*$""",
+    re.IGNORECASE,
+)
+IF_FALSE_RE = re.compile(
+    r"""^\s*["']?\s*(?:false|\$\{\{[^}\n]*\bfalse\b[^}\n]*\}\})\s*["']?\s*$""",
+    re.IGNORECASE,
+)
+SHELL_SWALLOW_RE = re.compile(
+    r"\|\|\s*(?:(?:/usr)?(?:/bin/)?true\b|:(?=\s|$|[;&)])|exit\s+0\b)"
+    r"|(?:^\s*|[;&|]\s*)exit\s+0\b"
+    r"|(?:^\s*|[;&|]\s*)set\s+(?:\+[A-Za-z]*e[A-Za-z]*\b|\+o\s+errexit\b)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -597,6 +611,60 @@ def verify_workflow_ctest_coverage(
     return errors
 
 
+def validate_workflow_anti_weakening(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Reject continue-on-error: true, if: false, and shell error-swallowing across workflow jobs/steps."""
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        job_coe = job.get("continue-on-error")
+        if job_coe is True or (isinstance(job_coe, str) and CONTINUE_ON_ERROR_TRUE_RE.fullmatch(job_coe)):
+            errors.append(
+                f"{workflow_name} [{job_id}]: forbidden job-level `continue-on-error: {job_coe!r}`"
+            )
+        job_if = job.get("if")
+        if job_if is False or (isinstance(job_if, str) and IF_FALSE_RE.fullmatch(job_if)):
+            errors.append(
+                f"{workflow_name} [{job_id}]: forbidden job-level `if: {job_if!r}` disabling checks"
+            )
+
+        steps = job.get("steps") or []
+        if not isinstance(steps, list):
+            continue
+        for idx, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                continue
+            step_name = step.get("name") or f"step #{idx}"
+            step_coe = step.get("continue-on-error")
+            if step_coe is True or (isinstance(step_coe, str) and CONTINUE_ON_ERROR_TRUE_RE.fullmatch(step_coe)):
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: forbidden `continue-on-error: {step_coe!r}`"
+                )
+            step_if = step.get("if")
+            if step_if is False or (isinstance(step_if, str) and IF_FALSE_RE.fullmatch(step_if)):
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: forbidden `if: {step_if!r}` disabling step"
+                )
+            run_script = step.get("run")
+            if isinstance(run_script, str):
+                for line in run_script.splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    if SHELL_SWALLOW_RE.search(line):
+                        errors.append(
+                            f"{workflow_name} [{job_id} / {step_name}]: forbidden shell error-swallowing "
+                            f"pattern in `run:`: {stripped[:100]}"
+                        )
+    return errors
+
+
 def validate_mirror_workflow_permissions(
     workflow_name: str, data: dict[str, Any]
 ) -> list[str]:
@@ -740,6 +808,7 @@ def run_audit(
             errors.append(f"{wf_path.name}: failed to parse YAML: {exc}")
             continue
         errors.extend(scan_workflow_run_interpolations(wf_path.name, data))
+        errors.extend(validate_workflow_anti_weakening(wf_path.name, data))
         errors.extend(validate_action_sha_pinning(wf_path.name, data))
         errors.extend(validate_release_env_hardening(wf_path.name, data))
         errors.extend(validate_release_rc_guard(wf_path.name, data))
