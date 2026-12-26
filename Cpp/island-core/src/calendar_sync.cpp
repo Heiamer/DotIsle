@@ -2795,6 +2795,323 @@ bool hasCalendarCredentialDpapi(const std::filesystem::path& dataDir, const std:
     return std::filesystem::is_regular_file(credentialFilePath(dataDir, sourceId), ec);
 }
 
+namespace {
+
+bool isTlsTransportError(const std::string& err) {
+    const std::string lower = asciiLower(err);
+    return lower.find("tls") != std::string::npos ||
+           lower.find("ssl") != std::string::npos ||
+           lower.find("cert") != std::string::npos ||
+           lower.find("certificate") != std::string::npos ||
+           lower.find("证书") != std::string::npos ||
+           lower.find("12175") != std::string::npos ||
+           lower.find("12037") != std::string::npos ||
+           lower.find("12038") != std::string::npos ||
+           lower.find("12044") != std::string::npos ||
+           lower.find("12045") != std::string::npos ||
+           lower.find("12057") != std::string::npos ||
+           lower.find("12169") != std::string::npos;
+}
+
+bool isSsrfOrBlockedError(const std::string& err) {
+    const std::string lower = asciiLower(err);
+    return lower.find("ssrf") != std::string::npos ||
+           lower.find("私有") != std::string::npos ||
+           lower.find("回环") != std::string::npos ||
+           lower.find("非公网") != std::string::npos ||
+           lower.find("内网") != std::string::npos;
+}
+
+int64_t elapsedMs(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - start)
+        .count();
+}
+
+} // namespace
+
+CalendarSourceTestResult testCalendarSourceDryRun(
+    const CalendarSource& source,
+    const std::string& secret,
+    int64_t nowSec,
+    const DnsResolverFn& dnsResolver,
+    const HttpRequestFn& httpTransport) {
+    const auto totalStart = std::chrono::steady_clock::now();
+    CalendarSourceTestResult result{};
+    const int64_t effectiveNow = nowSec > 0 ? nowSec : unixNowSec();
+    const int64_t windowStart = effectiveNow - kSecondsPerDay;
+    const int64_t windowEnd = effectiveNow + 2 * kSecondsPerDay;
+
+    // Stage 1: config / URL validation
+    const auto cfgStart = std::chrono::steady_clock::now();
+    if (source.kind == SourceKind::LocalFile) {
+        std::string fileErr;
+        if (!validateLocalIcsPath(source.url, &fileErr)) {
+            const std::string detail = fileErr.empty() ? "本地 .ics 日历路径无效或不受支持" : fileErr;
+            result.stages.push_back({"config", false, "config_invalid", detail, elapsedMs(cfgStart)});
+            result.ok = false;
+            result.stage = "config";
+            result.code = "config_invalid";
+            result.message = detail;
+            result.remediation = "请确认选择的是本机磁盘上的 .ics 普通文件（禁止 UNC 网络路径与符号链接）。";
+            result.totalLatencyMs = elapsedMs(totalStart);
+            return result;
+        }
+        result.stages.push_back({"config", true, "ok", "本地 .ics 文件路径校验通过", elapsedMs(cfgStart)});
+
+        const auto parseStart = std::chrono::steady_clock::now();
+        std::string content;
+        if (!readLocalIcsFileSecure(source.url, content, &fileErr)) {
+            const std::string detail = fileErr.empty() ? "无法安全读取本地日历文件" : fileErr;
+            result.stages.push_back({"parse", false, "file_error", detail, elapsedMs(parseStart)});
+            result.ok = false;
+            result.stage = "parse";
+            result.code = "file_error";
+            result.message = detail;
+            result.remediation = "请检查文件是否存在、未被独占锁定，且大小未超过 4 MB 限制。";
+            result.totalLatencyMs = elapsedMs(totalStart);
+            return result;
+        }
+        std::string parseErr;
+        auto events = parseIcsEvents(content, source.id.empty() ? "dry-run" : source.id,
+                                     source.name.empty() ? "dry-run" : source.name,
+                                     windowStart, windowEnd, &parseErr);
+        if (!parseErr.empty()) {
+            result.stages.push_back({"parse", false, "parse_error", parseErr, elapsedMs(parseStart)});
+            result.ok = false;
+            result.stage = "parse";
+            result.code = "parse_error";
+            result.message = parseErr;
+            result.remediation = "请确认文件内容符合 RFC 5545 标准并包含 BEGIN:VCALENDAR 块。";
+            result.totalLatencyMs = elapsedMs(totalStart);
+            return result;
+        }
+        result.stages.push_back({"parse", true, "ok",
+                                 "ICS 解析成功，当前窗口内发现 " + std::to_string(events.size()) + " 条日程",
+                                 elapsedMs(parseStart)});
+        result.ok = true;
+        result.stage = "ok";
+        result.code = "ok";
+        result.eventCount = events.size();
+        result.message = "本地日历源校验通过";
+        result.totalLatencyMs = elapsedMs(totalStart);
+        return result;
+    }
+
+    const std::string normalizedUrl = normalizeCalendarUrl(source.url);
+    std::string urlErr;
+    ParsedUrl parsedUrl{};
+    if (!validateCalendarUrl(normalizedUrl, &urlErr) || !parseHttpsUrl(normalizedUrl, parsedUrl, &urlErr)) {
+        const std::string detail = urlErr.empty() ? "日历 URL 无效或不符合安全策略" : urlErr;
+        const bool isSsrf = isSsrfOrBlockedError(detail);
+        const std::string code = isSsrf ? "ssrf_blocked" : "config_invalid";
+        result.stages.push_back({"config", false, code, detail, elapsedMs(cfgStart)});
+        result.ok = false;
+        result.stage = "config";
+        result.code = code;
+        result.message = detail;
+        result.remediation = isSsrf
+            ? "出于 SSRF 安全防护，禁止访问本机回环、内网域名或私有 IP 地址，请改用公网 HTTPS 订阅链接。"
+            : "请输入有效的公网 https:// 或 webcal:// 日历订阅地址，且不要在 URL 中嵌入明文账号密码。";
+        result.totalLatencyMs = elapsedMs(totalStart);
+        return result;
+    }
+    result.stages.push_back({"config", true, "ok", "HTTPS 日历地址与安全策略校验通过", elapsedMs(cfgStart)});
+
+    // Stage 2: DNS resolution + public IP SSRF check
+    const auto dnsStart = std::chrono::steady_clock::now();
+    const DnsResolverFn resolver = dnsResolver ? dnsResolver : DnsResolverFn(systemDnsResolve);
+    std::vector<std::string> resolvedIps;
+    bool ipLiteralPublic = false;
+    if (parseIpLiteral(parsedUrl.host, ipLiteralPublic)) {
+        if (!ipLiteralPublic) {
+            result.stages.push_back({"dns", false, "ssrf_blocked", "目标 IP 属于非公网地址，已拦截", elapsedMs(dnsStart)});
+            result.ok = false;
+            result.stage = "dns";
+            result.code = "ssrf_blocked";
+            result.message = "目标 IP 属于非公网地址，已拦截";
+            result.remediation = "请确认日历服务器为公网可访问地址，禁止连接私有网络或回环地址。";
+            result.totalLatencyMs = elapsedMs(totalStart);
+            return result;
+        }
+        resolvedIps.push_back(parsedUrl.host);
+    } else {
+        std::string dnsErr;
+        resolvedIps = resolver(parsedUrl.host, &dnsErr);
+        if (resolvedIps.empty()) {
+            const std::string detail = dnsErr.empty() ? "DNS 解析失败，无法解析目标域名" : dnsErr;
+            result.stages.push_back({"dns", false, "dns_failed", detail, elapsedMs(dnsStart)});
+            result.ok = false;
+            result.stage = "dns";
+            result.code = "dns_failed";
+            result.message = detail;
+            result.remediation = "请检查域名拼写、本机网络连接或 DNS 服务器设置。";
+            result.totalLatencyMs = elapsedMs(totalStart);
+            return result;
+        }
+        for (const auto& ip : resolvedIps) {
+            if (!isPublicIpAddress(ip)) {
+                const std::string detail = "目标域名解析到私有或回环 IP，已拦截（SSRF 防护）";
+                result.stages.push_back({"dns", false, "ssrf_blocked", detail, elapsedMs(dnsStart)});
+                result.ok = false;
+                result.stage = "dns";
+                result.code = "ssrf_blocked";
+                result.message = detail;
+                result.remediation = "目标域名指向内网或回环地址，出于安全策略已拒绝连接。";
+                result.totalLatencyMs = elapsedMs(totalStart);
+                return result;
+            }
+        }
+    }
+    result.stages.push_back({"dns", true, "ok",
+                             "DNS 解析成功（" + std::to_string(resolvedIps.size()) + " 个公网地址）",
+                             elapsedMs(dnsStart)});
+
+    // Stage 3/4/5: TLS handshake -> HTTP response -> Auth verification
+    const auto netStart = std::chrono::steady_clock::now();
+    std::vector<std::pair<std::string, std::string>> headers;
+    headers.emplace_back("Accept", source.kind == SourceKind::CalDav ? "application/xml, text/calendar" : "text/calendar, text/plain");
+    if (!secret.empty()) {
+        if (!source.username.empty()) {
+            std::string rawBasic = source.username + ":" + secret;
+            headers.emplace_back("Authorization", "Basic " + base64Encode(rawBasic));
+            zeroString(rawBasic);
+        } else {
+            headers.emplace_back("Authorization", "Bearer " + secret);
+        }
+    }
+
+    std::string method = "GET";
+    std::string reqBody;
+    if (source.kind == SourceKind::CalDav) {
+        method = "REPORT";
+        headers.emplace_back("Depth", "1");
+        headers.emplace_back("Content-Type", "application/xml; charset=utf-8");
+        reqBody = buildCalDavReportBody(windowStart, windowEnd);
+    }
+
+    // Reuse the verified DNS result for the first hop while preserving full SSRF checks on redirects.
+    const std::string initialHostLower = asciiLower(parsedUrl.host);
+    DnsResolverFn cachedResolver = [initialHostLower, resolvedIps, resolver](const std::string& host, std::string* errOut) -> std::vector<std::string> {
+        if (asciiLower(host) == initialHostLower) {
+            return resolvedIps;
+        }
+        return resolver(host, errOut);
+    };
+
+    HttpResponse resp = fetchCalendarUrlSecure(method, normalizedUrl, headers, reqBody, cachedResolver, httpTransport);
+    for (auto& kv : headers) {
+        if (asciiLower(kv.first) == "authorization") zeroString(kv.second);
+    }
+    const int64_t netMs = elapsedMs(netStart);
+    result.httpStatus = resp.statusCode;
+
+    if (!resp.error.empty()) {
+        if (isTlsTransportError(resp.error)) {
+            result.stages.push_back({"tls", false, "tls_error", resp.error, netMs});
+            result.ok = false;
+            result.stage = "tls";
+            result.code = "tls_error";
+            result.message = resp.error;
+            result.remediation = "HTTPS 证书校验或 TLS 握手失败，请检查服务器证书链、系统时钟或代理拦截设置。";
+        } else if (isSsrfOrBlockedError(resp.error)) {
+            result.stages.push_back({"tls", true, "ok", "初始安全校验已通过", 0});
+            result.stages.push_back({"http", false, "ssrf_blocked", resp.error, netMs});
+            result.ok = false;
+            result.stage = "http";
+            result.code = "ssrf_blocked";
+            result.message = resp.error;
+            result.remediation = "重定向目标被 SSRF 安全策略拦截，请直接使用最终公网 HTTPS 地址。";
+        } else {
+            result.stages.push_back({"tls", true, "ok", "TLS 通道建立完成", 0});
+            result.stages.push_back({"http", false, "http_error", resp.error, netMs});
+            result.ok = false;
+            result.stage = "http";
+            result.code = "http_error";
+            result.message = resp.error;
+            result.remediation = "HTTP 请求失败或超时，请检查网络连接、防火墙放行规则及目标服务可用性。";
+        }
+        result.totalLatencyMs = elapsedMs(totalStart);
+        return result;
+    }
+
+    result.stages.push_back({"tls", true, "ok", "TLS 握手与证书校验通过", 0});
+
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+        const std::string detail = "服务器拒绝认证（HTTP " + std::to_string(resp.statusCode) + "）";
+        result.stages.push_back({"http", true, "ok", "已收到服务器响应（HTTP " + std::to_string(resp.statusCode) + "）", netMs});
+        result.stages.push_back({"auth", false, "auth_failed", detail, 0});
+        result.ok = false;
+        result.stage = "auth";
+        result.code = "auth_failed";
+        result.message = detail;
+        result.remediation = "认证失败，请核对用户名、应用专用密码或订阅链接中的访问令牌是否有效。";
+        result.totalLatencyMs = elapsedMs(totalStart);
+        return result;
+    }
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        const std::string detail = "服务器返回异常状态码 HTTP " + std::to_string(resp.statusCode);
+        result.stages.push_back({"http", false, "http_error", detail, netMs});
+        result.ok = false;
+        result.stage = "http";
+        result.code = "http_error";
+        result.message = detail;
+        result.remediation = (resp.statusCode == 404)
+            ? "目标日历资源不存在（HTTP 404），请检查订阅链接路径是否完整或已失效。"
+            : "日历服务器返回非 2xx 响应，请稍后重试或确认服务端状态。";
+        result.totalLatencyMs = elapsedMs(totalStart);
+        return result;
+    }
+
+    result.stages.push_back({"http", true, "ok", "HTTP " + std::to_string(resp.statusCode) + " 响应正常", netMs});
+    result.stages.push_back({"auth", true, "ok", "身份校验通过", 0});
+
+    // Stage 6: ICS / CalDAV payload parsing
+    const auto parseStart = std::chrono::steady_clock::now();
+    std::vector<CalendarEvent> events;
+    std::string parseErr;
+    const std::string srcId = source.id.empty() ? "dry-run" : source.id;
+    const std::string srcName = source.name.empty() ? "dry-run" : source.name;
+    if (source.kind == SourceKind::CalDav) {
+        auto blobs = extractCalDavCalendarData(resp.body);
+        if (!blobs.empty()) {
+            for (const auto& blob : blobs) {
+                auto parsed = parseIcsEvents(blob, srcId, srcName, windowStart, windowEnd, nullptr);
+                events.insert(events.end(), std::make_move_iterator(parsed.begin()), std::make_move_iterator(parsed.end()));
+            }
+        } else if (resp.body.find("BEGIN:VCALENDAR") != std::string::npos) {
+            events = parseIcsEvents(resp.body, srcId, srcName, windowStart, windowEnd, &parseErr);
+        } else if (asciiLower(resp.body).find("multistatus") == std::string::npos) {
+            parseErr = "CalDAV 响应不包含有效的 calendar-data 或 ICS 数据";
+        }
+    } else {
+        events = parseIcsEvents(resp.body, srcId, srcName, windowStart, windowEnd, &parseErr);
+    }
+
+    if (!parseErr.empty()) {
+        result.stages.push_back({"parse", false, "parse_error", parseErr, elapsedMs(parseStart)});
+        result.ok = false;
+        result.stage = "parse";
+        result.code = "parse_error";
+        result.message = parseErr;
+        result.remediation = "返回内容不是有效的 RFC 5545 ICS 日历数据，请确认链接指向原始 .ics 订阅源而非网页登录页。";
+        result.totalLatencyMs = elapsedMs(totalStart);
+        return result;
+    }
+
+    result.stages.push_back({"parse", true, "ok",
+                             "日历解析成功，当前窗口内发现 " + std::to_string(events.size()) + " 条日程",
+                             elapsedMs(parseStart)});
+    result.ok = true;
+    result.stage = "ok";
+    result.code = "ok";
+    result.eventCount = events.size();
+    result.message = "日历源连通性与解析干跑全部通过";
+    result.totalLatencyMs = elapsedMs(totalStart);
+    return result;
+}
+
 // ---------- CalendarSyncMonitor ----------
 
 CalendarSyncMonitor::~CalendarSyncMonitor() {

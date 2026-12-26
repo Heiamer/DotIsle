@@ -182,6 +182,33 @@ std::vector<CalendarCountdown> collectUpcomingEvents(
 std::string formatCountdownCompact(const CalendarCountdown& countdown);
 std::string formatTimeRange(int64_t startSec, int64_t endSec, bool allDay);
 
+struct CalendarTestStage {
+    std::string stage; // "config" | "dns" | "tls" | "http" | "auth" | "parse"
+    bool ok = false;
+    std::string code;
+    std::string detail;
+    int64_t latencyMs = 0;
+};
+
+struct CalendarSourceTestResult {
+    bool ok = false;
+    std::string stage;       // failing stage ("config"/"dns"/"tls"/"http"/"auth"/"parse") or "ok"
+    std::string code;        // "ok" | "config_invalid" | "dns_failed" | "ssrf_blocked" | "tls_error" | "http_error" | "auth_failed" | "parse_error" | "file_error"
+    std::string message;     // human-readable Chinese diagnosis
+    std::string remediation; // actionable Chinese remediation suggestion
+    int httpStatus = 0;
+    size_t eventCount = 0;
+    int64_t totalLatencyMs = 0;
+    std::vector<CalendarTestStage> stages;
+};
+
+CalendarSourceTestResult testCalendarSourceDryRun(
+    const CalendarSource& source,
+    const std::string& secret,
+    int64_t nowSec,
+    const DnsResolverFn& dnsResolver = {},
+    const HttpRequestFn& httpTransport = {});
+
 // Windows DPAPI 凭据安全存储（严禁明文落盘或写入日志）。
 bool saveCalendarCredentialDpapi(
     const std::filesystem::path& dataDir,

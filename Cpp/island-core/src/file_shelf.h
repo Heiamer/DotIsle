@@ -1,4 +1,5 @@
 #pragma once
+#include "file_shelf_core.h"
 #include "store.h"
 #include <ole2.h>
 #include <functional>
@@ -27,13 +28,21 @@ public:
     static constexpr unsigned kMinItems = 5;
     static constexpr unsigned kMaxItems = 100;
     static constexpr unsigned kDefaultMaxItems = 24;
+    static constexpr unsigned kMinTtlHours = file_shelf_core::kMinTtlHours;
+    static constexpr unsigned kMaxTtlHours = file_shelf_core::kMaxTtlHours;
+    static constexpr unsigned kDefaultTtlHours = file_shelf_core::kDefaultTtlHours;
 
     static ShelfValidationResult validateLocalPath(View rawPath);
     static bool isDangerousExecutableExtension(View path);
     static unsigned clampMaxItems(double raw);
+    static unsigned clampTtlHours(double raw);
 
-    void load(const Path& directory, unsigned maxItems = kDefaultMaxItems);
+    void load(const Path& directory,
+              unsigned maxItems = kDefaultMaxItems,
+              unsigned ttlHoursVal = kDefaultTtlHours,
+              bool autoClearDrag = false);
     void setMaxItems(unsigned maxItems);
+    void configure(unsigned maxItems, unsigned ttlHoursVal = kDefaultTtlHours, bool autoClearDrag = false);
 
     // Adds a validated local file/directory path. Returns item id or throws wchar_t* error.
     Text addPath(View rawPath);
@@ -43,6 +52,18 @@ public:
 
     // Checks filesystem existence for every staged item without fabricating missing entries.
     void refreshAvailability();
+
+    // Removes items whose real addedAtEpoch has exceeded ttlHours. Uses real system clock when nowSec <= 0.
+    unsigned pruneExpired(int64_t nowSec = 0);
+
+    // Refreshes filesystem existence and removes all missing items. Returns count removed.
+    unsigned pruneMissing();
+
+    // Copies one staged item (or all existing items when id is empty) to Win32 clipboard as CF_HDROP.
+    unsigned copyToClipboard(View id = {}, HWND owner = nullptr) const;
+
+    // Removes dragged items when autoClearAfterDrag is enabled and dropEffect != DROPEFFECT_NONE.
+    unsigned onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect);
 
     // Opens a safe local file with ShellExecuteW (strictly blocks UNC/scripts/executables).
     void openItem(View id);
@@ -66,11 +87,15 @@ public:
 
     const std::vector<ShelfItem>& items() const { return entries; }
     const Text& error() const { return storeError; }
+    unsigned ttlHours() const { return ttlHoursValue; }
+    bool autoClearAfterDrag() const { return autoClearDragEnabled; }
 
 private:
     Path storagePath;
     Text storeError;
     unsigned maxEntries = kDefaultMaxItems;
+    unsigned ttlHoursValue = kDefaultTtlHours;
+    bool autoClearDragEnabled = false;
     std::vector<ShelfItem> entries;
 
     void persist();

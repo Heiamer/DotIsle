@@ -252,11 +252,14 @@ void testRuntimeManagerRebindDisableAndRollback() {
   CHECK(!rep1.allSucceeded);
   CHECK(rep1.registeredCount == 3);
   CHECK(rep1.failedCount == 1);
-  CHECK(rep1.disabledCount == 0);
+  CHECK(rep1.disabledCount == 6);
   CHECK(rep1.errorCode == "OS_HOTKEY_CONFLICT");
   CHECK(rep1.conflictHotkeyId == "toggleTier");
   CHECK(rep1.entries[0].status == RegistrationStatus::Conflict);
   CHECK(rep1.entries[0].systemError == kSysErrHotkeyAlreadyRegistered);
+  CHECK(!rep1.entries[0].suggestedHotkey.empty());
+  CHECK(rep1.entries[0].suggestedHotkey != "Ctrl+Alt+F7");
+  CHECK(rep1.suggestedHotkey == rep1.entries[0].suggestedHotkey);
   CHECK(!mgr.isRegistered(HotkeyAction::ToggleTier));
   CHECK(mgr.isRegistered(HotkeyAction::ToggleVisibility));
 
@@ -265,6 +268,7 @@ void testRuntimeManagerRebindDisableAndRollback() {
   CHECK(repJson.find("\"allSucceeded\":false") != std::string::npos);
   CHECK(repJson.find("\"systemError\":1409") != std::string::npos);
   CHECK(repJson.find("\"status\":\"conflict\"") != std::string::npos);
+  CHECK(repJson.find("\"suggestedHotkey\":\"") != std::string::npos);
 
   // 2. Dynamic rebind: move ToggleTier to Ctrl+Alt+Space and disable ExitApp
   auto cfg2 = HotkeyConfigMap::defaults();
@@ -273,7 +277,7 @@ void testRuntimeManagerRebindDisableAndRollback() {
   auto rep2 = mgr.applyConfig(cfg2, "", true);
   CHECK(rep2.allSucceeded);
   CHECK(rep2.registeredCount == 3);
-  CHECK(rep2.disabledCount == 1);
+  CHECK(rep2.disabledCount == 7);
   CHECK(rep2.failedCount == 0);
   CHECK(mgr.isRegistered(HotkeyAction::ToggleTier));
   CHECK(!mgr.isRegistered(HotkeyAction::ExitApp));
@@ -329,6 +333,54 @@ void testRuntimeManagerRebindDisableAndRollback() {
   CHECK(mgr.report().disabledCount == kActionCount);
 }
 
+void testWorkflowExtensionsAndSuggestion() {
+  const auto defs = HotkeyConfigMap::defaults();
+  // All 6 new workflow hotkeys are default-disabled so existing bindings are untouched.
+  CHECK(defs.get(HotkeyAction::OpenClipboard).empty());
+  CHECK(defs.get(HotkeyAction::OpenFileShelf).empty());
+  CHECK(defs.get(HotkeyAction::ApproveAiSession).empty());
+  CHECK(defs.get(HotkeyAction::RejectAiSession).empty());
+  CHECK(defs.get(HotkeyAction::ToggleFocusTimer).empty());
+  CHECK(defs.get(HotkeyAction::JoinActiveMeeting).empty());
+
+  CHECK(parseActionId("openClipboard") == HotkeyAction::OpenClipboard);
+  CHECK(parseActionId("openFileShelf") == HotkeyAction::OpenFileShelf);
+  CHECK(parseActionId("approveAiSession") == HotkeyAction::ApproveAiSession);
+  CHECK(parseActionId("rejectAiSession") == HotkeyAction::RejectAiSession);
+  CHECK(parseActionId("toggleFocusTimer") == HotkeyAction::ToggleFocusTimer);
+  CHECK(parseActionId("joinActiveMeeting") == HotkeyAction::JoinActiveMeeting);
+
+  CHECK(actionFromWin32Id(10) == HotkeyAction::OpenClipboard);
+  CHECK(actionFromWin32Id(11) == HotkeyAction::OpenFileShelf);
+  CHECK(actionFromWin32Id(12) == HotkeyAction::ApproveAiSession);
+  CHECK(actionFromWin32Id(13) == HotkeyAction::RejectAiSession);
+  CHECK(actionFromWin32Id(14) == HotkeyAction::ToggleFocusTimer);
+  CHECK(actionFromWin32Id(15) == HotkeyAction::JoinActiveMeeting);
+
+  // Legacy 4-key JSON still parses cleanly with new workflow actions defaulting to disabled.
+  HotkeyConfigMap legacyParsed;
+  std::string errCode, errZh;
+  CHECK(parseHotkeyConfigJson(
+      R"({"toggleTier":"Ctrl+Alt+F7","toggleVisibility":"Ctrl+Alt+F9","cycleActivity":"Ctrl+Alt+F10","exitApp":"Ctrl+Alt+F11"})",
+      legacyParsed, &errCode, &errZh, true));
+  CHECK(legacyParsed.get(HotkeyAction::OpenClipboard).empty());
+  CHECK(legacyParsed.get(HotkeyAction::JoinActiveMeeting).empty());
+
+  // Alternative hotkey suggestion avoids current conflict, already-bound keys, and reserved keys.
+  const auto pV = parseHotkey("Ctrl+Alt+V");
+  const auto pShiftV = parseHotkey("Ctrl+Shift+V");
+  const std::vector<std::pair<uint32_t, uint32_t>> occupied = {
+      {pV.modifiers, pV.vk},
+      {pShiftV.modifiers, pShiftV.vk},
+  };
+  const auto alt = suggestAlternativeHotkey(pV.modifiers, pV.vk, occupied);
+  CHECK(!alt.empty());
+  CHECK(alt != "Ctrl+Alt+V");
+  CHECK(alt != "Ctrl+Shift+V");
+  const auto altParsed = parseHotkey(alt);
+  CHECK(altParsed.valid && !altParsed.disabled);
+}
+
 }  // namespace
 
 int main() {
@@ -339,11 +391,12 @@ int main() {
   testConflictDetection();
   testJsonRoundTripAndValidation();
   testRuntimeManagerRebindDisableAndRollback();
+  testWorkflowExtensionsAndSuggestion();
 
   if (g_failures > 0) {
     std::fprintf(stderr, "hotkey_engine_test FAILED (%d failures)\n", g_failures);
     return 1;
   }
-  std::printf("hotkey_engine_test PASSED (all 7 suites)\n");
+  std::printf("hotkey_engine_test PASSED (all 8 suites)\n");
   return 0;
 }

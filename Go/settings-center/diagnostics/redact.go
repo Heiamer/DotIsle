@@ -9,15 +9,21 @@ import (
 )
 
 var (
-	reBearer     = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*`)
-	reKeyPrefix  = regexp.MustCompile(`\b(?:sk-|ghp_|gho_|ghu_|ghs_|ghr_|AIza|xoxb-|xoxp-)[A-Za-z0-9_\-]{6,}`)
-	reKVSecret   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])("?)(password|passwd|token|secret|cookie|apikey|api_key|authorization|access_key)("?)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s&,;}]+)`)
-	reEmail      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	reWinUser    = regexp.MustCompile(`(?i)([/\\]users[/\\])([^/\\"' \t\r\n]+)`)
-	sensitiveKey = []string{
-		"token", "secret", "password", "passwd", "cookie", "apikey", "api_key",
+	rePEMKey      = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reURLAuth     = regexp.MustCompile(`(?i)\b(https?|caldavs?|webcals?|imaps?|smtps?|ftps?)://([^/\s:@]+):([^/\s@]+)@`)
+	reJWT         = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b`)
+	reBearer      = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	reKeyPrefix   = regexp.MustCompile(`\b(?:sk-|ghp_|gho_|ghu_|ghs_|ghr_|AIza|xoxb-|xoxp-)[A-Za-z0-9_\-]{6,}`)
+	reQuerySecret = regexp.MustCompile(`(?i)([?&])(token|access_token|refresh_token|api_key|apikey|key|secret|password|passwd|auth|signature|sig)=([^&\s#"']+)`)
+	reKVSecret    = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])("?)(password|passwd|passphrase|token|secret|cookie|apikey|api_key|authorization|access_key|client_secret)("?)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s&,;}]+)`)
+	reEmail       = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	reWinUser     = regexp.MustCompile(`(?i)([/\\](?:users|home)[/\\])([^/\\"' \t\r\n]+)`)
+	sensitiveKey  = []string{
+		"token", "secret", "password", "passwd", "passphrase", "cookie", "apikey", "api_key",
 		"authorization", "bearer", "credential", "private_key", "privatekey",
 		"access_key", "accesskey", "session_key", "sessionkey", "refresh_token",
+		"session_token", "sessiontoken", "client_secret", "clientsecret",
+		"jwt", "basic_auth", "basicauth", "caldav_pass", "caldavpass",
 		"webhook", "email", "imap", "smtp", "auth", "phone", "sessionid",
 	}
 )
@@ -51,8 +57,12 @@ func RedactText(input string, maxBytes int) string {
 	if input == "" {
 		return ""
 	}
-	s := reBearer.ReplaceAllString(input, "Bearer [REDACTED]")
+	s := rePEMKey.ReplaceAllString(input, "[REDACTED_PRIVATE_KEY]")
+	s = reURLAuth.ReplaceAllString(s, "${1}://[REDACTED]:[REDACTED]@")
+	s = reJWT.ReplaceAllString(s, "[REDACTED_JWT]")
+	s = reBearer.ReplaceAllString(s, "Bearer [REDACTED]")
 	s = reKeyPrefix.ReplaceAllString(s, "[REDACTED_KEY]")
+	s = reQuerySecret.ReplaceAllString(s, "${1}${2}=[REDACTED]")
 	s = reKVSecret.ReplaceAllString(s, "${1}${2}${3}${4}${5}[REDACTED]")
 	s = reEmail.ReplaceAllString(s, "[REDACTED_EMAIL]")
 	s = reWinUser.ReplaceAllStringFunc(s, func(m string) string {
