@@ -4,6 +4,7 @@ package localapi
 
 import (
 	"fmt"
+	"runtime"
 
 	"golang.org/x/sys/windows"
 )
@@ -41,7 +42,9 @@ func applyDiscoveryFileACL(path string) error {
 		return fmt.Errorf("discovery file DACL is missing or defaulted")
 	}
 	const secInfo = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
-	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, secInfo, nil, nil, dacl, nil); err != nil {
+	err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, secInfo, nil, nil, dacl, nil)
+	runtime.KeepAlive(sd)
+	if err != nil {
 		return fmt.Errorf("apply protected DACL to %s: %w", path, err)
 	}
 	return nil

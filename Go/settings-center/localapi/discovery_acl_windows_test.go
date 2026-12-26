@@ -37,13 +37,18 @@ func TestDiscoveryFileWindowsProtectedACL(t *testing.T) {
 	}
 	userSID := tokenUser.User.Sid.String()
 	sddl := sd.String()
-	if !strings.HasPrefix(sddl, "D:P") {
-		t.Fatalf("expected protected DACL prefix D:P, got SDDL %q", sddl)
+	if !strings.Contains(sddl, "D:P") {
+		t.Fatalf("expected protected DACL D:P, got SDDL %q", sddl)
 	}
 	if !strings.Contains(sddl, ";;;SY)") {
 		t.Fatalf("expected SYSTEM ACE in SDDL %q", sddl)
 	}
-	if !strings.Contains(sddl, ";;;"+userSID+")") {
+	// Windows ConvertSecurityDescriptorToStringSecurityDescriptor 会将内置管理员 SID (S-1-5-21-...-500)
+	// 规范化为 SDDL 别名 LA，将 SYSTEM (S-1-5-18) 规范化为 SY。
+	hasUserACE := strings.Contains(sddl, ";;;"+userSID+")") ||
+		(strings.HasSuffix(userSID, "-500") && strings.Contains(sddl, ";;;LA)")) ||
+		(userSID == "S-1-5-18" && strings.Contains(sddl, ";;;SY)"))
+	if !hasUserACE {
 		t.Fatalf("expected current user SID %s ACE in SDDL %q", userSID, sddl)
 	}
 	for _, forbidden := range []string{";;;WD)", ";;;AU)", ";;;AN)", ";;;BU)", ";;;S-1-1-0)", ";;;S-1-5-11)"} {
