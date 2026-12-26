@@ -1,5 +1,7 @@
 #pragma once
 
+#include "json_escape.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -350,33 +352,7 @@ private:
 };
 
 inline std::string escapeJsonString(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (unsigned char c : s) {
-        switch (c) {
-        case '"':  out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20u) {
-                char buf[8];
-                constexpr char hex[] = "0123456789abcdef";
-                buf[0] = '\\'; buf[1] = 'u'; buf[2] = '0'; buf[3] = '0';
-                buf[4] = hex[(c >> 4u) & 0x0Fu];
-                buf[5] = hex[c & 0x0Fu];
-                buf[6] = '\0';
-                out += buf;
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
-            break;
-        }
-    }
-    return out;
+    return island::json_util::jsonEscape(s);
 }
 
 struct DiagnosticsBundleData {
