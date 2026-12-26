@@ -162,6 +162,41 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         self.assertIn("pipe_framing::PipeRequestFrameReader", settings_cpp)
         self.assertIn("pipe_framing::oversizedRequestErrorJson()", settings_cpp)
 
+    def test_clipboard_image_path_and_backup_export_options_contract(self) -> None:
+        clip_core_h = (REPO_ROOT / "Cpp" / "island-core" / "src" / "clipboard_history_core.h").read_text(encoding="utf-8")
+        clip_h = (REPO_ROOT / "Cpp" / "island-core" / "src" / "clipboard_history.h").read_text(encoding="utf-8")
+        clip_cpp = (REPO_ROOT / "Cpp" / "island-core" / "src" / "clipboard_history.cpp").read_text(encoding="utf-8")
+        backup_h = (REPO_ROOT / "Cpp" / "island-core" / "src" / "config_backup.h").read_text(encoding="utf-8")
+        model_cpp = CPP_MODEL_CPP.read_text(encoding="utf-8")
+        settings_cpp = CPP_SETTINGS_CPP.read_text(encoding="utf-8")
+
+        self.assertIn("sanitizeClipboardImagePathWide", clip_core_h)
+        self.assertIn("Text imagePath;", clip_h)
+        self.assertIn('#include "clipboard_history_core.h"', clip_cpp)
+        self.assertIn("sanitizeClipboardImagePathWide", clip_cpp)
+        self.assertIn("inline ExportOptions resolveExportOptions(", backup_h)
+        self.assertIn("backup::resolveExportOptions(", model_cpp)
+        self.assertIn("backup::resolveExportOptions(", settings_cpp)
+
+    def test_history_open_and_updater_skipped_version_persistence_contract(self) -> None:
+        pipe_h = (REPO_ROOT / "Cpp" / "island-core" / "src" / "pipe_framing.h").read_text(encoding="utf-8")
+        updater_core_h = (REPO_ROOT / "Cpp" / "island-core" / "src" / "updater_core.h").read_text(encoding="utf-8")
+        updater_h = CPP_UPDATER_H.read_text(encoding="utf-8")
+        updater_cpp = CPP_UPDATER_CPP.read_text(encoding="utf-8")
+        model_cpp = CPP_MODEL_CPP.read_text(encoding="utf-8")
+
+        self.assertIn("std::string appId", pipe_h)
+        self.assertIn("trimAsciiWhitespace", pipe_h)
+        self.assertIn("pipe_framing::resolveHistoryOpenSource(", model_cpp)
+
+        self.assertIn("updater_state.json", updater_core_h)
+        self.assertIn("loadPersistedUpdaterState", updater_core_h)
+        self.assertIn("savePersistedUpdaterState", updater_core_h)
+        self.assertIn("bool reloadPersistedState();", updater_h)
+        self.assertIn("updater_core::loadPersistedUpdaterState", updater_cpp)
+        self.assertIn("updater_core::savePersistedUpdaterState", updater_cpp)
+        self.assertIn("updater.reloadPersistedState();", model_cpp)
+
 
 if __name__ == "__main__":
     unittest.main()

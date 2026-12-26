@@ -202,6 +202,25 @@ private:
     bool inBackoff_ = false;
 };
 
+// 纯 C++23 多实例渲染退避最早唤醒截止时间计算：
+// 遍历所有渲染恢复状态，仅纳入当前处于 inBackoff(nowMs) 的实例，返回最早的 nextRetryMs()。
+template <class Range, class Getter>
+inline std::optional<uint64_t> computeEarliestBackoffWakeMs(
+    const Range& items,
+    uint64_t nowMs,
+    Getter&& getRecovery) noexcept {
+    std::optional<uint64_t> earliest;
+    for (const auto& item : items) {
+        const RenderRecoveryState* state = getRecovery(item);
+        if (!state || !state->inBackoff(nowMs)) continue;
+        const uint64_t nextMs = state->nextRetryMs();
+        if (!earliest.has_value() || nextMs < *earliest) {
+            earliest = nextMs;
+        }
+    }
+    return earliest;
+}
+
 // 系统电源 / 会话 / RDP / 显示拓扑 / DPI / 拖拽事件到恢复动作的纯映射
 enum class SystemLifecycleEvent {
     PowerSuspend,

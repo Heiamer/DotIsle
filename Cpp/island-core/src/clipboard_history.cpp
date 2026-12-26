@@ -1,4 +1,5 @@
 #include "clipboard_history.h"
+#include "clipboard_history_core.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -148,6 +149,7 @@ void ClipboardHistory::load(const Path& directory, unsigned maxItems, unsigned m
             entry.id = id;
             entry.text = std::move(text);
             entry.preview = buildPreview(entry.text);
+            entry.imagePath = clipboard_core::sanitizeClipboardImagePathWide(field(obj, L"imagePath"));
             entry.pinned = obj.GetNamedBoolean(L"pinned", false);
             entry.truncated = truncated;
             entry.byteLength = entry.text.size() * sizeof(wchar_t);
@@ -400,6 +402,11 @@ Array ClipboardHistory::listJson() const {
         obj.SetNamedValue(L"truncated", flag(item.truncated));
         obj.SetNamedValue(L"byteLength", num(static_cast<double>(item.byteLength)));
         obj.SetNamedValue(L"copiedAt", num(static_cast<double>(item.copiedAtEpoch)));
+        if (!item.imagePath.empty()) {
+            if (auto safeImg = clipboard_core::sanitizeClipboardImagePathWide(item.imagePath); !safeImg.empty()) {
+                obj.SetNamedValue(L"imagePath", str(safeImg));
+            }
+        }
         arr.Append(obj);
     }
     return arr;

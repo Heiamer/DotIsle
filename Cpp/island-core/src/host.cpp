@@ -3201,6 +3201,13 @@ struct Host {
             scheduleBackoffWake(renderRecovery);
             if (taskbarActive) scheduleBackoffWake(taskbar.recovery);
             if (sidePreviewActive || (sideModeActive && !sideIdleHidden)) scheduleBackoffWake(sideDock.recovery);
+            if (const auto secondaryWakeMs = secondaryIslands.earliestBackoffWakeMs(nowMs)) {
+                const uint64_t waitMs = (*secondaryWakeMs > nowMs) ? (*secondaryWakeMs - nowMs) : 0u;
+                const auto wakeAt = now + std::chrono::milliseconds(waitMs);
+                if (!backoffWake || wakeAt < *backoffWake) {
+                    backoffWake = wakeAt;
+                }
+            }
 
             host_idle::LoopWaitInput waitIn{};
             waitIn.nowNs = toNs(waitNow);
