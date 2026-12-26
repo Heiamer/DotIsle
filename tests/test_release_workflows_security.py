@@ -371,6 +371,42 @@ class ReleaseWorkflowPowerShellExecutionTests(unittest.TestCase):
             self.assertNotEqual(res_rep.returncode, 0)
             self.assertFalse(sentinel.exists())
 
+    def test_publish_release_mirrors_rejects_rc_and_exports_prerelease(self) -> None:
+        version_script = self._extract_step_run(
+            "publish-release-mirrors.yml", "mirrors", "Resolve release version"
+        )
+        publish_script = self._extract_step_run(
+            "publish-release-mirrors.yml",
+            "mirrors",
+            "Publish to Gitee and GitCode mirrors",
+        )
+        with tempfile.TemporaryDirectory(prefix="dotisle-mirror-rc-") as tmp:
+            env_file = Path(tmp) / "github_env.txt"
+            res_ver = self._run_pwsh(
+                version_script,
+                {
+                    "RELEASE_INPUT_VERSION": "5.6.4-rc2",
+                    "GITHUB_ENV": str(env_file),
+                },
+            )
+            self.assertEqual(res_ver.returncode, 0, msg=res_ver.stderr)
+            env_text = env_file.read_text(encoding="utf-8")
+            self.assertIn("VERSION=5.6.4-rc2", env_text)
+            self.assertIn("PRERELEASE=true", env_text)
+
+            res_rc = self._run_pwsh(
+                publish_script,
+                {
+                    "VERSION": "5.6.4-rc2",
+                    "RELEASE_CHANNELS": "gitee,gitcode",
+                    "REPLACE_EXISTING": "false",
+                    "GITEE_TOKEN": "secret-gitee",
+                    "GITCODE_TOKEN": "secret-gitcode",
+                },
+            )
+            self.assertNotEqual(res_rc.returncode, 0)
+            self.assertIn("RC", res_rc.stderr + res_rc.stdout)
+
 
 class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
     def test_all_workflows_enforce_least_privilege_top_level_permissions(self) -> None:
@@ -427,6 +463,13 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
             ci_path.read_text(encoding="utf-8"),
             tpl_path.read_text(encoding="utf-8"),
             "ci.yml and tools/ci-templates/ci.yml must stay strictly synchronized",
+        )
+        pr_gate_path = REPO_ROOT / ".github" / "workflows" / "pr-gate.yml"
+        pr_gate_tpl = REPO_ROOT / "tools" / "ci-templates" / "pr-gate.yml"
+        self.assertEqual(
+            pr_gate_path.read_text(encoding="utf-8"),
+            pr_gate_tpl.read_text(encoding="utf-8"),
+            "pr-gate.yml and tools/ci-templates/pr-gate.yml must stay strictly synchronized",
         )
 
         ci_data = gate.load_workflow_yaml(ci_path)
@@ -598,6 +641,119 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn("build/restore_release_transfer.py", errors[0])
         self.assertIn("build/verify_prebuilt_release.py", errors[1])
+
+    def test_all_workflow_actions_are_pinned_to_40_char_commit_sha(self) -> None:
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        total_pinned = 0
+        for wf_path in sorted(workflows_dir.glob("*.yml")):
+            data = gate.load_workflow_yaml(wf_path)
+            self.assertEqual(
+                gate.validate_action_sha_pinning(wf_path.name, data),
+                [],
+                f"{wf_path.name} contains unpinned actions",
+            )
+            for job in (data.get("jobs") or {}).values():
+                for step in (job.get("steps") or []):
+                    if isinstance(step, dict) and isinstance(step.get("uses"), str):
+                        total_pinned += 1
+        self.assertGreaterEqual(total_pinned, 35)
+
+        unpinned_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {"name": "Tag ref", "uses": "actions/checkout@v4"},
+                        {"name": "Branch ref", "uses": "actions/setup-python@main"},
+                        {"name": "Short SHA", "uses": "actions/cache@0057852b"},
+                        {
+                            "name": "Uppercase SHA",
+                            "uses": "actions/upload-artifact@EA165F8D65B6E75B540449E92B4886F43607FA02",
+                        },
+                        {
+                            "name": "Pinned SHA",
+                            "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+                        },
+                    ]
+                }
+            }
+        }
+        errors = gate.validate_action_sha_pinning("synthetic.yml", unpinned_wf)
+        self.assertEqual(len(errors), 4)
+
+    def test_publish_release_mirrors_rc_guard_and_updated_default_version(self) -> None:
+        mirrors_path = REPO_ROOT / ".github" / "workflows" / "publish-release-mirrors.yml"
+        mirrors_data = gate.load_workflow_yaml(mirrors_path)
+        self.assertEqual(
+            gate.validate_release_rc_guard("publish-release-mirrors.yml", mirrors_data),
+            [],
+        )
+        triggers = mirrors_data.get("on") or mirrors_data.get(True) or {}
+        default_ver = str(
+            triggers.get("workflow_dispatch", {})
+            .get("inputs", {})
+            .get("version", {})
+            .get("default", "")
+        )
+        self.assertNotEqual(default_ver, "5.5.7")
+        self.assertTrue(gate.is_valid_release_version(default_ver))
+
+        unsafe_mirrors = {
+            "jobs": {
+                "mirrors": {
+                    "steps": [
+                        {
+                            "name": "Resolve release version",
+                            "run": '"VERSION=$version" >> $env:GITHUB_ENV',
+                        },
+                        {
+                            "name": "Publish to Gitee and GitCode mirrors",
+                            "run": "python build/publish_release_channels.py --version $env:VERSION",
+                        },
+                        {
+                            "name": "Publish the GitHub release when it is still a draft",
+                            "run": "gh release edit $tag --draft=false --prerelease=false --latest",
+                        },
+                    ]
+                }
+            }
+        }
+        errors = gate.validate_release_rc_guard("publish-release-mirrors.yml", unsafe_mirrors)
+        self.assertGreaterEqual(len(errors), 3)
+        joined = "\n".join(errors)
+        self.assertIn("PRERELEASE", joined)
+        self.assertIn("-rc", joined)
+        self.assertIn("--prerelease=true --latest=false", joined)
+
+    def test_windows_cpp_release_verifies_inno_setup_sha256_and_cache_key(self) -> None:
+        rel_path = REPO_ROOT / ".github" / "workflows" / "windows-cpp-release.yml"
+        rel_data = gate.load_workflow_yaml(rel_path)
+        self.assertEqual(
+            gate.validate_inno_setup_checksum("windows-cpp-release.yml", rel_data),
+            [],
+        )
+
+        broken_inno = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {
+                            "name": "Cache Inno Setup 7.1.0",
+                            "with": {"key": "${{ runner.os }}-inno-setup-7.1.0"},
+                        },
+                        {
+                            "name": "Prepare Inno Setup 6/7 and 7-Zip",
+                            "run": "Invoke-WebRequest 'https://example.invalid/inno.exe' -OutFile $download",
+                        },
+                    ]
+                }
+            }
+        }
+        errors = gate.validate_inno_setup_checksum("windows-cpp-release.yml", broken_inno)
+        self.assertGreaterEqual(len(errors), 3)
+        joined = "\n".join(errors)
+        self.assertIn("Get-FileHash", joined)
+        self.assertIn("SHA-256", joined)
+        self.assertIn("cache key", joined)
 
     def test_precommit_and_ci_linter_versions_are_pinned_and_full_repo_scanned(self) -> None:
         precommit_path = REPO_ROOT / ".pre-commit-config.yaml"
