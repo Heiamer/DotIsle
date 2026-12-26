@@ -151,6 +151,60 @@ private:
     bool valid_ = false;
 };
 
+// 纯 C++23 版本化缓存守卫：
+// - 以复合版本键判定派生快照是否可 O(1) 复用，避免 90ms 热路径重复 JSON 往返解析；
+// - 支持显式失效与 hits / misses / rebuilds 统计。
+template<class Key>
+class VersionedCacheGuard {
+public:
+    bool isValid() const noexcept { return valid_; }
+
+    bool matches(const Key& key) const noexcept(noexcept(cachedKey_ == key)) {
+        return valid_ && cachedKey_ == key;
+    }
+
+    // 尝试命中缓存：有效且键一致时累加 hits 并返回 true；否则累加 misses 并返回 false。
+    bool tryHit(const Key& key) noexcept(noexcept(cachedKey_ == key)) {
+        if (valid_ && cachedKey_ == key) {
+            ++hits_;
+            return true;
+        }
+        ++misses_;
+        return false;
+    }
+
+    // 提交已重建的缓存键并记录重建次数。
+    void commit(Key key) {
+        cachedKey_ = std::move(key);
+        valid_ = true;
+        ++rebuilds_;
+    }
+
+    void invalidate() noexcept {
+        valid_ = false;
+    }
+
+    uint64_t hits() const noexcept { return hits_; }
+    uint64_t misses() const noexcept { return misses_; }
+    uint64_t rebuilds() const noexcept { return rebuilds_; }
+
+private:
+    Key cachedKey_{};
+    bool valid_ = false;
+    uint64_t hits_ = 0;
+    uint64_t misses_ = 0;
+    uint64_t rebuilds_ = 0;
+};
+
+// Focus 计时器列表带探针后缀时的复合版本键（纯 C++23，零 Win32 依赖）。
+struct FocusTimersCacheKey {
+    uint64_t docRevision = 0;
+    uint64_t runtimeRevision = 0;
+    std::wstring probeSuffix;
+
+    bool operator==(const FocusTimersCacheKey&) const = default;
+};
+
 // 顶层 "state" IPC 响应完整指纹键：
 // 覆盖 Model 域版本、全部异步子模块版本、服务端原子可见性/全屏/渲染/播放字段与媒体快照指针指纹。
 struct StateResponseKey {
