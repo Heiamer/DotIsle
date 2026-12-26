@@ -118,7 +118,10 @@ func (a *App) overviewInformation(r overviewRect) {
 	viewH := r.h - 70
 	ui.ScrollView().Scrollbars(false).Key("information-mosaic").Style(s.Position(s.Absolute), s.Left(r.x+20), s.Top(r.y+54), s.Width(r.w-40), s.Height(viewH)).
 		TrackScroll(scroll).Label("滚动信息组件").OnScroll(func(ev ui.ScrollEvent) bool {
-		maxY := max(scroll.MaxY(), max(float32(0), contentH-viewH))
+		maxY := scroll.MaxY()
+		if maxY <= 0 {
+			maxY = max(float32(0), contentH-viewH)
+		}
 		if (ev.DY > 0 && scroll.Y() < maxY) || (ev.DY < 0 && scroll.Y() > 0) {
 			scroll.ScrollTo(0, max(float32(0), min(maxY, scroll.Y()+ev.DY)))
 			a.requestRebuild()

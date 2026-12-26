@@ -1216,7 +1216,7 @@ func (a *App) content(w, h float32) {
 		}
 		scroller := ui.ScrollView().Scrollbars(false).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(ensureScroll(&a.Scroll[base]))
 		scroller.Children(func() {
-			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]))
+			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]), style.NoShrink(true))
 			page.Children(func() {
 				if measured := a.pageBody(bodyW+64, base) + 20; measured != a.contentH[base] {
 					a.contentH[base] = measured

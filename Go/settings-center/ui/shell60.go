@@ -585,7 +585,7 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	body.Children(func() {
 		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(bodyW), style.Height(scrollH)).TrackScroll(ensureScroll(&a.Scroll[base]))
 		scroller.Children(func() {
-			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]))
+			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]), style.NoShrink(true))
 			page.Children(func() {
 				var measured float32
 				if strings.TrimSpace(a.topSearchQuery20) != "" {
@@ -595,6 +595,7 @@ func (a *App) content60(t *tokens60, w, h float32) {
 				}
 				if measured != a.contentH[base] {
 					a.contentH[base] = measured
+					page.Style(style.Height(measured))
 					a.requestAnimFrame()
 				}
 			})

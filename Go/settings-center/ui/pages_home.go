@@ -202,6 +202,7 @@ func (a *App) deckGesture(handle ui.Element, count int, h float32) func() bool {
 			if dy != 0 {
 				next := deckPos - float64(dy)*factor
 				deckPos, deckTarget, deckVel, deckSpringIdle = next, next, 0, true
+				deckSpring.jump(next, deckLastInput)
 			}
 		case ui.PointerRelease:
 			if !deckDragging {
