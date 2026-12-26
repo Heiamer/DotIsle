@@ -98,6 +98,8 @@ char extractDriveLetterFromWidePath(std::wstring_view path) noexcept {
   return 0;
 }
 
+}  // namespace
+
 SystemDriveContext querySystemDriveContextWin32() {
   SystemDriveContext ctx{};
   ctx.systemDrive = 0;
@@ -143,6 +145,8 @@ SystemDriveContext querySystemDriveContextWin32() {
   }
   return ctx;
 }
+
+namespace {
 
 std::vector<RemovableDriveInfo> enumerateRemovableDrivesWin32() {
   std::vector<RemovableDriveInfo> result;
