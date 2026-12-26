@@ -361,7 +361,7 @@ public:
             if (state_->disconnected) return UIA_E_ELEMENTNOTAVAILABLE;
             root = state_->tree.root;
             hasRootFocus = state_->focusedAutomationId.empty() &&
-                           state_->hwnd && GetFocus() == state_->hwnd;
+                           state_->hwnd && ::GetFocus() == state_->hwnd;
         }
 
         switch (propertyId) {
