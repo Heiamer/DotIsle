@@ -1,35 +1,13 @@
 package island
 
 import (
-	"reflect"
 	"time"
 )
 
 // Parsed snapshots are immutable. Only the unused render counter is excluded;
 // lyrics, commands, errors, settings and pending navigation always participate.
 func sameSnapshot(previous, next map[string]any) bool {
-	if previous == nil || next == nil {
-		return false
-	}
-	visibleLen := func(m map[string]any) int {
-		if _, ok := m["renderFrames"]; ok {
-			return len(m) - 1
-		}
-		return len(m)
-	}
-	if visibleLen(previous) != visibleLen(next) {
-		return false
-	}
-	for key, value := range next {
-		if key == "renderFrames" {
-			continue
-		}
-		old, ok := previous[key]
-		if !ok || !reflect.DeepEqual(old, value) {
-			return false
-		}
-	}
-	return true
+	return sameSnapshotMap(previous, next)
 }
 
 func pollInterval(state map[string]any) time.Duration {
