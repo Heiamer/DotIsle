@@ -5,6 +5,7 @@
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
+#include "crash_dump_win32.h"
 #include "pipe_framing.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
@@ -1118,6 +1119,10 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             }
             return procs;
         };
+        if (!directory.empty()) {
+            crash_dump::setCrashDirectory(directory / L"crashes");
+            crashDumpsJson(true);
+        }
         fileShelf.load(directory,
             FileShelf::clampMaxItems(safeN(L"FileShelfMaxItems", 24.)),
             FileShelf::clampTtlHours(safeN(L"FileShelfTtlHours", 0.)),
@@ -1126,8 +1131,10 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             ClipboardHistory::clampMaxItems(safeN(L"ClipboardMaxItems", 50.)),
             ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
             safeB(L"ClipboardExcludeSensitive", true),
-            readIgnoredProcesses(config));
+            readIgnoredProcesses(config),
+            safeB(L"ClipboardAutoPaste", false));
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        server.clipboardAutoPasteEnabled.store(safeB(L"ClipboardAutoPaste", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.load(directory, NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
         notificationInbox.syncFromNotifications(notifications);
@@ -1491,6 +1498,32 @@ Object Model::errorSummaryJson() const {
     return summary;
 }
 
+Object Model::crashDumpsJson(bool refresh) {
+    const ULONGLONG nowMs = GetTickCount64();
+    std::lock_guard lk(crashSummaryLock);
+    if (refresh || lastCrashScanMs == 0 || (nowMs - lastCrashScanMs) >= 30000ULL) {
+        Path crashesDir = directory.empty() ? crash_dump::currentCrashDirectory() : (directory / L"crashes");
+        const auto scanned = crash_dump_core::scanCrashDirectory(crashesDir);
+        cachedCrashCount = scanned.count;
+        cachedCrashBytes = scanned.totalBytes;
+        cachedLatestCrashEpoch = scanned.latestCrashEpoch;
+        cachedLatestDumpFile = utf8ToWideModel(scanned.latestDumpFile);
+        cachedLatestSummaryFile = utf8ToWideModel(scanned.latestSummaryFile);
+        lastCrashScanMs = nowMs;
+    }
+    Object out;
+    out.SetNamedValue(L"count", num(static_cast<double>(cachedCrashCount)));
+    out.SetNamedValue(L"totalBytes", num(static_cast<double>(cachedCrashBytes)));
+    if (cachedCrashCount > 0 && cachedLatestCrashEpoch > 0) {
+        out.SetNamedValue(L"latestCrashAt", num(static_cast<double>(cachedLatestCrashEpoch)));
+    } else {
+        out.SetNamedValue(L"latestCrashAt", nil());
+    }
+    out.SetNamedValue(L"latestDumpFile", cachedLatestDumpFile.empty() ? nil() : str(cachedLatestDumpFile));
+    out.SetNamedValue(L"latestSummaryFile", cachedLatestSummaryFile.empty() ? nil() : str(cachedLatestSummaryFile));
+    return out;
+}
+
 bool Model::saveSettings(const Object& next) const {
     if (!settings_merge::canPersistSettings(invalidSettings, !directory.empty())) return false;
     saveJson(directory/L"settings.json", next);
@@ -1563,13 +1596,17 @@ bool Model::reloadSettings(Text* outError) {
         const unsigned clipMaxItems = ClipboardHistory::clampMaxItems(safeNum(config, L"ClipboardMaxItems", 50.));
         const unsigned clipMaxBytes = ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.));
         const bool clipExcludeSensitive = safeB(L"ClipboardExcludeSensitive", true);
+        const bool clipAutoPaste = safeB(L"ClipboardAutoPaste", false);
         if (!directory.empty()) {
-            clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored);
+            crash_dump::setCrashDirectory(directory / L"crashes");
+            crashDumpsJson(true);
+            clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored, clipAutoPaste);
             updater.reloadPersistedState();
         } else {
-            clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored);
+            clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored, clipAutoPaste);
         }
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        server.clipboardAutoPasteEnabled.store(clipAutoPaste, std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.)));
         notifications.prune(static_cast<unsigned>(std::lround(std::clamp(safeNum(config, L"NotificationHistoryDays", 7.), 1., 30.))));
@@ -2040,8 +2077,10 @@ bool Model::configure(View command,const Object& value) {
             ClipboardHistory::clampMaxItems(safeN(L"ClipboardMaxItems", 50.)),
             ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
             safeB(L"ClipboardExcludeSensitive", true),
-            clipIgnored);
+            clipIgnored,
+            safeB(L"ClipboardAutoPaste", false));
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        server.clipboardAutoPasteEnabled.store(safeB(L"ClipboardAutoPaste", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
     }
@@ -2873,6 +2912,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
     state.SetNamedValue(L"recentErrors",recentErrorsJson());
     state.SetNamedValue(L"errorSummary",errorSummaryJson());
+    state.SetNamedValue(L"crashDumps",crashDumpsJson(false));
     state.SetNamedValue(L"activeComponent",str(components.empty() ? L"" : selected));
     auto activity = server.activity.load();
     Object geometry;
@@ -3307,9 +3347,28 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         SetEvent(server.wake.value);
         return;
     }
+    if (command == L"shelfPin") {
+        bool ok = false;
+        if (auto pv = value.TryLookup(L"pinned"); pv) {
+            require(pv.ValueType() == JsonValueType::Boolean, L"pinned 参数类型无效");
+            ok = fileShelf.setPinned(field(value, L"id"), pv.GetBoolean());
+        } else {
+            ok = fileShelf.togglePin(field(value, L"id"));
+        }
+        require(ok, L"未找到对应的暂存文件");
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
     if (command == L"shelfClear") {
-        fileShelf.clear();
-        response.SetNamedValue(L"message", str(L"已清空文件暂存架"));
+        bool incPinned = false;
+        if (auto iv = value.TryLookup(L"includePinned"); iv) {
+            require(iv.ValueType() == JsonValueType::Boolean, L"includePinned 参数类型无效");
+            incPinned = iv.GetBoolean();
+        }
+        fileShelf.clear(incPinned);
+        response.SetNamedValue(L"message", str(incPinned ? L"已清空全部文件暂存架" : L"已清空非置顶暂存文件"));
         response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
         publish(false);
         SetEvent(server.wake.value);
@@ -3328,7 +3387,16 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     if (command == L"shelfDragOut") {
         auto paths = fileShelf.collectDraggablePaths(field(value, L"id"));
         require(!paths.empty(), L"没有可拖出的有效本地文件");
-        server.pendingShelfDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+        bool allowMove = true;
+        if (auto mv = value.TryLookup(L"allowMove"); mv) {
+            require(mv.ValueType() == JsonValueType::Boolean, L"allowMove 参数类型无效");
+            allowMove = mv.GetBoolean();
+        }
+        auto req = std::make_shared<Settings::PendingOleDrag>();
+        req->paths = std::move(paths);
+        req->fromShelf = true;
+        req->allowedEffects = static_cast<DWORD>(file_shelf_core::allowedDropEffects(allowMove));
+        server.pendingShelfDrag.store(std::move(req));
         PostMessageW(window, Settings::shelfDragStart, 0, 0);
         response.SetNamedValue(L"message", str(L"已发起拖出"));
         return;
@@ -3417,9 +3485,40 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"totalMatched", result.Lookup(L"totalMatched"));
         return;
     }
-    if (command == L"clipboardCopy") {
-        require(clipboardHistory.copyBackToSystemClipboard(field(value, L"id"), window), L"剪贴板回写失败");
-        response.SetNamedValue(L"message", str(L"已回写到系统剪贴板"));
+    if (command == L"clipboardCopy" || command == L"clipboardPaste") {
+        const Text entryId = field(value, L"id");
+        require(!entryId.empty(), L"请提供剪贴板条目 ID");
+        require(clipboardHistory.copyBackToSystemClipboard(entryId, window), L"剪贴板回写失败");
+        bool wantAutoPaste = (command == L"clipboardPaste") ? true : clipboardHistory.autoPasteEnabled();
+        if (auto ap = value.TryLookup(L"autoPaste"); ap) {
+            require(ap.ValueType() == JsonValueType::Boolean, L"autoPaste 参数类型无效");
+            wantAutoPaste = ap.GetBoolean();
+        }
+        bool pasteScheduled = false;
+        if (wantAutoPaste && !testPipe()) {
+            const auto targetHwnd = server.lastExternalForegroundHwnd.load(std::memory_order_relaxed);
+            if (targetHwnd != 0) {
+                server.pendingAutoPasteTarget.store(targetHwnd, std::memory_order_release);
+                PostMessageW(window, Settings::clipboardAutoPaste, 0, 0);
+                pasteScheduled = true;
+            }
+        }
+        response.SetNamedValue(L"autoPasteScheduled", flag(pasteScheduled));
+        response.SetNamedValue(L"message", str(pasteScheduled ? L"已回写剪贴板并触发自动粘贴" : L"已回写到系统剪贴板"));
+        return;
+    }
+    if (command == L"clipboardDragOut") {
+        const Text entryId = field(value, L"id");
+        require(!entryId.empty(), L"请提供剪贴板条目 ID");
+        auto paths = clipboardHistory.collectDraggablePaths(entryId);
+        require(!paths.empty(), L"该剪贴板记录不包含可拖出的有效本地文件");
+        auto req = std::make_shared<Settings::PendingOleDrag>();
+        req->paths = std::move(paths);
+        req->fromShelf = false;
+        req->allowedEffects = DROPEFFECT_COPY | DROPEFFECT_LINK;
+        server.pendingShelfDrag.store(std::move(req));
+        PostMessageW(window, Settings::shelfDragStart, 0, 0);
+        response.SetNamedValue(L"message", str(L"已发起剪贴板历史文件拖出"));
         return;
     }
     if (command == L"clipboardPin") {
@@ -3903,6 +4002,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         diag.SetNamedValue(L"lastError",error.empty() ? nil() : str(utf8ToWideModel(diagnostics::redactSensitiveText(wideToUtf8Model(error), 512))));
         diag.SetNamedValue(L"errorSummary", errorSummaryJson());
         diag.SetNamedValue(L"recentErrors", recentErrorsJson());
+        diag.SetNamedValue(L"crashDumps", crashDumpsJson(true));
         diag.SetNamedValue(L"ipcStatus", perfDiagnostics());
         Object cfgSnap;
         for (auto pair : config) {
@@ -5245,7 +5345,10 @@ void Model::input() {
             else if (event.command==L"shelfDragCompleted") {
                 if (!event.id.empty()) {
                     try {
-                        if (fileShelf.onDragCompleted({event.id}, DROPEFFECT_COPY) > 0) {
+                        const DWORD dropEffect = event.revision > 0.0
+                            ? static_cast<DWORD>(event.revision)
+                            : static_cast<DWORD>(DROPEFFECT_NONE);
+                        if (fileShelf.onDragCompleted({event.id}, dropEffect, DRAGDROP_S_DROP) > 0) {
                             if (fileShelf.items().empty() && !shelfDragHover && selected == L"shelf:main") {
                                 selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
                             }
@@ -5325,19 +5428,51 @@ void Model::input() {
                     if (selected != cardKey) continue;
                     try {
                         if (cardKey == L"shelf:main") {
-                            if (actionKey == L"clear") fileShelf.clear();
+                            if (actionKey == L"clear") fileShelf.clear(false);
+                            else if (actionKey.starts_with(L"pin:")) fileShelf.togglePin(actionKey.substr(4));
                             else if (actionKey.starts_with(L"open:")) fileShelf.openItem(actionKey.substr(5));
                             else if (actionKey.starts_with(L"reveal:")) fileShelf.revealItem(actionKey.substr(7));
                             else if (actionKey.starts_with(L"drag:")) {
                                 auto paths = fileShelf.collectDraggablePaths(actionKey.substr(5));
                                 if (!paths.empty()) {
-                                    server.pendingShelfDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+                                    auto req = std::make_shared<Settings::PendingOleDrag>();
+                                    req->paths = std::move(paths);
+                                    req->fromShelf = true;
+                                    req->allowedEffects = static_cast<DWORD>(file_shelf_core::allowedDropEffects(true));
+                                    server.pendingShelfDrag.store(std::move(req));
                                     PostMessageW(window, Settings::shelfDragStart, 0, 0);
                                 }
                             }
                         } else if (cardKey == L"clipboard:main") {
                             if (actionKey == L"clear") clipboardHistory.clear(false);
-                            else if (actionKey.starts_with(L"copy:")) clipboardHistory.copyBackToSystemClipboard(actionKey.substr(5), window);
+                            else if (actionKey.starts_with(L"copy:")) {
+                                if (clipboardHistory.copyBackToSystemClipboard(actionKey.substr(5), window) &&
+                                    clipboardHistory.autoPasteEnabled() && !testPipe()) {
+                                    const auto targetHwnd = server.lastExternalForegroundHwnd.load(std::memory_order_relaxed);
+                                    if (targetHwnd != 0) {
+                                        server.pendingAutoPasteTarget.store(targetHwnd, std::memory_order_release);
+                                        PostMessageW(window, Settings::clipboardAutoPaste, 0, 0);
+                                    }
+                                }
+                            } else if (actionKey.starts_with(L"paste:")) {
+                                if (clipboardHistory.copyBackToSystemClipboard(actionKey.substr(6), window) && !testPipe()) {
+                                    const auto targetHwnd = server.lastExternalForegroundHwnd.load(std::memory_order_relaxed);
+                                    if (targetHwnd != 0) {
+                                        server.pendingAutoPasteTarget.store(targetHwnd, std::memory_order_release);
+                                        PostMessageW(window, Settings::clipboardAutoPaste, 0, 0);
+                                    }
+                                }
+                            } else if (actionKey.starts_with(L"drag:")) {
+                                auto paths = clipboardHistory.collectDraggablePaths(actionKey.substr(5));
+                                if (!paths.empty()) {
+                                    auto req = std::make_shared<Settings::PendingOleDrag>();
+                                    req->paths = std::move(paths);
+                                    req->fromShelf = false;
+                                    req->allowedEffects = DROPEFFECT_COPY | DROPEFFECT_LINK;
+                                    server.pendingShelfDrag.store(std::move(req));
+                                    PostMessageW(window, Settings::shelfDragStart, 0, 0);
+                                }
+                            }
                             else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
                             else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
                         } else if (cardKey == L"inbox:main") {

@@ -32,6 +32,12 @@ struct Settings {
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
     static constexpr UINT shelfDragStart = WM_APP+57;
     static constexpr UINT hotkeysChanged = WM_APP+59;
+    static constexpr UINT clipboardAutoPaste = WM_APP+61;
+    struct PendingOleDrag {
+        std::vector<std::wstring> paths;
+        bool fromShelf = true;
+        DWORD allowedEffects = 7; // DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
+    };
     struct HotkeyApplyRequest {
         hotkey_engine::HotkeyConfigMap config;
         std::string externalQuickHotkey;
@@ -49,9 +55,12 @@ struct Settings {
     std::atomic<uint64_t> hotkeyReportRevision{0};
     std::atomic<uint64_t> hotkeyApplyGeneration{0};
     std::atomic<std::shared_ptr<HotkeyApplyRequest>> pendingHotkeyApply;
-    std::atomic<std::shared_ptr<const std::vector<std::wstring>>> pendingShelfDrag;
+    std::atomic<std::shared_ptr<const PendingOleDrag>> pendingShelfDrag;
     std::atomic<bool> clipboardEnabled{false};
+    std::atomic<bool> clipboardAutoPasteEnabled{false};
     std::atomic<bool> fileShelfEnabled{true};
+    std::atomic<std::uint64_t> lastExternalForegroundHwnd{0};
+    std::atomic<std::uint64_t> pendingAutoPasteTarget{0};
     struct QuickReply {
         unsigned request{};
         std::wstring token,message;

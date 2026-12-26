@@ -248,3 +248,150 @@ func TestExtendedRedactionPatterns(t *testing.T) {
 		t.Fatal("expected new sensitive key names to be detected")
 	}
 }
+
+func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
+	// 1. Empty / missing crashes dir never fabricates crash metadata
+	emptyDataDir := t.TempDir()
+	emptyBundle := BuildBundle(BundleInput{
+		AppVersion: "5.6.4",
+		DataDir:    emptyDataDir,
+	})
+	if emptyBundle.CrashDumps.Count != 0 || emptyBundle.CrashDumps.LatestCrashAt != nil || len(emptyBundle.CrashDumps.IncludedFiles) != 0 {
+		t.Fatalf("empty crashes dir must not fabricate crash dumps: %+v", emptyBundle.CrashDumps)
+	}
+
+	// 2. Real crashes/ directory with .dmp, paired summary containing secrets, oversized .dmp, and invalid/traversal filenames
+	dataDir := t.TempDir()
+	crashDir := filepath.Join(dataDir, "crashes")
+	if err := os.MkdirAll(crashDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	oldDmp := filepath.Join(crashDir, "dotisle-crash-20261225-090000-pid100.dmp")
+	newDmp := filepath.Join(crashDir, "dotisle-crash-20261226-101500-pid200.dmp")
+	newSummary := filepath.Join(crashDir, "dotisle-crash-20261226-101500-pid200.json")
+	unsafeFile := filepath.Join(crashDir, "ignored.exe")
+
+	if err := os.WriteFile(oldDmp, []byte("MDMP-OLD-PAYLOAD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newDmp, []byte("MDMP-NEW-REAL-PAYLOAD-12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summaryPayload := `{
+		"schemaVersion": 1,
+		"exceptionCode": "0xC0000005",
+		"exceptionName": "EXCEPTION_ACCESS_VIOLATION",
+		"note": "Bearer sk-superSecretCrashKey123456 at C:\\Users\\BobSecret\\DotIsle",
+		"token": "raw-crash-secret-token"
+	}`
+	if err := os.WriteFile(newSummary, []byte(summaryPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unsafeFile, []byte("should-not-be-packed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldTime := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	newTime := time.Date(2026, 12, 26, 10, 15, 0, 0, time.UTC)
+	_ = os.Chtimes(oldDmp, oldTime, oldTime)
+	_ = os.Chtimes(newDmp, newTime, newTime)
+	_ = os.Chtimes(newSummary, newTime, newTime)
+
+	// Path traversal filename validator checks
+	for _, bad := range []string{"../escape.dmp", `..\escape.dmp`, "sub/a.dmp", ".hidden.dmp", "evil.exe", ""} {
+		if IsSafeCrashFileName(bad) {
+			t.Fatalf("expected IsSafeCrashFileName to reject %q", bad)
+		}
+	}
+
+	// Symlink inside crashes/ must be ignored
+	secretOutside := filepath.Join(dataDir, "outside-secret.dmp")
+	if err := os.WriteFile(secretOutside, []byte("OUTSIDE-SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(secretOutside, filepath.Join(crashDir, "dotisle-crash-20261226-120000-pid999.dmp"))
+
+	bundle := BuildBundle(BundleInput{
+		AppVersion: "5.6.4",
+		DataDir:    dataDir,
+	})
+	if bundle.CrashDumps.Count != 2 {
+		t.Fatalf("expected 2 real crash dumps (symlink ignored), got %d (%+v)", bundle.CrashDumps.Count, bundle.CrashDumps)
+	}
+	if bundle.CrashDumps.LatestCrashAt == nil || !bundle.CrashDumps.LatestCrashAt.Equal(newTime) {
+		t.Fatalf("expected LatestCrashAt=%v, got %v", newTime, bundle.CrashDumps.LatestCrashAt)
+	}
+
+	rawZIP, err := ExportZIP(bundle)
+	if err != nil {
+		t.Fatalf("ExportZIP failed: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rawZIP), int64(len(rawZIP)))
+	if err != nil {
+		t.Fatalf("invalid zip: %v", err)
+	}
+	members := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		members[f.Name] = data
+	}
+
+	wantNewDmp := "crashes/dotisle-crash-20261226-101500-pid200.dmp"
+	wantNewSummary := "crashes/dotisle-crash-20261226-101500-pid200.json"
+	if got := string(members[wantNewDmp]); got != "MDMP-NEW-REAL-PAYLOAD-12345" {
+		t.Fatalf("missing or mismatched minidump member %s: %q", wantNewDmp, got)
+	}
+	summaryInZip := string(members[wantNewSummary])
+	if !strings.Contains(summaryInZip, "EXCEPTION_ACCESS_VIOLATION") {
+		t.Fatalf("missing exception summary in zip: %s", summaryInZip)
+	}
+	for _, secret := range []string{"sk-superSecretCrashKey123456", "BobSecret", "raw-crash-secret-token"} {
+		if strings.Contains(summaryInZip, secret) {
+			t.Fatalf("crash summary in zip leaked secret %q:\n%s", secret, summaryInZip)
+		}
+	}
+	if _, leaked := members["crashes/dotisle-crash-20261226-120000-pid999.dmp"]; leaked {
+		t.Fatal("symlink crash dump must not be packed into ZIP")
+	}
+	if _, leaked := members["crashes/ignored.exe"]; leaked {
+		t.Fatal("non-dump file must not be packed into ZIP")
+	}
+	if !strings.Contains(string(members["manifest.json"]), wantNewDmp) {
+		t.Fatalf("manifest.json must list included crash dump %s", wantNewDmp)
+	}
+
+	// 3. Oversized single .dmp (>16 MiB) is skipped cleanly with honest metadata
+	bigDir := t.TempDir()
+	bigCrashDir := filepath.Join(bigDir, "crashes")
+	if err := os.MkdirAll(bigCrashDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hugeDmp := filepath.Join(bigCrashDir, "dotisle-crash-20261226-110000-pid300.dmp")
+	f, err := os.Create(hugeDmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(MaxCrashDumpIncludeBytes + 4096); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	bigBundle := BuildBundle(BundleInput{
+		AppVersion: "5.6.4",
+		DataDir:    bigDir,
+	})
+	if bigBundle.CrashDumps.Count != 1 || len(bigBundle.CrashDumps.SkippedFiles) != 1 ||
+		bigBundle.CrashDumps.SkippedFiles[0].SkippedReason != "exceeds_single_file_limit" {
+		t.Fatalf("expected oversized minidump to be skipped honestly, got %+v", bigBundle.CrashDumps)
+	}
+}

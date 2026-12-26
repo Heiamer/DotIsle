@@ -396,4 +396,137 @@ inline bool matchesSearchQuery(const SearchableEntry& entry, const SearchQuery& 
     return false;
 }
 
+// Identifies Windows desktop/taskbar shell window classes that must never receive synthetic Ctrl+V.
+inline bool isShellWindowClassName(std::string_view className) {
+    const std::string lower = toLowerAscii(trimAscii(className));
+    if (lower.empty()) return false;
+    static constexpr std::array<std::string_view, 7> kShellClasses = {{
+        "progman",
+        "workerw",
+        "shell_traywnd",
+        "shell_secondarytraywnd",
+        "notifyiconoverflowwindow",
+        "tasklistthumbnailwnd",
+        "mstasklistwclass",
+    }};
+    for (const auto& cls : kShellClasses) {
+        if (lower == cls) return true;
+    }
+    return false;
+}
+
+struct PasteTargetCandidate {
+    uint64_t hwnd = 0;
+    uint32_t ownerPid = 0;
+    bool exists = false;
+    bool visible = false;
+    bool minimized = false;
+    bool isSelfWindow = false;
+    bool isShellWindow = false;
+};
+
+struct AutoPasteDecision {
+    bool shouldPaste = false;
+    uint64_t targetHwnd = 0;
+    std::string reason;
+};
+
+// Pure C++23 previous external foreground window tracker.
+// Ignores own-process windows and desktop/taskbar shell windows so auto-paste
+// always targets the user's real prior application window.
+class FocusWindowTracker {
+public:
+    void observeForeground(
+        uint64_t hwnd,
+        uint32_t ownerPid,
+        uint32_t selfPid,
+        bool isSelfWindow,
+        bool isShellWindow) noexcept {
+        if (hwnd == 0 || isSelfWindow || isShellWindow) return;
+        if (selfPid != 0 && ownerPid == selfPid) return;
+        lastExternalHwnd_ = hwnd;
+        lastExternalPid_ = ownerPid;
+    }
+
+    uint64_t lastExternalHwnd() const noexcept { return lastExternalHwnd_; }
+    uint32_t lastExternalPid() const noexcept { return lastExternalPid_; }
+
+    void clear() noexcept {
+        lastExternalHwnd_ = 0;
+        lastExternalPid_ = 0;
+    }
+
+private:
+    uint64_t lastExternalHwnd_ = 0;
+    uint32_t lastExternalPid_ = 0;
+};
+
+inline AutoPasteDecision evaluateAutoPaste(
+    bool autoPasteEnabled,
+    bool copySucceeded,
+    const PasteTargetCandidate& target,
+    uint32_t selfPid) {
+    if (!copySucceeded) {
+        return {false, 0, "剪贴板回写未成功，跳过自动粘贴"};
+    }
+    if (!autoPasteEnabled) {
+        return {false, 0, "自动粘贴开关未开启"};
+    }
+    if (target.hwnd == 0 || !target.exists) {
+        return {false, 0, "未找到可恢复的前一个焦点窗口"};
+    }
+    if (target.isSelfWindow || (selfPid != 0 && target.ownerPid == selfPid)) {
+        return {false, 0, "安全拦截：禁止向自身进程窗口发送自动粘贴"};
+    }
+    if (target.isShellWindow) {
+        return {false, 0, "跳过桌面或任务栏壳层窗口"};
+    }
+    if (!target.visible || target.minimized) {
+        return {false, 0, "目标窗口不可见或已最小化，跳过自动粘贴"};
+    }
+    return {true, target.hwnd, "允许恢复目标窗口并发送 Ctrl+V"};
+}
+
+// Validates that a clipboard file path is a safe local drive absolute path suitable for OLE drag-out.
+inline bool isSafeLocalDragPath(std::string_view rawPath) {
+    const std::string_view trimmed = trimAscii(rawPath);
+    if (trimmed.size() < 3 || trimmed.size() > 32000u) return false;
+    for (unsigned char ch : trimmed) {
+        if (ch < 0x20u || ch == 0x7Fu) return false;
+        switch (ch) {
+        case '|': case '<': case '>': case '&': case ';':
+        case '`': case '$': case '"': case '\'': case '*': case '?':
+            return false;
+        default:
+            break;
+        }
+    }
+    if (trimmed.starts_with("\\\\") || trimmed.starts_with("//") ||
+        trimmed.starts_with("\\?" "?\\") || trimmed.starts_with("/?" "?/")) {
+        return false;
+    }
+    const unsigned char drive = static_cast<unsigned char>(trimmed[0]);
+    if (!std::isalpha(drive) || trimmed[1] != ':' || (trimmed[2] != '\\' && trimmed[2] != '/')) {
+        return false;
+    }
+    if (trimmed.find(':', 2) != std::string_view::npos) {
+        return false;
+    }
+    if (trimmed.back() == '.' || trimmed.back() == ' ') {
+        return false;
+    }
+    return true;
+}
+
+template <typename EntryT>
+inline std::optional<size_t> selectEntryIndexById(
+    const std::vector<EntryT>& entries,
+    std::string_view targetId) noexcept {
+    if (targetId.empty()) return std::nullopt;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].id == targetId) return i;
+    }
+    return std::nullopt;
+}
+
 } // namespace island::clipboard_core

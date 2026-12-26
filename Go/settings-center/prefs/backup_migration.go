@@ -2395,7 +2395,7 @@ const coreDefaultsJSON = `{
 	"NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
 	"NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
 	"FileShelfEnabled":true,"FileShelfMaxItems":24,"FileShelfTtlHours":0,"FileShelfAutoClearAfterDrag":false,
-	"ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,"ClipboardIgnoredProcesses":[],
+	"ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,"ClipboardAutoPaste":false,"ClipboardIgnoredProcesses":[],
 	"NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
 	"IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Gap":8,"Lock":false,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
 	"MusicCustomLayout":{"version":1,"enabled":false,"alignment":0,"gap":8,"coverSize":56,"showCover":true,"modules":[{"kind":"header","visible":true},{"kind":"lyrics","visible":true},{"kind":"translation","visible":true},{"kind":"status","visible":true},{"kind":"progress","visible":true},{"kind":"controls","visible":true}],"controls":[9,16,3,4,5,6,7],"transportTheme":"Layered","barStyle":"Normal","thumbStyle":"Pill","thumbEnabled":false,"thumbSpin":false},

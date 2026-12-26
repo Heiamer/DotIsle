@@ -804,12 +804,37 @@ int main() {
     expect(reloaded.pruneMissing() == 1, "pruneMissing removes deleted txtFile and keeps batFile");
     expect(reloaded.items().size() == 1 && reloaded.items().front().id == batId, "batFile remains after pruneMissing");
 
-    // Test copyToClipboard (CF_HDROP) & autoClearAfterDrag
+    // Test copyToClipboard (CF_HDROP), pinned protection, cancel-drag safety, & MOVE/COPY autoClearAfterDrag
     reloaded.configure(10, 24, true);
     expect(reloaded.ttlHours() == 24 && reloaded.autoClearAfterDrag(), "configure updates ttlHours and autoClearAfterDrag");
     expect(reloaded.copyToClipboard(batId) == 1, "copyToClipboard writes CF_HDROP for existing file");
     expect(IsClipboardFormatAvailable(CF_HDROP) != FALSE, "system clipboard reports CF_HDROP available after copyToClipboard");
-    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_COPY) == 1 && reloaded.items().empty(), "onDragCompleted auto-clears dragged item");
+
+    // Cancelled drag (DRAGDROP_S_CANCEL or DROPEFFECT_NONE) must NOT clear item
+    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_CANCEL) == 0 &&
+               reloaded.items().size() == 1,
+           "cancelled drag never auto-clears shelf item");
+    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_NONE, DRAGDROP_S_DROP) == 0 &&
+               reloaded.items().size() == 1,
+           "DROPEFFECT_NONE never auto-clears shelf item");
+
+    // Pinned item is protected from auto-clear, TTL expiration, and default clear()
+    expect(reloaded.setPinned(batId, true), "pins batId on shelf");
+    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_DROP) == 0 &&
+               reloaded.items().size() == 1,
+           "pinned item is protected from post-drag auto-clear on MOVE");
+    const int64_t pinnedFutureSec = reloaded.items().front().addedAtEpoch + 48LL * 3600LL;
+    expect(reloaded.pruneExpired(pinnedFutureSec) == 0 && reloaded.items().size() == 1,
+           "pinned item is protected from TTL expiration");
+    reloaded.clear(false);
+    expect(reloaded.items().size() == 1 && reloaded.items().front().pinned,
+           "clear(false) protects pinned item");
+
+    // Unpin -> MOVE auto-clear succeeds
+    expect(reloaded.setPinned(batId, false), "unpins batId");
+    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_MOVE, DRAGDROP_S_DROP) == 1 &&
+               reloaded.items().empty(),
+           "onDragCompleted auto-clears unpinned item on DROPEFFECT_MOVE");
 
     // Test pruneExpired with future timestamp
     Text batId2 = reloaded.addPath(batFile.wstring());
@@ -817,8 +842,8 @@ int main() {
     const int64_t futureSec = reloaded.items().front().addedAtEpoch + 25LL * 3600LL;
     expect(reloaded.pruneExpired(futureSec) == 1 && reloaded.items().empty(), "pruneExpired removes item past ttlHours");
 
-    reloaded.clear();
-    expect(reloaded.items().empty(), "clear empties shelf");
+    reloaded.clear(true);
+    expect(reloaded.items().empty(), "clear(true) empties shelf");
 
     // 4. Corrupted file_shelf.json must be preserved byte-for-byte and block overwrites
     Path corruptDir = makeTempDir(L"corrupt");

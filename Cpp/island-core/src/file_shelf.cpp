@@ -487,6 +487,8 @@ void FileShelf::load(const Path& directory, unsigned maxItems, unsigned ttlHours
             }
             auto dirVal = obj.TryLookup(L"isDirectory");
             entry.isDirectory = (dirVal && dirVal.ValueType() == JsonValueType::Boolean) ? dirVal.GetBoolean() : false;
+            auto pinVal = obj.TryLookup(L"pinned");
+            entry.pinned = (pinVal && pinVal.ValueType() == JsonValueType::Boolean) ? pinVal.GetBoolean() : false;
             auto szVal = obj.TryLookup(L"sizeBytes");
             double szNum = (szVal && szVal.ValueType() == JsonValueType::Number && std::isfinite(szVal.GetNumber())) ? szVal.GetNumber() : 0.0;
             entry.sizeBytes = static_cast<uint64_t>(std::max(0.0, szNum));
@@ -506,10 +508,27 @@ void FileShelf::load(const Path& directory, unsigned maxItems, unsigned ttlHours
     }
 }
 
+void FileShelf::enforceLimit() {
+    while (entries.size() > maxEntries) {
+        auto victim = entries.end();
+        for (auto rev = entries.rbegin(); rev != entries.rend(); ++rev) {
+            if (!rev->pinned) {
+                victim = std::prev(rev.base());
+                break;
+            }
+        }
+        if (victim == entries.end()) {
+            entries.pop_back();
+        } else {
+            entries.erase(victim);
+        }
+    }
+}
+
 void FileShelf::setMaxItems(unsigned maxItems) {
     maxEntries = clampMaxItems(maxItems);
     if (entries.size() > maxEntries) {
-        entries.resize(maxEntries);
+        enforceLimit();
         if (storeError.empty()) {
             try { persist(); } catch (...) {}
         }
@@ -522,7 +541,7 @@ void FileShelf::configure(unsigned maxItems, unsigned ttlHoursVal, bool autoClea
     autoClearDragEnabled = autoClearDrag;
     bool changed = false;
     if (entries.size() > maxEntries) {
-        entries.resize(maxEntries);
+        enforceLimit();
         changed = true;
     }
     if (ttlHoursValue > 0 && storeError.empty()) {
@@ -559,7 +578,12 @@ Text FileShelf::addPath(View rawPath) {
             updated.sizeBytes = fileSize;
             updated.addedAtEpoch = nowEpoch();
             Text id = updated.id;
-            entries.insert(entries.begin(), std::move(updated));
+            if (updated.pinned) {
+                entries.insert(entries.begin(), std::move(updated));
+            } else {
+                auto insertPos = std::ranges::find_if(entries, [](const ShelfItem& e) { return !e.pinned; });
+                entries.insert(insertPos, std::move(updated));
+            }
             persist();
             return id;
         }
@@ -572,12 +596,14 @@ Text FileShelf::addPath(View rawPath) {
     if (item.name.empty()) item.name = item.path;
     item.isDirectory = isDir;
     item.missing = false;
+    item.pinned = false;
     item.sizeBytes = fileSize;
     item.addedAtEpoch = nowEpoch();
 
-    entries.insert(entries.begin(), item);
+    auto insertPos = std::ranges::find_if(entries, [](const ShelfItem& e) { return !e.pinned; });
+    entries.insert(insertPos, item);
     if (entries.size() > maxEntries) {
-        entries.resize(maxEntries);
+        enforceLimit();
     }
     persist();
     return item.id;
@@ -594,6 +620,29 @@ unsigned FileShelf::addPaths(const std::vector<Text>& rawPaths) {
     return added;
 }
 
+bool FileShelf::setPinned(View id, bool pinned) {
+    require(storeError.empty(), L"暂存架数据异常，原文件已保留");
+    auto it = std::ranges::find_if(entries, [&](const ShelfItem& item) { return item.id == id; });
+    if (it == entries.end()) return false;
+    ShelfItem item = std::move(*it);
+    entries.erase(it);
+    item.pinned = pinned;
+    if (pinned) {
+        entries.insert(entries.begin(), std::move(item));
+    } else {
+        auto insertPos = std::ranges::find_if(entries, [](const ShelfItem& e) { return !e.pinned; });
+        entries.insert(insertPos, std::move(item));
+    }
+    persist();
+    return true;
+}
+
+bool FileShelf::togglePin(View id) {
+    auto it = std::ranges::find_if(entries, [&](const ShelfItem& item) { return item.id == id; });
+    if (it == entries.end()) return false;
+    return setPinned(id, !it->pinned);
+}
+
 bool FileShelf::remove(View id) {
     require(storeError.empty(), L"暂存架数据异常，原文件已保留");
     auto it = std::ranges::find_if(entries, [&](const ShelfItem& item) { return item.id == id; });
@@ -603,9 +652,13 @@ bool FileShelf::remove(View id) {
     return true;
 }
 
-void FileShelf::clear() {
+void FileShelf::clear(bool includePinned) {
     require(storeError.empty(), L"暂存架数据异常，原文件已保留");
-    entries.clear();
+    if (includePinned) {
+        entries.clear();
+    } else {
+        std::erase_if(entries, [](const ShelfItem& item) { return !item.pinned; });
+    }
     persist();
 }
 
@@ -630,7 +683,7 @@ unsigned FileShelf::pruneExpired(int64_t nowSec) {
     const int64_t effectiveNow = nowSec > 0 ? nowSec : nowEpoch();
     const size_t before = entries.size();
     std::erase_if(entries, [&](const ShelfItem& item) {
-        return file_shelf_core::isItemExpired(item.addedAtEpoch, effectiveNow, ttlHoursValue);
+        return file_shelf_core::isItemExpired(item.addedAtEpoch, effectiveNow, ttlHoursValue, item.pinned);
     });
     const unsigned removed = static_cast<unsigned>(before - entries.size());
     if (removed > 0) {
@@ -688,21 +741,33 @@ unsigned FileShelf::copyToClipboard(View id, HWND owner) const {
     return static_cast<unsigned>(paths.size());
 }
 
-unsigned FileShelf::onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect) {
-    if (!autoClearDragEnabled || dropEffect == DROPEFFECT_NONE || draggedPaths.empty() || !storeError.empty()) {
+unsigned FileShelf::onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect, HRESULT dragResult) {
+    if (!storeError.empty() || draggedPaths.empty()) {
         return 0;
     }
-    std::set<Text> draggedLower;
-    for (const auto& p : draggedPaths) {
-        draggedLower.insert(toLowerAscii(p));
+    if (!file_shelf_core::isSuccessfulDrop(static_cast<long>(dragResult), static_cast<uint32_t>(dropEffect))) {
+        return 0;
     }
-    const size_t before = entries.size();
-    std::erase_if(entries, [&](const ShelfItem& item) {
-        return draggedLower.contains(toLowerAscii(item.path));
-    });
-    const unsigned removed = static_cast<unsigned>(before - entries.size());
-    if (removed > 0) {
-        persist();
+    unsigned removed = 0;
+    if (file_shelf_core::shouldAutoClearAfterDrag(
+            static_cast<long>(dragResult),
+            static_cast<uint32_t>(dropEffect),
+            autoClearDragEnabled)) {
+        std::set<Text> draggedLower;
+        for (const auto& p : draggedPaths) {
+            draggedLower.insert(toLowerAscii(p));
+        }
+        const size_t before = entries.size();
+        std::erase_if(entries, [&](const ShelfItem& item) {
+            return !item.pinned && draggedLower.contains(toLowerAscii(item.path));
+        });
+        removed = static_cast<unsigned>(before - entries.size());
+        if (removed > 0) {
+            persist();
+        }
+    }
+    if ((dropEffect & DROPEFFECT_MOVE) != 0) {
+        refreshAvailability();
     }
     return removed;
 }
@@ -763,7 +828,8 @@ std::vector<Text> FileShelf::collectDraggablePaths(View id) const {
     return result;
 }
 
-HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect) {
+HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect, DWORD allowedEffects) {
+    if (outEffect) *outEffect = DROPEFFECT_NONE;
     std::vector<Text> valid;
     for (const auto& p : paths) {
         auto check = validateLocalPath(p);
@@ -774,11 +840,15 @@ HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect
         }
     }
     if (valid.empty()) return E_INVALIDARG;
+    const DWORD effectiveAllowed = (allowedEffects & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK));
+    const DWORD okEffects = effectiveAllowed != 0 ? effectiveAllowed : (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
     auto* dataObject = new ShelfDataObject(std::move(valid));
     auto* dropSource = new ShelfDropSource();
     DWORD effect = DROPEFFECT_NONE;
-    HRESULT hr = DoDragDrop(dataObject, dropSource, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
-    if (outEffect) *outEffect = effect;
+    HRESULT hr = DoDragDrop(dataObject, dropSource, okEffects, &effect);
+    if (outEffect) {
+        *outEffect = (hr == DRAGDROP_S_DROP) ? effect : DROPEFFECT_NONE;
+    }
     dropSource->Release();
     dataObject->Release();
     return hr;
@@ -805,6 +875,7 @@ Array FileShelf::listJson() const {
         obj.SetNamedValue(L"name", str(item.name));
         obj.SetNamedValue(L"isDirectory", flag(item.isDirectory));
         obj.SetNamedValue(L"missing", flag(item.missing));
+        obj.SetNamedValue(L"pinned", flag(item.pinned));
         obj.SetNamedValue(L"sizeBytes", num(static_cast<double>(item.sizeBytes)));
         obj.SetNamedValue(L"addedAt", num(static_cast<double>(item.addedAtEpoch)));
         arr.Append(obj);
@@ -820,10 +891,13 @@ Object FileShelf::snapshot() const {
     out.SetNamedValue(L"ttlHours", num(static_cast<double>(ttlHoursValue)));
     out.SetNamedValue(L"autoClearAfterDrag", flag(autoClearDragEnabled));
     unsigned missingCount = 0;
+    unsigned pinnedCount = 0;
     for (const auto& item : entries) {
         if (item.missing) ++missingCount;
+        if (item.pinned) ++pinnedCount;
     }
     out.SetNamedValue(L"missingCount", num(static_cast<double>(missingCount)));
+    out.SetNamedValue(L"pinnedCount", num(static_cast<double>(pinnedCount)));
     out.SetNamedValue(L"error", storeError.empty() ? nil() : str(storeError));
     return out;
 }
