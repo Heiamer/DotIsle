@@ -3695,6 +3695,7 @@ struct QuickEditor {
 thread_local QuickEditor editor;
 
 Text saveQuickValue(Text text) {
+    if (!editor.widget) return L"小组件已关闭，请重新打开编辑";
     const auto& widget=*editor.widget;
     const auto& field=editor.field;
     const auto& key=field.key;
@@ -3742,6 +3743,10 @@ Text saveQuickValue(Text text) {
 INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
     try {
         if (message==WM_INITDIALOG) {
+            if (!editor.widget) {
+                DestroyWindow(dialog);
+                return FALSE;
+            }
             const auto& widget=*editor.widget;
             const auto& field=editor.field;
             auto text=safeField(widget.config,field.key.c_str());
@@ -3762,6 +3767,10 @@ INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
             return TRUE;
         }
         if (message==WM_COMMAND && LOWORD(wp)==IDOK) {
+            if (!editor.widget) {
+                DestroyWindow(dialog);
+                return TRUE;
+            }
             wchar_t input[2049]{};
             GetDlgItemTextW(dialog,503,input,ARRAYSIZE(input));
             auto error=saveQuickValue(input);
@@ -3773,7 +3782,9 @@ INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
             DestroyWindow(dialog);
             return TRUE;
         }
-        if (message==WM_NCDESTROY) editor={};
+        if (message==WM_NCDESTROY) {
+            if (editor.window == dialog || editor.window == nullptr) editor = {};
+        }
     } catch (...) { SetDlgItemTextW(dialog,504,L"保存失败，请重试"); }
     return FALSE;
 }
@@ -4997,7 +5008,10 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             for (auto it = windows.begin(); it != windows.end();) {
                 if (!alive.contains(it->first)) {
                     persistQueue.remove(wideToUtf8(it->first));
-                    if (editor.widget==it->second.get() && editor.window) DestroyWindow(editor.window);
+                    if (editor.widget==it->second.get()) {
+                        editor.widget = nullptr;
+                        if (editor.window) DestroyWindow(editor.window);
+                    }
                     if (noiseOwner==it->first) toggleNoise(noiseOwner);
                     it = windows.erase(it);
                 } else {
