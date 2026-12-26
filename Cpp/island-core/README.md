@@ -1,6 +1,6 @@
 # DotIsle C++23 原生岛 · 多活动预览版
 
-基线：`v5.5.6`（`33d8858`）。解压整个目录，双击 `LyricIsland.exe` 接入系统播放器，或双击 `island_poc.exe` 看示例动画。单击岛面展开或收起，`Ctrl+Alt+F11` 退出。不要覆盖生产安装。正式版已启动时请先退出正式版或使用独立测试管道。
+基线：`v5.5.6`（`33d8858`）。解压整个目录，双击 `LyricIsland.exe` 接入系统播放器（或使用 `LyricIsland.exe --demo` 查看示例动画）。单击岛面展开或收起，`Ctrl+Alt+F11` 退出。不要覆盖生产安装。正式版已启动时请先退出正式版或使用独立测试管道。
 
 启动器、宿主、媒体、计时、待办和绘制均为 C++。便携预览包另含原版 Go 设置中心，不依赖 Rust 程序或运行库。**不是完整的 v5.5.6，也不要对正式安装目录做覆盖升级。** 任务栏模式、全部卡片/交互、联网歌词、专用播放器、桌面组件、更新安装链与扩展服务尚未齐备。未实现的命令返回 `success:false`，不模拟成功。AI 配额、邮箱验证等网络业务不在本 DLL 内；保存设置不代表服务已接入。
 
@@ -19,12 +19,11 @@ cmake -S Cpp/island-core -B Cpp/island-core/build-native -G 'Visual Studio 17 20
 cmake --build Cpp/island-core/build-native --config Release --parallel
 ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 cmake --install Cpp/island-core/build-native --config Release --prefix Cpp/island-core/build-native/preview
-powershell -NoProfile -ExecutionPolicy Bypass -File Cpp/island-core/package-preview.ps1
 ```
 
 使用 C++23（VS 2022 下 CMake 可能映射为 `/std:c++latest`）。使用 Clang-cl 时在独立构建目录配置 `-T ClangCL`。Debug 强制使用 AddressSanitizer，需安装对应架构的 ASan 运行库。运行时保持生成的 `Assets` 目录与可执行文件同级。
 
-只执行 CMake 安装不含控制中心。`package-preview.ps1` 会从源码另编译 Go 中心，运行原有测试、核验包内二进制及哈希，在解压目录验证 v1 管道和隔离媒体会话。该脚本不是正式版发布流程。
+只执行 CMake 安装不含控制中心；正式便携包与端到端门禁验证请使用 `build/e2e_cpp_release.py` 与 `tests/qa_full_e2e_gate.py`。
 
 单击空白处切换收起与展开（404×168 DIP）。全局快捷键为 `Ctrl+Alt` 加以下功能键：F7 切换展开/收起、F8 示例切歌、F9 手动挂起/恢复、F10 实播切换活动或示例切换双活动、F11 退出。检测到所在显示器前台全屏时默认自动挂起，此时手动恢复不会覆盖全屏保护。
 
@@ -72,14 +71,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Cpp/island-core/package-prev
 
 ## 隔离验证
 
-```powershell
-powershell -NoProfile -File Cpp/island-core/smoke.ps1 -Edges -Idle
-powershell -NoProfile -File Cpp/island-core/smoke.ps1 -Launcher -GoClient -Idle
-powershell -NoProfile -File Cpp/island-core/smoke.ps1 -Media -Launcher -GoClient
-```
-
-`-Edges` 用 WIC 读回同目录 `tier0.png` 至 `tier3.png`，将每个非零 Alpha 像素与真实窗口区域比较。`-Idle` 在同一代可见渲染器上检查停止提交。测试期间请勿操作示例窗口。`-Launcher` 使用 C++ 启动器，验证 `--module-check` 和 DLL 入口。`-GoClient` 用 Go 设置中心现有的 `island.Request` 验证状态、心跳、未支持命令和退出，仅此选项需要 Go。
-
-`-Media` 限定 C++ 测试会话 `island_media_fixture`，验证非零起始时间轴、两首测试曲、本地歌词、封面、暂停恢复、全屏手动挂起和降频。不向用户播放器发送指令，也不验证具体播放器的控制能力。与 `-Edges`、`-Idle` 分开运行。可传 `-Runtime` 指向已解压的包目录。
-
-独立示例 EXE 默认使用 `LyricIsland.Settings.test.cpp.<PID>`，DLL 默认使用正式管道。并排运行时请使用 `LYRICISLAND_TEST_PIPE=LyricIsland.Settings.test.<唯一后缀>`，另传独立的 `--data-dir`。`tests/activities.go` 通过原版 Go `island.Request` 校验活动与预览协议、设置、跨进程恢复、PNG 边缘和损坏文件保护；`tests/activity.cpp` 额外覆盖睡眠间隔、闰日、旧版本操作拒绝、显示器回退、设备基线启停、重复事件与 DLL 服务 ABI。模拟设备、锁屏和通知不能替代实际插拔、系统权限及全屏游戏的人工验收。
+并排运行时请使用 `LYRICISLAND_TEST_PIPE=LyricIsland.Settings.test.<唯一后缀>`，另传独立的 `--data-dir`。端到端验证由 `tests/qa_full_e2e_gate.py`、`tests/verify_fullscreen_auto_hide.py`、`tests/verify_ipc_snapshot_async_e2e.py` 及 `tests/verify_update_matrix.py` 承担；`tests/activity.cpp` 额外覆盖睡眠间隔、闰日、旧版本操作拒绝、显示器回退、设备基线启停、重复事件与 DLL 服务 ABI。模拟设备、锁屏和通知不能替代实际插拔、系统权限及全屏游戏的人工验收。

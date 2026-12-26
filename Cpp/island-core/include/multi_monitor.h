@@ -127,6 +127,9 @@ public:
 
     void clearAll();
     void invalidateTopology();
+    void markFullscreenDirty();
+    bool isFullscreenDirty() const;
+    HWND activeTriggerWindow(HWND excludeWindow = nullptr) const;
     void sync(
         const Activity& card,
         const Frame& baseFrame,
