@@ -146,3 +146,54 @@ func TestSameDataDirNormalizesPortablePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestPersistentPipeReusesHandleAcrossRequests(t *testing.T) {
+	name := testPipeName(t)
+	h := createTestPipe(t, name)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+			return
+		}
+		defer windows.DisconnectNamedPipe(h)
+		buf := make([]byte, 4096)
+		for i := 1; i <= 3; i++ {
+			var n uint32
+			if windows.ReadFile(h, buf, &n, nil) != nil || n == 0 {
+				return
+			}
+			resp := []byte(fmt.Sprintf("{\"success\":true,\"round\":%d}\n", i))
+			var written uint32
+			if windows.WriteFile(h, resp, &written, nil) != nil {
+				return
+			}
+		}
+		_ = windows.FlushFileBuffers(h)
+	}()
+
+	client := NewPersistentClient(PersistentClientConfig{
+		Dial:        dialPipe,
+		PipeKey:     pipeName,
+		ReadTimeout: func() time.Duration { return pipeReadTimeout },
+		RetryDelay:  20 * time.Millisecond,
+		MaxBackoff:  100 * time.Millisecond,
+	})
+	defer client.Close()
+
+	for i := 1; i <= 3; i++ {
+		resp, err := client.Do("state", nil)
+		if err != nil {
+			t.Fatalf("round %d failed: %v", i, err)
+		}
+		if resp.Map["round"] != float64(i) {
+			t.Fatalf("round %d got %v", i, resp.Map["round"])
+		}
+	}
+	st := client.Stats()
+	if st.DialCount != 1 || st.ReuseCount != 2 {
+		t.Fatalf("expected 1 dial and 2 reuses on real Named Pipe, got %+v", st)
+	}
+	client.Close()
+	<-done
+}
