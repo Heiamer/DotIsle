@@ -19,7 +19,24 @@ const (
 )
 
 func entranceMotion(p *Palette, e *ui.Element, distance float32, duration time.Duration, initial float32) {
-	progress := appTweenValue(*e, "entrance", initial, 1, duration, p.ReducedMotion)
+	entranceMotionForRoute(p, e, "", distance, duration, initial == 0)
+}
+
+var pageEntranceRoute string
+
+func entranceMotionForRoute(p *Palette, e *ui.Element, route string, distance float32, duration time.Duration, mounted bool) {
+	initial := float32(1)
+	reduced := p != nil && p.ReducedMotion
+	if !mounted {
+		delete(namedTweens, "page-entrance")
+	} else if route != "" && route != pageEntranceRoute {
+		delete(namedTweens, "page-entrance")
+		initial = 0
+	}
+	if route != "" {
+		pageEntranceRoute = route
+	}
+	progress := namedTweenValue("page-entrance", initial, 1, duration, reduced)
 	e.Style(style.X(0), style.Y(distance*(1-progress)), style.Scale(.995+.005*progress), ui.LiveOpacity(progress))
 }
 

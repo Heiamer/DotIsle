@@ -63,8 +63,9 @@ type appMotionKey struct {
 }
 
 var (
-	appSprings = map[appMotionKey]*appSpring{}
-	appTweens  = map[appMotionKey]*appTween{}
+	appSprings  = map[appMotionKey]*appSpring{}
+	appTweens   = map[appMotionKey]*appTween{}
+	namedTweens = map[string]*appTween{}
 )
 
 func appSpringValue(e ui.Element, key string, target float32, duration time.Duration, reduced bool) float32 {
@@ -88,6 +89,28 @@ type appTween struct {
 	value, from, target float32
 	start               time.Time
 	duration            time.Duration
+}
+
+func namedTweenValue(key string, initial, target float32, duration time.Duration, reduced bool) float32 {
+	c := ui.Current()
+	s, ok := namedTweens[key]
+	if !ok {
+		s = &appTween{value: initial, from: initial, target: initial, start: c.Now(), duration: duration}
+		namedTweens[key] = s
+	}
+	if reduced {
+		s.value, s.from, s.target = target, target, target
+		return target
+	}
+	t := clampF64(float64(c.Now().Sub(s.start))/float64(s.duration), 0, 1)
+	s.value = s.from + (s.target-s.from)*motionEase(float32(t))
+	if target != s.target {
+		s.from, s.target, s.start, s.duration = s.value, target, c.Now(), duration
+	}
+	if s.value != s.target {
+		requestAnimFrame(nil)
+	}
+	return s.value
 }
 
 func appTweenValue(e ui.Element, key string, initial, target float32, duration time.Duration, reduced bool) float32 {

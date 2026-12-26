@@ -125,6 +125,7 @@ func TestUIFixPageMotion(t *testing.T) {
 	tester.SetPreferences(ui.Preferences{TextScale: 1})
 	tester.Frame()
 	a.Page = PageIsland60
+	a.Refresh()
 	tester.Frame()
 	tester.Advance(45 * time.Millisecond)
 	tester.Frame()
@@ -139,8 +140,10 @@ func TestUIFixPageMotion(t *testing.T) {
 
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	a.Page = PageOverview60
+	a.Refresh()
 	tester.Frame()
 	a.Page = PageIsland60
+	a.Refresh()
 	tester.Frame()
 	tester.Frame()
 	reduced := tester.Image()
