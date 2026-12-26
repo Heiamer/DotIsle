@@ -30,5 +30,6 @@ private:
     std::unique_ptr<Listener> listener;
     Text access = L"off", message = L"应用通知已暂停";
     ULONGLONG retry = 0;
+    uint64_t droppedCount = 0;
 };
 }

@@ -35,6 +35,16 @@ inline constexpr bool canPersistSettings(bool invalidSettings,
   return !invalidSettings && hasDirectory;
 }
 
+// Pure C++23 animation effective state calculation (WCAG 2.2 SC 2.3.3):
+// Combines user's Animation toggle, explicit ReduceMotionEnabled, and OS
+// SPI_GETCLIENTAREAANIMATION (systemReduceMotion) without mutating stored prefs.
+inline constexpr bool computeEffectiveAnimationEnabled(
+    bool userAnimationEnabled,
+    bool userReduceMotionEnabled,
+    bool systemReduceMotion) noexcept {
+  return userAnimationEnabled && !userReduceMotionEnabled && !systemReduceMotion;
+}
+
 inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
   return R"({
         "Language":"zh-CN",
