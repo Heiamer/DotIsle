@@ -172,8 +172,34 @@ bool UpdaterService::transferring() const {
     return st.phase == L"downloading" || st.phase == L"verifying";
 }
 
+updater_core::TrayUpdateNotice UpdaterService::trayNotice() const {
+    std::scoped_lock lock(mu);
+    return updater_core::computeTrayUpdateNotice(st.phase, st.version, st.skippedVersion);
+}
+
+std::wstring UpdaterService::currentPhase() const {
+    std::scoped_lock lock(mu);
+    return st.phase;
+}
+
+void UpdaterService::setAutoCheckScheduleState(bool enabled, uint64_t nextAutoCheckInSeconds) {
+    bool changed = false;
+    {
+        std::scoped_lock lock(mu);
+        if (st.autoCheckEnabled != enabled || st.nextAutoCheckInSeconds != nextAutoCheckInSeconds) {
+            st.autoCheckEnabled = enabled;
+            st.nextAutoCheckInSeconds = nextAutoCheckInSeconds;
+            changed = true;
+        }
+    }
+    if (changed) {
+        stateRev.fetch_add(1, std::memory_order_release);
+    }
+}
+
 Object UpdaterService::snapshot() const {
     std::scoped_lock lock(mu);
+    const auto notice = updater_core::computeTrayUpdateNotice(st.phase, st.version, st.skippedVersion);
     Object o;
     o.SetNamedValue(L"phase", str(st.phase));
     o.SetNamedValue(L"version", str(st.version));
@@ -184,6 +210,10 @@ Object UpdaterService::snapshot() const {
     o.SetNamedValue(L"message", str(st.message));
     o.SetNamedValue(L"receivedBytes", num(static_cast<double>(st.receivedBytes)));
     o.SetNamedValue(L"totalBytes", num(static_cast<double>(st.totalBytes)));
+    o.SetNamedValue(L"updateAvailable", flag(notice.available));
+    o.SetNamedValue(L"updateReadyToInstall", flag(notice.readyToInstall));
+    o.SetNamedValue(L"autoCheckEnabled", flag(st.autoCheckEnabled));
+    o.SetNamedValue(L"nextAutoCheckInSeconds", num(static_cast<double>(st.nextAutoCheckInSeconds)));
     return o;
 }
 

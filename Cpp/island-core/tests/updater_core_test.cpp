@@ -477,6 +477,173 @@ void testPersistedSkippedVersionThreeStatesAndCorruptionProtection() {
     std::filesystem::remove_all(root, ec);
 }
 
+void testPeriodicUpdateSchedulerAndTrayNotice() {
+    using namespace island::updater_core;
+
+    // 1. 默认配置契约：45 秒启动延迟、24 小时周期、30 分钟初始失败退避、12 小时上限
+    {
+        PeriodicUpdateScheduler sched;
+        CHECK(sched.config().startupDelayMs == 45'000ULL, "default startup delay is 45s");
+        CHECK(sched.config().checkIntervalMs == 86'400'000ULL, "default check interval is 24h");
+        CHECK(sched.config().initialFailureBackoffMs == 1'800'000ULL, "default failure backoff is 30m");
+        CHECK(sched.config().maxFailureBackoffMs == 43'200'000ULL, "default max failure backoff is 12h");
+
+        // 首次评估进入启动延迟等待
+        const auto d0 = sched.evaluate(1'000ULL, true, true, L"idle");
+        CHECK(!d0.shouldCheck && d0.reason == PeriodicCheckSkipReason::StartupDelayPending,
+              "first tick defers by startup delay");
+        CHECK(d0.remainingMs == 45'000ULL, "startup delay remaining is 45s");
+
+        // 非生产环境（测试管道或无媒体宿主）拒绝后台自动检查
+        const auto dNonProd = sched.evaluate(50'000ULL, true, false, L"idle");
+        CHECK(!dNonProd.shouldCheck && dNonProd.reason == PeriodicCheckSkipReason::NotProduction,
+              "non-production skips periodic check");
+
+        // 启动延迟到期后允许触发检查
+        const auto dDue = sched.evaluate(46'000ULL, true, true, L"idle");
+        CHECK(dDue.shouldCheck && dDue.reason == PeriodicCheckSkipReason::None,
+              "startup delay elapsed triggers periodic check");
+
+        // 标记开始后，进行中状态禁止重入
+        sched.markCheckStarted(46'000ULL);
+        const auto dInFlight = sched.evaluate(47'000ULL, true, true, L"checking");
+        CHECK(!dInFlight.shouldCheck && dInFlight.reason == PeriodicCheckSkipReason::InFlight,
+              "in-flight check blocks re-entry");
+
+        // 检查成功后，下一次检查顺延 24 小时
+        sched.markCheckCompleted(48'000ULL, true);
+        CHECK(sched.consecutiveFailures() == 0u, "success resets consecutive failures");
+        const auto dWait = sched.evaluate(48'000ULL + 1'000ULL, true, true, L"upToDate");
+        CHECK(!dWait.shouldCheck && dWait.reason == PeriodicCheckSkipReason::IntervalNotElapsed,
+              "24h interval enforced after success");
+        CHECK(dWait.remainingMs == 86'400'000ULL - 1'000ULL, "remaining ms matches 24h interval");
+
+        // 24 小时到期后再次触发
+        const uint64_t nextDay = 48'000ULL + 86'400'000ULL;
+        const auto dNextDay = sched.evaluate(nextDay, true, true, L"upToDate");
+        CHECK(dNextDay.shouldCheck, "triggers again after 24h elapsed");
+
+        // 已就绪待安装或正在应用更新时，不覆盖 ready 状态
+        const auto dReady = sched.evaluate(nextDay + 1'000ULL, true, true, L"ready");
+        CHECK(!dReady.shouldCheck && dReady.reason == PeriodicCheckSkipReason::UpdateReadyOrApplying,
+              "ready phase blocks periodic re-check");
+        const auto dApplying = sched.evaluate(nextDay + 1'000ULL, true, true, L"applying");
+        CHECK(!dApplying.shouldCheck && dApplying.reason == PeriodicCheckSkipReason::UpdateReadyOrApplying,
+              "applying phase blocks periodic re-check");
+    }
+
+    // 2. 失败指数退避与上限，以及成功后恢复 24 小时周期
+    {
+        PeriodicCheckConfig cfg;
+        cfg.startupDelayMs = 1'000ULL;
+        cfg.checkIntervalMs = 24ULL * 60ULL * 60ULL * 1000ULL;
+        cfg.initialFailureBackoffMs = 30ULL * 60ULL * 1000ULL;
+        cfg.maxFailureBackoffMs = 12ULL * 60ULL * 60ULL * 1000ULL;
+        PeriodicUpdateScheduler sched(cfg);
+
+        uint64_t t = 10'000ULL;
+        CHECK(!sched.evaluate(t, true, true, L"idle").shouldCheck, "startup delay before first check");
+        t += 1'000ULL;
+        CHECK(sched.evaluate(t, true, true, L"idle").shouldCheck, "first check due");
+
+        // 第 1 次失败 -> 退避 30 分钟
+        sched.markCheckStarted(t);
+        sched.markCheckCompleted(t + 500ULL, false);
+        CHECK(sched.consecutiveFailures() == 1u, "failure count = 1");
+        const auto b1 = sched.evaluate(t + 500ULL + 1'000ULL, true, true, L"failed");
+        CHECK(!b1.shouldCheck && b1.reason == PeriodicCheckSkipReason::BackoffActive, "backoff active after failure 1");
+        CHECK(b1.remainingMs == cfg.initialFailureBackoffMs - 1'000ULL, "failure 1 backoff is 30m");
+
+        // 第 2 次失败 -> 退避 60 分钟
+        t = sched.nextDueMs();
+        CHECK(sched.evaluate(t, true, true, L"failed").shouldCheck, "retry due after failure 1 backoff");
+        sched.markCheckStarted(t);
+        sched.markCheckCompleted(t, false);
+        CHECK(sched.consecutiveFailures() == 2u, "failure count = 2");
+        CHECK(sched.remainingMs(t) == 60ULL * 60ULL * 1000ULL, "failure 2 backoff is 60m");
+
+        // 连续多次失败后封顶于 12 小时
+        for (int i = 0; i < 10; ++i) {
+            t = sched.nextDueMs();
+            sched.markCheckStarted(t);
+            sched.markCheckCompleted(t, false);
+        }
+        CHECK(sched.remainingMs(t) == cfg.maxFailureBackoffMs, "exponential backoff caps at 12h");
+
+        // 恢复成功后立即重置退避为 24 小时
+        t = sched.nextDueMs();
+        sched.markCheckStarted(t);
+        sched.markCheckCompleted(t, true);
+        CHECK(sched.consecutiveFailures() == 0u, "success resets failure counter");
+        CHECK(sched.remainingMs(t) == cfg.checkIntervalMs, "success restores 24h interval");
+    }
+
+    // 3. 关闭开关即时停用与重新开启恢复调度
+    {
+        PeriodicUpdateScheduler sched;
+        CHECK(!sched.evaluate(1'000ULL, true, true, L"idle").shouldCheck, "init enabled");
+        sched.onEnabledChanged(false, 2'000ULL);
+        CHECK(!sched.isEnabled(), "scheduler disabled immediately");
+        CHECK(sched.remainingMs(2'000ULL) == 0ULL, "remainingMs is 0 when disabled");
+        const auto dOff = sched.evaluate(100'000ULL, false, true, L"idle");
+        CHECK(!dOff.shouldCheck && dOff.reason == PeriodicCheckSkipReason::Disabled,
+              "disabled switch immediately blocks check");
+
+        // 重新开启后按启动延迟安全调度，不产生负数/溢出
+        const auto dReEnable = sched.evaluate(100'000ULL, true, true, L"idle");
+        CHECK(!dReEnable.shouldCheck && dReEnable.reason == PeriodicCheckSkipReason::StartupDelayPending,
+              "re-enable before any completed check schedules startup delay");
+        CHECK(sched.evaluate(145'000ULL, true, true, L"idle").shouldCheck,
+              "re-enabled scheduler triggers after delay");
+    }
+
+    // 4. 取消检查不会导致调度器卡死
+    {
+        PeriodicUpdateScheduler sched;
+        (void)sched.evaluate(1'000ULL, true, true, L"idle");
+        sched.markCheckStarted(46'000ULL);
+        sched.markCancelled(47'000ULL);
+        CHECK(!sched.isInFlight(), "cancelled clears in-flight flag");
+        CHECK(sched.remainingMs(47'000ULL) == sched.config().checkIntervalMs,
+              "cancelled reschedules next interval");
+    }
+
+    // 5. 托盘更新提示与跳过版本尊重（computeTrayUpdateNotice）
+    {
+        const auto avail = computeTrayUpdateNotice(L"available", L"v5.7.0", L"");
+        CHECK(avail.available && !avail.readyToInstall && avail.version == L"5.7.0",
+              "available notice exposes normalized version");
+        CHECK(avail.menuLabel == L"发现新版本 v5.7.0（立即更新）",
+              "available notice menu label matches");
+
+        // 跳过版本必须严格抑制托盘提示
+        const auto skippedMatch = computeTrayUpdateNotice(L"available", L"5.7.0", L"v5.7.0");
+        CHECK(!skippedMatch.available && skippedMatch.menuLabel.empty(),
+              "available version matching skippedVersion is suppressed");
+
+        const auto skippedPhase = computeTrayUpdateNotice(L"skipped", L"5.7.0", L"5.7.0");
+        CHECK(!skippedPhase.available, "skipped phase does not surface tray update item");
+
+        // 新版本高于已跳过版本时正常提示
+        const auto newerThanSkipped = computeTrayUpdateNotice(L"available", L"5.7.1", L"5.7.0");
+        CHECK(newerThanSkipped.available && newerThanSkipped.version == L"5.7.1",
+              "newer version than skippedVersion surfaces tray update item");
+
+        // 已下载并校验就绪时显示“立即安装更新”
+        const auto ready = computeTrayUpdateNotice(L"ready", L"5.7.0", L"");
+        CHECK(ready.available && ready.readyToInstall && ready.menuLabel == L"立即安装更新 v5.7.0",
+              "ready notice marks readyToInstall and install label");
+
+        // 非法版本号与无关阶段不提示
+        CHECK(!computeTrayUpdateNotice(L"available", L"../5.7.0", L"").available,
+              "invalid semver rejected in tray notice");
+        CHECK(!computeTrayUpdateNotice(L"upToDate", L"5.6.4", L"").available,
+              "upToDate phase does not surface tray notice");
+        CHECK(!computeTrayUpdateNotice(L"idle", L"5.6.4", L"").available,
+              "idle phase does not surface tray notice");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -484,6 +651,7 @@ int main() {
     testPreflightOrderingBeforeStopAndRecoveryOnParentExit();
     testPartialInstallFailureRollbackAndAutoRecovery();
     testPersistedSkippedVersionThreeStatesAndCorruptionProtection();
+    testPeriodicUpdateSchedulerAndTrayNotice();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "updater_core_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);

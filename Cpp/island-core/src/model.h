@@ -158,7 +158,10 @@ private:
     unsigned coverSeq = 0;
     Activity notice;
     std::vector<Text> components;
-    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false, updateChecked = false;
+    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false;
+    updater_core::PeriodicUpdateScheduler updateScheduler;
+    bool updateCheckInFlight = false;
+    bool lastUpdateCheckWasAuto = false;
     struct GesturePractice {
         bool active = false;
         Text owner;

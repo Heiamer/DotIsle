@@ -1119,6 +1119,13 @@ struct Host {
         if (!menu) return;
         // 1:1 还原原版 DotIsle 托盘右键菜单（Rust/crates/lyric-native/src/main.rs）
         const auto& card = *frame.activity;
+        if (card.updateAvailable && !card.updateAvailableVersion.empty()) {
+            const std::wstring updateLabel = card.updateReadyToInstall
+                ? (L"立即安装更新 v" + card.updateAvailableVersion)
+                : (L"发现新版本 v" + card.updateAvailableVersion + L"（立即更新）");
+            AppendMenuW(menu, MF_STRING, 8, updateLabel.c_str());
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
         AppendMenuW(menu, MF_STRING, 1, L"展开灵动岛");
         AppendMenuW(menu, MF_STRING, 2, L"显示 / 隐藏灵动岛");
         AppendMenuW(menu, MF_STRING, 3, L"设置");
@@ -1135,6 +1142,7 @@ struct Host {
         PostMessageW(window, WM_NULL, 0, 0);
         if (closing || menuLifecycle.isShutdownRequested()) return;
         switch (result) {
+        case 8: settings.send(L"trayUpdateNow"); break;
         case 1: settings.send(L"expand"); break;
         case 2: settings.send(L"toggleVisibility"); break;
         case 3: settings.send(L"settings"); break;

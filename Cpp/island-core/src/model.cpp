@@ -1787,6 +1787,20 @@ bool Model::configure(View command,const Object& value) {
                 require(writeAutoStart(data.GetBoolean(), exe), L"开机自启写入失败");
             }
         }
+        else if (key==L"AutoCheckUpdatesEnabled") {
+            const bool autoOn = data.GetBoolean();
+            const uint64_t nowMs = GetTickCount64();
+            updateScheduler.onEnabledChanged(autoOn, nowMs);
+            if (!autoOn && updateCheckInFlight && lastUpdateCheckWasAuto) {
+                updater.cancel();
+                updateCheckInFlight = false;
+                lastUpdateCheckWasAuto = false;
+                updateScheduler.markCancelled(nowMs);
+            }
+            const uint64_t remMs = updateScheduler.remainingMs(nowMs);
+            const uint64_t remSecBucket = remMs > 0 ? (((remMs + 59'999ULL) / 60'000ULL) * 60ULL) : 0ULL;
+            updater.setAutoCheckScheduleState(autoOn, remSecBucket);
+        }
         else if (key==L"dockMode") {
             auto dm = data.GetString();
             require(dm==L"Top" || dm==L"Side" || dm==L"Taskbar",L"停靠模式无效");
@@ -2524,6 +2538,12 @@ void Model::publish(bool animate) {
     next.notificationsEnabled = config.GetNamedBoolean(L"NotificationsEnabled",true);
     next.pauseNotifications = config.GetNamedBoolean(L"PauseNotifications",false);
     next.autoStart = config.GetNamedBoolean(L"AutoStart",false);
+    {
+        const auto updNotice = updater.trayNotice();
+        next.updateAvailable = updNotice.available;
+        next.updateReadyToInstall = updNotice.readyToInstall;
+        next.updateAvailableVersion = updNotice.version;
+    }
     next.hiddenDisplay = field(config,L"HiddenDisplay",L"Strip");
     if (next.hiddenDisplay == L"Mini") next.hiddenDisplay = L"Strip";
     next.capsuleRadius = static_cast<float>(std::clamp(config.GetNamedNumber(L"CapsuleCornerRadius",21.),8.,32.));
@@ -3711,6 +3731,25 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     else if (command==L"settings") showCenter(value);
     else if (command==L"settingsFocus") showCenter(Object::Parse(LR"({"page":"focus"})"));
     else if (command==L"settingsCalendar") showCenter(Object::Parse(LR"({"page":"calendar"})"));
+    else if (command==L"trayUpdateNow") {
+        const auto updNotice = updater.trayNotice();
+        if (updNotice.readyToInstall) {
+            wchar_t selfPath[32768]{};
+            GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
+            std::wstring msg;
+            bool started = updater.launchInstall(Path(selfPath).parent_path(), msg);
+            response.SetNamedValue(L"softwareUpdate", updater.snapshot());
+            response.SetNamedValue(L"message", str(msg));
+            if (started && window) PostMessageW(window, WM_CLOSE, 0, 0);
+        } else {
+            showCenter(Object::Parse(LR"({"page":"about"})"));
+            if (updNotice.available) {
+                updater.downloadAsync(field(config, L"UpdateChannel", L"stable"),
+                                      field(config, L"UpdateSource", L"gitcode"));
+            }
+            response.SetNamedValue(L"softwareUpdate", updater.snapshot());
+        }
+    }
     else if (command==L"calendarOpenMeeting") {
         std::string urlUtf8 = wideToUtf8Model(clean(field(value, L"url"), 2048));
         if (urlUtf8.empty()) {
@@ -4751,7 +4790,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"updateSource",str(src));
             response.SetNamedValue(L"message",str(L"更新源已切换"));
         } else if (command==L"updateCheck") {
-            updateChecked = true;
+            const uint64_t nowMs = GetTickCount64();
+            updateScheduler.markCheckStarted(nowMs);
+            updateCheckInFlight = true;
+            lastUpdateCheckWasAuto = false;
             updater.checkAsync(curCh, curSrc);
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
             response.SetNamedValue(L"message",str(L"正在检查更新…"));
@@ -4760,7 +4802,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
             response.SetNamedValue(L"message",str(L"已开始下载更新"));
         } else if (command==L"updateCancel") {
+            const uint64_t nowMs = GetTickCount64();
             updater.cancel();
+            if (updateCheckInFlight) {
+                updateCheckInFlight = false;
+                lastUpdateCheckWasAuto = false;
+                updateScheduler.markCancelled(nowMs);
+            }
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
             response.SetNamedValue(L"message",str(L"已取消更新"));
         } else if (command==L"updateSkip") {
@@ -5654,9 +5702,30 @@ void Model::tick() {
     awake /= 10000;
     stats.sample(tasks.today,elapsed,awake,server.locked,focused);
     bool production = server.media && !testPipe();
-    if (production && !updateChecked && config.GetNamedBoolean(L"AutoCheckUpdatesEnabled",false)) {
-        updateChecked = true;
-        updater.checkAsync(field(config,L"UpdateChannel",L"stable"),field(config,L"UpdateSource",L"gitcode"));
+    {
+        const bool autoCheckEnabled = config.GetNamedBoolean(L"AutoCheckUpdatesEnabled", true);
+        const std::wstring updPhase = updater.currentPhase();
+        if (updateCheckInFlight && updPhase != L"checking") {
+            updateCheckInFlight = false;
+            lastUpdateCheckWasAuto = false;
+            if (updPhase == L"idle") {
+                updateScheduler.markCancelled(now);
+            } else {
+                const bool succeeded = (updPhase != L"failed");
+                updateScheduler.markCheckCompleted(now, succeeded);
+            }
+        }
+        const auto schedDecision = updateScheduler.evaluate(now, autoCheckEnabled, production, updPhase);
+        if (schedDecision.shouldCheck) {
+            updateScheduler.markCheckStarted(now);
+            updateCheckInFlight = true;
+            lastUpdateCheckWasAuto = true;
+            updater.checkAsync(field(config, L"UpdateChannel", L"stable"),
+                               field(config, L"UpdateSource", L"gitcode"));
+        }
+        const uint64_t remMs = updateScheduler.remainingMs(now);
+        const uint64_t remSecBucket = remMs > 0 ? (((remMs + 59'999ULL) / 60'000ULL) * 60ULL) : 0ULL;
+        updater.setAutoCheckScheduleState(autoCheckEnabled, remSecBucket);
     }
     if (weather.poll(now,production)) changed = true;
     for (auto& [city,source] : otherCities) if (source.poll(now,production)) changed = true;
