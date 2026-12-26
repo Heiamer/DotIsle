@@ -18,6 +18,8 @@
 #include "host_idle_scheduler.h"
 #include "session_lifecycle.h"
 #include "render_lifecycle.h"
+#include "accessibility_core.h"
+#include "accessibility_uia.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -592,6 +594,267 @@ struct Host {
     bool shelfDropTargetHover = false;
     std::unique_ptr<hotkey_engine::HotkeyRuntimeManager> hotkeyManager;
     bool demoTrackHotkeyRegistered = false;
+    static constexpr int kKeyboardFocusHotkeyId = 6;
+    bool focusHotkeyRegistered = false;
+    bool keyboardFocusWindowActive = false;
+    HWND previousForegroundWindow = nullptr;
+    accessibility::KeyboardNavigationState keyboardNav;
+    std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+
+    accessibility::IslandAccessibilitySnapshot buildAccessibilitySnapshot() const {
+        accessibility::IslandAccessibilitySnapshot snap{};
+        snap.activity = frame.activity;
+        snap.live = frame.live;
+        snap.tier = settings.tier.load(std::memory_order_relaxed);
+        snap.visible = window && IsWindowVisible(window) != FALSE && !closing && !powerOrSessionSuspended;
+        snap.hiddenStrip = frame.hiddenStrip;
+        snap.hiddenMini = hiddenMini;
+        snap.dual = frame.dual;
+        snap.hasMedia = (media != nullptr);
+        snap.playing = frame.playing;
+        snap.liked = frame.liked;
+        snap.muted = frame.muted;
+        auto isNeteaseSource = [](std::wstring_view src) {
+            std::wstring s(src);
+            std::ranges::transform(s, s.begin(), towlower);
+            return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
+        };
+        snap.likeAllowed = !media || (frame.live && isNeteaseSource(frame.live->source));
+        snap.seekAllowed = !media || (frame.live && (frame.live->canSeek || frame.duration > 0.f));
+        snap.todoScroll = frame.todoScroll;
+        snap.canvasWidthDip = canvasWidth;
+        snap.topOffsetDip = top;
+        snap.frameWidthDip = frame.width;
+        snap.frameHeightDip = frame.height;
+        snap.framePosYDip = frame.posY;
+        snap.dpiScale = render_lifecycle::dpiScale(dpi);
+        if (window) {
+            POINT origin{0, 0};
+            if (ClientToScreen(window, &origin) != FALSE) {
+                snap.windowScreenLeft = static_cast<double>(origin.x);
+                snap.windowScreenTop = static_cast<double>(origin.y);
+            }
+        }
+        return snap;
+    }
+
+    void syncAccessibilityState(bool emitEvents = true) {
+        const auto snap = buildAccessibilitySnapshot();
+        const auto tree = accessibility::buildSemanticTree(snap);
+        const bool focusUpdated = keyboardNav.syncTree(tree);
+        if (!keyboardNav.isFocusActive() && keyboardFocusWindowActive) {
+            exitKeyboardFocusMode(false);
+        }
+        if (uiaHost) {
+            uiaHost->syncState(snap, keyboardNav.focusedAutomationId(), emitEvents);
+            if (emitEvents && focusUpdated && keyboardNav.isFocusActive()) {
+                uiaHost->notifyFocusChanged();
+            }
+        }
+    }
+
+    void enterKeyboardFocusMode(std::wstring_view preferredAutomationId = {}) {
+        if (!window || closing || powerOrSessionSuspended || !frame.activity) return;
+        const auto snap = buildAccessibilitySnapshot();
+        if (!snap.visible) return;
+        const auto tree = accessibility::buildSemanticTree(snap);
+        if (!keyboardFocusWindowActive) {
+            HWND fg = GetForegroundWindow();
+            previousForegroundWindow = (fg && fg != window) ? fg : nullptr;
+            const LONG_PTR exStyle = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_NOACTIVATE) != 0) {
+                SetWindowLongPtrW(window, GWL_EXSTYLE, exStyle & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+            }
+            keyboardFocusWindowActive = true;
+        }
+        SetForegroundWindow(window);
+        SetFocus(window);
+        keyboardNav.enterFocus(tree, preferredAutomationId);
+        if (uiaHost) {
+            uiaHost->syncState(snap, keyboardNav.focusedAutomationId(), true);
+            uiaHost->notifyFocusChanged();
+        }
+    }
+
+    void exitKeyboardFocusMode(bool restoreForeground) {
+        keyboardNav.exitFocus();
+        HWND restoreTarget = nullptr;
+        if (keyboardFocusWindowActive) {
+            keyboardFocusWindowActive = false;
+            restoreTarget = std::exchange(previousForegroundWindow, nullptr);
+            if (window) {
+                const LONG_PTR exStyle = GetWindowLongPtrW(window, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_NOACTIVATE) == 0) {
+                    SetWindowLongPtrW(window, GWL_EXSTYLE, exStyle | static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+                }
+            }
+        } else {
+            previousForegroundWindow = nullptr;
+        }
+        if (uiaHost && !uiaHost->isDisconnected()) {
+            uiaHost->syncState(buildAccessibilitySnapshot(), L"", false);
+        }
+        if (restoreForeground && restoreTarget && IsWindow(restoreTarget) && IsWindowVisible(restoreTarget)) {
+            SetForegroundWindow(restoreTarget);
+        }
+    }
+
+    void dispatchAccessibilityAction(const accessibility::SemanticNode& node) {
+        if (!frame.activity || !node.enabled || closing) return;
+        const auto& card = *frame.activity;
+        switch (node.actionKind) {
+        case accessibility::NodeActionKind::ExpandIsland:
+            if (frame.hiddenStrip) {
+                opening = true;
+                activity = Clock::now();
+                settings.send(L"expand");
+            } else if (hiddenMini) {
+                opening = true;
+                activity = Clock::now();
+                settings.send(L"toggleVisibility");
+            } else if (settings.tier == 0) {
+                action(1);
+            }
+            break;
+        case accessibility::NodeActionKind::CollapseIsland:
+            if (settings.tier != 0) action(1);
+            break;
+        case accessibility::NodeActionKind::NoticeActivate: {
+            const bool isOtp = accessibility::detail::isOtpNotice(card);
+            if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
+                EmptyClipboard();
+                const size_t bytes = (card.value.size() + 1) * sizeof(wchar_t);
+                if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+                    if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
+                        memcpy(dst, card.value.c_str(), bytes);
+                        GlobalUnlock(mem);
+                        SetClipboardData(CF_UNICODETEXT, mem);
+                        for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
+                            if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
+                                if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+                                    if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
+                                        *p = 0;
+                                        GlobalUnlock(hm);
+                                        if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
+                                    } else GlobalFree(hm);
+                                }
+                            }
+                        }
+                    } else GlobalFree(mem);
+                }
+                CloseClipboard();
+            } else if (card.notificationClickOpenApp && !card.id.empty()) {
+                settings.send(L"activateApp", card.id);
+            }
+            settings.send(L"dismissNotice");
+            break;
+        }
+        case accessibility::NodeActionKind::NoticeDismiss:
+            settings.send(L"dismissNotice");
+            break;
+        case accessibility::NodeActionKind::TodoComplete:
+            if (!node.actionParam.empty()) settings.send(L"todoComplete", node.actionParam);
+            break;
+        case accessibility::NodeActionKind::ShelfClear:
+            settings.send(L"shelfClear");
+            if (settings.wake.value) SetEvent(settings.wake.value);
+            break;
+        case accessibility::NodeActionKind::AiSessionFocus:
+            if (!node.actionParam.empty()) settings.send(L"aiSessionFocus", node.actionParam);
+            break;
+        case accessibility::NodeActionKind::ApiDisplayOpen:
+            if (!node.actionParam.empty()) settings.send(L"apiDisplayOpen", node.actionParam);
+            break;
+        case accessibility::NodeActionKind::Control:
+            if (media && (node.control == Control::previous || node.control == Control::next || node.control == Control::play)) {
+                if (frame.live && !frame.live->key.empty()) {
+                    media->enqueue(node.control, *frame.live);
+                    activity = Clock::now();
+                }
+                break;
+            }
+            switch (node.control) {
+            case Control::translation: settings.send(L"translation"); break;
+            case Control::settings:
+                settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
+                break;
+            case Control::todoManage: settings.send(L"settingsFocus"); break;
+            case Control::residentCenter: settings.send(L"settings"); break;
+            case Control::close:
+                if (card.card == Card::timer) settings.send(L"delete", card.id, card.revision);
+                else if (card.card == Card::todo) settings.send(L"closeTodoIsland");
+                else action(1);
+                break;
+            case Control::todoNew: case Control::residentTodo:
+                PostMessageW(window, Settings::quickOpen, 0, 0);
+                break;
+            case Control::residentFocus: settings.send(L"timerCreate", L"pomodoro"); break;
+            case Control::cycle: pendingSwitchDir = 1; settings.send(L"islandCycle"); break;
+            case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
+            case Control::extensionFifth: case Control::extensionSixth: case Control::extensionSeventh: case Control::extensionEighth: {
+                const auto actionKey = pluginActionKey(card, node.control);
+                if (!actionKey.empty()) {
+                    auto cmd = card.id.starts_with(L"ai_session:") ? L"aiSessionAction"
+                        : (card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick");
+                    settings.send(cmd, actionKey);
+                }
+                break;
+            }
+            case Control::primary: case Control::auxiliary:
+                settings.send(node.control == Control::primary ? card.primary : card.auxiliary, card.id, card.revision);
+                break;
+            case Control::like:
+                if (media) settings.send(L"favoriteTrack");
+                else action(7);
+                break;
+            case Control::previous: case Control::next: action(2); break;
+            case Control::play: action(6); break;
+            case Control::audio: if (media) audio(0, true); else action(8); break;
+            case Control::sessionSwitch:
+                if (media && frame.live) {
+                    if (frame.live->sessionCount > 1) media->cycleSession();
+                    else if (!frame.live->source.empty()) settings.send(L"activateApp", frame.live->source);
+                }
+                break;
+            default: break;
+            }
+            break;
+        case accessibility::NodeActionKind::None:
+        default:
+            break;
+        }
+        dirty = true;
+        if (settings.wake.value) SetEvent(settings.wake.value);
+        syncAccessibilityState(true);
+    }
+
+    bool handleKeyDown(WPARAM vk) {
+        const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(vk));
+        if (key == accessibility::KeyboardKey::Unknown) return false;
+        const bool shiftPressed = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const auto snap = buildAccessibilitySnapshot();
+        const auto tree = accessibility::buildSemanticTree(snap);
+        const bool isExpanded = (snap.tier == 2);
+        const auto outcome = keyboardNav.handleKeyDown(key, shiftPressed, isExpanded, tree);
+        if (!outcome.handled) return false;
+        if (outcome.requestCollapse) {
+            action(1);
+            syncAccessibilityState(true);
+            return true;
+        }
+        if (outcome.requestExitFocus) {
+            exitKeyboardFocusMode(true);
+            return true;
+        }
+        if (outcome.focusChanged && uiaHost) {
+            uiaHost->syncState(snap, keyboardNav.focusedAutomationId(), true);
+            uiaHost->notifyFocusChanged();
+        }
+        if (outcome.activateNode) {
+            dispatchAccessibilityAction(*outcome.activateNode);
+        }
+        return true;
+    }
 
     void applyPendingHotkeys() {
         auto req = settings.pendingHotkeyApply.exchange(nullptr);
@@ -841,6 +1104,7 @@ struct Host {
             opening = settings.tier!=0;
         }
         dirty = true;
+        syncAccessibilityState(true);
     }
 
     void trayMenu() {
@@ -982,6 +1246,7 @@ struct Host {
         frame.duration = static_cast<float>(current->duration);
         sampled = Clock::now();
         if (frame.activity->card==Card::music && (content || (tick && settings.tier!=0) || highlighting)) dirty = true;
+        if (content) syncAccessibilityState(true);
         if (content || tick) SetEvent(settings.wake.value);
     }
 
@@ -1039,6 +1304,7 @@ struct Host {
         }
         dirty = true;
         activity = Clock::now();
+        syncAccessibilityState(true);
         SetEvent(settings.wake.value);
     }
 
@@ -1575,6 +1841,7 @@ struct Host {
             if (window) {
                 if (GetCapture() == window) ReleaseCapture();
                 frame.hover = frame.pressed = Control::none;
+                exitKeyboardFocusMode(false);
                 ShowWindow(window, SW_HIDE);
             }
             if (settings.visible.exchange(false)) SetEvent(settings.wake.value);
@@ -1790,7 +2057,38 @@ struct Host {
                     host->fullscreenDirty = true;
                 }
                 break;
-            case WM_HOTKEY: host->action(static_cast<int>(key)); return 0;
+            case WM_GETOBJECT:
+                if (host->uiaHost) {
+                    host->syncAccessibilityState(false);
+                    if (auto uiaRes = host->uiaHost->handleGetObject(key, param)) {
+                        return *uiaRes;
+                    }
+                }
+                break;
+            case accessibility::IslandUiaHost::kDefaultAsyncDispatchMessage:
+                if (host->uiaHost) host->uiaHost->drainPendingActions();
+                return 0;
+            case WM_KEYDOWN:
+                if (host->handleKeyDown(key)) return 0;
+                break;
+            case WM_KILLFOCUS:
+                host->exitKeyboardFocusMode(false);
+                return 0;
+            case WM_ACTIVATE:
+                if (LOWORD(key) == WA_INACTIVE) host->exitKeyboardFocusMode(false);
+                return 0;
+            case WM_NCDESTROY:
+                host->exitKeyboardFocusMode(false);
+                if (host->uiaHost) host->uiaHost->disconnect();
+                break;
+            case WM_HOTKEY:
+                if (static_cast<int>(key) == kKeyboardFocusHotkeyId) {
+                    if (host->keyboardFocusWindowActive) host->exitKeyboardFocusMode(true);
+                    else host->enterKeyboardFocusMode();
+                    return 0;
+                }
+                host->action(static_cast<int>(key));
+                return 0;
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
             case WM_NCHITTEST: {
                 // 常驻长条里的“仅展示”格（display_only）对鼠标真正穿透，不拦截下方窗口的点击。
@@ -1966,6 +2264,16 @@ struct Host {
             wc.lpszClassName,L"DotIsle POC",WS_POPUP,0,0,static_cast<int>(canvasWidth),static_cast<int>(canvasHeight),nullptr,nullptr,wc.hInstance,nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
+        uiaHost = std::make_unique<accessibility::IslandUiaHost>(
+            window,
+            accessibility::IslandUiaCallbacks{
+                [this](const accessibility::SemanticNode& node) {
+                    dispatchAccessibilityAction(node);
+                },
+                [this](const std::wstring& automationId) {
+                    enterKeyboardFocusMode(automationId);
+                },
+            });
         position();
         if (!settings.start(window,standalone)) { closing = true; return; }
         refreshActivity(false);
@@ -2098,6 +2406,10 @@ struct Host {
             demoTrackHotkeyRegistered = RegisterHotKey(window, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8) != FALSE;
             if (!demoTrackHotkeyRegistered) std::fprintf(stderr, "Hotkey Ctrl+Alt+F8 unavailable\n");
         }
+        if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
+            focusHotkeyRegistered = RegisterHotKey(window, kKeyboardFocusHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F6) != FALSE;
+        }
+        syncAccessibilityState(false);
         std::printf("pipe=%ls hotkeys initialized (%zu registered, %zu disabled, %zu failed)\n",
                     settings.name.c_str(),
                     hotkeyManager->report().registeredCount,
@@ -2150,6 +2462,15 @@ struct Host {
             if (demoTrackHotkeyRegistered) {
                 UnregisterHotKey(window, 2);
                 demoTrackHotkeyRegistered = false;
+            }
+            if (focusHotkeyRegistered) {
+                UnregisterHotKey(window, kKeyboardFocusHotkeyId);
+                focusHotkeyRegistered = false;
+            }
+            exitKeyboardFocusMode(false);
+            if (uiaHost) {
+                uiaHost->disconnect();
+                uiaHost.reset();
             }
             DestroyWindow(window);
             UnregisterClassW(L"DotIsle.Core.Poc",GetModuleHandleW(nullptr));
