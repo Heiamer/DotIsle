@@ -54,7 +54,8 @@ type inflightStateCall struct {
 // performs fast reconnect on stale/broken pipes with exponential dial backoff,
 // and deduplicates concurrent read-only "state" requests in-flight.
 type PersistentClient struct {
-	cfg PersistentClientConfig
+	requestsOnConn int // protected by connMu
+	cfg            PersistentClientConfig
 
 	// connMu serializes actual pipe I/O and protects conn/reader/backoff state.
 	connMu          sync.Mutex
@@ -114,6 +115,7 @@ func (c *PersistentClient) closeConnLocked() {
 		c.conn = nil
 		c.reader = nil
 		c.connKey = ""
+		c.requestsOnConn = 0
 	}
 }
 
@@ -220,7 +222,7 @@ func (c *PersistentClient) doWithRetry(command string, value any) (Response, err
 		if round > 0 {
 			time.Sleep(c.backoffDelay(round - 1))
 		}
-		resp, delivered, reusedStale, err := c.roundTrip(line, readonly)
+		resp, delivered, reusedStale, err := c.roundTrip(line)
 		if err == nil {
 			return resp, nil
 		}
@@ -229,7 +231,7 @@ func (c *PersistentClient) doWithRetry(command string, value any) (Response, err
 		// idle keep-alive pipe before reading our request, immediately redial
 		// without sleeping so fast reconnect has zero backoff latency.
 		if reusedStale && (!delivered || readonly) {
-			resp2, delivered2, _, err2 := c.roundTrip(line, readonly)
+			resp2, delivered2, _, err2 := c.roundTrip(line)
 			if err2 == nil {
 				return resp2, nil
 			}
@@ -239,7 +241,7 @@ func (c *PersistentClient) doWithRetry(command string, value any) (Response, err
 			}
 			continue
 		}
-		// A failed write means nothing was delivered: retrying even a mutation is safe.
+		// Only a zero-byte write failure proves that a mutation was not sent.
 		// After delivery only read-only commands may retry.
 		if delivered && !readonly {
 			return Response{}, err
@@ -251,7 +253,7 @@ func (c *PersistentClient) doWithRetry(command string, value any) (Response, err
 // roundTrip executes a single write+read on the persistent connection (dialing
 // if necessary). reusedStale is true when the failure happened on a previously
 // established connection (e.g. server idle disconnect / broken pipe).
-func (c *PersistentClient) roundTrip(line []byte, readonly bool) (Response, bool, bool, error) {
+func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
@@ -294,6 +296,9 @@ func (c *PersistentClient) roundTrip(line []byte, readonly bool) (Response, bool
 	}
 
 	n, err := c.conn.Write(line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
 	if err != nil {
 		c.closeConnLocked()
 		if reused {
@@ -309,10 +314,9 @@ func (c *PersistentClient) roundTrip(line []byte, readonly bool) (Response, bool
 		if reused {
 			c.recordReconnect()
 		}
-		// On a reused connection, an immediate EOF with 0 bytes read means the
-		// server closed the idle keep-alive pipe before processing this line.
-		staleBeforeProcess := reused && len(raw) == 0 && (errors.Is(err, io.EOF) || readonly)
-		return Response{}, delivered && !staleBeforeProcess, reused, err
+		// Even an empty EOF cannot distinguish idle closure from a lost reply
+		// after a successful mutation. Only the caller may retry read-only state.
+		return Response{}, delivered, reused, err
 	}
 
 	trimmed := bytes.TrimSpace(raw)
@@ -331,6 +335,13 @@ func (c *PersistentClient) roundTrip(line []byte, readonly bool) (Response, bool
 		return Response{}, delivered, reused, err
 	}
 	c.consecutiveFail = 0
+	// The native settings server accepts one client at a time. Yield after a
+	// bounded burst so 90 ms polling cannot indefinitely starve other clients.
+	const maxRequestsPerConnection = 12
+	c.requestsOnConn++
+	if c.requestsOnConn >= maxRequestsPerConnection {
+		c.closeConnLocked()
+	}
 	return Response{Map: out, RawJSON: rawCopy}, delivered, false, nil
 }
 
