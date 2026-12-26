@@ -560,21 +560,8 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	clipH = float64(clipHeight)
 
 	route := fmt.Sprintf("content60-%d", base)
-	bodyAttrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(bodyX), style.Top(clipTop), style.Width(bodyW), style.Height(clipHeight),
-		style.Overflow(style.Clip),
-	}
-	reduced := t.reducedMotion || ui.Current().Preferences().ReduceMotion
-	progress := a.routeEntranceProgress(base, reduced)
-	if progress < 1 {
-		bodyAttrs = append(bodyAttrs,
-			style.X(0),
-			style.Y(8*(1-progress)),
-			style.Scale(.995+.005*progress),
-			ui.LiveOpacity(progress),
-		)
-	}
-	body := ui.Box().Key(route).Style(bodyAttrs...)
+	body := ui.Box().Key(route).Style(style.Position(style.Absolute), style.Left(bodyX), style.Top(clipTop), style.Width(bodyW), style.Height(clipHeight), style.Overflow(style.Clip))
+	a.entranceMotionForRoute(&body, route, 8, motionStandard, t.reducedMotion)
 	a.contentMounted = true
 	showExtFooter := base == PageSettings && strings.TrimSpace(a.topSearchQuery20) == ""
 	if showExtFooter {

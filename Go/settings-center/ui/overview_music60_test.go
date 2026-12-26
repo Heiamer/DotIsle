@@ -55,6 +55,8 @@ func TestOverviewSeekbar60CommitsOneBoundedSeek(t *testing.T) {
 	seeks := musicSeekCommands60(t, a)
 	tt := ui.NewTester(a.View, WindowW60, 1280)
 	tt.Frame()
+	tt.Advance(motionStandard)
+	tt.Frame()
 	r, ok := tt.Find("概览播放进度")
 	if !ok {
 		t.Fatal("missing overview seek control")

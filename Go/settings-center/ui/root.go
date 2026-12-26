@@ -912,6 +912,7 @@ func (a *App) View() {
 		prevApp := currentBuildApp
 		currentBuildApp = a
 		st.building = true
+		st.scrollWatch = nil
 		defer func() {
 			st.building = false
 			currentBuildApp = prevApp
@@ -1203,14 +1204,8 @@ func (a *App) content(w, h float32) {
 	if base == PageHome {
 		route += "-" + a.overview.config.View
 	}
-	bodyAttrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(frame.X), style.Top(frame.Y), style.Width(bodyW), style.Height(frame.Height),
-		style.Overflow(style.Clip),
-	}
-	if a.contentMounted && !a.Palette.ReducedMotion && !ui.Current().Preferences().ReduceMotion {
-		bodyAttrs = append(bodyAttrs, style.Enter(style.Opacity(0), style.Y(10)), ui.Animate(&ui.Transition{Animation: ui.Smooth}))
-	}
-	body := ui.Box().Key(route).Style(bodyAttrs...)
+	body := ui.Box().Key(route).Style(style.Position(style.Absolute), style.Left(frame.X), style.Top(frame.Y), style.Width(bodyW), style.Height(frame.Height), style.Overflow(style.Clip))
+	a.entranceMotionForRoute(&body, route, 12, motionPage, a.Palette.ReducedMotion)
 	a.contentMounted = true
 	body.Children(func() {
 		if base == PageHome && a.overview.config.View == "scroll" {

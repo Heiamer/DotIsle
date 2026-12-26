@@ -481,6 +481,9 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 			got, _ = value.(map[string]any)
 		}
 	}
+	oldClipH := clipH
+	defer func() { clipH = oldClipH }()
+	clipH = 1400 // isolated gallery render uses the tester viewport, not a prior page clip
 	for i := range app.Scroll {
 		app.Scroll[i].ScrollTo(0, 600) // gallery cards start below the initial viewport
 	}

@@ -18,9 +18,11 @@ const (
 	motionPage     = 420 * time.Millisecond
 )
 
-func entranceMotion(p *Palette, e *ui.Element, distance float32, duration time.Duration, initial float32) {
-	progress := appTweenValue(*e, "entrance", initial, 1, duration, p.ReducedMotion)
-	e.Style(style.X(0), style.Y(distance*(1-progress)), style.Scale(.995+.005*progress), ui.LiveOpacity(progress))
+func (a *App) entranceMotionForRoute(e *ui.Element, route string, distance float32, duration time.Duration, reduced bool) {
+	progress := a.routeEntranceProgress(route, duration, reduced || ui.Current().Preferences().ReduceMotion)
+	if progress < 1 {
+		e.Style(style.X(0), style.Y(distance*(1-progress)), style.Scale(.995+.005*progress), ui.LiveOpacity(progress))
+	}
 }
 
 // Popovers have a new overlay parent, so seed their pose explicitly rather

@@ -134,6 +134,7 @@ func TestInformationScrollConsumesWheelBeforeDeck(t *testing.T) {
 	deckPos, deckTarget, deckSpringIdle = 4*deckStep, 4*deckStep, true
 	defer func() { deckPos, deckTarget, deckSpringIdle = 0, 0, true }()
 	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
 	r, ok := tt.Find("滚动信息组件")
 	if !ok {
 		t.Fatal("missing information scroll area")
@@ -195,4 +196,28 @@ func TestDeckInteractionProfile(t *testing.T) {
 	}
 	t.Logf("DECK_PROFILE builds=%d build_us=%.1f software_frame_ms=%.2f", builds,
 		float64(buildTime.Microseconds())/float64(builds), float64(time.Since(start).Microseconds())/120000)
+}
+
+func TestRouteEntranceProgressIsAppLocal(t *testing.T) {
+	first, second := newTestApp(t), newTestApp(t)
+	route := "overview"
+	var progress float32
+	tt := ui.NewTester(first.viewDynamic(func() {
+		progress = first.routeEntranceProgress(route, motionPage, false)
+		first.contentMounted = true
+		if second.routeEntranceProgress("overview", motionPage, false) != 1 {
+			t.Fatal("other app restarted entrance")
+		}
+		second.contentMounted = true
+	}), 320, 200)
+	tt.Frame()
+	route = "island"
+	first.Refresh()
+	tt.Frame()
+	tt.Advance(80 * time.Millisecond)
+	first.Refresh()
+	tt.Frame()
+	if progress <= 0 || progress >= 1 {
+		t.Fatalf("interleaved route progress = %v", progress)
+	}
 }

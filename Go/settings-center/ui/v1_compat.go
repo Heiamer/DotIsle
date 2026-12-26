@@ -13,14 +13,15 @@ import (
 // Keeping them in a side table avoids adding unexported fields that might interfere
 // with struct literals in tests.
 type v1AppSignals struct {
-	rev        *ui.Signal[uint64]
-	pageSig    *ui.Signal[int]
-	building   bool
-	hasTheme   bool
-	lastTheme  ui.Theme
-	routePage  int
-	routeStart time.Time
-	routeAnim  bool
+	rev         *ui.Signal[uint64]
+	pageSig     *ui.Signal[int]
+	building    bool
+	hasTheme    bool
+	lastTheme   ui.Theme
+	routePage   string
+	scrollWatch map[*ui.ScrollState]bool
+	routeStart  time.Time
+	routeAnim   bool
 }
 
 func (a *App) applyTheme(c *ui.Context, th ui.Theme) {
@@ -72,6 +73,18 @@ func (a *App) scrollYOf(st *ui.ScrollState) float32 {
 		}
 		return struct{}{}
 	})
+	// Virtualized lists can read the same offset hundreds of times per build.
+	// One subscription per scroll state suffices for this Dynamic lifetime.
+	if a == currentBuildApp && a != nil {
+		signals := a.signals()
+		if signals.scrollWatch[s] {
+			return cur
+		}
+		if signals.scrollWatch == nil {
+			signals.scrollWatch = make(map[*ui.ScrollState]bool)
+		}
+		signals.scrollWatch[s] = true
+	}
 	last := cur
 	ui.Effect(func() {
 		y := s.Y()
@@ -125,6 +138,7 @@ func (a *App) viewDynamic(fn func()) func() {
 			prevApp := currentBuildApp
 			currentBuildApp = a
 			st.building = true
+			st.scrollWatch = nil
 			defer func() {
 				st.building = false
 				currentBuildApp = prevApp
@@ -138,6 +152,9 @@ func (a *App) viewDynamic(fn func()) func() {
 // dynamic view subtree updates immediately on state mutations.
 func (a *App) requestRebuild() {
 	if a == nil {
+		return
+	}
+	if deckDragging || a.overview.dragging != "" || a.overview.pressed != "" {
 		return
 	}
 	st := a.signals()
@@ -183,7 +200,10 @@ func insetShadowAttr(x, y, blur float32, col s.Color) s.Attr {
 // requestAnimFrame schedules a single next-frame rebuild via MyGo v1.0's ui.OnFrame.
 func requestAnimFrame(fn func()) {
 	if fn == nil {
-		return
+		if currentBuildApp == nil {
+			return
+		}
+		fn = currentBuildApp.requestRebuild
 	}
 	ui.OnFrame(func(ui.Frame) bool {
 		fn()
@@ -199,9 +219,9 @@ func (a *App) requestAnimFrame() {
 }
 
 // routeEntranceProgress drives the subtle upward fade-in when switching pages
-// in content60, surviving top-level ui.Dynamic rebuilds while honoring
+// in either shell, surviving top-level ui.Dynamic rebuilds while honoring
 // reduced-motion preferences with zero idle frames once settled.
-func (a *App) routeEntranceProgress(page int, reduced bool) float32 {
+func (a *App) routeEntranceProgress(page string, duration time.Duration, reduced bool) float32 {
 	st := a.signals()
 	now := ui.Current().Now()
 	if !a.contentMounted {
@@ -225,7 +245,7 @@ func (a *App) routeEntranceProgress(page int, reduced bool) float32 {
 		st.routeAnim = false
 		return 1
 	}
-	t := clampF64(float64(now.Sub(st.routeStart))/float64(motionStandard), 0, 1)
+	t := clampF64(float64(now.Sub(st.routeStart))/float64(duration), 0, 1)
 	if t >= 1 {
 		st.routeAnim = false
 		return 1
