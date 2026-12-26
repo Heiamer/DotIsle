@@ -560,18 +560,8 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	clipH = float64(clipHeight)
 
 	route := fmt.Sprintf("content60-%d", base)
-	bodyAttrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(bodyX), style.Top(clipTop), style.Width(bodyW), style.Height(clipHeight),
-		style.Overflow(style.Clip),
-	}
-	if a.contentMounted && !t.reducedMotion && !ui.Current().Preferences().ReduceMotion {
-		// Route A: subtle upward fade-in on page transitions
-		bodyAttrs = append(bodyAttrs,
-			style.Enter(style.Opacity(0), style.Y(8)),
-			ui.Animate(&ui.Transition{Animation: ui.Smooth}),
-		)
-	}
-	body := ui.Box().Key(route).Style(bodyAttrs...)
+	body := ui.Box().Key(route).Style(style.Position(style.Absolute), style.Left(bodyX), style.Top(clipTop), style.Width(bodyW), style.Height(clipHeight), style.Overflow(style.Clip))
+	entranceMotionForRoute(&a.Palette, &body, route, 8, motionStandard, a.contentMounted)
 	a.contentMounted = true
 	showExtFooter := base == PageSettings && strings.TrimSpace(a.topSearchQuery20) == ""
 	if showExtFooter {
