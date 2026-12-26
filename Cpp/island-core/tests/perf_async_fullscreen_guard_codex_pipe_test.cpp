@@ -57,6 +57,10 @@ void testPerMonitorIndependentFullscreenAndCrossMonitorFocus() {
     CHECK(cache.isDirty());
     CHECK(cache.monitorCount() == 0);
     CHECK(cache.generation() == 0);
+    cache.clear();
+    CHECK(!cache.isDirty());
+    cache.invalidateTopology();
+    CHECK(cache.isDirty());
 
     const std::vector<MonitorDescriptor> monitors = {
         {kMon1, L"DISPLAY-1", kMon1Rect},
@@ -93,10 +97,12 @@ void testPerMonitorIndependentFullscreenAndCrossMonitorFocus() {
     cache.refresh(monitors, mon1Normal, true, [&](WindowHandle h) {
         ++snapshotCalls;
         queriedHandle = h;
+        cache.markDirty(); // An event during refresh must not be overwritten.
         return h == 0x2001 ? mon2FsWin : WindowSnapshot{};
     });
     CHECK(snapshotCalls == 1);
     CHECK(queriedHandle == 0x2001);
+    CHECK(cache.isDirty());
     CHECK(cache.activeDisplayKey() == L"DISPLAY-1");
     CHECK(!cache.isFullscreen(kMon1));
     CHECK(cache.isFullscreen(kMon2));
@@ -112,6 +118,7 @@ void testPerMonitorIndependentFullscreenAndCrossMonitorFocus() {
     });
     CHECK(cache.isFullscreen(kMon2));
     CHECK(cache.queryByMonitor(kMon2).reason == TransitionReason::HeldTransientFocus);
+    CHECK(!cache.isDirty());
 
     // 4. 副屏被常规非全屏前台窗口替代 -> 立即退出全屏并清空记忆
     const auto mon2Normal = makeNormalWindow(0x2002, kMon2, {2000, 100, 3200, 900}, 5002, 100002);

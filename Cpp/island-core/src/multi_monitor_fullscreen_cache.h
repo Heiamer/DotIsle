@@ -51,9 +51,7 @@ public:
 
     /// 显示拓扑变化（热插拔/DPI/唤醒）时标脏拓扑与全屏状态。
     void invalidateTopology() {
-        std::unique_lock lock(mutex_);
-        topologyDirty_ = true;
-        dirty_.store(true, std::memory_order_release);
+        markDirty();
     }
 
     /// 清空全部缓存与逐屏状态机（用于禁用多屏或彻底重置）。
@@ -62,8 +60,8 @@ public:
         entries_.clear();
         activeMonitorId_ = 0;
         activeDisplayKey_.clear();
-        topologyDirty_ = true;
-        dirty_.store(true, std::memory_order_release);
+        // No secondary screen is active; a cleared cache must not keep the host rendering.
+        dirty_.store(false, std::memory_order_release);
     }
 
     /// 按当前显示器列表与前台窗口快照刷新全部逐屏 FullscreenGuard。
@@ -77,6 +75,8 @@ public:
         std::int32_t coverTolerancePx = 2) {
         std::unique_lock lock(mutex_);
 
+        // Consume only events already observed. A WinEvent during lookup belongs to the next pass.
+        dirty_.exchange(false, std::memory_order_acq_rel);
         std::unordered_set<MonitorId> activeMonitors;
         activeMonitors.reserve(monitors.size());
         for (const auto& mon : monitors) {
@@ -137,8 +137,6 @@ public:
             };
         }
 
-        topologyDirty_ = false;
-        dirty_.store(false, std::memory_order_release);
         ++generation_;
     }
 
@@ -225,7 +223,6 @@ private:
     std::unordered_map<MonitorId, MonitorEntry> entries_;
     MonitorId activeMonitorId_ = 0;
     std::wstring activeDisplayKey_;
-    bool topologyDirty_ = true;
     std::uint64_t generation_ = 0;
     std::atomic<bool> dirty_{true};
 };
