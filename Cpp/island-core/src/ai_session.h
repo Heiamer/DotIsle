@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ai_session_dir_cache.h"
 #include "ai_session_jsonl_tail.h"
 
 #include <atomic>
@@ -195,6 +196,12 @@ public:
     /// 返回后台轮询线程实际唤醒迭代次数（供单测验证禁用态零无效唤醒）。
     uint64_t bgLoopIterationsForTesting() const noexcept { return bgIterations_.load(std::memory_order_acquire); }
 
+    /// 返回增量目录扫描统计信息（供单测验证冷却期命中与 mtime 变更即时重扫）。
+    IncrementalDirScanStats dirScanStatsForTesting() const {
+        std::lock_guard lock(pollStateMutex_);
+        return dirScanner_.stats();
+    }
+
     /// 启动 Windows 命名管道实时阻塞 Hook 服务（默认 \\.\pipe\DotIsle.AgentHook），支持 Claude / Codex / Gemini / Antigravity 双向问答与审批。
     void startHookServer(std::wstring pipeName, std::function<void()> onChanged);
     /// 停止命名管道 Hook 服务并向所有挂起连接优雅返回 "{}"。
@@ -256,7 +263,12 @@ private:
     std::vector<AiSession> sessions_;
     std::vector<std::pair<std::string, std::string>> resolvedApprovals_; // (sessionId, approvalKey)
     std::vector<std::tuple<std::string, std::string, int64_t>> feedbackCache_; // (sessionId, feedback, atSec)
+
+    mutable std::mutex pollStateMutex_;
+    std::atomic<uint64_t> searchPathsEpoch_{0};
+    uint64_t appliedSearchPathsEpoch_ = 0;
     std::unordered_map<std::wstring, CachedFileEntry> fileCache_;
+    IncrementalDirScanner dirScanner_{};
 
     struct PendingHookRequest {
         std::string token;
