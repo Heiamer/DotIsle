@@ -63,24 +63,27 @@ PR_GATE_WORKFLOW_FILES = {
     ".github/workflows/pr-gate.yml",
     "tools/ci-templates/pr-gate.yml",
 }
-PR_GATE_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+WORKFLOW_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
-        "PR 门禁工作流禁止设置 continue-on-error: true",
+        "CI/发布工作流禁止设置 continue-on-error: true",
         re.compile(r"continue-on-error\s*:\s*(?:true\b|\$\{\{[^}\n]*\btrue\b[^}\n]*\}\})", re.IGNORECASE),
     ),
     (
-        "PR 门禁工作流禁止使用 if: false 禁用校验",
+        "CI/发布工作流禁止使用 if: false 禁用校验",
         re.compile(r"^\s*if\s*:\s*(?:false\b|\$\{\{[^}\n]*\bfalse\b[^}\n]*\}\})", re.IGNORECASE),
     ),
     (
-        "PR 门禁工作流禁止通过 || true 或强制 exit 0 掩盖失败",
+        "CI/发布工作流禁止通过 || true 或强制 exit 0 掩盖失败",
         re.compile(r"\|\|\s*true\b|(?:^|;)\s*exit\s+0\b", re.IGNORECASE),
     ),
 ]
+PR_GATE_BYPASS_PATTERNS = WORKFLOW_BYPASS_PATTERNS
 
 CODE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".go", ".py"}
+CPP_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"}
+SCRIPT_VERIFICATION_EXTENSIONS = {".py", ".ps1", ".cmd", ".bat", ".sh"}
 DOC_EXTENSIONS = {".md", ".txt"}
-TEXT_SCAN_EXTENSIONS = CODE_EXTENSIONS | DOC_EXTENSIONS | {".yml", ".yaml", ".json", ".ps1", ".cmd"}
+TEXT_SCAN_EXTENSIONS = CODE_EXTENSIONS | DOC_EXTENSIONS | {".yml", ".yaml", ".json", ".ps1", ".cmd", ".bat", ".sh"}
 
 ROOT_FILE_EXTENSIONS = {
     ".md",
@@ -172,11 +175,14 @@ E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("E2E/验证脚本中使用 ignore_errors=True 掩盖资源泄漏或清理失败", re.compile(r"ignore_errors\s*=\s*True")),
     (
         "E2E/验证脚本中盲目强杀进程（taskkill /F）掩盖退出崩溃",
-        re.compile(r"taskkill\b[^\n]*(?:/F\b|-F\b)", re.IGNORECASE),
+        re.compile(r"\btaskkill(?:\.exe)?\b[^\n]*(?:/F\b|-F\b)", re.IGNORECASE),
     ),
     (
-        "E2E/验证脚本中强杀进程（Stop-Process -Force / SIGKILL）掩盖退出崩溃",
-        re.compile(r"Stop-Process\b[^\n]*-Force\b|signal\.SIGKILL\b", re.IGNORECASE),
+        "E2E/验证脚本中强杀进程（Stop-Process/spps/kill -Force / SIGKILL）掩盖退出崩溃",
+        re.compile(
+            r"\b(?:Stop-Process|spps|kill)\b[^\n]*-Fo(?:r(?:ce?)?)?\b|\bkill\s+-9\b|signal\.SIGKILL\b",
+            re.IGNORECASE,
+        ),
     ),
     (
         "E2E/验证脚本中无条件静默吞掉异常（except ...: pass/continue/...）",
@@ -185,6 +191,25 @@ E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "E2E/验证脚本中静默跳过校验（skipped / pytest.skip / skipTest / @unittest.skip）",
         re.compile(r"""["']skipped["']\s*:|\bpytest\.skip\s*\(|\bskipTest\s*\(|@unittest\.skip\b"""),
+    ),
+]
+
+MULTILINE_CPP_EMPTY_CATCH_RE = re.compile(
+    r"\bcatch\s*\([^)]*\)\s*\{(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*\}"
+)
+MULTILINE_PY_EXCEPT_HEADER_RE = re.compile(r"^([ \t]*)except(?:\s+[^:\n]+)?\s*:\s*(?:#.*)?$")
+MULTILINE_PY_EMPTY_BODY_RE = re.compile(r"^([ \t]*)(?:pass|continue|\.\.\.)\s*(?:#.*)?$")
+MULTILINE_E2E_FORCE_KILL_RULES: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "E2E/验证脚本中跨行强杀进程（taskkill /F）掩盖退出崩溃",
+        re.compile(r"\btaskkill(?:\.exe)?\b[\s\S]{0,160}?(?:/F\b|-F\b)", re.IGNORECASE),
+    ),
+    (
+        "E2E/验证脚本中跨行强杀进程（Stop-Process/spps/kill -Force）掩盖退出崩溃",
+        re.compile(
+            r"\b(?:Stop-Process|spps|kill)\b[\s\S]{0,160}?-Fo(?:r(?:ce?)?)?\b",
+            re.IGNORECASE,
+        ),
     ),
 ]
 
@@ -278,16 +303,27 @@ def is_protected_governance_file(path: str) -> bool:
     return any(norm.startswith(prefix) for prefix in PROTECTED_GOVERNANCE_PREFIXES)
 
 
+def is_ci_or_release_workflow(path: str) -> bool:
+    norm = normalize_path(path)
+    return (
+        norm.startswith((".github/workflows/", "tools/ci-templates/"))
+        and Path(norm).suffix.lower() in {".yml", ".yaml"}
+    )
+
+
 def is_e2e_or_verification_script(file_path: str) -> bool:
     norm = normalize_path(file_path)
     if norm in GATE_RULE_SELF_FILES:
         return False
     p = Path(norm)
-    if p.suffix.lower() != ".py":
+    suffix = p.suffix.lower()
+    if suffix not in SCRIPT_VERIFICATION_EXTENSIONS:
         return False
     name = p.name.lower()
     if norm.startswith("tests/"):
-        return (not name.startswith("test_")) or ("e2e" in name)
+        if suffix == ".py":
+            return (not name.startswith("test_")) or ("e2e" in name)
+        return True
     if norm.startswith("build/"):
         return name.startswith(("e2e_", "verify_"))
     return norm.startswith("e2e/")
@@ -479,6 +515,88 @@ def check_diff_consistency(pr_body: str, changed_files: list[str]) -> CheckResul
     return CheckResult("Diff 与 PR 描述一致性", not errors, errors)
 
 
+def _group_contiguous_added_lines(
+    lines: list[tuple[int, str]],
+) -> list[list[tuple[int, str]]]:
+    """将按行号递增的 diff 新增行分组为连续行块，避免跨 hunk 误拼接。"""
+    groups: list[list[tuple[int, str]]] = []
+    for line_no, text in lines:
+        if not groups or line_no != groups[-1][-1][0] + 1:
+            groups.append([(line_no, text)])
+        else:
+            groups[-1].append((line_no, text))
+    return groups
+
+
+def _scan_multiline_empty_exceptions(
+    file_path: str,
+    lines: list[tuple[int, str]],
+    *,
+    suffix: str,
+    is_e2e_file: bool,
+) -> list[str]:
+    errors: list[str] = []
+    groups = _group_contiguous_added_lines(lines)
+
+    if suffix in CPP_EXTENSIONS:
+        for group in groups:
+            block = "\n".join(text for _, text in group)
+            for match in MULTILINE_CPP_EMPTY_CATCH_RE.finditer(block):
+                rel_line = block[: match.start()].count("\n")
+                line_no, src_line = group[rel_line]
+                errors.append(
+                    f"{file_path}:{line_no} 命中空异常处理块（catch (...) {{ }}）: {src_line.strip()[:100]}"
+                )
+
+    if is_e2e_file and suffix == ".py":
+        for group in groups:
+            n = len(group)
+            for idx, (line_no, text) in enumerate(group):
+                hdr = MULTILINE_PY_EXCEPT_HEADER_RE.match(text)
+                if not hdr:
+                    continue
+                exc_indent = len(hdr.group(1).expandtabs(4))
+                # 向下查找第一个非空、非注释语句行
+                for next_idx in range(idx + 1, n):
+                    _, next_text = group[next_idx]
+                    stripped = next_text.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    body_indent = len(next_text[: len(next_text) - len(next_text.lstrip(" \t"))].expandtabs(4))
+                    if body_indent <= exc_indent:
+                        break
+                    if MULTILINE_PY_EMPTY_BODY_RE.match(next_text):
+                        errors.append(
+                            f"{file_path}:{line_no} 命中E2E/验证脚本中跨行无条件静默吞掉异常（except ...: pass/continue/...）: "
+                            f"{text.strip()[:80]} -> {stripped[:40]}"
+                        )
+                    break
+
+    return errors
+
+
+def _scan_multiline_e2e_force_kill(
+    file_path: str,
+    lines: list[tuple[int, str]],
+    single_line_hit_lines: set[int],
+) -> list[str]:
+    errors: list[str] = []
+    for group in _group_contiguous_added_lines(lines):
+        if len(group) < 2:
+            continue
+        block = "\n".join(text for _, text in group)
+        for label, pattern in MULTILINE_E2E_FORCE_KILL_RULES:
+            for match in pattern.finditer(block):
+                if "\n" not in match.group(0):
+                    continue
+                rel_line = block[: match.start()].count("\n")
+                line_no, src_line = group[rel_line]
+                if line_no in single_line_hit_lines:
+                    continue
+                errors.append(f"{file_path}:{line_no} 命中{label}: {src_line.strip()[:100]}")
+    return errors
+
+
 def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> CheckResult:
     errors: list[str] = []
     for file_path, lines in sorted(added_by_file.items()):
@@ -486,6 +604,7 @@ def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> C
             continue
         suffix = Path(file_path).suffix.lower()
         is_e2e_file = is_e2e_or_verification_script(file_path)
+        single_line_kill_hits: set[int] = set()
 
         for line_no, text in lines:
             for label, pattern, exts in FAKE_DEGRADATION_RULES:
@@ -496,6 +615,16 @@ def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> C
                 for label, pattern in E2E_LAZINESS_RULES:
                     if pattern.search(text):
                         errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+                        if "强杀进程" in label:
+                            single_line_kill_hits.add(line_no)
+
+        errors.extend(
+            _scan_multiline_empty_exceptions(
+                file_path, lines, suffix=suffix, is_e2e_file=is_e2e_file
+            )
+        )
+        if is_e2e_file:
+            errors.extend(_scan_multiline_e2e_force_kill(file_path, lines, single_line_kill_hits))
 
     return CheckResult("零偷懒与伪降级静态扫描", not errors, errors)
 
@@ -526,11 +655,13 @@ def check_redlines_and_forbidden(
                 f"受保护工作流/门禁红线文件 `{f}` 被修改，但未在『变更文件与模块』中精确声明完整路径（禁止静默修改）"
             )
 
-    for wf_path in sorted(PR_GATE_WORKFLOW_FILES):
+    for wf_path in sorted(p for p in added_by_file if is_ci_or_release_workflow(p)):
         for line_no, text in added_by_file.get(wf_path, []):
-            for label, pattern in PR_GATE_BYPASS_PATTERNS:
+            for label, pattern in WORKFLOW_BYPASS_PATTERNS:
                 if pattern.search(text):
                     errors.append(f"{wf_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+    for wf_path in sorted(PR_GATE_WORKFLOW_FILES):
         if repo_root is not None and wf_path in actual_files:
             disk_wf = repo_root / wf_path
             if disk_wf.is_file():

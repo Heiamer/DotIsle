@@ -836,5 +836,206 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
                 self.assertIn("binary: set", proc.stdout, proc.stdout)
 
 
+class SupplyChainAndLeastPrivilegeAuditTests(unittest.TestCase):
+    def test_build_job_env_hardening_rejects_unhardened_build_job(self) -> None:
+        release_wf = gate.load_workflow_yaml(
+            REPO_ROOT / ".github" / "workflows" / "windows-cpp-release.yml"
+        )
+        self.assertEqual(
+            gate.validate_release_env_hardening("windows-cpp-release.yml", release_wf),
+            [],
+        )
+
+        bad_build_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {
+                            "name": "Resolve release version and mirror availability",
+                            "env": {},
+                            "run": "Write-Host 'no regex validation'",
+                        }
+                    ]
+                },
+                "release": release_wf["jobs"]["release"],
+            }
+        }
+        errors = gate.validate_release_env_hardening("windows-cpp-release.yml", bad_build_wf)
+        joined = "\n".join(errors)
+        self.assertIn("[build]", joined)
+        self.assertIn("RELEASE_INPUT_VERSION", joined)
+        self.assertIn("RELEASE_REF_NAME", joined)
+
+    def test_mirror_workflow_permissions_detects_overbroad_write_and_allows_isolated_jobs(self) -> None:
+        bad_mirrors = {
+            "permissions": {"contents": "read"},
+            "jobs": {
+                "mirrors": {
+                    "permissions": {"contents": "write"},
+                    "steps": [
+                        {
+                            "name": "Publish to Gitee and GitCode mirrors",
+                            "env": {"GITEE_TOKEN": "${{ secrets.GITEE_TOKEN }}"},
+                            "run": "python build/publish_release_channels.py --version 5.6.4",
+                        }
+                    ],
+                }
+            },
+        }
+        findings = gate.validate_mirror_workflow_permissions(
+            "publish-release-mirrors.yml", bad_mirrors
+        )
+        self.assertEqual(len(findings), 1)
+        self.assertIn("contents: write", findings[0])
+
+        compliant_mirrors = {
+            "permissions": {"contents": "read"},
+            "jobs": {
+                "mirrors": {
+                    "permissions": {"contents": "read"},
+                    "steps": [
+                        {
+                            "name": "Publish to Gitee and GitCode mirrors",
+                            "env": {"GITEE_TOKEN": "${{ secrets.GITEE_TOKEN }}"},
+                            "run": "python build/publish_release_channels.py --version 5.6.4",
+                        }
+                    ],
+                },
+                "publish-github-release": {
+                    "needs": "mirrors",
+                    "permissions": {"contents": "write"},
+                    "steps": [
+                        {
+                            "name": "Publish GitHub release",
+                            "run": "gh release edit v5.6.4 --draft=false",
+                        }
+                    ],
+                },
+            },
+        }
+        self.assertEqual(
+            gate.validate_mirror_workflow_permissions(
+                "publish-release-mirrors.yml", compliant_mirrors
+            ),
+            [],
+        )
+
+    def test_slsa_manifest_coverage_detects_missing_sha256_and_allows_covered_manifest(self) -> None:
+        missing_manifest_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {
+                            "name": "Generate SLSA build provenance attestations",
+                            "uses": "actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be",
+                            "with": {
+                                "subject-path": (
+                                    "publish/public-release/*.7z\n"
+                                    "publish/public-release/*.zip\n"
+                                    "publish/public-release/*.exe\n"
+                                )
+                            },
+                        }
+                    ]
+                }
+            }
+        }
+        findings = gate.validate_slsa_manifest_coverage(
+            "windows-cpp-release.yml", missing_manifest_wf
+        )
+        self.assertEqual(len(findings), 1)
+        self.assertIn("SHA-256", findings[0])
+
+        covered_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {
+                            "name": "Generate SLSA build provenance attestations",
+                            "uses": "actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be",
+                            "with": {
+                                "subject-path": (
+                                    "publish/public-release/*.7z\n"
+                                    "publish/public-release/*.zip\n"
+                                    "publish/public-release/*.exe\n"
+                                    "publish/public-release/*-SHA256.txt\n"
+                                )
+                            },
+                        }
+                    ]
+                }
+            }
+        }
+        self.assertEqual(
+            gate.validate_slsa_manifest_coverage("windows-cpp-release.yml", covered_wf),
+            [],
+        )
+
+    def test_release_toolchain_pinning_detects_preinstalled_unpinned_and_allows_pinned(self) -> None:
+        unpinned_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {
+                            "name": "Prepare Inno Setup 6/7 and 7-Zip",
+                            "run": (
+                                "$compiler='C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe'\n"
+                                "$sevenZip=(Get-Command 7z.exe -ErrorAction SilentlyContinue).Source\n"
+                            ),
+                        }
+                    ]
+                }
+            }
+        }
+        findings = gate.validate_release_toolchain_pinning(
+            "windows-cpp-release.yml", unpinned_wf
+        )
+        self.assertEqual(len(findings), 2)
+        joined = "\n".join(findings)
+        self.assertIn("Inno Setup 6", joined)
+        self.assertIn("7z.exe", joined)
+
+        pinned_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {
+                            "name": "Prepare Inno Setup 6/7 and 7-Zip",
+                            "run": (
+                                "$compiler=Join-Path $env:RUNNER_TEMP 'inno/ISCC.exe'\n"
+                                "$innoHash=(Get-FileHash $download -Algorithm SHA256).Hash.ToLowerInvariant()\n"
+                                "$sevenZip=Join-Path $env:RUNNER_TEMP '7zip/7z.exe'\n"
+                                "$szHash=(Get-FileHash $sevenZip -Algorithm SHA256).Hash.ToLowerInvariant()\n"
+                            ),
+                        }
+                    ]
+                }
+            }
+        }
+        self.assertEqual(
+            gate.validate_release_toolchain_pinning("windows-cpp-release.yml", pinned_wf),
+            [],
+        )
+
+    def test_repo_default_mode_warns_without_failing_and_strict_mode_blocks(self) -> None:
+        passed_default, errors_default, warnings_default = gate.run_audit(
+            REPO_ROOT, strict_supply_chain=False
+        )
+        self.assertTrue(passed_default, msg="\n".join(errors_default))
+        self.assertEqual(errors_default, [])
+        self.assertGreaterEqual(len(warnings_default), 3)
+
+        passed_strict, errors_strict, warnings_strict = gate.run_audit(
+            REPO_ROOT, strict_supply_chain=True
+        )
+        self.assertFalse(passed_strict)
+        self.assertEqual(warnings_strict, [])
+        self.assertGreaterEqual(len(errors_strict), 3)
+        self.assertEqual(gate.main(["--repo-root", str(REPO_ROOT)]), 0)
+        self.assertEqual(
+            gate.main(["--repo-root", str(REPO_ROOT), "--strict-supply-chain"]), 1
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

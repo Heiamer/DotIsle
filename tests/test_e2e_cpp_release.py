@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -321,6 +324,355 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
             self.assertFalse(res["ok"])
             self.assertTrue(any("RuntimeFiles.json" in e and "哈希" in e for e in res["errors"]), msg=str(res["errors"]))
+
+
+class _MockMirrorHTTPServer:
+    """本地 ThreadingHTTPServer，模拟 GitHub / GitCode / Gitee Release API 与二进制归档流式下载。"""
+
+    def __init__(
+        self,
+        *,
+        routes: dict[str, tuple[int, bytes, dict[str, str]]],
+        delay_paths: dict[str, float] | None = None,
+    ) -> None:
+        self.routes = routes
+        self.delay_paths = delay_paths or {}
+        self.requested_paths: list[str] = []
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                parent.requested_paths.append(self.path)
+                delay = parent.delay_paths.get(self.path, 0.0)
+                if delay > 0:
+                    time.sleep(delay)
+                entry = parent.routes.get(self.path)
+                if entry is None:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "9")
+                    self.end_headers()
+                    self.wfile.write(b"not found")
+                    return
+                status, body, extra_headers = entry
+                self.send_response(status)
+                if "Content-Length" not in extra_headers:
+                    self.send_header("Content-Length", str(len(body)))
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except BrokenPipeError:
+                    self.close_connection = True
+
+            def log_message(self, format: str, *args: object) -> None:
+                return None
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def __enter__(self) -> _MockMirrorHTTPServer:
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+class E2eCppReleasePublicMirrorsTests(unittest.TestCase):
+    VERSION = "5.6.4"
+
+    def _build_routes_for_assets(
+        self,
+        assets_dir: Path,
+        base_url: str,
+        *,
+        github_names: list[str] | None = None,
+        mirror_names: list[str] | None = None,
+        override_bytes: dict[str, bytes] | None = None,
+        override_headers: dict[str, dict[str, str]] | None = None,
+        missing_download_paths: set[str] | None = None,
+    ) -> dict[str, tuple[int, bytes, dict[str, str]]]:
+        ver = self.VERSION
+        gh_list = (
+            github_names
+            if github_names is not None
+            else [
+                f"DotIsle-{ver}-Portable.7z",
+                f"LyricIsland-{ver}-Portable.zip",
+                f"DotIsle-{ver}-Source.zip",
+                f"DotIsle-{ver}-Setup.exe",
+                f"DotIsle-{ver}-SHA256.txt",
+                f"LyricIsland-{ver}-SHA256.txt",
+            ]
+        )
+        m_list = (
+            mirror_names
+            if mirror_names is not None
+            else [
+                f"LyricIsland-{ver}-Portable.zip",
+                f"LyricIsland-{ver}-SHA256.txt",
+            ]
+        )
+        ov_bytes = override_bytes or {}
+        ov_headers = override_headers or {}
+        missing_dl = missing_download_paths or set()
+
+        routes: dict[str, tuple[int, bytes, dict[str, str]]] = {}
+
+        def make_release_json(names: list[str], prefix: str) -> bytes:
+            payload = {
+                "tag_name": f"v{ver}",
+                "assets": [
+                    {
+                        "name": name,
+                        "browser_download_url": f"{base_url}/{prefix}/download/{name}",
+                    }
+                    for name in names
+                ],
+            }
+            return json.dumps(payload).encode("utf-8")
+
+        routes[f"/github/releases/tags/v{ver}"] = (
+            200,
+            make_release_json(gh_list, "github"),
+            {"Content-Type": "application/json"},
+        )
+        routes[f"/gitcode/releases/tags/v{ver}"] = (
+            200,
+            make_release_json(m_list, "gitcode"),
+            {"Content-Type": "application/json"},
+        )
+        routes[f"/gitee/releases/tags/v{ver}"] = (
+            200,
+            make_release_json(m_list, "gitee"),
+            {"Content-Type": "application/json"},
+        )
+
+        for prefix, names in (("github", gh_list), ("gitcode", m_list), ("gitee", m_list)):
+            for name in names:
+                dl_path = f"/{prefix}/download/{name}"
+                if dl_path in missing_dl:
+                    continue
+                raw = ov_bytes.get(dl_path, (assets_dir / name).read_bytes())
+                headers = {"Content-Type": "application/octet-stream"}
+                headers.update(ov_headers.get(dl_path, {}))
+                routes[dl_path] = (200, raw, headers)
+
+        return routes
+
+    def test_public_mirrors_full_streaming_verification_passes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-mirrors-ok-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(self._build_routes_for_assets(assets_dir, srv.base_url))
+                overrides = {
+                    "github": f"{srv.base_url}/github/releases/tags/{{tag}}",
+                    "gitcode": f"{srv.base_url}/gitcode/releases/tags/{{tag}}",
+                    "gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}",
+                }
+                res = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    self.VERSION,
+                    ["github", "gitcode", "gitee"],
+                    api_base_overrides=overrides,
+                )
+                self.assertTrue(res["ok"], msg=str(res))
+                gh_checked = res["platforms"]["github"]["checked_assets"]
+                self.assertEqual(len(gh_checked), 6)
+                self.assertTrue(all(gh_checked.values()), msg=str(gh_checked))
+                self.assertIn(f"/github/download/DotIsle-{self.VERSION}-Setup.exe", srv.requested_paths)
+                self.assertIn(f"/github/download/DotIsle-{self.VERSION}-Portable.7z", srv.requested_paths)
+                self.assertIn(f"/gitcode/download/LyricIsland-{self.VERSION}-Portable.zip", srv.requested_paths)
+                self.assertIn(f"/gitee/download/LyricIsland-{self.VERSION}-Portable.zip", srv.requested_paths)
+
+                # 即使未提供本地 assets 目录，也必须依据远端清单完成全量二进制流式校验
+                res_remote_only = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    None,
+                    self.VERSION,
+                    ["github", "gitee"],
+                    api_base_overrides=overrides,
+                )
+                self.assertTrue(res_remote_only["ok"], msg=str(res_remote_only))
+
+    def test_public_mirrors_empty_assets_list_fails_closed(self) -> None:
+        with _MockMirrorHTTPServer(routes={}) as srv:
+            srv.routes[f"/github/releases/tags/v{self.VERSION}"] = (
+                200,
+                json.dumps({"tag_name": f"v{self.VERSION}", "assets": []}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+            )
+            srv.routes[f"/gitee/releases/tags/v{self.VERSION}"] = (
+                200,
+                json.dumps({"tag_name": f"v{self.VERSION}", "assets": None}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+            )
+            res = e2e_cpp_release.check_public_mirrors(
+                REPO_ROOT,
+                None,
+                self.VERSION,
+                ["github", "gitee"],
+                api_base_overrides={
+                    "github": f"{srv.base_url}/github/releases/tags/{{tag}}",
+                    "gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}",
+                },
+            )
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["platforms"]["github"]["ok"])
+            self.assertFalse(res["platforms"]["gitee"]["ok"])
+            self.assertTrue(any("附件列表为空" in e for e in res["platforms"]["github"]["errors"]))
+            self.assertTrue(any("附件列表为空" in e for e in res["platforms"]["gitee"]["errors"]))
+
+    def test_public_mirrors_missing_expected_artifact_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-mirrors-miss-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            ver = self.VERSION
+
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                # github 缺少 Setup.exe，gitee 仅保留清单缺少 Portable.zip
+                srv.routes.update(
+                    self._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        github_names=[
+                            f"DotIsle-{ver}-Portable.7z",
+                            f"LyricIsland-{ver}-Portable.zip",
+                            f"DotIsle-{ver}-Source.zip",
+                            f"DotIsle-{ver}-SHA256.txt",
+                            f"LyricIsland-{ver}-SHA256.txt",
+                        ],
+                        mirror_names=[f"LyricIsland-{ver}-SHA256.txt"],
+                    )
+                )
+                res = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["github", "gitee"],
+                    api_base_overrides={
+                        "github": f"{srv.base_url}/github/releases/tags/{{tag}}",
+                        "gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}",
+                    },
+                )
+                self.assertFalse(res["ok"])
+                self.assertFalse(res["platforms"]["github"]["ok"])
+                self.assertFalse(res["platforms"]["gitee"]["ok"])
+                self.assertTrue(
+                    any(f"DotIsle-{ver}-Setup.exe" in e for e in res["platforms"]["github"]["errors"]),
+                    msg=str(res["platforms"]["github"]["errors"]),
+                )
+                self.assertTrue(
+                    any(f"LyricIsland-{ver}-Portable.zip" in e for e in res["platforms"]["gitee"]["errors"]),
+                    msg=str(res["platforms"]["gitee"]["errors"]),
+                )
+
+    def test_public_mirrors_tampered_or_truncated_binary_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-mirrors-tamper-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            ver = self.VERSION
+            orig_setup = (assets_dir / f"DotIsle-{ver}-Setup.exe").read_bytes()
+            orig_zip = (assets_dir / f"LyricIsland-{ver}-Portable.zip").read_bytes()
+
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                # 1. github Setup.exe 单字节篡改（清单未变，旧实现会假阳性放行）
+                tampered_setup = orig_setup[:-1] + bytes([orig_setup[-1] ^ 0xFF])
+                # 2. gitee Portable.zip 截断一半字节
+                truncated_zip = orig_zip[: max(1, len(orig_zip) // 2)]
+                srv.routes.update(
+                    self._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_bytes={
+                            f"/github/download/DotIsle-{ver}-Setup.exe": tampered_setup,
+                            f"/gitee/download/LyricIsland-{ver}-Portable.zip": truncated_zip,
+                        },
+                    )
+                )
+                res = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["github", "gitee"],
+                    api_base_overrides={
+                        "github": f"{srv.base_url}/github/releases/tags/{{tag}}",
+                        "gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}",
+                    },
+                )
+                self.assertFalse(res["ok"])
+                self.assertFalse(res["platforms"]["github"]["ok"])
+                self.assertFalse(res["platforms"]["github"]["checked_assets"][f"DotIsle-{ver}-Setup.exe"])
+                self.assertTrue(
+                    any("哈希" in e and "Setup.exe" in e for e in res["platforms"]["github"]["errors"]),
+                    msg=str(res["platforms"]["github"]["errors"]),
+                )
+                self.assertFalse(res["platforms"]["gitee"]["ok"])
+                self.assertFalse(res["platforms"]["gitee"]["checked_assets"][f"LyricIsland-{ver}-Portable.zip"])
+                self.assertTrue(
+                    any("哈希" in e and "Portable.zip" in e for e in res["platforms"]["gitee"]["errors"]),
+                    msg=str(res["platforms"]["gitee"]["errors"]),
+                )
+
+    def test_public_mirrors_http_404_and_timeout_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-mirrors-neterr-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            ver = self.VERSION
+
+            with _MockMirrorHTTPServer(
+                routes={},
+                delay_paths={f"/gitee/releases/tags/v{ver}": 1.2},
+            ) as srv:
+                # github 二进制归档下载返回 404；gitcode API 直接返回 404；gitee 响应超时
+                srv.routes.update(
+                    self._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        missing_download_paths={f"/github/download/DotIsle-{ver}-Portable.7z"},
+                    )
+                )
+                srv.routes.pop(f"/gitcode/releases/tags/v{ver}", None)
+                res = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["github", "gitcode", "gitee"],
+                    api_base_overrides={
+                        "github": f"{srv.base_url}/github/releases/tags/{{tag}}",
+                        "gitcode": f"{srv.base_url}/gitcode/releases/tags/{{tag}}",
+                        "gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}",
+                    },
+                    timeout=0.25,
+                    download_timeout=0.5,
+                )
+                self.assertFalse(res["ok"])
+                self.assertFalse(res["platforms"]["github"]["ok"])
+                self.assertTrue(
+                    any("404" in e or "Portable.7z" in e for e in res["platforms"]["github"]["errors"]),
+                    msg=str(res["platforms"]["github"]["errors"]),
+                )
+                self.assertFalse(res["platforms"]["gitcode"]["ok"])
+                self.assertTrue(
+                    any("404" in e for e in res["platforms"]["gitcode"]["errors"]),
+                    msg=str(res["platforms"]["gitcode"]["errors"]),
+                )
+                self.assertFalse(res["platforms"]["gitee"]["ok"])
+                self.assertTrue(
+                    any("timed out" in e.lower() or "timeout" in e.lower() for e in res["platforms"]["gitee"]["errors"]),
+                    msg=str(res["platforms"]["gitee"]["errors"]),
+                )
 
 
 if __name__ == "__main__":

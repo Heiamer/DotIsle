@@ -518,6 +518,215 @@ new file mode 100644
         )
         self.assertTrue(report.passed, msg=str(report.to_dict()))
 
+    def test_rejects_multiline_empty_exception_handlers_and_allows_real_handling(self) -> None:
+        bad_diff = """diff --git a/Cpp/island-core/src/helper.cpp b/Cpp/island-core/src/helper.cpp
+new file mode 100644
+--- /dev/null
++++ b/Cpp/island-core/src/helper.cpp
+@@ -0,0 +1,10 @@
++void risky() {
++    try {
++        work();
++    } catch (...) {
++    }
++    try {
++        work2();
++    } catch (const std::exception&) {
++        // ignore
++    }
++}
+diff --git a/tests/verify_multiline_exc.py b/tests/verify_multiline_exc.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_multiline_exc.py
+@@ -0,0 +1,11 @@
++try:
++    step_a()
++except Exception:
++    pass
++try:
++    step_b()
++except OSError:
++    # ignore
++    continue
++try:
++    step_c()
++except ValueError:
++    ...
+"""
+        bad_body = _replace_claimed_files(
+            "- `Cpp/island-core/src/helper.cpp`\n- `tests/verify_multiline_exc.py`"
+        )
+        bad_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=bad_body,
+            changed_files=["Cpp/island-core/src/helper.cpp", "tests/verify_multiline_exc.py"],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(bad_report.passed)
+        scan = bad_report.checks[2]
+        self.assertFalse(scan.passed)
+        joined = "\n".join(scan.details)
+        self.assertIn("Cpp/island-core/src/helper.cpp:4", joined)
+        self.assertIn("Cpp/island-core/src/helper.cpp:8", joined)
+        self.assertIn("tests/verify_multiline_exc.py:3", joined)
+        self.assertIn("tests/verify_multiline_exc.py:7", joined)
+        self.assertIn("tests/verify_multiline_exc.py:12", joined)
+
+        good_diff = """diff --git a/Cpp/island-core/src/helper.cpp b/Cpp/island-core/src/helper.cpp
+new file mode 100644
+--- /dev/null
++++ b/Cpp/island-core/src/helper.cpp
+@@ -0,0 +1,6 @@
++void safe_work() {
++    try {
++        work();
++    } catch (const std::exception& e) {
++        log_error(e.what());
++    }
++}
+diff --git a/tests/verify_multiline_exc.py b/tests/verify_multiline_exc.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_multiline_exc.py
+@@ -0,0 +1,5 @@
++try:
++    step_a()
++except OSError as exc:
++    errors.append(str(exc))
++    return False
+"""
+        good_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=bad_body,
+            changed_files=["Cpp/island-core/src/helper.cpp", "tests/verify_multiline_exc.py"],
+            diff_text=good_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(good_report.passed, msg=str(good_report.to_dict()))
+
+    def test_rejects_powershell_and_multiline_force_kill_in_verification_scripts(self) -> None:
+        bad_diff = """diff --git a/tests/run_bad_verify.ps1 b/tests/run_bad_verify.ps1
+new file mode 100644
+--- /dev/null
++++ b/tests/run_bad_verify.ps1
+@@ -0,0 +1,6 @@
++Stop-Process -Name LyricIsland -Force
++spps -Name LyricIsland -Fo
++taskkill.exe /IM LyricIsland.exe /F
++Stop-Process -Name LyricIsland `
++    -Force
+diff --git a/tests/verify_split_kill.py b/tests/verify_split_kill.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_split_kill.py
+@@ -0,0 +1,6 @@
++import subprocess
++subprocess.run([
++    "taskkill",
++    "/F",
++    "/IM", "LyricIsland.exe",
++])
+"""
+        body = _replace_claimed_files("- `tests/run_bad_verify.ps1`\n- `tests/verify_split_kill.py`")
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=["tests/run_bad_verify.ps1", "tests/verify_split_kill.py"],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        scan = report.checks[2]
+        self.assertFalse(scan.passed)
+        joined = "\n".join(scan.details)
+        self.assertIn("tests/run_bad_verify.ps1:1", joined)
+        self.assertIn("tests/run_bad_verify.ps1:2", joined)
+        self.assertIn("tests/run_bad_verify.ps1:3", joined)
+        self.assertIn("tests/run_bad_verify.ps1:4", joined)
+        self.assertIn("tests/verify_split_kill.py:3", joined)
+
+        # 正向：优雅退出（不带 -Force / /F）应正常放行
+        graceful_diff = """diff --git a/tests/run_ok_verify.ps1 b/tests/run_ok_verify.ps1
+new file mode 100644
+--- /dev/null
++++ b/tests/run_ok_verify.ps1
+@@ -0,0 +1,2 @@
++Write-Host "Running graceful verification"
++Stop-Process -Name LyricIsland -ErrorAction SilentlyContinue
+"""
+        ok_body = _replace_claimed_files("- `tests/run_ok_verify.ps1`")
+        ok_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=ok_body,
+            changed_files=["tests/run_ok_verify.ps1"],
+            diff_text=graceful_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(ok_report.passed, msg=str(ok_report.to_dict()))
+
+    def test_rejects_workflow_weakening_across_ci_and_release_workflows_with_zero_repo_false_positives(self) -> None:
+        bad_diff = """diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -60,0 +61,2 @@
++      - name: Weaken lint
++        continue-on-error: true
+diff --git a/.github/workflows/windows-cpp-release.yml b/.github/workflows/windows-cpp-release.yml
+--- a/.github/workflows/windows-cpp-release.yml
++++ b/.github/workflows/windows-cpp-release.yml
+@@ -265,0 +266,2 @@
++      - name: Skip E2E
++        if: false
+diff --git a/.github/workflows/publish-release-mirrors.yml b/.github/workflows/publish-release-mirrors.yml
+--- a/.github/workflows/publish-release-mirrors.yml
++++ b/.github/workflows/publish-release-mirrors.yml
+@@ -80,0 +81,2 @@
++        run: python build/publish_release_channels.py || true
+"""
+        body = _replace_claimed_files(
+            "- `.github/workflows/ci.yml`\n"
+            "- `.github/workflows/windows-cpp-release.yml`\n"
+            "- `.github/workflows/publish-release-mirrors.yml`"
+        )
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=[
+                ".github/workflows/ci.yml",
+                ".github/workflows/windows-cpp-release.yml",
+                ".github/workflows/publish-release-mirrors.yml",
+            ],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        redline = report.checks[3]
+        self.assertFalse(redline.passed)
+        joined = "\n".join(redline.details)
+        self.assertIn(".github/workflows/ci.yml", joined)
+        self.assertIn("continue-on-error", joined)
+        self.assertIn(".github/workflows/windows-cpp-release.yml", joined)
+        self.assertIn("if: false", joined)
+        self.assertIn(".github/workflows/publish-release-mirrors.yml", joined)
+        self.assertIn("|| true", joined)
+
+        # 核实当前仓库全部工作流及模板零误报
+        wf_files = sorted(
+            list((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+            + list((REPO_ROOT / "tools" / "ci-templates").glob("*.yml"))
+        )
+        self.assertGreaterEqual(len(wf_files), 4)
+        for wf_file in wf_files:
+            rel = wf_file.relative_to(REPO_ROOT).as_posix()
+            for lineno, line in enumerate(wf_file.read_text(encoding="utf-8").splitlines(), start=1):
+                for label, pattern in pr_gate.WORKFLOW_BYPASS_PATTERNS:
+                    self.assertIsNone(
+                        pattern.search(line),
+                        msg=f"现有工作流 {rel}:{lineno} 误触发 {label}: {line}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

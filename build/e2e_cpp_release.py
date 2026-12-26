@@ -64,10 +64,10 @@ REQUIRED_RUNTIME_PATHS = list(VERIFICATION_CONTRACT.required_runtime_paths)
 SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 
 
-def parse_sha256_manifest_strict(path: Path) -> tuple[dict[str, str], list[str]]:
+def parse_sha256_manifest_text_strict(text: str) -> tuple[dict[str, str], list[str]]:
     entries: dict[str, str] = {}
     invalid_lines: list[str] = []
-    for lineno, raw in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+    for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line:
             continue
@@ -81,6 +81,10 @@ def parse_sha256_manifest_strict(path: Path) -> tuple[dict[str, str], list[str]]
         else:
             invalid_lines.append(f"第 {lineno} 行格式无效: {line[:80]}")
     return entries, invalid_lines
+
+
+def parse_sha256_manifest_strict(path: Path) -> tuple[dict[str, str], list[str]]:
+    return parse_sha256_manifest_text_strict(path.read_text(encoding="utf-8", errors="replace"))
 
 
 def parse_sha256_manifest(path: Path) -> dict[str, str]:
@@ -389,11 +393,49 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
     return res
 
 
-def check_public_mirrors(repo: Path, assets: Path | None, version: str, platforms: list[str]) -> dict[str, Any]:
+def _expected_public_mirror_assets(version: str, platform: str) -> tuple[dict[str, list[str]], list[str]]:
+    """返回指定平台预期的 (manifest -> 必检产物列表映射, 全部预期二进制归档列表)。"""
+    compat_zip = f"LyricIsland-{version}-Portable.zip"
+    portable_7z = f"DotIsle-{version}-Portable.7z"
+    source_zip = f"DotIsle-{version}-Source.zip"
+    setup_exe = f"DotIsle-{version}-Setup.exe"
+    dot_manifest = f"DotIsle-{version}-SHA256.txt"
+    compat_manifest = f"LyricIsland-{version}-SHA256.txt"
+
+    if platform == "github":
+        return (
+            {
+                dot_manifest: [portable_7z, compat_zip, source_zip, setup_exe],
+                compat_manifest: [compat_zip],
+            },
+            [portable_7z, compat_zip, source_zip, setup_exe],
+        )
+    return (
+        {
+            compat_manifest: [compat_zip],
+        },
+        [compat_zip],
+    )
+
+
+def check_public_mirrors(
+    repo: Path,
+    assets: Path | None,
+    version: str,
+    platforms: list[str],
+    *,
+    api_base_overrides: dict[str, str] | None = None,
+    timeout: float = 20.0,
+    download_timeout: float = 60.0,
+) -> dict[str, Any]:
     res: dict[str, Any] = {"ok": True, "platforms": {}}
+    if not platforms:
+        return {"ok": False, "errors": ["未指定任何公开镜像校验平台"], "platforms": {}}
+
     sources_path = repo / "Assets" / "UpdateSources.json"
     cfg = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.is_file() else {}
     tag = f"v{version}"
+    overrides = api_base_overrides or {}
 
     local_hashes: dict[str, str] = {}
     if assets and assets.is_dir():
@@ -401,18 +443,33 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
             if p.is_file():
                 local_hashes[p.name] = sha256_file(p)
 
-    def fetch_json(url: str) -> dict[str, Any]:
+    def fetch_json(url: str) -> Any:
         req = urllib.request.Request(url, headers={"User-Agent": "DotIsle-E2E-Verifier/3.0"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
 
-    def fetch_sha256(url: str) -> str:
+    def fetch_stream_sha256(url: str, *, capture_bytes: bool = False) -> tuple[str, int, bytes]:
         req = urllib.request.Request(url, headers={"User-Agent": "DotIsle-E2E-Verifier/3.0"})
         h = hashlib.sha256()
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        chunks: list[bytes] = []
+        total_read = 0
+        with urllib.request.urlopen(req, timeout=download_timeout) as resp:
+            content_length_hdr = resp.headers.get("Content-Length") if resp.headers else None
             for chunk in iter(lambda: resp.read(256 * 1024), b""):
                 h.update(chunk)
-        return h.hexdigest().upper()
+                total_read += len(chunk)
+                if capture_bytes:
+                    chunks.append(chunk)
+        if content_length_hdr is not None:
+            try:
+                expected_len = int(content_length_hdr.strip())
+            except ValueError:
+                expected_len = -1
+            if expected_len >= 0 and total_read != expected_len:
+                raise ValueError(f"下载被截断: 实际读取 {total_read} 字节，Content-Length={expected_len}")
+        if total_read == 0:
+            raise ValueError("远端附件内容为空（0 字节）")
+        return h.hexdigest().upper(), total_read, b"".join(chunks)
 
     def parse_owner_repo(raw_val: str) -> str:
         raw_val = (raw_val or "").strip().rstrip("/").removesuffix(".git")
@@ -425,19 +482,24 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
         p_res: dict[str, Any] = {"ok": True, "errors": [], "checked_assets": {}}
         if plat == "github":
             owner_repo = parse_owner_repo(cfg.get("githubRepository") or cfg.get("githubRepo") or "Heiamer/DotIsle")
-            api_url = f"https://api.github.com/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
+            default_api = f"https://api.github.com/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
         elif plat == "gitcode":
             owner_repo = parse_owner_repo(cfg.get("gitcodeRepository") or cfg.get("gitcodeRepo") or "")
-            api_url = f"https://api.gitcode.com/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
+            default_api = f"https://api.gitcode.com/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
         elif plat == "gitee":
             owner_repo = parse_owner_repo(cfg.get("giteeRepository") or cfg.get("giteeRepo") or "")
-            api_url = f"https://gitee.com/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
+            default_api = f"https://gitee.com/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
         else:
             p_res["ok"] = False
             p_res["errors"].append(f"未知平台: {plat}")
             res["platforms"][plat] = p_res
             res["ok"] = False
             continue
+
+        if plat in overrides:
+            api_url = overrides[plat].format(owner_repo=owner_repo, tag=tag, version=version)
+        else:
+            api_url = default_api
 
         if not api_url:
             p_res["ok"] = False
@@ -446,21 +508,119 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
             res["ok"] = False
             continue
 
+        required_manifests, required_binaries = _expected_public_mirror_assets(version, plat)
+        expected_all = list(required_manifests.keys()) + required_binaries
+
         try:
             rel = fetch_json(api_url)
-            remote_assets = rel.get("assets", [])
+            if not isinstance(rel, dict):
+                raise ValueError("Release API 返回格式非法（非 JSON 对象）")
+            remote_assets = rel.get("assets")
+            if not isinstance(remote_assets, list) or not remote_assets:
+                p_res["ok"] = False
+                p_res["errors"].append(f"{plat} 远端 Release 附件列表为空，拒绝空循环通过")
+                res["platforms"][plat] = p_res
+                res["ok"] = False
+                continue
+
+            remote_map: dict[str, str] = {}
             for item in remote_assets:
-                aname = item.get("name", "")
-                dl = item.get("browser_download_url", "")
-                if not aname or not dl:
+                if not isinstance(item, dict):
                     continue
-                if aname.endswith("-SHA256.txt") and aname in local_hashes:
-                    remote_hash = fetch_sha256(dl)
-                    p_res["checked_assets"][aname] = remote_hash == local_hashes[aname]
-                    if remote_hash != local_hashes[aname]:
+                aname = str(item.get("name") or "").strip()
+                dl = str(item.get("browser_download_url") or "").strip()
+                if aname and dl:
+                    remote_map[aname] = dl
+
+            missing_assets = [name for name in expected_all if name not in remote_map]
+            if missing_assets:
+                p_res["ok"] = False
+                p_res["errors"].append(f"{plat} 缺少预期发布产物: {', '.join(missing_assets)}")
+
+            manifest_expected_hashes: dict[str, str] = {}
+            for manifest_name, required_entries in required_manifests.items():
+                if manifest_name not in remote_map:
+                    p_res["checked_assets"][manifest_name] = False
+                    continue
+                try:
+                    remote_mf_hash, _, mf_bytes = fetch_stream_sha256(remote_map[manifest_name], capture_bytes=True)
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                    p_res["ok"] = False
+                    p_res["checked_assets"][manifest_name] = False
+                    p_res["errors"].append(f"{plat} 下载清单 {manifest_name} 失败: {exc}")
+                    continue
+
+                mf_ok = True
+                if manifest_name in local_hashes and remote_mf_hash != local_hashes[manifest_name]:
+                    mf_ok = False
+                    p_res["ok"] = False
+                    p_res["errors"].append(
+                        f"{plat} 清单 {manifest_name} 哈希与本地不一致: 远端 {remote_mf_hash} != 本地 {local_hashes[manifest_name]}"
+                    )
+
+                parsed, invalid_lines = parse_sha256_manifest_text_strict(mf_bytes.decode("utf-8", errors="replace"))
+                if invalid_lines:
+                    mf_ok = False
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 清单 {manifest_name} 包含非法校验行: {'; '.join(invalid_lines[:3])}")
+                if not parsed:
+                    mf_ok = False
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 清单 {manifest_name} 不含任何有效 SHA-256 条目")
+                else:
+                    missing_in_mf = [req for req in required_entries if req not in parsed]
+                    if missing_in_mf:
+                        mf_ok = False
                         p_res["ok"] = False
-                        p_res["errors"].append(f"{plat} 附件 {aname} 哈希与本地不一致")
-        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                        p_res["errors"].append(
+                            f"{plat} 清单 {manifest_name} 缺少必需产物校验项: {', '.join(missing_in_mf)}"
+                        )
+                    for fname, fhash in parsed.items():
+                        if fname in manifest_expected_hashes and manifest_expected_hashes[fname] != fhash:
+                            mf_ok = False
+                            p_res["ok"] = False
+                            p_res["errors"].append(f"{plat} 多份清单对 {fname} 声明的 SHA-256 不一致")
+                        manifest_expected_hashes[fname] = fhash
+                p_res["checked_assets"][manifest_name] = mf_ok
+
+            for bin_name in required_binaries:
+                if bin_name not in remote_map:
+                    p_res["checked_assets"][bin_name] = False
+                    continue
+                try:
+                    remote_bin_hash, _, _ = fetch_stream_sha256(remote_map[bin_name], capture_bytes=False)
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                    p_res["ok"] = False
+                    p_res["checked_assets"][bin_name] = False
+                    p_res["errors"].append(f"{plat} 流式下载二进制产物 {bin_name} 失败: {exc}")
+                    continue
+
+                bin_ok = True
+                expected_from_mf = manifest_expected_hashes.get(bin_name)
+                if not expected_from_mf:
+                    bin_ok = False
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 缺少 {bin_name} 对应的远端 SHA-256 清单基准")
+                elif remote_bin_hash != expected_from_mf:
+                    bin_ok = False
+                    p_res["ok"] = False
+                    p_res["errors"].append(
+                        f"{plat} 二进制产物 {bin_name} 哈希与远端清单不一致: 实际 {remote_bin_hash} != 清单 {expected_from_mf}"
+                    )
+
+                if bin_name in local_hashes and remote_bin_hash != local_hashes[bin_name]:
+                    bin_ok = False
+                    p_res["ok"] = False
+                    p_res["errors"].append(
+                        f"{plat} 二进制产物 {bin_name} 哈希与本地不一致: 远端 {remote_bin_hash} != 本地 {local_hashes[bin_name]}"
+                    )
+
+                p_res["checked_assets"][bin_name] = bin_ok
+
+            if not p_res["checked_assets"] or any(name not in p_res["checked_assets"] for name in expected_all):
+                p_res["ok"] = False
+                p_res["errors"].append(f"{plat} 校验产物覆盖不完整，拒绝放行")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             p_res["ok"] = False
             p_res["errors"].append(f"匿名访问 {plat} 失败: {exc}")
 

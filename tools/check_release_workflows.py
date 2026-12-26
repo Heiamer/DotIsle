@@ -139,32 +139,33 @@ def validate_release_env_hardening(
     """Verify release workflows pass untrusted values via `env:` and validate with `\\A...\\z`."""
     errors: list[str] = []
     if workflow_name == "windows-cpp-release.yml":
-        ver_step = _find_step(
-            data, "release", "Resolve release version and mirror availability"
-        )
-        if ver_step is None:
-            errors.append(
-                "windows-cpp-release.yml: missing 'Resolve release version and mirror availability' step"
+        for job_id in ("build", "release"):
+            ver_step = _find_step(
+                data, job_id, "Resolve release version and mirror availability"
             )
-        else:
-            env = ver_step.get("env") or {}
-            run_script = str(ver_step.get("run") or "")
-            if env.get("RELEASE_INPUT_VERSION") != "${{ inputs.version }}":
+            if ver_step is None:
                 errors.append(
-                    "windows-cpp-release.yml: version step must bind RELEASE_INPUT_VERSION via env"
+                    f"windows-cpp-release.yml [{job_id}]: missing 'Resolve release version and mirror availability' step"
                 )
-            if env.get("RELEASE_REF_NAME") != "${{ github.ref_name }}":
-                errors.append(
-                    "windows-cpp-release.yml: version step must bind RELEASE_REF_NAME via env"
-                )
-            if r"\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z" not in run_script:
-                errors.append(
-                    "windows-cpp-release.yml: version step must validate input version with \\A...\\z regex"
-                )
-            if r"\Av\d+\.\d+\.\d+(-rc[1-9]\d*)?\z" not in run_script:
-                errors.append(
-                    "windows-cpp-release.yml: version step must validate tag ref with \\Av...\\z regex"
-                )
+            else:
+                env = ver_step.get("env") or {}
+                run_script = str(ver_step.get("run") or "")
+                if env.get("RELEASE_INPUT_VERSION") != "${{ inputs.version }}":
+                    errors.append(
+                        f"windows-cpp-release.yml [{job_id}]: version step must bind RELEASE_INPUT_VERSION via env"
+                    )
+                if env.get("RELEASE_REF_NAME") != "${{ github.ref_name }}":
+                    errors.append(
+                        f"windows-cpp-release.yml [{job_id}]: version step must bind RELEASE_REF_NAME via env"
+                    )
+                if r"\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z" not in run_script:
+                    errors.append(
+                        f"windows-cpp-release.yml [{job_id}]: version step must validate input version with \\A...\\z regex"
+                    )
+                if r"\Av\d+\.\d+\.\d+(-rc[1-9]\d*)?\z" not in run_script:
+                    errors.append(
+                        f"windows-cpp-release.yml [{job_id}]: version step must validate tag ref with \\Av...\\z regex"
+                    )
 
         for step_name in (
             "Create or refresh GitHub draft release and upload public assets",
@@ -596,20 +597,141 @@ def verify_workflow_ctest_coverage(
     return errors
 
 
-def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
+def validate_mirror_workflow_permissions(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Audit `publish-release-mirrors.yml` so `contents: write` is isolated from mirror secret steps."""
+    if workflow_name != "publish-release-mirrors.yml":
+        return []
+
+    findings: list[str] = []
+    top_perms = data.get("permissions")
+    if isinstance(top_perms, dict) and top_perms.get("contents") == "write":
+        findings.append(
+            "publish-release-mirrors.yml: top-level permissions must not grant `contents: write`"
+        )
+
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return findings
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        perms = job.get("permissions") or {}
+        if not isinstance(perms, dict) or perms.get("contents") != "write":
+            continue
+        steps = job.get("steps") or []
+        uses_mirror_secrets = False
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            env = step.get("env") or {}
+            run_script = str(step.get("run") or "")
+            if (
+                (isinstance(env, dict) and ("GITEE_TOKEN" in env or "GITCODE_TOKEN" in env))
+                or "publish_release_channels.py" in run_script
+            ):
+                uses_mirror_secrets = True
+                break
+        if uses_mirror_secrets:
+            findings.append(
+                f"publish-release-mirrors.yml [{job_id}]: job mixes `permissions.contents: write` "
+                "with external mirror publishing (GITEE_TOKEN/GITCODE_TOKEN); isolate `contents: write` "
+                "to a dedicated GitHub release publish job"
+            )
+    return findings
+
+
+def validate_slsa_manifest_coverage(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Audit `windows-cpp-release.yml` SLSA provenance subject-path for SHA-256 manifest coverage."""
+    if workflow_name != "windows-cpp-release.yml":
+        return []
+
+    findings: list[str] = []
+    jobs = data.get("jobs") or {}
+    build_job = jobs.get("build") if isinstance(jobs, dict) else None
+    if not isinstance(build_job, dict):
+        return findings
+
+    attest_steps = [
+        step
+        for step in (build_job.get("steps") or [])
+        if isinstance(step, dict)
+        and str(step.get("uses") or "").startswith("actions/attest-build-provenance@")
+    ]
+    if not attest_steps:
+        return findings
+
+    subject_path = str((attest_steps[0].get("with") or {}).get("subject-path") or "")
+    has_manifest_glob = any(
+        pat in subject_path
+        for pat in (
+            "publish/public-release/*-SHA256.txt",
+            "publish/public-release/*.txt",
+        )
+    )
+    if not has_manifest_glob:
+        findings.append(
+            "windows-cpp-release.yml [build]: attest-build-provenance subject-path does not cover "
+            "SHA-256 manifests (`publish/public-release/*-SHA256.txt`)"
+        )
+    return findings
+
+
+def validate_release_toolchain_pinning(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Audit `windows-cpp-release.yml` for unpinned runner-preinstalled toolchains (Inno Setup / 7-Zip)."""
+    if workflow_name != "windows-cpp-release.yml":
+        return []
+
+    findings: list[str] = []
+    prep_step = _find_step(data, "build", "Prepare Inno Setup 6/7 and 7-Zip")
+    if prep_step is None:
+        return findings
+
+    prep_run = str(prep_step.get("run") or "")
+    if re.search(r"Program Files \(x86\)\\Inno Setup\s*6\\ISCC\.exe", prep_run, re.IGNORECASE):
+        findings.append(
+            "windows-cpp-release.yml [Prepare Inno Setup 6/7 and 7-Zip]: prefers unpinned runner-preinstalled "
+            "Inno Setup 6 (`C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe`) over SHA-256-verified Inno Setup 7.1.0"
+        )
+
+    uses_preinstalled_7z = bool(
+        re.search(r"Get-Command\s+7z\.exe|Program Files\\7-Zip\\7z\.exe", prep_run, re.IGNORECASE)
+    )
+    verifies_7z_hash = bool(
+        re.search(r"Get-FileHash[^\n]*7z|7z[^\n]*Get-FileHash", prep_run, re.IGNORECASE)
+    )
+    if uses_preinstalled_7z and not verifies_7z_hash:
+        findings.append(
+            "windows-cpp-release.yml [Prepare Inno Setup 6/7 and 7-Zip]: uses unpinned runner-preinstalled "
+            "`7z.exe` without version pinning or SHA-256 verification"
+        )
+    return findings
+
+
+def run_audit(
+    repo_root: Path, *, strict_supply_chain: bool = False
+) -> tuple[bool, list[str], list[str]]:
+    """Run all hard gates and supply-chain audits, returning `(passed, errors, warnings)`."""
     errors: list[str] = []
+    warnings: list[str] = []
     workflows_dir = repo_root / ".github" / "workflows"
     cmake_path = repo_root / "Cpp" / "island-core" / "CMakeLists.txt"
 
     if not workflows_dir.is_dir():
-        return False, [f"Missing workflows directory: {workflows_dir}"]
+        return False, [f"Missing workflows directory: {workflows_dir}"], []
     if not cmake_path.is_file():
-        return False, [f"Missing CMakeLists.txt: {cmake_path}"]
+        return False, [f"Missing CMakeLists.txt: {cmake_path}"], []
 
     cmake_info = parse_cmake_ctest_targets(cmake_path.read_text(encoding="utf-8"))
     workflow_files = sorted(workflows_dir.glob("*.yml"))
     if not workflow_files:
-        return False, [f"No workflow YAML files found in {workflows_dir}"]
+        return False, [f"No workflow YAML files found in {workflows_dir}"], []
 
     for wf_path in workflow_files:
         try:
@@ -626,7 +748,23 @@ def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
         errors.extend(verify_workflow_script_references(wf_path.name, data, repo_root))
         errors.extend(verify_workflow_ctest_coverage(wf_path.name, data, cmake_info))
 
-    return (len(errors) == 0), errors
+        supply_chain_findings: list[str] = []
+        supply_chain_findings.extend(validate_mirror_workflow_permissions(wf_path.name, data))
+        supply_chain_findings.extend(validate_slsa_manifest_coverage(wf_path.name, data))
+        supply_chain_findings.extend(validate_release_toolchain_pinning(wf_path.name, data))
+        if strict_supply_chain:
+            errors.extend(supply_chain_findings)
+        else:
+            warnings.extend(supply_chain_findings)
+
+    return (len(errors) == 0), errors, warnings
+
+
+def run_all_checks(
+    repo_root: Path, *, strict_supply_chain: bool = False
+) -> tuple[bool, list[str]]:
+    passed, errors, _ = run_audit(repo_root, strict_supply_chain=strict_supply_chain)
+    return passed, errors
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -640,8 +778,19 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(__file__).resolve().parent.parent,
         help="Repository root path (defaults to parent of tools/).",
     )
+    parser.add_argument(
+        "--strict-supply-chain",
+        action="store_true",
+        help="Treat supply-chain & least-privilege audit findings as hard failures instead of warnings.",
+    )
     args = parser.parse_args(argv)
-    passed, errors = run_all_checks(args.repo_root.resolve())
+    passed, errors, warnings = run_audit(
+        args.repo_root.resolve(), strict_supply_chain=args.strict_supply_chain
+    )
+    if warnings:
+        print(f"Supply-chain & least-privilege audit warnings ({len(warnings)}):")
+        for warn in warnings:
+            print(f"  [SUPPLY-CHAIN WARN] {warn}")
     if passed:
         print("Release workflow security & CTest coverage gate: PASS")
         return 0
