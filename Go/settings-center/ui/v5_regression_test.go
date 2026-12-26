@@ -126,6 +126,7 @@ func TestOverviewMusicRetainsSharedFrameWithoutStandaloneTab(t *testing.T) {
 	}
 	frame := a.lyricFrame()
 	frame["currentLine"], frame["currentLineIndex"] = "下一句歌词", float64(5)
+	a.Refresh()
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()

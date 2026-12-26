@@ -109,6 +109,9 @@ func (a *App) requestRebuild() {
 	if a == nil {
 		return
 	}
+	if deckDragging || a.overview.dragging != "" || a.overview.pressed != "" {
+		return
+	}
 	st := a.signals()
 	if st.building {
 		return
@@ -152,7 +155,10 @@ func insetShadowAttr(x, y, blur float32, col s.Color) s.Attr {
 // requestAnimFrame schedules a single next-frame rebuild via MyGo v1.0's ui.OnFrame.
 func requestAnimFrame(fn func()) {
 	if fn == nil {
-		return
+		if currentBuildApp == nil {
+			return
+		}
+		fn = currentBuildApp.requestRebuild
 	}
 	ui.OnFrame(func(ui.Frame) bool {
 		fn()

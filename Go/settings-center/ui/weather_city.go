@@ -164,7 +164,12 @@ func (a *App) cityPromptView() {
 		dh += 20
 	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, func() {
+		if !draft.saving {
+			a.cityPrompt = nil
+		}
+		a.requestRebuild()
+	}, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(s.Background(AlphaCol(0, .32)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -219,7 +224,12 @@ func (a *App) cityPromptView() {
 				label60(draft.error, 24, statusY, 12, t.red, 400, dw-48)
 			}
 			rule60(&t, 24, dh-61, dw-48)
-			Button60(&t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, func() { open = false })
+			Button60(&t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, func() {
+				if !draft.saving {
+					open = false
+					a.cityPrompt = nil
+				}
+			})
 			label := "保存城市"
 			kind := 0
 			if draft.saving {

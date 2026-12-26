@@ -46,7 +46,10 @@ func (a *App) sponsorDialogView(w, h float32) {
 	bitmaps := sponsorBitmaps()
 
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, func() {
+		a.showSponsorDialog = false
+		a.requestRebuild()
+	}, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(s.Background(AlphaCol(0, 0.42)))
 		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
@@ -58,7 +61,10 @@ func (a *App) sponsorDialogView(w, h float32) {
 		panel.Children(func() {
 			// 顶栏标题与关闭按钮
 			nsLabel("赞助支持点屿", 24, 20, dw-90, 19, 700, Col(tk.textPrimary))
-			IconButton(p, "关闭赞助窗口", dw-58, 14, 38, 38, "close", false, true, func() { open = false })
+			IconButton(p, "关闭赞助窗口", dw-58, 14, 38, 38, "close", false, true, func() {
+				open = false
+				a.showSponsorDialog = false
+			})
 
 			// 醒目备注提示条
 			noticeW := dw - 48
@@ -135,6 +141,7 @@ func (a *App) sponsorDialogView(w, h float32) {
 			// 底部确认按钮
 			neoSwissButton(tk, "关闭赞助支持", dw-124, dh-50, 100, 34, "关闭", false, true, func() {
 				open = false
+				a.showSponsorDialog = false
 			})
 		})
 	})
