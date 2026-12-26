@@ -44,6 +44,7 @@ type State struct {
 	ProcessID       uint32
 	Settings        map[string]any
 	Raw             map[string]any
+	RawJSON         []byte
 	Err             string
 	ConnError       *diagnostics.ConnErrorInfo
 	Exited          bool   // The connected native process exited; its UI host must stop too.
@@ -104,30 +105,50 @@ func openPipeOverlapped(name string) (*os.File, error) {
 	return os.NewFile(uintptr(h), name), nil
 }
 
+// dialPipe opens one overlapped named-pipe connection within the 2s connect deadline.
+func dialPipe() (PipeConn, error) {
+	name := `\\.\pipe\` + pipeName()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if waitNamedPipe(name, 100) {
+			f, err := openPipeOverlapped(name)
+			if err == nil {
+				return f, nil
+			}
+			// Errors other than the transient busy set (2/231/535) are fatal.
+			if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) &&
+				!errors.Is(err, windows.ERROR_PIPE_BUSY) &&
+				!errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
+				return nil, err
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("灵动岛未连接，请先启动主程序。")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+var defaultClient = NewPersistentClient(PersistentClientConfig{
+	Dial:        dialPipe,
+	PipeKey:     pipeName,
+	ReadTimeout: func() time.Duration { return pipeReadTimeout },
+	RetryDelay:  120 * time.Millisecond,
+	MaxBackoff:  500 * time.Millisecond,
+})
+
+// requestResp performs one pipe round trip via the shared persistent client.
+func requestResp(command string, value any) (Response, error) {
+	return defaultClient.Do(command, value)
+}
+
 // request performs one pipe round trip with the Rust client's retry rules.
 func request(command string, value any) (map[string]any, error) {
-	readonly := command == "state"
-	attempts := 2
-	if readonly {
-		attempts = 4
+	resp, err := requestResp(command, value)
+	if err != nil {
+		return nil, err
 	}
-	var last error
-	for round := 0; round < attempts; round++ {
-		if round > 0 {
-			time.Sleep(120 * time.Millisecond)
-		}
-		out, delivered, err := tryPipe(command, value)
-		if err == nil {
-			return out, nil
-		}
-		last = err
-		// A failed write means nothing was delivered: retrying even a mutation is safe.
-		// After delivery only read-only commands may retry.
-		if delivered && !readonly {
-			return nil, err
-		}
-	}
-	return nil, last
+	return resp.Map, nil
 }
 
 // tryPipe connects, writes one request line and reads one reply line. delivered
@@ -539,6 +560,7 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 	pid := decode(initial).ProcessID
 	syncOwnerHandle(pid)
 	var previous map[string]any
+	var previousRaw []byte
 	lastError := ""
 	lastVersion := decode(initial).Version
 
@@ -615,7 +637,7 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 		if ctrl.isClosed() {
 			return
 		}
-		state, err := request("state", nil)
+		stateResp, err := requestResp("state", nil)
 		if ctrl.isClosed() {
 			return
 		}
@@ -634,7 +656,8 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 			}
 			lastError = err.Error()
 		} else {
-			s := decode(state)
+			state := stateResp.Map
+			s := decodeWithRaw(state, stateResp.RawJSON)
 			if pid != 0 && s.ProcessID != pid {
 				sendState(out, ctrl, &State{Exited: true})
 				return
@@ -654,12 +677,20 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 			mm, _ := state["moduleManagement"].(map[string]any)
 			PumpTrace("state ok pid=%d phase=%v", pid, mm["phase"])
 			delay = PollIntervalForContext(state, ctx)
-			if lastError != "" || !sameSnapshot(previous, state) {
+			unchanged := false
+			if lastError == "" {
+				if rawSame, ok := SameSnapshotRaw(previousRaw, stateResp.RawJSON); ok {
+					unchanged = rawSame
+				} else {
+					unchanged = sameSnapshot(previous, state)
+				}
+			}
+			if lastError != "" || !unchanged {
 				if !sendState(out, ctrl, s) {
 					return
 				}
 			}
-			previous, lastError = state, ""
+			previous, previousRaw, lastError = state, stateResp.RawJSON, ""
 		}
 		// Lyric frames, commands, mode transitions, and owner process exit wake
 		// immediately via WaitForMultipleObjects without per-tick OpenProcess.
@@ -704,7 +735,11 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 }
 
 func decode(raw map[string]any) *State {
-	s := &State{Raw: raw, Settings: map[string]any{}}
+	return decodeWithRaw(raw, nil)
+}
+
+func decodeWithRaw(raw map[string]any, rawJSON []byte) *State {
+	s := &State{Raw: raw, RawJSON: rawJSON, Settings: map[string]any{}}
 	if v, ok := raw["version"].(string); ok {
 		s.Version = v
 	}
@@ -752,11 +787,31 @@ func processAlive(pid uint32) bool {
 	return event == uint32(windows.WAIT_TIMEOUT)
 }
 
-// Request exposes a one-shot command for callers outside the worker loop.
-var commandMu sync.Mutex
-
+// Request exposes a command for callers outside the worker loop, sharing the
+// persistent pipe connection and in-flight state deduplication.
 func Request(command string, value any) (map[string]any, error) {
-	commandMu.Lock()
-	defer commandMu.Unlock()
 	return request(command, value)
+}
+
+// Parsed snapshots are immutable. Only the unused render counter is excluded;
+// lyrics, commands, errors, settings and pending navigation always participate.
+func sameSnapshot(previous, next map[string]any) bool {
+	return sameSnapshotMap(previous, next)
+}
+
+func pollInterval(state map[string]any) time.Duration {
+	if state["foregroundFullscreen"] == true {
+		return 500 * time.Millisecond
+	}
+	if playing, _ := state["isPlaying"].(bool); playing {
+		return 90 * time.Millisecond
+	}
+	if timers, ok := state["timers"].([]any); ok {
+		for _, raw := range timers {
+			if item, ok := raw.(map[string]any); ok && item["running"] == true {
+				return 150 * time.Millisecond
+			}
+		}
+	}
+	return 600 * time.Millisecond
 }

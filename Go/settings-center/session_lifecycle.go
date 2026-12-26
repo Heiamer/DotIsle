@@ -106,11 +106,17 @@ type localAPILifecycle struct {
 	startFn func() (localAPIService, error)
 }
 
-func (l *localAPILifecycle) Publish(snapshot map[string]any, onStarted func()) (bool, error) {
+// localAPIRawPublisher is an optional fast path implemented by *localapi.Server
+// to publish already-serialized JSON bytes without cloning or re-marshaling.
+type localAPIRawPublisher interface {
+	PublishRaw(raw []byte)
+}
+
+func (l *localAPILifecycle) ensureStarted(onStarted func()) (localAPIService, bool, error) {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
-		return false, nil
+		return nil, false, nil
 	}
 	service := l.service
 	startFn := l.startFn
@@ -118,17 +124,17 @@ func (l *localAPILifecycle) Publish(snapshot map[string]any, onStarted func()) (
 
 	if service == nil {
 		if startFn == nil {
-			return false, nil
+			return nil, false, nil
 		}
 		started, err := startFn()
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
 		l.mu.Lock()
 		if l.closed {
 			l.mu.Unlock()
 			started.Close()
-			return false, nil
+			return nil, false, nil
 		}
 		if l.service == nil {
 			l.service = started
@@ -143,7 +149,30 @@ func (l *localAPILifecycle) Publish(snapshot map[string]any, onStarted func()) (
 			onStarted()
 		}
 	}
+	return service, true, nil
+}
+
+func (l *localAPILifecycle) Publish(snapshot map[string]any, onStarted func()) (bool, error) {
+	service, ok, err := l.ensureStarted(onStarted)
+	if !ok || err != nil {
+		return ok, err
+	}
 	service.Publish(snapshot)
+	return true, nil
+}
+
+func (l *localAPILifecycle) PublishRaw(raw []byte, fallback map[string]any, onStarted func()) (bool, error) {
+	service, ok, err := l.ensureStarted(onStarted)
+	if !ok || err != nil {
+		return ok, err
+	}
+	if len(raw) > 0 {
+		if fast, hasRaw := service.(localAPIRawPublisher); hasRaw {
+			fast.PublishRaw(raw)
+			return true, nil
+		}
+	}
+	service.Publish(cloneSnapshot(fallback))
 	return true, nil
 }
 

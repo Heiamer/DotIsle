@@ -147,7 +147,7 @@ func main() {
 	closeAPI := apiLifecycle.Close
 	// Start only once the native state pump has identified the owning instance.
 	publishAPI := func(state *island.State) {
-		if _, err := apiLifecycle.Publish(cloneSnapshot(state.Raw), func() {
+		if _, err := apiLifecycle.PublishRaw(state.RawJSON, state.Raw, func() {
 			center.allowIdleExit = false
 		}); err != nil {
 			log.Printf("local API: %v", err)
