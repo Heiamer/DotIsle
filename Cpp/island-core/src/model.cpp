@@ -4,6 +4,7 @@
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
+#include "pipe_framing.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
 #include "usb_system_win32.h"
@@ -1547,6 +1548,7 @@ bool Model::reloadSettings(Text* outError) {
         const bool clipExcludeSensitive = safeB(L"ClipboardExcludeSensitive", true);
         if (!directory.empty()) {
             clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+            updater.reloadPersistedState();
         } else {
             clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive);
         }
@@ -3641,14 +3643,15 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         std::filesystem::path dest;
         auto destStr = field(value, L"path");
         if (!destStr.empty()) dest = Path(destStr);
-        backup::ExportOptions opts;
+        std::optional<bool> includeClipboard;
         if (auto ic = value.TryLookup(L"includeClipboard"); ic && ic.ValueType()==JsonValueType::Boolean) {
-            opts.includeClipboard = ic.GetBoolean();
+            includeClipboard = ic.GetBoolean();
         }
-        opts.includeClipboardImages = opts.includeClipboard;
+        std::optional<bool> includeClipboardImages;
         if (auto ici = value.TryLookup(L"includeClipboardImages"); ici && ici.ValueType()==JsonValueType::Boolean) {
-            opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
+            includeClipboardImages = ici.GetBoolean();
         }
+        const backup::ExportOptions opts = backup::resolveExportOptions(includeClipboard, includeClipboardImages);
         backup::JsonValue currentJson;
         const std::string configUtf8 = winrt::to_string(config.Stringify());
         const backup::JsonValue* overridePtr = nullptr;
@@ -3831,22 +3834,29 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"message",str(res.message));
         return;
     } else if (command==L"historyOpen") {
-        auto id = field(value,L"id");
-        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) {
-            id = Text(payload.GetString());
+        pipe_framing::HistoryOpenRequest req{
+            wideToUtf8Model(field(value, L"id")),
+            wideToUtf8Model(field(value, L"sourceId")),
+            wideToUtf8Model(field(value, L"appId")),
+        };
+        std::string legacyId;
+        if (payload && payload.ValueType()==JsonValueType::String) {
+            legacyId = wideToUtf8Model(Text(payload.GetString()));
         }
-        auto source = field(value,L"sourceId");
-        if (source.empty()) source = field(value,L"appId");
-        if (source.empty() && !id.empty()) {
-            for (auto item : notifications.history.items) {
-                auto obj = item.GetObject();
-                if (field(obj,L"id")==id) {
-                    source = field(obj,L"sourceId");
-                    if (source.empty()) source = field(obj,L"appId");
-                    break;
+        const std::string resolvedUtf8 = pipe_framing::resolveHistoryOpenSource(
+            req, legacyId, [&](std::string_view lookupIdUtf8) -> std::string {
+                const Text lookupId = utf8ToWideModel(lookupIdUtf8);
+                for (auto item : notifications.history.items) {
+                    auto obj = item.GetObject();
+                    if (field(obj, L"id") == lookupId) {
+                        Text found = field(obj, L"sourceId");
+                        if (found.empty()) found = field(obj, L"appId");
+                        return wideToUtf8Model(found);
+                    }
                 }
-            }
-        }
+                return {};
+            });
+        const Text source = utf8ToWideModel(resolvedUtf8);
         require(!source.empty(),L"未找到可打开的来源应用");
         if (testPipe()) {
             response.SetNamedValue(L"activated",flag(false));

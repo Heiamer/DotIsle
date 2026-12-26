@@ -116,10 +116,45 @@ UpdaterService::~UpdaterService() {
 }
 
 void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged, std::wstring endpoint) {
-    std::scoped_lock lock(mu);
-    dataDir = dir;
-    if (endpoint.starts_with(L"http://127.0.0.1:")) testEndpoint = std::move(endpoint);
-    onChanged = std::move(onStateChanged);
+    {
+        std::scoped_lock lock(mu);
+        dataDir = dir;
+        if (endpoint.starts_with(L"http://127.0.0.1:")) testEndpoint = std::move(endpoint);
+        onChanged = std::move(onStateChanged);
+    }
+    reloadPersistedState();
+}
+
+bool UpdaterService::reloadPersistedState() {
+    bool changed = false;
+    bool ok = true;
+    {
+        // Serialize the bounded state-file read with skip/unskip and phase changes.
+        std::scoped_lock lock(mu);
+        const auto loaded = updater_core::loadPersistedUpdaterState(dataDir);
+        ok = loaded.status != updater_core::PersistedStateStatus::Corrupted;
+        const auto& next = loaded.skippedVersion;
+        changed = st.skippedVersion != next || persistedStateError != loaded.errorMessage;
+        persistedStateError = loaded.errorMessage;
+        st.skippedVersion = next;
+        const bool matches = !next.empty() && st.version == next;
+        if (st.phase == L"available" && matches) {
+            st.phase = L"skipped";
+            st.message = L"已跳过此次更新 v" + next;
+            changed = true;
+        } else if (st.phase == L"skipped" && !matches) {
+            if (!st.packageUrl.empty() && isNewerVersion(st.version, kCurrentVersion)) {
+                st.phase = L"available";
+                st.message = L"发现新版本 v" + st.version + L"（来源：" + st.source + L"）";
+            } else {
+                st.phase = L"idle";
+                st.message = L"检查此渠道可用的新版本";
+            }
+            changed = true;
+        }
+    }
+    if (changed) notify();
+    return ok;
 }
 
 void UpdaterService::notify() {
@@ -143,6 +178,7 @@ Object UpdaterService::snapshot() const {
     o.SetNamedValue(L"phase", str(st.phase));
     o.SetNamedValue(L"version", str(st.version));
     o.SetNamedValue(L"skippedVersion", str(st.skippedVersion));
+    o.SetNamedValue(L"persistenceError", str(persistedStateError));
     o.SetNamedValue(L"channel", str(st.channel));
     o.SetNamedValue(L"source", str(st.source));
     o.SetNamedValue(L"message", str(st.message));
@@ -251,7 +287,9 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
 
     {
         std::scoped_lock lock(mu);
+        std::wstring preservedSkipped = st.skippedVersion;
         st = State{};
+        st.skippedVersion = std::move(preservedSkipped);
         st.phase = L"checking";
         st.channel = channel;
         st.source = source;
@@ -303,14 +341,19 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
                 st.releaseNotes = found.notes;
                 st.message = L"当前已是最新版本 v" + std::wstring(kCurrentVersion);
             } else {
-                st.phase = L"available";
                 st.version = found.version;
                 st.source = found.source;
                 st.releaseNotes = found.notes;
                 st.packageUrl = found.packageUrl;
                 st.shaUrl = found.shaUrl;
                 st.packageName = found.packageName;
-                st.message = L"发现新版本 v" + found.version + L"（来源：" + found.source + L"）";
+                if (!st.skippedVersion.empty() && st.skippedVersion == found.version) {
+                    st.phase = L"skipped";
+                    st.message = L"已跳过此次更新 v" + found.version;
+                } else {
+                    st.phase = L"available";
+                    st.message = L"发现新版本 v" + found.version + L"（来源：" + found.source + L"）";
+                }
             }
         }
         notify();
@@ -474,13 +517,26 @@ void UpdaterService::cancel() {
 }
 
 bool UpdaterService::skip(std::wstring version) {
+    std::wstring target;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
             return false;
         }
-        std::wstring target = version.empty() ? st.version : sanitizeSemverVersion(version);
-        if (target.empty()) target = st.version;
+        if (version.empty()) {
+            target = sanitizeSemverVersion(st.version);
+        } else {
+            target = sanitizeSemverVersion(version);
+        }
+        if (target.empty()) {
+            return false;
+        }
+        // Revalidate on each attempt: a temporary write failure must not lock out retries.
+        if (!dataDir.empty() && !updater_core::savePersistedUpdaterState(dataDir, target, persistedStateError)) {
+            stateRev.fetch_add(1, std::memory_order_release);
+            return false;
+        }
+        persistedStateError.clear();
         st.skippedVersion = target;
         st.phase = L"skipped";
         st.message = L"已跳过此次更新 v" + target;
@@ -495,6 +551,12 @@ bool UpdaterService::unskip() {
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
             return false;
         }
+        // Revalidate on each attempt: a temporary write failure must not lock out retries.
+        if (!dataDir.empty() && !updater_core::savePersistedUpdaterState(dataDir, L"", persistedStateError)) {
+            stateRev.fetch_add(1, std::memory_order_release);
+            return false;
+        }
+        persistedStateError.clear();
         st.skippedVersion.clear();
         if (st.phase == L"skipped") {
             if (!st.packageUrl.empty() && isNewerVersion(st.version, kCurrentVersion)) {
