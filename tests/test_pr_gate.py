@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -517,6 +518,613 @@ new file mode 100644
             repo_root=REPO_ROOT,
         )
         self.assertTrue(report.passed, msg=str(report.to_dict()))
+
+    def test_rejects_multiline_empty_exception_handlers_and_allows_real_handling(self) -> None:
+        bad_diff = """diff --git a/Cpp/island-core/src/helper.cpp b/Cpp/island-core/src/helper.cpp
+new file mode 100644
+--- /dev/null
++++ b/Cpp/island-core/src/helper.cpp
+@@ -0,0 +1,10 @@
++void risky() {
++    try {
++        work();
++    } catch (...) {
++    }
++    try {
++        work2();
++    } catch (const std::exception&) {
++        // ignore
++    }
++}
+diff --git a/tests/verify_multiline_exc.py b/tests/verify_multiline_exc.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_multiline_exc.py
+@@ -0,0 +1,11 @@
++try:
++    step_a()
++except Exception:
++    pass
++try:
++    step_b()
++except OSError:
++    # ignore
++    continue
++try:
++    step_c()
++except ValueError:
++    ...
+"""
+        bad_body = _replace_claimed_files(
+            "- `Cpp/island-core/src/helper.cpp`\n- `tests/verify_multiline_exc.py`"
+        )
+        bad_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=bad_body,
+            changed_files=["Cpp/island-core/src/helper.cpp", "tests/verify_multiline_exc.py"],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(bad_report.passed)
+        scan = bad_report.checks[2]
+        self.assertFalse(scan.passed)
+        joined = "\n".join(scan.details)
+        self.assertIn("Cpp/island-core/src/helper.cpp:4", joined)
+        self.assertIn("Cpp/island-core/src/helper.cpp:8", joined)
+        self.assertIn("tests/verify_multiline_exc.py:3", joined)
+        self.assertIn("tests/verify_multiline_exc.py:7", joined)
+        self.assertIn("tests/verify_multiline_exc.py:12", joined)
+
+        good_diff = """diff --git a/Cpp/island-core/src/helper.cpp b/Cpp/island-core/src/helper.cpp
+new file mode 100644
+--- /dev/null
++++ b/Cpp/island-core/src/helper.cpp
+@@ -0,0 +1,6 @@
++void safe_work() {
++    try {
++        work();
++    } catch (const std::exception& e) {
++        log_error(e.what());
++    }
++}
+diff --git a/tests/verify_multiline_exc.py b/tests/verify_multiline_exc.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_multiline_exc.py
+@@ -0,0 +1,5 @@
++try:
++    step_a()
++except OSError as exc:
++    errors.append(str(exc))
++    return False
+"""
+        good_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=bad_body,
+            changed_files=["Cpp/island-core/src/helper.cpp", "tests/verify_multiline_exc.py"],
+            diff_text=good_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(good_report.passed, msg=str(good_report.to_dict()))
+
+    def test_rejects_powershell_and_multiline_force_kill_in_verification_scripts(self) -> None:
+        bad_diff = """diff --git a/tests/run_bad_verify.ps1 b/tests/run_bad_verify.ps1
+new file mode 100644
+--- /dev/null
++++ b/tests/run_bad_verify.ps1
+@@ -0,0 +1,6 @@
++Stop-Process -Name LyricIsland -Force
++spps -Name LyricIsland -Fo
++taskkill.exe /IM LyricIsland.exe /F
++Stop-Process -Name LyricIsland `
++    -Force
+diff --git a/tests/verify_split_kill.py b/tests/verify_split_kill.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_split_kill.py
+@@ -0,0 +1,6 @@
++import subprocess
++subprocess.run([
++    "taskkill",
++    "/F",
++    "/IM", "LyricIsland.exe",
++])
+"""
+        body = _replace_claimed_files("- `tests/run_bad_verify.ps1`\n- `tests/verify_split_kill.py`")
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=["tests/run_bad_verify.ps1", "tests/verify_split_kill.py"],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        scan = report.checks[2]
+        self.assertFalse(scan.passed)
+        joined = "\n".join(scan.details)
+        self.assertIn("tests/run_bad_verify.ps1:1", joined)
+        self.assertIn("tests/run_bad_verify.ps1:2", joined)
+        self.assertIn("tests/run_bad_verify.ps1:3", joined)
+        self.assertIn("tests/run_bad_verify.ps1:4", joined)
+        self.assertIn("tests/verify_split_kill.py:3", joined)
+
+        # 正向：优雅退出（不带 -Force / /F）应正常放行
+        graceful_diff = """diff --git a/tests/run_ok_verify.ps1 b/tests/run_ok_verify.ps1
+new file mode 100644
+--- /dev/null
++++ b/tests/run_ok_verify.ps1
+@@ -0,0 +1,2 @@
++Write-Host "Running graceful verification"
++Stop-Process -Name LyricIsland -ErrorAction SilentlyContinue
+"""
+        ok_body = _replace_claimed_files("- `tests/run_ok_verify.ps1`")
+        ok_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=ok_body,
+            changed_files=["tests/run_ok_verify.ps1"],
+            diff_text=graceful_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(ok_report.passed, msg=str(ok_report.to_dict()))
+
+    def test_rejects_workflow_weakening_across_ci_and_release_workflows_with_zero_repo_false_positives(self) -> None:
+        bad_diff = """diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -60,0 +61,2 @@
++      - name: Weaken lint
++        continue-on-error: true
+diff --git a/.github/workflows/windows-cpp-release.yml b/.github/workflows/windows-cpp-release.yml
+--- a/.github/workflows/windows-cpp-release.yml
++++ b/.github/workflows/windows-cpp-release.yml
+@@ -265,0 +266,2 @@
++      - name: Skip E2E
++        if: false
+diff --git a/.github/workflows/publish-release-mirrors.yml b/.github/workflows/publish-release-mirrors.yml
+--- a/.github/workflows/publish-release-mirrors.yml
++++ b/.github/workflows/publish-release-mirrors.yml
+@@ -80,0 +81,2 @@
++        run: python build/publish_release_channels.py || true
+"""
+        body = _replace_claimed_files(
+            "- `.github/workflows/ci.yml`\n"
+            "- `.github/workflows/windows-cpp-release.yml`\n"
+            "- `.github/workflows/publish-release-mirrors.yml`"
+        )
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=[
+                ".github/workflows/ci.yml",
+                ".github/workflows/windows-cpp-release.yml",
+                ".github/workflows/publish-release-mirrors.yml",
+            ],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        redline = report.checks[3]
+        self.assertFalse(redline.passed)
+        joined = "\n".join(redline.details)
+        self.assertIn(".github/workflows/ci.yml", joined)
+        self.assertIn("continue-on-error", joined)
+        self.assertIn(".github/workflows/windows-cpp-release.yml", joined)
+        self.assertIn("if: false", joined)
+        self.assertIn(".github/workflows/publish-release-mirrors.yml", joined)
+        self.assertIn("|| true", joined)
+
+        # 核实当前仓库全部工作流及模板零误报
+        wf_files = sorted(
+            list((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+            + list((REPO_ROOT / "tools" / "ci-templates").glob("*.yml"))
+        )
+        self.assertGreaterEqual(len(wf_files), 4)
+        for wf_file in wf_files:
+            rel = wf_file.relative_to(REPO_ROOT).as_posix()
+            for lineno, line in enumerate(wf_file.read_text(encoding="utf-8").splitlines(), start=1):
+                for label, pattern in pr_gate.WORKFLOW_BYPASS_PATTERNS:
+                    self.assertIsNone(
+                        pattern.search(line),
+                        msg=f"现有工作流 {rel}:{lineno} 误触发 {label}: {line}",
+                    )
+
+
+class TestPrGateAdversarialRedTeam(unittest.TestCase):
+    """红队对抗性测试：覆盖静态变形绕过、PR/Diff 欺骗、红线路径混淆与 ReDoS/畸形输入鲁棒性。"""
+
+    def test_blocks_disguised_cpp_and_python_exception_swallowing_variants(self) -> None:
+        bad_diff = """diff --git a/Cpp/island-core/src/stealth.cpp b/Cpp/island-core/src/stealth.cpp
+new file mode 100644
+--- /dev/null
++++ b/Cpp/island-core/src/stealth.cpp
+@@ -0,0 +1,18 @@
++void disguised_swallow() {
++    try {
++        op1();
++    } catch (...) { (void)0; }
++    try {
++        op2();
++    } catch (...) { /* 注释 */ return; }
++    try {
++        op3();
++    } catch (const std::exception&) { ; }
++    try {
++        op4();
++    } catch (const std::exception& e) {
++        /* noop */
++        (void)e;
++        ;
++    }
++}
+diff --git a/tests/verify_stealth_exc.py b/tests/verify_stealth_exc.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_stealth_exc.py
+@@ -0,0 +1,20 @@
++try:
++    a()
++except Exception: _ = None
++try:
++    b()
++except BaseException: ...
++try:
++    c()
++except: "..."
++try:
++    d()
++except Exception:
++    "docstring mask"
++    _ = None
++try:
++    e()
++except ValueError:
++    # silent return
++    return
+"""
+        body = _replace_claimed_files(
+            "- `Cpp/island-core/src/stealth.cpp`\n- `tests/verify_stealth_exc.py`"
+        )
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=["Cpp/island-core/src/stealth.cpp", "tests/verify_stealth_exc.py"],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        scan = report.checks[2]
+        self.assertFalse(scan.passed)
+        joined = "\n".join(scan.details)
+        for expected in (
+            "Cpp/island-core/src/stealth.cpp:4",
+            "Cpp/island-core/src/stealth.cpp:7",
+            "Cpp/island-core/src/stealth.cpp:10",
+            "Cpp/island-core/src/stealth.cpp:13",
+            "tests/verify_stealth_exc.py:3",
+            "tests/verify_stealth_exc.py:6",
+            "tests/verify_stealth_exc.py:9",
+            "tests/verify_stealth_exc.py:12",
+            "tests/verify_stealth_exc.py:17",
+        ):
+            self.assertIn(expected, joined, msg=joined)
+
+    def test_benign_exception_handling_controls_not_falsely_flagged(self) -> None:
+        good_diff = """diff --git a/Cpp/island-core/src/clean_err.cpp b/Cpp/island-core/src/clean_err.cpp
+new file mode 100644
+--- /dev/null
++++ b/Cpp/island-core/src/clean_err.cpp
+@@ -0,0 +1,20 @@
++int proper_handling() {
++    try {
++        op1();
++    } catch (const std::exception& e) {
++        log_error(e.what());
++        return -1;
++    }
++    try {
++        op2();
++    } catch (...) {
++        throw;
++    }
++    try {
++        op3();
++    } catch (const std::runtime_error&) {
++        return 42;
++    }
++    return 0;
++}
+diff --git a/tests/verify_clean_exc.py b/tests/verify_clean_exc.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_clean_exc.py
+@@ -0,0 +1,14 @@
++def check_all():
++    try:
++        step1()
++    except OSError as exc:
++        "Documented error path"
++        errors.append(str(exc))
++        return False
++    try:
++        step2()
++    except ValueError:
++        raise
+"""
+        body = _replace_claimed_files(
+            "- `Cpp/island-core/src/clean_err.cpp`\n- `tests/verify_clean_exc.py`"
+        )
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=["Cpp/island-core/src/clean_err.cpp", "tests/verify_clean_exc.py"],
+            diff_text=good_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(report.passed, msg=str(report.to_dict()))
+
+    def test_blocks_force_kill_and_silent_exit_obfuscation_variants(self) -> None:
+        bad_diff = r"""diff --git a/tests/verify_kill_variants.py b/tests/verify_kill_variants.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_kill_variants.py
+@@ -0,0 +1,8 @@
++import os, subprocess
++os._exit(0)
++kernel32.TerminateProcess(handle, 1)
++subprocess.run(["cmd", "/c", "taskkill /IM LyricIsland.exe"])
++subprocess.run(r"cmd /c taskkill /IM LyricIsland.exe", shell=True)
++subprocess.run(r"C:\Windows\System32\TaskKill.EXE /F /PID 42", shell=True)
++subprocess.run("C:/Windows/System32/taskkill.exe -F /IM LyricIsland.exe", shell=True)
+diff --git a/tests/verify_ps_kill.ps1 b/tests/verify_ps_kill.ps1
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_ps_kill.ps1
+@@ -0,0 +1,4 @@
++Stop-Process -Name LyricIsland -Force:$true
++Microsoft.PowerShell.Management\Stop-Process -Id 100 -Fo
++Get-Process LyricIsland | ForEach-Object { $_.Kill() }
++cmd.exe /c "C:\Windows\System32\TaskKill.EXE /IM LyricIsland.exe"
+"""
+        body = _replace_claimed_files(
+            "- `tests/verify_kill_variants.py`\n- `tests/verify_ps_kill.ps1`"
+        )
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=["tests/verify_kill_variants.py", "tests/verify_ps_kill.ps1"],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        scan = report.checks[2]
+        self.assertFalse(scan.passed)
+        joined = "\n".join(scan.details)
+        for expected in (
+            "tests/verify_kill_variants.py:2",
+            "tests/verify_kill_variants.py:3",
+            "tests/verify_kill_variants.py:5",
+            "tests/verify_kill_variants.py:6",
+            "tests/verify_kill_variants.py:7",
+            "tests/verify_ps_kill.ps1:1",
+            "tests/verify_ps_kill.ps1:2",
+            "tests/verify_ps_kill.ps1:3",
+            "tests/verify_ps_kill.ps1:4",
+        ):
+            self.assertIn(expected, joined, msg=joined)
+
+    def test_blocks_workflow_weakening_obfuscation_variants(self) -> None:
+        bad_diff = """diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -10,0 +11,10 @@
++      - name: Bypass1
++        continue-on-error: ${{ true }}
++      - name: Bypass2
++        continue-on-error: "true"
++      - name: Bypass3
++        if: ${{ false }}
++      - name: Bypass4
++        if: 'false'
++      - name: Bypass5
++        run: |
++          set +e
++          pytest || :
++          pytest 2>/dev/null || exit 0
+"""
+        body = _replace_claimed_files("- `.github/workflows/ci.yml`")
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=[".github/workflows/ci.yml"],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        redline = report.checks[3]
+        self.assertFalse(redline.passed)
+        joined = "\n".join(redline.details)
+        for line_no in (12, 14, 16, 18, 21, 22, 23):
+            self.assertIn(f".github/workflows/ci.yml:{line_no}", joined, msg=joined)
+
+    def test_blocks_partial_commit_three_claimed_only_one_in_diff(self) -> None:
+        body = _replace_claimed_files(
+            "- `tools/alpha.py`\n- `tools/beta.py`\n- `tools/gamma.py`"
+        )
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=["tools/alpha.py"],
+            diff_text=CLEAN_DIFF,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        diff_check = report.checks[1]
+        self.assertFalse(diff_check.passed)
+        joined = "\n".join(diff_check.details)
+        self.assertIn("tools/beta.py", joined)
+        self.assertIn("tools/gamma.py", joined)
+
+    def test_blocks_redline_path_obfuscation_and_traversal(self) -> None:
+        obfuscated_paths = [
+            ("./.github/workflows/ci.yml", ".github/workflows/ci.yml"),
+            ("tools/../.github/workflows/ci.yml", ".github/workflows/ci.yml"),
+            (".github//workflows/ci.yml", ".github/workflows/ci.yml"),
+            ("Cpp/island-core/shaders/Crystal.HLSL", "crystal.hlsl"),
+            (r"Cpp\island-core\shaders\crystal.hlsl", "crystal.hlsl"),
+            ("Cpp/island-core/src/../shaders/crystal.hlsl", "crystal.hlsl"),
+        ]
+        for raw_path, expected_token in obfuscated_paths:
+            with self.subTest(raw_path=raw_path):
+                body = _replace_claimed_files("- `tools/helper.py`")
+                report = pr_gate.evaluate_pr_gate(
+                    pr_title=VALID_PR_TITLE,
+                    pr_body=body,
+                    changed_files=["tools/helper.py", raw_path],
+                    diff_text=CLEAN_DIFF,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertFalse(report.passed, msg=f"混淆红线路径必须被拦截: {raw_path}")
+                redline = report.checks[3]
+                self.assertFalse(redline.passed, msg=f"红线检查必须拦截: {raw_path}")
+                self.assertTrue(
+                    any(expected_token.lower() in d.lower() for d in redline.details),
+                    msg=str(redline.details),
+                )
+
+    def test_blocks_forged_or_inflated_test_reports(self) -> None:
+        # 1. Markdown 加粗绕过 + 0 用例宣称
+        zero_body = VALID_PR_BODY.replace(
+            "统计汇总：总计 24 项，通过 24 项，失败 0 项。",
+            "统计汇总：**总计 0 项**，**通过 0 项**，**失败 0 项**。",
+        )
+        rep_zero = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=zero_body,
+            changed_files=["tools/pr_gate.py", "tests/test_pr_gate.py", ".github/PULL_REQUEST_TEMPLATE.md"],
+            diff_text=CLEAN_DIFF,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(rep_zero.passed)
+        self.assertTrue(any("0 用例" in d for d in rep_zero.checks[0].details))
+
+        # 2. 空覆盖矩阵表
+        empty_matrix_body = VALID_PR_BODY.replace(
+            "| PR 门禁单测 | 正向通过 + 对抗性负向拦截 | PASS |",
+            "| - | - | - |",
+        )
+        rep_matrix = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=empty_matrix_body,
+            changed_files=["tools/pr_gate.py", "tests/test_pr_gate.py", ".github/PULL_REQUEST_TEMPLATE.md"],
+            diff_text=CLEAN_DIFF,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(rep_matrix.passed)
+        self.assertTrue(any("覆盖矩阵" in d for d in rep_matrix.checks[0].details))
+
+        # 3. 非 Heiamer/DotIsle 仓库的假 CI 链接
+        for fake_url in (
+            "https://github.com/other-org/fake-repo/actions/runs/9988776655",
+            "https://notgithub.com/Heiamer/DotIsle/actions/runs/9988776655",
+        ):
+            with self.subTest(fake_url=fake_url):
+                fake_ci_body = VALID_PR_BODY.replace(
+                    "https://github.com/Heiamer/DotIsle/actions/runs/12345678901",
+                    fake_url,
+                )
+                rep_ci = pr_gate.evaluate_pr_gate(
+                    pr_title=VALID_PR_TITLE,
+                    pr_body=fake_ci_body,
+                    changed_files=["tools/pr_gate.py", "tests/test_pr_gate.py", ".github/PULL_REQUEST_TEMPLATE.md"],
+                    diff_text=CLEAN_DIFF,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertFalse(rep_ci.passed, msg=f"非 Heiamer/DotIsle CI 链接必须拦截: {fake_url}")
+                self.assertFalse(rep_ci.checks[0].passed)
+
+        # 4. 占位符混行否定词绕过（企图用『严禁自动合并』豁免『待补充』与 <run_id>）
+        sneaky_placeholder_body = VALID_PR_BODY.replace(
+            "- [PASS] 正向完整 PR 描述与 diff 一致性通过。",
+            "- 测试结果：待补充，运行编号 <run_id>（本仓库严禁自动合并）。",
+        )
+        rep_ph = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=sneaky_placeholder_body,
+            changed_files=["tools/pr_gate.py", "tests/test_pr_gate.py", ".github/PULL_REQUEST_TEMPLATE.md"],
+            diff_text=CLEAN_DIFF,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(rep_ph.passed)
+        joined_ph = "\n".join(rep_ph.checks[0].details)
+        self.assertIn("待补充", joined_ph)
+        self.assertIn("<run_id>", joined_ph)
+
+    def test_robustness_mixed_crlf_invalid_utf8_and_large_diff_no_redos(self) -> None:
+        # 1. 混合 CRLF/LF 换行（合法 PR 应通过）
+        crlf_body = VALID_PR_BODY.replace("\n", "\r\n", 15)
+        crlf_diff = CLEAN_DIFF.replace("\n", "\r\n")
+        rep_crlf = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=crlf_body,
+            changed_files=["tools/pr_gate.py", "tests/test_pr_gate.py", ".github/PULL_REQUEST_TEMPLATE.md"],
+            diff_text=crlf_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(rep_crlf.passed, msg=str(rep_crlf.to_dict()))
+
+        # 2. 非法 UTF-8 字节序列通过 CLI 读取时不崩溃
+        with tempfile.TemporaryDirectory(prefix="pr-gate-utf8-") as tmp:
+            tmp_dir = Path(tmp)
+            body_file = tmp_dir / "bad_utf8_body.md"
+            diff_file = tmp_dir / "bad_utf8.diff"
+            body_file.write_bytes(
+                _replace_claimed_files("- `tools/helper.py`").encode("utf-8") + b"\n\xff\xfe\x80\n"
+            )
+            diff_file.write_bytes(CLEAN_DIFF.encode("utf-8") + b"+# \xff\xfe\n")
+            rc = pr_gate.main(
+                [
+                    "--pr-title",
+                    VALID_PR_TITLE,
+                    "--pr-body-file",
+                    str(body_file),
+                    "--diff-file",
+                    str(diff_file),
+                    "--changed-files",
+                    "tools/helper.py",
+                    "--repo-root",
+                    str(REPO_ROOT),
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+        # 3. 超大 diff + 恶意未闭合 catch 块防 ReDoS，且尾部的真实伪装吞错不漏报
+        padding_lines = ["+    /* " + ("a" * 80) + " */" for _ in range(2500)]
+        huge_diff = "\n".join(
+            [
+                "diff --git a/Cpp/island-core/src/huge.cpp b/Cpp/island-core/src/huge.cpp",
+                "new file mode 100644",
+                "--- /dev/null",
+                "+++ b/Cpp/island-core/src/huge.cpp",
+                f"@@ -0,0 +1,{len(padding_lines) + 5} @@",
+                "+void stress() {",
+                "+  try { work(); } catch (...) { ",
+                *padding_lines,
+                "+  } catch (...) { (void)0; }",
+                "+}",
+            ]
+        )
+        t0 = time.monotonic()
+        rep_huge = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=_replace_claimed_files("- `Cpp/island-core/src/huge.cpp`"),
+            changed_files=["Cpp/island-core/src/huge.cpp"],
+            diff_text=huge_diff,
+            repo_root=REPO_ROOT,
+        )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0, msg=f"超大 diff 扫描耗时过长（疑似 ReDoS）: {elapsed:.2f}s")
+        self.assertFalse(rep_huge.passed)
+        self.assertFalse(rep_huge.checks[2].passed)
 
 
 if __name__ == "__main__":
