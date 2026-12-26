@@ -54,6 +54,8 @@ public:
     IRawElementProviderSimple* acquireRootProviderForTest();
 
 private:
+    friend class IslandUiaRootProvider;
+    friend class IslandUiaNodeProvider;
     struct SharedState;
     std::shared_ptr<SharedState> state_;
 };
