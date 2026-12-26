@@ -1,4 +1,5 @@
 #include "model.h"
+#include "utf8_util.h"
 #include "ai_quota_catalog.h"
 #include "ai_session_routing.h"
 #include "telemetry_policy.h"
@@ -464,8 +465,7 @@ static Object pluginCardsSnapshotObject(const plugin_cards::Registry& registry) 
 }
 
 static Text utf8ToWidePlugin(const std::string& s) {
-    auto h = winrt::to_hstring(s);
-    return Text(h.c_str(), h.size());
+    return island::utf8::utf8ToWide(s);
 }
 
 static bool presentPluginCard(const plugin_cards::Registry& registry, View component, Activity& card) {
@@ -546,21 +546,11 @@ static void loadNormalizedSettingsFromFile(const Path& file, Object& outConfig) 
 }
 
 static std::string wideToUtf8Model(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(w);
 }
 
 static std::wstring utf8ToWideModel(std::string_view s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
+    return island::utf8::utf8ToWide(s);
 }
 
 static int64_t unixNowModel() {

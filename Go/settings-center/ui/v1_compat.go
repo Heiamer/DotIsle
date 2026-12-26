@@ -2,7 +2,9 @@ package ui
 
 import (
 	"reflect"
+	"runtime"
 	"sync"
+	"weak"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -38,7 +40,7 @@ func baseTheme(dark bool) ui.Theme {
 
 var (
 	v1SignalsMu     sync.Mutex
-	v1Signals       = map[*App]*v1AppSignals{}
+	v1Signals       = map[weak.Pointer[App]]*v1AppSignals{}
 	currentBuildApp *App
 )
 
@@ -69,16 +71,40 @@ func wrapClick(fn func()) func() {
 	}
 }
 
-func (a *App) signals() *v1AppSignals {
+func cleanupV1Signals(key weak.Pointer[App]) {
+	v1SignalsMu.Lock()
+	delete(v1Signals, key)
+	v1SignalsMu.Unlock()
+}
+
+// releaseSignals explicitly removes the App's reactive signal entry from the
+// side table. Entries are also reclaimed automatically when App is garbage
+// collected via weak.Pointer + runtime.AddCleanup.
+func (a *App) releaseSignals() {
+	if a == nil {
+		return
+	}
+	cleanupV1Signals(weak.Make(a))
+}
+
+func v1SignalsCount() int {
 	v1SignalsMu.Lock()
 	defer v1SignalsMu.Unlock()
-	st := v1Signals[a]
+	return len(v1Signals)
+}
+
+func (a *App) signals() *v1AppSignals {
+	key := weak.Make(a)
+	v1SignalsMu.Lock()
+	defer v1SignalsMu.Unlock()
+	st := v1Signals[key]
 	if st == nil {
 		st = &v1AppSignals{
 			rev:     ui.NewSignal[uint64](0),
 			pageSig: ui.NewSignal(a.Page),
 		}
-		v1Signals[a] = st
+		v1Signals[key] = st
+		runtime.AddCleanup(a, cleanupV1Signals, key)
 	}
 	return st
 }

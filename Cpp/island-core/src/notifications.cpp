@@ -1,5 +1,6 @@
 #include "notifications.h"
 #include "telemetry_policy.h"
+#include "utf8_util.h"
 #include "notification_cache.h"
 #include "notification_text.h"
 #include "notification_wnf.h"
@@ -339,21 +340,11 @@ Object Notifications::status() const {
 }
 
 static std::wstring utf8ToWideLocal(const char* src, int len) {
-    if (!src || len == 0) return {};
-    int need = MultiByteToWideChar(CP_UTF8, 0, src, len, nullptr, 0);
-    if (need <= 0) return {};
-    std::wstring out(static_cast<size_t>(need), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, src, len, out.data(), need);
-    return out;
+    return island::utf8::utf8ToWide(src, len);
 }
 
 static std::string wideToUtf8Local(std::wstring_view src) {
-    if (src.empty()) return {};
-    int need = WideCharToMultiByte(CP_UTF8, 0, src.data(), static_cast<int>(src.size()), nullptr, 0, nullptr, nullptr);
-    if (need <= 0) return {};
-    std::string out(static_cast<size_t>(need), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, src.data(), static_cast<int>(src.size()), out.data(), need, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(src);
 }
 
 template <typename Fn>

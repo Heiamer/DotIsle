@@ -7,6 +7,7 @@
 #include "quota_logos.h"
 #include "session_lifecycle.h"
 #include "store.h"
+#include "utf8_util.h"
 #include <d2d1_1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
@@ -197,21 +198,11 @@ struct CoScopeGuard {
 };
 
 std::string wideToUtf8(std::wstring_view ws) {
-    if (ws.empty()) return {};
-    int need = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
-    if (need <= 0) return {};
-    std::string out(static_cast<size_t>(need), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), need, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(ws);
 }
 
 std::wstring utf8ToWide(const uint8_t* data, size_t len) {
-    if (!data || len == 0) return {};
-    int need = MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), nullptr, 0);
-    if (need <= 0) return {};
-    std::wstring out(static_cast<size_t>(need), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), out.data(), need);
-    return out;
+    return island::utf8::utf8ToWide(data, len);
 }
 
 ptrdiff_t writeOut(const void* src, size_t len, uint8_t* out, size_t cap) {
