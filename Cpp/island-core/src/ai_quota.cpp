@@ -1,5 +1,6 @@
 #include "ai_quota.h"
 #include "ai_quota_catalog.h"
+#include "utf8_util.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -8,9 +9,11 @@
 #include <winhttp.h>
 #include "handles.h"
 #include "calendar_winhttp_guard.h"
+#include "codex_pipe_state_machine.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -40,21 +43,11 @@ std::wstring envVar(const wchar_t* name) {
 }
 
 std::wstring utf8ToWide(std::string_view s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
+    return island::utf8::utf8ToWide(s);
 }
 
 std::string wideToUtf8(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(w);
 }
 
 std::wstring formatPercentLeft(double left) {
@@ -804,12 +797,62 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     }
     if (exe.empty() || stop.stop_requested()) return std::nullopt;
 
+    static std::atomic<std::uint64_t> codexPipeSeq{0};
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    UniqueHandle inR, inW, outR, outW;
+    UniqueHandle inR, inW, outR, outW, readEvent, cancelEvent;
     if (!CreatePipe(inR.put(), inW.put(), &sa, 0)) return std::nullopt;
-    if (!CreatePipe(outR.put(), outW.put(), &sa, 0)) return std::nullopt;
     SetHandleInformation(inW.get(), HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(outR.get(), HANDLE_FLAG_INHERIT, 0);
+
+    readEvent.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    cancelEvent.reset(CreateEventW(nullptr, TRUE, stop.stop_requested() ? TRUE : FALSE, nullptr));
+    if (!readEvent || !cancelEvent) return std::nullopt;
+
+    // 使用重叠命名管道作为子进程 stdout，配合 WaitForMultipleObjects 彻底消除 PeekNamedPipe + Sleep(30) 忙等轮询。
+    const std::wstring pipeName = codex_pipe::makeCodexPipeName(
+        static_cast<std::uint32_t>(GetCurrentProcessId()),
+        codexPipeSeq.fetch_add(1, std::memory_order_relaxed) + 1);
+    outR.reset(CreateNamedPipeW(
+        pipeName.c_str(),
+        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        1, 0, 65536, 0, nullptr));
+    if (!outR) return std::nullopt;
+
+    OVERLAPPED connectOv{};
+    connectOv.hEvent = readEvent.get();
+    bool connectPending = false;
+    if (!ConnectNamedPipe(outR.get(), &connectOv)) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            connectPending = true;
+        } else if (err != ERROR_PIPE_CONNECTED) {
+            return std::nullopt;
+        }
+    }
+
+    outW.reset(CreateFileW(
+        pipeName.c_str(),
+        GENERIC_WRITE,
+        0,
+        &sa,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr));
+    if (!outW) {
+        if (connectPending) {
+            CancelIoEx(outR.get(), &connectOv);
+            DWORD dummy = 0;
+            GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE);
+        }
+        return std::nullopt;
+    }
+    if (connectPending) {
+        DWORD dummy = 0;
+        if (!GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE)) {
+            return std::nullopt;
+        }
+    }
+    ResetEvent(readEvent.get());
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -826,6 +869,9 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     UniqueHandle thread(pi.hThread);
     thread.reset();
 
+    // 取消回调声明在 cancelEvent 之后，确保析构先解绑回调再关闭事件句柄
+    std::stop_callback stopCb(stop, [&] { SetEvent(cancelEvent.get()); });
+
     auto writeLine = [&](std::string_view s) {
         std::string buf(s);
         buf.push_back('\n');
@@ -834,45 +880,114 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     };
 
     std::optional<LocalReading> result;
-    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"5.6.4"}}})")) {
-        std::string buf;
-        const ULONGLONG deadline = GetTickCount64() + 7000;
-        while (!stop.stop_requested() && GetTickCount64() < deadline) {
-            DWORD avail = 0;
-            if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) break;
-            if (avail == 0) { Sleep(30); continue; }
-            char chunk[4096];
-            DWORD got = 0;
-            if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
-            buf.append(chunk, got);
-            size_t nl = 0;
-            while ((nl = buf.find('\n')) != std::string::npos) {
-                std::string line = buf.substr(0, nl);
-                buf.erase(0, nl + 1);
-                JsonObject reply{nullptr};
-                if (!JsonObject::TryParse(utf8ToWide(line), reply) || !reply) continue;
-                auto id = jsonNum(reply, L"id");
-                if (id && static_cast<int>(*id) == 1) {
-                    writeLine(R"({"method":"initialized"})");
-                    writeLine(R"({"id":2,"method":"account/rateLimits/read"})");
-                } else if (id && static_cast<int>(*id) == 2) {
-                    auto resVal = reply.TryLookup(L"result");
-                    if (resVal && resVal.ValueType() == JsonValueType::Object) {
-                        auto rlVal = resVal.GetObject().TryLookup(L"rateLimits");
-                        if (rlVal && rlVal.ValueType() == JsonValueType::Object) {
-                            result = parseCodexLimits(rlVal.GetObject(), nowSec, nowSec);
-                        }
-                    }
-                    goto done_codex;
+    codex_pipe::CodexPipeStateMachine sm;
+    auto processAvailableLines = [&]() -> bool {
+        while (auto line = sm.takeLine()) {
+            JsonObject reply{nullptr};
+            if (!JsonObject::TryParse(utf8ToWide(*line), reply) || !reply) continue;
+            auto id = jsonNum(reply, L"id");
+            if (id && static_cast<int>(*id) == 1) {
+                if (!writeLine(R"({"method":"initialized"})") ||
+                    !writeLine(R"({"id":2,"method":"account/rateLimits/read"})")) {
+                    sm.markError();
+                    return true;
                 }
+            } else if (id && static_cast<int>(*id) == 2) {
+                auto resVal = reply.TryLookup(L"result");
+                if (resVal && resVal.ValueType() == JsonValueType::Object) {
+                    auto rlVal = resVal.GetObject().TryLookup(L"rateLimits");
+                    if (rlVal && rlVal.ValueType() == JsonValueType::Object) {
+                        result = parseCodexLimits(rlVal.GetObject(), nowSec, nowSec);
+                    }
+                }
+                sm.markCompleted();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"5.6.4"}}})")) {
+        char chunk[4096];
+        const ULONGLONG deadline = GetTickCount64() + codex_pipe::kDefaultCodexTimeoutMs;
+        for (;;) {
+            const DWORD remMs = codex_pipe::computeRemainingTimeoutMs(GetTickCount64(), deadline);
+            if (sm.beginReadStep(stop.stop_requested(), remMs) != codex_pipe::PipeAction::IssueRead) {
+                break;
+            }
+
+            ResetEvent(readEvent.get());
+            OVERLAPPED ov{};
+            ov.hEvent = readEvent.get();
+            DWORD got = 0;
+            if (ReadFile(outR.get(), chunk, sizeof(chunk), &got, &ov)) {
+                const auto nextAct = sm.onReadCompleted(std::string_view(chunk, got), got == 0);
+                if (processAvailableLines() || nextAct != codex_pipe::PipeAction::IssueRead) {
+                    break;
+                }
+                continue;
+            }
+
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                sm.onReadPending();
+                HANDLE waits[3] = {readEvent.get(), cancelEvent.get(), proc.get()};
+                const DWORD w = WaitForMultipleObjects(3, waits, FALSE, remMs);
+                codex_pipe::WaitEvent waitEv = codex_pipe::WaitEvent::WaitFailed;
+                if (w == WAIT_OBJECT_0) {
+                    waitEv = codex_pipe::WaitEvent::ReadSignaled;
+                } else if (w == WAIT_OBJECT_0 + 1) {
+                    waitEv = codex_pipe::WaitEvent::CancelSignaled;
+                } else if (w == WAIT_OBJECT_0 + 2) {
+                    waitEv = codex_pipe::WaitEvent::ProcessSignaled;
+                } else if (w == WAIT_TIMEOUT) {
+                    waitEv = codex_pipe::WaitEvent::Timeout;
+                }
+
+                const auto waitAct = sm.onWaitResult(waitEv);
+                if (waitAct == codex_pipe::PipeAction::CompleteRead) {
+                    DWORD asyncGot = 0;
+                    const BOOL resOk = GetOverlappedResult(outR.get(), &ov, &asyncGot, FALSE);
+                    const DWORD asyncErr = resOk ? ERROR_SUCCESS : GetLastError();
+                    const bool eof = (!resOk && (asyncErr == ERROR_BROKEN_PIPE || asyncErr == ERROR_HANDLE_EOF)) ||
+                        (resOk && asyncGot == 0);
+                    if (!resOk && !eof) {
+                        sm.markError();
+                        break;
+                    }
+                    const auto nextAct = sm.onReadCompleted(
+                        resOk ? std::string_view(chunk, asyncGot) : std::string_view{}, eof);
+                    if (processAvailableLines() || nextAct != codex_pipe::PipeAction::IssueRead) {
+                        break;
+                    }
+                } else {
+                    CancelIoEx(outR.get(), &ov);
+                    DWORD drained = 0;
+                    const BOOL drainOk = GetOverlappedResult(outR.get(), &ov, &drained, TRUE);
+                    sm.onPendingCancelled(
+                        (drainOk && drained > 0) ? std::string_view(chunk, drained) : std::string_view{});
+                    if (waitEv == codex_pipe::WaitEvent::ProcessSignaled) {
+                        processAvailableLines();
+                    }
+                    break;
+                }
+            } else if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
+                sm.onReadCompleted({}, true);
+                processAvailableLines();
+                break;
+            } else {
+                sm.markError();
+                break;
             }
         }
     }
-done_codex:
+
     inW.reset();
     outR.reset();
-    TerminateProcess(proc.get(), 0);
-    WaitForSingleObject(proc.get(), 300);
+    if (WaitForSingleObject(proc.get(), stop.stop_requested() ? 50 : 150) == WAIT_TIMEOUT) {
+        TerminateProcess(proc.get(), 0);
+        WaitForSingleObject(proc.get(), 300);
+    }
     return result;
 }
 
