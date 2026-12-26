@@ -15,6 +15,7 @@ import (
 	"dotisle/settings/desktop"
 	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
+	"dotisle/settings/localapi"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -261,7 +262,7 @@ func (a *App) logAsyncPanic(r any, stack []byte) {
 // native_sync.rs: timers→Focus, island→Settings tab128, and pageSeen ack.
 func (a *App) applyPendingPage() {
 	page, _ := a.State["pendingPage"].(string)
-	if page == "" {
+	if strings.TrimSpace(page) == "" {
 		a.lastPending = ""
 		return
 	}
@@ -281,75 +282,83 @@ func (a *App) applyPendingPage() {
 	a.lastPending = requestKey
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
-	switch page {
-	case "timers", "focus":
+	target, ok := localapi.ResolvePendingPage(page)
+	if !ok {
+		target = ""
+	}
+	switch target {
+	case localapi.PendingPageFocus:
 		if a.Shell60 {
 			a.navigate(PageFocus60)
 		} else {
 			a.navigate(PageFocus)
 		}
-	case "todos":
+	case localapi.PendingPageTodos:
 		if a.Shell60 {
 			a.todoFilter60 = 0
 			a.navigate(PageFocus60)
 		} else {
 			a.navigate(PageTodos)
 		}
-	case "overview":
+	case localapi.PendingPageOverview:
 		if a.Shell60 {
 			a.navigate(PageOverview60)
 		} else {
 			a.navigate(PageHome)
 		}
-	case "gestureTutorial":
+	case localapi.PendingPageGestureTutorial:
 		a.forceGestureTutorial()
-	case "plugins":
+	case localapi.PendingPagePlugins:
 		a.navigate(PagePlugins)
-	case "extensions":
+	case localapi.PendingPageExtensions:
 		a.openSettings(tabExtensions)
-	case "quota":
+	case localapi.PendingPageQuota:
 		a.navigate(PageQuota60)
-	case "mail":
+	case localapi.PendingPageMail:
 		if a.Shell60 {
 			a.navigate(PageMail60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "calendar":
+	case localapi.PendingPageCalendar:
 		if a.Shell60 {
 			a.navigate(PageCalendar60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "hydration", "water":
+	case localapi.PendingPageHydration:
 		if a.Shell60 {
 			a.navigate(PageHydration60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "sedentary", "stand", "reminders":
+	case localapi.PendingPageSedentary:
 		if a.Shell60 {
 			a.navigate(PageSedentary60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "widgets":
+	case localapi.PendingPageWidgets:
 		a.navigate(PageWidgets)
-	case "notifications":
+	case localapi.PendingPageNotifications:
 		a.navigate(PageNotifications)
-	case "island":
+	case localapi.PendingPageIsland:
 		if a.Shell60 {
 			a.navigate(PageIsland60)
 		} else {
 			a.openSettings(TabIslandFirst)
 		}
-	case "layout":
-		a.openSettings(TabLayoutEditor)
-	case "music", "lyrics":
+	case localapi.PendingPageLayout:
+		if a.Shell60 {
+			a.openUnifiedIslandSetting(TabLayoutEditor)
+		} else {
+			a.openSettings(TabLayoutEditor)
+		}
+	case localapi.PendingPageMusic:
 		a.openSettings(241)
-	case "about", "updates", "update":
+	case localapi.PendingPageAbout:
 		a.openSettings(3)
-	case "settings":
+	case localapi.PendingPageSettings:
 		a.openSettings(TabRoot)
 	default:
 		if a.Shell60 {
@@ -811,12 +820,7 @@ func (a *App) savePrefs() bool {
 		a.pushToast("偏好保存失败：" + msg)
 		return false
 	}
-	settings, err := prefs.LoadSettingsMap(a.Data)
-	if err != nil {
-		settings = prefs.CoreDefaultsMap()
-	}
-	settings = prefs.SyncPreferencesToSettings(a.Prefs, settings)
-	if err := prefs.SaveSyncedDualStore(a.Data, a.Prefs, settings); err != nil {
+	if err := a.savePrefsErr(); err != nil {
 		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_SAVE_FAILED", err.Error(), "savePrefs")
 		a.SyncPrefsDiagnostics()
 		a.pushToast("偏好保存失败：" + err.Error())
@@ -880,17 +884,98 @@ func (a *App) reloadProtectedPrefs() error {
 	return nil
 }
 
-// pushNative sends one update command to the island.
-func (a *App) pushNative(key string, value any) {
-	settings, err := prefs.LoadSettingsMap(a.Data)
-	if err != nil {
-		settings = prefs.CoreDefaultsMap()
+// mirrorSettingToPreferences mirrors a C++-acknowledged setting change into
+// in-memory Preferences and preferences.json without touching settings.json.
+func (a *App) mirrorSettingToPreferences(key string, value any) {
+	synced, shared := prefs.MirrorAcknowledgedSetting(key, value, a.Prefs)
+	if !shared {
+		return
 	}
-	settings = prefs.ApplyPartialSettingUpdate(settings, key, value)
-	synced := prefs.SyncSettingsToPreferences(settings, a.Prefs)
-	_ = prefs.SaveSyncedDualStore(a.Data, synced, settings)
 	a.Prefs = synced
-	a.command("update", map[string]any{"key": key, "value": value})
+	if a.Data == "" || a.PrefsReadOnly {
+		return
+	}
+	prefsPath, _, _ := prefs.Paths(a.Data)
+	if err := prefs.SavePreferenceMirror(prefsPath, &synced); err != nil {
+		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_MIRROR_SAVE_FAILED", err.Error(), "pushNative")
+	}
+	a.SyncPrefsDiagnostics()
+}
+
+// pushNative sends one update command to the island.
+// Single-writer contract:
+//   - Online (a.Connected): C++ LyricIsland.exe is the sole writer of settings.json.
+//     Go only sends IPC "update" and mirrors shared fields to preferences.json
+//     after receiving a success reply.
+//   - Offline (!a.Connected): Go may atomically persist settings.json only when it
+//     is not corrupt; State C errors are never masked by CoreDefaultsMap().
+func (a *App) pushNative(key string, value any) {
+	payload := map[string]any{"key": key, "value": value}
+	if a.Connected {
+		if a.onCommand != nil {
+			a.onCommand("update", payload)
+			return
+		}
+		if a.Win == nil && a.onAsyncRequest == nil {
+			return
+		}
+		a.startAsync(func() {
+			reply, err := a.requestIslandAsync("update", payload)
+			a.applyAsync(func() {
+				if a.applyCommandReply("update", reply, err) {
+					mygo.App.Quit()
+					return
+				}
+				if err == nil && reply != nil && reply["success"] == true {
+					a.mirrorSettingToPreferences(key, value)
+				}
+			})
+		}, func(any) {
+			a.resetCommandState("update")
+			a.pushToast("执行命令时发生内部异常，请重试。")
+		})
+		return
+	}
+
+	if a.Data != "" {
+		settingsPath := filepath.Join(a.Data, "settings.json")
+		if err := prefs.CheckWritable(settingsPath); err != nil {
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_READONLY_BLOCKED", err.Error(), "pushNative")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + err.Error())
+			return
+		}
+		settings, err := prefs.LoadSettingsMap(a.Data)
+		if err != nil {
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_CORRUPT_BLOCKED", err.Error(), "pushNative")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + err.Error())
+			return
+		}
+		if a.PrefsReadOnly {
+			msg := "偏好文件异常，原文件已保留（只读保护）"
+			if a.PrefsLoadErr != nil {
+				msg = a.PrefsLoadErr.Error()
+			}
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_READONLY_BLOCKED", msg, "pushNative")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + msg)
+			return
+		}
+		settings = prefs.ApplyPartialSettingUpdate(settings, key, value)
+		synced := prefs.SyncSettingsToPreferences(settings, a.Prefs)
+		if err := prefs.SaveSyncedDualStore(a.Data, synced, settings); err != nil {
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_SAVE_FAILED", err.Error(), "pushNative")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + err.Error())
+			return
+		}
+		a.Prefs = synced
+		a.SyncPrefsDiagnostics()
+	}
+	if a.onCommand != nil {
+		a.onCommand("update", payload)
+	}
 }
 
 func boolInt(b bool) int {

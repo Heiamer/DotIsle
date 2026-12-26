@@ -532,6 +532,16 @@ std::size_t SecondaryHostManager::visibleWindowCount() const {
     return count;
 }
 
+std::optional<uint64_t> SecondaryHostManager::earliestBackoffWakeMs(uint64_t nowMs) const {
+    if (!impl_) return std::nullopt;
+    return render_lifecycle::computeEarliestBackoffWakeMs(
+        impl_->instances,
+        nowMs,
+        [](const auto& entry) -> const render_lifecycle::RenderRecoveryState* {
+            return entry.second ? &entry.second->recovery : nullptr;
+        });
+}
+
 void SecondaryHostManager::sync(
     const Activity& card,
     const Frame& baseFrame,
