@@ -215,6 +215,27 @@ void testTrustedNeteaseCoverUrlValidation() {
     CHECK(!island::isTrustedNeteaseCoverUrl(L"javascript:alert(1)"));
     CHECK(!island::isTrustedNeteaseCoverUrl(L"https://p1.music.126.net/a\\b.jpg"));
     CHECK(!island::isTrustedNeteaseCoverUrl(L"https://p1.music.126.net/a b.jpg"));
+
+    // 校验网易云封面 HTTP -> HTTPS 自动安全升级与明文/非标端口拒绝
+    auto upgradedDefault = island::normalizeTrustedNeteaseCoverUrl(L"http://p2.music.126.net/cover.png?param=200y200");
+    CHECK(upgradedDefault.has_value());
+    if (upgradedDefault) {
+        CHECK(*upgradedDefault == L"https://p2.music.126.net/cover.png?param=200y200");
+    }
+    auto upgradedPort80 = island::normalizeTrustedNeteaseCoverUrl(L"HTTP://p1.music.126.net:80/a.jpg");
+    CHECK(upgradedPort80.has_value());
+    if (upgradedPort80) {
+        CHECK(*upgradedPort80 == L"https://p1.music.126.net/a.jpg");
+    }
+    auto alreadyHttps = island::normalizeTrustedNeteaseCoverUrl(L"https://P3.MUSIC.126.NET:443/a.jpg");
+    CHECK(alreadyHttps.has_value());
+    if (alreadyHttps) {
+        CHECK(*alreadyHttps == L"https://P3.MUSIC.126.NET:443/a.jpg");
+    }
+    CHECK(!island::normalizeTrustedNeteaseCoverUrl(L"http://p2.music.126.net:8080/a.jpg").has_value());
+    CHECK(!island::normalizeTrustedNeteaseCoverUrl(L"https://p2.music.126.net:8443/a.jpg").has_value());
+    CHECK(!island::normalizeTrustedNeteaseCoverUrl(L"http://evil.example.com/a.jpg").has_value());
+    CHECK(!island::normalizeTrustedNeteaseCoverUrl(L"file:///C:/Windows/win.ini").has_value());
 }
 
 void testNeteaseCdpPayloadParsing() {

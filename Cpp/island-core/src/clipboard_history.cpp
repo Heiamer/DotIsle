@@ -1,4 +1,5 @@
 #include "clipboard_history.h"
+#include "clipboard_history_core.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <chrono>
@@ -257,7 +258,7 @@ void ClipboardHistory::load(const Path& directory,
     entries.clear();
     storeError.clear();
     storagePath = directory.empty() ? Path{} : (directory / L"clipboard_history.json");
-    imageCacheDir = directory.empty() ? Path{} : (directory / L"clipboard_cache");
+    imageCacheDir = directory.empty() ? Path{} : (directory / L"clipboard_images");
     if (storagePath.empty() || !std::filesystem::exists(storagePath)) {
         return;
     }
@@ -280,12 +281,12 @@ void ClipboardHistory::load(const Path& directory,
             entry.id = id;
             entry.kind = kind;
             entry.sourceApp = field(obj, L"sourceApp");
+            entry.imagePath = clipboard_core::sanitizeClipboardImagePathWide(field(obj, L"imagePath"));
             entry.pinned = obj.GetNamedBoolean(L"pinned", false);
             entry.truncated = obj.GetNamedBoolean(L"truncated", false);
             entry.copiedAtEpoch = static_cast<int64_t>(std::max(0.0, obj.GetNamedNumber(L"copiedAt", 0.0)));
 
             if (kindEnum == clipboard_core::ClipboardKind::Image) {
-                entry.imagePath = field(obj, L"imagePath");
                 entry.imageHash = field(obj, L"imageHash");
                 entry.imageWidth = static_cast<unsigned>(std::max(0.0, obj.GetNamedNumber(L"imageWidth", 0.0)));
                 entry.imageHeight = static_cast<unsigned>(std::max(0.0, obj.GetNamedNumber(L"imageHeight", 0.0)));
@@ -460,11 +461,12 @@ ClipboardCaptureResult ClipboardHistory::recordImage(const uint8_t* dibData, siz
 
     Text savedPath;
     if (!imageCacheDir.empty()) {
-        Path imgFile = imageCacheDir / (L"cbimg-" + hashW + L".bmp");
+        const Text fileName = L"cbimg-" + hashW + L".bmp";
+        Path imgFile = imageCacheDir / fileName;
         if (!writeBinaryFileAtomic(imgFile, bmpBytes)) {
             return {false, false, false, {}, L"image", L"无法写入剪贴板图片缓存"};
         }
-        savedPath = imgFile.wstring();
+        savedPath = clipboard_core::sanitizeClipboardImagePathWide(L"clipboard_images/" + fileName);
     }
 
     ClipboardEntry entry;
@@ -695,10 +697,12 @@ bool ClipboardHistory::copyBackToSystemClipboard(View id, HWND owner) {
         for (const auto& f : it->files) utf8Files.push_back(wideToUtf8(f));
         selfFingerprint = L"files:" + utf8ToWide(clipboard_core::computeFilesFingerprint(utf8Files));
     } else if (it->kind == L"image") {
-        if (it->imagePath.empty()) return false;
+        const Text safeRel = clipboard_core::sanitizeClipboardImagePathWide(it->imagePath);
+        if (safeRel.empty() || storagePath.empty()) return false;
+        const Path resolvedImg = storagePath.parent_path() / Path(safeRel);
         std::vector<uint8_t> bmpBytes;
         std::vector<uint8_t> dibBytes;
-        if (!readBinaryFileBounded(Path(it->imagePath), clipboard_core::kMaxSingleImageBytes + 14u, bmpBytes) ||
+        if (!readBinaryFileBounded(resolvedImg, clipboard_core::kMaxSingleImageBytes + 14u, bmpBytes) ||
             !clipboard_core::extractDibFromBmp(bmpBytes.data(), bmpBytes.size(), dibBytes)) {
             return false;
         }
@@ -844,12 +848,13 @@ void ClipboardHistory::clear(bool includePinned) {
 }
 
 void ClipboardHistory::cleanupOrphanedImageFile(const Text& path) const {
-    if (path.empty()) return;
+    const Text safeRel = clipboard_core::sanitizeClipboardImagePathWide(path);
+    if (safeRel.empty() || storagePath.empty()) return;
     for (const auto& e : entries) {
-        if (e.imagePath == path) return;
+        if (clipboard_core::sanitizeClipboardImagePathWide(e.imagePath) == safeRel) return;
     }
     std::error_code ec;
-    std::filesystem::remove(Path(path), ec);
+    std::filesystem::remove(storagePath.parent_path() / Path(safeRel), ec);
 }
 
 void ClipboardHistory::enforceImageCacheQuota() {
@@ -917,7 +922,11 @@ Object ClipboardHistory::entryToJson(const ClipboardEntry& item) {
     obj.SetNamedValue(L"kind", str(item.kind.empty() ? Text(L"text") : item.kind));
     obj.SetNamedValue(L"text", str(item.text));
     obj.SetNamedValue(L"preview", str(item.preview));
-    if (!item.imagePath.empty()) obj.SetNamedValue(L"imagePath", str(item.imagePath));
+    if (!item.imagePath.empty()) {
+        if (auto safeImg = clipboard_core::sanitizeClipboardImagePathWide(item.imagePath); !safeImg.empty()) {
+            obj.SetNamedValue(L"imagePath", str(safeImg));
+        }
+    }
     if (!item.imageHash.empty()) obj.SetNamedValue(L"imageHash", str(item.imageHash));
     if (item.imageWidth > 0) obj.SetNamedValue(L"imageWidth", num(static_cast<double>(item.imageWidth)));
     if (item.imageHeight > 0) obj.SetNamedValue(L"imageHeight", num(static_cast<double>(item.imageHeight)));

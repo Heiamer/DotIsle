@@ -26,6 +26,8 @@ type backupPanelState struct {
 	lastRollbackPath     string
 	reenterCredentials   []prefs.CredentialHint
 	recoveryChecked      bool
+	saveDialogFn         func(owner uintptr, title, filter, defaultName, initialDir string) string
+	openDialogFn         func(owner uintptr, title, filter, initialDir string) string
 }
 
 func (a *App) applyBackupRecoveryResult(rec prefs.MigrationRecoveryResult, err error) {
@@ -235,6 +237,20 @@ func (a *App) factoryResetDialog(width, height float32) {
 	}
 }
 
+func (a *App) pickExportBackupPath(owner uintptr, defaultName string) string {
+	if a.backup.saveDialogFn != nil {
+		return a.backup.saveDialogFn(owner, "导出 DotIsle 配置备份", filterBackupJSON, defaultName, "")
+	}
+	return saveBackupFileDialog(owner, "导出 DotIsle 配置备份", filterBackupJSON, defaultName, "")
+}
+
+func (a *App) pickImportBackupPath(owner uintptr) string {
+	if a.backup.openDialogFn != nil {
+		return a.backup.openDialogFn(owner, "选择 DotIsle 配置备份文件", filterBackupJSON, "")
+	}
+	return openFileDialog(owner, "选择 DotIsle 配置备份文件", filterBackupJSON, "")
+}
+
 func (a *App) chooseExportBackupPath() {
 	if a.backup.busy {
 		return
@@ -244,11 +260,24 @@ func (a *App) chooseExportBackupPath() {
 		owner = a.Win.NativeHandle()
 	}
 	defaultName := prefs.DefaultBackupFilename(time.Now())
-	path := saveBackupFileDialog(owner, "导出 DotIsle 配置备份", filterBackupJSON, defaultName, "")
-	if path == "" {
-		return
-	}
-	a.exportBackupToPath(path)
+	a.backup.busy = true
+	a.Refresh()
+	a.startAsync(func() {
+		path := a.pickExportBackupPath(owner, defaultName)
+		a.applyAsync(func() {
+			a.backup.busy = false
+			if path == "" {
+				return
+			}
+			a.exportBackupToPath(path)
+		})
+	}, func(any) {
+		a.backup.busy = false
+		a.backup.statusError = true
+		a.backup.statusText = "打开导出文件对话框时发生内部异常，请重试"
+		a.backup.statusDetail = ""
+		a.pushToast(a.backup.statusText)
+	})
 }
 
 func (a *App) chooseImportBackupPath() {
@@ -259,11 +288,24 @@ func (a *App) chooseImportBackupPath() {
 	if a.Win != nil {
 		owner = a.Win.NativeHandle()
 	}
-	path := openFileDialog(owner, "选择 DotIsle 配置备份文件", filterBackupJSON, "")
-	if path == "" {
-		return
-	}
-	a.prepareImportBackupFromPath(path)
+	a.backup.busy = true
+	a.Refresh()
+	a.startAsync(func() {
+		path := a.pickImportBackupPath(owner)
+		a.applyAsync(func() {
+			a.backup.busy = false
+			if path == "" {
+				return
+			}
+			a.prepareImportBackupFromPath(path)
+		})
+	}, func(any) {
+		a.backup.busy = false
+		a.backup.statusError = true
+		a.backup.statusText = "打开导入文件对话框时发生内部异常，请重试"
+		a.backup.statusDetail = ""
+		a.pushToast(a.backup.statusText)
+	})
 }
 
 func (a *App) applyImportInspectionResult(srcPath string, preview prefs.BackupPreview, err error) {
