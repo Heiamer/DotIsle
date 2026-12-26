@@ -479,6 +479,8 @@ func (a *App) importBackground(src string) error {
 
 // savePrefsErr persists preferences and reports the failure: root.savePrefs returns
 // a bool, while the import flow rolls back on error like background.rs persist().
+// Online (a.Connected): C++ is the single writer for settings.json, so Go only
+// persists preferences.json. Offline: refuses to overwrite corrupt settings.json.
 func (a *App) savePrefsErr() error {
 	if a.PrefsReadOnly {
 		if a.PrefsLoadErr != nil {
@@ -486,9 +488,17 @@ func (a *App) savePrefsErr() error {
 		}
 		return prefs.ErrPrefs("偏好文件异常，原文件已保留（只读保护）")
 	}
+	prefsPath, _, _ := prefs.Paths(a.Data)
+	if a.Connected {
+		return prefs.SavePreferenceMirror(prefsPath, &a.Prefs)
+	}
+	settingsPath := filepath.Join(a.Data, "settings.json")
+	if err := prefs.CheckWritable(settingsPath); err != nil {
+		return err
+	}
 	settings, err := prefs.LoadSettingsMap(a.Data)
 	if err != nil {
-		settings = prefs.CoreDefaultsMap()
+		return err
 	}
 	settings = prefs.SyncPreferencesToSettings(a.Prefs, settings)
 	return prefs.SaveSyncedDualStore(a.Data, a.Prefs, settings)
