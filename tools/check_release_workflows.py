@@ -4,10 +4,15 @@ Verifies:
 1. No `.github/workflows/*.yml` step interpolates `${{ ... }}` directly inside a `run:` script.
 2. Release workflows (`windows-cpp-release.yml`, `publish-release-mirrors.yml`) pass untrusted
    inputs/refs through `env:` and validate them with strict `\\A...\\z` whitelist regexes.
-3. `windows-cpp-release.yml` configures least-privilege OIDC permissions and SLSA build provenance
-   attestations (`actions/attest-build-provenance`) for packaged Windows release archives/installers.
-4. Every `python <script.py>` referenced by `.github/workflows/*.yml` exists in the repository.
-5. Release and PR workflows that invoke `ctest` build 100% of the `add_test` targets registered
+3. `publish-release-mirrors.yml` enforces `-rc` prerelease protection (refuses pushing RC
+   packages to domestic mirrors and sets `--prerelease=true --latest=false` on GitHub releases).
+4. All third-party/GitHub `uses:` action references across `.github/workflows/*.yml` are pinned
+   to immutable 40-character lowercase commit SHAs.
+5. `windows-cpp-release.yml` configures least-privilege OIDC permissions, SLSA build provenance
+   attestations (`actions/attest-build-provenance`), and SHA-256 checksum verification + cache
+   key binding for `innosetup-7.1.0-x64.exe`.
+6. Every `python <script.py>` referenced by `.github/workflows/*.yml` exists in the repository.
+7. Release and PR workflows that invoke `ctest` build 100% of the `add_test` targets registered
    in `Cpp/island-core/CMakeLists.txt` (zero omissions).
 """
 
@@ -30,6 +35,8 @@ if str(TOOLS_DIR) not in sys.path:
 from verification_contract import configure_utf8_io
 
 EXPR_RE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
+ACTION_SHA_PIN_RE = re.compile(r"\A[^@\s]+@[0-9a-f]{40}\Z")
+SHA256_HEX_RE = re.compile(r"'([0-9a-f]{64})'")
 VERSION_RE = re.compile(r"\A\d+\.\d+\.\d+(?:-rc[1-9]\d*)?\Z")
 TAG_RE = re.compile(r"\Av\d+\.\d+\.\d+(?:-rc[1-9]\d*)?\Z")
 CHANNELS_RE = re.compile(r"\A(?:gitee|gitcode)(?:,(?:gitee|gitcode))*\Z")
@@ -220,6 +227,162 @@ def validate_release_env_hardening(
                 errors.append(
                     "publish-release-mirrors.yml: publish step must validate REPLACE_EXISTING with \\A(|true|false)\\z"
                 )
+
+    return errors
+
+
+def validate_action_sha_pinning(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Verify every remote `uses:` reference is pinned to a 40-char lowercase commit SHA."""
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        job_uses = job.get("uses")
+        if isinstance(job_uses, str):
+            ref = job_uses.strip()
+            if not ref.startswith("./") and not ACTION_SHA_PIN_RE.fullmatch(ref):
+                errors.append(
+                    f"{workflow_name} [{job_id}]: reusable workflow `{ref}` must be pinned to a 40-character lowercase commit SHA"
+                )
+        steps = job.get("steps") or []
+        if not isinstance(steps, list):
+            continue
+        for idx, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if not isinstance(uses, str):
+                continue
+            ref = uses.strip()
+            if ref.startswith("./") or ref.startswith("docker://"):
+                continue
+            if not ACTION_SHA_PIN_RE.fullmatch(ref):
+                step_name = step.get("name") or f"step #{idx}"
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: "
+                    f"action `{ref}` must be pinned to a 40-character lowercase commit SHA"
+                )
+    return errors
+
+
+def validate_release_rc_guard(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Verify `publish-release-mirrors.yml` guards against publishing `-rc` builds as production."""
+    if workflow_name != "publish-release-mirrors.yml":
+        return []
+
+    errors: list[str] = []
+    ver_step = _find_step(data, "mirrors", "Resolve release version")
+    if ver_step is None:
+        errors.append("publish-release-mirrors.yml: missing 'Resolve release version' step")
+    else:
+        ver_run = str(ver_step.get("run") or "")
+        if "PRERELEASE=" not in ver_run or "-rc" not in ver_run:
+            errors.append(
+                "publish-release-mirrors.yml [Resolve release version]: must export PRERELEASE based on '-rc'"
+            )
+
+    pub_step = _find_step(data, "mirrors", "Publish to Gitee and GitCode mirrors")
+    if pub_step is None:
+        errors.append(
+            "publish-release-mirrors.yml: missing 'Publish to Gitee and GitCode mirrors' step"
+        )
+    else:
+        pub_run = str(pub_step.get("run") or "")
+        rc_guard_match = re.search(
+            r"if\s*\([^)]*-rc[^)]*\)\s*\{[^}]*throw\b",
+            pub_run,
+            re.IGNORECASE | re.DOTALL,
+        )
+        invoke_idx = pub_run.find("build/publish_release_channels.py")
+        if rc_guard_match is None:
+            errors.append(
+                "publish-release-mirrors.yml [Publish to Gitee and GitCode mirrors]: "
+                "must refuse '-rc' prerelease versions with `throw`"
+            )
+        elif invoke_idx != -1 and rc_guard_match.start() > invoke_idx:
+            errors.append(
+                "publish-release-mirrors.yml [Publish to Gitee and GitCode mirrors]: "
+                "'-rc' refusal guard must run before build/publish_release_channels.py"
+            )
+
+    gh_step = _find_step(
+        data, "mirrors", "Publish the GitHub release when it is still a draft"
+    )
+    if gh_step is None:
+        errors.append(
+            "publish-release-mirrors.yml: missing 'Publish the GitHub release when it is still a draft' step"
+        )
+    else:
+        gh_run = str(gh_step.get("run") or "")
+        if "--prerelease=true --latest=false" not in gh_run:
+            errors.append(
+                "publish-release-mirrors.yml [Publish the GitHub release when it is still a draft]: "
+                "must set `--prerelease=true --latest=false` for '-rc' releases"
+            )
+        if "-rc" not in gh_run and "PRERELEASE" not in gh_run:
+            errors.append(
+                "publish-release-mirrors.yml [Publish the GitHub release when it is still a draft]: "
+                "must branch on PRERELEASE / '-rc' before editing GitHub release"
+            )
+
+    return errors
+
+
+def validate_inno_setup_checksum(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Verify `windows-cpp-release.yml` validates Inno Setup SHA-256 and binds it into cache key."""
+    if workflow_name != "windows-cpp-release.yml":
+        return []
+
+    errors: list[str] = []
+    cache_step = _find_step(data, "build", "Cache Inno Setup 7.1.0")
+    prep_step = _find_step(data, "build", "Prepare Inno Setup 6/7 and 7-Zip")
+
+    if prep_step is None:
+        return [
+            "windows-cpp-release.yml [build]: missing 'Prepare Inno Setup 6/7 and 7-Zip' step"
+        ]
+
+    prep_run = str(prep_step.get("run") or "")
+    if "Get-FileHash" not in prep_run or "SHA256" not in prep_run:
+        errors.append(
+            "windows-cpp-release.yml [Prepare Inno Setup 6/7 and 7-Zip]: "
+            "must verify downloaded innosetup-7.1.0-x64.exe with Get-FileHash -Algorithm SHA256"
+        )
+    hash_match = SHA256_HEX_RE.search(prep_run)
+    if hash_match is None:
+        errors.append(
+            "windows-cpp-release.yml [Prepare Inno Setup 6/7 and 7-Zip]: "
+            "missing pinned 64-character lowercase SHA-256 digest for innosetup-7.1.0-x64.exe"
+        )
+
+    if cache_step is None:
+        errors.append(
+            "windows-cpp-release.yml [build]: missing 'Cache Inno Setup 7.1.0' step"
+        )
+    else:
+        cache_key = str((cache_step.get("with") or {}).get("key") or "")
+        if hash_match is not None:
+            expected_prefix = hash_match.group(1)[:16]
+            if expected_prefix not in cache_key:
+                errors.append(
+                    "windows-cpp-release.yml [Cache Inno Setup 7.1.0]: "
+                    f"cache key `{cache_key}` must include SHA-256 prefix `{expected_prefix}`"
+                )
+        elif not re.search(r"-[0-9a-f]{16}\b", cache_key):
+            errors.append(
+                "windows-cpp-release.yml [Cache Inno Setup 7.1.0]: "
+                f"cache key `{cache_key}` must include a 16-char SHA-256 prefix"
+            )
 
     return errors
 
@@ -455,7 +618,10 @@ def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
             errors.append(f"{wf_path.name}: failed to parse YAML: {exc}")
             continue
         errors.extend(scan_workflow_run_interpolations(wf_path.name, data))
+        errors.extend(validate_action_sha_pinning(wf_path.name, data))
         errors.extend(validate_release_env_hardening(wf_path.name, data))
+        errors.extend(validate_release_rc_guard(wf_path.name, data))
+        errors.extend(validate_inno_setup_checksum(wf_path.name, data))
         errors.extend(validate_release_provenance(wf_path.name, data))
         errors.extend(verify_workflow_script_references(wf_path.name, data, repo_root))
         errors.extend(verify_workflow_ctest_coverage(wf_path.name, data, cmake_info))
