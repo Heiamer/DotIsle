@@ -1,14 +1,22 @@
 #pragma once
+#include "clipboard_core.h"
 #include "store.h"
+#include <cstdint>
 #include <vector>
 
 namespace island {
 
 struct ClipboardEntry {
     Text id;
+    Text kind = L"text"; // "text" | "image" | "files"
     Text text;
     Text preview;
     Text imagePath;
+    Text imageHash;
+    unsigned imageWidth = 0;
+    unsigned imageHeight = 0;
+    std::vector<Text> files;
+    Text sourceApp;
     bool pinned = false;
     bool truncated = false;
     size_t byteLength = 0;
@@ -20,6 +28,7 @@ struct ClipboardCaptureResult {
     bool excludedForPrivacy = false;
     bool duplicate = false;
     Text id;
+    Text kind;
     Text reason;
 };
 
@@ -41,17 +50,38 @@ public:
     // Checks the currently opened Win32 clipboard for Windows privacy & password-manager formats.
     static bool isCurrentClipboardSensitive();
 
-    void load(const Path& directory, unsigned maxItems = kDefaultMaxItems, unsigned maxItemBytes = kDefaultMaxItemBytes, bool excludeSensitive = true);
-    void configure(unsigned maxItems, unsigned maxItemBytes, bool excludeSensitive);
+    // Queries the executable name of the current Win32 clipboard owner window (empty if unavailable).
+    static Text queryCurrentClipboardOwnerProcess();
+
+    void load(const Path& directory,
+              unsigned maxItems = kDefaultMaxItems,
+              unsigned maxItemBytes = kDefaultMaxItemBytes,
+              bool excludeSensitive = true,
+              const std::vector<Text>& ignoredProcesses = {});
+    void configure(unsigned maxItems,
+                   unsigned maxItemBytes,
+                   bool excludeSensitive,
+                   const std::vector<Text>& ignoredProcesses = {});
+
+    bool isProcessIgnored(View processNameOrPath) const;
 
     // Captures text directly (used by both Win32 clipboard listener and unit tests).
-    ClipboardCaptureResult recordText(View rawText, bool sensitiveHint = false);
+    ClipboardCaptureResult recordText(View rawText, bool sensitiveHint = false, View sourceApp = {});
 
-    // Reads real Win32 clipboard (CF_UNICODETEXT) when WM_CLIPBOARDUPDATE fires.
+    // Captures a CF_DIB / CF_DIBV5 image buffer into the quota-controlled local cache directory.
+    ClipboardCaptureResult recordImage(const uint8_t* dibData, size_t dibSize, View sourceApp = {}, bool sensitiveHint = false);
+
+    // Captures a CF_HDROP file path list.
+    ClipboardCaptureResult recordFiles(const std::vector<Text>& rawPaths, View sourceApp = {}, bool sensitiveHint = false);
+
+    // Reads real Win32 clipboard (CF_HDROP / CF_UNICODETEXT / CF_DIBV5 / CF_DIB) when WM_CLIPBOARDUPDATE fires.
     ClipboardCaptureResult captureFromSystemClipboard(HWND owner = nullptr);
 
-    // Writes an existing history entry back to the real Win32 clipboard.
+    // Writes an existing history entry (text / image / files) back to the real Win32 clipboard.
     bool copyBackToSystemClipboard(View id, HWND owner = nullptr);
+
+    // Searches clipboard entries by keyword, kind ("text"/"image"/"files"/"all"), and pinned flag.
+    Object search(View keyword, View kind = {}, bool pinnedOnly = false, unsigned limit = 50, unsigned offset = 0) const;
 
     bool setPinned(View id, bool pinned);
     bool togglePin(View id);
@@ -68,18 +98,25 @@ public:
 
 private:
     Path storagePath;
+    Path imageCacheDir;
     Text storeError;
     unsigned maxEntries = kDefaultMaxItems;
     unsigned maxBytes = kDefaultMaxItemBytes;
+    size_t maxImageCacheBytes = clipboard_core::kDefaultImageCacheQuotaBytes;
     bool excludeSensitiveFormats = true;
+    std::vector<std::string> customIgnoredProcessesUtf8;
     unsigned privacySkipped = 0;
-    Text lastSelfWrittenText;
+    Text lastSelfWrittenFingerprint;
     ULONGLONG lastSelfWrittenAt = 0;
     std::vector<ClipboardEntry> entries;
 
     void enforceLimit();
+    void enforceImageCacheQuota();
+    void cleanupOrphanedImageFile(const Text& path) const;
     void persist();
+    static Object entryToJson(const ClipboardEntry& item);
     static Text buildPreview(View text);
+    static Text buildFilesPreview(const std::vector<Text>& files);
     static int64_t nowEpoch();
 };
 

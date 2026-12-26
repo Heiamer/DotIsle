@@ -801,7 +801,22 @@ int main() {
     FileShelf reloaded;
     reloaded.load(dir, 10);
     expect(reloaded.items().size() == 2, "persisted items reload cleanly");
-    expect(reloaded.remove(batId), "remove deletes staged entry");
+    expect(reloaded.pruneMissing() == 1, "pruneMissing removes deleted txtFile and keeps batFile");
+    expect(reloaded.items().size() == 1 && reloaded.items().front().id == batId, "batFile remains after pruneMissing");
+
+    // Test copyToClipboard (CF_HDROP) & autoClearAfterDrag
+    reloaded.configure(10, 24, true);
+    expect(reloaded.ttlHours() == 24 && reloaded.autoClearAfterDrag(), "configure updates ttlHours and autoClearAfterDrag");
+    expect(reloaded.copyToClipboard(batId) == 1, "copyToClipboard writes CF_HDROP for existing file");
+    expect(IsClipboardFormatAvailable(CF_HDROP) != FALSE, "system clipboard reports CF_HDROP available after copyToClipboard");
+    expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_COPY) == 1 && reloaded.items().empty(), "onDragCompleted auto-clears dragged item");
+
+    // Test pruneExpired with future timestamp
+    Text batId2 = reloaded.addPath(batFile.wstring());
+    expect(!batId2.empty(), "re-adds batFile for TTL test");
+    const int64_t futureSec = reloaded.items().front().addedAtEpoch + 25LL * 3600LL;
+    expect(reloaded.pruneExpired(futureSec) == 1 && reloaded.items().empty(), "pruneExpired removes item past ttlHours");
+
     reloaded.clear();
     expect(reloaded.items().empty(), "clear empties shelf");
 

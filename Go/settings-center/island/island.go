@@ -1,3 +1,5 @@
+//go:build windows
+
 // Package island is the Go port of the Rust settings transport (lyric-backend io.rs
 // + dotisle-app remote.rs): the newline-delimited JSON named pipe, its retry rules and
 // the island lifecycle. Mutations are never replayed once delivered; only read-only
@@ -38,14 +40,16 @@ func wakeName() string {
 
 // State is one snapshot of the island reply, kept raw plus the fields every page reads.
 type State struct {
-	Version   string
-	ProcessID uint32
-	Settings  map[string]any
-	Raw       map[string]any
-	RawJSON   []byte
-	Err       string
-	ConnError *diagnostics.ConnErrorInfo
-	Exited    bool // The connected native process exited; its UI host must stop too.
+	Version         string
+	ProcessID       uint32
+	Settings        map[string]any
+	Raw             map[string]any
+	RawJSON         []byte
+	Err             string
+	ConnError       *diagnostics.ConnErrorInfo
+	Exited          bool   // The connected native process exited; its UI host must stop too.
+	CrashBundlePath string // Redacted diagnostic ZIP path exported on non-zero exit.
+	RecoveryNotice  string // Human-readable Chinese crash recovery status.
 }
 
 // Packet mirrors remote.rs Packet: the latest state plus the reply to a command.
@@ -541,18 +545,94 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 			ownerProcPID = 0
 		}
 		if targetPID != 0 {
-			if h, openErr := windows.OpenProcess(windows.SYNCHRONIZE, false, targetPID); openErr == nil {
+			access := uint32(windows.SYNCHRONIZE | windows.PROCESS_QUERY_LIMITED_INFORMATION)
+			if h, openErr := windows.OpenProcess(access, false, targetPID); openErr == nil {
+				ownerProc = h
+				ownerProcPID = targetPID
+			} else if h, openErr := windows.OpenProcess(windows.SYNCHRONIZE, false, targetPID); openErr == nil {
 				ownerProc = h
 				ownerProcPID = targetPID
 			}
 		}
 	}
 
+	recovery := DefaultCrashRecoveryPolicy()
 	pid := decode(initial).ProcessID
 	syncOwnerHandle(pid)
 	var previous map[string]any
 	var previousRaw []byte
 	lastError := ""
+	lastVersion := decode(initial).Version
+
+	handleOwnerExit := func(exitedPID uint32, procHandle windows.Handle) (shouldContinue bool) {
+		exitCode, hasCode := queryProcessExitCode(procHandle, exitedPID)
+		if !hasCode || exitCode == 0 {
+			PumpTrace("island pid %d exited normally (code=%d hasCode=%v); stopping owned center and desktop host", exitedPID, exitCode, hasCode)
+			sendState(out, ctrl, &State{Exited: true})
+			return false
+		}
+
+		decision := recovery.EvaluateExit(exitCode, time.Now().UTC())
+		bundlePath, bundleErr := WriteCrashBundle(CrashBundleInput{
+			DataDir:    data,
+			AppVersion: lastVersion,
+			PID:        exitedPID,
+			ExitCode:   exitCode,
+			Decision:   decision,
+			Now:        time.Now().UTC(),
+			LastState:  previous,
+			LastError:  lastError,
+		})
+		if bundleErr == nil && bundlePath != "" {
+			recovery.RecordBundlePath(bundlePath)
+		}
+		PumpTrace("island pid %d crashed exitCode=0x%08X reason=%s restart=%v backoff=%v bundle=%q bundleErr=%v",
+			exitedPID, exitCode, decision.Reason, decision.ShouldRestart, decision.Backoff, bundlePath, bundleErr)
+
+		if decision.ShouldRestart {
+			notice := fmt.Sprintf("检测到主进程异常退出（退出码 0x%08X），已自动导出脱敏诊断包并在 %v 后执行第 %d 次自愈重启。",
+				exitCode, decision.Backoff, decision.RestartsInWindow)
+			info := diagnostics.ClassifyConnError(errors.New(notice), "lifecycle", fmt.Sprintf("exitCode=0x%08X", exitCode), time.Now())
+			if !sendState(out, ctrl, &State{
+				Err:             notice,
+				ConnError:       &info,
+				CrashBundlePath: bundlePath,
+				RecoveryNotice:  notice,
+			}) {
+				return false
+			}
+			syncOwnerHandle(0)
+			pid = 0
+			previous = nil
+			lastError = notice
+
+			timer := time.NewTimer(decision.Backoff)
+			select {
+			case <-timer.C:
+			case <-ctrl.done():
+				timer.Stop()
+				return false
+			}
+			if ctrl.isClosed() {
+				return false
+			}
+			if !islandRunning() {
+				spawnIsland(data)
+			}
+			return true
+		}
+
+		notice := fmt.Sprintf("检测到主进程在 5 分钟内连续异常退出已触发熔断（退出码 0x%08X），停止自动重启；脱敏诊断包已保存。", exitCode)
+		info := diagnostics.ClassifyConnError(errors.New(notice), "lifecycle", fmt.Sprintf("circuitOpen exitCode=0x%08X", exitCode), time.Now())
+		sendState(out, ctrl, &State{
+			Err:             notice,
+			ConnError:       &info,
+			Exited:          true,
+			CrashBundlePath: bundlePath,
+			RecoveryNotice:  notice,
+		})
+		return false
+	}
 	for {
 		if ctrl.isClosed() {
 			return
@@ -583,6 +663,9 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 				return
 			}
 			pid = s.ProcessID
+			if s.Version != "" {
+				lastVersion = s.Version
+			}
 			syncOwnerHandle(pid)
 			if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
 				PumpTrace("island data %q does not match center %q; stopping", dir, data)
@@ -631,8 +714,9 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 				return
 			}
 			if ownerIdx >= 0 && waitErr == nil && status == uint32(windows.WAIT_OBJECT_0)+uint32(ownerIdx) {
-				PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
-				sendState(out, ctrl, &State{Exited: true})
+				if handleOwnerExit(pid, ownerProc) {
+					continue
+				}
 				return
 			}
 		} else {
@@ -642,8 +726,9 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 			return
 		}
 		if pid != 0 && ownerProc == 0 && !processAlive(pid) {
-			PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
-			sendState(out, ctrl, &State{Exited: true})
+			if handleOwnerExit(pid, 0) {
+				continue
+			}
 			return
 		}
 	}
@@ -667,6 +752,30 @@ func decodeWithRaw(raw map[string]any, rawJSON []byte) *State {
 	return s
 }
 
+const statusStillActive uint32 = 259
+
+func queryProcessExitCode(h windows.Handle, pid uint32) (uint32, bool) {
+	if h != 0 {
+		var code uint32
+		if err := windows.GetExitCodeProcess(h, &code); err == nil && code != statusStillActive {
+			return code, true
+		}
+	}
+	if pid == 0 {
+		return 0, false
+	}
+	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return 0, false
+	}
+	defer windows.CloseHandle(proc)
+	var code uint32
+	if err := windows.GetExitCodeProcess(proc, &code); err != nil || code == statusStillActive {
+		return 0, false
+	}
+	return code, true
+}
+
 func processAlive(pid uint32) bool {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 	if err != nil {
@@ -682,27 +791,4 @@ func processAlive(pid uint32) bool {
 // persistent pipe connection and in-flight state deduplication.
 func Request(command string, value any) (map[string]any, error) {
 	return request(command, value)
-}
-
-// Parsed snapshots are immutable. Only the unused render counter is excluded;
-// lyrics, commands, errors, settings and pending navigation always participate.
-func sameSnapshot(previous, next map[string]any) bool {
-	return sameSnapshotMap(previous, next)
-}
-
-func pollInterval(state map[string]any) time.Duration {
-	if state["foregroundFullscreen"] == true {
-		return 500 * time.Millisecond
-	}
-	if playing, _ := state["isPlaying"].(bool); playing {
-		return 90 * time.Millisecond
-	}
-	if timers, ok := state["timers"].([]any); ok {
-		for _, raw := range timers {
-			if item, ok := raw.(map[string]any); ok && item["running"] == true {
-				return 150 * time.Millisecond
-			}
-		}
-	}
-	return 600 * time.Millisecond
 }

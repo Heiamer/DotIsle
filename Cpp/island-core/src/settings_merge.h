@@ -36,6 +36,7 @@ inline constexpr NumericRange kTaskbarWidth{220.0, 640.0, 340.0};
 inline constexpr NumericRange kOffsetMilliseconds{-10000.0, 10000.0, 0.0};
 inline constexpr NumericRange kNotificationHistoryDays{1.0, 30.0, 7.0};
 inline constexpr NumericRange kFileShelfMaxItems{5.0, 100.0, 24.0};
+inline constexpr NumericRange kFileShelfTtlHours{0.0, 720.0, 0.0};
 inline constexpr NumericRange kClipboardMaxItems{5.0, 200.0, 50.0};
 inline constexpr NumericRange kClipboardMaxItemBytes{1024.0, 262144.0, 65536.0};
 inline constexpr NumericRange kNotificationInboxMaxItems{10.0, 200.0, 80.0};
@@ -133,7 +134,7 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
         "QuickReminderHotkey":"",
-        "IslandHotkeys":{"toggleTier":"Ctrl+Alt+F7","toggleVisibility":"Ctrl+Alt+F9","cycleActivity":"Ctrl+Alt+F10","exitApp":"Ctrl+Alt+F11"},
+        "IslandHotkeys":{"toggleTier":"Ctrl+Alt+F7","toggleVisibility":"Ctrl+Alt+F9","cycleActivity":"Ctrl+Alt+F10","exitApp":"Ctrl+Alt+F11","openClipboard":"","openFileShelf":"","approveAiSession":"","rejectAiSession":"","toggleFocusTimer":"","joinActiveMeeting":""},
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
@@ -142,8 +143,8 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
         "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
         "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
-        "FileShelfEnabled":true,"FileShelfMaxItems":24,
-        "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
+        "FileShelfEnabled":true,"FileShelfMaxItems":24,"FileShelfTtlHours":0,"FileShelfAutoClearAfterDrag":false,
+        "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,"ClipboardIgnoredProcesses":[],
         "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
         "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Gap":8,"Lock":false,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
         "MusicCustomLayout":{"version":1,"enabled":false,"alignment":0,"gap":8,"coverSize":56,"showCover":true,"modules":[{"kind":"header","visible":true},{"kind":"lyrics","visible":true},{"kind":"translation","visible":true},{"kind":"status","visible":true},{"kind":"progress","visible":true},{"kind":"controls","visible":true}],"controls":[9,16,3,4,5,6,7],"transportTheme":"Layered","barStyle":"Normal","thumbStyle":"Pill","thumbEnabled":false,"thumbSpin":false},
@@ -658,6 +659,7 @@ inline backup::JsonValue normalizeSettingsJsonValue(
   clampField("OffsetMilliseconds", bounds::kOffsetMilliseconds);
   clampField("NotificationHistoryDays", bounds::kNotificationHistoryDays);
   clampField("FileShelfMaxItems", bounds::kFileShelfMaxItems);
+  clampField("FileShelfTtlHours", bounds::kFileShelfTtlHours);
   clampField("ClipboardMaxItems", bounds::kClipboardMaxItems);
   clampField("ClipboardMaxItemBytes", bounds::kClipboardMaxItemBytes);
   clampField("NotificationInboxMaxItems", bounds::kNotificationInboxMaxItems);
