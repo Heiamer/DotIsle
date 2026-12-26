@@ -19,16 +19,32 @@ func TestDiscoveryFileWindowsProtectedACL(t *testing.T) {
 	}
 	defer s.Close()
 
-	sd, err := windows.GetNamedSecurityInfo(s.discovery, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	assertProtectedDiscovery(t, s.discovery)
+}
+
+func TestDiscoveryACLBeforeWritingToken(t *testing.T) {
+	tmp, err := createDiscoveryTemp(t.TempDir())
 	if err != nil {
-		t.Fatalf("GetNamedSecurityInfo(%s) failed: %v", s.discovery, err)
+		t.Fatal(err)
+	}
+	if err := tmp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	assertProtectedDiscovery(t, tmp.Name())
+}
+
+func assertProtectedDiscovery(t *testing.T, path string) {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatalf("GetNamedSecurityInfo(%s) failed: %v", path, err)
 	}
 	control, _, err := sd.Control()
 	if err != nil {
 		t.Fatalf("sd.Control failed: %v", err)
 	}
 	if control&windows.SE_DACL_PROTECTED == 0 {
-		t.Fatalf("expected SE_DACL_PROTECTED on %s, got control=%#x", s.discovery, control)
+		t.Fatalf("expected SE_DACL_PROTECTED on %s, got control=%#x", path, control)
 	}
 
 	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
