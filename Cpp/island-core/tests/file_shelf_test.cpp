@@ -808,6 +808,7 @@ int main() {
     reloaded.configure(10, 24, true);
     expect(reloaded.ttlHours() == 24 && reloaded.autoClearAfterDrag(), "configure updates ttlHours and autoClearAfterDrag");
     expect(reloaded.copyToClipboard(batId) == 1, "copyToClipboard writes CF_HDROP for existing file");
+    expect(IsClipboardFormatAvailable(CF_HDROP) != FALSE, "system clipboard reports CF_HDROP available after copyToClipboard");
     expect(reloaded.onDragCompleted(reloaded.collectDraggablePaths(batId), DROPEFFECT_COPY) == 1 && reloaded.items().empty(), "onDragCompleted auto-clears dragged item");
 
     // Test pruneExpired with future timestamp

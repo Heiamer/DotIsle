@@ -657,9 +657,21 @@ unsigned FileShelf::copyToClipboard(View id, HWND owner) const {
     HGLOBAL hMem = buildHDropGlobal(paths);
     if (!hMem) return 0;
 
+    // Win32 EmptyClipboard() requires a non-null clipboard owner HWND; otherwise SetClipboardData() fails.
+    HWND tempOwner = nullptr;
+    HWND effectiveOwner = owner;
+    if (!effectiveOwner) {
+        tempOwner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+        effectiveOwner = tempOwner;
+    }
+    struct ScopedTempOwner {
+        HWND hwnd = nullptr;
+        ~ScopedTempOwner() { if (hwnd) DestroyWindow(hwnd); }
+    } tempGuard{tempOwner};
+
     bool opened = false;
     for (int i = 0; i < 3 && !opened; ++i) {
-        opened = OpenClipboard(owner) != FALSE;
+        opened = OpenClipboard(effectiveOwner) != FALSE;
         if (!opened) Sleep(10);
     }
     if (!opened) {
