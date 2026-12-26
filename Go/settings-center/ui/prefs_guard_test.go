@@ -297,3 +297,20 @@ func TestSingleWriterOnlineVsOffline(t *testing.T) {
 		t.Fatalf("offline pushNative did not persist CompactWidth=340, got %v", loadedOff["CompactWidth"])
 	}
 }
+
+func TestOnlineMirrorOnlyUpdatesAcknowledgedKey(t *testing.T) {
+	a := &App{Prefs: prefs.Default(), Connected: true, Data: t.TempDir(), State: map[string]any{
+		"settings": map[string]any{"SettingsTheme": "Light", "Translation": false},
+	}}
+	a.mirrorSettingToPreferences("SettingsTheme", "Dark")
+	a.mirrorSettingToPreferences("Translation", true)
+	a.mirrorSettingToPreferences("CompactWidth", 320.0)
+	if !a.Prefs.Dark || !a.Prefs.Translation {
+		t.Fatal("stale state reverted an acknowledged setting")
+	}
+	path, _, _ := prefs.Paths(a.Data)
+	saved, err := prefs.Load(path)
+	if err != nil || !saved.Dark || !saved.Translation {
+		t.Fatalf("lost acknowledged preferences: %v", err)
+	}
+}

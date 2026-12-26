@@ -554,7 +554,22 @@ func SyncPreferencesToSettings(p Preferences, settings map[string]any) map[strin
 // SyncSettingsToPreferences projects shared dual-store fields from a settings.json
 // map back into Preferences (preferences.json) so both stores stay consistent.
 func SyncSettingsToPreferences(settings map[string]any, base Preferences) Preferences {
-	s := NormalizeSyncedSettingsMap(settings)
+	return projectPreferences(NormalizeSyncedSettingsMap(settings), base)
+}
+
+// MirrorAcknowledgedSetting projects just one IPC acknowledgement. A full state
+// snapshot may predate other successful replies and must not be reapplied here.
+func MirrorAcknowledgedSetting(key string, value any, base Preferences) (Preferences, bool) {
+	switch key {
+	case "SettingsTheme", "ControlCenterMonetEnabled", "Translation", "WordHighlight",
+		"OnlineSongInfo", "BrowserMediaEnabled", "OffsetMilliseconds", "ReduceMotionEnabled",
+		"AlwaysOnTop", "TodoRemindersEnabled", "LocalFolders":
+		return projectPreferences(map[string]any{key: value}, base), true
+	}
+	return base, false
+}
+
+func projectPreferences(s map[string]any, base Preferences) Preferences {
 	p := base
 	if theme, ok := s["SettingsTheme"].(string); ok {
 		switch theme {
@@ -591,7 +606,9 @@ func SyncSettingsToPreferences(settings map[string]any, base Preferences) Prefer
 	if b, ok := s["TodoRemindersEnabled"].(bool); ok {
 		p.ReminderSound = b
 	}
-	if arr, ok := s["LocalFolders"].([]any); ok {
+	if arr, ok := s["LocalFolders"].([]string); ok {
+		p.LocalFolders = append([]string(nil), arr...)
+	} else if arr, ok := s["LocalFolders"].([]any); ok {
 		folders := make([]string, 0, len(arr))
 		for _, item := range arr {
 			if str, ok := item.(string); ok {
@@ -629,16 +646,48 @@ func LoadSettingsMap(dataDir string) (map[string]any, error) {
 	return NormalizeSyncedSettingsMap(in), nil
 }
 
-// SaveSyncedDualStore atomically persists both settings.json and preferences.json
-// after synchronizing all shared fields. Refuses to overwrite a corrupt settings.json
-// or preferences.json (State C byte-level immutability).
+// Validate the current bytes too: another process may have changed the file
+// after startup. Do not run migration/recovery during a write preflight.
+func checkPreferencesBeforeSync(path string) error {
+	if err := CheckWritable(path); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var p Preferences
+	if len(raw) <= 1024*1024 {
+		root, decodeErr := UnmarshalJSONObject(raw, &p)
+		if decodeErr == nil && ((p.Schema >= 1 && p.Schema <= 3) || (p.Schema == 0 && hasValidPreferenceField(root))) {
+			return nil
+		}
+	}
+	reason := "偏好文件异常或版本不受支持，原文件已保留"
+	MarkCorrupt(path, reason)
+	return ErrPrefs(reason)
+}
+
+// SavePreferenceMirror updates preferences without writing native settings.
+func SavePreferenceMirror(path string, p *Preferences) error {
+	if err := checkPreferencesBeforeSync(path); err != nil {
+		return err
+	}
+	return Save(path, p)
+}
+
+// SaveSyncedDualStore preflights both stores, then atomically replaces each file.
+// The two separate renames are not a single filesystem transaction.
 func SaveSyncedDualStore(dataDir string, p Preferences, settings map[string]any) error {
 	settingsPath := filepath.Join(dataDir, "settings.json")
 	prefsPath := filepath.Join(dataDir, "preferences.json")
 	if err := CheckWritable(settingsPath); err != nil {
 		return err
 	}
-	if err := CheckWritable(prefsPath); err != nil {
+	if err := checkPreferencesBeforeSync(prefsPath); err != nil {
 		return err
 	}
 	if raw, err := os.ReadFile(settingsPath); err == nil {
