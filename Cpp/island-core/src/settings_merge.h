@@ -16,6 +16,48 @@ namespace island::settings_merge {
 inline constexpr int kMaxSettingsMergeDepth = 16;
 inline constexpr std::size_t kMaxMediaListItems = 32;
 
+// Single-source-of-truth numeric bounds table shared by Model::configure,
+// normalizeSettingsJsonValue, and Go prefs/settings_sync.go & backup_migration.go.
+struct NumericRange {
+  double min;
+  double max;
+  double fallback;
+};
+
+namespace bounds {
+inline constexpr NumericRange kCompactWidth{180.0, 420.0, 260.0};
+inline constexpr NumericRange kAutoCompactMaxWidth{260.0, 600.0, 420.0};
+inline constexpr NumericRange kFontSize{10.0, 28.0, 14.0};
+inline constexpr NumericRange kIslandOpacity{20.0, 100.0, 100.0};
+inline constexpr NumericRange kTopFraction{0.0, 0.95, 0.015};
+inline constexpr NumericRange kCenterX{0.05, 0.95, 0.5};
+inline constexpr NumericRange kTaskbarPosition{0.0, 100.0, 0.0};
+inline constexpr NumericRange kTaskbarWidth{220.0, 640.0, 340.0};
+inline constexpr NumericRange kOffsetMilliseconds{-10000.0, 10000.0, 0.0};
+inline constexpr NumericRange kNotificationHistoryDays{1.0, 30.0, 7.0};
+inline constexpr NumericRange kFileShelfMaxItems{5.0, 100.0, 24.0};
+inline constexpr NumericRange kClipboardMaxItems{5.0, 200.0, 50.0};
+inline constexpr NumericRange kClipboardMaxItemBytes{1024.0, 262144.0, 65536.0};
+inline constexpr NumericRange kNotificationInboxMaxItems{10.0, 200.0, 80.0};
+inline constexpr NumericRange kIslandTopGap{0.0, 24.0, 3.0};
+inline constexpr NumericRange kCapsuleCornerRadius{8.0, 32.0, 21.0};
+inline constexpr NumericRange kMotionRadius{8.0, 48.0, 30.0};
+inline constexpr NumericRange kMotionDuration{250.0, 1200.0, 480.0};
+inline constexpr NumericRange kMotionCollapseDuration{150.0, 700.0, 440.0};
+inline constexpr NumericRange kMotionGap{0.0, 24.0, 8.0};
+inline constexpr NumericRange kSpringStiffness{100.0, 1000.0, 380.0};
+inline constexpr NumericRange kSpringDamping{10.0, 80.0, 28.0};
+inline constexpr NumericRange kSpringMass{0.3, 2.0, 0.8};
+
+inline bool inRange(double v, NumericRange r) noexcept {
+  return std::isfinite(v) && v >= r.min && v <= r.max;
+}
+
+inline double clampRange(double v, NumericRange r) noexcept {
+  return std::isfinite(v) ? std::clamp(v, r.min, r.max) : r.fallback;
+}
+} // namespace bounds
+
 // Pure C++23 UTF-8 BOM (EF BB BF) stripping helper shared across store.cpp,
 // settings.cpp (Installed.json), and config_backup.cpp.
 inline std::string_view stripUtf8Bom(std::string_view input) noexcept {
@@ -425,20 +467,20 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
 
   auto clampMotionField = [&](backup::JsonValue::Object &target,
                               const backup::JsonValue::Object &defObj,
-                              const char *k, double lo, double hi) {
+                              const char *k, NumericRange r) {
     auto it = target.find(k);
     if (it == target.end() || !it->second.isNumber() ||
         !std::isfinite(it->second.asNumber())) {
       target[k] = defObj.at(k);
     } else {
-      target[k] = backup::JsonValue(std::clamp(it->second.asNumber(), lo, hi));
+      target[k] = backup::JsonValue(bounds::clampRange(it->second.asNumber(), r));
     }
   };
 
-  clampMotionField(motion, defMotionObj, "Radius", 8.0, 48.0);
-  clampMotionField(motion, defMotionObj, "Duration", 250.0, 1200.0);
-  clampMotionField(motion, defMotionObj, "CollapseDuration", 150.0, 700.0);
-  clampMotionField(motion, defMotionObj, "Gap", 0.0, 24.0);
+  clampMotionField(motion, defMotionObj, "Radius", bounds::kMotionRadius);
+  clampMotionField(motion, defMotionObj, "Duration", bounds::kMotionDuration);
+  clampMotionField(motion, defMotionObj, "CollapseDuration", bounds::kMotionCollapseDuration);
+  clampMotionField(motion, defMotionObj, "Gap", bounds::kMotionGap);
 
   if (auto lIt = motion.find("Lock"); lIt == motion.end() || !lIt->second.isBool()) {
     motion["Lock"] = backup::JsonValue(false);
@@ -466,9 +508,9 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
     motion["Spring"] = defMotionObj.at("Spring");
   } else {
     auto &spring = sIt->second.asObject();
-    clampMotionField(spring, defSpringObj, "Stiffness", 100.0, 1000.0);
-    clampMotionField(spring, defSpringObj, "Damping", 10.0, 80.0);
-    clampMotionField(spring, defSpringObj, "Mass", 0.3, 2.0);
+    clampMotionField(spring, defSpringObj, "Stiffness", bounds::kSpringStiffness);
+    clampMotionField(spring, defSpringObj, "Damping", bounds::kSpringDamping);
+    clampMotionField(spring, defSpringObj, "Mass", bounds::kSpringMass);
   }
 }
 
@@ -503,6 +545,21 @@ inline void syncBidirectionalAliases(backup::JsonValue &config,
   }
   dst["dockMode"] = backup::JsonValue(dm);
   dst["TaskbarModeEnabled"] = backup::JsonValue(dm == "Taskbar");
+
+  // Floating <-> dragToSideDock / dockMode="Side" mutual exclusion
+  bool floating = (dst.find("Floating") != dst.end() &&
+                   dst["Floating"].isBool() && dst["Floating"].asBool());
+  bool dragSide = (dst.find("dragToSideDock") != dst.end() &&
+                   dst["dragToSideDock"].isBool() &&
+                   dst["dragToSideDock"].asBool());
+  if (dm == "Side") {
+    dragSide = true;
+    floating = false;
+  } else if (floating && dragSide) {
+    dragSide = false;
+  }
+  dst["Floating"] = backup::JsonValue(floating);
+  dst["dragToSideDock"] = backup::JsonValue(dragSide);
 
   // TaskbarDockAlign <-> taskbar.alignMode and TaskbarPosition <-> taskbar.positionPct
   if (auto tbIt = dst.find("taskbar"); tbIt != dst.end() && tbIt->second.isObject()) {
@@ -572,39 +629,38 @@ inline backup::JsonValue normalizeSettingsJsonValue(
   sanitizeMotionObject(merged, defaultsObj);
 
   auto &dst = merged.asObject();
-  auto clampField = [&](const char *key, double lo, double hi,
-                        double fallback) {
+  auto clampField = [&](const char *key, NumericRange r) {
     auto it = dst.find(key);
     double v = (it != dst.end() && it->second.isNumber())
                    ? it->second.asNumber()
-                   : fallback;
-    if (!std::isfinite(v)) v = fallback;
-    dst[key] = backup::JsonValue(std::clamp(v, lo, hi));
+                   : r.fallback;
+    dst[key] = backup::JsonValue(bounds::clampRange(v, r));
   };
 
-  clampField("CompactWidth", 180.0, 420.0, 260.0);
-  clampField("AutoCompactMaxWidth", 260.0, 600.0, 420.0);
-  clampField("FontSize", 10.0, 28.0, 14.0);
-  clampField("IslandOpacity", 20.0, 100.0, 100.0);
-  clampField("TopFraction", 0.0, 0.95, 0.015);
-  clampField("CenterX", 0.05, 0.95, 0.5);
-  clampField("TaskbarPosition", 0.0, 100.0, 0.0);
-  clampField("TaskbarWidth", 220.0, 640.0, 340.0);
-  clampField("OffsetMilliseconds", -10000.0, 10000.0, 0.0);
-  clampField("NotificationHistoryDays", 1.0, 30.0, 7.0);
-  clampField("FileShelfMaxItems", 5.0, 100.0, 24.0);
-  clampField("ClipboardMaxItems", 5.0, 200.0, 50.0);
-  clampField("ClipboardMaxItemBytes", 1024.0, 262144.0, 65536.0);
-  clampField("NotificationInboxMaxItems", 10.0, 200.0, 80.0);
-  clampField("IslandTopGap", 0.0, 24.0, 3.0);
+  clampField("CompactWidth", bounds::kCompactWidth);
+  clampField("AutoCompactMaxWidth", bounds::kAutoCompactMaxWidth);
+  clampField("FontSize", bounds::kFontSize);
+  clampField("IslandOpacity", bounds::kIslandOpacity);
+  clampField("TopFraction", bounds::kTopFraction);
+  clampField("CenterX", bounds::kCenterX);
+  clampField("TaskbarPosition", bounds::kTaskbarPosition);
+  clampField("TaskbarWidth", bounds::kTaskbarWidth);
+  clampField("OffsetMilliseconds", bounds::kOffsetMilliseconds);
+  clampField("NotificationHistoryDays", bounds::kNotificationHistoryDays);
+  clampField("FileShelfMaxItems", bounds::kFileShelfMaxItems);
+  clampField("ClipboardMaxItems", bounds::kClipboardMaxItems);
+  clampField("ClipboardMaxItemBytes", bounds::kClipboardMaxItemBytes);
+  clampField("NotificationInboxMaxItems", bounds::kNotificationInboxMaxItems);
+  clampField("IslandTopGap", bounds::kIslandTopGap);
   {
     auto it = dst.find("CapsuleCornerRadius");
     double r = (it != dst.end() && it->second.isNumber() &&
                 std::isfinite(it->second.asNumber()))
                    ? it->second.asNumber()
-                   : 21.0;
-    dst["CapsuleCornerRadius"] =
-        backup::JsonValue(r <= 0.0 ? 21.0 : std::clamp(r, 8.0, 32.0));
+                   : bounds::kCapsuleCornerRadius.fallback;
+    dst["CapsuleCornerRadius"] = backup::JsonValue(
+        r <= 0.0 ? bounds::kCapsuleCornerRadius.fallback
+                 : bounds::clampRange(r, bounds::kCapsuleCornerRadius));
   }
 
   if (auto it = dst.find("TransportTheme");

@@ -9,6 +9,83 @@ import (
 
 const maxSettingsSyncMergeDepth = 16
 
+// NumericBound defines the canonical [Min, Max] range and Fallback default
+// shared across settings normalization, partial updates, and backup migration.
+// Must stay 1:1 aligned with Cpp/island-core/src/settings_merge.h (island::settings_merge::bounds).
+type NumericBound struct {
+	Min      float64
+	Max      float64
+	Fallback float64
+}
+
+// CanonicalNumericBounds is the single source of truth on the Go side for
+// top-level numeric setting ranges.
+var CanonicalNumericBounds = map[string]NumericBound{
+	"CompactWidth":              {Min: 180, Max: 420, Fallback: 260},
+	"AutoCompactMaxWidth":       {Min: 260, Max: 600, Fallback: 420},
+	"FontSize":                  {Min: 10, Max: 28, Fallback: 14},
+	"IslandOpacity":             {Min: 20, Max: 100, Fallback: 100},
+	"TopFraction":               {Min: 0, Max: 0.95, Fallback: 0.015},
+	"CenterX":                   {Min: 0.05, Max: 0.95, Fallback: 0.5},
+	"TaskbarPosition":           {Min: 0, Max: 100, Fallback: 0},
+	"TaskbarWidth":              {Min: 220, Max: 640, Fallback: 340},
+	"OffsetMilliseconds":        {Min: -10000, Max: 10000, Fallback: 0},
+	"NotificationHistoryDays":   {Min: 1, Max: 30, Fallback: 7},
+	"FileShelfMaxItems":         {Min: 5, Max: 100, Fallback: 24},
+	"ClipboardMaxItems":         {Min: 5, Max: 200, Fallback: 50},
+	"ClipboardMaxItemBytes":     {Min: 1024, Max: 262144, Fallback: 65536},
+	"NotificationInboxMaxItems": {Min: 10, Max: 200, Fallback: 80},
+	"IslandTopGap":              {Min: 0, Max: 24, Fallback: 3},
+	"CapsuleCornerRadius":       {Min: 8, Max: 32, Fallback: 21},
+}
+
+// CanonicalMotionBounds is the single source of truth on the Go side for Motion.* numeric ranges.
+var CanonicalMotionBounds = map[string]NumericBound{
+	"Radius":           {Min: 8, Max: 48, Fallback: 30},
+	"Duration":         {Min: 250, Max: 1200, Fallback: 480},
+	"CollapseDuration": {Min: 150, Max: 700, Fallback: 440},
+	"Gap":              {Min: 0, Max: 24, Fallback: 8},
+}
+
+// CanonicalSpringBounds is the single source of truth on the Go side for Motion.Spring.* numeric ranges.
+var CanonicalSpringBounds = map[string]NumericBound{
+	"Stiffness": {Min: 100, Max: 1000, Fallback: 380},
+	"Damping":   {Min: 10, Max: 80, Fallback: 28},
+	"Mass":      {Min: 0.3, Max: 2.0, Fallback: 0.8},
+}
+
+var canonicalNumericBoundKeys = []string{
+	"CompactWidth",
+	"AutoCompactMaxWidth",
+	"FontSize",
+	"IslandOpacity",
+	"TopFraction",
+	"CenterX",
+	"TaskbarPosition",
+	"TaskbarWidth",
+	"OffsetMilliseconds",
+	"NotificationHistoryDays",
+	"FileShelfMaxItems",
+	"ClipboardMaxItems",
+	"ClipboardMaxItemBytes",
+	"NotificationInboxMaxItems",
+	"IslandTopGap",
+}
+
+var flatImHintToNested = map[string]string{
+	"WeChatMessageHintsEnabled":   "wechat",
+	"WeComMessageHintsEnabled":    "wecom",
+	"FeishuMessageHintsEnabled":   "feishu",
+	"DingTalkMessageHintsEnabled": "dingtalk",
+}
+
+var systemStateHintSubKeys = []string{
+	"CapsLockHintEnabled",
+	"NumLockHintEnabled",
+	"MicrophoneMuteHintEnabled",
+	"TouchpadHintEnabled",
+}
+
 // CoreDefaultsMap returns a fresh deep copy of the canonical settings.json defaults.
 func CoreDefaultsMap() map[string]any {
 	out := make(map[string]any)
@@ -68,8 +145,21 @@ func asFiniteFloat(v any) (float64, bool) {
 		return float64(n), true
 	case int64:
 		return float64(n), true
+	case json.Number:
+		if f, err := n.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
+		}
 	}
 	return 0, false
+}
+
+func clampToBound(target map[string]any, key string, b NumericBound) {
+	f, ok := asFiniteFloat(target[key])
+	if !ok {
+		target[key] = b.Fallback
+		return
+	}
+	target[key] = clamp(f, b.Min, b.Max)
 }
 
 func ensureSubMap(root map[string]any, key string) map[string]any {
@@ -129,21 +219,25 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	if _, ok := motion["Lock"].(bool); !ok {
 		motion["Lock"] = false
 	}
-	clampMotion := func(target map[string]any, key string, lo, hi, fallback float64) {
-		f, ok := asFiniteFloat(target[key])
-		if !ok {
-			target[key] = fallback
-			return
-		}
-		target[key] = clamp(f, lo, hi)
+	for _, key := range []string{"Radius", "Duration", "CollapseDuration", "Gap"} {
+		clampToBound(motion, key, CanonicalMotionBounds[key])
 	}
-	clampMotion(motion, "Radius", 8, 48, 30)
-	clampMotion(motion, "Duration", 250, 1200, 480)
-	clampMotion(motion, "CollapseDuration", 150, 700, 440)
-	clampMotion(motion, "Gap", 0, 24, 8)
-	clampMotion(spring, "Stiffness", 100, 1000, 380)
-	clampMotion(spring, "Damping", 10, 80, 28)
-	clampMotion(spring, "Mass", 0.3, 2.0, 0.8)
+	for _, key := range []string{"Stiffness", "Damping", "Mass"} {
+		clampToBound(spring, key, CanonicalSpringBounds[key])
+	}
+
+	// Clamp top-level canonical numeric fields using the shared bounds table.
+	for _, key := range canonicalNumericBoundKeys {
+		clampToBound(merged, key, CanonicalNumericBounds[key])
+	}
+	{
+		b := CanonicalNumericBounds["CapsuleCornerRadius"]
+		if r, ok := asFiniteFloat(merged["CapsuleCornerRadius"]); !ok || r <= 0 {
+			merged["CapsuleCornerRadius"] = b.Fallback
+		} else {
+			merged["CapsuleCornerRadius"] = clamp(r, b.Min, b.Max)
+		}
+	}
 
 	// Ensure DesktopWidgetSizes is always a map.
 	if _, ok := merged["DesktopWidgetSizes"].(map[string]any); !ok {
@@ -174,6 +268,18 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	}
 	merged["dockMode"] = dockMode
 	merged["TaskbarModeEnabled"] = tbEnabled
+
+	// 2b. Floating <-> dragToSideDock / dockMode="Side" mutual exclusion (aligned with C++ Model::configure).
+	floating, _ := merged["Floating"].(bool)
+	dragSide, _ := merged["dragToSideDock"].(bool)
+	if dockMode == "Side" {
+		dragSide = true
+		floating = false
+	} else if floating && dragSide {
+		dragSide = false
+	}
+	merged["Floating"] = floating
+	merged["dragToSideDock"] = dragSide
 
 	// 3. Bidirectional TaskbarDockAlign <-> taskbar.alignMode and TaskbarPosition <-> taskbar.positionPct.
 	tb := ensureSubMap(merged, "taskbar")
@@ -230,6 +336,92 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	merged["TaskbarPosition"] = pos
 	tb["positionPct"] = pos
 
+	// 4. Bidirectional ImAggregator <-> *MessageHintsEnabled sync and numeric bounds normalization.
+	imMap := ensureSubMap(merged, "ImAggregator")
+	inImMap, _ := func() (map[string]any, bool) {
+		if in == nil {
+			return nil, false
+		}
+		m, ok := in["ImAggregator"].(map[string]any)
+		return m, ok
+	}()
+	for flatKey, nestedKey := range flatImHintToNested {
+		flatVal, flatOk := merged[flatKey].(bool)
+		nestedVal, nestedOk := imMap[nestedKey].(bool)
+		_, flatExplicit := in[flatKey]
+		nestedExplicit := false
+		if inImMap != nil {
+			_, nestedExplicit = inImMap[nestedKey]
+		}
+		val := nestedVal
+		switch {
+		case nestedExplicit && nestedOk:
+			val = nestedVal
+		case flatExplicit && flatOk:
+			val = flatVal
+		case nestedOk:
+			val = nestedVal
+		case flatOk:
+			val = flatVal
+		}
+		imMap[nestedKey] = val
+		merged[flatKey] = val
+	}
+	imCfg := DefaultImAggregatorConfig()
+	if v, ok := imMap["enabled"].(bool); ok {
+		imCfg.Enabled = v
+	}
+	if v, ok := imMap["uiaReadBody"].(bool); ok {
+		imCfg.UiaReadBody = v
+	}
+	if v, ok := imMap["wechat"].(bool); ok {
+		imCfg.WeChat = v
+	}
+	if v, ok := imMap["qq"].(bool); ok {
+		imCfg.QQ = v
+	}
+	if v, ok := imMap["discord"].(bool); ok {
+		imCfg.Discord = v
+	}
+	if v, ok := imMap["telegram"].(bool); ok {
+		imCfg.Telegram = v
+	}
+	if v, ok := imMap["dingtalk"].(bool); ok {
+		imCfg.DingTalk = v
+	}
+	if v, ok := imMap["feishu"].(bool); ok {
+		imCfg.Feishu = v
+	}
+	if v, ok := imMap["wecom"].(bool); ok {
+		imCfg.WeCom = v
+	}
+	if f, ok := asFiniteFloat(imMap["dedupeWindowSeconds"]); ok {
+		imCfg.DedupeWindowSeconds = int(math.Round(f))
+	}
+	if f, ok := asFiniteFloat(imMap["uiaTimeoutMs"]); ok {
+		imCfg.UiaTimeoutMs = int(math.Round(f))
+	}
+	if f, ok := asFiniteFloat(imMap["uiaThrottleMs"]); ok {
+		imCfg.UiaThrottleMs = int(math.Round(f))
+	}
+	if f, ok := asFiniteFloat(imMap["maxConversations"]); ok {
+		imCfg.MaxConversations = int(math.Round(f))
+	}
+	imCfg.Normalize()
+	imMap["enabled"] = imCfg.Enabled
+	imMap["uiaReadBody"] = imCfg.UiaReadBody
+	imMap["wechat"] = imCfg.WeChat
+	imMap["qq"] = imCfg.QQ
+	imMap["discord"] = imCfg.Discord
+	imMap["telegram"] = imCfg.Telegram
+	imMap["dingtalk"] = imCfg.DingTalk
+	imMap["feishu"] = imCfg.Feishu
+	imMap["wecom"] = imCfg.WeCom
+	imMap["dedupeWindowSeconds"] = float64(imCfg.DedupeWindowSeconds)
+	imMap["uiaTimeoutMs"] = float64(imCfg.UiaTimeoutMs)
+	imMap["uiaThrottleMs"] = float64(imCfg.UiaThrottleMs)
+	imMap["maxConversations"] = float64(imCfg.MaxConversations)
+
 	return merged
 }
 
@@ -252,6 +444,13 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 					next["TaskbarPosition"] = clamp(p, 0, 100)
 				}
 			}
+			if key == "ImAggregator" {
+				for flatKey, nestedKey := range flatImHintToNested {
+					if b, ok := dst[nestedKey].(bool); ok {
+						next[flatKey] = b
+					}
+				}
+			}
 		}
 	case "MotionRadius", "MotionDuration", "MotionCollapseDuration", "MotionGap",
 		"MotionLock", "SpringStiffness", "SpringDamping", "SpringMass":
@@ -260,6 +459,29 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 		if s, ok := value.(string); ok {
 			next["dockMode"] = s
 			next["TaskbarModeEnabled"] = (s == "Taskbar")
+			if s == "Side" {
+				next["dragToSideDock"] = true
+				next["Floating"] = false
+			}
+		}
+	case "dragToSideDock":
+		if b, ok := value.(bool); ok {
+			next["dragToSideDock"] = b
+			if b {
+				next["Floating"] = false
+			} else if cur, _ := next["dockMode"].(string); cur == "Side" {
+				next["dockMode"] = "Top"
+			}
+		}
+	case "Floating":
+		if b, ok := value.(bool); ok {
+			next["Floating"] = b
+			if b {
+				next["dragToSideDock"] = false
+				if cur, _ := next["dockMode"].(string); cur == "Side" {
+					next["dockMode"] = "Top"
+				}
+			}
 		}
 	case "TaskbarModeEnabled":
 		if b, ok := value.(bool); ok {
@@ -279,7 +501,23 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 		if f, ok := asFiniteFloat(value); ok {
 			clamped := clamp(f, 0, 100)
 			next["TaskbarPosition"] = clamped
-			ensureSubMap(next, "taskbar")["positionPct"] = clamped
+			next["TaskbarDockAlign"] = "Free"
+			tb := ensureSubMap(next, "taskbar")
+			tb["positionPct"] = clamped
+			tb["alignMode"] = "Free"
+		}
+	case "SystemStateHintsEnabled":
+		if b, ok := value.(bool); ok {
+			next["SystemStateHintsEnabled"] = b
+			for _, sub := range systemStateHintSubKeys {
+				next[sub] = b
+			}
+		}
+	case "WeChatMessageHintsEnabled", "WeComMessageHintsEnabled",
+		"FeishuMessageHintsEnabled", "DingTalkMessageHintsEnabled":
+		if b, ok := value.(bool); ok {
+			next[key] = b
+			ensureSubMap(next, "ImAggregator")[flatImHintToNested[key]] = b
 		}
 	default:
 		next[key] = cloneJSONValue(value)
@@ -366,29 +604,58 @@ func SyncSettingsToPreferences(settings map[string]any, base Preferences) Prefer
 }
 
 // LoadSettingsMap loads and normalizes settings.json from dataDir.
+// On State C (invalid UTF-8, truncated JSON, literal null, or non-object root),
+// it marks the path corrupt via MarkCorrupt so subsequent writes cannot silently
+// overwrite the user's file with defaults.
 func LoadSettingsMap(dataDir string) (map[string]any, error) {
 	path := filepath.Join(dataDir, "settings.json")
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		ClearCorrupt(path)
 		return CoreDefaultsMap(), nil
 	}
 	if err != nil {
-		return nil, err
+		reason := "设置文件读取失败，原文件已保留：" + err.Error()
+		MarkCorrupt(path, reason)
+		return nil, ErrPrefs(reason)
 	}
 	in := make(map[string]any)
-	if err := json.Unmarshal(StripUTF8BOM(raw), &in); err != nil {
-		return nil, err
+	if _, err := UnmarshalJSONObject(raw, &in); err != nil {
+		reason := "设置文件读取失败，原文件已保留：" + err.Error()
+		MarkCorrupt(path, reason)
+		return nil, ErrPrefs(reason)
 	}
+	ClearCorrupt(path)
 	return NormalizeSyncedSettingsMap(in), nil
 }
 
 // SaveSyncedDualStore atomically persists both settings.json and preferences.json
-// after synchronizing all shared fields.
+// after synchronizing all shared fields. Refuses to overwrite a corrupt settings.json
+// or preferences.json (State C byte-level immutability).
 func SaveSyncedDualStore(dataDir string, p Preferences, settings map[string]any) error {
-	normalized := NormalizeSyncedSettingsMap(settings)
-	syncedPrefs := SyncSettingsToPreferences(normalized, p)
-	if err := atomicSave(filepath.Join(dataDir, "settings.json"), normalized); err != nil {
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	prefsPath := filepath.Join(dataDir, "preferences.json")
+	if err := CheckWritable(settingsPath); err != nil {
 		return err
 	}
-	return Save(filepath.Join(dataDir, "preferences.json"), &syncedPrefs)
+	if err := CheckWritable(prefsPath); err != nil {
+		return err
+	}
+	if raw, err := os.ReadFile(settingsPath); err == nil {
+		if _, uerr := UnmarshalJSONObject(raw, nil); uerr != nil {
+			reason := "设置文件异常，原文件已保留：" + uerr.Error()
+			MarkCorrupt(settingsPath, reason)
+			return ErrPrefs(reason)
+		}
+	} else if !os.IsNotExist(err) {
+		reason := "设置文件读取失败，原文件已保留：" + err.Error()
+		MarkCorrupt(settingsPath, reason)
+		return ErrPrefs(reason)
+	}
+	normalized := NormalizeSyncedSettingsMap(settings)
+	syncedPrefs := SyncSettingsToPreferences(normalized, p)
+	if err := atomicSave(settingsPath, normalized); err != nil {
+		return err
+	}
+	return Save(prefsPath, &syncedPrefs)
 }
