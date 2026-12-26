@@ -984,7 +984,7 @@ struct Host {
     }
 
     void action(int id) {
-        if (media && id>5) return;
+        if (media && id > 5 && (id < 10 || id > 15)) return;
         switch (id) {
         case 1:
             settings.tier = settings.tier==0 ? 2 : 0;
@@ -1011,6 +1011,28 @@ struct Host {
         case 6: settings.playing = frame.playing = !frame.playing; break;
         case 7: settings.liked = frame.liked = !frame.liked; break;
         case 8: settings.muted = frame.muted = !frame.muted; break;
+        case 10:
+            settings.tier = 2;
+            opening = true;
+            settings.send(L"hotkeyWorkflow", L"openClipboard");
+            break;
+        case 11:
+            settings.tier = 2;
+            opening = true;
+            settings.send(L"hotkeyWorkflow", L"openFileShelf");
+            break;
+        case 12:
+            settings.send(L"hotkeyWorkflow", L"approveAiSession");
+            break;
+        case 13:
+            settings.send(L"hotkeyWorkflow", L"rejectAiSession");
+            break;
+        case 14:
+            settings.send(L"hotkeyWorkflow", L"toggleFocusTimer");
+            break;
+        case 15:
+            settings.send(L"hotkeyWorkflow", L"joinActiveMeeting");
+            break;
         default: return;
         }
         dirty = true;
@@ -1636,7 +1658,16 @@ struct Host {
             case Settings::quickReady: host->quick.receive(); return 0;
             case Settings::shelfDragStart: {
                 auto paths = host->settings.pendingShelfDrag.exchange(nullptr);
-                if (paths && !paths->empty()) FileShelf::startOleDrag(*paths);
+                if (paths && !paths->empty()) {
+                    DWORD dropEffect = DROPEFFECT_NONE;
+                    FileShelf::startOleDrag(*paths, &dropEffect);
+                    if (dropEffect != DROPEFFECT_NONE) {
+                        for (const auto& dragged : *paths) {
+                            host->settings.send(L"shelfDragCompleted", dragged);
+                        }
+                        SetEvent(host->settings.wake.value);
+                    }
+                }
                 return 0;
             }
             case WM_CLIPBOARDUPDATE:
