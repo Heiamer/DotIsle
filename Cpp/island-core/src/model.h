@@ -110,6 +110,7 @@ private:
     Array cachedOverviewWidgets{nullptr};
     Object cachedPersistent{nullptr};
     std::shared_ptr<const Activity> cachedPersistentActivity;
+    Object cachedAudioOutputs{nullptr};
     Weather weather;
     std::map<Text,Weather> otherCities;
     bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;

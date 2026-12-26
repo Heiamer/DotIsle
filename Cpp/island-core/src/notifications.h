@@ -18,7 +18,11 @@ struct Notifications {
     void record(View kind,const Activity& card,const Tasks& clock);
     Object status() const;
     static bool allows(const Object& config,View id,View name);
+    static bool isAppAllowedByWindowsRegistry(View appId);
     static Text extractVerificationCode(View text);
+    bool removeSystemNotification(uint32_t notificationId);
+    void requestReprobe();
+    size_t purgeQueuedByApp(View appId);
     void stop();
     void poll(const Object& config,ULONGLONG now);
     std::deque<Activity> queue;

@@ -248,16 +248,20 @@ class ClientTests(unittest.TestCase):
         self.assertIn("hotkeyStatus", COMMANDS["settings"])
         self.assertIn("hotkeyUpdate", COMMANDS["settings"])
         self.assertIn("hotkeyReset", COMMANDS["settings"])
+        self.assertIn("notificationRecoverPermission", COMMANDS["notifications"])
         self.assertIn("usbList", COMMANDS["system"])
         self.assertIn("usbEject", COMMANDS["system"])
         self.assertIn("usbOpen", COMMANDS["system"])
         self.assertIn("systemToggleStatus", COMMANDS["system"])
         self.assertIn("systemToggle", COMMANDS["system"])
+        self.assertIn("audioOutputList", COMMANDS["system"])
+        self.assertIn("audioOutputSetDefault", COMMANDS["system"])
         self.assertIn("aiSessionRespond", COMMANDS["extensions"])
         self.assertIn("calendarRefresh", COMMANDS["extensions"])
         self.assertIn("mailNotify", COMMANDS["extensions"])
         self.assertIn("productivity", COMMANDS)
-        self.assertEqual(len(COMMANDS["productivity"]), 17)
+        self.assertIn("inboxMuteApp", COMMANDS["productivity"])
+        self.assertEqual(len(COMMANDS["productivity"]), 18)
 
 
 if __name__ == "__main__":

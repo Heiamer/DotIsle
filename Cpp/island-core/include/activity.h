@@ -122,6 +122,8 @@ struct Activity {
     Card card = Card::music;
     DeviceKind device = DeviceKind::none;
     std::wstring id, title, detail, value, secondary, primary, auxiliary;
+    uint32_t systemNotificationId = 0;
+    bool hasSystemNotificationId = false;
     std::vector<TodoRow> todoRows;
     std::vector<ShelfTile> shelfTiles;
     std::vector<ExtensionBlock> blocks;
