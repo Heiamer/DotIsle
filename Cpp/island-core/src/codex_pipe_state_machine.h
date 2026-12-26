@@ -1,8 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -10,11 +12,123 @@ namespace island::codex_pipe {
 
 inline constexpr std::uint32_t kDefaultCodexTimeoutMs = 7000;
 inline constexpr std::size_t kMaxCodexPipeBufferBytes = 4 * 1024 * 1024;
+inline constexpr std::wstring_view kCodexPipePrefix = L"\\\\.\\pipe\\DotIsle.CodexStdout.";
+inline constexpr std::size_t kMinCodexPipeRandomBytes = 16; // 至少 128-bit 加密随机熵
+inline constexpr std::size_t kMaxCodexPipeRandomBytes = 64; // 上限 512-bit，确保完整管道名远低于 Win32 256 字符限制
+inline constexpr std::size_t kMinCodexPipeHexChars = kMinCodexPipeRandomBytes * 2;
+inline constexpr std::size_t kMaxCodexPipeHexChars = kMaxCodexPipeRandomBytes * 2;
+inline constexpr std::size_t kMinCodexPipeDistinctBytes = 4;
 
-/// 为每次 Codex app-server 会话生成唯一重叠命名管道名称（防并发/重入冲突）。
-inline std::wstring makeCodexPipeName(std::uint32_t processId, std::uint64_t sequence) {
-    return L"\\\\.\\pipe\\DotIsle.CodexStdout." +
-           std::to_wstring(processId) + L"." + std::to_wstring(sequence);
+/// 校验随机字节缓冲是否满足最小长度与非退化熵要求（拒绝过短、过长、全零、全常量或极低熵缓冲）。
+inline bool hasSufficientPipeEntropy(std::span<const std::uint8_t> randomBytes) noexcept {
+    if (randomBytes.size() < kMinCodexPipeRandomBytes ||
+        randomBytes.size() > kMaxCodexPipeRandomBytes) {
+        return false;
+    }
+    std::array<bool, 256> seen{};
+    std::size_t distinct = 0;
+    for (std::uint8_t b : randomBytes) {
+        if (!seen[b]) {
+            seen[b] = true;
+            ++distinct;
+        }
+    }
+    return distinct >= kMinCodexPipeDistinctBytes;
+}
+
+/// 严格校验 Codex 命名管道路径格式：`\\.\pipe\DotIsle.CodexStdout.<pid>.<lowercase-hex>`
+/// - 拒绝旧版可预测递增序号、零 PID、前导零/溢出 PID、非法路径字符、大写或奇数位十六进制、以及低熵/全零随机后缀。
+inline bool isValidCodexPipeName(std::wstring_view name) noexcept {
+    if (!name.starts_with(kCodexPipePrefix)) {
+        return false;
+    }
+    const std::wstring_view rest = name.substr(kCodexPipePrefix.size());
+    const std::size_t dot = rest.find(L'.');
+    if (dot == std::wstring_view::npos || dot == 0 || dot > 10) {
+        return false;
+    }
+    if (rest[0] == L'0') {
+        return false;
+    }
+    std::uint64_t pidVal = 0;
+    for (std::size_t i = 0; i < dot; ++i) {
+        const wchar_t ch = rest[i];
+        if (ch < L'0' || ch > L'9') {
+            return false;
+        }
+        pidVal = pidVal * 10u + static_cast<std::uint64_t>(ch - L'0');
+    }
+    if (pidVal == 0 || pidVal > 0xFFFFFFFFULL) {
+        return false;
+    }
+
+    const std::wstring_view hexPart = rest.substr(dot + 1);
+    if (hexPart.size() < kMinCodexPipeHexChars ||
+        hexPart.size() > kMaxCodexPipeHexChars ||
+        (hexPart.size() % 2u) != 0) {
+        return false;
+    }
+
+    std::array<std::uint8_t, kMaxCodexPipeRandomBytes> decoded{};
+    const std::size_t byteCount = hexPart.size() / 2u;
+    auto hexNibble = [](wchar_t ch) noexcept -> int {
+        if (ch >= L'0' && ch <= L'9') return static_cast<int>(ch - L'0');
+        if (ch >= L'a' && ch <= L'f') return static_cast<int>(ch - L'a') + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < byteCount; ++i) {
+        const int hi = hexNibble(hexPart[i * 2u]);
+        const int lo = hexNibble(hexPart[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        decoded[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return hasSufficientPipeEntropy(std::span<const std::uint8_t>(decoded.data(), byteCount));
+}
+
+/// 使用操作系统加密随机字节（至少 128-bit）为每次 Codex app-server 会话生成高熵命名管道名称。
+/// 若 PID 无效或随机字节未通过最小长度/熵校验，严格 fail-closed 返回 std::nullopt。
+inline std::optional<std::wstring> makeCodexPipeName(
+    std::uint32_t processId,
+    std::span<const std::uint8_t> randomBytes) {
+    if (processId == 0 || !hasSufficientPipeEntropy(randomBytes)) {
+        return std::nullopt;
+    }
+    static constexpr wchar_t kHex[] = L"0123456789abcdef";
+    std::wstring name(kCodexPipePrefix);
+    name.append(std::to_wstring(processId));
+    name.push_back(L'.');
+    name.reserve(name.size() + randomBytes.size() * 2u);
+    for (std::uint8_t b : randomBytes) {
+        name.push_back(kHex[(b >> 4) & 0x0Fu]);
+        name.push_back(kHex[b & 0x0Fu]);
+    }
+    if (!isValidCodexPipeName(name)) {
+        return std::nullopt;
+    }
+    return name;
+}
+
+/// 校验 Codex 重叠命名管道已连接客户端的 PID 与同会话受信任身份状态：
+/// - 正常启动流中由本进程以可继承句柄打开管道写端并移交给刚拉起的 Codex 子进程，
+///   故 clientPid 必须与 expectedParentPid 或 spawnedChildPid 一致，且必须已通过同用户/同会话/完整性校验；
+/// - 任何未通过身份校验、PID 为 0 或 PID 不匹配均严格 fail-closed 返回 false。
+inline bool isAuthorizedCodexPipePeer(
+    std::uint32_t clientPid,
+    std::uint32_t expectedParentPid,
+    std::uint32_t spawnedChildPid,
+    bool trustedSessionIdentityVerified) noexcept {
+    if (clientPid == 0 || !trustedSessionIdentityVerified) {
+        return false;
+    }
+    if (expectedParentPid != 0 && clientPid == expectedParentPid) {
+        return true;
+    }
+    if (spawnedChildPid != 0 && clientPid == spawnedChildPid) {
+        return true;
+    }
+    return false;
 }
 
 /// 计算距离截止时间戳的剩余毫秒数（单调、防下溢与 32 位截断）。

@@ -1,10 +1,20 @@
 #include "codex_pipe_state_machine.h"
 #include "multi_monitor_fullscreen_cache.h"
+#include "pipe_security_core.h"
+#ifdef _WIN32
+#include "pipe_security_win32.h"
+#include <bcrypt.h>
+#else
+#include <cerrno>
+#include <sys/random.h>
+#endif
 
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -448,8 +458,134 @@ void testCodexProcessExitAndTimeoutAndOverflow() {
     CHECK(smSmall.bufferedBytes() == 0);
 }
 
+bool fillOsSecureRandom(std::span<std::uint8_t> out) {
+#ifdef _WIN32
+    return BCRYPT_SUCCESS(BCryptGenRandom(
+        nullptr, out.data(), static_cast<ULONG>(out.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+#else
+    std::size_t filled = 0;
+    while (filled < out.size()) {
+        const ssize_t n = ::getrandom(out.data() + filled, out.size() - filled, 0);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        filled += static_cast<std::size_t>(n);
+    }
+    return true;
+#endif
+}
+
+bool containsIllegalPipeSuffixChar(std::wstring_view suffix) noexcept {
+    constexpr std::wstring_view kIllegal = L"\\/:*?\"<>| \t\r\n";
+    for (wchar_t ch : suffix) {
+        if (static_cast<std::uint32_t>(ch) < 0x20u || kIllegal.find(ch) != std::wstring_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void testCodexPipeNameEntropyAndFormatValidation() {
+    // 1. 正向：128-bit 与 256-bit 高熵随机字节生成合法管道名
+    const std::array<std::uint8_t, 16> rnd128{
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+        0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
+    };
+    const auto name128 = makeCodexPipeName(4242, rnd128);
+    CHECK(name128.has_value());
+    CHECK(*name128 == L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789abcdeffedcba9876543210");
+    CHECK(isValidCodexPipeName(*name128));
+    CHECK(!containsIllegalPipeSuffixChar(std::wstring_view(*name128).substr(kCodexPipePrefix.size())));
+
+    std::array<std::uint8_t, 32> rnd256{};
+    for (std::size_t i = 0; i < rnd256.size(); ++i) {
+        rnd256[i] = static_cast<std::uint8_t>((i * 19u + 7u) & 0xFFu);
+    }
+    const auto name256 = makeCodexPipeName(0xFFFFFFFFu, rnd256);
+    CHECK(name256.has_value());
+    CHECK(isValidCodexPipeName(*name256));
+    CHECK(name256->size() == kCodexPipePrefix.size() + 10u + 1u + 64u);
+
+    // 2. 负向：无效 PID（0）必须 fail-closed 拒绝
+    CHECK(!makeCodexPipeName(0, rnd128).has_value());
+
+    // 3. 负向：随机字节长度不足 128-bit 或超过上限必须拒绝
+    CHECK(!hasSufficientPipeEntropy(std::span<const std::uint8_t>{}));
+    CHECK(!makeCodexPipeName(4242, std::span<const std::uint8_t>{}).has_value());
+    const std::array<std::uint8_t, 8> short8{1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(!makeCodexPipeName(4242, short8).has_value());
+    const std::array<std::uint8_t, 15> short15{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    CHECK(!makeCodexPipeName(4242, short15).has_value());
+    std::array<std::uint8_t, 65> tooLong65{};
+    for (std::size_t i = 0; i < tooLong65.size(); ++i) {
+        tooLong65[i] = static_cast<std::uint8_t>(i + 1u);
+    }
+    CHECK(!makeCodexPipeName(4242, tooLong65).has_value());
+
+    // 4. 负向：全零 / 全常量 / 低熵退化随机缓冲必须 fail-closed 拒绝
+    const std::array<std::uint8_t, 16> allZero{};
+    CHECK(!hasSufficientPipeEntropy(allZero));
+    CHECK(!makeCodexPipeName(4242, allZero).has_value());
+
+    std::array<std::uint8_t, 16> allOnes{};
+    allOnes.fill(0xFFu);
+    CHECK(!hasSufficientPipeEntropy(allOnes));
+    CHECK(!makeCodexPipeName(4242, allOnes).has_value());
+
+    const std::array<std::uint8_t, 16> twoVal{
+        0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55,
+        0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55,
+    };
+    CHECK(!hasSufficientPipeEntropy(twoVal));
+    CHECK(!makeCodexPipeName(4242, twoVal).has_value());
+
+    const std::array<std::uint8_t, 16> threeVal{
+        1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1,
+    };
+    CHECK(!hasSufficientPipeEntropy(threeVal));
+    CHECK(!makeCodexPipeName(4242, threeVal).has_value());
+
+    // 5. 负向：isValidCodexPipeName 拒绝旧版可预测序号、格式异常、低熵及非法路径字符
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.1"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.123456"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.LyricStdout.4242.0123456789abcdeffedcba9876543210"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.0.0123456789abcdeffedcba9876543210"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.042.0123456789abcdeffedcba9876543210"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4294967296.0123456789abcdeffedcba9876543210"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789ABCDEFfedcba98765432"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789abcdef0123456789abcde"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789abcdef0123456789abcdef0"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.00000000000000000000000000000000"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789abcdeffedcba9876543210\\evil"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789abcdeffedcba9876543210/.."));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789abcdeffedcba9876543210:stream"));
+    CHECK(!isValidCodexPipeName(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242.0123456789abcdeffedcba9876543210 "));
+    std::wstring withNul = *name128;
+    withNul.push_back(L'\0');
+    CHECK(!isValidCodexPipeName(withNul));
+}
+
+void testCodexPipePeerAuthorizationPolicy() {
+    CHECK(isAuthorizedCodexPipePeer(4242, 4242, 0, true));
+    CHECK(isAuthorizedCodexPipePeer(9001, 4242, 9001, true));
+    CHECK(isAuthorizedCodexPipePeer(4242, 4242, 9001, true));
+    // 未通过同用户/同会话/完整性校验即使 PID 匹配也必须拒绝
+    CHECK(!isAuthorizedCodexPipePeer(4242, 4242, 9001, false));
+    CHECK(!isAuthorizedCodexPipePeer(9001, 4242, 9001, false));
+    // PID 为 0 或第三方恶意进程 PID 必须拒绝
+    CHECK(!isAuthorizedCodexPipePeer(0, 4242, 9001, true));
+    CHECK(!isAuthorizedCodexPipePeer(7777, 4242, 9001, true));
+    CHECK(!isAuthorizedCodexPipePeer(4242, 0, 0, true));
+}
+
 void testCodexConcurrentUniquePipeNames() {
-    std::atomic<std::uint64_t> seq{0};
     constexpr int kThreads = 4;
     constexpr int kPerThread = 500;
     std::vector<std::vector<std::wstring>> perThreadNames(kThreads);
@@ -460,10 +596,18 @@ void testCodexConcurrentUniquePipeNames() {
         threads.emplace_back([&, t] {
             perThreadNames[static_cast<std::size_t>(t)].reserve(kPerThread);
             for (int i = 0; i < kPerThread; ++i) {
-                const auto s = seq.fetch_add(1, std::memory_order_relaxed) + 1;
-                auto name = makeCodexPipeName(4242, s);
-                CHECK(name.starts_with(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242."));
-                perThreadNames[static_cast<std::size_t>(t)].push_back(std::move(name));
+                std::array<std::uint8_t, kMinCodexPipeRandomBytes> rnd{};
+                CHECK(fillOsSecureRandom(rnd));
+                auto nameOpt = makeCodexPipeName(4242, rnd);
+                CHECK(nameOpt.has_value());
+                CHECK(nameOpt->starts_with(L"\\\\.\\pipe\\DotIsle.CodexStdout.4242."));
+                CHECK(isValidCodexPipeName(*nameOpt));
+                const std::wstring_view suffix = std::wstring_view(*nameOpt).substr(kCodexPipePrefix.size());
+                CHECK(!containsIllegalPipeSuffixChar(suffix));
+                const std::size_t dot = suffix.find(L'.');
+                CHECK(dot != std::wstring_view::npos);
+                CHECK(suffix.substr(dot + 1u).size() >= kMinCodexPipeHexChars);
+                perThreadNames[static_cast<std::size_t>(t)].push_back(std::move(*nameOpt));
             }
         });
     }
@@ -479,6 +623,97 @@ void testCodexConcurrentUniquePipeNames() {
     CHECK(uniqueNames.size() == kThreads * kPerThread);
 }
 
+#ifdef _WIN32
+void testWindowsCodexPipeAclAndClientPidVerification() {
+    std::array<std::uint8_t, kMinCodexPipeRandomBytes> rnd{};
+    CHECK(fillOsSecureRandom(rnd));
+    const std::uint32_t selfPid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    const auto pipeNameOpt = makeCodexPipeName(selfPid, rnd);
+    CHECK(pipeNameOpt.has_value());
+    CHECK(isValidCodexPipeName(*pipeNameOpt));
+
+    std::wstring sdErr;
+    auto pipeSd = island::pipe_security::PipeSecurityDescriptor::createForCurrentUser(&sdErr);
+    CHECK(pipeSd.has_value() && pipeSd->attributes() != nullptr);
+    CHECK(island::pipe_security::verifyPipeSddlPolicy(pipeSd->sddl(), pipeSd->userSid()));
+
+    HANDLE serverPipe = CreateNamedPipeW(
+        pipeNameOpt->c_str(),
+        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 0, 65536, 0, pipeSd->attributes());
+    CHECK(serverPipe != INVALID_HANDLE_VALUE);
+
+    // 验证 FILE_FLAG_FIRST_PIPE_INSTANCE 阻断二次抢注
+    HANDLE hijackPipe = CreateNamedPipeW(
+        pipeNameOpt->c_str(),
+        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 0, 65536, 0, pipeSd->attributes());
+    CHECK(hijackPipe == INVALID_HANDLE_VALUE);
+
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(ev != nullptr);
+    OVERLAPPED connectOv{};
+    connectOv.hEvent = ev;
+    bool connectPending = false;
+    if (!ConnectNamedPipe(serverPipe, &connectOv)) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            connectPending = true;
+        } else {
+            CHECK(err == ERROR_PIPE_CONNECTED);
+        }
+    }
+
+    HANDLE clientPipe = CreateFileW(
+        pipeNameOpt->c_str(),
+        GENERIC_WRITE,
+        0,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    CHECK(clientPipe != INVALID_HANDLE_VALUE);
+    if (connectPending) {
+        DWORD dummy = 0;
+        CHECK(GetOverlappedResult(serverPipe, &connectOv, &dummy, TRUE) != FALSE);
+    }
+
+    ULONG clientPid = 0;
+    CHECK(GetNamedPipeClientProcessId(serverPipe, &clientPid) != FALSE);
+    CHECK(static_cast<std::uint32_t>(clientPid) == selfPid);
+
+    std::wstring verifyReason;
+    const bool identityOk = island::pipe_security::verifyConnectedPipeClient(serverPipe, &verifyReason);
+    CHECK(identityOk);
+    CHECK(isAuthorizedCodexPipePeer(static_cast<std::uint32_t>(clientPid), selfPid, 0, identityOk));
+    CHECK(!isAuthorizedCodexPipePeer(static_cast<std::uint32_t>(clientPid), selfPid + 1u, selfPid + 2u, identityOk));
+
+    // 验证受保护重叠管道可正常收发 JSON-RPC 帧
+    const std::string payload = "{\"id\":2,\"result\":{\"rateLimits\":{}}}\n";
+    DWORD written = 0;
+    CHECK(WriteFile(clientPipe, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) != FALSE);
+    CHECK(written == payload.size());
+    CloseHandle(clientPipe);
+
+    ResetEvent(ev);
+    OVERLAPPED readOv{};
+    readOv.hEvent = ev;
+    char buf[256]{};
+    DWORD got = 0;
+    if (!ReadFile(serverPipe, buf, sizeof(buf), &got, &readOv)) {
+        CHECK(GetLastError() == ERROR_IO_PENDING);
+        CHECK(GetOverlappedResult(serverPipe, &readOv, &got, TRUE) != FALSE);
+    }
+    CHECK(std::string(buf, got) == payload);
+
+    DisconnectNamedPipe(serverPipe);
+    CloseHandle(serverPipe);
+    CloseHandle(ev);
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -490,7 +725,12 @@ int main() {
     testCodexCancelSignalImmediateWakeAndPendingDrain();
     testCodexPipeHalfCloseDrainsCompleteLinesAndRejectsTruncatedTail();
     testCodexProcessExitAndTimeoutAndOverflow();
+    testCodexPipeNameEntropyAndFormatValidation();
+    testCodexPipePeerAuthorizationPolicy();
     testCodexConcurrentUniquePipeNames();
+#ifdef _WIN32
+    testWindowsCodexPipeAclAndClientPidVerification();
+#endif
     std::printf("perf_async_fullscreen_guard_codex_pipe_test: ALL PASSED\n");
     return 0;
 }
