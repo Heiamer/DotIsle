@@ -2,8 +2,10 @@
 #include "online_lyrics_codec.h"
 #include "online_lyrics_parse.h"
 #include "online_lyrics_pipe.h"
+#include "pipe_security_win32.h"
 #include "handles.h"
 #include <windows.h>
+#include <bcrypt.h>
 #include <wincrypt.h>
 #include <roapi.h>
 #include <winrt/Windows.Data.Json.h>
@@ -200,7 +202,6 @@ private:
     HANDLE readEvent = nullptr;
     lyrics_pipe::PipeLineBuffer readBuf;
     uint64_t nextId = 0;
-    uint64_t pipeSeq = 0;
 
     static std::filesystem::path findCenterExe() {
         wchar_t modPath[32768]{};
@@ -233,14 +234,29 @@ private:
         ev.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!ev) return false;
 
-        // 使用重叠命名管道作为子进程 stdout，彻底消除 PeekNamedPipe + Sleep(15) 轮询唤醒。
-        const std::wstring pipeName = L"\\\\.\\pipe\\DotIsle.LyricStdout." +
-            std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++pipeSeq);
+        // 使用 128-bit 加密随机后缀构造不可预测的命名管道名，防止同机进程按序号抢注。
+        std::array<uint8_t, 16> rndBytes{};
+        if (!BCRYPT_SUCCESS(BCryptGenRandom(
+                nullptr, rndBytes.data(), static_cast<ULONG>(rndBytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+            OutputDebugStringW(L"[DotIsle][Security] BCryptGenRandom 生成歌词管道随机后缀失败，中止创建\n");
+            return false;
+        }
+        const std::wstring pipeName = lyrics_pipe::formatRandomPipeName(GetCurrentProcessId(), rndBytes);
+
+        // 严格施加当前用户受保护 DACL（fail-closed，严禁降级为 nullptr 默认安全描述符）。
+        std::wstring sdErr;
+        auto pipeSd = pipe_security::PipeSecurityDescriptor::createForCurrentUser(&sdErr);
+        if (!pipeSd || !pipeSd->attributes()) {
+            const std::wstring logMsg = L"[DotIsle][Security] 在线歌词命名管道安全描述符创建失败: " + sdErr + L"\n";
+            OutputDebugStringW(logMsg.c_str());
+            return false;
+        }
+
         outR.reset(CreateNamedPipeW(
             pipeName.c_str(),
             PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-            1, 0, 65536, 0, nullptr));
+            1, 0, 65536, 0, pipeSd->attributes()));
         if (!outR || outR.get() == INVALID_HANDLE_VALUE) {
             outR.release();
             return false;
@@ -278,6 +294,20 @@ private:
             if (!GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE)) {
                 return false;
             }
+        }
+
+        // 接入后强制校验命名管道客户端 PID 必须为本进程（随后仅由本进程将写端句柄继承给受信任子进程），
+        // 并叠加同用户/同会话/完整性纵深校验，严格拒绝任何未授权客户端。
+        ULONG clientPid = 0;
+        std::wstring verifyReason;
+        if (!GetNamedPipeClientProcessId(outR.get(), &clientPid) ||
+            clientPid != GetCurrentProcessId() ||
+            !pipe_security::verifyConnectedPipeClient(outR.get(), &verifyReason)) {
+            const std::wstring logMsg = L"[DotIsle][Security] 拒绝未授权的在线歌词命名管道客户端: " +
+                (verifyReason.empty() ? L"客户端 PID 不匹配" : verifyReason) + L"\n";
+            OutputDebugStringW(logMsg.c_str());
+            DisconnectNamedPipe(outR.get());
+            return false;
         }
         ResetEvent(ev.get());
 

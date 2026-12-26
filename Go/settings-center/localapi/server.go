@@ -107,7 +107,13 @@ func (s *Server) writeDiscovery(data string) error {
 	if closed != nil {
 		return closed
 	}
-	return os.Rename(tmp.Name(), s.discovery)
+	if err := applyDiscoveryFileACL(tmp.Name()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), s.discovery); err != nil {
+		return err
+	}
+	return applyDiscoveryFileACL(s.discovery)
 }
 
 func (s *Server) Close() {
