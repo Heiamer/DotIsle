@@ -171,6 +171,8 @@ struct Activity {
     bool chineseTwoLine = true, musicClickOpenApp = false, translationButton = true;
     bool notificationClickOpenApp = true, timerMonoDigits = true, edgeHoverReveal = false;
     bool notificationsEnabled = true, pauseNotifications = false, autoStart = false;
+    bool updateAvailable = false, updateReadyToInstall = false;
+    std::wstring updateAvailableVersion;
     std::wstring hiddenDisplay = L"Strip";
     bool autoCompact = true;
     float compactWidth = 260, maxCompact = 420;

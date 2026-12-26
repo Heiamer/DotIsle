@@ -976,4 +976,211 @@ inline bool savePersistedUpdaterState(const std::filesystem::path& dataDir,
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// 4. 后台周期自动检查更新状态机与托盘更新提示（纯 C++23，零 Win32 依赖）
+// ---------------------------------------------------------------------------
+
+struct PeriodicCheckConfig {
+    uint64_t startupDelayMs = 45'000ULL;                          // 启动延迟 45 秒
+    uint64_t checkIntervalMs = 24ULL * 60ULL * 60ULL * 1000ULL;   // 常规检查周期 24 小时
+    uint64_t initialFailureBackoffMs = 30ULL * 60ULL * 1000ULL;   // 首次失败退避 30 分钟
+    uint64_t maxFailureBackoffMs = 12ULL * 60ULL * 60ULL * 1000ULL; // 最大失败退避 12 小时
+};
+
+enum class PeriodicCheckSkipReason {
+    None,
+    Disabled,
+    NotProduction,
+    InFlight,
+    StartupDelayPending,
+    IntervalNotElapsed,
+    BackoffActive,
+    UpdateReadyOrApplying,
+};
+
+struct PeriodicCheckDecision {
+    bool shouldCheck = false;
+    PeriodicCheckSkipReason reason = PeriodicCheckSkipReason::None;
+    uint64_t remainingMs = 0;
+};
+
+struct TrayUpdateNotice {
+    bool available = false;
+    bool readyToInstall = false;
+    std::wstring version;
+    std::wstring menuLabel;
+};
+
+/// 计算原生托盘菜单与 IPC 快照的“发现新版本 / 立即更新”提示状态（严格尊重 skippedVersion）。
+inline TrayUpdateNotice computeTrayUpdateNotice(std::wstring_view phase,
+                                                std::wstring_view version,
+                                                std::wstring_view skippedVersion) {
+    TrayUpdateNotice notice;
+    const std::wstring safeVer = sanitizeSemverVersion(version);
+    const std::wstring safeSkipped = sanitizeSemverVersion(skippedVersion);
+    if (safeVer.empty()) return notice;
+    if (phase == L"ready") {
+        notice.available = true;
+        notice.readyToInstall = true;
+        notice.version = safeVer;
+        notice.menuLabel = L"立即安装更新 v" + safeVer;
+        return notice;
+    }
+    if (phase == L"available") {
+        if (!safeSkipped.empty() && safeVer == safeSkipped) {
+            return notice;
+        }
+        notice.available = true;
+        notice.readyToInstall = false;
+        notice.version = safeVer;
+        notice.menuLabel = L"发现新版本 v" + safeVer + L"（立即更新）";
+        return notice;
+    }
+    return notice;
+}
+
+class PeriodicUpdateScheduler {
+public:
+    explicit PeriodicUpdateScheduler(PeriodicCheckConfig cfg = {}) noexcept : config_(cfg) {
+        if (config_.checkIntervalMs == 0) {
+            config_.checkIntervalMs = 24ULL * 60ULL * 60ULL * 1000ULL;
+        }
+        if (config_.initialFailureBackoffMs == 0) {
+            config_.initialFailureBackoffMs = 30ULL * 60ULL * 1000ULL;
+        }
+        if (config_.maxFailureBackoffMs < config_.initialFailureBackoffMs) {
+            config_.maxFailureBackoffMs = config_.initialFailureBackoffMs;
+        }
+    }
+
+    static uint64_t saturatingAdd(uint64_t a, uint64_t b) noexcept {
+        constexpr uint64_t kMax = ~uint64_t{0};
+        return (a > kMax - b) ? kMax : (a + b);
+    }
+
+    uint64_t computeFailureBackoffMs(uint32_t failures) const noexcept {
+        if (failures == 0) return config_.checkIntervalMs;
+        uint64_t delay = config_.initialFailureBackoffMs;
+        const uint32_t shifts = std::min<uint32_t>(failures - 1u, 30u);
+        for (uint32_t i = 0; i < shifts; ++i) {
+            if (delay >= config_.maxFailureBackoffMs / 2ULL) {
+                return config_.maxFailureBackoffMs;
+            }
+            delay *= 2ULL;
+        }
+        return std::min(delay, config_.maxFailureBackoffMs);
+    }
+
+    void onEnabledChanged(bool nowEnabled, uint64_t nowMs) noexcept {
+        if (enabled_ == nowEnabled && initialized_) return;
+        enabled_ = nowEnabled;
+        if (!nowEnabled) {
+            nextDueMs_ = 0;
+            return;
+        }
+        initialized_ = true;
+        if (lastCompletedMs_ == 0 && lastAttemptMs_ == 0) {
+            nextDueMs_ = saturatingAdd(nowMs, config_.startupDelayMs);
+        } else if (consecutiveFailures_ > 0) {
+            const uint64_t due = saturatingAdd(lastCompletedMs_, computeFailureBackoffMs(consecutiveFailures_));
+            nextDueMs_ = std::max(due, nowMs);
+        } else {
+            const uint64_t due = saturatingAdd(lastCompletedMs_, config_.checkIntervalMs);
+            nextDueMs_ = (nowMs >= due) ? nowMs : due;
+        }
+    }
+
+    PeriodicCheckDecision evaluate(uint64_t nowMs,
+                                   bool autoCheckEnabled,
+                                   bool production,
+                                   std::wstring_view currentPhase) noexcept {
+        if (!initialized_ || enabled_ != autoCheckEnabled) {
+            onEnabledChanged(autoCheckEnabled, nowMs);
+        }
+        if (!autoCheckEnabled) {
+            return {false, PeriodicCheckSkipReason::Disabled, 0};
+        }
+        if (!production) {
+            return {false, PeriodicCheckSkipReason::NotProduction, 0};
+        }
+        if (checkInFlight_ ||
+            currentPhase == L"checking" ||
+            currentPhase == L"downloading" ||
+            currentPhase == L"verifying") {
+            return {false, PeriodicCheckSkipReason::InFlight, 0};
+        }
+        if (currentPhase == L"ready" || currentPhase == L"applying") {
+            return {false, PeriodicCheckSkipReason::UpdateReadyOrApplying, 0};
+        }
+        if (nowMs < nextDueMs_) {
+            const uint64_t remain = nextDueMs_ - nowMs;
+            if (lastAttemptMs_ == 0) {
+                return {false, PeriodicCheckSkipReason::StartupDelayPending, remain};
+            }
+            if (consecutiveFailures_ > 0) {
+                return {false, PeriodicCheckSkipReason::BackoffActive, remain};
+            }
+            return {false, PeriodicCheckSkipReason::IntervalNotElapsed, remain};
+        }
+        return {true, PeriodicCheckSkipReason::None, 0};
+    }
+
+    void markCheckStarted(uint64_t nowMs) noexcept {
+        initialized_ = true;
+        checkInFlight_ = true;
+        lastAttemptMs_ = nowMs;
+    }
+
+    void markCheckCompleted(uint64_t nowMs, bool succeeded) noexcept {
+        initialized_ = true;
+        checkInFlight_ = false;
+        lastCompletedMs_ = nowMs;
+        if (succeeded) {
+            consecutiveFailures_ = 0;
+            nextDueMs_ = enabled_ ? saturatingAdd(nowMs, config_.checkIntervalMs) : 0;
+        } else {
+            if (consecutiveFailures_ < 32u) {
+                ++consecutiveFailures_;
+            }
+            nextDueMs_ = enabled_ ? saturatingAdd(nowMs, computeFailureBackoffMs(consecutiveFailures_)) : 0;
+        }
+    }
+
+    void markCancelled(uint64_t nowMs) noexcept {
+        checkInFlight_ = false;
+        if (!enabled_) {
+            nextDueMs_ = 0;
+            return;
+        }
+        if (lastCompletedMs_ == 0) {
+            nextDueMs_ = saturatingAdd(nowMs, config_.checkIntervalMs);
+        } else if (consecutiveFailures_ > 0) {
+            nextDueMs_ = saturatingAdd(nowMs, computeFailureBackoffMs(consecutiveFailures_));
+        } else {
+            nextDueMs_ = saturatingAdd(nowMs, config_.checkIntervalMs);
+        }
+    }
+
+    uint64_t remainingMs(uint64_t nowMs) const noexcept {
+        if (!enabled_ || !initialized_ || checkInFlight_ || nextDueMs_ <= nowMs) return 0;
+        return nextDueMs_ - nowMs;
+    }
+
+    bool isEnabled() const noexcept { return enabled_; }
+    bool isInFlight() const noexcept { return checkInFlight_; }
+    uint32_t consecutiveFailures() const noexcept { return consecutiveFailures_; }
+    uint64_t nextDueMs() const noexcept { return nextDueMs_; }
+    const PeriodicCheckConfig& config() const noexcept { return config_; }
+
+private:
+    PeriodicCheckConfig config_;
+    bool initialized_ = false;
+    bool enabled_ = true;
+    bool checkInFlight_ = false;
+    uint64_t nextDueMs_ = 0;
+    uint64_t lastAttemptMs_ = 0;
+    uint64_t lastCompletedMs_ = 0;
+    uint32_t consecutiveFailures_ = 0;
+};
+
 } // namespace island::updater_core

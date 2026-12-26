@@ -97,6 +97,11 @@ class SettingsAndIpcContractTests(unittest.TestCase):
                 if k in flat_cpp and flat_cpp[k] != v:
                     mismatches.append((path.name, "islandBool", k, flat_cpp[k], v))
 
+            for m in re.finditer(r'leafBool\("([^"]+)",\s*(true|false)\)', txt):
+                k, v = m.group(1), m.group(2) == "true"
+                if k in flat_cpp and flat_cpp[k] != v:
+                    mismatches.append((path.name, "leafBool", k, flat_cpp[k], v))
+
             for m in re.finditer(r'islandFloat\("([^"]+)",\s*([-0-9.]+)\)', txt):
                 k, v = m.group(1), float(m.group(2))
                 if k in flat_cpp and isinstance(flat_cpp[k], (int, float)) and abs(float(flat_cpp[k]) - v) > 1e-9:
@@ -196,6 +201,37 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         self.assertIn("updater_core::loadPersistedUpdaterState", updater_cpp)
         self.assertIn("updater_core::savePersistedUpdaterState", updater_cpp)
         self.assertIn("updater.reloadPersistedState();", model_cpp)
+
+    def test_auto_check_updates_default_periodic_scheduler_and_tray_contract(self) -> None:
+        cpp_defaults = load_cpp_canonical_defaults()
+        go_defaults = load_go_canonical_defaults()
+        self.assertIs(cpp_defaults["AutoCheckUpdatesEnabled"], True)
+        self.assertIs(go_defaults["AutoCheckUpdatesEnabled"], True)
+
+        about_go = (GO_UI_DIR / "about_neoswiss.go").read_text(encoding="utf-8")
+        self.assertIn('a.leafBool("AutoCheckUpdatesEnabled", true)', about_go)
+
+        model_cpp = CPP_MODEL_CPP.read_text(encoding="utf-8")
+        self.assertIn('config.GetNamedBoolean(L"AutoCheckUpdatesEnabled", true)', model_cpp)
+        self.assertIn("updateScheduler.evaluate(", model_cpp)
+        self.assertIn('command==L"trayUpdateNow"', model_cpp)
+
+        updater_cpp = CPP_UPDATER_CPP.read_text(encoding="utf-8")
+        for field_name in (
+            'L"updateAvailable"',
+            'L"updateReadyToInstall"',
+            'L"autoCheckEnabled"',
+            'L"nextAutoCheckInSeconds"',
+        ):
+            self.assertIn(field_name, updater_cpp)
+
+        host_cpp = (REPO_ROOT / "Cpp" / "island-core" / "src" / "host.cpp").read_text(encoding="utf-8")
+        self.assertIn("card.updateAvailable", host_cpp)
+        self.assertIn('settings.send(L"trayUpdateNow")', host_cpp)
+
+        cmake_txt = (REPO_ROOT / "Cpp" / "island-core" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("DotIsle-${PROJECT_VERSION}-Notes.md", cmake_txt)
+        self.assertNotIn("install(FILES ../../release-notes/DotIsle-5.6.4-Notes.md", cmake_txt)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,36 @@
+{
+    "version": "${VERSION}",
+    "description": "Native Windows Dynamic Island for media lyrics, notifications, timers, and desktop widgets.",
+    "homepage": "https://github.com/Heiamer/DotIsle",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "${PORTABLE_URL}",
+            "hash": "${PORTABLE_SHA256_LOWER}",
+            "extract_dir": "LyricIsland-${VERSION}"
+        }
+    },
+    "bin": "LyricIsland.exe",
+    "shortcuts": [
+        [
+            "LyricIsland.exe",
+            "DotIsle"
+        ]
+    ],
+    "persist": "Data",
+    "checkver": {
+        "github": "https://github.com/Heiamer/DotIsle"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Heiamer/DotIsle/releases/download/v$version/LyricIsland-$version-Portable.zip",
+                "extract_dir": "LyricIsland-$version",
+                "hash": {
+                    "url": "https://github.com/Heiamer/DotIsle/releases/download/v$version/LyricIsland-$version-SHA256.txt",
+                    "regex": "([a-fA-F0-9]{64})\\s+\\*?LyricIsland-$version-Portable\\.zip"
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 #pragma once
 #include "calendar_winhttp_guard.h"
 #include "store.h"
+#include "updater_core.h"
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -22,6 +23,9 @@ public:
     void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {});
     bool reloadPersistedState();
     Object snapshot() const;
+    updater_core::TrayUpdateNotice trayNotice() const;
+    std::wstring currentPhase() const;
+    void setAutoCheckScheduleState(bool enabled, uint64_t nextAutoCheckInSeconds);
     uint64_t snapshotRevision() const noexcept { return stateRev.load(std::memory_order_acquire); }
     bool transferring() const;
     Object releaseNotesReply() const;
@@ -49,6 +53,8 @@ private:
         std::wstring expectedSha256;
         uint64_t receivedBytes = 0;
         uint64_t totalBytes = 0;
+        bool autoCheckEnabled = true;
+        uint64_t nextAutoCheckInSeconds = 0;
     };
 
     struct ReleaseInfo {
