@@ -154,13 +154,15 @@ static std::string reply(const Settings& server, Model& model,
             auto obj = val.GetObject();
             auto destStr = field(obj, L"path");
             if (!destStr.empty()) dest = fs::path(destStr);
+            std::optional<bool> includeClipboard;
             if (auto ic = obj.TryLookup(L"includeClipboard"); ic && ic.ValueType() == JsonValueType::Boolean) {
-                opts.includeClipboard = ic.GetBoolean();
+                includeClipboard = ic.GetBoolean();
             }
-            opts.includeClipboardImages = opts.includeClipboard;
+            std::optional<bool> includeClipboardImages;
             if (auto ici = obj.TryLookup(L"includeClipboardImages"); ici && ici.ValueType() == JsonValueType::Boolean) {
-                opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
+                includeClipboardImages = ici.GetBoolean();
             }
+            opts = backup::resolveExportOptions(includeClipboard, includeClipboardImages);
         }
         auto exp = backup::exportConfigBackupWithOptions(fs::path(server.data), dest, nullptr, opts);
         if (!exp.success) {
@@ -345,16 +347,22 @@ static std::string reply(const Settings& server, Model& model,
             existingCoverPath = cp.GetString();
         }
     }
-    auto music = Object::Parse(LR"({"width":404,"background":"#1B1F25","accent":"#A9E6CD","coverPath":""})");
-    if (!existingCoverPath.empty()) music.SetNamedValue(L"coverPath",str(existingCoverPath));
-    auto lyric = Object::Parse(LR"({"currentTranslation":"","nextLine":""})");
-    lyric.SetNamedValue(L"currentLine",state.Lookup(L"currentLine"));
+    Object music;
+    music.SetNamedValue(L"width", num(404));
+    music.SetNamedValue(L"background", str(L"#1B1F25"));
+    music.SetNamedValue(L"accent", str(L"#A9E6CD"));
+    music.SetNamedValue(L"coverPath", str(existingCoverPath));
+    Object lyric;
+    lyric.SetNamedValue(L"currentLine", state.Lookup(L"currentLine"));
     if (live) {
-        lyric.SetNamedValue(L"currentTranslation",str(live->translation));
-        lyric.SetNamedValue(L"nextLine",str(live->nextLine));
-        lyric.SetNamedValue(L"wordStart",num(live->wordStart));
-        lyric.SetNamedValue(L"wordEnd",num(live->wordEnd));
-        lyric.SetNamedValue(L"wordFraction",num(live->wordFraction));
+        lyric.SetNamedValue(L"currentTranslation", str(live->translation));
+        lyric.SetNamedValue(L"nextLine", str(live->nextLine));
+        lyric.SetNamedValue(L"wordStart", num(live->wordStart));
+        lyric.SetNamedValue(L"wordEnd", num(live->wordEnd));
+        lyric.SetNamedValue(L"wordFraction", num(live->wordFraction));
+    } else {
+        lyric.SetNamedValue(L"currentTranslation", str(L""));
+        lyric.SetNamedValue(L"nextLine", str(L""));
     }
     music.SetNamedValue(L"lyricFrame",lyric);
     music.SetNamedValue(L"lyric",state.Lookup(L"currentLine"));
