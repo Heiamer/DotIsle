@@ -15,7 +15,7 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	a.Palette.ReducedMotion = true
 	var commands []string
 	a.onCommand = func(name string, value any) { commands = append(commands, name+":"+value.(string)) }
-	tt := ui.NewTester(func() { a.aboutBody(&a.Palette, 20, 0, 600) }, 640, 780)
+	tt := ui.NewTester(a.viewDynamic(func() { a.aboutBody(&a.Palette, 20, 0, 600) }), 640, 780)
 	tt.Frame()
 	for _, label := range []string{"GITCODE", "GITHUB"} {
 		if _, ok := tt.AccessNamed(label); !ok {
@@ -43,6 +43,7 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 		t.Fatal("UI must wait for native acknowledgement")
 	}
 	a.State["updateSource"] = "github"
+	a.Refresh()
 	tt.Frame()
 	if err := tt.Click("GITHUB"); err != nil {
 		t.Fatal(err)
@@ -53,6 +54,7 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	}
 	for _, phase := range []string{"checking", "downloading", "switching", "verifying", "ready", "applying", "restarting"} {
 		a.State["softwareUpdate"] = map[string]any{"phase": phase}
+		a.Refresh()
 		tt.Frame()
 		if err := tt.Click("GITCODE"); err != nil {
 			t.Fatal(err)
@@ -64,6 +66,7 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	}
 	a.State["softwareUpdate"] = map[string]any{"phase": "idle"}
 	a.Connected = false
+	a.Refresh()
 	tt.Frame()
 	_ = tt.Click("GITCODE")
 	tt.Frame()

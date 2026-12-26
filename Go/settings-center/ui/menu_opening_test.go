@@ -42,6 +42,9 @@ func TestMenuFollowsThemeAndLeavesRightUnchanged(t *testing.T) {
 		a := newTestApp(t)
 		a.settings()["SettingsTheme"] = theme
 		tt := ui.NewTester(a.View, 1200, 800)
+		tt.Frame()
+		tt.Advance(motionPage)
+		tt.Frame()
 		before := append([]byte{}, tt.Image().Pix...)
 		a.ToggleNavigation()
 		tt.Advance(400 * time.Millisecond)
