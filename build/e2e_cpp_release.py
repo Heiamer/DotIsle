@@ -73,7 +73,11 @@ def parse_sha256_manifest_strict(path: Path) -> tuple[dict[str, str], list[str]]
             continue
         m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
         if m:
-            entries[m.group(2).strip()] = m.group(1).upper()
+            name = m.group(2).strip()
+            if not name or name in {".", ".."} or any(c in name for c in "/\\:\0") or name in entries:
+                invalid_lines.append(f"第 {lineno} 行文件名无效或重复: {name[:80]}")
+                continue
+            entries[name] = m.group(1).upper()
         else:
             invalid_lines.append(f"第 {lineno} 行格式无效: {line[:80]}")
     return entries, invalid_lines
@@ -250,7 +254,8 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
         res["errors"].append(f"缺少必需主便携 7z 归档: {portable_7z_name}")
     else:
         size_7z = portable_7z.stat().st_size
-        head_7z = portable_7z.read_bytes()[: len(SEVENZIP_MAGIC)]
+        with portable_7z.open("rb") as f:
+            head_7z = f.read(len(SEVENZIP_MAGIC))
         res["archives"][portable_7z_name] = {"size": size_7z}
         if size_7z <= len(SEVENZIP_MAGIC) or head_7z != SEVENZIP_MAGIC:
             res["ok"] = False
@@ -280,7 +285,8 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
         res["errors"].append(f"缺少必需安装程序可执行产物: {setup_exe_name}")
     else:
         size_exe = setup_exe.stat().st_size
-        head_exe = setup_exe.read_bytes()[:2]
+        with setup_exe.open("rb") as f:
+            head_exe = f.read(2)
         res["archives"][setup_exe_name] = {"size": size_exe}
         if size_exe <= 2 or head_exe != b"MZ":
             res["ok"] = False
@@ -323,9 +329,13 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
                             res["ok"] = False
                             res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 解析失败: {exc}")
                             inv = None
-                        if isinstance(inv, dict):
+                        if not isinstance(inv, dict):
+                            res["ok"] = False
+                            res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 必须为对象")
+                        else:
                             if (
-                                inv.get("schemaVersion") != 1
+                                type(inv.get("schemaVersion")) is not int
+                                or inv.get("schemaVersion") != 1
                                 or inv.get("product") != "DotIsle"
                                 or inv.get("version") != version
                             ):
@@ -362,7 +372,8 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
                         res["errors"].append(f"{compat_zip.name} 的 Assets/Sounds 目录缺少 .wav 音频资源")
 
                 names = {Path(n).name for n in file_entries}
-                missing = sorted(REQUIRED_BINARIES - names)
+                root_binaries = {n.split("/", 1)[-1] for n in file_entries}
+                missing = sorted(REQUIRED_BINARIES - root_binaries)
                 if missing:
                     res["ok"] = False
                     res["errors"].append(f"{compat_zip.name} 缺少正式二进制: {', '.join(missing)}")
