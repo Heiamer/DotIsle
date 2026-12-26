@@ -29,6 +29,7 @@ int main() {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     expect(SUCCEEDED(hr), "CoInitializeEx succeeds");
 
+    {
     // 1. Privacy & password manager format recognition
     expect(ClipboardHistory::isExcludedFormatName(L"ExcludeClipboardContentFromMonitorProcessing"), "excludes Windows monitor-processing privacy format");
     expect(ClipboardHistory::isExcludedFormatName(L"CanIncludeInClipboardHistory"), "recognizes CanIncludeInClipboardHistory");
@@ -177,6 +178,7 @@ int main() {
     std::filesystem::remove_all(dir, ec);
     std::filesystem::remove_all(corruptDir, ec);
     std::filesystem::remove_all(imgDir, ec);
+    }
     CoUninitialize();
     std::printf("clipboard_history_test: ALL PASS\n");
     return 0;
