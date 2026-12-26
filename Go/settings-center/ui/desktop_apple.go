@@ -86,7 +86,11 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		}
 		for i, entry := range cards {
 			xx, yy := x+float32(i%columns)*(cw+20), y+float32(i/columns)*(cardH+20)
-			if yy+cardH < a.scrollY() || yy > a.scrollY()+float32(clipH) {
+			viewH := float32(clipH)
+			if h := ui.Current().Size().Get().Height; h > viewH {
+				viewH = h
+			}
+			if yy+cardH < a.scrollY() || yy > a.scrollY()+viewH {
 				continue
 			}
 			selected := hasSelection && entry.kind == selectedKind && resolvedWidgetSize(entry.kind, a.widgetSizeOf(entry.kind)) == entry.size
@@ -121,11 +125,11 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 				stage.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
 			}
-			stage.OnClick(func() {
+			stage.OnClick(wrapClick(func() {
 				a.setWidgetLibrarySelection(entry.kind)
 				a.setWidgetSize(entry.kind, size)
 				a.setWidgetLibraryValue("_defaultSize", size)
-			})
+			}))
 			detail := fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1]))
 			stage.Children(func() {
 				if a.nativeWidgetPreview(entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {

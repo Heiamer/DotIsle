@@ -85,26 +85,31 @@ func (a *App) homePage(x, y, w, viewportH float32) {
 		deckSpringInit = true
 	}
 	spring := &deckSpring
-	if deckSpringIdle {
-		deckTarget = deckPos
-		spring.jump(deckPos, c.Now())
-	}
-	if c.Now().Sub(deckLastInput) >= 160*time.Millisecond && deckTarget != deckSnap(deckTarget) {
-		a.deckTo(deckSnap(deckTarget), false)
-	}
-	if deckTarget != deckSnap(deckTarget) {
-		c.After(160*time.Millisecond, a.requestRebuild)
-	}
-	reduced := a.reducedMotion()
-	if deckVel != 0 {
-		spring.velocity, deckVel = deckVel, 0
-	}
-	deckPos = float64(spring.sample(c.Now(), deckTarget, 380, .82, reduced))
-	if spring.settled() {
-		deckPos = deckTarget
+	if deckDragging {
 		deckSpringIdle = true
+		spring.jump(deckPos, c.Now())
 	} else {
-		a.requestAnimFrame()
+		if deckSpringIdle {
+			deckTarget = deckPos
+			spring.jump(deckPos, c.Now())
+		}
+		if c.Now().Sub(deckLastInput) >= 160*time.Millisecond && deckTarget != deckSnap(deckTarget) {
+			a.deckTo(deckSnap(deckTarget), false)
+		}
+		if deckTarget != deckSnap(deckTarget) {
+			c.After(160*time.Millisecond, a.requestRebuild)
+		}
+		reduced := a.reducedMotion()
+		if deckVel != 0 {
+			spring.velocity, deckVel = deckVel, 0
+		}
+		deckPos = float64(spring.sample(c.Now(), deckTarget, 380, .82, reduced))
+		if spring.settled() {
+			deckPos = deckTarget
+			deckSpringIdle = true
+		} else if !deckDragging {
+			a.requestAnimFrame()
+		}
 	}
 	// Four persistent slots recycle offscreen. Their layer state must survive
 	// a ring seam instead of leaving new native textures for the next GC.
@@ -130,11 +135,7 @@ func (a *App) homePage(x, y, w, viewportH float32) {
 		dy, _ := deckGeometry(d, h)
 		ty := y + float32(dy)
 		hidden := ty+h < 0 || ty > viewportH
-		identity := deckSlotIndex(slot, 4)
-		if count == 1 {
-			identity = 0
-		}
-		card := ui.ButtonBase().Role(ui.RoleGroup).Key("deck-slot-"+itoa(identity)).Label("浏览"+overviewName(pages[i])+"卡片").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(cardW), s.Height(h), s.X(0), s.Y(float32(dy))).Hidden(hidden)
+		card := ui.ButtonBase().Role(ui.RoleGroup).Key("deck-page-"+pages[i]).Label("浏览"+overviewName(pages[i])+"卡片").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(cardW), s.Height(h), s.X(0), s.Y(float32(dy))).Hidden(hidden)
 		wasDragged := a.deckGesture(card, count, h)
 		targetSlot := slot
 		dist := d
@@ -278,6 +279,10 @@ func clampF64(v, lo, hi float64) float64 {
 // deckTo moves the ring, snapping immediately when immediate is set.
 func (a *App) deckTo(target float64, immediate bool) {
 	deckDragging = false
+	deckLastInput = time.Now()
+	if !a.frameNow.IsZero() {
+		deckLastInput = a.frameNow
+	}
 	deckTarget = target
 	if immediate {
 		deckPos = target
