@@ -7,6 +7,7 @@
 #include "pipe_framing.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
+#include "launch_target_security.h"
 #include "usb_system_win32.h"
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -3611,6 +3612,16 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (activeCal) urlUtf8 = activeCal->meetingUrl;
         }
         require(!urlUtf8.empty() && calendar::validateCalendarUrl(urlUtf8), L"会议链接无效或不安全（仅允许公网 https:// 地址）");
+        launch_security::LaunchTargetPolicy meetingPolicy{};
+        meetingPolicy.allowHttps = true;
+        meetingPolicy.allowMailto = false;
+        meetingPolicy.allowLocalPath = false;
+        const auto meetingCheck = launch_security::ValidateLaunchTarget(std::string_view(urlUtf8), meetingPolicy);
+        if (!meetingCheck.ok) {
+            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
+                               meetingCheck.errorWide, L"calendarOpenMeeting");
+            throw L"会议链接未通过安全策略校验";
+        }
         auto urlW = utf8ToWideModel(urlUtf8);
         require(reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32, L"无法打开会议链接");
         response.SetNamedValue(L"message", str(L"已打开会议链接"));
@@ -4445,8 +4456,27 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 auto item = widgets.GetObjectAt(index);
                 require(field(item,L"kind") == L"launcher",L"该组件不支持启动");
                 auto target = field(widgetOptions(item),L"target");
-                require(target.starts_with(L"https://") || (Path(target).is_absolute() && std::filesystem::exists(Path(target))),L"快捷入口目标无效");
-                require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) > 32,L"无法打开快捷入口");
+                launch_security::LaunchTargetPolicy launchPolicy{};
+                launchPolicy.allowHttps = true;
+                launchPolicy.allowMailto = false;
+                launchPolicy.allowLocalPath = true;
+                launchPolicy.blockDangerousExtensions = true;
+                const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), launchPolicy);
+                if (!check.ok) {
+                    recordRuntimeError(diagnostics::ErrorCategory::Widget, "LAUNCH_TARGET_BLOCKED",
+                                       check.errorWide, L"widgetLaunch");
+                    throw L"快捷入口目标不安全，已拦截启动";
+                }
+                if (check.kind == launch_security::LaunchTargetKind::LocalPath) {
+                    std::error_code ec;
+                    require(std::filesystem::exists(Path(target), ec) && !ec, L"快捷入口目标不存在");
+                }
+                const auto execRes = reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL));
+                if (execRes <= 32) {
+                    recordRuntimeError(diagnostics::ErrorCategory::Widget, "LAUNCH_EXECUTE_FAILED",
+                                       L"ShellExecuteW 启动快捷入口失败", L"widgetLaunch");
+                    throw L"无法打开快捷入口";
+                }
                 return;
             }
             throw L"组件已移除";
@@ -5202,7 +5232,34 @@ void Model::input() {
             else if (event.command==L"apiDisplayOpen") {
                 if (!testPipe()) {
                     auto link = extensions.displayLink(event.id);
-                    if (!link.empty()) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    if (!link.empty()) {
+                        launch_security::LaunchTargetPolicy apiPolicy{};
+                        apiPolicy.allowHttps = true;
+                        apiPolicy.allowMailto = true;
+                        apiPolicy.allowLocalPath = true;
+                        apiPolicy.blockDangerousExtensions = true;
+                        const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(link), apiPolicy);
+                        if (!check.ok) {
+                            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
+                                               check.errorWide, L"apiDisplayOpen");
+                            extensionFeedbackId = L"api:" + event.id;
+                            extensionFeedback = check.errorWide;
+                            extensionFeedbackUntil = GetTickCount64() + 2600;
+                            publish(false);
+                            SetEvent(server.wake.value);
+                        } else {
+                            const auto execRes = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+                            if (execRes <= 32) {
+                                recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_EXECUTE_FAILED",
+                                                   L"ShellExecuteW 打开展示链接失败", L"apiDisplayOpen");
+                                extensionFeedbackId = L"api:" + event.id;
+                                extensionFeedback = L"无法打开展示链接";
+                                extensionFeedbackUntil = GetTickCount64() + 2600;
+                                publish(false);
+                                SetEvent(server.wake.value);
+                            }
+                        }
+                    }
                 }
             }
             else if (event.command==L"closeTodoIsland") {
