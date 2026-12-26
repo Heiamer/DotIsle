@@ -733,6 +733,7 @@ inline PersistedUpdaterState parsePersistedUpdaterStateBytes(std::string_view ra
         return res;
     }
 
+    bool seenSchema = false, seenSkipped = false;
     std::wstring parsedSkipped;
     cur.skipWs();
     if (!cur.consume('}')) {
@@ -753,12 +754,19 @@ inline PersistedUpdaterState parsePersistedUpdaterStateBytes(std::string_view ra
             cur.skipWs();
             if (key == "schemaVersion") {
                 int64_t schemaVer = 0;
-                if (!cur.parsePositiveInteger(schemaVer) || schemaVer < 1) {
+                if (seenSchema || !cur.parsePositiveInteger(schemaVer) || schemaVer != 1) {
                     res.status = PersistedStateStatus::Corrupted;
                     res.errorMessage = L"updater_state.json 的 schemaVersion 无效，原文件已保留";
                     return res;
                 }
+                seenSchema = true;
             } else if (key == "skippedVersion") {
+                if (seenSkipped) {
+                    res.status = PersistedStateStatus::Corrupted;
+                    res.errorMessage = L"updater_state.json 的 skippedVersion 重复，原文件已保留";
+                    return res;
+                }
+                seenSkipped = true;
                 char nextCh = '\0';
                 if (!cur.peek(nextCh)) {
                     res.status = PersistedStateStatus::Corrupted;
