@@ -1,0 +1,614 @@
+#include "accessibility_core.h"
+
+#ifdef _WIN32
+#include "accessibility_uia.h"
+#include <oleauto.h>
+#endif
+
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#ifndef _WIN32
+namespace island::persistent {
+Config Config::defaults() { return {}; }
+}  // namespace island::persistent
+#endif
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
+      ++g_failures;                                                            \
+    }                                                                          \
+  } while (0)
+
+#define CHECK_NEAR(a, b, eps)                                                  \
+  do {                                                                         \
+    if (std::fabs(static_cast<double>(a) - static_cast<double>(b)) > (eps)) {  \
+      std::fprintf(stderr, "[FAIL] %s:%d: |%f - %f| > %f\n", __FILE__,         \
+                   __LINE__, static_cast<double>(a), static_cast<double>(b),   \
+                   static_cast<double>(eps));                                  \
+      ++g_failures;                                                            \
+    }                                                                          \
+  } while (0)
+
+using namespace island;
+using namespace island::accessibility;
+
+IslandAccessibilitySnapshot makeBaseSnapshot(Card cardType = Card::music) {
+    IslandAccessibilitySnapshot snap{};
+    auto act = std::make_shared<Activity>();
+    act->card = cardType;
+    act->id = L"music:default";
+    act->title = L"夜曲";
+    snap.activity = act;
+
+    auto pb = std::make_shared<Playback>();
+    pb->key = L"track-1";
+    pb->source = L"cloudmusic.exe";
+    pb->title = L"夜曲";
+    pb->artist = L"周杰伦";
+    pb->playing = true;
+    pb->canSeek = true;
+    pb->duration = 225.0;
+    pb->sessionCount = 2;
+    snap.live = pb;
+
+    snap.tier = 0;
+    snap.visible = true;
+    snap.hasMedia = true;
+    snap.playing = true;
+    snap.likeAllowed = true;
+    snap.seekAllowed = true;
+    snap.canvasWidthDip = 840.f;
+    snap.topOffsetDip = 14.f;
+    snap.frameWidthDip = 250.f;
+    snap.frameHeightDip = 42.f;
+    snap.framePosYDip = 14.f;
+    snap.dpiScale = 1.f;
+    snap.windowScreenLeft = 540.0;
+    snap.windowScreenTop = 0.0;
+    return snap;
+}
+
+void assertUniqueRuntimeIds(const SemanticTree& tree) {
+    std::unordered_set<int32_t> seen;
+    CHECK(tree.root.runtimeId == 1);
+    seen.insert(tree.root.runtimeId);
+    for (const auto& node : tree.nodes) {
+        CHECK(node.runtimeId >= 2);
+        CHECK(!node.automationId.empty());
+        CHECK(!node.name.empty());
+        CHECK(seen.insert(node.runtimeId).second);
+    }
+}
+
+void testEmptyAndHiddenStates() {
+    IslandAccessibilitySnapshot emptySnap{};
+    emptySnap.visible = false;
+    emptySnap.activity = nullptr;
+    const auto emptyTree = buildSemanticTree(emptySnap);
+    CHECK(emptyTree.root.automationId == L"dotisle.island.root");
+    CHECK(emptyTree.root.offscreen);
+    CHECK(!emptyTree.root.enabled);
+    CHECK(emptyTree.nodes.empty());
+
+    KeyboardNavigationState nav;
+    auto out = nav.handleKeyDown(KeyboardKey::Tab, false, false, emptyTree);
+    CHECK(out.handled);
+    CHECK(!out.activateNode.has_value());
+    CHECK(nav.focusedNode(emptyTree) == nullptr);
+
+    // Hidden strip state with 150% DPI
+    auto stripSnap = makeBaseSnapshot();
+    stripSnap.hiddenStrip = true;
+    stripSnap.dpiScale = 1.5f;
+    const auto stripTree = buildSemanticTree(stripSnap);
+    assertUniqueRuntimeIds(stripTree);
+    CHECK(!stripTree.root.offscreen);
+    CHECK(stripTree.nodes.size() == 1);
+    CHECK(stripTree.nodes[0].automationId == L"dotisle.action.expand");
+    CHECK(stripTree.nodes[0].actionKind == NodeActionKind::ExpandIsland);
+    CHECK_NEAR(stripTree.root.bounds.width, 72.0 * 1.5, 0.01);
+    CHECK_NEAR(stripTree.root.bounds.height, 13.0 * 1.5, 0.01);
+}
+
+void testCollapsedAndSatelliteStates() {
+    auto snap = makeBaseSnapshot();
+    snap.tier = 0;
+    snap.dual = false;
+    const auto singleTree = buildSemanticTree(snap);
+    assertUniqueRuntimeIds(singleTree);
+    CHECK(singleTree.root.name.find(L"夜曲 - 周杰伦") != std::wstring::npos);
+    CHECK(singleTree.nodes.size() == 1);
+    CHECK(singleTree.nodes[0].automationId == L"dotisle.action.expand");
+    CHECK_NEAR(singleTree.nodes[0].bounds.left, 540.0 + (840.0 - 250.0) * 0.5, 0.01);
+    CHECK_NEAR(singleTree.nodes[0].bounds.top, 14.0, 0.01);
+    CHECK_NEAR(singleTree.nodes[0].bounds.width, 250.0, 0.01);
+    CHECK_NEAR(singleTree.nodes[0].bounds.height, 42.0, 0.01);
+
+    // Enable dual satellite at 200% DPI
+    snap.dual = true;
+    snap.dpiScale = 2.0f;
+    auto act = std::make_shared<Activity>(*snap.activity);
+    act->satelliteLabel = L"番茄钟 12:30";
+    snap.activity = act;
+    const auto dualTree = buildSemanticTree(snap);
+    assertUniqueRuntimeIds(dualTree);
+    CHECK(dualTree.nodes.size() == 2);
+    CHECK(dualTree.nodes[1].automationId == L"dotisle.action.cycle");
+    CHECK(dualTree.nodes[1].control == Control::cycle);
+    CHECK(dualTree.nodes[1].name.find(L"番茄钟 12:30") != std::wstring::npos);
+    const double expectedSatLeft = 540.0 + ((840.0 + 250.0) * 0.5 + 8.0) * 2.0;
+    CHECK_NEAR(dualTree.nodes[1].bounds.left, expectedSatLeft, 0.01);
+    CHECK_NEAR(dualTree.nodes[1].bounds.width, 42.0 * 2.0, 0.01);
+}
+
+void testExpandedMusicDefaultAndPanelLayouts() {
+    auto snap = makeBaseSnapshot();
+    snap.tier = 2;
+    snap.frameWidthDip = 404.f;
+    snap.frameHeightDip = 168.f;
+    snap.likeAllowed = false;  // Non-NetEase player disables like button
+    const auto tree = buildSemanticTree(snap);
+    assertUniqueRuntimeIds(tree);
+    // 5 music buttons + sessionSwitch + collapse = 7
+    CHECK(tree.nodes.size() == 7);
+
+    const auto* likeNode = tree.findByAutomationId(L"dotisle.media.like");
+    CHECK(likeNode != nullptr);
+    CHECK(!likeNode->enabled);
+    CHECK(!likeNode->isNavigable());
+
+    const auto* playNode = tree.findByAutomationId(L"dotisle.media.play");
+    CHECK(playNode != nullptr);
+    CHECK(playNode->enabled);
+    CHECK(playNode->name == L"暂停播放");
+
+    const auto* sessionNode = tree.findByAutomationId(L"dotisle.media.sessionSwitch");
+    CHECK(sessionNode != nullptr);
+    CHECK(sessionNode->control == Control::sessionSwitch);
+
+    const auto* collapseNode = tree.findByAutomationId(L"dotisle.action.collapse");
+    CHECK(collapseNode != nullptr);
+    CHECK(collapseNode->actionKind == NodeActionKind::CollapseIsland);
+
+    // Hit test play button center
+    const double px = playNode->bounds.left + playNode->bounds.width * 0.5;
+    const double py = playNode->bounds.top + playNode->bounds.height * 0.5;
+    const auto* hit = tree.hitTestScreenPoint(px, py);
+    CHECK(hit != nullptr && hit->automationId == L"dotisle.media.play");
+
+    // Custom PanelGeometry with translation & settings buttons
+    auto customAct = std::make_shared<Activity>(*snap.activity);
+    PanelGeometry panel{};
+    panel.boxes[35] = {80.f, 110.f, 36.f, 36.f};
+    panel.boxes[36] = {130.f, 110.f, 44.f, 44.f};
+    panel.boxes[37] = {190.f, 110.f, 36.f, 36.f};
+    panel.boxes[38] = {240.f, 110.f, 36.f, 36.f};
+    panel.boxes[39] = {290.f, 110.f, 36.f, 36.f};
+    customAct->panel = panel;
+    customAct->translationButton = true;
+    snap.activity = customAct;
+    snap.playing = false;
+    const auto panelTree = buildSemanticTree(snap);
+    assertUniqueRuntimeIds(panelTree);
+    CHECK(panelTree.findByAutomationId(L"dotisle.media.translation") != nullptr);
+    CHECK(panelTree.findByAutomationId(L"dotisle.action.settings") != nullptr);
+    CHECK(panelTree.findByAutomationId(L"dotisle.media.play")->name == L"开始播放");
+}
+
+void testExpandedAllCardTypes() {
+    // 1. Timer card
+    {
+        auto snap = makeBaseSnapshot(Card::timer);
+        snap.tier = 2;
+        snap.frameWidthDip = 404.f;
+        snap.frameHeightDip = 168.f;
+        auto act = std::make_shared<Activity>(*snap.activity);
+        act->title = L"专注番茄";
+        act->value = L"24:59";
+        act->running = true;
+        act->primary = L"pause";
+        act->auxiliary = L"reset";
+        snap.activity = act;
+        const auto tree = buildSemanticTree(snap);
+        assertUniqueRuntimeIds(tree);
+        CHECK(tree.findByAutomationId(L"dotisle.timer.primary") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.timer.primary")->name == L"暂停");
+        CHECK(tree.findByAutomationId(L"dotisle.timer.auxiliary") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.action.settings") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.action.close") != nullptr);
+    }
+
+    // 2. Todo card with scroll
+    {
+        auto snap = makeBaseSnapshot(Card::todo);
+        snap.tier = 2;
+        snap.frameWidthDip = 404.f;
+        snap.frameHeightDip = 168.f;
+        snap.todoScroll = 1;
+        auto act = std::make_shared<Activity>(*snap.activity);
+        act->todoRows = {
+            {L"t1", L"写设计文档", L"10:00"},
+            {L"t2", L"补齐无障碍单测", L"11:00"},
+            {L"t3", L"验证 ASan", L"12:00"},
+            {L"t4", L"提交中文 PR", L"13:00"},
+        };
+        snap.activity = act;
+        const auto tree = buildSemanticTree(snap);
+        assertUniqueRuntimeIds(tree);
+        CHECK(tree.findByAutomationId(L"dotisle.todo.new") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.todo.item.0") == nullptr);  // Scrolled past
+        CHECK(tree.findByAutomationId(L"dotisle.todo.item.1") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.todo.item.3") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.todo.item.1")->actionParam == L"t2");
+        CHECK(tree.findByAutomationId(L"dotisle.todo.manage") != nullptr);
+    }
+
+    // 3. AI Session extension card with disabled button
+    {
+        auto snap = makeBaseSnapshot(Card::extension);
+        snap.tier = 2;
+        snap.frameWidthDip = 404.f;
+        snap.frameHeightDip = 168.f;
+        auto act = std::make_shared<Activity>(*snap.activity);
+        act->id = L"ai_session:claude-1";
+        act->title = L"Claude Code";
+        act->buttons = {
+            {L"approve", L"允许执行", true},
+            {L"deny", L"拒绝", false},
+        };
+        snap.activity = act;
+        const auto tree = buildSemanticTree(snap);
+        assertUniqueRuntimeIds(tree);
+        CHECK(tree.findByAutomationId(L"dotisle.extension.aiFocus") != nullptr);
+        const auto* btn0 = tree.findByAutomationId(L"dotisle.extension.btn.0");
+        const auto* btn1 = tree.findByAutomationId(L"dotisle.extension.btn.1");
+        CHECK(btn0 != nullptr && btn0->enabled && btn0->name == L"允许执行");
+        CHECK(btn0->actionParam == L"claude-1/approve");
+        CHECK(btn1 != nullptr && !btn1->enabled && btn1->name == L"拒绝");
+    }
+
+    // 4. Notice card (OTP)
+    {
+        auto snap = makeBaseSnapshot(Card::notice);
+        snap.tier = 0;
+        snap.frameWidthDip = 320.f;
+        snap.frameHeightDip = 44.f;
+        auto act = std::make_shared<Activity>(*snap.activity);
+        act->title = L"登录验证码";
+        act->value = L"482910";
+        act->detail = L"您的验证码为 482910";
+        snap.activity = act;
+        const auto tree = buildSemanticTree(snap);
+        assertUniqueRuntimeIds(tree);
+        CHECK(tree.nodes.size() == 2);
+        CHECK(tree.nodes[0].automationId == L"dotisle.notice.activate");
+        CHECK(tree.nodes[0].name.find(L"482910") != std::wstring::npos);
+        CHECK(tree.nodes[1].automationId == L"dotisle.notice.dismiss");
+    }
+
+    // 5. Resident clock card
+    {
+        auto snap = makeBaseSnapshot(Card::clock);
+        snap.tier = 2;
+        snap.frameWidthDip = 404.f;
+        snap.frameHeightDip = 168.f;
+        const auto tree = buildSemanticTree(snap);
+        assertUniqueRuntimeIds(tree);
+        CHECK(tree.findByAutomationId(L"dotisle.resident.focus") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.resident.todo") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.resident.center") != nullptr);
+        CHECK(tree.findByAutomationId(L"dotisle.action.close") != nullptr);
+    }
+
+    // 6. File shelf card
+    {
+        auto snap = makeBaseSnapshot(Card::extension);
+        snap.tier = 2;
+        snap.frameWidthDip = 404.f;
+        snap.frameHeightDip = 168.f;
+        auto act = std::make_shared<Activity>(*snap.activity);
+        act->id = L"shelf:main";
+        act->shelfTiles.push_back({L"f1", L"C:\\a.txt", L"a.txt", L"1 KB", false, false});
+        snap.activity = act;
+        const auto tree = buildSemanticTree(snap);
+        assertUniqueRuntimeIds(tree);
+        CHECK(tree.findByAutomationId(L"dotisle.shelf.clear") != nullptr);
+    }
+}
+
+void testKeyboardNavigationStateMachine() {
+    CHECK(keyboardKeyFromWin32Vk(0x09u) == KeyboardKey::Tab);
+    CHECK(keyboardKeyFromWin32Vk(0x0Du) == KeyboardKey::Enter);
+    CHECK(keyboardKeyFromWin32Vk(0x1Bu) == KeyboardKey::Escape);
+    CHECK(keyboardKeyFromWin32Vk(0x20u) == KeyboardKey::Space);
+    CHECK(keyboardKeyFromWin32Vk(0x25u) == KeyboardKey::Left);
+    CHECK(keyboardKeyFromWin32Vk(0x27u) == KeyboardKey::Right);
+    CHECK(keyboardKeyFromWin32Vk(0x41u) == KeyboardKey::Unknown);
+
+    auto snap = makeBaseSnapshot(Card::music);
+    snap.tier = 2;
+    snap.frameWidthDip = 404.f;
+    snap.frameHeightDip = 168.f;
+    snap.likeAllowed = false;  // Disabled node should be skipped!
+    const auto tree = buildSemanticTree(snap);
+
+    KeyboardNavigationState nav;
+    CHECK(!nav.isFocusActive());
+
+    // First Tab enters focus on first navigable node (skipping disabled like -> previous)
+    auto r1 = nav.handleKeyDown(KeyboardKey::Tab, false, true, tree);
+    CHECK(r1.handled && r1.focusChanged);
+    CHECK(nav.isFocusActive());
+    CHECK(nav.focusedAutomationId() == L"dotisle.media.previous");
+
+    // Next Tab -> play
+    auto r2 = nav.handleKeyDown(KeyboardKey::Tab, false, true, tree);
+    CHECK(r2.handled && r2.focusChanged);
+    CHECK(nav.focusedAutomationId() == L"dotisle.media.play");
+
+    // Space activates play
+    auto rAct = nav.handleKeyDown(KeyboardKey::Space, false, true, tree);
+    CHECK(rAct.handled && rAct.activateNode.has_value());
+    CHECK(rAct.activateNode->automationId == L"dotisle.media.play");
+    CHECK(rAct.activateNode->control == Control::play);
+
+    // Shift+Tab -> previous
+    auto rBack = nav.handleKeyDown(KeyboardKey::Tab, true, true, tree);
+    CHECK(rBack.handled && rBack.focusChanged);
+    CHECK(nav.focusedAutomationId() == L"dotisle.media.previous");
+
+    // Shift+Tab wraps around to last navigable (collapse)
+    auto rWrap = nav.handleKeyDown(KeyboardKey::Tab, true, true, tree);
+    CHECK(rWrap.handled && rWrap.focusChanged);
+    CHECK(nav.focusedAutomationId() == L"dotisle.action.collapse");
+
+    // Right arrow wraps forward to previous
+    auto rFwd = nav.handleKeyDown(KeyboardKey::Right, false, true, tree);
+    CHECK(rFwd.handled && rFwd.focusChanged);
+    CHECK(nav.focusedAutomationId() == L"dotisle.media.previous");
+
+    // End / Home jumps
+    auto rEnd = nav.handleKeyDown(KeyboardKey::End, false, true, tree);
+    CHECK(rEnd.handled && nav.focusedAutomationId() == L"dotisle.action.collapse");
+    auto rHome = nav.handleKeyDown(KeyboardKey::Home, false, true, tree);
+    CHECK(rHome.handled && nav.focusedAutomationId() == L"dotisle.media.previous");
+
+    // Enter activates previous
+    auto rEnter = nav.handleKeyDown(KeyboardKey::Enter, false, true, tree);
+    CHECK(rEnter.handled && rEnter.activateNode.has_value());
+    CHECK(rEnter.activateNode->control == Control::previous);
+
+    // Escape in expanded state requests collapse (does not exit focus yet)
+    auto rEscExpanded = nav.handleKeyDown(KeyboardKey::Escape, false, true, tree);
+    CHECK(rEscExpanded.handled);
+    CHECK(rEscExpanded.requestCollapse);
+    CHECK(!rEscExpanded.requestExitFocus);
+    CHECK(nav.isFocusActive());
+
+    // After collapsing, syncTree moves focus safely to expand button
+    snap.tier = 0;
+    snap.frameWidthDip = 250.f;
+    snap.frameHeightDip = 42.f;
+    const auto collapsedTree = buildSemanticTree(snap);
+    CHECK(nav.syncTree(collapsedTree));
+    CHECK(nav.focusedAutomationId() == L"dotisle.action.expand");
+
+    // Escape in collapsed state exits focus mode
+    auto rEscCollapsed = nav.handleKeyDown(KeyboardKey::Escape, false, false, collapsedTree);
+    CHECK(rEscCollapsed.handled);
+    CHECK(!rEscCollapsed.requestCollapse);
+    CHECK(rEscCollapsed.requestExitFocus);
+    CHECK(!nav.isFocusActive());
+    CHECK(nav.focusedAutomationId().empty());
+}
+
+#ifdef _WIN32
+LRESULT CALLBACK testWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* uia = reinterpret_cast<IslandUiaHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (uia) {
+        if (msg == WM_GETOBJECT) {
+            if (auto res = uia->handleGetObject(wp, lp)) return *res;
+        } else if (msg == IslandUiaHost::kDefaultAsyncDispatchMessage) {
+            uia->drainPendingActions();
+            return 0;
+        } else if (msg == WM_NCDESTROY) {
+            uia->disconnect();
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void testWin32UiaProviderLifecycleAndCom() {
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = testWndProc;
+    wc.lpszClassName = L"DotIsle.Test.UiaHost";
+    RegisterClassW(&wc);
+
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        wc.lpszClassName,
+        L"DotIsle UIA Test",
+        WS_POPUP,
+        100, 20, 840, 260,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    CHECK(hwnd != nullptr);
+    if (!hwnd) return;
+
+    std::wstring lastInvokedId;
+    std::wstring lastFocusedId;
+    auto uia = std::make_unique<IslandUiaHost>(
+        hwnd,
+        IslandUiaCallbacks{
+            [&](const SemanticNode& node) { lastInvokedId = node.automationId; },
+            [&](const std::wstring& id) { lastFocusedId = id; },
+        });
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(uia.get()));
+
+    auto snap = makeBaseSnapshot(Card::music);
+    snap.tier = 2;
+    snap.frameWidthDip = 404.f;
+    snap.frameHeightDip = 168.f;
+    snap.likeAllowed = false;
+    uia->syncState(snap, L"dotisle.media.play", false);
+
+    // 1. WM_GETOBJECT returns non-zero for UiaRootObjectId, 0 for unrelated object ID
+    const LRESULT uiaRes = SendMessageW(hwnd, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+    CHECK(uiaRes != 0);
+    const LRESULT nonUiaRes = SendMessageW(hwnd, WM_GETOBJECT, 0, static_cast<LPARAM>(OBJID_CLIENT));
+    CHECK(nonUiaRes == 0);
+
+    // 2. Acquire root provider and test QueryInterface / AddRef / Release
+    IRawElementProviderSimple* rootSimple = uia->acquireRootProviderForTest();
+    CHECK(rootSimple != nullptr);
+
+    void* nullTest = nullptr;
+    CHECK(rootSimple->QueryInterface(__uuidof(IUnknown), nullptr) == E_POINTER);
+    CHECK(rootSimple->QueryInterface(__uuidof(IInvokeProvider), &nullTest) == E_NOINTERFACE);
+    CHECK(nullTest == nullptr);
+
+    IRawElementProviderFragment* rootFrag = nullptr;
+    IRawElementProviderFragmentRoot* rootFragRoot = nullptr;
+    CHECK(SUCCEEDED(rootSimple->QueryInterface(__uuidof(IRawElementProviderFragment), reinterpret_cast<void**>(&rootFrag))));
+    CHECK(SUCCEEDED(rootSimple->QueryInterface(__uuidof(IRawElementProviderFragmentRoot), reinterpret_cast<void**>(&rootFragRoot))));
+    CHECK(rootFrag != nullptr && rootFragRoot != nullptr);
+
+    // Root properties
+    VARIANT vName{};
+    CHECK(SUCCEEDED(rootSimple->GetPropertyValue(UIA_NamePropertyId, &vName)));
+    CHECK(vName.vt == VT_BSTR && vName.bstrVal != nullptr);
+    CHECK(std::wstring(vName.bstrVal).find(L"夜曲") != std::wstring::npos);
+    VariantClear(&vName);
+
+    VARIANT vType{};
+    CHECK(SUCCEEDED(rootSimple->GetPropertyValue(UIA_ControlTypePropertyId, &vType)));
+    CHECK(vType.vt == VT_I4 && vType.lVal == UIA_PaneControlTypeId);
+    VariantClear(&vType);
+
+    // Navigate children and locate play + disabled like
+    IRawElementProviderFragment* firstChild = nullptr;
+    CHECK(SUCCEEDED(rootFrag->Navigate(NavigateDirection_FirstChild, &firstChild)));
+    CHECK(firstChild != nullptr);
+
+    // First child is disabled like button
+    IInvokeProvider* likeInvoke = nullptr;
+    CHECK(SUCCEEDED(firstChild->QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void**>(&likeInvoke))));
+    CHECK(likeInvoke->Invoke() == UIA_E_ELEMENTNOTENABLED);
+    likeInvoke->Release();
+
+    // GetFocus returns focused child (play)
+    IRawElementProviderFragment* focusedFrag = nullptr;
+    CHECK(SUCCEEDED(rootFragRoot->GetFocus(&focusedFrag)));
+    CHECK(focusedFrag != nullptr);
+
+    IRawElementProviderSimple* playSimple = nullptr;
+    CHECK(SUCCEEDED(focusedFrag->QueryInterface(__uuidof(IRawElementProviderSimple), reinterpret_cast<void**>(&playSimple))));
+    VARIANT vAutoId{};
+    CHECK(SUCCEEDED(playSimple->GetPropertyValue(UIA_AutomationIdPropertyId, &vAutoId)));
+    CHECK(vAutoId.vt == VT_BSTR && std::wstring(vAutoId.bstrVal) == L"dotisle.media.play");
+    VariantClear(&vAutoId);
+
+    VARIANT vHasFocus{};
+    CHECK(SUCCEEDED(playSimple->GetPropertyValue(UIA_HasKeyboardFocusPropertyId, &vHasFocus)));
+    CHECK(vHasFocus.vt == VT_BOOL && vHasFocus.boolVal == VARIANT_TRUE);
+    VariantClear(&vHasFocus);
+
+    // RuntimeId format {UiaAppendRuntimeId, positiveId}
+    SAFEARRAY* rid = nullptr;
+    CHECK(SUCCEEDED(focusedFrag->GetRuntimeId(&rid)));
+    CHECK(rid != nullptr);
+    LONG lb = 0, ub = -1;
+    CHECK(SUCCEEDED(SafeArrayGetLBound(rid, 1, &lb)));
+    CHECK(SUCCEEDED(SafeArrayGetUBound(rid, 1, &ub)));
+    CHECK(lb == 0 && ub == 1);
+    int32_t rid0 = 0, rid1 = 0;
+    LONG i0 = 0, i1 = 1;
+    CHECK(SUCCEEDED(SafeArrayGetElement(rid, &i0, &rid0)));
+    CHECK(SUCCEEDED(SafeArrayGetElement(rid, &i1, &rid1)));
+    CHECK(rid0 == UiaAppendRuntimeId && rid1 >= 2);
+    SafeArrayDestroy(rid);
+
+    // BoundingRectangle + ElementProviderFromPoint round-trip
+    UiaRect playRect{};
+    CHECK(SUCCEEDED(focusedFrag->get_BoundingRectangle(&playRect)));
+    CHECK(playRect.width > 0.0 && playRect.height > 0.0);
+    IRawElementProviderFragment* hitFrag = nullptr;
+    CHECK(SUCCEEDED(rootFragRoot->ElementProviderFromPoint(
+        playRect.left + playRect.width * 0.5,
+        playRect.top + playRect.height * 0.5,
+        &hitFrag)));
+    CHECK(hitFrag != nullptr);
+    hitFrag->Release();
+
+    // Invoke play button via IInvokeProvider
+    IInvokeProvider* playInvoke = nullptr;
+    CHECK(SUCCEEDED(focusedFrag->QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void**>(&playInvoke))));
+    CHECK(SUCCEEDED(playInvoke->Invoke()));
+    CHECK(lastInvokedId == L"dotisle.media.play");
+
+    // SetFocus on play button
+    CHECK(SUCCEEDED(focusedFrag->SetFocus()));
+    CHECK(lastFocusedId == L"dotisle.media.play");
+
+    // 3. Disconnect & destroy window while external COM refs are still held!
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    uia->disconnect();
+    CHECK(uia->isDisconnected());
+    uia.reset();
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+
+    // 4. All lingering external COM calls must safely return UIA_E_ELEMENTNOTAVAILABLE (no UAF/crash)
+    VARIANT afterDisconnect{};
+    CHECK(rootSimple->GetPropertyValue(UIA_NamePropertyId, &afterDisconnect) == UIA_E_ELEMENTNOTAVAILABLE);
+    VariantClear(&afterDisconnect);
+    CHECK(playSimple->GetPropertyValue(UIA_NamePropertyId, &afterDisconnect) == UIA_E_ELEMENTNOTAVAILABLE);
+    VariantClear(&afterDisconnect);
+    CHECK(playInvoke->Invoke() == UIA_E_ELEMENTNOTAVAILABLE);
+    UiaRect deadRect{};
+    CHECK(focusedFrag->get_BoundingRectangle(&deadRect) == UIA_E_ELEMENTNOTAVAILABLE);
+    IRawElementProviderFragment* deadNav = nullptr;
+    CHECK(rootFrag->Navigate(NavigateDirection_FirstChild, &deadNav) == UIA_E_ELEMENTNOTAVAILABLE);
+    CHECK(deadNav == nullptr);
+
+    // Release all external references cleanly
+    playInvoke->Release();
+    playSimple->Release();
+    focusedFrag->Release();
+    firstChild->Release();
+    rootFragRoot->Release();
+    rootFrag->Release();
+    rootSimple->Release();
+}
+#endif
+
+}  // namespace
+
+int main() {
+    testEmptyAndHiddenStates();
+    testCollapsedAndSatelliteStates();
+    testExpandedMusicDefaultAndPanelLayouts();
+    testExpandedAllCardTypes();
+    testKeyboardNavigationStateMachine();
+#ifdef _WIN32
+    testWin32UiaProviderLifecycleAndCom();
+#endif
+
+    if (g_failures > 0) {
+        std::fprintf(stderr, "[FAIL] accessibility_core_test: %d assertion(s) failed.\n", g_failures);
+        return 1;
+    }
+    std::printf("[PASS] accessibility_core_test: all assertions passed.\n");
+    return 0;
+}
