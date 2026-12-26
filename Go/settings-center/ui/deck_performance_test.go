@@ -134,6 +134,7 @@ func TestInformationScrollConsumesWheelBeforeDeck(t *testing.T) {
 	deckPos, deckTarget, deckSpringIdle = 4*deckStep, 4*deckStep, true
 	defer func() { deckPos, deckTarget, deckSpringIdle = 0, 0, true }()
 	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
 	r, ok := tt.Find("滚动信息组件")
 	if !ok {
 		t.Fatal("missing information scroll area")
