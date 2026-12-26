@@ -476,9 +476,12 @@ func (a *App) overviewManager() {
 	if w < 1000 {
 		dw = 480
 	}
-	open := a.overview.manage
+	dismiss := func() {
+		a.overview.manage = false
+		a.requestRebuild()
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&a.overview.manage, a.requestRebuild, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .16)))
 		panel.Style(
@@ -503,7 +506,7 @@ func (a *App) overviewManager() {
 			}
 			Label(title, 24, 23, 20, s.OnSurface, true, dw-90)
 			Label(detail, 24, 61, 12, s.OnSurfaceVariant, false, dw-48)
-			IconButton(p, "关闭组件预览栏", dw-58, 19, 34, 34, "close", false, true, func() { open = false })
+			IconButton(p, "关闭组件预览栏", dw-58, 19, 34, 34, "close", false, true, dismiss)
 			viewH := h - 186
 			catalogScroll := a.overview.catalogScrollState()
 			catalog := ui.ScrollView().Scrollbars(false).Style(style.Position(style.Absolute), style.Left(0), style.Top(104), style.Width(dw), style.Height(viewH)).
@@ -552,10 +555,9 @@ func (a *App) overviewManager() {
 			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(h-82), style.Width(dw), style.Height(82), style.Background(Col(s.Container)))
 			Label("已添加 "+itoa(len(a.catalogCards()))+" 个组件", 24, h-69, 12, s.OnSurfaceVariant, false, dw-48)
 			Button(p, "恢复默认概览", 24, h-46, 118, 32, "恢复默认", "restart_alt", true, true, a.resetCatalog)
-			Button(p, "完成自定义概览", dw-116, h-57, 92, 36, "完成", "", false, true, func() { open = false })
+			Button(p, "完成自定义概览", dw-116, h-57, 92, 36, "完成", "", false, true, dismiss)
 		})
 	})
-	a.overview.manage = open
 }
 
 func overviewWide(key string) bool {
@@ -600,9 +602,9 @@ func (a *App) overviewCatalogItem(key string, x, y, w, ph float32) {
 		item.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(s.Outline, .55)))
 	}
 	hoverLayer(&item, Col(s.Container), s.OnSurface, true)
-	item.OnClick(func() {
+	item.OnClick(wrapClick(func() {
 		a.toggleOverviewCard(key)
-	})
+	}))
 	item.Children(func() {
 		preview := ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(w-16), style.Height(ph-8), style.Radius(12), style.Overflow(style.Clip)).IgnoreInput(true)
 		preview.Children(func() {

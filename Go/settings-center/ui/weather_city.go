@@ -153,6 +153,12 @@ func (a *App) cityPromptView() {
 	draft := a.cityPrompt
 	t := theme60(&a.Palette)
 	open := true
+	dismiss := func() {
+		if !draft.saving {
+			a.cityPrompt = nil
+			a.requestRebuild()
+		}
+	}
 	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 	_sz := c.Size().Get()
 	w, _ := _sz.Width, _sz.Height
@@ -164,7 +170,7 @@ func (a *App) cityPromptView() {
 		dh += 20
 	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(s.Background(AlphaCol(0, .32)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -180,13 +186,7 @@ func (a *App) cityPromptView() {
 			if !draft.saving {
 				close.Style(s.Hover(s.Background(Col(t.control))))
 			}
-			close.OnClick(func() {
-				if !draft.saving {
-					open = false
-					a.cityPrompt = nil
-					a.requestRebuild()
-				}
-			})
+			close.OnClick(dismiss)
 			close.Children(func() { icon60("close", 7, 7, 14, t.secondary).IgnoreInput(true) })
 
 			label60("城市", 24, 83, 12, t.text, 500, dw-48)
@@ -219,7 +219,7 @@ func (a *App) cityPromptView() {
 				label60(draft.error, 24, statusY, 12, t.red, 400, dw-48)
 			}
 			rule60(&t, 24, dh-61, dw-48)
-			Button60(&t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, func() { open = false })
+			Button60(&t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, dismiss)
 			label := "保存城市"
 			kind := 0
 			if draft.saving {
@@ -232,7 +232,4 @@ func (a *App) cityPromptView() {
 				Label("保存城市")
 		})
 	})
-	if !open && !draft.saving {
-		a.cityPrompt = nil
-	}
 }

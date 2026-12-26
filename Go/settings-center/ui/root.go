@@ -1220,6 +1220,7 @@ func (a *App) content(w, h float32) {
 			page.Children(func() {
 				if measured := a.pageBody(bodyW+64, base) + 20; measured != a.contentH[base] {
 					a.contentH[base] = measured
+					page.Style(style.Height(measured))
 					a.requestAnimFrame()
 				}
 			})

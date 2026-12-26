@@ -507,6 +507,7 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 	}
 	// No results: no cards, no selection, message shown, add disabled.
 	app.widgetLibraryState().query = "没有任何匹配zzz"
+	app.Refresh()
 	tt.Frame()
 	if entries := app.widgetLibraryEntries(); len(entries) != 0 {
 		t.Fatalf("gallery no-result entries = %v", widgetEntryKinds(entries))

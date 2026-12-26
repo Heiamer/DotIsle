@@ -181,10 +181,12 @@ func (a *App) settingsPanelView(w, h float32) {
 				Label("设置选项").Children(func() {
 				// TODO(mygo 1.0): .Width(bodyW + 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				// TODO(mygo 1.0): .Height(state.bodyHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(s.Width(bodyW+9), s.Height(state.bodyHeight)).Children(func() {
+				bodyBox := ui.Box().Style(s.Width(bodyW+9), s.Height(state.bodyHeight))
+				bodyBox.Children(func() {
 					height := a.settingsBody(&p, section.tab, 3, 5, bodyW) + 16
 					if state.bodyHeight != height {
 						state.bodyHeight = height
+						bodyBox.Style(s.Height(height))
 						a.requestAnimFrame()
 					}
 				})
