@@ -1,13 +1,17 @@
 #include "calendar_sync.h"
 #include "clipboard_core.h"
+#include "crash_dump_core.h"
 #include "file_shelf_core.h"
 #include "hotkey_engine.h"
 #include "settings_merge.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -278,15 +282,237 @@ void testSettingsMergeDefaultsAndClamp() {
   const auto& obj = defs.asObject();
   CHECK(obj.contains("FileShelfTtlHours"));
   CHECK(obj.contains("FileShelfAutoClearAfterDrag"));
+  CHECK(obj.contains("ClipboardAutoPaste"));
   CHECK(obj.contains("ClipboardIgnoredProcesses"));
   CHECK(obj.at("IslandHotkeys").asObject().contains("openClipboard"));
   CHECK(obj.at("IslandHotkeys").asObject().contains("joinActiveMeeting"));
 
   island::backup::JsonValue input;
-  CHECK(island::backup::parseJsonStrict(R"({"FileShelfTtlHours":9999,"FileShelfAutoClearAfterDrag":true})", input, nullptr));
+  CHECK(island::backup::parseJsonStrict(
+      R"({"FileShelfTtlHours":9999,"FileShelfAutoClearAfterDrag":true,"ClipboardAutoPaste":true})",
+      input, nullptr));
   auto merged = normalizeSettingsJsonValue(input, false);
   CHECK(merged.asObject().at("FileShelfTtlHours").asNumber() == 720.0);
   CHECK(merged.asObject().at("FileShelfAutoClearAfterDrag").asBool() == true);
+  CHECK(merged.asObject().at("ClipboardAutoPaste").asBool() == true);
+}
+
+void testShelfPinMoveAndCancelDragBoundaries() {
+  using namespace island::file_shelf_core;
+
+  // 1. Allowed drop effects support MOVE alongside COPY and LINK
+  const uint32_t withMove = allowedDropEffects(true);
+  CHECK((withMove & kDropEffectCopy) != 0u);
+  CHECK((withMove & kDropEffectMove) != 0u);
+  CHECK((withMove & kDropEffectLink) != 0u);
+  const uint32_t copyOnly = allowedDropEffects(false);
+  CHECK((copyOnly & kDropEffectCopy) != 0u);
+  CHECK((copyOnly & kDropEffectMove) == 0u);
+
+  // 2. Strict HRESULT + dropEffect verification: cancelled or failed drag never auto-clears
+  CHECK(isSuccessfulDrop(kDragDropSDrop, kDropEffectCopy));
+  CHECK(isSuccessfulDrop(kDragDropSDrop, kDropEffectMove));
+  CHECK(isSuccessfulDrop(kDragDropSDrop, kDropEffectLink));
+  CHECK(!isSuccessfulDrop(kDragDropSCancel, kDropEffectCopy));
+  CHECK(!isSuccessfulDrop(kDragDropSCancel, kDropEffectMove));
+  CHECK(!isSuccessfulDrop(kDragDropSDrop, kDropEffectNone));
+  CHECK(!isSuccessfulDrop(0L /* S_OK */, kDropEffectCopy));
+  CHECK(!isSuccessfulDrop(-1L /* E_FAIL */, kDropEffectMove));
+
+  CHECK(shouldAutoClearAfterDrag(kDragDropSDrop, kDropEffectMove, true));
+  CHECK(!shouldAutoClearAfterDrag(kDragDropSDrop, kDropEffectMove, false));
+  CHECK(!shouldAutoClearAfterDrag(kDragDropSCancel, kDropEffectMove, true));
+  CHECK(!shouldAutoClearAfterDrag(kDragDropSDrop, kDropEffectNone, true));
+
+  // 3. Pinned items protected across TTL expiration, batch clear, capacity eviction, and post-drag auto-clear
+  const int64_t now = 1766700000LL;
+  std::vector<ShelfMeta> items = {
+      {"sh-pinned", now - 48LL * 3600LL, false, true, "C:\\Work\\Spec.pdf"},
+      {"sh-normal-1", now - 48LL * 3600LL, false, false, "C:\\Work\\Draft.txt"},
+      {"sh-normal-2", now - 2LL * 3600LL, false, false, "C:\\Work\\Image.png"},
+  };
+
+  auto expired = collectExpiredIds(items, now, 24u);
+  CHECK(expired.size() == 1 && expired[0] == "sh-normal-1");
+
+  auto clearUnpinned = collectClearIds(items, false);
+  CHECK(clearUnpinned.size() == 2);
+  CHECK(clearUnpinned[0] == "sh-normal-1" && clearUnpinned[1] == "sh-normal-2");
+  auto clearAll = collectClearIds(items, true);
+  CHECK(clearAll.size() == 3);
+
+  auto evicted = collectEvictionIds(items, 2u);
+  CHECK(evicted.size() == 1 && evicted[0] == "sh-normal-2");
+
+  // Post-drag auto-clear on MOVE: clears sh-normal-1 (case-insensitive path match), protects sh-pinned
+  auto autoClearMove = collectAutoClearIdsAfterDrag(
+      items,
+      {"c:\\work\\spec.pdf", "c:\\work\\draft.txt"},
+      kDragDropSDrop,
+      kDropEffectMove,
+      true);
+  CHECK(autoClearMove.size() == 1 && autoClearMove[0] == "sh-normal-1");
+
+  // Cancelled drag clears NOTHING
+  auto autoClearCancel = collectAutoClearIdsAfterDrag(
+      items,
+      {"c:\\work\\draft.txt"},
+      kDragDropSCancel,
+      kDropEffectMove,
+      true);
+  CHECK(autoClearCancel.empty());
+}
+
+void testClipboardEntrySelectionAndAutoPasteStateMachine() {
+  using namespace island::clipboard_core;
+
+  // 1. Arbitrary entry selection by ID (not limited to index 0)
+  struct DummyEntry { std::string id; };
+  std::vector<DummyEntry> list = {{"cb-3"}, {"cb-2"}, {"cb-1"}};
+  auto idxOld = selectEntryIndexById(list, "cb-1");
+  CHECK(idxOld.has_value() && *idxOld == 2u);
+  auto idxMid = selectEntryIndexById(list, "cb-2");
+  CHECK(idxMid.has_value() && *idxMid == 1u);
+  CHECK(!selectEntryIndexById(list, "cb-missing").has_value());
+  CHECK(!selectEntryIndexById(list, "").has_value());
+
+  // 2. Shell class detection & FocusWindowTracker
+  CHECK(isShellWindowClassName("Shell_TrayWnd"));
+  CHECK(isShellWindowClassName("Progman"));
+  CHECK(isShellWindowClassName("WorkerW"));
+  CHECK(!isShellWindowClassName("Notepad"));
+
+  FocusWindowTracker tracker;
+  const uint32_t selfPid = 4242u;
+  tracker.observeForeground(0x1001u, 9001u, selfPid, false, false);
+  CHECK(tracker.lastExternalHwnd() == 0x1001u && tracker.lastExternalPid() == 9001u);
+
+  // Focusing own process window or shell window must NOT overwrite lastExternalHwnd
+  tracker.observeForeground(0x2002u, selfPid, selfPid, true, false);
+  CHECK(tracker.lastExternalHwnd() == 0x1001u);
+  tracker.observeForeground(0x3003u, 888u, selfPid, false, true);
+  CHECK(tracker.lastExternalHwnd() == 0x1001u);
+
+  // Focusing another external app updates lastExternalHwnd
+  tracker.observeForeground(0x4004u, 7777u, selfPid, false, false);
+  CHECK(tracker.lastExternalHwnd() == 0x4004u && tracker.lastExternalPid() == 7777u);
+
+  // 3. Auto-paste policy validation
+  PasteTargetCandidate validTarget{0x4004u, 7777u, true, true, false, false, false};
+  auto ok = evaluateAutoPaste(true, true, validTarget, selfPid);
+  CHECK(ok.shouldPaste && ok.targetHwnd == 0x4004u);
+
+  CHECK(!evaluateAutoPaste(false, true, validTarget, selfPid).shouldPaste);
+  CHECK(!evaluateAutoPaste(true, false, validTarget, selfPid).shouldPaste);
+
+  PasteTargetCandidate selfTarget{0x2002u, selfPid, true, true, false, false, false};
+  CHECK(!evaluateAutoPaste(true, true, selfTarget, selfPid).shouldPaste);
+
+  PasteTargetCandidate selfFlagTarget{0x5005u, 7777u, true, true, false, true, false};
+  CHECK(!evaluateAutoPaste(true, true, selfFlagTarget, selfPid).shouldPaste);
+
+  PasteTargetCandidate shellTarget{0x3003u, 888u, true, true, false, false, true};
+  CHECK(!evaluateAutoPaste(true, true, shellTarget, selfPid).shouldPaste);
+
+  PasteTargetCandidate minimizedTarget{0x4004u, 7777u, true, true, true, false, false};
+  CHECK(!evaluateAutoPaste(true, true, minimizedTarget, selfPid).shouldPaste);
+
+  PasteTargetCandidate hiddenTarget{0x4004u, 7777u, true, false, false, false, false};
+  CHECK(!evaluateAutoPaste(true, true, hiddenTarget, selfPid).shouldPaste);
+
+  // 4. Local drag path safety validation for clipboard CF_HDROP drag-out
+  CHECK(isSafeLocalDragPath("C:\\Users\\Demo\\report.pdf"));
+  CHECK(!isSafeLocalDragPath("\\\\server\\share\\file.txt"));
+  CHECK(!isSafeLocalDragPath("\\\\.\\PhysicalDrive0"));
+  CHECK(!isSafeLocalDragPath("C:\\Temp\\file.txt:ads"));
+  CHECK(!isSafeLocalDragPath("C:\\Temp\\a.txt & calc.exe"));
+  CHECK(!isSafeLocalDragPath("relative\\path.txt"));
+}
+
+void testCrashDumpRotationSummaryAndScan() {
+  using namespace island::crash_dump_core;
+
+  // 1. Filename safety validation
+  CHECK(isSafeCrashFileName("dotisle-crash-20261226-101500-pid1234.dmp"));
+  CHECK(isSafeCrashFileName("dotisle-crash-20261226-101500-pid1234.json"));
+  CHECK(!isSafeCrashFileName("../escape.dmp"));
+  CHECK(!isSafeCrashFileName("sub/file.dmp"));
+  CHECK(!isSafeCrashFileName("bad\\file.dmp"));
+  CHECK(!isSafeCrashFileName("not-a-dump.exe"));
+  CHECK(!isSafeCrashFileName(""));
+
+  // 2. Summary JSON redaction & formatting
+  CrashContext ctx{};
+  ctx.timestampEpoch = 1766700000LL;
+  ctx.processId = 1234u;
+  ctx.threadId = 5678u;
+  ctx.exceptionCode = 0xC0000005u;
+  ctx.exceptionAddress = 0x00007FF612345678ULL;
+  ctx.dumpFileName = "dotisle-crash-20261226-101500-pid1234.dmp";
+  ctx.dumpBytes = 65536u;
+  ctx.dumpWritten = true;
+  ctx.note = "Bearer sk-secretToken99999 at C:\\Users\\AliceSecret\\DotIsle";
+  const std::string json = buildCrashSummaryJson(ctx);
+  CHECK(json.find("EXCEPTION_ACCESS_VIOLATION") != std::string::npos);
+  CHECK(json.find("0xC0000005") != std::string::npos);
+  CHECK(json.find("sk-secretToken99999") == std::string::npos);
+  CHECK(json.find("AliceSecret") == std::string::npos);
+
+  // 3. Rotation policy: enforce both maxDumpFiles and maxTotalBytes + clean orphaned summaries
+  std::vector<CrashFileEntry> entries = {
+      {"dotisle-crash-20261226-100001-pid1.dmp", 1000u, 1001LL, true, false},
+      {"dotisle-crash-20261226-100001-pid1.json", 200u, 1001LL, false, true},
+      {"dotisle-crash-20261226-100002-pid2.dmp", 1000u, 1002LL, true, false},
+      {"dotisle-crash-20261226-100002-pid2.json", 200u, 1002LL, false, true},
+      {"dotisle-crash-20261226-100003-pid3.dmp", 1000u, 1003LL, true, false},
+      {"dotisle-crash-20261226-100003-pid3.json", 200u, 1003LL, false, true},
+      {"dotisle-crash-20261226-100004-pid4.dmp", 1000u, 1004LL, true, false},
+      {"dotisle-crash-20261226-100004-pid4.json", 200u, 1004LL, false, true},
+  };
+  RotationPolicy countPolicy{2u, 100000u};
+  auto doomedByCount = planCrashRotation(entries, countPolicy);
+  CHECK(std::ranges::find(doomedByCount, "dotisle-crash-20261226-100001-pid1.dmp") != doomedByCount.end());
+  CHECK(std::ranges::find(doomedByCount, "dotisle-crash-20261226-100002-pid2.dmp") != doomedByCount.end());
+  CHECK(std::ranges::find(doomedByCount, "dotisle-crash-20261226-100004-pid4.dmp") == doomedByCount.end());
+  CHECK(std::ranges::find(doomedByCount, "dotisle-crash-20261226-100003-pid3.dmp") == doomedByCount.end());
+
+  RotationPolicy sizePolicy{5u, 2500u}; // fits at most 2 dumps (2000B) + summaries (400B)
+  auto doomedBySize = planCrashRotation(entries, sizePolicy);
+  CHECK(std::ranges::find(doomedBySize, "dotisle-crash-20261226-100001-pid1.dmp") != doomedBySize.end());
+  CHECK(std::ranges::find(doomedBySize, "dotisle-crash-20261226-100002-pid2.dmp") != doomedBySize.end());
+  CHECK(std::ranges::find(doomedBySize, "dotisle-crash-20261226-100004-pid4.dmp") == doomedBySize.end());
+
+  // 4. Real filesystem scan & rotation: empty dir never fabricates crashes
+  const auto tmpDir = std::filesystem::temp_directory_path() / "dotisle-crash-core-test";
+  std::error_code ec;
+  std::filesystem::remove_all(tmpDir, ec);
+  std::filesystem::create_directories(tmpDir, ec);
+
+  auto emptyScan = scanCrashDirectory(tmpDir);
+  CHECK(emptyScan.count == 0u && emptyScan.latestCrashEpoch == 0 && emptyScan.latestDumpFile.empty());
+
+  for (int i = 1; i <= 4; ++i) {
+    const std::string stem = "dotisle-crash-20261226-10000" + std::to_string(i) + "-pid" + std::to_string(i);
+    {
+      std::ofstream out(tmpDir / (stem + ".dmp"), std::ios::binary);
+      out << "MDMP" << std::string(1024, 'X');
+    }
+    {
+      std::ofstream out(tmpDir / (stem + ".json"), std::ios::binary);
+      out << "{\"exceptionCode\":\"0xC0000005\"}\n";
+    }
+    const auto ts = std::filesystem::file_time_type::clock::now() - std::chrono::seconds(100 - i * 10);
+    std::filesystem::last_write_time(tmpDir / (stem + ".dmp"), ts, ec);
+    std::filesystem::last_write_time(tmpDir / (stem + ".json"), ts, ec);
+  }
+  const std::size_t deleted = rotateCrashDirectory(tmpDir, RotationPolicy{2u, 1024u * 1024u});
+  CHECK(deleted >= 2u);
+  auto afterScan = scanCrashDirectory(tmpDir);
+  CHECK(afterScan.count == 2u);
+  CHECK(afterScan.latestDumpFile == "dotisle-crash-20261226-100004-pid4.dmp");
+  CHECK(afterScan.latestSummaryFile == "dotisle-crash-20261226-100004-pid4.json");
+  CHECK(afterScan.latestCrashEpoch > 0);
+  std::filesystem::remove_all(tmpDir, ec);
 }
 
 }  // namespace
@@ -296,11 +522,14 @@ int main() {
   testFileShelfCoreTtlMissingAndHDrop();
   testCalendarTestSourceDryRunStages();
   testSettingsMergeDefaultsAndClamp();
+  testShelfPinMoveAndCancelDragBoundaries();
+  testClipboardEntrySelectionAndAutoPasteStateMachine();
+  testCrashDumpRotationSummaryAndScan();
 
   if (g_failures > 0) {
     std::fprintf(stderr, "p1_p2_backend_core_test FAILED (%d failures)\n", g_failures);
     return 1;
   }
-  std::printf("p1_p2_backend_core_test PASSED (all 4 suites)\n");
+  std::printf("p1_p2_backend_core_test PASSED (all 7 suites)\n");
   return 0;
 }

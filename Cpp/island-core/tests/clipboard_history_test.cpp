@@ -132,6 +132,30 @@ int main() {
     auto blockedProc = reloaded.recordText(L"vault secret", false, L"KeePassXC.exe");
     expect(!blockedProc.captured && blockedProc.excludedForPrivacy, "password manager owner process is excluded");
 
+    // 3c. Arbitrary history entry ID copy-back, autoPaste flag, safe pasteToWindow rejection, and CF_HDROP drag-out path collection
+    reloaded.configure(10, 4096, true, {L"customvault.exe"}, true);
+    expect(reloaded.autoPasteEnabled(), "autoPasteEnabled reflects configured flag");
+    expect(reloaded.snapshot().GetNamedBoolean(L"autoPaste", false), "snapshot exposes autoPaste flag");
+    expect(!ClipboardHistory::pasteToWindow(nullptr, nullptr), "pasteToWindow rejects null HWND");
+
+    Path dragFile = dir / L"clip-drag-demo.txt";
+    {
+        std::ofstream(dragFile) << "clipboard drag payload";
+    }
+    auto realFileEntry = reloaded.recordFiles({dragFile.wstring(), L"\\\\server\\share\\evil.txt"}, L"explorer.exe", false);
+    expect(realFileEntry.captured && !realFileEntry.id.empty(), "records file entry containing local and UNC paths");
+    auto newerText = reloaded.recordText(L"newer top entry", false, L"notepad.exe");
+    expect(newerText.captured && reloaded.items().front().id == newerText.id, "newer text becomes latest entry");
+
+    // Operate on non-latest history entry by ID (not limited to index 0)
+    auto draggable = reloaded.collectDraggablePaths(realFileEntry.id);
+    expect(draggable.size() == 1 && draggable.front() == dragFile.wstring(),
+           "collectDraggablePaths extracts only existing safe local paths for arbitrary history file entry ID");
+    expect(reloaded.collectDraggablePaths(newerText.id).empty(),
+           "collectDraggablePaths returns empty for non-files text entry");
+    expect(reloaded.copyBackToSystemClipboard(textRes.id),
+           "copyBackToSystemClipboard succeeds for non-latest historical entry ID");
+
     // 4. Corrupted clipboard_history.json preserved byte-for-byte
     Path corruptDir = makeTempDir(L"corrupt");
     Path corruptFile = corruptDir / L"clipboard_history.json";

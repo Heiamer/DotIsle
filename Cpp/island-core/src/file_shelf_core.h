@@ -22,10 +22,11 @@ inline unsigned clampTtlHours(double raw) noexcept {
 }
 
 // Strict real-timestamp TTL check. Never fabricates timestamps:
+// - pinned == true is always protected from expiration;
 // - ttlHours == 0 disables expiration;
 // - addedAtEpoch <= 0 or nowEpoch <= 0 is never treated as expired.
-inline bool isItemExpired(int64_t addedAtEpoch, int64_t nowEpoch, unsigned ttlHours) noexcept {
-    if (ttlHours == 0u || addedAtEpoch <= 0 || nowEpoch <= 0) {
+inline bool isItemExpired(int64_t addedAtEpoch, int64_t nowEpoch, unsigned ttlHours, bool pinned = false) noexcept {
+    if (pinned || ttlHours == 0u || addedAtEpoch <= 0 || nowEpoch <= 0) {
         return false;
     }
     if (nowEpoch < addedAtEpoch) {
@@ -39,6 +40,8 @@ struct ShelfMeta {
     std::string id;
     int64_t addedAtEpoch = 0;
     bool missing = false;
+    bool pinned = false;
+    std::string path{};
 };
 
 inline std::vector<std::string> collectExpiredIds(
@@ -48,7 +51,7 @@ inline std::vector<std::string> collectExpiredIds(
     std::vector<std::string> expired;
     if (ttlHours == 0u || nowEpoch <= 0) return expired;
     for (const auto& item : items) {
-        if (isItemExpired(item.addedAtEpoch, nowEpoch, ttlHours)) {
+        if (isItemExpired(item.addedAtEpoch, nowEpoch, ttlHours, item.pinned)) {
             expired.push_back(item.id);
         }
     }
@@ -63,6 +66,108 @@ inline std::vector<std::string> collectMissingIds(const std::vector<ShelfMeta>& 
         }
     }
     return missing;
+}
+
+// Batch clear policy: protects pinned entries unless includePinned is explicitly true.
+inline std::vector<std::string> collectClearIds(
+    const std::vector<ShelfMeta>& items,
+    bool includePinned = false) {
+    std::vector<std::string> toRemove;
+    for (const auto& item : items) {
+        if (includePinned || !item.pinned) {
+            toRemove.push_back(item.id);
+        }
+    }
+    return toRemove;
+}
+
+// Capacity eviction policy (items ordered newest-first): evicts oldest unpinned
+// entries first; only evicts oldest pinned entries if pinned count alone exceeds maxItems.
+inline std::vector<std::string> collectEvictionIds(
+    const std::vector<ShelfMeta>& items,
+    size_t maxItems) {
+    std::vector<std::string> evicted;
+    if (items.size() <= maxItems) return evicted;
+    size_t excess = items.size() - maxItems;
+    for (auto it = items.rbegin(); it != items.rend() && excess > 0; ++it) {
+        if (!it->pinned) {
+            evicted.push_back(it->id);
+            --excess;
+        }
+    }
+    for (auto it = items.rbegin(); it != items.rend() && excess > 0; ++it) {
+        if (it->pinned) {
+            evicted.push_back(it->id);
+            --excess;
+        }
+    }
+    return evicted;
+}
+
+// Cross-platform Win32 OLE drag-drop constants (matching <ole2.h> values).
+inline constexpr uint32_t kDropEffectNone = 0u;
+inline constexpr uint32_t kDropEffectCopy = 1u;
+inline constexpr uint32_t kDropEffectMove = 2u;
+inline constexpr uint32_t kDropEffectLink = 4u;
+inline constexpr long kDragDropSDrop = 0x00040100L;   // DRAGDROP_S_DROP
+inline constexpr long kDragDropSCancel = 0x00040101L; // DRAGDROP_S_CANCEL
+
+inline constexpr uint32_t allowedDropEffects(bool allowMove = true) noexcept {
+    return kDropEffectCopy | kDropEffectLink | (allowMove ? kDropEffectMove : 0u);
+}
+
+// Strictly verifies that DoDragDrop completed with DRAGDROP_S_DROP and a valid
+// non-zero drop effect (COPY / MOVE / LINK). Cancelled or failed drags return false.
+inline constexpr bool isSuccessfulDrop(long dragResultHr, uint32_t dropEffect) noexcept {
+    if (dragResultHr != kDragDropSDrop) return false;
+    const uint32_t effectiveMask = kDropEffectCopy | kDropEffectMove | kDropEffectLink;
+    return (dropEffect & effectiveMask) != 0u;
+}
+
+inline constexpr bool shouldAutoClearAfterDrag(
+    long dragResultHr,
+    uint32_t dropEffect,
+    bool autoClearAfterDrag) noexcept {
+    return autoClearAfterDrag && isSuccessfulDrop(dragResultHr, dropEffect);
+}
+
+inline std::string toLowerAsciiPath(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char ch : input) {
+        if (ch >= 'A' && ch <= 'Z') {
+            out.push_back(static_cast<char>(ch - 'A' + 'a'));
+        } else {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    return out;
+}
+
+// Collects non-pinned item IDs matching draggedPaths when auto-clear after drag applies.
+inline std::vector<std::string> collectAutoClearIdsAfterDrag(
+    const std::vector<ShelfMeta>& items,
+    const std::vector<std::string>& draggedPaths,
+    long dragResultHr,
+    uint32_t dropEffect,
+    bool autoClearAfterDrag) {
+    std::vector<std::string> toRemove;
+    if (!shouldAutoClearAfterDrag(dragResultHr, dropEffect, autoClearAfterDrag) || draggedPaths.empty()) {
+        return toRemove;
+    }
+    std::vector<std::string> draggedLower;
+    draggedLower.reserve(draggedPaths.size());
+    for (const auto& p : draggedPaths) {
+        draggedLower.push_back(toLowerAsciiPath(p));
+    }
+    for (const auto& item : items) {
+        if (item.pinned || item.path.empty()) continue;
+        const std::string itemLower = toLowerAsciiPath(item.path);
+        if (std::ranges::find(draggedLower, itemLower) != draggedLower.end()) {
+            toRemove.push_back(item.id);
+        }
+    }
+    return toRemove;
 }
 
 // Cross-platform Win32 DROPFILES binary serializer (20-byte header + UTF-16LE double-NUL list).

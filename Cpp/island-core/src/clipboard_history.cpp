@@ -245,10 +245,12 @@ void ClipboardHistory::load(const Path& directory,
                             unsigned maxItems,
                             unsigned maxItemBytes,
                             bool excludeSensitive,
-                            const std::vector<Text>& ignoredProcesses) {
+                            const std::vector<Text>& ignoredProcesses,
+                            bool autoPaste) {
     maxEntries = clampMaxItems(maxItems);
     maxBytes = clampMaxItemBytes(maxItemBytes);
     excludeSensitiveFormats = excludeSensitive;
+    autoPasteFlag = autoPaste;
     customIgnoredProcessesUtf8.clear();
     for (const auto& p : ignoredProcesses) {
         if (customIgnoredProcessesUtf8.size() >= clipboard_core::kMaxIgnoredProcesses) break;
@@ -345,10 +347,12 @@ void ClipboardHistory::load(const Path& directory,
 void ClipboardHistory::configure(unsigned maxItems,
                                  unsigned maxItemBytes,
                                  bool excludeSensitive,
-                                 const std::vector<Text>& ignoredProcesses) {
+                                 const std::vector<Text>& ignoredProcesses,
+                                 bool autoPaste) {
     maxEntries = clampMaxItems(maxItems);
     maxBytes = clampMaxItemBytes(maxItemBytes);
     excludeSensitiveFormats = excludeSensitive;
+    autoPasteFlag = autoPaste;
     customIgnoredProcessesUtf8.clear();
     for (const auto& p : ignoredProcesses) {
         if (customIgnoredProcessesUtf8.size() >= clipboard_core::kMaxIgnoredProcesses) break;
@@ -766,6 +770,85 @@ bool ClipboardHistory::copyBackToSystemClipboard(View id, HWND owner) {
     return true;
 }
 
+std::vector<Text> ClipboardHistory::collectDraggablePaths(View id) const {
+    std::vector<Text> result;
+    if (id.empty()) return result;
+    auto it = std::ranges::find_if(entries, [&](const ClipboardEntry& e) { return e.id == id; });
+    if (it == entries.end() || it->kind != L"files" || it->files.empty()) {
+        return result;
+    }
+    for (const auto& raw : it->files) {
+        if (!clipboard_core::isSafeLocalDragPath(wideToUtf8(raw))) continue;
+        Path normalized = Path(raw).lexically_normal();
+        Text canonical = normalized.wstring();
+        std::replace(canonical.begin(), canonical.end(), L'/', L'\\');
+        while (canonical.size() > 3 && canonical.back() == L'\\') {
+            canonical.pop_back();
+        }
+        if (!clipboard_core::isSafeLocalDragPath(wideToUtf8(canonical))) continue;
+        std::error_code ec;
+        if (std::filesystem::exists(canonical, ec) && !ec) {
+            result.push_back(std::move(canonical));
+        }
+    }
+    return result;
+}
+
+bool ClipboardHistory::pasteToWindow(HWND targetHwnd, HWND selfWindow) {
+    clipboard_core::PasteTargetCandidate cand{};
+    cand.hwnd = reinterpret_cast<uint64_t>(targetHwnd);
+    cand.exists = (targetHwnd != nullptr && IsWindow(targetHwnd) != FALSE);
+    if (cand.exists) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(targetHwnd, &pid);
+        cand.ownerPid = static_cast<uint32_t>(pid);
+        cand.visible = (IsWindowVisible(targetHwnd) != FALSE);
+        cand.minimized = (IsIconic(targetHwnd) != FALSE);
+        cand.isSelfWindow = (selfWindow != nullptr && targetHwnd == selfWindow);
+        wchar_t clsBuf[128]{};
+        const int clsLen = GetClassNameW(targetHwnd, clsBuf, ARRAYSIZE(clsBuf));
+        if (clsLen > 0) {
+            cand.isShellWindow = clipboard_core::isShellWindowClassName(
+                wideToUtf8(View(clsBuf, static_cast<size_t>(clsLen))));
+        }
+    }
+    const uint32_t selfPid = static_cast<uint32_t>(GetCurrentProcessId());
+    const auto decision = clipboard_core::evaluateAutoPaste(true, true, cand, selfPid);
+    if (!decision.shouldPaste) {
+        return false;
+    }
+
+    if (GetForegroundWindow() != targetHwnd) {
+        SetForegroundWindow(targetHwnd);
+    }
+    // Re-verify foreground window before injecting Ctrl+V: never paste into our own process.
+    HWND activeFg = GetForegroundWindow();
+    if (!activeFg || activeFg == selfWindow) {
+        return false;
+    }
+    DWORD activePid = 0;
+    GetWindowThreadProcessId(activeFg, &activePid);
+    if (activePid == 0 || static_cast<uint32_t>(activePid) == selfPid) {
+        return false;
+    }
+    if (activeFg != targetHwnd) {
+        return false;
+    }
+
+    INPUT inputs[4]{};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_CONTROL;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = 'V';
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = 'V';
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_CONTROL;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    return SendInput(4, inputs, sizeof(INPUT)) == 4u;
+}
+
 Object ClipboardHistory::search(View keyword, View kind, bool pinnedOnly, unsigned limit, unsigned offset) const {
     clipboard_core::SearchQuery q;
     q.keyword = wideToUtf8(keyword);
@@ -970,6 +1053,7 @@ Object ClipboardHistory::snapshot() const {
     out.SetNamedValue(L"maxItems", num(static_cast<double>(maxEntries)));
     out.SetNamedValue(L"maxItemBytes", num(static_cast<double>(maxBytes)));
     out.SetNamedValue(L"excludeSensitive", flag(excludeSensitiveFormats));
+    out.SetNamedValue(L"autoPaste", flag(autoPasteFlag));
     out.SetNamedValue(L"privacySkipped", num(static_cast<double>(privacySkipped)));
     Array ignoredArr;
     for (const auto& p : customIgnoredProcessesUtf8) {

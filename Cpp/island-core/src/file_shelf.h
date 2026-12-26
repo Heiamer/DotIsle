@@ -13,6 +13,7 @@ struct ShelfItem {
     Text name;
     bool isDirectory = false;
     bool missing = false;
+    bool pinned = false;
     uint64_t sizeBytes = 0;
     int64_t addedAtEpoch = 0;
 };
@@ -47,13 +48,15 @@ public:
     // Adds a validated local file/directory path. Returns item id or throws wchar_t* error.
     Text addPath(View rawPath);
     unsigned addPaths(const std::vector<Text>& rawPaths);
+    bool setPinned(View id, bool pinned);
+    bool togglePin(View id);
     bool remove(View id);
-    void clear();
+    void clear(bool includePinned = false);
 
     // Checks filesystem existence for every staged item without fabricating missing entries.
     void refreshAvailability();
 
-    // Removes items whose real addedAtEpoch has exceeded ttlHours. Uses real system clock when nowSec <= 0.
+    // Removes unpinned items whose real addedAtEpoch has exceeded ttlHours. Uses real system clock when nowSec <= 0.
     unsigned pruneExpired(int64_t nowSec = 0);
 
     // Refreshes filesystem existence and removes all missing items. Returns count removed.
@@ -62,8 +65,8 @@ public:
     // Copies one staged item (or all existing items when id is empty) to Win32 clipboard as CF_HDROP.
     unsigned copyToClipboard(View id = {}, HWND owner = nullptr) const;
 
-    // Removes dragged items when autoClearAfterDrag is enabled and dropEffect != DROPEFFECT_NONE.
-    unsigned onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect);
+    // Removes non-pinned dragged items when autoClearAfterDrag is enabled and dragResult == DRAGDROP_S_DROP with valid effect.
+    unsigned onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect, HRESULT dragResult = DRAGDROP_S_DROP);
 
     // Opens a safe local file with ShellExecuteW (strictly blocks UNC/scripts/executables).
     void openItem(View id);
@@ -74,7 +77,9 @@ public:
     std::vector<Text> collectDraggablePaths(View id = {}) const;
 
     // Starts a real Win32 OLE DoDragDrop operation (must be called on STA UI thread with OleInitialize).
-    static HRESULT startOleDrag(const std::vector<Text>& paths, DWORD* outEffect = nullptr);
+    static HRESULT startOleDrag(const std::vector<Text>& paths,
+                                DWORD* outEffect = nullptr,
+                                DWORD allowedEffects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
 
     // Creates a real Win32 OLE IDropTarget that validates dropped CF_HDROP files and notifies drag hover enter/leave.
     static IDropTarget* createDropTarget(std::function<void(std::vector<Text>)> onDrop,
@@ -98,6 +103,7 @@ private:
     bool autoClearDragEnabled = false;
     std::vector<ShelfItem> entries;
 
+    void enforceLimit();
     void persist();
     static int64_t nowEpoch();
 };

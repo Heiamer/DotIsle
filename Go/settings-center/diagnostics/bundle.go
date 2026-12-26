@@ -31,6 +31,7 @@ type BundleMetadata struct {
 type BundleInput struct {
 	AppVersion        string
 	DataDir           string
+	CrashDir          string
 	Now               time.Time
 	ConnStatus        ConnStatusSnapshot
 	PrefsStatus       PrefsDiagStatus
@@ -53,7 +54,10 @@ type DiagnosticBundle struct {
 	PrefsSnapshot     map[string]any     `json:"prefsSnapshot,omitempty"`
 	NativeDiagnostics map[string]any     `json:"nativeDiagnostics,omitempty"`
 	ErrorRing         ErrorRingSnapshot  `json:"errorRing"`
+	CrashDumps        CrashDumpsSummary  `json:"crashDumps"`
 	LogSummary        []string           `json:"logSummary"`
+
+	crashPayloads []crashPayload
 }
 
 // BuildBundle assembles a fully redacted diagnostic bundle from backend state.
@@ -84,6 +88,12 @@ func BuildBundle(in BundleInput) DiagnosticBundle {
 	prefsStatus.LoadError = RedactText(prefsStatus.LoadError, 512)
 	prefsStatus.BackupPath = RedactText(prefsStatus.BackupPath, 512)
 
+	crashDir := strings.TrimSpace(in.CrashDir)
+	if crashDir == "" && strings.TrimSpace(in.DataDir) != "" {
+		crashDir = filepath.Join(in.DataDir, "crashes")
+	}
+	crashSummary, crashPayloads := CollectCrashArtifacts(crashDir)
+
 	return DiagnosticBundle{
 		SchemaVersion: 2,
 		Redacted:      true,
@@ -102,7 +112,9 @@ func BuildBundle(in BundleInput) DiagnosticBundle {
 		PrefsSnapshot:     RedactMap(in.PrefsSnapshot),
 		NativeDiagnostics: RedactMap(in.NativeDiagnostics),
 		ErrorRing:         in.ErrorRing,
+		CrashDumps:        crashSummary,
 		LogSummary:        logs,
+		crashPayloads:     crashPayloads,
 	}
 }
 
@@ -150,12 +162,19 @@ func ExportZIP(bundle DiagnosticBundle) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	manifestFiles := []string{"manifest.json", "diagnostics.json", "errors.json", "config-redacted.json", "logs-summary.txt"}
+	for _, cp := range bundle.crashPayloads {
+		if strings.HasPrefix(cp.ArchivePath, "crashes/") && IsSafeCrashFileName(strings.TrimPrefix(cp.ArchivePath, "crashes/")) {
+			manifestFiles = append(manifestFiles, cp.ArchivePath)
+		}
+	}
 	manifestJSON, err := json.MarshalIndent(map[string]any{
 		"schemaVersion": bundle.SchemaVersion,
 		"redacted":      bundle.Redacted,
 		"generatedAt":   bundle.GeneratedAt,
 		"metadata":      bundle.Metadata,
-		"files":         []string{"manifest.json", "diagnostics.json", "errors.json", "config-redacted.json", "logs-summary.txt"},
+		"crashDumps":    bundle.CrashDumps,
+		"files":         manifestFiles,
 	}, "", "  ")
 	if err != nil {
 		return nil, err
@@ -180,6 +199,14 @@ func ExportZIP(bundle DiagnosticBundle) ([]byte, error) {
 	}
 	if err := writeFile("logs-summary.txt", []byte(logBody)); err != nil {
 		return nil, err
+	}
+	for _, cp := range bundle.crashPayloads {
+		if !strings.HasPrefix(cp.ArchivePath, "crashes/") || !IsSafeCrashFileName(strings.TrimPrefix(cp.ArchivePath, "crashes/")) {
+			continue
+		}
+		if err := writeFile(cp.ArchivePath, cp.Data); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := zw.Close(); err != nil {

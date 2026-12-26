@@ -57,11 +57,13 @@ public:
               unsigned maxItems = kDefaultMaxItems,
               unsigned maxItemBytes = kDefaultMaxItemBytes,
               bool excludeSensitive = true,
-              const std::vector<Text>& ignoredProcesses = {});
+              const std::vector<Text>& ignoredProcesses = {},
+              bool autoPaste = false);
     void configure(unsigned maxItems,
                    unsigned maxItemBytes,
                    bool excludeSensitive,
-                   const std::vector<Text>& ignoredProcesses = {});
+                   const std::vector<Text>& ignoredProcesses = {},
+                   bool autoPaste = false);
 
     bool isProcessIgnored(View processNameOrPath) const;
 
@@ -80,6 +82,12 @@ public:
     // Writes an existing history entry (text / image / files) back to the real Win32 clipboard.
     bool copyBackToSystemClipboard(View id, HWND owner = nullptr);
 
+    // Returns validated existing local file paths for a "files" history entry (for OLE drag-out).
+    std::vector<Text> collectDraggablePaths(View id) const;
+
+    // Safely restores focus to a verified external window and sends Ctrl+V via SendInput.
+    static bool pasteToWindow(HWND targetHwnd, HWND selfWindow = nullptr);
+
     // Searches clipboard entries by keyword, kind ("text"/"image"/"files"/"all"), and pinned flag.
     Object search(View keyword, View kind = {}, bool pinnedOnly = false, unsigned limit = 50, unsigned offset = 0) const;
 
@@ -95,6 +103,7 @@ public:
     const std::vector<ClipboardEntry>& items() const { return entries; }
     const Text& error() const { return storeError; }
     unsigned suppressedPrivacyCount() const { return privacySkipped; }
+    bool autoPasteEnabled() const { return autoPasteFlag; }
 
 private:
     Path storagePath;
@@ -104,6 +113,7 @@ private:
     unsigned maxBytes = kDefaultMaxItemBytes;
     size_t maxImageCacheBytes = clipboard_core::kDefaultImageCacheQuotaBytes;
     bool excludeSensitiveFormats = true;
+    bool autoPasteFlag = false;
     std::vector<std::string> customIgnoredProcessesUtf8;
     unsigned privacySkipped = 0;
     Text lastSelfWrittenFingerprint;

@@ -14,6 +14,9 @@
 #include "taskbar.h"
 #include "sidedock.h"
 #include "file_shelf.h"
+#include "clipboard_history.h"
+#include "crash_dump_win32.h"
+#include "utf8_util.h"
 #include "drag_hotzone.h"
 #include "host_idle_scheduler.h"
 #include "session_lifecycle.h"
@@ -1012,8 +1015,25 @@ struct Host {
         }
     }
 
-    static void CALLBACK onFullscreenGlobalWinEvent(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG, DWORD, DWORD) {
+    static void recordExternalForegroundWindow(Host* host, HWND hwnd) noexcept {
+        if (!host || !hwnd || hwnd == host->window || !IsWindow(hwnd)) return;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == 0 || pid == GetCurrentProcessId()) return;
+        wchar_t clsBuf[128]{};
+        const int clsLen = GetClassNameW(hwnd, clsBuf, ARRAYSIZE(clsBuf));
+        if (clsLen > 0) {
+            const std::string clsUtf8 = utf8::wideToUtf8(std::wstring_view(clsBuf, static_cast<size_t>(clsLen)));
+            if (clipboard_core::isShellWindowClassName(clsUtf8)) return;
+        }
+        host->settings.lastExternalForegroundHwnd.store(reinterpret_cast<std::uint64_t>(hwnd), std::memory_order_relaxed);
+    }
+
+    static void CALLBACK onFullscreenGlobalWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG, DWORD, DWORD) {
         if (!g_activeHost || g_activeHost->closing) return;
+        if (event == EVENT_SYSTEM_FOREGROUND && hwnd) {
+            recordExternalForegroundWindow(g_activeHost, hwnd);
+        }
         g_activeHost->fullscreenDirty = true;
         g_activeHost->secondaryIslands.markFullscreenDirty();
         if (event == EVENT_SYSTEM_FOREGROUND && g_activeHost->frame.activity &&
@@ -1493,7 +1513,12 @@ struct Host {
                     frame.pressed = Control::none;
                     ReleaseCapture();
                     if (!dragPath.empty()) {
-                        FileShelf::startOleDrag({dragPath});
+                        DWORD dropEffect = DROPEFFECT_NONE;
+                        const HRESULT dragHr = FileShelf::startOleDrag({dragPath}, &dropEffect);
+                        if (file_shelf_core::isSuccessfulDrop(static_cast<long>(dragHr), static_cast<uint32_t>(dropEffect))) {
+                            settings.send(L"shelfDragCompleted", dragPath, static_cast<double>(dropEffect));
+                            SetEvent(settings.wake.value);
+                        }
                     }
                     dirty = true;
                     return;
@@ -1926,16 +1951,24 @@ struct Host {
                 return 0;
             case Settings::quickReady: host->quick.receive(); return 0;
             case Settings::shelfDragStart: {
-                auto paths = host->settings.pendingShelfDrag.exchange(nullptr);
-                if (paths && !paths->empty()) {
+                auto req = host->settings.pendingShelfDrag.exchange(nullptr);
+                if (req && !req->paths.empty()) {
                     DWORD dropEffect = DROPEFFECT_NONE;
-                    FileShelf::startOleDrag(*paths, &dropEffect);
-                    if (dropEffect != DROPEFFECT_NONE) {
-                        for (const auto& dragged : *paths) {
-                            host->settings.send(L"shelfDragCompleted", dragged);
+                    const HRESULT dragHr = FileShelf::startOleDrag(req->paths, &dropEffect, req->allowedEffects);
+                    if (req->fromShelf &&
+                        file_shelf_core::isSuccessfulDrop(static_cast<long>(dragHr), static_cast<uint32_t>(dropEffect))) {
+                        for (const auto& dragged : req->paths) {
+                            host->settings.send(L"shelfDragCompleted", dragged, static_cast<double>(dropEffect));
                         }
                         SetEvent(host->settings.wake.value);
                     }
+                }
+                return 0;
+            }
+            case Settings::clipboardAutoPaste: {
+                const auto targetRaw = host->settings.pendingAutoPasteTarget.exchange(0, std::memory_order_acq_rel);
+                if (targetRaw != 0) {
+                    ClipboardHistory::pasteToWindow(reinterpret_cast<HWND>(targetRaw), host->window);
                 }
                 return 0;
             }
@@ -2334,6 +2367,7 @@ struct Host {
             dropTarget = nullptr;
         }
         g_activeHost = this;
+        recordExternalForegroundWindow(this, GetForegroundWindow());
         fsForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
             &Host::onFullscreenGlobalWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         fsMinimizeHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr,
@@ -4185,6 +4219,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
 }
 
 int run(bool standalone) noexcept {
+    crash_dump::install(environment(L"LYRICISLAND_NATIVE_DATA"));
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT init = OleInitialize(nullptr);

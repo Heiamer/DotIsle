@@ -151,6 +151,14 @@ private:
     void recordRuntimeError(diagnostics::ErrorCategory category, std::string_view code, View message, View context = {});
     Array recentErrorsJson() const;
     Object errorSummaryJson() const;
+    Object crashDumpsJson(bool refresh = false);
+    mutable std::mutex crashSummaryLock;
+    std::size_t cachedCrashCount = 0;
+    std::uint64_t cachedCrashBytes = 0;
+    std::int64_t cachedLatestCrashEpoch = 0;
+    Text cachedLatestDumpFile;
+    Text cachedLatestSummaryFile;
+    ULONGLONG lastCrashScanMs = 0;
     bool shelfDragHover = false;
     std::shared_ptr<const Artwork> lastCoverArt;
     std::shared_ptr<const Artwork> requestedCoverArt;
