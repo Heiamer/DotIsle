@@ -5,6 +5,7 @@
 #include "online_lyrics.h"
 #include "qq_transport.h"
 #include "netease_cdp.h"
+#include "netease_cover_async.h"
 #include "netease_native.h"
 #include "netease_window.h"
 #include "sources.h"
@@ -78,7 +79,7 @@ std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
     return decodeFromBytes(bytes.data(), count);
 }
 
-std::shared_ptr<Artwork> downloadTrustedNeteaseCover(std::wstring_view url) {
+std::shared_ptr<Artwork> downloadTrustedNeteaseCoverWithSession(HINTERNET sharedSession, std::wstring_view url) {
     auto safeUrl = normalizeTrustedNeteaseCoverUrl(url);
     if (!safeUrl) return {};
     URL_COMPONENTSW parts{};
@@ -96,11 +97,16 @@ std::shared_ptr<Artwork> downloadTrustedNeteaseCover(std::wstring_view url) {
     std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (path.empty()) path = L"/";
 
-    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.4 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session) return {};
-    WinHttpSetTimeouts(session.get(), 800, 800, 1000, 1500);
-    UniqueWinHttp conn(WinHttpConnect(session.get(), host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+    UniqueWinHttp localSession;
+    HINTERNET session = sharedSession;
+    if (!session) {
+        localSession.reset(WinHttpOpen(L"DotIsle/5.6.4 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+        if (!localSession) return {};
+        WinHttpSetTimeouts(localSession.get(), 800, 800, 1000, 1500);
+        session = localSession.get();
+    }
+    UniqueWinHttp conn(WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
     if (!conn) return {};
     UniqueWinHttp req(WinHttpOpenRequest(conn.get(), L"GET", path.c_str(), nullptr,
                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
@@ -375,8 +381,31 @@ struct Backend {
     int64_t startTicks{}, lastStamp{}, lastPosition{};
     Clock::time_point anchor{};
     bool timed = false;
+    UniqueWinHttp coverHttpSession;
+    media_async::NeteaseCoverAsyncLoader<std::shared_ptr<Artwork>> coverAsync;
 
-    explicit Backend(const Settings& server) : settings(server) {
+    explicit Backend(const Settings& server)
+        : settings(server),
+          coverAsync(
+              media_async::NeteaseCoverLoaderConfig{/*maxCacheEntries=*/16u, /*failureCooldownMs=*/30'000ULL},
+              [this](std::wstring_view url) {
+                  return downloadTrustedNeteaseCoverWithSession(coverHttpSession.get(), url);
+              },
+              [alive = wakeAlive, this]() {
+                  if (alive && alive->load(std::memory_order_acquire) && onWake) onWake();
+              },
+              [this]() {
+                  (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                  coverHttpSession.reset(WinHttpOpen(L"DotIsle/5.6.4 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+                  if (coverHttpSession) {
+                      WinHttpSetTimeouts(coverHttpSession.get(), 800, 800, 1000, 1500);
+                  }
+              },
+              [this]() {
+                  coverHttpSession.reset();
+                  CoUninitialize();
+              }) {
         auto root = environment(L"DOTISLE_POC_MEDIA_DIR");
         folder = std::filesystem::path(root.empty() ? settings.data : root)/L"Lyrics";
         testMode = settings.name.starts_with(L"LyricIsland.Settings.test.");
@@ -397,6 +426,7 @@ struct Backend {
         playbackListener.revoke();
         timelineListener.revoke();
         online.cancel();
+        coverAsync.shutdown();
         lastAudioActiveMs.clear();
         active = nullptr;
         manager = nullptr;
@@ -464,6 +494,7 @@ struct Backend {
         timelineListener.revoke();
         online.cancel();
         ++trackGen;
+        coverAsync.cancel(trackGen);
         onlineAttempted = false;
         onlineRequestedSongId.clear();
         sampleAlbum.clear();
@@ -528,6 +559,7 @@ struct Backend {
     void loadLyrics() {
         online.cancel();
         ++trackGen;
+        coverAsync.cancel(trackGen);
         onlineAttempted = false;
         onlineRequestedSongId.clear();
         trackSwitchedAt = Clock::now();
@@ -1406,14 +1438,17 @@ struct Backend {
             sample.canSeek = chosen.resolved.canSeek;
             activeFallbackChannel = chosen.channel;
             fallbackHwnd = chosen.hwnd;
-            if (chosen.channel == FallbackChannel::neteaseCdp && !chosen.coverUrl.empty() && chosen.coverUrl != fetchedCdpCoverUrl) {
-                fetchedCdpCoverUrl = chosen.coverUrl;
-                if (auto art = downloadTrustedNeteaseCover(chosen.coverUrl)) {
-                    sample.artwork = std::move(art);
+            applyFallbackLyrics(chosen.songId, chosen.qqLyric);
+            if (chosen.channel == FallbackChannel::neteaseCdp && !chosen.coverUrl.empty()) {
+                if (chosen.coverUrl != fetchedCdpCoverUrl) {
+                    fetchedCdpCoverUrl = chosen.coverUrl;
+                    coverAsync.request(trackGen, chosen.coverUrl);
+                }
+                if (auto art = coverAsync.poll(trackGen)) {
+                    sample.artwork = std::move(*art);
                     sample.coverVersion = ++coverVersion;
                 }
             }
-            applyFallbackLyrics(chosen.songId, chosen.qqLyric);
             return sample;
         }
 
@@ -1423,6 +1458,8 @@ struct Backend {
             lyrics = {};
             online.cancel();
             ++trackGen;
+            coverAsync.cancel(trackGen);
+            fetchedCdpCoverUrl.clear();
         }
         sample.ready = true;
         sample.failed = false;
