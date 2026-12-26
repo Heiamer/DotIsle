@@ -97,6 +97,8 @@ struct Notifications::Listener {
     IAsyncOperation<UserNotificationListenerAccessStatus> requesting{nullptr};
     HWND shellWindow{};
     UINT shellMessage{};
+    bool shellHookReady = false;
+    DWORD shellHookError = 0;
     std::map<std::wstring, ULONGLONG> lastImEmit;
     ULONGLONG started{};
     std::set<ToastIdentityKey> seen;
@@ -115,7 +117,8 @@ struct Notifications::Listener {
     bool wpnSeeded = false;
     bool wpnActive = false;
     bool pollWpnDatabaseFallback(const Object& config, ULONGLONG now,
-                                 std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals);
+                                 std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals,
+                                 uint64_t& droppedCount);
 
     // WNF_SHEL_NOTIFICATIONS (0x0D83063EA3BC1035) 内核事件唤醒与状态戳低开销门控
     static inline std::atomic<bool> wnfDirty{false};
@@ -143,11 +146,24 @@ struct Notifications::Listener {
     Listener() {
         shellWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"DotIsle.MessageSignal",
             WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        if (shellWindow) {
+        if (!shellWindow) {
+            shellHookError = GetLastError();
+            shellHookReady = false;
+        } else {
             shellMessage = RegisterWindowMessageW(L"SHELLHOOK");
-            if (!shellMessage || !RegisterShellHookWindow(shellWindow)) {
+            if (!shellMessage) {
+                shellHookError = GetLastError();
                 DestroyWindow(shellWindow);
                 shellWindow = nullptr;
+                shellHookReady = false;
+            } else if (!RegisterShellHookWindow(shellWindow)) {
+                shellHookError = GetLastError();
+                DestroyWindow(shellWindow);
+                shellWindow = nullptr;
+                shellHookReady = false;
+            } else {
+                shellHookReady = true;
+                shellHookError = 0;
             }
         }
         if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
@@ -336,6 +352,9 @@ Object Notifications::status() const {
     status.SetNamedValue(L"access",str(access));
     status.SetNamedValue(L"message",str(message));
     status.SetNamedValue(L"listening",flag(listener && listener->seeded));
+    status.SetNamedValue(L"shellHookReady",flag(listener && listener->shellHookReady));
+    status.SetNamedValue(L"shellHookError",num(static_cast<double>(listener ? listener->shellHookError : 0u)));
+    status.SetNamedValue(L"droppedCount",num(static_cast<double>(droppedCount)));
     return status;
 }
 
@@ -367,7 +386,8 @@ static ULONGLONG fileWriteStamp(const std::wstring& path) {
 
 // 便携版免 MSIX 降级通道：动态加载系统内置 winsqlite3.dll，只读增量监听 wpndatabase.db 中的真实 Toast 通知
 bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULONGLONG now,
-                                                      std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals) {
+                                                      std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals,
+                                                      uint64_t& droppedCount) {
     auto* self = this;
     const bool woken = wnfDirty.exchange(false, std::memory_order_acq_rel);
     if (!woken && self->wpnLastPoll && now - self->wpnLastPoll < 1500) return self->wpnActive;
@@ -509,14 +529,19 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
                 ev.toastBody = toastBody;
                 ev.timestampMs = realEpochMs();
                 imSignals.push_back(std::move(ev));
-            } else if (queue.size() < 8) {
+            } else {
                 Activity card;
                 card.card = Card::notice;
                 card.id = toastSource;
                 card.title = label;
                 card.detail = sanitizeToastText(summary, 160);
                 card.value = otp;
-                queue.push_back(std::move(card));
+                enqueueNoticeWithOtpPriority(
+                    queue,
+                    std::move(card),
+                    kMaxNotificationQueueSize,
+                    droppedCount,
+                    [](const Activity& item) { return !item.value.empty(); });
             }
         }
     }
@@ -592,7 +617,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                             // IM 聚合器关闭时，平滑回退旧版轻量任务栏提醒路径
                             bool enabled = safeJsonBool(config, legacyKey, false);
                             bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);
-                            if (enabled && !samePlatformFg && cooled && queue.size() < 8 && allows(config, imId, imName)) {
+                            if (enabled && !samePlatformFg && cooled && allows(config, imId, imName)) {
                                 if (listener->lastImEmit.size() > 128) {
                                     for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
                                         if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
@@ -605,7 +630,12 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                                 card.id = imId;
                                 card.title = imName;
                                 card.detail = L"有新消息";
-                                queue.push_back(std::move(card));
+                                enqueueNoticeWithOtpPriority(
+                                    queue,
+                                    std::move(card),
+                                    kMaxNotificationQueueSize,
+                                    droppedCount,
+                                    [](const Activity& item) { return !item.value.empty(); });
                             }
                         }
                     }
@@ -638,18 +668,20 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 bool wpnOk = false;
                 if (listener) {
                     try {
-                        wpnOk = listener->pollWpnDatabaseFallback(config, now, queue, imSignals);
+                        wpnOk = listener->pollWpnDatabaseFallback(config, now, queue, imSignals, droppedCount);
                     } catch (...) {
                         wpnOk = false;
                     }
                 }
+                const bool hookOk = listener && listener->shellHookReady;
+                const uint32_t hookErr = listener ? static_cast<uint32_t>(listener->shellHookError) : 0u;
                 if (wpnOk) {
                     access = L"wpn_db";
-                    message = L"便携版已启用本地通知库 + 任务栏实时监听";
+                    message = buildNotificationStatusMessage(NotificationFallbackMode::WpnDb, hookOk, hookErr);
                     retry = now + 1500;
                 } else {
                     access = L"denied";
-                    message = L"仅启用任务栏消息提醒（Windows 通知未授权）";
+                    message = buildNotificationStatusMessage(NotificationFallbackMode::Denied, hookOk, hookErr);
                     retry = now + 15000;
                 }
                 return;
@@ -706,7 +738,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 auto item = items.GetAt(index);
                 const ToastIdentityKey key{item.Id(), item.CreationTime().time_since_epoch().count()};
                 current.insert(key);
-                if (!listener->seeded || listener->seen.contains(key) || queue.size()>=8) continue;
+                if (!listener->seeded || listener->seen.contains(key)) continue;
                 auto age = winrt::clock::now()-item.CreationTime();
                 if (age<std::chrono::milliseconds(0) || age>maxToastAge) continue;
                 auto info = item.AppInfo();
@@ -767,7 +799,12 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                     ev.timestampMs = createdMs > 0 ? createdMs : realEpochMs();
                     imSignals.push_back(std::move(ev));
                 } else {
-                    queue.push_back(std::move(card));
+                    enqueueNoticeWithOtpPriority(
+                        queue,
+                        std::move(card),
+                        kMaxNotificationQueueSize,
+                        droppedCount,
+                        [](const Activity& item) { return !item.value.empty(); });
                 }
             } catch (const winrt::hresult_error&) {} catch (const wchar_t*) {}
         }
@@ -788,18 +825,20 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
         bool wpnOk = false;
         if (listener) {
             try {
-                wpnOk = listener->pollWpnDatabaseFallback(config, now, queue, imSignals);
+                wpnOk = listener->pollWpnDatabaseFallback(config, now, queue, imSignals, droppedCount);
             } catch (...) {
                 wpnOk = false;
             }
         }
+        const bool hookOk = listener && listener->shellHookReady;
+        const uint32_t hookErr = listener ? static_cast<uint32_t>(listener->shellHookError) : 0u;
         if (wpnOk) {
             access = L"wpn_db";
-            message = L"便携版已启用本地通知库 + 任务栏实时监听";
+            message = buildNotificationStatusMessage(NotificationFallbackMode::WpnDb, hookOk, hookErr);
             retry = now + 1500;
         } else {
             access = L"unavailable";
-            message = L"便携版已启用任务栏与 IM 监听（系统通知中心需 MSIX 安装）";
+            message = buildNotificationStatusMessage(NotificationFallbackMode::Unavailable, hookOk, hookErr);
             retry = now + 15000;
         }
     }

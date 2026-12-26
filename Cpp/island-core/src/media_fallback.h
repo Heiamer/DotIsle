@@ -98,6 +98,9 @@ std::optional<ParsedWindowTrack> parseDesktopWindowTitle(DesktopPlayerKind kind,
 /// 严格校验网易云封面 URL：仅允许 http/https 且主机为 music.126.net 或 *.music.126.net。
 bool isTrustedNeteaseCoverUrl(std::wstring_view url);
 
+/// 校验并将受信任的网易云封面 URL 强制安全升级为 https://（拒绝非受信任域名、明文回退与非标准端口）。
+std::optional<std::wstring> normalizeTrustedNeteaseCoverUrl(std::wstring_view url);
+
 /// 网易云 CDP 纯解析结果（便于无 socket 单元测试）。
 struct NeteaseCdpParsed {
     std::wstring songId;

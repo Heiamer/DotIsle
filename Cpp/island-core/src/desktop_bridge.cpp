@@ -4,6 +4,7 @@
 #include "desktop_render_cache.h"
 #include "async_asset_cache.h"
 #include "multimonitor_runtime_core.h"
+#include "launch_target_security.h"
 #include "quota_logos.h"
 #include "session_lifecycle.h"
 #include "store.h"
@@ -3685,6 +3686,7 @@ struct QuickEditor {
 thread_local QuickEditor editor;
 
 Text saveQuickValue(Text text) {
+    if (!editor.widget) return L"小组件已关闭，请重新打开编辑";
     const auto& widget=*editor.widget;
     const auto& field=editor.field;
     const auto& key=field.key;
@@ -3732,6 +3734,10 @@ Text saveQuickValue(Text text) {
 INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
     try {
         if (message==WM_INITDIALOG) {
+            if (!editor.widget) {
+                DestroyWindow(dialog);
+                return FALSE;
+            }
             const auto& widget=*editor.widget;
             const auto& field=editor.field;
             auto text=safeField(widget.config,field.key.c_str());
@@ -3752,6 +3758,10 @@ INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
             return TRUE;
         }
         if (message==WM_COMMAND && LOWORD(wp)==IDOK) {
+            if (!editor.widget) {
+                DestroyWindow(dialog);
+                return TRUE;
+            }
             wchar_t input[2049]{};
             GetDlgItemTextW(dialog,503,input,ARRAYSIZE(input));
             auto error=saveQuickValue(input);
@@ -3763,7 +3773,9 @@ INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
             DestroyWindow(dialog);
             return TRUE;
         }
-        if (message==WM_NCDESTROY) editor={};
+        if (message==WM_NCDESTROY) {
+            if (editor.window == dialog || editor.window == nullptr) editor = {};
+        }
     } catch (...) { SetDlgItemTextW(dialog,504,L"保存失败，请重试"); }
     return FALSE;
 }
@@ -3795,6 +3807,9 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
     if (choice==10) return toggleNoise(widget.id);
     if ((choice>=14 && choice<=17) || (choice>=21 && choice<=23)) {
         Text target;
+        launch_security::LaunchTargetPolicy policy{};
+        policy.allowHttps = false;
+        policy.allowMailto = false;
         if (choice==14) target=L"ms-settings:display";
         if (choice==15) target=L"ms-settings:";
         if (choice==16) target=L"ms-settings:network";
@@ -3803,10 +3818,29 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         if (choice==22) target=L"ms-settings:powersleep";
         if (choice==23) {
             wchar_t dir[MAX_PATH]{};
-            GetSystemDirectoryW(dir,MAX_PATH);
-            target=(Path(dir)/L"Taskmgr.exe").wstring();
+            const UINT len = GetSystemDirectoryW(dir, MAX_PATH);
+            if (len == 0 || len >= MAX_PATH) {
+                OutputDebugStringW(L"[DotIsle][Security] 无法解析系统目录，已中止打开任务管理器\n");
+                return;
+            }
+            target = (Path(std::wstring_view(dir, len)) / L"Taskmgr.exe").wstring();
+            policy.allowLocalPath = true;
+            policy.allowControlledMsSettings = false;
+            policy.blockDangerousExtensions = false;
+        } else {
+            policy.allowLocalPath = false;
+            policy.allowControlledMsSettings = true;
+            policy.blockDangerousExtensions = true;
         }
-        ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), policy);
+        if (!check.ok) {
+            const std::wstring logMsg = L"[DotIsle][Security] 已拦截非法系统快捷操作: " + check.errorWide + L"\n";
+            OutputDebugStringW(logMsg.c_str());
+            return;
+        }
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) <= 32) {
+            OutputDebugStringW(L"[DotIsle][Desktop] ShellExecuteW 执行系统快捷操作失败\n");
+        }
         return;
     }
     if (choice==6) {
@@ -3960,8 +3994,28 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     }
     if (choice==24 || (choice>=100 && choice<=108)) {
         if (choice>=100) target=items.GetStringAt(choice-100);
-        if (choice>=24 && !target.starts_with(L"https://") && !Path(target).is_absolute()) return;
-        ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        launch_security::LaunchTargetPolicy launchPolicy{};
+        launchPolicy.allowHttps = true;
+        launchPolicy.allowMailto = false;
+        launchPolicy.allowLocalPath = true;
+        launchPolicy.allowControlledMsSettings = false;
+        launchPolicy.blockDangerousExtensions = true;
+        const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), launchPolicy);
+        if (!check.ok) {
+            const std::wstring logMsg = L"[DotIsle][Security] 已拦截非法桌面小组件启动目标: " + check.errorWide + L"\n";
+            OutputDebugStringW(logMsg.c_str());
+            return;
+        }
+        if (check.kind == launch_security::LaunchTargetKind::LocalPath) {
+            std::error_code ec;
+            if (!std::filesystem::exists(Path(target), ec) || ec) {
+                OutputDebugStringW(L"[DotIsle][Security] 桌面小组件本地启动目标不存在，已拒绝打开\n");
+                return;
+            }
+        }
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) <= 32) {
+            OutputDebugStringW(L"[DotIsle][Desktop] ShellExecuteW 打开桌面小组件目标失败\n");
+        }
         return;
     }
     if (choice>=30 && choice<=32) value.SetNamedValue(L"size",str(choice==30 ? L"small" : choice==31 ? L"medium" : L"large"));
@@ -4945,7 +4999,10 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             for (auto it = windows.begin(); it != windows.end();) {
                 if (!alive.contains(it->first)) {
                     persistQueue.remove(wideToUtf8(it->first));
-                    if (editor.widget==it->second.get() && editor.window) DestroyWindow(editor.window);
+                    if (editor.widget==it->second.get()) {
+                        editor.widget = nullptr;
+                        if (editor.window) DestroyWindow(editor.window);
+                    }
                     if (noiseOwner==it->first) toggleNoise(noiseOwner);
                     it = windows.erase(it);
                 } else {

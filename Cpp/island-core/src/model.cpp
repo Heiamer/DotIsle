@@ -5,8 +5,10 @@
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
+#include "pipe_framing.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
+#include "launch_target_security.h"
 #include "usb_system_win32.h"
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -1304,6 +1306,13 @@ void Model::refreshEnvironmentCache(ULONGLONG now) {
             cacheTracker.markDirty(ipc_cache::SnapshotDomain::Environment);
         }
     }
+    if (!desktopDllCache.isFresh(now)) {
+        std::error_code ec;
+        const bool exists = std::filesystem::is_regular_file(currentModuleAppDir() / L"dotisle_desktop.dll", ec);
+        if (desktopDllCache.update(exists, now)) {
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Environment);
+        }
+    }
     auto theme = field(config, L"SettingsTheme");
     if (theme == L"System" && !systemDarkCache.isFresh(now)) {
         DWORD light = 1, size = sizeof(light);
@@ -1380,6 +1389,9 @@ Object Model::perfDiagnostics() const {
     out.SetNamedValue(L"timersRebuilds", num(static_cast<double>(focus.listRebuildCount)));
     out.SetNamedValue(L"notificationsRebuilds", num(static_cast<double>(notifications.listRebuildCount)));
     out.SetNamedValue(L"centerFrontendProbes", num(static_cast<double>(centerFrontendCache.probeCount())));
+    out.SetNamedValue(L"desktopDllProbes", num(static_cast<double>(desktopDllCache.probeCount())));
+    out.SetNamedValue(L"focusTimersCacheHits", num(static_cast<double>(focusTimersCacheGuard.hits())));
+    out.SetNamedValue(L"focusTimersCacheRebuilds", num(static_cast<double>(focusTimersCacheGuard.rebuilds())));
     out.SetNamedValue(L"systemDarkProbes", num(static_cast<double>(systemDarkCache.probeCount())));
     out.SetNamedValue(L"calendarSourcesProbes", num(static_cast<double>(calendarSourcesCache.probeCount())));
     out.SetNamedValue(L"telemetryAsyncDispatches", num(static_cast<double>(metricsWorker.submittedCount())));
@@ -1422,6 +1434,9 @@ void Model::markStateChanged() {
     cachedOverviewWidgets = nullptr;
     cachedPersistent = nullptr;
     cachedPersistentActivity.reset();
+    cachedFocusTimers = nullptr;
+    focusTimersCacheGuard.invalidate();
+    desktopDllCache.invalidate();
     systemDarkCache.invalidate();
     calendarSourcesCache.invalidate();
     cacheTracker.markAllDirty();
@@ -1524,6 +1539,7 @@ bool Model::reloadSettings(Text* outError) {
         const bool clipExcludeSensitive = safeB(L"ClipboardExcludeSensitive", true);
         if (!directory.empty()) {
             clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+            updater.reloadPersistedState();
         } else {
             clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive);
         }
@@ -1864,11 +1880,13 @@ bool Model::configure(View command,const Object& value) {
         } else if (key.ends_with(L"Color")) {
             auto color = field(value,L"value");
             require(color.size()==7 && color[0]==L'#' && color.find_first_not_of(L"0123456789abcdefABCDEF",1)==Text::npos,L"颜色无效");
-        } else if (key==L"CenterX" || key==L"TopFraction") require(data.GetNumber()>=0 && data.GetNumber()<=1,L"无效位置");
-        else if (key==L"IslandTopGap") require(data.GetNumber()>=0 && data.GetNumber()<=24,L"无效间距");
-        else if (key==L"IslandOpacity") require(data.GetNumber()>=25 && data.GetNumber()<=100,L"无效透明度");
-        else if (key==L"FontSize") require(data.GetNumber()>=11 && data.GetNumber()<=20,L"无效字号");
-        else if (key==L"CompactWidth" || key==L"AutoCompactMaxWidth") require(data.GetNumber()>=140 && data.GetNumber()<=480,L"胶囊宽度须在 140 和 480 之间");
+        } else if (key==L"CenterX") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kCenterX),L"无效位置");
+        else if (key==L"TopFraction") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kTopFraction),L"无效位置");
+        else if (key==L"IslandTopGap") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kIslandTopGap),L"无效间距");
+        else if (key==L"IslandOpacity") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kIslandOpacity),L"无效透明度");
+        else if (key==L"FontSize") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kFontSize),L"无效字号");
+        else if (key==L"CompactWidth") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kCompactWidth),L"胶囊宽度须在 180 和 420 之间");
+        else if (key==L"AutoCompactMaxWidth") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kAutoCompactMaxWidth),L"自适应宽度上限须在 260 和 600 之间");
         else if (key==L"OffsetMilliseconds") require(std::isfinite(data.GetNumber()) && std::abs(data.GetNumber())<=10000,L"偏移量须在 -10000 和 10000 之间");
         else if (key==L"FileShelfMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=FileShelf::kMinItems && data.GetNumber()<=FileShelf::kMaxItems,L"暂存架上限须在 5 和 100 之间");
         else if (key==L"ClipboardMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItems && data.GetNumber()<=ClipboardHistory::kMaxItems,L"剪贴板条数上限须在 5 和 200 之间");
@@ -2440,7 +2458,16 @@ void Model::publish(bool animate) {
     next.floating = config.GetNamedBoolean(L"Floating");
     next.swipe = config.GetNamedBoolean(L"SwipeActivities");
     next.topFraction = std::clamp(config.GetNamedNumber(L"TopFraction"),0.,1.);
-    next.animation = config.GetNamedBoolean(L"Animation") && !config.GetNamedBoolean(L"ReduceMotionEnabled");
+    {
+        BOOL clientAnim = TRUE;
+        const bool systemReduceMotion =
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAnim, 0) != FALSE &&
+            clientAnim == FALSE;
+        next.animation = settings_merge::computeEffectiveAnimationEnabled(
+            config.GetNamedBoolean(L"Animation"),
+            config.GetNamedBoolean(L"ReduceMotionEnabled"),
+            systemReduceMotion);
+    }
     next.hideFullscreen = config.GetNamedBoolean(L"HideIslandWhenFullscreen");
     next.hoverExpand = config.GetNamedBoolean(L"HoverExpand");
     next.clickAnywhere = config.GetNamedBoolean(L"ClickAnywhereExpand");
@@ -2700,12 +2727,16 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"displays",monitors);
     state.SetNamedValue(L"islandEnabled",flag(enabled));
     state.SetNamedValue(L"sessionLocked",flag(server.locked));
-    auto osd = Object::Parse(LR"({"caps":null,"num":null,"hooked":false})");
+    Object osd;
     int bits = server.locks.load();
     if (server.osdEnabled && bits>=0) {
         osd.SetNamedValue(L"caps",flag((bits&1)!=0));
         osd.SetNamedValue(L"num",flag((bits&2)!=0));
+    } else {
+        osd.SetNamedValue(L"caps",nil());
+        osd.SetNamedValue(L"num",nil());
     }
+    osd.SetNamedValue(L"hooked",flag(false));
     osd.SetNamedValue(L"mic",system.microphone ? flag(*system.microphone) : nil());
     osd.SetNamedValue(L"touch",system.touchpad ? flag(*system.touchpad) : nil());
     osd.SetNamedValue(L"micSupported",flag(system.microphone.has_value()));
@@ -2767,9 +2798,13 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"todos",tasks.list());
     state.SetNamedValue(L"today",str(tasks.today));
     state.SetNamedValue(L"now",str(tasks.now));
-    {
-        auto timers = Array::Parse(focus.list().Stringify());
-        if (!focusProbeSuffix.empty()) {
+    if (focusProbeSuffix.empty()) {
+        state.SetNamedValue(L"timers", focus.list());
+    } else {
+        auto baseTimers = focus.list();
+        const ipc_cache::FocusTimersCacheKey timersKey{focus.timers.revision, focus.runtimeRevision, focusProbeSuffix};
+        if (!focusTimersCacheGuard.tryHit(timersKey) || !cachedFocusTimers) {
+            auto timers = Array::Parse(baseTimers.Stringify());
             for (auto item : timers) {
                 if (item.ValueType() != JsonValueType::Object) continue;
                 auto timer = item.GetObject();
@@ -2778,8 +2813,10 @@ void Model::snapshot(const Object& state) {
                     timer.SetNamedValue(L"subtitle", str(subtitle + L" · " + focusProbeSuffix));
                 }
             }
+            cachedFocusTimers = timers;
+            focusTimersCacheGuard.commit(timersKey);
         }
-        state.SetNamedValue(L"timers", timers);
+        state.SetNamedValue(L"timers", cachedFocusTimers);
     }
     state.SetNamedValue(L"templates",focus.templates.items);
     state.SetNamedValue(L"focusResume",nil());
@@ -2910,7 +2947,11 @@ void Model::snapshot(const Object& state) {
                     tile = Object::Parse(entry.Stringify());
                 } else tiles.Append(entry);
             }
-            if (!tile) tile = Object::Parse(LR"({"kind":"weather","id":"overview-weather"})");
+            if (!tile) {
+                tile = Object{};
+                tile.SetNamedValue(L"kind", str(L"weather"));
+                tile.SetNamedValue(L"id", str(L"overview-weather"));
+            }
             auto options = widgetOptions(tile);
             options.SetNamedValue(L"city",str(city));
             tile.SetNamedValue(L"config",options);
@@ -2984,12 +3025,19 @@ void Model::snapshot(const Object& state) {
     if (practice.active) {
         state.SetNamedValue(L"gesturePractice",practice.state());
     }
-    auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
     const auto liveSnap = server.live.load();
     const bool gsmtcOk = liveSnap ? liveSnap->gsmtcAvailable : true;
     const auto activePolicy = server.mediaPolicy.load();
     const bool exclusiveOk = hasExclusiveFallbackAdapters(activePolicy.get(), environment(L"DOTISLE_POC_SOURCE"));
+    Object caps;
     caps.SetNamedValue(L"gsmtc", flag(gsmtcOk));
+    caps.SetNamedValue(L"localLyrics", flag(true));
+    caps.SetNamedValue(L"taskbarMode", flag(true));
+    caps.SetNamedValue(L"wirelessBattery", flag(true));
+    caps.SetNamedValue(L"appActivation", flag(true));
+    caps.SetNamedValue(L"qqTransport", flag(true));
+    caps.SetNamedValue(L"onlineLyrics", flag(true));
+    caps.SetNamedValue(L"favoriteAction", flag(true));
     caps.SetNamedValue(L"exclusiveAdapters", flag(exclusiveOk));
     state.SetNamedValue(L"capabilities",caps);
     state.SetNamedValue(L"deviceMonitoring",flag(devices.active()));
@@ -3565,6 +3613,16 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (activeCal) urlUtf8 = activeCal->meetingUrl;
         }
         require(!urlUtf8.empty() && calendar::validateCalendarUrl(urlUtf8), L"会议链接无效或不安全（仅允许公网 https:// 地址）");
+        launch_security::LaunchTargetPolicy meetingPolicy{};
+        meetingPolicy.allowHttps = true;
+        meetingPolicy.allowMailto = false;
+        meetingPolicy.allowLocalPath = false;
+        const auto meetingCheck = launch_security::ValidateLaunchTarget(std::string_view(urlUtf8), meetingPolicy);
+        if (!meetingCheck.ok) {
+            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
+                               meetingCheck.errorWide, L"calendarOpenMeeting");
+            throw L"会议链接未通过安全策略校验";
+        }
         auto urlW = utf8ToWideModel(urlUtf8);
         require(reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32, L"无法打开会议链接");
         response.SetNamedValue(L"message", str(L"已打开会议链接"));
@@ -3597,14 +3655,15 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         std::filesystem::path dest;
         auto destStr = field(value, L"path");
         if (!destStr.empty()) dest = Path(destStr);
-        backup::ExportOptions opts;
+        std::optional<bool> includeClipboard;
         if (auto ic = value.TryLookup(L"includeClipboard"); ic && ic.ValueType()==JsonValueType::Boolean) {
-            opts.includeClipboard = ic.GetBoolean();
+            includeClipboard = ic.GetBoolean();
         }
-        opts.includeClipboardImages = opts.includeClipboard;
+        std::optional<bool> includeClipboardImages;
         if (auto ici = value.TryLookup(L"includeClipboardImages"); ici && ici.ValueType()==JsonValueType::Boolean) {
-            opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
+            includeClipboardImages = ici.GetBoolean();
         }
+        const backup::ExportOptions opts = backup::resolveExportOptions(includeClipboard, includeClipboardImages);
         backup::JsonValue currentJson;
         const std::string configUtf8 = winrt::to_string(config.Stringify());
         const backup::JsonValue* overridePtr = nullptr;
@@ -3787,22 +3846,29 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"message",str(res.message));
         return;
     } else if (command==L"historyOpen") {
-        auto id = field(value,L"id");
-        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) {
-            id = Text(payload.GetString());
+        pipe_framing::HistoryOpenRequest req{
+            wideToUtf8Model(field(value, L"id")),
+            wideToUtf8Model(field(value, L"sourceId")),
+            wideToUtf8Model(field(value, L"appId")),
+        };
+        std::string legacyId;
+        if (payload && payload.ValueType()==JsonValueType::String) {
+            legacyId = wideToUtf8Model(Text(payload.GetString()));
         }
-        auto source = field(value,L"sourceId");
-        if (source.empty()) source = field(value,L"appId");
-        if (source.empty() && !id.empty()) {
-            for (auto item : notifications.history.items) {
-                auto obj = item.GetObject();
-                if (field(obj,L"id")==id) {
-                    source = field(obj,L"sourceId");
-                    if (source.empty()) source = field(obj,L"appId");
-                    break;
+        const std::string resolvedUtf8 = pipe_framing::resolveHistoryOpenSource(
+            req, legacyId, [&](std::string_view lookupIdUtf8) -> std::string {
+                const Text lookupId = utf8ToWideModel(lookupIdUtf8);
+                for (auto item : notifications.history.items) {
+                    auto obj = item.GetObject();
+                    if (field(obj, L"id") == lookupId) {
+                        Text found = field(obj, L"sourceId");
+                        if (found.empty()) found = field(obj, L"appId");
+                        return wideToUtf8Model(found);
+                    }
                 }
-            }
-        }
+                return {};
+            });
+        const Text source = utf8ToWideModel(resolvedUtf8);
         require(!source.empty(),L"未找到可打开的来源应用");
         if (testPipe()) {
             response.SetNamedValue(L"activated",flag(false));
@@ -4194,14 +4260,16 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto replyText = winrt::to_string(field(value,L"reply"));
             auto pendingTok = winrt::to_string(field(value,L"pendingToken"));
             auto res = aiSessions.respond(sid, act, replyText, 0, pendingTok);
+            auto fb = ai_session::routing::evaluateActionFeedback(
+                ai_session::routing::ActionFeedbackKind::Respond, sid, res.ok, res.message);
+            replyMsg = Text(winrt::to_hstring(fb.message));
             if (!res.ok) {
                 response.SetNamedValue(L"success", flag(false));
-                replyMsg = res.message.empty() ? L"审批操作失败" : Text(winrt::to_hstring(res.message));
-            } else {
-                replyMsg = Text(winrt::to_hstring(res.message));
-                extensionFeedbackId = L"ai_session:" + field(value,L"sessionId");
+            }
+            if (fb.shouldPublish) {
+                extensionFeedbackId = Text(winrt::to_hstring(fb.feedbackId));
                 extensionFeedback = replyMsg;
-                extensionFeedbackUntil = GetTickCount64() + 2600;
+                extensionFeedbackUntil = GetTickCount64() + fb.durationMs;
                 publish(false);
                 SetEvent(server.wake.value);
             }
@@ -4210,10 +4278,19 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto res = aiSessions.focusWindow(sid);
             response.SetNamedValue(L"focused", flag(res.ok));
             response.SetNamedValue(L"targetPid", num(static_cast<double>(res.targetPid)));
+            auto fb = ai_session::routing::evaluateActionFeedback(
+                ai_session::routing::ActionFeedbackKind::Focus, sid, res.ok, res.message);
+            replyMsg = Text(winrt::to_hstring(fb.message));
             if (!res.ok) {
                 response.SetNamedValue(L"success", flag(false));
             }
-            replyMsg = Text(winrt::to_hstring(res.message));
+            if (fb.shouldPublish) {
+                extensionFeedbackId = Text(winrt::to_hstring(fb.feedbackId));
+                extensionFeedback = replyMsg;
+                extensionFeedbackUntil = GetTickCount64() + fb.durationMs;
+                publish(false);
+                SetEvent(server.wake.value);
+            }
         }
         response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
         response.SetNamedValue(L"message", str(replyMsg));
@@ -4391,8 +4468,27 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 auto item = widgets.GetObjectAt(index);
                 require(field(item,L"kind") == L"launcher",L"该组件不支持启动");
                 auto target = field(widgetOptions(item),L"target");
-                require(target.starts_with(L"https://") || (Path(target).is_absolute() && std::filesystem::exists(Path(target))),L"快捷入口目标无效");
-                require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) > 32,L"无法打开快捷入口");
+                launch_security::LaunchTargetPolicy launchPolicy{};
+                launchPolicy.allowHttps = true;
+                launchPolicy.allowMailto = false;
+                launchPolicy.allowLocalPath = true;
+                launchPolicy.blockDangerousExtensions = true;
+                const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), launchPolicy);
+                if (!check.ok) {
+                    recordRuntimeError(diagnostics::ErrorCategory::Widget, "LAUNCH_TARGET_BLOCKED",
+                                       check.errorWide, L"widgetLaunch");
+                    throw L"快捷入口目标不安全，已拦截启动";
+                }
+                if (check.kind == launch_security::LaunchTargetKind::LocalPath) {
+                    std::error_code ec;
+                    require(std::filesystem::exists(Path(target), ec) && !ec, L"快捷入口目标不存在");
+                }
+                const auto execRes = reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL));
+                if (execRes <= 32) {
+                    recordRuntimeError(diagnostics::ErrorCategory::Widget, "LAUNCH_EXECUTE_FAILED",
+                                       L"ShellExecuteW 启动快捷入口失败", L"widgetLaunch");
+                    throw L"无法打开快捷入口";
+                }
                 return;
             }
             throw L"组件已移除";
@@ -5099,9 +5195,38 @@ void Model::input() {
                     continue;
                 }
                 const Text sid = Text(winrt::to_hstring(route.sessionId));
+                auto publishFallbackIfFailed = [&](const Text& targetSid, const wchar_t* defaultMsg) {
+                    if (auto okVal = response.TryLookup(L"success");
+                        okVal && okVal.ValueType() == JsonValueType::Boolean && !okVal.GetBoolean()) {
+                        const Text expectedId = L"ai_session:" + targetSid;
+                        const Text msg = field(response, L"message");
+                        if (extensionFeedbackId != expectedId || extensionFeedback.empty()) {
+                            extensionFeedbackId = expectedId;
+                            extensionFeedback = msg.empty() ? Text(defaultMsg) : msg;
+                            extensionFeedbackUntil = GetTickCount64() + 2600;
+                            publish(false);
+                            SetEvent(server.wake.value);
+                        }
+                    }
+                };
                 if (route.kind == ai_session::routing::ParsedActionRoute::Kind::Focus) {
                     value.SetNamedValue(L"sessionId", str(sid));
-                    dispatch(L"aiSessionFocus", value, response);
+                    try {
+                        dispatch(L"aiSessionFocus", value, response);
+                        publishFallbackIfFailed(sid, L"目标窗口已关闭或无法跳转");
+                    } catch (const wchar_t* message) {
+                        extensionFeedbackId = L"ai_session:" + sid;
+                        extensionFeedback = message;
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    } catch (...) {
+                        extensionFeedbackId = L"ai_session:" + sid;
+                        extensionFeedback = L"目标窗口已关闭或无法跳转";
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
                 } else {
                     value.SetNamedValue(L"sessionId", str(sid));
                     if (!route.pendingToken.empty()) {
@@ -5113,9 +5238,16 @@ void Model::input() {
                     }
                     try {
                         dispatch(L"aiSessionRespond", value, response);
+                        publishFallbackIfFailed(sid, L"审批操作失败（会话可能已过期或超时）");
                     } catch (const wchar_t* message) {
                         extensionFeedbackId = L"ai_session:" + sid;
                         extensionFeedback = message;
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    } catch (...) {
+                        extensionFeedbackId = L"ai_session:" + sid;
+                        extensionFeedback = L"审批操作失败（会话可能已过期或超时）";
                         extensionFeedbackUntil = GetTickCount64() + 2600;
                         publish(false);
                         SetEvent(server.wake.value);
@@ -5125,7 +5257,33 @@ void Model::input() {
             else if (event.command==L"aiSessionFocus") {
                 if (!event.id.empty()) {
                     value.SetNamedValue(L"sessionId", str(event.id));
-                    dispatch(L"aiSessionFocus", value, response);
+                    try {
+                        dispatch(L"aiSessionFocus", value, response);
+                        if (auto okVal = response.TryLookup(L"success");
+                            okVal && okVal.ValueType() == JsonValueType::Boolean && !okVal.GetBoolean()) {
+                            const Text expectedId = L"ai_session:" + event.id;
+                            const Text msg = field(response, L"message");
+                            if (extensionFeedbackId != expectedId || extensionFeedback.empty()) {
+                                extensionFeedbackId = expectedId;
+                                extensionFeedback = msg.empty() ? Text(L"目标窗口已关闭或无法跳转") : msg;
+                                extensionFeedbackUntil = GetTickCount64() + 2600;
+                                publish(false);
+                                SetEvent(server.wake.value);
+                            }
+                        }
+                    } catch (const wchar_t* message) {
+                        extensionFeedbackId = L"ai_session:" + event.id;
+                        extensionFeedback = message;
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    } catch (...) {
+                        extensionFeedbackId = L"ai_session:" + event.id;
+                        extensionFeedback = L"目标窗口已关闭或无法跳转";
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
                 }
             }
             else if (event.command==L"apiDisplayChoice") {
@@ -5148,7 +5306,34 @@ void Model::input() {
             else if (event.command==L"apiDisplayOpen") {
                 if (!testPipe()) {
                     auto link = extensions.displayLink(event.id);
-                    if (!link.empty()) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    if (!link.empty()) {
+                        launch_security::LaunchTargetPolicy apiPolicy{};
+                        apiPolicy.allowHttps = true;
+                        apiPolicy.allowMailto = true;
+                        apiPolicy.allowLocalPath = true;
+                        apiPolicy.blockDangerousExtensions = true;
+                        const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(link), apiPolicy);
+                        if (!check.ok) {
+                            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
+                                               check.errorWide, L"apiDisplayOpen");
+                            extensionFeedbackId = L"api:" + event.id;
+                            extensionFeedback = check.errorWide;
+                            extensionFeedbackUntil = GetTickCount64() + 2600;
+                            publish(false);
+                            SetEvent(server.wake.value);
+                        } else {
+                            const auto execRes = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+                            if (execRes <= 32) {
+                                recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_EXECUTE_FAILED",
+                                                   L"ShellExecuteW 打开展示链接失败", L"apiDisplayOpen");
+                                extensionFeedbackId = L"api:" + event.id;
+                                extensionFeedback = L"无法打开展示链接";
+                                extensionFeedbackUntil = GetTickCount64() + 2600;
+                                publish(false);
+                                SetEvent(server.wake.value);
+                            }
+                        }
+                    }
                 }
             }
             else if (event.command==L"closeTodoIsland") {
@@ -5556,9 +5741,7 @@ void Model::refreshDesktopWidgetError() {
         if (kind == L"weather" || kind == L"daylight") hasWeather = true;
     }
     if (!list.Size()) return;
-    const auto desktopDll = currentModuleAppDir() / L"dotisle_desktop.dll";
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(desktopDll, ec)) {
+    if (!desktopDllCache.hasValue() || !desktopDllCache.value()) {
         desktopWidgetError = L"缺少桌面组件渲染模块 dotisle_desktop.dll";
         return;
     }

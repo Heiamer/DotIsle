@@ -2530,39 +2530,28 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 		}
 	}
 
-	clampField("CompactWidth", 180, 420, 260)
-	clampField("AutoCompactMaxWidth", 260, 600, 420)
-	clampField("FontSize", 10, 28, 14)
-	clampField("IslandOpacity", 20, 100, 100)
-	clampField("TopFraction", 0, 0.95, 0.015)
-	clampField("CenterX", 0.05, 0.95, 0.5)
-	clampField("TaskbarPosition", 0, 100, 0)
-	clampField("TaskbarWidth", 220, 640, 340)
-	clampField("OffsetMilliseconds", -10000, 10000, 0)
-	clampField("NotificationHistoryDays", 1, 30, 7)
-	clampField("FileShelfMaxItems", 5, 100, 24)
-	clampField("ClipboardMaxItems", 5, 200, 50)
-	clampField("ClipboardMaxItemBytes", 1024, 262144, 65536)
-	clampField("NotificationInboxMaxItems", 10, 200, 80)
-	clampField("IslandTopGap", 0, 24, 3)
+	for _, key := range canonicalNumericBoundKeys {
+		b := CanonicalNumericBounds[key]
+		clampField(key, b.Min, b.Max, b.Fallback)
+	}
 
-	clampNested := func(target map[string]any, key string, lo, hi, fallback float64) {
+	clampNested := func(target map[string]any, key string, b NumericBound) {
 		v, ok := toFloat64Value(target[key])
 		if !ok {
-			v = fallback
+			v = b.Fallback
 		}
-		if v < lo {
-			v = lo
+		if v < b.Min {
+			v = b.Min
 		}
-		if v > hi {
-			v = hi
+		if v > b.Max {
+			v = b.Max
 		}
 		if v == math.Trunc(v) && math.Abs(v) < 9007199254740992.0 {
 			target[key] = json.Number(strconv.FormatInt(int64(v), 10))
 		} else {
-			var b bytes.Buffer
-			appendCanonicalFloat(&b, v)
-			target[key] = json.Number(b.String())
+			var buf bytes.Buffer
+			appendCanonicalFloat(&buf, v)
+			target[key] = json.Number(buf.String())
 		}
 	}
 	if rawMotion, ok := dst["Motion"].(map[string]any); ok {
@@ -2570,18 +2559,17 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 		for k, v := range rawMotion {
 			motionObj[k] = v
 		}
-		clampNested(motionObj, "Radius", 8, 48, 30)
-		clampNested(motionObj, "Duration", 250, 1200, 480)
-		clampNested(motionObj, "CollapseDuration", 150, 700, 440)
-		clampNested(motionObj, "Gap", 0, 24, 8)
+		for _, key := range []string{"Radius", "Duration", "CollapseDuration", "Gap"} {
+			clampNested(motionObj, key, CanonicalMotionBounds[key])
+		}
 		if rawSpring, ok := motionObj["Spring"].(map[string]any); ok {
 			springObj := make(map[string]any, len(rawSpring)+3)
 			for k, v := range rawSpring {
 				springObj[k] = v
 			}
-			clampNested(springObj, "Stiffness", 100, 1000, 380)
-			clampNested(springObj, "Damping", 10, 80, 28)
-			clampNested(springObj, "Mass", 0.3, 2.0, 0.8)
+			for _, key := range []string{"Stiffness", "Damping", "Mass"} {
+				clampNested(springObj, key, CanonicalSpringBounds[key])
+			}
 			motionObj["Spring"] = springObj
 		} else {
 			motionObj["Spring"] = map[string]any{
@@ -2593,14 +2581,15 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 		dst["Motion"] = motionObj
 	}
 
+	capBound := CanonicalNumericBounds["CapsuleCornerRadius"]
 	if r, ok := toFloat64Value(dst["CapsuleCornerRadius"]); !ok || r <= 0 {
-		dst["CapsuleCornerRadius"] = json.Number("21")
+		dst["CapsuleCornerRadius"] = json.Number(strconv.FormatInt(int64(capBound.Fallback), 10))
 	} else {
-		if r < 8 {
-			r = 8
+		if r < capBound.Min {
+			r = capBound.Min
 		}
-		if r > 32 {
-			r = 32
+		if r > capBound.Max {
+			r = capBound.Max
 		}
 		if r == math.Trunc(r) {
 			dst["CapsuleCornerRadius"] = json.Number(strconv.FormatInt(int64(r), 10))
