@@ -1,3 +1,4 @@
+#include "utf8_util.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <bit>
@@ -9,11 +10,7 @@
 #include <string_view>
 
 static std::wstring utf8ToWide(std::string_view utf8) {
-    if (utf8.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    std::wstring out(static_cast<std::size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), n);
-    return out;
+    return island::utf8::utf8ToWide(utf8);
 }
 
 namespace {
