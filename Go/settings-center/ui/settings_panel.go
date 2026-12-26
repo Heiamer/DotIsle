@@ -127,6 +127,26 @@ func (a *App) centerPage() int {
 	return a.Page
 }
 
+// isUnifiedIslandSettingTab reports whether a settings tab belongs to the
+// unified Island hub in Shell60 (128..131, 135), explicitly excluding 132
+// (Players & Sync under "音乐与歌词").
+func isUnifiedIslandSettingTab(tab uint8) bool {
+	switch tab {
+	case 128, 129, 130, 131, TabLayoutEditor:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) openSettingsSearchMatch(tab uint8) {
+	if a.Shell60 && isUnifiedIslandSettingTab(tab) {
+		a.openUnifiedIslandSetting(tab)
+		return
+	}
+	a.openSettings(tab)
+}
+
 func (a *App) closeSettings() {
 	if a.Page == PageSettings {
 		a.navigate(a.settingsPanel.returnPage)
@@ -234,7 +254,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 			}
 			query := strings.TrimSpace(k.Text())
 			if matches := a.searchSettings(query, nil); query != "" && len(matches) != 0 {
-				a.openSettings(matches[0])
+				a.openSettingsSearchMatch(matches[0])
 				a.requestRebuild()
 				return true
 			}
@@ -278,11 +298,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 				category, section := settingLocation(tab)
 				a.settingsNavItem(t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
 					w-24, float32(i)*sidebarPitch60, false, func() {
-						if a.Shell60 && tab >= TabIslandFirst && tab <= TabIslandLast {
-							a.openUnifiedIslandSetting(tab)
-							return
-						}
-						a.openSettings(tab)
+						a.openSettingsSearchMatch(tab)
 					})
 			}
 		})
