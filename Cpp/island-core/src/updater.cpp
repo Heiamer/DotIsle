@@ -302,11 +302,11 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
     return false;
 }
 
-void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
-    if (workerRunning.load(std::memory_order_acquire)) return;
+bool UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
+    if (workerRunning.load(std::memory_order_acquire)) return false;
     {
         std::scoped_lock lock(mu);
-        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") return;
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") return false;
     }
     cancelFlag.store(true, std::memory_order_release);
     cancelGroup.cancel();
@@ -318,8 +318,12 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
     {
         std::scoped_lock lock(mu);
         std::wstring preservedSkipped = st.skippedVersion;
+        const bool preservedAutoCheckEnabled = st.autoCheckEnabled;
+        const uint64_t preservedNextAutoCheckInSeconds = st.nextAutoCheckInSeconds;
         st = State{};
         st.skippedVersion = std::move(preservedSkipped);
+        st.autoCheckEnabled = preservedAutoCheckEnabled;
+        st.nextAutoCheckInSeconds = preservedNextAutoCheckInSeconds;
         st.phase = L"checking";
         st.channel = channel;
         st.source = source;
@@ -327,7 +331,7 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
     }
     notify();
 
-    workerRunning.store(true,std::memory_order_release);
+    workerRunning.store(true, std::memory_order_release);
     worker = std::thread([this, channel, source, gen]() {
         WorkerDone finished{workerRunning};
         const HRESULT init = RoInitialize(RO_INIT_MULTITHREADED);
@@ -388,6 +392,7 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
         }
         notify();
     });
+    return true;
 }
 
 void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
@@ -406,7 +411,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         cacheDir = dataDir.empty() ? (executableDir() / L"Data" / L"UpdateCache") : (dataDir / L"Cache" / L"Updates");
     }
     if (pkgUrl.empty()) {
-        checkAsync(std::move(channel), std::move(source));
+        (void)checkAsync(std::move(channel), std::move(source));
         return;
     }
 

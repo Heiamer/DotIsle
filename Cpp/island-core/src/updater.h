@@ -30,7 +30,7 @@ public:
     bool transferring() const;
     Object releaseNotesReply() const;
 
-    void checkAsync(std::wstring channel, std::wstring source);
+    bool checkAsync(std::wstring channel, std::wstring source);
     void downloadAsync(std::wstring channel, std::wstring source);
     void cancel();
     bool skip(std::wstring version = {});

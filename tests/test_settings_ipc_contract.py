@@ -214,9 +214,16 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         model_cpp = CPP_MODEL_CPP.read_text(encoding="utf-8")
         self.assertIn('config.GetNamedBoolean(L"AutoCheckUpdatesEnabled", true)', model_cpp)
         self.assertIn("updateScheduler.evaluate(", model_cpp)
+        self.assertIn("updater_core::remainingMsToMinuteBucketSeconds(", model_cpp)
         self.assertIn('command==L"trayUpdateNow"', model_cpp)
 
+        updater_h = CPP_UPDATER_H.read_text(encoding="utf-8")
+        self.assertIn("bool checkAsync(", updater_h)
+
         updater_cpp = CPP_UPDATER_CPP.read_text(encoding="utf-8")
+        self.assertIn("bool UpdaterService::checkAsync(", updater_cpp)
+        self.assertIn("preservedAutoCheckEnabled", updater_cpp)
+        self.assertIn("preservedNextAutoCheckInSeconds", updater_cpp)
         for field_name in (
             'L"updateAvailable"',
             'L"updateReadyToInstall"',

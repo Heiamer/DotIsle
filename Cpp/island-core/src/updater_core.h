@@ -1039,6 +1039,17 @@ inline TrayUpdateNotice computeTrayUpdateNotice(std::wstring_view phase,
     return notice;
 }
 
+/// 将剩余毫秒数向上取整到分钟桶（返回秒数），严格防止 uint64_t 加法/乘法溢出。
+inline uint64_t remainingMsToMinuteBucketSeconds(uint64_t remMs) noexcept {
+    if (remMs == 0ULL) return 0ULL;
+    const uint64_t minutes = (remMs / 60'000ULL) + ((remMs % 60'000ULL) != 0ULL ? 1ULL : 0ULL);
+    constexpr uint64_t kMaxMinutes = (~uint64_t{0}) / 60ULL;
+    if (minutes >= kMaxMinutes) {
+        return kMaxMinutes * 60ULL;
+    }
+    return minutes * 60ULL;
+}
+
 class PeriodicUpdateScheduler {
 public:
     explicit PeriodicUpdateScheduler(PeriodicCheckConfig cfg = {}) noexcept : config_(cfg) {
@@ -1073,20 +1084,20 @@ public:
 
     void onEnabledChanged(bool nowEnabled, uint64_t nowMs) noexcept {
         if (enabled_ == nowEnabled && initialized_) return;
+        initialized_ = true;
         enabled_ = nowEnabled;
         if (!nowEnabled) {
             nextDueMs_ = 0;
             return;
         }
-        initialized_ = true;
-        if (lastCompletedMs_ == 0 && lastAttemptMs_ == 0) {
+        if (!hasCompleted_) {
             nextDueMs_ = saturatingAdd(nowMs, config_.startupDelayMs);
         } else if (consecutiveFailures_ > 0) {
             const uint64_t due = saturatingAdd(lastCompletedMs_, computeFailureBackoffMs(consecutiveFailures_));
             nextDueMs_ = std::max(due, nowMs);
         } else {
             const uint64_t due = saturatingAdd(lastCompletedMs_, config_.checkIntervalMs);
-            nextDueMs_ = (nowMs >= due) ? nowMs : due;
+            nextDueMs_ = std::max(due, nowMs);
         }
     }
 
@@ -1114,7 +1125,7 @@ public:
         }
         if (nowMs < nextDueMs_) {
             const uint64_t remain = nextDueMs_ - nowMs;
-            if (lastAttemptMs_ == 0) {
+            if (!hasCompleted_ && (lastAttemptMs_ == 0 || remain <= config_.startupDelayMs)) {
                 return {false, PeriodicCheckSkipReason::StartupDelayPending, remain};
             }
             if (consecutiveFailures_ > 0) {
@@ -1134,6 +1145,7 @@ public:
     void markCheckCompleted(uint64_t nowMs, bool succeeded) noexcept {
         initialized_ = true;
         checkInFlight_ = false;
+        hasCompleted_ = true;
         lastCompletedMs_ = nowMs;
         if (succeeded) {
             consecutiveFailures_ = 0;
@@ -1147,12 +1159,13 @@ public:
     }
 
     void markCancelled(uint64_t nowMs) noexcept {
+        initialized_ = true;
         checkInFlight_ = false;
         if (!enabled_) {
             nextDueMs_ = 0;
             return;
         }
-        if (lastCompletedMs_ == 0) {
+        if (!hasCompleted_) {
             nextDueMs_ = saturatingAdd(nowMs, config_.checkIntervalMs);
         } else if (consecutiveFailures_ > 0) {
             nextDueMs_ = saturatingAdd(nowMs, computeFailureBackoffMs(consecutiveFailures_));
@@ -1166,6 +1179,7 @@ public:
         return nextDueMs_ - nowMs;
     }
 
+    bool isInitialized() const noexcept { return initialized_; }
     bool isEnabled() const noexcept { return enabled_; }
     bool isInFlight() const noexcept { return checkInFlight_; }
     uint32_t consecutiveFailures() const noexcept { return consecutiveFailures_; }
@@ -1177,6 +1191,7 @@ private:
     bool initialized_ = false;
     bool enabled_ = true;
     bool checkInFlight_ = false;
+    bool hasCompleted_ = false;
     uint64_t nextDueMs_ = 0;
     uint64_t lastAttemptMs_ = 0;
     uint64_t lastCompletedMs_ = 0;

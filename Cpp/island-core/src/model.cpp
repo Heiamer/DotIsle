@@ -1798,7 +1798,7 @@ bool Model::configure(View command,const Object& value) {
                 updateScheduler.markCancelled(nowMs);
             }
             const uint64_t remMs = updateScheduler.remainingMs(nowMs);
-            const uint64_t remSecBucket = remMs > 0 ? (((remMs + 59'999ULL) / 60'000ULL) * 60ULL) : 0ULL;
+            const uint64_t remSecBucket = updater_core::remainingMsToMinuteBucketSeconds(remMs);
             updater.setAutoCheckScheduleState(autoOn, remSecBucket);
         }
         else if (key==L"dockMode") {
@@ -4791,12 +4791,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"message",str(L"更新源已切换"));
         } else if (command==L"updateCheck") {
             const uint64_t nowMs = GetTickCount64();
-            updateScheduler.markCheckStarted(nowMs);
-            updateCheckInFlight = true;
-            lastUpdateCheckWasAuto = false;
-            updater.checkAsync(curCh, curSrc);
+            const bool started = updater.checkAsync(curCh, curSrc);
+            if (started) {
+                updateScheduler.markCheckStarted(nowMs);
+                updateCheckInFlight = true;
+                lastUpdateCheckWasAuto = false;
+            }
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
-            response.SetNamedValue(L"message",str(L"正在检查更新…"));
+            response.SetNamedValue(L"message",str(started ? L"正在检查更新…" : L"当前已有更新任务正在进行"));
         } else if (command==L"updateDownload") {
             updater.downloadAsync(curCh, curSrc);
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
@@ -5717,14 +5719,15 @@ void Model::tick() {
         }
         const auto schedDecision = updateScheduler.evaluate(now, autoCheckEnabled, production, updPhase);
         if (schedDecision.shouldCheck) {
-            updateScheduler.markCheckStarted(now);
-            updateCheckInFlight = true;
-            lastUpdateCheckWasAuto = true;
-            updater.checkAsync(field(config, L"UpdateChannel", L"stable"),
-                               field(config, L"UpdateSource", L"gitcode"));
+            if (updater.checkAsync(field(config, L"UpdateChannel", L"stable"),
+                                   field(config, L"UpdateSource", L"gitcode"))) {
+                updateScheduler.markCheckStarted(now);
+                updateCheckInFlight = true;
+                lastUpdateCheckWasAuto = true;
+            }
         }
         const uint64_t remMs = updateScheduler.remainingMs(now);
-        const uint64_t remSecBucket = remMs > 0 ? (((remMs + 59'999ULL) / 60'000ULL) * 60ULL) : 0ULL;
+        const uint64_t remSecBucket = updater_core::remainingMsToMinuteBucketSeconds(remMs);
         updater.setAutoCheckScheduleState(autoCheckEnabled, remSecBucket);
     }
     if (weather.poll(now,production)) changed = true;

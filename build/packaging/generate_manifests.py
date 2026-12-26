@@ -21,10 +21,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_CMAKE_PATH = REPO_ROOT / "Cpp" / "island-core" / "CMakeLists.txt"
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
-_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+_SEMVER_RE = re.compile(
+    r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+    r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$"
+)
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _PLACEHOLDER_RE = re.compile(r"\$\{[A-Z0-9_]+\}")
+_SAFE_HTTPS_URL_RE = re.compile(r"^https://[A-Za-z0-9._~:/?@!$&()*+,;=%-]+$")
+_YAML_FORBIDDEN_CHARS = set("\"'\\#{}[]`|>")
+_YAML_LEADING_INDICATORS = set("-?:,&*!%@")
 
 
 @dataclass(frozen=True)
@@ -48,10 +54,12 @@ def read_version_from_cmake(cmake_path: Path = DEFAULT_CMAKE_PATH) -> str:
 
 
 def validate_version(version: str) -> str:
-    """严格校验 SemVer 版本号（不含前导 v，无路径穿越或控制字符）。"""
+    """严格校验标准 SemVer 2.0.0 版本号（不含前导 v，禁止尾点/连续点/空标识符）。"""
+    if any(ord(ch) < 0x20 or ord(ch) >= 0x7F for ch in version):
+        raise ValueError(f"非法版本号（包含控制字符或非 ASCII 字符）: {version!r}")
     clean = version.strip()
-    if not _SEMVER_RE.fullmatch(clean):
-        raise ValueError(f"非法版本号（需为标准 SemVer 且不含前导 v）: {version!r}")
+    if not _SEMVER_RE.fullmatch(clean) or len(clean) > 64:
+        raise ValueError(f"非法版本号（需为标准 SemVer 2.0.0 且不含前导 v）: {version!r}")
     return clean
 
 
@@ -64,12 +72,21 @@ def validate_sha256(digest: str, *, label: str = "sha256") -> str:
 
 
 def validate_https_url(url: str, *, label: str = "url") -> str:
-    """严格校验公网 HTTPS 发布地址。"""
+    """严格校验公网 HTTPS 发布地址（白名单字符集，拒绝引号/反斜杠/空白/控制字符/0x7F）。"""
+    if any(ord(ch) < 0x20 or ord(ch) >= 0x7F for ch in url):
+        raise ValueError(f"非法 {label}（包含控制字符或非 ASCII 字符）: {url!r}")
     clean = url.strip()
-    if any(ch.isspace() or ord(ch) < 0x20 for ch in clean):
-        raise ValueError(f"非法 {label}（包含空白或控制字符）: {url!r}")
+    if not _SAFE_HTTPS_URL_RE.fullmatch(clean):
+        raise ValueError(f"非法 {label}（包含不允许的字符或非 https:// 地址）: {url!r}")
     parsed = urllib.parse.urlsplit(clean)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+    ):
         raise ValueError(f"非法 {label}（必须为无凭据的 https:// 地址）: {url!r}")
     return clean
 
@@ -110,20 +127,58 @@ def build_default_urls(version: str, repo: str = "Heiamer/DotIsle") -> tuple[str
     return installer_url, portable_url, notes_url
 
 
-def _render_template(template_path: Path, mapping: dict[str, str]) -> str:
+def _format_yaml_scalar(value: str, *, key: str) -> str:
+    """严格校验 WinGet YAML 标量值，防止 YAML 注释/键值/流语法注入。"""
+    if not value or any(ord(ch) < 0x20 or ord(ch) >= 0x7F or ch.isspace() for ch in value):
+        raise ValueError(f"WinGet YAML 字段 {key} 包含非法空白或控制字符: {value!r}")
+    if any(ch in _YAML_FORBIDDEN_CHARS for ch in value):
+        raise ValueError(f"WinGet YAML 字段 {key} 包含禁止字符: {value!r}")
+    if value[0] in _YAML_LEADING_INDICATORS or ": " in value or " #" in value:
+        raise ValueError(f"WinGet YAML 字段 {key} 包含非法 YAML 语法前缀或分隔符: {value!r}")
+    return value
+
+
+def _render_yaml_template(template_path: Path, mapping: dict[str, str]) -> str:
     raw = template_path.read_text(encoding="utf-8")
 
     def _replace(match: re.Match[str]) -> str:
         key = match.group(0)[2:-1]
         if key not in mapping:
             raise ValueError(f"模板 {template_path.name} 包含未知占位符: {match.group(0)}")
-        return mapping[key]
+        return _format_yaml_scalar(mapping[key], key=key)
 
     rendered = _PLACEHOLDER_RE.sub(_replace, raw)
     leftover = _PLACEHOLDER_RE.findall(rendered)
     if leftover:
         raise ValueError(f"模板 {template_path.name} 存在未替换占位符: {leftover}")
     return rendered.replace("\r\n", "\n")
+
+
+def _substitute_json_placeholders(obj: Any, mapping: dict[str, str], template_name: str) -> Any:
+    if isinstance(obj, str):
+        def _replace(match: re.Match[str]) -> str:
+            key = match.group(0)[2:-1]
+            if key not in mapping:
+                raise ValueError(f"模板 {template_name} 包含未知占位符: {match.group(0)}")
+            return mapping[key]
+
+        replaced = _PLACEHOLDER_RE.sub(_replace, obj)
+        leftover = _PLACEHOLDER_RE.findall(replaced)
+        if leftover:
+            raise ValueError(f"模板 {template_name} 存在未替换占位符: {leftover}")
+        return replaced
+    if isinstance(obj, list):
+        return [_substitute_json_placeholders(item, mapping, template_name) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _substitute_json_placeholders(v, mapping, template_name) for k, v in obj.items()}
+    return obj
+
+
+def _render_json_template(template_path: Path, mapping: dict[str, str]) -> str:
+    """使用 json.loads + json.dumps 安全渲染 Scoop JSON 清单，彻底杜绝裸字符串替换注入。"""
+    template_doc = json.loads(template_path.read_text(encoding="utf-8"))
+    rendered_doc = _substitute_json_placeholders(template_doc, mapping, template_path.name)
+    return json.dumps(rendered_doc, indent=4, ensure_ascii=False) + "\n"
 
 
 def generate_manifests(
@@ -165,12 +220,12 @@ def generate_manifests(
     for key, filename in winget_templates:
         src = templates_dir / "winget" / f"{filename}.tmpl"
         dst = winget_out / filename
-        dst.write_text(_render_template(src, mapping), encoding="utf-8", newline="\n")
+        dst.write_text(_render_yaml_template(src, mapping), encoding="utf-8", newline="\n")
         outputs[key] = dst
 
     scoop_dst = scoop_out / "dotisle.json"
     scoop_src = templates_dir / "scoop" / "dotisle.json.tmpl"
-    scoop_dst.write_text(_render_template(scoop_src, mapping), encoding="utf-8", newline="\n")
+    scoop_dst.write_text(_render_json_template(scoop_src, mapping), encoding="utf-8", newline="\n")
     outputs["scoop"] = scoop_dst
 
     return outputs

@@ -37,8 +37,15 @@ def _parse_iss_sections(text: str) -> dict[str, list[str]]:
 
 class InnoSetupInstallerStaticTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.iss_text = ISS_PATH.read_text(encoding="utf-8")
+        self.iss_bytes = ISS_PATH.read_bytes()
+        self.iss_text = self.iss_bytes.decode("utf-8-sig")
         self.sections = _parse_iss_sections(self.iss_text)
+
+    def test_installer_script_has_utf8_bom(self) -> None:
+        self.assertTrue(
+            self.iss_bytes.startswith(b"\xef\xbb\xbf"),
+            "build/installer_cpp.iss 必须包含 UTF-8 BOM (EF BB BF) 以防英文 Windows Runner 上 ISCC 中文乱码",
+        )
 
     def test_bilingual_languages_and_version_alignment(self) -> None:
         cmake_version = gm.read_version_from_cmake(CMAKE_PATH)
@@ -187,22 +194,78 @@ class WinGetAndScoopManifestTests(unittest.TestCase):
             )
 
     def test_rejects_invalid_version_sha256_url_and_date(self) -> None:
-        with self.assertRaises(ValueError):
-            gm.validate_version("v5.6.4")
-        with self.assertRaises(ValueError):
-            gm.validate_version("../5.6.4")
-        with self.assertRaises(ValueError):
-            gm.validate_version("5.6")
+        # 合法 SemVer 2.0.0 prerelease 应通过
+        self.assertEqual(gm.validate_version("5.6.4-rc.1"), "5.6.4-rc.1")
+        self.assertEqual(gm.validate_version("5.6.4-beta.0"), "5.6.4-beta.0")
+
+        for bad_ver in (
+            "v5.6.4",
+            "../5.6.4",
+            "5.6",
+            "05.6.4",
+            "5.6.4-rc.",
+            "5.6.4-..",
+            "5.6.4-.rc",
+            "5.6.4-rc..1",
+            "5.6.4-",
+            "5.6.4-01",
+            "5.6.4\n",
+            "5.6.4\x7f",
+        ):
+            with self.subTest(bad_ver=bad_ver), self.assertRaises(ValueError):
+                gm.validate_version(bad_ver)
+
         with self.assertRaises(ValueError):
             gm.validate_sha256("deadbeef")
         with self.assertRaises(ValueError):
             gm.validate_sha256("g" * 64)
-        with self.assertRaises(ValueError):
-            gm.validate_https_url("http://github.com/Heiamer/DotIsle/releases/download/v5.6.4/a.exe")
-        with self.assertRaises(ValueError):
-            gm.validate_https_url("https://user:pass@github.com/Heiamer/DotIsle/a.exe")
+
+        for bad_url in (
+            "http://github.com/Heiamer/DotIsle/releases/download/v5.6.4/a.exe",
+            "https://user:pass@github.com/Heiamer/DotIsle/a.exe",
+            'https://github.com/Heiamer/DotIsle/a"b.exe',
+            "https://github.com/Heiamer/DotIsle/a'b.exe",
+            "https://github.com/Heiamer/DotIsle/a\\b.exe",
+            "https://github.com/Heiamer/DotIsle/a\x7fb.exe",
+            "https://github.com/Heiamer/DotIsle/a\nb.exe",
+            "https://github.com/Heiamer/DotIsle/a\rb.exe",
+            "https://github.com/Heiamer/DotIsle/a b.exe",
+            "https://github.com/Heiamer/DotIsle/a#frag.exe",
+            "https://github.com/Heiamer/DotIsle/a{b}.exe",
+        ):
+            with self.subTest(bad_url=bad_url), self.assertRaises(ValueError):
+                gm.validate_https_url(bad_url)
+
         with self.assertRaises(ValueError):
             gm.validate_release_date("2026-13-45")
+
+    def test_json_and_yaml_renderers_prevent_injection(self) -> None:
+        # Scoop JSON 渲染使用 json.dumps 序列化，即使注入引号/反斜杠也不会破坏 JSON 结构
+        scoop_tmpl = PACKAGING_DIR / "templates" / "scoop" / "dotisle.json.tmpl"
+        injected_mapping = {
+            "VERSION": '5.6.4","evil":"injected',
+            "PORTABLE_URL": r'https://example.com/a\"b',
+            "PORTABLE_SHA256_LOWER": self._VALID_PORTABLE_SHA,
+        }
+        rendered_json = gm._render_json_template(scoop_tmpl, injected_mapping)
+        parsed = json.loads(rendered_json)
+        self.assertNotIn("evil", parsed)
+        self.assertEqual(parsed["version"], injected_mapping["VERSION"])
+        self.assertEqual(parsed["architecture"]["64bit"]["url"], injected_mapping["PORTABLE_URL"])
+
+        # WinGet YAML 标量校验拒绝任何注释/引号/键值/控制字符注入
+        for bad_scalar in (
+            'val"quote',
+            "val'quote",
+            "val\\slash",
+            "val\nInjected: true",
+            "val #comment",
+            "val: mapping",
+            "- listitem",
+            "val\x7fdel",
+        ):
+            with self.subTest(bad_scalar=bad_scalar), self.assertRaises(ValueError):
+                gm._format_yaml_scalar(bad_scalar, key="TEST")
 
 
 if __name__ == "__main__":

@@ -12,8 +12,11 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "host.h"
 #include "model.h"
+#include "updater.h"
 #include <windows.h>
 #endif
 
@@ -584,7 +587,62 @@ void testWindowsModelIpcParityAndDockSync() {
             expectUpdate(L"TopFraction", 0.96, false);
         }
 
+        // 8. Disabling AutoCheckUpdatesEnabled followed by manual updateCheck must preserve autoCheckEnabled=false
+        {
+            Object offPayload;
+            offPayload.SetNamedValue(L"key", str(L"AutoCheckUpdatesEnabled"));
+            offPayload.SetNamedValue(L"value", flag(false));
+            Object offResp;
+            model.dispatch(L"update", offPayload, offResp);
+
+            Object checkResp;
+            model.dispatch(L"updateCheck", Object{}, checkResp);
+            auto su = checkResp.GetNamedObject(L"softwareUpdate");
+            CHECK(su.GetNamedBoolean(L"autoCheckEnabled", true) == false);
+            CHECK(su.GetNamedNumber(L"nextAutoCheckInSeconds", -1.0) == 0.0);
+
+            Object cancelResp;
+            model.dispatch(L"updateCancel", Object{}, cancelResp);
+        }
+
         model.shutdown();
+    }
+
+    // 9. Direct UpdaterService test: checkAsync preserves autoCheckEnabled=false and returns false when non-idle
+    {
+        WSADATA wsa{};
+        CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+        SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        CHECK(srv != INVALID_SOCKET);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        CHECK(bind(srv, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0);
+        int addrLen = sizeof(addr);
+        CHECK(getsockname(srv, reinterpret_cast<sockaddr*>(&addr), &addrLen) == 0);
+        CHECK(listen(srv, 4) == 0);
+        const uint16_t port = ntohs(addr.sin_port);
+
+        {
+            island::UpdaterService svc;
+            svc.configure(tempRoot / L"updater_data", {}, L"http://127.0.0.1:" + std::to_wstring(port) + L"/releases");
+            svc.setAutoCheckScheduleState(false, 0ULL);
+
+            CHECK(svc.checkAsync(L"stable", L"github") == true);
+            const auto snap = svc.snapshot();
+            CHECK(field(snap, L"phase") == L"checking");
+            CHECK(snap.GetNamedBoolean(L"autoCheckEnabled", true) == false);
+            CHECK(snap.GetNamedNumber(L"nextAutoCheckInSeconds", -1.0) == 0.0);
+
+            // Second checkAsync while checking must return false (non-idle)
+            CHECK(svc.checkAsync(L"stable", L"github") == false);
+
+            svc.cancel();
+        }
+
+        closesocket(srv);
+        WSACleanup();
     }
 
     DestroyWindow(host);

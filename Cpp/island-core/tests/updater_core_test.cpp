@@ -608,6 +608,54 @@ void testPeriodicUpdateSchedulerAndTrayNotice() {
               "cancelled reschedules next interval");
     }
 
+    // 4b. 首次即调用 onEnabledChanged(false) 必须置 initialized_ = true；
+    //     首次检查被取消（无已完成记录）后，开机超过 24h 的机器重开开关不得立即重检，须按 startupDelayMs 调度
+    {
+        PeriodicUpdateScheduler freshDisabled;
+        CHECK(!freshDisabled.isInitialized(), "fresh scheduler starts uninitialized");
+        freshDisabled.onEnabledChanged(false, 5'000ULL);
+        CHECK(freshDisabled.isInitialized(), "onEnabledChanged(false) marks scheduler initialized");
+        CHECK(!freshDisabled.isEnabled(), "onEnabledChanged(false) disables scheduler");
+        CHECK(freshDisabled.remainingMs(5'000ULL) == 0ULL, "disabled scheduler has 0 remainingMs");
+
+        PeriodicUpdateScheduler uptimeSched;
+        constexpr uint64_t kUptimeOver24h = 100'000'000ULL; // > 86,400,000ms (24h)
+        CHECK(!uptimeSched.evaluate(kUptimeOver24h, true, true, L"idle").shouldCheck,
+              "initial evaluate on >24h uptime defers by startup delay");
+        uptimeSched.markCheckStarted(kUptimeOver24h + 45'000ULL);
+        uptimeSched.markCancelled(kUptimeOver24h + 46'000ULL);
+        // 关闭开关再重新开启（此时 lastCompletedMs_ 仍为 0，开机时长 > 24h）
+        uptimeSched.onEnabledChanged(false, kUptimeOver24h + 47'000ULL);
+        CHECK(uptimeSched.isInitialized() && !uptimeSched.isEnabled(), "disabled after first cancel");
+        const uint64_t reEnableAt = kUptimeOver24h + 48'000ULL;
+        const auto dReEnable = uptimeSched.evaluate(reEnableAt, true, true, L"idle");
+        CHECK(!dReEnable.shouldCheck && dReEnable.reason == PeriodicCheckSkipReason::StartupDelayPending,
+              "re-enabling after cancelled first check on >24h uptime must NOT immediately re-check");
+        CHECK(dReEnable.remainingMs == uptimeSched.config().startupDelayMs,
+              "re-enabling after cancelled first check schedules full startupDelayMs");
+        CHECK(uptimeSched.evaluate(reEnableAt + uptimeSched.config().startupDelayMs, true, true, L"idle").shouldCheck,
+              "re-enabled scheduler triggers once startupDelayMs elapses");
+    }
+
+    // 4c. remainingMsToMinuteBucketSeconds 边界与防 uint64_t 溢出测试
+    {
+        CHECK(remainingMsToMinuteBucketSeconds(0ULL) == 0ULL, "0ms -> 0s");
+        CHECK(remainingMsToMinuteBucketSeconds(1ULL) == 60ULL, "1ms -> 60s");
+        CHECK(remainingMsToMinuteBucketSeconds(59'999ULL) == 60ULL, "59999ms -> 60s");
+        CHECK(remainingMsToMinuteBucketSeconds(60'000ULL) == 60ULL, "60000ms -> 60s");
+        CHECK(remainingMsToMinuteBucketSeconds(60'001ULL) == 120ULL, "60001ms -> 120s");
+        CHECK(remainingMsToMinuteBucketSeconds(86'400'000ULL) == 86'400ULL, "24h -> 86400s");
+
+        constexpr uint64_t kMaxU64 = ~uint64_t{0};
+        // 旧写法 (remMs + 59999) / 60000 * 60 在此边界会发生 uint64_t 溢出回绕为 0
+        const uint64_t nearMax = kMaxU64 - 59'998ULL;
+        const uint64_t bucketNearMax = remainingMsToMinuteBucketSeconds(nearMax);
+        const uint64_t bucketMax = remainingMsToMinuteBucketSeconds(kMaxU64);
+        CHECK(bucketNearMax > 0ULL, "near UINT64_MAX must not wrap to 0");
+        CHECK(bucketMax >= bucketNearMax, "UINT64_MAX bucket must be monotonic and non-overflowing");
+        CHECK(bucketMax % 60ULL == 0ULL, "bucket is always a multiple of 60s");
+    }
+
     // 5. 托盘更新提示与跳过版本尊重（computeTrayUpdateNotice）
     {
         const auto avail = computeTrayUpdateNotice(L"available", L"v5.7.0", L"");
