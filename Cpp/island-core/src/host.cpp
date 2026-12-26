@@ -752,6 +752,7 @@ struct Host {
     static void CALLBACK onFullscreenGlobalWinEvent(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG, DWORD, DWORD) {
         if (!g_activeHost || g_activeHost->closing) return;
         g_activeHost->fullscreenDirty = true;
+        g_activeHost->secondaryIslands.markFullscreenDirty();
         if (event == EVENT_SYSTEM_FOREGROUND && g_activeHost->frame.activity &&
             g_activeHost->frame.activity->persistent.avoidMaximized &&
             g_activeHost->frame.persistentShape == persistent::Shape::TierS_Strip) {
@@ -768,6 +769,7 @@ struct Host {
                 reinterpret_cast<std::uint64_t>(g_activeHost->watchedFgHwnd),
                 reinterpret_cast<std::uint64_t>(g_activeHost->watchedTriggerHwnd))) {
             g_activeHost->fullscreenDirty = true;
+            g_activeHost->secondaryIslands.markFullscreenDirty();
         }
     }
 
@@ -2228,6 +2230,7 @@ struct Host {
             }
             if (fullscreenDirty || reset) {
                 fullscreenDirty = false;
+                secondaryIslands.markFullscreenDirty();
                 HMONITOR islandMon = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
                 auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard);
                 const bool full = fsResult.fullscreenDetected;
@@ -2236,7 +2239,14 @@ struct Host {
                 settings.fullscreenTriggerMonitor = fsResult.triggerMonitor;
                 const bool detectedChanged = (settings.fullscreen.exchange(full) != full);
                 const bool suppressedChanged = (settings.fullscreenSuppressed.exchange(suppressed) != suppressed);
-                syncFullscreenTargetHooks(GetForegroundWindow(), reinterpret_cast<HWND>(fsResult.triggerWindow));
+                HWND fgHwnd = GetForegroundWindow();
+                HWND watchTrigger = reinterpret_cast<HWND>(fsResult.triggerWindow);
+                if (!watchTrigger || watchTrigger == fgHwnd) {
+                    if (HWND secTrigger = secondaryIslands.activeTriggerWindow(fgHwnd)) {
+                        watchTrigger = secTrigger;
+                    }
+                }
+                syncFullscreenTargetHooks(fgHwnd, watchTrigger);
                 if (detectedChanged || suppressedChanged) {
                     std::fprintf(stderr,"Fullscreen: detected=%d suppressed=%d (hwnd=0x%llx, reason=%u)\n",
                         static_cast<int>(full),
@@ -2800,7 +2810,7 @@ struct Host {
                 const bool globalSuspended = manual || sessionPaused || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
                 if (!reset && paused) {
                     if (card.multiMonitor.enabled && !globalSuspended && fsSuppressed && card.multiMonitor.perMonitorFullscreenHide) {
-                        if (dirty || now >= next || secondaryIslands.visibleWindowCount() == 0) {
+                        if (dirty || now >= next || secondaryIslands.visibleWindowCount() == 0 || secondaryIslands.isFullscreenDirty()) {
                             frame.age = card.animation ? elapsed(activity) : 8.f;
                             frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
                             try {
@@ -2868,7 +2878,7 @@ struct Host {
                 mediaPaused = pacingDecision.suspendMedia;
                 media->suspend(pacingDecision.suspendMedia);
             }
-            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || dirty || (animate && now>=next))) {
+            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
                 try {
                     if (!renderer.active()) {
                         position(false);
