@@ -145,7 +145,7 @@ func neoSwissButton(tk neoSwissTokens, label string, x, y, w, h float32, text st
 		}
 		hoverLayer(&btn, bg, hoverInk, true)
 		if onClick != nil {
-			btn.OnClick(onClick)
+			btn.OnClick(wrapClick(onClick))
 		}
 	}
 	btn.Children(func() {
@@ -192,7 +192,7 @@ func neoSwissSegmented(p *Palette, tk neoSwissTokens, keyPrefix string, x, y, w 
 			}
 			if !locked && onPick != nil {
 				idx := i
-				tab.OnClick(func() { onPick(idx) })
+				tab.OnClick(wrapClick(func() { onPick(idx) }))
 			}
 			tab.Children(func() {
 				nsCentered(title, 0, 0, tw, h-pad*2, 12.5, weight, fg)

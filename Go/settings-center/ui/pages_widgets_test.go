@@ -481,6 +481,7 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 			got, _ = value.(map[string]any)
 		}
 	}
+	clipH = 1400 // isolated gallery render uses the tester viewport, not a prior page clip
 	for i := range app.Scroll {
 		app.Scroll[i].ScrollTo(0, 600) // gallery cards start below the initial viewport
 	}
@@ -507,6 +508,7 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 	}
 	// No results: no cards, no selection, message shown, add disabled.
 	app.widgetLibraryState().query = "没有任何匹配zzz"
+	app.Refresh()
 	tt.Frame()
 	if entries := app.widgetLibraryEntries(); len(entries) != 0 {
 		t.Fatalf("gallery no-result entries = %v", widgetEntryKinds(entries))
