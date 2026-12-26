@@ -30,6 +30,7 @@ func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 	tt.Frame()
 	// A generic open request reuses the panel, including an active query.
 	a.openSettings(TabRoot)
+	tt.Frame()
 	if a.settingsPanel.query != "歌词柔光" || a.SettingsTab != 1 {
 		t.Fatal("reopen reset the active panel")
 	}
