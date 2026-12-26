@@ -490,7 +490,7 @@ func (a *App) savePrefsErr() error {
 	}
 	prefsPath, _, _ := prefs.Paths(a.Data)
 	if a.Connected {
-		return prefs.Save(prefsPath, &a.Prefs)
+		return prefs.SavePreferenceMirror(prefsPath, &a.Prefs)
 	}
 	settingsPath := filepath.Join(a.Data, "settings.json")
 	if err := prefs.CheckWritable(settingsPath); err != nil {
