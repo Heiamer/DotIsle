@@ -41,6 +41,7 @@ licenses/HarmonyOS-Sans-LICENSE.txt binary
 .gitattributes text eol=lf
 .gitignore text eol=lf
 .editorconfig text eol=lf
+.clang-format text eol=lf
 LICENSE text eol=lf
 
 # JavaScript, C#, and POSIX shell scripts

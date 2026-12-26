@@ -1,0 +1,30 @@
+# DotIsle C++23 代码格式化基线配置（Cpp/island-core）
+# 基于现有源码风格统计定制（4 空格缩进、左对齐指针、Attach 花括号），
+# 仅用于增量格式化新增或修改的代码块，严禁全仓批量重格式化无关历史源码。
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++23
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+BreakBeforeBraces: Attach
+PointerAlignment: Left
+ReferenceAlignment: Left
+NamespaceIndentation: None
+AccessModifierOffset: -4
+IndentCaseLabels: false
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Empty
+BreakConstructorInitializers: BeforeColon
+ConstructorInitializerIndentWidth: 4
+ContinuationIndentWidth: 4
+# 严禁重排 #include，避免破坏 Win32 / Winsock / Direct2D 头文件顺序依赖
+SortIncludes: Never
+ReflowComments: false
+SpaceAfterCStyleCast: false
+SpacesBeforeTrailingComments: 1
+...
