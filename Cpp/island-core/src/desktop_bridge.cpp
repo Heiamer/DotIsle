@@ -3,6 +3,7 @@
 #include "desktop_widget_sync.h"
 #include "desktop_render_cache.h"
 #include "async_asset_cache.h"
+#include "photo_render_cache.h"
 #include "multimonitor_runtime_core.h"
 #include "quota_logos.h"
 #include "session_lifecycle.h"
@@ -1517,10 +1518,25 @@ namespace {
 struct PhotoAsyncService {
     std::mutex catalogMu;
     island::async_cache::PhotoFolderCatalogCache catalog{16, 60'000ULL};
+    island::photo_cache::PhotoValidationTracker validationTracker{island::photo_cache::kDefaultValidationTtlMs};
+    island::photo_cache::PhotoLastGoodFrameCache lastGoodFrames{island::photo_cache::kDefaultLastGoodEntries};
     island::async_cache::AsyncAssetLoader<
         island::async_cache::PhotoRequestKey,
         island::async_cache::DecodedPhotoFrame,
         island::async_cache::PhotoRequestKeyHash> loader;
+
+    // 独立后台校验线程：按 10s TTL 异步核验已缓存相册源文件是否被修改/删除，彻底避免渲染线程同步磁盘 stat。
+    struct ValidationJob {
+        island::async_cache::PhotoRequestKey key;
+        std::wstring sourcePath;
+        std::uint64_t sourceSize = 0;
+        std::uint64_t sourceMtime = 0;
+    };
+    std::mutex valMu;
+    std::condition_variable valCv;
+    std::deque<ValidationJob> valQueue;
+    std::thread valWorker;
+    bool valStopped = false;
 
     PhotoAsyncService()
         : loader(
@@ -1534,7 +1550,8 @@ struct PhotoAsyncService {
               [this](const island::async_cache::PhotoRequestKey& key) { return loadPhotoOnWorker(key); },
               [](const island::async_cache::DecodedPhotoFrame& f) { return f.valid(); },
               [](const island::async_cache::DecodedPhotoFrame& f) { return f.byteSize(); },
-              [](const island::async_cache::PhotoRequestKey&) {
+              [this](const island::async_cache::PhotoRequestKey& key) {
+                  validationTracker.markFresh(key, GetTickCount64());
                   g_photoCacheGeneration.fetch_add(1, std::memory_order_release);
                   std::lock_guard wlk(g_wakeMutex);
                   if (g_wakeEvent) SetEvent(g_wakeEvent);
@@ -1545,6 +1562,91 @@ struct PhotoAsyncService {
               []() {
                   CoUninitialize();
               }) {}
+
+    ~PhotoAsyncService() {
+        shutdown();
+    }
+
+    static bool checkSourceStillCurrentDisk(const std::wstring& sourcePath,
+                                            std::uint64_t sourceSize,
+                                            std::uint64_t sourceMtime) noexcept {
+        if (sourcePath.empty()) return false;
+        std::error_code ec;
+        if (!std::filesystem::exists(sourcePath, ec) || ec) return false;
+        const auto size = static_cast<std::uint64_t>(std::filesystem::file_size(sourcePath, ec));
+        if (ec || size != sourceSize) return false;
+        const auto mtime = std::filesystem::last_write_time(sourcePath, ec);
+        if (ec) return false;
+        return static_cast<std::uint64_t>(mtime.time_since_epoch().count()) == sourceMtime;
+    }
+
+    void scheduleBackgroundValidation(const island::async_cache::PhotoRequestKey& key,
+                                      const island::async_cache::DecodedPhotoFrame& photo,
+                                      std::uint64_t nowMs) {
+        if (!validationTracker.tryBeginValidation(key, nowMs)) return;
+        std::lock_guard lk(valMu);
+        if (valStopped) {
+            validationTracker.finishValidation(key, true, nowMs);
+            return;
+        }
+        if (!valWorker.joinable()) {
+            valWorker = std::thread([this]() { validationWorkerLoop(); });
+        }
+        if (valQueue.size() < 32u) {
+            valQueue.push_back(ValidationJob{key, photo.sourcePath, photo.sourceSize, photo.sourceMtime});
+            valCv.notify_one();
+        } else {
+            validationTracker.finishValidation(key, true, nowMs);
+        }
+    }
+
+    void validationWorkerLoop() {
+        for (;;) {
+            ValidationJob job{};
+            {
+                std::unique_lock lk(valMu);
+                valCv.wait(lk, [this]() { return valStopped || !valQueue.empty(); });
+                if (valStopped) break;
+                job = std::move(valQueue.front());
+                valQueue.pop_front();
+            }
+            bool current = false;
+            try {
+                current = checkSourceStillCurrentDisk(job.sourcePath, job.sourceSize, job.sourceMtime);
+            } catch (...) {
+                current = false;
+            }
+            const std::uint64_t nowMs = GetTickCount64();
+            validationTracker.finishValidation(job.key, current, nowMs);
+            if (!current) {
+                loader.invalidate(job.key);
+                {
+                    std::lock_guard lk(catalogMu);
+                    catalog.erase(job.key.folder);
+                }
+                loader.tryGetOrEnqueue(job.key, nowMs);
+                g_photoCacheGeneration.fetch_add(1, std::memory_order_release);
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
+            }
+        }
+    }
+
+    void stopValidationWorker() noexcept {
+        std::thread toJoin;
+        {
+            std::lock_guard lk(valMu);
+            valStopped = true;
+            valQueue.clear();
+            toJoin = std::move(valWorker);
+        }
+        valCv.notify_all();
+        if (toJoin.joinable()) {
+            try {
+                toJoin.join();
+            } catch (...) {}
+        }
+    }
 
     std::optional<island::async_cache::DecodedPhotoFrame> loadPhotoOnWorker(
         const island::async_cache::PhotoRequestKey& key) {
@@ -1643,6 +1745,13 @@ struct PhotoAsyncService {
     }
 
     void restart() {
+        stopValidationWorker();
+        {
+            std::lock_guard lk(valMu);
+            valStopped = false;
+        }
+        validationTracker.clear();
+        lastGoodFrames.clear();
         {
             std::lock_guard lk(catalogMu);
             catalog.clear();
@@ -1651,7 +1760,10 @@ struct PhotoAsyncService {
     }
 
     void shutdown() noexcept {
+        stopValidationWorker();
         loader.shutdown();
+        validationTracker.clear();
+        lastGoodFrames.clear();
         std::lock_guard lk(catalogMu);
         catalog.clear();
     }
@@ -1664,20 +1776,20 @@ PhotoAsyncService& photoAsyncService() {
 
 } // namespace
 
-bool photoSourceStillCurrent(const island::async_cache::DecodedPhotoFrame& photo) {
-    if (photo.sourcePath.empty()) return false;
-    std::error_code ec;
-    if (!std::filesystem::exists(photo.sourcePath, ec) || ec) return false;
-    const auto size = static_cast<std::uint64_t>(std::filesystem::file_size(photo.sourcePath, ec));
-    if (ec || size != photo.sourceSize) return false;
-    const auto mtime = std::filesystem::last_write_time(photo.sourcePath, ec);
-    if (ec) return false;
-    return static_cast<std::uint64_t>(mtime.time_since_epoch().count()) == photo.sourceMtime;
-}
+struct PhotoRenderSurfaceCache {
+    island::photo_cache::PhotoBitmapCache<ComPtr<ID2D1Bitmap>> bitmaps{island::photo_cache::kDefaultBitmapCacheEntries};
+    std::uint64_t deviceEpoch = 0;
 
-bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
+    void clear() noexcept {
+        bitmaps.clear();
+    }
+};
+
+bool paintPhoto(ID2D1RenderTarget* rt, const Text& folder, float w, float h,
+                PhotoRenderSurfaceCache* surfaceCache = nullptr) {
     if (!rt || folder.empty() || w <= 0.f || h <= 0.f) return false;
-    photoAsyncService().loader.ensureRunning();
+    auto& svc = photoAsyncService();
+    svc.loader.ensureRunning();
     const uint64_t nowMs = GetTickCount64();
     island::async_cache::PhotoRequestKey key{
         folder,
@@ -1685,34 +1797,55 @@ bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
         static_cast<uint32_t>(std::max(1L, std::lround(h))),
         nowMs / 60000ULL,
     };
-    auto lookup = photoAsyncService().loader.tryGetOrEnqueue(key, nowMs);
-    if (lookup.status == island::async_cache::AsyncLookupStatus::Ready && lookup.value.has_value() &&
-        lookup.value->valid() && !photoSourceStillCurrent(*lookup.value)) {
-        photoAsyncService().loader.invalidate(key);
-        {
-            std::lock_guard lk(photoAsyncService().catalogMu);
-            photoAsyncService().catalog.erase(folder);
-        }
-        lookup = photoAsyncService().loader.tryGetOrEnqueue(key, GetTickCount64());
+    // 实况渲染线程严格非阻塞：零磁盘 stat、零 waitFor(800) 同步等待。
+    const auto lookup = svc.loader.tryGetOrEnqueue(key, nowMs);
+    std::optional<island::async_cache::DecodedPhotoFrame> frameToDraw;
+    if (lookup.status == island::async_cache::AsyncLookupStatus::Ready &&
+        lookup.value.has_value() && lookup.value->valid()) {
+        frameToDraw = lookup.value;
+        svc.lastGoodFrames.put(folder, *lookup.value);
+        svc.scheduleBackgroundValidation(key, *lookup.value, nowMs);
+    } else if (lookup.status == island::async_cache::AsyncLookupStatus::Pending) {
+        // 后台解码进行中：保留上一帧平滑过渡，解码完成后由 onReady 异步唤醒重绘。
+        frameToDraw = svc.lastGoodFrames.get(folder);
+    } else {
+        // 失败冷却（目录为空或全部图片损坏）：诚实清除旧帧并回退至“相册待配置”。
+        svc.lastGoodFrames.erase(folder);
     }
-    // 一次性预览和实况首帧都等到解码完成，避免已配置相册被画成“相册待配置”。
-    if (lookup.status == island::async_cache::AsyncLookupStatus::Pending) {
-        lookup = photoAsyncService().loader.waitFor(key, 800);
-    }
-    if (lookup.status != island::async_cache::AsyncLookupStatus::Ready || !lookup.value.has_value() || !lookup.value->valid()) {
+
+    if (!frameToDraw.has_value() || !frameToDraw->valid()) {
         return false;
     }
-    const auto& photo = *lookup.value;
+    const auto& photo = *frameToDraw;
     ComPtr<ID2D1Bitmap> image;
-    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    if (FAILED(rt->CreateBitmap(
-            D2D1::SizeU(photo.image.width, photo.image.height),
-            photo.image.pixels.data(),
-            photo.image.width * 4u,
-            props,
-            &image)) || !image) {
-        return false;
+    island::photo_cache::PhotoBitmapCacheKey bmpKey{};
+    const bool useCache = (surfaceCache != nullptr && !photo.sourcePath.empty());
+    if (useCache) {
+        surfaceCache->bitmaps.onDeviceReset(surfaceCache->deviceEpoch);
+        bmpKey = island::photo_cache::PhotoBitmapCacheKey{
+            photo.sourcePath,
+            photo.sourceSize,
+            photo.sourceMtime,
+            surfaceCache->deviceEpoch,
+        };
+        if (auto* cached = surfaceCache->bitmaps.find(bmpKey); cached && *cached) {
+            image = *cached;
+        }
+    }
+    if (!image) {
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(rt->CreateBitmap(
+                D2D1::SizeU(photo.image.width, photo.image.height),
+                photo.image.pixels.data(),
+                photo.image.width * 4u,
+                props,
+                &image)) || !image) {
+            return false;
+        }
+        if (useCache) {
+            surfaceCache->bitmaps.put(bmpKey, image);
+        }
     }
     const float dw = photo.drawWidth;
     const float dh = photo.drawHeight;
@@ -1739,7 +1872,8 @@ std::vector<ExtensionButton> desktopPluginButtons(const Object& plugin) {
 }
 
 void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
-                        const TextKit& tk, float w, float h, const WidgetRenderData& d, const AppleTokens& c) {
+                        const TextKit& tk, float w, float h, const WidgetRenderData& d, const AppleTokens& c,
+                        PhotoRenderSurfaceCache* photoSurfaceCache = nullptr) {
     const bool isWide = (w >= 260.f);
     const bool isTall = (h >= 260.f);
     const bool isSmall = (!isWide && !isTall);
@@ -2919,7 +3053,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         return;
     }
     if (k == L"photoFrame") {
-        if (!paintPhoto(rt, safeField(d.config, L"folder"), w, h)) {
+        if (!paintPhoto(rt, safeField(d.config, L"folder"), w, h, photoSurfaceCache)) {
             drawDashedRoundedRect(d2d, rt, brush, D2D1::RectF(pad, pad, w - pad, h - pad), innerRadius(pad), c.textSecondary, c.textSecondaryAlpha * 0.6f);
             drawGlyph(d2d, rt, brush, L"photo", w * 0.5f, h * 0.5f - 14.f, 28.f, c.textSecondary, c.textSecondaryAlpha);
             drawText(rt, brush, fCenterWhisp.Get(), L"相册待配置", D2D1::RectF(pad, h * 0.5f + 12.f, w - pad, h * 0.5f + 32.f),
@@ -3255,8 +3389,10 @@ struct WidgetRenderSurface {
     ComPtr<ID2D1Layer> clipLayer;
     ComPtr<ID2D1PathGeometry> shell;
     ComPtr<IWICBitmapScaler> scaler;
+    PhotoRenderSurfaceCache photoCache;
 
     void reset() {
+        photoCache.clear();
         scaler.Reset();
         shell.Reset();
         clipLayer.Reset();
@@ -3416,14 +3552,15 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         // overflow: hidden 严格裁剪内部全部子元素
         rt->PushLayer(D2D1::LayerParameters(cardRc, shell), clipLayer);
         const auto& kind = d.kind;
+        surf.photoCache.deviceEpoch = surf.deviceEpoch;
         if (std::min(w,h)<100 && kind!=L"plugin" && kind!=L"photoFrame") {
             const float designWidth = w>h ? 340.f : 164.f;
             const float zoom = surface_layout::fit(w,h,designWidth,164.f);
             rt->SetTransform(D2D1::Matrix3x2F::Scale(zoom,zoom)*D2D1::Matrix3x2F::Translation(
                 (w-designWidth*zoom)*.5f,(h-164.f*zoom)*.5f));
-            paintWidgetContent(d2d,rt,brush,tk,designWidth,164.f,d,c);
+            paintWidgetContent(d2d,rt,brush,tk,designWidth,164.f,d,c,&surf.photoCache);
         } else {
-            paintWidgetContent(d2d,rt,brush,tk,w,h,d,c);
+            paintWidgetContent(d2d,rt,brush,tk,w,h,d,c,&surf.photoCache);
         }
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PopLayer();

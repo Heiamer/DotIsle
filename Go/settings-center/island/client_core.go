@@ -1,0 +1,469 @@
+package island
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"reflect"
+	"sync"
+	"time"
+)
+
+// PipeConn abstracts an overlapped named-pipe (or in-memory test) connection so
+// persistent connection reuse, reconnect backoff, and in-flight deduplication
+// can be tested on both Linux (-race) and Windows.
+type PipeConn interface {
+	io.ReadWriteCloser
+	SetDeadline(t time.Time) error
+}
+
+// Response carries both the decoded JSON map and the original trimmed JSON line
+// bytes from the native island server, avoiding redundant deep-copy + re-marshal.
+type Response struct {
+	Map     map[string]any
+	RawJSON []byte
+}
+
+// PersistentClientConfig tunes connection reuse, reconnect backoff, and timeouts.
+type PersistentClientConfig struct {
+	// Dial opens a new connection to the target pipe (may block up to its own deadline).
+	Dial func() (PipeConn, error)
+	// PipeKey optionally identifies the current target pipe name (e.g. from env);
+	// when the key changes, any cached connection is closed before dialing.
+	PipeKey func() string
+	// ReadTimeout bounds one write+read round trip on the pipe.
+	ReadTimeout func() time.Duration
+	// RetryDelay is the base delay between retries (exponentially backed off on
+	// consecutive dial failures). Defaults to 120ms when <= 0.
+	RetryDelay time.Duration
+	// MaxBackoff caps exponential dial backoff. Defaults to 500ms when <= 0.
+	MaxBackoff time.Duration
+	// ReaderBufferSize sets the bufio.Reader buffer size (default 64 KiB).
+	ReaderBufferSize int
+}
+
+type inflightStateCall struct {
+	done chan struct{}
+	resp Response
+	err  error
+}
+
+// PersistentClient reuses a single PipeConn and bufio.Reader across requests,
+// performs fast reconnect on stale/broken pipes with exponential dial backoff,
+// and deduplicates concurrent read-only "state" requests in-flight.
+type PersistentClient struct {
+	cfg PersistentClientConfig
+
+	// connMu serializes actual pipe I/O and protects conn/reader/backoff state.
+	connMu          sync.Mutex
+	conn            PipeConn
+	reader          *bufio.Reader
+	connKey         string
+	consecutiveFail int
+
+	// inflightMu coordinates singleflight coalescing for concurrent "state" calls.
+	inflightMu    sync.Mutex
+	inflightState *inflightStateCall
+
+	// statsMu protects counters inspected by unit tests.
+	statsMu sync.Mutex
+	stats   ClientStats
+}
+
+// ClientStats exposes connection reuse and deduplication counters for tests.
+type ClientStats struct {
+	DialCount         int64
+	ReuseCount        int64
+	ReconnectCount    int64
+	CoalescedRequests int64
+}
+
+// NewPersistentClient constructs a PersistentClient with safe defaults.
+func NewPersistentClient(cfg PersistentClientConfig) *PersistentClient {
+	if cfg.RetryDelay <= 0 {
+		cfg.RetryDelay = 120 * time.Millisecond
+	}
+	if cfg.MaxBackoff <= 0 {
+		cfg.MaxBackoff = 500 * time.Millisecond
+	}
+	if cfg.ReaderBufferSize <= 0 {
+		cfg.ReaderBufferSize = 1 << 16
+	}
+	return &PersistentClient{cfg: cfg}
+}
+
+// Stats returns a snapshot of connection and deduplication metrics.
+func (c *PersistentClient) Stats() ClientStats {
+	c.statsMu.Lock()
+	defer c.statsMu.Unlock()
+	return c.stats
+}
+
+// Close closes any currently cached persistent connection.
+func (c *PersistentClient) Close() {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	c.closeConnLocked()
+}
+
+func (c *PersistentClient) closeConnLocked() {
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+		c.reader = nil
+		c.connKey = ""
+	}
+}
+
+func (c *PersistentClient) timeout() time.Duration {
+	if c.cfg.ReadTimeout != nil {
+		if d := c.cfg.ReadTimeout(); d > 0 {
+			return d
+		}
+	}
+	return 8 * time.Second
+}
+
+func (c *PersistentClient) currentPipeKey() string {
+	if c.cfg.PipeKey != nil {
+		return c.cfg.PipeKey()
+	}
+	return ""
+}
+
+func (c *PersistentClient) backoffDelay(round int) time.Duration {
+	c.connMu.Lock()
+	fails := c.consecutiveFail
+	c.connMu.Unlock()
+	shift := round
+	if fails > shift {
+		shift = fails
+	}
+	if shift > 4 {
+		shift = 4
+	}
+	d := c.cfg.RetryDelay << uint(shift)
+	if d > c.cfg.MaxBackoff {
+		d = c.cfg.MaxBackoff
+	}
+	return d
+}
+
+// Do executes one IPC command. Concurrent read-only "state" calls with nil value
+// are coalesced so only one pipe round trip runs at a time. Mutations are never
+// deduplicated and are never replayed once delivered.
+func (c *PersistentClient) Do(command string, value any) (Response, error) {
+	if command == "state" && value == nil {
+		return c.doStateCoalesced()
+	}
+	return c.doWithRetry(command, value)
+}
+
+func (c *PersistentClient) doStateCoalesced() (Response, error) {
+	c.inflightMu.Lock()
+	if call := c.inflightState; call != nil {
+		c.inflightMu.Unlock()
+		c.statsMu.Lock()
+		c.stats.CoalescedRequests++
+		c.statsMu.Unlock()
+		<-call.done
+		if call.err != nil {
+			return Response{}, call.err
+		}
+		// Give secondary coalesced waiters an independent decoded map so callers
+		// can never race on concurrent map mutation, while sharing immutable RawJSON.
+		var cloned map[string]any
+		if len(call.resp.RawJSON) > 0 {
+			_ = json.Unmarshal(call.resp.RawJSON, &cloned)
+		}
+		if cloned == nil {
+			cloned = call.resp.Map
+		}
+		return Response{Map: cloned, RawJSON: call.resp.RawJSON}, nil
+	}
+	call := &inflightStateCall{done: make(chan struct{})}
+	c.inflightState = call
+	c.inflightMu.Unlock()
+
+	resp, err := c.doWithRetry("state", nil)
+
+	call.resp = resp
+	call.err = err
+	close(call.done)
+
+	c.inflightMu.Lock()
+	if c.inflightState == call {
+		c.inflightState = nil
+	}
+	c.inflightMu.Unlock()
+
+	return resp, err
+}
+
+func (c *PersistentClient) doWithRetry(command string, value any) (Response, error) {
+	readonly := command == "state"
+	attempts := 2
+	if readonly {
+		attempts = 4
+	}
+	req := map[string]any{"version": 1, "command": command, "value": value}
+	line, err := json.Marshal(req)
+	if err != nil {
+		return Response{}, err
+	}
+	line = append(line, '\n')
+
+	var last error
+	for round := 0; round < attempts; round++ {
+		if round > 0 {
+			time.Sleep(c.backoffDelay(round - 1))
+		}
+		resp, delivered, reusedStale, err := c.roundTrip(line, readonly)
+		if err == nil {
+			return resp, nil
+		}
+		last = err
+		// If a reused persistent connection failed because the server closed an
+		// idle keep-alive pipe before reading our request, immediately redial
+		// without sleeping so fast reconnect has zero backoff latency.
+		if reusedStale && (!delivered || readonly) {
+			resp2, delivered2, _, err2 := c.roundTrip(line, readonly)
+			if err2 == nil {
+				return resp2, nil
+			}
+			last = err2
+			if delivered2 && !readonly {
+				return Response{}, err2
+			}
+			continue
+		}
+		// A failed write means nothing was delivered: retrying even a mutation is safe.
+		// After delivery only read-only commands may retry.
+		if delivered && !readonly {
+			return Response{}, err
+		}
+	}
+	return Response{}, last
+}
+
+// roundTrip executes a single write+read on the persistent connection (dialing
+// if necessary). reusedStale is true when the failure happened on a previously
+// established connection (e.g. server idle disconnect / broken pipe).
+func (c *PersistentClient) roundTrip(line []byte, readonly bool) (Response, bool, bool, error) {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+
+	targetKey := c.currentPipeKey()
+	if c.conn != nil && c.connKey != targetKey {
+		c.closeConnLocked()
+	}
+
+	reused := false
+	if c.conn == nil {
+		if c.cfg.Dial == nil {
+			return Response{}, false, false, errors.New("pipe dialer not configured")
+		}
+		conn, err := c.cfg.Dial()
+		if err != nil {
+			c.consecutiveFail++
+			return Response{}, false, false, err
+		}
+		c.conn = conn
+		c.reader = bufio.NewReaderSize(conn, c.cfg.ReaderBufferSize)
+		c.connKey = targetKey
+		c.consecutiveFail = 0
+		c.statsMu.Lock()
+		c.stats.DialCount++
+		c.statsMu.Unlock()
+	} else {
+		reused = true
+		c.statsMu.Lock()
+		c.stats.ReuseCount++
+		c.statsMu.Unlock()
+	}
+
+	deadline := time.Now().Add(c.timeout())
+	if err := c.conn.SetDeadline(deadline); err != nil {
+		c.closeConnLocked()
+		if reused {
+			c.recordReconnect()
+		}
+		return Response{}, false, reused, err
+	}
+
+	n, err := c.conn.Write(line)
+	if err != nil {
+		c.closeConnLocked()
+		if reused {
+			c.recordReconnect()
+		}
+		return Response{}, n > 0, reused, err
+	}
+	delivered := true
+
+	raw, err := c.reader.ReadBytes('\n')
+	if err != nil {
+		c.closeConnLocked()
+		if reused {
+			c.recordReconnect()
+		}
+		// On a reused connection, an immediate EOF with 0 bytes read means the
+		// server closed the idle keep-alive pipe before processing this line.
+		staleBeforeProcess := reused && len(raw) == 0 && (errors.Is(err, io.EOF) || readonly)
+		return Response{}, delivered && !staleBeforeProcess, reused, err
+	}
+
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		c.closeConnLocked()
+		return Response{}, delivered, reused, io.ErrUnexpectedEOF
+	}
+	// Make an owned immutable copy of the trimmed JSON line so bufio.Reader
+	// buffer reuse on subsequent reads never aliases RawJSON.
+	rawCopy := make([]byte, len(trimmed))
+	copy(rawCopy, trimmed)
+
+	var out map[string]any
+	if err := json.Unmarshal(rawCopy, &out); err != nil {
+		c.closeConnLocked()
+		return Response{}, delivered, reused, err
+	}
+	c.consecutiveFail = 0
+	return Response{Map: out, RawJSON: rawCopy}, delivered, false, nil
+}
+
+func (c *PersistentClient) recordReconnect() {
+	c.statsMu.Lock()
+	c.stats.ReconnectCount++
+	c.statsMu.Unlock()
+}
+
+// SameSnapshotRaw compares two raw JSON snapshot payloads while ignoring the
+// top-level "renderFrames" counter. In steady-state polling, settings.cpp
+// appends `,"renderFrames":<digits>}` at the end of the JSON object, so this
+// compares raw bytes directly in O(N) with zero allocations and avoids full
+// reflect.DeepEqual traversal. If either payload is empty or cannot be matched
+// cleanly by the raw fast path, it returns (false, false) so the caller can
+// fall back to structural comparison.
+func SameSnapshotRaw(prevRaw, nextRaw []byte) (same bool, ok bool) {
+	if len(prevRaw) == 0 || len(nextRaw) == 0 {
+		return false, false
+	}
+	if bytes.Equal(prevRaw, nextRaw) {
+		return true, true
+	}
+	pHead, pTail, pFound := stripRenderFramesSpan(prevRaw)
+	nHead, nTail, nFound := stripRenderFramesSpan(nextRaw)
+	if !pFound && !nFound {
+		// Neither payload contains "renderFrames" and bytes differed.
+		return false, true
+	}
+	if len(pHead)+len(pTail) != len(nHead)+len(nTail) {
+		return false, true
+	}
+	// Compare (pHead + pTail) == (nHead + nTail) without allocating.
+	if len(pHead) == len(nHead) {
+		return bytes.Equal(pHead, nHead) && bytes.Equal(pTail, nTail), true
+	}
+	return compareConcat(pHead, pTail, nHead, nTail), true
+}
+
+func compareConcat(a1, a2, b1, b2 []byte) bool {
+	if len(a1)+len(a2) != len(b1)+len(b2) {
+		return false
+	}
+	i, j := 0, 0
+	for {
+		var ba, bb byte
+		if i < len(a1) {
+			ba = a1[i]
+		} else if i-len(a1) < len(a2) {
+			ba = a2[i-len(a1)]
+		} else {
+			return j == len(b1)+len(b2)
+		}
+		if j < len(b1) {
+			bb = b1[j]
+		} else {
+			bb = b2[j-len(b1)]
+		}
+		if ba != bb {
+			return false
+		}
+		i++
+		j++
+	}
+}
+
+var renderFramesKeyBytes = []byte(`"renderFrames":`)
+
+// stripRenderFramesSpan finds `"renderFrames":<number>` in a JSON object and
+// returns the prefix and suffix slices omitting that field (and its separator
+// comma) without allocating. Fast-paths the trailing `,"renderFrames":<N>}`
+// produced by C++ settings.cpp appendRenderFrames().
+func stripRenderFramesSpan(raw []byte) (head, tail []byte, found bool) {
+	idx := bytes.LastIndex(raw, renderFramesKeyBytes)
+	if idx < 0 {
+		return raw, nil, false
+	}
+	valStart := idx + len(renderFramesKeyBytes)
+	for valStart < len(raw) && (raw[valStart] == ' ' || raw[valStart] == '\t') {
+		valStart++
+	}
+	valEnd := valStart
+	if valEnd < len(raw) && raw[valEnd] == '-' {
+		valEnd++
+	}
+	digits := 0
+	for valEnd < len(raw) && raw[valEnd] >= '0' && raw[valEnd] <= '9' {
+		valEnd++
+		digits++
+	}
+	// Handle optional fractional/exponent part for JSON numbers.
+	if valEnd < len(raw) && raw[valEnd] == '.' {
+		valEnd++
+		for valEnd < len(raw) && raw[valEnd] >= '0' && raw[valEnd] <= '9' {
+			valEnd++
+		}
+	}
+	if digits == 0 {
+		return raw, nil, false
+	}
+	// Check leading comma (most common: `,"renderFrames":123}`)
+	start := idx
+	end := valEnd
+	if start > 0 && raw[start-1] == ',' {
+		start--
+	} else if end < len(raw) && raw[end] == ',' {
+		end++
+	}
+	return raw[:start], raw[end:], true
+}
+
+// sameSnapshotMap is the pure-Go fallback structural comparison excluding renderFrames.
+func sameSnapshotMap(previous, next map[string]any) bool {
+	if previous == nil || next == nil {
+		return false
+	}
+	visibleLen := func(m map[string]any) int {
+		if _, ok := m["renderFrames"]; ok {
+			return len(m) - 1
+		}
+		return len(m)
+	}
+	if visibleLen(previous) != visibleLen(next) {
+		return false
+	}
+	for key, value := range next {
+		if key == "renderFrames" {
+			continue
+		}
+		old, ok := previous[key]
+		if !ok || !reflect.DeepEqual(old, value) {
+			return false
+		}
+	}
+	return true
+}

@@ -626,8 +626,12 @@ std::optional<ParsedState> parseSessionFile(const std::filesystem::path& path) {
 
 void collectCandidateFiles(const std::filesystem::path& root,
                            AgentKind agent,
-                           std::vector<std::filesystem::path>& out) {
+                           std::vector<std::filesystem::path>& out,
+                           std::vector<IncrementalDirScanner::WatchedDir>* watchedDirs = nullptr) {
     std::error_code ec;
+    if (watchedDirs) {
+        IncrementalDirScanner::recordWatchedDir(*watchedDirs, root);
+    }
     if (root.empty() || !std::filesystem::is_directory(root, ec)) return;
 
     std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> found;
@@ -644,6 +648,9 @@ void collectCandidateFiles(const std::filesystem::path& root,
     };
 
     auto scanDir = [&](const std::filesystem::path& dir, int maxDepth) {
+        if (watchedDirs) {
+            IncrementalDirScanner::recordWatchedDir(*watchedDirs, dir);
+        }
         if (!std::filesystem::is_directory(dir, ec)) return;
         auto opts = std::filesystem::directory_options::skip_permission_denied;
         for (auto it = std::filesystem::recursive_directory_iterator(dir, opts, ec);
@@ -651,6 +658,9 @@ void collectCandidateFiles(const std::filesystem::path& root,
             if (it.depth() > maxDepth) {
                 it.disable_recursion_pending();
                 continue;
+            }
+            if (watchedDirs && it->is_directory(ec) && !ec) {
+                IncrementalDirScanner::recordWatchedDir(*watchedDirs, it->path());
             }
             pushIfMatch(*it);
             if (found.size() >= 512) break;
@@ -1236,7 +1246,7 @@ void AiSessionTracker::setSearchPaths(SearchPaths paths) {
     std::lock_guard lock(mutex_);
     paths_ = std::move(paths);
     customPaths_ = true;
-    fileCache_.clear();
+    searchPathsEpoch_.fetch_add(1, std::memory_order_release);
 }
 
 void AiSessionTracker::setProcessProbe(ProcessProbe probe) {
@@ -1354,12 +1364,6 @@ bool AiSessionTracker::poll(int64_t nowSec) {
     };
 
     std::vector<AiSession> nextSessions;
-    std::unordered_map<std::wstring, CachedFileEntry> nextCache;
-
-    {
-        std::lock_guard lock(mutex_);
-        nextCache = fileCache_;
-    }
 
     auto buildTemplateFromState = [](AgentKind kind,
                                      const std::filesystem::path& file,
@@ -1386,113 +1390,134 @@ bool AiSessionTracker::poll(int64_t nowSec) {
         return tmpl;
     };
 
-    for (const auto& target : targets) {
-        if (!target.enabled) continue;
-
-        // Verification Step 1 (MANDATORY): Real live process check
-        std::vector<RunningProcess> liveProcs;
-        for (const auto& p : processes) {
-            if (processMatchesAgent(p, target.kind)) {
-                liveProcs.push_back(p);
-            }
-        }
-        if (liveProcs.empty()) {
-            continue;
+    {
+        // 轮询线程独占细粒度 pollStateMutex_ 原地维护 fileCache_ 与 dirScanner_，
+        // 彻底消除每 1.5s 在主 mutex_ 内深拷贝整张 fileCache_，且不阻塞 sessions()/respond() 快照读取。
+        std::lock_guard pollLock(pollStateMutex_);
+        const uint64_t targetEpoch = searchPathsEpoch_.load(std::memory_order_acquire);
+        if (appliedSearchPathsEpoch_ != targetEpoch) {
+            fileCache_.clear();
+            dirScanner_.clear();
+            appliedSearchPathsEpoch_ = targetEpoch;
         }
 
-        // Verification Step 2 (MANDATORY): Real fresh session file with strict timestamp + non-terminal status
-        std::vector<std::filesystem::path> files;
-        collectCandidateFiles(target.root, target.kind, files);
+        for (const auto& target : targets) {
+            if (!target.enabled) continue;
 
-        std::set<std::string> seenIds;
-        for (const auto& file : files) {
-            const std::wstring cacheKey = file.wstring();
-            const bool isJsonl = (toLowerAscii(file.extension().string()) == ".jsonl");
-            std::optional<AiSession> cachedTemplate;
-
-            if (isJsonl) {
-                if (nextCache.size() > 256 && !nextCache.contains(cacheKey)) {
-                    nextCache.clear();
-                }
-                auto& entry = nextCache[cacheKey];
-                if (!entry.isJsonl) {
-                    entry = CachedFileEntry{};
-                    entry.isJsonl = true;
-                }
-                const uint64_t prevHits = entry.jsonlCursor.cacheHitCount;
-                auto parsed = updateJsonlTailCursor<CachedParsedState>(
-                    file,
-                    entry.jsonlCursor,
-                    [](std::string_view line,
-                       std::string& inheritedSid,
-                       std::string& inheritedProj,
-                       std::optional<CachedParsedState>& latest) {
-                        consumeJsonlSessionLine(line, inheritedSid, inheritedProj, latest);
-                    },
-                    kMaxSessionFileBytes);
-                if (entry.jsonlCursor.cacheHitCount == prevHits) {
-                    entry.cachedTemplate = buildTemplateFromState(target.kind, file, parsed);
-                }
-                cachedTemplate = entry.cachedTemplate;
-            } else {
-                std::error_code ec;
-                auto mtime = std::filesystem::last_write_time(file, ec);
-                auto fsize = ec ? uintmax_t{0} : std::filesystem::file_size(file, ec);
-
-                bool cacheHit = false;
-                if (!ec) {
-                    if (auto cit = nextCache.find(cacheKey); cit != nextCache.end()) {
-                        if (!cit->second.isJsonl && cit->second.mtime == mtime && cit->second.fileSize == fsize) {
-                            cachedTemplate = cit->second.cachedTemplate;
-                            cacheHit = true;
-                        }
-                    }
-                }
-
-                if (!cacheHit) {
-                    auto parsed = parseSessionFile(file);
-                    cachedTemplate = buildTemplateFromState(target.kind, file, parsed);
-                    if (!ec) {
-                        if (nextCache.size() > 256 && !nextCache.contains(cacheKey)) {
-                            nextCache.clear();
-                        }
-                        CachedFileEntry entry{};
-                        entry.isJsonl = false;
-                        entry.mtime = mtime;
-                        entry.fileSize = fsize;
-                        entry.cachedTemplate = cachedTemplate;
-                        nextCache[cacheKey] = std::move(entry);
-                    }
+            // Verification Step 1 (MANDATORY): Real live process check
+            std::vector<RunningProcess> liveProcs;
+            for (const auto& p : processes) {
+                if (processMatchesAgent(p, target.kind)) {
+                    liveProcs.push_back(p);
                 }
             }
-
-            if (!cachedTemplate) continue;
-            const int64_t effectiveStaleThreshold =
-                (cfgSnapshot.staleThresholdSec != hooks::kDefaultStaleThresholdSec)
-                    ? cfgSnapshot.staleThresholdSec
-                    : cfgSnapshot.activeWindowSec;
-            const int64_t effectiveRetention = std::max<int64_t>(effectiveStaleThreshold, cfgSnapshot.staleRetentionSec);
-            const auto freshness = hooks::evaluateRunningFreshness(
-                cachedTemplate->lastActivitySec, nowSec,
-                effectiveStaleThreshold, effectiveRetention);
-            if (freshness == hooks::FreshnessState::Invalid || freshness == hooks::FreshnessState::Expired) {
+            if (liveProcs.empty()) {
                 continue;
             }
-            if (!seenIds.insert(cachedTemplate->id).second) continue;
 
-            const auto& matchedProc = liveProcs.front();
-            AiSession s = *cachedTemplate;
-            s.pid = matchedProc.pid;
-            s.parentPid = matchedProc.parentPid;
-            s.windowTitle = resolveWindowTitle(matchedProc);
-            if (freshness == hooks::FreshnessState::StaleDegraded && hooks::isRunningLikeStatus(s.status)) {
-                s.status = SessionStatus::Stale;
-                s.stale = true;
-                if (s.lastFeedback.empty()) {
-                    s.lastFeedback = "超过 10 分钟无新事件，请检查终端";
+            // Verification Step 2 (MANDATORY): Real fresh session file with strict timestamp + non-terminal status
+            std::vector<std::filesystem::path> files;
+            dirScanner_.collect(
+                static_cast<int>(target.kind),
+                target.root,
+                nowSec,
+                [&](const std::filesystem::path& scanRoot,
+                    std::vector<std::filesystem::path>& scannedFiles,
+                    std::vector<IncrementalDirScanner::WatchedDir>& watchedDirs) {
+                    collectCandidateFiles(scanRoot, target.kind, scannedFiles, &watchedDirs);
+                },
+                files);
+
+            std::set<std::string> seenIds;
+            for (const auto& file : files) {
+                const std::wstring cacheKey = file.wstring();
+                const bool isJsonl = (toLowerAscii(file.extension().string()) == ".jsonl");
+                std::optional<AiSession> cachedTemplate;
+
+                if (isJsonl) {
+                    if (fileCache_.size() > 256 && !fileCache_.contains(cacheKey)) {
+                        fileCache_.clear();
+                    }
+                    auto& entry = fileCache_[cacheKey];
+                    if (!entry.isJsonl) {
+                        entry = CachedFileEntry{};
+                        entry.isJsonl = true;
+                    }
+                    const uint64_t prevHits = entry.jsonlCursor.cacheHitCount;
+                    auto parsed = updateJsonlTailCursor<CachedParsedState>(
+                        file,
+                        entry.jsonlCursor,
+                        [](std::string_view line,
+                           std::string& inheritedSid,
+                           std::string& inheritedProj,
+                           std::optional<CachedParsedState>& latest) {
+                            consumeJsonlSessionLine(line, inheritedSid, inheritedProj, latest);
+                        },
+                        kMaxSessionFileBytes);
+                    if (entry.jsonlCursor.cacheHitCount == prevHits) {
+                        entry.cachedTemplate = buildTemplateFromState(target.kind, file, parsed);
+                    }
+                    cachedTemplate = entry.cachedTemplate;
+                } else {
+                    std::error_code ec;
+                    auto mtime = std::filesystem::last_write_time(file, ec);
+                    auto fsize = ec ? uintmax_t{0} : std::filesystem::file_size(file, ec);
+
+                    bool cacheHit = false;
+                    if (!ec) {
+                        if (auto cit = fileCache_.find(cacheKey); cit != fileCache_.end()) {
+                            if (!cit->second.isJsonl && cit->second.mtime == mtime && cit->second.fileSize == fsize) {
+                                cachedTemplate = cit->second.cachedTemplate;
+                                cacheHit = true;
+                            }
+                        }
+                    }
+
+                    if (!cacheHit) {
+                        auto parsed = parseSessionFile(file);
+                        cachedTemplate = buildTemplateFromState(target.kind, file, parsed);
+                        if (!ec) {
+                            if (fileCache_.size() > 256 && !fileCache_.contains(cacheKey)) {
+                                fileCache_.clear();
+                            }
+                            CachedFileEntry entry{};
+                            entry.isJsonl = false;
+                            entry.mtime = mtime;
+                            entry.fileSize = fsize;
+                            entry.cachedTemplate = cachedTemplate;
+                            fileCache_[cacheKey] = std::move(entry);
+                        }
+                    }
                 }
+
+                if (!cachedTemplate) continue;
+                const int64_t effectiveStaleThreshold =
+                    (cfgSnapshot.staleThresholdSec != hooks::kDefaultStaleThresholdSec)
+                        ? cfgSnapshot.staleThresholdSec
+                        : cfgSnapshot.activeWindowSec;
+                const int64_t effectiveRetention = std::max<int64_t>(effectiveStaleThreshold, cfgSnapshot.staleRetentionSec);
+                const auto freshness = hooks::evaluateRunningFreshness(
+                    cachedTemplate->lastActivitySec, nowSec,
+                    effectiveStaleThreshold, effectiveRetention);
+                if (freshness == hooks::FreshnessState::Invalid || freshness == hooks::FreshnessState::Expired) {
+                    continue;
+                }
+                if (!seenIds.insert(cachedTemplate->id).second) continue;
+
+                const auto& matchedProc = liveProcs.front();
+                AiSession s = *cachedTemplate;
+                s.pid = matchedProc.pid;
+                s.parentPid = matchedProc.parentPid;
+                s.windowTitle = resolveWindowTitle(matchedProc);
+                if (freshness == hooks::FreshnessState::StaleDegraded && hooks::isRunningLikeStatus(s.status)) {
+                    s.status = SessionStatus::Stale;
+                    s.stale = true;
+                    if (s.lastFeedback.empty()) {
+                        s.lastFeedback = "超过 10 分钟无新事件，请检查终端";
+                    }
+                }
+                nextSessions.push_back(std::move(s));
             }
-            nextSessions.push_back(std::move(s));
         }
     }
 
@@ -1500,7 +1525,6 @@ bool AiSessionTracker::poll(int64_t nowSec) {
     bool changed = false;
     {
         std::lock_guard lock(mutex_);
-        fileCache_ = std::move(nextCache);
         if (!config_.enabled) {
             bool wasNonEmpty = !sessions_.empty();
             sessions_.clear();

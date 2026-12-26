@@ -466,13 +466,49 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 return outWritten > 0;
             });
         };
-        pipe_framing::PipeRequestFrameReader frameReader(pipe_framing::kMaxPipeRequestBytes);
         bool exitRequested = false;
-        const auto deadline = GetTickCount64()+4000;
-        while (frameReader.status() == pipe_framing::FrameStatus::Incomplete && GetTickCount64()<deadline && read(2000)) {
-            const auto status = frameReader.append(std::string_view(buffer, bytes));
-            if (status == pipe_framing::FrameStatus::Incomplete) continue;
-            if (status == pipe_framing::FrameStatus::TooLarge) {
+        bool isFirstRequest = true;
+        std::string leftover;
+        constexpr DWORD kKeepAliveIdleMs = 250;
+        while (WaitForSingleObject(server.stop.value, 0) == WAIT_TIMEOUT && !exitRequested) {
+            pipe_framing::PipeRequestFrameReader frameReader(pipe_framing::kMaxPipeRequestBytes);
+            if (!leftover.empty()) {
+                const auto nlPos = leftover.find('\n');
+                if (nlPos != std::string::npos) {
+                    const std::string_view chunk(leftover.data(), nlPos + 1);
+                    frameReader.append(chunk);
+                    leftover.erase(0, nlPos + 1);
+                } else {
+                    frameReader.append(leftover);
+                    leftover.clear();
+                }
+            }
+            const auto deadline = GetTickCount64() + (isFirstRequest ? 4000ULL : 2000ULL);
+            bool clientDisconnected = false;
+            while (frameReader.status() == pipe_framing::FrameStatus::Incomplete) {
+                if (GetTickCount64() >= deadline) {
+                    clientDisconnected = true;
+                    break;
+                }
+                const DWORD readTimeout = (!isFirstRequest && frameReader.line().empty()) ? kKeepAliveIdleMs : 2000;
+                if (!read(readTimeout)) {
+                    clientDisconnected = true;
+                    break;
+                }
+                const std::string_view chunk(buffer, bytes);
+                const auto nlPos = chunk.find('\n');
+                if (nlPos != std::string_view::npos && nlPos + 1 < chunk.size()) {
+                    frameReader.append(chunk.substr(0, nlPos + 1));
+                    leftover.assign(chunk.data() + nlPos + 1, chunk.size() - (nlPos + 1));
+                } else {
+                    frameReader.append(chunk);
+                }
+            }
+            if (clientDisconnected && frameReader.status() == pipe_framing::FrameStatus::Incomplete) {
+                break;
+            }
+            isFirstRequest = false;
+            if (frameReader.status() == pipe_framing::FrameStatus::TooLarge) {
                 // Drain remaining bytes of an oversized synchronous write (bounded) so the
                 // client can finish WriteFile and read the structured JSON error cleanly.
                 if (!frameReader.sawNewlineWhileOversized()) {
@@ -505,10 +541,13 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 std::fprintf(stderr,"request failed: 0x%08lX %s\n",static_cast<unsigned long>(failure.code()),winrt::to_string(failure.message()).c_str());
                 response = "{\"success\":false,\"message\":\"invalid request field\"}\n";
             } catch (...) { response = "{\"success\":false,\"message\":\"invalid request or storage failure\"}\n"; }
-            if (writeFull(response)) {
-                read(1000);
+            if (!writeFull(response)) {
+                break;
             }
-            break;
+            if (exitRequested) {
+                read(250);
+                break;
+            }
         }
         DisconnectNamedPipe(pipe.value);
         if (exitRequested) {
