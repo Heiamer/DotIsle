@@ -89,11 +89,18 @@ func (a *App) homePage(x, y, w, viewportH float32) {
 		deckTarget = deckPos
 		spring.jump(deckPos, c.Now())
 	}
-	if c.Now().Sub(deckLastInput) >= 160*time.Millisecond && deckTarget != deckSnap(deckTarget) {
+	if deckLastInput.IsZero() {
+		deckLastInput = c.Now()
+	}
+	if !deckDragging && c.Now().Sub(deckLastInput) >= 160*time.Millisecond && deckTarget != deckSnap(deckTarget) {
 		a.deckTo(deckSnap(deckTarget), false)
 	}
-	if deckTarget != deckSnap(deckTarget) {
-		c.After(160*time.Millisecond, a.requestRebuild)
+	if !deckDragging && deckTarget != deckSnap(deckTarget) {
+		ui.OnCleanup(c.After(160*time.Millisecond, func() {
+			if !deckDragging && deckTarget != deckSnap(deckTarget) {
+				a.requestRebuild()
+			}
+		}))
 	}
 	reduced := a.reducedMotion()
 	if deckVel != 0 {
@@ -284,6 +291,7 @@ func (a *App) deckTo(target float64, immediate bool) {
 		deckPos = target
 		deckVel = 0
 		deckSpringIdle = true
+		deckLastInput = time.Time{}
 	} else {
 		deckSpringIdle = false
 	}

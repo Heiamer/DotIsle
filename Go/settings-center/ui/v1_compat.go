@@ -3,6 +3,7 @@ package ui
 import (
 	"reflect"
 	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,11 +13,14 @@ import (
 // Keeping them in a side table avoids adding unexported fields that might interfere
 // with struct literals in tests.
 type v1AppSignals struct {
-	rev       *ui.Signal[uint64]
-	pageSig   *ui.Signal[int]
-	building  bool
-	hasTheme  bool
-	lastTheme ui.Theme
+	rev        *ui.Signal[uint64]
+	pageSig    *ui.Signal[int]
+	building   bool
+	hasTheme   bool
+	lastTheme  ui.Theme
+	routePage  int
+	routeStart time.Time
+	routeAnim  bool
 }
 
 func (a *App) applyTheme(c *ui.Context, th ui.Theme) {
@@ -52,6 +56,33 @@ func ensureScroll(st *ui.ScrollState) *ui.ScrollState {
 		*st = *ui.NewScrollState()
 	}
 	return st
+}
+
+// scrollYOf returns the current vertical scroll offset (or pending ScrollTo
+// target) without subscribing the enclosing ui.Dynamic to maxY layout writes.
+// When the vertical offset itself changes, an effect triggers a rebuild.
+func (a *App) scrollYOf(st *ui.ScrollState) float32 {
+	s := ensureScroll(st)
+	var cur float32
+	ui.Untrack(func() struct{} {
+		if _, ty, ok := s.Target(); ok {
+			cur = ty
+		} else {
+			cur = s.Y()
+		}
+		return struct{}{}
+	})
+	last := cur
+	ui.Effect(func() {
+		y := s.Y()
+		if y != last {
+			last = y
+			if a != nil {
+				a.requestRebuild()
+			}
+		}
+	})
+	return cur
 }
 
 // wrapClick binds an onClick handler to the currently building App so state
@@ -165,4 +196,40 @@ func (a *App) requestAnimFrame() {
 		return
 	}
 	requestAnimFrame(a.requestRebuild)
+}
+
+// routeEntranceProgress drives the subtle upward fade-in when switching pages
+// in content60, surviving top-level ui.Dynamic rebuilds while honoring
+// reduced-motion preferences with zero idle frames once settled.
+func (a *App) routeEntranceProgress(page int, reduced bool) float32 {
+	st := a.signals()
+	now := ui.Current().Now()
+	if !a.contentMounted {
+		st.routePage = page
+		st.routeAnim = false
+		return 1
+	}
+	if st.routePage != page {
+		st.routePage = page
+		if reduced {
+			st.routeAnim = false
+			return 1
+		}
+		st.routeStart = now
+		st.routeAnim = true
+	}
+	if !st.routeAnim {
+		return 1
+	}
+	if reduced {
+		st.routeAnim = false
+		return 1
+	}
+	t := clampF64(float64(now.Sub(st.routeStart))/float64(motionStandard), 0, 1)
+	if t >= 1 {
+		st.routeAnim = false
+		return 1
+	}
+	a.requestAnimFrame()
+	return motionEase(float32(t))
 }

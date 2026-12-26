@@ -564,11 +564,14 @@ func (a *App) content60(t *tokens60, w, h float32) {
 		style.Position(style.Absolute), style.Left(bodyX), style.Top(clipTop), style.Width(bodyW), style.Height(clipHeight),
 		style.Overflow(style.Clip),
 	}
-	if a.contentMounted && !t.reducedMotion && !ui.Current().Preferences().ReduceMotion {
-		// Route A: subtle upward fade-in on page transitions
+	reduced := t.reducedMotion || ui.Current().Preferences().ReduceMotion
+	progress := a.routeEntranceProgress(base, reduced)
+	if progress < 1 {
 		bodyAttrs = append(bodyAttrs,
-			style.Enter(style.Opacity(0), style.Y(8)),
-			ui.Animate(&ui.Transition{Animation: ui.Smooth}),
+			style.X(0),
+			style.Y(8*(1-progress)),
+			style.Scale(.995+.005*progress),
+			ui.LiveOpacity(progress),
 		)
 	}
 	body := ui.Box().Key(route).Style(bodyAttrs...)

@@ -349,7 +349,7 @@ func (a *App) overviewClock(r overviewRect) {
 	a.cardHeader(r, "时钟与日历")
 	now := time.Now()
 	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(time.Second, a.requestRebuild)
+	ui.OnCleanup(c.After(time.Second, a.requestRebuild))
 	Label("24 小时", r.x+r.w-76, r.y+20, 10, s.OnSurfaceVariant, false, 56)
 	Label(now.Format("15:04"), r.x+20, r.y+51, 50, s.OnSurface, true, r.w-40)
 	weekday := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()]
@@ -515,6 +515,7 @@ func (a *App) overviewManager() {
 				// TODO(mygo 1.0): .Height(a.overview.catalogHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				body := ui.Box().Style(style.Width(dw), style.Height(a.overview.catalogHeight), style.NoShrink(true))
 				body.Children(func() {
+					scrollY := a.scrollYOf(catalogScroll)
 					y := float32(22)
 					for _, wide := range []bool{true, false} {
 						title := "方形卡片"
@@ -537,7 +538,7 @@ func (a *App) overviewManager() {
 						ch := ph + 88
 						for i, key := range keys {
 							top := y + float32(i/2)*(ch+14)
-							if top+ch < catalogScroll.Y() || top > catalogScroll.Y()+viewH {
+							if top+ch < scrollY || top > scrollY+viewH {
 								continue
 							}
 							a.overviewCatalogItem(key, 24+float32(i%2)*(cw+12), top, cw, ph)

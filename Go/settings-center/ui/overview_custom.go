@@ -130,10 +130,11 @@ func (a *App) overviewInformation(r overviewRect) {
 		return false
 	}).Children(func() {
 		ui.Box().Style(s.Width(r.w-40), s.Height(contentH), s.NoShrink(true)).Children(func() {
+			scrollY := a.scrollYOf(scroll)
 			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i, key := range keys {
 				top := float32(i/columns) * (tileH + 12)
-				if top+tileH < scroll.Y() || top > scroll.Y()+r.h-70 {
+				if top+tileH < scrollY || top > scrollY+r.h-70 {
 					continue
 				}
 				// TODO(mygo 1.0): .Left(float32(i%columns) * (tileW + 12)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})

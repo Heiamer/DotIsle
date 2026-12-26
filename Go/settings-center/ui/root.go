@@ -201,7 +201,7 @@ type App struct {
 }
 
 // scrollY is the current page's scroll offset (gallery culling).
-func (a *App) scrollY() float32 { return ensureScroll(&a.Scroll[a.centerPage()]).Y() }
+func (a *App) scrollY() float32 { return a.scrollYOf(&a.Scroll[a.centerPage()]) }
 
 // traceEvent appends one debug line when DOTISLE_TRACE_UI is set.
 func traceEvent(format string, args ...any) {
@@ -757,10 +757,13 @@ func (a *App) dismissPageDialogs60() {
 // The main window owns a single settings panel. Generic open requests bring
 // the existing panel back without losing its route, search or scroll position.
 func (a *App) openSettings(tab uint8) {
+	overlayChanged := a.navigationOpen || a.paletteOpen
 	a.navigationOpen, a.paletteOpen = false, false
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings && tab == TabRoot {
-		a.requestRebuild()
+		if overlayChanged {
+			a.requestRebuild()
+		}
 		return
 	}
 	if a.Page != PageSettings {
