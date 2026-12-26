@@ -1,0 +1,258 @@
+#include "ai_session_routing.h"
+#include "host_idle_scheduler.h"
+#include "notification_cache.h"
+#include "render_lifecycle.h"
+#include "settings_merge.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_passed = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* name, const char* detail = "") {
+    if (cond) {
+        ++g_passed;
+        std::printf("[PASS] %s\n", name);
+    } else {
+        ++g_failed;
+        std::fprintf(stderr, "[FAIL] %s%s%s\n", name, detail[0] ? ": " : "", detail);
+    }
+}
+
+struct FakeSecondarySlot {
+    island::render_lifecycle::RenderRecoveryState recovery{
+        island::render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
+};
+
+struct FakeNoticeItem {
+    std::wstring id;
+    std::wstring otp;
+};
+
+void testSecondaryBackoffWakeScheduling() {
+    using namespace island::render_lifecycle;
+    using namespace island::host_idle;
+
+    std::map<std::wstring, std::unique_ptr<FakeSecondarySlot>> slots;
+    auto getter = [](const auto& kv) -> const RenderRecoveryState* {
+        return kv.second ? &kv.second->recovery : nullptr;
+    };
+
+    // 1. 无副屏或均正常时返回 nullopt
+    check(!computeEarliestBackoffWakeMs(slots, 1000, getter).has_value(),
+          "secondary_backoff: empty slots returns nullopt");
+
+    slots[L"MON_A"] = std::make_unique<FakeSecondarySlot>();
+    slots[L"MON_B"] = std::make_unique<FakeSecondarySlot>();
+    slots[L"MON_NULL"] = nullptr;
+    check(!computeEarliestBackoffWakeMs(slots, 1000, getter).has_value(),
+          "secondary_backoff: healthy slots and null slot return nullopt");
+
+    // 2. 多副屏处于不同退避窗口，选取最早到期时间
+    const uint64_t nextA = slots[L"MON_A"]->recovery.recordFailure(1000, kHrDxgiDeviceRemoved); // 1000 + 100 = 1100
+    (void)slots[L"MON_B"]->recovery.recordFailure(1000, kHrDxgiDeviceReset);                    // 1000 + 100 = 1100
+    const uint64_t nextB = slots[L"MON_B"]->recovery.recordFailure(1020, kHrDxgiDeviceReset);   // 1020 + 200 = 1220
+    const auto earliest = computeEarliestBackoffWakeMs(slots, 1050, getter);
+    check(earliest.has_value() && *earliest == nextA && nextA < nextB,
+          "secondary_backoff: selects earliest active backoff deadline across multiple monitors");
+
+    // 3. 与主事件循环 host_idle::computeLoopWaitPlan 联动：主屏空闲 + 副屏退避 -> 武装 WaitableTimer
+    LoopWaitInput waitIn{};
+    waitIn.nowNs = 1'050'000'000LL;
+    const uint64_t waitMs = *earliest - 1050u;
+    waitIn.hasRenderRetry = true;
+    waitIn.renderRetryNs = waitIn.nowNs + static_cast<std::int64_t>(waitMs) * 1'000'000LL;
+    const auto planDuringBackoff = computeLoopWaitPlan(waitIn);
+    check(planDuringBackoff.armWaitableTimer && planDuringBackoff.timerDelayNs == 50'000'000LL &&
+              planDuringBackoff.msgWaitTimeoutMs == kInfiniteWaitMs,
+          "secondary_backoff: arms exact 50ms WaitableTimer when main is idle and secondary is in backoff");
+
+    // 4. 到期后 MON_A 恢复成功，仅剩 MON_B 处于退避；随后 MON_B 也恢复 -> 回到 INFINITE 零轮询
+    slots[L"MON_A"]->recovery.recordSuccess();
+    const auto afterARecovered = computeEarliestBackoffWakeMs(slots, 1120, getter);
+    check(afterARecovered.has_value() && *afterARecovered == nextB,
+          "secondary_backoff: advances to next remaining monitor after first recovers");
+
+    slots[L"MON_B"]->recovery.recordSuccess();
+    const auto afterAllRecovered = computeEarliestBackoffWakeMs(slots, 1250, getter);
+    check(!afterAllRecovered.has_value(),
+          "secondary_backoff: returns nullopt once all secondary monitors recover");
+
+    LoopWaitInput idleIn{};
+    idleIn.nowNs = 1'250'000'000LL;
+    const auto idlePlan = computeLoopWaitPlan(idleIn);
+    check(!idlePlan.armWaitableTimer && idlePlan.msgWaitTimeoutMs == kInfiniteWaitMs,
+          "secondary_backoff: returns to INFINITE sleep once secondary backoff clears");
+}
+
+void testAiSessionActionFeedback() {
+    using namespace island::ai_session::routing;
+
+    // 1. Respond 失败（审批超时/会话过期）：必须发布明确失败反馈
+    {
+        const auto fb = evaluateActionFeedback(
+            ActionFeedbackKind::Respond, "sess-42", false, "审批请求已超时，请回到终端确认");
+        check(fb.shouldPublish && fb.feedbackId == "ai_session:sess-42" &&
+                  fb.message == "审批请求已超时，请回到终端确认" && fb.durationMs == 2600,
+              "ai_feedback: respond failure publishes explicit timeout message");
+    }
+
+    // 2. Respond 失败且底层消息为空：兜底非空中文提示
+    {
+        const auto fb = evaluateActionFeedback(ActionFeedbackKind::Respond, "sess-43", false, "   ");
+        check(fb.shouldPublish && fb.feedbackId == "ai_session:sess-43" && !fb.message.empty(),
+              "ai_feedback: respond failure with empty message falls back to non-empty reason");
+    }
+
+    // 3. Respond 成功：正常发布反馈
+    {
+        const auto fb = evaluateActionFeedback(ActionFeedbackKind::Respond, "sess-44", true, "已批准");
+        check(fb.shouldPublish && fb.feedbackId == "ai_session:sess-44" && fb.message == "已批准",
+              "ai_feedback: respond success publishes confirmation message");
+    }
+
+    // 4. Focus 失败（窗口已关闭/句柄失效）：必须发布失败反馈，杜绝静默吞错
+    {
+        const auto fb = evaluateActionFeedback(
+            ActionFeedbackKind::Focus, "sess-45", false, "目标终端窗口已关闭");
+        check(fb.shouldPublish && fb.feedbackId == "ai_session:sess-45" &&
+                  fb.message == "目标终端窗口已关闭",
+              "ai_feedback: focus failure publishes explicit closed-window reason");
+    }
+
+    // 5. Focus 失败且消息为空：兜底明确中文失败提示
+    {
+        const auto fb = evaluateActionFeedback(ActionFeedbackKind::Focus, "sess-46", false, "");
+        check(fb.shouldPublish && fb.feedbackId == "ai_session:sess-46" && !fb.message.empty(),
+              "ai_feedback: focus failure with empty message falls back to default reason");
+    }
+
+    // 6. Focus 成功：安静切换不弹出冗余提示
+    {
+        const auto fb = evaluateActionFeedback(ActionFeedbackKind::Focus, "sess-47", true, "已切换");
+        check(!fb.shouldPublish, "ai_feedback: focus success stays quiet");
+    }
+}
+
+void testNotificationHonestStatusAndOtpQueue() {
+    using namespace island;
+
+    // 1. Shell Hook 失败时绝不能宣称“已启用任务栏”
+    {
+        const auto msgWpn = buildNotificationStatusMessage(NotificationFallbackMode::WpnDb, false, 5);
+        const auto msgDenied = buildNotificationStatusMessage(NotificationFallbackMode::Denied, false, 1400);
+        const auto msgUnavail = buildNotificationStatusMessage(NotificationFallbackMode::Unavailable, false, 87);
+        check(msgWpn.find(L"已启用任务栏") == std::wstring::npos && msgWpn.find(L"任务栏实时监听") == std::wstring::npos &&
+                  msgWpn.find(L"5") != std::wstring::npos,
+              "notifications_status: WpnDb with shellHookReady=false honestly reports failure and error code");
+        check(msgDenied.find(L"仅启用任务栏") == std::wstring::npos && msgDenied.find(L"1400") != std::wstring::npos,
+              "notifications_status: Denied with shellHookReady=false does not falsely claim taskbar hook");
+        check(msgUnavail.find(L"已启用任务栏") == std::wstring::npos && msgUnavail.find(L"87") != std::wstring::npos,
+              "notifications_status: Unavailable with shellHookReady=false honestly reports hook init failure");
+    }
+
+    // 2. Shell Hook 成功时正常报告已启用任务栏监听
+    {
+        const auto msgWpn = buildNotificationStatusMessage(NotificationFallbackMode::WpnDb, true, 0);
+        const auto msgUnavail = buildNotificationStatusMessage(NotificationFallbackMode::Unavailable, true, 0);
+        check(msgWpn.find(L"任务栏实时监听") != std::wstring::npos &&
+                  msgUnavail.find(L"已启用任务栏") != std::wstring::npos,
+              "notifications_status: shellHookReady=true reports active taskbar listener");
+    }
+
+    // 3. 队满 8 条普通通知时，新验证码通知淘汰最旧普通通知并累计 droppedCount
+    {
+        std::deque<FakeNoticeItem> q;
+        uint64_t dropped = 0;
+        auto isOtp = [](const FakeNoticeItem& item) { return !item.otp.empty(); };
+        for (int i = 0; i < 8; ++i) {
+            const auto out = enqueueNoticeWithOtpPriority(
+                q, FakeNoticeItem{L"normal-" + std::to_wstring(i), L""}, kMaxNotificationQueueSize, dropped, isOtp);
+            check(out == NoticeEnqueueOutcome::Enqueued, "notifications_queue: normal enqueued while under limit");
+        }
+        check(q.size() == 8 && dropped == 0, "notifications_queue: full with 8 normal items and 0 drops");
+
+        // 再来一条普通通知 -> 被丢弃
+        const auto dropNormal = enqueueNoticeWithOtpPriority(
+            q, FakeNoticeItem{L"normal-extra", L""}, kMaxNotificationQueueSize, dropped, isOtp);
+        check(dropNormal == NoticeEnqueueOutcome::DroppedNormalWhenFull && q.size() == 8 && dropped == 1,
+              "notifications_queue: incoming normal notice dropped when queue full");
+
+        // 新来一条验证码通知 -> 淘汰 normal-0，保留验证码
+        const auto otpRes = enqueueNoticeWithOtpPriority(
+            q, FakeNoticeItem{L"otp-1", L"482910"}, kMaxNotificationQueueSize, dropped, isOtp);
+        check(otpRes == NoticeEnqueueOutcome::EvictedNonOtpForOtp && q.size() == 8 && dropped == 2 &&
+                  q.front().id == L"normal-1" && q.back().id == L"otp-1" && q.back().otp == L"482910",
+              "notifications_queue: OTP evicts oldest normal notice when full");
+    }
+
+    // 4. 队列头部已是验证码时，新验证码跳过头部验证码并淘汰最旧非验证码通知
+    {
+        std::deque<FakeNoticeItem> q;
+        uint64_t dropped = 0;
+        auto isOtp = [](const FakeNoticeItem& item) { return !item.otp.empty(); };
+        (void)enqueueNoticeWithOtpPriority(q, FakeNoticeItem{L"otp-head", L"111111"}, 8, dropped, isOtp);
+        for (int i = 0; i < 7; ++i) {
+            (void)enqueueNoticeWithOtpPriority(q, FakeNoticeItem{L"norm-" + std::to_wstring(i), L""}, 8, dropped, isOtp);
+        }
+        const auto res = enqueueNoticeWithOtpPriority(q, FakeNoticeItem{L"otp-new", L"222222"}, 8, dropped, isOtp);
+        check(res == NoticeEnqueueOutcome::EvictedNonOtpForOtp && q.size() == 8 && dropped == 1 &&
+                  q[0].id == L"otp-head" && q[1].id == L"norm-1" && q.back().id == L"otp-new",
+              "notifications_queue: OTP skips existing OTP at front and evicts oldest non-OTP");
+    }
+
+    // 5. 队列全部为验证码时保持有界并累计 droppedCount
+    {
+        std::deque<FakeNoticeItem> q;
+        uint64_t dropped = 0;
+        auto isOtp = [](const FakeNoticeItem& item) { return !item.otp.empty(); };
+        for (int i = 0; i < 8; ++i) {
+            (void)enqueueNoticeWithOtpPriority(q, FakeNoticeItem{L"otp-" + std::to_wstring(i), L"999999"}, 8, dropped, isOtp);
+        }
+        const auto res = enqueueNoticeWithOtpPriority(q, FakeNoticeItem{L"otp-9", L"888888"}, 8, dropped, isOtp);
+        check(res == NoticeEnqueueOutcome::DroppedOtpWhenAllOtp && q.size() == 8 && dropped == 1,
+              "notifications_queue: all-OTP full queue remains bounded and increments droppedCount");
+    }
+}
+
+void testSystemReduceMotionAnimationMerge() {
+    using island::settings_merge::computeEffectiveAnimationEnabled;
+
+    check(computeEffectiveAnimationEnabled(true, false, false),
+          "reduce_motion: Animation=true, userReduce=false, sysReduce=false -> animation enabled");
+    check(!computeEffectiveAnimationEnabled(true, false, true),
+          "reduce_motion: system SPI_GETCLIENTAREAANIMATION=FALSE disables animation without mutating prefs");
+    check(!computeEffectiveAnimationEnabled(true, true, false),
+          "reduce_motion: explicit ReduceMotionEnabled=true disables animation");
+    check(!computeEffectiveAnimationEnabled(true, true, true),
+          "reduce_motion: both user and system reduce motion disable animation");
+    check(!computeEffectiveAnimationEnabled(false, false, false),
+          "reduce_motion: Animation=false stays disabled when system allows animation");
+    check(!computeEffectiveAnimationEnabled(false, false, true),
+          "reduce_motion: Animation=false stays disabled when system reduces motion");
+    check(!computeEffectiveAnimationEnabled(false, true, false),
+          "reduce_motion: Animation=false + userReduce=true stays disabled");
+    check(!computeEffectiveAnimationEnabled(false, true, true),
+          "reduce_motion: all disabled stays disabled");
+}
+
+} // namespace
+
+int main() {
+    testSecondaryBackoffWakeScheduling();
+    testAiSessionActionFeedback();
+    testNotificationHonestStatusAndOtpQueue();
+    testSystemReduceMotionAnimationMerge();
+
+    std::printf("\nSummary: passed=%d failed=%d\n", g_passed, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

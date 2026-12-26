@@ -63,7 +63,7 @@ func (a *App) island20Page(x, y, w float32) float32 {
 		}
 		cursor = a.islandSettingsBody(&a.Palette, x, cursor, w, subMap[subIdx])
 	case 4:
-		cursor = a.islandSettingsBody(&a.Palette, x, cursor, w, 7)
+		cursor = a.musicLayoutEditor(&a.Palette, x, cursor, w)
 	default:
 		// 桌面黄金双栏：左 55% 外观与几何，右 45% 上岛模块与拖拽排序（全部即时生效！）
 		if w >= 780 {

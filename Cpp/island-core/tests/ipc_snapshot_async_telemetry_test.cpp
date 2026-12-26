@@ -90,6 +90,97 @@ void testTimedValueCacheTtlAndInvalidation() {
     cache.invalidate();
     CHECK(!cache.hasValue(), "invalidated cache has no value");
     CHECK(!cache.isFresh(11001), "invalidated cache is not fresh");
+
+    // 边界：时钟回退（nowMs < lastProbeMs）必须视为过期而非返回陈旧缓存
+    CHECK(cache.update(true, 12000), "re-populate at t=12000");
+    CHECK(!cache.isFresh(11999), "clock regression invalidates freshness check");
+
+    // 高频 90ms 轮询模拟：5000ms TTL 窗口内 55 次轮询仅触发 1 次探测（零冗余 stat）
+    TimedValueCache<bool> desktopDllCache(5000);
+    uint64_t simulatedStatCalls = 0;
+    bool diskDllExists = true;
+    auto pollDesktopDll = [&](uint64_t nowMs) -> bool {
+        if (!desktopDllCache.isFresh(nowMs)) {
+            ++simulatedStatCalls;
+            desktopDllCache.update(diskDllExists, nowMs);
+        }
+        return desktopDllCache.hasValue() && desktopDllCache.value();
+    };
+    for (uint64_t t = 1000; t < 6000; t += 90) {
+        CHECK(pollDesktopDll(t), "desktopDllCache returns true within 5000ms TTL");
+    }
+    CHECK(simulatedStatCalls == 1 && desktopDllCache.probeCount() == 1,
+          "5000ms TTL window with 90ms polling executes exactly 1 stat probe");
+
+    // TTL 边界到期（t=6000）且磁盘文件被移除 -> 立即反映真实缺失状态，无假回退
+    diskDllExists = false;
+    CHECK(!pollDesktopDll(6000), "expired desktopDllCache reflects missing dll truthfully");
+    CHECK(simulatedStatCalls == 2 && desktopDllCache.probeCount() == 2,
+          "TTL expiry triggers second stat probe");
+
+    // 模拟 markStateChanged() 显式失效：即使未到 5000ms 也立即重新探测
+    diskDllExists = true;
+    desktopDllCache.invalidate();
+    CHECK(!desktopDllCache.hasValue(), "invalidated desktopDllCache has no value");
+    CHECK(pollDesktopDll(6090), "post-invalidation poll immediately re-probes restored dll");
+    CHECK(simulatedStatCalls == 3 && desktopDllCache.probeCount() == 3,
+          "explicit invalidation triggers immediate re-probe");
+}
+
+void testVersionedCacheGuardHighFreqAndInvalidation() {
+    VersionedCacheGuard<FocusTimersCacheKey> guard;
+    const FocusTimersCacheKey k1{1, 1, L"probe-v1"};
+
+    CHECK(!guard.isValid(), "fresh VersionedCacheGuard is invalid");
+    CHECK(!guard.matches(k1), "fresh guard does not match any key");
+    CHECK(!guard.tryHit(k1), "cold tryHit returns false");
+    CHECK(guard.misses() == 1 && guard.hits() == 0 && guard.rebuilds() == 0,
+          "cold miss recorded before commit");
+
+    guard.commit(k1);
+    CHECK(guard.isValid() && guard.matches(k1), "guard valid and matches committed key");
+    CHECK(guard.rebuilds() == 1, "rebuilds is 1 after first commit");
+
+    // 模拟 90ms 热路径高频连续调用 1000 次：100% 命中且零重复解析
+    uint64_t parseCount = 1;
+    for (int i = 0; i < 1000; ++i) {
+        if (!guard.tryHit(k1)) {
+            ++parseCount;
+            guard.commit(k1);
+        }
+    }
+    CHECK(parseCount == 1, "1000 hot-path calls with unchanged key incur 0 extra parses");
+    CHECK(guard.hits() == 1000 && guard.misses() == 1 && guard.rebuilds() == 1,
+          "guard diagnostics match 1000 hits / 1 miss / 1 rebuild");
+
+    // docRevision 变更触发失效重建
+    const FocusTimersCacheKey k2{2, 1, L"probe-v1"};
+    CHECK(!guard.matches(k2) && !guard.tryHit(k2), "docRevision bump misses cache");
+    guard.commit(k2);
+    CHECK(guard.rebuilds() == 2 && guard.misses() == 2, "docRevision bump commits rebuild #2");
+
+    // runtimeRevision 变更触发失效重建
+    const FocusTimersCacheKey k3{2, 2, L"probe-v1"};
+    CHECK(!guard.tryHit(k3), "runtimeRevision bump misses cache");
+    guard.commit(k3);
+    CHECK(guard.rebuilds() == 3 && guard.misses() == 3, "runtimeRevision bump commits rebuild #3");
+
+    // probeSuffix 变更（含空后缀切换）触发失效重建
+    const FocusTimersCacheKey k4{2, 2, L"probe-v2"};
+    CHECK(!guard.tryHit(k4), "probeSuffix change misses cache");
+    guard.commit(k4);
+    CHECK(guard.rebuilds() == 4, "probeSuffix change commits rebuild #4");
+
+    const FocusTimersCacheKey kEmpty{2, 2, L""};
+    CHECK(!guard.tryHit(kEmpty), "empty probeSuffix differs from non-empty suffix");
+    guard.commit(kEmpty);
+    CHECK(guard.tryHit(kEmpty), "empty probeSuffix hits once committed");
+
+    // 显式失效（含幂等多次 invalidate）
+    guard.invalidate();
+    guard.invalidate();
+    CHECK(!guard.isValid() && !guard.matches(kEmpty), "invalidate clears valid flag");
+    CHECK(!guard.tryHit(kEmpty), "tryHit misses after invalidate");
 }
 
 void testResponseCacheHitAndInvalidation() {
@@ -263,6 +354,7 @@ void testHighConcurrencyStressAndExceptionSafety() {
 int main() {
     testSnapshotCacheTrackerDomains();
     testTimedValueCacheTtlAndInvalidation();
+    testVersionedCacheGuardHighFreqAndInvalidation();
     testResponseCacheHitAndInvalidation();
     testZeroFakeFallbacksInitialState();
     testSlowTelemetryDoesNotBlockCallerAndCoalesces();
