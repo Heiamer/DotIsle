@@ -79,6 +79,20 @@ struct ExportOptions {
   std::size_t maxTotalImageBytes = kMaxTotalClipboardImagesBytes;
 };
 
+// Pure C++23 export option resolver shared by model.cpp and settings.cpp:
+// - includeClipboard defaults to false;
+// - includeClipboardImages defaults to includeClipboard when omitted, and is
+//   always forced false when includeClipboard is false.
+inline ExportOptions resolveExportOptions(
+    std::optional<bool> includeClipboard = std::nullopt,
+    std::optional<bool> includeClipboardImages = std::nullopt) noexcept {
+  ExportOptions opts;
+  opts.includeClipboard = includeClipboard.value_or(false);
+  opts.includeClipboardImages =
+      opts.includeClipboard && includeClipboardImages.value_or(true);
+  return opts;
+}
+
 struct StrippedCategorySummary {
   std::string category;
   std::string labelZh;

@@ -3,6 +3,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <list>
 #include <string>
 #include <unordered_map>
@@ -119,6 +120,85 @@ resolveAppDisplayName(AppDisplayNameCache &cache, const std::wstring &aumid,
     cache.put(aumid, label, nowMs);
   }
   return label;
+}
+
+inline constexpr size_t kMaxNotificationQueueSize = 8;
+
+enum class NotificationFallbackMode {
+  WpnDb,
+  Denied,
+  Unavailable,
+};
+
+// 诚实构建降级通道状态文案：仅在 shellHookReady == true 时才宣称已启用任务栏监听，
+// 失败时明确汇报失败状态与 Win32 错误码。
+[[nodiscard]] inline std::wstring buildNotificationStatusMessage(
+    NotificationFallbackMode mode,
+    bool shellHookReady,
+    uint32_t shellHookErrorCode) {
+  auto formatErr = [shellHookErrorCode]() -> std::wstring {
+    if (shellHookErrorCode == 0) return L"";
+    return L"（错误码 " + std::to_wstring(shellHookErrorCode) + L"）";
+  };
+  switch (mode) {
+    case NotificationFallbackMode::WpnDb:
+      if (shellHookReady) {
+        return L"便携版已启用本地通知库 + 任务栏实时监听";
+      }
+      return L"便携版已启用本地通知库（任务栏监听不可用" +
+             (shellHookErrorCode ? (L"，错误码 " + std::to_wstring(shellHookErrorCode)) : std::wstring{}) +
+             L"）";
+    case NotificationFallbackMode::Denied:
+      if (shellHookReady) {
+        return L"仅启用任务栏消息提醒（Windows 通知未授权）";
+      }
+      return L"Windows 通知未授权且任务栏监听初始化失败" + formatErr();
+    case NotificationFallbackMode::Unavailable:
+      if (shellHookReady) {
+        return L"便携版已启用任务栏与 IM 监听（系统通知中心需 MSIX 安装）";
+      }
+      return L"任务栏监听初始化失败" + formatErr() + L"（系统通知中心需 MSIX 安装）";
+  }
+  return {};
+}
+
+enum class NoticeEnqueueOutcome {
+  Enqueued,
+  EvictedNonOtpForOtp,
+  DroppedNormalWhenFull,
+  DroppedOtpWhenAllOtp,
+};
+
+// 通知队列有界入队策略（纯 C++23）：
+// - 队列未满：正常入队；
+// - 队列已满且新通知含验证码：淘汰队列中最旧的一条非验证码普通通知，确保验证码不被静默丢弃，同时累计 droppedCount；
+// - 队列已满且新通知为普通通知（或队列全为验证码）：丢弃新通知并累计 droppedCount。
+template <typename Item, typename IsOtpFn>
+inline NoticeEnqueueOutcome enqueueNoticeWithOtpPriority(
+    std::deque<Item> &queue,
+    Item &&item,
+    size_t maxSize,
+    uint64_t &droppedCount,
+    IsOtpFn &&isOtp) {
+  const size_t limit = maxSize == 0 ? 1 : maxSize;
+  if (queue.size() < limit) {
+    queue.push_back(std::forward<Item>(item));
+    return NoticeEnqueueOutcome::Enqueued;
+  }
+  if (isOtp(item)) {
+    for (auto it = queue.begin(); it != queue.end(); ++it) {
+      if (!isOtp(*it)) {
+        queue.erase(it);
+        ++droppedCount;
+        queue.push_back(std::forward<Item>(item));
+        return NoticeEnqueueOutcome::EvictedNonOtpForOtp;
+      }
+    }
+    ++droppedCount;
+    return NoticeEnqueueOutcome::DroppedOtpWhenAllOtp;
+  }
+  ++droppedCount;
+  return NoticeEnqueueOutcome::DroppedNormalWhenFull;
 }
 
 } // namespace island
