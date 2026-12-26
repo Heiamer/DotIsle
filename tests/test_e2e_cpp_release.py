@@ -126,6 +126,32 @@ def create_complete_release_assets(
 class E2eCppReleaseAssetsGateTests(unittest.TestCase):
     VERSION = "5.6.4"
 
+    def test_non_object_inventory_fails_even_with_correct_archive_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            create_complete_release_assets(assets, self.VERSION)
+            archive = assets / f"LyricIsland-{self.VERSION}-Portable.zip"
+            with zipfile.ZipFile(archive) as zf:
+                entries = {name: zf.read(name) for name in zf.namelist()}
+            for invalid in (b"null", b"[]", b"false"):
+                with self.subTest(invalid=invalid):
+                    with zipfile.ZipFile(archive, "w") as zf:
+                        for name, data in entries.items():
+                            zf.writestr(name, invalid if name.endswith("/RuntimeFiles.json") else data)
+                    write_sha256_manifests(assets, self.VERSION)
+                    result = e2e_cpp_release.check_assets_gate(assets, self.VERSION)
+                    self.assertFalse(result["ok"])
+                    self.assertTrue(any("RuntimeFiles.json" in msg for msg in result["errors"]))
+
+    def test_ambiguous_manifest_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            create_complete_release_assets(assets, self.VERSION)
+            manifest = assets / f"DotIsle-{self.VERSION}-SHA256.txt"
+            text = manifest.read_text(encoding="utf-8")
+            manifest.write_text(text + text, encoding="utf-8")
+            self.assertFalse(e2e_cpp_release.check_assets_gate(assets, self.VERSION)["ok"])
+
     def test_complete_valid_assets_passes_gate_and_cli(self) -> None:
         with tempfile.TemporaryDirectory(prefix="e2e-assets-ok-") as tmp:
             assets_dir = Path(tmp) / "public-release"
