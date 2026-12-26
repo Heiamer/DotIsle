@@ -93,7 +93,7 @@ func (s *Server) writeDiscovery(data string) error {
 	if err := os.MkdirAll(data, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(data, ".api-endpoint-*")
+	tmp, err := createDiscoveryTemp(data)
 	if err != nil {
 		return err
 	}
@@ -107,13 +107,8 @@ func (s *Server) writeDiscovery(data string) error {
 	if closed != nil {
 		return closed
 	}
-	if err := applyDiscoveryFileACL(tmp.Name()); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), s.discovery); err != nil {
-		return err
-	}
-	return applyDiscoveryFileACL(s.discovery)
+	return os.Rename(tmp.Name(), s.discovery)
+
 }
 
 func (s *Server) Close() {
