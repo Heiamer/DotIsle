@@ -945,6 +945,7 @@ static Object hotkeyReportToJson(const hotkey_engine::HotkeyConfigMap& cfg,
     root.SetNamedValue(L"failedCount", num(static_cast<double>(rep.failedCount)));
     if (!rep.errorCode.empty()) root.SetNamedValue(L"errorCode", str(winrt::to_hstring(rep.errorCode)));
     if (!rep.conflictHotkeyId.empty()) root.SetNamedValue(L"conflictHotkeyId", str(winrt::to_hstring(rep.conflictHotkeyId)));
+    if (!rep.suggestedHotkey.empty()) root.SetNamedValue(L"suggestedHotkey", str(winrt::to_hstring(rep.suggestedHotkey)));
     if (!rep.messageZh.empty()) root.SetNamedValue(L"message", str(winrt::to_hstring(rep.messageZh)));
     Array entries;
     for (const auto& e : rep.entries) {
@@ -955,6 +956,7 @@ static Object hotkeyReportToJson(const hotkey_engine::HotkeyConfigMap& cfg,
         eo.SetNamedValue(L"status", str(winrt::to_hstring(hotkey_engine::registrationStatusString(e.status))));
         eo.SetNamedValue(L"systemError", num(static_cast<double>(e.systemError)));
         eo.SetNamedValue(L"conflictHotkeyId", str(winrt::to_hstring(e.conflictHotkeyId)));
+        if (!e.suggestedHotkey.empty()) eo.SetNamedValue(L"suggestedHotkey", str(winrt::to_hstring(e.suggestedHotkey)));
         eo.SetNamedValue(L"message", str(winrt::to_hstring(e.messageZh)));
         entries.Append(eo);
     }
@@ -1105,11 +1107,26 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             auto v = config.TryLookup(k);
             return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
         };
-        fileShelf.load(directory, FileShelf::clampMaxItems(safeN(L"FileShelfMaxItems", 24.)));
+        auto readIgnoredProcesses = [&](const Object& cfgObj) {
+            std::vector<Text> procs;
+            if (auto pv = cfgObj.TryLookup(L"ClipboardIgnoredProcesses"); pv && pv.ValueType() == JsonValueType::Array) {
+                for (const auto& item : pv.GetArray()) {
+                    if (item.ValueType() == JsonValueType::String) {
+                        procs.push_back(Text(item.GetString()));
+                    }
+                }
+            }
+            return procs;
+        };
+        fileShelf.load(directory,
+            FileShelf::clampMaxItems(safeN(L"FileShelfMaxItems", 24.)),
+            FileShelf::clampTtlHours(safeN(L"FileShelfTtlHours", 0.)),
+            safeB(L"FileShelfAutoClearAfterDrag", false));
         clipboardHistory.load(directory,
             ClipboardHistory::clampMaxItems(safeN(L"ClipboardMaxItems", 50.)),
             ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
-            safeB(L"ClipboardExcludeSensitive", true));
+            safeB(L"ClipboardExcludeSensitive", true),
+            readIgnoredProcesses(config));
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.load(directory, NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
@@ -1533,15 +1550,24 @@ bool Model::reloadSettings(Text* outError) {
             auto v = config.TryLookup(k);
             return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
         };
-        fileShelf.setMaxItems(FileShelf::clampMaxItems(safeNum(config, L"FileShelfMaxItems", 24.)));
+        std::vector<Text> clipIgnored;
+        if (auto pv = config.TryLookup(L"ClipboardIgnoredProcesses"); pv && pv.ValueType() == JsonValueType::Array) {
+            for (const auto& item : pv.GetArray()) {
+                if (item.ValueType() == JsonValueType::String) clipIgnored.push_back(Text(item.GetString()));
+            }
+        }
+        fileShelf.configure(
+            FileShelf::clampMaxItems(safeNum(config, L"FileShelfMaxItems", 24.)),
+            FileShelf::clampTtlHours(safeNum(config, L"FileShelfTtlHours", 0.)),
+            safeB(L"FileShelfAutoClearAfterDrag", false));
         const unsigned clipMaxItems = ClipboardHistory::clampMaxItems(safeNum(config, L"ClipboardMaxItems", 50.));
         const unsigned clipMaxBytes = ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.));
         const bool clipExcludeSensitive = safeB(L"ClipboardExcludeSensitive", true);
         if (!directory.empty()) {
-            clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+            clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored);
             updater.reloadPersistedState();
         } else {
-            clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+            clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored);
         }
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
@@ -1889,8 +1915,15 @@ bool Model::configure(View command,const Object& value) {
         else if (key==L"AutoCompactMaxWidth") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kAutoCompactMaxWidth),L"自适应宽度上限须在 260 和 600 之间");
         else if (key==L"OffsetMilliseconds") require(std::isfinite(data.GetNumber()) && std::abs(data.GetNumber())<=10000,L"偏移量须在 -10000 和 10000 之间");
         else if (key==L"FileShelfMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=FileShelf::kMinItems && data.GetNumber()<=FileShelf::kMaxItems,L"暂存架上限须在 5 和 100 之间");
+        else if (key==L"FileShelfTtlHours") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=FileShelf::kMinTtlHours && data.GetNumber()<=FileShelf::kMaxTtlHours,L"暂存架过期时长须在 0 和 720 小时之间");
         else if (key==L"ClipboardMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItems && data.GetNumber()<=ClipboardHistory::kMaxItems,L"剪贴板条数上限须在 5 和 200 之间");
         else if (key==L"ClipboardMaxItemBytes") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItemBytes && data.GetNumber()<=ClipboardHistory::kMaxItemBytes,L"单条剪贴板大小须在 1024 和 262144 字节之间");
+        else if (key==L"ClipboardIgnoredProcesses") {
+            require(data.ValueType()==JsonValueType::Array && data.GetArray().Size()<=clipboard_core::kMaxIgnoredProcesses,L"剪贴板黑名单进程数量不能超过 64 项");
+            for (const auto& item : data.GetArray()) {
+                require(item.ValueType()==JsonValueType::String && item.GetString().size()<=128,L"剪贴板黑名单进程名无效");
+            }
+        }
         else if (key==L"NotificationInboxMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=NotificationInbox::kMinItems && data.GetNumber()<=NotificationInbox::kMaxItems,L"收件箱上限须在 10 和 200 之间");
         if (!motion) next.SetNamedValue(key,data);
         auto layout = next.GetNamedObject(L"MusicCustomLayout");
@@ -1993,11 +2026,21 @@ bool Model::configure(View command,const Object& value) {
             auto v = config.TryLookup(k);
             return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
         };
-        fileShelf.setMaxItems(FileShelf::clampMaxItems(safeN(L"FileShelfMaxItems", 24.)));
+        std::vector<Text> clipIgnored;
+        if (auto pv = config.TryLookup(L"ClipboardIgnoredProcesses"); pv && pv.ValueType() == JsonValueType::Array) {
+            for (const auto& item : pv.GetArray()) {
+                if (item.ValueType() == JsonValueType::String) clipIgnored.push_back(Text(item.GetString()));
+            }
+        }
+        fileShelf.configure(
+            FileShelf::clampMaxItems(safeN(L"FileShelfMaxItems", 24.)),
+            FileShelf::clampTtlHours(safeN(L"FileShelfTtlHours", 0.)),
+            safeB(L"FileShelfAutoClearAfterDrag", false));
         clipboardHistory.configure(
             ClipboardHistory::clampMaxItems(safeN(L"ClipboardMaxItems", 50.)),
             ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
-            safeB(L"ClipboardExcludeSensitive", true));
+            safeB(L"ClipboardExcludeSensitive", true),
+            clipIgnored);
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
@@ -3290,6 +3333,36 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"message", str(L"已发起拖出"));
         return;
     }
+    if (command == L"shelfCopyToClipboard") {
+        const unsigned copied = fileShelf.copyToClipboard(field(value, L"id"), window);
+        require(copied > 0, L"没有可复制到剪贴板的有效本地文件");
+        response.SetNamedValue(L"copiedCount", num(static_cast<double>(copied)));
+        response.SetNamedValue(L"message", str(L"已将暂存文件写入系统剪贴板（CF_HDROP）"));
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        return;
+    }
+    if (command == L"shelfPruneMissing") {
+        const unsigned removed = fileShelf.pruneMissing();
+        response.SetNamedValue(L"removedCount", num(static_cast<double>(removed)));
+        response.SetNamedValue(L"message", str(removed > 0 ? L"已清理失效暂存条目" : L"未发现失效暂存条目"));
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        if (removed > 0) {
+            publish(false);
+            SetEvent(server.wake.value);
+        }
+        return;
+    }
+    if (command == L"shelfPruneExpired") {
+        const unsigned removed = fileShelf.pruneExpired();
+        response.SetNamedValue(L"removedCount", num(static_cast<double>(removed)));
+        response.SetNamedValue(L"message", str(removed > 0 ? L"已清理过期暂存条目" : L"未发现过期暂存条目"));
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        if (removed > 0) {
+            publish(false);
+            SetEvent(server.wake.value);
+        }
+        return;
+    }
     if (command == L"clipboardCapture") {
         auto en = config.TryLookup(L"ClipboardHistoryEnabled");
         require(en && en.ValueType() == JsonValueType::Boolean && en.GetBoolean(), L"剪贴板历史已关闭");
@@ -3298,17 +3371,50 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             require(sv.ValueType() == JsonValueType::Boolean, L"sensitive 参数类型无效");
             isSens = sv.GetBoolean();
         }
-        auto res = value.HasKey(L"text")
-            ? clipboardHistory.recordText(field(value, L"text"), isSens)
-            : clipboardHistory.captureFromSystemClipboard(window);
+        const Text sourceApp = field(value, L"sourceApp");
+        ClipboardCaptureResult res{};
+        if (auto fv = value.TryLookup(L"files"); fv && fv.ValueType() == JsonValueType::Array) {
+            std::vector<Text> paths;
+            for (const auto& item : fv.GetArray()) {
+                if (item.ValueType() == JsonValueType::String) paths.push_back(Text(item.GetString()));
+            }
+            res = clipboardHistory.recordFiles(paths, sourceApp, isSens);
+        } else if (value.HasKey(L"text")) {
+            res = clipboardHistory.recordText(field(value, L"text"), isSens, sourceApp);
+        } else {
+            res = clipboardHistory.captureFromSystemClipboard(window);
+        }
         response.SetNamedValue(L"captured", flag(res.captured));
         response.SetNamedValue(L"excludedForPrivacy", flag(res.excludedForPrivacy));
         response.SetNamedValue(L"duplicate", flag(res.duplicate));
         if (!res.id.empty()) response.SetNamedValue(L"id", str(res.id));
+        if (!res.kind.empty()) response.SetNamedValue(L"kind", str(res.kind));
         if (!res.reason.empty()) response.SetNamedValue(L"message", str(res.reason));
         response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
         publish(false);
         SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"clipboardSearch") {
+        const Text query = value.HasKey(L"query") ? field(value, L"query") : field(value, L"keyword");
+        const Text kind = field(value, L"kind");
+        bool pinnedOnly = false;
+        if (auto pv = value.TryLookup(L"pinnedOnly"); pv) {
+            require(pv.ValueType() == JsonValueType::Boolean, L"pinnedOnly 参数类型无效");
+            pinnedOnly = pv.GetBoolean();
+        }
+        unsigned limit = 50;
+        if (auto lv = value.TryLookup(L"limit"); lv && lv.ValueType() == JsonValueType::Number && std::isfinite(lv.GetNumber())) {
+            limit = static_cast<unsigned>(std::clamp(std::lround(lv.GetNumber()), 1L, static_cast<long>(ClipboardHistory::kMaxItems)));
+        }
+        unsigned offset = 0;
+        if (auto ov = value.TryLookup(L"offset"); ov && ov.ValueType() == JsonValueType::Number && std::isfinite(ov.GetNumber())) {
+            offset = static_cast<unsigned>(std::max(0L, std::lround(ov.GetNumber())));
+        }
+        auto result = clipboardHistory.search(query, kind, pinnedOnly, limit, offset);
+        response.SetNamedValue(L"search", result);
+        response.SetNamedValue(L"items", result.Lookup(L"items"));
+        response.SetNamedValue(L"totalMatched", result.Lookup(L"totalMatched"));
         return;
     }
     if (command == L"clipboardCopy") {
@@ -4294,6 +4400,47 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         }
         response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
         response.SetNamedValue(L"message", str(replyMsg));
+    } else if (command==L"calendarTestSource") {
+        calendar::CalendarSource src{};
+        src.id = wideToUtf8Model(clean(field(value, L"id"), 64));
+        src.name = wideToUtf8Model(clean(field(value, L"name", L"dry-run"), 80));
+        src.url = wideToUtf8Model(clean(field(value, L"url"), 2048));
+        src.username = wideToUtf8Model(clean(field(value, L"username"), 160));
+        auto kindOpt = calendar::parseSourceKind(wideToUtf8Model(clean(field(value, L"kind", L"ics"), 16)));
+        require(kindOpt.has_value(), L"日历源类型必须为 ics、caldav 或 file");
+        src.kind = *kindOpt;
+
+        std::string secretUtf8 = wideToUtf8Model(field(value, L"secret"));
+        if (secretUtf8.empty() && !src.id.empty() && !directory.empty()) {
+            std::string savedUser;
+            std::string savedSecret;
+            if (calendar::loadCalendarCredentialDpapi(directory, src.id, savedUser, savedSecret)) {
+                if (src.username.empty()) src.username = savedUser;
+                secretUtf8 = std::move(savedSecret);
+            }
+        }
+        auto diag = calendar::testCalendarSourceDryRun(src, secretUtf8, unixNowModel());
+        if (!secretUtf8.empty()) SecureZeroMemory(secretUtf8.data(), secretUtf8.size());
+
+        Array stagesArr;
+        for (const auto& st : diag.stages) {
+            Object so;
+            so.SetNamedValue(L"stage", str(utf8ToWideModel(st.stage)));
+            so.SetNamedValue(L"ok", flag(st.ok));
+            so.SetNamedValue(L"code", str(utf8ToWideModel(st.code)));
+            so.SetNamedValue(L"detail", str(utf8ToWideModel(st.detail)));
+            so.SetNamedValue(L"latencyMs", num(static_cast<double>(st.latencyMs)));
+            stagesArr.Append(so);
+        }
+        response.SetNamedValue(L"ok", flag(diag.ok));
+        response.SetNamedValue(L"stage", str(utf8ToWideModel(diag.stage)));
+        response.SetNamedValue(L"code", str(utf8ToWideModel(diag.code)));
+        response.SetNamedValue(L"message", str(utf8ToWideModel(diag.message)));
+        response.SetNamedValue(L"remediation", str(utf8ToWideModel(diag.remediation)));
+        response.SetNamedValue(L"httpStatus", num(static_cast<double>(diag.httpStatus)));
+        response.SetNamedValue(L"eventCount", num(static_cast<double>(diag.eventCount)));
+        response.SetNamedValue(L"totalLatencyMs", num(static_cast<double>(diag.totalLatencyMs)));
+        response.SetNamedValue(L"stages", stagesArr);
     } else if (command==L"calendarConfigure" || command==L"calendarRefresh" ||
                command==L"calendarSourceAdd" || command==L"calendarSourceRemove") {
         std::wstring replyMsg = L"已更新日历同步配置";
@@ -5093,6 +5240,70 @@ void Model::input() {
                         SetEvent(server.wake.value);
                     } catch (const wchar_t* message) { error = message; }
                       catch (...) {}
+                }
+            }
+            else if (event.command==L"shelfDragCompleted") {
+                if (!event.id.empty()) {
+                    try {
+                        if (fileShelf.onDragCompleted({event.id}, DROPEFFECT_COPY) > 0) {
+                            if (fileShelf.items().empty() && !shelfDragHover && selected == L"shelf:main") {
+                                selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                            }
+                            publish(true);
+                            SetEvent(server.wake.value);
+                        }
+                    } catch (...) {}
+                }
+            }
+            else if (event.command==L"hotkeyWorkflow") {
+                if (event.id == L"openClipboard") {
+                    auto en = config.TryLookup(L"ClipboardHistoryEnabled");
+                    if (en && en.ValueType() == JsonValueType::Boolean && en.GetBoolean() && !clipboardHistory.items().empty()) {
+                        selected = L"clipboard:main";
+                        enabled = true;
+                        publish(true);
+                        SetEvent(server.wake.value);
+                    }
+                } else if (event.id == L"openFileShelf") {
+                    auto en = config.TryLookup(L"FileShelfEnabled");
+                    if (!en || en.ValueType() != JsonValueType::Boolean || en.GetBoolean()) {
+                        selected = L"shelf:main";
+                        enabled = true;
+                        publish(true);
+                        SetEvent(server.wake.value);
+                    }
+                } else if (event.id == L"approveAiSession" || event.id == L"rejectAiSession") {
+                    const std::string actionName = (event.id == L"approveAiSession") ? "approve" : "reject";
+                    for (const auto& sess : aiSessions.sessions()) {
+                        if (sess.status == ai_session::SessionStatus::WaitingApproval) {
+                            auto res = aiSessions.respond(sess.id, actionName, "", 0, sess.pendingToken);
+                            if (res.ok) {
+                                publish(false);
+                                SetEvent(server.wake.value);
+                            }
+                            break;
+                        }
+                    }
+                } else if (event.id == L"toggleFocusTimer") {
+                    try {
+                        if (focus.timers.items.Size() > 0) {
+                            auto first = focus.timers.items.GetObjectAt(0);
+                            Object req;
+                            req.SetNamedValue(L"id", str(field(first, L"id")));
+                            req.SetNamedValue(L"action", str(first.GetNamedBoolean(L"running", false) ? L"pause" : L"resume"));
+                            Object dummyResp;
+                            focus.operate(L"timerAction", req, dummyResp);
+                            publish(true);
+                            SetEvent(server.wake.value);
+                        }
+                    } catch (...) {}
+                } else if (event.id == L"joinActiveMeeting") {
+                    auto calCfg = calendarConfigFromJson(config);
+                    auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
+                    if (activeCal && !activeCal->meetingUrl.empty() && calendar::validateCalendarUrl(activeCal->meetingUrl)) {
+                        auto urlW = utf8ToWideModel(activeCal->meetingUrl);
+                        ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
                 }
             }
             else if (event.command==L"clipboardUpdate") {

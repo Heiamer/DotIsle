@@ -389,6 +389,10 @@ unsigned FileShelf::clampMaxItems(double raw) {
     return static_cast<unsigned>(std::clamp(std::round(raw), static_cast<double>(kMinItems), static_cast<double>(kMaxItems)));
 }
 
+unsigned FileShelf::clampTtlHours(double raw) {
+    return file_shelf_core::clampTtlHours(raw);
+}
+
 ShelfValidationResult FileShelf::validateLocalPath(View rawPath) {
     Text trimmed = trimWhitespace(rawPath);
     if (trimmed.empty()) {
@@ -448,8 +452,10 @@ bool FileShelf::isDangerousExecutableExtension(View path) {
     return kBlockedExtensions.contains(ext);
 }
 
-void FileShelf::load(const Path& directory, unsigned maxItems) {
+void FileShelf::load(const Path& directory, unsigned maxItems, unsigned ttlHoursVal, bool autoClearDrag) {
     maxEntries = clampMaxItems(maxItems);
+    ttlHoursValue = clampTtlHours(ttlHoursVal);
+    autoClearDragEnabled = autoClearDrag;
     entries.clear();
     storeError.clear();
     storagePath = directory.empty() ? Path{} : (directory / L"file_shelf.json");
@@ -491,6 +497,9 @@ void FileShelf::load(const Path& directory, unsigned maxItems) {
             if (entries.size() >= maxEntries) break;
         }
         refreshAvailability();
+        if (ttlHoursValue > 0) {
+            pruneExpired();
+        }
     } catch (...) {
         entries.clear();
         storeError = L"file_shelf.json 读取失败，原文件已保留";
@@ -504,6 +513,23 @@ void FileShelf::setMaxItems(unsigned maxItems) {
         if (storeError.empty()) {
             try { persist(); } catch (...) {}
         }
+    }
+}
+
+void FileShelf::configure(unsigned maxItems, unsigned ttlHoursVal, bool autoClearDrag) {
+    maxEntries = clampMaxItems(maxItems);
+    ttlHoursValue = clampTtlHours(ttlHoursVal);
+    autoClearDragEnabled = autoClearDrag;
+    bool changed = false;
+    if (entries.size() > maxEntries) {
+        entries.resize(maxEntries);
+        changed = true;
+    }
+    if (ttlHoursValue > 0 && storeError.empty()) {
+        if (pruneExpired() > 0) changed = false; // pruneExpired already persisted
+    }
+    if (changed && storeError.empty()) {
+        try { persist(); } catch (...) {}
     }
 }
 
@@ -596,6 +622,89 @@ void FileShelf::refreshAvailability() {
             }
         }
     }
+}
+
+unsigned FileShelf::pruneExpired(int64_t nowSec) {
+    require(storeError.empty(), L"暂存架数据异常，原文件已保留");
+    if (ttlHoursValue == 0) return 0;
+    const int64_t effectiveNow = nowSec > 0 ? nowSec : nowEpoch();
+    const size_t before = entries.size();
+    std::erase_if(entries, [&](const ShelfItem& item) {
+        return file_shelf_core::isItemExpired(item.addedAtEpoch, effectiveNow, ttlHoursValue);
+    });
+    const unsigned removed = static_cast<unsigned>(before - entries.size());
+    if (removed > 0) {
+        persist();
+    }
+    return removed;
+}
+
+unsigned FileShelf::pruneMissing() {
+    require(storeError.empty(), L"暂存架数据异常，原文件已保留");
+    refreshAvailability();
+    const size_t before = entries.size();
+    std::erase_if(entries, [](const ShelfItem& item) { return item.missing; });
+    const unsigned removed = static_cast<unsigned>(before - entries.size());
+    if (removed > 0) {
+        persist();
+    }
+    return removed;
+}
+
+unsigned FileShelf::copyToClipboard(View id, HWND owner) const {
+    auto paths = collectDraggablePaths(id);
+    if (paths.empty()) return 0;
+    HGLOBAL hMem = buildHDropGlobal(paths);
+    if (!hMem) return 0;
+
+    // Win32 EmptyClipboard() requires a non-null clipboard owner HWND; otherwise SetClipboardData() fails.
+    HWND tempOwner = nullptr;
+    HWND effectiveOwner = owner;
+    if (!effectiveOwner) {
+        tempOwner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+        effectiveOwner = tempOwner;
+    }
+    struct ScopedTempOwner {
+        HWND hwnd = nullptr;
+        ~ScopedTempOwner() { if (hwnd) DestroyWindow(hwnd); }
+    } tempGuard{tempOwner};
+
+    bool opened = false;
+    for (int i = 0; i < 3 && !opened; ++i) {
+        opened = OpenClipboard(effectiveOwner) != FALSE;
+        if (!opened) Sleep(10);
+    }
+    if (!opened) {
+        GlobalFree(hMem);
+        return 0;
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_HDROP, hMem)) {
+        CloseClipboard();
+        GlobalFree(hMem);
+        return 0;
+    }
+    CloseClipboard();
+    return static_cast<unsigned>(paths.size());
+}
+
+unsigned FileShelf::onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect) {
+    if (!autoClearDragEnabled || dropEffect == DROPEFFECT_NONE || draggedPaths.empty() || !storeError.empty()) {
+        return 0;
+    }
+    std::set<Text> draggedLower;
+    for (const auto& p : draggedPaths) {
+        draggedLower.insert(toLowerAscii(p));
+    }
+    const size_t before = entries.size();
+    std::erase_if(entries, [&](const ShelfItem& item) {
+        return draggedLower.contains(toLowerAscii(item.path));
+    });
+    const unsigned removed = static_cast<unsigned>(before - entries.size());
+    if (removed > 0) {
+        persist();
+    }
+    return removed;
 }
 
 void FileShelf::openItem(View id) {
@@ -708,6 +817,13 @@ Object FileShelf::snapshot() const {
     out.SetNamedValue(L"items", listJson());
     out.SetNamedValue(L"count", num(static_cast<double>(entries.size())));
     out.SetNamedValue(L"maxItems", num(static_cast<double>(maxEntries)));
+    out.SetNamedValue(L"ttlHours", num(static_cast<double>(ttlHoursValue)));
+    out.SetNamedValue(L"autoClearAfterDrag", flag(autoClearDragEnabled));
+    unsigned missingCount = 0;
+    for (const auto& item : entries) {
+        if (item.missing) ++missingCount;
+    }
+    out.SetNamedValue(L"missingCount", num(static_cast<double>(missingCount)));
     out.SetNamedValue(L"error", storeError.empty() ? nil() : str(storeError));
     return out;
 }

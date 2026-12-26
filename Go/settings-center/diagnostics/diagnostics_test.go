@@ -217,3 +217,34 @@ func TestRedactionAndBundleExportJSONAndZIP(t *testing.T) {
 		t.Fatalf("written bundle file missing: %v", err)
 	}
 }
+
+func TestExtendedRedactionPatterns(t *testing.T) {
+	sample := strings.Join([]string{
+		"caldav=https://alice:SuperPass123!@cal.example.com/dav?token=tok_abc987&sig=deadbeef99",
+		"jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+		"path=/home/alice_dev/secrets/config.json",
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretBody12345\n-----END RSA PRIVATE KEY-----",
+	}, "\n")
+
+	redacted := RedactText(sample, 4096)
+	for _, secret := range []string{
+		"SuperPass123!",
+		"tok_abc987",
+		"deadbeef99",
+		"SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+		"alice_dev",
+		"MIIEpAIBAAKCAQEAsecretBody12345",
+	} {
+		if strings.Contains(redacted, secret) {
+			t.Fatalf("extended secret %q leaked after redaction:\n%s", secret, redacted)
+		}
+	}
+	for _, marker := range []string{"[REDACTED_PRIVATE_KEY]", "[REDACTED_JWT]", "https://[REDACTED]:[REDACTED]@cal.example.com/dav?token=[REDACTED]&sig=[REDACTED]", "/home/[REDACTED]/secrets/config.json"} {
+		if !strings.Contains(redacted, marker) {
+			t.Fatalf("expected redaction marker %q in:\n%s", marker, redacted)
+		}
+	}
+	if !IsSensitiveKey("caldavPass") || !IsSensitiveKey("client_secret") || !IsSensitiveKey("passphrase") {
+		t.Fatal("expected new sensitive key names to be detected")
+	}
+}

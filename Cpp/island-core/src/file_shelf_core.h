@@ -1,0 +1,136 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace island::file_shelf_core {
+
+inline constexpr unsigned kMinTtlHours = 0;   // 0 = disabled (never expire)
+inline constexpr unsigned kMaxTtlHours = 720; // 30 days
+inline constexpr unsigned kDefaultTtlHours = 0;
+
+inline unsigned clampTtlHours(double raw) noexcept {
+    if (!std::isfinite(raw)) return kDefaultTtlHours;
+    return static_cast<unsigned>(std::clamp(
+        std::round(raw),
+        static_cast<double>(kMinTtlHours),
+        static_cast<double>(kMaxTtlHours)));
+}
+
+// Strict real-timestamp TTL check. Never fabricates timestamps:
+// - ttlHours == 0 disables expiration;
+// - addedAtEpoch <= 0 or nowEpoch <= 0 is never treated as expired.
+inline bool isItemExpired(int64_t addedAtEpoch, int64_t nowEpoch, unsigned ttlHours) noexcept {
+    if (ttlHours == 0u || addedAtEpoch <= 0 || nowEpoch <= 0) {
+        return false;
+    }
+    if (nowEpoch < addedAtEpoch) {
+        return false;
+    }
+    const int64_t ttlSeconds = static_cast<int64_t>(ttlHours) * 3600LL;
+    return (nowEpoch - addedAtEpoch) >= ttlSeconds;
+}
+
+struct ShelfMeta {
+    std::string id;
+    int64_t addedAtEpoch = 0;
+    bool missing = false;
+};
+
+inline std::vector<std::string> collectExpiredIds(
+    const std::vector<ShelfMeta>& items,
+    int64_t nowEpoch,
+    unsigned ttlHours) {
+    std::vector<std::string> expired;
+    if (ttlHours == 0u || nowEpoch <= 0) return expired;
+    for (const auto& item : items) {
+        if (isItemExpired(item.addedAtEpoch, nowEpoch, ttlHours)) {
+            expired.push_back(item.id);
+        }
+    }
+    return expired;
+}
+
+inline std::vector<std::string> collectMissingIds(const std::vector<ShelfMeta>& items) {
+    std::vector<std::string> missing;
+    for (const auto& item : items) {
+        if (item.missing) {
+            missing.push_back(item.id);
+        }
+    }
+    return missing;
+}
+
+// Cross-platform Win32 DROPFILES binary serializer (20-byte header + UTF-16LE double-NUL list).
+inline constexpr size_t kDropFilesHeaderBytes = 20u;
+
+inline std::vector<uint8_t> buildHDropPayloadBytes(const std::vector<std::u16string>& paths) {
+    if (paths.empty()) return {};
+    size_t totalChars = 1u; // Final terminating NUL
+    for (const auto& p : paths) {
+        if (p.empty()) continue;
+        totalChars += p.size() + 1u;
+    }
+    if (totalChars <= 1u) return {};
+
+    std::vector<uint8_t> buf(kDropFilesHeaderBytes + totalChars * 2u, 0u);
+    // pFiles = 20 (little-endian uint32)
+    buf[0] = static_cast<uint8_t>(kDropFilesHeaderBytes);
+    // fWide = 1 (little-endian uint32 at offset 16)
+    buf[16] = 1u;
+
+    size_t off = kDropFilesHeaderBytes;
+    for (const auto& p : paths) {
+        if (p.empty()) continue;
+        for (char16_t ch : p) {
+            buf[off++] = static_cast<uint8_t>(ch & 0xFFu);
+            buf[off++] = static_cast<uint8_t>((ch >> 8u) & 0xFFu);
+        }
+        buf[off++] = 0u;
+        buf[off++] = 0u;
+    }
+    // Final double-NUL already zero-initialized
+    return buf;
+}
+
+inline bool parseHDropPayloadBytes(
+    const uint8_t* data,
+    size_t size,
+    std::vector<std::u16string>& outPaths) {
+    outPaths.clear();
+    if (!data || size < kDropFilesHeaderBytes + 2u) return false;
+    const uint32_t pFiles =
+        static_cast<uint32_t>(data[0]) |
+        (static_cast<uint32_t>(data[1]) << 8u) |
+        (static_cast<uint32_t>(data[2]) << 16u) |
+        (static_cast<uint32_t>(data[3]) << 24u);
+    const uint32_t fWide =
+        static_cast<uint32_t>(data[16]) |
+        (static_cast<uint32_t>(data[17]) << 8u) |
+        (static_cast<uint32_t>(data[18]) << 16u) |
+        (static_cast<uint32_t>(data[19]) << 24u);
+    if (pFiles < kDropFilesHeaderBytes || pFiles >= size || fWide == 0u) return false;
+    if (((size - pFiles) % 2u) != 0u) return false;
+
+    size_t off = pFiles;
+    while (off + 2u <= size) {
+        std::u16string current;
+        while (off + 2u <= size) {
+            const char16_t ch = static_cast<char16_t>(
+                static_cast<uint16_t>(data[off]) |
+                (static_cast<uint16_t>(data[off + 1]) << 8u));
+            off += 2u;
+            if (ch == 0) break;
+            current.push_back(ch);
+        }
+        if (current.empty()) break;
+        outPaths.push_back(std::move(current));
+    }
+    return !outPaths.empty();
+}
+
+} // namespace island::file_shelf_core

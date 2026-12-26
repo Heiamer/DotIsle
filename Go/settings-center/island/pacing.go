@@ -1,6 +1,31 @@
 package island
 
-import "time"
+import (
+	"time"
+)
+
+// Parsed snapshots are immutable. Only the unused render counter is excluded;
+// lyrics, commands, errors, settings and pending navigation always participate.
+func sameSnapshot(previous, next map[string]any) bool {
+	return sameSnapshotMap(previous, next)
+}
+
+func pollInterval(state map[string]any) time.Duration {
+	if state["foregroundFullscreen"] == true {
+		return 500 * time.Millisecond
+	}
+	if playing, _ := state["isPlaying"].(bool); playing {
+		return 90 * time.Millisecond
+	}
+	if timers, ok := state["timers"].([]any); ok {
+		for _, raw := range timers {
+			if item, ok := raw.(map[string]any); ok && item["running"] == true {
+				return 150 * time.Millisecond
+			}
+		}
+	}
+	return 600 * time.Millisecond
+}
 
 // PumpContext describes whether any active consumer needs high-frequency
 // state updates from the native island pipe.
