@@ -550,8 +550,13 @@ void testWindowsModelIpcParityAndDockSync() {
                 payload.SetNamedValue(L"key", str(key));
                 payload.SetNamedValue(L"value", num(val));
                 Object resp;
-                model.dispatch(L"update", payload, resp);
-                CHECK(resp.GetNamedBoolean(L"success", !wantSuccess) == wantSuccess);
+                bool ok = true;
+                try {
+                    model.dispatch(L"update", payload, resp);
+                } catch (...) {
+                    ok = false;
+                }
+                CHECK(ok == wantSuccess);
             };
             expectUpdate(L"CompactWidth", 180.0, true);
             expectUpdate(L"CompactWidth", 420.0, true);
