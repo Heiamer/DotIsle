@@ -415,3 +415,28 @@ func TestLinkageRulesParityWithCppModelConfigure(t *testing.T) {
 		t.Fatalf("ImAggregator numeric bounds not clamped: dedupe=%v maxConv=%v", im["dedupeWindowSeconds"], im["maxConversations"])
 	}
 }
+
+func TestDualStoreRejectsExternalPreferenceDamageBeforeEitherWrite(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveSyncedDualStore(dir, Default(), CoreDefaultsMap()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "settings.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pref := filepath.Join(dir, "preferences.json")
+	if err := os.WriteFile(pref, []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := ApplyPartialSettingUpdate(CoreDefaultsMap(), "CompactWidth", 320.0)
+	if err := SaveSyncedDualStore(dir, Default(), next); err == nil {
+		t.Fatal("accepted corrupt preferences")
+	}
+	for name, want := range map[string]string{path: string(before), pref: "null"} {
+		if got, err := os.ReadFile(name); err != nil || string(got) != want {
+			t.Fatalf("overwrote %s: %v", name, err)
+		}
+	}
+}

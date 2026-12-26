@@ -878,14 +878,16 @@ func (a *App) reloadProtectedPrefs() error {
 // mirrorSettingToPreferences mirrors a C++-acknowledged setting change into
 // in-memory Preferences and preferences.json without touching settings.json.
 func (a *App) mirrorSettingToPreferences(key string, value any) {
-	updated := prefs.ApplyPartialSettingUpdate(a.settings(), key, value)
-	synced := prefs.SyncSettingsToPreferences(updated, a.Prefs)
+	synced, shared := prefs.MirrorAcknowledgedSetting(key, value, a.Prefs)
+	if !shared {
+		return
+	}
 	a.Prefs = synced
 	if a.Data == "" || a.PrefsReadOnly {
 		return
 	}
 	prefsPath, _, _ := prefs.Paths(a.Data)
-	if err := prefs.Save(prefsPath, &synced); err != nil {
+	if err := prefs.SavePreferenceMirror(prefsPath, &synced); err != nil {
 		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_MIRROR_SAVE_FAILED", err.Error(), "pushNative")
 	}
 	a.SyncPrefsDiagnostics()
