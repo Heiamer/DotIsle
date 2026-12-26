@@ -80,7 +80,8 @@ std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
 }
 
 std::shared_ptr<Artwork> downloadTrustedNeteaseCoverWithSession(HINTERNET sharedSession, std::wstring_view url) {
-    if (!isTrustedNeteaseCoverUrl(url)) return {};
+    auto safeUrl = normalizeTrustedNeteaseCoverUrl(url);
+    if (!safeUrl) return {};
     URL_COMPONENTSW parts{};
     parts.dwStructSize = sizeof(parts);
     wchar_t hostBuf[256]{};
@@ -89,8 +90,8 @@ std::shared_ptr<Artwork> downloadTrustedNeteaseCoverWithSession(HINTERNET shared
     parts.dwHostNameLength = ARRAYSIZE(hostBuf);
     parts.lpszUrlPath = pathBuf;
     parts.dwUrlPathLength = ARRAYSIZE(pathBuf);
-    if (!WinHttpCrackUrl(url.data(), static_cast<DWORD>(url.size()), 0, &parts)) return {};
-    if (parts.nScheme != INTERNET_SCHEME_HTTPS && parts.nScheme != INTERNET_SCHEME_HTTP) return {};
+    if (!WinHttpCrackUrl(safeUrl->c_str(), static_cast<DWORD>(safeUrl->size()), 0, &parts)) return {};
+    if (parts.nScheme != INTERNET_SCHEME_HTTPS || parts.nPort != INTERNET_DEFAULT_HTTPS_PORT) return {};
 
     std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
     std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
@@ -105,14 +106,13 @@ std::shared_ptr<Artwork> downloadTrustedNeteaseCoverWithSession(HINTERNET shared
         WinHttpSetTimeouts(localSession.get(), 800, 800, 1000, 1500);
         session = localSession.get();
     }
-    UniqueWinHttp conn(WinHttpConnect(session, host.c_str(), parts.nPort, 0));
+    UniqueWinHttp conn(WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
     if (!conn) return {};
-    DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
     UniqueWinHttp req(WinHttpOpenRequest(conn.get(), L"GET", path.c_str(), nullptr,
-                                         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+                                         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
     if (!req) return {};
     DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
+    if (!WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect))) return {};
     if (!WinHttpSendRequest(req.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr)) return {};
     DWORD status = 0, stSize = sizeof(status);

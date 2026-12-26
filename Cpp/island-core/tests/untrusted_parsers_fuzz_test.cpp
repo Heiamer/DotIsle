@@ -1,25 +1,34 @@
 // DotIsle 非受信任解析器边界单元测试与确定性 Fuzz / 畸形输入测试套件。
 // 覆盖：Zlib Inflate / KRC / QRC 解压解密、TTML、LRC/QRC/KRC/YRC、ICS、AI Quota 响应、
-// 更新器 Manifest、严格 JSON / UTF-8 边界。
+// 更新器 Manifest、严格 JSON / UTF-8 边界、Named Pipe 帧解析、AI 会话 JSONL 尾部游标、
+// 通知文本与 XML 提取、微信 4 会话/协议解析。
 // 纯 C++23，支持 Linux GCC ASan/UBSan、MinGW 交叉编译检查与 Windows MSVC Release/ASan CTest。
 
 #include "ai_quota_parse.h"
+#include "ai_session_jsonl_tail.h"
 #include "apple_ttml_parse.h"
 #include "calendar_duration.h"
 #include "calendar_sync.h"
 #include "config_backup.h"
+#include "notification_text.h"
 #include "online_lyrics_codec.h"
 #include "online_lyrics_parse.h"
+#include "pipe_framing.h"
 #include "settings_merge.h"
 #include "updater_manifest_parse.h"
+#include "wechat4_logic.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -548,6 +557,516 @@ void testStrictJsonAndUtf8BoundariesFuzz() {
     std::printf("[PASS] testStrictJsonAndUtf8BoundariesFuzz\n");
 }
 
+std::wstring makeRandomWide(DeterministicRng& rng, size_t maxLen) {
+    static constexpr wchar_t kInteresting[] = {
+        L'\0', L'\r', L'\n', L'\t', L' ', L'[', L']', L'<', L'>', L'&', L';', L'"', L'\'', L'/', L'\\', L':',
+        L'.',  L'~',  L'|',  L'`',  L'@', L'+', L'-', L'0', L'9', L'a', L'Z', L'我', L'你', L'条', L'静', L'音',
+        static_cast<wchar_t>(0x001F), static_cast<wchar_t>(0x007F), static_cast<wchar_t>(0x00A0),
+        static_cast<wchar_t>(0x200B), static_cast<wchar_t>(0x3000), static_cast<wchar_t>(0xD83D),
+        static_cast<wchar_t>(0xDE00), static_cast<wchar_t>(0xDBFF), static_cast<wchar_t>(0xDC00),
+        static_cast<wchar_t>(0xFF01), static_cast<wchar_t>(0xFF3B), static_cast<wchar_t>(0xFF3D),
+    };
+    const size_t n = rng.nextRange(maxLen + 1);
+    std::wstring out;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        if (rng.nextRange(3) != 0) {
+            out.push_back(kInteresting[rng.nextRange(std::size(kInteresting))]);
+        } else {
+            out.push_back(static_cast<wchar_t>(rng.nextU64() & 0xFFFFu));
+        }
+    }
+    return out;
+}
+
+std::wstring mutateWide(DeterministicRng& rng, std::wstring_view seed, size_t maxExtra = 32) {
+    std::wstring s(seed);
+    const size_t ops = 1 + rng.nextRange(6);
+    for (size_t k = 0; k < ops; ++k) {
+        const size_t mode = rng.nextRange(4);
+        if (mode == 0 && !s.empty()) {
+            auto r = makeRandomWide(rng, 1);
+            if (!r.empty()) {
+                s[rng.nextRange(s.size())] = r[0];
+            }
+        } else if (mode == 1 && !s.empty()) {
+            const size_t cut = rng.nextRange(s.size());
+            s.erase(cut, 1 + rng.nextRange(std::min<size_t>(8, s.size() - cut)));
+        } else if (mode == 2 && s.size() < seed.size() + maxExtra) {
+            auto r = makeRandomWide(rng, 2);
+            s.insert(rng.nextRange(s.size() + 1), r);
+        } else if (mode == 3 && !s.empty()) {
+            s.resize(rng.nextRange(s.size()));
+        }
+    }
+    return s;
+}
+
+void testPipeFramingFuzz() {
+    using namespace island::pipe_framing;
+
+    // 1. 空输入、空行、CRLF 分片边界
+    {
+        PipeRequestFrameReader r;
+        CHECK(r.append("") == FrameStatus::Incomplete);
+        CHECK(r.append("\n") == FrameStatus::Complete);
+        CHECK(r.line().empty());
+        // Complete 后后续 append 必须幂等
+        CHECK(r.append("ignored\n") == FrameStatus::Complete);
+        CHECK(r.line().empty());
+    }
+    {
+        PipeRequestFrameReader r;
+        CHECK(r.append("{\"cmd\":\"ping\"}\r") == FrameStatus::Incomplete);
+        CHECK(r.append("\ntrailing") == FrameStatus::Complete);
+        CHECK(r.line() == "{\"cmd\":\"ping\"}");
+    }
+
+    // 2. 精确 64 KiB 边界与 64 KiB + 1 超大负载拒绝
+    {
+        PipeRequestFrameReader exact;
+        const std::string maxLine(kMaxPipeRequestBytes, 'x');
+        CHECK(exact.append(maxLine) == FrameStatus::Incomplete);
+        CHECK(exact.append("\n") == FrameStatus::Complete);
+        CHECK(exact.line().size() == kMaxPipeRequestBytes);
+    }
+    {
+        PipeRequestFrameReader overWithNl;
+        const std::string tooLong(kMaxPipeRequestBytes + 1, 'y');
+        CHECK(overWithNl.append(tooLong + "\n") == FrameStatus::TooLarge);
+        CHECK(overWithNl.sawNewlineWhileOversized());
+        CHECK(overWithNl.append("more") == FrameStatus::TooLarge);
+    }
+    {
+        PipeRequestFrameReader overNoNl;
+        const std::string chunk(kMaxPipeRequestBytes / 2 + 16, 'z');
+        CHECK(overNoNl.append(chunk) == FrameStatus::Incomplete);
+        CHECK(overNoNl.append(chunk) == FrameStatus::TooLarge);
+        CHECK(!overNoNl.sawNewlineWhileOversized());
+    }
+
+    // 3. oversizedRequestErrorJson 必须是合法严格 JSON 且以 '\n' 结尾
+    {
+        const std::string errJson = oversizedRequestErrorJson();
+        CHECK(!errJson.empty() && errJson.back() == '\n');
+        island::backup::JsonValue parsed;
+        CHECK(island::backup::parseJsonStrict(errJson.substr(0, errJson.size() - 1), parsed, nullptr));
+        CHECK(parsed.isObject());
+        CHECK(parsed.asObject().at("errorCode").asString() == "REQUEST_TOO_LARGE");
+    }
+
+    // 4. writeAllChunks 部分写入、0 字节写入、越界写入与 I/O 失败防护
+    {
+        std::string payload(kPipeWriteChunkBytes * 2 + 137, 'A');
+        std::string captured;
+        CHECK(writeAllChunks(
+            payload,
+            [&](const char* ptr, std::size_t len, std::size_t& outWritten) {
+                const std::size_t step = std::min<std::size_t>(len, 1021);
+                captured.append(ptr, step);
+                outWritten = step;
+                return true;
+            },
+            0 /* fallback to default */));
+        CHECK(captured == payload);
+
+        // 0 字节写入必须中止返回 false
+        CHECK(!writeAllChunks("abc", [](const char*, std::size_t, std::size_t& outWritten) {
+            outWritten = 0;
+            return true;
+        }));
+        // 越界写入必须中止返回 false
+        CHECK(!writeAllChunks("abc", [](const char*, std::size_t len, std::size_t& outWritten) {
+            outWritten = len + 1;
+            return true;
+        }));
+        // 底层 I/O 失败返回 false
+        CHECK(!writeAllChunks("abc", [](const char*, std::size_t, std::size_t&) { return false; }));
+        // 空负载直接成功
+        CHECK(writeAllChunks("", [](const char*, std::size_t, std::size_t&) { return false; }));
+    }
+
+    // 5. resolveHistoryOpenSource 边界与畸形输入
+    {
+        CHECK(resolveHistoryOpenSource({"id1", "src1"}, "legacy", [](std::string_view) { return std::string("hit"); }) == "src1");
+        CHECK(resolveHistoryOpenSource({"id1", ""}, "legacy", [](std::string_view id) { return std::string("lookup:") + std::string(id); }) == "lookup:id1");
+        CHECK(resolveHistoryOpenSource({"", ""}, "legacy", [](std::string_view id) { return std::string("lookup:") + std::string(id); }) == "lookup:legacy");
+        CHECK(resolveHistoryOpenSource({"", ""}, "", [](std::string_view) { return std::string("bad"); }).empty());
+    }
+
+    // 6. 确定性 Fuzz：500 轮随机切片、畸形 UTF-8、内嵌 NUL、控制字符与超大负载
+    DeterministicRng rng(0xB1FE0077ULL);
+    const std::string seedFrame = "{\"command\":\"update\",\"value\":{\"key\":\"Theme\",\"val\":\"\xFF\xFE\xC0\xAF\"}}\r\n";
+    for (int i = 0; i < 500; ++i) {
+        const std::size_t limit = (i % 5 == 0) ? 128 : kMaxPipeRequestBytes;
+        PipeRequestFrameReader reader(limit);
+        std::string stream;
+        if (i % 7 == 0) {
+            // 构造超大含控制字符与内嵌 NUL 的流
+            stream.assign(limit + 32, '\0');
+            for (std::size_t j = 0; j < stream.size(); j += 17) {
+                stream[j] = static_cast<char>(rng.nextByte());
+            }
+            if (i % 14 == 0) stream.push_back('\n');
+        } else if (i % 2 == 0) {
+            stream = rng.mutate(seedFrame, 64);
+        } else {
+            stream = rng.randomBytes(384);
+        }
+
+        std::size_t off = 0;
+        while (off < stream.size()) {
+            const std::size_t step = 1 + rng.nextRange(std::min<std::size_t>(64, stream.size() - off));
+            const auto st = reader.append(std::string_view(stream.data() + off, step));
+            off += step;
+            if (st == FrameStatus::Complete) {
+                CHECK(reader.line().size() <= limit);
+                break;
+            }
+            if (st == FrameStatus::TooLarge) {
+                break;
+            }
+        }
+        (void)resolveHistoryOpenSource(
+            {stream.substr(0, std::min<std::size_t>(stream.size(), 32)), ""},
+            stream.substr(0, std::min<std::size_t>(stream.size(), 16)),
+            [](std::string_view id) { return std::string(id); });
+    }
+
+    std::printf("[PASS] testPipeFramingFuzz\n");
+}
+
+void testAiSessionJsonlTailFuzz() {
+    using namespace island::ai_session;
+    namespace fs = std::filesystem;
+
+    struct ScopedTempDir {
+        fs::path dir;
+        ScopedTempDir() {
+            static std::atomic<int> seq{0};
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            dir = fs::temp_directory_path() /
+                  ("dotisle_fuzz_jsonl_" + std::to_string(stamp) + "_" + std::to_string(++seq));
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+            fs::create_directories(dir, ec);
+        }
+        ~ScopedTempDir() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } tmp;
+
+    struct FuzzLineState {
+        int64_t timestampSec = 0;
+        std::string status;
+    };
+
+    auto consumer = [](std::string_view line,
+                       std::string& inheritedSid,
+                       std::string& inheritedProj,
+                       std::optional<FuzzLineState>& latest) {
+        if (line.empty()) return;
+        if (line.back() == '\r') line.remove_suffix(1);
+        island::backup::JsonValue parsed;
+        if (!island::backup::parseJsonStrict(line, parsed, nullptr) || !parsed.isObject()) {
+            return;
+        }
+        const auto& obj = parsed.asObject();
+        if (auto it = obj.find("sessionId"); it != obj.end() && it->second.isString()) {
+            inheritedSid = it->second.asString();
+        }
+        if (auto it = obj.find("project"); it != obj.end() && it->second.isString()) {
+            inheritedProj = it->second.asString();
+        }
+        if (auto it = obj.find("status"); it != obj.end() && it->second.isString()) {
+            latest = FuzzLineState{1767225600LL, it->second.asString()};
+        }
+    };
+
+    auto writeAll = [](const fs::path& p, std::string_view data) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f.write(data.data(), static_cast<std::streamsize>(data.size()));
+        f.flush();
+    };
+    auto appendAll = [](const fs::path& p, std::string_view data) {
+        std::ofstream f(p, std::ios::binary | std::ios::app);
+        f.write(data.data(), static_cast<std::streamsize>(data.size()));
+        f.flush();
+    };
+
+    const fs::path logPath = tmp.dir / "fuzz_session.jsonl";
+    JsonlTailCursor<FuzzLineState> cursor{};
+
+    // 1. 不存在文件与空文件
+    CHECK(!queryFileIdentity(logPath).valid);
+    CHECK(!updateJsonlTailCursor(logPath, cursor, consumer).has_value());
+
+    writeAll(logPath, "");
+    CHECK(!updateJsonlTailCursor(logPath, cursor, consumer).has_value());
+    CHECK(cursor.fullResetCount == 1);
+
+    // 2. 深层嵌套 JSON 炸弹 + 畸形 UTF-8 + 内嵌 NUL + 合法行混合
+    std::string deepBomb(256, '{');
+    deepBomb.append(256, '}');
+    const std::string invalidUtf8Line = "{\"status\":\"\xFF\xFE\xC0\xAF\"}\n";
+    const std::string nulLine = std::string("{\"status\":\"bad\0nul\"}\n", 21);
+    const std::string validLine = "{\"sessionId\":\"s1\",\"project\":\"DotIsle\",\"status\":\"thinking\"}\n";
+    writeAll(logPath, deepBomb + "\n" + invalidUtf8Line + nulLine + validLine);
+    auto r1 = updateJsonlTailCursor(logPath, cursor, consumer);
+    CHECK(r1.has_value() && r1->status == "thinking");
+    CHECK(cursor.inheritedSessionId == "s1");
+    CHECK(cursor.inheritedProject == "DotIsle");
+
+    // 3. 超长无换行残片（> kMaxPendingPartialLineBytes）必须推进 committedOffset 防止死循环重读
+    const std::string hugePartial(kMaxPendingPartialLineBytes + 128, 'A');
+    appendAll(logPath, hugePartial);
+    auto rHuge = updateJsonlTailCursor(logPath, cursor, consumer);
+    CHECK(rHuge.has_value());
+    CHECK(cursor.committedOffset == fs::file_size(logPath));
+
+    // 4. 确定性 Fuzz：200 轮随机追加/半行/截断/轮转/畸形字节（配合小窗口 4096 覆盖滑窗与 skipFirstPartialLine）
+    DeterministicRng rng(0x15041088ULL);
+    JsonlTailCursor<FuzzLineState> fuzzCursor{};
+    const fs::path fuzzPath = tmp.dir / "fuzz_stream.jsonl";
+    const fs::path rotatePath = tmp.dir / "fuzz_stream.jsonl.old";
+    writeAll(fuzzPath, validLine);
+
+    for (int i = 0; i < 200; ++i) {
+        const size_t action = rng.nextRange(6);
+        if (action == 0) {
+            appendAll(fuzzPath, rng.randomBytes(256));
+        } else if (action == 1) {
+            appendAll(fuzzPath, rng.mutate(validLine, 64));
+        } else if (action == 2) {
+            // 写半行再立刻轮询，再补齐
+            const std::string half = "{\"status\":\"tool_";
+            appendAll(fuzzPath, half);
+            (void)updateJsonlTailCursor(fuzzPath, fuzzCursor, consumer, 4096);
+            appendAll(fuzzPath, "use\"}\n");
+        } else if (action == 3) {
+            // 截断覆写
+            writeAll(fuzzPath, rng.randomBytes(128));
+        } else if (action == 4) {
+            // 轮转重建
+            std::error_code ec;
+            fs::remove(rotatePath, ec);
+            fs::rename(fuzzPath, rotatePath, ec);
+            writeAll(fuzzPath, validLine + rng.randomBytes(512));
+        } else {
+            // 超过 4096 窗口的大块无换行/多行数据
+            std::string big(5000, 'x');
+            if (i % 2 == 0) {
+                big[2500] = '\n';
+                big.append(validLine);
+            }
+            appendAll(fuzzPath, big);
+        }
+        (void)updateJsonlTailCursor(fuzzPath, fuzzCursor, consumer, 4096);
+        CHECK(fuzzCursor.committedOffset <= fuzzCursor.lastObservedSize);
+    }
+
+    std::printf("[PASS] testAiSessionJsonlTailFuzz\n");
+}
+
+void testNotificationTextFuzz() {
+    using namespace island;
+
+    // 1. 空输入、极小截断与控制字符清理
+    CHECK(sanitizeToastText(L"", 160).empty());
+    CHECK(sanitizeToastText(L"hello", 0).empty());
+    CHECK(sanitizeToastText(L"   \r\n\t  \x01\x02\x1F\x7F  ").empty());
+    CHECK(sanitizeToastText(L"  验证码：\r\n\t 123456 \x07 ", 160) == L"验证码： 123456");
+
+    // 2. UTF-16 代理对边界与孤立代理过滤（兼容 Linux 32-bit wchar_t 与 Windows 16-bit wchar_t）
+    const wchar_t hi = static_cast<wchar_t>(0xD83D);
+    const wchar_t lo = static_cast<wchar_t>(0xDE00);
+    std::wstring validPair{hi, lo};
+    CHECK(sanitizeToastText(validPair, 2) == validPair);
+    CHECK(sanitizeToastText(validPair, 1).empty()); // 不截断代理对
+    std::wstring edgePair{L'A', hi, lo};
+    CHECK(sanitizeToastText(edgePair, 2) == L"A");
+    std::wstring loneSurrogates{hi, L'X', lo, L'Y', hi, hi, lo};
+    CHECK(sanitizeToastText(loneSurrogates, 16) == (std::wstring(L"XY") + validPair));
+
+    // 3. XML 实体解码与 Toast 节点提取对抗边界
+    CHECK(decodeXmlEntities(L"&amp;&lt;&gt;&quot;&apos;&amp;lt;&unknown;&") == L"&<>\"'&lt;&unknown;&");
+    CHECK(extractToastTextNodes(L"<nottoast><text>hi</text></nottoast>").empty());
+    {
+        const std::wstring xml =
+            L"<toast><visual><binding>"
+            L"<texture>skip</texture>"
+            L"<text id=\"0\"/>"
+            L"<text>  \x01验证码 &lt;8848&gt;\r\n</text>"
+            L"<text id=\"2\">来自 &quot;DotIsle&quot;</text>"
+            L"<text>第三行</text>"
+            L"<text>第四行被上限截断</text>"
+            L"</binding></visual></toast>";
+        const auto nodes = extractToastTextNodes(xml, 64);
+        CHECK(nodes.size() == 3);
+        CHECK(nodes[0] == L"验证码 <8848>");
+        CHECK(nodes[1] == L"来自 \"DotIsle\"");
+        CHECK(nodes[2] == L"第三行");
+    }
+    // 未闭合标签与超长负载
+    CHECK(extractToastTextNodes(L"<toast><text>unclosed").empty());
+    CHECK(extractToastTextNodes(L"<toast><text").empty());
+    {
+        std::wstring hugeXml = L"<toast><text>";
+        hugeXml.append(32768, L'A');
+        hugeXml.append(L"</text></toast>");
+        const auto nodes = extractToastTextNodes(hugeXml, 80);
+        CHECK(nodes.size() == 1 && nodes[0].size() == 80);
+    }
+
+    // 4. 确定性 Fuzz：400 轮随机/变异宽字符与畸形 Toast XML
+    DeterministicRng rng(0x10A57099ULL);
+    const std::wstring seedToast = L"<toast><visual><text>验证码 654321 &amp; &lt;ok&gt;</text><text>Body</text></visual></toast>";
+    for (int i = 0; i < 400; ++i) {
+        const size_t maxChars = (i % 7 == 0) ? rng.nextRange(4) : (8 + rng.nextRange(160));
+        const std::wstring raw = (i % 2 == 0) ? mutateWide(rng, seedToast, 64) : makeRandomWide(rng, 256);
+        const std::wstring sanitized = sanitizeToastText(raw, maxChars);
+        CHECK(sanitized.size() <= maxChars);
+        using UnsignedWChar = std::make_unsigned_t<wchar_t>;
+        for (size_t k = 0; k < sanitized.size(); ++k) {
+            const uint32_t u = static_cast<uint32_t>(static_cast<UnsignedWChar>(sanitized[k]));
+            CHECK(u >= 0x20u && u != 0x7Fu);
+            if (isUtf16HighSurrogate(u)) {
+                CHECK(k + 1 < sanitized.size());
+                const uint32_t nextU = static_cast<uint32_t>(static_cast<UnsignedWChar>(sanitized[k + 1]));
+                CHECK(isUtf16LowSurrogate(nextU));
+                ++k;
+            } else {
+                CHECK(!isUtf16LowSurrogate(u));
+            }
+        }
+        const auto nodes = extractToastTextNodes(raw, maxChars);
+        CHECK(nodes.size() <= 3);
+        for (const auto& node : nodes) {
+            CHECK(!node.empty() && node.size() <= maxChars);
+        }
+    }
+
+    std::printf("[PASS] testNotificationTextFuzz\n");
+}
+
+void testWeChat4LogicFuzz() {
+    using namespace island::im::wechat4;
+
+    // 1. 未读计数与时间戳边界
+    CHECK(parseUnreadCount(L"[3]").value_or(0) == 3);
+    CHECK(parseUnreadCount(L"12条未读").value_or(0) == 12);
+    CHECK(parseUnreadCount(L"99+条未读消息").value_or(0) == 99);
+    CHECK(parseUnreadCount(L"5 unread").value_or(0) == 5);
+    CHECK(!parseUnreadCount(L"").has_value());
+    CHECK(!parseUnreadCount(L"123456条未读").has_value()); // > 5 digits
+    CHECK(!parseUnreadCount(L"42").has_value()); // 无单位无方括号
+
+    CHECK(isWeChatTimestamp(L"刚刚"));
+    CHECK(isWeChatTimestamp(L"12:34"));
+    CHECK(!isWeChatTimestamp(L"12:34:56:78:90:12:34"));
+
+    // 2. 会话行解析、免打扰/@我/@所有人/公众号/折叠聊天与多前缀剥离
+    {
+        auto p = parseWeChat4SessionRow(L"研发群\n消息免打扰\n3条未读\n15:03\n[有人@我] 请看下构建日志", L"session_item_dev_1");
+        CHECK(p.has_value());
+        CHECK(p->muted && p->mention && p->unread == 3);
+        CHECK(p->body == L"请看下构建日志");
+        CHECK(shouldNotifyWeChatSession(*p));
+    }
+    {
+        auto p = parseWeChat4SessionRow(L"研发群\n消息免打扰\n3条未读\n15:03\n[@所有人] 公告", L"session_item_dev_2");
+        CHECK(p.has_value());
+        CHECK(p->muted && p->mentionAll && !p->mention);
+        CHECK(!shouldNotifyWeChatSession(*p));
+    }
+    {
+        auto p = parseWeChat4SessionRow(L"公众号\n2条未读\n15:03\n每日推送", L"session_item_gh_123");
+        CHECK(p.has_value() && p->officialAccount);
+        CHECK(!shouldNotifyWeChatSession(*p));
+    }
+    {
+        // 好友普通消息含短词 "静音" 不能被误吞为免打扰
+        auto p = parseWeChat4SessionRow(L"张三\n静音\n16:01\n明天见", L"session_item_zhangsan");
+        CHECK(p.has_value() && !p->muted);
+        CHECK(p->body.find(L"静音") != std::wstring::npos);
+    }
+    {
+        // 大量重复方括号前缀（防无限循环）
+        std::wstring nested;
+        for (int i = 0; i < 64; ++i) nested += L"[有人@我]";
+        nested += L"最终正文";
+        auto p = parseWeChat4SessionRow(L"群聊\n1条未读\n10:00\n" + nested, L"session_item_nested");
+        CHECK(p.has_value() && p->mention && p->body == L"最终正文");
+    }
+
+    // 3. weixin:// 协议命令与安装路径对抗校验
+    CHECK(isTrustedWeChatInstallPath(L"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe", L'c'));
+    CHECK(isTrustedWeChatInstallPath(L"D:\\Software\\Weixin\\4.0.3.22\\Weixin.exe", L'c'));
+    CHECK(!isTrustedWeChatInstallPath(L"C:\\Users\\Alice\\Weixin\\Weixin.exe", L'c'));
+    CHECK(!isTrustedWeChatInstallPath(L"C:\\Program Files.\\Tencent\\Weixin\\Weixin.exe", L'c'));
+    CHECK(!isTrustedWeChatInstallPath(L"C:\\PROGRA~1\\Tencent\\Weixin\\Weixin.exe", L'c'));
+    CHECK(!isTrustedWeChatInstallPath(L"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe:ads", L'c'));
+    CHECK(!isTrustedWeChatInstallPath(L"\\\\evil\\share\\Weixin.exe", L'c'));
+
+    CHECK(validateWeixinProtocolCommand(L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\" \"%1\"", L'c').valid);
+    CHECK(!validateWeixinProtocolCommand(L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\" & calc.exe", L'c').valid);
+    CHECK(!validateWeixinProtocolCommand(L"\"C:\\Program Files\\Tencent\\Weixin\\..\\..\\cmd.exe\"", L'c').valid);
+    CHECK(!validateWeixinProtocolCommand(L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe", L'c').valid);
+    CHECK(!validateWeixinProtocolCommand(std::wstring(1200, L'A'), L'c').valid);
+
+    // 4. 闪烁交叉验证状态机边界
+    {
+        WeChatSessionSnapshot emptyAvail{true, {}};
+        WeChatSessionSnapshot unavail{false, {}};
+        CHECK(evaluateFlashCrossValidation(std::nullopt, unavail, false).verdict == FlashVerdict::PendingRetry);
+        CHECK(evaluateFlashCrossValidation(std::nullopt, unavail, true).verdict == FlashVerdict::FallbackUiaUnavailable);
+        CHECK(evaluateFlashCrossValidation(emptyAvail, emptyAvail, true).verdict == FlashVerdict::SuppressNoise);
+    }
+
+    // 5. 确定性 Fuzz：400 轮随机/变异会话行、UIA 子节点与协议命令
+    DeterministicRng rng(0x4EC4A744ULL);
+    const std::wstring seedRow = L"测试群\n消息免打扰\n[2条]\n15:03\n[有人@我] 你好世界";
+    const std::wstring seedCmd = L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\" \"%1\"";
+    for (int i = 0; i < 400; ++i) {
+        const std::wstring rawRow = (i % 2 == 0) ? mutateWide(rng, seedRow, 64) : makeRandomWide(rng, 256);
+        const std::wstring rawId = makeRandomWide(rng, 48);
+        const std::wstring rawHelp = makeRandomWide(rng, 48);
+        const std::wstring rawStatus = makeRandomWide(rng, 48);
+
+        (void)parseUnreadCount(rawId);
+        (void)isWeChatTimestamp(rawId);
+        if (auto parsed = parseWeChat4SessionRow(rawRow, rawId)) {
+            (void)shouldNotifyWeChatSession(*parsed);
+        }
+
+        std::vector<WeChatUiaChildElement> children;
+        const size_t childCount = rng.nextRange(5);
+        for (size_t c = 0; c < childCount; ++c) {
+            static constexpr int kTypes[] = {0, 50000, 50006, 50020, 50033};
+            children.push_back(WeChatUiaChildElement{
+                kTypes[rng.nextRange(std::size(kTypes))],
+                makeRandomWide(rng, 24),
+                makeRandomWide(rng, 24),
+                makeRandomWide(rng, 48),
+            });
+        }
+        if (auto structuredIn = buildWeChatSessionRowInputFromUia(rawRow, rawId, rawHelp, rawStatus, (i % 2) == 0, children)) {
+            if (auto parsed = parseWeChat4SessionRowStructured(*structuredIn)) {
+                (void)shouldNotifyWeChatSession(*parsed);
+            }
+        }
+
+        const std::wstring rawCmd = (i % 2 == 0) ? mutateWide(rng, seedCmd, 64) : makeRandomWide(rng, 160);
+        auto protoRes = validateWeixinProtocolCommand(rawCmd, L'c');
+        if (protoRes.valid) {
+            CHECK(isTrustedWeChatInstallPath(protoRes.executablePath, L'c'));
+        }
+    }
+
+    std::printf("[PASS] testWeChat4LogicFuzz\n");
+}
+
 } // namespace
 
 int main() {
@@ -557,6 +1076,10 @@ int main() {
     testAiQuotaResponseParserFuzz();
     testUpdaterManifestParserFuzz();
     testStrictJsonAndUtf8BoundariesFuzz();
+    testPipeFramingFuzz();
+    testAiSessionJsonlTailFuzz();
+    testNotificationTextFuzz();
+    testWeChat4LogicFuzz();
 
     std::printf("untrusted_parsers_fuzz_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
