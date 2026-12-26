@@ -444,6 +444,9 @@ void testPersistedSkippedVersionThreeStatesAndCorruptionProtection() {
     // 3. Corrupted updater_state.json: must report Corrupted AND refuse overwrite (byte-for-byte preserved)
     {
         const std::vector<std::string> corruptSamples = {
+            R"({"schemaVersion":2,"skippedVersion":"5.6.5"})",
+            R"({"schemaVersion":1,"schemaVersion":1})",
+            R"({"skippedVersion":"5.6.5","skippedVersion":null})",
             "{ \"skippedVersion\": \"5.6.5\", BROKEN",
             "[]",
             "{\"schemaVersion\": \"bad\", \"skippedVersion\": \"5.6.5\"}",

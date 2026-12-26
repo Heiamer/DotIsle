@@ -66,7 +66,6 @@ private:
     mutable std::mutex mu;
     State st;
     Path dataDir;
-    bool persistedStateCorrupted = false;
     std::wstring persistedStateError;
     std::wstring testEndpoint;
     std::function<void()> onChanged;
