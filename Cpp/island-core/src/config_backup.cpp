@@ -1,5 +1,7 @@
 #include "config_backup.h"
+#include "json_escape.h"
 #include "settings_merge.h"
+#include "utf8_util.h"
 
 #include <algorithm>
 #include <array>
@@ -572,43 +574,7 @@ private:
 // -------------------------------------------------------------------
 
 void appendEscapedString(std::string &out, std::string_view s) {
-  out.push_back('"');
-  for (unsigned char ch : s) {
-    switch (ch) {
-    case '"':
-      out.append("\\\"");
-      break;
-    case '\\':
-      out.append("\\\\");
-      break;
-    case '\b':
-      out.append("\\b");
-      break;
-    case '\f':
-      out.append("\\f");
-      break;
-    case '\n':
-      out.append("\\n");
-      break;
-    case '\r':
-      out.append("\\r");
-      break;
-    case '\t':
-      out.append("\\t");
-      break;
-    default:
-      if (ch < 0x20u) {
-        char buf[8]{};
-        std::snprintf(buf, sizeof(buf), "\\u%04x",
-                      static_cast<unsigned int>(ch));
-        out.append(buf);
-      } else {
-        out.push_back(static_cast<char>(ch));
-      }
-      break;
-    }
-  }
-  out.push_back('"');
+  island::json_util::appendJsonQuoted(out, s);
 }
 
 void appendNumber(std::string &out, double value) {
@@ -1071,15 +1037,10 @@ std::optional<std::string> getFinalResolvedPath(const fs::path &path) {
   }
   buf.resize(got);
   // Convert to lowercase forward-slash UTF-8 for case-insensitive Windows prefix compare
-  int u8len = WideCharToMultiByte(CP_UTF8, 0, buf.data(),
-                                  static_cast<int>(buf.size()), nullptr, 0,
-                                  nullptr, nullptr);
-  if (u8len <= 0) {
+  const std::string out = island::utf8::wideToUtf8(buf);
+  if (out.empty()) {
     return std::nullopt;
   }
-  std::string out(static_cast<std::size_t>(u8len), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, buf.data(), static_cast<int>(buf.size()),
-                      out.data(), u8len, nullptr, nullptr);
   return toLowerAscii(normalizeForwardSlashes(out));
 #else
   std::error_code ec;

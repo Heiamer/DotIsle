@@ -2,6 +2,7 @@
 #include "online_lyrics_codec.h"
 #include "online_lyrics_parse.h"
 #include "online_lyrics_pipe.h"
+#include "utf8_util.h"
 #include "handles.h"
 #include <windows.h>
 #include <wincrypt.h>
@@ -30,21 +31,11 @@ using namespace winrt::Windows::Data::Json;
 using namespace island::lyrics_parse;
 
 std::string wideToUtf8(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(w);
 }
 
 std::wstring utf8ToWide(std::string_view s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
+    return island::utf8::utf8ToWide(s);
 }
 
 std::optional<std::vector<uint8_t>> base64Decode(std::string_view input) {

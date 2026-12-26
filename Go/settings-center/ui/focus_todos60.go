@@ -42,37 +42,6 @@ func (a *App) focusTodosHeader60(t *tokens60, right float32) {
 	})
 }
 
-func (a *App) focusTodos60Page(x, y, w float32) float32 {
-	a.usage60.observe(a.State, a.now60())
-	t := theme60(&a.Palette)
-	const gap float32 = 16
-	cursor := y
-
-	// 分区 1：专注计时与待办清单（COUI 17 分类标题 + 双列 24dp 大圆角卡）
-	cursor = couiCategory60(&t, "专注计时与待办清单", x, cursor, w)
-	leftW := (w - gap) * 380 / 950
-	rightW := w - leftW - gap
-	const cardH = 670
-	a.focusSessionCard60(&t, x, cursor, leftW, cardH)
-	a.todoListCard60(&t, x+leftW+gap, cursor, rightW, cardH)
-	cursor += cardH + gap
-
-	// 分区 2：用机时长与日程日历（从原概览页完整拆入，与专注和待办形成闭环）
-	cursor = couiCategory60(&t, "用机时长与日程日历", x, cursor, w)
-	const lowerH float32 = 256
-	if w >= 720 {
-		usageW := (w - gap) * 560 / 950
-		calW := w - gap - usageW
-		a.usageCard60(&t, x, cursor, usageW, lowerH)
-		a.calendarCard60(&t, x+usageW+gap, cursor, calW, lowerH)
-		return cursor + lowerH
-	}
-	a.usageCard60(&t, x, cursor, w, lowerH)
-	cursor += lowerH + gap
-	a.calendarCard60(&t, x, cursor, w, lowerH)
-	return cursor + lowerH
-}
-
 // ---------------------------------------------------------------------------
 // Focus session
 
@@ -97,8 +66,6 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 	}
 	statusW := textWidth60(statusText, 12) + 4
 	statusX := x + w - 20 - statusW
-	// TODO(mygo 1.0): .Left(statusX - 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(Col(statusColor)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(s.Position(s.Absolute), s.Left(statusX-12), s.Top(y+23), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(statusColor))).IgnoreInput(true)
 	rightLabel60(statusText, statusX, y+17, statusW, 12, t.secondary, false)
 
@@ -229,7 +196,6 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 	}
 
 	infoY := y + h - 168
-	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(infoY), s.Width(w-40), s.Height(54), s.Radius(10), s.Background(Col(t.inset))).IgnoreInput(true)
 	label60("当前任务", x+34, infoY+8, 12, t.muted, 400, w-68)
 	if hasTask {
@@ -330,11 +296,8 @@ func (a *App) focusStatsCard60(t *tokens60, x, y, w, h float32) {
 	}
 	items := [][2]string{{"今日完成", fmt.Sprintf("%d 项", done)}, {"深度专注", compactDuration60(a.focusToday60())}}
 	width := (w - 10) / 2
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, item := range items {
 		left := x + float32(i)*(width+10)
-		// TODO(mygo 1.0): .Left(left) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Position(s.Absolute), s.Left(left), s.Top(y), s.Width(width), s.Height(h), s.Radius(10), s.Background(Col(t.inset))).IgnoreInput(true)
 		label60(item[0], left+12, y+10, 12, t.secondary, 400, width-24)
 		rightLabel60(item[1], left+12, y+10, width-24, 12, t.text, true)
@@ -386,7 +349,6 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, maxH float32) float32 {
 	})
 
 	inputY := y + 58
-	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	field := ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(inputY), s.Width(w-40), s.Height(40), s.Radius(10), s.Background(Col(t.inset)))
 	field.Children(func() {
 		icon60("plus", 14, 12, 16, t.blue)
@@ -552,7 +514,6 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 	} else {
 		row.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
 	}
-	// TODO(mygo 1.0): this handler changes a.focusTaskID60, a.todoFilter60, a.focusView60, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	row.OnClick(func() {
 		if !done {
 			a.focusTaskID60 = todo.ID
@@ -567,19 +528,14 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 			a.command("todoComplete", map[string]any{"id": todo.ID, "completed": !done})
 		})
 		check.Children(func() {
-			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case done:
-				// TODO(mygo 1.0): .Background(Col(t.blue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(16), s.Height(16), s.Radius(8), s.Background(Col(t.blue))).IgnoreInput(true)
 				icon60("check", 2, 2, 12, t.onBlue)
 			case active:
-				// TODO(mygo 1.0): .Border(Col(t.focus)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(16), s.Height(16), s.Radius(8), s.BorderWidth(1.8), s.BorderColor(Col(t.focus))).IgnoreInput(true)
-				// TODO(mygo 1.0): .Background(Col(t.focus)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(s.Position(s.Absolute), s.Left(5), s.Top(5), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(t.focus))).IgnoreInput(true)
 			default:
-				// TODO(mygo 1.0): .Border(AlphaCol(t.muted, .55)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(16), s.Height(16), s.Radius(8), s.BorderWidth(1.5), s.BorderColor(AlphaCol(t.muted, .55))).IgnoreInput(true)
 			}
 		})
@@ -644,7 +600,6 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 		}
 
 		// §6.3 日期标签统一中性风格（bg.inset + secondary）；仅逾期用 sem.critical，2小时内用 sem.warning
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !done && tag != "" && !active {
 			tagColor := t.secondary
 			tagBg := Col(t.inset)
@@ -661,8 +616,6 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 			if rightW > 0 {
 				chipX = rightEnd - rightW - 10 - chipW
 			}
-			// TODO(mygo 1.0): .Left(chipX) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(tagBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(s.Position(s.Absolute), s.Left(chipX), s.Top((h-22)/2), s.Width(chipW), s.Height(22), s.Radius(6), s.Background(tagBg)).IgnoreInput(true)
 			centered60(tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
 		}
