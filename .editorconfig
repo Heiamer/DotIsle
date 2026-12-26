@@ -1,0 +1,68 @@
+# EditorConfig 跨编辑器统一编码、换行符与缩进规范
+# 与仓库根目录 .gitattributes 及 .pre-commit-config.yaml 保持严格一致
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+# Go 源码与模块文件（与 gofmt 标准对齐）
+[*.go]
+indent_style = tab
+indent_size = 4
+end_of_line = lf
+
+[go.mod]
+indent_style = tab
+indent_size = 4
+end_of_line = lf
+
+# Python 源码
+[*.{py,pyi}]
+indent_style = space
+indent_size = 4
+max_line_length = 120
+end_of_line = lf
+
+# C / C++23 源码、头文件、HLSL 着色器与资源模板
+[*.{c,cc,cpp,cxx,h,hh,hpp,hlsl,in,rc}]
+indent_style = space
+indent_size = 4
+end_of_line = lf
+
+# CMake 构建文件（Cpp/island-core/CMakeLists.txt 采用 2 空格缩进）
+[{CMakeLists.txt,*.cmake}]
+indent_style = space
+indent_size = 2
+end_of_line = lf
+
+# 配置、工作流、结构化数据与矢量资源
+[*.{yml,yaml,json,toml,xml,manifest,svg}]
+indent_style = space
+indent_size = 2
+end_of_line = lf
+
+# JavaScript / Node.js 测试与脚本
+[*.{js,cjs,mjs}]
+indent_style = space
+indent_size = 2
+end_of_line = lf
+
+# Markdown 文档（允许双空格硬换行）
+[*.md]
+trim_trailing_whitespace = false
+end_of_line = lf
+
+# Windows 批处理与 PowerShell 脚本（与 .gitattributes 保持 CRLF）
+[*.{bat,cmd,ps1,psm1,psd1}]
+end_of_line = crlf
+
+# NUL 填充的二进制许可文件（与 .gitattributes 保持二进制原样，禁止编辑器改写）
+[{Assets/Fonts/HarmonyOS-Sans-LICENSE.txt,licenses/HarmonyOS-Sans-LICENSE.txt}]
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset

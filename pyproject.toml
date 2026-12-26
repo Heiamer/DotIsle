@@ -1,0 +1,19 @@
+# DotIsle 仓库级 Python 静态检查与格式化规范配置
+# 说明：
+# - CI 静态检查命令使用 `ruff check --config ruff.toml .`，此处规则与根目录 `ruff.toml` 保持一致；
+# - 补齐 `[tool.ruff.format]` 以便开发者在本地增量执行 `ruff format --check <变更文件>`；
+# - 仅对本次变更的 Python 文件执行增量格式化，避免对无关历史源码做全仓批量重排。
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "UP"]
+ignore = ["E402", "E501", "E741"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+docstring-code-format = false
