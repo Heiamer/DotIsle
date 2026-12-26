@@ -1263,22 +1263,95 @@ std::vector<int64_t> expandRRuleStarts(
     return result;
 }
 
-std::string extractMeetingUrl(std::string_view text) {
-    auto pos = text.find("https://");
-    if (pos == std::string_view::npos) return {};
-    size_t end = pos;
-    while (end < text.size()) {
-        unsigned char ch = static_cast<unsigned char>(text[end]);
-        if (ch <= 0x20 || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == ']') break;
-        ++end;
+bool hostMatchesDomain(std::string_view lowerHost, std::string_view domain) noexcept {
+    if (lowerHost == domain) return true;
+    if (lowerHost.size() <= domain.size()) return false;
+    const size_t prefixLen = lowerHost.size() - domain.size();
+    return lowerHost[prefixLen - 1] == '.' && lowerHost.substr(prefixLen) == domain;
+}
+
+void trimTrailingUrlPunctuation(std::string& candidate) {
+    while (!candidate.empty()) {
+        const char back = candidate.back();
+        if (back == '.' || back == ',' || back == ';' || back == ':' ||
+            back == '!' || back == '?' || back == ')' || back == ']' ||
+            back == '}' || back == '>' || back == '"' || back == '\'') {
+            candidate.pop_back();
+            continue;
+        }
+        // 剥离常见 UTF-8 中文标点后缀：。（E3 80 82）、，（EF BC 8C）、；（EF BC 9B）、）（EF BC 89）、】（E3 80 91）
+        if (candidate.size() >= 3) {
+            const std::string_view tail(candidate.data() + candidate.size() - 3, 3);
+            if (tail == "\xE3\x80\x82" || tail == "\xEF\xBC\x8C" ||
+                tail == "\xEF\xBC\x9B" || tail == "\xEF\xBC\x89" ||
+                tail == "\xE3\x80\x91") {
+                candidate.resize(candidate.size() - 3);
+                continue;
+            }
+        }
+        break;
     }
-    std::string candidate(text.substr(pos, end - pos));
-    while (!candidate.empty() &&
-           (candidate.back() == '.' || candidate.back() == ',' || candidate.back() == ';' || candidate.back() == ':')) {
-        candidate.pop_back();
+}
+
+size_t findHttpsCaseInsensitive(std::string_view text, size_t from) noexcept {
+    constexpr std::string_view kNeedle = "https://";
+    if (from >= text.size() || text.size() - from < kNeedle.size()) {
+        return std::string_view::npos;
     }
-    if (validateCalendarUrl(candidate)) return candidate;
-    return {};
+    for (size_t i = from; i + kNeedle.size() <= text.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < kNeedle.size(); ++j) {
+            unsigned char ch = static_cast<unsigned char>(text[i + j]);
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<unsigned char>(ch - 'A' + 'a');
+            if (ch != static_cast<unsigned char>(kNeedle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return i;
+    }
+    return std::string_view::npos;
+}
+
+std::vector<std::string> collectValidHttpsCandidates(std::string_view text) {
+    std::vector<std::string> out;
+    constexpr size_t kMaxCandidates = 64;
+    size_t pos = 0;
+    while (pos < text.size() && out.size() < kMaxCandidates) {
+        const size_t hit = findHttpsCaseInsensitive(text, pos);
+        if (hit == std::string_view::npos) break;
+        size_t end = hit + 8;
+        while (end < text.size()) {
+            const unsigned char ch = static_cast<unsigned char>(text[end]);
+            if (ch <= 0x20u || ch == 0x7Fu || ch == '"' || ch == '\'' ||
+                ch == '<' || ch == '>' || ch == ')' || ch == ']' || ch == '}') {
+                break;
+            }
+            // 遇到中文全角标点立即终止 URL 扫描
+            if (end + 3 <= text.size()) {
+                const std::string_view tri = text.substr(end, 3);
+                if (tri == "\xE3\x80\x82" || tri == "\xEF\xBC\x8C" ||
+                    tri == "\xEF\xBC\x9B" || tri == "\xEF\xBC\x89" ||
+                    tri == "\xE3\x80\x91") {
+                    break;
+                }
+            }
+            ++end;
+        }
+        std::string candidate(text.substr(hit, end - hit));
+        // 统一小写 scheme 前缀以便严格通过 validateCalendarUrl
+        for (size_t i = 0; i < 5 && i < candidate.size(); ++i) {
+            if (candidate[i] >= 'A' && candidate[i] <= 'Z') {
+                candidate[i] = static_cast<char>(candidate[i] - 'A' + 'a');
+            }
+        }
+        trimTrailingUrlPunctuation(candidate);
+        if (!candidate.empty() && validateCalendarUrl(candidate)) {
+            out.push_back(std::move(candidate));
+        }
+        pos = (end > hit) ? end : (hit + 8);
+    }
+    return out;
 }
 
 std::string unescapeXmlEntities(std::string_view s) {
@@ -2133,6 +2206,135 @@ std::string unescapeIcsText(std::string_view text) {
     return out;
 }
 
+int meetingUrlDomainPriority(std::string_view url) {
+    ParsedUrl parsed{};
+    if (!parseHttpsUrl(url, parsed)) {
+        return 0;
+    }
+    const std::string host = asciiLower(parsed.host);
+    const std::string path = asciiLower(parsed.pathAndQuery);
+
+    // 主流会议平台域名优先级（越高越优先，避免被正文中的文档/网页链接抢占）：
+    // 1. Microsoft Teams
+    if (hostMatchesDomain(host, "teams.microsoft.com") ||
+        hostMatchesDomain(host, "teams.live.com") ||
+        hostMatchesDomain(host, "teams.microsoft.us")) {
+        return 100;
+    }
+    // 2. Zoom
+    if (hostMatchesDomain(host, "zoom.us") ||
+        hostMatchesDomain(host, "zoom.com") ||
+        hostMatchesDomain(host, "zoomgov.com") ||
+        hostMatchesDomain(host, "zoom.us.cn")) {
+        return 95;
+    }
+    // 3. Google Meet
+    if (hostMatchesDomain(host, "meet.google.com") ||
+        (host == "g.co" && path.starts_with("/meet"))) {
+        return 90;
+    }
+    // 4. 腾讯会议 / VooV Meeting
+    if (hostMatchesDomain(host, "meeting.tencent.com") ||
+        hostMatchesDomain(host, "voovmeeting.com") ||
+        hostMatchesDomain(host, "wemeet.qq.com")) {
+        return 85;
+    }
+    // 5. 飞书 / Lark
+    if (hostMatchesDomain(host, "vc.feishu.cn") ||
+        hostMatchesDomain(host, "meetings.feishu.cn") ||
+        hostMatchesDomain(host, "vc.larksuite.com") ||
+        hostMatchesDomain(host, "meetings.larksuite.com") ||
+        ((hostMatchesDomain(host, "feishu.cn") || hostMatchesDomain(host, "larksuite.com")) &&
+         (path.find("/vc/") != std::string::npos || path.find("/meeting") != std::string::npos))) {
+        return 80;
+    }
+    // 6. 钉钉会议
+    if (hostMatchesDomain(host, "meeting.dingtalk.com") ||
+        hostMatchesDomain(host, "n.dingtalk.com") ||
+        (hostMatchesDomain(host, "dingtalk.com") &&
+         (path.find("/meeting") != std::string::npos || path.find("/conference") != std::string::npos))) {
+        return 75;
+    }
+    // 7. Cisco Webex
+    if (hostMatchesDomain(host, "webex.com")) {
+        return 70;
+    }
+    // 8. 其他主流视频会议平台
+    if (hostMatchesDomain(host, "meet.jit.si") ||
+        hostMatchesDomain(host, "whereby.com") ||
+        hostMatchesDomain(host, "chime.aws") ||
+        hostMatchesDomain(host, "bluejeans.com") ||
+        hostMatchesDomain(host, "gotomeeting.com") ||
+        hostMatchesDomain(host, "meet.goto.com") ||
+        hostMatchesDomain(host, "join.skype.com") ||
+        hostMatchesDomain(host, "meetings.ringcentral.com") ||
+        hostMatchesDomain(host, "meeting.huawei.com") ||
+        hostMatchesDomain(host, "welink.huaweicloud.com") ||
+        hostMatchesDomain(host, "huiyi.huawei.com")) {
+        return 60;
+    }
+    // 9. 明确非会议文档/协作/日历链接（降低优先级，但仍保留极低回退位）
+    if (hostMatchesDomain(host, "docs.google.com") ||
+        hostMatchesDomain(host, "drive.google.com") ||
+        hostMatchesDomain(host, "calendar.google.com") ||
+        hostMatchesDomain(host, "notion.so") ||
+        hostMatchesDomain(host, "github.com") ||
+        hostMatchesDomain(host, "confluence.atlassian.com")) {
+        return 5;
+    }
+    // 10. 通用 HTTPS 链接（兼容自定义域名如 https://meet.example.com/room-42）
+    return 10;
+}
+
+std::string extractMeetingUrl(std::string_view text) {
+    const auto candidates = collectValidHttpsCandidates(text);
+    std::string best;
+    int bestPriority = 0;
+    for (const auto& candidate : candidates) {
+        const int prio = meetingUrlDomainPriority(candidate);
+        if (prio > bestPriority) {
+            bestPriority = prio;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+std::string selectBestMeetingUrl(
+    std::string_view urlField,
+    std::string_view locationField,
+    std::string_view descriptionField) {
+    struct ScoredCandidate {
+        std::string url;
+        int priority = 0;
+        int sourceRank = 0;  // URL=3, LOCATION=2, DESCRIPTION=1
+    };
+
+    ScoredCandidate best{};
+    auto consider = [&](std::string_view candidate, int sourceRank) {
+        if (candidate.empty() || !validateCalendarUrl(candidate)) return;
+        const int prio = meetingUrlDomainPriority(candidate);
+        if (prio > best.priority ||
+            (prio == best.priority && prio > 0 && sourceRank > best.sourceRank)) {
+            best.url = std::string(candidate);
+            best.priority = prio;
+            best.sourceRank = sourceRank;
+        }
+    };
+
+    const std::string trimmedUrl = trimAscii(urlField);
+    if (!trimmedUrl.empty()) {
+        consider(trimmedUrl, 3);
+    }
+    for (const auto& c : collectValidHttpsCandidates(locationField)) {
+        consider(c, 2);
+    }
+    for (const auto& c : collectValidHttpsCandidates(descriptionField)) {
+        consider(c, 1);
+    }
+    return best.url;
+}
+
 std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
     std::vector<std::string> results;
     std::string lower = asciiLower(xmlBody);
@@ -2464,12 +2666,7 @@ std::vector<CalendarEvent> parseIcsEvents(
         ev.sourceName = std::string(sourceName);
         ev.summary = trimAscii(raw.summary);
         ev.location = trimAscii(raw.location);
-        if (!raw.url.empty() && validateCalendarUrl(raw.url)) {
-            ev.meetingUrl = raw.url;
-        } else {
-            ev.meetingUrl = extractMeetingUrl(raw.location);
-            if (ev.meetingUrl.empty()) ev.meetingUrl = extractMeetingUrl(raw.description);
-        }
+        ev.meetingUrl = selectBestMeetingUrl(raw.url, raw.location, raw.description);
         ev.startSec = startSec;
         ev.endSec = startSec + std::max<int64_t>(0, durationSec);
         ev.allDay = raw.dtStart.allDay;

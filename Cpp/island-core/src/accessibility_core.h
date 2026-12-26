@@ -1,6 +1,7 @@
 #pragma once
 
 #include "music.h"
+#include "usb_system_core.h"
 
 #include <algorithm>
 #include <cmath>
@@ -56,6 +57,7 @@ enum class NodeActionKind : uint8_t {
     ShelfClear = 7,
     AiSessionFocus = 8,
     ApiDisplayOpen = 9,
+    NoticeEject = 10,
 };
 
 struct SemanticNode {
@@ -384,11 +386,14 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
 inline void buildNoticeNodes(SemanticTree& tree, const IslandAccessibilitySnapshot& snap, const Activity& card) {
     const std::wstring summary = cardSummaryText(snap);
     const bool otp = isOtpNotice(card);
+    const auto volumeBinding = usb_system::resolveVolumeNoticeActions(
+        card.device == DeviceKind::volume, card.running, card.id, card.detail);
 
     SemanticNode primary;
     primary.automationId = L"dotisle.notice.activate";
     primary.name = otp ? (L"复制验证码 " + card.value)
-                       : (L"查看通知：" + summary);
+                       : (volumeBinding.canOpen ? (L"打开移动磁盘 " + volumeBinding.driveRoot)
+                                                : (L"查看通知：" + summary));
     primary.helpText = card.detail;
     primary.controlType = ControlType::Button;
     primary.bounds = toScreenRectFromFrame(
@@ -396,10 +401,29 @@ inline void buildNoticeNodes(SemanticTree& tree, const IslandAccessibilitySnapsh
         {0.f, 0.f, std::max(40.f, snap.frameWidthDip - 54.f), snap.frameHeightDip});
     primary.actionKind = NodeActionKind::NoticeActivate;
     primary.control = Control::surface;
+    primary.actionParam = volumeBinding.canOpen ? volumeBinding.driveRoot : std::wstring{};
     primary.enabled = true;
     primary.focusable = true;
     primary.invokable = true;
     appendNode(tree, std::move(primary));
+
+    if (volumeBinding.canEject) {
+        SemanticNode eject;
+        eject.automationId = L"dotisle.notice.eject";
+        eject.name = L"安全弹出移动磁盘 " + volumeBinding.driveRoot;
+        eject.helpText = card.detail;
+        eject.controlType = ControlType::Button;
+        eject.bounds = toScreenRectFromFrame(
+            snap,
+            {std::max(0.f, snap.frameWidthDip - 108.f), 0.f, std::min(54.f, snap.frameWidthDip), snap.frameHeightDip});
+        eject.actionKind = NodeActionKind::NoticeEject;
+        eject.control = Control::auxiliary;
+        eject.actionParam = volumeBinding.driveRoot;
+        eject.enabled = true;
+        eject.focusable = true;
+        eject.invokable = true;
+        appendNode(tree, std::move(eject));
+    }
 
     SemanticNode dismiss;
     dismiss.automationId = L"dotisle.notice.dismiss";

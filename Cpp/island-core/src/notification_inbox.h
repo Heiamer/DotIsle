@@ -17,6 +17,8 @@ struct InboxItem {
     Text clock;
     Text verificationCode;
     int64_t timestampEpoch = 0;
+    uint32_t systemNotificationId = 0;
+    bool hasSystemNotificationId = false;
     bool read = false;
 };
 
@@ -41,7 +43,9 @@ public:
     bool markRead(View id, bool read = true);
     unsigned markAllRead();
     bool remove(View id);
+    size_t removeByAppId(View appId);
     void clear();
+    std::optional<InboxItem> findItem(View id) const;
 
     // Executes an available action ("markRead", "copyCode", "openApp") on an existing item.
     // Returns a user-facing status message, or throws wchar_t* if invalid/unavailable.

@@ -721,6 +721,8 @@ struct Host {
             break;
         case accessibility::NodeActionKind::NoticeActivate: {
             const bool isOtp = accessibility::detail::isOtpNotice(card);
+            const auto volumeBinding = usb_system::resolveVolumeNoticeActions(
+                card.device == DeviceKind::volume, card.running, card.id, card.detail);
             if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
                 EmptyClipboard();
                 const size_t bytes = (card.value.size() + 1) * sizeof(wchar_t);
@@ -728,23 +730,37 @@ struct Host {
                     if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
                         memcpy(dst, card.value.c_str(), bytes);
                         GlobalUnlock(mem);
-                        SetClipboardData(CF_UNICODETEXT, mem);
-                        for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
-                            if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
-                                if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
-                                    if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
-                                        *p = 0;
-                                        GlobalUnlock(hm);
-                                        if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
-                                    } else GlobalFree(hm);
+                        if (!SetClipboardData(CF_UNICODETEXT, mem)) {
+                            GlobalFree(mem);
+                        } else {
+                            for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
+                                if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
+                                    if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+                                        if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
+                                            *p = 0;
+                                            GlobalUnlock(hm);
+                                            if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
+                                        } else GlobalFree(hm);
+                                    }
                                 }
                             }
                         }
                     } else GlobalFree(mem);
                 }
                 CloseClipboard();
+            } else if (volumeBinding.canOpen) {
+                settings.send(L"usbOpen", volumeBinding.driveRoot);
             } else if (card.notificationClickOpenApp && !card.id.empty()) {
                 settings.send(L"activateApp", card.id);
+            }
+            settings.send(L"dismissNotice");
+            break;
+        }
+        case accessibility::NodeActionKind::NoticeEject: {
+            const auto volumeBinding = usb_system::resolveVolumeNoticeActions(
+                card.device == DeviceKind::volume, card.running, card.id, card.detail);
+            if (volumeBinding.canEject) {
+                settings.send(L"usbEject", volumeBinding.driveRoot);
             }
             settings.send(L"dismissNotice");
             break;
@@ -1740,6 +1756,8 @@ struct Host {
             if (card.card==Card::notice) {
                 bool isOtp = card.device==DeviceKind::none && card.value.size()>=4 && card.value.size()<=8 &&
                     std::ranges::all_of(card.value, [](wchar_t c) { return c>=L'0' && c<=L'9'; });
+                const auto volumeBinding = usb_system::resolveVolumeNoticeActions(
+                    card.device == DeviceKind::volume, card.running, card.id, card.detail);
                 if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
                     EmptyClipboard();
                     size_t bytes = (card.value.size() + 1) * sizeof(wchar_t);
@@ -1747,22 +1765,31 @@ struct Host {
                         if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
                             memcpy(dst, card.value.c_str(), bytes);
                             GlobalUnlock(mem);
-                            SetClipboardData(CF_UNICODETEXT, mem);
-                            // 附加隐私剪贴板格式，防止一次性验证码被系统或自身剪贴板历史捕获
-                            for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
-                                if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
-                                    if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
-                                        if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
-                                            *p = 0;
-                                            GlobalUnlock(hm);
-                                            if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
-                                        } else GlobalFree(hm);
+                            if (!SetClipboardData(CF_UNICODETEXT, mem)) {
+                                GlobalFree(mem);
+                            } else {
+                                // 附加隐私剪贴板格式，防止一次性验证码被系统或自身剪贴板历史捕获
+                                for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
+                                    if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
+                                        if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+                                            if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
+                                                *p = 0;
+                                                GlobalUnlock(hm);
+                                                if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
+                                            } else GlobalFree(hm);
+                                        }
                                     }
                                 }
                             }
                         } else GlobalFree(mem);
                     }
                     CloseClipboard();
+                } else if (volumeBinding.canOpen) {
+                    if (xpos >= frame.width - 54.f && volumeBinding.canEject) {
+                        settings.send(L"usbEject", volumeBinding.driveRoot);
+                    } else if (xpos < frame.width - 54.f) {
+                        settings.send(L"usbOpen", volumeBinding.driveRoot);
+                    }
                 } else if (xpos < frame.width - 54.f && card.notificationClickOpenApp && !card.id.empty()) {
                     settings.send(L"activateApp",card.id);
                 }

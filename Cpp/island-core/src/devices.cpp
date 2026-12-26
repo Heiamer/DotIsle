@@ -1,4 +1,5 @@
 #include "devices.h"
+#include "usb_system_core.h"
 #include <initguid.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -23,7 +24,7 @@ DeviceKind previewKind(View key) {
     return usb;
 }
 
-Activity deviceCard(DeviceKind kind,View label,bool connected) {
+Activity deviceCard(DeviceKind kind,View label,bool connected,View driveRoot) {
     Activity card;
     card.card = Card::notice;
     card.device = kind;
@@ -34,13 +35,24 @@ Activity deviceCard(DeviceKind kind,View label,bool connected) {
     card.detail = label.empty() ? L"设备状态" : label;
     card.value = connected ? L"已连接" : L"已断开";
     card.running = connected;
+    if (kind == volume && connected) {
+        const Text candidateId = driveRoot.empty() ? card.id : (Text(L"volume:") + Text(driveRoot));
+        const auto binding = usb_system::resolveVolumeNoticeActions(true, true, candidateId, card.detail);
+        if (binding.canOpen) {
+            card.id = L"volume:" + binding.driveRoot;
+            card.primary = L"usbOpen";
+            if (binding.canEject) {
+                card.auxiliary = L"usbEject";
+            }
+        }
+    }
     return card;
 }
 
 void DeviceQueue::reconcile(Devices current,bool disconnect) {
-    device_hotplug::reconcileSnapshots(baseline,std::move(current),disconnect,[&](const Text&,const DeviceEntry& item,bool connected) {
+    device_hotplug::reconcileSnapshots(baseline,std::move(current),disconnect,[&](const Text& key,const DeviceEntry& item,bool connected) {
         if (alerts.size()>=8) alerts.pop_front();
-        alerts.push_back(deviceCard(item.kind,item.label,connected));
+        alerts.push_back(deviceCard(item.kind,item.label,connected,item.kind==volume ? View(key) : View{}));
     });
 }
 

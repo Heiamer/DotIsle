@@ -2,6 +2,7 @@
 #include "telemetry_policy.h"
 #include "utf8_util.h"
 #include "notification_cache.h"
+#include "notification_core.h"
 #include "notification_text.h"
 #include "notification_wnf.h"
 #include <atomic>
@@ -83,7 +84,15 @@ void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
     event.SetNamedValue(L"clock",str(clock.now));
     event.SetNamedValue(L"t",num(epoch()));
     event.SetNamedValue(L"todoId",kind==L"todo" || kind==L"automation" ? str(card.id) : nil());
-    if (kind==L"notice") event.SetNamedValue(L"sourceId",str(card.id));
+    if (kind==L"notice") {
+        event.SetNamedValue(L"sourceId",str(card.id));
+        if (notification_core::isVerificationCodeValue(card.value)) {
+            event.SetNamedValue(L"verificationCode",str(card.value));
+        }
+        if (card.hasSystemNotificationId) {
+            event.SetNamedValue(L"systemNotificationId",num(static_cast<double>(card.systemNotificationId)));
+        }
+    }
     Array next;
     for (unsigned index=history.items.Size()>=200 ? history.items.Size()-199 : 0; index<history.items.Size(); ++index) next.Append(history.items.GetAt(index));
     next.Append(event);
@@ -335,16 +344,78 @@ bool Notifications::allows(const Object& config,View id,View name) {
 }
 
 Text Notifications::extractVerificationCode(View text) {
-    if (text.empty()) return {};
-    static const std::wregex hintPattern(L"(?:验证码|校验码|动态码|确认码|code|otp|pin)", std::regex_constants::icase);
-    std::wstring input(text);
-    if (!std::regex_search(input, hintPattern)) return {};
-    static const std::wregex codePattern(L"(?:^|[^0-9])([0-9]{4,8})(?:$|[^0-9])");
-    std::wsmatch match;
-    if (std::regex_search(input, match, codePattern) && match.size() >= 2) {
-        return match[1].str();
+    return notification_core::extractVerificationCodeCore(text);
+}
+
+bool Notifications::isAppAllowedByWindowsRegistry(View appId) {
+    auto subkey = notification_core::buildWindowsAppNotificationRegSubkey(appId);
+    if (!subkey) return true;
+    DWORD enabledVal = 1;
+    DWORD size = sizeof(enabledVal);
+    const LONG rc = RegGetValueW(
+        HKEY_CURRENT_USER,
+        subkey->c_str(),
+        L"Enabled",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &enabledVal,
+        &size);
+    if (rc == ERROR_SUCCESS && size == sizeof(enabledVal)) {
+        return notification_core::shouldAllowByWindowsRegistry(static_cast<uint32_t>(enabledVal));
     }
-    return {};
+    return notification_core::shouldAllowByWindowsRegistry(std::nullopt);
+}
+
+bool Notifications::removeSystemNotification(uint32_t notificationId) {
+    if (!listener || !listener->source || access != L"allowed") {
+        return false;
+    }
+    try {
+        listener->source.RemoveNotification(notificationId);
+        for (auto it = listener->seen.begin(); it != listener->seen.end();) {
+            if (it->notificationId == notificationId) {
+                it = listener->seen.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void Notifications::requestReprobe() {
+    retry = 0;
+    if (listener) {
+        if (listener->pending) {
+            try { listener->pending.Cancel(); } catch (...) {}
+            listener->pending = nullptr;
+        }
+        if (listener->requesting) {
+            try { listener->requesting.Cancel(); } catch (...) {}
+            listener->requesting = nullptr;
+        }
+        listener->requested = false;
+        listener->wpnLastPoll = 0;
+        listener->wnfGate.reset();
+        Notifications::Listener::wnfDirty.store(true, std::memory_order_release);
+    }
+}
+
+size_t Notifications::purgeQueuedByApp(View appId) {
+    if (appId.empty()) return 0;
+    size_t removed = 0;
+    for (auto it = queue.begin(); it != queue.end();) {
+        if (notification_core::equalsIgnoreCaseAscii(it->id, appId) ||
+            notification_core::equalsIgnoreCaseAscii(it->title, appId)) {
+            it = queue.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
 }
 
 Object Notifications::status() const {
@@ -501,7 +572,8 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
             std::wstring label = (imPlat != im::ImPlatform::Unknown)
                 ? std::wstring(im::platformDisplayName(imPlat))
                 : toastSource;
-            if (label.empty() || !Notifications::allows(config, toastSource, label)) continue;
+            if (label.empty() || !Notifications::allows(config, toastSource, label) ||
+                !Notifications::isAppAllowedByWindowsRegistry(toastSource)) continue;
 
             Text toastTitle = texts[0];
             Text toastBody;
@@ -749,12 +821,14 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                     listener->appDisplayNameCache, source, now, [&]() {
                         return clean(Text(info.DisplayInfo().DisplayName()), 80);
                     });
-                if (label.empty() || !allows(config,source,label)) continue;
+                if (label.empty() || !allows(config,source,label) || !isAppAllowedByWindowsRegistry(source)) continue;
                 Activity card;
                 card.card = Card::notice;
                 card.id = source;
                 card.title = label;
                 card.detail = L"收到一条新通知";
+                card.systemNotificationId = item.Id();
+                card.hasSystemNotificationId = true;
                 Text toastTitle, toastBody;
                 try {
                     if (auto visual = item.Notification().Visual()) {

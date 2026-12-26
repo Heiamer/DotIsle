@@ -1,8 +1,10 @@
 #include "notification_inbox.h"
+#include "notification_core.h"
 #include "activation.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace island {
 
@@ -145,7 +147,18 @@ void NotificationInbox::syncFromNotifications(const Notifications& source) {
         auto tv = obj.TryLookup(L"t");
         double tNum = (tv && tv.ValueType() == JsonValueType::Number && std::isfinite(tv.GetNumber())) ? tv.GetNumber() : 0.0;
         item.timestampEpoch = static_cast<int64_t>(std::max(0.0, tNum));
-        item.verificationCode = Notifications::extractVerificationCode(item.title + L" " + item.body);
+        item.verificationCode = notification_core::resolveInboxVerificationCode(
+            field(obj, L"verificationCode"), item.title, item.body);
+        if (auto snv = obj.TryLookup(L"systemNotificationId");
+            snv && snv.ValueType() == JsonValueType::Number) {
+            const double rawId = snv.GetNumber();
+            if (std::isfinite(rawId) && rawId >= 0.0 &&
+                rawId <= static_cast<double>(std::numeric_limits<uint32_t>::max()) &&
+                std::floor(rawId) == rawId) {
+                item.systemNotificationId = static_cast<uint32_t>(rawId);
+                item.hasSystemNotificationId = true;
+            }
+        }
         item.read = readIds.contains(item.id);
         next.push_back(std::move(item));
         if (next.size() >= maxEntries) break;
@@ -207,6 +220,34 @@ bool NotificationInbox::remove(View id) {
     enforceLimit();
     persist();
     return true;
+}
+
+size_t NotificationInbox::removeByAppId(View appId) {
+    require(storeError.empty(), L"通知收件箱数据异常，原文件已保留");
+    if (appId.empty()) return 0;
+    size_t removed = 0;
+    for (auto it = entries.begin(); it != entries.end();) {
+        if (notification_core::equalsIgnoreCaseAscii(it->appId, appId) ||
+            notification_core::equalsIgnoreCaseAscii(it->appName, appId)) {
+            if (dismissedIds.insert(it->id).second) dismissedOrder.push_back(it->id);
+            readIds.erase(it->id);
+            it = entries.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    if (removed > 0) {
+        enforceLimit();
+        persist();
+    }
+    return removed;
+}
+
+std::optional<InboxItem> NotificationInbox::findItem(View id) const {
+    auto it = std::ranges::find_if(entries, [&](const InboxItem& e) { return e.id == id; });
+    if (it == entries.end()) return std::nullopt;
+    return *it;
 }
 
 void NotificationInbox::clear() {
@@ -297,10 +338,16 @@ Array NotificationInbox::listJson() const {
         if (!item.verificationCode.empty()) {
             obj.SetNamedValue(L"verificationCode", str(item.verificationCode));
         }
+        if (item.hasSystemNotificationId) {
+            obj.SetNamedValue(L"systemNotificationId", num(static_cast<double>(item.systemNotificationId)));
+        }
         Array actions;
         if (!item.read) actions.Append(str(L"markRead"));
         if (!item.verificationCode.empty()) actions.Append(str(L"copyCode"));
-        if (!item.appId.empty()) actions.Append(str(L"openApp"));
+        if (!item.appId.empty()) {
+            actions.Append(str(L"openApp"));
+            actions.Append(str(L"muteApp"));
+        }
         obj.SetNamedValue(L"actions", actions);
         arr.Append(obj);
     }

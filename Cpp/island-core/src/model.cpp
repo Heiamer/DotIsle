@@ -9,7 +9,9 @@
 #include "settings_merge.h"
 #include "hotkey_engine.h"
 #include "launch_target_security.h"
+#include "notification_core.h"
 #include "usb_system_win32.h"
+#include "audio_output_win32.h"
 #include <shellapi.h>
 #include <dwmapi.h>
 #include "renderer.h"
@@ -2870,6 +2872,9 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"fileShelf",fileShelf.snapshot());
     state.SetNamedValue(L"clipboardHistory",clipboardHistory.snapshot());
     state.SetNamedValue(L"notificationInbox",notificationInbox.snapshot());
+    if (cachedAudioOutputs) {
+        state.SetNamedValue(L"audioOutputs",cachedAudioOutputs);
+    }
     state.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
     state.SetNamedValue(L"recentErrors",recentErrorsJson());
     state.SetNamedValue(L"errorSummary",errorSummaryJson());
@@ -3477,22 +3482,119 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     }
     if (command == L"inboxRemove") {
-        require(notificationInbox.remove(field(value, L"id")), L"未找到对应的通知条目");
+        const auto targetId = field(value, L"id");
+        auto existingItem = notificationInbox.findItem(targetId);
+        require(notificationInbox.remove(targetId), L"未找到对应的通知条目");
+        bool systemRemoved = false;
+        if (!testPipe() && existingItem && existingItem->hasSystemNotificationId) {
+            systemRemoved = notifications.removeSystemNotification(existingItem->systemNotificationId);
+        }
+        response.SetNamedValue(L"systemRemoved", flag(systemRemoved));
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
         SetEvent(server.wake.value);
         return;
     }
     if (command == L"inboxClear") {
+        std::vector<uint32_t> sysIds;
+        for (const auto& item : notificationInbox.items()) {
+            if (item.hasSystemNotificationId) sysIds.push_back(item.systemNotificationId);
+        }
         notificationInbox.clear();
+        unsigned systemRemovedCount = 0;
+        if (!testPipe()) {
+            for (uint32_t sid : sysIds) {
+                if (notifications.removeSystemNotification(sid)) ++systemRemovedCount;
+            }
+        }
+        response.SetNamedValue(L"systemRemovedCount", num(static_cast<double>(systemRemovedCount)));
         response.SetNamedValue(L"message", str(L"已清空通知收件箱"));
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
         SetEvent(server.wake.value);
         return;
     }
+    auto muteNotificationApp = [&](View rawAppId, const Object& resp) {
+        require(!invalidSettings, L"配置文件损坏，已拒绝写入并保留原文件");
+        std::vector<std::wstring> blocked;
+        if (auto arrVal = config.TryLookup(L"NotificationBlockedApps"); arrVal && arrVal.ValueType() == JsonValueType::Array) {
+            for (auto item : arrVal.GetArray()) {
+                if (item.ValueType() == JsonValueType::String) {
+                    blocked.emplace_back(item.GetString());
+                }
+            }
+        }
+        std::wstring canonical;
+        const auto status = notification_core::addMutedAppId(blocked, rawAppId, &canonical);
+        require(status != notification_core::MuteAppStatus::InvalidAppId, L"应用标识无效，无法静音");
+        require(status != notification_core::MuteAppStatus::LimitReached, L"静音应用列表已达上限（256）");
+        auto next = Object::Parse(config.Stringify());
+        Array nextBlocked;
+        for (const auto& entry : blocked) nextBlocked.Append(str(entry));
+        next.SetNamedValue(L"NotificationBlockedApps", nextBlocked);
+        next.SetNamedValue(L"NotificationBlacklistEnabled", flag(true));
+        saveSettings(next);
+        config = next;
+        invalidateSettingsSnapshot();
+
+        std::vector<uint32_t> sysIds;
+        for (const auto& item : notificationInbox.items()) {
+            if (item.hasSystemNotificationId &&
+                (notification_core::equalsIgnoreCaseAscii(item.appId, canonical) ||
+                 notification_core::equalsIgnoreCaseAscii(item.appName, canonical))) {
+                sysIds.push_back(item.systemNotificationId);
+            }
+        }
+        if (notificationInbox.error().empty()) {
+            notificationInbox.removeByAppId(canonical);
+        }
+        unsigned systemRemovedCount = 0;
+        if (!testPipe()) {
+            for (uint32_t sid : sysIds) {
+                if (notifications.removeSystemNotification(sid)) ++systemRemovedCount;
+            }
+        }
+        notifications.purgeQueuedByApp(canonical);
+        if (noticeKind == L"notice" &&
+            (notification_core::equalsIgnoreCaseAscii(notice.id, canonical) ||
+             notification_core::equalsIgnoreCaseAscii(notice.title, canonical))) {
+            if (!testPipe() && notice.hasSystemNotificationId) {
+                if (notifications.removeSystemNotification(notice.systemNotificationId)) ++systemRemovedCount;
+            }
+            noticeUntil = 0;
+            noticeKind.clear();
+        }
+        resp.SetNamedValue(L"mutedAppId", str(canonical));
+        resp.SetNamedValue(L"alreadyMuted", flag(status == notification_core::MuteAppStatus::AlreadyMuted));
+        resp.SetNamedValue(L"systemRemovedCount", num(static_cast<double>(systemRemovedCount)));
+        resp.SetNamedValue(L"message", str(status == notification_core::MuteAppStatus::AlreadyMuted
+            ? L"该应用已在静音列表中"
+            : L"已静音该应用通知"));
+        resp.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+    };
+    if (command == L"inboxMuteApp") {
+        Text targetAppId = field(value, L"appId");
+        if (targetAppId.empty()) {
+            auto item = notificationInbox.findItem(field(value, L"id"));
+            require(item.has_value(), L"未找到对应的通知条目");
+            targetAppId = item->appId;
+        }
+        muteNotificationApp(targetAppId, response);
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
     if (command == L"inboxAction") {
-        auto msg = notificationInbox.invokeAction(field(value, L"id"), field(value, L"action"), window, !testPipe());
+        const auto actionId = field(value, L"action");
+        if (actionId == L"muteApp") {
+            auto item = notificationInbox.findItem(field(value, L"id"));
+            require(item.has_value(), L"未找到对应的通知条目");
+            muteNotificationApp(item->appId, response);
+            publish(false);
+            SetEvent(server.wake.value);
+            return;
+        }
+        auto msg = notificationInbox.invokeAction(field(value, L"id"), actionId, window, !testPipe());
         response.SetNamedValue(L"message", str(msg));
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
@@ -3500,9 +3602,54 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     }
     if (command == L"inboxRefresh") {
+        notifications.requestReprobe();
+        if (allowAlerts() && config.GetNamedBoolean(L"NotificationsEnabled")) {
+            notifications.poll(config, GetTickCount64());
+        }
         notificationInbox.syncFromNotifications(notifications);
         response.SetNamedValue(L"message", str(L"已刷新通知收件箱"));
+        response.SetNamedValue(L"notificationStatus", notifications.status());
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"notificationRecoverPermission") {
+        Text targetUri = field(value, L"uri");
+        if (targetUri.empty()) {
+            targetUri = L"ms-settings:privacy-notifications";
+        }
+        launch_security::LaunchTargetPolicy policy{};
+        policy.allowHttps = false;
+        policy.allowMailto = false;
+        policy.allowLocalPath = false;
+        policy.allowControlledMsSettings = true;
+        const auto validation = launch_security::ValidateLaunchTarget(std::wstring_view(targetUri), policy);
+        require(validation.ok, validation.errorWide.empty() ? L"通知设置目标未通过安全白名单校验" : validation.errorWide.c_str());
+
+        bool launched = false;
+        if (!testPipe()) {
+            const HINSTANCE rc = ShellExecuteW(window, L"open", targetUri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"launched", flag(false));
+                response.SetNamedValue(L"uri", str(targetUri));
+                response.SetNamedValue(L"errorCode", str(L"SETTINGS_LAUNCH_FAILED"));
+                response.SetNamedValue(L"message", str(L"无法拉起 Windows 通知权限设置页"));
+                return;
+            }
+            launched = true;
+        }
+        notifications.requestReprobe();
+        if (allowAlerts() && config.GetNamedBoolean(L"NotificationsEnabled")) {
+            notifications.poll(config, GetTickCount64());
+        }
+        notificationInbox.syncFromNotifications(notifications);
+        response.SetNamedValue(L"launched", flag(launched));
+        response.SetNamedValue(L"uri", str(targetUri));
+        response.SetNamedValue(L"notificationStatus", notifications.status());
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        response.SetNamedValue(L"message", str(L"已打开通知权限设置并触发立即重探测"));
         publish(false);
         SetEvent(server.wake.value);
         return;
@@ -3740,6 +3887,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     } else if (command==L"clearError") {
         error.clear();
     } else if (command==L"dismissNotice") {
+        if (!testPipe() && noticeKind == L"notice" && notice.hasSystemNotificationId) {
+            notifications.removeSystemNotification(notice.systemNotificationId);
+        }
         noticeUntil = 0;
         noticeKind.clear();
     } else if (command==L"synchronize") {
@@ -4929,6 +5079,83 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         markStateChanged();
         response.SetNamedValue(L"islandHotkeys", hotkeyReportToJson(validation.canonicalConfig, report));
         response.SetNamedValue(L"message", str(command == L"hotkeyReset" ? L"全局热键已恢复默认" : L"全局热键已更新"));
+    } else if (command==L"audioOutputList") {
+        auto dispatcher = audio_output::makeWin32AudioOutputDispatcher();
+        auto listRes = dispatcher.listDevices();
+        if (!listRes.ok) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(utf8::utf8ToWide(listRes.errorCode)));
+            response.SetNamedValue(L"hresult", num(static_cast<double>(listRes.hresult)));
+            response.SetNamedValue(L"message", str(utf8::utf8ToWide(listRes.messageZh)));
+            return;
+        }
+        auto buildAudioListJson = [](const audio_output::AudioOutputListResult& lr) {
+            Array arr;
+            for (const auto& d : lr.devices) {
+                Object o;
+                o.SetNamedValue(L"id", str(utf8::utf8ToWide(d.id)));
+                o.SetNamedValue(L"name", str(utf8::utf8ToWide(d.name)));
+                o.SetNamedValue(L"formFactor", str(utf8::utf8ToWide(d.formFactor)));
+                o.SetNamedValue(L"isDefault", flag(d.isDefault));
+                o.SetNamedValue(L"isDefaultConsole", flag(d.isDefaultConsole));
+                o.SetNamedValue(L"isDefaultMultimedia", flag(d.isDefaultMultimedia));
+                o.SetNamedValue(L"isDefaultCommunications", flag(d.isDefaultCommunications));
+                arr.Append(o);
+            }
+            Object snap;
+            snap.SetNamedValue(L"defaultDeviceId", str(utf8::utf8ToWide(lr.defaultDeviceId)));
+            snap.SetNamedValue(L"devices", arr);
+            snap.SetNamedValue(L"count", num(static_cast<double>(lr.devices.size())));
+            return snap;
+        };
+        Object snap = buildAudioListJson(listRes);
+        cachedAudioOutputs = snap;
+        response.SetNamedValue(L"defaultDeviceId", str(utf8::utf8ToWide(listRes.defaultDeviceId)));
+        response.SetNamedValue(L"devices", snap.GetNamedArray(L"devices"));
+        response.SetNamedValue(L"count", num(static_cast<double>(listRes.devices.size())));
+        response.SetNamedValue(L"audioOutputs", snap);
+    } else if (command==L"audioOutputSetDefault") {
+        std::string deviceId;
+        if (payload && payload.ValueType() == JsonValueType::String) {
+            deviceId = winrt::to_string(payload.GetString());
+        } else {
+            deviceId = winrt::to_string(field(value, L"deviceId"));
+        }
+        auto dispatcher = audio_output::makeWin32AudioOutputDispatcher();
+        auto sw = dispatcher.setDefaultDevice(deviceId);
+        response.SetNamedValue(L"deviceId", str(utf8::utf8ToWide(sw.deviceId)));
+        response.SetNamedValue(L"deviceName", str(utf8::utf8ToWide(sw.deviceName)));
+        response.SetNamedValue(L"policyInterface", str(utf8::utf8ToWide(sw.policyInterface)));
+        response.SetNamedValue(L"hresult", num(static_cast<double>(sw.hresult)));
+        response.SetNamedValue(L"message", str(utf8::utf8ToWide(sw.messageZh)));
+        if (!sw.ok) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(utf8::utf8ToWide(sw.errorCode)));
+            return;
+        }
+        auto refreshed = dispatcher.listDevices();
+        if (refreshed.ok) {
+            Array arr;
+            for (const auto& d : refreshed.devices) {
+                Object o;
+                o.SetNamedValue(L"id", str(utf8::utf8ToWide(d.id)));
+                o.SetNamedValue(L"name", str(utf8::utf8ToWide(d.name)));
+                o.SetNamedValue(L"formFactor", str(utf8::utf8ToWide(d.formFactor)));
+                o.SetNamedValue(L"isDefault", flag(d.isDefault));
+                o.SetNamedValue(L"isDefaultConsole", flag(d.isDefaultConsole));
+                o.SetNamedValue(L"isDefaultMultimedia", flag(d.isDefaultMultimedia));
+                o.SetNamedValue(L"isDefaultCommunications", flag(d.isDefaultCommunications));
+                arr.Append(o);
+            }
+            Object snap;
+            snap.SetNamedValue(L"defaultDeviceId", str(utf8::utf8ToWide(refreshed.defaultDeviceId)));
+            snap.SetNamedValue(L"devices", arr);
+            snap.SetNamedValue(L"count", num(static_cast<double>(refreshed.devices.size())));
+            cachedAudioOutputs = snap;
+            response.SetNamedValue(L"defaultDeviceId", str(utf8::utf8ToWide(refreshed.defaultDeviceId)));
+            response.SetNamedValue(L"devices", arr);
+            response.SetNamedValue(L"audioOutputs", snap);
+        }
     } else if (command==L"usbList") {
         auto dispatcher = usb_system::makeWin32UsbDispatcher();
         auto drives = dispatcher.listRemovableDrives();
@@ -5106,9 +5333,22 @@ void Model::input() {
                 noticeUntil = GetTickCount64()+2500;
                 publish(true);
             }
-            else if (event.command==L"devicesReset") devices.stop();
-            else if (event.command==L"devicesChanged") devices.dirty();
-            else if (event.command==L"dismissNotice") { noticeUntil = 0; noticeKind.clear(); publish(false); }
+            else if (event.command==L"devicesReset") { cachedAudioOutputs = nullptr; devices.stop(); }
+            else if (event.command==L"devicesChanged") { cachedAudioOutputs = nullptr; devices.dirty(); }
+            else if (event.command==L"usbOpen" || event.command==L"usbEject") {
+                try {
+                    dispatch(event.command, str(event.id), response);
+                } catch (...) {}
+                publish(false);
+            }
+            else if (event.command==L"dismissNotice") {
+                if (!testPipe() && noticeKind == L"notice" && notice.hasSystemNotificationId) {
+                    notifications.removeSystemNotification(notice.systemNotificationId);
+                }
+                noticeUntil = 0;
+                noticeKind.clear();
+                publish(false);
+            }
             else if (event.command==L"idleWheelNext" || event.command==L"idleWheelPrev") {
                 idleEngine.wheelStep(event.command == L"idleWheelNext" ? 1 : -1);
                 publish(false);
@@ -5341,12 +5581,41 @@ void Model::input() {
                             else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
                             else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
                         } else if (cardKey == L"inbox:main") {
-                            if (actionKey == L"clear") notificationInbox.clear();
-                            else if (actionKey == L"markAllRead") notificationInbox.markAllRead();
-                            else if (actionKey == L"refresh") notificationInbox.syncFromNotifications(notifications);
-                            else if (actionKey.starts_with(L"markRead:")) notificationInbox.markRead(actionKey.substr(9), true);
-                            else if (actionKey.starts_with(L"copyCode:")) notificationInbox.invokeAction(actionKey.substr(9), L"copyCode", window, !testPipe());
-                            else if (actionKey.starts_with(L"remove:")) notificationInbox.remove(actionKey.substr(7));
+                            if (actionKey == L"clear") {
+                                std::vector<uint32_t> sysIds;
+                                for (const auto& item : notificationInbox.items()) {
+                                    if (item.hasSystemNotificationId) sysIds.push_back(item.systemNotificationId);
+                                }
+                                notificationInbox.clear();
+                                if (!testPipe()) {
+                                    for (uint32_t sid : sysIds) notifications.removeSystemNotification(sid);
+                                }
+                            } else if (actionKey == L"markAllRead") {
+                                notificationInbox.markAllRead();
+                            } else if (actionKey == L"refresh") {
+                                notifications.requestReprobe();
+                                if (allowAlerts() && config.GetNamedBoolean(L"NotificationsEnabled")) {
+                                    notifications.poll(config, GetTickCount64());
+                                }
+                                notificationInbox.syncFromNotifications(notifications);
+                            } else if (actionKey == L"recoverPermission") {
+                                dispatch(L"notificationRecoverPermission", Object{}, response);
+                            } else if (actionKey.starts_with(L"markRead:")) {
+                                notificationInbox.markRead(actionKey.substr(9), true);
+                            } else if (actionKey.starts_with(L"copyCode:")) {
+                                notificationInbox.invokeAction(actionKey.substr(9), L"copyCode", window, !testPipe());
+                            } else if (actionKey.starts_with(L"muteApp:")) {
+                                Object muteVal;
+                                muteVal.SetNamedValue(L"id", str(actionKey.substr(8)));
+                                dispatch(L"inboxMuteApp", muteVal, response);
+                            } else if (actionKey.starts_with(L"remove:")) {
+                                const auto remId = actionKey.substr(7);
+                                auto existingItem = notificationInbox.findItem(remId);
+                                notificationInbox.remove(remId);
+                                if (!testPipe() && existingItem && existingItem->hasSystemNotificationId) {
+                                    notifications.removeSystemNotification(existingItem->systemNotificationId);
+                                }
+                            }
                         }
                         extensionFeedback = L"操作已完成";
                     } catch (const wchar_t* message) { extensionFeedback = message; }
@@ -5778,7 +6047,7 @@ void Model::tick() {
     if (allow && !phase && !noticeUntil && !notifications.queue.empty()) {
         notice = std::move(notifications.queue.front());
         notifications.queue.pop_front();
-        notice.value = tasks.now;
+        notice.value = notification_core::resolveDequeuedNoticeValue(notice.value, tasks.now);
         noticeKind = L"notice";
         noticeUntil = now+5000;
         track(L"notice",notice);

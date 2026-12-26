@@ -88,6 +88,15 @@ inline std::string canonicalVolumeDevicePath(char letter) {
   return s;
 }
 
+inline std::wstring canonicalDriveRootWide(char letter) {
+  const wchar_t up = static_cast<wchar_t>(toUpperAsciiChar(letter));
+  std::wstring s;
+  s.push_back(up);
+  s.push_back(L':');
+  s.push_back(L'\\');
+  return s;
+}
+
 // Strictly normalizes a drive input such as "E", "e:", "E:\\", "E:/" into 'E'.
 // Rejects empty strings, control chars, UNC/device paths, traversal, and subpaths.
 inline bool normalizeDriveLetter(std::string_view raw,
@@ -168,6 +177,73 @@ inline bool isProtectedSystemDrive(char driveLetter,
   if (ctx.bootDrive != 0 && up == toUpperAsciiChar(ctx.bootDrive)) return true;
   if (ctx.appDrive != 0 && up == toUpperAsciiChar(ctx.appDrive)) return true;
   return false;
+}
+
+// 从移动磁盘提醒卡片的 id（例如 "volume:E:\\"）或 detail（例如 "MyUSB (E:\\)"）中安全提取盘符。
+// 严格经过 normalizeDriveLetter 校验，拒绝非法字符、路径穿越与 UNC 路径。
+inline std::optional<char> parseVolumeNoticeDriveLetter(
+    std::wstring_view cardId,
+    std::wstring_view cardDetail = {}) {
+  auto tryParseWideToken = [](std::wstring_view token) -> std::optional<char> {
+    if (token.empty() || token.size() > 8) return std::nullopt;
+    std::string ascii;
+    ascii.reserve(token.size());
+    for (wchar_t ch : token) {
+      if (ch < 0x20 || ch >= 0x7F) return std::nullopt;
+      ascii.push_back(static_cast<char>(ch));
+    }
+    char letter = 0;
+    DriveValidationError err = DriveValidationError::Ok;
+    if (normalizeDriveLetter(ascii, letter, err)) {
+      return letter;
+    }
+    return std::nullopt;
+  };
+
+  if (cardId.starts_with(L"volume:")) {
+    if (auto letter = tryParseWideToken(cardId.substr(7))) {
+      return letter;
+    }
+  }
+  if (!cardDetail.empty()) {
+    if (auto direct = tryParseWideToken(cardDetail)) {
+      return direct;
+    }
+    const size_t open = cardDetail.rfind(L'(');
+    const size_t close = cardDetail.rfind(L')');
+    if (open != std::wstring_view::npos && close != std::wstring_view::npos && close > open + 1) {
+      if (auto inner = tryParseWideToken(cardDetail.substr(open + 1, close - open - 1))) {
+        return inner;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+struct VolumeNoticeActionBinding {
+  bool canOpen = false;
+  bool canEject = false;
+  char driveLetter = 0;
+  std::wstring driveRoot;
+};
+
+// 判定移动磁盘提醒卡片应绑定的后端动作：
+// 仅在设备已连接且解析出有效盘符时允许打开；弹出动作额外强制禁止受保护系统盘（如 C:）。
+inline VolumeNoticeActionBinding resolveVolumeNoticeActions(
+    bool isVolumeDevice,
+    bool connected,
+    std::wstring_view cardId,
+    std::wstring_view cardDetail = {},
+    const SystemDriveContext& sysCtx = {}) {
+  VolumeNoticeActionBinding out{};
+  if (!isVolumeDevice || !connected) return out;
+  auto letter = parseVolumeNoticeDriveLetter(cardId, cardDetail);
+  if (!letter) return out;
+  out.driveLetter = *letter;
+  out.driveRoot = canonicalDriveRootWide(*letter);
+  out.canOpen = true;
+  out.canEject = !isProtectedSystemDrive(*letter, sysCtx);
+  return out;
 }
 
 inline DriveValidationError checkEjectSafety(char driveLetter,
