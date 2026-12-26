@@ -126,53 +126,31 @@ void UpdaterService::configure(const Path& dir, std::function<void()> onStateCha
 }
 
 bool UpdaterService::reloadPersistedState() {
-    Path dir;
-    {
-        std::scoped_lock lock(mu);
-        dir = dataDir;
-    }
-    const auto loaded = updater_core::loadPersistedUpdaterState(dir);
     bool changed = false;
     bool ok = true;
     {
+        // Serialize the bounded state-file read with skip/unskip and phase changes.
         std::scoped_lock lock(mu);
-        if (loaded.status == updater_core::PersistedStateStatus::Corrupted) {
-            persistedStateCorrupted = true;
-            persistedStateError = loaded.errorMessage;
-            if (!st.skippedVersion.empty()) {
-                st.skippedVersion.clear();
-                changed = true;
+        const auto loaded = updater_core::loadPersistedUpdaterState(dataDir);
+        ok = loaded.status != updater_core::PersistedStateStatus::Corrupted;
+        const auto& next = loaded.skippedVersion;
+        changed = st.skippedVersion != next || persistedStateError != loaded.errorMessage;
+        persistedStateError = loaded.errorMessage;
+        st.skippedVersion = next;
+        const bool matches = !next.empty() && st.version == next;
+        if (st.phase == L"available" && matches) {
+            st.phase = L"skipped";
+            st.message = L"已跳过此次更新 v" + next;
+            changed = true;
+        } else if (st.phase == L"skipped" && !matches) {
+            if (!st.packageUrl.empty() && isNewerVersion(st.version, kCurrentVersion)) {
+                st.phase = L"available";
+                st.message = L"发现新版本 v" + st.version + L"（来源：" + st.source + L"）";
+            } else {
+                st.phase = L"idle";
+                st.message = L"检查此渠道可用的新版本";
             }
-            ok = false;
-        } else {
-            persistedStateCorrupted = false;
-            persistedStateError.clear();
-            const std::wstring nextSkipped =
-                (loaded.status == updater_core::PersistedStateStatus::Valid) ? loaded.skippedVersion : std::wstring{};
-            if (st.skippedVersion != nextSkipped) {
-                st.skippedVersion = nextSkipped;
-                changed = true;
-            }
-            const bool busy = (st.phase == L"checking" || st.phase == L"downloading" ||
-                               st.phase == L"verifying" || st.phase == L"applying");
-            if (!busy) {
-                if (!st.skippedVersion.empty()) {
-                    if (st.phase == L"available" && st.version == st.skippedVersion) {
-                        st.phase = L"skipped";
-                        st.message = L"已跳过此次更新 v" + st.skippedVersion;
-                        changed = true;
-                    }
-                } else if (st.phase == L"skipped") {
-                    if (!st.packageUrl.empty() && isNewerVersion(st.version, kCurrentVersion)) {
-                        st.phase = L"available";
-                        st.message = L"发现新版本 v" + st.version + L"（来源：" + st.source + L"）";
-                    } else {
-                        st.phase = L"idle";
-                        st.message = L"检查此渠道可用的新版本";
-                    }
-                    changed = true;
-                }
-            }
+            changed = true;
         }
     }
     if (changed) notify();
@@ -200,6 +178,7 @@ Object UpdaterService::snapshot() const {
     o.SetNamedValue(L"phase", str(st.phase));
     o.SetNamedValue(L"version", str(st.version));
     o.SetNamedValue(L"skippedVersion", str(st.skippedVersion));
+    o.SetNamedValue(L"persistenceError", str(persistedStateError));
     o.SetNamedValue(L"channel", str(st.channel));
     o.SetNamedValue(L"source", str(st.source));
     o.SetNamedValue(L"message", str(st.message));
@@ -539,13 +518,9 @@ void UpdaterService::cancel() {
 
 bool UpdaterService::skip(std::wstring version) {
     std::wstring target;
-    Path dir;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
-            return false;
-        }
-        if (persistedStateCorrupted) {
             return false;
         }
         if (version.empty()) {
@@ -556,25 +531,11 @@ bool UpdaterService::skip(std::wstring version) {
         if (target.empty()) {
             return false;
         }
-        dir = dataDir;
-    }
-
-    if (!dir.empty()) {
-        std::wstring persistErr;
-        if (!updater_core::savePersistedUpdaterState(dir, target, persistErr)) {
-            std::scoped_lock lock(mu);
-            persistedStateCorrupted = true;
-            persistedStateError = std::move(persistErr);
+        // Revalidate on each attempt: a temporary write failure must not lock out retries.
+        if (!dataDir.empty() && !updater_core::savePersistedUpdaterState(dataDir, target, persistedStateError)) {
+            stateRev.fetch_add(1, std::memory_order_release);
             return false;
         }
-    }
-
-    {
-        std::scoped_lock lock(mu);
-        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
-            return false;
-        }
-        persistedStateCorrupted = false;
         persistedStateError.clear();
         st.skippedVersion = target;
         st.phase = L"skipped";
@@ -585,34 +546,16 @@ bool UpdaterService::skip(std::wstring version) {
 }
 
 bool UpdaterService::unskip() {
-    Path dir;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
             return false;
         }
-        if (persistedStateCorrupted) {
+        // Revalidate on each attempt: a temporary write failure must not lock out retries.
+        if (!dataDir.empty() && !updater_core::savePersistedUpdaterState(dataDir, L"", persistedStateError)) {
+            stateRev.fetch_add(1, std::memory_order_release);
             return false;
         }
-        dir = dataDir;
-    }
-
-    if (!dir.empty()) {
-        std::wstring persistErr;
-        if (!updater_core::savePersistedUpdaterState(dir, L"", persistErr)) {
-            std::scoped_lock lock(mu);
-            persistedStateCorrupted = true;
-            persistedStateError = std::move(persistErr);
-            return false;
-        }
-    }
-
-    {
-        std::scoped_lock lock(mu);
-        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
-            return false;
-        }
-        persistedStateCorrupted = false;
         persistedStateError.clear();
         st.skippedVersion.clear();
         if (st.phase == L"skipped") {
