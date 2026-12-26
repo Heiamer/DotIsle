@@ -1131,9 +1131,23 @@ static void checkBackupResetAndClipboardSync() {
         const std::string diskAfterCopy = readBytes(dstDir / L"clipboard_history.json");
         expect(diskAfterCopy.find("restored-alpha") != std::string::npos &&
                    diskAfterCopy.find("restored-beta") != std::string::npos &&
+                   diskAfterCopy.find("clipboard_images/clip1.png") != std::string::npos &&
                    diskAfterCopy.find("post-import-copy") != std::string::npos &&
                    diskAfterCopy.find("stale-entry-") == std::string::npos,
-               "post-import copy preserves restored clipboard entries on disk");
+               "post-import copy preserves restored clipboard entries and imagePath on disk");
+
+        // Second export after post-import clipboard write must still export the restored clipboard image
+        const Path reExportPath = root / L"reexport-with-clipboard.json";
+        Object reExpReq;
+        reExpReq.SetNamedValue(L"path", str(reExportPath.wstring()));
+        reExpReq.SetNamedValue(L"includeClipboard", flag(true));
+        reExpReq.SetNamedValue(L"includeClipboardImages", flag(true));
+        Object reExpResp;
+        reExpResp.SetNamedValue(L"success", flag(true));
+        dstModel.dispatch(L"exportConfigBackup", reExpReq, reExpResp);
+        expect(reExpResp.GetNamedBoolean(L"success", false), "second exportConfigBackup after import+capture succeeds");
+        expect(reExpResp.GetNamedNumber(L"clipboardEntryCount", -1) == 3.0, "second export returns 3 clipboard entries");
+        expect(reExpResp.GetNamedNumber(L"clipboardImageCount", -1) == 1.0, "second export preserves clipboardImageCount == 1");
 
         // 3. factoryResetConfig must also hot-reload clipboard_history.json from disk
         writeBytes(dstDir / L"clipboard_history.json", R"([

@@ -63,6 +63,60 @@ class TestIpcSnapshotAndAsyncTelemetry(unittest.TestCase):
         self.assertIn("ResponseCache<ipc_cache::StateResponseKey>", settings_cpp)
         self.assertIn("cachedCatalog", ai_quota_cpp)
 
+    def test_hotpath_removes_focus_roundtrip_desktop_dll_stat_and_literal_parse(self) -> None:
+        cache_header = CACHE_HEADER.read_text(encoding="utf-8")
+        model_h = MODEL_H.read_text(encoding="utf-8")
+        model_cpp = MODEL_CPP.read_text(encoding="utf-8")
+        settings_cpp = SETTINGS_CPP.read_text(encoding="utf-8")
+
+        # 1. 纯 C++23 头文件包含 VersionedCacheGuard 与 FocusTimersCacheKey
+        self.assertIn("class VersionedCacheGuard", cache_header)
+        self.assertIn("struct FocusTimersCacheKey", cache_header)
+        self.assertIn("TimedValueCache<bool> desktopDllCache{5000}", model_h)
+        self.assertIn("VersionedCacheGuard<ipc_cache::FocusTimersCacheKey> focusTimersCacheGuard", model_h)
+
+        # 2. Model::snapshot() 不再无条件执行 Array::Parse(focus.list().Stringify())，且无字面量 Object::Parse(LR"...")
+        snapshot_idx = model_cpp.index("void Model::snapshot(const Object& state)")
+        session_idx = model_cpp.index("void Model::session(", snapshot_idx)
+        snapshot_body = model_cpp[snapshot_idx:session_idx]
+        self.assertNotIn("Array::Parse(focus.list().Stringify())", snapshot_body,
+                         "Model::snapshot 不得无条件往返解析 focus.list()")
+        self.assertIn("if (focusProbeSuffix.empty())", snapshot_body,
+                      "focusProbeSuffix 为空时必须直接复用 focus.list()")
+        self.assertIn('state.SetNamedValue(L"timers", focus.list());', snapshot_body)
+        self.assertIn("focusTimersCacheGuard.tryHit(", snapshot_body)
+        self.assertNotIn('Object::Parse(LR"', snapshot_body,
+                         "Model::snapshot 热路径不得通过 Object::Parse(LR\"...\") 解析固定字面量")
+
+        # 3. Model::refreshDesktopWidgetError() 不再同步 stat 磁盘，改由 refreshEnvironmentCache 维护 5000ms TTL 缓存
+        refresh_err_idx = model_cpp.index("void Model::refreshDesktopWidgetError()")
+        init_mod_idx = model_cpp.index("void Model::initializeModules()", refresh_err_idx)
+        refresh_err_body = model_cpp[refresh_err_idx:init_mod_idx]
+        self.assertNotIn("std::filesystem::is_regular_file", refresh_err_body,
+                         "refreshDesktopWidgetError 不得在 90ms 热路径同步 stat 磁盘")
+        self.assertIn("desktopDllCache", refresh_err_body)
+
+        env_idx = model_cpp.index("void Model::refreshEnvironmentCache(ULONGLONG now)")
+        drain_idx = model_cpp.index("bool Model::drainAsyncResults()", env_idx)
+        env_body = model_cpp[env_idx:drain_idx]
+        self.assertIn("desktopDllCache.isFresh(now)", env_body)
+        self.assertIn("desktopDllCache.update(", env_body)
+
+        mark_idx = model_cpp.index("void Model::markStateChanged()")
+        record_idx = model_cpp.index("void Model::recordRuntimeError(", mark_idx)
+        mark_body = model_cpp[mark_idx:record_idx]
+        self.assertIn("desktopDllCache.invalidate()", mark_body)
+        self.assertIn("focusTimersCacheGuard.invalidate()", mark_body)
+
+        # 4. settings.cpp state 热路径不再使用 Object::Parse(LR"...") 构造 musicPreview / lyricFrame
+        serve_idx = settings_cpp.index("static void serve(")
+        state_idx = settings_cpp.index('if (command!=L"state")')
+        state_body = settings_cpp[state_idx:serve_idx]
+        self.assertNotIn('Object::Parse(LR"', state_body,
+                         "settings.cpp state 热路径不得使用 Object::Parse(LR\"...\")")
+        self.assertIn('music.SetNamedValue(L"width", num(404));', state_body)
+        self.assertIn('music.SetNamedValue(L"lyricFrame",lyric);', state_body)
+
     def test_compile_and_run_cpp23_asan_and_mingw_cross_compile(self) -> None:
         if sys.platform.startswith("win"):
             # Windows 上由 MSVC Release + MSVC ASan CTest 负责编译运行该测试
