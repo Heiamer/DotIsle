@@ -61,15 +61,26 @@ REQUIRED_DESKTOP_EXPORTS = list(VERIFICATION_CONTRACT.required_desktop_exports)
 REQUIRED_RUNTIME_PATHS = list(VERIFICATION_CONTRACT.required_runtime_paths)
 
 
-def parse_sha256_manifest(path: Path) -> dict[str, str]:
+SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
+
+
+def parse_sha256_manifest_strict(path: Path) -> tuple[dict[str, str], list[str]]:
     entries: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    invalid_lines: list[str] = []
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
         line = raw.strip()
         if not line:
             continue
         m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
         if m:
             entries[m.group(2).strip()] = m.group(1).upper()
+        else:
+            invalid_lines.append(f"第 {lineno} 行格式无效: {line[:80]}")
+    return entries, invalid_lines
+
+
+def parse_sha256_manifest(path: Path) -> dict[str, str]:
+    entries, _ = parse_sha256_manifest_strict(path)
     return entries
 
 
@@ -185,16 +196,42 @@ def generate_runtime_inventory(runtime: Path, version: str) -> Path:
 
 
 def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": [], "manifests": {}}
+    res: dict[str, Any] = {"ok": True, "errors": [], "manifests": {}, "archives": {}}
     if not assets.is_dir():
-        return {"ok": False, "errors": [f"发布目录不存在: {assets}"]}
+        return {"ok": False, "errors": [f"发布目录不存在: {assets}"], "manifests": {}, "archives": {}}
 
-    for manifest_name in [f"DotIsle-{version}-SHA256.txt", f"LyricIsland-{version}-SHA256.txt"]:
+    compat_zip_name = f"LyricIsland-{version}-Portable.zip"
+    portable_7z_name = f"DotIsle-{version}-Portable.7z"
+    source_zip_name = f"DotIsle-{version}-Source.zip"
+    setup_exe_name = f"DotIsle-{version}-Setup.exe"
+    dot_manifest_name = f"DotIsle-{version}-SHA256.txt"
+    compat_manifest_name = f"LyricIsland-{version}-SHA256.txt"
+
+    required_manifest_coverage: dict[str, list[str]] = {
+        dot_manifest_name: [portable_7z_name, compat_zip_name, source_zip_name, setup_exe_name],
+        compat_manifest_name: [compat_zip_name],
+    }
+
+    # 1. 严格校验双套 SHA-256 清单（缺失、为空、格式损坏、漏项或哈希不匹配均立即失败）
+    for manifest_name, required_entries in required_manifest_coverage.items():
         mf = assets / manifest_name
         if not mf.is_file():
+            res["ok"] = False
+            res["errors"].append(f"缺少必需 SHA-256 校验清单: {manifest_name}")
             continue
-        parsed = parse_sha256_manifest(mf)
+        parsed, invalid_lines = parse_sha256_manifest_strict(mf)
         res["manifests"][manifest_name] = len(parsed)
+        if invalid_lines:
+            res["ok"] = False
+            res["errors"].append(f"{manifest_name} 包含非法校验行: {'; '.join(invalid_lines[:3])}")
+        if not parsed:
+            res["ok"] = False
+            res["errors"].append(f"{manifest_name} 为空或不含任何有效 SHA-256 条目")
+            continue
+        missing_in_manifest = [req for req in required_entries if req not in parsed]
+        if missing_in_manifest:
+            res["ok"] = False
+            res["errors"].append(f"{manifest_name} 缺少必需发布产物校验项: {', '.join(missing_in_manifest)}")
         for fname, expected in parsed.items():
             fp = assets / fname
             if not fp.is_file():
@@ -206,40 +243,136 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
                 res["ok"] = False
                 res["errors"].append(f"{fname} 哈希不匹配: 清单 {expected} != 实际 {actual}")
 
-    compat_zip = assets / f"LyricIsland-{version}-Portable.zip"
-    if compat_zip.is_file():
-        with zipfile.ZipFile(compat_zip, "r") as zf:
-            file_entries = [n for n in zf.namelist() if not n.endswith("/")]
-            top_dirs = {n.split("/")[0] for n in file_entries if "/" in n}
-            root_files = [n for n in file_entries if "/" not in n]
-            if root_files or len(top_dirs) != 1:
-                res["ok"] = False
-                res["errors"].append(f"{compat_zip.name} 必须包含唯一顶层目录（兼容旧版 5.5.6 OTA），实际 top_dirs={sorted(top_dirs)}, root_files={root_files[:3]}")
-            else:
-                prefix = next(iter(top_dirs)) + "/"
-                inv_entry = prefix + "Assets/RuntimeFiles.json"
-                if inv_entry not in zf.namelist():
+    # 2. 严格校验主便携 7z 归档存在且非空、魔数头合法
+    portable_7z = assets / portable_7z_name
+    if not portable_7z.is_file():
+        res["ok"] = False
+        res["errors"].append(f"缺少必需主便携 7z 归档: {portable_7z_name}")
+    else:
+        size_7z = portable_7z.stat().st_size
+        head_7z = portable_7z.read_bytes()[: len(SEVENZIP_MAGIC)]
+        res["archives"][portable_7z_name] = {"size": size_7z}
+        if size_7z <= len(SEVENZIP_MAGIC) or head_7z != SEVENZIP_MAGIC:
+            res["ok"] = False
+            res["errors"].append(f"{portable_7z_name} 文件为空或不是有效的 7z 归档")
+
+    # 3. 严格校验源码 ZIP 归档存在、可打开且非空
+    source_zip = assets / source_zip_name
+    if not source_zip.is_file():
+        res["ok"] = False
+        res["errors"].append(f"缺少必需源码压缩包: {source_zip_name}")
+    else:
+        try:
+            with zipfile.ZipFile(source_zip, "r") as szf:
+                src_files = [n for n in szf.namelist() if not n.endswith("/")]
+                res["archives"][source_zip_name] = {"file_count": len(src_files)}
+                if not src_files:
                     res["ok"] = False
-                    res["errors"].append(f"{compat_zip.name} 缺少 {inv_entry}（旧版 5.5.6 OTA 必检清单）")
+                    res["errors"].append(f"{source_zip_name} 不包含任何源码文件")
+        except (zipfile.BadZipFile, OSError) as exc:
+            res["ok"] = False
+            res["errors"].append(f"{source_zip_name} 损坏或无法读取: {exc}")
+
+    # 4. 严格校验安装器可执行产物存在、非空且具备 PE 头
+    setup_exe = assets / setup_exe_name
+    if not setup_exe.is_file():
+        res["ok"] = False
+        res["errors"].append(f"缺少必需安装程序可执行产物: {setup_exe_name}")
+    else:
+        size_exe = setup_exe.stat().st_size
+        head_exe = setup_exe.read_bytes()[:2]
+        res["archives"][setup_exe_name] = {"size": size_exe}
+        if size_exe <= 2 or head_exe != b"MZ":
+            res["ok"] = False
+            res["errors"].append(f"{setup_exe_name} 文件为空或不是有效的 Windows 可执行文件")
+
+    # 5. 严格校验兼容便携 ZIP 归档（缺失、损坏、缺少二进制/资源/多语言字体或清单不匹配均立即失败）
+    compat_zip = assets / compat_zip_name
+    if not compat_zip.is_file():
+        res["ok"] = False
+        res["errors"].append(f"缺少必需兼容便携包: {compat_zip_name}")
+    else:
+        try:
+            with zipfile.ZipFile(compat_zip, "r") as zf:
+                file_entries = [n for n in zf.namelist() if not n.endswith("/")]
+                res["archives"][compat_zip_name] = {"file_count": len(file_entries)}
+                if not file_entries:
+                    res["ok"] = False
+                    res["errors"].append(f"{compat_zip.name} 为空归档")
+                top_dirs = {n.split("/")[0] for n in file_entries if "/" in n}
+                root_files = [n for n in file_entries if "/" not in n]
+                if root_files or len(top_dirs) != 1:
+                    res["ok"] = False
+                    res["errors"].append(
+                        f"{compat_zip.name} 必须包含唯一顶层目录（兼容旧版 5.5.6 OTA），"
+                        f"实际 top_dirs={sorted(top_dirs)}, root_files={root_files[:3]}"
+                    )
                 else:
-                    inv = json.loads(zf.read(inv_entry).decode("utf-8"))
-                    if inv.get("schemaVersion") != 1 or inv.get("product") != "DotIsle" or inv.get("version") != version:
+                    prefix = next(iter(top_dirs)) + "/"
+                    inv_entry = prefix + "Assets/RuntimeFiles.json"
+                    actual_rels = {
+                        n[len(prefix) :] for n in file_entries if n.startswith(prefix) and n != inv_entry
+                    }
+                    if inv_entry not in zf.namelist():
                         res["ok"] = False
-                        res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 元数据不匹配")
-                    declared = inv.get("files", {})
-                    actual_rels = {n[len(prefix):] for n in file_entries if n.startswith(prefix) and n != inv_entry}
-                    if set(declared.keys()) != actual_rels:
+                        res["errors"].append(f"{compat_zip.name} 缺少 {inv_entry}（旧版 5.5.6 OTA 必检清单）")
+                    else:
+                        try:
+                            inv = json.loads(zf.read(inv_entry).decode("utf-8"))
+                        except (ValueError, UnicodeDecodeError) as exc:
+                            res["ok"] = False
+                            res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 解析失败: {exc}")
+                            inv = None
+                        if isinstance(inv, dict):
+                            if (
+                                inv.get("schemaVersion") != 1
+                                or inv.get("product") != "DotIsle"
+                                or inv.get("version") != version
+                            ):
+                                res["ok"] = False
+                                res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 元数据不匹配")
+                            declared = inv.get("files")
+                            if not isinstance(declared, dict):
+                                res["ok"] = False
+                                res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 缺少有效的 files 映射")
+                            elif set(declared.keys()) != actual_rels:
+                                res["ok"] = False
+                                res["errors"].append(f"{compat_zip.name} 文件列表与 RuntimeFiles.json 不一致")
+                            else:
+                                for rel_path, expected_hash in declared.items():
+                                    actual_hash = hashlib.sha256(zf.read(prefix + rel_path)).hexdigest().lower()
+                                    if str(expected_hash).lower() != actual_hash:
+                                        res["ok"] = False
+                                        res["errors"].append(
+                                            f"{compat_zip.name} 内文件 {rel_path} 哈希与 RuntimeFiles.json 不一致"
+                                        )
+
+                    for req_rel in REQUIRED_RUNTIME_PATHS:
+                        has_path = req_rel in actual_rels or any(
+                            p.startswith(req_rel + "/") for p in actual_rels
+                        )
+                        if not has_path:
+                            res["ok"] = False
+                            res["errors"].append(f"{compat_zip.name} 缺少必需随包资源或字体文件: {req_rel}")
+
+                    if VERIFICATION_CONTRACT.require_wav_in_sounds and not any(
+                        p.startswith("Assets/Sounds/") and p.lower().endswith(".wav") for p in actual_rels
+                    ):
                         res["ok"] = False
-                        res["errors"].append(f"{compat_zip.name} 文件列表与 RuntimeFiles.json 不一致")
-            names = {Path(n).name for n in file_entries}
-            missing = sorted(REQUIRED_BINARIES - names)
-            if missing:
-                res["ok"] = False
-                res["errors"].append(f"{compat_zip.name} 缺少正式二进制: {', '.join(missing)}")
-            bad = sorted(n for n in names if n.lower() in FORBIDDEN_BINARIES)
-            if bad:
-                res["ok"] = False
-                res["errors"].append(f"{compat_zip.name} 混入禁止文件: {', '.join(bad)}")
+                        res["errors"].append(f"{compat_zip.name} 的 Assets/Sounds 目录缺少 .wav 音频资源")
+
+                names = {Path(n).name for n in file_entries}
+                missing = sorted(REQUIRED_BINARIES - names)
+                if missing:
+                    res["ok"] = False
+                    res["errors"].append(f"{compat_zip.name} 缺少正式二进制: {', '.join(missing)}")
+                bad = sorted(n for n in names if n.lower() in FORBIDDEN_BINARIES)
+                if bad:
+                    res["ok"] = False
+                    res["errors"].append(f"{compat_zip.name} 混入禁止文件: {', '.join(bad)}")
+        except (zipfile.BadZipFile, OSError) as exc:
+            res["ok"] = False
+            res["errors"].append(f"{compat_zip.name} 损坏或无法读取: {exc}")
 
     return res
 
