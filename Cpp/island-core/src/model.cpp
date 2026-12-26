@@ -5188,7 +5188,7 @@ void Model::input() {
                     }
                 } else if (event.id == L"approveAiSession" || event.id == L"rejectAiSession") {
                     const std::string actionName = (event.id == L"approveAiSession") ? "approve" : "reject";
-                    for (const auto& sess : aiSessions.snapshot()) {
+                    for (const auto& sess : aiSessions.sessions()) {
                         if (sess.status == ai_session::SessionStatus::WaitingApproval) {
                             auto res = aiSessions.respond(sess.id, actionName, "", 0, sess.pendingToken);
                             if (res.ok) {
