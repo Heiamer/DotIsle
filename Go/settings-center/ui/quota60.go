@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -27,8 +26,6 @@ func (a *App) quotaHeader60(t *tokens60, right float32) {
 	const addW, searchW = 104, 214
 	sy := float32(18)
 	sx := right - addW - 12 - searchW
-	// TODO(mygo 1.0): .Background(Col(t.surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(s.Position(s.Absolute), s.Left(sx), s.Top(sy), s.Width(searchW), s.Height(34), s.Radius(17), s.Background(Col(t.surface)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).
 		Children(func() {
 			icon60("search", 13, 9.5, 15, t.muted)
@@ -43,46 +40,6 @@ func (a *App) quotaHeader60(t *tokens60, right float32) {
 		a.quotaSources.open = true
 		a.Refresh()
 	})
-}
-
-func (a *App) quota60Page(x, y, w float32) float32 {
-	t := theme60(&a.Palette)
-	state, settings := a.quotaState60()
-	catalog := quotaList60(state, "catalog")
-	readings := a.filteredQuotaReadings60(state)
-	total := len(catalog)
-
-	filters := []string{
-		fmt.Sprintf("全部 %d", total),
-		"本机 Agent",
-		"聚合中转",
-		"官方 API",
-	}
-	segmented60(&t, filters, x, y, 317, 32, a.quotaTab60, func(i int) {
-		a.quotaTab60 = i
-	})
-	all := quotaReadings60(state)
-	needsAuth := 0
-	for _, row := range all {
-		if quotaNeedsAuth60(stateString(row, "", "status")) {
-			needsAuth++
-		}
-	}
-	if needsAuth > 0 {
-		rightLabel60(fmt.Sprintf("%d 个来源需重新授权", needsAuth), x+w-176, y+8, 176, 12, t.red, false)
-	}
-
-	tableY := y + 46
-	tableH := max(float32(628), float32(115)+float32(len(readings))*52)
-	showAgentCards := w >= 840
-	if showAgentCards {
-		leftW := (w - 16) * 320 / 950
-		a.quotaAgents60(&t, x, tableY, leftW, state, settings, all)
-		a.quotaRules60(&t, x, tableY+299, leftW, settings)
-		x, w = x+leftW+16, w-leftW-16
-	}
-	a.quotaSourcesCard60(&t, x, tableY, w, tableH, state, settings, readings, !showAgentCards)
-	return tableY + tableH
 }
 
 func (a *App) quotaAgents60(t *tokens60, x, y, w float32, state, settings map[string]any, readings []map[string]any) {
@@ -116,53 +73,6 @@ func (a *App) quotaAgents60(t *tokens60, x, y, w float32, state, settings map[st
 			rule60(t, x+20, rowY+50, w-40)
 		}
 	}
-}
-
-func (a *App) quotaRules60(t *tokens60, x, y, w float32, settings map[string]any) {
-	card60(t, x, y, w, 248, 14)
-	heading60("上岛状态", x+20, y+18, 14, t.text, w-40)
-	rules := []struct{ title, detail, key string }{
-		{"AI 额度监控", "统计已接入来源的余量并允许上岛", "enabled"},
-		{"Agent 问答", "接收 Codex 的待确认请求", "codexQuestions"},
-	}
-	for i, rule := range rules {
-		rowY := y + 48 + float32(i)*55
-		label60(rule.title, x+20, rowY, 13, t.text, 500, w-88)
-		label60(rule.detail, x+20, rowY+22, 12, t.secondary, 400, w-88)
-		on := settings[rule.key] == true
-		key := rule.key
-		toggle60(t, x+w-60, rowY+8, on, func() {
-			if !a.Connected {
-				return
-			}
-			a.sendQuotaConfig60(settings, map[string]any{key: !on})
-		}).Disabled(!a.Connected)
-	}
-	label60("低额提醒阈值", x+20, y+158, 13, t.text, 500, w-40)
-	soon := 20
-	if v, ok := stateFloat(settings, "fiveHour"); ok {
-		soon = int(math.Round(v))
-	}
-	week := 10
-	if v, ok := stateFloat(settings, "weekly"); ok {
-		week = int(math.Round(v))
-	}
-	// 5 小时阈值调节
-	label60(fmt.Sprintf("5 小时 ≤ %d%%", soon), x+20, y+184, 12, t.secondary, 400, 120)
-	Button60(t, "5h减", x+w-88, y+179, 30, 24, "-", "", 0, a.Connected && soon > 5, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, soon-5)})
-	})
-	Button60(t, "5h加", x+w-52, y+179, 30, 24, "+", "", 0, a.Connected && soon < 95, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, soon+5)})
-	})
-	// 每周阈值调节
-	label60(fmt.Sprintf("每周 ≤ %d%%", week), x+20, y+214, 12, t.secondary, 400, 120)
-	Button60(t, "周减", x+w-88, y+209, 30, 24, "-", "", 0, a.Connected && week > 5, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, week-5)})
-	})
-	Button60(t, "周加", x+w-52, y+209, 30, 24, "+", "", 0, a.Connected && week < 95, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, week+5)})
-	})
 }
 
 func (a *App) sendQuotaConfig60(settings map[string]any, overrides map[string]any) {
@@ -505,198 +415,6 @@ func quotaIslandSettingKey60(provider string) (settingKey string, supported bool
 		}
 	}
 	return "", false
-}
-
-type quotaCols60 struct {
-	c1, c2, c3, c4, c5 float32
-}
-
-func computeQuotaCols60(innerW float32, switches bool) quotaCols60 {
-	c4 := float32(0)
-	if switches {
-		c4 = 56
-	}
-	c5 := float32(76)
-	remaining := innerW - c4 - c5
-	c1 := remaining * .53
-	c2 := remaining * .23
-	c3 := remaining - c1 - c2
-	return quotaCols60{c1: c1, c2: c2, c3: c3, c4: c4, c5: c5}
-}
-
-func (a *App) quotaSourcesCard60(t *tokens60, x, y, w, h float32, state, settings map[string]any, readings []map[string]any, switches bool) {
-	card60(t, x, y, w, h, themes.RadiusCard60)
-	catalog := quotaList60(state, "catalog")
-	total := len(catalog)
-	padX := float32(20)
-	innerW := w - padX*2
-	cols := computeQuotaCols60(innerW, switches)
-
-	// 顶栏（高 52）：标题与排序文字，若未启用且已有读数则附小启用按钮
-	heading60(fmt.Sprintf("已接入来源 (%d / %d)", len(readings), total), x+padX, y+17, 15, t.text, 280)
-	if settings["enabled"] != true && len(readings) > 0 {
-		Button60(t, "启用监控", x+w-padX-216, y+12, 80, 28, "启用监控", "", 0, true, func() {
-			a.sendQuotaConfig60(settings, map[string]any{"enabled": true})
-		})
-	}
-	rightLabel60("排序：剩余额度 ▾", x+w-padX-128, y+19, 128, 12, t.secondary, false)
-
-	// 表头（高 32，y+52 .. y+84）
-	hdrY := y + 40
-	colX := x + padX
-	label60("来源", colX, hdrY, 12, t.muted, 500, cols.c1-12)
-	label60("当前余量", colX+cols.c1, hdrY, 12, t.muted, 500, cols.c2-12)
-	if switches {
-		centered60("上岛", colX+cols.c1+cols.c2+cols.c3, y+32, cols.c4, 32, 12, t.muted, 500)
-	}
-	rightLabel60("操作", colX+cols.c1+cols.c2+cols.c3+cols.c4, hdrY, cols.c5-4, 12, t.muted, false)
-	rule60(t, x+padX, y+65, innerW)
-
-	// 数据行区（每行高 56，默认 8 行 448px 完整落于 481px 内）
-	listTop := y + 66
-	rowH := float32(52)
-	if len(readings) == 0 {
-		// 空状态文案及启用按钮放在卡片上部，彻底远离底部非交互区间
-		label60("还没有已接入的额度来源", colX+4, listTop+28, 14, t.text, 600, innerW-16)
-		label60("AI 额度是可选扩展，默认关闭；点击右上角「添加来源」或下方按钮启用。", colX+4, listTop+54, 12, t.secondary, 400, innerW-16)
-		if settings["enabled"] != true {
-			Button60(t, "启用监控", colX+4, listTop+86, 108, 32, "启用监控", "", 0, true, func() {
-				a.sendQuotaConfig60(settings, map[string]any{"enabled": true})
-			})
-		}
-	} else {
-		for i, row := range readings {
-			rowY := listTop + float32(i)*rowH
-			if i > 0 {
-				rule60(t, x+padX, rowY, innerW)
-			}
-			a.quotaSourceRow60(t, row, settings, colX, rowY, rowH, cols)
-		}
-	}
-
-	// 页脚（高 48，y+h-48 .. y+h）
-	footerY := y + h - 48
-	rule60(t, x+padX, footerY, innerW)
-	remaining := total - len(readings)
-	if remaining < 0 {
-		remaining = 0
-	}
-	label60(fmt.Sprintf("其余 %d 个来源模板可在「添加来源」中启用", remaining), x+padX, footerY+16, 12, t.secondary, 400, w-190)
-	Button60(t, "立即刷新全部", x+w-padX-96, footerY+8, 96, 32, "立即刷新全部", "", 2, true, func() {
-		a.command("aiQuotaRefresh", nil)
-	})
-}
-
-func (a *App) quotaSourceRow60(t *tokens60, row, settings map[string]any, rx, rowY, rowH float32, cols quotaCols60) {
-	provider := stateString(row, "", "provider")
-	name := stateString(row, "未命名来源", "name")
-	plan := stateString(row, "", "plan")
-	status := stateString(row, "等待更新", "status")
-	statusBad := quotaNeedsAuth60(status)
-
-	// 点击列 1-3 整行区域亦可进入来源配置弹窗
-	// TODO(mygo 1.0): .Width(cols.c1 + cols.c2 + cols.c3 - 4) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	rowHit := ui.ButtonBase().Style(s.Position(s.Absolute), s.Left(rx-8), s.Top(rowY+2), s.Width(cols.c1+cols.c2+cols.c3-4), s.Height(rowH-4), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer)).Label("配置 " + name)
-	rowHit.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
-	// TODO(mygo 1.0): this handler changes a.quotaSources.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-	rowHit.OnClick(func() {
-		a.quotaSources.open = true
-		a.Refresh()
-	})
-
-	// 列 1：来源（28px 品牌徽标 + 13/500 名称 + 12 secondary/critical 副标题）
-	quotaLogo(t.dark, rx, rowY+14, 28, provider)
-	sub := plan
-	if sub == "" {
-		sub = status
-	}
-	subColor := t.secondary
-	if statusBad {
-		sub = status
-		if sub == "" {
-			sub = "登录凭证失效，需重新授权"
-		}
-		subColor = t.red
-	}
-	label60(name, rx+40, rowY+10, 13, t.text, 500, cols.c1-52).Style(s.Overflow(s.Clip)).IgnoreInput(true)
-	label60(sub, rx+40, rowY+30, 12, subColor, 400, cols.c1-52).Style(s.Overflow(s.Clip)).IgnoreInput(true)
-
-	// 列 2：当前余量（>=30% text+accent，10-30% warning，<10% 或失效 critical；进度条宽 240）
-	percent, known := quotaPercentValue60(row)
-	if statusBad {
-		percent, known = 0, false
-	}
-	value := "—"
-	valueColor := t.muted
-	barColor := t.blue
-	if known {
-		value = fmt.Sprintf("%d%%", percent)
-		switch {
-		case percent < 10:
-			valueColor = t.red
-			barColor = t.red
-		case percent < 30:
-			valueColor = t.orange
-			barColor = t.orange
-		default:
-			valueColor = t.text
-			barColor = t.blue
-		}
-	}
-	if statusBad {
-		value = "凭证失效"
-		valueColor = t.red
-	}
-	col2X := rx + cols.c1
-	barW := cols.c2 + cols.c3 - 12
-	label60(value, col2X, rowY+10, 13, valueColor, 600, cols.c2-8).IgnoreInput(true)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if statusBad {
-		// TODO(mygo 1.0): .Left(col2X) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Width(barW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(AlphaCol(t.red, .18)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(col2X), s.Top(rowY+35), s.Width(barW), s.Height(4), s.Radius(2), s.Background(AlphaCol(t.red, .18))).IgnoreInput(true)
-	} else {
-		progressBar60(t, col2X, rowY+35, barW, 4, float64(percent)/100, barColor, t.inset)
-	}
-
-	// 列 3：明细（12 secondary tnum 右对齐）
-	col3X := col2X + cols.c2
-	detailText := quotaDetailText60(row)
-	if statusBad {
-		detailText = "已暂停同步"
-	}
-	rightLabel60(detailText, col3X, rowY+10, cols.c3-12, 12, t.secondary, false).Style(s.Overflow(s.Clip)).IgnoreInput(true)
-
-	// 列 4：上岛（仅本机 Agent 显示开关，复用原设置键，其余来源留空）
-	col4X := col3X + cols.c3
-	if cols.c4 != 0 {
-		a.quotaIslandToggle60(t, provider, settings, col4X+(cols.c4-40)/2, rowY+14)
-	}
-
-	// 列 5：操作（失效行高 28 主按钮“重新授权”，正常行 `···` 图标按钮）
-	col5X := col4X + cols.c4
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if statusBad {
-		btnW := min(float32(76), cols.c5)
-		Button60(t, "重新授权", col5X+cols.c5-btnW, rowY+14, btnW, 28, "重新授权", "", 0, true, func() {
-			a.quotaSources.open = true
-			a.Refresh()
-		})
-	} else {
-		// TODO(mygo 1.0): .Left(col5X + cols.c5 - 36) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		more := ui.ButtonBase().Style(s.Position(s.Absolute), s.Left(col5X+cols.c5-36), s.Top(rowY+14), s.Width(32), s.Height(28), s.Radius(themes.RadiusTag60), s.Hover(s.Background(Col(t.hover))), s.Cursor(s.CursorPointer)).Label("更多设置 " + name)
-		more.OnClick(func() {
-			a.quotaSources.open = true
-			a.Refresh()
-		})
-		more.Children(func() {
-			for i := 0; i < 3; i++ {
-				// TODO(mygo 1.0): .Background(Col(t.secondary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(s.Position(s.Absolute), s.Left(7+float32(i)*7), s.Top(12.5), s.Width(3), s.Height(3), s.Radius(1.5), s.Background(Col(t.secondary))).IgnoreInput(true)
-			}
-		})
-	}
 }
 
 func (a *App) quotaIslandToggle60(t *tokens60, provider string, settings map[string]any, x, y float32) {
