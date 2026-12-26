@@ -1,4 +1,5 @@
 #include "media_fallback.h"
+#include "utf8_util.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -164,36 +165,7 @@ void appendUtf32ToWide(uint32_t cp, std::wstring& out) {
 }
 
 std::wstring utf8ToWidePortable(std::string_view s) {
-    std::wstring out;
-    out.reserve(s.size());
-    size_t i = 0;
-    while (i < s.size()) {
-        uint8_t c = static_cast<uint8_t>(s[i]);
-        if (c < 0x80u) {
-            out.push_back(static_cast<wchar_t>(c));
-            ++i;
-        } else if ((c & 0xE0u) == 0xC0u && i + 1 < s.size()) {
-            uint32_t cp = ((c & 0x1Fu) << 6) | (static_cast<uint8_t>(s[i + 1]) & 0x3Fu);
-            appendUtf32ToWide(cp, out);
-            i += 2;
-        } else if ((c & 0xF0u) == 0xE0u && i + 2 < s.size()) {
-            uint32_t cp = ((c & 0x0Fu) << 12) |
-                          ((static_cast<uint8_t>(s[i + 1]) & 0x3Fu) << 6) |
-                          (static_cast<uint8_t>(s[i + 2]) & 0x3Fu);
-            appendUtf32ToWide(cp, out);
-            i += 3;
-        } else if ((c & 0xF8u) == 0xF0u && i + 3 < s.size()) {
-            uint32_t cp = ((c & 0x07u) << 18) |
-                          ((static_cast<uint8_t>(s[i + 1]) & 0x3Fu) << 12) |
-                          ((static_cast<uint8_t>(s[i + 2]) & 0x3Fu) << 6) |
-                          (static_cast<uint8_t>(s[i + 3]) & 0x3Fu);
-            appendUtf32ToWide(cp, out);
-            i += 4;
-        } else {
-            ++i;
-        }
-    }
-    return out;
+    return island::utf8::utf8ToWide(s);
 }
 
 // 轻量可移植 JSON 解析器（仅用于解析扁平 CDP value 对象，零平台依赖）。
