@@ -1890,11 +1890,13 @@ bool Model::configure(View command,const Object& value) {
         } else if (key.ends_with(L"Color")) {
             auto color = field(value,L"value");
             require(color.size()==7 && color[0]==L'#' && color.find_first_not_of(L"0123456789abcdefABCDEF",1)==Text::npos,L"颜色无效");
-        } else if (key==L"CenterX" || key==L"TopFraction") require(data.GetNumber()>=0 && data.GetNumber()<=1,L"无效位置");
-        else if (key==L"IslandTopGap") require(data.GetNumber()>=0 && data.GetNumber()<=24,L"无效间距");
-        else if (key==L"IslandOpacity") require(data.GetNumber()>=25 && data.GetNumber()<=100,L"无效透明度");
-        else if (key==L"FontSize") require(data.GetNumber()>=11 && data.GetNumber()<=20,L"无效字号");
-        else if (key==L"CompactWidth" || key==L"AutoCompactMaxWidth") require(data.GetNumber()>=140 && data.GetNumber()<=480,L"胶囊宽度须在 140 和 480 之间");
+        } else if (key==L"CenterX") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kCenterX),L"无效位置");
+        else if (key==L"TopFraction") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kTopFraction),L"无效位置");
+        else if (key==L"IslandTopGap") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kIslandTopGap),L"无效间距");
+        else if (key==L"IslandOpacity") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kIslandOpacity),L"无效透明度");
+        else if (key==L"FontSize") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kFontSize),L"无效字号");
+        else if (key==L"CompactWidth") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kCompactWidth),L"胶囊宽度须在 180 和 420 之间");
+        else if (key==L"AutoCompactMaxWidth") require(settings_merge::bounds::inRange(data.GetNumber(), settings_merge::bounds::kAutoCompactMaxWidth),L"自适应宽度上限须在 260 和 600 之间");
         else if (key==L"OffsetMilliseconds") require(std::isfinite(data.GetNumber()) && std::abs(data.GetNumber())<=10000,L"偏移量须在 -10000 和 10000 之间");
         else if (key==L"FileShelfMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=FileShelf::kMinItems && data.GetNumber()<=FileShelf::kMaxItems,L"暂存架上限须在 5 和 100 之间");
         else if (key==L"ClipboardMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItems && data.GetNumber()<=ClipboardHistory::kMaxItems,L"剪贴板条数上限须在 5 和 200 之间");
