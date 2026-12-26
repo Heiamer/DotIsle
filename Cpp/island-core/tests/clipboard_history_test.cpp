@@ -99,6 +99,34 @@ int main() {
     reloaded.clear(true);
     expect(reloaded.items().empty(), "clear(true) removes all including pinned");
 
+    // 3b. Multimodal image & files capture, search, and process blacklist
+    reloaded.configure(10, 4096, true, {L"customvault.exe"});
+    expect(reloaded.isProcessIgnored(L"1Password.exe"), "default blacklist blocks 1Password.exe");
+    expect(reloaded.isProcessIgnored(L"C:\\Tools\\CustomVault.exe"), "custom blacklist blocks CustomVault.exe");
+    expect(!reloaded.isProcessIgnored(L"notepad.exe"), "non-blacklisted process allowed");
+
+    // Build a valid 2x2 32-bit DIB
+    std::vector<uint8_t> dib(40 + 2 * 2 * 4, 0);
+    dib[0] = 40; dib[4] = 2; dib[8] = 2; dib[12] = 1; dib[14] = 32; dib[20] = 16;
+    auto imgRes = reloaded.recordImage(dib.data(), dib.size(), false, L"mspaint.exe");
+    expect(imgRes.captured && !imgRes.id.empty(), "records valid DIB image into local cache");
+
+    auto fileRes = reloaded.recordFiles({L"C:\\Temp\\demo.txt", L"C:\\Temp\\slides.pdf"}, false, L"explorer.exe");
+    expect(fileRes.captured && !fileRes.id.empty(), "records file list entry");
+
+    auto textRes = reloaded.recordText(L"DotIsle search keyword", false, L"notepad.exe");
+    expect(textRes.captured, "records searchable text entry");
+
+    auto searchText = reloaded.search(L"keyword", L"text", 20, 0);
+    expect(searchText.totalMatched == 1 && searchText.items.size() == 1, "search filters by keyword and text kind");
+    auto searchImg = reloaded.search(L"", L"image", 20, 0);
+    expect(searchImg.totalMatched == 1, "search filters image entries");
+    auto searchFiles = reloaded.search(L"slides.pdf", L"files", 20, 0);
+    expect(searchFiles.totalMatched == 1, "search matches file paths");
+
+    auto blockedProc = reloaded.recordText(L"vault secret", false, L"KeePassXC.exe");
+    expect(!blockedProc.captured && blockedProc.excludedForPrivacy, "password manager owner process is excluded");
+
     // 4. Corrupted clipboard_history.json preserved byte-for-byte
     Path corruptDir = makeTempDir(L"corrupt");
     Path corruptFile = corruptDir / L"clipboard_history.json";
