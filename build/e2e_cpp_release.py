@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import UTC, datetime
@@ -461,6 +462,33 @@ def _expected_public_mirror_assets(version: str, platform: str) -> tuple[dict[st
     )
 
 
+ALLOWED_REMOTE_URL_SCHEMES = frozenset({"http", "https"})
+MAX_RELEASE_JSON_BYTES = 10 * 1024 * 1024
+MAX_MANIFEST_CAPTURE_BYTES = 4 * 1024 * 1024
+
+
+def _validate_remote_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ALLOWED_REMOTE_URL_SCHEMES or not parsed.netloc:
+        raise ValueError(f"拒绝非 HTTP/HTTPS 远端 URL（仅允许 http/https）: {url!r}")
+    return url
+
+
+class _SafeHttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        _validate_remote_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def check_public_mirrors(
     repo: Path,
     assets: Path | None,
@@ -479,6 +507,7 @@ def check_public_mirrors(
     cfg = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.is_file() else {}
     tag = f"v{version}"
     overrides = api_base_overrides or {}
+    opener = urllib.request.build_opener(_SafeHttpRedirectHandler())
 
     local_hashes: dict[str, str] = {}
     if assets and assets.is_dir():
@@ -486,39 +515,73 @@ def check_public_mirrors(
             if p.is_file():
                 local_hashes[p.name] = sha256_file(p)
 
-    def fetch_json(url: str) -> Any:
-        req = urllib.request.Request(url, headers={"User-Agent": "DotIsle-E2E-Verifier/3.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    def _parse_content_length(raw_hdr: str | None) -> int | None:
+        if raw_hdr is None:
+            return None
+        try:
+            expected_len = int(raw_hdr.strip())
+        except ValueError as exc:
+            raise ValueError(f"非法 Content-Length 响应头: {raw_hdr!r}") from exc
+        if expected_len < 0:
+            raise ValueError(f"非法负值 Content-Length 响应头: {raw_hdr!r}")
+        return expected_len
 
-    def fetch_stream_sha256(url: str, *, capture_bytes: bool = False) -> tuple[str, int, bytes, bytes, str]:
+    def fetch_json(url: str, *, max_bytes: int = MAX_RELEASE_JSON_BYTES) -> Any:
+        _validate_remote_url(url)
+        req = urllib.request.Request(url, headers={"User-Agent": "DotIsle-E2E-Verifier/3.0"})
+        chunks: list[bytes] = []
+        total_read = 0
+        with opener.open(req, timeout=timeout) as resp:
+            expected_len = _parse_content_length(resp.headers.get("Content-Length") if resp.headers else None)
+            if expected_len is not None and expected_len > max_bytes:
+                raise ValueError(f"远端 JSON 响应体积超过上限: Content-Length={expected_len} > {max_bytes} 字节")
+            for chunk in iter(lambda: resp.read(64 * 1024), b""):
+                total_read += len(chunk)
+                if total_read > max_bytes:
+                    raise ValueError(f"远端 JSON 响应体积超过上限: 已读取 {total_read} > {max_bytes} 字节")
+                chunks.append(chunk)
+        return json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
+
+    def fetch_stream_sha256(
+        url: str,
+        *,
+        capture_bytes: bool = False,
+        max_bytes: int | None = None,
+    ) -> tuple[str, int, bytes, bytes, str]:
+        _validate_remote_url(url)
+        effective_max_bytes = (
+            MAX_MANIFEST_CAPTURE_BYTES if (capture_bytes and max_bytes is None) else max_bytes
+        )
+        if effective_max_bytes is not None and effective_max_bytes <= 0:
+            raise ValueError(f"非法下载体积上限 max_bytes: {effective_max_bytes}")
         req = urllib.request.Request(url, headers={"User-Agent": "DotIsle-E2E-Verifier/3.0"})
         h = hashlib.sha256()
         chunks: list[bytes] = []
         head_chunks: list[bytes] = []
         head_len = 0
         total_read = 0
-        with urllib.request.urlopen(req, timeout=download_timeout) as resp:
-            content_length_hdr = resp.headers.get("Content-Length") if resp.headers else None
+        with opener.open(req, timeout=download_timeout) as resp:
+            expected_len = _parse_content_length(resp.headers.get("Content-Length") if resp.headers else None)
+            if effective_max_bytes is not None and expected_len is not None and expected_len > effective_max_bytes:
+                raise ValueError(
+                    f"远端下载体积超过上限: Content-Length={expected_len} > {effective_max_bytes} 字节"
+                )
             content_type = str(resp.headers.get("Content-Type") or "") if resp.headers else ""
             for chunk in iter(lambda: resp.read(256 * 1024), b""):
-                h.update(chunk)
                 total_read += len(chunk)
+                if effective_max_bytes is not None and total_read > effective_max_bytes:
+                    raise ValueError(
+                        f"远端下载体积超过上限: 已读取 {total_read} > {effective_max_bytes} 字节"
+                    )
+                h.update(chunk)
                 if head_len < 512:
                     take = chunk[: 512 - head_len]
                     head_chunks.append(take)
                     head_len += len(take)
                 if capture_bytes:
                     chunks.append(chunk)
-        if content_length_hdr is not None:
-            try:
-                expected_len = int(content_length_hdr.strip())
-            except ValueError as exc:
-                raise ValueError(f"非法 Content-Length 响应头: {content_length_hdr!r}") from exc
-            if expected_len < 0:
-                raise ValueError(f"非法负值 Content-Length 响应头: {content_length_hdr!r}")
-            if total_read != expected_len:
-                raise ValueError(f"下载被截断或 Content-Length 不匹配: 实际读取 {total_read} 字节，Content-Length={expected_len}")
+        if expected_len is not None and total_read != expected_len:
+            raise ValueError(f"下载被截断或 Content-Length 不匹配: 实际读取 {total_read} 字节，Content-Length={expected_len}")
         if total_read == 0:
             raise ValueError("远端附件内容为空（0 字节）")
         return h.hexdigest().upper(), total_read, b"".join(chunks), b"".join(head_chunks), content_type
@@ -606,7 +669,9 @@ def check_public_mirrors(
                     continue
                 try:
                     remote_mf_hash, _, mf_bytes, mf_head, mf_ct = fetch_stream_sha256(
-                        remote_map[manifest_name], capture_bytes=True
+                        remote_map[manifest_name],
+                        capture_bytes=True,
+                        max_bytes=MAX_MANIFEST_CAPTURE_BYTES,
                     )
                     _validate_remote_payload(manifest_name, mf_head, mf_ct, is_manifest=True)
                 except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:

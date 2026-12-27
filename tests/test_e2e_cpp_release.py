@@ -359,11 +359,13 @@ class _MockMirrorHTTPServer:
                 if "Content-Length" not in extra_headers:
                     self.send_header("Content-Length", str(len(body)))
                 for hk, hv in extra_headers.items():
+                    if hk == "Content-Length" and hv == "":
+                        continue
                     self.send_header(hk, hv)
                 self.end_headers()
                 try:
                     self.wfile.write(body)
-                except BrokenPipeError:
+                except (BrokenPipeError, ConnectionResetError):
                     self.close_connection = True
 
             def log_message(self, format: str, *args: object) -> None:
@@ -913,6 +915,113 @@ class TestPublicMirrorsAdversarialRedTeam(unittest.TestCase):
         entries_bad, invalid_bad = e2e_cpp_release.parse_sha256_manifest_text_strict(corrupt_text)
         self.assertEqual(entries_bad, {})
         self.assertEqual(len(invalid_bad), 1)
+
+    def test_blocks_non_http_url_schemes_and_oversized_manifest_payload(self) -> None:
+        ver = self.VERSION
+        with tempfile.TemporaryDirectory(prefix="e2e-redteam-scheme-cap-") as tmp:
+            tmp_dir = Path(tmp)
+            assets_dir = tmp_dir / "public-release"
+            create_complete_release_assets(assets_dir, ver)
+
+            # 1. fetch_json 拒绝 file:// 本地文件协议
+            local_release_json = tmp_dir / "release.json"
+            local_release_json.write_text(json.dumps({"assets": []}), encoding="utf-8")
+            res_file_api = e2e_cpp_release.check_public_mirrors(
+                REPO_ROOT,
+                assets_dir,
+                ver,
+                ["gitee"],
+                api_base_overrides={"gitee": local_release_json.as_uri()},
+            )
+            self.assertFalse(res_file_api["ok"])
+            self.assertTrue(
+                any("HTTP/HTTPS" in e for e in res_file_api["platforms"]["gitee"]["errors"]),
+                msg=str(res_file_api["platforms"]["gitee"]["errors"]),
+            )
+
+            # 2. fetch_stream_sha256 拒绝 browser_download_url 中的 file:// 协议（清单与二进制均拒绝）
+            manifest_uri = (assets_dir / f"LyricIsland-{ver}-SHA256.txt").as_uri()
+            zip_uri = (assets_dir / f"LyricIsland-{ver}-Portable.zip").as_uri()
+            file_scheme_release = json.dumps(
+                {
+                    "assets": [
+                        {"name": f"LyricIsland-{ver}-SHA256.txt", "browser_download_url": manifest_uri},
+                        {"name": f"LyricIsland-{ver}-Portable.zip", "browser_download_url": zip_uri},
+                    ]
+                }
+            ).encode("utf-8")
+            with _MockMirrorHTTPServer(
+                routes={f"/gitee/releases/tags/v{ver}": (200, file_scheme_release, {"Content-Type": "application/json"})}
+            ) as srv:
+                res_file_dl = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res_file_dl["ok"])
+                errors_dl = res_file_dl["platforms"]["gitee"]["errors"]
+                self.assertGreaterEqual(
+                    sum(1 for e in errors_dl if "HTTP/HTTPS" in e),
+                    2,
+                    msg=str(errors_dl),
+                )
+
+            # 3. capture_bytes=True 清单下载超过 MAX_MANIFEST_CAPTURE_BYTES 上限时必须中断拒绝
+            oversized_manifest = b"a" * (e2e_cpp_release.MAX_MANIFEST_CAPTURE_BYTES + 1024)
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_bytes={
+                            f"/gitee/download/LyricIsland-{ver}-SHA256.txt": oversized_manifest,
+                        },
+                    )
+                )
+                res_oversize = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res_oversize["ok"])
+                self.assertTrue(
+                    any("超过上限" in e for e in res_oversize["platforms"]["gitee"]["errors"]),
+                    msg=str(res_oversize["platforms"]["gitee"]["errors"]),
+                )
+
+            # 4. 无 Content-Length 流式传输超限时同样必须中断拒绝
+            with _MockMirrorHTTPServer(routes={}) as srv:
+                srv.routes.update(
+                    E2eCppReleasePublicMirrorsTests()._build_routes_for_assets(
+                        assets_dir,
+                        srv.base_url,
+                        override_bytes={
+                            f"/gitee/download/LyricIsland-{ver}-SHA256.txt": oversized_manifest,
+                        },
+                        override_headers={
+                            f"/gitee/download/LyricIsland-{ver}-SHA256.txt": {
+                                "Content-Length": "",
+                                "Connection": "close",
+                            }
+                        },
+                    )
+                )
+                res_stream_oversize = e2e_cpp_release.check_public_mirrors(
+                    REPO_ROOT,
+                    assets_dir,
+                    ver,
+                    ["gitee"],
+                    api_base_overrides={"gitee": f"{srv.base_url}/gitee/releases/tags/{{tag}}"},
+                )
+                self.assertFalse(res_stream_oversize["ok"])
+                self.assertTrue(
+                    any("超过上限" in e for e in res_stream_oversize["platforms"]["gitee"]["errors"]),
+                    msg=str(res_stream_oversize["platforms"]["gitee"]["errors"]),
+                )
 
 
 if __name__ == "__main__":

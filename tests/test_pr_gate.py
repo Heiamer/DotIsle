@@ -1126,6 +1126,49 @@ new file mode 100644
         self.assertFalse(rep_huge.passed)
         self.assertFalse(rep_huge.checks[2].passed)
 
+    def test_checklist_before_test_report_cannot_bypass_placeholder_check(self) -> None:
+        before_report, rest = VALID_PR_BODY.split("## 测试报告", 1)
+        report_section, checklist_section = rest.split("## 门禁自检清单", 1)
+        reordered_clean_body = (
+            before_report
+            + "## 门禁自检清单\n- [x] 自检项说明：正文无 TODO / TBD / 待补充 占位符。\n"
+            + checklist_section.lstrip("\n")
+            + "\n## 测试报告"
+            + report_section
+        )
+        changed = ["tools/pr_gate.py", "tests/test_pr_gate.py", ".github/PULL_REQUEST_TEMPLATE.md"]
+
+        # 1. 『门禁自检清单』在前且内部勾选文案含 TODO/TBD/待补充，但后续『测试报告』干净时不误报
+        rep_clean = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=reordered_clean_body,
+            changed_files=changed,
+            diff_text=CLEAN_DIFF,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(rep_clean.passed, msg=str(rep_clean.to_dict()))
+
+        # 2. 『门禁自检清单』在前、『测试报告』在后且包含 TODO/TBD/待补充 时必须拦截
+        for placeholder in ("TODO", "TBD", "待补充"):
+            with self.subTest(placeholder=placeholder):
+                bad_body = reordered_clean_body.replace(
+                    "- [PASS] 正向完整 PR 描述与 diff 一致性通过。",
+                    f"- 后续测试报告结论：{placeholder}",
+                )
+                rep_bad = pr_gate.evaluate_pr_gate(
+                    pr_title=VALID_PR_TITLE,
+                    pr_body=bad_body,
+                    changed_files=changed,
+                    diff_text=CLEAN_DIFF,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertFalse(rep_bad.passed, msg=f"门禁自检清单之后的 {placeholder} 必须拦截")
+                self.assertFalse(rep_bad.checks[0].passed)
+                self.assertTrue(
+                    any("占位" in d or placeholder in d for d in rep_bad.checks[0].details),
+                    msg=str(rep_bad.checks[0].details),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

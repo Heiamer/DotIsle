@@ -797,7 +797,14 @@ def run_audit(
         return False, [f"Missing CMakeLists.txt: {cmake_path}"], []
 
     cmake_info = parse_cmake_ctest_targets(cmake_path.read_text(encoding="utf-8"))
-    workflow_files = sorted(workflows_dir.glob("*.yml"))
+    workflow_files = sorted(
+        {
+            p
+            for pattern in ("*.yml", "*.yaml")
+            for p in workflows_dir.glob(pattern)
+            if p.is_file()
+        }
+    )
     if not workflow_files:
         return False, [f"No workflow YAML files found in {workflows_dir}"], []
 

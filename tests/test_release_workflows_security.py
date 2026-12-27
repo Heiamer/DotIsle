@@ -1160,6 +1160,44 @@ class TestReleaseWorkflowsAdversarialRedTeam(unittest.TestCase):
             self.assertIn("crlf_bad.yml", joined)
             self.assertIn("shell error-swallowing", joined)
 
+    def test_audits_dot_yaml_workflow_files_and_blocks_malicious_yaml(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wf-redteam-yaml-") as tmp:
+            root = Path(tmp)
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            cmake_dir = root / "Cpp" / "island-core"
+            cmake_dir.mkdir(parents=True)
+            (cmake_dir / "CMakeLists.txt").write_text(
+                "add_executable(sample_test tests/sample.cpp)\nadd_test(NAME sample COMMAND sample_test)\n",
+                encoding="utf-8",
+            )
+            # 合法的 .yml 工作流
+            (wf_dir / "clean.yml").write_text(
+                "name: Clean\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Run\n        run: echo ok\n",
+                encoding="utf-8",
+            )
+            # 恶意命名为 .yaml 企图绕过审计的工作流（包含未固定 SHA action 与 continue-on-error: true）
+            (wf_dir / "malicious_bypass.yaml").write_text(
+                "name: Sneaky YAML\n"
+                "on: [pull_request]\n"
+                "jobs:\n"
+                "  bypass:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    continue-on-error: true\n"
+                "    steps:\n"
+                "      - name: Unpinned action\n"
+                "        uses: actions/checkout@v4\n"
+                "      - name: Swallow\n"
+                '        run: "pytest || :"\n',
+                encoding="utf-8",
+            )
+            passed, errors, _ = gate.run_audit(root)
+            self.assertFalse(passed, msg="恶意 .yaml 工作流必须被安全审计拦截")
+            joined = "\n".join(errors)
+            self.assertIn("malicious_bypass.yaml", joined)
+            self.assertIn("continue-on-error", joined)
+            self.assertIn("shell error-swallowing", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -506,6 +506,17 @@ def _has_non_empty_coverage_matrix_row(body: str) -> bool:
     return False
 
 
+CHECKLIST_SECTION_RE = re.compile(
+    r"^#{1,3}\s*门禁自检清单[^\n]*(?:\n(?!#{1,3}\s+).*)*",
+    re.MULTILINE,
+)
+
+
+def _strip_checklist_section(text: str) -> str:
+    """仅剥离『门禁自检清单』这一节本身，保留行数与前后所有其余章节。"""
+    return CHECKLIST_SECTION_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
 def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
     errors: list[str] = []
     title = pr_title.strip()
@@ -551,11 +562,10 @@ def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
     if not _has_non_empty_coverage_matrix_row(body_no_comments):
         errors.append("测试报告的『覆盖矩阵』表格为空或不含有效数据行")
 
-    # 逐行检查占位符（忽略 HTML 注释与自检清单中的规则描述，防止借助『严禁自动合并』等混行绕过）
-    checklist_split = re.split(r"^#{1,3}\s*门禁自检清单", body_no_comments, maxsplit=1, flags=re.MULTILINE)
-    body_before_checklist = checklist_split[0]
+    # 逐行检查占位符（仅剥离『门禁自检清单』节本身，完整保留前后所有其余章节，防止章节调序截断绕过）
+    body_without_checklist = _strip_checklist_section(body_no_comments)
     for label, pattern in PLACEHOLDER_PATTERNS:
-        for idx, line in enumerate(body_before_checklist.splitlines(), start=1):
+        for idx, line in enumerate(body_without_checklist.splitlines(), start=1):
             if PLACEHOLDER_EXEMPTION_RE.search(line):
                 continue
             if pattern.search(line):
