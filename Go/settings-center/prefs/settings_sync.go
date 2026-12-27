@@ -246,6 +246,46 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 		merged["DesktopWidgetSizes"] = map[string]any{}
 	}
 
+	// Ensure DesktopWidgetGlass is always normalized within canonical bounds.
+	{
+		g := ensureSubMap(merged, "DesktopWidgetGlass")
+		mode, _ := g["backdropMode"].(string)
+		if mode != "wallpaper" && mode != "live" {
+			mode = "wallpaper"
+		}
+		g["backdropMode"] = mode
+		clampGlass := func(key string, lo, hi, fb float64) {
+			if v, ok := asFiniteFloat(g[key]); ok {
+				g[key] = clamp(v, lo, hi)
+			} else {
+				g[key] = fb
+			}
+		}
+		clampGlass("refraction", 0, 1, 0.65)
+		clampGlass("dispersion", 0, 1, 0.35)
+		clampGlass("blur", 0, 1, 0.55)
+		clampGlass("saturation", 0, 2, 1.35)
+		clampGlass("specularAngle", 0, 360, 135)
+		clampGlass("tintStrength", 0, 1, 0.32)
+		clampGlass("liveCaptureFps", 15, 60, 30)
+		clampGlass("marginLeft", 0, 160, 16)
+		clampGlass("marginTop", 0, 160, 16)
+		clampGlass("marginRight", 0, 160, 16)
+		clampGlass("marginBottom", 0, 160, 16)
+		if _, ok := g["borderEnabled"].(bool); !ok {
+			g["borderEnabled"] = true
+		}
+		if _, ok := g["pauseOnOccluded"].(bool); !ok {
+			g["pauseOnOccluded"] = true
+		}
+		if cp, ok := g["cornerPreset"].(string); !ok || (cp != "small" && cp != "medium" && cp != "large") {
+			g["cornerPreset"] = "medium"
+		}
+		if _, ok := g["customFontFamily"].(string); !ok {
+			g["customFontFamily"] = ""
+		}
+	}
+
 	// 2. Bidirectional dockMode <-> TaskbarModeEnabled sync.
 	dockMode, _ := merged["dockMode"].(string)
 	if dockMode != "Top" && dockMode != "Side" && dockMode != "Taskbar" {
@@ -432,7 +472,7 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) map[string]any {
 	next := NormalizeSyncedSettingsMap(settings)
 	switch key {
-	case "taskbar", "sideDock", "idleFallback", "Motion", "DesktopWidgetSizes",
+	case "taskbar", "sideDock", "idleFallback", "Motion", "DesktopWidgetSizes", "DesktopWidgetGlass",
 		"MultiMonitor", "PluginCards", "ReminderPlugins", "AiQuotaMonitor",
 		"CalendarSync", "AiSessionMonitor", "ImAggregator", "MusicCustomLayout":
 		if patch, ok := value.(map[string]any); ok {

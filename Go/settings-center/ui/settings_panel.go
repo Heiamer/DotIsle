@@ -25,10 +25,10 @@ const tabExtensions = 10
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动行为、所在城市、快捷键和字体加载。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体"},
+		{4, "启动与窗口", "启动、主题、快捷键与高级设置。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 快捷键 降雪 字体加载"},
 	}},
 	{"控制中心外观", "light_mode", []settingSection{
-		{0, "主题与背景", "选择明暗主题、动态取色与窗口背景。", "颜色 深色 壁纸 背景 莫奈"},
+		{0, "主题与背景", "选择明暗主题、动态取色、对比度与动效。", "颜色 深色 壁纸 背景 莫奈 减少动态效果 增强颜色对比 取色来源 自定义"},
 	}},
 	{"灵动岛", "dialpad", []settingSection{
 		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊"},
@@ -51,7 +51,7 @@ var settingsCategories = []settingCategory{
 		{8, "计时与待办偏好", "设置锁屏暂停、到期提醒和待办默认颜色。", "专注 番茄钟 颜色"},
 	}},
 	{"扩展管理", "puzzle", []settingSection{
-		{tabExtensions, "扩展管理", "关闭后隐藏扩展入口并停止后台运行。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
+		{tabExtensions, "扩展管理", "管理扩展功能与本地插件。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
 	}},
 	{"效率工具", "widgets", []settingSection{
 		{tabShelfClipboardInbox, "暂存架、剪贴板与收件箱", "配置文件暂存架、剪贴板历史与通知收件箱。", "暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码"},
@@ -118,6 +118,7 @@ type settingsPanelState struct {
 	query             string
 	navScroll, scroll ui.ScrollState
 	bodyHeight        float32
+	generalTarget     generalTarget60
 }
 
 func (a *App) centerPage() int {
@@ -165,8 +166,8 @@ func (a *App) settingsPanelView(w, h float32) {
 	state := &a.settingsPanel
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
-	// COUI 17 桌面双栏设置页：左侧 208dp 设置分类侧栏（与主界面侧栏等宽对齐），右侧 60dp 单行顶栏 + 24dp 卡片流
-	side := couiDesktopSideW
+	// 精密双栏设置页：左侧 200dp 分类侧栏 + 右侧精密卡片流
+	const side float32 = 200
 	ui.Overlay(func() {
 		back := ui.Box().Key("settings-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(t.canvas))).Modal().Role(ui.RoleDialog).
 			Label("点屿设置面板")
@@ -230,13 +231,11 @@ func (a *App) settingsPanelView(w, h float32) {
 func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	state := &a.settingsPanel
 	heading60("系统设置", ox+18, oy+16, 16, t.text, w-36)
-	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(36), s.Radius(18), s.Background(Col(t.inset))).IgnoreInput(true)
+	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(32), s.Radius(FieldRadius), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
 	if t.highContrast {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
 	}
-	icon60("search", ox+26, oy+58, 15, t.secondary).IgnoreInput(true)
+	icon60("search", ox+24, oy+56, 15, t.secondary).IgnoreInput(true)
 	querySig := ui.NewSignal(state.query)
 	ui.TextInputBase(querySig).
 		Placeholder("搜索设置…").
@@ -334,43 +333,10 @@ func (a *App) settingsInlinePage60(x, y, w float32) float32 {
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
 
-	// 顶部一级分类标签栏（自动换行，8dp 桌面圆角）
-	left := x
-	curY := y + 2
-	for i, cat := range settingsCategories {
-		bw := textWidth60(cat.name, 13) + 24
-		if left > x && left+bw > x+w {
-			left, curY = x, curY+36
-		}
-		selected := i == category
-		tab := cat.sections[0].tab
-		btn := ui.ButtonBase().Key("settings-inline-cat-"+strconv.Itoa(i)).Style(s.Position(s.Absolute), s.Left(left), s.Top(curY), s.Width(bw), s.Height(30), s.Radius(8), s.Cursor(s.CursorPointer)).Label("设置分类 " + cat.name).AccessSelected(selected)
-		if selected {
-			btn.Style(s.Background(Col(t.rowActive)))
-		} else {
-			btn.Style(
-				s.Background(Col(t.surface)),
-				s.BorderWidth(1),
-				s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
-				s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
-			)
-		}
-		btn.OnClick(func() {
-			if !selected {
-				a.openSettings(tab)
-				a.requestRebuild()
-			}
-		})
-		ink, weight := t.secondary, 500
-		if selected {
-			ink, weight = t.blue, 600
-		}
-		btn.Children(func() {
-			centered60(cat.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true)
-		})
-		left += bw + 8
+	if section.tab != 4 {
+		a.settingsPanel.generalTarget = 0
 	}
-	curY += 42
+	curY := a.settingsCategories60(&t, category, x, y+2, w)
 
 	if len(group.sections) > 1 {
 		curY = a.settingsSubcategories(&t, group.sections, section.tab, x, curY, w) + 12

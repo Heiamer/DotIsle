@@ -167,6 +167,9 @@ std::string agentDisplayName(AgentKind agent);
 std::string statusString(SessionStatus status);
 std::string promptKindString(PromptKind kind);
 
+/// 将 AI Agent 工具调用名与原始参数（JSON 或命令文本）翻译为精炼可读的活动描述（如「编辑 renderer.cpp」「运行 git status」）。
+std::string describeToolActivity(std::string_view toolName, std::string_view rawInputJsonOrText = {});
+
 /// 按 DotIsle 原生 AI 会话钩子协议生成各 Agent 标准 Hook 决策回复 JSON（绝不返回空串，避免上游 JSON 解析失败）。
 std::string buildHookDecisionJson(const AiSession& session, std::string_view action, std::string_view reply);
 
@@ -204,7 +207,13 @@ public:
 
     /// 启动 Windows 命名管道实时阻塞 Hook 服务（默认 \\.\pipe\DotIsle.AgentHook），支持 Claude / Codex / Gemini / Antigravity 双向问答与审批。
     void startHookServer(std::wstring pipeName, std::function<void()> onChanged);
-    /// 停止命名管道 Hook 服务并向所有挂起连接优雅返回 "{}"。
+    /// 启动本机环回 127.0.0.1 HTTP Hook 服务（兼容 Claude Code 原生 type:"http" Hook，port=0 表示由系统分配临时端口）。
+    bool startHttpHookServer(uint16_t port = 19876);
+    /// 停止本机 HTTP Hook 服务。
+    void stopHttpHookServer();
+    /// 返回当前实际监听的本机 HTTP Hook 端口（未启动时返回 0）。
+    uint16_t httpHookPort() const noexcept { return httpHookPort_.load(std::memory_order_acquire); }
+    /// 停止命名管道与 HTTP Hook 服务并向所有挂起连接优雅返回 "{}"。
     void stopHookServer();
 
     /// 跨平台可测钩子事件注入接口：解析原始钩子 JSON 并更新会话与挂起审批状态。
@@ -236,11 +245,13 @@ private:
     struct CachedParsedState {
         bool recognized = false;
         bool terminal = false;
+        bool isSubagent = false;
         SessionStatus status = SessionStatus::Running;
         std::string currentTool;
         std::string approvalId;
         std::string approvalPrompt;
         std::string project;
+        std::string gitBranch;
         std::string sessionId;
         int64_t timestampSec = 0;
     };
@@ -292,7 +303,17 @@ private:
         std::thread thread;
     };
 
+    struct HttpHookClientSlot {
+        uint64_t id = 0;
+        uint64_t generation = 0;
+        uintptr_t sock = ~static_cast<uintptr_t>(0);
+        std::atomic<bool> done{false};
+        std::thread thread;
+    };
+
     void handleHookClient(HookClientSlot* slot);
+    void handleHttpHookClient(HttpHookClientSlot* slot);
+    void reapFinishedHttpClientsLocked();
     std::string allocateHookTokenLocked();
     void syncSessionFromPendingQueueLocked(AiSession& sess, const std::string& sid);
     void wakePendingRequests(std::vector<std::shared_ptr<PendingHookRequest>>& reqs, std::string_view responseJson = "{}");
@@ -314,6 +335,16 @@ private:
     std::thread hookAcceptThread_;
     std::mutex hookClientsMtx_;
     std::vector<std::unique_ptr<HookClientSlot>> hookClients_;
+
+    std::atomic<bool> httpHookStop_{true};
+    std::atomic<uint64_t> httpHookGeneration_{0};
+    std::atomic<uint16_t> httpHookPort_{0};
+    std::atomic<uintptr_t> httpListenSocket_{~static_cast<uintptr_t>(0)};
+    uint64_t nextHttpClientId_ = 0;
+    std::thread httpAcceptThread_;
+    std::mutex httpClientsMtx_;
+    std::vector<std::unique_ptr<HttpHookClientSlot>> httpClients_;
+
     std::unordered_map<std::string, std::vector<std::shared_ptr<PendingHookRequest>>> pendingHooks_;
     std::unordered_map<std::string, AiSession> hookSessions_;
 };

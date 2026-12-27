@@ -167,6 +167,12 @@ struct Activity {
     float progress = 0;
     bool running = false, enabled = true, animation = true, hoverExpand = false, hideFullscreen = true, suppressedByFullscreen = false;
     bool hidePaused = true, keepVisible = false, topmost = true, mini = false;
+    enum class LyricTransition { Slide, Scatter, Ink, Flip, Curtain, Wave, Zoom, Comet };
+    LyricTransition lyricTransition = LyricTransition::Slide;
+    enum class WordMotion { None, Bounce, Wave, Pop, Flip, Swing, Glow, Stretch, Kick, Tilt, Squeeze, Drop, Shake, Typewriter, JumpIn, WipeIn, FadeIn };
+    WordMotion wordMotion = WordMotion::None;
+    bool animatesWords() const noexcept { return wordMotion != WordMotion::None && animation && !persistent.reducedMotion; }
+    bool lyricEmoji = false, lyricSnow = false, lyricPetals = false, lyricStars = false;
     bool translation = true, wordHighlight = true, compactTranslation = true, clickAnywhere = true;
     bool chineseTwoLine = true, musicClickOpenApp = false, translationButton = true;
     bool notificationClickOpenApp = true, timerMonoDigits = true, edgeHoverReveal = false;

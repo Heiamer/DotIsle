@@ -16,7 +16,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Shell60 = true
-	a.Page = PageOverview60
+	a.navigate(PageOverview60)
 	packet := map[string]any{
 		"settings": map[string]any{"MailExtensionEnabled": false, "WidgetSystemEnabled": false},
 		"aiQuota":  map[string]any{"settings": map[string]any{"enabled": false}},
@@ -75,13 +75,21 @@ func TestExtensionManagementNavigation(t *testing.T) {
 		}
 	}
 	a.closeSettings()
+	tt.Frame()
+	for _, label := range []string{"首页", "灵动岛", "功能中心", "通用设置"} {
+		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
+			t.Fatalf("missing fixed navigation button %q", label)
+		}
+	}
+	clickHubAction(t, tt, "筛选 健康与生态", "启用喝水提醒")
+	if a.Page != PageModules60 || a.extensionEnabled(PageHydration60) || command != "extensionSetEnabled" || payload["id"] != "hydration" || payload["enabled"] != true {
+		t.Fatalf("disabled hydration must request enablement and wait for confirmation: page=%d command=%s %v", a.Page, command, payload)
+	}
 	reminders := packet["reminderPlugins"].(map[string]any)
 	reminders["hydration"] = map[string]any{"enabled": true}
 	a.ApplyPacket(packet, true, "")
 	tt.Frame()
-	if err := tt.Click("健康提醒"); err != nil {
-		t.Fatal(err)
-	}
+	clickUniqueHubButton(t, tt, "配置喝水提醒")
 	if a.Page != PageHydration60 {
 		t.Fatal("enabled hydration page did not open")
 	}
@@ -101,7 +109,13 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	settings := map[string]any{"MailExtensionEnabled": false}
 	packet := map[string]any{"settings": settings}
 	a.ApplyPacket(packet, true, "")
-	a.navigate(PageWidgets)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
+	tt.Frame()
+	openWidgetCard := func() {
+		t.Helper()
+		clickHubAction(t, tt, "筛选 效率与桌面", "配置桌面小组件")
+	}
+	openWidgetCard()
 	if a.Page != PageWidgets {
 		t.Fatal("existing settings without the new key must keep widgets enabled")
 	}
@@ -124,16 +138,25 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	if len(a.paletteMatches()) != 0 || len(a.searchSettings("小组件系统", nil)) != 0 {
 		t.Fatal("a disabled widget system is still discoverable in search")
 	}
-	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
 	if _, ok := tt.Find("桌面组件"); ok {
 		t.Fatal("disabled widgets remain in the main sidebar")
 	}
+	var command string
+	var payload map[string]any
+	a.onCommand = func(name string, value any) {
+		command, payload = name, value.(map[string]any)
+	}
+	clickHubAction(t, tt, "筛选 效率与桌面", "启用桌面小组件")
+	if a.Page != PageModules60 || a.extensionEnabled(PageWidgets) || command != "extensionSetEnabled" || payload["id"] != "widgets" || payload["enabled"] != true {
+		t.Fatalf("disabled widgets must request enablement and wait for confirmation: page=%d command=%s %v", a.Page, command, payload)
+	}
 	settings["WidgetSystemEnabled"] = true
 	a.ApplyPacket(packet, true, "")
 	tt.Frame()
-	if err := tt.Click("桌面组件"); err != nil || a.Page != PageWidgets {
-		t.Fatalf("widget sidebar did not return after enabling: %v", err)
+	openWidgetCard()
+	if a.Page != PageWidgets || len(a.paletteMatches()) == 0 || len(a.searchSettings("小组件系统", nil)) != 1 {
+		t.Fatal("widget page and searches must return after enabling")
 	}
 }
 

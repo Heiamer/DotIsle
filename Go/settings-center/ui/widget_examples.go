@@ -25,52 +25,135 @@ func widgetExampleState(now time.Time) map[string]any {
 	add := func(kind string, config, readings map[string]any) {
 		id := "gallery-example-" + kind
 		widgets = append(widgets, map[string]any{"id": id, "kind": kind, "config": config})
-		data[id] = readings
+		if readings != nil {
+			data[id] = readings
+		}
 	}
-	add("note", map[string]any{"text": "把今天过得从容一点\n读几页书，散一会儿步\n记得给自己留点时间"}, nil)
-	add("anniversary", map[string]any{"title": "下一次旅行", "date": now.AddDate(0, 0, 28).Format("2006-01-02")}, nil)
-	add("schedule", map[string]any{"title": "周末出游", "deadline": now.AddDate(0, 0, 3).Format("2006-01-02") + " 10:00"}, nil)
+
+	add("note", map[string]any{"title": "灵感备忘", "text": "把今天过得从容一点\n读完两章书，傍晚出去散步\n给周末的旅行整理清单"}, nil)
+	add("anniversary", map[string]any{"title": "下一次海边旅行", "date": now.AddDate(0, 0, 28).Format("2006-01-02")}, nil)
+	add("countdown", map[string]any{"title": "新品发布节点", "date": now.AddDate(0, 0, 14).Format("2006-01-02")}, nil)
+	add("schedule", map[string]any{"title": "产品设计评审", "deadline": now.AddDate(0, 0, 3).Format("2006-01-02") + " 14:30"}, nil)
+
 	hours := []any{}
-	for index, code := range []int{2, 1, 0, 1, 2, 3} {
-		hours = append(hours, map[string]any{"hour": fmt.Sprint(12 + index), "value": []int{24, 25, 26, 26, 25, 24}[index], "code": code, "day": 1})
+	for index, code := range []int{0, 1, 2, 1, 0, 3} {
+		hours = append(hours, map[string]any{
+			"hour":  fmt.Sprint(12 + index),
+			"value": []int{22, 24, 25, 24, 21, 19}[index],
+			"code":  code,
+			"day":   1,
+		})
 	}
-	add("weather", map[string]any{"city": "上海"}, map[string]any{"city": "上海", "temperature": float64(24), "code": float64(2), "high": 26, "low": 17, "hourlyTemperature": hours})
+	weatherSample := map[string]any{
+		"city": "杭州", "temperature": float64(22), "code": float64(0),
+		"high": float64(25), "low": float64(16),
+		"sunrise": "06:48", "sunset": "17:32", "day": float64(1),
+		"hourlyTemperature": hours,
+	}
+	add("weather", map[string]any{"city": "杭州"}, weatherSample)
+	add("weatherForecast", map[string]any{"city": "杭州"}, weatherSample)
+	add("daylight", map[string]any{"city": "杭州"}, weatherSample)
 	add("storage", map[string]any{"drive": "C:"}, map[string]any{"free": float64(256e9), "total": float64(512e9)})
-	add("worldClock", map[string]any{"city": "东京"}, map[string]any{"city": "东京 · 日本", "clock": now.In(time.FixedZone("JST", 9*60*60)).Format("15:04"), "clocks": []any{
-		map[string]any{"city": "东京", "clock": "10:41"}, map[string]any{"city": "北京", "clock": "09:41"},
-		map[string]any{"city": "纽约", "clock": "20:41"}, map[string]any{"city": "伦敦", "clock": "01:41"},
-	}})
-	add("launcher", map[string]any{"title": "打开工作文件夹", "target": ""}, nil)
-	data["focusStats"] = map[string]any{"todayMs": float64(95 * 60000)}
+	add("worldClock", map[string]any{"city": "北京"}, map[string]any{
+		"city": "北京 · 中国", "clock": now.Format("15:04"),
+		"clocks": []any{
+			map[string]any{"city": "北京", "clock": now.Format("15:04")},
+			map[string]any{"city": "东京", "clock": now.In(time.FixedZone("JST", 9*60*60)).Format("15:04")},
+			map[string]any{"city": "纽约", "clock": now.In(time.FixedZone("EST", -5*60*60)).Format("15:04")},
+			map[string]any{"city": "伦敦", "clock": now.UTC().Format("15:04")},
+		},
+	})
+	add("launcher", map[string]any{"title": "快捷启动", "target": `C:\Windows\explorer.exe`}, nil)
+	add("dropzone", map[string]any{"title": "文件暂存台", "folder": `C:\Users\Desktop\暂存`}, nil)
+	add("appFolder", map[string]any{"title": "常用工具", "items": []any{"浏览器.lnk", "终端.lnk", "音乐.lnk", "笔记.lnk"}}, nil)
+	add("quote", map[string]any{"title": "每日一言", "text": "少即是多，给桌面留出呼吸的秩序。"}, nil)
+	add("habitTracker", map[string]any{"title": "每日阅读", "day": day, "count": float64(1), "goal": float64(1)}, nil)
+	add("focus", map[string]any{"title": "专注计时", "minutes": float64(25)}, nil)
+	add("pomodoro", map[string]any{"title": "极简番茄钟", "minutes": float64(25)}, nil)
+	add("hydration", map[string]any{"title": "饮水打卡", "goalMl": float64(2000)}, nil)
+	add("waterGoal", map[string]any{"title": "饮水目标", "goalMl": float64(2000)}, nil)
+
+	deviceBatteries := []any{
+		map[string]any{"id": "gallery-example-headphones", "name": "AirPods", "kind": "headphones", "connected": true, "batteryPercent": float64(92)},
+		map[string]any{"id": "gallery-example-mouse", "name": "无线鼠标", "kind": "mouse", "connected": true, "batteryPercent": float64(84)},
+		map[string]any{"id": "gallery-example-keyboard", "name": "无线键盘", "kind": "keyboard", "connected": true, "batteryPercent": float64(96)},
+		map[string]any{"id": "gallery-example-laptop", "name": "本机", "kind": "laptop", "connected": true, "batteryPercent": float64(86)},
+	}
+
 	return map[string]any{
-		"today": day, "now": now.Format("15:04"),
-		"title": "午后漫游", "artist": "点屿 · 轻音乐精选", "isPlaying": true,
+		"today":     day,
+		"now":       now.Format("15:04"),
+		"title":     "慢慢展开",
+		"artist":    "清晨电台 · 轻音乐精选",
+		"isPlaying": true,
+		"weather":   weatherSample,
+		"media": map[string]any{
+			"title":    "慢慢展开",
+			"artist":   "清晨电台",
+			"playing":  true,
+			"position": float64(94),
+			"duration": float64(236),
+		},
 		"todos": []any{
-			map[string]any{"id": "gallery-example-read", "title": "读完一章书", "date": day, "time": "15:00", "color": "#57BFFF"},
-			map[string]any{"id": "gallery-example-walk", "title": "傍晚散步", "date": day, "time": "18:30", "color": "#9A8BEB"},
-			map[string]any{"id": "gallery-example-plan", "title": "整理明天的计划", "date": day, "time": "20:00", "color": "#EAB36A"},
+			map[string]any{"id": "gallery-example-read", "title": "整理产品视觉走查清单", "date": day, "time": "15:00", "completed": false, "daily": false, "color": "#57BFFF"},
+			map[string]any{"id": "gallery-example-walk", "title": "傍晚去公园慢跑 30 分钟", "date": day, "time": "18:30", "completed": false, "daily": false, "color": "#9A8BEB"},
+			map[string]any{"id": "gallery-example-plan", "title": "阅读设计美学第 4 章", "date": day, "time": "21:00", "completed": false, "daily": false, "color": "#EAB36A"},
 		},
 		"timers": []any{map[string]any{
-			"id": "gallery-example-focus", "name": "阅读时间", "mode": "pomodoro",
+			"id": "gallery-example-focus", "name": "深度专注", "mode": "pomodoro",
+			"clock": "18:42", "progress": float64(0.28), "subtitle": "第 2 轮 · 25 分钟目标",
 			"focus": float64(1500), "rest": float64(300), "duration": float64(1500),
 			"phase": "focus", "elapsedMs": float64(378000), "running": true,
-			"round": float64(1), "rounds": float64(4),
+			"finished": false, "round": float64(2), "rounds": float64(4),
 		}},
 		"systemMetrics": map[string]any{
-			"cpuPercent": float64(18), "memoryPercent": float64(42),
-			"memoryUsedGiB": float64(6.7), "memoryTotalGiB": float64(16),
-			"batteryPercent": float64(86), "externalPower": false,
-			"wirelessDevices": []any{
-				map[string]any{"id": "gallery-example-headphones", "name": "蓝牙耳机", "kind": "headphones", "connected": true, "batteryPercent": float64(84)},
-				map[string]any{"id": "gallery-example-mouse", "name": "无线鼠标", "kind": "mouse", "connected": true, "batteryPercent": float64(76)},
-				map[string]any{"id": "gallery-example-keyboard", "name": "无线键盘", "kind": "keyboard", "connected": true, "batteryPercent": float64(92)},
-				map[string]any{"id": "gallery-example-gamepad", "name": "游戏手柄", "kind": "gamepad", "connected": true, "batteryPercent": float64(52)},
+			"cpuPercent":      float64(23),
+			"memoryPercent":   float64(41),
+			"gpuPercent":      float64(18),
+			"diskPercent":     float64(54),
+			"memoryUsedGiB":   float64(13.1),
+			"memoryTotalGiB":  float64(32),
+			"batteryPercent":  float64(86),
+			"externalPower":   true,
+			"cpuTemperature":  float64(48),
+			"rxKiB":           float64(6420),
+			"txKiB":           float64(860),
+			"readKiB":         float64(42800),
+			"writeKiB":        float64(18500),
+			"volume":          float64(68),
+			"brightness":      float64(82),
+			"muted":           false,
+			"wirelessDevices": deviceBatteries,
+		},
+		"deviceBatteries": deviceBatteries,
+		"hydrationToday":  map[string]any{"drankMl": float64(1250)},
+		"reminderPlugins": map[string]any{"hydration": map[string]any{"dailyGoalMl": float64(2000)}},
+		"focusStats":      map[string]any{"todayMs": float64(95 * 60000)},
+		"screenTime": map[string]any{
+			"todayMs":     float64(218 * 60000),
+			"yesterdayMs": float64(264 * 60000),
+			"week":        []any{float64(185 * 60000), float64(242 * 60000), float64(205 * 60000), float64(320 * 60000), float64(228 * 60000), float64(312 * 60000), float64(218 * 60000)},
+		},
+		"aiQuota": map[string]any{
+			"status": "多源实时同步正常",
+			"readings": []any{
+				map[string]any{
+					"provider": "gemini",
+					"name":     "Gemini Pro",
+					"metrics": []any{
+						map[string]any{"label": "日额度", "value": "84%", "percent": float64(84)},
+					},
+				},
+				map[string]any{
+					"provider": "openai",
+					"name":     "Codex",
+					"metrics": []any{
+						map[string]any{"label": "周期余量", "value": "72%", "percent": float64(72)},
+					},
+				},
 			},
 		},
-		"screenTime": map[string]any{
-			"todayMs": float64(266 * 60000), "yesterdayMs": float64(312 * 60000),
-			"week": []any{float64(185 * 60000), float64(242 * 60000), float64(205 * 60000), float64(320 * 60000), float64(228 * 60000), float64(312 * 60000), float64(266 * 60000)},
-		},
-		"desktopWidgets": widgets, "widgetData": data,
+		"desktopWidgets": widgets,
+		"widgetData":     data,
 	}
 }

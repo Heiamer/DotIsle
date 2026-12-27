@@ -85,25 +85,28 @@ private:
 constexpr TimeGranularity classifyWidgetTimeGranularity(
     std::wstring_view kind,
     std::wstring_view size) noexcept {
-    // 模拟表盘绘制秒针；数字时钟的 small / large 尺寸绘制红色秒级进度条（medium 仅显示 HH:MM）
-    if (kind == L"analogClock") return TimeGranularity::Second;
+    // 模拟表盘/方形多表盘绘制秒针；黑胶唱片播放态按秒旋转；数字时钟的 small / large 尺寸绘制红色秒级进度条
+    if (kind == L"analogClock" || kind == L"squareClock" || kind == L"vinylRecord") return TimeGranularity::Second;
     if (kind == L"clock") {
         return (size == L"medium") ? TimeGranularity::Minute : TimeGranularity::Second;
     }
 
-    // 分钟级展示组件（含每分钟轮播的 photoFrame 与按分钟刷新的磁盘容量 storage）
-    if (kind == L"worldClock" ||
+    // 分钟级展示组件（含透明玻璃大时钟、每分钟轮播的 photoFrame 与按分钟刷新的磁盘容量 storage）
+    if (kind == L"glassClock" ||
+        kind == L"worldClock" ||
         kind == L"today" ||
         kind == L"daylight" ||
         kind == L"schedule" ||
         kind == L"uptime" ||
         kind == L"photoFrame" ||
-        kind == L"storage") {
+        kind == L"storage" ||
+        kind == L"moonPhase") {
         return TimeGranularity::Minute;
     }
 
     // 仅依赖日期（跨天变化）的组件
     if (kind == L"calendar" ||
+        kind == L"lunarCalendar" ||
         kind == L"miniCalendar" ||
         kind == L"yearProgress" ||
         kind == L"anniversary" ||

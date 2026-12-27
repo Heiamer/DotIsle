@@ -90,6 +90,10 @@ public:
     static void shutdownAsyncWorkers() noexcept;
     static void shutdownThreadDispatcherQueue() noexcept;
     bool draw(const Frame& frame);
+    bool lyricTransitionActive() const noexcept;
+    bool lyricParticlesActive(const Frame& frame) const noexcept;
+    bool glowFading() const noexcept;
+    OffscreenPixelBuffer renderLyricTransitionWarp(const Frame& before, const Frame& after, float seconds, UINT dpi, float wordAt = -1.f);
     OffscreenPixelBuffer renderOffscreenWarp(const Frame& frame, UINT dpi = 96, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     float compactWidth(const Frame& frame);
     std::wstring preview(const Frame& frame,const std::optional<ProgressPreview>& progress);

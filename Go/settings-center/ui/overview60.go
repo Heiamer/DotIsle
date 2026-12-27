@@ -12,6 +12,7 @@ import (
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -139,58 +140,550 @@ func (a *App) saveCenterLayout60() {
 func (a *App) overview60Page(x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
-	const gap float32 = 16
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
-		label60("没有显示的概览卡片", x, y+18, 14, t.secondary, 400, w)
+		label60("没有显示的概览卡片", x+20, y+18, 14, t.secondary, 400, w-40)
 		return y + 54
 	}
-	cursor := y
+
+	// 滚动视图模式保留，以便用户切换单列宽轨全览
 	if a.homeView60 == 1 {
+		const pad float32 = 16
+		const gap float32 = 12
+		cursor := y + pad
+		innerW := w - pad*2
 		for _, key := range visible {
-			height := float32(276)
+			height := float32(256)
 			if key == "todos" || key == "focus" || key == "calendar" {
-				height = 409
+				height = 388
 			}
-			a.overviewItem60(&t, key, x, cursor, w, height)
+			a.overviewItem60(&t, key, x+pad, cursor, innerW, height)
 			cursor += height + gap
 		}
-		return cursor - gap
+		return cursor
 	}
-	for _, group := range []struct {
-		keys    []string
-		columns int
-		height  float32
+
+	// 100% 全幅深空多轨道控制台布局（仿精密活动时间线：左 68% 全幅多轨道工作区 + 右 32% 固定检查器）
+	split := w >= 860
+	var leftW, rightX, rightW float32
+	if split {
+		rightW = min(float32(360), max(float32(300), w*0.31))
+		leftW = w - rightW
+		rightX = x + leftW
+	} else {
+		leftW = w
+		rightX = x
+		rightW = w
+	}
+
+	// ---------------- 左区：全幅多轨道监控工作区（零圆角浮卡，纯 1px 发丝横纵线分割） ----------------
+	ly := y
+
+	// 1) 顶部：24 小时活跃与专注时间总览轨（152px，给下方留出充裕空间）
+	if containsString(visible, "usage") {
+		a.overviewTimelineTrack60(&t, x, ly, leftW, 152)
+		ly += 152
+		rule60(&t, x, ly, leftW)
+	}
+
+	// 2) 中部：多轨道实时监控表格（左 132px 轨道头 + 1px 竖线 + 右侧全幅数据轨）
+	trackHeaderW := float32(132)
+	if leftW < 620 {
+		trackHeaderW = 104
+	}
+	tracksTop := ly
+
+	// 轨 1：音频与媒体 · 正在播放（118px）
+	if containsString(visible, "music") {
+		a.overviewMediaTrack60(&t, x, ly, leftW, 118, trackHeaderW)
+		ly += 118
+		rule60(&t, x, ly, leftW)
+	}
+
+	// 轨 2：AI Agent 实时会话轨（66px）
+	a.overviewAgentTrack60(&t, x, ly, leftW, 66, trackHeaderW)
+	ly += 66
+	rule60(&t, x, ly, leftW)
+
+	// 轨 3：系统性能与外设遥测轨（118px）
+	a.overviewSystemTrack60(&t, x, ly, leftW, 118, trackHeaderW)
+	ly += 118
+	rule60(&t, x, ly, leftW)
+
+	// 轨 4：快捷控制开关轨（60px，3 独立微槽框+16px 间距，零碰撞）
+	if containsString(visible, "quick") {
+		a.overviewQuickTrack60(&t, x, ly, leftW, 60, trackHeaderW)
+		ly += 60
+		rule60(&t, x, ly, leftW)
+	}
+
+	// 多轨道左侧垂直分割线
+	if ly > tracksTop {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+trackHeaderW), style.Top(tracksTop), style.Width(1), style.Height(ly-tracksTop), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+	}
+
+	// 3) 底部：4 格等宽数字精密摘要卡带（82px）
+	a.overviewBottomKpiStrip60(&t, x, ly, leftW, 82)
+	ly += 82
+
+	// 其余用户自定义/扩展卡片区（如有）
+	extras := make([]string, 0)
+	for _, key := range visible {
+		if key != "music" && key != "usage" && key != "todos" && key != "focus" && key != "calendar" && key != "quick" {
+			extras = append(extras, key)
+		}
+	}
+	if len(extras) > 0 {
+		ly += 12
+		const eg float32 = 12
+		cols := 2
+		if leftW < 560 {
+			cols = 1
+		}
+		cw := (leftW - 32 - eg*float32(cols-1)) / float32(cols)
+		for i, key := range extras {
+			a.overviewItem60(&t, key, x+16+float32(i%cols)*(cw+eg), ly+float32(i/cols)*248, cw, 236)
+		}
+		ly += float32((len(extras)+cols-1)/cols)*248 + 8
+	}
+	leftEnd := ly + 8
+
+	// ---------------- 右区：固定「专注与待办检查器」（1px 全高竖线分割） ----------------
+	ry := y
+	if !split {
+		ry = leftEnd
+		rule60(&t, x, ry, w)
+	}
+
+	// 检查器 1：专注计时控制台（232px，圆环 104px，一屏与日历完全不截断）
+	if containsString(visible, "focus") {
+		a.overviewInspectorFocus60(&t, rightX, ry, rightW, 232)
+		ry += 232
+		rule60(&t, rightX, ry, rightW)
+	}
+
+	// 检查器 2：今日待办高密度清单（216px）
+	if containsString(visible, "todos") {
+		a.overviewInspectorTodos60(&t, rightX, ry, rightW, 216)
+		ry += 216
+		rule60(&t, rightX, ry, rightW)
+	}
+
+	// 检查器 3：迷你月历（198px，总高 646px < 696px 视口高，完整露出 1..31 零截断）
+	if containsString(visible, "calendar") {
+		a.calendarBody60(&t, rightX, ry, rightW, 198)
+		ry += 198
+	}
+	rightEnd := ry + 8
+
+	totalH := max(leftEnd, rightEnd)
+	if split {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(rightX), style.Top(y), style.Width(1), style.Height(max(float32(clipH), totalH-y)), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+	}
+	return totalH
+}
+
+// overviewTimelineTrack60 渲染左区顶部 24 小时活跃与专注精密时间总览轨。
+func (a *App) overviewTimelineTrack60(t *tokens60, x, y, w, h float32) {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Background(Col(t.canvas))).IgnoreInput(true)
+	screen, _ := a.State["screenTime"].(map[string]any)
+	todayMs, hasToday := stateFloat(screen, "todayMs")
+	totalLabel := "等待用机数据"
+	if hasToday && todayMs > 0 {
+		totalLabel = compactDuration60(todayMs)
+	}
+	heading60("今日用机时长", x+16, y+12, 13.5, t.text, 140)
+	label60("00:00 至 23:00 活跃与专注分布", x+116, y+14, 12, t.muted, 400, 220)
+	rightLabel60(totalLabel, x+w-200, y+10, 184, 16, t.text, true)
+
+	// 图例微点
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-132), style.Top(y+35), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.green))).IgnoreInput(true)
+	label60("活跃", x+w-122, y+30, 12, t.secondary, 400, 36)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-78), style.Top(y+35), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.blue))).IgnoreInput(true)
+	label60("专注", x+w-68, y+30, 12, t.secondary, 400, 36)
+
+	a.usageChart60(t, x+16, y+44, w-32, h-54)
+}
+
+// overviewMediaTrack60 渲染左区媒体播放轨道行（严格对齐无障碍媒体控件标签、无曲目状态文案与 seek/media 指令契约）。
+func (a *App) overviewMediaTrack60(t *tokens60, x, y, w, h, headW float32) {
+	hasTrack := a.hasTrack()
+	playing := hasTrack && a.playing()
+	status, pillText := a.musicStatus60()
+	dotCol := t.muted
+	if playing {
+		dotCol = t.green
+	} else if hasTrack {
+		dotCol = t.blue
+	}
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+14), style.Top(y+22), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(dotCol))).IgnoreInput(true)
+	label60(status, x+26, y+16, 13, t.text, 500, headW-32)
+	label60(pillText, x+26, y+36, 12, t.muted, 400, headW-32).Style(style.Overflow(style.Clip))
+
+	rx := x + headW + 16
+	rw := w - headW - 32
+	const cover float32 = 72
+	cy := y + (h-cover)/2
+	if bmp := a.coverBitmap(); bmp != nil {
+		ui.Image(bmp).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(rx), style.Top(cy), style.Width(cover), style.Height(cover), style.Radius(themes.RadiusInset60))
+	} else {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(rx), style.Top(cy), style.Width(cover), style.Height(cover), style.Radius(themes.RadiusInset60), style.Background(Col(t.surface)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).Children(func() {
+			icon60("music_note", cover/2-12, cover/2-12, 24, t.muted)
+		})
+	}
+	tx := rx + cover + 16
+	tw := max(140, rw-cover-16-148)
+	title := a.trackTitle()
+	artist := a.trackArtist()
+	if player := stateString(a.State, "", "player"); player != "" && hasTrack {
+		artist += " · " + player
+	}
+	lyric := stateString(a.lyricFrame(), "", "currentLine")
+	if lyric == "" {
+		lyric = stateString(a.State, "", "lyric")
+	}
+	heading60(title, tx, y+14, 15, t.text, tw).Style(style.Overflow(style.Clip))
+	if hasTrack && artist != "" {
+		label60(artist, tx, y+35, 12, t.secondary, 400, tw).Style(style.Overflow(style.Clip))
+	}
+	if hasTrack && lyric != "" {
+		label60(lyric, tx, y+55, 12, t.blue, 500, tw).Style(style.Overflow(style.Clip))
+	}
+
+	// 进度细轨 + 时间刻度（使用与 musicCard60 一致的秒级插值、canSeek 门控与 seekTo 指令）
+	position, duration := a.interpolatedPosition(), float64(0)
+	if v, ok := stateFloat(a.State, "duration"); ok {
+		duration = v
+	} else if dMs, ok := stateFloat(a.State, "durationMs"); ok {
+		duration = dMs / 1000
+	}
+	frac := 0.0
+	if duration > 0 {
+		frac = clamp01(position / duration)
+	}
+	canSeek := a.Connected && hasTrack && duration > 0 && stateBool(a.State, "canSeek")
+	label60(clock60(position), tx, y+82, 12, t.muted, 400, 44)
+	a.overviewSeekbar60(t, tx+44, y+81, max(80, tw-88), 18, frac, canSeek, func(f float64) {
+		a.seekTo(f, duration)
+	})
+	rightLabel60(clock60(duration), tx+tw-42, y+82, 42, 12, t.muted, false)
+
+	// 右侧紧凑播控组（严格保留标准无障碍标签与 mediaCommand 路由）
+	ctrlX := x + w - 144
+	ctrlY := y + (h-34)/2
+	playLabel := "继续播放"
+	if playing {
+		playLabel = "暂停播放"
+	}
+	ctrls := [3]struct {
+		idx    int
+		label  string
+		action string
 	}{
-		{[]string{"music", "usage"}, 2, 246},
-		{[]string{"todos", "focus", "calendar"}, 3, 409},
-		{a.overviewOptions60()[5:], 3, 276},
-	} {
-		keys := make([]string, 0, len(group.keys))
-		for _, key := range group.keys {
-			if containsString(visible, key) {
-				keys = append(keys, key)
-			}
-		}
-		columns := group.columns
-		if w < 760 && columns > 2 {
-			columns = 2
-		}
-		for start := 0; start < len(keys); start += columns {
-			end := min(start+columns, len(keys))
-			count := end - start
-			width := desktop.Grid{Width: w, Gap: gap, Columns: uint32(count)}.Resolve().Width
-			for index, key := range keys[start:end] {
-				a.overviewItem60(&t, key, x+float32(index)*(width+gap), cursor, width, group.height)
-			}
-			cursor += group.height + gap
+		{1, "上一首", "previous"},
+		{2, playLabel, "toggle"},
+		{3, "下一首", "next"},
+	}
+	canControl := hasTrack && a.Connected
+	for i, c := range ctrls {
+		c := c
+		bx := ctrlX + float32(i)*40
+		ink := boolColor(canControl, boolColor(c.idx == 2 && playing, t.blue, t.text), t.muted)
+		if canControl {
+			btn := ui.ButtonBase().Key("ov-media-"+c.action).Style(
+				style.Position(style.Absolute), style.Left(bx), style.Top(ctrlY), style.Width(34), style.Height(34),
+				style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.Cursor(style.CursorPointer),
+				style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
+				style.Hover(style.Background(Col(t.inset))),
+			).Label(c.label)
+			btn.OnClick(func() {
+				a.mediaCommand(c.action)
+				a.requestRebuild()
+			})
+			btn.Children(func() {
+				drawMusicControl60(c.idx, ink, playing)
+			})
+		} else {
+			box := ui.Box().Style(
+				style.Position(style.Absolute), style.Left(bx), style.Top(ctrlY), style.Width(34), style.Height(34),
+				style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)),
+				style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
+			).Label(c.label).IgnoreInput(true)
+			box.Children(func() {
+				drawMusicControl60(c.idx, ink, playing)
+			})
 		}
 	}
-	return cursor - gap
+}
+
+func boolText(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
+}
+
+// overviewAgentTrack60 渲染左区 AI Agent 实时会话轨道行。
+func (a *App) overviewAgentTrack60(t *tokens60, x, y, w, h, headW float32) {
+	sessions := []any{}
+	if raw, ok := a.State["aiSessions"].(map[string]any); ok {
+		if list, ok := raw["sessions"].([]any); ok {
+			sessions = list
+		}
+	}
+	dotCol := t.muted
+	if len(sessions) > 0 {
+		dotCol = t.blue
+	}
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+14), style.Top(y+22), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(dotCol))).IgnoreInput(true)
+	label60("AI Agent", x+26, y+16, 13, t.text, 500, headW-32)
+	label60(fmt.Sprintf("%d 个活跃会话", len(sessions)), x+26, y+36, 12, t.muted, 400, headW-32)
+
+	rx := x + headW + 16
+	rw := w - headW - 32
+	if len(sessions) == 0 {
+		label60("当前无活跃编程 Agent 会话 · 本机 HTTP Hook 127.0.0.1:19876 待命中", rx, y+24, 12, t.secondary, 400, rw-108).Style(style.Overflow(style.Clip))
+	} else {
+		cx := rx
+		for i, raw := range sessions {
+			if i >= 3 || cx > rx+rw-200 {
+				break
+			}
+			sess, _ := raw.(map[string]any)
+			name := stateString(sess, "Agent", "displayName")
+			tool := stateString(sess, stateString(sess, "运行中", "statusText"), "currentTool")
+			pillText := name + " · " + tool
+			pw := min(float32(210), max(float32(120), textWidth60(pillText, 12)+24))
+			chip60(t, pillText, cx, y+21, pw, 24, t.blue, false)
+			cx += pw + 8
+		}
+	}
+	Button60(t, "ov-open-quota", x+w-104, y+19, 88, 28, "额度与会话", "", 1, true, func() {
+		a.navigate(PageQuota60)
+	})
+}
+
+// overviewSystemTrack60 渲染左区系统硬件与设备遥测多轨行。
+func (a *App) overviewSystemTrack60(t *tokens60, x, y, w, h, headW float32) {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+14), style.Top(y+22), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.water))).IgnoreInput(true)
+	label60("系统与外设", x+26, y+16, 13, t.text, 500, headW-32)
+	label60("CPU / 内存 / 天气", x+26, y+36, 12, t.muted, 400, headW-32)
+	a.statusBody60(t, x+headW+12, y+6, w-headW-24, h-12)
+}
+
+// overviewQuickTrack60 渲染左区快捷控制横向开关轨（3 独立微框槽，槽间严格留 14px 呼吸间距，零挤压）。
+func (a *App) overviewQuickTrack60(t *tokens60, x, y, w, h, headW float32) {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+14), style.Top(y+25), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.focus))).IgnoreInput(true)
+	label60("快捷控制", x+26, y+19, 13, t.text, 500, headW-32)
+
+	islandOn := a.islandMasterEnabled()
+	notifyOn := a.settings()["NotificationsEnabled"] != false
+	fullHide := a.settings()["HideIslandWhenFullscreen"] != false
+	items := [3]struct {
+		label string
+		on    bool
+		act   func()
+	}{
+		{"灵动岛显示", islandOn, func() { a.command("toggleVisibility", nil) }},
+		{"系统通知上岛", notifyOn, func() { a.pushNative("NotificationsEnabled", !notifyOn) }},
+		{"全屏自动隐藏", fullHide, func() { a.pushNative("HideIslandWhenFullscreen", !fullHide) }},
+	}
+	const gap float32 = 14
+	rx := x + headW + 16
+	availW := w - headW - 32
+	slotW := (availW - gap*2) / 3
+	slotH := float32(36)
+	sy := y + (h-slotH)/2
+	for i, it := range items {
+		it := it
+		sx := rx + float32(i)*(slotW+gap)
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Left(sx), style.Top(sy), style.Width(slotW), style.Height(slotH),
+			style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)),
+			style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
+		).IgnoreInput(true)
+		label60(it.label, sx+12, sy+9, 12, t.secondary, 500, slotW-60).Style(style.Overflow(style.Clip))
+		toggle60(t, sx+slotW-46, sy+6, it.on, it.act).Label(it.label)
+	}
+}
+
+// overviewBottomKpiStrip60 渲染左区最底部的 4 格精密等宽 KPI 摘要带（1:1 复刻深空仪表板底栏）。
+func (a *App) overviewBottomKpiStrip60(t *tokens60, x, y, w, h float32) {
+	screen, _ := a.State["screenTime"].(map[string]any)
+	todayMs, hasToday := stateFloat(screen, "todayMs")
+	activeVal := "—"
+	if hasToday && todayMs > 0 {
+		activeVal = compactDuration60(todayMs)
+	}
+	focusMs := a.focusToday60()
+	focusVal := "0 分钟"
+	if focusMs > 0 {
+		focusVal = compactDuration60(focusMs)
+	}
+	todos := a.todayTodos60()
+	doneCount := 0
+	for _, td := range todos {
+		if td.Completed {
+			doneCount++
+		}
+	}
+	quotaState, _ := a.quotaState60()
+	quotaCount := len(quotaReadings60(quotaState))
+
+	cards := [4]struct {
+		icon, title, val, sub string
+		color                 uint32
+	}{
+		{"overview", "活跃用机", activeVal, "今日累计", t.water},
+		{"timer", "深度专注", focusVal, "番茄专注", t.blue},
+		{"widgets", "今日待办", fmt.Sprintf("%d / %d", doneCount, len(todos)), "已完成 / 全部", t.green},
+		{"bolt", "已连额度源", fmt.Sprintf("%d 个", quotaCount), "AI 额度监控", t.focus},
+	}
+	const gap float32 = 10
+	cw := (w - 32 - gap*3) / 4
+	for i, c := range cards {
+		cx := x + 16 + float32(i)*(cw+gap)
+		cy := y + 10
+		ch := h - 18
+		ui.Box().Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cw), style.Height(ch), style.Radius(themes.RadiusInset60), style.Background(Col(t.surface)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true).Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(10), style.Top((ch-28)/2), style.Width(28), style.Height(28), style.Radius(6), style.Background(AlphaCol(c.color, 0.14))).IgnoreInput(true).Children(func() {
+				icon60(c.icon, 6, 6, 16, c.color)
+			})
+			label60(c.title, 46, 8, 12, t.muted, 400, cw-54).IgnoreInput(true)
+			heading60(c.val, 46, 26, 16, t.text, cw-54).IgnoreInput(true)
+		})
+	}
+}
+
+// overviewInspectorFocus60 渲染右侧检查器顶部的专注计时控制台（无外框浮卡，直接贴合右侧分栏）。
+func (a *App) overviewInspectorFocus60(t *tokens60, x, y, w, h float32) {
+	task, hasTask := a.focusTask60()
+	timer, hasTimer := a.currentGoTimer60()
+	if hasTimer {
+		if linked, ok := a.todoByID60(timer.TodoID); ok {
+			task, hasTask = linked, true
+		} else if timer.Name != "" {
+			task.Title, hasTask = timer.Name, true
+		}
+	}
+	heading60("专注计时", x+18, y+14, 14, t.text, w-90)
+	if hasTask {
+		rightLabel60(task.Title, x+92, y+15, w-110, 12, t.secondary, false)
+	} else {
+		rightLabel60("选择一件待办，开始专注", x+92, y+15, w-110, 12, t.muted, false)
+	}
+
+	clock := fmt.Sprintf("%02d:00", deckMinutes)
+	subtitle := fmt.Sprintf("番茄钟 · %d 分钟", deckMinutes)
+	fraction := 0.0
+	if hasTimer {
+		clock = timer.clock()
+		fraction = timer.progress()
+		subtitle = timer.subtitle()
+	}
+	dialSize := float32(104)
+	a.dial60(t, x+(w-dialSize)/2, y+40, dialSize, fraction, clock, subtitle)
+
+	presets := []int{15, 25, 45}
+	selected := -1
+	for i, m := range presets {
+		if deckMinutes == m {
+			selected = i
+		}
+	}
+	segmented60(t, []string{"15 分", "25 分", "45 分"}, x+18, y+152, w-36, 28, selected, func(i int) {
+		deckMinutes = presets[i]
+		focusUI.minutes = presets[i]
+		focusUI.seconds = presets[i] * 60
+	})
+
+	action := "start"
+	label := "开始专注"
+	if hasTimer {
+		action = timer.primaryAction()
+		switch action {
+		case "pause":
+			label = "暂停专注"
+		case "resume":
+			label = "继续专注"
+		case "next":
+			label = "下一阶段"
+		case "restart":
+			label = "重新开始"
+		}
+	}
+	Button60(t, label, x+18, y+188, w-36, 32, label, "", 0, true, func() {
+		if !hasTimer {
+			payload := map[string]any{"mode": "pomodoro", "duration": deckMinutes * 60, "focus": deckMinutes * 60, "rest": 300, "rounds": 1}
+			if hasTask {
+				payload["name"] = task.Title
+				payload["todoId"] = task.ID
+			}
+			a.sendTimerCreate(payload)
+			return
+		}
+		if action == "start" {
+			return
+		}
+		a.timerAction(timer.ID, action)
+	})
+}
+
+// overviewInspectorTodos60 渲染右侧检查器中部的今日待办高密度列表。
+func (a *App) overviewInspectorTodos60(t *tokens60, x, y, w, h float32) {
+	todos := a.todayTodos60()
+	done := 0
+	for _, td := range todos {
+		if td.Completed {
+			done++
+		}
+	}
+	heading60("今日待办", x+18, y+14, 14, t.text, 100)
+	label60(fmt.Sprintf("%d / %d", done, len(todos)), x+86, y+16, 12, t.muted, 400, 60)
+	Button60(t, "全部待办", x+w-68, y+10, 52, 24, "全部 ›", "", 2, true, func() {
+		a.navigate(PageFocus60)
+	})
+	if len(todos) > 0 {
+		progressBar60(t, x+18, y+40, w-36, 3, float64(done)/float64(len(todos)), t.blue, t.inset)
+	}
+	if len(todos) == 0 {
+		centered60("今天还没有待办", x+18, y+56, w-36, 76, 12.5, t.muted, 400)
+	} else {
+		rowY := y + 48
+		today := a.now60().Format("2006-01-02")
+		for i, td := range todos {
+			if i >= 3 {
+				break
+			}
+			a.todoRow60(t, td, x+12, rowY+float32(i)*38, w-24, 36, today)
+		}
+	}
+	// 底部快速添加输入框
+	inputY := y + h - 40
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+16), style.Top(inputY), style.Width(w-32), style.Height(30), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).Children(func() {
+		draftSig := ui.NewSignal(a.overviewTodoDraft)
+		ui.Effect(func() {
+			if v := draftSig.Get(); v != a.overviewTodoDraft {
+				a.overviewTodoDraft = v
+			}
+		})
+		ui.TextInputBase(draftSig).
+			Placeholder("+ 添加待办，回车同步到岛").
+			OnTextKey(func(k ui.TextKey) bool {
+				if k.Mods == 0 && k.Key == ui.KeyEnter {
+					a.overviewTodoDraft = k.Text()
+					a.sendQuickTodo60()
+					return true
+				}
+				return false
+			}).
+			Style(style.Position(style.Absolute), style.Left(10), style.Top(6), style.Width(w-52), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+			Label("快速添加待办")
+	})
 }
 
 func (a *App) overviewItem60(t *tokens60, key string, x, y, w, h float32) {
-	ui.Box().Key("overview-card-"+key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(24), style.Overflow(style.Clip)).Children(func() {
+	ui.Box().Key("overview-card-"+key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(themes.RadiusCard60), style.Overflow(style.Clip)).Children(func() {
 		switch key {
 		case "music":
 			a.musicCard60(t, 0, 0, w, h)
@@ -201,12 +694,11 @@ func (a *App) overviewItem60(t *tokens60, key string, x, y, w, h float32) {
 		case "focus":
 			a.focusCard60(t, 0, 0, w, h)
 		case "calendar":
-			card60(t, 0, 0, w, h, 24)
+			card60(t, 0, 0, w, h, themes.RadiusCard60)
 			a.calendarBody60(t, 0, 0, w, 236)
 			statusY := h - 164
-			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(statusY), style.Width(w-40), style.Height(144), style.Radius(16), style.Background(Col(t.inset))).IgnoreInput(true)
-			a.statusBody60(t, 20, statusY, w-40, 144)
+			ui.Box().Style(style.Position(style.Absolute), style.Left(16), style.Top(statusY), style.Width(w-32), style.Height(144), style.Radius(themes.RadiusInset60), style.Background(Col(t.inset))).IgnoreInput(true)
+			a.statusBody60(t, 16, statusY, w-32, 144)
 		case "quick":
 			a.quickCard60(t, 0, 0, w, h)
 		default:
@@ -1021,7 +1513,7 @@ func (a *App) focusCard60(t *tokens60, x, y, w, h float32) {
 			return
 		}
 		a.timerAction(timer.ID, action)
-	}).Style(style.Radius(20))
+	})
 }
 
 func (a *App) todoByID60(id string) (goTodo, bool) {
@@ -1088,7 +1580,7 @@ func (a *App) calendarBody60(t *tokens60, x, y, w, h float32) {
 			// TODO(mygo 1.0): .Background(Col(t.blue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(cx+cellW/2-12), style.Top(cy+(rowH-24)/2), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(t.blue))).IgnoreInput(true)
 		}
-		ink, weight := t.text, 400
+		ink, weight := t.secondary, 400
 		if today {
 			ink, weight = t.onBlue, 600
 		}

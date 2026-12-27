@@ -82,6 +82,8 @@ type App struct {
 	Page               int
 	SettingsTab        uint8
 	settingsPanel      settingsPanelState
+	general60          generalSettingsState60
+	musicStage         musicStage60
 	IslandTab          uint8
 	Scroll             [20]ui.ScrollState
 	contentH           [20]float32 // measured page content height, drives the scroll bounds
@@ -93,6 +95,7 @@ type App struct {
 	layout             prefs.CenterLayout
 	layoutLoaded       bool
 	navigationOpen     bool
+	clickGuard         *clickRefreshGuard
 
 	pluginImporting   bool
 	extensionPending  map[string]bool
@@ -125,6 +128,8 @@ type App struct {
 	calendarMonthOffset60 int
 	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
 	topSearchQuery20      string // 全局实时搜索词
+	sidebarExpanded20     bool   // 左侧精密导航轨是否展开为完整文字列表（默认收起为 68px 极窄图标轨）
+	widgetGlassExpanded   bool   // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
 
 	todoDialog  bool
 	editTodoID  string
@@ -751,6 +756,8 @@ func (a *App) navigate(page int) {
 }
 
 func (a *App) dismissPageDialogs60() {
+	a.musicStage.playing = false
+	a.musicStage.start = time.Time{}
 	if a.cityPrompt != nil && !a.cityPrompt.saving {
 		a.cityPrompt = nil
 	}
@@ -777,6 +784,10 @@ func (a *App) openSettings(tab uint8) {
 	}
 	_, section := settingLocation(settingLeaf(tab))
 	tab = section.tab
+	// Inline leaves share one Shell60 scroller, even across visits to other pages.
+	if a.Shell60 && a.SettingsTab != tab {
+		ensureScroll(&a.Scroll[PageSettings]).ScrollTo(0, 0)
+	}
 	if a.Page != PageSettings {
 		a.settingsPanel = settingsPanelState{returnPage: a.Page}
 	}
@@ -911,6 +922,10 @@ func (a *App) mirrorSettingToPreferences(key string, value any) {
 //     is not corrupt; State C errors are never masked by CoreDefaultsMap().
 func (a *App) pushNative(key string, value any) {
 	payload := map[string]any{"key": key, "value": value}
+	if key == "Animation" {
+		// The center presents one toggle for both native motion flags.
+		payload["syncReducedMotion"] = true
+	}
 	if a.Connected {
 		if a.onCommand != nil {
 			a.onCommand("update", payload)
@@ -987,6 +1002,7 @@ func boolInt(b bool) int {
 
 // View builds the reactive control center view tree in MyGo v1.0.
 func (a *App) View() {
+	a.bindClickGuard()
 	st := a.signals()
 	ui.Dynamic(func() {
 		_ = st.rev.Get()
@@ -1003,6 +1019,9 @@ func (a *App) View() {
 }
 
 func (a *App) viewBody() {
+	if a.Page != PageIsland60 && (a.nativeIslandPreview60.pending || a.nativeIslandPreview60.cancel != nil || a.nativeIslandPreview60.frame != nil) {
+		a.nativeIslandPreview60.reset()
+	}
 	c := ui.Current()
 	if a.Shell60 {
 		a.view60()

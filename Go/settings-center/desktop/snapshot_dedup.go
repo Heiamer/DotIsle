@@ -34,12 +34,18 @@ var widgetSnapshotKeys = [...]string{
 // full center state snapshot.
 func BuildWidgetSnapshot(state map[string]any) map[string]any {
 	settings, _ := state["settings"].(map[string]any)
-	var weatherCity any
+	forwardedSettings := map[string]any{"WeatherCity": nil}
 	if settings != nil {
-		weatherCity = settings["WeatherCity"]
+		forwardedSettings["WeatherCity"] = settings["WeatherCity"]
+		if glass, ok := settings["DesktopWidgetGlass"]; ok && glass != nil {
+			forwardedSettings["DesktopWidgetGlass"] = glass
+		}
+		if theme, ok := settings["SettingsTheme"]; ok && theme != nil {
+			forwardedSettings["SettingsTheme"] = theme
+		}
 	}
 	snapshot := make(map[string]any, len(widgetSnapshotKeys)+1)
-	snapshot["settings"] = map[string]any{"WeatherCity": weatherCity}
+	snapshot["settings"] = forwardedSettings
 	for _, key := range widgetSnapshotKeys {
 		if value, ok := state[key]; ok {
 			snapshot[key] = value

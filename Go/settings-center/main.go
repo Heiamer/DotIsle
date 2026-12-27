@@ -112,7 +112,7 @@ func main() {
 		ConnTracker:        diagnostics.NewConnStatusTracker(),
 		ErrorRing:          diagnostics.NewErrorRingBuffer(64),
 		Shell60:            true,
-		Page:               ui.PageIsland60,
+		Page:               ui.PageHome,
 		SettingsTab:        ui.TabRoot,
 		EnableCityPrompt:   true,
 	}

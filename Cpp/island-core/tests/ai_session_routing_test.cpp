@@ -285,6 +285,30 @@ void testHookSessionCoreQuestionDecisionAndResolveAction() {
     }
 }
 
+void testToolActivitySemanticDescribeAndHttpHook() {
+    CHECK(describeToolActivity("Bash", R"({"command":"git status -sb"})") == "运行 git status -sb",
+          "Bash tool activity should describe command");
+    CHECK(describeToolActivity("Edit", R"({"file_path":"C:/work/DotIsle/src/renderer.cpp"})") == "编辑 renderer.cpp",
+          "Edit tool activity should extract file basename");
+    CHECK(describeToolActivity("Read", R"({"file_path":"/repo/ai_session.cpp"})") == "读取 ai_session.cpp",
+          "Read tool activity should extract file basename");
+    CHECK(describeToolActivity("Grep", R"({"pattern":"IslandLiquidGlass"})") == "检索 IslandLiquidGlass",
+          "Grep tool activity should include pattern");
+    CHECK(describeToolActivity("mcp__github__list_pull_requests", "{}") == "MCP github: list_pull_requests",
+          "MCP tool activity should format server and action");
+
+    AiSessionTracker tracker;
+    Config cfg;
+    cfg.enabled = true;
+    cfg.claude = true;
+    cfg.allowApproval = true;
+    tracker.setConfig(cfg);
+    CHECK(tracker.startHttpHookServer(0), "loopback HTTP hook server must start on ephemeral port");
+    CHECK(tracker.httpHookPort() != 0, "ephemeral HTTP hook port must be non-zero");
+    tracker.stopHttpHookServer();
+    CHECK(tracker.httpHookPort() == 0, "HTTP hook port must reset to 0 after stop");
+}
+
 } // namespace
 
 int main() {
@@ -294,6 +318,7 @@ int main() {
     testQuestionVsPermissionEmptyReplyAndNoFalseApprove();
     testInvalidIndicesAndMalformedPayloads();
     testHookSessionCoreQuestionDecisionAndResolveAction();
+    testToolActivitySemanticDescribeAndHttpHook();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "ai_session_routing_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);

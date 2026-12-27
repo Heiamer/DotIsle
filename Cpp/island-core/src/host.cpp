@@ -574,14 +574,14 @@ struct Host {
             sample.alternate = frame.alternate;
             if (request->layout) { sample.activity = request->layout; sample.layoutPreview = true; sample.age = 8; }
             sample.dual = request->mode==1;
-            sample.width = request->mode==2 ? 404.f : sample.dual ? 288.f : 250.f;
-            sample.height = request->mode==2 ? 168.f : request->mini ? 14.f : 42.f;
+            const bool previewMusicDual = request->mode == 2 && sample.activity && sample.activity->card == Card::music && !sample.activity->panel;
+            sample.width = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedWidth : 404.f) : sample.dual ? 288.f : 250.f;
+            sample.height = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedHeight : 168.f) : request->mini ? 14.f : 42.f;
             sample.radius = std::min(sample.height/2,request->radius);
             sample.previewGap = request->gap;
             sample.hover = sample.pressed = Control::none;
             sample.rippleAge = 2;
             try {
-                if (request->mode!=2 && !request->progress) sample.width = renderer.compactWidth(sample);
                 png = renderer.preview(sample,request->progress);
             }
             catch (HRESULT result) {
@@ -1231,7 +1231,11 @@ struct Host {
             current->artwork!=old.artwork || current->playing!=old.playing || current->canSeek!=old.canSeek ||
             current->duration!=old.duration || current->ready!=old.ready || current->failed!=old.failed;
         bool tick = static_cast<int>(current->position)!=static_cast<int>(old.position);
-        bool highlighting = frame.activity->wordHighlight && (old.wordStart!=current->wordStart || old.wordEnd!=current->wordEnd || old.wordFraction!=current->wordFraction);
+        const bool newWord = old.wordStart!=current->wordStart || old.wordEnd!=current->wordEnd;
+        const auto& act = *frame.activity;
+        const bool timedFx = act.animation && !act.persistent.reducedMotion &&
+            (act.lyricEmoji || act.lyricSnow || act.lyricStars || act.lyricPetals);
+        bool highlighting = (act.wordHighlight || act.animatesWords() || timedFx) && (newWord || old.wordFraction!=current->wordFraction);
         if (changed) {
             if (GetCapture()==window) ReleaseCapture();
             if (!current->key.empty()) activity = track = Clock::now();
@@ -2539,8 +2543,11 @@ struct Host {
                 GetCursorPos(&cur);
                 ScreenToClient(window, &cur);
                 const float sc = dpi / 96.f;
+                const bool keepMusicDual = frame.activity && frame.activity->card == Card::music && !frame.activity->panel;
+                const float keepW = keepMusicDual ? MusicLayout::expandedWidth : 404.f;
+                const float keepH = keepMusicDual ? MusicLayout::expandedHeight : 168.f;
                 const persistent::RectF sRect{(canvasWidth - 250.f) * 0.5f, top, (canvasWidth + 250.f) * 0.5f, top + 42.f};
-                const persistent::RectF mRect{(canvasWidth - 404.f) * 0.5f, top, (canvasWidth + 404.f) * 0.5f, top + 168.f};
+                const persistent::RectF mRect{(canvasWidth - keepW) * 0.5f, top, (canvasWidth + keepW) * 0.5f, top + keepH};
                 if (persistent::isInsideKeepZone(cur.x / sc, cur.y / sc, sRect, mRect)) {
                     hoverLeaveAt = now;
                 } else {
@@ -3128,11 +3135,13 @@ struct Host {
             }
             if (mainHiddenForTaskbar && tbShown) {
                 bool tbPlayingAnim = !card.idleState.stopMediaAnimation && frame.playing && card.card == Card::music && card.animation;
-                bool tbKaraoke = tbPlayingAnim && frame.live && card.wordHighlight &&
+                bool tbKaraoke = tbPlayingAnim && frame.live && !card.persistent.reducedMotion &&
+                    (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) &&
                     frame.live->wordDuration > 0 && frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
                 bool tbWaveAnim = tbPlayingAnim && card.taskbar.coverProgressStyle == L"Wave";
-                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim;
-                if (ticking || tbKaraoke || tbWaveAnim) {
+                const bool tbParticles=tbPlayingAnim && taskbar.renderer.lyricParticlesActive(frame);
+                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles;
+                if (ticking || tbKaraoke || tbWaveAnim || tbParticles) {
                     next = now + std::chrono::nanoseconds(16666667);
                 } else if (animate) {
                     next = now + std::chrono::nanoseconds(33333333);
@@ -3180,7 +3189,7 @@ struct Host {
             const bool secondaryEffectiveAnim = card.animation && !card.persistent.reducedMotion;
             const bool secondaryPlayingAnim = card.animation && !card.idleState.stopMediaAnimation &&
                 frame.playing && card.card == Card::music;
-            const bool secondaryKaraoke = secondaryPlayingAnim && frame.live && card.wordHighlight &&
+            const bool secondaryKaraoke = secondaryPlayingAnim && frame.live && (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) && secondaryEffectiveAnim &&
                 frame.live->wordDuration > 0 && frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
             const bool secondaryFastAnim = ticking || secondaryKaraoke || frame.rippleAge < 0.820f;
             const bool secondaryGlowOrWave = card.animation && (
@@ -3333,8 +3342,9 @@ struct Host {
                     const bool effectiveAnim = card.animation && !card.persistent.reducedMotion;
                     const bool isEdgePeekTop = (frame.persistentShape == persistent::Shape::EdgePeekTop);
                     const bool isInlineThin = (frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.stripStyle == persistent::StripStyle::Inline);
-                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : tier ? 404. : compact));
-                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : tier==2 ? 168. : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
+                    const bool musicDualCard = (tier == 2 && card.card == Card::music && !card.panel);
+                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : musicDualCard ? static_cast<double>(MusicLayout::expandedWidth) : tier ? 404. : compact));
+                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : musicDualCard ? static_cast<double>(MusicLayout::expandedHeight) : tier==2 ? 168. : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
                     double corner = frame.hiddenStrip ? 2.5 : (isEdgePeekTop ? 3. : (isCompactOsd ? 22. : isCompactDevice ? 24. : tier ? std::min<double>(card.radius,depth/2) : std::min<double>(isInlineThin ? 17.0 : static_cast<double>(card.capsuleRadius),depth/2)));
                     double targetY = frame.hiddenStrip ? std::max<double>(1.0, top - card.gap + 1.0) : (isEdgePeekTop ? 0.0 : static_cast<double>(top));
 
@@ -3477,17 +3487,18 @@ struct Host {
                         delivered = card.delivery;
                         settings.send(L"delivered",card.id,delivered);
                     }
-                    bool karaoke = frame.live && frame.playing && card.card==Card::music && card.wordHighlight && card.animation &&
-                        frame.height>=42 && frame.live->wordDuration>0 && frame.wordFraction<1 && elapsed(sampled)<0.12f;
+                    bool karaoke = frame.live && frame.playing && card.card==Card::music && (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) && effectiveAnim &&
+                        frame.height>=32 && frame.live->wordDuration>0 && frame.wordFraction<1 && elapsed(sampled)<0.12f;
                     bool updateGlowAnim = effectiveAnim && card.updateGlow && frame.height >= 36.f && !frame.hiddenStrip;
-                    bool glowAnim = card.animation && ((card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running));
+                    bool glowAnim = effectiveAnim && (renderer.glowFading() || (card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running));
                     // 只要有可见的音波律动条（收起态 5 根频谱条 / 卫星 3 根频谱条）、动态进度条或无限旋转计时环，持续推进动画帧，防止 8 秒后卡死
-                    bool waveAnim = card.animation && (
+                    bool waveAnim = renderer.lyricParticlesActive(frame) || (card.animation && (
                         (card.card==Card::music && frame.playing && !card.mini && (tier<2 || card.style.bar!=L"Normal" || card.style.enabled || card.style.glow)) ||
                         (frame.dual && card.secondary==L"music" && frame.playing && tier==0) ||
                         (card.card==Card::timer && card.timerIndefinite && card.running)
-                    );
-                    bool fastAnim = ticking || moving || pending || karaoke || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
+                    ));
+                    bool fastAnim = ticking || moving || pending || karaoke ||
+                        (card.card == Card::music && effectiveAnim && renderer.lyricTransitionActive()) || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
                     // §7.1 四档帧率状态机：P3 静态待机态（非 120Hz 动效）降频至 Event1Hz 或 EventDriven（0% 轮询）
                     bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||

@@ -25,38 +25,33 @@ func (a *App) mail20Page(x, y, w float32) float32 {
 	const gap float32 = 16
 	cursor := y
 
-	// 1. 顶部总控与未读/验证码统计条
-	const topH float32 = 84
-	card60(&t, x, cursor, w, topH, themes.RadiusCard60)
-	// TODO(mygo 1.0): .Background(AlphaCol(t.blue, t.spec.SemIconBgAlpha())) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(cursor+18), s.Width(48), s.Height(48), s.Radius(16), s.Background(AlphaCol(t.blue, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
-		icon60("mail", 14, 14, 20, t.blue)
-	})
-	heading60("智能邮箱助手", x+82, cursor+18, 16, t.text, 180)
-	sub := fmt.Sprintf("已接入 %d 个邮箱 · %d 封未读 · 本次已提取 %d 条验证码", len(m.accounts), m.totalUnread(), len(m.codes))
+	// Separate the account summary from the two independent island alerts.
+	heading60("智能邮箱助手", x, cursor+2, 21, t.text, 204)
+	summary := fmt.Sprintf("%d 个账户  ·  %d 封未读  ·  %d 条验证码", len(m.accounts), m.totalUnread(), len(m.codes))
 	if len(m.accounts) == 0 {
-		sub = "支持未读收件箱速览、一键已读与星标、新邮件到达与验证码自动上岛"
+		summary = "添加邮箱后，在这里查看未读邮件和验证码。"
 	}
-	label60(sub, x+82, cursor+44, 12, t.secondary, 400, max(160, w-410)).Style(s.Overflow(s.Clip))
-
-	// 双独立开关：新邮件上岛 + 验证码上岛
-	if w >= 680 {
-		label60("新邮件上岛", x+w-306, cursor+32, 13, t.text, 500, 76)
-		toggle60(&t, x+w-226, cursor+30, notifyNewOn, func() {
-			a.mailNotifyMuted.Store(notifyNewOn)
-			if notifyNewOn {
-				a.pushToast("已关闭普通新邮件上岛提醒")
-			} else {
-				a.pushToast("已开启新邮件到达上岛提醒")
-			}
-			a.Refresh()
-		})
+	label60(summary, x, cursor+37, 13, t.secondary, 400, w-16)
+	left, top := x+w-330, cursor+14
+	if w < 652 {
+		left, top = x, cursor+70
+		cursor += 54
 	}
-	label60("验证码上岛", x+w-154, cursor+32, 13, t.text, 500, 76)
-	toggle60(&t, x+w-68, cursor+30, otpEnabled, func() {
+	label60("新邮件上岛", left, top+2, 14, t.text, 500, 86)
+	toggle60(&t, left+88, top, notifyNewOn, func() {
+		a.mailNotifyMuted.Store(notifyNewOn)
+		if notifyNewOn {
+			a.pushToast("已关闭普通新邮件上岛提醒")
+		} else {
+			a.pushToast("已开启新邮件到达上岛提醒")
+		}
+		a.Refresh()
+	}).Label("新邮件上岛").AccessSelected(notifyNewOn)
+	label60("验证码上岛", left+176, top+2, 14, t.text, 500, 86)
+	toggle60(&t, left+268, top, otpEnabled, func() {
 		a.pushNative("VerificationCodeEnabled", !otpEnabled)
-	})
-	cursor += topH + gap
+	}).Label("验证码上岛").AccessSelected(otpEnabled)
+	cursor += 76
 
 	// 2. 已接入邮箱时，展示多邮箱快速切换条 + 网页直达 + 全部刷新
 	if len(m.accounts) > 0 {
@@ -66,13 +61,13 @@ func (a *App) mail20Page(x, y, w float32) float32 {
 	// 3. 主工作台桌面双栏
 	if len(m.accounts) == 0 {
 		if w >= 780 {
-			colW := (w - gap) / 2
-			hL := a.mailCodesCard20(&t, m, x, cursor, colW, 348)
-			hR := a.mailAccountsCard20(&t, m, x+colW+gap, cursor, colW)
-			cursor = max(hL, hR) + gap
+			leftW := (w - gap) * .54
+			left := a.mailAccountsCard20(&t, m, x, cursor, leftW)
+			right := a.mailCodesCard20(&t, m, x+leftW+gap, cursor, w-gap-leftW, 348)
+			cursor = max(left, right) + gap
 		} else {
-			cursor = a.mailCodesCard20(&t, m, x, cursor, w, 348) + gap
 			cursor = a.mailAccountsCard20(&t, m, x, cursor, w) + gap
+			cursor = a.mailCodesCard20(&t, m, x, cursor, w, 312) + gap
 		}
 	} else {
 		const boardH float32 = 456
@@ -96,7 +91,7 @@ func (a *App) mail20Page(x, y, w float32) float32 {
 // mailAccountBar20 渲染多邮箱切换胶囊条与快捷动作（刷新 / 网页版 / 管理）。
 func (a *App) mailAccountBar20(t *tokens60, m *mailState, x, y, w float32) float32 {
 	const h float32 = 54
-	card60(t, x, y, w, h, 18)
+	card60(t, x, y, w, h, themes.RadiusCard60)
 
 	cx := x + 14
 	rightLimit := x + w - 254
@@ -128,7 +123,7 @@ func (a *App) mailAccountBar20(t *tokens60, m *mailState, x, y, w float32) float
 		m.managing, m.adding, m.confirming = true, false, false
 		a.mailOpen = true
 		a.Refresh()
-	})
+	}).Label("管理邮箱账户")
 	rx -= 86
 	if active := m.active(); active != nil {
 		if webURL := mailbox.WebmailURL(active.account.Address); webURL != "" {
@@ -165,12 +160,17 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 
 	// 4 维分段筛选：全部 / 未读 / 验证码 / 星标
 	filters := []string{"全部", "未读", "验证码", "星标"}
-	segmented60(t, filters, x+20, y+52, w-40, 32, m.filterTab, func(i int) {
-		m.filterTab = i
-		if active != nil {
-			active.page = 0
-		}
-	})
+	rule60(t, x+20, y+84, w-40)
+	for i, label := range filters {
+		i := i
+		bw := min(float32(90), (w-32)/4)
+		tabItem60(t, "mail-tab-"+strconv.Itoa(i), label, label, x+16+float32(i)*bw, y+46, bw, 38, m.filterTab == i, func() {
+			m.filterTab = i
+			if active != nil {
+				active.page = 0
+			}
+		})
+	}
 
 	msgs := m.filteredMessages(active)
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -364,8 +364,8 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 // mailCodesCard20 渲染「已提取的验证码记录」核心大卡：大号蓝字验证码 + 来源主题 + 捕获时间 + 一键复制剪贴板。
 func (a *App) mailCodesCard20(t *tokens60, m *mailState, x, y, w, h float32) float32 {
 	card60(t, x, y, w, h, themes.RadiusCard60)
-	heading60(fmt.Sprintf("已提取的验证码（%d）", len(m.codes)), x+22, y+20, 16, t.text, 220)
-	label60("错过灵动岛弹窗时，直接在这里一键复制", x+22, y+44, 12, t.secondary, 400, w-150).Style(s.Overflow(s.Clip))
+	heading60(fmt.Sprintf("验证码记录  ·  %d", len(m.codes)), x+22, y+20, 16, t.text, 220)
+	label60("仅显示本次会话的记录", x+22, y+44, 12, t.secondary, 400, w-150).Style(s.Overflow(s.Clip))
 
 	if len(m.codes) > 0 {
 		Button60(t, "清空验证码记录", x+w-96, y+18, 74, 30, "清空", "", 1, true, func() {
@@ -376,20 +376,19 @@ func (a *App) mailCodesCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(m.codes) == 0 {
-		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(y+78), s.Width(w-40), s.Height(h-100), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
-		// TODO(mygo 1.0): .Background(Col(t.rowActive)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(x+(w-48)/2), s.Top(y+126), s.Width(48), s.Height(48), s.Radius(24), s.Background(Col(t.rowActive))).IgnoreInput(true).Children(func() {
-			icon60("mail", 14, 14, 20, t.blue)
-		})
-		title := "暂无提取到的验证码"
-		hint := "接入邮箱后，新验证码会保留在这里并同步上岛"
-		if len(m.accounts) > 0 {
-			title = "静默监听中 · 等待新验证码到达"
-			hint = "点击左侧任意邮件可速览正文并一键标为已读或星标"
+		rule60(t, x+20, y+78, w-40)
+		mid := y + (h+78)/2
+		for i := 0; i < 6; i++ {
+			dx := x + w/2 - 99 + float32(i)*34
+			ui.Box().Style(s.Position(s.Absolute), s.Left(dx), s.Top(mid-58), s.Width(28), s.Height(38), s.Radius(8), s.Background(Col(t.inset))).IgnoreInput(true)
+			ui.Box().Style(s.Position(s.Absolute), s.Left(dx+11), s.Top(mid-42), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(t.muted))).IgnoreInput(true)
 		}
-		centered60(title, x+24, y+188, w-48, 24, 14, t.text, 600)
-		centered60(hint, x+24, y+216, w-48, 22, 12, t.secondary, 400)
+		hint := "添加邮箱后，新识别的验证码会显示在这里。"
+		if len(m.accounts) > 0 {
+			hint = "选择邮件可查看正文、标记已读或添加星标。"
+		}
+		centered60("暂无验证码", x+16, mid+4, w-32, 24, 16, t.text, 600)
+		centered60(hint, x+16, mid+36, w-32, 22, 13, t.secondary, 400)
 		return y + h
 	}
 
@@ -439,13 +438,13 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(m.accounts) == 0 {
 		heading60("快速接入邮箱", x+22, y+20, 16, t.text, 180)
-		label60("自动填充服务器，仅需输入授权码", x+22, y+44, 12, t.secondary, 400, w-140).Style(s.Overflow(s.Clip))
+		label60("选择服务商，或手动填写服务器", x+22, y+44, 12, t.secondary, 400, w-140).Style(s.Overflow(s.Clip))
 		Button60(t, "手动配置 IMAP", x+w-116, y+18, 94, 30, "手动配置", "", 1, true, func() {
 			m.clearForm()
 			m.adding, m.managing, m.status = true, false, ""
 			a.mailOpen = true
 			a.Refresh()
-		})
+		}).Label("手动配置 IMAP")
 
 		providers := [4]struct {
 			name, domain, hint string
@@ -456,19 +455,15 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 			{"Outlook / 微软", "outlook.office365.com", "支持微软个人与企业邮箱", 0x00A1FF},
 			{"通用 IMAP 邮箱", "", "iCloud / Gmail / 企业邮", 0x5A47FF},
 		}
-		const gap float32 = 12
-		pw := (w - 44 - gap) / 2
-		const ph float32 = 120
+		pw := w - 28
+		const ph float32 = 60
 		for i, pv := range providers {
 			pv := pv
-			col, row := i%2, i/2
-			px := x + 22 + float32(col)*(pw+gap)
-			py := y + 76 + float32(row)*(ph+gap)
-			// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Top(py) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Width(pw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			box := ui.ButtonBase().Key("mail20-pv-"+strconv.Itoa(i)).Style(s.Position(s.Absolute), s.Left(px), s.Top(py), s.Width(pw), s.Height(ph), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset)), s.Hover(s.Background(Col(t.rowActive))), s.Cursor(s.CursorPointer)).Label("登录 " + pv.name)
+			px, py := x+14, y+78+float32(i)*64
+			if i != 0 {
+				rule60(t, x+22, py-2, w-44)
+			}
+			box := ui.ButtonBase().Key("mail20-pv-"+strconv.Itoa(i)).Style(s.Position(s.Absolute), s.Left(px), s.Top(py), s.Width(pw), s.Height(ph), s.Radius(themes.RadiusInset60), s.Hover(s.Background(Col(t.rowActive))), s.Cursor(s.CursorPointer)).Label("登录 " + pv.name)
 			// TODO(mygo 1.0): this handler changes m.server, m.adding, m.managing, m.status, a.mailOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			box.OnClick(func() {
 				m.clearForm()
@@ -479,10 +474,11 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 			})
 			box.Children(func() {
 				// TODO(mygo 1.0): .Background(Col(pv.dot)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(16), s.Width(10), s.Height(10), s.Radius(5), s.Background(Col(pv.dot))).IgnoreInput(true)
-				heading60(pv.name, 30, 12, 14, t.text, pw-42).IgnoreInput(true)
-				label60(pv.hint, 14, 42, 12, t.secondary, 400, pw-28).IgnoreInput(true)
-				label60("点击接入 ›", 14, ph-30, 12, t.blue, 600, pw-28).IgnoreInput(true)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(8), s.Top(12), s.Width(36), s.Height(36), s.Radius(10), s.Background(AlphaCol(pv.dot, .1))).IgnoreInput(true)
+				icon60("mail", 16, 20, 20, t.text).IgnoreInput(true)
+				heading60(pv.name, 58, 8, 14, t.text, pw-108).IgnoreInput(true)
+				label60(pv.hint, 58, 32, 12, t.secondary, 400, pw-108).IgnoreInput(true)
+				icon60("arrow_forward", pw-32, 21, 18, t.secondary).IgnoreInput(true)
 			})
 		}
 		return y + h
@@ -526,7 +522,10 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 }
 
 func (a *App) mailGuideFooter20(t *tokens60, x, y, w float32) float32 {
-	const h float32 = 96
+	h := float32(96)
+	if w < 740 {
+		h = 224
+	}
 	card60(t, x, y, w, h, themes.RadiusCard60)
 	steps := [3]struct{ num, title, desc string }{
 		{"1", "开启 IMAP 授权码", "网页版邮箱开启 IMAP，勿用主密码"},
@@ -536,6 +535,12 @@ func (a *App) mailGuideFooter20(t *tokens60, x, y, w float32) float32 {
 	const gap float32 = 16
 	sw := (w - 44 - gap*2) / 3
 	for i, st := range steps {
+		if w < 740 {
+			yy := y + 14 + float32(i)*68
+			heading60(st.title, x+20, yy, 14, t.text, w-40)
+			label60(st.desc, x+20, yy+26, 13, t.secondary, 400, w-40)
+			continue
+		}
 		sx := x + 22 + float32(i)*(sw+gap)
 		// TODO(mygo 1.0): .Left(sx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.rowActive)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})

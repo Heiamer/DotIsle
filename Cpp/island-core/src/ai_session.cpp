@@ -12,6 +12,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <tlhelp32.h>
 #endif
@@ -356,15 +358,118 @@ std::optional<int64_t> extractTimestamp(const JsonNode& obj) {
 struct ParsedState {
     bool recognized = false;
     bool terminal = false;
+    bool isSubagent = false;
     SessionStatus status = SessionStatus::Running;
     std::string currentTool;
     std::string approvalId;
     std::string approvalPrompt;
     std::string project;
+    std::string gitBranch;
     std::string sessionId;
     std::filesystem::path responseFile;
     int64_t timestampSec = 0;
 };
+
+std::string shortBaseName(std::string_view p) {
+    while (!p.empty() && (p.back() == '/' || p.back() == '\\')) p.remove_suffix(1);
+    if (p.empty()) return {};
+    const auto slash = p.find_last_of("/\\");
+    return std::string(slash == std::string_view::npos ? p : p.substr(slash + 1));
+}
+
+std::string compactOneLine(std::string_view raw, size_t maxBytes = 44) {
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), maxBytes + 4));
+    bool prevSpace = false;
+    for (unsigned char ch : raw) {
+        if (ch == '\r' || ch == '\n') break;
+        if (ch == '\t' || ch == ' ') {
+            if (!out.empty() && !prevSpace) out.push_back(' ');
+            prevSpace = true;
+            continue;
+        }
+        prevSpace = false;
+        out.push_back(static_cast<char>(ch));
+        if (out.size() >= maxBytes + 12) break;
+    }
+    return hooks::truncateUtf8Safe(trimAscii(out), maxBytes);
+}
+
+std::string describeToolActivityFromNode(std::string_view toolName, const JsonNode* inputNode, std::string_view rawFallback = {}) {
+    const std::string trimmedName = trimAscii(toolName);
+    if (trimmedName.empty()) return {};
+    const std::string lower = toLowerAscii(trimmedName);
+
+    auto pickStr = [&](std::initializer_list<const char*> keys) -> std::string {
+        if (inputNode && inputNode->type == JsonNode::Type::Object) {
+            for (const char* k : keys) {
+                if (auto v = inputNode->str(k); v && !v->empty()) return *v;
+            }
+        }
+        return {};
+    };
+
+    // MCP 工具命名规范：mcp__<server>__<action>
+    if (lower.starts_with("mcp__")) {
+        std::string_view rest = std::string_view(trimmedName).substr(5);
+        const auto sep = rest.find("__");
+        if (sep != std::string_view::npos) {
+            std::string server(rest.substr(0, sep));
+            std::string action(rest.substr(sep + 2));
+            return hooks::truncateUtf8Safe("MCP " + server + ": " + action, 56);
+        }
+    }
+
+    if (lower == "bash" || lower == "powershell" || lower == "shell" ||
+        lower == "exec_command" || lower == "run_command" || lower == "run_shell_command") {
+        std::string cmd = pickStr({"command", "cmd", "commandline", "CommandLine"});
+        if (cmd.empty() && !rawFallback.empty()) cmd = std::string(rawFallback);
+        const std::string brief = compactOneLine(cmd, 38);
+        return brief.empty() ? "运行命令" : ("运行 " + brief);
+    }
+    if (lower == "read" || lower == "read_file" || lower == "view_file" || lower == "cat") {
+        std::string fp = pickStr({"file_path", "path", "AbsolutePath", "Path"});
+        const std::string name = shortBaseName(fp);
+        return name.empty() ? "读取文件" : ("读取 " + hooks::truncateUtf8Safe(name, 38));
+    }
+    if (lower == "edit" || lower == "multiedit" || lower == "edit_file" ||
+        lower == "replace_file_content" || lower == "multi_replace_file_content" || lower == "apply_patch") {
+        std::string fp = pickStr({"file_path", "path", "TargetFile", "Path"});
+        const std::string name = shortBaseName(fp);
+        return name.empty() ? "编辑代码" : ("编辑 " + hooks::truncateUtf8Safe(name, 38));
+    }
+    if (lower == "write" || lower == "write_file" || lower == "write_to_file") {
+        std::string fp = pickStr({"file_path", "path", "TargetFile", "Path"});
+        const std::string name = shortBaseName(fp);
+        return name.empty() ? "写入文件" : ("写入 " + hooks::truncateUtf8Safe(name, 38));
+    }
+    if (lower == "grep" || lower == "grep_search" || lower == "search_files") {
+        std::string pat = pickStr({"pattern", "query", "Query"});
+        const std::string brief = compactOneLine(pat, 36);
+        return brief.empty() ? "检索代码" : ("检索 " + brief);
+    }
+    if (lower == "glob" || lower == "find_by_name" || lower == "list_dir") {
+        std::string pat = pickStr({"pattern", "Pattern", "path"});
+        const std::string brief = compactOneLine(pat, 36);
+        return brief.empty() ? "查找文件" : ("查找 " + brief);
+    }
+    if (lower == "websearch" || lower == "search_web") {
+        std::string q = pickStr({"query", "q"});
+        const std::string brief = compactOneLine(q, 36);
+        return brief.empty() ? "网页搜索" : ("搜索 " + brief);
+    }
+    if (lower == "webfetch" || lower == "read_url_content") {
+        std::string u = pickStr({"url", "Url"});
+        const std::string brief = compactOneLine(u, 36);
+        return brief.empty() ? "抓取网页" : ("读取 " + brief);
+    }
+    if (lower == "task" || lower == "agent" || lower == "invoke_subagent") {
+        std::string desc = pickStr({"description", "prompt", "Role"});
+        const std::string brief = compactOneLine(desc, 36);
+        return brief.empty() ? "委派子任务" : ("子任务 " + brief);
+    }
+    return hooks::truncateUtf8Safe(trimmedName, 48);
+}
 
 bool isTerminalWord(std::string_view lower) {
     return lower == "completed" || lower == "complete" || lower == "ended" || lower == "exited" ||
@@ -423,6 +528,64 @@ bool parseSessionObject(const JsonNode& obj, ParsedState& out) {
     else if (auto cwd = obj.str("cwd"); cwd && !cwd->empty()) out.project = projectBaseName(*cwd);
     else if (auto ws = obj.str("workspace"); ws && !ws->empty()) out.project = projectBaseName(*ws);
 
+    if (auto gb = obj.str("gitBranch"); gb && !gb->empty()) out.gitBranch = *gb;
+    else if (auto gb2 = obj.str("git_branch"); gb2 && !gb2->empty()) out.gitBranch = *gb2;
+
+    // 过滤 Codex 子代理 rollout 文件（source.subagent 或 parent_thread_id 非空），防止子任务污染主灵动岛
+    if (const auto* payload = obj.get("payload"); payload && payload->type == JsonNode::Type::Object) {
+        if (const auto* src = payload->get("source"); src && src->type == JsonNode::Type::Object) {
+            if (src->get("subagent") != nullptr) {
+                out.isSubagent = true;
+            }
+        }
+        if (auto pt = payload->str("parent_thread_id"); pt && !pt->empty()) {
+            out.isSubagent = true;
+        }
+        if (out.gitBranch.empty()) {
+            if (const auto* gitObj = payload->get("git"); gitObj && gitObj->type == JsonNode::Type::Object) {
+                if (auto br = gitObj->str("branch"); br && !br->empty()) out.gitBranch = *br;
+            }
+        }
+    }
+
+    // Codex rollout-*.jsonl 专用事件语义解析（event_msg / response_item）
+    if (auto topType = obj.str("type"); topType && (*topType == "event_msg" || *topType == "response_item")) {
+        if (const auto* payload = obj.get("payload"); payload && payload->type == JsonNode::Type::Object) {
+            const std::string ptype = toLowerAscii(payload->str("type").value_or(""));
+            if (ptype == "user_message") {
+                out.recognized = true;
+                out.terminal = false;
+                out.status = SessionStatus::Thinking;
+                return true;
+            }
+            if (ptype == "task_complete" || ptype == "turn_complete" || ptype == "agent_message") {
+                out.recognized = true;
+                out.terminal = true;
+                return true;
+            }
+            if (ptype == "function_call" || ptype == "custom_tool_call") {
+                out.recognized = true;
+                out.terminal = false;
+                out.status = SessionStatus::ToolUse;
+                const std::string name = payload->str("name").value_or("");
+                const std::string argsRaw = payload->str("arguments").value_or(payload->str("input").value_or(""));
+                std::optional<JsonNode> parsedArgs;
+                if (!argsRaw.empty() && argsRaw.front() == '{') {
+                    parsedArgs = parseJson(argsRaw);
+                }
+                out.currentTool = describeToolActivityFromNode(name, parsedArgs ? &(*parsedArgs) : nullptr, argsRaw);
+                if (auto cid = payload->str("call_id"); cid && !cid->empty()) out.approvalId = *cid;
+                return true;
+            }
+            if (ptype == "function_call_output" || ptype == "custom_tool_call_output") {
+                out.recognized = true;
+                out.terminal = false;
+                out.status = SessionStatus::Thinking;
+                return true;
+            }
+        }
+    }
+
     // 安全红线（P0-1）：严禁采信外部会话 JSON 传入的 responseFile/response_file 路径，避免任意文件覆写。
 
     auto inspectNode = [&](const JsonNode& node) {
@@ -478,19 +641,49 @@ bool parseSessionObject(const JsonNode& obj, ParsedState& out) {
         }
     }
 
-    // Claude / Gemini message content blocks: check tool_use or waiting_approval markers
+    // Claude / Gemini message content blocks: 精细解析 tool_use / thinking / stop_reason / tool_result
     if (!out.recognized) {
         if (const auto* msg = obj.get("message"); msg && msg->type == JsonNode::Type::Object) {
-            if (auto role = msg->str("role"); role && *role == "assistant") {
+            const std::string role = msg->str("role").value_or("");
+            if (role == "assistant") {
+                bool sawToolUse = false;
+                bool sawThinking = false;
                 if (const auto* content = msg->get("content"); content && content->type == JsonNode::Type::Array) {
                     for (const auto& block : content->arrVal) {
                         if (block.type != JsonNode::Type::Object) continue;
-                        if (auto btype = block.str("type"); btype && *btype == "tool_use") {
+                        const std::string btype = block.str("type").value_or("");
+                        if (btype == "tool_use") {
+                            sawToolUse = true;
                             out.recognized = true;
                             out.terminal = false;
                             out.status = SessionStatus::ToolUse;
-                            if (auto name = block.str("name"); name && !name->empty()) out.currentTool = *name;
+                            const std::string name = block.str("name").value_or("");
+                            out.currentTool = describeToolActivityFromNode(name, block.get("input"));
                             if (auto id = block.str("id"); id && !id->empty()) out.approvalId = *id;
+                        } else if (btype == "thinking") {
+                            sawThinking = true;
+                        }
+                    }
+                }
+                if (!sawToolUse) {
+                    const std::string stopReason = toLowerAscii(msg->str("stop_reason").value_or(""));
+                    if (stopReason == "end_turn" || stopReason == "stop_sequence") {
+                        out.recognized = true;
+                        out.terminal = true;
+                    } else if (sawThinking) {
+                        out.recognized = true;
+                        out.terminal = false;
+                        out.status = SessionStatus::Thinking;
+                    }
+                }
+            } else if (role == "user") {
+                if (const auto* content = msg->get("content"); content && content->type == JsonNode::Type::Array) {
+                    for (const auto& block : content->arrVal) {
+                        if (block.type == JsonNode::Type::Object && block.str("type").value_or("") == "tool_result") {
+                            out.recognized = true;
+                            out.terminal = false;
+                            out.status = SessionStatus::Thinking;
+                            break;
                         }
                     }
                 }
@@ -529,28 +722,59 @@ void consumeJsonlSessionLine(std::string_view line,
     auto node = parseJson(trimmed);
     if (!node || node->type != JsonNode::Type::Object) return;
 
-    // Carry forward sessionId / project from earlier header lines (e.g. session_meta)
+    // Carry forward sessionId / project / subagent flag from earlier header lines (e.g. session_meta)
     if (auto sid = node->str("sessionId"); sid && !sid->empty()) inheritedSessionId = *sid;
     else if (auto sid2 = node->str("session_id"); sid2 && !sid2->empty()) inheritedSessionId = *sid2;
     if (auto cwd = node->str("cwd"); cwd && !cwd->empty()) inheritedProject = projectBaseName(*cwd);
+    bool lineMarksSubagent = false;
+    std::string lineGitBranch = node->str("gitBranch").value_or("");
     if (const auto* payload = node->get("payload"); payload && payload->type == JsonNode::Type::Object) {
         if (auto pid = payload->str("id"); pid && !pid->empty() && inheritedSessionId.empty()) inheritedSessionId = *pid;
         if (auto cwd = payload->str("cwd"); cwd && !cwd->empty()) inheritedProject = projectBaseName(*cwd);
+        if (const auto* src = payload->get("source"); src && src->type == JsonNode::Type::Object && src->get("subagent") != nullptr) {
+            lineMarksSubagent = true;
+        }
+        if (auto pt = payload->str("parent_thread_id"); pt && !pt->empty()) {
+            lineMarksSubagent = true;
+        }
+        if (lineGitBranch.empty()) {
+            if (const auto* gitObj = payload->get("git"); gitObj && gitObj->type == JsonNode::Type::Object) {
+                lineGitBranch = gitObj->str("branch").value_or("");
+            }
+        }
+    }
+    if (lineMarksSubagent) {
+        if (!latest) latest.emplace();
+        latest->isSubagent = true;
+        latest->terminal = true;
+        return;
+    }
+    if (latest && latest->isSubagent) {
+        return;
     }
 
     ParsedState st;
     if (parseSessionObject(*node, st)) {
+        if (st.isSubagent) {
+            if (!latest) latest.emplace();
+            latest->isSubagent = true;
+            latest->terminal = true;
+            return;
+        }
         if (st.sessionId.empty()) st.sessionId = inheritedSessionId;
         if (st.project.empty()) st.project = inheritedProject;
+        if (st.gitBranch.empty()) st.gitBranch = lineGitBranch;
         if (!latest || st.timestampSec >= latest->timestampSec) {
             StateT converted{};
             converted.recognized = st.recognized;
             converted.terminal = st.terminal;
+            converted.isSubagent = st.isSubagent;
             converted.status = st.status;
             converted.currentTool = std::move(st.currentTool);
             converted.approvalId = std::move(st.approvalId);
             converted.approvalPrompt = std::move(st.approvalPrompt);
             converted.project = std::move(st.project);
+            converted.gitBranch = std::move(st.gitBranch);
             converted.sessionId = std::move(st.sessionId);
             converted.timestampSec = st.timestampSec;
             latest = std::move(converted);
@@ -749,6 +973,15 @@ std::string promptKindString(PromptKind kind) {
     case PromptKind::Question: return "question";
     default: return "none";
     }
+}
+
+std::string describeToolActivity(std::string_view toolName, std::string_view rawInputJsonOrText) {
+    std::optional<JsonNode> parsed;
+    const auto trimmed = trimAscii(rawInputJsonOrText);
+    if (!trimmed.empty() && trimmed.front() == '{') {
+        parsed = parseJson(trimmed);
+    }
+    return describeToolActivityFromNode(toolName, parsed ? &(*parsed) : nullptr, trimmed);
 }
 
 std::string buildHookDecisionJson(const AiSession& session, std::string_view action, std::string_view reply) {
@@ -1346,7 +1579,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
     auto buildTemplateFromState = [](AgentKind kind,
                                      const std::filesystem::path& file,
                                      const auto& parsedOpt) -> std::optional<AiSession> {
-        if (!parsedOpt || parsedOpt->terminal || parsedOpt->timestampSec < kMinValidEpochSec) {
+        if (!parsedOpt || parsedOpt->isSubagent || parsedOpt->terminal || parsedOpt->timestampSec < kMinValidEpochSec) {
             return std::nullopt;
         }
         std::string sid = sanitizeSessionId(parsedOpt->sessionId);
@@ -1359,6 +1592,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
         tmpl.agentId = agentIdString(kind);
         tmpl.displayName = agentDisplayName(kind);
         tmpl.project = parsedOpt->project;
+        tmpl.gitBranch = parsedOpt->gitBranch;
         tmpl.status = parsedOpt->status;
         tmpl.currentTool = parsedOpt->currentTool;
         tmpl.approvalId = parsedOpt->approvalId;
@@ -2339,6 +2573,7 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
 }
 
 void AiSessionTracker::stopHookServer() {
+    stopHttpHookServer();
 #ifdef _WIN32
     hookStop_.store(true, std::memory_order_release);
     hookGeneration_.fetch_add(1, std::memory_order_acq_rel);
@@ -2742,6 +2977,342 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
     writeBoundedAndClose(decision,
                          /*timeoutMs=*/hasNonEmptyDecision ? kDecidedWriteDrainTimeoutMs : 1000,
                          /*abortOnStop=*/false);
+#else
+    (void)slot;
+#endif
+}
+
+void AiSessionTracker::reapFinishedHttpClientsLocked() {
+    for (auto it = httpClients_.begin(); it != httpClients_.end();) {
+        if (*it && (*it)->done.load(std::memory_order_acquire)) {
+            if ((*it)->thread.joinable()) (*it)->thread.join();
+            it = httpClients_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool AiSessionTracker::startHttpHookServer(uint16_t port) {
+#ifdef _WIN32
+    stopHttpHookServer();
+    static const bool wsaReady = []() {
+        WSADATA wsa{};
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    if (!wsaReady) return false;
+
+    SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listenSock == INVALID_SOCKET) return false;
+
+    // 严格独占环回地址绑定（SO_EXCLUSIVEADDRUSE 防止端口劫持）
+    BOOL excl = TRUE;
+    setsockopt(listenSock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port);
+    if (bind(listenSock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        listen(listenSock, 16) != 0) {
+        closesocket(listenSock);
+        return false;
+    }
+
+    sockaddr_in bound{};
+    int boundLen = sizeof(bound);
+    if (getsockname(listenSock, reinterpret_cast<sockaddr*>(&bound), &boundLen) != 0) {
+        closesocket(listenSock);
+        return false;
+    }
+    const uint16_t actualPort = ntohs(bound.sin_port);
+    const uint64_t gen = httpHookGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    httpHookStop_.store(false, std::memory_order_release);
+    httpHookPort_.store(actualPort, std::memory_order_release);
+    httpListenSocket_.store(static_cast<uintptr_t>(listenSock), std::memory_order_release);
+
+    httpAcceptThread_ = std::thread([this, gen, listenSock] {
+        while (!httpHookStop_.load(std::memory_order_acquire)) {
+            sockaddr_in peer{};
+            int peerLen = sizeof(peer);
+            SOCKET client = accept(listenSock, reinterpret_cast<sockaddr*>(&peer), &peerLen);
+            if (client == INVALID_SOCKET) {
+                if (httpHookStop_.load(std::memory_order_acquire)) break;
+                Sleep(20);
+                continue;
+            }
+            // 双重校验对端必须是本机环回 127.0.0.1
+            if (ntohl(peer.sin_addr.s_addr) != INADDR_LOOPBACK) {
+                closesocket(client);
+                continue;
+            }
+            std::lock_guard clock(httpClientsMtx_);
+            reapFinishedHttpClientsLocked();
+            if (httpHookStop_.load(std::memory_order_acquire) ||
+                httpClients_.size() >= hooks::kMaxConcurrentHookClients) {
+                closesocket(client);
+                continue;
+            }
+            auto slot = std::make_unique<HttpHookClientSlot>();
+            slot->id = ++nextHttpClientId_;
+            slot->generation = gen;
+            slot->sock = static_cast<uintptr_t>(client);
+            HttpHookClientSlot* rawSlot = slot.get();
+            slot->thread = std::thread(&AiSessionTracker::handleHttpHookClient, this, rawSlot);
+            httpClients_.push_back(std::move(slot));
+        }
+    });
+    return true;
+#else
+    (void)port;
+    return false;
+#endif
+}
+
+void AiSessionTracker::stopHttpHookServer() {
+#ifdef _WIN32
+    httpHookStop_.store(true, std::memory_order_release);
+    httpHookGeneration_.fetch_add(1, std::memory_order_acq_rel);
+    httpHookPort_.store(0, std::memory_order_release);
+
+    const uintptr_t rawSock = httpListenSocket_.exchange(~static_cast<uintptr_t>(0), std::memory_order_acq_rel);
+    if (rawSock != ~static_cast<uintptr_t>(0)) {
+        closesocket(static_cast<SOCKET>(rawSock));
+    }
+    if (httpAcceptThread_.joinable()) {
+        httpAcceptThread_.join();
+    }
+
+    // 唤醒任何挂起等待中的 HTTP Hook 客户端，再安全 join 所有工作线程
+    std::vector<std::shared_ptr<PendingHookRequest>> pending;
+    {
+        std::lock_guard lock(mutex_);
+        for (auto& [_, queue] : pendingHooks_) {
+            for (auto& req : queue) pending.push_back(req);
+        }
+    }
+    wakePendingRequests(pending, "{}");
+
+    std::vector<std::unique_ptr<HttpHookClientSlot>> slotsToJoin;
+    {
+        std::lock_guard clock(httpClientsMtx_);
+        for (auto& s : httpClients_) {
+            if (s && s->sock != ~static_cast<uintptr_t>(0)) {
+                shutdown(static_cast<SOCKET>(s->sock), SD_RECEIVE);
+            }
+        }
+        slotsToJoin = std::move(httpClients_);
+        httpClients_.clear();
+    }
+    for (auto& s : slotsToJoin) {
+        if (s && s->thread.joinable()) s->thread.join();
+    }
+#endif
+}
+
+void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
+#ifdef _WIN32
+    struct DoneGuard {
+        HttpHookClientSlot* s;
+        ~DoneGuard() {
+            if (s) s->done.store(true, std::memory_order_release);
+        }
+    } doneGuard{slot};
+
+    if (!slot || slot->sock == ~static_cast<uintptr_t>(0)) return;
+    SOCKET client = static_cast<SOCKET>(slot->sock);
+    const uint64_t myGen = slot->generation;
+
+    auto isStopped = [&]() -> bool {
+        return httpHookStop_.load(std::memory_order_acquire) ||
+               httpHookGeneration_.load(std::memory_order_acquire) != myGen;
+    };
+
+    auto sendHttpAndClose = [&](int code, std::string_view statusText, std::string_view jsonBody) {
+        std::ostringstream oss;
+        oss << "HTTP/1.1 " << code << " " << statusText << "\r\n"
+            << "Content-Type: application/json; charset=utf-8\r\n"
+            << "Content-Length: " << jsonBody.size() << "\r\n"
+            << "Connection: close\r\n\r\n"
+            << jsonBody;
+        const std::string wire = oss.str();
+        size_t sent = 0;
+        while (sent < wire.size()) {
+            const int n = send(client, wire.data() + sent, static_cast<int>(wire.size() - sent), 0);
+            if (n <= 0) break;
+            sent += static_cast<size_t>(n);
+        }
+        shutdown(client, SD_BOTH);
+        closesocket(client);
+        slot->sock = ~static_cast<uintptr_t>(0);
+    };
+
+    // 限制读超时 5 秒，避免慢速攻击占死槽位
+    DWORD rcvTimeoutMs = 5000;
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeoutMs), sizeof(rcvTimeoutMs));
+    DWORD sndTimeoutMs = 3000;
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
+
+    constexpr size_t kMaxHttpBodyBytes = 512 * 1024;
+    constexpr size_t kMaxHttpHeaderBytes = 16 * 1024;
+    std::string reqBuf;
+    reqBuf.reserve(4096);
+    size_t headerEnd = std::string::npos;
+    size_t contentLength = 0;
+    char tmp[4096];
+
+    while (!isStopped()) {
+        const int n = recv(client, tmp, sizeof(tmp), 0);
+        if (n <= 0) break;
+        reqBuf.append(tmp, static_cast<size_t>(n));
+        if (headerEnd == std::string::npos) {
+            headerEnd = reqBuf.find("\r\n\r\n");
+            if (headerEnd != std::string::npos) {
+                std::string_view hdr(reqBuf.data(), headerEnd);
+                size_t linePos = 0;
+                while (linePos < hdr.size()) {
+                    const size_t eol = hdr.find("\r\n", linePos);
+                    std::string_view line = (eol == std::string::npos)
+                        ? hdr.substr(linePos)
+                        : hdr.substr(linePos, eol - linePos);
+                    linePos = (eol == std::string::npos) ? hdr.size() : eol + 2;
+                    const auto colon = line.find(':');
+                    if (colon != std::string_view::npos) {
+                        if (toLowerAscii(trimAscii(line.substr(0, colon))) == "content-length") {
+                            const auto valStr = trimAscii(line.substr(colon + 1));
+                            size_t parsedLen = 0;
+                            auto [ptr, ec] = std::from_chars(valStr.data(), valStr.data() + valStr.size(), parsedLen);
+                            if (ec == std::errc{} && ptr == valStr.data() + valStr.size()) {
+                                contentLength = parsedLen;
+                            }
+                        }
+                    }
+                }
+                if (contentLength > kMaxHttpBodyBytes) {
+                    sendHttpAndClose(413, "Payload Too Large", "{\"error\":\"payload_too_large\"}");
+                    return;
+                }
+            } else if (reqBuf.size() > kMaxHttpHeaderBytes) {
+                sendHttpAndClose(431, "Request Header Fields Too Large", "{}");
+                return;
+            }
+        }
+        if (headerEnd != std::string::npos && reqBuf.size() >= headerEnd + 4 + contentLength) {
+            break;
+        }
+    }
+
+    if (headerEnd == std::string::npos || isStopped()) {
+        shutdown(client, SD_BOTH);
+        closesocket(client);
+        slot->sock = ~static_cast<uintptr_t>(0);
+        return;
+    }
+
+    const size_t firstEol = reqBuf.find("\r\n");
+    const std::string_view reqLine(reqBuf.data(), firstEol == std::string::npos ? headerEnd : firstEol);
+    const size_t sp1 = reqLine.find(' ');
+    const size_t sp2 = (sp1 == std::string_view::npos) ? std::string_view::npos : reqLine.find(' ', sp1 + 1);
+    const std::string_view method = (sp1 == std::string_view::npos) ? std::string_view{} : reqLine.substr(0, sp1);
+    const std::string_view target = (sp1 == std::string_view::npos || sp2 == std::string_view::npos)
+        ? std::string_view{}
+        : reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
+
+    if (method == "GET" && (target == "/health" || target == "/agent/health")) {
+        std::ostringstream health;
+        health << "{\"ok\":true,\"service\":\"dotisle-agent-hook\",\"port\":" << httpHookPort() << "}";
+        sendHttpAndClose(200, "OK", health.str());
+        return;
+    }
+
+    if (method != "POST" || (target != "/agent/hook" && target != "/hook")) {
+        sendHttpAndClose(404, "Not Found", "{\"error\":\"not_found\"}");
+        return;
+    }
+
+    const std::string_view body(reqBuf.data() + headerEnd + 4,
+                                std::min<size_t>(contentLength, reqBuf.size() - (headerEnd + 4)));
+    if (body.empty()) {
+        sendHttpAndClose(200, "OK", "{}");
+        return;
+    }
+
+    const int64_t nowSec = currentUnixSec();
+    std::string immediateReply = "{}";
+    auto pendingToken = ingestHookPayload(body, nowSec, &immediateReply);
+    if (!pendingToken || isStopped()) {
+        sendHttpAndClose(200, "OK", immediateReply.empty() ? std::string_view("{}") : std::string_view(immediateReply));
+        return;
+    }
+
+    std::shared_ptr<PendingHookRequest> req;
+    int64_t timeoutSec = hooks::kDefaultApprovalTimeoutSec;
+    {
+        std::lock_guard lock(mutex_);
+        timeoutSec = std::clamp<int64_t>(config_.approvalTimeoutSec, 5, 3600);
+        for (const auto& [_, queue] : pendingHooks_) {
+            for (const auto& candidate : queue) {
+                if (candidate && candidate->token == *pendingToken) {
+                    req = candidate;
+                    break;
+                }
+            }
+            if (req) break;
+        }
+    }
+    if (!req) {
+        sendHttpAndClose(200, "OK", "{}");
+        return;
+    }
+
+    std::string decision = "{}";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+    bool disconnected = false;
+    bool timedOut = false;
+    {
+        std::unique_lock plock(req->mtx);
+        while (!req->decided) {
+            if (isStopped()) break;
+            if (std::chrono::steady_clock::now() >= deadline) {
+                timedOut = true;
+                break;
+            }
+            req->cv.wait_for(plock, std::chrono::milliseconds(150), [&] {
+                return req->decided || isStopped();
+            });
+            if (req->decided || isStopped()) break;
+
+            // 非阻塞探测对端是否已断开连接
+            fd_set readfds;
+            FD_ZERO(&readfds);
+            FD_SET(client, &readfds);
+            timeval tv{0, 0};
+            if (select(0, &readfds, nullptr, nullptr, &tv) > 0) {
+                char peekByte = 0;
+                if (recv(client, &peekByte, 1, MSG_PEEK) == 0) {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if (req->decided && !req->responseJson.empty()) {
+            decision = req->responseJson;
+        }
+    }
+
+    if (disconnected) {
+        disconnectPendingHook(req->sessionId, req->token, currentUnixSec());
+        shutdown(client, SD_BOTH);
+        closesocket(client);
+        slot->sock = ~static_cast<uintptr_t>(0);
+        return;
+    }
+    if (timedOut) {
+        disconnectPendingHook(req->sessionId, req->token, currentUnixSec());
+        sendHttpAndClose(200, "OK", "{}");
+        return;
+    }
+    sendHttpAndClose(200, "OK", decision.empty() ? std::string_view("{}") : std::string_view(decision));
 #else
     (void)slot;
 #endif

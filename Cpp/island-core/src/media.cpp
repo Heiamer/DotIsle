@@ -585,6 +585,9 @@ struct Backend {
         sample.line.clear();
         sample.translation.clear();
         sample.nextLine.clear();
+        sample.prevLine.clear();
+        sample.prevTranslation.clear();
+        sample.nextTranslation.clear();
         for (const auto& path : policy->folders) {
             auto root = std::filesystem::path(path).root_path();
             auto drive = GetDriveTypeW(root.c_str());
@@ -737,6 +740,9 @@ struct Backend {
                 sample.line = !cue.text.empty() ? std::wstring(cue.text) : q->lyric;
                 sample.translation = cue.translation;
                 sample.nextLine = cue.next;
+                sample.prevLine = cue.prev;
+                sample.prevTranslation = cue.prevTranslation;
+                sample.nextTranslation = cue.nextTranslation;
                 sample.wordStart = cue.start;
                 sample.wordEnd = cue.end;
                 sample.wordFraction = cue.fraction;
@@ -1018,6 +1024,9 @@ struct Backend {
         sample.line = cue.text;
         sample.translation = cue.translation;
         sample.nextLine = cue.next;
+        sample.prevLine = cue.prev;
+        sample.prevTranslation = cue.prevTranslation;
+        sample.nextTranslation = cue.nextTranslation;
         sample.wordStart = cue.start;
         sample.wordEnd = cue.end;
         sample.wordFraction = cue.fraction;
@@ -1052,6 +1061,9 @@ struct Backend {
         sample.line = !cue.text.empty() ? std::wstring(cue.text) : std::wstring(qqRealtimeLyric);
         sample.translation = cue.translation;
         sample.nextLine = cue.next;
+        sample.prevLine = cue.prev;
+        sample.prevTranslation = cue.prevTranslation;
+        sample.nextTranslation = cue.nextTranslation;
         sample.wordStart = cue.start;
         sample.wordEnd = cue.end;
         sample.wordFraction = cue.fraction;
@@ -1072,6 +1084,9 @@ struct Backend {
         sample.line.clear();
         sample.translation.clear();
         sample.nextLine.clear();
+        sample.prevLine.clear();
+        sample.prevTranslation.clear();
+        sample.nextTranslation.clear();
         if (policy) {
             for (const auto& path : policy->folders) {
                 auto root = std::filesystem::path(path).root_path();

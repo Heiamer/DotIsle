@@ -12,22 +12,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// focus20Page 渲染桌面黄金双栏 COUI 17 专注与待办工作台（一屏同框：左 42% 专注计时 + 右 58% 待办清单）。
+// focus20Page 100% 全幅无缝双栏专注与待办工作台（左 61% 待办任务面板 + 1px 竖线 + 右 39% 专注计时控制台）。
 func (a *App) focus20Page(x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
-	const gap float32 = 16
-	const cardH float32 = 668
-	if w >= 760 {
-		leftW := (w - gap) * 0.42
-		rightW := w - gap - leftW
-		a.focusSessionCard60(&t, x, y, leftW, cardH)
-		a.todoListCard60(&t, x+leftW+gap, y, rightW, cardH)
-		return y + cardH
+	const cardH float32 = 600
+	if w >= 780 {
+		rightW := min(float32(416), max(float32(340), w*0.38))
+		leftW := w - rightW
+		a.todoListCard60(&t, x+16, y+14, leftW-32, cardH)
+		a.focusSessionCard60(&t, x+leftW+16, y+14, rightW-32, cardH)
+		ui.Box().Style(s.Position(s.Absolute), s.Left(x+leftW), s.Top(y), s.Width(1), s.Height(max(float32(clipH), cardH+28)), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+		return y + cardH + 20
 	}
-	cursor := a.focusHero20(&t, x, y, w) + gap
-	a.todoListCard60(&t, x, cursor, w, 460)
-	return cursor + 460
+	if w >= 558 {
+		cursor := a.focusHero20(&t, x+16, y+12, w-32) + 14
+		return a.todoListCard60(&t, x+16, cursor, w-32, 460)
+	}
+	a.focusSessionCard60(&t, x+12, y+12, w-24, cardH)
+	return a.todoListCard60(&t, x+12, y+cardH+24, w-24, 460)
 }
 
 // focusHero20 渲染 COUI 17 水平宽幅专注 Hero 大卡（左大圆环倒计时 + 右任务/模式时长/44dp 胶囊操作组）。

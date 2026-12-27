@@ -85,6 +85,16 @@ func (a *App) leafToggles(p *Palette, x, y, w float32, rows []leafToggleRow) flo
 
 // leafAction is the 96px panel with a trailing tonal button, +112 advance.
 func leafAction(p *Palette, x, y, w float32, title, detail, label string, onClick func()) float32 {
+	if currentBuildApp != nil && currentBuildApp.Shell60 {
+		t := theme60(p)
+		card60(&t, x, y, w, 70, 0)
+		label60(title, x+18, y+13, 14, t.text, 500, w-188)
+		if detail != "" {
+			label60(detail, x+18, y+37, 12, t.secondary, 400, w-188).Style(style.Overflow(style.Clip))
+		}
+		Button60(&t, title, x+w-146, y+19, 128, 32, label, "", ButtonKindSecondary, true, onClick).Label(title)
+		return y + 83
+	}
 	s := &p.Scheme
 	settingCard(x, y, w, 70, s.Container)
 	textY := float32(13)
@@ -528,7 +538,7 @@ func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 	ToggleRow(p, "增强颜色对比", x+24, y+8, w-48, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() {
 		a.pushNative("DynamicColorHighContrast", !contrast)
 	})
-	animationOn := a.leafBool("Animation", !a.Prefs.ReducedMotion)
+	animationOn := !a.reducedMotion()
 	ToggleRow(p, "减少动态效果", x+24, y+88, w-48, "减少动态效果", "保留状态反馈，减少弹性与过渡", !animationOn, func() {
 		before := a.Prefs
 		a.Prefs.ReducedMotion = animationOn
@@ -735,6 +745,20 @@ func leafUpdateStatus(phase string) string {
 // ---- tab 4 · 启动、窗口与字体 (preferences_ui.rs extra tab 4) ---------------------------
 
 func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
+	setTheme := func(value string) {
+		before := a.Prefs
+		if value == "Light" || value == "Dark" {
+			a.Prefs.Dark = value == "Dark"
+			if !a.savePrefs() {
+				a.Prefs = before
+				return
+			}
+		}
+		a.pushNative("SettingsTheme", value)
+	}
+	if a.Shell60 {
+		return a.generalWindow60(p, x, y, w, setTheme)
+	}
 	s := &p.Scheme
 	y = leafHeading(p, "启动与窗口", x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
@@ -760,17 +784,7 @@ func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 	})
 	y = leafChoices(p, x, y, w, "界面主题", [][2]string{
 		{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"},
-	}, a.leafString("SettingsTheme", "System"), func(value string) {
-		before := a.Prefs
-		if value == "Light" || value == "Dark" {
-			a.Prefs.Dark = value == "Dark"
-			if !a.savePrefs() {
-				a.Prefs = before
-				return
-			}
-		}
-		a.pushNative("SettingsTheme", value)
-	})
+	}, a.leafString("SettingsTheme", "System"), setTheme)
 	y = leafHeading(p, "快速提醒", x, y, w)
 	// TODO: Action::QuickReminder opens the 一句话快速提醒 dialog (field, preview and
 	// quickReminderCommit); the dialog flow lands before this button can work.
@@ -793,34 +807,24 @@ func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 	if family == "" {
 		family = "默认字体"
 	}
-	if a.Shell60 {
-		settingCard(x, y, w, 84, s.Container)
-		Label("灵动岛字体", x+24, y+16, 14, s.OnSurface, true, w-160)
-		Label(fmt.Sprintf("当前字体：%s · 仅作用于灵动岛显示", family), x+24, y+44, 12, s.OnSurfaceVariant, false, w-160)
-		Button(p, "选择字体", x+w-124, y+25, 100, 34, "选择字体", "", false, a.Connected, func() {
-			a.openFontPicker()
-		})
-		y += 100
-	} else {
-		// The font scope panel (132): scope chips write the local FontScope preference.
-		settingCard(x, y, w, 132, s.Container)
-		Label("字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
-		Label(fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
-		Button(p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
-			a.openFontPicker()
-		})
-		scopeCw := (w - 48 - 16) / 3
-		for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
-			value := opt[1]
-			Chip(p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
-				a.Prefs.FontScope == value, func() {
-					a.Prefs.FontScope = value
-					a.savePrefs()
-				})
-		}
-		Label("换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
-		y += 148
+	// The font scope panel (132): scope chips write the local FontScope preference.
+	settingCard(x, y, w, 132, s.Container)
+	Label("字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
+	Label(fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
+	Button(p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
+		a.openFontPicker()
+	})
+	scopeCw := (w - 48 - 16) / 3
+	for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
+		value := opt[1]
+		Chip(p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
+			a.Prefs.FontScope == value, func() {
+				a.Prefs.FontScope = value
+				a.savePrefs()
+			})
 	}
+	Label("换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
+	y += 148
 	y = a.backupSettingsSection(p, x, y, w)
 	return y
 }
