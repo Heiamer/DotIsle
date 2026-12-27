@@ -186,14 +186,33 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Cache Skia m151
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/skia-m151-x64
+          key: ${{ runner.os }}-skia-m151-x64-2e8514fb498f5528
+
+      - name: Prepare Skia m151
+        run: |
+          $skia = (Join-Path $env:RUNNER_TEMP 'skia-m151-x64').Replace('\', '/')
+          if (-not (Test-Path -LiteralPath "$skia/out/Release-x64/skia.lib")) {
+            $skiaZip = Join-Path $env:RUNNER_TEMP 'skia-m151-x64.zip'
+            Invoke-WebRequest 'https://github.com/aseprite/skia/releases/download/m151-a90155cff0/Skia-Windows-Release-x64.zip' -OutFile $skiaZip
+            $skiaHash = (Get-FileHash $skiaZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($skiaHash -ne '2e8514fb498f5528a2e9396eb8f16892c1b81cce504a7e7b1d38dcb2e1f12881') { throw "Skia checksum mismatch: $skiaHash" }
+            Expand-Archive $skiaZip $skia -Force
+            if (-not (Test-Path -LiteralPath "$skia/out/Release-x64/skia.lib")) { throw 'skia.lib missing after extraction' }
+          }
+          "DOTISLE_SKIA_DIR=$skia" >> $env:GITHUB_ENV
+
       - name: Configure, build Release and run CTest
         run: |
           $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-release-build'
-          cmake -S $cpp -B $bld -A x64
+          cmake -S $cpp -B $bld -A x64 "-DDOTISLE_SKIA_DIR=$env:DOTISLE_SKIA_DIR" -DDOTISLE_REQUIRE_SKIA=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
           $buildLog = Join-Path $env:RUNNER_TEMP 'cpp-release-build.log'
-          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test 2>&1 | Tee-Object -FilePath $buildLog
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test 2>&1 | Tee-Object -FilePath $buildLog
           if ($LASTEXITCODE -ne 0) {
             Select-String -Path $buildLog -Pattern 'error C\d+|warning C\d+|fatal error|LNK\d+|RC\d+' | Select-Object -First 8 | ForEach-Object {
               Write-Host "::error::$($_.Line.Trim())"
@@ -268,10 +287,11 @@ jobs:
           cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
             -DCMAKE_C_COMPILER=cl `
             -DCMAKE_CXX_COMPILER=cl `
-            -DDOTISLE_ENABLE_ASAN=ON
+            -DDOTISLE_ENABLE_ASAN=ON `
+            -DDOTISLE_SKIA_DIR=
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
           $asanLog = Join-Path $env:RUNNER_TEMP 'cpp-asan-build.log'
-          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test 2>&1 | Tee-Object -FilePath $asanLog
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test 2>&1 | Tee-Object -FilePath $asanLog
           if ($LASTEXITCODE -ne 0) {
             Select-String -Path $asanLog -Pattern 'error C\d+|warning C\d+|fatal error|LNK\d+|RC\d+' | Select-Object -First 8 | ForEach-Object {
               Write-Host "::error::$($_.Line.Trim())"

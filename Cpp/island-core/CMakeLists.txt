@@ -10,6 +10,7 @@ if(WIN32 AND NOT MSVC)
 endif()
 
 option(DOTISLE_WARNINGS_AS_ERRORS "Treat C++ compiler warnings as errors (/WX or -Werror)" ON)
+option(DOTISLE_REQUIRE_SKIA "Fail configuration when Skia is missing instead of falling back to Direct2D" OFF)
 option(DOTISLE_ENABLE_ASAN "Enable AddressSanitizer across all build configurations" OFF)
 option(DOTISLE_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer on GCC/Clang" OFF)
 
@@ -108,6 +109,8 @@ if(WIN32)
       dwrite usp10 fontsub opengl32)
     set(DOTISLE_ENABLE_SKIA ON)
     message(STATUS "DotIsle Skia + Yoga enabled for Island & Desktop Widgets: SKIA=${DOTISLE_SKIA_DIR}")
+  elseif(DOTISLE_REQUIRE_SKIA)
+    message(FATAL_ERROR "DOTISLE_REQUIRE_SKIA is ON but Skia was not found: ${DOTISLE_SKIA_DIR}")
   endif()
 
   if(DOTISLE_ENABLE_SKIA)

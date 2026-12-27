@@ -66,6 +66,12 @@ Settings and device-status icons use official Material Symbols Rounded by Google
 
 https://github.com/androidx/androidx/tree/androidx-main/compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/tokens
 
+## Skia 与 Yoga
+
+灵动岛与桌面小组件使用 Skia m151 绘制，以静态库形式链接，来源为 https://github.com/aseprite/skia/releases/tag/m151-a90155cff0 。Skia 采用 BSD 3-Clause 许可，全文见 licenses/Skia-BSD.txt；随之链接的 libpng 与 zlib 分别采用 libpng 与 zlib 许可。
+
+布局使用 Yoga，MIT 许可，Copyright (c) Facebook, Inc. and its affiliates，全文见 licenses/Yoga-MIT.txt。
+
 ## 播放主题图标库
 
 播放主题的运输控制图标来自以下开源图标库；礁石主题继续使用项目内置的 Material Symbols Rounded。各库许可如下：
