@@ -1,5 +1,6 @@
 #include "ai_session_routing.h"
 #include "host_idle_scheduler.h"
+#include "morph.h"
 #include "notification_cache.h"
 #include "render_lifecycle.h"
 #include "settings_merge.h"
@@ -224,7 +225,35 @@ void testNotificationHonestStatusAndOtpQueue() {
     }
 }
 
+void testIslandMotionPolicyAndFrames() {
+    using namespace island;
+    using settings_merge::computeIslandAnimationEnabled;
+    const bool animate = computeIslandAnimationEnabled(true, false);
+    check(animate && !settings_merge::computeEffectiveAnimationEnabled(true, false, true),
+          "island stays animated when Windows client-area animation is off");
+    check(!computeIslandAnimationEnabled(false, false) &&
+          !computeIslandAnimationEnabled(true, true) && !computeIslandAnimationEnabled(false, true),
+          "both explicit app opt-outs still disable motion");
+    const MorphRect small{140., 8., 220., 42.};
+    const MorphRect large{48., 8., 404., 168.};
+    IslandMorph m;
+    m.transition(small, 21., 0., 0., 0., MorphMode::Card, large, 28., 0., animate, 480.);
+    const auto mid = m.presentation(.064, 500., 240.);
+    check(m.tick(.064) && mid.rect.w > small.w && mid.rect.w < large.w &&
+          mid.rect.h > small.h && mid.rect.h < large.h, "expand has intermediate frames");
+    m.transition(mid.rect, mid.radius, 0., 0., mid.cardMix, MorphMode::Normal,
+                 small, 21., .064, animate, 360.);
+    const auto reverse = m.presentation(.064, 500., 240.);
+    check(std::abs(reverse.rect.w - mid.rect.w) < .01 && m.tick(.096),
+          "interrupted expansion reverses continuously");
+    check(!m.tick(2.), "collapse settles without sustaining a render loop");
+    m.transition(small, 21., 0., 0., 0., MorphMode::Card, large, 28., 3.,
+                 computeIslandAnimationEnabled(true, true), 480.);
+    check(!m.tick(3.016), "explicit reduced motion snaps instead of animating");
+}
+
 void testSystemReduceMotionAnimationMerge() {
+    testIslandMotionPolicyAndFrames();
     using island::settings_merge::computeEffectiveAnimationEnabled;
 
     check(computeEffectiveAnimationEnabled(true, false, false),

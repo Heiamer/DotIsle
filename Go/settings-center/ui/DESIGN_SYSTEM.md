@@ -2,7 +2,7 @@
 
 > `authority: current` · `owner: Go/settings-center/themes + Go/settings-center/ui`
 >
-> 本文档面向人类开发者与 AI 编码助手（借鉴 `meta/astryx` 的 Agent-Ready 契约设计），是 DotIsle 原生 Go + `mygo` 控制中心的权威设计与组件规范。**新增或重构任何控制中心页面前必须先查阅本清单，严禁手搓散装样式或另起私自调色板。**
+> 本文档面向人类开发者与 AI 编码助手，是 DotIsle 原生 Go + `mygo` 控制中心的权威设计与组件规范。**新增或重构任何控制中心页面前必须先查阅本清单，严禁手搓散装样式或另起私自调色板。**
 
 ---
 

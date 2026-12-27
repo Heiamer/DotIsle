@@ -82,11 +82,19 @@ int main() {
     }
     expect(pngCount >= 90, "all 42+ widgets rendered in both solidLight and solidDark (>= 90 PNGs)");
 
-    // 校验深浅主题双生效（system_medium / aiQuota_medium / focus_small）
+    // 校验深浅主题及新增光学玻璃材质均真实生效且视觉输出互异
     for (const wchar_t* stem : {L"system_medium", L"aiQuota_medium", L"focus_small"}) {
         auto lightBytes = readBytes(outDir / (std::wstring(stem) + L"_solidLight.png"));
         auto darkBytes = readBytes(outDir / (std::wstring(stem) + L"_solidDark.png"));
         expect(!lightBytes.empty() && !darkBytes.empty() && lightBytes != darkBytes, "light/dark surfaces differ");
+    }
+    for (const wchar_t* stem : {L"clock_small", L"weather_medium", L"music_medium"}) {
+        auto lg = readBytes(outDir / (std::wstring(stem) + L"_liquidGlass.png"));
+        auto mf = readBytes(outDir / (std::wstring(stem) + L"_monetFrost.png"));
+        auto cc = readBytes(outDir / (std::wstring(stem) + L"_colorCard.png"));
+        auto sd = readBytes(outDir / (std::wstring(stem) + L"_solidDark.png"));
+        expect(lg.size() > 500 && mf.size() > 500 && cc.size() > 500, "all 3 new glass/dynamic materials rendered");
+        expect(lg != sd && mf != sd && cc != sd && lg != mf, "liquidGlass/monetFrost/colorCard/solidDark visually differ");
     }
 
     // 回归测试 1：从全新未初始化 COM 的 OS 线程多轮顺序调用 dotisle_desktop_preview（完整 JSON 载荷）

@@ -332,7 +332,7 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
         for (const auto& btn : layout.buttons) {
             const Box b{
                 btn.center - btn.size * 0.5f,
-                MusicLayout::row - btn.size * 0.5f,
+                layout.row - btn.size * 0.5f,
                 btn.size,
                 btn.size,
             };

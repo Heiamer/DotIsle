@@ -150,6 +150,7 @@ func (a *App) view60() {
 				a.couiDesktopSidebar20(&t, h)
 				a.couiDesktopHeader20(&t, w)
 				a.content60(&t, w, h)
+				a.couiDesktopStatusBar20(&t, w, h)
 			})
 		}
 		if !opaqueOpening {
@@ -159,7 +160,7 @@ func (a *App) view60() {
 			}
 			a.toastView(pal)
 			a.paletteView(w, h)
-			if (a.Page == PageOverview60 || a.Page == PageHome) && a.layoutEdit60 {
+			if a.Page == PageOverview60 && a.layoutEdit60 {
 				a.layoutEditor60(&t, w, h)
 			}
 		}
@@ -175,15 +176,11 @@ type navItem60 struct {
 	page  int
 	label string
 	icon  string
-	badge string
 }
 
 func (a *App) navSelected60(page int) bool {
 	if page == PageSettings {
 		return a.Page == PageSettings
-	}
-	if page == PageOverview60 {
-		return a.Page == PageOverview60 || a.Page == PageHome
 	}
 	if page == PageFocus60 {
 		return a.Page == PageFocus60 || a.Page == PageFocus || a.Page == PageTodos
@@ -232,7 +229,9 @@ func (a *App) title60(page int) (string, string) {
 	weekdays := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
 	date := fmt.Sprintf("%d月%d日 %s", int(today.Month()), today.Day(), weekdays[int(today.Weekday())])
 	switch page {
-	case PageHome, PageOverview60:
+	case PageHome:
+		return "首页", date
+	case PageOverview60:
 		return "概览", fmt.Sprintf("%s · 音乐控制、待办专注、用机时长与系统状态一览", date)
 	case PageIsland60:
 		return "灵动岛", "实时预览、外观圆角、屏幕常驻与上岛模块编排"
@@ -258,7 +257,7 @@ func (a *App) title60(page int) (string, string) {
 		if len(a.mail.accounts) > 0 {
 			return "邮箱验证", fmt.Sprintf("已接入 %d 个 IMAP 账户，自动捕捉收件箱新验证码", len(a.mail.accounts))
 		}
-		return "邮箱验证", "登录常用 IMAP 邮箱，验证码即时弹窗到灵动岛"
+		return "邮箱验证", "邮箱验证码自动提取"
 	case PageHydration60, PageSedentary60:
 		return "健康提醒", "喝水打卡与久坐起身守护，活跃用机自动计时"
 	case PageWidgets:
@@ -268,7 +267,7 @@ func (a *App) title60(page int) (string, string) {
 	case PagePlugins:
 		return "插件", pageDescription(PagePlugins)
 	case PageModules60:
-		return "扩展模块", "灵动岛是基座，按需开关你需要的功能模块；关闭即释放后台资源"
+		return "功能中心", "启用、停用或配置功能"
 	case PageSettings:
 		_, sec := settingLocation(settingLeaf(a.SettingsTab))
 		return "通用设置", sec.detail
@@ -279,7 +278,7 @@ func (a *App) title60(page int) (string, string) {
 func (a *App) headerActions60(t *tokens60, w float32) {
 	right := w - 108
 	switch a.Page {
-	case PageHome, PageOverview60, PageIsland60:
+	case PageOverview60, PageIsland60:
 		a.islandHeader60(t, right)
 	case PageQuota60:
 		a.quotaHeader60(t, right)
@@ -308,13 +307,13 @@ func (a *App) captionButtons60(t *tokens60, w float32) {
 func caption60(t *tokens60, x, y float32, kind string, close bool, onClick func()) {
 	hoverBg := Col(t.hover)
 	if close {
-		hoverBg = AlphaCol(0xE11D48, .9)
+		hoverBg = Col(0xC42B1C)
 	}
 	btn := ui.ButtonBase().Style(
-		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(22), style.Height(28), style.Radius(7),
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(30), style.Height(26), style.Radius(5),
 		style.Background(style.Transparent),
 		style.Hover(style.Background(hoverBg)),
-		style.Pressed(style.Scale(0.92)),
+		style.Pressed(style.Scale(0.94)),
 		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
 	).Label(kind)
 	if onClick != nil {
@@ -322,14 +321,14 @@ func caption60(t *tokens60, x, y float32, kind string, close bool, onClick func(
 	}
 	ink := t.secondary
 	btn.Children(func() {
-		ui.Box().Style(style.Position(style.Absolute), style.Left(4), style.Top(7), style.Width(14), style.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(6), style.Width(14), style.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			switch kind {
 			case "minimize":
 				var path ui.Path
-				path.MoveTo(cx-5, cy)
-				path.LineTo(cx+5, cy)
-				pc.StrokePath(&path, 1.2, Col(ink))
+				path.MoveTo(cx-4.5, cy)
+				path.LineTo(cx+4.5, cy)
+				pc.StrokePath(&path, 1.15, Col(ink))
 			case "maximize":
 				var path ui.Path
 				path.MoveTo(cx-4.5, cy-4)
@@ -340,11 +339,11 @@ func caption60(t *tokens60, x, y float32, kind string, close bool, onClick func(
 				pc.StrokePath(&path, 1.1, Col(ink))
 			case "close":
 				var path ui.Path
-				path.MoveTo(cx-4.5, cy-4.5)
-				path.LineTo(cx+4.5, cy+4.5)
-				path.MoveTo(cx+4.5, cy-4.5)
-				path.LineTo(cx-4.5, cy+4.5)
-				pc.StrokePath(&path, 1.2, Col(ink))
+				path.MoveTo(cx-4.2, cy-4.2)
+				path.LineTo(cx+4.2, cy+4.2)
+				path.MoveTo(cx+4.2, cy-4.2)
+				path.LineTo(cx-4.2, cy+4.2)
+				pc.StrokePath(&path, 1.15, Col(ink))
 			}
 		})
 	})
@@ -358,20 +357,12 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	if base < 0 || base >= len(a.Scroll) {
 		base = a.centerPage()
 	}
-	// Quiet Desktop Craft 桌面工作台：紧贴 216dp 侧栏与 54dp 单行顶栏，超宽屏居中收敛阅读宽度
-	availX := couiDesktopSideW + couiDesktopPadX
-	availW := max(float32(520), w-availX-couiDesktopPadX)
-	bodyW := availW
-	maxW := float32(1040)
-	if base == PageWidgets || base == PageFocus60 || base == PageFocus {
-		maxW = 1140
-	}
-	if bodyW > maxW {
-		bodyW = maxW
-	}
-	bodyX := availX + (availW-bodyW)/2
+	// 100% 全幅深空工作台（Full-Bleed）：无两侧浪费留白，完整铺满 48px 导航轨与 40px 顶栏之间的每一寸桌面空间
+	sideW := a.desktopSideWidth20()
+	bodyX := sideW
+	bodyW := max(float32(520), w-sideW)
 	clipTop := couiDesktopTopH
-	clipHeight := max(float32(200), h-clipTop-14)
+	clipHeight := max(float32(200), h-clipTop-couiDesktopStatusH)
 	clipH = float64(clipHeight)
 
 	route := fmt.Sprintf("content60-%d", base)
@@ -390,13 +381,13 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	body.Children(func() {
 		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(bodyW), style.Height(scrollH)).TrackScroll(ensureScroll(&a.Scroll[base]))
 		scroller.Children(func() {
-			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]))
+			page := ui.Box().Style(style.Width(style.Fill), style.Height(max(scrollH, a.contentH[base])))
 			page.Children(func() {
 				var measured float32
 				if strings.TrimSpace(a.topSearchQuery20) != "" {
-					measured = a.couiSearchResultsView20(t, 0, 4, bodyW) + 24
+					measured = a.couiSearchResultsView20(t, 20, 12, bodyW-40) + 24
 				} else {
-					measured = a.pageBody60WithTop(bodyW, base, 4) + 24
+					measured = a.pageBody60WithTop(bodyW, base, 0) + 16
 				}
 				if measured != a.contentH[base] {
 					a.contentH[base] = measured
@@ -405,7 +396,7 @@ func (a *App) content60(t *tokens60, w, h float32) {
 			})
 		})
 		if showExtFooter {
-			a.extensionFooter(t, 0, scrollH, bodyW)
+			a.extensionFooter(t, 20, scrollH, bodyW-40)
 		}
 	})
 }
@@ -429,30 +420,32 @@ func (a *App) pageBody60(w float32, page int) float32 {
 func (a *App) pageBody60WithTop(w float32, page int, y float32) float32 {
 	x := float32(0)
 	switch page {
-	case PageHome, PageOverview60:
+	case PageOverview60:
 		return a.overview60Page(x, y, w)
+	case PageHome:
+		return a.home60Page(x, y, w)
 	case PageIsland60:
 		return a.island20Page(x, y, w)
 	case PageModules60:
-		return a.modulesHubPage(x, y, w)
+		return a.modulesHubPage(x+20, y+12, w-40)
 	case PageSettings:
-		return a.settingsInlinePage60(x, y, w)
+		return a.settingsInlinePage60(x+20, y+12, w-40)
 	case PageFocus60, PageFocus, PageTodos:
 		return a.focus20Page(x, y, w)
 	case PageQuota60:
-		return a.quota20Page(x, y, w)
+		return a.quota20Page(x+20, y+12, w-40)
 	case PageCalendar60:
-		return a.calendar60Page(x, y, w)
+		return a.calendar60Page(x+20, y+12, w-40)
 	case PageMail60:
-		return a.mail20Page(x, y, w)
+		return a.mail20Page(x+20, y+12, w-40)
 	case PageHydration60, PageSedentary60:
-		return a.health20Page(x, y, w)
+		return a.health20Page(x+20, y+12, w-40)
 	case PageWidgets:
-		return a.widgetsPage(4, y+6, w-8)
+		return a.widgetsPage(x, y, w)
 	case PageNotifications:
-		return a.notificationsPage(4, y+6, w-8)
+		return a.notificationsPage(x+20, y+12, w-40)
 	case PagePlugins:
-		return a.pluginsPage(4, y+6, w-8)
+		return a.pluginsPage(x+20, y+12, w-40)
 	}
 	return y
 }
@@ -489,8 +482,8 @@ func couiCategory60(t *tokens60, title string, x, y, w float32) float32 {
 }
 
 func card60(t *tokens60, x, y, w, h, radius float32) *ui.Element {
-	// Quiet Desktop Craft 桌面卡片：统一 12dp 利落圆角 + 极细 1px 发丝边框
-	if radius <= 0 || radius == 14 || radius == 16 || radius == 24 {
+	// 精密工业桌面卡片：统一 10dp 利落圆角 + 1px 发丝边框，零厚重投影
+	if radius <= 0 || radius == 12 || radius == 14 || radius == 16 || radius == 20 || radius == 24 {
 		radius = themes.RadiusCard60
 	}
 	card := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(radius), style.Background(Col(t.surface)))
@@ -498,9 +491,6 @@ func card60(t *tokens60, x, y, w, h, radius float32) *ui.Element {
 		card.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
 	} else {
 		card.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)))
-		if !t.dark && t.spec.HasSurfaceShadow {
-			card.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: AlphaCol(0x000000, 0.03)}))
-		}
 	}
 	return &card
 }
@@ -637,14 +627,12 @@ func icon60(name string, x, y, size float32, rgb uint32) *ui.Element {
 	return Icon(name, x, y, size, rgb)
 }
 
-// Button60 按 COUI 17 COUIButton 规格渲染全胶囊按钮：
-// kind 0 = 主按钮 (COUI primary 实心胶囊), kind 1 = 次按钮 (COUI secondaryButton 胶囊),
-// kind 2 = 文字按钮 (无底 primary 字), kind 3 = 软嵌槽按钮 (COUI container4 胶囊).
+// Button60 uses consistent corners for primary, secondary, text and inset actions.
 func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
 	c := ui.Current()
 	var bg style.Color = style.Transparent
 	ink := t.blue
-	radius := themes.RadiusControl60 // 桌面端统一 8dp 利落圆角
+	radius := themes.RadiusControl60
 	if h/2 < radius {
 		radius = h / 2
 	}
@@ -664,7 +652,7 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 	var hoverBg style.Color = bg
 	switch kind {
 	case 0:
-		hoverBg = Col(mix(t.blue, 0x000000, .12))
+		hoverBg = Col(mix(t.blue, t.onBlue, .10))
 	case 1:
 		hoverBg = Col(mix(t.control, t.text, .06))
 	case 2:
@@ -674,11 +662,14 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 	}
 	btnAttrs := []style.Attr{
 		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(radius),
-		style.Justify(style.Center), style.Align(style.Center), style.Gap(5), style.Cursor(style.CursorPointer),
+		style.Justify(style.Center), style.Align(style.Center), style.Gap(6), style.Cursor(style.CursorPointer),
 		style.Background(bg),
 	}
 	if t.highContrast && kind != 2 {
 		btnAttrs = append(btnAttrs, style.BorderWidth(1), style.BorderColor(Col(t.border)))
+	} else if kind == 1 || kind == 3 {
+		// 精密工业幽灵细框次按钮
+		btnAttrs = append(btnAttrs, style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha*1.35)))
 	}
 	if enabled {
 		btnAttrs = append(btnAttrs,
@@ -687,10 +678,13 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 			ui.Animate(&ui.Transition{Animation: ui.Snappy}),
 		)
 	}
-	btn := ui.ButtonBase().Style(btnAttrs...).Label(text)
+	btn := ui.ButtonBase().Key("btn60-" + label).Style(btnAttrs...).Label(text)
 	pressMotion(&Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
 	if !enabled {
 		btn.Disabled(true).DimDisabled(false)
+		if kind == ButtonKindPrimary {
+			btn.Style(style.Background(Col(t.inset)), style.Cursor(style.CursorDefault))
+		}
 		ink = t.muted
 	}
 	if enabled && onClick != nil {
@@ -699,6 +693,9 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 	btn.Children(func() {
 		labelInk := ink
 		fontSize := float32(13)
+		if h >= 36 && w >= textWidth60(text, 14)+40 {
+			fontSize = 14
+		}
 		if iconName != "" {
 			iconSize := float32(15)
 			if h >= 32 && iconName != "plus" && iconName != "add" {
@@ -738,14 +735,14 @@ func toggleThumbColor60(t *tokens60, on bool) uint32 {
 }
 
 func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
-	// 严格对齐 ItosEO/COUI-Kit CouiSwitchDefaults: width=44dp, height=24dp, thumbSize=18dp, thumbPadding=3dp
+	// 精密工业紧凑开关：36×20 轨道 + 14px 实心旋钮
 	c := ui.Current()
 	track := t.switchOff
 	if on {
 		track = t.blue
 	}
 	btnAttrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(x - 4), style.Top(y), style.Width(44), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer),
+		style.Position(style.Absolute), style.Left(x), style.Top(y + 2), style.Width(36), style.Height(20), style.Radius(10), style.Cursor(style.CursorPointer),
 		style.Background(Col(track)),
 		style.Pressed(style.Scale(0.95)),
 		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
@@ -758,18 +755,16 @@ func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 		btn.OnClick(wrapClick(onClick))
 	}
 	btn.Children(func() {
-		knobX := float32(3)
+		knobX, size := float32(3), float32(14)
 		if on {
-			knobX = 23
+			knobX, size = 19, 14
 		}
 		knobX = appSpringValue(btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		size = appSpringValue(btn, "toggle-size", size, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
 		thumbAttrs := []style.Attr{
-			style.Position(style.Absolute), style.Left(knobX), style.Top(3), style.Width(18), style.Height(18), style.Radius(9),
+			style.Position(style.Absolute), style.Left(knobX), style.Top((20 - size) / 2), style.Width(size), style.Height(size), style.Radius(size / 2),
 			style.Background(Col(toggleThumbColor60(t, on))),
 			ui.Animate(&ui.Transition{Animation: ui.Snappy, Position: true}),
-		}
-		if !t.highContrast {
-			thumbAttrs = append(thumbAttrs, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .22)}))
 		}
 		ui.Box().Style(thumbAttrs...).IgnoreInput(true)
 	})
@@ -782,25 +777,31 @@ func switchRow60(t *tokens60, label string, x, y, w float32, on bool, onClick fu
 }
 
 func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
-	// Quiet Desktop Craft 桌面分段控件：8dp 外轨 + 6dp 选中滑块
+	// Segmented control: a sliding concentric lens and 2dp gutters.
+	if len(labels) == 0 {
+		return
+	}
 	c := ui.Current()
 	outerR := themes.RadiusSegment60
-	innerR := max(float32(5), outerR-2)
-	track := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(t.control))).IgnoreInput(true)
-	segW := (w - 4) / float32(len(labels))
+	innerR := max(float32(4), outerR-1.5)
+	track := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(t.inset)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
+	pitch := (w - 2) / float32(len(labels))
+	segW := pitch - 2
 	position := appSpringValue(track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
 	selAttrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(x + 2 + position*segW), style.Top(y + 2), style.Width(segW), style.Height(h - 4), style.Radius(innerR),
+		style.Position(style.Absolute), style.Left(x + 2 + position*pitch), style.Top(y + 2), style.Width(segW), style.Height(h - 4), style.Radius(innerR),
 		style.Background(Col(t.controlSelected)),
 		ui.Animate(&ui.Transition{Animation: ui.Snappy, Position: true}),
 	}
-	if t.spec.HasSelectedShadow {
+	if t.highContrast {
+		selAttrs = append(selAttrs, style.BorderWidth(1), style.BorderColor(Col(t.border)))
+	} else if t.spec.HasSelectedShadow {
 		selAttrs = append(selAttrs, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha)}))
 	}
 	ui.Box().Style(selAttrs...).IgnoreInput(true)
 	for i, label := range labels {
 		i, label := i, label
-		left := x + 2 + float32(i)*segW
+		left := x + 2 + float32(i)*pitch
 		segAttrs := []style.Attr{
 			style.Position(style.Absolute), style.Left(left), style.Top(y + 2), style.Width(segW), style.Height(h - 4), style.Radius(innerR), style.Cursor(style.CursorPointer),
 			style.Background(style.Transparent),
@@ -809,7 +810,7 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 		if i != selected {
 			segAttrs = append(segAttrs, style.Hover(style.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
 		}
-		btn := ui.ButtonBase().Style(segAttrs...).Label(label)
+		btn := ui.ButtonBase().Style(segAttrs...).Label(label).AccessSelected(i == selected)
 		if onSelect != nil {
 			btn.OnClick(wrapClick(func() {
 				onSelect(i)
@@ -828,16 +829,18 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 }
 
 func chip60(t *tokens60, text string, x, y, w, h float32, color uint32, fill bool) {
-	if h < 22 {
-		h = 22
+	if h < 20 {
+		h = 20
 	}
 	bg := AlphaCol(color, t.spec.SemTagBgAlpha())
+	border := AlphaCol(color, 0.24)
 	ink := color
 	if fill {
 		bg = Col(color)
+		border = Col(color)
 		ink = t.onBlue
 	}
-	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(themes.RadiusTag60), style.Background(bg)).IgnoreInput(true)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(themes.RadiusTag60), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).IgnoreInput(true)
 	centered60(text, x, y, w, h, 12, ink, 500).IgnoreInput(true)
 }
 

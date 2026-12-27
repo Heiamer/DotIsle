@@ -46,8 +46,8 @@ func (a *App) focusTodosHeader60(t *tokens60, right float32) {
 // Focus session
 
 func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
-	card60(t, x, y, w, h, 14)
-	heading60("专注中", x+20, y+16, 15, t.text, 140)
+	card60(t, x, y, w, h, 0)
+	heading60("专注计时", x+20, y+16, 18, t.text, 140)
 	focusUI.mode = max(0, min(3, focusUI.mode))
 	if focusUI.minutes <= 0 {
 		focusUI.minutes = deckMinutes
@@ -70,7 +70,7 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 	rightLabel60(statusText, statusX, y+17, statusW, 12, t.secondary, false)
 
 	// 4 模式选择器：番茄钟 / 倒计时 / 秒表 / 流程
-	segmented60(t, []string{"番茄钟", "倒计时", "秒表", "流程"}, x+20, y+48, w-40, 32, focusUI.mode, func(i int) {
+	segmented60(t, []string{"番茄钟", "倒计时", "秒表", "流程"}, x+20, y+56, w-40, 36, focusUI.mode, func(i int) {
 		focusUI.mode = i
 		switch i {
 		case 0:
@@ -125,15 +125,27 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 		subtitle = timer.subtitle()
 	}
 
-	size := min(float32(264), w-74)
-	ringX := x + (w-size)/2
-	ringY := y + 92
-	a.focusRing60(t, ringX, ringY, size, fraction)
-	centeredWeight60(clock, ringX, ringY+size/2-49, size, 70, 52, t.text, 600)
-	centered60(subtitle, ringX, ringY+size/2+16, size, 22, 13, t.secondary, 400)
-
-	// 模式专属快捷时长/阶段预览与自定义弹层入口
-	barY := ringY + size + 24
+	// Elapsed ticks, rather than an idle spinner. Long stopwatch values fit
+	// without changing the surrounding layout.
+	clockSize := float32(62)
+	if len(clock) > 6 {
+		clockSize = min(float32(50), (w-48)/(float32(len(clock))*.62))
+	}
+	centeredWeight60(clock, x+18, y+114, w-36, 84, clockSize, t.text, 600)
+	centered60(subtitle, x+20, y+198, w-40, 22, 13, t.secondary, 400)
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+28), s.Top(y+239), s.Width(w-56), s.Height(32)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+		for i := 0; i <= 60; i++ {
+			height, ink := float32(9), t.control
+			if i%5 == 0 {
+				height, ink = 20, t.muted
+			}
+			if float64(i) < fraction*60 {
+				height, ink = 24, t.blue
+			}
+			pc.Fill(ui.Rect{X: r.X + float32(i)*(r.W-2)/60, Y: r.Y + (32-height)/2, W: 2, H: height}, Col(ink), 1)
+		}
+	})
+	barY := y + 298
 	switch focusUI.mode {
 	case 0:
 		presets := []int{15, 25, 45}
@@ -195,13 +207,13 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 		})
 	}
 
-	infoY := y + h - 168
+	infoY := y + h - 206
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(infoY), s.Width(w-40), s.Height(54), s.Radius(10), s.Background(Col(t.inset))).IgnoreInput(true)
 	label60("当前任务", x+34, infoY+8, 12, t.muted, 400, w-68)
 	if hasTask {
 		label60(task.Title, x+34, infoY+27, 13, t.text, 500, w-68)
 	} else {
-		label60("在右侧点击选择待办，关联本次专注", x+34, infoY+27, 13, t.secondary, 400, w-68)
+		label60("选择一条待办，关联本次专注", x+34, infoY+27, 13, t.secondary, 400, w-68)
 	}
 
 	modeOf := func(m string) int {
@@ -219,7 +231,7 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 		}
 	}
 	replacingPaused := hasTimer && !timer.Running && modeOf(timer.Mode) != focusUI.mode
-	btnY := y + h - 106
+	btnY := y + h - 136
 	primary := []string{"开始专注", "开始倒计时", "开始秒表", "开始流程"}[focusUI.mode]
 	action := "start"
 	if hasTimer && !replacingPaused {
@@ -236,7 +248,7 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 		}
 	}
 	mainW := w - 40 - 88 - 12
-	Button60(t, primary, x+20, btnY, mainW, 40, primary, "", 0, true, func() {
+	Button60(t, primary, x+20, btnY, mainW, 44, primary, "", 0, true, func() {
 		if !hasTimer || replacingPaused {
 			if replacingPaused {
 				a.timerAction(timer.ID, "delete")
@@ -277,13 +289,14 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 		}
 		a.timerAction(timer.ID, action)
 	})
-	Button60(t, "结束", x+w-20-88, btnY, 88, 40, "结束", "", 1, hasTimer, func() {
+	Button60(t, "结束", x+w-20-88, btnY, 88, 44, "结束", "", 1, hasTimer, func() {
 		if !hasTimer {
 			return
 		}
 		a.timerAction(timer.ID, "delete")
 	})
-	a.focusStatsCard60(t, x+20, y+h-56, w-40, 36)
+	rule60(t, x+20, y+h-74, w-40)
+	a.focusStatsCard60(t, x+20, y+h-60, w-40, 42)
 }
 
 func (a *App) focusStatsCard60(t *tokens60, x, y, w, h float32) {
@@ -339,17 +352,19 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, maxH float32) float32 {
 	}
 	h := maxH
 
-	card60(t, x, y, w, h, 14)
-	heading60("待办清单", x+20, y+18, 15, t.text, 110)
+	card60(t, x, y, w, h, 0)
+	heading60("待办清单", x+20, y+16, 18, t.text, 110)
 	labels := []string{fmt.Sprintf("今日 %d", totalToday), "计划", "已完成"}
-	segW := float32(204)
-	segmented60(t, labels, x+w-20-segW, y+14, segW, 32, a.todoFilter60, func(i int) {
-		a.todoFilter60 = i
-		a.focusView60 = 0
-	})
-
-	inputY := y + 58
-	field := ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(inputY), s.Width(w-40), s.Height(40), s.Radius(10), s.Background(Col(t.inset)))
+	rule60(t, x+20, y+86, w-40)
+	for i, label := range labels {
+		i := i
+		tabItem60(t, fmt.Sprintf("todo-filter-%d", i), label, label, x+16+float32(i)*86, y+48, 84, 38, a.todoFilter60 == i, func() {
+			a.todoFilter60 = i
+			a.focusView60 = 0
+		})
+	}
+	inputY := y + 104
+	field := ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(inputY), s.Width(w-116), s.Height(40), s.Radius(10), s.BorderWidth(1), s.BorderColor(Col(t.border)), s.Background(Col(t.inset)))
 	field.Children(func() {
 		icon60("plus", 14, 12, 16, t.blue)
 		draftSig := ui.NewSignal(a.todoDraft60)
@@ -359,10 +374,15 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, maxH float32) float32 {
 			OnSubmit(func() {
 				a.sendFocusTodo60(date)
 			})
-		input.Style(s.Position(s.Absolute), s.Left(36), s.Top(11), s.Width(w-64), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
+		input.Style(s.Position(s.Absolute), s.Left(36), s.Top(11), s.Width(w-164), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
 			Label("添加新待办")
 	})
 
+	Button60(t, "todo-submit", x+w-86, inputY, 66, 40, "添加", "", ButtonKindPrimary, true, func() {
+		if strings.TrimSpace(a.todoDraft60) != "" {
+			a.sendFocusTodo60(date)
+		}
+	})
 	listTop := inputY + 52
 	listBottom := y + h - 46
 	listH := listBottom - listTop
@@ -372,8 +392,9 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, maxH float32) float32 {
 		scroller.Children(func() {
 			cursor := float32(0)
 			if !hasItems {
-				label60("这里还是空的", 10, 12, 14, t.text, 600, w-44)
-				label60("写下一件想完成的事。", 10, 38, 12, t.secondary, 400, w-44)
+				icon60("timer", (w-24)/2-14, 58, 28, t.muted).IgnoreInput(true)
+				centered60("这里还是空的", 0, 100, w-24, 26, 16, t.text, 600)
+				centered60("写下一件想完成的事。", 0, 132, w-24, 20, 13, t.secondary, 400)
 				cursor = 72
 			} else {
 				for _, group := range groups {

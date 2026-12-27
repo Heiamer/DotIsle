@@ -33,19 +33,34 @@ func SectionHeader60(t *tokens60, title, subtitle string, x, y, w float32) float
 	return nextY
 }
 
-// Badge60 renders a semantic status pill strictly driven by Palette60.StatusTone
-// and returns the pill width so callers can chain badges horizontally.
+// tabItem60 精密无背景水平下划线 Tab：文字清晰分阶，底部 2px 暖琥珀金指示条紧贴底部分割线。
+func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selected bool, click func()) {
+	item := ui.ButtonBase().Key(key).Label(label).AccessSelected(selected).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+		s.Radius(themes.RadiusTag60), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
+		s.Pressed(s.Background(Col(t.rowActive))))
+	item.OnClick(wrapClick(click))
+	item.Children(func() {
+		weight, ink := 400, t.secondary
+		if selected {
+			weight, ink = 600, t.text
+			ui.Box().Style(s.Position(s.Absolute), s.Left(6), s.Top(h-2), s.Width(w-12),
+				s.Height(2), s.Radius(1), s.Background(Col(t.blue))).IgnoreInput(true)
+		}
+		centered60(text, 0, 0, w, h-2, 13, ink, weight).IgnoreInput(true)
+	})
+}
+
+// Badge60 渲染低饱和发丝细框语义状态徽章，返回徽章宽度便于水平排布。
 func Badge60(t *tokens60, tone themes.StatusTone60, text string, x, y float32) float32 {
 	colors := t.spec.StatusTone(tone)
-	w := textWidth60(text, themes.TypeBadge60.Size) + themes.SpaceMD60*2
-	if w < 44 {
-		w = 44
+	w := textWidth60(text, themes.TypeBadge60.Size) + themes.SpaceMD60*1.8
+	if w < 42 {
+		w = 42
 	}
-	h := float32(22)
-	pill := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusTag60), s.Background(Col(colors.Background))).IgnoreInput(true)
-	if t.highContrast {
-		pill.Style(s.BorderWidth(1), s.BorderColor(Col(colors.Border)))
-	}
+	h := float32(21)
+	pill := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusTag60), s.Background(Col(colors.Background)), s.BorderWidth(1), s.BorderColor(Col(colors.Border))).IgnoreInput(true)
 	pill.Children(func() {
 		centered60(text, 0, 0, w, h, themes.TypeBadge60.Size, colors.Foreground, themes.TypeBadge60.Weight)
 	})

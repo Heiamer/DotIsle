@@ -2,6 +2,7 @@ package ui
 
 import (
 	"dotisle/settings/island"
+	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -10,13 +11,19 @@ const extensionFooterHeight = float32(67)
 
 func (a *App) extensionFooter(t *tokens60, x, y, w float32) {
 	rule60(t, x, y, w)
+	const h = themes.ControlHMD60
+	top := y + (extensionFooterHeight-h)/2
 	if len(a.plugins()) == 0 {
-		label60("选择包含 manifest.json 的插件文件夹", x, y+23, 12, t.secondary, 400, w-150)
+		hint := "选择包含 manifest.json 的插件文件夹"
+		if !a.Connected {
+			hint = "请启动点屿主程序，连接后即可导入插件。"
+		}
+		label60(hint, x, y+(extensionFooterHeight-themes.TypeCaption60.LineHeight)/2, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-146).Style(s.Overflow(s.Clip)).Tooltip(hint)
 	} else {
-		Button60(t, "插件视图", x, y+13, 110, 38, "插件视图", "", 2, true, func() { a.navigate(PagePlugins) })
+		Button60(t, "插件视图", x, top, 110, h, "插件视图", "", ButtonKindSecondary, true, func() { a.navigate(PagePlugins) })
 	}
-	Button60(t, "导入插件", x+w-128, y+13, 128, 38, "导入插件", "plus", 0,
-		a.Connected && !a.pluginImporting, a.choosePluginFolder)
+	label := pluginChoice(a.pluginImporting, "正在导入", "导入插件")
+	Button60(t, "导入插件", x+w-128, top, 128, h, label, "plus", ButtonKindPrimary, a.Connected && !a.pluginImporting, a.choosePluginFolder)
 }
 
 func (a *App) choosePluginFolder() {
@@ -41,48 +48,49 @@ func (a *App) choosePluginFolder() {
 }
 
 func (a *App) extensionPluginRows(t *tokens60, x, y, w float32) float32 {
+	y += themes.CardGap60
 	if problem := stateString(a.State, "", "pluginError"); problem != "" {
-		label60(problem, x, y+16, 12, t.red, 500, w)
-		y += 32
+		y = StatusBanner60(t, themes.ToneWarning, "", "请检查插件目录和清单后重试。", "", x, y, w, "", nil)
+		label60(problem, x, y+4, themes.TypeCaption60.Size, t.red, 500, w).Style(s.Overflow(s.Clip)).Tooltip(problem)
+		y += themes.ControlHSM60
 	}
 	entries := a.plugins()
 	if len(entries) == 0 {
-		return a.pluginCardsSection60(t, x, y+16, w)
+		return a.pluginCardsSection60(t, x, y, w)
 	}
-	y += 18
-	heading60("已导入插件", x, y, 14, t.text, w)
-	y += 28
-	const rowHeight = float32(68)
-	height := rowHeight * float32(len(entries))
-	card60(t, x, y, w, height, 16)
-	for index, entry := range entries {
+	y = SectionHeader60(t, "已导入插件", "", x, y, w)
+	const pad, rowH = themes.CardPad60, themes.RowHeight56
+	height := rowH * float32(len(entries))
+	card60(t, x, y, w, height, themes.RadiusCard60)
+	available := a.Connected && !a.pluginImporting
+	for i, entry := range entries {
 		id := stateString(entry, "", "id")
 		name := stateString(entry, id, "name")
 		enabled := entry["enabled"] == true
-		rowY := y + rowHeight*float32(index)
-		if index > 0 {
-			rule60(t, x+48, rowY, w-64)
+		rowY := y + rowH*float32(i)
+		textX, textW := x+pad+34, w-2*pad-34-132
+		if i > 0 {
+			rule60(t, textX, rowY, w-2*pad-34)
 		}
-		pluginGlyph(x+14, rowY+20, 26, t.blue, t.rowActive)
-		label60(name, x+48, rowY+12, 14, t.text, 600, w-186)
+		pluginGlyph(x+pad, rowY+(rowH-24)/2, 24, t.blue, t.rowActive)
+		label60(name, textX, rowY+7, themes.TypeBodyStrong60.Size, t.text, themes.TypeBodyStrong60.Weight, textW).Style(s.Overflow(s.Clip)).Tooltip(name)
 		detail := stateString(entry, id, "description")
 		if detail == "" {
 			detail = id
 		}
 		ink := t.secondary
 		if problem := stateString(entry, "", "error"); problem != "" {
-			detail, ink = problem, t.red
+			detail, ink = "检查插件文件后重试 · "+problem, t.red
 		}
-		label60(detail, x+48, rowY+34, 12, ink, 400, w-186)
-		available := a.Connected || a.onCommand != nil
-		Button60(t, "移除插件 "+id, x+w-128, rowY+18, 62, 32, "移除", "", 2, available, func() {
-			a.command("pluginRemove", map[string]any{"id": id})
-		}).Label("移除插件 " + name)
-		toggle60(t, x+w-56, rowY+22, enabled, func() {
-			a.command("pluginEnable", map[string]any{"id": id, "enabled": !enabled})
+		label60(detail, textX, rowY+28, themes.TypeCaption60.Size, ink, themes.TypeCaption60.Weight, textW).Style(s.Overflow(s.Clip)).Tooltip(detail)
+		Button60(t, "移除插件 "+id, x+w-pad-118, rowY+(rowH-themes.ControlHSM60)/2, 62, themes.ControlHSM60, "移除", "", ButtonKindText, available, func() { a.command("pluginRemove", map[string]any{"id": id}) }).Label("移除插件 " + name)
+		toggle60(t, x+w-pad-40, rowY+(rowH-24)/2, enabled, func() {
+			if available {
+				a.command("pluginEnable", map[string]any{"id": id, "enabled": !enabled})
+			}
 		}).Label(name + " · " + pluginChoice(enabled, "已启用", "已停用")).Disabled(!available)
 	}
-	return a.pluginCardsSection60(t, x, y+height+18, w)
+	return a.pluginCardsSection60(t, x, y+height+themes.CardGap60, w)
 }
 
 // The three tabs around the tile suggest a module that snaps onto the host.

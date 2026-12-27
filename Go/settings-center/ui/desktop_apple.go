@@ -14,14 +14,233 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// appleWidgetsGallery 100% 全幅双栏小组件工作室：
+// 左区（主画廊）：精简 16 款分类下划线 Tab + 紧凑搜索 + 2/3 列深空预览画廊 + 已摆放组件轨；
+// 右区（316px 固定属性检查器，1px 竖线分割）：五档材质竖排精密列表 + 尺寸/透明度/光学设置 + 添加按钮。
 func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
-	Label("桌面组件库", x, y, 18, s.OnSurface, true, w)
-	Label("选择外观和组件，添加后可在桌面右键调整大小。", x, y+34, 12, s.OnSurfaceVariant, false, w)
-	y += 76
-	y = a.widgetLibraryPanel(p, x, y, w) + 22
-	y = a.widgetMaterialShowcase(p, x, y, w) + 30
+	t := theme60(p)
+	split := w >= 920
+	var leftW, rightX, rightW float32
+	if split {
+		rightW = 316
+		leftW = w - rightW
+		rightX = x + leftW
+	} else {
+		leftW = w
+		rightX = x
+		rightW = w
+	}
 
+	// 非双栏窄宽兼容单列模式（保障独立 widgetLibraryPanel/appleWidgetsGallery 窄宽度测试）
+	if !split {
+		y = a.widgetLibraryPanel(p, x+16, y+10, w-32) + 14
+		y = a.widgetMaterialShowcase(p, x+16, y, w-32) + 14
+		y = a.widgetGlassConfigPanel(p, x+16, y, w-32) + 14
+		return a.appleWidgetsGridSection(p, s, &t, x+16, y, w-32)
+	}
+
+	// -------- 左区：顶部标题与水平下划线分类 Tab + 紧凑搜索框 + 深空精品组件网格 --------
+	lx := x + 20
+	lw := leftW - 40
+	ly := y + 14
+
+	heading60("桌面组件库", lx, ly+2, 18, t.text, 160)
+	searchW := float32(212)
+	searchX := lx + lw - searchW
+	ui.Box().Style(style.Position(style.Absolute), style.Left(searchX), style.Top(ly), style.Width(searchW), style.Height(30), style.Radius(themes.RadiusControl60), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Background(Col(t.inset))).IgnoreInput(true)
+	icon60("search", searchX+9, ly+7, 15, t.muted).IgnoreInput(true)
+	libState := a.widgetLibraryState()
+	querySig := ui.NewSignal(libState.query)
+	ui.Effect(func() {
+		if v := querySig.Get(); v != libState.query {
+			libState.query = v
+			a.Refresh()
+		}
+	})
+	ui.TextInputBase(querySig).
+		Placeholder("搜索组件名称或键…").Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+6), style.Width(searchW-38), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+		Label("搜索组件").FocusRing(false)
+
+	ly += 38
+	rule60(&t, x, ly+34, leftW)
+	categories := []struct{ key, label string }{
+		{"全部", fmt.Sprintf("全部 (%d)", len(widgetKindLabels))},
+		{"效率与日程", "效率与日程"},
+		{"音乐与桌搭", "音乐与桌搭"},
+		{"硬件与性能", "硬件与性能"},
+	}
+	cx := lx
+	for _, cat := range categories {
+		cat := cat
+		cw := max(float32(72), textWidth60(cat.label, 13)+24)
+		tabItem60(&t, "wl-cat-"+cat.key, "wl-cat-"+cat.key, cat.label, cx, ly, cw, 34,
+			a.widgetLibraryCategory() == cat.key, func() { a.setWidgetLibraryValue("_category", cat.key) })
+		cx += cw + 4
+	}
+	ly += 48
+	leftEnd := a.appleWidgetsGridSection(p, s, &t, lx, ly, lw)
+
+	// -------- 右区：316px 固定属性与材质检查器（1px 竖线分割） --------
+	rx := rightX + 18
+	rw := rightW - 36
+	ry := y + 16
+	entries := a.widgetLibraryEntries()
+	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
+	selectedLabel := "未选择组件"
+	if hasSelection {
+		selectedLabel = "已选：" + widgetKindLabel(selectedKind)
+	}
+	heading60(selectedLabel, rx, ry, 14.5, t.text, rw)
+	label60("在左侧点击任意组件预览即可选中", rx, ry+22, 12, t.muted, 400, rw)
+	ry += 48
+	Button60(&t, "wl-add", rx, ry, rw, 32, "+ 添加到桌面", "", ButtonKindPrimary, a.widgetLibraryCanAdd(hasSelection), func() {
+		kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
+		if !ok {
+			return
+		}
+		a.command("widgetAdd", map[string]any{
+			"kind": kind, "size": resolvedWidgetSize(kind, a.widgetLibrarySize()), "style": "original",
+			"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
+		})
+	}).Key("wl-add").Label("wl-add")
+	ry += 44
+	rule60(&t, rightX, ry, rightW)
+	ry += 14
+
+	// 五档光学材质 2 列紧凑网格（3 行共 114px，给检查器底部留足 180px+ 从容呼吸空白）
+	heading60("五档光学材质对比", rx, ry, 13, t.text, rw)
+	ry += 24
+	matSwatches := map[string]uint32{
+		"liquidGlass": 0x4A5568,
+		"monetFrost":  0x636B88,
+		"colorCard":   0x1E3A6E,
+		"solidDark":   0x161619,
+		"solidLight":  0xEDEDF0,
+	}
+	const matGap float32 = 8
+	matW := (rw - matGap) / 2
+	for i, mat := range widgetMaterials {
+		mat := mat
+		col, row := i%2, i/2
+		mx := rx + float32(col)*(matW+matGap)
+		my := ry + float32(row)*38
+		mw := matW
+		if i == len(widgetMaterials)-1 && len(widgetMaterials)%2 == 1 {
+			mw = rw
+		}
+		on := a.widgetLibraryMaterial() == mat.key
+		btn := ui.ButtonBase().Key("wl-showcase-"+mat.key).Style(
+			style.Position(style.Absolute), style.Left(mx), style.Top(my), style.Width(mw), style.Height(32),
+			style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
+			style.Background(Col(boolColor(on, t.inset, t.surface))),
+			style.BorderWidth(1), style.BorderColor(Col(boolColor(on, t.blue, t.border))),
+			style.Hover(style.Background(Col(t.inset))),
+		).Label("切换材质 " + mat.label).AccessSelected(on)
+		btn.OnClick(func() { a.setWidgetLibraryValue("_material", mat.key) })
+		btn.Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(16), style.Height(16), style.Radius(4), style.Background(Col(matSwatches[mat.key])), style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.22))).IgnoreInput(true)
+			label60(mat.label, 30, 7, 12, boolColor(on, t.text, t.secondary), boolWeight(on, 600, 400), mw-36).IgnoreInput(true)
+		})
+	}
+	ry += float32((len(widgetMaterials)+1)/2)*38 + 4
+
+	ry += 6
+	rule60(&t, rightX, ry, rightW)
+	ry += 14
+
+	// 组件尺寸 3 格紧凑选择
+	heading60("组件尺寸", rx, ry, 13, t.text, rw)
+	ry += 24
+	count := widgetSizeOptions(selectedKind)
+	szW := (rw - float32(count-1)*8) / float32(count)
+	for i, sz := range widgetSizes[:count] {
+		sz := sz
+		selected := resolvedWidgetSize(selectedKind, a.widgetLibrarySize()) == sz.key
+		bx := rx + float32(i)*(szW+8)
+		btn := ui.ButtonBase().Key("wl-size-"+sz.key).Style(
+			style.Position(style.Absolute), style.Left(bx), style.Top(ry), style.Width(szW), style.Height(34),
+			style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
+			style.Background(Col(boolColor(selected, t.inset, t.surface))),
+			style.BorderWidth(1), style.BorderColor(Col(boolColor(selected, t.blue, t.border))),
+		).Label(sz.label + " " + widgetSizeGrid(sz.key)).AccessSelected(selected)
+		btn.OnClick(func() {
+			a.setWidgetLibraryValue("_defaultSize", sz.key)
+			a.setWidgetLibraryValue("_sizeOverride", "1")
+		})
+		btn.Children(func() {
+			centered60(sz.label+" "+widgetSizeGrid(sz.key), 0, 0, szW, 34, 12, boolColor(selected, t.text, t.secondary), boolWeight(selected, 600, 400)).IgnoreInput(true)
+		})
+	}
+	ry += 46
+
+	// 透明度精密细轨滑块
+	opacity := a.widgetLibraryOpacity()
+	heading60(fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rx, ry, 13, t.text, rw)
+	ry += 24
+	Slider(p, "WidgetLibraryOpacity", rx, ry, rw-42, 24,
+		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
+			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(fraction)))
+		})
+	rightLabel60(fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rx+rw-38, ry+4, 38, 12, t.secondary, false)
+	ry += 38
+
+	rule60(&t, rightX, ry, rightW)
+	ry += 14
+
+	// 光学玻璃、圆角与桌面网格精调摘要/展开
+	cfg := a.widgetGlassSettings()
+	mode, _ := cfg["backdropMode"].(string)
+	isLive := mode == "live"
+	heading60("光学玻璃与桌面网格", rx, ry, 13, t.text, rw-72)
+	Button60(&t, "wg-reset-side", rx+rw-68, ry-3, 68, 24, "恢复默认", "", 2, true, func() {
+		a.updateWidgetGlass(map[string]any{
+			"backdropMode": "wallpaper", "refraction": 0.65, "dispersion": 0.35,
+			"blur": 0.55, "saturation": 1.35, "specularAngle": 135.0,
+			"borderEnabled": true, "tintStrength": 0.32, "pauseOnOccluded": true,
+			"liveCaptureFps": 30.0, "cornerPreset": "medium",
+			"marginLeft": 16.0, "marginTop": 16.0, "marginRight": 16.0, "marginBottom": 16.0,
+		})
+	})
+	ry += 28
+	modeIdx := 0
+	if isLive {
+		modeIdx = 1
+	}
+	segmented60(&t, []string{"壁纸直读", "实时背后窗口"}, rx, ry, rw, 28, modeIdx, func(i int) {
+		m := "wallpaper"
+		if i == 1 {
+			m = "live"
+		}
+		a.updateWidgetGlass(map[string]any{"backdropMode": m})
+	})
+	ry += 38
+	cpKey, _ := cfg["cornerPreset"].(string)
+	cpIdx := 1
+	if cpKey == "small" {
+		cpIdx = 0
+	} else if cpKey == "large" {
+		cpIdx = 2
+	}
+	segmented60(&t, []string{"小圆角", "中圆角", "大圆角"}, rx, ry, rw, 28, cpIdx, func(i int) {
+		a.updateWidgetGlass(map[string]any{"cornerPreset": []string{"small", "medium", "large"}[i]})
+	})
+	ry += 40
+	rightEnd := ry + 16
+
+	totalH := max(leftEnd, rightEnd)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(rightX), style.Top(y), style.Width(1), style.Height(max(float32(clipH), totalH-y)), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+	return totalH
+}
+
+func boolWeight(cond bool, a, b int) int {
+	if cond {
+		return a
+	}
+	return b
+}
+
+func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60, x, y, w float32) float32 {
 	entries := a.widgetLibraryEntries()
 	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
 	cardCount := len(entries)
@@ -30,22 +249,24 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			cardCount++
 		}
 	}
-	title := "选择组件 · " + itoa(cardCount)
+	title := "选择组件 · " + itoa(len(entries)) + " 款精选"
 	if hasSelection {
 		title += " · 已选 " + widgetKindLabel(selectedKind)
 	}
-	Label(title, x, y, 16, s.OnSurface, true, w)
+	heading60(title, x, y, 14, t.text, w)
 	columns := 2
-	if w < 852 {
+	if w >= 820 {
+		columns = 3
+	} else if w < 520 {
 		columns = 1
 	}
-	cw := desktop.Grid{Width: w, Gap: 20, Columns: uint32(columns)}.Resolve().Width
-	cardH := float32(266)
-	t := theme60(p)
+	const gap float32 = 14
+	cw := desktop.Grid{Width: w, Gap: gap, Columns: uint32(columns)}.Resolve().Width
+	cardH := float32(236)
 	accent := t.blue
-	stageColor := uint32(0xF5F5F7)
+	stageColor := uint32(0xEAEAEF)
 	if p.Dark {
-		stageColor = 0x161618
+		stageColor = 0x111114
 	}
 	if p.HighContrast {
 		stageColor = t.inset
@@ -85,7 +306,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			cards = append(cards, galleryCard{widgetLibraryEntry{"clock", "时钟"}, "medium"})
 		}
 		for i, entry := range cards {
-			xx, yy := x+float32(i%columns)*(cw+20), y+float32(i/columns)*(cardH+20)
+			xx, yy := x+float32(i%columns)*(cw+gap), y+float32(i/columns)*(cardH+gap)
 			viewH := float32(clipH)
 			if h := ui.Current().Size().Get().Height; h > viewH {
 				viewH = h
@@ -94,36 +315,27 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 				continue
 			}
 			selected := hasSelection && entry.kind == selectedKind && resolvedWidgetSize(entry.kind, a.widgetSizeOf(entry.kind)) == entry.size
-			cardBorder := AlphaCol(s.OnSurface, 0.1)
+			cardBorder := AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)
 			if p.HighContrast {
 				cardBorder = Col(t.border)
 			}
-			// TODO(mygo 1.0): .Left(xx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Top(yy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Width(cw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(Col(s.Container)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Border(cardBorder) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy), style.Width(cw), style.Height(cardH), style.Radius(18), style.Background(Col(s.Container)), style.BorderWidth(1), style.BorderColor(cardBorder)).IgnoreInput(true)
-			// The preview stage is the explicit selection target; it keeps native proportions.
+			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy), style.Width(cw), style.Height(cardH), style.Radius(themes.RadiusCard60), style.Background(Col(t.surface)), style.BorderWidth(1), style.BorderColor(cardBorder)).IgnoreInput(true)
 			size := entry.size
 			dims := widgetDims(size)
 			scale := float32(1)
-			if v := (cw - 48) / float32(dims[0]); v < scale {
+			if v := (cw - 40) / float32(dims[0]); v < scale {
 				scale = v
 			}
-			if v := float32(176) / float32(dims[1]); v < scale {
+			if v := float32(150) / float32(dims[1]); v < scale {
 				scale = v
 			}
-			// TODO(mygo 1.0): .Left(xx + 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Top(yy + 12) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Width(cw - 24) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			stage := ui.ButtonBase().Key("select-"+entry.kind+":"+size).Style(style.Position(style.Absolute), style.Left(xx+12), style.Top(yy+12), style.Width(cw-24), style.Height(184), style.Radius(14), style.Background(Col(stageColor)), style.Cursor(style.CursorPointer))
+			stage := ui.ButtonBase().Key("select-"+entry.kind+":"+size).Style(style.Position(style.Absolute), style.Left(xx+10), style.Top(yy+10), style.Width(cw-20), style.Height(158), style.Radius(themes.RadiusInset60), style.Background(Col(stageColor)), style.Cursor(style.CursorPointer))
 			if selected {
-				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-				stage.Style(style.BorderWidth(2), style.BorderColor(Col(accent)))
+				stage.Style(style.BorderWidth(1.5), style.BorderColor(Col(accent)))
 			} else if p.HighContrast {
-				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 				stage.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
+			} else {
+				stage.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)))
 			}
 			stage.OnClick(wrapClick(func() {
 				a.setWidgetLibrarySelection(entry.kind)
@@ -132,15 +344,14 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			}))
 			detail := fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1]))
 			stage.Children(func() {
-				if a.nativeWidgetPreview(entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {
+				if a.nativeWidgetPreview(entry.kind, size, (cw-20-float32(dims[0])*scale)/2, (158-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {
 					detail += " · 示例"
 				}
 			})
-			Label(entry.label, xx+16, yy+209, 13, s.OnSurface, true, cw-138)
-			Label(detail, xx+16, yy+231, 11, s.OnSurfaceVariant, false, cw-138)
-			// TODO(mygo 1.0): Button60 no longer takes a context: give the key to the element it makes with .Key
-			Button60(&t, "add-"+entry.kind+size+"Original",
-				xx+cw-116, yy+215, 100, 30, "添加到桌面", "", 0, a.widgetLibraryCanAdd(true), func() {
+			label60(entry.label, xx+12, yy+179, 13, t.text, 600, cw-124)
+			label60(detail, xx+12, yy+201, 12, t.muted, 400, cw-124)
+			Button60(t, "add-"+entry.kind+size+"Original",
+				xx+cw-104, yy+184, 94, 30, "添加到桌面", "", ButtonKindPrimary, a.widgetLibraryCanAdd(true), func() {
 					a.setWidgetLibrarySelection(entry.kind)
 					a.setWidgetSize(entry.kind, size)
 					a.command("widgetAdd", map[string]any{
@@ -149,35 +360,66 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 					})
 				})
 		}
-		y += float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
+		y += float32((len(cards)+columns-1)/columns)*(cardH+gap) + 12
 	}
 	if msg := stateString(a.State, "", "desktopWidgetError"); msg != "" {
 		Label(msg, x, y, 12, s.Error, false, w)
-		y += 36
+		y += 32
 	}
-	Label("已摆放组件 · "+itoa(a.widgetCount()), x, y, 18, s.OnSurface, true, w)
-	y += 48
+	heading60("已摆放组件 · "+itoa(a.widgetCount()), x, y, 15, t.text, w)
+	y += 34
 	return a.widgetRows(p, x, y, w)
 }
 
-// widgetPreviewMaterialPalette 返回组件库当前选定材质在炫彩壁纸舞台上的表面、边框与高可读文本配色。
-// 对外只提供纯黑曜石 / 纯白极简两档不透明材质。
+// widgetPreviewMaterialPalette 返回组件库当前选定材质在精密舞台上的纯净中性玻璃与实色配色（零绿雾/零紫雾）。
 func (a *App) widgetPreviewMaterialPalette(base *Palette) (style.Color, style.Color, themes.Scheme) {
 	mat := a.widgetLibraryMaterial()
 	scheme := base.Scheme
 	switch mat {
+	case "liquidGlass":
+		if base.Dark {
+			scheme.OnSurface = 0xEDEDF0
+			scheme.OnSurfaceVariant = 0xB4B4BE
+			scheme.High = 0x26262E
+			scheme.Primary = 0xE5B869
+			return AlphaCol(0x1E2028, 0.72), AlphaCol(0xFFFFFF, 0.24), scheme
+		}
+		scheme.OnSurface = 0x16161A
+		scheme.OnSurfaceVariant = 0x52525E
+		scheme.High = 0xE5E5EC
+		scheme.Primary = 0x9A630E
+		return AlphaCol(0xF8F8FA, 0.84), AlphaCol(0xFFFFFF, 0.78), scheme
+	case "monetFrost":
+		if base.Dark {
+			scheme.OnSurface = 0xEDEDF0
+			scheme.OnSurfaceVariant = 0xA8AAB8
+			scheme.High = 0x24262E
+			scheme.Primary = 0xA8B2E6
+			return AlphaCol(0x1B1D24, 0.82), AlphaCol(0xFFFFFF, 0.16), scheme
+		}
+		scheme.OnSurface = 0x1A1B22
+		scheme.OnSurfaceVariant = 0x555868
+		scheme.High = 0xE6E7EE
+		scheme.Primary = 0x4844B8
+		return AlphaCol(0xF1F2F6, 0.88), AlphaCol(0xFFFFFF, 0.68), scheme
+	case "colorCard":
+		scheme.OnSurface = 0xFFFFFF
+		scheme.OnSurfaceVariant = 0xD4E2F8
+		scheme.High = 0x2A5298
+		scheme.Primary = 0xE5B869
+		return Col(0x1E3A6E), AlphaCol(0xFFFFFF, 0.18), scheme
 	case "solidDark":
-		scheme.OnSurface = 0xDDDDDE
-		scheme.OnSurfaceVariant = 0x9A9A9B
-		scheme.High = 0x353637
-		scheme.Primary = 0x0091FF
-		return Col(0x1E1F20), AlphaCol(0xFFFFFF, 0.08), scheme
+		scheme.OnSurface = 0xEDEDF0
+		scheme.OnSurfaceVariant = 0x9A9AA6
+		scheme.High = 0x26262C
+		scheme.Primary = 0xE5B869
+		return Col(0x161619), AlphaCol(0xFFFFFF, 0.08), scheme
 	default: // solidLight
-		scheme.OnSurface = 0x262626
-		scheme.OnSurfaceVariant = 0x7F7F7F
-		scheme.High = 0xE5E5E5
-		scheme.Primary = 0x0091FF
-		return Col(0xFFFFFF), AlphaCol(0x000000, 0.10), scheme
+		scheme.OnSurface = 0x16161A
+		scheme.OnSurfaceVariant = 0x646472
+		scheme.High = 0xE8E8EE
+		scheme.Primary = 0x8E5A08
+		return Col(0xFFFFFF), AlphaCol(0x111114, 0.10), scheme
 	}
 }
 

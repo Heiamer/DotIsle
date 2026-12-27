@@ -9,8 +9,11 @@
 
 #ifdef _WIN32
 #include "renderer.h"
+#include "morph.h"
+#include "settings_merge.h"
 #include <objbase.h>
 #include <windows.h>
+#include <wincodec.h>
 #endif
 
 namespace wp = island::warp_pixel;
@@ -345,6 +348,400 @@ void testWarpOffscreenCardAndDockMatrix() {
     ++g_passed;
 }
 
+void testSoftRim() {
+    using namespace island;
+    Renderer renderer;
+    for (int variant : {0, 1, 2}) {
+        auto act = makeActivityForCard(variant == 1 ? Card::timer : Card::music, L"Top");
+        act->animation = false; // lock pulse for a reproducible upper bound
+        act->running = true;
+        act->timerGlow = act->musicGlow = act->updateGlow = false;
+        wp::PixelRegion focus{};
+        auto frame = makeFrameForMode(act, L"Top", focus);
+        frame.width = 250.f;
+        frame.height = 42.f;
+        frame.radius = 21.f;
+        const auto off = renderer.renderOffscreenWarp(frame, 192u);
+        act->musicGlow = variant == 0;
+        act->timerGlow = variant == 1;
+        act->updateGlow = variant == 2;
+        const auto on = renderer.renderOffscreenWarp(frame, 192u);
+        int peak = 0, reach = 0, chroma = 0;
+        const int bottom = int(2*(frame.posY+frame.height));
+        for (int d = 0; d < 26; ++d) {
+            const auto p = ((bottom+d)*on.width+on.width/2)*4;
+            CHECK(p+3 < on.bgra.size());
+            int delta = int(on.bgra[p+3])-int(off.bgra[p+3]);
+            peak = std::max(peak, delta);
+            if (delta > 0) reach = d+1;
+            if (delta > 0) chroma = std::max(chroma, std::abs(int(on.bgra[p])-int(on.bgra[p+2])));
+        }
+        std::printf("rim %d: max alpha delta=%d/255, reach=%.1f DIP, blue-red=%d\n", variant, peak, reach*.5, chroma);
+        CHECK(peak > 0 && peak <= 66);
+        CHECK(reach > 0 && reach <= 11);
+        if (variant == 2) CHECK(chroma < 16);
+    }
+    ++g_passed;
+}
+
+void testWordMotion() {
+    using namespace island;
+    using Mode = Activity::WordMotion;
+    Renderer renderer;
+    for (bool compact : {true,false}) {
+        wp::PixelRegion focus{};
+        auto act = makeActivityForCard(Card::music,L"Top");
+        act->animation = true;
+        act->persistent.reducedMotion = false;
+        act->wordHighlight = false;
+        act->primary = L"山海之间有一座岛";
+        act->secondary = L"晚霞";
+        auto before = makeFrameForMode(act,L"Top",focus);
+        if (compact) { before.width=278.f; before.height=42.f; before.radius=21.f; }
+        auto timed = [&](unsigned i) {
+            auto data = std::make_shared<Playback>(*before.live);
+            data->wordStart = i;
+            data->wordEnd = i+1;
+            data->wordDuration = .48;
+            return data;
+        };
+        before.live = timed(2);
+        auto after = before;
+        after.live = timed(3);
+        auto sample = [&](float fraction, float when=1.51f) {
+            after.wordFraction = fraction;
+            const auto b = renderer.renderLyricTransitionWarp(before,after,when,144,1.3f);
+            const auto box = scaleFocusRegion({uint32_t((canvasWidth-before.width)/2+78),uint32_t(top),
+                145u,compact ? 42u : 60u},144,b.width,b.height);
+            std::vector<uint8_t> out;
+            for (auto y=box.y; y<box.y+box.height; ++y) {
+                const auto p = (y*b.width+box.x)*4;
+                out.insert(out.end(),b.bgra.begin()+p,b.bgra.begin()+p+box.width*4);
+            }
+            return out;
+        };
+        const auto still = sample(.34f);
+        CHECK(still == sample(.77f));
+        std::vector<std::vector<uint8_t>> seen;
+        for (auto mode : {Mode::Bounce,Mode::Wave,Mode::Pop,Mode::Flip,Mode::Swing,Mode::Glow,Mode::Stretch,Mode::Kick,Mode::Tilt,Mode::Squeeze,Mode::Drop,Mode::Shake}) {
+            act->wordMotion = mode;
+            auto mid = sample(.34f);
+            CHECK(mid != still);
+            CHECK(mid != sample(.83f));
+            for (const auto& other : seen) CHECK(mid!=other);
+            seen.push_back(mid);
+            CHECK(sample(1.f)==still);
+            act->persistent.reducedMotion = true;
+            CHECK(sample(.34f)==still);
+            act->persistent.reducedMotion = false;
+        }
+        for (auto mode:{Mode::Typewriter,Mode::JumpIn,Mode::WipeIn,Mode::FadeIn}) {
+            act->wordMotion=mode;
+            const auto mid=sample(.24f);
+            CHECK(mid!=still);
+            for (const auto& distinct:seen) CHECK(mid!=distinct);
+            seen.push_back(mid);
+            if (mode==Mode::Typewriter) {
+                after.live=timed(5);
+                CHECK(sample(.24f)!=mid);
+                CHECK(sample(.83f)==sample(.24f));
+                after.live=timed(3);
+            } else CHECK(mid!=sample(.83f));
+            act->persistent.reducedMotion=true;
+            CHECK(sample(.34f)==still);
+            act->persistent.reducedMotion=false;
+        }
+        act->wordMotion = Mode::None;
+        act->lyricEmoji = true;
+        CHECK(sample(.34f)!=still);
+        CHECK(sample(.34f,2.1f)==still);
+        after.live=before.live;
+        CHECK(sample(.34f)==still);
+        act->lyricEmoji = false;
+        act->wordMotion = Mode::Bounce;
+        after.live=std::make_shared<Playback>(*makeFrameForMode(act,L"Top",focus).live);
+        CHECK(sample(.34f)==still);
+        std::printf("same-line %s: %zu distinct glyph motions; word-triggered emoji and untimed fallback passed\n", compact?"compact":"expanded",seen.size());
+    }
+    ++g_passed;
+}
+
+void testLyricParticles() {
+    using namespace island;
+    Renderer renderer;
+    for (bool compact : {true, false}) {
+        wp::PixelRegion focus{};
+        auto act = makeActivityForCard(Card::music,L"Top");
+        act->animation = true;
+        act->persistent.reducedMotion = false;
+        act->primary = L"山海之间有一座岛";
+        act->secondary.clear();
+        auto before = makeFrameForMode(act,L"Top",focus);
+        if (compact) { before.width=278.f; before.height=42.f; before.radius=21.f; }
+        act->primary = L"暮色沿着海岸亮起";
+        auto after = before;
+        after.live = makeFrameForMode(act,L"Top",focus).live;
+        auto sample = [&](float seconds) {
+            auto buf = renderer.renderLyricTransitionWarp(before,after,seconds,192);
+            CHECK(buf.usingWarp);
+            const auto box = scaleFocusRegion({uint32_t((canvasWidth-before.width)/2+76),uint32_t(top),
+                compact ? 162u : 232u, compact ? 42u : 60u},192,buf.width,buf.height);
+            std::vector<uint8_t> region;
+            for (auto y=box.y; y<box.y+box.height; ++y) {
+                const auto offset = (y*buf.width+box.x)*4;
+                region.insert(region.end(),buf.bgra.begin()+offset,buf.bgra.begin()+offset+box.width*4);
+            }
+            return region;
+        };
+        const auto still = sample(.39f);
+        std::vector<std::vector<uint8_t>> seen;
+        for (auto flag : {&Activity::lyricEmoji, &Activity::lyricSnow, &Activity::lyricPetals, &Activity::lyricStars}) {
+            (*act).*flag = true;
+            const auto pixels = sample(.39f);
+            CHECK(act->lyricEmoji ? (pixels!=still && pixels!=sample(.61f)) : pixels==still);
+            if (act->lyricEmoji) seen.push_back(pixels);
+            if (act->lyricEmoji) {
+                size_t warm = 0;
+                for (size_t k=0;k+3<pixels.size();k+=4) {
+                    if (pixels[k+2]>pixels[k]+70 && pixels[k+2]>160 && pixels[k]!=still[k]) ++warm;
+                }
+                std::printf("emoji %s: %zu colored pixels\n",compact ? "compact" : "expanded",warm);
+                CHECK(warm > 30);
+                CHECK(sample(1.25f)==still);
+            }
+            (*act).*flag = false;
+        }
+        act->lyricEmoji = act->lyricSnow = act->lyricPetals = act->lyricStars = true;
+        const auto combined = sample(.39f);
+        CHECK(seen.size()==1 && combined==seen.front());
+        act->persistent.reducedMotion = true;
+        CHECK(sample(.39f)==still);
+        act->persistent.reducedMotion = false;
+        act->animation = false;
+        CHECK(sample(.39f)==still);
+        act->animation = true;
+        before.playing = after.playing = false;
+        const auto paused = sample(.39f);
+        act->lyricEmoji = act->lyricSnow = act->lyricPetals = act->lyricStars = false;
+        CHECK(sample(.39f)==paused);
+    }
+    // Same text, same phase and particle age; only the active glyph moves.
+    for (bool compact : {true,false}) {
+        wp::PixelRegion focus{};
+        auto act=makeActivityForCard(Card::music,L"Top");
+        act->animation=true;
+        act->persistent.reducedMotion=false;
+        act->wordHighlight=false;
+        act->primary=L"山海之间有一座岛";
+        act->secondary.clear();
+        auto before=makeFrameForMode(act,L"Top",focus);
+        if (compact) { before.width=278.f; before.height=42.f; before.radius=21.f; }
+        auto after=before;
+        auto sample=[&](unsigned index,float at=.46f) {
+            auto word=std::make_shared<Playback>(*before.live);
+            word->wordStart=index; word->wordEnd=index+1; word->wordDuration=.45;
+            after.live=word;
+            after.wordFraction=.28f;
+            return renderer.renderLyricTransitionWarp(before,after,at,144,.30f);
+        };
+        const auto base=sample(1);
+        for (auto flag:{&Activity::lyricSnow,&Activity::lyricPetals,&Activity::lyricStars}) {
+            (*act).*flag=true;
+            auto center=[&](const OffscreenPixelBuffer& image) {
+                size_t total=0,count=0;
+                const auto box=scaleFocusRegion({uint32_t((canvasWidth-before.width)/2+64),uint32_t(top),180u,compact?42u:60u},144,base.width,base.height);
+                for (auto y=box.y;y<box.y+box.height;++y) for (auto x=box.x;x<box.x+box.width;++x) {
+                    const size_t at=(size_t(y)*base.width+x)*4;
+                    if (std::abs(int(base.bgra[at])-int(image.bgra[at]))+std::abs(int(base.bgra[at+1])-int(image.bgra[at+1]))+
+                        std::abs(int(base.bgra[at+2])-int(image.bgra[at+2]))>30) { total+=x; ++count; }
+                }
+                CHECK(count>12);
+                return double(total)/double(count);
+            };
+            const auto x1=center(sample(1)),x2=center(sample(5));
+            CHECK(x2-x1>35.);
+            CHECK(sample(1,1.30f).bgra==base.bgra);
+            std::printf("%s particle anchor moved %.1f px on the same line\n",compact?"compact":"expanded",x2-x1);
+            (*act).*flag=false;
+        }
+    }
+    ++g_passed;
+}
+
+void testLongWordMotion() {
+    using namespace island;
+    wp::PixelRegion focus{};
+    auto act=makeActivityForCard(Card::music,L"Top");
+    act->animation=true;
+    act->wordHighlight=false;
+    act->primary=L"山海之间有一座岛晚灯沿着石阶一盏盏亮起风轻轻推开木窗";
+    act->secondary=L"窗外是归航的灯";
+    auto f=makeFrameForMode(act,L"Top",focus);
+    auto live=std::make_shared<Playback>(*f.live);
+    live->wordStart=22; live->wordEnd=23; live->wordDuration=.62;
+    f.live=live;
+    f.wordFraction=.38f;
+    Renderer renderer;
+    for (bool compact:{true,false}) {
+        const auto original=f;
+        if (compact) { f.width=242; f.height=42; f.radius=21; }
+        act->wordMotion=Activity::WordMotion::Bounce;
+        const auto still=renderer.renderLyricTransitionWarp(f,f,.41f,144).bgra;
+        f.wordFraction=.76f;
+        const auto moved=renderer.renderLyricTransitionWarp(f,f,.41f,144).bgra;
+        CHECK(moved!=still);
+        auto glyphs=[&] {
+            const auto b=renderer.renderLyricTransitionWarp(f,f,.41f,144);
+            const auto box=scaleFocusRegion({uint32_t((canvasWidth-f.width)/2+70),uint32_t(top+3),compact?111u:213u,compact?34u:38u},144,b.width,b.height);
+            std::vector<uint8_t> out;
+            for (auto y=box.y;y<box.y+box.height;++y) {
+                const auto p=(y*b.width+box.x)*4;
+                out.insert(out.end(),b.bgra.begin()+p,b.bgra.begin()+p+box.width*4);
+            }
+            return out;
+        };
+        act->wordMotion=Activity::WordMotion::Typewriter;
+        const auto revealed=glyphs();
+        f.playing=false;
+        CHECK(glyphs()==revealed);
+        f=original;
+    }
+    ++g_passed;
+}
+
+void testDockWordMotion() {
+    using namespace island;
+    Renderer renderer;
+    for (const auto* dock:{L"Side",L"Taskbar"}) for (bool latin:{false,true}) {
+        wp::PixelRegion focus{};
+        auto act=makeActivityForCard(Card::music,dock);
+        act->animation=true;
+        act->persistent.reducedMotion=false;
+        act->wordHighlight=false;
+        act->idleState.phase=idle::Phase::Playing;
+        act->primary=latin?L"Nascent rays":L"山海之间有一座岛";
+        act->secondary.clear();
+        auto before=makeFrameForMode(act,dock,focus);
+        before.sideExpanded=before.taskbarExpanded=false;
+        before.sideExpandMix=0;
+        if (before.sideDock) before.sideMorphBox=before.sideCapsule;
+        auto word=std::make_shared<Playback>(*before.live);
+        word->key=L"fixture-track";
+        before.live=word;
+        auto after=before;
+        auto timed=std::make_shared<Playback>(*word);
+        timed->wordStart=2; timed->wordEnd=3; timed->wordDuration=.61;
+        after.live=timed; after.wordFraction=.34f;
+        auto sample=[&] { return renderer.renderLyricTransitionWarp(before,after,.47f,144,.30f).bgra; };
+        const auto steady=sample();
+        act->wordMotion=Activity::WordMotion::Typewriter;
+        CHECK(sample()!=steady);
+        act->wordMotion=Activity::WordMotion::Bounce;
+        CHECK(sample()!=steady);
+        act->wordMotion=Activity::WordMotion::None;
+        act->lyricSnow=true;
+        CHECK(sample()!=steady);
+        act->persistent.reducedMotion=true;
+        CHECK(sample()==steady);
+        std::printf("compact %s %s: word and particle paths passed\n",before.sideDock?"side":"taskbar",latin?"Latin":"CJK");
+    }
+    ++g_passed;
+}
+
+void testLyricTransitions() {
+    using namespace island;
+    using Mode = Activity::LyricTransition;
+    Renderer renderer;
+    for (bool compact : {true, false}) {
+        auto act = makeActivityForCard(Card::music, L"Top");
+        act->animation = true;
+        act->persistent.reducedMotion = false;
+        act->primary = L"潮声越过山脊";
+        wp::PixelRegion focus{};
+        auto before = makeFrameForMode(act, L"Top", focus);
+        if (compact) {
+            before.width = 250.f;
+            before.height = 42.f;
+            before.radius = 21.f;
+        }
+        act->primary = L"夜色停在岛上";
+        auto after = before;
+        after.live = makeFrameForMode(act, L"Top", focus).live;
+        auto sample = [&](float sec) {
+            const auto buf = renderer.renderLyricTransitionWarp(before, after, sec, 144);
+            CHECK(buf.usingWarp);
+            const auto rect = scaleFocusRegion({static_cast<uint32_t>((canvasWidth-before.width)/2+76),
+                static_cast<uint32_t>(top+4), 136u, 35u}, 144, buf.width, buf.height);
+            std::vector<uint8_t> region;
+            for (auto y = rect.y; y < rect.y+rect.height; ++y) {
+                const auto offset = (y*buf.width+rect.x)*4;
+                region.insert(region.end(), buf.bgra.begin()+offset, buf.bgra.begin()+offset+rect.width*4);
+            }
+            return region;
+        };
+        const auto settled = sample(.6f);
+        std::vector<std::vector<uint8_t>> seen;
+        for (auto mode : {Mode::Slide, Mode::Scatter, Mode::Ink, Mode::Flip,
+                          Mode::Curtain, Mode::Wave, Mode::Zoom, Mode::Comet}) {
+            act->lyricTransition = mode;
+            const auto mid = sample(.176f);
+            CHECK(mid != sample(.072f));
+            CHECK(mid != settled);
+            for (const auto& other : seen) CHECK(mid != other);
+            seen.push_back(mid);
+            CHECK(sample(.55f) == settled);
+            act->persistent.reducedMotion = true;
+            CHECK(sample(.176f) == settled);
+            act->persistent.reducedMotion = false;
+        }
+        act->animation = false;
+        CHECK(sample(.176f) == settled);
+        std::printf("lyrics %s: %zu distinct midframes, matched settled and motion-off pixels\n", compact ? "compact" : "expanded", seen.size());
+    }
+    ++g_passed;
+}
+
+void testWarpMotionFrames() {
+    using namespace island;
+    Renderer renderer;
+    auto act = makeActivityForCard(Card::music, L"Top");
+    act->animation = settings_merge::computeIslandAnimationEnabled(true, false);
+    wp::PixelRegion focus{};
+    auto frame = makeFrameForMode(act, L"Top", focus);
+    const MorphRect capsule{(canvasWidth - 250.) / 2., top, 250., 42.};
+    const MorphRect expanded{(canvasWidth - 404.) / 2., top, 404., 168.};
+    for (bool opening : {true, false}) {
+        IslandMorph morph;
+        morph.transition(opening ? capsule : expanded, opening ? 21. : 28., 0., 0., opening ? 0. : 1.,
+                         opening ? MorphMode::Card : MorphMode::Normal, opening ? expanded : capsule,
+                         opening ? 28. : 21., 0., act->animation, 480.);
+        std::size_t previous = 0;
+        for (double t : {0., .032, .064, .096}) {
+            CHECK(morph.tick(t));
+            const auto p = morph.presentation(t, canvasWidth, canvasHeight);
+            frame.morphActive = p.active;
+            frame.width = static_cast<float>(p.rect.w);
+            frame.height = static_cast<float>(p.rect.h);
+            frame.radius = static_cast<float>(p.radius);
+            frame.posY = static_cast<float>(p.rect.y);
+            frame.cardMix = static_cast<float>(p.cardMix);
+            frame.classicAlpha = p.classicAlpha;
+            frame.cardAlpha = p.cardAlpha;
+            const auto pixels = renderer.renderOffscreenWarp(frame, 144u, canvasWidth, canvasHeight);
+            // Count solid pixels, not changes in artwork or animated text.
+            std::size_t area = 0;
+            for (std::size_t i = 3; i < pixels.bgra.size(); i += 4) {
+                if (pixels.bgra[i] >= 128) ++area;
+            }
+            std::printf("%s %.0fms area=%zu\n", opening ? "expand" : "collapse", t * 1000., area);
+            CHECK(area > 0);
+            if (previous) CHECK(opening ? area > previous : area < previous);
+            previous = area;
+        }
+    }
+    ++g_passed;
+}
+
 void testWarpOffscreenDpiMatrix() {
     const UINT dpis[] = {96u, 144u, 192u};
     const std::wstring dockModes[] = {L"Top", L"Side", L"Taskbar"};
@@ -397,6 +794,19 @@ void testRealHandleLeakRegression() {
             renderer.ResumeRendererWarp(hwnd, dpi, island::canvasWidth, island::canvasHeight);
             CHECK(renderer.active());
             CHECK(renderer.draw(frame));
+            // A preview with another line and different geometry must not
+            // start or replace a transition on the real window.
+            auto sample = frame;
+            auto music = std::make_shared<island::Playback>(*frame.live);
+            music->line = L"仅在预览中显示";
+            sample.live = music;
+            sample.width = 250.f;
+            sample.height = 42.f;
+            sample.radius = 21.f;
+            CHECK(!renderer.preview(sample, std::nullopt).empty());
+            CHECK(!renderer.lyricTransitionActive());
+            CHECK(renderer.draw(frame));
+            CHECK(!renderer.lyricTransitionActive());
             renderer.PauseRenderer();
             renderer.draw(frame);
             renderer.SuspendRenderer();
@@ -458,6 +868,282 @@ void testRealHandleLeakRegression() {
     ++g_passed;
 }
 
+void testDualPaneLiquidGlassMusicCard() {
+    auto act = makeActivityForCard(island::Card::music, L"Top");
+    act->islandMaterial = L"LightField";
+    act->classicMaterial = L"LightField";
+    act->translation = true;
+    act->wordHighlight = true;
+    act->seedColor = 0x5CA8FFu;
+    act->lyricColor = 0xFFFFFFu;
+
+    auto art = std::make_shared<island::Artwork>();
+    for (unsigned y = 0; y < island::Artwork::side; ++y) {
+        for (unsigned x = 0; x < island::Artwork::side; ++x) {
+            const float u = static_cast<float>(x) / static_cast<float>(island::Artwork::side);
+            const float v = static_cast<float>(y) / static_cast<float>(island::Artwork::side);
+            const float glow = std::exp(-((u - 0.35f) * (u - 0.35f) + (v - 0.35f) * (v - 0.35f)) * 5.0f);
+            const float wave = 0.5f + 0.5f * std::sin((u * 3.1f + v * 2.2f) * 3.14159f);
+            const uint8_t b = static_cast<uint8_t>(std::clamp((0.28f + 0.55f * (1.f - u) + 0.35f * glow) * 255.f, 0.f, 255.f));
+            const uint8_t g = static_cast<uint8_t>(std::clamp((0.16f + 0.38f * wave + 0.40f * glow) * 255.f, 0.f, 255.f));
+            const uint8_t r = static_cast<uint8_t>(std::clamp((0.36f + 0.52f * u + 0.25f * (1.f - v)) * 255.f, 0.f, 255.f));
+            const std::size_t idx = (static_cast<std::size_t>(y) * island::Artwork::side + x) * 4u;
+            art->pixels[idx + 0] = b;
+            art->pixels[idx + 1] = g;
+            art->pixels[idx + 2] = r;
+            art->pixels[idx + 3] = 255u;
+        }
+    }
+
+    island::Frame frame{};
+    frame.activity = act;
+    frame.playing = true;
+    frame.progress = 0.54f;
+    frame.duration = 432.f;
+    frame.age = 1.6f;
+    frame.width = island::MusicLayout::expandedWidth;
+    frame.height = island::MusicLayout::expandedHeight;
+    frame.radius = 28.f;
+    frame.posY = 24.f;
+    frame.pagerTotal = 5;
+    frame.pagerIndex = 0;
+
+    auto live = std::make_shared<island::Playback>();
+    live->key = L"demo-dual";
+    live->title = L"Faint Dream";
+    live->artist = L"初音ミク / Bernis";
+    live->prevLine = L"声が聞こえたその方角へと";
+    live->prevTranslation = L"向着听得见声音的方向";
+    live->line = L"虹に向かって、ずっと、ずっと…";
+    live->translation = L"向着彩虹、一直前进、一直…";
+    live->nextLine = L"(君に会いたい)";
+    live->nextTranslation = L"(好想遇见你)";
+    live->artwork = art;
+    live->playing = true;
+    live->ready = true;
+    live->canSeek = true;
+    live->duration = 432.0;
+    live->position = 230.0;
+    frame.live = live;
+
+    island::Renderer renderer;
+    const auto out = renderer.renderOffscreenWarp(frame, 144u, island::canvasWidth, island::canvasHeight);
+    CHECK(out.usingWarp);
+    CHECK(out.width == wp::expectedPhysicalPixels(island::canvasWidth, 144u));
+    CHECK(out.height == wp::expectedPhysicalPixels(island::canvasHeight, 144u));
+    const wp::PixelRegion focusPx{
+        wp::expectedPhysicalPixels((island::canvasWidth - frame.width) * 0.5f, 144u),
+        wp::expectedPhysicalPixels(frame.posY, 144u),
+        wp::expectedPhysicalPixels(frame.width, 144u),
+        wp::expectedPhysicalPixels(frame.height, 144u),
+    };
+    const auto res = wp::evaluateRenderedSurface(out.bgra, out.width, out.height, focusPx, 128u);
+    CHECK(res.nonBlank);
+    CHECK(res.hasOpaqueCore);
+    CHECK(res.hasColorDetail);
+    CHECK(res.cornersTransparent);
+
+    wchar_t capturePath[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_PATH", capturePath, ARRAYSIZE(capturePath)) > 0) {
+        // 将透明 BGRA 灵动岛实机像素合成在深空流体壁纸上，导出高清 PNG 供视觉核验
+        std::vector<uint8_t> comp(out.bgra.size(), 255u);
+        for (uint32_t y = 0; y < out.height; ++y) {
+            const float v = static_cast<float>(y) / static_cast<float>(std::max(1u, out.height - 1u));
+            for (uint32_t x = 0; x < out.width; ++x) {
+                const float u = static_cast<float>(x) / static_cast<float>(std::max(1u, out.width - 1u));
+                const float g1 = std::exp(-((u - 0.25f) * (u - 0.25f) * 5.0f + (v - 0.25f) * (v - 0.25f) * 3.0f));
+                const float g2 = std::exp(-((u - 0.78f) * (u - 0.78f) * 5.0f + (v - 0.72f) * (v - 0.72f) * 3.0f));
+                const float bgR = std::clamp(0.08f + 0.16f * g1 + 0.24f * g2, 0.f, 1.f) * 255.f;
+                const float bgG = std::clamp(0.11f + 0.22f * g1 + 0.17f * g2, 0.f, 1.f) * 255.f;
+                const float bgB = std::clamp(0.17f + 0.30f * g1 + 0.14f * g2, 0.f, 1.f) * 255.f;
+                const std::size_t idx = (static_cast<std::size_t>(y) * out.width + x) * 4u;
+                const float sa = static_cast<float>(out.bgra[idx + 3]) / 255.f;
+                // out.bgra 为预乘 BGRA
+                comp[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(out.bgra[idx + 0]) + bgB * (1.f - sa), 0.f, 255.f));
+                comp[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(out.bgra[idx + 1]) + bgG * (1.f - sa), 0.f, 255.f));
+                comp[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(out.bgra[idx + 2]) + bgR * (1.f - sa), 0.f, 255.f));
+                comp[idx + 3] = 255u;
+            }
+        }
+        IWICImagingFactory* wic = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) && wic) {
+            IWICStream* stream = nullptr;
+            IWICBitmapEncoder* enc = nullptr;
+            IWICBitmapFrameEncode* frameEnc = nullptr;
+            if (SUCCEEDED(wic->CreateStream(&stream)) && stream &&
+                SUCCEEDED(stream->InitializeFromFilename(capturePath, GENERIC_WRITE)) &&
+                SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && enc &&
+                SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+                SUCCEEDED(enc->CreateNewFrame(&frameEnc, nullptr)) && frameEnc &&
+                SUCCEEDED(frameEnc->Initialize(nullptr))) {
+                frameEnc->SetSize(out.width, out.height);
+                WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+                frameEnc->SetPixelFormat(&fmt);
+                frameEnc->WritePixels(out.height, out.width * 4u, static_cast<UINT>(comp.size()), comp.data());
+                frameEnc->Commit();
+                enc->Commit();
+            }
+            if (frameEnc) frameEnc->Release();
+            if (enc) enc->Release();
+            if (stream) stream->Release();
+            wic->Release();
+        }
+    }
+
+    // 若指定 DOTISLE_ISLAND_CAPTURE_DIR，则额外真机 WARP 实拍全部 6 类 Skia+Yoga 展开活动卡与常驻胶囊长条
+    wchar_t capDir[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_DIR", capDir, ARRAYSIZE(capDir)) > 0) {
+        auto saveBgraPng = [](const std::wstring& path, const island::OffscreenPixelBuffer& buf) {
+            std::vector<uint8_t> comp(buf.bgra.size(), 255u);
+            for (uint32_t y = 0; y < buf.height; ++y) {
+                const float v = static_cast<float>(y) / static_cast<float>(std::max(1u, buf.height - 1u));
+                for (uint32_t x = 0; x < buf.width; ++x) {
+                    const float u = static_cast<float>(x) / static_cast<float>(std::max(1u, buf.width - 1u));
+                    const float g1 = std::exp(-((u - 0.25f) * (u - 0.25f) * 5.0f + (v - 0.25f) * (v - 0.25f) * 3.0f));
+                    const float g2 = std::exp(-((u - 0.78f) * (u - 0.78f) * 5.0f + (v - 0.72f) * (v - 0.72f) * 3.0f));
+                    const float bgR = std::clamp(0.08f + 0.16f * g1 + 0.24f * g2, 0.f, 1.f) * 255.f;
+                    const float bgG = std::clamp(0.11f + 0.22f * g1 + 0.17f * g2, 0.f, 1.f) * 255.f;
+                    const float bgB = std::clamp(0.17f + 0.30f * g1 + 0.14f * g2, 0.f, 1.f) * 255.f;
+                    const std::size_t idx = (static_cast<std::size_t>(y) * buf.width + x) * 4u;
+                    const float sa = static_cast<float>(buf.bgra[idx + 3]) / 255.f;
+                    comp[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 0]) + bgB * (1.f - sa), 0.f, 255.f));
+                    comp[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 1]) + bgG * (1.f - sa), 0.f, 255.f));
+                    comp[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(buf.bgra[idx + 2]) + bgR * (1.f - sa), 0.f, 255.f));
+                    comp[idx + 3] = 255u;
+                }
+            }
+            IWICImagingFactory* wic = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) && wic) {
+                IWICStream* stream = nullptr;
+                IWICBitmapEncoder* enc = nullptr;
+                IWICBitmapFrameEncode* frameEnc = nullptr;
+                if (SUCCEEDED(wic->CreateStream(&stream)) && stream &&
+                    SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+                    SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && enc &&
+                    SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+                    SUCCEEDED(enc->CreateNewFrame(&frameEnc, nullptr)) && frameEnc &&
+                    SUCCEEDED(frameEnc->Initialize(nullptr))) {
+                    frameEnc->SetSize(buf.width, buf.height);
+                    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+                    frameEnc->SetPixelFormat(&fmt);
+                    frameEnc->WritePixels(buf.height, buf.width * 4u, static_cast<UINT>(comp.size()), comp.data());
+                    frameEnc->Commit();
+                    enc->Commit();
+                }
+                if (frameEnc) frameEnc->Release();
+                if (enc) enc->Release();
+                if (stream) stream->Release();
+                wic->Release();
+            }
+        };
+
+        const std::wstring dir(capDir);
+        island::Renderer capRenderer;
+        const std::pair<island::Card, const wchar_t*> kCards[] = {
+            {island::Card::timer, L"island_skia_timer.png"},
+            {island::Card::todo, L"island_skia_todo.png"},
+            {island::Card::clock, L"island_skia_clock.png"},
+            {island::Card::quota, L"island_skia_quota.png"},
+            {island::Card::calendar, L"island_skia_calendar.png"},
+            {island::Card::extension, L"island_skia_agent.png"},
+        };
+        for (const auto& [cKind, fname] : kCards) {
+            auto a = makeActivityForCard(cKind, L"Top");
+            a->islandMaterial = L"LiquidGlass";
+            a->classicMaterial = L"LiquidGlass";
+            if (cKind == island::Card::timer) {
+                a->title = L"深度专注 · 番茄钟";
+                a->detail = L"第 2 / 4 轮 · 还剩 18 分钟";
+                a->value = L"18:12";
+                a->primary = L"pause";
+                a->auxiliary = L"extend5";
+                a->progress = 0.72f;
+            } else if (cKind == island::Card::todo) {
+                a->todoDoneCount = 2;
+                a->todoTotalCount = 5;
+                a->todoRows = {
+                    {L"t1", L"审阅 Skia + Yoga 灵动岛实拍图", L"13:30"},
+                    {L"t2", L"完成全量 CTest 核心门禁回归", L"15:00"},
+                    {L"t3", L"打包交付阶段 2 便携调试包", L"16:00"},
+                };
+            } else if (cKind == island::Card::clock) {
+                a->residentClock = L"13:18";
+                a->residentDate = L"12月27日 周日";
+                a->residentCpu = 31;
+                a->residentMem = 62;
+                a->residentGpu = 24;
+                a->residentHostBattery = 88;
+                a->residentHostCharging = true;
+            } else if (cKind == island::Card::quota) {
+                a->quotaRows = {
+                    {L"claude", L"Claude Code", L"OK", L"5h 78% · 周 64%", 78.f, 64.f, 78.f},
+                    {L"codex", L"Codex CLI", L"OK", L"5h 62% · 周 81%", 62.f, 81.f, 62.f},
+                };
+            } else if (cKind == island::Card::calendar) {
+                a->title = L"点屿架构评审与视觉验收";
+                a->detail = L"14:00 - 15:00 · 线上会议室 A";
+                a->value = L"12 分钟后";
+                a->displayLink = L"https://meet.example.com/dotisle-review";
+                a->calendarOngoing = true;
+            } else if (cKind == island::Card::extension) {
+                a->id = L"ai_session:claude";
+                a->title = L"Claude Code · 工作中";
+                a->value = L"运行中";
+                a->displayProgress = 0.68f;
+                a->blocks = {
+                    {L"text", L"正在编译 Skia 灵动岛卡片并跑回归", L"当前任务", 0.f},
+                    {L"text", L"skia_island_cards.cpp", L"编辑文件", 0.f},
+                };
+                a->buttons = {
+                    {L"focus", L"聚焦终端", true},
+                    {L"mute", L"静默会话", true},
+                };
+            }
+            island::Frame f{};
+            f.activity = a;
+            f.width = island::ActivityLayout::width;
+            f.height = island::ActivityLayout::height;
+            f.radius = 28.f;
+            f.age = 1.2f;
+            auto shot = capRenderer.renderOffscreenWarp(f, 192u, island::canvasWidth, 220.f);
+            saveBgraPng(dir + L"\\" + fname, shot);
+        }
+
+        // 7) 常驻自由拼接胶囊长条（42dp Classic 风格）
+        {
+            auto a = makeActivityForCard(island::Card::clock, L"Top");
+            a->islandMaterial = L"LiquidGlass";
+            a->classicMaterial = L"LiquidGlass";
+            a->persistent.stripStyle = island::persistent::StripStyle::Stacked;
+            a->residentCpu = 31;
+            a->residentCpuFreqGhz = 4.2;
+            a->residentMem = 62;
+            a->residentMemUsedGib = 19.8;
+            a->residentGpu = 24;
+            a->residentGpuVramGib = 3.6;
+            a->residentHostBattery = 88;
+            a->residentHostCharging = true;
+            island::Frame f{};
+            f.activity = a;
+            f.persistentShape = island::persistent::Shape::TierS_Strip;
+            f.stripTiles = {
+                {L"clock", 14.f, 68.f, island::persistent::InteractMode::Expandable, false},
+                {L"cpu", 92.f, 78.f, island::persistent::InteractMode::DisplayOnly, false},
+                {L"memory", 180.f, 78.f, island::persistent::InteractMode::DisplayOnly, false},
+                {L"gpu", 268.f, 78.f, island::persistent::InteractMode::DisplayOnly, false},
+                {L"battery", 356.f, 64.f, island::persistent::InteractMode::DisplayOnly, false},
+            };
+            f.width = 434.f;
+            f.height = 42.f;
+            f.radius = 21.f;
+            f.age = 1.0f;
+            auto shot = capRenderer.renderOffscreenWarp(f, 192u, island::canvasWidth, 92.f);
+            saveBgraPng(dir + L"\\island_skia_strip.png", shot);
+        }
+    }
+    ++g_passed;
+}
+
 #endif // _WIN32
 
 } // namespace
@@ -467,7 +1153,15 @@ int main() {
 #ifdef _WIN32
     ComScope com;
     testWarpOffscreenCardAndDockMatrix();
+    testWarpMotionFrames();
+    testLyricTransitions();
+    testLyricParticles();
+    testWordMotion();
+    testDockWordMotion();
+    testLongWordMotion();
+    testSoftRim();
     testWarpOffscreenDpiMatrix();
+    testDualPaneLiquidGlassMusicCard();
     testRealHandleLeakRegression();
 #endif
     std::printf("warp_render_regression_test: %d/%d groups PASSED\n", g_passed, g_passed);

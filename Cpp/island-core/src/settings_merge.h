@@ -78,6 +78,14 @@ inline constexpr bool canPersistSettings(bool invalidSettings,
   return !invalidSettings && hasDirectory;
 }
 
+// Island surfaces use the app's motion controls. Windows client-area
+// animation may be off for performance reasons; still report that preference
+// to system-following clients without suppressing all island transitions.
+inline constexpr bool computeIslandAnimationEnabled(
+    bool userAnimationEnabled, bool userReduceMotionEnabled) noexcept {
+  return userAnimationEnabled && !userReduceMotionEnabled;
+}
+
 // Pure C++23 animation effective state calculation (WCAG 2.2 SC 2.3.3):
 // Combines user's Animation toggle, explicit ReduceMotionEnabled, and OS
 // SPI_GETCLIENTAREAANIMATION (systemReduceMotion) without mutating stored prefs.
@@ -85,7 +93,8 @@ inline constexpr bool computeEffectiveAnimationEnabled(
     bool userAnimationEnabled,
     bool userReduceMotionEnabled,
     bool systemReduceMotion) noexcept {
-  return userAnimationEnabled && !userReduceMotionEnabled && !systemReduceMotion;
+  return computeIslandAnimationEnabled(userAnimationEnabled, userReduceMotionEnabled) &&
+         !systemReduceMotion;
 }
 
 inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
@@ -124,12 +133,14 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "CalendarSources":[],
         "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
         "DesktopWidgets":[],"DesktopWidgetSizes":{},
+        "DesktopWidgetGlass":{"backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"pauseOnOccluded":true,"liveCaptureFps":30,"cornerPreset":"medium","marginLeft":16,"marginTop":16,"marginRight":16,"marginBottom":16,"customFontFamily":""},
         "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
         "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
         "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
         "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
-        "Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
+        "LyricEmojiEnabled":false,"LyricSnowEnabled":false,"LyricPetalsEnabled":false,"LyricStarsEnabled":false,
+        "Translation":true,"WordHighlight":true,"LyricTransition":"Slide","LyricWordMotion":"None","LyricProgressColor":"#DDF6FF","FontSize":14,
         "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
         "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
@@ -712,6 +723,50 @@ inline backup::JsonValue normalizeSettingsJsonValue(
       (it->second.asString() != "System" && it->second.asString() != "Light" &&
        it->second.asString() != "Dark")) {
     dst["SettingsTheme"] = backup::JsonValue(std::string("System"));
+  }
+  {
+    auto &glassVal = dst["DesktopWidgetGlass"];
+    if (!glassVal.isObject()) {
+      glassVal = defaultsObj.asObject().at("DesktopWidgetGlass");
+    }
+    auto &g = glassVal.asObject();
+    auto clampGlassNum = [&](const char *k, double lo, double hi, double fb) {
+      auto it = g.find(k);
+      double v = (it != g.end() && it->second.isNumber() && std::isfinite(it->second.asNumber()))
+                     ? it->second.asNumber()
+                     : fb;
+      g[k] = backup::JsonValue(std::clamp(v, lo, hi));
+    };
+    auto ensureGlassBool = [&](const char *k, bool fb) {
+      auto it = g.find(k);
+      g[k] = backup::JsonValue((it != g.end() && it->second.isBool()) ? it->second.asBool() : fb);
+    };
+    if (auto it = g.find("backdropMode");
+        it == g.end() || !it->second.isString() ||
+        (it->second.asString() != "wallpaper" && it->second.asString() != "live")) {
+      g["backdropMode"] = backup::JsonValue(std::string("wallpaper"));
+    }
+    clampGlassNum("refraction", 0.0, 1.0, 0.65);
+    clampGlassNum("dispersion", 0.0, 1.0, 0.35);
+    clampGlassNum("blur", 0.0, 1.0, 0.55);
+    clampGlassNum("saturation", 0.0, 2.0, 1.35);
+    clampGlassNum("specularAngle", 0.0, 360.0, 135.0);
+    clampGlassNum("tintStrength", 0.0, 1.0, 0.32);
+    clampGlassNum("liveCaptureFps", 15.0, 60.0, 30.0);
+    clampGlassNum("marginLeft", 0.0, 160.0, 16.0);
+    clampGlassNum("marginTop", 0.0, 160.0, 16.0);
+    clampGlassNum("marginRight", 0.0, 160.0, 16.0);
+    clampGlassNum("marginBottom", 0.0, 160.0, 16.0);
+    ensureGlassBool("borderEnabled", true);
+    ensureGlassBool("pauseOnOccluded", true);
+    if (auto it = g.find("cornerPreset");
+        it == g.end() || !it->second.isString() ||
+        (it->second.asString() != "small" && it->second.asString() != "medium" && it->second.asString() != "large")) {
+      g["cornerPreset"] = backup::JsonValue(std::string("medium"));
+    }
+    if (auto it = g.find("customFontFamily"); it == g.end() || !it->second.isString()) {
+      g["customFontFamily"] = backup::JsonValue(std::string(""));
+    }
   }
 
   syncBidirectionalAliases(merged, input.isObject() ? &input : nullptr);

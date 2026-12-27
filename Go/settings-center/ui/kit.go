@@ -157,6 +157,16 @@ func FieldOutline(x, y, w, h, radius float32, focused bool, rgb uint32) {
 // Button is the minimalist monochrome pill button: obsidian black in light mode,
 // pure ivory white in dark mode; tonal secondary uses frosted glass.
 func Button(p *Palette, label string, x, y, w, h float32, text, iconName string, tonal, enabled bool, onClick func()) *ui.Element {
+	if currentBuildApp != nil && currentBuildApp.Shell60 && w > h && text != "" {
+		t := theme60(p)
+		kind := ButtonKindPrimary
+		if tonal {
+			kind = ButtonKindSecondary
+		}
+		btn := Button60(&t, label, x, y, w, h, text, iconName, kind, enabled, onClick)
+		btn.Label(label)
+		return btn
+	}
 	s := &p.Scheme
 	var bgRGB, fgRGB uint32 = s.SecondaryContainer, s.OnSurface
 	if enabled {
@@ -304,8 +314,14 @@ func Chip(p *Palette, label string, x, y, w, h float32, text string, selected bo
 	return &e
 }
 
-// Switch 严格对齐 ItosEO/COUI-Kit CouiSwitchDefaults（44x24dp 轨道 + 18dp 纯白圆滑块 + 3dp 边距）。
+// Keep old call sites centered in their 44dp slots while using the shell switch.
 func Switch(p *Palette, label string, x, y float32, on bool, onClick func()) *ui.Element {
+	if currentBuildApp != nil && currentBuildApp.Shell60 {
+		t := theme60(p)
+		btn := toggle60(&t, x+2, y+1, on, onClick)
+		btn.Key(fmt.Sprintf("switch-%.0f-%.0f-%s", x, y, label)).Label(label).AccessSelected(on)
+		return btn
+	}
 	s := &p.Scheme
 	track := s.SecondaryContainer
 	if on {

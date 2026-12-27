@@ -76,11 +76,11 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	x, y := from.X+from.W/2, from.Y+from.H/2
 	tester.Press(ui.Point{X: x, Y: y}, 0)
 	for i := 1; i <= 10; i++ {
-		tester.MoveTo(ui.Point{X: x, Y: y + float32(i)*14})
+		tester.MoveTo(ui.Point{X: x, Y: y + float32(i)*11})
 	}
 	tester.Frame()
 	recordUIFixFrame(t, "03-module-drag-target", tester)
-	tester.Release(ui.Point{X: x, Y: y + 140})
+	tester.Release(ui.Point{X: x, Y: y + 110})
 	tester.Frame()
 	if a.islandDraft.order[2] != "music" || a.islandDraft.order[0] != "devices" {
 		t.Fatal(a.islandDraft.order)

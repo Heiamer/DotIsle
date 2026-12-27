@@ -11,10 +11,10 @@ import (
 
 const (
 	UIFont                = "Segoe UI Variable, Segoe UI Variable Text, Segoe UI, Noto Sans SC, Microsoft YaHei UI, sans-serif"
-	CardRadius    float32 = 24
-	FieldRadius   float32 = 12
-	ButtonRadius  float32 = 24
-	OverlayRadius float32 = 32
+	CardRadius    float32 = 10
+	FieldRadius   float32 = 6
+	ButtonRadius  float32 = 6
+	OverlayRadius float32 = 12
 )
 
 // surfaceStyle 将常规控件、小卡片与文本框统一为极简无彩色超白/哑光黑玻璃。
@@ -97,13 +97,13 @@ func fieldStyle(e *ui.Element, p *Palette) {
 		FocusRingColor(Col(p.Scheme.OnSurface)).FocusRingOffset(2)
 }
 
-// sliderVisual 严格对齐 ItosEO/COUI-Kit 粗胶囊大滑块：饱满中性胶囊轨 + 主题强调色填充 + 内嵌纯白带投影圆滑块。
+// sliderVisual 精密工业细轨滑块：4px 细腻轨道 + 暖金/主题强调填充 + 14px 实心旋钮。
 func sliderVisual(p *Palette, w, h float32, fraction float64, enabled, pressed bool) {
 	s := &p.Scheme
-	trackFill := AlphaCol(0x000000, 0.10)
+	trackFill := AlphaCol(0x111114, 0.14)
 	fillRGB := s.Primary
 	if p.Dark {
-		trackFill = AlphaCol(0xFFFFFF, 0.16)
+		trackFill = AlphaCol(0xFFFFFF, 0.12)
 	}
 	if p.HighContrast {
 		trackFill = Col(s.SecondaryContainer)
@@ -114,45 +114,25 @@ func sliderVisual(p *Palette, w, h float32, fraction float64, enabled, pressed b
 		trackFill = AlphaCol(s.SecondaryContainer, .45)
 		fillCol = AlphaCol(fillRGB, .40)
 	}
-	trackH := min(float32(22), max(float32(18), h))
+	const trackH float32 = 4
 	trackY := (h - trackH) / 2
 	frac := float32(clamp01(fraction))
-	fillW := trackH + max(float32(0), w-trackH)*frac
-	dotSize := trackH - 6
+	dotSize := float32(14)
 	if pressed {
-		dotSize = max(float32(12), dotSize-1)
+		dotSize = 16
 	}
-	dotPad := (trackH - dotSize) / 2
-	kx := fillW - dotPad - dotSize
+	fillW := max(trackH, w*frac)
+	kx := clampF32(w*frac-dotSize/2, 0, max(0, w-dotSize))
 
-	// TODO(mygo 1.0): .Top(trackY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(trackH / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	track := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(w), style.Height(trackH), style.Radius(trackH/2), style.Background(trackFill))
+	track := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(w), style.Height(trackH), style.Radius(2), style.Background(trackFill))
 	if p.HighContrast {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 		track.Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
 	}
-	// TODO(mygo 1.0): .Top(trackY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Width(fillW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(trackH / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(fillCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(fillW), style.Height(trackH), style.Radius(trackH/2), style.Background(fillCol))
+	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(fillW), style.Height(trackH), style.Radius(2), style.Background(fillCol))
 
-	// TODO(mygo 1.0): .Left(kx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Top(trackY + dotPad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Width(dotSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Height(dotSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(dotSize / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(Col(s.OnPrimary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	knob := ui.Box().Style(style.Position(style.Absolute), style.Left(kx), style.Top(trackY+dotPad), style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(Col(s.OnPrimary)))
+	knob := ui.Box().Style(style.Position(style.Absolute), style.Left(kx), style.Top((h-dotSize)/2), style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(Col(s.OnPrimary)), style.BorderWidth(1.5), style.BorderColor(Col(fillRGB)))
 	if !p.HighContrast {
-		if !p.Dark {
-			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-			knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .20)}))
-		} else {
-			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-			knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: AlphaCol(0x000000, .45)}))
-		}
+		knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .30)}))
 	}
 }
 
@@ -173,22 +153,18 @@ func SegmentedKeyed(p *Palette, id string, x, y, w float32, labels []string, sel
 	}
 	// 严格对齐 ItosEO/COUI-Kit CouiSegmentedControlDefaults:
 	// height=40dp, padding=4dp, containerColor=#0F000000/#1FFFFFFF, indicatorColor=#B2FFFFFF/#33FFFFFF
-	track := ui.Box().Key("seg-"+segKey).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(40), style.Radius(20))
+	track := ui.Box().Key("seg-"+segKey).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(32), style.Radius(FieldRadius))
 	if p.HighContrast {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		track.Style(style.Background(Col(s.SecondaryContainer))).Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
 	} else if p.Dark {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		track.Style(style.Background(AlphaCol(0xFFFFFF, 0.12)))
+		track.Style(style.Background(Col(0x1C1C20)), style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.08)))
 	} else {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		track.Style(style.Background(AlphaCol(0x000000, 0.06)))
+		track.Style(style.Background(Col(0xEAEAEF)), style.BorderWidth(1), style.BorderColor(AlphaCol(0x111114, 0.08)))
 	}
 	track.Children(func() {
-		tw := (w - 8) / float32(len(labels))
+		tw := (w - 4) / float32(len(labels))
 		if selected >= 0 && selected < len(labels) {
-			marker := ui.Box().Key("seg-marker-"+segKey).Style(style.Position(style.Absolute), style.Left(4), style.Top(4), style.Width(tw), style.Height(32), style.Radius(16)).IgnoreInput(true)
+			marker := ui.Box().Key("seg-marker-"+segKey).Style(style.Position(style.Absolute), style.Left(2), style.Top(2), style.Width(tw), style.Height(28), style.Radius(4)).IgnoreInput(true)
 			if p.HighContrast {
 				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state

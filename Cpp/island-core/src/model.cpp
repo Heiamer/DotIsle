@@ -1160,6 +1160,9 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
+        if (!testPipe()) {
+            aiSessions.startHttpHookServer(19876);
+        }
     }
     if (testPipe()) {
         auto delayEnv = environment(L"DOTISLE_TEST_TELEMETRY_DELAY_MS");
@@ -1542,6 +1545,9 @@ bool Model::reloadSettings(Text* outError) {
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
+        if (!testPipe()) {
+            aiSessions.startHttpHookServer(19876);
+        }
     } else if (!nextAiCfg.enabled) {
         aiSessions.stopHookServer();
     }
@@ -1758,6 +1764,14 @@ bool Model::configure(View command,const Object& value) {
         } else if (key==L"IslandColorSource") {
             auto src = data.GetString();
             require(src==L"Content" || src==L"System" || src==L"Custom",L"颜色来源无效");
+        } else if (key==L"LyricWordMotion") {
+            const auto mode = data.GetString();
+            require(mode==L"None" || mode==L"Bounce" || mode==L"Wave" || mode==L"Pop" || mode==L"Flip" ||
+                    mode==L"Swing" || mode==L"Glow" || mode==L"Stretch" || mode==L"Kick" || mode==L"Tilt" || mode==L"Squeeze" || mode==L"Drop" || mode==L"Shake" || mode==L"Typewriter" || mode==L"JumpIn" || mode==L"WipeIn" || mode==L"FadeIn",L"逐字动效无效");
+        } else if (key==L"LyricTransition") {
+            const auto mode = data.GetString();
+            require(mode==L"Slide" || mode==L"Scatter" || mode==L"Ink" || mode==L"Flip" ||
+                    mode==L"Curtain" || mode==L"Wave" || mode==L"Zoom" || mode==L"Comet", L"歌词切换样式无效");
         } else if (key==L"MusicGlowMode") {
             auto gm = data.GetString();
             require(gm==L"Breath" || gm==L"Rhythm",L"光晕模式无效");
@@ -1857,6 +1871,47 @@ bool Model::configure(View command,const Object& value) {
             }
             data = existing;
         }
+        else if (key==L"DesktopWidgetGlass") {
+            require(data.ValueType()==JsonValueType::Object, L"光学玻璃设置必须为对象");
+            auto existing = next.GetNamedObject(L"DesktopWidgetGlass", Object{});
+            for (const auto& kv : data.GetObject()) {
+                const auto k = kv.Key();
+                const auto v = kv.Value();
+                if (k == L"backdropMode") {
+                    require(v.ValueType()==JsonValueType::String, L"背景采样模式必须为字符串");
+                    const auto m = v.GetString();
+                    require(m == L"wallpaper" || m == L"live", L"背景采样模式无效");
+                    existing.SetNamedValue(k, v);
+                } else if (k == L"borderEnabled" || k == L"pauseOnOccluded") {
+                    require(v.ValueType()==JsonValueType::Boolean, L"光学玻璃开关必须为布尔值");
+                    existing.SetNamedValue(k, v);
+                } else if (k == L"refraction" || k == L"dispersion" || k == L"blur" || k == L"tintStrength") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"光学玻璃参数必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 1.0)));
+                } else if (k == L"saturation") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"背景饱和度必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 2.0)));
+                } else if (k == L"specularAngle") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"高光角度必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 360.0)));
+                } else if (k == L"liveCaptureFps") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"实时采样帧率必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(std::round(v.GetNumber()), 15.0, 60.0)));
+                } else if (k == L"cornerPreset") {
+                    require(v.ValueType()==JsonValueType::String, L"圆角档位必须为字符串");
+                    const auto p = v.GetString();
+                    require(p == L"small" || p == L"medium" || p == L"large", L"圆角档位无效");
+                    existing.SetNamedValue(k, v);
+                } else if (k == L"marginLeft" || k == L"marginTop" || k == L"marginRight" || k == L"marginBottom") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"桌面安全边距必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(std::round(v.GetNumber()), 0.0, 160.0)));
+                } else if (k == L"customFontFamily") {
+                    require(v.ValueType()==JsonValueType::String, L"自定义字体名称必须为字符串");
+                    existing.SetNamedValue(k, str(clean(Text(v.GetString()), 80)));
+                }
+            }
+            data = existing;
+        }
         else if (key==L"SystemStateHintPlacement") require(data.GetString()==L"Island" || data.GetString()==L"Bottom",L"系统状态提示位置无效");
         else if (key==L"ProgressBarThumb" || key==L"ProgressBarStyle") validateProgress(key,data.GetString());
         else if (key==L"MotionCurve") {
@@ -1926,6 +1981,11 @@ bool Model::configure(View command,const Object& value) {
         }
         else if (key==L"NotificationInboxMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=NotificationInbox::kMinItems && data.GetNumber()<=NotificationInbox::kMaxItems,L"收件箱上限须在 10 和 200 之间");
         if (!motion) next.SetNamedValue(key,data);
+        // Only the center's explicit motion toggle updates both fields. A plain
+        // Animation update from other clients must preserve user opt-outs.
+        if (key==L"Animation" && value.GetNamedBoolean(L"syncReducedMotion", false)) {
+            next.SetNamedValue(L"ReduceMotionEnabled", flag(!data.GetBoolean()));
+        }
         auto layout = next.GetNamedObject(L"MusicCustomLayout");
         constexpr std::pair<View,View> styles[]{{L"TransportTheme",L"transportTheme"},{L"ProgressBarStyle",L"barStyle"},{L"ProgressBarThumb",L"thumbStyle"},
             {L"ProgressBarThumbEnabled",L"thumbEnabled"},{L"ProgressBarThumbSpin",L"thumbSpin"}};
@@ -2501,16 +2561,9 @@ void Model::publish(bool animate) {
     next.floating = config.GetNamedBoolean(L"Floating");
     next.swipe = config.GetNamedBoolean(L"SwipeActivities");
     next.topFraction = std::clamp(config.GetNamedNumber(L"TopFraction"),0.,1.);
-    {
-        BOOL clientAnim = TRUE;
-        const bool systemReduceMotion =
-            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAnim, 0) != FALSE &&
-            clientAnim == FALSE;
-        next.animation = settings_merge::computeEffectiveAnimationEnabled(
-            config.GetNamedBoolean(L"Animation"),
-            config.GetNamedBoolean(L"ReduceMotionEnabled"),
-            systemReduceMotion);
-    }
+    next.animation = settings_merge::computeIslandAnimationEnabled(
+        config.GetNamedBoolean(L"Animation"),
+        config.GetNamedBoolean(L"ReduceMotionEnabled"));
     next.hideFullscreen = config.GetNamedBoolean(L"HideIslandWhenFullscreen");
     next.hoverExpand = config.GetNamedBoolean(L"HoverExpand");
     next.clickAnywhere = config.GetNamedBoolean(L"ClickAnywhereExpand");
@@ -2535,6 +2588,30 @@ void Model::publish(bool animate) {
     next.mini = false; // 已移除迷你胶囊形态
     next.translation = config.GetNamedBoolean(L"Translation");
     next.wordHighlight = config.GetNamedBoolean(L"WordHighlight");
+    next.lyricEmoji = config.GetNamedBoolean(L"LyricEmojiEnabled",false);
+    next.lyricSnow = config.GetNamedBoolean(L"LyricSnowEnabled",false);
+    next.lyricPetals = config.GetNamedBoolean(L"LyricPetalsEnabled",false);
+    next.lyricStars = config.GetNamedBoolean(L"LyricStarsEnabled",false);
+    const auto motionName = field(config,L"LyricWordMotion",L"None");
+    using WM = Activity::WordMotion;
+    next.wordMotion = motionName==L"Bounce" ? WM::Bounce : motionName==L"Wave" ? WM::Wave :
+        motionName==L"Pop" ? WM::Pop : motionName==L"Flip" ? WM::Flip : motionName==L"Swing" ? WM::Swing :
+        motionName==L"Glow" ? WM::Glow : motionName==L"Stretch" ? WM::Stretch :
+        motionName==L"Kick" ? WM::Kick :
+        motionName==L"Tilt" ? WM::Tilt :
+        motionName==L"Squeeze" ? WM::Squeeze :
+        motionName==L"Drop" ? WM::Drop :
+        motionName==L"Shake" ? WM::Shake :
+        motionName==L"Typewriter" ? WM::Typewriter :
+        motionName==L"JumpIn" ? WM::JumpIn :
+        motionName==L"WipeIn" ? WM::WipeIn :
+        motionName==L"FadeIn" ? WM::FadeIn : WM::None;
+    const auto transition = field(config,L"LyricTransition",L"Slide");
+    using Transition = Activity::LyricTransition;
+    next.lyricTransition = transition==L"Scatter" ? Transition::Scatter : transition==L"Ink" ? Transition::Ink :
+        transition==L"Flip" ? Transition::Flip : transition==L"Curtain" ? Transition::Curtain :
+        transition==L"Wave" ? Transition::Wave : transition==L"Zoom" ? Transition::Zoom :
+        transition==L"Comet" ? Transition::Comet : Transition::Slide;
     next.fontSize = static_cast<float>(std::clamp(config.GetNamedNumber(L"FontSize"),11.,20.));
     auto layout = config.GetNamedObject(L"MusicCustomLayout");
     if (layout.GetNamedBoolean(L"enabled")) {
@@ -4662,7 +4739,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             }
         }
         if (command==L"widgetAdd") {
-            require(list.Size()<16,L"最多添加 16 个桌面组件");
+            require(list.Size()<48,L"最多添加 48 个桌面组件");
             Object item = Object::Parse(value.Stringify());
             auto id = field(item,L"id");
             if (id.empty()) { id = uniqueId(L"w-"); item.SetNamedValue(L"id",str(id)); }
