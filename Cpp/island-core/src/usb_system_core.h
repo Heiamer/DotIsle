@@ -246,6 +246,56 @@ inline VolumeNoticeActionBinding resolveVolumeNoticeActions(
   return out;
 }
 
+struct UsbEventFeedback {
+  bool succeeded = false;
+  bool shouldShowNotice = false;
+  std::wstring title;
+  std::wstring detail;
+  std::wstring statusValue;
+  std::string errorCode;
+};
+
+// 解析 usbOpen / usbEject 内部事件响应与异常：
+// 失败或异常时绝不静默吞错，必须构造真实中文失败提示与错误码反馈给用户。
+[[nodiscard]] inline UsbEventFeedback evaluateUsbEventOutcome(
+    bool isEject,
+    bool responseSuccess,
+    std::wstring_view responseMessage,
+    std::string_view responseErrorCode,
+    std::wstring_view driveHint = {},
+    std::wstring_view exceptionDetail = {}) {
+  UsbEventFeedback out{};
+  if (responseSuccess && exceptionDetail.empty()) {
+    out.succeeded = true;
+    out.shouldShowNotice = false;
+    return out;
+  }
+  out.succeeded = false;
+  out.shouldShowNotice = true;
+  out.title = isEject ? L"安全弹出失败" : L"打开移动磁盘失败";
+  out.statusValue = L"操作失败";
+  if (!responseErrorCode.empty()) {
+    out.errorCode = std::string(responseErrorCode);
+  } else if (!exceptionDetail.empty()) {
+    out.errorCode = "USB_ACTION_EXCEPTION";
+  } else {
+    out.errorCode = isEject ? "USB_EJECT_FAILED" : "USB_OPEN_FAILED";
+  }
+  if (!responseMessage.empty()) {
+    out.detail = std::wstring(responseMessage);
+  } else if (!exceptionDetail.empty()) {
+    out.detail = (isEject ? L"弹出磁盘时发生异常：" : L"打开磁盘时发生异常：") +
+                 std::wstring(exceptionDetail);
+  } else if (!driveHint.empty()) {
+    out.detail = (isEject ? L"无法安全弹出移动磁盘 " : L"无法打开移动磁盘 ") +
+                 std::wstring(driveHint);
+  } else {
+    out.detail = isEject ? L"无法安全弹出移动磁盘，请检查是否有程序正在占用"
+                         : L"无法打开移动磁盘，请确认设备仍已连接";
+  }
+  return out;
+}
+
 inline DriveValidationError checkEjectSafety(char driveLetter,
                                              const SystemDriveContext& ctx,
                                              const RemovableDriveInfo* info,

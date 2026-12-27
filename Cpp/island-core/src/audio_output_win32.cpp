@@ -9,9 +9,13 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstdio>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <string>
+#include <utility>
 
 namespace island::audio_output {
 namespace {
@@ -309,7 +313,183 @@ AudioOutputSwitchResult applyWin32DefaultEndpoint(std::string_view deviceIdUtf8)
     return res;
 }
 
+class AudioEndpointNotificationClient final : public IMMNotificationClient {
+public:
+    explicit AudioEndpointNotificationClient(AudioEndpointWatcher::ChangeCallback onChanged)
+        : onChanged_(std::move(onChanged)) {}
+
+    void deactivate() noexcept {
+        active_.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(cbMutex_);
+        onChanged_ = nullptr;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (!ppvObject) return E_POINTER;
+        if (IsEqualIID(riid, __uuidof(IUnknown)) ||
+            IsEqualIID(riid, __uuidof(IMMNotificationClient))) {
+            *ppvObject = static_cast<IMMNotificationClient*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return refCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG next = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (next == 0) {
+            delete this;
+        }
+        return next;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR /*pwstrDeviceId*/, DWORD /*dwNewState*/) override {
+        return notify(AudioEndpointChangeKind::DeviceStateChanged);
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR /*pwstrDeviceId*/) override {
+        return notify(AudioEndpointChangeKind::DeviceAdded);
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR /*pwstrDeviceId*/) override {
+        return notify(AudioEndpointChangeKind::DeviceRemoved);
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(
+        EDataFlow flow,
+        ERole /*role*/,
+        LPCWSTR /*pwstrDefaultDeviceId*/) override {
+        if (shouldInvalidateAudioOutputCacheForDefaultChange(static_cast<int>(flow))) {
+            return notify(AudioEndpointChangeKind::DefaultRenderDeviceChanged);
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(
+        LPCWSTR /*pwstrDeviceId*/,
+        const PROPERTYKEY /*key*/) override {
+        return S_OK;
+    }
+
+private:
+    ~AudioEndpointNotificationClient() = default;
+
+    HRESULT notify(AudioEndpointChangeKind kind) noexcept {
+        if (!active_.load(std::memory_order_acquire)) {
+            return S_OK;
+        }
+        AudioEndpointWatcher::ChangeCallback cbCopy;
+        {
+            std::lock_guard<std::mutex> lock(cbMutex_);
+            if (!active_.load(std::memory_order_relaxed) || !onChanged_) {
+                return S_OK;
+            }
+            cbCopy = onChanged_;
+        }
+        try {
+            cbCopy(kind);
+        } catch (...) {
+        }
+        return S_OK;
+    }
+
+    std::atomic<ULONG> refCount_{1};
+    std::atomic<bool> active_{true};
+    std::mutex cbMutex_;
+    AudioEndpointWatcher::ChangeCallback onChanged_;
+};
+
 }  // namespace
+
+struct AudioEndpointWatcher::Impl {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<AudioEndpointNotificationClient> client;
+    bool registered = false;
+    bool comInitialized = false;
+    DWORD ownerThreadId = 0;
+
+    void stop() noexcept {
+        if (client) {
+            client->deactivate();
+        }
+        if (registered && enumerator && client) {
+            (void)enumerator->UnregisterEndpointNotificationCallback(client.Get());
+        }
+        registered = false;
+        client.Reset();
+        enumerator.Reset();
+        if (comInitialized && GetCurrentThreadId() == ownerThreadId) {
+            CoUninitialize();
+        }
+        comInitialized = false;
+        ownerThreadId = 0;
+    }
+
+    ~Impl() {
+        stop();
+    }
+};
+
+AudioEndpointWatcher::AudioEndpointWatcher() : impl_(std::make_unique<Impl>()) {}
+
+AudioEndpointWatcher::~AudioEndpointWatcher() {
+    stop();
+}
+
+bool AudioEndpointWatcher::start(ChangeCallback onChanged) {
+    if (!impl_) {
+        impl_ = std::make_unique<Impl>();
+    }
+    impl_->stop();
+
+    const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (hrCom == S_OK || hrCom == S_FALSE) {
+        impl_->comInitialized = true;
+        impl_->ownerThreadId = GetCurrentThreadId();
+    } else if (hrCom != RPC_E_CHANGED_MODE) {
+        return false;
+    }
+
+    const HRESULT hrEnum = CoCreateInstance(
+        __uuidof(MMDeviceEnumerator),
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&impl_->enumerator));
+    if (FAILED(hrEnum) || !impl_->enumerator) {
+        impl_->stop();
+        return false;
+    }
+
+    auto* rawClient = new (std::nothrow) AudioEndpointNotificationClient(std::move(onChanged));
+    if (!rawClient) {
+        impl_->stop();
+        return false;
+    }
+    impl_->client.Attach(rawClient);
+
+    const HRESULT hrReg = impl_->enumerator->RegisterEndpointNotificationCallback(impl_->client.Get());
+    if (FAILED(hrReg)) {
+        impl_->stop();
+        return false;
+    }
+    impl_->registered = true;
+    return true;
+}
+
+void AudioEndpointWatcher::stop() noexcept {
+    if (impl_) {
+        impl_->stop();
+    }
+}
+
+bool AudioEndpointWatcher::isRunning() const noexcept {
+    return impl_ && impl_->registered;
+}
 
 AudioOutputDispatcher makeWin32AudioOutputDispatcher() {
     AudioOutputBackendAdapter adapter{};

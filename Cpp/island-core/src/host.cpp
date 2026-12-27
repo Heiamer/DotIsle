@@ -21,6 +21,7 @@
 #include "accessibility_core.h"
 #include "accessibility_uia.h"
 #include "usb_system_win32.h"
+#include "notification_core.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -40,6 +41,51 @@ namespace island {
 using Clock = std::chrono::steady_clock;
 static float elapsed(Clock::time_point start) {
     return std::chrono::duration<float>(Clock::now()-start).count();
+}
+
+static bool copyOtpToClipboard(HWND window, const std::wstring& code) {
+    if (code.empty()) return false;
+    const auto res = notification_core::tryClipboardOperationWithRetry(
+        [&]() -> bool {
+            if (!OpenClipboard(window)) {
+                return false;
+            }
+            bool copied = false;
+            if (EmptyClipboard()) {
+                const size_t bytes = (code.size() + 1) * sizeof(wchar_t);
+                if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+                    if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
+                        memcpy(dst, code.c_str(), bytes);
+                        GlobalUnlock(mem);
+                        if (SetClipboardData(CF_UNICODETEXT, mem)) {
+                            copied = true;
+                            // 附加隐私剪贴板格式，防止一次性验证码被系统或自身剪贴板历史捕获
+                            for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
+                                if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
+                                    if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+                                        if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
+                                            *p = 0;
+                                            GlobalUnlock(hm);
+                                            if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
+                                        } else {
+                                            GlobalFree(hm);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            GlobalFree(mem);
+                        }
+                    } else {
+                        GlobalFree(mem);
+                    }
+                }
+            }
+            CloseClipboard();
+            return copied;
+        },
+        [](uint32_t waitMs) { Sleep(waitMs); });
+    return res.succeeded;
 }
 
 static void report(float cpu, float total, unsigned frames, float seconds) {
@@ -723,40 +769,32 @@ struct Host {
             break;
         case accessibility::NodeActionKind::NoticeActivate: {
             const bool isOtp = accessibility::detail::isOtpNotice(card);
+            const bool isTestPipe = settings.name.starts_with(L"LyricIsland.Settings.test.");
             const auto volumeBinding = usb_system::resolveVolumeNoticeActions(
                 card.device == DeviceKind::volume, card.running, card.id, card.detail,
                 usb_system::querySystemDriveContextWin32());
-            if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
-                EmptyClipboard();
-                const size_t bytes = (card.value.size() + 1) * sizeof(wchar_t);
-                if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                    if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
-                        memcpy(dst, card.value.c_str(), bytes);
-                        GlobalUnlock(mem);
-                        if (!SetClipboardData(CF_UNICODETEXT, mem)) {
-                            GlobalFree(mem);
-                        } else {
-                            for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
-                                if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
-                                    if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
-                                        if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
-                                            *p = 0;
-                                            GlobalUnlock(hm);
-                                            if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
-                                        } else GlobalFree(hm);
-                                    }
-                                }
-                            }
-                        }
-                    } else GlobalFree(mem);
+            const bool otpCopied = (isOtp && !isTestPipe) ? copyOtpToClipboard(window, card.value) : false;
+            const auto plan = notification_core::resolveNoticePrimaryActivation(
+                isOtp, isTestPipe, volumeBinding.canOpen,
+                card.notificationClickOpenApp && !card.id.empty(), otpCopied);
+            switch (plan.action) {
+            case notification_core::NoticePrimaryActionKind::CopyOtp:
+                if (plan.shouldShowFeedback) {
+                    settings.send(L"noticeFeedback", plan.feedbackDetail);
                 }
-                CloseClipboard();
-            } else if (volumeBinding.canOpen) {
+                break;
+            case notification_core::NoticePrimaryActionKind::OpenVolume:
                 settings.send(L"usbOpen", volumeBinding.driveRoot);
-            } else if (card.notificationClickOpenApp && !card.id.empty()) {
+                break;
+            case notification_core::NoticePrimaryActionKind::ActivateApp:
                 settings.send(L"activateApp", card.id);
+                break;
+            case notification_core::NoticePrimaryActionKind::None:
+                break;
             }
-            settings.send(L"dismissNotice");
+            if (plan.shouldDismissNotice) {
+                settings.send(L"dismissNotice");
+            }
             break;
         }
         case accessibility::NodeActionKind::NoticeEject: {
@@ -765,8 +803,9 @@ struct Host {
                 usb_system::querySystemDriveContextWin32());
             if (volumeBinding.canEject) {
                 settings.send(L"usbEject", volumeBinding.driveRoot);
+            } else {
+                settings.send(L"dismissNotice");
             }
-            settings.send(L"dismissNotice");
             break;
         }
         case accessibility::NodeActionKind::NoticeDismiss:
@@ -1758,8 +1797,9 @@ struct Host {
                 }
             }
             if (card.card==Card::notice) {
-                bool isOtp = card.device==DeviceKind::none && card.value.size()>=4 && card.value.size()<=8 &&
-                    std::ranges::all_of(card.value, [](wchar_t c) { return c>=L'0' && c<=L'9'; });
+                const bool isOtp = card.device==DeviceKind::none &&
+                    notification_core::isVerificationCodeValue(card.value);
+                const bool isTestPipe = settings.name.starts_with(L"LyricIsland.Settings.test.");
                 const auto volumeBinding = usb_system::resolveVolumeNoticeActions(
                     card.device == DeviceKind::volume, card.running, card.id, card.detail,
                     usb_system::querySystemDriveContextWin32());
@@ -1772,39 +1812,31 @@ struct Host {
                 if (hitZone == accessibility::NoticeHitZone::Eject && volumeBinding.canEject) {
                     settings.send(L"usbEject", volumeBinding.driveRoot);
                 } else if (hitZone == accessibility::NoticeHitZone::Primary) {
-                    if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
-                        EmptyClipboard();
-                        size_t bytes = (card.value.size() + 1) * sizeof(wchar_t);
-                        if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                            if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
-                                memcpy(dst, card.value.c_str(), bytes);
-                                GlobalUnlock(mem);
-                                if (!SetClipboardData(CF_UNICODETEXT, mem)) {
-                                    GlobalFree(mem);
-                                } else {
-                                    // 附加隐私剪贴板格式，防止一次性验证码被系统或自身剪贴板历史捕获
-                                    for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
-                                        if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
-                                            if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
-                                                if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
-                                                    *p = 0;
-                                                    GlobalUnlock(hm);
-                                                    if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
-                                                } else GlobalFree(hm);
-                                            }
-                                        }
-                                    }
-                                }
-                            } else GlobalFree(mem);
+                    const bool otpCopied = (isOtp && !isTestPipe) ? copyOtpToClipboard(window, card.value) : false;
+                    const auto plan = notification_core::resolveNoticePrimaryActivation(
+                        isOtp, isTestPipe, volumeBinding.canOpen,
+                        card.notificationClickOpenApp && !card.id.empty(), otpCopied);
+                    switch (plan.action) {
+                    case notification_core::NoticePrimaryActionKind::CopyOtp:
+                        if (plan.shouldShowFeedback) {
+                            settings.send(L"noticeFeedback", plan.feedbackDetail);
                         }
-                        CloseClipboard();
-                    } else if (volumeBinding.canOpen) {
+                        break;
+                    case notification_core::NoticePrimaryActionKind::OpenVolume:
                         settings.send(L"usbOpen", volumeBinding.driveRoot);
-                    } else if (card.notificationClickOpenApp && !card.id.empty()) {
-                        settings.send(L"activateApp",card.id);
+                        break;
+                    case notification_core::NoticePrimaryActionKind::ActivateApp:
+                        settings.send(L"activateApp", card.id);
+                        break;
+                    case notification_core::NoticePrimaryActionKind::None:
+                        break;
                     }
+                    if (plan.shouldDismissNotice) {
+                        settings.send(L"dismissNotice");
+                    }
+                } else {
+                    settings.send(L"dismissNotice");
                 }
-                settings.send(L"dismissNotice");
                 break;
             }
             if (card.card==Card::music && media && card.musicClickOpenApp && !card.mini && settings.tier==0 &&

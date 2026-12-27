@@ -4,6 +4,7 @@
 // - 严格校验设备端点 ID，拒绝空值、超长值、控制字符与非法首尾空白；
 // - 查询与切换均通过注入适配器直连真实后端，严禁硬编码假设备列表或静默吞错假成功。
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -175,6 +176,94 @@ public:
 
 private:
     AudioOutputBackendAdapter adapter_;
+};
+
+enum class AudioEndpointChangeKind : uint8_t {
+    DefaultRenderDeviceChanged = 0,
+    DeviceStateChanged = 1,
+    DeviceAdded = 2,
+    DeviceRemoved = 3,
+    ManualReset = 4,
+};
+
+// 判定 CoreAudio OnDefaultDeviceChanged 回调是否应使音频输出缓存失效：
+// CoreAudio EDataFlow: eRender = 0, eCapture = 1, eAll = 2。
+// 仅放行渲染输出（eRender）与全部流向（eAll），忽略麦克风采集（eCapture）变更噪音。
+[[nodiscard]] inline bool shouldInvalidateAudioOutputCacheForDefaultChange(int dataFlow) noexcept {
+    return dataFlow == 0 || dataFlow == 2;
+}
+
+// 纯 C++23 音频输出快照缓存（线程安全世代号 + 外部默认设备变更自动失效）：
+// - 外部 CoreAudio 回调通过 invalidate() 原子置位 dirty 并递增世代号；
+// - 读取端在失效或未命中时自动重新枚举，并在并发失效发生时避免 ABA 错清 dirty。
+class AudioOutputSnapshotCache {
+public:
+    void invalidate(AudioEndpointChangeKind reason = AudioEndpointChangeKind::DefaultRenderDeviceChanged) noexcept {
+        dirty_.store(true, std::memory_order_release);
+        lastReason_.store(static_cast<uint8_t>(reason), std::memory_order_relaxed);
+        invalidationCount_.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    [[nodiscard]] bool isDirty() const noexcept {
+        return dirty_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] uint64_t invalidationCount() const noexcept {
+        return invalidationCount_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] AudioEndpointChangeKind lastInvalidationReason() const noexcept {
+        return static_cast<AudioEndpointChangeKind>(lastReason_.load(std::memory_order_relaxed));
+    }
+
+    void storeSnapshot(AudioOutputListResult snapshot) {
+        const uint64_t genBefore = invalidationCount_.load(std::memory_order_acquire);
+        cached_ = std::move(snapshot);
+        hasCache_ = true;
+        if (invalidationCount_.load(std::memory_order_acquire) == genBefore) {
+            dirty_.store(false, std::memory_order_release);
+        }
+    }
+
+    [[nodiscard]] bool hasValidCache() const noexcept {
+        return hasCache_ && !isDirty();
+    }
+
+    [[nodiscard]] const AudioOutputListResult* cached() const noexcept {
+        return hasValidCache() ? &cached_ : nullptr;
+    }
+
+    [[nodiscard]] AudioOutputListResult getOrRefresh(const AudioOutputDispatcher& dispatcher) {
+        if (hasValidCache()) {
+            return cached_;
+        }
+        const uint64_t genBefore = invalidationCount_.load(std::memory_order_acquire);
+        AudioOutputListResult fresh = dispatcher.listDevices();
+        if (fresh.ok) {
+            cached_ = fresh;
+            hasCache_ = true;
+            if (invalidationCount_.load(std::memory_order_acquire) == genBefore) {
+                dirty_.store(false, std::memory_order_release);
+            }
+        } else {
+            hasCache_ = false;
+            cached_ = {};
+        }
+        return fresh;
+    }
+
+    void clear() noexcept {
+        hasCache_ = false;
+        cached_ = {};
+        invalidate(AudioEndpointChangeKind::ManualReset);
+    }
+
+private:
+    std::atomic<bool> dirty_{true};
+    std::atomic<uint64_t> invalidationCount_{0};
+    std::atomic<uint8_t> lastReason_{static_cast<uint8_t>(AudioEndpointChangeKind::ManualReset)};
+    bool hasCache_ = false;
+    AudioOutputListResult cached_{};
 };
 
 }  // namespace island::audio_output

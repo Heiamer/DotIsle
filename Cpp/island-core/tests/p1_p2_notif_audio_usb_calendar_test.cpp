@@ -491,6 +491,248 @@ void testCalendarMeetingUrlDomainPriority() {
     }
 }
 
+void testOtpClipboardRetryAndBranchIsolation() {
+    using namespace island::notification_core;
+
+    // 1. 首次即成功：仅尝试 1 次，零退避
+    {
+        uint32_t sleeps = 0;
+        auto res = tryClipboardOperationWithRetry(
+            []() { return true; },
+            [&](uint32_t) { ++sleeps; });
+        CHECK(res.succeeded);
+        CHECK(res.attempts == 1);
+        CHECK(res.totalBackoffMs == 0);
+        CHECK(sleeps == 0);
+    }
+
+    // 2. 剪贴板短暂被占用：前 2 次失败、第 3 次成功
+    {
+        uint32_t callCount = 0;
+        std::vector<uint32_t> backoffs;
+        auto res = tryClipboardOperationWithRetry(
+            [&]() {
+                ++callCount;
+                return callCount == 3;
+            },
+            [&](uint32_t ms) { backoffs.push_back(ms); },
+            5, 15);
+        CHECK(res.succeeded);
+        CHECK(res.attempts == 3);
+        CHECK(backoffs.size() == 2);
+        CHECK(backoffs[0] == 15);
+        CHECK(backoffs[1] == 30);
+        CHECK(res.totalBackoffMs == 45);
+    }
+
+    // 3. 剪贴板持续占用：耗尽最大重试次数后返回失败
+    {
+        std::vector<uint32_t> backoffs;
+        auto res = tryClipboardOperationWithRetry(
+            []() { return false; },
+            [&](uint32_t ms) { backoffs.push_back(ms); },
+            5, 15);
+        CHECK(!res.succeeded);
+        CHECK(res.attempts == 5);
+        CHECK(backoffs.size() == 4);
+        CHECK(res.totalBackoffMs == 15 + 30 + 45 + 60);
+    }
+
+    // 4. 核心负向回归：OTP 复制失败时严禁穿透拉起来源应用，更严禁 dismissNotice 误删系统通知
+    {
+        const auto plan = resolveNoticePrimaryActivation(
+            /*isOtp=*/true,
+            /*isTestPipe=*/false,
+            /*canOpenVolume=*/false,
+            /*canOpenApp=*/true,
+            /*otpCopySucceeded=*/false);
+        CHECK(plan.action == NoticePrimaryActionKind::CopyOtp);
+        CHECK(!plan.shouldOpenSourceApp);
+        CHECK(!plan.shouldDismissNotice);
+        CHECK(plan.shouldShowFeedback);
+        CHECK(!plan.feedbackTitle.empty());
+        CHECK(!plan.feedbackDetail.empty());
+    }
+
+    // 5. OTP 复制成功：关闭通知、不拉起应用、不弹错误提示
+    {
+        const auto plan = resolveNoticePrimaryActivation(true, false, false, true, true);
+        CHECK(plan.action == NoticePrimaryActionKind::CopyOtp);
+        CHECK(!plan.shouldOpenSourceApp);
+        CHECK(plan.shouldDismissNotice);
+        CHECK(!plan.shouldShowFeedback);
+    }
+
+    // 6. 测试管道模式下 OTP 不操作真实系统剪贴板但仍保持隔离分支
+    {
+        const auto plan = resolveNoticePrimaryActivation(true, true, false, true, false);
+        CHECK(plan.action == NoticePrimaryActionKind::CopyOtp);
+        CHECK(!plan.shouldOpenSourceApp);
+        CHECK(plan.shouldDismissNotice);
+        CHECK(!plan.shouldShowFeedback);
+    }
+
+    // 7. 普通移动磁盘提醒：走 OpenVolume 且交由后端结果决定关闭或展示失败反馈
+    {
+        const auto plan = resolveNoticePrimaryActivation(false, false, true, true, false);
+        CHECK(plan.action == NoticePrimaryActionKind::OpenVolume);
+        CHECK(!plan.shouldOpenSourceApp);
+        CHECK(!plan.shouldDismissNotice);
+    }
+
+    // 8. 普通应用通知：允许拉起来源应用并关闭通知
+    {
+        const auto plan = resolveNoticePrimaryActivation(false, false, false, true, false);
+        CHECK(plan.action == NoticePrimaryActionKind::ActivateApp);
+        CHECK(plan.shouldOpenSourceApp);
+        CHECK(plan.shouldDismissNotice);
+    }
+}
+
+void testUsbEventOutcomeErrorFeedback() {
+    using namespace island::usb_system;
+
+    // 1. 成功时不弹错误横幅
+    {
+        const auto ok = evaluateUsbEventOutcome(true, true, L"已安全弹出 E:\\", "", L"E:\\");
+        CHECK(ok.succeeded);
+        CHECK(!ok.shouldShowNotice);
+    }
+
+    // 2. usbEject 失败（response success=false）：如实透传中文失败原因与错误码
+    {
+        const auto fail = evaluateUsbEventOutcome(
+            true, false, L"设备正在被其他程序占用，无法弹出", "VETO_DEVICE_BUSY", L"E:\\");
+        CHECK(!fail.succeeded);
+        CHECK(fail.shouldShowNotice);
+        CHECK(fail.title == L"安全弹出失败");
+        CHECK(fail.detail == L"设备正在被其他程序占用，无法弹出");
+        CHECK(fail.errorCode == "VETO_DEVICE_BUSY");
+        CHECK(fail.statusValue == L"操作失败");
+    }
+
+    // 3. usbOpen 失败且响应消息为空时构造中文兜底反馈（含盘符）
+    {
+        const auto fail = evaluateUsbEventOutcome(false, false, L"", "", L"F:\\");
+        CHECK(!fail.succeeded);
+        CHECK(fail.shouldShowNotice);
+        CHECK(fail.title == L"打开移动磁盘失败");
+        CHECK(fail.detail.find(L"F:\\") != std::wstring::npos);
+        CHECK(fail.errorCode == "USB_OPEN_FAILED");
+    }
+
+    // 4. 异常捕获路径：绝不静默吞错，构造真实中文异常反馈与错误码
+    {
+        const auto ex = evaluateUsbEventOutcome(
+            true, false, L"", "", L"E:\\", L"WinRT 调度异常");
+        CHECK(!ex.succeeded);
+        CHECK(ex.shouldShowNotice);
+        CHECK(ex.title == L"安全弹出失败");
+        CHECK(ex.detail.find(L"WinRT 调度异常") != std::wstring::npos);
+        CHECK(ex.errorCode == "USB_ACTION_EXCEPTION");
+    }
+}
+
+void testAudioOutputExternalDefaultChangeCacheInvalidation() {
+    using namespace island::audio_output;
+
+    // 1. EDataFlow 过滤：仅 eRender(0) 与 eAll(2) 失效输出缓存，忽略 eCapture(1)
+    CHECK(shouldInvalidateAudioOutputCacheForDefaultChange(0));
+    CHECK(!shouldInvalidateAudioOutputCacheForDefaultChange(1));
+    CHECK(shouldInvalidateAudioOutputCacheForDefaultChange(2));
+
+    // 2. 外部默认输出设备变更导致缓存失效并重新枚举
+    std::string activeDefault = "{0.0.0.00000000}.{speakers-guid}";
+    uint32_t enumCalls = 0;
+    bool failNextEnum = false;
+    bool triggerConcurrentInvalidation = false;
+
+    AudioOutputSnapshotCache cache;
+
+    AudioOutputBackendAdapter adapter{};
+    adapter.enumerateRenderDevices = [&]() -> AudioOutputListResult {
+        ++enumCalls;
+        if (triggerConcurrentInvalidation) {
+            triggerConcurrentInvalidation = false;
+            cache.invalidate(AudioEndpointChangeKind::DefaultRenderDeviceChanged);
+        }
+        AudioOutputListResult lr{};
+        if (failNextEnum) {
+            lr.ok = false;
+            lr.errorCode = "ENUM_ENDPOINTS_FAILED";
+            lr.messageZh = "枚举失败";
+            return lr;
+        }
+        lr.ok = true;
+        AudioOutputDevice spk{};
+        spk.id = "{0.0.0.00000000}.{speakers-guid}";
+        spk.name = "扬声器";
+        spk.isDefaultConsole = (activeDefault == spk.id);
+        spk.isDefaultMultimedia = (activeDefault == spk.id);
+        AudioOutputDevice hp{};
+        hp.id = "{0.0.0.00000000}.{headphones-guid}";
+        hp.name = "头戴式耳机";
+        hp.isDefaultConsole = (activeDefault == hp.id);
+        hp.isDefaultMultimedia = (activeDefault == hp.id);
+        lr.devices = {spk, hp};
+        return lr;
+    };
+    AudioOutputDispatcher dispatcher(adapter);
+
+    // 首次读取：缓存未命中 -> 枚举并缓存扬声器
+    CHECK(cache.isDirty());
+    auto first = cache.getOrRefresh(dispatcher);
+    CHECK(first.ok);
+    CHECK(first.defaultDeviceId == "{0.0.0.00000000}.{speakers-guid}");
+    CHECK(enumCalls == 1);
+    CHECK(cache.hasValidCache());
+
+    // 二次读取：命中缓存，不重复枚举
+    auto second = cache.getOrRefresh(dispatcher);
+    CHECK(second.ok);
+    CHECK(second.defaultDeviceId == "{0.0.0.00000000}.{speakers-guid}");
+    CHECK(enumCalls == 1);
+
+    // 模拟用户在 Windows 任务栏音量面板切换默认输出为耳机，触发 IMMNotificationClient::OnDefaultDeviceChanged
+    activeDefault = "{0.0.0.00000000}.{headphones-guid}";
+    cache.invalidate(AudioEndpointChangeKind::DefaultRenderDeviceChanged);
+    CHECK(cache.isDirty());
+    CHECK(!cache.hasValidCache());
+    CHECK(cache.cached() == nullptr);
+    CHECK(cache.invalidationCount() == 1);
+    CHECK(cache.lastInvalidationReason() == AudioEndpointChangeKind::DefaultRenderDeviceChanged);
+
+    // 再次读取：缓存已失效 -> 强制重新枚举，立即返回新的默认设备（耳机）
+    auto third = cache.getOrRefresh(dispatcher);
+    CHECK(third.ok);
+    CHECK(third.defaultDeviceId == "{0.0.0.00000000}.{headphones-guid}");
+    CHECK(enumCalls == 2);
+    CHECK(cache.hasValidCache());
+
+    // 3. 并发 ABA 防护：若枚举过程中再次发生外部切换，dirty 必须保持为 true 不可被错清
+    cache.invalidate(AudioEndpointChangeKind::DeviceStateChanged);
+    triggerConcurrentInvalidation = true;
+    auto duringRace = cache.getOrRefresh(dispatcher);
+    CHECK(duringRace.ok);
+    CHECK(enumCalls == 3);
+    CHECK(cache.isDirty());
+    CHECK(!cache.hasValidCache());
+
+    // 下一次读取会重新刷新并收敛为干净缓存
+    auto afterRace = cache.getOrRefresh(dispatcher);
+    CHECK(afterRace.ok);
+    CHECK(enumCalls == 4);
+    CHECK(cache.hasValidCache());
+
+    // 4. 失效后枚举失败时绝不回退返回陈旧缓存
+    cache.invalidate(AudioEndpointChangeKind::DeviceRemoved);
+    failNextEnum = true;
+    auto failed = cache.getOrRefresh(dispatcher);
+    CHECK(!failed.ok);
+    CHECK(!cache.hasValidCache());
+    CHECK(cache.cached() == nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -499,6 +741,9 @@ int main() {
     testAudioOutputDispatcherCore();
     testVolumeNoticeCardActionBinding();
     testCalendarMeetingUrlDomainPriority();
+    testOtpClipboardRetryAndBranchIsolation();
+    testUsbEventOutcomeErrorFeedback();
+    testAudioOutputExternalDefaultChangeCacheInvalidation();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "p1_p2_notif_audio_usb_calendar_test FAILED: %d failure(s)\n", g_failures);

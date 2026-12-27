@@ -7,6 +7,7 @@
 #include "notifications.h"
 #include "im_aggregator.h"
 #include "devices.h"
+#include "audio_output_win32.h"
 #include "battery.h"
 #include "sound.h"
 #include "quick.h"
@@ -111,6 +112,8 @@ private:
     Object cachedPersistent{nullptr};
     std::shared_ptr<const Activity> cachedPersistentActivity;
     Object cachedAudioOutputs{nullptr};
+    std::atomic<bool> audioOutputsDirty{false};
+    audio_output::AudioEndpointWatcher audioEndpointWatcher;
     Weather weather;
     std::map<Text,Weather> otherCities;
     bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;

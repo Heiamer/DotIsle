@@ -432,4 +432,96 @@ enum class MuteAppStatus : uint8_t {
     return MuteAppStatus::Added;
 }
 
+inline constexpr uint32_t kOtpClipboardMaxAttempts = 5;
+inline constexpr uint32_t kOtpClipboardBaseBackoffMs = 15;
+
+struct ClipboardRetryResult {
+    bool succeeded = false;
+    uint32_t attempts = 0;
+    uint32_t totalBackoffMs = 0;
+};
+
+// 对剪贴板写入执行有限次短暂退避重试，避免被其他进程瞬时占用时直接失败。
+template <typename AttemptFn, typename SleepFn>
+[[nodiscard]] inline ClipboardRetryResult tryClipboardOperationWithRetry(
+    AttemptFn&& attempt,
+    SleepFn&& sleepMs,
+    uint32_t maxAttempts = kOtpClipboardMaxAttempts,
+    uint32_t baseBackoffMs = kOtpClipboardBaseBackoffMs) {
+    ClipboardRetryResult result{};
+    const uint32_t limit = maxAttempts == 0 ? 1u : maxAttempts;
+    for (uint32_t i = 0; i < limit; ++i) {
+        ++result.attempts;
+        if (attempt()) {
+            result.succeeded = true;
+            return result;
+        }
+        if (i + 1 < limit && baseBackoffMs > 0) {
+            const uint32_t waitMs = baseBackoffMs * (i + 1);
+            sleepMs(waitMs);
+            result.totalBackoffMs += waitMs;
+        }
+    }
+    return result;
+}
+
+enum class NoticePrimaryActionKind : uint8_t {
+    None = 0,
+    CopyOtp = 1,
+    OpenVolume = 2,
+    ActivateApp = 3,
+};
+
+struct NoticeActivationPlan {
+    NoticePrimaryActionKind action = NoticePrimaryActionKind::None;
+    bool shouldDismissNotice = true;
+    bool shouldOpenSourceApp = false;
+    bool shouldShowFeedback = false;
+    std::wstring feedbackTitle;
+    std::wstring feedbackDetail;
+};
+
+// 通知主区域点击 / UIA 激活决策（纯 C++23）：
+// - 验证码分支严格与普通通知隔离：剪贴板复制失败时绝不穿透拉起来源应用，
+//   且绝不调用 dismissNotice 误删 Windows 系统通知，而是给出明确的中文失败反馈；
+// - 移动磁盘主动作交由后端 usbOpen 处理关闭或失败反馈，不盲目先发 dismissNotice。
+[[nodiscard]] inline NoticeActivationPlan resolveNoticePrimaryActivation(
+    bool isOtp,
+    bool isTestPipe,
+    bool canOpenVolume,
+    bool canOpenApp,
+    bool otpCopySucceeded) {
+    NoticeActivationPlan plan{};
+    if (isOtp) {
+        plan.action = NoticePrimaryActionKind::CopyOtp;
+        plan.shouldOpenSourceApp = false;
+        if (isTestPipe || otpCopySucceeded) {
+            plan.shouldDismissNotice = true;
+            plan.shouldShowFeedback = false;
+        } else {
+            plan.shouldDismissNotice = false;
+            plan.shouldShowFeedback = true;
+            plan.feedbackTitle = L"验证码复制失败";
+            plan.feedbackDetail = L"剪贴板正被其他程序占用，已保留通知，请稍后重试";
+        }
+        return plan;
+    }
+    if (canOpenVolume) {
+        plan.action = NoticePrimaryActionKind::OpenVolume;
+        plan.shouldDismissNotice = false;
+        plan.shouldOpenSourceApp = false;
+        return plan;
+    }
+    if (canOpenApp) {
+        plan.action = NoticePrimaryActionKind::ActivateApp;
+        plan.shouldDismissNotice = true;
+        plan.shouldOpenSourceApp = true;
+        return plan;
+    }
+    plan.action = NoticePrimaryActionKind::None;
+    plan.shouldDismissNotice = true;
+    plan.shouldOpenSourceApp = false;
+    return plan;
+}
+
 }  // namespace island::notification_core

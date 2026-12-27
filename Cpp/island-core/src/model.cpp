@@ -1176,6 +1176,12 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     }
     initializeModules();
     startAsyncWorkers();
+    audioEndpointWatcher.start([this](audio_output::AudioEndpointChangeKind) {
+        audioOutputsDirty.store(true, std::memory_order_release);
+        if (server.wake.value) {
+            SetEvent(server.wake.value);
+        }
+    });
     refreshEnvironmentCache(GetTickCount64());
     requestMetricsAsync(GetTickCount64(),desktopGpu,desktopNet,desktopDisk,false,false,true);
     publish();
@@ -1195,6 +1201,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
 }
 
 Model::~Model() {
+    audioEndpointWatcher.stop();
     stopAsyncWorkers();
 }
 
@@ -2872,6 +2879,9 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"fileShelf",fileShelf.snapshot());
     state.SetNamedValue(L"clipboardHistory",clipboardHistory.snapshot());
     state.SetNamedValue(L"notificationInbox",notificationInbox.snapshot());
+    if (audioOutputsDirty.exchange(false, std::memory_order_acq_rel)) {
+        cachedAudioOutputs = nullptr;
+    }
     if (cachedAudioOutputs) {
         state.SetNamedValue(L"audioOutputs",cachedAudioOutputs);
     }
@@ -5081,8 +5091,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"message", str(command == L"hotkeyReset" ? L"全局热键已恢复默认" : L"全局热键已更新"));
     } else if (command==L"audioOutputList") {
         auto dispatcher = audio_output::makeWin32AudioOutputDispatcher();
+        audioOutputsDirty.store(false, std::memory_order_release);
         auto listRes = dispatcher.listDevices();
         if (!listRes.ok) {
+            cachedAudioOutputs = nullptr;
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"errorCode", str(utf8::utf8ToWide(listRes.errorCode)));
             response.SetNamedValue(L"hresult", num(static_cast<double>(listRes.hresult)));
@@ -5109,7 +5121,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             return snap;
         };
         Object snap = buildAudioListJson(listRes);
-        cachedAudioOutputs = snap;
+        if (!audioOutputsDirty.load(std::memory_order_acquire)) {
+            cachedAudioOutputs = snap;
+        } else {
+            cachedAudioOutputs = nullptr;
+        }
         response.SetNamedValue(L"defaultDeviceId", str(utf8::utf8ToWide(listRes.defaultDeviceId)));
         response.SetNamedValue(L"devices", snap.GetNamedArray(L"devices"));
         response.SetNamedValue(L"count", num(static_cast<double>(listRes.devices.size())));
@@ -5133,6 +5149,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"errorCode", str(utf8::utf8ToWide(sw.errorCode)));
             return;
         }
+        audioOutputsDirty.store(false, std::memory_order_release);
         auto refreshed = dispatcher.listDevices();
         if (refreshed.ok) {
             Array arr;
@@ -5151,7 +5168,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             snap.SetNamedValue(L"defaultDeviceId", str(utf8::utf8ToWide(refreshed.defaultDeviceId)));
             snap.SetNamedValue(L"devices", arr);
             snap.SetNamedValue(L"count", num(static_cast<double>(refreshed.devices.size())));
-            cachedAudioOutputs = snap;
+            if (!audioOutputsDirty.load(std::memory_order_acquire)) {
+                cachedAudioOutputs = snap;
+            } else {
+                cachedAudioOutputs = nullptr;
+            }
             response.SetNamedValue(L"defaultDeviceId", str(utf8::utf8ToWide(refreshed.defaultDeviceId)));
             response.SetNamedValue(L"devices", arr);
             response.SetNamedValue(L"audioOutputs", snap);
@@ -5336,10 +5357,75 @@ void Model::input() {
             else if (event.command==L"devicesReset") { cachedAudioOutputs = nullptr; devices.stop(); }
             else if (event.command==L"devicesChanged") { cachedAudioOutputs = nullptr; devices.dirty(); }
             else if (event.command==L"usbOpen" || event.command==L"usbEject") {
+                const bool isEject = (event.command == L"usbEject");
+                bool ok = false;
+                Text respMessage;
+                std::string respErrorCode;
+                Text exceptionDetail;
                 try {
-                    dispatch(event.command, str(event.id), response);
-                } catch (...) {}
-                publish(false);
+                    Object usbResp;
+                    dispatch(event.command, str(event.id), usbResp);
+                    if (auto s = usbResp.TryLookup(L"success"); s && s.ValueType() == JsonValueType::Boolean) {
+                        ok = s.GetBoolean();
+                    }
+                    respMessage = field(usbResp, L"message");
+                    respErrorCode = wideToUtf8Model(field(usbResp, L"errorCode"));
+                } catch (const wchar_t* werr) {
+                    ok = false;
+                    exceptionDetail = werr ? Text(werr) : Text(L"内部错误");
+                } catch (const winrt::hresult_error& herr) {
+                    ok = false;
+                    exceptionDetail = Text(herr.message().c_str());
+                } catch (const std::exception& ex) {
+                    ok = false;
+                    exceptionDetail = utf8::utf8ToWide(ex.what());
+                } catch (...) {
+                    ok = false;
+                    exceptionDetail = L"未知运行时异常";
+                }
+                const auto feedback = usb_system::evaluateUsbEventOutcome(
+                    isEject, ok, respMessage, respErrorCode, event.id, exceptionDetail);
+                if (!feedback.succeeded) {
+                    error = feedback.detail;
+                    recordRuntimeError(diagnostics::ErrorCategory::System, feedback.errorCode, feedback.detail, event.command);
+                    notice = Activity{};
+                    notice.card = Card::notice;
+                    notice.device = DeviceKind::volume;
+                    notice.id = L"usbFeedback:" + event.id;
+                    notice.title = feedback.title;
+                    notice.detail = feedback.detail;
+                    notice.value = feedback.statusValue;
+                    notice.running = false;
+                    noticeKind = L"usbFeedback";
+                    noticeUntil = GetTickCount64() + 5000;
+                    publish(true);
+                } else {
+                    if (notice.device == DeviceKind::volume || noticeKind == L"usbFeedback") {
+                        noticeUntil = 0;
+                        noticeKind.clear();
+                    }
+                    publish(false);
+                }
+            }
+            else if (event.command==L"noticeFeedback") {
+                const Text feedbackMsg = event.id.empty()
+                    ? Text(L"剪贴板正被其他程序占用，已保留通知，请稍后重试")
+                    : event.id;
+                error = feedbackMsg;
+                recordRuntimeError(diagnostics::ErrorCategory::System, "OTP_CLIPBOARD_BUSY", feedbackMsg, L"noticeActivate");
+                if (noticeKind == L"notice" && noticeUntil != 0) {
+                    notice.detail = feedbackMsg;
+                    noticeUntil = GetTickCount64() + 5000;
+                } else {
+                    notice = Activity{};
+                    notice.card = Card::notice;
+                    notice.title = L"验证码复制失败";
+                    notice.detail = feedbackMsg;
+                    notice.value = L"复制失败";
+                    noticeKind = L"feedback";
+                    noticeUntil = GetTickCount64() + 4500;
+                }
+                publish(true);
             }
             else if (event.command==L"dismissNotice") {
                 if (!testPipe() && noticeKind == L"notice" && notice.hasSystemNotificationId) {
@@ -5886,6 +5972,7 @@ void Model::shutdown() {
     aiSessions.stopHookServer();
     aiSessions.stopBackground();
     imAggregator.stopWorker();
+    audioEndpointWatcher.stop();
     stopAsyncWorkers();
 }
 
@@ -5921,6 +6008,12 @@ void Model::tick() {
         SetEvent(server.wake.value);
     }
     if (aiSessionsDirty.exchange(false, std::memory_order_relaxed)) {
+        publish(false);
+        SetEvent(server.wake.value);
+    }
+    if (audioOutputsDirty.exchange(false, std::memory_order_acq_rel)) {
+        cachedAudioOutputs = nullptr;
+        cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
         publish(false);
         SetEvent(server.wake.value);
     }
