@@ -627,12 +627,12 @@ struct CardPainter {
             bottom -= 20.f;
         }
 
-        const float top = 60.f, room = bottom - top;
+        const float bodyTop = 60.f, room = bottom - bodyTop;
         if (card.blocks.empty()) {
             if (progress && room >= 40.f) {
-                drawTextInBox(c, kTextInset, top, contentW, room, sc, percent, 36.f, 600, tone);
+                drawTextInBox(c, kTextInset, bodyTop, contentW, room, sc, percent, 36.f, 600, tone);
             } else if (!detailInHeader && !card.detail.empty()) {
-                drawTextInBox(c, kTextInset, top, contentW, room, sc, wideToUtf8(card.detail), 14.f, 500, kTextSec, TextAlign::Left, std::max(1, static_cast<int>(room / 20.f)));
+                drawTextInBox(c, kTextInset, bodyTop, contentW, room, sc, wideToUtf8(card.detail), 14.f, 500, kTextSec, TextAlign::Left, std::max(1, static_cast<int>(room / 20.f)));
             }
         } else {
             auto body = UiNode::col()->setGap(3.f)->setJustify(Justify::Center);
@@ -656,7 +656,7 @@ struct CardPainter {
                 }
                 body->add(row);
             }
-            paintSubtreeAt(c, kTextInset, top, contentW, room, sc, body);
+            paintSubtreeAt(c, kTextInset, bodyTop, contentW, room, sc, body);
         }
 
         const auto count = static_cast<unsigned>(card.buttons.size());
@@ -788,14 +788,14 @@ bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float
     const float cy = outDipH * 0.5f;
     const float font = thin ? 13.f : 15.f;
     const float glyph = thin ? 15.f : 17.f;
-    constexpr float gap = 5.f;
+    constexpr float iconGap = 5.f;
     SYSTEMTIME now{};
     GetLocalTime(&now);
 
     // 起点按参考字样固定，数值变化时图标不会左右晃动
     const auto reading = [&](const persistent::StripTile& tile, float iconW, const char* sample, const std::string& text, uint32_t color) {
-        const float x = tile.x + std::max(0.f, (tile.width - iconW - gap - measureLabel(sample, font, 600)) * 0.5f);
-        drawLabel(c, text, x + iconW + gap, cy, font, 600, color);
+        const float x = tile.x + std::max(0.f, (tile.width - iconW - iconGap - measureLabel(sample, font, 600)) * 0.5f);
+        drawLabel(c, text, x + iconW + iconGap, cy, font, 600, color);
         return x;
     };
     const auto percent = [&](const persistent::StripTile& tile, Icon icon, int pct, uint32_t tone, uint32_t ink) {
@@ -830,9 +830,9 @@ bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float
             if (card.persistent.idleClockFormat == persistent::ClockFormat::DateHm) {
                 const std::string day = kWeekdays[now.wDayOfWeek % 7];
                 const float dayW = measureLabel(day, font, 500);
-                const float x = mid - (dayW + gap + measureLabel(text, font, 600)) * 0.5f;
+                const float x = mid - (dayW + iconGap + measureLabel(text, font, 600)) * 0.5f;
                 drawLabel(c, day, x, cy, font, 500, kTextSec);
-                drawLabel(c, text, x + dayW + gap, cy, font, 600, kTextPri);
+                drawLabel(c, text, x + dayW + iconGap, cy, font, 600, kTextPri);
             } else {
                 drawLabel(c, text, mid, cy, font, 600, kTextPri, TextAlign::Center);
             }
