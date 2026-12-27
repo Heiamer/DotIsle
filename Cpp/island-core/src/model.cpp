@@ -5387,7 +5387,7 @@ void Model::input() {
                     isEject, ok, respMessage, respErrorCode, event.id, exceptionDetail);
                 if (!feedback.succeeded) {
                     error = feedback.detail;
-                    recordRuntimeError(diagnostics::ErrorCategory::System, feedback.errorCode, feedback.detail, event.command);
+                    recordRuntimeError(diagnostics::ErrorCategory::Runtime, feedback.errorCode, feedback.detail, event.command);
                     notice = Activity{};
                     notice.card = Card::notice;
                     notice.device = DeviceKind::volume;
@@ -5412,7 +5412,7 @@ void Model::input() {
                     ? Text(L"剪贴板正被其他程序占用，已保留通知，请稍后重试")
                     : event.id;
                 error = feedbackMsg;
-                recordRuntimeError(diagnostics::ErrorCategory::System, "OTP_CLIPBOARD_BUSY", feedbackMsg, L"noticeActivate");
+                recordRuntimeError(diagnostics::ErrorCategory::Runtime, "OTP_CLIPBOARD_BUSY", feedbackMsg, L"noticeActivate");
                 if (noticeKind == L"notice" && noticeUntil != 0) {
                     notice.detail = feedbackMsg;
                     noticeUntil = GetTickCount64() + 5000;
