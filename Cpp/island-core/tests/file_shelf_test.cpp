@@ -864,6 +864,48 @@ int main() {
         const auto pinnedMoveRes = defaultShelf.onDragCompleted({movedPinnedFile.wstring()}, DROPEFFECT_MOVE, DRAGDROP_S_DROP);
         expect(pinnedMoveRes.removedCount == 0 && pinnedMoveRes.availabilityChanged && pinnedMoveRes.changed(),
                "DROPEFFECT_MOVE on pinned item reports availabilityChanged=true when moved file disappears");
+
+        // Also verify Explorer optimized move (DoDragDrop outEffect == DROPEFFECT_NONE while
+        // CFSTR_PERFORMEDDROPEFFECT == DROPEFFECT_MOVE): refreshes availability in default mode,
+        // protects pinned items, and auto-clears unpinned items when autoClearAfterDrag == true.
+        Path optMoveDefaultFile = dir / L"opt-move-default.txt";
+        {
+            std::ofstream(optMoveDefaultFile) << "explorer optimized move default";
+        }
+        defaultShelf.configure(10, 0, false);
+        Text optMoveDefaultId = defaultShelf.addPath(optMoveDefaultFile.wstring());
+        expect(!optMoveDefaultId.empty(), "adds optMoveDefaultFile to shelf");
+        std::filesystem::remove(optMoveDefaultFile);
+        const auto optMoveDefaultRes = defaultShelf.onDragCompleted(
+            {optMoveDefaultFile.wstring()}, DROPEFFECT_NONE, DRAGDROP_S_DROP, DROPEFFECT_MOVE);
+        expect(optMoveDefaultRes.removedCount == 0 && optMoveDefaultRes.availabilityChanged && optMoveDefaultRes.changed(),
+               "optimized move (outEffect=NONE, performedEffect=MOVE) refreshes availability in default mode");
+
+        Path optMovePinnedFile = dir / L"opt-move-pinned.txt";
+        Path optMoveNormalFile = dir / L"opt-move-normal.txt";
+        {
+            std::ofstream(optMovePinnedFile) << "explorer optimized move pinned";
+            std::ofstream(optMoveNormalFile) << "explorer optimized move normal";
+        }
+        defaultShelf.configure(10, 0, true);
+        Text optMovePinnedId = defaultShelf.addPath(optMovePinnedFile.wstring());
+        Text optMoveNormalId = defaultShelf.addPath(optMoveNormalFile.wstring());
+        expect(defaultShelf.setPinned(optMovePinnedId, true), "pins optMovePinnedId");
+        std::filesystem::remove(optMovePinnedFile);
+        std::filesystem::remove(optMoveNormalFile);
+        const auto optMoveAutoRes = defaultShelf.onDragCompleted(
+            {optMovePinnedFile.wstring(), optMoveNormalFile.wstring()},
+            DROPEFFECT_NONE, DRAGDROP_S_DROP, DROPEFFECT_MOVE);
+        expect(optMoveAutoRes.removedCount == 1 && optMoveAutoRes.availabilityChanged && optMoveAutoRes.changed(),
+               "optimized move auto-clears unpinned item, protects pinned item, and refreshes pinned missing state");
+        bool optNormalGone = true;
+        bool optPinnedMissing = false;
+        for (const auto& item : defaultShelf.items()) {
+            if (item.id == optMoveNormalId) optNormalGone = false;
+            if (item.id == optMovePinnedId) optPinnedMissing = item.missing && item.pinned;
+        }
+        expect(optNormalGone && optPinnedMissing,
+               "optimized move removed unpinned entry and kept pinned entry marked missing");
     }
 
     // All-pinned full shelf MUST reject new unpinned additions instead of inserting & evicting (no ghost ID)

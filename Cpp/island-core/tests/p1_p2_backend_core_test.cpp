@@ -378,6 +378,29 @@ void testShelfPinMoveAndCancelDragBoundaries() {
       kDropEffectMove,
       true);
   CHECK(autoClearCancel.empty());
+
+  // 4. Windows Explorer optimized move (CFSTR_PERFORMEDDROPEFFECT = DROPEFFECT_MOVE while DoDragDrop outEffect = DROPEFFECT_NONE)
+  CHECK(resolveEffectiveDropEffect(kDragDropSDrop, kDropEffectNone, kDropEffectMove) == kDropEffectMove);
+  CHECK(isSuccessfulDrop(kDragDropSDrop, kDropEffectNone, kDropEffectMove));
+  CHECK(isMoveDropEffect(kDragDropSDrop, kDropEffectNone, kDropEffectMove));
+  CHECK(shouldAutoClearAfterDrag(kDragDropSDrop, kDropEffectNone, true, kDropEffectMove));
+  CHECK(!shouldAutoClearAfterDrag(kDragDropSDrop, kDropEffectNone, false, kDropEffectMove));
+
+  // Cancelled drag MUST ignore any stale performedDropEffect
+  CHECK(resolveEffectiveDropEffect(kDragDropSCancel, kDropEffectNone, kDropEffectMove) == kDropEffectNone);
+  CHECK(!isSuccessfulDrop(kDragDropSCancel, kDropEffectNone, kDropEffectMove));
+  CHECK(!isMoveDropEffect(kDragDropSCancel, kDropEffectNone, kDropEffectMove));
+  CHECK(!shouldAutoClearAfterDrag(kDragDropSCancel, kDropEffectNone, true, kDropEffectMove));
+
+  // Optimized move auto-clear clears unpinned item and protects pinned item
+  auto autoClearOptMove = collectAutoClearIdsAfterDrag(
+      items,
+      {"c:\\work\\spec.pdf", "c:\\work\\draft.txt"},
+      kDragDropSDrop,
+      kDropEffectNone,
+      true,
+      kDropEffectMove);
+  CHECK(autoClearOptMove.size() == 1 && autoClearOptMove[0] == "sh-normal-1");
 }
 
 void testClipboardEntrySelectionAndAutoPasteStateMachine() {

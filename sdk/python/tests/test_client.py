@@ -257,7 +257,18 @@ class ClientTests(unittest.TestCase):
         self.assertIn("calendarRefresh", COMMANDS["extensions"])
         self.assertIn("mailNotify", COMMANDS["extensions"])
         self.assertIn("productivity", COMMANDS)
-        self.assertEqual(len(COMMANDS["productivity"]), 17)
+        self.assertIn("shelfPin", COMMANDS["productivity"])
+        self.assertIn("clipboardPaste", COMMANDS["productivity"])
+        self.assertIn("clipboardDragOut", COMMANDS["productivity"])
+        self.assertEqual(len(COMMANDS["productivity"]), 20)
+
+        client = DotIsleClient(self.data_dir)
+        client.command("shelfPin", {"id": "sh-1", "pinned": True})
+        self.assertEqual(self.last_command(), ("shelfPin", {"id": "sh-1", "pinned": True}))
+        client.command("clipboardPaste", {"id": "cb-1"})
+        self.assertEqual(self.last_command(), ("clipboardPaste", {"id": "cb-1"}))
+        client.command("clipboardDragOut", {"id": "cb-2"})
+        self.assertEqual(self.last_command(), ("clipboardDragOut", {"id": "cb-2"}))
 
 
 if __name__ == "__main__":

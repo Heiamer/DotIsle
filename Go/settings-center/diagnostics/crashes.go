@@ -34,13 +34,22 @@ type CrashArtifactInfo struct {
 	SkippedReason string    `json:"skippedReason,omitempty"`
 }
 
+// CrashCollectOptions controls crash artifact packaging privacy behavior.
+// IncludeRawDumps defaults to false so unredacted heap memory (.dmp) is never
+// packed into diagnostic bundles unless explicitly opted in.
+type CrashCollectOptions struct {
+	IncludeRawDumps bool
+}
+
 // CrashDumpsSummary exposes honest crash dump inventory metadata (never fabricated when empty).
 type CrashDumpsSummary struct {
-	Count         int                 `json:"count"`
-	TotalBytes    int64               `json:"totalBytes"`
-	LatestCrashAt *time.Time          `json:"latestCrashAt,omitempty"`
-	IncludedFiles []CrashArtifactInfo `json:"includedFiles,omitempty"`
-	SkippedFiles  []CrashArtifactInfo `json:"skippedFiles,omitempty"`
+	Count                   int                 `json:"count"`
+	TotalBytes              int64               `json:"totalBytes"`
+	LatestCrashAt           *time.Time          `json:"latestCrashAt,omitempty"`
+	RawDumpsIncluded        bool                `json:"rawDumpsIncluded"`
+	ContainsUnredactedDumps bool                `json:"containsUnredactedDumps,omitempty"`
+	IncludedFiles           []CrashArtifactInfo `json:"includedFiles,omitempty"`
+	SkippedFiles            []CrashArtifactInfo `json:"skippedFiles,omitempty"`
 }
 
 type crashPayload struct {
@@ -142,10 +151,18 @@ func redactCrashSummaryBytes(raw []byte) []byte {
 	return []byte(clean)
 }
 
-// CollectCrashArtifacts scans crashesDir for valid, non-symlink Minidump (.dmp)
-// files and paired exception summary (.json) files, enforcing single-file and
-// total payload caps, path traversal protection, and summary redaction.
+// CollectCrashArtifacts scans crashesDir using safe privacy defaults:
+// only redacted exception summary (.json) files are packed; raw Minidump (.dmp)
+// files containing unredacted process memory are excluded by default.
 func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload) {
+	return CollectCrashArtifactsWithOptions(crashesDir, CrashCollectOptions{})
+}
+
+// CollectCrashArtifactsWithOptions scans crashesDir for valid, non-symlink crash
+// artifacts. Raw Minidump (.dmp) files are only packed when opts.IncludeRawDumps
+// is explicitly true, in which case summary.RawDumpsIncluded and
+// summary.ContainsUnredactedDumps are set to true whenever a .dmp is packed.
+func CollectCrashArtifactsWithOptions(crashesDir string, opts CrashCollectOptions) (CrashDumpsSummary, []crashPayload) {
 	var summary CrashDumpsSummary
 	trimmedDir := strings.TrimSpace(crashesDir)
 	if trimmedDir == "" {
@@ -275,6 +292,28 @@ func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload
 	}
 
 	includedDumps := 0
+	if !opts.IncludeRawDumps {
+		// Privacy-by-default: never pack raw .dmp memory dumps unless explicitly opted in.
+		// Record honest skip metadata for discovered .dmp files and pack only redacted .json summaries.
+		for _, df := range dumps {
+			summary.SkippedFiles = append(summary.SkippedFiles, CrashArtifactInfo{
+				Name:          df.name,
+				Kind:          "minidump",
+				SizeBytes:     df.size,
+				ModifiedAt:    df.modTime,
+				Included:      false,
+				SkippedReason: "raw_dump_excluded_by_default",
+			})
+		}
+		for i, sf := range allSummaries {
+			if i >= MaxCrashDumpsIncluded {
+				break
+			}
+			packSummary(sf)
+		}
+		return summary, payloads
+	}
+
 	for _, df := range dumps {
 		if includedDumps >= MaxCrashDumpsIncluded {
 			break
@@ -337,6 +376,8 @@ func CollectCrashArtifacts(crashesDir string) (CrashDumpsSummary, []crashPayload
 		payloads = append(payloads, crashPayload{ArchivePath: archivePath, Data: raw})
 		packedBytes += int64(len(raw))
 		includedDumps++
+		summary.RawDumpsIncluded = true
+		summary.ContainsUnredactedDumps = true
 		summary.IncludedFiles = append(summary.IncludedFiles, CrashArtifactInfo{
 			Name:        df.name,
 			ArchivePath: archivePath,

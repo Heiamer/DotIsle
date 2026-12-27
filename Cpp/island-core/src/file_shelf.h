@@ -67,11 +67,13 @@ public:
     unsigned copyToClipboard(View id = {}, HWND owner = nullptr) const;
 
     // Removes non-pinned dragged items when autoClearAfterDrag is enabled and dragResult == DRAGDROP_S_DROP with valid effect,
-    // and refreshes availability on DROPEFFECT_MOVE. Reports both removedCount and availabilityChanged.
+    // and refreshes availability on DROPEFFECT_MOVE (including Explorer optimized move via CFSTR_PERFORMEDDROPEFFECT).
+    // Reports both removedCount and availabilityChanged.
     file_shelf_core::DragCompletionSummary onDragCompleted(
         const std::vector<Text>& draggedPaths,
         DWORD dropEffect,
-        HRESULT dragResult = DRAGDROP_S_DROP);
+        HRESULT dragResult = DRAGDROP_S_DROP,
+        DWORD performedDropEffect = DROPEFFECT_NONE);
 
     // Opens a safe local file with ShellExecuteW (strictly blocks UNC/scripts/executables).
     void openItem(View id);

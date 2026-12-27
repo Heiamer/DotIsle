@@ -11,7 +11,7 @@ var featureCommands = map[string][]string{
 	"settings":      {"settings", "settingsFocus", "update", "reloadSettings", "resetMotion", "resetAppearance", "resetSettingsColors", "toggleAutoStart", "hotkeyStatus", "hotkeyUpdate", "hotkeyReset"},
 	"extensions":    {"extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure", "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger", "aiSessionConfigure", "aiSessionRefresh", "aiSessionRespond", "aiSessionFocus", "calendarConfigure", "calendarRefresh", "calendarSourceAdd", "calendarSourceRemove", "calendarOpenMeeting", "mailNotify", "pluginCardsRefresh", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"},
 	"widgets":       {"widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet", "overviewWidgetRemove"},
-	"productivity":  {"shelfAdd", "shelfRemove", "shelfClear", "shelfOpen", "shelfReveal", "shelfDragOut", "clipboardCapture", "clipboardCopy", "clipboardPin", "clipboardRemove", "clipboardClear", "inboxMarkRead", "inboxMarkAllRead", "inboxRemove", "inboxClear", "inboxAction", "inboxRefresh"},
+	"productivity":  {"shelfAdd", "shelfPin", "shelfRemove", "shelfClear", "shelfOpen", "shelfReveal", "shelfDragOut", "clipboardCapture", "clipboardCopy", "clipboardPaste", "clipboardDragOut", "clipboardPin", "clipboardRemove", "clipboardClear", "inboxMarkRead", "inboxMarkAllRead", "inboxRemove", "inboxClear", "inboxAction", "inboxRefresh"},
 	"updates":       {"updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel", "updateReview", "updateInstall", "updateSkip", "updateUnskip"},
 	"modules":       {"moduleRefresh", "moduleStage", "moduleApply", "moduleCancel", "moduleRollback"},
 }

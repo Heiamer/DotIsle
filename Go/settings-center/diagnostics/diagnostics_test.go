@@ -312,41 +312,96 @@ func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
 	}
 	_ = os.Symlink(secretOutside, filepath.Join(crashDir, "dotisle-crash-20261226-120000-pid999.dmp"))
 
-	bundle := BuildBundle(BundleInput{
+	// 2a. Default mode (IncludeRawCrashDumps == false): NEVER packs raw .dmp files,
+	// packs ONLY redacted .json summary, and honestly keeps Redacted == true.
+	defaultBundle := BuildBundle(BundleInput{
 		AppVersion: "5.6.4",
 		DataDir:    dataDir,
 	})
-	if bundle.CrashDumps.Count != 2 {
-		t.Fatalf("expected 2 real crash dumps (symlink ignored), got %d (%+v)", bundle.CrashDumps.Count, bundle.CrashDumps)
+	if !defaultBundle.Redacted {
+		t.Fatalf("default bundle without raw .dmp must have Redacted=true")
 	}
-	if bundle.CrashDumps.LatestCrashAt == nil || !bundle.CrashDumps.LatestCrashAt.Equal(newTime) {
-		t.Fatalf("expected LatestCrashAt=%v, got %v", newTime, bundle.CrashDumps.LatestCrashAt)
+	if defaultBundle.CrashDumps.RawDumpsIncluded || defaultBundle.CrashDumps.ContainsUnredactedDumps {
+		t.Fatalf("default bundle must not mark raw dumps included: %+v", defaultBundle.CrashDumps)
+	}
+	if defaultBundle.CrashDumps.Count != 2 {
+		t.Fatalf("expected 2 real crash dumps inventoried (symlink ignored), got %d (%+v)", defaultBundle.CrashDumps.Count, defaultBundle.CrashDumps)
+	}
+	if defaultBundle.CrashDumps.LatestCrashAt == nil || !defaultBundle.CrashDumps.LatestCrashAt.Equal(newTime) {
+		t.Fatalf("expected LatestCrashAt=%v, got %v", newTime, defaultBundle.CrashDumps.LatestCrashAt)
+	}
+	if len(defaultBundle.CrashDumps.SkippedFiles) != 2 || defaultBundle.CrashDumps.SkippedFiles[0].SkippedReason != "raw_dump_excluded_by_default" {
+		t.Fatalf("expected both raw .dmp files recorded as raw_dump_excluded_by_default, got %+v", defaultBundle.CrashDumps.SkippedFiles)
 	}
 
-	rawZIP, err := ExportZIP(bundle)
-	if err != nil {
-		t.Fatalf("ExportZIP failed: %v", err)
-	}
-	zr, err := zip.NewReader(bytes.NewReader(rawZIP), int64(len(rawZIP)))
-	if err != nil {
-		t.Fatalf("invalid zip: %v", err)
-	}
-	members := map[string][]byte{}
-	for _, f := range zr.File {
-		rc, err := f.Open()
+	readZipMembers := func(b DiagnosticBundle) map[string][]byte {
+		t.Helper()
+		rawZIP, err := ExportZIP(b)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("ExportZIP failed: %v", err)
 		}
-		data, err := io.ReadAll(rc)
-		_ = rc.Close()
+		zr, err := zip.NewReader(bytes.NewReader(rawZIP), int64(len(rawZIP)))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("invalid zip: %v", err)
 		}
-		members[f.Name] = data
+		out := map[string][]byte{}
+		for _, f := range zr.File {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[f.Name] = data
+		}
+		return out
 	}
 
 	wantNewDmp := "crashes/dotisle-crash-20261226-101500-pid200.dmp"
+	wantOldDmp := "crashes/dotisle-crash-20261225-090000-pid100.dmp"
 	wantNewSummary := "crashes/dotisle-crash-20261226-101500-pid200.json"
+
+	defaultMembers := readZipMembers(defaultBundle)
+	if _, leaked := defaultMembers[wantNewDmp]; leaked {
+		t.Fatal("default diagnostic ZIP must NEVER pack raw .dmp memory dump")
+	}
+	if _, leaked := defaultMembers[wantOldDmp]; leaked {
+		t.Fatal("default diagnostic ZIP must NEVER pack older raw .dmp memory dump")
+	}
+	defaultSummaryInZip := string(defaultMembers[wantNewSummary])
+	if !strings.Contains(defaultSummaryInZip, "EXCEPTION_ACCESS_VIOLATION") {
+		t.Fatalf("default ZIP missing redacted exception summary: %s", defaultSummaryInZip)
+	}
+	for _, secret := range []string{"sk-superSecretCrashKey123456", "BobSecret", "raw-crash-secret-token"} {
+		if strings.Contains(defaultSummaryInZip, secret) {
+			t.Fatalf("default crash summary in zip leaked secret %q:\n%s", secret, defaultSummaryInZip)
+		}
+	}
+	var defaultManifest map[string]any
+	if err := json.Unmarshal(defaultMembers["manifest.json"], &defaultManifest); err != nil {
+		t.Fatalf("default manifest.json invalid: %v", err)
+	}
+	if defaultManifest["redacted"] != true {
+		t.Fatalf("default manifest.json must report redacted=true, got %v", defaultManifest["redacted"])
+	}
+
+	// 2b. Explicit opt-in mode (IncludeRawCrashDumps == true): packs .dmp and MUST mark Redacted == false.
+	optInBundle := BuildBundle(BundleInput{
+		AppVersion:           "5.6.4",
+		DataDir:              dataDir,
+		IncludeRawCrashDumps: true,
+	})
+	if optInBundle.Redacted {
+		t.Fatalf("opt-in bundle containing raw .dmp memory dumps MUST have Redacted=false")
+	}
+	if !optInBundle.CrashDumps.RawDumpsIncluded || !optInBundle.CrashDumps.ContainsUnredactedDumps {
+		t.Fatalf("opt-in bundle must mark RawDumpsIncluded and ContainsUnredactedDumps true: %+v", optInBundle.CrashDumps)
+	}
+
+	members := readZipMembers(optInBundle)
 	if got := string(members[wantNewDmp]); got != "MDMP-NEW-REAL-PAYLOAD-12345" {
 		t.Fatalf("missing or mismatched minidump member %s: %q", wantNewDmp, got)
 	}
@@ -368,8 +423,15 @@ func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
 	if !strings.Contains(string(members["manifest.json"]), wantNewDmp) {
 		t.Fatalf("manifest.json must list included crash dump %s", wantNewDmp)
 	}
+	var optInManifest map[string]any
+	if err := json.Unmarshal(members["manifest.json"], &optInManifest); err != nil {
+		t.Fatalf("opt-in manifest.json invalid: %v", err)
+	}
+	if optInManifest["redacted"] != false {
+		t.Fatalf("opt-in manifest.json containing raw .dmp MUST report redacted=false, got %v", optInManifest["redacted"])
+	}
 
-	// 3. Oversized single .dmp (>16 MiB) is skipped cleanly with honest metadata
+	// 3. Oversized single .dmp (>16 MiB) is skipped cleanly with honest metadata when opt-in is enabled
 	bigDir := t.TempDir()
 	bigCrashDir := filepath.Join(bigDir, "crashes")
 	if err := os.MkdirAll(bigCrashDir, 0o755); err != nil {
@@ -387,15 +449,19 @@ func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
 	_ = f.Close()
 
 	bigBundle := BuildBundle(BundleInput{
-		AppVersion: "5.6.4",
-		DataDir:    bigDir,
+		AppVersion:           "5.6.4",
+		DataDir:              bigDir,
+		IncludeRawCrashDumps: true,
 	})
 	if bigBundle.CrashDumps.Count != 1 || len(bigBundle.CrashDumps.SkippedFiles) != 1 ||
 		bigBundle.CrashDumps.SkippedFiles[0].SkippedReason != "exceeds_single_file_limit" {
 		t.Fatalf("expected oversized minidump to be skipped honestly, got %+v", bigBundle.CrashDumps)
 	}
+	if !bigBundle.Redacted {
+		t.Fatalf("when oversized raw .dmp was skipped and zero .dmp packed, bundle stays Redacted=true")
+	}
 
-	// 4. Total 24 MiB crash payload quota boundary: two 13 MiB dumps (each <= 16 MiB, combined 26 MiB > 24 MiB)
+	// 4. Total 24 MiB crash payload quota boundary (opt-in): two 13 MiB dumps (each <= 16 MiB, combined 26 MiB > 24 MiB)
 	quotaDir := t.TempDir()
 	quotaCrashDir := filepath.Join(quotaDir, "crashes")
 	if err := os.MkdirAll(quotaCrashDir, 0o755); err != nil {
@@ -419,7 +485,7 @@ func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
 		mt := time.Date(2026, 12, 26, 10, 0, i+1, 0, time.UTC)
 		_ = os.Chtimes(p, mt, mt)
 	}
-	quotaSummary, quotaPayloads := CollectCrashArtifacts(quotaCrashDir)
+	quotaSummary, quotaPayloads := CollectCrashArtifactsWithOptions(quotaCrashDir, CrashCollectOptions{IncludeRawDumps: true})
 	if quotaSummary.Count != 2 {
 		t.Fatalf("expected 2 dumps counted, got %d", quotaSummary.Count)
 	}
@@ -437,7 +503,7 @@ func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
 		t.Fatalf("expected second 13 MiB dump skipped for exceeds_bundle_crash_quota, got %+v", quotaSummary.SkippedFiles)
 	}
 
-	// 5. Symlinked crashes directory itself must be rejected
+	// 5. Symlinked crashes directory itself must be rejected (both default and opt-in)
 	symRootDir := t.TempDir()
 	symTargetDir := filepath.Join(symRootDir, "real-crashes")
 	if err := os.MkdirAll(symTargetDir, 0o755); err != nil {
@@ -448,7 +514,7 @@ func TestCrashDumpArchivingRedactionAndSecurity(t *testing.T) {
 	}
 	symLinkDir := filepath.Join(symRootDir, "crashes-link")
 	if err := os.Symlink(symTargetDir, symLinkDir); err == nil {
-		symSummary, symPayloads := CollectCrashArtifacts(symLinkDir)
+		symSummary, symPayloads := CollectCrashArtifactsWithOptions(symLinkDir, CrashCollectOptions{IncludeRawDumps: true})
 		if symSummary.Count != 0 || len(symPayloads) != 0 {
 			t.Fatalf("symlinked crashes directory must be rejected, got summary=%+v payloads=%d", symSummary, len(symPayloads))
 		}

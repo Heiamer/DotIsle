@@ -29,18 +29,19 @@ type BundleMetadata struct {
 }
 
 type BundleInput struct {
-	AppVersion        string
-	DataDir           string
-	CrashDir          string
-	Now               time.Time
-	ConnStatus        ConnStatusSnapshot
-	PrefsStatus       PrefsDiagStatus
-	ConfigSnapshot    map[string]any
-	PrefsSnapshot     map[string]any
-	NativeDiagnostics map[string]any
-	ErrorRing         ErrorRingSnapshot
-	LogFiles          []string
-	ExtraLogs         []string
+	AppVersion           string
+	DataDir              string
+	CrashDir             string
+	IncludeRawCrashDumps bool
+	Now                  time.Time
+	ConnStatus           ConnStatusSnapshot
+	PrefsStatus          PrefsDiagStatus
+	ConfigSnapshot       map[string]any
+	PrefsSnapshot        map[string]any
+	NativeDiagnostics    map[string]any
+	ErrorRing            ErrorRingSnapshot
+	LogFiles             []string
+	ExtraLogs            []string
 }
 
 type DiagnosticBundle struct {
@@ -92,11 +93,13 @@ func BuildBundle(in BundleInput) DiagnosticBundle {
 	if crashDir == "" && strings.TrimSpace(in.DataDir) != "" {
 		crashDir = filepath.Join(in.DataDir, "crashes")
 	}
-	crashSummary, crashPayloads := CollectCrashArtifacts(crashDir)
+	crashSummary, crashPayloads := CollectCrashArtifactsWithOptions(crashDir, CrashCollectOptions{
+		IncludeRawDumps: in.IncludeRawCrashDumps,
+	})
 
 	return DiagnosticBundle{
 		SchemaVersion: 2,
-		Redacted:      true,
+		Redacted:      !crashSummary.ContainsUnredactedDumps,
 		GeneratedAt:   now,
 		Metadata: BundleMetadata{
 			AppVersion:  ver,

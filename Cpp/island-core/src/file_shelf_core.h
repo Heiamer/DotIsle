@@ -140,19 +140,45 @@ inline constexpr uint32_t allowedDropEffects(bool allowMove = true) noexcept {
     return kDropEffectCopy | kDropEffectLink | (allowMove ? kDropEffectMove : 0u);
 }
 
+// Resolves the effective OLE drop effect by combining DoDragDrop's outEffect with
+// CFSTR_PERFORMEDDROPEFFECT recorded by IDataObject::SetData (critical for Windows Explorer
+// optimized move, where DoDragDrop returns DRAGDROP_S_DROP + DROPEFFECT_NONE while
+// CFSTR_PERFORMEDDROPEFFECT carries DROPEFFECT_MOVE).
+inline constexpr uint32_t resolveEffectiveDropEffect(
+    long dragResultHr,
+    uint32_t doDragDropEffect,
+    uint32_t performedDropEffect = kDropEffectNone) noexcept {
+    if (dragResultHr != kDragDropSDrop) return kDropEffectNone;
+    constexpr uint32_t effectiveMask = kDropEffectCopy | kDropEffectMove | kDropEffectLink;
+    const uint32_t performed = performedDropEffect & effectiveMask;
+    if (performed != kDropEffectNone) {
+        return performed;
+    }
+    return doDragDropEffect & effectiveMask;
+}
+
 // Strictly verifies that DoDragDrop completed with DRAGDROP_S_DROP and a valid
-// non-zero drop effect (COPY / MOVE / LINK). Cancelled or failed drags return false.
-inline constexpr bool isSuccessfulDrop(long dragResultHr, uint32_t dropEffect) noexcept {
-    if (dragResultHr != kDragDropSDrop) return false;
-    const uint32_t effectiveMask = kDropEffectCopy | kDropEffectMove | kDropEffectLink;
-    return (dropEffect & effectiveMask) != 0u;
+// non-zero effective drop effect (COPY / MOVE / LINK). Cancelled or failed drags return false.
+inline constexpr bool isSuccessfulDrop(
+    long dragResultHr,
+    uint32_t dropEffect,
+    uint32_t performedDropEffect = kDropEffectNone) noexcept {
+    return resolveEffectiveDropEffect(dragResultHr, dropEffect, performedDropEffect) != kDropEffectNone;
+}
+
+inline constexpr bool isMoveDropEffect(
+    long dragResultHr,
+    uint32_t dropEffect,
+    uint32_t performedDropEffect = kDropEffectNone) noexcept {
+    return (resolveEffectiveDropEffect(dragResultHr, dropEffect, performedDropEffect) & kDropEffectMove) != 0u;
 }
 
 inline constexpr bool shouldAutoClearAfterDrag(
     long dragResultHr,
     uint32_t dropEffect,
-    bool autoClearAfterDrag) noexcept {
-    return autoClearAfterDrag && isSuccessfulDrop(dragResultHr, dropEffect);
+    bool autoClearAfterDrag,
+    uint32_t performedDropEffect = kDropEffectNone) noexcept {
+    return autoClearAfterDrag && isSuccessfulDrop(dragResultHr, dropEffect, performedDropEffect);
 }
 
 inline std::string toLowerAsciiPath(std::string_view input) {
@@ -174,9 +200,10 @@ inline std::vector<std::string> collectAutoClearIdsAfterDrag(
     const std::vector<std::string>& draggedPaths,
     long dragResultHr,
     uint32_t dropEffect,
-    bool autoClearAfterDrag) {
+    bool autoClearAfterDrag,
+    uint32_t performedDropEffect = kDropEffectNone) {
     std::vector<std::string> toRemove;
-    if (!shouldAutoClearAfterDrag(dragResultHr, dropEffect, autoClearAfterDrag) || draggedPaths.empty()) {
+    if (!shouldAutoClearAfterDrag(dragResultHr, dropEffect, autoClearAfterDrag, performedDropEffect) || draggedPaths.empty()) {
         return toRemove;
     }
     std::vector<std::string> draggedLower;

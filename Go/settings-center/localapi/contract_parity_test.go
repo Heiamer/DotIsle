@@ -53,6 +53,57 @@ func TestModuleManagementCommandsParityWithCpp(t *testing.T) {
 	}
 }
 
+func TestProductivityCommandsParityWithCpp(t *testing.T) {
+	root := repoRootFromLocalAPI(t)
+	modelBytes, err := os.ReadFile(filepath.Join(root, "Cpp", "island-core", "src", "model.cpp"))
+	if err != nil {
+		t.Fatalf("read C++ model.cpp: %v", err)
+	}
+	modelSrc := string(modelBytes)
+
+	requiredCmds := []string{
+		"shelfAdd",
+		"shelfPin",
+		"shelfRemove",
+		"shelfClear",
+		"shelfOpen",
+		"shelfReveal",
+		"shelfDragOut",
+		"clipboardCapture",
+		"clipboardCopy",
+		"clipboardPaste",
+		"clipboardDragOut",
+		"clipboardPin",
+		"clipboardRemove",
+		"clipboardClear",
+		"inboxMarkRead",
+		"inboxMarkAllRead",
+		"inboxRemove",
+		"inboxClear",
+		"inboxAction",
+		"inboxRefresh",
+	}
+
+	group, ok := featureCommands["productivity"]
+	if !ok {
+		t.Fatalf("featureCommands missing \"productivity\" group")
+	}
+	if len(group) != len(requiredCmds) {
+		t.Fatalf("expected %d productivity commands, got %d (%v)", len(requiredCmds), len(group), group)
+	}
+
+	for _, cmd := range requiredCmds {
+		if !publicCommands[cmd] {
+			t.Fatalf("publicCommands missing %q", cmd)
+		}
+		needleSpaced := `command == L"` + cmd + `"`
+		needleCompact := `command==L"` + cmd + `"`
+		if !strings.Contains(modelSrc, needleSpaced) && !strings.Contains(modelSrc, needleCompact) {
+			t.Fatalf("C++ model.cpp missing dispatch handler for %q", cmd)
+		}
+	}
+}
+
 func TestAllRequiredTopLevelStateKeysEmittedByCpp(t *testing.T) {
 	root := repoRootFromLocalAPI(t)
 	modelBytes, err := os.ReadFile(filepath.Join(root, "Cpp", "island-core", "src", "model.cpp"))

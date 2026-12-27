@@ -1,5 +1,6 @@
 #include "file_shelf.h"
 #include <shellapi.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -159,9 +160,18 @@ private:
     FORMATETC fmt{};
 };
 
+CLIPFORMAT performedDropEffectFormat() noexcept {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PERFORMEDDROPEFFECT));
+    return cf;
+}
+
 class ShelfDataObject final : public IDataObject {
 public:
     explicit ShelfDataObject(std::vector<Text> files) : paths(std::move(files)) {}
+
+    DWORD performedDropEffect() const noexcept {
+        return performedEffect.load(std::memory_order_acquire);
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
@@ -184,17 +194,37 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetData(FORMATETC* pformatetcIn, STGMEDIUM* pmedium) override {
         if (!pformatetcIn || !pmedium) return E_INVALIDARG;
-        if (pformatetcIn->cfFormat != CF_HDROP ||
-            pformatetcIn->dwAspect != DVASPECT_CONTENT ||
-            !(pformatetcIn->tymed & TYMED_HGLOBAL)) {
-            return DV_E_FORMATETC;
+        if (pformatetcIn->cfFormat == CF_HDROP &&
+            pformatetcIn->dwAspect == DVASPECT_CONTENT &&
+            (pformatetcIn->tymed & TYMED_HGLOBAL)) {
+            HGLOBAL hMem = buildHDropGlobal(paths);
+            if (!hMem) return E_OUTOFMEMORY;
+            pmedium->tymed = TYMED_HGLOBAL;
+            pmedium->hGlobal = hMem;
+            pmedium->pUnkForRelease = nullptr;
+            return S_OK;
         }
-        HGLOBAL hMem = buildHDropGlobal(paths);
-        if (!hMem) return E_OUTOFMEMORY;
-        pmedium->tymed = TYMED_HGLOBAL;
-        pmedium->hGlobal = hMem;
-        pmedium->pUnkForRelease = nullptr;
-        return S_OK;
+        const CLIPFORMAT cfPerformed = performedDropEffectFormat();
+        if (cfPerformed != 0 &&
+            hasPerformedEffect.load(std::memory_order_acquire) &&
+            pformatetcIn->cfFormat == cfPerformed &&
+            pformatetcIn->dwAspect == DVASPECT_CONTENT &&
+            (pformatetcIn->tymed & TYMED_HGLOBAL)) {
+            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+            if (!hMem) return E_OUTOFMEMORY;
+            auto* dst = static_cast<DWORD*>(GlobalLock(hMem));
+            if (!dst) {
+                GlobalFree(hMem);
+                return E_OUTOFMEMORY;
+            }
+            *dst = performedEffect.load(std::memory_order_acquire);
+            GlobalUnlock(hMem);
+            pmedium->tymed = TYMED_HGLOBAL;
+            pmedium->hGlobal = hMem;
+            pmedium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        return DV_E_FORMATETC;
     }
 
     HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
@@ -202,6 +232,14 @@ public:
     HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* pformatetc) override {
         if (!pformatetc) return E_INVALIDARG;
         if (pformatetc->cfFormat == CF_HDROP &&
+            pformatetc->dwAspect == DVASPECT_CONTENT &&
+            (pformatetc->tymed & TYMED_HGLOBAL)) {
+            return S_OK;
+        }
+        const CLIPFORMAT cfPerformed = performedDropEffectFormat();
+        if (cfPerformed != 0 &&
+            hasPerformedEffect.load(std::memory_order_acquire) &&
+            pformatetc->cfFormat == cfPerformed &&
             pformatetc->dwAspect == DVASPECT_CONTENT &&
             (pformatetc->tymed & TYMED_HGLOBAL)) {
             return S_OK;
@@ -214,7 +252,32 @@ public:
         return E_NOTIMPL;
     }
 
-    HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC* pformatetc, STGMEDIUM* pmedium, BOOL fRelease) override {
+        if (!pformatetc || !pmedium) return E_INVALIDARG;
+        const CLIPFORMAT cfPerformed = performedDropEffectFormat();
+        if (cfPerformed == 0 ||
+            pformatetc->cfFormat != cfPerformed ||
+            pformatetc->dwAspect != DVASPECT_CONTENT ||
+            pmedium->tymed != TYMED_HGLOBAL ||
+            !pmedium->hGlobal) {
+            return DV_E_FORMATETC;
+        }
+        if (GlobalSize(pmedium->hGlobal) < sizeof(DWORD)) {
+            return E_INVALIDARG;
+        }
+        const auto* src = static_cast<const DWORD*>(GlobalLock(pmedium->hGlobal));
+        if (!src) {
+            return E_UNEXPECTED;
+        }
+        const DWORD val = *src;
+        GlobalUnlock(pmedium->hGlobal);
+        performedEffect.store(val, std::memory_order_release);
+        hasPerformedEffect.store(true, std::memory_order_release);
+        if (fRelease) {
+            ReleaseStgMedium(pmedium);
+        }
+        return S_OK;
+    }
 
     HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD dwDirection, IEnumFORMATETC** ppenumFormatEtc) override {
         if (!ppenumFormatEtc) return E_POINTER;
@@ -233,6 +296,8 @@ public:
 private:
     std::atomic<ULONG> refs{1};
     std::vector<Text> paths;
+    std::atomic<DWORD> performedEffect{DROPEFFECT_NONE};
+    std::atomic<bool> hasPerformedEffect{false};
 };
 
 class ShelfDropSource final : public IDropSource {
@@ -761,18 +826,24 @@ unsigned FileShelf::copyToClipboard(View id, HWND owner) const {
 file_shelf_core::DragCompletionSummary FileShelf::onDragCompleted(
     const std::vector<Text>& draggedPaths,
     DWORD dropEffect,
-    HRESULT dragResult) {
+    HRESULT dragResult,
+    DWORD performedDropEffect) {
     file_shelf_core::DragCompletionSummary summary{};
     if (!storeError.empty() || draggedPaths.empty()) {
         return summary;
     }
-    if (!file_shelf_core::isSuccessfulDrop(static_cast<long>(dragResult), static_cast<uint32_t>(dropEffect))) {
+    const uint32_t effectiveEffect = file_shelf_core::resolveEffectiveDropEffect(
+        static_cast<long>(dragResult),
+        static_cast<uint32_t>(dropEffect),
+        static_cast<uint32_t>(performedDropEffect));
+    if (effectiveEffect == file_shelf_core::kDropEffectNone) {
         return summary;
     }
     if (file_shelf_core::shouldAutoClearAfterDrag(
             static_cast<long>(dragResult),
             static_cast<uint32_t>(dropEffect),
-            autoClearDragEnabled)) {
+            autoClearDragEnabled,
+            static_cast<uint32_t>(performedDropEffect))) {
         std::set<Text> draggedLower;
         for (const auto& p : draggedPaths) {
             draggedLower.insert(toLowerAscii(p));
@@ -786,7 +857,10 @@ file_shelf_core::DragCompletionSummary FileShelf::onDragCompleted(
             persist();
         }
     }
-    if ((dropEffect & DROPEFFECT_MOVE) != 0) {
+    if (file_shelf_core::isMoveDropEffect(
+            static_cast<long>(dragResult),
+            static_cast<uint32_t>(dropEffect),
+            static_cast<uint32_t>(performedDropEffect))) {
         summary.availabilityChanged = refreshAvailability();
     }
     return summary;
@@ -866,8 +940,13 @@ HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect
     auto* dropSource = new ShelfDropSource();
     DWORD effect = DROPEFFECT_NONE;
     HRESULT hr = DoDragDrop(dataObject, dropSource, okEffects, &effect);
+    const DWORD performed = dataObject->performedDropEffect();
+    const DWORD effective = static_cast<DWORD>(file_shelf_core::resolveEffectiveDropEffect(
+        static_cast<long>(hr),
+        static_cast<uint32_t>(effect),
+        static_cast<uint32_t>(performed)));
     if (outEffect) {
-        *outEffect = (hr == DRAGDROP_S_DROP) ? effect : DROPEFFECT_NONE;
+        *outEffect = effective;
     }
     dropSource->Release();
     dataObject->Release();
