@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -35,20 +36,28 @@ func widgetExampleState(now time.Time) map[string]any {
 	add("countdown", map[string]any{"title": "新品发布节点", "date": now.AddDate(0, 0, 14).Format("2006-01-02")}, nil)
 	add("schedule", map[string]any{"title": "产品设计评审", "deadline": now.AddDate(0, 0, 3).Format("2006-01-02") + " 14:30"}, nil)
 
-	hours := []any{}
-	for index, code := range []int{0, 1, 2, 1, 0, 3} {
-		hours = append(hours, map[string]any{
-			"hour":  fmt.Sprint(12 + index),
-			"value": []int{22, 24, 25, 24, 21, 19}[index],
-			"code":  code,
-			"day":   1,
+	forecast := []any{}
+	for offset, d := range []struct{ low, high, code int }{{16, 25, 0}, {15, 23, 3}, {13, 19, 61}} {
+		hours := []any{}
+		for slot, shape := range []float64{0.1, 0, 0.1, 0.5, 0.9, 1, 0.6, 0.3} {
+			hours = append(hours, map[string]any{
+				"hour":        float64(slot * 3),
+				"temperature": math.Round(float64(d.low) + shape*float64(d.high-d.low)),
+				"code":        float64(d.code),
+			})
+		}
+		forecast = append(forecast, map[string]any{
+			"date": now.AddDate(0, 0, offset).Format("2006-01-02"),
+			"low":  float64(d.low), "high": float64(d.high), "code": float64(d.code),
+			"hours": hours,
 		})
 	}
 	weatherSample := map[string]any{
 		"city": "杭州", "temperature": float64(22), "code": float64(0),
 		"high": float64(25), "low": float64(16),
 		"sunrise": "06:48", "sunset": "17:32", "day": float64(1),
-		"hourlyTemperature": hours,
+		"feelsLike": float64(21), "humidity": float64(48),
+		"forecast": forecast,
 	}
 	add("weather", map[string]any{"city": "杭州"}, weatherSample)
 	add("weatherForecast", map[string]any{"city": "杭州"}, weatherSample)

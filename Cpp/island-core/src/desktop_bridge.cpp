@@ -31,6 +31,7 @@
 #include <initializer_list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -325,10 +326,16 @@ struct TodoTarget {
     Text id;
 };
 
+struct ActionTarget {
+    Box box;
+    int action = 0;
+};
+
 struct WidgetRenderData {
     Text previousClock;
     float tickMix = 1.f;
     std::vector<TodoTarget>* todoTargets = nullptr;
+    std::optional<std::vector<ActionTarget>>* actionTargets = nullptr;
     std::wstring kind;
     std::wstring size;
     std::wstring id;
@@ -562,7 +569,7 @@ AppleTokens tokensFor(const WidgetRenderData& d, bool hasBackdropPref = false, b
     return t;
 }
 
-// AWStatus 语义色阈值映射（参考 agent-widgets AWStatus + system-pulse / ai-limits）
+// AWStatus 语义色阈值映射
 uint32_t awStatusColor(double pct, const AppleTokens& c, bool higherIsBad = true) {
     if (pct < 0.0) return c.textSecondary;
     if (higherIsBad) {
@@ -667,7 +674,7 @@ void drawSquircleTicks(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColor
     }
 }
 
-// AWRing: 复刻 agent-widgets 宽厚圆头进度环（同色 20% 底轨 + 100% 亮色进度弧）
+// AWRing: 宽厚圆头进度环（同色 20% 底轨 + 100% 亮色进度弧）
 void drawProgressRing(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                       float cx, float cy, float r, float thickness, float fraction,
                       uint32_t /*trackRgb*/, float /*trackAlpha*/, uint32_t fillRgb, float topNotchDeg = 0.f) {
@@ -701,12 +708,12 @@ void drawProgressRing(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorB
         }
     };
 
-    // 同色 20% 透明底轨（agent-widgets AWRing 核心特征）
+    // 同色 20% 透明底轨
     strokeArc(usableRad, fillRgb, 0.20f);
     strokeArc(usableRad * std::clamp(fraction, 0.f, 1.f), fillRgb, 1.f);
 }
 
-// AWSparkline: 复刻 agent-widgets 渐变填充面积折线图（30%->2% 垂直渐变 + 2pt 圆头线 + 末端高亮圆点）
+// AWSparkline: 渐变填充面积折线图（30%->2% 垂直渐变 + 2pt 圆头线 + 末端高亮圆点）
 void drawSparkline(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                    float x, float y, float w, float h, const std::vector<float>& vals, uint32_t rgb) {
     if (vals.size() < 2) return;
@@ -755,12 +762,12 @@ void drawSparkline(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrus
         auto cap = roundStroke(d2d);
         brush->SetColor(D2D1::ColorF(rgb, 1.f));
         rt->DrawGeometry(lineGeo.Get(), brush, 2.0f, cap.Get());
-        // 末端高亮数据点（agent-widgets AWSparkline showsLastPoint）
+        // 末端高亮数据点
         rt->FillEllipse(D2D1::Ellipse(pLast, 3.0f, 3.0f), brush);
     }
 }
 
-// AWBar: 复刻 agent-widgets 全圆角胶囊进度条（同色 20% 轨道 + 高饱和填充 + 可选白色均速刻度线）
+// AWBar: 全圆角胶囊进度条（同色 20% 轨道 + 高饱和填充 + 可选白色均速刻度线）
 void drawRangeBar(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                   float x, float y, float w, float h, float startFrac, float endFrac,
                   const AppleTokens& tk, uint32_t fillRgb, float paceMark = -1.f) {
@@ -803,7 +810,7 @@ void drawAWStatusDot(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBr
     }
 }
 
-// AWBarChart: 复刻 agent-widgets 圆角柱状图（未高亮 35% 透明，高亮 100% 实色）
+// AWBarChart: 圆角柱状图（未高亮 35% 透明，高亮 100% 实色）
 void drawAWBarChart(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                     float x, float y, float w, float h, const std::vector<float>& vals, int highlightIdx, uint32_t rgb) {
     if (vals.empty() || w <= 4.f || h <= 4.f) return;
@@ -3586,7 +3593,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         }
         return;
     }
-    // 25. aiQuota —— 1:1 对标 agent-widgets ai-limits.jpg（小卡绿/橙/红 AWRing + LEFT / 中卡大数字 + 右侧多源双窗口 AWBar / 大卡顶部环 + 均速标尺 AWBar）
+    // 25. aiQuota —— （小卡绿/橙/红 AWRing + LEFT / 中卡大数字 + 右侧多源双窗口 AWBar / 大卡顶部环 + 均速标尺 AWBar）
     if (k == L"aiQuota") {
         auto quota = namedObj(d.snapshot, L"aiQuota");
         QuotaLogos logos;
@@ -3864,7 +3871,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         for (int i = 0; i < 4; ++i) {
             float tx = pad + static_cast<float>(i % 2) * (tileW + gap);
             float ty = topY + static_cast<float>(i / 2) * (tileH + gap);
-            // 复刻 agent-widgets 哑光暗灰操作块（不铺花哨亮彩底）
+            // 哑光暗灰操作块（不铺花哨亮彩底）
             brush->SetColor(D2D1::ColorF(c.actionBg, c.actionBgAlpha));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tileW, ty + tileH), 14.f, 14.f), brush);
             if (isSmall) {
@@ -4248,6 +4255,53 @@ bool samplePreviewWallpaper(IWICImagingFactory* wic, std::uint32_t outW, std::ui
         wic, centerRc, outW, outH, desktop_glass::BackdropSampleMode::Wallpaper, outImg, outMonet);
 }
 
+#ifdef DOTISLE_HAS_SKIA
+void fillWeatherSnapshot(const WidgetRenderData& d, skia_widgets::WidgetSnapshot& sk) {
+    extractWeatherCardHints(d, sk.weatherCode, sk.weatherIsDay);
+    auto data = d.widgetData ? d.widgetData : namedObj(d.snapshot, L"weather");
+    const auto city = safeField(d.config, L"city", safeField(data, L"city", safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity")));
+    sk.weatherCity = skia_ui::wideToUtf8(city);
+    if (!data || !data.HasKey(L"temperature")) return;
+    const auto whole = [](const Object& obj, View key, int fallback) {
+        return static_cast<int>(std::lround(reading(obj, key, static_cast<double>(fallback))));
+    };
+    sk.hasWeather = true;
+    sk.weatherTemp = whole(data, L"temperature", 0);
+    sk.hasWeatherRange = data.HasKey(L"high") && data.HasKey(L"low");
+    sk.weatherHigh = whole(data, L"high", 0);
+    sk.weatherLow = whole(data, L"low", 0);
+    sk.weatherFeels = whole(data, L"feelsLike", skia_widgets::kMissing);
+    sk.weatherHumidity = whole(data, L"humidity", skia_widgets::kMissing);
+
+    auto days = namedArr(data, L"forecast");
+    if (!days) return;
+    static constexpr const char* kWeekdays[7]{"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    const auto today = localDate(d.now);
+    int offset = 0;
+    for (auto entry : days) {
+        if (entry.ValueType() != JsonValueType::Object) continue;
+        auto day = entry.GetObject();
+        const auto date = safeField(day, L"date");
+        if (date < today) continue;
+        const bool isToday = date == today;
+        if (!isToday && offset == 0) offset = 1;
+        sk.weatherDaily.push_back({isToday ? "今天" : kWeekdays[(d.now.wDayOfWeek + offset) % 7],
+                                   whole(day, L"low", 0), whole(day, L"high", 0), whole(day, L"code", 0)});
+        ++offset;
+        auto hours = namedArr(day, L"hours");
+        if (!hours) continue;
+        for (auto slot : hours) {
+            if (slot.ValueType() != JsonValueType::Object || sk.weatherHourly.size() >= 6) continue;
+            auto obj = slot.GetObject();
+            const int hour = whole(obj, L"hour", 0);
+            if (isToday && hour <= d.now.wHour) continue;
+            if (sk.weatherHourly.empty()) sk.weatherHourly.push_back({"现在", sk.weatherTemp, sk.weatherCode, sk.weatherIsDay});
+            sk.weatherHourly.push_back({std::to_string(hour) + "时", whole(obj, L"temperature", 0), whole(obj, L"code", 0), hour >= 6 && hour < 19});
+        }
+    }
+}
+#endif
+
 bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKit& tk,
                         UINT dipW, UINT dipH, const WidgetRenderData& d,
                         std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr,
@@ -4286,68 +4340,42 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         sk.backdrop = srcBackdrop;
         sk.now = d.now;
 
-        // 1) 待办数据
+        if (const auto face = safeField(d.config, L"faceStyle"); !face.empty()) sk.clockFace = skia_ui::wideToUtf8(face);
+        if (const auto mode = safeField(d.config, L"toggleKind"); !mode.empty()) sk.toggleKind = skia_ui::wideToUtf8(mode);
+
+        // 1) 待办
         if (auto arr = namedArr(d.snapshot, L"todos")) {
-            for (uint32_t i = 0; i < arr.Size(); ++i) {
-                auto obj = arr.GetAt(i).ValueType() == JsonValueType::Object ? arr.GetAt(i).GetObject() : Object{nullptr};
-                if (!obj) continue;
-                const bool done = obj.HasKey(L"done") && obj.Lookup(L"done").ValueType() == JsonValueType::Boolean && obj.GetNamedBoolean(L"done");
-                if (done) {
-                    ++sk.todosDoneCount;
-                    continue;
-                }
-                skia_widgets::TodoEntry te;
-                te.id = skia_ui::wideToUtf8(safeField(obj, L"id"));
-                te.title = skia_ui::wideToUtf8(safeField(obj, L"title", L"未命名待办"));
-                te.timeText = skia_ui::wideToUtf8(safeField(obj, L"dueTime", safeField(obj, L"clock")));
-                sk.todos.push_back(std::move(te));
+            for (auto entry : arr) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto obj = entry.GetObject();
+                if (obj.GetNamedBoolean(L"completed", false)) continue;
+                sk.todos.push_back({skia_ui::wideToUtf8(safeField(obj, L"id")),
+                                    skia_ui::wideToUtf8(safeField(obj, L"title", L"未命名待办")),
+                                    skia_ui::wideToUtf8(safeField(obj, L"time"))});
             }
         }
 
-        // 2) 专注计时数据
-        if (auto f = namedObj(d.snapshot, L"focus")) {
-            sk.focusRunning = f.HasKey(L"running") && f.Lookup(L"running").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"running");
-            sk.focusRemainingSec = static_cast<int>(std::lround(reading(f, L"remainingSeconds", 1500.0)));
-            sk.focusTotalSec = static_cast<int>(std::lround(reading(f, L"totalSeconds", 1500.0)));
-            const auto phase = safeField(f, L"phaseLabel");
-            if (!phase.empty()) sk.focusPhase = skia_ui::wideToUtf8(phase);
+        // 2) 专注计时
+        sk.focusMinutes = static_cast<int>(std::lround(reading(d.config, L"minutes", 25.0)));
+        if (auto timer = activeTimer(d.snapshot)) {
+            sk.focusActive = true;
+            sk.focusRunning = timer.GetNamedBoolean(L"running", false);
+            sk.focusProgress = static_cast<float>(reading(timer, L"progress", 0.0));
+            sk.focusClock = skia_ui::wideToUtf8(safeField(timer, L"clock"));
+            sk.focusPhase = skia_ui::wideToUtf8(safeField(timer, L"subtitle"));
         }
 
-        // 3) 天气数据
-        {
-            auto wd = d.widgetData ? d.widgetData : namedObj(d.snapshot, L"weather");
-            if (wd) {
-                const auto city = safeField(wd, L"city", safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity"));
-                if (!city.empty()) sk.weatherCity = skia_ui::wideToUtf8(city);
-                sk.weatherTemp = static_cast<int>(std::lround(reading(wd, L"temp", reading(wd, L"temperature", 22.0))));
-                sk.weatherHigh = static_cast<int>(std::lround(reading(wd, L"high", sk.weatherTemp + 4.0)));
-                sk.weatherLow = static_cast<int>(std::lround(reading(wd, L"low", sk.weatherTemp - 5.0)));
-                sk.weatherFeels = static_cast<int>(std::lround(reading(wd, L"feelsLike", static_cast<double>(sk.weatherTemp))));
-                sk.weatherHumidity = static_cast<int>(std::lround(reading(wd, L"humidity", 48.0)));
-                const auto cond = safeField(wd, L"condition", safeField(wd, L"text"));
-                if (!cond.empty()) sk.weatherDesc = skia_ui::wideToUtf8(cond);
-            }
-            extractWeatherCardHints(d, sk.weatherCode, sk.weatherIsDay);
-        }
+        // 3) 天气
+        fillWeatherSnapshot(d, sk);
 
-        // 4) 音乐数据
-        {
-            auto m = namedObj(d.snapshot, L"media");
-            const auto title = safeField(m, L"title", safeField(d.snapshot, L"title"));
-            const auto artist = safeField(m, L"artist", safeField(d.snapshot, L"artist"));
-            const auto lyric = safeField(namedObj(d.snapshot, L"lyric"), L"currentLine", safeField(d.snapshot, L"lyric"));
-            sk.hasMusic = !title.empty();
-            sk.musicTitle = skia_ui::wideToUtf8(title);
-            sk.musicArtist = skia_ui::wideToUtf8(artist);
-            sk.musicLyric = skia_ui::wideToUtf8(lyric);
-            if (m && m.HasKey(L"isPlaying") && m.Lookup(L"isPlaying").ValueType() == JsonValueType::Boolean) {
-                sk.musicPlaying = m.GetNamedBoolean(L"isPlaying");
-            } else if (d.snapshot && d.snapshot.HasKey(L"isPlaying") && d.snapshot.Lookup(L"isPlaying").ValueType() == JsonValueType::Boolean) {
-                sk.musicPlaying = d.snapshot.GetNamedBoolean(L"isPlaying");
-            }
-            const double pos = reading(m, L"position", reading(d.snapshot, L"position", 0.0));
-            const double dur = reading(m, L"duration", reading(d.snapshot, L"duration", 0.0));
-            if (dur > 0.0) sk.musicProgress = static_cast<float>(std::clamp(pos / dur, 0.0, 1.0));
+        // 4) 音乐
+        if (auto m = namedObj(d.snapshot, L"media")) {
+            sk.musicTitle = skia_ui::wideToUtf8(safeField(m, L"title"));
+            sk.musicArtist = skia_ui::wideToUtf8(safeField(m, L"artist"));
+            sk.hasMusic = !sk.musicTitle.empty();
+            sk.musicPlaying = m.GetNamedBoolean(L"playing", false);
+            sk.musicPosition = std::max(0.0, reading(m, L"position", 0.0));
+            sk.musicDuration = std::max(0.0, reading(m, L"duration", 0.0));
         }
 
         // 5) 杂志日签
@@ -4358,42 +4386,53 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             if (!qa.empty()) sk.quoteAuthor = skia_ui::wideToUtf8(qa);
         }
 
-        // 6) 系统状态 & 网速
+        // 6) 系统状态与网速；缺失的读数保持 -1，由组件显示占位
         if (auto sys = namedObj(d.snapshot, L"systemMetrics")) {
-            sk.cpuPct = static_cast<float>(std::clamp(reading(sys, L"cpuPercent", 24.0), 0.0, 100.0));
-            sk.memPct = static_cast<float>(std::clamp(reading(sys, L"memoryPercent", 52.0), 0.0, 100.0));
-            sk.gpuPct = static_cast<float>(std::clamp(reading(sys, L"gpuPercent", 18.0), 0.0, 100.0));
-            sk.diskPct = static_cast<float>(std::clamp(reading(sys, L"diskPercent", 61.0), 0.0, 100.0));
-            sk.netDownKbps = static_cast<float>(std::max(0.0, reading(sys, L"rxKiB", reading(sys, L"netDownKbps", 0.0))));
-            sk.netUpKbps = static_cast<float>(std::max(0.0, reading(sys, L"txKiB", reading(sys, L"netUpKbps", 0.0))));
+            const auto percent = [&](View key) { return static_cast<float>(std::min(100.0, reading(sys, key))); };
+            sk.cpuPct = percent(L"cpuPercent");
+            sk.memPct = percent(L"memoryPercent");
+            sk.gpuPct = percent(L"gpuPercent");
+            sk.diskPct = percent(L"diskPercent");
+            sk.netDownKbps = static_cast<float>(reading(sys, L"rxKiB"));
+            sk.netUpKbps = static_cast<float>(reading(sys, L"txKiB"));
         }
+        sk.cpuHistory = history[0];
+        sk.netDownHistory = history[3];
+        sk.netUpHistory = history[4];
 
         // 7) AI 额度
-        if (auto aq = namedObj(d.snapshot, L"aiQuota")) {
-            if (auto arr = namedArr(aq, L"sources")) {
-                static constexpr uint32_t kCols[] = {0xE5B869u, 0x30D158u, 0x0A84FFu, 0xBF5AF2u, 0x64D2FFu};
-                for (uint32_t i = 0; i < arr.Size() && i < 6u; ++i) {
-                    auto obj = arr.GetAt(i).ValueType() == JsonValueType::Object ? arr.GetAt(i).GetObject() : Object{nullptr};
-                    if (!obj) continue;
-                    skia_widgets::QuotaEntry qe;
-                    qe.name = skia_ui::wideToUtf8(safeField(obj, L"label", safeField(obj, L"name", L"AI")));
-                    qe.remainingPct = static_cast<float>(std::clamp(reading(obj, L"remainingPercent", 100.0 - reading(obj, L"usedPercent", 25.0)), 0.0, 100.0));
-                    qe.colorRgb = kCols[i % ARRAYSIZE(kCols)];
-                    sk.quotas.push_back(std::move(qe));
+        if (auto readings = namedArr(namedObj(d.snapshot, L"aiQuota"), L"readings")) {
+            for (auto entry : readings) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto source = entry.GetObject();
+                auto metrics = namedArr(source, L"metrics");
+                if (!metrics) continue;
+                for (auto item : metrics) {
+                    if (item.ValueType() != JsonValueType::Object) continue;
+                    auto metric = item.GetObject();
+                    double remaining = reading(metric, L"remaining", reading(metric, L"percent"));
+                    if (remaining < 0.0) {
+                        const auto text = safeField(metric, L"value");
+                        float parsed = 0.f;
+                        if (text.find(L'%') == Text::npos || swscanf_s(text.c_str(), L"%f", &parsed) != 1) continue;
+                        remaining = parsed;
+                    }
+                    sk.quotas.push_back({skia_ui::wideToUtf8(safeField(source, L"name", L"AI")),
+                                         skia_ui::wideToUtf8(safeField(metric, L"label")),
+                                         static_cast<float>(std::clamp(remaining, 0.0, 100.0))});
                 }
             }
         }
 
         // 8) 无线设备电量
         if (auto devs = namedArr(d.snapshot, L"deviceBatteries")) {
-            for (uint32_t i = 0; i < devs.Size() && i < 4u; ++i) {
-                auto obj = devs.GetAt(i).ValueType() == JsonValueType::Object ? devs.GetAt(i).GetObject() : Object{nullptr};
-                if (!obj) continue;
-                skia_widgets::DeviceBatteryEntry de;
-                de.name = skia_ui::wideToUtf8(safeField(obj, L"name", L"设备"));
-                de.percent = static_cast<int>(std::lround(reading(obj, L"percent", 80.0)));
-                de.charging = obj.HasKey(L"charging") && obj.Lookup(L"charging").ValueType() == JsonValueType::Boolean && obj.GetNamedBoolean(L"charging");
-                sk.devices.push_back(std::move(de));
+            for (auto entry : devs) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto obj = entry.GetObject();
+                const double level = reading(obj, L"batteryPercent");
+                if (level < 0.0 || level > 100.0 || !obj.GetNamedBoolean(L"connected", true)) continue;
+                sk.devices.push_back({skia_ui::wideToUtf8(safeField(obj, L"name", L"设备")),
+                                      static_cast<int>(std::lround(level)), false});
             }
         }
 
@@ -4434,11 +4473,10 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             }
         }
 
-        // 10) 专辑封面路径透传（如 snapshot.media.coverPath 指向有效本地图片，安全解码并单条缓存）
+        // 10) 专辑封面路径透传（snapshot.musicPreview.coverPath 指向有效本地图片，安全解码并单条缓存）
         desktop_glass::BgraImage coverImageHolder;
         if (d.kind == L"music" || d.kind == L"vinylRecord") {
-            auto m = namedObj(d.snapshot, L"media");
-            const auto coverPath = safeField(m, L"coverPath", safeField(d.snapshot, L"coverPath"));
+            const auto coverPath = safeField(namedObj(d.snapshot, L"musicPreview"), L"coverPath");
             if (!coverPath.empty() && wic) {
                 static std::mutex s_coverMu;
                 static Text s_lastCoverPath;
@@ -4474,23 +4512,16 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             }
         }
 
-        // 11) 极简微件开关状态同步
-        if (d.kind == L"quickToggle") {
-            auto st = namedObj(d.snapshot, L"settings");
-            const bool hideFull = !st || !st.HasKey(L"HideInFullscreen") ||
-                (st.Lookup(L"HideInFullscreen").ValueType() == JsonValueType::Boolean && st.GetNamedBoolean(L"HideInFullscreen"));
-            sk.toggles = {
-                {"声音", "mute", true, 0xFF0A84FFu},
-                {"专注", "focus", sk.focusRunning, 0xFFFF9F0Au},
-                {"深色", "theme", d.systemDark, 0xFFBF5AF2u},
-                {"全屏隐藏", "pin", hideFull, 0xFF30D158u},
-            };
-        }
-
         std::vector<uint8_t> skBgra;
         uint32_t pxW = 0, pxH = 0;
         std::vector<skia_ui::HitBox> hits;
-        if (skia_widgets::renderSkiaWidget(w, h, dpiScale, sk, skBgra, pxW, pxH, d.todoTargets ? &hits : nullptr)) {
+        if (skia_widgets::renderSkiaWidget(w, h, dpiScale, sk, skBgra, pxW, pxH, &hits)) {
+            if (d.actionTargets) {
+                auto& actions = d.actionTargets->emplace();
+                for (const auto& hb : hits) {
+                    if (hb.tag.starts_with("action:")) actions.push_back({Box{hb.x, hb.y, hb.w, hb.h}, std::atoi(hb.tag.c_str() + 7)});
+                }
+            }
             if (d.todoTargets) {
                 d.todoTargets->clear();
                 for (const auto& hb : hits) {
@@ -4556,7 +4587,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         } else {
             const float outerR = desktop_glass::cornerRadiusForPreset(d.glassParams.cornerPreset, w, h);
             glassRes = desktop_glass::synthesizeGlassBackdrop(
-                *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity);
+                *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity, dpiScale);
             hasGlassSurface = glassRes.image.valid();
         }
     }
@@ -4694,10 +4725,18 @@ struct WidgetWindow {
     Text previousClock;
     ULONGLONG tickStarted = 0;
     int pressedAction = 0;
+    std::optional<std::vector<ActionTarget>> actionTargets;
 
     int actionAt(LPARAM pos) const {
         const float eff = effectiveScale();
         const float px = GET_X_LPARAM(pos)/eff, py = GET_Y_LPARAM(pos)/eff;
+        // 声明式布局会回报按钮的真实位置；没有回报时才使用下面的固定坐标
+        if (actionTargets) {
+            for (const auto& target : *actionTargets) {
+                if (target.box.contains(px,py)) return target.action;
+            }
+            return 0;
+        }
         if (kind==L"focus" || kind==L"pomodoro") {
             const float left = w<260 ? 42.f : 166.f, top = w<260 ? 124.f : 102.f;
             if (px>=left && px<left+80 && py>=top && py<top+26) return 6;
@@ -5040,6 +5079,14 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         }
         return;
     }
+    if (choice==25) {
+        if (!widget.timer) return;
+        value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
+        value.SetNamedValue(L"revision",widget.timer.Lookup(L"revision"));
+        value.SetNamedValue(L"action",str(L"reset"));
+        sendWidgetCommand(L"timerAction",value);
+        return;
+    }
     if (choice==6) {
         if (widget.timer) {
             value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
@@ -5126,8 +5173,13 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         add(19,L"播放 / 暂停");
         add(20,L"下一首");
     }
-    if (kind==L"squareClock") {
-        const std::wstring fs = safeField(widget.config, L"faceStyle", L"square");
+#ifdef DOTISLE_HAS_SKIA
+    const bool clockDial = kind==L"clock" && (widget.w<260 ? widget.w>=140 && widget.h>=140 : widget.h>=260);
+#else
+    const bool clockDial = false;
+#endif
+    if (kind==L"squareClock" || clockDial) {
+        const std::wstring fs = safeField(widget.config, L"faceStyle", clockDial ? L"classic" : L"square");
         add(60, L"表盘 · 方形刻度", fs == L"square");
         add(61, L"表盘 · 数字刻度", fs == L"digitalRim");
         add(62, L"表盘 · 简约指针", fs == L"minimal");
@@ -5765,6 +5817,7 @@ std::uint64_t computeWidgetRenderHash(
         hashNamedJson(h, parsedRoot, L"settings");
     } else if (k == L"music" || k == L"vinylRecord") {
         hashNamedJson(h, parsedRoot, L"media");
+        hashNamedJson(h, parsedRoot, L"musicPreview");
     } else if (k == L"focus" || k == L"pomodoro") {
         if (ww.timer) {
             auto tStr = ww.timer.Stringify();
@@ -6423,6 +6476,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         rd.id = ww->id;
                         std::vector<TodoTarget> targets;
                         rd.todoTargets = &targets;
+                        std::optional<std::vector<ActionTarget>> actions;
+                        rd.actionTargets = &actions;
                         rd.kind = ww->kind;
                         rd.size = ww->size;
                         rd.material = ww->material;
@@ -6448,6 +6503,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         }
                         if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, effScale, &ww->renderSurface)) {
                             ww->todoTargets = std::move(targets);
+                            ww->actionTargets = std::move(actions);
                             ww->pluginButtons = ww->kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
                             presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(pxSz.cx), static_cast<UINT>(pxSz.cy), sharedPixels, &ww->gdiSurface);
                             ww->dirty = false;
