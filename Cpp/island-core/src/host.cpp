@@ -1527,12 +1527,11 @@ struct Host {
             dirty = true;
         }
         int todoRowHit = -1;
-        if (settings.tier==2 && frame.height>154 && card.card==Card::todo && !card.todoRows.empty() &&
-            cardX>=18 && cardX<=ActivityLayout::width-18 && cardY>=40 && cardY<136) {
-            int row = static_cast<int>((cardY - 40.f) / 32.f);
+        if (settings.tier==2 && frame.height>154 && card.card==Card::todo && !card.todoRows.empty()) {
+            const int row = ActivityLayout::todoRowAt(ActivityLayout::width, cardX, cardY);
             int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
             int start = std::clamp(frame.todoScroll, 0, maxScroll);
-            if (row >= 0 && row < 3 && start + row < static_cast<int>(card.todoRows.size())) todoRowHit = row;
+            if (row >= 0 && start + row < static_cast<int>(card.todoRows.size())) todoRowHit = row;
         }
         if (frame.todoHoverRow != todoRowHit) {
             frame.todoHoverRow = todoRowHit;
@@ -1724,6 +1723,12 @@ struct Host {
         case Control::previous: case Control::next: action(2); break;
         case Control::play: action(6); break;
         case Control::audio: if (media) audio(0,true); else action(8); break;
+        case Control::sessionSwitch:
+            if (media && frame.live) {
+                if (frame.live->sessionCount > 1) media->cycleSession();
+                else if (!frame.live->source.empty()) settings.send(L"activateApp",frame.live->source);
+            }
+            break;
         case Control::surface:
             if (settings.tier==2 && card.card==Card::extension && card.id.starts_with(L"ai_session:")) {
                 settings.send(L"aiSessionFocus", card.id.substr(11));

@@ -2078,7 +2078,7 @@ struct Renderer::Resources {
         return val;
     }
 
-    // 复刻 islandcn BatteryActivity 实心圆角电池图标（33x17 主体 + 1.2 间隙 + 1.9x5.8 电极头，充电时薄荷绿->酸橙绿渐变）
+    // BatteryActivity 实心圆角电池图标（33x17 主体 + 1.2 间隙 + 1.9x5.8 电极头，充电时薄荷绿->酸橙绿渐变）
     void drawBatteryGlyph(float x, float y, float width, int percent, bool charging, float alpha) {
         const float sc = width / 36.1f;
         const float nubW = 1.9f * sc, nubH = 5.8f * sc, gap = 1.2f * sc;
@@ -2124,7 +2124,7 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
-    // 复刻 islandcn IconTile：连续圆角着色底托（16%~18% 语义底 + 微弱内描边）
+    // IconTile：连续圆角着色底托（16%~18% 语义底 + 微弱内描边）
     void drawIconTileBackdrop(float x, float y, float size, float radius, unsigned accentRgb, float alpha, float fillOpacity = 0.18f) {
         const D2D1_RECT_F r = RectF(x, y, x + size, y + size);
         auto sq = createSquircleGeometry(r, radius);
@@ -2139,7 +2139,7 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
-    // 复刻 islandcn 语义状态小胶囊徽标（如 "计时中"、"正在进行"、"3 项"）
+    // 语义状态小胶囊徽标（如 "计时中"、"正在进行"、"3 项"）
     void drawStatusBadge(float x, float y, float w, float h, std::wstring_view text, unsigned slot, unsigned accentRgb, float alpha, float fontSize = 11.5f) {
         if (text.empty() || alpha <= 0.01f) return;
         ink->SetColor(ColorF(accentRgb));
@@ -2149,7 +2149,7 @@ struct Renderer::Resources {
             DWRITE_TEXT_ALIGNMENT_CENTER, accentRgb, alpha);
     }
 
-    // 复刻 islandcn LinearProgress 圆角线性进度条
+    // LinearProgress 圆角线性进度条
     void drawLinearProgress(float x, float y, float w, float h, float fraction, unsigned accentRgb, float alpha, bool indeterminate = false, float age = 0.f) {
         const float r = h * 0.5f;
         ink->SetColor(ColorF(0xffffffu));
@@ -2208,7 +2208,7 @@ struct Renderer::Resources {
             return;
         }
         if (otp) {
-            // islandcn 告警式验证码弹窗：左侧连续圆角蓝底盾牌 IconTile + 中部来源/超大等宽验证码 + 右侧实心蓝色胶囊复制钮
+            // 告警式验证码弹窗：左侧连续圆角蓝底盾牌 IconTile + 中部来源/超大等宽验证码 + 右侧实心蓝色胶囊复制钮
             const float tileSize = 46.f, tileX = 18.f, tileY = cy - tileSize * 0.5f;
             drawIconTileBackdrop(tileX, tileY, tileSize, 13.f, icnBlue, 1.f, 0.20f);
             drawCachedText(44, L"#", 22.f, DWRITE_FONT_WEIGHT_BOLD, tileX, tileY, tileSize, tileSize,
@@ -2296,7 +2296,7 @@ struct Renderer::Resources {
         dc->SetTransform(origin);
     }
 
-    // 复刻 islandcn IslandButton & ContactCapsule：支持实心高对比主按钮、染色半透明胶囊按钮与中性白透按钮
+    // IslandButton & ContactCapsule：支持实心高对比主按钮、染色半透明胶囊按钮与中性白透按钮
     void drawPillButton(const Box& r, bool isPrimary, bool hot, bool pressed, std::wstring_view text, unsigned slot,
         float opacity, const Matrix3x2F& origin, float fontSize = 13.f, unsigned tint = icnLagoon, bool solidAccent = false) {
         float cx = r.left + r.width * 0.5f, cy = r.top + r.height * 0.5f;
@@ -2312,7 +2312,7 @@ struct Renderer::Resources {
             const float luma = (0.2126f * ((tint >> 16) & 0xffu) + 0.7152f * ((tint >> 8) & 0xffu) + 0.0722f * (tint & 0xffu)) / 255.f;
             textRgb = luma > 0.52f ? 0x060708u : 0xffffffu;
         } else if (isPrimary) {
-            // islandcn ContactCapsule 标志性染色胶囊：27% 强调色半透明底 + 强调色亮字 + 微弱外缘高光
+            // 染色胶囊：27% 强调色半透明底 + 强调色亮字 + 微弱外缘高光
             ink->SetColor(ColorF(tint));
             ink->SetOpacity((pressed ? 0.36f : hot ? 0.32f : 0.25f) * opacity);
             dc->FillRoundedRectangle(pill, ink.Get());
@@ -2350,12 +2350,12 @@ struct Renderer::Resources {
         ink->SetColor(ColorF(ColorF::White));
     }
 
-    // 复刻 islandcn 黑底高对比语义调色板（components/islandcn/theme.ts）
+    // 黑底高对比语义调色板
     static constexpr unsigned icnLagoon = 0x46f0c6u, icnGreen = 0x32d74bu, icnChargeGreen = 0x53fa6du;
     static constexpr unsigned icnOrange = 0xff9f0au, icnRed = 0xff453au, icnBlue = 0x0a84ffu;
     static constexpr unsigned icnSky = 0x64d2ffu, icnPurple = 0xbf5af2u;
     static constexpr unsigned icnSecondary = 0xebebf5u;
-    // 保留旧常量别名，映射到 islandcn 调色板以保证全量非音乐卡片视觉统一
+    // 保留旧常量别名，映射到调色板以保证全量非音乐卡片视觉统一
     static constexpr unsigned amber = icnOrange, sky = icnBlue, mint = icnLagoon, lilac = icnPurple;
     static constexpr unsigned secondaryText = 0xb8bbc4u;
 
@@ -2555,7 +2555,7 @@ struct Renderer::Resources {
                     10.f, 0.f, 22.f, h, DWRITE_TEXT_ALIGNMENT_CENTER, tint, alpha);
             }
         } else {
-            // islandcn 风格同心圆环（TimerRing / TodoRing / CalendarRing）
+            // 同心圆环：计时、待办、日程
             drawQuotaArc(21.f, cy, 9.5f, 2.4f, activityPercent(card), tint, alpha, true);
             ink->SetColor(ColorF(tint));
             ink->SetOpacity(alpha);
@@ -2651,7 +2651,7 @@ struct Renderer::Resources {
         drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, headerAlpha, origin);
 
         if (card.card == Card::extension && card.id == L"shelf:main") {
-            // 专属横向文件中转站（NotchNook / islandcn 风格）：顶栏 + 横向真实文件图标卡片 + 右上角 × 删除 + 横向滚动条 + 拖放虚线投放框
+            // 专属横向文件中转站：顶栏 + 横向真实文件图标卡片 + 右上角 × 删除 + 横向滚动条 + 拖放虚线投放框
             constexpr float tileSize = 26.f;
             drawIconTileBackdrop(18.f, 10.f, tileSize, 8.5f, icnBlue, headerAlpha, 0.20f);
             drawCachedText(61, L"▤", 13.f, DWRITE_FONT_WEIGHT_BOLD, 18.f, 10.f, tileSize, tileSize,
@@ -2762,7 +2762,7 @@ struct Renderer::Resources {
         }
 
         if (card.card == Card::extension) {
-            // islandcn Agent / 扩展插件卡片：左侧连续圆角语义 IconTile + 标题 + 右侧状态微胶囊/打开链接 + 分层内容块 + 圆角进度条 + 底部胶囊按钮
+            // Agent / 扩展插件卡片：左侧连续圆角语义 IconTile + 标题 + 右侧状态微胶囊/打开链接 + 分层内容块 + 圆角进度条 + 底部胶囊按钮
             const bool hasLink = !card.displayLink.empty();
             const bool hasProgress = card.displayProgress >= 0.f || card.displayIndeterminate;
             const bool hasBadge = !hasLink && !card.value.empty() && card.value.size() <= 10;
@@ -2854,118 +2854,82 @@ struct Renderer::Resources {
         }
 
         if (card.card == Card::timer) {
-            // islandcn TimerActivity 风格：顶部 IconTile + 标题 + 胶囊状态徽标；中部超大等宽橙色倒计时 + 大号染色环；底部三胶囊按钮
-            const bool longTime = card.value.size() > 5;
-            const bool timerPaused = !card.running && card.primary != L"restart";
-            const unsigned numColor = timerPaused ? icnSecondary : tint;
-            drawIconTileBackdrop(18.f, 10.f, 26.f, 8.5f, tint, headerAlpha, 0.18f);
-            drawQuotaArc(31.f, 23.f, 7.f, 1.8f, 100.f, tint, headerAlpha);
+            const bool finished = card.primary == L"restart";
+            const bool timerPaused = !card.running && !finished;
+            drawQuotaArc(34.f, 34.f, 13.f, 2.6f, 100.f, tint, headerAlpha);
             ink->SetColor(ColorF(tint));
             ink->SetOpacity(headerAlpha);
-            dc->DrawLine(Point2F(31.f, 23.f), Point2F(31.f, 19.f), ink.Get(), 1.6f);
-            dc->DrawLine(Point2F(31.f, 23.f), Point2F(34.f, 24.5f), ink.Get(), 1.6f);
-
-            drawCachedText(19, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 52.f, 11.f, 190.f, 24.f,
+            dc->DrawLine(Point2F(34.f, 34.f), Point2F(34.f, 27.f), ink.Get(), 2.4f);
+            drawCachedText(19, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 62.f, 13.f, w - 112.f, 22.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
-            drawStatusBadge(w - 118.f, 12.f, 68.f, 22.f, timerState(card), 46, timerPaused ? icnSecondary : tint, headerAlpha, 11.5f);
-
-            drawTimer(frame, card.value, 0, 18.f, 38.f, 250.f, 52.f, longTime ? 37.f : 46.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, numColor, timerPaused ? ea * 0.72f : ea);
-            if (card.primary != L"restart") {
-                drawCachedText(20, card.detail, 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    20.f, 90.f, 254.f, 20.f, DWRITE_TEXT_ALIGNMENT_LEADING, icnSecondary, ea * 0.64f);
-            }
-            // 右侧大号同心染色进度环（62pt）
-            drawQuotaArc(w - 57.f, 74.f, 31.f, 5.5f, activityPercent(card), tint, ea, true);
-            const auto ringLabel = card.timerIndefinite ? card.value.substr(card.value.size() > 2 ? card.value.size() - 2 : 0)
-                : formatQuotaPct(activityPercent(card));
-            drawCachedText(47, ringLabel, 14.5f, DWRITE_FONT_WEIGHT_BOLD, w - 85.f, 61.f, 56.f, 26.f,
-                DWRITE_TEXT_ALIGNMENT_CENTER, numColor, timerPaused ? ea * 0.78f : ea, true);
-
+            drawCachedText(20, finished ? std::wstring(L"已完成") : card.detail, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 62.f, 35.f, w - 112.f, 19.f,
+                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha * 0.65f);
+            if (!card.timerIndefinite) drawLinearProgress(20.f, 75.f, w - 40.f, 6.f, card.progress, timerPaused ? icnSecondary : tint, ea);
+            float left = 20.f;
             if (!card.primary.empty()) {
-                auto btns = ActivityLayout::timerButtons(w, h);
-                std::wstring primaryLabel = card.primary == L"pause" ? L"暂停" : card.primary == L"next" ? L"下一阶段" :
-                    card.primary == L"restart" ? L"重新开始" : L"继续";
-                std::wstring auxLabel = card.auxiliary == L"lap" ? L"计次" : card.auxiliary == L"extend5" ? L"+5分" : L"重置";
-                const bool useSolidPrimary = (card.primary != L"pause");
-                drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                    primaryLabel, 23, ea, origin, 14.f, tint, useSolidPrimary);
-                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                    auxLabel, 24, ea, origin, 13.f);
-                drawPillButton(btns[2].second, false, frame.hover == Control::settings, frame.pressed == Control::settings,
-                    L"设置", 48, ea, origin, 13.f);
+                const auto btns = ActivityLayout::timerButtons(h);
+                const std::wstring primaryLabel = card.primary == L"pause" ? L"暂停" : card.primary == L"next" ? L"下一段" : finished ? L"重来" : L"继续";
+                const std::wstring auxLabel = card.auxiliary == L"lap" ? L"计次" : card.auxiliary == L"extend5" ? L"+5 分" : L"重置";
+                drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary, primaryLabel, 23, ea, origin, 14.f, tint);
+                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary, auxLabel, 24, ea, origin, 14.f);
+                drawPillButton(btns[2].second, false, frame.hover == Control::settings, frame.pressed == Control::settings, L"设置", 48, ea, origin, 14.f);
+                left = btns[2].second.left + btns[2].second.width + 14.f;
             }
+            drawTimer(frame, card.value, 0, left, 98.f, w - 20.f - left, 58.f, card.value.size() > 5 ? 40.f : 54.f,
+                DWRITE_TEXT_ALIGNMENT_TRAILING, timerPaused ? icnSecondary : tint, timerPaused ? ea * 0.72f : ea);
             return;
         }
 
         if (card.card == Card::todo) {
-            // islandcn 风格清单卡片：蓝环 + 纯白标题 + 完成率徽标 + 实心蓝新建钮 + 圆角卡片行
-            drawQuotaArc(26.f, 23.f, 9.f, 2.5f, activityPercent(card), icnBlue, headerAlpha, true);
-            const auto summary = L"今日待办  " + std::to_wstring(card.todoRows.size());
-            drawCachedText(49, summary, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 44.f, 10.f, 128.f, 26.f,
+            const int total = static_cast<int>(card.todoRows.size());
+            drawQuotaArc(31.f, 28.f, 9.f, 2.6f, activityPercent(card), icnBlue, headerAlpha, true);
+            drawCachedText(49, L"待办", 17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 52.f, 14.f, 44.f, 28.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
-            drawStatusBadge(178.f, 12.f, 114.f, 22.f, L"已完成 " + std::to_wstring(card.todoDoneCount) + L" 项",
-                50, icnBlue, headerAlpha, 11.f);
+            drawCachedText(50, L"剩 " + std::to_wstring(total) + L" 项，已完成 " + std::to_wstring(card.todoDoneCount), 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
+                96.f, 14.f, w - 220.f, 28.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha * 0.65f);
+            drawPillButton(ActivityLayout::todoManageBox(w), false, frame.hover == Control::todoManage, frame.pressed == Control::todoManage,
+                L"☰", 53, headerAlpha, origin, 13.f);
             drawPillButton(ActivityLayout::todoNewBox(w), true, frame.hover == Control::todoNew, frame.pressed == Control::todoNew,
-                L"+ 新建", 51, headerAlpha, origin, 11.5f, icnBlue, true);
+                L"+", 51, headerAlpha, origin, 18.f, icnBlue);
 
-            int total = static_cast<int>(card.todoRows.size());
-            int maxScroll = std::max(0, total - 3);
-            int start = std::clamp(frame.todoScroll, 0, maxScroll);
-            int visible = std::min(3, total - start);
-            for (int row = 0; row < visible; ++row) {
-                const auto& item = card.todoRows[start + row];
-                float ry = 41.f + row * 32.f;
-                bool hot = frame.todoHoverRow == row;
-                ink->SetColor(ColorF(hot ? icnBlue : 0xffffffu));
-                ink->SetOpacity((hot ? 0.22f : (row == 0 ? 0.08f : 0.04f)) * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(14.f, ry + 1.f, w - 14.f, ry + 30.f), 13.f, 13.f), ink.Get());
-                auto cc = Point2F(29.f, ry + 15.5f);
+            constexpr int rows = static_cast<int>(ActivityLayout::todoVisibleRows);
+            const int maxScroll = std::max(0, total - rows);
+            const int start = std::clamp(frame.todoScroll, 0, maxScroll);
+            for (int row = 0; row < std::min(rows, total - start); ++row) {
+                const auto& item = card.todoRows[static_cast<size_t>(start + row)];
+                const Box box = ActivityLayout::todoRowBox(w, static_cast<unsigned>(row));
+                const bool hot = frame.todoHoverRow == row;
                 if (hot) {
-                    ink->SetColor(ColorF(icnBlue));
-                    ink->SetOpacity(ea);
-                    dc->FillEllipse(Ellipse(cc, 8.2f, 8.2f), ink.Get());
                     ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity(0.14f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(box.left, box.top + 1.f, box.left + box.width, box.top + box.height - 1.f), 12.f, 12.f), ink.Get());
+                }
+                const auto cc = Point2F(box.left + 17.f, box.top + box.height * 0.5f);
+                ink->SetColor(ColorF(hot ? icnBlue : 0xffffffu));
+                ink->SetOpacity((hot ? 1.f : 0.5f) * ea);
+                dc->DrawEllipse(Ellipse(cc, 8.5f, 8.5f), ink.Get(), 1.7f);
+                if (hot) {
                     dc->DrawLine(Point2F(cc.x - 3.5f, cc.y), Point2F(cc.x - 0.8f, cc.y + 2.8f), ink.Get(), 1.8f);
                     dc->DrawLine(Point2F(cc.x - 0.8f, cc.y + 2.8f), Point2F(cc.x + 3.8f, cc.y - 2.8f), ink.Get(), 1.8f);
-                } else {
-                    ink->SetColor(ColorF(row == 0 ? icnBlue : 0xffffffu));
-                    ink->SetOpacity((row == 0 ? 0.85f : 0.42f) * ea);
-                    dc->DrawEllipse(Ellipse(cc, 7.6f, 7.6f), ink.Get(), 1.6f);
                 }
-                size_t titleSlot = 40 + static_cast<size_t>(row) * 2;
-                size_t clockSlot = titleSlot + 1;
-                drawCachedText(static_cast<unsigned>(titleSlot), item.title, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    46.f, ry, std::max(60.f, w - 148.f), 31.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-                drawCachedText(static_cast<unsigned>(clockSlot), item.clock, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    w - 98.f, ry, 76.f, 31.f, DWRITE_TEXT_ALIGNMENT_TRAILING, row == 0 ? icnSky : icnSecondary,
-                    row == 0 ? ea : ea * 0.64f, true);
+                const auto slot = static_cast<unsigned>(40 + row * 2);
+                drawCachedText(slot, item.title, 15.f, DWRITE_FONT_WEIGHT_MEDIUM, box.left + 38.f, box.top, box.width - 128.f, box.height,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                drawCachedText(slot + 1, hot ? std::wstring(L"稍后提醒") : item.clock, 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
+                    box.left + box.width - 84.f, box.top, 72.f, box.height, DWRITE_TEXT_ALIGNMENT_TRAILING, hot ? icnBlue : 0xffffffu, hot ? ea : ea * 0.65f, true);
             }
             if (maxScroll > 0) {
-                float trackH = 88.f;
-                float thumbH = std::max(16.f, trackH * 3.f / total);
-                float thumbY = 44.f + (trackH - thumbH) * (static_cast<float>(start) / maxScroll);
+                const float track = 97.f, thumb = std::max(18.f, track * static_cast<float>(rows) / static_cast<float>(total));
+                const float y = 52.f + (track - thumb) * static_cast<float>(start) / static_cast<float>(maxScroll);
                 ink->SetColor(ColorF(ColorF::White));
-                ink->SetOpacity(0.28f * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
-                std::wstring moreTxt = std::to_wstring(start + 1) + L"–" + std::to_wstring(start + visible) + L" / " + std::to_wstring(total);
-                drawCachedText(52, moreTxt, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, h - 28.f, 200.f, 20.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, icnSecondary, ea * 0.58f, true);
+                ink->SetOpacity(0.35f * ea);
+                dc->FillRoundedRectangle(RoundedRect(RectF(w - 9.f, y, w - 6.f, y + thumb), 1.5f, 1.5f), ink.Get());
             }
-            auto footer = ActivityLayout::todoFooterBox(w, h);
-            bool footHot = frame.hover == Control::todoManage || frame.pressed == Control::todoManage;
-            if (footHot) {
-                ink->SetColor(ColorF(ColorF::White));
-                ink->SetOpacity(0.14f * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(footer.left, footer.top, footer.left + footer.width, footer.top + footer.height), 10.f, 10.f), ink.Get());
-            }
-            drawCachedText(53, L"管理清单 ›", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, footer.left, footer.top, footer.width, footer.height,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : icnSecondary, footHot ? ea : ea * 0.72f);
             return;
         }
 
         if (card.card == Card::clock) {
-            // islandcn 常驻仪表盘：超大等宽时钟 + 暗色微卡片硬件仪表槽 + BatteryGlyph 电量条 + 底部三胶囊
+            // 常驻仪表盘：超大等宽时钟 + 暗色微卡片硬件仪表槽 + BatteryGlyph 电量条 + 底部三胶囊
             drawCachedText(19, card.residentClock, 30.f, DWRITE_FONT_WEIGHT_BOLD, 18.f, 6.f, 104.f, 36.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha, true);
             drawCachedText(20, card.residentDate, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 122.f, 13.f, w - 172.f, 22.f,
@@ -3017,7 +2981,7 @@ struct Renderer::Resources {
         }
 
         if (card.card == Card::quota) {
-            // islandcn AI 额度监控卡片：紫色 IconTile + 标题 + 源数徽标 + 暗色微卡片双环槽 + 底部双胶囊
+            // AI 额度卡片：紫色 IconTile + 标题 + 源数徽标 + 暗色微卡片双环槽 + 底部双胶囊
             drawIconTileBackdrop(18.f, 10.f, 24.f, 7.5f, icnPurple, headerAlpha, 0.20f);
             drawCachedText(64, L"⚡", 12.5f, DWRITE_FONT_WEIGHT_BOLD, 18.f, 10.f, 24.f, 24.f,
                 DWRITE_TEXT_ALIGNMENT_CENTER, icnPurple, headerAlpha);
@@ -3060,7 +3024,7 @@ struct Renderer::Resources {
         }
 
         if (card.card == Card::calendar) {
-            // islandcn EtaActivity 风格日程卡片：左侧连续圆角语义 IconTile + 顶部状态微胶囊与大号倒计时 + 会议主副信息 + 底部染色胶囊按钮
+            // 日程卡片：左侧连续圆角语义 IconTile + 顶部状态微胶囊与大号倒计时 + 会议主副信息 + 底部染色胶囊按钮
             const unsigned tone = card.calendarOngoing ? icnGreen : icnBlue;
             drawIconTileBackdrop(18.f, 12.f, 38.f, 11.f, tone, headerAlpha, 0.20f);
             drawCachedText(64, card.calendarOngoing ? L"●" : L"◷", 17.f, DWRITE_FONT_WEIGHT_BOLD,
@@ -3425,7 +3389,7 @@ struct Renderer::Resources {
                     fillShellShape(grad);
                 }
             } else if (card.card != Card::music && !useMonet) {
-                // 非音乐活动采用 islandcn 纯黑硬件基底（#000000），最大化黑底上语义强调色与白字对比度
+                // 非音乐活动纯黑硬件基底（#000000），最大化黑底上语义强调色与白字对比度
                 ink->SetColor(ColorF(0x000000u));
                 ink->SetOpacity(0.985f);
                 fillShellShape(ink.Get());
@@ -4858,10 +4822,9 @@ struct Renderer::Resources {
         float side = 30 + 16 * medium + 4 * large;
         float coverX = 10 + 8 * medium, coverY = 6 + 12 * medium - 2 * large;
         if (frame.activity->card == Card::music && !frame.activity->panel && frame.width >= 480.f && large > 0.f) {
-            // 宽幅双栏音乐展开大卡：封面平滑落位至左栏 (22, 46) 52×52
-            side = std::lerp(46.f, 52.f, large);
-            coverX = std::lerp(18.f, 22.f, large);
-            coverY = std::lerp(18.f, 46.f, large);
+            side = std::lerp(46.f, MusicLayout::coverBox.width, large);
+            coverX = std::lerp(18.f, MusicLayout::coverBox.left, large);
+            coverY = std::lerp(18.f, MusicLayout::coverBox.top, large);
         }
         float center = coverY + side / 2;
         bool panel = frame.activity->card==Card::music && frame.activity->panel && large>0;
@@ -5615,7 +5578,25 @@ struct Renderer::Resources {
         dc->FillEllipse(Ellipse(Point2F(tip - 2.5f, rail), hot ? 4.6f : 3.6f, hot ? 2.8f : 1.9f), ink.Get());
     }
 
-    // 宽幅双栏音乐展开卡片（560×192，顶部时钟/页码/频谱状态条 + 1px 玻璃中轴竖线 + 左栏播控 + 右栏三层双语歌词舞台）
+    // 播放来源图标：压在封面右下角
+    void paintSourceBadge(const Frame& frame, float opacity) {
+        const std::wstring source = frame.live ? frame.live->source : std::wstring{};
+        if (source != displayedSource || (!source.empty() && !sourceIcon)) {
+            displayedSource = source;
+            sourceIcon = source.empty() ? nullptr : loadAppIcon(source);
+        }
+        if (!sourceIcon) return;
+        const Box& box = MusicLayout::sourceBox;
+        const auto rc = RectF(box.left, box.top, box.left + box.width, box.top + box.height);
+        ink->SetColor(ColorF(0x0a0a0cu));
+        ink->SetOpacity(opacity);
+        dc->FillRoundedRectangle(RoundedRect(RectF(rc.left - 2.f, rc.top - 2.f, rc.right + 2.f, rc.bottom + 2.f), 7.f, 7.f), ink.Get());
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(1.f);
+        dc->DrawBitmap(sourceIcon.Get(), rc, opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+    }
+
+    // 宽幅音乐展开卡（560×192）：左侧封面与播控，右侧歌词容器
     void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center) {
 #ifdef DOTISLE_HAS_SKIA
         {
@@ -5624,22 +5605,7 @@ struct Renderer::Resources {
             if (drawSkiaLayer(skiaMusicSlot, sig, frame.width, frame.height, expanded, [&](skia_island::RenderedLayer& out) {
                     return skia_island::renderMusicDualCard(frame, accentRgb, scale, out);
                 })) {
-                // 若存在真实播放来源应用图标，平滑叠加在右上角来源微标位
-                const float srcX = frame.width - 72.f, srcY = 13.f;
-                std::wstring srcId = frame.live ? frame.live->source : std::wstring{};
-                if (srcId != displayedSource) {
-                    displayedSource = srcId;
-                    sourceIcon = srcId.empty() ? nullptr : loadAppIcon(srcId);
-                } else if (!srcId.empty() && !sourceIcon) {
-                    sourceIcon = loadAppIcon(srcId);
-                }
-                if (sourceIcon) {
-                    if (auto clipGeo = getCachedRoundedRectGeometry(RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), 5.f, 5.f)) {
-                        dc->PushLayer(LayerParameters1(RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), clipGeo.Get()), nullptr);
-                        dc->DrawBitmap(sourceIcon.Get(), RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), expanded, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-                        dc->PopLayer();
-                    }
-                }
+                paintSourceBadge(frame, expanded);
                 return;
             }
         }
@@ -5654,73 +5620,17 @@ struct Renderer::Resources {
         const float w = frame.width;
         const float h = frame.height;
         const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0xE5B869u;
-        const unsigned themeInk = accentRgb ? accentRgb : 0xE5B869u;
 
-        // 1) 顶部 34px 精密状态头：左时钟与日期 + 居中页码指示点 + 右频谱/来源/设置齿轮
-        SYSTEMTIME st{};
-        GetLocalTime(&st);
-        static constexpr const wchar_t* kWeekdays[7]{L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
-        wchar_t timeBuf[16]{}, dateBuf[32]{};
-        std::swprintf(timeBuf, ARRAYSIZE(timeBuf), L"%02u:%02u", st.wHour, st.wMinute);
-        std::swprintf(dateBuf, ARRAYSIZE(dateBuf), L"%u月%u日 %ls", st.wMonth, st.wDay, kWeekdays[st.wDayOfWeek % 7]);
-        drawCachedUiText(timeBuf, 22.f, 11.f, 52.f, 22.f, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.94f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        drawCachedUiText(dateBuf, 74.f, 12.f, 112.f, 20.f, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.54f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-
-        // 顶部居中页码胶囊指示点
-        const int dotTotal = std::clamp(frame.pagerTotal > 1 ? frame.pagerTotal : 5, 3, 7);
-        const int dotCur = std::clamp(frame.pagerTotal > 1 ? frame.pagerIndex : 0, 0, dotTotal - 1);
-        constexpr float activeW = 14.f, idleW = 4.f, dotH = 4.f, dotGap = 7.f;
-        const float dotsTotalW = activeW + static_cast<float>(dotTotal - 1) * idleW + static_cast<float>(dotTotal - 1) * dotGap;
-        float dx = (w - dotsTotalW) * 0.5f;
-        for (int i = 0; i < dotTotal; ++i) {
-            const bool cur = (i == dotCur);
-            const float dw = cur ? activeW : idleW;
-            ink->SetColor(ColorF(ColorF::White));
-            ink->SetOpacity((cur ? 0.92f : 0.28f) * expanded);
-            dc->FillRoundedRectangle(RoundedRect(RectF(dx, 20.f, dx + dw, 20.f + dotH), 2.f, 2.f), ink.Get());
-            dx += dw + dotGap;
+        // 1) 右侧歌词容器与设置钮
+        const Box lyricBox = MusicLayout::lyricBox(w);
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(0.12f * expanded);
+        dc->FillRoundedRectangle(RoundedRect(RectF(lyricBox.left, lyricBox.top, lyricBox.left + lyricBox.width, lyricBox.top + lyricBox.height), 16.f, 16.f), ink.Get());
+        if (frame.live && frame.live->sessionCount > 1) {
+            drawCachedUiText(L"播放源 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount),
+                lyricBox.left + 18.f, 26.f, 120.f, 20.f, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.65f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, true);
         }
-
-        // 右上角：紧凑 5 柱动态频谱 + 播放来源微标 + 设置齿轮钮
         {
-            constexpr float heights[]{6.f, 12.f, 16.f, 10.f, 5.f};
-            constexpr float freqs[]{175.f, 142.f, 128.f, 156.f, 188.f};
-            constexpr float phases[]{0.f, 1.15f, 2.35f, 3.6f, 4.8f};
-            const float eqLeft = w - 108.f;
-            ink->SetColor(ColorF(themeInk));
-            for (int i = 0; i < 5; ++i) {
-                const float wave = 0.65f + 0.35f * std::sin(frame.age * 1000.f / freqs[i] + phases[i]);
-                const float bh = std::max(3.f, heights[i] * (frame.playing ? (0.30f + 0.68f * wave) : 0.34f));
-                pill(eqLeft + i * 4.2f, 22.f - bh * 0.5f, 2.2f, bh, 0.92f * expanded);
-            }
-            // 播放来源微标（18×18）
-            const float srcX = w - 72.f, srcY = 13.f;
-            std::wstring srcId = frame.live ? frame.live->source : std::wstring{};
-            if (srcId != displayedSource) {
-                displayedSource = srcId;
-                sourceIcon = srcId.empty() ? nullptr : loadAppIcon(srcId);
-            } else if (!srcId.empty() && !sourceIcon) {
-                sourceIcon = loadAppIcon(srcId);
-            }
-            if (sourceIcon) {
-                if (auto clipGeo = getCachedRoundedRectGeometry(RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), 5.f, 5.f)) {
-                    dc->PushLayer(LayerParameters1(RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), clipGeo.Get()), nullptr);
-                    dc->DrawBitmap(sourceIcon.Get(), RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), expanded, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-                    dc->PopLayer();
-                } else {
-                    dc->DrawBitmap(sourceIcon.Get(), RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), expanded, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-                }
-            } else {
-                ink->SetColor(ColorF(themeInk));
-                ink->SetOpacity(0.24f * expanded);
-                dc->FillRoundedRectangle(RoundedRect(RectF(srcX, srcY, srcX + 18.f, srcY + 18.f), 5.f, 5.f), ink.Get());
-                ink->SetColor(ColorF(ColorF::White));
-                ink->SetOpacity(0.88f * expanded);
-                dc->FillEllipse(Ellipse(Point2F(srcX + 7.f, srcY + 12.f), 2.5f, 2.f), ink.Get());
-                pill(srcX + 8.5f, srcY + 4.5f, 1.5f, 7.5f, 0.88f * expanded);
-                dc->DrawLine(Point2F(srcX + 9.2f, srcY + 5.2f), Point2F(srcX + 13.5f, srcY + 6.8f), ink.Get(), 1.8f);
-            }
-
             // 右上设置齿轮钮（对齐 MusicLayout::settingsBox）
             const Box gearBox = MusicLayout::settingsBox(w);
             const float gcx = gearBox.left + gearBox.width * 0.5f;
@@ -5742,11 +5652,6 @@ struct Renderer::Resources {
             }
         }
 
-        // 2) 中轴 1px 玻璃发丝垂直分割线（拉开左右呼吸感）
-        ink->SetColor(ColorF(ColorF::White));
-        ink->SetOpacity(0.14f * expanded);
-        dc->FillRectangle(RectF(splitX, 46.f, splitX + 1.f, h - 18.f), ink.Get());
-
         // 3) 左栏：专辑封面 + 歌名/歌手 + 全宽进度条 + 已播/-剩余时间 + 5 枚播控钮
         paintCover(frame, origin, 1.f, expanded, side, coverX, coverY, center);
         {
@@ -5756,9 +5661,10 @@ struct Renderer::Resources {
                 : (frame.activity && !frame.activity->title.empty() ? frame.activity->title : L"点屿音乐");
             const std::wstring songArtist = frame.live && !frame.live->artist.empty() ? frame.live->artist
                 : (frame.activity && !frame.activity->detail.empty() ? frame.activity->detail : L"等待播放器同步");
-            dc->PushAxisAlignedClip(RectF(metaX, 44.f, splitX - 14.f, 102.f), D2D1_ANTIALIAS_MODE_ALIASED);
-            drawCachedUiText(songTitle, metaX, 49.f, metaW, 24.f, 15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-            drawCachedUiText(songArtist, metaX, 74.f, metaW, 20.f, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.66f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+            paintSourceBadge(frame, expanded);
+            dc->PushAxisAlignedClip(RectF(metaX, 14.f, splitX - 12.f, 86.f), D2D1_ANTIALIAS_MODE_ALIASED);
+            drawCachedUiText(songTitle, metaX, 27.f, metaW, 25.f, 17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+            drawCachedUiText(songArtist, metaX, 52.f, metaW, 21.f, 14.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.66f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
             dc->PopAxisAlignedClip();
         }
 
@@ -5820,9 +5726,9 @@ struct Renderer::Resources {
                 ? std::clamp(static_cast<int>(frame.live && frame.pressed != Control::seek ? frame.live->position : frame.progress * frame.duration), 0, durSec)
                 : 0;
             const int remSec = std::max(0, durSec - curSec);
-            drawCachedUiText(fmtClock(curSec, false), start, rail + 7.f, 76.f, 16.f, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.54f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            drawCachedUiText(fmtClock(curSec, false), 14.f, rail - 9.f, 42.f, 18.f, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.54f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, true);
             if (durSec > 0) {
-                drawCachedUiText(fmtClock(remSec, true), start + length - 82.f, rail + 7.f, 82.f, 16.f, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.54f * expanded, DWRITE_TEXT_ALIGNMENT_TRAILING, true);
+                drawCachedUiText(fmtClock(remSec, true), splitX - 56.f, rail - 9.f, 44.f, 18.f, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.54f * expanded, DWRITE_TEXT_ALIGNMENT_TRAILING, true);
             }
         }
 
@@ -5837,32 +5743,27 @@ struct Renderer::Resources {
 
         // 4) 右栏：三层电影级双语歌词视窗（上一句淡灰 + 当前句纯白加粗/逐字高亮 + 下一句预告淡灰）
         {
-            const float lx = splitX + 20.f;
-            const float lw = std::max(80.f, w - 24.f - lx);
-            dc->PushAxisAlignedClip(RectF(lx - 2.f, 42.f, w - 22.f, h - 14.f), D2D1_ANTIALIAS_MODE_ALIASED);
+            const float lx = lyricBox.left + 18.f;
+            const float lw = lyricBox.width - 36.f;
+            dc->PushAxisAlignedClip(RectF(lx - 2.f, 48.f, lx + lw + 2.f, h - 16.f), D2D1_ANTIALIAS_MODE_ALIASED);
 
             const std::wstring curLine = frame.live && !frame.live->line.empty() ? frame.live->line : std::wstring{};
             const std::wstring curTrans = (frame.live && frame.activity && frame.activity->translation) ? frame.live->translation : std::wstring{};
             const std::wstring prevLine = frame.live ? frame.live->prevLine : std::wstring{};
-            const std::wstring prevTrans = (frame.live && frame.activity && frame.activity->translation) ? frame.live->prevTranslation : std::wstring{};
             const std::wstring nextLine = frame.live ? frame.live->nextLine : std::wstring{};
-            const std::wstring nextTrans = (frame.live && frame.activity && frame.activity->translation) ? frame.live->nextTranslation : std::wstring{};
 
             const bool hasAnyLyrics = !curLine.empty() || !prevLine.empty() || !nextLine.empty();
             if (!hasAnyLyrics) {
-                drawCachedUiText(L"♪  等待同步歌词", lx, 82.f, lw, 24.f, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.68f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-                drawCachedUiText(L"支持本地 LRC 与在线逐字双语歌词", lx, 108.f, lw, 18.f, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.40f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                drawCachedUiText(L"暂无歌词", lx, 80.f, lw, 24.f, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.68f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                drawCachedUiText(L"找到歌词后会自动显示", lx, 104.f, lw, 18.f, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.40f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
             } else {
                 // 上一句歌词与译文（上方淡灰层次）
                 if (!prevLine.empty()) {
-                    drawCachedUiText(prevLine, lx, 44.f, lw, 20.f, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.42f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-                    if (!prevTrans.empty() && prevTrans != prevLine) {
-                        drawCachedUiText(prevTrans, lx, 64.f, lw, 17.f, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.28f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-                    }
+                    drawCachedUiText(prevLine, lx, 52.f, lw, 20.f, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.42f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
                 }
 
                 // 当前句主高亮歌词（居中锚点，保留卡拉OK逐字点亮/封面色高亮）
-                const float curY = prevLine.empty() && nextLine.empty() ? 88.f : 89.f;
+                const float curY = prevLine.empty() && nextLine.empty() ? 92.f : 80.f;
                 const std::wstring& activeText = !curLine.empty() ? curLine : nextLine;
                 const bool showWordFill = frame.live && frame.activity && frame.activity->wordHighlight &&
                     frame.live->wordDuration > 0.0 && frame.live->wordEnd > frame.live->wordStart &&
@@ -5882,11 +5783,8 @@ struct Renderer::Resources {
 
                 // 下一句预告歌词与译文（底部渐隐淡灰层次）
                 if (!nextLine.empty() && nextLine != activeText) {
-                    const float nextY = (!curTrans.empty() && curTrans != activeText) ? 138.f : 126.f;
+                    const float nextY = (!curTrans.empty() && curTrans != activeText) ? 134.f : 116.f;
                     drawCachedUiText(nextLine, lx, nextY, lw, 20.f, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.40f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-                    if (!nextTrans.empty() && nextTrans != nextLine) {
-                        drawCachedUiText(nextTrans, lx, nextY + 19.f, lw, 17.f, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.24f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-                    }
                 }
             }
             dc->PopAxisAlignedClip();

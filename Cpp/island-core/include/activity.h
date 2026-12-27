@@ -155,7 +155,7 @@ struct Activity {
     };
     std::vector<QuotaGauge> residentGauges;
     std::wstring residentQuotaProvider;
-    int residentWeatherTemp = -999, residentQuotaPct = -1;
+    int residentWeatherTemp = -999, residentWeatherCode = -1, residentQuotaPct = -1;
     bool residentBatteryCharging = false;
     persistent::Config persistent = persistent::Config::defaults();
     bool satelliteEnabled = true;

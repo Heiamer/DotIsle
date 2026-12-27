@@ -67,7 +67,7 @@ int main() {
             verifyPreviewPng(renderer, makeFrame(act, true), "timer completed expanded");
 
             // 命中区一致性检查
-            auto btns = ActivityLayout::timerButtons(ActivityLayout::width, ActivityLayout::height);
+            auto btns = ActivityLayout::timerButtons(ActivityLayout::height);
             expect(ActivityLayout::hit(*act, ActivityLayout::width, ActivityLayout::height,
                 btns[0].second.left + 8.f, btns[0].second.top + 8.f) == Control::primary, "timer primary hit");
             expect(ActivityLayout::hit(*act, ActivityLayout::width, ActivityLayout::height,

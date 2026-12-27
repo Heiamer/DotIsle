@@ -2704,6 +2704,7 @@ void Model::publish(bool animate) {
         next.residentCpu = metrics.cpuPercent;
         next.residentCpuFreqGhz = metrics.cpuFreqGhz;
         next.residentWeatherTemp = weather.temperature();
+        next.residentWeatherCode = weather.code();
         next.residentMem = metrics.memPercent;
         next.residentMemUsedGib = metrics.memUsedGib;
         next.residentGpu = metrics.gpuPercent;
