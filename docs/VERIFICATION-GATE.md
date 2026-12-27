@@ -306,4 +306,3 @@ python tests/verify_update_matrix.py `
   - 启动后台有界排水线程持续读取子进程 `stdout`/`stderr`，避免大量输出写满 OS 管道缓冲区导致死锁；
   - `upgrade` 场景完整校验显示配置越界迁移（`HiddenDisplay`、`TaskbarDockAlign`、`IslandOpacity`、`TopFraction`、`CenterX`）。
 - 所有实机阶段（`e2e` / `soak` / `cross_ipc`）在非 Windows 平台或缺少二进制产物时显式返回 `FAIL`，绝不伪通过。
-

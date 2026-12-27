@@ -4,7 +4,8 @@
 ---
 Language: Cpp
 BasedOnStyle: LLVM
-Standard: c++23
+# clang-format 18.x 不支持 `c++23` 枚举值，使用 `Latest` 兼容 C++23 及各版本 clang-format
+Standard: Latest
 IndentWidth: 4
 TabWidth: 4
 UseTab: Never

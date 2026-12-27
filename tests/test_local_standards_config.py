@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
+import subprocess
 import tomllib
 import unittest
 from pathlib import Path
@@ -30,6 +32,9 @@ class LocalStandardsConfigTests(unittest.TestCase):
                 raw = path.read_bytes()
                 self.assertNotIn(b"\r\n", raw, f"规范文件必须使用 LF 换行符: {rel}")
                 self.assertTrue(raw.endswith(b"\n"), f"规范文件必须以换行符结尾: {rel}")
+                self.assertFalse(
+                    raw.endswith(b"\n\n"), f"规范文件末尾不得存在多余空行: {rel}"
+                )
                 raw.decode("utf-8")
 
     def test_editorconfig_aligns_with_gitattributes(self) -> None:
@@ -58,7 +63,7 @@ class LocalStandardsConfigTests(unittest.TestCase):
             parsed[key.strip()] = value.strip()
 
         self.assertEqual(parsed.get("Language"), "Cpp")
-        self.assertEqual(parsed.get("Standard"), "c++23")
+        self.assertEqual(parsed.get("Standard"), "Latest")
         self.assertEqual(parsed.get("IndentWidth"), "4")
         self.assertEqual(parsed.get("UseTab"), "Never")
         self.assertEqual(parsed.get("PointerAlignment"), "Left")
@@ -71,6 +76,35 @@ class LocalStandardsConfigTests(unittest.TestCase):
             yaml_doc = yaml.safe_load(clang_format_text)
             self.assertIsInstance(yaml_doc, dict)
             self.assertEqual(yaml_doc.get("IndentWidth"), 4)
+
+        clang_format_bin = shutil.which("clang-format")
+        if clang_format_bin:
+            sample_files = [
+                "Cpp/island-core/src/telemetry_policy.cpp",
+                "Cpp/island-core/src/ai_quota_parse.h",
+                "Cpp/island-core/src/ai_session.cpp",
+            ]
+            for rel in sample_files:
+                sample_path = REPO_ROOT / rel
+                self.assertTrue(
+                    sample_path.is_file(), f"缺少代表性 C++23 样本文件: {rel}"
+                )
+                with self.subTest(clang_format_sample=rel):
+                    proc = subprocess.run(
+                        [clang_format_bin, "--dry-run", rel],
+                        cwd=REPO_ROOT,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        check=False,
+                    )
+                    self.assertEqual(
+                        proc.returncode,
+                        0,
+                        f"clang-format --dry-run {rel} 失败 (rc={proc.returncode}): {proc.stderr}",
+                    )
+                    self.assertNotIn("Error reading", proc.stderr)
+                    self.assertNotIn("unknown enumerated scalar", proc.stderr)
 
     def test_pyproject_toml_aligns_with_ruff_toml(self) -> None:
         ruff_cfg = tomllib.loads((REPO_ROOT / "ruff.toml").read_text(encoding="utf-8"))
