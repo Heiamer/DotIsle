@@ -1,7 +1,9 @@
 #include "crash_dump_win32.h"
 
 #include <windows.h>
+#include <dbghelp.h>
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -11,26 +13,19 @@ namespace island::crash_dump {
 
 namespace {
 
-// Minimal ABI-compatible definitions for preloaded dbghelp.dll!MiniDumpWriteDump.
-struct MiniDumpExceptionInfo {
-    DWORD ThreadId;
-    PEXCEPTION_POINTERS ExceptionPointers;
-    BOOL ClientPointers;
-};
+// Verify exact Windows ABI layout for MINIDUMP_EXCEPTION_INFORMATION (4-byte packed via pshpack4.h).
+static_assert(offsetof(MINIDUMP_EXCEPTION_INFORMATION, ThreadId) == 0);
+static_assert(offsetof(MINIDUMP_EXCEPTION_INFORMATION, ExceptionPointers) == 4);
+static_assert(offsetof(MINIDUMP_EXCEPTION_INFORMATION, ClientPointers) == 4 + sizeof(PEXCEPTION_POINTERS));
 
 using MiniDumpWriteDumpFn = BOOL(WINAPI*)(
     HANDLE hProcess,
     DWORD ProcessId,
     HANDLE hFile,
-    ULONG DumpType,
-    const MiniDumpExceptionInfo* ExceptionParam,
-    const void* UserStreamParam,
-    const void* CallbackParam);
-
-constexpr ULONG kMiniDumpNormal = 0x00000000u;
-constexpr ULONG kMiniDumpWithIndirectlyReferencedMemory = 0x00000040u;
-constexpr ULONG kMiniDumpWithUnloadedModules = 0x00000020u;
-constexpr ULONG kMiniDumpWithThreadInfo = 0x00001000u;
+    MINIDUMP_TYPE DumpType,
+    PMINIDUMP_EXCEPTION_INFORMATION ExceptionParam,
+    PMINIDUMP_USER_STREAM_INFORMATION UserStreamParam,
+    PMINIDUMP_CALLBACK_INFORMATION CallbackParam);
 
 constexpr std::size_t kDirBufChars = 1024u;
 constexpr std::size_t kDirSlots = 16u;
@@ -166,16 +161,16 @@ LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS* ep) noexcept {
                 FILE_ATTRIBUTE_NORMAL,
                 nullptr);
             if (hDump != INVALID_HANDLE_VALUE) {
-                MiniDumpExceptionInfo mei{};
+                MINIDUMP_EXCEPTION_INFORMATION mei{};
                 mei.ThreadId = tid;
                 mei.ExceptionPointers = ep;
                 mei.ClientPointers = FALSE;
-                const ULONG dumpType =
-                    kMiniDumpNormal |
-                    kMiniDumpWithIndirectlyReferencedMemory |
-                    kMiniDumpWithUnloadedModules |
-                    kMiniDumpWithThreadInfo;
-                const BOOL ok = writeDump(
+                const auto dumpType = static_cast<MINIDUMP_TYPE>(
+                    MiniDumpNormal |
+                    MiniDumpWithIndirectlyReferencedMemory |
+                    MiniDumpWithUnloadedModules |
+                    MiniDumpWithThreadInfo);
+                BOOL ok = writeDump(
                     GetCurrentProcess(),
                     pid,
                     hDump,
@@ -183,6 +178,19 @@ LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS* ep) noexcept {
                     ep ? &mei : nullptr,
                     nullptr,
                     nullptr);
+                if (!ok) {
+                    LARGE_INTEGER zeroPos{};
+                    if (SetFilePointerEx(hDump, zeroPos, nullptr, FILE_BEGIN) && SetEndOfFile(hDump)) {
+                        ok = writeDump(
+                            GetCurrentProcess(),
+                            pid,
+                            hDump,
+                            MiniDumpNormal,
+                            ep ? &mei : nullptr,
+                            nullptr,
+                            nullptr);
+                    }
+                }
                 LARGE_INTEGER fileSize{};
                 if (ok && GetFileSizeEx(hDump, &fileSize) && fileSize.QuadPart > 0) {
                     dumpWritten = true;

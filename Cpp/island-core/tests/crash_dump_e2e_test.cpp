@@ -92,6 +92,11 @@ int main(int argc, char** argv) {
 
     expect(SetEnvironmentVariableW(kEnvCrashDir, dataDir.wstring().c_str()) != FALSE,
            "set DOTISLE_CRASH_E2E_DIR for child process");
+#if defined(__SANITIZE_ADDRESS__)
+    // Under MSVC ASan (/fsanitize=address), allow the process's own SetUnhandledExceptionFilter
+    // to run cleanly and preserve the real unhandled exception exit code in the child process.
+    SetEnvironmentVariableW(L"ASAN_OPTIONS", L"handle_segv=0:allow_user_segv_handler=1:detect_leaks=0");
+#endif
 
     wchar_t exePath[MAX_PATH * 2]{};
     const DWORD exeLen = GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
