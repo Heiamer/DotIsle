@@ -15,6 +15,7 @@ struct Artwork {
 
 struct Playback {
     std::wstring key, source, title, artist, line, translation, nextLine, backend;
+    std::wstring prevLine, prevTranslation, nextTranslation;
     unsigned wordStart = 0, wordEnd = 0;
     double wordFraction = 0, wordDuration = 0;
     std::shared_ptr<const Artwork> artwork;
@@ -203,24 +204,69 @@ struct Button {
 };
 
 struct MusicLayout {
-    static constexpr float row = 128, railLeft = 63, railY = 84;
-    float railWidth;
+    static constexpr float expandedWidth = 560.f, expandedHeight = 192.f;
+    static constexpr float compactRow = 128.f, compactRailLeft = 63.f, compactRailY = 84.f;
+    bool dualPane = false;
+    float cardWidth = 404.f;
+    float splitX = 272.f;
+    float row = compactRow;
+    float railLeft = compactRailLeft;
+    float railY = compactRailY;
+    float railWidth = 278.f;
     std::array<Button,5> buttons;
 
-    MusicLayout(float width, float scale) : railWidth(width-railLeft*2) {
+    MusicLayout(float width, float scale) : cardWidth(width) {
         auto snap = [scale](float value) { return std::nearbyint(value*scale)/scale; };
-        float like = snap(45), play = snap(width/2), audio = snap(width-45);
-        buttons = {Button{Control::like,like,38}, {Control::previous,snap((like+play)/2),38},
-            {Control::play,play,52}, {Control::next,snap((play+audio)/2),38}, {Control::audio,audio,38}};
+        if (width >= 480.f) {
+            dualPane = true;
+            splitX = snap(width * 0.485f);
+            railLeft = 22.f;
+            railWidth = std::max(80.f, splitX - railLeft - 20.f);
+            railY = 114.f;
+            row = 160.f;
+            const float leftEdge = railLeft + 14.f;
+            const float rightEdge = splitX - 20.f - 14.f;
+            const float step = (rightEdge - leftEdge) / 4.f;
+            buttons = {
+                Button{Control::like, snap(leftEdge), 34.f},
+                Button{Control::previous, snap(leftEdge + step), 34.f},
+                Button{Control::play, snap(leftEdge + step * 2.f), 42.f},
+                Button{Control::next, snap(leftEdge + step * 3.f), 34.f},
+                Button{Control::audio, snap(rightEdge), 34.f},
+            };
+        } else {
+            dualPane = false;
+            splitX = width;
+            railLeft = compactRailLeft;
+            railWidth = std::max(40.f, width - railLeft * 2.f);
+            railY = compactRailY;
+            row = compactRow;
+            float like = snap(45.f), play = snap(width / 2.f), audio = snap(width - 45.f);
+            buttons = {
+                Button{Control::like, like, 38.f},
+                Button{Control::previous, snap((like + play) / 2.f), 38.f},
+                Button{Control::play, play, 52.f},
+                Button{Control::next, snap((play + audio) / 2.f), 38.f},
+                Button{Control::audio, audio, 38.f},
+            };
+        }
     }
 
-    static Box sessionBox(float width) { return {width - 122.f, 20.f, 70.f, 20.f}; }
+    static Box sessionBox(float width) {
+        if (width >= 480.f) return {width - 146.f, 11.f, 64.f, 22.f};
+        return {width - 122.f, 20.f, 70.f, 20.f};
+    }
+
+    static Box settingsBox(float width) {
+        return {width - 42.f, 10.f, 24.f, 24.f};
+    }
 
     Control hit(float xpos, float ypos) const {
-        if (sessionBox(railWidth + railLeft * 2.f).contains(xpos, ypos)) return Control::sessionSwitch;
-        if (std::abs(ypos-railY)<14 && xpos>=railLeft-4 && xpos<railLeft+railWidth+4) return Control::seek;
+        if (dualPane && settingsBox(cardWidth).contains(xpos, ypos)) return Control::settings;
+        if (sessionBox(cardWidth).contains(xpos, ypos)) return Control::sessionSwitch;
+        if (std::abs(ypos - railY) < 14.f && xpos >= railLeft - 4.f && xpos < railLeft + railWidth + 4.f) return Control::seek;
         for (const auto& button : buttons) {
-            if (std::abs(xpos-button.center)<button.size/2 && std::abs(ypos-row)<button.size/2) return button.control;
+            if (std::abs(xpos - button.center) < button.size / 2.f && std::abs(ypos - row) < button.size / 2.f) return button.control;
         }
         return Control::surface;
     }

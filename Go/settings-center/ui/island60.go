@@ -368,8 +368,8 @@ func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
 		a.islandPreview60 = i
 	})
 	state := &a.nativeIslandPreview60
-	if !a.Connected {
-		state.frame = nil
+	if !a.Connected || a.State["sessionLocked"] == true || a.islandSuppressedByFullscreen() || a.State["islandEnabled"] == false {
+		state.reset()
 	} else {
 		a.requestIslandPreview60()
 	}
@@ -381,7 +381,9 @@ func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
 	message := "正在连接灵动岛…"
 	if a.Connected {
 		message = "正在读取原生预览…"
-		if state.mode == a.islandPreview60 && state.err != "" {
+		if a.State["sessionLocked"] == true || a.islandSuppressedByFullscreen() || a.State["islandEnabled"] == false {
+			message = "灵动岛已隐藏，预览暂停"
+		} else if state.mode == a.islandPreview60 && state.err != "" {
 			message = state.err
 		}
 	}
@@ -395,6 +397,33 @@ type nativeIslandPreview60 struct {
 	at      time.Time
 	frame   *layoutPreviewFrame
 	err     string
+	cancel  func()
+	due     time.Time
+	epoch   uint64
+	misses  int
+}
+
+func (s *nativeIslandPreview60) stopTimer() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+}
+
+func (s *nativeIslandPreview60) reset() {
+	s.stopTimer()
+	*s = nativeIslandPreview60{epoch: s.epoch + 1}
+}
+
+// Only bridge short gaps for the same mode. A permanent failure must surface,
+// and a frame from a different preview must never acquire the new mode label.
+func (s *nativeIslandPreview60) failed(mode int, key, message string) {
+	s.misses++
+	if s.mode != mode || s.misses >= 3 {
+		s.frame = nil
+	}
+	s.mode, s.key, s.err = mode, key, message
+	s.at = time.Now()
 }
 
 func (a *App) islandPreviewCache60(options map[string]any) (string, bool) {
@@ -422,17 +451,32 @@ func (a *App) requestIslandPreview60() {
 	mode := a.islandPreview60
 	options := map[string]any{"mode": mode, "mini": draft.sizeMode == "mini", "radius": draft.cornerRadius, "gap": draft.topGap, "dual": draft.dualSatellite}
 	key, static := a.islandPreviewCache60(options)
-	if state.key == key && state.frame != nil && static {
+	if state.key == key && state.frame != nil && static && state.err == "" {
+		state.stopTimer()
 		return
 	}
 	interval := 350 * time.Millisecond
 	if state.key == key {
 		interval = 2 * time.Second
 	}
-	if remaining := interval - time.Since(state.at); remaining > 0 {
-		c.After(remaining, a.requestRebuild)
+	epoch := state.epoch
+	due := state.at.Add(interval)
+	if remaining := time.Until(due); remaining > 0 && state.mode == mode {
+		if state.cancel == nil || !due.Equal(state.due) {
+			state.stopTimer()
+			state.due = due
+			state.cancel = c.After(remaining, func() {
+				if state.epoch == epoch && state.due.Equal(due) {
+					state.cancel = nil
+					if a.Page == PageIsland60 && a.Connected && a.centerVisible {
+						a.requestRebuild()
+					}
+				}
+			})
+		}
 		return
 	}
+	state.stopTimer()
 	state.pending, state.at = true, time.Now()
 	a.startAsync(func() {
 		reply, err := a.requestIsland60("islandPreview", options)
@@ -442,23 +486,29 @@ func (a *App) requestIslandPreview60() {
 			frame, img, err = decodeLayoutPreview(reply)
 		}
 		a.applyAsync(func() {
-			state.pending = false
-			if a.Page != PageIsland60 || !a.Connected {
+			if epoch != state.epoch {
 				return
 			}
-			state.mode, state.key = mode, key
+			state.pending = false
+			if a.Page != PageIsland60 || !a.Connected || !a.centerVisible || a.islandPreview60 != mode {
+				return
+			}
 			if err != nil {
-				state.frame, state.err = nil, err.Error()
+				state.failed(mode, key, err.Error())
 				return
 			}
 			frame.Bitmap = ui.NewBitmap(img)
+			state.mode, state.key, state.misses = mode, key, 0
 			state.frame, state.err = frame, ""
 		})
 	}, func(any) {
+		if epoch != state.epoch {
+			return
+		}
 		state.pending = false
-		state.mode, state.key = mode, key
-		state.at = time.Now()
-		state.err = "生成灵动岛预览时发生内部异常"
+		if a.islandPreview60 == mode {
+			state.failed(mode, key, "生成灵动岛预览时发生内部异常")
+		}
 	})
 }
 

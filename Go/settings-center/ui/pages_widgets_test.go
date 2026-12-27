@@ -43,8 +43,8 @@ func widgetEntryKinds(entries []widgetLibraryEntry) string {
 }
 
 func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
-	if len(widgetKindLabels) != 42 {
-		t.Fatalf("widgetKindLabels = %d, want 42", len(widgetKindLabels))
+	if len(widgetKindLabels) != 16 {
+		t.Fatalf("widgetKindLabels = %d, want 16", len(widgetKindLabels))
 	}
 	seen := map[string]string{}
 	for _, entry := range widgetKindLabels {
@@ -57,7 +57,7 @@ func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
 		}
 		seen[entry.kind] = category
 	}
-	want := map[string]int{"效率与日程": 18, "音乐与桌搭": 10, "硬件与性能": 14}
+	want := map[string]int{"效率与日程": 6, "音乐与桌搭": 5, "硬件与性能": 5}
 	app := newTestApp(t)
 	total := 0
 	for category, n := range want {
@@ -84,8 +84,8 @@ func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
 
 func TestWidgetLibraryDefaultsAndOpacityClamp(t *testing.T) {
 	app := newTestApp(t)
-	if got := app.widgetLibraryMaterial(); got != "solidLight" {
-		t.Errorf("default material = %q, want solidLight", got)
+	if got := app.widgetLibraryMaterial(); got != "liquidGlass" {
+		t.Errorf("default material = %q, want liquidGlass", got)
 	}
 	if got := app.widgetLibrarySize(); got != "medium" {
 		t.Errorf("default library size = %q, want medium", got)
@@ -109,29 +109,73 @@ func TestWidgetLibraryDefaultsAndOpacityClamp(t *testing.T) {
 			t.Errorf("%s default size = %q, want medium", kind, got)
 		}
 	}
-	if len(widgetMaterials) != 2 {
-		t.Fatalf("widgetMaterials = %d, want 2 (solidDark/solidLight)", len(widgetMaterials))
+	if len(widgetMaterials) != 5 {
+		t.Fatalf("widgetMaterials = %d, want 5", len(widgetMaterials))
 	}
-	if widgetMaterials[0].key != "solidDark" || widgetMaterials[1].key != "solidLight" {
-		t.Errorf("widgetMaterials = %v/%v, want solidDark/solidLight", widgetMaterials[0].key, widgetMaterials[1].key)
+	wantOrder := []string{"liquidGlass", "monetFrost", "colorCard", "solidDark", "solidLight"}
+	for i, wantKey := range wantOrder {
+		if widgetMaterials[i].key != wantKey {
+			t.Errorf("widgetMaterials[%d] = %q, want %q", i, widgetMaterials[i].key, wantKey)
+		}
 	}
-	if widgetMaterialLabel("") != "纯黑曜石" || widgetMaterialLabel("lumen") != "纯黑曜石" || widgetMaterialLabel("unknown") != "纯黑曜石" {
-		t.Error("empty/lumen/unknown material labels should fall back to 纯黑曜石")
+	if widgetMaterialLabel("") != "流光玻璃" || widgetMaterialLabel("unknown") != "流光玻璃" {
+		t.Error("empty/unknown material labels should fall back to 流光玻璃")
 	}
-	// 旧持久化值兼容：lumen / acrylic 及未知键按系统深浅色回落到两档，不报错。
+	// 旧持久化值兼容：lumen -> liquidGlass，acrylic -> monetFrost，未知键回落 liquidGlass。
 	for _, tc := range []struct {
 		raw  string
 		dark bool
 		want string
 	}{
-		{"lumen", true, "solidDark"}, {"lumen", false, "solidLight"},
-		{"acrylic", true, "solidDark"}, {"acrylic", false, "solidLight"},
-		{"", true, "solidDark"}, {"", false, "solidLight"},
+		{"lumen", true, "liquidGlass"}, {"lumen", false, "liquidGlass"},
+		{"acrylic", true, "monetFrost"}, {"acrylic", false, "monetFrost"},
+		{"colorCard", false, "colorCard"},
+		{"", true, "liquidGlass"}, {"", false, "liquidGlass"},
 		{"solidDark", false, "solidDark"}, {"solidLight", true, "solidLight"},
 	} {
 		if got := normalizeWidgetMaterial(tc.raw, tc.dark); got != tc.want {
 			t.Errorf("normalizeWidgetMaterial(%q, dark=%v) = %q, want %q", tc.raw, tc.dark, got, tc.want)
 		}
+	}
+}
+
+func TestWidgetGlassConfigPanelUpdatesSettings(t *testing.T) {
+	app := newTestApp(t)
+	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+	var lastKey string
+	var lastVal map[string]any
+	app.onCommand = func(name string, value any) {
+		if name == "update" {
+			if m, ok := value.(map[string]any); ok {
+				lastKey, _ = m["key"].(string)
+				lastVal, _ = m["value"].(map[string]any)
+			}
+		}
+	}
+	tt := ui.NewTester(app.viewDynamic(func() {
+		app.widgetGlassConfigPanel(&app.Palette, 0, 0, 900)
+	}), 900, 500)
+	if err := tt.Click("展开精调"); err != nil {
+		t.Fatalf("click expand: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("实时映出背后窗口"); err != nil {
+		t.Fatalf("click live mode: %v", err)
+	}
+	if lastKey != "DesktopWidgetGlass" || lastVal["backdropMode"] != "live" {
+		t.Fatalf("expected DesktopWidgetGlass live update, got key=%q val=%v", lastKey, lastVal)
+	}
+	if err := tt.Click("大圆角 (38)"); err != nil {
+		t.Fatalf("click large corner: %v", err)
+	}
+	if lastVal["cornerPreset"] != "large" {
+		t.Fatalf("expected cornerPreset large, got %v", lastVal["cornerPreset"])
+	}
+	if err := tt.Click("恢复默认"); err != nil {
+		t.Fatalf("click reset: %v", err)
+	}
+	if lastVal["backdropMode"] != "wallpaper" || lastVal["borderEnabled"] != true || lastVal["cornerPreset"] != "medium" {
+		t.Fatalf("reset did not restore defaults: %v", lastVal)
 	}
 }
 
@@ -201,6 +245,8 @@ func TestWidgetLibrarySearchMatchesChineseNamesAndKindKeys(t *testing.T) {
 	}
 	search("WEATHER", "weather") // kind key, case-insensitive
 	search("相框", "photoFrame")
+	search("月相", "moonPhase")
+	search("黑胶", "vinylRecord")
 }
 
 func TestWidgetLibrarySearchRetainsCategoryFilter(t *testing.T) {
@@ -220,8 +266,8 @@ func TestWidgetLibrarySearchRetainsCategoryFilter(t *testing.T) {
 		t.Errorf("天气 under 效率与日程 = %q, want weather", got)
 	}
 	app.widgetLibraryState().query = "   "
-	if got := len(app.widgetLibraryEntries()); got != 18 {
-		t.Errorf("blank query under 效率与日程 = %d entries, want 18", got)
+	if got := len(app.widgetLibraryEntries()); got != 6 {
+		t.Errorf("blank query under 效率与日程 = %d entries, want 6", got)
 	}
 }
 
@@ -335,8 +381,8 @@ func TestWidgetLibraryAddUsesExplicitSelectedKind(t *testing.T) {
 	if got["kind"] != "weather" {
 		t.Errorf("kind = %v, want selected weather", got["kind"])
 	}
-	if got["size"] != "small" || got["material"] != "solidLight" || got["style"] != "original" {
-		t.Errorf("payload = %v, want small/solidLight(legacy lumen fallback)/original", got)
+	if got["size"] != "small" || got["material"] != "liquidGlass" || got["style"] != "original" {
+		t.Errorf("payload = %v, want small/liquidGlass(legacy lumen upgrade)/original", got)
 	}
 	if opacity, ok := got["opacity"].(float64); !ok || math.Abs(opacity-0.42) > 1e-9 {
 		t.Errorf("opacity = %v, want 0.42", got["opacity"])
@@ -349,7 +395,7 @@ func TestWidgetLibraryAddDisabledCases(t *testing.T) {
 		setup func(*App)
 	}{
 		{"disconnected", func(a *App) { a.Connected = false }},
-		{"capacity", func(a *App) { a.State["desktopWidgets"] = make([]any, 16) }},
+		{"capacity", func(a *App) { a.State["desktopWidgets"] = make([]any, 48) }},
 		{"no-results", func(a *App) { a.widgetLibraryState().query = "没有任何匹配zzz" }},
 	}
 	for _, tc := range cases {
@@ -481,24 +527,24 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 			got, _ = value.(map[string]any)
 		}
 	}
-	clipH = 1400 // isolated gallery render uses the tester viewport, not a prior page clip
+	clipH = 1700 // isolated gallery render uses the tester viewport, not a prior page clip
 	for i := range app.Scroll {
-		app.Scroll[i].ScrollTo(0, 600) // gallery cards start below the initial viewport
+		app.Scroll[i].ScrollTo(0, 520) // gallery cards start below the library, material and collapsed glass summary
 	}
 	tt := ui.NewTester(app.viewDynamic(func() {
 		app.appleWidgetsGallery(0, 0, 900)
-	}), 900, 1400)
+	}), 900, 1700)
 	if kind, ok := app.widgetLibrarySelectedKind(app.widgetLibraryEntries()); !ok || kind != "clock" {
 		t.Fatalf("gallery initial selection = %q, %v; want clock", kind, ok)
 	}
 	// The first card's preview stage is the explicit selection target.
-	tt.ClickAt(ui.Point{X: 60, Y: 690})
+	tt.ClickAt(ui.Point{X: 60, Y: 680})
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "clock" {
 		t.Fatalf("first card selected %q, want clock", got)
 	}
 	// The second card is calendar; clicking its stage moves the selection.
-	tt.ClickAt(ui.Point{X: 500, Y: 690})
+	tt.ClickAt(ui.Point{X: 500, Y: 680})
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "calendar" {
 		t.Fatalf("second card selected %q, want calendar", got)

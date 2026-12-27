@@ -218,9 +218,9 @@ func (a *App) toastView(p *Palette) {
 	}
 	s := &p.Scheme
 	ui.ToastViewportBase(func(viewport ui.Element) {
-		viewport.Style(style.Bottom(26), style.Align(style.Center), style.Gap(8))
+		viewport.Style(style.Bottom(26), style.Align(style.Center), style.Gap(8)).IgnoreInput(true)
 	}, func(parts ui.ToastParts) {
-		box := parts.Root.Style(
+		box := parts.Root.IgnoreInput(true).Style(
 			style.Padding(10, 16),
 			style.Radius(14),
 			style.Background(Col(s.Container)),

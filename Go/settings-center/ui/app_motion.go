@@ -138,5 +138,5 @@ func appTweenValue(e ui.Element, key string, initial, target float32, duration t
 }
 
 func (a *App) reducedMotion() bool {
-	return !a.leafBool("Animation", !a.Prefs.ReducedMotion)
+	return !a.leafBool("Animation", !a.Prefs.ReducedMotion) || a.leafBool("ReduceMotionEnabled", false)
 }

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"dotisle/settings/island"
+	"dotisle/settings/themes"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -97,23 +99,25 @@ func (a *App) toggleExtension(id string, enabled bool) {
 
 func (a *App) extensionSettings(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
-	const rowH = float32(68)
-	card60(&t, x, y, w, rowH*float32(len(extensions60)), 16)
+	const pad, rowH = themes.CardPad60, themes.RowHeight56
+	y = SectionHeader60(&t, "功能开关", "", x, y, w)
+	card60(&t, x, y, w, rowH*float32(len(extensions60)), themes.RadiusCard60)
 	for i, extension := range extensions60 {
-		rowY := y + rowH*float32(i)
+		rowY := y + float32(i)*rowH
 		if i > 0 {
-			rule60(&t, x+48, rowY, w-64)
+			rule60(&t, x+pad+30, rowY, w-2*pad-30)
 		}
-		icon60(extension.icon, x+17, rowY+23, 20, t.blue)
-		label60(extension.name, x+48, rowY+12, 14, t.text, 600, w-120)
-		label60(extension.detail, x+48, rowY+34, 12, t.secondary, 400, w-120)
+		icon60(extension.icon, x+pad, rowY+(rowH-20)/2, 20, t.blue)
 		enabled := a.extensionEnabled(extension.page)
-		available := (a.Connected || a.onCommand != nil) && !a.extensionPending[extension.id]
-		status := "已关闭"
-		if enabled {
-			status = "已启用"
+		available := a.Connected && !a.extensionPending[extension.id]
+		status := pluginChoice(enabled, "已启用", "已关闭")
+		detail := extension.detail
+		if a.extensionPending[extension.id] {
+			detail = "正在切换，请等待点屿确认。"
 		}
-		toggle60(&t, x+w-56, rowY+22, enabled, func() {
+		label60(extension.name, x+pad+30, rowY+7, themes.TypeBodyStrong60.Size, t.text, themes.TypeBodyStrong60.Weight, w-2*pad-88)
+		label60(detail, x+pad+30, rowY+28, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-2*pad-88).Style(s.Overflow(s.Clip)).Tooltip(detail)
+		toggle60(&t, x+w-pad-40, rowY+(rowH-24)/2, enabled, func() {
 			if available {
 				a.toggleExtension(extension.id, !enabled)
 			}

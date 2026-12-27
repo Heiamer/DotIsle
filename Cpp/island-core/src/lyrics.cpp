@@ -302,11 +302,20 @@ Lyrics::Cue Lyrics::at(double seconds) const {
     double now = seconds*1000+offset;
     auto next = std::ranges::upper_bound(lines,now,{},&Entry::time);
     Cue cue;
-    if (next!=lines.end()) cue.next = next->text;
+    if (next!=lines.end()) {
+        cue.next = next->text;
+        cue.nextTranslation = next->translation;
+    }
     if (next==lines.begin()) return cue;
-    auto& row = *std::prev(next);
+    auto cur = std::prev(next);
+    auto& row = *cur;
     cue.text = row.text;
     cue.translation = row.translation;
+    if (cur != lines.begin()) {
+        auto& prevRow = *std::prev(cur);
+        cue.prev = prevRow.text;
+        cue.prevTranslation = prevRow.translation;
+    }
     if (row.marks.empty()) return cue;
     double elapsed = now-row.time;
     auto mark = std::ranges::upper_bound(row.marks,elapsed,{},&Mark::time);

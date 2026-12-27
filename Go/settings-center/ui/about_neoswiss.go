@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -436,8 +437,9 @@ func aboutPhaseBadge(phase string) string {
 
 // aboutNeoSwissBody 渲染融合 Neo-Swiss 印刷网格与 Kimi 字符矩阵动画的「关于与更新」页面。
 func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
-	c := ui.Current()
+	t := theme60(p)
 	tk := buildNeoSwissTokens(p)
+	tk.accent = 0x20222C
 	version := normalVersion(stateString(a.State, stateString(a.State, "1.0.0", "version"), "bundleVersion"))
 	u, _ := a.State["softwareUpdate"].(map[string]any)
 	phase := leafStr(u["phase"], "idle")
@@ -456,210 +458,42 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 	}
 
 	// 页面级微距入场动效（3 层错峰上浮，ReducedMotion 自动跳过）
-	rootAnchor := ui.Box().Key("about-neoswiss-anchor").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(1), style.Height(1)).IgnoreInput(true)
-	heroShift := appTweenValue(rootAnchor, "hero-y", 10, 0, 260*time.Millisecond, p.ReducedMotion)
-	gridShift := appTweenValue(rootAnchor, "grid-y", 16, 0, 340*time.Millisecond, p.ReducedMotion)
-	footShift := appTweenValue(rootAnchor, "foot-y", 20, 0, 400*time.Millisecond, p.ReducedMotion)
-
-	// -------------------------------------------------------------------------
-	// 1. 顶部 Kimi 风格品牌 Hero 卡（左纯色排印面 + 右纯强调色实时 Bayer 字符矩阵）
-	// -------------------------------------------------------------------------
-	wideHero := w >= 540
-	heroH := float32(248)
-	if !wideHero {
-		heroH = 384
-	}
-	heroY := y + heroShift
-	heroCard := neoSwissCard(tk, x, heroY, w, heroH, tk.heroLeft).Label("关于点屿品牌卡片")
-
-	leftW := w
-	if wideHero {
-		leftW = w * 0.55
-	}
-
-	// 状态呼吸灯脉冲值
-	pulseAlpha := 1.0
-	if !p.ReducedMotion {
-		pulseAlpha = 0.52 + 0.48*math.Sin(float64(c.Now().UnixNano())/1e9*3.0)
-	}
-	dotColor := tk.statusSuccess
-	if locked {
-		dotColor = tk.accent
-	} else if phase == "failed" {
-		dotColor = tk.statusDanger
-	}
-
+	// Brand and version stay visible regardless of update availability.
+	card60(&t, x, y, w, 124, 0)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(124)).Label("关于点屿品牌卡片").IgnoreInput(true)
+	heading60("点屿  DotIsle", x+22, y+19, 24, t.text, 202)
 	channelLabel := "正式版"
 	if channel == "beta" {
 		channelLabel = "测试版"
 	}
-	sourceLabel := "GITCODE"
-	if source == "github" {
-		sourceLabel = "GITHUB"
+	label60("当前版本  v"+version+"  ·  "+channelLabel, x+22, y+57, 14, t.secondary, 400, w/2-12)
+	Button60(&t, "about-notes", x+14, y+82, 104, 30, "本次更新", "arrow_forward", ButtonKindInset, a.releaseVersion() != "", a.openInstalledNotes).Label("查看本版更新内容")
+	mw := min(float32(382), w*.47)
+	paintAboutGlyphMatrix(p, tk, x+w-mw-12, y+12, mw, 100, phase, progress)
+	y += 140
+	card60(&t, x, y, w, 126, 0)
+	heading60("软件更新", x+20, y+16, 17, t.text, 92)
+	tone := themes.ToneNeutral
+	switch phase {
+	case "failed":
+		tone = themes.ToneCritical
+	case "ready", "completed":
+		tone = themes.ToneSuccess
 	}
-
-	heroStatus := fmt.Sprintf("%s渠道 · %s", channelLabel, leafUpdateStatus(phase))
+	Badge60(&t, tone, aboutPhaseBadge(phase), x+108, y+17)
+	status := leafUpdateStatus(phase)
+	if phase == "idle" {
+		status = channelLabel + "渠道"
+	}
 	if v := leafStr(u["version"], ""); v != "" && phase != "idle" {
-		heroStatus = fmt.Sprintf("%s · 目标版本 %s", leafUpdateStatus(phase), normalVersion(v))
+		status += "  ·  v" + normalVersion(v)
 	}
-
-	heroCard.Children(func() {
-		// 左侧矢量手写字标 + 等宽版本胶囊
-		drawWordmark(26, 22, 134, 62, tk.textPrimary)
-		verText := "v" + version
-		verW := max(float32(58), float32(len(verText))*8.5+18)
-		// TODO(mygo 1.0): .Width(verW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(tk.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Border(tk.hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(168), style.Top(40), style.Width(verW), style.Height(26), style.Radius(8), style.Background(Col(tk.control)), style.BorderWidth(1), style.BorderColor(tk.hairline)).Children(func() {
-			nsCentered(verText, 0, 0, verW, 26, 12, 700, Col(tk.textPrimary))
-		})
-
-		// 品牌标语（规范 type.hero_slogan = 22 DIP SemiBold）
-		nsLabel("桌面之上的灵动秩序", 28, 98, leftW-44, 22, 600, Col(tk.textPrimary))
-
-		// 实时呼吸状态行
-		// TODO(mygo 1.0): .Background(AlphaCol(dotColor, pulseAlpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(140), style.Width(8), style.Height(8), style.Radius(4), style.Background(AlphaCol(dotColor, pulseAlpha))).IgnoreInput(true)
-		nsLabel(heroStatus, 44, 135, leftW-60, 12.5, 500, tk.textSecondary)
-
-		// 底部操作按钮组（主更新操作 + 本次更新 + ready 态取消）
-		btnY := float32(182)
-		btnX := float32(28)
-		if actLabel, command := leafUpdateAction(phase); command != "" {
-			if command == "updateReview" && a.updateReviewLoading {
-				actLabel = "正在读取…"
-			}
-			primaryW := float32(126)
-			if len([]rune(actLabel)) >= 5 {
-				primaryW = 142
-			}
-			neoSwissButton(tk, "更新"+command, btnX, btnY, primaryW, 38, actLabel,
-				true, a.Connected && !a.updateReviewLoading, func() {
-					if command == "updateReview" {
-						a.openUpdateReview()
-					} else {
-						a.command(command, nil)
-					}
-				})
-			btnX += primaryW + 10
-		} else {
-			nsLabel("正在处理，请稍候…", btnX, btnY+10, 136, 12.5, 500, tk.textSecondary)
-			btnX += 142
-		}
-
-		neoSwissButton(tk, "查看本版更新内容", btnX, btnY, 96, 38, "本次更新",
-			false, a.releaseVersion() != "", a.openInstalledNotes)
-		btnX += 106
-
-		if phase == "ready" && btnX+74 <= leftW-12 {
-			neoSwissButton(tk, "取消就绪的更新", btnX, btnY, 74, 38, "取消",
-				false, true, func() { a.command("updateCancel", nil) })
-		}
-
-		// 右侧（或窄屏下方）纯强调色 Kimi 4×4 Bayer 动态字符矩阵
-		if wideHero {
-			mx := leftW + 4
-			mw := w - mx - 12
-			paintAboutGlyphMatrix(p, tk, mx, 12, mw, heroH-24, phase, progress)
-		} else {
-			paintAboutGlyphMatrix(p, tk, 12, 236, w-24, 136, phase, progress)
-		}
-	})
-
-	y += heroH + 12
-
-	// -------------------------------------------------------------------------
-	// 2. 中段 Neo-Swiss 双列建筑网格：左「渠道与镜像源」 / 右「更新状态与自动检查」
-	// -------------------------------------------------------------------------
-	twoCol := w >= 580
-	colGap := float32(12)
-	cardH := float32(218)
-	colW := w
-	if twoCol {
-		colW = (w - colGap) / 2
-	}
-
-	gridY := y + gridShift
-	// 左卡：更新渠道 + 更新源（扁平 1px divider 分隔，绝不卡片套卡片）
-	neoSwissCard(tk, x, gridY, colW, cardH, tk.card).Children(func() {
-		// 区块 1：更新渠道
-		nsLabel("更新渠道", 20, 16, colW-40, 13, 600, Col(tk.textPrimary))
-
-		chSelected := 0
-		if channel == "beta" {
-			chSelected = 1
-		}
-		neoSwissSegmented(p, tk, "about-channel", 20, 42, colW-40,
-			[]string{"正式版", "测试版"}, []string{"更新渠道正式版", "更新渠道测试版"},
-			chSelected, locked, func(i int) {
-				target := "stable"
-				if i == 1 {
-					target = "beta"
-				}
-				if !locked && channel != target {
-					a.command("updateChannel", target)
-				}
-			})
-
-		chDetail := "默认渠道 · 获取稳定的正式版本"
-		if channel == "beta" {
-			chDetail = "提前体验测试版本，同时接收正式版"
-		}
-		if locked {
-			chDetail = "当前更新任务完成或取消后可切换渠道"
-		}
-		nsLabel(chDetail, 20, 85, colW-40, 11.5, 400, tk.textSecondary)
-
-		// 1px 静态分割线
-		// TODO(mygo 1.0): .Background(tk.divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(110), style.Width(colW-40), style.Height(1), style.Background(tk.divider)).IgnoreInput(true)
-
-		// 区块 2：更新源（仅展示 GITCODE / GITHUB，Gitee 保留为后端内置源）
-		nsLabel("更新源", 20, 122, colW-40, 13, 600, Col(tk.textPrimary))
-
-		sourceIDs := []string{"gitcode", "github"}
-		srcSelected := 0
-		for i, id := range sourceIDs {
-			if source == id {
-				srcSelected = i
-			}
-		}
-		neoSwissSegmented(p, tk, "software-update-source", 20, 148, colW-40,
-			[]string{"GITCODE", "GITHUB"}, []string{"GITCODE", "GITHUB"},
-			srcSelected, locked, func(i int) {
-				if !locked && a.Connected && sourceIDs[i] != source {
-					a.command("updateSource", sourceIDs[i])
-				}
-			})
-
-		srcDetail := "优先使用所选源，异常时自动切换 · 默认 GITCODE"
-		if locked {
-			srcDetail = "当前更新任务完成或取消后可切换更新源"
-		}
-		nsLabel(srcDetail, 20, 191, colW-40, 11.5, 400, tk.textSecondary)
-	})
-
-	// 右卡：更新状态、实时进度轨 + 自动检查更新
-	rightX := x
-	rightY := gridY + cardH + colGap
-	if twoCol {
-		rightX = x + colW + colGap
-		rightY = gridY
-	}
-
-	statusTitle := leafUpdateStatus(phase)
-	if v := leafStr(u["version"], ""); v != "" && phase != "idle" {
-		statusTitle += "  " + v
-	}
-	statusInk := Col(tk.textPrimary)
-	if phase == "failed" {
-		statusInk = Col(tk.statusDanger)
-	}
-
-	message := leafStr(u["message"], "检查此渠道可用的新版本")
+	message := leafStr(u["message"], "")
 	if message == "" {
-		message = "检查此渠道可用的新版本"
+		message = "检查当前渠道是否有新版本"
+	}
+	if !a.Connected && phase == "idle" {
+		message = "连接点屿主程序后即可检查更新"
 	}
 	if phase == "downloading" {
 		message = fmt.Sprintf("已下载 %.1f MB", received/1048576)
@@ -669,104 +503,72 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 			message += " · 总大小未知"
 		}
 	}
-
-	badgeLabel := aboutPhaseBadge(phase)
-	badgeBg := tk.accentSoft
-	badgeFg := Col(tk.accent)
-	if phase == "ready" || phase == "completed" {
-		badgeBg = AlphaCol(tk.statusSuccess, 0.14)
-		badgeFg = Col(tk.statusSuccess)
-	} else if phase == "failed" {
-		badgeBg = AlphaCol(tk.statusDanger, 0.14)
-		badgeFg = Col(tk.statusDanger)
-	} else if phase == "idle" {
-		badgeBg = Col(tk.control)
-		badgeFg = tk.textSecondary
+	label60(status, x+20, y+50, 14, t.text, 500, w-208).Style(style.Overflow(style.Clip))
+	label60(message, x+20, y+78, 13, t.secondary, 400, w-208).Style(style.Overflow(style.Clip))
+	if locked || progress > 0 {
+		ProgressBar60(&t, x+20, y+108, w-40, 4, float32(progress), t.blue)
 	}
-
-	neoSwissCard(tk, rightX, rightY, colW, cardH, tk.card).Children(func() {
-		// 状态标题与右侧紧凑纯色胶囊
-		nsLabel(statusTitle, 20, 18, colW-100, 15, 700, statusInk)
-
-		// TODO(mygo 1.0): .Background(badgeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(colW-76), style.Top(17), style.Width(56), style.Height(22), style.Radius(6), style.Background(badgeBg)).IgnoreInput(true).Children(func() {
-			nsCentered(badgeLabel, 0, 0, 56, 22, 11.5, 600, badgeFg)
-		})
-
-		// 详情消息
-		nsLabel(message, 20, 50, colW-40, 12, 400, tk.textSecondary)
-
-		// 实时进度轨 / 扫描动画轨
-		paintNeoSwissProgress(p, tk, 20, 84, colW-40, phase, progress)
-
-		// 进度条下方简洁单行说明（保持左右双卡视觉密度均衡）
-		subHint := "多源自动容灾 · 安装包完整性自动校验"
-		if phase == "downloading" && total > 0 {
-			subHint = fmt.Sprintf("当前进度 %.0f%% · 校验通过后可一键重启安装", progress*100)
-		} else if phase == "ready" {
-			subHint = "更新包已校验完成，点击重启并安装生效"
-		} else if locked {
-			subHint = "更新流程进行中，请勿关闭电源"
+	if label, cmd := leafUpdateAction(phase); cmd != "" {
+		if cmd == "updateReview" && a.updateReviewLoading {
+			label = "正在读取…"
 		}
-		if phase == "ready" && !wideHero {
-			neoSwissButton(tk, "取消就绪的更新", 20, 96, 84, 28, "取消更新",
-				false, true, func() { a.command("updateCancel", nil) })
-		} else {
-			nsLabel(subHint, 20, 100, colW-40, 11.5, 400, tk.textUnit)
+		by := y + 40
+		if phase == "ready" {
+			by = y + 18
 		}
-
-		// 1px 分割线 + 自动检查更新行
-		// TODO(mygo 1.0): .Background(tk.divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(132), style.Width(colW-40), style.Height(1), style.Background(tk.divider)).IgnoreInput(true)
-
-		on := a.leafBool("AutoCheckUpdatesEnabled", true)
-		nsLabel("自动检查更新", 20, 150, colW-104, 13.5, 600, Col(tk.textPrimary))
-		nsLabel("后台静默检查，下载和安装由你确认", 20, 174, colW-104, 11.5, 400, tk.textSecondary)
-		Switch(p, "自动检查更新", colW-64, 161, on, func() {
-			a.pushNative("AutoCheckUpdatesEnabled", !on)
-		})
-	})
-
-	if twoCol {
-		y += cardH + 12
-	} else {
-		y += cardH*2 + colGap + 12
-	}
-
-	// -------------------------------------------------------------------------
-	// 3. 底部瑞士规格信息与动效快捷条（单行 64px，等宽数字对齐，无神秘小字）
-	// -------------------------------------------------------------------------
-	footH := float32(64)
-	footY := y + footShift
-	neoSwissCard(tk, x, footY, w, footH, tk.card).Children(func() {
-		items := [3][2]string{
-			{"当前版本", version},
-			{"更新渠道", channelLabel},
-			{"优先镜像", sourceLabel},
-		}
-		replayW := float32(118)
-		infoAreaW := w - replayW - 36
-		cellW := infoAreaW / 3
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		for i, item := range items {
-			ix := 20 + float32(i)*cellW
-			if i > 0 {
-				// TODO(mygo 1.0): .Left(ix - 10) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(tk.divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(style.Position(style.Absolute), style.Left(ix-10), style.Top(16), style.Width(1), style.Height(32), style.Background(tk.divider)).IgnoreInput(true)
+		Button60(&t, "about-"+cmd, x+w-166, by, 146, 36, label, "", ButtonKindPrimary, a.Connected && !a.updateReviewLoading, func() {
+			if cmd == "updateReview" {
+				a.openUpdateReview()
+			} else {
+				a.command(cmd, nil)
 			}
-			nsLabel(item[0], ix, 13, cellW-14, 11.5, 400, tk.textSecondary)
-			nsLabel(item[1], ix, 32, cellW-14, 13, 600, Col(tk.textPrimary))
+		}).Label("更新" + cmd)
+	}
+	if phase == "ready" {
+		Button60(&t, "about-cancel", x+w-166, y+64, 146, 30, "取消更新", "", ButtonKindSecondary, a.Connected, func() { a.command("updateCancel", nil) }).Label("取消就绪的更新")
+	}
+	y += 142
+	heading60("更新偏好", x, y, 16, t.text, w)
+	y += 32
+	card60(&t, x, y, w, 198, 0)
+	on := a.leafBool("AutoCheckUpdatesEnabled", true)
+	label60("自动检查更新", x+20, y+11, 14, t.text, 500, w-104)
+	label60("后台检查，下载和安装前由你确认", x+20, y+35, 12, t.secondary, 400, w-104)
+	toggle60(&t, x+w-60, y+21, on, func() { a.pushNative("AutoCheckUpdatesEnabled", !on) }).Label("自动检查更新").AccessSelected(on)
+	choice := func(top float32, title, detail, cmd, active string, options [2][2]string) {
+		rule60(&t, x+20, top, w-40)
+		if locked {
+			detail = "更新结束或取消后可切换"
 		}
-
-		// 右侧一键重播全屏字符矩阵拼字开屏动画
-		neoSwissButton(tk, "重播开屏动画", w-replayW-16, 14, replayW, 36, "重播开屏动画",
-			false, true, func() {
-				a.signaturePending = true
-				a.signatureStart = time.Time{}
-				a.Refresh()
-			})
+		label60(title, x+20, top+11, 14, t.text, 500, w-232)
+		label60(detail, x+20, top+35, 12, t.secondary, 400, w-232).Style(style.Overflow(style.Clip))
+		for i, option := range options {
+			option := option
+			name := option[0]
+			if cmd == "updateChannel" {
+				name = title + name
+			}
+			selected := active == option[1]
+			kind := ButtonKindInset
+			if selected {
+				kind = ButtonKindPrimary
+			}
+			Button60(&t, cmd+option[1], x+w-208+float32(i)*98, top+16, 90, 34, option[0], "", kind, !locked && a.Connected, func() {
+				if !selected && !locked && a.Connected {
+					a.command(cmd, option[1])
+				}
+			}).Label(name).AccessSelected(selected)
+		}
+	}
+	choice(y+66, "更新渠道", "测试版可提前体验新功能", "updateChannel", channel, [2][2]string{{"正式版", "stable"}, {"测试版", "beta"}})
+	choice(y+132, "更新源", "优先使用所选源，失败时自动切换", "updateSource", source, [2][2]string{{"GITCODE", "gitcode"}, {"GITHUB", "github"}})
+	y += 214
+	card60(&t, x, y, w, 62, 0)
+	label60("点屿开屏动画", x+20, y+20, 14, t.text, 500, w-188)
+	Button60(&t, "about-replay", x+w-158, y+14, 138, 34, "重播开屏动画", "play", ButtonKindSecondary, true, func() {
+		a.signaturePending = true
+		a.signatureStart = time.Time{}
+		a.Refresh()
 	})
-
-	return y + footH + 16
+	return y + 78
 }

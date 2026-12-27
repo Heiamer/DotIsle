@@ -124,6 +124,21 @@ func RequireHardware() { hardwareOnly.Store(true) }`},
 	return AcquireWARP()
 }`},
 	},
+	// Query the actual click target, including overlays and out-of-bounds captures.
+	// Do not change the framework's release, cancellation or hit-test semantics.
+	"ui/input.go": {
+		{`// pointerUp releases a press, clicking what it pressed if the pointer is`, `// DotIsleClickHeld reports a primary press awaiting a possible click.
+func (c *Context) DotIsleClickHeld() bool {
+	e := c.e
+	if e.pressed == 0 || e.pressButton != 0 || e.pressTaken {
+		return false
+	}
+	x := e.ext[e.pressed]
+	return x != nil && x.onClick != nil
+}
+
+// pointerUp releases a press, clicking what it pressed if the pointer is`},
+	},
 	"ui/window.go": {
 		{`import (
 	"log"`, `import (

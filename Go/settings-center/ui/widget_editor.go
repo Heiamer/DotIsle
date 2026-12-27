@@ -72,8 +72,12 @@ func (a *App) openWidgetEditor(id string) {
 		case "screenTime", "focusStats", "activityRings":
 			e.field, e.label, e.limit = "minutes", "每日目标（1–1440 分钟）", 4
 			e.minimum, e.maximum, e.initial = 1, 1440, 60
-		case "weather", "daylight":
+		case "weather", "weatherForecast", "daylight":
 			e.field, e.label, e.limit = "city", "城市 · 可附省份或国家", 100
+		case "squareClock":
+			e.field, e.label, e.limit = "faceStyle", "表盘风格 · square / digitalRim / minimal / classic", 20
+		case "quickToggle":
+			e.field, e.label, e.limit = "toggleKind", "开关类型 · wifi / bluetooth / mute / focus / display / power", 20
 		case "worldClock":
 			e.field, e.label, e.limit = "city", "城市 · 北京 / 东京 / 伦敦 / 纽约 / 悉尼 / UTC", 20
 		case "storage":

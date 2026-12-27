@@ -142,6 +142,14 @@ func (a *App) requestRebuild() {
 	if st.building {
 		return
 	}
+	if g := a.clickGuard; g != nil {
+		if st.pageSig.Peek() == a.Page && g.held() {
+			g.pending = true
+			g.flush.Start()
+			return
+		}
+		g.pending = false
+	}
 	if st.pageSig.Peek() != a.Page {
 		st.pageSig.Set(a.Page)
 	}

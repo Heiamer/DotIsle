@@ -17,12 +17,15 @@ func chipSelectRow60(t *tokens60, prefix string, labels []string, selected int, 
 		return
 	}
 	cw := (w - gap*float32(len(labels)-1)) / float32(len(labels))
-	r := h / 2
+	const r float32 = 6
 	for i, lbl := range labels {
 		i := i
 		bx := x + float32(i)*(cw+gap)
 		on := i == selected
-		btn := ui.ButtonBase().Key(prefix+"-"+strconv.Itoa(i)).Style(s.Position(s.Absolute), s.Left(bx), s.Top(y), s.Width(cw), s.Height(h), s.Radius(r), s.Cursor(s.CursorPointer)).Label(lbl)
+		btn := ui.ButtonBase().Key(prefix+"-"+strconv.Itoa(i)).Style(
+			s.Position(s.Absolute), s.Left(bx), s.Top(y), s.Width(cw), s.Height(h), s.Radius(r), s.Cursor(s.CursorPointer),
+			s.BorderWidth(1), s.BorderColor(Col(boolColor(on, t.blue, t.border))),
+		).Label(lbl)
 		if on {
 			btn.Style(s.Background(Col(t.rowActive)))
 		} else {
@@ -85,7 +88,7 @@ func (a *App) hydrationHeader60(t *tokens60, right float32) {
 	}
 	available := a.Connected && ok
 	label := fmt.Sprintf("记录 +%dmL", int(serving))
-	Button60(t, "顶部记录喝水", right-118, 16, 118, 32, label, "plus", 0, available, func() {
+	Button60(t, "顶部记录喝水", right-112, 6, 112, 28, label, "plus", 0, available, func() {
 		a.command("hydrationRecord", nil)
 	})
 }

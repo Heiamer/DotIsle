@@ -47,20 +47,20 @@ func (a *App) quota20Page(x, y, w float32) float32 {
 }
 
 func (a *App) quotaControlCard20(t *tokens60, settings map[string]any, totalCatalog, totalConnected int, all []map[string]any, x, y, w float32) float32 {
-	const h float32 = 112
+	const h float32 = 96
 	card60(t, x, y, w, h, themes.RadiusCard60)
 
 	enabled := settings["enabled"] == true
 	codexQ := settings["codexQuestions"] == true
-	label60("AI 额度监控", x+22, y+20, 14, t.text, 500, 96)
-	toggle60(t, x+118, y+18, enabled, func() {
+	label60("AI 额度监控", x+18, y+15, 13.5, t.text, 500, 92)
+	toggle60(t, x+108, y+13, enabled, func() {
 		if a.Connected {
 			a.sendQuotaConfig60(settings, map[string]any{"enabled": !enabled})
 		}
 	}).Disabled(!a.Connected)
 
-	label60("Agent 问答上岛", x+184, y+20, 14, t.text, 500, 114)
-	toggle60(t, x+298, y+18, codexQ, func() {
+	label60("Agent 问答上岛", x+166, y+15, 13.5, t.text, 500, 108)
+	toggle60(t, x+274, y+13, codexQ, func() {
 		if a.Connected {
 			a.sendQuotaConfig60(settings, map[string]any{"codexQuestions": !codexQ})
 		}
@@ -74,42 +74,68 @@ func (a *App) quotaControlCard20(t *tokens60, settings map[string]any, totalCata
 	if v, ok := stateFloat(settings, "weekly"); ok {
 		week = int(math.Round(v))
 	}
-	rightX := x + w - 22
-	Button60(t, "周加", rightX-28, y+16, 28, 26, "+", "", 1, a.Connected && week < 95, func() {
+	rightX := x + w - 18
+	Button60(t, "周加", rightX-26, y+12, 26, 26, "+", "", 1, a.Connected && week < 95, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, week+5)})
 	})
-	Button60(t, "周减", rightX-60, y+16, 28, 26, "-", "", 1, a.Connected && week > 5, func() {
+	Button60(t, "周减", rightX-56, y+12, 26, 26, "-", "", 1, a.Connected && week > 5, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, week-5)})
 	})
-	rightLabel60(fmt.Sprintf("周≤%d%%", week), rightX-136, y+20, 70, 12, t.secondary, false)
+	rightLabel60(fmt.Sprintf("周≤%d%%", week), rightX-130, y+16, 68, 12, t.secondary, false)
 
-	Button60(t, "5h加", rightX-176, y+16, 28, 26, "+", "", 1, a.Connected && soon < 95, func() {
+	Button60(t, "5h加", rightX-166, y+12, 26, 26, "+", "", 1, a.Connected && soon < 95, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, soon+5)})
 	})
-	Button60(t, "5h减", rightX-208, y+16, 28, 26, "-", "", 1, a.Connected && soon > 5, func() {
+	Button60(t, "5h减", rightX-196, y+12, 26, 26, "-", "", 1, a.Connected && soon > 5, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, soon-5)})
 	})
-	rightLabel60(fmt.Sprintf("5h≤%d%%", soon), rightX-284, y+20, 70, 12, t.secondary, false)
+	rightLabel60(fmt.Sprintf("5h≤%d%%", soon), rightX-270, y+16, 68, 12, t.secondary, false)
 
-	rule60(t, x+22, y+56, w-44)
+	rule60(t, x+18, y+50, w-36)
 
-	// 4 维真实筛选（与既有 quotaTab60 语义兼容：0=全部, 1=本机 Agent, 2=聚合中转, 3=官方 API/网页）
+	// 精密下划线 Tab 栏（对齐无背景水平下划线导航规范）
 	filters := []string{fmt.Sprintf("全部 %d", totalCatalog), "本机 Agent", "聚合中转", "官方 / 网页"}
-	segmented60(t, filters, x+22, y+68, min(float32(360), w-260), 32, a.quotaTab60, func(i int) {
-		a.quotaTab60 = i
-	})
+	tabX := x + 18
+	for i, label := range filters {
+		i, label := i, label
+		tw := max(float32(74), textWidth60(label, 13)+24)
+		tabItem60(t, fmt.Sprintf("quota-tab-%d", i), label, label, tabX, y+56, tw, 34, a.quotaTab60 == i, func() {
+			a.quotaTab60 = i
+		})
+		tabX += tw + 4
+	}
 	needsAuth := 0
 	for _, row := range all {
 		if quotaNeedsAuth60(stateString(row, "", "status")) {
 			needsAuth++
 		}
 	}
-	if needsAuth > 0 {
-		chip60(t, fmt.Sprintf("%d 个需重连", needsAuth), x+w-224, y+72, 92, 24, t.red, false)
+	// 内容区内置精简来源过滤输入（替代原顶栏双搜索框）
+	searchW := float32(168)
+	if w >= 780 {
+		sx := x + w - 108 - searchW - 10
+		ui.Box().Style(style.Position(style.Absolute), style.Left(sx), style.Top(y+59), style.Width(searchW), style.Height(28), style.Radius(themes.RadiusControl60), style.Background(Col(t.inset)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).
+			Children(func() {
+				icon60("search", 8, 6.5, 14, t.muted)
+				qSig := ui.NewSignal(a.quotaSearch60)
+				ui.Effect(func() {
+					v := qSig.Get()
+					if v != a.quotaSearch60 {
+						a.quotaSearch60 = v
+						a.requestRebuild()
+					}
+				})
+				ui.TextInputBase(qSig).
+					Placeholder(fmt.Sprintf("筛选 %d 个来源…", totalCatalog)).
+					Style(style.Position(style.Absolute), style.Left(26), style.Top(5), style.Width(searchW-32), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+					Label("搜索 AI 额度来源")
+			})
+	} else if needsAuth > 0 {
+		chip60(t, fmt.Sprintf("%d 个需重连", needsAuth), x+w-208, y+63, 88, 22, t.red, false)
 	} else {
-		rightLabel60(fmt.Sprintf("已连 %d / %d", totalConnected, totalCatalog), x+w-224, y+76, 92, 12, t.secondary, false)
+		rightLabel60(fmt.Sprintf("已连 %d / %d", totalConnected, totalCatalog), x+w-208, y+66, 88, 12, t.secondary, false)
 	}
-	Button60(t, "立即刷新全部", x+w-122, y+68, 100, 32, "刷新全部", "", 1, true, func() {
+	Button60(t, "立即刷新全部", x+w-108, y+59, 90, 28, "刷新全部", "", 1, true, func() {
 		a.command("aiQuotaRefresh", nil)
 	})
 	return y + h
@@ -128,17 +154,17 @@ func (a *App) quotaEmptyBanner20(t *tokens60, settings map[string]any, x, y, w f
 	return y + h
 }
 
-// quotaActiveDashboard20 以 QuotaView 风格双列实时大卡展示已接入来源（大号百分比 + 进度条 + 上岛开关 + 重连）。
+// quotaActiveDashboard20 以精密 3 列工业数据卡展示已接入来源：左上品牌图标+名、右上极细状态药丸、中间等宽数字行+4px 精密进度条、底部 1px 分隔线与操作行。
 func (a *App) quotaActiveDashboard20(t *tokens60, settings map[string]any, readings []map[string]any, x, y, w float32) float32 {
-	const gap float32 = 14
-	cols := 2
-	if w >= 980 && len(readings) >= 3 {
-		cols = 3
-	} else if w < 640 {
+	const gap float32 = 12
+	cols := 3
+	if w < 720 {
 		cols = 1
+	} else if w < 940 {
+		cols = 2
 	}
 	cardW := (w - gap*float32(cols-1)) / float32(cols)
-	const cardH float32 = 136
+	const cardH float32 = 152
 
 	for i, row := range readings {
 		col, r := i%cols, i/cols
@@ -158,31 +184,18 @@ func (a *App) quotaActiveDashboard20(t *tokens60, settings map[string]any, readi
 			detail = plan + " · " + detail
 		}
 
-		// 顶部：Logo + 名称 + 右上角独立上岛开关或配置按钮
-		quotaLogo(t.dark, cx+18, cy+16, 32, provider)
-		heading60(name, cx+60, cy+14, 15, t.text, cardW-148).Style(style.Overflow(style.Clip))
-		subColor := t.secondary
+		// 顶部：24px 品牌标 + 名称 + 右上角低饱和状态药丸
+		quotaLogo(t.dark, cx+14, cy+14, 24, provider)
+		heading60(name, cx+46, cy+15, 14, t.text, cardW-128).Style(style.Overflow(style.Clip))
+		pillText := "✓ 可获取"
+		pillCol := t.green
 		if bad {
-			subColor = t.red
+			pillText = "需重连"
+			pillCol = t.red
 		}
-		label60(detail, cx+60, cy+36, 12, subColor, 400, cardW-148).Style(style.Overflow(style.Clip))
+		chip60(t, pillText, cx+cardW-76, cy+14, 62, 21, pillCol, false)
 
-		if _, hasToggle := quotaIslandSettingKey60(provider); hasToggle {
-			a.quotaIslandToggle60(t, provider, settings, cx+cardW-58, cy+18)
-		} else {
-			btnLabel := "配置"
-			btnKind := 1
-			if bad {
-				btnLabel = "重连"
-				btnKind = 0
-			}
-			Button60(t, btnLabel+" "+name, cx+cardW-84, cy+16, 66, 28, btnLabel, "", btnKind, true, func() {
-				a.quotaSources.open = true
-				a.Refresh()
-			})
-		}
-
-		// 下半：大号余量百分比 + 饱满 COUI 17 进度条
+		// 中间 Key-Value 等宽数据行 + 4px 精密进度条
 		pct, known := quotaPercentValue60(row)
 		if bad {
 			known = false
@@ -194,18 +207,34 @@ func (a *App) quotaActiveDashboard20(t *tokens60, settings map[string]any, readi
 			} else if pct < 30 {
 				barColor = t.orange
 			}
-			heading60(fmt.Sprintf("%d%%", pct), cx+18, cy+68, 22, barColor, 88)
-			rightLabel60("剩余可用额度", cx+cardW-118, cy+76, 100, 12, t.muted, false)
-			progressBar60(t, cx+18, cy+104, cardW-36, 10, float64(pct)/100, barColor, t.inset)
+			label60("可用余量", cx+14, cy+50, 12, t.muted, 400, 76)
+			rightLabel60(fmt.Sprintf("%d%%", pct), cx+cardW-96, cy+48, 82, 15, barColor, true)
+			label60(detail, cx+14, cy+72, 12, t.secondary, 400, cardW-28).Style(style.Overflow(style.Clip))
+			progressBar60(t, cx+14, cy+96, cardW-28, 4, float64(pct)/100, barColor, t.inset)
 		} else {
-			label60(status, cx+18, cy+76, 13, subColor, 500, cardW-120).Style(style.Overflow(style.Clip))
+			label60("当前状态", cx+14, cy+50, 12, t.muted, 400, 76)
+			rightLabel60(status, cx+96, cy+50, cardW-110, 12, boolColor(bad, t.red, t.secondary), false)
+			label60(detail, cx+14, cy+72, 12, t.secondary, 400, cardW-28).Style(style.Overflow(style.Clip))
+			progressBar60(t, cx+14, cy+96, cardW-28, 4, 0, t.muted, t.inset)
+		}
+
+		// 底部 1px 发丝分隔线 + 自动上岛开关 / 细框配置按钮
+		rule60(t, cx+14, cy+108, cardW-28)
+		if _, hasToggle := quotaIslandSettingKey60(provider); hasToggle {
+			label60("自动上岛", cx+14, cy+121, 12, t.secondary, 400, 72)
+			a.quotaIslandToggle60(t, provider, settings, cx+cardW-54, cy+117)
+		} else {
+			label60("数据通道", cx+14, cy+121, 12, t.muted, 400, 80)
+			btnLabel := "立即检测"
+			btnKind := 1
 			if bad {
-				Button60(t, "立即重连 "+name, cx+cardW-96, cy+72, 78, 30, "去授权", "", 0, true, func() {
-					a.quotaSources.open = true
-					a.Refresh()
-				})
+				btnLabel = "去授权"
+				btnKind = 0
 			}
-			progressBar60(t, cx+18, cy+106, cardW-36, 8, 0, t.muted, t.inset)
+			Button60(t, btnLabel+" "+name, cx+cardW-84, cy+116, 70, 26, btnLabel, "", btnKind, true, func() {
+				a.quotaSources.open = true
+				a.Refresh()
+			})
 		}
 	}
 
@@ -305,16 +334,12 @@ func (a *App) quotaCatalogGrid20(t *tokens60, settings map[string]any, catalog, 
 		cx := x + float32(col)*(cardW+gap)
 		cy := y + float32(row)*(cardH+gap)
 
-		// TODO(mygo 1.0): .Left(cx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Top(cy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Width(cardW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(t.surface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		btn := ui.ButtonBase().Key("quota-cat-"+id).Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cardW), style.Height(cardH), style.Radius(20), style.Background(Col(t.surface)), style.Cursor(style.CursorPointer)).Label("接入 " + name)
-		if !t.dark && t.spec.HasSurfaceShadow {
-			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-			btn.Style(style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: AlphaCol(0x000000, 0.03)}))
-		}
-		btn.Style(style.Hover(style.Background(Col(t.rowActive))))
+		btn := ui.ButtonBase().Key("quota-cat-"+id).Style(
+			style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cardW), style.Height(cardH),
+			style.Radius(themes.RadiusCard60), style.Background(Col(t.surface)), style.Cursor(style.CursorPointer),
+			style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
+			style.Hover(style.Background(Col(t.inset))),
+		).Label("接入 " + name)
 		btn.OnClick(func() {
 			v := &a.quotaSources
 			v.open = true
@@ -388,83 +413,81 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 		}
 	}
 
-	const headerH float32 = 104
-	const rowH float32 = 76
-	const rowGap float32 = 10
-	bodyH := float32(64)
+	const headerH float32 = 88
+	const rowH float32 = 60
+	const rowGap float32 = 8
+	bodyH := float32(52)
 	if enabled && len(sessions) > 0 {
-		bodyH = float32(len(sessions))*rowH + float32(len(sessions)-1)*rowGap + 16
+		bodyH = float32(len(sessions))*rowH + float32(len(sessions)-1)*rowGap + 14
 	} else if !enabled {
-		bodyH = 56
+		bodyH = 48
 	}
 	totalH := headerH + bodyH
 	card60(t, x, y, w, totalH, themes.RadiusCard60)
 
 	// 顶部标题与总开关
-	heading60("AI 会话追踪", x+22, y+18, 15, t.text, 140)
-	subText := "实时追踪本机 Claude Code / Codex CLI / Gemini CLI 会话，支持上岛交互审批与一键跳回终端"
-	label60(subText, x+22, y+40, 12, t.secondary, 400, max(float32(120), w-220)).Style(style.Overflow(style.Clip))
+	heading60("AI 会话追踪", x+18, y+14, 14, t.text, 120)
+	label60("实时追踪本机 Claude / Codex / Gemini 会话与 HTTP Hook 交互审批", x+118, y+16, 12, t.muted, 400, max(float32(120), w-296)).Style(style.Overflow(style.Clip))
 
-	Button60(t, "刷新会话", x+w-158, y+16, 74, 30, "刷新", "", 1, a.Connected && enabled, func() {
+	Button60(t, "刷新会话", x+w-146, y+12, 70, 26, "刷新", "", 1, a.Connected && enabled, func() {
 		a.command("aiSessionRefresh", nil)
 	})
-	toggle60(t, x+w-66, y+18, enabled, func() {
+	toggle60(t, x+w-58, y+13, enabled, func() {
 		if a.Connected {
 			a.command("aiSessionConfigure", map[string]any{"enabled": !enabled})
 		}
 	}).Disabled(!a.Connected)
 
-	// 追踪 Agent 筛选胶囊 + 能力开关
-	chipY := y + 66
-	cx := x + 22
-	agentChips := []struct {
-		key   string
-		label string
-		text  string
-		on    bool
-		w     float32
-	}{
-		{"claude", "追踪 Claude", "Claude", claudeOn, 72},
-		{"codex", "追踪 Codex", "Codex", codexOn, 68},
-		{"gemini", "追踪 Gemini", "Gemini", geminiOn, 72},
-	}
-	for _, ac := range agentChips {
-		kind := 1
-		if ac.on {
-			kind = 0
+	// 克制发丝细框小开关标签（告别 5 块刺眼大黄砖！）
+	chipY := y + 48
+	cx := x + 18
+	renderSubtleToggle := func(keyLabel, text string, on bool, cw float32, onClick func()) {
+		btn := ui.ButtonBase().Key("aisess-opt-"+keyLabel).Style(
+			style.Position(style.Absolute), style.Left(cx), style.Top(chipY), style.Width(cw), style.Height(26),
+			style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
+			style.Background(Col(boolColor(on, t.inset, t.surface))),
+			style.BorderWidth(1), style.BorderColor(Col(boolColor(on, t.blue, t.border))),
+			style.Hover(style.Background(Col(t.inset))),
+		).Label(keyLabel)
+		if !a.Connected {
+			btn.Disabled(true).DimDisabled(false)
+		} else {
+			btn.OnClick(onClick)
 		}
-		k, nextVal := ac.key, !ac.on
-		Button60(t, ac.label, cx, chipY, ac.w, 26, ac.text, "", kind, a.Connected, func() {
-			a.command("aiSessionConfigure", map[string]any{k: nextVal})
+		btn.Children(func() {
+			dotCol := t.muted
+			if on {
+				dotCol = t.blue
+			}
+			ui.Box().Style(style.Position(style.Absolute), style.Left(9), style.Top(10), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(dotCol))).IgnoreInput(true)
+			label60(text, 20, 4, 12, boolColor(on, t.text, t.secondary), boolWeight(on, 500, 400), cw-24).IgnoreInput(true)
 		})
-		cx += ac.w + 8
+		cx += cw + 8
 	}
+	renderSubtleToggle("追踪 Claude", "Claude", claudeOn, 76, func() { a.command("aiSessionConfigure", map[string]any{"claude": !claudeOn}) })
+	renderSubtleToggle("追踪 Codex", "Codex", codexOn, 72, func() { a.command("aiSessionConfigure", map[string]any{"codex": !codexOn}) })
+	renderSubtleToggle("追踪 Gemini", "Gemini", geminiOn, 76, func() { a.command("aiSessionConfigure", map[string]any{"gemini": !geminiOn}) })
 	if w >= 540 {
-		Button60(t, "上岛交互审批", cx+4, chipY, 96, 26, "交互审批", "", map[bool]int{true: 0, false: 1}[allowApproval], a.Connected, func() {
-			a.command("aiSessionConfigure", map[string]any{"allowApproval": !allowApproval})
-		})
-		Button60(t, "允许跳回窗口", cx+108, chipY, 96, 26, "跳回窗口", "", map[bool]int{true: 0, false: 1}[jumpToWindow], a.Connected, func() {
-			a.command("aiSessionConfigure", map[string]any{"jumpToWindow": !jumpToWindow})
-		})
+		cx += 8
+		renderSubtleToggle("上岛交互审批", "交互审批", allowApproval, 88, func() { a.command("aiSessionConfigure", map[string]any{"allowApproval": !allowApproval}) })
+		renderSubtleToggle("允许跳回窗口", "跳回窗口", jumpToWindow, 88, func() { a.command("aiSessionConfigure", map[string]any{"jumpToWindow": !jumpToWindow}) })
 	}
 
-	rule60(t, x+22, y+headerH-2, w-44)
+	rule60(t, x+18, y+headerH-2, w-36)
 
-	bodyY := y + headerH + 8
+	bodyY := y + headerH + 6
 	if !enabled {
-		label60("开启后将仅在检测到真实运行中的本地 AI 编码 Agent 进程与活跃会话时上岛展示", x+22, bodyY+12, 12, t.muted, 400, w-44).Style(style.Overflow(style.Clip))
+		label60("开启后将仅在检测到真实运行中的本地 AI 编码 Agent 进程与活跃会话时上岛展示", x+18, bodyY+10, 12, t.muted, 400, w-36).Style(style.Overflow(style.Clip))
 		return y + totalH
 	}
 	if len(sessions) == 0 {
-		label60("未检测到运行中的本地 AI 编码 Agent", x+22, bodyY+16, 13, t.secondary, 500, w-44).Style(style.Overflow(style.Clip))
+		label60("未检测到运行中的本地 AI 编码 Agent", x+18, bodyY+12, 12.5, t.secondary, 500, w-36).Style(style.Overflow(style.Clip))
 		return y + totalH
 	}
 
 	for i, s := range sessions {
 		ry := bodyY + float32(i)*(rowH+rowGap)
-		// TODO(mygo 1.0): .Top(ry) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(x+18), style.Top(ry), style.Width(w-36), style.Height(rowH), style.Radius(16), style.Background(Col(t.inset)))
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+16), style.Top(ry), style.Width(w-32), style.Height(rowH), style.Radius(themes.RadiusInset60), style.Background(Col(t.inset)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)))
 
 		sid := stateString(s, "", "id")
 		name := stateString(s, "AI Agent", "name")
