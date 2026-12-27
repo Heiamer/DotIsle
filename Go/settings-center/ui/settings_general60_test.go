@@ -129,7 +129,6 @@ func TestSettingsGeneral60Navigation(t *testing.T) {
 	if a.SettingsTab != 3 {
 		t.Fatal("about route")
 	}
-	click("更多设置")
 	for _, tc := range []struct {
 		name string
 		tab  uint8

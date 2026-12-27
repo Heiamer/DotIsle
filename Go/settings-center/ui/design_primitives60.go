@@ -16,7 +16,8 @@ const (
 	ButtonKindPrimary   = 0
 	ButtonKindSecondary = 1
 	ButtonKindText      = 2
-	ButtonKindInset     = 3
+	ButtonKindInset     = 3 // an unselected choice
+	ButtonKindChipOn    = 4 // the selected choice
 )
 
 // SectionHeader60 renders a unified section heading with optional secondary subtitle
@@ -33,38 +34,48 @@ func SectionHeader60(t *tokens60, title, subtitle string, x, y, w float32) float
 	return nextY
 }
 
-// tabItem60 精密无背景水平下划线 Tab：文字清晰分阶，底部 2px 暖琥珀金指示条紧贴底部分割线。
+// tabItem60 is an underline tab; the bar sits on the hairline its caller draws.
 func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selected bool, click func()) {
 	item := ui.ButtonBase().Key(key).Label(label).AccessSelected(selected).Style(
-		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-		s.Radius(themes.RadiusTag60), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
-		s.Pressed(s.Background(Col(t.rowActive))))
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Cursor(s.CursorPointer))
+	hovered := ui.NewSignal(false)
+	item.OnHover(func(in bool) { hovered.Set(in) })
 	item.OnClick(wrapClick(click))
 	item.Children(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(3), s.Width(w), s.Height(h-10), s.Radius(themes.RadiusControl60),
+			s.Background(func() s.Color {
+				if hovered.Get() && !selected {
+					return hoverFill60(t)
+				}
+				return s.Transparent
+			}), ui.Animate(&ui.Transition{Animation: ui.Snappy})).IgnoreInput(true)
 		weight, ink := 400, t.secondary
 		if selected {
-			weight, ink = 600, t.text
-			ui.Box().Style(s.Position(s.Absolute), s.Left(6), s.Top(h-2), s.Width(w-12),
+			weight, ink = 600, t.blue
+			ui.Box().Style(s.Position(s.Absolute), s.Left(10), s.Top(h-2), s.Width(w-20),
 				s.Height(2), s.Radius(1), s.Background(Col(t.blue))).IgnoreInput(true)
 		}
-		centered60(text, 0, 0, w, h-2, 13, ink, weight).IgnoreInput(true)
+		centered60(text, 0, 0, w, h-4, 13, ink, weight).IgnoreInput(true)
 	})
 }
 
-// Badge60 渲染低饱和发丝细框语义状态徽章，返回徽章宽度便于水平排布。
+// Badge60 渲染无边框的浅色胶囊徽章，返回徽章宽度便于水平排布。
 func Badge60(t *tokens60, tone themes.StatusTone60, text string, x, y float32) float32 {
 	colors := t.spec.StatusTone(tone)
-	w := textWidth60(text, themes.TypeBadge60.Size) + themes.SpaceMD60*1.8
-	if w < 42 {
-		w = 42
+	const h float32 = 21
+	w := badgeWidth60(text)
+	pill := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(h/2), s.Background(Col(colors.Background))).IgnoreInput(true)
+	if t.highContrast {
+		pill.Style(s.BorderWidth(1), s.BorderColor(Col(colors.Border)))
 	}
-	h := float32(21)
-	pill := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusTag60), s.Background(Col(colors.Background)), s.BorderWidth(1), s.BorderColor(Col(colors.Border))).IgnoreInput(true)
 	pill.Children(func() {
 		centered60(text, 0, 0, w, h, themes.TypeBadge60.Size, colors.Foreground, themes.TypeBadge60.Weight)
 	})
 	return w
+}
+
+func badgeWidth60(text string) float32 {
+	return max(42, textWidth60(text, themes.TypeBadge60.Size)+20)
 }
 
 // ProgressBar60 renders a spring-interpolated horizontal progress track with

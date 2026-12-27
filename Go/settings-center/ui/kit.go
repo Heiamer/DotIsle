@@ -278,6 +278,16 @@ func IconButton(p *Palette, label string, x, y, w, h float32, iconName string, f
 
 // Chip is the selection pill: minimalist muted unselected, pure white floating when selected.
 func Chip(p *Palette, label string, x, y, w, h float32, text string, selected bool, onClick func()) *ui.Element {
+	if currentBuildApp != nil && currentBuildApp.Shell60 {
+		t := theme60(p)
+		kind := ButtonKindInset
+		if selected {
+			kind = ButtonKindChipOn
+		}
+		btn := Button60(&t, label, x, y, w, h, text, "", kind, true, onClick)
+		btn.Label(label).AccessSelected(selected)
+		return btn
+	}
 	s := &p.Scheme
 	radius, bg, fg := float32(24), Col(s.SecondaryContainer), Col(s.OnSurfaceVariant)
 	if !p.HighContrast {

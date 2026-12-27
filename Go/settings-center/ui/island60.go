@@ -342,52 +342,39 @@ func (a *App) syncIslandNative60(d *islandDraft60) {
 	}
 }
 
-func (a *App) islandHeader60(t *tokens60, right float32) {
-	Button60(t, "重置默认", right-216, 18, 96, 34, "重置默认", "", 1, true, func() {
-		d := a.islandDraft
-		d.sizeMode = "classic"
-		d.topGap = 3
-		d.cornerRadius = 38
-		d.dualSatellite = true
-		d.hideFullscreen = true
-		d.modules = map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false}
-		d.order = []string{"music", "devices", "verification", "focus", "quota"}
-		d.dirty = true
-		a.islandDraft = d
-	})
-	Button60(t, "应用更改", right-110, 18, 110, 34, "应用更改", "", 0, true, a.applyIsland60)
-}
-
 // ---------------------------------------------------------------------------
 // Live preview
 
 func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
-	card60(t, x, y, w, h, 14)
-	heading60("灵动岛实时预览", x+22, y+16, 15, t.text, w-260)
-	segmented60(t, []string{"收起", "双活", "展开"}, x+w-194, y+12, 172, 30, a.islandPreview60, func(i int) {
+	card60(t, x, y, w, h, 0)
+	top := cardHead60(t, "monitor", "实时预览", x, y, w)
+	segmented60(t, []string{"收起", "双活", "展开"}, x+w-174, y+8, 162, 30, a.islandPreview60, func(i int) {
 		a.islandPreview60 = i
 	})
 	state := &a.nativeIslandPreview60
-	if !a.Connected || a.State["sessionLocked"] == true || a.islandSuppressedByFullscreen() || a.State["islandEnabled"] == false {
+	hidden := a.State["sessionLocked"] == true || a.islandSuppressedByFullscreen() || a.State["islandEnabled"] == false
+	if !a.Connected || hidden {
 		state.reset()
 	} else {
 		a.requestIslandPreview60()
 	}
-	areaH := h - 52
+	areaX, areaY, areaW, areaH := x+12, top+12, w-24, h-46-24
+	ui.Box().Style(s.Position(s.Absolute), s.Left(areaX), s.Top(areaY), s.Width(areaW), s.Height(areaH), s.Radius(themes.RadiusInset60),
+		ui.GradientFill(ui.LinearGradient{Angle: 160, From: Col(0x2A2F4C), To: Col(0x5A4470)})).IgnoreInput(true)
 	if a.Connected && state.frame != nil && state.mode == a.islandPreview60 {
-		ui.Image(state.frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x+12), s.Top(y+46), s.Width(w-24), s.Height(areaH)).IgnoreInput(true)
+		ui.Image(state.frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(areaX+6), s.Top(areaY+6), s.Width(areaW-12), s.Height(areaH-12)).IgnoreInput(true)
 		return
 	}
 	message := "正在连接灵动岛…"
 	if a.Connected {
 		message = "正在读取原生预览…"
-		if a.State["sessionLocked"] == true || a.islandSuppressedByFullscreen() || a.State["islandEnabled"] == false {
+		if hidden {
 			message = "灵动岛已隐藏，预览暂停"
 		} else if state.mode == a.islandPreview60 && state.err != "" {
 			message = state.err
 		}
 	}
-	centered60(message, x+14, y+46, w-28, areaH, 13, t.secondary, 400).IgnoreInput(true)
+	centered60(message, areaX+12, areaY, areaW-24, areaH, 13, 0xF4F4F5, 400).IgnoreInput(true)
 }
 
 type nativeIslandPreview60 struct {

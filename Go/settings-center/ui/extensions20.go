@@ -26,7 +26,7 @@ func (a *App) mail20Page(x, y, w float32) float32 {
 	cursor := y
 
 	// Separate the account summary from the two independent island alerts.
-	heading60("智能邮箱助手", x, cursor+2, 21, t.text, 204)
+	heading60("智能邮箱助手", x, cursor+4, 18, t.text, 204)
 	summary := fmt.Sprintf("%d 个账户  ·  %d 封未读  ·  %d 条验证码", len(m.accounts), m.totalUnread(), len(m.codes))
 	if len(m.accounts) == 0 {
 		summary = "添加邮箱后，在这里查看未读邮件和验证码。"
@@ -105,9 +105,9 @@ func (a *App) mailAccountBar20(t *tokens60, m *mailState, x, y, w float32) float
 		if cx+bw > rightLimit {
 			break
 		}
-		kind := 1
+		kind := ButtonKindInset
 		if active {
-			kind = 0
+			kind = ButtonKindChipOn
 		}
 		id := entry.account.ID()
 		Button60(t, "切换邮箱 "+entry.account.Address, cx, y+11, bw, 32, title, "", kind, true, func() {
@@ -213,7 +213,7 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 
 		// TODO(mygo 1.0): .Top(ry) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		rowBtn := ui.ButtonBase().Key("mail-row-"+strconv.FormatUint(uint64(msg.UID), 10)).
-			Style(s.Position(s.Absolute), s.Left(x+14), s.Top(ry), s.Width(w-28), s.Height(rowH-4), s.Radius(14), s.Cursor(s.CursorPointer)).Label("查看邮件 " + mailSubject(msg))
+			Style(s.Position(s.Absolute), s.Left(x+14), s.Top(ry), s.Width(w-28), s.Height(rowH-4), s.Radius(themes.RadiusInset60), s.Cursor(s.CursorPointer)).Label("查看邮件 " + mailSubject(msg))
 		if selected {
 			rowBtn.Style(s.Background(Col(t.rowActive)))
 		} else {
@@ -322,7 +322,7 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 	if read.extractedCode != "" {
 		codeVal := read.extractedCode
 		// TODO(mygo 1.0): .Background(Col(t.rowActive)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(bodyTop), s.Width(w-40), s.Height(44), s.Radius(14), s.Background(Col(t.rowActive))).IgnoreInput(true)
+		ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(bodyTop), s.Width(w-40), s.Height(44), s.Radius(themes.RadiusInset60), s.Background(Col(t.rowActive))).IgnoreInput(true)
 		label60("识别到验证码：", x+34, bodyTop+13, 12, t.secondary, 500, 96)
 		heading60(codeVal, x+126, bodyTop+10, 17, t.blue, 120)
 		Button60(t, "复制正文验证码", x+w-102, bodyTop+7, 74, 30, "复制", "", 0, true, func() {
@@ -478,7 +478,7 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 				icon60("mail", 16, 20, 20, t.text).IgnoreInput(true)
 				heading60(pv.name, 58, 8, 14, t.text, pw-108).IgnoreInput(true)
 				label60(pv.hint, 58, 32, 12, t.secondary, 400, pw-108).IgnoreInput(true)
-				icon60("arrow_forward", pw-32, 21, 18, t.secondary).IgnoreInput(true)
+				icon60("chevron_right", pw-32, 22, 16, t.muted).IgnoreInput(true)
 			})
 		}
 		return y + h
@@ -605,12 +605,12 @@ func (a *App) healthHydrationCard20(t *tokens60, x, y, w float32) float32 {
 
 	// 卡片头部：水滴徽章 + 标题 + 总开关
 	// TODO(mygo 1.0): .Background(AlphaCol(t.water, t.spec.SemIconBgAlpha())) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(y+20), s.Width(40), s.Height(40), s.Radius(14), s.Background(AlphaCol(t.water, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(y+20), s.Width(40), s.Height(40), s.Radius(themes.RadiusInset60), s.Background(AlphaCol(t.water, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
 		icon60("water", 10, 10, 20, t.water)
 	})
 	heading60("喝水提醒", x+72, y+19, 16, t.text, 160)
 	label60("累计活跃用机时间，定时补水", x+72, y+41, 12, t.secondary, 400, w-160).Style(s.Overflow(s.Clip))
-	toggle60(t, x+w-62, y+26, on, func() {
+	toggle60(t, x+w-56, y+26, on, func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "enabled": !on})
 	}).Label("喝水定时提醒")
 
@@ -637,7 +637,7 @@ func (a *App) healthHydrationCard20(t *tokens60, x, y, w float32) float32 {
 
 	// 下部：3 组清爽 COUI 17 胶囊配置（间隔 / 每日目标 / 单杯容量）
 	curY := heroY + 156
-	heading60("提醒节奏与杯量计划", x+22, curY, 14, t.text, 220)
+	heading60("提醒与杯量", x+22, curY, 14, t.text, 220)
 	curY += 32
 
 	// 1. 提醒间隔
@@ -716,12 +716,12 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 
 	// 卡片头部：起身徽章 + 标题 + 总开关
 	// TODO(mygo 1.0): .Background(AlphaCol(t.focus, t.spec.SemIconBgAlpha())) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(y+20), s.Width(40), s.Height(40), s.Radius(14), s.Background(AlphaCol(t.focus, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(y+20), s.Width(40), s.Height(40), s.Radius(themes.RadiusInset60), s.Background(AlphaCol(t.focus, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
 		icon60("stand", 10, 10, 20, t.focus)
 	})
 	heading60("久坐起身提醒", x+72, y+19, 16, t.text, 160)
 	label60("连续用机定时提醒活动，离席自动重计", x+72, y+41, 12, t.secondary, 400, w-160).Style(s.Overflow(s.Clip))
-	toggle60(t, x+w-62, y+26, on, func() {
+	toggle60(t, x+w-56, y+26, on, func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "enabled": !on})
 	}).Label("久坐定时提醒")
 
@@ -743,7 +743,7 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 
 	// 连续工作计时阈值（胶囊快选 + 自定义输入）
 	curY := heroY + 156
-	heading60("连续工作计时阈值", x+22, curY, 14, t.text, 220)
+	heading60("连续用机多久提醒", x+22, curY, 14, t.text, 220)
 	curY += 30
 	opts := []int{30, 45, 60, 90}
 	sel := -1
@@ -758,7 +758,7 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 	})
 	curY += 46
 	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(curY), s.Width(130), s.Height(34), s.Radius(17), s.Background(Col(t.inset))).IgnoreInput(true)
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(curY), s.Width(130), s.Height(34), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t)).IgnoreInput(true)
 	sedSig := ui.NewSignal(f.text)
 	_ = ui.TextInputBase(sedSig).
 		OnChange(func() {
@@ -773,7 +773,7 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 
 	// 底部微习惯贴士列表
 	curY += 54
-	heading60("起身 2 分钟微习惯", x+22, curY, 14, t.text, 200)
+	heading60("起身时可以做", x+22, curY, 14, t.text, 200)
 	tips := [3]struct {
 		title, body string
 		tint        uint32
@@ -787,7 +787,7 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 		ty := curY + 30 + float32(i)*58
 		// TODO(mygo 1.0): .Top(ty) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(ty), s.Width(w-40), s.Height(50), s.Radius(14), s.Background(Col(t.inset))).IgnoreInput(true)
+		ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(ty), s.Width(w-40), s.Height(50), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
 		// TODO(mygo 1.0): .Top(ty + 21) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(tip.tint)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Position(s.Absolute), s.Left(x+34), s.Top(ty+21), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(tip.tint))).IgnoreInput(true)

@@ -30,7 +30,7 @@ func (a *App) lyricLayers60(t *tokens60, x, y, w float32) lyricLayers60 {
 		layers[i] = on
 		kind := ButtonKindInset
 		if on {
-			kind = ButtonKindPrimary
+			kind = ButtonKindChipOn
 		}
 		Button60(t, "layer-"+opt.key, x+float32(i)*(cell+6), y, cell, 30, opt.title, "", kind, true, func() {
 			if live != a.Connected {

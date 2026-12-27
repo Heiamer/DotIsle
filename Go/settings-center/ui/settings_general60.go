@@ -5,7 +5,7 @@ import "dotisle/settings/themes"
 // Disclosures belong to the window. The one-shot scroll target belongs to
 // settingsPanelState, which is cleared when navigation leaves settings.
 type generalSettingsState60 struct {
-	moreOpen, dailyOpen, backupOpen bool
+	dailyOpen, backupOpen bool
 }
 
 type generalTarget60 uint8
@@ -54,59 +54,6 @@ func (a *App) revealGeneral60(target generalTarget60, top float32) {
 	})
 }
 
-func (a *App) settingsCategories60(t *tokens60, active int, x, y, w float32) float32 {
-	left := x
-	rule60(t, x, y+36, w)
-	chip := func(text, label string, selected bool, action func()) {
-		bw := textWidth60(text, 14) + 24
-		if left > x && left+bw > x+w {
-			left, y = x, y+44
-			rule60(t, x, y+36, w)
-		}
-		tabItem60(t, label, label, text, left, y, bw, 36, selected, action)
-		left += bw + 8
-	}
-	category := func(idx int, title string) {
-		cat := settingsCategories[idx]
-		chip(title, "设置分类 "+cat.name, idx == active, func() {
-			if idx != active {
-				a.openSettings(cat.sections[0].tab)
-			}
-		})
-	}
-	primary := func(tab uint8) bool { return tab == 4 || tab == 0 || tab == tabShelfClipboardInbox || tab == 3 }
-	for _, tab := range []uint8{4, 0, tabShelfClipboardInbox, 3} {
-		idx, _ := settingLocation(tab)
-		name := settingsCategories[idx].name
-		if tab == tabShelfClipboardInbox {
-			name = "隐私与效率工具"
-		}
-		category(idx, name)
-	}
-	secondary := !primary(settingsCategories[active].sections[0].tab)
-	expanded := a.general60.moreOpen || secondary
-	title := "更多设置 ＋"
-	if expanded {
-		title = "收起更多设置"
-	}
-	chip(title, "更多设置", expanded, func() {
-		a.general60.moreOpen = !expanded
-		if secondary {
-			a.openSettings(4)
-		}
-	})
-	if expanded {
-		left, y = x, y+44
-		rule60(t, x, y+36, w)
-		for i, cat := range settingsCategories {
-			if !primary(cat.sections[0].tab) {
-				category(i, cat.name)
-			}
-		}
-	}
-	return y + 36 + themes.CardGap60
-}
-
 func generalAction60(t *tokens60, x, y, w float32, title, detail, label string, kind int, enabled bool, action func()) float32 {
 	const pad = themes.CardPad60
 	return SettingRow60(t, x+pad, y, w-2*pad, title, detail, false, func(right, top, h float32) {
@@ -121,32 +68,40 @@ func generalToggle60(t *tokens60, x, y, w float32, title, detail, key string, on
 	})
 }
 
-func generalChoice60(t *tokens60, x, y, w float32, title string, options [][2]string, current string, pick func(string)) float32 {
+// generalChoice60 is a settings row whose control is a segmented choice; it
+// drops below the title when the row is too narrow.
+func generalChoice60(t *tokens60, x, y, w float32, title string, options [][2]string, current string, divider bool, pick func(string)) float32 {
 	const pad = themes.CardPad60
 	labels := make([]string, len(options))
-	selected := -1
+	selected := 0
 	for i, opt := range options {
 		labels[i] = opt[0]
 		if opt[1] == current {
 			selected = i
 		}
 	}
-	if selected < 0 {
-		selected = 0
+	choose := func(i int) { pick(options[i][1]) }
+	width := min(w-2*pad-150, float32(len(labels))*80)
+	h := themes.RowHeight56
+	if width >= float32(len(labels))*60 {
+		label60(title, x+pad, y+(h-19)/2, themes.TypeBodyStrong60.Size, t.text, 500, w-2*pad-width-12)
+		segmented60(t, labels, x+w-pad-width, y+12, width, 34, selected, choose)
+	} else {
+		h = 88
+		label60(title, x+pad, y+12, themes.TypeBodyStrong60.Size, t.text, 500, w-2*pad)
+		segmented60(t, labels, x+pad, y+40, w-2*pad, 34, selected, choose)
 	}
-	// Keep choice labels near their controls instead of stretching each
-	// segment across a third of the entire window.
-	width := min(w-2*pad-164, float32(len(labels))*96)
-	if width >= float32(len(labels))*68 {
-		card60(t, x, y, w, 64, themes.RadiusCard60)
-		heading60(title, x+pad, y+21, 14, t.text, w-2*pad-width-12)
-		segmented60(t, labels, x+w-pad-width, y+14, width, 36, selected, func(i int) { pick(options[i][1]) })
-		return y + 64 + themes.CardGap60
+	if divider {
+		rule60(t, x+pad, y+h-1, w-2*pad)
 	}
-	card60(t, x, y, w, 92, themes.RadiusCard60)
-	heading60(title, x+pad, y+12, 14, t.text, w-2*pad)
-	segmented60(t, labels, x+pad, y+40, w-2*pad, 36, selected, func(i int) { pick(options[i][1]) })
-	return y + 92 + themes.CardGap60
+	return y + h
+}
+
+func generalChoiceH60(w float32, count int) float32 {
+	if min(w-2*themes.CardPad60-150, float32(count)*80) >= float32(count)*60 {
+		return themes.RowHeight56
+	}
+	return 88
 }
 
 func (a *App) generalDisclosure60(t *tokens60, x, y, w float32, title, detail string, open *bool, target generalTarget60) float32 {
@@ -173,21 +128,22 @@ func (a *App) generalWindow60(p *Palette, x, y, w float32, setTheme func(string)
 		{"设置开场动画", "打开控制中心时播放动画，点击可跳过。", "StartupSignatureEnabled", true},
 		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	}
-	card60(&t, x, y, w, float32(len(rows))*themes.RowHeight56, themes.RadiusCard60)
-	for i, row := range rows {
+	card60(&t, x, y, w, float32(len(rows))*themes.RowHeight56+generalChoiceH60(w, 5)+generalChoiceH60(w, 3), themes.RadiusCard60)
+	for _, row := range rows {
 		on := a.leafBool(row.key, row.def)
-		y = generalToggle60(&t, x, y, w, row.title, row.detail, row.key, on, i < len(rows)-1, func() { a.pushNative(row.key, !on) })
+		y = generalToggle60(&t, x, y, w, row.title, row.detail, row.key, on, true, func() { a.pushNative(row.key, !on) })
 	}
-	y = generalChoice60(&t, x, y+gap, w, "控制中心打开页面", [][2]string{{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"}, {"待办", "todos"}, {"设置", "settings"}}, a.leafString("ControlCenterStartPage", "overview"), func(value string) { a.pushNative("ControlCenterStartPage", value) })
-	y = generalChoice60(&t, x, y, w, "界面主题", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}}, a.leafString("SettingsTheme", "System"), setTheme)
+	y = generalChoice60(&t, x, y, w, "控制中心打开页面", [][2]string{{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"}, {"待办", "todos"}, {"设置", "settings"}}, a.leafString("ControlCenterStartPage", "overview"), true, func(value string) { a.pushNative("ControlCenterStartPage", value) })
+	y = generalChoice60(&t, x, y, w, "界面主题", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}}, a.leafString("SettingsTheme", "System"), false, setTheme) + gap + 6
+	y = SectionHeader60(&t, "快速提醒", "", x, y, w)
 	card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
-	y = generalAction60(&t, x, y, w, "快速提醒", "输入提醒内容和时间。", "一句话创建提醒", ButtonKindSecondary, true, a.openQuickReminder) + gap
+	y = generalAction60(&t, x, y, w, "一句话提醒", "输入提醒内容和时间。", "一句话创建提醒", ButtonKindSecondary, true, a.openQuickReminder) + gap
 	hotkey := a.leafString("QuickReminderHotkey", "")
 	if hotkey == "" {
 		hotkey = "尚未设置"
 	}
 	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey", "全局快捷键", hotkey, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
-	y = SectionHeader60(&t, "高级设置", "", x, y, w)
+	y = SectionHeader60(&t, "高级设置", "", x, y+6, w)
 	a.revealGeneral60(generalDaily60, y)
 	y = a.generalDisclosure60(&t, x, y, w, "天气与日常", "所在城市、降水提醒与用机时长", &a.general60.dailyOpen, generalDaily60)
 	if a.general60.dailyOpen {

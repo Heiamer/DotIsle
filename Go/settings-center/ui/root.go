@@ -128,8 +128,10 @@ type App struct {
 	calendarMonthOffset60 int
 	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
 	topSearchQuery20      string // 全局实时搜索词
-	sidebarExpanded20     bool   // 左侧精密导航轨是否展开为完整文字列表（默认收起为 68px 极窄图标轨）
-	widgetGlassExpanded   bool   // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
+	sidebarFolded20       bool   // the user folded the sidebar to its icon rail
+	shellW60              float32
+	islandAsideShown      bool // the island preview is pinned beside the settings
+	widgetGlassExpanded   bool // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
 
 	todoDialog  bool
 	editTodoID  string

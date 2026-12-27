@@ -52,15 +52,15 @@ func (a *App) linePicker60(t *tokens60, x, y, w float32) string {
 		}
 		a.requestRebuild()
 	}
-	const gap = 6
-	cell := (w - 3*gap) / 4
-	for i, name := range []string{"轻移", "星散", "潮墨", "翻页", "启幕", "风弦", "推镜", "流萤"} {
+	names := [...]string{"轻移", "星散", "潮墨", "翻页", "启幕", "风弦", "推镜", "流萤"}
+	cols, cell := chipGrid60(w, len(names))
+	for i, name := range names {
 		i := i
 		kind := ButtonKindInset
 		if i == selected {
-			kind = ButtonKindPrimary
+			kind = ButtonKindChipOn
 		}
-		Button60(t, "lyric-mode-"+lineModes60[i], x+float32(i%4)*(cell+gap), y+float32(i/4)*36, cell, 30, name, "", kind, true, func() { choose(i) }).AccessSelected(i == selected)
+		Button60(t, "lyric-mode-"+lineModes60[i], x+float32(i%cols)*(cell+chipGap60), y+float32(i/cols)*chipPitch60, cell, chipH60, name, "", kind, true, func() { choose(i) }).AccessSelected(i == selected)
 	}
 	return lineModes60[selected]
 }
@@ -75,6 +75,23 @@ var musicOptions60 = [...]struct {
 }
 
 const stageDuration60 = 8 * time.Second
+
+const chipGap60, chipH60, chipPitch60 float32 = 6, 30, 36
+
+// chipGrid60 fits equal chips into w: eight a row, or four when that is tight.
+func chipGrid60(w float32, count int) (cols int, cell float32) {
+	cols = 8
+	if w < 520 {
+		cols = 4
+	}
+	cols = max(1, min(cols, count, int((w+chipGap60)/(54+chipGap60))))
+	return cols, (w - float32(cols-1)*chipGap60) / float32(cols)
+}
+
+func chipGridH60(w float32, count int) float32 {
+	cols, _ := chipGrid60(w, count)
+	return float32((count+cols-1)/cols)*chipPitch60 - chipGap60
+}
 
 func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 	m := &a.musicStage
@@ -96,37 +113,70 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 	if !m.playing && m.elapsed == 0 {
 		phase = .28
 	}
-	const gap, height = 16, 374
-	panelW := min(float32(340), max(float32(292), w*.35))
-	stageW := w - panelW - gap
-	px, py := x+stageW+gap, y
-	if stageW < 374 {
-		stageW, panelW, px, py = w, w, x, y+height+gap
-	}
-	_, _, wordH := wordPickerSize60(panelW - 40)
-	panelH := max(float32(height), 160+wordH+40)
-	card60(t, px, py, panelW, panelH, themes.RadiusCard60)
-	heading60("音乐动效", px+20, py+16, 17, t.text, panelW-128)
-	hint := "离线试用"
-	if a.Connected {
-		hint = "实时设置"
-	}
-	rightLabel60(hint, px+panelW-104, py+20, 84, 12, t.secondary, false)
+	const sceneH, barH float32 = 190, 34
+	const stageH = 12 + sceneH + 12 + barH + 12
+	card60(t, x, y, w, stageH, 0)
+
+	// The controls below own the values; draw them first, then the scene.
 	var effects [3]bool
 	for i, opt := range musicOptions60 {
-		i, opt := i, opt
-		on := a.leafBool(opt.key, opt.initial)
+		effects[i] = a.leafBool(opt.key, opt.initial)
 		if !a.Connected && m.demo[i] != nil {
-			on = *m.demo[i]
+			effects[i] = *m.demo[i]
 		}
-		effects[i] = on
-		yy := py + 39 + float32(i)*30
-		if i > 0 {
-			rule60(t, px+20, yy, panelW-40)
-		}
-		label60(opt.name, px+20, yy+7, 14, t.text, 500, panelW-96)
-		live := a.Connected
-		toggle60(t, px+panelW-60, yy+3, on, func() {
+	}
+	mode, word, layers, end := a.stageControls60(t, x, y+stageH+themes.CardGap60, w, effects)
+	if m.plain {
+		effects = [3]bool{}
+	}
+	if m.plain || t.reducedMotion || ui.Current().Preferences().ReduceMotion {
+		mode, word = "", "None"
+		layers = lyricLayers60{}
+	}
+	a.musicScene60(x+12, y+12, w-24, sceneH, phase, effects, mode, word, layers)
+
+	action, icon := "播放示例", "play_arrow"
+	if m.playing {
+		action, icon = "暂停示例", "pause"
+	} else if m.elapsed > 0 {
+		action = "继续示例"
+	}
+	barY := y + 12 + sceneH + 12
+	Button60(t, "stage-play", x+12, barY, 104, barH, action, icon, ButtonKindSecondary, true, func() {
+		m.playing = !m.playing
+		m.start = time.Time{}
+		a.requestRebuild()
+	})
+	ProgressBar60(t, x+132, barY+15, w-132-170-100, 4, float32(phase), t.blue)
+	rightLabel60(clock60(phase*stageDuration60.Seconds())+" / "+clock60(stageDuration60.Seconds()), x+w-170-88, barY+9, 74, 12, t.muted, false)
+	segmented60(t, []string{"原样", "效果"}, x+w-156, barY, 144, barH, boolInt(!m.plain), func(i int) {
+		m.plain = i == 0
+		a.requestRebuild()
+	})
+	return end
+}
+
+// stageControls60 is the card of lyric effects under the stage.
+func (a *App) stageControls60(t *tokens60, x, y, w float32, effects [3]bool) (mode, word string, layers lyricLayers60, end float32) {
+	const labelW float32 = 76
+	m := &a.musicStage
+	left, inner := x+16+labelW, w-32-labelW
+	lineH, wordH := chipGridH60(inner, len(lineModes60)), chipGridH60(inner, len(wordModes60))
+	h := 46 + 50 + 14 + lineH + 14 + wordH + 14 + chipH60 + 16
+	card60(t, x, y, w, h, 0)
+	top := cardHead60(t, "music_note", "歌词动效", x, y, w)
+	hint := "离线试用，不会改动桌面岛"
+	if a.Connected {
+		hint = "点击即生效"
+	}
+	label60(hint, x+110, y+15, 12, t.muted, 400, 200)
+	Button60(t, "stage-motion", x+w-138, y+8, 130, 30, "光效与动效设置", "", ButtonKindText, true, func() { a.openUnifiedIslandSetting(131) })
+
+	slot := (w - 32) / float32(len(musicOptions60))
+	for i, opt := range musicOptions60 {
+		i, opt, on, live := i, opt, effects[i], a.Connected
+		sx := x + 16 + float32(i)*slot
+		toggle60(t, sx, top+13, on, func() {
 			m.plain = false
 			if live && a.Connected {
 				a.pushNative(opt.key, !on)
@@ -136,213 +186,78 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 			}
 			a.requestRebuild()
 		}).Key("stage-" + opt.key).Label(opt.name).AccessSelected(on)
+		label60(opt.name, sx+46, top+16, 13, t.text, 500, slot-52)
 	}
-	rule60(t, px+20, py+130, panelW-40)
-	label60("逐字动效", px+20, py+137, 14, t.text, 500, 80)
-	rightLabel60("需逐字时间轴", px+panelW-152, py+139, 132, 11, t.secondary, false)
-	word := a.wordPicker60(t, px+20, py+160, panelW-40)
-	Button60(t, "stage-motion", px+20, py+160+wordH+6, panelW-40, 28, "光效与动效设置", "arrow_forward", ButtonKindSecondary, true, func() { a.openUnifiedIslandSetting(131) })
+	rule60(t, x+16, top+50, w-32)
 
-	card60(t, x, y, stageW, height, themes.RadiusCard60)
-	if m.plain {
-		effects = [3]bool{}
-	}
-	label60("歌词切换", x+16, y+221, 13, t.text, 500, 64)
-	mode := a.linePicker60(t, x+86, y+198, stageW-102)
-	label60("叠加特效", x+16, y+283, 13, t.text, 500, 64)
-	layers := a.lyricLayers60(t, x+86, y+276, stageW-102)
-	if m.plain || t.reducedMotion || ui.Current().Preferences().ReduceMotion {
-		mode, word = "", "None"
-		layers = lyricLayers60{}
-	}
-	a.musicScene60(x+12, y+12, stageW-24, 174, phase, effects, mode, word, layers)
-	action := "播放示例"
-	if m.playing {
-		action = "暂停示例"
-	} else if m.elapsed > 0 {
-		action = "继续示例"
-	}
-	Button60(t, "stage-play", x+14, y+320, 94, 36, action, "", ButtonKindPrimary, true, func() {
-		m.playing = !m.playing
-		m.start = time.Time{}
-		a.requestRebuild()
-	})
-	ProgressBar60(t, x+124, y+336, stageW-310, 4, float32(phase), t.blue)
-	segmented60(t, []string{"原样", "效果"}, x+stageW-170, y+320, 156, 36, boolInt(!m.plain), func(i int) {
-		m.plain = i == 0
-		a.requestRebuild()
-	})
-	return py + panelH
+	cy := top + 64
+	row := func(title string) { label60(title, x+16, cy+7, 13, t.secondary, 400, labelW) }
+	row("换行")
+	mode = a.linePicker60(t, left, cy, inner)
+	cy += lineH + 14
+	row("逐字")
+	word = a.wordPicker60(t, left, cy, inner)
+	cy += wordH + 14
+	row("粒子")
+	layers = a.lyricLayers60(t, left, cy, inner)
+	return mode, word, layers, y + h
 }
 
-// musicScene60 渲染深空摄影级桌面实景与物理液态玻璃灵动岛动态监视器。
-// 彻底取代早期矢量简笔画风景：呈现深空流体极光壁纸、微缩桌面顶栏、拟真双对角菲涅尔玻璃胶囊、
-// 黑胶/实时专辑封面、精准逐字动效锚点与底部光学参数标尺。
+// musicScene60 shows the capsule on a plain dusk wallpaper. The capsule keeps its
+// 296x60 box: stageWord60 places glyphs at 62+i*21 inside it.
 func (a *App) musicScene60(x, y, w, h float32, phase float64, fx [3]bool, mode, word string, layers lyricLayers60) {
-	accent := uint32(0x7CC7FF)
-	ambientA := uint32(0x285496)
-	ambientB := uint32(0x3B2D6E)
+	accent, near, far := uint32(0x8FC7FF), uint32(0x3563B8), uint32(0x5B4BB5)
 	if fx[1] {
-		accent = 0xE5B869
-		ambientA = 0x8F5E24
-		ambientB = 0x3A2E5E
+		accent, near, far = 0xFFC98A, 0xD9824E, 0x6A4FB0
 	}
 	breath := 0.5 + 0.5*math.Sin(phase*math.Pi*4)
+	const radius = themes.RadiusInset60
 
 	scene := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-		s.Radius(8), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.10))).IgnoreInput(true)
+		s.Radius(radius), s.Overflow(s.Clip)).IgnoreInput(true)
 	scene.Draw(func(p *ui.Painter, r ui.Rect) {
-		// 1) 深空工作室级摄影暗色基底渐变
-		p.FillGradient(r, ui.LinearGradient{Angle: 145, Stops: []ui.GradientStop{
-			{At: 0, Color: Col(0x0B0D13)},
-			{At: 0.48, Color: Col(0x111520)},
-			{At: 1, Color: Col(0x0A0B0F)},
-		}}, 8)
-
-		// 2) 柔和深空流体极光光斑（多层大半径低透明柔焦叠加，无廉价硬边圆）
-		glowBoost := 1.0
-		if fx[2] {
-			glowBoost = 1.45 + 0.25*breath
-		}
-		orbs := []struct {
-			cx, cy, rad float32
-			col         uint32
-			alpha       float64
-		}{
-			{r.X + r.W*0.24, r.Y + r.H*0.28, r.W * 0.44, ambientA, 0.16 * glowBoost},
-			{r.X + r.W*0.78, r.Y + r.H*0.74, r.W * 0.46, ambientB, 0.18 * glowBoost},
-			{r.X + r.W*0.52, r.Y + r.H*0.48, r.W * 0.34, accent, 0.08 * glowBoost},
-		}
-		for _, o := range orbs {
-			for k := 0; k < 4; k++ {
-				frac := float32(1.0 - float64(k)*0.22)
-				rad := o.rad * frac
-				p.Fill(ui.Rect{X: o.cx - rad/2, Y: o.cy - rad/2, W: rad, H: rad}, AlphaCol(o.col, o.alpha*0.36), rad/2)
+		p.Clip(r, radius, func() {
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0, Color: Col(0x171A2B)}, {At: 1, Color: Col(0x2A2440)},
+			}}, 0)
+			glow := func(cx, cy, size float32, rgb uint32, alpha float64) {
+				p.FillRadialGradient(ui.Rect{X: r.X + r.W*cx - size/2, Y: r.Y + r.H*cy - size/2, W: size, H: size}, ui.RadialGradient{
+					Center: ui.Point{X: .5, Y: .5}, Radius: size / 2,
+					Stops: []ui.GradientStop{{At: 0, Color: AlphaCol(rgb, alpha)}, {At: .5, Color: AlphaCol(rgb, alpha*.38)}, {At: 1, Color: AlphaCol(rgb, 0)}},
+				}, 0)
 			}
-		}
-
-		// 3) 精密光学暗网格参考底纹（32px 步进，极低透明增强工业精密感）
-		for gx := r.X + 32; gx < r.X+r.W; gx += 32 {
-			p.Fill(ui.Rect{X: gx, Y: r.Y, W: 1, H: r.H}, AlphaCol(0xFFFFFF, 0.022), 0)
-		}
-		for gy := r.Y + 26; gy < r.Y+r.H; gy += 28 {
-			p.Fill(ui.Rect{X: r.X, Y: gy, W: r.W, H: 1}, AlphaCol(0xFFFFFF, 0.022), 0)
-		}
-
-		// 4) 顶部微缩桌面环境状态栏（24px 半透压条，营造真实屏幕顶部悬浮既视感）
-		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 24}, AlphaCol(0x000000, 0.34), 0)
-		p.Fill(ui.Rect{X: r.X, Y: r.Y + 24, W: r.W, H: 1}, AlphaCol(0xFFFFFF, 0.06), 0)
-
-		// 右上角微缩系统托盘图标（信号条 + 电池轮廓）
-		tx := r.X + r.W - 56
-		for bi := 0; bi < 3; bi++ {
-			bh := 4 + float32(bi)*2.5
-			p.Fill(ui.Rect{X: tx + float32(bi)*4.5, Y: r.Y + 16 - bh, W: 2.5, H: bh}, AlphaCol(0xEDEDF0, 0.58), 1)
-		}
-		bx := r.X + r.W - 34
-		p.Border(ui.Rect{X: bx, Y: r.Y + 8, W: 16, H: 9}, AlphaCol(0xEDEDF0, 0.58), 1, 2)
-		p.Fill(ui.Rect{X: bx + 2, Y: r.Y + 10, W: 10, H: 5}, AlphaCol(0xEDEDF0, 0.65), 1)
-		p.Fill(ui.Rect{X: bx + 17, Y: r.Y + 10.5, W: 1.5, H: 4}, AlphaCol(0xEDEDF0, 0.50), 0.75)
-
-		// 5) 底部摄影级反光台面高光线（托起悬浮胶囊空间感）
-		p.FillGradient(ui.Rect{X: r.X + r.W*0.16, Y: r.Y + r.H - 38, W: r.W * 0.68, H: 1}, ui.LinearGradient{
-			Angle: 90,
-			Stops: []ui.GradientStop{
-				{At: 0, Color: AlphaCol(accent, 0)},
-				{At: 0.5, Color: AlphaCol(accent, 0.24)},
-				{At: 1, Color: AlphaCol(accent, 0)},
-			},
-		}, 0)
+			glow(.16, 1.05, r.W*.95, near, .62)
+			glow(.86, .95, r.W*.9, far, .60)
+			glow(.52, 1.3, r.W*.7, accent, .30)
+		})
 	})
 
 	scene.Children(func() {
-		// 顶栏左侧：实时状态绿点 + 简洁专业监视器标题
-		ui.Box().Style(s.Position(s.Absolute), s.Left(12), s.Top(9), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(0x30D158))).IgnoreInput(true)
-		label60("音乐岛  /  实时物理玻璃监视器", 24, 5, 11.5, 0xD4D4DC, 500, w-120)
-
-		// 中央悬浮灵动岛胶囊（精准 296×60，内部坐标系严格对齐 stageWord60 x=62+i*21 锚点）
 		const width = 296
-		cx, cy := (w-width)/2, (h-60)/2-2
-
-		// 外部呼吸光晕层（开启音乐光晕时呈现细腻多层光学扩散）
-		if fx[2] {
-			glowPad := float32(7 + 2.5*breath)
-			ui.Box().Style(
-				s.Position(s.Absolute), s.Left(cx-glowPad), s.Top(cy-glowPad),
-				s.Width(width+glowPad*2), s.Height(60+glowPad*2), s.Radius(30+glowPad),
-				s.Background(AlphaCol(accent, 0.14+0.05*breath)),
-			).IgnoreInput(true)
-		}
-
-		// 物理液态玻璃胶囊主体（底部真实投影 + 半透折射底 + 双对角菲涅尔边光 + 顶沿镜面光泽）
+		cx, cy := (w-width)/2, (h-60)/2
 		isle := ui.Box().Style(
 			s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(width), s.Height(60), s.Radius(30),
-			s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: 0, Color: AlphaCol(0x000000, 0.58)}),
+			s.Background(AlphaCol(0x0B0C12, 0.88)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.14)),
+			s.Shadow(s.BoxShadow{Y: 12, Blur: 28, Spread: -4, Color: AlphaCol(0x000000, 0.45)}),
 		)
-		isle.Draw(func(p *ui.Painter, r ui.Rect) {
-			// 拟真液态玻璃折射底：暗曜石半透纵深渐变（折射透出底层极光）
-			p.FillGradient(r, ui.LinearGradient{Angle: 155, Stops: []ui.GradientStop{
-				{At: 0, Color: AlphaCol(0x202432, 0.84)},
-				{At: 0.45, Color: AlphaCol(0x11131B, 0.90)},
-				{At: 1, Color: AlphaCol(0x181B26, 0.86)},
-			}}, 30)
-			// 顶部内沿 1px 玻璃镜面折射亮带
-			p.FillGradient(ui.Rect{X: r.X + 26, Y: r.Y + 1, W: r.W - 52, H: 1.5}, ui.LinearGradient{
-				Angle: 90,
-				Stops: []ui.GradientStop{
-					{At: 0, Color: AlphaCol(0xFFFFFF, 0.04)},
-					{At: 0.32, Color: AlphaCol(0xFFFFFF, 0.34)},
-					{At: 0.68, Color: AlphaCol(accent, 0.24)},
-					{At: 1, Color: AlphaCol(0xFFFFFF, 0.04)},
-				},
-			}, 1)
-			// 底部反光微边缘（模拟双对角菲涅尔锐利边光）
-			p.FillGradient(ui.Rect{X: r.X + 36, Y: r.Y + r.H - 2, W: r.W - 72, H: 1.2}, ui.LinearGradient{
-				Angle: 90,
-				Stops: []ui.GradientStop{
-					{At: 0, Color: AlphaCol(0xFFFFFF, 0)},
-					{At: 0.72, Color: AlphaCol(0xFFFFFF, 0.22)},
-					{At: 1, Color: AlphaCol(0xFFFFFF, 0)},
-				},
-			}, 1)
-			// 外圈 1px 精密玻璃发丝轮廓
-			p.Border(r, AlphaCol(0xFFFFFF, 0.18), 1, 30)
-			if fx[2] {
-				p.Border(ui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, AlphaCol(accent, 0.32+0.12*breath), 1.2, 31)
-			}
-		})
-
+		if fx[2] {
+			isle.Style(s.Shadow(
+				s.BoxShadow{Blur: 26, Spread: 2, Color: AlphaCol(accent, 0.34+0.16*breath)},
+				s.BoxShadow{Y: 12, Blur: 28, Spread: -4, Color: AlphaCol(0x000000, 0.45)},
+			))
+		}
 		isle.Children(func() {
 			lyricLayerPreview60(layers, phase*stageDuration60.Seconds())
 
-			// 左侧 40×40 专辑封面：连接真实播放器时直接渲染真封面，离线时呈现精致深空黑胶质感封面
 			if bmp := a.coverBitmap(); bmp != nil {
-				ui.Image(bmp).Fit(ui.Cover).Style(
-					s.Position(s.Absolute), s.Left(12), s.Top(10), s.Width(40), s.Height(40), s.Radius(11),
-					s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.22)),
-				)
+				ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(11), s.Top(9), s.Width(40), s.Height(40), s.Radius(20))
 			} else {
-				art := ui.Box().Style(s.Position(s.Absolute), s.Left(12), s.Top(10), s.Width(40), s.Height(40), s.Radius(11))
-				art.Draw(func(p *ui.Painter, r ui.Rect) {
-					// 精密黑胶唱片封套底色（随封面取色自动呼应）
-					p.FillGradient(r, ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
-						{At: 0, Color: Col(ambientA)},
-						{At: 0.55, Color: Col(0x161822)},
-						{At: 1, Color: Col(ambientB)},
-					}}, 11)
-					// 中心黑胶唱片与同心精密纹理环
-					p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 6, W: 28, H: 28}, Col(0x0E1016), 14)
-					p.Border(ui.Rect{X: r.X + 8.5, Y: r.Y + 8.5, W: 23, H: 23}, AlphaCol(0xFFFFFF, 0.14), 1, 11.5)
-					p.Border(ui.Rect{X: r.X + 12, Y: r.Y + 12, W: 16, H: 16}, AlphaCol(0xFFFFFF, 0.09), 1, 8)
-					// 唱芯金属暖色标牌
-					p.Fill(ui.Rect{X: r.X + 15.5, Y: r.Y + 15.5, W: 9, H: 9}, Col(accent), 4.5)
-					p.Fill(ui.Rect{X: r.X + 18.5, Y: r.Y + 18.5, W: 3, H: 3}, Col(0x0E1016), 1.5)
-					// 玻璃高光外缘
-					p.Border(r, AlphaCol(0xFFFFFF, 0.22), 1, 11)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(11), s.Top(9), s.Width(40), s.Height(40), s.Radius(20),
+					ui.GradientFill(ui.LinearGradient{Angle: 135, From: Col(near), To: Col(far)})).Children(func() {
+					icon60("music_note", 12, 12, 16, 0xFFFFFF)
 				})
 			}
 
-			// 中部逐字与行切换歌词演示（精准保留 8 字锚点坐标系，全部 8 种行特效 + 15 种逐字动效完整实时运转）
 			first, next := []rune("晚风穿过霓虹夜色"), []rune("星光落在琉璃海面")
 			duration := .42
 			if mode == "Slide" {
@@ -424,40 +339,10 @@ func (a *App) musicScene60(x, y, w, h float32, phase float64, fx [3]bool, mode, 
 				}
 			}
 
-			// 右侧 6 柱精密音频频谱
-			for i := 0; i < 6; i++ {
-				bar := float32(6 + 17*math.Abs(math.Sin(float64(i)*.7+phase*math.Pi*13)))
-				ui.Box().Style(s.Position(s.Absolute), s.Left(244+float32(i)*6), s.Top(30-bar/2), s.Width(3), s.Height(bar), s.Radius(1.5), s.Background(Col(accent)))
+			for i := 0; i < 5; i++ {
+				bar := float32(5 + 15*math.Abs(math.Sin(float64(i)*.7+phase*math.Pi*13)))
+				ui.Box().Style(s.Position(s.Absolute), s.Left(246+float32(i)*6), s.Top(29-bar/2), s.Width(3), s.Height(bar), s.Radius(1.5), s.Background(Col(accent)))
 			}
 		})
-
-		// 舞台底部精密光学参数与实时进度条（中文参数名，简洁专业）
-		modeTag := "原样无特效"
-		if mode != "" {
-			modeCN := map[string]string{
-				"Slide": "轻移", "Scatter": "星散", "Ink": "潮墨", "Flip": "翻页",
-				"Curtain": "启幕", "Wave": "风弦", "Zoom": "推镜", "Comet": "流萤",
-			}[mode]
-			if modeCN == "" {
-				modeCN = mode
-			}
-			modeTag = "切换 " + modeCN
-		}
-		wordTag := "逐字 静止"
-		if word != "" && word != "None" {
-			wordCN := word
-			for _, wm := range wordModes60 {
-				if wm.key == word {
-					wordCN = wm.title
-					break
-				}
-			}
-			wordTag = "逐字 " + wordCN
-		}
-		meta := modeTag + "  ·  " + wordTag + "  ·  深空磨砂凝光玻璃"
-		label60(meta, 14, h-24, 11, 0x9A9AA8, 400, w-120)
-		// 底部右侧实时时间轴进度数字
-		sec := phase * stageDuration60.Seconds()
-		rightLabel60(clock60(sec)+" / "+clock60(stageDuration60.Seconds()), w-102, h-24, 88, 11, 0x9A9AA8, false)
 	})
 }

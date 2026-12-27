@@ -25,75 +25,74 @@ func (a *App) quota20Page(x, y, w float32) float32 {
 	const gap float32 = 16
 	cursor := y
 
-	// 1. 顶部总控与筛选条
 	cursor = a.quotaControlCard20(&t, settings, len(catalog), len(allReadings), allReadings, x, cursor, w) + gap
 
-	// 1.5 AI 编程会话追踪与交互审批（Claude Code / Codex CLI / Gemini CLI）
-	cursor = a.quotaSessions60(&t, x, cursor, w) + gap
-
-	// 2. 已接入来源实时监控仪表盘（QuotaView 级大卡）
 	if len(readings) > 0 {
-		cursor = couiCategory60(&t, fmt.Sprintf("实时额度监控（已接入 %d 个）", len(readings)), x, cursor, w)
+		cursor = couiCategory60(&t, fmt.Sprintf("已接入的额度 · %d", len(readings)), x, cursor, w)
 		cursor = a.quotaActiveDashboard20(&t, settings, readings, x, cursor, w) + gap
 	} else if len(allReadings) == 0 {
 		cursor = a.quotaEmptyBanner20(&t, settings, x, cursor, w) + gap
 	}
 
-	// 3. 全部 41 个 AI & Agent 来源市场（支持顶部搜索框与分类实时过滤，点击一键直达接入）
+	cursor = a.quotaSessions60(&t, x, cursor, w) + gap
+
 	filteredCatalog := a.filteredQuotaCatalog20(catalog, allReadings)
-	cursor = couiCategory60(&t, fmt.Sprintf("全部支持的 AI 与 Agent 来源（%d / %d · 点击一键接入）", len(filteredCatalog), len(catalog)), x, cursor, w)
+	cursor = couiCategory60(&t, fmt.Sprintf("可接入的来源 · %d / %d", len(filteredCatalog), len(catalog)), x, cursor, w)
 	cursor = a.quotaCatalogGrid20(&t, settings, filteredCatalog, allReadings, x, cursor, w)
 	return cursor
 }
 
 func (a *App) quotaControlCard20(t *tokens60, settings map[string]any, totalCatalog, totalConnected int, all []map[string]any, x, y, w float32) float32 {
-	const h float32 = 96
+	const rowH = themes.RowHeight56
+	const h = 2*rowH + 48
+	const pad = themes.CardPad60
 	card60(t, x, y, w, h, themes.RadiusCard60)
 
 	enabled := settings["enabled"] == true
 	codexQ := settings["codexQuestions"] == true
-	label60("AI 额度监控", x+18, y+15, 13.5, t.text, 500, 92)
-	toggle60(t, x+108, y+13, enabled, func() {
-		if a.Connected {
-			a.sendQuotaConfig60(settings, map[string]any{"enabled": !enabled})
-		}
-	}).Disabled(!a.Connected)
-
-	label60("Agent 问答上岛", x+166, y+15, 13.5, t.text, 500, 108)
-	toggle60(t, x+274, y+13, codexQ, func() {
-		if a.Connected {
-			a.sendQuotaConfig60(settings, map[string]any{"codexQuestions": !codexQ})
-		}
-	}).Disabled(!a.Connected)
-
-	soon := 20
-	if v, ok := stateFloat(settings, "fiveHour"); ok {
-		soon = int(math.Round(v))
+	half := w / 2
+	for i, row := range [...]struct {
+		title, detail, key string
+		on                 bool
+	}{
+		{"AI 额度监控", "余量偏低时在灵动岛提醒", "enabled", enabled},
+		{"Agent 问答上岛", "在灵动岛直接回复 Agent 的提问", "codexQuestions", codexQ},
+	} {
+		left := x + float32(i)*half
+		label60(row.title, left+pad, y+10, 13.5, t.text, 500, half-90)
+		label60(row.detail, left+pad, y+31, 12, t.muted, 400, half-90)
+		toggle60(t, left+half-pad-36, y+(rowH-24)/2, row.on, func() {
+			a.sendQuotaConfig60(settings, map[string]any{row.key: !row.on})
+		}).Label(row.title).Disabled(!a.Connected)
 	}
-	week := 10
-	if v, ok := stateFloat(settings, "weekly"); ok {
-		week = int(math.Round(v))
+	rule60(t, x+pad, y+rowH, w-2*pad)
+
+	for i, row := range [...]struct {
+		title, key, more, less string
+		value                  int
+	}{
+		{"5 小时余量低于", "fiveHour", "5h加", "5h减", 20},
+		{"每周余量低于", "weekly", "周加", "周减", 10},
+	} {
+		left, top := x+float32(i)*half, y+rowH
+		value := row.value
+		if v, ok := stateFloat(settings, row.key); ok {
+			value = int(math.Round(v))
+		}
+		label60(row.title, left+pad, top+20, 13, t.secondary, 400, 120)
+		right, by := left+half-pad, top+(rowH-28)/2
+		Button60(t, row.less, right-104, by, 28, 28, "−", "", ButtonKindSecondary, a.Connected && value > 5, func() {
+			a.sendQuotaConfig60(settings, map[string]any{row.key: max(5, value-5)})
+		}).Label(row.title + "，减少")
+		centered60(fmt.Sprintf("%d%%", value), right-76, by, 48, 28, 13, t.text, 500)
+		Button60(t, row.more, right-28, by, 28, 28, "+", "", ButtonKindSecondary, a.Connected && value < 95, func() {
+			a.sendQuotaConfig60(settings, map[string]any{row.key: min(95, value+5)})
+		}).Label(row.title + "，增加")
 	}
-	rightX := x + w - 18
-	Button60(t, "周加", rightX-26, y+12, 26, 26, "+", "", 1, a.Connected && week < 95, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, week+5)})
-	})
-	Button60(t, "周减", rightX-56, y+12, 26, 26, "-", "", 1, a.Connected && week > 5, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, week-5)})
-	})
-	rightLabel60(fmt.Sprintf("周≤%d%%", week), rightX-130, y+16, 68, 12, t.secondary, false)
+	rule60(t, x+pad, y+2*rowH, w-2*pad)
+	// The filter row below was laid out for a 96-high card.
+	y += h - 96
 
-	Button60(t, "5h加", rightX-166, y+12, 26, 26, "+", "", 1, a.Connected && soon < 95, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, soon+5)})
-	})
-	Button60(t, "5h减", rightX-196, y+12, 26, 26, "-", "", 1, a.Connected && soon > 5, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, soon-5)})
-	})
-	rightLabel60(fmt.Sprintf("5h≤%d%%", soon), rightX-270, y+16, 68, 12, t.secondary, false)
-
-	rule60(t, x+18, y+50, w-36)
-
-	// 精密下划线 Tab 栏（对齐无背景水平下划线导航规范）
 	filters := []string{fmt.Sprintf("全部 %d", totalCatalog), "本机 Agent", "聚合中转", "官方 / 网页"}
 	tabX := x + 18
 	for i, label := range filters {
@@ -138,7 +137,7 @@ func (a *App) quotaControlCard20(t *tokens60, settings map[string]any, totalCata
 	Button60(t, "立即刷新全部", x+w-108, y+59, 90, 28, "刷新全部", "", 1, true, func() {
 		a.command("aiQuotaRefresh", nil)
 	})
-	return y + h
+	return y + 96
 }
 
 func (a *App) quotaEmptyBanner20(t *tokens60, settings map[string]any, x, y, w float32) float32 {
@@ -165,6 +164,7 @@ func (a *App) quotaActiveDashboard20(t *tokens60, settings map[string]any, readi
 	}
 	cardW := (w - gap*float32(cols-1)) / float32(cols)
 	const cardH float32 = 152
+	state, _ := a.quotaState60()
 
 	for i, row := range readings {
 		col, r := i%cols, i/cols
@@ -187,13 +187,14 @@ func (a *App) quotaActiveDashboard20(t *tokens60, settings map[string]any, readi
 		// 顶部：24px 品牌标 + 名称 + 右上角低饱和状态药丸
 		quotaLogo(t.dark, cx+14, cy+14, 24, provider)
 		heading60(name, cx+46, cy+15, 14, t.text, cardW-128).Style(style.Overflow(style.Clip))
-		pillText := "✓ 可获取"
+		pillText := "正常"
 		pillCol := t.green
 		if bad {
 			pillText = "需重连"
 			pillCol = t.red
 		}
-		chip60(t, pillText, cx+cardW-76, cy+14, 62, 21, pillCol, false)
+		pillW := textWidth60(pillText, 12) + 20
+		chip60(t, pillText, cx+cardW-14-pillW, cy+15, pillW, 21, pillCol, false)
 
 		// 中间 Key-Value 等宽数据行 + 4px 精密进度条
 		pct, known := quotaPercentValue60(row)
@@ -220,11 +221,11 @@ func (a *App) quotaActiveDashboard20(t *tokens60, settings map[string]any, readi
 
 		// 底部 1px 发丝分隔线 + 自动上岛开关 / 细框配置按钮
 		rule60(t, cx+14, cy+108, cardW-28)
-		if _, hasToggle := quotaIslandSettingKey60(provider); hasToggle {
+		if _, hasToggle := quotaIslandSettingKeyFromState60(state, provider); hasToggle {
 			label60("自动上岛", cx+14, cy+121, 12, t.secondary, 400, 72)
-			a.quotaIslandToggle60(t, provider, settings, cx+cardW-54, cy+117)
+			a.quotaIslandToggle60(t, provider, settings, cx+cardW-50, cy+117)
 		} else {
-			label60("数据通道", cx+14, cy+121, 12, t.muted, 400, 80)
+			label60("仅在此查看", cx+14, cy+121, 12, t.muted, 400, 80)
 			btnLabel := "立即检测"
 			btnKind := 1
 			if bad {

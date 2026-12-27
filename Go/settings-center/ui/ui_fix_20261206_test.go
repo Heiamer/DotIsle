@@ -50,7 +50,7 @@ func TestUIFixOverviewVisibility(t *testing.T) {
 	if !a.guideCollapsed60 {
 		t.Fatal("展开新手引导卡未生效")
 	}
-	clickUIFix(t, tester, "收起")
+	clickUIFix(t, tester, "收起指南")
 	if a.guideCollapsed60 {
 		t.Fatal("收起新手引导卡未生效")
 	}

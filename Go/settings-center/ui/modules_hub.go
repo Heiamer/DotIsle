@@ -6,7 +6,6 @@ import (
 	"dotisle/settings/themes"
 
 	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 )
 
 type hubModuleSpec struct {
@@ -118,17 +117,11 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 	tone, status, detail := m.status(a, on)
 	card60(t, x, y, w, hubCardHeight, themes.RadiusCard60)
 
-	// 1:1 复刻数据源卡片秩序：左上 24px 图标 + 名称，右上细框状态药丸，中间简洁描述，底部 1px 横线 + 左开关/右细框按钮
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+pad), s.Top(y+14), s.Width(28), s.Height(28), s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
-	icon60(m.icon, x+pad+6, y+20, 16, boolColor(on, t.blue, t.secondary))
-	heading60(m.name, x+pad+38, y+18, 14, t.text, w-2*pad-120).Style(s.Overflow(s.Clip))
-	badgeW := textWidth60(status, themes.TypeBadge60.Size) + themes.SpaceMD60*1.8
-	if badgeW < 42 {
-		badgeW = 42
-	}
-	Badge60(t, tone, status, x+w-pad-badgeW, y+16)
+	iconTile60(t, m.icon, x+pad, y+14, 34, boolColor(on, t.blue, t.muted))
+	heading60(m.name, x+pad+44, y+21, 14, t.text, w-2*pad-54-badgeWidth60(status)).Style(s.Overflow(s.Clip))
+	Badge60(t, tone, status, x+w-pad-badgeWidth60(status), y+20)
 
-	label60(detail, x+pad, y+54, 12, t.secondary, 400, w-2*pad).Style(s.Overflow(s.Clip))
+	label60(detail, x+pad, y+60, 12, t.secondary, 400, w-2*pad).Style(s.Overflow(s.Clip))
 	rule60(t, x+pad, y+96, w-2*pad)
 
 	if m.onToggle != nil {
@@ -139,7 +132,7 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 		}).Key("hub-switch-" + m.id).Label(m.name).Disabled(!available)
 		label60(boolText(on, "已启用", "已停用"), x+pad+44, y+110, 12, t.muted, 400, 72)
 	} else {
-		label60("核心内置模块", x+pad, y+110, 12, t.muted, 400, 110)
+		label60("始终可用", x+pad, y+110, 12, t.muted, 400, 110)
 	}
 
 	action := "配置"
@@ -147,7 +140,7 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 		action = "启用"
 	}
 	canOpen := m.onToggle == nil || available
-	Button60(t, m.id, x+w-pad-76, y+105, 76, 28, action, "arrow_forward", ButtonKindSecondary, canOpen, func() {
+	Button60(t, m.id, x+w-pad-76, y+105, 76, 30, action, "", ButtonKindSecondary, canOpen, func() {
 		if !on {
 			m.onToggle(a, true)
 			return

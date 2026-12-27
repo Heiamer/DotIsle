@@ -1,6 +1,10 @@
 package ui
 
-import "dotisle/settings/themes"
+import (
+	"fmt"
+
+	"dotisle/settings/themes"
+)
 
 // The shell and layout preview depend on the original 0..4 page numbers.
 const islandQuickConfig60 = 5
@@ -44,27 +48,26 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 	case 2, 3, 4:
 		group = 2
 	}
-	rule60(t, x, y+36, w)
+	const tabH float32 = 42
+	rule60(t, x, y+tabH, w)
+	quick := a.islandBaseTab == islandQuickConfig60
 	for i, name := range []string{"基础", "模块", "高级"} {
-		i := i
-		tabItem60(t, "island-section-"+name, name, name, x+float32(i)*84, y, 80, 36, group == i, func() {
-			if i != group || a.islandBaseTab == islandQuickConfig60 {
+		tabItem60(t, "island-section-"+name, name, name, x+float32(i)*68, y, 64, tabH, group == i && !quick, func() {
+			if i != group || quick {
 				a.showIslandGroup60(i, 0)
 			}
 		})
 	}
-	right := x + w - themes.SpaceMD60
-	switch a.islandBaseTab {
-	case 1:
-		Button60(t, "前往扩展模块", right-138, y, 138, 36, "管理扩展模块 ›", "", ButtonKindText, true, func() { a.navigate(PageModules60) }).Key("island-goto-modules")
-	case islandQuickConfig60:
-		Button60(t, "返回基础", right-108, y, 108, 36, "返回基础", "", ButtonKindSecondary, true, func() {
-			a.showIslandGroup60(0, 0)
-		})
-	default:
-		Button60(t, "快速配置", right-108, y, 108, 36, "快速配置", "", ButtonKindSecondary, true, func() { a.showIslandGroup60(islandQuickConfig60, 0) }).Key("island-open-quick")
+	action, target := "快速配置", islandQuickConfig60
+	if quick {
+		action, target = "返回基础", 0
 	}
-	y += 36 + gap
+	if a.islandBaseTab == 1 {
+		Button60(t, "island-goto-modules", x+w-112, y+4, 112, 32, "管理扩展模块", "", ButtonKindText, true, func() { a.navigate(PageModules60) })
+	} else {
+		Button60(t, "island-open-quick", x+w-88, y+4, 88, 32, action, "", ButtonKindSecondary, true, func() { a.showIslandGroup60(target, 0) })
+	}
+	y += tabH + gap
 	switch a.islandBaseTab {
 	case islandQuickConfig60:
 		return a.islandPresets20(t, x, y, w)
@@ -80,24 +83,25 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 	return a.islandModulesGroup20(t, x, y, w)
 }
 
-// islandModuleRoutingSummary60 在模块页底部呈现上岛活动优先级与避让策略说明卡。
+// islandModuleRoutingSummary60 explains what wins when several things want the island.
 func (a *App) islandModuleRoutingSummary60(t *tokens60, x, y, w float32) float32 {
-	const h float32 = 172
-	card60(t, x, y, w, h, themes.RadiusCard60)
-	heading60("上岛调度优先级与避让规则", x+16, y+14, 14, t.text, w-32)
-	rule60(t, x+16, y+44, w-32)
-	rows := [3][2]string{
-		{"瞬时高优事件", "验证码、耳机/手柄连接与 AI Agent 审批请求自动抢占前台"},
-		{"常驻媒体与专注", "无高优事件时自动回归音乐歌词或番茄钟卫星胶囊"},
-		{"全屏智能避让", "检测到全屏游戏或视频播放时按配置自动淡出隐藏"},
+	rows := [...][2]string{
+		{"先显示突发事件", "验证码、设备连接和 Agent 审批会临时占用灵动岛"},
+		{"再回到常驻内容", "没有突发事件时显示音乐歌词或番茄钟"},
+		{"全屏时让开", "全屏游戏或视频时，按设置自动隐藏"},
 	}
-	for i, r := range rows {
-		ry := y + 54 + float32(i)*36
+	const rowH = themes.RowHeight56
+	h := 46 + float32(len(rows))*rowH + 4
+	card60(t, x, y, w, h, 0)
+	top := cardHead60(t, "info", "同时有多件事时怎么显示", x, y, w) + 2
+	for i, row := range rows {
+		rowY := top + float32(i)*rowH
 		if i > 0 {
-			rule60(t, x+16, ry-4, w-32)
+			rule60(t, x+44, rowY, w-60)
 		}
-		label60(r[0], x+16, ry+4, 12, t.text, 500, 108)
-		label60(r[1], x+128, ry+4, 12, t.secondary, 400, w-144)
+		centered60(fmt.Sprint(i+1), x+14, rowY+18, 22, 22, 12, t.blue, 600)
+		label60(row[0], x+44, rowY+10, 13.5, t.text, 500, w-60)
+		label60(row[1], x+44, rowY+31, 12, t.muted, 400, w-60)
 	}
 	return y + h
 }
@@ -111,10 +115,10 @@ func (a *App) islandAdvancedGroup60(t *tokens60, x, y, w float32) float32 {
 			selected = i
 		}
 	}
-	segmented60(t, labels, x, y, min(w, 650), 30, selected, func(i int) {
+	segmented60(t, labels, x, y, w, 34, selected, func(i int) {
 		a.openUnifiedIslandSetting(islandAdvanced60[i].tab)
 	})
-	y += 30 + themes.CardGap60
+	y += 34 + themes.CardGap60
 	tab := islandAdvanced60[selected].tab
 	switch tab {
 	case TabLayoutEditor:

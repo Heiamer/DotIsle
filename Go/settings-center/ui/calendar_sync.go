@@ -482,24 +482,25 @@ func (a *App) calendar60Page(x, y, w float32) float32 {
 	// 1. 顶部总控与刷新/提醒频率设置卡
 	cursor = a.calendarControlCard20(&t, state, settings, len(sources), len(upcoming), x, cursor, w) + gap
 
-	// 2. 一站式快捷导入中心（支持从其他日历应用一键导入 + 本地 .ics 发现）
-	cursor = a.calendarQuickImportCard20(&t, x, cursor, w) + gap
-
-	// 3. 订阅链接 / CalDAV 配置表单（点击任意云平台或「订阅链接」展开）
-	if a.calendarForm.open {
-		cursor = a.calendarFormCard20(&t, x, cursor, w) + gap
+	importing := func() {
+		cursor = a.calendarQuickImportCard20(&t, x, cursor, w) + gap
+		if a.calendarForm.open {
+			cursor = a.calendarFormCard20(&t, x, cursor, w) + gap
+		}
 	}
-
-	// 4. COUI 17 桌面黄金双栏：左 48% 已连接日历源，右 52% 即将开始日程与一键安全入会
-	if w >= 820 {
-		leftW := (w - gap) * 0.48
-		rightW := w - gap - leftW
-		hL := a.calendarSourcesCard20(&t, sources, statuses, x, cursor, leftW)
-		hR := a.calendarUpcomingCard20(&t, upcoming, x+leftW+gap, cursor, rightW)
-		cursor = max(hL, hR)
+	if len(sources) == 0 || a.calendarForm.open {
+		importing()
+	}
+	if w >= 760 {
+		leftW := (w - gap) / 2
+		cursor = max(a.calendarSourcesCard20(&t, sources, statuses, x, cursor, leftW),
+			a.calendarUpcomingCard20(&t, upcoming, x+leftW+gap, cursor, leftW)) + gap
 	} else {
+		cursor = a.calendarUpcomingCard20(&t, upcoming, x, cursor, w) + gap
 		cursor = a.calendarSourcesCard20(&t, sources, statuses, x, cursor, w) + gap
-		cursor = a.calendarUpcomingCard20(&t, upcoming, x, cursor, w)
+	}
+	if len(sources) > 0 && !a.calendarForm.open {
+		importing()
 	}
 	return cursor
 }
@@ -539,7 +540,7 @@ func (a *App) calendarQuickImportCard20(t *tokens60, x, y, w float32) float32 {
 	totalH := 56 + gridH + localH + 18
 	card60(t, x, y, w, totalH, themes.RadiusCard60)
 
-	heading60("一站式从其他应用导入日历", x+22, y+18, 15, t.text, 240)
+	heading60("从其他应用导入", x+22, y+18, 15, t.text, 240)
 	Button60(t, "扫描本机日历文件", x+w-132, y+14, 110, 28, "扫描本机 .ics", "", 1, true, func() {
 		a.scanLocalIcsFiles()
 		if len(a.calendarForm.localFiles) == 0 {
@@ -714,7 +715,7 @@ func (a *App) calendarFormCard20(t *tokens60, x, y, w float32) float32 {
 	nameSig := ui.NewSignal(f.name)
 	ui.Effect(func() { f.name = nameSig.Get() })
 	ui.TextInput(nameSig).
-		Placeholder("例如：工作会议 / 个人日程").Key("cal-input-name").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(12), style.Background(Col(t.inset)), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("例如：工作会议 / 个人日程").Key("cal-input-name").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("日历名称")
 
 	label60("订阅地址（支持 https:// 与 webcal:// 自动转换）", x+22+colW+gap, y+56, 12, t.secondary, 500, colW-82).Style(style.Overflow(style.Clip))
@@ -731,21 +732,21 @@ func (a *App) calendarFormCard20(t *tokens60, x, y, w float32) float32 {
 	urlSig := ui.NewSignal(f.rawURL)
 	ui.Effect(func() { f.rawURL = urlSig.Get() })
 	ui.TextInput(urlSig).
-		Placeholder("https:// 或 webcal:// 订阅链接").Key("cal-input-url").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(12), style.Background(Col(t.inset)), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("https:// 或 webcal:// 订阅链接").Key("cal-input-url").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("HTTPS 订阅地址")
 
 	label60("用户名（可选，CalDAV Basic 认证）", x+22, y+124, 12, t.secondary, 500, colW)
 	userSig := ui.NewSignal(f.username)
 	ui.Effect(func() { f.username = userSig.Get() })
 	ui.TextInput(userSig).
-		Placeholder("留空则按 Bearer 令牌认证").Key("cal-input-user").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(12), style.Background(Col(t.inset)), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("留空则按 Bearer 令牌认证").Key("cal-input-user").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("日历用户名")
 
 	label60("密码 / 令牌（DPAPI 本机加密，绝不写入配置）", x+22+colW+gap, y+124, 12, t.secondary, 500, colW)
 	secretSig := ui.NewSignal(f.secret)
 	ui.Effect(func() { f.secret = secretSig.Get() })
 	ui.TextInput(secretSig).
-		Placeholder("应用专用密码或访问令牌（可选）").Key("cal-input-secret").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(12), style.Background(Col(t.inset)), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("应用专用密码或访问令牌（可选）").Key("cal-input-secret").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("日历加密凭据")
 
 	hint := "支持自动将 webcal:// 转为 https://，拦截内网 IP 保障安全"
@@ -793,9 +794,8 @@ func (a *App) calendarSourcesCard20(t *tokens60, sources, statuses []map[string]
 	if len(sources) == 0 {
 		// TODO(mygo 1.0): .Height(h - 82) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+62), style.Width(w-40), style.Height(h-82), style.Radius(themes.RadiusInset60), style.Background(Col(t.inset))).IgnoreInput(true)
 		centered60("尚未导入任何日历源", x+24, y+124, w-48, 24, 14, t.text, 600)
-		centered60("点击上方「本地 .ics 文件」或任意平台卡片即可一站式导入", x+28, y+154, w-56, 22, 12, t.secondary, 400)
+		centered60("选择上方任一来源即可导入", x+28, y+154, w-56, 22, 12, t.secondary, 400)
 		Button60(t, "立即导入本地 .ics", x+(w-148)/2, y+192, 148, 34, "导入本地 .ics", "add", 0, a.Connected, func() {
 			a.importLocalIcsDialog()
 		})
@@ -856,7 +856,6 @@ func (a *App) calendarUpcomingCard20(t *tokens60, upcoming []map[string]any, x, 
 	if len(upcoming) == 0 {
 		// TODO(mygo 1.0): .Height(h - 82) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+62), style.Width(w-40), style.Height(h-82), style.Radius(themes.RadiusInset60), style.Background(Col(t.inset))).IgnoreInput(true)
 		centered60("未来 24 小时暂无待开始日程", x+24, y+138, w-48, 24, 14, t.secondary, 500)
 		centered60("临近日程会自动弹出到灵动岛并展示实时倒计时", x+24, y+168, w-48, 22, 12, t.muted, 400)
 		return y + h

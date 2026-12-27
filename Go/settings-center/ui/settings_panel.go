@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"dotisle/settings/themes"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -27,10 +29,10 @@ var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
 		{4, "启动与窗口", "启动、主题、快捷键与高级设置。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 快捷键 降雪 字体加载"},
 	}},
-	{"控制中心外观", "light_mode", []settingSection{
+	{"控制中心外观", "palette", []settingSection{
 		{0, "主题与背景", "选择明暗主题、动态取色、对比度与动效。", "颜色 深色 壁纸 背景 莫奈 减少动态效果 增强颜色对比 取色来源 自定义"},
 	}},
-	{"灵动岛", "dialpad", []settingSection{
+	{"灵动岛", "island", []settingSection{
 		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊"},
 		{129, "材质与取色", "设置胶囊和展开卡片的材质与颜色。", "耀光玻璃 亚克力 莫奈 动态取色 透明度"},
 		{130, "交互与提示", "调整常驻、悬停、拖动、手势和系统状态提示。", "托盘 位置 教程 cpu 时间 电量 滑动 全屏 自动隐藏 游戏"},
@@ -41,7 +43,7 @@ var settingsCategories = []settingCategory{
 		{132, "播放器与同步", "选择媒体来源，调整同步偏移。", "浏览器 媒体源 播放器 歌词延时"},
 		{1, "歌词与本地文件", "设置翻译、高亮和本地歌词匹配。", "翻译 逐字 歌词路径 歌词柔光 LRC"},
 	}},
-	{"通知与提醒", "volume_up", []settingSection{
+	{"通知与提醒", "bell", []settingSection{
 		{2, "应用通知", "配置通知的接收、筛选与历史保留。", "微信 QQ 屏蔽 暂停 允许列表 清理"},
 		{5, "设备连接", "设置耳机、手柄等设备的连接提醒。", "蓝牙 电量 键盘 鼠标"},
 		{6, "提醒音效", "为通知、计时和设备连接选择提示音。", "声音 音量 铃声"},
@@ -53,10 +55,10 @@ var settingsCategories = []settingCategory{
 	{"扩展管理", "puzzle", []settingSection{
 		{tabExtensions, "扩展管理", "管理扩展功能与本地插件。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
 	}},
-	{"效率工具", "widgets", []settingSection{
+	{"效率工具", "clipboard", []settingSection{
 		{tabShelfClipboardInbox, "暂存架、剪贴板与收件箱", "配置文件暂存架、剪贴板历史与通知收件箱。", "暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码"},
 	}},
-	{"关于与更新", "download", []settingSection{
+	{"关于与更新", "info", []settingSection{
 		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub"},
 	}},
 }
@@ -323,7 +325,38 @@ func (a *App) settingsNavItem(t *tokens60, label, name, icon string, w, y float3
 	})
 }
 
-// settingsInlinePage60 将系统设置以非模态方式直接渲染在主内容区，主侧边栏始终保持可见。
+const settingsNavW60 float32 = 184
+
+// settingsNav60 lists every category in one fixed column, so none is hidden
+// behind a "more" tab.
+func (a *App) settingsNav60(t *tokens60, w, h float32) {
+	active, _ := settingLocation(settingLeaf(a.SettingsTab))
+	ui.Box().Style(s.Position(s.Absolute), s.Left(w-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+	const itemH, pitch float32 = 36, 40
+	for i, category := range settingsCategories {
+		selected := i == active
+		btn := ui.ButtonBase().Key("settings-cat-"+category.name).Style(
+			s.Position(s.Absolute), s.Left(10), s.Top(16+float32(i)*pitch), s.Width(w-21), s.Height(itemH), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
+			ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("设置分类 " + category.name).AccessSelected(selected)
+		ink, weight := t.secondary, 400
+		if selected {
+			ink, weight = t.text, 500
+			btn.Style(s.Background(Col(t.control)))
+		} else {
+			btn.Style(s.Hover(s.Background(hoverFill60(t))))
+		}
+		btn.OnClick(func() {
+			if !selected {
+				a.openSettings(category.sections[0].tab)
+			}
+		})
+		btn.Children(func() {
+			icon60(category.icon, 11, 10, 16, ink).IgnoreInput(true)
+			label60(category.name, 37, 9, 13, ink, weight, w-66).IgnoreInput(true)
+		})
+	}
+}
+
 func (a *App) settingsInlinePage60(x, y, w float32) float32 {
 	p := a.Palette
 	t := theme60(&p)
@@ -332,44 +365,34 @@ func (a *App) settingsInlinePage60(x, y, w float32) float32 {
 	}
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
-
 	if section.tab != 4 {
 		a.settingsPanel.generalTarget = 0
 	}
-	curY := a.settingsCategories60(&t, category, x, y+2, w)
-
+	heading60(group.name, x, y+4, 18, t.text, w)
+	label60(section.detail, x, y+31, 13, t.muted, 400, w)
+	y += 60
 	if len(group.sections) > 1 {
-		curY = a.settingsSubcategories(&t, group.sections, section.tab, x, curY, w) + 12
+		y = a.settingsSubcategories(&t, group.sections, section.tab, x, y, w) + themes.SpaceLG60
 	}
-	endY := a.settingsBody(&p, section.tab, x, curY, w)
-	return endY + 12
+	return a.settingsBody(&p, section.tab, x, y, w) + 12
 }
 
 func (a *App) settingsSubcategories(t *tokens60, sections []settingSection, active uint8, x, y, w float32) float32 {
+	const h float32 = 40
 	left := x
+	rule60(t, x, y+h, w)
 	for _, section := range sections {
-		bw := textWidth60(section.name, 13) + 24
-		if left > x && left+bw > x+w {
-			left, y = x, y+36
+		tabW := textWidth60(section.name, 13) + 24
+		if left > x && left+tabW > x+w {
+			left, y = x, y+h+4
+			rule60(t, x, y+h, w)
 		}
-		selected := section.tab == active
-		e := ui.ButtonBase().Key("settings-section-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(left), s.Top(y), s.Width(bw), s.Height(30), s.Radius(8), s.Cursor(s.CursorPointer)).Label("设置分组 " + section.name).AccessSelected(selected)
-
-		base, ink, weight := t.inset, t.secondary, 500
-		if selected {
-			base, ink, weight = t.rowActive, t.blue, 600
-			e.Style(s.Background(Col(base)))
-		} else {
-			e.Style(s.Background(Col(base)), s.Hover(s.Background(Col(t.hover))))
-		}
-		e.OnClick(func() {
+		tabItem60(t, "settings-section-"+strconv.Itoa(int(section.tab)), "设置分组 "+section.name, section.name, left, y, tabW, h, section.tab == active, func() {
 			a.openSettings(section.tab)
-			a.requestRebuild()
 		})
-		e.Children(func() { centered60(section.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true) })
-		left += bw + 8
+		left += tabW + 4
 	}
-	return y + 30
+	return y + h
 }
 
 func (a *App) settingsBody(p *Palette, tab uint8, x, y, w float32) float32 {
@@ -388,22 +411,12 @@ func (a *App) settingsBody(p *Palette, tab uint8, x, y, w float32) float32 {
 }
 
 func settingCard(x, y, w, h float32, ink uint32) ui.Element {
-	// Quiet Desktop Craft 桌面设置卡片：12dp 圆角 + 极细轮廓线
-	c := ui.Current()
-	card := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(12), s.Background(Col(ink)))
-	if c.Preferences().HighContrast {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		card.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-	} else {
-		if c.Theme().Dark {
-			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-			card.Style(s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.08)))
-		} else {
-			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-			card.Style(s.BorderWidth(1), s.BorderColor(AlphaCol(0x000000, 0.07)))
-			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-			card.Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: AlphaCol(0x000000, 0.03)}))
-		}
+	card := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h))
+	p := &Palette{Dark: ui.Current().Theme().Dark}
+	flatSurface60(&card, p, ink, CardRadius)
+	elevationStyle(&card, p, elevationCard)
+	if ui.Current().Preferences().HighContrast {
+		card.Style(s.BorderColor(s.Palette.Border))
 	}
 	return card
 }
@@ -423,5 +436,5 @@ func settingToggleRow(p *Palette, label, title, detail string, x, y, w float32, 
 		Label(detail, x, y+31, 12, p.Scheme.OnSurfaceVariant, false, w-66)
 	}
 	t := theme60(p)
-	toggle60(&t, x+w-51, y+(settingToggleH-24)/2, on, toggle).Label(label)
+	toggle60(&t, x+w-36, y+(settingToggleH-24)/2, on, toggle).Label(label)
 }

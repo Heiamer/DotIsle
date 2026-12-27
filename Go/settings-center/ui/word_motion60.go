@@ -15,17 +15,6 @@ var wordModes60 = [...]struct{ key, title string }{
 	{"Typewriter", "打字"}, {"JumpIn", "蹦字"}, {"WipeIn", "擦显"}, {"FadeIn", "淡入"},
 }
 
-const wordPickerGap60, wordPickerButtonH60 = 6, 30
-
-func wordPickerSize60(w float32) (cols int, cell, height float32) {
-	const minCell = 54
-	cols = max(1, min(4, int((w+wordPickerGap60)/(minCell+wordPickerGap60))))
-	cell = (w - float32(cols-1)*wordPickerGap60) / float32(cols)
-	rows := (len(wordModes60) + cols - 1) / cols
-	height = float32(rows*(wordPickerButtonH60+wordPickerGap60) - wordPickerGap60)
-	return
-}
-
 func (a *App) wordPicker60(t *tokens60, x, y, w float32) string {
 	m, live := &a.musicStage, a.Connected
 	current := a.islandString("LyricWordMotion", "None")
@@ -38,14 +27,14 @@ func (a *App) wordPicker60(t *tokens60, x, y, w float32) string {
 			selected = i
 		}
 	}
-	cols, cell, _ := wordPickerSize60(w)
+	cols, cell := chipGrid60(w, len(wordModes60))
 	for i, opt := range wordModes60 {
 		opt := opt
 		kind := ButtonKindInset
 		if i == selected {
-			kind = ButtonKindPrimary
+			kind = ButtonKindChipOn
 		}
-		Button60(t, "word-mode-"+opt.key, x+float32(i%cols)*(cell+6), y+float32(i/cols)*36, cell, 30, opt.title, "", kind, true, func() {
+		Button60(t, "word-mode-"+opt.key, x+float32(i%cols)*(cell+chipGap60), y+float32(i/cols)*chipPitch60, cell, chipH60, opt.title, "", kind, true, func() {
 			if live != a.Connected {
 				return
 			}

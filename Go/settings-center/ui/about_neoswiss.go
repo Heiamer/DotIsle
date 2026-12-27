@@ -551,7 +551,7 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 			selected := active == option[1]
 			kind := ButtonKindInset
 			if selected {
-				kind = ButtonKindPrimary
+				kind = ButtonKindChipOn
 			}
 			Button60(&t, cmd+option[1], x+w-208+float32(i)*98, top+16, 90, 34, option[0], "", kind, !locked && a.Connected, func() {
 				if !selected && !locked && a.Connected {
