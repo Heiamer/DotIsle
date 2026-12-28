@@ -84,6 +84,22 @@ func (a *App) wallpaper() (*ui.Bitmap, string) {
 	if wallpaperCache.key == key {
 		return wallpaperCache.bmp, wallpaperCache.err
 	}
+	// 无窗口且未注入异步回调调度器的无头测试环境不存在 UI 主循环，同步加载以立即返回位图或错误。
+	if a.Win == nil && a.onApplyAsync == nil {
+		bmp, err := loadWallpaper(bg.Path, bg.Blur, maxW, maxH)
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		wallpaperCache.gen++
+		wallpaperCache.pendingKey = ""
+		wallpaperCache.key, wallpaperCache.bmp, wallpaperCache.err = key, bmp, msg
+		wallpaperCache.when = time.Now()
+		if bmp != nil {
+			trimDecodedImageMemory()
+		}
+		return bmp, msg
+	}
 	if wallpaperCache.pendingKey != key {
 		wallpaperCache.pendingKey = key
 		wallpaperCache.gen++

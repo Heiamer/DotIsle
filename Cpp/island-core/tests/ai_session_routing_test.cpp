@@ -6,9 +6,12 @@
 #include "ai_session_routing.h"
 #include "music.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {

@@ -5,6 +5,7 @@
 
 #include "updater_core.h"
 
+#include <array>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
