@@ -53,6 +53,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
     "extensions": ("extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure",
                    "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
                    "aiSessionConfigure", "aiSessionRefresh", "aiSessionRespond", "aiSessionFocus",
+                   "aiSessionInstallHook",
                    "calendarConfigure", "calendarRefresh", "calendarSourceAdd", "calendarSourceRemove",
                    "calendarOpenMeeting", "mailNotify",
                    "pluginCardsRefresh", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),

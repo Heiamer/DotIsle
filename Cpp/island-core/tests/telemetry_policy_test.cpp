@@ -370,6 +370,36 @@ void testStandbyDelayBoundsAndPrecedence() {
           "notification non-standby delay is 1000ms");
 }
 
+void testAgentProcessSnapshotThrottling() {
+    // 1. 待机态（锁屏/全屏抑制/禁用/手动隐藏）必须始终跳过全量进程快照
+    CHECK(!shouldTakeAgentProcessSnapshot(1000, 0, true, /*standby=*/true),
+          "standby skips snapshot even on cold start with foreground change");
+    CHECK(!shouldTakeAgentProcessSnapshot(100000, 1000, true, /*standby=*/true),
+          "standby skips snapshot even after long interval");
+
+    // 2. 活跃态冷启动（lastSnapshotMs==0）与时钟回拨必须立即允许一次基线快照
+    CHECK(shouldTakeAgentProcessSnapshot(1000, 0, false, /*standby=*/false),
+          "active cold start allows initial process snapshot");
+    CHECK(shouldTakeAgentProcessSnapshot(500, 1000, false, /*standby=*/false),
+          "clock rollback safely triggers fresh process snapshot");
+
+    // 3. 前台未变化时，500ms 高频轮询必须在 5000ms 周期内被节流
+    CHECK(!shouldTakeAgentProcessSnapshot(1500, 1000, false, /*standby=*/false),
+          "unchanged foreground throttled at 500ms");
+    CHECK(!shouldTakeAgentProcessSnapshot(5999, 1000, false, /*standby=*/false),
+          "unchanged foreground throttled at 4999ms");
+    CHECK(shouldTakeAgentProcessSnapshot(6000, 1000, false, /*standby=*/false),
+          "unchanged foreground allowed at 5000ms active interval");
+
+    // 4. 前台切换时受 2000ms 冷却保护，防抖动高频切窗刷爆 CreateToolhelp32Snapshot
+    CHECK(!shouldTakeAgentProcessSnapshot(2500, 1000, true, /*standby=*/false),
+          "foreground change throttled within 2000ms cooldown");
+    CHECK(!shouldTakeAgentProcessSnapshot(2999, 1000, true, /*standby=*/false),
+          "foreground change throttled at 1999ms");
+    CHECK(shouldTakeAgentProcessSnapshot(3000, 1000, true, /*standby=*/false),
+          "foreground change allowed at 2000ms cooldown");
+}
+
 } // namespace
 
 int main() {
@@ -380,6 +410,7 @@ int main() {
     testDockModesAndProductionFlag();
     testOsdIndependentTogglesAndBackoff();
     testStandbyDelayBoundsAndPrecedence();
+    testAgentProcessSnapshotThrottling();
 
     std::printf("telemetry_policy_test: PASS=%d FAIL=%d\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

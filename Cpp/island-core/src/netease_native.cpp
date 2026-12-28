@@ -1,5 +1,6 @@
 #include "netease_native.h"
 #include "handles.h"
+#include "pe_and_int_guard.h"
 #include <tlhelp32.h>
 #include <algorithm>
 #include <bit>
@@ -253,7 +254,7 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
         ins.memIpRel = m.ipRel;
         ins.memDisp = m.disp;
         ins.memSize = sz;
-        if (m.ipRel) ins.ipRelAddr = static_cast<uint64_t>(static_cast<int64_t>(ip + totalLen) + m.disp);
+        if (m.ipRel) ins.ipRelAddr = island::pe_int_guard::addU64SignedOffset(ip + static_cast<uint64_t>(totalLen), m.disp);
     };
 
     const uint8_t op = code[p++];
@@ -396,7 +397,9 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
         if (!readU32(code, p, rel)) return ins;
         p += 4;
         ins.mnem = Mnemonic::Call; ins.op0 = OpKind::Branch;
-        ins.branchTarget = static_cast<uint64_t>(static_cast<int64_t>(ip + p) + static_cast<int32_t>(rel));
+        ins.branchTarget = island::pe_int_guard::addU64SignedOffset(
+            ip + static_cast<uint64_t>(p),
+            static_cast<int64_t>(static_cast<int32_t>(rel)));
         ins.length = p; ins.valid = true; return ins;
     }
     // JMP rel32 / rel8 / Jcc rel8
@@ -670,8 +673,9 @@ struct Image {
         if (!s) return std::nullopt;
         size_t d = rva - s->rva;
         if (d > s->rawSize || s->rawSize - d < n) return std::nullopt;
-        if (s->raw + d + n > file.size()) return std::nullopt;
-        return std::span<const uint8_t>(file.data() + s->raw + d, n);
+        const uint64_t rawStart = static_cast<uint64_t>(s->raw) + static_cast<uint64_t>(d);
+        if (rawStart > file.size() || static_cast<uint64_t>(file.size()) - rawStart < static_cast<uint64_t>(n)) return std::nullopt;
+        return std::span<const uint8_t>(file.data() + static_cast<size_t>(rawStart), n);
     }
 
     std::optional<size_t> rvaOf(uint64_t addr) const {
@@ -687,11 +691,12 @@ struct Image {
         if (f.size() < 0x40 || f[0] != 'M' || f[1] != 'Z') return std::nullopt;
         uint32_t pe = 0;
         if (!readU32(f, 0x3c, pe)) return std::nullopt;
-        if (pe > f.size() || f.size() - pe < 26) return std::nullopt;
-        if (f[pe] != 'P' || f[pe + 1] != 'E' || f[pe + 2] != 0 || f[pe + 3] != 0) return std::nullopt;
+        if (!island::pe_int_guard::isValidPeHeaderOffset(pe, f.size())) return std::nullopt;
+        const size_t peOff = static_cast<size_t>(pe);
+        if (f[peOff] != 'P' || f[peOff + 1] != 'E' || f[peOff + 2] != 0 || f[peOff + 3] != 0) return std::nullopt;
         uint16_t machine = 0, magic = 0, count = 0, optional = 0;
-        if (!readU16(f, pe + 4, machine) || !readU16(f, pe + 6, count) ||
-            !readU16(f, pe + 20, optional) || !readU16(f, pe + 24, magic)) return std::nullopt;
+        if (!readU16(f, peOff + 4, machine) || !readU16(f, peOff + 6, count) ||
+            !readU16(f, peOff + 20, optional) || !readU16(f, peOff + 24, magic)) return std::nullopt;
         uint32_t bits = 0, minimum = 0;
         if (machine == 0x8664 && magic == 0x20b) { bits = 64; minimum = 240; }
         else if (machine == 0x14c && magic == 0x10b) { bits = 32; minimum = 224; }
@@ -720,9 +725,13 @@ struct Image {
                 !readU32(f, off + 16, rs) || !readU32(f, off + 20, rw) ||
                 !readU32(f, off + 36, fl)) return std::nullopt;
             Section s{rv, vs, rw, rs, fl};
-            if (s.rva + s.virtualSize > img.size || s.raw + s.rawSize > f.size()) return std::nullopt;
+            if (!island::pe_int_guard::isValidPeSectionBounds(s.rva, s.virtualSize, s.raw, s.rawSize, img.size, f.size())) {
+                return std::nullopt;
+            }
             for (const auto& o : img.sections) {
-                if (s.rva < o.rva + o.virtualSize && o.rva < s.rva + s.virtualSize) return std::nullopt;
+                if (island::pe_int_guard::peSectionsOverlap(s.rva, s.virtualSize, o.rva, o.virtualSize)) {
+                    return std::nullopt;
+                }
             }
             img.sections.push_back(s);
         }
@@ -750,8 +759,10 @@ struct Image {
 
     std::vector<DecodedInsn> instructions(size_t rva) const {
         auto* s = section(rva, 1);
-        if (!s || (s->flags & kSecExec) == 0 || rva >= s->rva + s->rawSize) return {};
-        size_t limit = std::min<size_t>((s->rva + s->rawSize) - rva, 4096);
+        if (!s || (s->flags & kSecExec) == 0) return {};
+        const uint64_t secRawEnd = static_cast<uint64_t>(s->rva) + static_cast<uint64_t>(s->rawSize);
+        if (static_cast<uint64_t>(rva) >= secRawEnd) return {};
+        size_t limit = static_cast<size_t>(std::min<uint64_t>(secRawEnd - static_cast<uint64_t>(rva), 4096u));
         size_t n = limit;
         if (!functions.empty()) {
             auto it = std::lower_bound(functions.begin(), functions.end(), std::make_pair(rva, size_t(0)));
@@ -873,7 +884,9 @@ struct Image {
             }
             auto b = getReg(ins.memBase);
             if (!b) return std::nullopt;
-            return Val{b->origin, b->val + ins.memDisp};
+            auto sum = island::pe_int_guard::checkedAddI64(b->val, ins.memDisp);
+            if (!sum) return std::nullopt;
+            return Val{b->origin, *sum};
         };
         auto valueOf = [&](const DecodedInsn& ins, int opIdx) -> std::optional<Val> {
             const OpKind kind = (opIdx == 0) ? ins.op0 : ins.op1;
@@ -952,9 +965,12 @@ struct Image {
             case Mnemonic::Push: {
                 auto v = valueOf(i, 0);
                 if (auto sp = getReg(Reg::RSP); sp && sp->origin == Origin::Stack) {
-                    int64_t nextSp = sp->val - static_cast<int64_t>(ptr());
-                    setReg(Reg::RSP, Val{Origin::Stack, nextSp});
-                    stack[nextSp] = v;
+                    if (auto nextSp = island::pe_int_guard::checkedSubI64(sp->val, static_cast<int64_t>(ptr()))) {
+                        setReg(Reg::RSP, Val{Origin::Stack, *nextSp});
+                        stack[*nextSp] = v;
+                    } else {
+                        setReg(Reg::RSP, std::nullopt);
+                    }
                 }
                 break;
             }
@@ -962,7 +978,11 @@ struct Image {
                 if (auto sp = getReg(Reg::RSP); sp && sp->origin == Origin::Stack) {
                     auto it = stack.find(sp->val);
                     writeOp(i, 0, it == stack.end() ? std::nullopt : it->second);
-                    setReg(Reg::RSP, Val{Origin::Stack, sp->val + static_cast<int64_t>(ptr())});
+                    if (auto nextSp = island::pe_int_guard::checkedAddI64(sp->val, static_cast<int64_t>(ptr()))) {
+                        setReg(Reg::RSP, Val{Origin::Stack, *nextSp});
+                    } else {
+                        setReg(Reg::RSP, std::nullopt);
+                    }
                 }
                 break;
             }
@@ -986,8 +1006,10 @@ struct Image {
                 if (i.op0 == OpKind::Reg) {
                     std::optional<Val> out;
                     if (auto cur = valueOf(i, 0); cur && i.hasImm) {
-                        int64_t delta = (i.mnem == Mnemonic::Add) ? i.imm : -i.imm;
-                        out = Val{cur->origin, cur->val + delta};
+                        auto nextVal = (i.mnem == Mnemonic::Add)
+                                           ? island::pe_int_guard::checkedAddI64(cur->val, i.imm)
+                                           : island::pe_int_guard::checkedSubI64(cur->val, i.imm);
+                        if (nextVal) out = Val{cur->origin, *nextVal};
                     }
                     if (out && out->origin == Origin::This && out->val >= 1 && out->val < 1024) {
                         a.fields.insert(static_cast<size_t>(out->val));

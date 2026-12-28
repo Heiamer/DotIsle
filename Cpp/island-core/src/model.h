@@ -38,6 +38,7 @@ public:
     void tick();
     void input();
     void hotkey();
+    void activateFromSecondInstance();
     void flush();
     void shutdown();
     DWORD delay() const;
@@ -191,11 +192,13 @@ private:
     double pendingId = 0, generation = 0, stateGeneration = 0;
     uint64_t lastQuotaRev = 0;
     ULONGLONG nextAgentPoll = 0;
+    ULONGLONG lastAgentSnapshotMs = 0;
     Text foregroundAgent;
     std::vector<Text> runningAgents;
-    ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
+    ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0, lastAutoStartSyncTick = 0;
     void publish(bool animate = false);
     void markStateChanged();
+    bool reconcileAutoStartFromSystem(bool persistIfDrifted, bool force = false);
     bool reloadSettings(Text* outError = nullptr, bool reloadData = false);
     bool saveSettings(const Object& next) const;
     void refreshDisplays();

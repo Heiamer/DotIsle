@@ -1,3 +1,5 @@
+//go:build windows
+
 // stateprobe dumps the parts of the island state answer that the motion page
 // needs: the nested Motion object, whether stale flat motion keys exist, and
 // one write path per side (update MotionDuration, todoSave).

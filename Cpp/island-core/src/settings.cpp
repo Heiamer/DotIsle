@@ -2,6 +2,8 @@
 #include "pipe_framing.h"
 #include "pipe_security_win32.h"
 #include "settings_merge.h"
+#include "single_instance_core.h"
+#include "utf8_util.h"
 #include "host.h"
 #include "media.h"
 #include "model.h"
@@ -103,11 +105,15 @@ static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server,
     setBit(21, server.rendererLoaded.load(std::memory_order_relaxed));
     setBit(22, server.residentIdle.load(std::memory_order_relaxed));
 
-    key.compactTargetBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactTarget.load(std::memory_order_relaxed)));
-    key.compactWidthBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactWidth.load(std::memory_order_relaxed)));
+    const bool measuredCompact = activity &&
+        ipc_cache::usesMeasuredCompactWidth(activity->card == Card::music, static_cast<bool>(live), activity->autoCompact);
+    if (measuredCompact) {
+        key.compactTargetBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactTarget.load(std::memory_order_relaxed)));
+        key.compactWidthBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactWidth.load(std::memory_order_relaxed)));
+    }
     key.fullscreenTriggerWindow = server.fullscreenTriggerWindow.load(std::memory_order_relaxed);
     key.fullscreenTriggerMonitor = server.fullscreenTriggerMonitor.load(std::memory_order_relaxed);
-    key.demoSecondsBits = static_cast<uint64_t>(server.seconds.load(std::memory_order_relaxed));
+    key.demoSecondsBits = live ? 0 : static_cast<uint64_t>(server.seconds.load(std::memory_order_relaxed));
     key.locks = static_cast<int32_t>(server.locks.load(std::memory_order_relaxed));
     key.tier = static_cast<uint32_t>(server.tier.load(std::memory_order_relaxed));
     key.flagsBitmask = flags;
@@ -413,7 +419,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     if (!ready.value) winrt::throw_last_error();
     Model model(server,window);
     ipc_cache::ResponseCache<ipc_cache::StateResponseKey> stateCache;
-    HANDLE events[]{server.stop.value,ready.value,server.inputReady.value};
+    HANDLE events[]{server.stop.value,ready.value,server.inputReady.value,server.activateEvent.value};
     auto io = [&](auto operation, DWORD timeout, DWORD& bytes) {
         OVERLAPPED async{};
         async.hEvent = ready.value;
@@ -424,13 +430,17 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             while (true) {
                 auto now = GetTickCount64();
                 auto interval = timeout==INFINITE ? model.delay() : static_cast<DWORD>(std::min<ULONGLONG>(model.delay(),end>now ? end-now : 0));
-                auto result = MsgWaitForMultipleObjectsEx(3,events,interval,QS_HOTKEY,MWMO_INPUTAVAILABLE);
+                auto result = MsgWaitForMultipleObjectsEx(4,events,interval,QS_HOTKEY,MWMO_INPUTAVAILABLE);
                 if (result==WAIT_OBJECT_0+1) break;
-                if (result==WAIT_TIMEOUT || result==WAIT_OBJECT_0+2 || result==WAIT_OBJECT_0+3) {
+                if (result==WAIT_TIMEOUT || result==WAIT_OBJECT_0+2 || result==WAIT_OBJECT_0+3 || result==WAIT_OBJECT_0+4) {
                     try {
                         model.tick();
                         if (result==WAIT_OBJECT_0+2) model.input();
-                        if (result==WAIT_OBJECT_0+3) model.hotkey();
+                        if (result==WAIT_OBJECT_0+3) {
+                            model.activateFromSecondInstance();
+                            if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
+                        }
+                        if (result==WAIT_OBJECT_0+4) model.hotkey();
                     } catch (...) {
                         CancelIoEx(pipe.value,&async);
                         GetOverlappedResult(pipe.value,&async,&bytes,TRUE);
@@ -541,6 +551,10 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             try {
                 model.tick();
                 if (WaitForSingleObject(server.inputReady.value,0)==WAIT_OBJECT_0) model.input();
+                if (server.activateEvent.value && WaitForSingleObject(server.activateEvent.value,0)==WAIT_OBJECT_0) {
+                    model.activateFromSecondInstance();
+                    if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
+                }
                 model.hotkey();
                 response = reply(server,model,stateCache,frameReader.line(),exitRequested);
             }
@@ -600,6 +614,43 @@ static DWORD parseWaitPidArg() {
     return 0;
 }
 
+static bool signalExistingInstancePipeFallback(const std::wstring& pipeName) {
+    const std::wstring pipePath = L"\\\\.\\pipe\\" + pipeName;
+    if (!WaitNamedPipeW(pipePath.c_str(), 1200)) return false;
+    Handle client(CreateFileW(pipePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+    if (client.value == INVALID_HANDLE_VALUE) return false;
+    static constexpr std::string_view kPayload = "{\"command\":\"settings\"}\n";
+    DWORD written = 0;
+    if (!WriteFile(client.value, kPayload.data(), static_cast<DWORD>(kPayload.size()), &written, nullptr) ||
+        written != kPayload.size()) {
+        return false;
+    }
+    char resp[512]{};
+    DWORD readBytes = 0;
+    return ReadFile(client.value, resp, sizeof(resp), &readBytes, nullptr) != FALSE && readBytes > 0;
+}
+
+static bool activateRunningInstance(const std::wstring& pipeName) {
+    const std::string pipeUtf8 = utf8::wideToUtf8(pipeName);
+    const std::wstring activateName = utf8::utf8ToWide(single_instance::buildActivateEventName(pipeUtf8));
+    const std::wstring ackName = utf8::utf8ToWide(single_instance::buildActivateAckEventName(pipeUtf8));
+
+    single_instance::DuplicateOps ops{};
+    ops.signalNamedEventAndAwait = [&]() -> bool {
+        Handle ack(CreateEventW(nullptr, TRUE, FALSE, ackName.c_str()));
+        if (ack.value) ResetEvent(ack.value);
+        Handle evt(OpenEventW(EVENT_MODIFY_STATE, FALSE, activateName.c_str()));
+        if (!evt.value) return false;
+        if (!SetEvent(evt.value)) return false;
+        if (!ack.value) return true;
+        return WaitForSingleObject(ack.value, 1500) == WAIT_OBJECT_0;
+    };
+    ops.signalPipeFallback = [&]() -> bool {
+        return signalExistingInstancePipeFallback(pipeName);
+    };
+    return single_instance::resolveDuplicateInstance(true, ops) == single_instance::DuplicateAction::ActivatedExisting;
+}
+
 bool Settings::start(HWND window, bool standalone) {
     name = environment(L"LYRICISLAND_TEST_PIPE");
     if (name.empty()) name = standalone ? L"LyricIsland.Settings.test.cpp." + std::to_wstring(GetCurrentProcessId()) : L"LyricIsland.Native.Settings.v1";
@@ -621,6 +672,13 @@ bool Settings::start(HWND window, bool standalone) {
             break;
         }
         if (h) CloseHandle(h);
+        if (lastErr == ERROR_ALREADY_EXISTS && attempt + 1 >= maxAttempts) {
+            // 检测到已有实例运行：通过命名事件/IPC 唤醒激活已有实例并静默退出，替代弹出通用报错框
+            if (activateRunningInstance(name)) {
+                return false;
+            }
+            throw HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+        }
         if (lastErr != ERROR_ALREADY_EXISTS || attempt + 1 >= maxAttempts) {
             throw HRESULT_FROM_WIN32(lastErr ? lastErr : ERROR_ALREADY_EXISTS);
         }
@@ -640,10 +698,15 @@ bool Settings::start(HWND window, bool standalone) {
         live.store(std::make_shared<Playback>());
         media = std::make_shared<Media>();
     }
+    const std::string pipeUtf8 = utf8::wideToUtf8(name);
+    const std::wstring activateName = utf8::utf8ToWide(single_instance::buildActivateEventName(pipeUtf8));
+    const std::wstring ackName = utf8::utf8ToWide(single_instance::buildActivateAckEventName(pipeUtf8));
     wake.value = CreateEventW(nullptr,FALSE,FALSE,(L"Local\\DotIsle.SettingsWake."+name).c_str());
     stop.value = CreateEventW(nullptr,TRUE,FALSE,nullptr);
     inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    if (!wake.value || !stop.value || !inputReady.value) throw E_FAIL;
+    activateEvent.value = CreateEventW(nullptr,FALSE,FALSE,activateName.c_str());
+    activateAckEvent.value = CreateEventW(nullptr,TRUE,FALSE,ackName.c_str());
+    if (!wake.value || !stop.value || !inputReady.value || !activateEvent.value || !activateAckEvent.value) throw E_FAIL;
     std::promise<void> started;
     auto future = started.get_future();
     worker = std::jthread([this,window,started=std::move(started)]() mutable {

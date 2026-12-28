@@ -88,4 +88,22 @@ uint32_t computeOsdPollIntervalMs(
         : kOsdIdlePollMs;
 }
 
+bool shouldTakeAgentProcessSnapshot(
+    uint64_t nowMs,
+    uint64_t lastSnapshotMs,
+    bool foregroundChanged,
+    bool standby) noexcept {
+    if (standby) {
+        return false;
+    }
+    if (lastSnapshotMs == 0 || nowMs < lastSnapshotMs) {
+        return true;
+    }
+    const uint64_t elapsed = nowMs - lastSnapshotMs;
+    if (foregroundChanged && elapsed >= kAgentSnapshotMinCooldownMs) {
+        return true;
+    }
+    return elapsed >= kAgentSnapshotActiveIntervalMs;
+}
+
 } // namespace island::telemetry

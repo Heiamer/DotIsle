@@ -19,6 +19,7 @@ type cityPromptState struct {
 // Background widget startup must not ask for input until the center is shown.
 func (a *App) BeginCenterVisit() {
 	a.centerVisible = true
+	a.mailPollGate.SetVisible(true)
 	if a.tutorialRequired {
 		a.forceGestureTutorial()
 	}
@@ -31,6 +32,7 @@ func (a *App) BeginCenterVisit() {
 
 func (a *App) EndCenterVisit() {
 	a.centerVisible = false
+	a.mailPollGate.SetVisible(false)
 	a.nativeIslandPreview60.reset()
 	a.musicStage.native.reset()
 	a.musicStage.start = time.Time{}

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from datetime import date, timedelta
 import json
 import statistics
@@ -36,6 +37,112 @@ from e2e_harness import (
 )
 
 configure_utf8_io()
+
+
+def _async_workers_caught_up(diag: dict[str, Any]) -> bool:
+    """判断后台异步遥测、电池与封面写入队列是否均已完成当前已派发任务。"""
+    telemetry_dispatched = int(diag.get("telemetryAsyncDispatches", 0))
+    telemetry_completed = int(diag.get("telemetryCompletedSamples", 0))
+    battery_dispatched = int(diag.get("batteryAsyncDispatches", 0))
+    battery_completed = int(diag.get("batteryCompletedSamples", 0))
+    cover_dispatched = int(diag.get("coverAsyncWrites", 0))
+    cover_completed = int(diag.get("coverCompletedWrites", 0))
+    return (
+        telemetry_completed >= telemetry_dispatched
+        and battery_completed >= battery_dispatched
+        and cover_completed >= cover_dispatched
+    )
+
+
+def wait_for_async_telemetry_settled(
+    client: Any,
+    *,
+    timeout_s: float = 10.0,
+    poll_interval_s: float = 0.05,
+    required_stable_polls: int = 2,
+    request_timeout_s: float = 5.0,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+    """轮询等待首次后台异步遥测完成且顶层状态快照缓存落稳。
+
+    就绪条件（必须同时满足）：
+    1. telemetry / battery / cover 后台异步队列已完成所有已派发任务（completed >= dispatched）；
+    2. 连续 `required_stable_polls` 次 `state` + `perfDiagnostics` 采样期间：
+       `modelRevision` 保持不变，且 `snapshotFullHits` 严格递增（确认快照响应缓存已预热并命中）。
+    """
+    if timeout_s <= 0:
+        raise ValueError("timeout_s 必须大于 0")
+    if required_stable_polls < 1:
+        raise ValueError("required_stable_polls 必须 >= 1")
+
+    start_t = monotonic()
+    deadline = start_t + timeout_s
+    polls = 0
+    stable_polls = 0
+    prev_rev: int | None = None
+    prev_hits: int | None = None
+    last_diag: dict[str, Any] = {}
+
+    while True:
+        polls += 1
+        st = client.request("state", None, timeout_s=request_timeout_s)
+        if not st.get("success"):
+            raise RuntimeError(f"等待异步遥测落稳期间 state 查询失败: {st}")
+
+        diag = client.request("perfDiagnostics", None, timeout_s=request_timeout_s)
+        if not diag.get("success"):
+            raise RuntimeError(f"等待异步遥测落稳期间 perfDiagnostics 查询失败: {diag}")
+
+        last_diag = diag
+        cur_rev = int(diag.get("modelRevision", -1))
+        cur_hits = int(diag.get("snapshotFullHits", 0))
+        caught_up = _async_workers_caught_up(diag)
+
+        if caught_up and prev_rev is not None and prev_hits is not None and cur_rev == prev_rev and cur_hits > prev_hits:
+            stable_polls += 1
+        else:
+            stable_polls = 0
+
+        prev_rev = cur_rev
+        prev_hits = cur_hits
+
+        elapsed_s = max(0.0, monotonic() - start_t)
+        if stable_polls >= required_stable_polls:
+            return (
+                True,
+                last_diag,
+                {
+                    "elapsed_s": elapsed_s,
+                    "polls": polls,
+                    "stable_polls": stable_polls,
+                    "reason": "settled",
+                },
+            )
+
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            reason = (
+                f"timeout after {elapsed_s:.3f}s (limit={timeout_s:.2f}s): "
+                f"telemetry={last_diag.get('telemetryCompletedSamples', 0)}/{last_diag.get('telemetryAsyncDispatches', 0)}, "
+                f"battery={last_diag.get('batteryCompletedSamples', 0)}/{last_diag.get('batteryAsyncDispatches', 0)}, "
+                f"cover={last_diag.get('coverCompletedWrites', 0)}/{last_diag.get('coverAsyncWrites', 0)}, "
+                f"modelRevision={last_diag.get('modelRevision')}, "
+                f"snapshotFullHits={last_diag.get('snapshotFullHits')}, "
+                f"stable_polls={stable_polls}/{required_stable_polls}"
+            )
+            return (
+                False,
+                last_diag,
+                {
+                    "elapsed_s": elapsed_s,
+                    "polls": polls,
+                    "stable_polls": stable_polls,
+                    "reason": reason,
+                },
+            )
+
+        sleep_fn(min(poll_interval_s, remaining))
 
 
 def run_verification(runtime_dir: Path) -> dict[str, Any]:
@@ -77,10 +184,14 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
             first_state = client.request("state", None, timeout_s=5.0)
             record("first_state_ok", bool(first_state.get("success")), "initial state succeeded")
 
-            # 等待首次后台异步遥测完成并落稳，再做连续未变更缓存命中测试
-            time.sleep(0.55)
-            _ = client.request("state", None, timeout_s=5.0)
-            diag_before = client.request("perfDiagnostics", None, timeout_s=5.0)
+            # 轮询等待首次后台异步遥测完成且顶层状态快照缓存落稳（严禁固定休眠）
+            settled, diag_before, settle_meta = wait_for_async_telemetry_settled(client)
+            record(
+                "async_telemetry_settled",
+                settled,
+                f"elapsed_s={settle_meta['elapsed_s']:.3f}, polls={settle_meta['polls']}, "
+                f"stable_polls={settle_meta['stable_polls']}, reason={settle_meta['reason']}, before={diag_before}",
+            )
             record("perf_diagnostics_available", bool(diag_before.get("success")), f"before={diag_before}")
 
             hits_before = int(diag_before.get("snapshotFullHits", 0))

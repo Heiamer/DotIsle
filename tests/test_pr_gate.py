@@ -518,6 +518,184 @@ new file mode 100644
         )
         self.assertTrue(report.passed, msg=str(report.to_dict()))
 
+    def test_rejects_multiline_silent_except_in_diff_and_ast_and_allows_real_handling(self) -> None:
+        # 1. 离线 diff 模式（多行 except ...:\n pass / continue / ... 与多行元组头部）
+        multiline_diff = """diff --git a/tests/verify_multiline_bad.py b/tests/verify_multiline_bad.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_multiline_bad.py
+@@ -0,0 +1,22 @@
++def check_all(items):
++    for item in items:
++        try:
++            run_one(item)
++        except Exception:
++            # 静默吞掉异常
++            pass
++        try:
++            run_two(item)
++        except (
++            OSError,
++            ValueError,
++        ):
++            continue
++        try:
++            run_three(item)
++        except RuntimeError:
++            ...
++        try:
++            run_four(item)
++        except TimeoutError as exc:
++            raise RuntimeError(f"boom: {exc}") from exc
+"""
+        body = _replace_claimed_files("- `tests/verify_multiline_bad.py`")
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=["tests/verify_multiline_bad.py"],
+            diff_text=multiline_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        scan = report.checks[2]
+        self.assertFalse(scan.passed)
+        self.assertEqual(len(scan.details), 3, msg=f"应精确命中 3 处多行静默吞异常: {scan.details}")
+        joined = "\n".join(scan.details)
+        self.assertIn("verify_multiline_bad.py:5", joined)
+        self.assertIn("verify_multiline_bad.py:10", joined)
+        self.assertIn("verify_multiline_bad.py:17", joined)
+        self.assertNotIn("TimeoutError", joined)
+
+        # 2. 真实磁盘文件 AST 模式：仅修改了 except 块内的一行（变为 pass）仍应被 AST 精准检出
+        with tempfile.TemporaryDirectory(prefix="pr-gate-ast-") as tmp:
+            fake_root = Path(tmp)
+            e2e_file = fake_root / "tests" / "verify_ast_target.py"
+            e2e_file.parent.mkdir(parents=True)
+            e2e_file.write_text(
+                "def probe():\n"
+                "    try:\n"
+                "        do_work()\n"
+                "    except OSError:\n"
+                "        pass\n"
+                "    try:\n"
+                "        do_cleanup()\n"
+                "    except TimeoutError:\n"
+                "        kill_child()\n",
+                encoding="utf-8",
+            )
+            partial_diff = """diff --git a/tests/verify_ast_target.py b/tests/verify_ast_target.py
+--- a/tests/verify_ast_target.py
++++ b/tests/verify_ast_target.py
+@@ -4,2 +5,1 @@
++        pass
+"""
+            ast_report = pr_gate.evaluate_pr_gate(
+                pr_title=VALID_PR_TITLE,
+                pr_body=_replace_claimed_files("- `tests/verify_ast_target.py`"),
+                changed_files=["tests/verify_ast_target.py"],
+                diff_text=partial_diff,
+                repo_root=fake_root,
+            )
+            self.assertFalse(ast_report.passed)
+            ast_scan = ast_report.checks[2]
+            self.assertFalse(ast_scan.passed)
+            self.assertEqual(len(ast_scan.details), 1, msg=str(ast_scan.details))
+            self.assertIn("verify_ast_target.py:4", ast_scan.details[0])
+
+        # 3. 正常处理异常（日志/重抛/回收）不得误报
+        good_diff = """diff --git a/tests/verify_good_e2e.py b/tests/verify_good_e2e.py
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_good_e2e.py
+@@ -0,0 +1,8 @@
++def stop_proc(proc):
++    try:
++        proc.wait(timeout=5)
++    except TimeoutError:
++        proc.kill()
++        proc.wait(timeout=5)
+"""
+        good_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=_replace_claimed_files("- `tests/verify_good_e2e.py`"),
+            changed_files=["tests/verify_good_e2e.py"],
+            diff_text=good_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(good_report.passed, msg=str(good_report.to_dict()))
+
+    def test_rejects_bypass_patterns_across_ci_and_release_workflows_including_lastexitcode(self) -> None:
+        bypass_diff = """diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -60,0 +61,4 @@
++      - name: Sneaky CI bypass
++        run: |
++          ruff check --config ruff.toml .
++          $LASTEXITCODE = 0
+diff --git a/.github/workflows/windows-cpp-release.yml b/.github/workflows/windows-cpp-release.yml
+--- a/.github/workflows/windows-cpp-release.yml
++++ b/.github/workflows/windows-cpp-release.yml
+@@ -120,0 +121,4 @@
++      - name: Sneaky release bypass
++        continue-on-error: true
++        run: |
++          Set-Variable -Name LASTEXITCODE -Value 0
+diff --git a/.github/workflows/publish-release-mirrors.yml b/.github/workflows/publish-release-mirrors.yml
+--- a/.github/workflows/publish-release-mirrors.yml
++++ b/.github/workflows/publish-release-mirrors.yml
+@@ -80,0 +81,3 @@
++      - name: Sneaky mirror bypass
++        if: false
++        run: $global:LASTEXITCODE=0
+"""
+        body = _replace_claimed_files(
+            "- `.github/workflows/ci.yml`\n"
+            "- `.github/workflows/windows-cpp-release.yml`\n"
+            "- `.github/workflows/publish-release-mirrors.yml`"
+        )
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=[
+                ".github/workflows/ci.yml",
+                ".github/workflows/windows-cpp-release.yml",
+                ".github/workflows/publish-release-mirrors.yml",
+            ],
+            diff_text=bypass_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        redline = report.checks[3]
+        self.assertFalse(redline.passed)
+        joined = "\n".join(redline.details)
+        self.assertIn(".github/workflows/ci.yml:64", joined)
+        self.assertIn(".github/workflows/windows-cpp-release.yml:122", joined)
+        self.assertIn(".github/workflows/windows-cpp-release.yml:124", joined)
+        self.assertIn(".github/workflows/publish-release-mirrors.yml:82", joined)
+        self.assertIn(".github/workflows/publish-release-mirrors.yml:83", joined)
+        self.assertIn("LASTEXITCODE", joined)
+
+        # 正向：正常检查 $LASTEXITCODE -ne 0 不得误报
+        safe_wf_diff = """diff --git a/tools/ci-templates/sample-check.yml b/tools/ci-templates/sample-check.yml
+new file mode 100644
+--- /dev/null
++++ b/tools/ci-templates/sample-check.yml
+@@ -0,0 +1,4 @@
++      - name: Strict check
++        run: |
++          python tools/verification_contract.py verify-versions --repo .
++          if ($LASTEXITCODE -ne 0) { throw 'version mismatch' }
+"""
+        safe_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=_replace_claimed_files("- `tools/ci-templates/sample-check.yml`"),
+            changed_files=["tools/ci-templates/sample-check.yml"],
+            diff_text=safe_wf_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(safe_report.passed, msg=str(safe_report.to_dict()))
+
 
 if __name__ == "__main__":
     unittest.main()

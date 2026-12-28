@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -149,11 +150,36 @@ struct FontCache {
         latinFaces[w] = tf;
         return tf;
     }
+    void reset() noexcept {
+        std::lock_guard lk(mu);
+        serifFaces.clear();
+        cjkFaces.clear();
+        latinFaces.clear();
+        mgr.reset();
+        initialized = false;
+    }
 };
 
+// 使用不朽堆单例避免进程退出期 atexit / DllMain(DLL_PROCESS_DETACH) 在 COM 反初始化后析构 DirectWrite COM 对象；
+// 正常退出时由宿主在 OleUninitialize() 之前通过 shutdownFontCache() 主动释放。
+std::atomic<FontCache*>& fontCacheSlot() noexcept {
+    static std::atomic<FontCache*> slot{nullptr};
+    return slot;
+}
+
 FontCache& fontCache() {
-    static FontCache cache;
-    return cache;
+    auto& slot = fontCacheSlot();
+    FontCache* ptr = slot.load(std::memory_order_acquire);
+    if (!ptr) {
+        static std::mutex initMu;
+        std::lock_guard lk(initMu);
+        ptr = slot.load(std::memory_order_relaxed);
+        if (!ptr) {
+            ptr = new FontCache();
+            slot.store(ptr, std::memory_order_release);
+        }
+    }
+    return *ptr;
 }
 
 bool hasNonAscii(std::string_view s) noexcept {
@@ -455,10 +481,11 @@ struct YgTreeHolder {
         if (node.kind == UiNode::Kind::Text) {
             YGNodeSetMeasureFunc(yg, &measureTextNode);
         }
+        size_t insertIdx = 0;
         for (size_t i = 0; i < node.children.size(); ++i) {
             if (!node.children[i]) continue;
             YGNodeRef childYg = build(*node.children[i]);
-            YGNodeInsertChild(yg, childYg, i);
+            YGNodeInsertChild(yg, childYg, insertIdx++);
         }
         return yg;
     }
@@ -903,6 +930,12 @@ bool renderWidgetTreeToBgra(
     paintNodeRecursive(canvas, ygRoot, *root, 0.f, 0.f, outHits);
     canvas.restore();
     return true;
+}
+
+void shutdownFontCache() noexcept {
+    if (FontCache* ptr = fontCacheSlot().load(std::memory_order_acquire)) {
+        ptr->reset();
+    }
 }
 
 } // namespace island::skia_ui
