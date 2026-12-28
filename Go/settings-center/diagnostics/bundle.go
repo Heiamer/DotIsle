@@ -3,12 +3,13 @@ package diagnostics
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -59,11 +60,14 @@ func CollectCrashDumpMetadata(dataDir string, limit int) []CrashDumpInfo {
 			Path:       RedactText(full, 512),
 		})
 	}
-	sort.Slice(dumps, func(i, j int) bool {
-		if !dumps[i].ModifiedAt.Equal(dumps[j].ModifiedAt) {
-			return dumps[i].ModifiedAt.After(dumps[j].ModifiedAt)
+	slices.SortFunc(dumps, func(a, b CrashDumpInfo) int {
+		if !a.ModifiedAt.Equal(b.ModifiedAt) {
+			if a.ModifiedAt.After(b.ModifiedAt) {
+				return -1
+			}
+			return 1
 		}
-		return dumps[i].Name > dumps[j].Name
+		return cmp.Compare(b.Name, a.Name)
 	})
 	if len(dumps) > limit {
 		dumps = dumps[:limit]
