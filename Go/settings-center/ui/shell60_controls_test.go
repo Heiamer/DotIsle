@@ -277,8 +277,8 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 	assertNoView60Panic(t, beforePanics)
 
 	for _, label := range []string{"音乐与歌词", "专注与喝水提醒"} {
-		if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
-			t.Errorf("view60 PageIsland60 must not expose placebo toggle button %q", label)
+		if _, ok := tt.AccessByRole(ui.RoleSwitch, label); ok {
+			t.Errorf("view60 PageIsland60 must not expose placebo toggle switch %q", label)
 		}
 		if _, ok := tt.AccessByRole(ui.RoleButton, "拖动调整"+label+"顺序"); !ok {
 			t.Errorf("view60 PageIsland60 missing drag handle for core module %q", label)
@@ -290,7 +290,7 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 
 	var devToggle ui.AccessInfo
 	for _, label := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控（可选扩展）"} {
-		info, ok := tt.AccessByRole(ui.RoleButton, label)
+		info, ok := tt.AccessByRole(ui.RoleSwitch, label)
 		if !ok {
 			t.Errorf("view60 PageIsland60 missing native-backed module toggle %q", label)
 			continue
@@ -731,14 +731,14 @@ func TestIslandModules60NativeToggleMapping(t *testing.T) {
 
 	// Native-backed modules must render working toggles.
 	for _, label := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控（可选扩展）"} {
-		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
+		if _, ok := tt.AccessByRole(ui.RoleSwitch, label); !ok {
 			t.Errorf("missing native-backed module toggle %q", label)
 		}
 	}
 	// Core modules (music, focus) must not render placebo toggles, while retaining drag handles and status badge.
 	for _, label := range []string{"音乐与歌词", "专注与喝水提醒"} {
-		if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
-			t.Errorf("core module %q must not expose placebo toggle button", label)
+		if _, ok := tt.AccessByRole(ui.RoleSwitch, label); ok {
+			t.Errorf("core module %q must not expose placebo toggle switch", label)
 		}
 		if _, ok := tt.AccessByRole(ui.RoleButton, "拖动调整"+label+"顺序"); !ok {
 			t.Errorf("core module %q missing drag handle for IslandModuleOrder", label)

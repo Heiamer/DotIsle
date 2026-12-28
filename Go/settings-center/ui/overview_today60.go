@@ -113,7 +113,7 @@ func (a *App) todosCard60(t *tokens60, x, y, w, h float32) {
 // todoInput60 is the one-line field that adds a todo on Enter.
 func todoInput60(t *tokens60, x, y, w, h float32, label, hint string, draft *string, submit func()) {
 	field := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60),
-		s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))
+		s.Background(Col(t.surface)), s.BorderWidth(1), controlBorder60(t))
 	field.Children(func() {
 		icon60("add", 10, (h-17)/2, 15, t.muted).IgnoreInput(true)
 		text := ui.NewSignal(*draft)
@@ -127,7 +127,7 @@ func todoInput60(t *tokens60, x, y, w, h float32, label, hint string, draft *str
 				submit()
 				return true
 			}).
-			Style(s.Position(s.Absolute), s.Left(32), s.Top((h-20)/2), s.Width(w-44), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
+			Style(s.Position(s.Absolute), s.Left(32), s.Top((h-22)/2), s.Width(w-44), s.Height(22), s.FixedLineHeight(scaledLineHeight60(13)), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
 			Label(label)
 	})
 }

@@ -36,8 +36,9 @@ func MixCol(a, b uint32, t float64) style.Color {
 	return Col(mix(a, b, t))
 }
 
-// The fixed line box keeps the original page measurements stable.
-func LineHeight(size float32) float32 { return size * 1.35 }
+// The line box follows system text scaling (WCAG 1.4.4 / 1.4.12) while keeping
+// the default 1.0x layout measurements stable.
+func LineHeight(size float32) float32 { return size * 1.35 * textScale60() }
 
 // textLine uses the embedded Noto Sans SC family for Latin and Chinese content.
 func textLine(text string, size float32, rgb uint32, bold bool) ui.Element {
@@ -75,7 +76,7 @@ func CenteredText(text string, x, y, w, h, size float32, rgb uint32, bold bool) 
 	e.Children(func() {
 		// TODO(mygo 1.0): .Font(textFamily(text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .TextColor(Col(rgb)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		line := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(size*1.18), style.TextColor(Col(rgb)), style.SingleLine(true))
+		line := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(scaledLineHeight60(size)), style.TextColor(Col(rgb)), style.SingleLine(true))
 		if bold {
 			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 			line.Style(style.FontWeight(500))
@@ -438,7 +439,7 @@ func sliderControl(p *Palette, label string, x, y, w, h float32, committed float
 			}
 		}
 		knob := ui.SliderBase(st.fracSig, 0, 1).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h)).
-			Label(label).FocusRing(false)
+			Label(label)
 		knob.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
 			case ui.PointerPress:

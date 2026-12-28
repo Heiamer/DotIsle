@@ -28,7 +28,7 @@ func (a *App) deckMusicCard(p *Palette, w, h float32) {
 	if bmp := a.coverBitmap(); bmp != nil {
 		// TODO(mygo 1.0): .Left(inset + (column-coverSize)/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Image(bmp).
-			Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(inset+(column-coverSize)/2), style.Top(64), style.Width(coverSize), style.Height(coverSize), style.Radius(15))
+			Fit(ui.Cover).Label("首页当前播放专辑封面").Style(style.Position(style.Absolute), style.Left(inset+(column-coverSize)/2), style.Top(64), style.Width(coverSize), style.Height(coverSize), style.Radius(15))
 	} else {
 		// TODO(mygo 1.0): .Left(inset + (column-coverSize)/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})

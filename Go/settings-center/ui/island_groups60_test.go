@@ -9,6 +9,12 @@ import (
 func islandClick60(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 	t.Helper()
 	node, ok := tt.AccessByRole(ui.RoleButton, name)
+	if !ok {
+		node, ok = tt.AccessByRole(ui.RoleTab, name)
+	}
+	if !ok {
+		node, ok = tt.AccessByRole(ui.RoleSwitch, name)
+	}
 	b := node.Bounds
 	if !ok || b.W <= 0 || b.H <= 0 || b.Y < couiDesktopTopH || b.Y+b.H > WindowH60-14 {
 		t.Fatalf("%q not in visible content: %+v, got %v", name, b, tt.Texts())

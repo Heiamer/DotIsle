@@ -25,8 +25,12 @@ func (a *App) islandAsideW60(w float32) float32 {
 func (a *App) islandAside60(t *tokens60, x, y, w float32) {
 	a.ensureIslandDraft60()
 	const stageH float32 = 252
-	a.islandPreviewCard60(t, x, y, w, stageH)
-	a.islandGuide20(t, x, y+stageH+themes.CardGap60, w)
+	ui.Box().Key("island-aside-landmark").Role(ui.RoleComplementary).Label("灵动岛实时预览与引导").
+		Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(stageH+themes.CardGap60+260)).
+		Children(func() {
+			a.islandPreviewCard60(t, 0, 0, w, stageH)
+			a.islandGuide20(t, 0, stageH+themes.CardGap60, w)
+		})
 }
 
 // island20Page is the settings column, with the preview above it when there is
@@ -84,10 +88,8 @@ func (a *App) renderPresetCard20(t *tokens60, x, y, w, h float32, key, title, ba
 	btn.Style(style.Background(Col(t.surface)))
 	if active {
 		btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.blue)), style.Background(activeFill60(t)))
-	} else if t.highContrast {
-		btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)), style.Hover(style.Of(style.BorderWidth(1), style.BorderColor(Col(t.blue)))))
 	} else {
-		btn.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Hover(style.Of(style.BorderWidth(1), style.BorderColor(Col(t.blue)))))
+		btn.Style(style.BorderWidth(1), controlBorder60(t), style.Hover(style.Of(style.BorderWidth(1), style.BorderColor(Col(t.blue)))))
 	}
 	btn.OnClick(wrapClick(func() {
 		a.applyScenePreset20(key)

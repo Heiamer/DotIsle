@@ -87,6 +87,30 @@ func (a *App) motionCurveEditor(p *Palette, x, y, w float32) float32 {
 	for i := 0; i < 2; i++ {
 		index := i
 		handle := ui.ButtonBase().Key(fmt.Sprint("curve-handle-", i)).Style(style.Position(style.Absolute), style.Left(graphX+float32(draft.points[i*2])*graphW-12), style.Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(s.Primary)), style.BorderWidth(5), style.BorderColor(Col(s.Container))).Label(fmt.Sprintf("曲线控制点%d", i+1))
+		handle.OnKey(func(ev ui.KeyEvent) bool {
+			step := 0.05
+			if ev.Mods&ui.Shift != 0 {
+				step = 0.01
+			}
+			before := draft.points
+			switch ev.Key {
+			case ui.KeyLeft:
+				draft.points[index*2] = clamp01(draft.points[index*2] - step)
+			case ui.KeyRight:
+				draft.points[index*2] = clamp01(draft.points[index*2] + step)
+			case ui.KeyUp:
+				draft.points[index*2+1] = clamp01(draft.points[index*2+1] + step)
+			case ui.KeyDown:
+				draft.points[index*2+1] = clamp01(draft.points[index*2+1] - step)
+			default:
+				return false
+			}
+			if draft.points != before {
+				a.pushNative("MotionCurve", draft.points)
+				a.requestRebuild()
+			}
+			return true
+		})
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
 			case ui.PointerPress:
@@ -117,7 +141,7 @@ func (a *App) motionCurveEditor(p *Palette, x, y, w float32) float32 {
 			}
 		})
 	}
-	text := "原版弹簧 · 拖动控制点可切换为自定义曲线"
+	text := "原版弹簧 · 拖动或方向键微调控制点可切换为自定义曲线"
 	if custom {
 		text = fmt.Sprintf("自定义曲线 · %.2f, %.2f, %.2f, %.2f", points[0], points[1], points[2], points[3])
 	}

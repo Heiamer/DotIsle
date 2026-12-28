@@ -206,18 +206,26 @@ func (a *App) StartSignature() {
 // The viewport is built even when the message just expired: MyGo keeps a
 // toast for four seconds, and handing it back to the default look in that
 // last second showed the black block again.
+const toastDisplayDuration = 5000 * time.Millisecond
+
 func (a *App) toastView(p *Palette) {
 	if a.toast == "" {
 		return
 	}
-	if time.Since(a.toastAt) > 3200*time.Millisecond {
+	paused := a.toastHovered || a.toastFocused
+	if !paused && time.Since(a.toastAt) > toastDisplayDuration {
 		a.toast = ""
 		return
 	}
+	t := theme60(p)
 	s := &p.Scheme
 	msg := a.toast
-	// 使用窗口底部居中单条浮动胶囊，彻底避免旧 ToastViewport 堆叠并顶出窗口顶部
-	pillW := min(float32(460), max(float32(160), textWidth60(msg, 13)+36))
+	if c := ui.Current(); c != nil && !a.toastAnnounced.Equal(a.toastAt) {
+		a.toastAnnounced = a.toastAt
+		c.Announce(msg)
+	}
+	// 使用窗口底部居中单条浮动胶囊，支持悬停/聚焦暂停自动关闭，并提供 24×24 可关闭按钮
+	pillW := min(float32(500), max(float32(200), textWidth60(msg, 13)+68))
 	winW := a.shellW60
 	if winW <= 0 {
 		winW = ui.Current().Size().Get().Width
@@ -227,19 +235,53 @@ func (a *App) toastView(p *Palette) {
 	}
 	left := max(float32(16), (winW-pillW)/2)
 	ui.Overlay(func() {
-		ui.Box().Key("dotisle-bottom-toast").IgnoreInput(true).Style(
+		box := ui.Box().Key("dotisle-bottom-toast").Role(ui.RoleStatus).Label(msg).Focusable().Style(
 			style.Position(style.Absolute),
 			style.Left(left),
 			style.Bottom(24),
 			style.Width(pillW),
-			style.Height(38),
-			style.Radius(19),
+			style.Height(40),
+			style.Radius(20),
 			style.Background(Col(s.Container)),
 			style.BorderWidth(1),
-			style.BorderColor(Col(s.OutlineVariant)),
+			controlBorder60(&t),
 			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}),
-		).Children(func() {
-			centered60(msg, 12, 0, pillW-24, 38, 13, s.OnSurface, 500).IgnoreInput(true)
+		)
+		box.OnHover(func(in bool) {
+			a.toastHovered = in
+			if !in && !a.toastFocused && a.toast != "" {
+				a.toastAt = time.Now()
+			}
+		})
+		box.OnFocus(func(in bool) {
+			a.toastFocused = in
+			if !in && !a.toastHovered && a.toast != "" {
+				a.toastAt = time.Now()
+			}
+		})
+		box.Children(func() {
+			centered60(msg, 16, 0, pillW-52, 40, 13, s.OnSurface, 500).IgnoreInput(true)
+			closeBtn := ui.ButtonBase().Key("dotisle-toast-close").Style(
+				style.Position(style.Absolute),
+				style.Left(pillW-32),
+				style.Top(8),
+				style.Width(24),
+				style.Height(24),
+				style.Radius(12),
+				style.Justify(style.Center),
+				style.Align(style.Center),
+				style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(hoverFill60(&t))),
+			).Label("关闭提示").Tooltip("关闭提示")
+			closeBtn.OnClick(func() {
+				a.toast = ""
+				a.toastHovered = false
+				a.toastFocused = false
+				a.requestRebuild()
+			})
+			closeBtn.Children(func() {
+				ui.Icon(Symbol("close")).Style(style.FontSize(12), style.TextColor(Col(t.secondary)))
+			})
 		})
 	})
 }
@@ -249,16 +291,30 @@ func (a *App) pushToast(msg string) {
 	now := time.Now()
 	a.toast = msg
 	a.toastAt = now
+	a.toastHovered = false
+	a.toastFocused = false
 	a.Refresh()
 	if msg != "" && a.Win != nil {
 		go func(at time.Time) {
-			time.Sleep(4200 * time.Millisecond)
-			mygo.RunOnMain(func() {
-				if a.toastAt.Equal(at) {
+			for {
+				time.Sleep(toastDisplayDuration + 200*time.Millisecond)
+				done := false
+				mygo.RunOnMain(func() {
+					if a.toast == "" || !a.toastAt.Equal(at) {
+						done = true
+						return
+					}
+					if a.toastHovered || a.toastFocused {
+						return
+					}
 					a.toast = ""
 					a.Refresh()
+					done = true
+				})
+				if done {
+					return
 				}
-			})
+			}
 		}(now)
 	}
 }

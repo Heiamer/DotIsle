@@ -813,7 +813,7 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 				splitX := cardW * 0.49
 				// 左侧封面 + 歌名 + 进度条 + 播控
 				if bmp := a.coverBitmap(); bmp != nil {
-					ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(18), s.Top(18), s.Width(54), s.Height(54), s.Radius(14),
+					ui.Image(bmp).Fit(ui.Cover).Label("展开态专辑封面").Style(s.Position(s.Absolute), s.Left(18), s.Top(18), s.Width(54), s.Height(54), s.Radius(14),
 						s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.24)))
 				} else {
 					ui.Box().Style(s.Position(s.Absolute), s.Left(18), s.Top(18), s.Width(54), s.Height(54), s.Radius(14),
@@ -884,7 +884,7 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 			lyricLayerPreview60(layers, phase*stageDuration60.Seconds())
 
 			if bmp := a.coverBitmap(); bmp != nil {
-				ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(11), s.Top(9), s.Width(40), s.Height(40), s.Radius(20),
+				ui.Image(bmp).Fit(ui.Cover).Label("紧凑态专辑封面").Style(s.Position(s.Absolute), s.Left(11), s.Top(9), s.Width(40), s.Height(40), s.Radius(20),
 					s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.24)))
 			} else {
 				ui.Box().Style(s.Position(s.Absolute), s.Left(11), s.Top(9), s.Width(40), s.Height(40), s.Radius(20),

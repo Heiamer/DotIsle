@@ -57,6 +57,10 @@ func quotaLogo(dark bool, x, y, size float32, provider string) {
 	}
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if icon := pair[index]; icon != nil {
-		ui.Image(icon).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size)).IgnoreInput(true)
+		name := strings.TrimSpace(provider)
+		if name == "" {
+			name = "自定义服务商"
+		}
+		ui.Image(icon).Fit(ui.Contain).Label(name+" 标志").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size)).IgnoreInput(true)
 	}
 }

@@ -20,7 +20,7 @@ func (a *App) musicCard60(t *tokens60, x, y, w, h float32) {
 	cover := h - 32
 	cx, cy := x+16, y+16
 	if bmp := a.coverBitmap(); bmp != nil {
-		ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cover), s.Height(cover), s.Radius(themes.RadiusInset60))
+		ui.Image(bmp).Fit(ui.Cover).Label("当前播放专辑封面").Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cover), s.Height(cover), s.Radius(themes.RadiusInset60))
 	} else {
 		ui.Box().Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cover), s.Height(cover), s.Radius(themes.RadiusInset60),
 			s.Background(AlphaCol(t.music, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {

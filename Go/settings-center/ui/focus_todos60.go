@@ -189,139 +189,144 @@ func sortTodosByTime60(items []goTodo) {
 
 func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date string, active bool) {
 	done := todoDone(todo, date)
-	row := ui.ButtonBase().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer), ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("待办：" + todo.Title)
-	hoveredSig := ui.NewSignal(false)
-	row.OnHover(func(in bool) { hoveredSig.Set(in) })
+	wrapAttrs := []s.Attr{s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60)}
 	if active {
-		row.Style(s.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha)))
-	} else {
-		row.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
+		wrapAttrs = append(wrapAttrs, s.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha)))
 	}
-	row.OnClick(func() {
-		if !done {
-			a.focusTaskID60 = todo.ID
-			a.todoFilter60 = 0
-			a.focusView60 = 0
+	wrap := ui.Box().Style(wrapAttrs...)
+	hoveredSig := ui.NewSignal(false)
+	wrap.OnHover(func(in bool) { hoveredSig.Set(in) })
+	wrap.Children(func() {
+		a.todoCheck60(t, todo, 6, (h-24)/2, done, active)
+		rowW := max(float32(24), w-32)
+		row := ui.ButtonBase().Style(s.Position(s.Absolute), s.Left(32), s.Top(0), s.Width(rowW), s.Height(h), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer)).Label("待办：" + todo.Title)
+		if !active {
+			row.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
 		}
-	})
-	row.Children(func() {
-		a.todoCheck60(t, todo, 10, (h-16)/2, done, active)
-		ink := t.text
-		weight := 400
-		if done {
-			ink = t.muted
-		} else if active {
-			weight = 500
-		}
-		titleX := float32(36)
-		label60(todo.Title, titleX, (h-18)/2, 13, ink, weight, w-210)
-
-		right := a.todoRowWhen60(todo, date, done, active)
-		now := a.now60()
-		tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
-		tag := ""
-		tagUrgency := 0 // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
-		if !done {
-			if todo.Daily {
-				tag = "每天"
-			} else if todo.Date == "" || todo.Date == date {
-				if todo.Time != "" {
-					tag = "今天 " + todo.Time
-					if due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+todo.Time, time.Local); err == nil {
-						diff := due.Sub(now)
-						if diff < 0 {
-							tagUrgency = 2
-						} else if diff <= 2*time.Hour {
-							tagUrgency = 1
-						}
-					}
-				} else {
-					tag = "今天"
-				}
-			} else if todo.Date < date {
-				tag = "已逾期"
-				tagUrgency = 2
-			} else if todo.Date == tomorrowStr {
-				tag = "明天"
-			} else if len(todo.Date) == 10 {
-				tag = todo.Date[5:]
-			} else {
-				tag = todo.Date
+		row.OnClick(func() {
+			if !done {
+				a.focusTaskID60 = todo.ID
+				a.todoFilter60 = 0
+				a.focusView60 = 0
 			}
-		}
-		hovered := hoveredSig.Peek()
-		actionReserve := float32(12)
-		if hovered {
-			actionReserve = 48
-		}
-		rightEnd := w - actionReserve
-		rightW := float32(0)
-		if done || active {
-			rightW = textWidth60(right, 12) + 8
-			rightInk := t.muted
-			rightBold := false
-			if active && !done {
-				rightInk, rightBold = t.focus, true
-			}
-			rightLabel60(right, rightEnd-rightW, (h-16)/2, rightW, 12, rightInk, rightBold)
-		}
-
-		// §6.3 日期标签统一中性风格（bg.inset + secondary）；仅逾期用 sem.critical，2小时内用 sem.warning
-		if !done && tag != "" && !active {
-			tagColor := t.secondary
-			tagBg := Col(t.inset)
-			switch tagUrgency {
-			case 1:
-				tagColor = t.orange
-				tagBg = AlphaCol(t.orange, t.spec.SemTagBgAlpha())
-			case 2:
-				tagColor = t.red
-				tagBg = AlphaCol(t.red, t.spec.SemTagBgAlpha())
-			}
-			chipW := textWidth60(tag, 12) + 16
-			chipX := rightEnd - chipW
-			if rightW > 0 {
-				chipX = rightEnd - rightW - 10 - chipW
-			}
-			ui.Box().Style(s.Position(s.Absolute), s.Left(chipX), s.Top((h-22)/2), s.Width(chipW), s.Height(22), s.Radius(11), s.Background(tagBg)).IgnoreInput(true)
-			centered60(tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
-		}
-		// 保持子节点数量稳定，仅悬停时展示图钉与跳转箭头
-		pinAlpha := 0.0
-		if hovered {
-			pinAlpha = 0.85
-		}
-		pinColor := AlphaCol(t.secondary, pinAlpha)
-		if active && hovered {
-			pinColor = AlphaCol(t.focus, 1)
-		}
-		ui.Box().Style(s.Position(s.Absolute), s.Left(w-40), s.Top((h-14)/2), s.Width(14), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			if pinAlpha == 0 {
-				return
-			}
-			var pin ui.Path
-			pin.MoveTo(r.X+4, r.Y+2)
-			pin.LineTo(r.X+10, r.Y+2)
-			pin.LineTo(r.X+8.5, r.Y+7)
-			pin.LineTo(r.X+11, r.Y+9)
-			pin.LineTo(r.X+3, r.Y+9)
-			pin.LineTo(r.X+5.5, r.Y+7)
-			pin.Close()
-			pin.MoveTo(r.X+7, r.Y+9)
-			pin.LineTo(r.X+7, r.Y+13.5)
-			pc.StrokePath(&pin, 1.2, pinColor)
 		})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(w-22), s.Top((h-14)/2), s.Width(13), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			if !hovered {
-				return
+		row.Children(func() {
+			ink := t.text
+			weight := 400
+			if done {
+				ink = t.muted
+			} else if active {
+				weight = 500
 			}
-			var path ui.Path
-			path.MoveTo(r.X+1, r.Y+13)
-			path.LineTo(r.X+12, r.Y+1)
-			path.MoveTo(r.X+4, r.Y+1)
-			path.LineTo(r.X+12, r.Y+1)
-			path.LineTo(r.X+12, r.Y+9)
-			pc.StrokePath(&path, 1.2, Col(t.blue))
+			label60(todo.Title, 4, (h-18)/2, 13, ink, weight, max(float32(40), rowW-178))
+
+			right := a.todoRowWhen60(todo, date, done, active)
+			now := a.now60()
+			tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
+			tag := ""
+			tagUrgency := 0 // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
+			if !done {
+				if todo.Daily {
+					tag = "每天"
+				} else if todo.Date == "" || todo.Date == date {
+					if todo.Time != "" {
+						tag = "今天 " + todo.Time
+						if due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+todo.Time, time.Local); err == nil {
+							diff := due.Sub(now)
+							if diff < 0 {
+								tagUrgency = 2
+							} else if diff <= 2*time.Hour {
+								tagUrgency = 1
+							}
+						}
+					} else {
+						tag = "今天"
+					}
+				} else if todo.Date < date {
+					tag = "已逾期"
+					tagUrgency = 2
+				} else if todo.Date == tomorrowStr {
+					tag = "明天"
+				} else if len(todo.Date) == 10 {
+					tag = todo.Date[5:]
+				} else {
+					tag = todo.Date
+				}
+			}
+			hovered := hoveredSig.Peek()
+			actionReserve := float32(12)
+			if hovered {
+				actionReserve = 48
+			}
+			rightEnd := rowW - actionReserve
+			rightW := float32(0)
+			if done || active {
+				rightW = textWidth60(right, 12) + 8
+				rightInk := t.muted
+				rightBold := false
+				if active && !done {
+					rightInk, rightBold = t.focus, true
+				}
+				rightLabel60(right, rightEnd-rightW, (h-16)/2, rightW, 12, rightInk, rightBold)
+			}
+
+			// §6.3 日期标签统一中性风格（bg.inset + secondary）；仅逾期用 sem.critical，2小时内用 sem.warning
+			if !done && tag != "" && !active {
+				tagColor := t.secondary
+				tagBg := Col(t.inset)
+				switch tagUrgency {
+				case 1:
+					tagColor = t.orange
+					tagBg = AlphaCol(t.orange, t.spec.SemTagBgAlpha())
+				case 2:
+					tagColor = t.red
+					tagBg = AlphaCol(t.red, t.spec.SemTagBgAlpha())
+				}
+				chipW := textWidth60(tag, 12) + 16
+				chipX := rightEnd - chipW
+				if rightW > 0 {
+					chipX = rightEnd - rightW - 10 - chipW
+				}
+				ui.Box().Style(s.Position(s.Absolute), s.Left(chipX), s.Top((h-22)/2), s.Width(chipW), s.Height(22), s.Radius(11), s.Background(tagBg)).IgnoreInput(true)
+				centered60(tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
+			}
+			// 保持子节点数量稳定，仅悬停时展示图钉与跳转箭头
+			pinAlpha := 0.0
+			if hovered {
+				pinAlpha = 0.85
+			}
+			pinColor := AlphaCol(t.secondary, pinAlpha)
+			if active && hovered {
+				pinColor = AlphaCol(t.focus, 1)
+			}
+			ui.Box().Style(s.Position(s.Absolute), s.Left(rowW-40), s.Top((h-14)/2), s.Width(14), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+				if pinAlpha == 0 {
+					return
+				}
+				var pin ui.Path
+				pin.MoveTo(r.X+4, r.Y+2)
+				pin.LineTo(r.X+10, r.Y+2)
+				pin.LineTo(r.X+8.5, r.Y+7)
+				pin.LineTo(r.X+11, r.Y+9)
+				pin.LineTo(r.X+3, r.Y+9)
+				pin.LineTo(r.X+5.5, r.Y+7)
+				pin.Close()
+				pin.MoveTo(r.X+7, r.Y+9)
+				pin.LineTo(r.X+7, r.Y+13.5)
+				pc.StrokePath(&pin, 1.2, pinColor)
+			})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(rowW-22), s.Top((h-14)/2), s.Width(13), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+				if !hovered {
+					return
+				}
+				var path ui.Path
+				path.MoveTo(r.X+1, r.Y+13)
+				path.LineTo(r.X+12, r.Y+1)
+				path.MoveTo(r.X+4, r.Y+1)
+				path.LineTo(r.X+12, r.Y+1)
+				path.LineTo(r.X+12, r.Y+9)
+				pc.StrokePath(&path, 1.2, Col(t.blue))
+			})
 		})
 	})
 }

@@ -75,7 +75,7 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 	result, cached := state.previews[key]
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if result.bitmap != nil {
-		ui.Image(result.bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true)
+		ui.Image(result.bitmap).Fit(ui.Contain).Label(widgetKindLabel(kind)+" 桌面组件实时预览").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true)
 	} else {
 		label := "正在加载预览…"
 		if cached {

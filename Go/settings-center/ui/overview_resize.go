@@ -86,6 +86,33 @@ func (a *App) overviewResizeHandle(r overviewRect, canvas float32) {
 	// TODO(mygo 1.0): .Left(x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Top(y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	handle := ui.ButtonBase().Key("resize-"+r.key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(34), style.Height(34), style.Radius(12), style.Cursor(style.CursorResizeNWSE)).Label("调整大小" + overviewName(r.key))
+	handle.OnKey(func(ev ui.KeyEvent) bool {
+		if st.dragging != "" {
+			return false
+		}
+		cols := float32(overviewColumns(canvas))
+		unit := (canvas + 16) / cols
+		minimum := 3*unit - 16
+		nextW, nextH := r.w, r.h
+		switch ev.Key {
+		case ui.KeyLeft:
+			nextW = max(minimum, r.w-unit)
+		case ui.KeyRight:
+			nextW = min(canvas-r.x+st.resizeOrigin, r.w+unit)
+		case ui.KeyUp:
+			nextH = max(overviewCardHeight, r.h-24)
+		case ui.KeyDown:
+			nextH = min(float32(560), r.h+24)
+		default:
+			return false
+		}
+		st.resizing = r.key
+		st.resizeCanvas = canvas
+		st.resizeW, st.resizeH = nextW, nextH
+		a.finishOverviewResize(true)
+		a.requestRebuild()
+		return true
+	})
 	handle.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:

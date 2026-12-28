@@ -9,6 +9,12 @@ import (
 func generalClick60(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
 	n, ok := tt.AccessByRole(ui.RoleButton, name)
+	if !ok {
+		n, ok = tt.AccessByRole(ui.RoleTab, name)
+	}
+	if !ok {
+		n, ok = tt.AccessByRole(ui.RoleSwitch, name)
+	}
 	b := n.Bounds
 	if !ok || n.Disabled || b.W <= 0 || b.H <= 0 || b.Y < 0 || b.Y+b.H > WindowH60-14 {
 		t.Fatalf("missing visible action %q: %+v", name, b)

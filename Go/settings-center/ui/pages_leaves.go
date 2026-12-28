@@ -194,7 +194,7 @@ func leafSettingsSlider(p *Palette, label, key string, x, y, w float32, min, max
 	fracSig := ui.NewSignal(st.frac)
 	ui.Effect(func() { st.frac = fracSig.Get() })
 	knob := ui.SliderBase(fracSig, 0, 1).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(28)).
-		Label(label).FocusRing(false)
+		Label(label)
 	frac := st.frac
 	prev, hadPrev := st.prev, st.hadPrev
 	pressed := st.held
@@ -367,7 +367,7 @@ func (a *App) leafEditRow(p *Palette, x, y, w float32, key, title, detail, butto
 		leafEditOpen[key] = false
 		a.requestRebuild()
 	})
-	input := ti.Style(style.Position(style.Absolute), style.Left(x+24), style.Top(y+16), style.Width(w-184), style.Height(48), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+	input := ti.Style(style.Position(style.Absolute), style.Left(x+24), style.Top(y+16), style.Width(w-184), style.Height(48), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(hint)
 	fieldStyle(&input, p)
 	st.focused = input.Focused()
 	Button(p, "保存"+key, x+w-152, y+18, 128, 44, "保存", "check", true, true, func() {

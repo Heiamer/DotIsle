@@ -117,7 +117,7 @@ func (a *App) dashboardMusic(r overviewRect) {
 	if bmp := a.coverBitmap(); bmp != nil {
 		// TODO(mygo 1.0): .Left(x + 20) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Top(y + 52) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Image(bmp).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+52), style.Width(cover), style.Height(cover), style.Radius(12))
+		ui.Image(bmp).Fit(ui.Cover).Label("当前播放专辑封面").Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+52), style.Width(cover), style.Height(cover), style.Radius(12))
 	} else {
 		coverBg := AlphaCol(0x111827, 0.045)
 		coverBorder := AlphaCol(0x111827, 0.06)

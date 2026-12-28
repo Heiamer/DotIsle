@@ -250,7 +250,7 @@ func (a *App) todoDialogView(w, h float32) {
 				valSig := ui.NewSignal(*valPtr)
 				ui.Effect(func() { *valPtr = valSig.Get() })
 				ti := ui.TextInputBase(valSig).MaxLength(maxs[i])
-				input := ti.Style(style.Position(style.Absolute), style.Left(42), style.Top(fy+26), style.Width(dw-56-28), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+				input := ti.Style(style.Position(style.Absolute), style.Left(42), style.Top(fy+26), style.Width(dw-56-28), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(labels[i])
 
 				if i == 0 {
 					titleInput = ti
@@ -272,7 +272,7 @@ func (a *App) todoDialogView(w, h float32) {
 				todoDialogDraft.daily = !todoDialogDraft.daily
 			})
 			if todoDialogDraft.err != "" {
-				Label(todoDialogDraft.err, 28, dh-104, 12, s.Error, true, dw-56)
+				Label(todoDialogDraft.err, 28, dh-104, 12, s.Error, true, dw-56).Role(ui.RoleAlert).Label(todoDialogDraft.err)
 			}
 			Button(p, "取消待办", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissTodo)
 			Button(p, "保存待办", dw-140, dh-70, 112, 44, "保存", "", false, true, func() {

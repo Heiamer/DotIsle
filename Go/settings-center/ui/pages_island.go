@@ -95,7 +95,7 @@ func (a *App) islandToggles(p *Palette, x, y, w float32, rows []islandToggleRow)
 			ui.Text(row.detail).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+pad), mygostyle.Top(y+29),
 				mygostyle.Width(textW), mygostyle.Font(textFamily60(row.detail)), mygostyle.FontSize(caption.Size),
 				mygostyle.FixedLineHeight(caption.LineHeight), mygostyle.TextColor(Col(t.secondary))).IgnoreInput(true)
-			toggle60(&t, x+w-pad-36, y+(h-24)/2, on, func() { a.pushNative(row.key, !on) }).Label(row.key)
+			toggle60(&t, x+w-pad-36, y+(h-24)/2, on, func() { a.pushNative(row.key, !on) }).Key(row.key).Label(row.title)
 			y += h
 		}
 		return y + themes.CardGap60
@@ -194,7 +194,7 @@ func (a *App) islandColorRow(p *Palette, x, y, w float32, title, key, def string
 		hex = p.Scheme.Primary
 	}
 	label60(title, x+pad, y+(h-19)/2, themes.TypeBodyStrong60.Size, t.text, 500, w-2*pad-buttonW-44)
-	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+w-pad-buttonW-34), mygostyle.Top(y+(h-24)/2), mygostyle.Width(24), mygostyle.Height(24), mygostyle.Radius(themes.RadiusControl60), mygostyle.Background(Col(hex)), mygostyle.BorderWidth(1), hairline60(&t)).IgnoreInput(true)
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+w-pad-buttonW-34), mygostyle.Top(y+(h-24)/2), mygostyle.Width(24), mygostyle.Height(24), mygostyle.Radius(themes.RadiusControl60), mygostyle.Background(Col(hex)), mygostyle.BorderWidth(1), controlBorder60(&t)).IgnoreInput(true)
 	entry := Button(p, key, x+w-pad-buttonW, y+(h-32)/2, buttonW, 32, value, "", true, true, func() {
 		a.openPicker(key, title, hexValue(value), hexValue(def))
 	})

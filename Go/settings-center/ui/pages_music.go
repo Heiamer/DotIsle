@@ -622,7 +622,7 @@ func (a *App) recordDisc(x, y, w, h float32) {
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bmp := a.coverBitmap(); bmp != nil {
 		ui.Image(bmp).
-			Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(15))
+			Fit(ui.Cover).Label("音乐页唱片专辑封面").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(15))
 		return
 	}
 	// TODO(mygo 1.0): .Background(Col(s.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})

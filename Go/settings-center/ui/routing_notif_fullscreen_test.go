@@ -127,9 +127,9 @@ func TestOverviewQuickCardNotificationKeyContract(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
-	btn, ok := tt.AccessByRole(ui.RoleButton, "系统通知上岛")
+	btn, ok := tt.AccessByRole(ui.RoleSwitch, "系统通知上岛")
 	if !ok {
-		t.Fatal("overview quick card missing '系统通知上岛' toggle button")
+		t.Fatal("overview quick card missing '系统通知上岛' toggle switch")
 	}
 	cx := btn.Bounds.X + btn.Bounds.W/2
 	cy := btn.Bounds.Y + btn.Bounds.H/2
@@ -197,8 +197,8 @@ func TestFullscreenSuppressionDecoupledFromMasterSwitch(t *testing.T) {
 	tt := ui.NewTester(a.View, 1280, 900)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleButton, "灵动岛显示"); !ok {
-		t.Fatal("overview quick card missing '灵动岛显示' toggle button")
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, "灵动岛显示"); !ok {
+		t.Fatal("overview quick card missing '灵动岛显示' toggle switch")
 	}
 
 	// When user explicitly disables the island (islandEnabled=false), master switch must be false.

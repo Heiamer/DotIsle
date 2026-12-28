@@ -139,6 +139,22 @@ func (a *App) homePage(x, y, w, viewportH float32) {
 		wasDragged := a.deckGesture(card, count, h)
 		targetSlot := slot
 		dist := d
+		card.OnKey(func(ev ui.KeyEvent) bool {
+			if count < 2 {
+				return false
+			}
+			switch ev.Key {
+			case ui.KeyUp, ui.KeyLeft:
+				a.deckTo(deckSnap(deckTarget)-deckStep, false)
+				a.requestAnimFrame()
+				return true
+			case ui.KeyDown, ui.KeyRight:
+				a.deckTo(deckSnap(deckTarget)+deckStep, false)
+				a.requestAnimFrame()
+				return true
+			}
+			return false
+		})
 		card.OnClick(func() {
 			if !wasDragged() && math.Abs(dist) >= .5 {
 				a.deckTo(float64(targetSlot)*deckStep, false)
@@ -148,6 +164,18 @@ func (a *App) homePage(x, y, w, viewportH float32) {
 		if !hidden {
 			card.Children(func() { a.deckCard(pages[i], cardW, h, d) })
 		}
+	}
+	if count > 1 {
+		btnX := x + cardW - 76
+		btnY := max(float32(12), y-40)
+		IconButton(&a.Palette, "上一张卡片", btnX, btnY, 32, 32, "chevron_up", true, true, func() {
+			a.deckTo(deckSnap(deckTarget)-deckStep, false)
+			a.requestAnimFrame()
+		})
+		IconButton(&a.Palette, "下一张卡片", btnX+40, btnY, 32, 32, "chevron_down", true, true, func() {
+			a.deckTo(deckSnap(deckTarget)+deckStep, false)
+			a.requestAnimFrame()
+		})
 	}
 }
 

@@ -228,7 +228,7 @@ func (a *App) widgetEditorView() {
 				Label(e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
 				valSig := ui.NewSignal(e.value)
 				ui.Effect(func() { e.value = valSig.Get() })
-				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+				ui.TextAreaBase(valSig).MaxLength(e.limit).Label(e.label).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
 			} else if e.field != "" {
 				a.dialogField(p, 28, configTop, 504, e.label, &e.value, e.limit)
 			}
@@ -238,7 +238,7 @@ func (a *App) widgetEditorView() {
 			a.dialogField(p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
 			a.dialogField(p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
 			if e.err != "" {
-				Label(e.err, 28, errorTop, 12, s.Error, false, 504)
+				Label(e.err, 28, errorTop, 12, s.Error, false, 504).Role(ui.RoleAlert)
 			}
 			Button(p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, dismiss)
 			Button(p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })

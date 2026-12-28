@@ -64,7 +64,7 @@ func generalAction60(t *tokens60, x, y, w float32, title, detail, label string, 
 func generalToggle60(t *tokens60, x, y, w float32, title, detail, key string, on, divider bool, action func()) float32 {
 	const pad = themes.CardPad60
 	return SettingRow60(t, x+pad, y, w-2*pad, title, detail, divider, func(right, top, h float32) {
-		toggle60(t, right-40, top+(h-24)/2, on, action).Label(key).AccessSelected(on)
+		toggle60(t, right-40, top+(h-24)/2, on, action).Key(key).Label(title).AccessSelected(on)
 	})
 }
 

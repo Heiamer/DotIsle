@@ -123,7 +123,7 @@ func (a *App) paintBackground(w, h float32) {
 	// TODO(mygo 1.0): .Opacity(float32(bg.Opacity)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	layer := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(rTop), style.Width(w), style.Height(regionH), style.Opacity(float32(bg.Opacity)))
 	layer.Children(func() {
-		ui.Image(bmp).Fit(fitOf(bg.Mode)).Style(style.Width(style.Fill), style.Height(style.Fill))
+		ui.Image(bmp).Fit(fitOf(bg.Mode)).Label("自定义背景图片").Style(style.Width(style.Fill), style.Height(style.Fill))
 		// Brightness dims with black and lifts with white (background.rs). The overlay
 		// must be absolute: a Fill child after the image would be laid out below it,
 		// outside the layer, and the slider would do nothing.

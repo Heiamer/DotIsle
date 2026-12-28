@@ -182,7 +182,7 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 	// 内嵌邮件实时搜索框（按发件人 / 主题过滤）
 	searchY := y + 92
 	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(x+16), s.Top(searchY), s.Width(w-32), s.Height(32),
-		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t))
+		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), controlBorder60(t))
 	searchBox.Children(func() {
 		icon60("search", 10, 8, 15, t.muted).IgnoreInput(true)
 		qSig := ui.NewSignal(m.searchQuery)
@@ -196,7 +196,7 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 			}
 		})
 		ui.TextInputBase(qSig).Placeholder("搜索发件人或邮件主题…").
-			Style(s.Position(s.Absolute), s.Left(30), s.Top(6), s.Width(max(80, w-68)), s.Height(18), s.FixedLineHeight(18),
+			Style(s.Position(s.Absolute), s.Left(30), s.Top(5), s.Width(max(80, w-68)), s.Height(22), s.FixedLineHeight(scaledLineHeight60(12)),
 				s.Font(UIFont), s.FontSize(12), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
 			Label("搜索收件箱")
 	})
@@ -449,10 +449,10 @@ func (a *App) mailComposeCard20(t *tokens60, m *mailState, x, y, w, h float32) f
 	ui.Effect(func() { m.composeTo = toSig.Get() })
 	label60("收件人", x+20, y+66, 12.5, t.secondary, 500, 56)
 	toBox := ui.Box().Style(s.Position(s.Absolute), s.Left(x+76), s.Top(y+60), s.Width(w-96), s.Height(34),
-		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t))
+		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), controlBorder60(t))
 	toBox.Children(func() {
 		ui.TextInputBase(toSig).Placeholder("name@example.com").Disabled(m.sending).
-			Style(s.Position(s.Absolute), s.Left(10), s.Top(7), s.Width(max(80, w-116)), s.Height(18), s.FixedLineHeight(18),
+			Style(s.Position(s.Absolute), s.Left(10), s.Top(6), s.Width(max(80, w-116)), s.Height(22), s.FixedLineHeight(scaledLineHeight60(12.5)),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
 			Label("收件人邮箱")
 	})
@@ -461,10 +461,10 @@ func (a *App) mailComposeCard20(t *tokens60, m *mailState, x, y, w, h float32) f
 	ui.Effect(func() { m.composeSubject = subjSig.Get() })
 	label60("主题", x+20, y+110, 12.5, t.secondary, 500, 56)
 	subjBox := ui.Box().Style(s.Position(s.Absolute), s.Left(x+76), s.Top(y+104), s.Width(w-96), s.Height(34),
-		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t))
+		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), controlBorder60(t))
 	subjBox.Children(func() {
 		ui.TextInputBase(subjSig).Placeholder("请输入邮件主题").Disabled(m.sending).
-			Style(s.Position(s.Absolute), s.Left(10), s.Top(7), s.Width(max(80, w-116)), s.Height(18), s.FixedLineHeight(18),
+			Style(s.Position(s.Absolute), s.Left(10), s.Top(6), s.Width(max(80, w-116)), s.Height(22), s.FixedLineHeight(scaledLineHeight60(12.5)),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
 			Label("邮件主题")
 	})
@@ -936,14 +936,14 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 	})
 	curY += 46
 	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(curY), s.Width(130), s.Height(34), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t)).IgnoreInput(true)
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(curY), s.Width(130), s.Height(34), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), controlBorder60(t)).IgnoreInput(true)
 	sedSig := ui.NewSignal(f.text)
 	_ = ui.TextInputBase(sedSig).
 		OnChange(func() {
 			f.text = sedSig.Peek()
 			a.requestRebuild()
 		}).
-		MaxLength(4).Style(s.Position(s.Absolute), s.Left(x+38), s.Top(curY+8), s.Width(98), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("久坐分钟")
+		MaxLength(4).Style(s.Position(s.Absolute), s.Left(x+38), s.Top(curY+6), s.Width(98), s.Height(22), s.FixedLineHeight(scaledLineHeight60(13)), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("久坐分钟")
 	v, okMin := reminderMinutes(f.text)
 	Button60(t, "保存久坐间隔", x+162, curY, 96, 34, "保存分钟", "", 1, okMin && (available || !a.Connected), func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "minutes": v})

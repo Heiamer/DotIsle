@@ -23,7 +23,7 @@ const (
 // SectionHeader60 renders a unified section heading with optional secondary subtitle
 // and returns the next Y coordinate below the header.
 func SectionHeader60(t *tokens60, title, subtitle string, x, y, w float32) float32 {
-	heading60(title, x, y, themes.TypeSectionTitle60.Size, t.text, w)
+	headingLevel60(title, x, y, themes.TypeSectionTitle60.Size, t.text, w, 2)
 	nextY := y + themes.TypeSectionTitle60.LineHeight + themes.SpaceXS60
 	if subtitle != "" {
 		label60(subtitle, x, nextY, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w)
@@ -36,19 +36,32 @@ func SectionHeader60(t *tokens60, title, subtitle string, x, y, w float32) float
 
 // tabItem60 is an underline tab; the bar sits on the hairline its caller draws.
 func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selected bool, click func()) {
-	item := ui.ButtonBase().Key(key).Label(label).AccessSelected(selected).Style(
+	if h < 28 {
+		h = 28
+	}
+	reduced := t.reducedMotion || ui.Current().Preferences().ReduceMotion
+	item := ui.ButtonBase().Key(key).Role(ui.RoleTab).Label(label).AccessSelected(selected).Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Cursor(s.CursorPointer))
+	if selected {
+		item.Current(ui.CurrentPage)
+	}
 	hovered := ui.NewSignal(false)
 	item.OnHover(func(in bool) { hovered.Set(in) })
 	item.OnClick(wrapClick(click))
 	item.Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(3), s.Width(w), s.Height(h-10), s.Radius(themes.RadiusControl60),
+		bgAttrs := []s.Attr{
+			s.Position(s.Absolute), s.Left(0), s.Top(3), s.Width(w), s.Height(h - 10), s.Radius(themes.RadiusControl60),
 			s.Background(func() s.Color {
 				if hovered.Get() && !selected {
 					return hoverFill60(t)
 				}
 				return s.Transparent
-			}), ui.Animate(&ui.Transition{Animation: ui.Snappy})).IgnoreInput(true)
+			}),
+		}
+		if !reduced {
+			bgAttrs = append(bgAttrs, ui.Animate(&ui.Transition{Animation: ui.Snappy}))
+		}
+		ui.Box().Style(bgAttrs...).IgnoreInput(true)
 		weight, ink := 400, t.secondary
 		if selected {
 			weight, ink = 600, t.blue
@@ -56,7 +69,7 @@ func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selecte
 				s.Position(s.Absolute), s.Left(10), s.Top(h - 2), s.Width(w - 20),
 				s.Height(2), s.Radius(1), s.Background(Col(t.blue)),
 			}
-			if !t.reducedMotion {
+			if !reduced {
 				barAttrs = append(barAttrs, s.Enter(s.Opacity(0), s.Scale(0.4)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
 			}
 			ui.Box().Style(barAttrs...).IgnoreInput(true)
@@ -100,11 +113,14 @@ func ProgressBar60(t *tokens60, x, y, w, h, ratio float32, fillRGB uint32) {
 	).IgnoreInput(true)
 	track.Children(func() {
 		fillW := w * ratio
-		ui.Box().Style(
+		fillAttrs := []s.Attr{
 			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(fillW), s.Height(h),
 			s.Radius(rad), s.Background(Col(fillRGB)),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true}),
-		).IgnoreInput(true)
+		}
+		if !t.reducedMotion && !ui.Current().Preferences().ReduceMotion {
+			fillAttrs = append(fillAttrs, ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true}))
+		}
+		ui.Box().Style(fillAttrs...).IgnoreInput(true)
 	})
 }
 
@@ -149,10 +165,18 @@ func StatusBanner60(t *tokens60, tone themes.StatusTone60, iconName, title, deta
 		s.Radius(themes.RadiusInset60), s.Background(Col(colors.Background)),
 		s.BorderWidth(1), s.BorderColor(Col(colors.Border)),
 	}
-	if !t.reducedMotion {
+	if !t.reducedMotion && !ui.Current().Preferences().ReduceMotion {
 		attrs = append(attrs, s.Enter(s.Opacity(0), s.Y(6)), ui.Animate(&ui.Transition{Animation: ui.Smooth}))
 	}
-	box := ui.Box().Style(attrs...)
+	liveRole := ui.RoleStatus
+	if tone == themes.ToneCritical || tone == themes.ToneWarning {
+		liveRole = ui.RoleAlert
+	}
+	bannerLabel := title
+	if detail != "" {
+		bannerLabel = title + "：" + detail
+	}
+	box := ui.Box().Role(liveRole).Label(bannerLabel).Style(attrs...)
 	box.Children(func() {
 		textX := themes.SpaceLG60
 		if iconName != "" {

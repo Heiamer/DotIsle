@@ -71,7 +71,7 @@ func TestClickAcrossRefresh(t *testing.T) {
 			tt.Frame()
 			r, ok := tt.Find(label)
 			if label == "逐字高亮" {
-				switchNode, found := tt.AccessByRole(ui.RoleButton, label)
+				switchNode, found := tt.AccessByRole(ui.RoleSwitch, label)
 				t.Logf("caption %v switch %v", r, switchNode.Bounds)
 				r, ok = switchNode.Bounds, found
 			}

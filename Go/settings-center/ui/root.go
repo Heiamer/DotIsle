@@ -172,6 +172,9 @@ type App struct {
 	picker          *pickerState
 	toast           string
 	toastAt         time.Time
+	toastHovered    bool
+	toastFocused    bool
+	toastAnnounced  time.Time
 	onCommand       func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
 	onRequest       func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
 	onAsyncRequest  func(name string, value any) (map[string]any, error) // 仅用于单元测试拦截异步 island.Request 调用

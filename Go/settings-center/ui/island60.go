@@ -374,7 +374,7 @@ func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
 		})
 	})
 	if a.Connected && state.frame != nil && state.mode == a.islandPreview60 {
-		ui.Image(state.frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(areaX+6), s.Top(areaY+6), s.Width(areaW-12), s.Height(areaH-12)).IgnoreInput(true)
+		ui.Image(state.frame.Bitmap).Fit(ui.Contain).Label("灵动岛实时外观预览").Style(s.Position(s.Absolute), s.Left(areaX+6), s.Top(areaY+6), s.Width(areaW-12), s.Height(areaH-12)).IgnoreInput(true)
 		return
 	}
 	message := "正在连接灵动岛…"
@@ -450,7 +450,7 @@ func (a *App) requestIslandPreview60() {
 	mode := a.islandPreview60
 	options := map[string]any{"mode": mode, "mini": draft.sizeMode == "mini", "radius": draft.cornerRadius, "gap": draft.topGap, "dual": draft.dualSatellite}
 	key, static := a.islandPreviewCache60(options)
-	if state.key == key && state.frame != nil && static && state.err == "" {
+	if state.key == key && state.frame != nil && (static || c.Preferences().ReduceMotion) && state.err == "" {
 		state.stopTimer()
 		return
 	}
@@ -542,7 +542,7 @@ func slider60(t *tokens60, label string, x, y, w, h float32, value, minV, maxV f
 		fracSig.Set(st.frac)
 	}
 	knob := ui.SliderBase(fracSig, 0, 1).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).
-		Label(label).FocusRing(false)
+		Label(label)
 	knob.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return
@@ -625,7 +625,24 @@ func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
 		modKey := key
 		label := islandModuleLabels60[key]
 		cursor := y + 52 + float32(i)*rowH
-		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(s.Position(s.Absolute), s.Left(x+16), s.Top(cursor+12), s.Width(24), s.Height(36), s.Radius(6), s.Cursor(s.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
+		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(s.Position(s.Absolute), s.Left(x+16), s.Top(cursor+12), s.Width(24), s.Height(36), s.Radius(6), s.Cursor(s.CursorGrab)).Label("拖动调整" + label[0] + "顺序").Tooltip("拖动或按上下方向键调整顺序")
+		handle.OnKey(func(ev ui.KeyEvent) bool {
+			switch ev.Key {
+			case ui.KeyUp:
+				if idx > 0 {
+					a.moveIslandModule60(idx, idx-1)
+					a.requestRebuild()
+					return true
+				}
+			case ui.KeyDown:
+				if idx+1 < len(a.islandDraft.order) {
+					a.moveIslandModule60(idx, idx+1)
+					a.requestRebuild()
+					return true
+				}
+			}
+			return false
+		})
 		var startY float32
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {

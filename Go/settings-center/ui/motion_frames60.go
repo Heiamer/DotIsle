@@ -148,5 +148,5 @@ func (a *App) drawMotionFrame60(w, h float32, backdrop *stageBackdropPair60) {
 		}
 	})
 	pad *= scale
-	ui.Image(frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(cx-pad), s.Top(cy-pad), s.Width(width*scale+2*pad), s.Height(height*scale+2*pad)).IgnoreInput(true)
+	ui.Image(frame.Bitmap).Fit(ui.Contain).Label("动效预演灵动岛原生画面").Style(s.Position(s.Absolute), s.Left(cx-pad), s.Top(cy-pad), s.Width(width*scale+2*pad), s.Height(height*scale+2*pad)).IgnoreInput(true)
 }

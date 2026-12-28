@@ -161,7 +161,7 @@ func (a *App) appFolderEditorFields(p *Palette, e *widgetEditorState, y float32)
 	itemsSig := ui.NewSignal(state.items)
 	ui.Effect(func() { state.items = itemsSig.Get() })
 	ui.TextAreaBase(itemsSig).
-		MaxLength(16*1024+15).Style(style.Position(style.Absolute), style.Left(40), style.Top(y+46), style.Width(480), style.Height(72), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(s.OnSurface)))
+		MaxLength(16*1024+15).Style(style.Position(style.Absolute), style.Left(40), style.Top(y+46), style.Width(480), style.Height(72), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(s.OnSurface))).Label("应用文件夹项目列表")
 
 	items, _ := parseAppFolderEditorItems(state.items)
 	items = items[:min(len(items), 9)]

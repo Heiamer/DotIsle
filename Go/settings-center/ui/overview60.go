@@ -467,58 +467,65 @@ func (a *App) todoRow60(t *tokens60, todo goTodo, x, y, w, h float32, date strin
 			selected = true
 		}
 	}
-	row := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+1), style.Width(w), style.Height(h-2), style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
-		style.Hover(style.Background(hoverFill60(t)))).Label("选择待办：" + todo.Title)
-	row.OnClick(func() {
-		a.focusTaskID60 = todo.ID
-		a.requestRebuild()
-	})
-	row.Children(func() {
-		h := h - 2
-		a.todoCheck60(t, todo, 10, (h-16)/2, done, selected)
-		ink, weight := t.text, 400
-		if done {
-			ink = t.muted
-		} else if selected {
-			weight = 500
-		}
-		when, whenInk := todo.Time, t.muted
-		if when == "" {
-			when = "今日"
-		}
-		if selected && !done {
-			when, whenInk = "当前任务", t.focus
-			if timer, ok := a.currentGoTimer60(); ok && (timer.TodoID == todo.ID || timer.TodoID == "") {
-				when = boolText(timer.Running, "计时中", "已暂停")
+	rowH := h - 2
+	wrap := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+1), style.Width(w), style.Height(rowH), style.Radius(themes.RadiusControl60))
+	wrap.Children(func() {
+		a.todoCheck60(t, todo, 6, (rowH-24)/2, done, selected)
+		row := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(32), style.Top(0), style.Width(max(float32(24), w-32)), style.Height(rowH), style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(hoverFill60(t)))).Label("选择待办：" + todo.Title)
+		row.OnClick(func() {
+			a.focusTaskID60 = todo.ID
+			a.requestRebuild()
+		})
+		row.Children(func() {
+			ink, weight := t.text, 400
+			if done {
+				ink = t.muted
+			} else if selected {
+				weight = 500
 			}
-		}
-		label60(todo.Title, 36, (h-18)/2, 13, ink, weight, w-110).Tooltip(todo.Title)
-		rightLabel60(when, w-72, (h-16)/2, 60, 12, whenInk, false)
+			when, whenInk := todo.Time, t.muted
+			if when == "" {
+				when = "今日"
+			}
+			if selected && !done {
+				when, whenInk = "当前任务", t.focus
+				if timer, ok := a.currentGoTimer60(); ok && (timer.TodoID == todo.ID || timer.TodoID == "") {
+					when = boolText(timer.Running, "计时中", "已暂停")
+				}
+			}
+			label60(todo.Title, 4, (rowH-18)/2, 13, ink, weight, max(float32(40), w-110)).Tooltip(todo.Title)
+			rightLabel60(when, max(float32(40), w-104), (rowH-16)/2, 60, 12, whenInk, false)
+		})
 	})
 }
 
-// todoCheck60 is the round check in front of a todo; the one being timed is
-// drawn as a dot.
+// todoCheck60 is the round check in front of a todo with a 24x24 DIP hit target (>= 24x24).
 func (a *App) todoCheck60(t *tokens60, todo goTodo, x, y float32, done, active bool) {
+	const hitSize float32 = 24
 	const size float32 = 16
-	check := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(size), style.Height(size), style.Radius(size/2), style.Cursor(style.CursorPointer)).Label("完成：" + todo.Title)
-	switch {
-	case done:
-		check.Style(style.Background(Col(t.blue)))
-	case active:
-		check.Style(style.BorderWidth(1.6), style.BorderColor(Col(t.focus)))
-	default:
-		check.Style(style.BorderWidth(1.5), style.BorderColor(Col(t.spec.BorderControl)), style.Hover(style.BorderColor(Col(t.blue))))
-	}
+	check := ui.ButtonBase().Role(ui.RoleCheckBox).Checked(done).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(hitSize), style.Height(hitSize), style.Radius(hitSize/2), style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(hoverFill60(t)))).Label("完成：" + todo.Title)
 	check.OnClick(func() {
 		a.command("todoComplete", map[string]any{"id": todo.ID, "completed": !done})
 	})
 	check.Children(func() {
-		if done {
-			icon60("check", 2, 2, 12, t.onBlue)
-		} else if active {
-			ui.Box().Style(style.Position(style.Absolute), style.Left(3.4), style.Top(3.4), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.focus))).IgnoreInput(true)
+		circle := ui.Box().Style(style.Position(style.Absolute), style.Left((hitSize-size)/2), style.Top((hitSize-size)/2), style.Width(size), style.Height(size), style.Radius(size/2)).IgnoreInput(true)
+		switch {
+		case done:
+			circle.Style(style.Background(Col(t.blue)))
+		case active:
+			circle.Style(style.BorderWidth(1.6), style.BorderColor(Col(t.focus)))
+		default:
+			circle.Style(style.BorderWidth(1.5), style.BorderColor(Col(t.spec.BorderControl)))
 		}
+		circle.Children(func() {
+			if done {
+				icon60("check", 2, 2, 12, t.onBlue)
+			} else if active {
+				ui.Box().Style(style.Position(style.Absolute), style.Left(3.4), style.Top(3.4), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.focus))).IgnoreInput(true)
+			}
+		})
 	})
 }
 

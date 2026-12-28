@@ -233,10 +233,7 @@ func (a *App) settingsPanelView(w, h float32) {
 func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	state := &a.settingsPanel
 	heading60("系统设置", ox+18, oy+16, 16, t.text, w-36)
-	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(32), s.Radius(FieldRadius), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
-	if t.highContrast {
-		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
-	}
+	ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(32), s.Radius(FieldRadius), s.Background(Col(t.inset)), s.BorderWidth(1), controlBorder60(t)).IgnoreInput(true)
 	icon60("search", ox+24, oy+56, 15, t.secondary).IgnoreInput(true)
 	querySig := ui.NewSignal(state.query)
 	ui.TextInputBase(querySig).
@@ -260,7 +257,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 				return true
 			}
 			return false
-		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
+		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(scaledLineHeight60(13)), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
 
 	query := strings.TrimSpace(state.query)
 	top := oy + 96
@@ -331,37 +328,41 @@ const settingsNavW60 float32 = 184
 // behind a "more" tab.
 func (a *App) settingsNav60(t *tokens60, w, h float32) {
 	active, _ := settingLocation(settingLeaf(a.SettingsTab))
-	ui.Box().Style(s.Position(s.Absolute), s.Left(w-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
-	const itemH, pitch float32 = 36, 40
-	rowIdx := 0
-	for i, category := range settingsCategories {
-		// Shell60 下灵动岛全部二级设置已统一整合到主页一级导航「灵动岛 → 高级设置」，通用设置中不再重复展示
-		if a.Shell60 && category.name == "灵动岛" {
-			continue
-		}
-		selected := i == active
-		btn := ui.ButtonBase().Key("settings-cat-"+category.name).Style(
-			s.Position(s.Absolute), s.Left(10), s.Top(16+float32(rowIdx)*pitch), s.Width(w-21), s.Height(itemH), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("设置分类 " + category.name).AccessSelected(selected)
-		ink, weight := t.secondary, 400
-		if selected {
-			ink, weight = t.text, 500
-			btn.Style(s.Background(Col(t.control)))
-		} else {
-			btn.Style(s.Hover(s.Background(hoverFill60(t))))
-		}
-		catTab := category.sections[0].tab
-		btn.OnClick(func() {
-			if !selected {
-				a.openSettings(catTab)
+	nav := ui.Box().Key("settings-nav-landmark").Role(ui.RoleNavigation).Label("设置分类").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(w), s.Height(h))
+	nav.Children(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(w-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+		const itemH, pitch float32 = 36, 40
+		rowIdx := 0
+		for i, category := range settingsCategories {
+			// Shell60 下灵动岛全部二级设置已统一整合到主页一级导航「灵动岛 → 高级设置」，通用设置中不再重复展示
+			if a.Shell60 && category.name == "灵动岛" {
+				continue
 			}
-		})
-		btn.Children(func() {
-			icon60(category.icon, 11, 10, 16, ink).IgnoreInput(true)
-			label60(category.name, 37, 9, 13, ink, weight, w-66).IgnoreInput(true)
-		})
-		rowIdx++
-	}
+			selected := i == active
+			btn := ui.ButtonBase().Key("settings-cat-"+category.name).Style(
+				s.Position(s.Absolute), s.Left(10), s.Top(16+float32(rowIdx)*pitch), s.Width(w-21), s.Height(itemH), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
+				ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("设置分类 " + category.name).AccessSelected(selected)
+			ink, weight := t.secondary, 400
+			if selected {
+				ink, weight = t.text, 500
+				btn.Current(ui.CurrentPage)
+				btn.Style(s.Background(Col(t.control)))
+			} else {
+				btn.Style(s.Hover(s.Background(hoverFill60(t))))
+			}
+			catTab := category.sections[0].tab
+			btn.OnClick(func() {
+				if !selected {
+					a.openSettings(catTab)
+				}
+			})
+			btn.Children(func() {
+				icon60(category.icon, 11, 10, 16, ink).IgnoreInput(true)
+				label60(category.name, 37, 9, 13, ink, weight, w-66).IgnoreInput(true)
+			})
+			rowIdx++
+		}
+	})
 }
 
 func (a *App) settingsInlinePage60(x, y, w float32) float32 {

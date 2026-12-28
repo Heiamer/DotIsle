@@ -59,8 +59,8 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		}
 	})
 	ui.TextInputBase(querySig).
-		Placeholder("搜索组件名称或键…").Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+6), style.Width(searchW-38), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
-		Label("搜索组件").FocusRing(false)
+		Placeholder("搜索组件名称或键…").Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+5), style.Width(searchW-38), style.Height(22), style.FixedLineHeight(scaledLineHeight60(12)), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+		Label("搜索组件")
 
 	ly += 38
 	rule60(&t, x, ly+34, leftW)
@@ -552,7 +552,7 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 			}
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if bmp := a.coverBitmap(); bmp != nil {
-				ui.Image(bmp).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+27), style.Width(cover), style.Height(cover), style.Radius(12))
+				ui.Image(bmp).Fit(ui.Cover).Label("音乐桌面组件专辑封面").Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+27), style.Width(cover), style.Height(cover), style.Radius(12))
 			} else {
 				// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+27), style.Width(cover), style.Height(cover), style.Radius(12), style.Background(Col(s.High)))

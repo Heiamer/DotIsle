@@ -107,7 +107,7 @@ func (a *App) paletteView(w, h float32) {
 							return false
 						}
 						return true
-					}).Style(style.Position(style.Absolute), style.Left(48), style.Top(10), style.Width(pw-64), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).AutoFocus().Label("搜索内容")
+					}).Style(style.Position(style.Absolute), style.Left(48), style.Top(10), style.Width(pw-64), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).AutoFocus().Label("搜索内容")
 
 				if len(matches) > 0 {
 					a.paletteSelected = min(a.paletteSelected, len(matches)-1)

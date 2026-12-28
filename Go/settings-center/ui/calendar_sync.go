@@ -715,11 +715,11 @@ func (a *App) calendarFormCard20(t *tokens60, x, y, w float32) float32 {
 	nameSig := ui.NewSignal(f.name)
 	ui.Effect(func() { f.name = nameSig.Get() })
 	ui.TextInput(nameSig).
-		Placeholder("例如：工作会议 / 个人日程").Key("cal-input-name").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("例如：工作会议 / 个人日程").Key("cal-input-name").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), controlBorder60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("日历名称")
 
 	label60("订阅地址（支持 https:// 与 webcal:// 自动转换）", x+22+colW+gap, y+56, 12, t.secondary, 500, colW-82).Style(style.Overflow(style.Clip))
-	Button60(t, "粘贴剪贴板链接", x+w-96, y+52, 74, 22, "粘贴链接", "", 1, true, func() {
+	Button60(t, "粘贴剪贴板链接", x+w-96, y+50, 74, 24, "粘贴链接", "", 1, true, func() {
 		if clip := readClipboardText(); clip != "" {
 			f.rawURL = normalizeCalendarURL(clip)
 			f.errMsg = ""
@@ -732,21 +732,21 @@ func (a *App) calendarFormCard20(t *tokens60, x, y, w float32) float32 {
 	urlSig := ui.NewSignal(f.rawURL)
 	ui.Effect(func() { f.rawURL = urlSig.Get() })
 	ui.TextInput(urlSig).
-		Placeholder("https:// 或 webcal:// 订阅链接").Key("cal-input-url").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("https:// 或 webcal:// 订阅链接").Key("cal-input-url").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), controlBorder60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("HTTPS 订阅地址")
 
 	label60("用户名（可选，CalDAV Basic 认证）", x+22, y+124, 12, t.secondary, 500, colW)
 	userSig := ui.NewSignal(f.username)
 	ui.Effect(func() { f.username = userSig.Get() })
 	ui.TextInput(userSig).
-		Placeholder("留空则按 Bearer 令牌认证").Key("cal-input-user").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("留空则按 Bearer 令牌认证").Key("cal-input-user").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), controlBorder60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("日历用户名")
 
 	label60("密码 / 令牌（DPAPI 本机加密，绝不写入配置）", x+22+colW+gap, y+124, 12, t.secondary, 500, colW)
 	secretSig := ui.NewSignal(f.secret)
 	ui.Effect(func() { f.secret = secretSig.Get() })
 	ui.TextInput(secretSig).
-		Placeholder("应用专用密码或访问令牌（可选）").Key("cal-input-secret").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Placeholder("应用专用密码或访问令牌（可选）").Key("cal-input-secret").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), controlBorder60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
 		Label("日历加密凭据")
 
 	hint := "支持自动将 webcal:// 转为 https://，拦截内网 IP 保障安全"
@@ -754,7 +754,7 @@ func (a *App) calendarFormCard20(t *tokens60, x, y, w float32) float32 {
 		hint = f.guideHint
 	}
 	if f.errMsg != "" {
-		label60(f.errMsg, x+22, y+202, 12, t.red, 500, max(float32(120), w-220)).Style(style.Overflow(style.Clip))
+		label60(f.errMsg, x+22, y+202, 12, t.red, 500, max(float32(120), w-220)).Role(ui.RoleAlert).Label(f.errMsg).Style(style.Overflow(style.Clip))
 	} else {
 		label60(hint, x+22, y+202, 12, t.muted, 400, max(float32(120), w-220)).Style(style.Overflow(style.Clip))
 	}

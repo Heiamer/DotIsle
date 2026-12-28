@@ -183,7 +183,7 @@ func (a *App) overviewEditorView() {
 				ui.Effect(func() {
 					e.value = valSig.Get()
 				})
-				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(e.label)
 			} else if e.field != "" {
 				a.dialogField(p, 28, 158, 504, e.label, &e.value, e.limit)
 			}

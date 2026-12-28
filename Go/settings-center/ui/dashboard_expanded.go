@@ -33,7 +33,7 @@ func (a *App) expandedMusic(r overviewRect) {
 		// TODO(mygo 1.0): .Top(cy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Width(cover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Height(cover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Image(bmp).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cover), style.Height(cover), style.Radius(18))
+		ui.Image(bmp).Fit(ui.Cover).Label("当前播放专辑大图封面").Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cover), style.Height(cover), style.Radius(18))
 	} else {
 		// TODO(mygo 1.0): .Left(cx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Top(cy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})

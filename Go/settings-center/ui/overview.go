@@ -244,7 +244,38 @@ func (a *App) overviewHandle(r overviewRect, rects []overviewRect) {
 	// TODO(mygo 1.0): .Left(r.x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Top(r.y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Width(r.w - 60) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	handle := ui.ButtonBase().Key("move-"+r.key).Style(style.Position(style.Absolute), style.Left(r.x), style.Top(r.y), style.Width(r.w-60), style.Height(height), style.Radius(CardRadius), style.Cursor(style.CursorPointer)).Label("长按排列" + overviewName(r.key))
+	handle := ui.ButtonBase().Key("move-"+r.key).Style(style.Position(style.Absolute), style.Left(r.x), style.Top(r.y), style.Width(r.w-60), style.Height(height), style.Radius(CardRadius), style.Cursor(style.CursorPointer)).Label("长按或按方向键排列" + overviewName(r.key))
+	handle.OnKey(func(ev ui.KeyEvent) bool {
+		if st.resizing != "" {
+			return false
+		}
+		cards := st.config.Cards
+		idx := -1
+		for i, key := range cards {
+			if key == r.key {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false
+		}
+		switch ev.Key {
+		case ui.KeyLeft, ui.KeyUp:
+			if idx > 0 {
+				a.moveOverview(r.key, cards[idx-1])
+				a.requestRebuild()
+				return true
+			}
+		case ui.KeyRight, ui.KeyDown:
+			if idx+1 < len(cards) {
+				a.moveOverview(r.key, cards[idx+1])
+				a.requestRebuild()
+				return true
+			}
+		}
+		return false
+	})
 	handle.OnPointer(func(ev ui.PointerEvent) {
 		px, py := r.x+ev.X, r.y+ev.Y
 		switch ev.Kind {

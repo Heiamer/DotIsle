@@ -314,7 +314,7 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	clipH = float64(clipHeight)
 
 	route := fmt.Sprintf("content60-%d", base)
-	body := ui.Box().Key(route).Style(style.Position(style.Absolute), style.Left(bodyX), style.Top(clipTop), style.Width(bodyW), style.Height(clipHeight), style.Overflow(style.Clip))
+	body := ui.Box().Key(route).Role(ui.RoleMain).Label("主内容区").Style(style.Position(style.Absolute), style.Left(bodyX), style.Top(clipTop), style.Width(bodyW), style.Height(clipHeight), style.Overflow(style.Clip))
 	entranceMotionForRoute(&a.Palette, &body, route, 8, motionStandard, a.contentMounted)
 	a.contentMounted = true
 	showExtFooter := base == PageSettings && strings.TrimSpace(a.topSearchQuery20) == ""
@@ -428,7 +428,7 @@ func textFamily60(_ string) string {
 }
 
 func couiCategory60(t *tokens60, title string, x, y, w float32) float32 {
-	heading60(title, x, y, 14, t.text, w)
+	headingLevel60(title, x, y, 14, t.text, w, 3)
 	return y + 30
 }
 
@@ -461,6 +461,33 @@ func hairline60(t *tokens60) style.Attr {
 	return style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 }
 
+// controlBorder60 返回满足 WCAG 2.2 SC 1.4.11 (>= 3.0:1，高对比度 >= 4.5:1) 的活跃交互控件边框色。
+func controlBorder60(t *tokens60) style.Attr {
+	if t.highContrast {
+		return style.BorderColor(Col(t.border))
+	}
+	if t.spec.BorderControl != 0 {
+		return style.BorderColor(Col(t.spec.BorderControl))
+	}
+	return style.BorderColor(Col(t.border))
+}
+
+func textScale60() float32 {
+	if c := ui.Current(); c != nil {
+		if sc := c.Preferences().TextScale; sc > 1.0 {
+			if sc > 2.0 {
+				return 2.0
+			}
+			return sc
+		}
+	}
+	return 1.0
+}
+
+func scaledLineHeight60(size float32) float32 {
+	return LineHeight(size) * textScale60()
+}
+
 func hoverFill60(t *tokens60) style.Color {
 	return AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha)
 }
@@ -481,7 +508,7 @@ func iconTile60(t *tokens60, icon string, x, y, size float32, color uint32) {
 // cardHead60 draws a card's icon, title and hairline, and returns the content top.
 func cardHead60(t *tokens60, icon, title string, x, y, w float32) float32 {
 	icon60(icon, x+16, y+15, 16, t.secondary).IgnoreInput(true)
-	heading60(title, x+40, y+13, 14, t.text, max(60, w-140))
+	headingLevel60(title, x+40, y+13, 14, t.text, max(60, w-140), 3)
 	rule60(t, x, y+45, w)
 	return y + 46
 }
@@ -537,7 +564,7 @@ func rightLabel60(text string, x, y, w, size float32, rgb uint32, bold bool) *ui
 	size = clampSize60(size)
 	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w))
 	e.Children(func() {
-		line := ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(Col(rgb)), style.SingleLine(true), style.Width(style.Fill), style.TextAlign(style.End))
+		line := ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(scaledLineHeight60(size)), style.TextColor(Col(rgb)), style.SingleLine(true), style.Width(style.Fill), style.TextAlign(style.End))
 		if bold {
 			line.Style(style.FontWeight(600))
 		}
@@ -559,22 +586,37 @@ func labelWeight60(text string, x, y, size float32, rgb uint32, weight int, maxw
 	weight = clampWeight60(weight)
 	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(maxw))
 	e.Children(func() {
-		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(Col(rgb)), style.SingleLine(true), style.FontWeight(style.Weight(
+		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(scaledLineHeight60(size)), style.TextColor(Col(rgb)), style.SingleLine(true), style.FontWeight(style.Weight(
 			weight)))
 	})
 	return &e
 }
 
 func heading60(text string, x, y, size float32, rgb uint32, maxw float32) *ui.Element {
-	return labelWeight60(text, x, y, size, rgb, 600, maxw)
+	return headingLevel60(text, x, y, size, rgb, maxw, 2)
+}
+
+func headingLevel60(text string, x, y, size float32, rgb uint32, maxw float32, level int) *ui.Element {
+	size = clampSize60(size)
+	weight := clampWeight60(600)
+	if level < 1 {
+		level = 1
+	} else if level > 6 {
+		level = 6
+	}
+	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(maxw))
+	e.Children(func() {
+		ui.Text(text).Role(ui.RoleHeading).Level(level).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(scaledLineHeight60(size)), style.TextColor(Col(rgb)), style.SingleLine(true), style.FontWeight(style.Weight(weight)))
+	})
+	return &e
 }
 
 func centeredWeight60(text string, x, y, w, h, size float32, rgb uint32, weight int) *ui.Element {
 	size = clampSize60(size)
 	weight = clampWeight60(weight)
-	lh := size * 1.16
+	lh := size * 1.16 * textScale60()
 	if size >= 24 {
-		lh = size * 1.08
+		lh = size * 1.08 * textScale60()
 	}
 	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center))
 	e.Children(func() {
@@ -655,7 +697,7 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 		style.Background(bg),
 	}
 	if bordered || t.highContrast && kind != ButtonKindText {
-		attrs = append(attrs, style.BorderWidth(1), hairline60(t))
+		attrs = append(attrs, style.BorderWidth(1), controlBorder60(t))
 		if kind == ButtonKindChipOn {
 			attrs = append(attrs, style.BorderColor(Col(t.blue)))
 		}
@@ -664,7 +706,10 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 		attrs = append(attrs, style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha)}))
 	}
 	if enabled {
-		attrs = append(attrs, style.Hover(style.Background(hoverBg)), style.Pressed(style.Scale(0.97)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
+		attrs = append(attrs, style.Hover(style.Background(hoverBg)))
+		if !t.reducedMotion && !c.Preferences().ReduceMotion {
+			attrs = append(attrs, style.Pressed(style.Scale(0.97)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
+		}
 	}
 	btn := ui.ButtonBase().Key("btn60-" + label).Style(attrs...).Label(text)
 	pressMotion(&Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
@@ -689,7 +734,7 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 		if h >= 40 {
 			size = 14
 		}
-		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(18), style.TextColor(Col(ink)), style.FontWeight(500), style.SingleLine(true))
+		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(scaledLineHeight60(size)), style.TextColor(Col(ink)), style.FontWeight(500), style.SingleLine(true))
 	})
 	return &btn
 }
@@ -704,38 +749,52 @@ func toggleThumbColor60(t *tokens60, on bool) uint32 {
 	return 0xFFFFFF
 }
 
-// toggle60 is a 36x20 switch in a 24-high slot; the 16 knob springs across.
+// toggle60 is a 36x20 visual switch inside a 36x24 accessible hit target (>= 24x24 DIP).
 func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 	c := ui.Current()
+	reduced := t.reducedMotion || c.Preferences().ReduceMotion
 	track := t.switchOff
 	if on {
 		track = t.blue
 	}
-	attrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(x), style.Top(y + 2), style.Width(36), style.Height(20), style.Radius(10), style.Cursor(style.CursorPointer),
-		style.Background(Col(track)),
-		style.Hover(style.Background(Col(mix(track, t.text, .08)))),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	hitAttrs := []style.Attr{
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(36), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer),
 	}
-	if t.highContrast {
-		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(Col(t.border)))
-	}
-	btn := ui.ButtonBase().Style(attrs...).Label("开关")
+	btn := ui.ButtonBase().Role(ui.RoleSwitch).Checked(on).AccessSelected(on).Style(hitAttrs...).Label("开关")
 	if onClick != nil {
 		btn.OnClick(wrapClick(onClick))
 	}
 	btn.Children(func() {
-		knobX := float32(2)
-		if on {
-			knobX = 18
+		pillAttrs := []style.Attr{
+			style.Position(style.Absolute), style.Left(0), style.Top(2), style.Width(36), style.Height(20), style.Radius(10),
+			style.Background(Col(track)),
+			style.Hover(style.Background(Col(mix(track, t.text, .08)))),
 		}
-		knobX = appSpringValue(btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		knob := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(2), style.X(knobX), style.Width(16), style.Height(16), style.Radius(8),
-			style.Background(Col(toggleThumbColor60(t, on))),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy})).IgnoreInput(true)
-		if !t.highContrast {
-			knob.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: AlphaCol(0, .25)}))
+		if !reduced {
+			pillAttrs = append(pillAttrs, ui.Animate(&ui.Transition{Animation: ui.Snappy}))
 		}
+		if t.highContrast {
+			pillAttrs = append(pillAttrs, style.BorderWidth(1), style.BorderColor(Col(t.border)))
+		}
+		pill := ui.Box().Style(pillAttrs...).IgnoreInput(true)
+		pill.Children(func() {
+			knobX := float32(2)
+			if on {
+				knobX = 18
+			}
+			knobX = appSpringValue(btn, "toggle-thumb", knobX, motionSettle, reduced)
+			knobAttrs := []style.Attr{
+				style.Position(style.Absolute), style.Left(0), style.Top(2), style.X(knobX), style.Width(16), style.Height(16), style.Radius(8),
+				style.Background(Col(toggleThumbColor60(t, on))),
+			}
+			if !reduced {
+				knobAttrs = append(knobAttrs, ui.Animate(&ui.Transition{Animation: ui.Snappy}))
+			}
+			knob := ui.Box().Style(knobAttrs...).IgnoreInput(true)
+			if !t.highContrast {
+				knob.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: AlphaCol(0, .25)}))
+			}
+		})
 	})
 	return &btn
 }
@@ -745,41 +804,52 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 	if len(labels) == 0 {
 		return
 	}
+	if h < 28 {
+		h = 28
+	}
 	c := ui.Current()
+	reduced := t.reducedMotion || c.Preferences().ReduceMotion
 	outerR := themes.RadiusSegment60 + 1
 	innerR := outerR - 2
 	trackFill := t.inset
 	if t.dark && !t.highContrast {
 		trackFill = t.canvas
 	}
-	track := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(trackFill)), style.BorderWidth(1), hairline60(t)).IgnoreInput(true)
+	group := ui.Box().Role(ui.RoleTabList).Orientation(ui.Horizontal).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(trackFill)), style.BorderWidth(1), controlBorder60(t))
 	pitch := (w - 4) / float32(len(labels))
-	if selected >= 0 && selected < len(labels) {
-		position := appSpringValue(track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		thumb := ui.Box().Style(style.Position(style.Absolute), style.Left(x+2), style.Top(y+2), style.X(position*pitch), style.Width(pitch), style.Height(h-4), style.Radius(innerR),
-			style.Background(Col(t.controlSelected)),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true})).IgnoreInput(true)
-		if t.highContrast {
-			thumb.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
-		} else {
-			thumb.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha)}))
-		}
-	}
-	for i, label := range labels {
-		i, label := i, label
-		btn := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+2+float32(i)*pitch), style.Top(y+2), style.Width(pitch), style.Height(h-4),
-			style.Radius(innerR), style.Cursor(style.CursorPointer)).Label(label).AccessSelected(i == selected)
-		if onSelect != nil {
-			btn.OnClick(wrapClick(func() { onSelect(i) }))
-		}
-		btn.Children(func() {
-			ink, weight := t.secondary, 400
-			if i == selected {
-				ink, weight = t.text, 500
+	group.Children(func() {
+		if selected >= 0 && selected < len(labels) {
+			position := appSpringValue(group, "selected-segment", float32(selected), motionSettle, reduced)
+			thumbAttrs := []style.Attr{
+				style.Position(style.Absolute), style.Left(2), style.Top(2), style.X(position * pitch), style.Width(pitch), style.Height(h - 4), style.Radius(innerR),
+				style.Background(Col(t.controlSelected)),
 			}
-			centered60(label, 0, 0, pitch, h-4, 13, ink, weight)
-		})
-	}
+			if !reduced {
+				thumbAttrs = append(thumbAttrs, ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true}))
+			}
+			thumb := ui.Box().Style(thumbAttrs...).IgnoreInput(true)
+			if t.highContrast {
+				thumb.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
+			} else {
+				thumb.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha)}))
+			}
+		}
+		for i, label := range labels {
+			i, label := i, label
+			btn := ui.ButtonBase().Role(ui.RoleTab).Style(style.Position(style.Absolute), style.Left(2+float32(i)*pitch), style.Top(2), style.Width(pitch), style.Height(h-4),
+				style.Radius(innerR), style.Cursor(style.CursorPointer)).Label(label).AccessSelected(i == selected).Checked(i == selected).PositionInSet(i+1, len(labels))
+			if onSelect != nil {
+				btn.OnClick(wrapClick(func() { onSelect(i) }))
+			}
+			btn.Children(func() {
+				ink, weight := t.secondary, 400
+				if i == selected {
+					ink, weight = t.text, 500
+				}
+				centered60(label, 0, 0, pitch, h-4, 13, ink, weight)
+			})
+		}
+	})
 }
 
 func chip60(t *tokens60, text string, x, y, w, h float32, color uint32, fill bool) {
@@ -808,8 +878,11 @@ func progressBar60(t *tokens60, x, y, w, h float32, fraction float64, color uint
 	if fraction <= 0 {
 		return
 	}
-	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w*float32(fraction)), style.Height(h), style.Radius(h/2), style.Background(Col(color)),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true})).IgnoreInput(true)
+	barAttrs := []style.Attr{style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w * float32(fraction)), style.Height(h), style.Radius(h / 2), style.Background(Col(color))}
+	if !t.reducedMotion && !ui.Current().Preferences().ReduceMotion {
+		barAttrs = append(barAttrs, ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true}))
+	}
+	ui.Box().Style(barAttrs...).IgnoreInput(true)
 }
 
 // ring60 用单段连续三次贝塞尔圆弧路径（圆头）绘制进度环，满足 6.0 连续单段弧约束。

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/base64"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -29,8 +30,14 @@ func (a *App) clearNotificationIconCache() {
 func (a *App) notificationRowIcon(e goHistoryEvent, x, y, size float32, fallback uint32) {
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bitmap := a.notificationSourceBitmap(e, size); bitmap != nil {
+		alt := strings.TrimSpace(e.Title)
+		if alt == "" {
+			alt = "通知来源应用图标"
+		} else {
+			alt += " 图标"
+		}
 		ui.Image(bitmap).
-			Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size), s.Radius(size*.22)).IgnoreInput(true)
+			Fit(ui.Contain).Label(alt).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size), s.Radius(size*.22)).IgnoreInput(true)
 		return
 	}
 	Icon("volume_up", x, y, size, fallback)

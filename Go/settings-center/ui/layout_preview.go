@@ -192,10 +192,10 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 	scale := min((w-52)/cw, (h-16)/max(ch, 1))
 	ui.Box().Key("music-layout-canvas").Style(s.Position(s.Absolute), s.Left(x+(w-scale*cw)/2), s.Top(y+(h-scale*ch)/2), s.Width(cw), s.Height(ch), s.Origin(0, 0), s.Scale(scale)).Label("灵动岛布局实时预览").Children(func() {
 		if frame.Bitmap != nil {
-			ui.Image(frame.Bitmap).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).IgnoreInput(true)
+			ui.Image(frame.Bitmap).Label("灵动岛音乐布局实时预览图").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).IgnoreInput(true)
 		}
 		for _, element := range frame.Elements {
-			node := ui.ButtonBase().Key(fmt.Sprintf("music-layout-%d", element.ID)).Style(s.Position(s.Absolute), s.Left(pad+float32(element.X)), s.Top(pad+float32(element.Y)), s.Width(float32(element.W)), s.Height(float32(element.H)), s.Radius(5)).Label("布局元素" + element.Label).FocusRing(false)
+			node := ui.ButtonBase().Key(fmt.Sprintf("music-layout-%d", element.ID)).Style(s.Position(s.Absolute), s.Left(pad+float32(element.X)), s.Top(pad+float32(element.Y)), s.Width(float32(element.W)), s.Height(float32(element.H)), s.Radius(5)).Label("布局元素" + element.Label)
 			if e.Selected == element.ID {
 				node.Style(s.BorderWidth(1.5), s.BorderColor(Col(p.Scheme.Primary)))
 			}
@@ -203,6 +203,46 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 				elem := element
 				designScale := 400 / width
 				elem.X *= float64(designScale)
+				node.OnKey(func(ev ui.KeyEvent) bool {
+					if e.Pending {
+						return false
+					}
+					step := float32(4)
+					if ev.Mods&ui.Shift != 0 {
+						step = 1
+					}
+					switch ev.Key {
+					case ui.KeyEnter, ui.KeySpace:
+						e.Selected, e.Tab, e.Scroll = elem.ID, 0, *ui.NewScrollState()
+						a.requestRebuild()
+						return true
+					case ui.KeyLeft:
+						e.Selected = elem.ID
+						e.drag(elem, -step*designScale, 0, true)
+						e.drag(elem, 0, 0, false)
+						a.requestRebuild()
+						return true
+					case ui.KeyRight:
+						e.Selected = elem.ID
+						e.drag(elem, step*designScale, 0, true)
+						e.drag(elem, 0, 0, false)
+						a.requestRebuild()
+						return true
+					case ui.KeyUp:
+						e.Selected = elem.ID
+						e.drag(elem, 0, -step, true)
+						e.drag(elem, 0, 0, false)
+						a.requestRebuild()
+						return true
+					case ui.KeyDown:
+						e.Selected = elem.ID
+						e.drag(elem, 0, step, true)
+						e.drag(elem, 0, 0, false)
+						a.requestRebuild()
+						return true
+					}
+					return false
+				})
 				node.OnPointer(func(ev ui.PointerEvent) {
 					if e.Pending {
 						return

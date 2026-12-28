@@ -33,123 +33,124 @@ func (a *App) desktopSideWidth20() float32 {
 // groups, then settings and the connection state at the foot.
 func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 	sideW, folded := a.desktopSideWidth20(), a.sidebarFolded60()
-	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h), s.Background(Col(t.sidebar))).DragWindow()
-	ui.Box().Style(s.Position(s.Absolute), s.Left(sideW-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+	nav := ui.Box().Key("side20-nav-landmark").Role(ui.RoleNavigation).Label("主导航").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h))
+	nav.Children(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h), s.Background(Col(t.sidebar))).DragWindow()
+		ui.Box().Style(s.Position(s.Absolute), s.Left(sideW-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
 
-	ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(12), s.Width(28), s.Height(28), s.Radius(themes.RadiusInset60), s.Background(Col(t.text))).IgnoreInput(true).Children(func() {
-		icon60("island", 4, 4, 20, t.sidebar)
-	})
-	if !folded {
-		heading60("点屿", 52, 16, 15, t.text, 80).IgnoreInput(true)
-	}
-
-	main := []navItem60{
-		{PageOverview60, "概览", "overview"},
-		{PageIsland60, "灵动岛", "island"},
-	}
-	if a.hubModuleEnabled("focus") {
-		main = append(main, navItem60{PageFocus60, "专注与待办", "timer"})
-	}
-	extra := []navItem60{}
-	if a.hubModuleEnabled("widgets") {
-		extra = append(extra, navItem60{PageWidgets, "桌面组件", "layers"})
-	}
-	if a.hubModuleEnabled("quota") {
-		extra = append(extra, navItem60{PageQuota60, "AI 额度", "gauge"})
-	}
-	if a.hubModuleEnabled("shelf") {
-		extra = append(extra, navItem60{PageShelf60, "暂存与剪贴板", "widgets"})
-	}
-	if a.hubModuleEnabled("mail") {
-		extra = append(extra, navItem60{PageMail60, "智能邮箱", "mail"})
-	}
-	if a.hubModuleEnabled("calendar") {
-		extra = append(extra, navItem60{PageCalendar60, "日程日历", "calendar"})
-	}
-	if a.hubModuleEnabled("hydration") || a.hubModuleEnabled("sedentary") {
-		extra = append(extra, navItem60{PageHydration60, "健康提醒", "water"})
-	}
-	if a.hubModuleEnabled("notifications") {
-		extra = append(extra, navItem60{PageNotifications, "通知与 IM", "volume_up"})
-	}
-	if a.hubModuleEnabled("plugins") {
-		extra = append(extra, navItem60{PagePlugins, "插件与 API", "puzzle"})
-	}
-	extra = append(extra, navItem60{PageModules60, "功能中心", "widgets"})
-
-	footH := float32(56)
-	sponsorReserve := float32(76)
-	if folded {
-		footH = 92
-		sponsorReserve = 44
-	}
-	navTop := couiDesktopTopH + 10
-	sponsorTop := h - footH - 46 - sponsorReserve
-	navBottom := sponsorTop - 8
-	navAvailH := max(float32(100), navBottom-navTop)
-	sepH := float32(36)
-	if folded {
-		sepH = 20
-	}
-	totalNavH := float32(len(main)+len(extra))*40 + sepH + 8
-	ui.ScrollView().Key("side20-nav-scroll").Scrollbars(false).Style(
-		s.Position(s.Absolute), s.Left(0), s.Top(navTop), s.Width(sideW-1), s.Height(navAvailH),
-	).Children(func() {
-		ui.Box().Style(s.Width(sideW-1), s.Height(max(navAvailH, totalNavH))).Children(func() {
-			y := float32(2)
-			y = a.couiSideNavItems20(t, main, y, sideW)
-			if folded {
-				rule60(t, 16, y+8, sideW-32)
-				y += 18
-			} else {
-				label60("扩展", 18, y+12, 12, t.muted, 500, 100).IgnoreInput(true)
-				y += 34
-			}
-			a.couiSideNavItems20(t, extra, y, sideW)
+		ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(12), s.Width(28), s.Height(28), s.Radius(themes.RadiusInset60), s.Background(Col(t.text))).IgnoreInput(true).Children(func() {
+			icon60("island", 4, 4, 20, t.sidebar)
 		})
-	})
+		if !folded {
+			label60("点屿", 52, 16, 15, t.text, 600, 80).IgnoreInput(true)
+		}
 
-	a.sidebarSponsorCard60(t, sponsorTop, sideW, folded)
-	a.couiSideNavItems20(t, []navItem60{{PageSettings, "通用设置", "settings"}}, h-footH-46, sideW)
-	rule60(t, 0, h-footH, sideW-1)
-	a.sidebarFoot60(t, h-footH, sideW, folded)
+		main := []navItem60{
+			{PageOverview60, "概览", "overview"},
+			{PageIsland60, "灵动岛", "island"},
+		}
+		if a.hubModuleEnabled("focus") {
+			main = append(main, navItem60{PageFocus60, "专注与待办", "timer"})
+		}
+		extra := []navItem60{}
+		if a.hubModuleEnabled("widgets") {
+			extra = append(extra, navItem60{PageWidgets, "桌面组件", "layers"})
+		}
+		if a.hubModuleEnabled("quota") {
+			extra = append(extra, navItem60{PageQuota60, "AI 额度", "gauge"})
+		}
+		if a.hubModuleEnabled("shelf") {
+			extra = append(extra, navItem60{PageShelf60, "暂存与剪贴板", "widgets"})
+		}
+		if a.hubModuleEnabled("mail") {
+			extra = append(extra, navItem60{PageMail60, "智能邮箱", "mail"})
+		}
+		if a.hubModuleEnabled("calendar") {
+			extra = append(extra, navItem60{PageCalendar60, "日程日历", "calendar"})
+		}
+		if a.hubModuleEnabled("hydration") || a.hubModuleEnabled("sedentary") {
+			extra = append(extra, navItem60{PageHydration60, "健康提醒", "water"})
+		}
+		if a.hubModuleEnabled("notifications") {
+			extra = append(extra, navItem60{PageNotifications, "通知与 IM", "volume_up"})
+		}
+		if a.hubModuleEnabled("plugins") {
+			extra = append(extra, navItem60{PagePlugins, "插件与 API", "puzzle"})
+		}
+		extra = append(extra, navItem60{PageModules60, "功能中心", "widgets"})
+
+		footH := float32(56)
+		sponsorReserve := float32(76)
+		if folded {
+			footH = 92
+			sponsorReserve = 44
+		}
+		navTop := couiDesktopTopH + 10
+		sponsorTop := h - footH - 46 - sponsorReserve
+		navBottom := sponsorTop - 8
+		navAvailH := max(float32(100), navBottom-navTop)
+		sepH := float32(36)
+		if folded {
+			sepH = 20
+		}
+		totalNavH := float32(len(main)+len(extra))*40 + sepH + 8
+		ui.ScrollView().Key("side20-nav-scroll").Scrollbars(false).Style(
+			s.Position(s.Absolute), s.Left(0), s.Top(navTop), s.Width(sideW-1), s.Height(navAvailH),
+		).Children(func() {
+			ui.Box().Style(s.Width(sideW-1), s.Height(max(navAvailH, totalNavH))).Children(func() {
+				y := float32(2)
+				y = a.couiSideNavItems20(t, main, y, sideW)
+				if folded {
+					rule60(t, 16, y+8, sideW-32)
+					y += 18
+				} else {
+					label60("扩展", 18, y+12, 12, t.muted, 500, 100).IgnoreInput(true)
+					y += 34
+				}
+				a.couiSideNavItems20(t, extra, y, sideW)
+			})
+		})
+
+		a.sidebarSponsorCard60(t, sponsorTop, sideW, folded)
+		a.couiSideNavItems20(t, []navItem60{{PageSettings, "通用设置", "settings"}}, h-footH-46, sideW)
+		rule60(t, 0, h-footH, sideW-1)
+		a.sidebarFoot60(t, h-footH, sideW, folded)
+	})
 }
 
 // sidebarSponsorCard60 在左侧导航栏「通用设置」正上方展示精致的赞助支持卡片，点击唤起原生双码赞助弹窗。
 func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
+	accent := t.orange
 	if folded {
 		btn := ui.ButtonBase().Key("side20-sponsor").Style(
 			s.Position(s.Absolute), s.Left(8), s.Top(y+4), s.Width(sideW-17), s.Height(36),
 			s.Radius(themes.RadiusControl60), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-			s.Background(AlphaCol(0xF59E0B, 0.14)), s.Hover(s.Background(AlphaCol(0xF59E0B, 0.24))),
-			s.Pressed(s.Scale(0.95)), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+			s.Background(AlphaCol(accent, t.spec.SemTagBgAlpha())), s.Hover(s.Background(AlphaCol(accent, min(0.30, t.spec.SemTagBgAlpha()+0.08)))),
+			s.BorderWidth(1), controlBorder60(t),
 		).Label("赞助支持点屿").Tooltip("赞助支持点屿 · 请开发者喝杯咖啡")
 		btn.OnClick(func() {
 			a.showSponsorDialog = true
 			a.Refresh()
 		})
 		btn.Children(func() {
-			icon60("favorite", (sideW-17-17)/2, (36-17)/2, 17, 0xF59E0B).IgnoreInput(true)
+			icon60("favorite", (sideW-17-17)/2, (36-17)/2, 17, accent).IgnoreInput(true)
 		})
 		return
 	}
 
 	cardW := sideW - 20
 	const cardH float32 = 66
-	bg := AlphaCol(0xF59E0B, 0.08)
-	hoverBg := AlphaCol(0xF59E0B, 0.14)
-	borderCol := AlphaCol(0xF59E0B, 0.28)
-	if a.Palette.Dark {
-		bg = AlphaCol(0xF59E0B, 0.12)
-		hoverBg = AlphaCol(0xF59E0B, 0.20)
-		borderCol = AlphaCol(0xF59E0B, 0.34)
+	bg := AlphaCol(accent, t.spec.SemTagBgAlpha())
+	hoverBg := AlphaCol(accent, min(0.26, t.spec.SemTagBgAlpha()+0.06))
+	if t.highContrast {
+		bg = Col(t.surface)
+		hoverBg = Col(t.hover)
 	}
 	card := ui.ButtonBase().Key("side20-sponsor").Style(
 		s.Position(s.Absolute), s.Left(10), s.Top(y+4), s.Width(cardW), s.Height(cardH),
 		s.Radius(12), s.Cursor(s.CursorPointer),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(borderCol),
-		s.Hover(s.Background(hoverBg)), s.Pressed(s.Scale(0.98)),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+		s.Background(bg), s.BorderWidth(1), controlBorder60(t),
+		s.Hover(s.Background(hoverBg)),
 	).Label("赞助支持点屿").Tooltip("点击查看支付宝 / 微信赞赏码与答谢名单")
 	card.OnClick(func() {
 		a.showSponsorDialog = true
@@ -158,12 +159,12 @@ func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 	card.Children(func() {
 		ui.Box().Style(
 			s.Position(s.Absolute), s.Left(12), s.Top(16), s.Width(34), s.Height(34), s.Radius(10),
-			s.Background(AlphaCol(0xF59E0B, 0.18)),
+			s.Background(AlphaCol(accent, t.spec.SemIconBgAlpha())),
 		).IgnoreInput(true).Children(func() {
-			icon60("favorite", 8.5, 8.5, 17, 0xF59E0B).IgnoreInput(true)
+			icon60("favorite", 8.5, 8.5, 17, accent).IgnoreInput(true)
 		})
 		label60("赞助支持点屿", 56, 13, 13, t.text, 600, cardW-66).IgnoreInput(true)
-		label60("请开发者喝杯咖啡 ›", 56, 34, 11.5, t.secondary, 400, cardW-66).IgnoreInput(true)
+		label60("请开发者喝杯咖啡 ›", 56, 34, 12, t.secondary, 400, cardW-66).IgnoreInput(true)
 	})
 }
 
@@ -235,6 +236,7 @@ func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float3
 		ink, weight := t.secondary, 400
 		if selected {
 			ink, weight = t.blue, 500
+			btn.Current(ui.CurrentPage)
 			btn.Style(s.Background(activeFill60(t)))
 		} else {
 			btn.Style(s.Hover(s.Background(hoverFill60(t))))
@@ -266,58 +268,62 @@ func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float3
 // search and the window buttons.
 func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 	sideW := a.desktopSideWidth20()
-	ui.Box().Style(s.Position(s.Absolute), s.Left(sideW), s.Top(0), s.Width(w-sideW), s.Height(couiDesktopTopH)).DragWindow()
-	rule60(t, sideW, couiDesktopTopH-1, w-sideW)
+	banner := ui.Box().Key("header20-banner-landmark").Role(ui.RoleBanner).Label("顶部工具栏").Style(s.Position(s.Absolute), s.Left(sideW), s.Top(0), s.Width(w-sideW), s.Height(couiDesktopTopH))
+	banner.Children(func() {
+		barW := w - sideW
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(barW), s.Height(couiDesktopTopH)).DragWindow()
+		rule60(t, 0, couiDesktopTopH-1, barW)
 
-	x := sideW + 20
-	if w >= sidebarFoldW60 {
-		shellIconButton60(t, "side20-brand-toggle", "展开或收起导航栏", "panel_left", sideW+12, 10, 32, func() {
-			a.sidebarFolded20 = !a.sidebarFolded20
-			a.requestRebuild()
-		})
-		x = sideW + 54
-	}
-	searching := strings.TrimSpace(a.topSearchQuery20) != ""
-
-	caption60(t, w-74, 12, "minimize", false, func() {
-		if a.Win != nil {
-			a.Win.Minimize()
+		x := float32(20)
+		if w >= sidebarFoldW60 {
+			shellIconButton60(t, "side20-brand-toggle", "展开或收起导航栏", "panel_left", 12, 10, 32, func() {
+				a.sidebarFolded20 = !a.sidebarFolded20
+				a.requestRebuild()
+			})
+			x = 54
 		}
-	})
-	caption60(t, w-40, 12, "close", true, func() {
-		if a.Win != nil {
-			a.Win.Hide()
-		}
-	})
+		searching := strings.TrimSpace(a.topSearchQuery20) != ""
 
-	const barY, barH float32 = 10, 32
-	searchW := float32(200)
-	if w < sidebarFoldW60 {
-		searchW = 148
-	}
-	searchX := w - 88 - searchW
-	actionsRight := searchX - 10
-	a.headerSearch60(t, searchX, barY, searchW, barH, searching)
-
-	if searching {
-		heading60("全局搜索", x, 16, 15, t.text, 110)
-		label60("查找页面、功能与设置", x+74, 18, 12, t.muted, 400, max(100, actionsRight-x-150))
-		Button60(t, "取消搜索", actionsRight-60, barY, 60, barH, "取消", "", ButtonKindSecondary, true, func() {
-			a.topSearchQuery20 = ""
+		caption60(t, barW-74, 12, "minimize", false, func() {
+			if a.Win != nil {
+				a.Win.Minimize()
+			}
 		})
-		return
-	}
-	title, subtitle := a.title60(a.Page)
-	heading60(title, x, 16, 15, t.text, 160)
-	tw := textWidth60(title, 15)
-	if room := actionsRight - (x + tw + 14) - 240; room > 88 {
-		label60(subtitle, x+tw+10, 18, 12, t.muted, 400, room)
-	}
-	a.couiPageActions20(t, a.Page, actionsRight, barY)
+		caption60(t, barW-40, 12, "close", true, func() {
+			if a.Win != nil {
+				a.Win.Hide()
+			}
+		})
+
+		const barY, barH float32 = 10, 32
+		searchW := float32(200)
+		if w < sidebarFoldW60 {
+			searchW = 148
+		}
+		searchX := barW - 88 - searchW
+		actionsRight := searchX - 10
+		a.headerSearch60(t, searchX, barY, searchW, barH, searching)
+
+		if searching {
+			headingLevel60("全局搜索", x, 16, 15, t.text, 110, 1)
+			label60("查找页面、功能与设置", x+74, 18, 12, t.muted, 400, max(100, actionsRight-x-150))
+			Button60(t, "取消搜索", actionsRight-60, barY, 60, barH, "取消", "", ButtonKindSecondary, true, func() {
+				a.topSearchQuery20 = ""
+			})
+			return
+		}
+		title, subtitle := a.title60(a.Page)
+		headingLevel60(title, x, 16, 15, t.text, 160, 1)
+		tw := textWidth60(title, 15)
+		if room := actionsRight - (x + tw + 14) - 240; room > 88 {
+			label60(subtitle, x+tw+10, 18, 12, t.muted, 400, room)
+		}
+		a.couiPageActions20(t, a.Page, actionsRight, barY)
+	})
 }
 
 func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
-	box := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))
+	box := ui.Box().Role(ui.RoleSearch).Label("全局搜索").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), controlBorder60(t))
 	if searching {
 		box.Style(s.BorderColor(Col(t.blue)))
 	}
@@ -325,7 +331,7 @@ func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
 		icon60("search", 10, 8, 15, t.muted).IgnoreInput(true)
 		inputW := w - 42
 		if searching {
-			inputW -= 20
+			inputW -= 24
 		}
 		query := ui.NewSignal(a.topSearchQuery20)
 		ui.Effect(func() {
@@ -335,10 +341,10 @@ func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
 			}
 		})
 		ui.TextInputBase(query).
-			Placeholder("搜索功能与设置…").Style(s.Position(s.Absolute), s.Left(32), s.Top(6), s.Width(inputW), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
+			Placeholder("搜索功能与设置…").Style(s.Position(s.Absolute), s.Left(32), s.Top(5), s.Width(inputW), s.Height(22), s.FixedLineHeight(scaledLineHeight60(12.5)), s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
 			Label("搜索功能与设置")
 		if searching {
-			clr := ui.ButtonBase().Key("side-search-clear").Style(s.Position(s.Absolute), s.Left(w-26), s.Top(5), s.Width(20), s.Height(20), s.Radius(themes.RadiusTag60),
+			clr := ui.ButtonBase().Key("side-search-clear").Style(s.Position(s.Absolute), s.Left(w-28), s.Top(4), s.Width(24), s.Height(24), s.Radius(themes.RadiusTag60),
 				s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverFill60(t)))).Label("清除搜索")
 			clr.OnClick(func() {
 				a.topSearchQuery20 = ""
