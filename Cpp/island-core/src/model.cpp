@@ -1656,7 +1656,7 @@ bool Model::saveSettings(const Object& next) const {
     return true;
 }
 
-bool Model::reloadSettings(Text* outError) {
+bool Model::reloadSettings(Text* outError, bool reloadData) {
     Object next = defaults();
     auto safeNum = [](const Object& obj, std::wstring_view key, double fallback) {
         auto v = obj.TryLookup(key);
@@ -1687,8 +1687,8 @@ bool Model::reloadSettings(Text* outError) {
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(std::lround(std::clamp(safeNum(config, L"WaterMl", 0.0), 0.0, 50000.0)));
     // 6.0.0 全量子系统热重载（配置导入/外部写入后完整刷新全部持久化子系统，避免旧内存态脏回写覆盖磁盘）
-    dirtyTimers = false;
-    if (!directory.empty()) {
+    if (reloadData && !directory.empty()) {
+        dirtyTimers = false;
         extensions.load(directory);
         focus.load(directory);
         running = focus.hasRunning();
@@ -1750,14 +1750,17 @@ bool Model::reloadSettings(Text* outError) {
         const unsigned historyDays = static_cast<unsigned>(std::lround(std::clamp(safeNum(config, L"NotificationHistoryDays", 7.), 1., 30.)));
         const unsigned inboxMaxItems = NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.));
         if (!directory.empty()) {
-            fileShelf.load(directory, shelfMaxItems, shelfTtlHours, shelfAutoClear);
             clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored);
-            notifications.load(directory, historyDays);
-            notificationInbox.load(directory, inboxMaxItems);
             updater.reloadPersistedState();
         } else {
-            fileShelf.configure(shelfMaxItems, shelfTtlHours, shelfAutoClear);
             clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive, clipIgnored);
+        }
+        if (reloadData && !directory.empty()) {
+            fileShelf.load(directory, shelfMaxItems, shelfTtlHours, shelfAutoClear);
+            notifications.load(directory, historyDays);
+            notificationInbox.load(directory, inboxMaxItems);
+        } else {
+            fileShelf.configure(shelfMaxItems, shelfTtlHours, shelfAutoClear);
             notificationInbox.setMaxItems(inboxMaxItems);
             notifications.prune(historyDays);
         }
@@ -4227,6 +4230,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     } else if (command==L"importConfigBackup") {
         require(!directory.empty(), L"未启用持久化数据目录");
+        flush();
         backup::ImportResult imp;
         auto srcPath = field(value, L"path");
         auto rawJson = field(value, L"json");
@@ -4247,7 +4251,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             return;
         }
         Text reloadErr;
-        if (!reloadSettings(&reloadErr)) {
+        if (!reloadSettings(&reloadErr, true)) {
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
             response.SetNamedValue(L"message", str(reloadErr.empty() ? L"导入后热重载失败" : reloadErr));
@@ -4285,7 +4289,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             return;
         }
         Text reloadErr;
-        if (!reloadSettings(&reloadErr)) {
+        if (!reloadSettings(&reloadErr, true)) {
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
             response.SetNamedValue(L"message", str(reloadErr.empty() ? L"重置后热重载失败" : reloadErr));

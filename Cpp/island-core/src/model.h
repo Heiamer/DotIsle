@@ -196,7 +196,7 @@ private:
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
     void publish(bool animate = false);
     void markStateChanged();
-    bool reloadSettings(Text* outError = nullptr);
+    bool reloadSettings(Text* outError = nullptr, bool reloadData = false);
     bool saveSettings(const Object& next) const;
     void refreshDisplays();
     void rememberPosition();
