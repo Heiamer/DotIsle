@@ -13,7 +13,7 @@ import (
 
 // A fixed-size modal dialog keeps the full document scrollable on small screens.
 // Its default decision is rejection; closing it never records acceptance.
-func documentDialog() bool {
+func documentDialogWithCopy(copy Copy) bool {
 	var template []byte
 	word := func(v uint16) { template = binary.LittleEndian.AppendUint16(template, v) }
 	dword := func(v uint32) { template = binary.LittleEndian.AppendUint32(template, v) }
@@ -29,7 +29,7 @@ func documentDialog() bool {
 	for _, v := range []uint16{0, 0, 450, 280, 0, 0} {
 		word(v)
 	}
-	wide("点屿 · 使用声明与免责条款")
+	wide(copy.WindowTitle)
 	word(10)
 	wide("Microsoft YaHei UI")
 	control := func(style uint32, x, y, w, h, id, class uint16, title string) {
@@ -45,9 +45,9 @@ func documentDialog() bool {
 		word(0)
 	}
 	control(0x50a10844, 10, 10, 430, 218, 1001, 0x81, "")
-	control(0x50000000, 10, 234, 430, 12, 1002, 0x82, "请阅读全文，滚动至文末后才能同意。")
-	control(0x58010000, 210, 252, 110, 18, 6, 0x80, "同意并继续")
-	control(0x50010001, 330, 252, 110, 18, 7, 0x80, "不同意并退出")
+	control(0x50000000, 10, 234, 430, 12, 1002, 0x82, copy.ScrollHintPending)
+	control(0x58010000, 210, 252, 110, 18, 6, 0x80, copy.AcceptButton)
+	control(0x50010001, 330, 252, 110, 18, 7, 0x80, copy.DeclineButton)
 	user := windows.NewLazySystemDLL("user32.dll")
 	end := user.NewProc("EndDialog")
 	type scrollInfo struct {
@@ -72,7 +72,7 @@ func documentDialog() bool {
 			if ok != 0 && int64(info.Pos)+int64(info.Page) > int64(info.Max) {
 				button, _, _ := user.NewProc("GetDlgItem").Call(hwnd, 6)
 				user.NewProc("EnableWindow").Call(button, 1)
-				text, _ := windows.UTF16PtrFromString("已到文末，请决定是否同意。")
+				text, _ := windows.UTF16PtrFromString(copy.ScrollHintReady)
 				user.NewProc("SetDlgItemTextW").Call(hwnd, 1002, uintptr(unsafe.Pointer(text)))
 				user.NewProc("KillTimer").Call(hwnd, 1)
 			}
@@ -95,7 +95,7 @@ func documentDialog() bool {
 		}
 		return 0
 	})
-	text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(strings.ReplaceAll(Text, "\r\n", "\n"), "\n", "\r\n"))
+	text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(strings.ReplaceAll(copy.DisclaimerText, "\r\n", "\n"), "\n", "\r\n"))
 	result, _, _ := user.NewProc("DialogBoxIndirectParamW").Call(0, uintptr(unsafe.Pointer(&template[0])), 0, callback, uintptr(unsafe.Pointer(text)))
 	runtime.KeepAlive(template)
 	runtime.KeepAlive(text)

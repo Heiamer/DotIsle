@@ -85,7 +85,7 @@ struct Settings {
     std::atomic<std::shared_ptr<const Playback>> live;
     std::shared_ptr<Media> media;
     std::wstring name, data;
-    Handle mutex{nullptr}, wake{nullptr}, stop{nullptr};
+    Handle mutex{nullptr}, wake{nullptr}, stop{nullptr}, activateEvent{nullptr}, activateAckEvent{nullptr};
     std::atomic<UINT64> frames{};
     std::atomic<float> compactTarget{250}, compactWidth{250};
     std::atomic<unsigned> generation{}, tier{};

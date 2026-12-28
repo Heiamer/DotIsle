@@ -3,6 +3,7 @@ package consent
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -312,5 +313,48 @@ func TestEnsureConcurrentStartupSerializesWithoutLeaks(t *testing.T) {
 	handleMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected 0 open handles after all workers finished, got %d", remaining)
+	}
+}
+
+func TestConsentI18nLocaleResolutionAndCopy(t *testing.T) {
+	if got := NormalizeLocale("en_GB"); got != "en-US" {
+		t.Fatalf("NormalizeLocale(en_GB) = %q, want en-US", got)
+	}
+	if got := NormalizeLocale("en"); got != "en-US" {
+		t.Fatalf("NormalizeLocale(en) = %q, want en-US", got)
+	}
+	if got := NormalizeLocale("zh_CN"); got != "zh-CN" {
+		t.Fatalf("NormalizeLocale(zh_CN) = %q, want zh-CN", got)
+	}
+	if got := NormalizeLocale(""); got != "zh-CN" {
+		t.Fatalf("NormalizeLocale(\"\") = %q, want zh-CN", got)
+	}
+
+	if got := ResolveLocale("en-US", "zh-CN"); got != "en-US" {
+		t.Fatalf("expected settings locale to override system locale, got %q", got)
+	}
+	if got := ResolveLocale("", "en-GB"); got != "en-US" {
+		t.Fatalf("expected system locale fallback, got %q", got)
+	}
+	if got := ResolveLocale("", ""); got != "zh-CN" {
+		t.Fatalf("expected default zh-CN fallback, got %q", got)
+	}
+
+	zh := CopyForLocale("zh-CN")
+	en := CopyForLocale("en-US")
+	if zh.Locale != "zh-CN" || en.Locale != "en-US" {
+		t.Fatalf("unexpected locales: zh=%q en=%q", zh.Locale, en.Locale)
+	}
+	if !strings.Contains(zh.DisclaimerText, "一、软件性质与用途") || !strings.Contains(zh.DisclaimerText, "七、阅读、同意与退出") {
+		t.Fatal("zh-CN disclaimer missing expected sections")
+	}
+	if !strings.Contains(en.DisclaimerText, "1. Nature and Purpose of the Software") || !strings.Contains(en.DisclaimerText, "7. Reading, Consent, and Exit") {
+		t.Fatal("en-US disclaimer missing expected sections")
+	}
+	if zh.AcceptButton == en.AcceptButton || zh.DeclineButton == en.DeclineButton || zh.WindowTitle == en.WindowTitle {
+		t.Fatal("expected distinct localized UI copy between zh-CN and en-US")
+	}
+	if Text != zh.DisclaimerText {
+		t.Fatal("default Text should remain aligned with zh-CN disclaimer")
 	}
 }

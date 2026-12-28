@@ -1,6 +1,6 @@
 # AGENTS.md — DotIsle（点屿）v6.0 开发、渲染与本地 CI 对齐指南
 
-本文件面向在 `Heiamer/DotIsle`（`6.0` 分支）中协作开发的工程师与 AI 自动化代理，提供仓库架构、强制红线、Skia + Meta Yoga 渲染规范，以及与 `.github/workflows/ci.yml`、`.github/workflows/pr-gate.yml`、`.pre-commit-config.yaml` **1:1 对齐的本地复现命令**。
+本文件面向在 `Heiamer/DotIsle`（`main` 主干）中协作开发的工程师与 AI 自动化代理，提供仓库架构、强制红线、Skia + Meta Yoga 渲染规范，以及与 `.github/workflows/ci.yml`、`.github/workflows/pr-gate.yml`、`.pre-commit-config.yaml` **1:1 对齐的本地复现命令**。
 
 ---
 
@@ -22,7 +22,7 @@ DotIsle v6.0 为纯 Windows 原生架构，核心由 **C++23 内核 + Skia (m151
 | `Cpp/island-core/third_party/yoga/` | 精简后的 Meta Yoga 纯 C++ 源码（仅保留 `yoga/`、`LICENSE`、`README.md`） |
 | `Go/settings-center/` | Go 1.27.3 + MyGo D3D11 硬件控制中心源码与唯一合法构建入口 `build.cmd` |
 | `sdk/python/`、`tests/`、`tools/` | Python SDK、多语言单元测试、进程级 E2E 套件（`qa_full_e2e_gate.py`、`qa_unified_gate.py`）与 PR/CI 门禁脚本（`tools/pr_gate.py`、`tools/verification_contract.py`、`tools/check_release_workflows.py`） |
-| `build/` | 安装器脚本（`installer.iss`）、发布 E2E 验收（`e2e_cpp_release.py`）与镜像同步工具 |
+| `build/` | 安装器脚本（`installer_cpp.iss`）、发布 E2E 验收（`e2e_cpp_release.py`）与镜像同步工具 |
 | `.github/workflows/`、`tools/ci-templates/` | CI / PR 门禁 / 发布工作流及其镜像模板（两者须保持严格同步） |
 
 ---
@@ -45,8 +45,8 @@ DotIsle v6.0 为纯 Windows 原生架构，核心由 **C++23 内核 + Skia (m151
    - 顶层仅含 **5 个核心正式二进制**（`LyricIsland.exe`、`LyricIsland.Center.exe`、`DotIsle.Updater.exe`、`dotisle_core.dll`、`dotisle_desktop.dll`）与 13 个 C++ 服务模块 DLL（`dotisle_*.dll`）；禁止混入 `.pdb`、测试夹具 DLL（`focus-broken.dll` / `focus-probe.dll`）或临时构建产物。
 6. **受保护治理文件与模板同步**：
    - `.pre-commit-config.yaml`、`ruff.toml`、`tools/pr_gate.py`、`tools/check_release_workflows.py`、`tools/verification_contract.py`、`tools/verification_contract.json`、`.github/workflows/*`、`tools/ci-templates/*` 属于受保护红线文件：
-     - 修改 `.github/workflows/ci.yml` 或 `pr-gate.yml` 时，必须同步更新 `tools/ci-templates/` 对应文件，并运行 `python tools/check_release_workflows.py --repo-root .`。
-     - 严禁在 `pr-gate.yml` 中使用 `continue-on-error: true`、`if: false`、`|| true` 或强行 `exit 0` 绕过门禁。
+     - 修改 `.github/workflows/ci.yml` 或 `pr-gate.yml` 时，必须同步更新 `tools/ci-templates/` 对应文件，并运行 `python tools/check_release_workflows.py --repo-root .`（校验工作流安全、动作 SHA 锁定、模板同步与 CTest 目标覆盖）。
+     - 严禁在任何 CI / 发布 / PR 门禁工作流中使用 `continue-on-error: true`、`if: false`、`|| true`、强制 `exit 0` 或在 PowerShell 中直接覆写 `$LASTEXITCODE` 绕过门禁。
 7. **文案、品牌与零偷懒纪律**：
    - 源码、注释、文件名、发布说明与 UI 中严禁出现任何外部参考项目名称或无关硬件厂商名称。
    - 代码注释与用户界面文案使用规范简体中文；标准技术缩写（`API`、`IPC`、`DPI`、`HLSL`、`JSON`、`SHA-256`、`URL`）与语言关键字保持英文原样。
@@ -83,11 +83,15 @@ pre-commit run --all-files
 
 ### 4.2 着色器锁定、Lint、YAML、Python & Node.js 测试（对齐 `lint-and-python-tests`）
 ```powershell
-# 1) 校验 crystal.hlsl 锁定哈希
+# 1) 校验 crystal.hlsl 锁定哈希与全仓版本号单一真相源一致性
 python tools/verification_contract.py verify-shader --repo .
+python tools/verification_contract.py verify-versions --repo .
 
-# 2) 校验 GitHub Actions 工作流安全性、模板同步与 CTest 覆盖
+# 2) 校验 GitHub Actions 工作流安全性、动作 SHA 锁定、模板同步与 CTest 覆盖
 python tools/check_release_workflows.py --repo-root .
+
+# 2.5) 本地一键卫生与静态检查（尾换行/尾空格/行尾/JSON/TOML/YAML/Ruff/gofmt/版本/着色器/工作流）
+python tools/local_check.py --base-ref origin/main
 
 # 3) 全仓 Python 语法编译检查 + Ruff Lint（配置：ruff.toml，target py312，规则 E/F/W/UP，忽略 E402/E501/E741）
 $pyFiles = @(git ls-files '*.py')
@@ -125,7 +129,7 @@ Pop-Location
 
 ```powershell
 $bld = 'C:\dotisle_build\release'
-cmake -S Cpp/island-core -B $bld -A x64 -DDOTISLE_SKIA_DIR=C:/dotisle_deps/skia-m151-x64
+cmake -S Cpp/island-core -B $bld -A x64 -DDOTISLE_SKIA_DIR=C:/dotisle_deps/skia-m151-x64 -DDOTISLE_REQUIRE_SKIA=ON
 cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test
 ctest --test-dir $bld -C Release --output-on-failure --timeout 90
 
@@ -138,7 +142,7 @@ if ($p.ExitCode -ne 0) { throw "module-check failed: $($p.ExitCode)" }
 在 Visual Studio x64 Developer Shell（含 `cl`、`ninja` 与 `clang_rt.asan_dynamic-x86_64.dll` 位于 `PATH`）中执行：
 ```powershell
 $asanBld = 'C:\dotisle_build\asan'
-cmake -S Cpp/island-core -B $asanBld -G "Ninja Multi-Config" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DDOTISLE_ENABLE_ASAN=ON
+cmake -S Cpp/island-core -B $asanBld -G "Ninja Multi-Config" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DDOTISLE_ENABLE_ASAN=ON -DDOTISLE_SKIA_DIR=
 cmake --build $asanBld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test
 ctest --test-dir $asanBld -C Release --output-on-failure --verbose --timeout 90
 ```
@@ -157,8 +161,8 @@ New-Item -ItemType Directory -Force -Path $env:DOTISLE_ISLAND_CAPTURE_DIR | Out-
 $env:DOTISLE_CPP_TEST_BIN_DIR = 'C:\dotisle_build\release\Release'
 python -m unittest tests/test_ai_session_hooks_e2e.py tests/test_config_migration_e2e.py tests/test_devices_hotplug_e2e.py tests/test_media_polling_e2e.py -v
 
-# 2) 组装纯净便携运行时 + 生成 RuntimeFiles.json + 打 Portable ZIP
-$ver = '5.6.4'
+# 2) 组装纯净便携运行时 + 生成 RuntimeFiles.json + 打 Portable ZIP（版本号与 Cpp/island-core/CMakeLists.txt 保持一致）
+$ver = '6.0.0'
 $stage = "C:\dotisle_build\stage\LyricIsland-$ver"
 $zip   = "C:\dotisle_build\dist\LyricIsland-$ver-Portable.zip"
 cmake --install C:\dotisle_build\release --config Release --prefix $stage
@@ -178,5 +182,12 @@ python tests/verify_update_matrix.py --runtime $stage --package-zip $zip --versi
 ### 4.8 PR 描述与红线门禁本地复现（对齐 `pr-gate.yml`）
 PR 必须使用中文标题，完整填写 `.github/PULL_REQUEST_TEMPLATE.md` 的结构化章节（变更文件与模块精确列表、真实测试报告与日志），且严禁提交未声明的根目录文件或越界修改。提交 PR 前可在本地直接跑同款校验器：
 ```powershell
-python tools/pr_gate.py --base-ref origin/main --head-ref HEAD --repo-root . --json-out validation/pr-gate-report.json
+# 本地复现时必须传入 PR 标题与正文文件（或 --event-path <event.json>），否则中文标题与测试报告校验将失败
+python tools/pr_gate.py `
+  --pr-title "中文 PR 标题" `
+  --pr-body-file validation/pr-body.md `
+  --base-ref origin/main `
+  --head-ref HEAD `
+  --repo-root . `
+  --json-out validation/pr-gate-report.json
 ```

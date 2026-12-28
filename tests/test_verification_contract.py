@@ -124,6 +124,66 @@ class VerificationContractTests(unittest.TestCase):
         self.assertNotIn("skipped", res)
         self.assertTrue(any("拒绝静默跳过" in e for e in res["errors"]))
 
+    def test_verify_version_consistency_passes_on_repo_and_detects_drift(self) -> None:
+        # 1. 当前仓库主干默认模式必须通过（非 workflow 文件全部与 CMakeLists.txt 6.0.0 一致）
+        res = vc.verify_version_consistency(REPO_ROOT)
+        self.assertTrue(res["ok"], msg=str(res["errors"]))
+        self.assertEqual(res["source_version"], "6.0.0")
+        self.assertEqual(vc.main(["verify-versions", "--repo", str(REPO_ROOT)]), 0)
+
+        # 2. 构造隔离临时仓库验证：单一真相源漂移可被精确检出，且 --check-workflows 开关可控
+        with tempfile.TemporaryDirectory(prefix="vc-versions-") as tmp:
+            fake = Path(tmp)
+            files = {
+                "Cpp/island-core/CMakeLists.txt": (
+                    "project(island_core VERSION 6.0.0 LANGUAGES CXX)\n"
+                    "install(FILES ../../release-notes/DotIsle-6.0.0-Notes.md DESTINATION . RENAME ReleaseNotes.md)\n"
+                ),
+                "release-notes/DotIsle-6.0.0-Notes.md": "# 6.0.0\n",
+                "Go/settings-center/resources.rc": (
+                    'FILEVERSION 6,0,0,0\nPRODUCTVERSION 6,0,0,0\n'
+                    'VALUE "FileVersion", "6.0.0\\0"\nVALUE "ProductVersion", "6.0.0\\0"\n'
+                ),
+                "Go/settings-center/consent/consent_windows.go": 'package consent\nfunc v() string { return "6.0.0" }\n',
+                "Go/settings-center/diagnostics/bundle.go": 'package diagnostics\nfunc b() { ver = "6.0.0" }\n',
+                "Go/settings-center/prefs/backup_migration.go": 'package prefs\nconst MigrationAppVersion = "6.0.0"\n',
+                "build/installer_cpp.iss": '#define AppVersion "6.0.0"\n',
+                "sdk/python/pyproject.toml": '[project]\nversion = "6.0.0"\n',
+                "sdk/python/dotisle/__init__.py": '__version__ = "6.0.0"\n',
+                "sdk/python/README.md": "# DotIsle Python SDK (6.0.0)\n",
+                "sdk/powershell/DotIsle/DotIsle.psd1": "@{\n    ModuleVersion = '6.0.0'\n}\n",
+                "sdk/powershell/DotIsle/DotIsle.psm1": "$script:DotIsleVersion = '6.0.0'\n",
+                "sdk/powershell/README.md": "# DotIsle PowerShell SDK (6.0.0)\n",
+                "README.md": "python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime out\n",
+                "README_EN.md": "python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime out\n",
+                "AGENTS.md": "$ver = '6.0.0'\n",
+                ".github/workflows/windows-cpp-release.yml": '        default: "5.5.9"\n',
+            }
+            for rel, content in files.items():
+                p = fake / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            # 默认不阻断 workflow，但输出 workflow_warnings
+            ok_default = vc.verify_version_consistency(fake)
+            self.assertTrue(ok_default["ok"], msg=str(ok_default["errors"]))
+            self.assertEqual(len(ok_default["workflow_warnings"]), 1)
+
+            # 开启 check_workflows=True 时阻断 workflow 默认版本漂移
+            bad_wf = vc.verify_version_consistency(fake, check_workflows=True)
+            self.assertFalse(bad_wf["ok"])
+            self.assertTrue(any("windows-cpp-release.yml" in e for e in bad_wf["errors"]))
+            self.assertEqual(vc.main(["verify-versions", "--repo", str(fake), "--check-workflows"]), 1)
+
+            # 非 workflow 文件漂移必须立即拦截
+            (fake / "build/installer_cpp.iss").write_text('#define AppVersion "5.6.4"\n', encoding="utf-8")
+            (fake / "sdk/python/pyproject.toml").write_text('[project]\nversion = "5.6.4"\n', encoding="utf-8")
+            bad_drift = vc.verify_version_consistency(fake)
+            self.assertFalse(bad_drift["ok"])
+            joined = "\n".join(bad_drift["errors"])
+            self.assertIn("build/installer_cpp.iss", joined)
+            self.assertIn("sdk/python/pyproject.toml", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

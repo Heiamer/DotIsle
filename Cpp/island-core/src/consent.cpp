@@ -1,6 +1,8 @@
 // 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
+#include "consent_i18n.h"
 #include "store.h"
+#include "utf8_util.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -48,6 +50,14 @@ struct ConsentDialog {
     HWND hwnd = nullptr;
     float dpiScale = 1.f;
     bool light = true;
+    std::wstring locale = L"zh-CN";
+    std::wstring windowTitle;
+    std::wstring headerTitle;
+    std::wstring subtitle;
+    std::wstring hintScroll;
+    std::wstring hintReady;
+    std::wstring declineButton;
+    std::wstring acceptButton;
     std::wstring content;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<ID2D1Factory> d2d;
@@ -124,24 +134,25 @@ struct ConsentDialog {
             }
         }
         if (dw && !titleFmt) {
+            const wchar_t* dwriteLocale = locale.empty() ? L"zh-CN" : locale.c_str();
             dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 17.5f, L"zh-CN", &titleFmt);
+                                 DWRITE_FONT_STRETCH_NORMAL, 17.5f, dwriteLocale, &titleFmt);
             dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 12.f, L"zh-CN", &subFmt);
+                                 DWRITE_FONT_STRETCH_NORMAL, 12.f, dwriteLocale, &subFmt);
             dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", &bodyFmt);
+                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, dwriteLocale, &bodyFmt);
             if (bodyFmt) {
                 bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 bodyFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 21.f, 16.5f);
             }
             dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", &btnFmt);
+                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, dwriteLocale, &btnFmt);
             if (btnFmt) {
                 btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             }
             dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 11.5f, L"zh-CN", &hintFmt);
+                                 DWRITE_FONT_STRETCH_NORMAL, 11.5f, dwriteLocale, &hintFmt);
             if (hintFmt) hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
         if (dw && bodyFmt && !bodyLayout) {
@@ -149,14 +160,13 @@ struct ConsentDialog {
             float textW = (box.right - box.left) - 42.f;
             dw->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()), bodyFmt.Get(), textW, 10000.f, &bodyLayout);
             if (bodyLayout) {
-                // 对以“一、”“二、”等开头的章节标题行加粗突出显示
+                // 对中文章节“一、..七、”及英文章节“1. ..7. ”标题行加粗突出显示
                 size_t pos = 0;
                 while (pos < content.size()) {
                     size_t nl = content.find(L'\n', pos);
                     size_t end = (nl == std::wstring::npos) ? content.size() : nl;
                     std::wstring_view line(content.data() + pos, end - pos);
-                    if (pos == 0 || line.starts_with(L"一、") || line.starts_with(L"二、") || line.starts_with(L"三、") ||
-                        line.starts_with(L"四、") || line.starts_with(L"五、") || line.starts_with(L"六、") || line.starts_with(L"七、")) {
+                    if (pos == 0 || consent_i18n::isSectionHeadingLine(utf8::wideToUtf8(line))) {
                         DWRITE_TEXT_RANGE rng{static_cast<UINT32>(pos), static_cast<UINT32>(end - pos)};
                         bodyLayout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, rng);
                         if (pos == 0) bodyLayout->SetFontSize(15.f, rng);
@@ -195,14 +205,12 @@ struct ConsentDialog {
         // 标题与副标题
         if (titleFmt) {
             brush->SetColor(D2D1::ColorF(fg, 0.98f));
-            static constexpr std::wstring_view kTitle = L"点屿 · 使用声明与免责条款";
-            rt->DrawText(kTitle.data(), static_cast<UINT32>(kTitle.size()), titleFmt.Get(),
+            rt->DrawText(headerTitle.c_str(), static_cast<UINT32>(headerTitle.size()), titleFmt.Get(),
                          D2D1::RectF(kPad + 52.f, 20.f, kWidth - 60.f, 44.f), brush.Get());
         }
         if (subFmt) {
             brush->SetColor(D2D1::ColorF(muted, 0.92f));
-            static constexpr std::wstring_view kSub = L"请完整阅读以下条款并滚动至末尾，再选择是否继续使用";
-            rt->DrawText(kSub.data(), static_cast<UINT32>(kSub.size()), subFmt.Get(),
+            rt->DrawText(subtitle.c_str(), static_cast<UINT32>(subtitle.size()), subFmt.Get(),
                          D2D1::RectF(kPad + 52.f, 46.f, kWidth - 60.f, 66.f), brush.Get());
         }
 
@@ -240,9 +248,9 @@ struct ConsentDialog {
 
         // 底部阅读状态提示
         if (hintFmt) {
-            std::wstring_view tip = reachedBottom ? L"✓ 已阅读至底部，可以继续" : L"请向下滚动阅读至底部";
+            const std::wstring& tip = reachedBottom ? hintReady : hintScroll;
             brush->SetColor(D2D1::ColorF(reachedBottom ? 0x16a34au : muted, 0.95f));
-            rt->DrawText(tip.data(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
+            rt->DrawText(tip.c_str(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
                          D2D1::RectF(kPad, kHeight - 56.f, cancelRect().left - 12.f, kHeight - 20.f), brush.Get());
         }
 
@@ -254,8 +262,7 @@ struct ConsentDialog {
         rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), 1.f);
         if (btnFmt) {
             brush->SetColor(D2D1::ColorF(fg, 0.92f));
-            static constexpr std::wstring_view kNo = L"不同意并退出";
-            rt->DrawText(kNo.data(), static_cast<UINT32>(kNo.size()), btnFmt.Get(), canR, brush.Get());
+            rt->DrawText(declineButton.c_str(), static_cast<UINT32>(declineButton.size()), btnFmt.Get(), canR, brush.Get());
         }
 
         // 「同意并继续」主胶囊按钮
@@ -265,8 +272,7 @@ struct ConsentDialog {
         rt->FillRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get());
         if (btnFmt) {
             brush->SetColor(D2D1::ColorF(reachedBottom ? 0xffffffu : muted, reachedBottom ? 1.f : 0.72f));
-            static constexpr std::wstring_view kYes = L"同意并继续";
-            rt->DrawText(kYes.data(), static_cast<UINT32>(kYes.size()), btnFmt.Get(), accR, brush.Get());
+            rt->DrawText(acceptButton.c_str(), static_cast<UINT32>(acceptButton.size()), btnFmt.Get(), accR, brush.Get());
         }
 
         // 窗口外框微描边
@@ -415,7 +421,7 @@ struct ConsentDialog {
         int x = wa.left + ((wa.right - wa.left) - pxW) / 2;
         int y = wa.top + ((wa.bottom - wa.top) - pxH) / 2;
 
-        hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"点屿 · 使用声明与免责条款",
+        hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, windowTitle.c_str(),
                                WS_POPUP | WS_VISIBLE, x, y, pxW, pxH, nullptr, nullptr, inst, this);
         if (!hwnd) return -1;
         DWORD corner = DWMWCP_ROUND;
@@ -470,10 +476,27 @@ bool consent(const Path& data) {
         return true;
     }
 
+    std::string configuredLang;
+    try {
+        auto settingsPath = data / L"settings.json";
+        if (std::filesystem::exists(settingsPath)) {
+            auto settingsObj = Object::Parse(readJson(settingsPath));
+            if (auto lv = settingsObj.TryLookup(L"Language"); lv && lv.ValueType() == JsonValueType::String) {
+                configuredLang = utf8::wideToUtf8(lv.GetString());
+            }
+        }
+    } catch (...) {}
+    const LANGID uiLang = GetUserDefaultUILanguage();
+    const std::string systemLang = (PRIMARYLANGID(uiLang) == LANG_ENGLISH) ? "en-US" : "zh-CN";
+    const auto copy = consent_i18n::copyForLocale(consent_i18n::resolveConsentLocale(configuredLang, systemLang));
+
     HMODULE module{};
     require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(&isSystemLightTheme), &module) != FALSE, L"无法定位协议");
-    auto resource = FindResourceW(module, MAKEINTRESOURCEW(102), RT_RCDATA);
+    auto resource = FindResourceW(module, MAKEINTRESOURCEW(copy.disclaimerResourceId), RT_RCDATA);
+    if (!resource) {
+        resource = FindResourceW(module, MAKEINTRESOURCEW(102), RT_RCDATA);
+    }
     require(resource != nullptr, L"缺少使用声明");
     auto bytes = static_cast<const char*>(LockResource(LoadResource(module, resource)));
     require(bytes != nullptr, L"缺少使用声明");
@@ -481,6 +504,14 @@ bool consent(const Path& data) {
     std::erase(raw, '\r');
 
     ConsentDialog dlg;
+    dlg.locale = utf8::utf8ToWide(copy.locale);
+    dlg.windowTitle = utf8::utf8ToWide(copy.windowTitle);
+    dlg.headerTitle = utf8::utf8ToWide(copy.headerTitle);
+    dlg.subtitle = utf8::utf8ToWide(copy.subtitle);
+    dlg.hintScroll = utf8::utf8ToWide(copy.hintScroll);
+    dlg.hintReady = utf8::utf8ToWide(copy.hintReady);
+    dlg.declineButton = utf8::utf8ToWide(copy.declineButton);
+    dlg.acceptButton = utf8::utf8ToWide(copy.acceptButton);
     dlg.content = std::wstring(winrt::to_hstring(raw));
     int decision = dlg.show(module);
     require(decision != -1, L"无法打开使用声明");

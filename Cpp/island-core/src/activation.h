@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <string>
 #include <string_view>
+#include "autostart_sync.h"
 
 namespace island {
 
@@ -13,8 +14,9 @@ bool activateApplication(std::wstring_view appId);
 /// 提取失败返回空字符串。
 std::wstring extractAppIconPng(std::wstring_view appId, int size = 32);
 
-/// 安全读写当前用户的开机自启注册表项（HKCU\...\Run\DotIsle）。
-bool readAutoStart();
+/// 安全读写当前用户的开机自启注册表项（HKCU\...\Run\DotIsle 与 Explorer\StartupApproved\Run\DotIsle）。
+autostart_sync::AutoStartRegistrySnapshot readAutoStartRegistrySnapshot();
+bool readAutoStart(const std::wstring& expectedExecutablePath = {});
 bool writeAutoStart(bool enabled, const std::wstring& executablePath);
 
 /// 对照原版 shell::favorite：查找网易云当前歌曲窗口并通过 Ctrl+L 触发喜欢/取消喜欢。

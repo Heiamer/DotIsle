@@ -1,0 +1,31 @@
+# DotIsle 统一编辑器格式化与换行规范（与 .gitattributes / .pre-commit-config.yaml 对齐）
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml,json,toml,md,cjs,mjs,js,xml,manifest,svg}]
+indent_style = space
+indent_size = 2
+
+[*.go]
+indent_style = tab
+indent_size = 4
+
+[Makefile]
+indent_style = tab
+
+[*.{bat,cmd,ps1,psm1,psd1}]
+end_of_line = crlf
+indent_style = space
+indent_size = 4
+
+[{Assets/Fonts/HarmonyOS-Sans-LICENSE.txt,licenses/HarmonyOS-Sans-LICENSE.txt}]
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+end_of_line = unset

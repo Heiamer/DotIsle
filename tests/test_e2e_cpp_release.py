@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = REPO_ROOT / "build"
@@ -124,6 +125,31 @@ def create_complete_release_assets(
 
 
 class E2eCppReleaseAssetsGateTests(unittest.TestCase):
+    def test_public_mirror_checks_both_ota_assets(self) -> None:
+        version = "6.0.0"
+        manifest = f"LyricIsland-{version}-SHA256.txt"
+        archive = f"LyricIsland-{version}-Portable.zip"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / manifest).write_bytes(b"checksum")
+            (root / archive).write_bytes(b"archive")
+            for remote in ({manifest: b"checksum"}, {manifest: b"checksum", archive: b"bad"},
+                           {manifest: b"checksum", archive: b"archive"}):
+                with self.subTest(assets=remote):
+                    metadata = {"assets": [{"name": name, "browser_download_url": f"https://example.test/{name}"}
+                                           for name in remote]}
+
+                    def open_asset(request, *, timeout):
+                        import io
+
+                        if request.full_url.startswith("https://api.github.com/"):
+                            return io.BytesIO(json.dumps(metadata).encode())
+                        return io.BytesIO(remote[request.full_url.rsplit("/", 1)[1]])
+
+                    with patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=open_asset):
+                        result = e2e_cpp_release.check_public_mirrors(root, root, version, ["github"])
+                    self.assertEqual(result["ok"], remote.get(archive) == b"archive")
+
     VERSION = "6.0.0"
 
     def test_non_object_inventory_fails_even_with_correct_archive_hashes(self) -> None:
