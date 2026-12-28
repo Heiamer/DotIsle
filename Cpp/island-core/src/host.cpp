@@ -21,6 +21,7 @@
 #include "render_lifecycle.h"
 #include "accessibility_core.h"
 #include "accessibility_uia.h"
+#include "managed_process_guard.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -4313,24 +4314,24 @@ int run(bool standalone) noexcept {
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT init = OleInitialize(nullptr);
     HRESULT error = S_OK;
-    auto shutdownDone = std::make_shared<std::atomic<bool>>(false);
+    auto watchdog = std::make_shared<managed_process::ExitWatchdogCoordinator>();
     try {
         check(init);
         Host host;
         host.open(standalone);
         host.loop();
         // 主事件循环退出后启动 2.8s 防僵尸退出看门狗：
-        // 正常析构通常 <300ms 完成并取消看门狗；若任何后台 WinRT/BLE/网络线程阻塞析构，超时强制退出防止进程杀不干净
+        // 正常析构通常 <300ms 完成并即时唤醒取消看门狗；若任何后台 WinRT/BLE/网络线程阻塞析构，
+        // 超时前先统一回收/终止全部托管子进程（控制中心 Job 树与 CLI 子进程），再执行 ::_exit(0)
         if (!standalone) {
-            std::thread([done = shutdownDone]() {
-                for (int i = 0; i < 28; ++i) {
-                    if (done->load(std::memory_order_acquire)) return;
-                    Sleep(100);
-                }
-                if (!done->load(std::memory_order_acquire)) {
-                    std::fflush(nullptr);
-                    ::_exit(0);
-                }
+            std::thread([wd = watchdog]() {
+                wd->waitAndHandleTimeout(
+                    std::chrono::milliseconds(2800),
+                    managed_process::globalRegistry(),
+                    []() noexcept {
+                        std::fflush(nullptr);
+                        ::_exit(0);
+                    });
             }).detach();
         }
     } catch (HRESULT result) { error = result; }
@@ -4340,7 +4341,7 @@ int run(bool standalone) noexcept {
     Renderer::shutdownThreadDispatcherQueue();
     if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
-    shutdownDone->store(true, std::memory_order_release);
+    watchdog->signalDone();
     if (FAILED(error)) {
         char line[128];
         sprintf_s(line,"DotIsle POC failed: 0x%08lX\n",static_cast<unsigned long>(error));

@@ -23,7 +23,9 @@
 #include "diagnostics_core.h"
 #include "module_management.h"
 #include "module_inspect.h"
+#include "managed_process_guard.h"
 #include <map>
+#include <mutex>
 
 namespace island {
 class Model {
@@ -50,8 +52,10 @@ private:
     Settings& server;
     HWND window;
     Path directory, center;
+    std::mutex childProcessMutex;
     Handle child{nullptr};
     Handle childJob{nullptr};
+    managed_process::ScopedCleanup childCleanupRegistration;
     Focus focus;
     Statistics stats;
     Rules automation;

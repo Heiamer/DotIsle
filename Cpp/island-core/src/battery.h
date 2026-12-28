@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -11,7 +12,7 @@ struct WirelessBattery {
     int percent = -1; // 0..100
 };
 
-/// 枚举当前已连接且系统上报了 DEVPKEY_Bluetooth_Battery 的无线设备电量。
-std::vector<WirelessBattery> queryWirelessBatteries();
+/// 枚举当前已连接且系统上报了 DEVPKEY_Bluetooth_Battery 的无线设备电量（支持外部取消信号即时中止）。
+std::vector<WirelessBattery> queryWirelessBatteries(const std::atomic<bool>* cancelled = nullptr);
 
 } // namespace island

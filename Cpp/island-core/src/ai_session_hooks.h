@@ -1541,4 +1541,44 @@ private:
     std::unordered_map<std::string, std::vector<PendingEntry>> pending_;
 };
 
+/// 判断非阻塞 select + MSG_PEEK 探测结果是否表明 HTTP Hook 对端已断开（含优雅关闭 FIN、TCP RST、客户端强杀或 SOCKET_ERROR）。
+/// - selectRc < 0（SOCKET_ERROR）或 inExceptSet 为真：直接判定断开；
+/// - inReadSet 为真时：peekRc == 0 判定优雅断开，peekRc < 0 且 lastError 非 wouldBlockErr / intrErr 判定异常断开（如 WSAECONNRESET）。
+inline bool evaluatePeerDisconnectProbe(int selectRc,
+                                        bool inReadSet,
+                                        bool inExceptSet,
+                                        int peekRc,
+                                        int lastError,
+                                        int wouldBlockErr,
+                                        int intrErr) noexcept {
+    if (selectRc < 0) return true;
+    if (inExceptSet) return true;
+    if (selectRc == 0 || !inReadSet) return false;
+    if (peekRc == 0) return true;
+    if (peekRc < 0) {
+        return lastError != wouldBlockErr && lastError != intrErr;
+    }
+    return false;
+}
+
+/// 在持有外部互斥锁的前提下原子关闭槽位套接字的纯 C++23 协议封装：
+/// 确保 stopHttpHookServer 与工作线程之间绝不并发关闭同一句柄，也不向已被内核复用的句柄发起 shutdown。
+template <typename MutexT, typename CloseFn>
+inline bool closeSlotSocketAtomically(MutexT& mtx,
+                                      uintptr_t& slotSock,
+                                      uintptr_t invalidSock,
+                                      CloseFn&& closeFn) noexcept {
+    std::lock_guard<MutexT> lock(mtx);
+    if (slotSock == invalidSock) {
+        return false;
+    }
+    const uintptr_t raw = slotSock;
+    slotSock = invalidSock;
+    try {
+        closeFn(raw);
+    } catch (...) {
+    }
+    return true;
+}
+
 } // namespace island::ai_session::hooks

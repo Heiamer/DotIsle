@@ -11,6 +11,7 @@
 #include "handles.h"
 #include "calendar_winhttp_guard.h"
 #include "codex_pipe_state_machine.h"
+#include "managed_process_guard.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
@@ -117,6 +118,17 @@ std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
     if (!obj) return {};
     auto v = obj.TryLookup(key);
     return (v && v.ValueType() == JsonValueType::String) ? std::wstring(v.GetString()) : std::wstring{};
+}
+
+bool jsonBool(const JsonObject& obj, std::wstring_view key, bool fallback = false) {
+    if (!obj) return fallback;
+    auto v = obj.TryLookup(key);
+    return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : fallback;
+}
+
+double jsonNumOr(const JsonObject& obj, std::wstring_view key, double fallback) {
+    if (auto n = jsonNum(obj, key)) return *n;
+    return fallback;
 }
 
 // ---------- 内存敏感数据清零工具 ----------
@@ -1137,6 +1149,7 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     UniqueHandle proc(pi.hProcess);
     UniqueHandle thread(pi.hThread);
     thread.reset();
+    managed_process::ScopedManagedWin32Process managedCodexProc(proc.get());
 
     // 取消回调声明在 cancelEvent 之后，确保析构先解绑回调再关闭事件句柄
     std::stop_callback stopCb(stop, [&] { SetEvent(cancelEvent.get()); });
@@ -1483,7 +1496,7 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
             for (const auto& itemV : bv.GetArray()) {
                 if (itemV.ValueType() != JsonValueType::Object) continue;
                 auto bk = itemV.GetObject();
-                if (bk.GetNamedBoolean(L"disabled", false)) continue;
+                if (jsonBool(bk, L"disabled", false)) continue;
                 auto frac = jsonNum(bk, L"remainingFraction");
                 if (!frac) frac = jsonNum(bk, L"remaining_fraction");
                 if (!frac || *frac < 0.0 || *frac > 1.0) continue;
@@ -1535,9 +1548,11 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
     return !r.metrics.empty();
 }
 
-std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
+std::optional<LocalReading> readAntigravityCli(int64_t nowSec,
+                                               std::stop_token stop,
+                                               calendar::CancelGroup* cancelGroup) {
     std::filesystem::path exe = findLocalCliExecutable(L"agy", false);
-    if (exe.empty()) return std::nullopt;
+    if (exe.empty() || stop.stop_requested() || (cancelGroup && cancelGroup->isCancelled())) return std::nullopt;
 
     // 在独立空临时目录执行官方只读命令 `agy.exe -p /usage --output-format json`，零对话轮次、零 token 消耗
     std::error_code ec;
@@ -1586,10 +1601,61 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     }
     envBlock.push_back(L'\0');
 
+    static std::atomic<std::uint64_t> agyPipeSeq{0};
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    UniqueHandle outR, outW;
-    if (!CreatePipe(outR.put(), outW.put(), &sa, 0)) return std::nullopt;
-    SetHandleInformation(outR.get(), HANDLE_FLAG_INHERIT, 0);
+    UniqueHandle outR, outW, readEvent, cancelEvent;
+    readEvent.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    const bool alreadyCancelled = stop.stop_requested() || (cancelGroup && cancelGroup->isCancelled());
+    cancelEvent.reset(CreateEventW(nullptr, TRUE, alreadyCancelled ? TRUE : FALSE, nullptr));
+    if (!readEvent || !cancelEvent) return std::nullopt;
+
+    // 使用重叠命名管道 + WaitForMultipleObjects 替代长达 30s 的 50ms 不可取消忙等轮询
+    const std::wstring pipeName = L"\\\\.\\pipe\\DotIsle.AgyCli." +
+        std::to_wstring(GetCurrentProcessId()) + L"." +
+        std::to_wstring(agyPipeSeq.fetch_add(1, std::memory_order_relaxed) + 1);
+    outR.reset(CreateNamedPipeW(
+        pipeName.c_str(),
+        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        1, 0, 65536, 0, nullptr));
+    if (!outR) return std::nullopt;
+
+    OVERLAPPED connectOv{};
+    connectOv.hEvent = readEvent.get();
+    bool connectPending = false;
+    if (!ConnectNamedPipe(outR.get(), &connectOv)) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            connectPending = true;
+        } else if (err != ERROR_PIPE_CONNECTED) {
+            return std::nullopt;
+        }
+    }
+
+    outW.reset(CreateFileW(
+        pipeName.c_str(),
+        GENERIC_WRITE,
+        0,
+        &sa,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr));
+    if (!outW) {
+        if (connectPending) {
+            CancelIoEx(outR.get(), &connectOv);
+            DWORD dummy = 0;
+            GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE);
+        }
+        return std::nullopt;
+    }
+    if (connectPending) {
+        DWORD dummy = 0;
+        if (!GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE)) {
+            return std::nullopt;
+        }
+    }
+    ResetEvent(readEvent.get());
+
     // GUI 子系统主程序无有效 stdin；必须将 stdin 与 stderr 重定向到 NUL，防止 stderr 日志污染 stdout JSON
     UniqueHandle nulIn(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     UniqueHandle nulErr(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -1612,30 +1678,86 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     UniqueHandle proc(pi.hProcess);
     UniqueHandle thread(pi.hThread);
     thread.reset();
+    managed_process::ScopedManagedWin32Process managedAgyProc(proc.get());
+
+    // 取消回调声明在 cancelEvent 之后，确保析构先解绑回调再关闭事件句柄
+    std::stop_callback stopCb(stop, [&] { SetEvent(cancelEvent.get()); });
+    calendar::CancelGroup::ScopedRegistration cancelReg(cancelGroup, [&] { SetEvent(cancelEvent.get()); });
+    if (!cancelReg.registered()) {
+        SetEvent(cancelEvent.get());
+    }
+
+    auto isCancelledNow = [&]() -> bool {
+        return stop.stop_requested() || (cancelGroup && cancelGroup->isCancelled());
+    };
 
     std::string out;
+    char chunk[4096];
     const ULONGLONG deadline = GetTickCount64() + 30000;
-    while (GetTickCount64() < deadline) {
-        DWORD avail = 0;
-        if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) break;
-        if (avail == 0) {
-            if (WaitForSingleObject(proc.get(), 50) == WAIT_OBJECT_0) {
-                while (PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-                    char chunk[4096]; DWORD got = 0;
-                    if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
-                    out.append(chunk, got);
-                }
-                break;
-            }
+    while (!isCancelledNow() && out.size() <= 1024 * 1024) {
+        const DWORD remMs = codex_pipe::computeRemainingTimeoutMs(GetTickCount64(), deadline);
+        if (remMs == 0) break;
+
+        ResetEvent(readEvent.get());
+        OVERLAPPED ov{};
+        ov.hEvent = readEvent.get();
+        DWORD got = 0;
+        if (ReadFile(outR.get(), chunk, sizeof(chunk), &got, &ov)) {
+            if (got == 0) break;
+            out.append(chunk, got);
             continue;
         }
-        char chunk[4096]; DWORD got = 0;
-        if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
-        out.append(chunk, got);
-        if (out.size() > 1024 * 1024) break;
+        const DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            HANDLE waits[3] = {readEvent.get(), cancelEvent.get(), proc.get()};
+            const DWORD w = WaitForMultipleObjects(3, waits, FALSE, remMs);
+            if (w == WAIT_OBJECT_0) {
+                DWORD asyncGot = 0;
+                const BOOL resOk = GetOverlappedResult(outR.get(), &ov, &asyncGot, FALSE);
+                if (!resOk || asyncGot == 0) break;
+                out.append(chunk, asyncGot);
+                continue;
+            }
+            CancelIoEx(outR.get(), &ov);
+            DWORD drained = 0;
+            if (GetOverlappedResult(outR.get(), &ov, &drained, TRUE) && drained > 0) {
+                out.append(chunk, drained);
+            }
+            if (w == WAIT_OBJECT_0 + 2 && !isCancelledNow()) {
+                // 进程已退出，使用重叠结构排空管道残留字节（FILE_FLAG_OVERLAPPED 句柄不可传 nullptr）
+                DWORD avail = 0;
+                while (out.size() <= 1024 * 1024 &&
+                       PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+                    ResetEvent(readEvent.get());
+                    OVERLAPPED drainOv{};
+                    drainOv.hEvent = readEvent.get();
+                    DWORD drainGot = 0;
+                    const DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(chunk)));
+                    BOOL ok = ReadFile(outR.get(), chunk, toRead, &drainGot, &drainOv);
+                    if (!ok) {
+                        if (GetLastError() == ERROR_IO_PENDING) {
+                            ok = GetOverlappedResult(outR.get(), &drainOv, &drainGot, TRUE);
+                        } else {
+                            break;
+                        }
+                    }
+                    if (!ok || drainGot == 0) break;
+                    out.append(chunk, drainGot);
+                }
+            }
+            break;
+        }
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
+            break;
+        }
+        break;
     }
     outR.reset();
-    if (WaitForSingleObject(proc.get(), 150) != WAIT_OBJECT_0) TerminateProcess(proc.get(), 0);
+    if (WaitForSingleObject(proc.get(), isCancelledNow() ? 50 : 150) != WAIT_OBJECT_0) {
+        TerminateProcess(proc.get(), 0);
+        WaitForSingleObject(proc.get(), 100);
+    }
+    if (isCancelledNow()) return std::nullopt;
 
     const auto start = out.find('{');
     const auto end = out.rfind('}');
@@ -1648,11 +1770,12 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     return std::nullopt;
 }
 
-LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
+LocalReading sampleAntigravity(std::stop_token stop, int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"未找到 agy CLI 或未登录", L"", -1.0, -1.0, nowSec, {}};
-    if (cancelGroup && cancelGroup->isCancelled()) return blank;
+    if (stop.stop_requested() || (cancelGroup && cancelGroup->isCancelled())) return blank;
     // 优先执行权威只读 `agy -p /usage --output-format json`，直接获取全部模型分组（5 小时 & 每周）与精确重置时间
-    if (auto cli = readAntigravityCli(nowSec)) return *cli;
+    if (auto cli = readAntigravityCli(nowSec, stop, cancelGroup)) return *cli;
+    if (stop.stop_requested() || (cancelGroup && cancelGroup->isCancelled())) return blank;
     auto up = envVar(L"USERPROFILE");
     if (!up.empty()) {
         std::error_code ec;
@@ -1911,7 +2034,7 @@ LocalReading sampleCursor(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
             int64_t resetAt = 0;
             if (auto ts = parseStampSec(doc.TryLookup(L"billingCycleEnd"))) resetAt = *ts;
             auto puVal = doc.TryLookup(L"planUsage");
-            if (puVal && puVal.ValueType() == JsonValueType::Object && doc.GetNamedBoolean(L"enabled", true)) {
+            if (puVal && puVal.ValueType() == JsonValueType::Object && jsonBool(doc, L"enabled", true)) {
                 auto pu = puVal.GetObject();
                 r.plan = L"Cursor Pro";
                 auto addPct = [&](const wchar_t* key, const wchar_t* label) {
@@ -1949,7 +2072,7 @@ LocalReading sampleCursor(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     auto planVal = ind.GetObject().TryLookup(L"plan");
     if (!planVal || planVal.ValueType() != JsonValueType::Object) return r;
     auto planObj = planVal.GetObject();
-    if (!planObj.GetNamedBoolean(L"enabled", false)) {
+    if (!jsonBool(planObj, L"enabled", false)) {
         r.status = L"无可用订阅套餐";
         return r;
     }
@@ -2213,7 +2336,7 @@ void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem:
 
 void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& profilesArr,
                                     const std::filesystem::path& dataDir, bool force) {
-    bool enabled = settingsObj && settingsObj.GetNamedBoolean(L"enabled", false);
+    bool enabled = jsonBool(settingsObj, L"enabled", false);
     if (!enabled) {
         std::lock_guard lock(mutex);
         readings.clear();
@@ -2227,10 +2350,10 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
 
     Job job;
     job.enabled = true;
-    job.codex = settingsObj.GetNamedBoolean(L"codex", false);
-    job.claude = settingsObj.GetNamedBoolean(L"claude", false);
-    job.antigravity = settingsObj.GetNamedBoolean(L"antigravity", false);
-    job.cursor = settingsObj.GetNamedBoolean(L"cursor", false);
+    job.codex = jsonBool(settingsObj, L"codex", false);
+    job.claude = jsonBool(settingsObj, L"claude", false);
+    job.antigravity = jsonBool(settingsObj, L"antigravity", false);
+    job.cursor = jsonBool(settingsObj, L"cursor", false);
     job.dataDir = dataDir;
     if (profilesArr) {
         for (const auto& item : profilesArr) {
@@ -2275,6 +2398,16 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
 
 void AiQuotaMonitor::workerLoop(std::stop_token stop) {
     const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+    struct RoGuard {
+        HRESULT initHr;
+        ~RoGuard() {
+            if (SUCCEEDED(initHr)) {
+                winrt::clear_factory_cache();
+                RoUninitialize();
+            }
+        }
+    } roGuard{hr};
+
     uint64_t doneGen = 0;
     while (!stop.stop_requested()) {
         Job job;
@@ -2286,24 +2419,50 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             doneGen = job.gen;
         }
         std::vector<Reading> fresh;
-        if (job.enabled && !stop.stop_requested()) {
-            int64_t nowSec = unixNowSec();
-            auto convert = [](const LocalReading& lr) {
-                Reading r{lr.id, lr.provider, lr.name, lr.status, lr.plan, lr.fiveHour, lr.weekly, lr.sampledAt, {}};
-                for (const auto& m : lr.metrics) r.metrics.push_back({m.label, m.value, m.resetAt, m.window, m.remaining});
-                return r;
-            };
-            if (job.codex && !stop.stop_requested()) fresh.push_back(convert(sampleCodex(stop, nowSec)));
-            if (job.claude && !stop.stop_requested()) fresh.push_back(convert(sampleClaude(nowSec, &cancelGroup)));
-            if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec, &cancelGroup)));
-            if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec, &cancelGroup)));
-            for (auto& pj : job.profiles) {
-                if (stop.stop_requested()) {
-                    secureZeroWString(pj.legacyPlaintextToken);
-                    continue;
+        try {
+            if (job.enabled && !stop.stop_requested()) {
+                int64_t nowSec = unixNowSec();
+                auto convert = [](const LocalReading& lr) {
+                    Reading r{lr.id, lr.provider, lr.name, lr.status, lr.plan, lr.fiveHour, lr.weekly, lr.sampledAt, {}};
+                    for (const auto& m : lr.metrics) r.metrics.push_back({m.label, m.value, m.resetAt, m.window, m.remaining});
+                    return r;
+                };
+                auto runSampler = [&](const wchar_t* id, const wchar_t* provider, const wchar_t* name, auto&& fn) {
+                    try {
+                        fresh.push_back(convert(fn()));
+                    } catch (...) {
+                        fresh.push_back(Reading{id, provider, name, L"采样异常", L"", -1.0, -1.0, nowSec, {}});
+                    }
+                };
+                if (job.codex && !stop.stop_requested()) {
+                    runSampler(L"codex-local", L"codex", L"Codex", [&] { return sampleCodex(stop, nowSec); });
                 }
-                fresh.push_back(convert(sampleExternalProfile(
-                    pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec, &cancelGroup)));
+                if (job.claude && !stop.stop_requested()) {
+                    runSampler(L"claude-local", L"claude", L"Claude", [&] { return sampleClaude(nowSec, &cancelGroup); });
+                }
+                if (job.antigravity && !stop.stop_requested()) {
+                    runSampler(L"antigravity-local", L"antigravity", L"Antigravity", [&] { return sampleAntigravity(stop, nowSec, &cancelGroup); });
+                }
+                if (job.cursor && !stop.stop_requested()) {
+                    runSampler(L"cursor-local", L"cursor", L"Cursor", [&] { return sampleCursor(nowSec, &cancelGroup); });
+                }
+                for (auto& pj : job.profiles) {
+                    if (stop.stop_requested()) {
+                        secureZeroWString(pj.legacyPlaintextToken);
+                        continue;
+                    }
+                    try {
+                        fresh.push_back(convert(sampleExternalProfile(
+                            pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec, &cancelGroup)));
+                    } catch (...) {
+                        fresh.push_back(Reading{pj.id, pj.provider, pj.name.empty() ? pj.provider : pj.name, L"采样异常", L"", -1.0, -1.0, nowSec, {}});
+                    }
+                    secureZeroWString(pj.legacyPlaintextToken);
+                }
+            }
+        } catch (...) {
+            // 外层兜底捕获任何 WinRT / STL 异常，严禁穿透 jthread 触发 std::terminate
+            for (auto& pj : job.profiles) {
                 secureZeroWString(pj.legacyPlaintextToken);
             }
         }
@@ -2371,7 +2530,6 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             }
         }
     }
-    if (SUCCEEDED(hr)) RoUninitialize();
 }
 
 AiQuotaMonitor::Object AiQuotaMonitor::detectLocalToolsJson() {
@@ -2420,20 +2578,21 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
                                                 const std::filesystem::path& dataDir) {
     // 归一化 settings 缺省字段
     Object s;
-    s.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"enabled", false)));
-    s.SetNamedValue(L"codex", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"codex", false)));
-    s.SetNamedValue(L"claude", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"claude", false)));
-    s.SetNamedValue(L"antigravity", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"antigravity", false)));
-    s.SetNamedValue(L"cursor", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"cursor", false)));
-    s.SetNamedValue(L"codexQuestions", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"codexQuestions", false)));
-    s.SetNamedValue(L"fiveHour", JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"fiveHour", 20) : 20));
-    s.SetNamedValue(L"weekly", JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"weekly", 10) : 10));
+    const bool enabled = jsonBool(settingsObj, L"enabled", false);
+    s.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(enabled));
+    s.SetNamedValue(L"codex", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"codex", false)));
+    s.SetNamedValue(L"claude", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"claude", false)));
+    s.SetNamedValue(L"antigravity", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"antigravity", false)));
+    s.SetNamedValue(L"cursor", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"cursor", false)));
+    s.SetNamedValue(L"codexQuestions", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"codexQuestions", false)));
+    s.SetNamedValue(L"fiveHour", JsonValue::CreateNumberValue(jsonNumOr(settingsObj, L"fiveHour", 20)));
+    s.SetNamedValue(L"weekly", JsonValue::CreateNumberValue(jsonNumOr(settingsObj, L"weekly", 10)));
     auto cur = settingsObj ? jsonStr(settingsObj, L"relayCurrency") : L"";
     if (cur != L"USD" && cur != L"CNY" && cur != L"POINTS") cur = L"USD";
     s.SetNamedValue(L"relayCurrency", JsonValue::CreateStringValue(cur));
 
     // 若已启用且距离上次刷新 >= 60s，后台静默触发周期刷新
-    if (s.GetNamedBoolean(L"enabled", false)) {
+    if (enabled) {
         triggerRefresh(s, profilesArr, dataDir, false);
     }
 
@@ -2459,7 +2618,7 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     out.SetNamedValue(L"history", hArr);
     out.SetNamedValue(L"detectedTools", detectLocalToolsJson());
     out.SetNamedValue(L"pending", JsonValue::CreateBooleanValue(isPending));
-    out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false) ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
+    out.SetNamedValue(L"status", JsonValue::CreateStringValue(!enabled ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     if (!cachedCatalog) cachedCatalog = catalog();
     out.SetNamedValue(L"catalog", cachedCatalog);

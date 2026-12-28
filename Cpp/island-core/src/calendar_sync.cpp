@@ -963,9 +963,18 @@ bool parseIcsTimestamp(
 }
 
 struct ByDaySpec {
-    int ordinal = 0; // 0 = any, +1..+5, -1..-5
+    int ordinal = 0; // 0 = any, -53..+53
     int weekday = 0; // 0=SU..6=SA
+
+    bool operator==(const ByDaySpec& other) const noexcept = default;
 };
+
+inline constexpr size_t kMaxRruleRawBytes = 4096;
+inline constexpr size_t kMaxRruleListTokens = 256;
+inline constexpr size_t kMaxRruleByDayCount = 64;
+inline constexpr size_t kMaxRruleByMonthDayCount = 62;
+inline constexpr size_t kMaxRruleByMonthCount = 12;
+inline constexpr size_t kMaxRruleExpansionOps = 65536;
 
 struct RRule {
     std::string freq;
@@ -1020,39 +1029,53 @@ RRule parseRRule(std::string_view raw, const std::unordered_map<std::string, int
             }
         } else if (k == "BYDAY") {
             size_t bpos = 0;
-            while (bpos < v.size()) {
+            size_t tokCount = 0;
+            while (bpos < v.size() && tokCount < kMaxRruleListTokens && rule.byDay.size() < kMaxRruleByDayCount) {
                 size_t comma = v.find(',', bpos);
                 std::string_view tok = (comma == std::string_view::npos) ? v.substr(bpos) : v.substr(bpos, comma - bpos);
                 bpos = (comma == std::string_view::npos) ? v.size() : comma + 1;
+                ++tokCount;
                 if (tok.size() < 2) continue;
                 auto wd = parseWeekdayCode(tok.substr(tok.size() - 2));
                 if (!wd) continue;
                 int ord = 0;
                 if (tok.size() > 2) {
                     if (!parseSignedInt(tok.substr(0, tok.size() - 2), ord)) continue;
+                    if (ord < -53 || ord > 53) continue;
                 }
-                rule.byDay.push_back({ord, *wd});
+                const ByDaySpec spec{ord, *wd};
+                if (std::ranges::find(rule.byDay, spec) == rule.byDay.end()) {
+                    rule.byDay.push_back(spec);
+                }
             }
         } else if (k == "BYMONTHDAY") {
             size_t bpos = 0;
-            while (bpos < v.size()) {
+            size_t tokCount = 0;
+            while (bpos < v.size() && tokCount < kMaxRruleListTokens && rule.byMonthDay.size() < kMaxRruleByMonthDayCount) {
                 size_t comma = v.find(',', bpos);
                 std::string_view tok = (comma == std::string_view::npos) ? v.substr(bpos) : v.substr(bpos, comma - bpos);
                 bpos = (comma == std::string_view::npos) ? v.size() : comma + 1;
+                ++tokCount;
                 int md = 0;
                 if (parseSignedInt(tok, md) && md >= -31 && md <= 31 && md != 0) {
-                    rule.byMonthDay.push_back(md);
+                    if (std::ranges::find(rule.byMonthDay, md) == rule.byMonthDay.end()) {
+                        rule.byMonthDay.push_back(md);
+                    }
                 }
             }
         } else if (k == "BYMONTH") {
             size_t bpos = 0;
-            while (bpos < v.size()) {
+            size_t tokCount = 0;
+            while (bpos < v.size() && tokCount < kMaxRruleListTokens && rule.byMonth.size() < kMaxRruleByMonthCount) {
                 size_t comma = v.find(',', bpos);
                 std::string_view tok = (comma == std::string_view::npos) ? v.substr(bpos) : v.substr(bpos, comma - bpos);
                 bpos = (comma == std::string_view::npos) ? v.size() : comma + 1;
+                ++tokCount;
                 int mo = 0;
                 if (parseUnsignedInt(tok, mo) && mo >= 1 && mo <= 12) {
-                    rule.byMonth.push_back(mo);
+                    if (std::ranges::find(rule.byMonth, mo) == rule.byMonth.end()) {
+                        rule.byMonth.push_back(mo);
+                    }
                 }
             }
         }
@@ -1066,9 +1089,20 @@ std::vector<int64_t> expandRRuleStarts(
     const RRule& rule,
     int64_t durationSec,
     int64_t windowStartSec,
-    int64_t windowEndSec) {
+    int64_t windowEndSec,
+    const std::atomic<bool>* cancelled = nullptr) {
     std::vector<int64_t> result;
     if (!rule.valid) return result;
+
+    auto isCancelled = [&]() noexcept -> bool {
+        return cancelled != nullptr && cancelled->load(std::memory_order_acquire);
+    };
+    size_t opCount = 0;
+    auto hitBudgetOrCancelled = [&]() noexcept -> bool {
+        if (++opCount > kMaxRruleExpansionOps) return true;
+        return (opCount & 31u) == 0u && isCancelled();
+    };
+    if (isCancelled()) return result;
 
     const int64_t timeOfDaySec = static_cast<int64_t>(dtStart.hour) * 3600 +
                                  static_cast<int64_t>(dtStart.minute) * 60 + dtStart.second;
@@ -1076,6 +1110,7 @@ std::vector<int64_t> expandRRuleStarts(
     int emittedCount = 0;
 
     auto tryEmitDay = [&](int64_t dayNum) -> bool {
+        if (isCancelled()) return false;
         int64_t occSec = dayNum * kSecondsPerDay + timeOfDaySec - dtStart.tzOffsetSec;
         if (occSec < dtStart.epochSec) return true;
         if (rule.untilSec && occSec > *rule.untilSec) return false;
@@ -1098,6 +1133,7 @@ std::vector<int64_t> expandRRuleStarts(
             startIter = std::max<int64_t>(0, diffDays / rule.interval - 1);
         }
         for (int iter = 0; iter < kMaxRruleIterations; ++iter) {
+            if (hitBudgetOrCancelled()) break;
             int64_t dayNum = startDay + (startIter + static_cast<int64_t>(iter)) * rule.interval;
             CivilDate cd = civilFromDays(dayNum);
             if (!rule.byMonth.empty() && std::ranges::find(rule.byMonth, cd.month) == rule.byMonth.end()) {
@@ -1132,8 +1168,13 @@ std::vector<int64_t> expandRRuleStarts(
         }
         bool keepGoing = true;
         for (int iter = 0; iter < kMaxRruleIterations && keepGoing; ++iter) {
+            if (hitBudgetOrCancelled()) break;
             int64_t curMon = weekStartMon + (startIter + static_cast<int64_t>(iter)) * 7 * rule.interval;
             for (int wd : targetWeekdays) {
+                if (hitBudgetOrCancelled()) {
+                    keepGoing = false;
+                    break;
+                }
                 int64_t dayNum = curMon + ((wd + 6) % 7);
                 if (dayNum < startDay) continue;
                 CivilDate cd = civilFromDays(dayNum);
@@ -1158,6 +1199,7 @@ std::vector<int64_t> expandRRuleStarts(
         }
         bool keepGoing = true;
         for (int iter = 0; iter < kMaxRruleIterations && keepGoing; ++iter) {
+            if (hitBudgetOrCancelled()) break;
             int64_t totalMonths = (static_cast<int64_t>(dtStart.year) * 12 + (dtStart.month - 1)) +
                                   (startIter + iter) * rule.interval;
             int y = static_cast<int>(totalMonths / 12);
@@ -1174,13 +1216,19 @@ std::vector<int64_t> expandRRuleStarts(
                     if (actual >= 1 && actual <= dim) candidateDays.push_back(actual);
                 }
             } else if (!rule.byDay.empty()) {
+                // 预先按星期分桶，避免对每个 byDay 项重复扫描整月日历
+                std::array<std::vector<int>, 7> byWeekday;
+                for (int d = 1; d <= dim; ++d) {
+                    const int wd = weekdayFromDays(daysFromCivil(y, static_cast<unsigned>(m), static_cast<unsigned>(d)));
+                    if (wd >= 0 && wd < 7) byWeekday[static_cast<size_t>(wd)].push_back(d);
+                }
                 for (const auto& b : rule.byDay) {
-                    std::vector<int> matching;
-                    for (int d = 1; d <= dim; ++d) {
-                        if (weekdayFromDays(daysFromCivil(y, static_cast<unsigned>(m), static_cast<unsigned>(d))) == b.weekday) {
-                            matching.push_back(d);
-                        }
+                    if (hitBudgetOrCancelled()) {
+                        keepGoing = false;
+                        break;
                     }
+                    if (b.weekday < 0 || b.weekday >= 7) continue;
+                    const auto& matching = byWeekday[static_cast<size_t>(b.weekday)];
                     if (b.ordinal == 0) {
                         candidateDays.insert(candidateDays.end(), matching.begin(), matching.end());
                     } else if (b.ordinal > 0 && static_cast<size_t>(b.ordinal) <= matching.size()) {
@@ -1189,6 +1237,7 @@ std::vector<int64_t> expandRRuleStarts(
                         candidateDays.push_back(matching[matching.size() - static_cast<size_t>(-b.ordinal)]);
                     }
                 }
+                if (!keepGoing) break;
             } else {
                 if (dtStart.day <= dim) candidateDays.push_back(dtStart.day);
             }
@@ -1214,12 +1263,17 @@ std::vector<int64_t> expandRRuleStarts(
         }
         bool keepGoing = true;
         for (int iter = 0; iter < kMaxRruleIterations && keepGoing; ++iter) {
+            if (hitBudgetOrCancelled()) break;
             int y = static_cast<int>(dtStart.year + (startIter + iter) * rule.interval);
             if (y > 2200) break;
             std::vector<int> months = rule.byMonth.empty() ? std::vector<int>{dtStart.month} : rule.byMonth;
             std::ranges::sort(months);
             months.erase(std::unique(months.begin(), months.end()), months.end());
             for (int m : months) {
+                if (hitBudgetOrCancelled()) {
+                    keepGoing = false;
+                    break;
+                }
                 int dim = daysInMonth(y, m);
                 std::vector<int> candidateDays;
                 if (!rule.byMonthDay.empty()) {
@@ -1228,13 +1282,18 @@ std::vector<int64_t> expandRRuleStarts(
                         if (actual >= 1 && actual <= dim) candidateDays.push_back(actual);
                     }
                 } else if (!rule.byDay.empty()) {
+                    std::array<std::vector<int>, 7> byWeekday;
+                    for (int d = 1; d <= dim; ++d) {
+                        const int wd = weekdayFromDays(daysFromCivil(y, static_cast<unsigned>(m), static_cast<unsigned>(d)));
+                        if (wd >= 0 && wd < 7) byWeekday[static_cast<size_t>(wd)].push_back(d);
+                    }
                     for (const auto& b : rule.byDay) {
-                        std::vector<int> matching;
-                        for (int d = 1; d <= dim; ++d) {
-                            if (weekdayFromDays(daysFromCivil(y, static_cast<unsigned>(m), static_cast<unsigned>(d))) == b.weekday) {
-                                matching.push_back(d);
-                            }
+                        if (hitBudgetOrCancelled()) {
+                            keepGoing = false;
+                            break;
                         }
+                        if (b.weekday < 0 || b.weekday >= 7) continue;
+                        const auto& matching = byWeekday[static_cast<size_t>(b.weekday)];
                         if (b.ordinal == 0) {
                             candidateDays.insert(candidateDays.end(), matching.begin(), matching.end());
                         } else if (b.ordinal > 0 && static_cast<size_t>(b.ordinal) <= matching.size()) {
@@ -1243,6 +1302,7 @@ std::vector<int64_t> expandRRuleStarts(
                             candidateDays.push_back(matching[matching.size() - static_cast<size_t>(-b.ordinal)]);
                         }
                     }
+                    if (!keepGoing) break;
                 } else if (dtStart.day <= dim) {
                     candidateDays.push_back(dtStart.day);
                 }
@@ -2288,8 +2348,12 @@ std::vector<CalendarEvent> parseIcsEvents(
     std::string_view sourceName,
     int64_t windowStartSec,
     int64_t windowEndSec,
-    std::string* errorOut) {
+    std::string* errorOut,
+    const std::atomic<bool>* cancelled) {
     std::vector<CalendarEvent> events;
+    if (cancelled && cancelled->load(std::memory_order_acquire)) {
+        return events;
+    }
     if (icsText.empty()) {
         if (errorOut) *errorOut = "ICS 内容为空";
         return events;
@@ -2480,6 +2544,7 @@ std::vector<CalendarEvent> parseIcsEvents(
     };
 
     for (const auto& raw : rawEvents) {
+        if (cancelled && cancelled->load(std::memory_order_acquire)) break;
         // 严禁伪造时间：缺失或畸形 DTSTART 的 VEVENT 必须直接拒绝！
         if (!raw.hasDtStart) continue;
         if (raw.status == "CANCELLED") continue;
@@ -2498,7 +2563,7 @@ std::vector<CalendarEvent> parseIcsEvents(
         if (!raw.rruleRaw.empty() && !raw.hasRecurrenceId) {
             RRule rule = parseRRule(raw.rruleRaw, vtzOffsets);
             if (rule.valid) {
-                auto starts = expandRRuleStarts(raw.dtStart, rule, durationSec, windowStartSec, windowEndSec);
+                auto starts = expandRRuleStarts(raw.dtStart, rule, durationSec, windowStartSec, windowEndSec, cancelled);
                 for (int64_t st : starts) {
                     if (std::ranges::find(raw.exdates, st) != raw.exdates.end()) continue;
                     if (!raw.uid.empty() && overriddenKeys.contains({raw.uid, st})) continue;
@@ -3110,6 +3175,7 @@ CalendarSyncMonitor::~CalendarSyncMonitor() {
 }
 
 void CalendarSyncMonitor::stop() {
+    cancelRequested_.store(true, std::memory_order_release);
     {
         std::lock_guard lock(mutex_);
         stopping_ = true;
@@ -3176,6 +3242,8 @@ void CalendarSyncMonitor::triggerRefresh(
 
     if (!worker_.joinable()) {
         stopping_ = false;
+        cancelRequested_.store(false, std::memory_order_release);
+        cancelGroup_.reset();
         worker_ = std::jthread([this](std::stop_token st) { workerLoop(st); });
     }
     cv_.notify_one();
@@ -3298,7 +3366,7 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
                 continue;
             }
             std::string parseErr;
-            auto srcEvents = parseIcsEvents(content, src.id, src.name, windowStart, windowEnd, &parseErr);
+            auto srcEvents = parseIcsEvents(content, src.id, src.name, windowStart, windowEnd, &parseErr, &cancelRequested_);
             if (!parseErr.empty()) {
                 status.ok = false;
                 status.error = parseErr;
@@ -3379,16 +3447,17 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
             auto blobs = extractCalDavCalendarData(resp.body);
             if (!blobs.empty()) {
                 for (const auto& blob : blobs) {
-                    auto parsed = parseIcsEvents(blob, src.id, src.name, windowStart, windowEnd, nullptr);
+                    if (cancelRequested_.load(std::memory_order_acquire)) break;
+                    auto parsed = parseIcsEvents(blob, src.id, src.name, windowStart, windowEnd, nullptr, &cancelRequested_);
                     srcEvents.insert(srcEvents.end(), std::make_move_iterator(parsed.begin()), std::make_move_iterator(parsed.end()));
                 }
             } else if (resp.body.find("BEGIN:VCALENDAR") != std::string::npos) {
-                srcEvents = parseIcsEvents(resp.body, src.id, src.name, windowStart, windowEnd, &parseErr);
+                srcEvents = parseIcsEvents(resp.body, src.id, src.name, windowStart, windowEnd, &parseErr, &cancelRequested_);
             } else if (asciiLower(resp.body).find("multistatus") == std::string::npos) {
                 parseErr = "CalDAV 响应不包含有效的 calendar-data 或 ICS 数据";
             }
         } else {
-            srcEvents = parseIcsEvents(resp.body, src.id, src.name, windowStart, windowEnd, &parseErr);
+            srcEvents = parseIcsEvents(resp.body, src.id, src.name, windowStart, windowEnd, &parseErr, &cancelRequested_);
         }
 
         if (!parseErr.empty()) {

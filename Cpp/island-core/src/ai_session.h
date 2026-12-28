@@ -315,6 +315,7 @@ private:
 
     void handleHookClient(HookClientSlot* slot);
     void handleHttpHookClient(HttpHookClientSlot* slot);
+    void closeHttpClientSlotSocket(HttpHookClientSlot* slot) noexcept;
     void reapFinishedHttpClientsLocked();
     std::string allocateHookTokenLocked();
     void syncSessionFromPendingQueueLocked(AiSession& sess, const std::string& sid);

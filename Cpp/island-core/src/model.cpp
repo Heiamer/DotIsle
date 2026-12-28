@@ -1,7 +1,9 @@
 #include "model.h"
 #include "utf8_util.h"
+#include "ai_hook_installer.h"
 #include "ai_quota_catalog.h"
 #include "ai_session_routing.h"
+#include <roapi.h>
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
@@ -1270,6 +1272,14 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         }
     }
     initializeModules();
+    if (!testPipe()) {
+        childCleanupRegistration = managed_process::ScopedCleanup([this]() noexcept {
+            try {
+                terminateOwnedProcesses();
+            } catch (...) {
+            }
+        });
+    }
     startAsyncWorkers();
     refreshEnvironmentCache(GetTickCount64());
     requestMetricsAsync(GetTickCount64(),desktopGpu,desktopNet,desktopDisk,false,false,true);
@@ -1292,10 +1302,12 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
 Model::~Model() {
     stopAsyncWorkers();
     terminateOwnedProcesses();
+    childCleanupRegistration.reset();
 }
 
 void Model::terminateOwnedProcesses() {
     if (testPipe()) return;
+    std::lock_guard<std::mutex> procLock(childProcessMutex);
     // 先等待受控控制中心进程通过管道/watchOwner 优雅退出
     if (child.value) {
         WaitForSingleObject(child.value, 300);
@@ -1393,6 +1405,7 @@ void Model::startAsyncWorkers() {
             }
         });
 
+    auto batteryRoInit = std::make_shared<bool>(false);
     batteryWorker.start(
         [delayMs](const async_telemetry::BatterySampleRequest&,
                   const std::atomic<bool>& cancelled,
@@ -1404,8 +1417,20 @@ void Model::startAsyncWorkers() {
                 }
             }
             if (cancelled.load(std::memory_order_acquire)) return false;
-            out = queryWirelessBatteries();
+            out = queryWirelessBatteries(&cancelled);
             return !cancelled.load(std::memory_order_acquire);
+        },
+        {},
+        [batteryRoInit]() {
+            const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+            *batteryRoInit = SUCCEEDED(hr);
+        },
+        [batteryRoInit]() {
+            if (*batteryRoInit) {
+                winrt::clear_factory_cache();
+                RoUninitialize();
+                *batteryRoInit = false;
+            }
         });
 
     auto coverComInit = std::make_shared<bool>(false);
@@ -2322,6 +2347,7 @@ void Model::showCenter(const Object& target) {
 }
 
 void Model::startCenter(bool warm) {
+    std::lock_guard<std::mutex> procLock(childProcessMutex);
     if (!child.value || WaitForSingleObject(child.value,0)!=WAIT_TIMEOUT) {
         require(std::filesystem::is_regular_file(center),L"缺少 LyricIsland.Center.exe");
         if (child.value) { CloseHandle(child.value); child.value = nullptr; }
@@ -4597,71 +4623,40 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
             }
         } else if (command==L"aiSessionInstallHook") {
-            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），保留原有其他配置
+            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI）：
+            // 1) 与服务端最长审批等待窗口对齐 curl -m 超时契约（默认 300s -> 315s，杜绝 5s 截断审批流）；
+            // 2) 原文件存在但含 JSONC 注释、UTF-8 BOM、损坏或并发读写失败时严格拒写并逐字节保留原文件；
+            // 3) 正常写入采用同目录唯一临时文件原子替换。
             wchar_t upBuf[MAX_PATH]{};
             require(GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0, L"无法获取用户目录");
             const std::filesystem::path home(upBuf);
             const auto tool = field(value, L"tool", L"all");
-            auto writeHookFile = [](const std::filesystem::path& targetPath, const std::vector<std::wstring>& events) -> bool {
-                std::error_code ec;
-                std::filesystem::create_directories(targetPath.parent_path(), ec);
-                Object root;
-                if (std::filesystem::is_regular_file(targetPath, ec)) {
-                    std::ifstream in(targetPath, std::ios::binary);
-                    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                    Object parsed{nullptr};
-                    if (Object::TryParse(winrt::to_hstring(raw), parsed) && parsed) root = parsed;
-                }
-                Object hooksObj;
-                if (auto hv = root.TryLookup(L"hooks"); hv && hv.ValueType() == JsonValueType::Object) {
-                    hooksObj = hv.GetObject();
-                }
-                const std::wstring hookCmd = L"curl -sS -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:19876/hook";
-                for (const auto& evName : events) {
-                    Array evArr;
-                    if (auto existing = hooksObj.TryLookup(evName); existing && existing.ValueType() == JsonValueType::Array) {
-                        evArr = existing.GetArray();
-                    }
-                    bool already = false;
-                    for (const auto& item : evArr) {
-                        const std::wstring itemStr(item.Stringify());
-                        if (itemStr.find(L"127.0.0.1:19876/hook") != std::wstring::npos) {
-                            already = true;
-                            break;
-                        }
-                    }
-                    if (!already) {
-                        Object entry;
-                        entry.SetNamedValue(L"matcher", str(L"*"));
-                        Array innerHooks;
-                        Object hItem;
-                        hItem.SetNamedValue(L"type", str(L"command"));
-                        hItem.SetNamedValue(L"command", str(hookCmd));
-                        innerHooks.Append(hItem);
-                        entry.SetNamedValue(L"hooks", innerHooks);
-                        evArr.Append(entry);
-                    }
-                    hooksObj.SetNamedValue(evName, evArr);
-                }
-                root.SetNamedValue(L"hooks", hooksObj);
-                std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
-                if (!out) return false;
-                const std::string serialized = winrt::to_string(root.Stringify());
-                out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-                return static_cast<bool>(out);
-            };
+            const auto aiCfg = aiSessions.config();
+            const std::string hookCmd = ai_hook_installer::buildHookCurlCommand(19876, aiCfg.approvalTimeoutSec);
 
             int configuredCount = 0;
+            std::wstring firstFailure;
+            auto installOne = [&](const std::filesystem::path& targetPath, const std::vector<std::string>& events) {
+                const auto res = ai_hook_installer::installHookConfigFileAtomic(targetPath, events, hookCmd);
+                if (res.ok()) {
+                    ++configuredCount;
+                } else if (firstFailure.empty()) {
+                    firstFailure = targetPath.filename().wstring() + L"：" + utf8::utf8ToWide(res.errorMessage);
+                }
+            };
+
             if (tool == L"claude" || tool == L"all") {
-                if (writeHookFile(home / L".claude" / L"settings.json", {L"PreToolUse", L"PostToolUse", L"PermissionRequest", L"Stop"})) ++configuredCount;
+                installOne(home / L".claude" / L"settings.json", {"PreToolUse", "PostToolUse", "PermissionRequest", "Stop"});
             }
             if (tool == L"cursor" || tool == L"all") {
-                if (writeHookFile(home / L".cursor" / L"hooks.json", {L"beforeSubmitPrompt", L"beforeShellExecution", L"stop"})) ++configuredCount;
+                installOne(home / L".cursor" / L"hooks.json", {"beforeSubmitPrompt", "beforeShellExecution", "stop"});
             }
             if (tool == L"gemini" || tool == L"antigravity" || tool == L"all") {
-                if (writeHookFile(home / L".gemini" / L"settings.json", {L"BeforeTool", L"AfterTool"})) ++configuredCount;
+                installOne(home / L".gemini" / L"settings.json", {"BeforeTool", "AfterTool"});
             }
-            // 自动启用 AI 会话监控并启动本地 HTTP Hook 服务（19876）
+            require(configuredCount > 0, firstFailure.empty() ? L"未能写入 Hook 配置文件，原文件已保留" : firstFailure.c_str());
+
+            // 仅在至少成功写入一个目标配置后，自动启用 AI 会话监控并启动本地 HTTP Hook 服务（19876）
             if (!invalidSettings) {
                 auto next = Object::Parse(config.Stringify());
                 auto sm = next.GetNamedObject(L"AiSessionMonitor", Object{});
@@ -4673,7 +4668,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 aiSessions.setConfig(aiSessionConfigFrom(config, !testPipe()));
                 if (!testPipe()) aiSessions.startHttpHookServer(19876);
             }
-            replyMsg = configuredCount > 0 ? L"已一键写入本地 Agent Hook 并启用实时监听" : L"未能写入 Hook 配置文件";
+            replyMsg = firstFailure.empty()
+                ? L"已一键写入本地 Agent Hook 并启用实时监听"
+                : (L"部分 Hook 已写入并启用监听；其余已拒写保留原文件（" + firstFailure + L"）");
             response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
         } else if (command==L"aiQuotaSourceAdd") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");

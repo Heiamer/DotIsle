@@ -3228,18 +3228,42 @@ void AiSessionTracker::stopHttpHookServer() {
 #endif
 }
 
+void AiSessionTracker::closeHttpClientSlotSocket(HttpHookClientSlot* slot) noexcept {
+#ifdef _WIN32
+    if (!slot) return;
+    hooks::closeSlotSocketAtomically(
+        httpClientsMtx_,
+        slot->sock,
+        ~static_cast<uintptr_t>(0),
+        [](uintptr_t raw) {
+            SOCKET s = static_cast<SOCKET>(raw);
+            shutdown(s, SD_BOTH);
+            closesocket(s);
+        });
+#else
+    (void)slot;
+#endif
+}
+
 void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
 #ifdef _WIN32
-    struct DoneGuard {
+    struct ClientCleanupGuard {
+        AiSessionTracker* self;
         HttpHookClientSlot* s;
-        ~DoneGuard() {
+        ~ClientCleanupGuard() {
+            if (self && s) self->closeHttpClientSlotSocket(s);
             if (s) s->done.store(true, std::memory_order_release);
         }
-    } doneGuard{slot};
+    } doneGuard{this, slot};
 
-    if (!slot || slot->sock == ~static_cast<uintptr_t>(0)) return;
-    SOCKET client = static_cast<SOCKET>(slot->sock);
-    const uint64_t myGen = slot->generation;
+    SOCKET client = INVALID_SOCKET;
+    uint64_t myGen = 0;
+    {
+        std::lock_guard clock(httpClientsMtx_);
+        if (!slot || slot->sock == ~static_cast<uintptr_t>(0)) return;
+        client = static_cast<SOCKET>(slot->sock);
+        myGen = slot->generation;
+    }
 
     auto isStopped = [&]() -> bool {
         return httpHookStop_.load(std::memory_order_acquire) ||
@@ -3260,9 +3284,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             if (n <= 0) break;
             sent += static_cast<size_t>(n);
         }
-        shutdown(client, SD_BOTH);
-        closesocket(client);
-        slot->sock = ~static_cast<uintptr_t>(0);
+        closeHttpClientSlotSocket(slot);
     };
 
     // 限制读超时 5 秒，避免慢速攻击占死槽位
@@ -3321,9 +3343,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     }
 
     if (headerEnd == std::string::npos || isStopped()) {
-        shutdown(client, SD_BOTH);
-        closesocket(client);
-        slot->sock = ~static_cast<uintptr_t>(0);
+        closeHttpClientSlotSocket(slot);
         return;
     }
 
@@ -3400,17 +3420,29 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             });
             if (req->decided || isStopped()) break;
 
-            // 非阻塞探测对端是否已断开连接
+            // 非阻塞探测对端是否已断开连接（含 FIN、TCP RST、客户端强杀或 SOCKET_ERROR）
             fd_set readfds;
+            fd_set exceptfds;
             FD_ZERO(&readfds);
+            FD_ZERO(&exceptfds);
             FD_SET(client, &readfds);
+            FD_SET(client, &exceptfds);
             timeval tv{0, 0};
-            if (select(0, &readfds, nullptr, nullptr, &tv) > 0) {
+            const int selRc = select(0, &readfds, nullptr, &exceptfds, &tv);
+            const bool inRead = (selRc > 0) && (FD_ISSET(client, &readfds) != 0);
+            const bool inExcept = (selRc > 0) && (FD_ISSET(client, &exceptfds) != 0);
+            int peekRc = 1;
+            int lastErr = 0;
+            if (inRead && !inExcept) {
                 char peekByte = 0;
-                if (recv(client, &peekByte, 1, MSG_PEEK) == 0) {
-                    disconnected = true;
-                    break;
+                peekRc = recv(client, &peekByte, 1, MSG_PEEK);
+                if (peekRc == SOCKET_ERROR) {
+                    lastErr = WSAGetLastError();
                 }
+            }
+            if (hooks::evaluatePeerDisconnectProbe(selRc, inRead, inExcept, peekRc, lastErr, WSAEWOULDBLOCK, WSAEINTR)) {
+                disconnected = true;
+                break;
             }
         }
         if (req->decided && !req->responseJson.empty()) {
@@ -3420,9 +3452,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
 
     if (disconnected) {
         disconnectPendingHook(req->sessionId, req->token, currentUnixSec());
-        shutdown(client, SD_BOTH);
-        closesocket(client);
-        slot->sock = ~static_cast<uintptr_t>(0);
+        closeHttpClientSlotSocket(slot);
         return;
     }
     if (timedOut) {

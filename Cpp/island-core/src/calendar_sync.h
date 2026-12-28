@@ -167,7 +167,8 @@ std::vector<CalendarEvent> parseIcsEvents(
     std::string_view sourceName,
     int64_t windowStartSec,
     int64_t windowEndSec,
-    std::string* errorOut = nullptr);
+    std::string* errorOut = nullptr,
+    const std::atomic<bool>* cancelled = nullptr);
 
 // 倒计时筛选与格式化（无有效日程时严格返回 std::nullopt，绝不伪造数据）。
 std::optional<CalendarCountdown> selectActiveCountdown(
@@ -276,6 +277,7 @@ private:
     DnsResolverFn customDns_;
     HttpRequestFn customHttp_;
     CancelGroup cancelGroup_;
+    std::atomic<bool> cancelRequested_{false};
     std::jthread worker_;
 
     void executeJob(const Job& job, int64_t nowSec);

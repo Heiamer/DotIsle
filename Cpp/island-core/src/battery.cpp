@@ -1,4 +1,5 @@
 #include "battery.h"
+#include "battery_poll_guard.h"
 #include <windows.h>
 #include <objbase.h>
 #include <cfgmgr32.h>
@@ -214,10 +215,33 @@ struct AepDeviceInfo {
     int directBattery = -1;   // AEP 节点本身若已带电量直接复用
 };
 
+template <typename AsyncOp>
+bool waitWinRtAsyncCancellable(const AsyncOp& op,
+                               std::chrono::milliseconds budget,
+                               const std::atomic<bool>* cancelled) {
+    using winrt::Windows::Foundation::AsyncStatus;
+    return battery_poll::waitOperationCancellable(
+        budget,
+        cancelled,
+        [&](std::chrono::milliseconds slice) -> battery_poll::WaitStepStatus {
+            const auto st = op.wait_for(slice);
+            if (st == AsyncStatus::Completed) return battery_poll::WaitStepStatus::Completed;
+            if (st == AsyncStatus::Started) return battery_poll::WaitStepStatus::Pending;
+            return battery_poll::WaitStepStatus::Failed;
+        },
+        [&]() {
+            try {
+                op.Cancel();
+            } catch (...) {
+            }
+        });
+}
+
 // 引擎 1：通过 WinRT AssociationEndpoint 同时扫描经典蓝牙 + 低功耗蓝牙（BLE）所有已配对设备，
 // 精准拿到真实设备名称、实时连接状态与 ContainerId。
-std::unordered_map<std::wstring, AepDeviceInfo> queryBluetoothAepDevices() {
+std::unordered_map<std::wstring, AepDeviceInfo> queryBluetoothAepDevices(const std::atomic<bool>* cancelled) {
     std::unordered_map<std::wstring, AepDeviceInfo> byContainer;
+    if (battery_poll::isCancelled(cancelled)) return byContainer;
     try {
         using namespace winrt::Windows::Devices::Enumeration;
         using namespace winrt::Windows::Foundation;
@@ -236,8 +260,7 @@ std::unordered_map<std::wstring, AepDeviceInfo> queryBluetoothAepDevices() {
         });
 
         auto op = DeviceInformation::FindAllAsync(aqs, props, DeviceInformationKind::AssociationEndpoint);
-        if (op.wait_for(std::chrono::milliseconds(1500)) != AsyncStatus::Completed) {
-            op.Cancel();
+        if (!waitWinRtAsyncCancellable(op, std::chrono::milliseconds(battery_poll::kBleAepEnumBudgetMs), cancelled)) {
             return byContainer;
         }
         auto list = op.GetResults();
@@ -320,8 +343,10 @@ struct BleGattCacheEntry {
     std::chrono::steady_clock::time_point sampledAt{};
 };
 
-int readBleGattBatteryCached(const std::wstring& aepId) {
-    if (aepId.empty()) return -1;
+int readBleGattBatteryCached(const std::wstring& aepId,
+                             const std::atomic<bool>* cancelled,
+                             const battery_poll::PollBudget& pollBudget) {
+    if (aepId.empty() || battery_poll::isCancelled(cancelled)) return -1;
     static std::mutex mu;
     static std::unordered_map<std::wstring, BleGattCacheEntry> cache;
     const auto now = std::chrono::steady_clock::now();
@@ -334,6 +359,13 @@ int readBleGattBatteryCached(const std::wstring& aepId) {
         }
     }
 
+    const auto deviceCap = std::min(
+        pollBudget.remaining(),
+        std::chrono::milliseconds(battery_poll::kBleGattTotalBudgetMs));
+    if (deviceCap <= std::chrono::milliseconds(0)) return -1;
+    battery_poll::PollBudget deviceBudget(deviceCap);
+    const auto stepCap = std::chrono::milliseconds(battery_poll::kBleGattStepMaxMs);
+
     int level = -1;
     try {
         using namespace winrt::Windows::Devices::Bluetooth;
@@ -342,20 +374,22 @@ int readBleGattBatteryCached(const std::wstring& aepId) {
         using namespace winrt::Windows::Storage::Streams;
 
         auto devOp = BluetoothLEDevice::FromIdAsync(aepId);
-        if (devOp.wait_for(std::chrono::milliseconds(900)) == AsyncStatus::Completed) {
+        if (waitWinRtAsyncCancellable(devOp, deviceBudget.nextStepBudget(stepCap), cancelled)) {
             if (auto ble = devOp.GetResults()) {
+                auto bleGuard = battery_poll::makeScopeCloseGuard([&]() { ble.Close(); });
                 auto svcOp = ble.GetGattServicesForUuidAsync(GattServiceUuids::Battery(), BluetoothCacheMode::Cached);
-                if (svcOp.wait_for(std::chrono::milliseconds(900)) == AsyncStatus::Completed) {
+                if (waitWinRtAsyncCancellable(svcOp, deviceBudget.nextStepBudget(stepCap), cancelled)) {
                     auto svcRes = svcOp.GetResults();
                     if (svcRes.Status() == GattCommunicationStatus::Success && svcRes.Services().Size() > 0) {
                         auto svc = svcRes.Services().GetAt(0);
+                        auto svcGuard = battery_poll::makeScopeCloseGuard([&]() { svc.Close(); });
                         auto chOp = svc.GetCharacteristicsForUuidAsync(GattCharacteristicUuids::BatteryLevel(), BluetoothCacheMode::Cached);
-                        if (chOp.wait_for(std::chrono::milliseconds(900)) == AsyncStatus::Completed) {
+                        if (waitWinRtAsyncCancellable(chOp, deviceBudget.nextStepBudget(stepCap), cancelled)) {
                             auto chRes = chOp.GetResults();
                             if (chRes.Status() == GattCommunicationStatus::Success && chRes.Characteristics().Size() > 0) {
                                 auto ch = chRes.Characteristics().GetAt(0);
                                 auto valOp = ch.ReadValueAsync(BluetoothCacheMode::Cached);
-                                if (valOp.wait_for(std::chrono::milliseconds(1000)) == AsyncStatus::Completed) {
+                                if (waitWinRtAsyncCancellable(valOp, deviceBudget.nextStepBudget(stepCap), cancelled)) {
                                     auto valRes = valOp.GetResults();
                                     if (valRes.Status() == GattCommunicationStatus::Success && valRes.Value() && valRes.Value().Length() >= 1) {
                                         auto reader = DataReader::FromBuffer(valRes.Value());
@@ -365,19 +399,15 @@ int readBleGattBatteryCached(const std::wstring& aepId) {
                                 }
                             }
                         }
-                        svc.Close();
                     }
                 }
-                ble.Close();
             }
-        } else {
-            devOp.Cancel();
         }
     } catch (...) {
         level = -1;
     }
 
-    {
+    if (!battery_poll::isCancelled(cancelled)) {
         std::lock_guard lk(mu);
         if (cache.size() > 32) cache.clear();
         cache[aepId] = BleGattCacheEntry{level, now};
@@ -422,12 +452,14 @@ void appendXInputWirelessGamepads(std::vector<WirelessBattery>& out, std::unorde
 
 } // namespace
 
-std::vector<WirelessBattery> queryWirelessBatteries() {
+std::vector<WirelessBattery> queryWirelessBatteries(const std::atomic<bool>* cancelled) {
     std::vector<WirelessBattery> result;
+    if (battery_poll::isCancelled(cancelled)) return result;
     std::unordered_set<std::wstring> seen;
 
     // 1) WinRT AEP 双协议表（Classic Bluetooth + BLE）：最权威的真实设备名与在线状态
-    const auto aepByContainer = queryBluetoothAepDevices();
+    const auto aepByContainer = queryBluetoothAepDevices(cancelled);
+    if (battery_poll::isCancelled(cancelled)) return result;
     // 2) 经典蓝牙在线 MAC 集合（与 AEP 互为双保险）
     auto connectedMacs = queryConnectedClassicMacs();
     for (const auto& [cid, aep] : aepByContainer) {
@@ -512,14 +544,15 @@ std::vector<WirelessBattery> queryWirelessBatteries() {
         }
     }
 
-    // 4) 对 WinRT AEP 已连接但 PnP 未直接暴露电量的设备补盲：优先 AEP 自带电量，其次 BLE GATT 0x180F/0x2A19
+    // 4) 对 WinRT AEP 已连接但 PnP 未直接暴露电量的设备补盲：优先 AEP 自带电量，其次 BLE GATT 0x180F/0x2A19（整轮受 1500ms 总预算约束）
+    battery_poll::PollBudget blePollBudget(std::chrono::milliseconds(battery_poll::kBlePollTotalBudgetMs));
     for (const auto& [cid, aep] : aepByContainer) {
-        if (result.size() >= 12) break;
+        if (result.size() >= 12 || battery_poll::isCancelled(cancelled)) break;
         if (!aep.connected || cid.empty() || aep.name.empty()) continue;
         if (seen.contains(cid)) continue;
         int pct = aep.directBattery;
-        if (pct < 0 && aep.isBle && !aep.aepId.empty()) {
-            pct = readBleGattBatteryCached(aep.aepId);
+        if (pct < 0 && aep.isBle && !aep.aepId.empty() && !blePollBudget.expired()) {
+            pct = readBleGattBatteryCached(aep.aepId, cancelled, blePollBudget);
         }
         if (pct >= 0 && pct <= 100) {
             seen.insert(cid);
