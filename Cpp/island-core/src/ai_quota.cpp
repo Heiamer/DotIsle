@@ -11,9 +11,11 @@
 #include "handles.h"
 #include "calendar_winhttp_guard.h"
 #include "codex_pipe_state_machine.h"
+#include "pipe_security_win32.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1062,7 +1064,6 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     std::filesystem::path exe = findLocalCliExecutable(L"codex");
     if (exe.empty() || stop.stop_requested()) return std::nullopt;
 
-    static std::atomic<std::uint64_t> codexPipeSeq{0};
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     UniqueHandle inR, inW, outR, outW, readEvent, cancelEvent;
     if (!CreatePipe(inR.put(), inW.put(), &sa, 0)) return std::nullopt;
@@ -1072,16 +1073,35 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     cancelEvent.reset(CreateEventW(nullptr, TRUE, stop.stop_requested() ? TRUE : FALSE, nullptr));
     if (!readEvent || !cancelEvent) return std::nullopt;
 
+    // 使用 128-bit 加密随机后缀构造不可预测的 Codex 重叠命名管道名，防止同机进程按序号抢注。
+    std::array<std::uint8_t, 16> rndBytes{};
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(
+            nullptr, rndBytes.data(), static_cast<ULONG>(rndBytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+        OutputDebugStringW(L"[DotIsle][Security] BCryptGenRandom 生成 Codex 管道随机后缀失败，中止创建\n");
+        return std::nullopt;
+    }
+    const std::uint32_t selfPid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    const std::wstring pipeName = codex_pipe::formatRandomCodexPipeName(selfPid, rndBytes);
+
+    // 严格施加当前用户受保护 DACL（fail-closed，严禁降级为 nullptr 默认安全描述符）。
+    std::wstring sdErr;
+    auto pipeSd = pipe_security::PipeSecurityDescriptor::createForCurrentUser(&sdErr);
+    if (!pipeSd || !pipeSd->attributes()) {
+        const std::wstring logMsg = L"[DotIsle][Security] Codex 命名管道安全描述符创建失败: " + sdErr + L"\n";
+        OutputDebugStringW(logMsg.c_str());
+        return std::nullopt;
+    }
+
     // 使用重叠命名管道作为子进程 stdout，配合 WaitForMultipleObjects 彻底消除 PeekNamedPipe + Sleep(30) 忙等轮询。
-    const std::wstring pipeName = codex_pipe::makeCodexPipeName(
-        static_cast<std::uint32_t>(GetCurrentProcessId()),
-        codexPipeSeq.fetch_add(1, std::memory_order_relaxed) + 1);
     outR.reset(CreateNamedPipeW(
         pipeName.c_str(),
         PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-        1, 0, 65536, 0, nullptr));
-    if (!outR) return std::nullopt;
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 0, 65536, 0, pipeSd->attributes()));
+    if (!outR || outR.get() == INVALID_HANDLE_VALUE) {
+        outR.release();
+        return std::nullopt;
+    }
 
     OVERLAPPED connectOv{};
     connectOv.hEvent = readEvent.get();
@@ -1103,7 +1123,8 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         nullptr));
-    if (!outW) {
+    if (!outW || outW.get() == INVALID_HANDLE_VALUE) {
+        outW.release();
         if (connectPending) {
             CancelIoEx(outR.get(), &connectOv);
             DWORD dummy = 0;
@@ -1116,6 +1137,16 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         if (!GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE)) {
             return std::nullopt;
         }
+    }
+
+    // 强制校验已连接客户端 PID 必须为本进程自身，并通过同用户/同会话/完整性校验（fail-closed）
+    ULONG clientPid = 0;
+    if (!GetNamedPipeClientProcessId(outR.get(), &clientPid) ||
+        !codex_pipe::isAuthorizedCodexPipeClientPid(static_cast<std::uint32_t>(clientPid), selfPid) ||
+        !pipe_security::verifyConnectedPipeClient(outR.get())) {
+        OutputDebugStringW(L"[DotIsle][Security] Codex 命名管道客户端 PID 或身份校验失败，已断开连接\n");
+        DisconnectNamedPipe(outR.get());
+        return std::nullopt;
     }
     ResetEvent(readEvent.get());
 

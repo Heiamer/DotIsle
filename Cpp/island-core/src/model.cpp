@@ -5466,7 +5466,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 outcome = moduleManager.rollback(appDir, dataDir, idUtf8);
             } else {
                 const auto bak = module_mgmt::ModuleManager::backupPath(dataDir, idUtf8);
-                const auto identity = module_mgmt::inspectModuleDll(bak, idUtf8, false);
+                const auto identity = module_mgmt::inspectModuleDll(bak, idUtf8, false, appDir, dataDir);
                 if (!identity.valid) {
                     outcome = {false, "未找到该模块的有效上一版本备份", false};
                     moduleManager.markFailed(outcome.messageZh);
@@ -6456,7 +6456,7 @@ void Model::initializeModules() {
     moduleManager.refresh(appDir, directory);
     std::string errorZh;
     std::string probe;
-    moduleReady = module_mgmt::loadAndHealthCheckModules(appDir, errorZh, probe);
+    moduleReady = module_mgmt::loadAndHealthCheckModules(appDir, errorZh, probe, directory);
     moduleErrors = moduleReady ? Text{} : Text(winrt::to_hstring(errorZh).c_str());
     focusProbeSuffix = probe.empty() ? Text{} : Text(winrt::to_hstring(probe).c_str());
     if (!directory.empty()) {

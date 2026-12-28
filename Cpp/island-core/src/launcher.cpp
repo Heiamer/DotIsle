@@ -1,3 +1,4 @@
+#include "module_management.h"
 #include "utf8_util.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -30,17 +31,6 @@ std::filesystem::path dataDirectoryFromArgs(int count, LPWSTR* args) {
     return {};
 }
 
-std::string readPendingField(const std::filesystem::path& pending, std::string_view key) {
-    std::ifstream in(pending, std::ios::binary);
-    std::string line;
-    const std::string prefix = std::string(key) + "=";
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.rfind(prefix, 0) == 0) return line.substr(prefix.size());
-    }
-    return {};
-}
-
 int applyModuleUpdate(const std::filesystem::path& dataDir, DWORD waitPid) {
     if (waitPid != 0) {
         HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, waitPid);
@@ -49,18 +39,48 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, DWORD waitPid) {
             CloseHandle(proc);
         }
     }
-    const auto pending = dataDir / "Cache" / "ModuleStage" / "pending-apply.txt";
-    const auto staged = utf8ToWide(readPendingField(pending, "staged"));
-    const auto live = utf8ToWide(readPendingField(pending, "live"));
-    const auto exe = utf8ToWide(readPendingField(pending, "exe"));
-    const auto args = utf8ToWide(readPendingField(pending, "args"));
-    const auto cwd = utf8ToWide(readPendingField(pending, "cwd"));
-    if (staged.empty() || live.empty() || exe.empty()) return 2;
+    wchar_t selfBuf[32768]{};
+    const DWORD selfLen = GetModuleFileNameW(nullptr, selfBuf, ARRAYSIZE(selfBuf));
+    if (!selfLen || selfLen >= ARRAYSIZE(selfBuf)) return 2;
+    const std::filesystem::path currentExePath(selfBuf);
+    const std::filesystem::path appDir = currentExePath.parent_path();
+
     std::error_code ec;
+    const auto pendingPath = island::module_mgmt::ModuleManager::pendingApplyPath(dataDir);
+    const auto pendingSt = std::filesystem::symlink_status(pendingPath, ec);
+    if (ec || !std::filesystem::exists(pendingSt) || std::filesystem::is_symlink(pendingSt) ||
+        !std::filesystem::is_regular_file(pendingSt)) {
+        return 2;
+    }
+
+    const auto pending = island::module_mgmt::ModuleManager::readPendingApply(dataDir);
+    const auto validation = island::module_mgmt::validatePendingApplyManifest(
+        pending, dataDir, appDir, currentExePath);
+    if (!validation.valid) {
+        return 2;
+    }
+
+    const std::filesystem::path stagedPath = utf8ToWide(pending.staged);
+    const std::filesystem::path livePath = utf8ToWide(pending.live);
+    const std::wstring exe = currentExePath.wstring();
+    const std::wstring args = utf8ToWide(pending.args);
+
+    // 校验 staged 必须是合法非符号链接的 PE DLL 且架构匹配
+    const auto pe = island::module_mgmt::validatePeDllFile(stagedPath);
+    if (!pe.valid || pe.is64Bit != island::module_mgmt::processIs64Bit()) {
+        return 2;
+    }
+    // 若 live 已存在且为符号链接，严格拒绝覆盖
+    ec.clear();
+    const auto liveSt = std::filesystem::symlink_status(livePath, ec);
+    if (!ec && std::filesystem::exists(liveSt) && std::filesystem::is_symlink(liveSt)) {
+        return 2;
+    }
+
     bool copied = false;
     for (int attempt = 0; attempt < 40; ++attempt) {
         ec.clear();
-        std::filesystem::copy_file(staged, live, std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::copy_file(stagedPath, livePath, std::filesystem::copy_options::overwrite_existing, ec);
         if (!ec) {
             copied = true;
             break;
@@ -76,7 +96,7 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, DWORD waitPid) {
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION info{};
     std::wstring mutableCmd = command;
-    const auto workDir = cwd.empty() ? std::filesystem::path(exe).parent_path().wstring() : cwd;
+    const std::wstring workDir = appDir.wstring();
     if (!CreateProcessW(exe.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
                         CREATE_UNICODE_ENVIRONMENT, nullptr, workDir.c_str(), &startup, &info)) {
         return 4;

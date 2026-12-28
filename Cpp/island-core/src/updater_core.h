@@ -294,6 +294,13 @@ struct ApplyOutcome {
     int uiHoldMs = 1400;
 };
 
+/// 根据更新执行结果返回进程退出码：成功返回 0，失败按失败阶段返回非零退出码（保底 1）。
+inline constexpr int updaterExitCodeForOutcome(const ApplyOutcome& outcome) noexcept {
+    if (outcome.ok) return 0;
+    const int stageCode = static_cast<int>(outcome.failureStage);
+    return stageCode > 0 ? stageCode : 1;
+}
+
 inline ApplyOutcome executeUpdaterApply(const ApplyConfig& cfg, const ApplyCallbacks& cb) {
     ApplyOutcome outcome;
     bool stageDirty = false;

@@ -240,6 +240,10 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name string) {
 		fail(w, 400, "display requires a JSON object")
 		return
 	}
+	if err := validateCommandPayload(name, body); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
 	s.call(w, r, name, json.RawMessage(body))
 }
 
