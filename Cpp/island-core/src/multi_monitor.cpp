@@ -599,7 +599,7 @@ void SecondaryHostManager::sync(
             continue;
         }
 
-        const Renderer* anchorRenderer = mainRenderer.active() ? &mainRenderer : nullptr;
+        const Renderer* sharedRenderer = mainRenderer.active() ? &mainRenderer : nullptr;
         try {
             if (!slot->window) {
                 const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT |
@@ -623,11 +623,11 @@ void SecondaryHostManager::sync(
                 }
                 slot->dpi = targetDpi;
                 slot->lastTopmost = card.topmost;
-                slot->renderer.ResumeRenderer(slot->window, targetDpi, anchorRenderer);
+                slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
                 slot->lastBounds = plan.bounds;
             } else {
                 if (!slot->renderer.active()) {
-                    slot->renderer.ResumeRenderer(slot->window, targetDpi, anchorRenderer);
+                    slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
                 }
                 if (slot->lastBounds != plan.bounds || slot->lastTopmost != card.topmost) {
                     SetWindowPos(

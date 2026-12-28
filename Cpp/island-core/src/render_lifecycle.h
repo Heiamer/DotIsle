@@ -563,4 +563,176 @@ inline PhysicalRegionRect computeSideDockRegionPx(
     return r;
 }
 
+// 解耦「共享 D3D/D2D 设备」与「底部提示窗精简模式」的纯策略规划：
+// - StandardIsland（主岛/副屏岛）：允许启用 WUC HostBackdropBrush，不施加 -104*scale 偏移，完整初始化几何体。
+// - BottomHint（底部系统状态提示窗）：跳过 WUC，施加 -104*scale/-2*scale 偏移，窗口模式下清空背板后早退。
+enum class SurfaceCompositionRole : uint8_t {
+    StandardIsland,
+    BottomHint,
+};
+
+struct SurfaceCompositionPlan {
+    bool attemptWuc = true;
+    bool applyBottomHintOffset = false;
+    bool skipFullGeometryInit = false;
+
+    bool operator==(const SurfaceCompositionPlan&) const = default;
+};
+
+inline constexpr SurfaceCompositionPlan planSurfaceComposition(
+    SurfaceCompositionRole role,
+    bool hasWindow) noexcept {
+    const bool isBottomHint = (role == SurfaceCompositionRole::BottomHint);
+    return SurfaceCompositionPlan{
+        .attemptWuc = !isBottomHint,
+        .applyBottomHintOffset = isBottomHint,
+        .skipFullGeometryInit = isBottomHint && hasWindow,
+    };
+}
+
+// 经典 IDCompositionDevice 逐级解析来源（避免主岛开启 WUC 导致 shared->composition 为空时解引用崩溃）
+enum class ClassicCompositionSource : uint8_t {
+    SharedResources,
+    SharedRetainedDevice,
+    OwnRetainedDevice,
+    CreateFromDxgi,
+};
+
+inline constexpr ClassicCompositionSource resolveClassicCompositionSource(
+    bool hasSharedResourcesComp,
+    bool hasSharedRetainedComp,
+    bool hasOwnRetainedComp) noexcept {
+    if (hasSharedResourcesComp) return ClassicCompositionSource::SharedResources;
+    if (hasSharedRetainedComp) return ClassicCompositionSource::SharedRetainedDevice;
+    if (hasOwnRetainedComp) return ClassicCompositionSource::OwnRetainedDevice;
+    return ClassicCompositionSource::CreateFromDxgi;
+}
+
+// Renderer::compactWidth 在 resources 或 activity 为空时的安全回退宽度
+inline float fallbackCompactWidth(bool hasActivity, float cardCompactWidth, bool dual) noexcept {
+    if (!hasActivity) {
+        return dual ? 288.f : 250.f;
+    }
+    const float limit = dual ? 376.f : 476.f;
+    const float baseWidth = std::min(limit, std::clamp(cardCompactWidth, 140.f, 480.f));
+    return dual ? std::max(288.f, baseWidth) : baseWidth;
+}
+
+// 极窄任务栏场景下的安全胶囊宽度裁剪：杜绝 availableWidthDp < 180 时 std::clamp 区间倒置 UB
+inline double clampTaskbarFullCapsuleWidthDp(double capsuleWidthDp, double availableWidthDp) noexcept {
+    const double safeAvail = std::max(0.0, availableWidthDp);
+    const double hi = std::min(640.0, safeAvail);
+    if (hi < 180.0) {
+        return hi;
+    }
+    return std::clamp(capsuleWidthDp, 180.0, hi);
+}
+
+// 极窄任务栏场景下的安全卡片左边界裁剪：确保 minCardLeft <= maxCardLeft，杜绝 std::clamp 区间倒置 UB
+inline double clampTaskbarCardLeftPx(
+    double desiredCardLeft,
+    double tbLeft,
+    double tbRight,
+    double cardPx,
+    double scale) noexcept {
+    const double safeScale = std::max(1.0, scale);
+    const double minCardLeft = tbLeft + 8.0 * safeScale;
+    const double maxCardLeft = std::max(minCardLeft, tbRight - cardPx - 8.0 * safeScale);
+    return std::clamp(desiredCardLeft, minCardLeft, maxCardLeft);
+}
+
+// 网易云极窄窗口下的进度条安全坐标裁剪：保证全部 std::clamp 调用满足 low <= high
+struct NeteaseSeekCoords {
+    double left = 0.0;
+    double right = 0.0;
+    int x = 1;
+    int y = 1;
+    int startX = 1;
+};
+
+inline std::optional<NeteaseSeekCoords> clampNeteaseSeekCoords(
+    double trackLeft,
+    double trackRight,
+    double trackY,
+    double fraction,
+    int rectRight,
+    int rectBottom,
+    double scale) noexcept {
+    if (rectRight < 4 || rectBottom < 4) {
+        return std::nullopt;
+    }
+    const double safeScale = std::max(1.0, scale);
+    const double safeFraction = std::clamp(fraction, 0.0, 1.0);
+    // 保留至少 2px 进度条宽度：left <= rectRight - 3 确保 left + 2.0 <= rectRight - 1
+    const double maxLeft = static_cast<double>(rectRight - 3);
+    const double left = std::clamp(trackLeft, 0.0, maxLeft);
+    const double minRight = left + 2.0;
+    const double maxRight = std::max(minRight, static_cast<double>(rectRight - 1));
+    const double right = std::clamp(trackRight, minRight, maxRight);
+    const int maxY = std::max(1, rectBottom - 2);
+    const int maxX = std::max(1, rectRight - 2);
+    const int y = std::clamp<int>(static_cast<int>(std::lround(trackY)), 1, maxY);
+    const int x = std::clamp<int>(static_cast<int>(std::lround(left + safeFraction * (right - left))), 1, maxX);
+    const int safeLeft = static_cast<int>(std::ceil(left + 16.0 * safeScale));
+    const int safeRight = static_cast<int>(std::floor(right - 16.0 * safeScale));
+    const int startX = (safeLeft <= safeRight) ? std::clamp(x, safeLeft, safeRight) : x;
+    return NeteaseSeekCoords{left, right, x, y, startX};
+}
+
+// WARP 软渲染降级后的硬件恢复重试退避状态机（纯 C++23）：
+// 防止休眠唤醒 / TDR 瞬时失败后永久锁死 WARP，同时用有界指数退避防止无硬件 GPU 环境紧循环探测。
+class HardwareRecoveryBackoff {
+public:
+    static constexpr std::size_t kBackoffLevels = 5;
+    static constexpr std::array<uint64_t, kBackoffLevels> kDefaultScheduleMs{
+        5000, 10000, 20000, 40000, 60000
+    };
+
+    explicit constexpr HardwareRecoveryBackoff(
+        std::array<uint64_t, kBackoffLevels> scheduleMs = kDefaultScheduleMs) noexcept
+        : scheduleMs_(scheduleMs) {}
+
+    bool shouldRetryHardware(uint64_t nowMs) const noexcept {
+        return !inBackoff_ || nowMs >= nextRetryMs_;
+    }
+
+    bool inBackoff(uint64_t nowMs) const noexcept {
+        return inBackoff_ && nowMs < nextRetryMs_;
+    }
+
+    uint64_t recordWarpFallback(uint64_t nowMs) noexcept {
+        const std::size_t idx = std::min<std::size_t>(consecutiveFallbacks_, kBackoffLevels - 1);
+        const uint64_t delayMs = std::max<uint64_t>(1u, scheduleMs_[idx]);
+        if (consecutiveFallbacks_ < UINT32_MAX) {
+            ++consecutiveFallbacks_;
+        }
+        lastDelayMs_ = delayMs;
+        nextRetryMs_ = (UINT64_MAX - nowMs < delayMs) ? UINT64_MAX : (nowMs + delayMs);
+        inBackoff_ = true;
+        return nextRetryMs_;
+    }
+
+    void recordHardwareSuccess() noexcept {
+        consecutiveFallbacks_ = 0;
+        lastDelayMs_ = 0;
+        nextRetryMs_ = 0;
+        inBackoff_ = false;
+    }
+
+    void reset() noexcept {
+        recordHardwareSuccess();
+    }
+
+    uint32_t consecutiveFallbacks() const noexcept { return consecutiveFallbacks_; }
+    uint64_t lastDelayMs() const noexcept { return lastDelayMs_; }
+    uint64_t nextRetryMs() const noexcept { return nextRetryMs_; }
+
+private:
+    std::array<uint64_t, kBackoffLevels> scheduleMs_;
+    uint32_t consecutiveFallbacks_ = 0;
+    uint64_t lastDelayMs_ = 0;
+    uint64_t nextRetryMs_ = 0;
+    bool inBackoff_ = false;
+};
+
 } // namespace island::render_lifecycle

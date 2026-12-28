@@ -114,7 +114,7 @@ struct BottomHint {
                 L"STATIC",L"点屿 · 系统状态",WS_POPUP,left,upper,width,height,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
             if (!window) return;
             resolution = dpi;
-            renderer.ResumeRenderer(window,dpi,&mainRenderer);
+            renderer.ResumeRenderer(window, dpi, &mainRenderer, canvasWidth, canvasHeight, /*bottomHint=*/true);
         }
         Frame hint;
         hint.bottom = true;
