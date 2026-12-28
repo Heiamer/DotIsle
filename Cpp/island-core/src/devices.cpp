@@ -40,9 +40,9 @@ Activity deviceCard(DeviceKind kind,View label,bool connected,View driveRoot) {
         const auto binding = usb_system::buildUsbNoticeBinding(utf8::wideToUtf8(driveRoot));
         if (binding.valid) {
             card.id = utf8::utf8ToWide(binding.cardId);
-            card.buttons.push_back(ActivityButton{L"打开", utf8::utf8ToWide(binding.openAction), true});
+            card.buttons.push_back({utf8::utf8ToWide(binding.openAction), L"打开"});
             if (binding.allowEject) {
-                card.buttons.push_back(ActivityButton{L"安全弹出", utf8::utf8ToWide(binding.ejectAction), false});
+                card.buttons.push_back({utf8::utf8ToWide(binding.ejectAction), L"安全弹出"});
             }
         }
     }
