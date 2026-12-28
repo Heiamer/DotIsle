@@ -12,10 +12,39 @@ namespace island::wic_guard {
 inline constexpr uint64_t kMaxIconBytes = 4ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kMaxIconPixels = 16'777'216ULL;
 
-// 高分桌面壁纸上限（32 MiB / 67,108,864 像素 / 单边 16,384，兼容 4K/8K 及双屏 8K 壁纸并拦截 65535x65535 像素炸弹）
+// 高分桌面壁纸上限（32 MiB 编码字节 / 67,108,864 像素 / 单边 16,384 / 256 MiB 32bpp BGRA 像素缓冲，兼容 4K/8K 及双屏 8K 壁纸并拦截 65535x65535 像素炸弹）
 inline constexpr uint64_t kMaxWallpaperBytes = 32ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kMaxWallpaperPixels = 67'108'864ULL;
 inline constexpr uint32_t kMaxWallpaperDimension = 16'384U;
+inline constexpr uint64_t kMaxWallpaperDecodedBytes = kMaxWallpaperPixels * 4ULL;
+
+struct BgraBufferLayout {
+    uint32_t stride = 0;
+    uint32_t bufferBytes = 0;
+};
+
+// 严格校验 32bpp BGRA 图像宽高、总像素数、WICRect 有符号 INT 范围、stride = width * 4 以及 stride * height 字节数乘法无溢出。
+constexpr std::optional<BgraBufferLayout> computeCheckedBgraBufferLayout(
+    uint32_t width,
+    uint32_t height,
+    uint64_t maxPixels = kMaxWallpaperPixels,
+    uint32_t maxDimension = kMaxWallpaperDimension,
+    uint64_t maxBytes = kMaxWallpaperDecodedBytes) noexcept {
+    if (width == 0u || height == 0u || maxPixels == 0u || maxBytes == 0u) return std::nullopt;
+    if (maxDimension > 0u && (width > maxDimension || height > maxDimension)) return std::nullopt;
+    constexpr uint32_t kMaxInt32 = static_cast<uint32_t>(std::numeric_limits<int32_t>::max());
+    if (width > kMaxInt32 || height > kMaxInt32) return std::nullopt;
+    const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (pixels > maxPixels) return std::nullopt;
+    const uint64_t stride64 = static_cast<uint64_t>(width) * 4ULL;
+    if (stride64 > std::numeric_limits<uint32_t>::max()) return std::nullopt;
+    if (stride64 > maxBytes / static_cast<uint64_t>(height)) return std::nullopt;
+    const uint64_t bytes64 = stride64 * static_cast<uint64_t>(height);
+    if (bytes64 == 0u || bytes64 > maxBytes) return std::nullopt;
+    if (bytes64 > std::numeric_limits<uint32_t>::max()) return std::nullopt;
+    if (bytes64 > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) return std::nullopt;
+    return BgraBufferLayout{static_cast<uint32_t>(stride64), static_cast<uint32_t>(bytes64)};
+}
 
 // 计算 base64 载荷的最大允许字符数（含 CRLF 折行余量），仅作为内存分配前的预过滤上界；
 // 真实解码后字节上限由解码完成后的二次校验兜底。

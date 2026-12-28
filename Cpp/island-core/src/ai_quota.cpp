@@ -11,6 +11,7 @@
 #include "handles.h"
 #include "calendar_winhttp_guard.h"
 #include "codex_pipe_state_machine.h"
+#include "pipe_security_win32.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
@@ -1072,15 +1073,18 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     cancelEvent.reset(CreateEventW(nullptr, TRUE, stop.stop_requested() ? TRUE : FALSE, nullptr));
     if (!readEvent || !cancelEvent) return std::nullopt;
 
-    // 使用重叠命名管道作为子进程 stdout，配合 WaitForMultipleObjects 彻底消除 PeekNamedPipe + Sleep(30) 忙等轮询。
+    // 使用重叠命名管道作为子进程 stdout，配合 WaitForMultipleObjects 彻底消除 PeekNamedPipe + Sleep(30) 忙等轮询；
+    // 同时强制附加当前用户专属 DACL 与 PIPE_REJECT_REMOTE_CLIENTS，失败时 fail-closed 不回退默认 DACL。
+    auto pipeSec = island::pipe_security::PipeSecurityDescriptor::createForCurrentUser();
+    if (!pipeSec) return std::nullopt;
     const std::wstring pipeName = codex_pipe::makeCodexPipeName(
         static_cast<std::uint32_t>(GetCurrentProcessId()),
         codexPipeSeq.fetch_add(1, std::memory_order_relaxed) + 1);
     outR.reset(CreateNamedPipeW(
         pipeName.c_str(),
         PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-        1, 0, 65536, 0, nullptr));
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 0, 65536, 0, pipeSec->attributes()));
     if (!outR) return std::nullopt;
 
     OVERLAPPED connectOv{};

@@ -1,4 +1,5 @@
 #include "utf8_util.h"
+#include "pending_apply_security.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <bit>
@@ -41,7 +42,12 @@ std::string readPendingField(const std::filesystem::path& pending, std::string_v
     return {};
 }
 
-int applyModuleUpdate(const std::filesystem::path& dataDir, DWORD waitPid) {
+bool isReparsePoint(const std::filesystem::path& p) noexcept {
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesystem::path& appDir, DWORD waitPid) {
     if (waitPid != 0) {
         HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, waitPid);
         if (proc) {
@@ -50,12 +56,33 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, DWORD waitPid) {
         }
     }
     const auto pending = dataDir / "Cache" / "ModuleStage" / "pending-apply.txt";
-    const auto staged = utf8ToWide(readPendingField(pending, "staged"));
-    const auto live = utf8ToWide(readPendingField(pending, "live"));
-    const auto exe = utf8ToWide(readPendingField(pending, "exe"));
-    const auto args = utf8ToWide(readPendingField(pending, "args"));
-    const auto cwd = utf8ToWide(readPendingField(pending, "cwd"));
-    if (staged.empty() || live.empty() || exe.empty()) return 2;
+    if (isReparsePoint(pending)) return 2;
+    const auto stagedUtf8 = readPendingField(pending, "staged");
+    const auto liveUtf8 = readPendingField(pending, "live");
+    const auto exeUtf8 = readPendingField(pending, "exe");
+    const auto argsUtf8 = readPendingField(pending, "args");
+    const auto cwdUtf8 = readPendingField(pending, "cwd");
+    if (stagedUtf8.empty() || liveUtf8.empty() || exeUtf8.empty()) return 2;
+
+    const auto validation = island::pending_apply_security::validatePendingApplyPaths(
+        island::utf8::wideToUtf8(dataDir.wstring()),
+        island::utf8::wideToUtf8(appDir.wstring()),
+        stagedUtf8,
+        liveUtf8,
+        exeUtf8,
+        cwdUtf8);
+    if (!validation.ok) return 2;
+
+    const auto staged = utf8ToWide(stagedUtf8);
+    const auto live = utf8ToWide(liveUtf8);
+    const auto exe = utf8ToWide(exeUtf8);
+    const auto args = utf8ToWide(argsUtf8);
+    const auto cwd = utf8ToWide(cwdUtf8);
+    if (isReparsePoint(staged) || isReparsePoint(live) || isReparsePoint(exe) ||
+        (!cwd.empty() && isReparsePoint(cwd))) {
+        return 2;
+    }
+
     std::error_code ec;
     bool copied = false;
     for (int attempt = 0; attempt < 40; ++attempt) {
@@ -108,7 +135,11 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     if (applyUpdate) {
         const auto dataDir = dataDirectoryFromArgs(count, args.get());
         if (dataDir.empty()) return 2;
-        return applyModuleUpdate(dataDir, waitPid);
+        wchar_t selfPath[32768]{};
+        const auto selfLen = GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
+        if (!selfLen || selfLen >= ARRAYSIZE(selfPath)) return 2;
+        const auto appDir = std::filesystem::path(selfPath).parent_path();
+        return applyModuleUpdate(dataDir, appDir, waitPid);
     }
     wchar_t path[32768]{};
     auto length = GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
