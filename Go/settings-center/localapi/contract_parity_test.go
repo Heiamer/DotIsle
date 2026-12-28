@@ -53,6 +53,30 @@ func TestModuleManagementCommandsParityWithCpp(t *testing.T) {
 	}
 }
 
+func TestAiSessionInstallHookAllowedAndParityWithCpp(t *testing.T) {
+	if !publicCommands["aiSessionInstallHook"] {
+		t.Fatalf("publicCommands missing \"aiSessionInstallHook\"")
+	}
+	foundInExtensions := false
+	for _, cmd := range featureCommands["extensions"] {
+		if cmd == "aiSessionInstallHook" {
+			foundInExtensions = true
+			break
+		}
+	}
+	if !foundInExtensions {
+		t.Fatalf("featureCommands[\"extensions\"] missing \"aiSessionInstallHook\"")
+	}
+	root := repoRootFromLocalAPI(t)
+	modelBytes, err := os.ReadFile(filepath.Join(root, "Cpp", "island-core", "src", "model.cpp"))
+	if err != nil {
+		t.Fatalf("read C++ model.cpp: %v", err)
+	}
+	if !strings.Contains(string(modelBytes), `command==L"aiSessionInstallHook"`) {
+		t.Fatalf("C++ model.cpp missing dispatch handler for aiSessionInstallHook")
+	}
+}
+
 func TestAllRequiredTopLevelStateKeysEmittedByCpp(t *testing.T) {
 	root := repoRootFromLocalAPI(t)
 	modelBytes, err := os.ReadFile(filepath.Join(root, "Cpp", "island-core", "src", "model.cpp"))

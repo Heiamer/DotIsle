@@ -5,6 +5,7 @@
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
+#include "ai_hook_install.h"
 #include "pipe_framing.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
@@ -4597,69 +4598,30 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
             }
         } else if (command==L"aiSessionInstallHook") {
-            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），保留原有其他配置
+            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），严格拒写损坏 JSON 并原子替换
             wchar_t upBuf[MAX_PATH]{};
             require(GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0, L"无法获取用户目录");
             const std::filesystem::path home(upBuf);
             const auto tool = field(value, L"tool", L"all");
-            auto writeHookFile = [](const std::filesystem::path& targetPath, const std::vector<std::wstring>& events) -> bool {
-                std::error_code ec;
-                std::filesystem::create_directories(targetPath.parent_path(), ec);
-                Object root;
-                if (std::filesystem::is_regular_file(targetPath, ec)) {
-                    std::ifstream in(targetPath, std::ios::binary);
-                    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                    Object parsed{nullptr};
-                    if (Object::TryParse(winrt::to_hstring(raw), parsed) && parsed) root = parsed;
-                }
-                Object hooksObj;
-                if (auto hv = root.TryLookup(L"hooks"); hv && hv.ValueType() == JsonValueType::Object) {
-                    hooksObj = hv.GetObject();
-                }
-                const std::wstring hookCmd = L"curl -sS -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:19876/hook";
-                for (const auto& evName : events) {
-                    Array evArr;
-                    if (auto existing = hooksObj.TryLookup(evName); existing && existing.ValueType() == JsonValueType::Array) {
-                        evArr = existing.GetArray();
-                    }
-                    bool already = false;
-                    for (const auto& item : evArr) {
-                        const std::wstring itemStr(item.Stringify());
-                        if (itemStr.find(L"127.0.0.1:19876/hook") != std::wstring::npos) {
-                            already = true;
-                            break;
-                        }
-                    }
-                    if (!already) {
-                        Object entry;
-                        entry.SetNamedValue(L"matcher", str(L"*"));
-                        Array innerHooks;
-                        Object hItem;
-                        hItem.SetNamedValue(L"type", str(L"command"));
-                        hItem.SetNamedValue(L"command", str(hookCmd));
-                        innerHooks.Append(hItem);
-                        entry.SetNamedValue(L"hooks", innerHooks);
-                        evArr.Append(entry);
-                    }
-                    hooksObj.SetNamedValue(evName, evArr);
-                }
-                root.SetNamedValue(L"hooks", hooksObj);
-                std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
-                if (!out) return false;
-                const std::string serialized = winrt::to_string(root.Stringify());
-                out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-                return static_cast<bool>(out);
-            };
 
             int configuredCount = 0;
+            auto installOne = [&](const std::filesystem::path& targetPath, const std::vector<std::string>& events) {
+                const auto res = ai_hook_install::installAgentHookConfig(targetPath, events);
+                if (!res.ok) {
+                    const std::wstring errW = island::utf8::utf8ToWide(res.errorZh.empty() ? "写入 Hook 配置文件失败，原文件已保留" : res.errorZh);
+                    require(false, errW.c_str());
+                }
+                ++configuredCount;
+            };
+
             if (tool == L"claude" || tool == L"all") {
-                if (writeHookFile(home / L".claude" / L"settings.json", {L"PreToolUse", L"PostToolUse", L"PermissionRequest", L"Stop"})) ++configuredCount;
+                installOne(home / L".claude" / L"settings.json", {"PreToolUse", "PostToolUse", "PermissionRequest", "Stop"});
             }
             if (tool == L"cursor" || tool == L"all") {
-                if (writeHookFile(home / L".cursor" / L"hooks.json", {L"beforeSubmitPrompt", L"beforeShellExecution", L"stop"})) ++configuredCount;
+                installOne(home / L".cursor" / L"hooks.json", {"beforeSubmitPrompt", "beforeShellExecution", "stop"});
             }
             if (tool == L"gemini" || tool == L"antigravity" || tool == L"all") {
-                if (writeHookFile(home / L".gemini" / L"settings.json", {L"BeforeTool", L"AfterTool"})) ++configuredCount;
+                installOne(home / L".gemini" / L"settings.json", {"BeforeTool", "AfterTool"});
             }
             // 自动启用 AI 会话监控并启动本地 HTTP Hook 服务（19876）
             if (!invalidSettings) {

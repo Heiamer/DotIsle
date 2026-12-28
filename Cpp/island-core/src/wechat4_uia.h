@@ -21,6 +21,7 @@
 #include <sddl.h>
 
 #include "wechat4_logic.h"
+#include "pe_and_int_guard.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -322,20 +323,22 @@ private:
 
         uint32_t pe = 0;
         std::memcpy(&pe, head + 0x3C, sizeof(pe));
-        if (pe + 26 > headRead || std::memcmp(head + pe, "PE\0\0", 4) != 0) return {};
+        if (!island::pe_int_guard::isValidPeHeaderOffset(pe, headRead) ||
+            std::memcmp(head + static_cast<size_t>(pe), "PE\0\0", 4) != 0) return {};
 
+        const size_t peOff = static_cast<size_t>(pe);
         uint16_t count = 0, optional = 0, magic = 0;
-        std::memcpy(&count, head + pe + 6, sizeof(count));
-        std::memcpy(&optional, head + pe + 20, sizeof(optional));
-        std::memcpy(&magic, head + pe + 24, sizeof(magic));
+        std::memcpy(&count, head + peOff + 6, sizeof(count));
+        std::memcpy(&optional, head + peOff + 20, sizeof(optional));
+        std::memcpy(&magic, head + peOff + 24, sizeof(magic));
         if (magic != 0x20B) return {}; // 仅支持 x64 PE32+
 
-        const size_t table = static_cast<size_t>(pe) + 24 + optional;
         std::vector<Section> secs;
         secs.reserve(count);
         for (uint16_t i = 0; i < count; ++i) {
-            const size_t off = table + static_cast<size_t>(i) * 40;
-            if (off + 40 > headRead) break;
+            const auto offOpt = island::pe_int_guard::checkedPeSectionEntryOffset(pe, optional, i, headRead);
+            if (!offOpt) break;
+            const size_t off = *offOpt;
             Section s{};
             std::memcpy(&s.virtualSize, head + off + 8, 4);
             std::memcpy(&s.rva, head + off + 12, 4);
