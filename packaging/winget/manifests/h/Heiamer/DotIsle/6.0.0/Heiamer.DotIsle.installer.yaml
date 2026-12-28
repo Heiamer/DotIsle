@@ -15,6 +15,6 @@ UpgradeBehavior: install
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/Heiamer/DotIsle/releases/download/v6.0.0/DotIsle-6.0.0-Setup.exe
-  InstallerSha256: REPLACE_WITH_64_HEX_SHA256
+  InstallerSha256: 8C42B903C9BB3EDB2CF804B729A4A29B7607EDD187D6CCD4D82D66C3D346B098
 ManifestType: installer
 ManifestVersion: 1.6.0

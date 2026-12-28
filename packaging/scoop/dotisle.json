@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/Heiamer/DotIsle/releases/download/v6.0.0/DotIsle-6.0.0-Portable.7z",
-      "hash": "REPLACE_WITH_64_HEX_SHA256",
+      "hash": "d23d28e5db9406a494c8266afe82ccf1c17339b600ab92740f2e96c7a7705b9a",
       "extract_dir": "DotIsle-6.0.0"
     }
   },

@@ -26,7 +26,7 @@ class TestPackageManifests(unittest.TestCase):
         errors = gpm.validate_manifests(
             REPO_ROOT / "packaging",
             repo_root=REPO_ROOT,
-            allow_placeholder=True,
+            allow_placeholder=False,
         )
         self.assertEqual(errors, [], f"Repo manifests failed validation: {errors}")
 
@@ -139,16 +139,8 @@ class TestPackageManifests(unittest.TestCase):
             self.assertEqual(strict_errors, [])
 
     def test_negative_controls_reject_placeholders_zeros_and_version_drift(self) -> None:
-        # Strict validation rejects placeholder tokens
-        strict_repo_errors = gpm.validate_manifests(
-            REPO_ROOT / "packaging",
-            repo_root=REPO_ROOT,
-            allow_placeholder=False,
-        )
-        self.assertTrue(
-            any("Invalid SHA-256" in err for err in strict_repo_errors),
-            f"Expected strict mode to reject placeholder hashes, got: {strict_repo_errors}",
-        )
+        with self.assertRaises(ValueError):
+            gpm.validate_sha256(gpm.PLACEHOLDER_SHA256, allow_placeholder=False, uppercase=True)
 
         # All-zero hash must be rejected
         with self.assertRaises(ValueError):
