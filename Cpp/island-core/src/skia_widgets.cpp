@@ -95,16 +95,43 @@ WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
     shell.darkSurface = dark;
 
     WidgetPalette p;
+    if (snap.systemHighContrast && snap.highContrastPalette.enabled) {
+        const auto& hc = snap.highContrastPalette;
+        shell.material = hc.darkSurface ? WidgetMaterialKind::SolidDark : WidgetMaterialKind::SolidLight;
+        shell.solidBgTop = argb(0xFF, hc.windowBg);
+        shell.solidBgBot = argb(0xFF, hc.windowBg);
+        shell.opacity = 1.f;
+        shell.darkSurface = hc.darkSurface;
+        p.dark = hc.darkSurface;
+        p.textPrimary = argb(0xFF, hc.windowText);
+        p.textSecondary = argb(0xFF, hc.windowText);
+        p.textMuted = argb(0xFF, hc.disabledText);
+        p.divider = argb(0xFF, hc.border);
+        p.pillBg = argb(0xFF, hc.buttonFace);
+        p.subtleTileBg = argb(0xFF, hc.buttonFace);
+        p.subtleBorder = argb(0xFF, hc.border);
+        p.trackBg = argbF(0.55f, hc.windowText);
+        p.red = argb(0xFF, hc.highlight);
+        p.blue = argb(0xFF, hc.highlight);
+        p.green = argb(0xFF, hc.highlight);
+        p.amber = argb(0xFF, hc.highlight);
+        p.purple = argb(0xFF, hc.highlight);
+        p.onAccent = argb(0xFF, hc.highlightText);
+        p.weather = {p.amber, p.amber, p.textPrimary, p.blue};
+        return p;
+    }
+
+    namespace ct = island::accessibility::contrast::tokens;
     p.dark = dark;
-    const uint32_t ink = dark ? 0xFFFFFFu : 0x181A20u;
+    const uint32_t ink = dark ? ct::kWidgetDarkInk : ct::kWidgetLightInk;
     p.textPrimary = argb(0xFF, ink);
-    p.textSecondary = argbF(dark ? 0.72f : 0.64f, ink);
-    p.textMuted = argbF(dark ? 0.48f : 0.46f, ink);
-    p.divider = argbF(dark ? 0.15f : 0.11f, ink);
-    p.pillBg = argbF(dark ? 0.13f : 0.075f, ink);
-    p.subtleTileBg = argbF(dark ? 0.085f : 0.055f, ink);
-    p.subtleBorder = argbF(dark ? 0.12f : 0.08f, ink);
-    p.trackBg = argbF(dark ? 0.20f : 0.13f, ink);
+    p.textSecondary = argbF(dark ? 0.78f : 0.72f, ink);
+    p.textMuted = argbF(dark ? ct::kWidgetDarkMutedAlpha : ct::kWidgetLightMutedAlpha, ink);
+    p.divider = argbF(dark ? 0.18f : 0.14f, ink);
+    p.pillBg = argbF(dark ? 0.14f : 0.08f, ink);
+    p.subtleTileBg = argbF(dark ? 0.09f : 0.06f, ink);
+    p.subtleBorder = argbF(dark ? 0.16f : 0.12f, ink);
+    p.trackBg = argbF(dark ? ct::kWidgetDarkTrackAlpha : ct::kWidgetLightTrackAlpha, ink);
     if (material == WidgetMaterialKind::MonetFrost) {
         const uint32_t a = snap.monet.accentRgb;
         p.red = monetTone(a, 0.f, dark);
@@ -115,14 +142,14 @@ WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
         p.onAccent = dark ? 0xFF181A20u : 0xFFFFFFFFu;
         p.weather = {p.amber, p.amber, p.textPrimary, p.blue};
     } else {
-        p.red = dark ? 0xFFFF5247u : 0xFFFF3B30u;
-        p.blue = dark ? 0xFF2E95FFu : 0xFF007AFFu;
-        p.green = dark ? 0xFF34D369u : 0xFF28B94Du;
-        p.amber = dark ? 0xFFFFA81Eu : 0xFFF08C00u;
-        p.purple = dark ? 0xFFC56AF5u : 0xFF9F42D6u;
-        p.weather.cloud = dark ? 0xFFFFFFFFu : 0xFF6B7280u;
-        p.weather.sun = dark ? 0xFFFFD60Au : 0xFFFFB800u;
-        p.weather.moon = dark ? 0xFFFFE08Au : 0xFF8E7CC3u;
+        p.red = dark ? ct::kWidgetDarkRed : ct::kWidgetLightRed;
+        p.blue = dark ? ct::kWidgetDarkBlue : ct::kWidgetLightBlue;
+        p.green = dark ? ct::kWidgetDarkGreen : ct::kWidgetLightGreen;
+        p.amber = dark ? ct::kWidgetDarkAmber : ct::kWidgetLightAmber;
+        p.purple = dark ? ct::kWidgetDarkPurple : ct::kWidgetLightPurple;
+        p.weather.cloud = dark ? 0xFFFFFFFFu : 0xFF525A66u;
+        p.weather.sun = dark ? 0xFFFFD60Au : ct::kWidgetLightWeatherSun;
+        p.weather.moon = dark ? 0xFFFFE08Au : 0xFF6B54A8u;
     }
     return p;
 }

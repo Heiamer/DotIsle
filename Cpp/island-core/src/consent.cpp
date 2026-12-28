@@ -2,6 +2,9 @@
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
 #include "consent_i18n.h"
 #include "store.h"
+#include "accessibility_core.h"
+#include "accessibility_contrast_core.h"
+#include "accessibility_uia.h"
 #include "utf8_util.h"
 #include <bcrypt.h>
 #include <d2d1.h>
@@ -80,6 +83,51 @@ struct ConsentDialog {
     int hoverBtn = 0; // 1=close, 2=cancel, 3=accept
     int result = IDCANCEL;
     bool done = false;
+    accessibility::contrast::HighContrastPalette hc = accessibility::contrast::querySystemHighContrastPalette();
+    accessibility::KeyboardNavigationState keyboardNav;
+    std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+
+    accessibility::RectD toScreen(D2D1_RECT_F r) const {
+        if (!hwnd) return {};
+        POINT origin{0, 0};
+        ClientToScreen(hwnd, &origin);
+        return {
+            static_cast<double>(origin.x) + static_cast<double>(r.left) * dpiScale,
+            static_cast<double>(origin.y) + static_cast<double>(r.top) * dpiScale,
+            static_cast<double>(r.right - r.left) * dpiScale,
+            static_cast<double>(r.bottom - r.top) * dpiScale,
+        };
+    }
+
+    accessibility::SemanticTree buildSurfaceTree() const {
+        accessibility::NativeSurfaceDescriptor desc{};
+        desc.kind = accessibility::NativeSurfaceKind::ConsentDialog;
+        desc.visible = hwnd && IsWindowVisible(hwnd) != FALSE;
+        desc.title = L"点屿 · 使用声明与免责条款";
+        desc.summary = reachedBottom ? L"已阅读至底部，可以同意并继续" : L"请向下滚动阅读至底部";
+        if (hwnd) {
+            RECT wr{};
+            if (GetWindowRect(hwnd, &wr)) {
+                desc.windowBounds = {static_cast<double>(wr.left), static_cast<double>(wr.top),
+                                     static_cast<double>(wr.right - wr.left), static_cast<double>(wr.bottom - wr.top)};
+            }
+        }
+        desc.actions.push_back({L"dotisle.consent.accept", L"同意并继续",
+                                reachedBottom ? L"同意条款并继续启动点屿" : L"请先滚动阅读至底部",
+                                accessibility::NodeActionKind::AcceptConsent, L"", toScreen(acceptRect()), reachedBottom});
+        desc.actions.push_back({L"dotisle.consent.cancel", L"不同意并退出", L"拒绝条款并退出点屿",
+                                accessibility::NodeActionKind::CancelConsent, L"", toScreen(cancelRect()), true});
+        desc.actions.push_back({L"dotisle.consent.close", L"关闭", L"关闭使用声明对话框",
+                                accessibility::NodeActionKind::DismissSurface, L"", toScreen(closeRect()), true});
+        return accessibility::buildNativeSurfaceTree(desc);
+    }
+
+    void syncAccessibility(bool emitEvents = false) {
+        if (!uiaHost || !hwnd) return;
+        const auto tree = buildSurfaceTree();
+        keyboardNav.syncTree(tree);
+        uiaHost->syncTree(tree, keyboardNav.focusedAutomationId(), emitEvents);
+    }
 
     D2D1_RECT_F bodyBox() const {
         return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeight - kFooterH);
@@ -109,8 +157,13 @@ struct ConsentDialog {
     }
 
     void updateScroll(float next) {
+        const bool wasReached = reachedBottom;
         scrollY = std::clamp(next, 0.f, maxScroll);
         if (maxScroll <= 1.f || scrollY >= maxScroll - 6.f) reachedBottom = true;
+        if (!wasReached && reachedBottom && uiaHost) {
+            syncAccessibility(true);
+            uiaHost->announceLiveRegion(L"已阅读至底部，可以点击同意并继续");
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
@@ -187,29 +240,33 @@ struct ConsentDialog {
     void paint(HDC hdc) {
         initResources();
         if (!rt || !brush || !wicBmp) return;
-        const uint32_t bg = light ? 0xf8f9fcu : 0x16181du;
-        const uint32_t cardBg = light ? 0xffffffu : 0x1e2027u;
-        const uint32_t borderCol = light ? 0xe2e6efu : 0x2f3340u;
-        const uint32_t fg = light ? 0x18191cu : 0xf4f6fau;
-        const uint32_t muted = light ? 0x6b7280u : 0x9aa4b2u;
+        namespace ct = accessibility::contrast::tokens;
+        const bool highContrast = hc.enabled;
+        const uint32_t bg = highContrast ? hc.windowBg : (light ? ct::kConsentLightBg : ct::kConsentDarkBg);
+        const uint32_t cardBg = highContrast ? hc.windowBg : (light ? ct::kConsentLightCardBg : ct::kConsentDarkCardBg);
+        const uint32_t borderCol = highContrast ? hc.border : (light ? 0xd0d6e2u : 0x3b4152u);
+        const uint32_t fg = highContrast ? hc.windowText : (light ? ct::kConsentLightTextPri : ct::kConsentDarkTextPri);
+        const uint32_t muted = highContrast ? hc.windowText : (light ? ct::kConsentLightMuted : ct::kConsentDarkMuted);
+        const uint32_t reachedCol = highContrast ? hc.highlight : (light ? ct::kConsentLightReached : 0x4ade80u);
+        const uint32_t focusRingCol = highContrast ? hc.highlight : 0x0060d1u;
 
         rt->BeginDraw();
         rt->Clear(D2D1::ColorF(bg, 1.f));
 
         // 顶部点屿胶囊微标
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.14f));
+        brush->SetColor(D2D1::ColorF(highContrast ? hc.buttonFace : 0x0060d1u, highContrast ? 1.f : 0.14f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad, 22.f, kPad + 40.f, 62.f), 12.f, 12.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.96f));
+        brush->SetColor(D2D1::ColorF(highContrast ? hc.highlight : 0x0060d1u, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad + 8.f, 36.f, kPad + 32.f, 48.f), 6.f, 6.f), brush.Get());
 
         // 标题与副标题
         if (titleFmt) {
-            brush->SetColor(D2D1::ColorF(fg, 0.98f));
+            brush->SetColor(D2D1::ColorF(fg, 1.f));
             rt->DrawText(headerTitle.c_str(), static_cast<UINT32>(headerTitle.size()), titleFmt.Get(),
                          D2D1::RectF(kPad + 52.f, 20.f, kWidth - 60.f, 44.f), brush.Get());
         }
         if (subFmt) {
-            brush->SetColor(D2D1::ColorF(muted, 0.92f));
+            brush->SetColor(D2D1::ColorF(muted, 1.f));
             rt->DrawText(subtitle.c_str(), static_cast<UINT32>(subtitle.size()), subFmt.Get(),
                          D2D1::RectF(kPad + 52.f, 46.f, kWidth - 60.f, 66.f), brush.Get());
         }
@@ -217,10 +274,10 @@ struct ConsentDialog {
         // 右上角关闭按钮
         auto cr = closeRect();
         if (hoverBtn == 1) {
-            brush->SetColor(D2D1::ColorF(light ? 0x000000u : 0xffffffu, 0.08f));
+            brush->SetColor(D2D1::ColorF(highContrast ? hc.highlight : (light ? 0x000000u : 0xffffffu), highContrast ? 1.f : 0.08f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(cr, 8.f, 8.f), brush.Get());
         }
-        brush->SetColor(D2D1::ColorF(muted, 0.9f));
+        brush->SetColor(D2D1::ColorF(highContrast ? (hoverBtn == 1 ? hc.highlightText : hc.windowText) : muted, 1.f));
         rt->DrawLine(D2D1::Point2F(cr.left + 10.f, cr.top + 10.f), D2D1::Point2F(cr.right - 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
         rt->DrawLine(D2D1::Point2F(cr.right - 10.f, cr.top + 10.f), D2D1::Point2F(cr.left + 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
 
@@ -229,12 +286,12 @@ struct ConsentDialog {
         brush->SetColor(D2D1::ColorF(cardBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get());
         brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get(), 1.f);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get(), highContrast ? 2.f : 1.f);
 
         // 裁切渲染滚动正文
         rt->PushAxisAlignedClip(D2D1::RectF(box.left + 12.f, box.top + 12.f, box.right - 16.f, box.bottom - 12.f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         if (bodyLayout) {
-            brush->SetColor(D2D1::ColorF(fg, 0.92f));
+            brush->SetColor(D2D1::ColorF(fg, 1.f));
             rt->DrawTextLayout(D2D1::Point2F(box.left + 18.f, box.top + 16.f - scrollY), bodyLayout.Get(), brush.Get());
         }
         rt->PopAxisAlignedClip();
@@ -242,42 +299,70 @@ struct ConsentDialog {
         // 细圆角滚动条
         auto tr = thumbRect();
         if (tr.bottom > tr.top) {
-            brush->SetColor(D2D1::ColorF(muted, draggingThumb ? 0.65f : 0.36f));
+            const float thumbAlpha = highContrast ? 1.f : (draggingThumb ? 0.85f : ct::kConsentDarkThumbAlpha);
+            brush->SetColor(D2D1::ColorF(highContrast ? hc.highlight : muted, thumbAlpha));
             rt->FillRoundedRectangle(D2D1::RoundedRect(tr, 3.f, 3.f), brush.Get());
         }
 
         // 底部阅读状态提示
         if (hintFmt) {
             const std::wstring& tip = reachedBottom ? hintReady : hintScroll;
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0x16a34au : muted, 0.95f));
+            brush->SetColor(D2D1::ColorF(reachedBottom ? reachedCol : muted, 1.f));
             rt->DrawText(tip.c_str(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
                          D2D1::RectF(kPad, kHeight - 56.f, cancelRect().left - 12.f, kHeight - 20.f), brush.Get());
         }
 
         // 「不同意并退出」胶囊按钮
         auto canR = cancelRect();
-        brush->SetColor(D2D1::ColorF(light ? 0xeef1f6u : 0x262934u, hoverBtn == 2 ? 1.f : 0.88f));
+        const uint32_t canBg = highContrast ? hc.buttonFace : (light ? 0xeef1f6u : 0x262934u);
+        brush->SetColor(D2D1::ColorF(canBg, highContrast ? 1.f : (hoverBtn == 2 ? 1.f : 0.92f)));
         rt->FillRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get());
         brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), 1.f);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), highContrast ? 2.f : 1.f);
         if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(fg, 0.92f));
+            brush->SetColor(D2D1::ColorF(highContrast ? hc.buttonText : fg, 1.f));
             rt->DrawText(declineButton.c_str(), static_cast<UINT32>(declineButton.size()), btnFmt.Get(), canR, brush.Get());
         }
 
         // 「同意并继续」主胶囊按钮
         auto accR = acceptRect();
-        uint32_t accBg = reachedBottom ? (hoverBtn == 3 ? 0x0066d6u : 0x007affu) : (light ? 0xdbe2eeu : 0x2b303cu);
+        uint32_t accBg = highContrast
+            ? (reachedBottom ? hc.highlight : hc.buttonFace)
+            : (reachedBottom ? (hoverBtn == 3 ? ct::kConsentLightAcceptHoverBg : ct::kConsentLightAcceptBg)
+                             : (light ? ct::kConsentLightDisabledBg : 0x2b303cu));
         brush->SetColor(D2D1::ColorF(accBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get());
+        if (highContrast) {
+            brush->SetColor(D2D1::ColorF(hc.border, 1.f));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get(), 2.f);
+        }
         if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0xffffffu : muted, reachedBottom ? 1.f : 0.72f));
+            const uint32_t accText = highContrast
+                ? (reachedBottom ? hc.highlightText : hc.disabledText)
+                : (reachedBottom ? 0xffffffu : (light ? ct::kConsentLightDisabledText : ct::kConsentDarkMuted));
+            brush->SetColor(D2D1::ColorF(accText, 1.f));
             rt->DrawText(acceptButton.c_str(), static_cast<UINT32>(acceptButton.size()), btnFmt.Get(), accR, brush.Get());
         }
 
+        // 键盘焦点可见焦点环
+        if (keyboardNav.isFocusActive()) {
+            const auto& fid = keyboardNav.focusedAutomationId();
+            D2D1_RECT_F fr{};
+            float rad = 18.f;
+            if (fid == L"dotisle.consent.accept") { fr = accR; rad = 18.f; }
+            else if (fid == L"dotisle.consent.cancel") { fr = canR; rad = 18.f; }
+            else if (fid == L"dotisle.consent.close") { fr = cr; rad = 8.f; }
+            if (fr.right > fr.left && fr.bottom > fr.top) {
+                brush->SetColor(D2D1::ColorF(focusRingCol, 1.f));
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(fr.left - 2.5f, fr.top - 2.5f, fr.right + 2.5f, fr.bottom + 2.5f), rad + 2.5f, rad + 2.5f),
+                    brush.Get(), 2.2f);
+            }
+        }
+
         // 窗口外框微描边
-        brush->SetColor(D2D1::ColorF(borderCol, 0.9f));
-        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), brush.Get(), 1.f);
+        brush->SetColor(D2D1::ColorF(borderCol, highContrast ? 1.f : 0.9f));
+        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), brush.Get(), highContrast ? 2.f : 1.f);
 
         if (SUCCEEDED(rt->EndDraw())) {
             pixels.resize(static_cast<size_t>(bmpW) * bmpH * 4);
@@ -326,13 +411,60 @@ struct ConsentDialog {
             self->updateScroll(self->scrollY - static_cast<float>(delta) * 0.42f);
             return 0;
         }
+        case WM_GETOBJECT:
+            if (self->uiaHost) {
+                self->syncAccessibility(false);
+                if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case accessibility::IslandUiaHost::kDefaultAsyncDispatchMessage:
+            if (self->uiaHost) self->uiaHost->drainPendingActions();
+            return 0;
+        case WM_SYSCOLORCHANGE:
+        case WM_THEMECHANGED:
+        case WM_SETTINGCHANGE:
+            self->light = isSystemLightTheme();
+            self->hc = accessibility::contrast::querySystemHighContrastPalette();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) { self->result = IDCANCEL; self->done = true; DestroyWindow(hwnd); return 0; }
             if (wp == VK_DOWN) { self->updateScroll(self->scrollY + 48.f); return 0; }
             if (wp == VK_UP) { self->updateScroll(self->scrollY - 48.f); return 0; }
             if (wp == VK_NEXT) { self->updateScroll(self->scrollY + 280.f); return 0; }
             if (wp == VK_PRIOR) { self->updateScroll(self->scrollY - 280.f); return 0; }
+            if (wp == VK_HOME) { self->updateScroll(0.f); return 0; }
             if (wp == VK_END) { self->updateScroll(self->maxScroll); return 0; }
+            if (wp == VK_TAB || wp == VK_RETURN || wp == VK_SPACE) {
+                const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(wp));
+                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                const auto tree = self->buildSurfaceTree();
+                const auto outcome = self->keyboardNav.handleKeyDown(key, shift, false, tree);
+                if (outcome.handled) {
+                    if (outcome.activateNode) {
+                        if (outcome.activateNode->actionKind == accessibility::NodeActionKind::AcceptConsent && self->reachedBottom) {
+                            self->result = IDOK;
+                            self->done = true;
+                            DestroyWindow(hwnd);
+                            return 0;
+                        }
+                        if (outcome.activateNode->actionKind == accessibility::NodeActionKind::CancelConsent ||
+                            outcome.activateNode->actionKind == accessibility::NodeActionKind::DismissSurface) {
+                            self->result = IDCANCEL;
+                            self->done = true;
+                            DestroyWindow(hwnd);
+                            return 0;
+                        }
+                    }
+                    self->syncAccessibility(true);
+                    if (outcome.focusChanged && self->uiaHost) self->uiaHost->notifyFocusChanged();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            return 0;
+        case WM_NCDESTROY:
+            if (self->uiaHost) self->uiaHost->disconnect();
             return 0;
         case WM_MOUSEMOVE: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / self->dpiScale;
@@ -424,6 +556,21 @@ struct ConsentDialog {
         hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, windowTitle.c_str(),
                                WS_POPUP | WS_VISIBLE, x, y, pxW, pxH, nullptr, nullptr, inst, this);
         if (!hwnd) return -1;
+        uiaHost = std::make_unique<accessibility::IslandUiaHost>(
+            hwnd,
+            [this](const accessibility::SemanticNode& node) {
+                if (node.actionKind == accessibility::NodeActionKind::AcceptConsent && reachedBottom) {
+                    result = IDOK;
+                    done = true;
+                    if (hwnd) DestroyWindow(hwnd);
+                } else if (node.actionKind == accessibility::NodeActionKind::CancelConsent ||
+                           node.actionKind == accessibility::NodeActionKind::DismissSurface) {
+                    result = IDCANCEL;
+                    done = true;
+                    if (hwnd) DestroyWindow(hwnd);
+                }
+            });
+        syncAccessibility(false);
         DWORD corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
         BOOL dark = light ? FALSE : TRUE;
@@ -436,6 +583,10 @@ struct ConsentDialog {
         while (!done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if (uiaHost) {
+            uiaHost->disconnect();
+            uiaHost.reset();
         }
         // 退出前主动释放离屏位图与像素缓冲，避免主进程残留数 MB 一次性冷内存
         pixels.clear();

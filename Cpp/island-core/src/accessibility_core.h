@@ -43,6 +43,17 @@ enum class ControlType : uint8_t {
     Button = 1,
     ListItem = 2,
     Slider = 3,
+    Text = 4,
+    ProgressBar = 5,
+    Window = 6,
+    Dialog = 7,
+    Document = 8,
+};
+
+enum class LiveSetting : uint8_t {
+    Off = 0,
+    Polite = 1,
+    Assertive = 2,
 };
 
 enum class NodeActionKind : uint8_t {
@@ -56,6 +67,18 @@ enum class NodeActionKind : uint8_t {
     ShelfClear = 7,
     AiSessionFocus = 8,
     ApiDisplayOpen = 9,
+    ShelfRemove = 10,
+    ShelfOpen = 11,
+    StripTileActivate = 12,
+    SeekStep = 13,
+    SurfacePrimary = 14,
+    SurfaceSecondary = 15,
+    SurfaceDismiss = 16,
+    WidgetAction = 17,
+    AcceptConsent = 18,
+    CancelConsent = 19,
+    DismissSurface = 20,
+    OpenContextMenu = 21,
 };
 
 struct SemanticNode {
@@ -63,8 +86,13 @@ struct SemanticNode {
     std::wstring automationId;
     std::wstring name;
     std::wstring helpText;
+    std::wstring valueText;
     ControlType controlType = ControlType::Button;
+    LiveSetting liveSetting = LiveSetting::Off;
     RectD bounds{};
+    double rangeValue = 0.0;
+    double rangeMin = 0.0;
+    double rangeMax = 100.0;
     NodeActionKind actionKind = NodeActionKind::None;
     Control control = Control::none;
     int32_t actionIndex = -1;
@@ -149,6 +177,10 @@ struct IslandAccessibilitySnapshot {
     bool likeAllowed = true;
     bool seekAllowed = true;
     int todoScroll = 0;
+    float progress = 0.f;
+    float shelfScrollX = 0.f;
+    bool inlineStrip = false;
+    std::vector<persistent::StripTile> stripTiles;
     float canvasWidthDip = kDefaultCanvasWidthDip;
     float topOffsetDip = kDefaultTopOffsetDip;
     float frameWidthDip = 250.f;
@@ -158,6 +190,28 @@ struct IslandAccessibilitySnapshot {
     double windowScreenLeft = 0.0;
     double windowScreenTop = 0.0;
 };
+
+inline constexpr float kMinTargetDip = 24.f;
+
+/// 居中外扩交互热区至至少 minDip×minDip（默认 24×24 DIP），不改变视觉绘制坐标。
+inline constexpr Box enforceMinTargetSize(const Box& b, float minDip = kMinTargetDip) noexcept {
+    const float w = b.width < minDip ? minDip : b.width;
+    const float h = b.height < minDip ? minDip : b.height;
+    const float cx = b.left + b.width * 0.5f;
+    const float cy = b.top + b.height * 0.5f;
+    return {cx - w * 0.5f, cy - h * 0.5f, w, h};
+}
+
+/// 居中外扩屏幕坐标热区至至少 minDip×dpiScale 物理像素。
+inline RectD enforceMinScreenTarget(const RectD& r, double dpiScale, double minDip = 24.0) noexcept {
+    const double scale = std::max(0.25, dpiScale);
+    const double minPx = minDip * scale;
+    const double w = std::max(r.width, minPx);
+    const double h = std::max(r.height, minPx);
+    const double cx = r.left + r.width * 0.5;
+    const double cy = r.top + r.height * 0.5;
+    return {cx - w * 0.5, cy - h * 0.5, w, h};
+}
 
 namespace detail {
 
@@ -201,13 +255,16 @@ inline RectD toScreenRectFromFrame(const IslandAccessibilitySnapshot& snap,
 }
 
 inline RectD toScreenRectFromActivityCard(const IslandAccessibilitySnapshot& snap,
-                                          const Box& cardBox) noexcept {
-    const float fit = std::max(0.01f, ActivityLayout::fitScale(snap.frameWidthDip, snap.frameHeightDip));
+                                          const Box& cardBox,
+                                          Card cardType = Card::clock) noexcept {
+    const float cardW = ActivityLayout::widthFor(cardType);
+    const float cardH = ActivityLayout::heightFor(cardType);
+    const float fit = std::max(0.01f, ActivityLayout::fitScale(snap.frameWidthDip, snap.frameHeightDip, cardType));
     const double frameLeftDip = (static_cast<double>(snap.canvasWidthDip) - static_cast<double>(snap.frameWidthDip)) * 0.5;
     const double centerX = frameLeftDip + static_cast<double>(snap.frameWidthDip) * 0.5;
     const double centerY = static_cast<double>(snap.framePosYDip) + static_cast<double>(snap.frameHeightDip) * 0.5;
-    const double leftDip = centerX + (static_cast<double>(cardBox.left) - static_cast<double>(ActivityLayout::width) * 0.5) * static_cast<double>(fit);
-    const double topDip = centerY + (static_cast<double>(cardBox.top) - static_cast<double>(ActivityLayout::height) * 0.5) * static_cast<double>(fit);
+    const double leftDip = centerX + (static_cast<double>(cardBox.left) - static_cast<double>(cardW) * 0.5) * static_cast<double>(fit);
+    const double topDip = centerY + (static_cast<double>(cardBox.top) - static_cast<double>(cardH) * 0.5) * static_cast<double>(fit);
     return toScreenRectFromCanvas(
         snap,
         leftDip,
@@ -319,7 +376,7 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
             const Box& b = panel.boxes[boxIndex];
             if (b.width <= 0.f || b.height <= 0.f) return;
             if (ctrl == Control::translation && !card.translationButton) return;
-            makeMusicButton(std::move(id), std::move(name), ctrl, b, isMusicControlEnabled(snap, ctrl));
+            makeMusicButton(std::move(id), std::move(name), ctrl, enforceMinTargetSize(b), isMusicControlEnabled(snap, ctrl));
         };
         addPanelButton(41, L"dotisle.media.like", snap.liked ? L"取消收藏" : L"收藏歌曲", Control::like);
         addPanelButton(35, L"dotisle.media.previous", L"上一曲", Control::previous);
@@ -328,6 +385,24 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
         addPanelButton(48, L"dotisle.media.audio", snap.muted ? L"取消静音" : L"音量与静音", Control::audio);
         addPanelButton(38, L"dotisle.media.translation", L"切换歌词翻译", Control::translation);
         addPanelButton(39, L"dotisle.action.settings", L"打开设置", Control::settings);
+        if (6 < panel.boxes.size() && panel.boxes[6].width > 0.f && panel.boxes[6].height > 0.f) {
+            const int pct = static_cast<int>(std::lround(std::clamp(snap.progress, 0.f, 1.f) * 100.f));
+            SemanticNode seek;
+            seek.automationId = L"dotisle.media.seek";
+            seek.name = L"播放进度";
+            seek.valueText = std::to_wstring(pct) + L"%";
+            seek.rangeValue = static_cast<double>(pct);
+            seek.rangeMin = 0.0;
+            seek.rangeMax = 100.0;
+            seek.controlType = ControlType::Slider;
+            seek.bounds = toScreenRectFromFrame(snap, enforceMinTargetSize(panel.boxes[6]));
+            seek.actionKind = NodeActionKind::SeekStep;
+            seek.control = Control::seek;
+            seek.enabled = isMusicControlEnabled(snap, Control::seek);
+            seek.focusable = seek.enabled;
+            seek.invokable = seek.enabled;
+            appendNode(tree, std::move(seek));
+        }
     } else {
         for (const auto& btn : layout.buttons) {
             const Box b{
@@ -361,9 +436,33 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
                 break;
             }
         }
+        // 音乐播放进度条（Slider，满足 24 DIP 最小命中高度）
+        {
+            const int pct = static_cast<int>(std::lround(std::clamp(snap.progress, 0.f, 1.f) * 100.f));
+            const Box railHit{layout.railLeft, layout.railY - 12.f, std::max(24.f, layout.railWidth), 24.f};
+            SemanticNode seek;
+            seek.automationId = L"dotisle.media.seek";
+            seek.name = L"播放进度";
+            seek.valueText = std::to_wstring(pct) + L"%";
+            seek.rangeValue = static_cast<double>(pct);
+            seek.rangeMin = 0.0;
+            seek.rangeMax = 100.0;
+            seek.controlType = ControlType::Slider;
+            seek.bounds = toScreenRectFromFrame(snap, railHit);
+            seek.actionKind = NodeActionKind::SeekStep;
+            seek.control = Control::seek;
+            seek.enabled = isMusicControlEnabled(snap, Control::seek);
+            seek.focusable = seek.enabled;
+            seek.invokable = seek.enabled;
+            appendNode(tree, std::move(seek));
+        }
+        if (layout.dualPane) {
+            makeMusicButton(L"dotisle.action.settings", L"打开设置",
+                            Control::settings, MusicLayout::settingsBox(snap.frameWidthDip), true);
+        }
         if (snap.live && snap.live->sessionCount > 1) {
             makeMusicButton(L"dotisle.media.sessionSwitch", L"切换媒体源",
-                            Control::sessionSwitch, MusicLayout::sessionBox(snap.frameWidthDip), true);
+                            Control::sessionSwitch, MusicLayout::sessionHitBox(snap.frameWidthDip), true);
         }
     }
 
@@ -417,14 +516,18 @@ inline void buildNoticeNodes(SemanticTree& tree, const IslandAccessibilitySnapsh
 }
 
 inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibilitySnapshot& snap, const Activity& card) {
+    const float cardW = ActivityLayout::widthFor(card.card);
+    const float cardH = ActivityLayout::heightFor(card.card);
+
     auto addCardButton = [&](std::wstring id, std::wstring name, Control ctrl, const Box& box,
                              NodeActionKind kind = NodeActionKind::Control, bool enabled = true,
-                             int32_t actionIdx = -1, std::wstring param = {}) {
+                             int32_t actionIdx = -1, std::wstring param = {},
+                             ControlType type = ControlType::Button) {
         SemanticNode node;
         node.automationId = std::move(id);
         node.name = std::move(name);
-        node.controlType = ControlType::Button;
-        node.bounds = toScreenRectFromActivityCard(snap, box);
+        node.controlType = type;
+        node.bounds = toScreenRectFromActivityCard(snap, box, card.card);
         node.actionKind = kind;
         node.control = ctrl;
         node.actionIndex = actionIdx;
@@ -438,16 +541,32 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
     if (card.card == Card::extension) {
         if (card.id.starts_with(L"ai_session:")) {
             addCardButton(L"dotisle.extension.aiFocus", L"聚焦 AI 会话：" + cardSummaryText(snap),
-                          Control::surface, {18.f, 12.f, ActivityLayout::width - 68.f, 52.f},
+                          Control::surface, {18.f, 12.f, cardW - 68.f, 52.f},
                           NodeActionKind::AiSessionFocus, true, -1, card.id.substr(11));
         } else if (card.id.starts_with(L"api:") && !card.displayLink.empty()) {
             addCardButton(L"dotisle.extension.apiOpen", L"打开链接：" + cardSummaryText(snap),
-                          Control::surface, {18.f, 12.f, ActivityLayout::width - 68.f, 52.f},
+                          Control::surface, {18.f, 12.f, cardW - 68.f, 52.f},
                           NodeActionKind::ApiDisplayOpen, true, -1, card.id.substr(4));
         } else if (card.id == L"shelf:main" && !card.shelfTiles.empty()) {
             addCardButton(L"dotisle.shelf.clear", L"清空文件中转站",
-                          Control::surface, ActivityLayout::shelfClearBox(ActivityLayout::width),
+                          Control::surface, ActivityLayout::shelfClearBox(cardW),
                           NodeActionKind::ShelfClear, true);
+            for (std::size_t i = 0; i < card.shelfTiles.size(); ++i) {
+                const auto& tile = card.shelfTiles[i];
+                const Box itemBox = ActivityLayout::ShelfGrid::cardBox(i, snap.shelfScrollX);
+                if (itemBox.left + itemBox.width < 12.f || itemBox.left > cardW - 12.f) continue;
+                const std::wstring tileName = !tile.name.empty() ? tile.name : (L"暂存文件 " + std::to_wstring(i + 1));
+                addCardButton(L"dotisle.shelf.item." + std::to_wstring(i),
+                              L"打开暂存文件：" + tileName,
+                              Control::surface, itemBox,
+                              NodeActionKind::ShelfOpen, true, static_cast<int32_t>(i), tile.id,
+                              ControlType::ListItem);
+                addCardButton(L"dotisle.shelf.delete." + std::to_wstring(i),
+                              L"移除暂存文件：" + tileName,
+                              Control::close, ActivityLayout::ShelfGrid::deleteHitBox(itemBox),
+                              NodeActionKind::ShelfRemove, true, static_cast<int32_t>(i), tile.id,
+                              ControlType::Button);
+            }
         }
 
         const unsigned btnCount = static_cast<unsigned>(
@@ -455,7 +574,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
         for (unsigned i = 0; i < btnCount; ++i) {
             const auto& btn = card.buttons[i];
             const Control ctrl = extensionButtonControl(i);
-            const Box box = extensionButtonBox(ActivityLayout::width, ActivityLayout::height, i, btnCount);
+            const Box box = extensionButtonBox(cardW, cardH, i, btnCount);
             std::wstring autoId = L"dotisle.extension.btn." + std::to_wstring(i);
             std::wstring label = !btn.label.empty() ? btn.label : (!btn.id.empty() ? btn.id : (L"操作 " + std::to_wstring(i + 1)));
             addCardButton(std::move(autoId), std::move(label), ctrl, box,
@@ -464,7 +583,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
         }
     } else if (card.card == Card::timer) {
         if (!card.primary.empty()) {
-            const auto btns = ActivityLayout::timerButtons(ActivityLayout::height);
+            const auto btns = ActivityLayout::timerButtons(cardH);
             addCardButton(L"dotisle.timer.primary",
                           actionLabelForCommand(card.primary, card.running ? L"暂停计时" : L"开始计时"),
                           btns[0].first, btns[0].second);
@@ -477,7 +596,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
         }
     } else if (card.card == Card::todo) {
         addCardButton(L"dotisle.todo.new", L"新建待办", Control::todoNew,
-                      ActivityLayout::todoNewBox(ActivityLayout::width));
+                      ActivityLayout::todoNewBox(cardW));
         if (!card.todoRows.empty()) {
             const int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
             const int start = std::clamp(snap.todoScroll, 0, maxScroll);
@@ -488,7 +607,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
                 node.name = L"完成待办：" + (item.title.empty() ? L"未命名待办" : item.title);
                 node.controlType = ControlType::ListItem;
                 node.bounds = toScreenRectFromActivityCard(
-                    snap, ActivityLayout::todoRowBox(ActivityLayout::width, static_cast<unsigned>(row)));
+                    snap, ActivityLayout::todoRowBox(cardW, static_cast<unsigned>(row)), card.card);
                 node.actionKind = NodeActionKind::TodoComplete;
                 node.control = Control::surface;
                 node.actionIndex = start + row;
@@ -500,14 +619,14 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
             }
         }
         addCardButton(L"dotisle.todo.manage", L"管理待办", Control::todoManage,
-                      ActivityLayout::todoManageBox(ActivityLayout::width));
+                      ActivityLayout::todoManageBox(cardW));
     } else if (card.card == Card::clock) {
-        const auto btns = ActivityLayout::residentButtons(ActivityLayout::width, ActivityLayout::height);
+        const auto btns = ActivityLayout::residentButtons(cardW, cardH);
         addCardButton(L"dotisle.resident.focus", L"开始番茄钟", btns[0].first, btns[0].second);
         addCardButton(L"dotisle.resident.todo", L"新建待办", btns[1].first, btns[1].second);
         addCardButton(L"dotisle.resident.center", L"设置中心", btns[2].first, btns[2].second);
     } else if (card.card == Card::quota || card.card == Card::calendar) {
-        const auto btns = ActivityLayout::quotaButtons(ActivityLayout::width, ActivityLayout::height);
+        const auto btns = ActivityLayout::quotaButtons(cardW, cardH);
         if (!card.primary.empty()) {
             addCardButton(L"dotisle.action.primary",
                           actionLabelForCommand(card.primary, card.card == Card::quota ? L"主操作" : L"查看日程"),
@@ -524,7 +643,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
     const std::wstring closeName = (card.card == Card::timer) ? L"删除计时器"
         : (card.card == Card::todo ? L"关闭待办卡片" : L"收起灵动岛");
     addCardButton(L"dotisle.action.close", closeName, Control::close,
-                  ActivityLayout::closeBox(ActivityLayout::width));
+                  ActivityLayout::closeBox(cardW));
 }
 
 }  // namespace detail
@@ -563,14 +682,16 @@ inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
     const auto& card = *snap.activity;
     const std::wstring summary = detail::cardSummaryText(snap);
     tree.root.name = summary == L"点屿灵动岛" ? summary : (L"点屿灵动岛 - " + summary);
+    tree.root.liveSetting = (card.card == Card::notice || ActivityLayout::isCompactAiApproval(card))
+        ? LiveSetting::Assertive : LiveSetting::Polite;
 
-    // 1. 隐藏微条或隐藏迷你条状态：仅暴露“展开灵动岛”按钮
+    // 1. 隐藏微条或隐藏迷你条状态：暴露“展开灵动岛”按钮，保障 24×24 DIP 最小无障碍命中热区
     if (snap.hiddenStrip || snap.hiddenMini) {
         SemanticNode expand;
         expand.automationId = L"dotisle.action.expand";
         expand.name = L"展开灵动岛";
         expand.controlType = ControlType::Button;
-        expand.bounds = tree.root.bounds;
+        expand.bounds = enforceMinScreenTarget(tree.root.bounds, static_cast<double>(snap.dpiScale), 24.0);
         expand.actionKind = NodeActionKind::ExpandIsland;
         expand.control = Control::surface;
         expand.enabled = true;
@@ -596,21 +717,81 @@ inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
         return tree;
     }
 
-    // 4. 折叠态（tier == 0）：暴露主胶囊展开按钮，以及可选双岛切换卫星按钮
+    // 4. 折叠态（tier == 0）：暴露主胶囊展开按钮，以及常驻条瓦片、紧凑 AI 审批与可选双岛切换卫星按钮
     {
         SemanticNode expand;
         expand.automationId = L"dotisle.action.expand";
         expand.name = L"展开灵动岛：" + summary;
         expand.controlType = ControlType::Button;
-        expand.bounds = detail::toScreenRectFromCanvas(
-            snap, frameLeftDip, static_cast<double>(snap.framePosYDip),
-            static_cast<double>(snap.frameWidthDip), static_cast<double>(snap.frameHeightDip));
+        expand.bounds = enforceMinScreenTarget(
+            detail::toScreenRectFromCanvas(
+                snap, frameLeftDip, static_cast<double>(snap.framePosYDip),
+                static_cast<double>(snap.frameWidthDip), static_cast<double>(snap.frameHeightDip)),
+            static_cast<double>(snap.dpiScale), 24.0);
         expand.actionKind = NodeActionKind::ExpandIsland;
         expand.control = Control::surface;
         expand.enabled = true;
         expand.focusable = true;
         expand.invokable = true;
         detail::appendNode(tree, std::move(expand));
+    }
+
+    // 常驻条瓦片（TierS_Strip）语义节点
+    if (snap.inlineStrip && !snap.stripTiles.empty()) {
+        for (std::size_t i = 0; i < snap.stripTiles.size(); ++i) {
+            const auto& tile = snap.stripTiles[i];
+            if (tile.width <= 0.f) continue;
+            const Box tileBox = enforceMinTargetSize({tile.x, 0.f, tile.width, snap.frameHeightDip});
+            SemanticNode tn;
+            tn.automationId = L"dotisle.strip.tile." + (!tile.id.empty() ? tile.id : std::to_wstring(i));
+            tn.name = tile.isOverflow
+                ? L"展开更多常驻微件"
+                : (!tile.id.empty() ? (L"常驻微件：" + tile.id) : (L"常驻微件 " + std::to_wstring(i + 1)));
+            tn.helpText = tile.isOverflow ? L"查看完整常驻条" : L"点击或按回车交互";
+            tn.controlType = ControlType::Button;
+            tn.bounds = detail::toScreenRectFromCanvas(
+                snap, frameLeftDip + static_cast<double>(tileBox.left),
+                static_cast<double>(snap.framePosYDip) + static_cast<double>(tileBox.top),
+                static_cast<double>(tileBox.width), static_cast<double>(tileBox.height));
+            tn.actionKind = NodeActionKind::StripTileActivate;
+            tn.control = Control::surface;
+            tn.actionIndex = static_cast<int32_t>(i);
+            tn.actionParam = tile.id;
+            tn.enabled = true;
+            tn.focusable = true;
+            tn.invokable = true;
+            detail::appendNode(tree, std::move(tn));
+        }
+    }
+
+    // 折叠态紧凑 AI 审批按钮（允许 / 拒绝）
+    if (ActivityLayout::isCompactAiApproval(card)) {
+        const auto [allowBox, rejectBox] = ActivityLayout::compactSessionApprovalBoxes(snap.frameWidthDip, snap.frameHeightDip);
+        auto addCompactBtn = [&](std::wstring id, std::wstring name, Control ctrl, const Box& b, int32_t idx) {
+            SemanticNode bn;
+            bn.automationId = std::move(id);
+            bn.name = std::move(name);
+            bn.controlType = ControlType::Button;
+            const Box hit = enforceMinTargetSize(b);
+            bn.bounds = detail::toScreenRectFromCanvas(
+                snap, frameLeftDip + static_cast<double>(hit.left),
+                static_cast<double>(snap.framePosYDip) + static_cast<double>(hit.top),
+                static_cast<double>(hit.width), static_cast<double>(hit.height));
+            bn.actionKind = NodeActionKind::Control;
+            bn.control = ctrl;
+            bn.actionIndex = idx;
+            bn.actionParam = pluginActionKey(card, ctrl);
+            bn.enabled = true;
+            bn.focusable = true;
+            bn.invokable = true;
+            detail::appendNode(tree, std::move(bn));
+        };
+        addCompactBtn(L"dotisle.ai.compact.approve",
+                      !card.buttons[0].label.empty() ? card.buttons[0].label : L"允许执行",
+                      Control::extensionFirst, allowBox, 0);
+        addCompactBtn(L"dotisle.ai.compact.reject",
+                      !card.buttons[1].label.empty() ? card.buttons[1].label : L"拒绝执行",
+                      Control::extensionSecond, rejectBox, 1);
     }
 
     if (snap.dual) {
@@ -870,5 +1051,278 @@ private:
     bool focusActive_ = false;
     std::wstring focusedId_;
 };
+
+/// 将焦点节点的屏幕坐标换算回渲染器画布 DIP 坐标与圆角半径（供 Renderer::draw 绘制清晰焦点环）。
+struct CanvasFocusVisual {
+    bool visible = false;
+    Box rect{};
+    float radius = 10.f;
+};
+
+inline CanvasFocusVisual computeCanvasFocusRect(const IslandAccessibilitySnapshot& snap,
+                                                const SemanticNode* node) noexcept {
+    CanvasFocusVisual out{};
+    if (!node || node->offscreen || node->bounds.empty()) return out;
+    const double scale = std::max(0.25, static_cast<double>(snap.dpiScale));
+    out.rect.left = static_cast<float>((node->bounds.left - snap.windowScreenLeft) / scale);
+    out.rect.top = static_cast<float>((node->bounds.top - snap.windowScreenTop) / scale);
+    out.rect.width = static_cast<float>(node->bounds.width / scale);
+    out.rect.height = static_cast<float>(node->bounds.height / scale);
+    if (out.rect.width <= 1.f || out.rect.height <= 1.f) return out;
+    const float minSide = std::min(out.rect.width, out.rect.height);
+    if (node->controlType == ControlType::ListItem) {
+        out.radius = std::min(12.f, minSide * 0.45f);
+    } else if (std::fabs(out.rect.width - out.rect.height) <= 2.f) {
+        out.radius = minSide * 0.5f;
+    } else {
+        out.radius = std::min(minSide * 0.5f, 16.f);
+    }
+    out.visible = true;
+    return out;
+}
+
+/// UIA 实时状态播报结果（含去重键与礼貌/紧急级别）。
+struct LiveAnnouncement {
+    bool shouldAnnounce = false;
+    LiveSetting setting = LiveSetting::Polite;
+    std::wstring dedupKey;
+    std::wstring text;
+};
+
+inline LiveAnnouncement computeLiveAnnouncement(const IslandAccessibilitySnapshot& snap,
+                                                std::wstring_view lastAnnouncedKey = {}) {
+    LiveAnnouncement out{};
+    if (!snap.visible || !snap.activity) return out;
+    const auto& card = *snap.activity;
+    if (card.card == Card::notice) {
+        const std::wstring summary = detail::cardSummaryText(snap);
+        const bool otp = detail::isOtpNotice(card);
+        out.setting = LiveSetting::Assertive;
+        out.dedupKey = L"notice:" + card.id + L":" + card.value + L":" + summary;
+        out.text = otp ? (L"收到验证码：" + card.value)
+                       : (card.detail.empty() ? (L"新通知：" + summary) : (L"新通知：" + summary + L"，" + card.detail));
+    } else if (ActivityLayout::isCompactAiApproval(card)) {
+        out.setting = LiveSetting::Assertive;
+        out.dedupKey = L"ai_approval:" + card.id + L":" + card.title;
+        out.text = L"AI 请求操作审批：" + detail::cardSummaryText(snap);
+    } else if (card.card == Card::music && snap.live && !snap.live->title.empty()) {
+        out.setting = LiveSetting::Polite;
+        out.dedupKey = L"music:" + snap.live->key + L":" + snap.live->title + L":" + (snap.playing ? L"1" : L"0");
+        out.text = (snap.playing ? L"正在播放：" : L"已暂停：") + detail::cardSummaryText(snap);
+    } else if (card.card == Card::timer && !card.title.empty()) {
+        out.setting = LiveSetting::Polite;
+        out.dedupKey = L"timer:" + card.id + L":" + (card.running ? L"1" : L"0");
+        out.text = card.title + (card.running ? L" 计时进行中" : L" 计时已暂停");
+    }
+    if (!out.text.empty() && out.dedupKey != lastAnnouncedKey) {
+        out.shouldAnnounce = true;
+    }
+    return out;
+}
+
+/// 短时自动关闭提示的悬停/聚焦暂停策略（WCAG 2.2 2.2.1 / 1.4.13）。
+struct AutoDismissPausePolicy {
+    uint64_t durationMs = 1600ULL;
+    uint64_t elapsedMs = 0ULL;
+    bool active = false;
+
+    void start(uint64_t dismissAfterMs = 1600ULL) noexcept {
+        durationMs = dismissAfterMs;
+        elapsedMs = 0ULL;
+        active = true;
+    }
+
+    void reset() noexcept {
+        elapsedMs = 0ULL;
+        active = false;
+    }
+
+    /// 推进 dtMs 毫秒；若 hovered 或 focused 为 true，则冻结计时并返回 false。
+    /// 返回 true 表示已达到自动关闭时长。
+    bool tick(uint64_t dtMs, bool hovered, bool focused) noexcept {
+        if (!active) return false;
+        if (hovered || focused) {
+            return false;
+        }
+        elapsedMs += dtMs;
+        return elapsedMs >= durationMs;
+    }
+};
+
+/// 遵循减弱动效设置：仅当开启动画且未开启 reducedMotion 时允许持续循环动画。
+inline constexpr bool shouldAnimateContinuousLoop(bool animationEnabled, bool reducedMotion) noexcept {
+    return animationEnabled && !reducedMotion;
+}
+
+/// 7 类 C++23 原生表面统一语义树构建器（纯 C++23，供 Win32 宿主与 Linux/Windows 自动化单测共用）。
+enum class NativeSurfaceKind : uint8_t {
+    ConsentDialog = 0,
+    DesktopWidget = 1,
+    TaskbarBar = 2,
+    SideDock = 3,
+    UpdaterOverlay = 4,
+    BottomHint = 5,
+    SecondaryIsland = 6,
+};
+
+struct NativeSurfaceAction {
+    std::wstring automationId;
+    std::wstring name;
+    std::wstring helpText;
+    NodeActionKind actionKind = NodeActionKind::SurfacePrimary;
+    std::wstring actionParam;
+    RectD bounds{};
+    bool enabled = true;
+    ControlType controlType = ControlType::Button;
+};
+
+struct NativeSurfaceDescriptor {
+    NativeSurfaceKind kind = NativeSurfaceKind::BottomHint;
+    bool visible = true;
+    bool expanded = false;
+    std::wstring title;
+    std::wstring summary;
+    RectD windowBounds{};
+    double dpiScale = 1.0;
+    float progress = -1.f;
+    LiveSetting liveSetting = LiveSetting::Off;
+    std::vector<NativeSurfaceAction> actions;
+};
+
+inline SemanticTree buildNativeSurfaceTree(const NativeSurfaceDescriptor& desc) {
+    SemanticTree tree;
+    tree.root.runtimeId = 1;
+    switch (desc.kind) {
+    case NativeSurfaceKind::ConsentDialog:
+        tree.root.automationId = L"dotisle.surface.consent";
+        tree.root.controlType = ControlType::Dialog;
+        tree.root.name = desc.title.empty() ? L"点屿使用声明" : desc.title;
+        break;
+    case NativeSurfaceKind::DesktopWidget:
+        tree.root.automationId = L"dotisle.surface.desktop_widget";
+        tree.root.controlType = ControlType::Pane;
+        tree.root.name = desc.title.empty() ? L"点屿桌面小组件" : desc.title;
+        break;
+    case NativeSurfaceKind::TaskbarBar:
+        tree.root.automationId = L"dotisle.surface.taskbar";
+        tree.root.controlType = ControlType::Pane;
+        tree.root.name = desc.title.empty() ? L"点屿任务栏灵动条" : desc.title;
+        break;
+    case NativeSurfaceKind::SideDock:
+        tree.root.automationId = L"dotisle.surface.side_dock";
+        tree.root.controlType = ControlType::Pane;
+        tree.root.name = desc.title.empty() ? L"点屿侧边悬浮窗" : desc.title;
+        break;
+    case NativeSurfaceKind::UpdaterOverlay:
+        tree.root.automationId = L"dotisle.surface.updater";
+        tree.root.controlType = ControlType::Window;
+        tree.root.name = desc.title.empty() ? L"点屿更新服务" : desc.title;
+        break;
+    case NativeSurfaceKind::BottomHint:
+        tree.root.automationId = L"dotisle.surface.bottom_hint";
+        tree.root.controlType = ControlType::Pane;
+        tree.root.name = desc.title.empty() ? L"点屿系统状态提示" : desc.title;
+        break;
+    case NativeSurfaceKind::SecondaryIsland:
+        tree.root.automationId = L"dotisle.surface.secondary_island";
+        tree.root.controlType = ControlType::Pane;
+        tree.root.name = desc.title.empty() ? L"点屿副屏灵动岛" : desc.title;
+        break;
+    }
+    tree.root.helpText = desc.summary;
+    tree.root.liveSetting = desc.liveSetting;
+    tree.root.bounds = desc.windowBounds;
+    tree.root.enabled = desc.visible;
+    tree.root.offscreen = !desc.visible;
+    tree.root.focusable = desc.visible;
+    tree.root.invokable = false;
+
+    if (!desc.visible) return tree;
+
+    for (const auto& act : desc.actions) {
+        SemanticNode node;
+        node.automationId = act.automationId;
+        node.name = act.name;
+        node.helpText = act.helpText;
+        node.controlType = act.controlType;
+        node.bounds = enforceMinScreenTarget(act.bounds, desc.dpiScale, 24.0);
+        node.actionKind = act.actionKind;
+        node.actionParam = act.actionParam;
+        node.enabled = act.enabled;
+        node.focusable = act.enabled && (act.controlType != ControlType::Text && act.controlType != ControlType::ProgressBar);
+        node.invokable = act.enabled && (act.controlType == ControlType::Button || act.controlType == ControlType::ListItem);
+        detail::appendNode(tree, std::move(node));
+    }
+
+    // 若调用方未提供自定义操作列表，为不同原生表面自动补全标准无障碍子节点
+    if (desc.actions.empty()) {
+        if (desc.kind == NativeSurfaceKind::DesktopWidget) {
+            SemanticNode menuBtn;
+            menuBtn.automationId = L"dotisle.widget.context_menu";
+            menuBtn.name = tree.root.name + L" 操作菜单";
+            menuBtn.helpText = L"按回车或空格打开小组件右键菜单";
+            menuBtn.controlType = ControlType::Button;
+            menuBtn.bounds = enforceMinScreenTarget(desc.windowBounds, desc.dpiScale, 24.0);
+            menuBtn.actionKind = NodeActionKind::OpenContextMenu;
+            menuBtn.enabled = true;
+            menuBtn.focusable = true;
+            menuBtn.invokable = true;
+            detail::appendNode(tree, std::move(menuBtn));
+        } else if (desc.kind == NativeSurfaceKind::TaskbarBar || desc.kind == NativeSurfaceKind::SideDock) {
+            SemanticNode primaryBtn;
+            primaryBtn.automationId = (desc.kind == NativeSurfaceKind::TaskbarBar)
+                ? L"dotisle.taskbar.primary" : L"dotisle.sidedock.primary";
+            primaryBtn.name = desc.summary.empty() ? tree.root.name : (tree.root.name + L"：" + desc.summary);
+            primaryBtn.helpText = L"按回车或空格激活";
+            primaryBtn.controlType = ControlType::Button;
+            primaryBtn.bounds = enforceMinScreenTarget(desc.windowBounds, desc.dpiScale, 24.0);
+            primaryBtn.actionKind = desc.expanded ? NodeActionKind::CollapseIsland : NodeActionKind::ExpandIsland;
+            primaryBtn.enabled = true;
+            primaryBtn.focusable = true;
+            primaryBtn.invokable = true;
+            detail::appendNode(tree, std::move(primaryBtn));
+        } else if (desc.kind == NativeSurfaceKind::BottomHint) {
+            SemanticNode dismissBtn;
+            dismissBtn.automationId = L"dotisle.bottom_hint.dismiss";
+            dismissBtn.name = desc.summary.empty() ? L"关闭状态提示" : (desc.summary + L"（按 Esc 关闭）");
+            dismissBtn.controlType = ControlType::Button;
+            dismissBtn.liveSetting = desc.liveSetting;
+            dismissBtn.bounds = enforceMinScreenTarget(desc.windowBounds, desc.dpiScale, 24.0);
+            dismissBtn.actionKind = NodeActionKind::DismissSurface;
+            dismissBtn.enabled = true;
+            dismissBtn.focusable = true;
+            dismissBtn.invokable = true;
+            detail::appendNode(tree, std::move(dismissBtn));
+        } else if (desc.kind == NativeSurfaceKind::UpdaterOverlay) {
+            SemanticNode prog;
+            prog.automationId = L"dotisle.updater.progress";
+            prog.name = desc.summary.empty() ? tree.root.name : (tree.root.name + L"：" + desc.summary);
+            prog.controlType = ControlType::ProgressBar;
+            prog.liveSetting = desc.liveSetting;
+            prog.bounds = desc.windowBounds;
+            if (desc.progress >= 0.f) {
+                prog.rangeValue = static_cast<double>(std::clamp(desc.progress, 0.f, 1.f) * 100.f);
+                prog.rangeMin = 0.0;
+                prog.rangeMax = 100.0;
+                prog.valueText = std::to_wstring(static_cast<int>(std::lround(prog.rangeValue))) + L"%";
+            }
+            prog.enabled = true;
+            prog.focusable = false;
+            prog.invokable = false;
+            detail::appendNode(tree, std::move(prog));
+        } else if (desc.kind == NativeSurfaceKind::SecondaryIsland) {
+            SemanticNode info;
+            info.automationId = L"dotisle.secondary_island.status";
+            info.name = desc.summary.empty() ? tree.root.name : (tree.root.name + L"：" + desc.summary);
+            info.controlType = ControlType::Text;
+            info.bounds = desc.windowBounds;
+            info.enabled = true;
+            info.focusable = false;
+            info.invokable = false;
+            detail::appendNode(tree, std::move(info));
+        }
+    }
+    return tree;
+}
 
 }  // namespace island::accessibility

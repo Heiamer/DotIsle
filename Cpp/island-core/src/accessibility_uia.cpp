@@ -21,8 +21,22 @@ CONTROLTYPEID toUiaControlType(ControlType type) noexcept {
     case ControlType::Button: return UIA_ButtonControlTypeId;
     case ControlType::ListItem: return UIA_ListItemControlTypeId;
     case ControlType::Slider: return UIA_SliderControlTypeId;
+    case ControlType::Text: return UIA_TextControlTypeId;
+    case ControlType::ProgressBar: return UIA_ProgressBarControlTypeId;
+    case ControlType::Window: return UIA_WindowControlTypeId;
+    case ControlType::Dialog: return UIA_WindowControlTypeId;
+    case ControlType::Document: return UIA_DocumentControlTypeId;
     }
     return UIA_CustomControlTypeId;
+}
+
+long toUiaLiveSetting(LiveSetting setting) noexcept {
+    switch (setting) {
+    case LiveSetting::Polite: return 1;    // Polite
+    case LiveSetting::Assertive: return 2; // Assertive
+    case LiveSetting::Off:
+    default: return 0;                     // Off
+    }
 }
 
 HRESULT setVariantBstr(VARIANT* out, const std::wstring& text) noexcept {
@@ -145,6 +159,12 @@ public:
             return setVariantBstr(pRetVal, node.automationId);
         case UIA_HelpTextPropertyId:
             if (!node.helpText.empty()) return setVariantBstr(pRetVal, node.helpText);
+            return S_OK;
+        case UIA_ValueValuePropertyId:
+            if (!node.valueText.empty()) return setVariantBstr(pRetVal, node.valueText);
+            return S_OK;
+        case UIA_LiveSettingPropertyId:
+            setVariantI4(pRetVal, toUiaLiveSetting(node.liveSetting));
             return S_OK;
         case UIA_ControlTypePropertyId:
             setVariantI4(pRetVal, static_cast<long>(toUiaControlType(node.controlType)));
@@ -369,6 +389,12 @@ public:
             return setVariantBstr(pRetVal, root.name);
         case UIA_AutomationIdPropertyId:
             return setVariantBstr(pRetVal, root.automationId);
+        case UIA_HelpTextPropertyId:
+            if (!root.helpText.empty()) return setVariantBstr(pRetVal, root.helpText);
+            return S_OK;
+        case UIA_LiveSettingPropertyId:
+            setVariantI4(pRetVal, toUiaLiveSetting(root.liveSetting));
+            return S_OK;
         case UIA_ControlTypePropertyId:
             setVariantI4(pRetVal, static_cast<long>(toUiaControlType(root.controlType)));
             return S_OK;
@@ -624,7 +650,12 @@ IslandUiaHost::~IslandUiaHost() {
 void IslandUiaHost::syncState(const IslandAccessibilitySnapshot& snapshot,
                               const std::wstring& focusedAutomationId,
                               bool emitEvents) {
-    SemanticTree nextTree = buildSemanticTree(snapshot);
+    syncTree(buildSemanticTree(snapshot), focusedAutomationId, emitEvents);
+}
+
+void IslandUiaHost::syncTree(SemanticTree nextTree,
+                             const std::wstring& focusedAutomationId,
+                             bool emitEvents) {
     std::vector<IslandUiaNodeProvider*> removedProviders;
     IslandUiaRootProvider* rootToNotify = nullptr;
     IRawElementProviderSimple* focusToNotify = nullptr;
@@ -685,6 +716,24 @@ void IslandUiaHost::syncState(const IslandAccessibilitySnapshot& snapshot,
     if (focusToNotify) {
         UiaRaiseAutomationEvent(focusToNotify, UIA_AutomationFocusChangedEventId);
         focusToNotify->Release();
+    }
+}
+
+void IslandUiaHost::announceLiveRegion(const std::wstring& message, LiveSetting setting) {
+    if (message.empty()) return;
+    IslandUiaRootProvider* root = nullptr;
+    {
+        std::scoped_lock lock(state_->mutex);
+        if (state_->disconnected) return;
+        state_->tree.root.liveSetting = setting;
+        state_->tree.root.helpText = message;
+        if (!UiaClientsAreListening()) return;
+        root = state_->ensureRootProviderLocked(state_);
+        if (root) root->AddRef();
+    }
+    if (root) {
+        UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(root), UIA_LiveRegionChangedEventId);
+        root->Release();
     }
 }
 

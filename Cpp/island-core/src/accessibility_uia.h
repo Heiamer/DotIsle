@@ -26,6 +26,10 @@ public:
     IslandUiaHost(HWND hwnd,
                   IslandUiaCallbacks callbacks,
                   UINT asyncDispatchMessage = kDefaultAsyncDispatchMessage);
+    IslandUiaHost(HWND hwnd,
+                  std::function<void(const SemanticNode&)> onInvoke,
+                  UINT asyncDispatchMessage = kDefaultAsyncDispatchMessage)
+        : IslandUiaHost(hwnd, IslandUiaCallbacks{std::move(onInvoke), {}}, asyncDispatchMessage) {}
     ~IslandUiaHost();
 
     IslandUiaHost(const IslandUiaHost&) = delete;
@@ -35,6 +39,15 @@ public:
     void syncState(const IslandAccessibilitySnapshot& snapshot,
                    const std::wstring& focusedAutomationId,
                    bool emitEvents = true);
+
+    // 直接同步预构建的通用表面语义树（供 7 类原生表面共享 UIA Provider 基础设施）。
+    void syncTree(SemanticTree nextTree,
+                  const std::wstring& focusedAutomationId,
+                  bool emitEvents = true);
+
+    // 主动触发 UIA LiveRegion 实时状态播报事件（通知、切歌、更新进度、底部提示等）。
+    void announceLiveRegion(const std::wstring& message,
+                            LiveSetting setting = LiveSetting::Polite);
 
     // 处理 WM_GETOBJECT；若为 UiaRootObjectId 则返回 UiaReturnRawElementProvider 结果。
     std::optional<LRESULT> handleGetObject(WPARAM wParam, LPARAM lParam);
