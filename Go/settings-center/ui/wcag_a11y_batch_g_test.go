@@ -238,9 +238,15 @@ func TestBatchGFontPickerModalAndKeyboard(t *testing.T) {
 	a.openFontPicker()
 
 	tt := ui.NewTester(func() {
-		if a.fontPicker != nil {
-			a.fontPickerView(1024, 720)
-		}
+		st := a.signals()
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			st.building = true
+			defer func() { st.building = false }()
+			if a.fontPicker != nil {
+				a.fontPickerView(1024, 720)
+			}
+		})
 	}, 1024, 720)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -276,16 +282,26 @@ func TestBatchGTextScaleAndToastHoverPause(t *testing.T) {
 	a := applyTestApp60(t)
 
 	var baseLH, scaledLH float32
+	rev1 := ui.NewSignal(0)
 	tt := ui.NewTester(func() {
-		baseLH = scaledLineHeight60(14)
+		ui.Dynamic(func() {
+			_ = rev1.Get()
+			baseLH = scaledLineHeight60(14)
+		})
 	}, 400, 300)
 	tt.SetPreferences(ui.Preferences{TextScale: 1.0, ReduceMotion: true})
+	rev1.Set(1)
 	tt.Frame()
 
+	rev2 := ui.NewSignal(0)
 	tt2 := ui.NewTester(func() {
-		scaledLH = scaledLineHeight60(14)
+		ui.Dynamic(func() {
+			_ = rev2.Get()
+			scaledLH = scaledLineHeight60(14)
+		})
 	}, 400, 300)
 	tt2.SetPreferences(ui.Preferences{TextScale: 1.5, ReduceMotion: true})
+	rev2.Set(1)
 	tt2.Frame()
 
 	if scaledLH <= baseLH*1.4 {
@@ -297,10 +313,15 @@ func TestBatchGTextScaleAndToastHoverPause(t *testing.T) {
 	a.toastAt = time.Now()
 	a.toastHovered = true
 
+	toastRev := ui.NewSignal(0)
 	ttToast := ui.NewTester(func() {
-		a.toastView(&a.Palette)
+		ui.Dynamic(func() {
+			_ = toastRev.Get()
+			a.toastView(&a.Palette)
+		})
 	}, 800, 600)
 	ttToast.SetPreferences(ui.Preferences{ReduceMotion: true})
+	toastRev.Set(1)
 	ttToast.Frame()
 
 	if _, ok := ttToast.AccessByRole(ui.RoleStatus, "配置已保存"); !ok {
@@ -308,6 +329,7 @@ func TestBatchGTextScaleAndToastHoverPause(t *testing.T) {
 	}
 	// Even after 6 seconds have elapsed, hovered toast remains visible.
 	a.toastAt = time.Now().Add(-6 * time.Second)
+	toastRev.Set(2)
 	ttToast.Frame()
 	if a.toast == "" {
 		t.Fatal("hovered toast must not auto-dismiss")
@@ -315,6 +337,7 @@ func TestBatchGTextScaleAndToastHoverPause(t *testing.T) {
 	// Once hover ends and deadline has passed, toast clears cleanly.
 	a.toastHovered = false
 	a.toastAt = time.Now().Add(-6 * time.Second)
+	toastRev.Set(3)
 	ttToast.Frame()
 	if a.toast != "" {
 		t.Fatal("unhovered expired toast should dismiss")

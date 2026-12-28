@@ -72,7 +72,7 @@ func TestSettingsScroll60Routes(t *testing.T) {
 			}
 			check(tc.to, 0)
 			idx, _ := settingLocation(tc.to)
-			node, ok := tt.AccessByRole(ui.RoleButton, "设置分类 "+settingsCategories[idx].name)
+			node, ok := tt.AccessByRole(ui.RoleTab, "设置分类 "+settingsCategories[idx].name)
 			if !ok || node.Bounds.H <= 0 || node.Bounds.Y < couiDesktopTopH {
 				t.Fatalf("destination category hidden: %+v", node.Bounds)
 			}
