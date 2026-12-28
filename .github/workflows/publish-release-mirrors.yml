@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -59,6 +60,29 @@ jobs:
           New-Item -ItemType Directory -Force assets | Out-Null
           gh release download "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --dir assets --clobber --pattern "LyricIsland-$env:VERSION-Portable.zip" --pattern "LyricIsland-$env:VERSION-SHA256.txt" --pattern "DotIsle-$env:VERSION-Notes.md"
           if($LASTEXITCODE -ne 0){throw 'Draft release asset download failed'}
+
+      - name: Verify downloaded mirror archive SHA-256
+        run: |
+          $zipName = "LyricIsland-$env:VERSION-Portable.zip"
+          $zipPath = Join-Path 'assets' $zipName
+          $shaPath = Join-Path 'assets' "LyricIsland-$env:VERSION-SHA256.txt"
+          if (-not (Test-Path -LiteralPath $zipPath)) { throw "Downloaded archive missing: $zipPath" }
+          if (-not (Test-Path -LiteralPath $shaPath)) { throw "Downloaded SHA-256 manifest missing: $shaPath" }
+          $lines = @(Get-Content -LiteralPath $shaPath -Encoding utf8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($lines.Count -ne 1) { throw "Unexpected SHA-256 manifest line count ($($lines.Count)) in $shaPath" }
+          if ($lines[0].Trim() -cnotmatch '\A([0-9a-fA-F]{64})\s+\*?(.+)\z') {
+            throw "Invalid SHA-256 manifest format in $shaPath"
+          }
+          $expectedHash = $Matches[1].ToLowerInvariant()
+          $manifestName = $Matches[2].Trim()
+          if ($manifestName -cne $zipName) {
+            throw "Manifest filename mismatch: expected '$zipName', got '$manifestName'"
+          }
+          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -cne $expectedHash) {
+            throw "Downloaded archive SHA-256 mismatch: expected $expectedHash, got $actualHash"
+          }
+          Write-Host "Verified $zipName SHA-256: $actualHash"
 
       - name: Publish to Gitee and GitCode mirrors
         env:
@@ -100,3 +124,66 @@ jobs:
           }else{
             Write-Host "Release $tag is already published; skipping"
           }
+
+      - name: Anonymous post-publish mirror verification
+        if: ${{ !contains(inputs.version, '-rc') }}
+        env:
+          RELEASE_CHANNELS: ${{ inputs.channels }}
+        run: |
+          if ($env:RELEASE_CHANNELS -cnotmatch '\A(gitee|gitcode)(,(gitee|gitcode))*\z') {
+            throw "Invalid release channels: $env:RELEASE_CHANNELS"
+          }
+          New-Item -ItemType Directory -Force validation | Out-Null
+          $platforms = @('github')
+          foreach ($ch in ($env:RELEASE_CHANNELS -split ',')) {
+            if ($platforms -notcontains $ch) { $platforms += $ch }
+          }
+          $reportPath = 'validation/public-mirrors-e2e.json'
+          $backoffs = @(15, 30, 60)
+          $maxAttempts = $backoffs.Count + 1
+          $verified = $false
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            Write-Host "Post-publish mirror verification attempt $attempt/$maxAttempts for: $($platforms -join ', ')"
+            python build/e2e_cpp_release.py `
+              --repo $env:GITHUB_WORKSPACE `
+              --version $env:VERSION `
+              --assets "assets" `
+              --public @platforms `
+              --report $reportPath
+            $rc = $LASTEXITCODE
+            $allChecked = $false
+            if ($rc -eq 0 -and (Test-Path -LiteralPath $reportPath)) {
+              $rep = Get-Content -LiteralPath $reportPath -Raw -Encoding utf8 | ConvertFrom-Json
+              $allChecked = $true
+              foreach ($plat in $platforms) {
+                $pNode = $rep.gates.public_mirrors.platforms.$plat
+                $checkedCount = 0
+                if ($null -ne $pNode -and $null -ne $pNode.checked_assets) {
+                  $checkedCount = @($pNode.checked_assets.PSObject.Properties).Count
+                }
+                if ($null -eq $pNode -or -not $pNode.ok -or $checkedCount -lt 1) {
+                  Write-Warning "Platform '$plat' verification incomplete (ok=$($pNode.ok), checked_assets=$checkedCount)"
+                  $allChecked = $false
+                }
+              }
+            }
+            if ($rc -eq 0 -and $allChecked) {
+              $verified = $true
+              break
+            }
+            if ($attempt -lt $maxAttempts) {
+              $waitSec = $backoffs[$attempt - 1]
+              Write-Host "Verification attempt $attempt failed (exit=$rc, allChecked=$allChecked); backing off ${waitSec}s for rate limit / propagation..."
+              Start-Sleep -Seconds $waitSec
+            }
+          }
+          if (-not $verified) { throw 'Post-publish mirror anonymous verification failed after backoff retries' }
+
+      - name: Upload post-publish mirror verification report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: publish-release-mirrors-report-${{ env.VERSION || 'unresolved' }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: validation/public-mirrors-e2e.json

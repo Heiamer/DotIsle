@@ -149,7 +149,7 @@ jobs:
           "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
           "GOTOOLCHAIN=local" >> $env:GITHUB_ENV
 
-      - name: Run gofmt, mygo-patch, go vet, go test and build LyricIsland.Center.exe
+      - name: Run gofmt, mygo-patch, go vet, race/hardware/fuzz tests and build LyricIsland.Center.exe
         working-directory: Go/settings-center
         run: |
           $unformatted = @(& $env:GOFMT_EXE -l .)
@@ -161,8 +161,40 @@ jobs:
           $buildFlags = @("-modfile=$modFile", '-tags=dotisle_mygo_fontfile')
           & $env:GO_EXE vet @buildFlags ./...
           if ($LASTEXITCODE -ne 0) { throw 'go vet failed' }
-          & $env:GO_EXE test @buildFlags -count=1 -timeout=120s ./...
-          if ($LASTEXITCODE -ne 0) { throw 'go test failed' }
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            foreach ($mingwDir in @('C:\msys64\mingw64\bin', 'C:\mingw64\bin', 'C:\Strawberry\c\bin')) {
+              if (Test-Path -LiteralPath (Join-Path $mingwDir 'gcc.exe')) {
+                $env:PATH = "$mingwDir;$env:PATH"
+                break
+              }
+            }
+          }
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            throw 'gcc.exe is required for go test -race on Windows'
+          }
+          $prevCgo = $env:CGO_ENABLED
+          $env:CGO_ENABLED = '1'
+          try {
+            & $env:GO_EXE test @buildFlags -race -count=1 -timeout=180s ./...
+            if ($LASTEXITCODE -ne 0) { throw 'go test -race failed' }
+            & $env:GO_EXE test "-modfile=$modFile" -count=1 -timeout=60s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
+            if ($LASTEXITCODE -ne 0) { throw 'MyGo hardware-only regression test failed' }
+            $fuzzTargets = @(
+              @('./lyrics', '^FuzzTbLyricsfile$'),
+              @('./lyrics', '^FuzzParseJSON$'),
+              @('./lyrics', '^FuzzTbScoreAndVariants$'),
+              @('./mailbox', '^FuzzPreviewAndPlainHTML$'),
+              @('./mailbox', '^FuzzValidateAccount$'),
+              @('./localapi', '^FuzzLocalAPICommandPayload$'),
+              @('./prefs', '^FuzzParseJSONStrictAndBackupValidation$')
+            )
+            foreach ($ft in $fuzzTargets) {
+              & $env:GO_EXE test @buildFlags -run='^$' "-fuzz=$($ft[1])" -fuzztime=3s $ft[0]
+              if ($LASTEXITCODE -ne 0) { throw "Go fuzz smoke test failed: $($ft[0]) $($ft[1])" }
+            }
+          } finally {
+            $env:CGO_ENABLED = $prevCgo
+          }
           $dst = Join-Path $env:RUNNER_TEMP 'center-out/LyricIsland.Center.exe'
           New-Item -ItemType Directory -Force (Split-Path -LiteralPath $dst) | Out-Null
           & $env:GO_EXE build @buildFlags -trimpath -ldflags "-s -w -H=windowsgui" -o $dst .
@@ -205,14 +237,43 @@ jobs:
           }
           "DOTISLE_SKIA_DIR=$skia" >> $env:GITHUB_ENV
 
-      - name: Configure, build Release and run CTest
+      - name: Cache C++23 Release Ninja build directory
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/cpp-release-build
+          key: ${{ runner.os }}-cpp-release-ninja-${{ hashFiles('Cpp/island-core/CMakeLists.txt', 'Cpp/island-core/src/**', 'Cpp/island-core/include/**', 'Cpp/island-core/tests/**', 'Cpp/island-core/shaders/**') }}
+          restore-keys: |
+            ${{ runner.os }}-cpp-release-ninja-
+
+      - name: Configure, build Release (Ninja) and run CTest
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found at $vswhere" }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vsPath)) {
+            throw 'Failed to locate Visual Studio installation with VC x64 tools'
+          }
+          $devShellDll = Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+          if (-not (Test-Path -LiteralPath $devShellDll)) { throw "Microsoft.VisualStudio.DevShell.dll not found at $devShellDll" }
+          Import-Module $devShellDll
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $ninjaDir = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+          if (Test-Path -LiteralPath (Join-Path $ninjaDir 'ninja.exe')) {
+            $env:PATH = "$ninjaDir;$env:PATH"
+          }
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            throw 'ninja.exe not found in PATH or Visual Studio CMake Ninja directory'
+          }
           $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-release-build'
-          cmake -S $cpp -B $bld -A x64 "-DDOTISLE_SKIA_DIR=$env:DOTISLE_SKIA_DIR" -DDOTISLE_REQUIRE_SKIA=ON
+          cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            "-DDOTISLE_SKIA_DIR=$env:DOTISLE_SKIA_DIR" `
+            -DDOTISLE_REQUIRE_SKIA=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
           $buildLog = Join-Path $env:RUNNER_TEMP 'cpp-release-build.log'
-          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test 2>&1 | Tee-Object -FilePath $buildLog
+          cmake --build $bld --config Release --parallel 2>&1 | Tee-Object -FilePath $buildLog
           if ($LASTEXITCODE -ne 0) {
             Select-String -Path $buildLog -Pattern 'error C\d+|warning C\d+|fatal error|LNK\d+|RC\d+' | Select-Object -First 8 | ForEach-Object {
               Write-Host "::error::$($_.Line.Trim())"
@@ -328,6 +389,39 @@ jobs:
           Write-Host "ASan runtime DLL verified: $asanFound"
           ctest --test-dir $bld -C Release --output-on-failure --verbose --timeout 90
           if ($LASTEXITCODE -ne 0) { throw 'CTest ASan failed' }
+
+  cpp-linux-ubsan:
+    name: C++23 Linux ASan & UBSan Core Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Configure, build C++23 with ASan+UBSan and run pure C++23 CTest
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          set -euo pipefail
+          if ! command -v ninja >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
+          bld="${RUNNER_TEMP}/cpp-linux-ubsan"
+          cmake -S "${GITHUB_WORKSPACE}/Cpp/island-core" -B "$bld" -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DDOTISLE_ENABLE_ASAN=ON \
+            -DDOTISLE_ENABLE_UBSAN=ON \
+            -DDOTISLE_WARNINGS_AS_ERRORS=ON
+          cmake --build "$bld" --parallel
+          ctest --test-dir "$bld" --exclude-regex '^ai_session_routing$' --output-on-failure --timeout 90
 
   windows-full-e2e-gate:
     name: Real Process E2E, Cross-Lang Interop & Portable ZIP Gate
