@@ -26,6 +26,10 @@ public:
     IslandUiaHost(HWND hwnd,
                   IslandUiaCallbacks callbacks,
                   UINT asyncDispatchMessage = kDefaultAsyncDispatchMessage);
+    IslandUiaHost(HWND hwnd,
+                  std::function<void(const SemanticNode&)> onInvoke,
+                  UINT asyncDispatchMessage = kDefaultAsyncDispatchMessage)
+        : IslandUiaHost(hwnd, IslandUiaCallbacks{std::move(onInvoke), {}}, asyncDispatchMessage) {}
     ~IslandUiaHost();
 
     IslandUiaHost(const IslandUiaHost&) = delete;

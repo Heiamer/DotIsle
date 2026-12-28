@@ -1179,6 +1179,7 @@ struct NativeSurfaceAction {
 struct NativeSurfaceDescriptor {
     NativeSurfaceKind kind = NativeSurfaceKind::BottomHint;
     bool visible = true;
+    bool expanded = false;
     std::wstring title;
     std::wstring summary;
     RectD windowBounds{};
@@ -1275,7 +1276,7 @@ inline SemanticTree buildNativeSurfaceTree(const NativeSurfaceDescriptor& desc) 
             primaryBtn.helpText = L"按回车或空格激活";
             primaryBtn.controlType = ControlType::Button;
             primaryBtn.bounds = enforceMinScreenTarget(desc.windowBounds, desc.dpiScale, 24.0);
-            primaryBtn.actionKind = NodeActionKind::SurfacePrimary;
+            primaryBtn.actionKind = desc.expanded ? NodeActionKind::CollapseIsland : NodeActionKind::ExpandIsland;
             primaryBtn.enabled = true;
             primaryBtn.focusable = true;
             primaryBtn.invokable = true;
