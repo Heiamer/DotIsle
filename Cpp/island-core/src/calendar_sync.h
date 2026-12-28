@@ -160,6 +160,8 @@ HttpResponse winHttpRequestForTesting(
 // RFC 5545 ICS 与 CalDAV XML 解析。
 std::string unfoldIcsLines(std::string_view raw);
 std::string unescapeIcsText(std::string_view text);
+int scoreMeetingUrlDomain(std::string_view url);
+std::string extractMeetingUrlFromText(std::string_view text);
 std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody);
 std::vector<CalendarEvent> parseIcsEvents(
     std::string_view icsText,

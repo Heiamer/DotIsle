@@ -232,6 +232,9 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	for _, key := range canonicalNumericBoundKeys {
 		clampToBound(merged, key, CanonicalNumericBounds[key])
 	}
+	if _, ok := merged["FileShelfAutoClearAfterDrag"].(bool); !ok {
+		merged["FileShelfAutoClearAfterDrag"] = false
+	}
 	{
 		b := CanonicalNumericBounds["CapsuleCornerRadius"]
 		if r, ok := asFiniteFloat(merged["CapsuleCornerRadius"]); !ok || r <= 0 {

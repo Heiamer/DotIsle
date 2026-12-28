@@ -440,3 +440,36 @@ func TestDualStoreRejectsExternalPreferenceDamageBeforeEitherWrite(t *testing.T)
 		}
 	}
 }
+
+func TestFileShelfAutoClearAndTtlNormalization(t *testing.T) {
+	s := CoreDefaultsMap()
+	if s["FileShelfAutoClearAfterDrag"] != false {
+		t.Fatalf("expected default FileShelfAutoClearAfterDrag=false, got %v", s["FileShelfAutoClearAfterDrag"])
+	}
+	if s["FileShelfTtlHours"] != 0.0 {
+		t.Fatalf("expected default FileShelfTtlHours=0, got %v", s["FileShelfTtlHours"])
+	}
+
+	s = ApplyPartialSettingUpdate(s, "FileShelfAutoClearAfterDrag", true)
+	s = ApplyPartialSettingUpdate(s, "FileShelfTtlHours", 48.0)
+	if s["FileShelfAutoClearAfterDrag"] != true {
+		t.Fatalf("expected FileShelfAutoClearAfterDrag=true after update, got %v", s["FileShelfAutoClearAfterDrag"])
+	}
+	if s["FileShelfTtlHours"] != 48.0 {
+		t.Fatalf("expected FileShelfTtlHours=48, got %v", s["FileShelfTtlHours"])
+	}
+
+	// Out-of-bounds TTL & malformed boolean must clamp/fallback safely.
+	s = ApplyPartialSettingUpdate(s, "FileShelfTtlHours", 9999.0)
+	if s["FileShelfTtlHours"] != 720.0 {
+		t.Fatalf("expected FileShelfTtlHours clamped to 720, got %v", s["FileShelfTtlHours"])
+	}
+	s = ApplyPartialSettingUpdate(s, "FileShelfTtlHours", -5.0)
+	if s["FileShelfTtlHours"] != 0.0 {
+		t.Fatalf("expected negative FileShelfTtlHours clamped to 0, got %v", s["FileShelfTtlHours"])
+	}
+	s = ApplyPartialSettingUpdate(s, "FileShelfAutoClearAfterDrag", "invalid-bool")
+	if s["FileShelfAutoClearAfterDrag"] != false {
+		t.Fatalf("expected malformed FileShelfAutoClearAfterDrag reset to false, got %v", s["FileShelfAutoClearAfterDrag"])
+	}
+}

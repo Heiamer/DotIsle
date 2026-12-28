@@ -1532,6 +1532,42 @@ bool Model::drainAsyncResults() {
         cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
         changed = true;
     }
+    if (changed && allowAlerts() && !testPipe()) {
+        std::vector<battery_alert::BatteryReading> readings;
+        if (metrics.hostBatteryPercent >= 0) {
+            readings.push_back(battery_alert::BatteryReading{
+                .deviceId = "host:battery",
+                .name = "本机电池",
+                .percent = metrics.hostBatteryPercent,
+                .isHost = true,
+                .charging = metrics.hostBatteryCharging,
+            });
+        }
+        for (const auto& b : batteries) {
+            if (b.percent < 0) continue;
+            const std::string nameUtf8 = wideToUtf8Model(b.name);
+            readings.push_back(battery_alert::BatteryReading{
+                .deviceId = "bt:" + nameUtf8,
+                .name = nameUtf8,
+                .percent = b.percent,
+                .isHost = false,
+                .charging = false,
+            });
+        }
+        if (!readings.empty()) {
+            const auto alerts = lowBatteryAlerts.evaluate(readings, GetTickCount64());
+            for (const auto& a : alerts) {
+                Activity card;
+                card.card = Card::notice;
+                card.id = L"battery:low";
+                card.title = a.isHost ? L"电量不足" : L"外设电量不足";
+                card.detail = utf8ToWideModel(a.name);
+                card.value = std::to_wstring(a.percent) + L"%";
+                card.running = true;
+                track(L"batteryLow", card, true);
+            }
+        }
+    }
     if (auto cov = coverWorker.takeLatest()) {
         if (cov->value.art == requestedCoverArt) {
             lastCoverArt = cov->value.art;
@@ -3222,6 +3258,15 @@ void Model::snapshot(const Object& state) {
         media.SetNamedValue(L"playing",flag(live->playing));
         media.SetNamedValue(L"position",num(live->position));
         media.SetNamedValue(L"duration",num(live->duration));
+        media.SetNamedValue(L"canSeek",flag(live->canSeek));
+        const wchar_t* repeatStr = live->repeatMode == RepeatMode::track ? L"track"
+                                 : (live->repeatMode == RepeatMode::list ? L"list" : L"none");
+        media.SetNamedValue(L"repeatMode",str(repeatStr));
+        media.SetNamedValue(L"canChangeRepeat",flag(live->canChangeRepeat));
+        media.SetNamedValue(L"shuffleActive",flag(live->shuffleActive));
+        media.SetNamedValue(L"canChangeShuffle",flag(live->canChangeShuffle));
+        media.SetNamedValue(L"sessionCount",num(static_cast<double>(live->sessionCount)));
+        media.SetNamedValue(L"sessionIndex",num(static_cast<double>(live->sessionIndex)));
         state.SetNamedValue(L"media",media);
     }
     if (!testPipe() && !directory.empty()) {
@@ -3579,10 +3624,20 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     if (command == L"media") {
         auto current = server.live.load();
         auto action = field(value,L"action");
+        if (action == L"cycleSession") {
+            require(server.media != nullptr, L"媒体控制器未就绪");
+            server.media->cycleSession();
+            response.SetNamedValue(L"pending", flag(true));
+            return;
+        }
         auto control = action==L"toggle" ? Control::play : action==L"previous" ? Control::previous :
-            action==L"next" ? Control::next : action==L"seek" ? Control::seek : Control::none;
+            action==L"next" ? Control::next : action==L"seek" ? Control::seek :
+            action==L"repeat" ? Control::repeatMode : action==L"shuffle" ? Control::shuffle : Control::none;
         auto seconds = value.GetNamedNumber(L"seconds",control==Control::seek ? -1. : 0.);
         require(current && server.media && control!=Control::none && std::isfinite(seconds) && seconds>=0,L"当前没有可操作的媒体会话或参数无效");
+        if (control == Control::seek) {
+            require(current->canSeek, L"当前播放器不支持进度拖拽定位（SMTC 未启用 IsPlaybackPositionEnabled）");
+        }
         auto id = server.media->enqueue(control,*current,seconds);
         require(id!=0,L"媒体命令被拒绝");
         response.SetNamedValue(L"pending",flag(true));
@@ -3697,6 +3752,20 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         }
         return;
     }
+    if (command == L"shelfPin") {
+        bool ok = false;
+        if (auto pv = value.TryLookup(L"pinned"); pv) {
+            require(pv.ValueType() == JsonValueType::Boolean, L"pinned 参数类型无效");
+            ok = fileShelf.setPinned(field(value, L"id"), pv.GetBoolean());
+        } else {
+            ok = fileShelf.togglePin(field(value, L"id"));
+        }
+        require(ok, L"未找到对应的暂存文件");
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
     if (command == L"clipboardCapture") {
         auto en = config.TryLookup(L"ClipboardHistoryEnabled");
         require(en && en.ValueType() == JsonValueType::Boolean && en.GetBoolean(), L"剪贴板历史已关闭");
@@ -3754,6 +3823,26 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     if (command == L"clipboardCopy") {
         require(clipboardHistory.copyBackToSystemClipboard(field(value, L"id"), window), L"剪贴板回写失败");
         response.SetNamedValue(L"message", str(L"已回写到系统剪贴板"));
+        return;
+    }
+    if (command == L"clipboardPaste") {
+        HWND target = reinterpret_cast<HWND>(server.lastExternalForegroundHwnd.load(std::memory_order_relaxed));
+        if (auto hv = value.TryLookup(L"targetHwnd"); hv && hv.ValueType() == JsonValueType::Number && std::isfinite(hv.GetNumber()) && hv.GetNumber() > 0) {
+            target = reinterpret_cast<HWND>(static_cast<uintptr_t>(hv.GetNumber()));
+        }
+        const auto res = clipboardHistory.restoreFocusAndPaste(field(value, L"id"), target, window);
+        response.SetNamedValue(L"copied", flag(res.copied));
+        response.SetNamedValue(L"pasted", flag(res.pasted));
+        if (!res.errorCode.empty()) response.SetNamedValue(L"errorCode", str(res.errorCode));
+        response.SetNamedValue(L"message", str(res.message));
+        return;
+    }
+    if (command == L"clipboardDragOut") {
+        auto paths = clipboardHistory.collectDraggablePaths(field(value, L"id"));
+        require(!paths.empty(), L"该剪贴板条目不支持直接文件拖出或缓存文件不存在");
+        server.pendingClipboardDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+        PostMessageW(window, Settings::clipboardDragStart, 0, 0);
+        response.SetNamedValue(L"message", str(L"已发起剪贴板条目拖出"));
         return;
     }
     if (command == L"clipboardPin") {
@@ -5445,6 +5534,64 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
         }
         writeToggleResultToJson(res, response);
+    } else if (command==L"audioOutputList") {
+        auto dispatcher = makeWin32AudioOutputDispatcher();
+        auto devicesList = dispatcher.listOutputDevices();
+        Array arr;
+        for (const auto& d : devicesList) {
+            Object item;
+            item.SetNamedValue(L"id", str(utf8ToWideModel(d.id)));
+            item.SetNamedValue(L"name", str(utf8ToWideModel(d.name)));
+            item.SetNamedValue(L"isDefaultConsole", flag(d.isDefaultConsole));
+            item.SetNamedValue(L"isDefaultMultimedia", flag(d.isDefaultMultimedia));
+            item.SetNamedValue(L"isDefaultCommunications", flag(d.isDefaultCommunications));
+            item.SetNamedValue(L"active", flag(d.active));
+            arr.Append(item);
+        }
+        response.SetNamedValue(L"devices", arr);
+        response.SetNamedValue(L"count", num(static_cast<double>(devicesList.size())));
+    } else if (command==L"audioOutputSwitch") {
+        const std::string devId = wideToUtf8Model(field(value, L"deviceId"));
+        auto dispatcher = makeWin32AudioOutputDispatcher();
+        const auto res = dispatcher.switchDefaultOutput(devId);
+        response.SetNamedValue(L"success", flag(res.ok));
+        response.SetNamedValue(L"deviceId", str(utf8ToWideModel(res.deviceId)));
+        response.SetNamedValue(L"deviceName", str(utf8ToWideModel(res.deviceName)));
+        if (!res.errorCode.empty()) response.SetNamedValue(L"errorCode", str(utf8ToWideModel(res.errorCode)));
+        response.SetNamedValue(L"hresult", num(static_cast<double>(res.hresult)));
+        response.SetNamedValue(L"message", str(utf8ToWideModel(res.messageZh)));
+    } else if (command==L"bluetoothDeviceList") {
+        auto dispatcher = usb_system::makeWin32BluetoothDeviceDispatcher();
+        auto btDevices = dispatcher.listPairedDevices();
+        Array arr;
+        for (const auto& d : btDevices) {
+            Object item;
+            item.SetNamedValue(L"id", str(utf8ToWideModel(d.id)));
+            item.SetNamedValue(L"name", str(utf8ToWideModel(d.name)));
+            item.SetNamedValue(L"address", str(utf8ToWideModel(d.address)));
+            item.SetNamedValue(L"paired", flag(d.paired));
+            item.SetNamedValue(L"connected", flag(d.connected));
+            item.SetNamedValue(L"isAudio", flag(d.isAudio));
+            item.SetNamedValue(L"isBle", flag(d.isBle));
+            item.SetNamedValue(L"batteryPercent", num(static_cast<double>(d.batteryPercent)));
+            arr.Append(item);
+        }
+        response.SetNamedValue(L"devices", arr);
+        response.SetNamedValue(L"count", num(static_cast<double>(btDevices.size())));
+    } else if (command==L"bluetoothDeviceControl") {
+        const std::string devId = wideToUtf8Model(field(value, L"deviceId"));
+        std::string action = wideToUtf8Model(field(value, L"action"));
+        if (action.empty()) action = "toggle";
+        auto dispatcher = usb_system::makeWin32BluetoothDeviceDispatcher();
+        const auto res = dispatcher.execute(devId, action);
+        response.SetNamedValue(L"success", flag(res.ok));
+        response.SetNamedValue(L"deviceId", str(utf8ToWideModel(res.deviceId)));
+        response.SetNamedValue(L"deviceName", str(utf8ToWideModel(res.deviceName)));
+        response.SetNamedValue(L"previousConnected", flag(res.previousConnected));
+        response.SetNamedValue(L"currentConnected", flag(res.currentConnected));
+        if (!res.errorCode.empty()) response.SetNamedValue(L"errorCode", str(utf8ToWideModel(res.errorCode)));
+        response.SetNamedValue(L"systemError", num(static_cast<double>(res.systemError)));
+        response.SetNamedValue(L"message", str(utf8ToWideModel(res.messageZh)));
     } else if (command==L"moduleRefresh" || command==L"moduleStage" || command==L"moduleCancel" ||
                command==L"moduleRollback" || command==L"moduleApply") {
         const Path appDir = currentModuleAppDir();
@@ -5708,7 +5855,10 @@ void Model::input() {
             else if (event.command==L"shelfDragCompleted") {
                 if (!event.id.empty()) {
                     try {
-                        if (fileShelf.onDragCompleted({event.id}, DROPEFFECT_COPY) > 0) {
+                        const DWORD dropEffect = (event.revision > 0.0)
+                            ? static_cast<DWORD>(event.revision)
+                            : static_cast<DWORD>(DROPEFFECT_COPY);
+                        if (fileShelf.onDragCompleted({event.id}, dropEffect) > 0) {
                             if (fileShelf.items().empty() && !shelfDragHover && selected == L"shelf:main") {
                                 selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
                             }
@@ -5784,6 +5934,32 @@ void Model::input() {
                 if (separator == Text::npos) continue;
                 const auto cardKey = event.id.substr(0, separator);
                 const auto actionKey = event.id.substr(separator + 1);
+                if (cardKey.starts_with(L"usb:")) {
+                    auto dispatcher = usb_system::makeWin32UsbDispatcher();
+                    usb_system::UsbActionResult usbRes{};
+                    if (actionKey.starts_with(L"open:")) {
+                        usbRes = dispatcher.openDrive(wideToUtf8Model(actionKey.substr(5)));
+                    } else if (actionKey.starts_with(L"eject:")) {
+                        usbRes = dispatcher.eject(wideToUtf8Model(actionKey.substr(6)));
+                    } else {
+                        continue;
+                    }
+                    extensionFeedback = utf8ToWideModel(usbRes.messageZh.empty()
+                        ? (usbRes.ok ? "操作已完成" : "操作失败")
+                        : usbRes.messageZh);
+                    extensionFeedbackId = cardKey;
+                    extensionFeedbackUntil = GetTickCount64() + 3000;
+                    if (notice.id == cardKey) {
+                        notice.value = usbRes.ok
+                            ? (actionKey.starts_with(L"eject:") ? L"已安全弹出" : L"已打开")
+                            : L"操作失败";
+                        notice.detail = extensionFeedback;
+                        noticeUntil = GetTickCount64() + 3200;
+                    }
+                    publish(false);
+                    SetEvent(server.wake.value);
+                    continue;
+                }
                 if (cardKey == L"shelf:main" || cardKey == L"clipboard:main" || cardKey == L"inbox:main") {
                     if (selected != cardKey) continue;
                     try {
@@ -5801,6 +5977,18 @@ void Model::input() {
                         } else if (cardKey == L"clipboard:main") {
                             if (actionKey == L"clear") clipboardHistory.clear(false);
                             else if (actionKey.starts_with(L"copy:")) clipboardHistory.copyBackToSystemClipboard(actionKey.substr(5), window);
+                            else if (actionKey.starts_with(L"paste:")) {
+                                HWND target = reinterpret_cast<HWND>(server.lastExternalForegroundHwnd.load(std::memory_order_relaxed));
+                                auto pasteRes = clipboardHistory.restoreFocusAndPaste(actionKey.substr(6), target, window);
+                                extensionFeedback = pasteRes.message.empty() ? (pasteRes.pasted ? L"已自动粘贴" : L"已回写剪贴板") : pasteRes.message;
+                            }
+                            else if (actionKey.starts_with(L"drag:")) {
+                                auto paths = clipboardHistory.collectDraggablePaths(actionKey.substr(5));
+                                if (!paths.empty()) {
+                                    server.pendingClipboardDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+                                    PostMessageW(window, Settings::clipboardDragStart, 0, 0);
+                                }
+                            }
                             else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
                             else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
                         } else if (cardKey == L"inbox:main") {
@@ -6098,6 +6286,18 @@ void Model::tick() {
     if (aiSessionsDirty.exchange(false, std::memory_order_relaxed)) {
         publish(false);
         SetEvent(server.wake.value);
+    }
+    if (fileShelf.ttlHours() > 0 && !fileShelf.items().empty() && tickTime >= nextShelfPruneTick) {
+        nextShelfPruneTick = tickTime + 60'000;
+        try {
+            if (fileShelf.pruneExpired() > 0) {
+                if (fileShelf.items().empty() && !shelfDragHover && selected == L"shelf:main") {
+                    selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                }
+                publish(false);
+                SetEvent(server.wake.value);
+            }
+        } catch (...) {}
     }
     bool allow = allowAlerts();
     sounds.poll(allow);

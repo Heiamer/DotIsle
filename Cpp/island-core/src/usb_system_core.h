@@ -88,6 +88,33 @@ inline std::string canonicalVolumeDevicePath(char letter) {
   return s;
 }
 
+// 从卷键或路径（如 "E:\\"、"E:"、"usb:E:\\"）中安全提取盘符。
+inline std::optional<char> extractDriveLetterFromVolumeKey(std::string_view raw) noexcept {
+  if (raw.starts_with("usb:") || raw.starts_with("USB:")) {
+    raw.remove_prefix(4);
+  }
+  while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) {
+    raw.remove_prefix(1);
+  }
+  if (raw.size() >= 2 && raw[1] == ':') {
+    const unsigned char c = static_cast<unsigned char>(raw[0]);
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+      return toUpperAsciiChar(static_cast<char>(c));
+    }
+  }
+  return std::nullopt;
+}
+
+struct UsbNoticeBinding {
+  bool valid = false;
+  char driveLetter = 0;
+  std::string driveRoot;
+  std::string cardId;
+  std::string openAction;
+  std::string ejectAction;
+  bool allowEject = false;
+};
+
 // Strictly normalizes a drive input such as "E", "e:", "E:\\", "E:/" into 'E'.
 // Rejects empty strings, control chars, UNC/device paths, traversal, and subpaths.
 inline bool normalizeDriveLetter(std::string_view raw,
@@ -168,6 +195,25 @@ inline bool isProtectedSystemDrive(char driveLetter,
   if (ctx.bootDrive != 0 && up == toUpperAsciiChar(ctx.bootDrive)) return true;
   if (ctx.appDrive != 0 && up == toUpperAsciiChar(ctx.appDrive)) return true;
   return false;
+}
+
+// 为可移动磁盘接入通知卡片生成真实盘符与打开/安全弹出动作绑定。
+inline UsbNoticeBinding buildUsbNoticeBinding(
+    std::string_view rawDriveRoot,
+    const SystemDriveContext& ctx = {}) {
+  UsbNoticeBinding binding{};
+  auto letter = extractDriveLetterFromVolumeKey(rawDriveRoot);
+  if (!letter.has_value()) return binding;
+  binding.valid = true;
+  binding.driveLetter = *letter;
+  binding.driveRoot = canonicalDriveRoot(*letter);
+  binding.cardId = "usb:" + binding.driveRoot;
+  binding.openAction = "open:" + std::string(1, *letter);
+  binding.allowEject = !isProtectedSystemDrive(*letter, ctx);
+  if (binding.allowEject) {
+    binding.ejectAction = "eject:" + std::string(1, *letter);
+  }
+  return binding;
 }
 
 inline DriveValidationError checkEjectSafety(char driveLetter,

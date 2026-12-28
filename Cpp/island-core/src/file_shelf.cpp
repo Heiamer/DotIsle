@@ -1,5 +1,6 @@
 #include "file_shelf.h"
 #include <shellapi.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -161,7 +162,15 @@ private:
 
 class ShelfDataObject final : public IDataObject {
 public:
-    explicit ShelfDataObject(std::vector<Text> files) : paths(std::move(files)) {}
+    explicit ShelfDataObject(std::vector<Text> files, DWORD preferredDropEffect = DROPEFFECT_COPY)
+        : paths(std::move(files)),
+          preferredEffect(preferredDropEffect),
+          cfPreferredDropEffect(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT))),
+          cfPerformedDropEffect(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PERFORMEDDROPEFFECT))) {}
+
+    DWORD performedDropEffect() const noexcept {
+        return performedEffect.load(std::memory_order_acquire);
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
@@ -184,26 +193,44 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetData(FORMATETC* pformatetcIn, STGMEDIUM* pmedium) override {
         if (!pformatetcIn || !pmedium) return E_INVALIDARG;
-        if (pformatetcIn->cfFormat != CF_HDROP ||
-            pformatetcIn->dwAspect != DVASPECT_CONTENT ||
-            !(pformatetcIn->tymed & TYMED_HGLOBAL)) {
+        if (pformatetcIn->dwAspect != DVASPECT_CONTENT || !(pformatetcIn->tymed & TYMED_HGLOBAL)) {
             return DV_E_FORMATETC;
         }
-        HGLOBAL hMem = buildHDropGlobal(paths);
-        if (!hMem) return E_OUTOFMEMORY;
-        pmedium->tymed = TYMED_HGLOBAL;
-        pmedium->hGlobal = hMem;
-        pmedium->pUnkForRelease = nullptr;
-        return S_OK;
+        if (pformatetcIn->cfFormat == CF_HDROP) {
+            HGLOBAL hMem = buildHDropGlobal(paths);
+            if (!hMem) return E_OUTOFMEMORY;
+            pmedium->tymed = TYMED_HGLOBAL;
+            pmedium->hGlobal = hMem;
+            pmedium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        if (cfPreferredDropEffect != 0 && pformatetcIn->cfFormat == cfPreferredDropEffect) {
+            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+            if (!hMem) return E_OUTOFMEMORY;
+            auto* ptr = static_cast<DWORD*>(GlobalLock(hMem));
+            if (!ptr) {
+                GlobalFree(hMem);
+                return E_OUTOFMEMORY;
+            }
+            *ptr = preferredEffect;
+            GlobalUnlock(hMem);
+            pmedium->tymed = TYMED_HGLOBAL;
+            pmedium->hGlobal = hMem;
+            pmedium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        return DV_E_FORMATETC;
     }
 
     HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
 
     HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* pformatetc) override {
         if (!pformatetc) return E_INVALIDARG;
-        if (pformatetc->cfFormat == CF_HDROP &&
-            pformatetc->dwAspect == DVASPECT_CONTENT &&
-            (pformatetc->tymed & TYMED_HGLOBAL)) {
+        if (pformatetc->dwAspect != DVASPECT_CONTENT || !(pformatetc->tymed & TYMED_HGLOBAL)) {
+            return DV_E_FORMATETC;
+        }
+        if (pformatetc->cfFormat == CF_HDROP ||
+            (cfPreferredDropEffect != 0 && pformatetc->cfFormat == cfPreferredDropEffect)) {
             return S_OK;
         }
         return DV_E_FORMATETC;
@@ -214,7 +241,22 @@ public:
         return E_NOTIMPL;
     }
 
-    HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC* pformatetc, STGMEDIUM* pmedium, BOOL fRelease) override {
+        if (!pformatetc || !pmedium) return E_INVALIDARG;
+        if (cfPerformedDropEffect != 0 && pformatetc->cfFormat == cfPerformedDropEffect &&
+            pmedium->tymed == TYMED_HGLOBAL && pmedium->hGlobal != nullptr) {
+            const auto* ptr = static_cast<const DWORD*>(GlobalLock(pmedium->hGlobal));
+            if (ptr) {
+                if (GlobalSize(pmedium->hGlobal) >= sizeof(DWORD)) {
+                    performedEffect.store(*ptr, std::memory_order_release);
+                }
+                GlobalUnlock(pmedium->hGlobal);
+            }
+            if (fRelease) ReleaseStgMedium(pmedium);
+            return S_OK;
+        }
+        return E_NOTIMPL;
+    }
 
     HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD dwDirection, IEnumFORMATETC** ppenumFormatEtc) override {
         if (!ppenumFormatEtc) return E_POINTER;
@@ -233,6 +275,10 @@ public:
 private:
     std::atomic<ULONG> refs{1};
     std::vector<Text> paths;
+    DWORD preferredEffect = DROPEFFECT_COPY;
+    CLIPFORMAT cfPreferredDropEffect = 0;
+    CLIPFORMAT cfPerformedDropEffect = 0;
+    std::atomic<DWORD> performedEffect{DROPEFFECT_NONE};
 };
 
 class ShelfDropSource final : public IDropSource {
@@ -487,6 +533,8 @@ void FileShelf::load(const Path& directory, unsigned maxItems, unsigned ttlHours
             }
             auto dirVal = obj.TryLookup(L"isDirectory");
             entry.isDirectory = (dirVal && dirVal.ValueType() == JsonValueType::Boolean) ? dirVal.GetBoolean() : false;
+            auto pinVal = obj.TryLookup(L"pinned");
+            entry.pinned = (pinVal && pinVal.ValueType() == JsonValueType::Boolean) ? pinVal.GetBoolean() : false;
             auto szVal = obj.TryLookup(L"sizeBytes");
             double szNum = (szVal && szVal.ValueType() == JsonValueType::Number && std::isfinite(szVal.GetNumber())) ? szVal.GetNumber() : 0.0;
             entry.sizeBytes = static_cast<uint64_t>(std::max(0.0, szNum));
@@ -594,6 +642,26 @@ unsigned FileShelf::addPaths(const std::vector<Text>& rawPaths) {
     return added;
 }
 
+bool FileShelf::setPinned(View id, bool pinned) {
+    require(storeError.empty(), L"暂存架数据异常，原文件已保留");
+    auto it = std::ranges::find_if(entries, [&](const ShelfItem& item) { return item.id == id; });
+    if (it == entries.end()) return false;
+    if (it->pinned != pinned) {
+        it->pinned = pinned;
+        persist();
+    }
+    return true;
+}
+
+bool FileShelf::togglePin(View id) {
+    require(storeError.empty(), L"暂存架数据异常，原文件已保留");
+    auto it = std::ranges::find_if(entries, [&](const ShelfItem& item) { return item.id == id; });
+    if (it == entries.end()) return false;
+    it->pinned = !it->pinned;
+    persist();
+    return true;
+}
+
 bool FileShelf::remove(View id) {
     require(storeError.empty(), L"暂存架数据异常，原文件已保留");
     auto it = std::ranges::find_if(entries, [&](const ShelfItem& item) { return item.id == id; });
@@ -603,9 +671,13 @@ bool FileShelf::remove(View id) {
     return true;
 }
 
-void FileShelf::clear() {
+void FileShelf::clear(bool includePinned) {
     require(storeError.empty(), L"暂存架数据异常，原文件已保留");
-    entries.clear();
+    if (includePinned) {
+        entries.clear();
+    } else {
+        std::erase_if(entries, [](const ShelfItem& item) { return !item.pinned; });
+    }
     persist();
 }
 
@@ -630,6 +702,7 @@ unsigned FileShelf::pruneExpired(int64_t nowSec) {
     const int64_t effectiveNow = nowSec > 0 ? nowSec : nowEpoch();
     const size_t before = entries.size();
     std::erase_if(entries, [&](const ShelfItem& item) {
+        if (item.pinned) return false;
         return file_shelf_core::isItemExpired(item.addedAtEpoch, effectiveNow, ttlHoursValue);
     });
     const unsigned removed = static_cast<unsigned>(before - entries.size());
@@ -689,7 +762,7 @@ unsigned FileShelf::copyToClipboard(View id, HWND owner) const {
 }
 
 unsigned FileShelf::onDragCompleted(const std::vector<Text>& draggedPaths, DWORD dropEffect) {
-    if (!autoClearDragEnabled || dropEffect == DROPEFFECT_NONE || draggedPaths.empty() || !storeError.empty()) {
+    if (dropEffect == DROPEFFECT_NONE || draggedPaths.empty() || !storeError.empty()) {
         return 0;
     }
     std::set<Text> draggedLower;
@@ -698,7 +771,9 @@ unsigned FileShelf::onDragCompleted(const std::vector<Text>& draggedPaths, DWORD
     }
     const size_t before = entries.size();
     std::erase_if(entries, [&](const ShelfItem& item) {
-        return draggedLower.contains(toLowerAscii(item.path));
+        if (!draggedLower.contains(toLowerAscii(item.path))) return false;
+        return file_shelf_core::shouldAutoClearAfterDrag(
+            autoClearDragEnabled, static_cast<uint32_t>(dropEffect), item.pinned);
     });
     const unsigned removed = static_cast<unsigned>(before - entries.size());
     if (removed > 0) {
@@ -763,7 +838,7 @@ std::vector<Text> FileShelf::collectDraggablePaths(View id) const {
     return result;
 }
 
-HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect) {
+HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect, DWORD allowedEffects) {
     std::vector<Text> valid;
     for (const auto& p : paths) {
         auto check = validateLocalPath(p);
@@ -774,11 +849,16 @@ HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect
         }
     }
     if (valid.empty()) return E_INVALIDARG;
-    auto* dataObject = new ShelfDataObject(std::move(valid));
+    const DWORD preferred = (allowedEffects & DROPEFFECT_COPY) ? DROPEFFECT_COPY
+                          : ((allowedEffects & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_LINK);
+    auto* dataObject = new ShelfDataObject(std::move(valid), preferred);
     auto* dropSource = new ShelfDropSource();
     DWORD effect = DROPEFFECT_NONE;
-    HRESULT hr = DoDragDrop(dataObject, dropSource, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
-    if (outEffect) *outEffect = effect;
+    HRESULT hr = DoDragDrop(dataObject, dropSource, allowedEffects, &effect);
+    const DWORD effective = static_cast<DWORD>(file_shelf_core::resolveEffectiveDropEffect(
+        static_cast<uint32_t>(effect),
+        static_cast<uint32_t>(dataObject->performedDropEffect())));
+    if (outEffect) *outEffect = effective;
     dropSource->Release();
     dataObject->Release();
     return hr;
@@ -805,6 +885,7 @@ Array FileShelf::listJson() const {
         obj.SetNamedValue(L"name", str(item.name));
         obj.SetNamedValue(L"isDirectory", flag(item.isDirectory));
         obj.SetNamedValue(L"missing", flag(item.missing));
+        obj.SetNamedValue(L"pinned", flag(item.pinned));
         obj.SetNamedValue(L"sizeBytes", num(static_cast<double>(item.sizeBytes)));
         obj.SetNamedValue(L"addedAt", num(static_cast<double>(item.addedAtEpoch)));
         arr.Append(obj);

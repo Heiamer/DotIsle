@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <bluetoothapis.h>
 
 #if !defined(_MSC_VER)
 extern "C" CONFIGRET WINAPI CM_Get_Device_Interface_PropertyW(
@@ -881,6 +882,204 @@ SystemToggleDispatcher makeWin32SystemToggleDispatcher() {
   adapter.queryStatus = &querySystemToggleWin32;
   adapter.setEnabled = &setSystemToggleWin32;
   return SystemToggleDispatcher(std::move(adapter));
+}
+
+namespace {
+
+std::string formatBluetoothMac(const BLUETOOTH_ADDRESS& addr) {
+  char buf[16]{};
+  std::snprintf(buf, sizeof(buf), "%02X%02X%02X%02X%02X%02X",
+                static_cast<unsigned>(addr.rgBytes[5]),
+                static_cast<unsigned>(addr.rgBytes[4]),
+                static_cast<unsigned>(addr.rgBytes[3]),
+                static_cast<unsigned>(addr.rgBytes[2]),
+                static_cast<unsigned>(addr.rgBytes[1]),
+                static_cast<unsigned>(addr.rgBytes[0]));
+  return buf;
+}
+
+bool parseBluetoothMac(std::string_view hex, BLUETOOTH_ADDRESS& out) {
+  out = BLUETOOTH_ADDRESS{};
+  std::string digits;
+  digits.reserve(12);
+  for (unsigned char c : hex) {
+    if (c == ':' || c == '-' || c == ' ') continue;
+    if (!std::isxdigit(c)) return false;
+    digits.push_back(static_cast<char>(c));
+  }
+  if (digits.size() != 12) return false;
+  for (int i = 0; i < 6; ++i) {
+    unsigned val = 0;
+    const char hi = digits[static_cast<size_t>(i * 2)];
+    const char lo = digits[static_cast<size_t>(i * 2 + 1)];
+    auto hexVal = [](char ch) -> unsigned {
+      if (ch >= '0' && ch <= '9') return static_cast<unsigned>(ch - '0');
+      if (ch >= 'a' && ch <= 'f') return static_cast<unsigned>(ch - 'a' + 10);
+      return static_cast<unsigned>(ch - 'A' + 10);
+    };
+    val = (hexVal(hi) << 4u) | hexVal(lo);
+    out.rgBytes[5 - i] = static_cast<BYTE>(val & 0xFFu);
+  }
+  return true;
+}
+
+std::vector<bluetooth_device::BluetoothDeviceInfo> listPairedBluetoothDevicesWin32() {
+  std::vector<bluetooth_device::BluetoothDeviceInfo> result;
+  BLUETOOTH_DEVICE_SEARCH_PARAMS params{};
+  params.dwSize = sizeof(params);
+  params.fReturnAuthenticated = TRUE;
+  params.fReturnRemembered = TRUE;
+  params.fReturnUnknown = FALSE;
+  params.fReturnConnected = TRUE;
+  params.fIssueInquiry = FALSE;
+  params.cTimeoutMultiplier = 0;
+  params.hRadio = nullptr;
+
+  BLUETOOTH_DEVICE_INFO bdi{};
+  bdi.dwSize = sizeof(bdi);
+  HBLUETOOTH_DEVICE_FIND hFind = BluetoothFindFirstDevice(&params, &bdi);
+  if (!hFind) return result;
+
+  do {
+    bluetooth_device::BluetoothDeviceInfo info{};
+    info.address = formatBluetoothMac(bdi.Address);
+    info.id = "bt:" + info.address;
+    info.name = wideToUtf8(bdi.szName);
+    if (info.name.empty()) info.name = info.address;
+    info.paired = (bdi.fAuthenticated != FALSE) || (bdi.fRemembered != FALSE);
+    info.connected = (bdi.fConnected != FALSE);
+    // Bluetooth CoD Major Device Class 0x0400 = Audio/Video
+    info.isAudio = ((bdi.ulClassofDevice & 0x1F00u) == 0x0400u);
+    info.isBle = false;
+    info.batteryPercent = -1;
+    result.push_back(std::move(info));
+    bdi = BLUETOOTH_DEVICE_INFO{};
+    bdi.dwSize = sizeof(bdi);
+  } while (BluetoothFindNextDevice(hFind, &bdi));
+
+  BluetoothFindDeviceClose(hFind);
+  return result;
+}
+
+bluetooth_device::BluetoothDeviceResult setBluetoothDeviceConnectedWin32(
+    const bluetooth_device::BluetoothDeviceInfo& device,
+    bool connect) {
+  bluetooth_device::BluetoothDeviceResult res{};
+  res.deviceId = device.id;
+  res.deviceName = device.name;
+  res.previousConnected = device.connected;
+  res.currentConnected = device.connected;
+
+  BLUETOOTH_ADDRESS addr{};
+  std::string_view macSrc = !device.address.empty() ? std::string_view(device.address) : std::string_view(device.id);
+  if (macSrc.starts_with("bt:") || macSrc.starts_with("BT:")) macSrc.remove_prefix(3);
+  if (!parseBluetoothMac(macSrc, addr)) {
+    res.ok = false;
+    res.errorCode = "INVALID_BLUETOOTH_ADDRESS";
+    res.messageZh = "蓝牙设备地址格式无效";
+    res.messageEn = "Invalid Bluetooth MAC address";
+    return res;
+  }
+
+  BLUETOOTH_FIND_RADIO_PARAMS radioParams{};
+  radioParams.dwSize = sizeof(radioParams);
+  HANDLE rawRadio = nullptr;
+  HBLUETOOTH_RADIO_FIND hRadioFind = BluetoothFindFirstRadio(&radioParams, &rawRadio);
+  if (!hRadioFind || !rawRadio) {
+    if (hRadioFind) BluetoothFindRadioClose(hRadioFind);
+    res.ok = false;
+    res.systemError = GetLastError();
+    res.errorCode = "NO_BLUETOOTH_RADIO";
+    res.messageZh = "未检测到可用的本机蓝牙适配器";
+    res.messageEn = "No local Bluetooth radio found";
+    return res;
+  }
+  ScopedWinHandle radio(rawRadio);
+  BluetoothFindRadioClose(hRadioFind);
+
+  BLUETOOTH_DEVICE_INFO bdi{};
+  bdi.dwSize = sizeof(bdi);
+  bdi.Address = addr;
+  DWORD infoErr = BluetoothGetDeviceInfo(radio.h, &bdi);
+  if (infoErr != ERROR_SUCCESS) {
+    res.ok = false;
+    res.systemError = infoErr;
+    res.errorCode = "DEVICE_INFO_FAILED";
+    res.messageZh = "无法读取目标蓝牙设备信息";
+    res.messageEn = "BluetoothGetDeviceInfo failed";
+    return res;
+  }
+
+  std::vector<GUID> services(16);
+  DWORD svcCount = static_cast<DWORD>(services.size());
+  DWORD enumErr = BluetoothEnumerateInstalledServices(radio.h, &bdi, &svcCount, services.data());
+  if (enumErr == ERROR_MORE_DATA && svcCount > 0 && svcCount <= 64) {
+    services.resize(svcCount);
+    enumErr = BluetoothEnumerateInstalledServices(radio.h, &bdi, &svcCount, services.data());
+  }
+  if (enumErr == ERROR_SUCCESS && svcCount > 0) {
+    services.resize(svcCount);
+  } else {
+    services.clear();
+    // 常见蓝牙音频与外设服务 GUID（A2DP Audio Sink / Hands-Free / Headset / HID）
+    static constexpr GUID kAudioSink = {0x0000110b, 0x0000, 0x1000, {0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb}};
+    static constexpr GUID kHandsFree = {0x0000111e, 0x0000, 0x1000, {0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb}};
+    static constexpr GUID kHeadset   = {0x00001108, 0x0000, 0x1000, {0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb}};
+    static constexpr GUID kHid       = {0x00001124, 0x0000, 0x1000, {0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb}};
+    if (device.isAudio) {
+      services.push_back(kAudioSink);
+      services.push_back(kHandsFree);
+      services.push_back(kHeadset);
+    } else {
+      services.push_back(kHid);
+      services.push_back(kAudioSink);
+    }
+  }
+
+  DWORD lastErr = ERROR_SUCCESS;
+  bool anySucceeded = false;
+  const DWORD flags = connect ? BLUETOOTH_SERVICE_ENABLE : BLUETOOTH_SERVICE_DISABLE;
+  for (const GUID& svc : services) {
+    DWORD err = BluetoothSetServiceState(radio.h, &bdi, &svc, flags);
+    if (err == ERROR_SUCCESS) {
+      anySucceeded = true;
+    } else {
+      lastErr = err;
+    }
+  }
+
+  // 重新查询设备真实连接状态，绝不伪造成功
+  BLUETOOTH_DEVICE_INFO after{};
+  after.dwSize = sizeof(after);
+  after.Address = addr;
+  if (BluetoothGetDeviceInfo(radio.h, &after) == ERROR_SUCCESS) {
+    res.currentConnected = (after.fConnected != FALSE);
+  } else {
+    res.currentConnected = anySucceeded ? connect : device.connected;
+  }
+
+  if (!anySucceeded) {
+    res.ok = false;
+    res.systemError = lastErr;
+    res.errorCode = "BLUETOOTH_SERVICE_STATE_FAILED";
+    res.messageZh = connect ? "蓝牙设备连接失败，请确认设备已开机并在附近"
+                            : "蓝牙设备断开失败";
+    res.messageEn = "BluetoothSetServiceState failed";
+    return res;
+  }
+
+  res.ok = true;
+  res.systemError = 0;
+  return res;
+}
+
+}  // namespace
+
+bluetooth_device::BluetoothDeviceDispatcher makeWin32BluetoothDeviceDispatcher() {
+  bluetooth_device::BluetoothDeviceBackendAdapter adapter{};
+  adapter.listPairedDevices = &listPairedBluetoothDevicesWin32;
+  adapter.setConnected = &setBluetoothDeviceConnectedWin32;
+  return bluetooth_device::BluetoothDeviceDispatcher(std::move(adapter));
 }
 
 }  // namespace island::usb_system

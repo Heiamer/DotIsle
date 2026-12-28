@@ -1263,22 +1263,112 @@ std::vector<int64_t> expandRRuleStarts(
     return result;
 }
 
+bool hostMatchesSuffix(std::string_view hostLower, std::string_view suffix) noexcept {
+    if (hostLower == suffix) return true;
+    if (hostLower.size() > suffix.size() && hostLower.ends_with(suffix)) {
+        return hostLower[hostLower.size() - suffix.size() - 1] == '.';
+    }
+    return false;
+}
+
+int scoreMeetingUrlDomainInternal(std::string_view url) {
+    ParsedUrl parsed;
+    if (!parseHttpsUrl(url, parsed, nullptr)) return 0;
+    const std::string host = asciiLower(parsed.host);
+    const std::string path = asciiLower(parsed.pathAndQuery);
+
+    // Tier 1 (100分)：主流视频会议平台域名（Zoom / Teams / Google Meet / 腾讯会议 / 飞书 / 钉钉 / Webex 等）
+    static constexpr std::string_view kPrimaryMeetingDomains[] = {
+        "zoom.us",
+        "zoom.com.cn",
+        "zoomgov.com",
+        "teams.microsoft.com",
+        "teams.live.com",
+        "teams.microsoft.us",
+        "meet.google.com",
+        "meeting.tencent.com",
+        "voovmeeting.com",
+        "wemeet.qq.com",
+        "vc.feishu.cn",
+        "meetings.feishu.cn",
+        "vc.larksuite.com",
+        "meetings.larksuite.com",
+        "meeting.dingtalk.com",
+        "n.dingtalk.com",
+        "webex.com",
+        "meet.jit.si",
+        "gotomeeting.com",
+        "goto.com",
+        "bluejeans.com",
+        "chime.aws",
+        "whereby.com",
+        "welink.huaweicloud.com",
+        "meeting.huaweicloud.com",
+        "meeting.163.com",
+    };
+    for (std::string_view domain : kPrimaryMeetingDomains) {
+        if (hostMatchesSuffix(host, domain)) return 100;
+    }
+    // 飞书/钉钉主域名下显式会议路径也按 Tier 1 识别
+    if ((hostMatchesSuffix(host, "feishu.cn") || hostMatchesSuffix(host, "larksuite.com")) &&
+        (path.find("/vc/") != std::string::npos || path.find("/meeting") != std::string::npos)) {
+        return 100;
+    }
+    if (hostMatchesSuffix(host, "dingtalk.com") &&
+        (path.find("/meeting") != std::string::npos || path.find("/video") != std::string::npos)) {
+        return 100;
+    }
+
+    // Tier 2 (60分)：企业私有部署会议子域（例如 meet.example.com / vc.corp.com / conf.company.cn）
+    static constexpr std::string_view kMeetingSubdomainPrefixes[] = {
+        "meet.",
+        "meeting.",
+        "meetings.",
+        "vc.",
+        "webex.",
+        "zoom.",
+        "teams.",
+        "conf.",
+        "conference.",
+        "jitsi.",
+        "wemeet.",
+    };
+    for (std::string_view prefix : kMeetingSubdomainPrefixes) {
+        if (host.starts_with(prefix)) return 60;
+    }
+
+    // 普通正文网页链接返回 0 分，不作为会议入口误抓
+    return 0;
+}
+
 std::string extractMeetingUrl(std::string_view text) {
-    auto pos = text.find("https://");
-    if (pos == std::string_view::npos) return {};
-    size_t end = pos;
-    while (end < text.size()) {
-        unsigned char ch = static_cast<unsigned char>(text[end]);
-        if (ch <= 0x20 || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == ']') break;
-        ++end;
+    std::string bestUrl;
+    int bestScore = 0;
+    size_t searchPos = 0;
+    while (searchPos < text.size()) {
+        auto pos = text.find("https://", searchPos);
+        if (pos == std::string_view::npos) break;
+        size_t end = pos;
+        while (end < text.size()) {
+            unsigned char ch = static_cast<unsigned char>(text[end]);
+            if (ch <= 0x20 || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == ']') break;
+            ++end;
+        }
+        std::string candidate(text.substr(pos, end - pos));
+        while (!candidate.empty() &&
+               (candidate.back() == '.' || candidate.back() == ',' || candidate.back() == ';' || candidate.back() == ':')) {
+            candidate.pop_back();
+        }
+        if (validateCalendarUrl(candidate)) {
+            const int score = scoreMeetingUrlDomainInternal(candidate);
+            if (score > bestScore) {
+                bestScore = score;
+                bestUrl = std::move(candidate);
+            }
+        }
+        searchPos = end;
     }
-    std::string candidate(text.substr(pos, end - pos));
-    while (!candidate.empty() &&
-           (candidate.back() == '.' || candidate.back() == ',' || candidate.back() == ';' || candidate.back() == ':')) {
-        candidate.pop_back();
-    }
-    if (validateCalendarUrl(candidate)) return candidate;
-    return {};
+    return bestUrl;
 }
 
 std::string unescapeXmlEntities(std::string_view s) {
@@ -2133,6 +2223,14 @@ std::string unescapeIcsText(std::string_view text) {
     return out;
 }
 
+int scoreMeetingUrlDomain(std::string_view url) {
+    return scoreMeetingUrlDomainInternal(url);
+}
+
+std::string extractMeetingUrlFromText(std::string_view text) {
+    return extractMeetingUrl(text);
+}
+
 std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
     std::vector<std::string> results;
     std::string lower = asciiLower(xmlBody);
@@ -2267,6 +2365,7 @@ struct RawVEvent {
     std::string location;
     std::string description;
     std::string url;
+    std::vector<std::string> conferenceUrls;
     std::string status;
     std::string rruleRaw;
     bool hasDtStart = false;
@@ -2402,6 +2501,16 @@ std::vector<CalendarEvent> parseIcsEvents(
                 cur.description = unescapeIcsText(cl.value);
             } else if (cl.name == "URL") {
                 cur.url = trimAscii(cl.value);
+            } else if (cl.name == "CONFERENCE" ||
+                       cl.name == "X-GOOGLE-CONFERENCE" ||
+                       cl.name == "X-MICROSOFT-SKYPETEAMSMEETINGURL" ||
+                       cl.name == "X-ZOOM-JOIN-URL" ||
+                       cl.name == "X-LARK-MEETING-URL" ||
+                       cl.name == "X-FEISHU-MEETING-URL" ||
+                       cl.name == "X-TENCENT-MEETING-URL" ||
+                       cl.name == "X-WEBEX-MEETING-URL") {
+                std::string confVal = trimAscii(cl.value);
+                if (!confVal.empty()) cur.conferenceUrls.push_back(std::move(confVal));
             } else if (cl.name == "STATUS") {
                 cur.status = asciiUpper(trimAscii(cl.value));
             } else if (cl.name == "RRULE") {
@@ -2464,11 +2573,33 @@ std::vector<CalendarEvent> parseIcsEvents(
         ev.sourceName = std::string(sourceName);
         ev.summary = trimAscii(raw.summary);
         ev.location = trimAscii(raw.location);
-        if (!raw.url.empty() && validateCalendarUrl(raw.url)) {
-            ev.meetingUrl = raw.url;
-        } else {
-            ev.meetingUrl = extractMeetingUrl(raw.location);
-            if (ev.meetingUrl.empty()) ev.meetingUrl = extractMeetingUrl(raw.description);
+        // 优先级：1. 标准会议字段（CONFERENCE / X-*-CONFERENCE / X-*-MEETING-URL）
+        //         2. URL 字段（若命中会议域名）
+        //         3. LOCATION 中的会议链接
+        //         4. DESCRIPTION 中的会议链接（过滤普通正文网页，仅接受会议域名）
+        //         5. 若以上均无且 URL 为合法 HTTPS，再作为兜底
+        {
+            std::string bestConf;
+            int bestConfScore = -1;
+            for (const auto& c : raw.conferenceUrls) {
+                if (!validateCalendarUrl(c)) continue;
+                const int sc = scoreMeetingUrlDomainInternal(c);
+                if (sc > bestConfScore) {
+                    bestConfScore = sc;
+                    bestConf = c;
+                }
+            }
+            if (!bestConf.empty()) {
+                ev.meetingUrl = std::move(bestConf);
+            } else if (!raw.url.empty() && validateCalendarUrl(raw.url) && scoreMeetingUrlDomainInternal(raw.url) > 0) {
+                ev.meetingUrl = raw.url;
+            } else {
+                ev.meetingUrl = extractMeetingUrl(raw.location);
+                if (ev.meetingUrl.empty()) ev.meetingUrl = extractMeetingUrl(raw.description);
+                if (ev.meetingUrl.empty() && !raw.url.empty() && validateCalendarUrl(raw.url)) {
+                    ev.meetingUrl = raw.url;
+                }
+            }
         }
         ev.startSec = startSec;
         ev.endSec = startSec + std::max<int64_t>(0, durationSec);

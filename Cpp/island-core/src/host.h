@@ -32,6 +32,7 @@ struct Settings {
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
     static constexpr UINT shelfDragStart = WM_APP+57;
     static constexpr UINT hotkeysChanged = WM_APP+59;
+    static constexpr UINT clipboardDragStart = WM_APP+60;
     struct HotkeyApplyRequest {
         hotkey_engine::HotkeyConfigMap config;
         std::string externalQuickHotkey;
@@ -50,6 +51,8 @@ struct Settings {
     std::atomic<uint64_t> hotkeyApplyGeneration{0};
     std::atomic<std::shared_ptr<HotkeyApplyRequest>> pendingHotkeyApply;
     std::atomic<std::shared_ptr<const std::vector<std::wstring>>> pendingShelfDrag;
+    std::atomic<std::shared_ptr<const std::vector<std::wstring>>> pendingClipboardDrag;
+    std::atomic<uint64_t> lastExternalForegroundHwnd{0};
     std::atomic<bool> clipboardEnabled{false};
     std::atomic<bool> fileShelfEnabled{true};
     struct QuickReply {
