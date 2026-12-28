@@ -47,7 +47,8 @@ type State struct {
 	RawJSON         []byte
 	Err             string
 	ConnError       *diagnostics.ConnErrorInfo
-	Exited          bool   // The connected native process exited; its UI host must stop too.
+	Exited          bool   // The connected native process exited cleanly/externally; its UI host must stop too.
+	CircuitOpen     bool   // Crash recovery circuit breaker tripped; keep settings center alive for diagnostics.
 	CrashBundlePath string // Redacted diagnostic ZIP path exported on non-zero exit.
 	RecoveryNotice  string // Human-readable Chinese crash recovery status.
 }
@@ -228,13 +229,12 @@ func islandRunning() bool {
 	return false
 }
 
-func spawnIsland(data string) {
+func spawnIsland(data string) (windows.Handle, uint32) {
 	exe, err := os.Executable()
 	if err == nil {
 		if dir := parentDir(exe); dir != "" {
 			if _, err := os.Stat(dir + `\LyricIsland.exe`); err == nil {
-				startIsland(dir+`\LyricIsland.exe`, data)
-				return
+				return startIsland(dir+`\LyricIsland.exe`, data)
 			}
 		}
 	}
@@ -243,18 +243,29 @@ func spawnIsland(data string) {
 	// DOTISLE_MODULE_DIR (Rust\target\release), which the e2e tooling always sets.
 	if dir := os.Getenv("DOTISLE_MODULE_DIR"); dir != "" {
 		if _, err := os.Stat(dir + `\LyricIsland.exe`); err == nil {
-			startIsland(dir+`\LyricIsland.exe`, data)
+			return startIsland(dir+`\LyricIsland.exe`, data)
 		}
 	}
+	return 0, 0
 }
 
-func startIsland(path, data string) {
+func startIsland(path, data string) (windows.Handle, uint32) {
 	cmd := exec.Command(path, "--from-settings", "--data-dir", data)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
-	if cmd.Start() == nil {
-		// The island runs independently. The pump opens its own owner handle.
-		_ = cmd.Process.Release()
+	if cmd.Start() != nil || cmd.Process == nil {
+		return 0, 0
 	}
+	childPID := uint32(cmd.Process.Pid)
+	var handle windows.Handle
+	access := uint32(windows.SYNCHRONIZE | windows.PROCESS_QUERY_LIMITED_INFORMATION)
+	if h, err := windows.OpenProcess(access, false, childPID); err == nil {
+		handle = h
+	} else if h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, childPID); err == nil {
+		handle = h
+	}
+	// The island runs independently while the pump retains our own handle to observe startup crashes.
+	_ = cmd.Process.Release()
+	return handle, childPID
 }
 
 func parentDir(path string) string {
@@ -517,6 +528,8 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 	defer close(out)
 	PumpTrace("worker start data=%s", data)
 	// Connect immediately. A missing island is started once, exactly like remote.rs.
+	var spawnedHandle windows.Handle
+	var spawnedPID uint32
 	initial, err := request("state", nil)
 	if err != nil {
 		PumpTrace("initial state err=%v running=%v", err, islandRunning())
@@ -532,7 +545,7 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 				time.Sleep(150 * time.Millisecond)
 			}
 		} else {
-			spawnIsland(data)
+			spawnedHandle, spawnedPID = spawnIsland(data)
 		}
 	}
 	wake := openWake()
@@ -569,7 +582,19 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 
 	recovery := DefaultCrashRecoveryPolicy()
 	pid := decode(initial).ProcessID
-	syncOwnerHandle(pid)
+	connectedOnce := pid != 0
+	if pid != 0 {
+		if spawnedHandle != 0 {
+			_ = windows.CloseHandle(spawnedHandle)
+			spawnedHandle = 0
+		}
+		syncOwnerHandle(pid)
+	} else if spawnedPID != 0 {
+		pid = spawnedPID
+		ownerProc = spawnedHandle
+		ownerProcPID = spawnedPID
+		spawnedHandle = 0
+	}
 	var previous map[string]any
 	var previousRaw []byte
 	lastError := ""
@@ -642,17 +667,26 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 				return false
 			}
 			if !islandRunning() {
-				spawnIsland(data)
+				if h, p := spawnIsland(data); p != 0 {
+					ownerProc = h
+					ownerProcPID = p
+					pid = p
+					connectedOnce = false
+				}
 			}
 			return true
 		}
 
-		notice := fmt.Sprintf("检测到主进程在 5 分钟内连续异常退出已触发熔断（退出码 0x%08X），停止自动重启；脱敏诊断包已保存。", exitCode)
+		notice := fmt.Sprintf("检测到主进程在 5 分钟内连续异常退出已触发熔断（退出码 0x%08X），停止自动重启；脱敏诊断包已保存，可在控制中心继续查看或导出离线诊断。", exitCode)
 		info := diagnostics.ClassifyConnError(errors.New(notice), "lifecycle", fmt.Sprintf("circuitOpen exitCode=0x%08X", exitCode), time.Now())
+		syncOwnerHandle(0)
+		pid = 0
+		connectedOnce = false
 		sendState(out, ctrl, &State{
 			Err:             notice,
 			ConnError:       &info,
-			Exited:          true,
+			Exited:          false,
+			CircuitOpen:     true,
 			CrashBundlePath: bundlePath,
 			RecoveryNotice:  notice,
 		})
@@ -683,10 +717,11 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 		} else {
 			state := stateResp.Map
 			s := decodeWithRaw(state, stateResp.RawJSON)
-			if pid != 0 && s.ProcessID != pid {
+			if connectedOnce && pid != 0 && s.ProcessID != pid {
 				sendState(out, ctrl, &State{Exited: true})
 				return
 			}
+			connectedOnce = true
 			pid = s.ProcessID
 			if s.Version != "" {
 				lastVersion = s.Version

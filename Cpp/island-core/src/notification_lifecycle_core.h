@@ -1,0 +1,126 @@
+#pragma once
+
+// DotIsle 通知体验闭环核心（纯 C++23 跨平台头文件）
+// 职责：
+// 1. 通知出队时保护已提取的短信/登录验证码字段，绝不被当前时间字符串覆写；
+// 2. 按来源应用一键静音（幂等写入黑名单并自动开启黑名单拦截，大小写无关去重）；
+// 3. 权限被拒/未授予时的退避计时与手动刷新重置逻辑。
+
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace island::notification_lifecycle {
+
+inline bool isAsciiDigitWide(wchar_t ch) noexcept {
+    return ch >= L'0' && ch <= L'9';
+}
+
+/// 判断字段值是否为 4~8 位纯数字验证码。
+inline bool isVerificationCodeValue(std::wstring_view value) noexcept {
+    if (value.size() < 4 || value.size() > 8) return false;
+    for (wchar_t ch : value) {
+        if (!isAsciiDigitWide(ch)) return false;
+    }
+    return true;
+}
+
+/// 通知出队时决定卡片右侧 value 字段：
+/// 若已提取到验证码（或非空语义值）则原样保留，仅在为空时回填当前时间字符串。
+inline std::wstring prepareDequeuedNoticeValue(std::wstring_view existingValue,
+                                               std::wstring_view currentClock) {
+    if (!existingValue.empty()) {
+        return std::wstring(existingValue);
+    }
+    return std::wstring(currentClock);
+}
+
+/// 验证码通知在岛上的停留时间（毫秒）：含验证码的通知给予更充裕的复制窗口（8000ms），普通通知 5000ms。
+inline uint64_t noticeDisplayDurationMs(std::wstring_view noticeValue) noexcept {
+    return isVerificationCodeValue(noticeValue) ? 8000ULL : 5000ULL;
+}
+
+inline std::wstring asciiLowerWide(std::wstring_view sv) {
+    std::wstring out;
+    out.reserve(sv.size());
+    for (wchar_t ch : sv) {
+        if (ch >= L'A' && ch <= L'Z') {
+            out.push_back(static_cast<wchar_t>(ch - L'A' + L'a'));
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+struct AppMuteResult {
+    bool applied = false;
+    bool alreadyMuted = false;
+    std::wstring mutedToken;
+};
+
+/// 将通知来源应用幂等加入黑名单并开启 NotificationBlacklistEnabled。
+/// 优先使用 appId（AUMID），若为空则回退到 appName；若两者皆空则拒绝操作。
+inline AppMuteResult applyAppMuteToBlocklist(std::vector<std::wstring>& blockedApps,
+                                             bool& blacklistEnabled,
+                                             std::wstring_view appId,
+                                             std::wstring_view appName) {
+    AppMuteResult res{};
+    auto trim = [](std::wstring_view s) {
+        while (!s.empty() && (s.front() == L' ' || s.front() == L'\t' || s.front() == L'\r' || s.front() == L'\n')) {
+            s.remove_prefix(1);
+        }
+        while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\r' || s.back() == L'\n')) {
+            s.remove_suffix(1);
+        }
+        return s;
+    };
+    const std::wstring_view primary = trim(appId);
+    const std::wstring_view fallback = trim(appName);
+    const std::wstring_view chosen = !primary.empty() ? primary : fallback;
+    if (chosen.empty()) {
+        return res;
+    }
+
+    const std::wstring chosenLower = asciiLowerWide(chosen);
+    for (const auto& existing : blockedApps) {
+        if (asciiLowerWide(trim(existing)) == chosenLower) {
+            blacklistEnabled = true;
+            res.applied = true;
+            res.alreadyMuted = true;
+            res.mutedToken = existing;
+            return res;
+        }
+    }
+
+    blockedApps.emplace_back(chosen);
+    blacklistEnabled = true;
+    res.applied = true;
+    res.alreadyMuted = false;
+    res.mutedToken = std::wstring(chosen);
+    return res;
+}
+
+/// 通知权限退避与手动刷新状态机（纯 C++23 可测核心）。
+struct PermissionBackoffState {
+    uint64_t retryAtMs = 0;
+    bool accessRequested = false;
+
+    bool shouldSkipPoll(uint64_t nowMs, bool wnfWoken) const noexcept {
+        return !wnfWoken && nowMs < retryAtMs;
+    }
+
+    void scheduleDeniedBackoff(uint64_t nowMs, uint64_t backoffMs = 15000ULL) noexcept {
+        retryAtMs = nowMs + backoffMs;
+    }
+
+    /// 手动刷新时立即清空退避计时与单次请求门闩，允许下一次轮询立刻重测系统权限。
+    void resetForManualRefresh() noexcept {
+        retryAtMs = 0;
+        accessRequested = false;
+    }
+};
+
+} // namespace island::notification_lifecycle

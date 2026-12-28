@@ -2,6 +2,14 @@
 // 覆盖：0/1/3/4/5/6/7 个选项、控制槽位唯一映射（绝不折叠到 Option 4）、handoff/cancel/dismiss、
 // 空回复/空白回复/问答误批准拦截、非法索引与畸形 payload、Hook 决策与 resolveAction 状态一致性。
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "ai_session_hooks.h"
 #include "ai_session_routing.h"
 #include "music.h"
@@ -308,7 +316,87 @@ void testToolActivitySemanticDescribeAndHttpHook() {
     tracker.setConfig(cfg);
 #ifdef _WIN32
     CHECK(tracker.startHttpHookServer(0), "loopback HTTP hook server must start on ephemeral port");
-    CHECK(tracker.httpHookPort() != 0, "ephemeral HTTP hook port must be non-zero");
+    const uint16_t port = tracker.httpHookPort();
+    CHECK(port != 0, "ephemeral HTTP hook port must be non-zero");
+    const std::string token = tracker.httpHookToken();
+    CHECK(token.size() >= 32, "HTTP hook server must generate a high-entropy bearer token");
+
+    auto sendRawHttp = [port](const std::string& req) -> std::string {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) return {};
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(port);
+        if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            closesocket(s);
+            return {};
+        }
+        send(s, req.data(), static_cast<int>(req.size()), 0);
+        std::string resp;
+        char buf[1024];
+        for (;;) {
+            const int n = recv(s, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            resp.append(buf, static_cast<size_t>(n));
+        }
+        closesocket(s);
+        return resp;
+    };
+
+    const std::string body = R"({"hook_event_name":"PostToolUse","session_id":"s-auth-1","tool_name":"Read"})";
+    const std::string host = "127.0.0.1:" + std::to_string(port);
+
+    // 1. Missing Authorization -> 401
+    {
+        const std::string r = sendRawHttp(
+            "POST /hook HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        CHECK(r.find("HTTP/1.1 401 ") == 0, "missing bearer token must return 401");
+    }
+    // 2. Wrong Bearer token -> 401
+    {
+        const std::string r = sendRawHttp(
+            "POST /hook HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer " + std::string(64, '0') +
+            "\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        CHECK(r.find("HTTP/1.1 401 ") == 0, "wrong bearer token must return 401");
+    }
+    // 3. Invalid Host (DNS rebinding) -> 403
+    {
+        const std::string r = sendRawHttp(
+            "POST /hook HTTP/1.1\r\nHost: evil.example:" + std::to_string(port) +
+            "\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        CHECK(r.find("HTTP/1.1 403 ") == 0, "non-loopback Host header must return 403");
+    }
+    // 4. Browser CSRF Origin header -> 403
+    {
+        const std::string r = sendRawHttp(
+            "POST /hook HTTP/1.1\r\nHost: " + host + "\r\nOrigin: https://evil.example" +
+            "\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        CHECK(r.find("HTTP/1.1 403 ") == 0, "request with Origin header must return 403");
+    }
+    // 5. Wrong Content-Type -> 415
+    {
+        const std::string r = sendRawHttp(
+            "POST /hook HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer " + token +
+            "\r\nContent-Type: text/plain\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        CHECK(r.find("HTTP/1.1 415 ") == 0, "non-JSON Content-Type must return 415");
+    }
+    // 6. Valid authenticated request -> 200 with security headers
+    {
+        const std::string r = sendRawHttp(
+            "POST /hook HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer " + token +
+            "\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        CHECK(r.find("HTTP/1.1 200 ") == 0, "valid authenticated hook POST must return 200");
+        CHECK(r.find("Cache-Control: no-store") != std::string::npos, "response must include Cache-Control: no-store");
+        CHECK(r.find("X-Content-Type-Options: nosniff") != std::string::npos, "response must include nosniff");
+    }
+
     tracker.stopHttpHookServer();
     CHECK(tracker.httpHookPort() == 0, "HTTP hook port must reset to 0 after stop");
 #else
@@ -320,8 +408,8 @@ void testToolActivitySemanticDescribeAndHttpHook() {
 }
 
 void testHttpHookSlotConcurrencyAndTimeouts() {
-    CHECK(hooks::kMaxHttpReadTotalMs == 10000LL, "HTTP hook total read timeout must be 10s");
-    CHECK(hooks::kMaxApprovalTimeoutSec == 600LL, "HTTP hook approval timeout cap must be 600s");
+    static_assert(hooks::kMaxHttpReadTotalMs == 10000LL, "HTTP hook total read timeout must be 10s");
+    static_assert(hooks::kMaxApprovalTimeoutSec == 600LL, "HTTP hook approval timeout cap must be 600s");
 
     std::atomic<int> shutdownAfterCloseErrors{0};
     std::atomic<int> totalCloses{0};

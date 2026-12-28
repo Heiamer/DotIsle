@@ -50,8 +50,8 @@ inline bool containsEndpoint(const island::backup::JsonValue& value) {
     return false;
 }
 
-// 若已有 DotIsle Hook 命令仍使用过短的 `-m 5`，就地升级为 `--connect-timeout 5 -m 310`
-inline bool upgradeLegacyTimeoutInEntry(island::backup::JsonValue& entry) {
+// 若已有 DotIsle Hook 命令仍使用旧版 `-m 5` 或未升级到目标认证命令，就地升级为目标命令
+inline bool upgradeLegacyTimeoutInEntry(island::backup::JsonValue& entry, std::string_view targetCmd = kHookCommand) {
     if (!entry.isObject()) return false;
     auto& obj = entry.asObject();
     auto hooksIt = obj.find("hooks");
@@ -64,8 +64,9 @@ inline bool upgradeLegacyTimeoutInEntry(island::backup::JsonValue& entry) {
         if (cmdIt == itemObj.end() || !cmdIt->second.isString()) continue;
         const std::string& cmd = cmdIt->second.asString();
         if (cmd.find(kHookEndpointNeedle) != std::string::npos &&
-            cmd.find(" -m 5 ") != std::string::npos) {
-            cmdIt->second = island::backup::JsonValue(std::string(kHookCommand));
+            (cmd.find(" -m 5 ") != std::string::npos ||
+             (targetCmd != kHookCommand && cmd != targetCmd))) {
+            cmdIt->second = island::backup::JsonValue(std::string(targetCmd));
             changed = true;
         }
     }
@@ -76,7 +77,9 @@ inline bool upgradeLegacyTimeoutInEntry(island::backup::JsonValue& entry) {
 
 inline HookInstallResult installAgentHookConfig(
     const std::filesystem::path& targetPath,
-    const std::vector<std::string>& events) {
+    const std::vector<std::string>& events,
+    std::string_view hookCommand = kHookCommand) {
+    if (hookCommand.empty()) hookCommand = kHookCommand;
     HookInstallResult result{};
     if (targetPath.empty()) {
         result.errorZh = "目标 Hook 配置文件路径为空";
@@ -143,7 +146,7 @@ inline HookInstallResult installAgentHookConfig(
         for (auto& item : evArr) {
             if (detail::containsEndpoint(item)) {
                 already = true;
-                if (detail::upgradeLegacyTimeoutInEntry(item)) {
+                if (detail::upgradeLegacyTimeoutInEntry(item, hookCommand)) {
                     changed = true;
                 }
             }
@@ -151,7 +154,7 @@ inline HookInstallResult installAgentHookConfig(
         if (!already) {
             island::backup::JsonValue::Object hItem;
             hItem.emplace("type", island::backup::JsonValue("command"));
-            hItem.emplace("command", island::backup::JsonValue(std::string(kHookCommand)));
+            hItem.emplace("command", island::backup::JsonValue(std::string(hookCommand)));
 
             island::backup::JsonValue::Array innerHooks;
             innerHooks.emplace_back(std::move(hItem));

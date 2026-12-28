@@ -1,7 +1,10 @@
+#include "crash_dump_and_log_core.h"
 #include "utf8_util.h"
 #include "pending_apply_security.h"
 #include <windows.h>
+#include <dbghelp.h>
 #include <shellapi.h>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <filesystem>
@@ -12,6 +15,10 @@
 
 static std::wstring utf8ToWide(std::string_view utf8) {
     return island::utf8::utf8ToWide(utf8);
+}
+
+static std::string wideToUtf8(std::wstring_view wide) {
+    return island::utf8::wideToUtf8(wide);
 }
 
 namespace {
@@ -29,6 +36,106 @@ std::filesystem::path dataDirectoryFromArgs(int count, LPWSTR* args) {
     const auto env = readEnv(L"LYRICISLAND_NATIVE_DATA");
     if (!env.empty()) return env;
     return {};
+}
+
+std::filesystem::path resolveLauncherDataDir(int count, LPWSTR* args, const std::filesystem::path& exeDir) {
+    auto dir = dataDirectoryFromArgs(count, args);
+    if (!dir.empty()) return dir;
+    std::error_code ec;
+    if (!exeDir.empty() && std::filesystem::is_regular_file(exeDir / L"Portable.json", ec)) {
+        return exeDir / L"Data";
+    }
+    const auto appData = readEnv(L"APPDATA");
+    if (!appData.empty()) {
+        return std::filesystem::path(appData) / L"DotIsle" / L"V3";
+    }
+    return exeDir.empty() ? std::filesystem::temp_directory_path(ec) : (exeDir / L"Data");
+}
+
+struct CrashContext {
+    std::filesystem::path dataDir;
+    island::crash_diag::RollingFileLogger logger;
+    std::atomic<bool> dumpInProgress{false};
+};
+
+CrashContext& crashContext() {
+    static CrashContext ctx{};
+    return ctx;
+}
+
+LONG WINAPI dotisleUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
+    auto& ctx = crashContext();
+    bool expected = false;
+    if (!ctx.dumpInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    const DWORD pid = GetCurrentProcessId();
+    const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0xE0000001u;
+    const uintptr_t addr = (ep && ep->ExceptionRecord)
+        ? reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)
+        : 0u;
+
+    std::filesystem::path dumpPath;
+    bool dumpWritten = false;
+    DWORD dumpErr = 0;
+
+    if (!ctx.dataDir.empty()) {
+        std::error_code ec;
+        const std::filesystem::path crashDir = ctx.dataDir / L"CrashDumps";
+        if (!std::filesystem::is_symlink(crashDir, ec)) {
+            std::filesystem::create_directories(crashDir, ec);
+            if (!ec) {
+                const std::string dumpName = island::crash_diag::buildCrashDumpFileName(pid, code);
+                dumpPath = crashDir / utf8ToWide(dumpName);
+                HANDLE hFile = CreateFileW(dumpPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hFile != INVALID_HANDLE_VALUE) {
+                    HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll");
+                    if (dbghelp) {
+                        using MiniDumpWriteDumpFn = BOOL(WINAPI*)(
+                            HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
+                            PMINIDUMP_EXCEPTION_INFORMATION,
+                            PMINIDUMP_USER_STREAM_INFORMATION,
+                            PMINIDUMP_CALLBACK_INFORMATION);
+                        auto writeDump = reinterpret_cast<MiniDumpWriteDumpFn>(
+                            reinterpret_cast<void*>(GetProcAddress(dbghelp, "MiniDumpWriteDump")));
+                        if (writeDump) {
+                            MINIDUMP_EXCEPTION_INFORMATION mei{};
+                            mei.ThreadId = GetCurrentThreadId();
+                            mei.ExceptionPointers = ep;
+                            mei.ClientPointers = FALSE;
+                            const auto flags = static_cast<MINIDUMP_TYPE>(
+                                MiniDumpNormal | MiniDumpWithHandleData | MiniDumpWithThreadInfo);
+                            if (writeDump(GetCurrentProcess(), pid, hFile, flags, ep ? &mei : nullptr, nullptr, nullptr)) {
+                                dumpWritten = true;
+                            } else {
+                                dumpErr = GetLastError();
+                            }
+                        } else {
+                            dumpErr = GetLastError();
+                        }
+                        FreeLibrary(dbghelp);
+                    } else {
+                        dumpErr = GetLastError();
+                    }
+                    CloseHandle(hFile);
+                    if (!dumpWritten) {
+                        std::filesystem::remove(dumpPath, ec);
+                    } else {
+                        island::crash_diag::pruneOldCrashDumps(crashDir, 5);
+                    }
+                } else {
+                    dumpErr = GetLastError();
+                }
+            }
+        }
+    }
+
+    ctx.logger.append("FATAL", "crash",
+                      island::crash_diag::formatCrashSummaryLine(
+                          pid, code, addr, wideToUtf8(dumpPath.wstring()), dumpWritten, dumpErr));
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 std::string readPendingField(const std::filesystem::path& pending, std::string_view key) {
@@ -144,15 +251,38 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     wchar_t path[32768]{};
     auto length = GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
     if (!length || length>=ARRAYSIZE(path)) return fail(L"无法定位程序目录");
-    auto file = std::filesystem::path(path).parent_path()/L"dotisle_core.dll";
+    const auto exeDir = std::filesystem::path(path).parent_path();
+    if (!check) {
+        auto& ctx = crashContext();
+        ctx.dataDir = resolveLauncherDataDir(count, args.get(), exeDir);
+        if (!ctx.dataDir.empty()) {
+            ctx.logger.configure(ctx.dataDir / L"Logs" / L"runtime.log");
+            ctx.logger.append("INFO", "launcher", "LyricIsland launcher starting");
+        }
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        SetUnhandledExceptionFilter(dotisleUnhandledExceptionFilter);
+    }
+    auto file = exeDir/L"dotisle_core.dll";
     auto module = LoadLibraryExW(file.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!module) return fail(L"无法加载同目录的 dotisle_core.dll");
+    if (!module) {
+        if (!check) crashContext().logger.append("ERROR", "launcher", "failed to load dotisle_core.dll");
+        return fail(L"无法加载同目录的 dotisle_core.dll");
+    }
     using Version = uint32_t(__cdecl*)();
     using Run = int32_t(__cdecl*)();
     auto abi = std::bit_cast<Version>(GetProcAddress(module,"dotisle_module_abi"));
     auto kind = std::bit_cast<Version>(GetProcAddress(module,"dotisle_module_kind"));
     auto run = std::bit_cast<Run>(GetProcAddress(module,"dotisle_module_run"));
-    if (!abi || !kind || !run || abi()!=1 || kind()!=1) return fail(L"灵动岛核心不兼容，请使用同一版本的完整目录。");
+    if (!abi || !kind || !run || abi()!=1 || kind()!=1) {
+        if (!check) crashContext().logger.append("ERROR", "launcher", "dotisle_core.dll ABI mismatch");
+        return fail(L"灵动岛核心不兼容，请使用同一版本的完整目录。");
+    }
     if (check) return 0;
-    return run()==0 ? 0 : fail(L"灵动岛未能正常运行，请检查是否已有点屿在运行或缺少资源文件。");
+    const int32_t rc = run();
+    if (rc != 0) {
+        crashContext().logger.append("ERROR", "launcher", "dotisle_module_run returned non-zero exit code");
+        return fail(L"灵动岛未能正常运行，请检查是否已有点屿在运行或缺少资源文件。");
+    }
+    crashContext().logger.append("INFO", "launcher", "LyricIsland launcher exited cleanly");
+    return 0;
 }

@@ -56,6 +56,7 @@ int main() {
     first.title = L"登录验证";
     first.body = L"您的验证码 482910，5 分钟内有效";
     first.timestampEpoch = 1730000100;
+    first.systemNotificationId = 4201;
 
     InboxItem second;
     second.id = L"h-1002";
@@ -65,11 +66,25 @@ int main() {
     second.title = L"会议提醒";
     second.body = L"10:00 产品评审";
     second.timestampEpoch = 1730000200;
+    second.systemNotificationId = 4202;
 
     expect(inbox.ingestRealItem(first), "ingests first real item");
     expect(inbox.ingestRealItem(second), "ingests second real item");
     expect(inbox.items().size() == 2, "inbox holds 2 items");
     expect(inbox.unreadCount() == 2, "unread count is 2");
+    expect(inbox.findSystemNotificationId(L"h-1001") == 4201, "tracks systemNotificationId for h-1001");
+    expect(inbox.collectSystemNotificationIds().size() == 2, "collects all systemNotificationIds");
+    {
+        auto listed = inbox.listJson();
+        expect(listed.Size() == 2, "listJson returns 2 items");
+        auto topObj = listed.GetObjectAt(0);
+        auto actions = topObj.GetNamedArray(L"actions");
+        bool hasMuteApp = false;
+        for (const auto& a : actions) {
+            if (a.GetString() == L"muteApp") hasMuteApp = true;
+        }
+        expect(hasMuteApp, "listJson exposes muteApp action for app-attributed notifications");
+    }
 
     // Verify verification code extraction on real item
     bool foundOtp = false;

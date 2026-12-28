@@ -134,6 +134,10 @@ void NotificationInbox::syncFromNotifications(const Notifications& source) {
         auto tv = obj.TryLookup(L"t");
         double tNum = (tv && tv.ValueType() == JsonValueType::Number && std::isfinite(tv.GetNumber())) ? tv.GetNumber() : 0.0;
         item.timestampEpoch = static_cast<int64_t>(std::max(0.0, tNum));
+        if (auto snv = obj.TryLookup(L"systemNotificationId");
+            snv && snv.ValueType() == JsonValueType::Number && std::isfinite(snv.GetNumber()) && snv.GetNumber() > 0.0) {
+            item.systemNotificationId = static_cast<uint32_t>(snv.GetNumber());
+        }
         item.verificationCode = Notifications::extractVerificationCode(item.title + L" " + item.body);
         item.read = readIds.contains(item.id);
         next.push_back(std::move(item));
@@ -206,6 +210,26 @@ void NotificationInbox::clear() {
     entries.clear();
     enforceLimit();
     persist();
+}
+
+uint32_t NotificationInbox::findSystemNotificationId(View id) const {
+    auto it = std::ranges::find_if(entries, [&](const InboxItem& e) { return e.id == id; });
+    return (it != entries.end()) ? it->systemNotificationId : 0u;
+}
+
+std::vector<uint32_t> NotificationInbox::collectSystemNotificationIds() const {
+    std::vector<uint32_t> ids;
+    ids.reserve(entries.size());
+    for (const auto& item : entries) {
+        if (item.systemNotificationId != 0) ids.push_back(item.systemNotificationId);
+    }
+    return ids;
+}
+
+std::optional<InboxItem> NotificationInbox::findItem(View id) const {
+    auto it = std::ranges::find_if(entries, [&](const InboxItem& e) { return e.id == id; });
+    if (it == entries.end()) return std::nullopt;
+    return *it;
 }
 
 Text NotificationInbox::invokeAction(View id, View actionId, HWND owner, bool allowExternalActivation) {
@@ -285,6 +309,9 @@ Array NotificationInbox::listJson() const {
         obj.SetNamedValue(L"date", str(item.date));
         obj.SetNamedValue(L"clock", str(item.clock));
         obj.SetNamedValue(L"t", num(static_cast<double>(item.timestampEpoch)));
+        if (item.systemNotificationId != 0) {
+            obj.SetNamedValue(L"systemNotificationId", num(static_cast<double>(item.systemNotificationId)));
+        }
         obj.SetNamedValue(L"read", flag(item.read));
         if (!item.verificationCode.empty()) {
             obj.SetNamedValue(L"verificationCode", str(item.verificationCode));
@@ -293,6 +320,7 @@ Array NotificationInbox::listJson() const {
         if (!item.read) actions.Append(str(L"markRead"));
         if (!item.verificationCode.empty()) actions.Append(str(L"copyCode"));
         if (!item.appId.empty()) actions.Append(str(L"openApp"));
+        if (!item.appId.empty() || !item.appName.empty()) actions.Append(str(L"muteApp"));
         obj.SetNamedValue(L"actions", actions);
         arr.Append(obj);
     }

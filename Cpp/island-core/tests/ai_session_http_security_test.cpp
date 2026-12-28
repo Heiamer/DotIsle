@@ -1,0 +1,268 @@
+#include "ai_session_http_security.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using namespace island::ai_session::http_security;
+
+namespace {
+
+int g_passed = 0;
+int g_failures = 0;
+
+void check(bool cond, const char* msg) {
+    if (cond) {
+        ++g_passed;
+    } else {
+        ++g_failures;
+        std::fprintf(stderr, "[FAIL] %s\n", msg);
+    }
+}
+
+void testConstantTimeAndTokenGeneration() {
+    check(constantTimeEqual("abc123", "abc123"), "constantTimeEqual matches identical strings");
+    check(!constantTimeEqual("abc123", "abc124"), "constantTimeEqual rejects 1-char diff");
+    check(!constantTimeEqual("abc123", "abc1234"), "constantTimeEqual rejects length diff");
+    check(constantTimeEqual("", ""), "constantTimeEqual matches empty strings");
+
+    const std::string t1 = generateRandomHexToken();
+    const std::string t2 = generateRandomHexToken();
+    check(t1.size() == 64, "default random hex token must be 64 chars (256-bit)");
+    check(t2.size() == 64, "second random hex token must be 64 chars");
+    check(t1 != t2, "random hex tokens must be unique");
+    check(isValidHookBearerToken(t1), "generated token must pass validation");
+
+    check(!isValidHookBearerToken(""), "empty token rejected");
+    check(!isValidHookBearerToken("short-weak-token"), "short weak token rejected");
+    check(!isValidHookBearerToken("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "), "token with space rejected");
+    check(!isValidHookBearerToken("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n"), "token with CRLF rejected");
+}
+
+void testHostAndOriginAndContentTypeGuards() {
+    const std::string token = generateRandomHexToken();
+    constexpr uint16_t kPort = 19876;
+
+    // 1. 合法 POST /hook (127.0.0.1 / localhost / [::1])
+    for (const char* validHost : {"127.0.0.1:19876", "localhost:19876", "LOCALHOST:19876", "[::1]:19876"}) {
+        const std::string raw =
+            std::string("POST /hook HTTP/1.1\r\n") +
+            "Host: " + validHost + "\r\n" +
+            "Authorization: Bearer " + token + "\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: 2";
+        const auto head = parseHttpRequestHead(raw);
+        check(head.valid, "valid POST /hook head parses");
+        const auto res = validateHttpHookRequest(head, kPort, token);
+        check(res.ok && res.route == HookRoute::Hook && res.statusCode == 200,
+              "valid POST /hook with loopback Host and Bearer token must pass");
+    }
+
+    // 2. 合法 GET /health（需要鉴权 + 合法 Host + 无 Origin）
+    {
+        const std::string raw =
+            "GET /health HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: bearer " + token;
+        const auto head = parseHttpRequestHead(raw);
+        const auto res = validateHttpHookRequest(head, kPort, token);
+        check(res.ok && res.route == HookRoute::Health && res.statusCode == 200,
+              "valid GET /health with case-insensitive Bearer must pass");
+    }
+
+    // 3. 恶意 Origin（CSRF 防护，含外部站点、null、甚至同源 Origin）
+    for (const char* originVal : {"https://evil.example", "http://127.0.0.1:3000", "null", ""}) {
+        const std::string raw =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Origin: " + std::string(originVal) + "\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 2";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(raw), kPort, token);
+        check(!res.ok && res.statusCode == 403 && res.errorCode == "cross_origin_forbidden",
+              "request with Origin header must be rejected with 403 cross_origin_forbidden");
+    }
+
+    // 4. DNS Rebinding Host 攻击（恶意域名、错误端口、缺失端口、缺失 Host、重复 Host）
+    for (const char* badHost : {
+             "evil.com:19876",
+             "127.0.0.1.evil.com:19876",
+             "127.0.0.1:9999",
+             "127.0.0.1",
+             "localhost",
+             "[::1]:9999",
+             "0.0.0.0:19876",
+         }) {
+        const std::string raw =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: " + std::string(badHost) + "\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 2";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(raw), kPort, token);
+        check(!res.ok && res.statusCode == 403 && res.errorCode == "invalid_host",
+              "DNS rebinding or mismatched Host must be rejected with 403 invalid_host");
+    }
+    {
+        const std::string dupHost =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Host: evil.com:19876\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Type: application/json";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(dupHost), kPort, token);
+        check(!res.ok && res.statusCode == 403 && res.errorCode == "invalid_host",
+              "duplicate Host header must be rejected with 403");
+    }
+
+    // 5. 缺失 / 错误 / 畸形 Bearer Token
+    {
+        const std::string noAuth =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Content-Type: application/json";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(noAuth), kPort, token);
+        check(!res.ok && res.statusCode == 401 && res.errorCode == "unauthorized",
+              "missing Authorization must return 401");
+    }
+    {
+        std::string wrongToken = token;
+        wrongToken[0] = (wrongToken[0] == 'a') ? 'b' : 'a';
+        const std::string wrongAuth =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: Bearer " + wrongToken + "\r\n"
+            "Content-Type: application/json";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(wrongAuth), kPort, token);
+        check(!res.ok && res.statusCode == 401 && res.errorCode == "unauthorized",
+              "wrong Bearer token must return 401");
+    }
+    {
+        const std::string basicAuth =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: Basic " + token + "\r\n"
+            "Content-Type: application/json";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(basicAuth), kPort, token);
+        check(!res.ok && res.statusCode == 401 && res.errorCode == "unauthorized",
+              "non-Bearer Authorization scheme must return 401");
+    }
+
+    // 6. 非 JSON Content-Type（拒绝 text/plain、表单、缺失 Content-Type）
+    for (const char* badCt : {
+             "text/plain",
+             "application/x-www-form-urlencoded",
+             "multipart/form-data; boundary=abc",
+             "application/json-evil",
+             "",
+         }) {
+        const std::string raw =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Type: " + std::string(badCt) + "\r\n"
+            "Content-Length: 2";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(raw), kPort, token);
+        check(!res.ok && res.statusCode == 415 && res.errorCode == "unsupported_media_type",
+              "non-JSON Content-Type must return 415 unsupported_media_type");
+    }
+    {
+        const std::string missingCt =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Length: 2";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(missingCt), kPort, token);
+        check(!res.ok && res.statusCode == 415 && res.errorCode == "unsupported_media_type",
+              "missing Content-Type on POST /hook must return 415");
+    }
+
+    // 7. HTTP 走私与畸形头拦截（Transfer-Encoding、冲突 Content-Length、超大载荷）
+    {
+        const std::string chunked =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Transfer-Encoding: chunked";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(chunked), kPort, token);
+        check(!res.ok && res.statusCode == 400 && res.errorCode == "transfer_encoding_not_allowed",
+              "Transfer-Encoding must be rejected with 400");
+    }
+    {
+        const std::string conflictCl =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 2\r\n"
+            "Content-Length: 10";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(conflictCl), kPort, token);
+        check(!res.ok && res.statusCode == 400 && res.errorCode == "conflicting_content_length",
+              "conflicting Content-Length must be rejected with 400");
+    }
+    {
+        const std::string huge =
+            "POST /hook HTTP/1.1\r\n"
+            "Host: 127.0.0.1:19876\r\n"
+            "Authorization: Bearer " + token + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 9999999";
+        const auto res = validateHttpHookRequest(parseHttpRequestHead(huge), kPort, token);
+        check(!res.ok && res.statusCode == 413 && res.errorCode == "payload_too_large",
+              "oversized Content-Length must return 413");
+    }
+}
+
+void testPersistedTokenAndCurlConfig() {
+    const auto dir = std::filesystem::temp_directory_path() / "dotisle_http_hook_sec_test";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+
+    std::filesystem::path curlCfg;
+    const std::string tok1 = loadOrCreatePersistedHookToken(dir, &curlCfg);
+    check(isValidHookBearerToken(tok1), "persisted hook token must be valid");
+    check(std::filesystem::is_regular_file(curlCfg, ec), "curl auth config file must exist");
+
+    // 再次加载应复用同一个 Token
+    std::filesystem::path curlCfg2;
+    const std::string tok2 = loadOrCreatePersistedHookToken(dir, &curlCfg2);
+    check(tok1 == tok2, "subsequent load must reuse persisted hook token");
+
+    // 校验 curl 配置文件内容
+    std::ifstream in(curlCfg, std::ios::binary);
+    std::string cfgBody((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    check(cfgBody.find("Authorization: Bearer " + tok1) != std::string::npos,
+          "curl auth config must contain Bearer token");
+
+    const std::wstring cmd = buildAuthenticatedHookCurlCommand(curlCfg.wstring(), 19876);
+    check(cmd.find(L"-K \"") != std::wstring::npos && cmd.find(L"127.0.0.1:19876/hook") != std::wstring::npos,
+          "hook curl command must reference -K auth config file and loopback endpoint");
+
+    // 损坏的弱 token 文件应自动再生高熵 token
+    {
+        std::ofstream bad(dir / "ai-sessions" / "hook.token", std::ios::binary | std::ios::trunc);
+        bad << "weak\n";
+    }
+    const std::string tok3 = loadOrCreatePersistedHookToken(dir, &curlCfg2);
+    check(isValidHookBearerToken(tok3) && tok3 != "weak", "corrupt/weak token file must be regenerated");
+
+    std::filesystem::remove_all(dir, ec);
+}
+
+} // namespace
+
+int main() {
+    testConstantTimeAndTokenGeneration();
+    testHostAndOriginAndContentTypeGuards();
+    testPersistedTokenAndCurlConfig();
+    if (g_failures != 0) {
+        std::fprintf(stderr, "ai_session_http_security_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);
+        return 1;
+    }
+    std::printf("ai_session_http_security_test: ALL %d CHECKS PASSED\n", g_passed);
+    return 0;
+}

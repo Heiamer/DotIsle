@@ -18,6 +18,8 @@
 #include <tlhelp32.h>
 #endif
 
+#include "ai_session_http_security.h"
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -3111,9 +3113,38 @@ void AiSessionTracker::reapFinishedHttpClientsLocked() {
     }
 }
 
-bool AiSessionTracker::startHttpHookServer(uint16_t port) {
+std::string AiSessionTracker::httpHookToken() const {
+    std::lock_guard lock(httpAuthMtx_);
+    return httpHookToken_;
+}
+
+std::filesystem::path AiSessionTracker::httpHookCurlConfigPath() const {
+    std::lock_guard lock(httpAuthMtx_);
+    return httpHookCurlConfigPath_;
+}
+
+bool AiSessionTracker::startHttpHookServer(uint16_t port, std::string bearerToken) {
 #ifdef _WIN32
     stopHttpHookServer();
+    std::filesystem::path dataDirSnapshot;
+    {
+        std::lock_guard lock(mutex_);
+        dataDirSnapshot = paths_.dataDir;
+    }
+    std::filesystem::path curlCfgPath;
+    if (!bearerToken.empty()) {
+        if (!http_security::isValidHookBearerToken(bearerToken)) {
+            return false;
+        }
+    } else if (!dataDirSnapshot.empty()) {
+        bearerToken = http_security::loadOrCreatePersistedHookToken(dataDirSnapshot, &curlCfgPath);
+        if (!http_security::isValidHookBearerToken(bearerToken)) {
+            return false;
+        }
+    } else {
+        bearerToken = http_security::generateRandomHexToken(http_security::kDefaultTokenBytes);
+    }
+
     static const bool wsaReady = []() {
         WSADATA wsa{};
         return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
@@ -3144,6 +3175,11 @@ bool AiSessionTracker::startHttpHookServer(uint16_t port) {
         return false;
     }
     const uint16_t actualPort = ntohs(bound.sin_port);
+    {
+        std::lock_guard authLock(httpAuthMtx_);
+        httpHookToken_ = std::move(bearerToken);
+        httpHookCurlConfigPath_ = std::move(curlCfgPath);
+    }
     const uint64_t gen = httpHookGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
     httpHookStop_.store(false, std::memory_order_release);
     httpHookPort_.store(actualPort, std::memory_order_release);
@@ -3199,6 +3235,7 @@ bool AiSessionTracker::startHttpHookServer(uint16_t port) {
     return true;
 #else
     (void)port;
+    (void)bearerToken;
     return false;
 #endif
 }
@@ -3284,6 +3321,8 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
         std::ostringstream oss;
         oss << "HTTP/1.1 " << code << " " << statusText << "\r\n"
             << "Content-Type: application/json; charset=utf-8\r\n"
+            << "Cache-Control: no-store\r\n"
+            << "X-Content-Type-Options: nosniff\r\n"
             << "Content-Length: " << jsonBody.size() << "\r\n"
             << "Connection: close\r\n\r\n"
             << jsonBody;
@@ -3303,13 +3342,15 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     DWORD sndTimeoutMs = 3000;
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
 
-    constexpr size_t kMaxHttpBodyBytes = 512 * 1024;
-    constexpr size_t kMaxHttpHeaderBytes = 16 * 1024;
     const auto readDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(hooks::kMaxHttpReadTotalMs);
     std::string reqBuf;
     reqBuf.reserve(4096);
     size_t headerEnd = std::string::npos;
-    size_t contentLength = 0;
+    http_security::ParsedHttpHead parsedHead{};
+    http_security::HttpHookValidationResult validation{};
+    bool validated = false;
+    const uint16_t boundPort = httpHookPort();
+    const std::string expectedToken = httpHookToken();
     char tmp[4096];
 
     while (!isStopped()) {
@@ -3325,68 +3366,43 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
         if (headerEnd == std::string::npos) {
             headerEnd = reqBuf.find("\r\n\r\n");
             if (headerEnd != std::string::npos) {
-                std::string_view hdr(reqBuf.data(), headerEnd);
-                size_t linePos = 0;
-                while (linePos < hdr.size()) {
-                    const size_t eol = hdr.find("\r\n", linePos);
-                    std::string_view line = (eol == std::string::npos)
-                        ? hdr.substr(linePos)
-                        : hdr.substr(linePos, eol - linePos);
-                    linePos = (eol == std::string::npos) ? hdr.size() : eol + 2;
-                    const auto colon = line.find(':');
-                    if (colon != std::string_view::npos) {
-                        if (toLowerAscii(trimAscii(line.substr(0, colon))) == "content-length") {
-                            const auto valStr = trimAscii(line.substr(colon + 1));
-                            size_t parsedLen = 0;
-                            auto [ptr, ec] = std::from_chars(valStr.data(), valStr.data() + valStr.size(), parsedLen);
-                            if (ec == std::errc{} && ptr == valStr.data() + valStr.size()) {
-                                contentLength = parsedLen;
-                            }
-                        }
-                    }
-                }
-                if (contentLength > kMaxHttpBodyBytes) {
-                    sendHttpAndClose(413, "Payload Too Large", "{\"error\":\"payload_too_large\"}");
+                parsedHead = http_security::parseHttpRequestHead(std::string_view(reqBuf.data(), headerEnd));
+                validation = http_security::validateHttpHookRequest(parsedHead, boundPort, expectedToken);
+                validated = true;
+                if (!validation.ok) {
+                    sendHttpAndClose(validation.statusCode, validation.statusText,
+                                     std::string("{\"error\":\"") + validation.errorCode + "\"}");
                     return;
                 }
-            } else if (reqBuf.size() > kMaxHttpHeaderBytes) {
-                sendHttpAndClose(431, "Request Header Fields Too Large", "{}");
+            } else if (reqBuf.size() > http_security::kMaxHttpHeaderBytes) {
+                sendHttpAndClose(431, "Request Header Fields Too Large", "{\"error\":\"header_too_large\"}");
                 return;
             }
         }
-        if (headerEnd != std::string::npos && reqBuf.size() >= headerEnd + 4 + contentLength) {
+        if (headerEnd != std::string::npos && reqBuf.size() >= headerEnd + 4 + parsedHead.contentLength) {
             break;
         }
     }
 
-    if (headerEnd == std::string::npos || isStopped()) {
+    if (headerEnd == std::string::npos || !validated || isStopped()) {
         closeSlotSocket(slot);
         return;
     }
 
-    const size_t firstEol = reqBuf.find("\r\n");
-    const std::string_view reqLine(reqBuf.data(), firstEol == std::string::npos ? headerEnd : firstEol);
-    const size_t sp1 = reqLine.find(' ');
-    const size_t sp2 = (sp1 == std::string_view::npos) ? std::string_view::npos : reqLine.find(' ', sp1 + 1);
-    const std::string_view method = (sp1 == std::string_view::npos) ? std::string_view{} : reqLine.substr(0, sp1);
-    const std::string_view target = (sp1 == std::string_view::npos || sp2 == std::string_view::npos)
-        ? std::string_view{}
-        : reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
-
-    if (method == "GET" && (target == "/health" || target == "/agent/health")) {
+    if (validation.route == http_security::HookRoute::Health) {
         std::ostringstream health;
-        health << "{\"ok\":true,\"service\":\"dotisle-agent-hook\",\"port\":" << httpHookPort() << "}";
+        health << "{\"ok\":true,\"service\":\"dotisle-agent-hook\",\"port\":" << boundPort << "}";
         sendHttpAndClose(200, "OK", health.str());
         return;
     }
 
-    if (method != "POST" || (target != "/agent/hook" && target != "/hook")) {
+    if (validation.route != http_security::HookRoute::Hook) {
         sendHttpAndClose(404, "Not Found", "{\"error\":\"not_found\"}");
         return;
     }
 
     const std::string_view body(reqBuf.data() + headerEnd + 4,
-                                std::min<size_t>(contentLength, reqBuf.size() - (headerEnd + 4)));
+                                std::min<size_t>(parsedHead.contentLength, reqBuf.size() - (headerEnd + 4)));
     if (body.empty()) {
         sendHttpAndClose(200, "OK", "{}");
         return;

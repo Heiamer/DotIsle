@@ -1,7 +1,10 @@
 #include "model.h"
 #include "utf8_util.h"
 #include "ai_quota_catalog.h"
+#include "ai_session_http_security.h"
 #include "ai_session_routing.h"
+#include "crash_dump_and_log_core.h"
+#include "notification_lifecycle_core.h"
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
@@ -1271,7 +1274,9 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             SetEvent(server.wake.value);
         });
         if (!testPipe()) {
-            aiSessions.startHttpHookServer(19876);
+            aiSessions.startHttpHookServer(
+                19876,
+                ai_session::http_security::loadOrCreatePersistedHookToken(directory));
         }
     }
     if (testPipe()) {
@@ -1667,7 +1672,21 @@ void Model::markStateChanged() {
 
 void Model::recordRuntimeError(diagnostics::ErrorCategory category, std::string_view code, View message, View context) {
     error = Text(message);
-    errorRing.push(category, code, wideToUtf8Model(message), wideToUtf8Model(context), unixNowModel() * 1000LL);
+    const std::string msgUtf8 = wideToUtf8Model(message);
+    const std::string ctxUtf8 = wideToUtf8Model(context);
+    errorRing.push(category, code, msgUtf8, ctxUtf8, unixNowModel() * 1000LL);
+    if (!directory.empty()) {
+        static crash_diag::RollingFileLogger s_runtimeLogger;
+        static std::once_flag s_loggerInit;
+        std::call_once(s_loggerInit, [&] {
+            s_runtimeLogger.configure(directory / L"Logs" / L"runtime.log");
+        });
+        std::string line = std::string(code) + ": " + msgUtf8;
+        if (!ctxUtf8.empty()) {
+            line += " [ctx=" + ctxUtf8 + "]";
+        }
+        s_runtimeLogger.append("ERROR", diagnostics::categoryToString(category), line);
+    }
 }
 
 Array Model::recentErrorsJson() const {
@@ -1772,7 +1791,9 @@ bool Model::reloadSettings(Text* outError, bool reloadData) {
             SetEvent(server.wake.value);
         });
         if (!testPipe()) {
-            aiSessions.startHttpHookServer(19876);
+            aiSessions.startHttpHookServer(
+                19876,
+                ai_session::http_security::loadOrCreatePersistedHookToken(directory));
         }
     } else if (!nextAiCfg.enabled) {
         aiSessions.stopHookServer();
@@ -3998,14 +4019,25 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     }
     if (command == L"inboxRemove") {
-        require(notificationInbox.remove(field(value, L"id")), L"未找到对应的通知条目");
+        const auto id = field(value, L"id");
+        const uint32_t sysId = notificationInbox.findSystemNotificationId(id);
+        require(notificationInbox.remove(id), L"未找到对应的通知条目");
+        if (sysId != 0 && !testPipe()) {
+            notifications.dismissSystemNotification(sysId);
+        }
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
         SetEvent(server.wake.value);
         return;
     }
     if (command == L"inboxClear") {
+        const auto sysIds = notificationInbox.collectSystemNotificationIds();
         notificationInbox.clear();
+        if (!testPipe()) {
+            for (uint32_t sysId : sysIds) {
+                notifications.dismissSystemNotification(sysId);
+            }
+        }
         response.SetNamedValue(L"message", str(L"已清空通知收件箱"));
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
@@ -4013,7 +4045,56 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     }
     if (command == L"inboxAction") {
-        auto msg = notificationInbox.invokeAction(field(value, L"id"), field(value, L"action"), window, !testPipe());
+        const auto id = field(value, L"id");
+        const auto action = field(value, L"action");
+        Text msg;
+        if (action == L"openSettings") {
+            launch_security::LaunchTargetPolicy settingsPolicy{};
+            settingsPolicy.allowHttps = false;
+            settingsPolicy.allowLocalPath = false;
+            settingsPolicy.allowControlledMsSettings = true;
+            constexpr std::wstring_view kNotificationSettingsUri = L"ms-settings:notifications";
+            const auto checked = launch_security::ValidateLaunchTarget(kNotificationSettingsUri, settingsPolicy);
+            require(checked.ok, L"系统通知设置目标未通过安全校验");
+            if (!testPipe()) {
+                ShellExecuteW(window, L"open", L"ms-settings:notifications", nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            msg = L"已打开 Windows 系统通知设置";
+        } else if (action == L"muteApp") {
+            const auto itemOpt = notificationInbox.findItem(id);
+            require(itemOpt.has_value(), L"未找到对应的通知条目");
+            const Text targetApp = !itemOpt->appId.empty() ? itemOpt->appId : itemOpt->appName;
+            require(!targetApp.empty(), L"该通知缺少可静音的来源应用标识");
+            require(!invalidSettings, L"当前配置文件异常，无法写入应用静音规则");
+            auto next = Object::Parse(config.Stringify());
+            std::vector<std::wstring> blocked;
+            if (auto bv = next.TryLookup(L"NotificationBlockedApps"); bv && bv.ValueType() == JsonValueType::Array) {
+                for (const auto& entry : bv.GetArray()) {
+                    if (entry.ValueType() == JsonValueType::String) {
+                        blocked.push_back(std::wstring(entry.GetString()));
+                    }
+                }
+            }
+            bool blacklistEnabled = next.GetNamedBoolean(L"NotificationBlacklistEnabled", false);
+            const auto muteRes = notification_lifecycle::applyAppMuteToBlocklist(
+                blocked, blacklistEnabled, itemOpt->appId, itemOpt->appName);
+            require(muteRes.applied, L"该应用标识无效，无法加入静音列表");
+            Array nextBlocked;
+            for (const auto& entry : blocked) nextBlocked.Append(str(entry));
+            next.SetNamedValue(L"NotificationBlockedApps", nextBlocked);
+            next.SetNamedValue(L"NotificationBlacklistEnabled", flag(blacklistEnabled));
+            saveSettings(next);
+            config = next;
+            centerSettings = nullptr;
+            const uint32_t sysId = itemOpt->systemNotificationId;
+            notificationInbox.remove(id);
+            if (sysId != 0 && !testPipe()) {
+                notifications.dismissSystemNotification(sysId);
+            }
+            msg = muteRes.alreadyMuted ? L"该应用已在通知静音名单中" : L"已静音该应用通知";
+        } else {
+            msg = notificationInbox.invokeAction(id, action, window, !testPipe());
+        }
         response.SetNamedValue(L"message", str(msg));
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
@@ -4021,8 +4102,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     }
     if (command == L"inboxRefresh") {
+        notifications.refreshAccessNow();
+        if (!testPipe() && config.GetNamedBoolean(L"NotificationsEnabled", true)) {
+            notifications.poll(config, GetTickCount64());
+        }
         notificationInbox.syncFromNotifications(notifications);
         response.SetNamedValue(L"message", str(L"已刷新通知收件箱"));
+        response.SetNamedValue(L"notificationState", notifications.status());
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
         SetEvent(server.wake.value);
@@ -4289,6 +4375,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     } else if (command==L"clearError") {
         error.clear();
     } else if (command==L"dismissNotice") {
+        if (noticeKind == L"notice" && notice.systemNotificationId != 0 && !testPipe()) {
+            notifications.dismissSystemNotification(notice.systemNotificationId);
+        }
+        notice.systemNotificationId = 0;
         noticeUntil = 0;
         noticeKind.clear();
     } else if (command==L"synchronize") {
@@ -4787,15 +4877,21 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
             }
         } else if (command==L"aiSessionInstallHook") {
-            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），严格拒写损坏 JSON 并原子替换
+            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），严格拒写损坏 JSON、原子替换并注入 Bearer Token 认证
             wchar_t upBuf[MAX_PATH]{};
             require(GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0, L"无法获取用户目录");
             const std::filesystem::path home(upBuf);
             const auto tool = field(value, L"tool", L"all");
+            std::filesystem::path curlConfigPath;
+            const std::string hookToken = ai_session::http_security::loadOrCreatePersistedHookToken(directory, &curlConfigPath);
+            require(!hookToken.empty() && !curlConfigPath.empty(), L"无法生成本地 Hook 认证令牌");
+            const std::string hookCmdUtf8 =
+                ai_session::http_security::buildAuthenticatedHookCurlCommand(
+                    wideToUtf8Model(curlConfigPath.wstring()), 19876);
 
             int configuredCount = 0;
             auto installOne = [&](const std::filesystem::path& targetPath, const std::vector<std::string>& events) {
-                const auto res = ai_hook_install::installAgentHookConfig(targetPath, events);
+                const auto res = ai_hook_install::installAgentHookConfig(targetPath, events, hookCmdUtf8);
                 if (!res.ok) {
                     const std::wstring errW = island::utf8::utf8ToWide(res.errorZh.empty() ? "写入 Hook 配置文件失败，原文件已保留" : res.errorZh);
                     require(false, errW.c_str());
@@ -4812,7 +4908,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (tool == L"gemini" || tool == L"antigravity" || tool == L"all") {
                 installOne(home / L".gemini" / L"settings.json", {"BeforeTool", "AfterTool"});
             }
-            // 自动启用 AI 会话监控并启动本地 HTTP Hook 服务（19876）
+            // 自动启用 AI 会话监控并启动带 Bearer Token 认证的本地 HTTP Hook 服务（19876）
             if (!invalidSettings) {
                 auto next = Object::Parse(config.Stringify());
                 auto sm = next.GetNamedObject(L"AiSessionMonitor", Object{});
@@ -4822,7 +4918,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 config = next;
                 centerSettings = nullptr;
                 aiSessions.setConfig(aiSessionConfigFrom(config, !testPipe()));
-                if (!testPipe()) aiSessions.startHttpHookServer(19876);
+                if (!testPipe()) aiSessions.startHttpHookServer(19876, hookToken);
             }
             replyMsg = configuredCount > 0 ? L"已一键写入本地 Agent Hook 并启用实时监听" : L"未能写入 Hook 配置文件";
             response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
@@ -5780,7 +5876,15 @@ void Model::input() {
             }
             else if (event.command==L"devicesReset") devices.stop();
             else if (event.command==L"devicesChanged") devices.dirty();
-            else if (event.command==L"dismissNotice") { noticeUntil = 0; noticeKind.clear(); publish(false); }
+            else if (event.command==L"dismissNotice") {
+                if (noticeKind == L"notice" && notice.systemNotificationId != 0 && !testPipe()) {
+                    notifications.dismissSystemNotification(notice.systemNotificationId);
+                }
+                notice.systemNotificationId = 0;
+                noticeUntil = 0;
+                noticeKind.clear();
+                publish(false);
+            }
             else if (event.command==L"idleWheelNext" || event.command==L"idleWheelPrev") {
                 idleEngine.wheelStep(event.command == L"idleWheelNext" ? 1 : -1);
                 publish(false);
@@ -6054,12 +6158,50 @@ void Model::input() {
                             else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
                             else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
                         } else if (cardKey == L"inbox:main") {
-                            if (actionKey == L"clear") notificationInbox.clear();
-                            else if (actionKey == L"markAllRead") notificationInbox.markAllRead();
-                            else if (actionKey == L"refresh") notificationInbox.syncFromNotifications(notifications);
-                            else if (actionKey.starts_with(L"markRead:")) notificationInbox.markRead(actionKey.substr(9), true);
-                            else if (actionKey.starts_with(L"copyCode:")) notificationInbox.invokeAction(actionKey.substr(9), L"copyCode", window, !testPipe());
-                            else if (actionKey.starts_with(L"remove:")) notificationInbox.remove(actionKey.substr(7));
+                            if (actionKey == L"clear") {
+                                const auto sysIds = notificationInbox.collectSystemNotificationIds();
+                                notificationInbox.clear();
+                                if (!testPipe()) {
+                                    for (uint32_t sysId : sysIds) notifications.dismissSystemNotification(sysId);
+                                }
+                            } else if (actionKey == L"markAllRead") {
+                                notificationInbox.markAllRead();
+                            } else if (actionKey == L"refresh") {
+                                notifications.refreshAccessNow();
+                                if (!testPipe() && config.GetNamedBoolean(L"NotificationsEnabled", true)) {
+                                    notifications.poll(config, GetTickCount64());
+                                }
+                                notificationInbox.syncFromNotifications(notifications);
+                            } else if (actionKey == L"openSettings") {
+                                launch_security::LaunchTargetPolicy settingsPolicy{};
+                                settingsPolicy.allowHttps = false;
+                                settingsPolicy.allowLocalPath = false;
+                                settingsPolicy.allowControlledMsSettings = true;
+                                constexpr std::wstring_view kNotificationSettingsUri = L"ms-settings:notifications";
+                                const auto checked = launch_security::ValidateLaunchTarget(kNotificationSettingsUri, settingsPolicy);
+                                require(checked.ok, L"系统通知设置目标未通过安全校验");
+                                if (!testPipe()) {
+                                    ShellExecuteW(window, L"open", L"ms-settings:notifications", nullptr, nullptr, SW_SHOWNORMAL);
+                                }
+                            } else if (actionKey.starts_with(L"markRead:")) {
+                                notificationInbox.markRead(actionKey.substr(9), true);
+                            } else if (actionKey.starts_with(L"copyCode:")) {
+                                notificationInbox.invokeAction(actionKey.substr(9), L"copyCode", window, !testPipe());
+                            } else if (actionKey.starts_with(L"muteApp:")) {
+                                const auto itemId = actionKey.substr(8);
+                                Object mutePayload;
+                                mutePayload.SetNamedValue(L"id", str(itemId));
+                                mutePayload.SetNamedValue(L"action", str(L"muteApp"));
+                                Object muteResp;
+                                dispatch(L"inboxAction", mutePayload, muteResp);
+                            } else if (actionKey.starts_with(L"remove:")) {
+                                const auto itemId = actionKey.substr(7);
+                                const uint32_t sysId = notificationInbox.findSystemNotificationId(itemId);
+                                notificationInbox.remove(itemId);
+                                if (sysId != 0 && !testPipe()) {
+                                    notifications.dismissSystemNotification(sysId);
+                                }
+                            }
                         }
                         extensionFeedback = L"操作已完成";
                     } catch (const wchar_t* message) { extensionFeedback = message; }
@@ -6578,9 +6720,9 @@ void Model::tick() {
     if (allow && !phase && !noticeUntil && !notifications.queue.empty()) {
         notice = std::move(notifications.queue.front());
         notifications.queue.pop_front();
-        notice.value = tasks.now;
+        notice.value = notification_lifecycle::prepareDequeuedNoticeValue(notice.value, tasks.now);
         noticeKind = L"notice";
-        noticeUntil = now+5000;
+        noticeUntil = now + notification_lifecycle::noticeDisplayDurationMs(notice.value);
         track(L"notice",notice);
         changed = true;
     }
