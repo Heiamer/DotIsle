@@ -5,6 +5,7 @@ import "slices"
 func (a *App) DetachCenterWindow() {
 	a.Win = nil
 	a.centerVisible = false
+	a.mailPollGate.SetVisible(false)
 	a.contentMounted = false
 	a.backdropWindow, a.backdropChecked = 0, false
 	a.ReleaseCenterCaches()

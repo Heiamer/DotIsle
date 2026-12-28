@@ -314,11 +314,50 @@ std::unordered_map<std::wstring, AepDeviceInfo> queryBluetoothAepDevices() {
 }
 
 // 引擎 3：WinRT BLE GATT 标准 Battery Service (UUID 0x180F / Characteristic 0x2A19) 实时补盲
-// 带 30 秒节流缓存与单次 1200ms 超时保护，绝不阻塞后台线程也避免频繁唤醒 BLE 射频。
+// 带 30 秒节流缓存与单次 1200ms 总预算超时保护，任一步骤超时自动 Cancel()，RAII 释放句柄。
 struct BleGattCacheEntry {
     int percent = -1;
     std::chrono::steady_clock::time_point sampledAt{};
 };
+
+template <typename T>
+struct WinRtClosableGuard {
+    T handle{nullptr};
+    ~WinRtClosableGuard() noexcept {
+        if (handle) {
+            try {
+                handle.Close();
+            } catch (...) {
+            }
+        }
+    }
+    WinRtClosableGuard(const WinRtClosableGuard&) = delete;
+    WinRtClosableGuard& operator=(const WinRtClosableGuard&) = delete;
+    WinRtClosableGuard() = default;
+    explicit WinRtClosableGuard(T&& h) noexcept : handle(std::move(h)) {}
+};
+
+template <typename AsyncOp>
+bool waitWinRtOpWithBudget(const AsyncOp& op, std::chrono::steady_clock::time_point deadline) {
+    using namespace winrt::Windows::Foundation;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+        try {
+            op.Cancel();
+        } catch (...) {
+        }
+        return false;
+    }
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+    if (remaining.count() <= 0 || op.wait_for(remaining) != AsyncStatus::Completed) {
+        try {
+            op.Cancel();
+        } catch (...) {
+        }
+        return false;
+    }
+    return true;
+}
 
 int readBleGattBatteryCached(const std::wstring& aepId) {
     if (aepId.empty()) return -1;
@@ -335,6 +374,7 @@ int readBleGattBatteryCached(const std::wstring& aepId) {
     }
 
     int level = -1;
+    const auto deadline = now + std::chrono::milliseconds(1200);
     try {
         using namespace winrt::Windows::Devices::Bluetooth;
         using namespace winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
@@ -342,36 +382,40 @@ int readBleGattBatteryCached(const std::wstring& aepId) {
         using namespace winrt::Windows::Storage::Streams;
 
         auto devOp = BluetoothLEDevice::FromIdAsync(aepId);
-        if (devOp.wait_for(std::chrono::milliseconds(900)) == AsyncStatus::Completed) {
-            if (auto ble = devOp.GetResults()) {
-                auto svcOp = ble.GetGattServicesForUuidAsync(GattServiceUuids::Battery(), BluetoothCacheMode::Cached);
-                if (svcOp.wait_for(std::chrono::milliseconds(900)) == AsyncStatus::Completed) {
+        if (waitWinRtOpWithBudget(devOp, deadline)) {
+            WinRtClosableGuard<BluetoothLEDevice> bleGuard(devOp.GetResults());
+            if (bleGuard.handle) {
+                auto svcOp = bleGuard.handle.GetGattServicesForUuidAsync(
+                    GattServiceUuids::Battery(), BluetoothCacheMode::Cached);
+                if (waitWinRtOpWithBudget(svcOp, deadline)) {
                     auto svcRes = svcOp.GetResults();
-                    if (svcRes.Status() == GattCommunicationStatus::Success && svcRes.Services().Size() > 0) {
-                        auto svc = svcRes.Services().GetAt(0);
-                        auto chOp = svc.GetCharacteristicsForUuidAsync(GattCharacteristicUuids::BatteryLevel(), BluetoothCacheMode::Cached);
-                        if (chOp.wait_for(std::chrono::milliseconds(900)) == AsyncStatus::Completed) {
-                            auto chRes = chOp.GetResults();
-                            if (chRes.Status() == GattCommunicationStatus::Success && chRes.Characteristics().Size() > 0) {
-                                auto ch = chRes.Characteristics().GetAt(0);
-                                auto valOp = ch.ReadValueAsync(BluetoothCacheMode::Cached);
-                                if (valOp.wait_for(std::chrono::milliseconds(1000)) == AsyncStatus::Completed) {
-                                    auto valRes = valOp.GetResults();
-                                    if (valRes.Status() == GattCommunicationStatus::Success && valRes.Value() && valRes.Value().Length() >= 1) {
-                                        auto reader = DataReader::FromBuffer(valRes.Value());
-                                        const uint8_t pct = reader.ReadByte();
-                                        if (pct <= 100) level = static_cast<int>(pct);
+                    if (svcRes && svcRes.Status() == GattCommunicationStatus::Success && svcRes.Services().Size() > 0) {
+                        WinRtClosableGuard<GattDeviceService> svcGuard(svcRes.Services().GetAt(0));
+                        if (svcGuard.handle) {
+                            auto chOp = svcGuard.handle.GetCharacteristicsForUuidAsync(
+                                GattCharacteristicUuids::BatteryLevel(), BluetoothCacheMode::Cached);
+                            if (waitWinRtOpWithBudget(chOp, deadline)) {
+                                auto chRes = chOp.GetResults();
+                                if (chRes && chRes.Status() == GattCommunicationStatus::Success && chRes.Characteristics().Size() > 0) {
+                                    auto ch = chRes.Characteristics().GetAt(0);
+                                    auto valOp = ch.ReadValueAsync(BluetoothCacheMode::Cached);
+                                    if (waitWinRtOpWithBudget(valOp, deadline)) {
+                                        auto valRes = valOp.GetResults();
+                                        if (valRes && valRes.Status() == GattCommunicationStatus::Success &&
+                                            valRes.Value() && valRes.Value().Length() >= 1) {
+                                            WinRtClosableGuard<DataReader> readerGuard(DataReader::FromBuffer(valRes.Value()));
+                                            if (readerGuard.handle) {
+                                                const uint8_t pct = readerGuard.handle.ReadByte();
+                                                if (pct <= 100) level = static_cast<int>(pct);
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                        svc.Close();
                     }
                 }
-                ble.Close();
             }
-        } else {
-            devOp.Cancel();
         }
     } catch (...) {
         level = -1;

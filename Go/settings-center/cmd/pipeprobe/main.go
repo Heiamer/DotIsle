@@ -1,3 +1,5 @@
+//go:build windows
+
 // pipeprobe exercises the settings pipe contract the control center relies on:
 // each check sends a real command through island.Request and reads the state back.
 package main

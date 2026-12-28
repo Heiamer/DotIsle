@@ -1020,7 +1020,8 @@ RRule parseRRule(std::string_view raw, const std::unordered_map<std::string, int
             }
         } else if (k == "BYDAY") {
             size_t bpos = 0;
-            while (bpos < v.size()) {
+            constexpr size_t kMaxByDayEntries = 64;
+            while (bpos < v.size() && rule.byDay.size() < kMaxByDayEntries) {
                 size_t comma = v.find(',', bpos);
                 std::string_view tok = (comma == std::string_view::npos) ? v.substr(bpos) : v.substr(bpos, comma - bpos);
                 bpos = (comma == std::string_view::npos) ? v.size() : comma + 1;
@@ -1030,29 +1031,39 @@ RRule parseRRule(std::string_view raw, const std::unordered_map<std::string, int
                 int ord = 0;
                 if (tok.size() > 2) {
                     if (!parseSignedInt(tok.substr(0, tok.size() - 2), ord)) continue;
+                    if (ord < -53 || ord > 53) continue;
                 }
-                rule.byDay.push_back({ord, *wd});
+                const bool dup = std::ranges::any_of(rule.byDay, [&](const ByDaySpec& existing) {
+                    return existing.ordinal == ord && existing.weekday == *wd;
+                });
+                if (!dup) rule.byDay.push_back({ord, *wd});
             }
         } else if (k == "BYMONTHDAY") {
             size_t bpos = 0;
-            while (bpos < v.size()) {
+            constexpr size_t kMaxByMonthDayEntries = 64;
+            while (bpos < v.size() && rule.byMonthDay.size() < kMaxByMonthDayEntries) {
                 size_t comma = v.find(',', bpos);
                 std::string_view tok = (comma == std::string_view::npos) ? v.substr(bpos) : v.substr(bpos, comma - bpos);
                 bpos = (comma == std::string_view::npos) ? v.size() : comma + 1;
                 int md = 0;
                 if (parseSignedInt(tok, md) && md >= -31 && md <= 31 && md != 0) {
-                    rule.byMonthDay.push_back(md);
+                    if (std::ranges::find(rule.byMonthDay, md) == rule.byMonthDay.end()) {
+                        rule.byMonthDay.push_back(md);
+                    }
                 }
             }
         } else if (k == "BYMONTH") {
             size_t bpos = 0;
-            while (bpos < v.size()) {
+            constexpr size_t kMaxByMonthEntries = 12;
+            while (bpos < v.size() && rule.byMonth.size() < kMaxByMonthEntries) {
                 size_t comma = v.find(',', bpos);
                 std::string_view tok = (comma == std::string_view::npos) ? v.substr(bpos) : v.substr(bpos, comma - bpos);
                 bpos = (comma == std::string_view::npos) ? v.size() : comma + 1;
                 int mo = 0;
                 if (parseUnsignedInt(tok, mo) && mo >= 1 && mo <= 12) {
-                    rule.byMonth.push_back(mo);
+                    if (std::ranges::find(rule.byMonth, mo) == rule.byMonth.end()) {
+                        rule.byMonth.push_back(mo);
+                    }
                 }
             }
         }
@@ -1090,15 +1101,30 @@ std::vector<int64_t> expandRRuleStarts(
 
     // 当无 COUNT 限制且 DTSTART 远早于窗口起点时，数学快进避免 4096 次上限截断历史日常日程
     const int64_t windowStartDay = (windowStartSec - std::max<int64_t>(0, durationSec)) / kSecondsPerDay - 2;
+    const int64_t effectiveEndSec = rule.untilSec ? std::min(windowEndSec, *rule.untilSec) : windowEndSec;
+    const int64_t maxTargetDay = effectiveEndSec / kSecondsPerDay + 2;
+    const int64_t safeInterval = std::max<int64_t>(1, rule.interval);
+
+    // 跨所有嵌套循环的全局步数预算，防恶意超长 BYDAY/BYMONTH 组合与空匹配规则触发 CPU DoS
+    constexpr int kMaxRruleWorkSteps = 16384;
+    int workSteps = 0;
+    auto consumeWorkStep = [&]() noexcept -> bool {
+        return ++workSteps <= kMaxRruleWorkSteps;
+    };
 
     if (rule.freq == "DAILY") {
         int64_t startIter = 0;
         if (rule.count == 0 && startDay < windowStartDay) {
             int64_t diffDays = windowStartDay - startDay;
-            startIter = std::max<int64_t>(0, diffDays / rule.interval - 1);
+            startIter = std::max<int64_t>(0, diffDays / safeInterval - 1);
         }
+        std::optional<int64_t> prevDayNum;
         for (int iter = 0; iter < kMaxRruleIterations; ++iter) {
-            int64_t dayNum = startDay + (startIter + static_cast<int64_t>(iter)) * rule.interval;
+            if (!consumeWorkStep()) break;
+            int64_t dayNum = startDay + (startIter + static_cast<int64_t>(iter)) * safeInterval;
+            if (prevDayNum && dayNum <= *prevDayNum) break;
+            prevDayNum = dayNum;
+            if (dayNum > maxTargetDay) break;
             CivilDate cd = civilFromDays(dayNum);
             if (!rule.byMonth.empty() && std::ranges::find(rule.byMonth, cd.month) == rule.byMonth.end()) {
                 continue;
@@ -1127,13 +1153,22 @@ std::vector<int64_t> expandRRuleStarts(
         }
         int64_t startIter = 0;
         if (rule.count == 0 && weekStartMon < windowStartDay) {
-            int64_t stepDays = 7LL * rule.interval;
+            int64_t stepDays = 7LL * safeInterval;
             startIter = std::max<int64_t>(0, (windowStartDay - weekStartMon) / stepDays - 1);
         }
         bool keepGoing = true;
+        std::optional<int64_t> prevWeekMon;
         for (int iter = 0; iter < kMaxRruleIterations && keepGoing; ++iter) {
-            int64_t curMon = weekStartMon + (startIter + static_cast<int64_t>(iter)) * 7 * rule.interval;
+            if (!consumeWorkStep()) break;
+            int64_t curMon = weekStartMon + (startIter + static_cast<int64_t>(iter)) * 7 * safeInterval;
+            if (prevWeekMon && curMon <= *prevWeekMon) break;
+            prevWeekMon = curMon;
+            if (curMon > maxTargetDay) break;
             for (int wd : targetWeekdays) {
+                if (!consumeWorkStep()) {
+                    keepGoing = false;
+                    break;
+                }
                 int64_t dayNum = curMon + ((wd + 6) % 7);
                 if (dayNum < startDay) continue;
                 CivilDate cd = civilFromDays(dayNum);
@@ -1152,17 +1187,25 @@ std::vector<int64_t> expandRRuleStarts(
             CivilDate wcd = civilFromDays(windowStartDay);
             int64_t diffMonths = (static_cast<int64_t>(wcd.year) * 12 + (wcd.month - 1)) -
                                  (static_cast<int64_t>(dtStart.year) * 12 + (dtStart.month - 1));
-            if (diffMonths > rule.interval) {
-                startIter = diffMonths / rule.interval - 1;
+            if (diffMonths > safeInterval) {
+                startIter = diffMonths / safeInterval - 1;
             }
         }
         bool keepGoing = true;
+        std::optional<int64_t> prevTotalMonths;
         for (int iter = 0; iter < kMaxRruleIterations && keepGoing; ++iter) {
-            int64_t totalMonths = (static_cast<int64_t>(dtStart.year) * 12 + (dtStart.month - 1)) +
-                                  (startIter + iter) * rule.interval;
+            if (!consumeWorkStep()) break;
+            const int64_t baseMonths = static_cast<int64_t>(dtStart.year) * 12 + (dtStart.month - 1);
+            const int64_t stepIdx = startIter + static_cast<int64_t>(iter);
+            if (stepIdx < 0 || stepIdx > (2201LL * 12LL) / safeInterval) break;
+            int64_t totalMonths = baseMonths + stepIdx * safeInterval;
+            if (prevTotalMonths && totalMonths <= *prevTotalMonths) break;
+            prevTotalMonths = totalMonths;
+            if (totalMonths < 0) break;
             int y = static_cast<int>(totalMonths / 12);
             int m = static_cast<int>(totalMonths % 12) + 1;
             if (y > 2200) break;
+            if (daysFromCivil(y, static_cast<unsigned>(m), 1u) > maxTargetDay) break;
             if (!rule.byMonth.empty() && std::ranges::find(rule.byMonth, m) == rule.byMonth.end()) {
                 continue;
             }
@@ -1170,17 +1213,30 @@ std::vector<int64_t> expandRRuleStarts(
             std::vector<int> candidateDays;
             if (!rule.byMonthDay.empty()) {
                 for (int md : rule.byMonthDay) {
+                    if (!consumeWorkStep()) {
+                        keepGoing = false;
+                        break;
+                    }
                     int actual = (md > 0) ? md : (dim + 1 + md);
                     if (actual >= 1 && actual <= dim) candidateDays.push_back(actual);
                 }
             } else if (!rule.byDay.empty()) {
                 for (const auto& b : rule.byDay) {
+                    if (!consumeWorkStep()) {
+                        keepGoing = false;
+                        break;
+                    }
                     std::vector<int> matching;
                     for (int d = 1; d <= dim; ++d) {
+                        if (!consumeWorkStep()) {
+                            keepGoing = false;
+                            break;
+                        }
                         if (weekdayFromDays(daysFromCivil(y, static_cast<unsigned>(m), static_cast<unsigned>(d))) == b.weekday) {
                             matching.push_back(d);
                         }
                     }
+                    if (!keepGoing) break;
                     if (b.ordinal == 0) {
                         candidateDays.insert(candidateDays.end(), matching.begin(), matching.end());
                     } else if (b.ordinal > 0 && static_cast<size_t>(b.ordinal) <= matching.size()) {
@@ -1192,6 +1248,7 @@ std::vector<int64_t> expandRRuleStarts(
             } else {
                 if (dtStart.day <= dim) candidateDays.push_back(dtStart.day);
             }
+            if (!keepGoing) break;
             std::ranges::sort(candidateDays);
             candidateDays.erase(std::unique(candidateDays.begin(), candidateDays.end()), candidateDays.end());
             for (int d : candidateDays) {
@@ -1208,33 +1265,62 @@ std::vector<int64_t> expandRRuleStarts(
         if (rule.count == 0 && startDay < windowStartDay) {
             CivilDate wcd = civilFromDays(windowStartDay);
             int64_t diffYears = static_cast<int64_t>(wcd.year) - dtStart.year;
-            if (diffYears > rule.interval) {
-                startIter = diffYears / rule.interval - 1;
+            if (diffYears > safeInterval) {
+                startIter = diffYears / safeInterval - 1;
             }
         }
         bool keepGoing = true;
+        std::optional<int64_t> prevYear;
         for (int iter = 0; iter < kMaxRruleIterations && keepGoing; ++iter) {
-            int y = static_cast<int>(dtStart.year + (startIter + iter) * rule.interval);
-            if (y > 2200) break;
+            if (!consumeWorkStep()) break;
+            const int64_t stepIdx = startIter + static_cast<int64_t>(iter);
+            if (stepIdx < 0 || stepIdx > 2201LL / safeInterval) break;
+            const int64_t y64 = static_cast<int64_t>(dtStart.year) + stepIdx * safeInterval;
+            if (prevYear && y64 <= *prevYear) break;
+            prevYear = y64;
+            if (y64 < 1970 || y64 > 2200) break;
+            const int y = static_cast<int>(y64);
+            if (daysFromCivil(y, 1u, 1u) > maxTargetDay) break;
             std::vector<int> months = rule.byMonth.empty() ? std::vector<int>{dtStart.month} : rule.byMonth;
             std::ranges::sort(months);
             months.erase(std::unique(months.begin(), months.end()), months.end());
             for (int m : months) {
+                if (!consumeWorkStep()) {
+                    keepGoing = false;
+                    break;
+                }
+                if (daysFromCivil(y, static_cast<unsigned>(m), 1u) > maxTargetDay) {
+                    keepGoing = false;
+                    break;
+                }
                 int dim = daysInMonth(y, m);
                 std::vector<int> candidateDays;
                 if (!rule.byMonthDay.empty()) {
                     for (int md : rule.byMonthDay) {
+                        if (!consumeWorkStep()) {
+                            keepGoing = false;
+                            break;
+                        }
                         int actual = (md > 0) ? md : (dim + 1 + md);
                         if (actual >= 1 && actual <= dim) candidateDays.push_back(actual);
                     }
                 } else if (!rule.byDay.empty()) {
                     for (const auto& b : rule.byDay) {
+                        if (!consumeWorkStep()) {
+                            keepGoing = false;
+                            break;
+                        }
                         std::vector<int> matching;
                         for (int d = 1; d <= dim; ++d) {
+                            if (!consumeWorkStep()) {
+                                keepGoing = false;
+                                break;
+                            }
                             if (weekdayFromDays(daysFromCivil(y, static_cast<unsigned>(m), static_cast<unsigned>(d))) == b.weekday) {
                                 matching.push_back(d);
                             }
                         }
+                        if (!keepGoing) break;
                         if (b.ordinal == 0) {
                             candidateDays.insert(candidateDays.end(), matching.begin(), matching.end());
                         } else if (b.ordinal > 0 && static_cast<size_t>(b.ordinal) <= matching.size()) {
@@ -1246,6 +1332,7 @@ std::vector<int64_t> expandRRuleStarts(
                 } else if (dtStart.day <= dim) {
                     candidateDays.push_back(dtStart.day);
                 }
+                if (!keepGoing) break;
                 std::ranges::sort(candidateDays);
                 candidateDays.erase(std::unique(candidateDays.begin(), candidateDays.end()), candidateDays.end());
                 for (int d : candidateDays) {

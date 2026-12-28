@@ -214,6 +214,43 @@ void testResponseCacheHitAndInvalidation() {
     CHECK(!cache.valid() && cache.tryGet(k1) == nullptr, "invalidate clears response cache");
 }
 
+void testMeasuredCompactWidthCacheKeyPolicy() {
+    // 1. 真值表全覆盖：仅 music && (live || !autoCompact) 时 state 输出实测宽度
+    CHECK(!usesMeasuredCompactWidth(false, false, false), "non-music card never uses measured compactWidth");
+    CHECK(!usesMeasuredCompactWidth(false, false, true), "non-music autoCompact card never uses measured compactWidth");
+    CHECK(!usesMeasuredCompactWidth(false, true, false), "non-music card with live media never uses measured compactWidth");
+    CHECK(!usesMeasuredCompactWidth(false, true, true), "non-music autoCompact card with live media never uses measured compactWidth");
+    CHECK(!usesMeasuredCompactWidth(true, false, true), "demo music card with autoCompact uses nominal width");
+    CHECK(usesMeasuredCompactWidth(true, false, false), "demo music card with manual compact width uses measured width");
+    CHECK(usesMeasuredCompactWidth(true, true, true), "live music card with autoCompact uses measured width");
+    CHECK(usesMeasuredCompactWidth(true, true, false), "live music card with manual compact width uses measured width");
+
+    // 2. 模拟 --demo（autoCompact=true, live=false）下渲染线程 60Hz 弹簧步进 compactWidth：
+    //    由于 state 输出恒定名义宽度，12 次连续查询必须全部命中顶层缓存（零误失效）。
+    ResponseCache<StateResponseKey> demoCache;
+    auto makeKey = [](bool isMusic, bool hasLive, bool autoCompact, uint32_t compactWidthBits) {
+        StateResponseKey k{};
+        k.modelRevision = 14;
+        if (usesMeasuredCompactWidth(isMusic, hasLive, autoCompact)) {
+            k.compactWidthBits = compactWidthBits;
+            k.compactTargetBits = compactWidthBits;
+        }
+        return k;
+    };
+    demoCache.store(makeKey(true, false, true, 0x437A0000u), "{\"success\":true,\"compactWidth\":250}\n");
+    for (uint32_t frame = 1; frame <= 12; ++frame) {
+        const auto* hit = demoCache.tryGet(makeKey(true, false, true, 0x437A0000u + frame * 17u));
+        CHECK(hit != nullptr, "animating compactWidth does not invalidate cache when measured==false");
+    }
+    CHECK(demoCache.hits() == 12 && demoCache.misses() == 0, "12/12 hits during spring animation when nominal width is used");
+
+    // 3. 当 measured==true（live music）时，compactWidth 变化必须精准触发缓存失效（零陈旧值）。
+    ResponseCache<StateResponseKey> liveCache;
+    liveCache.store(makeKey(true, true, true, 0x437A0000u), "{\"success\":true,\"compactWidth\":250}\n");
+    CHECK(liveCache.tryGet(makeKey(true, true, true, 0x437A0000u)) != nullptr, "live music identical width hits cache");
+    CHECK(liveCache.tryGet(makeKey(true, true, true, 0x43820000u)) == nullptr, "live music changed width invalidates cache");
+}
+
 void testZeroFakeFallbacksInitialState() {
     SystemMetricsSnapshot snap{};
     CHECK(snap.cpuPercent == -1, "initial cpuPercent is -1 (no fake fallback)");
@@ -356,6 +393,7 @@ int main() {
     testTimedValueCacheTtlAndInvalidation();
     testVersionedCacheGuardHighFreqAndInvalidation();
     testResponseCacheHitAndInvalidation();
+    testMeasuredCompactWidthCacheKeyPolicy();
     testZeroFakeFallbacksInitialState();
     testSlowTelemetryDoesNotBlockCallerAndCoalesces();
     testHighConcurrencyStressAndExceptionSafety();

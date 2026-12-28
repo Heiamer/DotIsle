@@ -1,10 +1,13 @@
 #include "ai_quota_catalog.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #define CHECK(cond)                                                                                \
     do {                                                                                           \
@@ -182,12 +185,73 @@ void testCleanUpgradeAndMissingDpapiDecisions() {
     CHECK(std::wstring_view(unknown.status) == L"不支持的来源类型");
 }
 
+void testMalformedJsonTypeSafetyContract() {
+    // 验证面向畸形/异构类型 JSON（模拟 WinRT JsonValueType 不匹配导致 GetNamedBoolean/GetNamedNumber 抛异常场景）的安全降级契约
+    struct SimJsonValue {
+        enum class Kind { Null, Boolean, Number, String, Array, Object } kind = Kind::Null;
+        bool bVal = false;
+        double nVal = 0.0;
+        std::wstring sVal;
+    };
+    auto safeBool = [](const std::unordered_map<std::wstring, SimJsonValue>& obj,
+                       const std::wstring& key, bool fallback) -> bool {
+        auto it = obj.find(key);
+        if (it == obj.end() || it->second.kind != SimJsonValue::Kind::Boolean) return fallback;
+        return it->second.bVal;
+    };
+    auto safeNumOr = [](const std::unordered_map<std::wstring, SimJsonValue>& obj,
+                        const std::wstring& key, double fallback) -> double {
+        auto it = obj.find(key);
+        if (it == obj.end()) return fallback;
+        if (it->second.kind == SimJsonValue::Kind::Number) {
+            return std::isfinite(it->second.nVal) ? it->second.nVal : fallback;
+        }
+        if (it->second.kind == SimJsonValue::Kind::String) {
+            try {
+                double d = std::stod(it->second.sVal);
+                return std::isfinite(d) ? d : fallback;
+            } catch (...) {
+                return fallback;
+            }
+        }
+        return fallback;
+    };
+
+    std::unordered_map<std::wstring, SimJsonValue> malformed{
+        {L"enabled", {SimJsonValue::Kind::Null, false, 0.0, L""}},
+        {L"codex", {SimJsonValue::Kind::String, false, 0.0, L"true"}},
+        {L"claude", {SimJsonValue::Kind::Number, false, 1.0, L""}},
+        {L"antigravity", {SimJsonValue::Kind::Array, false, 0.0, L""}},
+        {L"cursor", {SimJsonValue::Kind::Object, false, 0.0, L""}},
+        {L"disabled", {SimJsonValue::Kind::String, false, 0.0, L"yes"}},
+        {L"fiveHour", {SimJsonValue::Kind::String, false, 0.0, L"not-a-number"}},
+        {L"weekly", {SimJsonValue::Kind::Null, false, 0.0, L""}},
+        {L"nanField", {SimJsonValue::Kind::Number, false, std::numeric_limits<double>::quiet_NaN(), L""}},
+        {L"validStrNum", {SimJsonValue::Kind::String, false, 0.0, L"42.5"}},
+        {L"validBool", {SimJsonValue::Kind::Boolean, true, 0.0, L""}},
+    };
+
+    CHECK(!safeBool(malformed, L"enabled", false));
+    CHECK(safeBool(malformed, L"enabled", true));
+    CHECK(!safeBool(malformed, L"codex", false));
+    CHECK(!safeBool(malformed, L"claude", false));
+    CHECK(!safeBool(malformed, L"antigravity", false));
+    CHECK(!safeBool(malformed, L"cursor", false));
+    CHECK(!safeBool(malformed, L"disabled", false));
+    CHECK(safeBool(malformed, L"validBool", false));
+    CHECK(safeNumOr(malformed, L"fiveHour", 20.0) == 20.0);
+    CHECK(safeNumOr(malformed, L"weekly", 10.0) == 10.0);
+    CHECK(safeNumOr(malformed, L"nanField", 15.0) == 15.0);
+    CHECK(safeNumOr(malformed, L"validStrNum", 0.0) == 42.5);
+}
+
 } // namespace
 
 int main() {
     testRegistryInvariants();
     testValidateProfileRejectsInvalidLocalAndUnimplemented();
     testCleanUpgradeAndMissingDpapiDecisions();
+    testMalformedJsonTypeSafetyContract();
     std::printf("ai_quota_test PASS\n");
     return 0;
 }

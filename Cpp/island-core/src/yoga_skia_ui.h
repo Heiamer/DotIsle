@@ -192,4 +192,7 @@ void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, 
 /// 使用 Skia 绘制苹果级连续曲率圆角超椭圆路径
 void drawRoundedRectPath(SkCanvas& canvas, float x, float y, float w, float h, float r, uint32_t fillArgb, uint32_t strokeArgb = 0u, float strokeW = 0.f);
 
+/// 在 COM 反初始化（CoUninitialize / OleUninitialize）之前主动释放静态 DirectWrite 字体缓存
+void shutdownFontCache() noexcept;
+
 } // namespace island::skia_ui

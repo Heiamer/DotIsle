@@ -103,11 +103,15 @@ static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server,
     setBit(21, server.rendererLoaded.load(std::memory_order_relaxed));
     setBit(22, server.residentIdle.load(std::memory_order_relaxed));
 
-    key.compactTargetBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactTarget.load(std::memory_order_relaxed)));
-    key.compactWidthBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactWidth.load(std::memory_order_relaxed)));
+    const bool measuredCompact = activity &&
+        ipc_cache::usesMeasuredCompactWidth(activity->card == Card::music, static_cast<bool>(live), activity->autoCompact);
+    if (measuredCompact) {
+        key.compactTargetBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactTarget.load(std::memory_order_relaxed)));
+        key.compactWidthBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactWidth.load(std::memory_order_relaxed)));
+    }
     key.fullscreenTriggerWindow = server.fullscreenTriggerWindow.load(std::memory_order_relaxed);
     key.fullscreenTriggerMonitor = server.fullscreenTriggerMonitor.load(std::memory_order_relaxed);
-    key.demoSecondsBits = static_cast<uint64_t>(server.seconds.load(std::memory_order_relaxed));
+    key.demoSecondsBits = live ? 0 : static_cast<uint64_t>(server.seconds.load(std::memory_order_relaxed));
     key.locks = static_cast<int32_t>(server.locks.load(std::memory_order_relaxed));
     key.tier = static_cast<uint32_t>(server.tier.load(std::memory_order_relaxed));
     key.flagsBitmask = flags;

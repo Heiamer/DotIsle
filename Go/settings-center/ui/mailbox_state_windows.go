@@ -372,6 +372,10 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 			return interval, ctx.Err() == nil
 		}
 		for ctx.Err() == nil {
+			// 托盘隐藏态暂停无效的 IMAP 后台轮询，唤醒显示时立即恢复
+			if !a.mailPollGate.WaitUntilVisible(ctx) {
+				return
+			}
 			interval, keepGoing := pollOnce()
 			if !keepGoing || ctx.Err() != nil {
 				return

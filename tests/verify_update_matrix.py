@@ -93,6 +93,19 @@ FILE_SHARE_WRITE = 0x2
 OPEN_EXISTING = 3
 FILE_ATTRIBUTE_NORMAL = 0x80
 
+# 与 Cpp/island-core/src/updater_core.h 中 ApplyFailureStage / exitCodeForApplyOutcome 严格对齐
+UPDATER_EXIT_OK = 0
+UPDATER_EXIT_INVALID_SHA_FORMAT = 1
+UPDATER_EXIT_PACKAGE_SHA_MISMATCH = 2
+UPDATER_EXIT_UNSAFE_STAGE_PATH = 3
+UPDATER_EXIT_UNSAFE_BACKUP_PATH = 4
+UPDATER_EXIT_EXTRACT_FAILED = 5
+UPDATER_EXIT_PAYLOAD_VALIDATION_FAILED = 6
+UPDATER_EXIT_STOP_PROCESSES_FAILED = 7
+UPDATER_EXIT_INSTALL_FAILED = 8
+UPDATER_EXIT_LAUNCH_NEW_FAILED = 9
+UPDATER_EXIT_EXCEPTION = 10
+
 
 @dataclass(frozen=True)
 class MatrixContext:
@@ -587,7 +600,7 @@ def scenario_updater_apply(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
         )
         code = run_updater(updater, runtime, package, next_ver, pkg_sha, env, timeout=90)
         evidence["updaterExit"] = code
-        assert code == 0, code
+        assert code == UPDATER_EXIT_OK, code
         checks.append(f"real DotIsle.Updater.exe applied synthetic {next_ver} package")
 
         state = wait_for(
@@ -757,7 +770,7 @@ def scenario_560_old_updater_upgrade(ctx: MatrixContext, scratch: Path) -> dict[
         )
         code = run_updater(updater, runtime, package, ctx.version, sha256_file(package), env, timeout=90)
         evidence["updaterExit"] = code
-        assert code == 0, code
+        assert code == UPDATER_EXIT_OK, code
         checks.append(f"5.6.0 DotIsle.Updater.exe applied {ctx.version} package")
 
         state = wait_for(
@@ -996,7 +1009,7 @@ def scenario_forced_downgrade(ctx: MatrixContext, scratch: Path) -> dict[str, An
         )
         code = run_updater(updater, runtime, package, "5.6.1", sha256_file(package), env, timeout=90)
         evidence["updaterExit"] = code
-        assert code == 0, code
+        assert code == UPDATER_EXIT_OK, code
         checks.append(f"{ctx.version} updater accepted the official 5.6.1 package for downgrade")
 
         state = wait_for(
@@ -1078,7 +1091,9 @@ def scenario_updater_bad_sha(ctx: MatrixContext, scratch: Path) -> dict[str, Any
     before = tree_hashes(runtime)
     try:
         code = run_updater(updater, runtime, package, ctx.version, "0" * 64, clean_env(), timeout=45)
-        assert code == 0, code
+        assert code == UPDATER_EXIT_PACKAGE_SHA_MISMATCH, (
+            f"expected PackageShaMismatch ({UPDATER_EXIT_PACKAGE_SHA_MISMATCH}), got {code}"
+        )
         log = log_text(runtime, ctx.version)
         assert "更新包 SHA-256 校验失败" in log, log
         assert tree_hashes(runtime) == before
@@ -1087,10 +1102,10 @@ def scenario_updater_bad_sha(ctx: MatrixContext, scratch: Path) -> dict[str, Any
         return {
             "ok": True,
             "checks": [
-                "updater rejects SHA-256 mismatch without touching target",
+                "updater rejects SHA-256 mismatch with exit code 2 without touching target",
                 "diagnostic log records the rejection; no stage/backup left",
             ],
-            "evidence": {"log": log[-1500:]},
+            "evidence": {"updaterExit": code, "log": log[-1500:]},
         }
     finally:
         strict_rmtree(base)
@@ -1124,7 +1139,9 @@ def scenario_updater_invalid_inventory(ctx: MatrixContext, scratch: Path) -> dic
                         zf.write(path, f"LyricIsland-{ctx.version}/" + path.relative_to(payload).as_posix())
         before = tree_hashes(runtime)
         code = run_updater(updater, runtime, bad_zip, ctx.version, sha256_file(bad_zip), clean_env(), timeout=45)
-        assert code == 0, code
+        assert code == UPDATER_EXIT_PAYLOAD_VALIDATION_FAILED, (
+            f"expected PayloadValidationFailed ({UPDATER_EXIT_PAYLOAD_VALIDATION_FAILED}), got {code}"
+        )
         log = log_text(runtime, ctx.version)
         assert "更新文件摘要不符" in log, log
         assert tree_hashes(runtime) == before
@@ -1134,9 +1151,9 @@ def scenario_updater_invalid_inventory(ctx: MatrixContext, scratch: Path) -> dic
             "ok": True,
             "checks": [
                 "updater validates RuntimeFiles.json before replacing any file",
-                "tampered package rejected, target untouched, stage removed",
+                "tampered package rejected with exit code 6, target untouched, stage removed",
             ],
-            "evidence": {"log": log[-1500:]},
+            "evidence": {"updaterExit": code, "log": log[-1500:]},
         }
     finally:
         strict_rmtree(base)
@@ -1239,7 +1256,9 @@ def scenario_install_failure_rollback(ctx: MatrixContext, scratch: Path) -> dict
             code = run_updater(updater, runtime, synthetic_zip, next_ver, sha256_file(synthetic_zip), clean_env(), timeout=90)
         finally:
             close_handle(lock)
-        assert code == 0, code
+        assert code == UPDATER_EXIT_INSTALL_FAILED, (
+            f"expected InstallFailed ({UPDATER_EXIT_INSTALL_FAILED}), got {code}"
+        )
         log = log_text(runtime, next_ver)
         assert "无法替换文件" in log, log
         assert "已回滚文件" in log, log
@@ -1250,11 +1269,11 @@ def scenario_install_failure_rollback(ctx: MatrixContext, scratch: Path) -> dict
         return {
             "ok": True,
             "checks": [
-                "locked target file causes clean install failure",
+                "locked target file causes clean install failure with exit code 8",
                 "all earlier replaced/added files rolled back byte-for-byte",
                 "diagnostic log records failure and rollback",
             ],
-            "evidence": {"log": log[-2500:]},
+            "evidence": {"updaterExit": code, "log": log[-2500:]},
         }
     finally:
         strict_rmtree(base)

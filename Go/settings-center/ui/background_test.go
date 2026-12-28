@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dotisle/settings/prefs"
 )
@@ -343,6 +344,34 @@ func TestApplyPacketRoutesPendingPage(t *testing.T) {
 	a.ApplyPacket(nil, false, "pipe closed")
 	if a.Page != PageWidgets || a.Connected {
 		t.Fatalf("a nil packet moved the page (%d) or kept connected=%v", a.Page, a.Connected)
+	}
+}
+
+func TestWallpaperReturnToCachedBlurDiscardsPendingResult(t *testing.T) {
+	clearWallpaperCache()
+	t.Cleanup(clearWallpaperCache)
+	a := newTestApp(t)
+	img := checker(32, 32, 8)
+	path := writeImage(t, t.TempDir(), "wall.png", img, func(f *os.File) error { return png.Encode(f, img) })
+	a.Prefs.Backgrounds = []prefs.Background{{Path: path, Enabled: true}}
+	original, msg := a.wallpaper()
+	if original == nil || msg != "" {
+		t.Fatalf("初始壁纸加载失败 %q", msg)
+	}
+	callbacks := make(chan func(), 1)
+	a.onApplyAsync = func(fn func()) { callbacks <- fn }
+	a.Prefs.Backgrounds[0].Blur = 12
+	a.wallpaper()
+	a.Prefs.Backgrounds[0].Blur = 0
+	a.wallpaper()
+	select {
+	case apply := <-callbacks:
+		apply()
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待壁纸解码超时")
+	}
+	if wallpaperCache.bmp != original || wallpaperCache.pendingKey != "" {
+		t.Fatal("过期的模糊任务覆盖了已恢复的壁纸")
 	}
 }
 
