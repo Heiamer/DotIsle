@@ -11,6 +11,7 @@
 #include "island_liquid_glass.h"
 #ifdef DOTISLE_HAS_SKIA
 #include "skia_island_cards.h"
+#include "yoga_skia_ui.h"
 #endif
 #include "progress.h"
 #include "transport.h"
@@ -1151,16 +1152,17 @@ struct Renderer::Resources {
         } catch (...) {}
     }
 
-    void setup(HWND window, UINT dpi,const Renderer* anchor,bool layoutPreview,float widthDp,float heightDp, Device* retained) {
+    void setup(HWND window, UINT dpi, const Renderer* sharedDevice, bool layoutPreview, float widthDp, float heightDp, Device* retained, bool bottomHint = false) {
         hostWindow = window;
         if (window) appIconAsyncService().registerWindow(window);
         surfaceW = widthDp;
         surfaceH = heightDp;
         const float resolution = static_cast<float>(dpi);
         scale = resolution / 96;
-        auto shared = anchor ? anchor->resources.get() : nullptr;
-        if (shared) gpu = shared->gpu;
-        else gpu = retained->gpu;
+        auto shared = sharedDevice ? sharedDevice->resources.get() : nullptr;
+        if (shared && shared->gpu) gpu = shared->gpu;
+        else if (retained && retained->gpu) gpu = retained->gpu;
+        else check(E_POINTER);
         ComPtr<IDXGIDevice1> dxgi;
         check(gpu.As(&dxgi));
         check(dxgi->SetMaximumFrameLatency(1));
@@ -1195,8 +1197,12 @@ struct Renderer::Resources {
             check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &buffer));
             // 优先使用 Windows.UI.Composition + HostBackdropBrush 实现真正 DWM 硬件实时背后高斯模糊；
             // 若当前系统不支持或初始化失败，严格关闭并释放已绑定的 DesktopWindowTarget 与 Compositor 后再无缝回退到经典 IDCompositionDevice。
+            const auto surfacePlan = render_lifecycle::planSurfaceComposition(
+                bottomHint ? render_lifecycle::SurfaceCompositionRole::BottomHint
+                           : render_lifecycle::SurfaceCompositionRole::StandardIsland,
+                window != nullptr);
             useWucHostBackdrop = false;
-            if (!anchor) {
+            if (surfacePlan.attemptWuc) {
                 try {
                     // Win11 Build 22000+ 先关闭整窗系统背板防止干扰，再显式开启 DWMWA_USE_HOSTBACKDROPBRUSH (17)
                     // 并延展 DWM 客户区玻璃边界，确保 CreateHostBackdropBrush() 按矢量几何抗锯齿精准采样背后窗口
@@ -1281,13 +1287,31 @@ struct Renderer::Resources {
                 }
             }
             if (!useWucHostBackdrop) {
-                composition = shared ? shared->composition : retained->composition;
+                const bool hasSharedResComp = (shared && shared->composition);
+                const bool hasSharedRetainedComp = (sharedDevice && sharedDevice->retainedDevice && sharedDevice->retainedDevice->composition);
+                const bool hasOwnRetainedComp = (retained && retained->composition);
+                switch (render_lifecycle::resolveClassicCompositionSource(
+                    hasSharedResComp, hasSharedRetainedComp, hasOwnRetainedComp)) {
+                case render_lifecycle::ClassicCompositionSource::SharedResources:
+                    composition = shared->composition;
+                    break;
+                case render_lifecycle::ClassicCompositionSource::SharedRetainedDevice:
+                    composition = sharedDevice->retainedDevice->composition;
+                    break;
+                case render_lifecycle::ClassicCompositionSource::OwnRetainedDevice:
+                    composition = retained->composition;
+                    break;
+                case render_lifecycle::ClassicCompositionSource::CreateFromDxgi:
+                    check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition)));
+                    break;
+                }
+                if (!composition) check(E_POINTER);
                 check(composition->CreateTargetForHwnd(window, TRUE, &target));
                 check(composition->CreateVisual(&visual));
                 check(composition->CreateEffectGroup(&visualEffect));
                 check(visual->SetEffect(visualEffect.Get()));
                 check(visual->SetContent(chain.Get()));
-                if (anchor) {
+                if (surfacePlan.applyBottomHintOffset) {
                     check(visual->SetOffsetX(-std::round(104*scale)));
                     check(visual->SetOffsetY(-std::round(2*scale)));
                 }
@@ -1304,13 +1328,15 @@ struct Renderer::Resources {
         GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
         const auto assets = fs::path(path).parent_path() / L"Assets";
         if (GetEnvironmentVariableW(L"DOTISLE_POC_CAPTURE",nullptr,0)) captureDir = assets.parent_path();
-        if (shared) {
+        if (shared && shared->write) {
             write = shared->write;
             collection = shared->collection;
-        } else {
+        } else if (retained) {
             retained->loadFonts(assets / L"Fonts");
             write = retained->write;
             collection = retained->collection;
+        } else {
+            check(E_POINTER);
         }
         seedLabels();
         demoCover = assets / L"DemoCover.png";
@@ -1323,7 +1349,10 @@ struct Renderer::Resources {
         crystal->SetInput(0, backdrop.Get());
         createIslandLiquidGlass(factory.Get(), dc.Get(), &liquidGlass);
         check(dc->CreateSolidColorBrush(ColorF(ColorF::White), &ink));
-        if (anchor && window) {
+        if (render_lifecycle::planSurfaceComposition(
+                bottomHint ? render_lifecycle::SurfaceCompositionRole::BottomHint
+                           : render_lifecycle::SurfaceCompositionRole::StandardIsland,
+                window != nullptr).skipFullGeometryInit) {
             dc->SetTarget(backdrop.Get());
             dc->BeginDraw();
             dc->Clear(ColorF(0x303030));
@@ -1885,6 +1914,7 @@ struct Renderer::Resources {
     }
 
     float compactWidth(const Frame& frame) {
+        if (!frame.activity) return render_lifecycle::fallbackCompactWidth(false, 250.f, frame.dual);
         const auto& card = *frame.activity;
         if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
             const auto copy = compactAiSessionCopy(card);
@@ -6756,7 +6786,11 @@ struct Renderer::Resources {
     }
 };
 
-Renderer::Renderer() = default;
+struct Renderer::HardwareRetry {
+    render_lifecycle::HardwareRecoveryBackoff backoff;
+};
+
+Renderer::Renderer() : hwRetry(std::make_unique<HardwareRetry>()) {}
 Renderer::~Renderer() = default;
 void Renderer::SuspendRenderer() {
     if (!resources) return;
@@ -6824,6 +6858,9 @@ void Renderer::invalidateSystemAccent() noexcept {
 }
 void Renderer::shutdownAsyncWorkers() noexcept {
     appIconAsyncService().shutdown();
+#ifdef DOTISLE_HAS_SKIA
+    skia_ui::shutdownFontCache();
+#endif
 }
 void Renderer::shutdownThreadDispatcherQueue() noexcept {
     auto controller = std::move(g_threadDqController);
@@ -6850,27 +6887,70 @@ void Renderer::shutdownThreadDispatcherQueue() noexcept {
         controller = nullptr;
     } catch (...) {}
 }
-void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float surfaceWidth,float surfaceHeight) {
+void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* sharedDevice, float surfaceWidth, float surfaceHeight, bool bottomHint) {
     // 在为同一 HWND 创建新 Composition Target 之前先销毁旧 Resources，防止重复目标（duplicate target）冲突
     resources.reset();
     paused = false;
-    const bool ownsDevice = (!anchor || !anchor->resources);
-    if (ownsDevice && !retainedDevice) retainedDevice = std::make_unique<Device>();
+    const bool ownsDevice = (!sharedDevice || !sharedDevice->resources);
+    const uint64_t nowMs = GetTickCount64();
+    if (!hwRetry) hwRetry = std::make_unique<HardwareRetry>();
+
+    // 若之前因休眠唤醒/TDR 瞬时失败降级至 WARP，在退避窗口到期后主动尝试恢复硬件渲染，
+    // 防止永久锁死软件渲染；若硬件仍不可用则保留/回退 WARP 并延长退避窗口，避免紧循环探测。
+    const bool retryingHardwareFromWarp =
+        ownsDevice && retainedDevice && retainedDevice->warp && hwRetry->backoff.shouldRetryHardware(nowMs);
+    std::unique_ptr<Device> previousWarpDevice;
+    if (retryingHardwareFromWarp) {
+        previousWarpDevice = std::move(retainedDevice);
+    }
+
+    if (ownsDevice && !retainedDevice) {
+        try {
+            retainedDevice = std::make_unique<Device>(/*forceWarp=*/false);
+        } catch (...) {
+            if (previousWarpDevice) {
+                retainedDevice = std::move(previousWarpDevice);
+                hwRetry->backoff.recordWarpFallback(nowMs);
+            } else {
+                throw;
+            }
+        }
+    }
+
     auto buildWithCurrentDevice = [&]() {
         auto next = std::make_unique<Resources>();
-        next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
+        next->setup(window, dpi, sharedDevice, false, surfaceWidth, surfaceHeight, retainedDevice.get(), bottomHint);
         resources = std::move(next);
     };
+
     try {
         buildWithCurrentDevice();
+        if (ownsDevice && retainedDevice) {
+            if (retainedDevice->warp) {
+                if (!hwRetry->backoff.inBackoff(nowMs)) {
+                    hwRetry->backoff.recordWarpFallback(nowMs);
+                }
+            } else {
+                hwRetry->backoff.recordHardwareSuccess();
+            }
+        }
     } catch (...) {
-        if (!ownsDevice || !retainedDevice || retainedDevice->warp) {
+        if (!ownsDevice || !retainedDevice) {
+            throw;
+        }
+        if (retainedDevice->warp) {
+            hwRetry->backoff.recordWarpFallback(nowMs);
             throw;
         }
         std::fprintf(stderr, "[DotIsle] Hardware renderer setup failed, falling back to WARP software device\n");
         std::fflush(stderr);
         resources.reset();
-        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
+        hwRetry->backoff.recordWarpFallback(nowMs);
+        if (previousWarpDevice) {
+            retainedDevice = std::move(previousWarpDevice);
+        } else {
+            retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
+        }
         buildWithCurrentDevice();
     }
 }
@@ -6932,13 +7012,22 @@ bool Renderer::usingWarp() const noexcept {
     return retainedDevice && retainedDevice->warp;
 }
 bool Renderer::draw(const Frame& frame) {
+    if (!resources) return false;
     if (paused) {
         resources->createBackdrop();
         paused = false;
     }
     return resources->paint(frame,captured);
 }
-float Renderer::compactWidth(const Frame& frame) { return resources->compactWidth(frame); }
+float Renderer::compactWidth(const Frame& frame) {
+    if (!resources) {
+        return render_lifecycle::fallbackCompactWidth(
+            frame.activity != nullptr,
+            frame.activity ? frame.activity->compactWidth : 250.f,
+            frame.dual);
+    }
+    return resources->compactWidth(frame);
+}
 // 仅复用设备和字体。歌词换行、粒子、封面和布局缓存在独立的渲染上下文中。
 void Renderer::releaseMotionPreview() {
     motionSnapshot.reset();

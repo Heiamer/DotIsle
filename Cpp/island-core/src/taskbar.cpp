@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include "render_lifecycle.h"
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <algorithm>
@@ -56,7 +57,7 @@ DockPlacement computeDockPlacement(
     double hostPx = hostWidthDp * scale;
     double padPx = 12.0 * scale;
 
-    double trayLeft = static_cast<double>(tb.right) - 180.0 * scale;
+    double trayLeft = std::max(static_cast<double>(tb.left), static_cast<double>(tb.right) - 180.0 * scale);
     if (probe.tray) {
         double candidate = static_cast<double>(probe.tray->left);
         if (candidate > static_cast<double>(tb.left) + 80.0 * scale && candidate <= static_cast<double>(tb.right)) {
@@ -126,7 +127,7 @@ DockPlacement computeDockPlacement(
     if (spaceTier == TaskbarSpaceTier::Compact) {
         effCapWidthDp = std::clamp(availableWidthDp - 8.0, 140.0, 248.0);
     } else if (spaceTier == TaskbarSpaceTier::Full && autoAvoidIcons && availableWidthDp > 0.0) {
-        effCapWidthDp = std::clamp(capsuleWidthDp, 180.0, std::min(640.0, availableWidthDp));
+        effCapWidthDp = render_lifecycle::clampTaskbarFullCapsuleWidthDp(capsuleWidthDp, availableWidthDp);
     }
 
     double capPx = effCapWidthDp * scale;
@@ -152,8 +153,12 @@ DockPlacement computeDockPlacement(
     double desiredCardLeft = (alignMode == L"Right" || useRightSlot)
         ? (trayLeft - padPx - cardPx)
         : (targetCapsuleCenterPx - cardPx * 0.5);
-    double maxCardLeft = std::max(static_cast<double>(tb.left), static_cast<double>(tb.right) - cardPx - 8.0 * scale);
-    double clampedCardLeft = std::clamp(desiredCardLeft, static_cast<double>(tb.left) + 8.0 * scale, maxCardLeft);
+    double clampedCardLeft = render_lifecycle::clampTaskbarCardLeftPx(
+        desiredCardLeft,
+        static_cast<double>(tb.left),
+        static_cast<double>(tb.right),
+        cardPx,
+        scale);
     double cardCenterPx = clampedCardLeft + cardPx * 0.5;
 
     double minHostLeft = static_cast<double>(tb.left);
