@@ -32,7 +32,7 @@ struct Settings {
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
     static constexpr UINT shelfDragStart = WM_APP+57;
     static constexpr UINT hotkeysChanged = WM_APP+59;
-    static constexpr UINT clipboardDragStart = WM_APP+60;
+    static constexpr UINT clipboardDragStart = WM_APP+61;
     struct HotkeyApplyRequest {
         hotkey_engine::HotkeyConfigMap config;
         std::string externalQuickHotkey;
