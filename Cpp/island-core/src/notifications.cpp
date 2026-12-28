@@ -28,7 +28,15 @@ static bool known(View kind) {
 }
 
 void Notifications::load(const Path& directory,unsigned days) {
-    if (directory.empty()) return;
+    failure.clear();
+    cachedList = nullptr;
+    cachedDocRev = 0;
+    if (directory.empty()) {
+        history.items = Array{};
+        history.error.clear();
+        ++history.revision;
+        return;
+    }
     history.load(directory/L"history.json",16384,[](const Object& event) {
         require(known(field(event,L"kind")) && event.GetNamedNumber(L"t")>=0,L"历史记录格式无效");
         for (auto key : {L"appId",L"appName",L"title",L"body",L"date",L"clock"}) event.GetNamedString(key);

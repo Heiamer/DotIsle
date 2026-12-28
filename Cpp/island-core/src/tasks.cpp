@@ -1,4 +1,5 @@
 #include "store.h"
+#include "quick_reminder_parser.h"
 
 namespace island {
 using namespace std::chrono;
@@ -65,34 +66,12 @@ void Tasks::quick(View command,const Object& value,const Object& response) {
         response.SetNamedValue(L"message",str(L"已创建提醒"));
         return;
     }
-    auto input = clean(field(value,L"text"),512);
-    Text date, clock;
-    auto digits = input.find_first_not_of(L"0123456789");
-    if (digits>0 && digits!=Text::npos && (input.substr(digits,3)==L"分钟后" || input.substr(digits,3)==L"小时后")) {
-        require(digits<=5,L"相对提醒最多 7 天");
-        auto amount = std::stoi(input.substr(0,digits))*(input[digits]==L'小' ? 60 : 1);
-        require(amount>=1 && amount<=10080,L"相对提醒最多 7 天");
-        auto stamp = std::format(L"{:%F %R}",parseDate(today,now)+minutes(amount));
-        date = stamp.substr(0,10);
-        clock = stamp.substr(11);
-        input.erase(0,digits+3);
-    } else {
-        if (input.starts_with(L"今天") || input.starts_with(L"明天")) {
-            date = input[0]==L'今' ? today : std::format(L"{:%F}",parseDate(today,now)+days(1));
-            input.erase(0,2);
-        } else {
-            require(input.size()>10 && input[4]==L'-' && input[7]==L'-',L"可用：N分钟后 / N小时后 / 今天H:mm / 明天H:mm / YYYY-MM-DD H:mm");
-            date = input.substr(0,10);
-            input = clean(input.substr(10),512);
-        }
-        auto colon = input.find(L':');
-        require(colon==1 || colon==2,L"时间请使用 24 小时制");
-        clock = (colon==1 ? L"0" : L"")+input.substr(0,colon+3);
-        require(parseDate(date,clock)>parseDate(today,now),L"提醒时间已经过去");
-        input.erase(0,colon+3);
-    }
-    auto title = clean(input,120);
-    require(!title.empty(),L"请补充提醒标题");
+    auto input = field(value,L"text");
+    auto parsed = quick_reminder::parseQuickReminder(input,today,now);
+    require(parsed.ok,parsed.errorLiteral ? parsed.errorLiteral : L"提醒解析失败");
+    Text date = std::move(parsed.date);
+    Text clock = std::move(parsed.time);
+    Text title = std::move(parsed.title);
     Object fields;
     fields.SetNamedValue(L"title",str(title));
     fields.SetNamedValue(L"date",str(date));
@@ -108,6 +87,10 @@ void Tasks::quick(View command,const Object& value,const Object& response) {
 }
 
 void Tasks::load(const Path& path) {
+    drafts.clear();
+    commits.clear();
+    cachedList = nullptr;
+    cachedDocRev = 0;
     refresh();
     todos.load(path.empty() ? path : path/L"todos.json",256,validate);
 }

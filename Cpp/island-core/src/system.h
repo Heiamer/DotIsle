@@ -1,5 +1,6 @@
 #pragma once
 #include "async_telemetry.h"
+#include "audio_output_core.h"
 #include <windows.h>
 #include <optional>
 #include <string>
@@ -62,4 +63,7 @@ struct Volume {
     bool muted = false;
     void apply(int delta = 0, bool toggle = false);
 };
+
+// 返回基于 CoreAudio + IPolicyConfig 的默认音频输出设备枚举与切换调度器。
+audio_output::AudioOutputDispatcher makeWin32AudioOutputDispatcher();
 }

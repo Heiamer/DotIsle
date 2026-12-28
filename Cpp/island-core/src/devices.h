@@ -7,6 +7,7 @@ namespace island {
 struct DeviceEntry {
     DeviceKind kind;
     Text label;
+    Text driveRoot;
 };
 using Devices = std::map<Text,DeviceEntry>;
 
@@ -35,6 +36,6 @@ private:
     device_hotplug::AsyncScanRunner<Devices> runner;
     ULONGLONG backoffUntil = 0;
 };
-Activity deviceCard(DeviceKind kind,View label,bool connected);
+Activity deviceCard(DeviceKind kind,View label,bool connected,View driveRoot = {});
 DeviceKind previewKind(View key);
 }
