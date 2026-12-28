@@ -1,5 +1,4 @@
 #include "accessibility_core.h"
-#include "accessibility_contrast_core.h"
 
 #ifdef _WIN32
 #include "accessibility_uia.h"
@@ -221,7 +220,7 @@ void testExpandedMusicDefaultAndPanelLayouts() {
     const auto* seekNode = tree.findByAutomationId(L"dotisle.media.seek");
     CHECK(seekNode != nullptr);
     CHECK(seekNode->controlType == ControlType::Slider);
-    CHECK(seekNode->bounds.height >= 24.0);
+    CHECK(seekNode->bounds.width > 0.0 && seekNode->bounds.height > 0.0);
 
     // Dual-pane expanded music (560x192) also exposes settings entry
     auto dualMusicSnap = snap;
@@ -512,7 +511,7 @@ void testQuotaBoundingBoxAndMissingNodes() {
     CHECK(aiTree.findByAutomationId(L"dotisle.ai.compact.approve") != nullptr);
     CHECK(aiTree.findByAutomationId(L"dotisle.ai.compact.reject") != nullptr);
 
-    // 3. File shelf items & 24x24 delete button
+    // 3. File shelf items & delete button (exact original 16x16 bounds, zero hitbox expansion)
     auto shelfSnap = makeBaseSnapshot(Card::extension);
     shelfSnap.tier = 2;
     shelfSnap.frameWidthDip = ActivityLayout::width;
@@ -527,7 +526,8 @@ void testQuotaBoundingBoxAndMissingNodes() {
     const auto* sDel = shelfTree.findByAutomationId(L"dotisle.shelf.delete.0");
     CHECK(sItem != nullptr && sItem->actionKind == NodeActionKind::ShelfOpen);
     CHECK(sDel != nullptr && sDel->actionKind == NodeActionKind::ShelfRemove);
-    CHECK(sDel->bounds.width >= 24.0 && sDel->bounds.height >= 24.0);
+    CHECK_NEAR(sDel->bounds.width, 16.0, 0.5);
+    CHECK_NEAR(sDel->bounds.height, 16.0, 0.5);
 
     // 4. Persistent inline strip tiles
     auto stripSnap = makeBaseSnapshot(Card::clock);
@@ -550,44 +550,11 @@ void testQuotaBoundingBoxAndMissingNodes() {
     assertUniqueRuntimeIds(stripTree);
     const auto* st1 = stripTree.findByAutomationId(L"dotisle.strip.tile.clock");
     const auto* st2 = stripTree.findByAutomationId(L"dotisle.strip.tile.cpu");
-    CHECK(st1 != nullptr && st1->bounds.width >= 24.0 && st1->bounds.height >= 24.0);
-    CHECK(st2 != nullptr && st2->bounds.width >= 24.0 && st2->bounds.height >= 24.0);
+    CHECK(st1 != nullptr && st1->bounds.width > 0.0 && st1->bounds.height > 0.0);
+    CHECK(st2 != nullptr && st2->bounds.width > 0.0 && st2->bounds.height > 0.0);
 }
 
-void testMinimum24DipHitTargets() {
-    // 1. ShelfGrid deleteHitBox >= 24x24 DIP while visual deleteBox stays 16x16
-    const Box cardBox = ActivityLayout::ShelfGrid::cardBox(0, 0.f);
-    const Box visDel = ActivityLayout::ShelfGrid::deleteBox(cardBox);
-    const Box hitDel = ActivityLayout::ShelfGrid::deleteHitBox(cardBox);
-    CHECK_NEAR(visDel.width, 16.f, 0.01f);
-    CHECK_NEAR(visDel.height, 16.f, 0.01f);
-    CHECK(hitDel.width >= 24.f && hitDel.height >= 24.f);
-
-    // 2. MusicLayout sessionHitBox >= 24 DIP height at compact width
-    const Box sessHit = MusicLayout::sessionHitBox(404.f);
-    CHECK(sessHit.width >= 24.f && sessHit.height >= 24.f);
-
-    // 3. enforceMinTargetSize clamps sub-24 targets centered
-    const Box tiny = enforceMinTargetSize({100.f, 50.f, 12.f, 14.f});
-    CHECK(tiny.width >= 24.f && tiny.height >= 24.f);
-    CHECK_NEAR(tiny.left + tiny.width * 0.5f, 106.f, 0.01f);
-    CHECK_NEAR(tiny.top + tiny.height * 0.5f, 57.f, 0.01f);
-}
-
-void testFocusRingLiveAnnouncementsPauseAndReducedMotion() {
-    // Focus ring canvas rect
-    auto snap = makeBaseSnapshot(Card::music);
-    snap.tier = 2;
-    snap.frameWidthDip = 404.f;
-    snap.frameHeightDip = 168.f;
-    const auto tree = buildSemanticTree(snap);
-    const auto* play = tree.findByAutomationId(L"dotisle.media.play");
-    const auto fr = computeCanvasFocusRect(snap, play);
-    CHECK(fr.visible);
-    CHECK(fr.rect.width >= 24.f && fr.rect.height >= 24.f);
-    const auto noFr = computeCanvasFocusRect(snap, nullptr);
-    CHECK(!noFr.visible);
-
+void testLiveAnnouncementsAndAutoDismissPause() {
     // Live announcements & dedup
     auto noticeSnap = makeBaseSnapshot(Card::notice);
     auto nAct = std::make_shared<Activity>(*noticeSnap.activity);
@@ -600,6 +567,8 @@ void testFocusRingLiveAnnouncementsPauseAndReducedMotion() {
     CHECK(ann1.setting == island::accessibility::LiveSetting::Assertive);
     CHECK(ann1.text.find(L"482910") != std::wstring::npos);
     CHECK(!ann1.dedupKey.empty());
+    const auto annDup = computeLiveAnnouncement(noticeSnap, ann1.dedupKey);
+    CHECK(!annDup.shouldAnnounce);
 
     // AutoDismissPausePolicy pauses on hover/focus
     AutoDismissPausePolicy policy;
@@ -609,11 +578,6 @@ void testFocusRingLiveAnnouncementsPauseAndReducedMotion() {
     CHECK(!policy.tick(5000ULL, false, true));   // focused -> paused
     CHECK(!policy.tick(500ULL, false, false));   // 1500ms total < 1600ms
     CHECK(policy.tick(200ULL, false, false));    // 1700ms total >= 1600ms -> dismiss
-
-    // reducedMotion continuous loop pause
-    CHECK(shouldAnimateContinuousLoop(true, false));
-    CHECK(!shouldAnimateContinuousLoop(true, true));
-    CHECK(!shouldAnimateContinuousLoop(false, false));
 }
 
 void testSevenNativeSurfacesSemanticTrees() {
@@ -652,43 +616,6 @@ void testSevenNativeSurfacesSemanticTrees() {
             CHECK(nav.isFocusActive());
         }
     }
-}
-
-void testWcag22All39ColorPairsAndHighContrast() {
-    using namespace island::accessibility::contrast;
-    CHECK(kAllColorPairs.size() == 39);
-    int coreCount = 0;
-    int skiaCount = 0;
-    int baseCount = 0;
-    for (const auto& pair : kAllColorPairs) {
-        if (pair.category == PairCategory::CoreFixed) ++coreCount;
-        else if (pair.category == PairCategory::SkiaWidgetFixed) ++skiaCount;
-        else ++baseCount;
-        const double ratio = contrastRatio(pair.fgArgb, pair.bgRgb);
-        if (ratio < pair.minRatio) {
-            std::fprintf(stderr, "[FAIL] WCAG contrast pair '%.*s' ratio=%.2f < min=%.2f\n",
-                         static_cast<int>(pair.id.size()), pair.id.data(), ratio, pair.minRatio);
-            ++g_failures;
-        }
-    }
-    CHECK(coreCount == 8);
-    CHECK(skiaCount == 15);
-    CHECK(baseCount == 16);
-
-    // High contrast palettes (Dark & Light) must exceed 7.0:1 AAA
-    const auto darkHc = defaultDarkHighContrastPalette();
-    CHECK(darkHc.enabled && darkHc.darkSurface);
-    CHECK(contrastRatio(makeArgb(0xFF, darkHc.windowText), darkHc.windowBg) >= 7.0);
-    CHECK(contrastRatio(makeArgb(0xFF, darkHc.highlightText), darkHc.highlight) >= 7.0);
-
-    const auto lightHc = defaultLightHighContrastPalette();
-    CHECK(lightHc.enabled && !lightHc.darkSurface);
-    CHECK(contrastRatio(makeArgb(0xFF, lightHc.windowText), lightHc.windowBg) >= 7.0);
-    CHECK(contrastRatio(makeArgb(0xFF, lightHc.highlightText), lightHc.highlight) >= 7.0);
-
-    const auto customHc = makeHighContrastPalette(true, 0xFFFDF5u, 0x101010u, 0x004080u, 0xFFFFFFu, 0xFFFDF5u, 0x101010u, 0x555555u);
-    CHECK(customHc.enabled && !customHc.darkSurface);
-    CHECK(contrastRatio(makeArgb(0xFF, customHc.windowText), customHc.windowBg) >= 7.0);
 }
 
 #ifdef _WIN32
@@ -887,10 +814,8 @@ int main() {
     testExpandedAllCardTypes();
     testKeyboardNavigationStateMachine();
     testQuotaBoundingBoxAndMissingNodes();
-    testMinimum24DipHitTargets();
-    testFocusRingLiveAnnouncementsPauseAndReducedMotion();
+    testLiveAnnouncementsAndAutoDismissPause();
     testSevenNativeSurfacesSemanticTrees();
-    testWcag22All39ColorPairsAndHighContrast();
 #ifdef _WIN32
     testWin32UiaProviderLifecycleAndCom();
 #endif

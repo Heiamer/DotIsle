@@ -191,28 +191,6 @@ struct IslandAccessibilitySnapshot {
     double windowScreenTop = 0.0;
 };
 
-inline constexpr float kMinTargetDip = 24.f;
-
-/// 居中外扩交互热区至至少 minDip×minDip（默认 24×24 DIP），不改变视觉绘制坐标。
-inline constexpr Box enforceMinTargetSize(const Box& b, float minDip = kMinTargetDip) noexcept {
-    const float w = b.width < minDip ? minDip : b.width;
-    const float h = b.height < minDip ? minDip : b.height;
-    const float cx = b.left + b.width * 0.5f;
-    const float cy = b.top + b.height * 0.5f;
-    return {cx - w * 0.5f, cy - h * 0.5f, w, h};
-}
-
-/// 居中外扩屏幕坐标热区至至少 minDip×dpiScale 物理像素。
-inline RectD enforceMinScreenTarget(const RectD& r, double dpiScale, double minDip = 24.0) noexcept {
-    const double scale = std::max(0.25, dpiScale);
-    const double minPx = minDip * scale;
-    const double w = std::max(r.width, minPx);
-    const double h = std::max(r.height, minPx);
-    const double cx = r.left + r.width * 0.5;
-    const double cy = r.top + r.height * 0.5;
-    return {cx - w * 0.5, cy - h * 0.5, w, h};
-}
-
 namespace detail {
 
 inline int32_t stableRuntimeId(std::wstring_view automationId) noexcept {
@@ -376,7 +354,7 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
             const Box& b = panel.boxes[boxIndex];
             if (b.width <= 0.f || b.height <= 0.f) return;
             if (ctrl == Control::translation && !card.translationButton) return;
-            makeMusicButton(std::move(id), std::move(name), ctrl, enforceMinTargetSize(b), isMusicControlEnabled(snap, ctrl));
+            makeMusicButton(std::move(id), std::move(name), ctrl, b, isMusicControlEnabled(snap, ctrl));
         };
         addPanelButton(41, L"dotisle.media.like", snap.liked ? L"取消收藏" : L"收藏歌曲", Control::like);
         addPanelButton(35, L"dotisle.media.previous", L"上一曲", Control::previous);
@@ -395,7 +373,7 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
             seek.rangeMin = 0.0;
             seek.rangeMax = 100.0;
             seek.controlType = ControlType::Slider;
-            seek.bounds = toScreenRectFromFrame(snap, enforceMinTargetSize(panel.boxes[6]));
+            seek.bounds = toScreenRectFromFrame(snap, panel.boxes[6]);
             seek.actionKind = NodeActionKind::SeekStep;
             seek.control = Control::seek;
             seek.enabled = isMusicControlEnabled(snap, Control::seek);
@@ -436,10 +414,10 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
                 break;
             }
         }
-        // 音乐播放进度条（Slider，满足 24 DIP 最小命中高度）
+        // 音乐播放进度条（Slider）
         {
             const int pct = static_cast<int>(std::lround(std::clamp(snap.progress, 0.f, 1.f) * 100.f));
-            const Box railHit{layout.railLeft, layout.railY - 12.f, std::max(24.f, layout.railWidth), 24.f};
+            const Box railBox{layout.railLeft, layout.railY - 4.f, std::max(1.f, layout.railWidth), 8.f};
             SemanticNode seek;
             seek.automationId = L"dotisle.media.seek";
             seek.name = L"播放进度";
@@ -448,7 +426,7 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
             seek.rangeMin = 0.0;
             seek.rangeMax = 100.0;
             seek.controlType = ControlType::Slider;
-            seek.bounds = toScreenRectFromFrame(snap, railHit);
+            seek.bounds = toScreenRectFromFrame(snap, railBox);
             seek.actionKind = NodeActionKind::SeekStep;
             seek.control = Control::seek;
             seek.enabled = isMusicControlEnabled(snap, Control::seek);
@@ -462,7 +440,7 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
         }
         if (snap.live && snap.live->sessionCount > 1) {
             makeMusicButton(L"dotisle.media.sessionSwitch", L"切换媒体源",
-                            Control::sessionSwitch, MusicLayout::sessionHitBox(snap.frameWidthDip), true);
+                            Control::sessionSwitch, MusicLayout::sessionBox(snap.frameWidthDip), true);
         }
     }
 
@@ -563,7 +541,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
                               ControlType::ListItem);
                 addCardButton(L"dotisle.shelf.delete." + std::to_wstring(i),
                               L"移除暂存文件：" + tileName,
-                              Control::close, ActivityLayout::ShelfGrid::deleteHitBox(itemBox),
+                              Control::close, ActivityLayout::ShelfGrid::deleteBox(itemBox),
                               NodeActionKind::ShelfRemove, true, static_cast<int32_t>(i), tile.id,
                               ControlType::Button);
             }
@@ -685,13 +663,13 @@ inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
     tree.root.liveSetting = (card.card == Card::notice || ActivityLayout::isCompactAiApproval(card))
         ? LiveSetting::Assertive : LiveSetting::Polite;
 
-    // 1. 隐藏微条或隐藏迷你条状态：暴露“展开灵动岛”按钮，保障 24×24 DIP 最小无障碍命中热区
+    // 1. 隐藏微条或隐藏迷你条状态：仅暴露“展开灵动岛”按钮
     if (snap.hiddenStrip || snap.hiddenMini) {
         SemanticNode expand;
         expand.automationId = L"dotisle.action.expand";
         expand.name = L"展开灵动岛";
         expand.controlType = ControlType::Button;
-        expand.bounds = enforceMinScreenTarget(tree.root.bounds, static_cast<double>(snap.dpiScale), 24.0);
+        expand.bounds = tree.root.bounds;
         expand.actionKind = NodeActionKind::ExpandIsland;
         expand.control = Control::surface;
         expand.enabled = true;
@@ -723,11 +701,9 @@ inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
         expand.automationId = L"dotisle.action.expand";
         expand.name = L"展开灵动岛：" + summary;
         expand.controlType = ControlType::Button;
-        expand.bounds = enforceMinScreenTarget(
-            detail::toScreenRectFromCanvas(
-                snap, frameLeftDip, static_cast<double>(snap.framePosYDip),
-                static_cast<double>(snap.frameWidthDip), static_cast<double>(snap.frameHeightDip)),
-            static_cast<double>(snap.dpiScale), 24.0);
+        expand.bounds = detail::toScreenRectFromCanvas(
+            snap, frameLeftDip, static_cast<double>(snap.framePosYDip),
+            static_cast<double>(snap.frameWidthDip), static_cast<double>(snap.frameHeightDip));
         expand.actionKind = NodeActionKind::ExpandIsland;
         expand.control = Control::surface;
         expand.enabled = true;
@@ -741,7 +717,7 @@ inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
         for (std::size_t i = 0; i < snap.stripTiles.size(); ++i) {
             const auto& tile = snap.stripTiles[i];
             if (tile.width <= 0.f) continue;
-            const Box tileBox = enforceMinTargetSize({tile.x, 0.f, tile.width, snap.frameHeightDip});
+            const Box tileBox{tile.x, 0.f, tile.width, snap.frameHeightDip};
             SemanticNode tn;
             tn.automationId = L"dotisle.strip.tile." + (!tile.id.empty() ? tile.id : std::to_wstring(i));
             tn.name = tile.isOverflow
@@ -772,11 +748,10 @@ inline SemanticTree buildSemanticTree(const IslandAccessibilitySnapshot& snap) {
             bn.automationId = std::move(id);
             bn.name = std::move(name);
             bn.controlType = ControlType::Button;
-            const Box hit = enforceMinTargetSize(b);
             bn.bounds = detail::toScreenRectFromCanvas(
-                snap, frameLeftDip + static_cast<double>(hit.left),
-                static_cast<double>(snap.framePosYDip) + static_cast<double>(hit.top),
-                static_cast<double>(hit.width), static_cast<double>(hit.height));
+                snap, frameLeftDip + static_cast<double>(b.left),
+                static_cast<double>(snap.framePosYDip) + static_cast<double>(b.top),
+                static_cast<double>(b.width), static_cast<double>(b.height));
             bn.actionKind = NodeActionKind::Control;
             bn.control = ctrl;
             bn.actionIndex = idx;
@@ -1052,35 +1027,6 @@ private:
     std::wstring focusedId_;
 };
 
-/// 将焦点节点的屏幕坐标换算回渲染器画布 DIP 坐标与圆角半径（供 Renderer::draw 绘制清晰焦点环）。
-struct CanvasFocusVisual {
-    bool visible = false;
-    Box rect{};
-    float radius = 10.f;
-};
-
-inline CanvasFocusVisual computeCanvasFocusRect(const IslandAccessibilitySnapshot& snap,
-                                                const SemanticNode* node) noexcept {
-    CanvasFocusVisual out{};
-    if (!node || node->offscreen || node->bounds.empty()) return out;
-    const double scale = std::max(0.25, static_cast<double>(snap.dpiScale));
-    out.rect.left = static_cast<float>((node->bounds.left - snap.windowScreenLeft) / scale);
-    out.rect.top = static_cast<float>((node->bounds.top - snap.windowScreenTop) / scale);
-    out.rect.width = static_cast<float>(node->bounds.width / scale);
-    out.rect.height = static_cast<float>(node->bounds.height / scale);
-    if (out.rect.width <= 1.f || out.rect.height <= 1.f) return out;
-    const float minSide = std::min(out.rect.width, out.rect.height);
-    if (node->controlType == ControlType::ListItem) {
-        out.radius = std::min(12.f, minSide * 0.45f);
-    } else if (std::fabs(out.rect.width - out.rect.height) <= 2.f) {
-        out.radius = minSide * 0.5f;
-    } else {
-        out.radius = std::min(minSide * 0.5f, 16.f);
-    }
-    out.visible = true;
-    return out;
-}
-
 /// UIA 实时状态播报结果（含去重键与礼貌/紧急级别）。
 struct LiveAnnouncement {
     bool shouldAnnounce = false;
@@ -1148,11 +1094,6 @@ struct AutoDismissPausePolicy {
         return elapsedMs >= durationMs;
     }
 };
-
-/// 遵循减弱动效设置：仅当开启动画且未开启 reducedMotion 时允许持续循环动画。
-inline constexpr bool shouldAnimateContinuousLoop(bool animationEnabled, bool reducedMotion) noexcept {
-    return animationEnabled && !reducedMotion;
-}
 
 /// 7 类 C++23 原生表面统一语义树构建器（纯 C++23，供 Win32 宿主与 Linux/Windows 自动化单测共用）。
 enum class NativeSurfaceKind : uint8_t {
@@ -1245,7 +1186,7 @@ inline SemanticTree buildNativeSurfaceTree(const NativeSurfaceDescriptor& desc) 
         node.name = act.name;
         node.helpText = act.helpText;
         node.controlType = act.controlType;
-        node.bounds = enforceMinScreenTarget(act.bounds, desc.dpiScale, 24.0);
+        node.bounds = act.bounds;
         node.actionKind = act.actionKind;
         node.actionParam = act.actionParam;
         node.enabled = act.enabled;
@@ -1262,7 +1203,7 @@ inline SemanticTree buildNativeSurfaceTree(const NativeSurfaceDescriptor& desc) 
             menuBtn.name = tree.root.name + L" 操作菜单";
             menuBtn.helpText = L"按回车或空格打开小组件右键菜单";
             menuBtn.controlType = ControlType::Button;
-            menuBtn.bounds = enforceMinScreenTarget(desc.windowBounds, desc.dpiScale, 24.0);
+            menuBtn.bounds = desc.windowBounds;
             menuBtn.actionKind = NodeActionKind::OpenContextMenu;
             menuBtn.enabled = true;
             menuBtn.focusable = true;
@@ -1275,7 +1216,7 @@ inline SemanticTree buildNativeSurfaceTree(const NativeSurfaceDescriptor& desc) 
             primaryBtn.name = desc.summary.empty() ? tree.root.name : (tree.root.name + L"：" + desc.summary);
             primaryBtn.helpText = L"按回车或空格激活";
             primaryBtn.controlType = ControlType::Button;
-            primaryBtn.bounds = enforceMinScreenTarget(desc.windowBounds, desc.dpiScale, 24.0);
+            primaryBtn.bounds = desc.windowBounds;
             primaryBtn.actionKind = desc.expanded ? NodeActionKind::CollapseIsland : NodeActionKind::ExpandIsland;
             primaryBtn.enabled = true;
             primaryBtn.focusable = true;
@@ -1287,7 +1228,7 @@ inline SemanticTree buildNativeSurfaceTree(const NativeSurfaceDescriptor& desc) 
             dismissBtn.name = desc.summary.empty() ? L"关闭状态提示" : (desc.summary + L"（按 Esc 关闭）");
             dismissBtn.controlType = ControlType::Button;
             dismissBtn.liveSetting = desc.liveSetting;
-            dismissBtn.bounds = enforceMinScreenTarget(desc.windowBounds, desc.dpiScale, 24.0);
+            dismissBtn.bounds = desc.windowBounds;
             dismissBtn.actionKind = NodeActionKind::DismissSurface;
             dismissBtn.enabled = true;
             dismissBtn.focusable = true;

@@ -67,19 +67,6 @@ struct Frame {
     float pagerDotsAlpha = 0.f;
     bool edgePeekHovered = false;
     Control hover = Control::none, pressed = Control::none;
-    // 无障碍键盘焦点环（画布 DIP 坐标；默认 false，常态零绘制变动）
-    bool hasFocusRect = false;
-    Box focusRect{};
-    float focusRectRadius = 10.f;
-    // Windows 系统高对比度模式与系统颜色方案（默认 false，常态零视觉变动）
-    bool highContrast = false;
-    uint32_t hcWindowBg = 0x000000u;
-    uint32_t hcWindowText = 0xFFFFFFu;
-    uint32_t hcHighlight = 0x1AEBFFu;
-    uint32_t hcHighlightText = 0x000000u;
-    uint32_t hcButtonFace = 0x000000u;
-    uint32_t hcButtonText = 0xFFFFFFu;
-    uint32_t hcDisabledText = 0x3FF23Fu;
 };
 
 struct OffscreenPixelBuffer {

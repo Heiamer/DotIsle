@@ -20,7 +20,6 @@
 #include "session_lifecycle.h"
 #include "render_lifecycle.h"
 #include "accessibility_core.h"
-#include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
 #include <dbt.h>
 #include <filesystem>
@@ -41,17 +40,6 @@ namespace island {
 using Clock = std::chrono::steady_clock;
 static float elapsed(Clock::time_point start) {
     return std::chrono::duration<float>(Clock::now()-start).count();
-}
-
-static void applyHighContrastToFrame(Frame& f, const accessibility::contrast::HighContrastPalette& hc) noexcept {
-    f.highContrast = hc.enabled;
-    f.hcWindowBg = hc.windowBg;
-    f.hcWindowText = hc.windowText;
-    f.hcHighlight = hc.highlight;
-    f.hcHighlightText = hc.highlightText;
-    f.hcButtonFace = hc.buttonFace;
-    f.hcButtonText = hc.buttonText;
-    f.hcDisabledText = hc.disabledText;
 }
 
 static void report(float cpu, float total, unsigned frames, float seconds) {
@@ -133,7 +121,7 @@ struct BottomHint {
     ~BottomHint() { clear(); }
 
     void update(HWND anchor, UINT dpi, const std::shared_ptr<const Activity>& notice, const Renderer& mainRenderer,
-                const accessibility::contrast::HighContrastPalette& hc = {}, bool mainFocused = false) {
+                bool mainFocused = false) {
         auto now = Clock::now();
         const ULONGLONG nowMs = GetTickCount64();
         if (!notice) {
@@ -202,7 +190,6 @@ struct BottomHint {
         hint.width = 240;
         hint.height = 44;
         hint.radius = 22;
-        applyHighContrastToFrame(hint, hc);
         if (!renderer.draw(hint)) return;
         SetWindowPos(window,HWND_TOPMOST,left,upper,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
         displayed = notice;
@@ -804,7 +791,6 @@ struct Host {
     HWND previousForegroundWindow = nullptr;
     accessibility::KeyboardNavigationState keyboardNav;
     std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
-    accessibility::contrast::HighContrastPalette highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
     std::wstring lastLiveAnnouncementKey;
 
     accessibility::IslandAccessibilitySnapshot buildAccessibilitySnapshot() const {
@@ -1665,7 +1651,7 @@ struct Host {
                     const float sx = std::clamp(frame.shelfScrollX, 0.f, maxX);
                     for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
                         auto cb = ActivityLayout::ShelfGrid::cardBox(i, sx);
-                        if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
+                        if (ActivityLayout::ShelfGrid::deleteBox(cb).contains(cardX, cardY)) {
                             pressedShelfDelete = static_cast<int>(i);
                             break;
                         }
@@ -1720,7 +1706,7 @@ struct Host {
                 cardY >= ActivityLayout::ShelfGrid::top && cardY <= ActivityLayout::ShelfGrid::top + ActivityLayout::ShelfGrid::cardH + 6.f) {
                 for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
                     auto cb = ActivityLayout::ShelfGrid::cardBox(i, frame.shelfScrollX);
-                    if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
+                    if (ActivityLayout::ShelfGrid::deleteBox(cb).contains(cardX, cardY)) {
                         nextHoverItem = static_cast<int>(i);
                         nextHoverDel = static_cast<int>(i);
                         break;
@@ -2303,21 +2289,13 @@ struct Host {
             case Renderer::asyncAssetReadyMessage:
                 host->dirty = true;
                 return 0;
-            case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
-                host->highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
-                host->dirty = true;
-                break;
             case WM_DISPLAYCHANGE: case WM_SETTINGCHANGE:
-                host->highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
                 if (message == WM_SETTINGCHANGE && param != 0) {
                     const auto* settingName = reinterpret_cast<const wchar_t*>(param);
                     if (wcscmp(settingName, L"ImmersiveColorSet") == 0) {
                         Renderer::invalidateSystemAccent();
                         host->dirty = true;
                     }
-                }
-                if (message == WM_SETTINGCHANGE && key == SPI_SETHIGHCONTRAST) {
-                    host->dirty = true;
                 }
                 if (message==WM_DISPLAYCHANGE || key==SPI_SETWORKAREA) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -2935,7 +2913,7 @@ struct Host {
             if (!fullscreen::allowQuickOpen({card.enabled, manual, sessionPaused, fsSuppressed})) quick.close();
             if (reset || suspended || !fullscreen::allowOsd({card.enabled, manual, sessionPaused, fsSuppressed, settings.osdEnabled.load()})) bottom.clear();
             else {
-                try { bottom.update(window, dpi, settings.bottom.load(), renderer, highContrastPalette, keyboardFocusWindowActive); }
+                try { bottom.update(window, dpi, settings.bottom.load(), renderer, keyboardFocusWindowActive); }
                 catch (...) { bottom.clear(); }
             }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
@@ -3009,17 +2987,8 @@ struct Host {
                                     tbFrame.width = taskbar.geom.card.width;
                                     tbFrame.height = taskbar.geom.card.height;
                                     tbFrame.radius = std::min(tbFrame.height * 0.5f, card.radius);
-                                    const bool tbContinuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
-                                    tbFrame.age = tbContinuousAnim ? elapsed(activity) : 8.f;
-                                    tbFrame.rippleAge = tbContinuousAnim && card.card == Card::music ? elapsed(track) : 2.f;
-                                    applyHighContrastToFrame(tbFrame, highContrastPalette);
-                                    tbFrame.hasFocusRect = false;
-                                    if (taskbar.keyboardNav.isFocusActive()) {
-                                        const Box& fb = taskbar.expanded ? taskbar.geom.card : taskbar.geom.capsule;
-                                        tbFrame.hasFocusRect = true;
-                                        tbFrame.focusRect = fb;
-                                        tbFrame.focusRectRadius = taskbar.expanded ? tbFrame.radius : (fb.height * 0.5f);
-                                    }
+                                    tbFrame.age = card.animation ? elapsed(activity) : 8.f;
+                                    tbFrame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
                                     if (card.card == Card::notice) {
                                         // 顶部通知由主岛独立显示，任务栏微条显示音乐/常驻兜底
                                         auto fallback = std::make_shared<Activity>(card);
@@ -3287,17 +3256,8 @@ struct Host {
                                     sdFrame.width = sideDock.place.card.width;
                                     sdFrame.height = sideDock.place.card.height;
                                     sdFrame.radius = std::min(sdFrame.height * 0.5f, card.radius);
-                                    const bool sdContinuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
-                                    sdFrame.age = sdContinuousAnim ? elapsed(activity) : 8.f;
-                                    sdFrame.rippleAge = sdContinuousAnim && card.card == Card::music ? elapsed(track) : 2.f;
-                                    applyHighContrastToFrame(sdFrame, highContrastPalette);
-                                    sdFrame.hasFocusRect = false;
-                                    if (sideDock.keyboardNav.isFocusActive()) {
-                                        const Box& fb = sideDock.expanded ? sideDock.place.card : sideDock.place.capsule;
-                                        sdFrame.hasFocusRect = true;
-                                        sdFrame.focusRect = fb;
-                                        sdFrame.focusRectRadius = sideDock.expanded ? sdFrame.radius : (fb.width * 0.5f);
-                                    }
+                                    sdFrame.age = card.animation ? elapsed(activity) : 8.f;
+                                    sdFrame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
                                     if (card.card == Card::notice) {
                                         // 通知弹窗恒定由顶部主岛在屏幕上方独立弹出，侧边保持原本的音乐/常驻展示
                                         auto fallback = std::make_shared<Activity>(card);
@@ -3803,22 +3763,9 @@ struct Host {
                         frame.switchOffset = 0.f;
                     }
                     settings.compactWidth = tier ? compact : frame.width;
-                    const bool continuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
-                    frame.age = continuousAnim ? elapsed(activity) : 8.f;
-                    frame.steadyTime = continuousAnim ? static_cast<float>(nowSec) : 0.f;
-                    frame.rippleAge = continuousAnim && card.card==Card::music ? elapsed(track) : 2.f;
-                    applyHighContrastToFrame(frame, highContrastPalette);
-                    frame.hasFocusRect = false;
-                    if (keyboardNav.isFocusActive()) {
-                        const auto a11ySnap = buildAccessibilitySnapshot();
-                        const auto a11yTree = accessibility::buildSemanticTree(a11ySnap);
-                        if (const auto* focused = keyboardNav.focusedNode(a11yTree)) {
-                            const auto fr = accessibility::computeCanvasFocusRect(a11ySnap, focused);
-                            frame.hasFocusRect = fr.visible;
-                            frame.focusRect = fr.rect;
-                            frame.focusRectRadius = fr.radius;
-                        }
-                    }
+                    frame.age = card.animation ? elapsed(activity) : 8.f;
+                    frame.steadyTime = card.animation ? static_cast<float>(nowSec) : 0.f;
+                    frame.rippleAge = card.animation && card.card==Card::music ? elapsed(track) : 2.f;
                     syncProgress();
                     if (!media && frame.playing && frame.age<8 && frame.pressed!=Control::seek) {
                         frame.progress = std::min(1.f,frame.progress+dt/frame.duration);

@@ -15,7 +15,6 @@
 #include "handles.h"
 #include "utf8_util.h"
 #include "accessibility_core.h"
-#include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
 #ifdef DOTISLE_HAS_SKIA
 #include "skia_widgets.h"
@@ -428,39 +427,6 @@ void extractWeatherCardHints(const WidgetRenderData& d, int& outCode, bool& outD
 
 AppleTokens tokensFor(const WidgetRenderData& d, bool hasBackdropPref = false, bool preferDarkText = false) {
     AppleTokens t;
-    const auto hc = accessibility::contrast::querySystemHighContrastPalette();
-    if (hc.enabled) {
-        t.light = !hc.darkSurface;
-        t.cardAlpha = 1.0f;
-        t.cardBg = hc.windowBg;
-        t.cardBgTop = hc.windowBg;
-        t.cardBgBot = hc.windowBg;
-        t.border = hc.border;
-        t.borderAlpha = 1.0f;
-        t.textPrimary = hc.windowText;
-        t.textSecondary = hc.windowText;
-        t.textSecondaryAlpha = 1.0f;
-        t.textTertiary = hc.disabledText;
-        t.textTertiaryAlpha = 1.0f;
-        t.divider = hc.border;
-        t.dividerAlpha = 1.0f;
-        t.trackBg = hc.windowText;
-        t.trackBgAlpha = 0.55f;
-        t.pillBg = hc.buttonFace;
-        t.pillBgAlpha = 1.0f;
-        t.actionBg = hc.buttonFace;
-        t.actionBgAlpha = 1.0f;
-        t.sliderTrack = hc.border;
-        t.sliderFill = hc.highlight;
-        t.red = hc.highlight;
-        t.blue = hc.highlight;
-        t.green = hc.highlight;
-        t.cyan = hc.highlight;
-        t.pink = hc.highlight;
-        t.orange = hc.highlight;
-        t.purple = hc.highlight;
-        return t;
-    }
     const auto mat = desktop_glass::parseMaterialKind(d.material, d.systemDark);
     t.cardAlpha = std::clamp(d.opacity, 0.05f, 1.0f);
 
@@ -4302,9 +4268,6 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         sk.material = d.material;
         sk.opacity = d.opacity;
         sk.systemDark = d.systemDark;
-        const auto hcPal = accessibility::contrast::querySystemHighContrastPalette();
-        sk.systemHighContrast = hcPal.enabled;
-        sk.highContrastPalette = hcPal;
         sk.glassParams = d.glassParams;
         sk.monet = effectiveMonet;
         sk.backdrop = srcBackdrop;
@@ -5861,14 +5824,6 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCDESTROY:
         if (self && self->uiaHost) self->uiaHost->disconnect();
         return DefWindowProcW(hwnd, msg, wp, lp);
-    case WM_SYSCOLORCHANGE:
-    case WM_THEMECHANGED:
-        if (self) {
-            self->dirty = true;
-            std::lock_guard wlk(g_wakeMutex);
-            if (g_wakeEvent) SetEvent(g_wakeEvent);
-        }
-        return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_CONTEXTMENU:
@@ -6036,7 +5991,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
-        if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA || wp == SPI_SETDESKWALLPAPER || wp == SPI_SETHIGHCONTRAST) {
+        if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA || wp == SPI_SETDESKWALLPAPER) {
             if (msg == WM_DISPLAYCHANGE || wp == SPI_SETDESKWALLPAPER) {
                 g_wallpaperInvalidateSeq.fetch_add(1, std::memory_order_release);
             }
