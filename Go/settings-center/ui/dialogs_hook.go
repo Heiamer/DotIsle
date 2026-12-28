@@ -207,29 +207,39 @@ func (a *App) StartSignature() {
 // toast for four seconds, and handing it back to the default look in that
 // last second showed the black block again.
 func (a *App) toastView(p *Palette) {
-	c := ui.Current()
-	if a.toast != "" {
-		if time.Since(a.toastAt) > 3*time.Second {
-			c.CloseToast(a.toast)
-			a.toast = ""
-		} else {
-			c.Toast(a.toast)
-		}
+	if a.toast == "" {
+		return
+	}
+	if time.Since(a.toastAt) > 3200*time.Millisecond {
+		a.toast = ""
+		return
 	}
 	s := &p.Scheme
-	ui.ToastViewportBase(func(viewport ui.Element) {
-		viewport.Style(style.Bottom(26), style.Align(style.Center), style.Gap(8)).IgnoreInput(true)
-	}, func(parts ui.ToastParts) {
-		box := parts.Root.IgnoreInput(true).Style(
-			style.Padding(10, 16),
-			style.Radius(14),
+	msg := a.toast
+	// 使用窗口底部居中单条浮动胶囊，彻底避免旧 ToastViewport 堆叠并顶出窗口顶部
+	pillW := min(float32(460), max(float32(160), textWidth60(msg, 13)+36))
+	winW := a.shellW60
+	if winW <= 0 {
+		winW = ui.Current().Size().Get().Width
+	}
+	if winW <= 0 {
+		winW = 1080
+	}
+	left := max(float32(16), (winW-pillW)/2)
+	ui.Overlay(func() {
+		ui.Box().Key("dotisle-bottom-toast").IgnoreInput(true).Style(
+			style.Position(style.Absolute),
+			style.Left(left),
+			style.Bottom(24),
+			style.Width(pillW),
+			style.Height(38),
+			style.Radius(19),
 			style.Background(Col(s.Container)),
 			style.BorderWidth(1),
 			style.BorderColor(Col(s.OutlineVariant)),
-			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}),
-		)
-		box.Children(func() {
-			ui.Text(parts.Title).Style(style.Font(UIFont), style.FontSize(13), style.TextColor(Col(s.OnSurface)))
+			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}),
+		).Children(func() {
+			centered60(msg, 12, 0, pillW-24, 38, 13, s.OnSurface, 500).IgnoreInput(true)
 		})
 	})
 }

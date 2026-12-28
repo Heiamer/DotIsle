@@ -70,21 +70,35 @@ var widgetLegacyKindLabels = map[string]string{
 	"weatherForecast": "多维气象预报", "netQuality": "网络延迟监测",
 }
 
-// 精简精选 16 款全明星桌面小组件（效率与日程 6 / 音乐与桌搭 5 / 硬件与性能 5）。
+// 全量 50 款原生 Skia + Yoga 桌面小组件（效率与日程 21 / 音乐与桌搭 13 / 硬件与性能 16）。
 var widgetKindLabels = []widgetLibraryEntry{
+	// 核心精选主力（置顶展示）
 	{"clock", "时钟"}, {"calendar", "日历"}, {"todos", "待办"},
 	{"focus", "专注计时"}, {"weather", "天气"}, {"lunarCalendar", "公农历月历"},
 	{"music", "音乐"}, {"vinylRecord", "黑胶唱片"}, {"moonPhase", "实时月相"},
 	{"photoFrame", "桌面相框"}, {"quote", "杂志日签"},
 	{"system", "系统状态"}, {"aiQuota", "AI 额度监控"}, {"wireless", "无线设备电量"},
 	{"netSpeed", "实时网速"}, {"quickToggle", "极简微件开关"},
+	// 扩展全量 34 款原生 Skia + Yoga 小组件
+	{"analogClock", "模拟表盘"}, {"squareClock", "方形刻度表盘"}, {"glassClock", "透明玻璃时钟"},
+	{"worldClock", "世界时钟"}, {"yearProgress", "年度进度"}, {"uptime", "系统运行时长"},
+	{"note", "便签"}, {"anniversary", "纪念日倒数"}, {"countdown", "事件倒计时"},
+	{"schedule", "日程倒计时"}, {"today", "今日概览"}, {"miniCalendar", "极简周历"},
+	{"pomodoro", "极简番茄钟"}, {"focusStats", "专注统计"}, {"screenTime", "用机时长"},
+	{"activityRings", "效率三环"}, {"habitTracker", "每日习惯打卡"}, {"waterGoal", "饮水打卡"},
+	{"whiteNoise", "白噪音氛围"}, {"daylight", "昼夜日照"}, {"weatherForecast", "多维气象预报"},
+	{"battery", "电量"}, {"storage", "存储空间"}, {"systemPro", "性能探针 Pro"},
+	{"cpuTemp", "硬件温度"}, {"diskSpeed", "磁盘读写"}, {"netQuality", "网络延迟监测"},
+	{"quickDock", "控制矩阵"}, {"shortcuts", "系统快捷"}, {"launcher", "快捷启动"},
+	{"appFolder", "应用文件夹"}, {"volumeSlider", "音量与亮度"},
+	{"clipboard", "剪贴板速览"}, {"dropzone", "文件暂存台"},
 }
 
-// 桌面小组件提供 5 档材质，涵盖流光光学玻璃、莫奈壁纸取色、彩色动态卡与经典纯色哑光。
+// 桌面小组件提供 5 档材质，涵盖晶透玻璃、莫奈毛玻璃、彩色动态卡与纯色极简。
 var widgetMaterials = []struct {
 	key, label, en string
 }{
-	{"liquidGlass", "流光玻璃", "Liquid Glass"},
+	{"liquidGlass", "晶透玻璃", "Crystal Glass"},
 	{"monetFrost", "莫奈毛玻璃", "Monet Frost"},
 	{"colorCard", "彩色动态卡", "Color Card"},
 	{"solidDark", "纯黑曜石", "Solid Dark"},
@@ -117,7 +131,7 @@ func widgetMaterialLabel(key string) string {
 			return m.label
 		}
 	}
-	return "流光玻璃"
+	return "晶透玻璃"
 }
 
 // widgetLibraryValue 读取小组件库的临时选择（存放在仅由组件页使用的 widgetSizes 映射中）。

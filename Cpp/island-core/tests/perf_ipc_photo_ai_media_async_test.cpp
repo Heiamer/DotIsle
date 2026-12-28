@@ -56,14 +56,15 @@ void testPhotoNonBlockingAndCache() {
     // 1. 冷启动非阻塞：后台解码耗时 150ms 时，渲染线程 tryGetOrEnqueue 必须立即返回 Pending（<50ms，绝不阻塞 800ms）
     {
         std::atomic<int> readyNotifies{0};
-        AsyncAssetLoader<PhotoRequestKey, DecodedPhotoFrame, PhotoRequestKeyHash> loader(
+        AsyncAssetLoader<PhotoRequestKey, PhotoFrame, PhotoRequestKeyHash> loader(
             AsyncLoaderConfig{8, 4u * 1024u * 1024u, 8, 16, 5'000ULL},
-            [](const PhotoRequestKey& k) -> std::optional<DecodedPhotoFrame> {
+            [](const PhotoRequestKey& k) -> std::optional<PhotoFrame> {
                 std::this_thread::sleep_for(std::chrono::milliseconds(120));
-                return makePhotoFrame(k.folder + L"/img.png", 1024, 9999, static_cast<std::uint8_t>(k.minuteBucket + 1));
+                return std::make_shared<const DecodedPhotoFrame>(makePhotoFrame(
+                    k.folder + L"/img.png", 1024, 9999, static_cast<std::uint8_t>(k.minuteBucket + 1)));
             },
-            [](const DecodedPhotoFrame& f) { return f.valid(); },
-            [](const DecodedPhotoFrame& f) { return f.byteSize(); },
+            [](const PhotoFrame& f) { return f && f->valid(); },
+            [](const PhotoFrame& f) { return f->byteSize(); },
             [&](const PhotoRequestKey&) { readyNotifies.fetch_add(1, std::memory_order_release); });
 
         PhotoLastGoodFrameCache lastGood(8);
@@ -84,7 +85,7 @@ void testPhotoNonBlockingAndCache() {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         auto r1 = loader.tryGetOrEnqueue(key1, 1'200ULL);
-        check(r1.status == AsyncLookupStatus::Ready && r1.value.has_value() && r1.value->valid(),
+        check(r1.status == AsyncLookupStatus::Ready && r1.value && *r1.value && (*r1.value)->valid(),
               "photo_async: frame becomes Ready asynchronously and triggers wake callback");
         if (r1.value) {
             lastGood.put(key1.folder, *r1.value);
@@ -94,10 +95,28 @@ void testPhotoNonBlockingAndCache() {
         PhotoRequestKey key2{L"/photos/album1", 160, 160, 2};
         auto r2 = loader.tryGetOrEnqueue(key2, 61'000ULL);
         auto fallbackFrame = lastGood.get(key2.folder);
-        check(r2.status == AsyncLookupStatus::Pending && fallbackFrame.has_value() &&
+        check(r2.status == AsyncLookupStatus::Pending && fallbackFrame && r1.value && fallbackFrame == *r1.value &&
                   fallbackFrame->image.pixels[0] == 2u,
               "photo_async: minute rollover preserves lastGood frame smoothly while decoding next");
         loader.shutdown();
+    }
+
+    // Two 64-byte frames fit. A cache hit must protect the most recently displayed album.
+    {
+        PhotoLastGoodFrameCache lastGood(16, 128);
+        const auto add = [&](const std::wstring& folder) {
+            lastGood.put(folder, std::make_shared<const DecodedPhotoFrame>(makePhotoFrame(folder, 1, 1, 1)));
+        };
+        add(L"A");
+        add(L"B");
+        std::weak_ptr<const DecodedPhotoFrame> evicted = lastGood.get(L"B");
+        auto visible = lastGood.get(L"A");
+        add(L"C");
+        check(visible && lastGood.get(L"A") == visible && lastGood.get(L"C") && evicted.expired(),
+              "photo_async: byte budget releases only the least recently used frame");
+        lastGood.clear();
+        check(visible && visible.use_count() == 1 && !lastGood.get(L"A"),
+              "photo_async: clearing the cache keeps an in-progress draw safe");
     }
 
     // 2. PhotoValidationTracker 10s TTL 与 in-flight 去重

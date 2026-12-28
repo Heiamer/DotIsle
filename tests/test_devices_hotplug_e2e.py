@@ -538,7 +538,7 @@ class TestDevicesHotplugE2E(unittest.TestCase):
                 cmd = [
                     cl,
                     "/nologo",
-                    "/std:c++23",
+                    "/std:c++latest",
                     "/utf-8",
                     "/EHsc",
                     "/W4",
@@ -587,7 +587,7 @@ class TestDevicesHotplugE2E(unittest.TestCase):
                 cmd = [
                     cl,
                     "/nologo",
-                    "/std:c++23",
+                    "/std:c++latest",
                     "/utf-8",
                     "/EHsc",
                     "/W4",

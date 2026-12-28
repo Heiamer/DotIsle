@@ -58,6 +58,9 @@ type musicEditor struct {
 	Error           string
 	Pending         bool
 	DragID          int
+	DragActive      bool
+	DragLastX       float32
+	DragLastY       float32
 	DragBefore      string
 	DragX, DragY    float64
 	Tab             int
@@ -213,6 +216,23 @@ func (e *musicEditor) maxElementY(id int) float64 {
 
 func (e *musicEditor) place(id int, x, y float64, width *float64) {
 	e.Applied = false
+	// 首次拖动/调整任意元素时，一次性将当前可见的所有元素坐标快照锁定到 Draft.Elements，
+	// 彻底防止启用自定义布局瞬间其他未拖动元素回退到老垂直堆叠模板导致“一动就变布局”！
+	if len(e.Draft.Elements) == 0 && len(e.Geometry) > 0 {
+		for _, g := range e.Geometry {
+			var wPtr *float64
+			if g.Resizable && g.W >= 24 {
+				v := math.Max(24, math.Min(376, math.Round(g.W)))
+				wPtr = &v
+			}
+			e.Draft.Elements = append(e.Draft.Elements, musicPlacement{
+				Element: g.ID,
+				X:       math.Max(12, math.Min(388, math.Round(g.X))),
+				Y:       math.Max(12, math.Min(e.maxElementY(g.ID), math.Round(g.Y))),
+				Width:   wPtr,
+			})
+		}
+	}
 	x = math.Max(12, math.Min(388, math.Round(x/4)*4))
 	y = math.Max(12, math.Min(e.maxElementY(id), math.Round(y/4)*4))
 	if width != nil {

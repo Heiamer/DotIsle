@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,8 +13,8 @@ namespace island::desktop_glass {
 
 /// 桌面小组件支持的 5 种视觉材质类型。
 enum class WidgetMaterialKind : std::uint8_t {
-    LiquidGlass = 0, ///< 流光玻璃：超椭圆 SDF 斯涅尔折射 + R/G/B 色散 + 清脆切边高光
-    MonetFrost,      ///< 莫奈毛玻璃：壁纸主色自动提取染色 + 细腻磨砂
+    LiquidGlass = 0, ///< 流光玻璃：中心清透，边缘折射并带定向高光
+    MonetFrost,      ///< 莫奈毛玻璃：大半径磨砂，按壁纸主色染色
     ColorCard,       ///< 彩色动态卡：无需捕屏，按组件语义/天气昼夜呈现通透渐变底色
     SolidDark,       ///< 纯黑曜石（经典深色哑光 #1C1C1E）
     SolidLight,      ///< 纯白极简（经典浅色哑光 #FFFFFF）
@@ -477,7 +478,7 @@ inline MonetPalette extractMonetPalette(const BgraImage& img) noexcept {
     return pal;
 }
 
-/// 生成苹果级静谧中性流体壁纸（无刺眼糖果绿，浅色为柔雅银灰冰蓝光影，深色为深空曜石微光）。
+/// 生成纯净无渐变的中性预览画布（浅色为纯净银白，深色为深空炭黑，绝不搞花哨斜向渐变）。
 inline BgraImage makeSyntheticPreviewBackdrop(
     std::uint32_t width,
     std::uint32_t height,
@@ -487,34 +488,16 @@ inline BgraImage makeSyntheticPreviewBackdrop(
     img.height = std::max<std::uint32_t>(1u, height);
     img.pixels.resize(static_cast<std::size_t>(img.width) * img.height * 4u, 255u);
 
-    const float invW = 1.0f / static_cast<float>(std::max<std::uint32_t>(1u, img.width - 1u));
-    const float invH = 1.0f / static_cast<float>(std::max<std::uint32_t>(1u, img.height - 1u));
-
-    for (std::uint32_t y = 0; y < img.height; ++y) {
-        const float v = static_cast<float>(y) * invH;
-        const std::size_t row = static_cast<std::size_t>(y) * img.width * 4u;
-        for (std::uint32_t x = 0; x < img.width; ++x) {
-            const float u = static_cast<float>(x) * invW;
-            const float wave1 = 0.5f + 0.5f * std::sin((u * 1.45f - v * 0.85f + 0.15f) * detail::kPi);
-            const float ribbon = std::exp(-std::pow((u * 0.72f + v * 0.62f - 0.68f) * 5.2f, 2.0f));
-            float r = 0.0f, g = 0.0f, b = 0.0f;
-            if (darkTheme) {
-                // macOS Sequoia 深空午夜蓝灰丝绸光影
-                r = 0.09f + 0.06f * wave1 + 0.07f * ribbon;
-                g = 0.11f + 0.07f * wave1 + 0.09f * ribbon;
-                b = 0.16f + 0.10f * (1.0f - v * 0.4f) + 0.13f * ribbon;
-            } else {
-                // macOS 静谧晨雾银灰微蓝光影（克制高级、绝不发绿发艳）
-                r = 0.78f + 0.08f * wave1 - 0.06f * ribbon;
-                g = 0.82f + 0.07f * wave1 - 0.04f * ribbon;
-                b = 0.88f + 0.06f * (1.0f - v * 0.4f) - 0.02f * ribbon;
-            }
-            const std::size_t idx = row + static_cast<std::size_t>(x) * 4u;
-            img.pixels[idx + 0] = detail::toByte(b);
-            img.pixels[idx + 1] = detail::toByte(g);
-            img.pixels[idx + 2] = detail::toByte(r);
-            img.pixels[idx + 3] = 255u;
-        }
+    const std::uint8_t r = darkTheme ? 28u : 244u;
+    const std::uint8_t g = darkTheme ? 30u : 245u;
+    const std::uint8_t b = darkTheme ? 35u : 247u;
+    const std::size_t count = static_cast<std::size_t>(img.width) * img.height;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t idx = i * 4u;
+        img.pixels[idx + 0] = b;
+        img.pixels[idx + 1] = g;
+        img.pixels[idx + 2] = r;
+        img.pixels[idx + 3] = 255u;
     }
     return img;
 }
@@ -563,318 +546,197 @@ inline DynamicCardPalette computeDynamicCardPalette(
     return {0x1E2C42u, 0x2F4668u, 0x60A5FAu, false};
 }
 
-/// 光学玻璃底板逐像素合成核心（v4 真·物理光学材质引擎）：
-/// - LiquidGlass（流光玻璃）：中心清澈高透（极轻柔抗噪平滑，几乎无白蒙雾，真实透出背后壁纸曲线），
-///   外缘 14–26px 厚玻璃凸透镜倒角带基于超椭圆 SDF（指数 2.5）与斯涅尔定律（IOR 1.45）强烈弯折背景曲线，
-///   叠加丝滑微虹彩色散、内部全反射亮带与双对角（135°/315°）锐利雪白菲涅尔镜面切边。
-/// - MonetFrost（莫奈毛玻璃）：高半径绵密云雾高斯模糊彻底化开背后杂纹 + 鲜明清雅的壁纸莫奈马卡龙主题色染色
-///   + 纯净柔和白描边，与清澈透镜流光玻璃形成第一眼可辨的鲜明材质反差。
+/// 玻璃底板逐像素合成，Skia 与 D2D1 两条渲染路径共用：
+/// - LiquidGlass：中心清透，外缘一圈凸透镜把背后画面向内弯折，带细微色散与定向高光。
+/// - MonetFrost：大半径磨砂，叠加壁纸主色，不折射、不描硬边。
+/// 两者都会按背后画面的明暗分布自动补足面纱，保证前景文字可读。
+/// darkSurface 指定前景取浅色还是深色；不传则按背景亮度自动判断。
 inline GlassBackdropResult synthesizeGlassBackdrop(
     const BgraImage& rawBackdrop,
     WidgetMaterialKind material,
     const GlassParams& rawParams,
     const MonetPalette& monet,
     float cornerRadiusPx,
-    float opacity = 1.0f) {
+    float opacity = 1.0f,
+    float pixelScale = 1.0f,
+    std::optional<bool> darkSurface = std::nullopt) {
     GlassBackdropResult res;
     if (!rawBackdrop.valid()) return res;
 
     GlassParams params = rawParams;
     params.clamp();
+    const bool liquid = material == WidgetMaterialKind::LiquidGlass;
     const float cardOpacity = std::clamp(opacity, 0.05f, 1.0f);
+    const float px1 = std::clamp(pixelScale, 0.5f, 4.0f);
     const std::uint32_t w = rawBackdrop.width;
     const std::uint32_t h = rawBackdrop.height;
-    const float wf = static_cast<float>(w);
-    const float hf = static_cast<float>(h);
-    const float halfW = wf * 0.5f;
-    const float halfH = hf * 0.5f;
-    const float minDim = std::min(wf, hf);
-    const float radius = std::clamp(cornerRadiusPx, 6.0f, minDim * 0.48f);
+    const float halfW = static_cast<float>(w) * 0.5f;
+    const float halfH = static_cast<float>(h) * 0.5f;
+    const float minDim = std::min(static_cast<float>(w), static_cast<float>(h));
+    const float radius = std::clamp(cornerRadiusPx, 4.0f, minDim * 0.5f);
 
-    const bool isLiquid = (material == WidgetMaterialKind::LiquidGlass);
-
-    // 1. 差异化光学模糊管线：
-    //    - LiquidGlass：中心清澈如水晶（仅极轻微丝滑平滑，默认 ~2–4px；用户拉高模糊滑块才变雾），
-    //      折射边缘直接采样极轻度抗锯齿层，让壁纸折线在玻璃边沿呈现肉眼可见的清晰弯曲！
-    //    - MonetFrost：高半径绵密云雾磨砂（默认 ~18–36px），彻底化开一切高频线稿。
-    BgraImage refractSrc;
-    refractSrc.width = w;
-    refractSrc.height = h;
-    BgraImage centerLayer;
-    centerLayer.width = w;
-    centerLayer.height = h;
-
-    std::vector<std::uint8_t> tmp;
-    std::vector<std::uint8_t> bufA;
-    std::vector<std::uint8_t> bufB;
-
-    if (isLiquid) {
-        // 边缘透镜采样层：仅做 1px 极轻抗锯齿平滑，保留清晰壁纸折线以便呈现真实玻璃折射弯曲
-        const int rRef = (minDim >= 260.0f) ? 2 : 1;
-        detail::boxBlurPass(rawBackdrop.pixels, tmp, refractSrc.pixels, w, h, rRef);
-
-        // 流光玻璃中心层：默认（blur=0.55）保持极清澈微柔（~2-5px），不糊成死白毛玻璃
-        const float effBlur = std::max(0.0f, params.blur - 0.25f) / 0.75f;
-        const int rCenter = static_cast<int>(std::lround(effBlur * std::clamp(minDim * 0.036f, 2.0f, 12.0f)));
-        if (rCenter >= 1) {
-            detail::boxBlurPass(refractSrc.pixels, tmp, bufA, w, h, rCenter);
-            detail::boxBlurPass(bufA, tmp, centerLayer.pixels, w, h, std::max(1, rCenter));
+    // 三遍盒式模糊近似高斯
+    BgraImage soft;
+    soft.width = w;
+    soft.height = h;
+    {
+        const float sigma = (liquid ? params.blur * 5.0f : 12.0f + params.blur * 20.0f) * px1;
+        const int r = static_cast<int>(std::lround(sigma));
+        if (r >= 1) {
+            std::vector<std::uint8_t> tmp, a, b;
+            detail::boxBlurPass(rawBackdrop.pixels, tmp, a, w, h, r);
+            detail::boxBlurPass(a, tmp, b, w, h, r);
+            detail::boxBlurPass(b, tmp, soft.pixels, w, h, r);
         } else {
-            centerLayer.pixels = refractSrc.pixels;
+            soft.pixels = rawBackdrop.pixels;
         }
-    } else {
-        // 莫奈毛玻璃：高半径 3 遍大高斯模糊，丝滑均匀如奶冻云雾
-        const float frostBlurWeight = std::max(0.72f, params.blur * 1.25f);
-        const int baseBlur = static_cast<int>(std::lround(frostBlurWeight * std::clamp(minDim * 0.125f, 8.0f, 38.0f)));
-        if (baseBlur > 0) {
-            const int r1 = std::max(2, (baseBlur * 2) / 3);
-            const int r2 = std::max(2, baseBlur);
-            detail::boxBlurPass(rawBackdrop.pixels, tmp, bufA, w, h, r1);
-            detail::boxBlurPass(bufA, tmp, bufB, w, h, r2);
-            detail::boxBlurPass(bufB, tmp, centerLayer.pixels, w, h, r1);
-        } else {
-            centerLayer.pixels = rawBackdrop.pixels;
-        }
-        refractSrc.pixels = centerLayer.pixels;
     }
 
-    // 2. 光照方向与自适应表面色调
+    // 背景亮度分布：取第 8 与第 92 百分位，避免个别亮斑或暗线影响整体判断
+    std::array<std::uint32_t, 64> histogram{};
+    std::uint32_t samples = 0;
+    double lumaSum = 0.0;
+    const std::uint32_t step = std::max<std::uint32_t>(1u, std::min(w, h) / 48u);
+    for (std::uint32_t y = 0; y < h; y += step) {
+        for (std::uint32_t x = 0; x < w; x += step) {
+            const std::uint8_t* s = soft.pixels.data() + (static_cast<std::size_t>(y) * w + x) * 4u;
+            const float l = detail::rgbLuma(s[2] / 255.0f, s[1] / 255.0f, s[0] / 255.0f);
+            ++histogram[static_cast<std::size_t>(std::clamp(l * 63.0f, 0.0f, 63.0f))];
+            lumaSum += l;
+            ++samples;
+        }
+    }
+    const auto percentile = [&](float q) {
+        const auto want = static_cast<std::uint32_t>(q * static_cast<float>(samples));
+        std::uint32_t seen = 0;
+        for (std::size_t i = 0; i < histogram.size(); ++i) {
+            seen += histogram[i];
+            if (seen > want) return static_cast<float>(i) / 63.0f;
+        }
+        return 1.0f;
+    };
+    const float meanLuma = static_cast<float>(lumaSum / std::max(1u, samples));
+    const bool dark = darkSurface.value_or(meanLuma < 0.50f);
+
+    // 面纱颜色与浓度：从用户设定起步，不够可读时再加深
+    float veilR = dark ? 0.07f : 1.0f, veilG = dark ? 0.08f : 1.0f, veilB = dark ? 0.10f : 1.0f;
+    float veil = 0.06f + params.tintStrength * 0.36f;
+    if (!liquid) {
+        detail::unpackRgb(dark ? monet.darkTintRgb : monet.lightTintRgb, veilR, veilG, veilB);
+        if (!dark) {
+            // 提亮染色，让卡片从同色壁纸上浮起来
+            veilR += (1.0f - veilR) * 0.45f;
+            veilG += (1.0f - veilG) * 0.45f;
+            veilB += (1.0f - veilB) * 0.45f;
+        }
+        veil = 0.38f + params.tintStrength * 0.40f;
+    }
+    const float veilLuma = detail::rgbLuma(veilR, veilG, veilB);
+    const float worst = percentile(dark ? 0.92f : 0.08f);
+    const float target = dark ? 0.40f : 0.62f;
+    if (dark ? worst > target : worst < target) {
+        const float need = (target - worst) / (veilLuma - worst);
+        veil = std::max(veil, std::clamp(need, 0.0f, 0.86f));
+    }
+
     const float specRad = params.specularAngle * detail::kPi / 180.0f;
+    // 角度按屏幕坐标理解：135° 为左上方来光
     const float lightX = std::cos(specRad);
-    const float lightY = std::sin(specRad);
+    const float lightY = -std::sin(specRad);
+    const float rim = liquid ? std::clamp(minDim * 0.13f, 9.0f * px1, 20.0f * px1) : 2.0f * px1;
+    const float bend = liquid ? params.refraction * rim * 2.1f : 0.0f;
+    const float split = liquid ? params.dispersion * rim * 0.34f : 0.0f;
+    const float saturation = liquid ? params.saturation : std::min(1.5f, params.saturation * 0.95f);
+    const float boxW = halfW - px1;
+    const float boxH = halfH - px1;
 
-    double bgLumaSum = 0.0;
-    std::uint64_t bgCount = 0;
-    const std::uint32_t lStep = std::max<std::uint32_t>(1u, std::min(w, h) / 24u);
-    for (std::uint32_t y = 0; y < h; y += lStep) {
-        const std::size_t row = static_cast<std::size_t>(y) * w * 4u;
-        for (std::uint32_t x = 0; x < w; x += lStep) {
-            const std::size_t idx = row + static_cast<std::size_t>(x) * 4u;
-            const float b = static_cast<float>(centerLayer.pixels[idx + 0]) / 255.0f;
-            const float g = static_cast<float>(centerLayer.pixels[idx + 1]) / 255.0f;
-            const float r = static_cast<float>(centerLayer.pixels[idx + 2]) / 255.0f;
-            bgLumaSum += detail::rgbLuma(r, g, b);
-            ++bgCount;
-        }
-    }
-    const float bgLuma = bgCount > 0 ? detail::clamp01(static_cast<float>(bgLumaSum / static_cast<double>(bgCount))) : 0.5f;
-    const bool isLightBg = bgLuma >= 0.48f;
-
-    float tintR = 1.0f, tintG = 1.0f, tintB = 1.0f;
-    float tintAlpha = 0.12f;
-    if (!isLiquid) {
-        // 莫奈毛玻璃：清晰柔雅的壁纸主题色云雾染色（浅色马卡龙通透 / 深色绒面深邃）
-        detail::unpackRgb(isLightBg ? monet.lightTintRgb : monet.darkTintRgb, tintR, tintG, tintB);
-        if (isLightBg) {
-            tintAlpha = std::clamp(0.56f + params.tintStrength * 0.24f, 0.48f, 0.80f);
-        } else {
-            tintAlpha = std::clamp(0.46f + params.tintStrength * 0.24f, 0.38f, 0.72f);
-        }
-    } else {
-        // 流光玻璃：极高通透光学水晶膜（绝不糊白！仅 8%–22% 微水光底纱保障文字可读）
-        if (isLightBg) {
-            tintR = 1.00f;
-            tintG = 1.00f;
-            tintB = 1.00f;
-            tintAlpha = std::clamp(0.06f + params.tintStrength * 0.22f, 0.05f, 0.28f);
-        } else {
-            tintR = 0.05f;
-            tintG = 0.07f;
-            tintB = 0.11f;
-            tintAlpha = std::clamp(0.10f + params.tintStrength * 0.22f, 0.08f, 0.34f);
-        }
-    }
-
-    // 3. 逐像素超椭圆 SDF 厚透镜折射 + 边缘全内反射亮环 + 双对角锐利菲涅尔切边
     res.image.width = w;
     res.image.height = h;
-    res.image.pixels.resize(static_cast<std::size_t>(w) * h * 4u, 0u);
-
-    // 流光玻璃厚透镜斜切边宽 14–28px，折弯曲线肉眼清晰可见
-    const float rimBand = isLiquid
-        ? std::clamp(minDim * 0.135f, 12.0f, 28.0f)
-        : std::clamp(minDim * 0.065f, 6.0f, 14.0f);
-    constexpr float kSnellFactor = 1.0f - (1.0f / 1.45f);
-    const float maxRefractPx = isLiquid
-        ? (params.refraction * kSnellFactor * std::clamp(minDim * 0.34f, 24.0f, 68.0f))
-        : 0.0f;
-    // 晶莹克制的边缘棱镜色散（1.0–3.2px，只作用于外缘凸透镜曲率最高处）
-    const float maxDispPx = isLiquid
-        ? (params.dispersion * std::clamp(minDim * 0.015f, 1.0f, 3.4f))
-        : 0.0f;
-
-    double finalLumaSum = 0.0;
-    std::uint64_t finalLumaCount = 0;
-
-    const float boxHalfW = halfW - 1.5f;
-    const float boxHalfH = halfH - 1.5f;
-    const float invW = 1.0f / std::max(1.0f, wf);
-    const float invH = 1.0f / std::max(1.0f, hf);
+    res.image.pixels.assign(static_cast<std::size_t>(w) * h * 4u, 0u);
+    double outLuma = 0.0;
+    std::uint64_t outCount = 0;
 
     for (std::uint32_t y = 0; y < h; ++y) {
-        const float py = (static_cast<float>(y) + 0.5f) - halfH;
-        const float vn = static_cast<float>(y) * invH;
-        const std::size_t row = static_cast<std::size_t>(y) * w * 4u;
+        const float py = static_cast<float>(y) + 0.5f - halfH;
+        const float vertical = static_cast<float>(y) / static_cast<float>(h);
         for (std::uint32_t x = 0; x < w; ++x) {
-            const float px = (static_cast<float>(x) + 0.5f) - halfW;
-            const float d = superellipseSdf(px, py, boxHalfW, boxHalfH, radius);
-            if (d > 1.5f) continue;
-
+            const float px = static_cast<float>(x) + 0.5f - halfW;
+            const float d = superellipseSdf(px, py, boxW, boxH, radius);
             const float coverage = detail::clamp01(0.5f - d);
-            const float alpha = coverage * cardOpacity;
-            if (alpha <= 0.001f) continue;
+            if (coverage <= 0.0f) continue;
 
-            const float depthIn = std::max(0.0f, -d);
-            float r = 0.0f, g = 0.0f, b = 0.0f;
+            const float depth = std::max(0.0f, -d);
+            const std::size_t idx = (static_cast<std::size_t>(y) * w + x) * 4u;
+            float r = soft.pixels[idx + 2] / 255.0f;
+            float g = soft.pixels[idx + 1] / 255.0f;
+            float b = soft.pixels[idx + 0] / 255.0f;
+            float facing = 0.0f;
 
-            const bool inRim = (depthIn < rimBand);
-            float nx = 0.0f, ny = 0.0f;
-            float rimT = 0.0f;
-            float lensSlope = 0.0f;
-            if (inRim) {
-                superellipseNormal(px, py, boxHalfW, boxHalfH, radius, nx, ny);
-                rimT = 1.0f - (depthIn / rimBand); // 0: 内平地, 1: 最外缘
-                // 物理球面/圆角透镜梯度曲线：平缓起步、靠近边缘急速弯折
-                lensSlope = rimT * rimT * (2.2f - 1.2f * rimT);
-            }
-
-            if (isLiquid && inRim && (maxRefractPx > 0.05f || maxDispPx > 0.05f)) {
-                const float dispMag = maxRefractPx * lensSlope;
-                // 沿内法向向内抽取背景（真实厚凸透镜边缘放缩弯曲效果）
-                const float baseU = static_cast<float>(x) - nx * dispMag;
-                const float baseV = static_cast<float>(y) - ny * dispMag;
-
-                float refR = 0.0f, refG = 0.0f, refB = 0.0f;
-                if (maxDispPx > 0.05f) {
-                    const float ca = maxDispPx * rimT * rimT;
-                    float dummy1 = 0.0f, dummy2 = 0.0f;
-                    detail::sampleBilinear(refractSrc, baseU - nx * ca, baseV - ny * ca, refR, dummy1, dummy2);
-                    detail::sampleBilinear(refractSrc, baseU, baseV, dummy1, refG, dummy2);
-                    detail::sampleBilinear(refractSrc, baseU + nx * ca, baseV + ny * ca, dummy1, dummy2, refB);
-                } else {
-                    detail::sampleBilinear(refractSrc, baseU, baseV, refR, refG, refB);
+            if (depth < rim) {
+                float nx = 0.0f, ny = 0.0f;
+                superellipseNormal(px, py, boxW, boxH, radius, nx, ny);
+                facing = nx * lightX + ny * lightY;
+                if (bend > 0.05f || split > 0.05f) {
+                    // 圆弧截面的凸透镜：贴边处斜率最大，向内迅速归零
+                    const float t = 1.0f - depth / rim;
+                    const float slope = 1.0f - std::sqrt(std::max(0.0f, 1.0f - t * t));
+                    const float shift = bend * slope;
+                    const float ca = split * slope;
+                    const float sx = static_cast<float>(x) - nx * shift;
+                    const float sy = static_cast<float>(y) - ny * shift;
+                    float u1 = 0.0f, u2 = 0.0f;
+                    detail::sampleBilinear(soft, sx - nx * ca, sy - ny * ca, r, u1, u2);
+                    detail::sampleBilinear(soft, sx, sy, u1, g, u2);
+                    detail::sampleBilinear(soft, sx + nx * ca, sy + ny * ca, u1, u2, b);
                 }
-
-                float cenR = 0.0f, cenG = 0.0f, cenB = 0.0f;
-                detail::sampleBilinear(centerLayer, baseU, baseV, cenR, cenG, cenB);
-
-                // 越靠近外缘折射清晰度越高，形成晶莹剔透的光学厚倒角带
-                const float lensMix = std::clamp(lensSlope * 0.92f, 0.0f, 0.95f);
-                r = cenR * (1.0f - lensMix) + refR * lensMix;
-                g = cenG * (1.0f - lensMix) + refG * lensMix;
-                b = cenB * (1.0f - lensMix) + refB * lensMix;
-            } else {
-                const std::size_t idx = row + static_cast<std::size_t>(x) * 4u;
-                constexpr float inv = 1.0f / 255.0f;
-                b = centerLayer.pixels[idx + 0] * inv;
-                g = centerLayer.pixels[idx + 1] * inv;
-                r = centerLayer.pixels[idx + 2] * inv;
             }
 
-            // 饱和度增强（流光玻璃略增鲜活水润感，莫奈毛玻璃保持清雅柔和）
             const float luma = detail::rgbLuma(r, g, b);
-            const float satFactor = isLiquid
-                ? std::clamp(params.saturation * (isLightBg ? 1.04f : 1.12f), 0.0f, 2.0f)
-                : std::clamp(params.saturation * 0.94f, 0.0f, 1.65f);
-            r = detail::clamp01(luma + (r - luma) * satFactor);
-            g = detail::clamp01(luma + (g - luma) * satFactor);
-            b = detail::clamp01(luma + (b - luma) * satFactor);
+            r = detail::clamp01(luma + (r - luma) * saturation);
+            g = detail::clamp01(luma + (g - luma) * saturation);
+            b = detail::clamp01(luma + (b - luma) * saturation);
+            r += (veilR - r) * veil;
+            g += (veilG - g) * veil;
+            b += (veilB - b) * veil;
 
-            // 莫奈毛玻璃做柔和 Screen 提亮保洁；流光玻璃保留真实通透对比，仅极轻润色
-            if (!isLiquid && isLightBg) {
-                constexpr float kFrostLift = 0.22f;
-                r = 1.0f - (1.0f - r) * (1.0f - kFrostLift);
-                g = 1.0f - (1.0f - g) * (1.0f - kFrostLift);
-                b = 1.0f - (1.0f - b) * (1.0f - kFrostLift);
-            } else if (isLiquid && isLightBg) {
-                constexpr float kCrystalLift = 0.09f;
-                r = 1.0f - (1.0f - r) * (1.0f - kCrystalLift);
-                g = 1.0f - (1.0f - g) * (1.0f - kCrystalLift);
-                b = 1.0f - (1.0f - b) * (1.0f - kCrystalLift);
+            float white = (1.0f - vertical) * (dark ? 0.025f : 0.05f);
+            if (params.borderEnabled) {
+                // 主光侧与对角的反光侧更亮，侧面只留一线微光
+                const float lit = 0.22f + 0.78f * std::pow(std::abs(facing), 1.6f) * (facing > 0.0f ? 1.0f : 0.72f);
+                const float line = detail::clamp01(1.0f - std::abs(depth - 1.5f * px1) / (1.0f * px1));
+                white += line * lit * (liquid ? (dark ? 0.46f : 0.88f) : (dark ? 0.14f : 0.34f));
+                if (liquid && depth < rim) {
+                    const float t = 1.0f - depth / rim;
+                    white += t * t * t * lit * (dark ? 0.10f : 0.22f);
+                }
             }
+            white = detail::clamp01(white);
+            r += (1.0f - r) * white;
+            g += (1.0f - g) * white;
+            b += (1.0f - b) * white;
 
-            // 光学膜/莫奈色混合
-            r = r * (1.0f - tintAlpha) + tintR * tintAlpha;
-            g = g * (1.0f - tintAlpha) + tintG * tintAlpha;
-            b = b * (1.0f - tintAlpha) + tintB * tintAlpha;
-
-            // 极淡对角线玻璃表面抛光水光（左上向右下柔和倾泻，不糊白、极显通透）
-            const float un = static_cast<float>(x) * invW;
-            const float diagPos = 1.0f - std::clamp(un * 0.55f + vn * 0.75f, 0.0f, 1.0f);
-            const float surfaceSheen = diagPos * diagPos * (isLiquid ? (isLightBg ? 0.11f : 0.07f) : (isLightBg ? 0.08f : 0.05f));
-            r = detail::clamp01(r + (1.0f - r) * surfaceSheen);
-            g = detail::clamp01(g + (1.0f - g) * surfaceSheen);
-            b = detail::clamp01(b + (1.0f - b) * surfaceSheen);
-
-            // 边缘光学全内反射亮环 + 双对角锐利菲涅尔镜面描边
-            if (inRim) {
-                const float ndotl = nx * lightX + ny * lightY;
-                const float primarySpec = std::pow(std::max(0.0f, ndotl), 2.2f);
-                const float oppositeSpec = std::pow(std::max(0.0f, -ndotl), 3.0f) * 0.58f;
-
-                if (isLiquid) {
-                    // 真实厚玻璃倒角亮带（靠近边缘 5px–14px 内部回光）
-                    const float tirGlow = (0.14f + 0.86f * (primarySpec + oppositeSpec)) * (rimT * rimT * rimT) *
-                        (isLightBg ? 0.30f : 0.22f);
-                    r = detail::clamp01(r + (1.0f - r) * tirGlow);
-                    g = detail::clamp01(g + (1.0f - g) * tirGlow);
-                    b = detail::clamp01(b + (1.0f - b) * tirGlow);
-                } else {
-                    const float frostGlow = (primarySpec + oppositeSpec) * (rimT * rimT) * (isLightBg ? 0.12f : 0.08f);
-                    r = detail::clamp01(r + (1.0f - r) * frostGlow);
-                    g = detail::clamp01(g + (1.0f - g) * frostGlow);
-                    b = detail::clamp01(b + (1.0f - b) * frostGlow);
-                }
-
-                if (params.borderEnabled) {
-                    // 1) 最外 0.85px 极纤细清脆界线（白壁纸下也能清晰浮起，绝不发黑发脏）
-                    if (depthIn < 0.85f) {
-                        const float outerLine = detail::clamp01(1.0f - depthIn / 0.85f);
-                        if (isLightBg) {
-                            const float edgeMix = outerLine * (isLiquid ? 0.16f : 0.10f);
-                            r = r * (1.0f - edgeMix) + 0.48f * edgeMix;
-                            g = g * (1.0f - edgeMix) + 0.54f * edgeMix;
-                            b = b * (1.0f - edgeMix) + 0.62f * edgeMix;
-                        } else {
-                            const float edgeMix = outerLine * (isLiquid ? 0.28f : 0.18f);
-                            r = detail::clamp01(r * (1.0f - edgeMix) + 1.0f * edgeMix);
-                            g = detail::clamp01(g * (1.0f - edgeMix) + 1.0f * edgeMix);
-                            b = detail::clamp01(b * (1.0f - edgeMix) + 1.0f * edgeMix);
-                        }
-                    }
-                    // 2) 内侧 0.75px ~ 2.45px 锐利定向雪白菲涅尔高光切边（左上强光 + 右下回光）
-                    if (depthIn >= 0.75f && depthIn <= 2.45f) {
-                        const float innerPeak = 1.0f - std::abs(depthIn - 1.48f) / 0.97f;
-                        if (innerPeak > 0.0f) {
-                            const float dirFactor = isLiquid
-                                ? (0.24f + 0.76f * std::min(1.0f, primarySpec + oppositeSpec))
-                                : (0.42f + 0.58f * std::min(1.0f, primarySpec + oppositeSpec));
-                            const float hiAlpha = dirFactor * innerPeak * (isLiquid ? (isLightBg ? 0.94f : 0.78f) : (isLightBg ? 0.76f : 0.48f));
-                            r = detail::clamp01(r * (1.0f - hiAlpha) + 1.0f * hiAlpha);
-                            g = detail::clamp01(g * (1.0f - hiAlpha) + 1.0f * hiAlpha);
-                            b = detail::clamp01(b * (1.0f - hiAlpha) + 1.0f * hiAlpha);
-                        }
-                    }
-                }
+            if (params.borderEnabled) {
+                // 最外一线压暗，让卡片在浅色壁纸上仍有明确轮廓
+                const float outer = detail::clamp01(1.0f - depth / (0.9f * px1)) * (liquid ? (dark ? 0.34f : 0.26f) : 0.10f);
+                r *= 1.0f - outer;
+                g *= 1.0f - outer;
+                b *= 1.0f - outer;
             }
 
             if ((x & 3u) == 0u && (y & 3u) == 0u) {
-                finalLumaSum += detail::rgbLuma(r, g, b);
-                ++finalLumaCount;
+                outLuma += detail::rgbLuma(r, g, b);
+                ++outCount;
             }
-
-            const std::size_t outIdx = row + static_cast<std::size_t>(x) * 4u;
-            res.image.pixels[outIdx + 0] = detail::toByte(b * alpha);
-            res.image.pixels[outIdx + 1] = detail::toByte(g * alpha);
-            res.image.pixels[outIdx + 2] = detail::toByte(r * alpha);
-            res.image.pixels[outIdx + 3] = detail::toByte(alpha);
+            const float alpha = coverage * cardOpacity;
+            res.image.pixels[idx + 0] = detail::toByte(b * alpha);
+            res.image.pixels[idx + 1] = detail::toByte(g * alpha);
+            res.image.pixels[idx + 2] = detail::toByte(r * alpha);
+            res.image.pixels[idx + 3] = detail::toByte(alpha);
         }
     }
 
-    res.averageLuma = finalLumaCount > 0
-        ? detail::clamp01(static_cast<float>(finalLumaSum / static_cast<double>(finalLumaCount)))
-        : bgLuma;
-    res.preferDarkText = res.averageLuma >= 0.50f;
+    res.averageLuma = outCount > 0 ? static_cast<float>(outLuma / static_cast<double>(outCount)) : meanLuma;
+    res.preferDarkText = !dark;
     return res;
 }
 

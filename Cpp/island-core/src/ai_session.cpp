@@ -422,7 +422,7 @@ std::string describeToolActivityFromNode(std::string_view toolName, const JsonNo
 
     if (lower == "bash" || lower == "powershell" || lower == "shell" ||
         lower == "exec_command" || lower == "run_command" || lower == "run_shell_command") {
-        std::string cmd = pickStr({"command", "cmd", "commandline", "CommandLine"});
+        std::string cmd = pickStr({"command", "cmd", "commandline", "CommandLine", "toolSummary"});
         if (cmd.empty() && !rawFallback.empty()) cmd = std::string(rawFallback);
         const std::string brief = compactOneLine(cmd, 38);
         return brief.empty() ? "运行命令" : ("运行 " + brief);
@@ -548,6 +548,88 @@ bool parseSessionObject(const JsonNode& obj, ParsedState& out) {
         }
     }
 
+    // 提取干净的用户指令首行摘要（过滤 <USER_REQUEST> / <CONTEXT_SUMMARY> 等包装标签）
+    auto extractUserPromptSummary = [](std::string_view raw) -> std::string {
+        std::string cleaned;
+        cleaned.reserve(std::min<size_t>(raw.size(), 256));
+        bool inTag = false;
+        for (size_t i = 0; i < raw.size() && cleaned.size() < 160; ++i) {
+            const char c = raw[i];
+            if (c == '<') { inTag = true; continue; }
+            if (c == '>') { inTag = false; continue; }
+            if (inTag) continue;
+            if (c == '\r' || c == '\n') {
+                if (!cleaned.empty()) break;
+                continue;
+            }
+            if ((c == ' ' || c == '\t') && cleaned.empty()) continue;
+            cleaned.push_back(c);
+        }
+        return compactOneLine(cleaned, 44);
+    };
+
+    // Antigravity transcript.jsonl 专用精准状态机（step_index + type: PLANNER_RESPONSE / GENERIC / USER_INPUT）：
+    // - PLANNER_RESPONSE 含非空 tool_calls => 模型正在发起工具调用（ToolUse，解析真实工具名与目标）；
+    // - PLANNER_RESPONSE 无 tool_calls 且 status == DONE/COMPLETED/CANCELLED/ERROR => 本轮最终回复已送达用户、Agent 已空闲停下（terminal = true），绝不滞留假“思考中”！
+    // - USER_INPUT => 用户刚发出新指令，模型开始处理（Thinking，"开始处理指令 <摘要>"）；
+    // - GENERIC => 工具执行中或刚落盘返回结果等待模型下一步推理。
+    if (obj.get("step_index") != nullptr) {
+        const std::string stype = toLowerAscii(obj.str("type").value_or(""));
+        const std::string src = toLowerAscii(obj.str("source").value_or(""));
+        const std::string st = toLowerAscii(obj.str("status").value_or(""));
+        out.recognized = true;
+        if (stype == "planner_response") {
+            const auto* toolCalls = obj.get("tool_calls");
+            if (toolCalls && toolCalls->type == JsonNode::Type::Array && !toolCalls->arrVal.empty()) {
+                out.terminal = false;
+                out.status = SessionStatus::ToolUse;
+                const auto& lastCall = toolCalls->arrVal.back();
+                if (lastCall.type == JsonNode::Type::Object) {
+                    const std::string tname = lastCall.str("name").value_or("");
+                    const auto* argsNode = lastCall.get("args");
+                    out.currentTool = describeToolActivityFromNode(tname, argsNode);
+                }
+                if (out.currentTool.empty()) out.currentTool = "执行工具步骤";
+                return true;
+            }
+            if (st == "done" || st == "completed" || st == "cancelled" || st == "canceled" || st == "error" || st == "failed") {
+                // 没有 tool_calls 且已 DONE：本轮已回复完毕进入空闲，立刻下岛不挂假转圈
+                out.terminal = true;
+                return true;
+            }
+            out.terminal = false;
+            out.status = SessionStatus::Thinking;
+            out.currentTool = "正在思考规划";
+            return true;
+        }
+        if (src == "user" || stype == "user_input") {
+            out.terminal = false;
+            out.status = SessionStatus::Thinking;
+            const std::string brief = obj.str("content") ? extractUserPromptSummary(*obj.str("content")) : std::string{};
+            out.currentTool = brief.empty() ? "开始处理指令" : ("开始处理指令 " + brief);
+            return true;
+        }
+        if (stype == "generic") {
+            out.terminal = false;
+            if (st == "running" || st == "pending" || st == "in_progress") {
+                out.status = SessionStatus::ToolUse;
+                out.currentTool = "运行工具步骤";
+            } else {
+                out.status = SessionStatus::Thinking;
+                out.currentTool = "分析执行结果";
+            }
+            return true;
+        }
+        if (st == "done" || st == "completed" || st == "error" || st == "failed") {
+            out.terminal = true;
+            return true;
+        }
+        out.terminal = false;
+        out.status = SessionStatus::Running;
+        out.currentTool = "会话活跃中";
+        return true;
+    }
+
     // Codex rollout-*.jsonl 专用事件语义解析（event_msg / response_item）
     if (auto topType = obj.str("type"); topType && (*topType == "event_msg" || *topType == "response_item")) {
         if (const auto* payload = obj.get("payload"); payload && payload->type == JsonNode::Type::Object) {
@@ -556,6 +638,9 @@ bool parseSessionObject(const JsonNode& obj, ParsedState& out) {
                 out.recognized = true;
                 out.terminal = false;
                 out.status = SessionStatus::Thinking;
+                std::string rawMsg = payload->str("message").value_or(payload->str("text").value_or(""));
+                const std::string brief = extractUserPromptSummary(rawMsg);
+                out.currentTool = brief.empty() ? "开始处理指令" : ("开始处理指令 " + brief);
                 return true;
             }
             if (ptype == "task_complete" || ptype == "turn_complete" || ptype == "agent_message") {
@@ -882,6 +967,24 @@ void collectCandidateFiles(const std::filesystem::path& root,
     } else if (agent == AgentKind::Gemini) {
         scanDir(root / "tmp", 3);
         scanDir(root / "sessions", 2);
+    } else if (agent == AgentKind::Antigravity) {
+        // 扫描 %USERPROFILE%\.gemini\antigravity\brain\<conversation-uuid>\.system_generated\logs\transcript.jsonl
+        const auto brainDir = root / "antigravity" / "brain";
+        if (watchedDirs) IncrementalDirScanner::recordWatchedDir(*watchedDirs, brainDir);
+        if (std::filesystem::is_directory(brainDir, ec)) {
+            for (auto it = std::filesystem::directory_iterator(brainDir, std::filesystem::directory_options::skip_permission_denied, ec);
+                 !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                if (!it->is_directory(ec)) continue;
+                const auto dirName = toLowerAscii(it->path().filename().string());
+                if (dirName == "tempmediastorage" || dirName.empty()) continue;
+                const auto logFile = it->path() / ".system_generated" / "logs" / "transcript.jsonl";
+                if (watchedDirs) IncrementalDirScanner::recordWatchedDir(*watchedDirs, logFile.parent_path());
+                if (std::filesystem::is_regular_file(logFile, ec)) {
+                    auto wt = std::filesystem::last_write_time(logFile, ec);
+                    if (!ec) found.emplace_back(wt, logFile);
+                }
+            }
+        }
     }
 
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -1406,7 +1509,9 @@ void AiSessionTracker::setConfig(const Config& cfg) {
             auto agentAllowed = [&](AgentKind kind) {
                 return (kind == AgentKind::Claude && config_.claude) ||
                        (kind == AgentKind::Codex && config_.codex) ||
-                       (kind == AgentKind::Gemini && config_.gemini);
+                       (kind == AgentKind::Gemini && config_.gemini) ||
+                       (kind == AgentKind::Antigravity && config_.antigravity) ||
+                       (kind == AgentKind::Cursor && config_.cursor);
             };
             std::erase_if(sessions_, [&](const AiSession& s) { return !agentAllowed(s.agent); });
             for (auto it = hookSessions_.begin(); it != hookSessions_.end();) {
@@ -1572,6 +1677,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
         {AgentKind::Claude, cfgSnapshot.claude, pathsSnapshot.claudeRoot},
         {AgentKind::Codex, cfgSnapshot.codex, pathsSnapshot.codexRoot},
         {AgentKind::Gemini, cfgSnapshot.gemini, pathsSnapshot.geminiRoot},
+        {AgentKind::Antigravity, cfgSnapshot.antigravity, pathsSnapshot.geminiRoot},
     };
 
     std::vector<AiSession> nextSessions;
@@ -1583,6 +1689,11 @@ bool AiSessionTracker::poll(int64_t nowSec) {
             return std::nullopt;
         }
         std::string sid = sanitizeSessionId(parsedOpt->sessionId);
+        if (sid.empty() && kind == AgentKind::Antigravity) {
+            // brain/<conversation-uuid>/.system_generated/logs/transcript.jsonl -> 取 UUID 目录名作为唯一会话 ID
+            auto convDir = file.parent_path().parent_path().parent_path();
+            sid = sanitizeSessionId(convDir.filename().string());
+        }
         if (sid.empty()) sid = sanitizeSessionId(file.stem().string());
         if (sid.empty()) return std::nullopt;
 
@@ -1703,11 +1814,16 @@ bool AiSessionTracker::poll(int64_t nowSec) {
                 }
 
                 if (!cachedTemplate) continue;
-                const int64_t effectiveStaleThreshold =
+                // Antigravity transcript 文件会话采用更紧凑的活跃窗口（默认最多 120s 无新事件即自然下岛），防止中断后残留假“思考中”
+                int64_t effectiveStaleThreshold =
                     (cfgSnapshot.staleThresholdSec != hooks::kDefaultStaleThresholdSec)
                         ? cfgSnapshot.staleThresholdSec
                         : cfgSnapshot.activeWindowSec;
-                const int64_t effectiveRetention = std::max<int64_t>(effectiveStaleThreshold, cfgSnapshot.staleRetentionSec);
+                int64_t effectiveRetention = std::max<int64_t>(effectiveStaleThreshold, cfgSnapshot.staleRetentionSec);
+                if (target.kind == AgentKind::Antigravity && cachedTemplate->status != SessionStatus::WaitingApproval) {
+                    effectiveStaleThreshold = std::min<int64_t>(effectiveStaleThreshold, 120);
+                    effectiveRetention = std::min<int64_t>(effectiveRetention, 120);
+                }
                 const auto freshness = hooks::evaluateRunningFreshness(
                     cachedTemplate->lastActivitySec, nowSec,
                     effectiveStaleThreshold, effectiveRetention);
@@ -2223,7 +2339,9 @@ std::optional<std::string> AiSessionTracker::ingestHookPayload(std::string_view 
         const bool agentEnabled =
             (ev.agent == AgentKind::Claude && config_.claude) ||
             (ev.agent == AgentKind::Codex && config_.codex) ||
-            (ev.agent == AgentKind::Gemini && config_.gemini);
+            (ev.agent == AgentKind::Gemini && config_.gemini) ||
+            (ev.agent == AgentKind::Antigravity && config_.antigravity) ||
+            (ev.agent == AgentKind::Cursor && config_.cursor);
         if (!agentEnabled) {
             return std::nullopt;
         }

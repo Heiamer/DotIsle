@@ -11,35 +11,12 @@ import (
 	"strings"
 
 	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 )
 
 func (a *App) quotaState60() (map[string]any, map[string]any) {
 	state, _ := a.State["aiQuota"].(map[string]any)
 	settings, _ := state["settings"].(map[string]any)
 	return state, settings
-}
-
-// quotaHeader60 保持空置，将搜索框与“添加来源”按钮下沉至工具栏行以避开窗口三键。
-func (a *App) quotaHeader60(t *tokens60, right float32) {
-	state, _ := a.quotaState60()
-	const addW, searchW = 104, 214
-	sy := float32(18)
-	sx := right - addW - 12 - searchW
-	ui.Box().Style(s.Position(s.Absolute), s.Left(sx), s.Top(sy), s.Width(searchW), s.Height(34), s.Radius(17), s.Background(Col(t.surface)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).
-		Children(func() {
-			icon60("search", 13, 9.5, 15, t.muted)
-			placeholder := fmt.Sprintf("搜索 %d 个来源…", len(quotaList60(state, "catalog")))
-			searchSig := ui.NewSignal(a.quotaSearch60)
-			ui.Effect(func() { a.quotaSearch60 = searchSig.Get() })
-			ui.TextInputBase(searchSig).
-				Placeholder(placeholder).Style(s.Position(s.Absolute), s.Left(34), s.Top(8), s.Width(searchW-46), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(12), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
-				Label("搜索 AI 额度来源")
-		})
-	Button60(t, "添加来源", right-addW, sy, addW, 34, "添加来源", "add", 0, true, func() {
-		a.quotaSources.open = true
-		a.Refresh()
-	})
 }
 
 func (a *App) quotaAgents60(t *tokens60, x, y, w float32, state, settings map[string]any, readings []map[string]any) {

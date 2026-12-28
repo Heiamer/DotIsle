@@ -31,7 +31,10 @@ func TestIslandGroupsSearchAndStrip60(t *testing.T) {
 					enabled = payload["value"].(map[string]any)["enabled"]
 				}
 			}
-			islandClick60(t, tt, "灵动岛：位置、外观、交互与预览")
+			if err := tt.Click("灵动岛"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
 			islandClick60(t, tt, "模块")
 			tt.Frame()
 			if !tt.HasText("屏幕小条") || !tt.HasText("上岛模块与顺序") {
@@ -88,12 +91,15 @@ func TestIslandGroupsAdvancedTargets60(t *testing.T) {
 	// Install the existing native layout fixture, then navigate from the shell.
 	editorFixture(t)
 	a, tt := navigationTester60(t)
-	islandClick60(t, tt, "灵动岛：位置、外观、交互与预览")
+	if err := tt.Click("灵动岛"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	recordUIFixFrame(t, "basic", tt)
 	if tt.HasText("多屏与交互") || tt.HasText("纯净听歌党") || !tt.HasText("顶部悬空距") {
 		t.Fatal(tt.Texts())
 	}
-	islandClick60(t, tt, "高级")
+	islandClick60(t, tt, "高级设置")
 	for _, tc := range []struct {
 		label, marker string
 		base, sub     int
@@ -120,7 +126,10 @@ func TestIslandGroupsAdvancedTargets60(t *testing.T) {
 func TestIslandGroupsQuickConfig60(t *testing.T) {
 	a, tt := navigationTester60(t)
 	sent, _ := recordIslandWrites60(a)
-	islandClick60(t, tt, "灵动岛：位置、外观、交互与预览")
+	if err := tt.Click("灵动岛"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	islandClick60(t, tt, "快速配置")
 	recordUIFixFrame(t, "quick-config", tt)
 	if len(sent) != 0 || !tt.HasText("点击后立即生效。三套配置都会开启全屏自动隐藏。") {
@@ -182,7 +191,7 @@ func TestIslandGroupsNarrow60(t *testing.T) {
 		}
 		lastBottom = b.Y + b.H
 	}
-	islandClick60(t, tt, "高级")
+	islandClick60(t, tt, "高级设置")
 	islandClick60(t, tt, "光效与动效")
 	if !tt.HasText("音乐光晕") {
 		t.Fatal(tt.Texts())

@@ -109,6 +109,8 @@ struct Config {
     bool claude = true;
     bool codex = true;
     bool gemini = true;
+    bool antigravity = false;
+    bool cursor = false;
     int64_t activeWindowSec = 600;
     int64_t staleThresholdSec = 600;
     int64_t staleRetentionSec = 1800;

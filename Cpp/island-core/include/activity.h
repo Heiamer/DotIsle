@@ -57,9 +57,15 @@ struct ShelfTile {
     bool isDirectory = false, missing = false;
     bool operator==(const ShelfTile&) const = default;
 };
+struct QuotaMetric {
+    std::wstring label, value, resetText;
+    float remaining = -1.f;
+    bool operator==(const QuotaMetric&) const = default;
+};
 struct QuotaRow {
-    std::wstring provider, name, status, detail;
+    std::wstring provider, name, plan, status, detail;
     float hourPct = -1.f, weekPct = -1.f, percent = -1.f;
+    std::vector<QuotaMetric> metrics;
     bool operator==(const QuotaRow&) const = default;
 };
 struct NoLyricDisplayConfig {
@@ -104,15 +110,15 @@ struct Activity {
     ProgressStyle style;
     std::wstring transport = L"Layered";
     std::wstring musicLayout = L"Console";
-    std::wstring classicMaterial = L"SmokedCrystal";
-    std::wstring islandMaterial = L"SmokedCrystal";
-    std::wstring miniMaterial = L"SmokedCrystal";
-    std::wstring popupMaterial = L"SmokedCrystal";
+    std::wstring classicMaterial = L"LightField";
+    std::wstring islandMaterial = L"LightField";
+    std::wstring miniMaterial = L"LightField";
+    std::wstring popupMaterial = L"LightField";
     std::wstring colorSource = L"Content";
     float acrylicCardFrost = 40.f, acrylicCardOpacity = 60.f;
     float acrylicCapsuleFrost = 40.f, acrylicCapsuleOpacity = 0.f;
     unsigned seedColor = 0xa9e6cd;
-    bool coverBackground = false, expandedMonet = true, lyricColorFromCover = true, expandedCoverOverlay = false;
+    bool coverBackground = false, expandedMonet = true, lyricColorFromCover = false, expandedCoverOverlay = false;
     bool musicGlow = false, timerGlow = false, updateGlow = false;
     std::wstring musicGlowMode = L"Breath";
     std::wstring display;
@@ -155,7 +161,7 @@ struct Activity {
     };
     std::vector<QuotaGauge> residentGauges;
     std::wstring residentQuotaProvider;
-    int residentWeatherTemp = -999, residentQuotaPct = -1;
+    int residentWeatherTemp = -999, residentWeatherCode = -1, residentQuotaPct = -1;
     bool residentBatteryCharging = false;
     persistent::Config persistent = persistent::Config::defaults();
     bool satelliteEnabled = true;
@@ -180,11 +186,12 @@ struct Activity {
     std::wstring hiddenDisplay = L"Strip";
     bool autoCompact = true;
     float compactWidth = 260, maxCompact = 420;
-    unsigned lyricColor = 0xddf6ff;
+    unsigned lyricColor = 0xffffff;
     unsigned expandedTextColor = 0xffffff;
     unsigned expandedComponentColor = 0xa9e6cd;
     float fontSize = 14;
     float opacity = 1, center = 0.5f, radius = 30, gap = 3, capsuleRadius = 21;
+    int componentIndex = 0, componentCount = 0;
     bool hasSatellite() const { return satelliteEnabled && !mini && !secondary.empty(); }
     bool operator==(const Activity&) const = default;
 };

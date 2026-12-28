@@ -2,7 +2,10 @@
 
 package island
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 func TestPumpControlStateTransitionsAndNilSafety(t *testing.T) {
 	var nilCtrl *PumpControl
@@ -34,4 +37,34 @@ func TestPumpControlStateTransitionsAndNilSafety(t *testing.T) {
 	}
 	ctrl.Close()
 	ctrl.Close() // idempotent
+}
+
+func TestPumpCloseWhileSignalling(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		ctrl := NewPumpControl(false)
+		if ctrl.wakeHandle() == 0 {
+			t.Fatal("failed to create wake event")
+		}
+		var signals sync.WaitGroup
+		signals.Go(func() {
+			for j := 0; j < 32; j++ {
+				ctrl.SetWindowVisible(j%2 == 0)
+				ctrl.SetHasSubscribers(j%2 != 0)
+				ctrl.Wake()
+			}
+		})
+		ctrl.Close()
+		signals.Wait()
+		if ctrl.wakeEvent != 0 {
+			t.Fatal("closed pump retained its wake event")
+		}
+		select {
+		case _, ok := <-RunWithControl("", ctrl):
+			if ok {
+				t.Fatal("closed pump produced a snapshot")
+			}
+		default:
+			t.Fatal("closed pump accepted a new worker")
+		}
+	}
 }

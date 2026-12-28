@@ -53,7 +53,7 @@ func TestMailWorkbenchFiltersAndInlinePreview(t *testing.T) {
 	}), 980, 720)
 	tt.Frame()
 
-	for _, want := range []string{"智能邮箱助手", "收件箱", "新邮件上岛", "验证码上岛", "网页邮箱"} {
+	for _, want := range []string{"智能邮箱助手", "收件箱", "新邮件上岛", "验证码上岛", "网页版", "写邮件"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected text %q in mail workbench: %v", want, tt.Texts())
 		}
@@ -75,7 +75,7 @@ func TestMailWorkbenchFiltersAndInlinePreview(t *testing.T) {
 	a.Refresh()
 	tt.Frame()
 
-	for _, want := range []string{"标为已读", "加星标", "654321"} {
+	for _, want := range []string{"回复", "已读", "星标", "删除", "654321"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected inline preview text %q: %v", want, tt.Texts())
 		}

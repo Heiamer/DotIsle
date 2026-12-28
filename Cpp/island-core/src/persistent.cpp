@@ -110,22 +110,14 @@ void Config::clamp() {
 
 float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle style) {
     const bool inl = (style == StripStyle::Inline);
-    if (id == L"clock") {
-        if (inl) return clockFmt == ClockFormat::Hm24 ? 62.f : 98.f;
-        return clockFmt == ClockFormat::Hm24 ? 68.f : 96.f;
-    }
-    if (id == L"weather") return inl ? 46.f : 58.f;
-    if (id == L"battery") return inl ? 56.f : 52.f;
-    if (id == L"ai_quota") return inl ? 54.f : 60.f;
-    if (id == L"todo") return 58.f;
-    if (id == L"system_load") return 86.f;
-    if (id == L"cpu") return inl ? 74.f : 68.f;
-    if (id == L"gpu") return inl ? 74.f : 68.f;
-    if (id == L"memory") return inl ? 76.f : 70.f;
-    if (id == L"network") return inl ? 88.f : 84.f;
-    if (id == L"disk") return inl ? 88.f : 86.f;
-    if (id == L"devices") return inl ? 48.f : 52.f;
-    return 58.f;
+    // 每格单行：图标 + 数值，按该项最长读数定宽，数值跳动时不移位
+    if (id == L"clock") return clockFmt == ClockFormat::Hm24 ? (inl ? 44.f : 50.f) : (inl ? 74.f : 84.f);
+    if (id == L"weather") return inl ? 50.f : 56.f;
+    if (id == L"todo") return inl ? 36.f : 42.f;
+    if (id == L"battery") return inl ? 62.f : 70.f;
+    if (id == L"network") return inl ? 112.f : 122.f;
+    if (id == L"disk") return inl ? 122.f : 132.f;
+    return inl ? 54.f : 62.f;
 }
 
 std::wstring fmtBytesRate(double kbps, bool compact) {

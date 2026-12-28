@@ -341,6 +341,12 @@ func (a *App) quotaSourcesDialog() {
 	catalog, _ := state["catalog"].([]any)
 	profiles, _ := state["profiles"].([]any)
 	open := true
+	dismiss := func() {
+		if !v.busy {
+			*v = quotaSourcePanel{}
+			a.requestRebuild()
+		}
+	}
 	const w float32 = 660
 	h := float32(514)
 	selectedCap := v.resolvedCap(state)
@@ -350,7 +356,7 @@ func (a *App) quotaSourcesDialog() {
 		h = 402
 	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .42)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -359,7 +365,7 @@ func (a *App) quotaSourcesDialog() {
 		overlayStyle(&panel, p)
 		panel.Children(func() {
 			Label("AI 额度来源", 24, 22, 21, s.OnSurface, true, w-110)
-			IconButton(p, "关闭额度来源", w-67, 14, 44, 44, "close", false, !v.busy, func() { open = false })
+			IconButton(p, "关闭额度来源", w-67, 14, 44, 44, "close", false, !v.busy, dismiss)
 			if v.editingTrigger != "" {
 				Button(p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, true, func() {
 					v.editingTrigger, v.trigger = "", ""

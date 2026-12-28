@@ -10,7 +10,7 @@
 
 namespace island {
 
-/// 灵动岛物理液态玻璃着色器常量缓冲（严格 80 字节、16 字节对齐，独立于 crystal.hlsl）
+/// 灵动岛双模光学玻璃着色器常量缓冲（严格 80 字节、16 字节对齐，独立于 crystal.hlsl）
 struct IslandLiquidGlassParams {
     float left = 0.f;
     float top = 0.f;
@@ -19,28 +19,30 @@ struct IslandLiquidGlassParams {
 
     float radius = 21.f;
     float scale = 1.f;
-    float rimWidth = 14.f;
-    float refractionThickness = 8.f;
+    float rimWidth = 18.f;
+    float refractionThickness = 14.f;
 
-    float ior = 1.50f;
-    float slopeFactor = 1.60f;
-    float saturation = 1.22f;
-    float dispersion = 0.45f;
+    float ior = 1.45f;
+    float slopeFactor = 1.0f;
+    float saturation = 1.20f;
+    float dispersion = 0.08f;
 
     float tintR = 0.06f;
     float tintG = 0.07f;
     float tintB = 0.09f;
-    float veilCenterAlpha = 0.54f;
+    float veilCenterAlpha = 0.28f;
 
-    float veilEdgeAlpha = 0.16f;
-    float specularBoost = 1.0f;
-    float shadowStrength = 0.18f;
-    float hairAlpha = 0.26f;
+    float veilEdgeAlpha = 0.46f;
+    float specularBoost = 0.85f;
+    float shadowStrength = 0.16f;
+    float hairAlpha = 0.24f;
 };
 
 static_assert(sizeof(IslandLiquidGlassParams) == 80, "IslandLiquidGlassParams must be 16-byte aligned (80 bytes)");
 
-/// 根据灵动岛几何、展开态与莫奈主题色生成物理液态玻璃参数（跨平台纯函数，便于单测）
+/// 根据灵动岛几何、展开态、莫奈主题色与玻璃模式生成着色器参数（跨平台纯函数，便于单测）
+/// refractiveLiquid = false -> 纯净均匀高斯磨砂玻璃（LightField）
+/// refractiveLiquid = true  -> 超椭圆斯涅尔折射液态玻璃（LiquidGlass）
 inline IslandLiquidGlassParams makeIslandLiquidGlassParams(
     float rectLeft,
     float rectTop,
@@ -51,7 +53,8 @@ inline IslandLiquidGlassParams makeIslandLiquidGlassParams(
     bool isExpanded,
     bool hasLiveHostBackdrop,
     unsigned accentRgb,
-    bool useMonet) noexcept {
+    bool useMonet,
+    bool refractiveLiquid = false) noexcept {
     IslandLiquidGlassParams p{};
     p.left = rectLeft;
     p.top = rectTop;
@@ -61,41 +64,57 @@ inline IslandLiquidGlassParams makeIslandLiquidGlassParams(
     p.radius = std::clamp(cornerRadius, 0.f, minSide * 0.5f);
     p.scale = std::clamp(dpiScale, 0.5f, 4.f);
 
-    // 严格克制的磨砂玻璃参数：展开面板 12 DIP 边沿 / maxShift 6 DIP；收起胶囊 6 DIP 边沿 / maxShift 3.5 DIP
-    p.rimWidth = isExpanded ? 12.f : 6.f;
-    p.refractionThickness = isExpanded ? 14.f : 10.f;
-
-    p.ior = 1.50f;
-    p.slopeFactor = 1.60f;
-    p.saturation = 1.20f;
-    // dispersion 槽位复用为最大边缘折射位移上限（DIP），严格 <= 6 DIP，彻底杜绝厚果冻畸变
-    p.dispersion = isExpanded ? 6.0f : 3.5f;
-
-    // 深空冷蓝灰磨砂玻璃基底：均匀沉稳，无论浅色还是深色壁纸均通透清晰
-    float baseR = 0.062f, baseG = 0.070f, baseB = 0.092f;
-    if (useMonet) {
+    // 晶透玻璃采用深黑烟熏压暗基底；莫奈毛玻璃采用深邃冷蓝灰 + 莫奈主题色柔和叠合
+    float baseR = refractiveLiquid ? 0.024f : 0.045f;
+    float baseG = refractiveLiquid ? 0.026f : 0.056f;
+    float baseB = refractiveLiquid ? 0.032f : 0.082f;
+    if (useMonet || !refractiveLiquid) {
         const float ar = static_cast<float>((accentRgb >> 16) & 0xffu) / 255.f;
         const float ag = static_cast<float>((accentRgb >> 8) & 0xffu) / 255.f;
         const float ab = static_cast<float>(accentRgb & 0xffu) / 255.f;
-        const float mix = isExpanded ? 0.12f : 0.16f;
-        baseR = std::clamp(baseR * (1.f - mix) + ar * 0.24f * mix, 0.03f, 0.22f);
-        baseG = std::clamp(baseG * (1.f - mix) + ag * 0.24f * mix, 0.03f, 0.22f);
-        baseB = std::clamp(baseB * (1.f - mix) + ab * 0.24f * mix, 0.03f, 0.22f);
+        const float mix = refractiveLiquid ? 0.08f : (isExpanded ? 0.26f : 0.22f);
+        baseR = std::clamp(baseR * (1.f - mix) + ar * 0.28f * mix, 0.02f, 0.24f);
+        baseG = std::clamp(baseG * (1.f - mix) + ag * 0.28f * mix, 0.02f, 0.24f);
+        baseB = std::clamp(baseB * (1.f - mix) + ab * 0.30f * mix, 0.02f, 0.28f);
     }
     p.tintR = baseR;
     p.tintG = baseG;
     p.tintB = baseB;
 
-    // 均匀磨砂面纱：中心沉稳、边沿略微透光（绝不露出刺眼白边）
+    if (refractiveLiquid) {
+        // 晶透玻璃（LiquidGlass）：22dp 强凸镜边缘弯折折射 + 深黑烟熏清透中央 + 克制玻璃丝光外缘
+        p.rimWidth = isExpanded ? 22.f : std::min(14.f, minSide * 0.38f);
+        p.refractionThickness = isExpanded ? 16.f : 11.f;
+        p.ior = 1.52f;
+        p.slopeFactor = 0.92f;
+        p.saturation = 1.18f;
+        p.dispersion = 0.05f;
+
+        p.veilCenterAlpha = hasLiveHostBackdrop
+            ? (isExpanded ? 0.54f : 0.58f)
+            : (isExpanded ? 0.56f : 0.60f);
+        p.veilEdgeAlpha = isExpanded ? 0.30f : 0.28f;
+        p.specularBoost = isExpanded ? 0.82f : 0.76f;
+        p.shadowStrength = isExpanded ? 0.14f : 0.08f;
+        p.hairAlpha = 0.24f;
+        return p;
+    }
+
+    // 莫奈毛玻璃（MonetFrost）：奶油级超柔高斯模糊 + 柔和暗调莫奈雾感 + 左上→右下 1px 丝滑冰光边
+    p.rimWidth = isExpanded ? 12.f : 6.f;
+    p.refractionThickness = isExpanded ? 14.f : 10.f;
+    p.ior = 1.45f;
+    p.slopeFactor = 1.0f;
+    p.saturation = 1.24f;
+    p.dispersion = 0.0f;
+
     p.veilCenterAlpha = hasLiveHostBackdrop
-        ? (isExpanded ? 0.66f : 0.72f)
-        : (isExpanded ? 0.74f : 0.78f);
-    p.veilEdgeAlpha = hasLiveHostBackdrop
-        ? (isExpanded ? 0.56f : 0.64f)
-        : (isExpanded ? 0.64f : 0.70f);
-    p.specularBoost = isExpanded ? 1.0f : 0.90f;
-    p.shadowStrength = isExpanded ? 0.18f : 0.0f;
-    p.hairAlpha = 0.21f;
+        ? (isExpanded ? 0.46f : 0.52f)
+        : (isExpanded ? 0.50f : 0.56f);
+    p.veilEdgeAlpha = isExpanded ? 0.30f : 0.28f;
+    p.specularBoost = isExpanded ? 0.90f : 0.84f;
+    p.shadowStrength = isExpanded ? 0.14f : 0.0f;
+    p.hairAlpha = 0.26f;
     return p;
 }
 

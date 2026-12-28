@@ -76,7 +76,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	}
 	a.closeSettings()
 	tt.Frame()
-	for _, label := range []string{"首页", "灵动岛", "功能中心", "通用设置"} {
+	for _, label := range []string{"概览", "灵动岛", "功能中心", "通用设置"} {
 		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
 			t.Fatalf("missing fixed navigation button %q", label)
 		}

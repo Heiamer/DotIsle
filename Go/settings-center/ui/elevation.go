@@ -14,35 +14,23 @@ const (
 	elevationDialog
 )
 
-// Shadows are static GPU primitives; elevation follows the top-left 32deg natural daylight.
+// elevationStyle gives cards one soft contact shadow; only floating layers cast more.
 func elevationStyle(e *ui.Element, p *Palette, level surfaceElevation) {
 	e.Style(style.Shadow(style.BoxShadow{}))
-	shadowRGB := uint32(0x1E293B)
-	contact, ambient := .055, .085
-	if p != nil && p.Dark {
-		shadowRGB = 0x000000
-		contact, ambient = .28, .48
+	if p != nil && p.HighContrast {
+		return
 	}
+	rgb, near, far := uint32(0x18181B), .055, .14
+	if p != nil && p.Dark {
+		rgb, near, far = 0x000000, .22, .46
+	}
+	contact := style.BoxShadow{Y: 1, Blur: 3, Color: AlphaCol(rgb, near)}
 	switch level {
-	case elevationControl:
-		e.Style(style.Shadow(
-			style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(shadowRGB, contact)},
-			style.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: -2, Color: AlphaCol(shadowRGB, ambient*0.5)},
-		))
 	case elevationCard:
-		e.Style(style.Shadow(
-			style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(shadowRGB, contact)},
-			style.BoxShadow{X: 1, Y: 10, Blur: 26, Spread: -8, Color: AlphaCol(shadowRGB, ambient)},
-		))
+		e.Style(style.Shadow(contact))
 	case elevationPopover:
-		e.Style(style.Shadow(
-			style.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: -1, Color: AlphaCol(shadowRGB, contact*1.4)},
-			style.BoxShadow{X: 1, Y: 18, Blur: 42, Spread: -8, Color: AlphaCol(shadowRGB, ambient*1.55)},
-		))
+		e.Style(style.Shadow(contact, style.BoxShadow{Y: 10, Blur: 28, Spread: -6, Color: AlphaCol(rgb, far)}))
 	case elevationDialog:
-		e.Style(style.Shadow(
-			style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -1, Color: AlphaCol(shadowRGB, contact*1.65)},
-			style.BoxShadow{X: 2, Y: 26, Blur: 64, Spread: -10, Color: AlphaCol(shadowRGB, ambient*1.90)},
-		))
+		e.Style(style.Shadow(contact, style.BoxShadow{Y: 18, Blur: 48, Spread: -8, Color: AlphaCol(rgb, far*1.5)}))
 	}
 }

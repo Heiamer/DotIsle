@@ -11,8 +11,8 @@ DotIsle v6.0 为纯 Windows 原生架构，核心由 **C++23 内核 + Skia (m151
 | 目录 / 文件 | 职责说明 |
 |---|---|
 | `Cpp/island-core/CMakeLists.txt` | C++23 全量目标（`/W4 /WX`）、Skia + Yoga 静态库（`dotisle_yoga` / `dotisle_skia_ui`）、CTest 注册与 `cmake --install` 规则 |
-| `Cpp/island-core/src/yoga_skia_ui.h/.cpp` | 声明式 `UiNode` 组件树（Yoga Flexbox 自动排版）、苹果连续曲率超椭圆、SkSL 纯净高斯磨砂玻璃、DirectWrite 字体管理器 |
-| `Cpp/island-core/src/skia_island_cards.h/.cpp` | 灵动岛 Skia + Yoga 视图层：`560×192` 双栏音乐展开大卡、6 类 `404×168` 展开活动卡（计时/待办/系统仪表盘/AI额度/日程/Agent）、常驻自由拼接胶囊长条 |
+| `Cpp/island-core/src/yoga_skia_ui.h/.cpp` | 声明式 `UiNode` 组件树（Yoga Flexbox 自动排版）、连续曲率圆角、材质外壳、DirectWrite 字体管理器 |
+| `Cpp/island-core/src/skia_island_cards.h/.cpp` | 灵动岛 Skia + Yoga 视图层：`560×192` 音乐展开卡、6 类 `404×168` 展开活动卡（计时/待办/系统仪表盘/AI额度/日程/Agent）、常驻自由拼接胶囊长条 |
 | `Cpp/island-core/src/skia_widgets.h/.cpp` | 16 款全明星桌面小组件（`clock` / `calendar` / `todos` / `focus` / `weather` / `lunarCalendar` / `music` / `vinylRecord` / `moonPhase` / `photoFrame` / `quote` / `system` / `aiQuota` / `wireless` / `netSpeed` / `quickToggle`） |
 | `Cpp/island-core/src/renderer.cpp` | 灵动岛 DirectComposition / D2D1 渲染器、帧签名缓存透明位图叠加层（`SkiaLayerSlot`）、逐字歌词卡拉 OK 与弹簧变形 |
 | `Cpp/island-core/src/desktop_bridge.cpp` | 桌面小组件宿主、7 符号 C ABI 导出、单点接缝 `renderCardToBitmap`（桌面窗与画廊预览像素级一致）及非阻塞相片服务 `photoAsyncService()` |
@@ -57,7 +57,11 @@ DotIsle v6.0 为纯 Windows 原生架构，核心由 **C++23 内核 + Skia (m151
 ## 3. v6.0 渲染与布局开发规范（Skia + Yoga + 磨砂玻璃）
 
 - **头文件路径防碰撞铁律**：严禁将 `Cpp/island-core/src` 添加为 `dotisle_skia_ui` 或 `island_render` 的 include 搜索目录（否则 `src/activation.h` 会遮蔽 Windows SDK 的 `winrt/activation.h`，引发 `roapi.h` 编译失败）。同目录文件直接用相对引号 `#include "yoga_skia_ui.h"`。
-- **纯净磨砂玻璃准则（Frosted Glass）**：灵动岛（`island_liquid_glass.hlsl`）与桌面小组件（`yoga_skia_ui.cpp`）一律采用全表面均匀高斯磨砂透底，**禁止边缘透镜折射扭曲与未模糊边缘混合**，禁止偏绿/偏紫脏雾；保留克制 1px 玻璃细白边与柔和顶部漫反射微光。
+- **灵动岛磨砂玻璃准则**：灵动岛（`island_liquid_glass.hlsl`）采用全表面均匀高斯磨砂透底，**禁止边缘透镜折射扭曲与未模糊边缘混合**，禁止偏绿/偏紫脏雾；保留克制 1px 玻璃细白边与柔和顶部漫反射微光。
+- **桌面小组件玻璃准则**：Skia 与 D2D1 两条路径共用 `desktop_widget_glass_core.h` 的 `synthesizeGlassBackdrop`。流光玻璃中心清透、只在外缘折射；莫奈毛玻璃大半径磨砂、不折射。两者都按背景明暗自动补足面纱，前景可读性由 `desktop_widget_glass_test` 守护。
+- **桌面小组件热区**：可点节点用 `setHitTag("action:<编号>")` 或 `setHitTag("todo:<id>")` 标注，宿主按布局回报的矩形命中，不要另写坐标。
+- **小组件数据**：缺失的读数显示占位或空态，禁止填入示例数值。
+- **灵动岛布局准则**：外边距统一 14，按钮与容器同外框圆角同心；页眉左侧放不带底框的图标，右侧放标题与说明；每张卡只突出一个主数字，次要操作用中性灰；字重不低于 500。常驻长条每格只放一行「图标 + 数值」。坐标只在 `include/music.h` 定义，改动后同步 Skia 与 D2D1 两条绘制路径及无障碍树，由 `accessibility_core_test` 检查不重叠、不出界。
 - **热区像素级对齐**：`skia_island_cards.cpp` 的所有按钮、进度轨、关闭钮、待办行、胶囊瓦片必须与 `MusicLayout` / `ActivityLayout` / `frame.stripTiles` 的命中坐标完全一致。
 - **帧签名缓存与设备重置安全**：灵动岛 Skia 透明前景层通过 `SkiaLayerSlot` 64-bit 哈希复用 `ID2D1Bitmap1`（静止帧零重绘），且必须在 `Renderer::PauseRenderer()` 中释放槽位。
 - **高分屏物理像素绘制**：144/192 DPI 下直接操作物理像素级 D2D Effect/Bitmap 时，先临时 `dc->SetDpi(96.f, 96.f)`，绘制完成后立即恢复。
@@ -117,12 +121,12 @@ Pop-Location
 跨平台（Linux/macOS）单测与短时 Fuzz 可通过 `python3 tests/qa_unified_gate.py --stages unit` 执行。
 
 ### 4.4 C++23 Release 构建与 CTest（对齐 `cpp-release-build-and-test`）
-> **Skia 依赖说明**：CMake 默认探测 `C:/dotisle_deps/skia-m151-x64`（官方 `aseprite/skia` `m151` Release x64 `/MT` 预编译包），可用 `-DDOTISLE_SKIA_DIR=<路径>` 指定；若本机无 Skia 则自动降级编译原生 D2D1 路径。建议构建目录使用短路径（如 `C:\dotisle_build`）以规避 MSVC `MSB3491` 260 字符限制。
+> **Skia 依赖说明**：CMake 默认探测 `C:/dotisle_deps/skia-m151-x64`（官方 `aseprite/skia` `m151` Release x64 `/MT` 预编译包），可用 `-DDOTISLE_SKIA_DIR=<路径>` 指定；若本机无 Skia 则自动降级编译原生 D2D1 路径。`ci.yml` 的 Release 任务与 `windows-cpp-release.yml` 会下载该包并校验 SHA-256，且以 `-DDOTISLE_REQUIRE_SKIA=ON` 禁止静默降级；升级 Skia 时须同步更新两处的地址、哈希与缓存键。ASan 任务固定走 D2D1 路径，因为预编译包未启用 ASan 容器标注，混合链接会报 `LNK2038`。建议构建目录使用短路径（如 `C:\dotisle_build`）以规避 MSVC `MSB3491` 260 字符限制。
 
 ```powershell
 $bld = 'C:\dotisle_build\release'
 cmake -S Cpp/island-core -B $bld -A x64 -DDOTISLE_SKIA_DIR=C:/dotisle_deps/skia-m151-x64
-cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
+cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test
 ctest --test-dir $bld -C Release --output-on-failure --timeout 90
 
 # WIN32 GUI 程序须通过 Start-Process -Wait -PassThru 获取退出码
@@ -135,7 +139,7 @@ if ($p.ExitCode -ne 0) { throw "module-check failed: $($p.ExitCode)" }
 ```powershell
 $asanBld = 'C:\dotisle_build\asan'
 cmake -S Cpp/island-core -B $asanBld -G "Ninja Multi-Config" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DDOTISLE_ENABLE_ASAN=ON
-cmake --build $asanBld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
+cmake --build $asanBld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test
 ctest --test-dir $asanBld -C Release --output-on-failure --verbose --timeout 90
 ```
 

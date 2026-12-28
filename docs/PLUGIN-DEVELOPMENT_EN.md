@@ -2,7 +2,7 @@
 
 [简体中文](PLUGIN-DEVELOPMENT.md)
 
-DotIsle 5.6.1 supports clickable plugin cards in the expanded island, Control Center Overview, and desktop widgets. DotIsle reads a UTF-8 `manifest.json` and an optional `state.json` from the folder you import. Start producer scripts yourself in a separate process.
+DotIsle 6.0.0 supports clickable plugin cards in the expanded island, Control Center Overview, and Skia desktop widgets. DotIsle reads a UTF-8 `manifest.json` and an optional `state.json` from the folder you import. Start producer scripts yourself in a separate process.
 
 ## Make your first clickable card
 

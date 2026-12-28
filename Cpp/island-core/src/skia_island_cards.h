@@ -14,15 +14,22 @@ struct RenderedLayer {
     std::vector<uint8_t> bgra;
 };
 
+// 当前行使用原生逐字特效时，排版仍由同一个歌词视窗给出。
+struct LyricPass {
+    float progress = 1.f;
+    bool overlay = false;
+    float center = 0.f;
+};
+
 /// 计算当前双栏音乐展开卡的内容签名（用于 60/120fps 帧间零拷贝复用）
-uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale) noexcept;
+uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, const LyricPass& lyrics) noexcept;
 
 /// 使用 Skia + Meta Yoga Flexbox 渲染灵动岛双栏音乐展开大卡（560×192 透明前景层，严格对齐 MusicLayout 交互热区）
 bool renderMusicDualCard(
     const Frame& frame,
     unsigned accentRgb,
     float dpiScale,
-    RenderedLayer& out);
+    RenderedLayer& out, LyricPass& lyrics);
 
 /// 判断展开活动卡片是否由 Skia + Yoga 管线渲染（不含 shelf:main 系统图标拖拽面板）
 bool supportsExpandedActivity(const Activity& card) noexcept;

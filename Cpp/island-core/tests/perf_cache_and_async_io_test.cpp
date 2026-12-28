@@ -324,6 +324,19 @@ void testAsyncAssetLoaderAndBoundaryCases() {
               "photo_catalog: erase drops a cached folder listing immediately");
     }
 
+    {
+        AsyncLoaderConfig cfg{};
+        cfg.maxCacheBytes = 4;
+        AsyncAssetLoader<int, int> loader(cfg,
+            [](int key) { return key; }, [](int) { return true; }, [](int) { return 8u; });
+        (void)loader.tryGetOrEnqueue(1, 0);
+        const auto over = loader.waitFor(1, 2000);
+        check(over.status == AsyncLookupStatus::FailedCooldown && loader.stats().jobsCompleted == 0,
+              "async_loader: over-budget frames do not trigger a redraw/reload loop");
+        loader.shutdown();
+        check(loader.stats().negativeEntries == 0, "async_loader: shutdown drops negative cache");
+    }
+
     // 5. waitFor 等到后台完成；shutdown 之后 ensureRunning 可再次加载
     {
         AsyncLoaderConfig cfg{};
@@ -349,6 +362,8 @@ void testAsyncAssetLoaderAndBoundaryCases() {
               "async_loader: waitFor returns Ready after background decode");
 
         loader.shutdown();
+        check(loader.stats().cachedBytes == 0 && !loader.peek(L"wait.icon"),
+              "async_loader: shutdown releases decoded pixels before restart");
         const auto stopped = loader.tryGetOrEnqueue(L"after.stop", 1100ULL);
         check(stopped.status == AsyncLookupStatus::Pending && !loader.peek(L"after.stop").has_value(),
               "async_loader: stopped loader does not start a new decode");
