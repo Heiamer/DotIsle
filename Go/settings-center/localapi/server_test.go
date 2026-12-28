@@ -50,6 +50,17 @@ func TestRoutingAuthenticationAndNativeResponses(t *testing.T) {
 		{"DELETE", "/api/v1/display/test", "", nil, 200, "apiDisplayRemove"},
 		{"GET", "/api/v1/status", "", nil, 200, "apiDisplayStatus"},
 		{"POST", "/api/v1/commands/todoDelete", `{"id":"unknown"}`, nil, 422, "todoDelete"},
+		{"POST", "/api/v1/commands/aiSessionInstallHook", `{"tool":"all"}`, nil, 200, "aiSessionInstallHook"},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"C:\\DotIsle\\dotisle_focus.dll"}`, nil, 200, "moduleStage"},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"\\\\attacker\\share\\evil.dll"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"//attacker/share/evil.dll"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"\\\\?\\C:\\DotIsle\\evil.dll"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"\\\\.\\C:\\DotIsle\\evil.dll"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"\\??\\C:\\DotIsle\\evil.dll"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"C:\\DotIsle\\evil.dll:ads"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"C:\\DotIsle\\..\\evil.dll"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"C:evil.dll"}`, nil, 400, ""},
+		{"POST", "/api/v1/commands/moduleStage", `{"id":"focus","path":"C:\\DotIsle\\evil.exe"}`, nil, 400, ""},
 	}
 	for _, tc := range tests {
 		called = ""

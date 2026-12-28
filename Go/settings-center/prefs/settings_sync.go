@@ -114,8 +114,40 @@ func cloneJSONValue(v any) any {
 	}
 }
 
+type jsonKind uint8
+
+const (
+	jsonKindNull jsonKind = iota
+	jsonKindBool
+	jsonKindNumber
+	jsonKindString
+	jsonKindArray
+	jsonKindObject
+	jsonKindOther
+)
+
+func classifyJSONKind(v any) jsonKind {
+	switch v.(type) {
+	case nil:
+		return jsonKindNull
+	case bool:
+		return jsonKindBool
+	case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, json.Number:
+		return jsonKindNumber
+	case string:
+		return jsonKindString
+	case []any, []string:
+		return jsonKindArray
+	case map[string]any:
+		return jsonKindObject
+	default:
+		return jsonKindOther
+	}
+}
+
 // MergePartialSettingsObject recursively merges patch into dst in-place without
-// clobbering sibling keys in nested objects (such as taskbar.noLyricDisplay).
+// clobbering sibling keys in nested objects (such as taskbar.noLyricDisplay),
+// and preserves existing default values when patch supplies null or a mismatched JSON type.
 func MergePartialSettingsObject(dst, patch map[string]any) {
 	mergePartialSettingsDepth(dst, patch, 0)
 }
@@ -131,6 +163,18 @@ func mergePartialSettingsDepth(dst, patch map[string]any, depth int) {
 			if dstIsMap && srcIsMap {
 				mergePartialSettingsDepth(dstChild, srcChild, depth+1)
 				continue
+			}
+			// 对齐 C++ settings_merge.h::deepMergeObject：
+			// 若目标字段已存在非 null 默认值，严禁被 null 或不匹配的 JSON 类型（如字符串/数字覆盖嵌套对象）破坏。
+			// 唯一允许显式置 null 的顶级字段为 IslandModuleOrder（默认即为 null）。
+			if existing != nil {
+				if depth == 0 && k == "IslandModuleOrder" && v == nil {
+					dst[k] = nil
+					continue
+				}
+				if v == nil || classifyJSONKind(existing) != classifyJSONKind(v) {
+					continue
+				}
 			}
 		}
 		dst[k] = cloneJSONValue(v)

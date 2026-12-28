@@ -10,6 +10,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <softpub.h>
+#include <wintrust.h>
 #endif
 
 namespace island::module_mgmt {
@@ -24,6 +26,57 @@ struct ModuleInspectResult {
 };
 
 #ifdef _WIN32
+
+inline std::string readEnvAllowlistA() {
+    char buf[8192]{};
+    const DWORD n = GetEnvironmentVariableA("DOTISLE_MODULE_SHA256_ALLOWLIST", buf, static_cast<DWORD>(sizeof(buf)));
+    if (n == 0 || n >= sizeof(buf)) return {};
+    return std::string(buf, n);
+}
+
+inline bool verifyAuthenticodeSignatureWin32(const std::filesystem::path& filePath) {
+    HMODULE wintrust = LoadLibraryExW(L"wintrust.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!wintrust) return false;
+    using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
+    auto fn = reinterpret_cast<WinVerifyTrustFn>(GetProcAddress(wintrust, "WinVerifyTrust"));
+    if (!fn) {
+        FreeLibrary(wintrust);
+        return false;
+    }
+
+    const std::wstring wpath = filePath.wstring();
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = wpath.c_str();
+
+    WINTRUST_DATA trustData{};
+    trustData.cbStruct = sizeof(trustData);
+    trustData.dwUIChoice = WTD_UI_NONE;
+    trustData.fdwRevocationChecks = WTD_REVOKE_NONE;
+    trustData.dwUnionChoice = WTD_CHOICE_FILE;
+    trustData.pFile = &fileInfo;
+    trustData.dwStateAction = WTD_STATEACTION_VERIFY;
+    trustData.dwProvFlags = WTD_SAFER_FLAG | WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    const LONG status = fn(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &trustData);
+
+    trustData.dwStateAction = WTD_STATEACTION_CLOSE;
+    fn(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &trustData);
+
+    FreeLibrary(wintrust);
+    return status == ERROR_SUCCESS;
+}
+
+inline bool verifyDatafileMappingWin32(const std::filesystem::path& filePath) {
+    const UINT previous = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    HMODULE dataMod = LoadLibraryExW(filePath.c_str(), nullptr,
+                                     LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    SetErrorMode(previous);
+    if (!dataMod) return false;
+    FreeLibrary(dataMod);
+    return true;
+}
 
 inline std::string extractJsonStringField(std::string_view json, std::string_view key) {
     const std::string needle = std::string("\"") + std::string(key) + "\":\"";
@@ -56,19 +109,46 @@ inline std::string callService(HMODULE mod, std::string_view request) {
 
 inline ModuleInspectResult inspectModuleDll(const std::filesystem::path& filePath,
                                             std::string_view expectedId,
-                                            bool requireHealth) {
+                                            bool requireHealth,
+                                            const std::filesystem::path& appDir = {},
+                                            const std::filesystem::path& dataDir = {},
+                                            const ModuleTrustPolicy* explicitPolicy = nullptr) {
     ModuleInspectResult res{};
-    const auto pe = validatePeDllFile(filePath);
-    res.is64Bit = pe.is64Bit;
-    if (!pe.valid) {
-        res.errorZh = pe.errorZh;
+    // 1. 路径词法安全 + 静态 PE 头与导出表解析（零 LoadLibrary / 零 DllMain 执行）
+    const auto peStatic = inspectPeModuleStatic(filePath, expectedId);
+    res.is64Bit = peStatic.is64Bit;
+    if (!peStatic.valid) {
+        res.errorZh = peStatic.errorZh;
         return res;
     }
-    if (pe.is64Bit != processIs64Bit()) {
+    if (peStatic.is64Bit != processIs64Bit()) {
         res.errorZh = "模块 DLL 架构与当前进程不匹配";
         return res;
     }
 
+    // 2. 使用 LOAD_LIBRARY_AS_DATAFILE 预检 PE 映像结构（绝不执行 DllMain）
+    if (!verifyDatafileMappingWin32(filePath)) {
+        res.errorZh = "模块 DLL 数据映像校验失败";
+        return res;
+    }
+
+    // 3. 在实际可执行 LoadLibraryExW 前强制执行 Authenticode 签名或白名单 SHA-256 校验（fail-closed）
+    ModuleTrustPolicy effectivePolicy{};
+    if (explicitPolicy) {
+        effectivePolicy = *explicitPolicy;
+    } else {
+        effectivePolicy.requireTrustedModule = true;
+        effectivePolicy.allowAuthenticode = true;
+        effectivePolicy.allowedSha256Hex = loadModuleSha256Whitelist(appDir, dataDir, readEnvAllowlistA());
+    }
+    const bool authValid = effectivePolicy.allowAuthenticode && verifyAuthenticodeSignatureWin32(filePath);
+    std::string trustErr;
+    if (!evaluateModuleTrust(authValid, peStatic.sha256Hex, effectivePolicy, trustErr)) {
+        res.errorZh = trustErr;
+        return res;
+    }
+
+    // 4. 全部安全与信任校验通过后，方可执行 LoadLibraryExW 查询运行时身份与健康状态
     const UINT previous = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     HMODULE mod = LoadLibraryExW(filePath.c_str(), nullptr,
                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -122,7 +202,19 @@ inline ModuleInspectResult inspectModuleDll(const std::filesystem::path& filePat
     return res;
 }
 
-inline std::string queryFocusProbeSuffix(const std::filesystem::path& filePath) {
+inline std::string queryFocusProbeSuffix(const std::filesystem::path& filePath,
+                                         const std::filesystem::path& appDir = {},
+                                         const std::filesystem::path& dataDir = {}) {
+    const auto peStatic = inspectPeModuleStatic(filePath, "focus");
+    if (!peStatic.valid || peStatic.is64Bit != processIs64Bit()) return {};
+    ModuleTrustPolicy policy{};
+    policy.requireTrustedModule = true;
+    policy.allowAuthenticode = true;
+    policy.allowedSha256Hex = loadModuleSha256Whitelist(appDir, dataDir, readEnvAllowlistA());
+    const bool authValid = verifyAuthenticodeSignatureWin32(filePath);
+    std::string trustErr;
+    if (!evaluateModuleTrust(authValid, peStatic.sha256Hex, policy, trustErr)) return {};
+
     const UINT previous = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     HMODULE mod = LoadLibraryExW(filePath.c_str(), nullptr,
                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -143,7 +235,7 @@ inline CommandOutcome stageInspected(ModuleManager& mgr,
                                      const std::filesystem::path& dataDir,
                                      std::string_view id,
                                      const std::filesystem::path& sourcePath) {
-    const auto identity = inspectModuleDll(sourcePath, id, false);
+    const auto identity = inspectModuleDll(sourcePath, id, false, appDir, dataDir);
     if (!identity.valid) {
         return {false, identity.errorZh.empty() ? "模块身份校验失败" : identity.errorZh, false};
     }
@@ -152,7 +244,8 @@ inline CommandOutcome stageInspected(ModuleManager& mgr,
 
 inline bool loadAndHealthCheckModules(const std::filesystem::path& appDir,
                                       std::string& errorZh,
-                                      std::string& focusProbe) {
+                                      std::string& focusProbe,
+                                      const std::filesystem::path& dataDir = {}) {
     focusProbe.clear();
     for (const auto& desc : kModuleCatalog) {
         const auto path = appDir / desc.fileName;
@@ -161,7 +254,7 @@ inline bool loadAndHealthCheckModules(const std::filesystem::path& appDir,
             errorZh = std::string("缺少模块文件 ") + std::string(desc.fileName);
             return false;
         }
-        const auto inspected = inspectModuleDll(path, desc.id, desc.id != "desktop");
+        const auto inspected = inspectModuleDll(path, desc.id, desc.id != "desktop", appDir, dataDir);
         if (!inspected.valid) {
             errorZh = inspected.errorZh.empty()
                           ? (std::string("模块 ") + std::string(desc.id) + " 初始化失败")
@@ -170,7 +263,7 @@ inline bool loadAndHealthCheckModules(const std::filesystem::path& appDir,
         }
         if (desc.id == "focus") {
             focusProbe = inspected.probe;
-            if (focusProbe.empty()) focusProbe = queryFocusProbeSuffix(path);
+            if (focusProbe.empty()) focusProbe = queryFocusProbeSuffix(path, appDir, dataDir);
         }
     }
     return true;

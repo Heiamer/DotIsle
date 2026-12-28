@@ -278,6 +278,11 @@ if(BUILD_TESTING)
   add_test(NAME utf8_and_json_util COMMAND utf8_and_json_util_test)
   add_dependencies(render_lifecycle_test utf8_and_json_util_test)
 
+  add_executable(v6_batch3_security_contracts_test tests/v6_batch3_security_contracts_test.cpp)
+  target_include_directories(v6_batch3_security_contracts_test PRIVATE src)
+  add_test(NAME v6_batch3_security_contracts COMMAND v6_batch3_security_contracts_test)
+  add_dependencies(render_lifecycle_test v6_batch3_security_contracts_test)
+
   add_executable(warp_render_regression_test tests/warp_render_regression_test.cpp)
   target_include_directories(warp_render_regression_test PRIVATE include src)
   if(WIN32)

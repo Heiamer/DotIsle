@@ -1,8 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -10,11 +12,51 @@ namespace island::codex_pipe {
 
 inline constexpr std::uint32_t kDefaultCodexTimeoutMs = 7000;
 inline constexpr std::size_t kMaxCodexPipeBufferBytes = 4 * 1024 * 1024;
+inline constexpr std::wstring_view kCodexPipePrefix = L"\\\\.\\pipe\\DotIsle.CodexStdout.";
 
-/// 为每次 Codex app-server 会话生成唯一重叠命名管道名称（防并发/重入冲突）。
+/// 兼容旧单测的顺序命名接口（生产路径统一使用 formatRandomCodexPipeName）。
 inline std::wstring makeCodexPipeName(std::uint32_t processId, std::uint64_t sequence) {
-    return L"\\\\.\\pipe\\DotIsle.CodexStdout." +
+    return std::wstring(kCodexPipePrefix) +
            std::to_wstring(processId) + L"." + std::to_wstring(sequence);
+}
+
+/// 使用 128-bit 加密随机字节构造不可预测的 Codex 重叠命名管道名称，防止同机进程按序号抢注。
+inline std::wstring formatRandomCodexPipeName(std::uint32_t processId,
+                                              std::span<const std::uint8_t, 16> randomBytes) {
+    static constexpr wchar_t kHex[] = L"0123456789abcdef";
+    std::wstring name(kCodexPipePrefix);
+    name.append(std::to_wstring(processId));
+    name.push_back(L'.');
+    name.reserve(name.size() + 32u);
+    for (std::uint8_t b : randomBytes) {
+        name.push_back(kHex[(b >> 4u) & 0x0Fu]);
+        name.push_back(kHex[b & 0x0Fu]);
+    }
+    return name;
+}
+
+/// 校验管道名是否符合 `\\.\pipe\DotIsle.CodexStdout.<pid>.<32-hex>` 高熵随机规范。
+inline bool isRandomCodexPipeName(std::wstring_view name) noexcept {
+    if (!name.starts_with(kCodexPipePrefix)) return false;
+    const std::wstring_view rest = name.substr(kCodexPipePrefix.size());
+    const std::size_t dot = rest.find(L'.');
+    if (dot == std::wstring_view::npos || dot == 0 || dot > 10u) return false;
+    for (std::size_t i = 0; i < dot; ++i) {
+        if (rest[i] < L'0' || rest[i] > L'9') return false;
+    }
+    const std::wstring_view hexPart = rest.substr(dot + 1u);
+    if (hexPart.size() != 32u) return false;
+    for (wchar_t ch : hexPart) {
+        const bool isHex = (ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f');
+        if (!isHex) return false;
+    }
+    return true;
+}
+
+/// 校验 Codex 命名管道连接端 PID 必须为本进程自身（防抢连劫持 stdout 管道）。
+inline constexpr bool isAuthorizedCodexPipeClientPid(std::uint32_t clientPid,
+                                                     std::uint32_t expectedSelfPid) noexcept {
+    return clientPid != 0 && expectedSelfPid != 0 && clientPid == expectedSelfPid;
 }
 
 /// 计算距离截止时间戳的剩余毫秒数（单调、防下溢与 32 位截断）。

@@ -40,6 +40,82 @@ func TestPartialNestedTaskbarNoLyricDisplayPreservesSiblings(t *testing.T) {
 	}
 }
 
+func TestMergePartialSettingsTypeGuardRejectsNullAndWrongTypes(t *testing.T) {
+	dst := CoreDefaultsMap()
+	MergePartialSettingsObject(dst, map[string]any{
+		"taskbar":            nil,
+		"Motion":             "corrupted-string",
+		"DesktopWidgetGlass": 12345.0,
+		"sideDock":           []any{"wrong", "array"},
+		"Animation":          nil,
+		"CompactWidth":       "not-a-number",
+		"SelectedSources":    map[string]any{"bad": true},
+	})
+
+	if _, ok := dst["taskbar"].(map[string]any); !ok {
+		t.Fatalf("expected taskbar nested object preserved against null, got %#v", dst["taskbar"])
+	}
+	if _, ok := dst["Motion"].(map[string]any); !ok {
+		t.Fatalf("expected Motion nested object preserved against string, got %#v", dst["Motion"])
+	}
+	if _, ok := dst["DesktopWidgetGlass"].(map[string]any); !ok {
+		t.Fatalf("expected DesktopWidgetGlass nested object preserved against number, got %#v", dst["DesktopWidgetGlass"])
+	}
+	if _, ok := dst["sideDock"].(map[string]any); !ok {
+		t.Fatalf("expected sideDock nested object preserved against array, got %#v", dst["sideDock"])
+	}
+	if b, ok := dst["Animation"].(bool); !ok || !b {
+		t.Fatalf("expected Animation bool preserved against null, got %#v", dst["Animation"])
+	}
+	if w, ok := dst["CompactWidth"].(float64); !ok || w != 260 {
+		t.Fatalf("expected CompactWidth preserved against string, got %#v", dst["CompactWidth"])
+	}
+	if _, ok := dst["SelectedSources"].([]any); !ok {
+		t.Fatalf("expected SelectedSources array preserved against map, got %#v", dst["SelectedSources"])
+	}
+
+	// 嵌套子对象内出现 null 或错类型，也必须保留默认嵌套对象与同级字段
+	MergePartialSettingsObject(dst, map[string]any{
+		"taskbar": map[string]any{
+			"noLyricDisplay": nil,
+			"alignMode":      999.0,
+		},
+		"Motion": map[string]any{
+			"Spring": "not-an-object",
+			"Radius": 36,
+		},
+	})
+	tb := dst["taskbar"].(map[string]any)
+	nld, ok := tb["noLyricDisplay"].(map[string]any)
+	if !ok || nld["searching"] != "Title" {
+		t.Fatalf("expected taskbar.noLyricDisplay preserved against nested null, got %#v", tb["noLyricDisplay"])
+	}
+	if tb["alignMode"] != "Auto" {
+		t.Fatalf("expected taskbar.alignMode preserved against number, got %#v", tb["alignMode"])
+	}
+	motion := dst["Motion"].(map[string]any)
+	if _, ok := motion["Spring"].(map[string]any); !ok {
+		t.Fatalf("expected Motion.Spring preserved against string, got %#v", motion["Spring"])
+	}
+	if r, ok := asFiniteFloat(motion["Radius"]); !ok || r != 36 {
+		t.Fatalf("expected valid numeric update Motion.Radius=36 to apply, got %#v", motion["Radius"])
+	}
+
+	// IslandModuleOrder 默认为 null，允许设置为数组，也允许显式重置回 null
+	MergePartialSettingsObject(dst, map[string]any{
+		"IslandModuleOrder": []any{"music", "devices", "verification", "focus", "quota"},
+	})
+	if _, ok := dst["IslandModuleOrder"].([]any); !ok {
+		t.Fatalf("expected IslandModuleOrder array to apply over default null, got %#v", dst["IslandModuleOrder"])
+	}
+	MergePartialSettingsObject(dst, map[string]any{
+		"IslandModuleOrder": nil,
+	})
+	if dst["IslandModuleOrder"] != nil {
+		t.Fatalf("expected IslandModuleOrder to reset back to nil, got %#v", dst["IslandModuleOrder"])
+	}
+}
+
 func TestMotionLockAndFlatAliasesMigrateAndDeduplicate(t *testing.T) {
 	s := CoreDefaultsMap()
 	s = ApplyPartialSettingUpdate(s, "MotionRadius", 26.0)
