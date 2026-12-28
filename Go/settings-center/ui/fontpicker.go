@@ -115,7 +115,7 @@ func (a *App) fontPickerView(w, h float32) {
 		dialog := ui.Box().Key("font-picker-dialog").Modal().Role(ui.RoleDialog).Label("选择字体 · 灵动岛").Focusable().
 			Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(px), mygostyle.Top(py), mygostyle.Width(dw), mygostyle.Height(dh), mygostyle.Background(Col(s.Surface)))
 		overlayStyle(&dialog, &a.Palette)
-		dialog.OnShortcut(0, ui.KeyEscape, closePicker)
+		dialog.OverlayShortcut(0, ui.KeyEscape, closePicker)
 		dialog.Children(func() {
 			Label("选择字体 · 灵动岛", 28, 20, 24, s.OnSurface, true, dw-110).Role(ui.RoleHeading).Level(2)
 			IconButton(&a.Palette, "取消选择字体", dw-64, 16, 44, 44, "close", false, true, closePicker)

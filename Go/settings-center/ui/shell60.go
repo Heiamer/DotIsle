@@ -485,7 +485,7 @@ func textScale60() float32 {
 }
 
 func scaledLineHeight60(size float32) float32 {
-	return LineHeight(size) * textScale60()
+	return LineHeight(size)
 }
 
 func hoverFill60(t *tokens60) style.Color {

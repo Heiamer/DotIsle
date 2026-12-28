@@ -100,8 +100,8 @@ func TestBatchGSemanticRolesHitTargetsAndLiveRegions(t *testing.T) {
 		tabItem60(&tok, "tab-a", "标签一", "标签一", 10, 60, 80, 32, selectedTab == 0, func() { selectedTab = 0 })
 		segmented60(&tok, []string{"选项甲", "选项乙"}, 10, 110, 160, 30, selectedTab, func(i int) { selectedTab = i })
 		a.todoCheck60(&tok, goTodo{ID: "todo-1", Title: "示例待办"}, 10, 160, checked, false)
-		StatusBanner60(&tok, themes.ToneCritical, "保存失败", "请检查输入格式", "", 10, 200, 360, "", nil)
-		StatusBanner60(&tok, themes.ToneSuccess, "已保存", "配置已生效", "", 10, 280, 360, "", nil)
+		StatusBanner60(&tok, themes.ToneCritical, "", "保存失败", "请检查输入格式", 10, 200, 360, "", nil)
+		StatusBanner60(&tok, themes.ToneSuccess, "", "已保存", "配置已生效", 10, 280, 360, "", nil)
 	}, 420, 380)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -125,7 +125,7 @@ func TestBatchGSemanticRolesHitTargetsAndLiveRegions(t *testing.T) {
 		t.Fatal("segmented60 item must expose ui.RoleTab")
 	}
 
-	cb, ok := tt.AccessByRole(ui.RoleCheckBox, "完成示例待办")
+	cb, ok := tt.AccessByRole(ui.RoleCheckBox, "完成：示例待办")
 	if !ok {
 		t.Fatal("todoCheck60 must expose ui.RoleCheckBox")
 	}
