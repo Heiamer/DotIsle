@@ -300,7 +300,7 @@ bool Notifications::dismissSystemNotification(uint32_t systemNotificationId) {
         }
         listener->source.RemoveNotification(systemNotificationId);
         for (auto it = listener->seen.begin(); it != listener->seen.end();) {
-            if (it->id == systemNotificationId) {
+            if (it->notificationId == systemNotificationId) {
                 it = listener->seen.erase(it);
             } else {
                 ++it;
