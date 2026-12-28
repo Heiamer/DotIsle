@@ -437,6 +437,8 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
     return h.h;
 }
 
+void adaptBgraForLightShell(RenderedLayer& out) noexcept;
+
 bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, RenderedLayer& out, LyricPass& lyrics) {
     const float w = frame.width, h = frame.height;
     if (w < 460.f || h < 140.f) return false;
