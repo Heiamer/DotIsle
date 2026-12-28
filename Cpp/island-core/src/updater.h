@@ -24,6 +24,9 @@ public:
     Object snapshot() const;
     uint64_t snapshotRevision() const noexcept { return stateRev.load(std::memory_order_acquire); }
     bool transferring() const;
+    bool busy() const;
+    bool updateAvailable() const;
+    std::wstring availableVersion() const;
     Object releaseNotesReply() const;
 
     void checkAsync(std::wstring channel, std::wstring source);

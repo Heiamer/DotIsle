@@ -225,7 +225,13 @@ bool Extensions::Plugin::read() {
 }
 
 void Extensions::load(const Path& directory) {
-    if (directory.empty()) return;
+    plugins.clear();
+    registryError.clear();
+    if (directory.empty()) {
+        registry.clear();
+        rebuildPlugins();
+        return;
+    }
     registry = directory / L"extensions-v1.json";
     try {
         auto saved = readObject(registry, 256 << 10, true).GetNamedArray(L"plugins", Array{});

@@ -73,6 +73,7 @@ type BackupPreview struct {
 	IncludesClipboard      bool
 	ClipboardEntryCount    int
 	ClipboardImageCount    int
+	DataFileCount          int
 	StrippedSensitiveCount int
 	StrippedCategories     []StrippedCategorySummary
 	ReenterCredentials     []CredentialHint
@@ -89,6 +90,7 @@ type MigrationExportResult struct {
 	ClipboardEntryCount    int
 	ClipboardImageCount    int
 	SkippedImageCount      int
+	DataFileCount          int
 }
 
 type MigrationImportResult struct {
@@ -99,6 +101,7 @@ type MigrationImportResult struct {
 	StrippedSensitiveCount      int
 	ClipboardRestoredCount      int
 	ClipboardImageRestoredCount int
+	DataFilesRestoredCount      int
 	ReenterCredentials          []CredentialHint
 	TransactionRolledBack       bool
 }
@@ -345,7 +348,7 @@ func marshalPrettyNoHTML(v any) ([]byte, error) {
 }
 
 // ComputeBackupPayloadChecksum 与 C++ config_backup.cpp 的 computePayloadChecksum 保持 1:1 一致。
-func ComputeBackupPayloadChecksum(settings map[string]any, preferences map[string]any, clipboard map[string]any) string {
+func ComputeBackupPayloadChecksum(settings map[string]any, preferences map[string]any, clipboard map[string]any, dataFiles ...map[string]any) string {
 	payload := map[string]any{
 		"settings": settings,
 	}
@@ -354,6 +357,9 @@ func ComputeBackupPayloadChecksum(settings map[string]any, preferences map[strin
 	}
 	if clipboard != nil {
 		payload["clipboard"] = clipboard
+	}
+	if len(dataFiles) > 0 && len(dataFiles[0]) > 0 {
+		payload["dataFiles"] = dataFiles[0]
 	}
 	var buf bytes.Buffer
 	appendCanonicalJSON(&buf, payload)
@@ -1907,10 +1913,36 @@ func isValidBackupName(name string) bool {
 	return isDigitsOnly(name[4 : len(name)-4])
 }
 
+// AllowedSubsystemDataFiles 与 C++ config_backup.h kAllowedSubsystemDataFiles 保持 1:1 一致。
+var AllowedSubsystemDataFiles = []string{
+	"todos.json",
+	"timers.json",
+	"workflows.json",
+	"focus-stats.json",
+	"screen-time.json",
+	"rules.json",
+	"usage.json",
+	"extensions-v1.json",
+	"history.json",
+	"notification_inbox.json",
+}
+
+func IsAllowedSubsystemDataFile(name string) bool {
+	for _, allowed := range AllowedSubsystemDataFiles {
+		if name == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 func isAllowedMigrationTarget(rel string) bool {
 	norm := strings.ReplaceAll(rel, `\`, "/")
 	switch norm {
 	case "settings.json", "preferences.json", "clipboard_history.json":
+		return true
+	}
+	if IsAllowedSubsystemDataFile(norm) {
 		return true
 	}
 	const imgPrefix = "clipboard_images/"
@@ -2367,7 +2399,7 @@ const coreDefaultsJSON = `{
 	"MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
 	"StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
 	"AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
-	"AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
+	"AutoCheckUpdatesEnabled":true,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
 	"ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
 	"AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
 	"AiQuotaSources":[],
@@ -2682,11 +2714,31 @@ func ValidateBackupBytes(raw []byte) (BackupPreview, map[string]any, error) {
 		}
 		clipMap = cm
 	}
+	var dataFilesMap map[string]any
+	if dfv, exists := root["dataFiles"]; exists && dfv != nil {
+		dfm, ok := dfv.(map[string]any)
+		if !ok {
+			return preview, nil, errors.New("备份文件 dataFiles 字段必须是 JSON 对象")
+		}
+		for fileName, fileVal := range dfm {
+			if !IsAllowedSubsystemDataFile(fileName) {
+				return preview, nil, fmt.Errorf("备份文件包含不允许迁移的数据文件：%s", fileName)
+			}
+			switch fileVal.(type) {
+			case map[string]any, []any:
+			default:
+				return preview, nil, fmt.Errorf("备份数据文件 %s 内容必须是 JSON 对象或数组", fileName)
+			}
+		}
+		if len(dfm) > 0 {
+			dataFilesMap = dfm
+		}
+	}
 	checksum, _ := root["checksum"].(string)
 	if len(checksum) != 64 {
 		return preview, nil, errors.New("备份文件缺少有效的 SHA-256 校验和")
 	}
-	expected := ComputeBackupPayloadChecksum(settingsMap, prefsMap, clipMap)
+	expected := ComputeBackupPayloadChecksum(settingsMap, prefsMap, clipMap, dataFilesMap)
 	if strings.ToLower(checksum) != expected {
 		return preview, nil, errors.New("备份文件校验和不匹配，文件可能已损坏或被篡改")
 	}
@@ -2695,6 +2747,7 @@ func ValidateBackupBytes(raw []byte) (BackupPreview, map[string]any, error) {
 	preview.AppVersion = appVer
 	preview.ExportedAt = exportedAt
 	preview.Checksum = expected
+	preview.DataFileCount = len(dataFilesMap)
 	if clipMap != nil {
 		preview.IncludesClipboard = true
 		if entries, ok := clipMap["entries"].([]any); ok {
@@ -2990,9 +3043,37 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 		}
 	}
 
+	var dataFilesMap map[string]any
+	if dataDir != "" {
+		collected := make(map[string]any)
+		for _, fileName := range AllowedSubsystemDataFiles {
+			dfPath, ok := safeDataSubpath(dataDir, fileName)
+			if !ok {
+				continue
+			}
+			rawDf, err := readFileLimited(dfPath, MaxBackupBytes)
+			if err != nil {
+				continue
+			}
+			parsedDf, pErr := parseJSONStrict(rawDf)
+			if pErr != nil {
+				continue
+			}
+			switch parsedDf.(type) {
+			case map[string]any, []any:
+				cleanedDf := StripSensitiveFields(parsedDf, "dataFiles."+fileName, &strippedKeys)
+				collected[fileName] = cleanedDf
+			}
+		}
+		if len(collected) > 0 {
+			dataFilesMap = collected
+			res.DataFileCount = len(collected)
+		}
+	}
+
 	cats := SummarizeStrippedCategories(strippedKeys)
 	hints := BuildReenterCredentialHints(cleanedSettings, cats)
-	checksum := ComputeBackupPayloadChecksum(cleanedSettings, cleanedPrefs, clipMap)
+	checksum := ComputeBackupPayloadChecksum(cleanedSettings, cleanedPrefs, clipMap, dataFilesMap)
 
 	meta := map[string]any{
 		"includesClipboard":       opts.IncludeClipboard,
@@ -3017,6 +3098,9 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 	}
 	if clipMap != nil {
 		root["clipboard"] = clipMap
+	}
+	if dataFilesMap != nil {
+		root["dataFiles"] = dataFilesMap
 	}
 
 	outBytes, err := marshalPrettyNoHTML(root)
@@ -3075,6 +3159,10 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 	if cv, ok := root["clipboard"].(map[string]any); ok {
 		clipClean = StripSensitiveFields(cv, "clipboard", &strippedKeys).(map[string]any)
 	}
+	var dataFilesClean map[string]any
+	if dfv, ok := root["dataFiles"].(map[string]any); ok && len(dfv) > 0 {
+		dataFilesClean = StripSensitiveFields(dfv, "dataFiles", &strippedKeys).(map[string]any)
+	}
 
 	type plannedFile struct {
 		relPath string
@@ -3117,6 +3205,24 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 				plan = append(plan, plannedFile{relPath: "clipboard_images/" + name, bytes: decoded})
 				res.ClipboardImageRestoredCount++
 			}
+		}
+	}
+	if len(dataFilesClean) > 0 {
+		names := make([]string, 0, len(dataFilesClean))
+		for k := range dataFilesClean {
+			names = append(names, k)
+		}
+		slices.Sort(names)
+		for _, fileName := range names {
+			if !IsAllowedSubsystemDataFile(fileName) {
+				return res, fmt.Errorf("备份文件包含不允许迁移的数据文件：%s", fileName)
+			}
+			dfBytes, err := marshalPrettyNoHTML(dataFilesClean[fileName])
+			if err != nil {
+				return res, err
+			}
+			plan = append(plan, plannedFile{relPath: fileName, bytes: dfBytes})
+			res.DataFilesRestoredCount++
 		}
 	}
 

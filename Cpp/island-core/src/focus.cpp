@@ -1,6 +1,37 @@
 #include "store.h"
+#include "focus_timer_core.h"
 
 namespace island {
+static int64_t currentEpochMs() noexcept {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+static focus_timer::TimerMode parseTimerMode(View mode) noexcept {
+    if (mode == L"pomodoro") return focus_timer::TimerMode::Pomodoro;
+    if (mode == L"stopwatch") return focus_timer::TimerMode::Stopwatch;
+    if (mode == L"workflow") return focus_timer::TimerMode::Workflow;
+    return focus_timer::TimerMode::Countdown;
+}
+
+static void stampTimerPersistence(const Object& timer, int64_t nowEpochMs) {
+    const bool isRunning = timer.GetNamedBoolean(L"running", false);
+    const bool isFinished = timer.GetNamedBoolean(L"finished", false);
+    if (!isRunning || isFinished || nowEpochMs <= 0) {
+        timer.SetNamedValue(L"deadlineEpochMs", nil());
+        timer.SetNamedValue(L"lastSavedEpochMs", nil());
+        return;
+    }
+    const auto mode = field(timer, L"mode");
+    timer.SetNamedValue(L"lastSavedEpochMs", num(static_cast<double>(nowEpochMs)));
+    if (mode == L"stopwatch") {
+        timer.SetNamedValue(L"deadlineEpochMs", nil());
+        return;
+    }
+    const double remainMs = std::max(0.0, limit(timer) - timer.GetNamedNumber(L"elapsedMs", 0.0));
+    const int64_t deadline = nowEpochMs + static_cast<int64_t>(std::llround(remainMs));
+    timer.SetNamedValue(L"deadlineEpochMs", num(static_cast<double>(deadline)));
+}
 static unsigned normalizeStages(const Array& stages) {
     require(stages.Size()>=2 && stages.Size()<=12,L"流程需要 2 到 12 个阶段");
     unsigned total = 0;
@@ -69,19 +100,104 @@ static void validateTimer(const Object& timer) {
         last = lap.GetNumber();
     }
     timer.SetNamedValue(L"revision",num(std::max(1.,timer.GetNamedNumber(L"revision",0))));
-    if (timer.GetNamedBoolean(L"running")) {
-        timer.SetNamedValue(L"running",flag(false));
-        timer.SetNamedValue(L"pauseReason",str(L"manual"));
-    }
+    timer.GetNamedBoolean(L"running");
     timer.GetNamedBoolean(L"finished");
 }
 
+bool Focus::hasRunning() const {
+    for (auto item : timers.items) {
+        auto timer = item.GetObject();
+        if (timer.GetNamedBoolean(L"running", false) && !timer.GetNamedBoolean(L"finished", false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Focus::load(const Path& path) {
+    pendingRecoveryTransitions.clear();
+    cachedList = nullptr;
+    cachedDocRev = 0;
+    ++runtimeRevision;
     timers.load(path.empty() ? path : path/L"timers.json",8,validateTimer);
     templates.load(path.empty() ? path : path/L"workflows.json",16,[](const Object& item) {
         require(!clean(field(item,L"name"),60).empty(),L"流程名称无效");
         normalizeStages(item.GetNamedArray(L"stages"));
     });
+    if (!timers.error.empty()) return;
+    const int64_t nowMs = currentEpochMs();
+    bool anyRecovered = false;
+    for (auto item : timers.items) {
+        auto timer = item.GetObject();
+        if (!timer.GetNamedBoolean(L"running", false) || timer.GetNamedBoolean(L"finished", false)) continue;
+        focus_timer::TimerPersistedState st;
+        auto modeStr = field(timer, L"mode");
+        st.mode = parseTimerMode(modeStr);
+        st.running = true;
+        st.finished = false;
+        st.elapsedMs = timer.GetNamedNumber(L"elapsedMs", 0.0);
+        st.revision = timer.GetNamedNumber(L"revision", 1.0);
+        if (st.mode == focus_timer::TimerMode::Workflow) {
+            auto flow = workflowOf(timer);
+            if (flow) {
+                st.workflowWaiting = flow.GetNamedBoolean(L"waiting", false);
+                st.workflowStageSec = flow.GetNamedArray(L"stages").GetObjectAt(stageIndex(flow)).GetNamedNumber(L"seconds", 60.0);
+            }
+        } else {
+            st.durationSec = timer.GetNamedNumber(L"duration", 300.0);
+            st.focusSec = timer.GetNamedNumber(L"focus", 1500.0);
+            st.restSec = timer.GetNamedNumber(L"rest", 300.0);
+            st.isRestPhase = field(timer, L"phase") == L"rest";
+            st.round = static_cast<unsigned>(std::max(1.0, timer.GetNamedNumber(L"round", 1.0)));
+            st.rounds = static_cast<unsigned>(std::max(1.0, timer.GetNamedNumber(L"rounds", 4.0)));
+        }
+        if (auto dv = timer.TryLookup(L"deadlineEpochMs"); dv && dv.ValueType() == JsonValueType::Number && std::isfinite(dv.GetNumber()) && dv.GetNumber() > 0.0) {
+            st.hasDeadlineEpochMs = true;
+            st.deadlineEpochMs = static_cast<int64_t>(std::llround(dv.GetNumber()));
+        }
+        if (auto sv = timer.TryLookup(L"lastSavedEpochMs"); sv && sv.ValueType() == JsonValueType::Number && std::isfinite(sv.GetNumber()) && sv.GetNumber() > 0.0) {
+            st.hasLastSavedEpochMs = true;
+            st.lastSavedEpochMs = static_cast<int64_t>(std::llround(sv.GetNumber()));
+        }
+        const auto outcome = focus_timer::recoverTimerOnLoad(st, nowMs);
+        if (outcome.modified) {
+            anyRecovered = true;
+            timer.SetNamedValue(L"running", flag(st.running));
+            timer.SetNamedValue(L"finished", flag(st.finished));
+            timer.SetNamedValue(L"elapsedMs", num(st.elapsedMs));
+            timer.SetNamedValue(L"revision", num(st.revision));
+            timer.SetNamedValue(L"pauseReason", st.pauseReason.empty() ? nil() : str(st.pauseReason));
+            if (st.mode == focus_timer::TimerMode::Pomodoro) {
+                timer.SetNamedValue(L"phase", str(st.isRestPhase ? L"rest" : L"focus"));
+                timer.SetNamedValue(L"round", num(static_cast<double>(st.round)));
+            } else if (st.mode == focus_timer::TimerMode::Workflow) {
+                if (auto flow = workflowOf(timer)) {
+                    flow.SetNamedValue(L"waiting", flag(st.workflowWaiting));
+                }
+            }
+            if (st.hasDeadlineEpochMs && st.deadlineEpochMs > 0) {
+                timer.SetNamedValue(L"deadlineEpochMs", num(static_cast<double>(st.deadlineEpochMs)));
+            } else {
+                timer.SetNamedValue(L"deadlineEpochMs", nil());
+            }
+            if (st.hasLastSavedEpochMs && st.lastSavedEpochMs > 0) {
+                timer.SetNamedValue(L"lastSavedEpochMs", num(static_cast<double>(st.lastSavedEpochMs)));
+            } else {
+                timer.SetNamedValue(L"lastSavedEpochMs", nil());
+            }
+            if (outcome.transitionOccurred) {
+                Activity card;
+                present(timer, card);
+                pendingRecoveryTransitions.push_back(std::move(card));
+            }
+        }
+    }
+    if (anyRecovered) {
+        ++runtimeRevision;
+        if (!timers.path.empty()) {
+            try { timers.commit(timers.items); } catch (...) {}
+        }
+    }
 }
 
 void Focus::changeTemplate(View command,const Object& value,const Object& response) {
@@ -142,6 +258,7 @@ static Object createTimer(const Object& value) {
         if (!id.empty()) flow.SetNamedValue(L"templateId",str(id));
         timer.SetNamedValue(L"workflow",flow);
     }
+    stampTimerPersistence(timer, currentEpochMs());
     return timer;
 }
 
@@ -217,6 +334,7 @@ static void changeTimer(const Object& timer,const Object& value,View action) {
         }
     }
     revise(timer);
+    stampTimerPersistence(timer, currentEpochMs());
 }
 
 void Focus::operate(View command,const Object& value,const Object& response) {
@@ -271,6 +389,7 @@ bool Focus::advance(double milliseconds,std::vector<Activity>* transitions) {
             changed = true;
         }
         timer.SetNamedValue(L"elapsedMs",num(elapsed));
+        stampTimerPersistence(timer, currentEpochMs());
     }
     if (tickedAny || changed) ++runtimeRevision;
     return changed;
