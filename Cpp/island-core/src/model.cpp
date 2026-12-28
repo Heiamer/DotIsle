@@ -60,40 +60,48 @@ static bool isLocalAgentProvider(std::wstring_view provider) {
            provider == L"codex" || provider == L"claude";
 }
 
-static void probeActiveAgents(Text& fgOut, std::vector<Text>& runningOut) {
-    fgOut.clear();
-    runningOut.clear();
+static Text probeForegroundAgent() {
     if (HWND fg = GetForegroundWindow()) {
         DWORD fgPid = 0;
         GetWindowThreadProcessId(fg, &fgPid);
         if (fgPid != 0) {
             HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, fgPid);
             if (hProc) {
+                Text found;
                 wchar_t fullPath[MAX_PATH * 2]{};
                 DWORD len = ARRAYSIZE(fullPath);
                 if (QueryFullProcessImageNameW(hProc, 0, fullPath, &len) && len > 0) {
                     std::wstring_view pathView(fullPath, len);
                     const auto slash = pathView.find_last_of(L"\\/");
                     const std::wstring_view base = (slash == std::wstring_view::npos) ? pathView : pathView.substr(slash + 1);
-                    fgOut = mapProcessToAgentProvider(base);
+                    found = mapProcessToAgentProvider(base);
                 }
                 CloseHandle(hProc);
+                return found;
             }
         }
     }
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe{};
-        pe.dwSize = sizeof(pe);
-        if (Process32FirstW(snap, &pe)) {
-            do {
-                auto prov = mapProcessToAgentProvider(pe.szExeFile);
-                if (!prov.empty() && std::ranges::find(runningOut, prov) == runningOut.end()) {
-                    runningOut.push_back(std::move(prov));
-                }
-            } while (Process32NextW(snap, &pe));
+    return {};
+}
+
+static void probeActiveAgents(Text& fgOut, std::vector<Text>& runningOut, bool takeProcessSnapshot) {
+    fgOut = probeForegroundAgent();
+    if (takeProcessSnapshot) {
+        runningOut.clear();
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe{};
+            pe.dwSize = sizeof(pe);
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    auto prov = mapProcessToAgentProvider(pe.szExeFile);
+                    if (!prov.empty() && std::ranges::find(runningOut, prov) == runningOut.end()) {
+                        runningOut.push_back(std::move(prov));
+                    }
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
         }
-        CloseHandle(snap);
     }
     if (!fgOut.empty() && std::ranges::find(runningOut, fgOut) == runningOut.end()) {
         runningOut.push_back(fgOut);
@@ -6131,12 +6139,22 @@ void Model::tick() {
             changed = true;
             markStateChanged();
         }
-        // 每 500ms 轻量探测当前前台窗口与正在运行的 Agent，切换应用时灵动岛即时跟随切换
+        // 每 500ms 轻量探测前台窗口，对全量进程快照（CreateToolhelp32Snapshot）按待机/冷却/5s 周期节流门控
         if (production && now >= nextAgentPoll) {
             nextAgentPoll = now + 500;
-            Text nextFg;
-            std::vector<Text> nextRunning;
-            probeActiveAgents(nextFg, nextRunning);
+            const bool agentStandby = server.locked || server.fullscreenSuppressed || !enabled || server.manual;
+            Text nextFg = agentStandby ? foregroundAgent : probeForegroundAgent();
+            const bool fgChanged = (nextFg != foregroundAgent);
+            const bool takeSnap = telemetry::shouldTakeAgentProcessSnapshot(
+                now, lastAgentSnapshotMs, fgChanged, agentStandby);
+            std::vector<Text> nextRunning = runningAgents;
+            if (takeSnap) {
+                probeActiveAgents(nextFg, nextRunning, true);
+                lastAgentSnapshotMs = now;
+            } else if (!nextFg.empty() && std::ranges::find(nextRunning, nextFg) == nextRunning.end()) {
+                nextRunning.push_back(nextFg);
+                std::sort(nextRunning.begin(), nextRunning.end());
+            }
             if (nextFg != foregroundAgent || nextRunning != runningAgents) {
                 foregroundAgent = std::move(nextFg);
                 runningAgents = std::move(nextRunning);

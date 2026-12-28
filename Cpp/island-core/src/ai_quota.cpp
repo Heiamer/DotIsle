@@ -66,57 +66,80 @@ std::wstring formatMoney(double amount, const std::wstring& currency) {
 
 std::optional<int64_t> parseStampSec(const IJsonValue& v) {
     if (!v) return std::nullopt;
-    if (v.ValueType() == JsonValueType::Number) {
-        double d = v.GetNumber();
-        if (!std::isfinite(d) || d <= 0.0) return std::nullopt;
-        int64_t n = static_cast<int64_t>(d);
-        return (n >= 100000000000LL) ? (n / 1000) : n;
-    }
-    if (v.ValueType() == JsonValueType::String) {
-        std::wstring s(v.GetString());
-        if (s.size() >= 19 && s[4] == L'-' && s[7] == L'-' && (s[10] == L'T' || s[10] == L' ')) {
-            std::tm tm{};
-            int y = 0, mo = 0, d = 0, h = 0, mi = 0, sc = 0;
-            if (swscanf_s(s.c_str(), L"%d-%d-%d%*c%d:%d:%d", &y, &mo, &d, &h, &mi, &sc) == 6) {
-                tm.tm_year = y - 1900;
-                tm.tm_mon = mo - 1;
-                tm.tm_mday = d;
-                tm.tm_hour = h;
-                tm.tm_min = mi;
-                tm.tm_sec = sc;
-                time_t t = _mkgmtime(&tm);
-                if (t > 0) return static_cast<int64_t>(t);
-            }
+    try {
+        if (v.ValueType() == JsonValueType::Number) {
+            double d = v.GetNumber();
+            if (!std::isfinite(d) || d <= 0.0) return std::nullopt;
+            int64_t n = static_cast<int64_t>(d);
+            return (n >= 100000000000LL) ? (n / 1000) : n;
         }
-        try {
+        if (v.ValueType() == JsonValueType::String) {
+            std::wstring s(v.GetString());
+            if (s.size() >= 19 && s[4] == L'-' && s[7] == L'-' && (s[10] == L'T' || s[10] == L' ')) {
+                std::tm tm{};
+                int y = 0, mo = 0, d = 0, h = 0, mi = 0, sc = 0;
+                if (swscanf_s(s.c_str(), L"%d-%d-%d%*c%d:%d:%d", &y, &mo, &d, &h, &mi, &sc) == 6) {
+                    tm.tm_year = y - 1900;
+                    tm.tm_mon = mo - 1;
+                    tm.tm_mday = d;
+                    tm.tm_hour = h;
+                    tm.tm_min = mi;
+                    tm.tm_sec = sc;
+                    time_t t = _mkgmtime(&tm);
+                    if (t > 0) return static_cast<int64_t>(t);
+                }
+            }
             int64_t n = std::stoll(s);
             if (n > 0) return (n >= 100000000000LL) ? (n / 1000) : n;
-        } catch (...) {}
+        }
+    } catch (...) {
     }
     return std::nullopt;
 }
 
 std::optional<double> jsonNum(const JsonObject& obj, std::wstring_view key) {
     if (!obj) return std::nullopt;
-    auto v = obj.TryLookup(key);
-    if (!v) return std::nullopt;
-    if (v.ValueType() == JsonValueType::Number) {
-        double d = v.GetNumber();
-        return std::isfinite(d) ? std::optional<double>(d) : std::nullopt;
-    }
-    if (v.ValueType() == JsonValueType::String) {
-        try {
+    try {
+        auto v = obj.TryLookup(key);
+        if (!v) return std::nullopt;
+        if (v.ValueType() == JsonValueType::Number) {
+            double d = v.GetNumber();
+            return std::isfinite(d) ? std::optional<double>(d) : std::nullopt;
+        }
+        if (v.ValueType() == JsonValueType::String) {
             double d = std::stod(std::wstring(v.GetString()));
             return std::isfinite(d) ? std::optional<double>(d) : std::nullopt;
-        } catch (...) {}
+        }
+    } catch (...) {
     }
     return std::nullopt;
 }
 
+double jsonNumOr(const JsonObject& obj, std::wstring_view key, double fallback) {
+    return jsonNum(obj, key).value_or(fallback);
+}
+
+bool jsonBool(const JsonObject& obj, std::wstring_view key, bool fallback = false) {
+    if (!obj) return fallback;
+    try {
+        auto v = obj.TryLookup(key);
+        if (!v) return fallback;
+        if (v.ValueType() == JsonValueType::Boolean) {
+            return v.GetBoolean();
+        }
+    } catch (...) {
+    }
+    return fallback;
+}
+
 std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
     if (!obj) return {};
-    auto v = obj.TryLookup(key);
-    return (v && v.ValueType() == JsonValueType::String) ? std::wstring(v.GetString()) : std::wstring{};
+    try {
+        auto v = obj.TryLookup(key);
+        return (v && v.ValueType() == JsonValueType::String) ? std::wstring(v.GetString()) : std::wstring{};
+    } catch (...) {
+        return {};
+    }
 }
 
 // ---------- 内存敏感数据清零工具 ----------
@@ -1457,6 +1480,8 @@ bool isProcessAlive(DWORD pid) {
 }
 
 bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
+    if (!root) return false;
+    try {
     // 优先解析新版 groups / buckets 结构（对应 ai_quota_antigravity.rs）
     JsonArray groupsArr{nullptr};
     if (auto rv = root.TryLookup(L"response"); rv && rv.ValueType() == JsonValueType::Object) {
@@ -1474,16 +1499,16 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
     }
     if (groupsArr) {
         for (const auto& gv : groupsArr) {
-            if (gv.ValueType() != JsonValueType::Object) continue;
+            if (!gv || gv.ValueType() != JsonValueType::Object) continue;
             auto grp = gv.GetObject();
             auto gName = jsonStr(grp, L"displayName");
             if (gName.empty()) gName = jsonStr(grp, L"name");
             auto bv = grp.TryLookup(L"buckets");
             if (!bv || bv.ValueType() != JsonValueType::Array) continue;
             for (const auto& itemV : bv.GetArray()) {
-                if (itemV.ValueType() != JsonValueType::Object) continue;
+                if (!itemV || itemV.ValueType() != JsonValueType::Object) continue;
                 auto bk = itemV.GetObject();
-                if (bk.GetNamedBoolean(L"disabled", false)) continue;
+                if (jsonBool(bk, L"disabled", false)) continue;
                 auto frac = jsonNum(bk, L"remainingFraction");
                 if (!frac) frac = jsonNum(bk, L"remaining_fraction");
                 if (!frac || *frac < 0.0 || *frac > 1.0) continue;
@@ -1533,9 +1558,12 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
         }
     }
     return !r.metrics.empty();
+    } catch (...) {
+        return !r.metrics.empty();
+    }
 }
 
-std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
+std::optional<LocalReading> readAntigravityCli(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     std::filesystem::path exe = findLocalCliExecutable(L"agy", false);
     if (exe.empty()) return std::nullopt;
 
@@ -1599,11 +1627,22 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     si.hStdInput = nulIn ? nulIn.get() : nullptr;
     si.hStdOutput = outW.get();
     si.hStdError = nulErr ? nulErr.get() : outW.get();
+    // 创建 Job Object（JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE），确保超时/取消或句柄释放时清理整棵子进程树
+    UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+            job.reset();
+        }
+    }
+
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + exe.wstring() + L"\" -p /usage --output-format json";
+    const DWORD createFlags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | (job ? CREATE_SUSPENDED : 0u);
     BOOL ok = CreateProcessW(
         exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        createFlags,
         envBlock.data(), workDir.c_str(), &si, &pi);
     outW.reset();
     nulIn.reset();
@@ -1611,20 +1650,51 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     if (!ok) return std::nullopt;
     UniqueHandle proc(pi.hProcess);
     UniqueHandle thread(pi.hThread);
+    if (job) {
+        if (!AssignProcessToJobObject(job.get(), proc.get())) {
+            job.reset();
+        }
+        ResumeThread(thread.get());
+    }
     thread.reset();
 
+    auto terminateChildTree = [&]() noexcept {
+        if (job) {
+            TerminateJobObject(job.get(), 1);
+        }
+        if (proc) {
+            TerminateProcess(proc.get(), 1);
+            WaitForSingleObject(proc.get(), 2000);
+        }
+    };
+
     std::string out;
+    bool exitedNormally = false;
+    bool cancelled = false;
+    bool outputCapped = false;
     const ULONGLONG deadline = GetTickCount64() + 30000;
     while (GetTickCount64() < deadline) {
+        if (cancelGroup && cancelGroup->isCancelled()) {
+            cancelled = true;
+            break;
+        }
         DWORD avail = 0;
-        if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) break;
+        if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) {
+            if (WaitForSingleObject(proc.get(), 0) == WAIT_OBJECT_0) exitedNormally = true;
+            break;
+        }
         if (avail == 0) {
             if (WaitForSingleObject(proc.get(), 50) == WAIT_OBJECT_0) {
                 while (PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
                     char chunk[4096]; DWORD got = 0;
                     if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
                     out.append(chunk, got);
+                    if (out.size() > 1024 * 1024) {
+                        outputCapped = true;
+                        break;
+                    }
                 }
+                exitedNormally = true;
                 break;
             }
             continue;
@@ -1632,10 +1702,23 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
         char chunk[4096]; DWORD got = 0;
         if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
         out.append(chunk, got);
-        if (out.size() > 1024 * 1024) break;
+        if (out.size() > 1024 * 1024) {
+            outputCapped = true;
+            break;
+        }
     }
     outR.reset();
-    if (WaitForSingleObject(proc.get(), 150) != WAIT_OBJECT_0) TerminateProcess(proc.get(), 0);
+    if (!exitedNormally || cancelled || outputCapped) {
+        if (WaitForSingleObject(proc.get(), 150) != WAIT_OBJECT_0) {
+            terminateChildTree();
+        }
+    } else if (WaitForSingleObject(proc.get(), 150) != WAIT_OBJECT_0) {
+        terminateChildTree();
+    }
+    job.reset();
+    proc.reset();
+    if (cancelled || (!exitedNormally && out.empty())) return std::nullopt;
+    if (!exitedNormally) return std::nullopt;
 
     const auto start = out.find('{');
     const auto end = out.rfind('}');
@@ -1652,7 +1735,7 @@ LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGrou
     LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"未找到 agy CLI 或未登录", L"", -1.0, -1.0, nowSec, {}};
     if (cancelGroup && cancelGroup->isCancelled()) return blank;
     // 优先执行权威只读 `agy -p /usage --output-format json`，直接获取全部模型分组（5 小时 & 每周）与精确重置时间
-    if (auto cli = readAntigravityCli(nowSec)) return *cli;
+    if (auto cli = readAntigravityCli(nowSec, cancelGroup)) return *cli;
     auto up = envVar(L"USERPROFILE");
     if (!up.empty()) {
         std::error_code ec;
@@ -1911,7 +1994,7 @@ LocalReading sampleCursor(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
             int64_t resetAt = 0;
             if (auto ts = parseStampSec(doc.TryLookup(L"billingCycleEnd"))) resetAt = *ts;
             auto puVal = doc.TryLookup(L"planUsage");
-            if (puVal && puVal.ValueType() == JsonValueType::Object && doc.GetNamedBoolean(L"enabled", true)) {
+            if (puVal && puVal.ValueType() == JsonValueType::Object && jsonBool(doc, L"enabled", true)) {
                 auto pu = puVal.GetObject();
                 r.plan = L"Cursor Pro";
                 auto addPct = [&](const wchar_t* key, const wchar_t* label) {
@@ -1949,7 +2032,7 @@ LocalReading sampleCursor(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     auto planVal = ind.GetObject().TryLookup(L"plan");
     if (!planVal || planVal.ValueType() != JsonValueType::Object) return r;
     auto planObj = planVal.GetObject();
-    if (!planObj.GetNamedBoolean(L"enabled", false)) {
+    if (!jsonBool(planObj, L"enabled", false)) {
         r.status = L"无可用订阅套餐";
         return r;
     }
@@ -2213,7 +2296,7 @@ void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem:
 
 void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& profilesArr,
                                     const std::filesystem::path& dataDir, bool force) {
-    bool enabled = settingsObj && settingsObj.GetNamedBoolean(L"enabled", false);
+    bool enabled = jsonBool(settingsObj, L"enabled", false);
     if (!enabled) {
         std::lock_guard lock(mutex);
         readings.clear();
@@ -2227,10 +2310,10 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
 
     Job job;
     job.enabled = true;
-    job.codex = settingsObj.GetNamedBoolean(L"codex", false);
-    job.claude = settingsObj.GetNamedBoolean(L"claude", false);
-    job.antigravity = settingsObj.GetNamedBoolean(L"antigravity", false);
-    job.cursor = settingsObj.GetNamedBoolean(L"cursor", false);
+    job.codex = jsonBool(settingsObj, L"codex", false);
+    job.claude = jsonBool(settingsObj, L"claude", false);
+    job.antigravity = jsonBool(settingsObj, L"antigravity", false);
+    job.cursor = jsonBool(settingsObj, L"cursor", false);
     job.dataDir = dataDir;
     if (profilesArr) {
         for (const auto& item : profilesArr) {
@@ -2418,22 +2501,23 @@ AiQuotaMonitor::Object AiQuotaMonitor::detectLocalToolsJson() {
 
 AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const Array& profilesArr,
                                                 const std::filesystem::path& dataDir) {
-    // 归一化 settings 缺省字段
+    // 归一化 settings 缺省字段（使用类型安全读取，防 WinRT JsonObject 类型不匹配抛异常）
+    const bool enabled = jsonBool(settingsObj, L"enabled", false);
     Object s;
-    s.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"enabled", false)));
-    s.SetNamedValue(L"codex", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"codex", false)));
-    s.SetNamedValue(L"claude", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"claude", false)));
-    s.SetNamedValue(L"antigravity", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"antigravity", false)));
-    s.SetNamedValue(L"cursor", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"cursor", false)));
-    s.SetNamedValue(L"codexQuestions", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"codexQuestions", false)));
-    s.SetNamedValue(L"fiveHour", JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"fiveHour", 20) : 20));
-    s.SetNamedValue(L"weekly", JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"weekly", 10) : 10));
+    s.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(enabled));
+    s.SetNamedValue(L"codex", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"codex", false)));
+    s.SetNamedValue(L"claude", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"claude", false)));
+    s.SetNamedValue(L"antigravity", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"antigravity", false)));
+    s.SetNamedValue(L"cursor", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"cursor", false)));
+    s.SetNamedValue(L"codexQuestions", JsonValue::CreateBooleanValue(jsonBool(settingsObj, L"codexQuestions", false)));
+    s.SetNamedValue(L"fiveHour", JsonValue::CreateNumberValue(jsonNumOr(settingsObj, L"fiveHour", 20.0)));
+    s.SetNamedValue(L"weekly", JsonValue::CreateNumberValue(jsonNumOr(settingsObj, L"weekly", 10.0)));
     auto cur = settingsObj ? jsonStr(settingsObj, L"relayCurrency") : L"";
     if (cur != L"USD" && cur != L"CNY" && cur != L"POINTS") cur = L"USD";
     s.SetNamedValue(L"relayCurrency", JsonValue::CreateStringValue(cur));
 
     // 若已启用且距离上次刷新 >= 60s，后台静默触发周期刷新
-    if (s.GetNamedBoolean(L"enabled", false)) {
+    if (enabled) {
         triggerRefresh(s, profilesArr, dataDir, false);
     }
 
@@ -2459,7 +2543,7 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     out.SetNamedValue(L"history", hArr);
     out.SetNamedValue(L"detectedTools", detectLocalToolsJson());
     out.SetNamedValue(L"pending", JsonValue::CreateBooleanValue(isPending));
-    out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false) ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
+    out.SetNamedValue(L"status", JsonValue::CreateStringValue(!enabled ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     if (!cachedCatalog) cachedCatalog = catalog();
     out.SetNamedValue(L"catalog", cachedCatalog);

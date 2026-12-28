@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"dotisle/settings/prefs"
@@ -36,19 +37,24 @@ const (
 
 // wallpaperCache is background.rs Cache: the decoded and frosted picture of one slot.
 // The key holds the radius too, because changing it changes pixels; err keeps a failed
-// decode from retrying on every frame.
+// decode from retrying on every frame. Heavy decode + blur runs off the UI thread and
+// commits back via applyAsync guarded by gen so stale results are discarded.
 var wallpaperCache = struct {
-	key  string
-	bmp  *ui.Bitmap
-	err  string
-	when time.Time
+	key        string
+	pendingKey string
+	gen        uint64
+	bmp        *ui.Bitmap
+	err        string
+	when       time.Time
 }{}
 
 // clearWallpaperCache releases the decoded and blurred wallpaper bitmap when
 // the control center window is detached so background residence does not pin
 // multi-megabyte RGBA buffers.
 func clearWallpaperCache() {
+	wallpaperCache.gen++
 	wallpaperCache.key = ""
+	wallpaperCache.pendingKey = ""
 	wallpaperCache.bmp = nil
 	wallpaperCache.err = ""
 	wallpaperCache.when = time.Time{}
@@ -64,12 +70,12 @@ func (a *App) backgroundSlot() prefs.Background {
 }
 
 // wallpaper returns the bitmap for the active slot plus the last decode error, both
-// cached per (path, blur, display size) pair. The error surfaces in the settings
-// panel status line exactly where background.rs shows Cache::error.
+// cached per (path, blur, display size) pair. Cache misses kick off an asynchronous
+// decode + blur off the UI thread and trigger a refresh once ready.
 func (a *App) wallpaper() (*ui.Bitmap, string) {
 	bg := a.backgroundSlot()
 	if !bg.Enabled || bg.Path == "" {
-		wallpaperCache.key, wallpaperCache.bmp, wallpaperCache.err = "", nil, ""
+		clearWallpaperCache()
 		return nil, ""
 	}
 	maxW, maxH := a.wallpaperPixelCap()
@@ -78,17 +84,43 @@ func (a *App) wallpaper() (*ui.Bitmap, string) {
 	if wallpaperCache.key == key {
 		return wallpaperCache.bmp, wallpaperCache.err
 	}
-	bmp, err := loadWallpaper(bg.Path, bg.Blur, maxW, maxH)
-	msg := ""
-	if err != nil {
-		msg = err.Error()
+	if wallpaperCache.pendingKey != key {
+		wallpaperCache.pendingKey = key
+		wallpaperCache.gen++
+		gen := wallpaperCache.gen
+		path, blur := bg.Path, bg.Blur
+		a.startAsync(func() {
+			src, err := decodeAndBlurWallpaper(path, blur, maxW, maxH)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			}
+			a.applyAsync(func() {
+				if wallpaperCache.gen != gen || wallpaperCache.pendingKey != key {
+					return
+				}
+				var bmp *ui.Bitmap
+				if src != nil {
+					bmp = ui.NewBitmap(src)
+				}
+				wallpaperCache.key, wallpaperCache.bmp, wallpaperCache.err = key, bmp, msg
+				wallpaperCache.pendingKey = ""
+				wallpaperCache.when = time.Now()
+				if bmp != nil {
+					trimDecodedImageMemory()
+				}
+			})
+		}, func(any) {
+			if wallpaperCache.gen == gen && wallpaperCache.pendingKey == key {
+				wallpaperCache.pendingKey = ""
+			}
+		})
 	}
-	wallpaperCache.key, wallpaperCache.bmp, wallpaperCache.err = key, bmp, msg
-	wallpaperCache.when = time.Now()
-	if bmp != nil {
-		trimDecodedImageMemory()
+	// Keep previous frosted bitmap for the same source image while a blur adjustment is in flight.
+	if wallpaperCache.bmp != nil && strings.HasPrefix(wallpaperCache.key, bg.Path+"|") {
+		return wallpaperCache.bmp, ""
 	}
-	return bmp, msg
+	return nil, ""
 }
 
 // wallpaperPixelCap bounds the decoded picture to the physical pixels of the
@@ -166,9 +198,9 @@ func fitOf(mode string) ui.Fit {
 	return ui.Cover
 }
 
-// loadWallpaper decodes the slot image, caps it to the display's pixels and frosts
-// it, then uploads it once: background.rs decode + frosted + refresh_background.
-func loadWallpaper(path string, blur float64, maxW, maxH int) (*ui.Bitmap, error) {
+// decodeAndBlurWallpaper decodes the slot image, caps it to the display's pixels
+// and frosts it off the UI thread.
+func decodeAndBlurWallpaper(path string, blur float64, maxW, maxH int) (*image.NRGBA, error) {
 	src, err := decodeWallpaper(path, maxW, maxH, true)
 	if err != nil {
 		return nil, err
@@ -184,6 +216,16 @@ func loadWallpaper(path string, blur float64, maxW, maxH int) (*ui.Bitmap, error
 			scale = float64(blurWorkW) / float64(w)
 		}
 		src = frosted(src, blur, scale)
+	}
+	return src, nil
+}
+
+// loadWallpaper decodes the slot image, caps it to the display's pixels and frosts
+// it, then uploads it once: background.rs decode + frosted + refresh_background.
+func loadWallpaper(path string, blur float64, maxW, maxH int) (*ui.Bitmap, error) {
+	src, err := decodeAndBlurWallpaper(path, blur, maxW, maxH)
+	if err != nil {
+		return nil, err
 	}
 	return ui.NewBitmap(src), nil
 }
