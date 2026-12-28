@@ -32,6 +32,13 @@ repos:
         pass_filenames: false
         files: ^(Cpp/island-core/shaders/crystal\.hlsl|tools/verification_contract\.(py|json))$
 
+      - id: verify-version-consistency
+        name: Verify single-source-of-truth version consistency
+        entry: python tools/verification_contract.py verify-versions --repo .
+        language: python
+        pass_filenames: false
+        files: ^(Cpp/island-core/CMakeLists\.txt|Go/settings-center/(resources\.rc|consent/consent_windows\.go|diagnostics/bundle\.go|prefs/backup_migration\.go)|build/installer_cpp\.iss|sdk/(python|powershell)/.*|release-notes/DotIsle-.*-Notes\.md|README(_EN)?\.md|AGENTS\.md|tools/verification_contract\.py)$
+
       - id: check-release-workflows
         name: Validate GitHub Actions workflow security & CTest coverage
         entry: python tools/check_release_workflows.py --repo-root .
