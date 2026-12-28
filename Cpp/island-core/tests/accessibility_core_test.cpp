@@ -91,6 +91,61 @@ void assertUniqueRuntimeIds(const SemanticTree& tree) {
     }
 }
 
+void checkTargets(const std::vector<Box>& boxes, float width, float height) {
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        const Box& a = boxes[i];
+        CHECK(a.left >= 14.f && a.top >= 14.f && a.left + a.width <= width - 13.99f && a.top + a.height <= height - 13.99f);
+        for (std::size_t j = i + 1; j < boxes.size(); ++j) {
+            const Box& b = boxes[j];
+            CHECK(a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top);
+        }
+    }
+}
+
+void testIslandTargetsAreSeparateAndInsideMargins() {
+    constexpr float w = ActivityLayout::width, h = ActivityLayout::height;
+    const auto centerHit = [&](Card card, const Box& box) {
+        return ActivityLayout::hit(card, w, h, box.left + box.width * 0.5f, box.top + box.height * 0.5f, true);
+    };
+
+    std::vector<Box> timer{ActivityLayout::closeBox(w)};
+    for (const auto& [control, box] : ActivityLayout::timerButtons(h)) {
+        CHECK(centerHit(Card::timer, box) == control);
+        timer.push_back(box);
+    }
+    checkTargets(timer, w, h);
+
+    std::vector<Box> todo{ActivityLayout::closeBox(w), ActivityLayout::todoNewBox(w), ActivityLayout::todoManageBox(w)};
+    CHECK(centerHit(Card::todo, todo[0]) == Control::close);
+    CHECK(centerHit(Card::todo, todo[1]) == Control::todoNew);
+    CHECK(centerHit(Card::todo, todo[2]) == Control::todoManage);
+    for (unsigned row = 0; row < ActivityLayout::todoVisibleRows; ++row) {
+        const Box box = ActivityLayout::todoRowBox(w, row);
+        CHECK(ActivityLayout::todoRowAt(w, box.left + 17.f, box.top + box.height * 0.5f) == static_cast<int>(row));
+        todo.push_back(box);
+    }
+    CHECK(ActivityLayout::todoRowAt(w, w * 0.5f, 20.f) == -1);
+    checkTargets(todo, w, h);
+
+    std::vector<Box> resident{ActivityLayout::closeBox(w)};
+    for (const auto& [control, box] : ActivityLayout::residentButtons(w, h)) {
+        CHECK(centerHit(Card::clock, box) == control);
+        resident.push_back(box);
+    }
+    checkTargets(resident, w, h);
+
+    constexpr float mw = MusicLayout::expandedWidth;
+    const MusicLayout music(mw, 1.f);
+    std::vector<Box> player{MusicLayout::coverBox, MusicLayout::settingsBox(mw)};
+    for (const auto& button : music.buttons) {
+        CHECK(music.hit(button.center, music.row) == button.control);
+        player.push_back({button.center - button.size * 0.5f, music.row - button.size * 0.5f, button.size, button.size});
+    }
+    CHECK(music.hit(50.f, 50.f) == Control::sessionSwitch);
+    CHECK(music.hit(music.railLeft + music.railWidth * 0.5f, music.railY) == Control::seek);
+    checkTargets(player, mw, MusicLayout::expandedHeight);
+}
+
 void testEmptyAndHiddenStates() {
     IslandAccessibilitySnapshot emptySnap{};
     emptySnap.visible = false;
@@ -596,6 +651,7 @@ void testWin32UiaProviderLifecycleAndCom() {
 }  // namespace
 
 int main() {
+    testIslandTargetsAreSeparateAndInsideMargins();
     testEmptyAndHiddenStates();
     testCollapsedAndSatelliteStates();
     testExpandedMusicDefaultAndPanelLayouts();

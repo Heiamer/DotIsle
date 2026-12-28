@@ -21,6 +21,57 @@ var extensions60 = [...]extension60{
 	{"widgets", "小组件系统", "folder", "管理桌面小组件，关闭后停止组件宿主。", PageWidgets},
 }
 
+func (a *App) hubModuleEnabled(id string) bool {
+	if a.layout.DisabledModules != nil && a.layout.DisabledModules[id] {
+		return false
+	}
+	switch id {
+	case "widgets":
+		return a.extensionEnabled(PageWidgets)
+	case "quota":
+		return a.extensionEnabled(PageQuota60)
+	case "mail":
+		return a.extensionEnabled(PageMail60)
+	case "calendar":
+		return a.extensionEnabled(PageCalendar60)
+	case "hydration":
+		return a.extensionEnabled(PageHydration60)
+	case "sedentary":
+		return a.extensionEnabled(PageSedentary60)
+	case "bluetooth":
+		return a.islandBool("DeviceRemindersEnabled", true)
+	case "notifications":
+		return a.islandBool("NotificationsEnabled", true)
+	case "shelf":
+		return a.leafBool("FileShelfEnabled", true) || a.leafBool("ClipboardHistoryEnabled", false)
+	default:
+		return true
+	}
+}
+
+func (a *App) setHubModuleEnabled(id string, enabled bool) {
+	if a.layout.DisabledModules == nil {
+		a.layout.DisabledModules = map[string]bool{}
+	}
+	if enabled {
+		delete(a.layout.DisabledModules, id)
+	} else {
+		a.layout.DisabledModules[id] = true
+	}
+	a.saveCenterLayout60()
+	switch id {
+	case "widgets", "quota", "mail", "calendar", "hydration", "sedentary":
+		a.toggleExtension(id, enabled)
+	case "bluetooth":
+		a.pushNative("DeviceRemindersEnabled", enabled)
+	case "notifications":
+		a.pushNative("NotificationsEnabled", enabled)
+	case "shelf":
+		a.pushNative("FileShelfEnabled", enabled)
+	}
+	a.requestRebuild()
+}
+
 func (a *App) extensionEnabled(page int) bool {
 	switch page {
 	case PageQuota60:
@@ -43,6 +94,12 @@ func (a *App) extensionEnabled(page int) bool {
 		}
 		settings, _ := a.reminderPluginMap60(id)
 		return settings["enabled"] == true
+	case PageShelf60:
+		return a.hubModuleEnabled("shelf")
+	case PageNotifications:
+		return a.hubModuleEnabled("notifications")
+	case PagePlugins:
+		return a.hubModuleEnabled("plugins")
 	default:
 		return true
 	}

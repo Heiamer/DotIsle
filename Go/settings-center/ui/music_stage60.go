@@ -1,7 +1,14 @@
 package ui
 
 import (
+	"image"
+	"image/color"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"dotisle/settings/themes"
@@ -12,23 +19,70 @@ import (
 // All animation is opt-in and bounded. Offline audition values never enter the
 // real settings, even when a connection arrives halfway through the preview.
 type musicStage60 struct {
-	start       time.Time
-	playing     bool
-	elapsed     time.Duration
-	plain       bool
-	demo        [3]*bool
-	preview     string
-	layers      lyricLayers60
-	wordPreview string
+	start           time.Time
+	playing         bool
+	userPaused      bool
+	elapsed         time.Duration
+	plain           bool
+	expandedDemo    bool
+	useExample      bool
+	native          motionFrames60
+	demo            [3]*bool
+	preview         string
+	materialPreview string
+	layers          lyricLayers60
+	wordPreview     string
+
+	// 在线点击特效芯片时的短乐观显示状态，避免异步 IPC 往返延迟导致预演画面滞后或错过转场窗口
+	liveLine       string
+	liveLineBase   string
+	liveLineAt     time.Time
+	liveWord       string
+	liveWordBase   string
+	liveWordAt     time.Time
+	liveMat        string
+	liveMatBase    string
+	liveMatAt      time.Time
+	liveLayers     lyricLayers60
+	liveLayersBase lyricLayers60
+	liveLayersAt   [4]time.Time
 }
 
 var lineModes60 = [...]string{"Slide", "Scatter", "Ink", "Flip", "Curtain", "Wave", "Zoom", "Comet"}
+var lineModeNames60 = [...]string{"轻移", "星散", "潮墨", "翻页", "启幕", "风弦", "推镜", "流萤"}
+
+func lineModeTitle60(key string) string {
+	for i, name := range lineModes60 {
+		if name == key {
+			return lineModeNames60[i]
+		}
+	}
+	return "轻移"
+}
+
+func materialTitle60(key string) string {
+	for _, opt := range materialOptions {
+		if opt[1] == key {
+			return opt[0]
+		}
+	}
+	return "曜黑哑光"
+}
 
 func (a *App) linePicker60(t *tokens60, x, y, w float32) string {
-	live := a.Connected
-	mode := a.islandString("LyricTransition", "Slide")
-	if !live && a.musicStage.preview != "" {
-		mode = a.musicStage.preview
+	m, live := &a.musicStage, a.Connected
+	native := a.islandString("LyricTransition", "Slide")
+	mode := native
+	if !live {
+		if m.preview != "" {
+			mode = m.preview
+		}
+	} else if a.onCommand == nil && m.liveLine != "" {
+		if native != m.liveLineBase || ui.Current().Now().Sub(m.liveLineAt) > 800*time.Millisecond {
+			m.liveLine = ""
+		} else {
+			mode = m.liveLine
+		}
 	}
 	selected := 0
 	for i, name := range lineModes60 {
@@ -40,27 +94,28 @@ func (a *App) linePicker60(t *tokens60, x, y, w float32) string {
 		if live != a.Connected {
 			return
 		}
-		m := &a.musicStage
 		if live {
+			m.liveLine = lineModes60[i]
+			m.liveLineBase = native
+			m.liveLineAt = ui.Current().Now()
 			a.pushNative("LyricTransition", lineModes60[i])
 		} else {
 			m.preview = lineModes60[i]
 		}
-		if a.Page == PageHome && !t.reducedMotion {
-			m.plain, m.playing = false, true
-			m.start, m.elapsed = time.Time{}, stageDuration60/2-250*time.Millisecond
+		if a.Page == PageHome || a.Page == PageIsland60 {
+			m.plain, m.userPaused, m.playing = false, false, true
+			m.start, m.elapsed = time.Time{}, stageDuration60/2-180*time.Millisecond
 		}
 		a.requestRebuild()
 	}
-	const gap = 6
-	cell := (w - 3*gap) / 4
-	for i, name := range []string{"轻移", "星散", "潮墨", "翻页", "启幕", "风弦", "推镜", "流萤"} {
+	cols, cell := chipGrid60(w, len(lineModeNames60))
+	for i, name := range lineModeNames60 {
 		i := i
 		kind := ButtonKindInset
 		if i == selected {
-			kind = ButtonKindPrimary
+			kind = ButtonKindChipOn
 		}
-		Button60(t, "lyric-mode-"+lineModes60[i], x+float32(i%4)*(cell+gap), y+float32(i/4)*36, cell, 30, name, "", kind, true, func() { choose(i) }).AccessSelected(i == selected)
+		Button60(t, "lyric-mode-"+lineModes60[i], x+float32(i%cols)*(cell+chipGap60), y+float32(i/cols)*chipPitch60, cell, chipH60, name, "", kind, true, func() { choose(i) }).AccessSelected(i == selected)
 	}
 	return lineModes60[selected]
 }
@@ -70,63 +125,163 @@ var musicOptions60 = [...]struct {
 	initial           bool
 }{
 	{"WordHighlight", "逐字高亮", "跟随歌词时间轴逐字点亮", true},
-	{"LyricColorFromCover", "封面取色", "用封面色点亮已唱部分", true},
+	{"LyricColorFromCover", "封面取色", "用封面色点亮已唱部分（默认纯白）", false},
 	{"MusicGlowEnabled", "音乐光晕", "在经典岛外沿铺一层柔光", false},
 }
 
 const stageDuration60 = 8 * time.Second
 
+const chipGap60, chipH60, chipPitch60 float32 = 6, 30, 36
+
+// chipGrid60 fits equal chips into w: eight a row, or four when that is tight.
+func chipGrid60(w float32, count int) (cols int, cell float32) {
+	cols = 8
+	if w < 520 {
+		cols = 4
+	}
+	cols = max(1, min(cols, count, int((w+chipGap60)/(54+chipGap60))))
+	return cols, (w - float32(cols-1)*chipGap60) / float32(cols)
+}
+
+func chipGridH60(w float32, count int) float32 {
+	cols, _ := chipGrid60(w, count)
+	return float32((count+cols-1)/cols)*chipPitch60 - chipGap60
+}
+
 func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 	m := &a.musicStage
 	now := ui.Current().Now()
+	visible := a.Win == nil || a.centerVisible
+	media, _ := a.State["media"].(map[string]any)
+	canFollow := a.Connected && a.Win != nil && stateString(media, "", "title") != ""
+	follow := canFollow && !m.useExample
+	if follow {
+		m.playing = false
+		m.start = time.Time{}
+	}
+	// 进入动效预演页默认自动循环演示（除非用户手动点击暂停或开启系统减少动效）
+	if visible && !follow && !m.userPaused && !m.playing && !t.reducedMotion && !ui.Current().Preferences().ReduceMotion {
+		m.playing = true
+		m.start = now.Add(-m.elapsed)
+	}
 	if m.playing {
-		if m.start.IsZero() {
-			m.start = now.Add(-m.elapsed)
-		}
-		m.elapsed = max(time.Duration(0), now.Sub(m.start))
-		if m.elapsed >= stageDuration60 || (a.Win != nil && a.ShowCenter != nil && !a.centerVisible) {
-			m.start = time.Time{}
+		if !visible {
 			m.playing = false
-			m.elapsed = 0
+			m.start = time.Time{}
 		} else {
-			a.requestAnimFrame()
+			if m.start.IsZero() {
+				m.start = now.Add(-m.elapsed)
+			}
+			m.elapsed = max(time.Duration(0), now.Sub(m.start))
+			// 满 8 秒自动无缝循环播放
+			if m.elapsed >= stageDuration60 {
+				m.elapsed = m.elapsed % stageDuration60
+				m.start = now.Add(-m.elapsed)
+			}
+			if !a.Connected || a.Win == nil {
+				a.requestAnimFrame()
+			}
 		}
 	}
 	phase := float64(m.elapsed) / float64(stageDuration60)
 	if !m.playing && m.elapsed == 0 {
 		phase = .28
 	}
-	const gap, height = 16, 374
-	panelW := min(float32(340), max(float32(292), w*.35))
-	stageW := w - panelW - gap
-	px, py := x+stageW+gap, y
-	if stageW < 374 {
-		stageW, panelW, px, py = w, w, x, y+height+gap
-	}
-	_, _, wordH := wordPickerSize60(panelW - 40)
-	panelH := max(float32(height), 160+wordH+40)
-	card60(t, px, py, panelW, panelH, themes.RadiusCard60)
-	heading60("音乐动效", px+20, py+16, 17, t.text, panelW-128)
-	hint := "离线试用"
-	if a.Connected {
-		hint = "实时设置"
-	}
-	rightLabel60(hint, px+panelW-104, py+20, 84, 12, t.secondary, false)
+	const barH float32 = 34
+	sceneH := min(float32(320), max(float32(244), ui.Current().Size().Get().Height-516))
+	stageH := 12 + sceneH + 12 + barH + 12
+	card60(t, x, y, w, stageH, 0)
+
+	// The controls below own the values; draw them first, then the scene.
 	var effects [3]bool
 	for i, opt := range musicOptions60 {
-		i, opt := i, opt
-		on := a.leafBool(opt.key, opt.initial)
+		effects[i] = a.leafBool(opt.key, opt.initial)
 		if !a.Connected && m.demo[i] != nil {
-			on = *m.demo[i]
+			effects[i] = *m.demo[i]
 		}
-		effects[i] = on
-		yy := py + 39 + float32(i)*30
-		if i > 0 {
-			rule60(t, px+20, yy, panelW-40)
+	}
+	mode, word, layers, end := a.stageControls60(t, x, y+stageH+themes.CardGap60, w, effects)
+	if m.plain {
+		effects = [3]bool{}
+		mode, word = "", "None"
+		layers = lyricLayers60{}
+	}
+	a.musicScene60(t, x+12, y+12, w-24, sceneH, phase, effects, mode, word, layers, follow)
+
+	action, icon := "播放示例", "play_arrow"
+	if m.playing {
+		action, icon = "暂停示例", "pause"
+	} else if m.elapsed > 0 {
+		action = "继续示例"
+	}
+	barY := y + 12 + sceneH + 12
+	if follow {
+		action, icon = "切换示例", ""
+	}
+	Button60(t, "stage-play", x+12, barY, 104, barH, action, icon, ButtonKindSecondary, true, func() {
+		if follow {
+			m.useExample = true
 		}
-		label60(opt.name, px+20, yy+7, 14, t.text, 500, panelW-96)
-		live := a.Connected
-		toggle60(t, px+panelW-60, yy+3, on, func() {
+		m.playing = !m.playing
+		m.userPaused = !m.playing
+		m.start = time.Time{}
+		a.requestRebuild()
+	})
+	segmented60(t, []string{"胶囊态", "展开卡"}, x+124, barY, 132, barH, boolInt(m.expandedDemo), func(i int) {
+		m.expandedDemo = i == 1
+		a.requestRebuild()
+	})
+	space := w - 432
+	if canFollow && !follow && space >= 68 {
+		Button60(t, "stage-follow", x+264, barY, min(space, 96), barH, "跟随播放", "", ButtonKindText, true, func() {
+			m.useExample = false
+			a.requestRebuild()
+		})
+	} else if space >= 80 {
+		elapsed, duration := phase*stageDuration60.Seconds(), stageDuration60.Seconds()
+		if follow {
+			elapsed, _ = media["position"].(float64)
+			duration, _ = media["duration"].(float64)
+		}
+		if duration > 0 {
+			times := clock60(elapsed) + " / " + clock60(duration)
+			width := textWidth60(times, 12) + 8
+			if space > width+32 {
+				ProgressBar60(t, x+268, barY+15, space-width-12, 4, float32(min(1, elapsed/duration)), t.blue)
+			}
+			if space >= width {
+				rightLabel60(times, x+w-168-width, barY+9, width, 12, t.muted, false)
+			}
+		}
+	}
+	segmented60(t, []string{"原样", "效果"}, x+w-156, barY, 144, barH, boolInt(!m.plain), func(i int) {
+		m.plain = i == 0
+		a.requestRebuild()
+	})
+	return end
+}
+
+// stageControls60 is the card of lyric effects under the stage.
+func (a *App) stageControls60(t *tokens60, x, y, w float32, effects [3]bool) (mode, word string, layers lyricLayers60, end float32) {
+	const labelW float32 = 76
+	m := &a.musicStage
+	left, inner := x+16+labelW, w-32-labelW
+	lineH, wordH := chipGridH60(inner, len(lineModes60)), chipGridH60(inner, len(wordModes60))
+	h := 46 + 50 + 14 + lineH + 14 + wordH + 14 + chipH60 + 16
+	card60(t, x, y, w, h, 0)
+	top := cardHead60(t, "music_note", "歌词动效", x, y, w)
+	hint := "离线试用，不会改动桌面岛"
+	if a.Connected {
+		hint = "点击即生效"
+	}
+	label60(hint, x+110, y+15, 12, t.muted, 400, 200)
+	Button60(t, "stage-motion", x+w-138, y+8, 130, 30, "光效与动效设置", "", ButtonKindText, true, func() { a.openUnifiedIslandSetting(131) })
+
+	slot := (w - 32) / float32(len(musicOptions60))
+	for i, opt := range musicOptions60 {
+		i, opt, on, live := i, opt, effects[i], a.Connected
+		sx := x + 16 + float32(i)*slot
+		toggle60(t, sx, top+13, on, func() {
 			m.plain = false
 			if live && a.Connected {
 				a.pushNative(opt.key, !on)
@@ -136,328 +291,614 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 			}
 			a.requestRebuild()
 		}).Key("stage-" + opt.key).Label(opt.name).AccessSelected(on)
+		label60(opt.name, sx+46, top+16, 13, t.text, 500, slot-52)
 	}
-	rule60(t, px+20, py+130, panelW-40)
-	label60("逐字动效", px+20, py+137, 14, t.text, 500, 80)
-	rightLabel60("需逐字时间轴", px+panelW-152, py+139, 132, 11, t.secondary, false)
-	word := a.wordPicker60(t, px+20, py+160, panelW-40)
-	Button60(t, "stage-motion", px+20, py+160+wordH+6, panelW-40, 28, "光效与动效设置", "arrow_forward", ButtonKindSecondary, true, func() { a.openUnifiedIslandSetting(131) })
+	rule60(t, x+16, top+50, w-32)
 
-	card60(t, x, y, stageW, height, themes.RadiusCard60)
-	if m.plain {
-		effects = [3]bool{}
-	}
-	label60("歌词切换", x+16, y+221, 13, t.text, 500, 64)
-	mode := a.linePicker60(t, x+86, y+198, stageW-102)
-	label60("叠加特效", x+16, y+283, 13, t.text, 500, 64)
-	layers := a.lyricLayers60(t, x+86, y+276, stageW-102)
-	if m.plain || t.reducedMotion || ui.Current().Preferences().ReduceMotion {
-		mode, word = "", "None"
-		layers = lyricLayers60{}
-	}
-	a.musicScene60(x+12, y+12, stageW-24, 174, phase, effects, mode, word, layers)
-	action := "播放示例"
-	if m.playing {
-		action = "暂停示例"
-	} else if m.elapsed > 0 {
-		action = "继续示例"
-	}
-	Button60(t, "stage-play", x+14, y+320, 94, 36, action, "", ButtonKindPrimary, true, func() {
-		m.playing = !m.playing
-		m.start = time.Time{}
-		a.requestRebuild()
-	})
-	ProgressBar60(t, x+124, y+336, stageW-310, 4, float32(phase), t.blue)
-	segmented60(t, []string{"原样", "效果"}, x+stageW-170, y+320, 156, 36, boolInt(!m.plain), func(i int) {
-		m.plain = i == 0
-		a.requestRebuild()
-	})
-	return py + panelH
+	cy := top + 64
+	row := func(title string) { label60(title, x+16, cy+7, 13, t.secondary, 400, labelW) }
+	row("换行")
+	mode = a.linePicker60(t, left, cy, inner)
+	cy += lineH + 14
+	row("逐字")
+	word = a.wordPicker60(t, left, cy, inner)
+	cy += wordH + 14
+	row("粒子")
+	layers = a.lyricLayers60(t, left, cy, inner)
+	return mode, word, layers, y + h
 }
 
-// musicScene60 渲染深空摄影级桌面实景与物理液态玻璃灵动岛动态监视器。
-// 彻底取代早期矢量简笔画风景：呈现深空流体极光壁纸、微缩桌面顶栏、拟真双对角菲涅尔玻璃胶囊、
-// 黑胶/实时专辑封面、精准逐字动效锚点与底部光学参数标尺。
-func (a *App) musicScene60(x, y, w, h float32, phase float64, fx [3]bool, mode, word string, layers lyricLayers60) {
-	accent := uint32(0x7CC7FF)
-	ambientA := uint32(0x285496)
-	ambientB := uint32(0x3B2D6E)
-	if fx[1] {
-		accent = 0xE5B869
-		ambientA = 0x8F5E24
-		ambientB = 0x3A2E5E
+// stageBackdropPair60 缓存预演画布的「清晰桌面壁纸」与同尺寸「真·高斯模糊穿透背板」，
+// 用于在毛玻璃/曜光流体材质下做像素级坐标对齐的 Backdrop Blur 真实光学演示。
+type stageBackdropPair60 struct {
+	sharp *ui.Bitmap
+	blur  *ui.Bitmap
+	smoke *ui.Bitmap
+}
+
+var (
+	stageBackdropMu    sync.Mutex
+	stageBackdropCache [2]*stageBackdropPair60 // 0=冷调桌面壁纸, 1=暖调桌面壁纸
+)
+
+func loadDemoWallpaper60(bw, bh int) *image.NRGBA {
+	root := assetsRoot()
+	if root == "" {
+		return nil
 	}
-	breath := 0.5 + 0.5*math.Sin(phase*math.Pi*4)
-
-	scene := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-		s.Radius(8), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.10))).IgnoreInput(true)
-	scene.Draw(func(p *ui.Painter, r ui.Rect) {
-		// 1) 深空工作室级摄影暗色基底渐变
-		p.FillGradient(r, ui.LinearGradient{Angle: 145, Stops: []ui.GradientStop{
-			{At: 0, Color: Col(0x0B0D13)},
-			{At: 0.48, Color: Col(0x111520)},
-			{At: 1, Color: Col(0x0A0B0F)},
-		}}, 8)
-
-		// 2) 柔和深空流体极光光斑（多层大半径低透明柔焦叠加，无廉价硬边圆）
-		glowBoost := 1.0
-		if fx[2] {
-			glowBoost = 1.45 + 0.25*breath
+	f, err := os.Open(filepath.Join(root, "DemoCover.png"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	decoded, err := png.Decode(f)
+	if err != nil {
+		return nil
+	}
+	b := decoded.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw < 32 || sh < 32 {
+		return nil
+	}
+	// 等比居中裁剪出宽屏风景视窗，保留天空晚霞、山崖纹理与海面明暗对比，最适合直观展现毛玻璃穿透虚化
+	targetRatio := float64(bw) / float64(bh)
+	cropW, cropH := sw, int(math.Round(float64(sw)/targetRatio))
+	if cropH > sh {
+		cropH = sh
+		cropW = int(math.Round(float64(sh) * targetRatio))
+	}
+	ox := b.Min.X + (sw-cropW)/2
+	// 稍微偏上取景，把夕阳晚霞、悬崖轮廓与海面反光都纳入灵动岛后方视野
+	oy := b.Min.Y + int(float64(sh-cropH)*0.10)
+	dst := image.NewNRGBA(image.Rect(0, 0, bw, bh))
+	for py := 0; py < bh; py++ {
+		sy := oy + int(float64(py)*float64(cropH)/float64(bh))
+		if sy >= b.Max.Y {
+			sy = b.Max.Y - 1
 		}
-		orbs := []struct {
-			cx, cy, rad float32
-			col         uint32
-			alpha       float64
+		for px := 0; px < bw; px++ {
+			sx := ox + int(float64(px)*float64(cropW)/float64(bw))
+			if sx >= b.Max.X {
+				sx = b.Max.X - 1
+			}
+			r16, g16, b16, _ := decoded.At(sx, sy).RGBA()
+			dst.SetNRGBA(px, py, color.NRGBA{
+				R: uint8(r16 >> 8),
+				G: uint8(g16 >> 8),
+				B: uint8(b16 >> 8),
+				A: 255,
+			})
+		}
+	}
+	return dst
+}
+
+func getStageBackdrop60(warm bool) *stageBackdropPair60 {
+	idx := 0
+	if warm {
+		idx = 1
+	}
+	stageBackdropMu.Lock()
+	defer stageBackdropMu.Unlock()
+	if pair := stageBackdropCache[idx]; pair != nil {
+		return pair
+	}
+	const bw, bh = 960, 392
+	var src *image.NRGBA
+	if warm {
+		src = loadDemoWallpaper60(bw, bh)
+	}
+	if src == nil {
+		src = image.NewNRGBA(image.Rect(0, 0, bw, bh))
+		lerpC := func(a, b [3]float64, t float64) [3]float64 {
+			t = max(0, min(1, t))
+			return [3]float64{a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t, a[2] + (b[2]-a[2])*t}
+		}
+		// 丝滑苹果风极光流体 + 柔和散景光斑（无任何生硬几何方块），兼具高级感与清晰光影穿透对比
+		topL, topR, botL, botR := [3]float64{22, 34, 72}, [3]float64{62, 42, 118}, [3]float64{28, 76, 132}, [3]float64{106, 56, 128}
+		ribbonA, ribbonB, glowC := [3]float64{110, 212, 255}, [3]float64{248, 152, 218}, [3]float64{186, 234, 255}
+		if warm {
+			topL, topR, botL, botR = [3]float64{52, 34, 68}, [3]float64{46, 38, 98}, [3]float64{186, 102, 72}, [3]float64{86, 52, 128}
+			ribbonA, ribbonB, glowC = [3]float64{255, 194, 122}, [3]float64{192, 146, 255}, [3]float64{255, 226, 184}
+		}
+		bokehs := [5]struct {
+			cx, cy, rx, ry, power float64
+			col                   [3]float64
 		}{
-			{r.X + r.W*0.24, r.Y + r.H*0.28, r.W * 0.44, ambientA, 0.16 * glowBoost},
-			{r.X + r.W*0.78, r.Y + r.H*0.74, r.W * 0.46, ambientB, 0.18 * glowBoost},
-			{r.X + r.W*0.52, r.Y + r.H*0.48, r.W * 0.34, accent, 0.08 * glowBoost},
+			{0.28, 0.44, 0.14, 0.28, 0.48, glowC},
+			{0.52, 0.52, 0.16, 0.34, 0.42, ribbonA},
+			{0.72, 0.46, 0.15, 0.30, 0.44, ribbonB},
+			{0.40, 0.72, 0.12, 0.24, 0.36, ribbonB},
+			{0.64, 0.26, 0.11, 0.22, 0.34, glowC},
 		}
-		for _, o := range orbs {
-			for k := 0; k < 4; k++ {
-				frac := float32(1.0 - float64(k)*0.22)
-				rad := o.rad * frac
-				p.Fill(ui.Rect{X: o.cx - rad/2, Y: o.cy - rad/2, W: rad, H: rad}, AlphaCol(o.col, o.alpha*0.36), rad/2)
+		for py := 0; py < bh; py++ {
+			v := float64(py) / float64(bh-1)
+			for px := 0; px < bw; px++ {
+				u := float64(px) / float64(bw-1)
+				c := lerpC(lerpC(topL, topR, u), lerpC(botL, botR, u), v)
+				// 三道丝绸极光曲线交织横穿画布中央
+				band1 := math.Exp(-math.Pow((v-(0.58-0.28*math.Sin(u*math.Pi*1.15)))/0.11, 2))
+				band2 := math.Exp(-math.Pow((v-(0.42+0.25*math.Cos(u*math.Pi*1.30)))/0.095, 2))
+				band3 := math.Exp(-math.Pow((v-(0.50+0.14*math.Sin(u*math.Pi*2.1+0.6)))/0.055, 2))
+				c = lerpC(c, ribbonA, band1*0.64)
+				c = lerpC(c, ribbonB, band2*0.54)
+				c = lerpC(c, glowC, band3*0.36)
+				// 叠加自然散景光晕
+				for _, bk := range bokehs {
+					dx := (u - bk.cx) / bk.rx
+					dy := (v - bk.cy) / bk.ry
+					d2 := dx*dx + dy*dy
+					if d2 < 2.2 {
+						c = lerpC(c, bk.col, math.Exp(-d2*1.4)*bk.power)
+					}
+				}
+				src.SetNRGBA(px, py, color.NRGBA{
+					R: uint8(max(0, min(255, c[0]))),
+					G: uint8(max(0, min(255, c[1]))),
+					B: uint8(max(0, min(255, c[2]))),
+					A: 255,
+				})
 			}
 		}
+	}
+	blurred := frosted(src, 24, 1)
+	pair := &stageBackdropPair60{
+		sharp: ui.NewBitmap(src),
+		blur:  ui.NewBitmap(blurred),
+		smoke: ui.NewBitmap(frosted(src, 14, 1)),
+	}
+	stageBackdropCache[idx] = pair
+	return pair
+}
 
-		// 3) 精密光学暗网格参考底纹（32px 步进，极低透明增强工业精密感）
-		for gx := r.X + 32; gx < r.X+r.W; gx += 32 {
-			p.Fill(ui.Rect{X: gx, Y: r.Y, W: 1, H: r.H}, AlphaCol(0xFFFFFF, 0.022), 0)
+// stageActiveMaterial60 解析动效预演当前生效的灵动岛四档原生材质。
+// 胶囊态优先读取 ClassicCapsuleMaterial，展开卡读取 IslandMaterial；离线预览允许独立试看材质而不改动本地设置。
+func (a *App) stageActiveMaterial60() string {
+	m := &a.musicStage
+	if !a.Connected {
+		if m.materialPreview != "" {
+			return normalizeIslandMaterialValue60(m.materialPreview)
 		}
-		for gy := r.Y + 26; gy < r.Y+r.H; gy += 28 {
-			p.Fill(ui.Rect{X: r.X, Y: gy, W: r.W, H: 1}, AlphaCol(0xFFFFFF, 0.022), 0)
+	}
+	settings := a.settings()
+	native := materialSelectedValue60(settings, "IslandMaterial", "SolidDark")
+	if !m.expandedDemo {
+		if v, ok := settings["ClassicCapsuleMaterial"].(string); ok && v != "" {
+			native = normalizeIslandMaterialValue60(v)
 		}
-
-		// 4) 顶部微缩桌面环境状态栏（24px 半透压条，营造真实屏幕顶部悬浮既视感）
-		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 24}, AlphaCol(0x000000, 0.34), 0)
-		p.Fill(ui.Rect{X: r.X, Y: r.Y + 24, W: r.W, H: 1}, AlphaCol(0xFFFFFF, 0.06), 0)
-
-		// 右上角微缩系统托盘图标（信号条 + 电池轮廓）
-		tx := r.X + r.W - 56
-		for bi := 0; bi < 3; bi++ {
-			bh := 4 + float32(bi)*2.5
-			p.Fill(ui.Rect{X: tx + float32(bi)*4.5, Y: r.Y + 16 - bh, W: 2.5, H: bh}, AlphaCol(0xEDEDF0, 0.58), 1)
+	}
+	if a.Connected && a.onCommand == nil && m.liveMat != "" {
+		if native != m.liveMatBase || ui.Current().Now().Sub(m.liveMatAt) > 800*time.Millisecond {
+			m.liveMat = ""
+		} else {
+			return m.liveMat
 		}
-		bx := r.X + r.W - 34
-		p.Border(ui.Rect{X: bx, Y: r.Y + 8, W: 16, H: 9}, AlphaCol(0xEDEDF0, 0.58), 1, 2)
-		p.Fill(ui.Rect{X: bx + 2, Y: r.Y + 10, W: 10, H: 5}, AlphaCol(0xEDEDF0, 0.65), 1)
-		p.Fill(ui.Rect{X: bx + 17, Y: r.Y + 10.5, W: 1.5, H: 4}, AlphaCol(0xEDEDF0, 0.50), 0.75)
+	}
+	return native
+}
 
-		// 5) 底部摄影级反光台面高光线（托起悬浮胶囊空间感）
-		p.FillGradient(ui.Rect{X: r.X + r.W*0.16, Y: r.Y + r.H - 38, W: r.W * 0.68, H: 1}, ui.LinearGradient{
-			Angle: 90,
-			Stops: []ui.GradientStop{
-				{At: 0, Color: AlphaCol(accent, 0)},
-				{At: 0.5, Color: AlphaCol(accent, 0.24)},
-				{At: 1, Color: AlphaCol(accent, 0)},
-			},
-		}, 0)
+// drawStageMaterialShell60 在动效预演画布中 1:1 还原四档原生材质的光学层次：
+// 1. 冰雾毛玻璃（MonetFrost）：同坐标真·28px 高斯模糊壁纸穿透 + 墨玉烟熏透光膜 + 四周暗角 + 封面柔雾光晕 + 霜白棱光边
+// 2. 曜光流体（LiquidGlass）：同坐标模糊壁纸穿透 + 上墨黑丝绒过渡至下高透莫奈光场折射 + 镜面玻璃折痕
+// 3. 流彩渐变（ColorCard）：高饱和三段封面/莫奈渐变卡 + 顶部玻璃反光
+// 4. 曜黑哑光（SolidDark）：完全不透背景的纯粹极深黑哑光基底
+func drawStageMaterialShell60(p *ui.Painter, r ui.Rect, radius float32, mat string, sceneOffset ui.Point, sceneSize ui.Point, backdrop *stageBackdropPair60, accent, near, far uint32) {
+	p.Clip(r, radius, func() {
+		drawBackdropBlur := func() {
+			if backdrop != nil && backdrop.blur != nil {
+				// 精确按画布原坐标对齐绘制模糊壁纸，使胶囊正后方的光带与桌面色块真实柔化穿透进来
+				fullScene := ui.Rect{X: r.X - sceneOffset.X, Y: r.Y - sceneOffset.Y, W: sceneSize.X, H: sceneSize.Y}
+				p.Image(backdrop.blur, fullScene, ui.Cover)
+			}
+		}
+		switch mat {
+		case "LiquidGlass":
+			if backdrop != nil && backdrop.smoke != nil {
+				p.Image(backdrop.smoke, ui.Rect{X: r.X - sceneOffset.X, Y: r.Y - sceneOffset.Y, W: sceneSize.X, H: sceneSize.Y}, ui.Cover)
+			}
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, From: Col(0), To: AlphaCol(0, .55)}, 0)
+		case "MonetFrost": // 冰雾毛玻璃：真·高斯模糊穿透背板 + 轻盈墨玉烟熏膜 + 四周暗角 + 封面丝绒雾晕 + 霜白边光
+			drawBackdropBlur()
+			// 轻盈墨玉烟熏半透膜：保住文字高对比，同时清晰透出背后 28px 模糊亮斑与色彩层次
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0.00, Color: AlphaCol(0x0A0D14, 0.56)},
+				{At: 0.48, Color: AlphaCol(0x111622, 0.44)},
+				{At: 1.00, Color: AlphaCol(0x090C12, 0.58)},
+			}}, 0)
+			// 左侧封面丝绒柔雾漫射光晕
+			haloCol := mix(0xF0F6FF, accent, 0.46)
+			p.FillRadialGradient(ui.Rect{X: r.X - r.W*0.06, Y: r.Y - r.H*0.18, W: r.W * 0.72, H: r.H * 1.36}, ui.RadialGradient{
+				Center: ui.Point{X: 0.34, Y: 0.46}, Radius: r.W * 0.42,
+				Stops: []ui.GradientStop{
+					{At: 0.00, Color: AlphaCol(haloCol, 0.24)},
+					{At: 0.48, Color: AlphaCol(haloCol, 0.09)},
+					{At: 1.00, Color: AlphaCol(haloCol, 0)},
+				},
+			}, 0)
+			// 顶部霜白毛玻璃天光倒角微辉
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0.00, Color: AlphaCol(0xFFFFFF, 0.26)},
+				{At: 0.16, Color: AlphaCol(0xEEF6FF, 0.07)},
+				{At: 0.55, Color: AlphaCol(0xFFFFFF, 0)},
+				{At: 1.00, Color: AlphaCol(0xFFFFFF, 0.08)},
+			}}, 0)
+		case "ColorCard": // 流彩渐变：三段饱满封面/莫奈氛围渐变卡（不透背景）
+			midCol := mix(near, far, 0.48)
+			p.FillGradient(r, ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
+				{At: 0.00, Color: Col(mix(near, 0x0B0E18, 0.14))},
+				{At: 0.52, Color: Col(mix(midCol, 0x0B0E18, 0.24))},
+				{At: 1.00, Color: Col(mix(far, 0x080A12, 0.34))},
+			}}, 0)
+			p.FillRadialGradient(ui.Rect{X: r.X - r.W*0.1, Y: r.Y - r.H*0.2, W: r.W * 0.8, H: r.H * 1.2}, ui.RadialGradient{
+				Center: ui.Point{X: 0.35, Y: 0.35}, Radius: r.W * 0.45,
+				Stops: []ui.GradientStop{
+					{At: 0.00, Color: AlphaCol(accent, 0.34)},
+					{At: 1.00, Color: AlphaCol(accent, 0)},
+				},
+			}, 0)
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0.00, Color: AlphaCol(0xFFFFFF, 0.22)},
+				{At: 0.34, Color: AlphaCol(0xFFFFFF, 0.04)},
+				{At: 1.00, Color: AlphaCol(0xFFFFFF, 0)},
+			}}, 0)
+		default: // SolidDark 曜黑哑光：完全遮挡背景的纯粹高对比深黑基底
+			p.Fill(r, Col(0x090A0E), 0)
+		}
+	})
+}
+
+func stageMaterialBorder60(mat string) s.Color {
+	switch mat {
+	case "LiquidGlass":
+		return AlphaCol(0xFFFFFF, 0.13)
+	case "MonetFrost":
+		return AlphaCol(0xEEF6FF, 0.38)
+	case "ColorCard":
+		return AlphaCol(0xFFFFFF, 0.32)
+	default:
+		return AlphaCol(0xFFFFFF, 0.11)
+	}
+}
+
+// renderStageLyricLine60 统一渲染胶囊态与展开卡的 8 种换行转场 + 16 种逐字特效，
+// 8 秒周期内包含 4.0s（句1→句2）与 7.22s→8.0s（句2→句1）两次丝滑闭环转场，确保任何特效一眼可见。
+func renderStageLyricLine60(baseX, baseY, cellW, cellH, fontSize float32, phase float64, wordHighlight bool, mode, word string, primaryInk, accent uint32) {
+	first, next := []rune("晚风穿过霓虹夜色"), []rune("星光落在琉璃海面")
+	seconds := phase * stageDuration60.Seconds()
+	duration := .78
+	if mode == "Slide" {
+		duration = .62
+	}
+	fromLine, toLine := first, next
+	inTransition := false
+	u := 0.0
+	if seconds >= 4.0 && seconds < 4.0+duration {
+		inTransition = true
+		u = (seconds - 4.0) / duration
+	} else if seconds >= 4.0+duration && seconds < stageDuration60.Seconds()-duration {
+		fromLine = next
+	} else if seconds >= stageDuration60.Seconds()-duration {
+		fromLine, toLine = next, first
+		inTransition = true
+		u = (seconds - (stageDuration60.Seconds() - duration)) / duration
+	}
+	u = min(1., max(0., u))
+	mixU := u * u * (3 - 2*u)
+	wordProgress := math.Mod(phase*2, 1) * float64(len(first))
+	centerX := baseX + float32(len(first)-1)*cellW*0.5
+
+	for i := range fromLine {
+		ch := fromLine[i]
+		nch := toLine[i]
+		ink := primaryInk
+		if wordHighlight && float64(i) < wordProgress {
+			ink = accent
+		}
+		glyph := func(r rune, dy, opacity, scale float64) {
+			stageWordAt60(r, i, baseX, baseY, cellW, cellH, fontSize, wordProgress, word, ink, accent, dy, opacity, scale)
+		}
+		switch {
+		case !inTransition || mode == "":
+			if inTransition {
+				glyph(nch, 0, 1, 1)
+			} else {
+				glyph(ch, 0, 1, 1)
+			}
+		case mode == "Flip":
+			if u >= .5 {
+				ch = nch
+			}
+			glyph(ch, 0, 1, max(.055, math.Abs(math.Cos(math.Pi*u))))
+		case mode == "Ink":
+			wave := min(1., max(0., mixU*5-math.Abs(float64(i)-3.5)))
+			glyph(ch, 0, 1-wave, 1)
+			glyph(nch, 0, wave, 1)
+		case mode == "Curtain":
+			if u < .5 {
+				glyph(ch, 0, 1-2*u, 1)
+			} else {
+				glyph(nch, 0, 2*u-1, .65+.35*(2*u-1))
+			}
+		case mode == "Wave":
+			v := min(1., max(0., u*1.72-float64(i)*.72/7))
+			lift := math.Sin(math.Pi * v)
+			if v < .5 {
+				glyph(ch, -9*lift, 1-.7*lift, 1)
+			} else {
+				glyph(nch, 9*lift, 1-.7*lift, 1)
+			}
+		case mode == "Zoom":
+			f, scale := 1-u/.36, 1+.18*u/.36
+			if u >= .36 {
+				ch = nch
+				f = (u - .36) / .64
+				scale = 1 - .22*(1-f)*(1-f)
+			}
+			gx := centerX + float32((float64(i)-3.5)*float64(cellW)*scale)
+			centered60(string(ch), gx, baseY, cellW, cellH, fontSize, ink, 600).Style(
+				s.Opacity(float32(math.Sqrt(max(0, f)))),
+				s.ScaleX(float32(scale)),
+				s.ScaleY(float32(scale)),
+			)
+		case mode == "Comet":
+			if float64(i)+.5 <= 8*mixU {
+				glyph(nch, 0, 1, 1)
+			} else {
+				glyph(ch, 0, 1-mixU, 1)
+			}
+			if i < 5 {
+				power := 1 - .18*float64(i)
+				d := float32(3.6 * power)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(baseX+float32(float64(len(first))*float64(cellW)*mixU)-float32(3*i)), s.Top(baseY+cellH*0.68), s.Width(d), s.Height(d), s.Radius(d/2), s.Background(AlphaCol(accent, power*3.4*mixU*(1-mixU)))).IgnoreInput(true)
+			}
+		case mode == "Scatter":
+			if u < .38 {
+				glyph(ch, -10*u/.38, 1-u/.38, 1)
+			} else {
+				glyph(nch, 9*(1-u)/.62, (u-.38)/.62, 1)
+			}
+			for j := 0; j < 4; j++ {
+				xx := baseX + float32(i)*cellW + float32(j*5) + 2
+				yy := baseY + cellH*0.48 + float32(2*(j%2)-1)*float32(3+mixU*float64(10+(i*7+j)%14))
+				ui.Box().Style(s.Position(s.Absolute), s.Left(xx), s.Top(yy), s.Width(2.2), s.Height(2.2), s.Radius(1.1), s.Background(AlphaCol(accent, 3.4*mixU*(1-mixU)))).IgnoreInput(true)
+			}
+		default:
+			fade := (1 - u) * (1 - u) * (1 - u)
+			glyph(ch, -16*(1-fade), fade*fade, 1)
+			glyph(nch, 16*fade, 1-fade, 1)
+		}
+	}
+}
+
+// The capsule keeps its 296x60 box: stageWord60 places glyphs at 62+i*21 inside it.
+func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3]bool, mode, word string, layers lyricLayers60, follow bool) {
+	accent, near, far := uint32(0x8FC7FF), uint32(0x3563B8), uint32(0x5B4BB5)
+	if fx[1] {
+		accent, near, far = 0xFFC98A, 0xD9824E, 0x6A4FB0
+	}
+	breath := 0.5 + 0.5*math.Sin(phase*math.Pi*4)
+	const radius = themes.RadiusInset60
+	curMat := a.stageActiveMaterial60()
+	backdrop := getStageBackdrop60(true)
+	native := a.Connected && a.Win != nil
+	if native {
+		a.requestMotionFrame60(phase, fx, mode, word, layers, curMat, follow)
+	}
+
+	scene := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+		s.Radius(radius), s.Overflow(s.Clip))
+	scene.Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Clip(r, radius, func() {
+			if backdrop != nil && backdrop.sharp != nil {
+				p.Image(backdrop.sharp, r, ui.Cover)
+			} else {
+				p.FillGradient(r, ui.LinearGradient{Angle: 155, Stops: []ui.GradientStop{
+					{At: 0, Color: Col(0x1E2744)}, {At: 1, Color: Col(0x4A3368)},
+				}}, 0)
+			}
+		})
 	})
 
 	scene.Children(func() {
-		// 顶栏左侧：实时状态绿点 + 简洁专业监视器标题
-		ui.Box().Style(s.Position(s.Absolute), s.Left(12), s.Top(9), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(0x30D158))).IgnoreInput(true)
-		label60("音乐岛  /  实时物理玻璃监视器", 24, 5, 11.5, 0xD4D4DC, 500, w-120)
-
-		// 中央悬浮灵动岛胶囊（精准 296×60，内部坐标系严格对齐 stageWord60 x=62+i*21 锚点）
-		const width = 296
-		cx, cy := (w-width)/2, (h-60)/2-2
-
-		// 外部呼吸光晕层（开启音乐光晕时呈现细腻多层光学扩散）
-		if fx[2] {
-			glowPad := float32(7 + 2.5*breath)
+		// 画布顶部材质快速切换条：直观标注当前材质，并可原地切换四档材质实时对比真实光学差异
+		matBarW := min(float32(316), w-24)
+		if matBarW >= 220 {
+			barX := w - matBarW - 10
+			const barY, pillH float32 = 10, 24
 			ui.Box().Style(
-				s.Position(s.Absolute), s.Left(cx-glowPad), s.Top(cy-glowPad),
-				s.Width(width+glowPad*2), s.Height(60+glowPad*2), s.Radius(30+glowPad),
-				s.Background(AlphaCol(accent, 0.14+0.05*breath)),
+				s.Position(s.Absolute), s.Left(barX), s.Top(barY), s.Width(matBarW), s.Height(pillH),
+				s.Radius(12), s.Background(AlphaCol(0x0B0E17, 0.58)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.18)),
 			).IgnoreInput(true)
+			slotW := (matBarW - 6) / float32(len(materialOptions))
+			for i, opt := range materialOptions {
+				i, opt := i, opt
+				active := opt[1] == curMat
+				btn := ui.ButtonBase().Key("stage-mat-"+opt[1]).Style(
+					s.Position(s.Absolute), s.Left(barX+3+float32(i)*slotW), s.Top(barY+2), s.Width(slotW), s.Height(pillH-4),
+					s.Radius(10), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+				).Label("预演材质 " + opt[0]).AccessSelected(active)
+				if active {
+					btn.Style(s.Background(AlphaCol(0xFFFFFF, 0.24)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.34)))
+				} else {
+					btn.Style(s.Background(s.Transparent), s.Hover(s.Background(AlphaCol(0xFFFFFF, 0.12))))
+				}
+				btn.OnClick(func() {
+					if a.Connected {
+						a.musicStage.liveMat = opt[1]
+						a.musicStage.liveMatBase = curMat
+						a.musicStage.liveMatAt = ui.Current().Now()
+						for _, key := range islandMaterialKeys60 {
+							a.pushNative(key, opt[1])
+						}
+					} else {
+						a.musicStage.materialPreview = opt[1]
+					}
+					a.requestRebuild()
+				})
+				ink := uint32(0xD8E1EE)
+				wt := 400
+				if active {
+					ink = 0xFFFFFF
+					wt = 600
+				}
+				btn.Children(func() {
+					centered60(opt[0], 0, 0, slotW, pillH-4, 11, ink, wt).IgnoreInput(true)
+				})
+			}
 		}
 
-		// 物理液态玻璃胶囊主体（底部真实投影 + 半透折射底 + 双对角菲涅尔边光 + 顶沿镜面光泽）
+		// 画布左上角实时动效组合徽章
+		statusPill := materialTitle60(curMat) + " · " + lineModeTitle60(mode) + " · " + wordModeTitle60(word)
+		if a.musicStage.plain {
+			statusPill = materialTitle60(curMat) + " · 原样对照"
+		}
+		if native {
+			if follow {
+				statusPill = "跟随播放"
+			} else {
+				statusPill = "原生示例"
+			}
+		} else {
+			statusPill = "离线示意 · " + statusPill
+		}
+		pillW := min(min(float32(236), max(float32(120), w-348)), max(float32(108), textWidth60(statusPill, 11)+24))
+		if pillW >= 120 {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(10), s.Top(10), s.Width(pillW), s.Height(24),
+				s.Radius(12), s.Background(AlphaCol(0x0B0E17, 0.56)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.16)),
+			).IgnoreInput(true).Children(func() {
+				label60(statusPill, 10, 4, 11, 0xE2E8F0, 500, pillW-18).Style(s.Overflow(s.Clip)).IgnoreInput(true)
+			})
+		}
+
+		if native {
+			a.drawMotionFrame60(w, h, backdrop)
+			return
+		}
+		shellBorder := stageMaterialBorder60(curMat)
+		primaryInk := uint32(0xFFFFFF)
+		secondaryInk := uint32(0xCBD4E1)
+		mutedInk := uint32(0xA0ACBE)
+
+		trackTitle := strings.TrimSpace(stateString(a.State, "", "title"))
+		trackArtist := strings.TrimSpace(stateString(a.State, "", "artist"))
+		if trackTitle == "" {
+			trackTitle = "山海之间有一座岛"
+			trackArtist = "点屿原声 · 无损音质"
+		} else if trackArtist == "" {
+			trackArtist = "正在播放 · 动效预演"
+		}
+
+		// 展开双栏音乐卡片 1:1 真实形态演示（同步展示四档材质真实穿透效果 + 8 种换行 + 16 种逐字 + 4 种粒子）
+		if a.musicStage.expandedDemo {
+			cardW := min(float32(520), w-24)
+			const cardH float32 = 178
+			cx, cy := (w-cardW)/2, (h-cardH)/2+12
+			card := ui.Box().Style(
+				s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(cardW), s.Height(cardH), s.Radius(28),
+				s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(shellBorder),
+				s.Shadow(s.BoxShadow{Y: 14, Blur: 32, Spread: -4, Color: AlphaCol(0x000000, 0.48)}),
+			)
+			if fx[2] {
+				card.Style(s.Shadow(
+					s.BoxShadow{Blur: 28, Spread: 3, Color: AlphaCol(accent, 0.48+0.20*breath)},
+					s.BoxShadow{Y: 14, Blur: 32, Spread: -4, Color: AlphaCol(0x000000, 0.48)},
+				))
+			}
+			card.Draw(func(p *ui.Painter, r ui.Rect) {
+				drawStageMaterialShell60(p, r, 28, curMat, ui.Point{X: cx, Y: cy}, ui.Point{X: w, Y: h}, backdrop, accent, near, far)
+			})
+			card.Children(func() {
+				lyricLayerAmbientPreview60(layers, cardW, cardH, phase*stageDuration60.Seconds())
+				splitX := cardW * 0.49
+				// 左侧封面 + 歌名 + 进度条 + 播控
+				if bmp := a.coverBitmap(); bmp != nil {
+					ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(18), s.Top(18), s.Width(54), s.Height(54), s.Radius(14),
+						s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.24)))
+				} else {
+					ui.Box().Style(s.Position(s.Absolute), s.Left(18), s.Top(18), s.Width(54), s.Height(54), s.Radius(14),
+						ui.GradientFill(ui.LinearGradient{Angle: 135, From: Col(near), To: Col(far)})).Children(func() {
+						icon60("music_note", 15, 15, 24, 0xFFFFFF)
+					})
+				}
+				label60(trackTitle, 84, 24, 15, primaryInk, 600, splitX-94).Style(s.Overflow(s.Clip))
+				label60(trackArtist, 84, 48, 12, secondaryInk, 400, splitX-94).Style(s.Overflow(s.Clip))
+				// 进度条
+				label60(clock60(phase*215), 18, 92, 11, mutedInk, 500, 38)
+				trackCol := AlphaCol(0xFFFFFF, 0.24)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(54), s.Top(97), s.Width(splitX-104), s.Height(5), s.Radius(2.5), s.Background(trackCol))
+				ui.Box().Style(s.Position(s.Absolute), s.Left(54), s.Top(97), s.Width((splitX-104)*float32(phase)), s.Height(5), s.Radius(2.5), s.Background(Col(accent)))
+				rightLabel60("-"+clock60((1-phase)*215), splitX-46, 92, 34, 11, mutedInk, false)
+				// 播控图标行
+				ctrlIcons := [5]string{"favorite", "skip_previous", "pause", "skip_next", "volume_up"}
+				step := (splitX - 36) / 5
+				for i, ic := range ctrlIcons {
+					sz := float32(18)
+					if i == 2 {
+						sz = 26
+					}
+					icon60(ic, 18+float32(i)*step+(step-sz)/2, 126+(28-sz)/2, sz, primaryInk)
+				}
+				// 中央 1px 一体化分隔发丝线
+				divCol := AlphaCol(0xFFFFFF, 0.16)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(splitX), s.Top(22), s.Width(1), s.Height(cardH-44), s.Background(divCol))
+				// 右侧歌词栏：音律柱 + 上一句 + 真实动效当前句（换行+逐字+粒子）+ 下一句
+				rx := splitX + 18
+				rw := cardW - splitX - 34
+				for i := 0; i < 5; i++ {
+					bar := float32(4 + 12*math.Abs(math.Sin(float64(i)*.8+phase*math.Pi*12)))
+					ui.Box().Style(s.Position(s.Absolute), s.Left(rx+float32(i)*5), s.Top(28-bar/2), s.Width(2.6), s.Height(bar), s.Radius(1.3), s.Background(Col(accent)))
+				}
+				icon60("sliders", cardW-36, 20, 16, mutedInk)
+				lines := [4]string{"远方灯火微亮在海岸线", "晚风穿过霓虹夜色", "星光落在琉璃海面", "把未完的故事轻轻写下"}
+				activeIdx := 1
+				if phase >= 0.5 {
+					activeIdx = 2
+				}
+				label60(lines[activeIdx-1], rx, 52, 12.5, mutedInk, 400, rw)
+				cellW := min(float32(21), max(float32(16), (rw-4)/8))
+				renderStageLyricLine60(rx, 68, cellW, 56, 18, phase, fx[0], mode, word, primaryInk, accent)
+				label60(lines[activeIdx+1], rx, 130, 12.5, mutedInk, 400, rw)
+			})
+			return
+		}
+
+		const width = 296
+		cx, cy := (w-width)/2, (h-60)/2+10
 		isle := ui.Box().Style(
 			s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(width), s.Height(60), s.Radius(30),
-			s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: 0, Color: AlphaCol(0x000000, 0.58)}),
+			s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(shellBorder),
+			s.Shadow(s.BoxShadow{Y: 12, Blur: 28, Spread: -4, Color: AlphaCol(0x000000, 0.42)}),
 		)
+		if fx[2] {
+			isle.Style(s.Shadow(
+				s.BoxShadow{Blur: 28, Spread: 3, Color: AlphaCol(accent, 0.48+0.20*breath)},
+				s.BoxShadow{Y: 12, Blur: 28, Spread: -4, Color: AlphaCol(0x000000, 0.42)},
+			))
+		}
 		isle.Draw(func(p *ui.Painter, r ui.Rect) {
-			// 拟真液态玻璃折射底：暗曜石半透纵深渐变（折射透出底层极光）
-			p.FillGradient(r, ui.LinearGradient{Angle: 155, Stops: []ui.GradientStop{
-				{At: 0, Color: AlphaCol(0x202432, 0.84)},
-				{At: 0.45, Color: AlphaCol(0x11131B, 0.90)},
-				{At: 1, Color: AlphaCol(0x181B26, 0.86)},
-			}}, 30)
-			// 顶部内沿 1px 玻璃镜面折射亮带
-			p.FillGradient(ui.Rect{X: r.X + 26, Y: r.Y + 1, W: r.W - 52, H: 1.5}, ui.LinearGradient{
-				Angle: 90,
-				Stops: []ui.GradientStop{
-					{At: 0, Color: AlphaCol(0xFFFFFF, 0.04)},
-					{At: 0.32, Color: AlphaCol(0xFFFFFF, 0.34)},
-					{At: 0.68, Color: AlphaCol(accent, 0.24)},
-					{At: 1, Color: AlphaCol(0xFFFFFF, 0.04)},
-				},
-			}, 1)
-			// 底部反光微边缘（模拟双对角菲涅尔锐利边光）
-			p.FillGradient(ui.Rect{X: r.X + 36, Y: r.Y + r.H - 2, W: r.W - 72, H: 1.2}, ui.LinearGradient{
-				Angle: 90,
-				Stops: []ui.GradientStop{
-					{At: 0, Color: AlphaCol(0xFFFFFF, 0)},
-					{At: 0.72, Color: AlphaCol(0xFFFFFF, 0.22)},
-					{At: 1, Color: AlphaCol(0xFFFFFF, 0)},
-				},
-			}, 1)
-			// 外圈 1px 精密玻璃发丝轮廓
-			p.Border(r, AlphaCol(0xFFFFFF, 0.18), 1, 30)
-			if fx[2] {
-				p.Border(ui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, AlphaCol(accent, 0.32+0.12*breath), 1.2, 31)
-			}
+			drawStageMaterialShell60(p, r, 30, curMat, ui.Point{X: cx, Y: cy}, ui.Point{X: w, Y: h}, backdrop, accent, near, far)
 		})
-
 		isle.Children(func() {
+			lyricLayerAmbientPreview60(layers, width, 60, phase*stageDuration60.Seconds())
 			lyricLayerPreview60(layers, phase*stageDuration60.Seconds())
 
-			// 左侧 40×40 专辑封面：连接真实播放器时直接渲染真封面，离线时呈现精致深空黑胶质感封面
 			if bmp := a.coverBitmap(); bmp != nil {
-				ui.Image(bmp).Fit(ui.Cover).Style(
-					s.Position(s.Absolute), s.Left(12), s.Top(10), s.Width(40), s.Height(40), s.Radius(11),
-					s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.22)),
-				)
+				ui.Image(bmp).Fit(ui.Cover).Style(s.Position(s.Absolute), s.Left(11), s.Top(9), s.Width(40), s.Height(40), s.Radius(20),
+					s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.24)))
 			} else {
-				art := ui.Box().Style(s.Position(s.Absolute), s.Left(12), s.Top(10), s.Width(40), s.Height(40), s.Radius(11))
-				art.Draw(func(p *ui.Painter, r ui.Rect) {
-					// 精密黑胶唱片封套底色（随封面取色自动呼应）
-					p.FillGradient(r, ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
-						{At: 0, Color: Col(ambientA)},
-						{At: 0.55, Color: Col(0x161822)},
-						{At: 1, Color: Col(ambientB)},
-					}}, 11)
-					// 中心黑胶唱片与同心精密纹理环
-					p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 6, W: 28, H: 28}, Col(0x0E1016), 14)
-					p.Border(ui.Rect{X: r.X + 8.5, Y: r.Y + 8.5, W: 23, H: 23}, AlphaCol(0xFFFFFF, 0.14), 1, 11.5)
-					p.Border(ui.Rect{X: r.X + 12, Y: r.Y + 12, W: 16, H: 16}, AlphaCol(0xFFFFFF, 0.09), 1, 8)
-					// 唱芯金属暖色标牌
-					p.Fill(ui.Rect{X: r.X + 15.5, Y: r.Y + 15.5, W: 9, H: 9}, Col(accent), 4.5)
-					p.Fill(ui.Rect{X: r.X + 18.5, Y: r.Y + 18.5, W: 3, H: 3}, Col(0x0E1016), 1.5)
-					// 玻璃高光外缘
-					p.Border(r, AlphaCol(0xFFFFFF, 0.22), 1, 11)
+				ui.Box().Style(s.Position(s.Absolute), s.Left(11), s.Top(9), s.Width(40), s.Height(40), s.Radius(20),
+					ui.GradientFill(ui.LinearGradient{Angle: 135, From: Col(near), To: Col(far)})).Children(func() {
+					icon60("music_note", 12, 12, 16, 0xFFFFFF)
 				})
 			}
 
-			// 中部逐字与行切换歌词演示（精准保留 8 字锚点坐标系，全部 8 种行特效 + 15 种逐字动效完整实时运转）
-			first, next := []rune("晚风穿过霓虹夜色"), []rune("星光落在琉璃海面")
-			duration := .42
-			if mode == "Slide" {
-				duration = .28
-			}
-			u := min(1., max(0., (phase-.5)*stageDuration60.Seconds()/duration))
-			mix := u * u * (3 - 2*u)
-			for i, ch := range first {
-				ink := uint32(0xF4F4F6)
-				if fx[0] && float64(i) < math.Mod(phase*2, 1)*float64(len(first)) {
-					ink = accent
-				}
-				glyph := func(r rune, dy, opacity, scale float64) {
-					stageWord60(r, i, math.Mod(phase*2, 1)*float64(len(first)), word, ink, accent, dy, opacity, scale)
-				}
-				switch {
-				case phase < .5:
-					glyph(ch, 0, 1, 1)
-				case u == 1 || mode == "":
-					glyph(next[i], 0, 1, 1)
-				case mode == "Flip":
-					if u >= .5 {
-						ch = next[i]
-					}
-					glyph(ch, 0, 1, max(.055, math.Abs(math.Cos(math.Pi*u))))
-				case mode == "Ink":
-					wave := min(1., max(0., mix*5-math.Abs(float64(i)-3.5)))
-					glyph(ch, 0, 1-wave, 1)
-					glyph(next[i], 0, wave, 1)
-				case mode == "Curtain":
-					if u < .5 {
-						glyph(ch, 0, 1-2*u, 1)
-					} else {
-						glyph(next[i], 0, 2*u-1, .65+.35*(2*u-1))
-					}
-				case mode == "Wave":
-					v := min(1., max(0., u*1.72-float64(i)*.72/7))
-					lift := math.Sin(math.Pi * v)
-					if v < .5 {
-						glyph(ch, -6*lift, 1-.7*lift, 1)
-					} else {
-						glyph(next[i], 6*lift, 1-.7*lift, 1)
-					}
-				case mode == "Zoom":
-					f, scale := 1-u/.36, 1+.13*u/.36
-					if u >= .36 {
-						ch = next[i]
-						f = (u - .36) / .64
-						scale = 1 - .18*(1-f)*(1-f)
-					}
-					gx := 135 + float32((float64(i)-3.5)*21*scale)
-					centered60(string(ch), gx, 0, 21, 60, 18, ink, 600).Style(s.Opacity(float32(math.Sqrt(f))), s.ScaleX(float32(scale)), s.ScaleY(float32(scale)))
-				case mode == "Comet":
-					if float64(i)+.5 <= 8*mix {
-						glyph(next[i], 0, 1, 1)
-					} else {
-						glyph(ch, 0, 1-mix, 1)
-					}
-					if i < 5 {
-						power := 1 - .18*float64(i)
-						d := float32(3.3 * power)
-						ui.Box().Style(s.Position(s.Absolute), s.Left(62+float32(168*mix)-float32(3*i)), s.Top(41), s.Width(d), s.Height(d), s.Radius(d/2), s.Background(AlphaCol(accent, power*3.2*mix*(1-mix))))
-					}
-				case mode == "Scatter":
-					if u < .38 {
-						glyph(ch, -7*u/.38, 1-u/.38, 1)
-					} else {
-						glyph(next[i], 6*(1-u)/.62, (u-.38)/.62, 1)
-					}
-					for j := 0; j < 4; j++ {
-						xx := 64 + i*21 + j*5
-						yy := 29 + float32(2*(j%2)-1)*float32(3+mix*float64(8+(i*7+j)%12))
-						ui.Box().Style(s.Position(s.Absolute), s.Left(float32(xx)), s.Top(yy), s.Width(2), s.Height(2), s.Radius(1), s.Background(AlphaCol(accent, 3.2*mix*(1-mix))))
-					}
-				default:
-					fade := (1 - u) * (1 - u) * (1 - u)
-					glyph(ch, -14*(1-fade), fade*fade, 1)
-					glyph(next[i], 14*fade, 1-fade, 1)
-				}
-			}
+			renderStageLyricLine60(62, 0, 21, 60, 18, phase, fx[0], mode, word, primaryInk, accent)
 
-			// 右侧 6 柱精密音频频谱
-			for i := 0; i < 6; i++ {
-				bar := float32(6 + 17*math.Abs(math.Sin(float64(i)*.7+phase*math.Pi*13)))
-				ui.Box().Style(s.Position(s.Absolute), s.Left(244+float32(i)*6), s.Top(30-bar/2), s.Width(3), s.Height(bar), s.Radius(1.5), s.Background(Col(accent)))
+			for i := 0; i < 5; i++ {
+				bar := float32(5 + 15*math.Abs(math.Sin(float64(i)*.7+phase*math.Pi*13)))
+				ui.Box().Style(s.Position(s.Absolute), s.Left(246+float32(i)*6), s.Top(29-bar/2), s.Width(3), s.Height(bar), s.Radius(1.5), s.Background(Col(accent)))
 			}
 		})
-
-		// 舞台底部精密光学参数与实时进度条（中文参数名，简洁专业）
-		modeTag := "原样无特效"
-		if mode != "" {
-			modeCN := map[string]string{
-				"Slide": "轻移", "Scatter": "星散", "Ink": "潮墨", "Flip": "翻页",
-				"Curtain": "启幕", "Wave": "风弦", "Zoom": "推镜", "Comet": "流萤",
-			}[mode]
-			if modeCN == "" {
-				modeCN = mode
-			}
-			modeTag = "切换 " + modeCN
-		}
-		wordTag := "逐字 静止"
-		if word != "" && word != "None" {
-			wordCN := word
-			for _, wm := range wordModes60 {
-				if wm.key == word {
-					wordCN = wm.title
-					break
-				}
-			}
-			wordTag = "逐字 " + wordCN
-		}
-		meta := modeTag + "  ·  " + wordTag + "  ·  深空磨砂凝光玻璃"
-		label60(meta, 14, h-24, 11, 0x9A9AA8, 400, w-120)
-		// 底部右侧实时时间轴进度数字
-		sec := phase * stageDuration60.Seconds()
-		rightLabel60(clock60(sec)+" / "+clock60(stageDuration60.Seconds()), w-102, h-24, 88, 11, 0x9A9AA8, false)
 	})
 }

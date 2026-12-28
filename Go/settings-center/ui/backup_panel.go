@@ -203,8 +203,14 @@ func (a *App) factoryResetDialog(width, height float32) {
 	t := theme60(p)
 	dw, dh := min(width-48, float32(480)), min(height-48, float32(256))
 	open := true
+	dismiss := func() {
+		if !a.backup.busy {
+			a.backup.confirmResetOpen = false
+			a.requestRebuild()
+		}
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .38)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state

@@ -47,18 +47,18 @@ type Palette60 struct {
 	SemMusic    uint32 // 歌词高亮、音浪
 }
 
-// 间距与布局常量（深空精密工作台桌面布局），单位为 DIP。
+// 间距与布局常量，单位为 DIP。
 const (
 	Grid60       float32 = 4
 	CardPad60    float32 = 16
-	CardGap60    float32 = 12
+	CardGap60    float32 = 14
 	PageX60      float32 = 24
 	PageTop60    float32 = 14
 	PageBottom60 float32 = 20
-	RowHeight44  float32 = 42
-	RowHeight56  float32 = 50
+	RowHeight44  float32 = 46
+	RowHeight56  float32 = 58
 
-	// 桌面精密工业圆角阶梯：卡片 10dp，内嵌容器 8dp，按钮/分段控件 6dp，徽章标签 5dp。
+	// 圆角阶梯：卡片 10dp，内嵌容器 8dp，按钮/分段控件 6dp，小标签 5dp；徽章一律为全圆角胶囊。
 	RadiusCard60    float32 = 10
 	RadiusInset60   float32 = 8
 	RadiusControl60 float32 = 6
@@ -90,71 +90,70 @@ func BlendAlpha60(fg AlphaColor60, bg uint32) uint32 {
 	return blend(16) | blend(8) | blend(0)
 }
 
-// Tokens60 返回指定主题（浅色或暗色）对应的精密桌面工作台设计令牌集合：
-// 暗色采用极简深空工业风（#111114 底框 / #131316 侧轨 / #161619 卡片 / #1C1C20 内嵌 / #E5B869 暖琥珀金），
-// 浅色采用精密石膏白工业变体；全量文本对 >= 4.5:1（WCAG 2.2 SC 1.4.3），活跃控件边界 >= 3.0:1（SC 1.4.11）。
+// Tokens60 返回指定主题（浅色或暗色）对应的设计令牌：锌灰中性色 + 单一蓝色强调色，
+// 语义色只用于状态，不参与装饰。全量文本对 >= 4.5:1（WCAG 2.2 SC 1.4.3），活跃控件边界 >= 3.0:1（SC 1.4.11）。
 func Tokens60(dark bool) Palette60 {
 	if dark {
 		return Palette60{
 			Dark:              true,
-			BgSidebar:         0x131316,
-			BgCanvas:          0x111114,
-			BgSurface:         0x161619,
-			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.078},
-			BorderControl:     0x7A7A88,
-			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
-			HasSurfaceShadow:  false,
-			BgInset:           0x1C1C20,
-			BgControl:         0x222228,
-			BgControlSelected: 0x2F2F38,
-			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
-			HasSelectedShadow: false,
-			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.06},
-			BgRowActive:       AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.11},
-			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.072},
-			SwitchTrackOff:    0x727280,
-			TextPrimary:       0xEDEDF0,
-			TextSecondary:     0xB4B4BE,
-			TextTertiary:      0x9898A6,
-			Accent:            0xE5B869,
-			AccentTextOn:      0x111114,
-			SemFocus:          0xA8B2E6,
-			SemWater:          0x7EC4E8,
-			SemHealth:         0x7AC498,
-			SemWarning:        0xE5B869,
-			SemCritical:       0xE68A8A,
-			SemMusic:          0xE5C37A,
+			BgSidebar:         0x141416,
+			BgCanvas:          0x18181B,
+			BgSurface:         0x202024,
+			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.095},
+			BorderControl:     0x7A7A86,
+			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.22},
+			HasSurfaceShadow:  true,
+			BgInset:           0x2A2A2F,
+			BgControl:         0x2E2E34,
+			BgControlSelected: 0x3F3F47,
+			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0.28},
+			HasSelectedShadow: true,
+			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.055},
+			BgRowActive:       AlphaColor60{RGB: 0x60A5FA, Alpha: 0.15},
+			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.075},
+			SwitchTrackOff:    0x7A7A85,
+			TextPrimary:       0xF4F4F5,
+			TextSecondary:     0xB4B4BD,
+			TextTertiary:      0xA1A1AA,
+			Accent:            0x60A5FA,
+			AccentTextOn:      0x0A1220,
+			SemFocus:          0xA99BFB,
+			SemWater:          0x56C2F5,
+			SemHealth:         0x4FD483,
+			SemWarning:        0xF7B955,
+			SemCritical:       0xF98B8B,
+			SemMusic:          0xF58AC0,
 		}
 	}
 	return Palette60{
 		Dark:              false,
-		BgSidebar:         0xEFEFF3,
-		BgCanvas:          0xF5F5F7,
+		BgSidebar:         0xF5F5F6,
+		BgCanvas:          0xFBFBFC,
 		BgSurface:         0xFFFFFF,
-		BorderSurface:     AlphaColor60{RGB: 0x111114, Alpha: 0.082},
-		BorderControl:     0x7D7D8C,
-		ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.025},
-		HasSurfaceShadow:  false,
-		BgInset:           0xECECF1,
-		BgControl:         0xE2E2E8,
+		BorderSurface:     AlphaColor60{RGB: 0x18181B, Alpha: 0.115},
+		BorderControl:     0x85858F,
+		ShadowSurface:     AlphaColor60{RGB: 0x18181B, Alpha: 0.055},
+		HasSurfaceShadow:  true,
+		BgInset:           0xF4F4F5,
+		BgControl:         0xF1F1F3,
 		BgControlSelected: 0xFFFFFF,
-		ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0.06},
+		ShadowSelected:    AlphaColor60{RGB: 0x18181B, Alpha: 0.13},
 		HasSelectedShadow: true,
-		BgRowHover:        AlphaColor60{RGB: 0x111114, Alpha: 0.045},
-		BgRowActive:       AlphaColor60{RGB: 0x111114, Alpha: 0.085},
-		Divider:           AlphaColor60{RGB: 0x111114, Alpha: 0.078},
-		SwitchTrackOff:    0x72727F,
-		TextPrimary:       0x111114,
-		TextSecondary:     0x464652,
-		TextTertiary:      0x585866,
-		Accent:            0x7E4F05,
+		BgRowHover:        AlphaColor60{RGB: 0x18181B, Alpha: 0.045},
+		BgRowActive:       AlphaColor60{RGB: 0x2563EB, Alpha: 0.08},
+		Divider:           AlphaColor60{RGB: 0x18181B, Alpha: 0.08},
+		SwitchTrackOff:    0x8A8A94,
+		TextPrimary:       0x18181B,
+		TextSecondary:     0x52525B,
+		TextTertiary:      0x696972,
+		Accent:            0x1F5FE6,
 		AccentTextOn:      0xFFFFFF,
-		SemFocus:          0x4844B8,
-		SemWater:          0x0A6494,
-		SemHealth:         0x14703A,
-		SemWarning:        0x945208,
-		SemCritical:       0xB82D26,
-		SemMusic:          0x8A5806,
+		SemFocus:          0x6D3FE0,
+		SemWater:          0x0369A1,
+		SemHealth:         0x137A3A,
+		SemWarning:        0xA84F08,
+		SemCritical:       0xC92020,
+		SemMusic:          0xBE185D,
 	}
 }
 
@@ -224,20 +223,20 @@ func HighContrastTokens60(dark bool) Palette60 {
 	}
 }
 
-// SemIconBgAlpha 返回语义色图标容器背景不透明度（浅色 16%，暗色 20%）。
+// SemIconBgAlpha 返回语义色图标容器背景不透明度（浅色 10%，暗色 16%）。
 func (p Palette60) SemIconBgAlpha() float64 {
 	if p.Dark {
-		return 0.20
+		return 0.16
 	}
-	return 0.16
+	return 0.10
 }
 
-// SemTagBgAlpha 返回语义色标签背景不透明度（浅色 12%，暗色 18%）。
+// SemTagBgAlpha 返回语义色标签背景不透明度（浅色 10%，暗色 15%）。
 func (p Palette60) SemTagBgAlpha() float64 {
 	if p.Dark {
-		return 0.18
+		return 0.15
 	}
-	return 0.12
+	return 0.10
 }
 
 // 间距阶梯（严格 4pt 网格）与标准控件高度阶梯（DIP）。

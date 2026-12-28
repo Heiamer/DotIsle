@@ -1,120 +1,944 @@
-// DotIsle 2.0 × COUI 17 AI 额度与 Agent 全家桶工作台（借鉴 QuotaView / CodexBar 先进设计）。
-// 彻底改变“只露 4 个 Agent、其余 37 个藏在弹窗里”的体验：
-//  1. 顶部总控卡：监控总开关、Agent 问答上岛、5h/周低额阈值、5 维分类筛选分段、一键刷新。
-//  2. 已接入来源实时仪表盘：QuotaView 风格双列大卡，突出大号余量百分比、细分指标、饱满进度条、独立上岛开关与异常重连。
-//  3. 全部 41 个 AI & Agent 来源市场：4 列 COUI 17 卡片平铺（支持顶部搜索框与分类分段实时过滤），
-//     展示全部本机 Agent、网页扫码、官方 API、聚合中转与自定义来源，点任意卡片直接进入该来源专属配置框。
+// DotIsle 6.0 高标准 AI 额度工作台（主时间轴轨道 + 二级数据源与 Hook 一键接入）。
+// - 一级主视图：时间轴轨道总览（1h / 1d / 7d / 30d 时间跨度、按服务商分组的多窗口剩余轨道、历史消耗折线与未来自动重置虚线标尺）+ AI 会话追踪。
+// - 二级子视图：数据源与 Hook 接入（2 列连接检测卡片，覆盖 Antigravity / Codex / Cursor / Claude Code / OpenCode / Qoder / TRAE / CodeBuddy 本机一键检测、每五分钟采集开关与 Hook 一键写入，以及全部 41 个扩展来源目录）。
 package ui
 
 import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+type quotaTimelinePoint struct {
+	at        int64
+	provider  string
+	label     string
+	remaining float64
+	resetAt   int64
+}
+
+type quotaCoreToolSpec struct {
+	id       string
+	name     string
+	desc     string
+	localKey string
+	hookTool string // 支持一键配置本地 Hook 的工具键（claude / cursor / gemini）
+	collects bool
+}
+
+var quotaCoreTools60 = [...]quotaCoreToolSpec{
+	{"antigravity", "Antigravity", "agy CLI 1.1.11+ · 模型额度", "antigravity", "gemini", true},
+	{"codex", "Codex", "本地 App Server · 额度窗口与重置", "codex", "", true},
+	{"cursor", "Cursor", "本机账号会话 · 套餐额度与账期", "cursor", "cursor", true},
+	{"claude", "Claude Code", "本地用量记录与会话 Hook 审批", "claude", "claude", true},
+	{"opencode", "OpenCode", "本地 CLI 与 API 额度窗口", "", "", false},
+	{"qoder", "Qoder", "本地 CLI 与官方 Agent SDK 积分", "", "", false},
+	{"trae", "TRAE", "TraeCode 基础与奖励用量监测", "", "", false},
+	{"codebuddy", "CodeBuddy", "CodeBuddy 本机工具检测与积分", "", "", false},
+}
+
 func (a *App) quota20Page(x, y, w float32) float32 {
 	t := theme60(&a.Palette)
 	state, settings := a.quotaState60()
-	catalog := quotaList60(state, "catalog")
+	if a.quotaSubPage60 == 1 {
+		return a.quotaDataSourcesSubPage60(&t, state, settings, x, y, w)
+	}
+	return a.quotaTimelineMainPage60(&t, state, settings, x, y, w)
+}
+
+func quotaSpanDurationSec60(span int) int64 {
+	switch span {
+	case 0:
+		return 3600
+	case 1:
+		return 24 * 3600
+	case 3:
+		return 30 * 24 * 3600
+	default:
+		return 7 * 24 * 3600
+	}
+}
+
+func quotaFormatResetCountdown60(resetAt int64, now int64) string {
+	if resetAt <= now {
+		return ""
+	}
+	diff := resetAt - now
+	if diff >= 86400 {
+		return fmt.Sprintf("↻ %.1f天", float64(diff)/86400.0)
+	}
+	if diff >= 3600 {
+		return fmt.Sprintf("↻ %.1f小时", float64(diff)/3600.0)
+	}
+	return fmt.Sprintf("↻ %d分钟", max(1, int(diff/60)))
+}
+
+func quotaFormatResetDate60(resetAt int64) string {
+	if resetAt <= 0 {
+		return ""
+	}
+	return time.Unix(resetAt, 0).Format("2006/1/2 15:04")
+}
+
+// quotaFormatResetShort60 根据与当前日期的关系格式化简明重置时刻（当天显示 21:24，跨天显示 12/31 11:57）。
+func quotaFormatResetShort60(resetAt int64, nowSec int64) string {
+	if resetAt <= 0 {
+		return ""
+	}
+	rt := time.Unix(resetAt, 0)
+	nt := time.Unix(nowSec, 0)
+	if rt.Year() == nt.Year() && rt.YearDay() == nt.YearDay() {
+		return rt.Format("15:04")
+	}
+	if rt.Year() == nt.Year() {
+		return rt.Format("01/02 15:04")
+	}
+	return rt.Format("2006/01/02 15:04")
+}
+
+// quotaShortMetricLabel60 将过长的模型分组名精简为清晰紧凑的中文轨道名，避免左侧信息槽截断。
+func quotaShortMetricLabel60(raw string) string {
+	s := strings.ReplaceAll(raw, "Gemini Models", "Gemini")
+	s = strings.ReplaceAll(s, "Claude and GPT models", "Claude & GPT")
+	s = strings.ReplaceAll(s, " · 5 小时", " · 5小时")
+	return s
+}
+
+func quotaClampOffset60(off int64) int64 {
+	const maxOff = 30 * 24 * 3600
+	if off < -maxOff {
+		return -maxOff
+	}
+	if off > maxOff {
+		return maxOff
+	}
+	return off
+}
+
+func quotaHistoryFromState60(state map[string]any) []quotaTimelinePoint {
+	raw, _ := state["history"].([]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]quotaTimelinePoint, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		atF, okAt := stateFloat(m, "at")
+		remF, okRem := stateFloat(m, "remaining")
+		if !okAt || !okRem {
+			continue
+		}
+		resetF, _ := stateFloat(m, "resetAt")
+		out = append(out, quotaTimelinePoint{
+			at:        int64(atF),
+			provider:  stateString(m, "", "provider"),
+			label:     stateString(m, "", "label"),
+			remaining: clampF64(remF, 0, 100),
+			resetAt:   int64(resetF),
+		})
+	}
+	return out
+}
+
+func quotaProviderAccent60(t *tokens60, provider string) uint32 {
+	switch strings.ToLower(provider) {
+	case "antigravity":
+		return 0x38BDF8
+	case "codex":
+		return 0x60A5FA
+	case "cursor":
+		return 0xF59E0B
+	case "claude":
+		return 0xFB923C
+	default:
+		return t.blue
+	}
+}
+
+// =============================================================================
+// 一级主视图：可拖动时间轴轨道仪表台（含重置节点精确标注）
+// =============================================================================
+
+func (a *App) quotaTimelineMainPage60(t *tokens60, state, settings map[string]any, x, y, w float32) float32 {
 	allReadings := quotaReadings60(state)
-	readings := a.filteredQuotaReadings60(state)
-	const gap float32 = 16
+	history := quotaHistoryFromState60(state)
+	pending := state["pending"] == true
+	enabled := settings["enabled"] == true
+	const gap float32 = 14
 	cursor := y
 
-	// 1. 顶部总控与筛选条
-	cursor = a.quotaControlCard20(&t, settings, len(catalog), len(allReadings), allReadings, x, cursor, w) + gap
+	// 1) 顶部时间轴工具栏（跨度分段 + 回到现在 + 状态徽标 + 刷新 + 进入二级数据源按钮）
+	const barH float32 = 52
+	card60(t, x, cursor, w, barH, themes.RadiusCard60)
+	if a.quotaSpan60 < 0 || a.quotaSpan60 > 3 {
+		a.quotaSpan60 = 2
+	}
+	spanLabels := []string{"1 小时", "1 天", "7 天", "30 天"}
+	segmented60(t, spanLabels, x+14, cursor+10, 232, 32, a.quotaSpan60, func(i int) {
+		a.quotaSpan60 = i
+		a.quotaOffsetSec60 = 0
+		a.requestRebuild()
+	})
 
-	// 1.5 AI 编程会话追踪与交互审批（Claude Code / Codex CLI / Gemini CLI）
-	cursor = a.quotaSessions60(&t, x, cursor, w) + gap
-
-	// 2. 已接入来源实时监控仪表盘（QuotaView 级大卡）
-	if len(readings) > 0 {
-		cursor = couiCategory60(&t, fmt.Sprintf("实时额度监控（已接入 %d 个）", len(readings)), x, cursor, w)
-		cursor = a.quotaActiveDashboard20(&t, settings, readings, x, cursor, w) + gap
-	} else if len(allReadings) == 0 {
-		cursor = a.quotaEmptyBanner20(&t, settings, x, cursor, w) + gap
+	infoX := x + 258
+	if a.quotaOffsetSec60 != 0 {
+		Button60(t, "时间轴回到现在", infoX, cursor+11, 78, 30, "回到现在", "", ButtonKindInset, true, func() {
+			a.quotaOffsetSec60 = 0
+			a.requestRebuild()
+		})
+		infoX += 88
 	}
 
-	// 3. 全部 41 个 AI & Agent 来源市场（支持顶部搜索框与分类实时过滤，点击一键直达接入）
-	filteredCatalog := a.filteredQuotaCatalog20(catalog, allReadings)
-	cursor = couiCategory60(&t, fmt.Sprintf("全部支持的 AI 与 Agent 来源（%d / %d · 点击一键接入）", len(filteredCatalog), len(catalog)), x, cursor, w)
-	cursor = a.quotaCatalogGrid20(&t, settings, filteredCatalog, allReadings, x, cursor, w)
+	statusText := "未启用监控"
+	statusCol := t.muted
+	if pending {
+		statusText = "正在实时采集…"
+		statusCol = t.blue
+	} else if enabled {
+		statusText = fmt.Sprintf("可左右拖动轨道 · 已连 %d 源", len(allReadings))
+		statusCol = t.green
+	}
+	if w >= 760 && infoX+176 < x+w-282 {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(infoX+4), style.Top(cursor+22), style.Width(7), style.Height(7), style.Radius(3.5), style.Background(Col(statusCol))).IgnoreInput(true)
+		label60(statusText, infoX+17, cursor+17, 12, t.secondary, 500, x+w-282-infoX-20).Style(style.Overflow(style.Clip))
+	}
+
+	// 右侧操作组：刷新全部 + 二级「数据源与 Hook 接入」入口
+	Button60(t, "进入数据源与接入", x+w-178, cursor+10, 164, 32, "数据源与 Hook 接入", "tune", ButtonKindPrimary, true, func() {
+		a.quotaSubPage60 = 1
+		a.requestRebuild()
+	})
+	Button60(t, "立即刷新全部", x+w-274, cursor+10, 88, 32, "立即刷新", "refresh", ButtonKindSecondary, a.Connected, func() {
+		a.command("aiQuotaRefresh", nil)
+	})
+	cursor += barH + gap
+
+	// 2) 轨道时间轴主画布
+	cursor = a.quotaTimelineBoard60(t, state, settings, allReadings, history, x, cursor, w) + gap
+
+	// 3) 底部保留本机 AI 会话实时追踪与上岛审批控制
+	cursor = a.quotaSessions60(t, x, cursor, w)
 	return cursor
 }
 
-func (a *App) quotaControlCard20(t *tokens60, settings map[string]any, totalCatalog, totalConnected int, all []map[string]any, x, y, w float32) float32 {
-	const h float32 = 96
+func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, readings []map[string]any, history []quotaTimelinePoint, x, y, w float32) float32 {
+	// 无已接入来源时：渲染高质感一键扫描引导板
+	if len(readings) == 0 {
+		const emptyH float32 = 176
+		card60(t, x, y, w, emptyH, themes.RadiusCard60)
+		detected, _ := state["detectedTools"].(map[string]any)
+		foundNames := make([]string, 0, 4)
+		for _, spec := range quotaCoreTools60[:4] {
+			if info, ok := detected[spec.id].(map[string]any); ok && info["installed"] == true {
+				foundNames = append(foundNames, spec.name)
+			}
+		}
+		heading60("AI 额度时间轴", x+24, y+22, 16, t.text, 220)
+		desc := "一键检测本机 Antigravity / Codex / Cursor / Claude 实时额度，并在时间轴中追踪每小时、每周消耗与重置节点。"
+		if len(foundNames) > 0 {
+			desc = "已在本机检测到 " + strings.Join(foundNames, "、") + "，点击下方按钮即可一键开启实时额度采集。"
+		}
+		label60(desc, x+24, y+50, 13, t.secondary, 400, w-48)
+
+		Button60(t, "一键检测本机AI工具", x+24, y+104, 196, 38, "一键扫描并读取本机额度", "bolt", ButtonKindPrimary, a.Connected, func() {
+			a.sendQuotaConfig60(settings, map[string]any{
+				"enabled":     true,
+				"antigravity": true,
+				"codex":       true,
+				"cursor":      true,
+				"claude":      true,
+			})
+			a.command("aiQuotaRefresh", nil)
+			a.pushToast("已自动启用本机 AI 工具并开始采集额度")
+		})
+		Button60(t, "前往数据源配置", x+232, y+104, 168, 38, "进入数据源与 Hook 配置", "", ButtonKindSecondary, true, func() {
+			a.quotaSubPage60 = 1
+			a.requestRebuild()
+		})
+		return y + emptyH
+	}
+
+	const overviewH float32 = 58
+	const rulerH float32 = 30
+	const groupHeadH float32 = 40
+	const trackRowH float32 = 58
+	leftColW := min(float32(256), max(float32(204), w*0.28))
+
+	// 计算总高度与所有重置时间节点（供顶部总览条标注与一键跳转）
+	type resetMarker struct {
+		at     int64
+		accent uint32
+	}
+	var allResets []resetMarker
+	var maxResetAt int64
+	totalH := overviewH + rulerH + 8
+	for _, r := range readings {
+		prov := stateString(r, "", "provider")
+		acc := quotaProviderAccent60(t, prov)
+		metrics, _ := r["metrics"].([]any)
+		rows := len(metrics)
+		if rows == 0 {
+			rows = 1
+		}
+		totalH += groupHeadH + float32(rows)*trackRowH
+		for _, item := range metrics {
+			if m, ok := item.(map[string]any); ok {
+				if rf, okR := stateFloat(m, "resetAt"); okR && int64(rf) > 0 {
+					rt := int64(rf)
+					allResets = append(allResets, resetMarker{at: rt, accent: acc})
+					if rt > maxResetAt {
+						maxResetAt = rt
+					}
+				}
+			}
+		}
+	}
+	card60(t, x, y, w, totalH, themes.RadiusCard60)
+
+	nowSec := time.Now().Unix()
+	spanSec := quotaSpanDurationSec60(a.quotaSpan60)
+	// 时间轴窗口：左侧默认占 32% 显示过去消耗，右侧占 68% 展示未来自动重置标尺，并叠加水平拖动偏移量
+	pastSec := int64(float64(spanSec) * 0.32)
+	winStart := nowSec - pastSec + a.quotaOffsetSec60
+	winEnd := winStart + spanSec
+
+	// 顶部总览迷你时间轴条（覆盖过去 1 个跨度到最远重置节点之后，支持点击/拖动定位）
+	ovStart := min(nowSec-spanSec, winStart-spanSec/4)
+	ovEnd := max(nowSec+spanSec*2, winEnd+spanSec/4)
+	if maxResetAt > nowSec && maxResetAt+spanSec/3 > ovEnd {
+		ovEnd = maxResetAt + spanSec/3
+	}
+	ovSpan := max(int64(3600), ovEnd-ovStart)
+
+	label60("总览", x+16, y+10, 12, t.secondary, 600, 38)
+	spanTitle := []string{"1 小时窗口", "24 小时窗口", "7 天窗口", "30 天账期"}[a.quotaSpan60]
+	label60(spanTitle+" · 拖动轨道或点总览条浏览重置节点", x+52, y+10, 11.5, t.muted, 400, max(float32(140), w-330)).Style(style.Overflow(style.Clip))
+	rangeText := fmt.Sprintf("%s — %s", time.Unix(winStart, 0).Format("1月2日 15:04"), time.Unix(winEnd, 0).Format("1月2日 15:04"))
+	rightLabel60(rangeText, x+w-264, y+10, 248, 11.5, t.secondary, false)
+
+	ovBarW := w - 32
+	// 使用 ui.ButtonBase 接管底层鼠标捕获，保证按下拖动与点击定位均可流畅触发 PointerMove
+	ovBar := ui.ButtonBase().Key("quota-overview-bar").Style(
+		style.Position(style.Absolute), style.Left(x+16), style.Top(y+31), style.Width(ovBarW), style.Height(18),
+		style.Radius(5), style.Background(Col(t.inset)), style.Cursor(style.CursorPointer),
+		style.BorderWidth(0),
+	).Label("拖动或点击时间轴总览")
+	ovBar.Draw(func(pc *ui.Painter, rect ui.Rect) {
+		ticks := 24
+		for i := 0; i <= ticks; i++ {
+			tx := rect.X + rect.W*float32(i)/float32(ticks)
+			h := float32(4)
+			if i%4 == 0 {
+				h = 8
+			}
+			pc.Fill(ui.Rect{X: tx, Y: rect.Y + rect.H - h, W: 1, H: h}, AlphaCol(t.text, 0.14), 0)
+		}
+		// 绘制各模型未来重置节点标记
+		for _, rm := range allResets {
+			if rm.at >= ovStart && rm.at <= ovEnd {
+				rx := rect.X + rect.W*float32(rm.at-ovStart)/float32(ovSpan)
+				pc.Fill(ui.Rect{X: rx - 1, Y: rect.Y + 2, W: 2, H: rect.H - 4}, AlphaCol(rm.accent, 0.85), 1)
+			}
+		}
+		// 当前时刻竖线
+		if nowSec >= ovStart && nowSec <= ovEnd {
+			nx := rect.X + rect.W*float32(nowSec-ovStart)/float32(ovSpan)
+			pc.Fill(ui.Rect{X: nx - 1, Y: rect.Y + 1, W: 2, H: rect.H - 2}, Col(t.blue), 1)
+		}
+		// 当前视口高亮选框
+		vx0 := clampF32(float32(winStart-ovStart)/float32(ovSpan), 0, 1)
+		vx1 := clampF32(float32(winEnd-ovStart)/float32(ovSpan), 0, 1)
+		vw := max(float32(12), (vx1-vx0)*rect.W)
+		vx := min(rect.X+rect.W-vw, rect.X+vx0*rect.W)
+		pc.Fill(ui.Rect{X: vx, Y: rect.Y + 1, W: vw, H: rect.H - 2}, AlphaCol(t.blue, 0.18), 4)
+		pc.Fill(ui.Rect{X: vx, Y: rect.Y + 1, W: vw, H: 2}, AlphaCol(t.blue, 0.78), 1)
+		pc.Fill(ui.Rect{X: vx, Y: rect.Y + rect.H - 2, W: vw, H: 1}, AlphaCol(t.blue, 0.45), 0)
+		pc.Fill(ui.Rect{X: vx, Y: rect.Y + 1, W: 1, H: rect.H - 2}, AlphaCol(t.blue, 0.55), 0)
+		pc.Fill(ui.Rect{X: vx + vw - 1, Y: rect.Y + 1, W: 1, H: rect.H - 2}, AlphaCol(t.blue, 0.55), 0)
+	})
+	ovSeek := func(localX float32) {
+		frac := clampF64(float64(localX)/float64(max(float32(1), ovBarW)), 0, 1)
+		targetCenter := ovStart + int64(frac*float64(ovSpan))
+		targetStart := targetCenter - spanSec/2
+		a.quotaOffsetSec60 = quotaClampOffset60(targetStart - (nowSec - pastSec))
+		a.requestRebuild()
+	}
+	ovBar.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				a.quotaOvDrag60 = true
+				ovSeek(ev.X)
+			}
+		case ui.PointerMove:
+			if a.quotaOvDrag60 {
+				ovSeek(ev.X)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			a.quotaOvDrag60 = false
+		}
+	})
+	rule60(t, x, y+overviewH, w)
+
+	// 轨道表头 + 时间刻度尺
+	rulerY := y + overviewH
+	label60("额度轨道", x+16, rulerY+7, 11.5, t.muted, 600, leftColW-80)
+	rightLabel60("UTC+08:00", x+leftColW-76, rulerY+7, 64, 10.5, t.muted, false)
+	trackX := x + leftColW
+	trackW := w - leftColW
+	ui.Box().Style(style.Position(style.Absolute), style.Left(trackX), style.Top(rulerY), style.Width(1), style.Height(totalH-overviewH), style.Background(AlphaCol(t.text, 0.08))).IgnoreInput(true)
+	const gridCols = 6
+	for i := 0; i < gridCols; i++ {
+		ts := winStart + spanSec*int64(i)/int64(gridCols)
+		lbl := time.Unix(ts, 0).Format("15:04")
+		if a.quotaSpan60 == 1 {
+			lbl = time.Unix(ts, 0).Format("01/02 15:04")
+		} else if a.quotaSpan60 >= 2 {
+			lbl = time.Unix(ts, 0).Format("01/02 15h")
+		}
+		gx := trackX + trackW*float32(i)/float32(gridCols)
+		label60(lbl, gx+6, rulerY+8, 10.5, t.muted, 400, trackW/float32(gridCols)-8).Style(style.Overflow(style.Clip))
+	}
+	rule60(t, x, rulerY+rulerH, w)
+
+	// 绑定整个右侧时间轴轨道区的水平拖拽平移交互
+	bindTrackDrag := func(el ui.Element) {
+		el.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					a.quotaDragActive60 = true
+					a.quotaDragStartX60 = ev.Window.X
+					a.quotaDragBaseOff60 = a.quotaOffsetSec60
+				}
+			case ui.PointerMove:
+				if a.quotaDragActive60 {
+					dx := ev.Window.X - a.quotaDragStartX60
+					deltaSec := -int64(float64(dx) / float64(max(float32(1), trackW)) * float64(spanSec))
+					nextOff := quotaClampOffset60(a.quotaDragBaseOff60 + deltaSec)
+					if nextOff != a.quotaOffsetSec60 {
+						a.quotaOffsetSec60 = nextOff
+						a.requestRebuild()
+					}
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				a.quotaDragActive60 = false
+			}
+		})
+	}
+
+	curY := rulerY + rulerH
+	for rIdx, r := range readings {
+		provider := stateString(r, "", "provider")
+		name := stateString(r, "AI 来源", "name")
+		plan := stateString(r, "", "plan")
+		status := stateString(r, "", "status")
+		accent := quotaProviderAccent60(t, provider)
+
+		// 服务商分组行
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(curY), style.Width(w), style.Height(groupHeadH), style.Background(AlphaCol(t.text, 0.025))).IgnoreInput(true)
+		quotaLogo(t.dark, x+16, curY+10, 20, provider)
+		heading60(name, x+44, curY+11, 13.5, t.text, 120)
+		if plan != "" {
+			pw := min(float32(92), textWidth60(plan, 11)+16)
+			chip60(t, plan, x+44+min(float32(106), textWidth60(name, 13.5)+10), curY+10, pw, 20, accent, false)
+		}
+		// 分组右侧快捷上岛开关与单源刷新
+		if _, hasToggle := quotaIslandSettingKeyFromState60(state, provider); hasToggle {
+			label60("上岛", x+w-156, curY+12, 11.5, t.muted, 400, 32)
+			a.quotaIslandToggle60(t, provider, settings, x+w-124, curY+8)
+		}
+		provCopy := provider
+		Button60(t, "检测 "+name, x+w-78, curY+7, 64, 26, "检测", "", ButtonKindSecondary, a.Connected, func() {
+			a.command("aiQuotaRefresh", map[string]any{"provider": provCopy})
+		})
+		rule60(t, x, curY+groupHeadH-1, w)
+		curY += groupHeadH
+
+		metrics, _ := r["metrics"].([]any)
+		if len(metrics) == 0 {
+			label60("状态", x+20, curY+12, 12.5, t.text, 500, leftColW-32)
+			label60(status, x+20, curY+32, 11.5, t.secondary, 400, leftColW-32).Style(style.Overflow(style.Clip))
+			label60("暂无数值读数 · 请点击右上「检测」或进入数据源页检查配置", trackX+16, curY+21, 12, t.muted, 400, trackW-32)
+			rule60(t, x, curY+trackRowH-1, w)
+			curY += trackRowH
+			continue
+		}
+
+		for mIdx, item := range metrics {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			mLabel := stateString(m, "额度", "label")
+			shortLabel := quotaShortMetricLabel60(mLabel)
+			mVal := stateString(m, "—", "value")
+			rem, hasRem := stateFloat(m, "remaining")
+			resetF, _ := stateFloat(m, "resetAt")
+			resetAt := int64(resetF)
+
+			// 左侧轨道信息槽（含比例填充底色 + 精简名 + 精确重置时间）
+			if hasRem {
+				fillW := (leftColW - 12) * float32(clampF64(rem/100.0, 0, 1))
+				if fillW > 2 {
+					ui.Box().Style(style.Position(style.Absolute), style.Left(x+6), style.Top(curY+5), style.Width(fillW), style.Height(trackRowH-10), style.Radius(6), style.Background(AlphaCol(accent, 0.14))).IgnoreInput(true)
+				}
+			}
+			label60(shortLabel, x+16, curY+9, 12.5, t.text, 600, leftColW-82).Style(style.Overflow(style.Clip))
+			if cd := quotaFormatResetCountdown60(resetAt, nowSec); cd != "" {
+				rightLabel60(cd, x+leftColW-76, curY+10, 66, 11, t.secondary, false)
+			}
+			subVal := mVal
+			if hasRem {
+				subVal = fmt.Sprintf("剩余 %.1f%%", rem)
+			}
+			if resetShort := quotaFormatResetShort60(resetAt, nowSec); resetShort != "" {
+				subVal += " · " + resetShort + " 重置"
+			}
+			valCol := t.secondary
+			if hasRem && rem <= 15 {
+				valCol = t.red
+			} else if hasRem && rem <= 35 {
+				valCol = t.orange
+			}
+			label60(subVal, x+16, curY+32, 11.5, valCol, 500, leftColW-26).Style(style.Overflow(style.Clip))
+
+			// 右侧可拖动时间轴画布（网格 + 历史折线 + 当前时刻线 + 未来自动重置虚线）
+			pts := make([]quotaTimelinePoint, 0, 8)
+			for _, hp := range history {
+				if hp.provider == provider && hp.label == mLabel && hp.at >= winStart && hp.at <= min(nowSec, winEnd) {
+					pts = append(pts, hp)
+				}
+			}
+			rowAccent := accent
+			rowRem := rem
+			rowHasRem := hasRem
+			rowReset := resetAt
+			canvasBox := ui.ButtonBase().Key(fmt.Sprintf("quota-track-%d-%d", rIdx, mIdx)).Style(
+				style.Position(style.Absolute), style.Left(trackX), style.Top(curY), style.Width(trackW), style.Height(trackRowH),
+				style.Overflow(style.Clip), style.Cursor(style.CursorGrab),
+				style.Background(style.Transparent), style.BorderWidth(0),
+			).Label("左右拖动时间轴轨道")
+			bindTrackDrag(canvasBox)
+			canvasBox.Draw(func(pc *ui.Painter, rect ui.Rect) {
+				for i := 1; i < gridCols; i++ {
+					gx := rect.X + rect.W*float32(i)/float32(gridCols)
+					pc.Fill(ui.Rect{X: gx, Y: rect.Y, W: 1, H: rect.H}, AlphaCol(t.text, 0.05), 0)
+				}
+				pc.Fill(ui.Rect{X: rect.X, Y: rect.Y + 8, W: rect.W, H: 1}, AlphaCol(t.text, 0.04), 0)
+
+				// 当前时刻竖线（当 now 在当前视口内时绘制）
+				nowInView := nowSec >= winStart && nowSec <= winEnd
+				nowX := rect.X + rect.W*float32(nowSec-winStart)/float32(spanSec)
+				if nowInView {
+					pc.Fill(ui.Rect{X: nowX, Y: rect.Y, W: 1, H: rect.H}, AlphaCol(t.text, 0.24), 0)
+				}
+
+				// 余量折线与当前实心圆点
+				if rowHasRem {
+					yOf := func(pct float64) float32 {
+						return rect.Y + 9 + (rect.H-18)*float32(1.0-clampF64(pct/100.0, 0, 1))
+					}
+					if len(pts) >= 2 {
+						var path ui.Path
+						for i, pt := range pts {
+							px := rect.X + rect.W*float32(pt.at-winStart)/float32(spanSec)
+							py := yOf(pt.remaining)
+							if i == 0 {
+								path.MoveTo(px, py)
+							} else {
+								path.LineTo(px, py)
+							}
+						}
+						if nowInView {
+							path.LineTo(nowX, yOf(rowRem))
+						}
+						pc.StrokePath(&path, 2.0, Col(rowAccent))
+					} else if nowInView {
+						var path ui.Path
+						curYPos := yOf(rowRem)
+						path.MoveTo(max(rect.X+4, nowX-56), curYPos)
+						path.LineTo(nowX, curYPos)
+						pc.StrokePath(&path, 2.0, Col(rowAccent))
+					}
+					if nowInView {
+						curYPos := yOf(rowRem)
+						pc.Fill(ui.Rect{X: nowX - 3.5, Y: curYPos - 3.5, W: 7, H: 7}, Col(rowAccent), 3.5)
+					}
+				}
+
+				// 未来自动重置竖向虚线与底部圆点标尺
+				if rowReset > 0 && rowReset >= winStart && rowReset <= winEnd {
+					rx := rect.X + rect.W*float32(rowReset-winStart)/float32(spanSec)
+					for dy := float32(6); dy < rect.H-8; dy += 7 {
+						pc.Fill(ui.Rect{X: rx - 0.7, Y: rect.Y + dy, W: 1.5, H: 4}, AlphaCol(rowAccent, 0.85), 0.7)
+					}
+					pc.Fill(ui.Rect{X: rx - 3, Y: rect.Y + rect.H - 8, W: 6, H: 6}, Col(rowAccent), 3)
+					// 若重置后预期回满 100%，向右画一条浅虚线提示重置后满额
+					if rx+8 < rect.X+rect.W {
+						for dx := rx + 6; dx < min(rect.X+rect.W-4, rx+48); dx += 8 {
+							pc.Fill(ui.Rect{X: dx, Y: rect.Y + 9, W: 4, H: 1.5}, AlphaCol(rowAccent, 0.35), 0.7)
+						}
+					}
+				}
+			})
+
+			// 重置时刻醒目标注（视口内贴线标注具体时间；视口外在左/右侧提供一键跳转定位胶囊）
+			if rowReset > 0 {
+				resetShort := quotaFormatResetShort60(rowReset, nowSec)
+				if rowReset >= winStart && rowReset <= winEnd {
+					rx := trackX + trackW*float32(rowReset-winStart)/float32(spanSec)
+					tagTxt := "↻ " + resetShort + " 重置"
+					tagW := min(float32(154), textWidth60(tagTxt, 10.5)+14)
+					tagX := rx + 6
+					if tagX+tagW > trackX+trackW-44 {
+						tagX = max(trackX+4, rx-tagW-6)
+					}
+					ui.Box().Style(
+						style.Position(style.Absolute), style.Left(tagX), style.Top(curY+18), style.Width(tagW), style.Height(20),
+						style.Radius(5), style.Background(AlphaCol(rowAccent, 0.14)),
+						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
+					).IgnoreInput(true).Children(func() {
+						label60(tagTxt, 7, 2.5, 10.5, t.text, 600, tagW-10).IgnoreInput(true)
+					})
+				} else if rowReset > winEnd {
+					tagTxt := "↻ " + resetShort + " →"
+					tagW := min(float32(210), textWidth60(tagTxt, 10.5)+26)
+					targetReset := rowReset
+					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-r-%d-%d", rIdx, mIdx)).Style(
+						style.Position(style.Absolute), style.Left(trackX+trackW-tagW-8), style.Top(curY+29), style.Width(tagW), style.Height(22),
+						style.Radius(6), style.Background(AlphaCol(rowAccent, 0.14)), style.Cursor(style.CursorPointer),
+						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
+						style.Hover(style.Background(AlphaCol(rowAccent, 0.24))),
+					).Label("跳转到重置时间 " + resetShort)
+					jumpBtn.OnClick(func() {
+						// 将目标重置时间定位在视口 68% 处，直接看到完整重置虚线
+						desiredStart := targetReset - int64(float64(spanSec)*0.68)
+						a.quotaOffsetSec60 = quotaClampOffset60(desiredStart - (nowSec - pastSec))
+						a.requestRebuild()
+					})
+					jumpBtn.Children(func() {
+						centered60(tagTxt, 4, 0, tagW-8, 22, 10.5, t.text, 500).IgnoreInput(true)
+					})
+				} else if rowReset < winStart {
+					tagTxt := "← ↻ " + resetShort
+					tagW := min(float32(210), textWidth60(tagTxt, 10.5)+26)
+					targetReset := rowReset
+					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-l-%d-%d", rIdx, mIdx)).Style(
+						style.Position(style.Absolute), style.Left(trackX+8), style.Top(curY+29), style.Width(tagW), style.Height(22),
+						style.Radius(6), style.Background(AlphaCol(rowAccent, 0.14)), style.Cursor(style.CursorPointer),
+						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
+						style.Hover(style.Background(AlphaCol(rowAccent, 0.24))),
+					).Label("跳回重置时间 " + resetShort)
+					jumpBtn.OnClick(func() {
+						desiredStart := targetReset - int64(float64(spanSec)*0.50)
+						a.quotaOffsetSec60 = quotaClampOffset60(desiredStart - (nowSec - pastSec))
+						a.requestRebuild()
+					})
+					jumpBtn.Children(func() {
+						centered60(tagTxt, 4, 0, tagW-8, 22, 10.5, t.text, 500).IgnoreInput(true)
+					})
+				}
+			}
+
+			rightLabel60("100 %", trackX+trackW-46, curY+5, 38, 10, t.muted, false)
+			rule60(t, x, curY+trackRowH-1, w)
+			curY += trackRowH
+		}
+	}
+
+	return y + totalH
+}
+
+// =============================================================================
+// 二级子视图：数据源连接检测 & Hook 一键接入
+// =============================================================================
+
+func (a *App) quotaDataSourcesSubPage60(t *tokens60, state, settings map[string]any, x, y, w float32) float32 {
+	catalog := quotaList60(state, "catalog")
+	allReadings := quotaReadings60(state)
+	detected, _ := state["detectedTools"].(map[string]any)
+	pending := state["pending"] == true
+	sessionsRaw, _ := a.State["aiSessions"].(map[string]any)
+	hookStatus, _ := sessionsRaw["hookStatus"].(map[string]any)
+
+	const gap float32 = 14
+	cursor := y
+
+	// 1) 二级页顶部导航栏（返回时间轴 + 标题 + 一键配置全部 Hook + 重新检测安装）
+	const headH float32 = 54
+	card60(t, x, cursor, w, headH, themes.RadiusCard60)
+	Button60(t, "返回时间轴", x+12, cursor+11, 104, 32, "返回时间轴", "arrow_back", ButtonKindSecondary, true, func() {
+		a.quotaSubPage60 = 0
+		a.requestRebuild()
+	})
+	heading60("数据源与 Hook 接入", x+128, cursor+16, 15, t.text, 180)
+
+	Button60(t, "重新检测安装", x+w-128, cursor+11, 114, 32, "重新检测安装", "refresh", ButtonKindSecondary, a.Connected, func() {
+		a.command("aiQuotaRefresh", nil)
+		a.pushToast("正在重新扫描本机 AI 工具与最新额度…")
+	})
+	Button60(t, "一键配置全部Hook", x+w-274, cursor+11, 138, 32, "一键配全部 Hook", "bolt", ButtonKindPrimary, a.Connected, func() {
+		a.command("aiSessionInstallHook", map[string]any{"tool": "all"})
+		a.pushToast("已为 Claude / Cursor / Gemini CLI 一键写入点屿 Hook")
+	})
+	cursor += headH + gap
+
+	// 2) 预警阈值与总开关精简控制行
+	cursor = a.quotaThresholdRow60(t, settings, x, cursor, w) + gap
+
+	// 3) 核心 8 大本机 AI 工具 2 列工业连接检测卡片（严格对标图四）
+	cursor = couiCategory60(t, "连接检测 · 核心本机 AI 工具与 Hook", x, cursor, w)
+	readingByProv := make(map[string]map[string]any, len(allReadings))
+	for _, r := range allReadings {
+		if p := stateString(r, "", "provider"); p != "" {
+			readingByProv[p] = r
+		}
+	}
+
+	cols := 2
+	if w < 680 {
+		cols = 1
+	}
+	cardW := (w - gap*float32(cols-1)) / float32(cols)
+
+	// 按行计算动态高度，保证有 4 条模型的 Antigravity 卡片完整展现不裁剪
+	rowCount := (len(quotaCoreTools60) + cols - 1) / cols
+	for rowIdx := 0; rowIdx < rowCount; rowIdx++ {
+		rowH := float32(146)
+		for c := 0; c < cols; c++ {
+			idx := rowIdx*cols + c
+			if idx >= len(quotaCoreTools60) {
+				break
+			}
+			spec := quotaCoreTools60[idx]
+			if r, ok := readingByProv[spec.id]; ok {
+				metrics, _ := r["metrics"].([]any)
+				if len(metrics) > 0 {
+					needH := float32(138 + min(5, len(metrics))*24)
+					if needH > rowH {
+						rowH = needH
+					}
+				}
+			}
+		}
+
+		for c := 0; c < cols; c++ {
+			idx := rowIdx*cols + c
+			if idx >= len(quotaCoreTools60) {
+				break
+			}
+			spec := quotaCoreTools60[idx]
+			cx := x + float32(c)*(cardW+gap)
+			cy := cursor
+			a.renderCoreSourceCard60(t, spec, settings, readingByProv[spec.id], detected, hookStatus, pending, cx, cy, cardW, rowH)
+		}
+		cursor += rowH + gap
+	}
+
+	// 4) 其余 41 个全目录来源（支持分类与关键词搜索，点卡片打开配置弹窗）
+	cursor = a.quotaCatalogFilterBar60(t, len(catalog), x, cursor, w) + 10
+	filteredCatalog := a.filteredQuotaCatalog20(catalog, allReadings)
+	cursor = a.quotaCatalogGrid20(t, settings, filteredCatalog, allReadings, x, cursor, w)
+	return cursor
+}
+
+func (a *App) renderCoreSourceCard60(t *tokens60, spec quotaCoreToolSpec, settings, reading, detected, hookStatus map[string]any, pending bool, x, y, w, h float32) {
 	card60(t, x, y, w, h, themes.RadiusCard60)
 
+	found := false
+	if info, ok := detected[spec.id].(map[string]any); ok {
+		found = info["installed"] == true
+	}
+	metrics, _ := reading["metrics"].([]any)
+	hasData := len(metrics) > 0
+	hooked := spec.hookTool != "" && hookStatus != nil && hookStatus[spec.hookTool] == true
+
+	// 顶部：Logo + 标题 + 状态胶囊（对标图四右上角「可获取 / 待配置 / 未验证 / 仅检测安装」）
+	quotaLogo(t.dark, x+16, y+15, 22, spec.id)
+	heading60(spec.name, x+46, y+16, 14.5, t.text, w-156)
+
+	badgeTxt, badgeCol := "未验证", t.secondary
+	switch {
+	case pending && spec.localKey != "" && settings[spec.localKey] == true:
+		badgeTxt, badgeCol = "检测中", t.blue
+	case hasData:
+		badgeTxt, badgeCol = "可获取", t.green
+	case !spec.collects:
+		if found {
+			badgeTxt, badgeCol = "已找到工具", t.blue
+		} else {
+			badgeTxt, badgeCol = "待配置", t.orange
+		}
+	case !found:
+		badgeTxt, badgeCol = "未找到 CLI", t.orange
+	}
+	bw := textWidth60(badgeTxt, 11.5) + 20
+	chip60(t, badgeTxt, x+w-16-bw, y+14, bw, 22, badgeCol, false)
+
+	// 描述行 + 安装检测结果
+	installStr := "未找到安装"
+	if found {
+		if spec.id == "antigravity" {
+			installStr = "已找到 CLI"
+		} else {
+			installStr = "已找到工具"
+		}
+	}
+	descLine := spec.desc + " · " + installStr
+	if hooked {
+		descLine += " · Hook 已就绪"
+	}
+	label60(descLine, x+16, y+46, 12, t.secondary, 400, w-32).Style(style.Overflow(style.Clip))
+
+	// 中部：多窗口实测额度列表（完全复刻图四 Antigravity 卡片清晰两列对齐！）
+	midY := y + 72
+	if hasData {
+		shown := min(5, len(metrics))
+		for i := 0; i < shown; i++ {
+			m, ok := metrics[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			mLabel := stateString(m, "额度", "label")
+			rem, okRem := stateFloat(m, "remaining")
+			resetF, _ := stateFloat(m, "resetAt")
+			valStr := stateString(m, "—", "value")
+			if okRem {
+				valStr = fmt.Sprintf("%.1f%%", rem)
+				if resetF > 0 {
+					valStr += " · " + quotaFormatResetDate60(int64(resetF)) + " 重置"
+				}
+			}
+			ry := midY + float32(i)*23
+			label60(mLabel, x+16, ry, 12, t.secondary, 500, w*0.44).Style(style.Overflow(style.Clip))
+			rightLabel60(valStr, x+w*0.44, ry, w*0.56-16, 12, t.text, true)
+		}
+	} else {
+		hint := "点击右下角「立即检测」一键拉取本机实时额度"
+		if !spec.collects {
+			hint = "可在下方全部来源目录中配置 API Key 或中转站接入"
+		} else if !found {
+			hint = "未在默认路径发现本机安装；安装并登录后即可一键检测"
+		}
+		if reading != nil {
+			if st := stateString(reading, "", "status"); st != "" && st != "可获取" {
+				hint = "最近状态：" + st
+			}
+		}
+		label60(hint, x+16, midY+4, 11.5, t.muted, 400, w-32).Style(style.Overflow(style.Clip))
+	}
+
+	// 底部操作栏：左「每五分钟采集」+ 右「一键配 Hook」+「立即检测」
+	footY := y + h - 42
+	rule60(t, x+16, footY-6, w-32)
+	if spec.localKey != "" {
+		enabled5m := settings["enabled"] == true && settings[spec.localKey] == true
+		toggle60(t, x+16, footY+3, enabled5m, func() {
+			a.sendQuotaConfig60(settings, map[string]any{
+				"enabled":     true,
+				spec.localKey: !enabled5m,
+			})
+		}).Label(spec.name + " 每五分钟采集").Disabled(!a.Connected)
+		label60("每五分钟采集", x+58, footY+7, 11.5, t.secondary, 500, 88)
+	} else {
+		label60("扩展目录接入", x+16, footY+7, 11.5, t.muted, 400, 96)
+	}
+
+	btnRight := x + w - 16
+	if spec.collects {
+		btnRight -= 82
+		provId := spec.id
+		Button60(t, "立即检测 "+spec.name, btnRight, footY+1, 82, 28, "立即检测", "refresh", ButtonKindSecondary, a.Connected, func() {
+			a.command("aiQuotaRefresh", map[string]any{"provider": provId})
+			a.pushToast("正在检测 " + spec.name + " 实时额度…")
+		})
+		btnRight -= 8
+	}
+	if spec.hookTool != "" {
+		hookLbl := "一键配 Hook"
+		hookKind := ButtonKindInset
+		if hooked {
+			hookLbl = "Hook 已配"
+			hookKind = ButtonKindText
+		}
+		hw := float32(88)
+		btnRight -= hw
+		hkTool := spec.hookTool
+		Button60(t, "配置Hook "+spec.name, btnRight, footY+1, hw, 28, hookLbl, "", hookKind, a.Connected, func() {
+			a.command("aiSessionInstallHook", map[string]any{"tool": hkTool})
+			a.pushToast("已为 " + spec.name + " 写入点屿 Hook 配置")
+		})
+	}
+}
+
+func (a *App) quotaThresholdRow60(t *tokens60, settings map[string]any, x, y, w float32) float32 {
+	const h float32 = 54
+	card60(t, x, y, w, h, themes.RadiusCard60)
 	enabled := settings["enabled"] == true
-	codexQ := settings["codexQuestions"] == true
-	label60("AI 额度监控", x+18, y+15, 13.5, t.text, 500, 92)
-	toggle60(t, x+108, y+13, enabled, func() {
-		if a.Connected {
-			a.sendQuotaConfig60(settings, map[string]any{"enabled": !enabled})
-		}
-	}).Disabled(!a.Connected)
+	label60("额度监控总开关", x+16, y+17, 13, t.text, 600, 108)
+	toggle60(t, x+126, y+15, enabled, func() {
+		a.sendQuotaConfig60(settings, map[string]any{"enabled": !enabled})
+	}).Label("AI 额度监控").Disabled(!a.Connected)
 
-	label60("Agent 问答上岛", x+166, y+15, 13.5, t.text, 500, 108)
-	toggle60(t, x+274, y+13, codexQ, func() {
-		if a.Connected {
-			a.sendQuotaConfig60(settings, map[string]any{"codexQuestions": !codexQ})
-		}
-	}).Disabled(!a.Connected)
-
-	soon := 20
+	fh := 20
 	if v, ok := stateFloat(settings, "fiveHour"); ok {
-		soon = int(math.Round(v))
+		fh = int(math.Round(v))
 	}
-	week := 10
+	wk := 10
 	if v, ok := stateFloat(settings, "weekly"); ok {
-		week = int(math.Round(v))
+		wk = int(math.Round(v))
 	}
-	rightX := x + w - 18
-	Button60(t, "周加", rightX-26, y+12, 26, 26, "+", "", 1, a.Connected && week < 95, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, week+5)})
-	})
-	Button60(t, "周减", rightX-56, y+12, 26, 26, "-", "", 1, a.Connected && week > 5, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, week-5)})
-	})
-	rightLabel60(fmt.Sprintf("周≤%d%%", week), rightX-130, y+16, 68, 12, t.secondary, false)
+	if w >= 680 {
+		rx := x + w - 16
+		// 每周低额阈值
+		Button60(t, "周加", rx-26, y+13, 26, 28, "+", "", ButtonKindSecondary, a.Connected && wk < 95, func() {
+			a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, wk+5)})
+		})
+		centered60(fmt.Sprintf("%d%%", wk), rx-64, y+13, 38, 28, 12.5, t.text, 500)
+		Button60(t, "周减", rx-90, y+13, 26, 28, "−", "", ButtonKindSecondary, a.Connected && wk > 5, func() {
+			a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, wk-5)})
+		})
+		label60("周低额提醒", rx-162, y+18, 12, t.secondary, 400, 68)
 
-	Button60(t, "5h加", rightX-166, y+12, 26, 26, "+", "", 1, a.Connected && soon < 95, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, soon+5)})
-	})
-	Button60(t, "5h减", rightX-196, y+12, 26, 26, "-", "", 1, a.Connected && soon > 5, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, soon-5)})
-	})
-	rightLabel60(fmt.Sprintf("5h≤%d%%", soon), rightX-270, y+16, 68, 12, t.secondary, false)
+		rx -= 184
+		Button60(t, "5h加", rx-26, y+13, 26, 28, "+", "", ButtonKindSecondary, a.Connected && fh < 95, func() {
+			a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, fh+5)})
+		})
+		centered60(fmt.Sprintf("%d%%", fh), rx-64, y+13, 38, 28, 12.5, t.text, 500)
+		Button60(t, "5h减", rx-90, y+13, 26, 28, "−", "", ButtonKindSecondary, a.Connected && fh > 5, func() {
+			a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, fh-5)})
+		})
+		label60("5h低额提醒", rx-162, y+18, 12, t.secondary, 400, 68)
+	}
+	return y + h
+}
 
-	rule60(t, x+18, y+50, w-36)
-
-	// 精密下划线 Tab 栏（对齐无背景水平下划线导航规范）
-	filters := []string{fmt.Sprintf("全部 %d", totalCatalog), "本机 Agent", "聚合中转", "官方 / 网页"}
-	tabX := x + 18
+func (a *App) quotaCatalogFilterBar60(t *tokens60, totalCatalog int, x, y, w float32) float32 {
+	const h float32 = 44
+	card60(t, x, y, w, h, themes.RadiusCard60)
+	filters := []string{fmt.Sprintf("全部目录 %d", totalCatalog), "本机 Agent", "聚合中转", "官方 / 网页"}
+	tabX := x + 12
 	for i, label := range filters {
 		i, label := i, label
-		tw := max(float32(74), textWidth60(label, 13)+24)
-		tabItem60(t, fmt.Sprintf("quota-tab-%d", i), label, label, tabX, y+56, tw, 34, a.quotaTab60 == i, func() {
+		tw := max(float32(76), textWidth60(label, 12.5)+20)
+		tabItem60(t, fmt.Sprintf("quota-tab-%d", i), label, label, tabX, y+5, tw, 34, a.quotaTab60 == i, func() {
 			a.quotaTab60 = i
 		})
 		tabX += tw + 4
 	}
-	needsAuth := 0
-	for _, row := range all {
-		if quotaNeedsAuth60(stateString(row, "", "status")) {
-			needsAuth++
-		}
-	}
-	// 内容区内置精简来源过滤输入（替代原顶栏双搜索框）
-	searchW := float32(168)
-	if w >= 780 {
-		sx := x + w - 108 - searchW - 10
-		ui.Box().Style(style.Position(style.Absolute), style.Left(sx), style.Top(y+59), style.Width(searchW), style.Height(28), style.Radius(themes.RadiusControl60), style.Background(Col(t.inset)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).
+	if w >= 640 {
+		const searchW float32 = 176
+		sx := x + w - searchW - 12
+		ui.Box().Style(style.Position(style.Absolute), style.Left(sx), style.Top(y+8), style.Width(searchW), style.Height(28), style.Radius(themes.RadiusControl60), style.Background(Col(t.inset)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).
 			Children(func() {
 				icon60("search", 8, 6.5, 14, t.muted)
 				qSig := ui.NewSignal(a.quotaSearch60)
@@ -126,120 +950,12 @@ func (a *App) quotaControlCard20(t *tokens60, settings map[string]any, totalCata
 					}
 				})
 				ui.TextInputBase(qSig).
-					Placeholder(fmt.Sprintf("筛选 %d 个来源…", totalCatalog)).
+					Placeholder("筛选扩展来源…").
 					Style(style.Position(style.Absolute), style.Left(26), style.Top(5), style.Width(searchW-32), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
 					Label("搜索 AI 额度来源")
 			})
-	} else if needsAuth > 0 {
-		chip60(t, fmt.Sprintf("%d 个需重连", needsAuth), x+w-208, y+63, 88, 22, t.red, false)
-	} else {
-		rightLabel60(fmt.Sprintf("已连 %d / %d", totalConnected, totalCatalog), x+w-208, y+66, 88, 12, t.secondary, false)
-	}
-	Button60(t, "立即刷新全部", x+w-108, y+59, 90, 28, "刷新全部", "", 1, true, func() {
-		a.command("aiQuotaRefresh", nil)
-	})
-	return y + h
-}
-
-func (a *App) quotaEmptyBanner20(t *tokens60, settings map[string]any, x, y, w float32) float32 {
-	const h float32 = 88
-	card60(t, x, y, w, h, themes.RadiusCard60)
-	heading60("尚未接入任何 AI 额度来源", x+22, y+18, 15, t.text, 260)
-	label60("在下方 41 个来源卡片中点击任意 Agent、官方 API 或中转站即可一键配置上岛", x+22, y+44, 12, t.secondary, 400, w-200).Style(style.Overflow(style.Clip))
-	if settings["enabled"] != true {
-		Button60(t, "启用监控", x+w-146, y+26, 124, 36, "启用额度监控", "", 0, true, func() {
-			a.sendQuotaConfig60(settings, map[string]any{"enabled": true})
-		})
 	}
 	return y + h
-}
-
-// quotaActiveDashboard20 以精密 3 列工业数据卡展示已接入来源：左上品牌图标+名、右上极细状态药丸、中间等宽数字行+4px 精密进度条、底部 1px 分隔线与操作行。
-func (a *App) quotaActiveDashboard20(t *tokens60, settings map[string]any, readings []map[string]any, x, y, w float32) float32 {
-	const gap float32 = 12
-	cols := 3
-	if w < 720 {
-		cols = 1
-	} else if w < 940 {
-		cols = 2
-	}
-	cardW := (w - gap*float32(cols-1)) / float32(cols)
-	const cardH float32 = 152
-
-	for i, row := range readings {
-		col, r := i%cols, i/cols
-		cx := x + float32(col)*(cardW+gap)
-		cy := y + float32(r)*(cardH+gap)
-		card60(t, cx, cy, cardW, cardH, themes.RadiusCard60)
-
-		provider := stateString(row, "", "provider")
-		name := stateString(row, "未命名来源", "name")
-		plan := stateString(row, "", "plan")
-		status := stateString(row, "等待更新", "status")
-		bad := quotaNeedsAuth60(status)
-		detail := quotaDetailText60(row)
-		if bad {
-			detail = status
-		} else if plan != "" && detail != plan {
-			detail = plan + " · " + detail
-		}
-
-		// 顶部：24px 品牌标 + 名称 + 右上角低饱和状态药丸
-		quotaLogo(t.dark, cx+14, cy+14, 24, provider)
-		heading60(name, cx+46, cy+15, 14, t.text, cardW-128).Style(style.Overflow(style.Clip))
-		pillText := "✓ 可获取"
-		pillCol := t.green
-		if bad {
-			pillText = "需重连"
-			pillCol = t.red
-		}
-		chip60(t, pillText, cx+cardW-76, cy+14, 62, 21, pillCol, false)
-
-		// 中间 Key-Value 等宽数据行 + 4px 精密进度条
-		pct, known := quotaPercentValue60(row)
-		if bad {
-			known = false
-		}
-		barColor := t.blue
-		if known {
-			if pct < 10 {
-				barColor = t.red
-			} else if pct < 30 {
-				barColor = t.orange
-			}
-			label60("可用余量", cx+14, cy+50, 12, t.muted, 400, 76)
-			rightLabel60(fmt.Sprintf("%d%%", pct), cx+cardW-96, cy+48, 82, 15, barColor, true)
-			label60(detail, cx+14, cy+72, 12, t.secondary, 400, cardW-28).Style(style.Overflow(style.Clip))
-			progressBar60(t, cx+14, cy+96, cardW-28, 4, float64(pct)/100, barColor, t.inset)
-		} else {
-			label60("当前状态", cx+14, cy+50, 12, t.muted, 400, 76)
-			rightLabel60(status, cx+96, cy+50, cardW-110, 12, boolColor(bad, t.red, t.secondary), false)
-			label60(detail, cx+14, cy+72, 12, t.secondary, 400, cardW-28).Style(style.Overflow(style.Clip))
-			progressBar60(t, cx+14, cy+96, cardW-28, 4, 0, t.muted, t.inset)
-		}
-
-		// 底部 1px 发丝分隔线 + 自动上岛开关 / 细框配置按钮
-		rule60(t, cx+14, cy+108, cardW-28)
-		if _, hasToggle := quotaIslandSettingKey60(provider); hasToggle {
-			label60("自动上岛", cx+14, cy+121, 12, t.secondary, 400, 72)
-			a.quotaIslandToggle60(t, provider, settings, cx+cardW-54, cy+117)
-		} else {
-			label60("数据通道", cx+14, cy+121, 12, t.muted, 400, 80)
-			btnLabel := "立即检测"
-			btnKind := 1
-			if bad {
-				btnLabel = "去授权"
-				btnKind = 0
-			}
-			Button60(t, btnLabel+" "+name, cx+cardW-84, cy+116, 70, 26, btnLabel, "", btnKind, true, func() {
-				a.quotaSources.open = true
-				a.Refresh()
-			})
-		}
-	}
-
-	rows := (len(readings) + cols - 1) / cols
-	return y + float32(rows)*cardH + float32(rows-1)*gap
 }
 
 // filteredQuotaCatalog20 根据顶部搜索框与当前分类分段筛选全部 41 个来源模板。
@@ -298,16 +1014,15 @@ func quotaModeBadge20(t *tokens60, mode string, suggested bool) (string, uint32)
 	}
 }
 
-// quotaCatalogGrid20 将全部 41 个 AI 与 Agent 来源平铺为 4 列 COUI 17 卡片，点击任意卡片直接打开对应配置页。
+// quotaCatalogGrid20 将全部 41 个 AI 与 Agent 来源平铺为 4 列卡片，点击任意卡片直接打开对应配置页。
 func (a *App) quotaCatalogGrid20(t *tokens60, settings map[string]any, catalog, allReadings []map[string]any, x, y, w float32) float32 {
 	if len(catalog) == 0 {
-		const h float32 = 104
+		const h float32 = 96
 		card60(t, x, y, w, h, themes.RadiusCard60)
-		centered60("没有匹配的 AI 额度来源", x, y+38, w, 24, 14, t.secondary, 500)
+		centered60("没有匹配的 AI 额度来源", x, y+34, w, 24, 14, t.secondary, 500)
 		return y + h
 	}
 
-	// 索引已接入状态
 	readingByProvider := make(map[string]map[string]any, len(allReadings))
 	for _, r := range allReadings {
 		if p := stateString(r, "", "provider"); p != "" {
@@ -323,7 +1038,7 @@ func (a *App) quotaCatalogGrid20(t *tokens60, settings map[string]any, catalog, 
 		cols = 3
 	}
 	cardW := (w - gap*float32(cols-1)) / float32(cols)
-	const cardH float32 = 106
+	const cardH float32 = 104
 
 	for i, entry := range catalog {
 		id := stateString(entry, "", "id")
@@ -345,8 +1060,6 @@ func (a *App) quotaCatalogGrid20(t *tokens60, settings map[string]any, catalog, 
 			v.open = true
 			cap := parseQuotaProviderCap(entry)
 			if cap.SupportsLocalToggle || !cap.SamplerImplemented {
-				// 本机来源与未完成原生转译的来源都不预选进入表单：
-				// 后者提交必被 addQuotaSource 拦截，预选只会暴露死表单路径。
 				v.selected = ""
 			} else {
 				v.selected = id
@@ -364,17 +1077,17 @@ func (a *App) quotaCatalogGrid20(t *tokens60, settings map[string]any, catalog, 
 		r, connected := readingByProvider[id]
 
 		btn.Children(func() {
-			quotaLogo(t.dark, 14, 14, 28, id)
-			chip60(t, badgeText, cardW-76, 16, 62, 22, badgeCol, false)
-			heading60(name, 14, 50, 14, t.text, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
+			quotaLogo(t.dark, 14, 14, 26, id)
+			chip60(t, badgeText, cardW-76, 15, 62, 22, badgeCol, false)
+			heading60(name, 14, 48, 13.5, t.text, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
 			if connected {
 				if pct, ok := quotaPercentValue60(r); ok {
-					label60(fmt.Sprintf("● 已接入 · 剩 %d%%", pct), 14, 74, 12, t.green, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
+					label60(fmt.Sprintf("● 已接入 · 剩 %d%%", pct), 14, 72, 12, t.green, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
 				} else {
-					label60("● 已接入 · 点击管理 ›", 14, 74, 12, t.green, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
+					label60("● 已接入 · 点击管理 ›", 14, 72, 12, t.green, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
 				}
 			} else {
-				label60("点击一键接入 ›", 14, 74, 12, t.blue, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
+				label60("点击一键接入 ›", 14, 72, 12, t.blue, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
 			}
 		})
 	}
@@ -383,7 +1096,7 @@ func (a *App) quotaCatalogGrid20(t *tokens60, settings map[string]any, catalog, 
 	return y + float32(rows)*cardH + float32(rows-1)*gap
 }
 
-// quotaSessions60 以 COUI 17 桌面大卡呈现本地 AI 编程会话追踪、实时状态与交互审批控制。
+// quotaSessions60 呈现本地 AI 编程会话追踪、实时状态与 HTTP Hook 交互审批控制。
 func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 	raw, _ := a.State["aiSessions"].(map[string]any)
 	cfg, _ := raw["settings"].(map[string]any)
@@ -425,7 +1138,6 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 	totalH := headerH + bodyH
 	card60(t, x, y, w, totalH, themes.RadiusCard60)
 
-	// 顶部标题与总开关
 	heading60("AI 会话追踪", x+18, y+14, 14, t.text, 120)
 	label60("实时追踪本机 Claude / Codex / Gemini 会话与 HTTP Hook 交互审批", x+118, y+16, 12, t.muted, 400, max(float32(120), w-296)).Style(style.Overflow(style.Clip))
 
@@ -438,7 +1150,6 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 		}
 	}).Disabled(!a.Connected)
 
-	// 克制发丝细框小开关标签（告别 5 块刺眼大黄砖！）
 	chipY := y + 48
 	cx := x + 18
 	renderSubtleToggle := func(keyLabel, text string, on bool, cw float32, onClick func()) {
@@ -529,7 +1240,6 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 			statusCol = t.focus
 		}
 
-		// 右侧操作按钮组
 		btnRight := x + w - 30
 		if canFocus {
 			btnRight -= 66

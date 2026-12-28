@@ -10,6 +10,8 @@ import (
 
 func TestMusicStage60Audition(t *testing.T) {
 	a, tt := navigationTester60(t)
+	a.showIslandGroup60(islandMotionStage60, 0)
+	tt.Frame()
 	calls := 0
 	a.onCommand = func(string, any) { calls++ }
 	click := func(label string) {
@@ -47,8 +49,8 @@ func TestMusicStage60Audition(t *testing.T) {
 	click("继续示例")
 	tt.Advance(9 * time.Second)
 	tt.Frame()
-	if a.musicStage.playing || calls != 0 {
-		t.Fatal("offline demo must stop on its own without sending commands")
+	if !a.musicStage.playing || calls != 0 {
+		t.Fatal("offline demo must loop smoothly on its own without sending commands")
 	}
 	click("光效与动效设置")
 	if a.Page != PageIsland60 || a.islandBaseTab != 3 || a.islandAdvSubTab != 2 {
@@ -58,6 +60,7 @@ func TestMusicStage60Audition(t *testing.T) {
 
 func TestWordMotion60(t *testing.T) {
 	a, tt := navigationTester60(t)
+	a.showIslandGroup60(islandMotionStage60, 0)
 	tt.SetPreferences(ui.Preferences{TextScale: 1})
 	tt.Frame()
 	var sent []string
@@ -113,6 +116,7 @@ func TestStageParticleGlyphAnchor60(t *testing.T) {
 
 func TestLyricLayers60(t *testing.T) {
 	a, tt := navigationTester60(t)
+	a.showIslandGroup60(islandMotionStage60, 0)
 	tt.SetPreferences(ui.Preferences{TextScale: 1})
 	tt.Frame()
 	var keys []string
@@ -166,6 +170,8 @@ func TestLyricLayers60(t *testing.T) {
 
 func TestLyricTransition60(t *testing.T) {
 	a, tt := navigationTester60(t)
+	a.showIslandGroup60(islandMotionStage60, 0)
+	tt.Frame()
 	var sent []string
 	a.onCommand = func(name string, body any) {
 		payload, ok := body.(map[string]any)
@@ -222,6 +228,7 @@ func TestLyricTransition60(t *testing.T) {
 
 func TestMusicStage60LiveControls(t *testing.T) {
 	a, tt := navigationTester60(t)
+	a.showIslandGroup60(islandMotionStage60, 0)
 	a.Connected = true
 	calls := 0
 	for _, opt := range musicOptions60 {
@@ -266,10 +273,16 @@ func TestMusicStage60Layout(t *testing.T) {
 		}
 	}
 	a, _ := navigationTester60(t)
+	a.showIslandGroup60(islandMotionStage60, 0)
 	tt := ui.NewTester(a.View, 680, 760)
 	tt.SetPreferences(ui.Preferences{HighContrast: true, ReduceMotion: true, TextScale: 1})
 	tt.Frame()
-	play, ok := tt.Find("播放示例")
+	a.Scroll[PageIsland60].ScrollTo(0, 260)
+	tt.Frame()
+	play, ok := tt.Find("暂停示例")
+	if !ok {
+		play, ok = tt.Find("播放示例")
+	}
 	glow, found := tt.Find("音乐光晕")
 	if !ok || !found || glow.Y < play.Y+play.H || glow.X+glow.W > 680 {
 		t.Fatalf("narrow controls overlap or clip: %v %v", play, glow)

@@ -1,4 +1,4 @@
-# 点屿本地 API 开发指南 · v1
+# 点屿本地 API 开发指南 · v1（DotIsle 6.0.0）
 
 点屿的 HTTP API 可供本机脚本或客户端读取状态、显示自定义内容和调用原生功能。WebSocket 提供实时快照。需要可持久安装、带概览或桌面视图的插件时，搭配 [插件开发指南](PLUGIN-DEVELOPMENT.md) 使用。
 
@@ -66,7 +66,7 @@ POST 请求使用 `Content-Type: application/json`，最多 48 KiB。命令请�
 | 操作计时器 | `timerAction` | `{"id":"创建时返回的 ID","action":"resume"}`。常用操作还有 `pause`、`reset`、`restart` 和 `delete` |
 | 保存待办 | `todoSave` | `{"title":"同步构建结果"}` |
 | 删除待办 | `todoDelete` | `{"id":"从返回或快照读取"}` |
-| 修改设置 | `update` | `{"key":"SettingsTheme","value":"Dark"}` |
+| 修改设置 | `update` | `{"key":"IslandMaterial","value":"MonetFrost"}`（6.0 灵动岛四档原生材质：`LiquidGlass` 曜光流体、`MonetFrost` 冰雾毛玻璃、`ColorCard` 流彩渐变、`SolidDark` 曜黑哑光） |
 | 切换内置扩展 | `extensionSetEnabled` | `{"id":"hydration","enabled":true}` |
 | 导入插件 | `pluginInstall` | `{"path":"C:\\Plugins\\hello"}` |
 | 切换插件 | `pluginEnable` | `{"id":"example.hello","enabled":false}` |
@@ -106,7 +106,9 @@ Python 示例位于 `examples/plugins/publish.py`，使用标准库提交展示�
 
 ## SDK
 
-`sdk` 目录随发行包一同提供，版本号与 DotIsle 主程序保持一致（5.6.3），均只依赖系统自带运行时，并覆盖 `capabilities.commands` 中全部公开功能（灵动岛、媒体、计时/专注、待办/快速提醒、通知/提示/音效、系统、设置、扩展/插件、桌面与概览组件、更新）以及展示条目、状态查询和等待助手。新增公开命令时优先用通用调用 `command(name, value)` / `DotIsle-InvokeCommand`。
+`sdk` 目录随发行包一同提供，版本号与 DotIsle 主程序保持一致（6.0.0），均只依赖系统自带运行时，并完全向后兼容 5.x 客户端；覆盖 `capabilities.commands` 中全部公开功能（灵动岛、媒体、计时/专注、待办/快速提醒、通知/提示/音效、系统、设置、扩展/插件、桌面与概览组件、更新）以及展示条目、状态查询和等待助手。新增公开命令时优先用通用调用 `command(name, value)` / `DotIsle-InvokeCommand`。
+
+- **Agent Hook**（`sdk/agent-hook`，标准库，Python 3.9+）：通过命名管道 `\\.\pipe\DotIsle.AgentHook` 将 Claude Code、Gemini CLI、Google Antigravity、Cursor、Codex 等 AI Agent 的思考、工具执行、提问与审批状态实时推送到灵动岛，支持岛上直接「允许 / 拒绝」审批与一键跳回窗口；亦可在控制中心「AI 额度 → 来源配置」中一键自动配置 Hook，详见 `sdk/agent-hook/README.md`。
 
 - **Python**（`sdk/python`，标准库，Python 3.9+）：`dotisle.DotIsleClient` 为每个公开命令提供对应方法（如 `expand()`、`media_next()`、`timer_create()`、`todo_save()`、`update_setting()`、`plugin_install()`、`widget_add()`、`update_channel()`），并提供 `capabilities()`、`status()`、`state()`、`command(name, value)`、`public_commands()`、`wait_state(predicate, timeout)`、`push(...)`、`push_message(...)`、`remove(id)`、`wait_action(display_id, after_sequence, timeout)`，以及 `COMMANDS` 目录与 `builtin_icon(name)`、`icon_from_file(path)` 辅助函数。完整方法表见 `sdk/python/README.md`。省略数据目录时依次查找 `DOTISLE_DATA`、`./Data` 与 `%APPDATA%\DotIsle\V3`。
 - **PowerShell**（`sdk/powershell/DotIsle`，兼容 5.1 与 7+）：导入 `DotIsle.psd1` 后按功能使用 `DotIsle-PushMsg`、`DotIsle-WaitAction`、`DotIsle-SetIslandState`、`DotIsle-InvokeMediaAction`、`DotIsle-NewTimer`、`DotIsle-SaveTodo`、`DotIsle-UpdateSetting`、`DotIsle-EnableExtension`、`DotIsle-AddWidget`、`DotIsle-SetUpdateChannel` 等 92 个函数，另有 `DotIsle-GetCommands`、`DotIsle-InvokeCommand`、`DotIsle-WaitState`。完整函数表见 `sdk/powershell/README.md`；`DotIsle-` 前缀会触发 PowerShell 的未批准动词提示，导入时加 `-DisableNameChecking` 即可。`DotIsle-PushMsg` 的 `-Icon`、`-Progress`、`-Indeterminate`、`-Link`、`-Options` 与 HTTP 字段一一对应。

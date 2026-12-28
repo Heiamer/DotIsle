@@ -159,9 +159,10 @@ void testDesktopWidgetScheduler() {
     {
         check(classifyWidgetTimeGranularity(L"analogClock", L"small") == TimeGranularity::Second &&
               classifyWidgetTimeGranularity(L"clock", L"small") == TimeGranularity::Second &&
+              classifyWidgetTimeGranularity(L"clock", L"medium") == TimeGranularity::Second &&
               classifyWidgetTimeGranularity(L"clock", L"large") == TimeGranularity::Second,
               "desktop_scheduler: second-granularity widgets classified accurately");
-        check(classifyWidgetTimeGranularity(L"clock", L"medium") == TimeGranularity::Minute &&
+        check(classifyWidgetTimeGranularity(L"glassClock", L"medium") == TimeGranularity::Minute &&
               classifyWidgetTimeGranularity(L"worldClock", L"medium") == TimeGranularity::Minute &&
               classifyWidgetTimeGranularity(L"today", L"medium") == TimeGranularity::Minute &&
               classifyWidgetTimeGranularity(L"daylight", L"medium") == TimeGranularity::Minute &&

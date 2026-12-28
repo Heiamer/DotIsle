@@ -12,6 +12,7 @@
 #include "quota_logos.h"
 #include "session_lifecycle.h"
 #include "store.h"
+#include "handles.h"
 #include "utf8_util.h"
 #ifdef DOTISLE_HAS_SKIA
 #include "skia_widgets.h"
@@ -30,7 +31,9 @@
 #include <filesystem>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -325,10 +328,16 @@ struct TodoTarget {
     Text id;
 };
 
+struct ActionTarget {
+    Box box;
+    int action = 0;
+};
+
 struct WidgetRenderData {
     Text previousClock;
     float tickMix = 1.f;
     std::vector<TodoTarget>* todoTargets = nullptr;
+    std::optional<std::vector<ActionTarget>>* actionTargets = nullptr;
     std::wstring kind;
     std::wstring size;
     std::wstring id;
@@ -562,7 +571,7 @@ AppleTokens tokensFor(const WidgetRenderData& d, bool hasBackdropPref = false, b
     return t;
 }
 
-// AWStatus 语义色阈值映射（参考 agent-widgets AWStatus + system-pulse / ai-limits）
+// AWStatus 语义色阈值映射
 uint32_t awStatusColor(double pct, const AppleTokens& c, bool higherIsBad = true) {
     if (pct < 0.0) return c.textSecondary;
     if (higherIsBad) {
@@ -667,7 +676,7 @@ void drawSquircleTicks(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColor
     }
 }
 
-// AWRing: 复刻 agent-widgets 宽厚圆头进度环（同色 20% 底轨 + 100% 亮色进度弧）
+// AWRing: 宽厚圆头进度环（同色 20% 底轨 + 100% 亮色进度弧）
 void drawProgressRing(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                       float cx, float cy, float r, float thickness, float fraction,
                       uint32_t /*trackRgb*/, float /*trackAlpha*/, uint32_t fillRgb, float topNotchDeg = 0.f) {
@@ -701,12 +710,12 @@ void drawProgressRing(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorB
         }
     };
 
-    // 同色 20% 透明底轨（agent-widgets AWRing 核心特征）
+    // 同色 20% 透明底轨
     strokeArc(usableRad, fillRgb, 0.20f);
     strokeArc(usableRad * std::clamp(fraction, 0.f, 1.f), fillRgb, 1.f);
 }
 
-// AWSparkline: 复刻 agent-widgets 渐变填充面积折线图（30%->2% 垂直渐变 + 2pt 圆头线 + 末端高亮圆点）
+// AWSparkline: 渐变填充面积折线图（30%->2% 垂直渐变 + 2pt 圆头线 + 末端高亮圆点）
 void drawSparkline(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                    float x, float y, float w, float h, const std::vector<float>& vals, uint32_t rgb) {
     if (vals.size() < 2) return;
@@ -755,12 +764,12 @@ void drawSparkline(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrus
         auto cap = roundStroke(d2d);
         brush->SetColor(D2D1::ColorF(rgb, 1.f));
         rt->DrawGeometry(lineGeo.Get(), brush, 2.0f, cap.Get());
-        // 末端高亮数据点（agent-widgets AWSparkline showsLastPoint）
+        // 末端高亮数据点
         rt->FillEllipse(D2D1::Ellipse(pLast, 3.0f, 3.0f), brush);
     }
 }
 
-// AWBar: 复刻 agent-widgets 全圆角胶囊进度条（同色 20% 轨道 + 高饱和填充 + 可选白色均速刻度线）
+// AWBar: 全圆角胶囊进度条（同色 20% 轨道 + 高饱和填充 + 可选白色均速刻度线）
 void drawRangeBar(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                   float x, float y, float w, float h, float startFrac, float endFrac,
                   const AppleTokens& tk, uint32_t fillRgb, float paceMark = -1.f) {
@@ -803,7 +812,7 @@ void drawAWStatusDot(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBr
     }
 }
 
-// AWBarChart: 复刻 agent-widgets 圆角柱状图（未高亮 35% 透明，高亮 100% 实色）
+// AWBarChart: 圆角柱状图（未高亮 35% 透明，高亮 100% 实色）
 void drawAWBarChart(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                     float x, float y, float w, float h, const std::vector<float>& vals, int highlightIdx, uint32_t rgb) {
     if (vals.empty() || w <= 4.f || h <= 4.f) return;
@@ -1907,6 +1916,14 @@ thread_local std::array<std::vector<float>,5> history;
 
 namespace {
 
+using photo_cache::PhotoFrame;
+
+#ifdef DOTISLE_HAS_SKIA
+std::mutex coverMutex;
+Text lastCoverPath;
+std::shared_ptr<const desktop_glass::BgraImage> lastCoverImage;
+#endif
+
 struct PhotoAsyncService {
     std::mutex catalogMu;
     island::async_cache::PhotoFolderCatalogCache catalog{16, 60'000ULL};
@@ -1914,7 +1931,7 @@ struct PhotoAsyncService {
     island::photo_cache::PhotoLastGoodFrameCache lastGoodFrames{island::photo_cache::kDefaultLastGoodEntries};
     island::async_cache::AsyncAssetLoader<
         island::async_cache::PhotoRequestKey,
-        island::async_cache::DecodedPhotoFrame,
+        PhotoFrame,
         island::async_cache::PhotoRequestKeyHash> loader;
 
     // 独立后台校验线程：按 10s TTL 异步核验已缓存相册源文件是否被修改/删除，彻底避免渲染线程同步磁盘 stat。
@@ -1934,14 +1951,14 @@ struct PhotoAsyncService {
         : loader(
               island::async_cache::AsyncLoaderConfig{
                   /*maxCacheEntries=*/16,
-                  /*maxCacheBytes=*/32u * 1024u * 1024u,
+                  /*maxCacheBytes=*/photo_cache::kPhotoCacheBytes,
                   /*maxQueueDepth=*/16,
                   /*maxNegativeEntries=*/64,
                   /*failureCooldownMs=*/15'000ULL,
               },
               [this](const island::async_cache::PhotoRequestKey& key) { return loadPhotoOnWorker(key); },
-              [](const island::async_cache::DecodedPhotoFrame& f) { return f.valid(); },
-              [](const island::async_cache::DecodedPhotoFrame& f) { return f.byteSize(); },
+              [](const PhotoFrame& f) { return f && f->valid(); },
+              [](const PhotoFrame& f) { return f->byteSize(); },
               [this](const island::async_cache::PhotoRequestKey& key) {
                   validationTracker.markFresh(key, GetTickCount64());
                   g_photoCacheGeneration.fetch_add(1, std::memory_order_release);
@@ -2040,7 +2057,23 @@ struct PhotoAsyncService {
         }
     }
 
-    std::optional<island::async_cache::DecodedPhotoFrame> loadPhotoOnWorker(
+    PhotoFrame currentFrame(const async_cache::PhotoRequestKey& key, std::uint64_t nowMs) {
+        loader.ensureRunning();
+        const auto lookup = loader.tryGetOrEnqueue(key, nowMs);
+        if (lookup.status == async_cache::AsyncLookupStatus::Ready && lookup.value) {
+            const auto& frame = *lookup.value;
+            lastGoodFrames.put(key.folder, frame);
+            scheduleBackgroundValidation(key, *frame, nowMs);
+            return frame;
+        }
+        if (lookup.status == async_cache::AsyncLookupStatus::Pending) {
+            return lastGoodFrames.get(key.folder);
+        }
+        lastGoodFrames.erase(key.folder);
+        return nullptr;
+    }
+
+    std::optional<PhotoFrame> loadPhotoOnWorker(
         const island::async_cache::PhotoRequestKey& key) {
         if (key.folder.empty() || key.targetW == 0 || key.targetH == 0) return std::nullopt;
         const uint64_t nowMs = GetTickCount64();
@@ -2104,8 +2137,12 @@ struct PhotoAsyncService {
         const float dw = static_cast<float>(width) * scale;
         const float dh = static_cast<float>(height) * scale;
         if (std::max(dw, dh) > 4096.f) return std::nullopt;
-        const UINT scaledW = std::max<UINT>(1u, static_cast<UINT>(dw * 2.f));
-        const UINT scaledH = std::max<UINT>(1u, static_cast<UINT>(dh * 2.f));
+        // Keep 2x sampling when possible. A frame must fit the cache before WIC allocates it.
+        constexpr double maxPixels = photo_cache::kPhotoCacheBytes / 4u;
+        const double sampling = std::min({2.0, 4096.0 / std::max(dw, dh),
+                                          std::sqrt(maxPixels / (static_cast<double>(dw) * dh))});
+        const UINT scaledW = std::max<UINT>(1u, static_cast<UINT>(dw * sampling));
+        const UINT scaledH = std::max<UINT>(1u, static_cast<UINT>(dh * sampling));
         if (scaledW > island::async_cache::kMaxDecodedImageDim || scaledH > island::async_cache::kMaxDecodedImageDim) {
             return std::nullopt;
         }
@@ -2120,7 +2157,7 @@ struct PhotoAsyncService {
         out.image.height = scaledH;
         const UINT stride = scaledW * 4u;
         const size_t totalBytes = static_cast<size_t>(stride) * static_cast<size_t>(scaledH);
-        if (totalBytes > island::async_cache::kMaxDecodedImageBytes) return std::nullopt;
+        if (totalBytes > photo_cache::kPhotoCacheBytes) return std::nullopt;
         out.image.pixels.resize(totalBytes);
         if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(totalBytes), out.image.pixels.data()))) {
             return std::nullopt;
@@ -2133,7 +2170,7 @@ struct PhotoAsyncService {
         if (metaEc) out.sourceSize = 0;
         const auto mtime = std::filesystem::last_write_time(filePath, metaEc);
         out.sourceMtime = metaEc ? 0 : static_cast<std::uint64_t>(mtime.time_since_epoch().count());
-        return out.valid() ? std::optional<island::async_cache::DecodedPhotoFrame>(std::move(out)) : std::nullopt;
+        return std::make_shared<const async_cache::DecodedPhotoFrame>(std::move(out));
     }
 
     void restart() {
@@ -2181,7 +2218,6 @@ bool paintPhoto(ID2D1RenderTarget* rt, const Text& folder, float w, float h,
                 PhotoRenderSurfaceCache* surfaceCache = nullptr) {
     if (!rt || folder.empty() || w <= 0.f || h <= 0.f) return false;
     auto& svc = photoAsyncService();
-    svc.loader.ensureRunning();
     const uint64_t nowMs = GetTickCount64();
     island::async_cache::PhotoRequestKey key{
         folder,
@@ -2189,25 +2225,8 @@ bool paintPhoto(ID2D1RenderTarget* rt, const Text& folder, float w, float h,
         static_cast<uint32_t>(std::max(1L, std::lround(h))),
         nowMs / 60000ULL,
     };
-    // 实况渲染线程严格非阻塞：零磁盘 stat、零 waitFor(800) 同步等待。
-    const auto lookup = svc.loader.tryGetOrEnqueue(key, nowMs);
-    std::optional<island::async_cache::DecodedPhotoFrame> frameToDraw;
-    if (lookup.status == island::async_cache::AsyncLookupStatus::Ready &&
-        lookup.value.has_value() && lookup.value->valid()) {
-        frameToDraw = lookup.value;
-        svc.lastGoodFrames.put(folder, *lookup.value);
-        svc.scheduleBackgroundValidation(key, *lookup.value, nowMs);
-    } else if (lookup.status == island::async_cache::AsyncLookupStatus::Pending) {
-        // 后台解码进行中：保留上一帧平滑过渡，解码完成后由 onReady 异步唤醒重绘。
-        frameToDraw = svc.lastGoodFrames.get(folder);
-    } else {
-        // 失败冷却（目录为空或全部图片损坏）：诚实清除旧帧并回退至“相册待配置”。
-        svc.lastGoodFrames.erase(folder);
-    }
-
-    if (!frameToDraw.has_value() || !frameToDraw->valid()) {
-        return false;
-    }
+    const auto frameToDraw = svc.currentFrame(key, nowMs);
+    if (!frameToDraw) return false;
     const auto& photo = *frameToDraw;
     ComPtr<ID2D1Bitmap> image;
     island::photo_cache::PhotoBitmapCacheKey bmpKey{};
@@ -3586,7 +3605,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         }
         return;
     }
-    // 25. aiQuota —— 1:1 对标 agent-widgets ai-limits.jpg（小卡绿/橙/红 AWRing + LEFT / 中卡大数字 + 右侧多源双窗口 AWBar / 大卡顶部环 + 均速标尺 AWBar）
+    // 25. aiQuota —— （小卡绿/橙/红 AWRing + LEFT / 中卡大数字 + 右侧多源双窗口 AWBar / 大卡顶部环 + 均速标尺 AWBar）
     if (k == L"aiQuota") {
         auto quota = namedObj(d.snapshot, L"aiQuota");
         QuotaLogos logos;
@@ -3864,7 +3883,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         for (int i = 0; i < 4; ++i) {
             float tx = pad + static_cast<float>(i % 2) * (tileW + gap);
             float ty = topY + static_cast<float>(i / 2) * (tileH + gap);
-            // 复刻 agent-widgets 哑光暗灰操作块（不铺花哨亮彩底）
+            // 哑光暗灰操作块（不铺花哨亮彩底）
             brush->SetColor(D2D1::ColorF(c.actionBg, c.actionBgAlpha));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tileW, ty + tileH), 14.f, 14.f), brush);
             if (isSmall) {
@@ -4155,64 +4174,7 @@ struct WidgetRenderSurface {
     }
 };
 
-struct WidgetGdiSurface {
-    HDC memDc = nullptr;
-    HBITMAP dib = nullptr;
-    HGDIOBJ oldBmp = nullptr;
-    void* bits = nullptr;
-    UINT w = 0;
-    UINT h = 0;
-
-    WidgetGdiSurface() = default;
-    WidgetGdiSurface(const WidgetGdiSurface&) = delete;
-    WidgetGdiSurface& operator=(const WidgetGdiSurface&) = delete;
-    ~WidgetGdiSurface() { reset(); }
-
-    void reset() {
-        if (memDc && oldBmp) {
-            SelectObject(memDc, oldBmp);
-            oldBmp = nullptr;
-        }
-        if (dib) {
-            DeleteObject(dib);
-            dib = nullptr;
-        }
-        if (memDc) {
-            DeleteDC(memDc);
-            memDc = nullptr;
-        }
-        bits = nullptr;
-        w = 0;
-        h = 0;
-    }
-
-    bool ensure(HDC screenDc, UINT reqW, UINT reqH) {
-        if (!screenDc || reqW == 0 || reqH == 0) return false;
-        const bool hasLive = (memDc != nullptr && dib != nullptr && bits != nullptr);
-        if (desktop_cache::evaluateGdiSurfaceCache(w, h, reqW, reqH, hasLive) == desktop_cache::CacheAction::Reuse) {
-            return true;
-        }
-        reset();
-        memDc = CreateCompatibleDC(screenDc);
-        if (!memDc) return false;
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = static_cast<LONG>(reqW);
-        bmi.bmiHeader.biHeight = -static_cast<LONG>(reqH);
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!dib || !bits) {
-            reset();
-            return false;
-        }
-        oldBmp = SelectObject(memDc, dib);
-        w = reqW;
-        h = reqH;
-        return true;
-    }
-};
+using desktop_glass::WidgetGdiSurface;
 
 struct PreviewRenderContext {
     ComPtr<IWICImagingFactory> wic;
@@ -4226,27 +4188,53 @@ struct PreviewRenderContext {
     }
 };
 
-// 控制中心离线预览专用壁纸采样器：优先直读用户主屏真实桌面壁纸中心区域（绝不出现绿油油的假底色）
-bool samplePreviewWallpaper(IWICImagingFactory* wic, std::uint32_t outW, std::uint32_t outH,
-                            desktop_glass::BgraImage& outImg, desktop_glass::MonetPalette& outMonet) {
-    if (!wic || outW == 0 || outH == 0) return false;
-    static std::mutex previewWpMu;
-    static desktop_glass::Win32DesktopBackdropService previewWpSvc;
-    std::lock_guard lk(previewWpMu);
-    previewWpSvc.refreshWallpaperIfNeeded(wic, false);
-    const int sw = std::max(640, GetSystemMetrics(SM_CXSCREEN));
-    const int sh = std::max(480, GetSystemMetrics(SM_CYSCREEN));
-    const int sampleW = std::clamp(static_cast<int>(outW), 160, sw / 2);
-    const int sampleH = std::clamp(static_cast<int>(outH), 160, sh / 2);
-    const RECT centerRc{
-        (sw - sampleW) / 2,
-        (sh - sampleH) / 2,
-        (sw + sampleW) / 2,
-        (sh + sampleH) / 2
+#ifdef DOTISLE_HAS_SKIA
+void fillWeatherSnapshot(const WidgetRenderData& d, skia_widgets::WidgetSnapshot& sk) {
+    extractWeatherCardHints(d, sk.weatherCode, sk.weatherIsDay);
+    auto data = d.widgetData ? d.widgetData : namedObj(d.snapshot, L"weather");
+    const auto city = safeField(d.config, L"city", safeField(data, L"city", safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity")));
+    sk.weatherCity = skia_ui::wideToUtf8(city);
+    if (!data || !data.HasKey(L"temperature")) return;
+    const auto whole = [](const Object& obj, View key, int fallback) {
+        return static_cast<int>(std::lround(reading(obj, key, static_cast<double>(fallback))));
     };
-    return previewWpSvc.sampleBackdropForRect(
-        wic, centerRc, outW, outH, desktop_glass::BackdropSampleMode::Wallpaper, outImg, outMonet);
+    sk.hasWeather = true;
+    sk.weatherTemp = whole(data, L"temperature", 0);
+    sk.hasWeatherRange = data.HasKey(L"high") && data.HasKey(L"low");
+    sk.weatherHigh = whole(data, L"high", 0);
+    sk.weatherLow = whole(data, L"low", 0);
+    sk.weatherFeels = whole(data, L"feelsLike", skia_widgets::kMissing);
+    sk.weatherHumidity = whole(data, L"humidity", skia_widgets::kMissing);
+
+    auto days = namedArr(data, L"forecast");
+    if (!days) return;
+    static constexpr const char* kWeekdays[7]{"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    const auto today = localDate(d.now);
+    int offset = 0;
+    for (auto entry : days) {
+        if (entry.ValueType() != JsonValueType::Object) continue;
+        auto day = entry.GetObject();
+        const auto date = safeField(day, L"date");
+        if (date < today) continue;
+        const bool isToday = date == today;
+        if (!isToday && offset == 0) offset = 1;
+        sk.weatherDaily.push_back({isToday ? "今天" : kWeekdays[(d.now.wDayOfWeek + offset) % 7],
+                                   whole(day, L"low", 0), whole(day, L"high", 0), whole(day, L"code", 0)});
+        ++offset;
+        auto hours = namedArr(day, L"hours");
+        if (!hours) continue;
+        for (auto slot : hours) {
+            if (slot.ValueType() != JsonValueType::Object || sk.weatherHourly.size() >= 6) continue;
+            auto obj = slot.GetObject();
+            const int hour = whole(obj, L"hour", 0);
+            if (isToday && hour <= d.now.wHour) continue;
+            if (sk.weatherHourly.empty()) sk.weatherHourly.push_back({"现在", sk.weatherTemp, sk.weatherCode, sk.weatherIsDay});
+            if (sk.weatherHourly.size() >= 6) break;
+            sk.weatherHourly.push_back({std::to_string(hour) + "时", whole(obj, L"temperature", 0), whole(obj, L"code", 0), hour >= 6 && hour < 19});
+        }
+    }
 }
+#endif
 
 bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKit& tk,
                         UINT dipW, UINT dipH, const WidgetRenderData& d,
@@ -4265,13 +4253,10 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             const std::uint32_t synthW = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipW * dpiScale)));
             const std::uint32_t synthH = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipH * dpiScale)));
             if (!srcBackdrop || !srcBackdrop->valid()) {
-                if (samplePreviewWallpaper(wic, synthW, synthH, localBackdrop, effectiveMonet)) {
-                    srcBackdrop = &localBackdrop;
-                } else {
-                    localBackdrop = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
-                    effectiveMonet = desktop_glass::extractMonetPalette(localBackdrop);
-                    srcBackdrop = &localBackdrop;
-                }
+                // 控制中心预览不抓取用户桌面壁纸，使用纯净中性光影画布经原生 Skia 引擎真实渲染
+                localBackdrop = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
+                effectiveMonet = desktop_glass::extractMonetPalette(localBackdrop);
+                srcBackdrop = &localBackdrop;
             }
         }
 
@@ -4286,68 +4271,123 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         sk.backdrop = srcBackdrop;
         sk.now = d.now;
 
-        // 1) 待办数据
+        if (const auto titleCfg = safeField(d.config, L"title"); !titleCfg.empty()) sk.widgetTitle = skia_ui::wideToUtf8(titleCfg);
+        if (const auto face = safeField(d.config, L"faceStyle"); !face.empty()) sk.clockFace = skia_ui::wideToUtf8(face);
+        if (const auto mode = safeField(d.config, L"toggleKind"); !mode.empty()) sk.toggleKind = skia_ui::wideToUtf8(mode);
+
+        // 1) 待办（同时统计今日已完成与总数，供效率三环/今日概览使用）
+        const auto todayStr = localDate(d.now);
         if (auto arr = namedArr(d.snapshot, L"todos")) {
-            for (uint32_t i = 0; i < arr.Size(); ++i) {
-                auto obj = arr.GetAt(i).ValueType() == JsonValueType::Object ? arr.GetAt(i).GetObject() : Object{nullptr};
-                if (!obj) continue;
-                const bool done = obj.HasKey(L"done") && obj.Lookup(L"done").ValueType() == JsonValueType::Boolean && obj.GetNamedBoolean(L"done");
-                if (done) {
-                    ++sk.todosDoneCount;
-                    continue;
+            for (auto entry : arr) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto obj = entry.GetObject();
+                const bool completed = obj.GetNamedBoolean(L"completed", false);
+                if (safeField(obj, L"date") == todayStr || obj.GetNamedBoolean(L"daily", false)) {
+                    ++sk.todosTotalCount;
+                    if (completed) ++sk.todosDoneCount;
                 }
-                skia_widgets::TodoEntry te;
-                te.id = skia_ui::wideToUtf8(safeField(obj, L"id"));
-                te.title = skia_ui::wideToUtf8(safeField(obj, L"title", L"未命名待办"));
-                te.timeText = skia_ui::wideToUtf8(safeField(obj, L"dueTime", safeField(obj, L"clock")));
-                sk.todos.push_back(std::move(te));
+                if (completed) continue;
+                sk.todos.push_back({skia_ui::wideToUtf8(safeField(obj, L"id")),
+                                    skia_ui::wideToUtf8(safeField(obj, L"title", L"未命名待办")),
+                                    skia_ui::wideToUtf8(safeField(obj, L"time"))});
             }
         }
 
-        // 2) 专注计时数据
-        if (auto f = namedObj(d.snapshot, L"focus")) {
-            sk.focusRunning = f.HasKey(L"running") && f.Lookup(L"running").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"running");
-            sk.focusRemainingSec = static_cast<int>(std::lround(reading(f, L"remainingSeconds", 1500.0)));
-            sk.focusTotalSec = static_cast<int>(std::lround(reading(f, L"totalSeconds", 1500.0)));
-            const auto phase = safeField(f, L"phaseLabel");
-            if (!phase.empty()) sk.focusPhase = skia_ui::wideToUtf8(phase);
+        // 2) 专注计时、专注统计、屏幕时长、饮水、习惯、白噪音
+        sk.focusMinutes = static_cast<int>(std::lround(reading(d.config, L"minutes", 25.0)));
+        sk.focusGoalMinutes = std::max(1, static_cast<int>(std::lround(reading(d.config, L"minutes", 60.0))));
+        if (auto timer = activeTimer(d.snapshot)) {
+            sk.focusActive = true;
+            sk.focusRunning = timer.GetNamedBoolean(L"running", false);
+            sk.focusProgress = static_cast<float>(reading(timer, L"progress", 0.0));
+            sk.focusClock = skia_ui::wideToUtf8(safeField(timer, L"clock"));
+            sk.focusPhase = skia_ui::wideToUtf8(safeField(timer, L"subtitle"));
         }
-
-        // 3) 天气数据
+        if (const double fms = reading(namedObj(d.snapshot, L"focusStats"), L"todayMs"); fms >= 0.0) {
+            sk.focusTodayMinutes = static_cast<int>(fms / 60000.0);
+        }
+        if (const double sms = reading(namedObj(d.snapshot, L"screenTime"), L"todayMs"); sms >= 0.0) {
+            sk.screenTimeTodayMinutes = static_cast<int>(sms / 60000.0);
+        }
+        if (const double drank = reading(namedObj(d.snapshot, L"hydrationToday"), L"drankMl"); drank >= 0.0) {
+            sk.hydrationDrankMl = static_cast<int>(std::lround(drank));
+        }
         {
-            auto wd = d.widgetData ? d.widgetData : namedObj(d.snapshot, L"weather");
-            if (wd) {
-                const auto city = safeField(wd, L"city", safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity"));
-                if (!city.empty()) sk.weatherCity = skia_ui::wideToUtf8(city);
-                sk.weatherTemp = static_cast<int>(std::lround(reading(wd, L"temp", reading(wd, L"temperature", 22.0))));
-                sk.weatherHigh = static_cast<int>(std::lround(reading(wd, L"high", sk.weatherTemp + 4.0)));
-                sk.weatherLow = static_cast<int>(std::lround(reading(wd, L"low", sk.weatherTemp - 5.0)));
-                sk.weatherFeels = static_cast<int>(std::lround(reading(wd, L"feelsLike", static_cast<double>(sk.weatherTemp))));
-                sk.weatherHumidity = static_cast<int>(std::lround(reading(wd, L"humidity", 48.0)));
-                const auto cond = safeField(wd, L"condition", safeField(wd, L"text"));
-                if (!cond.empty()) sk.weatherDesc = skia_ui::wideToUtf8(cond);
-            }
-            extractWeatherCardHints(d, sk.weatherCode, sk.weatherIsDay);
+            auto water = namedObj(namedObj(d.snapshot, L"reminderPlugins"), L"hydration");
+            const double cfgGoal = reading(d.config, L"goalMl", 0.0);
+            sk.hydrationGoalMl = std::max(250, static_cast<int>(std::lround(
+                cfgGoal > 0.0 ? cfgGoal : reading(water, L"dailyGoalMl", 2000.0))));
+        }
+        if (d.kind == L"habitTracker") {
+            sk.habitTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", L"每日习惯"));
+            sk.habitGoal = std::max(1, static_cast<int>(std::lround(reading(d.config, L"goal", 1.0))));
+            sk.habitCount = (safeField(d.config, L"day") == todayStr)
+                                ? std::max(0, static_cast<int>(std::lround(reading(d.config, L"count", 0.0))))
+                                : 0;
+        }
+        if (d.kind == L"whiteNoise") {
+            sk.whiteNoisePlaying = (noiseOwner == d.id && !d.id.empty());
+            sk.whiteNoiseTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", L"雨夜林风"));
         }
 
-        // 4) 音乐数据
-        {
-            auto m = namedObj(d.snapshot, L"media");
-            const auto title = safeField(m, L"title", safeField(d.snapshot, L"title"));
-            const auto artist = safeField(m, L"artist", safeField(d.snapshot, L"artist"));
-            const auto lyric = safeField(namedObj(d.snapshot, L"lyric"), L"currentLine", safeField(d.snapshot, L"lyric"));
-            sk.hasMusic = !title.empty();
-            sk.musicTitle = skia_ui::wideToUtf8(title);
-            sk.musicArtist = skia_ui::wideToUtf8(artist);
-            sk.musicLyric = skia_ui::wideToUtf8(lyric);
-            if (m && m.HasKey(L"isPlaying") && m.Lookup(L"isPlaying").ValueType() == JsonValueType::Boolean) {
-                sk.musicPlaying = m.GetNamedBoolean(L"isPlaying");
-            } else if (d.snapshot && d.snapshot.HasKey(L"isPlaying") && d.snapshot.Lookup(L"isPlaying").ValueType() == JsonValueType::Boolean) {
-                sk.musicPlaying = d.snapshot.GetNamedBoolean(L"isPlaying");
+        // 2b) 便签 / 纪念日 / 倒计时 / 日程 / 世界时钟
+        if (d.kind == L"note") {
+            sk.noteTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", L"备忘录"));
+            sk.noteText = skia_ui::wideToUtf8(safeField(d.config, L"text"));
+        } else if (d.kind == L"anniversary" || d.kind == L"countdown" || d.kind == L"schedule") {
+            const bool isSchedule = (d.kind == L"schedule");
+            const auto dateW = safeField(d.config, isSchedule ? L"deadline" : L"date");
+            sk.eventTitle = skia_ui::wideToUtf8(safeField(
+                d.config, L"title",
+                d.kind == L"anniversary" ? L"特别的日子" : (d.kind == L"countdown" ? L"目标节点" : L"重要日程")));
+            sk.eventDate = skia_ui::wideToUtf8(dateW);
+            sk.hasEventDate = !dateW.empty();
+            if (sk.hasEventDate) {
+                const Text left = timeLeft(dateW, d.now, isSchedule);
+                sk.eventLeftText = skia_ui::wideToUtf8(left);
+                int dayVal = -1;
+                const bool passed = (left.find(L"已过") != Text::npos);
+                for (wchar_t ch : left) {
+                    if (ch >= L'0' && ch <= L'9') {
+                        dayVal = (dayVal < 0 ? 0 : dayVal * 10) + (ch - L'0');
+                    } else if (dayVal >= 0 && ch == L'天') {
+                        break;
+                    }
+                }
+                sk.eventDaysDelta = dayVal >= 0 ? (passed ? -dayVal : dayVal) : 0;
             }
-            const double pos = reading(m, L"position", reading(d.snapshot, L"position", 0.0));
-            const double dur = reading(m, L"duration", reading(d.snapshot, L"duration", 0.0));
-            if (dur > 0.0) sk.musicProgress = static_cast<float>(std::clamp(pos / dur, 0.0, 1.0));
+        } else if (d.kind == L"worldClock") {
+            auto primary = safeField(d.config, L"city");
+            if (primary.empty()) primary = L"北京";
+            std::vector<Text> cities{primary};
+            for (const wchar_t* cand : {L"东京", L"纽约", L"伦敦", L"北京"}) {
+                if (cities.size() >= 4) break;
+                if (std::find(cities.begin(), cities.end(), Text(cand)) == cities.end()) cities.emplace_back(cand);
+            }
+            const int localMins = static_cast<int>(d.now.wHour) * 60 + static_cast<int>(d.now.wMinute);
+            for (const auto& cityW : cities) {
+                SYSTEMTIME st = d.now;
+                const bool ok = cityLocalTime(cityW, st);
+                const int cityMins = static_cast<int>(st.wHour) * 60 + static_cast<int>(st.wMinute);
+                int diff = static_cast<int>(std::lround(static_cast<double>(cityMins - localMins) / 60.0));
+                if (diff > 12) diff -= 24;
+                if (diff < -12) diff += 24;
+                sk.worldCities.push_back({skia_ui::wideToUtf8(cityW), st.wHour, st.wMinute, diff,
+                                          st.wHour >= 6 && st.wHour < 18, ok});
+            }
+        }
+
+        // 3) 天气
+        fillWeatherSnapshot(d, sk);
+
+        // 4) 音乐
+        if (auto m = namedObj(d.snapshot, L"media")) {
+            sk.musicTitle = skia_ui::wideToUtf8(safeField(m, L"title"));
+            sk.musicArtist = skia_ui::wideToUtf8(safeField(m, L"artist"));
+            sk.hasMusic = !sk.musicTitle.empty();
+            sk.musicPlaying = m.GetNamedBoolean(L"playing", false);
+            sk.musicPosition = std::max(0.0, reading(m, L"position", 0.0));
+            sk.musicDuration = std::max(0.0, reading(m, L"duration", 0.0));
         }
 
         // 5) 杂志日签
@@ -4358,54 +4398,133 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             if (!qa.empty()) sk.quoteAuthor = skia_ui::wideToUtf8(qa);
         }
 
-        // 6) 系统状态 & 网速
+        // 6) 系统状态、温度、磁盘 IO、网络质量、音量亮度与运行时长
         if (auto sys = namedObj(d.snapshot, L"systemMetrics")) {
-            sk.cpuPct = static_cast<float>(std::clamp(reading(sys, L"cpuPercent", 24.0), 0.0, 100.0));
-            sk.memPct = static_cast<float>(std::clamp(reading(sys, L"memoryPercent", 52.0), 0.0, 100.0));
-            sk.gpuPct = static_cast<float>(std::clamp(reading(sys, L"gpuPercent", 18.0), 0.0, 100.0));
-            sk.diskPct = static_cast<float>(std::clamp(reading(sys, L"diskPercent", 61.0), 0.0, 100.0));
-            sk.netDownKbps = static_cast<float>(std::max(0.0, reading(sys, L"rxKiB", reading(sys, L"netDownKbps", 0.0))));
-            sk.netUpKbps = static_cast<float>(std::max(0.0, reading(sys, L"txKiB", reading(sys, L"netUpKbps", 0.0))));
+            const auto percent = [&](View key) { return static_cast<float>(std::min(100.0, reading(sys, key))); };
+            sk.cpuPct = percent(L"cpuPercent");
+            sk.memPct = percent(L"memoryPercent");
+            sk.gpuPct = percent(L"gpuPercent");
+            sk.diskPct = percent(L"diskPercent");
+            sk.cpuTempC = static_cast<float>(reading(sys, L"cpuTemperature"));
+            sk.gpuTempC = static_cast<float>(reading(sys, L"gpuTemperature"));
+            sk.diskReadKbps = static_cast<float>(reading(sys, L"readKiB"));
+            sk.diskWriteKbps = static_cast<float>(reading(sys, L"writeKiB"));
+            sk.netDownKbps = static_cast<float>(reading(sys, L"rxKiB"));
+            sk.netUpKbps = static_cast<float>(reading(sys, L"txKiB"));
+            sk.netPingMs = static_cast<float>(reading(sys, L"pingMs", reading(sys, L"latencyMs")));
+            if (const double bat = reading(sys, L"batteryPercent"); bat >= 0.0 && bat <= 100.0) {
+                sk.hostBatteryPct = static_cast<int>(std::lround(bat));
+                sk.hostBatteryCharging = sys.GetNamedBoolean(L"batteryCharging", sys.GetNamedBoolean(L"charging", false));
+            }
+            if (const double vol = reading(sys, L"volume"); vol >= 0.0) {
+                sk.systemVolumePct = std::clamp(static_cast<int>(std::lround(vol)), 0, 100);
+                sk.systemMuted = sys.GetNamedBoolean(L"muted", false);
+            }
+            if (const double bri = reading(sys, L"brightness"); bri >= 0.0) {
+                sk.systemBrightnessPct = std::clamp(static_cast<int>(std::lround(bri)), 0, 100);
+            }
+        }
+        sk.uptimeSec = GetTickCount64() / 1000ULL;
+        sk.cpuHistory = history[0];
+        sk.netDownHistory = history[3];
+        sk.netUpHistory = history[4];
+
+        // 6b) 本地存储空间 / 剪贴板 / 应用文件夹 / 快捷启动 / 暂存台
+        if (d.kind == L"storage") {
+            auto drive = safeField(d.config, L"drive");
+            if (drive.empty()) drive = L"C:";
+            std::vector<Text> candidates{drive.substr(0, 1) + L":\\"};
+            for (wchar_t ch : {L'C', L'D', L'E'}) {
+                Text cand(1, ch);
+                cand += L":\\";
+                if (std::find(candidates.begin(), candidates.end(), cand) == candidates.end()) {
+                    candidates.push_back(cand);
+                }
+            }
+            for (const auto& root : candidates) {
+                if (sk.storageDisks.size() >= 3) break;
+                ULARGE_INTEGER avail{}, total{}, freeBytes{};
+                if (GetDriveTypeW(root.c_str()) == DRIVE_FIXED &&
+                    GetDiskFreeSpaceExW(root.c_str(), &avail, &total, &freeBytes) && total.QuadPart > 0) {
+                    const double totGb = static_cast<double>(total.QuadPart) / (1024.0 * 1024.0 * 1024.0);
+                    const double freeGb = static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0);
+                    const double usedGb = std::max(0.0, totGb - freeGb);
+                    sk.storageDisks.push_back({skia_ui::wideToUtf8(root.substr(0, 2)),
+                                               static_cast<float>(usedGb), static_cast<float>(totGb),
+                                               static_cast<float>(std::clamp(usedGb / totGb * 100.0, 0.0, 100.0))});
+                }
+            }
+        } else if (d.kind == L"clipboard") {
+            const Text ctype = IsClipboardFormatAvailable(CF_HDROP) ? L"文件"
+                               : IsClipboardFormatAvailable(CF_DIB) ? L"图片"
+                               : IsClipboardFormatAvailable(CF_UNICODETEXT) ? L"文本"
+                               : CountClipboardFormats() ? L"其他格式"
+                               : L"空";
+            sk.clipboardKind = skia_ui::wideToUtf8(ctype);
+        } else if (d.kind == L"appFolder") {
+            std::wstring gridModeRaw = safeField(d.config, L"caption");
+            if (gridModeRaw.empty()) gridModeRaw = safeField(d.config, L"gridMode");
+            sk.appFolderGridSide = desktop_widget::resolveAppFolderGridSide(gridModeRaw);
+            if (auto items = namedArr(d.config, L"items")) {
+                for (uint32_t i = 0; i < std::min<uint32_t>(9u, items.Size()); ++i) {
+                    const auto fname = Path(Text(items.GetStringAt(i))).filename().wstring();
+                    sk.appFolderItems.push_back(skia_ui::wideToUtf8(fname.empty() ? Text(items.GetStringAt(i)) : fname));
+                }
+            }
+        } else if (d.kind == L"launcher") {
+            const auto tgt = safeField(d.config, L"target");
+            const auto fname = Path(tgt).filename().wstring();
+            sk.launcherTarget = skia_ui::wideToUtf8(fname.empty() ? tgt : fname);
+        } else if (d.kind == L"dropzone") {
+            const auto folder = safeField(d.config, L"folder");
+            const auto fname = Path(folder).filename().wstring();
+            sk.dropzoneFolder = skia_ui::wideToUtf8(fname.empty() ? folder : fname);
         }
 
         // 7) AI 额度
-        if (auto aq = namedObj(d.snapshot, L"aiQuota")) {
-            if (auto arr = namedArr(aq, L"sources")) {
-                static constexpr uint32_t kCols[] = {0xE5B869u, 0x30D158u, 0x0A84FFu, 0xBF5AF2u, 0x64D2FFu};
-                for (uint32_t i = 0; i < arr.Size() && i < 6u; ++i) {
-                    auto obj = arr.GetAt(i).ValueType() == JsonValueType::Object ? arr.GetAt(i).GetObject() : Object{nullptr};
-                    if (!obj) continue;
-                    skia_widgets::QuotaEntry qe;
-                    qe.name = skia_ui::wideToUtf8(safeField(obj, L"label", safeField(obj, L"name", L"AI")));
-                    qe.remainingPct = static_cast<float>(std::clamp(reading(obj, L"remainingPercent", 100.0 - reading(obj, L"usedPercent", 25.0)), 0.0, 100.0));
-                    qe.colorRgb = kCols[i % ARRAYSIZE(kCols)];
-                    sk.quotas.push_back(std::move(qe));
+        if (auto readings = namedArr(namedObj(d.snapshot, L"aiQuota"), L"readings")) {
+            for (auto entry : readings) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto source = entry.GetObject();
+                auto metrics = namedArr(source, L"metrics");
+                if (!metrics) continue;
+                for (auto item : metrics) {
+                    if (item.ValueType() != JsonValueType::Object) continue;
+                    auto metric = item.GetObject();
+                    double remaining = reading(metric, L"remaining", reading(metric, L"percent"));
+                    if (remaining < 0.0) {
+                        const auto text = safeField(metric, L"value");
+                        float parsed = 0.f;
+                        if (text.find(L'%') == Text::npos || swscanf_s(text.c_str(), L"%f", &parsed) != 1) continue;
+                        remaining = parsed;
+                    }
+                    sk.quotas.push_back({skia_ui::wideToUtf8(safeField(source, L"name", L"AI")),
+                                         skia_ui::wideToUtf8(safeField(metric, L"label")),
+                                         static_cast<float>(std::clamp(remaining, 0.0, 100.0))});
                 }
             }
         }
 
         // 8) 无线设备电量
         if (auto devs = namedArr(d.snapshot, L"deviceBatteries")) {
-            for (uint32_t i = 0; i < devs.Size() && i < 4u; ++i) {
-                auto obj = devs.GetAt(i).ValueType() == JsonValueType::Object ? devs.GetAt(i).GetObject() : Object{nullptr};
-                if (!obj) continue;
-                skia_widgets::DeviceBatteryEntry de;
-                de.name = skia_ui::wideToUtf8(safeField(obj, L"name", L"设备"));
-                de.percent = static_cast<int>(std::lround(reading(obj, L"percent", 80.0)));
-                de.charging = obj.HasKey(L"charging") && obj.Lookup(L"charging").ValueType() == JsonValueType::Boolean && obj.GetNamedBoolean(L"charging");
-                sk.devices.push_back(std::move(de));
+            for (auto entry : devs) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto obj = entry.GetObject();
+                const double level = reading(obj, L"batteryPercent");
+                if (level < 0.0 || level > 100.0 || !obj.GetNamedBoolean(L"connected", true)) continue;
+                sk.devices.push_back({skia_ui::wideToUtf8(safeField(obj, L"name", L"设备")),
+                                      static_cast<int>(std::lround(level)), false});
             }
         }
 
         // 9) 桌面相框真实本地图片（复用非阻塞异步相片服务，零渲染线程磁盘阻塞）
-        desktop_glass::BgraImage photoBgraHolder;
+        PhotoFrame photoFrameHolder;
         if (d.kind == L"photoFrame") {
             const auto folder = safeField(d.config, L"folder");
             const auto cap = safeField(d.config, L"caption");
             if (!cap.empty()) sk.photoCaption = skia_ui::wideToUtf8(cap);
             if (!folder.empty()) {
                 auto& svc = photoAsyncService();
-                svc.loader.ensureRunning();
                 const uint64_t nowMs = GetTickCount64();
                 island::async_cache::PhotoRequestKey pkey{
                     folder,
@@ -4413,40 +4532,22 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                     static_cast<uint32_t>(std::max(1L, std::lround(h * dpiScale))),
                     nowMs / 60000ULL,
                 };
-                std::optional<island::async_cache::DecodedPhotoFrame> photoFrameHolder;
-                const auto lookup = svc.loader.tryGetOrEnqueue(pkey, nowMs);
-                if (lookup.status == island::async_cache::AsyncLookupStatus::Ready &&
-                    lookup.value.has_value() && lookup.value->valid()) {
-                    photoFrameHolder = lookup.value;
-                    svc.lastGoodFrames.put(folder, *lookup.value);
-                    svc.scheduleBackgroundValidation(pkey, *lookup.value, nowMs);
-                } else if (lookup.status == island::async_cache::AsyncLookupStatus::Pending) {
-                    photoFrameHolder = svc.lastGoodFrames.get(folder);
-                } else {
-                    svc.lastGoodFrames.erase(folder);
-                }
-                if (photoFrameHolder.has_value() && photoFrameHolder->valid()) {
-                    photoBgraHolder.width = photoFrameHolder->image.width;
-                    photoBgraHolder.height = photoFrameHolder->image.height;
-                    photoBgraHolder.pixels = std::move(photoFrameHolder->image.pixels);
-                    sk.photoImage = &photoBgraHolder;
-                }
+                photoFrameHolder = svc.currentFrame(pkey, nowMs);
+                if (photoFrameHolder) sk.photoImage = &photoFrameHolder->image;
             }
         }
 
-        // 10) 专辑封面路径透传（如 snapshot.media.coverPath 指向有效本地图片，安全解码并单条缓存）
-        desktop_glass::BgraImage coverImageHolder;
+        // 10) 专辑封面路径透传（snapshot.musicPreview.coverPath 指向有效本地图片，安全解码并单条缓存）
+        std::shared_ptr<const desktop_glass::BgraImage> coverImageHolder;
         if (d.kind == L"music" || d.kind == L"vinylRecord") {
-            auto m = namedObj(d.snapshot, L"media");
-            const auto coverPath = safeField(m, L"coverPath", safeField(d.snapshot, L"coverPath"));
+            const auto coverPath = safeField(namedObj(d.snapshot, L"musicPreview"), L"coverPath");
             if (!coverPath.empty() && wic) {
-                static std::mutex s_coverMu;
-                static Text s_lastCoverPath;
-                static desktop_glass::BgraImage s_lastCoverImg;
-                std::lock_guard lk(s_coverMu);
-                if (coverPath == s_lastCoverPath && s_lastCoverImg.valid()) {
-                    coverImageHolder = s_lastCoverImg;
+                std::lock_guard lk(coverMutex);
+                if (coverPath == lastCoverPath && lastCoverImage) {
+                    coverImageHolder = lastCoverImage;
                 } else {
+                    lastCoverImage.reset();
+                    lastCoverPath.clear();
                     ComPtr<IWICBitmapDecoder> dec;
                     ComPtr<IWICBitmapFrameDecode> frame;
                     ComPtr<IWICFormatConverter> conv;
@@ -4461,36 +4562,27 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                             img.height = ch;
                             img.pixels.resize(static_cast<size_t>(cw) * ch * 4u);
                             if (SUCCEEDED(conv->CopyPixels(nullptr, cw * 4u, static_cast<UINT>(img.pixels.size()), img.pixels.data()))) {
-                                s_lastCoverPath = coverPath;
-                                s_lastCoverImg = std::move(img);
-                                coverImageHolder = s_lastCoverImg;
+                                lastCoverPath = coverPath;
+                                lastCoverImage = std::make_shared<const desktop_glass::BgraImage>(std::move(img));
+                                coverImageHolder = lastCoverImage;
                             }
                         }
                     }
                 }
-                if (coverImageHolder.valid()) {
-                    sk.albumArt = &coverImageHolder;
-                }
+                sk.albumArt = coverImageHolder.get();
             }
-        }
-
-        // 11) 极简微件开关状态同步
-        if (d.kind == L"quickToggle") {
-            auto st = namedObj(d.snapshot, L"settings");
-            const bool hideFull = !st || !st.HasKey(L"HideInFullscreen") ||
-                (st.Lookup(L"HideInFullscreen").ValueType() == JsonValueType::Boolean && st.GetNamedBoolean(L"HideInFullscreen"));
-            sk.toggles = {
-                {"声音", "mute", true, 0xFF0A84FFu},
-                {"专注", "focus", sk.focusRunning, 0xFFFF9F0Au},
-                {"深色", "theme", d.systemDark, 0xFFBF5AF2u},
-                {"全屏隐藏", "pin", hideFull, 0xFF30D158u},
-            };
         }
 
         std::vector<uint8_t> skBgra;
         uint32_t pxW = 0, pxH = 0;
         std::vector<skia_ui::HitBox> hits;
-        if (skia_widgets::renderSkiaWidget(w, h, dpiScale, sk, skBgra, pxW, pxH, d.todoTargets ? &hits : nullptr)) {
+        if (skia_widgets::renderSkiaWidget(w, h, dpiScale, sk, skBgra, pxW, pxH, &hits)) {
+            if (d.actionTargets) {
+                auto& actions = d.actionTargets->emplace();
+                for (const auto& hb : hits) {
+                    if (hb.tag.starts_with("action:")) actions.push_back({Box{hb.x, hb.y, hb.w, hb.h}, std::atoi(hb.tag.c_str() + 7)});
+                }
+            }
             if (d.todoTargets) {
                 d.todoTargets->clear();
                 for (const auto& hb : hits) {
@@ -4538,14 +4630,10 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         const desktop_glass::BgraImage* srcBackdrop = d.backdrop;
         desktop_glass::MonetPalette effectiveMonet = d.monetPalette;
         if (!srcBackdrop || !srcBackdrop->valid()) {
-            // 优先采样本机真实壁纸，不可用时回落苹果中性静谧银灰/深空蓝灰丝绸壁纸
-            if (samplePreviewWallpaper(wic, synthW, synthH, localSynthetic, effectiveMonet)) {
-                srcBackdrop = &localSynthetic;
-            } else {
-                localSynthetic = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
-                effectiveMonet = desktop_glass::extractMonetPalette(localSynthetic);
-                srcBackdrop = &localSynthetic;
-            }
+            // 控制中心预览不抓取用户桌面壁纸，统一使用纯净中性丝绸光影底板真实渲染
+            localSynthetic = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
+            effectiveMonet = desktop_glass::extractMonetPalette(localSynthetic);
+            srcBackdrop = &localSynthetic;
         }
         if (framelessGlassClock) {
             // 透明玻璃大时钟直接借壁纸亮度决策字色，无厚重底板框
@@ -4556,7 +4644,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         } else {
             const float outerR = desktop_glass::cornerRadiusForPreset(d.glassParams.cornerPreset, w, h);
             glassRes = desktop_glass::synthesizeGlassBackdrop(
-                *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity);
+                *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity, dpiScale);
             hasGlassSurface = glassRes.image.valid();
         }
     }
@@ -4694,10 +4782,18 @@ struct WidgetWindow {
     Text previousClock;
     ULONGLONG tickStarted = 0;
     int pressedAction = 0;
+    std::optional<std::vector<ActionTarget>> actionTargets;
 
     int actionAt(LPARAM pos) const {
         const float eff = effectiveScale();
         const float px = GET_X_LPARAM(pos)/eff, py = GET_Y_LPARAM(pos)/eff;
+        // 声明式布局会回报按钮的真实位置；没有回报时才使用下面的固定坐标
+        if (actionTargets) {
+            for (const auto& target : *actionTargets) {
+                if (target.box.contains(px,py)) return target.action;
+            }
+            return 0;
+        }
         if (kind==L"focus" || kind==L"pomodoro") {
             const float left = w<260 ? 42.f : 166.f, top = w<260 ? 124.f : 102.f;
             if (px>=left && px<left+80 && py>=top && py<top+26) return 6;
@@ -5040,6 +5136,14 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         }
         return;
     }
+    if (choice==25) {
+        if (!widget.timer) return;
+        value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
+        value.SetNamedValue(L"revision",widget.timer.Lookup(L"revision"));
+        value.SetNamedValue(L"action",str(L"reset"));
+        sendWidgetCommand(L"timerAction",value);
+        return;
+    }
     if (choice==6) {
         if (widget.timer) {
             value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
@@ -5126,8 +5230,13 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         add(19,L"播放 / 暂停");
         add(20,L"下一首");
     }
-    if (kind==L"squareClock") {
-        const std::wstring fs = safeField(widget.config, L"faceStyle", L"square");
+#ifdef DOTISLE_HAS_SKIA
+    const bool clockDial = kind==L"clock" && (widget.w<260 ? widget.w>=140 && widget.h>=140 : widget.h>=260);
+#else
+    const bool clockDial = false;
+#endif
+    if (kind==L"squareClock" || clockDial) {
+        const std::wstring fs = safeField(widget.config, L"faceStyle", clockDial ? L"classic" : L"square");
         add(60, L"表盘 · 方形刻度", fs == L"square");
         add(61, L"表盘 · 数字刻度", fs == L"digitalRim");
         add(62, L"表盘 · 简约指针", fs == L"minimal");
@@ -5412,8 +5521,11 @@ void positionWidget(WidgetWindow& widget, RECT rect, bool save) {
     widget.autoPlace = false;
 }
 
+// 当前快照同步的桌面边距参数，保证初始化布局、拖动网格、实时吸附预览与松手落位 100% 共享同一坐标系
+desktop_glass::GlassParams g_desktopGlassParams{};
+
 void arrangeWidgets(WidgetWindow& owner) {
-    const auto work = availableSpace(owner.x,owner.y);
+    const auto work = applyDesktopMargins(availableSpace(owner.x,owner.y), g_desktopGlassParams);
     std::vector<RECT> occupied;
     std::vector<WidgetWindow*> movable;
     for (auto* peer : *owner.peers) {
@@ -5446,6 +5558,163 @@ const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM positi
     return nullptr;
 }
 
+// 桌面圆角虚线吸附网格覆盖窗（拖动小组件时浮现，所见即所得高亮当前目标吸附槽）
+struct DesktopGridOverlay {
+    HWND hwnd = nullptr;
+    bool visible = false;
+    RECT lastWork{};
+    RECT lastSnap{};
+    float lastScale = 0.f;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<ID2D1Factory> d2d;
+    WidgetGdiSurface gdi;
+
+    static LRESULT CALLBACK overlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+        if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if (m == WM_NCHITTEST) return HTTRANSPARENT;
+        return DefWindowProcW(h, m, w, l);
+    }
+
+    bool ensureInit() {
+        if (!wic) {
+            CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+        }
+        if (!d2d) {
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2d));
+        }
+        if (!hwnd) {
+            static bool reg = false;
+            if (!reg) {
+                WNDCLASSEXW wc{sizeof(wc)};
+                wc.lpfnWndProc = overlayProc;
+                wc.hInstance = GetModuleHandleW(nullptr);
+                wc.lpszClassName = L"DotIsleWidgetGridOverlay";
+                RegisterClassExW(&wc);
+                reg = true;
+            }
+            hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                L"DotIsleWidgetGridOverlay", L"", WS_POPUP,
+                0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        }
+        return hwnd && wic && d2d;
+    }
+
+    void destroy() noexcept {
+        if (hwnd) {
+            DestroyWindow(hwnd);
+            hwnd = nullptr;
+        }
+        visible = false;
+        gdi.reset();
+        d2d.Reset();
+        wic.Reset();
+    }
+
+    void show(RECT work, RECT snapRect, float scale, HWND draggedHwnd) {
+        const LONG w = work.right - work.left;
+        const LONG h = work.bottom - work.top;
+        if (w <= 0 || h <= 0 || !ensureInit()) return;
+        if (visible && EqualRect(&work, &lastWork) && EqualRect(&snapRect, &lastSnap) && std::abs(scale - lastScale) < 0.01f) {
+            return;
+        }
+        lastWork = work;
+        lastSnap = snapRect;
+        lastScale = scale;
+
+        ComPtr<IWICBitmap> bmp;
+        if (FAILED(wic->CreateBitmap(static_cast<UINT>(w), static_cast<UINT>(h), GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) return;
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.f, 96.f);
+        ComPtr<ID2D1RenderTarget> rt;
+        if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) return;
+
+        ComPtr<ID2D1SolidColorBrush> brush;
+        if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush))) return;
+
+        const float dashes[2] = {5.f * scale, 5.f * scale};
+        ComPtr<ID2D1StrokeStyle> dashStyle;
+        D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+            D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
+        d2d->CreateStrokeStyle(sp, dashes, 2, &dashStyle);
+
+        rt->BeginDraw();
+        rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
+
+        // 1. 绘制与 widget_grid::place 100% 同源的 1×1 标准圆角方格阵（2×2 组件恰好占 2×2 格，4×2 占 4×2 格，严丝合缝）
+        const float inset = std::round(widget_grid::gap * scale);
+        const float cellStep = widget_grid::pitch * scale;
+        const float cellSide = widget_grid::extent(1) * scale;
+        const float rad = std::min(cellSide * 0.22f, 16.f * scale);
+        for (int row = 0; ; ++row) {
+            const float y0 = inset + std::round(row * cellStep);
+            if (y0 + cellSide > static_cast<float>(h) + 1.f) break;
+            for (int col = 0; ; ++col) {
+                const float x0 = inset + std::round(col * cellStep);
+                if (x0 + cellSide > static_cast<float>(w) + 1.f) break;
+                const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+                    D2D1::RectF(x0 + 0.5f, y0 + 0.5f, x0 + cellSide - 0.5f, y0 + cellSide - 0.5f), rad, rad);
+                brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, 0.11f));
+                rt->DrawRoundedRectangle(rr, brush.Get(), 1.6f * scale, dashStyle.Get());
+                brush->SetColor(D2D1::ColorF(1.f, 1.f, 1.f, 0.34f));
+                rt->DrawRoundedRectangle(rr, brush.Get(), 1.0f * scale, dashStyle.Get());
+            }
+        }
+
+        // 2. 高亮当前拖动目标吸附槽（柔和科技蓝白发光填充 + 清晰实线圆角框，松手所见即所得）
+        if (snapRect.right > snapRect.left && snapRect.bottom > snapRect.top) {
+            const float sx0 = static_cast<float>(snapRect.left - work.left);
+            const float sy0 = static_cast<float>(snapRect.top - work.top);
+            const float sx1 = static_cast<float>(snapRect.right - work.left);
+            const float sy1 = static_cast<float>(snapRect.bottom - work.top);
+            const float sRad = std::min(std::min(sx1 - sx0, sy1 - sy0) * 0.24f, 26.f * scale);
+            const D2D1_ROUNDED_RECT srr = D2D1::RoundedRect(
+                D2D1::RectF(sx0 + 1.f, sy0 + 1.f, sx1 - 1.f, sy1 - 1.f), sRad, sRad);
+            brush->SetColor(D2D1::ColorF(0.22f, 0.56f, 1.f, 0.16f));
+            rt->FillRoundedRectangle(srr, brush.Get());
+            brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, 0.20f));
+            rt->DrawRoundedRectangle(srr, brush.Get(), 3.2f * scale);
+            brush->SetColor(D2D1::ColorF(0.45f, 0.78f, 1.f, 0.92f));
+            rt->DrawRoundedRectangle(srr, brush.Get(), 2.0f * scale);
+        }
+
+        if (FAILED(rt->EndDraw())) return;
+
+        // Write directly into the selected DIB. At 4K a second full-screen buffer costs 32 MiB.
+        desktop_glass::ScreenDc screen;
+        if (!gdi.ensure(screen.dc, static_cast<UINT>(w), static_cast<UINT>(h))) return;
+        WICRect copyRc{0, 0, w, h};
+        const UINT stride = static_cast<UINT>(w) * 4u;
+        if (FAILED(bmp->CopyPixels(&copyRc, stride, stride * static_cast<UINT>(h), static_cast<BYTE*>(gdi.bits)))) return;
+        POINT ptDst{work.left, work.top};
+        SIZE sz{w, h};
+        POINT ptSrc{0, 0};
+        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        if (!UpdateLayeredWindow(hwnd, screen.dc, &ptDst, &sz, gdi.memDc, &ptSrc, 0, &bf, ULW_ALPHA)) return;
+        SetWindowPos(hwnd, draggedHwnd ? draggedHwnd : HWND_BOTTOM, work.left, work.top, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        visible = true;
+    }
+} g_gridOverlay;
+
+RECT computeWidgetSnapTarget(const WidgetWindow& self, RECT* outWork = nullptr) {
+    std::vector<RECT> occupied;
+    if (self.peers) {
+        for (auto* peer : *self.peers) {
+            if (peer && peer != &self && desktop_widget::widgetOccupiesCollisionSlot(peer->stackVisible)) {
+                occupied.push_back(peer->bounds());
+            }
+        }
+    }
+    const auto sz = self.pixels();
+    const auto work = applyDesktopMargins(availableSpace(self.x + sz.cx / 2, self.y + sz.cy / 2), g_desktopGlassParams);
+    if (outWork) *outWork = work;
+    return widget_grid::place(work, {self.x, self.y}, sz, self.effectiveScale(), occupied, false);
+}
+
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<WidgetWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -5453,6 +5722,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_ENDSESSION:
         if (wp != 0) {
+            g_gridOverlay.destroy();
             if (self && self->dragging) {
                 self->dragging = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
@@ -5484,6 +5754,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_CAPTURECHANGED:
+        g_gridOverlay.destroy();
         if (self) {
             if (self->dragging) {
                 self->dragging = false;
@@ -5524,6 +5795,9 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetWindowRect(hwnd, &r);
             self->dragStartWin = {r.left, r.top};
             SetCapture(hwnd);
+            RECT work{};
+            const RECT snap = computeWidgetSnapTarget(*self, &work);
+            g_gridOverlay.show(work, snap, self->effectiveScale(), hwnd);
         }
         return 0;
     case WM_MOUSEMOVE:
@@ -5533,7 +5807,10 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->x = self->dragStartWin.x + (cur.x - self->dragStartCursor.x);
             self->y = self->dragStartWin.y + (cur.y - self->dragStartCursor.y);
             SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-            // 流光玻璃与莫奈毛玻璃支持「拖到哪，映到哪」实时折射刷新（~60fps 节流）
+            RECT work{};
+            const RECT snap = computeWidgetSnapTarget(*self, &work);
+            g_gridOverlay.show(work, snap, self->effectiveScale(), hwnd);
+            // 晶透玻璃与莫奈毛玻璃支持「拖到哪，映到哪」实时折射刷新（~60fps 节流）
             if (desktop_glass::materialNeedsBackdrop(desktop_glass::parseMaterialKind(self->material, false))) {
                 const ULONGLONG nowTick = GetTickCount64();
                 if (nowTick - self->lastDragPaintMs >= 16ULL) {
@@ -5585,6 +5862,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (self && self->dragging) {
             self->dragging = false;
+            g_gridOverlay.destroy();
             ReleaseCapture();
             if (self->x!=self->dragStartWin.x || self->y!=self->dragStartWin.y) {
                 try {
@@ -5595,14 +5873,13 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         }
                     }
                     const auto size = self->pixels();
-                    const auto work = availableSpace(self->x + size.cx/2,self->y + size.cy/2);
                     const UINT targetDpi = monitorDpiForPoint(self->x + size.cx/2, self->y + size.cy/2);
                     if (self->dpi != targetDpi) {
                         self->dpi = targetDpi;
                         self->dirty = true;
                     }
-                    const auto scaledSize = self->pixels();
-                    auto rect = widget_grid::place(work,{self->x,self->y},scaledSize,self->effectiveScale(),occupied,false);
+                    // 松手落位与拖动蓝色吸附预览 100% 共享 computeWidgetSnapTarget，所见即所得绝不偏差或误弹
+                    const auto rect = computeWidgetSnapTarget(*self);
                     RECT overlap{};
                     for (auto& other : occupied) if (IntersectRect(&overlap,&rect,&other)) {
                         const auto start = self->dragStartWin;
@@ -5671,10 +5948,8 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra,
                     WidgetGdiSurface* gdiCache = nullptr) {
     if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
-
+    desktop_glass::ScreenDc screen;
+    const HDC screenDc = screen.dc;
     WidgetGdiSurface localSurface;
     WidgetGdiSurface& surface = gdiCache ? *gdiCache : localSurface;
     if (!surface.ensure(screenDc, w, h)) return;
@@ -5765,6 +6040,7 @@ std::uint64_t computeWidgetRenderHash(
         hashNamedJson(h, parsedRoot, L"settings");
     } else if (k == L"music" || k == L"vinylRecord") {
         hashNamedJson(h, parsedRoot, L"media");
+        hashNamedJson(h, parsedRoot, L"musicPreview");
     } else if (k == L"focus" || k == L"pomodoro") {
         if (ww.timer) {
             auto tStr = ww.timer.Stringify();
@@ -5949,30 +6225,42 @@ __declspec(dllexport) void dotisle_desktop_stop() {
 
 __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_t /*len*/) {
     try {
-        g_widgetMenuLifecycle.reset();
-        g_activeMenuHwnd.store(nullptr, std::memory_order_release);
+        // 强制启用 Per-Monitor V2 DPI 感知：确保 GetMonitorInfoW、GetDpiForMonitor、UpdateLayeredWindow
+        // 与拖动吸附网格覆盖窗 100% 统一在真实物理像素坐标系下，彻底消灭高 DPI 虚拟化双倍放大与网格错位！
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // CoScopeGuard 必须最先构造，确保所有 COM / WinRT 对象都在 CoUninitialize() 之前析构！
         CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
         if (!coGuard.ok()) return -1;
-        HANDLE localWake = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+        UniqueHandle wake(CreateEventW(nullptr, FALSE, TRUE, nullptr));
+        if (!wake) return -1;
+        const HANDLE localWake = wake.get();
         {
             std::lock_guard wlk(g_wakeMutex);
-            if (g_wakeEvent) CloseHandle(g_wakeEvent);
+            // Run owns the handle. A second caller cannot replace a live wait target.
+            if (g_wakeEvent) return -1;
             g_wakeEvent = localWake;
         }
         struct WakeCleanup {
             ~WakeCleanup() noexcept {
+                g_gridOverlay.destroy();
                 photoAsyncService().shutdown();
-                std::lock_guard wlk(g_wakeMutex);
-                if (g_wakeEvent) {
-                    CloseHandle(g_wakeEvent);
-                    g_wakeEvent = nullptr;
+#ifdef DOTISLE_HAS_SKIA
+                {
+                    std::lock_guard lk(coverMutex);
+                    lastCoverImage.reset();
+                    lastCoverPath.clear();
                 }
+#endif
+                std::lock_guard wlk(g_wakeMutex);
+                g_wakeEvent = nullptr;
                 g_stop.store(false, std::memory_order_release);
                 std::lock_guard snapshotLock(g_snapMutex);
                 std::string{}.swap(g_lastSnapshot);
             }
         } wakeGuard;
+        g_widgetMenuLifecycle.reset();
+        g_activeMenuHwnd.store(nullptr, std::memory_order_release);
         photoAsyncService().restart();
 
         WNDCLASSW wc{};
@@ -6281,6 +6569,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 std::stable_sort(peers.begin(),peers.end(),[&](auto* a,auto* b) { return priority(a) < priority(b); });
                 std::vector<RECT> occupied;
                 const desktop_glass::GlassParams layoutGlass = parseGlassParamsFromSnapshot(parsedRoot);
+                g_desktopGlassParams = layoutGlass;
                 for (auto* widget : peers) {
                     if (!widget->stackVisible) continue;
                     if (!widget->dragging && widget->needsPlacement) {
@@ -6423,6 +6712,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         rd.id = ww->id;
                         std::vector<TodoTarget> targets;
                         rd.todoTargets = &targets;
+                        std::optional<std::vector<ActionTarget>> actions;
+                        rd.actionTargets = &actions;
                         rd.kind = ww->kind;
                         rd.size = ww->size;
                         rd.material = ww->material;
@@ -6448,6 +6739,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         }
                         if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, effScale, &ww->renderSurface)) {
                             ww->todoTargets = std::move(targets);
+                            ww->actionTargets = std::move(actions);
                             ww->pluginButtons = ww->kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
                             presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(pxSz.cx), static_cast<UINT>(pxSz.cy), sharedPixels, &ww->gdiSurface);
                             ww->dirty = false;
@@ -6489,11 +6781,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
         while (!g_stop.load(std::memory_order_acquire)) {
             const std::uint32_t waitTimeoutMs = syncWidgets(false);
-            if (localWake) {
-                MsgWaitForMultipleObjectsEx(1, &localWake, waitTimeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            } else {
-                MsgWaitForMultipleObjectsEx(0, nullptr, waitTimeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            }
+            MsgWaitForMultipleObjectsEx(1, &localWake, waitTimeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             MSG msg{};
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 if (msg.message == WM_QUIT) {
@@ -6617,12 +6905,6 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
                 const UINT boardW = 1120u, boardH = 680u;
                 desktop_glass::BgraImage bg = desktop_glass::makeSyntheticPreviewBackdrop(boardW, boardH, false);
                 desktop_glass::MonetPalette boardMonet = desktop_glass::extractMonetPalette(bg);
-                desktop_glass::BgraImage realWp;
-                desktop_glass::MonetPalette realMonet;
-                if (samplePreviewWallpaper(verifyCtx.wic.Get(), boardW, boardH, realWp, realMonet)) {
-                    bg = std::move(realWp);
-                    boardMonet = realMonet;
-                }
                 const TextKit boardFonts;
                 std::vector<uint8_t> cardPx;
                 for (const auto& item : items) {

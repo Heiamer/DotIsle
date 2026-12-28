@@ -11,6 +11,7 @@ import (
 // updates still run; just one redraw is owed if no click refreshes the page.
 type clickRefreshGuard struct {
 	held    func() bool
+	release func()
 	flush   *ui.FrameLoop
 	pending bool
 }
@@ -20,6 +21,7 @@ func (a *App) bindClickGuard() {
 	g := &clickRefreshGuard{}
 	if capture, ok := any(c).(interface{ DotIsleClickHeld() bool }); ok {
 		g.held = capture.DotIsleClickHeld
+		g.release = func() {}
 	} else {
 		// Stock MyGo (development only) observes releases inside the root.
 		// Bound the wait if capture ends outside the window.
@@ -36,6 +38,7 @@ func (a *App) bindClickGuard() {
 			}
 		})
 		g.held = func() bool { return !until.IsZero() && c.Now().Before(until) }
+		g.release = func() { until = time.Time{} }
 	}
 	g.flush = ui.OnFrame(func(ui.Frame) bool {
 		if a.clickGuard != g || !g.pending {

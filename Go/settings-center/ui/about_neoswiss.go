@@ -263,11 +263,31 @@ var (
 	aboutProgressStart time.Time
 )
 
-// paintAboutGlyphMatrix 绘制品牌 Hero 右侧纯强调色圆角方框内的 DotIsle Logo 字符随机循环矩阵动画。
+// dotMatrix5x7Glyphs 定义标准 5×7 圆形 LED 点阵字模，精准拼出 "DOTISLE"（彻底替代杂乱 ASCII 字符）。
+var dotMatrix5x7Glyphs = map[rune][7]string{
+	'D': {"11110", "10001", "10001", "10001", "10001", "10001", "11110"},
+	'O': {"01110", "10001", "10001", "10001", "10001", "10001", "01110"},
+	'T': {"11111", "00100", "00100", "00100", "00100", "00100", "00100"},
+	'I': {"01110", "00100", "00100", "00100", "00100", "00100", "01110"},
+	'S': {"01111", "10000", "10000", "01110", "00001", "00001", "11110"},
+	'L': {"10000", "10000", "10000", "10000", "10000", "10000", "11111"},
+	'E': {"11111", "10000", "10000", "11110", "10000", "10000", "11111"},
+}
+
+// paintAboutGlyphMatrix 使用精密圆形 LED 点阵美学（Dot Matrix）绘制 "DOTISLE" 呼吸光阵。
 func paintAboutGlyphMatrix(p *Palette, tk neoSwissTokens,
 	x, y, w, h float32, phase string, progress float64) {
 	c := ui.Current()
-	box := ui.Box().Key("about-glyph-matrix").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(14), style.Background(Col(tk.accent)), style.Overflow(style.Clip)).Label("DotIsle 字符矩阵动画")
+	panelBg := uint32(0x111318)
+	if !p.Dark {
+		panelBg = 0x13161E
+	}
+	box := ui.Box().Key("about-glyph-matrix").Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h),
+		style.Radius(14), style.Background(Col(panelBg)),
+		style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.10)),
+		style.Overflow(style.Clip),
+	).Label("DotIsle 点阵标识")
 	st := aboutMatrixSt
 	if st.startTime.IsZero() {
 		st.startTime = c.Now()
@@ -277,87 +297,68 @@ func paintAboutGlyphMatrix(p *Palette, tk neoSwissTokens,
 	})
 
 	activeWork := updateChannelLocked(phase)
-	now := c.Now()
-	elapsed := now.Sub(st.startTime).Seconds()
+	elapsed := c.Now().Sub(st.startTime).Seconds()
 	if p.ReducedMotion {
-		elapsed = 1.6
+		elapsed = 1.2
 	} else {
-		// 持续 60fps 循环播放 DotIsle Logo 字符随机变换动画
 		requestAnimFrame(nil)
 	}
 
 	box.Draw(func(pc *ui.Painter, rect ui.Rect) {
-		const cell = float32(9.0)
-		cols := int(rect.W / cell)
-		rows := int(rect.H / cell)
-		if cols < 8 || rows < 5 {
-			return
+		const word = "DOTISLE"
+		const glyphW, glyphH, gapCols = 5, 7, 1
+		logoCols := len(word)*glyphW + (len(word)-1)*gapCols // 41 列
+		const padCols, padRows = 4, 2
+		cols := logoCols + padCols*2 // 49 列
+		rows := glyphH + padRows*2   // 11 行
+		pitch := min((rect.W-20)/float32(cols), (rect.H-16)/float32(rows))
+		if pitch < 3.5 {
+			pitch = 3.5
 		}
-		ox := rect.X + (rect.W-float32(cols)*cell)*0.5
-		oy := rect.Y + (rect.H-float32(rows)*cell)*0.5
+		gridW := float32(cols) * pitch
+		gridH := float32(rows) * pitch
+		ox := rect.X + (rect.W-gridW)*0.5
+		oy := rect.Y + (rect.H-gridH)*0.5
+		dotR := pitch * 0.34
 
-		speed := 1.0
+		speed := 0.55
 		if activeWork {
-			speed = 1.85
+			speed = 1.35
 		}
-		t := elapsed * speed
-		// 每 ~0.22s 切换一拍字符随机种子，让 Logo 上的 DotIsle 字符自由随机变换
-		tick := int(math.Floor(t * 4.5))
-		// 循环横向流光扫描波
-		scanX := math.Mod(t*0.42, 1.5) - 0.25
-
-		const logoW = 41
-		const logoH = 7
-		scaleX := float64(logoW) / math.Max(1.0, float64(cols)*0.86)
-		scaleY := float64(logoH) / math.Max(1.0, float64(rows)*0.56)
-		scale := math.Max(scaleX, scaleY)
-		drawW := float64(logoW) / scale
-		drawH := float64(logoH) / scale
-		startCol := (float64(cols) - drawW) * 0.5
-		startRow := (float64(rows) - drawH) * 0.5
-
-		white := Col(0xFFFFFF)
-		softWhite := AlphaCol(0xFFFFFF, 0.80)
-		dimWhite := AlphaCol(0xFFFFFF, 0.22)
-		darkCol := tk.matrixDark
+		scan := math.Mod(elapsed*speed, 1.45) - 0.22
 
 		for r := 0; r < rows; r++ {
-			cy := oy + (float32(r)+0.5)*cell
-			ly := int(math.Floor((float64(r) + 0.5 - startRow) * scale))
+			cy := oy + (float32(r)+0.5)*pitch
+			lr := r - padRows
 			for col := 0; col < cols; col++ {
-				cx := ox + (float32(col)+0.5)*cell
-				nx := (float64(col) + 0.5) / float64(cols)
-				lx := int(math.Floor((float64(col) + 0.5 - startCol) * scale))
-
-				inLogo := false
-				if ly >= 0 && ly < logoH && lx >= 0 && lx < logoW {
-					inLogo = dotIsleLogoBitmap[ly][lx] == '1'
-				}
-
-				hVal := (col*73856093 ^ r*19349663 ^ (tick+(col+r)%3)*83492791)
-				if hVal < 0 {
-					hVal = -hVal
-				}
-				chIdx := hVal % 7
-
-				scanDist := math.Abs(nx - scanX)
-				scanBoost := math.Exp(-scanDist * scanDist * 34.0)
-				_ = aboutBayer4x4[r&3][col&3]
-
-				if inLogo {
-					colInk := softWhite
-					if scanBoost > 0.35 || (hVal%11) < 5 || st.hoverActive {
-						colInk = white
+				cx := ox + (float32(col)+0.5)*pitch
+				lc := col - padCols
+				lit := false
+				if lr >= 0 && lr < glyphH && lc >= 0 && lc < logoCols {
+					charIdx := lc / (glyphW + gapCols)
+					inCharCol := lc % (glyphW + gapCols)
+					if charIdx >= 0 && charIdx < len(word) && inCharCol < glyphW {
+						if bm, ok := dotMatrix5x7Glyphs[rune(word[charIdx])]; ok {
+							lit = bm[lr][inCharCol] == '1'
+						}
 					}
-					drawDotIsleCharGlyph(pc, chIdx, cx, cy, cell, colInk)
+				}
+				nx := float64(col) / float64(cols)
+				wave := math.Exp(-math.Pow(nx-scan, 2) * 32.0)
+				if lit {
+					colInk := AlphaCol(0xF8FAFC, 0.86+0.14*wave)
+					if wave > 0.45 || st.hoverActive {
+						colInk = Col(0xFFFFFF)
+					}
+					if activeWork && progress > 0 && nx <= progress {
+						colInk = Col(0x38BDF8)
+					}
+					d := dotR * 2.15
+					pc.Fill(ui.Rect{X: cx - d*0.5, Y: cy - d*0.5, W: d, H: d}, colInk, d*0.5)
 				} else {
-					bgWave := 0.5 + 0.5*math.Sin(nx*7.0+float64(r)*0.45-t*1.6)
-					if scanBoost > 0.55 && (hVal%3) == 0 {
-						drawDotIsleCharGlyph(pc, chIdx, cx, cy, cell*0.82, dimWhite)
-					} else if bgWave > 0.78 && (hVal%5) == 0 {
-						s := max(float32(1.4), cell*0.18)
-						pc.Fill(ui.Rect{X: cx - s*0.5, Y: cy - s*0.5, W: s, H: s}, darkCol, s*0.5)
-					}
+					bgAlpha := 0.08 + 0.09*wave
+					d := dotR * 1.35
+					pc.Fill(ui.Rect{X: cx - d*0.5, Y: cy - d*0.5, W: d, H: d}, AlphaCol(0x94A3B8, bgAlpha), d*0.5)
 				}
 			}
 		}
@@ -457,21 +458,35 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 		progress = 1.0
 	}
 
-	// 页面级微距入场动效（3 层错峰上浮，ReducedMotion 自动跳过）
-	// Brand and version stay visible regardless of update availability.
-	card60(&t, x, y, w, 124, 0)
-	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(124)).Label("关于点屿品牌卡片").IgnoreInput(true)
-	heading60("点屿  DotIsle", x+22, y+19, 24, t.text, 202)
+	// 精密点阵风格品牌主卡：左上角 3×3 点阵状态灯 + 清晰版本与通道徽标 + 右侧 49×11 圆形 LED DOTISLE 点阵屏
+	card60(&t, x, y, w, 134, 0)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(134)).Label("关于点屿品牌卡片").IgnoreInput(true).
+		Draw(func(pc *ui.Painter, r ui.Rect) {
+			// 左半卡极克制点阵纹理装饰（4 行细微圆点）
+			dotCol := AlphaCol(t.text, 0.06)
+			for dy := float32(16); dy < r.H-12; dy += 12 {
+				for dx := float32(14); dx < r.W*0.46; dx += 12 {
+					pc.Fill(ui.Rect{X: r.X + dx, Y: r.Y + dy, W: 1.6, H: 1.6}, dotCol, 0.8)
+				}
+			}
+		})
+	// 3 点装饰指示标
+	for i := 0; i < 3; i++ {
+		dotC := AlphaCol(t.blue, 0.35+0.32*float64(i))
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+22+float32(i)*8), style.Top(y+18), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(dotC)).IgnoreInput(true)
+	}
+	heading60("点屿  DotIsle", x+22, y+30, 23, t.text, 210)
 	channelLabel := "正式版"
 	if channel == "beta" {
 		channelLabel = "测试版"
 	}
-	label60("当前版本  v"+version+"  ·  "+channelLabel, x+22, y+57, 14, t.secondary, 400, w/2-12)
-	Button60(&t, "about-notes", x+14, y+82, 104, 30, "本次更新", "arrow_forward", ButtonKindInset, a.releaseVersion() != "", a.openInstalledNotes).Label("查看本版更新内容")
-	mw := min(float32(382), w*.47)
-	paintAboutGlyphMatrix(p, tk, x+w-mw-12, y+12, mw, 100, phase, progress)
-	y += 140
-	card60(&t, x, y, w, 126, 0)
+	label60("v"+version+"  ·  "+channelLabel+"  ·  Skia + Yoga 原生内核", x+22, y+64, 12.5, t.secondary, 400, w*0.48)
+	Button60(&t, "about-notes", x+22, y+90, 108, 30, "本次更新", "arrow_forward", ButtonKindInset, a.releaseVersion() != "", a.openInstalledNotes).Label("查看本版更新内容")
+	mw := min(float32(400), w*.48)
+	paintAboutGlyphMatrix(p, tk, x+w-mw-14, y+14, mw, 106, phase, progress)
+	y += 150
+	// 点阵风软件更新状态卡（带 24 点阵进度指示条）
+	card60(&t, x, y, w, 130, 0)
 	heading60("软件更新", x+20, y+16, 17, t.text, 92)
 	tone := themes.ToneNeutral
 	switch phase {
@@ -483,7 +498,7 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 	Badge60(&t, tone, aboutPhaseBadge(phase), x+108, y+17)
 	status := leafUpdateStatus(phase)
 	if phase == "idle" {
-		status = channelLabel + "渠道"
+		status = channelLabel + "渠道 · 当前已是最新版本 v" + version
 	}
 	if v := leafStr(u["version"], ""); v != "" && phase != "idle" {
 		status += "  ·  v" + normalVersion(v)
@@ -504,10 +519,29 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 		}
 	}
 	label60(status, x+20, y+50, 14, t.text, 500, w-208).Style(style.Overflow(style.Clip))
-	label60(message, x+20, y+78, 13, t.secondary, 400, w-208).Style(style.Overflow(style.Clip))
-	if locked || progress > 0 {
-		ProgressBar60(&t, x+20, y+108, w-40, 4, float32(progress), t.blue)
-	}
+	label60(message, x+20, y+76, 12.5, t.secondary, 400, w-208).Style(style.Overflow(style.Clip))
+	// 精密点阵进度指示轨（始终优雅展示，更新时逐点亮起）
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+106), style.Width(w-40), style.Height(10)).IgnoreInput(true).
+		Draw(func(pc *ui.Painter, r ui.Rect) {
+			dots := max(16, int(r.W/12))
+			step := r.W / float32(dots)
+			litCount := int(math.Round(progress * float64(dots)))
+			if phase == "idle" {
+				litCount = 3
+			}
+			for i := 0; i < dots; i++ {
+				col := AlphaCol(t.text, 0.12)
+				if i < litCount {
+					col = Col(t.blue)
+					if phase == "ready" || phase == "completed" {
+						col = Col(t.green)
+					} else if phase == "failed" {
+						col = Col(t.red)
+					}
+				}
+				pc.Fill(ui.Rect{X: r.X + float32(i)*step, Y: r.Y + 2, W: 5, H: 5}, col, 2.5)
+			}
+		})
 	if label, cmd := leafUpdateAction(phase); cmd != "" {
 		if cmd == "updateReview" && a.updateReviewLoading {
 			label = "正在读取…"
@@ -551,7 +585,7 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 			selected := active == option[1]
 			kind := ButtonKindInset
 			if selected {
-				kind = ButtonKindPrimary
+				kind = ButtonKindChipOn
 			}
 			Button60(&t, cmd+option[1], x+w-208+float32(i)*98, top+16, 90, 34, option[0], "", kind, !locked && a.Connected, func() {
 				if !selected && !locked && a.Connected {

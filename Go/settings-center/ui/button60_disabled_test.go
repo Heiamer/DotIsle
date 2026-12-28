@@ -73,7 +73,11 @@ func TestButton60DisabledPrimary(t *testing.T) {
 					t.Fatalf("%s fired a disabled action", name)
 				}
 			}
-			if rgb(tt.Image(), 18, 79) != p.blue || rgb(tt.Image(), 142, 79) != p.control {
+			secondary := p.surface
+			if p.dark {
+				secondary = p.control
+			}
+			if rgb(tt.Image(), 18, 79) != p.blue || rgb(tt.Image(), 142, 79) != secondary {
 				t.Fatal("enabled primary or disabled secondary fill changed")
 			}
 			if err := tt.Click("可用操作"); err != nil || calls != 1 {

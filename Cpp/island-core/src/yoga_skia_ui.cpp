@@ -11,10 +11,10 @@
 #include "include/core/SkData.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
+#include "include/core/SkFontArguments.h"
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkFontStyle.h"
 #include "include/core/SkImage.h"
-#include "include/core/SkImageFilter.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkMaskFilter.h"
 #include "include/core/SkPaint.h"
@@ -26,8 +26,6 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypeface.h"
 #include "include/effects/SkGradient.h"
-#include "include/effects/SkImageFilters.h"
-#include "include/effects/SkRuntimeEffect.h"
 #include "include/ports/SkTypeface_win.h"
 #pragma warning(pop)
 
@@ -104,12 +102,20 @@ struct FontCache {
                 }
             }
         }
-        // 中文字体优先尝试随包 NotoSansSC，缺失时回落系统 Microsoft YaHei UI
+        // 随包 NotoSansSC 是可变字体，默认实例字重为 100，必须按字重逐一派生
         const auto notoSc = baseDir / L"Assets\\Fonts\\NotoSansSC.ttf";
         std::error_code ec;
         if (std::filesystem::is_regular_file(notoSc, ec)) {
             if (auto tf = mgr->makeFromFile(wideToUtf8(notoSc.wstring()).c_str())) {
-                cjkFaces[400] = tf;
+                for (const int wt : {300, 400, 500, 600, 700}) {
+                    const SkFontArguments::VariationPosition::Coordinate axis{
+                        SkSetFourByteTag('w', 'g', 'h', 't'), static_cast<float>(wt)};
+                    SkFontArguments args;
+                    args.setVariationDesignPosition({&axis, 1});
+                    if (auto face = tf->makeClone(args)) cjkFaces[wt] = std::move(face);
+                }
+                // 随包拉丁字体没有细体，大号温度数字借用同一字体的细体
+                if (auto light = cjkFaces.find(300); light != cjkFaces.end()) latinFaces[300] = light->second;
             }
         }
     }
@@ -128,7 +134,6 @@ struct FontCache {
             return tf;
         }
         if (preferCjk) {
-            if (auto it = cjkFaces.find(w); it != cjkFaces.end() && w == 400) return it->second;
             if (auto it = cjkFaces.find(w); it != cjkFaces.end()) return it->second;
             SkFontStyle st(w, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant);
             auto tf = mgr->matchFamilyStyle("Microsoft YaHei UI", st);
@@ -278,82 +283,6 @@ SkPath makeSquirclePath(float x, float y, float w, float h, float r) {
     return pb.detach();
 }
 
-// SkSL 苹果级光学玻璃着色器：克制 <= 5.5px 边沿微折射 + 均匀磨砂融合 + 1.4px 锋利双对角菲涅尔边光 + 1px 发丝外框
-sk_sp<SkRuntimeEffect> getGlassRuntimeEffect() {
-    static std::mutex mu;
-    static sk_sp<SkRuntimeEffect> effect;
-    static bool attempted = false;
-    std::lock_guard lk(mu);
-    if (attempted) return effect;
-    attempted = true;
-
-    constexpr char kSksl[] = R"SKSL(
-        uniform shader uClear;
-        uniform shader uBlur;
-        uniform float4 uRect;      // x, y, w, h (px)
-        uniform float4 uGeom;      // radius, rimWidth, maxShift, saturation
-        uniform float4 uTint;      // rgb, centerAlpha
-        uniform float4 uLighting;  // edgeAlpha, specStrength, shadowStrength, hairAlpha
-
-        float sdRoundBox(float2 p, float2 b, float r) {
-            float rr = min(r, min(b.x, b.y));
-            float2 q = abs(p) - b + rr;
-            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr;
-        }
-
-        float2 boxNormal(float2 p, float2 b, float r) {
-            float rr = min(r, min(b.x, b.y));
-            float2 q = abs(p) - b + rr;
-            float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
-            float2 g = (q.x > 0.0 || q.y > 0.0)
-                ? normalize(max(q, 0.0) + float2(1e-5))
-                : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
-            return g * s;
-        }
-
-        half4 main(float2 coord) {
-            float2 halfSz = uRect.zw * 0.5;
-            float2 local = coord - uRect.xy;
-            float2 p = local - halfSz;
-            float d = sdRoundBox(p, halfSz, uGeom.x);
-            float inward = max(-d, 0.0);
-            float2 n = boxNormal(p, halfSz, uGeom.x);
-
-            // 纯净均匀高斯磨砂透底（零边缘折射扭曲，彻底告别果冻折边）
-            float3 bg = float3(uBlur.eval(coord).rgb);
-
-            // 磨砂玻璃色彩提纯
-            float luma = dot(bg, float3(0.2126, 0.7152, 0.0722));
-            float3 col = clamp(mix(float3(luma), bg, uGeom.w), 0.0, 1.0);
-
-            // 均匀丝绒磨砂面纱
-            col = mix(col, uTint.rgb, uTint.a);
-
-            // 极轻微顶部平面漫反射柔光 + 亚像素细微蚀刻颗粒
-            float topGrad = clamp(1.0 - (local.y / max(uRect.w, 1.0)), 0.0, 1.0);
-            float topSheen = pow(topGrad, 2.6) * 0.045 * uLighting.y;
-            float2 cell = floor(coord);
-            float grain = fract(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
-            col += float3(grain * 0.012);
-
-            // 精致 1px 磨砂玻璃外轮廓 + 柔和左上顶边受光
-            float2 lightDir = normalize(float2(-0.6, -0.8));
-            float rimMask = 1.0 - smoothstep(0.0, 1.4, inward);
-            float topBias = 0.62 + 0.38 * clamp(dot(n, lightDir) * 0.5 + 0.5, 0.0, 1.0);
-            float hair = rimMask * uLighting.w * topBias;
-
-            float3 finalRgb = clamp(col + float3(topSheen + hair), 0.0, 1.0);
-            return half4(half3(finalRgb), 1.0);
-        }
-    )SKSL";
-
-    auto [compiled, err] = SkRuntimeEffect::MakeForShader(SkString(kSksl));
-    if (compiled) {
-        effect = std::move(compiled);
-    }
-    return effect;
-}
-
 sk_sp<SkImage> makeImageFromBgra(const desktop_glass::BgraImage& img) {
     if (!img.valid()) return nullptr;
     SkImageInfo info = SkImageInfo::Make(
@@ -367,111 +296,30 @@ sk_sp<SkImage> makeImageFromBgra(const desktop_glass::BgraImage& img) {
 
 void paintShell(SkCanvas& canvas, float dipW, float dipH, float dpiScale, const ShellStyle& shell) {
     if (shell.frameless) return;
-    const SkPath squircle = makeSquirclePath(1.f, 1.f, dipW - 2.f, dipH - 2.f, shell.cornerRadius);
     const float alpha = std::clamp(shell.opacity, 0.08f, 1.0f);
+    if (desktop_glass::materialNeedsBackdrop(shell.material)) {
+        const auto pxW = static_cast<uint32_t>(std::max(1L, std::lround(dipW * dpiScale)));
+        const auto pxH = static_cast<uint32_t>(std::max(1L, std::lround(dipH * dpiScale)));
+        desktop_glass::BgraImage fallback;
+        const desktop_glass::BgraImage* source = shell.backdrop;
+        if (!source || !source->valid()) {
+            fallback = desktop_glass::makeSyntheticPreviewBackdrop(pxW, pxH, shell.darkSurface);
+            source = &fallback;
+        }
+        const auto glass = desktop_glass::synthesizeGlassBackdrop(
+            *source, shell.material, shell.glassParams, shell.monet,
+            shell.cornerRadius * static_cast<float>(source->width) / dipW, alpha,
+            static_cast<float>(source->width) / dipW, shell.darkSurface);
+        if (auto image = makeImageFromBgra(glass.image)) {
+            canvas.drawImageRect(image, SkRect::MakeWH(dipW, dipH), SkSamplingOptions(SkFilterMode::kLinear));
+        }
+        return;
+    }
 
+    const SkPath squircle = makeSquirclePath(1.f, 1.f, dipW - 2.f, dipH - 2.f, shell.cornerRadius);
     canvas.save();
     canvas.clipPath(squircle, true);
-
-    const bool useGlass = desktop_glass::materialNeedsBackdrop(shell.material);
-    if (useGlass) {
-        // 将背景图缩放至卡片尺寸并生成高斯模糊层
-        const int bgW = std::max(1, static_cast<int>(std::lround(dipW * dpiScale)));
-        const int bgH = std::max(1, static_cast<int>(std::lround(dipH * dpiScale)));
-        sk_sp<SkImage> clearImg;
-        if (shell.backdrop && shell.backdrop->valid()) {
-            if (auto src = makeImageFromBgra(*shell.backdrop)) {
-                auto tmpSurf = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(bgW, bgH));
-                if (tmpSurf) {
-                    SkPaint p;
-                    tmpSurf->getCanvas()->drawImageRect(
-                        src,
-                        SkRect::MakeWH(static_cast<float>(bgW), static_cast<float>(bgH)),
-                        SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear),
-                        &p);
-                    clearImg = tmpSurf->makeImageSnapshot();
-                }
-            }
-        }
-        if (!clearImg) {
-            // 无壁纸兜底：深空优雅静谧渐变底
-            auto tmpSurf = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(bgW, bgH));
-            if (tmpSurf) {
-                SkColor4f cols[2] = {
-                    SkColor4f::FromColor(shell.darkSurface ? 0xFF192030u : 0xFFE6EAF2u),
-                    SkColor4f::FromColor(shell.darkSurface ? 0xFF11141Eu : 0xFFD8DEE9u),
-                };
-                SkPoint pts[2] = {{0.f, 0.f}, {static_cast<float>(bgW), static_cast<float>(bgH)}};
-                SkPaint gp;
-                gp.setShader(SkShaders::LinearGradient(pts, {{cols, {}, SkTileMode::kClamp}, {}}));
-                tmpSurf->getCanvas()->drawRect(SkRect::MakeWH(static_cast<float>(bgW), static_cast<float>(bgH)), gp);
-                clearImg = tmpSurf->makeImageSnapshot();
-            }
-        }
-
-        const bool isLiquid = (shell.material == desktop_glass::WidgetMaterialKind::LiquidGlass);
-        const float blurSigma = (isLiquid ? 14.f : 22.f) * dpiScale * std::clamp(0.45f + shell.glassParams.blur * 0.85f, 0.5f, 1.6f);
-        sk_sp<SkImage> blurImg = clearImg;
-        if (clearImg) {
-            auto blurSurf = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(bgW, bgH));
-            if (blurSurf) {
-                SkPaint bp;
-                bp.setImageFilter(SkImageFilters::Blur(blurSigma, blurSigma, SkTileMode::kClamp, nullptr));
-                blurSurf->getCanvas()->drawImage(clearImg, 0, 0, SkSamplingOptions(SkFilterMode::kLinear), &bp);
-                blurImg = blurSurf->makeImageSnapshot();
-            }
-        }
-
-        if (auto rtEffect = getGlassRuntimeEffect(); rtEffect && clearImg && blurImg) {
-            // 在 1:1 物理像素空间执行 SkSL 玻璃着色器
-            SkRuntimeShaderBuilder builder(rtEffect);
-            builder.child("uClear") = clearImg->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kLinear));
-            builder.child("uBlur") = blurImg->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, SkSamplingOptions(SkFilterMode::kLinear));
-            builder.uniform("uRect") = SkV4{1.f * dpiScale, 1.f * dpiScale, (dipW - 2.f) * dpiScale, (dipH - 2.f) * dpiScale};
-            builder.uniform("uGeom") = SkV4{
-                shell.cornerRadius * dpiScale,
-                (isLiquid ? 14.f : 10.f) * dpiScale,
-                (isLiquid ? 5.2f : 1.5f) * dpiScale,
-                std::clamp(shell.glassParams.saturation, 1.05f, 1.32f),
-            };
-            // 绝不发绿发紫：中性深空冷蓝灰或纯白磨砂，仅在莫奈模式混入极克制 12% 莫奈色
-            float tr = shell.darkSurface ? 0.068f : 0.965f;
-            float tg = shell.darkSurface ? 0.076f : 0.970f;
-            float tb = shell.darkSurface ? 0.098f : 0.980f;
-            if (!isLiquid && shell.backdrop && shell.backdrop->valid()) {
-                const uint32_t mRgb = shell.darkSurface ? shell.monet.darkTintRgb : shell.monet.lightTintRgb;
-                const float mr = static_cast<float>((mRgb >> 16) & 0xFFu) / 255.f;
-                const float mg = static_cast<float>((mRgb >> 8) & 0xFFu) / 255.f;
-                const float mb = static_cast<float>(mRgb & 0xFFu) / 255.f;
-                tr = tr * 0.88f + mr * 0.12f;
-                tg = tg * 0.88f + mg * 0.12f;
-                tb = tb * 0.88f + mb * 0.12f;
-            }
-            const float centerVeil = shell.darkSurface
-                ? (isLiquid ? 0.62f : 0.70f)
-                : (isLiquid ? 0.68f : 0.76f);
-            const float edgeVeil = shell.darkSurface
-                ? (isLiquid ? 0.50f : 0.64f)
-                : (isLiquid ? 0.56f : 0.70f);
-            builder.uniform("uTint") = SkV4{tr, tg, tb, std::clamp(centerVeil * alpha + (1.f - alpha) * 0.18f, 0.22f, 0.92f)};
-            builder.uniform("uLighting") = SkV4{
-                std::clamp(edgeVeil * alpha, 0.18f, 0.88f),
-                isLiquid ? 1.0f : 0.62f,
-                shell.darkSurface ? 0.16f : 0.04f,
-                shell.darkSurface ? 0.20f : 0.36f,
-            };
-            if (auto shader = builder.makeShader()) {
-                canvas.save();
-                canvas.scale(1.f / dpiScale, 1.f / dpiScale);
-                SkPaint sp;
-                sp.setAntiAlias(true);
-                sp.setAlphaf(alpha);
-                sp.setShader(std::move(shader));
-                canvas.drawRect(SkRect::MakeWH(static_cast<float>(bgW), static_cast<float>(bgH)), sp);
-                canvas.restore();
-            }
-        }
-    } else {
+    {
         // 彩色动态卡 / 纯黑曜石 / 纯白极简
         SkPaint bgPaint;
         bgPaint.setAntiAlias(true);
@@ -503,8 +351,8 @@ void paintShell(SkCanvas& canvas, float dipW, float dipH, float dpiScale, const 
 
     canvas.restore();
 
-    // 外圈 1px 细腻玻璃发丝描边（非玻璃材质使用极克制苹果高光边）
-    if (!useGlass && shell.glassParams.borderEnabled) {
+    // 实色材质的 1px 发丝边
+    if (shell.glassParams.borderEnabled) {
         SkPaint rim;
         rim.setAntiAlias(true);
         rim.setStyle(SkPaint::kStroke_Style);
@@ -990,6 +838,24 @@ void drawRoundedRectPath(SkCanvas& canvas, float x, float y, float w, float h, f
     }
 }
 
+float measureLabel(std::string_view text, float size, int weight) {
+    return makeFont(size, weight, text, false).measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+}
+
+void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, uint32_t color, TextAlign align) {
+    if (text.empty()) return;
+    const SkFont font = makeFont(size, weight, text, false);
+    SkFontMetrics fm{};
+    font.getMetrics(&fm);
+    const float width = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+    const float left = align == TextAlign::Center ? x - width * 0.5f : align == TextAlign::Right ? x - width : x;
+    const float capHeight = fm.fCapHeight > 0.f ? fm.fCapHeight : size * 0.7f;
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(color);
+    canvas.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, left, centerY + capHeight * 0.5f, font, paint);
+}
+
 bool renderWidgetTreeToBgra(
     float dipW,
     float dipH,
@@ -1017,7 +883,7 @@ bool renderWidgetTreeToBgra(
     canvas.clear(SK_ColorTRANSPARENT);
     canvas.scale(sc, sc);
 
-    // 1) 绘制 SkSL 苹果级超椭圆与 5 档光学材质外壳
+    // 1) 绘制材质外壳
     paintShell(canvas, dipW, dipH, sc, shell);
 
     // 2) 使用 Yoga 精确计算全部 Flexbox 子树坐标

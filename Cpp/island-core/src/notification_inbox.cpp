@@ -6,9 +6,7 @@
 
 namespace island {
 
-namespace {
-
-bool writePlainTextToClipboard(View text, HWND owner) {
+bool writeVerificationCodeToOpenClipboard(View text) {
     if (text.empty()) return false;
     const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -21,13 +19,7 @@ bool writePlainTextToClipboard(View text, HWND owner) {
     std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
     dst[text.size()] = L'\0';
     GlobalUnlock(hMem);
-    if (!OpenClipboard(owner)) {
-        GlobalFree(hMem);
-        return false;
-    }
-    EmptyClipboard();
-    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
-        CloseClipboard();
+    if (!EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, hMem)) {
         GlobalFree(hMem);
         return false;
     }
@@ -47,11 +39,8 @@ bool writePlainTextToClipboard(View text, HWND owner) {
     };
     attachZeroDwordFormat(L"ExcludeClipboardContentFromMonitorProcessing");
     attachZeroDwordFormat(L"CanIncludeInClipboardHistory");
-    CloseClipboard();
     return true;
 }
-
-} // namespace
 
 unsigned NotificationInbox::clampMaxItems(double raw) {
     if (!std::isfinite(raw)) return kDefaultMaxItems;
@@ -229,7 +218,10 @@ Text NotificationInbox::invokeAction(View id, View actionId, HWND owner, bool al
     }
     if (actionId == L"copyCode") {
         require(!it->verificationCode.empty(), L"该通知不包含可复制的验证码");
-        require(writePlainTextToClipboard(it->verificationCode, owner), L"验证码复制失败");
+        require(OpenClipboard(owner) != FALSE, L"验证码复制失败");
+        const bool copied = writeVerificationCodeToOpenClipboard(it->verificationCode);
+        CloseClipboard();
+        require(copied, L"验证码复制失败");
         markRead(id, true);
         return L"验证码已复制";
     }
@@ -350,8 +342,14 @@ bool NotificationInbox::presentCard(Activity& card, bool enabled) const {
         const auto& item = entries[i];
         ExtensionBlock block;
         block.kind = L"text";
-        block.label = (item.read ? L"" : L"● ") + (item.appName.empty() ? item.title : item.appName);
-        block.text = item.body.empty() ? item.title : (item.title + L" · " + item.body);
+        const auto& source = item.appName.empty() ? item.title : item.appName;
+        block.label = (item.read ? L"" : L"● ") + source;
+        if (item.title != source) block.text = item.title;
+        if (!item.body.empty() && item.body != item.title && item.body != source) {
+            if (!block.text.empty()) block.text += L" · ";
+            block.text += item.body;
+        }
+        if (block.text.empty()) block.label.swap(block.text);
         card.blocks.push_back(std::move(block));
     }
     const auto& top = entries.front();

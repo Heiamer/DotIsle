@@ -26,8 +26,14 @@ func (a *App) mailDialog() {
 	m, p := &a.mail, &a.Palette
 	s := &p.Scheme
 	open := true
+	dismiss := func() {
+		if !m.working {
+			a.closeMailDialog()
+			a.requestRebuild()
+		}
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .42)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -43,7 +49,7 @@ func (a *App) mailDialog() {
 				title = "添加邮箱"
 			}
 			Label(title, 24, 22, 21, s.OnSurface, true, mailDialogWidth-110)
-			IconButton(p, "关闭邮箱", mailDialogWidth-67, 14, 44, 44, "close", false, !m.working, func() { open = false })
+			IconButton(p, "关闭邮箱", mailDialogWidth-67, 14, 44, 44, "close", false, !m.working, dismiss)
 			switch {
 			case m.unreadable:
 				Label("本机邮箱凭据不可读取，未改动原文件。", 24, 60, 12, s.OnSurfaceVariant, false, mailDialogWidth-48)

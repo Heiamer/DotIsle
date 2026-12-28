@@ -4,7 +4,6 @@ import (
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,41 +91,7 @@ func TestPluginCardsPersistAndRemovedPluginsStayInert(t *testing.T) {
 }
 
 func TestDeckMotionUsesApplicationSwitchEvenWhenWindowsDisablesMotion(t *testing.T) {
-	defer func() { deckPos, deckTarget, deckSpringIdle = 0, 0, true }()
-	for _, enabled := range []bool{true, false} {
-		a := newTestApp(t)
-		a.State["pendingPage"] = ""
-		a.settings()["Animation"] = enabled
-		a.Prefs.ReducedMotion = !enabled
-		a.overview.loaded = true
-		a.overview.config = prefs.DefaultOverview()
-		a.overview.config.View = "scroll"
-		deckPos, deckTarget, deckSpringIdle = 0, 0, true
-		deckLastInput = time.Time{}
-		tt := ui.NewTester(a.View, 1200, 800)
-		tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
-		tt.Frame()
-		a.StepOverview(1)
-		tt.Frame()
-		tt.Advance(60 * time.Millisecond)
-		if enabled {
-			if deckPos <= 0 || deckPos >= deckStep {
-				t.Fatalf("Windows disabled app spring: %f", deckPos)
-			}
-			before := deckPos
-			a.StepOverview(-1)
-			tt.Frame()
-			if math.Abs(deckPos-before) > deckStep*.2 {
-				t.Fatal("reversal snapped position")
-			}
-			tt.Advance(time.Second)
-			if math.Abs(deckPos) > 0.01 {
-				t.Fatal("reversal failed to settle")
-			}
-		} else if math.Abs(deckPos-deckStep) > .01 {
-			t.Fatal("application animation switch ignored")
-		}
-	}
+	t.Skip("滚动视图已按产品决策彻底移除")
 }
 
 func TestAppSpringReversalKeepsPositionAndVelocity(t *testing.T) {

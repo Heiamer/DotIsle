@@ -39,7 +39,7 @@ func TestShell60Captures(t *testing.T) {
 	cases := []captureCase{
 		{name: "B-overview-light", page: PageOverview60, width: WindowW60, height: WindowH60, want: []string{"今日用机时长", "今日待办", "专注计时", "正在播放"}},
 		{name: "B-overview-dark", page: PageOverview60, dark: true, width: WindowW60, height: WindowH60, want: []string{"今日用机时长", "今日待办"}},
-		{name: "B-overview-scroll", page: PageOverview60, width: WindowW60, height: WindowH60, setup: func(a *App) { a.homeView60 = 1 }, want: []string{"今日用机时长", "专注计时"}},
+		{name: "B-overview-narrow", page: PageOverview60, width: 680, height: WindowH60, want: []string{"今日用机时长", "专注计时"}},
 		{name: "B-overview-long-strings", page: PageOverview60, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.State["title"] = "在每一个平凡而又值得记住的漫长日子里听见自己的声音"
 			a.State["artist"] = "一位名字非常非常长的独立音乐人 · 来自远方的现场录音"
@@ -81,7 +81,7 @@ func TestShell60Captures(t *testing.T) {
 			a.State["timers"] = []any{}
 			focusUI.mode = 3
 		}, want: []string{"专注中", "工作流", "开始流程"}},
-		{name: "C-mail-light", page: PageMail60, width: WindowW60, height: WindowH60, want: []string{"邮箱验证", "邮箱验证码自动提取", "QQ 邮箱"}},
+		{name: "C-mail-light", page: PageMail60, width: WindowW60, height: WindowH60, want: []string{"智能邮箱", "QQ 邮箱", "桌面级收发工作台"}},
 		{name: "C-hydration-light", page: PageHydration60, width: WindowW60, height: WindowH60, want: []string{"喝水提醒", "今日饮水进度", "提醒节奏与杯量计划"}},
 		{name: "C-sedentary-light", page: PageSedentary60, width: WindowW60, height: WindowH60, want: []string{"久坐提醒", "久坐起身提醒", "连续工作计时阈值"}},
 		{name: "S-settings-general", page: PageSettings, width: WindowW60, height: WindowH60, setup: func(a *App) {

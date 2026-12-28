@@ -6,7 +6,6 @@ import (
 	"dotisle/settings/themes"
 
 	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 )
 
 type hubModuleSpec struct {
@@ -27,20 +26,35 @@ func hubExtension(id, group, name, icon, desc string, page int) hubModuleSpec {
 }
 
 func (a *App) hubModulesCatalog() []hubModuleSpec {
+	toggleOf := func(id string) (func(*App) bool, func(*App, bool)) {
+		return func(app *App) bool { return app.hubModuleEnabled(id) },
+			func(app *App, next bool) { app.setHubModuleEnabled(id, next) }
+	}
+	mediaOn, mediaToggle := toggleOf("media")
+	notifOn, notifToggle := toggleOf("notifications")
+	btOn, btToggle := toggleOf("bluetooth")
+	focusOn, focusToggle := toggleOf("focus")
+	shelfOn, shelfToggle := toggleOf("shelf")
+	pluginOn, pluginToggle := toggleOf("plugins")
 	return []hubModuleSpec{
-		{id: "media", group: "影音与系统", name: "音乐与歌词", icon: "music_note", desc: "选择播放器，调整歌词同步和卡片布局。", openAction: func(a *App) { a.openSettings(132) }},
-		{id: "notifications", group: "影音与系统", name: "通知与 IM 消息", icon: "volume_up", desc: "管理消息通道、免打扰和提示音。", openAction: func(a *App) { a.openSettings(2) }},
+		{id: "media", group: "影音与系统", name: "音乐与歌词", icon: "music_note", desc: "选择播放器，调整歌词同步和卡片布局。",
+			isEnabled: mediaOn, onToggle: mediaToggle, openAction: func(a *App) { a.navigate(PageIsland60) }},
+		{id: "notifications", group: "影音与系统", name: "通知与 IM 消息", icon: "volume_up", desc: "管理消息通道、免打扰和提示音。",
+			isEnabled: notifOn, onToggle: notifToggle, openAction: func(a *App) { a.navigate(PageNotifications) }},
 		{id: "bluetooth", group: "影音与系统", name: "蓝牙外设提醒", icon: "bluetooth", desc: "选择需要连接和低电量提醒的设备。",
-			isEnabled: func(a *App) bool { return a.islandBool("DeviceRemindersEnabled", true) }, onToggle: func(a *App, next bool) { a.pushNative("DeviceRemindersEnabled", next) }, openAction: func(a *App) { a.openSettings(5) }},
-		{id: "focus", group: "效率与桌面", name: "专注与待办", icon: "timer", desc: "使用番茄钟、倒计时、秒表和今日待办。", openAction: func(a *App) { a.navigate(PageFocus60) }},
-		{id: "shelf", group: "效率与桌面", name: "暂存架与剪贴板", icon: "widgets", desc: "管理文件暂存、剪贴板历史和收件箱。", openAction: func(a *App) { a.openSettings(tabShelfClipboardInbox) }},
+			isEnabled: btOn, onToggle: btToggle, openAction: func(a *App) { a.openSettings(5) }},
+		{id: "focus", group: "效率与桌面", name: "专注与待办", icon: "timer", desc: "使用番茄钟、倒计时、秒表和今日待办。",
+			isEnabled: focusOn, onToggle: focusToggle, openAction: func(a *App) { a.navigate(PageFocus60) }},
+		{id: "shelf", group: "效率与桌面", name: "暂存架与剪贴板", icon: "widgets", desc: "文件暂存拖放中转、剪贴板历史流与通知收件箱。",
+			isEnabled: shelfOn, onToggle: shelfToggle, openAction: func(a *App) { a.navigate(PageShelf60) }},
 		hubExtension("widgets", "效率与桌面", "桌面小组件", "folder", "添加桌面小组件，调整尺寸和样式。", PageWidgets),
 		hubExtension("quota", "连接与智能", "AI 额度与会话", "bolt", "查看服务余量，管理编程会话审批。", PageQuota60),
-		hubExtension("mail", "连接与智能", "智能邮箱与验证码", "mail", "查看未读邮件，管理账户和验证码提醒。", PageMail60),
+		hubExtension("mail", "连接与智能", "智能邮箱", "mail", "正文摘要上岛、30 封收件箱阅读、TLS SMTP 写信回复与验证码直达。", PageMail60),
 		hubExtension("calendar", "连接与智能", "日历同步", "calendar", "管理日历订阅、会议提醒和入会链接。", PageCalendar60),
 		hubExtension("hydration", "健康与生态", "喝水提醒", "water", "设置提醒间隔和杯量，记录今日饮水。", PageHydration60),
 		hubExtension("sedentary", "健康与生态", "久坐提醒", "stand", "设置连续用机多久后提醒起身。", PageSedentary60),
-		{id: "plugins", group: "健康与生态", name: "第三方插件与 API", icon: "puzzle", desc: "导入和管理插件，查看本地 API 卡片。", openAction: func(a *App) { a.openSettings(tabExtensions) }},
+		{id: "plugins", group: "健康与生态", name: "第三方插件与 API", icon: "puzzle", desc: "导入和管理插件，查看本地 API 卡片。",
+			isEnabled: pluginOn, onToggle: pluginToggle, openAction: func(a *App) { a.openSettings(tabExtensions) }},
 	}
 }
 
@@ -118,17 +132,11 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 	tone, status, detail := m.status(a, on)
 	card60(t, x, y, w, hubCardHeight, themes.RadiusCard60)
 
-	// 1:1 复刻数据源卡片秩序：左上 24px 图标 + 名称，右上细框状态药丸，中间简洁描述，底部 1px 横线 + 左开关/右细框按钮
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x+pad), s.Top(y+14), s.Width(28), s.Height(28), s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
-	icon60(m.icon, x+pad+6, y+20, 16, boolColor(on, t.blue, t.secondary))
-	heading60(m.name, x+pad+38, y+18, 14, t.text, w-2*pad-120).Style(s.Overflow(s.Clip))
-	badgeW := textWidth60(status, themes.TypeBadge60.Size) + themes.SpaceMD60*1.8
-	if badgeW < 42 {
-		badgeW = 42
-	}
-	Badge60(t, tone, status, x+w-pad-badgeW, y+16)
+	iconTile60(t, m.icon, x+pad, y+14, 34, boolColor(on, t.blue, t.muted))
+	heading60(m.name, x+pad+44, y+21, 14, t.text, w-2*pad-54-badgeWidth60(status)).Style(s.Overflow(s.Clip))
+	Badge60(t, tone, status, x+w-pad-badgeWidth60(status), y+20)
 
-	label60(detail, x+pad, y+54, 12, t.secondary, 400, w-2*pad).Style(s.Overflow(s.Clip))
+	label60(detail, x+pad, y+60, 12, t.secondary, 400, w-2*pad).Style(s.Overflow(s.Clip))
 	rule60(t, x+pad, y+96, w-2*pad)
 
 	if m.onToggle != nil {
@@ -139,15 +147,15 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 		}).Key("hub-switch-" + m.id).Label(m.name).Disabled(!available)
 		label60(boolText(on, "已启用", "已停用"), x+pad+44, y+110, 12, t.muted, 400, 72)
 	} else {
-		label60("核心内置模块", x+pad, y+110, 12, t.muted, 400, 110)
+		label60("始终可用", x+pad, y+110, 12, t.muted, 400, 110)
 	}
 
 	action := "配置"
 	if !on {
 		action = "启用"
 	}
-	canOpen := m.onToggle == nil || available
-	Button60(t, m.id, x+w-pad-76, y+105, 76, 28, action, "arrow_forward", ButtonKindSecondary, canOpen, func() {
+	canOpen := m.onToggle == nil || available || (m.id == "plugins" && on)
+	Button60(t, m.id, x+w-pad-76, y+105, 76, 30, action, "", ButtonKindSecondary, canOpen, func() {
 		if !on {
 			m.onToggle(a, true)
 			return
@@ -163,7 +171,7 @@ func (a *App) modulesHubPage(x, y, w float32) float32 {
 	const gap = themes.CardGap60
 	cursor := y + themes.SpaceMD60
 	if a.Connected {
-		label60("灵动岛是基座。启用需要的功能后，点「配置」调整设置。", x, cursor, themes.TypeBody60.Size, t.secondary, themes.TypeBody60.Weight, w)
+		label60("可自由开启或停用任意模块；启用的扩展会自动出现在左侧导航栏「扩展」分组下。", x, cursor, themes.TypeBody60.Size, t.secondary, themes.TypeBody60.Weight, w)
 		cursor += themes.TypeBody60.LineHeight + gap
 	} else {
 		cursor = StatusBanner60(&t, themes.ToneWarning, "", "请启动点屿主程序，连接后即可启停功能和导入插件。", "", x, cursor, w, "", nil) + gap

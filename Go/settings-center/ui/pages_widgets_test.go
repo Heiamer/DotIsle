@@ -43,8 +43,8 @@ func widgetEntryKinds(entries []widgetLibraryEntry) string {
 }
 
 func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
-	if len(widgetKindLabels) != 16 {
-		t.Fatalf("widgetKindLabels = %d, want 16", len(widgetKindLabels))
+	if len(widgetKindLabels) != 50 {
+		t.Fatalf("widgetKindLabels = %d, want 50", len(widgetKindLabels))
 	}
 	seen := map[string]string{}
 	for _, entry := range widgetKindLabels {
@@ -57,7 +57,7 @@ func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
 		}
 		seen[entry.kind] = category
 	}
-	want := map[string]int{"效率与日程": 6, "音乐与桌搭": 5, "硬件与性能": 5}
+	want := map[string]int{"效率与日程": 21, "音乐与桌搭": 13, "硬件与性能": 16}
 	app := newTestApp(t)
 	total := 0
 	for category, n := range want {
@@ -118,8 +118,8 @@ func TestWidgetLibraryDefaultsAndOpacityClamp(t *testing.T) {
 			t.Errorf("widgetMaterials[%d] = %q, want %q", i, widgetMaterials[i].key, wantKey)
 		}
 	}
-	if widgetMaterialLabel("") != "流光玻璃" || widgetMaterialLabel("unknown") != "流光玻璃" {
-		t.Error("empty/unknown material labels should fall back to 流光玻璃")
+	if widgetMaterialLabel("") != "晶透玻璃" || widgetMaterialLabel("unknown") != "晶透玻璃" {
+		t.Error("empty/unknown material labels should fall back to 晶透玻璃")
 	}
 	// 旧持久化值兼容：lumen -> liquidGlass，acrylic -> monetFrost，未知键回落 liquidGlass。
 	for _, tc := range []struct {
@@ -243,7 +243,7 @@ func TestWidgetLibrarySearchMatchesChineseNamesAndKindKeys(t *testing.T) {
 	if kind, ok := app.widgetLibrarySelectedKind(app.widgetLibraryEntries()); !ok || kind != "music" {
 		t.Errorf("selection after 音乐 = %q, %v; want music", kind, ok)
 	}
-	search("WEATHER", "weather") // kind key, case-insensitive
+	search("WEATHER", "weather,weatherForecast") // kind key, case-insensitive
 	search("相框", "photoFrame")
 	search("月相", "moonPhase")
 	search("黑胶", "vinylRecord")
@@ -266,8 +266,8 @@ func TestWidgetLibrarySearchRetainsCategoryFilter(t *testing.T) {
 		t.Errorf("天气 under 效率与日程 = %q, want weather", got)
 	}
 	app.widgetLibraryState().query = "   "
-	if got := len(app.widgetLibraryEntries()); got != 6 {
-		t.Errorf("blank query under 效率与日程 = %d entries, want 6", got)
+	if got := len(app.widgetLibraryEntries()); got != 21 {
+		t.Errorf("blank query under 效率与日程 = %d entries, want 21", got)
 	}
 }
 

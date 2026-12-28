@@ -136,19 +136,27 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 	fiveNext, fiveOK := quotaPercent(f.five)
 	weekNext, weekOK := quotaPercent(f.week)
 	Button(p, "保存额度阈值", x+248, y+104, 72, 36, "保存", "", true, available && fiveOK && weekOK && (five != fiveNext || week != weekNext), func() { send(enabled, fiveNext, weekNext, currency) })
-	Button(p, "刷新额度数据", x+w-94, y+104, 72, 36, "刷新", "", false, available && enabled && state["pending"] != true, func() { a.command("aiQuotaRefresh", nil) })
+	Button(p, "刷新额度数据", x+w-94, y+104, 72, 36, "刷新", "", true, available && enabled && state["pending"] != true, func() { a.command("aiQuotaRefresh", nil) })
+	t := theme60(p)
+	choice := func(label string, x, y, w float32, text string, on bool, pick func()) {
+		kind := ButtonKindInset
+		if on {
+			kind = ButtonKindChipOn
+		}
+		Button60(&t, label, x, y, w, 34, text, "", kind, available, pick).Label(label).AccessSelected(on)
+	}
 	Label("中转站低余额提醒", x+22, y+161, 13, s.OnSurface, true, 172)
-	Button(p, "美元余额提醒", x+22, y+184, 98, 34, "美元 < US$1", "", currency != "USD", available, func() {
+	choice("美元余额提醒", x+22, y+184, 98, "美元 < US$1", currency == "USD", func() {
 		if currency != "USD" {
 			send(enabled, five, week, "USD")
 		}
 	})
-	Button(p, "人民币余额提醒", x+129, y+184, 98, 34, "人民币 < ¥1", "", currency != "CNY", available, func() {
+	choice("人民币余额提醒", x+129, y+184, 98, "人民币 < ¥1", currency == "CNY", func() {
 		if currency != "CNY" {
 			send(enabled, five, week, "CNY")
 		}
 	})
-	Button(p, "积分余额提醒", x+236, y+184, 98, 34, "积分 < 1", "", currency != "POINTS", available, func() {
+	choice("积分余额提醒", x+236, y+184, 98, "积分 < 1", currency == "POINTS", func() {
 		if currency != "POINTS" {
 			send(enabled, five, week, "POINTS")
 		}
@@ -162,7 +170,7 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 		left := x + 22 + float32(i%2)*(cell+gap)
 		top := y + 267 + 41*float32(i/2)
 		key := option.key
-		Button(p, option.title, left, top, cell, 34, option.title+pluginChoice(on, " · 开", " · 关"), "", on, available, func() {
+		choice(option.title, left, top, cell, option.title+pluginChoice(on, " · 开", " · 关"), on, func() {
 			send(enabled, five, week, currency, key)
 		})
 	}
@@ -198,7 +206,7 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 			IconButton(p, "下一组额度", x+w-50, y+396, 28, 28, "arrow_forward", false, at+3 < len(metrics), func() { f.metric = at + 3 })
 		}
 	}
-	Button(p, "将 AI 额度卡添加到概览", x+22, y+406, 132, 32, "添加到概览", "add", false, true, a.addQuotaOverviewCard)
+	Button(p, "将 AI 额度卡添加到概览", x+22, y+406, 132, 32, "添加到概览", "add", true, true, a.addQuotaOverviewCard)
 	return y - offset + height + 12
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "yoga_skia_ui.h"
+#include "async_asset_cache.h"
 
 #include <windows.h>
 
@@ -9,6 +10,8 @@
 #include <vector>
 
 namespace island::skia_widgets {
+
+inline constexpr int kMissing = -1000;
 
 struct TodoEntry {
     std::string id;
@@ -21,7 +24,6 @@ struct QuotaEntry {
     std::string name;
     std::string detail;
     float remainingPct = 0.f; // 0..100
-    uint32_t colorRgb = 0x0A84FFu;
 };
 
 struct DeviceBatteryEntry {
@@ -30,14 +32,37 @@ struct DeviceBatteryEntry {
     bool charging = false;
 };
 
-struct QuickToggleEntry {
+struct HourlyForecast {
     std::string label;
-    std::string iconKind; // "mute", "theme", "pin", "focus"
-    bool active = false;
-    uint32_t accentRgb = 0x0A84FFu;
+    int temp = 0;
+    int code = 0;
+    bool day = true;
 };
 
-/// 跨界纯 C++ 小组件快照数据（从 desktop_bridge.cpp 提取，彻底与 WinRT/D2D 解耦）
+struct DailyForecast {
+    std::string label;
+    int low = 0;
+    int high = 0;
+    int code = 0;
+};
+
+struct StorageDiskEntry {
+    std::string drive;
+    float usedGb = 0.f;
+    float totalGb = 0.f;
+    float usedPct = 0.f;
+};
+
+struct WorldCityEntry {
+    std::string name;
+    int hour = 0;
+    int minute = 0;
+    int diffHours = 0;
+    bool isDay = true;
+    bool valid = true;
+};
+
+/// 小组件渲染所需的数据快照，不依赖 WinRT 与 D2D（全量 50 款 Skia+Yoga 通用）
 struct WidgetSnapshot {
     std::wstring kind;
     std::wstring size;
@@ -48,51 +73,96 @@ struct WidgetSnapshot {
     desktop_glass::MonetPalette monet{};
     const desktop_glass::BgraImage* backdrop = nullptr;
     SYSTEMTIME now{};
+    std::string widgetTitle;
 
-    // 待办
+    // 待办与效率统计
     std::vector<TodoEntry> todos;
     int todosDoneCount = 0;
+    int todosTotalCount = 0;
 
-    // 专注计时
+    // 时钟表盘与世界时钟
+    std::string clockFace = "classic";
+    std::vector<WorldCityEntry> worldCities;
+
+    // 专注计时与统计
+    bool focusActive = false;
     bool focusRunning = false;
-    int focusRemainingSec = 25 * 60;
-    int focusTotalSec = 25 * 60;
-    std::string focusPhase = "25 分钟专注 · 5 分钟休息";
+    float focusProgress = 0.f;
+    int focusMinutes = 25;
+    std::string focusClock;
+    std::string focusPhase;
+    int focusTodayMinutes = -1;
+    int screenTimeTodayMinutes = -1;
+    int focusGoalMinutes = 60;
 
-    // 天气
-    std::string weatherCity = "北京";
-    int weatherTemp = 22;
-    int weatherHigh = 26;
-    int weatherLow = 15;
-    int weatherFeels = 21;
-    int weatherHumidity = 48;
+    // 饮水打卡与每日习惯
+    int hydrationDrankMl = -1;
+    int hydrationGoalMl = 2000;
+    int habitCount = 0;
+    int habitGoal = 1;
+    std::string habitTitle;
+
+    // 白噪音
+    bool whiteNoisePlaying = false;
+    std::string whiteNoiseTitle;
+
+    // 便签 / 纪念日 / 倒计时 / 日程
+    std::string noteTitle;
+    std::string noteText;
+    std::string eventTitle;
+    std::string eventDate;
+    std::string eventLeftText;
+    int eventDaysDelta = 0;
+    bool hasEventDate = false;
+
+    // 天气；数值缺失时 hasWeather 为 false，湿度与体感缺失为 -1000
+    bool hasWeather = false;
+    std::string weatherCity;
+    int weatherTemp = 0;
+    bool hasWeatherRange = false;
+    int weatherHigh = 0;
+    int weatherLow = 0;
+    int weatherFeels = kMissing;
+    int weatherHumidity = kMissing;
     int weatherCode = 0;
     bool weatherIsDay = true;
-    std::string weatherDesc = "晴朗";
+    std::vector<HourlyForecast> weatherHourly;
+    std::vector<DailyForecast> weatherDaily;
 
-    // 音乐 & 黑胶
+    // 音乐与黑胶
     bool hasMusic = false;
     bool musicPlaying = false;
     std::string musicTitle;
     std::string musicArtist;
-    std::string musicLyric;
-    float musicProgress = 0.38f;
+    double musicPosition = 0.0;
+    double musicDuration = 0.0;
     const desktop_glass::BgraImage* albumArt = nullptr;
 
     // 桌面相框
-    const desktop_glass::BgraImage* photoImage = nullptr;
+    const async_cache::DecodedBgraImage* photoImage = nullptr;
     std::string photoCaption;
 
     // 杂志日签
     std::string quoteText;
     std::string quoteAuthor;
 
-    // 系统状态
-    float cpuPct = 24.f;
-    float memPct = 52.f;
-    float gpuPct = 18.f;
-    float diskPct = 61.f;
+    // 系统状态，-1 表示暂无读数
+    float cpuPct = -1.f;
+    float memPct = -1.f;
+    float gpuPct = -1.f;
+    float diskPct = -1.f;
+    float cpuTempC = -1.f;
+    float gpuTempC = -1.f;
+    float diskReadKbps = -1.f;
+    float diskWriteKbps = -1.f;
+    float netPingMs = -1.f;
+    uint64_t uptimeSec = 0;
     std::vector<float> cpuHistory;
+
+    // 本机电量与存储空间
+    int hostBatteryPct = -1;
+    bool hostBatteryCharging = false;
+    std::vector<StorageDiskEntry> storageDisks;
 
     // AI 额度
     std::vector<QuotaEntry> quotas;
@@ -100,20 +170,30 @@ struct WidgetSnapshot {
     // 无线设备电量
     std::vector<DeviceBatteryEntry> devices;
 
-    // 实时网速（KB/s）
-    float netDownKbps = 0.f;
-    float netUpKbps = 0.f;
+    // 实时网速（KiB/s），-1 表示暂无读数
+    float netDownKbps = -1.f;
+    float netUpKbps = -1.f;
     std::vector<float> netDownHistory;
     std::vector<float> netUpHistory;
 
-    // 极简微件开关
-    std::vector<QuickToggleEntry> toggles;
+    // 剪贴板 / 文件暂存 / 应用文件夹 / 快捷启动 / 音量亮度 / 快捷开关
+    std::vector<std::string> clipboardItems;
+    std::string clipboardKind;
+    int shelfFileCount = 0;
+    std::vector<std::string> appFolderItems;
+    int appFolderGridSide = 2;
+    std::string launcherTarget;
+    std::string dropzoneFolder;
+    int systemVolumePct = -1;
+    bool systemMuted = false;
+    int systemBrightnessPct = -1;
+    std::string toggleKind = "wifi";
 };
 
-/// 判断该 kind 是否由全新的 Skia + Yoga 声明式引擎渲染（全部 16 款全明星精品小组件）
+/// 该组件种类是否由 Skia + Yoga 渲染器负责
 bool isSkiaWidgetKind(std::wstring_view kind) noexcept;
 
-/// 使用 Skia + SkSL + Yoga Flexbox 渲染指定小组件至预乘 BGRA 缓冲
+/// 渲染小组件到预乘 BGRA 缓冲；成功返回 true，同时返回以 DIP 计数的点击命中盒
 bool renderSkiaWidget(
     float dipW,
     float dipH,
