@@ -563,4 +563,134 @@ inline PhysicalRegionRect computeSideDockRegionPx(
     return r;
 }
 
+// -----------------------------------------------------------------------------
+// v6.0.0 批次 1：WUC/副屏/底部提示模式解耦、硬件设备重建状态机与冷启动预览圆角守卫
+// -----------------------------------------------------------------------------
+
+enum class RendererSurfaceMode : uint8_t {
+    PrimaryIsland,      // 主岛 / 常规灵动岛（优先尝试 WUC HostBackdrop，完整几何，零底部偏移）
+    SecondaryIsland,    // 副屏灵动岛（共享设备但保留完整几何与零底部偏移，绝不误入底部提示精简模式）
+    BottomHintCompact,  // 底部系统状态提示精简模式（共享设备、经典 DComp、-104/-2 偏移、跳过完整岛屿几何）
+};
+
+enum class CompositionSource : uint8_t {
+    SharedResources,    // 复用 anchor->resources->composition（仅当主岛未走 WUC 且持有经典 DComp 时）
+    SharedDevice,       // 复用 anchor->retainedDevice->composition（主岛走 WUC 时安全兜底）
+    OwnRetainedDevice,  // 复用当前实例自己的 retainedDevice->composition
+    CreateFromDxgi,     // 以上均不可用时直接基于当前 DXGI 设备创建 IDCompositionDevice
+};
+
+struct SurfaceSetupPlan {
+    bool attemptWuc = false;
+    bool applyBottomHintOffset = false;
+    bool compactBottomHintMode = false;
+    bool createFullIslandGeometries = true;
+
+    float offsetX(float scale) const noexcept {
+        return applyBottomHintOffset ? -std::round(104.f * scale) : 0.f;
+    }
+
+    float offsetY(float scale) const noexcept {
+        return applyBottomHintOffset ? -std::round(2.f * scale) : 0.f;
+    }
+};
+
+inline SurfaceSetupPlan resolveSurfaceSetupPlan(
+    RendererSurfaceMode mode,
+    bool hasWindow,
+    bool layoutPreview,
+    bool hasAnchor) noexcept {
+    SurfaceSetupPlan plan{};
+    plan.attemptWuc = hasWindow && !layoutPreview && !hasAnchor && (mode == RendererSurfaceMode::PrimaryIsland);
+    plan.applyBottomHintOffset = hasWindow && (mode == RendererSurfaceMode::BottomHintCompact);
+    plan.compactBottomHintMode = hasWindow && (mode == RendererSurfaceMode::BottomHintCompact);
+    plan.createFullIslandGeometries = !plan.compactBottomHintMode;
+    return plan;
+}
+
+constexpr CompositionSource resolveCompositionSource(
+    bool sharedResourcesHasComposition,
+    bool sharedDeviceHasComposition,
+    bool ownRetainedHasComposition) noexcept {
+    if (sharedResourcesHasComposition) return CompositionSource::SharedResources;
+    if (sharedDeviceHasComposition) return CompositionSource::SharedDevice;
+    if (ownRetainedHasComposition) return CompositionSource::OwnRetainedDevice;
+    return CompositionSource::CreateFromDxgi;
+}
+
+// ResumeRenderer 三阶段恢复状态机（纯 C++23）：
+// 1) 若复用已有硬件设备失败，先销毁陈旧设备并尝试新建全新硬件设备，避免因一次性设备丢失永久锁死 WARP；
+// 2) 仅当全新硬件设备也构建失败且当前并非 WARP 时，再降级到 WARP 软渲染设备；
+// 3) 非拥有设备（共享锚点）或已是 WARP 设备时，不越权替换设备，直接向上抛错交由退避器处理。
+enum class ResumeOutcome : uint8_t {
+    ReusedDeviceSucceeded,
+    FreshHardwareSucceeded,
+    RebuiltHardwareSucceeded,
+    WarpFallbackSucceeded,
+};
+
+template <
+    class HasDeviceFn,
+    class IsWarpFn,
+    class CreateHardwareDeviceFn,
+    class CreateWarpDeviceFn,
+    class ResetResourcesFn,
+    class BuildFn>
+inline ResumeOutcome resumeWithHardwareRebuildAndWarpFallback(
+    bool ownsDevice,
+    HasDeviceFn&& hasDevice,
+    IsWarpFn&& isWarp,
+    CreateHardwareDeviceFn&& createHardwareDevice,
+    CreateWarpDeviceFn&& createWarpDevice,
+    ResetResourcesFn&& resetResources,
+    BuildFn&& buildWithCurrentDevice) {
+    if (!ownsDevice) {
+        buildWithCurrentDevice();
+        return ResumeOutcome::ReusedDeviceSucceeded;
+    }
+
+    const bool hadExistingDevice = hasDevice();
+    const bool reusedHardwareDevice = hadExistingDevice && !isWarp();
+    if (!hadExistingDevice) {
+        createHardwareDevice();
+    }
+
+    try {
+        buildWithCurrentDevice();
+        return hadExistingDevice ? ResumeOutcome::ReusedDeviceSucceeded : ResumeOutcome::FreshHardwareSucceeded;
+    } catch (...) {
+        if (reusedHardwareDevice) {
+            resetResources();
+            try {
+                createHardwareDevice();
+                buildWithCurrentDevice();
+                return isWarp() ? ResumeOutcome::WarpFallbackSucceeded : ResumeOutcome::RebuiltHardwareSucceeded;
+            } catch (...) {
+                if (!hasDevice() || isWarp()) {
+                    throw;
+                }
+            }
+        } else if (!hasDevice() || isWarp()) {
+            throw;
+        }
+
+        resetResources();
+        createWarpDevice();
+        buildWithCurrentDevice();
+        return ResumeOutcome::WarpFallbackSucceeded;
+    }
+}
+
+// 动效预览冷启动胶囊圆角解析：当 sample.activity 为空时安全回退到 21.f，杜绝空指针解引用。
+inline float resolveMotionPreviewRadius(
+    int mode,
+    float requestRadius,
+    std::optional<float> activityCapsuleRadius) noexcept {
+    if (mode == 2) return requestRadius;
+    if (activityCapsuleRadius.has_value() && std::isfinite(*activityCapsuleRadius) && *activityCapsuleRadius > 0.f) {
+        return std::min(21.f, *activityCapsuleRadius);
+    }
+    return 21.f;
+}
+
 } // namespace island::render_lifecycle

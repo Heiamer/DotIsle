@@ -623,11 +623,23 @@ void SecondaryHostManager::sync(
                 }
                 slot->dpi = targetDpi;
                 slot->lastTopmost = card.topmost;
-                slot->renderer.ResumeRenderer(slot->window, targetDpi, anchorRenderer);
+                slot->renderer.ResumeRenderer(
+                    slot->window,
+                    targetDpi,
+                    anchorRenderer,
+                    canvasWidth,
+                    canvasHeight,
+                    Renderer::SurfaceMode::SecondaryIsland);
                 slot->lastBounds = plan.bounds;
             } else {
                 if (!slot->renderer.active()) {
-                    slot->renderer.ResumeRenderer(slot->window, targetDpi, anchorRenderer);
+                    slot->renderer.ResumeRenderer(
+                        slot->window,
+                        targetDpi,
+                        anchorRenderer,
+                        canvasWidth,
+                        canvasHeight,
+                        Renderer::SurfaceMode::SecondaryIsland);
                 }
                 if (slot->lastBounds != plan.bounds || slot->lastTopmost != card.topmost) {
                     SetWindowPos(

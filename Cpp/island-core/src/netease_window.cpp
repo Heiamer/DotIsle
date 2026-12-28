@@ -1,5 +1,6 @@
 #include "netease_window.h"
 #include "media_polling.h"
+#include "stability_guards.h"
 #include <objbase.h>
 #include <ole2.h>
 #include <uiautomation.h>
@@ -494,10 +495,21 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
     }
 
     const double scale = static_cast<double>(dpi) / 96.0;
-    const double left = std::clamp(track->left, 0.0, static_cast<double>(rect.right - 2));
-    const double right = std::clamp(track->right, left + 2.0, static_cast<double>(rect.right - 1));
-    const int y = std::clamp<int>(static_cast<int>(std::lround(track->y)), 1, static_cast<int>(rect.bottom - 2));
-    const int x = std::clamp<int>(static_cast<int>(std::lround(left + fraction * (right - left))), 1, static_cast<int>(rect.right - 2));
+    const auto slider = stability_guards::clampNeteaseSliderCoords(
+        track->left,
+        track->right,
+        track->y,
+        fraction,
+        static_cast<int>(rect.right),
+        static_cast<int>(rect.bottom));
+    if (!slider.valid) {
+        if (errorOut) *errorOut = "renderer size too small for slider";
+        return false;
+    }
+    const double left = slider.left;
+    const double right = slider.right;
+    const int y = slider.y;
+    const int x = slider.x;
 
     // 避开进度条圆角边缘：在条内缩进 16 DIP 处按下并拖至目标 x
     const int safeLeft = static_cast<int>(std::ceil(left + 16.0 * scale));

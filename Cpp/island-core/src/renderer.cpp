@@ -1151,7 +1151,15 @@ struct Renderer::Resources {
         } catch (...) {}
     }
 
-    void setup(HWND window, UINT dpi,const Renderer* anchor,bool layoutPreview,float widthDp,float heightDp, Device* retained) {
+    void setup(
+        HWND window,
+        UINT dpi,
+        const Renderer* anchor,
+        bool layoutPreview,
+        float widthDp,
+        float heightDp,
+        Device* retained,
+        render_lifecycle::RendererSurfaceMode surfaceMode = render_lifecycle::RendererSurfaceMode::PrimaryIsland) {
         hostWindow = window;
         if (window) appIconAsyncService().registerWindow(window);
         surfaceW = widthDp;
@@ -1159,6 +1167,8 @@ struct Renderer::Resources {
         const float resolution = static_cast<float>(dpi);
         scale = resolution / 96;
         auto shared = anchor ? anchor->resources.get() : nullptr;
+        const auto surfacePlan = render_lifecycle::resolveSurfaceSetupPlan(
+            surfaceMode, window != nullptr, layoutPreview, anchor != nullptr);
         if (shared) gpu = shared->gpu;
         else gpu = retained->gpu;
         ComPtr<IDXGIDevice1> dxgi;
@@ -1196,7 +1206,7 @@ struct Renderer::Resources {
             // 优先使用 Windows.UI.Composition + HostBackdropBrush 实现真正 DWM 硬件实时背后高斯模糊；
             // 若当前系统不支持或初始化失败，严格关闭并释放已绑定的 DesktopWindowTarget 与 Compositor 后再无缝回退到经典 IDCompositionDevice。
             useWucHostBackdrop = false;
-            if (!anchor) {
+            if (surfacePlan.attemptWuc) {
                 try {
                     // Win11 Build 22000+ 先关闭整窗系统背板防止干扰，再显式开启 DWMWA_USE_HOSTBACKDROPBRUSH (17)
                     // 并延展 DWM 客户区玻璃边界，确保 CreateHostBackdropBrush() 按矢量几何抗锯齿精准采样背后窗口
@@ -1281,15 +1291,33 @@ struct Renderer::Resources {
                 }
             }
             if (!useWucHostBackdrop) {
-                composition = shared ? shared->composition : retained->composition;
+                const auto compSource = render_lifecycle::resolveCompositionSource(
+                    shared && shared->composition,
+                    anchor && anchor->retainedDevice && anchor->retainedDevice->composition,
+                    retained && retained->composition);
+                switch (compSource) {
+                case render_lifecycle::CompositionSource::SharedResources:
+                    composition = shared->composition;
+                    break;
+                case render_lifecycle::CompositionSource::SharedDevice:
+                    composition = anchor->retainedDevice->composition;
+                    break;
+                case render_lifecycle::CompositionSource::OwnRetainedDevice:
+                    composition = retained->composition;
+                    break;
+                case render_lifecycle::CompositionSource::CreateFromDxgi:
+                    check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition)));
+                    break;
+                }
+                if (!composition) check(E_POINTER);
                 check(composition->CreateTargetForHwnd(window, TRUE, &target));
                 check(composition->CreateVisual(&visual));
                 check(composition->CreateEffectGroup(&visualEffect));
                 check(visual->SetEffect(visualEffect.Get()));
                 check(visual->SetContent(chain.Get()));
-                if (anchor) {
-                    check(visual->SetOffsetX(-std::round(104*scale)));
-                    check(visual->SetOffsetY(-std::round(2*scale)));
+                if (surfacePlan.applyBottomHintOffset) {
+                    check(visual->SetOffsetX(surfacePlan.offsetX(scale)));
+                    check(visual->SetOffsetY(surfacePlan.offsetY(scale)));
                 }
                 check(target->SetRoot(visual.Get()));
                 check(composition->Commit());
@@ -1320,10 +1348,10 @@ struct Renderer::Resources {
         createBackdrop();
         dc->SetTarget(buffer.Get());
         createCrystal(factory.Get(), dc.Get(), &crystal);
-        crystal->SetInput(0, backdrop.Get());
+        if (crystal) crystal->SetInput(0, backdrop.Get());
         createIslandLiquidGlass(factory.Get(), dc.Get(), &liquidGlass);
         check(dc->CreateSolidColorBrush(ColorF(ColorF::White), &ink));
-        if (anchor && window) {
+        if (surfacePlan.compactBottomHintMode) {
             dc->SetTarget(backdrop.Get());
             dc->BeginDraw();
             dc->Clear(ColorF(0x303030));
@@ -1373,6 +1401,8 @@ struct Renderer::Resources {
                 if (wucTarget) wucTarget.Close();
             },
             [this]() {
+                frostBrush = nullptr;
+                smokedBrush = nullptr;
                 wucBackdropGeom = nullptr;
                 wucSatelliteBackdropGeom = nullptr;
                 wucBackdropVisual = nullptr;
@@ -1401,6 +1431,8 @@ struct Renderer::Resources {
                 if (wucTarget) wucTarget.Close();
             },
             [this]() {
+                frostBrush = nullptr;
+                smokedBrush = nullptr;
                 wucBackdropGeom = nullptr;
                 wucSatelliteBackdropGeom = nullptr;
                 wucBackdropVisual = nullptr;
@@ -6759,12 +6791,14 @@ struct Renderer::Resources {
 Renderer::Renderer() = default;
 Renderer::~Renderer() = default;
 void Renderer::SuspendRenderer() {
+    releaseMotionPreview();
     if (!resources) return;
     resources.reset();
     paused = false;
     if (retainedDevice) retainedDevice->trim();
 }
 void Renderer::PauseRenderer() {
+    releaseMotionPreview();
     if (!resources || paused) return;
     paused = true;
     resources->snapshot.reset();
@@ -6801,7 +6835,7 @@ void Renderer::PauseRenderer() {
     resources->wallpaperRaw.Reset();
     resources->wallpaperBlurred.Reset();
     resources->wallpaperInit = false;
-    resources->crystal->SetInput(0,nullptr);
+    if (resources->crystal) resources->crystal->SetInput(0, nullptr);
     resources->backdrop.Reset();
     resources->coverBrush.Reset();
     resources->cover.Reset();
@@ -6850,29 +6884,46 @@ void Renderer::shutdownThreadDispatcherQueue() noexcept {
         controller = nullptr;
     } catch (...) {}
 }
-void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float surfaceWidth,float surfaceHeight) {
+void Renderer::ResumeRenderer(
+    HWND window,
+    UINT dpi,
+    const Renderer* anchor,
+    float surfaceWidth,
+    float surfaceHeight,
+    SurfaceMode mode) {
     // 在为同一 HWND 创建新 Composition Target 之前先销毁旧 Resources，防止重复目标（duplicate target）冲突
     resources.reset();
     paused = false;
+    const auto lifecycleMode = [&]() noexcept {
+        switch (mode) {
+        case SurfaceMode::SecondaryIsland:
+            return render_lifecycle::RendererSurfaceMode::SecondaryIsland;
+        case SurfaceMode::BottomHintCompact:
+            return render_lifecycle::RendererSurfaceMode::BottomHintCompact;
+        case SurfaceMode::PrimaryIsland:
+        default:
+            return render_lifecycle::RendererSurfaceMode::PrimaryIsland;
+        }
+    }();
     const bool ownsDevice = (!anchor || !anchor->resources);
-    if (ownsDevice && !retainedDevice) retainedDevice = std::make_unique<Device>();
     auto buildWithCurrentDevice = [&]() {
         auto next = std::make_unique<Resources>();
-        next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
+        next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get(), lifecycleMode);
         resources = std::move(next);
     };
-    try {
-        buildWithCurrentDevice();
-    } catch (...) {
-        if (!ownsDevice || !retainedDevice || retainedDevice->warp) {
-            throw;
-        }
-        std::fprintf(stderr, "[DotIsle] Hardware renderer setup failed, falling back to WARP software device\n");
-        std::fflush(stderr);
-        resources.reset();
-        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
-        buildWithCurrentDevice();
-    }
+    const auto outcome = render_lifecycle::resumeWithHardwareRebuildAndWarpFallback(
+        ownsDevice,
+        [&]() noexcept { return retainedDevice != nullptr; },
+        [&]() noexcept { return retainedDevice && retainedDevice->warp; },
+        [&]() { retainedDevice = std::make_unique<Device>(/*forceWarp=*/false); },
+        [&]() {
+            std::fprintf(stderr, "[DotIsle] Hardware renderer setup failed, falling back to WARP software device\n");
+            std::fflush(stderr);
+            retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
+        },
+        [&]() noexcept { resources.reset(); },
+        buildWithCurrentDevice);
+    (void)outcome;
 }
 void Renderer::ResumeRendererWarp(HWND window, UINT dpi, float surfaceWidth, float surfaceHeight) {
     resources.reset();

@@ -114,7 +114,13 @@ struct BottomHint {
                 L"STATIC",L"点屿 · 系统状态",WS_POPUP,left,upper,width,height,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
             if (!window) return;
             resolution = dpi;
-            renderer.ResumeRenderer(window,dpi,&mainRenderer);
+            renderer.ResumeRenderer(
+                window,
+                dpi,
+                &mainRenderer,
+                canvasWidth,
+                canvasHeight,
+                Renderer::SurfaceMode::BottomHintCompact);
         }
         Frame hint;
         hint.bottom = true;
@@ -600,7 +606,10 @@ struct Host {
                 if (request->motionStage) {
                     if (!request->follow || (sample.live && !sample.live->key.empty())) {
                         sample.age = request->follow ? frame.age : request->seconds;
-                        sample.radius = request->mode == 2 ? request->radius : std::min(21.f, sample.activity->capsuleRadius);
+                        sample.radius = render_lifecycle::resolveMotionPreviewRadius(
+                            request->mode,
+                            request->radius,
+                            sample.activity ? std::optional<float>(sample.activity->capsuleRadius) : std::nullopt);
                         png = renderer.motionPreview(sample, !request->follow);
                         request->width = sample.width;
                         request->height = sample.height;

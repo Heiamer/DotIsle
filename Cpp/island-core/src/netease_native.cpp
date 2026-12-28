@@ -1,5 +1,6 @@
 #include "netease_native.h"
 #include "handles.h"
+#include "stability_guards.h"
 #include <tlhelp32.h>
 #include <algorithm>
 #include <bit>
@@ -684,28 +685,26 @@ struct Image {
 
     static std::optional<Image> parse(std::vector<uint8_t> data) {
         std::span<const uint8_t> f(data);
-        if (f.size() < 0x40 || f[0] != 'M' || f[1] != 'Z') return std::nullopt;
         uint32_t pe = 0;
-        if (!readU32(f, 0x3c, pe)) return std::nullopt;
-        if (pe > f.size() || f.size() - pe < 26) return std::nullopt;
-        if (f[pe] != 'P' || f[pe + 1] != 'E' || f[pe + 2] != 0 || f[pe + 3] != 0) return std::nullopt;
+        if (!stability_guards::validatePeHeaderOffset(f, pe)) return std::nullopt;
+        const size_t peOff = static_cast<size_t>(pe);
         uint16_t machine = 0, magic = 0, count = 0, optional = 0;
-        if (!readU16(f, pe + 4, machine) || !readU16(f, pe + 6, count) ||
-            !readU16(f, pe + 20, optional) || !readU16(f, pe + 24, magic)) return std::nullopt;
+        if (!readU16(f, peOff + 4, machine) || !readU16(f, peOff + 6, count) ||
+            !readU16(f, peOff + 20, optional) || !readU16(f, peOff + 24, magic)) return std::nullopt;
         uint32_t bits = 0, minimum = 0;
         if (machine == 0x8664 && magic == 0x20b) { bits = 64; minimum = 240; }
         else if (machine == 0x14c && magic == 0x10b) { bits = 32; minimum = 224; }
         else return std::nullopt;
         if (count == 0 || count > 96 || optional < minimum) return std::nullopt;
         uint32_t imgSize = 0, ts = 0;
-        if (!readU32(f, pe + 8, ts) || !readU32(f, pe + 24 + 56, imgSize)) return std::nullopt;
+        if (!readU32(f, peOff + 8, ts) || !readU32(f, peOff + 24 + 56, imgSize)) return std::nullopt;
         if (imgSize < 4096 || imgSize > 256u * 1024u * 1024u) return std::nullopt;
         uint64_t base = 0;
         if (bits == 64) {
-            if (!readU64(f, pe + 24 + 24, base)) return std::nullopt;
+            if (!readU64(f, peOff + 24 + 24, base)) return std::nullopt;
         } else {
             uint32_t b32 = 0;
-            if (!readU32(f, pe + 24 + 28, b32)) return std::nullopt;
+            if (!readU32(f, peOff + 24 + 28, b32)) return std::nullopt;
             base = b32;
         }
         Image img;
@@ -714,7 +713,7 @@ struct Image {
         img.size = imgSize;
         img.timestamp = ts;
         for (uint16_t i = 0; i < count; ++i) {
-            size_t off = static_cast<size_t>(pe) + 24 + optional + static_cast<size_t>(i) * 40;
+            size_t off = peOff + 24 + static_cast<size_t>(optional) + static_cast<size_t>(i) * 40;
             uint32_t vs = 0, rv = 0, rs = 0, rw = 0, fl = 0;
             if (!readU32(f, off + 8, vs) || !readU32(f, off + 12, rv) ||
                 !readU32(f, off + 16, rs) || !readU32(f, off + 20, rw) ||
@@ -729,8 +728,8 @@ struct Image {
         img.file = std::move(data);
         if (bits == 64) {
             uint32_t table = 0, tsize = 0;
-            if (!readU32(img.file, pe + 24 + 112 + 3 * 8, table) ||
-                !readU32(img.file, pe + 24 + 116 + 3 * 8, tsize)) return std::nullopt;
+            if (!readU32(img.file, peOff + 24 + 112 + 3 * 8, table) ||
+                !readU32(img.file, peOff + 24 + 116 + 3 * 8, tsize)) return std::nullopt;
             if (tsize > 8u * 1024u * 1024u || (tsize % 12) != 0) return std::nullopt;
             if (tsize > 0) {
                 auto slice = img.at(table, tsize);
@@ -864,16 +863,22 @@ struct Image {
             if (ins.memIpRel) {
                 auto r = rvaOf(ins.ipRelAddr);
                 if (!r) return std::nullopt;
-                return Val{Origin::Global, static_cast<int64_t>(*r)};
+                auto rI64 = stability_guards::safeRvaToI64(*r);
+                if (!rI64) return std::nullopt;
+                return Val{Origin::Global, *rI64};
             }
             if (ins.memBase == Reg::None) {
                 auto r = rvaOf(static_cast<uint64_t>(ins.memDisp));
                 if (!r) return std::nullopt;
-                return Val{Origin::Global, static_cast<int64_t>(*r)};
+                auto rI64 = stability_guards::safeRvaToI64(*r);
+                if (!rI64) return std::nullopt;
+                return Val{Origin::Global, *rI64};
             }
             auto b = getReg(ins.memBase);
             if (!b) return std::nullopt;
-            return Val{b->origin, b->val + ins.memDisp};
+            auto sum = stability_guards::checkedAddI64(b->val, ins.memDisp);
+            if (!sum) return std::nullopt;
+            return Val{b->origin, *sum};
         };
         auto valueOf = [&](const DecodedInsn& ins, int opIdx) -> std::optional<Val> {
             const OpKind kind = (opIdx == 0) ? ins.op0 : ins.op1;
@@ -952,9 +957,12 @@ struct Image {
             case Mnemonic::Push: {
                 auto v = valueOf(i, 0);
                 if (auto sp = getReg(Reg::RSP); sp && sp->origin == Origin::Stack) {
-                    int64_t nextSp = sp->val - static_cast<int64_t>(ptr());
-                    setReg(Reg::RSP, Val{Origin::Stack, nextSp});
-                    stack[nextSp] = v;
+                    if (auto nextSp = stability_guards::checkedSubI64(sp->val, static_cast<int64_t>(ptr()))) {
+                        setReg(Reg::RSP, Val{Origin::Stack, *nextSp});
+                        stack[*nextSp] = v;
+                    } else {
+                        setReg(Reg::RSP, std::nullopt);
+                    }
                 }
                 break;
             }
@@ -962,7 +970,11 @@ struct Image {
                 if (auto sp = getReg(Reg::RSP); sp && sp->origin == Origin::Stack) {
                     auto it = stack.find(sp->val);
                     writeOp(i, 0, it == stack.end() ? std::nullopt : it->second);
-                    setReg(Reg::RSP, Val{Origin::Stack, sp->val + static_cast<int64_t>(ptr())});
+                    if (auto nextSp = stability_guards::checkedAddI64(sp->val, static_cast<int64_t>(ptr()))) {
+                        setReg(Reg::RSP, Val{Origin::Stack, *nextSp});
+                    } else {
+                        setReg(Reg::RSP, std::nullopt);
+                    }
                 }
                 break;
             }
@@ -986,8 +998,10 @@ struct Image {
                 if (i.op0 == OpKind::Reg) {
                     std::optional<Val> out;
                     if (auto cur = valueOf(i, 0); cur && i.hasImm) {
-                        int64_t delta = (i.mnem == Mnemonic::Add) ? i.imm : -i.imm;
-                        out = Val{cur->origin, cur->val + delta};
+                        const auto nextVal = (i.mnem == Mnemonic::Add)
+                            ? stability_guards::checkedAddI64(cur->val, i.imm)
+                            : stability_guards::checkedSubI64(cur->val, i.imm);
+                        if (nextVal) out = Val{cur->origin, *nextVal};
                     }
                     if (out && out->origin == Origin::This && out->val >= 1 && out->val < 1024) {
                         a.fields.insert(static_cast<size_t>(out->val));
@@ -1289,7 +1303,9 @@ struct Reader {
         auto hdr = proc.read(mod->base, 4096);
         if (!hdr) return std::nullopt;
         uint32_t pe = 0, ts = 0, sz = 0;
-        if (!readU32(*hdr, 0x3c, pe) || !readU32(*hdr, pe + 8, ts) || !readU32(*hdr, pe + 24 + 56, sz)) return std::nullopt;
+        if (!stability_guards::validatePeHeaderOffset(*hdr, pe) ||
+            !stability_guards::readPeU32(*hdr, pe, 8, ts) ||
+            !stability_guards::readPeU32(*hdr, pe, 24 + 56, sz)) return std::nullopt;
         if (ts != img->timestamp || sz != img->size) { if (err) *err = "loaded DLL header mismatch"; return std::nullopt; }
         auto lay = img->discover(err);
         if (!lay) return std::nullopt;

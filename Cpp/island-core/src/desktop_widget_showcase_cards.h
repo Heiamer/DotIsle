@@ -1,6 +1,7 @@
 #pragma once
 
 #include "desktop_widget_lunar.h"
+#include "stability_guards.h"
 
 #include <d2d1_1.h>
 #include <dwrite_3.h>
@@ -239,8 +240,9 @@ inline void drawTempGradientBar(
     brush->SetColor(D2D1::ColorF(c.trackBg, c.trackBgAlpha * 1.1f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), r, r), brush);
 
-    const float s = std::clamp(startFrac, 0.0f, 0.94f);
-    const float e = std::clamp(endFrac, s + 0.08f, 1.0f);
+    const auto range = island::stability_guards::clampTempGradientRange(startFrac, endFrac);
+    const float s = range.start;
+    const float e = range.end;
     const float fx = x + w * s;
     const float fw = std::max(h, w * (e - s));
 

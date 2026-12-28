@@ -21,6 +21,7 @@
 #include <sddl.h>
 
 #include "wechat4_logic.h"
+#include "stability_guards.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -321,21 +322,21 @@ private:
         if (headRead < 0x40 || head[0] != 'M' || head[1] != 'Z') return {};
 
         uint32_t pe = 0;
-        std::memcpy(&pe, head + 0x3C, sizeof(pe));
-        if (pe + 26 > headRead || std::memcmp(head + pe, "PE\0\0", 4) != 0) return {};
+        if (!island::stability_guards::validatePeHeaderOffset(std::span<const uint8_t>(head, headRead), pe)) return {};
+        const size_t peOff = static_cast<size_t>(pe);
 
         uint16_t count = 0, optional = 0, magic = 0;
-        std::memcpy(&count, head + pe + 6, sizeof(count));
-        std::memcpy(&optional, head + pe + 20, sizeof(optional));
-        std::memcpy(&magic, head + pe + 24, sizeof(magic));
+        std::memcpy(&count, head + peOff + 6, sizeof(count));
+        std::memcpy(&optional, head + peOff + 20, sizeof(optional));
+        std::memcpy(&magic, head + peOff + 24, sizeof(magic));
         if (magic != 0x20B) return {}; // 仅支持 x64 PE32+
 
-        const size_t table = static_cast<size_t>(pe) + 24 + optional;
+        const size_t table = peOff + 24 + static_cast<size_t>(optional);
         std::vector<Section> secs;
         secs.reserve(count);
         for (uint16_t i = 0; i < count; ++i) {
             const size_t off = table + static_cast<size_t>(i) * 40;
-            if (off + 40 > headRead) break;
+            if (off > headRead || headRead - off < 40) break;
             Section s{};
             std::memcpy(&s.virtualSize, head + off + 8, 4);
             std::memcpy(&s.rva, head + off + 12, 4);

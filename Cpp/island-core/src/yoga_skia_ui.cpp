@@ -1,4 +1,5 @@
 #include "yoga_skia_ui.h"
+#include "stability_guards.h"
 
 #include <yoga/Yoga.h>
 
@@ -152,8 +153,9 @@ struct FontCache {
 };
 
 FontCache& fontCache() {
-    static FontCache cache;
-    return cache;
+    // 堆分配永生单例：避免进程退出或 DLL 卸载期间在 Windows Loader Lock 下析构 DirectWrite COM 对象引发死锁或崩溃。
+    static FontCache* const cache = new FontCache();
+    return *cache;
 }
 
 bool hasNonAscii(std::string_view s) noexcept {
@@ -455,11 +457,10 @@ struct YgTreeHolder {
         if (node.kind == UiNode::Kind::Text) {
             YGNodeSetMeasureFunc(yg, &measureTextNode);
         }
-        for (size_t i = 0; i < node.children.size(); ++i) {
-            if (!node.children[i]) continue;
-            YGNodeRef childYg = build(*node.children[i]);
-            YGNodeInsertChild(yg, childYg, i);
-        }
+        stability_guards::forEachNonNullChild(node.children, [&](UiNode& child, size_t insertedIdx) {
+            YGNodeRef childYg = build(child);
+            YGNodeInsertChild(yg, childYg, insertedIdx);
+        });
         return yg;
     }
 };

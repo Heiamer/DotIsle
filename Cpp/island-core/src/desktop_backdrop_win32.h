@@ -2,6 +2,8 @@
 
 #include "desktop_widget_glass_core.h"
 #include "desktop_render_cache.h"
+#include "stability_guards.h"
+#include "wic_decode_guard.h"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -104,6 +106,23 @@ public:
     void invalidateWallpaper() {
         wallpaperKey_.clear();
         monitors_.clear();
+        ++generation_;
+    }
+
+    bool hasCachedWallpapers() const noexcept {
+        return !monitors_.empty();
+    }
+
+    /// 关闭所有玻璃小组件后及时释放多屏壁纸像素缓冲，归还堆内存。
+    void releaseWallpaperCache() noexcept {
+        if (monitors_.empty() && wallpaperKey_.empty()) {
+            return;
+        }
+        wallpaperKey_.clear();
+        wallpaperKey_.shrink_to_fit();
+        monitors_.clear();
+        monitors_.shrink_to_fit();
+        lastWallpaperCheckMs_ = 0ULL;
         ++generation_;
     }
 
@@ -384,6 +403,12 @@ private:
         std::uint32_t dstH) {
         BgraImage out;
         if (!wic || path.empty() || dstW == 0 || dstH == 0) return out;
+        std::error_code ec;
+        const auto fileSize = std::filesystem::file_size(path, ec);
+        if (ec || !island::wic_guard::isValidImageByteSize(
+                static_cast<std::uint64_t>(fileSize), island::wic_guard::kMaxWallpaperBytes)) {
+            return out;
+        }
         Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
         Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
         if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
@@ -391,7 +416,11 @@ private:
             return out;
         }
         UINT srcW = 0, srcH = 0;
-        if (FAILED(frame->GetSize(&srcW, &srcH)) || srcW == 0 || srcH == 0) return out;
+        if (FAILED(frame->GetSize(&srcW, &srcH)) ||
+            !island::stability_guards::validateWallpaperDecodeParams(
+                static_cast<std::uint64_t>(fileSize), srcW, srcH, dstW, dstH)) {
+            return out;
+        }
 
         // 按 Windows 默认 Fill（等比裁切铺满）计算裁切区域
         const double srcAspect = static_cast<double>(srcW) / static_cast<double>(srcH);

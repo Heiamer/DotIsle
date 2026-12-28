@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <cstdint>
 #include <memory>
 #include <cstdio>
 #include <source_location>
@@ -78,10 +79,21 @@ struct OffscreenPixelBuffer {
 
 class Renderer {
 public:
+    enum class SurfaceMode : uint8_t {
+        PrimaryIsland,
+        SecondaryIsland,
+        BottomHintCompact,
+    };
     static constexpr UINT asyncAssetReadyMessage = WM_APP + 58;
     Renderer();
     ~Renderer();
-    void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
+    void ResumeRenderer(
+        HWND window,
+        UINT dpi,
+        const Renderer* anchor = nullptr,
+        float surfaceWidth = canvasWidth,
+        float surfaceHeight = canvasHeight,
+        SurfaceMode mode = SurfaceMode::PrimaryIsland);
     void ResumeRendererWarp(HWND window, UINT dpi, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     void SuspendRenderer();
     void PauseRenderer();

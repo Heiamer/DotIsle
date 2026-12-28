@@ -6668,7 +6668,11 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 occludedSleep = desktop_glass::areAllWidgetsOccluded(visibleWidgetRects, occluders);
             }
 
-            if (!occludedSleep && anyGlassWidget && wic) {
+            if (!anyGlassWidget) {
+                if (backdropService.hasCachedWallpapers()) {
+                    backdropService.releaseWallpaperCache();
+                }
+            } else if (!occludedSleep && wic) {
                 backdropService.refreshWallpaperIfNeeded(wic.Get(), false);
             }
             const std::uint32_t liveIntervalMs = std::max<std::uint32_t>(16u, 1000u / std::clamp<std::uint32_t>(glassParams.liveCaptureFps, 15u, 60u));

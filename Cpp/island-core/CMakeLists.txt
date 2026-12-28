@@ -202,6 +202,11 @@ if(BUILD_TESTING)
   target_include_directories(render_lifecycle_test PRIVATE src)
   add_test(NAME render_lifecycle COMMAND render_lifecycle_test)
 
+  add_executable(v6_batch1_stability_test tests/v6_batch1_stability_test.cpp)
+  target_include_directories(v6_batch1_stability_test PRIVATE src)
+  add_test(NAME v6_batch1_stability COMMAND v6_batch1_stability_test)
+  add_dependencies(render_lifecycle_test v6_batch1_stability_test)
+
   add_executable(multimonitor_runtime_test tests/multimonitor_runtime_test.cpp)
   target_include_directories(multimonitor_runtime_test PRIVATE src)
   add_test(NAME multimonitor_runtime COMMAND multimonitor_runtime_test)

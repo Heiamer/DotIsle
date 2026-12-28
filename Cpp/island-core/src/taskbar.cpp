@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include "stability_guards.h"
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <algorithm>
@@ -152,8 +153,12 @@ DockPlacement computeDockPlacement(
     double desiredCardLeft = (alignMode == L"Right" || useRightSlot)
         ? (trayLeft - padPx - cardPx)
         : (targetCapsuleCenterPx - cardPx * 0.5);
-    double maxCardLeft = std::max(static_cast<double>(tb.left), static_cast<double>(tb.right) - cardPx - 8.0 * scale);
-    double clampedCardLeft = std::clamp(desiredCardLeft, static_cast<double>(tb.left) + 8.0 * scale, maxCardLeft);
+    double clampedCardLeft = stability_guards::clampTaskbarCardLeft(
+        desiredCardLeft,
+        static_cast<double>(tb.left),
+        static_cast<double>(tb.right),
+        cardPx,
+        scale);
     double cardCenterPx = clampedCardLeft + cardPx * 0.5;
 
     double minHostLeft = static_cast<double>(tb.left);
