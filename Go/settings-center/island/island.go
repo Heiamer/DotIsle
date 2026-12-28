@@ -251,7 +251,10 @@ func spawnIsland(data string) {
 func startIsland(path, data string) {
 	cmd := exec.Command(path, "--from-settings", "--data-dir", data)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
-	_ = cmd.Start()
+	if cmd.Start() == nil {
+		// The island runs independently. The pump opens its own owner handle.
+		_ = cmd.Process.Release()
+	}
 }
 
 func parentDir(path string) string {
@@ -307,7 +310,9 @@ func openWake() windows.Handle {
 	}
 	// The island may not have created it yet; create it so both sides share one.
 	ch, cerr := windows.CreateEvent(nil, 0, 0, p)
-	if cerr != nil {
+	// A racing island may create the event between OpenEvent and CreateEvent.
+	// ERROR_ALREADY_EXISTS still transfers a live handle to the caller.
+	if cerr != nil && cerr != windows.ERROR_ALREADY_EXISTS {
 		return 0
 	}
 	return ch
@@ -372,13 +377,11 @@ func (c *PumpControl) SetWindowVisible(visible bool) {
 		return
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	changed := c.windowVisible != visible
 	c.windowVisible = visible
-	ev := c.wakeEvent
-	closed := c.closed
-	c.mu.Unlock()
-	if changed && !closed && ev != 0 {
-		_ = windows.SetEvent(ev)
+	if changed {
+		c.wakeLocked()
 	}
 }
 
@@ -389,13 +392,11 @@ func (c *PumpControl) SetHasSubscribers(has bool) {
 		return
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	changed := c.hasSubscribers != has
 	c.hasSubscribers = has
-	ev := c.wakeEvent
-	closed := c.closed
-	c.mu.Unlock()
-	if changed && !closed && ev != 0 {
-		_ = windows.SetEvent(ev)
+	if changed {
+		c.wakeLocked()
 	}
 }
 
@@ -405,11 +406,14 @@ func (c *PumpControl) Wake() {
 		return
 	}
 	c.mu.Lock()
-	ev := c.wakeEvent
-	closed := c.closed
-	c.mu.Unlock()
-	if !closed && ev != 0 {
-		_ = windows.SetEvent(ev)
+	defer c.mu.Unlock()
+	c.wakeLocked()
+}
+
+// Hold mu through SetEvent so Close cannot release and recycle the handle.
+func (c *PumpControl) wakeLocked() {
+	if !c.closed && c.wakeEvent != 0 {
+		_ = windows.SetEvent(c.wakeEvent)
 	}
 }
 
@@ -491,7 +495,14 @@ func Run(data string) <-chan *State {
 func RunWithControl(data string, ctrl *PumpControl) <-chan *State {
 	out := make(chan *State, 1)
 	if ctrl != nil {
+		ctrl.mu.Lock()
+		if ctrl.closed {
+			ctrl.mu.Unlock()
+			close(out)
+			return out
+		}
 		ctrl.wg.Add(1)
+		ctrl.mu.Unlock()
 	}
 	go func() {
 		if ctrl != nil {
@@ -564,10 +575,24 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 	lastError := ""
 	lastVersion := decode(initial).Version
 
+	// isExternalOrNormalTermination 识别正常退出与用户从任务管理器/taskkill/系统关机主动终止的退出码，
+	// 防止用户手动关闭灵动岛进程后被控制中心误判为崩溃而自动复活。
+	isExternalOrNormalTermination := func(code uint32) bool {
+		switch code {
+		case 0, // 正常退出
+			1,          // Windows 任务管理器 / taskkill /F 默认结束码
+			0x40010004, // DBG_TERMINATE_PROCESS
+			0xC000013A: // STATUS_CONTROL_C_EXIT
+			return true
+		default:
+			return false
+		}
+	}
+
 	handleOwnerExit := func(exitedPID uint32, procHandle windows.Handle) (shouldContinue bool) {
 		exitCode, hasCode := queryProcessExitCode(procHandle, exitedPID)
-		if !hasCode || exitCode == 0 {
-			PumpTrace("island pid %d exited normally (code=%d hasCode=%v); stopping owned center and desktop host", exitedPID, exitCode, hasCode)
+		if !hasCode || isExternalOrNormalTermination(exitCode) {
+			PumpTrace("island pid %d stopped cleanly/externally (code=0x%X hasCode=%v); stopping owned center and desktop host", exitedPID, exitCode, hasCode)
 			sendState(out, ctrl, &State{Exited: true})
 			return false
 		}

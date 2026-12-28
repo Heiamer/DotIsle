@@ -51,7 +51,12 @@ type mailState struct {
 	activeID                                          string
 	accountPage                                       int
 	filterTab                                         int // 0=全部 1=未读 2=验证码 3=星标
+	searchQuery                                       string
 	inlineRead                                        bool
+	composing, sending                                bool
+	composeTo, composeSubject, composeBody            string
+	composeInReplyTo                                  string
+	deleteConfirmUID                                  uint32
 	managing, adding, working, unreadable, confirming bool
 	address, server, secret, status                   string
 	read                                              *mailRead
@@ -111,25 +116,33 @@ func (m *mailState) filteredMessages(entry *mailAccountState) []mailbox.Message 
 	if entry == nil {
 		return nil
 	}
-	if m.filterTab == 0 {
+	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
+	if m.filterTab == 0 && q == "" {
 		return entry.messages
 	}
 	out := make([]mailbox.Message, 0, len(entry.messages))
 	for _, msg := range entry.messages {
 		switch m.filterTab {
 		case 1:
-			if msg.Unread {
-				out = append(out, msg)
+			if !msg.Unread {
+				continue
 			}
 		case 2:
-			if isCodeLikeMessage(msg) {
-				out = append(out, msg)
+			if !isCodeLikeMessage(msg) {
+				continue
 			}
 		case 3:
-			if msg.Flagged {
-				out = append(out, msg)
+			if !msg.Flagged {
+				continue
 			}
 		}
+		if q != "" {
+			if !strings.Contains(strings.ToLower(msg.Subject), q) &&
+				!strings.Contains(strings.ToLower(msg.From), q) {
+				continue
+			}
+		}
+		out = append(out, msg)
 	}
 	return out
 }
@@ -156,12 +169,49 @@ func (m *mailState) active() *mailAccountState { return m.account(m.activeID) }
 
 func (m *mailState) closeRead() {
 	m.inlineRead = false
+	m.deleteConfirmUID = 0
 	if m.read != nil {
 		if m.read.cancel != nil {
 			m.read.cancel()
 		}
 		m.read = nil
 	}
+}
+
+func (m *mailState) openComposeNew() {
+	m.closeRead()
+	m.composing = true
+	m.sending = false
+	m.composeTo = ""
+	m.composeSubject = ""
+	m.composeBody = ""
+	m.composeInReplyTo = ""
+}
+
+func (m *mailState) openComposeReply(msg mailbox.Message) {
+	m.composing = true
+	m.sending = false
+	to := strings.TrimSpace(msg.FromAddr)
+	if to == "" {
+		if _, after, ok := strings.Cut(msg.From, "<"); ok {
+			to = strings.TrimSpace(strings.TrimSuffix(after, ">"))
+		} else {
+			to = strings.TrimSpace(msg.From)
+		}
+	}
+	m.composeTo = to
+	subj := mailSubject(msg)
+	if !strings.HasPrefix(strings.ToLower(subj), "re:") {
+		subj = "Re: " + subj
+	}
+	m.composeSubject = subj
+	m.composeBody = ""
+	m.composeInReplyTo = msg.MessageID
+}
+
+func (m *mailState) closeCompose() {
+	m.composing = false
+	m.sending = false
 }
 
 func (m *mailState) acceptsRead(read *mailRead) bool {
@@ -277,12 +327,10 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 				notifyNewOn := !a.mailNotifyMuted.Load()
 				if otpOn || notifyNewOn {
 					for _, msg := range fresh {
-						var text string
-						if otpOn {
-							text, _ = session.Body(inbox.Validity, msg.UID)
-							if ctx.Err() != nil {
-								break
-							}
+						// 新邮件到达时复用同一 TLS 会话抓取正文：既用于验证码提取，也用于上岛正文开头摘要预览
+						text, _ := session.Body(inbox.Validity, msg.UID)
+						if ctx.Err() != nil {
+							break
 						}
 						code := ""
 						if otpOn {
@@ -305,11 +353,16 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 								})
 							}
 						}
-						// 非验证码新邮件：开启新邮件上岛提醒时推送轻量发件人+主题卡片到灵动岛
+						// 非验证码新邮件：推送「发件人 + 主题 + 正文开头摘要」到灵动岛，点击即可直达邮箱客户端阅读与回复
 						if code == "" && notifyNewOn && ctx.Err() == nil {
+							snippet := strings.Join(strings.Fields(text), " ")
+							if runes := []rune(snippet); len(runes) > 84 {
+								snippet = string(runes[:84]) + "…"
+							}
 							_, _ = island.Request("mailNotify", map[string]any{
 								"from":    mailFromShort(msg.From),
 								"subject": mailSubject(msg),
+								"snippet": snippet,
 								"account": account.Address,
 							})
 						}
@@ -559,5 +612,87 @@ func (a *App) toggleMailFlagged(entry *mailAccountState, uid uint32, flagged boo
 	}, func(any) {
 		applyLocal(!flagged)
 		a.pushToast("更新星标状态时发生内部异常，已恢复原状态。")
+	})
+}
+
+// deleteMail 彻底删除收件箱中的指定邮件，并同步刷新本地列表与未读计数。
+func (a *App) deleteMail(entry *mailAccountState, uid uint32) {
+	if entry == nil || entry.validity == 0 || entry.ctx == nil {
+		return
+	}
+	validity := entry.validity
+	a.mail.deleteConfirmUID = 0
+	a.pushToast("正在删除邮件…")
+	ctx, cancel := context.WithTimeout(entry.ctx, 14*time.Second)
+	a.startAsync(func() {
+		defer cancel()
+		err := mailbox.Delete(ctx, entry.account, validity, uid)
+		a.applyAsync(func() {
+			if err != nil {
+				a.pushToast("删除邮件失败：" + err.Error())
+				return
+			}
+			entry.messages = slices.DeleteFunc(entry.messages, func(x mailbox.Message) bool { return x.UID == uid })
+			unread := 0
+			for _, x := range entry.messages {
+				if x.Unread {
+					unread++
+				}
+			}
+			entry.unreadCount = unread
+			if a.mail.read != nil && a.mail.read.account == entry && a.mail.read.message.UID == uid {
+				a.mail.closeRead()
+			}
+			a.pushToast("已删除该邮件")
+			a.Refresh()
+		})
+	}, func(any) {
+		a.pushToast("删除邮件时发生内部异常，请刷新重试。")
+	})
+}
+
+// sendComposedMail 通过 TLS SMTP 发送当前起草的新邮件或回复邮件。
+func (a *App) sendComposedMail() {
+	m := &a.mail
+	entry := m.active()
+	if entry == nil || entry.ctx == nil || m.sending {
+		return
+	}
+	outgoing := mailbox.OutgoingMail{
+		To:        strings.TrimSpace(m.composeTo),
+		Subject:   strings.TrimSpace(m.composeSubject),
+		Body:      m.composeBody,
+		InReplyTo: m.composeInReplyTo,
+	}
+	if outgoing.To == "" {
+		a.pushToast("请填写收件人邮箱地址")
+		return
+	}
+	if strings.TrimSpace(outgoing.Body) == "" {
+		a.pushToast("请填写邮件正文内容")
+		return
+	}
+	m.sending = true
+	a.pushToast("正在通过加密 SMTP 发送邮件…")
+	a.Refresh()
+	ctx, cancel := context.WithTimeout(entry.ctx, 18*time.Second)
+	a.startAsync(func() {
+		defer cancel()
+		err := mailbox.SendMail(ctx, entry.account, outgoing)
+		a.applyAsync(func() {
+			m.sending = false
+			if err != nil {
+				a.pushToast("发信失败：" + err.Error())
+				a.Refresh()
+				return
+			}
+			m.closeCompose()
+			a.pushToast("邮件已成功发送至 " + outgoing.To)
+			a.Refresh()
+		})
+	}, func(any) {
+		m.sending = false
+		a.pushToast("发信时发生内部异常，请稍后重试。")
+		a.Refresh()
 	})
 }

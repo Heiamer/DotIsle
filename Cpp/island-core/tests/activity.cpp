@@ -581,6 +581,12 @@ static void checkNotifications() {
     auto weather = Weather::parse(L"哈尔滨", Object::Parse(LR"({"current_condition":[{"temp_C":"-7","weatherCode":"326"}],"weather":[{"maxtempC":"0","mintempC":"-15"}]})"));
     expect(weather.GetNamedNumber(L"temperature") == -7 && weather.GetNamedNumber(L"high") == 0 &&
            weather.GetNamedNumber(L"low") == -15 && weather.GetNamedNumber(L"code") == 71, "weather temperature and snow");
+    expect(!weather.HasKey(L"forecast") && !weather.HasKey(L"humidity"), "weather omits readings the source did not provide");
+    auto detailed = Weather::parse(L"杭州", Object::Parse(LR"({"current_condition":[{"temp_C":"22","weatherCode":"113","FeelsLikeC":"21","humidity":"48"}],"weather":[{"date":"2026-12-03","maxtempC":"26","mintempC":"15","hourly":[{"time":"0","tempC":"16","weatherCode":"113"},{"time":"1200","tempC":"25","weatherCode":"296"}]}]})"));
+    auto firstDay = detailed.GetNamedArray(L"forecast").GetObjectAt(0);
+    expect(detailed.GetNamedNumber(L"feelsLike") == 21 && detailed.GetNamedNumber(L"humidity") == 48, "weather feels-like and humidity");
+    expect(firstDay.GetNamedNumber(L"high") == 26 && firstDay.GetNamedNumber(L"code") == 61 &&
+           firstDay.GetNamedArray(L"hours").GetObjectAt(1).GetNamedNumber(L"hour") == 12, "weather daily and hourly forecast");
     for (const auto& bat : queryWirelessBatteries()) {
         expect(bat.percent >= 0 && bat.percent <= 100 && !bat.name.empty(), "wireless battery range");
     }

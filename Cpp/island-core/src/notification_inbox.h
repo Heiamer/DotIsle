@@ -6,6 +6,9 @@
 
 namespace island {
 
+// Caller owns the open clipboard. Only a successful SetClipboardData transfers the allocation.
+bool writeVerificationCodeToOpenClipboard(View text);
+
 struct InboxItem {
     Text id;
     Text kind;

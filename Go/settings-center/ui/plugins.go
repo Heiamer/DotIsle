@@ -78,10 +78,9 @@ func (a *App) pluginsPage(x, y, w float32) float32 {
 		y = a.reminderPluginRows(x, y, w)
 	}
 	y = a.overviewPluginRow(x, y, w)
-	if !a.Shell60 || a.extensionEnabled(PageQuota60) {
+	// 新版控制中心中「AI 额度」与「智能邮箱」已有独立专属页面，不再在插件与 API 页重复展示
+	if !a.Shell60 {
 		y = a.quotaPluginRow(x, y, w)
-	}
-	if !a.Shell60 || a.extensionEnabled(PageMail60) {
 		y = a.mailPluginRow(x, y, w)
 	}
 	Label("插件积木", x, y, 24, s.OnSurface, true, w-170)
@@ -294,26 +293,9 @@ func (a *App) setOverviewScrollPlugin(enabled bool) {
 }
 
 func (a *App) overviewPluginRow(x, y, w float32) float32 {
-	p, s := &a.Palette, &a.Palette.Scheme
-	a.loadOverview()
-	enabled := a.overview.config.ScrollPlugin
-	const height = 138
-	if y+height < a.scrollY() || y > a.scrollY()+float32(clipH) {
-		return y + height + 12
-	}
-	appleWidgetSurface(p, overviewRect{"", x, y, w, height})
-	Label("滚动视图", x+22, y+17, 18, s.OnSurface, true, w-151)
-	Label("概览中按滚轮切换整页卡片。", x+22, y+47, 12, s.OnSurfaceVariant, false, w-44)
-	toggle := pluginChoice(enabled, "停用", "启用")
-	Button(p, toggle+"滚动视图", x+w-102, y+14, 80, 34, toggle, "", enabled, true, func() {
-		a.setOverviewScrollPlugin(!enabled)
-	})
-	detail := "启用后概览顶部出现“卡片视图 / 滚动视图”切换"
-	if enabled {
-		detail = "已启用 · 概览顶部可切换卡片与滚动视图"
-	}
-	Label(detail, x+22, y+80, 11, s.OnSurfaceVariant, false, w-44)
-	return y + height + 12
+	// 滚动视图已按产品决策彻底移除
+	_, _ = x, w
+	return y
 }
 func (a *App) pluginCard(r overviewRect) {
 	id := strings.TrimPrefix(r.key, "plugin:")

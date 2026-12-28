@@ -157,25 +157,28 @@ ctest --test-dir Cpp/island-core/build-linux-asan --output-on-failure --timeout 
 
 ### 4.2 Windows MSVC Release 构建、CTest 与运行时安装
 
-对应 `ci.yml` 的 `cpp-release-build-and-test` 作业：
+对应 `ci.yml` 的 `cpp-release-build-and-test` 作业（启用 Skia m151 渲染依赖并禁止静默降级）：
 
 ```powershell
-cmake -S Cpp/island-core -B Cpp/island-core/build-release -A x64
-cmake --build Cpp/island-core/build-release --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
+cmake -S Cpp/island-core -B Cpp/island-core/build-release -A x64 `
+  -DDOTISLE_SKIA_DIR=C:/dotisle_deps/skia-m151-x64 `
+  -DDOTISLE_REQUIRE_SKIA=ON
+cmake --build Cpp/island-core/build-release --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test
 ctest --test-dir Cpp/island-core/build-release -C Release --output-on-failure --timeout 90
-cmake --install Cpp/island-core/build-release --config Release --prefix publish/DotIsle-5.6.4
+cmake --install Cpp/island-core/build-release --config Release --prefix publish/DotIsle-6.0.0
 ```
 
 ### 4.3 Windows MSVC ASan 构建与 CTest
 
-对应 `ci.yml` 的 `cpp-asan-build-and-test` 作业（需在 Visual Studio x64 Developer PowerShell / `Enter-VsDevShell -Arch amd64` 环境中执行，且确保 `clang_rt.asan_dynamic-x86_64.dll` 位于 `PATH`）：
+对应 `ci.yml` 的 `cpp-asan-build-and-test` 作业（需在 Visual Studio x64 Developer PowerShell / `Enter-VsDevShell -Arch amd64` 环境中执行，且确保 `clang_rt.asan_dynamic-x86_64.dll` 位于 `PATH`；ASan 任务固定传 `-DDOTISLE_SKIA_DIR=` 走原生 D2D1 路径）：
 
 ```powershell
 cmake -S Cpp/island-core -B Cpp/island-core/build-asan -G "Ninja Multi-Config" `
   -DCMAKE_C_COMPILER=cl `
   -DCMAKE_CXX_COMPILER=cl `
-  -DDOTISLE_ENABLE_ASAN=ON
-cmake --build Cpp/island-core/build-asan --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
+  -DDOTISLE_ENABLE_ASAN=ON `
+  -DDOTISLE_SKIA_DIR=
+cmake --build Cpp/island-core/build-asan --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test
 ctest --test-dir Cpp/island-core/build-asan -C Release --output-on-failure --verbose --timeout 90
 ```
 
@@ -230,7 +233,7 @@ python3 tests/qa_unified_gate.py \
 # Windows 实机全量门禁（单测 + 三态 E2E + Soak + 跨进程 IPC）
 python tests/qa_unified_gate.py `
   --stages unit e2e soak cross_ipc `
-  --runtime publish/DotIsle-5.6.4 `
+  --runtime publish/DotIsle-6.0.0 `
   --build-dir Cpp/island-core/build-release `
   --soak-rounds 5 `
   --soak-ops-per-round 10 `
@@ -243,31 +246,31 @@ python tests/qa_unified_gate.py `
 
 ```powershell
 # 1. 生成 RuntimeFiles.json 并校验运行时布局与核心契约
-python build/e2e_cpp_release.py --repo . --version 5.6.4 --runtime publish/DotIsle-5.6.4 --generate-inventory
+python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime publish/DotIsle-6.0.0 --generate-inventory
 
 # 2. 解压后的 Portable ZIP 全链路进程级 E2E 门禁
 python tests/qa_full_e2e_gate.py `
   --repo . `
-  --version 5.6.4 `
-  --package-zip dist/LyricIsland-5.6.4-Portable.zip `
-  --runtime publish/DotIsle-5.6.4 `
+  --version 6.0.0 `
+  --package-zip dist/LyricIsland-6.0.0-Portable.zip `
+  --runtime publish/DotIsle-6.0.0 `
   --report validation/qa-full-e2e-report.json
 
 # 3. 全屏自动隐藏与触发内存回归 E2E
 python tests/verify_fullscreen_auto_hide.py `
-  --runtime publish/DotIsle-5.6.4 `
+  --runtime publish/DotIsle-6.0.0 `
   --report validation/verify-fullscreen-auto-hide-report.json
 
 # 4. IPC 快照缓存与异步遥测进程级 E2E
 python tests/verify_ipc_snapshot_async_e2e.py `
-  --runtime publish/DotIsle-5.6.4 `
+  --runtime publish/DotIsle-6.0.0 `
   --report validation/verify-ipc-snapshot-async-report.json
 
 # 5. 真实 DotIsle.Updater.exe 应用更新与失败回滚矩阵 E2E
 python tests/verify_update_matrix.py `
-  --runtime publish/DotIsle-5.6.4 `
-  --package-zip dist/LyricIsland-5.6.4-Portable.zip `
-  --version 5.6.4 `
+  --runtime publish/DotIsle-6.0.0 `
+  --package-zip dist/LyricIsland-6.0.0-Portable.zip `
+  --version 6.0.0 `
   --suite ci `
   --scratch "$env:TEMP/update-matrix-runs" `
   --report validation/update-matrix-report.json

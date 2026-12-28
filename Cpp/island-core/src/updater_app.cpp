@@ -916,7 +916,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     DWORD parentPid = 0;
     fs::path targetDir, packageFile;
     std::wstring rawTarget, rawPackage;
-    std::wstring version = L"5.6.4", expectedSha;
+    std::wstring version = L"6.0.0", expectedSha;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];

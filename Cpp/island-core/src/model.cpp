@@ -12,6 +12,7 @@
 #include "usb_system_win32.h"
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <tlhelp32.h>
 #include "renderer.h"
 #include "media.h"
 #include "media_fallback.h"
@@ -37,6 +38,67 @@ static void mergeJsonObjectDeep(const Object& existing, const Object& incoming, 
             existing.SetNamedValue(key, val);
         }
     }
+}
+
+static std::wstring mapProcessToAgentProvider(std::wstring_view exeName) {
+    std::wstring lower;
+    lower.reserve(exeName.size());
+    for (wchar_t ch : exeName) lower.push_back(static_cast<wchar_t>(towlower(ch)));
+    if (lower == L"antigravity.exe" || lower == L"agy.exe") return L"antigravity";
+    if (lower == L"cursor.exe") return L"cursor";
+    if (lower == L"codex.exe") return L"codex";
+    if (lower == L"claude.exe") return L"claude";
+    if (lower == L"opencode.exe") return L"opencode";
+    if (lower == L"qoder.exe" || lower == L"qodercli.exe") return L"qoder";
+    if (lower == L"trae.exe" || lower == L"trae cn.exe") return L"trae";
+    if (lower == L"codebuddy.exe") return L"codebuddy";
+    return {};
+}
+
+static bool isLocalAgentProvider(std::wstring_view provider) {
+    return provider == L"antigravity" || provider == L"cursor" ||
+           provider == L"codex" || provider == L"claude";
+}
+
+static void probeActiveAgents(Text& fgOut, std::vector<Text>& runningOut) {
+    fgOut.clear();
+    runningOut.clear();
+    if (HWND fg = GetForegroundWindow()) {
+        DWORD fgPid = 0;
+        GetWindowThreadProcessId(fg, &fgPid);
+        if (fgPid != 0) {
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, fgPid);
+            if (hProc) {
+                wchar_t fullPath[MAX_PATH * 2]{};
+                DWORD len = ARRAYSIZE(fullPath);
+                if (QueryFullProcessImageNameW(hProc, 0, fullPath, &len) && len > 0) {
+                    std::wstring_view pathView(fullPath, len);
+                    const auto slash = pathView.find_last_of(L"\\/");
+                    const std::wstring_view base = (slash == std::wstring_view::npos) ? pathView : pathView.substr(slash + 1);
+                    fgOut = mapProcessToAgentProvider(base);
+                }
+                CloseHandle(hProc);
+            }
+        }
+    }
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                auto prov = mapProcessToAgentProvider(pe.szExeFile);
+                if (!prov.empty() && std::ranges::find(runningOut, prov) == runningOut.end()) {
+                    runningOut.push_back(std::move(prov));
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+    if (!fgOut.empty() && std::ranges::find(runningOut, fgOut) == runningOut.end()) {
+        runningOut.push_back(fgOut);
+    }
+    std::sort(runningOut.begin(), runningOut.end());
 }
 
 static std::optional<uint32_t> extractArtworkSeedRgb(const Artwork& art) noexcept {
@@ -689,8 +751,13 @@ static Object calendarSnapshotJson(
     return root;
 }
 
-static ai_session::Config aiSessionConfigFrom(const Object& config) {
+static ai_session::Config aiSessionConfigFrom(const Object& config, bool defaultEnabled = true) {
     ai_session::Config cfg;
+    // 生产环境默认开启 AI 编码会话实时进度追踪（Claude Code / Codex / Antigravity / Cursor / Gemini），
+    // 用户在控制中心显式关闭时立即尊重关闭；测试管道传入 defaultEnabled=false 保持隔离。
+    cfg.enabled = defaultEnabled;
+    cfg.antigravity = true;
+    cfg.cursor = true;
     auto rawVal = config.TryLookup(L"AiSessionMonitor");
     if (!rawVal || rawVal.ValueType() != JsonValueType::Object) return cfg;
     auto obj = rawVal.GetObject();
@@ -698,10 +765,12 @@ static ai_session::Config aiSessionConfigFrom(const Object& config) {
         auto v = obj.TryLookup(k);
         return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
     };
-    cfg.enabled = readBool(L"enabled", false);
+    cfg.enabled = readBool(L"enabled", defaultEnabled);
     cfg.claude = readBool(L"claude", true);
     cfg.codex = readBool(L"codex", true);
     cfg.gemini = readBool(L"gemini", true);
+    cfg.antigravity = readBool(L"antigravity", true);
+    cfg.cursor = readBool(L"cursor", true);
     auto readNum = [&](const wchar_t* k, double def) {
         auto v = obj.TryLookup(k);
         return (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
@@ -777,9 +846,27 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
         list.Append(row);
     }
 
+    // 检测各主流 Agent 本地 Hook 配置文件是否已接入点屿本地 Hook 端点（19876）
+    auto hasHookInFile = [](const std::filesystem::path& p) -> bool {
+        std::error_code ec;
+        if (p.empty() || !std::filesystem::is_regular_file(p, ec)) return false;
+        std::ifstream f(p, std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return raw.find("127.0.0.1:19876") != std::string::npos || raw.find("DotIsle.AgentHook") != std::string::npos;
+    };
+    Object hookStatus;
+    wchar_t upBuf[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0) {
+        std::filesystem::path home(upBuf);
+        hookStatus.SetNamedValue(L"claude", flag(hasHookInFile(home / L".claude" / L"settings.json")));
+        hookStatus.SetNamedValue(L"cursor", flag(hasHookInFile(home / L".cursor" / L"hooks.json")));
+        hookStatus.SetNamedValue(L"gemini", flag(hasHookInFile(home / L".gemini" / L"settings.json")));
+    }
+
     Object out;
     out.SetNamedValue(L"settings", s);
     out.SetNamedValue(L"sessions", list);
+    out.SetNamedValue(L"hookStatus", hookStatus);
     out.SetNamedValue(L"activeCount", num(static_cast<double>(listSnapshot.size())));
     out.SetNamedValue(L"pendingApprovals", num(static_cast<double>(pendingApprovals)));
     return out;
@@ -833,10 +920,17 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
     } else if (s.status == ai_session::SessionStatus::Stale) {
         next.detail = L"已超过 10 分钟无新事件，请检查终端是否卡住或异常退出";
     } else if (!s.currentTool.empty()) {
-        next.detail = L"当前工具：" + Text(winrt::to_hstring(s.currentTool));
+        next.detail = clipDisplay(Text(winrt::to_hstring(s.currentTool)), 96);
+    } else if (s.status == ai_session::SessionStatus::Thinking) {
+        next.detail = L"正在思考与规划";
     } else {
         next.detail = L"AI 编码会话运行中";
     }
+
+    next.displayIndeterminate =
+        (s.status == ai_session::SessionStatus::Thinking ||
+         s.status == ai_session::SessionStatus::ToolUse ||
+         s.status == ai_session::SessionStatus::Compacting);
 
     const bool multiQuestionOrMultiSelect =
         (s.questions.size() > 1) || (s.questions.size() == 1 && s.questions[0].multiSelect);
@@ -860,7 +954,7 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
         }
     } else {
         if (!s.currentTool.empty()) {
-            next.blocks.push_back({L"text", L"工具：" + Text(winrt::to_hstring(s.currentTool)), L"工具", 0.f});
+            next.blocks.push_back({L"text", clipDisplay(Text(winrt::to_hstring(s.currentTool)), 120), L"当前动作", 0.f});
         }
         if (waiting && !s.approvalPrompt.empty()) {
             next.blocks.push_back({L"text", clipDisplay(Text(winrt::to_hstring(s.approvalPrompt)), 120), L"待确认", 0.f});
@@ -1145,7 +1239,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         const double rawWater = (wv && wv.ValueType() == JsonValueType::Number && std::isfinite(wv.GetNumber())) ? wv.GetNumber() : 0.0;
         hydrationDrankMl = static_cast<int>(std::lround(std::clamp(rawWater, 0.0, 50000.0)));
     }
-    const auto aiCfg = aiSessionConfigFrom(config);
+    const auto aiCfg = aiSessionConfigFrom(config, !testPipe());
     aiSessions.setConfig(aiCfg);
     aiSessions.setSearchPaths(ai_session::defaultSearchPaths(directory));
     aiSessions.startBackground([this] {
@@ -1160,6 +1254,9 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
+        if (!testPipe()) {
+            aiSessions.startHttpHookServer(19876);
+        }
     }
     if (testPipe()) {
         auto delayEnv = environment(L"DOTISLE_TEST_TELEMETRY_DELAY_MS");
@@ -1194,6 +1291,62 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
 
 Model::~Model() {
     stopAsyncWorkers();
+    terminateOwnedProcesses();
+}
+
+void Model::terminateOwnedProcesses() {
+    if (testPipe()) return;
+    // 先等待受控控制中心进程通过管道/watchOwner 优雅退出
+    if (child.value) {
+        WaitForSingleObject(child.value, 300);
+        if (WaitForSingleObject(child.value, 0) == WAIT_TIMEOUT) {
+            TerminateProcess(child.value, 0);
+            WaitForSingleObject(child.value, 300);
+        }
+        CloseHandle(child.value);
+        child.value = nullptr;
+    }
+    // 原子终止受 Job 绑定的整棵子进程树（LyricIsland.Center.exe / --desktop-host / --lyrics-worker）
+    if (childJob.value) {
+        TerminateJobObject(childJob.value, 0);
+        CloseHandle(childJob.value);
+        childJob.value = nullptr;
+    }
+    // 兜底清理同安装目录独立拉起的 LyricIsland.Center.exe（如用户先启动控制中心再拉起主进程）
+    if (center.empty()) return;
+    std::error_code ec;
+    const std::wstring targetPath = std::filesystem::weakly_canonical(center, ec).wstring();
+    const std::wstring expectedPath = targetPath.empty() ? center.wstring() : targetPath;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    std::vector<DWORD> pids;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"LyricIsland.Center.exe") == 0) {
+                pids.push_back(pe.th32ProcessID);
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    for (DWORD pid : pids) {
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (!hProc) continue;
+        wchar_t imgBuf[32768]{};
+        DWORD imgLen = ARRAYSIZE(imgBuf);
+        if (QueryFullProcessImageNameW(hProc, 0, imgBuf, &imgLen) && imgLen > 0) {
+            const std::wstring procPath = std::filesystem::weakly_canonical(std::filesystem::path(imgBuf), ec).wstring();
+            const std::wstring cmpPath = procPath.empty() ? std::wstring(imgBuf) : procPath;
+            if (_wcsicmp(cmpPath.c_str(), expectedPath.c_str()) == 0) {
+                if (WaitForSingleObject(hProc, 250) == WAIT_TIMEOUT) {
+                    TerminateProcess(hProc, 0);
+                    WaitForSingleObject(hProc, 300);
+                }
+            }
+        }
+        CloseHandle(hProc);
+    }
 }
 
 void Model::startAsyncWorkers() {
@@ -1527,12 +1680,12 @@ bool Model::reloadSettings(Text* outError) {
     server.mediaPolicy.store(policyOf(config));
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(std::lround(std::clamp(safeNum(config, L"WaterMl", 0.0), 0.0, 50000.0)));
-    // 5.6.4 全量子系统热重载
+    // 6.0.0 全量子系统热重载
     imAggregator.configure(imConfigFromSettings(config));
     configurePluginCards();
     pluginCards.refresh(GetTickCount64(), true);
     const auto prevAiCfg = aiSessions.config();
-    const auto nextAiCfg = aiSessionConfigFrom(config);
+    const auto nextAiCfg = aiSessionConfigFrom(config, !testPipe());
     aiSessions.setConfig(nextAiCfg);
     if (nextAiCfg.enabled && !prevAiCfg.enabled) {
         const Text hookPipe = testPipe()
@@ -1542,6 +1695,9 @@ bool Model::reloadSettings(Text* outError) {
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
+        if (!testPipe()) {
+            aiSessions.startHttpHookServer(19876);
+        }
     } else if (!nextAiCfg.enabled) {
         aiSessions.stopHookServer();
     }
@@ -1754,10 +1910,19 @@ bool Model::configure(View command,const Object& value) {
             require(ml==L"Console" || ml==L"SideBySide" || ml==L"Separated" || ml==L"LyricFocus" || ml==L"LyricRight" || ml==L"Immersive",L"音乐展开布局无效");
         } else if (key==L"ClassicCapsuleMaterial" || key==L"IslandMaterial" || key==L"MiniMaterial" || key==L"MiniExpandedMaterial" || key==L"PopupMaterial") {
             auto mat = data.GetString();
-            require(mat==L"SmokedCrystal" || mat==L"LightField" || mat==L"AcrylicClassic" || mat==L"Acrylic" || mat==L"LiquidGlass" || mat==L"Glass",L"材质选项无效");
+            require(mat==L"LiquidGlass" || mat==L"MonetFrost" || mat==L"ColorCard" || mat==L"SolidDark" || mat==L"SolidLight" ||
+                    mat==L"Obsidian" || mat==L"SmokedCrystal" || mat==L"LightField" || mat==L"AcrylicClassic" || mat==L"Acrylic" || mat==L"Glass",L"材质选项无效");
         } else if (key==L"IslandColorSource") {
             auto src = data.GetString();
             require(src==L"Content" || src==L"System" || src==L"Custom",L"颜色来源无效");
+        } else if (key==L"LyricWordMotion") {
+            const auto mode = data.GetString();
+            require(mode==L"None" || mode==L"Bounce" || mode==L"Wave" || mode==L"Pop" || mode==L"Flip" ||
+                    mode==L"Swing" || mode==L"Glow" || mode==L"Stretch" || mode==L"Kick" || mode==L"Tilt" || mode==L"Squeeze" || mode==L"Drop" || mode==L"Shake" || mode==L"Typewriter" || mode==L"JumpIn" || mode==L"WipeIn" || mode==L"FadeIn",L"逐字动效无效");
+        } else if (key==L"LyricTransition") {
+            const auto mode = data.GetString();
+            require(mode==L"Slide" || mode==L"Scatter" || mode==L"Ink" || mode==L"Flip" ||
+                    mode==L"Curtain" || mode==L"Wave" || mode==L"Zoom" || mode==L"Comet", L"歌词切换样式无效");
         } else if (key==L"MusicGlowMode") {
             auto gm = data.GetString();
             require(gm==L"Breath" || gm==L"Rhythm",L"光晕模式无效");
@@ -1857,6 +2022,47 @@ bool Model::configure(View command,const Object& value) {
             }
             data = existing;
         }
+        else if (key==L"DesktopWidgetGlass") {
+            require(data.ValueType()==JsonValueType::Object, L"光学玻璃设置必须为对象");
+            auto existing = next.GetNamedObject(L"DesktopWidgetGlass", Object{});
+            for (const auto& kv : data.GetObject()) {
+                const auto k = kv.Key();
+                const auto v = kv.Value();
+                if (k == L"backdropMode") {
+                    require(v.ValueType()==JsonValueType::String, L"背景采样模式必须为字符串");
+                    const auto m = v.GetString();
+                    require(m == L"wallpaper" || m == L"live", L"背景采样模式无效");
+                    existing.SetNamedValue(k, v);
+                } else if (k == L"borderEnabled" || k == L"pauseOnOccluded") {
+                    require(v.ValueType()==JsonValueType::Boolean, L"光学玻璃开关必须为布尔值");
+                    existing.SetNamedValue(k, v);
+                } else if (k == L"refraction" || k == L"dispersion" || k == L"blur" || k == L"tintStrength") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"光学玻璃参数必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 1.0)));
+                } else if (k == L"saturation") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"背景饱和度必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 2.0)));
+                } else if (k == L"specularAngle") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"高光角度必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 360.0)));
+                } else if (k == L"liveCaptureFps") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"实时采样帧率必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(std::round(v.GetNumber()), 15.0, 60.0)));
+                } else if (k == L"cornerPreset") {
+                    require(v.ValueType()==JsonValueType::String, L"圆角档位必须为字符串");
+                    const auto p = v.GetString();
+                    require(p == L"small" || p == L"medium" || p == L"large", L"圆角档位无效");
+                    existing.SetNamedValue(k, v);
+                } else if (k == L"marginLeft" || k == L"marginTop" || k == L"marginRight" || k == L"marginBottom") {
+                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"桌面安全边距必须为数字");
+                    existing.SetNamedValue(k, num(std::clamp(std::round(v.GetNumber()), 0.0, 160.0)));
+                } else if (k == L"customFontFamily") {
+                    require(v.ValueType()==JsonValueType::String, L"自定义字体名称必须为字符串");
+                    existing.SetNamedValue(k, str(clean(Text(v.GetString()), 80)));
+                }
+            }
+            data = existing;
+        }
         else if (key==L"SystemStateHintPlacement") require(data.GetString()==L"Island" || data.GetString()==L"Bottom",L"系统状态提示位置无效");
         else if (key==L"ProgressBarThumb" || key==L"ProgressBarStyle") validateProgress(key,data.GetString());
         else if (key==L"MotionCurve") {
@@ -1926,6 +2132,11 @@ bool Model::configure(View command,const Object& value) {
         }
         else if (key==L"NotificationInboxMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=NotificationInbox::kMinItems && data.GetNumber()<=NotificationInbox::kMaxItems,L"收件箱上限须在 10 和 200 之间");
         if (!motion) next.SetNamedValue(key,data);
+        // Only the center's explicit motion toggle updates both fields. A plain
+        // Animation update from other clients must preserve user opt-outs.
+        if (key==L"Animation" && value.GetNamedBoolean(L"syncReducedMotion", false)) {
+            next.SetNamedValue(L"ReduceMotionEnabled", flag(!data.GetBoolean()));
+        }
         auto layout = next.GetNamedObject(L"MusicCustomLayout");
         constexpr std::pair<View,View> styles[]{{L"TransportTheme",L"transportTheme"},{L"ProgressBarStyle",L"barStyle"},{L"ProgressBarThumb",L"thumbStyle"},
             {L"ProgressBarThumbEnabled",L"thumbEnabled"},{L"ProgressBarThumbSpin",L"thumbSpin"}};
@@ -2114,13 +2325,32 @@ void Model::startCenter(bool warm) {
     if (!child.value || WaitForSingleObject(child.value,0)!=WAIT_TIMEOUT) {
         require(std::filesystem::is_regular_file(center),L"缺少 LyricIsland.Center.exe");
         if (child.value) { CloseHandle(child.value); child.value = nullptr; }
+        if (!testPipe() && !childJob.value) {
+            HANDLE job = CreateJobObjectW(nullptr, nullptr);
+            if (job) {
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+                jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+                if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+                    childJob.value = job;
+                } else {
+                    CloseHandle(job);
+                }
+            }
+        }
         STARTUPINFOW startup{sizeof(startup)};
         PROCESS_INFORMATION info{};
         auto command = L"\""+center.wstring()+L"\"";
         if (warm) command+=L" --warm";
         auto block = centerEnvironment(server);
-        require(CreateProcessW(center.c_str(),command.data(),nullptr,nullptr,FALSE,DETACHED_PROCESS|CREATE_UNICODE_ENVIRONMENT,
+        const DWORD flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | (childJob.value ? CREATE_SUSPENDED : 0);
+        require(CreateProcessW(center.c_str(),command.data(),nullptr,nullptr,FALSE,flags,
             block.data(),center.parent_path().c_str(),&startup,&info)!=FALSE,L"无法打开控制中心");
+        if (childJob.value) {
+            // 将控制中心及其派生的 --desktop-host / --lyrics-worker 全部纳入主进程内核 Job 树：
+            // 无论正常退出还是任务管理器强杀 LyricIsland.exe，整个子进程树均由内核瞬间清理零残留
+            AssignProcessToJobObject(childJob.value, info.hProcess);
+            ResumeThread(info.hThread);
+        }
         CloseHandle(info.hThread);
         child.value = info.hProcess;
     }
@@ -2193,6 +2423,34 @@ Text Model::weatherCity() const {
     return {};
 }
 
+static void applyLyricEffects(Activity& next, const Object& config) {
+    next.wordHighlight = config.GetNamedBoolean(L"WordHighlight",true);
+    next.lyricEmoji = config.GetNamedBoolean(L"LyricEmojiEnabled",false);
+    next.lyricSnow = config.GetNamedBoolean(L"LyricSnowEnabled",false);
+    next.lyricPetals = config.GetNamedBoolean(L"LyricPetalsEnabled",false);
+    next.lyricStars = config.GetNamedBoolean(L"LyricStarsEnabled",false);
+    const auto motionName = field(config,L"LyricWordMotion",L"None");
+    using WM = Activity::WordMotion;
+    next.wordMotion = motionName==L"Bounce" ? WM::Bounce : motionName==L"Wave" ? WM::Wave :
+        motionName==L"Pop" ? WM::Pop : motionName==L"Flip" ? WM::Flip : motionName==L"Swing" ? WM::Swing :
+        motionName==L"Glow" ? WM::Glow : motionName==L"Stretch" ? WM::Stretch :
+        motionName==L"Kick" ? WM::Kick :
+        motionName==L"Tilt" ? WM::Tilt :
+        motionName==L"Squeeze" ? WM::Squeeze :
+        motionName==L"Drop" ? WM::Drop :
+        motionName==L"Shake" ? WM::Shake :
+        motionName==L"Typewriter" ? WM::Typewriter :
+        motionName==L"JumpIn" ? WM::JumpIn :
+        motionName==L"WipeIn" ? WM::WipeIn :
+        motionName==L"FadeIn" ? WM::FadeIn : WM::None;
+    const auto transition = field(config,L"LyricTransition",L"Slide");
+    using Transition = Activity::LyricTransition;
+    next.lyricTransition = transition==L"Scatter" ? Transition::Scatter : transition==L"Ink" ? Transition::Ink :
+        transition==L"Flip" ? Transition::Flip : transition==L"Curtain" ? Transition::Curtain :
+        transition==L"Wave" ? Transition::Wave : transition==L"Zoom" ? Transition::Zoom :
+        transition==L"Comet" ? Transition::Comet : Transition::Slide;
+}
+
 void Model::publish(bool animate) {
     cacheTracker.markDirty(ipc_cache::SnapshotDomain::Dynamic);
     if (!allowAlerts()) {
@@ -2221,14 +2479,123 @@ void Model::publish(bool animate) {
         (quotaCfg.GetNamedBoolean(L"codex",false) || quotaCfg.GetNamedBoolean(L"claude",false) ||
          quotaCfg.GetNamedBoolean(L"antigravity",false) || quotaCfg.GetNamedBoolean(L"cursor",false) ||
          quotaSources.Size() > 0);
+    Object cachedQuotaSnap{nullptr};
+    std::vector<QuotaRow> filteredQuotaRows;
+    if (showQuota) {
+        cachedQuotaSnap = quotaMonitor.snapshot(quotaCfg, quotaSources, testPipe() ? Path{} : directory);
+        auto rArr = cachedQuotaSnap.GetNamedArray(L"readings", Array{});
+        for (unsigned i = 0; i < rArr.Size(); ++i) {
+            auto rObj = rArr.GetObjectAt(i);
+            QuotaRow row;
+            row.provider = field(rObj, L"provider", L"");
+            row.name = field(rObj, L"name", L"AI");
+            row.plan = field(rObj, L"plan", L"");
+            row.status = field(rObj, L"status", L"");
+            if (auto fv = rObj.TryLookup(L"fiveHour"); fv && fv.ValueType() == JsonValueType::Number) {
+                row.hourPct = static_cast<float>(std::clamp(fv.GetNumber(), 0.0, 100.0));
+            }
+            if (auto wv = rObj.TryLookup(L"weekly"); wv && wv.ValueType() == JsonValueType::Number) {
+                row.weekPct = static_cast<float>(std::clamp(wv.GetNumber(), 0.0, 100.0));
+            }
+            auto ms = rObj.GetNamedArray(L"metrics", Array{});
+            const int64_t nowUnixSec = unixNowModel();
+            auto formatResetText = [&](int64_t resetAt) -> std::wstring {
+                if (resetAt <= 0) return {};
+                const int64_t diff = resetAt - nowUnixSec;
+                if (diff <= 0) return L"即将重置";
+                time_t tt = static_cast<time_t>(resetAt);
+                struct tm lt{};
+                localtime_s(&lt, &tt);
+                time_t nowTt = static_cast<time_t>(nowUnixSec);
+                struct tm nowLt{};
+                localtime_s(&nowLt, &nowTt);
+                wchar_t clockBuf[64]{};
+                if (lt.tm_year == nowLt.tm_year && lt.tm_yday == nowLt.tm_yday) {
+                    std::swprintf(clockBuf, ARRAYSIZE(clockBuf), L"%02d:%02d", lt.tm_hour, lt.tm_min);
+                } else {
+                    std::swprintf(clockBuf, ARRAYSIZE(clockBuf), L"%02d/%02d %02d:%02d", lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+                }
+                wchar_t relBuf[32]{};
+                if (diff >= 86400) {
+                    std::swprintf(relBuf, ARRAYSIZE(relBuf), L"%.1f天", static_cast<double>(diff) / 86400.0);
+                } else if (diff >= 3600) {
+                    std::swprintf(relBuf, ARRAYSIZE(relBuf), L"%.1f小时", static_cast<double>(diff) / 3600.0);
+                } else {
+                    std::swprintf(relBuf, ARRAYSIZE(relBuf), L"%lld分", std::max<long long>(1, diff / 60));
+                }
+                return std::wstring(clockBuf) + L" 重置 · 剩 " + relBuf;
+            };
+            for (unsigned mi = 0; mi < ms.Size() && row.metrics.size() < 6; ++mi) {
+                if (ms.GetAt(mi).ValueType() != JsonValueType::Object) continue;
+                auto mObj = ms.GetObjectAt(mi);
+                QuotaMetric qm;
+                qm.label = field(mObj, L"label", L"");
+                qm.value = field(mObj, L"value", L"");
+                if (auto rv = mObj.TryLookup(L"remaining"); rv && rv.ValueType() == JsonValueType::Number) {
+                    qm.remaining = static_cast<float>(std::clamp(rv.GetNumber(), 0.0, 100.0));
+                }
+                if (auto rsv = mObj.TryLookup(L"resetAt"); rsv && rsv.ValueType() == JsonValueType::Number) {
+                    qm.resetText = formatResetText(static_cast<int64_t>(rsv.GetNumber()));
+                }
+                if (!qm.label.empty() || qm.remaining >= 0.f) {
+                    row.metrics.push_back(std::move(qm));
+                }
+            }
+            float pct = row.hourPct >= 0.f ? row.hourPct : row.weekPct;
+            if (pct < 0.f && ms.Size() > 0) {
+                if (auto rv = ms.GetObjectAt(0).TryLookup(L"remaining"); rv && rv.ValueType() == JsonValueType::Number) {
+                    pct = static_cast<float>(std::clamp(rv.GetNumber(), 0.0, 100.0));
+                }
+            }
+            const bool hasRealMetric = (pct >= 0.f || ms.Size() > 0);
+            if (pct >= 0.f) {
+                row.percent = pct;
+                wchar_t buf[32]{};
+                std::swprintf(buf, ARRAYSIZE(buf), L"%.0f%%", row.percent);
+                row.detail = buf;
+            } else {
+                row.detail = (ms.Size() > 0) ? field(ms.GetObjectAt(0), L"value", row.status) : row.status;
+            }
+            // 生产环境按“用户正在运行什么 Agent 就上什么 Agent”原则过滤：
+            // 1) 未运行的本机 Agent 不硬塞上岛；2) 无真实额度读数的空项（如“暂无未过期的额度记录”）不占胶囊。
+            if (!testPipe()) {
+                if (!hasRealMetric) continue;
+                if (isLocalAgentProvider(row.provider)) {
+                    const bool isRunning = std::ranges::find(runningAgents, row.provider) != runningAgents.end();
+                    if (!isRunning) continue;
+                }
+            }
+            filteredQuotaRows.push_back(std::move(row));
+        }
+        if (!testPipe() && !filteredQuotaRows.empty()) {
+            // 当前前台激活窗口对应的 Agent 置顶排第 0 位，其余运行中有数据 Agent 按余量由低到高排序
+            std::stable_sort(filteredQuotaRows.begin(), filteredQuotaRows.end(), [&](const QuotaRow& a, const QuotaRow& b) {
+                const bool aFg = (!foregroundAgent.empty() && a.provider == foregroundAgent);
+                const bool bFg = (!foregroundAgent.empty() && b.provider == foregroundAgent);
+                if (aFg != bFg) return aFg;
+                const float aPct = a.percent >= 0.f ? a.percent : 101.f;
+                const float bPct = b.percent >= 0.f ? b.percent : 101.f;
+                return aPct < bPct;
+            });
+        }
+        if (filteredQuotaRows.size() > 4) filteredQuotaRows.resize(4);
+        if (!testPipe() && filteredQuotaRows.empty()) {
+            showQuota = false;
+        }
+    }
     if (showQuota) components.push_back(L"quota");
     auto calCfg = calendarConfigFromJson(config);
     auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
     hasActiveCalendar = activeCal.has_value();
     if (activeCal) components.push_back(L"calendar");
+    Text waitingApprovalComp;
     if (aiSessions.config().enabled) {
         for (const auto& s : aiSessions.sessions()) {
-            components.push_back(L"ai_session:" + Text(winrt::to_hstring(s.id)));
+            const Text compId = L"ai_session:" + Text(winrt::to_hstring(s.id));
+            components.push_back(compId);
+            if (waitingApprovalComp.empty() && s.status == ai_session::SessionStatus::WaitingApproval) {
+                waitingApprovalComp = compId;
+            }
         }
     }
     extensions.appendComponents(components);
@@ -2263,6 +2630,10 @@ void Model::publish(bool animate) {
         std::stable_sort(components.begin(),components.end(),[&](auto& left,auto& right){return rank(left)<rank(right);});
     }
     if (std::ranges::find(components,selected)==components.end()) selected = components.empty() ? L"music" : components.front();
+    // 当任一 AI 会话进入等待审批/等待回复时，自动置顶聚焦到当前灵动岛，方便直接一键批准/拒绝/作答
+    if (!practice.active && !waitingApprovalComp.empty()) {
+        selected = waitingApprovalComp;
+    }
     if (practice.active) {
         components.clear();
         components.push_back(L"practice:first");
@@ -2313,46 +2684,16 @@ void Model::publish(bool animate) {
         next.value = L"待刷新";
         next.primary = L"aiQuotaRefresh";
         next.auxiliary = L"settings";
-        auto snap = quotaMonitor.snapshot(quotaCfg, quotaSources, testPipe() ? Path{} : directory);
-        auto rArr = snap.GetNamedArray(L"readings", Array{});
-        float lowestPct = 101.f;
-        for (unsigned i = 0; i < rArr.Size() && next.quotaRows.size() < 4; ++i) {
-            auto rObj = rArr.GetObjectAt(i);
-            QuotaRow row;
-            row.provider = field(rObj, L"provider", L"");
-            row.name = field(rObj, L"name", L"AI");
-            row.status = field(rObj, L"status", L"");
-            if (auto fv = rObj.TryLookup(L"fiveHour"); fv && fv.ValueType() == JsonValueType::Number) {
-                row.hourPct = static_cast<float>(std::clamp(fv.GetNumber(), 0.0, 100.0));
-            }
-            if (auto wv = rObj.TryLookup(L"weekly"); wv && wv.ValueType() == JsonValueType::Number) {
-                row.weekPct = static_cast<float>(std::clamp(wv.GetNumber(), 0.0, 100.0));
-            }
-            float pct = row.hourPct >= 0.f ? row.hourPct : row.weekPct;
-            if (pct >= 0.f) {
-                row.percent = pct;
-                wchar_t buf[32]{};
-                std::swprintf(buf, ARRAYSIZE(buf), L"%.0f%%", row.percent);
-                row.detail = buf;
-                if (row.percent < lowestPct) {
-                    lowestPct = row.percent;
-                    next.quotaFocus = next.quotaRows.size();
-                    next.title = row.name;
-                    next.value = row.detail;
-                    next.progress = row.percent / 100.f;
-                }
-            } else {
-                auto ms = rObj.GetNamedArray(L"metrics", Array{});
-                row.detail = (ms.Size() > 0) ? field(ms.GetObjectAt(0), L"value", row.status) : row.status;
-                if (lowestPct > 100.f && next.quotaRows.empty()) {
-                    next.title = row.name;
-                    next.value = row.detail.empty() ? L"已连接" : row.detail;
-                }
-            }
-            next.quotaRows.push_back(std::move(row));
-        }
-        if (next.quotaRows.empty()) {
-            next.value = snap.GetNamedBoolean(L"pending", false) ? L"读取中" : L"待检测";
+        next.quotaRows = filteredQuotaRows;
+        if (!next.quotaRows.empty()) {
+            // 始终聚焦排第 0 位的当前前台/活跃 Agent（用户开什么 Agent 胶囊就精准展示哪个）
+            next.quotaFocus = 0;
+            const auto& firstRow = next.quotaRows.front();
+            next.title = firstRow.name;
+            next.value = firstRow.detail.empty() ? L"已连接" : firstRow.detail;
+            next.progress = firstRow.percent >= 0.f ? (firstRow.percent / 100.f) : 0.f;
+        } else {
+            next.value = (cachedQuotaSnap && cachedQuotaSnap.GetNamedBoolean(L"pending", false)) ? L"读取中" : L"待检测";
         }
     }
     else if (selected.starts_with(L"timer:")) focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,selected.substr(6))),next);
@@ -2501,16 +2842,9 @@ void Model::publish(bool animate) {
     next.floating = config.GetNamedBoolean(L"Floating");
     next.swipe = config.GetNamedBoolean(L"SwipeActivities");
     next.topFraction = std::clamp(config.GetNamedNumber(L"TopFraction"),0.,1.);
-    {
-        BOOL clientAnim = TRUE;
-        const bool systemReduceMotion =
-            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAnim, 0) != FALSE &&
-            clientAnim == FALSE;
-        next.animation = settings_merge::computeEffectiveAnimationEnabled(
-            config.GetNamedBoolean(L"Animation"),
-            config.GetNamedBoolean(L"ReduceMotionEnabled"),
-            systemReduceMotion);
-    }
+    next.animation = settings_merge::computeIslandAnimationEnabled(
+        config.GetNamedBoolean(L"Animation"),
+        config.GetNamedBoolean(L"ReduceMotionEnabled"));
     next.hideFullscreen = config.GetNamedBoolean(L"HideIslandWhenFullscreen");
     next.hoverExpand = config.GetNamedBoolean(L"HoverExpand");
     next.clickAnywhere = config.GetNamedBoolean(L"ClickAnywhereExpand");
@@ -2534,19 +2868,19 @@ void Model::publish(bool animate) {
     next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
     next.mini = false; // 已移除迷你胶囊形态
     next.translation = config.GetNamedBoolean(L"Translation");
-    next.wordHighlight = config.GetNamedBoolean(L"WordHighlight");
+    applyLyricEffects(next,config);
     next.fontSize = static_cast<float>(std::clamp(config.GetNamedNumber(L"FontSize"),11.,20.));
     auto layout = config.GetNamedObject(L"MusicCustomLayout");
     if (layout.GetNamedBoolean(L"enabled")) {
         auto geometry = layoutGeometry(layout,next.fontSize);
-        if (!geometry.preset) next.panel = geometry;
+        next.panel = geometry;
     }
     next.transport = field(config,L"TransportTheme");
     next.musicLayout = field(config,L"MusicExpandedLayout",L"Console");
-    next.classicMaterial = field(config,L"ClassicCapsuleMaterial",L"SmokedCrystal");
-    next.islandMaterial = field(config,L"IslandMaterial",L"SmokedCrystal");
-    next.miniMaterial = field(config,L"MiniMaterial",L"SmokedCrystal");
-    next.popupMaterial = field(config,L"PopupMaterial",L"SmokedCrystal");
+    next.classicMaterial = field(config,L"ClassicCapsuleMaterial",L"SolidDark");
+    next.islandMaterial = field(config,L"IslandMaterial",L"SolidDark");
+    next.miniMaterial = field(config,L"MiniMaterial",L"SolidDark");
+    next.popupMaterial = field(config,L"PopupMaterial",L"SolidDark");
     next.colorSource = field(config,L"IslandColorSource",L"Content");
     next.acrylicCardFrost = static_cast<float>(std::clamp(config.GetNamedNumber(L"AcrylicCardFrost",40.),0.,100.));
     next.acrylicCardOpacity = static_cast<float>(std::clamp(config.GetNamedNumber(L"AcrylicCardOpacity",60.),0.,100.));
@@ -2554,7 +2888,7 @@ void Model::publish(bool animate) {
     next.acrylicCapsuleOpacity = static_cast<float>(std::clamp(config.GetNamedNumber(L"AcrylicCapsuleOpacity",0.),0.,100.));
     next.coverBackground = config.GetNamedBoolean(L"CoverBackground",false);
     next.expandedMonet = config.GetNamedBoolean(L"ExpandedMonetEnabled",true);
-    next.lyricColorFromCover = config.GetNamedBoolean(L"LyricColorFromCover",true);
+    next.lyricColorFromCover = config.GetNamedBoolean(L"LyricColorFromCover",false);
     next.expandedCoverOverlay = config.GetNamedBoolean(L"ExpandedCoverOverlay",false);
     next.musicGlow = config.GetNamedBoolean(L"MusicGlowEnabled",false);
     next.timerGlow = config.GetNamedBoolean(L"TimerGlowEnabled",false);
@@ -2565,7 +2899,14 @@ void Model::publish(bool animate) {
         return fallback;
     };
     next.seedColor = parseHex(field(config,L"IslandDynamicSeedColor",L"#A9E6CD"), 0xa9e6cd);
-    next.lyricColor = (next.lyricColorFromCover && next.colorSource==L"Custom") ? next.seedColor : parseHex(field(config,L"LyricProgressColor"), 0xddf6ff);
+    {
+        // 默认采用 Apple Music 风格纯净高光白（0xFFFFFF）；仅当用户显式改色或主动开启封面取色时着色，
+        // 同时将历史旧版本自动写入的默认淡青/薄荷绿（0xDDF6FF / 0xA9E6CD）平滑收敛回纯白，避免用户未设置却发绿。
+        unsigned rawLyric = parseHex(field(config, L"LyricProgressColor", L"#FFFFFF"), 0xffffff);
+        if (rawLyric == 0xddf6ffu || rawLyric == 0xa9e6cdu) rawLyric = 0xffffffu;
+        next.lyricColor = (next.lyricColorFromCover && next.colorSource == L"Custom" && next.seedColor != 0xa9e6cdu)
+            ? next.seedColor : rawLyric;
+    }
     next.expandedTextColor = parseHex(field(config,L"ExpandedTextColor",L"#FFFFFF"), 0xffffff);
     next.expandedComponentColor = parseHex(field(config,L"ExpandedComponentColor",L"#A9E6CD"), 0xa9e6cd);
     next.style = {field(config,L"ProgressBarStyle"),field(config,L"ProgressBarThumb"),config.GetNamedBoolean(L"ProgressBarThumbEnabled"),
@@ -2627,6 +2968,7 @@ void Model::publish(bool animate) {
         next.residentCpu = metrics.cpuPercent;
         next.residentCpuFreqGhz = metrics.cpuFreqGhz;
         next.residentWeatherTemp = weather.temperature();
+        next.residentWeatherCode = weather.code();
         next.residentMem = metrics.memPercent;
         next.residentMemUsedGib = metrics.memUsedGib;
         next.residentGpu = metrics.gpuPercent;
@@ -2651,30 +2993,14 @@ void Model::publish(bool animate) {
             }
             if (next.residentGauges.size() < 3) next.residentGauges.push_back({std::move(provider), percent});
         };
-        if (!next.quotaRows.empty()) {
-            for (const auto& q : next.quotaRows) {
-                const float pct = q.hourPct < 0 ? q.weekPct : q.weekPct < 0 ? q.hourPct : std::min(q.hourPct, q.weekPct);
+        // 卫星岛与常驻槽严格只展示当前正在运行且有真实读数的 Agent（filteredQuotaRows），
+        // 彻底杜绝关闭 Cursor 等已退出 Agent 后仍在卫星岛残留过期百分比！
+        const auto& gaugeSource = !next.quotaRows.empty() ? next.quotaRows : filteredQuotaRows;
+        for (const auto& q : gaugeSource) {
+            float pct = q.hourPct < 0 ? q.weekPct : q.weekPct < 0 ? q.hourPct : std::min(q.hourPct, q.weekPct);
+            if (pct < 0.f) pct = q.percent;
+            if (pct >= 0.f) {
                 addGauge(q.provider, static_cast<int>(std::lround(pct)));
-            }
-        } else if (!testPipe()) {
-            auto qSnap = quotaMonitor.snapshot(
-                config.GetNamedObject(L"AiQuotaMonitor", Object{}),
-                config.GetNamedArray(L"AiQuotaSources", Array{}),
-                directory);
-            if (qSnap && qSnap.HasKey(L"readings") && qSnap.Lookup(L"readings").ValueType() == JsonValueType::Array) {
-                auto readings = qSnap.GetNamedArray(L"readings");
-                for (uint32_t i = 0; i < readings.Size(); ++i) {
-                    if (readings.GetAt(i).ValueType() != JsonValueType::Object) continue;
-                    auto r = readings.GetObjectAt(i);
-                    int rowMin = 101;
-                    if (r.HasKey(L"fiveHour") && r.Lookup(L"fiveHour").ValueType() == JsonValueType::Number) {
-                        rowMin = std::min(rowMin, static_cast<int>(std::lround(r.GetNamedNumber(L"fiveHour"))));
-                    }
-                    if (r.HasKey(L"weekly") && r.Lookup(L"weekly").ValueType() == JsonValueType::Number) {
-                        rowMin = std::min(rowMin, static_cast<int>(std::lround(r.GetNamedNumber(L"weekly"))));
-                    }
-                    addGauge(field(r, L"provider", L""), rowMin);
-                }
             }
         }
     }
@@ -2690,6 +3016,14 @@ void Model::publish(bool animate) {
     next.motion.mass = std::clamp(spring.GetNamedNumber(L"Mass",0.8),0.3,2.);
     next.motion.damping = std::clamp(spring.GetNamedNumber(L"Damping",28),10.,80.);
     next.satelliteEnabled = config.GetNamedBoolean(L"IslandDualSatellite");
+    next.componentCount = static_cast<int>(components.size());
+    next.componentIndex = 0;
+    if (!components.empty()) {
+        auto selIt = std::ranges::find(components, selected);
+        if (selIt != components.end()) {
+            next.componentIndex = static_cast<int>(selIt - components.begin());
+        }
+    }
     if (noticeKind.empty() && components.size()>1) {
         auto index = std::ranges::find(components,selected)-components.begin();
         next.secondary = components[(index+1)%components.size()];
@@ -3058,8 +3392,8 @@ void Model::snapshot(const Object& state) {
         cachedPersistentActivity = activity;
     }
     state.SetNamedValue(L"persistent", cachedPersistent);
-    state.SetNamedValue(L"version",str(L"5.6.4"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.4"));
+    state.SetNamedValue(L"version",str(L"6.0.0"));
+    state.SetNamedValue(L"bundleVersion",str(L"6.0.0"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -3525,7 +3859,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     if (command==L"islandPreview" || command==L"playbackProgressPreview" || command==L"musicLayoutPreview") {
         bool bar = command==L"playbackProgressPreview";
         bool layout = command==L"musicLayoutPreview";
-        require((layout || bar || server.visible) &&
+        const bool stage = command == L"islandPreview" && value.GetNamedBoolean(L"motionStage", false);
+        require((layout || bar || stage || server.visible) &&
             fullscreen::allowLiveUpdates({enabled, server.manual.load(), server.locked.load(), server.fullscreenSuppressed.load()}),
             L"当前没有可预览的内容");
         auto request = std::make_shared<Settings::Preview>();
@@ -3534,9 +3869,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto sample = std::make_shared<Activity>(*server.activity.load());
             sample->card = Card::music;
             auto geometry = layoutGeometry(value,sample->fontSize);
-            sample->panel.reset();
+            // 编辑器的选框和预览位图须使用同一份 404 × 168 自定义画布。
+            sample->panel = geometry;
             if (value.GetNamedBoolean(L"enabled")) {
-                if (!geometry.preset) sample->panel = geometry;
                 sample->transport = transportTheme(field(value,L"transportTheme"));
                 sample->style = {field(value,L"barStyle"),field(value,L"thumbStyle"),value.GetNamedBoolean(L"thumbEnabled"),
                     value.GetNamedBoolean(L"thumbSpin"),sample->style.glow};
@@ -3562,6 +3897,25 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         request->mode = layout ? 2 : integer(value,L"mode",0,0,2);
         auto radius = value.GetNamedNumber(L"radius",server.activity.load()->radius);
         if (request->mode==2) request->radius = static_cast<float>(std::clamp(radius,8.,48.));
+        if (stage) {
+            require(request->mode != 1, L"动效预演仅支持胶囊和展开卡");
+            request->motionStage = true;
+            request->follow = value.GetNamedBoolean(L"follow", false);
+            request->seconds = static_cast<float>(std::clamp(value.GetNamedNumber(L"seconds", 0), 0., 7.999));
+            auto sample = std::make_shared<Activity>(*server.activity.load());
+            sample->card = Card::music;
+            sample->mini = false;
+            sample->updateGlow = false;
+            sample->secondary.clear();
+            const auto material = field(value,L"material");
+            require(material == L"LiquidGlass" || material == L"MonetFrost" || material == L"SolidDark" || material == L"ColorCard", L"预演材质无效");
+            sample->classicMaterial = sample->islandMaterial = material;
+            applyLyricEffects(*sample, value);
+            sample->lyricColorFromCover = value.GetNamedBoolean(L"LyricColorFromCover",false);
+            sample->musicGlow = value.GetNamedBoolean(L"MusicGlowEnabled",false);
+            if (value.GetNamedBoolean(L"plain", false)) sample->animation = false;
+            request->layout = std::move(sample);
+        }
         if (request->mode==1) {
             auto current = server.activity.load();
             require(!request->mini && !current->secondary.empty() && value.GetNamedBoolean(L"dual",current->satelliteEnabled),L"当前没有同时活动的卫星岛");
@@ -3571,6 +3925,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         require(PostMessageW(window,Settings::previewMessage,0,0) && future.wait_for(std::chrono::seconds(2))==std::future_status::ready,L"预览超时");
         auto png = future.get();
         require(!png.empty(),L"预览不可用");
+        if (stage) {
+            response.SetNamedValue(L"width",num(request->width));
+            response.SetNamedValue(L"height",num(request->height));
+            response.SetNamedValue(L"padding",num(layoutPadding));
+            response.SetNamedValue(L"radius",num(request->radius));
+            response.SetNamedValue(L"png",str(png));
+            return;
+        }
         response.SetNamedValue(L"width",num(bar ? request->progress->width : layout ? 404 : previewWidth));
         response.SetNamedValue(L"height",num(bar ? 28 : layout ? 168 : canvasHeight));
         response.SetNamedValue(L"padding",num(layout ? layoutPadding : 0));
@@ -3628,7 +3990,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         if (practice.active) advancePractice(enabled ? L"recover" : L"hide");
     }
     else if (command==L"expand") { enabled = true; server.tier = 2; }
-    else if (command==L"collapse") { server.tier = 1; }
+    else if (command==L"collapse") { server.tier = 0; }
     else if (command==L"practiceClickExpand") advancePractice(L"clickExpand");
     else if (command==L"practiceHoverExpand") advancePractice(L"hoverExpand");
     else if (command==L"practiceClickCollapse") advancePractice(L"clickCollapse");
@@ -3893,7 +4255,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         Object diag;
         diag.SetNamedValue(L"schemaVersion", num(2));
         diag.SetNamedValue(L"redacted", flag(true));
-        diag.SetNamedValue(L"version",str(L"5.6.4"));
+        diag.SetNamedValue(L"version",str(L"6.0.0"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"generatedAtMs", num(static_cast<double>(unixNowModel() * 1000LL)));
         diag.SetNamedValue(L"dataDirectory",str(utf8ToWideModel(diagnostics::redactSensitiveText(wideToUtf8Model(server.data), 512))));
@@ -4199,7 +4561,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"hydrationToday",hObj);
         response.SetNamedValue(L"message",str(L"已记录 " + std::to_wstring(serving) + L" mL"));
     } else if (command==L"aiQuotaConfigure" || command==L"aiQuotaRefresh" || command==L"aiQuotaSourceAdd" ||
-               command==L"aiQuotaSourceRemove" || command==L"aiQuotaSourceTrigger") {
+               command==L"aiQuotaSourceRemove" || command==L"aiQuotaSourceTrigger" || command==L"aiSessionInstallHook") {
         std::wstring replyMsg = L"已更新 AI 额度状态";
         if (command==L"aiQuotaConfigure") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
@@ -4218,10 +4580,101 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
             }
         } else if (command==L"aiQuotaRefresh") {
+            // 若指定 provider（如前端一键「立即检测」），自动启用总开关与对应工具开关后再立即强制读取
+            const auto prov = field(value, L"provider");
+            if (!prov.empty() && (prov == L"codex" || prov == L"claude" || prov == L"antigravity" || prov == L"cursor") && !invalidSettings) {
+                auto next = Object::Parse(config.Stringify());
+                auto merged = next.GetNamedObject(L"AiQuotaMonitor", Object{});
+                merged.SetNamedValue(L"enabled", flag(true));
+                merged.SetNamedValue(prov, flag(true));
+                next.SetNamedValue(L"AiQuotaMonitor", merged);
+                saveSettings(next);
+                config = next;
+                centerSettings = nullptr;
+            }
             if (!testPipe()) {
                 quotaMonitor.triggerRefresh(config.GetNamedObject(L"AiQuotaMonitor",Object{}),
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
             }
+        } else if (command==L"aiSessionInstallHook") {
+            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），保留原有其他配置
+            wchar_t upBuf[MAX_PATH]{};
+            require(GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0, L"无法获取用户目录");
+            const std::filesystem::path home(upBuf);
+            const auto tool = field(value, L"tool", L"all");
+            auto writeHookFile = [](const std::filesystem::path& targetPath, const std::vector<std::wstring>& events) -> bool {
+                std::error_code ec;
+                std::filesystem::create_directories(targetPath.parent_path(), ec);
+                Object root;
+                if (std::filesystem::is_regular_file(targetPath, ec)) {
+                    std::ifstream in(targetPath, std::ios::binary);
+                    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    Object parsed{nullptr};
+                    if (Object::TryParse(winrt::to_hstring(raw), parsed) && parsed) root = parsed;
+                }
+                Object hooksObj;
+                if (auto hv = root.TryLookup(L"hooks"); hv && hv.ValueType() == JsonValueType::Object) {
+                    hooksObj = hv.GetObject();
+                }
+                const std::wstring hookCmd = L"curl -sS -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:19876/hook";
+                for (const auto& evName : events) {
+                    Array evArr;
+                    if (auto existing = hooksObj.TryLookup(evName); existing && existing.ValueType() == JsonValueType::Array) {
+                        evArr = existing.GetArray();
+                    }
+                    bool already = false;
+                    for (const auto& item : evArr) {
+                        const std::wstring itemStr(item.Stringify());
+                        if (itemStr.find(L"127.0.0.1:19876/hook") != std::wstring::npos) {
+                            already = true;
+                            break;
+                        }
+                    }
+                    if (!already) {
+                        Object entry;
+                        entry.SetNamedValue(L"matcher", str(L"*"));
+                        Array innerHooks;
+                        Object hItem;
+                        hItem.SetNamedValue(L"type", str(L"command"));
+                        hItem.SetNamedValue(L"command", str(hookCmd));
+                        innerHooks.Append(hItem);
+                        entry.SetNamedValue(L"hooks", innerHooks);
+                        evArr.Append(entry);
+                    }
+                    hooksObj.SetNamedValue(evName, evArr);
+                }
+                root.SetNamedValue(L"hooks", hooksObj);
+                std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
+                if (!out) return false;
+                const std::string serialized = winrt::to_string(root.Stringify());
+                out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
+                return static_cast<bool>(out);
+            };
+
+            int configuredCount = 0;
+            if (tool == L"claude" || tool == L"all") {
+                if (writeHookFile(home / L".claude" / L"settings.json", {L"PreToolUse", L"PostToolUse", L"PermissionRequest", L"Stop"})) ++configuredCount;
+            }
+            if (tool == L"cursor" || tool == L"all") {
+                if (writeHookFile(home / L".cursor" / L"hooks.json", {L"beforeSubmitPrompt", L"beforeShellExecution", L"stop"})) ++configuredCount;
+            }
+            if (tool == L"gemini" || tool == L"antigravity" || tool == L"all") {
+                if (writeHookFile(home / L".gemini" / L"settings.json", {L"BeforeTool", L"AfterTool"})) ++configuredCount;
+            }
+            // 自动启用 AI 会话监控并启动本地 HTTP Hook 服务（19876）
+            if (!invalidSettings) {
+                auto next = Object::Parse(config.Stringify());
+                auto sm = next.GetNamedObject(L"AiSessionMonitor", Object{});
+                sm.SetNamedValue(L"enabled", flag(true));
+                next.SetNamedValue(L"AiSessionMonitor", sm);
+                saveSettings(next);
+                config = next;
+                centerSettings = nullptr;
+                aiSessions.setConfig(aiSessionConfigFrom(config, !testPipe()));
+                if (!testPipe()) aiSessions.startHttpHookServer(19876);
+            }
+            replyMsg = configuredCount > 0 ? L"已一键写入本地 Agent Hook 并启用实时监听" : L"未能写入 Hook 配置文件";
+            response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
         } else if (command==L"aiQuotaSourceAdd") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
             std::wstring err;
@@ -4339,7 +4792,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             config = next;
             centerSettings = nullptr;
             const auto prevAiCfg = aiSessions.config();
-            const auto nextAiCfg = aiSessionConfigFrom(config);
+            const auto nextAiCfg = aiSessionConfigFrom(config, !testPipe());
             aiSessions.setConfig(nextAiCfg);
             if (nextAiCfg.enabled && !prevAiCfg.enabled) {
                 const Text hookPipe = testPipe()
@@ -4586,19 +5039,29 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             track(L"notice",notice);
         }
     } else if (command==L"mailNotify") {
-        auto sender = clean(field(value,L"from",L"新邮件"),80);
-        auto subject = clean(field(value,L"subject",L"收到一封新邮件"),120);
+        auto sender = clean(field(value,L"from",L"新邮件"),64);
+        auto subject = clean(field(value,L"subject",L"收到一封新邮件"),100);
+        auto snippet = clean(field(value,L"snippet"),120);
         auto account = clean(field(value,L"account"),80);
         if (!subject.empty() && config.GetNamedBoolean(L"MailExtensionEnabled") && allowAlerts()) {
             notice = Activity{};
             notice.card = Card::notice;
-            notice.title = sender;
+            notice.id = L"dotisle:openMail";
+            notice.title = sender.empty() ? subject : (sender + L" · " + subject);
             notice.value = L"新邮件";
-            notice.detail = account.empty() ? subject : (subject + L" · " + account);
+            if (!snippet.empty()) {
+                notice.detail = snippet;
+            } else {
+                notice.detail = account.empty() ? subject : (subject + L" · " + account);
+            }
             noticeKind = L"notice";
-            noticeUntil = GetTickCount64()+6000;
+            noticeUntil = GetTickCount64()+7500;
             track(L"notice",notice);
         }
+    } else if (command==L"settingsMail") {
+        Object target;
+        target.SetNamedValue(L"page", str(L"mail"));
+        showCenter(target);
     } else if (command==L"widgetAdd" || command==L"widgetUpdate" || command==L"widgetRemove" ||
                command==L"widgetLaunch" || command==L"overviewWidgetSet" || command==L"overviewWidgetRemove") {
         require(!invalidSettings,L"设置文件异常，原文件已保留");
@@ -4662,7 +5125,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             }
         }
         if (command==L"widgetAdd") {
-            require(list.Size()<16,L"最多添加 16 个桌面组件");
+            require(list.Size()<48,L"最多添加 48 个桌面组件");
             Object item = Object::Parse(value.Stringify());
             auto id = field(item,L"id");
             if (id.empty()) { id = uniqueId(L"w-"); item.SetNamedValue(L"id",str(id)); }
@@ -5660,6 +6123,27 @@ void Model::tick() {
     }
     if (weather.poll(now,production)) changed = true;
     for (auto& [city,source] : otherCities) if (source.poll(now,production)) changed = true;
+    {
+        // 监听后台 AI 额度监控快照版本，一旦采集完成立即同步控制中心与灵动岛状态
+        const uint64_t qRev = quotaMonitor.snapshotRevision();
+        if (qRev != lastQuotaRev) {
+            lastQuotaRev = qRev;
+            changed = true;
+            markStateChanged();
+        }
+        // 每 500ms 轻量探测当前前台窗口与正在运行的 Agent，切换应用时灵动岛即时跟随切换
+        if (production && now >= nextAgentPoll) {
+            nextAgentPoll = now + 500;
+            Text nextFg;
+            std::vector<Text> nextRunning;
+            probeActiveAgents(nextFg, nextRunning);
+            if (nextFg != foregroundAgent || nextRunning != runningAgents) {
+                foregroundAgent = std::move(nextFg);
+                runningAgents = std::move(nextRunning);
+                changed = true;
+            }
+        }
+    }
     {
         auto calCfg = calendarConfigFromJson(config);
         const int64_t nowUnix = unixNowModel();

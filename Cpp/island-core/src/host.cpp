@@ -2,6 +2,7 @@
 #include <utility>
 #include "handles.h"
 #include "media.h"
+#include "notification_inbox.h"
 #include "netease_window.h"
 #include "morph.h"
 #include "renderer.h"
@@ -260,7 +261,8 @@ struct TaskbarHost {
             key.t2 = cardPx.top;
             key.r2 = cardPx.right;
             key.b2 = cardPx.bottom;
-            key.d2 = cardPx.cornerDiameter;
+            // 严禁 1-bit GDI CreateRoundRectRgn 切伤超椭圆抗锯齿圆角（DirectComposition 已提供像素级透明）
+            key.d2 = 0;
         }
         applyWindowRegion(window, key, regionCache);
         regionExpanded = isExpanded;
@@ -283,15 +285,21 @@ struct TaskbarHost {
         int winW = static_cast<int>(std::ceil(taskbarCanvasWidth * scale));
         int winH = static_cast<int>(std::ceil(taskbarCanvasHeight * scale));
 
+        // 通知弹窗恒定由顶部主岛独立弹出，任务栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
+        const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
+        const bool musicDual = (effectiveCard == Card::music && !card.panel);
+        const float cardW = musicDual ? MusicLayout::expandedWidth : ActivityLayout::widthFor(effectiveCard);
+        const float cardH = musicDual ? MusicLayout::expandedHeight : ActivityLayout::heightFor(effectiveCard);
+
         if (probe && !mm_runtime::isVerticalTaskbar(probe->edge) && !probe->isRevealStrip) {
             dock = computeDockPlacement(*probe, card.taskbar.align, card.taskbar.position,
-                taskbarCanvasWidth, card.taskbar.width, 404.0, scale, card.taskbar.autoAvoidIcons);
+                taskbarCanvasWidth, card.taskbar.width, static_cast<double>(cardW), scale, card.taskbar.autoAvoidIcons);
             if (card.taskbar.autoAvoidIcons && dock.spaceTier == TaskbarSpaceTier::Hidden) {
                 clear();
                 return false;
             }
             isTop = (probe->edge == mm_runtime::TaskbarEdge::Top) || topDock(probe->taskbar, monitorRect);
-            geom = computeTaskbarGeometry(dock, isTop, card.taskbar.width);
+            geom = computeTaskbarGeometry(dock, isTop, card.taskbar.width, cardW, cardH);
             winX = dock.winX;
             if (isTop) {
                 winY = probe->taskbar.top;
@@ -446,9 +454,12 @@ struct SideDockHost {
 
         bool rightEdge = previewOnly ? previewRight : (card.sideDock.edge == L"Right");
         double yRatio = previewOnly ? previewYRatio : card.sideDock.yRatio;
-        float cardW = 404.f;
-        // 音乐 / 番茄钟 / 待办 / AI配额 / 常驻展开卡片统一 168dp，与顶部灵动岛 100% 一致，杜绝截断！
-        float cardH = (card.card == Card::notice) ? 92.f : 168.f;
+        // 通知弹窗恒定由顶部主岛独立弹出，侧边栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
+        const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
+        const bool musicDual = (effectiveCard == Card::music && !card.panel);
+        float cardW = musicDual ? MusicLayout::expandedWidth : ActivityLayout::widthFor(effectiveCard);
+        // 音乐双栏大卡（560x192）、AI 额度大卡（480x248）与活动卡（404x168）与顶部灵动岛 100% 一致
+        float cardH = musicDual ? MusicLayout::expandedHeight : ActivityLayout::heightFor(effectiveCard);
         place = sidedock::computePlacement(work, rightEdge, yRatio, capsuleH, cardW, cardH, scale, capsuleW);
         if (!previewOnly) liveYRatio = place.clampedYRatio;
 
@@ -541,6 +552,8 @@ struct Host {
     float candidate = 250, lastCompactCfg = 260, lastMaxCompactCfg = 420, lastFontCfg = 14;
     Clock::time_point candidateSince{};
     bool manual = false, dirty = true, reset = false, closing = false, opening = true, powerOrSessionSuspended = false;
+    bool prevGlobalClickDown = false, wasExpandedState = false;
+    Clock::time_point expandedSince{};
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
@@ -553,6 +566,7 @@ struct Host {
     IDropTarget* dropTarget = nullptr;
     bool clipboardListening = false;
 
+    static constexpr UINT_PTR motionIdleTimer = 0x6041;
     void preview() {
         auto request = settings.preview.exchange(nullptr);
         if (!request) return;
@@ -574,15 +588,28 @@ struct Host {
             sample.alternate = frame.alternate;
             if (request->layout) { sample.activity = request->layout; sample.layoutPreview = true; sample.age = 8; }
             sample.dual = request->mode==1;
-            sample.width = request->mode==2 ? 404.f : sample.dual ? 288.f : 250.f;
-            sample.height = request->mode==2 ? 168.f : request->mini ? 14.f : 42.f;
+            const bool previewMusicDual = request->mode == 2 && sample.activity && sample.activity->card == Card::music && !sample.activity->panel;
+            const Card previewCard = sample.activity ? sample.activity->card : Card::clock;
+            sample.width = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedWidth : ActivityLayout::widthFor(previewCard)) : sample.dual ? 288.f : 250.f;
+            sample.height = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedHeight : ActivityLayout::heightFor(previewCard)) : request->mini ? 14.f : 42.f;
             sample.radius = std::min(sample.height/2,request->radius);
             sample.previewGap = request->gap;
             sample.hover = sample.pressed = Control::none;
             sample.rippleAge = 2;
             try {
-                if (request->mode!=2 && !request->progress) sample.width = renderer.compactWidth(sample);
-                png = renderer.preview(sample,request->progress);
+                if (request->motionStage) {
+                    if (!request->follow || (sample.live && !sample.live->key.empty())) {
+                        sample.age = request->follow ? frame.age : request->seconds;
+                        sample.radius = request->mode == 2 ? request->radius : std::min(21.f, sample.activity->capsuleRadius);
+                        png = renderer.motionPreview(sample, !request->follow);
+                        request->width = sample.width;
+                        request->height = sample.height;
+                        request->radius = sample.radius;
+                        if (!SetTimer(window, motionIdleTimer, 1800, nullptr)) renderer.releaseMotionPreview();
+                    }
+                } else {
+                    png = renderer.preview(sample,request->progress);
+                }
             }
             catch (HRESULT result) {
                 if (render_lifecycle::isDeviceLostHresult(static_cast<int32_t>(result))) reset = true;
@@ -722,26 +749,7 @@ struct Host {
         case accessibility::NodeActionKind::NoticeActivate: {
             const bool isOtp = accessibility::detail::isOtpNotice(card);
             if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
-                EmptyClipboard();
-                const size_t bytes = (card.value.size() + 1) * sizeof(wchar_t);
-                if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                    if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
-                        memcpy(dst, card.value.c_str(), bytes);
-                        GlobalUnlock(mem);
-                        SetClipboardData(CF_UNICODETEXT, mem);
-                        for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
-                            if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
-                                if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
-                                    if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
-                                        *p = 0;
-                                        GlobalUnlock(hm);
-                                        if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
-                                    } else GlobalFree(hm);
-                                }
-                            }
-                        }
-                    } else GlobalFree(mem);
-                }
+                writeVerificationCodeToOpenClipboard(card.value);
                 CloseClipboard();
             } else if (card.notificationClickOpenApp && !card.id.empty()) {
                 settings.send(L"activateApp", card.id);
@@ -1143,8 +1151,8 @@ struct Host {
         case 5: {
             if (window) ShowWindow(window, SW_HIDE);
             bottom.clear();
-            taskbar.clear();
-            sideDock.clear();
+            taskbar.clear(true);
+            sideDock.clear(true);
             secondaryIslands.clearAll();
             if (icon.hWnd) { Shell_NotifyIconW(NIM_DELETE, &icon); icon.hWnd = nullptr; }
             wchar_t exe[32768]{};
@@ -1152,20 +1160,23 @@ struct Host {
                 STARTUPINFOW si{sizeof(si)};
                 PROCESS_INFORMATION pi{};
                 std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --wait-pid " + std::to_wstring(GetCurrentProcessId());
-                if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-                    CloseHandle(pi.hThread);
-                    CloseHandle(pi.hProcess);
+                if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi)) {
+                    CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
                 }
+                if (pi.hThread) CloseHandle(pi.hThread);
+                if (pi.hProcess) CloseHandle(pi.hProcess);
             }
-            closing = true;
+            requestExit();
             break;
         }
         case 4:
             if (window) ShowWindow(window, SW_HIDE);
             bottom.clear();
-            taskbar.clear();
+            taskbar.clear(true);
+            sideDock.clear(true);
+            secondaryIslands.clearAll();
             if (icon.hWnd) { Shell_NotifyIconW(NIM_DELETE, &icon); icon.hWnd = nullptr; }
-            closing = true;
+            requestExit();
             break;
         }
     }
@@ -1206,12 +1217,25 @@ struct Host {
         if (frame.hover==Control::audio) audio(steps*2,false);
         else if (card.swipe || card.persistent.wheelPagingEnabled) {
             pagerScrolledAt = Clock::now();
-            int enabledCount = 0;
-            for (const auto& w : card.persistent.widgets) if (w.enabled) ++enabledCount;
-            if (enabledCount > 1) {
-                persistentPageIndex = persistent::cyclePageIndex(persistentPageIndex, steps > 0 ? -1 : 1, enabledCount);
-                frame.pagerIndex = persistentPageIndex;
-                frame.pagerTotal = enabledCount;
+            const bool isCompactPager = (settings.tier == 0 && frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.layoutStyle == persistent::LayoutStyle::CompactPager);
+            if (isCompactPager) {
+                int enabledCount = 0;
+                for (const auto& w : card.persistent.widgets) if (w.enabled) ++enabledCount;
+                if (enabledCount > 1) {
+                    persistentPageIndex = persistent::cyclePageIndex(persistentPageIndex, steps > 0 ? -1 : 1, enabledCount);
+                    frame.pagerIndex = persistentPageIndex;
+                    frame.pagerTotal = enabledCount;
+                }
+            } else {
+                // 非空闲常驻分页条时，页码圆点严格对应当前实际已激活的灵动岛卡片总数（绝不拿 12 个常驻槽位数充数）
+                const int activeCards = std::max(0, card.componentCount);
+                if (activeCards > 1) {
+                    frame.pagerTotal = activeCards;
+                    frame.pagerIndex = (card.componentIndex + (steps > 0 ? activeCards - 1 : 1)) % activeCards;
+                } else {
+                    frame.pagerTotal = 0;
+                    frame.pagerIndex = 0;
+                }
             }
             pendingSwitchDir = steps > 0 ? -1 : 1;
             settings.send(L"islandCycle",L"",pendingSwitchDir);
@@ -1231,7 +1255,11 @@ struct Host {
             current->artwork!=old.artwork || current->playing!=old.playing || current->canSeek!=old.canSeek ||
             current->duration!=old.duration || current->ready!=old.ready || current->failed!=old.failed;
         bool tick = static_cast<int>(current->position)!=static_cast<int>(old.position);
-        bool highlighting = frame.activity->wordHighlight && (old.wordStart!=current->wordStart || old.wordEnd!=current->wordEnd || old.wordFraction!=current->wordFraction);
+        const bool newWord = old.wordStart!=current->wordStart || old.wordEnd!=current->wordEnd;
+        const auto& act = *frame.activity;
+        const bool timedFx = act.animation && !act.persistent.reducedMotion &&
+            (act.lyricEmoji || act.lyricSnow || act.lyricStars || act.lyricPetals);
+        bool highlighting = (act.wordHighlight || act.animatesWords() || timedFx) && (newWord || old.wordFraction!=current->wordFraction);
         if (changed) {
             if (GetCapture()==window) ReleaseCapture();
             if (!current->key.empty()) activity = track = Clock::now();
@@ -1326,12 +1354,18 @@ struct Host {
         bool inSat = settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos);
         if (!inMain && !inSat && frame.pressed == Control::none && !dragging && !frame.hiddenStrip) return;
         auto hit = Control::surface;
-        const float fit = ActivityLayout::fitScale(frame.width, frame.height);
-        const float cardX = (xpos - frame.switchOffset - frame.width / 2) / fit + ActivityLayout::width / 2;
-        const float cardY = (ypos + top - frame.posY - frame.height / 2) / fit + ActivityLayout::height / 2;
+        const float cw = ActivityLayout::widthFor(card.card);
+        const float ch = ActivityLayout::heightFor(card.card);
+        const float fit = ActivityLayout::fitScale(frame.width, frame.height, card.card);
+        const float cardX = (xpos - frame.switchOffset - frame.width / 2) / fit + cw / 2;
+        const float cardY = (ypos + top - frame.posY - frame.height / 2) / fit + ch / 2;
         if (settings.tier==2 && frame.height>154) {
-            if (!music) hit = ActivityLayout::hit(card, ActivityLayout::width, ActivityLayout::height, cardX, cardY);
+            if (!music) hit = ActivityLayout::hit(card, cw, ch, cardX, cardY);
             else hit = card.panel ? panelHit(*card.panel,xpos,ypos) : layout.hit(xpos,ypos);
+        } else if (settings.tier==0 && frame.height>=33.f && frame.height<=46.f && ActivityLayout::isCompactAiApproval(card)) {
+            const auto [allowBox, rejectBox] = ActivityLayout::compactSessionApprovalBoxes(frame.width, frame.height);
+            if (allowBox.contains(xpos, ypos)) hit = Control::extensionFirst;
+            else if (rejectBox.contains(xpos, ypos)) hit = Control::extensionSecond;
         }
         if (settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos)) hit = Control::cycle;
         if (hit==Control::translation && !card.translationButton) hit = Control::none;
@@ -1523,12 +1557,11 @@ struct Host {
             dirty = true;
         }
         int todoRowHit = -1;
-        if (settings.tier==2 && frame.height>154 && card.card==Card::todo && !card.todoRows.empty() &&
-            cardX>=18 && cardX<=ActivityLayout::width-18 && cardY>=40 && cardY<136) {
-            int row = static_cast<int>((cardY - 40.f) / 32.f);
+        if (settings.tier==2 && frame.height>154 && card.card==Card::todo && !card.todoRows.empty()) {
+            const int row = ActivityLayout::todoRowAt(ActivityLayout::width, cardX, cardY);
             int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
             int start = std::clamp(frame.todoScroll, 0, maxScroll);
-            if (row >= 0 && row < 3 && start + row < static_cast<int>(card.todoRows.size())) todoRowHit = row;
+            if (row >= 0 && start + row < static_cast<int>(card.todoRows.size())) todoRowHit = row;
         }
         if (frame.todoHoverRow != todoRowHit) {
             frame.todoHoverRow = todoRowHit;
@@ -1720,6 +1753,12 @@ struct Host {
         case Control::previous: case Control::next: action(2); break;
         case Control::play: action(6); break;
         case Control::audio: if (media) audio(0,true); else action(8); break;
+        case Control::sessionSwitch:
+            if (media && frame.live) {
+                if (frame.live->sessionCount > 1) media->cycleSession();
+                else if (!frame.live->source.empty()) settings.send(L"activateApp",frame.live->source);
+            }
+            break;
         case Control::surface:
             if (settings.tier==2 && card.card==Card::extension && card.id.starts_with(L"ai_session:")) {
                 settings.send(L"aiSessionFocus", card.id.substr(11));
@@ -1741,28 +1780,10 @@ struct Host {
                 bool isOtp = card.device==DeviceKind::none && card.value.size()>=4 && card.value.size()<=8 &&
                     std::ranges::all_of(card.value, [](wchar_t c) { return c>=L'0' && c<=L'9'; });
                 if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
-                    EmptyClipboard();
-                    size_t bytes = (card.value.size() + 1) * sizeof(wchar_t);
-                    if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                        if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
-                            memcpy(dst, card.value.c_str(), bytes);
-                            GlobalUnlock(mem);
-                            SetClipboardData(CF_UNICODETEXT, mem);
-                            // 附加隐私剪贴板格式，防止一次性验证码被系统或自身剪贴板历史捕获
-                            for (const wchar_t* fmtName : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory"}) {
-                                if (UINT fmt = RegisterClipboardFormatW(fmtName)) {
-                                    if (HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
-                                        if (auto* p = static_cast<DWORD*>(GlobalLock(hm))) {
-                                            *p = 0;
-                                            GlobalUnlock(hm);
-                                            if (!SetClipboardData(fmt, hm)) GlobalFree(hm);
-                                        } else GlobalFree(hm);
-                                    }
-                                }
-                            }
-                        } else GlobalFree(mem);
-                    }
+                    writeVerificationCodeToOpenClipboard(card.value);
                     CloseClipboard();
+                } else if (card.id == L"dotisle:openMail") {
+                    settings.send(L"settingsMail");
                 } else if (xpos < frame.width - 54.f && card.notificationClickOpenApp && !card.id.empty()) {
                     settings.send(L"activateApp",card.id);
                 }
@@ -1946,6 +1967,13 @@ struct Host {
                 }
                 return 0;
             case Settings::previewMessage: host->preview(); return 0;
+            case WM_TIMER:
+                if (key == motionIdleTimer) {
+                    KillTimer(host->window, motionIdleTimer);
+                    host->renderer.releaseMotionPreview();
+                    return 0;
+                }
+                break;
             case WM_POWERBROADCAST:
                 if (key == PBT_APMSUSPEND) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -2231,11 +2259,13 @@ struct Host {
         regionY = yOrigin;
         WindowRegionKey key{};
         key.valid = true;
-        key.l1 = static_cast<int>(std::floor((canvasWidth-span)*0.5f*scale))-guard;
-        key.r1 = static_cast<int>(std::ceil((canvasWidth+span)*0.5f*scale))+guard;
-        key.t1 = static_cast<int>(std::floor(yOrigin*scale))-guard;
-        key.b1 = static_cast<int>(std::ceil((yOrigin+depth)*scale))+guard;
-        key.d1 = std::lround(corner*2*scale)+2*guard;
+        // 展开卡片（depth > 48dp）采用超椭圆轮廓，严禁 1-bit GDI CreateRoundRectRgn 切伤 45° 圆角导致毛刺锯齿
+        const int expandGuard = (depth > 48.f) ? std::max(guard, static_cast<int>(std::ceil(8.f * scale))) : guard;
+        key.l1 = static_cast<int>(std::floor((canvasWidth-span)*0.5f*scale))-expandGuard;
+        key.r1 = static_cast<int>(std::ceil((canvasWidth+span)*0.5f*scale))+expandGuard;
+        key.t1 = static_cast<int>(std::floor(yOrigin*scale))-expandGuard;
+        key.b1 = static_cast<int>(std::ceil((yOrigin+depth)*scale))+expandGuard;
+        key.d1 = (depth > 48.f) ? 0 : (std::lround(corner*2*scale)+2*guard);
         if (!frame.topSnapPreview && frame.dual && frame.height>=33.f && frame.height<=44.f) {
             const float center = Satellite::center(span);
             const int satPad = std::max(guard, static_cast<int>(std::ceil(4.f * scale)));
@@ -2491,6 +2521,7 @@ struct Host {
         fullscreen::FullscreenGuard taskbarFullscreenGuard;
         bool lastHideFullscreen = true;
         Clock::time_point renderRetry{};
+        std::optional<Clock::time_point> retireRendererAt;
         while (!closing) {
             MSG message{};
             while (PeekMessageW(&message,nullptr,0,0,PM_REMOVE)) {
@@ -2539,8 +2570,11 @@ struct Host {
                 GetCursorPos(&cur);
                 ScreenToClient(window, &cur);
                 const float sc = dpi / 96.f;
+                const bool keepMusicDual = frame.activity && frame.activity->card == Card::music && !frame.activity->panel;
+                const float keepW = keepMusicDual ? MusicLayout::expandedWidth : 404.f;
+                const float keepH = keepMusicDual ? MusicLayout::expandedHeight : 168.f;
                 const persistent::RectF sRect{(canvasWidth - 250.f) * 0.5f, top, (canvasWidth + 250.f) * 0.5f, top + 42.f};
-                const persistent::RectF mRect{(canvasWidth - 404.f) * 0.5f, top, (canvasWidth + 404.f) * 0.5f, top + 168.f};
+                const persistent::RectF mRect{(canvasWidth - keepW) * 0.5f, top, (canvasWidth + keepW) * 0.5f, top + keepH};
                 if (persistent::isInsideKeepZone(cur.x / sc, cur.y / sc, sRect, mRect)) {
                     hoverLeaveAt = now;
                 } else {
@@ -3051,6 +3085,52 @@ struct Host {
             // 临时准备窗口与输入区域承接 IDropTarget::DragEnter；由 DragEnter 严格校验 CF_HDROP 真实文件后才展开暂存架，
             // 副屏光标与非文件拖拽（文字/链接等，标记 sysDragRejected）均严格忽略，拖动标题栏/浏览器标签或屏幕中下部拖拽零误弹。
             const bool lbuttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            const bool rbuttonDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+            const bool anyClickDown = lbuttonDown || rbuttonDown;
+            const bool clickEdge = anyClickDown && !prevGlobalClickDown;
+            prevGlobalClickDown = anyClickDown;
+
+            // 展开卡片点击外部任意位置自动优雅收起（不抢占窗口焦点，不拦截用户对外部应用的正常点击）
+            const bool expandedNow = (settings.tier == 2 || sideDock.expanded || taskbar.expanded) &&
+                card.card != Card::notice && !frame.hiddenStrip && !hiddenMini;
+            if (expandedNow && !wasExpandedState) {
+                expandedSince = now;
+            }
+            wasExpandedState = expandedNow;
+            if (clickEdge && expandedNow && !dragging && !sideDock.dragging && !taskbar.dragging &&
+                GetCapture() == nullptr && (now - expandedSince >= std::chrono::milliseconds(220))) {
+                POINT cur{};
+                if (GetCursorPos(&cur)) {
+                    bool insideIsland = false;
+                    if (isSideMode && sideDock.window) {
+                        RECT sr{};
+                        if (GetWindowRect(sideDock.window, &sr) && PtInRect(&sr, cur)) insideIsland = true;
+                    } else if (card.taskbar.enabled && taskbar.window) {
+                        RECT tr{};
+                        if (GetWindowRect(taskbar.window, &tr) && PtInRect(&tr, cur)) insideIsland = true;
+                    } else if (window) {
+                        POINT cpt = cur;
+                        if (ScreenToClient(window, &cpt)) {
+                            const float sc = dpi / 96.f;
+                            const float lx = cpt.x / sc - (canvasWidth - frame.width) * 0.5f;
+                            const float ly = cpt.y / sc - frame.posY;
+                            if (lx >= -6.f && lx <= frame.width + 6.f && ly >= -6.f && ly <= frame.height + 6.f) {
+                                insideIsland = true;
+                            }
+                        }
+                    }
+                    if (!insideIsland) {
+                        settings.tier = 0;
+                        opening = false;
+                        hovering = false;
+                        hoverEntering = false;
+                        hoverLeaving = false;
+                        activity = now;
+                        dirty = true;
+                        SetEvent(settings.wake.value);
+                    }
+                }
+            }
             drag_hotzone::ExternalTopDragInput topDragIn{};
             topDragIn.locked = settings.locked;
             topDragIn.hostDragging = dragging;
@@ -3128,11 +3208,13 @@ struct Host {
             }
             if (mainHiddenForTaskbar && tbShown) {
                 bool tbPlayingAnim = !card.idleState.stopMediaAnimation && frame.playing && card.card == Card::music && card.animation;
-                bool tbKaraoke = tbPlayingAnim && frame.live && card.wordHighlight &&
+                bool tbKaraoke = tbPlayingAnim && frame.live && !card.persistent.reducedMotion &&
+                    (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) &&
                     frame.live->wordDuration > 0 && frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
                 bool tbWaveAnim = tbPlayingAnim && card.taskbar.coverProgressStyle == L"Wave";
-                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim;
-                if (ticking || tbKaraoke || tbWaveAnim) {
+                const bool tbParticles=tbPlayingAnim && taskbar.renderer.lyricParticlesActive(frame);
+                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles;
+                if (ticking || tbKaraoke || tbWaveAnim || tbParticles) {
                     next = now + std::chrono::nanoseconds(16666667);
                 } else if (animate) {
                     next = now + std::chrono::nanoseconds(33333333);
@@ -3177,15 +3259,29 @@ struct Host {
                 }
                 reset = false;
             }
+            // Keep the device warm for brief interruptions. Retire it only once
+            // the primary window and all dependent surfaces have gone idle.
+            if (!paused || !renderer.active() || tbShown || sideShown || bottom.visible ||
+                secondaryIslands.visibleWindowCount() != 0) {
+                retireRendererAt.reset();
+            } else if (!retireRendererAt) {
+                retireRendererAt = now + std::chrono::seconds(8);
+            } else if (now >= *retireRendererAt) {
+                // Reuse the device across hide/show cycles. Recreating it can
+                // accumulate driver events even after the swap chain is gone.
+                renderer.SuspendRenderer();
+                retireRendererAt.reset();
+            }
             const bool secondaryEffectiveAnim = card.animation && !card.persistent.reducedMotion;
             const bool secondaryPlayingAnim = card.animation && !card.idleState.stopMediaAnimation &&
                 frame.playing && card.card == Card::music;
-            const bool secondaryKaraoke = secondaryPlayingAnim && frame.live && card.wordHighlight &&
+            const bool secondaryKaraoke = secondaryPlayingAnim && frame.live && (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) && secondaryEffectiveAnim &&
                 frame.live->wordDuration > 0 && frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
             const bool secondaryFastAnim = ticking || secondaryKaraoke || frame.rippleAge < 0.820f;
             const bool secondaryGlowOrWave = card.animation && (
                 (card.card == Card::music && frame.playing && (card.musicGlow || !card.mini)) ||
                 (card.card == Card::timer && card.running && (card.timerGlow || card.timerIndefinite)) ||
+                (card.card == Card::extension && card.displayIndeterminate) ||
                 (secondaryEffectiveAnim && card.updateGlow));
             const bool secondaryNeeds1Hz = residentEnabled &&
                 (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
@@ -3267,9 +3363,10 @@ struct Host {
                     const bool isCompactDevice = card.card == Card::notice && card.device != DeviceKind::none;
                     // 常驻模式：在纯待机收起态下应用 InlineStrip 展开长条或 EdgePeekTop 微光条
                     const bool mediaPlayingNow = (card.card == Card::music && frame.playing && frame.live && !frame.live->key.empty());
+                    const bool isActiveAiSession = (card.card == Card::extension && card.id.starts_with(L"ai_session:"));
                     const bool isPureIdleStandby = residentEnabled && !frame.hiddenStrip && !hiddenMini && !card.mini && tier == 0 &&
                         card.card != Card::notice && (!mediaPlayingNow || !card.persistent.stripCompressOnMedia) &&
-                        card.card != Card::timer;
+                        card.card != Card::timer && !isActiveAiSession;
                     if (isPureIdleStandby && card.persistent.mode == persistent::Mode::EdgePeek && !edgeRevealed) {
                         frame.persistentShape = persistent::Shape::EdgePeekTop;
                         frame.stripTiles.clear();
@@ -3320,7 +3417,11 @@ struct Host {
                             frame.stripOverflowCount = 0;
                         }
                     }
-                    // 更新 compact_pager 底部 3px 页码圆点透明度（停滚 1200ms 后 300ms 淡出）
+                    // 更新底部 3px 页码圆点（始终同步最新真实卡片数量与索引；停滚 1200ms 后 300ms 淡出）
+                    if (!(settings.tier == 0 && frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.layoutStyle == persistent::LayoutStyle::CompactPager)) {
+                        frame.pagerTotal = card.componentCount > 1 ? card.componentCount : 0;
+                        frame.pagerIndex = card.componentCount > 1 ? std::clamp(card.componentIndex, 0, card.componentCount - 1) : 0;
+                    }
                     if (frame.pagerTotal > 1) {
                         float sinceScroll = std::chrono::duration<float>(now - pagerScrolledAt).count();
                         if (sinceScroll <= 1.2f) frame.pagerDotsAlpha = 1.f;
@@ -3333,8 +3434,11 @@ struct Host {
                     const bool effectiveAnim = card.animation && !card.persistent.reducedMotion;
                     const bool isEdgePeekTop = (frame.persistentShape == persistent::Shape::EdgePeekTop);
                     const bool isInlineThin = (frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.stripStyle == persistent::StripStyle::Inline);
-                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : tier ? 404. : compact));
-                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : tier==2 ? 168. : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
+                    const bool musicDualCard = (tier == 2 && card.card == Card::music && !card.panel);
+                    const double actW = static_cast<double>(ActivityLayout::widthFor(card.card));
+                    const double actH = static_cast<double>(ActivityLayout::heightFor(card.card));
+                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : musicDualCard ? static_cast<double>(MusicLayout::expandedWidth) : tier==2 ? actW : tier ? 404. : compact));
+                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : musicDualCard ? static_cast<double>(MusicLayout::expandedHeight) : tier==2 ? actH : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
                     double corner = frame.hiddenStrip ? 2.5 : (isEdgePeekTop ? 3. : (isCompactOsd ? 22. : isCompactDevice ? 24. : tier ? std::min<double>(card.radius,depth/2) : std::min<double>(isInlineThin ? 17.0 : static_cast<double>(card.capsuleRadius),depth/2)));
                     double targetY = frame.hiddenStrip ? std::max<double>(1.0, top - card.gap + 1.0) : (isEdgePeekTop ? 0.0 : static_cast<double>(top));
 
@@ -3432,6 +3536,7 @@ struct Host {
                     }
                     settings.compactWidth = tier ? compact : frame.width;
                     frame.age = card.animation ? elapsed(activity) : 8.f;
+                    frame.steadyTime = card.animation ? static_cast<float>(nowSec) : 0.f;
                     frame.rippleAge = card.animation && card.card==Card::music ? elapsed(track) : 2.f;
                     syncProgress();
                     if (!media && frame.playing && frame.age<8 && frame.pressed!=Control::seek) {
@@ -3456,6 +3561,7 @@ struct Host {
                     auto start = Clock::now();
                     bool presented = renderer.draw(frame);
                     if (presented) {
+                        settings.residentIdle = isPureIdleStandby;
                         cpu += elapsed(start)*1000;
                         total += frameInterval*1000;
                         ++frames;
@@ -3477,17 +3583,20 @@ struct Host {
                         delivered = card.delivery;
                         settings.send(L"delivered",card.id,delivered);
                     }
-                    bool karaoke = frame.live && frame.playing && card.card==Card::music && card.wordHighlight && card.animation &&
-                        frame.height>=42 && frame.live->wordDuration>0 && frame.wordFraction<1 && elapsed(sampled)<0.12f;
+                    bool karaoke = frame.live && frame.playing && card.card==Card::music && (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) && effectiveAnim &&
+                        frame.height>=32 && frame.live->wordDuration>0 && frame.wordFraction<1 && elapsed(sampled)<0.12f;
                     bool updateGlowAnim = effectiveAnim && card.updateGlow && frame.height >= 36.f && !frame.hiddenStrip;
-                    bool glowAnim = card.animation && ((card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running));
+                    bool glowAnim = effectiveAnim && (renderer.glowFading() || (card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running));
                     // 只要有可见的音波律动条（收起态 5 根频谱条 / 卫星 3 根频谱条）、动态进度条或无限旋转计时环，持续推进动画帧，防止 8 秒后卡死
-                    bool waveAnim = card.animation && (
+                    const bool extIndeterminateAnim = card.animation && card.card == Card::extension && card.displayIndeterminate && tier == 2;
+                    bool waveAnim = renderer.lyricParticlesActive(frame) || (card.animation && (
                         (card.card==Card::music && frame.playing && !card.mini && (tier<2 || card.style.bar!=L"Normal" || card.style.enabled || card.style.glow)) ||
                         (frame.dual && card.secondary==L"music" && frame.playing && tier==0) ||
-                        (card.card==Card::timer && card.timerIndefinite && card.running)
-                    );
-                    bool fastAnim = ticking || moving || pending || karaoke || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
+                        (card.card==Card::timer && card.timerIndefinite && card.running) ||
+                        extIndeterminateAnim
+                    ));
+                    bool fastAnim = ticking || moving || pending || karaoke || (extIndeterminateAnim && effectiveAnim) ||
+                        (card.card == Card::music && effectiveAnim && renderer.lyricTransitionActive()) || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
                     // §7.1 四档帧率状态机：P3 静态待机态（非 120Hz 动效）降频至 Event1Hz 或 EventDriven（0% 轮询）
                     bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
@@ -3540,6 +3649,8 @@ struct Host {
                     reset = true;
                 }
             }
+            if (!settings.visible) settings.residentIdle = false;
+            settings.rendererLoaded = renderer.active();
             if (frames > 0 && elapsed(sample)>=1) {
                 report(cpu,total,frames,elapsed(sample));
                 frames = 0;
@@ -3550,8 +3661,8 @@ struct Host {
             const auto toNs = [](Clock::time_point tp) -> std::int64_t {
                 return std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
             };
-            std::optional<Clock::time_point> backoffWake;
-            if (renderRetry > waitNow) backoffWake = renderRetry;
+            std::optional<Clock::time_point> backoffWake = retireRendererAt;
+            if (renderRetry > waitNow && (!backoffWake || renderRetry < *backoffWake)) backoffWake = renderRetry;
             auto scheduleBackoffWake = [&](const render_lifecycle::RenderRecoveryState& state) {
                 if (!state.inBackoff(nowMs)) return;
                 const uint64_t waitMs = state.nextRetryMs() - nowMs;
@@ -3568,6 +3679,13 @@ struct Host {
                 const auto wakeAt = now + std::chrono::milliseconds(waitMs);
                 if (!backoffWake || wakeAt < *backoffWake) {
                     backoffWake = wakeAt;
+                }
+            }
+            // 卡片展开态维持 45ms 轻量外部点击检测周期，确保静止展开任意久点外部也能瞬间丝滑收起
+            if (expandedNow) {
+                const auto clickPollAt = waitNow + std::chrono::milliseconds(45);
+                if (!backoffWake || clickPollAt < *backoffWake) {
+                    backoffWake = clickPollAt;
                 }
             }
 
@@ -3653,6 +3771,9 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         return host.sessionEnd.onQueryEndSession() ? TRUE : FALSE;
     case WM_ENDSESSION:
         if (wp != 0) host.handleEndSession();
+        return 0;
+    case WM_CLOSE:
+        host.requestExit();
         return 0;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
@@ -3925,6 +4046,9 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     case WM_ENDSESSION:
         if (wp != 0) host.handleEndSession();
         return 0;
+    case WM_CLOSE:
+        host.requestExit();
+        return 0;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_MOUSEWHEEL: {
@@ -4189,11 +4313,26 @@ int run(bool standalone) noexcept {
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT init = OleInitialize(nullptr);
     HRESULT error = S_OK;
+    auto shutdownDone = std::make_shared<std::atomic<bool>>(false);
     try {
         check(init);
         Host host;
         host.open(standalone);
         host.loop();
+        // 主事件循环退出后启动 2.8s 防僵尸退出看门狗：
+        // 正常析构通常 <300ms 完成并取消看门狗；若任何后台 WinRT/BLE/网络线程阻塞析构，超时强制退出防止进程杀不干净
+        if (!standalone) {
+            std::thread([done = shutdownDone]() {
+                for (int i = 0; i < 28; ++i) {
+                    if (done->load(std::memory_order_acquire)) return;
+                    Sleep(100);
+                }
+                if (!done->load(std::memory_order_acquire)) {
+                    std::fflush(nullptr);
+                    ::_exit(0);
+                }
+            }).detach();
+        }
     } catch (HRESULT result) { error = result; }
       catch (const winrt::hresult_error& exception) { error = exception.code(); }
       catch (...) { error = E_FAIL; }
@@ -4201,6 +4340,7 @@ int run(bool standalone) noexcept {
     Renderer::shutdownThreadDispatcherQueue();
     if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
+    shutdownDone->store(true, std::memory_order_release);
     if (FAILED(error)) {
         char line[128];
         sprintf_s(line,"DotIsle POC failed: 0x%08lX\n",static_cast<unsigned long>(error));

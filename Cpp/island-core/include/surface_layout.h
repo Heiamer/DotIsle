@@ -8,6 +8,7 @@ constexpr int gap = 12;
 constexpr int pitch = 88;
 constexpr int extent(int cells) { return cells * pitch - gap; }
 constexpr float cardInset = 18.f;
+constexpr float actionInset = 14.f; // 与展开卡 30 圆角同心
 constexpr float actionGap = 8.f;
 
 // All lengths stay in logical units until the window host maps them to pixels.
@@ -31,7 +32,7 @@ struct Axis {
 };
 
 inline Track action(float width,unsigned count,unsigned index) {
-    return Axis{width,cardInset,cardInset,actionGap}.span(count,index);
+    return Axis{width,actionInset,actionInset,actionGap}.span(count,index);
 }
 
 inline float fit(float w,float h,float designW,float designH) {

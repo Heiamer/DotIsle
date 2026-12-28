@@ -144,7 +144,24 @@ func (a *App) updateNotesView(w, h float32) {
 	p := &a.Palette
 	s := &p.Scheme
 	dw, dh := min(w-48, float32(580)), min(h-56, float32(482))
-	open := true
+	// Buttons and native dismissals run after this view has been built.
+	// A stale callback must not acknowledge a newer dialog.
+	open := ui.NewSignal(true)
+	dismiss := func() {
+		if a.updateNotes == notes {
+			a.dismissUpdateNotes()
+		}
+	}
+	ui.Effect(func() {
+		if open.Get() {
+			return
+		}
+		if a.updateDownloading {
+			open.Set(true)
+			return
+		}
+		dismiss()
+	})
 	title, meta := "本次更新", "版本 "+normalVersion(notes.version)
 	if notes.channel != "" {
 		title = "发现新版本"
@@ -157,8 +174,7 @@ func (a *App) updateNotesView(w, h float32) {
 			meta += "  ·  " + notes.source
 		}
 	}
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .36)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -168,7 +184,7 @@ func (a *App) updateNotesView(w, h float32) {
 		panel.Children(func() {
 			Label(title, 28, 24, 22, s.OnSurface, true, dw-100)
 			Label(meta, 28, 63, 13, s.OnSurfaceVariant, false, dw-56)
-			IconButton(p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, func() { open = false })
+			IconButton(p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, dismiss)
 			ui.ScrollView().Scrollbars(false).Key("release-notes-body").Style(style.Position(style.Absolute), style.Left(28), style.Top(103), style.Width(dw-56), style.Height(dh-185)).
 				TrackScroll(ensureScroll(&notes.scroll)).Label("更新内容").Children(func() {
 				paragraphs := notes.paragraphs
@@ -185,10 +201,10 @@ func (a *App) updateNotesView(w, h float32) {
 				})
 			})
 			if notes.channel == "" {
-				Button(p, "已读更新内容", dw-136, dh-62, 108, 40, "知道了", "", false, true, func() { open = false })
+				Button(p, "已读更新内容", dw-136, dh-62, 108, 40, "知道了", "", false, true, dismiss)
 				return
 			}
-			Button(p, "稍后更新", dw-270, dh-62, 102, 40, "稍后", "", true, !a.updateDownloading, func() { open = false })
+			Button(p, "稍后更新", dw-270, dh-62, 102, 40, "稍后", "", true, !a.updateDownloading, dismiss)
 			label := "确认下载"
 			if a.updateDownloading {
 				label = "正在启动…"
@@ -196,7 +212,4 @@ func (a *App) updateNotesView(w, h float32) {
 			Button(p, "确认下载更新", dw-156, dh-62, 128, 40, label, "", false, !a.updateDownloading && a.Connected, a.confirmUpdateDownload)
 		})
 	})
-	if !open {
-		a.dismissUpdateNotes()
-	}
 }

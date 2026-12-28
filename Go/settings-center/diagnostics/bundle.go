@@ -66,7 +66,7 @@ func BuildBundle(in BundleInput) DiagnosticBundle {
 	}
 	ver := strings.TrimSpace(in.AppVersion)
 	if ver == "" {
-		ver = "5.6.4"
+		ver = "6.0.0"
 	}
 
 	logs := CollectLogTailSummary(in.LogFiles, 50)

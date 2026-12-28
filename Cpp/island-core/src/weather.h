@@ -33,6 +33,39 @@ class Weather {
         }
     }
 
+    /// 每天的高低温，加上每三小时一档的温度与天气
+    static Array dailyForecast(const Array& days) {
+        Array result;
+        for (auto entry : days) {
+            auto day = entry.GetObject();
+            auto date = field(day,L"date"), high = field(day,L"maxtempC"), low = field(day,L"mintempC");
+            if (date.empty() || high.empty() || low.empty()) continue;
+            Array hours;
+            int noon = 0;
+            for (auto slot : day.GetNamedArray(L"hourly",Array{})) {
+                auto hour = slot.GetObject();
+                auto temp = field(hour,L"tempC");
+                if (temp.empty()) continue;
+                const int at = _wtoi(field(hour,L"time").c_str()) / 100;
+                const int code = condition(_wtoi(field(hour,L"weatherCode").c_str()));
+                if (at == 12) noon = code;
+                Object item;
+                item.SetNamedValue(L"hour",num(at));
+                item.SetNamedValue(L"temperature",num(_wtoi(temp.c_str())));
+                item.SetNamedValue(L"code",num(code));
+                hours.Append(item);
+            }
+            Object item;
+            item.SetNamedValue(L"date",str(date));
+            item.SetNamedValue(L"high",num(_wtoi(high.c_str())));
+            item.SetNamedValue(L"low",num(_wtoi(low.c_str())));
+            item.SetNamedValue(L"code",num(noon));
+            item.SetNamedValue(L"hours",hours);
+            result.Append(item);
+        }
+        return result;
+    }
+
 public:
     ~Weather() { cancel(); }
     static Object parse(const Text& name, const Object& root) {
@@ -47,7 +80,11 @@ public:
         result.SetNamedValue(L"city",str(name));
         result.SetNamedValue(L"temperature",num(temperature(field(current,L"temp_C"))));
         result.SetNamedValue(L"code",num(condition(_wtoi(field(current,L"weatherCode").c_str()))));
+        for (auto [from, to] : {std::pair{L"FeelsLikeC", L"feelsLike"}, std::pair{L"humidity", L"humidity"}}) {
+            if (auto text = field(current,from); !text.empty()) result.SetNamedValue(to,num(_wtoi(text.c_str())));
+        }
         auto days = root.GetNamedArray(L"weather",Array{});
+        if (auto forecast = dailyForecast(days); forecast.Size()) result.SetNamedValue(L"forecast",forecast);
         if (days.Size()) {
             auto today = days.GetObjectAt(0);
             auto astronomy = today.GetNamedArray(L"astronomy",Array{});
@@ -100,6 +137,7 @@ public:
         return true;
     }
     int temperature() const { return reading ? static_cast<int>(reading.GetNamedNumber(L"temperature",-999)) : -999; }
+    int code() const { return reading ? static_cast<int>(reading.GetNamedNumber(L"code",-1)) : -1; }
     Object snapshot() const { return reading; }
 };
 }

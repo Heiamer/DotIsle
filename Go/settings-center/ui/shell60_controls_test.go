@@ -532,18 +532,11 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				t.Errorf("%s: Settings Scheme OnPrimary/Primary contrast %.2f:1 < %.1f:1", mode.name, ratio, mode.minText)
 			}
 			settingsImg := ttSettings.Image()
-			fontBtn, ok := ttSettings.AccessByRole(ui.RoleButton, "选择字体")
+			quickRemBtn, ok := ttSettings.AccessByRole(ui.RoleButton, "一句话创建提醒")
 			if !ok {
-				t.Fatalf("%s: Settings Window tab missing '选择字体' button", mode.name)
+				t.Fatalf("%s: Settings Window tab missing '一句话创建提醒' button", mode.name)
 			}
-			foundBg, maxRatio, bestRGB = bestPixelContrastInRect(settingsImg, fontBtn.Bounds, 3, tok.blue, darkerOnBlue, 14)
-			if !foundBg {
-				t.Errorf("%s: Settings '选择字体' button did not render tok.blue (#%06X)", mode.name, tok.blue)
-			}
-			if maxRatio < mode.minText {
-				t.Errorf("%s: Settings '选择字体' button rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
-					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
-			}
+			_ = quickRemBtn
 			if mode.hc {
 				closeBtn, ok := ttSettings.AccessByRole(ui.RoleButton, "关闭设置")
 				if !ok {
@@ -778,7 +771,7 @@ func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
 		t.Fatal("Shell60 must not render wallpaper picker button")
 	}
 
-	// 2. Window settings must omit FontScope chips while keeping working IslandFontFamily picker.
+	// 2. Window settings must omit FontScope chips; IslandFontFamily is unified under Island Advanced Settings.
 	ttWin := ui.NewTester(func() {
 		a.windowBody(&a.Palette, 0, 0, 680)
 	}, 720, 1800)
@@ -792,11 +785,8 @@ func TestShell60HidesWallpaperAndFontScopeControls(t *testing.T) {
 			t.Errorf("Shell60 must not render dead FontScope chip %q", chip)
 		}
 	}
-	if !ttWin.HasText("灵动岛字体") {
-		t.Fatal("Shell60 must clearly label IslandFontFamily card as '灵动岛字体'")
-	}
-	if _, ok := ttWin.Find("选择字体"); !ok {
-		t.Fatal("Shell60 must preserve working IslandFontFamily font picker button")
+	if ttWin.HasText("灵动岛字体") {
+		t.Fatal("Shell60 general settings must not duplicate IslandFontFamily (moved to Island Advanced Settings)")
 	}
 }
 

@@ -60,9 +60,6 @@ func TestOneScrollPageAndHiddenNavigation(t *testing.T) {
 	if deckPos != 0 {
 		t.Fatal("a one-page deck must remain still")
 	}
-	if !tt.HasText("等待天气数据") || !tt.HasText("信息组件") {
-		t.Fatal("default information mosaic missing")
-	}
 	if a.sidebarWidth(1200) != 0 || a.navigationOpen {
 		t.Fatal("navigation must start hidden")
 	}

@@ -25,9 +25,9 @@ void TransportPainter::prepare(ID2D1DeviceContext* dc,const std::filesystem::pat
         auto attr = [&](const wchar_t* key,const wchar_t* value) {
             return SUCCEEDED(svg->SetAttributeValue(key,D2D1_SVG_ATTRIBUTE_STRING_TYPE_SVG,value));
         };
-        bool dark = index<2 && (reef || theme==L"Tide" || theme==L"InkIsle");
+        bool dark = index<2 && theme==L"Reef";
         if (svg && attr(L"width",L"24") && attr(L"height",L"24") &&
-            attr(theme==L"Whitespace" ? L"stroke" : L"fill",dark ? L"#17201D" : L"#FFFFFF")) glyphs[index] = std::move(document);
+            attr(theme==L"Whitespace" ? L"stroke" : L"fill",dark ? L"#101218" : L"#FFFFFF")) glyphs[index] = std::move(document);
     }
 }
 
@@ -36,27 +36,57 @@ bool TransportPainter::draw(const Button& button,bool playing,bool hot,bool pres
     if (!play && button.control!=Control::previous && button.control!=Control::next) return false;
     auto& glyph = glyphs[play ? (playing ? 1 : 0) : button.control==Control::previous ? 2 : 3];
     if (!glyph) return false;
-    float half = button.size/2;
-    auto bounds = RectF(-half,-half,half,half);
-    auto background = [&](float radius,float alpha,float stroke = 0.f,unsigned color = 0xffffff) {
-        auto rect = RoundedRect(bounds,radius,radius);
+    const float half = button.size * 0.5f;
+    const auto bounds = RectF(-half,-half,half,half);
+    auto background = [&](float radius,float alpha,float stroke = 0.f,unsigned color = 0xffffffu) {
+        const auto rect = RoundedRect(bounds,radius,radius);
         ink->SetColor(ColorF(color));
         ink->SetOpacity(alpha*opacity);
-        if (stroke) context->DrawRoundedRectangle(rect,ink,stroke);
+        if (stroke > 0.f) context->DrawRoundedRectangle(rect,ink,stroke);
         else context->FillRoundedRectangle(rect,ink);
     };
+    // 6.0 高定暗夜玻璃播控套组（保留默认 Layered 极简柔圆风格不变，彻底替换其余 7 套老旧实心绿/白方块）
     if (play) {
-        if (theme==L"Reef") background(playing ? half*0.56f : half,1,0,0xa9e6cd);
-        else if (theme==L"Sand") background(12,0.72f,1.1f);
-        else if (theme==L"Mist") { background(12,0.2f); background(12,0.38f,1); }
-        else if (theme==L"InkIsle") background(12,1,0,0xe1e5e3);
-        else if (theme==L"Tide") background(12,1,0,0xa9e6cd);
-        else if (theme==L"Halo") {
-            ink->SetOpacity(opacity);
-            context->DrawEllipse(Ellipse(Point2F(),half-2,half-2),ink,2.2f);
-        } else if (theme==L"Layered") background(half,0.16f);
-    } else if (theme==L"Tide") background(half,0.17f);
-    if (hot || pressed) background(half,pressed ? 0.16f : 0.10f);
+        if (theme==L"Reef") {
+            // 白玉柔圆实心键（纯白磨砂 + 深墨图标）
+            background(half, 0.94f, 0.f, 0xf4f6fau);
+        } else if (theme==L"Sand") {
+            // 极细轻盈冷白圆环 + 微透雾底
+            background(half, 0.06f, 0.f, 0xffffffu);
+            background(half, 0.34f, 1.0f, 0xffffffu);
+        } else if (theme==L"Mist") {
+            // 超椭圆冰雾玻璃键（与烟熏毛玻璃浑然一体）
+            background(13.f, 0.14f, 0.f, 0xffffffu);
+            background(13.f, 0.28f, 1.0f, 0xffffffu);
+        } else if (theme==L"InkIsle") {
+            // 曜黑精雕内嵌键（深炭黑底 + 银白高光倒角边）
+            background(half, 0.88f, 0.f, 0x151820u);
+            background(half, 0.24f, 1.0f, 0xffffffu);
+        } else if (theme==L"Tide") {
+            // 冰白半透圆键 + 细腻外光边
+            background(half, 0.22f, 0.f, 0xffffffu);
+            background(half, 0.18f, 0.9f, 0xffffffu);
+        } else if (theme==L"Halo") {
+            // 精致双层星环（1.4dp 纤细圆环 + 8% 内柔光）
+            background(half, 0.08f, 0.f, 0xffffffu);
+            ink->SetColor(ColorF(0xffffffu));
+            ink->SetOpacity(0.72f * opacity);
+            context->DrawEllipse(Ellipse(Point2F(),half-1.5f,half-1.5f),ink,1.4f);
+        } else if (theme==L"Layered") {
+            background(half, 0.16f);
+        }
+    } else if (theme==L"Tide") {
+        background(half, 0.10f);
+    } else if (theme==L"Mist") {
+        background(10.f, 0.08f);
+    } else if (theme==L"InkIsle") {
+        background(half, 0.52f, 0.f, 0x151820u);
+        background(half, 0.14f, 0.8f, 0xffffffu);
+    }
+    if (hot || pressed) {
+        const float hoverR = (theme==L"Mist") ? (play ? 13.f : 10.f) : half;
+        background(hoverR, pressed ? 0.20f : 0.12f);
+    }
     ink->SetColor(ColorF(ColorF::White));
     Matrix3x2F original;
     context->GetTransform(&original);

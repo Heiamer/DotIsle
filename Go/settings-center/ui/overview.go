@@ -184,31 +184,7 @@ func (a *App) overviewPage(x, y, w float32) float32 {
 			a.requestRebuild()
 		})
 	}
-	selected := 0
-	if a.overview.config.View == "scroll" {
-		selected = 1
-	}
 	widgetsEnabled := a.extensionEnabled(PageWidgets)
-	if widgetsEnabled && a.overview.config.ScrollPlugin {
-		Segmented(p, x, y, 224, []string{"卡片视图", "滚动视图"}, selected, func(index int) {
-			a.setOverviewView([]string{"cards", "scroll"}[index])
-		})
-	}
-	if selected == 1 {
-		pages := a.scrollPages()
-		Label("滚轮切换 · "+itoa(len(pages))+" 页", x+242, y+12, 12, s.OnSurfaceVariant, false, w-480)
-		if widgetsEnabled {
-			Button(p, "自定义滚动页", x+w-208, y+2, 120, 36, "自定义页面", "add", true, true, func() { a.openOverviewCatalog("scroll") })
-		}
-		IconButton(p, "上一张概览卡片", x+w-80, y+2, 36, 36, "arrow_back", false, len(pages) > 1, func() { a.StepOverview(-1) })
-		IconButton(p, "下一张概览卡片", x+w-36, y+2, 36, 36, "arrow_forward", false, len(pages) > 1, func() { a.StepOverview(1) })
-		ring := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+56), style.Width(w), style.Height(float32(clipH)-y-56), style.Overflow(style.Clip))
-		h := float32(deckCardHeight(clipH + float64(ContentTop) + 24))
-		ring.OnScroll(func(ev ui.ScrollEvent) bool { return a.deckScroll(ev, h) })
-		a.deckGesture(ring, len(pages), h)
-		ring.Children(func() { a.homePage(0, 64, w, float32(clipH)-y-56) })
-		return y + float32(clipH) - 20
-	}
 	label := "调整排列"
 	if a.overview.edit {
 		label = "完成排列"

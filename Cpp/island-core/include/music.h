@@ -15,6 +15,7 @@ struct Artwork {
 
 struct Playback {
     std::wstring key, source, title, artist, line, translation, nextLine, backend;
+    std::wstring prevLine, prevTranslation, nextTranslation;
     unsigned wordStart = 0, wordEnd = 0;
     double wordFraction = 0, wordDuration = 0;
     std::shared_ptr<const Artwork> artwork;
@@ -52,7 +53,7 @@ inline Control panelHit(const PanelGeometry& panel,float xpos,float ypos) {
 inline Box extensionButtonBox(float w, float h, unsigned index, unsigned count) {
     if (count == 0 || index >= count || w < 72.f || h < 76.f) return {};
     const auto track = surface_layout::action(w,count,index);
-    return {track.start, h-43.f, track.length, 32.f};
+    return {track.start, h-48.f, track.length, 34.f};
 }
 
 inline Control extensionButtonControl(unsigned index) {
@@ -100,8 +101,11 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
 
 struct ActivityLayout {
     static constexpr float width = 404.f, height = 168.f;
-    static float fitScale(float w, float h) {
-        return surface_layout::fit(w,h,width,height);
+    static constexpr float quotaWidth = 480.f, quotaHeight = 248.f;
+    static constexpr float widthFor(Card card) { return card == Card::quota ? quotaWidth : width; }
+    static constexpr float heightFor(Card card) { return card == Card::quota ? quotaHeight : height; }
+    static float fitScale(float w, float h, Card card = Card::clock) {
+        return surface_layout::fit(w,h,widthFor(card),heightFor(card));
     }
 
     static Control hit(const Activity& card, float w, float h, float x, float y) {
@@ -111,9 +115,34 @@ struct ActivityLayout {
         }
         return hit(card.card,w,h,x,y,!card.primary.empty());
     }
-    static Box closeBox(float w) { return {w - 40.f, 12.f, 22.f, 22.f}; }
-    static Box shelfClearBox(float w) { return {w - 94.f, 12.f, 48.f, 22.f}; }
-    static Box todoNewBox(float w) { return {w - 98.f, 12.f, 52.f, 22.f}; }
+    static Box closeBox(float w) { return {w - 42.f, 14.f, 28.f, 28.f}; }
+    static Box shelfClearBox(float w) { return {w - 98.f, 16.f, 48.f, 24.f}; }
+
+    // Agent 待审批收起胶囊右侧内嵌「允许 / 拒绝」按钮（渲染器与指针命中 100% 共享坐标）
+    static bool isCompactAiApproval(const Activity& card) {
+        return card.card == Card::extension &&
+               card.id.starts_with(L"ai_session:") &&
+               card.buttons.size() >= 2 &&
+               card.buttons[0].id == L"approve" && card.buttons[0].enabled &&
+               card.buttons[1].id == L"reject" && card.buttons[1].enabled;
+    }
+    static std::pair<Box, Box> compactSessionApprovalBoxes(float w, float h) {
+        constexpr float btnW = 54.f, btnH = 26.f, gap = 6.f, rightPad = 9.f;
+        const float y = (h - btnH) * 0.5f;
+        const float rejectX = w - rightPad - btnW;
+        const float allowX = rejectX - gap - btnW;
+        return {Box{allowX, y, btnW, btnH}, Box{rejectX, y, btnW, btnH}};
+    }
+    static Box todoNewBox(float w) { return {w - 78.f, 14.f, 28.f, 28.f}; }
+    static Box todoManageBox(float w) { return {w - 114.f, 14.f, 28.f, 28.f}; }
+    static constexpr unsigned todoVisibleRows = 3;
+    static Box todoRowBox(float w, unsigned row) { return {14.f, 48.f + static_cast<float>(row) * 35.f, w - 28.f, 35.f}; }
+    static int todoRowAt(float w, float x, float y) {
+        for (unsigned row = 0; row < todoVisibleRows; ++row) {
+            if (todoRowBox(w, row).contains(x, y)) return static_cast<int>(row);
+        }
+        return -1;
+    }
 
     // 文件中转站横向卡片布局（渲染器与鼠标命中/删除/拖出 100% 共享坐标）
     struct ShelfGrid {
@@ -132,22 +161,13 @@ struct ActivityLayout {
             return {card.left + card.width - 19.f, card.top + 3.f, 16.f, 16.f};
         }
     };
-    static Box todoFooterBox(float w, float h) { return {w - 98.f, h - 28.f, 80.f, 20.f}; }
-    static Box todoViewport(float w, float h) { return {18.f, 40.f, std::max(80.f, w - 36.f), std::max(64.f, h - 72.f)}; }
 
-    static std::array<std::pair<Control, Box>, 3> timerButtons(float w, float h) {
-        constexpr float x0 = surface_layout::cardInset;
-        float avail = w - 2 * x0;
-        constexpr float gap = surface_layout::actionGap;
-        float primaryW = std::max(64.f, std::round((avail - gap * 2.f) * 0.44f));
-        float sideW = std::max(44.f, std::floor((avail - primaryW - gap * 2.f) * 0.5f));
-        float y = std::max(96.f, h - 16.f - 34.f);
-        float thirdX = x0 + primaryW + gap + sideW + gap;
-        return {{
-            {Control::primary, {x0, y, primaryW, 34.f}},
-            {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
-            {Control::settings, {thirdX, y, w - x0 - thirdX, 34.f}}
-        }};
+    // 计时器：左下三枚圆形按钮，右侧留给大号数字
+    static std::array<std::pair<Control, Box>, 3> timerButtons(float h) {
+        constexpr float side = 54.f, step = side + surface_layout::actionGap;
+        const float y = h - surface_layout::actionInset - side;
+        const auto circle = [=](unsigned i) { return Box{surface_layout::actionInset + static_cast<float>(i) * step, y, side, side}; };
+        return {{{Control::primary, circle(0)}, {Control::auxiliary, circle(1)}, {Control::settings, circle(2)}}};
     }
 
     static std::array<Box, 2> quotaButtons(float w, float h) {
@@ -169,7 +189,7 @@ struct ActivityLayout {
         if (closeBox(w).contains(xpos, ypos)) return Control::close;
         if (card == Card::timer) {
             if (interactive) {
-                for (const auto& [ctrl, box] : timerButtons(w, h)) {
+                for (const auto& [ctrl, box] : timerButtons(h)) {
                     if (box.contains(xpos, ypos)) return ctrl;
                 }
             }
@@ -177,7 +197,7 @@ struct ActivityLayout {
         }
         if (card == Card::todo) {
             if (todoNewBox(w).contains(xpos, ypos)) return Control::todoNew;
-            if (todoFooterBox(w, h).contains(xpos, ypos)) return Control::todoManage;
+            if (todoManageBox(w).contains(xpos, ypos)) return Control::todoManage;
             return Control::surface;
         }
         if (card == Card::clock) {
@@ -203,24 +223,79 @@ struct Button {
 };
 
 struct MusicLayout {
-    static constexpr float row = 128, railLeft = 63, railY = 84;
-    float railWidth;
+    static constexpr float expandedWidth = 560.f, expandedHeight = 192.f;
+    static constexpr float compactRow = 128.f, compactRailLeft = 63.f, compactRailY = 84.f;
+    bool dualPane = false;
+    float cardWidth = 404.f;
+    float splitX = 272.f;
+    float row = compactRow;
+    float railLeft = compactRailLeft;
+    float railY = compactRailY;
+    float railWidth = 278.f;
     std::array<Button,5> buttons;
 
-    MusicLayout(float width, float scale) : railWidth(width-railLeft*2) {
+    MusicLayout(float width, float scale) : cardWidth(width) {
         auto snap = [scale](float value) { return std::nearbyint(value*scale)/scale; };
-        float like = snap(45), play = snap(width/2), audio = snap(width-45);
-        buttons = {Button{Control::like,like,38}, {Control::previous,snap((like+play)/2),38},
-            {Control::play,play,52}, {Control::next,snap((play+audio)/2),38}, {Control::audio,audio,38}};
+        if (width >= 480.f) {
+            dualPane = true;
+            splitX = snap(width * 0.50f);
+            railLeft = 60.f;
+            railWidth = std::max(80.f, splitX - railLeft - 62.f);
+            railY = 109.f;
+            row = 152.f;
+            const float leftEdge = 34.f;
+            const float rightEdge = splitX - 34.f;
+            const float step = (rightEdge - leftEdge) / 4.f;
+            buttons = {
+                Button{Control::like, snap(leftEdge), 40.f},
+                Button{Control::previous, snap(leftEdge + step), 44.f},
+                Button{Control::play, snap(leftEdge + step * 2.f), 48.f},
+                Button{Control::next, snap(leftEdge + step * 3.f), 44.f},
+                Button{Control::audio, snap(rightEdge), 40.f},
+            };
+        } else {
+            dualPane = false;
+            splitX = width;
+            railLeft = compactRailLeft;
+            railWidth = std::max(40.f, width - railLeft * 2.f);
+            railY = compactRailY;
+            row = compactRow;
+            float like = snap(45.f), play = snap(width / 2.f), audio = snap(width - 45.f);
+            buttons = {
+                Button{Control::like, like, 38.f},
+                Button{Control::previous, snap((like + play) / 2.f), 38.f},
+                Button{Control::play, play, 52.f},
+                Button{Control::next, snap((play + audio) / 2.f), 38.f},
+                Button{Control::audio, audio, 38.f},
+            };
+        }
     }
 
-    static Box sessionBox(float width) { return {width - 122.f, 20.f, 70.f, 20.f}; }
+    static constexpr Box coverBox{18.f, 18.f, 68.f, 68.f};
+    static constexpr Box sourceBox{70.f, 70.f, 20.f, 20.f}; // 播放来源角标，压在封面右下角
+
+    // 宽卡点封面：单会话唤起播放器，多会话切换播放源
+    static Box sessionBox(float width) {
+        if (width >= 480.f) return coverBox;
+        return {width - 122.f, 20.f, 70.f, 20.f};
+    }
+
+    static Box settingsBox(float width) {
+        return {width - 46.f, 20.f, 28.f, 28.f};
+    }
+
+    // 歌词区内嵌容器，与外框和左侧控制栏严格保持 16/18dp 对称留白
+    static Box lyricBox(float width) {
+        const float left = std::round(width * 0.50f) + 16.f;
+        return {left, 18.f, width - 18.f - left, expandedHeight - 36.f};
+    }
 
     Control hit(float xpos, float ypos) const {
-        if (sessionBox(railWidth + railLeft * 2.f).contains(xpos, ypos)) return Control::sessionSwitch;
-        if (std::abs(ypos-railY)<14 && xpos>=railLeft-4 && xpos<railLeft+railWidth+4) return Control::seek;
+        if (dualPane && settingsBox(cardWidth).contains(xpos, ypos)) return Control::settings;
+        if (sessionBox(cardWidth).contains(xpos, ypos)) return Control::sessionSwitch;
+        if (std::abs(ypos - railY) < 14.f && xpos >= railLeft - 4.f && xpos < railLeft + railWidth + 4.f) return Control::seek;
         for (const auto& button : buttons) {
-            if (std::abs(xpos-button.center)<button.size/2 && std::abs(ypos-row)<button.size/2) return button.control;
+            if (std::abs(xpos - button.center) < button.size / 2.f && std::abs(ypos - row) < button.size / 2.f) return button.control;
         }
         return Control::surface;
     }

@@ -332,7 +332,7 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
         for (const auto& btn : layout.buttons) {
             const Box b{
                 btn.center - btn.size * 0.5f,
-                MusicLayout::row - btn.size * 0.5f,
+                layout.row - btn.size * 0.5f,
                 btn.size,
                 btn.size,
             };
@@ -464,7 +464,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
         }
     } else if (card.card == Card::timer) {
         if (!card.primary.empty()) {
-            const auto btns = ActivityLayout::timerButtons(ActivityLayout::width, ActivityLayout::height);
+            const auto btns = ActivityLayout::timerButtons(ActivityLayout::height);
             addCardButton(L"dotisle.timer.primary",
                           actionLabelForCommand(card.primary, card.running ? L"暂停计时" : L"开始计时"),
                           btns[0].first, btns[0].second);
@@ -488,7 +488,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
                 node.name = L"完成待办：" + (item.title.empty() ? L"未命名待办" : item.title);
                 node.controlType = ControlType::ListItem;
                 node.bounds = toScreenRectFromActivityCard(
-                    snap, {18.f, 40.f + static_cast<float>(row) * 32.f, ActivityLayout::width - 36.f, 32.f});
+                    snap, ActivityLayout::todoRowBox(ActivityLayout::width, static_cast<unsigned>(row)));
                 node.actionKind = NodeActionKind::TodoComplete;
                 node.control = Control::surface;
                 node.actionIndex = start + row;
@@ -500,7 +500,7 @@ inline void buildActivityExpandedNodes(SemanticTree& tree, const IslandAccessibi
             }
         }
         addCardButton(L"dotisle.todo.manage", L"管理待办", Control::todoManage,
-                      ActivityLayout::todoFooterBox(ActivityLayout::width, ActivityLayout::height));
+                      ActivityLayout::todoManageBox(ActivityLayout::width));
     } else if (card.card == Card::clock) {
         const auto btns = ActivityLayout::residentButtons(ActivityLayout::width, ActivityLayout::height);
         addCardButton(L"dotisle.resident.focus", L"开始番茄钟", btns[0].first, btns[0].second);

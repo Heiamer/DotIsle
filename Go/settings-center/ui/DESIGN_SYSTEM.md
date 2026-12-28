@@ -2,7 +2,7 @@
 
 > `authority: current` · `owner: Go/settings-center/themes + Go/settings-center/ui`
 >
-> 本文档面向人类开发者与 AI 编码助手（借鉴 `meta/astryx` 的 Agent-Ready 契约设计），是 DotIsle 原生 Go + `mygo` 控制中心的权威设计与组件规范。**新增或重构任何控制中心页面前必须先查阅本清单，严禁手搓散装样式或另起私自调色板。**
+> 本文档面向人类开发者与 AI 编码助手，是 DotIsle 原生 Go + `mygo` 控制中心的权威设计与组件规范。**新增或重构任何控制中心页面前必须先查阅本清单，严禁手搓散装样式或另起私自调色板。**
 
 ---
 
@@ -44,10 +44,10 @@
 
 ### 2.3 几何、字阶与动效令牌
 
-- **4pt 间距网格**：`SpaceXS60=4`、`SpaceSM60=8`、`SpaceMD60=12`、`SpaceLG60=16`、`SpaceXL60=24`、`CardPad60=18`、`CardGap60=14`、`PageX60=24`
-- **圆角阶梯**：`RadiusCard60=12`、`RadiusInset60=10`、`RadiusControl60=8`、`RadiusSegment60=8`、`RadiusTag60=6`
+- **4pt 间距网格**：`SpaceXS60=4`、`SpaceSM60=8`、`SpaceMD60=12`、`SpaceLG60=16`、`SpaceXL60=24`、`CardPad60=16`、`CardGap60=14`、`PageX60=24`
+- **圆角阶梯**：`RadiusCard60=10`、`RadiusInset60=8`、`RadiusControl60=6`、`RadiusSegment60=6`、`RadiusTag60=5`；徽章为全圆角胶囊
 - **控件高度阶梯**：`ControlHSM60=30`（行内/横幅按钮）、`ControlHMD60=36`（标准按钮/输入框）、`ControlHLG60=40`（导航项/强调 CTA）
-- **行高阶梯**：`RowHeight44=46`（单行设置项）、`RowHeight56=54`（标题+描述双行设置项）
+- **行高阶梯**：`RowHeight44=46`（单行设置项）、`RowHeight56=58`（标题+描述双行设置项）
 - **字阶（严禁小于 12dp、中文字重不超过 600）**：
   - `TypePageTitle60` (20 / 600)
   - `TypeSectionTitle60` (15 / 600)
@@ -62,10 +62,12 @@
 | 组件 | 签名 / 调用入口 | 适用场景 |
 | :--- | :--- | :--- |
 | 卡片容器 | `card60(c, t, x, y, w, h, themes.RadiusCard60)` | 一级分组容器 |
+| 卡片标题栏 | `cardHead60(t, icon, title, x, y, w)` | 图标 + 标题 + 发丝线，返回内容区顶部 |
+| 图标底托 | `iconTile60(t, icon, x, y, size, color)` | 模块或入口的彩色图标 |
 | 分组标题 | `SectionHeader60(c, t, title, subtitle, x, y, w)` | 卡片或区块顶部标题 + 可选副标题 |
 | 标准设置行 | `SettingRow60(c, t, x, y, w, title, desc, divider, trailing)` | 左侧标题/说明 + 右侧开关/按钮/下拉槽位 |
-| 标准按钮 | `Button60(c, t, label, x, y, w, h, text, icon, ButtonKind*, enabled, onClick)` | `ButtonKindPrimary(0)` / `Secondary(1)` / `Text(2)` / `Inset(3)` |
-| 开关 | `toggle60(c, t, x, y, on, onClick)` / `switchRow60(...)` | 布尔开关（严禁自绘开关轨道） |
+| 标准按钮 | `Button60(c, t, label, x, y, w, h, text, icon, ButtonKind*, enabled, onClick)` | `ButtonKindPrimary(0)` 每个视图只留给一个主操作 / `Secondary(1)` / `Text(2)` / `Inset(3)` 未选中的选项 / `ChipOn(4)` 选中的选项 |
+| 开关 | `toggle60(c, t, x, y, on, onClick)`（36×20，右对齐用 `x+w-pad-36`） | 布尔开关（严禁自绘开关轨道） |
 | 分段选择 | `segmented60(c, t, labels, x, y, w, h, selected, onSelect)` | 2~4 项互斥枚举切换 |
 | 语义徽章 | `Badge60(c, t, tone, text, x, y)` | 状态标签（已启用 / 待配置 / 异常） |
 | 状态横幅 | `StatusBanner60(c, t, tone, icon, title, detail, x, y, w, action, onAction)` | 页内错误、警告、同步成功或权限引导 |
@@ -75,7 +77,18 @@
 
 ---
 
-## 4. 硬性不变式（Hard Invariants）
+## 4. 页面布局
+
+- **外壳**：左侧 208 宽的文字导航，窗口窄于 1000 或用户手动收起时折叠为 56 宽的图标栏；顶栏 52 高，依次放标题、页面操作、搜索和窗口按钮。
+- **首页**：左侧预览与歌词动效，右侧今天的进度和常用入口。
+- **概览**：左列看状态（音乐、用机时长、系统、日历），右列做事情（计时、待办、快捷开关），默认窗口无需滚动。
+- **灵动岛**：设置可滚动，实时预览固定在右侧；内容区窄于 900 时预览移到设置上方。
+- **设置**：全部分类固定列在左侧，不使用「更多」折叠。
+- **表面**：实色底 + 1px 发丝边 + 一层轻投影。只有弹窗和浮层使用大投影。
+
+---
+
+## 5. 硬性不变式（Hard Invariants）
 
 - **INV1（零硬编码色值）**：新增或重构的 UI 页面严禁手写 `#RRGGBB` / `0xRRGGBB` 颜色字面量，必须通过 `t *tokens60` 或 `t.spec.StatusTone(...)` 获取。
 - **INV2（4pt 网格与受控圆角）**：所有间距、圆角与控件高度必须使用 `themes` 中定义的 `*60` 令牌，禁止随意造新圆角或高度。

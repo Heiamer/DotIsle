@@ -123,6 +123,14 @@ func (c *centerWindow) show() {
 					return
 				}
 				c.release = nil
+				// Recreating a hardware window on every visit can accumulate driver
+				// events. Resident centers reuse one hidden window. MyGo trims its
+				// idle frame buffers and textures separately from our bitmap caches.
+				if !c.allowIdleExit {
+					c.app.ReleaseCenterCaches()
+					go debug.FreeOSMemory()
+					return
+				}
 				c.app.DetachCenterWindow()
 				win.Destroy()
 				c.released = true
