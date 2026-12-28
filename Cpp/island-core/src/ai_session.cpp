@@ -3202,6 +3202,21 @@ bool AiSessionTracker::startHttpHookServer(uint16_t port, std::string bearerToke
             }
             std::lock_guard clock(httpClientsMtx_);
             reapFinishedHttpClientsLocked();
+            const auto nowTp = std::chrono::steady_clock::now();
+            if (httpClients_.size() >= hooks::kMaxConcurrentHookClients) {
+                // 主动唤醒并驱逐已超过最大生命周期的滞留长连接，防止槽位永久耗尽
+                const auto maxLife = std::chrono::seconds(hooks::kMaxApprovalTimeoutSec + 30);
+                for (auto& existing : httpClients_) {
+                    if (existing && !existing->done.load(std::memory_order_acquire) &&
+                        existing->acceptedAt.time_since_epoch().count() != 0 &&
+                        nowTp - existing->acceptedAt >= maxLife) {
+                        existing->shutdownSocket([](uintptr_t s) {
+                            shutdown(static_cast<SOCKET>(s), SD_BOTH);
+                        });
+                    }
+                }
+                reapFinishedHttpClientsLocked();
+            }
             if (httpHookStop_.load(std::memory_order_acquire) ||
                 httpClients_.size() >= hooks::kMaxConcurrentHookClients) {
                 closesocket(client);
@@ -3211,6 +3226,7 @@ bool AiSessionTracker::startHttpHookServer(uint16_t port, std::string bearerToke
             slot->id = ++nextHttpClientId_;
             slot->generation = gen;
             slot->sock = static_cast<uintptr_t>(client);
+            slot->acceptedAt = nowTp;
             HttpHookClientSlot* rawSlot = slot.get();
             slot->thread = std::thread(&AiSessionTracker::handleHttpHookClient, this, rawSlot);
             httpClients_.push_back(std::move(slot));
@@ -3252,8 +3268,10 @@ void AiSessionTracker::stopHttpHookServer() {
     {
         std::lock_guard clock(httpClientsMtx_);
         for (auto& s : httpClients_) {
-            if (s && s->sock != ~static_cast<uintptr_t>(0)) {
-                shutdown(static_cast<SOCKET>(s->sock), SD_RECEIVE);
+            if (s) {
+                s->shutdownSocket([](uintptr_t raw) {
+                    shutdown(static_cast<SOCKET>(raw), SD_BOTH);
+                });
             }
         }
         slotsToJoin = std::move(httpClients_);
@@ -3267,15 +3285,31 @@ void AiSessionTracker::stopHttpHookServer() {
 
 void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
 #ifdef _WIN32
-    struct DoneGuard {
+    auto closeSlotSocket = [](HttpHookClientSlot* s) noexcept {
+        if (!s) return;
+        s->closeSocket([](uintptr_t raw) {
+            const SOCKET sc = static_cast<SOCKET>(raw);
+            shutdown(sc, SD_BOTH);
+            closesocket(sc);
+        });
+    };
+
+    struct SlotCleanupGuard {
         HttpHookClientSlot* s;
-        ~DoneGuard() {
+        decltype(closeSlotSocket)& closer;
+        ~SlotCleanupGuard() {
+            closer(s);
             if (s) s->done.store(true, std::memory_order_release);
         }
-    } doneGuard{slot};
+    } cleanupGuard{slot, closeSlotSocket};
 
-    if (!slot || slot->sock == ~static_cast<uintptr_t>(0)) return;
-    SOCKET client = static_cast<SOCKET>(slot->sock);
+    if (!slot) return;
+    SOCKET client = INVALID_SOCKET;
+    {
+        std::lock_guard lk(slot->sockMtx);
+        if (slot->sock == HttpHookClientSlot::kInvalidSocket) return;
+        client = static_cast<SOCKET>(slot->sock);
+    }
     const uint64_t myGen = slot->generation;
 
     auto isStopped = [&]() -> bool {
@@ -3299,17 +3333,16 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             if (n <= 0) break;
             sent += static_cast<size_t>(n);
         }
-        shutdown(client, SD_BOTH);
-        closesocket(client);
-        slot->sock = ~static_cast<uintptr_t>(0);
+        closeSlotSocket(slot);
     };
 
-    // 限制读超时 5 秒，避免慢速攻击占死槽位
+    // 限制单次读超时 5 秒且总读取时间不超过 10 秒，避免慢速连接（Slowloris）占死槽位
     DWORD rcvTimeoutMs = 5000;
     setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeoutMs), sizeof(rcvTimeoutMs));
     DWORD sndTimeoutMs = 3000;
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
 
+    const auto readDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(hooks::kMaxHttpReadTotalMs);
     std::string reqBuf;
     reqBuf.reserve(4096);
     size_t headerEnd = std::string::npos;
@@ -3321,6 +3354,12 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     char tmp[4096];
 
     while (!isStopped()) {
+        const auto nowTp = std::chrono::steady_clock::now();
+        if (nowTp >= readDeadline) break;
+        const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(readDeadline - nowTp).count();
+        DWORD stepTimeoutMs = static_cast<DWORD>(std::clamp<int64_t>(remMs, 1, 5000));
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&stepTimeoutMs), sizeof(stepTimeoutMs));
+
         const int n = recv(client, tmp, sizeof(tmp), 0);
         if (n <= 0) break;
         reqBuf.append(tmp, static_cast<size_t>(n));
@@ -3346,9 +3385,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     }
 
     if (headerEnd == std::string::npos || !validated || isStopped()) {
-        shutdown(client, SD_BOTH);
-        closesocket(client);
-        slot->sock = ~static_cast<uintptr_t>(0);
+        closeSlotSocket(slot);
         return;
     }
 
@@ -3383,7 +3420,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     int64_t timeoutSec = hooks::kDefaultApprovalTimeoutSec;
     {
         std::lock_guard lock(mutex_);
-        timeoutSec = std::clamp<int64_t>(config_.approvalTimeoutSec, 5, 3600);
+        timeoutSec = std::clamp<int64_t>(config_.approvalTimeoutSec, 5, hooks::kMaxApprovalTimeoutSec);
         for (const auto& [_, queue] : pendingHooks_) {
             for (const auto& candidate : queue) {
                 if (candidate && candidate->token == *pendingToken) {
@@ -3416,14 +3453,15 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             });
             if (req->decided || isStopped()) break;
 
-            // 非阻塞探测对端是否已断开连接
+            // 非阻塞探测对端是否已断开或异常重置连接
             fd_set readfds;
             FD_ZERO(&readfds);
             FD_SET(client, &readfds);
             timeval tv{0, 0};
             if (select(0, &readfds, nullptr, nullptr, &tv) > 0) {
                 char peekByte = 0;
-                if (recv(client, &peekByte, 1, MSG_PEEK) == 0) {
+                const int peeked = recv(client, &peekByte, 1, MSG_PEEK);
+                if (peeked == 0 || (peeked == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
                     disconnected = true;
                     break;
                 }
@@ -3436,9 +3474,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
 
     if (disconnected) {
         disconnectPendingHook(req->sessionId, req->token, currentUnixSec());
-        shutdown(client, SD_BOTH);
-        closesocket(client);
-        slot->sock = ~static_cast<uintptr_t>(0);
+        closeSlotSocket(slot);
         return;
     }
     if (timedOut) {

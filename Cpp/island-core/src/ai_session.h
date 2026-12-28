@@ -247,6 +247,35 @@ public:
     /// Brings the terminal/IDE window hosting the agent back to the foreground.
     FocusResult focusWindow(std::string_view sessionId);
 
+    struct HttpHookClientSlot {
+        static constexpr uintptr_t kInvalidSocket = ~static_cast<uintptr_t>(0);
+        uint64_t id = 0;
+        uint64_t generation = 0;
+        std::mutex sockMtx;
+        uintptr_t sock = kInvalidSocket;
+        std::chrono::steady_clock::time_point acceptedAt{};
+        std::atomic<bool> done{false};
+        std::thread thread;
+
+        template <typename ShutdownFn>
+        bool shutdownSocket(ShutdownFn&& fn) {
+            std::lock_guard lk(sockMtx);
+            if (sock == kInvalidSocket) return false;
+            fn(sock);
+            return true;
+        }
+
+        template <typename CloseFn>
+        bool closeSocket(CloseFn&& fn) {
+            std::lock_guard lk(sockMtx);
+            if (sock == kInvalidSocket) return false;
+            const uintptr_t s = sock;
+            sock = kInvalidSocket;
+            fn(s);
+            return true;
+        }
+    };
+
 private:
     struct CachedParsedState {
         bool recognized = false;
@@ -305,14 +334,6 @@ private:
         uint64_t id = 0;
         uint64_t generation = 0;
         void* pipe = nullptr;
-        std::atomic<bool> done{false};
-        std::thread thread;
-    };
-
-    struct HttpHookClientSlot {
-        uint64_t id = 0;
-        uint64_t generation = 0;
-        uintptr_t sock = ~static_cast<uintptr_t>(0);
         std::atomic<bool> done{false};
         std::thread thread;
     };

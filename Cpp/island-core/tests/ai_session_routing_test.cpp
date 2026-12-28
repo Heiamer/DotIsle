@@ -14,9 +14,12 @@
 #include "ai_session_routing.h"
 #include "music.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -305,13 +308,13 @@ void testToolActivitySemanticDescribeAndHttpHook() {
     CHECK(describeToolActivity("mcp__github__list_pull_requests", "{}") == "MCP github: list_pull_requests",
           "MCP tool activity should format server and action");
 
-#ifdef _WIN32
     AiSessionTracker tracker;
     Config cfg;
     cfg.enabled = true;
     cfg.claude = true;
     cfg.allowApproval = true;
     tracker.setConfig(cfg);
+#ifdef _WIN32
     CHECK(tracker.startHttpHookServer(0), "loopback HTTP hook server must start on ephemeral port");
     const uint16_t port = tracker.httpHookPort();
     CHECK(port != 0, "ephemeral HTTP hook port must be non-zero");
@@ -396,7 +399,59 @@ void testToolActivitySemanticDescribeAndHttpHook() {
 
     tracker.stopHttpHookServer();
     CHECK(tracker.httpHookPort() == 0, "HTTP hook port must reset to 0 after stop");
+#else
+    CHECK(!tracker.startHttpHookServer(0), "non-Windows stub HTTP hook server should return false");
+    CHECK(tracker.httpHookPort() == 0, "non-Windows HTTP hook port must remain 0");
+    tracker.stopHttpHookServer();
+    CHECK(tracker.httpHookPort() == 0, "HTTP hook port must remain 0 after stop");
 #endif
+}
+
+void testHttpHookSlotConcurrencyAndTimeouts() {
+    CHECK(hooks::kMaxHttpReadTotalMs == 10000LL, "HTTP hook total read timeout must be 10s");
+    CHECK(hooks::kMaxApprovalTimeoutSec == 600LL, "HTTP hook approval timeout cap must be 600s");
+
+    std::atomic<int> shutdownAfterCloseErrors{0};
+    std::atomic<int> totalCloses{0};
+    for (int iter = 0; iter < 200; ++iter) {
+        AiSessionTracker::HttpHookClientSlot slot;
+        slot.id = static_cast<uint64_t>(iter + 1);
+        slot.generation = 1;
+        slot.sock = static_cast<uintptr_t>(1000 + iter);
+        slot.acceptedAt = std::chrono::steady_clock::now();
+
+        std::atomic<bool> closed{false};
+        std::atomic<bool> go{false};
+        std::thread stopper([&] {
+            while (!go.load(std::memory_order_acquire)) {}
+            for (int k = 0; k < 4; ++k) {
+                slot.shutdownSocket([&](uintptr_t) {
+                    if (closed.load(std::memory_order_acquire)) {
+                        shutdownAfterCloseErrors.fetch_add(1, std::memory_order_relaxed);
+                    }
+                });
+            }
+        });
+        std::thread worker([&] {
+            while (!go.load(std::memory_order_acquire)) {}
+            if (slot.closeSocket([&](uintptr_t) {
+                    closed.store(true, std::memory_order_release);
+                    totalCloses.fetch_add(1, std::memory_order_relaxed);
+                })) {
+                // 第二次关闭必须幂等返回 false
+                if (slot.closeSocket([&](uintptr_t) {
+                        totalCloses.fetch_add(1, std::memory_order_relaxed);
+                    })) {
+                    totalCloses.fetch_add(1000, std::memory_order_relaxed);
+                }
+            }
+        });
+        go.store(true, std::memory_order_release);
+        stopper.join();
+        worker.join();
+    }
+    CHECK(shutdownAfterCloseErrors.load() == 0, "shutdownSocket must never run on a closed socket");
+    CHECK(totalCloses.load() == 200, "closeSocket must execute closer exactly once per slot");
 }
 
 } // namespace
@@ -409,6 +464,7 @@ int main() {
     testInvalidIndicesAndMalformedPayloads();
     testHookSessionCoreQuestionDecisionAndResolveAction();
     testToolActivitySemanticDescribeAndHttpHook();
+    testHttpHookSlotConcurrencyAndTimeouts();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "ai_session_routing_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);

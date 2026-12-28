@@ -81,7 +81,7 @@ public:
     static constexpr UINT asyncAssetReadyMessage = WM_APP + 58;
     Renderer();
     ~Renderer();
-    void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
+    void ResumeRenderer(HWND window, UINT dpi, const Renderer* sharedDevice = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight, bool bottomHint = false);
     void ResumeRendererWarp(HWND window, UINT dpi, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     void SuspendRenderer();
     void PauseRenderer();
@@ -106,8 +106,10 @@ public:
 private:
     struct Resources;
     struct Device;
+    struct HardwareRetry;
     std::unique_ptr<Device> retainedDevice;
     std::unique_ptr<Resources> resources, motionSnapshot;
+    std::unique_ptr<HardwareRetry> hwRetry;
     bool paused = false;
     unsigned captured = 0;
 };

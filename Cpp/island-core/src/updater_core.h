@@ -294,6 +294,12 @@ struct ApplyOutcome {
     int uiHoldMs = 1400;
 };
 
+[[nodiscard]] constexpr int exitCodeForApplyOutcome(const ApplyOutcome& outcome) noexcept {
+    if (outcome.ok) return 0;
+    const int stageCode = static_cast<int>(outcome.failureStage);
+    return stageCode > 0 ? stageCode : 1;
+}
+
 inline ApplyOutcome executeUpdaterApply(const ApplyConfig& cfg, const ApplyCallbacks& cb) {
     ApplyOutcome outcome;
     bool stageDirty = false;

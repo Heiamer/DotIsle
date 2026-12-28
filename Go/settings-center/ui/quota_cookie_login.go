@@ -220,6 +220,8 @@ func quotaCookieLogin(ctx context.Context, kind string, notify func()) (quotaSes
 	if cmd.Start() != nil {
 		return quotaSession{}, errQuotaLogin
 	}
+	closeJob := attachProcessToKillOnCloseJob(cmd.Process.Pid)
+	defer closeJob()
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
 	defer func() {

@@ -205,6 +205,14 @@ struct FocusTimersCacheKey {
     bool operator==(const FocusTimersCacheKey&) const = default;
 };
 
+// 判断当前 state 快照是否实际使用渲染线程实时测量的 compactTarget/compactWidth。
+// 与 Model::snapshot 的名义宽度/实测宽度分流保持单一真相源：
+// 当返回 false 时，state 输出固定名义宽度（nominal），不应将渲染线程每帧弹簧步进的
+// compactWidth / compactTarget 纳入 StateResponseKey，避免无谓顶层缓存失效。
+inline constexpr bool usesMeasuredCompactWidth(bool isMusicCard, bool hasLiveMedia, bool autoCompact) noexcept {
+    return isMusicCard && (hasLiveMedia || !autoCompact);
+}
+
 // 顶层 "state" IPC 响应完整指纹键：
 // 覆盖 Model 域版本、全部异步子模块版本、服务端原子可见性/全屏/渲染/播放字段与媒体快照指针指纹。
 struct StateResponseKey {

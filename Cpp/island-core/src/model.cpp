@@ -8,6 +8,7 @@
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
+#include "ai_hook_install.h"
 #include "pipe_framing.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
@@ -63,40 +64,48 @@ static bool isLocalAgentProvider(std::wstring_view provider) {
            provider == L"codex" || provider == L"claude";
 }
 
-static void probeActiveAgents(Text& fgOut, std::vector<Text>& runningOut) {
-    fgOut.clear();
-    runningOut.clear();
+static Text probeForegroundAgent() {
     if (HWND fg = GetForegroundWindow()) {
         DWORD fgPid = 0;
         GetWindowThreadProcessId(fg, &fgPid);
         if (fgPid != 0) {
             HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, fgPid);
             if (hProc) {
+                Text found;
                 wchar_t fullPath[MAX_PATH * 2]{};
                 DWORD len = ARRAYSIZE(fullPath);
                 if (QueryFullProcessImageNameW(hProc, 0, fullPath, &len) && len > 0) {
                     std::wstring_view pathView(fullPath, len);
                     const auto slash = pathView.find_last_of(L"\\/");
                     const std::wstring_view base = (slash == std::wstring_view::npos) ? pathView : pathView.substr(slash + 1);
-                    fgOut = mapProcessToAgentProvider(base);
+                    found = mapProcessToAgentProvider(base);
                 }
                 CloseHandle(hProc);
+                return found;
             }
         }
     }
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe{};
-        pe.dwSize = sizeof(pe);
-        if (Process32FirstW(snap, &pe)) {
-            do {
-                auto prov = mapProcessToAgentProvider(pe.szExeFile);
-                if (!prov.empty() && std::ranges::find(runningOut, prov) == runningOut.end()) {
-                    runningOut.push_back(std::move(prov));
-                }
-            } while (Process32NextW(snap, &pe));
+    return {};
+}
+
+static void probeActiveAgents(Text& fgOut, std::vector<Text>& runningOut, bool takeProcessSnapshot) {
+    fgOut = probeForegroundAgent();
+    if (takeProcessSnapshot) {
+        runningOut.clear();
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe{};
+            pe.dwSize = sizeof(pe);
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    auto prov = mapProcessToAgentProvider(pe.szExeFile);
+                    if (!prov.empty() && std::ranges::find(runningOut, prov) == runningOut.end()) {
+                        runningOut.push_back(std::move(prov));
+                    }
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
         }
-        CloseHandle(snap);
     }
     if (!fgOut.empty() && std::ranges::find(runningOut, fgOut) == runningOut.end()) {
         runningOut.push_back(fgOut);
@@ -3268,7 +3277,7 @@ void Model::snapshot(const Object& state) {
     }
     bool music = activity->card==Card::music;
     float nominal = activity->hasSatellite() ? 288.f : 250.f;
-    bool measured = music && (live || !activity->autoCompact);
+    bool measured = ipc_cache::usesMeasuredCompactWidth(music, static_cast<bool>(live), activity->autoCompact);
     state.SetNamedValue(L"compactTargetWidth",num(measured ? server.compactTarget.load() : nominal));
     state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
     state.SetNamedValue(L"compactSecondary",str(music && live && !activity->mini ?
@@ -4680,7 +4689,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
             }
         } else if (command==L"aiSessionInstallHook") {
-            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），保留原有其他配置并注入 Bearer Token 认证
+            // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），严格拒写损坏 JSON、原子替换并注入 Bearer Token 认证
             wchar_t upBuf[MAX_PATH]{};
             require(GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0, L"无法获取用户目录");
             const std::filesystem::path home(upBuf);
@@ -4688,79 +4697,28 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             std::filesystem::path curlConfigPath;
             const std::string hookToken = ai_session::http_security::loadOrCreatePersistedHookToken(directory, &curlConfigPath);
             require(!hookToken.empty() && !curlConfigPath.empty(), L"无法生成本地 Hook 认证令牌");
-            const std::wstring hookCmd = utf8ToWideModel(
+            const std::string hookCmdUtf8 =
                 ai_session::http_security::buildAuthenticatedHookCurlCommand(
-                    wideToUtf8Model(curlConfigPath.wstring()), 19876));
-            auto writeHookFile = [&hookCmd](const std::filesystem::path& targetPath, const std::vector<std::wstring>& events) -> bool {
-                std::error_code ec;
-                std::filesystem::create_directories(targetPath.parent_path(), ec);
-                Object root;
-                if (std::filesystem::is_regular_file(targetPath, ec)) {
-                    std::ifstream in(targetPath, std::ios::binary);
-                    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                    Object parsed{nullptr};
-                    if (Object::TryParse(winrt::to_hstring(raw), parsed) && parsed) root = parsed;
-                }
-                Object hooksObj;
-                if (auto hv = root.TryLookup(L"hooks"); hv && hv.ValueType() == JsonValueType::Object) {
-                    hooksObj = hv.GetObject();
-                }
-                for (const auto& evName : events) {
-                    Array evArr;
-                    if (auto existing = hooksObj.TryLookup(evName); existing && existing.ValueType() == JsonValueType::Array) {
-                        evArr = existing.GetArray();
-                    }
-                    bool already = false;
-                    for (const auto& item : evArr) {
-                        const std::wstring itemStr(item.Stringify());
-                        if (itemStr.find(L"127.0.0.1:19876/hook") != std::wstring::npos) {
-                            already = true;
-                            if (item.ValueType() == JsonValueType::Object) {
-                                auto entryObj = item.GetObject();
-                                if (auto inner = entryObj.TryLookup(L"hooks"); inner && inner.ValueType() == JsonValueType::Array) {
-                                    for (const auto& h : inner.GetArray()) {
-                                        if (h.ValueType() == JsonValueType::Object) {
-                                            auto hObj = h.GetObject();
-                                            if (field(hObj, L"command").find(L"127.0.0.1:19876/hook") != std::wstring::npos) {
-                                                hObj.SetNamedValue(L"command", str(hookCmd));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    if (!already) {
-                        Object entry;
-                        entry.SetNamedValue(L"matcher", str(L"*"));
-                        Array innerHooks;
-                        Object hItem;
-                        hItem.SetNamedValue(L"type", str(L"command"));
-                        hItem.SetNamedValue(L"command", str(hookCmd));
-                        innerHooks.Append(hItem);
-                        entry.SetNamedValue(L"hooks", innerHooks);
-                        evArr.Append(entry);
-                    }
-                    hooksObj.SetNamedValue(evName, evArr);
-                }
-                root.SetNamedValue(L"hooks", hooksObj);
-                std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
-                if (!out) return false;
-                const std::string serialized = winrt::to_string(root.Stringify());
-                out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-                return static_cast<bool>(out);
-            };
+                    wideToUtf8Model(curlConfigPath.wstring()), 19876);
 
             int configuredCount = 0;
+            auto installOne = [&](const std::filesystem::path& targetPath, const std::vector<std::string>& events) {
+                const auto res = ai_hook_install::installAgentHookConfig(targetPath, events, hookCmdUtf8);
+                if (!res.ok) {
+                    const std::wstring errW = island::utf8::utf8ToWide(res.errorZh.empty() ? "写入 Hook 配置文件失败，原文件已保留" : res.errorZh);
+                    require(false, errW.c_str());
+                }
+                ++configuredCount;
+            };
+
             if (tool == L"claude" || tool == L"all") {
-                if (writeHookFile(home / L".claude" / L"settings.json", {L"PreToolUse", L"PostToolUse", L"PermissionRequest", L"Stop"})) ++configuredCount;
+                installOne(home / L".claude" / L"settings.json", {"PreToolUse", "PostToolUse", "PermissionRequest", "Stop"});
             }
             if (tool == L"cursor" || tool == L"all") {
-                if (writeHookFile(home / L".cursor" / L"hooks.json", {L"beforeSubmitPrompt", L"beforeShellExecution", L"stop"})) ++configuredCount;
+                installOne(home / L".cursor" / L"hooks.json", {"beforeSubmitPrompt", "beforeShellExecution", "stop"});
             }
             if (tool == L"gemini" || tool == L"antigravity" || tool == L"all") {
-                if (writeHookFile(home / L".gemini" / L"settings.json", {L"BeforeTool", L"AfterTool"})) ++configuredCount;
+                installOne(home / L".gemini" / L"settings.json", {"BeforeTool", "AfterTool"});
             }
             // 自动启用 AI 会话监控并启动带 Bearer Token 认证的本地 HTTP Hook 服务（19876）
             if (!invalidSettings) {
@@ -6273,12 +6231,22 @@ void Model::tick() {
             changed = true;
             markStateChanged();
         }
-        // 每 500ms 轻量探测当前前台窗口与正在运行的 Agent，切换应用时灵动岛即时跟随切换
+        // 每 500ms 轻量探测前台窗口，对全量进程快照（CreateToolhelp32Snapshot）按待机/冷却/5s 周期节流门控
         if (production && now >= nextAgentPoll) {
             nextAgentPoll = now + 500;
-            Text nextFg;
-            std::vector<Text> nextRunning;
-            probeActiveAgents(nextFg, nextRunning);
+            const bool agentStandby = server.locked || server.fullscreenSuppressed || !enabled || server.manual;
+            Text nextFg = agentStandby ? foregroundAgent : probeForegroundAgent();
+            const bool fgChanged = (nextFg != foregroundAgent);
+            const bool takeSnap = telemetry::shouldTakeAgentProcessSnapshot(
+                now, lastAgentSnapshotMs, fgChanged, agentStandby);
+            std::vector<Text> nextRunning = runningAgents;
+            if (takeSnap) {
+                probeActiveAgents(nextFg, nextRunning, true);
+                lastAgentSnapshotMs = now;
+            } else if (!nextFg.empty() && std::ranges::find(nextRunning, nextFg) == nextRunning.end()) {
+                nextRunning.push_back(nextFg);
+                std::sort(nextRunning.begin(), nextRunning.end());
+            }
             if (nextFg != foregroundAgent || nextRunning != runningAgents) {
                 foregroundAgent = std::move(nextFg);
                 runningAgents = std::move(nextRunning);

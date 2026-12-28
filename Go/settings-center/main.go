@@ -19,7 +19,6 @@ import (
 	"dotisle/settings/prefs"
 	"dotisle/settings/ui"
 	"github.com/egoist/mygo"
-	"golang.org/x/sys/windows"
 )
 
 // tuneGC keeps the resident process small: its live heap is a few megabytes, but
@@ -174,42 +173,21 @@ func main() {
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.RunWithControl(data, pumpCtrl)
-	// A missing settings pipe can take several retries. Watch the original owner
-	// independently so closing the island releases the singleton immediately.
-	watching := false
-	watchOwner := func(pid uint32) {
-		if watching || pid == 0 {
-			return
-		}
-		handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-		if err != nil {
-			handle, err = windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
-			if err != nil {
-				return
-			}
-		}
-		watching = true
-		go func() {
-			status, err := windows.WaitForSingleObject(handle, windows.INFINITE)
-			var exitCode uint32
-			codeErr := windows.GetExitCodeProcess(handle, &exitCode)
-			windows.CloseHandle(handle)
-			if err == nil && status == windows.WAIT_OBJECT_0 {
-				// 当主进程正常退出或被用户从任务管理器/任务栏终止时，立即切断状态泵阻止抢跑自愈复活，
-				// 并立刻关闭本地 API 与桌面小组件子进程，500ms 内保证控制中心彻底退出零残留。
-				isManualStop := codeErr != nil || exitCode == 0 || exitCode == 1 || exitCode == 0x40010004 || exitCode == 0xC000013A
-				if isManualStop {
-					pumpCtrl.Close()
-					closeAPI()
-					host.Stop()
-					time.AfterFunc(500*time.Millisecond, func() { os.Exit(0) })
-					mygo.RunOnMain(func() {
-						mygo.App.Quit()
-					})
-				}
-			}
-		}()
-	}
+	// A missing settings pipe can take several retries. Watch the active owner
+	// independently so closing the island releases the singleton immediately,
+	// while re-attaching automatically if the owner crashes and restarts with a new PID.
+	ownerWatcher := island.NewOwnerWatcher(func() {
+		// 当主进程正常退出或被用户从任务管理器/任务栏终止时，立即切断状态泵阻止抢跑自愈复活，
+		// 并立刻关闭本地 API 与桌面小组件子进程，500ms 内保证控制中心彻底退出零残留。
+		pumpCtrl.Close()
+		closeAPI()
+		host.Stop()
+		time.AfterFunc(500*time.Millisecond, func() { os.Exit(0) })
+		mygo.RunOnMain(func() {
+			mygo.App.Quit()
+		})
+	})
+	watchOwner := ownerWatcher.Watch
 	startupMark("preferences")
 
 	mygo.App.WhenReady(func() {

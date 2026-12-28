@@ -404,7 +404,7 @@ inline std::string formatCurlAuthConfig(std::string_view token) {
 
 /// 构造带 curl 配置文件认证的本地 Hook 命令（供 Claude Code / Cursor / Gemini CLI 写入）。
 inline std::wstring buildAuthenticatedHookCurlCommand(std::wstring_view authConfigPath, uint16_t port = 19876) {
-    std::wstring cmd = L"curl -sS -m 5 -X POST";
+    std::wstring cmd = L"curl -sS --connect-timeout 5 -m 310 -X POST";
     if (!authConfigPath.empty()) {
         cmd += L" -K \"";
         cmd.append(authConfigPath);
@@ -413,6 +413,19 @@ inline std::wstring buildAuthenticatedHookCurlCommand(std::wstring_view authConf
     cmd += L" -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:";
     cmd += std::to_wstring(port);
     cmd += L"/hook";
+    return cmd;
+}
+
+inline std::string buildAuthenticatedHookCurlCommand(std::string_view authConfigPath, uint16_t port = 19876) {
+    std::string cmd = "curl -sS --connect-timeout 5 -m 310 -X POST";
+    if (!authConfigPath.empty()) {
+        cmd += " -K \"";
+        cmd.append(authConfigPath);
+        cmd += "\"";
+    }
+    cmd += " -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:";
+    cmd += std::to_string(port);
+    cmd += "/hook";
     return cmd;
 }
 

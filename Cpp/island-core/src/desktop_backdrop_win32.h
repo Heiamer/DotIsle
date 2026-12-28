@@ -2,6 +2,7 @@
 
 #include "desktop_widget_glass_core.h"
 #include "desktop_render_cache.h"
+#include "wic_decode_guard.h"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -383,7 +384,15 @@ private:
         std::uint32_t dstW,
         std::uint32_t dstH) {
         BgraImage out;
-        if (!wic || path.empty() || dstW == 0 || dstH == 0) return out;
+        if (!wic || path.empty()) return out;
+        const auto dstLayout = island::wic_guard::computeCheckedBgraBufferLayout(
+            dstW,
+            dstH,
+            island::wic_guard::kMaxWallpaperPixels,
+            island::wic_guard::kMaxWallpaperDimension,
+            island::wic_guard::kMaxWallpaperDecodedBytes);
+        if (!dstLayout) return out;
+
         Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
         Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
         if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
@@ -391,7 +400,15 @@ private:
             return out;
         }
         UINT srcW = 0, srcH = 0;
-        if (FAILED(frame->GetSize(&srcW, &srcH)) || srcW == 0 || srcH == 0) return out;
+        if (FAILED(frame->GetSize(&srcW, &srcH))) return out;
+        if (!island::wic_guard::computeCheckedBgraBufferLayout(
+                srcW,
+                srcH,
+                island::wic_guard::kMaxWallpaperPixels,
+                island::wic_guard::kMaxWallpaperDimension,
+                island::wic_guard::kMaxWallpaperDecodedBytes)) {
+            return out;
+        }
 
         // 按 Windows 默认 Fill（等比裁切铺满）计算裁切区域
         const double srcAspect = static_cast<double>(srcW) / static_cast<double>(srcH);
@@ -422,9 +439,10 @@ private:
 
         out.width = dstW;
         out.height = dstH;
-        const UINT stride = dstW * 4u;
-        out.pixels.resize(static_cast<std::size_t>(stride) * dstH);
-        if (FAILED(conv->CopyPixels(nullptr, stride, static_cast<UINT>(out.pixels.size()), out.pixels.data()))) {
+        const UINT stride = dstLayout->stride;
+        const UINT bufferBytes = dstLayout->bufferBytes;
+        out.pixels.resize(static_cast<std::size_t>(bufferBytes));
+        if (FAILED(conv->CopyPixels(nullptr, stride, bufferBytes, out.pixels.data()))) {
             out = {};
         }
         return out;
