@@ -5,7 +5,6 @@ package consent
 
 import (
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,8 +21,26 @@ import (
 
 const Revision = "2026-11-17.1"
 
-//go:embed disclaimer.zh-CN.txt
-var Text string
+func detectRuntimeLocale(data string) string {
+	var configured string
+	if b, err := os.ReadFile(filepath.Join(data, "settings.json")); err == nil {
+		var cfg struct {
+			Language string `json:"Language"`
+		}
+		if json.Unmarshal(prefs.StripUTF8BOM(b), &cfg) == nil {
+			configured = cfg.Language
+		}
+	}
+	var sysLang string
+	if langID, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage").Call(); langID != 0 {
+		if (langID & 0x3ff) == 0x09 { // LANG_ENGLISH
+			sysLang = "en-US"
+		} else {
+			sysLang = "zh-CN"
+		}
+	}
+	return ResolveLocale(configured, sysLang)
+}
 
 func appVersion() string {
 	path, err := os.Executable()
@@ -50,9 +67,12 @@ type record struct {
 	AcceptedAt int64  `json:"acceptedAtUnix"`
 }
 
-func digest() string {
-	sum := sha256.Sum256([]byte(strings.ReplaceAll(Text, "\r\n", "\n")))
+func digestFor(text string) string {
+	sum := sha256.Sum256([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
 	return hex.EncodeToString(sum[:])
+}
+func digest() string {
+	return digestFor(Text)
 }
 func accepted(data string) bool {
 	b, err := os.ReadFile(filepath.Join(data, "consent.json"))
@@ -64,10 +84,13 @@ func accepted(data string) bool {
 	return json.Unmarshal(prefs.StripUTF8BOM(b), &r) == nil && r.Accepted && r.AcceptedAt > 0
 }
 func save(data string) error {
+	return saveWithText(data, Text)
+}
+func saveWithText(data, text string) error {
 	if err := os.MkdirAll(data, 0700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(record{appVersion(), Revision, digest(), true, time.Now().Unix()}, "", "  ")
+	b, err := json.MarshalIndent(record{appVersion(), Revision, digestFor(text), true, time.Now().Unix()}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -112,6 +135,7 @@ func Ensure(data string) bool {
 	if err != nil {
 		return false
 	}
+	copy := CopyForLocale(detectRuntimeLocale(data))
 	return ensureWithOps(consentOps{
 		createMutex: func() (uintptr, error) {
 			h, err := windows.CreateMutex(nil, false, name)
@@ -145,12 +169,14 @@ func Ensure(data string) bool {
 		accepted: func() bool {
 			return accepted(data)
 		},
-		prompt: documentDialog,
+		prompt: func() bool {
+			return documentDialogWithCopy(copy)
+		},
 		save: func() error {
-			return save(data)
+			return saveWithText(data, copy.DisclaimerText)
 		},
 		showSaveError: func() {
-			message("无法保存本机同意记录，软件不会启动。请检查数据目录是否可写后重试。", "点屿 · 无法保存确认", 0x10010)
+			message(copy.SaveErrorBody, copy.SaveErrorTitle, 0x10010)
 		},
 	})
 }
