@@ -77,7 +77,7 @@ struct ConsentDialog {
     accessibility::KeyboardNavigationState keyboardNav;
     std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
 
-    accessibility::ScreenRect toScreen(D2D1_RECT_F r) const {
+    accessibility::RectD toScreen(D2D1_RECT_F r) const {
         if (!hwnd) return {};
         POINT origin{0, 0};
         ClientToScreen(hwnd, &origin);
