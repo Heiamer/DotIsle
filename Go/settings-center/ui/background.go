@@ -82,6 +82,11 @@ func (a *App) wallpaper() (*ui.Bitmap, string) {
 	key := bg.Path + "|" + strconv.FormatFloat(bg.Blur, 'f', 2, 64) +
 		"|" + strconv.Itoa(maxW) + "x" + strconv.Itoa(maxH)
 	if wallpaperCache.key == key {
+		// 快速切回已缓存的壁纸时，使中途启动的解码回调失效。
+		if wallpaperCache.pendingKey != "" {
+			wallpaperCache.gen++
+			wallpaperCache.pendingKey = ""
+		}
 		return wallpaperCache.bmp, wallpaperCache.err
 	}
 	// 无窗口且未注入异步回调调度器的无头测试环境不存在 UI 主循环，同步加载以立即返回位图或错误。
