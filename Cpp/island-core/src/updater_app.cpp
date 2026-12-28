@@ -981,6 +981,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         ctx.state.failed = failed;
     };
 
+    std::atomic<int> exitCode{previewMode ? 0 : 1};
+
     std::thread worker([&]() {
         if (previewMode) {
             setUi(L"正在下载更新 v" + version, L"已下载 14.2 MB / 24.8 MB · 来源 GitCode", L"57%", 0.57f);
@@ -989,6 +991,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             Sleep(1800);
             setUi(L"更新已完成 v" + version, L"点屿已就绪，即将重新启动", L"100%", 1.f);
             Sleep(1200);
+            exitCode.store(0, std::memory_order_release);
             ctx.quit.store(true, std::memory_order_release);
             return;
         }
@@ -1101,6 +1104,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         };
 
         const auto outcome = island::updater_core::executeUpdaterApply(cfg, cb);
+        exitCode.store(island::updater_core::exitCodeForApplyOutcome(outcome), std::memory_order_release);
         Sleep(static_cast<DWORD>(std::max(0, outcome.uiHoldMs)));
         ctx.quit.store(true, std::memory_order_release);
     });
@@ -1133,5 +1137,5 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wic.Reset();
     DestroyWindow(ctx.hwnd);
     CoUninitialize();
-    return 0;
+    return exitCode.load(std::memory_order_acquire);
 }

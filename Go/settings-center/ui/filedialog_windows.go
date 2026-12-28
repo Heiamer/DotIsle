@@ -7,20 +7,25 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 const (
-	ofnAllowMultiSelect = 0x200
-	ofnPathMustExist    = 0x800
-	ofnFileMustExist    = 0x1000
-	ofnExplorer         = 0x00080000
-	ofnHideReadOnly     = 0x4
-	bifReturnOnlyFsDirs = 0x1
-	bifEditBox          = 0x10
-	bifNewDialogStyle   = 0x40
+	ofnNoChangeDir          = 0x00000008
+	ofnAllowMultiSelect     = 0x200
+	ofnPathMustExist        = 0x800
+	ofnFileMustExist        = 0x1000
+	ofnExplorer             = 0x00080000
+	ofnHideReadOnly         = 0x4
+	bifReturnOnlyFsDirs     = 0x1
+	bifEditBox              = 0x10
+	bifNewDialogStyle       = 0x40
+	coinitApartmentThreaded = 0x2
+	coinitDisableOle1DDE    = 0x4
+	rpcEChangedMode         = 0x80010106
 )
 
 type openFileName struct {
@@ -57,7 +62,43 @@ var (
 	procSHGetPathFromIDList = shell32.NewProc("SHGetPathFromIDListW")
 	ole32                   = windows.NewLazySystemDLL("ole32.dll")
 	procCoTaskMemFree       = ole32.NewProc("CoTaskMemFree")
+	procCoInitializeEx      = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize      = ole32.NewProc("CoUninitialize")
 )
+
+// runOnCOMSTA ensures Shell / Common Item dialogs run on an OS thread initialized
+// with COM STA (required by SHBrowseForFolderW with BIF_NEWDIALOGSTYLE and
+// GetOpenFileNameW shell extensions).
+func runOnCOMSTA(fn func()) {
+	runtime.LockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded|coinitDisableOle1DDE)
+	switch uint32(hr) {
+	case 0, 1: // S_OK or S_FALSE
+		defer func() {
+			procCoUninitialize.Call()
+			runtime.UnlockOSThread()
+		}()
+		fn()
+	case rpcEChangedMode:
+		// Current thread is already initialized as MTA; run on a dedicated fresh STA OS thread.
+		runtime.UnlockOSThread()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			subHr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded|coinitDisableOle1DDE)
+			if uint32(subHr) == 0 || uint32(subHr) == 1 {
+				defer procCoUninitialize.Call()
+			}
+			fn()
+		}()
+		<-done
+	default:
+		defer runtime.UnlockOSThread()
+		fn()
+	}
+}
 
 // openFileDialog shows a file picker; filter is "desc\0*.ext;*.ext2\0" double-NUL
 // terminated. Returns "" when cancelled.
@@ -85,9 +126,12 @@ func openFileDialog(owner uintptr, title, filter, initialDir string) string {
 		MaxFile:    uint32(len(fileBuf)),
 		InitialDir: initPtr,
 		Title:      utf16(title),
-		Flags:      ofnExplorer | ofnFileMustExist | ofnPathMustExist | ofnHideReadOnly,
+		Flags:      ofnExplorer | ofnFileMustExist | ofnPathMustExist | ofnHideReadOnly | ofnNoChangeDir,
 	}
-	r, _, _ := procGetOpenFileName.Call(uintptr(unsafe.Pointer(&ofn)))
+	var r uintptr
+	runOnCOMSTA(func() {
+		r, _, _ = procGetOpenFileName.Call(uintptr(unsafe.Pointer(&ofn)))
+	})
 	if r == 0 {
 		return ""
 	}
@@ -115,17 +159,20 @@ func openFolderDialog(owner uintptr, title string) string {
 		Title:       titlePtr,
 		Flags:       bifReturnOnlyFsDirs | bifEditBox | bifNewDialogStyle,
 	}
-	pidl, _, _ := procSHBrowseForFolder.Call(uintptr(unsafe.Pointer(&bi)))
-	if pidl == 0 {
-		return ""
-	}
-	pathBuf := make([]uint16, 260)
-	ok, _, _ := procSHGetPathFromIDList.Call(pidl, uintptr(unsafe.Pointer(&pathBuf[0])))
-	procCoTaskMemFree.Call(pidl)
-	if ok == 0 {
-		return ""
-	}
-	return windows.UTF16ToString(pathBuf)
+	var selected string
+	runOnCOMSTA(func() {
+		pidl, _, _ := procSHBrowseForFolder.Call(uintptr(unsafe.Pointer(&bi)))
+		if pidl == 0 {
+			return
+		}
+		pathBuf := make([]uint16, 260)
+		ok, _, _ := procSHGetPathFromIDList.Call(pidl, uintptr(unsafe.Pointer(&pathBuf[0])))
+		procCoTaskMemFree.Call(pidl)
+		if ok != 0 {
+			selected = windows.UTF16ToString(pathBuf)
+		}
+	})
+	return selected
 }
 
 var _ = fmt.Sprintf
