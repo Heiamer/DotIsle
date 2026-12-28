@@ -871,7 +871,11 @@ ClipboardHistory::AutoPasteResult ClipboardHistory::restoreFocusAndPaste(View id
         return out;
     }
 
-    Sleep(35);
+    if (GetForegroundWindow() != targetHwnd) {
+        out.errorCode = L"FOCUS_RESTORE_FAILED";
+        out.message = L"已回写剪贴板，但目标窗口已失去焦点";
+        return out;
+    }
     INPUT inputs[4]{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_CONTROL;
