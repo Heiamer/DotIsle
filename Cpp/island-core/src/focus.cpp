@@ -14,6 +14,8 @@ static focus_timer::TimerMode parseTimerMode(View mode) noexcept {
     return focus_timer::TimerMode::Countdown;
 }
 
+static double limit(const Object& timer);
+
 static void stampTimerPersistence(const Object& timer, int64_t nowEpochMs) {
     const bool isRunning = timer.GetNamedBoolean(L"running", false);
     const bool isFinished = timer.GetNamedBoolean(L"finished", false);

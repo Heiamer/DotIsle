@@ -5585,7 +5585,7 @@ void Model::input() {
                     deliveries.erase(item);
                     if (presenting==delivered.sequence) presenting = 0;
                     if (allowAlerts() && (server.media || testPipe())) {
-                        const auto category = focus_timer::soundCategoryForKind(delivered.kind);
+                        const Text category(focus_timer::soundCategoryForKind(delivered.kind));
                         try { if (sounds.play(config,category,testPipe()) && testPipe()) ++mutedCues; }
                         catch (...) { error = L"提示音播放失败"; }
                     }
