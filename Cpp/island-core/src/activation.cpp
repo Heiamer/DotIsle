@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "handles.h"
+#include "utf8_util.h"
 #include "im_aggregator.h"
 #include "wechat4_logic.h"
 #include "wechat4_uia.h"
@@ -286,17 +287,73 @@ std::wstring extractAppIconPng(std::wstring_view appId, int size) {
     return result;
 }
 
-bool readAutoStart() {
-    wchar_t buf[512]{};
-    DWORD size = sizeof(buf);
-    return RegGetValueW(
+autostart_sync::AutoStartRegistrySnapshot readAutoStartRegistrySnapshot() {
+    autostart_sync::AutoStartRegistrySnapshot snapshot{};
+
+    DWORD bytes = 0;
+    LSTATUS st = RegGetValueW(
         HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
         L"DotIsle",
-        RRF_RT_REG_SZ,
+        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
         nullptr,
-        buf,
-        &size) == ERROR_SUCCESS && buf[0] != 0;
+        nullptr,
+        &bytes);
+    if (st == ERROR_SUCCESS && bytes >= sizeof(wchar_t)) {
+        std::wstring buf(bytes / sizeof(wchar_t) + 1, L'\0');
+        DWORD bufBytes = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+        if (RegGetValueW(
+                HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                L"DotIsle",
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                nullptr,
+                buf.data(),
+                &bufBytes) == ERROR_SUCCESS) {
+            size_t chars = bufBytes / sizeof(wchar_t);
+            while (chars > 0 && buf[chars - 1] == L'\0') --chars;
+            buf.resize(chars);
+            snapshot.hasRunValue = !buf.empty();
+            snapshot.runCommand = utf8::wideToUtf8(buf);
+        }
+    }
+
+    DWORD approvedBytes = 0;
+    LSTATUS approvedStatus = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+        L"DotIsle",
+        RRF_RT_REG_BINARY,
+        nullptr,
+        nullptr,
+        &approvedBytes);
+    if (approvedStatus == ERROR_SUCCESS && approvedBytes > 0 && approvedBytes <= 256) {
+        snapshot.startupApprovedBytes.resize(approvedBytes);
+        DWORD readBytes = approvedBytes;
+        if (RegGetValueW(
+                HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+                L"DotIsle",
+                RRF_RT_REG_BINARY,
+                nullptr,
+                snapshot.startupApprovedBytes.data(),
+                &readBytes) == ERROR_SUCCESS && readBytes > 0) {
+            snapshot.startupApprovedBytes.resize(readBytes);
+            snapshot.hasStartupApproved = true;
+        } else {
+            snapshot.startupApprovedBytes.clear();
+        }
+    }
+
+    return snapshot;
+}
+
+bool readAutoStart(const std::wstring& expectedExecutablePath) {
+    const auto snapshot = readAutoStartRegistrySnapshot();
+    const std::string expectedUtf8 = expectedExecutablePath.empty()
+        ? std::string{}
+        : utf8::wideToUtf8(expectedExecutablePath);
+    return autostart_sync::reconcileAutoStartState(false, snapshot, expectedUtf8, true).effectiveEnabled;
 }
 
 bool writeAutoStart(bool enabled, const std::wstring& executablePath) {
@@ -310,6 +367,18 @@ bool writeAutoStart(bool enabled, const std::wstring& executablePath) {
         status = RegSetValueExW(key.get(), L"DotIsle", 0, REG_SZ,
             reinterpret_cast<const BYTE*>(cmd.c_str()),
             static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+        if (status == ERROR_SUCCESS) {
+            // 若用户此前在任务管理器中禁用了 DotIsle，重新开启时清除 StartupApproved 禁用覆盖项
+            UniqueRegKey approvedKey;
+            if (RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+                    0,
+                    KEY_SET_VALUE,
+                    approvedKey.put()) == ERROR_SUCCESS) {
+                RegDeleteValueW(approvedKey.get(), L"DotIsle");
+            }
+        }
     } else {
         status = RegDeleteValueW(key.get(), L"DotIsle");
         if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;

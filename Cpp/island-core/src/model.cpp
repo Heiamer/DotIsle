@@ -1176,6 +1176,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                                L"settings.json 读取失败，原文件已保留", L"startup");
         }
     }
+    reconcileAutoStartFromSystem(true, true);
     imAggregator.configure(imConfigFromSettings(config));
     server.mediaPolicy.store(policyOf(config));
     {
@@ -1686,6 +1687,7 @@ bool Model::reloadSettings(Text* outError) {
     invalidSettings = false;
     error.clear();
     config = next;
+    reconcileAutoStartFromSystem(true, true);
     server.mediaPolicy.store(policyOf(config));
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(std::lround(std::clamp(safeNum(config, L"WaterMl", 0.0), 0.0, 50000.0)));
@@ -1860,6 +1862,7 @@ bool Model::configure(View command,const Object& value) {
         if (!config.GetNamedBoolean(L"NotificationsEnabled")) next.SetNamedValue(L"NotificationsEnabled",flag(true));
         else next.SetNamedValue(L"PauseNotifications",flag(!config.GetNamedBoolean(L"PauseNotifications")));
     } else if (command==L"toggleAutoStart") {
+        reconcileAutoStartFromSystem(false, true);
         bool target = !config.GetNamedBoolean(L"AutoStart",false);
         if (!testPipe()) {
             wchar_t exe[32768]{};
@@ -2311,6 +2314,46 @@ static Text centerEnvironment(const Settings& server) {
     Text block;
     for (auto& entry : entries) { block+=entry; block.push_back(0); }
     return block;
+}
+
+bool Model::reconcileAutoStartFromSystem(bool persistIfDrifted, bool force) {
+    if (testPipe()) return false;
+    const ULONGLONG now = GetTickCount64();
+    if (!force && lastAutoStartSyncTick != 0 && now >= lastAutoStartSyncTick && (now - lastAutoStartSyncTick) < 2000ULL) {
+        return false;
+    }
+    lastAutoStartSyncTick = now;
+
+    wchar_t exe[32768]{};
+    const DWORD len = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    const std::string expectedExe = (len > 0 && len < ARRAYSIZE(exe))
+        ? wideToUtf8Model(std::wstring_view(exe, len))
+        : std::string{};
+    const auto snapshot = readAutoStartRegistrySnapshot();
+    const bool configured = config.GetNamedBoolean(L"AutoStart", false);
+    const auto reconciled = autostart_sync::reconcileAutoStartState(
+        configured, snapshot, expectedExe, invalidSettings);
+    if (!reconciled.drifted) return false;
+
+    config.SetNamedValue(L"AutoStart", flag(reconciled.effectiveEnabled));
+    invalidateSettingsSnapshot();
+    markStateChanged();
+    if (persistIfDrifted && reconciled.shouldPersistConfig && !directory.empty()) {
+        try { saveSettings(config); } catch (...) {}
+    }
+    return true;
+}
+
+void Model::activateFromSecondInstance() {
+    enabled = true;
+    server.manual.store(false, std::memory_order_relaxed);
+    publish(true);
+    if (server.wake.value) SetEvent(server.wake.value);
+    if (!testPipe()) {
+        try {
+            showCenter(Object());
+        } catch (...) {}
+    }
 }
 
 void Model::showCenter(const Object& target) {
@@ -3075,6 +3118,7 @@ void Model::publish(bool animate) {
 
 void Model::snapshot(const Object& state) {
     const auto now = GetTickCount64();
+    reconcileAutoStartFromSystem(true, false);
     drainAsyncResults();
     extensions.snapshot(state);
     if (!cachedPluginCards || cacheTracker.needsRebuild(ipc_cache::SnapshotDomain::PluginCards)) {
