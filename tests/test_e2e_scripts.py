@@ -412,6 +412,37 @@ class UpdateMatrixScriptTests(unittest.TestCase):
             finally:
                 verify_update_matrix.shutil.rmtree = original_rmtree
 
+    def test_updater_exit_code_contract_matches_cpp_header(self) -> None:
+        header = (REPO_ROOT / "Cpp" / "island-core" / "src" / "updater_core.h").read_text(encoding="utf-8")
+        start = header.index("enum class ApplyFailureStage {")
+        end = header.index("};", start)
+        block = header[start:end]
+        stages = [
+            line.split("//", 1)[0].strip().rstrip(",")
+            for line in block.splitlines()[1:]
+            if line.split("//", 1)[0].strip()
+        ]
+        expected_by_stage = {name: idx for idx, name in enumerate(stages)}
+        mapping = {
+            "None": verify_update_matrix.UPDATER_EXIT_OK,
+            "InvalidShaFormat": verify_update_matrix.UPDATER_EXIT_INVALID_SHA_FORMAT,
+            "PackageShaMismatch": verify_update_matrix.UPDATER_EXIT_PACKAGE_SHA_MISMATCH,
+            "UnsafeStagePath": verify_update_matrix.UPDATER_EXIT_UNSAFE_STAGE_PATH,
+            "UnsafeBackupPath": verify_update_matrix.UPDATER_EXIT_UNSAFE_BACKUP_PATH,
+            "ExtractFailed": verify_update_matrix.UPDATER_EXIT_EXTRACT_FAILED,
+            "PayloadValidationFailed": verify_update_matrix.UPDATER_EXIT_PAYLOAD_VALIDATION_FAILED,
+            "StopProcessesFailed": verify_update_matrix.UPDATER_EXIT_STOP_PROCESSES_FAILED,
+            "InstallFailed": verify_update_matrix.UPDATER_EXIT_INSTALL_FAILED,
+            "LaunchNewFailed": verify_update_matrix.UPDATER_EXIT_LAUNCH_NEW_FAILED,
+            "Exception": verify_update_matrix.UPDATER_EXIT_EXCEPTION,
+        }
+        self.assertEqual(set(mapping.keys()), set(expected_by_stage.keys()))
+        for stage_name, actual_code in mapping.items():
+            self.assertEqual(actual_code, expected_by_stage[stage_name], msg=f"{stage_name} exit code drift")
+        self.assertEqual(verify_update_matrix.UPDATER_EXIT_PACKAGE_SHA_MISMATCH, 2)
+        self.assertEqual(verify_update_matrix.UPDATER_EXIT_PAYLOAD_VALIDATION_FAILED, 6)
+        self.assertEqual(verify_update_matrix.UPDATER_EXIT_INSTALL_FAILED, 8)
+
 
 if __name__ == "__main__":
     unittest.main()
