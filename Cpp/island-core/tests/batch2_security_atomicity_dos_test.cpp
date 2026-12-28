@@ -245,14 +245,17 @@ void testPeUint32WraparoundAndSigned64Overflow() {
     const auto sec0 = checkedPeSectionEntryOffset(0x80u, 240u, 0u, 4096u);
     CHECK(sec0.has_value() && *sec0 == 0x80u + 24u + 240u);
 
-    // PE 节区间 uint32_t 回绕（s.rva + s.virtualSize 与 s.raw + s.rawSize）
+    // PE 节区间 32/64 位回绕（s.rva + s.virtualSize 与 s.raw + s.rawSize，直接传入 size_t/uint64_t 零缩窄）
     CHECK(!isValidPeSectionBounds(0xFFFFF000u, 0x2000u, 0x200u, 0x200u, 0x100000u, 0x100000u));
     CHECK(!isValidPeSectionBounds(0x1000u, 0x1000u, 0xFFFFF000u, 0x2000u, 0x100000u, 0x100000u));
-    CHECK(isValidPeSectionBounds(0x1000u, 0x2000u, 0x400u, 0x1000u, 0x10000u, 0x10000u));
+    CHECK(!isValidPeSectionBounds(std::numeric_limits<uint64_t>::max() - 0x10u, 0x20u, 0x200u, 0x200u, 0x100000u, 0x100000u));
+    CHECK(!isValidPeSectionBounds(0x1000u, 0x1000u, std::numeric_limits<uint64_t>::max() - 0x10u, 0x20u, 0x100000u, 0x100000u));
+    CHECK(isValidPeSectionBounds(size_t{0x1000u}, size_t{0x2000u}, size_t{0x400u}, size_t{0x1000u}, size_t{0x10000u}, size_t{0x10000u}));
 
-    // PE 节重叠判断防 uint32_t 回绕
+    // PE 节重叠判断防 32/64 位回绕
     CHECK(peSectionsOverlap(0xFFFFF000u, 0x2000u, 0xFFFFF800u, 0x1000u));
-    CHECK(!peSectionsOverlap(0x1000u, 0x1000u, 0x2000u, 0x1000u));
+    CHECK(peSectionsOverlap(std::numeric_limits<uint64_t>::max() - 0x10u, 0x20u, std::numeric_limits<uint64_t>::max() - 0x8u, 0x20u));
+    CHECK(!peSectionsOverlap(size_t{0x1000u}, size_t{0x1000u}, size_t{0x2000u}, size_t{0x1000u}));
 
     // 有符号 64 位算术溢出边界（在 UBSan 下零未定义行为）
     constexpr int64_t kMaxI64 = std::numeric_limits<int64_t>::max();

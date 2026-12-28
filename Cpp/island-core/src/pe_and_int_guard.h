@@ -33,29 +33,28 @@ constexpr std::optional<size_t> checkedPeSectionEntryOffset(
     return static_cast<size_t>(off);
 }
 
-// 校验单个 PE 节的虚拟区间 [rva, rva+virtualSize) 与文件区间 [raw, raw+rawSize) 不发生 uint32_t 回绕且不越界。
+// 校验单个 PE 节的虚拟区间 [rva, rva+virtualSize) 与文件区间 [raw, raw+rawSize) 不发生 32/64 位回绕且不越界。
 constexpr bool isValidPeSectionBounds(
-    uint32_t rva,
-    uint32_t virtualSize,
-    uint32_t raw,
-    uint32_t rawSize,
-    size_t imageSize,
-    size_t fileSize) noexcept {
-    const uint64_t rvaEnd = static_cast<uint64_t>(rva) + static_cast<uint64_t>(virtualSize);
-    const uint64_t rawEnd = static_cast<uint64_t>(raw) + static_cast<uint64_t>(rawSize);
-    return rvaEnd <= static_cast<uint64_t>(imageSize) &&
-           rawEnd <= static_cast<uint64_t>(fileSize);
+    uint64_t rva,
+    uint64_t virtualSize,
+    uint64_t raw,
+    uint64_t rawSize,
+    uint64_t imageSize,
+    uint64_t fileSize) noexcept {
+    if (rva > imageSize || virtualSize > imageSize - rva) return false;
+    if (raw > fileSize || rawSize > fileSize - raw) return false;
+    return true;
 }
 
-// 校验两个 PE 节虚拟区间是否重叠，全程使用 uint64_t 避免 rva + virtualSize 32 位回绕。
+// 校验两个 PE 节虚拟区间是否重叠，全程使用 uint64_t 无回绕比较。
 constexpr bool peSectionsOverlap(
-    uint32_t rvaA,
-    uint32_t virtualSizeA,
-    uint32_t rvaB,
-    uint32_t virtualSizeB) noexcept {
-    const uint64_t endA = static_cast<uint64_t>(rvaA) + static_cast<uint64_t>(virtualSizeA);
-    const uint64_t endB = static_cast<uint64_t>(rvaB) + static_cast<uint64_t>(virtualSizeB);
-    return static_cast<uint64_t>(rvaA) < endB && static_cast<uint64_t>(rvaB) < endA;
+    uint64_t rvaA,
+    uint64_t virtualSizeA,
+    uint64_t rvaB,
+    uint64_t virtualSizeB) noexcept {
+    const bool aBeforeEndB = (rvaA < rvaB) || ((rvaA - rvaB) < virtualSizeB);
+    const bool bBeforeEndA = (rvaB < rvaA) || ((rvaB - rvaA) < virtualSizeA);
+    return aBeforeEndB && bBeforeEndA;
 }
 
 // 无 UB 的有符号 64 位安全加法。
