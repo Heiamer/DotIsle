@@ -408,8 +408,8 @@ void testToolActivitySemanticDescribeAndHttpHook() {
 }
 
 void testHttpHookSlotConcurrencyAndTimeouts() {
-    CHECK(hooks::kMaxHttpReadTotalMs == 10000LL, "HTTP hook total read timeout must be 10s");
-    CHECK(hooks::kMaxApprovalTimeoutSec == 600LL, "HTTP hook approval timeout cap must be 600s");
+    static_assert(hooks::kMaxHttpReadTotalMs == 10000LL, "HTTP hook total read timeout must be 10s");
+    static_assert(hooks::kMaxApprovalTimeoutSec == 600LL, "HTTP hook approval timeout cap must be 600s");
 
     std::atomic<int> shutdownAfterCloseErrors{0};
     std::atomic<int> totalCloses{0};

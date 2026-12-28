@@ -234,6 +234,7 @@ void testPersistedTokenAndCurlConfig() {
     // 校验 curl 配置文件内容
     std::ifstream in(curlCfg, std::ios::binary);
     std::string cfgBody((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
     check(cfgBody.find("Authorization: Bearer " + tok1) != std::string::npos,
           "curl auth config must contain Bearer token");
 
