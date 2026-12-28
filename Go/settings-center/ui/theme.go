@@ -157,7 +157,8 @@ func BuildPaletteWithPreferences(p *prefs.Preferences, settings map[string]any, 
 	if enabled, ok := settings["Animation"].(bool); ok {
 		reduced = !enabled
 	}
-	reduced = reduced || sys.ReduceMotion
+	explicitReduce, _ := settings["ReduceMotionEnabled"].(bool)
+	reduced = reduced || explicitReduce || sys.ReduceMotion
 	return Palette{Scheme: s, Dark: dark, HighContrast: high, DynamicColor: dynamic, ReducedMotion: reduced, BackgroundProminent: s}
 }
 

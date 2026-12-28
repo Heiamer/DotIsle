@@ -50,7 +50,7 @@ func TestUIFixOverviewVisibility(t *testing.T) {
 	if !a.guideCollapsed60 {
 		t.Fatal("展开新手引导卡未生效")
 	}
-	clickUIFix(t, tester, "收起")
+	clickUIFix(t, tester, "收起指南")
 	if a.guideCollapsed60 {
 		t.Fatal("收起新手引导卡未生效")
 	}
@@ -76,11 +76,11 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	x, y := from.X+from.W/2, from.Y+from.H/2
 	tester.Press(ui.Point{X: x, Y: y}, 0)
 	for i := 1; i <= 10; i++ {
-		tester.MoveTo(ui.Point{X: x, Y: y + float32(i)*14})
+		tester.MoveTo(ui.Point{X: x, Y: y + float32(i)*11})
 	}
 	tester.Frame()
 	recordUIFixFrame(t, "03-module-drag-target", tester)
-	tester.Release(ui.Point{X: x, Y: y + 140})
+	tester.Release(ui.Point{X: x, Y: y + 110})
 	tester.Frame()
 	if a.islandDraft.order[2] != "music" || a.islandDraft.order[0] != "devices" {
 		t.Fatal(a.islandDraft.order)

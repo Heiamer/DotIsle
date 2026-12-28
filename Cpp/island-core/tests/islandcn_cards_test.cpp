@@ -67,7 +67,7 @@ int main() {
             verifyPreviewPng(renderer, makeFrame(act, true), "timer completed expanded");
 
             // 命中区一致性检查
-            auto btns = ActivityLayout::timerButtons(ActivityLayout::width, ActivityLayout::height);
+            auto btns = ActivityLayout::timerButtons(ActivityLayout::height);
             expect(ActivityLayout::hit(*act, ActivityLayout::width, ActivityLayout::height,
                 btns[0].second.left + 8.f, btns[0].second.top + 8.f) == Control::primary, "timer primary hit");
             expect(ActivityLayout::hit(*act, ActivityLayout::width, ActivityLayout::height,
@@ -163,14 +163,14 @@ int main() {
             quota->card = Card::quota;
             quota->title = L"AI 剩余额度";
             quota->quotaRows = {
-                {L"antigravity", L"Antigravity", L"正常", L"剩余 67%", 67.f, 82.f, 67.f},
-                {L"claude", L"Claude Code", L"正常", L"剩余 54%", 54.f, 70.f, 54.f},
+                {L"antigravity", L"Antigravity", L"", L"正常", L"剩余 67%", 67.f, 82.f, 67.f, {}},
+                {L"claude", L"Claude Code", L"", L"正常", L"剩余 54%", 54.f, 70.f, 54.f, {}},
             };
             verifyPreviewPng(renderer, makeFrame(quota, false), "quota 2-row compact");
             verifyPreviewPng(renderer, makeFrame(quota, true), "quota 2-row expanded");
 
-            quota->quotaRows.push_back({L"codex", L"Codex CLI", L"正常", L"剩余 90%", 90.f, 95.f, 90.f});
-            quota->quotaRows.push_back({L"cursor", L"Cursor", L"正常", L"剩余 40%", 40.f, 60.f, 40.f});
+            quota->quotaRows.push_back({L"codex", L"Codex CLI", L"", L"正常", L"剩余 90%", 90.f, 95.f, 90.f, {}});
+            quota->quotaRows.push_back({L"cursor", L"Cursor", L"", L"正常", L"剩余 40%", 40.f, 60.f, 40.f, {}});
             verifyPreviewPng(renderer, makeFrame(quota, true), "quota 4-row expanded");
         }
 

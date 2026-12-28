@@ -26,12 +26,14 @@ import (
 	"golang.org/x/net/html"
 )
 
-const bodyLimit = 48 * 1024
+const bodyLimit = 96 * 1024
 
 type Account struct{ Address, Server, Secret string }
 type Message struct {
 	UID           uint32
 	Subject, From string
+	FromAddr      string // 纯发件人邮箱地址，便于一键回复自动填入收件人
+	MessageID     string // RFC 5322 Message-ID，回复时写入 In-Reply-To
 	Date          time.Time
 	Unread        bool
 	Flagged       bool
@@ -58,6 +60,12 @@ func Validate(account Account) (Account, error) {
 			account.Server = "imap.163.com"
 		case "126.com":
 			account.Server = "imap.126.com"
+		case "yeah.net":
+			account.Server = "imap.yeah.net"
+		case "139.com":
+			account.Server = "imap.139.com"
+		case "189.cn":
+			account.Server = "imap.189.cn"
 		case "gmail.com":
 			account.Server = "imap.gmail.com"
 		case "outlook.com", "hotmail.com", "live.com", "msn.com":
@@ -212,8 +220,8 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 		return out, nil
 	}
 	start := uint32(1)
-	if data.NumMessages > 12 {
-		start = data.NumMessages - 11
+	if data.NumMessages > 30 {
+		start = data.NumMessages - 29
 	}
 	var ids imap.SeqSet
 	ids.AddRange(start, data.NumMessages)
@@ -226,8 +234,10 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 			continue
 		}
 		name := "未知发件人"
+		fromAddr := ""
 		if from := row.Envelope.From; len(from) > 0 {
-			name = from[0].Addr()
+			fromAddr = strings.TrimSpace(from[0].Addr())
+			name = fromAddr
 			if from[0].Name != "" {
 				name = from[0].Name + " <" + name + ">"
 			}
@@ -245,12 +255,14 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 			out.UnreadCount++
 		}
 		out.Messages = append(out.Messages, Message{
-			UID:     uint32(row.UID),
-			Subject: clean(row.Envelope.Subject, 180),
-			From:    clean(name, 180),
-			Date:    row.InternalDate,
-			Unread:  unread,
-			Flagged: flagged,
+			UID:       uint32(row.UID),
+			Subject:   clean(row.Envelope.Subject, 180),
+			From:      clean(name, 180),
+			FromAddr:  fromAddr,
+			MessageID: clean(row.Envelope.MessageID, 180),
+			Date:      row.InternalDate,
+			Unread:    unread,
+			Flagged:   flagged,
 		})
 	}
 	slices.SortFunc(out.Messages, func(a, b Message) int { return cmp.Compare(b.UID, a.UID) })
@@ -265,6 +277,33 @@ func SetSeen(ctx context.Context, account Account, validity, uid uint32, seen bo
 // SetFlagged 仅在用户主动点击「星标 / 取消星标」时显式更新单封邮件的 \Flagged 标志。
 func SetFlagged(ctx context.Context, account Account, validity, uid uint32, flagged bool) error {
 	return storeFlag(ctx, account, validity, uid, imap.FlagFlagged, flagged)
+}
+
+// Delete 删除指定 UID 的邮件（标记 \Deleted 并执行 EXPUNGE），仅在用户主动确认删除后调用。
+func Delete(ctx context.Context, account Account, validity, uid uint32) error {
+	if validity == 0 || uid == 0 {
+		return errors.New("请刷新收件箱后重试")
+	}
+	c, closeFn, err := connect(ctx, account)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	data, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: false}).Wait()
+	if err != nil || data.UIDValidity != validity {
+		return errors.New("收件箱已变化，请刷新")
+	}
+	if err := c.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{
+		Op:     imap.StoreFlagsAdd,
+		Silent: true,
+		Flags:  []imap.Flag{imap.FlagDeleted},
+	}, nil).Close(); err != nil {
+		return errors.New("标记删除邮件失败")
+	}
+	if err := c.Expunge().Close(); err != nil {
+		return errors.New("彻底清理已删邮件失败")
+	}
+	return nil
 }
 
 func storeFlag(ctx context.Context, account Account, validity, uid uint32, flag imap.Flag, add bool) error {
@@ -314,6 +353,12 @@ func WebmailURL(address string) string {
 		return "https://mail.163.com/"
 	case "126.com":
 		return "https://mail.126.com/"
+	case "yeah.net":
+		return "https://mail.yeah.net/"
+	case "139.com":
+		return "https://mail.10086.cn/"
+	case "189.cn":
+		return "https://webmail30.189.cn/"
 	case "gmail.com":
 		return "https://mail.google.com/"
 	case "outlook.com", "hotmail.com", "live.com", "msn.com":
@@ -425,12 +470,38 @@ func preview(raw []byte) string {
 				if htmlFallback == "" {
 					htmlFallback = plainHTML(raw)
 				}
-			} else if s := clean(strings.ToValidUTF8(string(raw), "�"), 1600); s != "" {
+			} else if s := cleanBody(strings.ToValidUTF8(string(raw), "\uFFFD"), 6000); s != "" {
 				return s
 			}
 		}
 	}
-	return clean(htmlFallback, 1600)
+	return cleanBody(htmlFallback, 6000)
+}
+
+func cleanBody(s string, max int) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	rawLines := strings.Split(s, "\n")
+	lines := make([]string, 0, len(rawLines))
+	blankRun := 0
+	for _, ln := range rawLines {
+		trimmed := clean(ln, 500)
+		if trimmed == "" {
+			if len(lines) > 0 && blankRun == 0 {
+				lines = append(lines, "")
+			}
+			blankRun++
+			continue
+		}
+		blankRun = 0
+		lines = append(lines, trimmed)
+	}
+	joined := strings.TrimSpace(strings.Join(lines, "\n"))
+	runes := []rune(joined)
+	if len(runes) > max {
+		joined = string(runes[:max]) + "…"
+	}
+	return joined
 }
 
 func plainHTML(raw []byte) string {
@@ -445,10 +516,18 @@ func plainHTML(raw []byte) string {
 			if hidden == 0 {
 				fmt.Fprintf(&out, "%s ", tokens.Text())
 			}
+		case html.SelfClosingTagToken:
+			tag, _ := tokens.TagName()
+			if string(tag) == "br" && hidden == 0 {
+				out.WriteByte('\n')
+			}
 		case html.StartTagToken:
 			tag, _ := tokens.TagName()
-			if string(tag) == "script" || string(tag) == "style" || string(tag) == "head" {
+			ts := string(tag)
+			if ts == "script" || ts == "style" || ts == "head" {
 				hidden++
+			} else if hidden == 0 && (ts == "br" || ts == "p" || ts == "div" || ts == "li" || ts == "tr" || ts == "h1" || ts == "h2" || ts == "h3") {
+				out.WriteByte('\n')
 			}
 		case html.EndTagToken:
 			tag, _ := tokens.TagName()

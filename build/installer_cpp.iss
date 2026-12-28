@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "5.6.4"
+  #define AppVersion "6.0.0"
 #endif
 #ifndef AppId
   #define AppId "DotIsle"
@@ -81,8 +81,15 @@ Filename: "{app}\LyricIsland.exe"; Description: "{cm:LaunchApp}"; Flags: nowait 
 
 [UninstallDelete]
 Type: files; Name: "{app}\Installed.json"
+Type: files; Name: "{app}\Portable.json"
+Type: filesandordirs; Name: "{app}\Logs"
+Type: filesandordirs; Name: "{app}\Cache"
+Type: filesandordirs; Name: "{app}\Modules"
 
 [Code]
+var
+  ShouldPurgeUserData: Boolean;
+
 function HasUninstallSwitch(const SwitchName: String): Boolean;
 var
   I: Integer;
@@ -98,56 +105,149 @@ begin
   end;
 end;
 
-procedure RemoveAutoStartEntries();
+procedure KillDotIsleProcesses();
+var
+  ResultCode: Integer;
+  TaskKillExe: String;
+begin
+  TaskKillExe := ExpandConstant('{sys}\taskkill.exe');
+  // Use /F /T to terminate the full process tree (including hidden center, --desktop-host, --lyrics-worker) to avoid file locks.
+  Exec(TaskKillExe, '/F /T /IM LyricIsland.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(TaskKillExe, '/F /T /IM LyricIsland.Center.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(TaskKillExe, '/F /T /IM DotIsle.Updater.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(TaskKillExe, '/F /T /IM LyricIsland.Updater.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(TaskKillExe, '/F /T /IM LyricIsland.Settings.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(TaskKillExe, '/F /T /IM lyric-island-settings.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(350);
+end;
+
+procedure CleanupTempArtifacts();
+var
+  TempDir: String;
+  FindRec: TFindRec;
+  FullPath: String;
+begin
+  TempDir := ExpandConstant('{localappdata}\Temp');
+  if FindFirst(TempDir + '\dotisle-*', FindRec) then
+  begin
+    try
+      repeat
+        FullPath := TempDir + '\' + FindRec.Name;
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          DelTree(FullPath, True, True, True)
+        else
+          DeleteFile(FullPath);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  if FindFirst(TempDir + '\DotIsle*', FindRec) then
+  begin
+    try
+      repeat
+        FullPath := TempDir + '\' + FindRec.Name;
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          DelTree(FullPath, True, True, True)
+        else
+          DeleteFile(FullPath);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure CleanupAutoStartAndRegistry(PurgeAppKeys: Boolean);
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 begin
+  // Always clean up startup entries to prevent stale autostart items after uninstall.
   RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'DotIsle');
   RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'LyricIsland');
+  RegDeleteValue(HKEY_CURRENT_USER, RunKey, Chr($70B9) + Chr($5C7F));
+  if PurgeAppKeys then
+  begin
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\DotIsle');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\LyricIsland');
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  // Terminate running DotIsle processes before upgrade installation to avoid locked DLLs.
+  KillDotIsleProcesses();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  DataDir: String;
+begin
+  // Terminate all related processes at uninstall start so files and data dirs are unlocked.
+  KillDotIsleProcesses();
+  DataDir := ExpandConstant('{userappdata}\DotIsle');
+  if HasUninstallSwitch('/KEEPDATA') then
+  begin
+    ShouldPurgeUserData := False;
+  end
+  else if HasUninstallSwitch('/PURGEDATA') or HasUninstallSwitch('/REMOVEDATA') then
+  begin
+    ShouldPurgeUserData := True;
+  end
+  else if UninstallSilent then
+  begin
+    // Silent uninstall preserves user data by default unless /PURGEDATA or /REMOVEDATA is explicitly specified.
+    ShouldPurgeUserData := False;
+  end
+  else
+  begin
+    ShouldPurgeUserData :=
+      SuppressibleMsgBox(
+        FmtMessage(CustomMessage('UninstallRemoveDataPrompt'), [DataDir]),
+        mbConfirmation,
+        MB_YESNO or MB_DEFBUTTON2,
+        IDNO
+      ) = IDYES;
+  end;
+  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
+  AppDir: String;
   DataDir: String;
-  ShouldPurgeData: Boolean;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    RemoveAutoStartEntries();
+    // Second-chance process termination in case a process was restarted during confirmation.
+    KillDotIsleProcesses();
+    CleanupAutoStartAndRegistry(ShouldPurgeUserData);
+    CleanupTempArtifacts();
   end
   else if CurUninstallStep = usPostUninstall then
   begin
+    AppDir := ExpandConstant('{app}');
     DataDir := ExpandConstant('{userappdata}\DotIsle');
-    if not DirExists(DataDir) then
-      Exit;
-
-    if HasUninstallSwitch('/KEEPDATA') then
+    if ShouldPurgeUserData then
     begin
-      ShouldPurgeData := False;
-    end
-    else if HasUninstallSwitch('/PURGEDATA') or HasUninstallSwitch('/REMOVEDATA') then
-    begin
-      ShouldPurgeData := True;
-    end
-    else if UninstallSilent then
-    begin
-      // Silent uninstall preserves user data by default unless /PURGEDATA or /REMOVEDATA is explicitly specified.
-      ShouldPurgeData := False;
+      // Thoroughly clean user data, legacy data, caches, and remaining install directory artifacts.
+      DelTree(DataDir, True, True, True);
+      DelTree(ExpandConstant('{localappdata}\DotIsle'), True, True, True);
+      DelTree(ExpandConstant('{userappdata}\LyricIsland'), True, True, True);
+      DelTree(ExpandConstant('{localappdata}\LyricIsland'), True, True, True);
+      DelTree(AppDir + '\Data', True, True, True);
+      DelTree(AppDir + '\Logs', True, True, True);
+      DelTree(AppDir + '\Cache', True, True, True);
+      DelTree(AppDir + '\Modules', True, True, True);
+      DeleteFile(AppDir + '\Installed.json');
+      DeleteFile(AppDir + '\Portable.json');
+      DelTree(AppDir, True, True, True);
     end
     else
     begin
-      ShouldPurgeData :=
-        SuppressibleMsgBox(
-          FmtMessage(CustomMessage('UninstallRemoveDataPrompt'), [DataDir]),
-          mbConfirmation,
-          MB_YESNO or MB_DEFBUTTON2,
-          IDNO
-        ) = IDYES;
-    end;
-
-    if ShouldPurgeData then
-    begin
-      DelTree(DataDir, True, True, True);
+      // Even when preserving user data, attempt to remove the empty install directory.
+      RemoveDir(AppDir);
     end;
   end;
 end;

@@ -305,7 +305,7 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 	iy := y + 18
 	heading60("屏幕小条", ix, iy, 15, t.text, innerW-120)
 	Button60(t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
-		a.openSettings(130)
+		a.openSettingsSearchMatch(130)
 	})
 	iy += 24
 	label60("把一排常用信息放在屏幕上，随时都能看到。", ix, iy, 12, t.secondary, 400, innerW)

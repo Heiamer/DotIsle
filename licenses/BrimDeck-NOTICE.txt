@@ -1,71 +1,21 @@
 BrimDeck — upstream repository: https://github.com/MoFeng2223/BrimDeck
-Upstream revision: d3215210e2f337c93784e862bea9830754030819
+Upstream baseline revision: d3215210e2f337c93784e862bea9830754030819
 Upstream license: Apache License, Version 2.0 (BrimDeck-Apache-2.0.txt).
 
-DotIsle changes in Rust/crates/lyric-native/src/:
-- ai_quota.rs: Codex parsing and Claude cache/profile discovery adapted from
-  src/BrimDeck.Core/{LogReader,ClaudeUsageHistory,DataLocations}.cs.
-- ai_quota_sources.rs: quota source catalog and read-only adapters adapted from
-  src/BrimDeck.Core/{ProviderCatalog,ProviderScripts,DshUsage,UsageService}.cs.
-- ai_quota_account.rs: native account/key flows, window and balance parsing,
-  and supported local auth-file readers adapted from src/BrimDeck.Core/
-  {ScriptProvider,CommandCodeUsage,OpenCodeUsage,KimiUsage,MiMoUsage}.cs.
-- ai_quota_antigravity.rs, lyric-backend/src/http.rs: local daemon discovery and
-  read-only quota RPC/summary parsing adapted from src/BrimDeck.Core/
-  {AntigravityUsage,LogReader,UsageService}.cs and
-  src/BrimDeck/Native/DesktopSources.cs. The Rust adaptation restricts transport
-  to an OS-verified loopback listener and does not run the CLI or store its token.
-- ai_quota_zcode.rs: ZCode authenticated credential decoding and quota parsing
-  adapted from src/BrimDeck.Core/{ZCodeUsage,UsageService}.cs.
-- ai_quota_desktop.rs: local Kimi, CodeAgent and Grok Bot adapters adapted from
-  KimiUsage, CodeAgentUsage, GrokBotUsage, UsageService, GrokBotDesktopReader
-  and ChromiumSecrets. Cursor uses DesktopSources, LogReader, UsageService
-  and ChromiumSecrets as references.
-- ai_quota_desktop_credits.rs: desktop credits adapted from QoderUsage.cs,
-  QwenWorkUsage.cs and TraeUsage.cs.
-- ai_quota_browser.rs: read-only WorkBuddy, Qianwen, Doubao, Dola and MiMo
-  readers adapted from WorkBuddyUsage.cs, QianwenUsage.cs, DoubaoQuotaUsage.cs
-  and MiMoUsage.cs.
-- ai_quota_ark.rs: quota and balance API modeling from VolcengineArkUsage.cs.
-- ai_quota_custom.rs: a restricted Windows host for the fetchUsage(ctx)
-  contract described by ScriptProvider.cs, not the upstream engine.
+DotIsle 6.0 native C++23 / Go adaptations:
+- Cpp/island-core/src/ai_quota*.cpp & ai_session*.cpp:
+  Multi-provider AI quota source catalog, Codex / Claude / Cursor / Antigravity
+  local session & usage readers, and Agent status/approval island interaction
+  patterns re-implemented in native C++23 with Windows DPAPI credential binding,
+  strict HTTPS / loopback verification, bounded file tailing, and SSRF guards.
+- Cpp/island-core/src/media.cpp:
+  Browser SMTC artist/album normalization, short track-swap debounce, and local
+  player session handling adapted in native C++23 without patching players or
+  shipping any .NET runtime.
+- Go/settings-center/ui/quota_*.go & mailbox/:
+  Explicit provider sign-in helpers, isolated cookie login flows, and mail body
+  snippet island notifications adapted to DotIsle's native Go/MyGo architecture.
 
-DotIsle changes in Go/settings-center/ui/:
-- quota_browser_login.go: explicit provider sign-in flows adapted from
-  WorkBuddyUsage.cs and QianwenUsage.cs.
-- quota_cookie_login.go: isolated sign-in flows based on the MiMo and Doubao
-  account connectors; no existing everyday browser profile is read.
-
-Modified: translated to Rust; bounded input and expiration checks; added DPAPI
-configuration, strict host selection without credential-bearing redirects,
-remaining quota notifications and native Go control center cards. No upstream
-executables or .NET runtime are distributed. This file is
-DotIsle's attribution and change notice; no upstream NOTICE file was present at
-the pinned revision.
-
-Now Playing adaptation (the same pinned revision):
-- src/BrimDeck.Core/MediaRouting.cs: SessionArtistAlbum and SameSong / SameArtists.
-- src/BrimDeck.Core/MediaSwapGuard.cs: short same-session metadata handover rule.
-- src/BrimDeck/Native/MediaSessions.cs: preserve the prior displayed track while
-  a transient media swap is held.
-Translated into Rust in Rust/crates/dotisle-music/src/brimdeck_smtc.rs and
-integrated in media.rs. The handover is scoped to browser SMTC sessions and
-uses a monotonic clock. No BrimDeck program or .NET runtime is included.
-
-QQ Music local media adaptation (the same pinned revision):
-- src/BrimDeck/Native/QqMediaConnection.cs: local media subscription, message
-  framing, playback state, progress, current lyric events and track ID extraction.
-Translated into Rust in Rust/crates/dotisle-music/src/qq_capture.rs. This port
-only subscribes to media data, bounds frame sizes, checks the server process,
-falls back to the system media session and uses validated IDs for lyric lookup.
-No player commands or .NET runtime are included by this adaptation.
-
-Additional player support (the same pinned revision):
-- src/BrimDeck.Core/MediaRouting.cs: whole-second Apple Music position interval.
-- src/BrimDeck/Native/MediaSessions.cs: validate the SMTC timeline, including
-  position within its reported start/end and track-relative conversion.
-- src/BrimDeck.Core/{AppleMusicLyrics,KugouLocalLyrics}.cs: player-owned TTML/KRC
-  cache selection. Translated and adapted in Rust/crates/dotisle-lyrics/src/player_cache.rs,
-  with bounded local reads and conservative ambiguity checks. Uses the existing
-  DotIsle parsers and codecs. No player patch, injected script, debugger setup,
-  or extra program is included by these player-cache adapters.
+No BrimDeck executables or .NET runtime are distributed. This file serves as
+DotIsle's attribution and modification notice under Apache License 2.0; all
+other original DotIsle source code remains licensed under the MIT License.

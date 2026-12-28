@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -17,6 +18,8 @@ namespace island::photo_cache {
 inline constexpr std::uint64_t kDefaultValidationTtlMs = 10'000ULL;
 inline constexpr std::size_t kDefaultBitmapCacheEntries = 8u;
 inline constexpr std::size_t kDefaultLastGoodEntries = 16u;
+inline constexpr std::size_t kPhotoCacheBytes = 32u * 1024u * 1024u;
+using PhotoFrame = std::shared_ptr<const async_cache::DecodedPhotoFrame>;
 
 /// 渲染线程零磁盘 stat 的后台相册源文件校验调度器（10s TTL + in-flight 去重）。
 /// - 渲染线程仅做 O(1) 内存时间戳查询，绝不调用 std::filesystem::exists/file_size/last_write_time；
@@ -99,24 +102,19 @@ private:
 /// 供实况渲染路径无阻塞沿用上一帧，避免同步等待 800ms 或闪烁回退为“相册待配置”。
 class PhotoLastGoodFrameCache {
 public:
-    explicit PhotoLastGoodFrameCache(std::size_t maxFolders = kDefaultLastGoodEntries) noexcept
-        : maxFolders_(maxFolders == 0 ? 1u : maxFolders) {}
+    explicit PhotoLastGoodFrameCache(std::size_t maxFolders = kDefaultLastGoodEntries,
+                                     std::size_t maxBytes = kPhotoCacheBytes) noexcept
+        : frames_(maxFolders, maxBytes) {}
 
-    void put(const std::wstring& folder, island::async_cache::DecodedPhotoFrame frame) {
-        if (folder.empty() || !frame.valid()) return;
+    void put(const std::wstring& folder, const PhotoFrame& frame) {
+        if (folder.empty() || !frame || !frame->valid()) return;
         std::lock_guard lk(mu_);
-        if (frames_.size() >= maxFolders_ && frames_.find(folder) == frames_.end()) {
-            frames_.clear();
-        }
-        frames_[folder] = std::move(frame);
+        frames_.put(folder, frame, frame->byteSize());
     }
 
-    std::optional<island::async_cache::DecodedPhotoFrame> get(const std::wstring& folder) const {
-        if (folder.empty()) return std::nullopt;
+    PhotoFrame get(const std::wstring& folder) {
         std::lock_guard lk(mu_);
-        auto it = frames_.find(folder);
-        if (it == frames_.end() || !it->second.valid()) return std::nullopt;
-        return it->second;
+        return frames_.get(folder).value_or(nullptr);
     }
 
     void erase(const std::wstring& folder) {
@@ -131,9 +129,8 @@ public:
     }
 
 private:
-    std::size_t maxFolders_;
-    mutable std::mutex mu_;
-    std::unordered_map<std::wstring, island::async_cache::DecodedPhotoFrame> frames_;
+    std::mutex mu_;
+    async_cache::BoundedLruCache<std::wstring, PhotoFrame> frames_;
 };
 
 /// D2D 位图缓存键：按 (sourcePath, sourceSize, sourceMtime, deviceEpoch) 唯一标识上传后的 GPU 位图。

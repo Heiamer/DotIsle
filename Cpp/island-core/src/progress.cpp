@@ -53,14 +53,19 @@ static void makeThumb(ID2D1GeometrySink* sink,std::wstring_view thumb) {
 
 void ProgressPainter::prepare(ID2D1DeviceContext* context,const ProgressStyle& style,unsigned color) {
     if (!brush) check(context->CreateSolidColorBrush(ColorF(color),&brush));
-    if (style.bar==L"Gradient" && tint!=color) {
-        ColorF base(color);
-        D2D1_GRADIENT_STOP stops[]{ {0,ColorF(base.r*0.7f,base.g*0.7f,base.b*0.7f)}, {0.5f,base},
-            {1,ColorF(0.45f+base.r*0.55f,0.45f+base.g*0.55f,0.45f+base.b*0.55f)} };
+    const unsigned effectiveColor = color ? color : 0x7dd3fcu;
+    if (style.bar==L"Gradient" && (!gradient || tint!=effectiveColor)) {
+        ColorF base(effectiveColor);
+        // 莫奈强调色 -> 柔和提亮 -> 末端高光白，适配 6.0 暗黑烟熏毛玻璃与新双栏布局
+        D2D1_GRADIENT_STOP stops[]{
+            {0.00f, ColorF(0.25f + base.r*0.65f, 0.25f + base.g*0.65f, 0.25f + base.b*0.65f)},
+            {0.62f, ColorF(0.42f + base.r*0.58f, 0.42f + base.g*0.58f, 0.42f + base.b*0.58f)},
+            {1.00f, ColorF(0.92f + base.r*0.08f, 0.92f + base.g*0.08f, 0.92f + base.b*0.08f)}
+        };
         ComPtr<ID2D1GradientStopCollection> collection;
         check(context->CreateGradientStopCollection(stops,3,&collection));
         check(context->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(),Point2F(1,0)),collection.Get(),gradient.ReleaseAndGetAddressOf()));
-        tint = color;
+        tint = effectiveColor;
     }
     if (style.enabled && cached!=style.thumb) {
         ComPtr<ID2D1Factory> factory;
@@ -76,77 +81,103 @@ void ProgressPainter::prepare(ID2D1DeviceContext* context,const ProgressStyle& s
 
 void ProgressPainter::draw(ID2D1DeviceContext* context,const ProgressStyle& style,float start,float center,float length,float fraction,
         float opacity,float phase,float spin,bool playing,const ProgressPreview* preview) {
+    if (length <= 4.f) return;
     const auto& bar = style.bar;
-    float unit = preview ? 1.f : 0.62f;
-    auto foreground = ColorF(preview ? preview->ink : 0xffffff);
-    auto background = preview ? ColorF(preview->rail) : ColorF(0xffffff,0.16f);
-    float end = start+length*std::clamp(fraction,0.f,1.f);
+    const float unit = preview ? 1.f : 0.72f;
+    const auto foreground = ColorF(preview ? preview->ink : 0xffffffu);
+    const auto background = preview ? ColorF(preview->rail) : ColorF(0xffffffu, 0.16f);
+    const float clamped = std::clamp(fraction, 0.f, 1.f);
+    const float end = start + length * clamped;
     auto fill = [&](float left,float width,float height,float radius,ID2D1Brush* paint) {
-        context->FillRoundedRectangle(RoundedRect(RectF(left,center-height/2,left+width,center+height/2),radius,radius),paint);
+        if (width <= 0.2f || height <= 0.2f) return;
+        const float r = std::min(radius, std::min(width, height) * 0.5f);
+        context->FillRoundedRectangle(RoundedRect(RectF(left,center-height*0.5f,left+width,center+height*0.5f),r,r),paint);
     };
     brush->SetOpacity(opacity);
     if (preview && style.glow && end>start) {
-        for (int index=1; index<=5; ++index) {
-            brush->SetColor(ColorF(preview->ink,0.032f));
-            fill(start-index,end-start+2*index,8.f+index*2,4.f+index,brush.Get());
+        for (int index=1; index<=4; ++index) {
+            brush->SetColor(ColorF(preview->ink,0.030f));
+            fill(start-index,end-start+2*index,6.f+index*2.f,3.f+index,brush.Get());
         }
     }
     if (bar==L"Dots" || bar==L"Segmented") {
-        bool dots = bar==L"Dots";
-        float width = (dots ? 9.f : 3.5f)*unit;
-        for (float left=start; left+width<=start+length+0.01f; left+=(dots ? 24.f : 22.f)*unit) {
-            brush->SetColor(left+width/2<=end ? foreground : background);
-            fill(left,width,dots ? width : 12*unit,width/2,brush.Get());
+        // 按实际轨道宽度自适应均分刻度/星点，彻底适配窄双栏与宽单栏布局，首尾严格对齐
+        const bool dots = (bar==L"Dots");
+        const float elemW = (dots ? 4.4f : 2.6f) * unit;
+        const float elemH = (dots ? 4.4f : 9.5f) * unit;
+        const float targetStep = (dots ? 10.5f : 7.8f) * unit;
+        const int count = std::clamp(static_cast<int>(std::lround(length / std::max(4.f, targetStep))), 8, dots ? 28 : 38);
+        const float step = (count > 1) ? ((length - elemW) / static_cast<float>(count - 1)) : 0.f;
+        for (int i = 0; i < count; ++i) {
+            const float left = start + step * static_cast<float>(i);
+            const bool active = (left + elemW * 0.5f) <= end + 0.5f;
+            brush->SetColor(active ? foreground : background);
+            brush->SetOpacity((active ? 0.94f : 0.22f) * opacity);
+            fill(left, elemW, elemH, elemW * 0.5f, brush.Get());
         }
+        brush->SetOpacity(opacity);
     } else {
-        float height = unit*(bar==L"Thin" ? 1.6f : bar==L"Wavy" ? 2.f : bar==L"Thick" ? 12.f : 8.f);
-        float radius = bar==L"Normal" ? 2*unit : height/2;
+        // 统一精致胶囊高度比例（Thin=2.0 / Wavy=2.4 / Normal&Rounded&Gradient=4.4 / Thick=6.2），杜绝粗糙硬方角
+        const float height = unit * (bar==L"Thin" ? 2.4f : bar==L"Wavy" ? 2.6f : bar==L"Thick" ? 7.8f : 5.4f);
+        const float radius = height * 0.5f;
         brush->SetColor(background);
         fill(start,length,height,radius,brush.Get());
         brush->SetColor(foreground);
         if (bar==L"Wavy") {
-            auto previous = Point2F(start,center);
-            int segments = static_cast<int>(std::ceil((end-start)/1.5f));
-            for (int index=1; index<=segments; ++index) {
-                float pos = start+(end-start)*index/segments;
-                float amount = std::clamp(std::min(pos-start,end-pos)/(10*unit),0.f,1.f);
-                auto point = Point2F(pos,center+(playing ? amount*2.5f*unit*std::sin((pos-start)*turn/(26*unit)-phase) : 0.f));
-                context->DrawLine(previous,point,brush.Get(),4*unit);
-                context->FillEllipse(Ellipse(point,2*unit,2*unit),brush.Get());
-                previous = point;
+            if (end > start + 1.f) {
+                const float strokeW = 2.8f * unit;
+                const float amp = playing ? 2.3f * unit : 0.f;
+                auto previous = Point2F(start,center);
+                const int segments = std::max(8, static_cast<int>(std::ceil((end-start)/1.8f)));
+                for (int index=1; index<=segments; ++index) {
+                    const float pos = start+(end-start)*static_cast<float>(index)/static_cast<float>(segments);
+                    const float env = std::clamp(std::min(pos-start,end-pos)/(10.f*unit),0.f,1.f);
+                    const auto point = Point2F(pos,center + env * amp * std::sin((pos-start)*turn/(22.f*unit)-phase));
+                    context->DrawLine(previous,point,brush.Get(),strokeW);
+                    previous = point;
+                }
+                context->FillEllipse(Ellipse(Point2F(start, center), strokeW * 0.5f, strokeW * 0.5f), brush.Get());
+                context->FillEllipse(Ellipse(previous, strokeW * 0.5f, strokeW * 0.5f), brush.Get());
             }
         } else if (end>start+0.5f) {
-            if (bar==L"Gradient") {
+            if (bar==L"Gradient" && gradient) {
                 gradient->SetOpacity(opacity);
                 gradient->SetStartPoint(Point2F(start,center));
                 gradient->SetEndPoint(Point2F(end,center));
                 fill(start,end-start,height,radius,gradient.Get());
-            } else fill(start,end-start,bar==L"Thin" ? 3*unit : height,radius,brush.Get());
-        }
-        if (fraction<0.985f) {
-            brush->SetOpacity(0.54f*opacity);
-            context->FillEllipse(Ellipse(Point2F(start+length-2.5f*unit,center),2*unit,2*unit),brush.Get());
+            } else {
+                const float fgH = (bar==L"Thin") ? (3.2f * unit) : height;
+                fill(start,end-start,fgH,fgH*0.5f,brush.Get());
+            }
         }
     }
     if (!style.enabled) return;
-    brush->SetOpacity(opacity);
-    brush->SetColor(foreground);
     Matrix3x2F previous;
     context->GetTransform(&previous);
-    float size = preview ? 7.f : 6.f;
-    context->SetTransform(Matrix3x2F::Scale(size,size)*Matrix3x2F::Rotation(style.spin ? spin : 0)*Matrix3x2F::Translation(end,center)*previous);
+    const float size = preview ? 6.2f : 5.0f;
+    // 柔暗轮廓微托底，确保浅色/深色磨砂玻璃上滑块同样清晰锐利
+    context->SetTransform(Matrix3x2F::Scale(size + 1.1f, size + 1.1f)*Matrix3x2F::Rotation(style.spin ? spin : 0)*Matrix3x2F::Translation(end,center)*previous);
+    brush->SetColor(ColorF(0x050608u));
+    brush->SetOpacity(0.32f * opacity);
     const auto& thumb = style.thumb;
-    auto dot = [&](D2D1_POINT_2F point,float radius){context->FillEllipse(Ellipse(point,radius,radius),brush.Get());};
-    if (thumb==L"Default" || thumb==L"Circle") dot(Point2F(),thumb==L"Circle" ? 0.82f : 1.f);
-    else if (thumb==L"Pill") context->FillRoundedRectangle(RoundedRect(RectF(-0.24f,-1,0.24f,1),0.24f,0.24f),brush.Get());
-    else if (thumb==L"Square") context->FillRoundedRectangle(RoundedRect(RectF(-0.8f,-0.8f,0.8f,0.8f),0.4f,0.4f),brush.Get());
-    else if (thumb==L"Puffy" || thumb==L"Flower" || thumb==L"Clover" || thumb==L"Clover8") {
-        int count = thumb==L"Flower" || thumb==L"Clover8" ? 8 : 4;
-        float ring = thumb==L"Puffy" ? 0.33f : thumb==L"Clover" ? 0.42f : thumb==L"Flower" ? 0.5f : 0.52f;
-        float radius = thumb==L"Puffy" ? 0.55f : thumb==L"Clover" ? 0.52f : thumb==L"Flower" ? 0.4f : 0.36f;
-        dot(Point2F(),radius*0.9f);
-        for (int index=0; index<count; ++index) dot(polar(index*turn/count,ring),radius);
-    } else context->FillGeometry(shape.Get(),brush.Get());
+    auto drawThumbShape = [&]() {
+        auto dot = [&](D2D1_POINT_2F point,float radius){context->FillEllipse(Ellipse(point,radius,radius),brush.Get());};
+        if (thumb==L"Default" || thumb==L"Circle") dot(Point2F(),thumb==L"Circle" ? 0.84f : 1.f);
+        else if (thumb==L"Pill") context->FillRoundedRectangle(RoundedRect(RectF(-0.28f,-1,0.28f,1),0.28f,0.28f),brush.Get());
+        else if (thumb==L"Square") context->FillRoundedRectangle(RoundedRect(RectF(-0.82f,-0.82f,0.82f,0.82f),0.42f,0.42f),brush.Get());
+        else if (thumb==L"Puffy" || thumb==L"Flower" || thumb==L"Clover" || thumb==L"Clover8") {
+            int count = thumb==L"Flower" || thumb==L"Clover8" ? 8 : 4;
+            float ring = thumb==L"Puffy" ? 0.33f : thumb==L"Clover" ? 0.42f : thumb==L"Flower" ? 0.5f : 0.52f;
+            float radius = thumb==L"Puffy" ? 0.55f : thumb==L"Clover" ? 0.52f : thumb==L"Flower" ? 0.4f : 0.36f;
+            dot(Point2F(),radius*0.9f);
+            for (int index=0; index<count; ++index) dot(polar(index*turn/count,ring),radius);
+        } else context->FillGeometry(shape.Get(),brush.Get());
+    };
+    drawThumbShape();
+    context->SetTransform(Matrix3x2F::Scale(size,size)*Matrix3x2F::Rotation(style.spin ? spin : 0)*Matrix3x2F::Translation(end,center)*previous);
+    brush->SetOpacity(opacity);
+    brush->SetColor(foreground);
+    drawThumbShape();
     context->SetTransform(previous);
 }
 }

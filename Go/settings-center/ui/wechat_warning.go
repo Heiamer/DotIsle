@@ -128,8 +128,13 @@ func (a *App) wechatWarningView(width, height float32) {
 	s := &p.Scheme
 	dw, dh := min(width-48, float32(552)), min(height-48, float32(304))
 	open := true
+	dismiss := func() {
+		if !w.saving {
+			a.cancelWechatWarning()
+		}
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .36)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state

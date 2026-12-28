@@ -24,7 +24,7 @@ python3 tests/qa_unified_gate.py --stages unit
 # Windows 实机全量门禁（单测 + 三态 E2E + Soak + 跨进程 IPC）
 python tests/qa_unified_gate.py \
   --stages unit e2e soak cross_ipc \
-  --runtime dist/DotIsle-5.6.4 \
+  --runtime dist/DotIsle-6.0.0 \
   --build-dir Cpp/island-core/build \
   --soak-rounds 5 \
   --max-handle-delta 64 \

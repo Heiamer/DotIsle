@@ -1,21 +1,20 @@
-// Material scope: DotIsle 5.5.5 restores 耀光玻璃 (LightField) and 亚克力
-// (AcrylicClassic) while naming the current dark smoked-crystal look 玄墨水晶
-// (SmokedCrystal), which is the new default for all five island material keys.
+// Material scope: DotIsle 6.0 refines island surface materials into four distinct finishes:
+//   - 曜光流体 (LiquidGlass): classic fluid light-field glass (velvet dark top -> translucent frost bottom)
+//   - 冰雾毛玻璃 (MonetFrost): real-time Windows HostBackdrop Gaussian frosted glass with Monet tint
+//   - 流彩渐变 (ColorCard): vibrant adaptive gradient surface from cover/Monet accent
+//   - 曜黑哑光 (SolidDark): deep matte obsidian with maximum contrast (default)
 //
-// 5.5.5 snapshots stored "Acrylic" for that dark look, so reads map it to
-// SmokedCrystal without writing back. The restored choice uses its own
-// AcrylicClassic key, which must never be normalized back to the default.
-// Retired Glass maps to LightField and every LiquidGlass alias maps to
-// AcrylicClassic; Liquid Glass is never offered again. Empty and unknown
-// values fall back to the new default.
+// Legacy keys (Obsidian, SmokedCrystal, AcrylicClassic, Acrylic, LightField, Glass, SolidLight)
+// map read-only to their corresponding current key without mutating saved snapshots.
 package ui
 
 import "strings"
 
-var materialOptions = [3][2]string{
-	{"玄墨水晶", "SmokedCrystal"},
-	{"耀光玻璃", "LightField"},
-	{"亚克力", "AcrylicClassic"},
+var materialOptions = [4][2]string{
+	{"曜光流体", "LiquidGlass"},
+	{"冰雾毛玻璃", "MonetFrost"},
+	{"流彩渐变", "ColorCard"},
+	{"曜黑哑光", "SolidDark"},
 }
 
 // All five island material keys covered by the compatibility contract.
@@ -27,31 +26,31 @@ var islandMaterialKeys60 = [...]string{
 	"PopupMaterial",
 }
 
-// islandMaterialDefaults60 mirrors the native fresh-install defaults. It is
-// read-only: migration never injects these values into a saved snapshot.
+// islandMaterialDefaults60 mirrors the native fresh-install defaults.
 var islandMaterialDefaults60 = map[string]string{
-	"ClassicCapsuleMaterial": "SmokedCrystal",
-	"IslandMaterial":         "SmokedCrystal",
-	"MiniMaterial":           "SmokedCrystal",
-	"MiniExpandedMaterial":   "SmokedCrystal",
-	"PopupMaterial":          "SmokedCrystal",
+	"ClassicCapsuleMaterial": "SolidDark",
+	"IslandMaterial":         "SolidDark",
+	"MiniMaterial":           "SolidDark",
+	"MiniExpandedMaterial":   "SolidDark",
+	"PopupMaterial":          "SolidDark",
 }
 
-// normalizeIslandMaterialValue60 maps legacy identifiers to the three current
-// keys. The 5.5.5 value "Acrylic" means its smoked-crystal appearance, while
-// the restored classic acrylic lives under "AcrylicClassic" and is preserved.
+// normalizeIslandMaterialValue60 maps legacy identifiers to the four unified
+// material keys ("LiquidGlass", "MonetFrost", "ColorCard", "SolidDark").
 func normalizeIslandMaterialValue60(value string) string {
 	canonical := strings.ToLower(strings.TrimSpace(value))
 	canonical = strings.NewReplacer("-", "", "_", "", " ", "").Replace(canonical)
 	switch canonical {
-	case "lightfield", "glass":
-		return "LightField"
-	case "acrylicclassic", "liquidglass":
-		return "AcrylicClassic"
+	case "liquidglass", "glass", "lumen", "lightfield":
+		return "LiquidGlass"
+	case "monetfrost":
+		return "MonetFrost"
+	case "colorcard":
+		return "ColorCard"
+	case "soliddark", "solidlight", "obsidian", "smokedcrystal", "acrylic", "acrylicclassic":
+		return "SolidDark"
 	default:
-		// Includes the legacy "acrylic", the new "smokedcrystal", empty and
-		// unknown values.
-		return "SmokedCrystal"
+		return "SolidDark"
 	}
 }
 

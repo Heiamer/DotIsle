@@ -92,6 +92,9 @@ func TestSnapshotDeduplicatorPushesImmediatelyOnAnyKeyFieldChange(t *testing.T) 
 		{"media.playing", func(m map[string]any) { m["media"].(map[string]any)["playing"] = false }},
 		{"media.position", func(m map[string]any) { m["media"].(map[string]any)["position"] = 11.0 }},
 		{"settings.WeatherCity", func(m map[string]any) { m["settings"].(map[string]any)["WeatherCity"] = "Beijing" }},
+		{"settings.DesktopWidgetGlass", func(m map[string]any) {
+			m["settings"].(map[string]any)["DesktopWidgetGlass"] = map[string]any{"backdropMode": "live", "refraction": 0.85}
+		}},
 		{"systemMetrics.cpuPercent", func(m map[string]any) { m["systemMetrics"].(map[string]any)["cpuPercent"] = 25.0 }},
 		{"weather.temp", func(m map[string]any) { m["weather"].(map[string]any)["temp"] = 24.0 }},
 		{"desktopWidgets.x", func(m map[string]any) { m["desktopWidgets"].([]any)[0].(map[string]any)["x"] = 200.0 }},

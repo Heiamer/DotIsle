@@ -98,9 +98,18 @@ private:
         std::filesystem::path dataDir;
     };
 
+    struct HistoryPoint {
+        int64_t at = 0;
+        std::wstring provider;
+        std::wstring label;
+        double remaining = -1.0;
+        int64_t resetAt = 0;
+    };
+
     mutable std::mutex mutex;
     std::condition_variable cv;
     std::vector<Reading> readings;
+    std::vector<HistoryPoint> history;
     PrimarySummary lastValidSummary{};
     bool lastConfigured = false;
     int consecutiveFailures = 0;
@@ -115,6 +124,7 @@ private:
     std::jthread worker;
 
     static Object readingToJson(const Reading& r);
+    static Object detectLocalToolsJson();
     void workerLoop(std::stop_token stop);
 };
 

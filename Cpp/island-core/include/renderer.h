@@ -7,7 +7,7 @@
 #include "activity.h"
 
 namespace island {
-constexpr float canvasWidth = 840, canvasHeight = 260, top = 14;
+constexpr float canvasWidth = 840, canvasHeight = 310, top = 14;
 constexpr float previewWidth = 560, layoutPadding = 20;
 struct Satellite {
     static constexpr float gap = 8, radius = 21;
@@ -27,6 +27,7 @@ struct Frame {
     std::wstring previousClock;
     float tickMix = 1.f;
     float age = 0, rippleAge = 2, progress = 78.f/216;
+    float steadyTime = 0.f; // 单调递增时钟相位（秒），供循环扫光等持续动效使用，绝不随交互重置跳帧
     bool alternate = false, playing = true, dual = false;
     bool liked = false, muted = false, bottom = false, layoutPreview = false;
     bool hiddenStrip = false;
@@ -90,9 +91,15 @@ public:
     static void shutdownAsyncWorkers() noexcept;
     static void shutdownThreadDispatcherQueue() noexcept;
     bool draw(const Frame& frame);
+    bool lyricTransitionActive() const noexcept;
+    bool lyricParticlesActive(const Frame& frame) const noexcept;
+    bool glowFading() const noexcept;
+    OffscreenPixelBuffer renderLyricTransitionWarp(const Frame& before, const Frame& after, float seconds, UINT dpi, float wordAt = -1.f);
     OffscreenPixelBuffer renderOffscreenWarp(const Frame& frame, UINT dpi = 96, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     float compactWidth(const Frame& frame);
     std::wstring preview(const Frame& frame,const std::optional<ProgressPreview>& progress);
+    std::wstring motionPreview(Frame& sample, bool demo);
+    void releaseMotionPreview();
     bool active() const { return resources != nullptr; }
     HRESULT deviceRemovedReason() const noexcept;
     bool usingWarp() const noexcept;
@@ -100,7 +107,7 @@ private:
     struct Resources;
     struct Device;
     std::unique_ptr<Device> retainedDevice;
-    std::unique_ptr<Resources> resources;
+    std::unique_ptr<Resources> resources, motionSnapshot;
     bool paused = false;
     unsigned captured = 0;
 };

@@ -112,7 +112,7 @@ func main() {
 		ConnTracker:        diagnostics.NewConnStatusTracker(),
 		ErrorRing:          diagnostics.NewErrorRingBuffer(64),
 		Shell60:            true,
-		Page:               ui.PageIsland60,
+		Page:               ui.PageHome,
 		SettingsTab:        ui.TabRoot,
 		EnableCityPrompt:   true,
 	}
@@ -177,22 +177,32 @@ func main() {
 		if watching || pid == 0 {
 			return
 		}
-		handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+		handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 		if err != nil {
-			return
+			handle, err = windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+			if err != nil {
+				return
+			}
 		}
 		watching = true
 		go func() {
 			status, err := windows.WaitForSingleObject(handle, windows.INFINITE)
+			var exitCode uint32
+			codeErr := windows.GetExitCodeProcess(handle, &exitCode)
 			windows.CloseHandle(handle)
 			if err == nil && status == windows.WAIT_OBJECT_0 {
-				closeAPI()
-				// MyGo may keep its resident loop alive after the last window closes.
-				time.AfterFunc(1500*time.Millisecond, func() { os.Exit(0) })
-				mygo.RunOnMain(func() {
+				// 当主进程正常退出或被用户从任务管理器/任务栏终止时，立即切断状态泵阻止抢跑自愈复活，
+				// 并立刻关闭本地 API 与桌面小组件子进程，500ms 内保证控制中心彻底退出零残留。
+				isManualStop := codeErr != nil || exitCode == 0 || exitCode == 1 || exitCode == 0x40010004 || exitCode == 0xC000013A
+				if isManualStop {
+					pumpCtrl.Close()
+					closeAPI()
 					host.Stop()
-					mygo.App.Quit()
-				})
+					time.AfterFunc(500*time.Millisecond, func() { os.Exit(0) })
+					mygo.RunOnMain(func() {
+						mygo.App.Quit()
+					})
+				}
 			}
 		}()
 	}

@@ -219,8 +219,12 @@ func (a *App) todoDialogView(w, h float32) {
 	s := &p.Scheme
 	const dw, dh = float32(560), float32(552)
 	open := a.todoDialog
+	dismissTodo := func() {
+		a.todoDialog = false
+		a.requestRebuild()
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismissTodo, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -233,9 +237,7 @@ func (a *App) todoDialogView(w, h float32) {
 				title = "编辑待办"
 			}
 			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
-				open = false
-			})
+			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissTodo)
 			labels := [4]string{"要记住的事", "日期 · YYYY-MM-DD", "时间 · HH:MM", "备注"}
 			values := [4]*string{&todoDialogDraft.title, &todoDialogDraft.date,
 				&todoDialogDraft.clock, &todoDialogDraft.content}
@@ -272,9 +274,7 @@ func (a *App) todoDialogView(w, h float32) {
 			if todoDialogDraft.err != "" {
 				Label(todoDialogDraft.err, 28, dh-104, 12, s.Error, true, dw-56)
 			}
-			Button(p, "取消待办", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
-				open = false
-			})
+			Button(p, "取消待办", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissTodo)
 			Button(p, "保存待办", dw-140, dh-70, 112, 44, "保存", "", false, true, func() {
 				a.sendTodoSave()
 			})

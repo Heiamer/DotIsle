@@ -72,8 +72,12 @@ func (a *App) openWidgetEditor(id string) {
 		case "screenTime", "focusStats", "activityRings":
 			e.field, e.label, e.limit = "minutes", "每日目标（1–1440 分钟）", 4
 			e.minimum, e.maximum, e.initial = 1, 1440, 60
-		case "weather", "daylight":
+		case "weather", "weatherForecast", "daylight":
 			e.field, e.label, e.limit = "city", "城市 · 可附省份或国家", 100
+		case "squareClock":
+			e.field, e.label, e.limit = "faceStyle", "表盘风格 · square / digitalRim / minimal / classic", 20
+		case "quickToggle":
+			e.field, e.label, e.limit = "toggleKind", "开关类型 · wifi / bluetooth / mute / focus / display / power", 20
 		case "worldClock":
 			e.field, e.label, e.limit = "city", "城市 · 北京 / 东京 / 伦敦 / 纽约 / 悉尼 / UTC", 20
 		case "storage":
@@ -189,6 +193,12 @@ func (a *App) widgetEditorView() {
 	e, p := a.widgetEditor, &a.Palette
 	s := &p.Scheme
 	open := true
+	dismiss := func() {
+		if !e.saving {
+			a.widgetEditor = nil
+			a.requestRebuild()
+		}
+	}
 	const configTop float32 = 158
 	height, errorTop := float32(416), float32(298)
 	if e.kind == "appFolder" {
@@ -197,7 +207,7 @@ func (a *App) widgetEditorView() {
 	height += 78
 	errorTop += 78
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .4)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -230,7 +240,7 @@ func (a *App) widgetEditorView() {
 			if e.err != "" {
 				Label(e.err, 28, errorTop, 12, s.Error, false, 504)
 			}
-			Button(p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, func() { open = false })
+			Button(p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, dismiss)
 			Button(p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
 		})
 	})
