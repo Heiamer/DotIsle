@@ -474,7 +474,7 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
 def main() -> int:
     ap = argparse.ArgumentParser(description="DotIsle C++ 3.0 发布全链路 E2E 验收脚本")
     ap.add_argument("--repo", required=True, help="仓库根目录")
-    ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 5.5.7）")
+    ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 6.0.0）")
     ap.add_argument("--runtime", help="已组装的运行时目录（含正式二进制白名单）")
     ap.add_argument("--assets", help="发布归档输出目录（含 Portable/Setup/SHA256）")
     ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际冷启动 LyricIsland.exe 验证不崩溃")
