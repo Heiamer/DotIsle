@@ -725,11 +725,12 @@ struct Image {
                 !readU32(f, off + 16, rs) || !readU32(f, off + 20, rw) ||
                 !readU32(f, off + 36, fl)) return std::nullopt;
             Section s{rv, vs, rw, rs, fl};
-            if (!island::pe_int_guard::isValidPeSectionBounds(s.rva, s.virtualSize, s.raw, s.rawSize, img.size, f.size())) {
+            if (!island::pe_int_guard::isValidPeSectionBounds(rv, vs, rw, rs, img.size, f.size())) {
                 return std::nullopt;
             }
             for (const auto& o : img.sections) {
-                if (island::pe_int_guard::peSectionsOverlap(s.rva, s.virtualSize, o.rva, o.virtualSize)) {
+                if (island::pe_int_guard::peSectionsOverlap(
+                        rv, vs, static_cast<uint32_t>(o.rva), static_cast<uint32_t>(o.virtualSize))) {
                     return std::nullopt;
                 }
             }
