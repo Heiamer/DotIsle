@@ -127,25 +127,19 @@ def discover_target_files(
                 found.append(rel)
         return sorted(set(found))
 
-    if scope == "all":
-        out = subprocess.check_output(["git", "ls-files"], cwd=repo_root, text=True, encoding="utf-8", errors="replace")
-        return sorted({line.strip() for line in out.splitlines() if line.strip() and (repo_root / line.strip()).is_file()})
-
-    changed: set[str] = set()
-    diff_cmds = [
-        ["git", "diff", "--name-only", "--diff-filter=ACMRT", f"{base_ref}...HEAD"],
-        ["git", "diff", "--name-only", "--diff-filter=ACMRT"],
-        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMRT"],
-        ["git", "ls-files", "--others", "--exclude-standard"],
+    commands = [["git", "ls-files", "-z"]] if scope == "all" else [
+        ["git", "diff", "-z", "--name-only", "--diff-filter=ACMRT", f"{base_ref}...HEAD"],
+        ["git", "diff", "-z", "--name-only", "--diff-filter=ACMRT"],
+        ["git", "diff", "-z", "--cached", "--name-only", "--diff-filter=ACMRT"],
+        ["git", "ls-files", "-z", "--others", "--exclude-standard"],
     ]
-    for cmd in diff_cmds:
-        proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-        if proc.returncode == 0:
-            for line in proc.stdout.splitlines():
-                rel = _norm_rel(line.strip())
-                if rel and (repo_root / rel).is_file():
-                    changed.add(rel)
-    return sorted(changed)
+    paths: set[str] = set()
+    for cmd in commands:
+        output = subprocess.check_output(cmd, cwd=repo_root)
+        for rel in output.decode("utf-8", errors="surrogateescape").split("\0"):
+            if rel and (repo_root / rel).is_file():
+                paths.add(rel)
+    return sorted(paths)
 
 
 def check_file_hygiene(repo_root: Path, rel_paths: list[str]) -> CheckItem:
@@ -369,15 +363,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json-out", type=Path, default=None, help="写入 JSON 报告路径")
     args = parser.parse_args(argv)
 
-    report = run_local_checks(
-        args.repo_root.resolve(),
-        scope=args.scope,
-        base_ref=args.base_ref,
-        explicit_files=args.files,
-        check_format=args.check_format,
-        cpp_format=args.cpp_format,
-        check_workflow_versions=args.check_workflow_versions,
-    )
+    try:
+        report = run_local_checks(
+            args.repo_root.resolve(),
+            scope=args.scope,
+            base_ref=args.base_ref,
+            explicit_files=args.files,
+            check_format=args.check_format,
+            cpp_format=args.cpp_format,
+            check_workflow_versions=args.check_workflow_versions,
+        )
+    except subprocess.CalledProcessError as exc:
+        parser.exit(1, f"无法确定待检查文件（Git 退出码 {exc.returncode}）: {exc.cmd}\n")
 
     print("=== DotIsle 本地一键检查报告 ===")
     print(f"扫描范围: {report['scope']} ({report['checked_files_count']} 个文件)")
