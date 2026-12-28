@@ -597,7 +597,7 @@ void testFocusRingLiveAnnouncementsPauseAndReducedMotion() {
     noticeSnap.activity = nAct;
     const auto ann1 = computeLiveAnnouncement(noticeSnap);
     CHECK(ann1.shouldAnnounce);
-    CHECK(ann1.setting == LiveSetting::Assertive);
+    CHECK(ann1.setting == island::accessibility::LiveSetting::Assertive);
     CHECK(ann1.text.find(L"482910") != std::wstring::npos);
     CHECK(!ann1.dedupKey.empty());
 
