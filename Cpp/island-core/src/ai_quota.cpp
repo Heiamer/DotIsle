@@ -1733,15 +1733,15 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec,
                     drainOv.hEvent = readEvent.get();
                     DWORD drainGot = 0;
                     const DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(chunk)));
-                    BOOL ok = ReadFile(outR.get(), chunk, toRead, &drainGot, &drainOv);
-                    if (!ok) {
+                    BOOL drainOk = ReadFile(outR.get(), chunk, toRead, &drainGot, &drainOv);
+                    if (!drainOk) {
                         if (GetLastError() == ERROR_IO_PENDING) {
-                            ok = GetOverlappedResult(outR.get(), &drainOv, &drainGot, TRUE);
+                            drainOk = GetOverlappedResult(outR.get(), &drainOv, &drainGot, TRUE);
                         } else {
                             break;
                         }
                     }
-                    if (!ok || drainGot == 0) break;
+                    if (!drainOk || drainGot == 0) break;
                     out.append(chunk, drainGot);
                 }
             }
