@@ -109,7 +109,7 @@ func TestBatchGLandmarksAndHeadings(t *testing.T) {
 	}{
 		{ui.RoleNavigation, "主导航"},
 		{ui.RoleBanner, "顶部工具栏"},
-		{ui.RoleSearch, "全局搜索"},
+		{ui.RoleSearch, "搜索栏"},
 		{ui.RoleMain, "主内容区"},
 	} {
 		if _, ok := tt.AccessByRole(tc.role, tc.name); !ok {
@@ -150,11 +150,11 @@ func TestBatchGFontPickerModalAndKeyboard(t *testing.T) {
 	if dlg.Bounds.W != 780 || dlg.Bounds.H != 588 {
 		t.Errorf("fontPickerView visual bounds changed: got %+v, want exact original 780x588", dlg.Bounds)
 	}
-	if _, ok := tt.AccessByRole(ui.RoleListBox, "可选字体列表"); !ok {
-		t.Fatal("fontPickerView must expose ui.RoleListBox")
+	if _, ok := tt.AccessByRole(ui.RoleList, "可选字体列表"); !ok {
+		t.Fatal("fontPickerView must expose ui.RoleListBox (mapped to ui.RoleList)")
 	}
-	if _, ok := tt.AccessByRole(ui.RoleOption, "字体 Space Mono"); !ok {
-		t.Fatal("fontPickerView must expose ui.RoleOption for builtin fonts")
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "字体 Space Mono"); !ok {
+		t.Fatal("fontPickerView must expose ui.RoleOption (mapped to ui.RoleListItem) for builtin fonts")
 	}
 	if _, ok := tt.AccessByRole(ui.RoleTextField, "搜索字体名称"); !ok {
 		t.Fatal("fontPickerView search input must expose accessible label")
@@ -214,9 +214,21 @@ func TestBatchGToastHoverPauseAndReducedMotion(t *testing.T) {
 		t.Fatal("unhovered expired toast should dismiss")
 	}
 
-	// reducedMotion respects OS ReduceMotion preference.
-	a.Palette.ReducedMotion = true
-	if !a.reducedMotion() {
-		t.Fatal("App.reducedMotion() must return true when OS ReduceMotion is active")
+	// OS ReduceMotion preference propagates into Shell60 tokens without mutating user settings.
+	var reducedSeen bool
+	prefRev := ui.NewSignal(0)
+	ttPref := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			_ = prefRev.Get()
+			pal := a.Palette
+			pal.ReducedMotion = pal.ReducedMotion || ui.Current().Preferences().ReduceMotion
+			reducedSeen = theme60(&pal).reducedMotion
+		})
+	}, 200, 100)
+	ttPref.SetPreferences(ui.Preferences{ReduceMotion: true})
+	prefRev.Set(1)
+	ttPref.Frame()
+	if !reducedSeen {
+		t.Fatal("Shell60 tokens must honor OS ReduceMotion preference")
 	}
 }

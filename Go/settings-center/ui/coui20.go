@@ -325,7 +325,7 @@ func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 }
 
 func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
-	box := ui.Box().Role(ui.RoleSearch).Label("全局搜索").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))
+	box := ui.Box().Role(ui.RoleSearch).Label("搜索栏").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))
 	if searching {
 		box.Style(s.BorderColor(Col(t.blue)))
 	}

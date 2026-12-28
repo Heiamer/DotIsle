@@ -10,7 +10,7 @@ func uniqueHubButton(t *testing.T, tt *ui.Tester, name string) ui.AccessInfo {
 	var found ui.AccessInfo
 	count := 0
 	for _, n := range tt.AccessAll() {
-		if (n.Role == ui.RoleButton || n.Role == ui.RoleTab) && n.Name == name {
+		if (n.Role == ui.RoleButton || n.Role == ui.RoleTab || n.Role == ui.RoleSwitch) && n.Name == name {
 			found = n
 			count++
 		}

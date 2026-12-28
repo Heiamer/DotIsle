@@ -174,11 +174,11 @@ func (a *App) fontPickerView(w, h float32) {
 				}
 				a.requestRebuild()
 			}
-			list := ui.ScrollView().TrackScroll(p.scroll).Scrollbars(false).Key("font-picker-list").Role(ui.RoleListBox).Label("可选字体列表").
+			list := ui.ScrollView().TrackScroll(p.scroll).Scrollbars(false).Key("font-picker-list").
 				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(28), mygostyle.Top(listTop), mygostyle.Width(listW), mygostyle.Height(listH))
 			list.Children(func() {
 				contentH := max(listH, float32(len(rows))*rowStep)
-				ui.Box().Style(mygostyle.Width(listW), mygostyle.Height(contentH)).Children(func() {
+				ui.Box().Role(ui.RoleListBox).Label("可选字体列表").Style(mygostyle.Width(listW), mygostyle.Height(contentH)).Children(func() {
 					for i, family := range rows {
 						idx := i
 						fam := family

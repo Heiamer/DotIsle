@@ -14,7 +14,6 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 	a.State["pendingPage"] = ""
 	a.Page, a.SettingsTab, a.IslandTab = PageSettings, 130, 2
 	const key = "HideIslandWhenFullscreen"
-	const label = "全屏时自动隐藏"
 	var values []bool
 	a.onCommand = func(name string, value any) {
 		update, ok := value.(map[string]any)
@@ -29,7 +28,7 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 	tt.Frame()
 	tt.Scroll(ui.Point{X: 820, Y: 460}, 0, 550)
 	tt.Frame()
-	if err := tt.Click(label); err != nil {
+	if err := tt.Click(key); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -43,7 +42,7 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := tt.Click(label); err != nil {
+	if err := tt.Click(key); err != nil {
 		t.Fatal(err)
 	}
 	if len(values) != 2 || values[0] || !values[1] {
