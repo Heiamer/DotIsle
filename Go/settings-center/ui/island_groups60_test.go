@@ -88,8 +88,6 @@ func TestIslandGroupsLegacyMore60(t *testing.T) {
 }
 
 func TestIslandGroupsAdvancedTargets60(t *testing.T) {
-	// Install the existing native layout fixture, then navigate from the shell.
-	editorFixture(t)
 	a, tt := navigationTester60(t)
 	if err := tt.Click("灵动岛"); err != nil {
 		t.Fatal(err)
@@ -107,12 +105,11 @@ func TestIslandGroupsAdvancedTargets60(t *testing.T) {
 		{"尺寸与排版", "随歌词调整灵动岛宽度", 3, 0},
 		{"材质与取色", "灵动岛颜色来源", 3, 1},
 		{"光效与动效", "音乐光晕", 3, 2},
-		{"布局编辑器", "启用自定义布局", 4, 0},
 		{"多屏与交互", "副屏灵动岛", 2, 0},
 	} {
 		islandClick60(t, tt, tc.label)
 		_, found := tt.Find(tc.marker)
-		if a.Page != PageIsland60 || a.islandBaseTab != tc.base || a.islandAdvSubTab != tc.sub || !found || a.onLayoutEditor() != (tc.base == 4) {
+		if a.Page != PageIsland60 || a.islandBaseTab != tc.base || a.islandAdvSubTab != tc.sub || !found {
 			t.Fatalf("%s landed at %d/%d: %v", tc.label, a.islandBaseTab, a.islandAdvSubTab, tt.Texts())
 		}
 	}

@@ -1326,8 +1326,8 @@ func TestNormalizeSettingsMotionGapAndBoundsParity(t *testing.T) {
 			},
 		},
 	})
-	if v, ok := toFloat64Value(out["IslandTopGap"]); !ok || v != 24 {
-		t.Fatalf("expected IslandTopGap clamped to 24, got %v", out["IslandTopGap"])
+	if v, ok := toFloat64Value(out["IslandTopGap"]); !ok || v != 32 {
+		t.Fatalf("expected IslandTopGap clamped to 32, got %v", out["IslandTopGap"])
 	}
 	mObj := out["Motion"].(map[string]any)
 	if v, ok := toFloat64Value(mObj["Radius"]); !ok || v != 8 {

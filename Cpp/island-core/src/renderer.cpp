@@ -389,6 +389,8 @@ struct Renderer::Resources {
     ComPtr<ID2D1Effect> crystal;
     ComPtr<ID2D1Effect> liquidGlass;
     ComPtr<ID2D1Bitmap1> cover, backdrop, deviceIcon, noticeIcon, sourceIcon, satellite, offscreenTarget;
+    ComPtr<ID2D1Bitmap1> previewCrop, previewPixels;
+    ComPtr<IWICImagingFactory2> previewWic;
     ComPtr<ID2D1Bitmap1> wallpaperRaw, liquidBgClear, liquidBgBlur;
     bool liquidBgDirty = true;
     RECT liquidBgWindowRect{};
@@ -1997,7 +1999,8 @@ struct Renderer::Resources {
             props.dpiX = props.dpiY = 144;
             progress.prepare(dc.Get(),options->style,options->ink);
         }
-        check(dc->CreateBitmap(size,nullptr,0,props,&bitmap));
+        if (!options && offscreenTarget) bitmap = offscreenTarget;
+        else check(dc->CreateBitmap(size,nullptr,0,props,&bitmap));
         ComPtr<ID2D1Image> original;
         dc->GetTarget(&original);
         dc->SetTarget(bitmap.Get());
@@ -2012,31 +2015,30 @@ struct Renderer::Resources {
             } else {
                 render(frame);
                 {
-                    ComPtr<ID2D1Bitmap1> shifted;
                     const float width = frame.layoutPreview ? frame.width + 2*layoutPadding : previewWidth;
                     const float height = frame.layoutPreview ? frame.height + 2*layoutPadding : canvasHeight;
                     const float dy = frame.layoutPreview ? layoutPadding - frame.posY : std::round(frame.previewGap*scale)/scale;
                     size = SizeU(static_cast<UINT>(std::ceil(width*scale)),static_cast<UINT>(std::ceil(height*scale)));
-                    check(dc->CreateBitmap(size,nullptr,0,props,&shifted));
-                    dc->SetTarget(shifted.Get());
+                    if (!previewCrop || previewCrop->GetPixelSize().width != size.width || previewCrop->GetPixelSize().height != size.height)
+                        check(dc->CreateBitmap(size,nullptr,0,props,previewCrop.ReleaseAndGetAddressOf()));
+                    dc->SetTarget(previewCrop.Get());
                     dc->BeginDraw();
                     dc->Clear(ColorF(0,0.f));
                     dc->DrawImage(bitmap.Get(),Point2F((width-canvasWidth)*0.5f,dy));
                     check(dc->EndDraw());
-                    bitmap = std::move(shifted);
+                    bitmap = previewCrop;
                 }
             }
         } catch (...) { dc->SetDpi(96*scale,96*scale); dc->SetTarget(original.Get()); throw; }
         dc->SetTarget(original.Get());
-        ComPtr<ID2D1Bitmap1> pixels;
         props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,bitmap->GetPixelFormat(),96,96);
-        check(dc->CreateBitmap(bitmap->GetPixelSize(),nullptr,0,props,&pixels));
-        check(pixels->CopyFromBitmap(nullptr,bitmap.Get(),nullptr));
-        ComPtr<IWICImagingFactory2> wic;
-        check(CoCreateInstance(CLSID_WICImagingFactory2,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)));
+        if (!previewPixels || previewPixels->GetPixelSize().width != size.width || previewPixels->GetPixelSize().height != size.height)
+            check(dc->CreateBitmap(size,nullptr,0,props,previewPixels.ReleaseAndGetAddressOf()));
+        check(previewPixels->CopyFromBitmap(nullptr,bitmap.Get(),nullptr));
+        if (!previewWic) check(CoCreateInstance(CLSID_WICImagingFactory2,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&previewWic)));
         ComPtr<IStream> stream;
         check(CreateStreamOnHGlobal(nullptr,TRUE,&stream));
-        encode(wic.Get(),stream.Get(),pixels.Get());
+        encode(previewWic.Get(),stream.Get(),previewPixels.Get());
         STATSTG info{};
         check(stream->Stat(&info,STATFLAG_NONAME));
         if (info.cbSize.QuadPart>4*1024*1024) throw E_FAIL;
@@ -3616,7 +3618,7 @@ struct Renderer::Resources {
     }
 
     void paintShell(const D2D1_RECT_F& rect, float radius, const Activity& card, bool isPopup, bool isExpanded,
-                    float /*age*/ = 0.f, bool playing = false, const CrystalParams* crystalParams = nullptr,
+                    float musicPulse = 0.f, bool playing = false, const CrystalParams* crystalParams = nullptr,
                     bool hasCursor = false, float cursorX = 0.f, float cursorY = 0.f,
                     ID2D1Geometry* customGeo = nullptr) {
         const auto& activeMat = isPopup ? card.popupMaterial :
@@ -3755,7 +3757,7 @@ struct Renderer::Resources {
                 const double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
                 const bool rhythm = media && !card.updateGlow && card.musicGlowMode == L"Rhythm";
                 const float pulse = !motion ? 1.f : rhythm
-                    ? .76f + .16f*float(std::sin(seconds*5.2)) + .08f*float(std::sin(seconds*8.6))
+                    ? .26f + .74f * musicPulse
                     : .82f + .18f*float(std::sin(seconds*(card.updateGlow ? 2.1 : 1.45)));
                 const unsigned tint = card.updateGlow ? 0x38bdf8u : (timer ? 0xff9f0au : monetDarkTone(accent, 0.66f, 0.68f, 0.94f));
                 activeGlowLevel = level;
@@ -4129,12 +4131,11 @@ struct Renderer::Resources {
         ink->SetOpacity(alpha*(hover ? .27f : side ? .18f : .1f));
         dc->FillEllipse(Ellipse(center,radius+1,radius+1),ink.Get());
         if (music) {
-            const bool moving = frame.playing && card.animation && !card.persistent.reducedMotion;
-            constexpr float bars[]{.32f,.74f,.48f,.88f,.42f};
+            constexpr float bars[]{.45f,.82f,1.f,.73f,.42f};
             const float step = radius*.25f, halfWidth = radius*.075f;
             ink->SetOpacity(alpha);
             for (int i=0; i<5; ++i) {
-                const float peak = moving ? .26f+.44f*std::abs(std::sin(frame.age*5.f+i*1.3f)) : bars[i]*.8f;
+                const float peak = .18f + bars[i] * .62f * frame.audioPulse(i);
                 const float cx = x+(i-2)*step, height = radius*peak;
                 dc->FillRoundedRectangle(RoundedRect(RectF(cx-halfWidth,y-height,cx+halfWidth,y+height),halfWidth,halfWidth),ink.Get());
             }
@@ -4497,7 +4498,7 @@ struct Renderer::Resources {
             ? std::min(morphW, morphH) * 0.5f
             : morphRad;
         paintShell(morphRect, shellRadius, card, false, mix > 0.5f,
-            frame.age, frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
+            frame.audioPulse(), frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
         if (hideMix > 0.02f) {
             ink->SetColor(ColorF(0x3b82f6u));
             ink->SetOpacity(0.92f * hideMix);
@@ -4691,13 +4692,11 @@ struct Renderer::Resources {
 
                 std::wstring lyric = frame.live ? frame.live->line : std::wstring(L"晚风经过海岸");
                 if (lyric.empty() && h <= sidedock::kCapsuleHeightInstrumental + 4.f) {
-                    // 纯音乐/无歌词退化：4 根精致横向微频谱条
+                    // 无歌词时用短横条显示当前音频强度。
                     float midY = coverR.bottom + 14.f;
+                    constexpr float weights[]{.6f,1.f,.8f,.5f};
                     for (int i = 0; i < 4; ++i) {
-                        float wave = (frame.playing && !card.idleState.stopMediaAnimation)
-                            ? (0.35f + 0.65f * std::abs(std::sin(frame.age * 4.5f + static_cast<float>(i) * 1.15f)))
-                            : 0.32f;
-                        float bw = 4.f + 12.f * wave;
+                        float bw = 5.f + 13.f * weights[i] * frame.audioPulse(i);
                         float bx = c.left + (w - bw) * 0.5f;
                         float by = midY + i * 6.5f;
                         ink->SetColor(ColorF(accent));
@@ -5378,7 +5377,7 @@ struct Renderer::Resources {
                 };
                 paintShell(RectF(cardBox.left, cardBox.top, cardBox.left + cardBox.width, cardBox.top + cardBox.height),
                     cardFrame.radius, *frame.activity, false, true,
-                    frame.age, frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
+                    frame.audioPulse(), frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
                 auto origin = Matrix3x2F::Translation(cardBox.left, cardBox.top);
                 dc->SetTransform(origin);
                 dc->PushAxisAlignedClip(RectF(0, 0, cardBox.width, cardBox.height), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -5507,7 +5506,7 @@ struct Renderer::Resources {
             frame.alternate ? 1.f : 0.f, side * 0.5f, {}
         };
         paintShell(RectF(left, shellTop, left + frame.width, shellTop + frame.height), frame.radius,
-            *frame.activity, frame.activity->card == Card::notice, frame.height > 100.f, frame.age, frame.playing, &crystalParams,
+            *frame.activity, frame.activity->card == Card::notice, frame.height > 100.f, frame.audioPulse(), frame.playing, &crystalParams,
             frame.hasCursor, frame.cursorX, frame.cursorY);
         const float effectiveStrip = frame.morphActive ? frame.stripMix : stripBlend;
         if (effectiveStrip > 0.015f) {
@@ -6400,10 +6399,31 @@ struct Renderer::Resources {
         return sample;
     }
 
+    void paintMusicBars(const Frame& frame, float x, float cy, float opacity, unsigned color, bool expanded) {
+        constexpr float range[]{12.f, 16.f, 19.f, 15.f, 11.f};
+        const float width = expanded ? 2.8f : 2.2f;
+        ink->SetColor(ColorF(color));
+        ink->SetOpacity(opacity);
+        for (size_t i = 0; i < std::size(range); ++i) {
+            const float left = x + static_cast<float>(i) * (expanded ? 4.6f : 3.6f);
+            const float half = 1.6f + .5f * range[i] * frame.audioPulse(i);
+            dc->FillRoundedRectangle(RoundedRect(RectF(left, cy-half, left+width, cy+half), width/2, width/2), ink.Get());
+        }
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(1.f);
+    }
+
     void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center) {
+        const MusicLayout layout(frame.width, scale);
+        const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0xE5B869u;
+        const auto& style = frame.activity->style;
+        auto paintCustomRail = [&] {
+            const bool moving = frame.playing && frame.activity->animation && !frame.activity->persistent.reducedMotion;
+            progress.draw(dc.Get(), style, layout.railLeft, layout.railY, layout.railWidth, frame.progress, expanded,
+                moving ? frame.age * 4.f : 0.f, moving ? frame.age * 36.f : 0.f, moving);
+        };
 #ifdef DOTISLE_HAS_SKIA
         {
-            const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0xE5B869u;
             dualLyrics.progress = lyricProgress(frame);
             dualLyrics.overlay = frame.live && !frame.live->line.empty() && labels[0] &&
                 (frame.activity->animatesWords() || LyricParticles::visible(frame) ||
@@ -6415,6 +6435,9 @@ struct Renderer::Resources {
             if (drawSkiaLayer(skiaMusicSlot, sig, frame.width, frame.height, expanded, [&](skia_island::RenderedLayer& out) {
                     return skia_island::renderMusicDualCard(contentFrame, accentRgb, scale, out, dualLyrics);
                 })) {
+                if (!style.standardRail()) paintCustomRail();
+                paintMusicBars(frame, MusicLayout::lyricBox(frame.width).left, 34.f, expanded,
+                    frame.highContrast ? frame.hcWindowText : accentRgb, true);
                 if (dualLyrics.overlay) paintDualLyric(frame, expanded);
                 paintSourceBadge(frame, expanded);
                 return;
@@ -6426,11 +6449,9 @@ struct Renderer::Resources {
             float corner = std::min(width, height) / 2.f;
             dc->FillRoundedRectangle(RoundedRect(RectF(xpos, ypos, xpos + width, ypos + height), corner, corner), ink.Get());
         };
-        const MusicLayout layout(frame.width, scale);
         const float splitX = layout.splitX;
         const float w = frame.width;
         const float h = frame.height;
-        const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0xE5B869u;
 
         // 1) 右侧歌词容器与设置钮
         const Box lyricBox = MusicLayout::lyricBox(w);
@@ -6487,14 +6508,13 @@ struct Renderer::Resources {
             const float comet = length * frame.progress;
             const bool seeking = frame.pressed == Control::seek;
             const bool hot = frame.hover == Control::seek || seeking;
-            const auto& style = frame.activity->style;
-            const bool classic = style.bar == L"Normal" && !style.enabled;
+            const bool classic = style.standardRail();
             const float trackHalf = hot ? 3.2f : 2.2f;
             if (classic) {
                 ink->SetColor(ColorF(ColorF::White));
                 pill(start, rail - trackHalf, length, trackHalf * 2.f, (hot ? 0.24f : 0.16f) * expanded);
             } else {
-                progress.draw(dc.Get(), style, start, rail, length, frame.progress, expanded, frame.age * 4.f, frame.age * 36.f, frame.playing && frame.activity->animation);
+                paintCustomRail();
             }
             if (classic && comet > 0.8f) {
                 const float half = std::min(trackHalf, comet * 0.5f);
@@ -6732,14 +6752,7 @@ struct Renderer::Resources {
         }
         dc->PopAxisAlignedClip();
         if (expanded<1) {
-            constexpr float heights[]{8,15,20,13,7}, frequencies[]{175,142,128,156,188}, phases[]{0,1.15f,2.35f,3.6f,4.8f};
-            ink->SetColor(ColorF(0xf2c75c));
-            for (int index=0; index<5; ++index) {
-                float wave = 0.65f+0.35f*std::sin(frame.age*1000/frequencies[index]+phases[index]);
-                float height = std::max(3.2f,heights[index]*(frame.playing ? 0.28f+0.65f*wave : 0.34f));
-                pill(frame.width-28+index*3.6f,center-height/2,2.2f,height,1-expanded);
-            }
-            ink->SetColor(ColorF(ColorF::White));
+            paintMusicBars(frame, frame.width-28.f, center, 1-expanded, 0xf2c75c, false);
         }
         if (expanded>0) {
             float badge = frame.width-48;
@@ -6842,12 +6855,14 @@ struct Renderer::HardwareRetry {
 Renderer::Renderer() : hwRetry(std::make_unique<HardwareRetry>()) {}
 Renderer::~Renderer() = default;
 void Renderer::SuspendRenderer() {
+    releaseMotionPreview();
     if (!resources) return;
     resources.reset();
     paused = false;
     if (retainedDevice) retainedDevice->trim();
 }
 void Renderer::PauseRenderer() {
+    releaseMotionPreview();
     if (!resources || paused) return;
     paused = true;
     resources->snapshot.reset();
@@ -7087,7 +7102,8 @@ std::wstring Renderer::motionPreview(Frame& sample, bool demo) {
         if (!motionSnapshot) {
             if (!retainedDevice) retainedDevice = std::make_unique<Device>();
             auto target = std::make_unique<Resources>();
-            const auto dpi = resources ? std::clamp(static_cast<UINT>(std::lround(resources->scale * 96.f)), 144u, 192u) : 144u;
+            // 预演限制在 1.5 倍物理像素，避免高分屏反复传输超出预览区域的像素。
+            const auto dpi = resources ? std::clamp(static_cast<UINT>(std::lround(resources->scale * 96.f)), 96u, 144u) : 144u;
             target->setup(nullptr, dpi, this, true, canvasWidth, canvasHeight, retainedDevice.get());
             motionSnapshot = std::move(target);
         }
@@ -7105,6 +7121,8 @@ std::wstring Renderer::motionPreview(Frame& sample, bool demo) {
             live->position = 78. + sample.age;
             sample.progress = static_cast<float>(live->position / live->duration);
             sample.playing = true;
+            // The built-in, silent demo follows its half-second word cues.
+            sample.musicPulse.fill(std::exp(-13.f * std::fmod(sample.age, .5f)));
             const bool second = sample.age >= 4.f;
             live->prevLine = second ? L"晚风穿过霓虹夜色" : L"远方灯火沿岸亮起";
             live->line = second ? L"星光落在琉璃海面" : L"晚风穿过霓虹夜色";

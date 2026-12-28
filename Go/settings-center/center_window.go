@@ -111,6 +111,8 @@ func (c *centerWindow) show() {
 		c.notifyVisibility(true)
 		c.ackShown()
 	})
+	win.OnMinimize(c.app.Refresh)
+	win.OnRestore(c.app.Refresh)
 	win.OnHide(func() {
 		c.position, c.hasPosition = win.Bounds(), true
 		c.app.EndCenterVisit()

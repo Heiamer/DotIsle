@@ -12,10 +12,10 @@ import (
 
 const islandAsideMin60 float32 = 900
 
-// islandAsideW60 is the width of the pinned preview. The layout editor brings
+// islandAsideW60 is the width of the pinned preview. The motion stage has
 // its own preview, and narrow windows stack it above the settings.
 func (a *App) islandAsideW60(w float32) float32 {
-	if w < islandAsideMin60 || a.islandBaseTab == 4 || a.islandBaseTab == islandMotionStage60 {
+	if w < islandAsideMin60 || a.islandBaseTab == islandMotionStage60 {
 		return 0
 	}
 	return min(float32(420), w*.36) + 20
@@ -39,7 +39,7 @@ func (a *App) island20Page(x, y, w float32) float32 {
 		right = themes.CardGap60
 	}
 	x, y, w = x+20, y+10, w-20-right
-	if !a.islandAsideShown && a.islandBaseTab != 4 && a.islandBaseTab != islandMotionStage60 {
+	if !a.islandAsideShown && a.islandBaseTab != islandMotionStage60 {
 		const stageH float32 = 190
 		a.islandPreviewCard60(&t, x, y, w, stageH)
 		y = a.islandGuide20(&t, x, y+stageH+themes.SpaceSM60, w) + themes.SpaceSM60
@@ -322,21 +322,21 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 	}
 	cur += matRowH
 	rule60(t, left, cur, inner)
-	rangeRow := func(title, key string, value, lo, hi float64, commit func(float64)) {
+	rangeRow := func(title string, value, lo, hi float64, commit func(float64)) {
 		const numberW float32 = 66
 		trackW := min(float32(320), inner-144-numberW)
 		label60(title, left, cur+(row-themes.TypeBodyStrong60.LineHeight)/2, themes.TypeBodyStrong60.Size, t.text, 500, inner-trackW-numberW-12)
-		slider60(t, key, right-numberW-trackW, cur+(row-24)/2, trackW, 24, value, lo, hi, commit)
+		slider60(t, title, right-numberW-trackW, cur+(row-24)/2, trackW, 24, value, lo, hi, commit)
 		rightLabel60(fmt.Sprintf("%.0f px", value), right-numberW, cur+(row-18)/2, numberW, 13, t.secondary, false)
 		cur += row
 		rule60(t, left, cur, inner)
 	}
-	rangeRow("顶部悬空距", "island-top-gap", d.topGap, 0, 32, func(value float64) {
+	rangeRow("顶部悬空距", d.topGap, 0, 32, func(value float64) {
 		next := a.islandDraft
 		next.topGap = math.Round(value)
 		next.dirty = true
 		a.islandDraft = next
-		a.applyIsland60()
+		a.applyIsland60("IslandTopGap")
 	})
 	cur = SettingRow60(t, left, cur, inner, "全屏应用自动隐藏", "退出全屏后自动恢复显示。", true, func(rx, ry, rh float32) {
 		toggle60(t, rx-36, ry+(rh-24)/2, d.hideFullscreen, func() {
@@ -348,12 +348,12 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 		}).Label("全屏应用自动隐藏")
 	})
 	wideRow("显示所在屏幕", func(top float32) { a.islandDisplayPicker(right-216, top, 216, 30) })
-	rangeRow("展开卡片圆角", "island-corner", d.cornerRadius, 8, 48, func(value float64) {
+	rangeRow("展开卡片圆角", d.cornerRadius, 8, 48, func(value float64) {
 		next := a.islandDraft
 		next.cornerRadius = math.Round(value)
 		next.dirty = true
 		a.islandDraft = next
-		a.applyIsland60()
+		a.applyIsland60("MotionRadius")
 	})
 	SettingRow60(t, left, cur, inner, "多任务双胶囊显示", "听歌时，将运行中的番茄钟单独显示。", false, func(rx, ry, rh float32) {
 		toggle60(t, rx-36, ry+(rh-24)/2, d.dualSatellite, func() {

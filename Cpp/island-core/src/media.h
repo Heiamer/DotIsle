@@ -5,6 +5,19 @@
 #include <mutex>
 
 namespace island {
+class MusicPulse {
+public:
+    std::array<float, 5> sample(std::wstring_view source);
+
+private:
+    void poll(std::stop_token stop);
+    std::wstring source;
+    std::mutex mutex;
+    std::condition_variable_any signal;
+    std::array<float, 5> levels{};
+    std::jthread worker;
+};
+
 class Media {
 public:
     static constexpr UINT changed = WM_APP + 1;

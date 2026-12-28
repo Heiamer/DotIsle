@@ -13,11 +13,15 @@ func (a *App) DetachCenterWindow() {
 
 // ReleaseCenterCaches discards recreatable images without losing editing state.
 func (a *App) ReleaseCenterCaches() {
+	a.nativeIslandPreview60.reset()
+	a.musicStage.native.reset()
+	stageBackdropMu.Lock()
+	stageBackdropCache = [2]*stageBackdropPair60{}
+	stageBackdropMu.Unlock()
 	clearCoverCache()
 	clearWallpaperCache()
 	a.clearWidgetPreviewCache()
 	a.clearProgressPreviewCache()
-	a.clearLayoutPreviewBitmap()
 	a.clearNotificationIconCache()
 	a.clearAppFolderPreviewCache()
 }
@@ -36,9 +40,6 @@ func (a *App) CanIdleExit() bool {
 		return false
 	}
 	if draft := a.curveDraft; draft != nil && draft.dragging >= 0 {
-		return false
-	}
-	if e := a.musicEditor; e != nil && (e.Pending || layoutJSON(e.Draft) != e.Baseline) {
 		return false
 	}
 	for _, f := range leafEditFields {

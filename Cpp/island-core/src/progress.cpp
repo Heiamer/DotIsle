@@ -53,7 +53,7 @@ static void makeThumb(ID2D1GeometrySink* sink,std::wstring_view thumb) {
 
 void ProgressPainter::prepare(ID2D1DeviceContext* context,const ProgressStyle& style,unsigned color) {
     if (!brush) check(context->CreateSolidColorBrush(ColorF(color),&brush));
-    const unsigned effectiveColor = color ? color : 0x7dd3fcu;
+    const unsigned effectiveColor = color && color != 0xffffffu ? color : 0x7dd3fcu;
     if (style.bar==L"Gradient" && (!gradient || tint!=effectiveColor)) {
         ColorF base(effectiveColor);
         // 莫奈强调色 -> 柔和提亮 -> 末端高光白，适配 6.0 暗黑烟熏毛玻璃与新双栏布局
@@ -112,21 +112,22 @@ void ProgressPainter::draw(ID2D1DeviceContext* context,const ProgressStyle& styl
             const float left = start + step * static_cast<float>(i);
             const bool active = (left + elemW * 0.5f) <= end + 0.5f;
             brush->SetColor(active ? foreground : background);
-            brush->SetOpacity((active ? 0.94f : 0.22f) * opacity);
+            brush->SetOpacity((active ? 0.94f : 1.f) * opacity);
             fill(left, elemW, elemH, elemW * 0.5f, brush.Get());
         }
         brush->SetOpacity(opacity);
     } else {
         // 统一精致胶囊高度比例（Thin=2.0 / Wavy=2.4 / Normal&Rounded&Gradient=4.4 / Thick=6.2），杜绝粗糙硬方角
         const float height = unit * (bar==L"Thin" ? 2.4f : bar==L"Wavy" ? 2.6f : bar==L"Thick" ? 7.8f : 5.4f);
-        const float radius = height * 0.5f;
+        const float radius = bar == L"Normal" ? 0.8f : height * 0.5f;
         brush->SetColor(background);
         fill(start,length,height,radius,brush.Get());
         brush->SetColor(foreground);
         if (bar==L"Wavy") {
             if (end > start + 1.f) {
                 const float strokeW = 2.8f * unit;
-                const float amp = playing ? 2.3f * unit : 0.f;
+                const float amp = 3.6f * unit;
+                if (!playing) phase = 0.f;
                 auto previous = Point2F(start,center);
                 const int segments = std::max(8, static_cast<int>(std::ceil((end-start)/1.8f)));
                 for (int index=1; index<=segments; ++index) {
@@ -147,14 +148,14 @@ void ProgressPainter::draw(ID2D1DeviceContext* context,const ProgressStyle& styl
                 fill(start,end-start,height,radius,gradient.Get());
             } else {
                 const float fgH = (bar==L"Thin") ? (3.2f * unit) : height;
-                fill(start,end-start,fgH,fgH*0.5f,brush.Get());
+                fill(start,end-start,fgH,bar == L"Normal" ? radius : fgH*0.5f,brush.Get());
             }
         }
     }
     if (!style.enabled) return;
     Matrix3x2F previous;
     context->GetTransform(&previous);
-    const float size = preview ? 6.2f : 5.0f;
+    const float size = preview ? 6.2f : 7.f;
     // 柔暗轮廓微托底，确保浅色/深色磨砂玻璃上滑块同样清晰锐利
     context->SetTransform(Matrix3x2F::Scale(size + 1.1f, size + 1.1f)*Matrix3x2F::Rotation(style.spin ? spin : 0)*Matrix3x2F::Translation(end,center)*previous);
     brush->SetColor(ColorF(0x050608u));

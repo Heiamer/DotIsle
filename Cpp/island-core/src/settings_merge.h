@@ -40,7 +40,7 @@ inline constexpr NumericRange kFileShelfTtlHours{0.0, 720.0, 0.0};
 inline constexpr NumericRange kClipboardMaxItems{5.0, 200.0, 50.0};
 inline constexpr NumericRange kClipboardMaxItemBytes{1024.0, 262144.0, 65536.0};
 inline constexpr NumericRange kNotificationInboxMaxItems{10.0, 200.0, 80.0};
-inline constexpr NumericRange kIslandTopGap{0.0, 24.0, 3.0};
+inline constexpr NumericRange kIslandTopGap{0.0, 32.0, 3.0};
 inline constexpr NumericRange kCapsuleCornerRadius{8.0, 32.0, 21.0};
 inline constexpr NumericRange kMotionRadius{8.0, 48.0, 30.0};
 inline constexpr NumericRange kMotionDuration{250.0, 1200.0, 480.0};
@@ -119,7 +119,7 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
         "IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
         "CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":false,"ExpandedCoverOverlay":false,
-        "ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
+        "ClassicCapsuleMaterial":"SolidDark","IslandMaterial":"SolidDark","MiniMaterial":"SolidDark","MiniExpandedMaterial":"SolidDark","PopupMaterial":"SolidDark",
         "AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
         "MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,
         "MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",

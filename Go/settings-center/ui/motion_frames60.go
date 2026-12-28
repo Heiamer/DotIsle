@@ -4,6 +4,7 @@ import (
 	"image"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -20,6 +21,21 @@ type motionFrames60 struct {
 func (m *motionFrames60) reset() {
 	m.stopTimer()
 	*m = motionFrames60{nativeIslandPreview60: nativeIslandPreview60{epoch: m.epoch + 1}}
+}
+
+func (m *motionFrames60) schedule(a *App, due time.Time) {
+	if m.cancel != nil && !due.Before(m.due) {
+		return
+	}
+	m.stopTimer()
+	m.due = due
+	epoch := m.epoch
+	m.cancel = ui.Current().After(due.Sub(ui.Current().Now()), func() {
+		if m.epoch == epoch {
+			m.cancel = nil
+			a.requestRebuild()
+		}
+	})
 }
 
 func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string, layers lyricLayers60, material string, follow bool) {
@@ -43,35 +59,42 @@ func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string,
 	if !follow && !m.playing {
 		options["seconds"] = phase * stageDuration60.Seconds()
 	}
-	key := layoutJSON([]any{options, a.musicPreviewAppearance(), a.pref("CapsuleCornerRadius"), a.pref("MusicCustomLayout"), a.pref("CompactWidth"), a.pref("AutoCompactMaxWidth"), a.pref("AutoCompactWidth")})
+	var track any
+	if follow {
+		track = []any{a.State["title"], a.State["artist"], a.State["coverVersion"], a.State["isPlaying"], a.State["currentLine"]}
+		if !stateBool(a.State, "media", "playing") {
+			options["seconds"] = a.State["position"]
+		}
+	}
+	key := layoutJSON([]any{options, track, a.musicPreviewAppearance(), a.pref("CapsuleCornerRadius"), a.pref("MusicCustomLayout"), a.pref("CompactWidth"), a.pref("AutoCompactMaxWidth"), a.pref("AutoCompactWidth")})
 	st.target = key
 	if st.pending {
 		return
 	}
+	playing := m.playing || (follow && stateBool(a.State, "media", "playing"))
+	interval := time.Second / 15
+	if m.expandedDemo {
+		interval = time.Second / 10
+	}
 	if st.key == key {
-		if !m.playing && !follow && st.frame != nil && st.err == "" {
+		if !playing && st.frame != nil && st.err == "" {
 			st.stopTimer()
 			return
-		}
-		interval := time.Second / 30
-		if follow && !stateBool(a.State, "media", "playing") {
-			interval = 250 * time.Millisecond
 		}
 		if st.err != "" {
 			interval = 750 * time.Millisecond
 		}
 		due := st.at.Add(interval)
-		if remaining := time.Until(due); remaining > 0 {
-			if st.cancel == nil || st.due != due {
-				st.stopTimer()
-				st.due = due
-				st.cancel = ui.Current().After(remaining, func() { st.cancel = nil; a.requestRebuild() })
-			}
+		if time.Now().Before(due) {
+			st.schedule(a, due)
 			return
 		}
 	}
 	st.stopTimer()
 	st.pending, st.at = true, time.Now()
+	if playing {
+		st.schedule(a, st.at.Add(interval))
+	}
 	epoch := st.epoch
 	options["seconds"] = phase * stageDuration60.Seconds()
 	finish := func(frame *layoutPreviewFrame, img image.Image, radius float32, message string) {
@@ -79,13 +102,19 @@ func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string,
 			return
 		}
 		st.pending = false
-		if key != st.target || !a.centerVisible || !a.Connected || a.Page != PageIsland60 || a.islandBaseTab != islandMotionStage60 {
+		if !a.centerVisible || !a.Connected || a.Page != PageIsland60 || a.islandBaseTab != islandMotionStage60 {
+			return
+		}
+		if key != st.target {
+			a.requestRebuild()
 			return
 		}
 		if frame == nil {
 			st.failed(mode, key, message)
+			a.requestRebuild()
 			return
 		}
+		same := st.frame != nil && st.frame.Width == frame.Width && st.frame.Height == frame.Height && st.radius == radius && st.material == material && st.key == key && st.err == ""
 		if st.frame != nil && st.frame.Bitmap != nil {
 			frame.Bitmap = st.frame.Bitmap
 			frame.Bitmap.Update(img)
@@ -94,6 +123,9 @@ func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string,
 		}
 		st.frame, st.radius, st.material = frame, radius, material
 		st.key, st.mode, st.err, st.misses = key, mode, "", 0
+		if !same || (playing && st.cancel == nil) {
+			a.requestRebuild()
+		}
 	}
 	a.startAsync(func() {
 		reply, err := a.requestIsland60("islandPreview", options)
@@ -110,7 +142,7 @@ func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string,
 			frame = nil
 			message = "请使用配套版本的灵动岛内核"
 		}
-		a.applyAsync(func() { finish(frame, img, float32(radius), message) })
+		mygo.RunOnMain(func() { finish(frame, img, float32(radius), message) })
 	}, func(any) { finish(nil, nil, 0, "原生动效预演暂时不可用") })
 }
 

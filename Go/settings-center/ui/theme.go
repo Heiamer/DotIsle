@@ -29,12 +29,12 @@ const (
 
 // Settings tabs (settings_hub.rs routing).
 const (
-	TabRoot          = 255
-	TabGroupFirst    = 240
-	TabLayoutEditor  = 135
-	TabIslandFirst   = 128
-	TabIslandLast    = 134
-	TabModuleManager = 9
+	TabRoot                 = 255
+	TabGroupFirst           = 240
+	tabIslandProgressStyles = 135
+	TabIslandFirst          = 128
+	TabIslandLast           = 134
+	TabModuleManager        = 9
 )
 
 type Palette struct {

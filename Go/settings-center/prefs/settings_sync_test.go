@@ -351,7 +351,7 @@ func TestCanonicalNumericBoundsClampingParity(t *testing.T) {
 		"TopFraction":         0.95,
 		"CenterX":             0.95,
 		"TaskbarWidth":        640,
-		"IslandTopGap":        24,
+		"IslandTopGap":        32,
 		"CapsuleCornerRadius": 32,
 	}
 	for k, want := range expectHigh {

@@ -52,9 +52,9 @@ func TestV3SurfaceCaptures(t *testing.T) {
 	for page := PageHome; page <= PagePlugins; page++ {
 		add("page-"+itoa(page), page, TabRoot, "")
 	}
-	for _, tab := range []uint8{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 128, 129, 130, 131, 132, 133, 134, 135, 240, 241, 242} {
+	for _, tab := range []uint8{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 128, 129, 130, 131, 132, 133, 134, 240, 241, 242} {
 		add("settings-"+itoa(int(tab)), PageSettings, tab, "")
-		if tab != 135 && tab < 240 {
+		if tab < 240 {
 			cases = append(cases, capture{"settings-" + itoa(int(tab)) + "-middle", PageSettings, tab, false, 1200, 800, "", 1}, capture{"settings-" + itoa(int(tab)) + "-bottom", PageSettings, tab, false, 1200, 800, "", 2})
 		}
 	}

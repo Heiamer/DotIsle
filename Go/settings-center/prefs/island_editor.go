@@ -51,8 +51,8 @@ func LoadIslandEditor(path string) (IslandEditor, error) {
 	}
 	if p.TopGap < 0 {
 		p.TopGap = 12
-	} else if p.TopGap > 24 {
-		p.TopGap = 24
+	} else if p.TopGap > 32 {
+		p.TopGap = 32
 	}
 	if p.ExpandedCornerRadius < 8 || p.ExpandedCornerRadius > 48 {
 		p.ExpandedCornerRadius = 38

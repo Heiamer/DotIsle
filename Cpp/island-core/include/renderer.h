@@ -27,6 +27,7 @@ struct Frame {
     std::wstring previousClock;
     float tickMix = 1.f;
     float age = 0, rippleAge = 2, progress = 78.f/216;
+    std::array<float, 5> musicPulse{};
     float steadyTime = 0.f; // 单调递增时钟相位（秒），供循环扫光等持续动效使用，绝不随交互重置跳帧
     bool alternate = false, playing = true, dual = false;
     bool liked = false, muted = false, bottom = false, layoutPreview = false;
@@ -80,6 +81,11 @@ struct Frame {
     uint32_t hcButtonFace = 0x000000u;
     uint32_t hcButtonText = 0xFFFFFFu;
     uint32_t hcDisabledText = 0x3FF23Fu;
+
+    float audioPulse(size_t bar = 2) const noexcept {
+        return playing && activity && activity->animation && !activity->persistent.reducedMotion &&
+            (!activity->idleState.stopMediaAnimation || (live && live->playing)) ? musicPulse[bar] : 0.f;
+    }
 };
 
 struct OffscreenPixelBuffer {

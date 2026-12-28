@@ -162,7 +162,7 @@ $env:DOTISLE_CPP_TEST_BIN_DIR = 'C:\dotisle_build\release\Release'
 python -m unittest tests/test_ai_session_hooks_e2e.py tests/test_config_migration_e2e.py tests/test_devices_hotplug_e2e.py tests/test_media_polling_e2e.py -v
 
 # 2) 组装纯净便携运行时 + 生成 RuntimeFiles.json + 打 Portable ZIP（版本号与 Cpp/island-core/CMakeLists.txt 保持一致）
-$ver = '6.0.0'
+$ver = '6.0.1'
 $stage = "C:\dotisle_build\stage\LyricIsland-$ver"
 $zip   = "C:\dotisle_build\dist\LyricIsland-$ver-Portable.zip"
 cmake --install C:\dotisle_build\release --config Release --prefix $stage

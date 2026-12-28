@@ -22,7 +22,6 @@ func TestCanIdleExitPreservesTrayWork(t *testing.T) {
 		{"todo draft", func(a *App) { a.todoDialog = true }},
 		{"update review", func(a *App) { a.updateNotes = &updateNotes{} }},
 		{"reminder draft", func(a *App) { a.reminderFields[0] = leafEditField{seeded: true, text: "10", lastNative: "5"} }},
-		{"layout draft", func(a *App) { a.musicEditor = &musicEditor{Baseline: layoutJSON(musicLayout{Enabled: true})} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a := &App{Connected: true, State: map[string]any{"desktopWidgets": []any{}}}
@@ -60,9 +59,6 @@ func TestDetachCenterWindowReleasesBitmapCachesAndPreservesDrafts(t *testing.T) 
 	wallpaperCache.bmp = dummyBmp
 	wallpaperCache.when = time.Now()
 
-	draftLayout := musicLayout{Enabled: true}
-	baselineJSON := layoutJSON(musicLayout{Enabled: false})
-
 	a := &App{
 		Connected:     true,
 		centerVisible: true,
@@ -81,12 +77,6 @@ func TestDetachCenterWindowReleasesBitmapCachesAndPreservesDrafts(t *testing.T) 
 			key:     progressPreviewKey{Width: 300, Bar: "Normal"},
 			bitmap:  dummyBmp,
 			loading: true,
-		},
-		musicEditor: &musicEditor{
-			Draft:      draftLayout,
-			Baseline:   baselineJSON,
-			Preview:    &layoutPreviewFrame{Width: 400, Height: 120, Bitmap: dummyBmp},
-			PreviewKey: layoutPreviewKey{Draft: "draft"},
 		},
 		notificationIcons: notificationIconCache{
 			{source: "app.mail", pixels: 64}: {bitmap: dummyBmp, used: time.Now()},
@@ -119,12 +109,6 @@ func TestDetachCenterWindowReleasesBitmapCachesAndPreservesDrafts(t *testing.T) 
 	}
 	if a.progressPreview.bitmap != nil || a.progressPreview.loading {
 		t.Fatalf("progressPreview not cleared on detach: bmp=%v loading=%v", a.progressPreview.bitmap, a.progressPreview.loading)
-	}
-	if a.musicEditor == nil || a.musicEditor.Preview != nil {
-		t.Fatalf("musicEditor preview bitmap not cleared on detach")
-	}
-	if layoutJSON(a.musicEditor.Draft) == a.musicEditor.Baseline || a.CanIdleExit() {
-		t.Fatalf("unsaved musicEditor draft must be preserved across DetachCenterWindow")
 	}
 	if a.notificationIcons != nil {
 		t.Fatalf("notificationIcons not cleared on detach")

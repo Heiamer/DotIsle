@@ -127,7 +127,7 @@ func TestShellNavigationGlobalSearch(t *testing.T) {
 		{"材质与取色", "材质与取色", PageIsland60, 0, 3, 1},
 		{"交互与提示", "交互与提示", PageIsland60, 0, 2, 0},
 		{"圆角", "光效与动效", PageIsland60, 0, 3, 2},
-		{"布局编辑器", "布局编辑器", PageIsland60, 0, 4, 0},
+		{"滑块样式", "播放进度样式", PageIsland60, 0, islandMotionStage60, 0},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			a, tt := navigationTester60(t)

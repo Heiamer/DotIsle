@@ -1967,6 +1967,19 @@ bool Model::configure(View command,const Object& value) {
     } else {
         auto key = field(value,L"key");
         auto data = value.Lookup(L"value");
+        if (key==L"ProgressBarThumbSelection") {
+            const auto shape = data.GetString();
+            const bool thumbEnabled = shape!=L"None";
+            auto layout = next.GetNamedObject(L"MusicCustomLayout");
+            if (thumbEnabled) {
+                validateProgress(L"ProgressBarThumb",shape);
+                next.SetNamedValue(L"ProgressBarThumb",data);
+                layout.SetNamedValue(L"thumbStyle",data);
+            }
+            layout.SetNamedValue(L"thumbEnabled",flag(thumbEnabled));
+            key = L"ProgressBarThumbEnabled";
+            data = flag(thumbEnabled);
+        }
         bool motion = key.starts_with(L"Motion") || key.starts_with(L"Spring");
         bool capNull = key==L"CapsuleCornerRadius" && data.ValueType()==JsonValueType::Null;
         require(motion || capNull || key==L"IslandModuleOrder" || (key!=L"SoundLibraryVersion" && base.HasKey(key) && base.Lookup(key).ValueType()==data.ValueType()),L"不支持的设置或类型错误");
@@ -3152,7 +3165,7 @@ void Model::publish(bool animate) {
         }
     }
     next.center = static_cast<float>(std::clamp(config.GetNamedNumber(L"CenterX"),0.,1.));
-    next.gap = static_cast<float>(std::clamp(config.GetNamedNumber(L"IslandTopGap"),0.,24.));
+    next.gap = static_cast<float>(settings_merge::bounds::clampRange(config.GetNamedNumber(L"IslandTopGap"), settings_merge::bounds::kIslandTopGap));
     auto motion = config.GetNamedObject(L"Motion");
     next.motion.curve = curveOf(motion.TryLookup(L"Curve"));
     auto spring = motion.GetNamedObject(L"Spring",Object{});
@@ -3549,8 +3562,8 @@ void Model::snapshot(const Object& state) {
         cachedPersistentActivity = activity;
     }
     state.SetNamedValue(L"persistent", cachedPersistent);
-    state.SetNamedValue(L"version",str(L"6.0.0"));
-    state.SetNamedValue(L"bundleVersion",str(L"6.0.0"));
+    state.SetNamedValue(L"version",str(L"6.0.1"));
+    state.SetNamedValue(L"bundleVersion",str(L"6.0.1"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -4166,7 +4179,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (options.style.enabled) validateProgress(L"ProgressBarThumb",options.style.thumb);
         }
         request->mini = value.GetNamedBoolean(L"mini",server.activity.load()->mini);
-        request->gap = layout ? 0.f : static_cast<float>(std::clamp(value.GetNamedNumber(L"gap",0),0.,24.));
+        request->gap = layout ? 0.f : static_cast<float>(settings_merge::bounds::clampRange(value.GetNamedNumber(L"gap",0), settings_merge::bounds::kIslandTopGap));
         request->mode = layout ? 2 : integer(value,L"mode",0,0,2);
         auto radius = value.GetNamedNumber(L"radius",server.activity.load()->radius);
         if (request->mode==2) request->radius = static_cast<float>(std::clamp(radius,8.,48.));
@@ -4535,7 +4548,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         Object diag;
         diag.SetNamedValue(L"schemaVersion", num(2));
         diag.SetNamedValue(L"redacted", flag(true));
-        diag.SetNamedValue(L"version",str(L"6.0.0"));
+        diag.SetNamedValue(L"version",str(L"6.0.1"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"generatedAtMs", num(static_cast<double>(unixNowModel() * 1000LL)));
         diag.SetNamedValue(L"dataDirectory",str(utf8ToWideModel(diagnostics::redactSensitiveText(wideToUtf8Model(server.data), 512))));

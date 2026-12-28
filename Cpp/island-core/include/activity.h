@@ -28,6 +28,7 @@ struct Motion {
 struct ProgressStyle {
     std::wstring bar = L"Normal", thumb = L"Pill";
     bool enabled = false, spin = false, glow = true;
+    bool standardRail() const noexcept { return bar == L"Normal" && !enabled; }
     bool operator==(const ProgressStyle&) const = default;
 };
 struct ProgressPreview {
@@ -110,10 +111,10 @@ struct Activity {
     ProgressStyle style;
     std::wstring transport = L"Layered";
     std::wstring musicLayout = L"Console";
-    std::wstring classicMaterial = L"LightField";
-    std::wstring islandMaterial = L"LightField";
-    std::wstring miniMaterial = L"LightField";
-    std::wstring popupMaterial = L"LightField";
+    std::wstring classicMaterial = L"SolidDark";
+    std::wstring islandMaterial = L"SolidDark";
+    std::wstring miniMaterial = L"SolidDark";
+    std::wstring popupMaterial = L"SolidDark";
     std::wstring colorSource = L"Content";
     float acrylicCardFrost = 40.f, acrylicCardOpacity = 60.f;
     float acrylicCapsuleFrost = 40.f, acrylicCapsuleOpacity = 0.f;

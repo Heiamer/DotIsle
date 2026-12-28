@@ -81,7 +81,7 @@ int main() {
     auto exp = exportConfigBackup(dir, exportPath);
     CHECK(exp.success, "2. export with UTF-8 BOM succeeds");
     CHECK(exp.bundle.schemaVersion == 1, "2. schemaVersion == 1");
-    CHECK(exp.bundle.appVersion == "6.0.0", "2. appVersion == 6.0.0");
+    CHECK(exp.bundle.appVersion == "6.0.1", "2. appVersion == 6.0.1");
     CHECK(exp.bundle.exportedAt.size() == 20 &&
               exp.bundle.exportedAt.back() == 'Z',
           "2. exportedAt is real UTC ISO-8601");
@@ -2275,7 +2275,7 @@ int main() {
           "23. parse out-of-bounds motion JSON");
     JsonValue clamped = normalizeSettingsJsonValue(outOfBounds, false);
     const auto &co = clamped.asObject();
-    CHECK(co.at("IslandTopGap").asNumber() == 24.0, "23. IslandTopGap clamped to 24");
+    CHECK(co.at("IslandTopGap").asNumber() == 32.0, "23. IslandTopGap clamped to 32");
     const auto &cm = co.at("Motion").asObject();
     CHECK(cm.at("Radius").asNumber() == 8.0, "23. Motion.Radius clamped to 8");
     CHECK(cm.at("Duration").asNumber() == 1200.0, "23. Motion.Duration clamped to 1200");

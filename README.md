@@ -122,9 +122,9 @@ ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 cmd /c "cd /d Go\settings-center && build.cmd"
 
 # 3. 组装运行时并执行 C++ 3.0 全链路 E2E 门禁验收
-cmake --install Cpp/island-core/build-native --config Release --prefix publish/DotIsle-6.0.0
-Copy-Item Go/settings-center/LyricIsland.Center.exe publish/DotIsle-6.0.0/LyricIsland.Center.exe -Force
-python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime publish/DotIsle-6.0.0 --report validation/e2e-report.json
+cmake --install Cpp/island-core/build-native --config Release --prefix publish/DotIsle-6.0.1
+Copy-Item Go/settings-center/LyricIsland.Center.exe publish/DotIsle-6.0.1/LyricIsland.Center.exe -Force
+python build/e2e_cpp_release.py --repo . --version 6.0.1 --runtime publish/DotIsle-6.0.1 --report validation/e2e-report.json
 ```
 
 - **CI 自动化发布**：仓库内置 [Windows C++ 3.0 三源镜像发布工作流](.github/workflows/windows-cpp-release.yml)，自动完成 C++23 与 Go 构建、CTest & Go 全量测试、E2E 门禁验收，并按惯例同步发布至 **GitHub + GitCode + Gitee** 三源镜像。

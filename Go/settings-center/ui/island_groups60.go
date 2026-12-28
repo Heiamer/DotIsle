@@ -6,7 +6,6 @@ import (
 	"dotisle/settings/themes"
 )
 
-// The shell and layout preview depend on the original 0..4 page numbers.
 const (
 	islandQuickConfig60 = 5
 	islandMotionStage60 = 6
@@ -22,7 +21,6 @@ var islandAdvanced60 = [...]struct {
 	{"尺寸与排版", 128, 3, 0},
 	{"材质与取色", 129, 3, 1},
 	{"光效与动效", 131, 3, 2},
-	{"布局编辑器", TabLayoutEditor, 4, 0},
 }
 
 func (a *App) showIslandGroup60(base, sub int) {
@@ -33,6 +31,10 @@ func (a *App) showIslandGroup60(base, sub int) {
 }
 
 func (a *App) openUnifiedIslandSetting(tab uint8) {
+	if tab == tabIslandProgressStyles {
+		a.showIslandGroup60(islandMotionStage60, 0)
+		return
+	}
 	for _, section := range islandAdvanced60 {
 		if tab == section.tab {
 			a.showIslandGroup60(section.base, section.sub)
@@ -50,7 +52,7 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		group = 1
 	case islandMotionStage60:
 		group = 2
-	case 2, 3, 4:
+	case 2, 3:
 		group = 3
 	}
 	const tabH float32 = 42
@@ -95,7 +97,7 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		y = a.islandModulesGroup20(t, x, y, w) + gap
 		y = a.islandPersistent60(t, x, y, w) + gap
 		return a.islandModuleRoutingSummary60(t, x, y, w)
-	case 2, 3, 4:
+	case 2, 3:
 		return a.islandAdvancedGroup60(t, x, y, w)
 	default:
 		y = a.islandAppearanceGroup20(t, x, y, w) + gap
@@ -141,8 +143,6 @@ func (a *App) islandAdvancedGroup60(t *tokens60, x, y, w float32) float32 {
 	y += 34 + themes.CardGap60
 	tab := islandAdvanced60[selected].tab
 	switch tab {
-	case TabLayoutEditor:
-		return a.musicLayoutEditor(&a.Palette, x, y, w)
 	case 130:
 		y = a.islandMultiMonitor60(t, x, y, w) + themes.CardGap60
 	}
