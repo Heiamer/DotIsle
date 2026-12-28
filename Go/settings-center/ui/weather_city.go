@@ -31,6 +31,9 @@ func (a *App) BeginCenterVisit() {
 
 func (a *App) EndCenterVisit() {
 	a.centerVisible = false
+	a.nativeIslandPreview60.reset()
+	a.musicStage.native.reset()
+	a.musicStage.start = time.Time{}
 	a.closeMailDialog()
 	a.cancelWechatWarning()
 	a.cancelGestureTutorial()

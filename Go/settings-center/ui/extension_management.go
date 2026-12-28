@@ -2,6 +2,8 @@ package ui
 
 import (
 	"dotisle/settings/island"
+	"dotisle/settings/themes"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,6 +19,57 @@ var extensions60 = [...]extension60{
 	{"hydration", "喝水提醒", "water", "按活跃用机时间提醒喝水，并记录饮水量。", PageHydration60},
 	{"sedentary", "久坐提醒", "stand", "达到连续用机时长后提醒起身。", PageSedentary60},
 	{"widgets", "小组件系统", "folder", "管理桌面小组件，关闭后停止组件宿主。", PageWidgets},
+}
+
+func (a *App) hubModuleEnabled(id string) bool {
+	if a.layout.DisabledModules != nil && a.layout.DisabledModules[id] {
+		return false
+	}
+	switch id {
+	case "widgets":
+		return a.extensionEnabled(PageWidgets)
+	case "quota":
+		return a.extensionEnabled(PageQuota60)
+	case "mail":
+		return a.extensionEnabled(PageMail60)
+	case "calendar":
+		return a.extensionEnabled(PageCalendar60)
+	case "hydration":
+		return a.extensionEnabled(PageHydration60)
+	case "sedentary":
+		return a.extensionEnabled(PageSedentary60)
+	case "bluetooth":
+		return a.islandBool("DeviceRemindersEnabled", true)
+	case "notifications":
+		return a.islandBool("NotificationsEnabled", true)
+	case "shelf":
+		return a.leafBool("FileShelfEnabled", true) || a.leafBool("ClipboardHistoryEnabled", false)
+	default:
+		return true
+	}
+}
+
+func (a *App) setHubModuleEnabled(id string, enabled bool) {
+	if a.layout.DisabledModules == nil {
+		a.layout.DisabledModules = map[string]bool{}
+	}
+	if enabled {
+		delete(a.layout.DisabledModules, id)
+	} else {
+		a.layout.DisabledModules[id] = true
+	}
+	a.saveCenterLayout60()
+	switch id {
+	case "widgets", "quota", "mail", "calendar", "hydration", "sedentary":
+		a.toggleExtension(id, enabled)
+	case "bluetooth":
+		a.pushNative("DeviceRemindersEnabled", enabled)
+	case "notifications":
+		a.pushNative("NotificationsEnabled", enabled)
+	case "shelf":
+		a.pushNative("FileShelfEnabled", enabled)
+	}
+	a.requestRebuild()
 }
 
 func (a *App) extensionEnabled(page int) bool {
@@ -41,6 +94,12 @@ func (a *App) extensionEnabled(page int) bool {
 		}
 		settings, _ := a.reminderPluginMap60(id)
 		return settings["enabled"] == true
+	case PageShelf60:
+		return a.hubModuleEnabled("shelf")
+	case PageNotifications:
+		return a.hubModuleEnabled("notifications")
+	case PagePlugins:
+		return a.hubModuleEnabled("plugins")
 	default:
 		return true
 	}
@@ -97,23 +156,25 @@ func (a *App) toggleExtension(id string, enabled bool) {
 
 func (a *App) extensionSettings(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
-	const rowH = float32(68)
-	card60(&t, x, y, w, rowH*float32(len(extensions60)), 16)
+	const pad, rowH = themes.CardPad60, themes.RowHeight56
+	y = SectionHeader60(&t, "功能开关", "", x, y, w)
+	card60(&t, x, y, w, rowH*float32(len(extensions60)), themes.RadiusCard60)
 	for i, extension := range extensions60 {
-		rowY := y + rowH*float32(i)
+		rowY := y + float32(i)*rowH
 		if i > 0 {
-			rule60(&t, x+48, rowY, w-64)
+			rule60(&t, x+pad+30, rowY, w-2*pad-30)
 		}
-		icon60(extension.icon, x+17, rowY+23, 20, t.blue)
-		label60(extension.name, x+48, rowY+12, 14, t.text, 600, w-120)
-		label60(extension.detail, x+48, rowY+34, 12, t.secondary, 400, w-120)
+		icon60(extension.icon, x+pad, rowY+(rowH-20)/2, 20, t.blue)
 		enabled := a.extensionEnabled(extension.page)
-		available := (a.Connected || a.onCommand != nil) && !a.extensionPending[extension.id]
-		status := "已关闭"
-		if enabled {
-			status = "已启用"
+		available := a.Connected && !a.extensionPending[extension.id]
+		status := pluginChoice(enabled, "已启用", "已关闭")
+		detail := extension.detail
+		if a.extensionPending[extension.id] {
+			detail = "正在切换，请等待点屿确认。"
 		}
-		toggle60(&t, x+w-56, rowY+22, enabled, func() {
+		label60(extension.name, x+pad+30, rowY+7, themes.TypeBodyStrong60.Size, t.text, themes.TypeBodyStrong60.Weight, w-2*pad-88)
+		label60(detail, x+pad+30, rowY+28, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-2*pad-88).Style(s.Overflow(s.Clip)).Tooltip(detail)
+		toggle60(&t, x+w-pad-40, rowY+(rowH-24)/2, enabled, func() {
 			if available {
 				a.toggleExtension(extension.id, !enabled)
 			}

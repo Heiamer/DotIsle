@@ -21,7 +21,7 @@ import (
 const (
 	MigrationSchemaVersion       = 1
 	MigrationJournalVersion      = 1
-	MigrationAppVersion          = "5.6.4"
+	MigrationAppVersion          = "6.0.0"
 	MaxBackupBytes               = 16 * 1024 * 1024
 	MaxSingleClipboardImageBytes = 2 * 1024 * 1024
 	MaxTotalClipboardImagesBytes = 6 * 1024 * 1024
@@ -2360,7 +2360,7 @@ const coreDefaultsJSON = `{
 	"IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
 	"ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
 	"IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
-	"CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":true,"ExpandedCoverOverlay":false,
+	"CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":false,"ExpandedCoverOverlay":false,
 	"ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
 	"AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
 	"MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,
@@ -2375,12 +2375,14 @@ const coreDefaultsJSON = `{
 	"CalendarSources":[],
 	"AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
 	"DesktopWidgets":[],"DesktopWidgetSizes":{},
+	"DesktopWidgetGlass":{"backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"pauseOnOccluded":true,"liveCaptureFps":30,"cornerPreset":"medium","marginLeft":16,"marginTop":16,"marginRight":16,"marginBottom":16,"customFontFamily":""},
 	"ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
 	"WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
 	"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
 	"IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
 	"TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
-	"Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
+	"LyricEmojiEnabled":false,"LyricSnowEnabled":false,"LyricPetalsEnabled":false,"LyricStarsEnabled":false,
+	"Translation":true,"WordHighlight":true,"LyricTransition":"Slide","LyricWordMotion":"None","LyricProgressColor":"#DDF6FF","FontSize":14,
 	"HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
 	"IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
 	"TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",

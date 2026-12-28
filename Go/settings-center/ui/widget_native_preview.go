@@ -10,9 +10,9 @@ import (
 )
 
 type widgetPreviewKey struct {
-	kind, size, material, source string
-	opacity                      float64
-	revision                     float64
+	kind, size, material, source, glassSig string
+	opacity                                float64
+	revision                               float64
 }
 
 type widgetPreviewResult struct {
@@ -35,12 +35,16 @@ func (a *App) previewContent(kind string) (map[string]any, map[string]any, bool)
 	if source := previewSource(a.State, kind); source != nil {
 		return a.State, source, false
 	}
+	// 纯时间/静态日历类直接展示真实系统时间；其余组件在未摆放或暂无实时数据时自动使用隔离的精装样板数据（带「示例」标记），
+	// 让组件库中所有 50 款卡片呈现苹果级完整观感而非空态毛坯。
 	switch kind {
-	case "note", "anniversary", "schedule", "weather", "storage", "worldClock":
+	case "clock", "analogClock", "glassClock", "squareClock", "moonPhase",
+		"lunarCalendar", "yearProgress", "uptime", "quickToggle", "shortcuts", "quickDock":
+		return a.State, nil, false
+	default:
 		examples := a.widgetGalleryExamples(time.Now()).State
 		return examples, previewSource(examples, kind), true
 	}
-	return a.State, nil, false
 }
 
 func (a *App) clearWidgetPreviewCache() {
@@ -61,7 +65,13 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 	snapshot, source, example := a.previewContent(kind)
 	id := stateString(source, "library-"+kind, "id")
 	revision, _ := source["revision"].(float64)
-	key := widgetPreviewKey{kind, size, material, id, a.widgetLibraryOpacity(), revision}
+	glassSig := ""
+	if material == "liquidGlass" || material == "monetFrost" {
+		if rawGlass, err := json.Marshal(a.widgetGlassSettings()); err == nil {
+			glassSig = string(rawGlass)
+		}
+	}
+	key := widgetPreviewKey{kind, size, material, id, glassSig, a.widgetLibraryOpacity(), revision}
 	result, cached := state.previews[key]
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if result.bitmap != nil {
@@ -71,7 +81,7 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 		if cached {
 			label = "预览不可用"
 		}
-		CenteredText(label, x, y, w, h, 12, 0xFFFFFF, false).IgnoreInput(true)
+		CenteredText(label, x, y, w, h, 12, theme60(&a.Palette).secondary, false).IgnoreInput(true)
 	}
 	refresh := time.Minute
 	if source != nil && !example {

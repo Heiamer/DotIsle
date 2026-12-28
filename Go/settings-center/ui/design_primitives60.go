@@ -16,7 +16,8 @@ const (
 	ButtonKindPrimary   = 0
 	ButtonKindSecondary = 1
 	ButtonKindText      = 2
-	ButtonKindInset     = 3
+	ButtonKindInset     = 3 // an unselected choice
+	ButtonKindChipOn    = 4 // the selected choice
 )
 
 // SectionHeader60 renders a unified section heading with optional secondary subtitle
@@ -33,16 +34,43 @@ func SectionHeader60(t *tokens60, title, subtitle string, x, y, w float32) float
 	return nextY
 }
 
-// Badge60 renders a semantic status pill strictly driven by Palette60.StatusTone
-// and returns the pill width so callers can chain badges horizontally.
+// tabItem60 is an underline tab; the bar sits on the hairline its caller draws.
+func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selected bool, click func()) {
+	item := ui.ButtonBase().Key(key).Label(label).AccessSelected(selected).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Cursor(s.CursorPointer))
+	hovered := ui.NewSignal(false)
+	item.OnHover(func(in bool) { hovered.Set(in) })
+	item.OnClick(wrapClick(click))
+	item.Children(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(3), s.Width(w), s.Height(h-10), s.Radius(themes.RadiusControl60),
+			s.Background(func() s.Color {
+				if hovered.Get() && !selected {
+					return hoverFill60(t)
+				}
+				return s.Transparent
+			}), ui.Animate(&ui.Transition{Animation: ui.Snappy})).IgnoreInput(true)
+		weight, ink := 400, t.secondary
+		if selected {
+			weight, ink = 600, t.blue
+			barAttrs := []s.Attr{
+				s.Position(s.Absolute), s.Left(10), s.Top(h - 2), s.Width(w - 20),
+				s.Height(2), s.Radius(1), s.Background(Col(t.blue)),
+			}
+			if !t.reducedMotion {
+				barAttrs = append(barAttrs, s.Enter(s.Opacity(0), s.Scale(0.4)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
+			}
+			ui.Box().Style(barAttrs...).IgnoreInput(true)
+		}
+		centered60(text, 0, 0, w, h-4, 13, ink, weight).IgnoreInput(true)
+	})
+}
+
+// Badge60 渲染无边框的浅色胶囊徽章，返回徽章宽度便于水平排布。
 func Badge60(t *tokens60, tone themes.StatusTone60, text string, x, y float32) float32 {
 	colors := t.spec.StatusTone(tone)
-	w := textWidth60(text, themes.TypeBadge60.Size) + themes.SpaceMD60*2
-	if w < 44 {
-		w = 44
-	}
-	h := float32(22)
-	pill := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusTag60), s.Background(Col(colors.Background))).IgnoreInput(true)
+	const h float32 = 21
+	w := badgeWidth60(text)
+	pill := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(h/2), s.Background(Col(colors.Background))).IgnoreInput(true)
 	if t.highContrast {
 		pill.Style(s.BorderWidth(1), s.BorderColor(Col(colors.Border)))
 	}
@@ -50,6 +78,10 @@ func Badge60(t *tokens60, tone themes.StatusTone60, text string, x, y float32) f
 		centered60(text, 0, 0, w, h, themes.TypeBadge60.Size, colors.Foreground, themes.TypeBadge60.Weight)
 	})
 	return w
+}
+
+func badgeWidth60(text string) float32 {
+	return max(42, textWidth60(text, themes.TypeBadge60.Size)+20)
 }
 
 // ProgressBar60 renders a spring-interpolated horizontal progress track with

@@ -62,6 +62,8 @@ struct Settings {
         unsigned mode{};
         float radius = 21, gap = 0;
         bool mini = false;
+        bool motionStage = false, follow = false;
+        float seconds = 0, width = 0, height = 0;
         std::optional<ProgressPreview> progress;
         std::shared_ptr<const Activity> layout;
         std::promise<std::wstring> image;
@@ -88,6 +90,7 @@ struct Settings {
     std::atomic<float> compactTarget{250}, compactWidth{250};
     std::atomic<unsigned> generation{}, tier{};
     std::atomic<bool> fullscreen{}, fullscreenSuppressed{}, visible{}, playing{true};
+    std::atomic<bool> rendererLoaded{}, residentIdle{};
     std::atomic<std::uint64_t> fullscreenTriggerWindow{0}, fullscreenTriggerMonitor{0};
     std::atomic<bool> locked{}, osdEnabled{true};
     std::atomic<std::shared_ptr<const MediaPolicy>> mediaPolicy;

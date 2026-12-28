@@ -129,11 +129,11 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 			pauseLabel = "恢复通知"
 			pauseIcon = "play_arrow"
 		}
-		Button(p, pauseLabel, 0, 0, 132, 40, pauseLabel, pauseIcon, true, true, func() {
+		Button(p, pauseLabel, 0, 0, 116, 34, pauseLabel, pauseIcon, true, true, func() {
 			a.pushNative("PauseNotifications", !paused)
 		})
 		// Action::SettingsTab(242): the 通知与提醒 group in settings_hub.
-		Button(p, "通知设置", 144, 0, 132, 40, "通知设置", "settings", true, true, func() {
+		Button(p, "通知设置", 126, 0, 116, 34, "通知设置", "settings", true, true, func() {
 			a.openSettings(242)
 		})
 		confirmClear := time.Since(noticeClearArmAt) < 4*time.Second
@@ -141,7 +141,7 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 		if confirmClear {
 			clearLabel = "确认清理？"
 		}
-		Button(p, "清理记录", w-144, 0, 144, 40, clearLabel, "delete", !confirmClear, len(events) > 0, func() {
+		Button(p, "清理记录", w-116, 0, 116, 34, clearLabel, "delete", !confirmClear, len(events) > 0, func() {
 			if time.Since(noticeClearArmAt) < 4*time.Second {
 				noticeClearArmAt = time.Time{}
 				a.command("historyClear", nil)
@@ -150,7 +150,7 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 				a.pushToast("再次点击“确认清理？”以清空全部通知记录")
 			}
 		})
-		ly = 56
+		ly = 48
 		Segmented(p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })
 		ly += 56
 		if banner {
@@ -175,14 +175,8 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 			shown++
 		}
 		if shown == 0 {
-			Panel(p, 0, ly, w, 212, s.Container)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if svg := Symbol("volume_up"); svg != nil {
-				// TODO(mygo 1.0): .TextColor(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(svg).Style(style.FontSize(30), style.TextColor(Col(s.Primary)), style.Position(style.Absolute), style.Left(26), style.Top(ly+28))
-			}
-			Label("暂时没有这类通知", 26, ly+88, 16, s.OnSurface, true, w-52)
-			Label("新收到的通知会自动出现在这里。", 26, ly+140, 13, s.OnSurfaceVariant, false, w-52)
+			t := theme60(p)
+			EmptyState60(&t, "bell", "暂时没有这类通知", "新收到的通知会自动出现在这里。", 0, ly, w, 212, "", nil)
 			ly += 232
 		}
 		if errorText != "" {

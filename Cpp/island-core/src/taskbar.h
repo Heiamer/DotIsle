@@ -12,7 +12,8 @@
 namespace island {
 
 constexpr float taskbarCanvasWidth = 720.f;
-constexpr float taskbarCanvasHeight = 260.f;
+// 画布高度需足以同时容纳 248dp AI 额度展开大卡 + 10dp 呼吸缝隙 + 最高 76dp 任务栏，彻底杜绝大卡向下遮挡任务栏胶囊
+constexpr float taskbarCanvasHeight = 360.f;
 constexpr float taskbarStripHeight = 38.f;
 
 /// 任务栏空白区三级自适应策略（PRD §3.2）。

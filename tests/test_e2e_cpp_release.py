@@ -124,7 +124,7 @@ def create_complete_release_assets(
 
 
 class E2eCppReleaseAssetsGateTests(unittest.TestCase):
-    VERSION = "5.6.4"
+    VERSION = "6.0.0"
 
     def test_non_object_inventory_fails_even_with_correct_archive_hashes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

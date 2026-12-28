@@ -7,7 +7,7 @@
 
 namespace island::sidedock {
 
-constexpr float kCanvasWidth = 440.f;
+constexpr float kCanvasWidth = 596.f;
 constexpr float kCanvasHeight = 460.f;
 constexpr float kCapsuleWidth = 36.f;
 constexpr float kCapsuleWidthIdle = 48.f;
@@ -34,7 +34,7 @@ constexpr float kSafeMarginDp = 12.f;
 struct Placement {
     int winX = 0;
     int winY = 0;
-    int winW = 440;
+    int winW = 596;
     int winH = 360;
     double clampedYRatio = 0.45;
     bool rightEdge = false;

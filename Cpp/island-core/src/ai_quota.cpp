@@ -6,6 +6,7 @@
 #include <windows.h>
 #undef GetObject
 #include <wincrypt.h>
+#include <bcrypt.h>
 #include <winhttp.h>
 #include "handles.h"
 #include "calendar_winhttp_guard.h"
@@ -29,7 +30,6 @@ namespace {
 
 using namespace winrt::Windows::Data::Json;
 constexpr size_t kMaxReadBytes = 2 * 1024 * 1024;
-constexpr int64_t kFreshSeconds = 6 * 3600;
 
 int64_t unixNowSec() {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -297,7 +297,7 @@ std::optional<std::string> httpRequestExternalSecure(
     }
 
     UniqueWinHttp hSession(WinHttpOpen(
-        L"DotIsle/5.6.4",
+        L"DotIsle/6.0.0",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -503,7 +503,7 @@ std::optional<std::string> httpRequestLocalDaemon(
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
     if (std::wstring_view(host, uc.dwHostNameLength) != L"127.0.0.1") return std::nullopt;
 
-    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.4", WINHTTP_ACCESS_TYPE_NO_PROXY,
+    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/6.0.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     if (!hSession) return std::nullopt;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
@@ -622,6 +622,181 @@ std::optional<std::string> httpRequestLocalDaemon(
     return resp;
 }
 
+/// 共享只读读取任意本地文件（允许其他进程同时读写与删除，解决 Cursor 运行中锁定 state.vscdb / -wal 问题）。
+std::optional<std::string> readFileSharedBytes(const std::filesystem::path& path, size_t maxBytes) {
+    UniqueHandle h(CreateFileW(
+        path.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr));
+    if (!h) return std::nullopt;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h.get(), &sz) || sz.QuadPart <= 0 || static_cast<uint64_t>(sz.QuadPart) > maxBytes) {
+        return std::nullopt;
+    }
+    std::string data(static_cast<size_t>(sz.QuadPart), '\0');
+    size_t offset = 0;
+    while (offset < data.size()) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(data.size() - offset, 1024 * 1024));
+        DWORD got = 0;
+        if (!ReadFile(h.get(), data.data() + offset, chunk, &got, nullptr)) return std::nullopt;
+        if (got == 0) break;
+        offset += got;
+    }
+    data.resize(offset);
+    return data.empty() ? std::nullopt : std::optional<std::string>(std::move(data));
+}
+
+bool isOfficialQuotaHost(std::wstring_view host) {
+    static constexpr std::wstring_view kAllowed[] = {
+        L"cursor.com",
+        L"api2.cursor.sh",
+        L"api.anthropic.com",
+        L"api.deepseek.com",
+        L"openrouter.ai",
+        L"api.moonshot.cn",
+    };
+    for (const auto allowed : kAllowed) {
+        if (_wcsicmp(std::wstring(host).c_str(), std::wstring(allowed).c_str()) == 0) return true;
+    }
+    return false;
+}
+
+/// 官方固定域名白名单 HTTPS 请求：支持系统代理（适配代理网络环境），严格校验证书并禁用重定向。
+std::optional<std::string> httpRequestOfficialHttps(
+    const std::wstring& url,
+    const std::wstring& method,
+    const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+    const std::string& body,
+    int timeoutMs = 6000,
+    calendar::CancelGroup* cancelGroup = nullptr) {
+    if (cancelGroup && cancelGroup->isCancelled()) return std::nullopt;
+    URL_COMPONENTSW uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256]{};
+    wchar_t path[2048]{};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = ARRAYSIZE(host);
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = ARRAYSIZE(path);
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS || uc.dwHostNameLength == 0) return std::nullopt;
+    if (!isOfficialQuotaHost(std::wstring_view(host, uc.dwHostNameLength))) return std::nullopt;
+
+    auto sendOnce = [&](DWORD accessType) -> std::optional<std::string> {
+        UniqueWinHttp hSession(WinHttpOpen(
+            L"DotIsle/6.0.0",
+            accessType,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            WINHTTP_FLAG_ASYNC));
+        if (!hSession) return std::nullopt;
+        WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+
+        UniqueWinHttp hConnect(WinHttpConnect(hSession.get(), host, uc.nPort, 0));
+        if (!hConnect) return std::nullopt;
+
+        HINTERNET rawReq = WinHttpOpenRequest(
+            hConnect.get(), method.c_str(), path, nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (!rawReq) return std::nullopt;
+
+        DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
+
+        std::wstring headerBlock;
+        WStringZeroGuard headerZeroer{headerBlock};
+        for (const auto& [k, v] : headers) {
+            if (k.find_first_of(L"\r\n") != std::wstring::npos || v.find_first_of(L"\r\n") != std::wstring::npos) continue;
+            headerBlock += k;
+            headerBlock += L": ";
+            headerBlock += v;
+            headerBlock += L"\r\n";
+        }
+
+        auto ctx = std::make_shared<QuotaWinHttpAsyncContext>(rawReq, QuotaWinHttpCloseOp{});
+        auto* callbackHolder = new std::shared_ptr<QuotaWinHttpAsyncContext>(ctx);
+        DWORD_PTR dwCtx = reinterpret_cast<DWORD_PTR>(callbackHolder);
+        if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &dwCtx, sizeof(dwCtx))) {
+            delete callbackHolder;
+            WinHttpCloseHandle(rawReq);
+            return std::nullopt;
+        }
+        const DWORD cbFlags = WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+        if (WinHttpSetStatusCallback(rawReq, localDaemonWinHttpAsyncCallback, cbFlags, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+            DWORD_PTR zeroCtx = 0;
+            WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &zeroCtx, sizeof(zeroCtx));
+            delete callbackHolder;
+            WinHttpCloseHandle(rawReq);
+            return std::nullopt;
+        }
+
+        std::string resp;
+        QuotaAsyncCloser closer{ctx};
+        calendar::CancelGroup::ScopedRegistration cancelReg(cancelGroup, [weakCtx = std::weak_ptr<QuotaWinHttpAsyncContext>(ctx)] {
+            if (auto c = weakCtx.lock()) c->onCancelled();
+        });
+        if (!cancelReg.registered()) return std::nullopt;
+
+        LPVOID bodyPtr = body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data());
+        DWORD bodyLen = static_cast<DWORD>(body.size());
+        ctx->prepareStage(calendar::AsyncWinHttpStage::SendComplete);
+        if (!ctx->withHandle([&](HINTERNET h) {
+                return WinHttpSendRequest(
+                    h,
+                    headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
+                    headerBlock.empty() ? 0 : static_cast<DWORD>(headerBlock.size()),
+                    bodyPtr, bodyLen, bodyLen, dwCtx) != FALSE;
+            }) || !ctx->waitForStage().completed) {
+            return std::nullopt;
+        }
+
+        ctx->prepareStage(calendar::AsyncWinHttpStage::HeadersAvailable);
+        if (!ctx->withHandle([](HINTERNET h) { return WinHttpReceiveResponse(h, nullptr) != FALSE; }) ||
+            !ctx->waitForStage().completed) {
+            return std::nullopt;
+        }
+
+        DWORD statusCode = 0, statusSize = sizeof(statusCode);
+        const bool statusOk = ctx->withHandle([&](HINTERNET h) {
+            return WinHttpQueryHeaders(h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                       WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX) != FALSE;
+        });
+        if (!statusOk || statusCode < 200 || statusCode >= 300) return std::nullopt;
+
+        for (;;) {
+            ctx->prepareStage(calendar::AsyncWinHttpStage::DataAvailable);
+            if (!ctx->withHandle([](HINTERNET h) { return WinHttpQueryDataAvailable(h, nullptr) != FALSE; })) return std::nullopt;
+            const auto availRes = ctx->waitForStage();
+            if (!availRes.completed) return std::nullopt;
+            if (availRes.value == 0) break;
+            const DWORD toRead = std::min<DWORD>(availRes.value, static_cast<DWORD>(512 * 1024 - std::min<size_t>(resp.size(), 512 * 1024)));
+            if (toRead == 0) break;
+
+            const size_t cur = resp.size();
+            resp.resize(cur + toRead);
+            ctx->prepareStage(calendar::AsyncWinHttpStage::ReadComplete);
+            if (!ctx->withHandle([&](HINTERNET h) { return WinHttpReadData(h, resp.data() + cur, toRead, nullptr) != FALSE; })) return std::nullopt;
+            const auto readRes = ctx->waitForStage();
+            if (!readRes.completed) return std::nullopt;
+            if (readRes.value == 0) {
+                resp.resize(cur);
+                break;
+            }
+            resp.resize(cur + readRes.value);
+            if (resp.size() >= 512 * 1024) break;
+        }
+        return resp;
+    };
+
+    if (auto proxied = sendOnce(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)) return proxied;
+    if (cancelGroup && cancelGroup->isCancelled()) return std::nullopt;
+    return sendOnce(WINHTTP_ACCESS_TYPE_NO_PROXY);
+}
+
 // ---------- DPAPI 凭证解密（对照 ai_quota_sources.rs） ----------
 
 struct DecryptedCred {
@@ -733,10 +908,12 @@ struct LocalReading {
     std::vector<M> metrics;
 };
 
-std::optional<LocalReading> parseCodexLimits(const JsonObject& limits, int64_t at, int64_t nowSec) {
+std::optional<LocalReading> parseCodexLimits(const JsonObject& limits, int64_t at, int64_t nowSec,
+                                             const std::wstring& groupPrefix = {}) {
     if (!limits) return std::nullopt;
     auto lid = jsonStr(limits, L"limit_id");
-    if (!lid.empty() && lid != L"codex") return std::nullopt;
+    if (lid.empty()) lid = jsonStr(limits, L"limitId");
+    if (groupPrefix.empty() && !lid.empty() && lid != L"codex") return std::nullopt;
     LocalReading r;
     r.id = L"codex-local";
     r.provider = L"codex";
@@ -759,42 +936,130 @@ std::optional<LocalReading> parseCodexLimits(const JsonObject& limits, int64_t a
             if (auto ts = parseStampSec(rv2)) resetAt = *ts;
         } else if (auto ra = jsonNum(w, L"reset_after_seconds"); ra && *ra >= 0 && *ra < 31536000) {
             resetAt = at + static_cast<int64_t>(*ra);
+        } else if (auto ri = jsonNum(w, L"resets_in_seconds"); ri && *ri >= 0 && *ri < 31536000) {
+            resetAt = at + static_cast<int64_t>(*ri);
         }
         if (resetAt > 0 && resetAt <= nowSec) continue;
         if (used && mins && *mins > 0) {
             double left = 100.0 - std::clamp(*used, 0.0, 100.0);
             uint64_t wm = static_cast<uint64_t>(*mins);
-            std::wstring label = (wm == 300) ? L"5 小时" : (wm == 10080 ? L"每周" : (std::to_wstring(wm) + L" 分钟"));
+            std::wstring period = (wm == 300) ? L"5 小时"
+                                : (wm == 10080 ? L"每周"
+                                : ((wm % 1440 == 0) ? (std::to_wstring(wm / 1440) + L" 天")
+                                : (std::to_wstring(wm) + L" 分钟")));
+            std::wstring label = groupPrefix.empty() ? period : (groupPrefix + L" · " + period);
             r.metrics.push_back({label, formatPercentLeft(left), resetAt, wm, left});
             if (wm == 300 && (r.fiveHour < 0.0 || left < r.fiveHour)) r.fiveHour = left;
             if (wm == 10080 && (r.weekly < 0.0 || left < r.weekly)) r.weekly = left;
         }
     }
-    if (!r.metrics.empty()) r.status = L"本机记录";
+    if (!r.metrics.empty()) r.status = L"可获取";
     return r;
 }
 
-std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t nowSec) {
-    std::filesystem::path exe;
-    auto localApp = envVar(L"LOCALAPPDATA");
-    if (!localApp.empty()) {
-        std::error_code ec;
-        auto root = std::filesystem::path(localApp) / L"OpenAI" / L"Codex" / L"bin";
-        std::filesystem::file_time_type bestTime{};
-        if (std::filesystem::is_directory(root, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
-                auto p = entry.path() / L"codex.exe";
-                if (std::filesystem::is_regular_file(p, ec)) {
-                    auto wt = std::filesystem::last_write_time(p, ec);
-                    if (!ec && (exe.empty() || wt > bestTime)) { bestTime = wt; exe = p; }
-                }
+std::optional<LocalReading> parseCodexRateLimitResult(const JsonObject& resObj, int64_t nowSec) {
+    if (!resObj) return std::nullopt;
+    LocalReading merged{L"codex-local", L"codex", L"Codex", L"暂无额度记录", L"本地 App Server", -1.0, -1.0, nowSec, {}};
+    if (auto byId = resObj.TryLookup(L"rateLimitsByLimitId"); byId && byId.ValueType() == JsonValueType::Object) {
+        for (const auto& kv : byId.GetObject()) {
+            if (!kv.Value() || kv.Value().ValueType() != JsonValueType::Object) continue;
+            auto bucketObj = kv.Value().GetObject();
+            auto gName = jsonStr(bucketObj, L"limitName");
+            if (gName.empty()) gName = std::wstring(kv.Key().c_str());
+            if (auto sub = parseCodexLimits(bucketObj, nowSec, nowSec, gName == L"codex" ? L"" : gName)) {
+                for (auto& m : sub->metrics) merged.metrics.push_back(std::move(m));
+                if (sub->fiveHour >= 0.0 && (merged.fiveHour < 0.0 || sub->fiveHour < merged.fiveHour)) merged.fiveHour = sub->fiveHour;
+                if (sub->weekly >= 0.0 && (merged.weekly < 0.0 || sub->weekly < merged.weekly)) merged.weekly = sub->weekly;
             }
         }
     }
-    if (exe.empty()) {
-        wchar_t found[MAX_PATH]{};
-        if (SearchPathW(nullptr, L"codex.exe", nullptr, MAX_PATH, found, nullptr) > 0) exe = found;
+    if (merged.metrics.empty()) {
+        if (auto rlVal = resObj.TryLookup(L"rateLimits"); rlVal && rlVal.ValueType() == JsonValueType::Object) {
+            if (auto sub = parseCodexLimits(rlVal.GetObject(), nowSec, nowSec)) {
+                merged = std::move(*sub);
+                merged.plan = L"本地 App Server";
+            }
+        }
     }
+    if (merged.metrics.empty()) return std::nullopt;
+    merged.status = L"可获取";
+    return merged;
+}
+
+std::filesystem::path findLocalCliExecutable(std::wstring_view toolName, bool allowCmd = false) {
+    std::error_code ec;
+    if (toolName == L"agy") {
+        if (auto custom = envVar(L"ANTIGRAVITY_CLI_PATH"); !custom.empty()) {
+            std::filesystem::path p(custom);
+            if (p.is_absolute() && std::filesystem::is_regular_file(p, ec)) return p;
+        }
+    }
+    std::vector<std::filesystem::path> dirs;
+    if (auto lp = envVar(L"LOCALAPPDATA"); !lp.empty()) {
+        std::filesystem::path l(lp);
+        if (toolName == L"agy") dirs.push_back(l / L"agy" / L"bin");
+        if (toolName == L"codex") {
+            // 优先按修改时间倒序查找 %LOCALAPPDATA%\OpenAI\Codex\bin\<版本目录>\codex.exe（与本机 codex.cmd 一致）
+            auto root = l / L"OpenAI" / L"Codex" / L"bin";
+            if (std::filesystem::is_directory(root, ec)) {
+                std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> vers;
+                for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+                    if (entry.is_directory(ec)) {
+                        auto wt = entry.last_write_time(ec);
+                        if (!ec) vers.emplace_back(wt, entry.path());
+                    }
+                }
+                std::sort(vers.begin(), vers.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                for (const auto& [wt, p] : vers) dirs.push_back(p);
+            }
+            dirs.push_back(l / L"Programs" / L"OpenAI" / L"Codex" / L"bin");
+        }
+        if (toolName == L"cursor") dirs.push_back(l / L"Programs" / L"cursor" / L"resources" / L"app" / L"bin");
+        if (toolName == L"trae") {
+            dirs.push_back(l / L"Programs" / L"Trae" / L"bin");
+            dirs.push_back(l / L"Programs" / L"Trae CN" / L"bin");
+        }
+        if (toolName == L"qoder") dirs.push_back(l / L"Programs" / L"Qoder" / L"bin");
+        dirs.push_back(l / L"Microsoft" / L"WindowsApps");
+        dirs.push_back(l / L"Microsoft" / L"WinGet" / L"Links");
+    }
+    if (auto up = envVar(L"USERPROFILE"); !up.empty()) {
+        std::filesystem::path u(up);
+        dirs.push_back(u / L".local" / L"bin");
+        if (toolName == L"agy") dirs.push_back(u / L".antigravity" / L"bin");
+        if (toolName == L"qoder") dirs.push_back(u / L".qoder" / L"entry");
+        if (toolName == L"codebuddy") dirs.push_back(u / L".local" / L"codebuddy");
+        dirs.push_back(u / L".npm-global");
+    }
+    if (auto ap = envVar(L"APPDATA"); !ap.empty()) {
+        dirs.push_back(std::filesystem::path(ap) / L"npm");
+    }
+    // 先在已知目录与 PATH 优先找原生 .exe
+    for (const auto& d : dirs) {
+        auto exe = d / (std::wstring(toolName) + L".exe");
+        if (std::filesystem::is_regular_file(exe, ec)) return exe;
+    }
+    wchar_t found[MAX_PATH]{};
+    const std::wstring exeName = std::wstring(toolName) + L".exe";
+    if (SearchPathW(nullptr, exeName.c_str(), nullptr, MAX_PATH, found, nullptr) > 0) {
+        return std::filesystem::path(found);
+    }
+    // 仅在工具安装检测时回退查找 .cmd 包装启动器（绝不用于直接执行子进程）
+    if (allowCmd) {
+        for (const auto& d : dirs) {
+            auto cmd = d / (std::wstring(toolName) + L".cmd");
+            if (std::filesystem::is_regular_file(cmd, ec)) return cmd;
+        }
+        const std::wstring cmdName = std::wstring(toolName) + L".cmd";
+        if (SearchPathW(nullptr, cmdName.c_str(), nullptr, MAX_PATH, found, nullptr) > 0) {
+            return std::filesystem::path(found);
+        }
+    }
+    return {};
+}
+
+std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t nowSec) {
+    std::filesystem::path exe = findLocalCliExecutable(L"codex");
     if (exe.empty() || stop.stop_requested()) return std::nullopt;
 
     static std::atomic<std::uint64_t> codexPipeSeq{0};
@@ -854,16 +1119,20 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     }
     ResetEvent(readEvent.get());
 
+    UniqueHandle nulErr(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = inR.get();
     si.hStdOutput = outW.get();
+    si.hStdError = nulErr ? nulErr.get() : outW.get();
     PROCESS_INFORMATION pi{};
-    std::wstring cmd = L"\"" + exe.wstring() + L"\" app-server --listen stdio://";
+    std::wstring cmd = L"\"" + exe.wstring() + L"\" app-server --stdio";
     BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     inR.reset();
     outW.reset();
+    nulErr.reset();
     if (!ok) return std::nullopt;
     UniqueHandle proc(pi.hProcess);
     UniqueHandle thread(pi.hThread);
@@ -887,18 +1156,15 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
             if (!JsonObject::TryParse(utf8ToWide(*line), reply) || !reply) continue;
             auto id = jsonNum(reply, L"id");
             if (id && static_cast<int>(*id) == 1) {
-                if (!writeLine(R"({"method":"initialized"})") ||
-                    !writeLine(R"({"id":2,"method":"account/rateLimits/read"})")) {
+                if (!writeLine(R"({"method":"initialized","params":{}})") ||
+                    !writeLine(R"({"id":2,"method":"account/rateLimits/read","params":null})")) {
                     sm.markError();
                     return true;
                 }
             } else if (id && static_cast<int>(*id) == 2) {
                 auto resVal = reply.TryLookup(L"result");
                 if (resVal && resVal.ValueType() == JsonValueType::Object) {
-                    auto rlVal = resVal.GetObject().TryLookup(L"rateLimits");
-                    if (rlVal && rlVal.ValueType() == JsonValueType::Object) {
-                        result = parseCodexLimits(rlVal.GetObject(), nowSec, nowSec);
-                    }
+                    result = parseCodexRateLimitResult(resVal.GetObject(), nowSec);
                 }
                 sm.markCompleted();
                 return true;
@@ -907,9 +1173,9 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         return false;
     };
 
-    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"5.6.4"}}})")) {
+    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"6.0.0"},"capabilities":{}}})")) {
         char chunk[4096];
-        const ULONGLONG deadline = GetTickCount64() + codex_pipe::kDefaultCodexTimeoutMs;
+        const ULONGLONG deadline = GetTickCount64() + std::max<DWORD>(codex_pipe::kDefaultCodexTimeoutMs, 12000);
         for (;;) {
             const DWORD remMs = codex_pipe::computeRemainingTimeoutMs(GetTickCount64(), deadline);
             if (sm.beginReadStep(stop.stop_requested(), remMs) != codex_pipe::PipeAction::IssueRead) {
@@ -992,6 +1258,10 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
 }
 
 LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
+    // 优先尝试本地 Codex App Server 拿到权威实时额度窗口，失败时回退最近 7 天 rollout 会话日志
+    if (auto rpc = readCodexAppServer(stop, nowSec); rpc && !rpc->metrics.empty()) {
+        return *rpc;
+    }
     std::filesystem::path home = envVar(L"CODEX_HOME");
     if (home.empty()) {
         auto up = envVar(L"USERPROFILE");
@@ -1001,7 +1271,7 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
     if (!home.empty()) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         std::error_code ec;
-        for (int dayOffset = -2; dayOffset <= 1; ++dayOffset) {
+        for (int dayOffset = -7; dayOffset <= 1; ++dayOffset) {
             time_t t = static_cast<time_t>(nowSec + dayOffset * 86400);
             std::tm lt{};
             localtime_s(&lt, &t);
@@ -1044,27 +1314,73 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
                 auto p = pVal.GetObject();
                 if (jsonStr(p, L"type") != L"token_count") continue;
                 auto ts = parseStampSec(ev.TryLookup(L"timestamp"));
-                if (!ts || *ts < nowSec - kFreshSeconds || *ts > nowSec + 300) continue;
+                if (!ts || *ts > nowSec + 300) continue;
                 auto rlVal = p.TryLookup(L"rate_limits");
                 if (!rlVal || rlVal.ValueType() != JsonValueType::Object) continue;
                 if (auto rec = parseCodexLimits(rlVal.GetObject(), *ts, nowSec)) {
-                    if (!best || rec->sampledAt > best->sampledAt) best = std::move(*rec);
+                    if (!rec->metrics.empty()) {
+                        rec->plan = L"本机会话日志";
+                        if (!best || rec->sampledAt > best->sampledAt) best = std::move(*rec);
+                    }
                 }
             }
         }
     }
-    if (!best || best->metrics.empty()) {
-        if (auto rpc = readCodexAppServer(stop, nowSec); rpc && !rpc->metrics.empty()) {
-            best = std::move(*rpc);
-        }
-    }
     if (best) return *best;
-    return LocalReading{L"codex-local", L"codex", L"Codex", L"暂无额度记录", L"", -1.0, -1.0, nowSec, {}};
+    return LocalReading{L"codex-local", L"codex", L"Codex", L"暂无未过期的额度记录", L"", -1.0, -1.0, nowSec, {}};
 }
 
-// ---------- 2. Claude 本机历史读取 ----------
+// ---------- 2. Claude Code OAuth 实时用量 + 本机历史读取 ----------
 
-LocalReading sampleClaude(int64_t nowSec) {
+std::optional<LocalReading> sampleClaudeOAuth(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
+    auto up = envVar(L"USERPROFILE");
+    if (up.empty()) return std::nullopt;
+    auto raw = readFileSharedBytes(std::filesystem::path(up) / L".claude" / L".credentials.json", 256 * 1024);
+    if (!raw) return std::nullopt;
+    StringZeroGuard rawGuard{*raw};
+    JsonObject doc{nullptr};
+    if (!JsonObject::TryParse(utf8ToWide(*raw), doc) || !doc) return std::nullopt;
+    auto oauthVal = doc.TryLookup(L"claudeAiOauth");
+    if (!oauthVal || oauthVal.ValueType() != JsonValueType::Object) return std::nullopt;
+    auto oauth = oauthVal.GetObject();
+    if (auto exp = parseStampSec(oauth.TryLookup(L"expiresAt")); exp && *exp <= nowSec + 30) {
+        return std::nullopt;
+    }
+    std::wstring token = jsonStr(oauth, L"accessToken");
+    WStringZeroGuard tokGuard{token};
+    if (token.empty()) return std::nullopt;
+
+    std::wstring bearer = L"Bearer " + token;
+    WStringZeroGuard bearerGuard{bearer};
+    auto resp = httpRequestOfficialHttps(
+        L"https://api.anthropic.com/api/oauth/usage",
+        L"GET",
+        {{L"Authorization", bearer}, {L"anthropic-beta", L"oauth-2025-04-20"}},
+        "", 6000, cancelGroup);
+    if (!resp) return std::nullopt;
+    JsonObject usage{nullptr};
+    if (!JsonObject::TryParse(utf8ToWide(*resp), usage) || !usage) return std::nullopt;
+
+    LocalReading r{L"claude-local", L"claude", L"Claude", L"可获取", L"Claude OAuth", -1.0, -1.0, nowSec, {}};
+    auto addWin = [&](const wchar_t* key, const wchar_t* label, uint64_t mins, double& target) {
+        auto wv = usage.TryLookup(key);
+        if (!wv || wv.ValueType() != JsonValueType::Object) return;
+        auto w = wv.GetObject();
+        auto util = jsonNum(w, L"utilization");
+        if (!util) return;
+        const double left = 100.0 - std::clamp(*util, 0.0, 100.0);
+        int64_t resetAt = 0;
+        if (auto ts = parseStampSec(w.TryLookup(L"resets_at"))) resetAt = *ts;
+        target = left;
+        r.metrics.push_back({label, formatPercentLeft(left), resetAt, mins, left});
+    };
+    addWin(L"five_hour", L"5 小时", 300, r.fiveHour);
+    addWin(L"seven_day", L"每周", 10080, r.weekly);
+    return r.metrics.empty() ? std::nullopt : std::optional<LocalReading>(std::move(r));
+}
+
+LocalReading sampleClaude(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
+    if (auto oauth = sampleClaudeOAuth(nowSec, cancelGroup)) return *oauth;
     std::vector<std::filesystem::path> dirs;
     if (auto ap = envVar(L"APPDATA"); !ap.empty()) dirs.push_back(std::filesystem::path(ap) / L"Claude");
     if (auto lp = envVar(L"LOCALAPPDATA"); !lp.empty()) {
@@ -1220,42 +1536,90 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
 }
 
 std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
-    std::filesystem::path exe;
-    if (auto lp = envVar(L"LOCALAPPDATA"); !lp.empty()) {
-        auto cand = std::filesystem::path(lp) / L"agy" / L"bin" / L"agy.exe";
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(cand, ec)) exe = cand;
-    }
-    if (exe.empty()) {
-        wchar_t found[MAX_PATH]{};
-        if (SearchPathW(nullptr, L"agy.exe", nullptr, MAX_PATH, found, nullptr) > 0) exe = found;
-    }
+    std::filesystem::path exe = findLocalCliExecutable(L"agy", false);
     if (exe.empty()) return std::nullopt;
+
+    // 在独立空临时目录执行官方只读命令 `agy.exe -p /usage --output-format json`，零对话轮次、零 token 消耗
+    std::error_code ec;
+    auto tmpDir = std::filesystem::temp_directory_path(ec);
+    if (ec || tmpDir.empty()) tmpDir = std::filesystem::path(envVar(L"TEMP"));
+    auto workDir = tmpDir / (L"dotisle-agy-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    std::filesystem::create_directories(workDir, ec);
+    struct DirCleanup {
+        std::filesystem::path p;
+        ~DirCleanup() { std::error_code e; if (!p.empty()) std::filesystem::remove_all(p, e); }
+    } cleanup{workDir};
+
+    // 构建严格按名称字典升序排列的 Unicode 环境变量块（Windows CreateProcessW CREATE_UNICODE_ENVIRONMENT 强制要求）
+    std::vector<std::pair<std::wstring, std::wstring>> envEntries;
+    if (LPWCH rawEnv = GetEnvironmentStringsW()) {
+        const wchar_t* cur = rawEnv;
+        while (*cur) {
+            std::wstring entry(cur);
+            cur += entry.size() + 1;
+            auto eq = entry.find(L'=');
+            if (eq == std::wstring::npos || eq == 0) continue;
+            std::wstring key = entry.substr(0, eq);
+            std::wstring keyUpper = key;
+            for (auto& ch : keyUpper) ch = static_cast<wchar_t>(towupper(ch));
+            if (keyUpper == L"OPENAI_API_KEY" || keyUpper == L"ANTHROPIC_API_KEY" ||
+                keyUpper == L"GOOGLE_API_KEY" || keyUpper == L"GEMINI_API_KEY" ||
+                keyUpper == L"AGY_CLI_DISABLE_AUTO_UPDATE" || keyUpper == L"CI" || keyUpper == L"BROWSER") {
+                continue;
+            }
+            envEntries.emplace_back(std::move(key), std::move(entry));
+        }
+        FreeEnvironmentStringsW(rawEnv);
+    }
+    envEntries.emplace_back(L"AGY_CLI_DISABLE_AUTO_UPDATE", L"AGY_CLI_DISABLE_AUTO_UPDATE=true");
+    envEntries.emplace_back(L"CI", L"CI=true");
+    if (auto sr = envVar(L"SystemRoot"); !sr.empty()) {
+        envEntries.emplace_back(L"BROWSER", L"BROWSER=" + sr + L"\\System32\\where.exe");
+    }
+    std::sort(envEntries.begin(), envEntries.end(), [](const auto& a, const auto& b) {
+        return _wcsicmp(a.first.c_str(), b.first.c_str()) < 0;
+    });
+    std::wstring envBlock;
+    for (const auto& [k, entry] : envEntries) {
+        envBlock.append(entry);
+        envBlock.push_back(L'\0');
+    }
+    envBlock.push_back(L'\0');
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     UniqueHandle outR, outW;
     if (!CreatePipe(outR.put(), outW.put(), &sa, 0)) return std::nullopt;
     SetHandleInformation(outR.get(), HANDLE_FLAG_INHERIT, 0);
+    // GUI 子系统主程序无有效 stdin；必须将 stdin 与 stderr 重定向到 NUL，防止 stderr 日志污染 stdout JSON
+    UniqueHandle nulIn(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    UniqueHandle nulErr(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+
     STARTUPINFOW si{sizeof(si)};
     si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nulIn ? nulIn.get() : nullptr;
     si.hStdOutput = outW.get();
-    si.hStdError = outW.get();
+    si.hStdError = nulErr ? nulErr.get() : outW.get();
     PROCESS_INFORMATION pi{};
-    std::wstring cmd = L"\"" + exe.wstring() + L"\" usage --json";
-    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    std::wstring cmd = L"\"" + exe.wstring() + L"\" -p /usage --output-format json";
+    BOOL ok = CreateProcessW(
+        exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        envBlock.data(), workDir.c_str(), &si, &pi);
     outW.reset();
+    nulIn.reset();
+    nulErr.reset();
     if (!ok) return std::nullopt;
     UniqueHandle proc(pi.hProcess);
     UniqueHandle thread(pi.hThread);
     thread.reset();
 
     std::string out;
-    const ULONGLONG deadline = GetTickCount64() + 5000;
+    const ULONGLONG deadline = GetTickCount64() + 30000;
     while (GetTickCount64() < deadline) {
         DWORD avail = 0;
         if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) break;
         if (avail == 0) {
-            if (WaitForSingleObject(proc.get(), 40) == WAIT_OBJECT_0) {
+            if (WaitForSingleObject(proc.get(), 50) == WAIT_OBJECT_0) {
                 while (PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
                     char chunk[4096]; DWORD got = 0;
                     if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
@@ -1268,29 +1632,32 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
         char chunk[4096]; DWORD got = 0;
         if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
         out.append(chunk, got);
-        if (out.size() > 512 * 1024) break;
+        if (out.size() > 1024 * 1024) break;
     }
     outR.reset();
-    if (WaitForSingleObject(proc.get(), 100) != WAIT_OBJECT_0) TerminateProcess(proc.get(), 0);
+    if (WaitForSingleObject(proc.get(), 150) != WAIT_OBJECT_0) TerminateProcess(proc.get(), 0);
 
-    auto start = out.find('{');
-    if (start == std::string::npos) return std::nullopt;
+    const auto start = out.find('{');
+    const auto end = out.rfind('}');
+    if (start == std::string::npos || end == std::string::npos || end <= start) return std::nullopt;
     JsonObject root{nullptr};
-    if (!JsonObject::TryParse(utf8ToWide(out.substr(start)), root) || !root) return std::nullopt;
-    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"已连接", L"Antigravity CLI", -1.0, -1.0, nowSec, {}};
+    if (!JsonObject::TryParse(utf8ToWide(out.substr(start, end - start + 1)), root) || !root) return std::nullopt;
+    if (auto status = jsonStr(root, L"status"); !status.empty() && status != L"SUCCESS") return std::nullopt;
+    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"可获取", L"agy CLI", -1.0, -1.0, nowSec, {}};
     if (parseAntigravityJson(root, r)) return r;
     return std::nullopt;
 }
 
 LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
-    LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"等待 Antigravity 启动", L"", -1.0, -1.0, nowSec, {}};
+    LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"未找到 agy CLI 或未登录", L"", -1.0, -1.0, nowSec, {}};
     if (cancelGroup && cancelGroup->isCancelled()) return blank;
+    // 优先执行权威只读 `agy -p /usage --output-format json`，直接获取全部模型分组（5 小时 & 每周）与精确重置时间
+    if (auto cli = readAntigravityCli(nowSec)) return *cli;
     auto up = envVar(L"USERPROFILE");
     if (!up.empty()) {
         std::error_code ec;
         auto daemonDir = std::filesystem::path(up) / L".gemini" / L"antigravity" / L"daemon";
         if (std::filesystem::is_directory(daemonDir, ec)) {
-            // 按最后修改时间从新到旧排序，避免几十个历史残留 hub_*.json 拖慢连接
             std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
             for (const auto& entry : std::filesystem::directory_iterator(daemonDir, ec)) {
                 if (!entry.is_regular_file(ec) || entry.path().extension() != L".json") continue;
@@ -1309,7 +1676,6 @@ LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGrou
                 if (!f.read(raw.data(), static_cast<std::streamsize>(sz))) continue;
                 JsonObject d{nullptr};
                 if (!JsonObject::TryParse(utf8ToWide(raw), d) || !d) continue;
-                // 若文件包含 pid 字段，直接跳过已退出的历史残留进程
                 if (auto pid = jsonNum(d, L"pid"); pid && *pid > 0 && !isProcessAlive(static_cast<DWORD>(*pid))) {
                     continue;
                 }
@@ -1320,12 +1686,16 @@ LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGrou
                 ++probed;
 
                 std::vector<std::wstring> urls;
-                if (httpsPort && *httpsPort > 0) {
-                    urls.push_back(L"https://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpsPort)) +
-                                   L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
-                }
                 if (httpPort && *httpPort > 0) {
                     urls.push_back(L"http://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpPort)) +
+                                   L"/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary");
+                    urls.push_back(L"http://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpPort)) +
+                                   L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
+                }
+                if (httpsPort && *httpsPort > 0) {
+                    urls.push_back(L"https://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpsPort)) +
+                                   L"/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary");
+                    urls.push_back(L"https://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpsPort)) +
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
                 for (const auto& u : urls) {
@@ -1338,27 +1708,269 @@ LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGrou
                     if (!resp) continue;
                     JsonObject root{nullptr};
                     if (!JsonObject::TryParse(utf8ToWide(*resp), root) || !root) continue;
-                    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"已连接", L"本机守护进程", -1.0, -1.0, nowSec, {}};
+                    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"可获取", L"本机守护进程", -1.0, -1.0, nowSec, {}};
                     if (parseAntigravityJson(root, r)) return r;
                 }
             }
         }
     }
-    // 守护进程未返回时自动回退 agy.exe usage --json CLI
-    if (auto cli = readAntigravityCli(nowSec)) return *cli;
     return blank;
 }
 
-LocalReading sampleCursor(int64_t nowSec) {
+std::optional<std::vector<uint8_t>> base64DecodeBytes(std::string_view input, bool urlSafe = false) {
+    std::string norm(input);
+    if (urlSafe) {
+        for (char& ch : norm) {
+            if (ch == '-') ch = '+';
+            else if (ch == '_') ch = '/';
+        }
+        while (norm.size() % 4 != 0) norm.push_back('=');
+    }
+    DWORD outLen = 0;
+    if (!CryptStringToBinaryA(norm.c_str(), static_cast<DWORD>(norm.size()), CRYPT_STRING_BASE64, nullptr, &outLen, nullptr, nullptr) || outLen == 0) {
+        return std::nullopt;
+    }
+    std::vector<uint8_t> out(outLen);
+    if (!CryptStringToBinaryA(norm.c_str(), static_cast<DWORD>(norm.size()), CRYPT_STRING_BASE64, out.data(), &outLen, nullptr, nullptr)) {
+        return std::nullopt;
+    }
+    out.resize(outLen);
+    return out;
+}
+
+std::optional<std::string> decryptCursorSafeStorage(const std::filesystem::path& cursorRoot, std::string_view encodedB64) {
+    auto cipherBlob = base64DecodeBytes(encodedB64);
+    if (!cipherBlob || cipherBlob->size() < 32 || cipherBlob->at(0) != 'v' || cipherBlob->at(1) != '1' || cipherBlob->at(2) != '0') {
+        return std::nullopt;
+    }
+    auto rawOpt = readFileSharedBytes(cursorRoot / L"Local State", 4 * 1024 * 1024);
+    if (!rawOpt) return std::nullopt;
+    JsonObject stateObj{nullptr};
+    if (!JsonObject::TryParse(utf8ToWide(*rawOpt), stateObj) || !stateObj) return std::nullopt;
+    auto osCrypt = stateObj.TryLookup(L"os_crypt");
+    if (!osCrypt || osCrypt.ValueType() != JsonValueType::Object) return std::nullopt;
+    auto encKeyW = jsonStr(osCrypt.GetObject(), L"encrypted_key");
+    if (encKeyW.empty()) return std::nullopt;
+    auto wrapped = base64DecodeBytes(wideToUtf8(encKeyW));
+    if (!wrapped || wrapped->size() <= 5 || std::memcmp(wrapped->data(), "DPAPI", 5) != 0) return std::nullopt;
+
+    DATA_BLOB inBlob{static_cast<DWORD>(wrapped->size() - 5), wrapped->data() + 5};
+    DATA_BLOB outBlob{};
+    if (!CryptUnprotectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+        return std::nullopt;
+    }
+    std::vector<uint8_t> aesKey(outBlob.pbData, outBlob.pbData + outBlob.cbData);
+    SecureZeroMemory(outBlob.pbData, outBlob.cbData);
+    LocalFree(outBlob.pbData);
+    if (aesKey.size() != 32) return std::nullopt;
+
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_KEY_HANDLE hKey = nullptr;
+    struct CngGuard {
+        BCRYPT_ALG_HANDLE& a; BCRYPT_KEY_HANDLE& k; std::vector<uint8_t>& key;
+        ~CngGuard() {
+            if (k) BCryptDestroyKey(k);
+            if (a) BCryptCloseAlgorithmProvider(a, 0);
+            if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        }
+    } guard{hAlg, hKey, aesKey};
+
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0) != 0) return std::nullopt;
+    if (BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE,
+                          reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_GCM)),
+                          sizeof(BCRYPT_CHAIN_MODE_GCM), 0) != 0) return std::nullopt;
+    if (BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0, aesKey.data(), static_cast<ULONG>(aesKey.size()), 0) != 0) {
+        return std::nullopt;
+    }
+
+    const size_t cipherLen = cipherBlob->size() - 3 - 12 - 16;
+    std::string plain(cipherLen, '\0');
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO authInfo;
+    BCRYPT_INIT_AUTH_MODE_INFO(authInfo);
+    authInfo.pbNonce = cipherBlob->data() + 3;
+    authInfo.cbNonce = 12;
+    authInfo.pbTag = cipherBlob->data() + cipherBlob->size() - 16;
+    authInfo.cbTag = 16;
+    ULONG outBytes = 0;
+    if (BCryptDecrypt(hKey, cipherBlob->data() + 15, static_cast<ULONG>(cipherLen), &authInfo,
+                      nullptr, 0, reinterpret_cast<PUCHAR>(plain.data()), static_cast<ULONG>(plain.size()), &outBytes, 0) != 0) {
+        return std::nullopt;
+    }
+    plain.resize(outBytes);
+    return plain;
+}
+
+/// 共享只读扫描 Cursor SQLite 文件（优先扫描 -wal 追加日志，再扫描主库 state.vscdb，零文件锁冲突）
+std::optional<std::string> extractCursorAccessTokenFromFile(const std::filesystem::path& filePath) {
+    auto bufOpt = readFileSharedBytes(filePath, 64 * 1024 * 1024);
+    if (!bufOpt) return std::nullopt;
+    const std::string& buf = *bufOpt;
+    constexpr std::string_view kKey = "cursorAuth/accessToken";
+    constexpr std::string_view kSafePrefix = "cursor-safe-storage:v1:";
+    constexpr std::string_view kJwtPrefix = "eyJ";
+
+    // 记录同一文件中所有有效命中，返回最后写入的那一条（WAL 追加日志中越靠后越新）
+    std::optional<std::string> latest;
+    size_t pos = 0;
+    while ((pos = buf.find(kKey, pos)) != std::string::npos) {
+        size_t scan = pos + kKey.size();
+        const size_t limit = std::min(buf.size(), scan + 32);
+        while (scan < limit) {
+            const bool isSafe = (scan + kSafePrefix.size() <= buf.size()) &&
+                                (buf.compare(scan, kSafePrefix.size(), kSafePrefix) == 0);
+            const bool isJwt = !isSafe && (scan + kJwtPrefix.size() <= buf.size()) &&
+                               (buf.compare(scan, kJwtPrefix.size(), kJwtPrefix) == 0);
+            if (isSafe || isJwt) {
+                size_t end = scan;
+                while (end < buf.size() && end - scan < 4096) {
+                    unsigned char ch = static_cast<unsigned char>(buf[end]);
+                    if (std::isalnum(ch) || ch == '.' || ch == '-' || ch == '_' || ch == '+' || ch == '/' || ch == '=' || ch == ':') {
+                        ++end;
+                    } else {
+                        break;
+                    }
+                }
+                if (end - scan >= 32) {
+                    latest = buf.substr(scan, end - scan);
+                    break;
+                }
+            }
+            ++scan;
+        }
+        pos += kKey.size();
+    }
+    return latest;
+}
+
+std::optional<std::string> extractCursorAccessToken(const std::filesystem::path& dbPath) {
+    auto walPath = dbPath;
+    walPath += L"-wal";
+    if (auto walTok = extractCursorAccessTokenFromFile(walPath)) return walTok;
+    return extractCursorAccessTokenFromFile(dbPath);
+}
+
+LocalReading sampleCursor(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     LocalReading r{L"cursor-local", L"cursor", L"Cursor", L"未检测到 Cursor", L"", -1.0, -1.0, nowSec, {}};
     auto ap = envVar(L"APPDATA");
     if (ap.empty()) return r;
     std::error_code ec;
-    auto db = std::filesystem::path(ap) / L"Cursor" / L"User" / L"globalStorage" / L"state.vscdb";
-    if (std::filesystem::is_regular_file(db, ec)) {
-        r.status = L"已检测到本机 Cursor";
-        r.plan = L"本机已安装";
+    auto cursorRoot = std::filesystem::path(ap) / L"Cursor";
+    auto db = cursorRoot / L"User" / L"globalStorage" / L"state.vscdb";
+    if (!std::filesystem::is_regular_file(db, ec)) return r;
+
+    r.status = L"未读取到本机会话";
+    r.plan = L"已找到工具";
+    auto rawTok = extractCursorAccessToken(db);
+    if (!rawTok) return r;
+    std::string token = *rawTok;
+    StringZeroGuard tokGuard{token};
+    if (token.starts_with("cursor-safe-storage:v1:")) {
+        auto dec = decryptCursorSafeStorage(cursorRoot, std::string_view(token).substr(23));
+        if (!dec) {
+            r.status = L"会话解密失败";
+            return r;
+        }
+        token = std::move(*dec);
     }
+    const auto dot1 = token.find('.');
+    const auto dot2 = dot1 != std::string::npos ? token.find('.', dot1 + 1) : std::string::npos;
+    if (dot1 == std::string::npos || dot2 == std::string::npos) {
+        r.status = L"会话格式暂不支持";
+        return r;
+    }
+    auto claimsBytes = base64DecodeBytes(std::string_view(token).substr(dot1 + 1, dot2 - dot1 - 1), true);
+    if (!claimsBytes) return r;
+    JsonObject claims{nullptr};
+    if (!JsonObject::TryParse(utf8ToWide(std::string_view(reinterpret_cast<const char*>(claimsBytes->data()), claimsBytes->size())), claims) || !claims) {
+        return r;
+    }
+    if (auto exp = jsonNum(claims, L"exp"); exp && static_cast<int64_t>(*exp) <= nowSec + 60) {
+        r.status = L"本机会话已过期";
+        return r;
+    }
+    auto sub = jsonStr(claims, L"sub");
+    if (auto pipe = sub.rfind(L'|'); pipe != std::wstring::npos) sub = sub.substr(pipe + 1);
+    if (sub.empty()) return r;
+
+    // 优先请求 Cursor 客户端官方实时接口 api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage
+    // （网页旧接口 cursor.com/api/usage-summary 在新版订阅中可能返回 0% 的旧周期占位数据）
+    std::wstring bearer = L"Bearer " + utf8ToWide(token);
+    WStringZeroGuard bearerGuard{bearer};
+    auto api2Resp = httpRequestOfficialHttps(
+        L"https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+        L"POST",
+        {
+            {L"Authorization", bearer},
+            {L"Content-Type", L"application/json"},
+            {L"Connect-Protocol-Version", L"1"},
+        },
+        "{}", 8000, cancelGroup);
+    if (api2Resp) {
+        JsonObject doc{nullptr};
+        if (JsonObject::TryParse(utf8ToWide(*api2Resp), doc) && doc) {
+            int64_t resetAt = 0;
+            if (auto ts = parseStampSec(doc.TryLookup(L"billingCycleEnd"))) resetAt = *ts;
+            auto puVal = doc.TryLookup(L"planUsage");
+            if (puVal && puVal.ValueType() == JsonValueType::Object && doc.GetNamedBoolean(L"enabled", true)) {
+                auto pu = puVal.GetObject();
+                r.plan = L"Cursor Pro";
+                auto addPct = [&](const wchar_t* key, const wchar_t* label) {
+                    if (auto used = jsonNum(pu, key); used && *used >= 0.0) {
+                        const double left = std::clamp(100.0 - *used, 0.0, 100.0);
+                        r.metrics.push_back({label, formatPercentLeft(left), resetAt, 43200, left});
+                        if (r.weekly < 0.0) r.weekly = left;
+                        if (r.fiveHour < 0.0) r.fiveHour = left;
+                    }
+                };
+                addPct(L"totalPercentUsed", L"套餐总额度");
+                addPct(L"autoPercentUsed", L"Auto");
+                addPct(L"apiPercentUsed", L"API 模型");
+                if (!r.metrics.empty()) {
+                    r.status = L"可获取";
+                    return r;
+                }
+            }
+        }
+    }
+
+    // 回退网页版 usage-summary 接口
+    std::wstring cookie = L"WorkosCursorSessionToken=" + sub + L"%3A%3A" + utf8ToWide(token);
+    WStringZeroGuard cookieGuard{cookie};
+    auto summaryResp = httpRequestOfficialHttps(
+        L"https://cursor.com/api/usage-summary", L"GET", {{L"Cookie", cookie}}, "", 8000, cancelGroup);
+    if (!summaryResp) {
+        r.status = L"查询超时或网络受限";
+        return r;
+    }
+    JsonObject summary{nullptr};
+    if (!JsonObject::TryParse(utf8ToWide(*summaryResp), summary) || !summary) return r;
+    auto ind = summary.TryLookup(L"individualUsage");
+    if (!ind || ind.ValueType() != JsonValueType::Object) return r;
+    auto planVal = ind.GetObject().TryLookup(L"plan");
+    if (!planVal || planVal.ValueType() != JsonValueType::Object) return r;
+    auto planObj = planVal.GetObject();
+    if (!planObj.GetNamedBoolean(L"enabled", false)) {
+        r.status = L"无可用订阅套餐";
+        return r;
+    }
+
+    int64_t resetAt = 0;
+    if (auto ts = parseStampSec(summary.TryLookup(L"billingCycleEnd"))) resetAt = *ts;
+    auto membership = jsonStr(summary, L"membershipType");
+    r.plan = membership.empty() ? L"Pro" : membership;
+    for (const auto& [fieldKey, label] : std::array<std::pair<const wchar_t*, const wchar_t*>, 3>{{
+             {L"totalPercentUsed", L"套餐总额度"},
+             {L"autoPercentUsed", L"Auto"},
+             {L"apiPercentUsed", L"API 模型"},
+         }}) {
+        if (auto used = jsonNum(planObj, fieldKey); used && *used >= 0.0) {
+            const double left = std::clamp(100.0 - *used, 0.0, 100.0);
+            r.metrics.push_back({label, formatPercentLeft(left), resetAt, 43200, left});
+            if (r.weekly < 0.0) r.weekly = left;
+            if (r.fiveHour < 0.0) r.fiveHour = left;
+        }
+    }
+    if (!r.metrics.empty()) r.status = L"可获取";
     return r;
 }
 
@@ -1682,9 +2294,9 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                 return r;
             };
             if (job.codex && !stop.stop_requested()) fresh.push_back(convert(sampleCodex(stop, nowSec)));
-            if (job.claude && !stop.stop_requested()) fresh.push_back(convert(sampleClaude(nowSec)));
+            if (job.claude && !stop.stop_requested()) fresh.push_back(convert(sampleClaude(nowSec, &cancelGroup)));
             if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec, &cancelGroup)));
-            if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec)));
+            if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec, &cancelGroup)));
             for (auto& pj : job.profiles) {
                 if (stop.stop_requested()) {
                     secureZeroWString(pj.legacyPlaintextToken);
@@ -1742,6 +2354,17 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                     consecutiveFailures = std::min(consecutiveFailures + 1, 999);
                     lastValidSummary.consecutiveFailures = consecutiveFailures;
                 }
+                // 记录真实历史采样点（供控制中心时间轴轨道绘制真实余量曲线）
+                for (const auto& r : fresh) {
+                    for (const auto& m : r.metrics) {
+                        if (m.remaining >= 0.0) {
+                            history.push_back(HistoryPoint{nowSec, r.provider, m.label, m.remaining, m.resetAt});
+                        }
+                    }
+                }
+                if (history.size() > 240) {
+                    history.erase(history.begin(), history.begin() + static_cast<ptrdiff_t>(history.size() - 240));
+                }
                 readings = std::move(fresh);
                 pending.store(false, std::memory_order_release);
                 stateRev.fetch_add(1, std::memory_order_release);
@@ -1749,6 +2372,48 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
         }
     }
     if (SUCCEEDED(hr)) RoUninitialize();
+}
+
+AiQuotaMonitor::Object AiQuotaMonitor::detectLocalToolsJson() {
+    Object out;
+    std::error_code ec;
+    const auto localApp = envVar(L"LOCALAPPDATA").empty() ? std::filesystem::path{} : std::filesystem::path(envVar(L"LOCALAPPDATA"));
+    auto hasAnyFile = [&](std::initializer_list<std::filesystem::path> paths) {
+        for (const auto& p : paths) {
+            if (!p.empty() && std::filesystem::is_regular_file(p, ec)) return true;
+        }
+        return false;
+    };
+    auto put = [&](const wchar_t* id, const std::filesystem::path& p, bool existsOverride = false) {
+        Object info;
+        const bool found = existsOverride || !p.empty();
+        info.SetNamedValue(L"installed", JsonValue::CreateBooleanValue(found));
+        if (!p.empty()) info.SetNamedValue(L"path", JsonValue::CreateStringValue(p.wstring()));
+        out.SetNamedValue(id, info);
+    };
+    put(L"antigravity", findLocalCliExecutable(L"agy", false),
+        !localApp.empty() && hasAnyFile({localApp / L"Programs" / L"antigravity" / L"Antigravity.exe",
+                                         localApp / L"Programs" / L"Antigravity" / L"Antigravity.exe"}));
+    put(L"codex", findLocalCliExecutable(L"codex", true));
+    const auto cursorDb = envVar(L"APPDATA").empty()
+                              ? std::filesystem::path{}
+                              : (std::filesystem::path(envVar(L"APPDATA")) / L"Cursor" / L"User" / L"globalStorage" / L"state.vscdb");
+    put(L"cursor", findLocalCliExecutable(L"cursor", true),
+        (!cursorDb.empty() && std::filesystem::is_regular_file(cursorDb, ec)) ||
+        (!localApp.empty() && hasAnyFile({localApp / L"Programs" / L"cursor" / L"Cursor.exe",
+                                          localApp / L"Programs" / L"Cursor" / L"Cursor.exe"})));
+    const auto claudeDir = envVar(L"USERPROFILE").empty() ? std::filesystem::path{} : (std::filesystem::path(envVar(L"USERPROFILE")) / L".claude");
+    put(L"claude", findLocalCliExecutable(L"claude", true), !claudeDir.empty() && std::filesystem::is_directory(claudeDir, ec));
+    put(L"opencode", findLocalCliExecutable(L"opencode", true),
+        !localApp.empty() && hasAnyFile({localApp / L"Programs" / L"OpenCode" / L"OpenCode.exe"}));
+    put(L"qoder", findLocalCliExecutable(L"qoder", true),
+        !localApp.empty() && hasAnyFile({localApp / L"Programs" / L"Qoder" / L"Qoder.exe"}));
+    put(L"trae", findLocalCliExecutable(L"trae", true),
+        !localApp.empty() && hasAnyFile({localApp / L"Programs" / L"Trae" / L"Trae.exe",
+                                         localApp / L"Programs" / L"Trae CN" / L"Trae CN.exe"}));
+    put(L"codebuddy", findLocalCliExecutable(L"codebuddy", true),
+        !localApp.empty() && hasAnyFile({localApp / L"Programs" / L"CodeBuddy" / L"CodeBuddy.exe"}));
+    return out;
 }
 
 AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const Array& profilesArr,
@@ -1775,12 +2440,24 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     Object out;
     out.SetNamedValue(L"settings", s);
     Array rArr;
+    Array hArr;
     {
         std::lock_guard lock(mutex);
         for (const auto& r : readings) rArr.Append(readingToJson(r));
+        for (const auto& pt : history) {
+            Object ho;
+            ho.SetNamedValue(L"at", JsonValue::CreateNumberValue(static_cast<double>(pt.at)));
+            ho.SetNamedValue(L"provider", JsonValue::CreateStringValue(pt.provider));
+            ho.SetNamedValue(L"label", JsonValue::CreateStringValue(pt.label));
+            ho.SetNamedValue(L"remaining", JsonValue::CreateNumberValue(pt.remaining));
+            if (pt.resetAt > 0) ho.SetNamedValue(L"resetAt", JsonValue::CreateNumberValue(static_cast<double>(pt.resetAt)));
+            hArr.Append(ho);
+        }
     }
     const bool isPending = pending.load(std::memory_order_acquire);
     out.SetNamedValue(L"readings", rArr);
+    out.SetNamedValue(L"history", hArr);
+    out.SetNamedValue(L"detectedTools", detectLocalToolsJson());
     out.SetNamedValue(L"pending", JsonValue::CreateBooleanValue(isPending));
     out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false) ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));

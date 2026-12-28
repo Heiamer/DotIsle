@@ -157,8 +157,14 @@ func (a *App) overviewEditorView() {
 		height = 460
 	}
 	open := true
+	dismiss := func() {
+		if !e.saving {
+			a.overviewEditor = nil
+			a.requestRebuild()
+		}
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, .4)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -194,7 +200,7 @@ func (a *App) overviewEditorView() {
 			if e.err != "" {
 				Label(e.err, 28, height-82, 12, s.Error, false, 504)
 			}
-			Button(p, "取消设置组件", 316, height-56, 96, 40, "取消", "", true, !e.saving, func() { open = false })
+			Button(p, "取消设置组件", 316, height-56, 96, 40, "取消", "", true, !e.saving, dismiss)
 			Button(p, "保存组件设置", 424, height-56, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveOverviewEditor(e) })
 		})
 	})

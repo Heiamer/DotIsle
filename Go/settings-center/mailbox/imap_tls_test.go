@@ -77,16 +77,16 @@ func TestReadOnlyInboxAndNewMailOnLocalTLS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 13; i++ {
+	for i := 0; i < 31; i++ {
 		appendMail("Archive", "Old mail")
 	}
 	first, err := readRecent(connect())
-	if err != nil || first.Validity == 0 || len(first.Messages) != 12 {
+	if err != nil || first.Validity == 0 || len(first.Messages) != 30 {
 		t.Fatalf("baseline: %+v %v", first, err)
 	}
 	appendMail("New verification message", "Your verification code is 452316.")
 	second, err := readRecent(connect())
-	if err != nil || len(second.Messages) != 12 || second.Validity != first.Validity {
+	if err != nil || len(second.Messages) != 30 || second.Validity != first.Validity {
 		t.Fatalf("after append: %+v %v", second, err)
 	}
 	msg := second.Messages[0]
@@ -115,7 +115,7 @@ func TestReadOnlyInboxAndNewMailOnLocalTLS(t *testing.T) {
 	}
 
 	// 验证显式标记已读 / 星标 / 撤销写回真实本地 TLS IMAP 服务器
-	if !msg.Unread || msg.Flagged || second.UnreadCount != 12 {
+	if !msg.Unread || msg.Flagged || second.UnreadCount != 30 {
 		t.Fatalf("unexpected initial flags: msg=%+v unreadCount=%d", msg, second.UnreadCount)
 	}
 	if err := storeFlagClient(connect(), second.Validity, msg.UID, imap.FlagSeen, true); err != nil {
@@ -128,7 +128,7 @@ func TestReadOnlyInboxAndNewMailOnLocalTLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readRecent after flag update: %v", err)
 	}
-	if third.UnreadCount != 11 || third.Messages[0].Unread || !third.Messages[0].Flagged {
+	if third.UnreadCount != 29 || third.Messages[0].Unread || !third.Messages[0].Flagged {
 		t.Fatalf("expected Seen+Flagged persisted, got unreadCount=%d msg=%+v", third.UnreadCount, third.Messages[0])
 	}
 	if err := storeFlagClient(connect(), second.Validity, msg.UID, imap.FlagSeen, false); err != nil {
@@ -141,7 +141,7 @@ func TestReadOnlyInboxAndNewMailOnLocalTLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readRecent after revert: %v", err)
 	}
-	if fourth.UnreadCount != 12 || !fourth.Messages[0].Unread || fourth.Messages[0].Flagged {
+	if fourth.UnreadCount != 30 || !fourth.Messages[0].Unread || fourth.Messages[0].Flagged {
 		t.Fatalf("expected flags reverted, got unreadCount=%d msg=%+v", fourth.UnreadCount, fourth.Messages[0])
 	}
 	if err := storeFlagClient(connect(), second.Validity+1, msg.UID, imap.FlagSeen, true); err == nil {

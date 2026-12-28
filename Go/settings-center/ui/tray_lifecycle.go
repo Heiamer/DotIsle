@@ -7,6 +7,11 @@ func (a *App) DetachCenterWindow() {
 	a.centerVisible = false
 	a.contentMounted = false
 	a.backdropWindow, a.backdropChecked = 0, false
+	a.ReleaseCenterCaches()
+}
+
+// ReleaseCenterCaches discards recreatable images without losing editing state.
+func (a *App) ReleaseCenterCaches() {
 	clearCoverCache()
 	clearWallpaperCache()
 	a.clearWidgetPreviewCache()

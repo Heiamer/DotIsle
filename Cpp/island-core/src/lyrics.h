@@ -9,6 +9,7 @@ class Lyrics {
 public:
     struct Cue {
         std::wstring_view text, translation, next;
+        std::wstring_view prev, prevTranslation, nextTranslation;
         unsigned start = 0, end = 0;
         double fraction = 0, duration = 0;
     };

@@ -1,310 +1,220 @@
-// DotIsle v3.0「灵动岛基座 + 全扩展」扩展模块总控台。
-// 将全部业务能力（影音与系统 / 效率与桌面 / 连接与智能 / 健康与生态）作为平等模块集中呈现，
-// 支持按分类筛选、一键开关（关闭即释放后台资源并从侧栏隐藏）以及直达各自配置页。
 package ui
 
 import (
 	"fmt"
 
 	"dotisle/settings/themes"
+
 	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 )
 
 type hubModuleSpec struct {
-	id          string // 传给 extensionSetEnabled 的模块 ID；空串表示系统内建模块
-	group       string
-	name        string
-	icon        string
-	desc        string
-	toggleable  bool
-	isEnabled   func(a *App) bool
-	onToggle    func(a *App, next bool)
-	openAction  func(a *App)
-	statusLabel func(a *App) string
+	id, group, name, icon, desc string
+	isEnabled                   func(*App) bool
+	onToggle                    func(*App, bool)
+	openAction                  func(*App)
+}
+
+// Use the same page for the switch, the navigation guard and the destination.
+func hubExtension(id, group, name, icon, desc string, page int) hubModuleSpec {
+	return hubModuleSpec{
+		id: id, group: group, name: name, icon: icon, desc: desc,
+		isEnabled:  func(a *App) bool { return a.extensionEnabled(page) },
+		onToggle:   func(a *App, next bool) { a.toggleExtension(id, next) },
+		openAction: func(a *App) { a.navigate(page) },
+	}
 }
 
 func (a *App) hubModulesCatalog() []hubModuleSpec {
+	toggleOf := func(id string) (func(*App) bool, func(*App, bool)) {
+		return func(app *App) bool { return app.hubModuleEnabled(id) },
+			func(app *App, next bool) { app.setHubModuleEnabled(id, next) }
+	}
+	mediaOn, mediaToggle := toggleOf("media")
+	notifOn, notifToggle := toggleOf("notifications")
+	btOn, btToggle := toggleOf("bluetooth")
+	focusOn, focusToggle := toggleOf("focus")
+	shelfOn, shelfToggle := toggleOf("shelf")
+	pluginOn, pluginToggle := toggleOf("plugins")
 	return []hubModuleSpec{
-		// 1. 影音与系统
-		{
-			id: "media", group: "影音与系统", name: "音乐与歌词", icon: "music_note",
-			desc:       "封面、双语实时歌词、16+ 播放器自动识别与音乐卡片布局。",
-			isEnabled:  func(a *App) bool { return true },
-			openAction: func(a *App) { a.openSettings(132) },
-			statusLabel: func(a *App) string {
-				if a.hasTrack() {
-					return "正在同步播放"
-				}
-				return "随基座就绪"
-			},
-		},
-		{
-			id: "notifications", group: "影音与系统", name: "通知与 IM 消息", icon: "volume_up",
-			desc:        "微信/QQ/钉钉/飞书/企微通道分流、免打扰与 12 款原创提示音。",
-			isEnabled:   func(a *App) bool { return true },
-			openAction:  func(a *App) { a.openSettings(2) },
-			statusLabel: func(a *App) string { return "通道已就绪" },
-		},
-		{
-			id: "bluetooth", group: "影音与系统", name: "蓝牙外设提醒", icon: "bluetooth",
-			desc:       "无线耳机、键盘、鼠标、手柄真实在线连接弹窗与低电量提示。",
-			toggleable: true,
-			isEnabled:  func(a *App) bool { return a.islandBool("DeviceRemindersEnabled", true) },
-			onToggle:   func(a *App, next bool) { a.pushNative("DeviceRemindersEnabled", next) },
-			openAction: func(a *App) { a.openSettings(5) },
-		},
-
-		// 2. 效率与桌面
-		{
-			id: "focus", group: "效率与桌面", name: "专注与待办", icon: "timer",
-			desc:       "番茄钟、倒计时、秒表与今日待办清单，支持一键置顶上岛。",
-			isEnabled:  func(a *App) bool { return true },
-			openAction: func(a *App) { a.navigate(PageFocus60) },
-			statusLabel: func(a *App) string {
-				return fmt.Sprintf("今日 %d 项待办", len(a.todayTodos60()))
-			},
-		},
-		{
-			id: "shelf", group: "效率与桌面", name: "暂存架与剪贴板", icon: "widgets",
-			desc:        "拖文件至屏顶自动吸住中转，及隐私保护剪贴板历史记录。",
-			isEnabled:   func(a *App) bool { return true },
-			openAction:  func(a *App) { a.openSettings(tabShelfClipboardInbox) },
-			statusLabel: func(a *App) string { return "按需配置" },
-		},
-		{
-			id: "widgets", group: "效率与桌面", name: "桌面小组件", icon: "folder",
-			desc:       "42 款统一网格小组件（时钟/天气/网速/音乐），关闭即停组件宿主。",
-			toggleable: true,
-			isEnabled:  func(a *App) bool { return a.extensionEnabled(PageWidgets) },
-			onToggle:   func(a *App, next bool) { a.toggleExtension("widgets", next) },
-			openAction: func(a *App) {
-				if a.extensionEnabled(PageWidgets) {
-					a.navigate(PageWidgets)
-				} else {
-					a.toggleExtension("widgets", true)
-				}
-			},
-		},
-
-		// 3. 连接与智能
-		{
-			id: "quota", group: "连接与智能", name: "AI 额度与会话", icon: "bolt",
-			desc:       "监控 41 个 AI 平台余量与 Claude / Codex / Gemini 编程会话审批。",
-			toggleable: true,
-			isEnabled:  func(a *App) bool { return a.extensionEnabled(PageQuota60) },
-			onToggle:   func(a *App, next bool) { a.toggleExtension("quota", next) },
-			openAction: func(a *App) {
-				if a.extensionEnabled(PageQuota60) {
-					a.navigate(PageQuota60)
-				} else {
-					a.toggleExtension("quota", true)
-				}
-			},
-		},
-		{
-			id: "mail", group: "连接与智能", name: "智能邮箱与验证码", icon: "mail",
-			desc:       "未读收件箱速览，收到动态验证码自动上岛一键复制并留档。",
-			toggleable: true,
-			isEnabled:  func(a *App) bool { return a.extensionEnabled(PageMail60) },
-			onToggle:   func(a *App, next bool) { a.toggleExtension("mail", next) },
-			openAction: func(a *App) {
-				if a.extensionEnabled(PageMail60) {
-					a.navigate(PageMail60)
-				} else {
-					a.toggleExtension("mail", true)
-				}
-			},
-		},
-		{
-			id: "calendar", group: "连接与智能", name: "日历同步", icon: "calendar",
-			desc:       "导入 .ics 或订阅 iCloud / 飞书 / Outlook，临近会议自动倒计时。",
-			toggleable: true,
-			isEnabled:  func(a *App) bool { return a.extensionEnabled(PageCalendar60) },
-			onToggle:   func(a *App, next bool) { a.toggleExtension("calendar", next) },
-			openAction: func(a *App) {
-				if a.extensionEnabled(PageCalendar60) {
-					a.navigate(PageCalendar60)
-				} else {
-					a.toggleExtension("calendar", true)
-				}
-			},
-		},
-
-		// 4. 健康与生态
-		{
-			id: "hydration", group: "健康与生态", name: "喝水提醒", icon: "water",
-			desc:       "按活跃用机时长定时提醒喝水打卡，记录每日饮水量。",
-			toggleable: true,
-			isEnabled:  func(a *App) bool { return a.extensionEnabled(PageHydration60) },
-			onToggle:   func(a *App, next bool) { a.toggleExtension("hydration", next) },
-			openAction: func(a *App) {
-				if a.extensionEnabled(PageHydration60) {
-					a.navigate(PageHydration60)
-				} else {
-					a.toggleExtension("hydration", true)
-				}
-			},
-		},
-		{
-			id: "sedentary", group: "健康与生态", name: "久坐提醒", icon: "stand",
-			desc:       "连续用机达到设定时长后温柔提醒起身活动，守护颈椎健康。",
-			toggleable: true,
-			isEnabled:  func(a *App) bool { return a.extensionEnabled(PageSedentary60) },
-			onToggle:   func(a *App, next bool) { a.toggleExtension("sedentary", next) },
-			openAction: func(a *App) {
-				if a.extensionEnabled(PageSedentary60) {
-					a.navigate(PageHydration60)
-				} else {
-					a.toggleExtension("sedentary", true)
-				}
-			},
-		},
-		{
-			id: "plugins", group: "健康与生态", name: "第三方插件与 API", icon: "puzzle",
-			desc:        "导入社区插件包或通过本地 HTTP API 将自定义卡片推送上岛。",
-			isEnabled:   func(a *App) bool { return true },
-			openAction:  func(a *App) { a.openSettings(tabExtensions) },
-			statusLabel: func(a *App) string { return "生态管理" },
-		},
+		{id: "media", group: "影音与系统", name: "音乐与歌词", icon: "music_note", desc: "选择播放器，调整歌词同步和卡片布局。",
+			isEnabled: mediaOn, onToggle: mediaToggle, openAction: func(a *App) { a.navigate(PageIsland60) }},
+		{id: "notifications", group: "影音与系统", name: "通知与 IM 消息", icon: "volume_up", desc: "管理消息通道、免打扰和提示音。",
+			isEnabled: notifOn, onToggle: notifToggle, openAction: func(a *App) { a.navigate(PageNotifications) }},
+		{id: "bluetooth", group: "影音与系统", name: "蓝牙外设提醒", icon: "bluetooth", desc: "选择需要连接和低电量提醒的设备。",
+			isEnabled: btOn, onToggle: btToggle, openAction: func(a *App) { a.openSettings(5) }},
+		{id: "focus", group: "效率与桌面", name: "专注与待办", icon: "timer", desc: "使用番茄钟、倒计时、秒表和今日待办。",
+			isEnabled: focusOn, onToggle: focusToggle, openAction: func(a *App) { a.navigate(PageFocus60) }},
+		{id: "shelf", group: "效率与桌面", name: "暂存架与剪贴板", icon: "widgets", desc: "文件暂存拖放中转、剪贴板历史流与通知收件箱。",
+			isEnabled: shelfOn, onToggle: shelfToggle, openAction: func(a *App) { a.navigate(PageShelf60) }},
+		hubExtension("widgets", "效率与桌面", "桌面小组件", "folder", "添加桌面小组件，调整尺寸和样式。", PageWidgets),
+		hubExtension("quota", "连接与智能", "AI 额度与会话", "bolt", "查看服务余量，管理编程会话审批。", PageQuota60),
+		hubExtension("mail", "连接与智能", "智能邮箱", "mail", "正文摘要上岛、30 封收件箱阅读、TLS SMTP 写信回复与验证码直达。", PageMail60),
+		hubExtension("calendar", "连接与智能", "日历同步", "calendar", "管理日历订阅、会议提醒和入会链接。", PageCalendar60),
+		hubExtension("hydration", "健康与生态", "喝水提醒", "water", "设置提醒间隔和杯量，记录今日饮水。", PageHydration60),
+		hubExtension("sedentary", "健康与生态", "久坐提醒", "stand", "设置连续用机多久后提醒起身。", PageSedentary60),
+		{id: "plugins", group: "健康与生态", name: "第三方插件与 API", icon: "puzzle", desc: "导入和管理插件，查看本地 API 卡片。",
+			isEnabled: pluginOn, onToggle: pluginToggle, openAction: func(a *App) { a.openSettings(tabExtensions) }},
 	}
 }
 
-// modulesHubPage 渲染 v3.0「扩展模块」总览与一键启停画廊。
-func (a *App) modulesHubPage(x, y, w float32) float32 {
-	t := theme60(&a.Palette)
-	catalog := a.hubModulesCatalog()
-	const gap float32 = 14
-	cursor := y
-
-	// 顶部说明横幅
-	enabledCnt := 0
-	for _, m := range catalog {
-		if m.isEnabled(a) {
-			enabledCnt++
+// Distinguish a saved switch value from evidence of a live connection.
+func (m hubModuleSpec) status(a *App, on bool) (themes.StatusTone60, string, string) {
+	if !a.Connected {
+		return themes.ToneNeutral, "未连接", m.desc
+	}
+	if a.extensionPending[m.id] {
+		return themes.ToneAccent, "处理中", "请等待点屿确认更改。"
+	}
+	if !on {
+		return themes.ToneNeutral, "未启用", m.desc
+	}
+	switch m.id {
+	case "media":
+		if a.hasTrack() {
+			return themes.ToneAccent, "已识别曲目", m.desc
+		}
+	case "focus":
+		return themes.ToneNeutral, fmt.Sprintf("今日 %d 项待办", len(a.todayTodos60())), m.desc
+	case "quota":
+		state, _ := a.quotaState60()
+		readings := quotaReadings60(state)
+		if len(readings) == 0 {
+			return themes.ToneWarning, "待接入", "进入配置，选择额度来源并完成授权。"
+		}
+		for _, r := range readings {
+			if quotaNeedsAuth60(stateString(r, "", "status")) {
+				return themes.ToneWarning, "来源异常", "进入配置，检查来源授权并刷新。"
+			}
+		}
+	case "calendar":
+		state, _ := a.calendarState60()
+		if len(calendarList60(state, "sources")) == 0 {
+			return themes.ToneWarning, "待配置", "进入配置，导入 .ics 文件或订阅日历。"
+		}
+		for _, st := range calendarList60(state, "statuses") {
+			if stateString(st, "", "error") != "" {
+				return themes.ToneWarning, "同步异常", "进入配置，检查日历地址和凭据后重试。"
+			}
+		}
+	case "mail":
+		if a.mail.unreadable {
+			return themes.ToneWarning, "读取失败", "请检查当前 Windows 账户和邮箱凭据。"
+		}
+		if len(a.mail.accounts) == 0 {
+			return themes.ToneWarning, "待配置", "进入配置，添加你的第一个邮箱账户。"
+		}
+		for _, account := range a.mail.accounts {
+			if account != nil && account.status != "" && account.status != "正在检查收件箱…" && account.status != "已连接 · 只读收件箱" {
+				return themes.ToneWarning, "连接异常", "进入配置，检查邮箱账户并刷新收件箱。"
+			}
+		}
+	case "plugins":
+		if stateString(a.State, "", "pluginError") != "" {
+			return themes.ToneWarning, "插件异常", "进入配置，检查插件目录和清单文件。"
+		}
+		for _, entry := range a.plugins() {
+			if stateString(entry, "", "error") != "" {
+				return themes.ToneWarning, "插件异常", "进入配置，查看出错的插件并检查文件。"
+			}
 		}
 	}
-	const bannerH float32 = 64
-	card60(&t, x, cursor, w, bannerH, themes.RadiusCard60)
-	heading60("灵动岛是基座，按需插拔你需要的功能模块", x+18, cursor+13, 14, t.text, max(160, w-140))
-	label60("打开的模块自动出现在左侧导航栏；关闭的模块彻底停止后台监听，零内存占用。", x+18, cursor+36, 12, t.secondary, 400, max(160, w-140)).Style(s.Overflow(s.Clip))
-	chip60(&t, fmt.Sprintf("已开 %d / %d", enabledCnt, len(catalog)), x+w-102, cursor+21, 84, 24, t.blue, false)
-	cursor += bannerH + gap
+	if m.onToggle == nil {
+		return themes.ToneNeutral, "内置", m.desc
+	}
+	return themes.ToneSuccess, "已启用", m.desc
+}
 
-	// 分类筛选条
+func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
+	const pad = themes.CardPad60
+	on := m.isEnabled == nil || m.isEnabled(a)
+	available := a.Connected && !a.extensionPending[m.id]
+	tone, status, detail := m.status(a, on)
+	card60(t, x, y, w, hubCardHeight, themes.RadiusCard60)
+
+	iconTile60(t, m.icon, x+pad, y+14, 34, boolColor(on, t.blue, t.muted))
+	heading60(m.name, x+pad+44, y+21, 14, t.text, w-2*pad-54-badgeWidth60(status)).Style(s.Overflow(s.Clip))
+	Badge60(t, tone, status, x+w-pad-badgeWidth60(status), y+20)
+
+	label60(detail, x+pad, y+60, 12, t.secondary, 400, w-2*pad).Style(s.Overflow(s.Clip))
+	rule60(t, x+pad, y+96, w-2*pad)
+
+	if m.onToggle != nil {
+		toggle60(t, x+pad, y+107, on, func() {
+			if available {
+				m.onToggle(a, !on)
+			}
+		}).Key("hub-switch-" + m.id).Label(m.name).Disabled(!available)
+		label60(boolText(on, "已启用", "已停用"), x+pad+44, y+110, 12, t.muted, 400, 72)
+	} else {
+		label60("始终可用", x+pad, y+110, 12, t.muted, 400, 110)
+	}
+
+	action := "配置"
+	if !on {
+		action = "启用"
+	}
+	canOpen := m.onToggle == nil || available || (m.id == "plugins" && on)
+	Button60(t, m.id, x+w-pad-76, y+105, 76, 30, action, "", ButtonKindSecondary, canOpen, func() {
+		if !on {
+			m.onToggle(a, true)
+			return
+		}
+		m.openAction(a)
+	}).Key("hub-action-" + m.id).Label(action + m.name)
+}
+
+const hubCardHeight float32 = 144
+
+func (a *App) modulesHubPage(x, y, w float32) float32 {
+	t := theme60(&a.Palette)
+	const gap = themes.CardGap60
+	cursor := y + themes.SpaceMD60
+	if a.Connected {
+		label60("可自由开启或停用任意模块；启用的扩展会自动出现在左侧导航栏「扩展」分组下。", x, cursor, themes.TypeBody60.Size, t.secondary, themes.TypeBody60.Weight, w)
+		cursor += themes.TypeBody60.LineHeight + gap
+	} else {
+		cursor = StatusBanner60(&t, themes.ToneWarning, "", "请启动点屿主程序，连接后即可启停功能和导入插件。", "", x, cursor, w, "", nil) + gap
+	}
 	filters := []string{"全部", "影音与系统", "效率与桌面", "连接与智能", "健康与生态"}
 	fx := x
+	rule60(&t, x, cursor+36, w)
 	for i, name := range filters {
-		bw := textWidth60(name, 13) + 24
-		selected := a.modulesFilter20 == i
-		// TODO(mygo 1.0): .Width(bw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		btn := ui.ButtonBase().Key(fmt.Sprintf("mod-hub-filter-%d", i)).Style(s.Position(s.Absolute), s.Left(fx), s.Top(cursor), s.Width(bw), s.Height(30), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer)).Label("筛选 " + name)
-		if selected {
-			btn.Style(s.Background(Col(t.rowActive)))
-		} else {
-			btn.Style(
-				s.Background(Col(t.surface)),
-				s.BorderWidth(1),
-				s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
-				s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
-			)
+		bw := textWidth60(name, 14) + 24
+		if fx > x && fx+bw > x+w {
+			fx = x
+			cursor += 44
+			rule60(&t, x, cursor+36, w)
 		}
-		btn.OnClick(func() {
+		tabItem60(&t, fmt.Sprintf("mod-hub-filter-%d", i), "筛选 "+name, name, fx, cursor, bw, 36, a.modulesFilter20 == i, func() {
 			a.modulesFilter20 = i
 			a.requestRebuild()
 		})
-		ink, weight := t.secondary, 500
-		if selected {
-			ink, weight = t.blue, 600
-		}
-		btn.Children(func() {
-			centered60(name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true)
-		})
-		fx += bw + 8
+		fx += bw + themes.SpaceSM60
 	}
-	cursor += 42
-
-	// 按分组渲染 2 列卡片网格
-	groups := filters[1:]
-	if a.modulesFilter20 > 0 && a.modulesFilter20 < len(filters) {
-		groups = []string{filters[a.modulesFilter20]}
-	}
-	cols := 2
-	if w < 660 {
-		cols = 1
+	cursor += 36 + themes.SpaceLG60
+	catalog := a.hubModulesCatalog()
+	cols := 1
+	if w >= 928 {
+		cols = 3
+	} else if w >= 660 {
+		cols = 2
 	}
 	colW := (w - float32(cols-1)*gap) / float32(cols)
-	const cardH float32 = 122
-
-	for _, g := range groups {
-		var items []hubModuleSpec
-		for _, m := range catalog {
-			if m.group == g {
-				items = append(items, m)
-			}
-		}
-		if len(items) == 0 {
+	for idx, group := range filters[1:] {
+		if a.modulesFilter20 > 0 && a.modulesFilter20 != idx+1 {
 			continue
 		}
-		cursor = couiCategory60(&t, g, x-12, cursor, w)
-		for i, m := range items {
-			m := m
-			col := i % cols
-			row := i / cols
-			cx := x + float32(col)*(colW+gap)
-			cy := cursor + float32(row)*(cardH+gap)
-			on := m.isEnabled(a)
-			card60(&t, cx, cy, colW, cardH, themes.RadiusCard60)
-
-			// 图标 + 名称 + 状态点
-			// TODO(mygo 1.0): .Left(cx + 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Top(cy + 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Position(s.Absolute), s.Left(cx+16), s.Top(cy+16), s.Width(32), s.Height(32), s.Radius(8), s.Background(Col(t.inset))).IgnoreInput(true).Children(func() {
-				iconColor := t.secondary
-				if on {
-					iconColor = t.blue
-				}
-				icon60(m.icon, 8, 8, 16, iconColor)
-			})
-			heading60(m.name, cx+58, cy+16, 14, t.text, max(80, colW-130)).Style(s.Overflow(s.Clip))
-			label60(m.desc, cx+58, cy+38, 12, t.secondary, 400, max(100, colW-74)).Style(s.Overflow(s.Clip))
-
-			if m.toggleable {
-				available := (a.Connected || a.onCommand != nil) && !a.extensionPending[m.id]
-				// TODO(mygo 1.0): toggle60 no longer takes a context: give the key to the element it makes with .Key
-				toggle60(&t, cx+colW-56, cy+16, on, func() {
-					if available && m.onToggle != nil {
-						m.onToggle(a, !on)
-					}
-				}).Label(m.name).Disabled(!available)
+		cursor = SectionHeader60(&t, group, "", x, cursor, w)
+		count := 0
+		for _, m := range catalog {
+			if m.group != group {
+				continue
 			}
-
-			// 底部状态 + 配置入口
-			rule60(&t, cx+16, cy+cardH-40, colW-32)
-			statusTxt := "未启用 · 零后台占用"
-			statusCol := t.muted
-			if m.statusLabel != nil {
-				statusTxt = m.statusLabel(a)
-				statusCol = t.green
-			} else if on {
-				statusTxt = "运行中 · 已显示在侧栏"
-				statusCol = t.green
-			}
-			label60(statusTxt, cx+16, cy+cardH-28, 12, statusCol, 500, colW-118).Style(s.Overflow(s.Clip))
-
-			actText := "打开配置 ›"
-			if m.toggleable && !on {
-				actText = "启用并配置 ›"
-			}
-			Button60(&t, "配置"+m.name, cx+colW-104, cy+cardH-35, 92, 28, actText, "", 2, true, func() {
-				if m.openAction != nil {
-					m.openAction(a)
-				}
-			})
+			a.hubCard60(&t, m, x+float32(count%cols)*(colW+gap), cursor+float32(count/cols)*(hubCardHeight+gap), colW)
+			count++
 		}
-		rows := (len(items) + cols - 1) / cols
-		cursor += float32(rows)*(cardH+gap) + 6
+		cursor += float32((count+cols-1)/cols) * (hubCardHeight + gap)
 	}
 	return cursor
 }

@@ -52,6 +52,7 @@ private:
     HWND window;
     Path directory, center;
     Handle child{nullptr};
+    Handle childJob{nullptr};
     Focus focus;
     Statistics stats;
     Rules automation;
@@ -185,6 +186,10 @@ private:
     void advancePractice(View step);
     void stopPractice();
     double pendingId = 0, generation = 0, stateGeneration = 0;
+    uint64_t lastQuotaRev = 0;
+    ULONGLONG nextAgentPoll = 0;
+    Text foregroundAgent;
+    std::vector<Text> runningAgents;
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
     void publish(bool animate = false);
     void markStateChanged();
@@ -194,6 +199,7 @@ private:
     void rememberPosition();
     bool configure(View command,const Object& value);
     void startCenter(bool warm);
+    void terminateOwnedProcesses();
     void showCenter(const Object& target);
     void session(bool lock,const Object& value,const Object& response);
     void preview(View command,const Object& value);

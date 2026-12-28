@@ -142,8 +142,13 @@ func (a *App) quickReminderDialog(w, h float32) {
 	s := &p.Scheme
 	const dw, dh = float32(560), float32(380)
 	open := true
+	dismissQuick := func() {
+		a.showQuickReminder = false
+		dialogUI.quickShown = false
+		a.requestRebuild()
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismissQuick, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -152,9 +157,7 @@ func (a *App) quickReminderDialog(w, h float32) {
 		overlayStyle(&panel, p)
 		panel.Children(func() {
 			Label("一句话快速提醒", 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
-				open = false
-			})
+			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissQuick)
 			a.dialogField(p, 28, 88, dw-56, "例如：20分钟后取快递", &dialogUI.quickText, 300)
 			Label("支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 166, 12,
 				s.OnSurfaceVariant, false, dw-56)
@@ -167,9 +170,7 @@ func (a *App) quickReminderDialog(w, h float32) {
 			if dialogUI.quickErr != "" {
 				Label(dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
-			Button(p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
-				open = false
-			})
+			Button(p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissQuick)
 			Button(p, "解析时间", dw-140, dh-70, 112, 44, "解析时间", "", false, true,
 				a.sendQuickPreview)
 		})
@@ -263,8 +264,13 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 	s := &p.Scheme
 	const dw, dh = float32(560), float32(620)
 	open := true
+	dismissRule := func() {
+		a.showRuleDialog = false
+		dialogUI.ruleShown = false
+		a.requestRebuild()
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+	dialogBaseCompat(&open, dismissRule, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
@@ -277,9 +283,7 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 				title = "编辑应用提醒"
 			}
 			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
-				open = false
-			})
+			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissRule)
 			labels := [5]string{
 				"规则名称",
 				"程序完整路径 · .exe",
@@ -311,9 +315,7 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 				Button(p, "删除应用提醒", 28, dh-70, 96, 44, "删除", "", true, true,
 					a.sendRuleDelete)
 			}
-			Button(p, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
-				open = false
-			})
+			Button(p, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissRule)
 			Button(p, "保存应用提醒", dw-140, dh-70, 112, 44, "保存", "", false, true,
 				a.sendRuleSave)
 		})

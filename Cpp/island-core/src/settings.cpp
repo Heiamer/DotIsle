@@ -100,6 +100,8 @@ static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server,
         setBit(19, static_cast<bool>(live->artwork));
         setBit(20, live->gsmtcAvailable);
     }
+    setBit(21, server.rendererLoaded.load(std::memory_order_relaxed));
+    setBit(22, server.residentIdle.load(std::memory_order_relaxed));
 
     key.compactTargetBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactTarget.load(std::memory_order_relaxed)));
     key.compactWidthBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactWidth.load(std::memory_order_relaxed)));
@@ -304,12 +306,14 @@ static std::string reply(const Settings& server, Model& model,
         return appendRenderFrames(*cached, server.frames.load(std::memory_order_relaxed));
     }
     model.recordStateCacheMiss();
-    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.4"));
+    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"6.0.0"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId",JsonValue::CreateNumberValue(GetCurrentProcessId()));
     state.SetNamedValue(L"dataDirectory",JsonValue::CreateStringValue(server.data));
     model.snapshot(state);
     state.SetNamedValue(L"islandVisible",JsonValue::CreateBooleanValue(server.visible.load()));
+    state.SetNamedValue(L"rendererLoaded",JsonValue::CreateBooleanValue(server.rendererLoaded.load()));
+    state.SetNamedValue(L"residentIdle",JsonValue::CreateBooleanValue(server.residentIdle.load()));
     state.SetNamedValue(L"foregroundFullscreen",JsonValue::CreateBooleanValue(server.fullscreen.load()));
     state.SetNamedValue(L"fullscreenSuppressed",JsonValue::CreateBooleanValue(server.fullscreenSuppressed.load()));
     state.SetNamedValue(L"suppressedByFullscreen",JsonValue::CreateBooleanValue(server.fullscreenSuppressed.load()));

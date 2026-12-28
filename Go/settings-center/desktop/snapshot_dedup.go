@@ -34,15 +34,28 @@ var widgetSnapshotKeys = [...]string{
 // full center state snapshot.
 func BuildWidgetSnapshot(state map[string]any) map[string]any {
 	settings, _ := state["settings"].(map[string]any)
-	var weatherCity any
+	forwardedSettings := map[string]any{"WeatherCity": nil}
 	if settings != nil {
-		weatherCity = settings["WeatherCity"]
+		forwardedSettings["WeatherCity"] = settings["WeatherCity"]
+		if glass, ok := settings["DesktopWidgetGlass"]; ok && glass != nil {
+			forwardedSettings["DesktopWidgetGlass"] = glass
+		}
+		if theme, ok := settings["SettingsTheme"]; ok && theme != nil {
+			forwardedSettings["SettingsTheme"] = theme
+		}
 	}
 	snapshot := make(map[string]any, len(widgetSnapshotKeys)+1)
-	snapshot["settings"] = map[string]any{"WeatherCity": weatherCity}
+	snapshot["settings"] = forwardedSettings
 	for _, key := range widgetSnapshotKeys {
 		if value, ok := state[key]; ok {
 			snapshot[key] = value
+		}
+	}
+	// musicPreview also carries playback progress; forwarding it whole would
+	// defeat deduplication, and widgets only need the cover file.
+	if preview, ok := state["musicPreview"].(map[string]any); ok {
+		if cover, ok := preview["coverPath"].(string); ok && cover != "" {
+			snapshot["musicPreview"] = map[string]any{"coverPath": cover}
 		}
 	}
 	return snapshot

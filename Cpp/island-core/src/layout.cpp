@@ -111,12 +111,16 @@ PanelGeometry layoutGeometry(const Object& layout,float font) {
         box.height *= fit;
     }
     boxes[0].width = boxes[0].height;
-    if (preset || !enabled) {
+    auto placements = layout.HasKey(L"elements") ? layout.GetNamedArray(L"elements") : Array{};
+    // 只要用户未改变模块顺序/可见性、对齐方式或按钮集，即便启用了自定义拖拽（placements 非空）也保持同一套标准基底坐标，
+    // 避免拖完任意一个元素后其余元素瞬间回退到老垂直 6 模块堆叠而“整张变布局”！
+    const bool keepStandardBase = preset || !enabled;
+    if (keepStandardBase) {
         panel = {};
         boxes[0] = {18,16,50,50};
-        boxes[3] = {81,18,262,25};
-        boxes[4] = {81,45,262,20};
-        boxes[5] = {356,18,30,30};
+        boxes[3] = {81,18,250,25};
+        boxes[4] = {81,45,250,20};
+        boxes[5] = {340,18,46,30};
         boxes[6] = {59,70,286,28};
         boxes[7] = {18,77,40,16};
         boxes[8] = {350,77,40,16};
@@ -124,8 +128,7 @@ PanelGeometry layoutGeometry(const Object& layout,float font) {
         for (auto& button : row.buttons) for (auto [id,control] : panelButtons) if (button.control==control)
             boxes[id] = {button.center-button.size/2,row.row-button.size/2,button.size,button.size};
     }
-    auto placements = layout.HasKey(L"elements") ? layout.GetNamedArray(L"elements") : Array{};
-    panel.preset = preset || !enabled;
+    panel.preset = keepStandardBase && placements.Size() == 0;
     require(placements.Size()<=17,L"画布元素过多");
     ids.clear();
     for (auto item : placements) {
@@ -133,13 +136,13 @@ PanelGeometry layoutGeometry(const Object& layout,float font) {
         auto id = integer(placement,L"element",UINT_MAX,0,48);
         if (id==34) continue;
         require(std::ranges::any_of(labels,[&](auto pair){return pair.first==id;}) && ids.insert(id).second,L"画布元素无效");
-        auto left = bounded(placement,L"x",12,388)*1.01f;
+        auto left = bounded(placement,L"x",12,388);
         auto top = bounded(placement,L"y",12,600);
         auto& box = boxes[id];
         float width = box.width;
         if (placement.HasKey(L"width")) {
             require(id>=1 && id<=6,L"该元素不可缩放");
-            width = bounded(placement,L"width",24,376)*1.01f;
+            width = bounded(placement,L"width",24,376);
         }
         if (!box.height || !enabled) continue;
         panel.preset = false;

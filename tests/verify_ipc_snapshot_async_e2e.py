@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import date, timedelta
 import json
 import statistics
 import subprocess
@@ -116,9 +117,10 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
             )
 
             # 3. 写入状态变更（todoSave），验证立即反映最新值且仅 todos 重建
+            future_date = (date.today() + timedelta(days=30)).isoformat()
             save_resp = client.request(
                 "todoSave",
-                {"title": "E2E缓存失效校验", "date": "2026-12-25", "time": "10:00", "repeat": "none"},
+                {"title": "E2E缓存失效校验", "date": future_date, "time": "10:00", "repeat": "none"},
                 timeout_s=5.0,
             )
             record("todo_save_ok", bool(save_resp.get("success")), f"resp={save_resp.get('success')}")

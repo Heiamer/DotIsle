@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -262,11 +263,31 @@ var (
 	aboutProgressStart time.Time
 )
 
-// paintAboutGlyphMatrix 绘制品牌 Hero 右侧纯强调色圆角方框内的 DotIsle Logo 字符随机循环矩阵动画。
+// dotMatrix5x7Glyphs 定义标准 5×7 圆形 LED 点阵字模，精准拼出 "DOTISLE"（彻底替代杂乱 ASCII 字符）。
+var dotMatrix5x7Glyphs = map[rune][7]string{
+	'D': {"11110", "10001", "10001", "10001", "10001", "10001", "11110"},
+	'O': {"01110", "10001", "10001", "10001", "10001", "10001", "01110"},
+	'T': {"11111", "00100", "00100", "00100", "00100", "00100", "00100"},
+	'I': {"01110", "00100", "00100", "00100", "00100", "00100", "01110"},
+	'S': {"01111", "10000", "10000", "01110", "00001", "00001", "11110"},
+	'L': {"10000", "10000", "10000", "10000", "10000", "10000", "11111"},
+	'E': {"11111", "10000", "10000", "11110", "10000", "10000", "11111"},
+}
+
+// paintAboutGlyphMatrix 使用精密圆形 LED 点阵美学（Dot Matrix）绘制 "DOTISLE" 呼吸光阵。
 func paintAboutGlyphMatrix(p *Palette, tk neoSwissTokens,
 	x, y, w, h float32, phase string, progress float64) {
 	c := ui.Current()
-	box := ui.Box().Key("about-glyph-matrix").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(14), style.Background(Col(tk.accent)), style.Overflow(style.Clip)).Label("DotIsle 字符矩阵动画")
+	panelBg := uint32(0x111318)
+	if !p.Dark {
+		panelBg = 0x13161E
+	}
+	box := ui.Box().Key("about-glyph-matrix").Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h),
+		style.Radius(14), style.Background(Col(panelBg)),
+		style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.10)),
+		style.Overflow(style.Clip),
+	).Label("DotIsle 点阵标识")
 	st := aboutMatrixSt
 	if st.startTime.IsZero() {
 		st.startTime = c.Now()
@@ -276,87 +297,68 @@ func paintAboutGlyphMatrix(p *Palette, tk neoSwissTokens,
 	})
 
 	activeWork := updateChannelLocked(phase)
-	now := c.Now()
-	elapsed := now.Sub(st.startTime).Seconds()
+	elapsed := c.Now().Sub(st.startTime).Seconds()
 	if p.ReducedMotion {
-		elapsed = 1.6
+		elapsed = 1.2
 	} else {
-		// 持续 60fps 循环播放 DotIsle Logo 字符随机变换动画
 		requestAnimFrame(nil)
 	}
 
 	box.Draw(func(pc *ui.Painter, rect ui.Rect) {
-		const cell = float32(9.0)
-		cols := int(rect.W / cell)
-		rows := int(rect.H / cell)
-		if cols < 8 || rows < 5 {
-			return
+		const word = "DOTISLE"
+		const glyphW, glyphH, gapCols = 5, 7, 1
+		logoCols := len(word)*glyphW + (len(word)-1)*gapCols // 41 列
+		const padCols, padRows = 4, 2
+		cols := logoCols + padCols*2 // 49 列
+		rows := glyphH + padRows*2   // 11 行
+		pitch := min((rect.W-20)/float32(cols), (rect.H-16)/float32(rows))
+		if pitch < 3.5 {
+			pitch = 3.5
 		}
-		ox := rect.X + (rect.W-float32(cols)*cell)*0.5
-		oy := rect.Y + (rect.H-float32(rows)*cell)*0.5
+		gridW := float32(cols) * pitch
+		gridH := float32(rows) * pitch
+		ox := rect.X + (rect.W-gridW)*0.5
+		oy := rect.Y + (rect.H-gridH)*0.5
+		dotR := pitch * 0.34
 
-		speed := 1.0
+		speed := 0.55
 		if activeWork {
-			speed = 1.85
+			speed = 1.35
 		}
-		t := elapsed * speed
-		// 每 ~0.22s 切换一拍字符随机种子，让 Logo 上的 DotIsle 字符自由随机变换
-		tick := int(math.Floor(t * 4.5))
-		// 循环横向流光扫描波
-		scanX := math.Mod(t*0.42, 1.5) - 0.25
-
-		const logoW = 41
-		const logoH = 7
-		scaleX := float64(logoW) / math.Max(1.0, float64(cols)*0.86)
-		scaleY := float64(logoH) / math.Max(1.0, float64(rows)*0.56)
-		scale := math.Max(scaleX, scaleY)
-		drawW := float64(logoW) / scale
-		drawH := float64(logoH) / scale
-		startCol := (float64(cols) - drawW) * 0.5
-		startRow := (float64(rows) - drawH) * 0.5
-
-		white := Col(0xFFFFFF)
-		softWhite := AlphaCol(0xFFFFFF, 0.80)
-		dimWhite := AlphaCol(0xFFFFFF, 0.22)
-		darkCol := tk.matrixDark
+		scan := math.Mod(elapsed*speed, 1.45) - 0.22
 
 		for r := 0; r < rows; r++ {
-			cy := oy + (float32(r)+0.5)*cell
-			ly := int(math.Floor((float64(r) + 0.5 - startRow) * scale))
+			cy := oy + (float32(r)+0.5)*pitch
+			lr := r - padRows
 			for col := 0; col < cols; col++ {
-				cx := ox + (float32(col)+0.5)*cell
-				nx := (float64(col) + 0.5) / float64(cols)
-				lx := int(math.Floor((float64(col) + 0.5 - startCol) * scale))
-
-				inLogo := false
-				if ly >= 0 && ly < logoH && lx >= 0 && lx < logoW {
-					inLogo = dotIsleLogoBitmap[ly][lx] == '1'
-				}
-
-				hVal := (col*73856093 ^ r*19349663 ^ (tick+(col+r)%3)*83492791)
-				if hVal < 0 {
-					hVal = -hVal
-				}
-				chIdx := hVal % 7
-
-				scanDist := math.Abs(nx - scanX)
-				scanBoost := math.Exp(-scanDist * scanDist * 34.0)
-				_ = aboutBayer4x4[r&3][col&3]
-
-				if inLogo {
-					colInk := softWhite
-					if scanBoost > 0.35 || (hVal%11) < 5 || st.hoverActive {
-						colInk = white
+				cx := ox + (float32(col)+0.5)*pitch
+				lc := col - padCols
+				lit := false
+				if lr >= 0 && lr < glyphH && lc >= 0 && lc < logoCols {
+					charIdx := lc / (glyphW + gapCols)
+					inCharCol := lc % (glyphW + gapCols)
+					if charIdx >= 0 && charIdx < len(word) && inCharCol < glyphW {
+						if bm, ok := dotMatrix5x7Glyphs[rune(word[charIdx])]; ok {
+							lit = bm[lr][inCharCol] == '1'
+						}
 					}
-					drawDotIsleCharGlyph(pc, chIdx, cx, cy, cell, colInk)
+				}
+				nx := float64(col) / float64(cols)
+				wave := math.Exp(-math.Pow(nx-scan, 2) * 32.0)
+				if lit {
+					colInk := AlphaCol(0xF8FAFC, 0.86+0.14*wave)
+					if wave > 0.45 || st.hoverActive {
+						colInk = Col(0xFFFFFF)
+					}
+					if activeWork && progress > 0 && nx <= progress {
+						colInk = Col(0x38BDF8)
+					}
+					d := dotR * 2.15
+					pc.Fill(ui.Rect{X: cx - d*0.5, Y: cy - d*0.5, W: d, H: d}, colInk, d*0.5)
 				} else {
-					bgWave := 0.5 + 0.5*math.Sin(nx*7.0+float64(r)*0.45-t*1.6)
-					if scanBoost > 0.55 && (hVal%3) == 0 {
-						drawDotIsleCharGlyph(pc, chIdx, cx, cy, cell*0.82, dimWhite)
-					} else if bgWave > 0.78 && (hVal%5) == 0 {
-						s := max(float32(1.4), cell*0.18)
-						pc.Fill(ui.Rect{X: cx - s*0.5, Y: cy - s*0.5, W: s, H: s}, darkCol, s*0.5)
-					}
+					bgAlpha := 0.08 + 0.09*wave
+					d := dotR * 1.35
+					pc.Fill(ui.Rect{X: cx - d*0.5, Y: cy - d*0.5, W: d, H: d}, AlphaCol(0x94A3B8, bgAlpha), d*0.5)
 				}
 			}
 		}
@@ -436,8 +438,9 @@ func aboutPhaseBadge(phase string) string {
 
 // aboutNeoSwissBody 渲染融合 Neo-Swiss 印刷网格与 Kimi 字符矩阵动画的「关于与更新」页面。
 func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
-	c := ui.Current()
+	t := theme60(p)
 	tk := buildNeoSwissTokens(p)
+	tk.accent = 0x20222C
 	version := normalVersion(stateString(a.State, stateString(a.State, "1.0.0", "version"), "bundleVersion"))
 	u, _ := a.State["softwareUpdate"].(map[string]any)
 	phase := leafStr(u["phase"], "idle")
@@ -455,211 +458,57 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 		progress = 1.0
 	}
 
-	// 页面级微距入场动效（3 层错峰上浮，ReducedMotion 自动跳过）
-	rootAnchor := ui.Box().Key("about-neoswiss-anchor").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(1), style.Height(1)).IgnoreInput(true)
-	heroShift := appTweenValue(rootAnchor, "hero-y", 10, 0, 260*time.Millisecond, p.ReducedMotion)
-	gridShift := appTweenValue(rootAnchor, "grid-y", 16, 0, 340*time.Millisecond, p.ReducedMotion)
-	footShift := appTweenValue(rootAnchor, "foot-y", 20, 0, 400*time.Millisecond, p.ReducedMotion)
-
-	// -------------------------------------------------------------------------
-	// 1. 顶部 Kimi 风格品牌 Hero 卡（左纯色排印面 + 右纯强调色实时 Bayer 字符矩阵）
-	// -------------------------------------------------------------------------
-	wideHero := w >= 540
-	heroH := float32(248)
-	if !wideHero {
-		heroH = 384
+	// 精密点阵风格品牌主卡：左上角 3×3 点阵状态灯 + 清晰版本与通道徽标 + 右侧 49×11 圆形 LED DOTISLE 点阵屏
+	card60(&t, x, y, w, 134, 0)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(134)).Label("关于点屿品牌卡片").IgnoreInput(true).
+		Draw(func(pc *ui.Painter, r ui.Rect) {
+			// 左半卡极克制点阵纹理装饰（4 行细微圆点）
+			dotCol := AlphaCol(t.text, 0.06)
+			for dy := float32(16); dy < r.H-12; dy += 12 {
+				for dx := float32(14); dx < r.W*0.46; dx += 12 {
+					pc.Fill(ui.Rect{X: r.X + dx, Y: r.Y + dy, W: 1.6, H: 1.6}, dotCol, 0.8)
+				}
+			}
+		})
+	// 3 点装饰指示标
+	for i := 0; i < 3; i++ {
+		dotC := AlphaCol(t.blue, 0.35+0.32*float64(i))
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+22+float32(i)*8), style.Top(y+18), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(dotC)).IgnoreInput(true)
 	}
-	heroY := y + heroShift
-	heroCard := neoSwissCard(tk, x, heroY, w, heroH, tk.heroLeft).Label("关于点屿品牌卡片")
-
-	leftW := w
-	if wideHero {
-		leftW = w * 0.55
-	}
-
-	// 状态呼吸灯脉冲值
-	pulseAlpha := 1.0
-	if !p.ReducedMotion {
-		pulseAlpha = 0.52 + 0.48*math.Sin(float64(c.Now().UnixNano())/1e9*3.0)
-	}
-	dotColor := tk.statusSuccess
-	if locked {
-		dotColor = tk.accent
-	} else if phase == "failed" {
-		dotColor = tk.statusDanger
-	}
-
+	heading60("点屿  DotIsle", x+22, y+30, 23, t.text, 210)
 	channelLabel := "正式版"
 	if channel == "beta" {
 		channelLabel = "测试版"
 	}
-	sourceLabel := "GITCODE"
-	if source == "github" {
-		sourceLabel = "GITHUB"
+	label60("v"+version+"  ·  "+channelLabel+"  ·  Skia + Yoga 原生内核", x+22, y+64, 12.5, t.secondary, 400, w*0.48)
+	Button60(&t, "about-notes", x+22, y+90, 108, 30, "本次更新", "arrow_forward", ButtonKindInset, a.releaseVersion() != "", a.openInstalledNotes).Label("查看本版更新内容")
+	mw := min(float32(400), w*.48)
+	paintAboutGlyphMatrix(p, tk, x+w-mw-14, y+14, mw, 106, phase, progress)
+	y += 150
+	// 点阵风软件更新状态卡（带 24 点阵进度指示条）
+	card60(&t, x, y, w, 130, 0)
+	heading60("软件更新", x+20, y+16, 17, t.text, 92)
+	tone := themes.ToneNeutral
+	switch phase {
+	case "failed":
+		tone = themes.ToneCritical
+	case "ready", "completed":
+		tone = themes.ToneSuccess
 	}
-
-	heroStatus := fmt.Sprintf("%s渠道 · %s", channelLabel, leafUpdateStatus(phase))
+	Badge60(&t, tone, aboutPhaseBadge(phase), x+108, y+17)
+	status := leafUpdateStatus(phase)
+	if phase == "idle" {
+		status = channelLabel + "渠道 · 当前已是最新版本 v" + version
+	}
 	if v := leafStr(u["version"], ""); v != "" && phase != "idle" {
-		heroStatus = fmt.Sprintf("%s · 目标版本 %s", leafUpdateStatus(phase), normalVersion(v))
+		status += "  ·  v" + normalVersion(v)
 	}
-
-	heroCard.Children(func() {
-		// 左侧矢量手写字标 + 等宽版本胶囊
-		drawWordmark(26, 22, 134, 62, tk.textPrimary)
-		verText := "v" + version
-		verW := max(float32(58), float32(len(verText))*8.5+18)
-		// TODO(mygo 1.0): .Width(verW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(tk.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Border(tk.hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(168), style.Top(40), style.Width(verW), style.Height(26), style.Radius(8), style.Background(Col(tk.control)), style.BorderWidth(1), style.BorderColor(tk.hairline)).Children(func() {
-			nsCentered(verText, 0, 0, verW, 26, 12, 700, Col(tk.textPrimary))
-		})
-
-		// 品牌标语（规范 type.hero_slogan = 22 DIP SemiBold）
-		nsLabel("桌面之上的灵动秩序", 28, 98, leftW-44, 22, 600, Col(tk.textPrimary))
-
-		// 实时呼吸状态行
-		// TODO(mygo 1.0): .Background(AlphaCol(dotColor, pulseAlpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(140), style.Width(8), style.Height(8), style.Radius(4), style.Background(AlphaCol(dotColor, pulseAlpha))).IgnoreInput(true)
-		nsLabel(heroStatus, 44, 135, leftW-60, 12.5, 500, tk.textSecondary)
-
-		// 底部操作按钮组（主更新操作 + 本次更新 + ready 态取消）
-		btnY := float32(182)
-		btnX := float32(28)
-		if actLabel, command := leafUpdateAction(phase); command != "" {
-			if command == "updateReview" && a.updateReviewLoading {
-				actLabel = "正在读取…"
-			}
-			primaryW := float32(126)
-			if len([]rune(actLabel)) >= 5 {
-				primaryW = 142
-			}
-			neoSwissButton(tk, "更新"+command, btnX, btnY, primaryW, 38, actLabel,
-				true, a.Connected && !a.updateReviewLoading, func() {
-					if command == "updateReview" {
-						a.openUpdateReview()
-					} else {
-						a.command(command, nil)
-					}
-				})
-			btnX += primaryW + 10
-		} else {
-			nsLabel("正在处理，请稍候…", btnX, btnY+10, 136, 12.5, 500, tk.textSecondary)
-			btnX += 142
-		}
-
-		neoSwissButton(tk, "查看本版更新内容", btnX, btnY, 96, 38, "本次更新",
-			false, a.releaseVersion() != "", a.openInstalledNotes)
-		btnX += 106
-
-		if phase == "ready" && btnX+74 <= leftW-12 {
-			neoSwissButton(tk, "取消就绪的更新", btnX, btnY, 74, 38, "取消",
-				false, true, func() { a.command("updateCancel", nil) })
-		}
-
-		// 右侧（或窄屏下方）纯强调色 Kimi 4×4 Bayer 动态字符矩阵
-		if wideHero {
-			mx := leftW + 4
-			mw := w - mx - 12
-			paintAboutGlyphMatrix(p, tk, mx, 12, mw, heroH-24, phase, progress)
-		} else {
-			paintAboutGlyphMatrix(p, tk, 12, 236, w-24, 136, phase, progress)
-		}
-	})
-
-	y += heroH + 12
-
-	// -------------------------------------------------------------------------
-	// 2. 中段 Neo-Swiss 双列建筑网格：左「渠道与镜像源」 / 右「更新状态与自动检查」
-	// -------------------------------------------------------------------------
-	twoCol := w >= 580
-	colGap := float32(12)
-	cardH := float32(218)
-	colW := w
-	if twoCol {
-		colW = (w - colGap) / 2
-	}
-
-	gridY := y + gridShift
-	// 左卡：更新渠道 + 更新源（扁平 1px divider 分隔，绝不卡片套卡片）
-	neoSwissCard(tk, x, gridY, colW, cardH, tk.card).Children(func() {
-		// 区块 1：更新渠道
-		nsLabel("更新渠道", 20, 16, colW-40, 13, 600, Col(tk.textPrimary))
-
-		chSelected := 0
-		if channel == "beta" {
-			chSelected = 1
-		}
-		neoSwissSegmented(p, tk, "about-channel", 20, 42, colW-40,
-			[]string{"正式版", "测试版"}, []string{"更新渠道正式版", "更新渠道测试版"},
-			chSelected, locked, func(i int) {
-				target := "stable"
-				if i == 1 {
-					target = "beta"
-				}
-				if !locked && channel != target {
-					a.command("updateChannel", target)
-				}
-			})
-
-		chDetail := "默认渠道 · 获取稳定的正式版本"
-		if channel == "beta" {
-			chDetail = "提前体验测试版本，同时接收正式版"
-		}
-		if locked {
-			chDetail = "当前更新任务完成或取消后可切换渠道"
-		}
-		nsLabel(chDetail, 20, 85, colW-40, 11.5, 400, tk.textSecondary)
-
-		// 1px 静态分割线
-		// TODO(mygo 1.0): .Background(tk.divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(110), style.Width(colW-40), style.Height(1), style.Background(tk.divider)).IgnoreInput(true)
-
-		// 区块 2：更新源（仅展示 GITCODE / GITHUB，Gitee 保留为后端内置源）
-		nsLabel("更新源", 20, 122, colW-40, 13, 600, Col(tk.textPrimary))
-
-		sourceIDs := []string{"gitcode", "github"}
-		srcSelected := 0
-		for i, id := range sourceIDs {
-			if source == id {
-				srcSelected = i
-			}
-		}
-		neoSwissSegmented(p, tk, "software-update-source", 20, 148, colW-40,
-			[]string{"GITCODE", "GITHUB"}, []string{"GITCODE", "GITHUB"},
-			srcSelected, locked, func(i int) {
-				if !locked && a.Connected && sourceIDs[i] != source {
-					a.command("updateSource", sourceIDs[i])
-				}
-			})
-
-		srcDetail := "优先使用所选源，异常时自动切换 · 默认 GITCODE"
-		if locked {
-			srcDetail = "当前更新任务完成或取消后可切换更新源"
-		}
-		nsLabel(srcDetail, 20, 191, colW-40, 11.5, 400, tk.textSecondary)
-	})
-
-	// 右卡：更新状态、实时进度轨 + 自动检查更新
-	rightX := x
-	rightY := gridY + cardH + colGap
-	if twoCol {
-		rightX = x + colW + colGap
-		rightY = gridY
-	}
-
-	statusTitle := leafUpdateStatus(phase)
-	if v := leafStr(u["version"], ""); v != "" && phase != "idle" {
-		statusTitle += "  " + v
-	}
-	statusInk := Col(tk.textPrimary)
-	if phase == "failed" {
-		statusInk = Col(tk.statusDanger)
-	}
-
-	message := leafStr(u["message"], "检查此渠道可用的新版本")
+	message := leafStr(u["message"], "")
 	if message == "" {
-		message = "检查此渠道可用的新版本"
+		message = "检查当前渠道是否有新版本"
+	}
+	if !a.Connected && phase == "idle" {
+		message = "连接点屿主程序后即可检查更新"
 	}
 	if phase == "downloading" {
 		message = fmt.Sprintf("已下载 %.1f MB", received/1048576)
@@ -669,104 +518,91 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 			message += " · 总大小未知"
 		}
 	}
-
-	badgeLabel := aboutPhaseBadge(phase)
-	badgeBg := tk.accentSoft
-	badgeFg := Col(tk.accent)
-	if phase == "ready" || phase == "completed" {
-		badgeBg = AlphaCol(tk.statusSuccess, 0.14)
-		badgeFg = Col(tk.statusSuccess)
-	} else if phase == "failed" {
-		badgeBg = AlphaCol(tk.statusDanger, 0.14)
-		badgeFg = Col(tk.statusDanger)
-	} else if phase == "idle" {
-		badgeBg = Col(tk.control)
-		badgeFg = tk.textSecondary
-	}
-
-	neoSwissCard(tk, rightX, rightY, colW, cardH, tk.card).Children(func() {
-		// 状态标题与右侧紧凑纯色胶囊
-		nsLabel(statusTitle, 20, 18, colW-100, 15, 700, statusInk)
-
-		// TODO(mygo 1.0): .Background(badgeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(colW-76), style.Top(17), style.Width(56), style.Height(22), style.Radius(6), style.Background(badgeBg)).IgnoreInput(true).Children(func() {
-			nsCentered(badgeLabel, 0, 0, 56, 22, 11.5, 600, badgeFg)
-		})
-
-		// 详情消息
-		nsLabel(message, 20, 50, colW-40, 12, 400, tk.textSecondary)
-
-		// 实时进度轨 / 扫描动画轨
-		paintNeoSwissProgress(p, tk, 20, 84, colW-40, phase, progress)
-
-		// 进度条下方简洁单行说明（保持左右双卡视觉密度均衡）
-		subHint := "多源自动容灾 · 安装包完整性自动校验"
-		if phase == "downloading" && total > 0 {
-			subHint = fmt.Sprintf("当前进度 %.0f%% · 校验通过后可一键重启安装", progress*100)
-		} else if phase == "ready" {
-			subHint = "更新包已校验完成，点击重启并安装生效"
-		} else if locked {
-			subHint = "更新流程进行中，请勿关闭电源"
-		}
-		if phase == "ready" && !wideHero {
-			neoSwissButton(tk, "取消就绪的更新", 20, 96, 84, 28, "取消更新",
-				false, true, func() { a.command("updateCancel", nil) })
-		} else {
-			nsLabel(subHint, 20, 100, colW-40, 11.5, 400, tk.textUnit)
-		}
-
-		// 1px 分割线 + 自动检查更新行
-		// TODO(mygo 1.0): .Background(tk.divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(132), style.Width(colW-40), style.Height(1), style.Background(tk.divider)).IgnoreInput(true)
-
-		on := a.leafBool("AutoCheckUpdatesEnabled", true)
-		nsLabel("自动检查更新", 20, 150, colW-104, 13.5, 600, Col(tk.textPrimary))
-		nsLabel("后台静默检查，下载和安装由你确认", 20, 174, colW-104, 11.5, 400, tk.textSecondary)
-		Switch(p, "自动检查更新", colW-64, 161, on, func() {
-			a.pushNative("AutoCheckUpdatesEnabled", !on)
-		})
-	})
-
-	if twoCol {
-		y += cardH + 12
-	} else {
-		y += cardH*2 + colGap + 12
-	}
-
-	// -------------------------------------------------------------------------
-	// 3. 底部瑞士规格信息与动效快捷条（单行 64px，等宽数字对齐，无神秘小字）
-	// -------------------------------------------------------------------------
-	footH := float32(64)
-	footY := y + footShift
-	neoSwissCard(tk, x, footY, w, footH, tk.card).Children(func() {
-		items := [3][2]string{
-			{"当前版本", version},
-			{"更新渠道", channelLabel},
-			{"优先镜像", sourceLabel},
-		}
-		replayW := float32(118)
-		infoAreaW := w - replayW - 36
-		cellW := infoAreaW / 3
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		for i, item := range items {
-			ix := 20 + float32(i)*cellW
-			if i > 0 {
-				// TODO(mygo 1.0): .Left(ix - 10) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(tk.divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(style.Position(style.Absolute), style.Left(ix-10), style.Top(16), style.Width(1), style.Height(32), style.Background(tk.divider)).IgnoreInput(true)
+	label60(status, x+20, y+50, 14, t.text, 500, w-208).Style(style.Overflow(style.Clip))
+	label60(message, x+20, y+76, 12.5, t.secondary, 400, w-208).Style(style.Overflow(style.Clip))
+	// 精密点阵进度指示轨（始终优雅展示，更新时逐点亮起）
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y+106), style.Width(w-40), style.Height(10)).IgnoreInput(true).
+		Draw(func(pc *ui.Painter, r ui.Rect) {
+			dots := max(16, int(r.W/12))
+			step := r.W / float32(dots)
+			litCount := int(math.Round(progress * float64(dots)))
+			if phase == "idle" {
+				litCount = 3
 			}
-			nsLabel(item[0], ix, 13, cellW-14, 11.5, 400, tk.textSecondary)
-			nsLabel(item[1], ix, 32, cellW-14, 13, 600, Col(tk.textPrimary))
+			for i := 0; i < dots; i++ {
+				col := AlphaCol(t.text, 0.12)
+				if i < litCount {
+					col = Col(t.blue)
+					if phase == "ready" || phase == "completed" {
+						col = Col(t.green)
+					} else if phase == "failed" {
+						col = Col(t.red)
+					}
+				}
+				pc.Fill(ui.Rect{X: r.X + float32(i)*step, Y: r.Y + 2, W: 5, H: 5}, col, 2.5)
+			}
+		})
+	if label, cmd := leafUpdateAction(phase); cmd != "" {
+		if cmd == "updateReview" && a.updateReviewLoading {
+			label = "正在读取…"
 		}
-
-		// 右侧一键重播全屏字符矩阵拼字开屏动画
-		neoSwissButton(tk, "重播开屏动画", w-replayW-16, 14, replayW, 36, "重播开屏动画",
-			false, true, func() {
-				a.signaturePending = true
-				a.signatureStart = time.Time{}
-				a.Refresh()
-			})
+		by := y + 40
+		if phase == "ready" {
+			by = y + 18
+		}
+		Button60(&t, "about-"+cmd, x+w-166, by, 146, 36, label, "", ButtonKindPrimary, a.Connected && !a.updateReviewLoading, func() {
+			if cmd == "updateReview" {
+				a.openUpdateReview()
+			} else {
+				a.command(cmd, nil)
+			}
+		}).Label("更新" + cmd)
+	}
+	if phase == "ready" {
+		Button60(&t, "about-cancel", x+w-166, y+64, 146, 30, "取消更新", "", ButtonKindSecondary, a.Connected, func() { a.command("updateCancel", nil) }).Label("取消就绪的更新")
+	}
+	y += 142
+	heading60("更新偏好", x, y, 16, t.text, w)
+	y += 32
+	card60(&t, x, y, w, 198, 0)
+	on := a.leafBool("AutoCheckUpdatesEnabled", true)
+	label60("自动检查更新", x+20, y+11, 14, t.text, 500, w-104)
+	label60("后台检查，下载和安装前由你确认", x+20, y+35, 12, t.secondary, 400, w-104)
+	toggle60(&t, x+w-60, y+21, on, func() { a.pushNative("AutoCheckUpdatesEnabled", !on) }).Label("自动检查更新").AccessSelected(on)
+	choice := func(top float32, title, detail, cmd, active string, options [2][2]string) {
+		rule60(&t, x+20, top, w-40)
+		if locked {
+			detail = "更新结束或取消后可切换"
+		}
+		label60(title, x+20, top+11, 14, t.text, 500, w-232)
+		label60(detail, x+20, top+35, 12, t.secondary, 400, w-232).Style(style.Overflow(style.Clip))
+		for i, option := range options {
+			option := option
+			name := option[0]
+			if cmd == "updateChannel" {
+				name = title + name
+			}
+			selected := active == option[1]
+			kind := ButtonKindInset
+			if selected {
+				kind = ButtonKindChipOn
+			}
+			Button60(&t, cmd+option[1], x+w-208+float32(i)*98, top+16, 90, 34, option[0], "", kind, !locked && a.Connected, func() {
+				if !selected && !locked && a.Connected {
+					a.command(cmd, option[1])
+				}
+			}).Label(name).AccessSelected(selected)
+		}
+	}
+	choice(y+66, "更新渠道", "测试版可提前体验新功能", "updateChannel", channel, [2][2]string{{"正式版", "stable"}, {"测试版", "beta"}})
+	choice(y+132, "更新源", "优先使用所选源，失败时自动切换", "updateSource", source, [2][2]string{{"GITCODE", "gitcode"}, {"GITHUB", "github"}})
+	y += 214
+	card60(&t, x, y, w, 62, 0)
+	label60("点屿开屏动画", x+20, y+20, 14, t.text, 500, w-188)
+	Button60(&t, "about-replay", x+w-158, y+14, 138, 34, "重播开屏动画", "play", ButtonKindSecondary, true, func() {
+		a.signaturePending = true
+		a.signatureStart = time.Time{}
+		a.Refresh()
 	})
-
-	return y + footH + 16
+	return y + 78
 }
