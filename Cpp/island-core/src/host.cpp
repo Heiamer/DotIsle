@@ -967,7 +967,7 @@ struct Host {
             break;
         case accessibility::NodeActionKind::ShelfOpen:
             if (!node.actionParam.empty()) {
-                settings.send(L"shelfOpen", node.actionParam);
+                settings.send(L"pluginCardClick", L"shelf:main/open:" + node.actionParam);
                 if (settings.wake.value) SetEvent(settings.wake.value);
             }
             break;
