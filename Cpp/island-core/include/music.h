@@ -160,6 +160,16 @@ struct ActivityLayout {
         static Box deleteBox(const Box& card) {
             return {card.left + card.width - 19.f, card.top + 3.f, 16.f, 16.f};
         }
+        /// 24x24 DIP 最小无障碍命中热区（居中外扩，不改变 16x16 视觉图标尺寸）
+        static Box deleteHitBox(const Box& card) {
+            const Box visual = deleteBox(card);
+            constexpr float kMin = 24.f;
+            const float cx = visual.left + visual.width * 0.5f;
+            const float cy = visual.top + visual.height * 0.5f;
+            const float w = std::max(visual.width, kMin);
+            const float h = std::max(visual.height, kMin);
+            return {cx - w * 0.5f, cy - h * 0.5f, w, h};
+        }
     };
 
     // 计时器：左下三枚圆形按钮，右侧留给大号数字
@@ -280,6 +290,17 @@ struct MusicLayout {
         return {width - 122.f, 20.f, 70.f, 20.f};
     }
 
+    /// 满足 WCAG 2.2 最小 24x24 DIP 命中热区的会话切换盒（不改变视觉绘制矩形）
+    static Box sessionHitBox(float width) {
+        Box b = sessionBox(width);
+        if (b.height < 24.f) {
+            const float cy = b.top + b.height * 0.5f;
+            b.height = 24.f;
+            b.top = cy - 12.f;
+        }
+        return b;
+    }
+
     static Box settingsBox(float width) {
         return {width - 46.f, 20.f, 28.f, 28.f};
     }
@@ -292,7 +313,7 @@ struct MusicLayout {
 
     Control hit(float xpos, float ypos) const {
         if (dualPane && settingsBox(cardWidth).contains(xpos, ypos)) return Control::settings;
-        if (sessionBox(cardWidth).contains(xpos, ypos)) return Control::sessionSwitch;
+        if (sessionHitBox(cardWidth).contains(xpos, ypos)) return Control::sessionSwitch;
         if (std::abs(ypos - railY) < 14.f && xpos >= railLeft - 4.f && xpos < railLeft + railWidth + 4.f) return Control::seek;
         for (const auto& button : buttons) {
             if (std::abs(xpos - button.center) < button.size / 2.f && std::abs(ypos - row) < button.size / 2.f) return button.control;

@@ -2,6 +2,7 @@
 
 #include "yoga_skia_ui.h"
 #include "async_asset_cache.h"
+#include "accessibility_contrast_core.h"
 
 #include <windows.h>
 
@@ -69,6 +70,8 @@ struct WidgetSnapshot {
     std::wstring material = L"solidDark";
     float opacity = 1.f;
     bool systemDark = false;
+    bool systemHighContrast = false;
+    island::accessibility::contrast::HighContrastPalette highContrastPalette{};
     desktop_glass::GlassParams glassParams{};
     desktop_glass::MonetPalette monet{};
     const desktop_glass::BgraImage* backdrop = nullptr;

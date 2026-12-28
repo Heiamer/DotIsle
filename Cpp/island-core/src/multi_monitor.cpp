@@ -9,6 +9,8 @@
 
 #ifdef _WIN32
 #include "activity.h"
+#include "accessibility_core.h"
+#include "accessibility_uia.h"
 #include "multi_monitor_fullscreen_cache.h"
 #include "renderer.h"
 #include "render_lifecycle.h"
@@ -364,9 +366,42 @@ struct SecondaryHostManager::Impl {
         Rect lastBounds{};
         bool visible = false;
         bool lastTopmost = true;
+        std::wstring monitorLabel;
         render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
+        std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+
+        static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+            auto* self = reinterpret_cast<Instance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+            switch (msg) {
+            case WM_GETOBJECT:
+                if (self->uiaHost) {
+                    if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
+                }
+                break;
+            case accessibility::IslandUiaHost::kDefaultAsyncDispatchMessage:
+                if (self->uiaHost) self->uiaHost->drainPendingActions();
+                return 0;
+            case WM_KEYDOWN:
+                if (wp == VK_ESCAPE) {
+                    SetFocus(nullptr);
+                    return 0;
+                }
+                break;
+            case WM_NCDESTROY:
+                if (self->uiaHost) self->uiaHost->disconnect();
+                break;
+            default:
+                break;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
 
         void destroy() {
+            if (uiaHost) {
+                uiaHost->disconnect();
+                uiaHost.reset();
+            }
             if (window) {
                 ShowWindow(window, SW_HIDE);
                 try { renderer.ResetRenderer(); } catch (...) {}
@@ -602,11 +637,16 @@ void SecondaryHostManager::sync(
         const Renderer* sharedRenderer = mainRenderer.active() ? &mainRenderer : nullptr;
         try {
             if (!slot->window) {
+                WNDCLASSW wc{};
+                wc.hInstance = GetModuleHandleW(nullptr);
+                wc.lpfnWndProc = Impl::Instance::procedure;
+                wc.lpszClassName = L"DotIsle.Core.SecondaryIsland";
+                RegisterClassW(&wc);
                 const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT |
                     (card.topmost ? WS_EX_TOPMOST : 0);
                 slot->window = CreateWindowExW(
                     exStyle,
-                    L"STATIC",
+                    wc.lpszClassName,
                     L"点屿 · 副屏灵动岛",
                     WS_POPUP,
                     static_cast<int>(plan.bounds.left),
@@ -615,16 +655,20 @@ void SecondaryHostManager::sync(
                     static_cast<int>(plan.bounds.height()),
                     nullptr,
                     nullptr,
-                    GetModuleHandleW(nullptr),
+                    wc.hInstance,
                     nullptr);
                 if (!slot->window) {
                     slot->recovery.recordFailure(nowMs, static_cast<int32_t>(HRESULT_FROM_WIN32(GetLastError())));
                     continue;
                 }
+                SetWindowLongPtrW(slot->window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(slot.get()));
                 slot->dpi = targetDpi;
                 slot->lastTopmost = card.topmost;
+                slot->monitorLabel = plan.monitor.label;
                 slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
                 slot->lastBounds = plan.bounds;
+                slot->uiaHost = std::make_unique<accessibility::IslandUiaHost>(
+                    slot->window, [](const accessibility::SemanticNode&) {});
             } else {
                 if (!slot->renderer.active()) {
                     slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
@@ -656,6 +700,16 @@ void SecondaryHostManager::sync(
                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     slot->visible = true;
                     slot->lastTopmost = card.topmost;
+                }
+                if (slot->uiaHost) {
+                    accessibility::NativeSurfaceDescriptor desc{};
+                    desc.kind = accessibility::NativeSurfaceKind::SecondaryIsland;
+                    desc.visible = slot->visible;
+                    desc.title = slot->monitorLabel.empty() ? L"点屿副屏灵动岛" : (L"点屿副屏灵动岛 · " + slot->monitorLabel);
+                    desc.summary = card.title;
+                    desc.windowBounds = {static_cast<double>(plan.bounds.left), static_cast<double>(plan.bounds.top),
+                                         static_cast<double>(plan.bounds.width()), static_cast<double>(plan.bounds.height())};
+                    slot->uiaHost->syncTree(accessibility::buildNativeSurfaceTree(desc), L"", false);
                 }
             }
         } catch (HRESULT hr) {

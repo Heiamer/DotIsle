@@ -1,5 +1,6 @@
 #include "skia_island_cards.h"
 
+#include "accessibility_contrast_core.h"
 #include "skia_widget_glyphs.h"
 #include "yoga_skia_ui.h"
 
@@ -40,9 +41,9 @@ constexpr uint32_t kOrange = 0xFFFF9F0Au;
 constexpr uint32_t kPurple = 0xFFBF5AF2u;
 constexpr uint32_t kRed = 0xFFFF453Au;
 constexpr uint32_t kPink = 0xFFFF375Fu;
-constexpr uint32_t kTextPri = 0xFFFFFFFFu;
-constexpr uint32_t kTextSec = 0xA6FFFFFFu;
-constexpr uint32_t kTextMut = 0x80FFFFFFu;
+constexpr uint32_t kTextPri = island::accessibility::contrast::tokens::kIslandTextPri;
+constexpr uint32_t kTextSec = island::accessibility::contrast::tokens::kIslandTextSec;
+constexpr uint32_t kTextMut = island::accessibility::contrast::tokens::kIslandTextMut;
 
 inline uint32_t rgbToArgb(unsigned rgb) noexcept {
     return 0xFF000000u | (static_cast<uint32_t>(rgb) & 0x00FFFFFFu);
@@ -127,7 +128,7 @@ void fillRound(SkCanvas& c, const Box& b, float radius, uint32_t color) {
 }
 
 void drawRing(SkCanvas& c, float cx, float cy, float diameter, float stroke, float pct, uint32_t color) {
-    SkPaint p = fillOf(argbF(0.26f, color));
+    SkPaint p = fillOf(island::accessibility::contrast::tokens::kIslandRingTrack);
     p.setStyle(SkPaint::kStroke_Style);
     p.setStrokeWidth(stroke);
     p.setStrokeCap(SkPaint::kRound_Cap);
@@ -141,7 +142,7 @@ void drawRing(SkCanvas& c, float cx, float cy, float diameter, float stroke, flo
 
 void drawBar(SkCanvas& c, float x, float cy, float w, float thickness, float frac, uint32_t color) {
     const Box track{x, cy - thickness * 0.5f, w, thickness};
-    fillRound(c, track, thickness * 0.5f, 0x33FFFFFFu);
+    fillRound(c, track, thickness * 0.5f, island::accessibility::contrast::tokens::kIslandBarTrack);
     frac = std::clamp(frac, 0.f, 1.f);
     if (frac > 0.f) fillRound(c, {x, track.top, std::max(thickness, w * frac), thickness}, thickness * 0.5f, color);
 }
@@ -170,8 +171,9 @@ void drawCircleButton(SkCanvas& c, const Box& b, Icon icon, uint32_t tone, bool 
 void drawPill(SkCanvas& c, float sc, const Box& b, const std::string& text, uint32_t tone, bool hot, bool pressed, bool enabled = true) {
     const float alpha = tone ? (pressed ? 0.46f : hot ? 0.38f : 0.28f) : (pressed ? 0.30f : hot ? 0.23f : 0.15f);
     fillRound(c, b, b.height * 0.5f, argbF(enabled ? alpha : 0.08f, tone ? tone : 0xFFFFFFFFu));
+    const uint32_t textTone = (tone == kBlue) ? island::accessibility::contrast::tokens::kIslandPillBlueText : tone;
     drawTextInBox(c, b.left + 8.f, b.top, b.width - 16.f, b.height, sc, text, 14.f, 600,
-                  !enabled ? kTextMut : tone ? tone : kTextPri, TextAlign::Center);
+                  !enabled ? kTextMut : textTone ? textTone : kTextPri, TextAlign::Center);
 }
 
 // 展开卡统一页眉：左侧图标，右侧两行文字
@@ -280,7 +282,7 @@ void drawKaraokeLine(SkCanvas& c, const Frame& frame, const std::wstring& line, 
     const SkRect bounds = SkRect::MakeXYWH(x, y - 2.f, w, h + 4.f);
     c.saveLayer(&bounds, nullptr);
     c.clipRect(bounds, true);
-    const uint32_t unsungCol = argbF(0.46f * alphaMul, 0xFFFFFFFFu);
+    const uint32_t unsungCol = argbF(island::accessibility::contrast::tokens::kIslandLyricUnsungAlpha * alphaMul, 0xFFFFFFFFu);
     const uint32_t sungCol = argbF(alphaMul, sung);
     drawLabel(c, text, x - shift, y + h * 0.5f, size, 700, unsungCol);
     // 已唱部分 + 右沿 10dp 柔和扫光羽化过渡
@@ -403,6 +405,9 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
     h.i32(static_cast<int32_t>(std::lround(frame.wordFraction * 100.f)));
     h.i32(static_cast<int32_t>(std::lround(lyrics.progress * 60.f)));
     h.i32(lyrics.overlay ? 1 : 0);
+    h.i32(frame.highContrast ? 1 : 0);
+    h.u64(frame.hcWindowBg);
+    h.u64(frame.hcWindowText);
     if (frame.activity) {
         h.i32(frame.activity->translation ? 1 : 0);
         h.i32(frame.activity->wordHighlight ? 1 : 0);
@@ -506,6 +511,10 @@ bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale,
             c.drawCircle((w - total) * 0.5f + static_cast<float>(i) * 9.f + 2.f, h - 6.5f, 2.f,
                          fillOf(argbF((i == frame.pagerIndex ? 0.90f : 0.30f) * dotAlpha, 0xFFFFFFu)));
         }
+    }
+    const bool lightHc = frame.highContrast && island::accessibility::contrast::relativeLuminance(frame.hcWindowBg) >= 0.5;
+    if (lightHc) {
+        adaptBgraForLightShell(out);
     }
     return true;
 }
@@ -901,6 +910,9 @@ uint64_t hashExpandedActivity(const Frame& frame, unsigned tintRgb, float dpiSca
     h.u64(card.todoDoneCount);
     h.u64(card.todoTotalCount);
     h.wstr(card.islandMaterial);
+    h.i32(frame.highContrast ? 1 : 0);
+    h.u64(frame.hcWindowBg);
+    h.u64(frame.hcWindowText);
     for (const auto& t : card.todoRows) { h.wstr(t.id); h.wstr(t.title); h.wstr(t.clock); }
     for (const auto& q : card.quotaRows) {
         h.wstr(q.name); h.wstr(q.plan); h.wstr(q.status); h.wstr(q.detail);
@@ -954,7 +966,8 @@ bool renderExpandedActivity(const Frame& frame, unsigned tintRgb, float dpiScale
     case Card::calendar: painter.calendar(); break;
     default: painter.extension(); break;
     }
-    if (frame.activity->islandMaterial == L"SolidLight") {
+    const bool lightHc = frame.highContrast && island::accessibility::contrast::relativeLuminance(frame.hcWindowBg) >= 0.5;
+    if (frame.activity->islandMaterial == L"SolidLight" || lightHc) {
         adaptBgraForLightShell(out);
     }
     return true;
@@ -992,6 +1005,9 @@ uint64_t hashInlineStrip(const Frame& frame, float dpiScale) noexcept {
         h.f32(t.width);
     }
     h.i32(frame.stripOverflowCount);
+    h.i32(frame.highContrast ? 1 : 0);
+    h.u64(frame.hcWindowBg);
+    h.u64(frame.hcWindowText);
     SYSTEMTIME st{};
     GetLocalTime(&st);
     h.i32(st.wHour * 60 + st.wMinute);
@@ -1092,7 +1108,8 @@ bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float
             drawTextInBox(c, tile.x, 0.f, tile.width, outDipH, sc, wideToUtf8(tile.id), font, 600, kTextSec, TextAlign::Center);
         }
     }
-    if (card.classicMaterial == L"SolidLight" || card.islandMaterial == L"SolidLight") {
+    const bool lightHc = frame.highContrast && island::accessibility::contrast::relativeLuminance(frame.hcWindowBg) >= 0.5;
+    if (card.classicMaterial == L"SolidLight" || card.islandMaterial == L"SolidLight" || lightHc) {
         adaptBgraForLightShell(out);
     }
     return true;

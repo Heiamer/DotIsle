@@ -1,4 +1,5 @@
 #include "accessibility_core.h"
+#include "accessibility_contrast_core.h"
 
 #ifdef _WIN32
 #include "accessibility_uia.h"
@@ -215,8 +216,21 @@ void testExpandedMusicDefaultAndPanelLayouts() {
     snap.likeAllowed = false;  // Non-NetEase player disables like button
     const auto tree = buildSemanticTree(snap);
     assertUniqueRuntimeIds(tree);
-    // 5 music buttons + sessionSwitch + collapse = 7
-    CHECK(tree.nodes.size() == 7);
+    // 5 music buttons + seek slider + sessionSwitch + collapse = 8
+    CHECK(tree.nodes.size() == 8);
+    const auto* seekNode = tree.findByAutomationId(L"dotisle.media.seek");
+    CHECK(seekNode != nullptr);
+    CHECK(seekNode->controlType == ControlType::Slider);
+    CHECK(seekNode->bounds.height >= 24.0);
+
+    // Dual-pane expanded music (560x192) also exposes settings entry
+    auto dualMusicSnap = snap;
+    dualMusicSnap.frameWidthDip = MusicLayout::expandedWidth;
+    dualMusicSnap.frameHeightDip = MusicLayout::expandedHeight;
+    const auto dualMusicTree = buildSemanticTree(dualMusicSnap);
+    assertUniqueRuntimeIds(dualMusicTree);
+    CHECK(dualMusicTree.findByAutomationId(L"dotisle.action.settings") != nullptr);
+    CHECK(dualMusicTree.findByAutomationId(L"dotisle.media.seek") != nullptr);
 
     const auto* likeNode = tree.findByAutomationId(L"dotisle.media.like");
     CHECK(likeNode != nullptr);
@@ -468,6 +482,215 @@ void testKeyboardNavigationStateMachine() {
     CHECK(nav.focusedAutomationId().empty());
 }
 
+void testQuotaBoundingBoxAndMissingNodes() {
+    // 1. Quota card (480x248) bounding box alignment
+    auto qSnap = makeBaseSnapshot(Card::quota);
+    qSnap.tier = 2;
+    qSnap.frameWidthDip = ActivityLayout::quotaWidth;
+    qSnap.frameHeightDip = ActivityLayout::quotaHeight;
+    const auto qTree = buildSemanticTree(qSnap);
+    assertUniqueRuntimeIds(qTree);
+    const auto* qClose = qTree.findByAutomationId(L"dotisle.action.close");
+    CHECK(qClose != nullptr);
+    const Box expectedClose = ActivityLayout::closeBox(ActivityLayout::quotaWidth);
+    const double expectedLeft = 540.0 + (840.0 - ActivityLayout::quotaWidth) * 0.5 + expectedClose.left;
+    CHECK_NEAR(qClose->bounds.left, expectedLeft, 0.5);
+    CHECK_NEAR(qClose->bounds.top, 14.0 + expectedClose.top, 0.5);
+
+    // 2. Compact AI approval buttons
+    auto aiSnap = makeBaseSnapshot(Card::extension);
+    aiSnap.tier = 0;
+    auto aiAct = std::make_shared<Activity>(*aiSnap.activity);
+    aiAct->id = L"ai_session:claude-1";
+    aiAct->title = L"Claude Code";
+    aiAct->value = L"等待审批";
+    aiAct->buttons.push_back({L"approve", L"允许", true});
+    aiAct->buttons.push_back({L"reject", L"拒绝", true});
+    aiSnap.activity = aiAct;
+    const auto aiTree = buildSemanticTree(aiSnap);
+    assertUniqueRuntimeIds(aiTree);
+    CHECK(aiTree.findByAutomationId(L"dotisle.ai.compact.approve") != nullptr);
+    CHECK(aiTree.findByAutomationId(L"dotisle.ai.compact.reject") != nullptr);
+
+    // 3. File shelf items & 24x24 delete button
+    auto shelfSnap = makeBaseSnapshot(Card::extension);
+    shelfSnap.tier = 2;
+    shelfSnap.frameWidthDip = ActivityLayout::width;
+    shelfSnap.frameHeightDip = ActivityLayout::height;
+    auto shelfAct = std::make_shared<Activity>(*shelfSnap.activity);
+    shelfAct->id = L"shelf:main";
+    shelfAct->shelfTiles.push_back({L"item-1", L"report.pdf", L"C:\\report.pdf", L"1.2 MB", false});
+    shelfSnap.activity = shelfAct;
+    const auto shelfTree = buildSemanticTree(shelfSnap);
+    assertUniqueRuntimeIds(shelfTree);
+    const auto* sItem = shelfTree.findByAutomationId(L"dotisle.shelf.item.0");
+    const auto* sDel = shelfTree.findByAutomationId(L"dotisle.shelf.delete.0");
+    CHECK(sItem != nullptr && sItem->actionKind == NodeActionKind::ShelfOpen);
+    CHECK(sDel != nullptr && sDel->actionKind == NodeActionKind::ShelfRemove);
+    CHECK(sDel->bounds.width >= 24.0 && sDel->bounds.height >= 24.0);
+
+    // 4. Persistent inline strip tiles
+    auto stripSnap = makeBaseSnapshot(Card::clock);
+    stripSnap.tier = 0;
+    stripSnap.inlineStrip = true;
+    stripSnap.frameWidthDip = 260.f;
+    stripSnap.frameHeightDip = 34.f;
+    persistent::StripTile t1{};
+    t1.id = L"clock";
+    t1.x = 12.f;
+    t1.width = 52.f;
+    t1.interactMode = persistent::InteractMode::Expandable;
+    persistent::StripTile t2{};
+    t2.id = L"cpu";
+    t2.x = 76.f;
+    t2.width = 48.f;
+    t2.interactMode = persistent::InteractMode::Expandable;
+    stripSnap.stripTiles = {t1, t2};
+    const auto stripTree = buildSemanticTree(stripSnap);
+    assertUniqueRuntimeIds(stripTree);
+    const auto* st1 = stripTree.findByAutomationId(L"dotisle.strip.tile.clock");
+    const auto* st2 = stripTree.findByAutomationId(L"dotisle.strip.tile.cpu");
+    CHECK(st1 != nullptr && st1->bounds.width >= 24.0 && st1->bounds.height >= 24.0);
+    CHECK(st2 != nullptr && st2->bounds.width >= 24.0 && st2->bounds.height >= 24.0);
+}
+
+void testMinimum24DipHitTargets() {
+    // 1. ShelfGrid deleteHitBox >= 24x24 DIP while visual deleteBox stays 16x16
+    const Box cardBox = ActivityLayout::ShelfGrid::cardBox(0, 0.f);
+    const Box visDel = ActivityLayout::ShelfGrid::deleteBox(cardBox);
+    const Box hitDel = ActivityLayout::ShelfGrid::deleteHitBox(cardBox);
+    CHECK_NEAR(visDel.width, 16.f, 0.01f);
+    CHECK_NEAR(visDel.height, 16.f, 0.01f);
+    CHECK(hitDel.width >= 24.f && hitDel.height >= 24.f);
+
+    // 2. MusicLayout sessionHitBox >= 24 DIP height at compact width
+    const Box sessHit = MusicLayout::sessionHitBox(404.f);
+    CHECK(sessHit.width >= 24.f && sessHit.height >= 24.f);
+
+    // 3. enforceMinTargetSize clamps sub-24 targets centered
+    const Box tiny = enforceMinTargetSize({100.f, 50.f, 12.f, 14.f});
+    CHECK(tiny.width >= 24.f && tiny.height >= 24.f);
+    CHECK_NEAR(tiny.left + tiny.width * 0.5f, 106.f, 0.01f);
+    CHECK_NEAR(tiny.top + tiny.height * 0.5f, 57.f, 0.01f);
+}
+
+void testFocusRingLiveAnnouncementsPauseAndReducedMotion() {
+    // Focus ring canvas rect
+    auto snap = makeBaseSnapshot(Card::music);
+    snap.tier = 2;
+    snap.frameWidthDip = 404.f;
+    snap.frameHeightDip = 168.f;
+    const auto tree = buildSemanticTree(snap);
+    const auto* play = tree.findByAutomationId(L"dotisle.media.play");
+    const auto fr = computeCanvasFocusRect(snap, play);
+    CHECK(fr.visible);
+    CHECK(fr.rect.width >= 24.f && fr.rect.height >= 24.f);
+    const auto noFr = computeCanvasFocusRect(snap, nullptr);
+    CHECK(!noFr.visible);
+
+    // Live announcements & dedup
+    auto noticeSnap = makeBaseSnapshot(Card::notice);
+    auto nAct = std::make_shared<Activity>(*noticeSnap.activity);
+    nAct->title = L"验证码";
+    nAct->value = L"482910";
+    nAct->detail = L"安全验证";
+    noticeSnap.activity = nAct;
+    const auto ann1 = computeLiveAnnouncement(noticeSnap);
+    CHECK(ann1.shouldAnnounce);
+    CHECK(ann1.setting == LiveSetting::Assertive);
+    CHECK(ann1.text.find(L"482910") != std::wstring::npos);
+    CHECK(!ann1.dedupKey.empty());
+
+    // AutoDismissPausePolicy pauses on hover/focus
+    AutoDismissPausePolicy policy;
+    policy.start(1600ULL);
+    CHECK(!policy.tick(1000ULL, false, false));
+    CHECK(!policy.tick(5000ULL, true, false));   // hovered -> paused
+    CHECK(!policy.tick(5000ULL, false, true));   // focused -> paused
+    CHECK(!policy.tick(500ULL, false, false));   // 1500ms total < 1600ms
+    CHECK(policy.tick(200ULL, false, false));    // 1700ms total >= 1600ms -> dismiss
+
+    // reducedMotion continuous loop pause
+    CHECK(shouldAnimateContinuousLoop(true, false));
+    CHECK(!shouldAnimateContinuousLoop(true, true));
+    CHECK(!shouldAnimateContinuousLoop(false, false));
+}
+
+void testSevenNativeSurfacesSemanticTrees() {
+    constexpr NativeSurfaceKind kAllSurfaces[7] = {
+        NativeSurfaceKind::ConsentDialog,
+        NativeSurfaceKind::DesktopWidget,
+        NativeSurfaceKind::TaskbarBar,
+        NativeSurfaceKind::SideDock,
+        NativeSurfaceKind::UpdaterOverlay,
+        NativeSurfaceKind::BottomHint,
+        NativeSurfaceKind::SecondaryIsland,
+    };
+    for (const auto kind : kAllSurfaces) {
+        NativeSurfaceDescriptor desc{};
+        desc.kind = kind;
+        desc.visible = true;
+        desc.title = L"测试表面";
+        desc.summary = L"状态摘要";
+        desc.windowBounds = {100.0, 100.0, 320.0, 120.0};
+        if (kind == NativeSurfaceKind::ConsentDialog) {
+            desc.actions.push_back({L"dotisle.consent.accept", L"同意并继续", L"", NodeActionKind::AcceptConsent, L"", {120, 180, 120, 36}, true});
+            desc.actions.push_back({L"dotisle.consent.cancel", L"不同意并退出", L"", NodeActionKind::CancelConsent, L"", {250, 180, 120, 36}, true});
+        }
+        const auto tree = buildNativeSurfaceTree(desc);
+        assertUniqueRuntimeIds(tree);
+        CHECK(!tree.root.offscreen);
+        CHECK(!tree.root.name.empty());
+        if (kind == NativeSurfaceKind::ConsentDialog ||
+            kind == NativeSurfaceKind::DesktopWidget ||
+            kind == NativeSurfaceKind::TaskbarBar ||
+            kind == NativeSurfaceKind::SideDock) {
+            CHECK(!tree.nodes.empty());
+            KeyboardNavigationState nav;
+            const auto tab = nav.handleKeyDown(KeyboardKey::Tab, false, false, tree);
+            CHECK(tab.handled && tab.focusChanged);
+            CHECK(nav.isFocusActive());
+        }
+    }
+}
+
+void testWcag22All39ColorPairsAndHighContrast() {
+    using namespace island::accessibility::contrast;
+    CHECK(kAllColorPairs.size() == 39);
+    int coreCount = 0;
+    int skiaCount = 0;
+    int baseCount = 0;
+    for (const auto& pair : kAllColorPairs) {
+        if (pair.category == PairCategory::CoreFixed) ++coreCount;
+        else if (pair.category == PairCategory::SkiaWidgetFixed) ++skiaCount;
+        else ++baseCount;
+        const double ratio = contrastRatio(pair.fgArgb, pair.bgRgb);
+        if (ratio < pair.minRatio) {
+            std::fprintf(stderr, "[FAIL] WCAG contrast pair '%.*s' ratio=%.2f < min=%.2f\n",
+                         static_cast<int>(pair.id.size()), pair.id.data(), ratio, pair.minRatio);
+            ++g_failures;
+        }
+    }
+    CHECK(coreCount == 8);
+    CHECK(skiaCount == 15);
+    CHECK(baseCount == 16);
+
+    // High contrast palettes (Dark & Light) must exceed 7.0:1 AAA
+    const auto darkHc = defaultDarkHighContrastPalette();
+    CHECK(darkHc.enabled && darkHc.darkSurface);
+    CHECK(contrastRatio(makeArgb(0xFF, darkHc.windowText), darkHc.windowBg) >= 7.0);
+    CHECK(contrastRatio(makeArgb(0xFF, darkHc.highlightText), darkHc.highlight) >= 7.0);
+
+    const auto lightHc = defaultLightHighContrastPalette();
+    CHECK(lightHc.enabled && !lightHc.darkSurface);
+    CHECK(contrastRatio(makeArgb(0xFF, lightHc.windowText), lightHc.windowBg) >= 7.0);
+    CHECK(contrastRatio(makeArgb(0xFF, lightHc.highlightText), lightHc.highlight) >= 7.0);
+
+    const auto customHc = makeHighContrastPalette(true, 0xFFFDF5u, 0x101010u, 0x004080u, 0xFFFFFFu, 0xFFFDF5u, 0x101010u, 0x555555u);
+    CHECK(customHc.enabled && !customHc.darkSurface);
+    CHECK(contrastRatio(makeArgb(0xFF, customHc.windowText), customHc.windowBg) >= 7.0);
+}
+
 #ifdef _WIN32
 LRESULT CALLBACK testWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* uia = reinterpret_cast<IslandUiaHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -545,6 +768,12 @@ void testWin32UiaProviderLifecycleAndCom() {
     CHECK(vName.vt == VT_BSTR && vName.bstrVal != nullptr);
     CHECK(std::wstring(vName.bstrVal).find(L"夜曲") != std::wstring::npos);
     VariantClear(&vName);
+
+    VARIANT vLive{};
+    CHECK(SUCCEEDED(rootSimple->GetPropertyValue(UIA_LiveSettingPropertyId, &vLive)));
+    CHECK(vLive.vt == VT_I4);
+    VariantClear(&vLive);
+    uia->announceLiveRegion(L"测试实时朗读播报");
 
     VARIANT vType{};
     CHECK(SUCCEEDED(rootSimple->GetPropertyValue(UIA_ControlTypePropertyId, &vType)));
@@ -657,6 +886,11 @@ int main() {
     testExpandedMusicDefaultAndPanelLayouts();
     testExpandedAllCardTypes();
     testKeyboardNavigationStateMachine();
+    testQuotaBoundingBoxAndMissingNodes();
+    testMinimum24DipHitTargets();
+    testFocusRingLiveAnnouncementsPauseAndReducedMotion();
+    testSevenNativeSurfacesSemanticTrees();
+    testWcag22All39ColorPairsAndHighContrast();
 #ifdef _WIN32
     testWin32UiaProviderLifecycleAndCom();
 #endif

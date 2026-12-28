@@ -380,6 +380,11 @@ struct Renderer::Resources {
     bool smokedActive = false;
     bool useWucHostBackdrop = false;
     bool wucSatelliteActive = false;
+    bool currentHighContrast = false;
+    uint32_t currentHcBg = 0x000000u;
+    uint32_t currentHcText = 0xFFFFFFu;
+    uint32_t currentHcHighlight = 0x1AEBFFu;
+    uint32_t currentHcHighlightText = 0x000000u;
     float lastOpacity = 1;
     ComPtr<ID2D1Effect> crystal;
     ComPtr<ID2D1Effect> liquidGlass;
@@ -3661,6 +3666,17 @@ struct Renderer::Resources {
                 dc->DrawRoundedRectangle(rr, brush, strokeW);
             }
         };
+        if (currentHighContrast) {
+            ink->SetColor(ColorF(currentHcBg));
+            ink->SetOpacity(1.f);
+            fillShellShape(ink.Get());
+            ink->SetColor(ColorF(currentHcText));
+            ink->SetOpacity(1.f);
+            drawShellBorder(ink.Get(), 2.f, 1.f);
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(1.f);
+            return;
+        }
         auto makeClipGeometry = [&]() -> ComPtr<ID2D1Geometry> {
             if (customGeo) {
                 ComPtr<ID2D1Geometry> g(customGeo);
@@ -5202,7 +5218,37 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
+    void drawFocusRing(const Frame& frame) {
+        if (!dc || !ink || !frame.hasFocusRect) return;
+        if (frame.focusRect.width <= 1.f || frame.focusRect.height <= 1.f) return;
+        const float l = frame.focusRect.left;
+        const float t = frame.focusRect.top;
+        const float r = frame.focusRect.left + frame.focusRect.width;
+        const float b = frame.focusRect.top + frame.focusRect.height;
+        const float maxR = std::min(frame.focusRect.width, frame.focusRect.height) * 0.5f;
+        const float rad = std::clamp(frame.focusRectRadius, 2.f, maxR);
+        const uint32_t outerHaloRgb = frame.highContrast ? frame.hcWindowBg : 0x000000u;
+        const uint32_t innerRingRgb = frame.highContrast ? frame.hcHighlight : 0x66B2FFu;
+        ink->SetColor(ColorF(outerHaloRgb));
+        ink->SetOpacity(frame.highContrast ? 1.f : 0.85f);
+        dc->DrawRoundedRectangle(
+            RoundedRect(RectF(l - 1.5f, t - 1.5f, r + 1.5f, b + 1.5f), rad + 1.5f, rad + 1.5f),
+            ink.Get(), 3.2f);
+        ink->SetColor(ColorF(innerRingRgb));
+        ink->SetOpacity(1.f);
+        dc->DrawRoundedRectangle(
+            RoundedRect(RectF(l, t, r, b), rad, rad),
+            ink.Get(), 2.0f);
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(1.f);
+    }
+
     void render(const Frame& frame) {
+        currentHighContrast = frame.highContrast;
+        currentHcBg = frame.hcWindowBg;
+        currentHcText = frame.hcWindowText;
+        currentHcHighlight = frame.hcHighlight;
+        currentHcHighlightText = frame.hcHighlightText;
         prepareActivity(frame);
         if (useWucHostBackdrop && frame.activity) {
             const auto& card = *frame.activity;
@@ -5272,7 +5318,7 @@ struct Renderer::Resources {
             const bool sideNeedsGlass = frame.activity && hideMix < 0.45f && (
                 (mix > 0.5f && isGlassMat(frame.activity->islandMaterial)) ||
                 (mix <= 0.5f && isGlassMat(frame.activity->classicMaterial)));
-            if (sideNeedsGlass && !frame.sideHiddenStrip && !frame.sidePreview) {
+            if (sideNeedsGlass && !currentHighContrast && !frame.sideHiddenStrip && !frame.sidePreview) {
                 updateWucBackdrop(true, bx, by, bw, bh, br);
             } else {
                 updateWucBackdrop(false, 0, 0, 0, 0, 0);
@@ -5283,11 +5329,12 @@ struct Renderer::Resources {
             dc->BeginDraw();
             dc->Clear(ColorF(0, 0.f));
             paintSideDock(frame);
+            drawFocusRing(frame);
             check(dc->EndDraw());
             return;
         }
         if (frame.taskbar) {
-            const bool tbNeedsGlass = frame.taskbarExpanded && frame.activity &&
+            const bool tbNeedsGlass = !currentHighContrast && frame.taskbarExpanded && frame.activity &&
                 (frame.activity->islandMaterial == L"LiquidGlass" || frame.activity->islandMaterial == L"Glass" ||
                  frame.activity->islandMaterial == L"MonetFrost" || frame.activity->islandMaterial == L"LightField");
             if (tbNeedsGlass) {
@@ -5344,6 +5391,7 @@ struct Renderer::Resources {
                 dc->PopAxisAlignedClip();
                 dc->SetTransform(Matrix3x2F::Identity());
             }
+            drawFocusRing(frame);
             check(dc->EndDraw());
             return;
         }
@@ -5539,6 +5587,7 @@ struct Renderer::Resources {
         }
         dc->PopAxisAlignedClip();
         dc->SetTransform(Matrix3x2F::Identity());
+        drawFocusRing(frame);
         check(dc->EndDraw());
     }
 

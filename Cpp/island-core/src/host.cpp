@@ -20,6 +20,7 @@
 #include "session_lifecycle.h"
 #include "render_lifecycle.h"
 #include "accessibility_core.h"
+#include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
 #include <dbt.h>
 #include <filesystem>
@@ -40,6 +41,17 @@ namespace island {
 using Clock = std::chrono::steady_clock;
 static float elapsed(Clock::time_point start) {
     return std::chrono::duration<float>(Clock::now()-start).count();
+}
+
+static void applyHighContrastToFrame(Frame& f, const accessibility::contrast::HighContrastPalette& hc) noexcept {
+    f.highContrast = hc.enabled;
+    f.hcWindowBg = hc.windowBg;
+    f.hcWindowText = hc.windowText;
+    f.hcHighlight = hc.highlight;
+    f.hcHighlightText = hc.highlightText;
+    f.hcButtonFace = hc.buttonFace;
+    f.hcButtonText = hc.buttonText;
+    f.hcDisabledText = hc.disabledText;
 }
 
 static void report(float cpu, float total, unsigned frames, float seconds) {
@@ -67,9 +79,45 @@ struct BottomHint {
     std::shared_ptr<const Activity> displayed;
     UINT resolution = 0;
     Clock::time_point shownAt{}, hiddenAt{};
+    ULONGLONG lastTickMs = 0;
     bool visible = false;
+    accessibility::AutoDismissPausePolicy pausePolicy{};
+    std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+
+    static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+        auto* self = reinterpret_cast<BottomHint*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!self) return DefWindowProcW(hwnd, message, wp, lp);
+        switch (message) {
+        case WM_GETOBJECT:
+            if (self->uiaHost) {
+                if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
+            }
+            break;
+        case accessibility::IslandUiaHost::kDefaultAsyncDispatchMessage:
+            if (self->uiaHost) self->uiaHost->drainPendingActions();
+            return 0;
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE && self->visible) {
+                ShowWindow(hwnd, SW_HIDE);
+                self->visible = false;
+                self->hiddenAt = Clock::now();
+                return 0;
+            }
+            break;
+        case WM_NCDESTROY:
+            if (self->uiaHost) self->uiaHost->disconnect();
+            break;
+        default:
+            break;
+        }
+        return DefWindowProcW(hwnd, message, wp, lp);
+    }
 
     void clear() {
+        if (uiaHost) {
+            uiaHost->disconnect();
+            uiaHost.reset();
+        }
         if (window) {
             ShowWindow(window,SW_HIDE);
             renderer.SuspendRenderer();
@@ -78,12 +126,16 @@ struct BottomHint {
         }
         displayed.reset();
         visible = false;
+        pausePolicy.reset();
+        lastTickMs = 0;
     }
 
     ~BottomHint() { clear(); }
 
-    void update(HWND anchor,UINT dpi,const std::shared_ptr<const Activity>& notice,const Renderer& mainRenderer) {
+    void update(HWND anchor, UINT dpi, const std::shared_ptr<const Activity>& notice, const Renderer& mainRenderer,
+                const accessibility::contrast::HighContrastPalette& hc = {}, bool mainFocused = false) {
         auto now = Clock::now();
+        const ULONGLONG nowMs = GetTickCount64();
         if (!notice) {
             if (visible && window) {
                 ShowWindow(window, SW_HIDE);
@@ -91,15 +143,27 @@ struct BottomHint {
                 hiddenAt = now;
             }
             displayed.reset();
+            pausePolicy.reset();
             if (window && !visible && now - hiddenAt >= std::chrono::seconds(30)) clear();
             return;
         }
         if (resolution!=dpi) clear();
         if (displayed==notice) {
-            if (visible && now - shownAt >= std::chrono::milliseconds(1600)) {
-                ShowWindow(window, SW_HIDE);
-                visible = false;
-                hiddenAt = now;
+            if (visible && window) {
+                const uint64_t dtMs = (lastTickMs > 0 && nowMs >= lastTickMs) ? (nowMs - lastTickMs) : 0ULL;
+                lastTickMs = nowMs;
+                bool hovered = false;
+                RECT rc{};
+                POINT pt{};
+                if (GetWindowRect(window, &rc) && GetCursorPos(&pt)) {
+                    hovered = PtInRect(&rc, pt) != FALSE;
+                }
+                const bool focused = mainFocused || (GetFocus() == window);
+                if (pausePolicy.tick(dtMs, hovered, focused)) {
+                    ShowWindow(window, SW_HIDE);
+                    visible = false;
+                    hiddenAt = now;
+                }
             }
             return;
         }
@@ -110,11 +174,26 @@ struct BottomHint {
         int left = area.left+(area.right-area.left-width)/2;
         int upper = area.bottom-height-MulDiv(40,dpi,96);
         if (!window) {
+            WNDCLASSW wc{};
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpfnWndProc = procedure;
+            wc.lpszClassName = L"DotIsle.Core.BottomHint";
+            RegisterClassW(&wc);
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT,
-                L"STATIC",L"点屿 · 系统状态",WS_POPUP,left,upper,width,height,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+                wc.lpszClassName,L"点屿 · 系统状态",WS_POPUP,left,upper,width,height,nullptr,nullptr,wc.hInstance,nullptr);
             if (!window) return;
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             resolution = dpi;
             renderer.ResumeRenderer(window, dpi, &mainRenderer, canvasWidth, canvasHeight, /*bottomHint=*/true);
+            uiaHost = std::make_unique<accessibility::IslandUiaHost>(
+                window,
+                [this](const accessibility::SemanticNode& node) {
+                    if (node.actionKind == accessibility::NodeActionKind::DismissSurface && window && visible) {
+                        ShowWindow(window, SW_HIDE);
+                        visible = false;
+                        hiddenAt = Clock::now();
+                    }
+                });
         }
         Frame hint;
         hint.bottom = true;
@@ -123,11 +202,35 @@ struct BottomHint {
         hint.width = 240;
         hint.height = 44;
         hint.radius = 22;
+        applyHighContrastToFrame(hint, hc);
         if (!renderer.draw(hint)) return;
         SetWindowPos(window,HWND_TOPMOST,left,upper,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
         displayed = notice;
         shownAt = now;
+        lastTickMs = nowMs;
+        pausePolicy.start(1600ULL);
         visible = true;
+        if (uiaHost) {
+            accessibility::NativeSurfaceDescriptor desc{};
+            desc.kind = accessibility::NativeSurfaceKind::BottomHint;
+            desc.visible = true;
+            desc.title = L"点屿系统状态提示";
+            std::wstring status = notice->title;
+            if (!notice->value.empty()) {
+                if (!status.empty()) status += L" ";
+                status += notice->value;
+            }
+            if (!notice->detail.empty()) {
+                if (!status.empty()) status += L" · ";
+                status += notice->detail;
+            }
+            desc.summary = status;
+            desc.windowBounds = {static_cast<double>(left), static_cast<double>(upper),
+                                 static_cast<double>(width), static_cast<double>(height)};
+            desc.liveSetting = accessibility::LiveSetting::Polite;
+            uiaHost->syncTree(accessibility::buildNativeSurfaceTree(desc), L"", true);
+            if (!status.empty()) uiaHost->announceLiveRegion(status);
+        }
     }
 };
 
@@ -201,6 +304,8 @@ struct TaskbarHost {
     bool needsRendererRebuild = false;
     render_lifecycle::HostPresentationGate presentation;
     render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
+    accessibility::KeyboardNavigationState keyboardNav;
+    std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
     Host* owner{};
 
     void clear(bool destroy = false) {
@@ -210,6 +315,11 @@ struct TaskbarHost {
                 ShowWindow(window, SW_HIDE);
             }
             if (destroy) {
+                keyboardNav.exitFocus();
+                if (uiaHost) {
+                    uiaHost->disconnect();
+                    uiaHost.reset();
+                }
                 renderer.ResetRenderer();
                 DestroyWindow(window);
                 window = nullptr;
@@ -271,6 +381,35 @@ struct TaskbarHost {
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
 
+    accessibility::SemanticTree buildSurfaceTree(const std::wstring& summary) const {
+        accessibility::NativeSurfaceDescriptor desc{};
+        desc.kind = accessibility::NativeSurfaceKind::TaskbarBar;
+        desc.visible = window && IsWindowVisible(window) != FALSE;
+        desc.expanded = expanded;
+        desc.title = L"点屿任务栏组件";
+        desc.summary = summary;
+        if (window) {
+            RECT wr{};
+            if (GetWindowRect(window, &wr)) {
+                const double s = static_cast<double>(render_lifecycle::dpiScale(dpi));
+                const Box& b = expanded ? geom.card : geom.capsule;
+                desc.windowBounds = {static_cast<double>(wr.left) + b.left * s,
+                                     static_cast<double>(wr.top) + b.top * s,
+                                     b.width * s, b.height * s};
+            }
+        }
+        return accessibility::buildNativeSurfaceTree(desc);
+    }
+
+    void syncAccessibility(const std::wstring& summary, bool emitEvents = false) {
+        if (!uiaHost || !window) return;
+        const auto tree = buildSurfaceTree(summary);
+        keyboardNav.syncTree(tree);
+        uiaHost->syncTree(tree, keyboardNav.focusedAutomationId(), emitEvents);
+    }
+
+    void ensureUiaHost();
+
     bool syncPlacement(const Display& screen, const Activity& card) {
         probe = probeTaskbarForMonitor(screen.handle);
         UINT targetDpi = render_lifecycle::sanitizeDpi(screen.dpi);
@@ -329,6 +468,7 @@ struct TaskbarHost {
             presentation.onWindowCreated();
             renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
             updateInputRegion(expanded);
+            ensureUiaHost();
             // 首帧绘制完成后由 presentWindow() 显示，防止未绘先显导致空弹窗闪烁
             return true;
         }
@@ -383,6 +523,8 @@ struct SideDockHost {
     bool lastRegionPreviewOnly = false;
     render_lifecycle::HostPresentationGate presentation;
     render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
+    accessibility::KeyboardNavigationState keyboardNav;
+    std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
     Host* owner{};
 
     void clear(bool destroy = false) {
@@ -392,6 +534,11 @@ struct SideDockHost {
                 ShowWindow(window, SW_HIDE);
             }
             if (destroy) {
+                keyboardNav.exitFocus();
+                if (uiaHost) {
+                    uiaHost->disconnect();
+                    uiaHost.reset();
+                }
                 renderer.ResetRenderer();
                 DestroyWindow(window);
                 window = nullptr;
@@ -442,6 +589,35 @@ struct SideDockHost {
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
 
+    accessibility::SemanticTree buildSurfaceTree(const std::wstring& summary) const {
+        accessibility::NativeSurfaceDescriptor desc{};
+        desc.kind = accessibility::NativeSurfaceKind::SideDock;
+        desc.visible = window && IsWindowVisible(window) != FALSE;
+        desc.expanded = expanded;
+        desc.title = L"点屿侧边栏";
+        desc.summary = summary;
+        if (window) {
+            RECT wr{};
+            if (GetWindowRect(window, &wr)) {
+                const double s = static_cast<double>(render_lifecycle::dpiScale(dpi));
+                const Box& b = expanded ? place.card : place.capsule;
+                desc.windowBounds = {static_cast<double>(wr.left) + b.left * s,
+                                     static_cast<double>(wr.top) + b.top * s,
+                                     b.width * s, b.height * s};
+            }
+        }
+        return accessibility::buildNativeSurfaceTree(desc);
+    }
+
+    void syncAccessibility(const std::wstring& summary, bool emitEvents = false) {
+        if (!uiaHost || !window) return;
+        const auto tree = buildSurfaceTree(summary);
+        keyboardNav.syncTree(tree);
+        uiaHost->syncTree(tree, keyboardNav.focusedAutomationId(), emitEvents);
+    }
+
+    void ensureUiaHost();
+
     bool syncPlacement(const Display& screen, const Activity& card, bool previewOnly, bool previewRight, double previewYRatio, float capsuleH, float capsuleW = sidedock::kCapsuleWidth) {
         // 拖动全程由 WM_MOUSEMOVE 直接 1:1 移动窗口，绝不在这里重算 winY 或 capsule.top，彻底消灭抽帧乱跑！
         if (dragging && !previewOnly && window) return true;
@@ -481,6 +657,7 @@ struct SideDockHost {
             presentation.onWindowCreated();
             renderer.ResumeRenderer(window, dpi, nullptr, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
             updateInputRegion(place.capsule, previewOnly);
+            ensureUiaHost();
             // 首帧绘制完成后由 presentWindow() 显示，防止未绘先显导致空弹窗闪烁
             return true;
         }
@@ -627,6 +804,8 @@ struct Host {
     HWND previousForegroundWindow = nullptr;
     accessibility::KeyboardNavigationState keyboardNav;
     std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+    accessibility::contrast::HighContrastPalette highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
+    std::wstring lastLiveAnnouncementKey;
 
     accessibility::IslandAccessibilitySnapshot buildAccessibilitySnapshot() const {
         accessibility::IslandAccessibilitySnapshot snap{};
@@ -641,6 +820,10 @@ struct Host {
         snap.playing = frame.playing;
         snap.liked = frame.liked;
         snap.muted = frame.muted;
+        snap.progress = frame.progress;
+        snap.shelfScrollX = frame.shelfScrollX;
+        snap.inlineStrip = (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty());
+        snap.stripTiles = frame.stripTiles;
         auto isNeteaseSource = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
@@ -676,6 +859,15 @@ struct Host {
             uiaHost->syncState(snap, keyboardNav.focusedAutomationId(), emitEvents);
             if (emitEvents && focusUpdated && keyboardNav.isFocusActive()) {
                 uiaHost->notifyFocusChanged();
+            }
+            if (emitEvents) {
+                const auto ann = accessibility::computeLiveAnnouncement(snap);
+                if (ann.shouldAnnounce && ann.dedupKey != lastLiveAnnouncementKey) {
+                    lastLiveAnnouncementKey = ann.dedupKey;
+                    uiaHost->announceLiveRegion(ann.text);
+                } else if (!ann.shouldAnnounce) {
+                    lastLiveAnnouncementKey.clear();
+                }
             }
         }
     }
@@ -767,6 +959,34 @@ struct Host {
             settings.send(L"shelfClear");
             if (settings.wake.value) SetEvent(settings.wake.value);
             break;
+        case accessibility::NodeActionKind::ShelfRemove:
+            if (!node.actionParam.empty()) {
+                settings.send(L"shelfRemove", node.actionParam);
+                if (settings.wake.value) SetEvent(settings.wake.value);
+            }
+            break;
+        case accessibility::NodeActionKind::ShelfOpen:
+            if (!node.actionParam.empty()) {
+                settings.send(L"shelfOpen", node.actionParam);
+                if (settings.wake.value) SetEvent(settings.wake.value);
+            }
+            break;
+        case accessibility::NodeActionKind::StripTileActivate:
+            if (!node.actionParam.empty()) {
+                opening = true;
+                hovering = false;
+                activity = Clock::now();
+                settings.send(L"stripExpand", node.actionParam);
+            }
+            break;
+        case accessibility::NodeActionKind::SeekStep: {
+            const float nextProg = std::clamp(frame.progress + 0.05f, 0.f, 1.f);
+            frame.progress = nextProg;
+            if (media && frame.live) {
+                media->enqueue(Control::seek, *frame.live, nextProg * frame.duration);
+            }
+            break;
+        }
         case accessibility::NodeActionKind::AiSessionFocus:
             if (!node.actionParam.empty()) settings.send(L"aiSessionFocus", node.actionParam);
             break;
@@ -1445,7 +1665,7 @@ struct Host {
                     const float sx = std::clamp(frame.shelfScrollX, 0.f, maxX);
                     for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
                         auto cb = ActivityLayout::ShelfGrid::cardBox(i, sx);
-                        if (ActivityLayout::ShelfGrid::deleteBox(cb).contains(cardX, cardY)) {
+                        if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
                             pressedShelfDelete = static_cast<int>(i);
                             break;
                         }
@@ -1500,7 +1720,7 @@ struct Host {
                 cardY >= ActivityLayout::ShelfGrid::top && cardY <= ActivityLayout::ShelfGrid::top + ActivityLayout::ShelfGrid::cardH + 6.f) {
                 for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
                     auto cb = ActivityLayout::ShelfGrid::cardBox(i, frame.shelfScrollX);
-                    if (ActivityLayout::ShelfGrid::deleteBox(cb).contains(cardX, cardY)) {
+                    if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
                         nextHoverItem = static_cast<int>(i);
                         nextHoverDel = static_cast<int>(i);
                         break;
@@ -2070,13 +2290,21 @@ struct Host {
             case Renderer::asyncAssetReadyMessage:
                 host->dirty = true;
                 return 0;
+            case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
+                host->highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
+                host->dirty = true;
+                break;
             case WM_DISPLAYCHANGE: case WM_SETTINGCHANGE:
+                host->highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
                 if (message == WM_SETTINGCHANGE && param != 0) {
                     const auto* settingName = reinterpret_cast<const wchar_t*>(param);
                     if (wcscmp(settingName, L"ImmersiveColorSet") == 0) {
                         Renderer::invalidateSystemAccent();
                         host->dirty = true;
                     }
+                }
+                if (message == WM_SETTINGCHANGE && key == SPI_SETHIGHCONTRAST) {
+                    host->dirty = true;
                 }
                 if (message==WM_DISPLAYCHANGE || key==SPI_SETWORKAREA) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -2687,7 +2915,7 @@ struct Host {
             if (!fullscreen::allowQuickOpen({card.enabled, manual, sessionPaused, fsSuppressed})) quick.close();
             if (reset || suspended || !fullscreen::allowOsd({card.enabled, manual, sessionPaused, fsSuppressed, settings.osdEnabled.load()})) bottom.clear();
             else {
-                try { bottom.update(window,dpi,settings.bottom.load(),renderer); }
+                try { bottom.update(window, dpi, settings.bottom.load(), renderer, highContrastPalette, keyboardFocusWindowActive); }
                 catch (...) { bottom.clear(); }
             }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
@@ -2761,14 +2989,24 @@ struct Host {
                                     tbFrame.width = taskbar.geom.card.width;
                                     tbFrame.height = taskbar.geom.card.height;
                                     tbFrame.radius = std::min(tbFrame.height * 0.5f, card.radius);
-                                    tbFrame.age = card.animation ? elapsed(activity) : 8.f;
-                                    tbFrame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
+                                    const bool tbContinuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
+                                    tbFrame.age = tbContinuousAnim ? elapsed(activity) : 8.f;
+                                    tbFrame.rippleAge = tbContinuousAnim && card.card == Card::music ? elapsed(track) : 2.f;
+                                    applyHighContrastToFrame(tbFrame, highContrastPalette);
+                                    tbFrame.hasFocusRect = false;
+                                    if (taskbar.keyboardNav.isFocusActive()) {
+                                        const Box& fb = taskbar.expanded ? taskbar.geom.card : taskbar.geom.capsule;
+                                        tbFrame.hasFocusRect = true;
+                                        tbFrame.focusRect = fb;
+                                        tbFrame.focusRectRadius = taskbar.expanded ? tbFrame.radius : (fb.height * 0.5f);
+                                    }
                                     if (card.card == Card::notice) {
                                         // 顶部通知由主岛独立显示，任务栏微条显示音乐/常驻兜底
                                         auto fallback = std::make_shared<Activity>(card);
                                         fallback->card = Card::music;
                                         tbFrame.activity = fallback;
                                     }
+                                    taskbar.syncAccessibility(card.title, false);
                                     if (taskbar.renderer.draw(tbFrame)) {
                                         taskbar.presentWindow();
                                         taskbar.recovery.recordSuccess();
@@ -3029,14 +3267,24 @@ struct Host {
                                     sdFrame.width = sideDock.place.card.width;
                                     sdFrame.height = sideDock.place.card.height;
                                     sdFrame.radius = std::min(sdFrame.height * 0.5f, card.radius);
-                                    sdFrame.age = card.animation ? elapsed(activity) : 8.f;
-                                    sdFrame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
+                                    const bool sdContinuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
+                                    sdFrame.age = sdContinuousAnim ? elapsed(activity) : 8.f;
+                                    sdFrame.rippleAge = sdContinuousAnim && card.card == Card::music ? elapsed(track) : 2.f;
+                                    applyHighContrastToFrame(sdFrame, highContrastPalette);
+                                    sdFrame.hasFocusRect = false;
+                                    if (sideDock.keyboardNav.isFocusActive()) {
+                                        const Box& fb = sideDock.expanded ? sideDock.place.card : sideDock.place.capsule;
+                                        sdFrame.hasFocusRect = true;
+                                        sdFrame.focusRect = fb;
+                                        sdFrame.focusRectRadius = sideDock.expanded ? sdFrame.radius : (fb.width * 0.5f);
+                                    }
                                     if (card.card == Card::notice) {
                                         // 通知弹窗恒定由顶部主岛在屏幕上方独立弹出，侧边保持原本的音乐/常驻展示
                                         auto fallback = std::make_shared<Activity>(card);
                                         fallback->card = Card::music;
                                         sdFrame.activity = fallback;
                                     }
+                                    sideDock.syncAccessibility(card.title, false);
                                     if (sideDock.renderer.draw(sdFrame)) {
                                         sideDock.presentWindow();
                                         sideDock.recovery.recordSuccess();
@@ -3535,9 +3783,22 @@ struct Host {
                         frame.switchOffset = 0.f;
                     }
                     settings.compactWidth = tier ? compact : frame.width;
-                    frame.age = card.animation ? elapsed(activity) : 8.f;
-                    frame.steadyTime = card.animation ? static_cast<float>(nowSec) : 0.f;
-                    frame.rippleAge = card.animation && card.card==Card::music ? elapsed(track) : 2.f;
+                    const bool continuousAnim = accessibility::shouldAnimateContinuousLoop(card.animation, card.persistent.reducedMotion);
+                    frame.age = continuousAnim ? elapsed(activity) : 8.f;
+                    frame.steadyTime = continuousAnim ? static_cast<float>(nowSec) : 0.f;
+                    frame.rippleAge = continuousAnim && card.card==Card::music ? elapsed(track) : 2.f;
+                    applyHighContrastToFrame(frame, highContrastPalette);
+                    frame.hasFocusRect = false;
+                    if (keyboardNav.isFocusActive()) {
+                        const auto a11ySnap = buildAccessibilitySnapshot();
+                        const auto a11yTree = accessibility::buildSemanticTree(a11ySnap);
+                        if (const auto* focused = keyboardNav.focusedNode(a11yTree)) {
+                            const auto fr = accessibility::computeCanvasFocusRect(a11ySnap, focused);
+                            frame.hasFocusRect = fr.visible;
+                            frame.focusRect = fr.rect;
+                            frame.focusRectRadius = fr.radius;
+                        }
+                    }
                     syncProgress();
                     if (!media && frame.playing && frame.age<8 && frame.pressed!=Control::seek) {
                         frame.progress = std::min(1.f,frame.progress+dt/frame.duration);
@@ -3742,12 +4003,81 @@ struct Host {
     }
 };
 
+void TaskbarHost::ensureUiaHost() {
+    if (uiaHost || !window) return;
+    uiaHost = std::make_unique<accessibility::IslandUiaHost>(
+        window,
+        [this](const accessibility::SemanticNode& node) {
+            if (!owner) return;
+            if (node.actionKind == accessibility::NodeActionKind::ExpandIsland && !expanded) {
+                owner->action(1);
+            } else if (node.actionKind == accessibility::NodeActionKind::CollapseIsland && expanded) {
+                owner->action(1);
+            } else {
+                owner->dispatchAccessibilityAction(node);
+            }
+        });
+}
+
+void SideDockHost::ensureUiaHost() {
+    if (uiaHost || !window) return;
+    uiaHost = std::make_unique<accessibility::IslandUiaHost>(
+        window,
+        [this](const accessibility::SemanticNode& node) {
+            if (!owner) return;
+            if (node.actionKind == accessibility::NodeActionKind::ExpandIsland && !expanded) {
+                owner->action(1);
+            } else if (node.actionKind == accessibility::NodeActionKind::CollapseIsland && expanded) {
+                owner->action(1);
+            } else {
+                owner->dispatchAccessibilityAction(node);
+            }
+        });
+}
+
 LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<TaskbarHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!self || !self->owner) return DefWindowProcW(hwnd, message, wp, lp);
     Host& host = *self->owner;
     const float scale = render_lifecycle::dpiScale(self->dpi);
     switch (message) {
+    case WM_GETOBJECT:
+        if (self->uiaHost) {
+            self->syncAccessibility(host.frame.activity ? host.frame.activity->title : L"", false);
+            if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
+        }
+        break;
+    case accessibility::IslandUiaHost::kDefaultAsyncDispatchMessage:
+        if (self->uiaHost) self->uiaHost->drainPendingActions();
+        return 0;
+    case WM_KEYDOWN: {
+        const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(wp));
+        if (key != accessibility::KeyboardKey::Unknown) {
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const auto tree = self->buildSurfaceTree(host.frame.activity ? host.frame.activity->title : L"");
+            const auto outcome = self->keyboardNav.handleKeyDown(key, shift, self->expanded, tree);
+            if (outcome.handled) {
+                if (outcome.requestCollapse && self->expanded) host.action(1);
+                else if (outcome.requestExitFocus) self->keyboardNav.exitFocus();
+                else if (outcome.activateNode) {
+                    if (outcome.activateNode->actionKind == accessibility::NodeActionKind::ExpandIsland && !self->expanded) host.action(1);
+                    else if (outcome.activateNode->actionKind == accessibility::NodeActionKind::CollapseIsland && self->expanded) host.action(1);
+                }
+                self->syncAccessibility(host.frame.activity ? host.frame.activity->title : L"", true);
+                if (outcome.focusChanged && self->uiaHost) self->uiaHost->notifyFocusChanged();
+                host.dirty = true;
+                return 0;
+            }
+        }
+        break;
+    }
+    case WM_KILLFOCUS:
+        self->keyboardNav.exitFocus();
+        host.dirty = true;
+        return 0;
+    case WM_NCDESTROY:
+        if (self->uiaHost) self->uiaHost->disconnect();
+        break;
     case WM_DPICHANGED: {
         const auto transition = render_lifecycle::evaluateRuntimeDpiChange(self->dpi, LOWORD(wp));
         self->dpi = transition.dpi;
@@ -4021,6 +4351,43 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     Host& host = *self->owner;
     const float scale = render_lifecycle::dpiScale(self->dpi);
     switch (message) {
+    case WM_GETOBJECT:
+        if (self->uiaHost) {
+            self->syncAccessibility(host.frame.activity ? host.frame.activity->title : L"", false);
+            if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
+        }
+        break;
+    case accessibility::IslandUiaHost::kDefaultAsyncDispatchMessage:
+        if (self->uiaHost) self->uiaHost->drainPendingActions();
+        return 0;
+    case WM_KEYDOWN: {
+        const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(wp));
+        if (key != accessibility::KeyboardKey::Unknown) {
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const auto tree = self->buildSurfaceTree(host.frame.activity ? host.frame.activity->title : L"");
+            const auto outcome = self->keyboardNav.handleKeyDown(key, shift, self->expanded, tree);
+            if (outcome.handled) {
+                if (outcome.requestCollapse && self->expanded) host.action(1);
+                else if (outcome.requestExitFocus) self->keyboardNav.exitFocus();
+                else if (outcome.activateNode) {
+                    if (outcome.activateNode->actionKind == accessibility::NodeActionKind::ExpandIsland && !self->expanded) host.action(1);
+                    else if (outcome.activateNode->actionKind == accessibility::NodeActionKind::CollapseIsland && self->expanded) host.action(1);
+                }
+                self->syncAccessibility(host.frame.activity ? host.frame.activity->title : L"", true);
+                if (outcome.focusChanged && self->uiaHost) self->uiaHost->notifyFocusChanged();
+                host.dirty = true;
+                return 0;
+            }
+        }
+        break;
+    }
+    case WM_KILLFOCUS:
+        self->keyboardNav.exitFocus();
+        host.dirty = true;
+        return 0;
+    case WM_NCDESTROY:
+        if (self->uiaHost) self->uiaHost->disconnect();
+        break;
     case WM_DPICHANGED: {
         const auto transition = render_lifecycle::evaluateRuntimeDpiChange(self->dpi, LOWORD(wp));
         self->dpi = transition.dpi;

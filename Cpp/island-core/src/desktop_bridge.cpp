@@ -14,6 +14,9 @@
 #include "store.h"
 #include "handles.h"
 #include "utf8_util.h"
+#include "accessibility_core.h"
+#include "accessibility_contrast_core.h"
+#include "accessibility_uia.h"
 #ifdef DOTISLE_HAS_SKIA
 #include "skia_widgets.h"
 #endif
@@ -425,6 +428,39 @@ void extractWeatherCardHints(const WidgetRenderData& d, int& outCode, bool& outD
 
 AppleTokens tokensFor(const WidgetRenderData& d, bool hasBackdropPref = false, bool preferDarkText = false) {
     AppleTokens t;
+    const auto hc = accessibility::contrast::querySystemHighContrastPalette();
+    if (hc.enabled) {
+        t.light = !hc.darkSurface;
+        t.cardAlpha = 1.0f;
+        t.cardBg = hc.windowBg;
+        t.cardBgTop = hc.windowBg;
+        t.cardBgBot = hc.windowBg;
+        t.border = hc.border;
+        t.borderAlpha = 1.0f;
+        t.textPrimary = hc.windowText;
+        t.textSecondary = hc.windowText;
+        t.textSecondaryAlpha = 1.0f;
+        t.textTertiary = hc.disabledText;
+        t.textTertiaryAlpha = 1.0f;
+        t.divider = hc.border;
+        t.dividerAlpha = 1.0f;
+        t.trackBg = hc.windowText;
+        t.trackBgAlpha = 0.55f;
+        t.pillBg = hc.buttonFace;
+        t.pillBgAlpha = 1.0f;
+        t.actionBg = hc.buttonFace;
+        t.actionBgAlpha = 1.0f;
+        t.sliderTrack = hc.border;
+        t.sliderFill = hc.highlight;
+        t.red = hc.highlight;
+        t.blue = hc.highlight;
+        t.green = hc.highlight;
+        t.cyan = hc.highlight;
+        t.pink = hc.highlight;
+        t.orange = hc.highlight;
+        t.purple = hc.highlight;
+        return t;
+    }
     const auto mat = desktop_glass::parseMaterialKind(d.material, d.systemDark);
     t.cardAlpha = std::clamp(d.opacity, 0.05f, 1.0f);
 
@@ -4266,6 +4302,9 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         sk.material = d.material;
         sk.opacity = d.opacity;
         sk.systemDark = d.systemDark;
+        const auto hcPal = accessibility::contrast::querySystemHighContrastPalette();
+        sk.systemHighContrast = hcPal.enabled;
+        sk.highContrastPalette = hcPal;
         sk.glassParams = d.glassParams;
         sk.monet = effectiveMonet;
         sk.backdrop = srcBackdrop;
@@ -4783,6 +4822,31 @@ struct WidgetWindow {
     ULONGLONG tickStarted = 0;
     int pressedAction = 0;
     std::optional<std::vector<ActionTarget>> actionTargets;
+    accessibility::KeyboardNavigationState keyboardNav;
+    std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+
+    accessibility::SemanticTree buildSurfaceTree() const {
+        accessibility::NativeSurfaceDescriptor desc{};
+        desc.kind = accessibility::NativeSurfaceKind::DesktopWidget;
+        desc.visible = hwnd && IsWindowVisible(hwnd) != FALSE;
+        desc.title = kind.empty() ? L"点屿桌面小组件" : (L"点屿桌面小组件 · " + kind);
+        desc.summary = size;
+        if (hwnd) {
+            RECT wr{};
+            if (GetWindowRect(hwnd, &wr)) {
+                desc.windowBounds = {static_cast<double>(wr.left), static_cast<double>(wr.top),
+                                     static_cast<double>(wr.right - wr.left), static_cast<double>(wr.bottom - wr.top)};
+            }
+        }
+        return accessibility::buildNativeSurfaceTree(desc);
+    }
+
+    void syncAccessibility(bool emitEvents = false) {
+        if (!uiaHost || !hwnd) return;
+        const auto tree = buildSurfaceTree();
+        keyboardNav.syncTree(tree);
+        uiaHost->syncTree(tree, keyboardNav.focusedAutomationId(), emitEvents);
+    }
 
     int actionAt(LPARAM pos) const {
         const float eff = effectiveScale();
@@ -4896,6 +4960,10 @@ struct WidgetWindow {
         }
     }
     ~WidgetWindow() {
+        if (uiaHost) {
+            uiaHost->disconnect();
+            uiaHost.reset();
+        }
         gdiSurface.reset();
         renderSurface.reset();
         if (hwnd) {
@@ -5744,6 +5812,63 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             PostQuitMessage(0);
         }
         return 0;
+    case WM_GETOBJECT:
+        if (self && self->uiaHost) {
+            self->syncAccessibility(false);
+            if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case accessibility::IslandUiaHost::kDefaultAsyncDispatchMessage:
+        if (self && self->uiaHost) self->uiaHost->drainPendingActions();
+        return 0;
+    case WM_KEYDOWN:
+        if (self) {
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (wp == VK_APPS || (wp == VK_F10 && shift)) {
+                RECT wr{};
+                GetWindowRect(hwnd, &wr);
+                POINT pt{(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+                try { showWidgetMenu(*self, pt); } catch (...) { MessageBeep(MB_ICONWARNING); }
+                return 0;
+            }
+            const auto key = accessibility::keyboardKeyFromWin32Vk(static_cast<uint32_t>(wp));
+            if (key != accessibility::KeyboardKey::Unknown) {
+                const auto tree = self->buildSurfaceTree();
+                const auto outcome = self->keyboardNav.handleKeyDown(key, shift, false, tree);
+                if (outcome.handled) {
+                    if (outcome.requestExitFocus) {
+                        self->keyboardNav.exitFocus();
+                    } else if (outcome.activateNode && outcome.activateNode->actionKind == accessibility::NodeActionKind::OpenContextMenu) {
+                        RECT wr{};
+                        GetWindowRect(hwnd, &wr);
+                        POINT pt{(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+                        try { showWidgetMenu(*self, pt); } catch (...) { MessageBeep(MB_ICONWARNING); }
+                    }
+                    self->syncAccessibility(true);
+                    if (outcome.focusChanged && self->uiaHost) self->uiaHost->notifyFocusChanged();
+                    self->dirty = true;
+                    return 0;
+                }
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_KILLFOCUS:
+        if (self) {
+            self->keyboardNav.exitFocus();
+            self->dirty = true;
+        }
+        return 0;
+    case WM_NCDESTROY:
+        if (self && self->uiaHost) self->uiaHost->disconnect();
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED:
+        if (self) {
+            self->dirty = true;
+            std::lock_guard wlk(g_wakeMutex);
+            if (g_wakeEvent) SetEvent(g_wakeEvent);
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_CONTEXTMENU:
@@ -5911,7 +6036,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
-        if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA || wp == SPI_SETDESKWALLPAPER) {
+        if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA || wp == SPI_SETDESKWALLPAPER || wp == SPI_SETHIGHCONTRAST) {
             if (msg == WM_DISPLAYCHANGE || wp == SPI_SETDESKWALLPAPER) {
                 g_wallpaperInvalidateSeq.fetch_add(1, std::memory_order_release);
             }
@@ -6443,6 +6568,19 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
                         if (ww->hwnd) {
                             SetWindowLongPtrW(ww->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ww.get()));
+                            auto* rawWidget = ww.get();
+                            ww->uiaHost = std::make_unique<accessibility::IslandUiaHost>(
+                                ww->hwnd,
+                                [rawWidget](const accessibility::SemanticNode& node) {
+                                    if (!rawWidget || !rawWidget->hwnd) return;
+                                    if (node.actionKind == accessibility::NodeActionKind::OpenContextMenu) {
+                                        RECT wr{};
+                                        GetWindowRect(rawWidget->hwnd, &wr);
+                                        POINT pt{(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+                                        try { showWidgetMenu(*rawWidget, pt); } catch (...) {}
+                                    }
+                                });
+                            ww->syncAccessibility(false);
                             SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, createPx.cx, createPx.cy,
                                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
                         }
