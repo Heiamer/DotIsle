@@ -406,6 +406,17 @@ void SecondaryHostManager::invalidateTopology() {
     impl_->fullscreenCache.invalidateTopology();
 }
 
+void SecondaryHostManager::requestForceReset() {
+    if (!impl_) return;
+    impl_->topologyCache.requestForceReset();
+    impl_->fullscreenCache.invalidateTopology();
+    for (auto& [id, inst] : impl_->instances) {
+        if (inst) {
+            inst->recovery.reset();
+        }
+    }
+}
+
 void SecondaryHostManager::markFullscreenDirty() {
     if (!impl_) return;
     impl_->fullscreenCache.markDirty();

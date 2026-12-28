@@ -6131,17 +6131,29 @@ void Model::tick() {
             changed = true;
             markStateChanged();
         }
-        // 每 500ms 轻量探测当前前台窗口与正在运行的 Agent，切换应用时灵动岛即时跟随切换
-        if (production && now >= nextAgentPoll) {
-            nextAgentPoll = now + 500;
+        // 锁屏跳过全量进程枚举；全屏/隐藏态退避至 10s；稳态按 500ms -> 1500ms -> 3000ms 自适应退避，
+        // 前台窗口切换时立即唤醒以保持灵动岛跟手切换。
+        telemetry::VisibilityState agentVis{};
+        agentVis.enabled = enabled;
+        agentVis.manualHidden = server.manual;
+        agentVis.locked = server.locked;
+        agentVis.fullscreen = server.fullscreenSuppressed;
+        agentVis.production = production;
+        const uintptr_t fgHwnd = agentVis.locked
+            ? 0u
+            : reinterpret_cast<uintptr_t>(GetForegroundWindow());
+        if (telemetry::shouldPollActiveAgents(agentVis, static_cast<uint64_t>(now), fgHwnd, agentProbeState)) {
             Text nextFg;
             std::vector<Text> nextRunning;
             probeActiveAgents(nextFg, nextRunning);
-            if (nextFg != foregroundAgent || nextRunning != runningAgents) {
+            const bool agentChanged = (nextFg != foregroundAgent || nextRunning != runningAgents);
+            if (agentChanged) {
                 foregroundAgent = std::move(nextFg);
                 runningAgents = std::move(nextRunning);
                 changed = true;
             }
+            telemetry::recordActiveAgentProbeResult(
+                agentVis, static_cast<uint64_t>(now), fgHwnd, agentChanged, agentProbeState);
         }
     }
     {

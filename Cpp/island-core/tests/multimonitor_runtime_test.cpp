@@ -443,6 +443,46 @@ void testPerMonitorSuspensionAndRenderPacing() {
     }
 }
 
+void testThreeMonitorColdStartAndTopologyRecovery() {
+    using namespace island::mm_runtime;
+
+    // 三屏冷启动：左负坐标 150% DPI + 中主屏 100% DPI + 右 200% DPI
+    const MonitorGeometry leftMon{10, {-2560, 0, 0, 1400}, {-2560, 0, 0, 1440}, 144, false};
+    const MonitorGeometry midPrimary{20, {0, 0, 1920, 1040}, {0, 0, 1920, 1080}, 96, true};
+    const MonitorGeometry rightMon{30, {1920, 0, 5760, 2100}, {1920, 0, 5760, 2160}, 192, false};
+    const std::vector<MonitorGeometry> tri{leftMon, midPrimary, rightMon};
+    const std::vector<RectPx> triBounds{leftMon.monitorBounds, midPrimary.monitorBounds, rightMon.monitorBounds};
+
+    for (const auto& mon : tri) {
+        IslandPlacementRequest req{};
+        req.workArea = mon.workArea;
+        req.monitorBounds = mon.monitorBounds;
+        req.dpi = mon.dpi;
+        req.floating = false;
+        req.canvasWidth = 440.0;
+        req.canvasHeight = 320.0;
+        req.topOffset = 10.0;
+        req.gap = 3.0;
+        const auto placed = computeConstrainedIslandPlacement(req, triBounds);
+        CHECK(placed.valid());
+        CHECK(placed.left >= mon.workArea.left && placed.right <= mon.workArea.right);
+        CHECK(placed.bottom <= mon.workArea.bottom);
+    }
+
+    // 三屏冷启动/唤醒后：位于左屏与右屏的小组件保持各自原屏，不互相串屏
+    const RectPx wLeft{-1800, 120, -1600, 320};
+    const RectPx wRight{3200, 200, 3600, 600};
+    CHECK(clampWindowRectToMonitors(wLeft, tri, false) == wLeft);
+    CHECK(clampWindowRectToMonitors(wRight, tri, false) == wRight);
+
+    // 休眠唤醒后右屏断联（退化为双屏）：右屏小组件必须安全夹回主屏，左屏保持不动
+    const std::vector<MonitorGeometry> dualAfterWake{leftMon, midPrimary};
+    const RectPx recoveredRight = clampWindowRectToMonitors(wRight, dualAfterWake, false);
+    CHECK(recoveredRight.left >= midPrimary.workArea.left && recoveredRight.right <= midPrimary.workArea.right);
+    CHECK(recoveredRight.top >= midPrimary.workArea.top && recoveredRight.bottom <= midPrimary.workArea.bottom);
+    CHECK(clampWindowRectToMonitors(wLeft, dualAfterWake, false) == wLeft);
+}
+
 } // namespace
 
 int main() {
@@ -452,6 +492,7 @@ int main() {
     testWidgetDpiAndHotplugClamping();
     testSecondaryFullscreenZOrderDetection();
     testPerMonitorSuspensionAndRenderPacing();
+    testThreeMonitorColdStartAndTopologyRecovery();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "multimonitor_runtime_test: %d/%d checks FAILED\n", gFailures, gChecks);

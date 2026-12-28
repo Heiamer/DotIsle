@@ -1848,7 +1848,11 @@ struct Host {
             settings.locked = *act.setLocked;
         }
         if (act.invalidateTopology) {
-            secondaryIslands.invalidateTopology();
+            if (act.resetRenderer) {
+                secondaryIslands.requestForceReset();
+            } else {
+                secondaryIslands.invalidateTopology();
+            }
         }
         if (act.resetBackoff) {
             renderRecovery.reset();
@@ -1901,12 +1905,24 @@ struct Host {
             static_cast<uint64_t>(nowMs),
             icon.hWnd != nullptr,
             [this] { return registerTrayIcon(); },
-            [this] { taskbar.clear(); },
-            [this] { sideDock.clear(); },
-            [this] { secondaryIslands.clearAll(); },
             [this] {
-                if (window && !dragging) position(false);
+                taskbar.recovery.reset();
+                taskbar.clear();
+            },
+            [this] {
+                sideDock.recovery.reset();
+                sideDock.clear();
+            },
+            [this] {
+                secondaryIslands.clearAll();
+                secondaryIslands.requestForceReset();
+            },
+            [this] {
+                renderRecovery.reset();
+                if (window && !dragging) position(true);
+                fullscreenDirty = true;
                 dirty = true;
+                settings.send(L"displays");
             });
     }
 

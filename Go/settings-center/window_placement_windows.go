@@ -3,7 +3,6 @@
 package main
 
 import (
-	"math"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -34,11 +33,10 @@ var (
 	procSetWindowPos        = user32Placement.NewProc("SetWindowPos")
 	procGetDpiForMonitor    = shcorePlacement.NewProc("GetDpiForMonitor")
 
-	enumMonitorMu      sync.Mutex
-	enumMonitorOnce    sync.Once
-	enumMonitorCB      uintptr
-	enumMonitorDst     *[]WorkArea
-	enumMonitorUseDIPs bool
+	enumMonitorMu   sync.Mutex
+	enumMonitorOnce sync.Once
+	enumMonitorCB   uintptr
+	enumMonitorDst  *[]PhysicalMonitor
 )
 
 const (
@@ -70,23 +68,24 @@ func initEnumMonitorCallback() {
 			info.CbSize = uint32(unsafe.Sizeof(info))
 			r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info)))
 			if r != 0 {
-				left := int(info.RcWork.Left)
-				top := int(info.RcWork.Top)
-				right := int(info.RcWork.Right)
-				bottom := int(info.RcWork.Bottom)
-				if enumMonitorUseDIPs {
-					scale := float64(monitorDPI(hmon)) / 96.0
-					left = int(math.Round(float64(left) / scale))
-					top = int(math.Round(float64(top) / scale))
-					right = int(math.Round(float64(right) / scale))
-					bottom = int(math.Round(float64(bottom) / scale))
-				}
-				*enumMonitorDst = append(*enumMonitorDst, WorkArea{
-					Left:    left,
-					Top:     top,
-					Right:   right,
-					Bottom:  bottom,
-					Primary: (info.DwFlags & monitorInfoPrimary) != 0,
+				primary := (info.DwFlags & monitorInfoPrimary) != 0
+				*enumMonitorDst = append(*enumMonitorDst, PhysicalMonitor{
+					Bounds: WorkArea{
+						Left:    int(info.RcMonitor.Left),
+						Top:     int(info.RcMonitor.Top),
+						Right:   int(info.RcMonitor.Right),
+						Bottom:  int(info.RcMonitor.Bottom),
+						Primary: primary,
+					},
+					Work: WorkArea{
+						Left:    int(info.RcWork.Left),
+						Top:     int(info.RcWork.Top),
+						Right:   int(info.RcWork.Right),
+						Bottom:  int(info.RcWork.Bottom),
+						Primary: primary,
+					},
+					DPI:     monitorDPI(hmon),
+					Primary: primary,
 				})
 			}
 			return 1
@@ -97,15 +96,19 @@ func initEnumMonitorCallback() {
 func enumerateMonitorWorkAreasScaled(useDIPs bool) []WorkArea {
 	initEnumMonitorCallback()
 	enumMonitorMu.Lock()
-	defer enumMonitorMu.Unlock()
-	var areas []WorkArea
-	enumMonitorDst = &areas
-	enumMonitorUseDIPs = useDIPs
-	defer func() {
-		enumMonitorDst = nil
-		enumMonitorUseDIPs = false
-	}()
+	var physical []PhysicalMonitor
+	enumMonitorDst = &physical
 	procEnumDisplayMonitors.Call(0, 0, enumMonitorCB, 0)
+	enumMonitorDst = nil
+	enumMonitorMu.Unlock()
+
+	if useDIPs {
+		return ConvertPhysicalMonitorsToDIPWorkAreas(physical)
+	}
+	areas := make([]WorkArea, 0, len(physical))
+	for _, m := range physical {
+		areas = append(areas, m.Work)
+	}
 	return areas
 }
 

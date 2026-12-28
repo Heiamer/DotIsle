@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dotisle/settings/prefs"
 )
@@ -385,5 +386,64 @@ func TestWallpaperErrorSurfacesWithoutABitmap(t *testing.T) {
 	}
 	if soft == sharp {
 		t.Fatal("the blur radius did not change the cached bitmap")
+	}
+}
+
+func TestWallpaperDecodeRejectsOversizedHeaderBeforeAllocation(t *testing.T) {
+	// 构造一个仅 68 字节、IHDR 声明 20000x20000（4 亿像素）的 PNG 头，
+	// 必须在 DecodeConfig 阶段被像素上限拦截而绝不触发 OOM 解码。
+	var hdr = []byte{
+		0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+		0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R', // IHDR length=13
+		0x00, 0x00, 0x4E, 0x20, // width = 20000
+		0x00, 0x00, 0x4E, 0x20, // height = 20000
+		8, 6, 0, 0, 0, // 8-bit RGBA
+		0x00, 0x00, 0x00, 0x00, // dummy CRC (DecodeConfig reads dimensions before IEND)
+	}
+	path := filepath.Join(t.TempDir(), "bomb.png")
+	if err := os.WriteFile(path, hdr, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	img, err := decodeWallpaper(path, wallpaperMaxW, wallpaperMaxH, true)
+	if img != nil || err == nil {
+		t.Fatalf("oversized PNG header must be rejected, got img=%v err=%v", img, err)
+	}
+}
+
+func TestWallpaperAsyncDecodePopulatesCacheAndRefreshes(t *testing.T) {
+	clearWallpaperCache()
+	defer clearWallpaperCache()
+
+	dir := t.TempDir()
+	good := writeImage(t, dir, "async.png", checker(32, 32, 8),
+		func(f *os.File) error { return png.Encode(f, checker(32, 32, 8)) })
+
+	a := newTestApp(t)
+	a.Prefs.Backgrounds = make([]prefs.Background, 6)
+	a.Prefs.Backgrounds[0] = prefs.Background{
+		Path: good, Enabled: true, Blur: 6, Opacity: 1, Brightness: 1, Mode: "Cover",
+	}
+	done := make(chan struct{}, 1)
+	a.onApplyAsync = func(fn func()) {
+		fn()
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}
+
+	// 首次调用异步派发，不阻塞 UI 主线程
+	bmp, errMsg := a.wallpaper()
+	if bmp != nil || errMsg != "" {
+		t.Fatalf("first async wallpaper call returned synchronously: bmp=%v err=%q", bmp, errMsg)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("async wallpaper decode did not complete in time")
+	}
+	bmp, errMsg = a.wallpaper()
+	if bmp == nil || errMsg != "" {
+		t.Fatalf("cached async wallpaper missing: bmp=%v err=%q", bmp, errMsg)
 	}
 }

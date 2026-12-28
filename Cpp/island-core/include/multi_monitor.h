@@ -127,6 +127,7 @@ public:
 
     void clearAll();
     void invalidateTopology();
+    void requestForceReset();
     void markFullscreenDirty();
     bool isFullscreenDirty() const;
     HWND activeTriggerWindow(HWND excludeWindow = nullptr) const;

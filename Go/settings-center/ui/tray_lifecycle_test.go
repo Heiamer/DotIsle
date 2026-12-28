@@ -173,3 +173,27 @@ func TestDetachCenterWindowRejectsStaleInFlightPreviewCallback(t *testing.T) {
 		t.Fatal("stale in-flight progress preview callback repopulated bitmap after DetachCenterWindow")
 	}
 }
+
+func TestTrayHiddenSuppressesRefreshAndRequestRebuild(t *testing.T) {
+	a := &App{
+		Connected:     true,
+		centerVisible: false,
+		ShowCenter:    func() {},
+		State:         map[string]any{"desktopWidgets": []any{}},
+	}
+	st := a.signals()
+	before := st.rev.Peek()
+
+	// 隐藏在托盘时，Refresh() 与直接 requestRebuild() 均不得递增 rev 复活离屏位图。
+	a.Refresh()
+	a.requestRebuild()
+	if got := st.rev.Peek(); got != before {
+		t.Fatalf("tray-hidden state bumped rev from %d to %d", before, got)
+	}
+
+	// 恢复可见后，BeginCenterVisit() 立即恢复重建。
+	a.BeginCenterVisit()
+	if got := st.rev.Peek(); got <= before {
+		t.Fatalf("BeginCenterVisit did not trigger rebuild: rev=%d before=%d", got, before)
+	}
+}

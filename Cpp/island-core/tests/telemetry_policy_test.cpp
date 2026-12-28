@@ -370,6 +370,53 @@ void testStandbyDelayBoundsAndPrecedence() {
           "notification non-standby delay is 1000ms");
 }
 
+void testAgentProbeLockFullscreenAndBackoff() {
+    VisibilityState vis{};
+    vis.production = true;
+    vis.enabled = true;
+    AgentProbeState state{};
+
+    // 1. 初始可见态立即允许探测，无变化后逐步退避：500ms -> 1500ms -> 3000ms
+    CHECK(shouldPollActiveAgents(vis, 1000, 0x101, state), "initial visible poll allowed");
+    recordActiveAgentProbeResult(vis, 1000, 0x101, false, state);
+    CHECK(state.nextPollMs == 1000 + kAgentProbeActiveMs, "first unchanged keeps 500ms");
+    CHECK(!shouldPollActiveAgents(vis, 1499, 0x101, state), "blocked before 500ms");
+    CHECK(shouldPollActiveAgents(vis, 1500, 0x101, state), "allowed at 500ms");
+
+    recordActiveAgentProbeResult(vis, 1500, 0x101, false, state);
+    CHECK(state.nextPollMs == 1500 + kAgentProbeWarmMs, "2nd unchanged backs off to 1500ms");
+    CHECK(!shouldPollActiveAgents(vis, 2999, 0x101, state), "blocked before 1500ms warm backoff");
+    CHECK(shouldPollActiveAgents(vis, 3000, 0x101, state), "allowed at 3000ms");
+
+    recordActiveAgentProbeResult(vis, 3000, 0x101, false, state);
+    recordActiveAgentProbeResult(vis, 4500, 0x101, false, state);
+    CHECK(state.nextPollMs == 4500 + kAgentProbeSteadyMs, "4th unchanged backs off to 3000ms steady");
+    CHECK(!shouldPollActiveAgents(vis, 7499, 0x101, state), "blocked before 3000ms steady backoff");
+
+    // 2. 前台窗口切换立即唤醒并重置回 500ms 活跃节拍
+    CHECK(shouldPollActiveAgents(vis, 5000, 0x202, state), "foreground HWND change wakes immediately");
+    recordActiveAgentProbeResult(vis, 5000, 0x202, true, state);
+    CHECK(state.nextPollMs == 5000 + kAgentProbeActiveMs, "changed result resets to 500ms");
+
+    // 3. 全屏抑制或手动隐藏态大幅退避至 10000ms，且前台切换不打破抑制节流
+    vis.fullscreen = true;
+    recordActiveAgentProbeResult(vis, 6000, 0x202, false, state);
+    CHECK(state.nextPollMs == 6000 + kAgentProbeSuppressedMs, "fullscreen suppression backs off to 10000ms");
+    CHECK(!shouldPollActiveAgents(vis, 10000, 0x303, state), "fullscreen ignores foreground change until 10s");
+    CHECK(shouldPollActiveAgents(vis, 16000, 0x303, state), "fullscreen allows rare 10s check");
+
+    // 4. 锁屏态完全跳过 CreateToolhelp32Snapshot，解锁后立即恢复探测
+    vis.fullscreen = false;
+    vis.locked = true;
+    CHECK(!shouldPollActiveAgents(vis, 50000, 0x404, state), "locked state skips agent probe completely");
+    vis.locked = false;
+    CHECK(shouldPollActiveAgents(vis, 50010, 0x404, state), "unlock immediately wakes agent probe");
+
+    // 5. 非生产态（测试管道）始终跳过
+    vis.production = false;
+    CHECK(!shouldPollActiveAgents(vis, 60000, 0x505, state), "non-production skips agent probe");
+}
+
 } // namespace
 
 int main() {
@@ -380,6 +427,7 @@ int main() {
     testDockModesAndProductionFlag();
     testOsdIndependentTogglesAndBackoff();
     testStandbyDelayBoundsAndPrecedence();
+    testAgentProbeLockFullscreenAndBackoff();
 
     std::printf("telemetry_policy_test: PASS=%d FAIL=%d\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

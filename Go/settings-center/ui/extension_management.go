@@ -113,6 +113,9 @@ func (a *App) syncExtensionPages() {
 		a.settingsPanel.returnPage = a.overviewLandingPage()
 	}
 	if !a.extensionEnabled(PageQuota60) {
+		if a.quotaSources.cancel != nil {
+			a.quotaSources.cancel()
+		}
 		a.quotaSources = quotaSourcePanel{}
 		a.quotaSearch60 = ""
 	}

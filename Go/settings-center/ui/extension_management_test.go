@@ -227,3 +227,27 @@ func TestMailExtensionCancelsAndClearsSession(t *testing.T) {
 		t.Fatal("re-enabled mail did not start a fresh session")
 	}
 }
+
+func TestQuotaExtensionDisableCancelsLoginContext(t *testing.T) {
+	a := newTestApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	a.quotaSources = quotaSourcePanel{
+		open:   true,
+		busy:   true,
+		cancel: cancel,
+		status: "等待官网授权…",
+	}
+	a.quotaSearch60 = "claude"
+	packet := map[string]any{
+		"aiQuota": map[string]any{
+			"settings": map[string]any{"enabled": false},
+		},
+	}
+	a.ApplyPacket(packet, true, "")
+	if ctx.Err() == nil {
+		t.Fatal("disabling AI quota extension did not cancel active login context")
+	}
+	if a.quotaSources.cancel != nil || a.quotaSources.open || a.quotaSources.busy || a.quotaSearch60 != "" {
+		t.Fatalf("quotaSources not reset on disable: %+v search=%q", a.quotaSources, a.quotaSearch60)
+	}
+}

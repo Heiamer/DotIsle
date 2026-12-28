@@ -20,6 +20,7 @@
 #include "notification_inbox.h"
 #include "ipc_snapshot_cache.h"
 #include "async_telemetry.h"
+#include "telemetry_policy.h"
 #include "diagnostics_core.h"
 #include "module_management.h"
 #include "module_inspect.h"
@@ -183,7 +184,7 @@ private:
     void stopPractice();
     double pendingId = 0, generation = 0, stateGeneration = 0;
     uint64_t lastQuotaRev = 0;
-    ULONGLONG nextAgentPoll = 0;
+    telemetry::AgentProbeState agentProbeState{};
     Text foregroundAgent;
     std::vector<Text> runningAgents;
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;

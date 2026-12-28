@@ -41,6 +41,7 @@ func (a *App) mail20Page(x, y, w float32) float32 {
 	label60("新邮件上岛", left, top+2, 14, t.text, 500, 86)
 	toggle60(&t, left+88, top, notifyNewOn, func() {
 		a.mailNotifyMuted.Store(notifyNewOn)
+		a.syncMailPollingState()
 		if notifyNewOn {
 			a.pushToast("已关闭普通新邮件上岛提醒")
 		} else {

@@ -76,6 +76,64 @@ uint32_t computeModelDelayMs(const DelayContext& ctx) noexcept {
     return std::min(modelDelay, notifDelay);
 }
 
+bool shouldPollActiveAgents(
+    const VisibilityState& visibility,
+    uint64_t nowMs,
+    uintptr_t foregroundHwnd,
+    AgentProbeState& state) noexcept {
+    if (!visibility.production || visibility.locked) {
+        if (visibility.locked) {
+            state.wasLocked = true;
+            state.unchangedStreak = 0;
+        }
+        return false;
+    }
+    // 解锁后首次恢复：立即允许探测一次以刷新状态
+    if (state.wasLocked) {
+        state.wasLocked = false;
+        state.unchangedStreak = 0;
+        state.nextPollMs = 0;
+        return true;
+    }
+    const bool visible = visibility.islandVisible();
+    // 岛可见且前台窗口切换时，立即唤醒探测以保证跟手性
+    if (visible && foregroundHwnd != 0 && foregroundHwnd != state.lastForegroundHwnd) {
+        state.unchangedStreak = 0;
+        return true;
+    }
+    return nowMs >= state.nextPollMs;
+}
+
+void recordActiveAgentProbeResult(
+    const VisibilityState& visibility,
+    uint64_t nowMs,
+    uintptr_t foregroundHwnd,
+    bool changed,
+    AgentProbeState& state) noexcept {
+    state.lastForegroundHwnd = foregroundHwnd;
+    if (!visibility.islandVisible()) {
+        // 全屏抑制、手动隐藏或禁用态大幅退避至 10s，显著降低无谓 CreateToolhelp32Snapshot 开销
+        state.unchangedStreak = 0;
+        state.nextPollMs = nowMs + kAgentProbeSuppressedMs;
+        return;
+    }
+    if (changed) {
+        state.unchangedStreak = 0;
+        state.nextPollMs = nowMs + kAgentProbeActiveMs;
+        return;
+    }
+    if (state.unchangedStreak < 8u) {
+        ++state.unchangedStreak;
+    }
+    uint32_t intervalMs = kAgentProbeActiveMs;
+    if (state.unchangedStreak >= 4u) {
+        intervalMs = kAgentProbeSteadyMs;
+    } else if (state.unchangedStreak >= 2u) {
+        intervalMs = kAgentProbeWarmMs;
+    }
+    state.nextPollMs = nowMs + intervalMs;
+}
+
 uint32_t computeOsdPollIntervalMs(
     uint64_t nowMs,
     uint64_t lastChangeMs,

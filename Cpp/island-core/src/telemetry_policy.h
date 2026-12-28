@@ -111,6 +111,32 @@ struct DelayContext {
 [[nodiscard]] uint32_t computeModelDelayMs(
     const DelayContext& ctx) noexcept;
 
+// Agent 进程枚举（CreateToolhelp32Snapshot）门控与自适应退避常量（毫秒）
+inline constexpr uint32_t kAgentProbeActiveMs = 500;
+inline constexpr uint32_t kAgentProbeWarmMs = 1500;
+inline constexpr uint32_t kAgentProbeSteadyMs = 3000;
+inline constexpr uint32_t kAgentProbeSuppressedMs = 10000;
+
+struct AgentProbeState {
+    uint64_t nextPollMs = 0;
+    uintptr_t lastForegroundHwnd = 0;
+    uint32_t unchangedStreak = 0;
+    bool wasLocked = false;
+};
+
+[[nodiscard]] bool shouldPollActiveAgents(
+    const VisibilityState& visibility,
+    uint64_t nowMs,
+    uintptr_t foregroundHwnd,
+    AgentProbeState& state) noexcept;
+
+void recordActiveAgentProbeResult(
+    const VisibilityState& visibility,
+    uint64_t nowMs,
+    uintptr_t foregroundHwnd,
+    bool changed,
+    AgentProbeState& state) noexcept;
+
 [[nodiscard]] uint32_t computeOsdPollIntervalMs(
     uint64_t nowMs,
     uint64_t lastChangeMs,

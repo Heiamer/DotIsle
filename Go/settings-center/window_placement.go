@@ -9,6 +9,78 @@ type WorkArea struct {
 	Primary bool
 }
 
+// PhysicalMonitor holds a monitor's physical pixel bounds, work area, and effective DPI.
+type PhysicalMonitor struct {
+	Bounds  WorkArea
+	Work    WorkArea
+	DPI     uint32
+	Primary bool
+}
+
+func scaleDIPFloorHalfUp(v, num, den int) int {
+	if den <= 0 {
+		return v
+	}
+	n := 2*v*num + den
+	d := 2 * den
+	q := n / d
+	if n%d != 0 && ((n < 0) != (d < 0)) {
+		q--
+	}
+	return q
+}
+
+// ConvertPhysicalMonitorsToDIPWorkAreas converts physical multi-monitor work areas
+// into MyGo's unified non-overlapping DIP coordinate space:
+// each display's origin is scaled by the smallest DPI across all monitors, and offsets
+// within that display are scaled by the display's own effective DPI.
+func ConvertPhysicalMonitorsToDIPWorkAreas(monitors []PhysicalMonitor) []WorkArea {
+	if len(monitors) == 0 {
+		return nil
+	}
+	minDPI := 0
+	for _, m := range monitors {
+		dpi := int(m.DPI)
+		if dpi < 48 || dpi > 480 {
+			dpi = 96
+		}
+		if minDPI == 0 || dpi < minDPI {
+			minDPI = dpi
+		}
+	}
+	if minDPI <= 0 {
+		minDPI = 96
+	}
+	out := make([]WorkArea, 0, len(monitors))
+	for _, m := range monitors {
+		if !m.Work.valid() {
+			continue
+		}
+		dpi := int(m.DPI)
+		if dpi < 48 || dpi > 480 {
+			dpi = 96
+		}
+		originX, originY := m.Bounds.Left, m.Bounds.Top
+		if !m.Bounds.valid() {
+			originX, originY = m.Work.Left, m.Work.Top
+		}
+		dipOriginX := scaleDIPFloorHalfUp(originX, 96, minDPI)
+		dipOriginY := scaleDIPFloorHalfUp(originY, 96, minDPI)
+		left := dipOriginX + scaleDIPFloorHalfUp(m.Work.Left-originX, 96, dpi)
+		top := dipOriginY + scaleDIPFloorHalfUp(m.Work.Top-originY, 96, dpi)
+		right := dipOriginX + scaleDIPFloorHalfUp(m.Work.Right-originX, 96, dpi)
+		bottom := dipOriginY + scaleDIPFloorHalfUp(m.Work.Bottom-originY, 96, dpi)
+		out = append(out, WorkArea{
+			Left:    left,
+			Top:     top,
+			Right:   right,
+			Bottom:  bottom,
+			Primary: m.Primary,
+		})
+	}
+	return out
+}
+
 func (w WorkArea) valid() bool {
 	return w.Right > w.Left && w.Bottom > w.Top
 }

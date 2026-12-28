@@ -5716,7 +5716,38 @@ RECT computeWidgetSnapTarget(const WidgetWindow& self, RECT* outWork = nullptr) 
 }
 
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    static const UINT kTaskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     auto* self = reinterpret_cast<WidgetWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    auto scheduleFullWidgetRecovery = [&](bool invalidateWallpaper, bool recomputePlacement, bool keepBottomZOrder) {
+        if (invalidateWallpaper) {
+            g_wallpaperInvalidateSeq.fetch_add(1, std::memory_order_release);
+        }
+        auto recoverOne = [&](WidgetWindow* w) {
+            if (!w) return;
+            if (recomputePlacement) {
+                w->dpi = monitorDpiForPoint(w->x, w->y);
+                w->needsPlacement = true;
+            }
+            w->dirty = true;
+            if (keepBottomZOrder && w->hwnd && !w->dragging) {
+                SetWindowPos(w->hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        };
+        if (self && self->peers) {
+            for (auto* peer : *self->peers) {
+                recoverOne(peer);
+            }
+        } else if (self) {
+            recoverOne(self);
+        }
+        std::lock_guard wlk(g_wakeMutex);
+        if (g_wakeEvent) SetEvent(g_wakeEvent);
+    };
+    if (kTaskbarCreatedMsg != 0 && msg == kTaskbarCreatedMsg) {
+        scheduleFullWidgetRecovery(true, true, true);
+        return 0;
+    }
     switch (msg) {
     case WM_QUERYENDSESSION:
         return TRUE;
@@ -5909,30 +5940,23 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_wakeEvent) SetEvent(g_wakeEvent);
         }
         return 0;
+    case WM_POWERBROADCAST:
+        if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+            scheduleFullWidgetRecovery(true, true, true);
+        }
+        return TRUE;
+    case WM_WTSSESSION_CHANGE:
+        if (wp == WTS_SESSION_UNLOCK || wp == WTS_CONSOLE_CONNECT || wp == WTS_REMOTE_CONNECT) {
+            scheduleFullWidgetRecovery(true, true, true);
+        }
+        return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
         if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA || wp == SPI_SETDESKWALLPAPER) {
-            if (msg == WM_DISPLAYCHANGE || wp == SPI_SETDESKWALLPAPER) {
-                g_wallpaperInvalidateSeq.fetch_add(1, std::memory_order_release);
-            }
-            if (self && self->peers) {
-                for (auto* peer : *self->peers) {
-                    if (!peer) continue;
-                    if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA) {
-                        peer->dpi = monitorDpiForPoint(peer->x, peer->y);
-                        peer->needsPlacement = true;
-                    }
-                    peer->dirty = true;
-                }
-            } else if (self) {
-                if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA) {
-                    self->dpi = monitorDpiForPoint(self->x, self->y);
-                    self->needsPlacement = true;
-                }
-                self->dirty = true;
-            }
-            std::lock_guard wlk(g_wakeMutex);
-            if (g_wakeEvent) SetEvent(g_wakeEvent);
+            scheduleFullWidgetRecovery(
+                msg == WM_DISPLAYCHANGE || wp == SPI_SETDESKWALLPAPER,
+                msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA,
+                msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA);
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_WINDOWPOSCHANGING: {

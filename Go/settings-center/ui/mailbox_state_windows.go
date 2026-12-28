@@ -230,6 +230,31 @@ func (m *mailState) selectAccount(id string) {
 
 func (m *mailState) clearForm() { m.address, m.server, m.secret = "", "", "" }
 
+func (a *App) shouldPollMail() bool {
+	return shouldPollMail(a.mailUIVisible.Load(), a.mailOtpEnabled.Load(), a.mailNotifyMuted.Load())
+}
+
+func (a *App) wakeMailPollers() {
+	for _, entry := range a.mail.accounts {
+		if entry != nil && entry.refresh != nil {
+			select {
+			case entry.refresh <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (a *App) syncMailPollingState() {
+	uiVisible := (a.centerVisible || a.ShowCenter == nil) && (a.mailOpen || a.Page == PageMail60)
+	a.mailUIVisible.Store(uiVisible)
+	active := shouldPollMail(uiVisible, a.mailOtpEnabled.Load(), a.mailNotifyMuted.Load())
+	wasActive := a.mailPollActive.Swap(active)
+	if !wasActive && active {
+		a.wakeMailPollers()
+	}
+}
+
 func (a *App) closeMailDialog() {
 	a.mailOpen = false
 	m := &a.mail
@@ -237,6 +262,7 @@ func (a *App) closeMailDialog() {
 	m.clearForm()
 	m.managing, m.confirming, m.adding = false, false, false
 	m.status = ""
+	a.syncMailPollingState()
 }
 
 func (a *App) syncMailRuntime(connected bool) {
@@ -372,6 +398,14 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 			return interval, ctx.Err() == nil
 		}
 		for ctx.Err() == nil {
+			if !a.shouldPollMail() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-entry.refresh:
+					continue
+				}
+			}
 			interval, keepGoing := pollOnce()
 			if !keepGoing || ctx.Err() != nil {
 				return

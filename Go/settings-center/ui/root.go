@@ -57,6 +57,8 @@ const (
 type App struct {
 	mailOtpEnabled     atomic.Bool
 	mailNotifyMuted    atomic.Bool
+	mailUIVisible      atomic.Bool
+	mailPollActive     atomic.Bool
 	mail               mailState
 	mailOpen           bool
 	calendarForm       calendarFormState
@@ -583,6 +585,7 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 	a.Connected = connected
 	a.mailOtpEnabled.Store(connected && a.extensionEnabled(PageMail60) && a.settings()["VerificationCodeEnabled"] != false && a.settings()["PauseNotifications"] != true && a.State["sessionLocked"] != true)
 	a.syncMailRuntime(connected)
+	a.syncMailPollingState()
 	a.ConnErr = connErr
 	if connected && connErr == "" {
 		a.ConnTracker.RecordConnected(now)
@@ -655,8 +658,12 @@ func (a *App) islandMasterEnabled() bool {
 
 // Refresh only queues a frame for a visible visit, never for the tray host.
 func (a *App) Refresh() {
+	a.syncMailPollingState()
+	if a.ShowCenter != nil && !a.centerVisible {
+		return
+	}
 	a.requestRebuild()
-	if a.Win != nil && (a.centerVisible || a.ShowCenter == nil) {
+	if a.Win != nil {
 		a.Win.Invalidate()
 	}
 }

@@ -9,10 +9,12 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"dotisle/settings/prefs"
@@ -25,9 +27,11 @@ import (
 // makes irrelevant, and a 2560x1600 stored copy. The user-facing strings are the
 // Rust ones so the two UIs report the same failures.
 const (
-	wallpaperMaxBytes = 64 << 20
-	wallpaperMaxW     = 2560
-	wallpaperMaxH     = 1600
+	wallpaperMaxBytes        = 64 << 20
+	wallpaperMaxSourceDim    = 16384
+	wallpaperMaxSourcePixels = 64_000_000
+	wallpaperMaxW            = 2560
+	wallpaperMaxH            = 1600
 	// blurWorkW: the blur passes run on a smaller copy. The picture is frosted anyway,
 	// so the downsample is invisible while it keeps three separable passes off the
 	// main thread's critical path.
@@ -37,21 +41,30 @@ const (
 // wallpaperCache is background.rs Cache: the decoded and frosted picture of one slot.
 // The key holds the radius too, because changing it changes pixels; err keeps a failed
 // decode from retrying on every frame.
-var wallpaperCache = struct {
-	key  string
-	bmp  *ui.Bitmap
-	err  string
-	when time.Time
-}{}
+var (
+	wallpaperCacheMu sync.Mutex
+	wallpaperCache   = struct {
+		key        string
+		pendingKey string
+		generation uint64
+		bmp        *ui.Bitmap
+		err        string
+		when       time.Time
+	}{}
+)
 
 // clearWallpaperCache releases the decoded and blurred wallpaper bitmap when
 // the control center window is detached so background residence does not pin
 // multi-megabyte RGBA buffers.
 func clearWallpaperCache() {
+	wallpaperCacheMu.Lock()
+	wallpaperCache.generation++
 	wallpaperCache.key = ""
+	wallpaperCache.pendingKey = ""
 	wallpaperCache.bmp = nil
 	wallpaperCache.err = ""
 	wallpaperCache.when = time.Time{}
+	wallpaperCacheMu.Unlock()
 }
 
 // backgroundSlot is the active wallpaper (themes.rs background_slot: the Original
@@ -66,29 +79,84 @@ func (a *App) backgroundSlot() prefs.Background {
 // wallpaper returns the bitmap for the active slot plus the last decode error, both
 // cached per (path, blur, display size) pair. The error surfaces in the settings
 // panel status line exactly where background.rs shows Cache::error.
+// When a UI loop is active (a.Win != nil || a.onApplyAsync != nil), decoding and
+// Gaussian blur execute asynchronously off the UI main thread and trigger Refresh().
 func (a *App) wallpaper() (*ui.Bitmap, string) {
 	bg := a.backgroundSlot()
 	if !bg.Enabled || bg.Path == "" {
-		wallpaperCache.key, wallpaperCache.bmp, wallpaperCache.err = "", nil, ""
+		clearWallpaperCache()
 		return nil, ""
 	}
 	maxW, maxH := a.wallpaperPixelCap()
 	key := bg.Path + "|" + strconv.FormatFloat(bg.Blur, 'f', 2, 64) +
 		"|" + strconv.Itoa(maxW) + "x" + strconv.Itoa(maxH)
+
+	wallpaperCacheMu.Lock()
 	if wallpaperCache.key == key {
-		return wallpaperCache.bmp, wallpaperCache.err
+		bmp, errMsg := wallpaperCache.bmp, wallpaperCache.err
+		wallpaperCacheMu.Unlock()
+		return bmp, errMsg
 	}
-	bmp, err := loadWallpaper(bg.Path, bg.Blur, maxW, maxH)
-	msg := ""
-	if err != nil {
-		msg = err.Error()
+	// Headless synchronous fallback for unit tests without a UI/async dispatcher.
+	if a.Win == nil && a.onApplyAsync == nil {
+		wallpaperCacheMu.Unlock()
+		bmp, err := loadWallpaper(bg.Path, bg.Blur, maxW, maxH)
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		wallpaperCacheMu.Lock()
+		wallpaperCache.key, wallpaperCache.pendingKey, wallpaperCache.bmp, wallpaperCache.err = key, "", bmp, msg
+		wallpaperCache.when = time.Now()
+		wallpaperCacheMu.Unlock()
+		if bmp != nil {
+			trimDecodedImageMemory()
+		}
+		return bmp, msg
 	}
-	wallpaperCache.key, wallpaperCache.bmp, wallpaperCache.err = key, bmp, msg
-	wallpaperCache.when = time.Now()
-	if bmp != nil {
-		trimDecodedImageMemory()
+	if wallpaperCache.pendingKey == key {
+		bmp, errMsg := wallpaperCache.bmp, wallpaperCache.err
+		wallpaperCacheMu.Unlock()
+		return bmp, errMsg
 	}
-	return bmp, msg
+	wallpaperCache.generation++
+	gen := wallpaperCache.generation
+	wallpaperCache.pendingKey = key
+	prevBmp, prevErr := wallpaperCache.bmp, wallpaperCache.err
+	wallpaperCacheMu.Unlock()
+
+	path, blur := bg.Path, bg.Blur
+	a.startAsync(func() {
+		bmp, err := loadWallpaper(path, blur, maxW, maxH)
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		a.applyAsync(func() {
+			wallpaperCacheMu.Lock()
+			if wallpaperCache.generation != gen || wallpaperCache.pendingKey != key {
+				wallpaperCacheMu.Unlock()
+				return
+			}
+			wallpaperCache.key = key
+			wallpaperCache.pendingKey = ""
+			wallpaperCache.bmp = bmp
+			wallpaperCache.err = msg
+			wallpaperCache.when = time.Now()
+			wallpaperCacheMu.Unlock()
+			if bmp != nil {
+				trimDecodedImageMemory()
+			}
+		})
+	}, func(any) {
+		wallpaperCacheMu.Lock()
+		if wallpaperCache.generation == gen && wallpaperCache.pendingKey == key {
+			wallpaperCache.pendingKey = ""
+			wallpaperCache.err = "壁纸解码异常，请重新选择"
+		}
+		wallpaperCacheMu.Unlock()
+	})
+	return prevBmp, prevErr
 }
 
 // wallpaperPixelCap bounds the decoded picture to the physical pixels of the
@@ -205,6 +273,21 @@ func decodeWallpaper(path string, maxW, maxH int, cover bool) (*image.NRGBA, err
 		return nil, errors.New("无法打开图片")
 	}
 	defer file.Close()
+	// 先校验图片头尺寸与总像素上限，杜绝超高分辨率解压炸弹导致 OOM。
+	cfg, _, err := image.DecodeConfig(file)
+	if err != nil {
+		return nil, errors.New("图片损坏或格式不支持，请选择 PNG、JPEG 或 BMP")
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, errors.New("图片尺寸无效")
+	}
+	if cfg.Width > wallpaperMaxSourceDim || cfg.Height > wallpaperMaxSourceDim ||
+		int64(cfg.Width)*int64(cfg.Height) > wallpaperMaxSourcePixels {
+		return nil, errors.New("图片分辨率超过上限，请选择较小的图")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, errors.New("无法打开图片")
+	}
 	// The decoders for PNG, JPEG, GIF, BMP and WebP are registered by mygo's own
 	// DecodeBitmap imports, so plain image.Decode covers the same set as image::.
 	img, _, err := image.Decode(file)

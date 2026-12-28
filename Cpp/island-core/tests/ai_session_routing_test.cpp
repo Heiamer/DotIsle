@@ -303,10 +303,17 @@ void testToolActivitySemanticDescribeAndHttpHook() {
     cfg.claude = true;
     cfg.allowApproval = true;
     tracker.setConfig(cfg);
+#ifdef _WIN32
     CHECK(tracker.startHttpHookServer(0), "loopback HTTP hook server must start on ephemeral port");
     CHECK(tracker.httpHookPort() != 0, "ephemeral HTTP hook port must be non-zero");
     tracker.stopHttpHookServer();
     CHECK(tracker.httpHookPort() == 0, "HTTP hook port must reset to 0 after stop");
+#else
+    CHECK(!tracker.startHttpHookServer(0), "non-Windows stub HTTP hook server must report unavailable");
+    CHECK(tracker.httpHookPort() == 0, "non-Windows HTTP hook port must remain 0");
+    tracker.stopHttpHookServer();
+    CHECK(tracker.httpHookPort() == 0, "non-Windows HTTP hook port must stay 0 after stop");
+#endif
 }
 
 } // namespace

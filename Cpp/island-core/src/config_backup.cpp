@@ -15,6 +15,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -2893,6 +2894,9 @@ bool isSensitiveValueString(std::string_view value) {
     }
     return 0;
   };
+  // 有界局部缓存：对 1 MiB 等大文本中反复出现的键名避免重复分词与向量分配
+  std::unordered_map<std::string_view, int> identSensitivityCache;
+  constexpr std::size_t kMaxIdentSensitivityCacheEntries = 4096;
   for (std::size_t i = 0; i < value.size(); ++i) {
     if (value[i] != '=' && value[i] != ':') {
       continue;
@@ -2951,7 +2955,17 @@ bool isSensitiveValueString(std::string_view value) {
     }
     const std::string_view ident(value.data() + startIdent,
                                  endIdent - startIdent);
-    if (const int sensLevel = isSensitiveAssignIdent(ident); sensLevel > 0) {
+    int sensLevel = 0;
+    if (const auto cacheIt = identSensitivityCache.find(ident);
+        cacheIt != identSensitivityCache.end()) {
+      sensLevel = cacheIt->second;
+    } else {
+      sensLevel = isSensitiveAssignIdent(ident);
+      if (identSensitivityCache.size() < kMaxIdentSensitivityCacheEntries) {
+        identSensitivityCache.emplace(ident, sensLevel);
+      }
+    }
+    if (sensLevel > 0) {
       std::size_t vPos = assignEnd;
       while (vPos < value.size() &&
              (value[vPos] == ' ' || value[vPos] == '\t')) {

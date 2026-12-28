@@ -140,6 +140,9 @@ func (a *App) requestRebuild() {
 	if a == nil {
 		return
 	}
+	if a.ShowCenter != nil && !a.centerVisible {
+		return
+	}
 	if deckDragging || a.overview.dragging != "" || a.overview.pressed != "" {
 		return
 	}
