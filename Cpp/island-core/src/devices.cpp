@@ -1,4 +1,6 @@
 #include "devices.h"
+#include "usb_system_core.h"
+#include "utf8_util.h"
 #include <initguid.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -23,7 +25,7 @@ DeviceKind previewKind(View key) {
     return usb;
 }
 
-Activity deviceCard(DeviceKind kind,View label,bool connected) {
+Activity deviceCard(DeviceKind kind,View label,bool connected,View driveRoot) {
     Activity card;
     card.card = Card::notice;
     card.device = kind;
@@ -34,13 +36,23 @@ Activity deviceCard(DeviceKind kind,View label,bool connected) {
     card.detail = label.empty() ? L"设备状态" : label;
     card.value = connected ? L"已连接" : L"已断开";
     card.running = connected;
+    if (kind == volume && connected && !driveRoot.empty()) {
+        const auto binding = usb_system::buildUsbNoticeBinding(utf8::wideToUtf8(driveRoot));
+        if (binding.valid) {
+            card.id = utf8::utf8ToWide(binding.cardId);
+            card.buttons.push_back({utf8::utf8ToWide(binding.openAction), L"打开"});
+            if (binding.allowEject) {
+                card.buttons.push_back({utf8::utf8ToWide(binding.ejectAction), L"安全弹出"});
+            }
+        }
+    }
     return card;
 }
 
 void DeviceQueue::reconcile(Devices current,bool disconnect) {
     device_hotplug::reconcileSnapshots(baseline,std::move(current),disconnect,[&](const Text&,const DeviceEntry& item,bool connected) {
         if (alerts.size()>=8) alerts.pop_front();
-        alerts.push_back(deviceCard(item.kind,item.label,connected));
+        alerts.push_back(deviceCard(item.kind,item.label,connected,item.driveRoot));
     });
 }
 
@@ -235,7 +247,7 @@ static bool scanDevices(const ScanConfig& config, const std::atomic<bool>& cance
         if (cancelled.load(std::memory_order_acquire)) return false;
         wchar_t root[]{static_cast<wchar_t>(L'A'+index),L':',L'\\',0};
         if (GetDriveTypeW(root)==DRIVE_REMOVABLE) {
-            result.emplace(root,DeviceEntry{volume,removableVolumeLabel(root)});
+            result.emplace(root,DeviceEntry{volume,removableVolumeLabel(root),Text(root)});
         }
     }
     return true;

@@ -111,9 +111,19 @@ struct DelayContext {
 [[nodiscard]] uint32_t computeModelDelayMs(
     const DelayContext& ctx) noexcept;
 
+// 进程快照（CreateToolhelp32Snapshot）节流常量（毫秒）
+inline constexpr uint64_t kAgentSnapshotActiveIntervalMs = 5000;
+inline constexpr uint64_t kAgentSnapshotMinCooldownMs = 2000;
+
 [[nodiscard]] uint32_t computeOsdPollIntervalMs(
     uint64_t nowMs,
     uint64_t lastChangeMs,
     bool hasBaseline) noexcept;
+
+[[nodiscard]] bool shouldTakeAgentProcessSnapshot(
+    uint64_t nowMs,
+    uint64_t lastSnapshotMs,
+    bool foregroundChanged,
+    bool standby) noexcept;
 
 } // namespace island::telemetry

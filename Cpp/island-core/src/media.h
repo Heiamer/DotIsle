@@ -14,7 +14,6 @@ public:
     void cycleSession();
     uint64_t enqueue(Control control, const Playback& current, double seconds = 0);
     std::atomic<uint64_t> receipt{};
-    std::atomic<int> lockedSessionSlot{-1};
 private:
     struct Command {
         uint64_t id;
@@ -28,6 +27,7 @@ private:
     std::mutex mutex;
     std::condition_variable_any signal;
     std::deque<Command> commands;
+    bool pendingCycleSession = false;
     bool suspended = false;
     bool wakeRequested = false;
     std::jthread worker;

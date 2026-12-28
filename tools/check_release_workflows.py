@@ -596,6 +596,27 @@ def verify_workflow_ctest_coverage(
     return errors
 
 
+def validate_workflow_template_sync(repo_root: Path) -> list[str]:
+    """Verify `.github/workflows/*.yml` stay byte-synchronized with `tools/ci-templates/*.yml`."""
+    errors: list[str] = []
+    workflows_dir = repo_root / ".github" / "workflows"
+    templates_dir = repo_root / "tools" / "ci-templates"
+    if not templates_dir.is_dir():
+        return errors
+
+    for tpl_path in sorted(templates_dir.glob("*.yml")):
+        wf_path = workflows_dir / tpl_path.name
+        if not wf_path.is_file():
+            continue
+        wf_norm = wf_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        tpl_norm = tpl_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        if wf_norm != tpl_norm:
+            errors.append(
+                f"workflow/template drift: `.github/workflows/{tpl_path.name}` != `tools/ci-templates/{tpl_path.name}`"
+            )
+    return errors
+
+
 def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
     errors: list[str] = []
     workflows_dir = repo_root / ".github" / "workflows"
@@ -626,6 +647,7 @@ def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
         errors.extend(verify_workflow_script_references(wf_path.name, data, repo_root))
         errors.extend(verify_workflow_ctest_coverage(wf_path.name, data, cmake_info))
 
+    errors.extend(validate_workflow_template_sync(repo_root))
     return (len(errors) == 0), errors
 
 

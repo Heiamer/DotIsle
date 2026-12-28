@@ -5,8 +5,10 @@
 #include "system.h"
 #include "telemetry_policy.h"
 #include "handles.h"
+#include "utf8_util.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <functiondiscoverykeys_devpkey.h>
 #include <powerbase.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -379,5 +381,154 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
         }
         micInUse = readCapStoreInUse(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
     }
+}
+
+namespace {
+
+// Windows 未公开但长期稳定的 IPolicyConfig COM 接口，用于切换系统默认音频输出设备。
+struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) IPolicyConfig : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, void**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR, INT, void**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat(PCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat(PCWSTR, void*, void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProcessingPeriod(PCWSTR, INT, void*, void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetProcessingPeriod(PCWSTR, void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetShareMode(PCWSTR, void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetShareMode(PCWSTR, void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(PCWSTR wszDeviceId, ERole eRole) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetEndpointVisibility(PCWSTR, INT) = 0;
+};
+
+static constexpr CLSID kClsidPolicyConfigClient = {
+    0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9}
+};
+
+struct ScopedComInitAudio {
+    bool shouldUninit = false;
+    ScopedComInitAudio() {
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        shouldUninit = (hr == S_OK || hr == S_FALSE);
+    }
+    ~ScopedComInitAudio() {
+        if (shouldUninit) CoUninitialize();
+    }
+};
+
+std::string queryDefaultRenderEndpointId(IMMDeviceEnumerator* enumerator, ERole role) {
+    if (!enumerator) return {};
+    ComPtr<IMMDevice> dev;
+    if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, role, &dev)) || !dev) return {};
+    LPWSTR rawId = nullptr;
+    if (FAILED(dev->GetId(&rawId)) || !rawId) return {};
+    std::wstring wideId(rawId);
+    CoTaskMemFree(rawId);
+    return utf8::wideToUtf8(wideId);
+}
+
+std::vector<audio_output::AudioOutputDevice> listWin32AudioOutputDevices() {
+    ScopedComInitAudio com;
+    std::vector<audio_output::AudioOutputDevice> list;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) || !enumerator) {
+        return list;
+    }
+
+    const std::string defaultConsole = queryDefaultRenderEndpointId(enumerator.Get(), eConsole);
+    const std::string defaultMultimedia = queryDefaultRenderEndpointId(enumerator.Get(), eMultimedia);
+    const std::string defaultComms = queryDefaultRenderEndpointId(enumerator.Get(), eCommunications);
+
+    ComPtr<IMMDeviceCollection> collection;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection)) || !collection) {
+        return list;
+    }
+    UINT count = 0;
+    if (FAILED(collection->GetCount(&count))) return list;
+
+    list.reserve(count);
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> dev;
+        if (FAILED(collection->Item(i, &dev)) || !dev) continue;
+        LPWSTR rawId = nullptr;
+        if (FAILED(dev->GetId(&rawId)) || !rawId) continue;
+        std::wstring wideId(rawId);
+        CoTaskMemFree(rawId);
+
+        audio_output::AudioOutputDevice item{};
+        item.id = utf8::wideToUtf8(wideId);
+        item.active = true;
+        item.isDefaultConsole = (!defaultConsole.empty() && item.id == defaultConsole);
+        item.isDefaultMultimedia = (!defaultMultimedia.empty() && item.id == defaultMultimedia);
+        item.isDefaultCommunications = (!defaultComms.empty() && item.id == defaultComms);
+
+        ComPtr<IPropertyStore> store;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &store)) && store) {
+            PROPVARIANT pv{};
+            PropVariantInit(&pv);
+            if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+                item.name = utf8::wideToUtf8(pv.pwszVal);
+            }
+            PropVariantClear(&pv);
+        }
+        if (item.name.empty()) item.name = item.id;
+        list.push_back(std::move(item));
+    }
+    return list;
+}
+
+std::optional<std::string> queryWin32CurrentDefaultOutputId() {
+    ScopedComInitAudio com;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) || !enumerator) {
+        return std::nullopt;
+    }
+    std::string id = queryDefaultRenderEndpointId(enumerator.Get(), eConsole);
+    if (id.empty()) return std::nullopt;
+    return id;
+}
+
+audio_output::AudioSwitchResult setWin32DefaultAudioOutput(const std::string& deviceId) {
+    ScopedComInitAudio com;
+    audio_output::AudioSwitchResult res{};
+    res.deviceId = deviceId;
+
+    ComPtr<IPolicyConfig> policy;
+    HRESULT hr = CoCreateInstance(kClsidPolicyConfigClient, nullptr, CLSCTX_ALL, __uuidof(IPolicyConfig), reinterpret_cast<void**>(policy.GetAddressOf()));
+    if (FAILED(hr) || !policy) {
+        res.ok = false;
+        res.hresult = static_cast<uint32_t>(hr);
+        res.errorCode = "POLICY_CONFIG_UNAVAILABLE";
+        res.messageZh = "无法初始化系统音频策略配置接口（IPolicyConfig）";
+        res.messageEn = "Failed to initialize IPolicyConfig COM interface";
+        return res;
+    }
+
+    const std::wstring wideId = utf8::utf8ToWide(deviceId);
+    HRESULT hrConsole = policy->SetDefaultEndpoint(wideId.c_str(), eConsole);
+    HRESULT hrMultimedia = policy->SetDefaultEndpoint(wideId.c_str(), eMultimedia);
+    HRESULT hrComms = policy->SetDefaultEndpoint(wideId.c_str(), eCommunications);
+    if (FAILED(hrConsole) && FAILED(hrMultimedia)) {
+        res.ok = false;
+        res.hresult = static_cast<uint32_t>(FAILED(hrConsole) ? hrConsole : hrMultimedia);
+        res.errorCode = "SET_DEFAULT_ENDPOINT_FAILED";
+        res.messageZh = "设置系统默认音频输出设备失败";
+        res.messageEn = "IPolicyConfig::SetDefaultEndpoint failed";
+        return res;
+    }
+    (void)hrComms;
+    res.ok = true;
+    res.hresult = 0;
+    return res;
+}
+
+} // namespace
+
+audio_output::AudioOutputDispatcher makeWin32AudioOutputDispatcher() {
+    audio_output::AudioOutputBackendAdapter adapter{};
+    adapter.listDevices = &listWin32AudioOutputDevices;
+    adapter.setDefaultDevice = &setWin32DefaultAudioOutput;
+    adapter.queryCurrentDefaultId = &queryWin32CurrentDefaultOutputId;
+    return audio_output::AudioOutputDispatcher(std::move(adapter));
 }
 }

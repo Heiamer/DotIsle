@@ -1747,7 +1747,12 @@ struct Host {
                     frame.pressed = Control::none;
                     ReleaseCapture();
                     if (!dragPath.empty()) {
-                        FileShelf::startOleDrag({dragPath});
+                        DWORD dropEffect = DROPEFFECT_NONE;
+                        FileShelf::startOleDrag({dragPath}, &dropEffect);
+                        if (dropEffect != DROPEFFECT_NONE) {
+                            settings.send(L"shelfDragCompleted", dragPath, static_cast<double>(dropEffect));
+                            SetEvent(settings.wake.value);
+                        }
                     }
                     dirty = true;
                     return;
@@ -2173,10 +2178,18 @@ struct Host {
                     FileShelf::startOleDrag(*paths, &dropEffect);
                     if (dropEffect != DROPEFFECT_NONE) {
                         for (const auto& dragged : *paths) {
-                            host->settings.send(L"shelfDragCompleted", dragged);
+                            host->settings.send(L"shelfDragCompleted", dragged, static_cast<double>(dropEffect));
                         }
                         SetEvent(host->settings.wake.value);
                     }
+                }
+                return 0;
+            }
+            case Settings::clipboardDragStart: {
+                auto paths = host->settings.pendingClipboardDrag.exchange(nullptr);
+                if (paths && !paths->empty()) {
+                    DWORD dropEffect = DROPEFFECT_NONE;
+                    FileShelf::startOleDrag(*paths, &dropEffect, DROPEFFECT_COPY);
                 }
                 return 0;
             }
@@ -2854,6 +2867,13 @@ struct Host {
                 const bool detectedChanged = (settings.fullscreen.exchange(full) != full);
                 const bool suppressedChanged = (settings.fullscreenSuppressed.exchange(suppressed) != suppressed);
                 HWND fgHwnd = GetForegroundWindow();
+                if (fgHwnd && fgHwnd != window) {
+                    DWORD fgPid = 0;
+                    GetWindowThreadProcessId(fgHwnd, &fgPid);
+                    if (fgPid != 0 && fgPid != GetCurrentProcessId()) {
+                        settings.lastExternalForegroundHwnd.store(reinterpret_cast<uint64_t>(fgHwnd), std::memory_order_relaxed);
+                    }
+                }
                 HWND watchTrigger = reinterpret_cast<HWND>(fsResult.triggerWindow);
                 if (!watchTrigger || watchTrigger == fgHwnd) {
                     if (HWND secTrigger = secondaryIslands.activeTriggerWindow(fgHwnd)) {

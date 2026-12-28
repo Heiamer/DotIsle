@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #define AppVersion "6.0.0"
 #endif
 #ifndef AppId
@@ -24,6 +24,7 @@ WizardStyle=modern
 DisableWelcomePage=no
 DisableDirPage=no
 DisableProgramGroupPage=yes
+ShowLanguageDialog=auto
 UninstallDisplayIcon={app}\LyricIsland.exe
 UninstallDisplayName=点屿 DotIsle
 SetupIconFile=..\Assets\LyricIsland-v3.ico
@@ -39,17 +40,36 @@ SetupLogging=yes
 
 [Languages]
 Name: chinese; MessagesFile: "ChineseSimplified.isl"
+Name: english; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+chinese.DesktopIconTask=创建桌面快捷方式
+english.DesktopIconTask=Create a desktop shortcut
+chinese.AutoStartTask=登录 Windows 时自动启动点屿
+english.AutoStartTask=Start DotIsle automatically when signing in to Windows
+chinese.LaunchAfterInstall=启动点屿
+english.LaunchAfterInstall=Launch DotIsle
+chinese.StartMenuAppName=点屿
+english.StartMenuAppName=DotIsle
+chinese.StartMenuUninstallName=卸载点屿
+english.StartMenuUninstallName=Uninstall DotIsle
+chinese.UninstallPurgePrompt=是否同时彻底清除点屿的所有个人数据、配置、缓存、日志与旧版残留目录？%n%n• 选择“否”（默认推荐）：仅移除程序文件，保留用户配置与数据以便日后重装恢复。%n• 选择“是”：彻底卸载，不留任何配置、数据与注册表残留。
+english.UninstallPurgePrompt=Do you also want to permanently remove all DotIsle personal data, settings, cache, logs, and legacy directories?%n%n• Choose "No" (recommended): Remove program files only and keep your settings and data for future reinstalls.%n• Choose "Yes": Completely remove all settings, user data, and registry entries.
 
 [Tasks]
-Name: desktopicon; Description: "创建桌面快捷方式"; Flags: unchecked
+Name: desktopicon; Description: "{cm:DesktopIconTask}"; Flags: unchecked
+Name: autostart; Description: "{cm:AutoStartTask}"; Flags: unchecked
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DotIsle"; ValueData: """{app}\LyricIsland.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Portable.json,Installed.json,Data\*,Logs\*,unins000.*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\点屿"; Filename: "{app}\LyricIsland.exe"
-Name: "{group}\卸载点屿"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\点屿"; Filename: "{app}\LyricIsland.exe"; Tasks: desktopicon
+Name: "{group}\{cm:StartMenuAppName}"; Filename: "{app}\LyricIsland.exe"
+Name: "{group}\{cm:StartMenuUninstallName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{cm:StartMenuAppName}"; Filename: "{app}\LyricIsland.exe"; Tasks: desktopicon
 
 [InstallDelete]
 ; 清理旧版残留二进制，避免跨架构升级冲突（保留用户 Data 数据目录）
@@ -61,7 +81,7 @@ Type: files; Name: "{app}\e_sqlite3.dll"
 Type: files; Name: "{app}\island_poc.exe"
 
 [Run]
-Filename: "{app}\LyricIsland.exe"; Description: "启动点屿"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\LyricIsland.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: files; Name: "{app}\Installed.json"
@@ -73,6 +93,23 @@ Type: filesandordirs; Name: "{app}\Modules"
 [Code]
 var
   ShouldPurgeUserData: Boolean;
+
+function HasPurgeDataSwitch(): Boolean;
+var
+  I: Integer;
+  Arg: String;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    Arg := ParamStr(I);
+    if (CompareText(Arg, '/PURGEDATA') = 0) or (CompareText(Arg, '--purge-data') = 0) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
 
 procedure KillDotIsleProcesses();
 var
@@ -148,19 +185,25 @@ begin
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  ExplicitPurge: Boolean;
 begin
-  ShouldPurgeUserData := True;
+  // 静默卸载默认保留用户数据目录，仅在显式携带 /PURGEDATA 或交互式用户确认时删除
+  ShouldPurgeUserData := False;
+  ExplicitPurge := HasPurgeDataSwitch();
   // 卸载启动即终止全部相关进程，确保所有文件与数据目录均可干净删除
   KillDotIsleProcesses();
-  if not UninstallSilent then
+  if ExplicitPurge then
+  begin
+    ShouldPurgeUserData := True;
+  end
+  else if not UninstallSilent then
   begin
     ShouldPurgeUserData :=
       MsgBox(
-        '是否同时彻底清除点屿的所有个人数据、配置、缓存、日志与旧版残留目录？' + #13#10 + #13#10 +
-        '• 选择“是”（推荐）：彻底卸载，不留任何配置、数据与注册表残留。' + #13#10 +
-        '• 选择“否”：仅移除程序文件，保留用户配置以便日后重装恢复。',
+        CustomMessage('UninstallPurgePrompt'),
         mbConfirmation,
-        MB_YESNO or MB_DEFBUTTON1
+        MB_YESNO or MB_DEFBUTTON2
       ) = IDYES;
   end;
   Result := True;
