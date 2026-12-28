@@ -5,6 +5,7 @@
 
 #include "updater_core.h"
 
+#include <array>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -477,6 +478,38 @@ void testPersistedSkippedVersionThreeStatesAndCorruptionProtection() {
     std::filesystem::remove_all(root, ec);
 }
 
+void testExitCodeForApplyOutcomeAllStages() {
+    ApplyOutcome okOut;
+    okOut.ok = true;
+    okOut.failureStage = ApplyFailureStage::None;
+    CHECK(exitCodeForApplyOutcome(okOut) == 0, "successful apply outcome must return exit code 0");
+
+    // 即使 failureStage 为 None，只要 ok==false 也必须返回非零退出码（兜底 1）
+    ApplyOutcome unknownFail;
+    unknownFail.ok = false;
+    unknownFail.failureStage = ApplyFailureStage::None;
+    CHECK(exitCodeForApplyOutcome(unknownFail) != 0, "failed outcome with None stage must still return non-zero");
+
+    const std::array<ApplyFailureStage, 10> failureStages = {
+        ApplyFailureStage::InvalidShaFormat,
+        ApplyFailureStage::PackageShaMismatch,
+        ApplyFailureStage::UnsafeStagePath,
+        ApplyFailureStage::UnsafeBackupPath,
+        ApplyFailureStage::ExtractFailed,
+        ApplyFailureStage::PayloadValidationFailed,
+        ApplyFailureStage::StopProcessesFailed,
+        ApplyFailureStage::InstallFailed,
+        ApplyFailureStage::LaunchNewFailed,
+        ApplyFailureStage::Exception,
+    };
+    for (const auto stage : failureStages) {
+        ApplyOutcome failOut;
+        failOut.ok = false;
+        failOut.failureStage = stage;
+        CHECK(exitCodeForApplyOutcome(failOut) > 0, "every failure stage must map to a positive non-zero exit code");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -484,6 +517,7 @@ int main() {
     testPreflightOrderingBeforeStopAndRecoveryOnParentExit();
     testPartialInstallFailureRollbackAndAutoRecovery();
     testPersistedSkippedVersionThreeStatesAndCorruptionProtection();
+    testExitCodeForApplyOutcomeAllStages();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "updater_core_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);

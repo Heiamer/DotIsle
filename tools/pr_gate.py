@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -63,20 +64,33 @@ PR_GATE_WORKFLOW_FILES = {
     ".github/workflows/pr-gate.yml",
     "tools/ci-templates/pr-gate.yml",
 }
-PR_GATE_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+WORKFLOW_SCAN_PREFIXES = (
+    ".github/workflows/",
+    "tools/ci-templates/",
+)
+WORKFLOW_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
-        "PR 门禁工作流禁止设置 continue-on-error: true",
+        "CI/发布/PR 门禁工作流禁止设置 continue-on-error: true",
         re.compile(r"continue-on-error\s*:\s*(?:true\b|\$\{\{[^}\n]*\btrue\b[^}\n]*\}\})", re.IGNORECASE),
     ),
     (
-        "PR 门禁工作流禁止使用 if: false 禁用校验",
+        "CI/发布/PR 门禁工作流禁止使用 if: false 禁用校验",
         re.compile(r"^\s*if\s*:\s*(?:false\b|\$\{\{[^}\n]*\bfalse\b[^}\n]*\}\})", re.IGNORECASE),
     ),
     (
-        "PR 门禁工作流禁止通过 || true 或强制 exit 0 掩盖失败",
-        re.compile(r"\|\|\s*true\b|(?:^|;)\s*exit\s+0\b", re.IGNORECASE),
+        "CI/发布/PR 门禁工作流禁止通过 || true 或强制 exit 0 掩盖失败",
+        re.compile(r"\|\|\s*true\b|(?:^|[;&|])\s*exit\s+0\b", re.IGNORECASE),
+    ),
+    (
+        "CI/发布/PR 门禁工作流禁止在 PowerShell 中直接覆写 $LASTEXITCODE 掩盖失败",
+        re.compile(
+            r"\$(?:(?:global|script|local|private)\s*:\s*)?LASTEXITCODE\s*=|\b(?:Set-Variable|sv)\b[^\n]*\bLASTEXITCODE\b",
+            re.IGNORECASE,
+        ),
     ),
 ]
+# 兼容外部单测与旧引用别名
+PR_GATE_BYPASS_PATTERNS = WORKFLOW_BYPASS_PATTERNS
 
 CODE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".go", ".py"}
 DOC_EXTENSIONS = {".md", ".txt"}
@@ -179,14 +193,12 @@ E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
         re.compile(r"Stop-Process\b[^\n]*-Force\b|signal\.SIGKILL\b", re.IGNORECASE),
     ),
     (
-        "E2E/验证脚本中无条件静默吞掉异常（except ...: pass/continue/...）",
-        re.compile(r"except(?:\s+[^:\n]+)?\s*:\s*(?:(?:pass|continue)\b|\.\.\.(?=\s*(?:#|$)))"),
-    ),
-    (
         "E2E/验证脚本中静默跳过校验（skipped / pytest.skip / skipTest / @unittest.skip）",
         re.compile(r"""["']skipped["']\s*:|\bpytest\.skip\s*\(|\bskipTest\s*\(|@unittest\.skip\b"""),
     ),
 ]
+
+SILENT_EXCEPT_LABEL = "E2E/验证脚本中无条件静默吞掉异常（except ...: pass/continue/...）"
 
 # 禁止功能关键词（红线功能）
 FORBIDDEN_FEATURE_RULES: list[tuple[str, re.Pattern[str]]] = [
@@ -276,6 +288,170 @@ def is_protected_governance_file(path: str) -> bool:
     if norm in PROTECTED_GOVERNANCE_EXACT_FILES:
         return True
     return any(norm.startswith(prefix) for prefix in PROTECTED_GOVERNANCE_PREFIXES)
+
+
+def is_workflow_file(path: str) -> bool:
+    norm = normalize_path(path)
+    suffix = Path(norm).suffix.lower()
+    if suffix not in {".yml", ".yaml"}:
+        return False
+    return any(norm.startswith(prefix) for prefix in WORKFLOW_SCAN_PREFIXES)
+
+
+def _strip_py_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and (in_single or in_double):
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            return line[:idx]
+    return line
+
+
+def _is_silent_stmt_text(stmt: str) -> bool:
+    parts = [p.strip() for p in _strip_py_comment(stmt).split(";") if p.strip()]
+    return bool(parts) and all(p in {"pass", "continue", "..."} for p in parts)
+
+
+def _is_silent_except_ast_body(body: list[ast.stmt]) -> bool:
+    if not body:
+        return False
+    for node in body:
+        if isinstance(node, (ast.Pass, ast.Continue)):
+            continue
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and node.value.value is Ellipsis:
+            continue
+        return False
+    return True
+
+
+def _find_silent_except_handlers_via_ast(
+    source_text: str,
+    added_line_nos: set[int],
+) -> list[tuple[int, str]] | None:
+    try:
+        tree = ast.parse(source_text)
+    except SyntaxError:
+        return None
+    source_lines = source_text.splitlines()
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ExceptHandler):
+            continue
+        if not _is_silent_except_ast_body(node.body):
+            continue
+        start_line = node.lineno
+        end_line = node.end_lineno or start_line
+        if any(ln in added_line_nos for ln in range(start_line, end_line + 1)):
+            snippet = source_lines[start_line - 1].strip() if 1 <= start_line <= len(source_lines) else "except:"
+            hits.append((start_line, snippet))
+    hits.sort(key=lambda item: item[0])
+    return hits
+
+
+def _find_silent_except_handlers_from_added_lines(
+    lines: list[tuple[int, str]],
+) -> list[tuple[int, str]]:
+    """多行状态机：在仅提供 unified diff 新增行时精确识别单行与多行静默吞异常。"""
+    hits: list[tuple[int, str]] = []
+    ordered = sorted(lines, key=lambda item: item[0])
+
+    # 状态 1: 正在拼接跨行的 except (...) 头部
+    header_start_line: int | None = None
+    header_indent = 0
+    header_snippet = ""
+    header_last_line = -1
+
+    # 状态 2: 已进入 except ...: 块体，收集缩进更深的语句
+    pending_line: int | None = None
+    pending_indent = 0
+    pending_snippet = ""
+    pending_last_line = -1
+    pending_body: list[str] = []
+
+    def flush_pending() -> None:
+        nonlocal pending_line, pending_indent, pending_snippet, pending_last_line, pending_body
+        if pending_line is not None and pending_body and all(_is_silent_stmt_text(s) for s in pending_body):
+            hits.append((pending_line, pending_snippet))
+        pending_line = None
+        pending_indent = 0
+        pending_snippet = ""
+        pending_last_line = -1
+        pending_body = []
+
+    for line_no, raw_text in ordered:
+        expanded = raw_text.expandtabs(4)
+        code = _strip_py_comment(expanded)
+        stripped = code.strip()
+        indent = len(expanded) - len(expanded.lstrip(" "))
+
+        if header_start_line is not None:
+            if line_no > header_last_line + 1:
+                header_start_line = None
+            else:
+                header_last_line = line_no
+                if ":" in stripped:
+                    _, after_colon = stripped.rsplit(":", 1)
+                    after_clean = after_colon.strip()
+                    if after_clean:
+                        if _is_silent_stmt_text(after_clean):
+                            hits.append((header_start_line, header_snippet))
+                    else:
+                        pending_line = header_start_line
+                        pending_indent = header_indent
+                        pending_snippet = header_snippet
+                        pending_last_line = line_no
+                        pending_body = []
+                    header_start_line = None
+                continue
+
+        if pending_line is not None:
+            if line_no > pending_last_line + 1:
+                flush_pending()
+            elif not stripped:
+                pending_last_line = line_no
+                continue
+            elif indent > pending_indent:
+                pending_body.append(stripped)
+                pending_last_line = line_no
+                continue
+            else:
+                flush_pending()
+
+        if not stripped:
+            continue
+
+        if re.match(r"^except(?:\s*\*|\s+|:|$)", stripped):
+            if ":" in stripped:
+                _, after_colon = stripped.split(":", 1)
+                after_clean = after_colon.strip()
+                if after_clean:
+                    if _is_silent_stmt_text(after_clean):
+                        hits.append((line_no, raw_text.strip()))
+                else:
+                    pending_line = line_no
+                    pending_indent = indent
+                    pending_snippet = raw_text.strip()
+                    pending_last_line = line_no
+                    pending_body = []
+            else:
+                header_start_line = line_no
+                header_indent = indent
+                header_snippet = raw_text.strip()
+                header_last_line = line_no
+
+    flush_pending()
+    return hits
 
 
 def is_e2e_or_verification_script(file_path: str) -> bool:
@@ -479,7 +655,10 @@ def check_diff_consistency(pr_body: str, changed_files: list[str]) -> CheckResul
     return CheckResult("Diff 与 PR 描述一致性", not errors, errors)
 
 
-def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> CheckResult:
+def check_fake_degradation(
+    added_by_file: dict[str, list[tuple[int, str]]],
+    repo_root: Path | None = None,
+) -> CheckResult:
     errors: list[str] = []
     for file_path, lines in sorted(added_by_file.items()):
         if file_path in GATE_RULE_SELF_FILES:
@@ -496,6 +675,19 @@ def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> C
                 for label, pattern in E2E_LAZINESS_RULES:
                     if pattern.search(text):
                         errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+        if is_e2e_file and lines:
+            added_line_nos = {line_no for line_no, _ in lines}
+            silent_hits: list[tuple[int, str]] | None = None
+            if repo_root is not None:
+                disk_file = repo_root / file_path
+                if disk_file.is_file():
+                    source_text = disk_file.read_text(encoding="utf-8", errors="replace")
+                    silent_hits = _find_silent_except_handlers_via_ast(source_text, added_line_nos)
+            if silent_hits is None:
+                silent_hits = _find_silent_except_handlers_from_added_lines(lines)
+            for hit_line, snippet in silent_hits:
+                errors.append(f"{file_path}:{hit_line} 命中{SILENT_EXCEPT_LABEL}: {snippet[:100]}")
 
     return CheckResult("零偷懒与伪降级静态扫描", not errors, errors)
 
@@ -526,11 +718,15 @@ def check_redlines_and_forbidden(
                 f"受保护工作流/门禁红线文件 `{f}` 被修改，但未在『变更文件与模块』中精确声明完整路径（禁止静默修改）"
             )
 
-    for wf_path in sorted(PR_GATE_WORKFLOW_FILES):
+    for wf_path in sorted(added_by_file.keys()):
+        if not is_workflow_file(wf_path):
+            continue
         for line_no, text in added_by_file.get(wf_path, []):
-            for label, pattern in PR_GATE_BYPASS_PATTERNS:
+            for label, pattern in WORKFLOW_BYPASS_PATTERNS:
                 if pattern.search(text):
                     errors.append(f"{wf_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+    for wf_path in sorted(PR_GATE_WORKFLOW_FILES):
         if repo_root is not None and wf_path in actual_files:
             disk_wf = repo_root / wf_path
             if disk_wf.is_file():
@@ -607,7 +803,7 @@ def evaluate_pr_gate(
     checks = [
         check_chinese_title_and_report(pr_title, pr_body),
         check_diff_consistency(pr_body, changed_files),
-        check_fake_degradation(added_by_file),
+        check_fake_degradation(added_by_file, repo_root=repo_root),
         check_redlines_and_forbidden(pr_title, pr_body, changed_files, added_by_file, repo_root),
     ]
     return GateReport(

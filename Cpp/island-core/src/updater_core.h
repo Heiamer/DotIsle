@@ -294,6 +294,12 @@ struct ApplyOutcome {
     int uiHoldMs = 1400;
 };
 
+[[nodiscard]] constexpr int exitCodeForApplyOutcome(const ApplyOutcome& outcome) noexcept {
+    if (outcome.ok) return 0;
+    const int stageCode = static_cast<int>(outcome.failureStage);
+    return stageCode > 0 ? stageCode : 1;
+}
+
 inline ApplyOutcome executeUpdaterApply(const ApplyConfig& cfg, const ApplyCallbacks& cb) {
     ApplyOutcome outcome;
     bool stageDirty = false;
@@ -974,6 +980,69 @@ inline bool savePersistedUpdaterState(const std::filesystem::path& dataDir,
         return false;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// 4. 自动更新 6 小时周期调度器与可用更新主动提醒状态判定
+// ---------------------------------------------------------------------------
+
+inline constexpr uint64_t kAutoUpdateCheckIntervalMs = 6ULL * 60ULL * 60ULL * 1000ULL; // 6 小时
+
+class AutoUpdateScheduler {
+public:
+    explicit AutoUpdateScheduler(uint64_t intervalMs = kAutoUpdateCheckIntervalMs) noexcept
+        : intervalMs_(intervalMs == 0 ? kAutoUpdateCheckIntervalMs : intervalMs) {}
+
+    /// 依据单调时钟判断当前是否应当触发自动更新检查：
+    /// - 关闭自动检查或更新器正忙时永不触发；
+    /// - 首次检查立即可触发；
+    /// - 之后严格等待 >= intervalMs（默认 6 小时），避免重复高频请求。
+    bool shouldTrigger(uint64_t nowMonoMs, bool enabled, bool busy) const noexcept {
+        if (!enabled || busy) return false;
+        if (!hasChecked_) return true;
+        if (nowMonoMs < lastCheckMonoMs_) return false;
+        return (nowMonoMs - lastCheckMonoMs_) >= intervalMs_;
+    }
+
+    void markChecked(uint64_t nowMonoMs) noexcept {
+        hasChecked_ = true;
+        lastCheckMonoMs_ = nowMonoMs;
+    }
+
+    void reset() noexcept {
+        hasChecked_ = false;
+        lastCheckMonoMs_ = 0;
+    }
+
+    bool hasChecked() const noexcept { return hasChecked_; }
+    uint64_t lastCheckMonoMs() const noexcept { return lastCheckMonoMs_; }
+    uint64_t intervalMs() const noexcept { return intervalMs_; }
+    uint64_t nextCheckMonoMs() const noexcept {
+        return hasChecked_ ? (lastCheckMonoMs_ + intervalMs_) : 0ULL;
+    }
+
+private:
+    uint64_t intervalMs_ = kAutoUpdateCheckIntervalMs;
+    bool hasChecked_ = false;
+    uint64_t lastCheckMonoMs_ = 0;
+};
+
+struct UpdateReminderState {
+    bool updateAvailable = false; // 检测到新版本（available 或 ready）
+    bool reminderActive = false;  // 可用且未被用户跳过，应向状态快照暴露主动提醒
+    bool transferring = false;    // 正在下载或校验中（用于下载流光）
+};
+
+inline UpdateReminderState computeUpdateReminderState(
+    std::wstring_view phase,
+    std::wstring_view version,
+    std::wstring_view skippedVersion) noexcept {
+    UpdateReminderState s;
+    s.transferring = (phase == L"downloading" || phase == L"verifying");
+    s.updateAvailable = (phase == L"available" || phase == L"ready");
+    const bool isSkipped = !skippedVersion.empty() && !version.empty() && (version == skippedVersion);
+    s.reminderActive = s.updateAvailable && !isSkipped;
+    return s;
 }
 
 } // namespace island::updater_core

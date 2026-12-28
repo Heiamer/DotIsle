@@ -9,7 +9,16 @@ static Text dayKey(sys_days day) {
 
 void Statistics::load(const Path& directory,View today) {
     date = today;
-    if (directory.empty()) return;
+    error.clear();
+    screen = Object{};
+    focus = Object{};
+    screenDirty = false;
+    focusDirty = false;
+    if (directory.empty()) {
+        screenFile.clear();
+        focusFile.clear();
+        return;
+    }
     auto read = [&](Path& file,Object& data,bool isScreen) {
         try {
             if (!std::filesystem::exists(file)) return;

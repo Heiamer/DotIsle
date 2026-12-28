@@ -857,6 +857,18 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
                 )
                 self.assertIn("binary: set", proc.stdout, proc.stdout)
 
+    def test_check_release_workflows_detects_template_drift(self) -> None:
+        self.assertEqual(gate.validate_workflow_template_sync(REPO_ROOT), [])
+        with tempfile.TemporaryDirectory(prefix="wf-tpl-drift-") as tmp:
+            fake = Path(tmp)
+            (fake / ".github" / "workflows").mkdir(parents=True)
+            (fake / "tools" / "ci-templates").mkdir(parents=True)
+            (fake / ".github" / "workflows" / "ci.yml").write_text("name: A\n", encoding="utf-8")
+            (fake / "tools" / "ci-templates" / "ci.yml").write_text("name: B\n", encoding="utf-8")
+            errs = gate.validate_workflow_template_sync(fake)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("workflow/template drift", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

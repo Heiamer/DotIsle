@@ -396,4 +396,56 @@ inline bool matchesSearchQuery(const SearchableEntry& entry, const SearchQuery& 
     return false;
 }
 
+struct AutoPastePlan {
+    bool canPaste = false;
+    bool copiedOnly = false;
+    std::string errorCode;
+    std::string messageZh;
+};
+
+// 纯 C++23 焦点恢复并自动粘贴决策器：绝不伪造成功；无有效外部目标窗口时仅报告已回写剪贴板。
+inline AutoPastePlan planAutoPaste(bool entryFound,
+                                   bool copySucceeded,
+                                   uint64_t targetHwnd,
+                                   uint64_t selfHwnd,
+                                   bool targetValid) {
+    AutoPastePlan plan{};
+    if (!entryFound) {
+        plan.errorCode = "ENTRY_NOT_FOUND";
+        plan.messageZh = "未找到对应的剪贴板历史条目";
+        return plan;
+    }
+    if (!copySucceeded) {
+        plan.errorCode = "COPY_FAILED";
+        plan.messageZh = "回写系统剪贴板失败";
+        return plan;
+    }
+    if (targetHwnd == 0u || targetHwnd == selfHwnd || !targetValid) {
+        plan.copiedOnly = true;
+        plan.errorCode = "NO_TARGET_WINDOW";
+        plan.messageZh = "已回写剪贴板，但未找到可恢复焦点的外部目标窗口";
+        return plan;
+    }
+    plan.canPaste = true;
+    plan.messageZh = "已准备恢复目标窗口焦点并粘贴";
+    return plan;
+}
+
+// 解析剪贴板条目可直接作为 CF_HDROP 拖出的本地文件路径（图片条目使用缓存文件，文件条目使用已校验文件列表）。
+inline std::vector<std::string> resolveDraggablePaths(
+    ClipboardKind kind,
+    std::string_view resolvedImagePath,
+    const std::vector<std::string>& existingFilePaths) {
+    std::vector<std::string> out;
+    if (kind == ClipboardKind::Image) {
+        std::string_view trimmed = trimAscii(resolvedImagePath);
+        if (!trimmed.empty()) out.emplace_back(trimmed);
+        return out;
+    }
+    if (kind == ClipboardKind::Files) {
+        return sanitizeFileList(existingFilePaths);
+    }
+    return out;
+}
+
 } // namespace island::clipboard_core

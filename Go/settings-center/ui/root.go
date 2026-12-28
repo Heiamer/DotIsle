@@ -16,6 +16,7 @@ import (
 	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"dotisle/settings/localapi"
+	"dotisle/settings/mailbox"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -57,6 +58,7 @@ const (
 type App struct {
 	mailOtpEnabled     atomic.Bool
 	mailNotifyMuted    atomic.Bool
+	mailPollGate       mailbox.PollGate
 	mail               mailState
 	mailOpen           bool
 	calendarForm       calendarFormState

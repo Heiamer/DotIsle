@@ -26,6 +26,23 @@ inline constexpr std::string_view kMigrationStagingDirName =
 inline constexpr std::string_view kMigrationBackupDirName =
     ".dotisle-migration-backup";
 
+// 白名单子系统数据文件（随全量配置迁移打包导出、两阶段事务原子还原与损坏回滚）：
+// 严禁包含任何 DPAPI 凭据文件（*.dpapi）、日志、缓存或第三方凭证。
+inline constexpr std::string_view kAllowedSubsystemDataFiles[] = {
+    "todos.json",
+    "timers.json",
+    "workflows.json",
+    "focus-stats.json",
+    "screen-time.json",
+    "rules.json",
+    "usage.json",
+    "extensions-v1.json",
+    "history.json",
+    "notification_inbox.json",
+};
+
+bool isAllowedSubsystemDataFile(std::string_view name);
+
 struct JsonValue {
   using Object = std::map<std::string, JsonValue>;
   using Array = std::vector<JsonValue>;
@@ -124,6 +141,7 @@ struct BackupBundle {
   JsonValue settings;
   std::optional<JsonValue> preferences;
   std::optional<JsonValue> clipboard;
+  std::optional<JsonValue> dataFiles;
   std::vector<StrippedCategorySummary> strippedCategories;
   std::vector<CredentialHint> reenterCredentials;
 };
@@ -141,6 +159,7 @@ struct ExportResult {
   std::size_t clipboardEntryCount = 0;
   std::size_t clipboardImageCount = 0;
   std::size_t skippedImageCount = 0;
+  std::size_t dataFileCount = 0;
 };
 
 struct ImportResult {
@@ -157,6 +176,7 @@ struct ImportResult {
   std::optional<JsonValue> preferences;
   std::size_t clipboardRestoredCount = 0;
   std::size_t clipboardImageRestoredCount = 0;
+  std::size_t dataFilesRestoredCount = 0;
   std::vector<CredentialHint> reenterCredentials;
   bool transactionRolledBack = false;
 };
@@ -227,10 +247,11 @@ JsonValue defaultSettingsObject();
 JsonValue normalizeSettingsObject(const JsonValue &input);
 
 // Computes the deterministic SHA-256 checksum for a backup payload (settings +
-// optional preferences + optional clipboard payload).
+// optional preferences + optional clipboard + optional dataFiles payload).
 std::string computePayloadChecksum(
     const JsonValue &settings, const std::optional<JsonValue> &preferences,
-    const std::optional<JsonValue> &clipboard = std::nullopt);
+    const std::optional<JsonValue> &clipboard = std::nullopt,
+    const std::optional<JsonValue> &dataFiles = std::nullopt);
 
 // Atomic write helper: writes temp file in target directory, flushes, and
 // atomically replaces destination.

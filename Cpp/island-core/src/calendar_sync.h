@@ -160,6 +160,8 @@ HttpResponse winHttpRequestForTesting(
 // RFC 5545 ICS 与 CalDAV XML 解析。
 std::string unfoldIcsLines(std::string_view raw);
 std::string unescapeIcsText(std::string_view text);
+int scoreMeetingUrlDomain(std::string_view url);
+std::string extractMeetingUrlFromText(std::string_view text);
 std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody);
 std::vector<CalendarEvent> parseIcsEvents(
     std::string_view icsText,
@@ -249,6 +251,7 @@ public:
     CalendarSyncSnapshot snapshot(const CalendarConfig& cfg, int64_t nowSec) const;
     uint64_t snapshotRevision() const noexcept { return stateRev_.load(std::memory_order_acquire); }
     std::optional<CalendarCountdown> activeCountdown(const CalendarConfig& cfg, int64_t nowSec) const;
+    std::vector<CalendarEvent> eventsSnapshot() const;
     void removeSource(const std::string& sourceId, const std::filesystem::path& dataDir);
     void stop();
 

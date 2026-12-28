@@ -8,12 +8,16 @@
 #include "im_aggregator.h"
 #include "devices.h"
 #include "battery.h"
+#include "battery_alert_core.h"
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
 #include "ai_session.h"
 #include "calendar_sync.h"
+#include "calendar_reminder_core.h"
+#include "focus_timer_core.h"
 #include "updater.h"
+#include "updater_core.h"
 #include "weather.h"
 #include "file_shelf.h"
 #include "clipboard_history.h"
@@ -35,6 +39,7 @@ public:
     void tick();
     void input();
     void hotkey();
+    void activateFromSecondInstance();
     void flush();
     void shutdown();
     DWORD delay() const;
@@ -64,9 +69,13 @@ private:
     ai_session::AiSessionTracker aiSessions;
     std::atomic<bool> aiSessionsDirty{false};
     calendar::CalendarSyncMonitor calendarSync;
+    calendar_reminder::CalendarReminderEngine calendarReminderEngine;
+    std::deque<Activity> pendingCalendarReminders;
+    focus_timer::PhaseTransitionQueue<Activity> pendingTimerTransitions;
     ULONGLONG lastCalendarTick = 0;
     bool hasActiveCalendar = false;
     UpdaterService updater;
+    updater_core::AutoUpdateScheduler updateScheduler;
     FileShelf fileShelf;
     ClipboardHistory clipboardHistory;
     NotificationInbox notificationInbox;
@@ -121,6 +130,8 @@ private:
     idle::Engine idleEngine;
     idle::Decision lastIdleDecision;
     std::vector<WirelessBattery> batteries;
+    battery_alert::LowBatteryAlertStateMachine lowBatteryAlerts;
+    ULONGLONG nextShelfPruneTick = 0;
     ULONGLONG nextBattery = 0, residentSwitchAt = 0, nextIdlePoll = 0;
     ULONGLONG nextDockBattery = 0;
     unsigned residentSlot = 0;
@@ -159,7 +170,7 @@ private:
     unsigned coverSeq = 0;
     Activity notice;
     std::vector<Text> components;
-    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false, updateChecked = false;
+    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false;
     struct GesturePractice {
         bool active = false;
         Text owner;
@@ -184,12 +195,14 @@ private:
     double pendingId = 0, generation = 0, stateGeneration = 0;
     uint64_t lastQuotaRev = 0;
     ULONGLONG nextAgentPoll = 0;
+    ULONGLONG lastAgentSnapshotMs = 0;
     Text foregroundAgent;
     std::vector<Text> runningAgents;
-    ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
+    ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0, lastAutoStartSyncTick = 0;
     void publish(bool animate = false);
     void markStateChanged();
-    bool reloadSettings(Text* outError = nullptr);
+    bool reconcileAutoStartFromSystem(bool persistIfDrifted, bool force = false);
+    bool reloadSettings(Text* outError = nullptr, bool reloadData = false);
     bool saveSettings(const Object& next) const;
     void refreshDisplays();
     void rememberPosition();

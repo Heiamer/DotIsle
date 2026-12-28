@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -26,14 +25,10 @@ type library struct {
 	free   *windows.Proc
 }
 
-var (
-	mu     sync.Mutex
-	lib    *library
-	libErr error
-)
+var libLoader = cachedLoader[*library]{open: open}
 
-// open loads dotisle_themes.dll once and validates its manifest the way
-// dotisle_module_api does. Callers must hold mu.
+// open loads dotisle_themes.dll and validates its manifest the way
+// dotisle_module_api does. Any error path releases the loaded DLL handle.
 func open() (*library, error) {
 	dir := moduleDir()
 	if dir == "" {
@@ -44,6 +39,12 @@ func open() (*library, error) {
 	if err != nil {
 		return nil, fmt.Errorf("无法加载 %s：%v", path, err)
 	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = module.Release()
+		}
+	}()
 	call, err := module.FindProc("dotisle_service_call")
 	if err != nil {
 		return nil, fmt.Errorf("模块缺少服务接口")
@@ -61,17 +62,12 @@ func open() (*library, error) {
 	if manifest["abi"] != float64(1) || manifest["id"] != "themes" {
 		return nil, fmt.Errorf("模块与 CORE 不兼容")
 	}
+	ok = true
 	return l, nil
 }
 
 func get() (*library, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	if lib != nil || libErr != nil {
-		return lib, libErr
-	}
-	lib, libErr = open()
-	return lib, libErr
+	return libLoader.get()
 }
 
 func (l *library) invoke(request map[string]any, out any) error {
@@ -130,7 +126,7 @@ func callService(method string, args map[string]any, out any) error {
 	if err != nil {
 		return err
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	libLoader.mu.Lock()
+	defer libLoader.mu.Unlock()
 	return l.invoke(map[string]any{"method": method, "args": args}, out)
 }

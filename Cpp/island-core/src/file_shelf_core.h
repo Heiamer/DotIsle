@@ -39,7 +39,32 @@ struct ShelfMeta {
     std::string id;
     int64_t addedAtEpoch = 0;
     bool missing = false;
+    bool pinned = false;
 };
+
+inline constexpr uint32_t kDropEffectNone = 0u;
+inline constexpr uint32_t kDropEffectCopy = 1u;
+inline constexpr uint32_t kDropEffectMove = 2u;
+inline constexpr uint32_t kDropEffectLink = 4u;
+
+// 合并 DoDragDrop 返回值与目标通过 CFSTR_PERFORMEDDROPEFFECT 回写的真实效果。
+inline uint32_t resolveEffectiveDropEffect(uint32_t doDragDropEffect,
+                                           uint32_t performedDropEffect) noexcept {
+    if (performedDropEffect != kDropEffectNone) return performedDropEffect;
+    return doDragDropEffect;
+}
+
+// 判定拖出完成后是否应自动移出暂存架：
+// - 置顶条目（pinned）始终受保护，不被自动清理；
+// - DROPEFFECT_NONE 表示取消拖放，不清理；
+// - 显式执行 DROPEFFECT_MOVE 或开启 autoClearAfterDrag 时清理。
+inline bool shouldAutoClearAfterDrag(bool autoClearAfterDrag,
+                                     uint32_t dropEffect,
+                                     bool pinned) noexcept {
+    if (pinned || dropEffect == kDropEffectNone) return false;
+    if ((dropEffect & kDropEffectMove) != 0u) return true;
+    return autoClearAfterDrag;
+}
 
 inline std::vector<std::string> collectExpiredIds(
     const std::vector<ShelfMeta>& items,
@@ -48,6 +73,7 @@ inline std::vector<std::string> collectExpiredIds(
     std::vector<std::string> expired;
     if (ttlHours == 0u || nowEpoch <= 0) return expired;
     for (const auto& item : items) {
+        if (item.pinned) continue;
         if (isItemExpired(item.addedAtEpoch, nowEpoch, ttlHours)) {
             expired.push_back(item.id);
         }

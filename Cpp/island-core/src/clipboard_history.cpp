@@ -839,6 +839,93 @@ bool ClipboardHistory::remove(View id) {
     return true;
 }
 
+ClipboardHistory::AutoPasteResult ClipboardHistory::restoreFocusAndPaste(View id, HWND targetHwnd, HWND selfHwnd) {
+    AutoPasteResult out{};
+    auto it = std::ranges::find_if(entries, [&](const ClipboardEntry& e) { return e.id == id; });
+    const bool found = (it != entries.end());
+    const bool copied = found && copyBackToSystemClipboard(id, selfHwnd);
+    const bool targetValid = (targetHwnd != nullptr && targetHwnd != selfHwnd &&
+                              IsWindow(targetHwnd) != FALSE && IsWindowVisible(targetHwnd) != FALSE);
+    const auto plan = clipboard_core::planAutoPaste(
+        found,
+        copied,
+        reinterpret_cast<uint64_t>(targetHwnd),
+        reinterpret_cast<uint64_t>(selfHwnd),
+        targetValid);
+    out.copied = copied;
+    if (!plan.canPaste) {
+        out.pasted = false;
+        out.errorCode = utf8ToWide(plan.errorCode);
+        out.message = utf8ToWide(plan.messageZh);
+        return out;
+    }
+
+    if (IsIconic(targetHwnd)) {
+        ShowWindow(targetHwnd, SW_RESTORE);
+    }
+    const bool focused = (SetForegroundWindow(targetHwnd) != FALSE) || (GetForegroundWindow() == targetHwnd);
+    if (!focused) {
+        out.pasted = false;
+        out.errorCode = L"FOCUS_RESTORE_FAILED";
+        out.message = L"已回写剪贴板，但无法将焦点恢复到目标窗口";
+        return out;
+    }
+
+    if (GetForegroundWindow() != targetHwnd) {
+        out.errorCode = L"FOCUS_RESTORE_FAILED";
+        out.message = L"已回写剪贴板，但目标窗口已失去焦点";
+        return out;
+    }
+    INPUT inputs[4]{};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_CONTROL;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = 'V';
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = 'V';
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_CONTROL;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+
+    const UINT sent = SendInput(4, inputs, sizeof(INPUT));
+    if (sent != 4) {
+        out.pasted = false;
+        out.errorCode = L"SEND_INPUT_FAILED";
+        out.message = L"已回写剪贴板，但系统拦截了自动粘贴按键注入";
+        return out;
+    }
+    out.pasted = true;
+    out.message = L"已自动粘贴到目标窗口";
+    return out;
+}
+
+std::vector<Text> ClipboardHistory::collectDraggablePaths(View id) const {
+    auto it = std::ranges::find_if(entries, [&](const ClipboardEntry& e) { return e.id == id; });
+    if (it == entries.end()) return {};
+    std::vector<Text> result;
+    if (it->kind == L"image") {
+        const Text safeRel = clipboard_core::sanitizeClipboardImagePathWide(it->imagePath);
+        if (!safeRel.empty() && !storagePath.empty()) {
+            Path absPath = storagePath.parent_path() / Path(safeRel);
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(absPath, ec) && !ec) {
+                result.push_back(absPath.wstring());
+            }
+        }
+        return result;
+    }
+    if (it->kind == L"files") {
+        for (const auto& f : it->files) {
+            std::error_code ec;
+            if (std::filesystem::exists(Path(f), ec) && !ec) {
+                result.push_back(f);
+            }
+        }
+    }
+    return result;
+}
+
 void ClipboardHistory::clear(bool includePinned) {
     require(storeError.empty(), L"剪贴板历史数据异常，原文件已保留");
     std::vector<Text> removedImages;

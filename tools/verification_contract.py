@@ -135,6 +135,154 @@ def verify_source_contract(
     return res
 
 
+def resolve_source_version(repo_root: Path) -> str:
+    """从单一真相源 Cpp/island-core/CMakeLists.txt 解析语义版本号（X.Y.Z）。"""
+    cmake = repo_root / "Cpp" / "island-core" / "CMakeLists.txt"
+    if not cmake.is_file():
+        raise FileNotFoundError(f"缺少单一真相源 CMakeLists.txt: {cmake}")
+    txt = cmake.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"project\(\s*island_core\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b", txt)
+    if not m:
+        raise ValueError(f"无法从 {cmake} 解析 project(island_core VERSION X.Y.Z)")
+    return m.group(1)
+
+
+def verify_version_consistency(
+    repo_root: Path,
+    expected_version: str | None = None,
+    *,
+    check_workflows: bool = False,
+) -> dict[str, Any]:
+    """以 Cpp/island-core/CMakeLists.txt 为单一真相源校验全仓版本声明一致性。
+
+    默认仅将 `.github/workflows/*.yml` 中的旧版本 `default:` 记录到 `workflow_warnings`（非阻断），
+    传入 `check_workflows=True` 时将其升级为阻断错误。
+    """
+    res: dict[str, Any] = {
+        "ok": True,
+        "source_version": "",
+        "expected_version": "",
+        "checks": [],
+        "errors": [],
+        "workflow_warnings": [],
+    }
+
+    try:
+        ssot_version = resolve_source_version(repo_root)
+    except (OSError, ValueError) as exc:
+        res["ok"] = False
+        res["errors"].append(str(exc))
+        return res
+
+    target_version = (expected_version or ssot_version).strip()
+    base_version = target_version.split("-")[0]
+    comma_version = base_version.replace(".", ",") + ",0"
+    res["source_version"] = ssot_version
+    res["expected_version"] = base_version
+
+    def record(rel_path: str, field: str, actual: str, expected: str, ok: bool, detail: str = "") -> None:
+        entry = {
+            "path": rel_path,
+            "field": field,
+            "actual": actual,
+            "expected": expected,
+            "ok": ok,
+        }
+        if detail:
+            entry["detail"] = detail
+        res["checks"].append(entry)
+        if not ok:
+            res["ok"] = False
+            msg = detail or f"{rel_path} [{field}] 版本漂移: 实际 {actual!r} != 期望 {expected!r}"
+            res["errors"].append(msg)
+
+    def check_regex(
+        rel_path: str,
+        field: str,
+        pattern: str,
+        expected: str = base_version,
+        *,
+        flags: int = 0,
+    ) -> None:
+        target = repo_root / rel_path
+        if not target.is_file():
+            record(rel_path, field, "<missing>", expected, False, f"缺少版本声明文件: {rel_path}")
+            return
+        text = target.read_text(encoding="utf-8", errors="replace")
+        m = re.search(pattern, text, flags)
+        actual = m.group(1) if m else "<not-found>"
+        record(rel_path, field, actual, expected, actual == expected)
+
+    # 1. C++ 单一真相源与安装更新说明路径
+    record(
+        "Cpp/island-core/CMakeLists.txt",
+        "project_version",
+        ssot_version,
+        base_version,
+        ssot_version == base_version,
+    )
+    check_regex(
+        "Cpp/island-core/CMakeLists.txt",
+        "release_notes_install_path",
+        r"install\(\s*FILES\s+\.\./\.\./release-notes/DotIsle-([0-9]+\.[0-9]+\.[0-9]+)-Notes\.md\b",
+    )
+
+    # 2. 更新说明文件存在性
+    notes_rel = f"release-notes/DotIsle-{base_version}-Notes.md"
+    notes_exists = (repo_root / notes_rel).is_file()
+    record(
+        notes_rel,
+        "release_notes_file",
+        notes_rel if notes_exists else "<missing>",
+        notes_rel,
+        notes_exists,
+        "" if notes_exists else f"缺少对应版本的更新说明文件: {notes_rel}",
+    )
+
+    # 3. Go 资源文件与默认版本常量
+    check_regex("Go/settings-center/resources.rc", "FILEVERSION", r"^\s*FILEVERSION\s+([0-9]+,[0-9]+,[0-9]+,[0-9]+)", comma_version, flags=re.MULTILINE)
+    check_regex("Go/settings-center/resources.rc", "PRODUCTVERSION", r"^\s*PRODUCTVERSION\s+([0-9]+,[0-9]+,[0-9]+,[0-9]+)", comma_version, flags=re.MULTILINE)
+    check_regex("Go/settings-center/resources.rc", "FileVersion", r'VALUE\s+"FileVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)\\0"')
+    check_regex("Go/settings-center/resources.rc", "ProductVersion", r'VALUE\s+"ProductVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)\\0"')
+    check_regex("Go/settings-center/consent/consent_windows.go", "fallback_version", r'return\s+"([0-9]+\.[0-9]+\.[0-9]+)"')
+    check_regex("Go/settings-center/diagnostics/bundle.go", "fallback_version", r'ver\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
+    check_regex("Go/settings-center/prefs/backup_migration.go", "MigrationAppVersion", r'MigrationAppVersion\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
+
+    # 4. Inno Setup 安装器脚本
+    check_regex("build/installer_cpp.iss", "AppVersion", r'#define\s+AppVersion\s+"([0-9]+\.[0-9]+\.[0-9]+)"')
+
+    # 5. Python SDK 与 PowerShell SDK
+    check_regex("sdk/python/pyproject.toml", "version", r'^\s*version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', flags=re.MULTILINE)
+    check_regex("sdk/python/dotisle/__init__.py", "__version__", r'^\s*__version__\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', flags=re.MULTILINE)
+    check_regex("sdk/python/README.md", "title_version", r"^#\s*DotIsle Python SDK\s*\(([0-9]+\.[0-9]+\.[0-9]+)\)", flags=re.MULTILINE)
+    check_regex("sdk/powershell/DotIsle/DotIsle.psd1", "ModuleVersion", r"ModuleVersion\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'")
+    check_regex("sdk/powershell/DotIsle/DotIsle.psm1", "DotIsleVersion", r"\$script:DotIsleVersion\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'")
+    check_regex("sdk/powershell/README.md", "title_version", r"^#\s*DotIsle PowerShell SDK\s*\(([0-9]+\.[0-9]+\.[0-9]+)\)", flags=re.MULTILINE)
+
+    # 6. README 与 AGENTS 本地构建/打包命令版本
+    check_regex("README.md", "e2e_cpp_release_version", r"build/e2e_cpp_release\.py[^\n]*--version\s+([0-9]+\.[0-9]+\.[0-9]+)")
+    check_regex("README_EN.md", "e2e_cpp_release_version", r"build/e2e_cpp_release\.py[^\n]*--version\s+([0-9]+\.[0-9]+\.[0-9]+)")
+    check_regex("AGENTS.md", "portable_version", r"\$ver\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'")
+
+    # 7. 可选检测 .github/workflows/*.yml 中的默认版本漂移（默认仅告警不阻断，--check-workflows 开启阻断）
+    workflows_dir = repo_root / ".github" / "workflows"
+    if workflows_dir.is_dir():
+        for wf_name in ("windows-cpp-release.yml", "publish-release-mirrors.yml"):
+            wf_file = workflows_dir / wf_name
+            if not wf_file.is_file():
+                continue
+            wf_text = wf_file.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r'^\s*default:\s*"([0-9]+\.[0-9]+\.[0-9]+)"', wf_text, re.MULTILINE)
+            if m and m.group(1) != base_version:
+                rel_wf = f".github/workflows/{wf_name}"
+                warn_msg = f"{rel_wf} [inputs.version.default] 版本漂移: 实际 {m.group(1)!r} != 期望 {base_version!r}"
+                res["workflow_warnings"].append(warn_msg)
+                if check_workflows:
+                    record(rel_wf, "inputs.version.default", m.group(1), base_version, False, warn_msg)
+
+    return res
+
+
 def verify_runtime_layout(
     runtime: Path,
     contract: VerificationContract | None = None,
@@ -213,6 +361,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_runtime = sub.add_parser("verify-runtime", help="校验运行时目录的二进制与必需随包资源契约")
     p_runtime.add_argument("--runtime", type=Path, required=True, help="运行时目录路径")
 
+    p_versions = sub.add_parser("verify-versions", help="校验全仓版本号与 CMakeLists.txt 单一真相源的一致性")
+    p_versions.add_argument("--repo", type=Path, default=Path("."), help="仓库根目录")
+    p_versions.add_argument("--version", default=None, help="期望版本号（默认读取 Cpp/island-core/CMakeLists.txt）")
+    p_versions.add_argument(
+        "--check-workflows",
+        action="store_true",
+        help="将 .github/workflows/*.yml 中的默认版本漂移升级为阻断错误",
+    )
+
     return parser
 
 
@@ -232,6 +389,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "verify-runtime":
         res = verify_runtime_layout(args.runtime.resolve(), contract)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+
+    if args.command == "verify-versions":
+        res = verify_version_consistency(
+            args.repo.resolve(),
+            expected_version=args.version,
+            check_workflows=args.check_workflows,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
 

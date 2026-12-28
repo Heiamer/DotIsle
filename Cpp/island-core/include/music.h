@@ -13,6 +13,8 @@ struct Artwork {
     std::array<unsigned char,side*side*4> pixels;
 };
 
+enum class RepeatMode : uint8_t { none = 0, track = 1, list = 2 };
+
 struct Playback {
     std::wstring key, source, title, artist, line, translation, nextLine, backend;
     std::wstring prevLine, prevTranslation, nextTranslation;
@@ -23,6 +25,8 @@ struct Playback {
     unsigned sessionCount = 0, sessionIndex = 0;
     bool playing = false, canSeek = false, ready = false, failed = false;
     bool gsmtcAvailable = true, fallbackActive = false;
+    RepeatMode repeatMode = RepeatMode::none;
+    bool canChangeRepeat = false, shuffleActive = false, canChangeShuffle = false;
     bool operator==(const Playback&) const = default;
 
     std::wstring_view secondaryLyric(bool showTranslation, bool showNext) const {
@@ -38,7 +42,8 @@ enum class Control {
     primary, auxiliary, cycle, translation, settings, sessionSwitch,
     close, todoNew, todoManage, residentFocus, residentTodo, residentCenter,
     extensionFirst, extensionSecond, extensionThird, extensionFourth,
-    extensionFifth, extensionSixth, extensionSeventh, extensionEighth
+    extensionFifth, extensionSixth, extensionSeventh, extensionEighth,
+    repeatMode, shuffle
 };
 inline constexpr unsigned kMaxExtensionButtons = 8;
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
@@ -94,7 +99,7 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
     if (card.id.starts_with(L"plugin:")) return card.id.substr(7)+L"/"+card.buttons[static_cast<size_t>(index)].id;
     if (card.id.starts_with(L"api:")) return card.id.substr(4)+L"/"+std::to_wstring(index);
     if (card.id.starts_with(L"ai_session:")) return card.id.substr(11)+L"/"+card.buttons[static_cast<size_t>(index)].id;
-    if (card.id.starts_with(L"shelf:") || card.id.starts_with(L"clipboard:") || card.id.starts_with(L"inbox:"))
+    if (card.id.starts_with(L"shelf:") || card.id.starts_with(L"clipboard:") || card.id.starts_with(L"inbox:") || card.id.starts_with(L"usb:"))
         return card.id+L"/"+card.buttons[static_cast<size_t>(index)].id;
     return {};
 }

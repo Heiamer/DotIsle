@@ -449,17 +449,19 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
         try:
             rel = fetch_json(api_url)
             remote_assets = rel.get("assets", [])
-            for item in remote_assets:
-                aname = item.get("name", "")
-                dl = item.get("browser_download_url", "")
-                if not aname or not dl:
+            asset_urls = {item.get("name"): item.get("browser_download_url") for item in remote_assets}
+            for aname in (f"LyricIsland-{version}-SHA256.txt", f"LyricIsland-{version}-Portable.zip"):
+                dl = asset_urls.get(aname)
+                local_hash = local_hashes.get(aname)
+                if not dl or not local_hash:
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 或本地缺少 OTA 附件 {aname}")
                     continue
-                if aname.endswith("-SHA256.txt") and aname in local_hashes:
-                    remote_hash = fetch_sha256(dl)
-                    p_res["checked_assets"][aname] = remote_hash == local_hashes[aname]
-                    if remote_hash != local_hashes[aname]:
-                        p_res["ok"] = False
-                        p_res["errors"].append(f"{plat} 附件 {aname} 哈希与本地不一致")
+                matches = fetch_sha256(dl) == local_hash
+                p_res["checked_assets"][aname] = matches
+                if not matches:
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 附件 {aname} 哈希与本地不一致")
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             p_res["ok"] = False
             p_res["errors"].append(f"匿名访问 {plat} 失败: {exc}")
@@ -474,14 +476,18 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
 def main() -> int:
     ap = argparse.ArgumentParser(description="DotIsle C++ 3.0 发布全链路 E2E 验收脚本")
     ap.add_argument("--repo", required=True, help="仓库根目录")
-    ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 5.5.7）")
+    ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 6.0.0）")
     ap.add_argument("--runtime", help="已组装的运行时目录（含正式二进制白名单）")
     ap.add_argument("--assets", help="发布归档输出目录（含 Portable/Setup/SHA256）")
     ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际冷启动 LyricIsland.exe 验证不崩溃")
     ap.add_argument("--generate-inventory", action="store_true", help="为运行时目录生成兼容旧版 5.5.6 OTA 的 Assets/RuntimeFiles.json")
     ap.add_argument("--public", nargs="*", choices=["github", "gitcode", "gitee"], help="匿名回验已发布的公开镜像源")
+    ap.add_argument("--public-only", action="store_true", help="仅使用本地 OTA 文件回验公开镜像")
     ap.add_argument("--report", help="JSON 报告输出路径")
     args = ap.parse_args()
+
+    if args.public_only and (not args.public or not args.assets or args.runtime or args.generate_inventory):
+        ap.error("--public-only 需要 --public 和 --assets，且不能与运行时检查同时使用")
 
     if args.generate_inventory:
         if not args.runtime:
@@ -501,13 +507,14 @@ def main() -> int:
         "ok": True,
     }
 
-    report["gates"]["source"] = check_source_gate(repo, args.version)
+    if not args.public_only:
+        report["gates"]["source"] = check_source_gate(repo, args.version)
     if args.runtime:
         rt = Path(args.runtime).resolve()
         report["gates"]["runtime"] = check_runtime_gate(rt)
         if args.live_smoke and report["gates"]["runtime"]["ok"]:
             report["gates"]["live_smoke"] = run_live_smoke(rt)
-    if args.assets:
+    if args.assets and not args.public_only:
         report["gates"]["assets"] = check_assets_gate(Path(args.assets).resolve(), args.version)
     if args.public:
         assets_dir = Path(args.assets).resolve() if args.assets else None
