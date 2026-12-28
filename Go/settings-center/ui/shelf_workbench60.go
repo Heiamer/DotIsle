@@ -144,7 +144,7 @@ func (a *App) renderShelfSummaryCard60(t *tokens60, x, y, w, h float32, tab int,
 	if selected {
 		btn.Style(s.Background(activeFill60(t)), s.BorderWidth(1), s.BorderColor(Col(t.blue)))
 	} else {
-		btn.Style(s.Background(Col(t.surface)), s.BorderWidth(1), controlBorder60(t), s.Hover(s.BorderColor(Col(t.blue))))
+		btn.Style(s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t), s.Hover(s.BorderColor(Col(t.blue))))
 	}
 	btn.OnClick(func() {
 		a.shelfTab60 = tab
@@ -285,12 +285,12 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	inputW := max(float32(180), w-292)
 	inputBox := ui.Box().Style(
 		s.Position(s.Absolute), s.Left(x+14), s.Top(cursor+12), s.Width(inputW), s.Height(32),
-		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), controlBorder60(t),
+		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t),
 	)
 	inputBox.Children(func() {
 		ui.TextInputBase(pathSig).
 			Placeholder("粘贴本地文件或文件夹路径，或点击右侧直接选取…").
-			Style(s.Position(s.Absolute), s.Left(10), s.Top(6), s.Width(inputW-20), s.Height(20), s.FixedLineHeight(scaledLineHeight60(12.5)),
+			Style(s.Position(s.Absolute), s.Left(10), s.Top(6), s.Width(inputW-20), s.Height(20), s.FixedLineHeight(20),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
 			Label("暂存文件路径")
 	})
@@ -405,7 +405,7 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		label60(fullPath, cx+14, cy+64, 11, t.muted, 400, cardW-28).Style(s.Overflow(s.Clip)).Tooltip(fullPath)
 
 		rule60(t, cx+12, cy+88, cardW-24)
-		actW := (cardW - 58 - 18) / 4
+		actW := (cardW - 56 - 18) / 4
 		itemID := id
 		Button60(t, "shelf-drag-"+itemID, cx+12, cy+97, actW, 26, "拖出", "", ButtonKindPrimary, canAct && !missing, func() {
 			a.command("shelfDragOut", map[string]any{"id": itemID})
@@ -420,7 +420,7 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 			a.command("shelfCopyToClipboard", map[string]any{"id": itemID})
 		})
 		delBtn := ui.ButtonBase().Key("shelf-del-"+itemID).Style(
-			s.Position(s.Absolute), s.Left(cx+cardW-34), s.Top(cy+97), s.Width(24), s.Height(26),
+			s.Position(s.Absolute), s.Left(cx+cardW-32), s.Top(cy+97), s.Width(22), s.Height(26),
 			s.Radius(6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(AlphaCol(t.red, 0.14))),
 		).Label("移除暂存文件 " + name).Tooltip("从暂存架移除")
@@ -471,14 +471,14 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 	searchW := max(float32(180), w-280)
 	searchBox := ui.Box().Style(
 		s.Position(s.Absolute), s.Left(x+14), s.Top(cursor+12), s.Width(searchW), s.Height(32),
-		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), controlBorder60(t),
+		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t),
 	)
 	searchBox.Children(func() {
 		icon60("search", 10, 8, 15, t.muted).IgnoreInput(true)
 		ui.TextInputBase(searchSig).
 			Label("搜索剪贴板历史").
 			Placeholder("搜索剪贴板正文、来源应用或文件名…").
-			Style(s.Position(s.Absolute), s.Left(30), s.Top(6), s.Width(searchW-38), s.Height(20), s.FixedLineHeight(scaledLineHeight60(12.5)),
+			Style(s.Position(s.Absolute), s.Left(30), s.Top(6), s.Width(searchW-38), s.Height(20), s.FixedLineHeight(20),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0))
 	})
 	Button60(t, "clip-capture-now", x+w-254, cursor+12, 128, 32, "抓取当前剪贴板", "add", ButtonKindPrimary, canAct && clipEnabled, func() {

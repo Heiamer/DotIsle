@@ -454,7 +454,8 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 		}
 	})
 	ui.TextInputBase(querySig).
-		Placeholder("搜索时钟、天气、网速等组件…").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+36), mygostyle.Top(y+22), mygostyle.Width(searchW-48), mygostyle.Height(22), mygostyle.FixedLineHeight(scaledLineHeight60(12)), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent)).Label("搜索组件")
+		Placeholder("搜索时钟、天气、网速等组件…").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+36), mygostyle.Top(y+24), mygostyle.Width(searchW-48), mygostyle.Height(18), mygostyle.FixedLineHeight(18), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent)).Label("搜索组件").
+		FocusRing(false)
 
 	categories := []struct {
 		key, label string

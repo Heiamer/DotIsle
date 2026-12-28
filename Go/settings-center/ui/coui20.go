@@ -120,37 +120,39 @@ func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 
 // sidebarSponsorCard60 在左侧导航栏「通用设置」正上方展示精致的赞助支持卡片，点击唤起原生双码赞助弹窗。
 func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
-	accent := t.orange
 	if folded {
 		btn := ui.ButtonBase().Key("side20-sponsor").Style(
 			s.Position(s.Absolute), s.Left(8), s.Top(y+4), s.Width(sideW-17), s.Height(36),
 			s.Radius(themes.RadiusControl60), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-			s.Background(AlphaCol(accent, t.spec.SemTagBgAlpha())), s.Hover(s.Background(AlphaCol(accent, min(0.30, t.spec.SemTagBgAlpha()+0.08)))),
-			s.BorderWidth(1), controlBorder60(t),
+			s.Background(AlphaCol(0xF59E0B, 0.14)), s.Hover(s.Background(AlphaCol(0xF59E0B, 0.24))),
+			s.Pressed(s.Scale(0.95)), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
 		).Label("赞助支持点屿").Tooltip("赞助支持点屿 · 请开发者喝杯咖啡")
 		btn.OnClick(func() {
 			a.showSponsorDialog = true
 			a.Refresh()
 		})
 		btn.Children(func() {
-			icon60("favorite", (sideW-17-17)/2, (36-17)/2, 17, accent).IgnoreInput(true)
+			icon60("favorite", (sideW-17-17)/2, (36-17)/2, 17, 0xF59E0B).IgnoreInput(true)
 		})
 		return
 	}
 
 	cardW := sideW - 20
 	const cardH float32 = 66
-	bg := AlphaCol(accent, t.spec.SemTagBgAlpha())
-	hoverBg := AlphaCol(accent, min(0.26, t.spec.SemTagBgAlpha()+0.06))
-	if t.highContrast {
-		bg = Col(t.surface)
-		hoverBg = Col(t.hover)
+	bg := AlphaCol(0xF59E0B, 0.08)
+	hoverBg := AlphaCol(0xF59E0B, 0.14)
+	borderCol := AlphaCol(0xF59E0B, 0.28)
+	if a.Palette.Dark {
+		bg = AlphaCol(0xF59E0B, 0.12)
+		hoverBg = AlphaCol(0xF59E0B, 0.20)
+		borderCol = AlphaCol(0xF59E0B, 0.34)
 	}
 	card := ui.ButtonBase().Key("side20-sponsor").Style(
 		s.Position(s.Absolute), s.Left(10), s.Top(y+4), s.Width(cardW), s.Height(cardH),
 		s.Radius(12), s.Cursor(s.CursorPointer),
-		s.Background(bg), s.BorderWidth(1), controlBorder60(t),
-		s.Hover(s.Background(hoverBg)),
+		s.Background(bg), s.BorderWidth(1), s.BorderColor(borderCol),
+		s.Hover(s.Background(hoverBg)), s.Pressed(s.Scale(0.98)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
 	).Label("赞助支持点屿").Tooltip("点击查看支付宝 / 微信赞赏码与答谢名单")
 	card.OnClick(func() {
 		a.showSponsorDialog = true
@@ -159,12 +161,12 @@ func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 	card.Children(func() {
 		ui.Box().Style(
 			s.Position(s.Absolute), s.Left(12), s.Top(16), s.Width(34), s.Height(34), s.Radius(10),
-			s.Background(AlphaCol(accent, t.spec.SemIconBgAlpha())),
+			s.Background(AlphaCol(0xF59E0B, 0.18)),
 		).IgnoreInput(true).Children(func() {
-			icon60("favorite", 8.5, 8.5, 17, accent).IgnoreInput(true)
+			icon60("favorite", 8.5, 8.5, 17, 0xF59E0B).IgnoreInput(true)
 		})
 		label60("赞助支持点屿", 56, 13, 13, t.text, 600, cardW-66).IgnoreInput(true)
-		label60("请开发者喝杯咖啡 ›", 56, 34, 12, t.secondary, 400, cardW-66).IgnoreInput(true)
+		label60("请开发者喝杯咖啡 ›", 56, 34, 11.5, t.secondary, 400, cardW-66).IgnoreInput(true)
 	})
 }
 
@@ -323,7 +325,7 @@ func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 }
 
 func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
-	box := ui.Box().Role(ui.RoleSearch).Label("全局搜索").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), controlBorder60(t))
+	box := ui.Box().Role(ui.RoleSearch).Label("全局搜索").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))
 	if searching {
 		box.Style(s.BorderColor(Col(t.blue)))
 	}
@@ -331,7 +333,7 @@ func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
 		icon60("search", 10, 8, 15, t.muted).IgnoreInput(true)
 		inputW := w - 42
 		if searching {
-			inputW -= 24
+			inputW -= 20
 		}
 		query := ui.NewSignal(a.topSearchQuery20)
 		ui.Effect(func() {
@@ -341,10 +343,10 @@ func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
 			}
 		})
 		ui.TextInputBase(query).
-			Placeholder("搜索功能与设置…").Style(s.Position(s.Absolute), s.Left(32), s.Top(5), s.Width(inputW), s.Height(22), s.FixedLineHeight(scaledLineHeight60(12.5)), s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
+			Placeholder("搜索功能与设置…").Style(s.Position(s.Absolute), s.Left(32), s.Top(6), s.Width(inputW), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
 			Label("搜索功能与设置")
 		if searching {
-			clr := ui.ButtonBase().Key("side-search-clear").Style(s.Position(s.Absolute), s.Left(w-28), s.Top(4), s.Width(24), s.Height(24), s.Radius(themes.RadiusTag60),
+			clr := ui.ButtonBase().Key("side-search-clear").Style(s.Position(s.Absolute), s.Left(w-26), s.Top(5), s.Width(20), s.Height(20), s.Radius(themes.RadiusTag60),
 				s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverFill60(t)))).Label("清除搜索")
 			clr.OnClick(func() {
 				a.topSearchQuery20 = ""

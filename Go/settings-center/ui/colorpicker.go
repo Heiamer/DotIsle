@@ -309,10 +309,10 @@ func (a *App) colorPickerView(w, h float32) {
 							a.pickerSave()
 							a.requestRebuild()
 							return true
-						}).Style(style.Position(style.Absolute), style.Left(60), style.Top(8), style.Width(246), style.Height(38), style.Font(UIFont), style.FontSize(21), style.FontWeight(400), style.TextColor(Col(0x1D1D1F)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).Label("HEX 色值")
+						}).Style(style.Position(style.Absolute), style.Left(60), style.Top(8), style.Width(246), style.Height(38), style.Font(UIFont), style.FontSize(21), style.FontWeight(400), style.TextColor(Col(0x1D1D1F)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).Label("HEX 色值")
 				})
 				if p.err != "" {
-					Label(p.err, 26, 446, 12, 0xC92020, false, 258).Role(ui.RoleAlert).Label(p.err)
+					Label(p.err, 26, 446, 11, 0xD33139, false, 258).Role(ui.RoleAlert).Label(p.err)
 				}
 			})
 		})

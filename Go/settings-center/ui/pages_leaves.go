@@ -194,7 +194,7 @@ func leafSettingsSlider(p *Palette, label, key string, x, y, w float32, min, max
 	fracSig := ui.NewSignal(st.frac)
 	ui.Effect(func() { st.frac = fracSig.Get() })
 	knob := ui.SliderBase(fracSig, 0, 1).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(28)).
-		Label(label)
+		Label(label).FocusRing(false)
 	frac := st.frac
 	prev, hadPrev := st.prev, st.hadPrev
 	pressed := st.held

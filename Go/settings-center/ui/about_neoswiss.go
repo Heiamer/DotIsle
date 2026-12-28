@@ -39,7 +39,6 @@ type neoSwissTokens struct {
 	hairlineStrong style.Color
 	divider        style.Color
 	accent         uint32
-	onAccent       uint32
 	accentSoft     style.Color
 	matrixDark     style.Color
 	statusSuccess  uint32
@@ -47,76 +46,52 @@ type neoSwissTokens struct {
 }
 
 func buildNeoSwissTokens(p *Palette) neoSwissTokens {
+	accent := uint32(0x0066FF) // 规范默认电光蓝
 	if p.HighContrast {
-		bg := p.Scheme.Surface
-		ctrl := p.Scheme.Container
-		fg := p.Scheme.OnSurface
-		border := Col(p.Scheme.Outline)
-		return neoSwissTokens{
-			card:           bg,
-			heroLeft:       bg,
-			control:        ctrl,
-			controlActive:  bg,
-			textPrimary:    fg,
-			textSecondary:  Col(fg),
-			textUnit:       Col(fg),
-			hairline:       border,
-			hairlineStrong: border,
-			divider:        border,
-			accent:         p.Scheme.Primary,
-			onAccent:       p.Scheme.OnPrimary,
-			accentSoft:     AlphaCol(p.Scheme.Primary, 0.18),
-			matrixDark:     AlphaCol(0x0A205C, 0.85),
-			statusSuccess:  p.Scheme.Primary,
-			statusDanger:   p.Scheme.Error,
-		}
+		accent = p.Scheme.Primary
 	}
 	if p.Dark {
-		accent := uint32(0x58A6FF)
 		return neoSwissTokens{
 			card:           0x1B1C20,
 			heroLeft:       0x18191D,
 			control:        0x25272D,
 			controlActive:  0x2E3138,
 			textPrimary:    0xF3F4F6,
-			textSecondary:  AlphaCol(0xF3F4F6, 0.78),
-			textUnit:       AlphaCol(0xF3F4F6, 0.68),
-			hairline:       AlphaCol(0xFFFFFF, 0.14),
-			hairlineStrong: AlphaCol(0xFFFFFF, 0.40),
-			divider:        AlphaCol(0xFFFFFF, 0.10),
+			textSecondary:  AlphaCol(0xF3F4F6, 0.62),
+			textUnit:       AlphaCol(0xF3F4F6, 0.44),
+			hairline:       AlphaCol(0xFFFFFF, 0.09),
+			hairlineStrong: AlphaCol(0xFFFFFF, 0.16),
+			divider:        AlphaCol(0xFFFFFF, 0.07),
 			accent:         accent,
-			onAccent:       0x0B0E14,
 			accentSoft:     AlphaCol(accent, 0.14),
 			matrixDark:     AlphaCol(0x0A205C, 0.78),
-			statusSuccess:  0x4ADE80,
-			statusDanger:   0xF87171,
+			statusSuccess:  0x16A34A,
+			statusDanger:   0xDC2626,
 		}
 	}
-	accent := uint32(0x0055D4)
 	return neoSwissTokens{
 		card:           0xFFFFFF,
 		heroLeft:       0xFFFFFF,
 		control:        0xEEF0F4,
 		controlActive:  0xFFFFFF,
 		textPrimary:    0x0F172A,
-		textSecondary:  AlphaCol(0x0F172A, 0.74),
-		textUnit:       AlphaCol(0x0F172A, 0.68),
-		hairline:       AlphaCol(0x0F172A, 0.12),
-		hairlineStrong: AlphaCol(0x0F172A, 0.48),
-		divider:        AlphaCol(0x0F172A, 0.09),
+		textSecondary:  AlphaCol(0x0F172A, 0.62),
+		textUnit:       AlphaCol(0x0F172A, 0.44),
+		hairline:       AlphaCol(0x0F172A, 0.09),
+		hairlineStrong: AlphaCol(0x0F172A, 0.16),
+		divider:        AlphaCol(0x0F172A, 0.07),
 		accent:         accent,
-		onAccent:       0xFFFFFF,
-		accentSoft:     AlphaCol(accent, 0.12),
+		accentSoft:     AlphaCol(accent, 0.14),
 		matrixDark:     AlphaCol(0x0A205C, 0.78),
-		statusSuccess:  0x116E33,
-		statusDanger:   0xC81E1E,
+		statusSuccess:  0x15803D,
+		statusDanger:   0xDC2626,
 	}
 }
 
 // nsLabel 在指定位置绘制单行左对齐文本（支持任意字重与带透明度纯色）。
 func nsLabel(text string, x, y, maxw, size float32, weight int, col style.Color) {
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(maxw)).Children(func() {
-		line := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(scaledLineHeight60(size)), style.TextColor(col), style.SingleLine(true))
+		line := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(LineHeight(size)), style.TextColor(col), style.SingleLine(true))
 		if weight > 0 {
 			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 			line.Style(style.FontWeight(weight))
@@ -127,7 +102,7 @@ func nsLabel(text string, x, y, maxw, size float32, weight int, col style.Color)
 // nsCentered 在矩形内水平垂直居中绘制单行文本。
 func nsCentered(text string, x, y, w, h, size float32, weight int, col style.Color) {
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
-		line := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(scaledLineHeight60(size)), style.TextColor(col), style.SingleLine(true))
+		line := ui.Text(text).Style(style.Font(textFamily(text)), style.FontSize(size), style.FixedLineHeight(size*1.18), style.TextColor(col), style.SingleLine(true))
 		if weight > 0 {
 			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 			line.Style(style.FontWeight(weight))
@@ -147,12 +122,12 @@ func neoSwissButton(tk neoSwissTokens, label string, x, y, w, h float32, text st
 	fg := Col(tk.textPrimary)
 	if primary {
 		bg = Col(tk.accent)
-		fg = Col(tk.onAccent)
+		fg = Col(0xFFFFFF)
 	}
 	if !enabled {
 		if primary {
 			bg = AlphaCol(tk.accent, 0.36)
-			fg = AlphaCol(tk.onAccent, 0.72)
+			fg = AlphaCol(0xFFFFFF, 0.72)
 		} else {
 			bg = AlphaCol(tk.control, 0.60)
 			fg = tk.textUnit
@@ -167,7 +142,7 @@ func neoSwissButton(tk neoSwissTokens, label string, x, y, w, h float32, text st
 	if enabled {
 		hoverInk := tk.textPrimary
 		if primary {
-			hoverInk = tk.onAccent
+			hoverInk = 0xFFFFFF
 		}
 		hoverLayer(&btn, bg, hoverInk, true)
 		if onClick != nil {
@@ -188,7 +163,7 @@ func neoSwissSegmented(p *Palette, tk neoSwissTokens, keyPrefix string, x, y, w 
 	}
 	const h = float32(36)
 	const pad = float32(3)
-	track := ui.Box().Key("ns-seg-"+keyPrefix).Role(ui.RoleTabList).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(10), style.Background(Col(tk.control)), style.BorderWidth(1), style.BorderColor(tk.hairlineStrong))
+	track := ui.Box().Key("ns-seg-"+keyPrefix).Role(ui.RoleTabList).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(10), style.Background(Col(tk.control)), style.BorderWidth(1), style.BorderColor(tk.hairline))
 	track.Children(func() {
 		tw := (w - pad*2) / float32(n)
 		if selected >= 0 && selected < n {

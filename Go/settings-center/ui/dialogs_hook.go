@@ -212,20 +212,18 @@ func (a *App) toastView(p *Palette) {
 	if a.toast == "" {
 		return
 	}
-	paused := a.toastHovered || a.toastFocused
-	if !paused && time.Since(a.toastAt) > toastDisplayDuration {
+	if !a.toastHovered && time.Since(a.toastAt) > toastDisplayDuration {
 		a.toast = ""
 		return
 	}
-	t := theme60(p)
 	s := &p.Scheme
 	msg := a.toast
 	if c := ui.Current(); c != nil && !a.toastAnnounced.Equal(a.toastAt) {
 		a.toastAnnounced = a.toastAt
 		c.Announce(msg)
 	}
-	// 使用窗口底部居中单条浮动胶囊，支持悬停/聚焦暂停自动关闭，并提供 24×24 可关闭按钮
-	pillW := min(float32(500), max(float32(200), textWidth60(msg, 13)+68))
+	// 使用窗口底部居中单条浮动胶囊，彻底避免旧 ToastViewport 堆叠并顶出窗口顶部
+	pillW := min(float32(460), max(float32(160), textWidth60(msg, 13)+36))
 	winW := a.shellW60
 	if winW <= 0 {
 		winW = ui.Current().Size().Get().Width
@@ -235,53 +233,26 @@ func (a *App) toastView(p *Palette) {
 	}
 	left := max(float32(16), (winW-pillW)/2)
 	ui.Overlay(func() {
-		box := ui.Box().Key("dotisle-bottom-toast").Role(ui.RoleStatus).Label(msg).Focusable().Style(
+		box := ui.Box().Key("dotisle-bottom-toast").Role(ui.RoleStatus).Label(msg).Style(
 			style.Position(style.Absolute),
 			style.Left(left),
 			style.Bottom(24),
 			style.Width(pillW),
-			style.Height(40),
-			style.Radius(20),
+			style.Height(38),
+			style.Radius(19),
 			style.Background(Col(s.Container)),
 			style.BorderWidth(1),
-			controlBorder60(&t),
+			style.BorderColor(Col(s.OutlineVariant)),
 			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}),
 		)
 		box.OnHover(func(in bool) {
 			a.toastHovered = in
-			if !in && !a.toastFocused && a.toast != "" {
-				a.toastAt = time.Now()
-			}
-		})
-		box.OnFocus(func(in bool) {
-			a.toastFocused = in
-			if !in && !a.toastHovered && a.toast != "" {
+			if !in && a.toast != "" {
 				a.toastAt = time.Now()
 			}
 		})
 		box.Children(func() {
-			centered60(msg, 16, 0, pillW-52, 40, 13, s.OnSurface, 500).IgnoreInput(true)
-			closeBtn := ui.ButtonBase().Key("dotisle-toast-close").Style(
-				style.Position(style.Absolute),
-				style.Left(pillW-32),
-				style.Top(8),
-				style.Width(24),
-				style.Height(24),
-				style.Radius(12),
-				style.Justify(style.Center),
-				style.Align(style.Center),
-				style.Cursor(style.CursorPointer),
-				style.Hover(style.Background(hoverFill60(&t))),
-			).Label("关闭提示").Tooltip("关闭提示")
-			closeBtn.OnClick(func() {
-				a.toast = ""
-				a.toastHovered = false
-				a.toastFocused = false
-				a.requestRebuild()
-			})
-			closeBtn.Children(func() {
-				ui.Icon(Symbol("close")).Style(style.FontSize(12), style.TextColor(Col(t.secondary)))
-			})
+			centered60(msg, 12, 0, pillW-24, 38, 13, s.OnSurface, 500).IgnoreInput(true)
 		})
 	})
 }
@@ -292,7 +263,6 @@ func (a *App) pushToast(msg string) {
 	a.toast = msg
 	a.toastAt = now
 	a.toastHovered = false
-	a.toastFocused = false
 	a.Refresh()
 	if msg != "" && a.Win != nil {
 		go func(at time.Time) {
@@ -304,7 +274,7 @@ func (a *App) pushToast(msg string) {
 						done = true
 						return
 					}
-					if a.toastHovered || a.toastFocused {
+					if a.toastHovered {
 						return
 					}
 					a.toast = ""

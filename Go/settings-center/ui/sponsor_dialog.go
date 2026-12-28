@@ -88,8 +88,8 @@ func (a *App) sponsorDialogView(w, h float32) {
 				rgb   uint32
 				bmp   *ui.Bitmap
 			}{
-				{"支付宝", "打开支付宝扫一扫", tk.accent, bitmaps[0]},
-				{"微信赞赏", "打开微信扫一扫", tk.statusSuccess, bitmaps[1]},
+				{"支付宝", "打开支付宝扫一扫", 0x1677FF, bitmaps[0]},
+				{"微信赞赏", "打开微信扫一扫", 0x07C160, bitmaps[1]},
 			}
 
 			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic

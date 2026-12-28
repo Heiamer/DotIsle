@@ -195,7 +195,7 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 			ui.Image(frame.Bitmap).Label("灵动岛音乐布局实时预览图").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).IgnoreInput(true)
 		}
 		for _, element := range frame.Elements {
-			node := ui.ButtonBase().Key(fmt.Sprintf("music-layout-%d", element.ID)).Style(s.Position(s.Absolute), s.Left(pad+float32(element.X)), s.Top(pad+float32(element.Y)), s.Width(float32(element.W)), s.Height(float32(element.H)), s.Radius(5)).Label("布局元素" + element.Label)
+			node := ui.ButtonBase().Key(fmt.Sprintf("music-layout-%d", element.ID)).Style(s.Position(s.Absolute), s.Left(pad+float32(element.X)), s.Top(pad+float32(element.Y)), s.Width(float32(element.W)), s.Height(float32(element.H)), s.Radius(5)).Label("布局元素" + element.Label).FocusRing(false)
 			if e.Selected == element.ID {
 				node.Style(s.BorderWidth(1.5), s.BorderColor(Col(p.Scheme.Primary)))
 			}

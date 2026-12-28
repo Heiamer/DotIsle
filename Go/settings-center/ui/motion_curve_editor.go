@@ -141,7 +141,7 @@ func (a *App) motionCurveEditor(p *Palette, x, y, w float32) float32 {
 			}
 		})
 	}
-	text := "原版弹簧 · 拖动或方向键微调控制点可切换为自定义曲线"
+	text := "原版弹簧 · 拖动控制点可切换为自定义曲线"
 	if custom {
 		text = fmt.Sprintf("自定义曲线 · %.2f, %.2f, %.2f, %.2f", points[0], points[1], points[2], points[3])
 	}

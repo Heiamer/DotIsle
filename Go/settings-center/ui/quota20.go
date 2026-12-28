@@ -149,37 +149,15 @@ func quotaHistoryFromState60(state map[string]any) []quotaTimelinePoint {
 }
 
 func quotaProviderAccent60(t *tokens60, provider string) uint32 {
-	if t.highContrast {
-		switch strings.ToLower(provider) {
-		case "cursor", "claude":
-			return t.orange
-		default:
-			return t.blue
-		}
-	}
-	if t.dark {
-		switch strings.ToLower(provider) {
-		case "antigravity":
-			return 0x38BDF8
-		case "codex":
-			return 0x60A5FA
-		case "cursor":
-			return 0xFBBF24
-		case "claude":
-			return 0xFB923C
-		default:
-			return t.blue
-		}
-	}
 	switch strings.ToLower(provider) {
 	case "antigravity":
-		return 0x0369A1
+		return 0x38BDF8
 	case "codex":
-		return 0x1D4ED8
+		return 0x60A5FA
 	case "cursor":
-		return 0xB45309
+		return 0xF59E0B
 	case "claude":
-		return 0xC2410C
+		return 0xFB923C
 	default:
 		return t.blue
 	}
@@ -210,24 +188,13 @@ func (a *App) quotaTimelineMainPage60(t *tokens60, state, settings map[string]an
 		a.requestRebuild()
 	})
 
-	infoX := x + 254
-	stepSec := max(int64(900), quotaSpanDurationSec60(a.quotaSpan60)/4)
-	Button60(t, "时间轴前移", infoX, cursor+11, 28, 30, "‹", "", ButtonKindInset, true, func() {
-		a.quotaOffsetSec60 = quotaClampOffset60(a.quotaOffsetSec60 - stepSec)
-		a.requestRebuild()
-	})
-	infoX += 32
-	Button60(t, "时间轴后移", infoX, cursor+11, 28, 30, "›", "", ButtonKindInset, true, func() {
-		a.quotaOffsetSec60 = quotaClampOffset60(a.quotaOffsetSec60 + stepSec)
-		a.requestRebuild()
-	})
-	infoX += 34
+	infoX := x + 258
 	if a.quotaOffsetSec60 != 0 {
 		Button60(t, "时间轴回到现在", infoX, cursor+11, 78, 30, "回到现在", "", ButtonKindInset, true, func() {
 			a.quotaOffsetSec60 = 0
 			a.requestRebuild()
 		})
-		infoX += 84
+		infoX += 88
 	}
 
 	statusText := "未启用监控"
@@ -360,7 +327,7 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 	ovBarW := w - 32
 	// 使用 ui.ButtonBase 接管底层鼠标捕获，保证按下拖动与点击定位均可流畅触发 PointerMove
 	ovBar := ui.ButtonBase().Key("quota-overview-bar").Style(
-		style.Position(style.Absolute), style.Left(x+16), style.Top(y+28), style.Width(ovBarW), style.Height(24),
+		style.Position(style.Absolute), style.Left(x+16), style.Top(y+31), style.Width(ovBarW), style.Height(18),
 		style.Radius(5), style.Background(Col(t.inset)), style.Cursor(style.CursorPointer),
 		style.BorderWidth(0),
 	).Label("拖动、点击或按左右方向键浏览时间轴总览")
@@ -683,7 +650,7 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 					tagW := min(float32(210), textWidth60(tagTxt, 10.5)+26)
 					targetReset := rowReset
 					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-r-%d-%d", rIdx, mIdx)).Style(
-						style.Position(style.Absolute), style.Left(trackX+trackW-tagW-8), style.Top(curY+28), style.Width(tagW), style.Height(24),
+						style.Position(style.Absolute), style.Left(trackX+trackW-tagW-8), style.Top(curY+29), style.Width(tagW), style.Height(22),
 						style.Radius(6), style.Background(AlphaCol(rowAccent, 0.14)), style.Cursor(style.CursorPointer),
 						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
 						style.Hover(style.Background(AlphaCol(rowAccent, 0.24))),
@@ -695,14 +662,14 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 						a.requestRebuild()
 					})
 					jumpBtn.Children(func() {
-						centered60(tagTxt, 4, 0, tagW-8, 24, 10.5, t.text, 500).IgnoreInput(true)
+						centered60(tagTxt, 4, 0, tagW-8, 22, 10.5, t.text, 500).IgnoreInput(true)
 					})
 				} else if rowReset < winStart {
 					tagTxt := "← ↻ " + resetShort
 					tagW := min(float32(210), textWidth60(tagTxt, 10.5)+26)
 					targetReset := rowReset
 					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-l-%d-%d", rIdx, mIdx)).Style(
-						style.Position(style.Absolute), style.Left(trackX+8), style.Top(curY+28), style.Width(tagW), style.Height(24),
+						style.Position(style.Absolute), style.Left(trackX+8), style.Top(curY+29), style.Width(tagW), style.Height(22),
 						style.Radius(6), style.Background(AlphaCol(rowAccent, 0.14)), style.Cursor(style.CursorPointer),
 						style.BorderWidth(1), style.BorderColor(AlphaCol(rowAccent, 0.38)),
 						style.Hover(style.Background(AlphaCol(rowAccent, 0.24))),
@@ -713,7 +680,7 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 						a.requestRebuild()
 					})
 					jumpBtn.Children(func() {
-						centered60(tagTxt, 4, 0, tagW-8, 24, 10.5, t.text, 500).IgnoreInput(true)
+						centered60(tagTxt, 4, 0, tagW-8, 22, 10.5, t.text, 500).IgnoreInput(true)
 					})
 				}
 			}
@@ -1007,7 +974,7 @@ func (a *App) quotaCatalogFilterBar60(t *tokens60, totalCatalog int, x, y, w flo
 	if w >= 640 {
 		const searchW float32 = 176
 		sx := x + w - searchW - 12
-		ui.Box().Style(style.Position(style.Absolute), style.Left(sx), style.Top(y+8), style.Width(searchW), style.Height(28), style.Radius(themes.RadiusControl60), style.Background(Col(t.inset)), style.BorderWidth(1), controlBorder60(t)).
+		ui.Box().Style(style.Position(style.Absolute), style.Left(sx), style.Top(y+8), style.Width(searchW), style.Height(28), style.Radius(themes.RadiusControl60), style.Background(Col(t.inset)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).
 			Children(func() {
 				icon60("search", 8, 6.5, 14, t.muted)
 				qSig := ui.NewSignal(a.quotaSearch60)
@@ -1020,7 +987,7 @@ func (a *App) quotaCatalogFilterBar60(t *tokens60, totalCatalog int, x, y, w flo
 				})
 				ui.TextInputBase(qSig).
 					Placeholder("筛选扩展来源…").
-					Style(style.Position(style.Absolute), style.Left(26), style.Top(5), style.Width(searchW-32), style.Height(18), style.FixedLineHeight(scaledLineHeight60(12)), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+					Style(style.Position(style.Absolute), style.Left(26), style.Top(5), style.Width(searchW-32), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
 					Label("搜索 AI 额度来源")
 			})
 	}

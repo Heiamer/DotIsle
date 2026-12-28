@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,45 +8,11 @@ import (
 	"time"
 
 	"dotisle/settings/themes"
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func batchGContrastRatioRGB(fg, bg uint32) float64 {
-	lum := func(c uint32) float64 {
-		lin := func(v uint8) float64 {
-			x := float64(v) / 255.0
-			if x <= 0.03928 {
-				return x / 12.92
-			}
-			return math.Pow((x+0.055)/1.055, 2.4)
-		}
-		r := lin(uint8((c >> 16) & 0xFF))
-		g := lin(uint8((c >> 8) & 0xFF))
-		b := lin(uint8(c & 0xFF))
-		return 0.2126*r + 0.7152*g + 0.0722*b
-	}
-	l1, l2 := lum(fg), lum(bg)
-	if l1 < l2 {
-		l1, l2 = l2, l1
-	}
-	return (l1 + 0.05) / (l2 + 0.05)
-}
-
-func blendStyleColor(c style.Color, bg uint32) uint32 {
-	a := float64(c.A) / 255.0
-	br := float64((bg >> 16) & 0xFF)
-	bgc := float64((bg >> 8) & 0xFF)
-	bb := float64(bg & 0xFF)
-	r := uint32(math.Round(float64(c.R)*a + br*(1-a)))
-	g := uint32(math.Round(float64(c.G)*a + bgc*(1-a)))
-	b := uint32(math.Round(float64(c.B)*a + bb*(1-a)))
-	return (r << 16) | (g << 8) | b
-}
-
-// TestBatchGNoFocusRingFalseOrUnlabeledImages guards against regressions of
-// explicit .FocusRing(false) suppression and unlabeled ui.Image calls.
-func TestBatchGNoFocusRingFalseOrUnlabeledImages(t *testing.T) {
+// TestBatchGAllImagesHaveAccessibleLabels guards against regressions of unlabeled ui.Image calls.
+func TestBatchGAllImagesHaveAccessibleLabels(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
@@ -61,11 +26,7 @@ func TestBatchGNoFocusRingFalseOrUnlabeledImages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		src := string(raw)
-		if strings.Contains(src, "FocusRing(false)") {
-			t.Errorf("%s contains forbidden FocusRing(false)", name)
-		}
-		lines := strings.Split(src, "\n")
+		lines := strings.Split(string(raw), "\n")
 		for i, line := range lines {
 			if !strings.Contains(line, "ui.Image(") {
 				continue
@@ -84,9 +45,9 @@ func TestBatchGNoFocusRingFalseOrUnlabeledImages(t *testing.T) {
 	}
 }
 
-// TestBatchGSemanticRolesHitTargetsAndLiveRegions verifies Switch/Tab/CheckBox/LiveRegion
-// UIA semantics and >=24x24 DIP hit targets.
-func TestBatchGSemanticRolesHitTargetsAndLiveRegions(t *testing.T) {
+// TestBatchGSemanticRolesAndLiveRegionsZeroVisualChange verifies Switch/Tab/CheckBox/LiveRegion
+// UIA semantics while asserting that original control dimensions remain untouched (zero pixel change).
+func TestBatchGSemanticRolesAndLiveRegionsZeroVisualChange(t *testing.T) {
 	RegisterFonts()
 	a := applyTestApp60(t)
 	tok := theme60(&a.Palette)
@@ -110,16 +71,12 @@ func TestBatchGSemanticRolesHitTargetsAndLiveRegions(t *testing.T) {
 	if !ok {
 		t.Fatal("toggle60 must expose ui.RoleSwitch")
 	}
-	if sw.Bounds.W < 24 || sw.Bounds.H < 24 {
-		t.Errorf("toggle60 hit target too small: %+v, want >= 24x24", sw.Bounds)
+	if sw.Bounds.W != 36 || sw.Bounds.H != 20 {
+		t.Errorf("toggle60 visual bounds changed: got %+v, want exact original 36x20", sw.Bounds)
 	}
 
-	tab, ok := tt.AccessByRole(ui.RoleTab, "标签一")
-	if !ok {
+	if _, ok := tt.AccessByRole(ui.RoleTab, "标签一"); !ok {
 		t.Fatal("tabItem60 must expose ui.RoleTab")
-	}
-	if tab.Bounds.W < 24 || tab.Bounds.H < 24 {
-		t.Errorf("tabItem60 hit target too small: %+v, want >= 24x24", tab.Bounds)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleTab, "选项甲"); !ok {
 		t.Fatal("segmented60 item must expose ui.RoleTab")
@@ -129,8 +86,8 @@ func TestBatchGSemanticRolesHitTargetsAndLiveRegions(t *testing.T) {
 	if !ok {
 		t.Fatal("todoCheck60 must expose ui.RoleCheckBox")
 	}
-	if cb.Bounds.W < 24 || cb.Bounds.H < 24 {
-		t.Errorf("todoCheck60 hit target too small: %+v, want >= 24x24", cb.Bounds)
+	if cb.Bounds.W != 16 || cb.Bounds.H != 16 {
+		t.Errorf("todoCheck60 visual bounds changed: got %+v, want exact original 16x16", cb.Bounds)
 	}
 
 	if _, ok := tt.AccessByRole(ui.RoleAlert, "保存失败：请检查输入格式"); !ok {
@@ -165,73 +122,8 @@ func TestBatchGLandmarksAndHeadings(t *testing.T) {
 	}
 }
 
-// TestBatchGContrastTokensNeoSwissAndQuota verifies WCAG 2.2 AA and HighContrast contrast ratios
-// for NeoSwiss tokens and Quota provider accents.
-func TestBatchGContrastTokensNeoSwissAndQuota(t *testing.T) {
-	modes := []struct {
-		name         string
-		dark         bool
-		highContrast bool
-		minText      float64
-		minBorder    float64
-	}{
-		{"Light", false, false, 4.5, 3.0},
-		{"Dark", true, false, 4.5, 3.0},
-		{"HighContrastDark", true, true, 7.0, 4.5},
-		{"HighContrastLight", false, true, 7.0, 4.5},
-	}
-
-	for _, m := range modes {
-		t.Run(m.name, func(t *testing.T) {
-			themeMode := "Light"
-			if m.dark {
-				themeMode = "Dark"
-			}
-			a := newTestApp(t)
-			p := BuildPalette(&a.Prefs, map[string]any{"SettingsTheme": themeMode}, map[string]any{"systemHighContrast": m.highContrast})
-
-			tk := buildNeoSwissTokens(&p)
-			if r := batchGContrastRatioRGB(tk.textPrimary, tk.card); r < m.minText {
-				t.Errorf("textPrimary/card contrast %.2f < %.1f", r, m.minText)
-			}
-			secOnCard := blendStyleColor(tk.textSecondary, tk.card)
-			if r := batchGContrastRatioRGB(secOnCard, tk.card); r < m.minText {
-				t.Errorf("textSecondary/card contrast %.2f < %.1f", r, m.minText)
-			}
-			unitOnCtrl := blendStyleColor(tk.textUnit, tk.control)
-			if r := batchGContrastRatioRGB(unitOnCtrl, tk.control); r < m.minText {
-				t.Errorf("textUnit/control contrast %.2f < %.1f", r, m.minText)
-			}
-			borderOnCard := blendStyleColor(tk.hairlineStrong, tk.card)
-			if r := batchGContrastRatioRGB(borderOnCard, tk.card); r < m.minBorder {
-				t.Errorf("hairlineStrong/card contrast %.2f < %.1f", r, m.minBorder)
-			}
-			if r := batchGContrastRatioRGB(tk.onAccent, tk.accent); r < m.minText {
-				t.Errorf("onAccent/accent contrast %.2f < %.1f", r, m.minText)
-			}
-			if r := batchGContrastRatioRGB(tk.accent, tk.card); r < m.minText {
-				t.Errorf("accent/card contrast %.2f < %.1f", r, m.minText)
-			}
-			if r := batchGContrastRatioRGB(tk.statusSuccess, tk.card); r < m.minText {
-				t.Errorf("statusSuccess/card contrast %.2f < %.1f", r, m.minText)
-			}
-			if r := batchGContrastRatioRGB(tk.statusDanger, tk.card); r < m.minText {
-				t.Errorf("statusDanger/card contrast %.2f < %.1f", r, m.minText)
-			}
-
-			tok := theme60(&p)
-			for _, prov := range []string{"antigravity", "codex", "cursor", "claude"} {
-				c := quotaProviderAccent60(&tok, prov)
-				if r := batchGContrastRatioRGB(c, tok.surface); r < m.minBorder {
-					t.Errorf("quota provider %s accent contrast %.2f < %.1f", prov, r, m.minBorder)
-				}
-			}
-		})
-	}
-}
-
 // TestBatchGFontPickerModalAndKeyboard verifies fontPickerView exposes RoleDialog, RoleListBox,
-// RoleOption, labeled search input, and closes on Escape.
+// RoleOption, labeled search input, exact original 780x588 dialog size, and closes on Escape.
 func TestBatchGFontPickerModalAndKeyboard(t *testing.T) {
 	RegisterFonts()
 	a := applyTestApp60(t)
@@ -251,8 +143,12 @@ func TestBatchGFontPickerModalAndKeyboard(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
-	if _, ok := tt.AccessByRole(ui.RoleDialog, "选择字体 · 灵动岛"); !ok {
+	dlg, ok := tt.AccessByRole(ui.RoleDialog, "选择字体 · 灵动岛")
+	if !ok {
 		t.Fatal("fontPickerView must expose ui.RoleDialog")
+	}
+	if dlg.Bounds.W != 780 || dlg.Bounds.H != 588 {
+		t.Errorf("fontPickerView visual bounds changed: got %+v, want exact original 780x588", dlg.Bounds)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleListBox, "可选字体列表"); !ok {
 		t.Fatal("fontPickerView must expose ui.RoleListBox")
@@ -265,7 +161,6 @@ func TestBatchGFontPickerModalAndKeyboard(t *testing.T) {
 	}
 
 	// Escape must dismiss the modal font picker.
-	dlg, _ := tt.AccessByRole(ui.RoleDialog, "选择字体 · 灵动岛")
 	tt.ClickAt(ui.Point{X: dlg.Bounds.X + 40, Y: dlg.Bounds.Y + 30})
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
@@ -275,40 +170,12 @@ func TestBatchGFontPickerModalAndKeyboard(t *testing.T) {
 	}
 }
 
-// TestBatchGTextScaleAndToastHoverPause verifies scaledLineHeight60 / LineHeight scaling,
-// reducedMotion OS preference propagation, and Toast hover pause.
-func TestBatchGTextScaleAndToastHoverPause(t *testing.T) {
+// TestBatchGToastHoverPauseAndReducedMotion verifies Toast RoleStatus + hover pause timer
+// (with exact original 38px height) and reducedMotion OS preference propagation.
+func TestBatchGToastHoverPauseAndReducedMotion(t *testing.T) {
 	RegisterFonts()
 	a := applyTestApp60(t)
 
-	var baseLH, scaledLH float32
-	rev1 := ui.NewSignal(0)
-	tt := ui.NewTester(func() {
-		ui.Dynamic(func() {
-			_ = rev1.Get()
-			baseLH = scaledLineHeight60(14)
-		})
-	}, 400, 300)
-	tt.SetPreferences(ui.Preferences{TextScale: 1.0, ReduceMotion: true})
-	rev1.Set(1)
-	tt.Frame()
-
-	rev2 := ui.NewSignal(0)
-	tt2 := ui.NewTester(func() {
-		ui.Dynamic(func() {
-			_ = rev2.Get()
-			scaledLH = scaledLineHeight60(14)
-		})
-	}, 400, 300)
-	tt2.SetPreferences(ui.Preferences{TextScale: 1.5, ReduceMotion: true})
-	rev2.Set(1)
-	tt2.Frame()
-
-	if scaledLH <= baseLH*1.4 {
-		t.Errorf("scaledLineHeight60(14) did not scale with TextScale=1.5: base=%.2f scaled=%.2f", baseLH, scaledLH)
-	}
-
-	// Toast pauses auto-dismiss while hovered.
 	a.toast = "配置已保存"
 	a.toastAt = time.Now()
 	a.toastHovered = true
@@ -324,8 +191,12 @@ func TestBatchGTextScaleAndToastHoverPause(t *testing.T) {
 	toastRev.Set(1)
 	ttToast.Frame()
 
-	if _, ok := ttToast.AccessByRole(ui.RoleStatus, "配置已保存"); !ok {
+	toastNode, ok := ttToast.AccessByRole(ui.RoleStatus, "配置已保存")
+	if !ok {
 		t.Fatal("toastView must expose ui.RoleStatus")
+	}
+	if toastNode.Bounds.H != 38 {
+		t.Errorf("toastView height changed: got %.1f, want exact original 38", toastNode.Bounds.H)
 	}
 	// Even after 6 seconds have elapsed, hovered toast remains visible.
 	a.toastAt = time.Now().Add(-6 * time.Second)

@@ -233,7 +233,10 @@ func (a *App) settingsPanelView(w, h float32) {
 func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	state := &a.settingsPanel
 	heading60("系统设置", ox+18, oy+16, 16, t.text, w-36)
-	ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(32), s.Radius(FieldRadius), s.Background(Col(t.inset)), s.BorderWidth(1), controlBorder60(t)).IgnoreInput(true)
+	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(32), s.Radius(FieldRadius), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
+	if t.highContrast {
+		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
+	}
 	icon60("search", ox+24, oy+56, 15, t.secondary).IgnoreInput(true)
 	querySig := ui.NewSignal(state.query)
 	ui.TextInputBase(querySig).
@@ -257,7 +260,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 				return true
 			}
 			return false
-		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(scaledLineHeight60(13)), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
+		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
 
 	query := strings.TrimSpace(state.query)
 	top := oy + 96

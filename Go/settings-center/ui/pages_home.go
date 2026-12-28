@@ -165,18 +165,6 @@ func (a *App) homePage(x, y, w, viewportH float32) {
 			card.Children(func() { a.deckCard(pages[i], cardW, h, d) })
 		}
 	}
-	if count > 1 {
-		btnX := x + cardW - 76
-		btnY := max(float32(12), y-40)
-		IconButton(&a.Palette, "上一张卡片", btnX, btnY, 32, 32, "chevron_up", true, true, func() {
-			a.deckTo(deckSnap(deckTarget)-deckStep, false)
-			a.requestAnimFrame()
-		})
-		IconButton(&a.Palette, "下一张卡片", btnX+40, btnY, 32, 32, "chevron_down", true, true, func() {
-			a.deckTo(deckSnap(deckTarget)+deckStep, false)
-			a.requestAnimFrame()
-		})
-	}
 }
 
 // Full-sized neighbours keep a constant gap at every intermediate phase.

@@ -542,7 +542,7 @@ func slider60(t *tokens60, label string, x, y, w, h float32, value, minV, maxV f
 		fracSig.Set(st.frac)
 	}
 	knob := ui.SliderBase(fracSig, 0, 1).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).
-		Label(label)
+		Label(label).FocusRing(false)
 	knob.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return

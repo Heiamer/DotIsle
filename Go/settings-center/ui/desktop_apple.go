@@ -59,8 +59,8 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		}
 	})
 	ui.TextInputBase(querySig).
-		Placeholder("搜索组件名称或键…").Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+5), style.Width(searchW-38), style.Height(22), style.FixedLineHeight(scaledLineHeight60(12)), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
-		Label("搜索组件")
+		Placeholder("搜索组件名称或键…").Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+6), style.Width(searchW-38), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+		Label("搜索组件").FocusRing(false)
 
 	ly += 38
 	rule60(&t, x, ly+34, leftW)

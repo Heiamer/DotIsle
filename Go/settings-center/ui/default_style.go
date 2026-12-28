@@ -114,27 +114,30 @@ func SegmentedKeyed(p *Palette, id string, x, y, w float32, labels []string, sel
 
 func CheckControl(p *Palette, label string, x, y float32, selected bool, onClick func()) {
 	s := &p.Scheme
-	t := theme60(p)
 	hit := ui.ButtonBase().Role(ui.RoleCheckBox).Checked(selected).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(36), style.Height(36), style.Radius(12), style.Cursor(style.CursorPointer)).Label(label)
 	if onClick != nil {
 		hit.OnClick(wrapClick(onClick))
 	}
 	hit.Children(func() {
-		box := ui.Box().Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(16), style.Height(16), style.Radius(6)).IgnoreInput(true)
+		box := ui.Box().Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Width(16), style.Height(16), style.Radius(6))
 		surfaceStyle(&box, p, s.Container, 6)
 		checkFG := s.OnPrimary
 		if selected {
 			if p.HighContrast {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				box.Style(style.Background(Col(s.Primary)))
 			} else if p.Dark {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				box.Style(style.Background(Col(0xF3F4F6)))
 				checkFG = 0x111316
 			} else {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				box.Style(style.Background(Col(0x16181D)))
 				checkFG = 0xFFFFFF
 			}
 		} else {
-			box.Style(style.BorderWidth(1.5), controlBorder60(&t))
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			box.Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
 		}
 		box.Children(func() {
 			if selected {

@@ -88,8 +88,10 @@ func (a *App) renderPresetCard20(t *tokens60, x, y, w, h float32, key, title, ba
 	btn.Style(style.Background(Col(t.surface)))
 	if active {
 		btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.blue)), style.Background(activeFill60(t)))
+	} else if t.highContrast {
+		btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)), style.Hover(style.Of(style.BorderWidth(1), style.BorderColor(Col(t.blue)))))
 	} else {
-		btn.Style(style.BorderWidth(1), controlBorder60(t), style.Hover(style.Of(style.BorderWidth(1), style.BorderColor(Col(t.blue)))))
+		btn.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Hover(style.Of(style.BorderWidth(1), style.BorderColor(Col(t.blue)))))
 	}
 	btn.OnClick(wrapClick(func() {
 		a.applyScenePreset20(key)

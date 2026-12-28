@@ -89,7 +89,7 @@ func persistentSwitchRow60(t *tokens60, key, title string, x, y, w, h float32, o
 	btn.Children(func() {
 		ui.Box().Style(s.Position(s.Absolute), s.Left(16), s.Top(0), s.Width(w-90), s.Height(h), s.Justify(s.Center), s.Align(s.Start)).IgnoreInput(true).Children(func() {
 			// TODO(mygo 1.0): .TextColor(Col(t.text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(title).Style(s.Font(textFamily60(title)), s.FontSize(14), s.FixedLineHeight(scaledLineHeight60(14)), s.TextColor(Col(t.text)), s.FontWeight(500), s.SingleLine(true))
+			ui.Text(title).Style(s.Font(textFamily60(title)), s.FontSize(14), s.FixedLineHeight(19), s.TextColor(Col(t.text)), s.FontWeight(500), s.SingleLine(true))
 		})
 		track := t.switchOff
 		if on {
@@ -120,7 +120,7 @@ func previewTextWidth60(text string) float32 {
 
 func previewText60(text string, x, y, w, h float32, rgb uint32, weight int) {
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Justify(s.Center), s.Align(s.Center)).IgnoreInput(true).Children(func() {
-		ui.Text(text).Style(s.Font(textFamily60(text)), s.FontFeatures("tnum"), s.FontSize(13), s.FixedLineHeight(scaledLineHeight60(13)), s.TextColor(Col(rgb)), s.FontWeight(s.Weight(weight)), s.SingleLine(true))
+		ui.Text(text).Style(s.Font(textFamily60(text)), s.FontFeatures("tnum"), s.FontSize(13), s.FixedLineHeight(17), s.TextColor(Col(rgb)), s.FontWeight(s.Weight(weight)), s.SingleLine(true))
 	})
 }
 

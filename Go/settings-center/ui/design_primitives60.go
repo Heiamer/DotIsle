@@ -36,9 +36,6 @@ func SectionHeader60(t *tokens60, title, subtitle string, x, y, w float32) float
 
 // tabItem60 is an underline tab; the bar sits on the hairline its caller draws.
 func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selected bool, click func()) {
-	if h < 28 {
-		h = 28
-	}
 	reduced := t.reducedMotion || ui.Current().Preferences().ReduceMotion
 	item := ui.ButtonBase().Key(key).Role(ui.RoleTab).Label(label).AccessSelected(selected).Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Cursor(s.CursorPointer))

@@ -109,20 +109,19 @@ func (a *App) fontPickerView(w, h float32) {
 		mask := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Top(0), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(AlphaCol(0, 0.5)))
 		mask.OnClick(closePicker)
 
-		dw := min(float32(780), max(float32(520), w-40))
-		dh := min(float32(588), max(float32(420), h-40))
+		const dw, dh float32 = 780, 588
 		px, py := (w-dw)/2, (h-dh)/2
-		dialog := ui.Box().Key("font-picker-dialog").Modal().Role(ui.RoleDialog).Label("选择字体 · 灵动岛").Focusable().
+		dialog := ui.Box().Key("font-picker-dialog").Modal().Role(ui.RoleDialog).Label("选择字体 · 灵动岛").Focusable().FocusRing(false).
 			Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(px), mygostyle.Top(py), mygostyle.Width(dw), mygostyle.Height(dh), mygostyle.Background(Col(s.Surface)))
 		overlayStyle(&dialog, &a.Palette)
 		dialog.OverlayShortcut(0, ui.KeyEscape, closePicker)
 		dialog.Children(func() {
-			Label("选择字体 · 灵动岛", 28, 20, 24, s.OnSurface, true, dw-110).Role(ui.RoleHeading).Level(2)
-			IconButton(&a.Palette, "取消选择字体", dw-64, 16, 44, 44, "close", false, true, closePicker)
-			Label("搜索本机已安装的字体；选中后先预览，确认才会应用。", 28, 58, 12, s.OnSurfaceVariant, false, dw-56)
+			Label("选择字体 · 灵动岛", 28, 20, 24, s.OnSurface, true, 480).Role(ui.RoleHeading).Level(2)
+			IconButton(&a.Palette, "取消选择字体", 780-64, 16, 44, 44, "close", false, true, closePicker)
+			Label("搜索本机已安装的字体；选中后先预览，确认才会应用。", 28, 58, 12, s.OnSurfaceVariant, false, 780-56)
 
 			// Search field.
-			listW := min(float32(420), dw*0.54)
+			const listW float32 = 420
 			ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(28), mygostyle.Top(84), mygostyle.Width(listW), mygostyle.Height(46), mygostyle.Radius(12), mygostyle.Background(Col(s.High)), mygostyle.BorderWidth(2), mygostyle.BorderColor(Col(s.Primary)))
 			querySig := ui.NewSignal(p.query)
 			ui.Effect(func() {
@@ -134,11 +133,12 @@ func (a *App) fontPickerView(w, h float32) {
 			ui.TextInput(querySig).
 				Label("搜索字体名称").
 				Placeholder("搜索字体名称").
-				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(42), mygostyle.Top(90), mygostyle.Width(listW-28), mygostyle.Height(34), mygostyle.FontSize(16), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent))
+				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(42), mygostyle.Top(90), mygostyle.Width(392), mygostyle.Height(34), mygostyle.FontSize(16), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent)).
+				FocusRing(false)
 
 			// Family list, scrollable with keyboard navigation.
-			listTop := float32(138)
-			listH := max(float32(120), dh-listTop-84)
+			listTop := float32(128)
+			listH := float32(588) - 128 - 84
 			rows := []string{}
 			for _, family := range builtinFamilies {
 				ensurePreviewFont(family)
@@ -174,7 +174,7 @@ func (a *App) fontPickerView(w, h float32) {
 				}
 				a.requestRebuild()
 			}
-			list := ui.ScrollView().TrackScroll(p.scroll).Key("font-picker-list").Role(ui.RoleListBox).Label("可选字体列表").
+			list := ui.ScrollView().TrackScroll(p.scroll).Scrollbars(false).Key("font-picker-list").Role(ui.RoleListBox).Label("可选字体列表").
 				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(28), mygostyle.Top(listTop), mygostyle.Width(listW), mygostyle.Height(listH))
 			list.Children(func() {
 				contentH := max(listH, float32(len(rows))*rowStep)
@@ -189,7 +189,7 @@ func (a *App) fontPickerView(w, h float32) {
 							rowBase = Col(s.SecondaryContainer)
 						}
 						row := ui.ButtonBase().Key("font-opt-"+fam).Role(ui.RoleOption).AccessSelected(chosen).
-							Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Top(rowY), mygostyle.Width(listW-4), mygostyle.Height(30), mygostyle.Radius(10), mygostyle.Background(rowBase)).
+							Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Top(rowY), mygostyle.Width(420), mygostyle.Height(30), mygostyle.Radius(10), mygostyle.Background(rowBase)).
 							Label("字体 " + fam)
 						hoverLayer(&row, rowBase, s.OnSurface, true)
 						row.OnClick(func() {
@@ -228,10 +228,10 @@ func (a *App) fontPickerView(w, h float32) {
 							ink = s.OnSecondaryContainer
 						}
 						row.Children(func() {
-							Label(fam, 14, 7, 15, ink, chosen, listW-44)
+							Label(fam, 14, 7, 15, ink, chosen, 380)
 							if chosen {
 								if svg := Symbol("check"); svg != nil {
-									ui.Icon(svg).Style(mygostyle.FontSize(16), mygostyle.TextColor(Col(s.Primary)), mygostyle.Position(mygostyle.Absolute), mygostyle.Left(listW-32), mygostyle.Top(8))
+									ui.Icon(svg).Style(mygostyle.FontSize(16), mygostyle.TextColor(Col(s.Primary)), mygostyle.Position(mygostyle.Absolute), mygostyle.Left(392), mygostyle.Top(8))
 								}
 							}
 						})
@@ -239,14 +239,14 @@ func (a *App) fontPickerView(w, h float32) {
 				})
 			})
 			if len(rows) == 0 {
-				Label("没有匹配的字体", 42, listTop+10, 14, s.OnSurfaceVariant, false, listW-28)
+				Label("没有匹配的字体", 42, listTop+10, 14, s.OnSurfaceVariant, false, 392)
 			}
 
 			// Preview pane.
 			family := a.fontPickerPreviewFamily()
 			ensurePreviewFont(family)
-			rx := 28 + listW + 24
-			rw := max(float32(180), dw-rx-28)
+			rx := float32(472)
+			rw := float32(780) - 500
 			Label("预览", rx, 84, 13, s.OnSurfaceVariant, true, rw)
 			Panel(&a.Palette, rx, 104, rw, 176, s.Container)
 			ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rx+14), mygostyle.Top(122), mygostyle.Width(rw-28), mygostyle.Height(44), mygostyle.Radius(10), mygostyle.Background(Col(s.High))).Children(func() {

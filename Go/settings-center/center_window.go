@@ -67,15 +67,15 @@ func (c *centerWindow) show() {
 	if c.app.Shell60 {
 		width, height = ui.WindowW60, ui.WindowH60
 	}
-	minW := min(width, 820)
-	minH := min(height, 600)
 	options := mygo.WindowOptions{
 		Title:             "点屿 · 控制中心",
 		Width:             width,
 		Height:            height,
-		MinWidth:          minW,
-		MinHeight:         minH,
-		DisableResize:     false,
+		MinWidth:          width,
+		MinHeight:         height,
+		MaxWidth:          width,
+		MaxHeight:         height,
+		DisableResize:     true,
 		DisableMaximize:   true,
 		DisableFullScreen: true,
 		Frameless:         true,
