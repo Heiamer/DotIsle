@@ -215,9 +215,9 @@ func TestSettingsGeneral60Save(t *testing.T) {
 			t.Fatalf("%s dispatched %d %s=%v", label, calls-before, key, value)
 		}
 	}
-	check("AutoStart", "AutoStart", true)
-	check("StartupSignatureEnabled", "StartupSignatureEnabled", false)
-	check("StartupGreetingEnabled", "StartupGreetingEnabled", false)
+	check("开机启动", "AutoStart", true)
+	check("设置开场动画", "StartupSignatureEnabled", false)
+	check("开机问候", "StartupGreetingEnabled", false)
 	check("计时", "ControlCenterStartPage", "timers")
 	check("深色", "SettingsTheme", "Dark")
 	if !a.Prefs.Dark {
