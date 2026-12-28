@@ -8,9 +8,68 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
+
+type CrashDumpInfo struct {
+	Name       string    `json:"name"`
+	SizeBytes  int64     `json:"sizeBytes"`
+	ModifiedAt time.Time `json:"modifiedAt"`
+	Path       string    `json:"path"`
+}
+
+// CollectCrashDumpMetadata scans <dataDir>/CrashDumps for .dmp files (skipping symlinks),
+// sorted newest-first, with paths redacted for safe inclusion in diagnostic bundles.
+func CollectCrashDumpMetadata(dataDir string, limit int) []CrashDumpInfo {
+	if strings.TrimSpace(dataDir) == "" {
+		return []CrashDumpInfo{}
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	crashDir := filepath.Join(dataDir, "CrashDumps")
+	dirInfo, err := os.Lstat(crashDir)
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+		return []CrashDumpInfo{}
+	}
+	entries, err := os.ReadDir(crashDir)
+	if err != nil {
+		return []CrashDumpInfo{}
+	}
+	dumps := make([]CrashDumpInfo, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".dmp") {
+			continue
+		}
+		full := filepath.Join(crashDir, name)
+		info, statErr := os.Lstat(full)
+		if statErr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		dumps = append(dumps, CrashDumpInfo{
+			Name:       name,
+			SizeBytes:  info.Size(),
+			ModifiedAt: info.ModTime().UTC(),
+			Path:       RedactText(full, 512),
+		})
+	}
+	sort.Slice(dumps, func(i, j int) bool {
+		if !dumps[i].ModifiedAt.Equal(dumps[j].ModifiedAt) {
+			return dumps[i].ModifiedAt.After(dumps[j].ModifiedAt)
+		}
+		return dumps[i].Name > dumps[j].Name
+	})
+	if len(dumps) > limit {
+		dumps = dumps[:limit]
+	}
+	return dumps
+}
 
 type PrefsDiagStatus struct {
 	ReadOnly   bool   `json:"readOnly"`
@@ -32,6 +91,7 @@ type BundleInput struct {
 	AppVersion        string
 	DataDir           string
 	Now               time.Time
+	Offline           bool
 	ConnStatus        ConnStatusSnapshot
 	PrefsStatus       PrefsDiagStatus
 	ConfigSnapshot    map[string]any
@@ -40,11 +100,13 @@ type BundleInput struct {
 	ErrorRing         ErrorRingSnapshot
 	LogFiles          []string
 	ExtraLogs         []string
+	CrashDumps        []CrashDumpInfo
 }
 
 type DiagnosticBundle struct {
 	SchemaVersion     int                `json:"schemaVersion"`
 	Redacted          bool               `json:"redacted"`
+	Offline           bool               `json:"offline"`
 	GeneratedAt       time.Time          `json:"generatedAt"`
 	Metadata          BundleMetadata     `json:"metadata"`
 	ConnStatus        ConnStatusSnapshot `json:"connStatus"`
@@ -54,6 +116,7 @@ type DiagnosticBundle struct {
 	NativeDiagnostics map[string]any     `json:"nativeDiagnostics,omitempty"`
 	ErrorRing         ErrorRingSnapshot  `json:"errorRing"`
 	LogSummary        []string           `json:"logSummary"`
+	CrashDumps        []CrashDumpInfo    `json:"crashDumps,omitempty"`
 }
 
 // BuildBundle assembles a fully redacted diagnostic bundle from backend state.
@@ -84,9 +147,15 @@ func BuildBundle(in BundleInput) DiagnosticBundle {
 	prefsStatus.LoadError = RedactText(prefsStatus.LoadError, 512)
 	prefsStatus.BackupPath = RedactText(prefsStatus.BackupPath, 512)
 
+	dumps := in.CrashDumps
+	if dumps == nil && in.DataDir != "" {
+		dumps = CollectCrashDumpMetadata(in.DataDir, 10)
+	}
+
 	return DiagnosticBundle{
 		SchemaVersion: 2,
 		Redacted:      true,
+		Offline:       in.Offline,
 		GeneratedAt:   now,
 		Metadata: BundleMetadata{
 			AppVersion:  ver,
@@ -103,6 +172,7 @@ func BuildBundle(in BundleInput) DiagnosticBundle {
 		NativeDiagnostics: RedactMap(in.NativeDiagnostics),
 		ErrorRing:         in.ErrorRing,
 		LogSummary:        logs,
+		CrashDumps:        dumps,
 	}
 }
 

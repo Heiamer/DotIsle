@@ -204,11 +204,13 @@ void testAllowValidTargetsAndControlledAllowlist() {
              "ms-settings:bluetooth",
              "ms-settings:clipboard",
              "ms-settings:powersleep",
+             "ms-settings:notifications",
          }) {
         auto r = ValidateLaunchTarget(std::string_view(allowedUri), settingsPolicy);
         CHECK(r.ok);
         CHECK(r.kind == LaunchTargetKind::ControlledProtocol);
     }
+    CHECK(!ValidateLaunchTarget(std::string_view("ms-settings:notifications-evil"), settingsPolicy).ok);
     CHECK(!ValidateLaunchTarget(std::string_view("ms-settings:developers"), settingsPolicy).ok);
     CHECK(!ValidateLaunchTarget(std::string_view("ms-msdt:/id"), settingsPolicy).ok);
     CHECK(!ValidateLaunchTarget(std::string_view("https://example.com"), settingsPolicy).ok);

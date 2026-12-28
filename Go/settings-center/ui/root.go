@@ -75,11 +75,17 @@ type App struct {
 	ConnErrDetail      *diagnostics.ConnErrorInfo
 	ConnTracker        *diagnostics.ConnStatusTracker
 	ErrorRing          *diagnostics.ErrorRingBuffer
-	diagMu             sync.RWMutex
-	diagVersion        string
-	diagConfigSnap     map[string]any
-	diagPrefsSnap      map[string]any
-	diagPrefsStatus    diagnostics.PrefsDiagStatus
+	diagMu              sync.RWMutex
+	diagVersion         string
+	diagConfigSnap      map[string]any
+	diagPrefsSnap       map[string]any
+	diagPrefsStatus     diagnostics.PrefsDiagStatus
+	CrashCircuitOpen    bool
+	CrashBundlePath     string
+	RecoveryNotice      string
+	diagCircuitOpen     bool
+	diagCrashBundlePath string
+	diagRecoveryNotice  string
 	Page               int
 	SettingsTab        uint8
 	settingsPanel      settingsPanelState
@@ -517,8 +523,51 @@ func (a *App) nativeDiagnosticsSnapshot() map[string]any {
 	return nil
 }
 
+// ApplyCrashRecoveryState records crash recovery / circuit breaker status so the
+// settings center stays alive and includes crash metadata in offline diagnostics.
+func (a *App) ApplyCrashRecoveryState(circuitOpen bool, bundlePath, notice string) {
+	a.ensureDiagnostics()
+	a.CrashCircuitOpen = circuitOpen
+	if bundlePath != "" {
+		a.CrashBundlePath = bundlePath
+	}
+	if notice != "" {
+		a.RecoveryNotice = notice
+	}
+	a.diagMu.Lock()
+	a.diagCircuitOpen = circuitOpen
+	if bundlePath != "" {
+		a.diagCrashBundlePath = bundlePath
+	}
+	if notice != "" {
+		a.diagRecoveryNotice = notice
+	}
+	a.diagMu.Unlock()
+	if notice != "" {
+		code := "ISLAND_CRASH_RECOVERY"
+		if circuitOpen {
+			code = "ISLAND_CRASH_CIRCUIT_OPEN"
+		}
+		a.ErrorRing.Push(diagnostics.CategoryIPC, code, notice, bundlePath, "crash-recovery", time.Now())
+	}
+}
+
+// ExportOfflineDiagnostics exports a redacted diagnostic bundle directly to
+// <Data>/Diagnostics without requiring a live LyricIsland.exe IPC connection.
+func (a *App) ExportOfflineDiagnostics(format string) (string, error) {
+	if strings.TrimSpace(a.Data) == "" {
+		return "", errors.New("data directory is empty")
+	}
+	if strings.TrimSpace(format) == "" {
+		format = "zip"
+	}
+	bundle := a.BuildDiagnosticBundle()
+	return diagnostics.WriteBundleToFile(filepath.Join(a.Data, "Diagnostics"), format, bundle)
+}
+
 // BuildDiagnosticBundle builds a redacted diagnostic bundle safe to serve from
-// localapi or export to JSON/ZIP on any goroutine.
+// localapi or export to JSON/ZIP on any goroutine, including when LyricIsland.exe
+// is offline or in crash circuit-open state.
 func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 	a.ensureDiagnostics()
 	a.diagMu.RLock()
@@ -526,17 +575,36 @@ func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 	cfgSnap := a.diagConfigSnap
 	prefsSnap := a.diagPrefsSnap
 	prefsStatus := a.diagPrefsStatus
+	circuitOpen := a.diagCircuitOpen
+	crashBundle := a.diagCrashBundlePath
+	recoveryNotice := a.diagRecoveryNotice
 	a.diagMu.RUnlock()
+
+	connSnap := a.ConnTracker.Snapshot()
+	nativeDiag := a.nativeDiagnosticsSnapshot()
+	if circuitOpen || crashBundle != "" || recoveryNotice != "" {
+		merged := map[string]any{}
+		for k, v := range nativeDiag {
+			merged[k] = v
+		}
+		merged["crashRecovery"] = map[string]any{
+			"circuitOpen":     circuitOpen,
+			"crashBundlePath": diagnostics.RedactText(crashBundle, 512),
+			"recoveryNotice":  diagnostics.RedactText(recoveryNotice, 512),
+		}
+		nativeDiag = merged
+	}
 
 	return diagnostics.BuildBundle(diagnostics.BundleInput{
 		AppVersion:        ver,
 		DataDir:           a.Data,
 		Now:               time.Now().UTC(),
-		ConnStatus:        a.ConnTracker.Snapshot(),
+		Offline:           !connSnap.Connected,
+		ConnStatus:        connSnap,
 		PrefsStatus:       prefsStatus,
 		ConfigSnapshot:    cfgSnap,
 		PrefsSnapshot:     prefsSnap,
-		NativeDiagnostics: a.nativeDiagnosticsSnapshot(),
+		NativeDiagnostics: nativeDiag,
 		ErrorRing:         a.ErrorRing.Snapshot(),
 		LogFiles:          diagnosticLogFiles(a.Data),
 	})

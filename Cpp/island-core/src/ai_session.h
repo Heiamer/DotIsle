@@ -210,11 +210,15 @@ public:
     /// 启动 Windows 命名管道实时阻塞 Hook 服务（默认 \\.\pipe\DotIsle.AgentHook），支持 Claude / Codex / Gemini / Antigravity 双向问答与审批。
     void startHookServer(std::wstring pipeName, std::function<void()> onChanged);
     /// 启动本机环回 127.0.0.1 HTTP Hook 服务（兼容 Claude Code 原生 type:"http" Hook，port=0 表示由系统分配临时端口）。
-    bool startHttpHookServer(uint16_t port = 19876);
+    bool startHttpHookServer(uint16_t port = 19876, std::string bearerToken = {});
     /// 停止本机 HTTP Hook 服务。
     void stopHttpHookServer();
     /// 返回当前实际监听的本机 HTTP Hook 端口（未启动时返回 0）。
     uint16_t httpHookPort() const noexcept { return httpHookPort_.load(std::memory_order_acquire); }
+    /// 返回当前 HTTP Hook 鉴权 Bearer Token（未初始化时为空）。
+    std::string httpHookToken() const;
+    /// 返回当前 HTTP Hook 对应的 curl -K 认证配置文件路径（无数据目录时为空）。
+    std::filesystem::path httpHookCurlConfigPath() const;
     /// 停止命名管道与 HTTP Hook 服务并向所有挂起连接优雅返回 "{}"。
     void stopHookServer();
 
@@ -346,6 +350,9 @@ private:
     std::thread httpAcceptThread_;
     std::mutex httpClientsMtx_;
     std::vector<std::unique_ptr<HttpHookClientSlot>> httpClients_;
+    mutable std::mutex httpAuthMtx_;
+    std::string httpHookToken_;
+    std::filesystem::path httpHookCurlConfigPath_;
 
     std::unordered_map<std::string, std::vector<std::shared_ptr<PendingHookRequest>>> pendingHooks_;
     std::unordered_map<std::string, AiSession> hookSessions_;

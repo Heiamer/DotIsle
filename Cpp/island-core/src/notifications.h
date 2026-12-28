@@ -21,6 +21,8 @@ struct Notifications {
     static Text extractVerificationCode(View text);
     void stop();
     void poll(const Object& config,ULONGLONG now);
+    bool dismissSystemNotification(uint32_t systemNotificationId);
+    void refreshAccessNow();
     std::deque<Activity> queue;
     std::deque<im::ImRawEvent> imSignals;
     std::deque<im::ImPlatform> activatedImPlatforms;

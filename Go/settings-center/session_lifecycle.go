@@ -152,6 +152,11 @@ func (l *localAPILifecycle) ensureStarted(onStarted func()) (localAPIService, bo
 	return service, true, nil
 }
 
+func (l *localAPILifecycle) EnsureStarted(onStarted func()) (bool, error) {
+	_, ok, err := l.ensureStarted(onStarted)
+	return ok, err
+}
+
 func (l *localAPILifecycle) Publish(snapshot map[string]any, onStarted func()) (bool, error) {
 	service, ok, err := l.ensureStarted(onStarted)
 	if !ok || err != nil {

@@ -90,13 +90,14 @@ inline LaunchTargetValidation reject(const char* msgUtf8, const wchar_t* msgWide
 }
 
 inline bool isControlledMsSettingsUri(std::string_view lowerUri) noexcept {
-    constexpr std::array<std::string_view, 6> kAllowedMsSettings = {
+    constexpr std::array<std::string_view, 7> kAllowedMsSettings = {
         "ms-settings:",
         "ms-settings:display",
         "ms-settings:network",
         "ms-settings:bluetooth",
         "ms-settings:clipboard",
         "ms-settings:powersleep",
+        "ms-settings:notifications",
     };
     return std::ranges::find(kAllowedMsSettings, lowerUri) != kAllowedMsSettings.end();
 }

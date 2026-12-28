@@ -30,6 +30,7 @@ type Server struct {
 	bridge                    Bridge
 	http                      *http.Server
 	address, token, discovery string
+	dataDir                   string
 	done                      chan struct{}
 	closeOnce                 sync.Once
 	events                    snapshotStream
@@ -72,7 +73,7 @@ func Start(data string, bridge Bridge) (*Server, error) {
 	}
 	s := &Server{
 		bridge: bridge, address: listener.Addr().String(), token: hex.EncodeToString(secret[:]),
-		discovery: filepath.Join(data, "api-endpoint.json"), done: make(chan struct{}),
+		discovery: filepath.Join(data, "api-endpoint.json"), dataDir: data, done: make(chan struct{}),
 		events: snapshotStream{changed: make(chan struct{})}, commands: make(chan struct{}, 1), sockets: make(chan struct{}, 8),
 	}
 	if err := s.writeDiscovery(data); err != nil {
@@ -165,7 +166,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		send(w, 200, map[string]any{"apiVersion": 1, "commands": featureCommands,
-			"endpoints": []string{"GET /api/v1/capabilities", "GET /api/v1/status", "GET /api/v1/state", "GET /api/v1/diagnostics", "GET /api/v1/diagnostics/export", "POST /api/v1/display", "DELETE /api/v1/display/{id}", "POST /api/v1/commands/{name}", "GET /api/v1/ws"},
+			"endpoints": []string{"GET /api/v1/capabilities", "GET /api/v1/status", "GET /api/v1/state", "GET /api/v1/diagnostics", "GET /api/v1/diagnostics/export", "POST /api/v1/diagnostics/export", "POST /api/v1/display", "DELETE /api/v1/display/{id}", "POST /api/v1/commands/{name}", "GET /api/v1/ws"},
 			"display": map[string]any{
 				"maxItems": 16, "ttlSeconds": []int{1, 3600}, "defaultTtlSeconds": 15,
 				"fields":  []string{"id", "title", "detail", "ttlSeconds", "activate", "icon", "progress", "indeterminate", "link", "url", "path", "options", "buttons"},
@@ -190,8 +191,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.serveDiagnostics(w)
 		}
 	case path == "/api/v1/diagnostics/export":
-		if method(http.MethodGet) {
+		if r.Method == http.MethodGet {
 			s.serveDiagnosticsExport(w, r)
+		} else if r.Method == http.MethodPost {
+			s.serveDiagnosticsExportToFile(w, r)
+		} else {
+			fail(w, 405, "method not allowed")
 		}
 	case path == "/api/v1/display":
 		if method(http.MethodPost) {
@@ -321,4 +326,49 @@ func (s *Server) serveDiagnosticsExport(w http.ResponseWriter, r *http.Request) 
 	default:
 		fail(w, 400, "unsupported diagnostics export format (use zip or json)")
 	}
+}
+
+func (s *Server) serveDiagnosticsExportToFile(w http.ResponseWriter, r *http.Request) {
+	bundle, ok := s.currentDiagnostics()
+	if !ok {
+		bundle = diagnostics.BuildBundle(diagnostics.BundleInput{
+			DataDir: s.dataDir,
+			Offline: true,
+		})
+	}
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" && r.Body != nil {
+		var body struct {
+			Format string `json:"format"`
+		}
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, 4096)); err == nil && len(raw) > 0 {
+			if json.Unmarshal(raw, &body) == nil {
+				format = strings.ToLower(strings.TrimSpace(body.Format))
+			}
+		}
+	}
+	if format == "" {
+		format = "zip"
+	}
+	if format != "zip" && format != "json" {
+		fail(w, 400, "unsupported diagnostics export format (use zip or json)")
+		return
+	}
+	if strings.TrimSpace(s.dataDir) == "" {
+		fail(w, 500, "diagnostics data directory unavailable")
+		return
+	}
+	diagDir := filepath.Join(s.dataDir, "Diagnostics")
+	outPath, err := diagnostics.WriteBundleToFile(diagDir, format, bundle)
+	if err != nil {
+		fail(w, 500, "failed to write offline diagnostics bundle")
+		return
+	}
+	send(w, 200, map[string]any{
+		"success":        true,
+		"path":           outPath,
+		"format":         format,
+		"offline":        bundle.Offline,
+		"crashDumpCount": len(bundle.CrashDumps),
+	})
 }

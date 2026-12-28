@@ -83,7 +83,12 @@ void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
     event.SetNamedValue(L"clock",str(clock.now));
     event.SetNamedValue(L"t",num(epoch()));
     event.SetNamedValue(L"todoId",kind==L"todo" || kind==L"automation" ? str(card.id) : nil());
-    if (kind==L"notice") event.SetNamedValue(L"sourceId",str(card.id));
+    if (kind==L"notice") {
+        event.SetNamedValue(L"sourceId",str(card.id));
+        if (card.systemNotificationId != 0) {
+            event.SetNamedValue(L"systemNotificationId",num(static_cast<double>(card.systemNotificationId)));
+        }
+    }
     Array next;
     for (unsigned index=history.items.Size()>=200 ? history.items.Size()-199 : 0; index<history.items.Size(); ++index) next.Append(history.items.GetAt(index));
     next.Append(event);
@@ -287,6 +292,35 @@ void Notifications::stop() {
     retry = 0;
 }
 
+bool Notifications::dismissSystemNotification(uint32_t systemNotificationId) {
+    if (systemNotificationId == 0 || !listener || !listener->source) return false;
+    try {
+        if (listener->source.GetAccessStatus() != UserNotificationListenerAccessStatus::Allowed) {
+            return false;
+        }
+        listener->source.RemoveNotification(systemNotificationId);
+        for (auto it = listener->seen.begin(); it != listener->seen.end();) {
+            if (it->id == systemNotificationId) {
+                it = listener->seen.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void Notifications::refreshAccessNow() {
+    retry = 0;
+    if (listener) {
+        listener->requested = false;
+        listener->wnfGate.reset();
+        listener->wpnLastPoll = 0;
+    }
+}
+
 DWORD Notifications::delay(bool standby) const {
     return static_cast<DWORD>(telemetry::computeNotificationDelayMs(listener && listener->pending, standby));
 }
@@ -355,6 +389,8 @@ Object Notifications::status() const {
     status.SetNamedValue(L"shellHookReady",flag(listener && listener->shellHookReady));
     status.SetNamedValue(L"shellHookError",num(static_cast<double>(listener ? listener->shellHookError : 0u)));
     status.SetNamedValue(L"droppedCount",num(static_cast<double>(droppedCount)));
+    status.SetNamedValue(L"canOpenSystemSettings",flag(true));
+    status.SetNamedValue(L"settingsUri",str(L"ms-settings:notifications"));
     return status;
 }
 
@@ -755,6 +791,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 card.id = source;
                 card.title = label;
                 card.detail = L"收到一条新通知";
+                card.systemNotificationId = item.Id();
                 Text toastTitle, toastBody;
                 try {
                     if (auto visual = item.Notification().Visual()) {

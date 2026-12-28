@@ -145,7 +145,11 @@ func main() {
 		},
 	}
 	closeAPI := apiLifecycle.Close
-	// Start only once the native state pump has identified the owning instance.
+	// Start localapi eagerly so offline diagnostics (/api/v1/diagnostics & /export)
+	// remain reachable even if LyricIsland.exe never connects or trips the crash circuit breaker.
+	if _, err := apiLifecycle.EnsureStarted(nil); err != nil {
+		log.Printf("local API eager start: %v", err)
+	}
 	publishAPI := func(state *island.State) {
 		if _, err := apiLifecycle.PublishRaw(state.RawJSON, state.Raw, func() {
 			center.allowIdleExit = false
@@ -223,13 +227,16 @@ func main() {
 		select {
 		case initial = <-snapshots:
 			if initial != nil {
-				if initial.Exited {
+				if initial.Exited && !initial.CircuitOpen {
 					// No matching native process owns this center. Quit may arrive
 					// before the native event loop starts, so end this stray host now.
 					closeAPI()
 					host.Stop()
 
 					os.Exit(0)
+				}
+				if initial.CircuitOpen || initial.RecoveryNotice != "" || initial.CrashBundlePath != "" {
+					app.ApplyCrashRecoveryState(initial.CircuitOpen, initial.CrashBundlePath, initial.RecoveryNotice)
 				}
 				if initial.Err == "" {
 					watchOwner(initial.ProcessID)
@@ -263,6 +270,11 @@ func main() {
 					// instead of staying alive with a dead pipe connection, because
 					// it keeps the single-instance mutex and swallows the next
 					// show request. This check has to come before idleExit.
+					if st.CircuitOpen {
+						app.ApplyCrashRecoveryState(true, st.CrashBundlePath, st.RecoveryNotice)
+						app.ApplyPacketWithError(nil, false, st.Err, st.ConnError)
+						return
+					}
 					if st.Exited {
 						closeAPI()
 						host.Stop()
@@ -271,6 +283,9 @@ func main() {
 					}
 					if center.idleExit {
 						return
+					}
+					if st.RecoveryNotice != "" || st.CrashBundlePath != "" {
+						app.ApplyCrashRecoveryState(false, st.CrashBundlePath, st.RecoveryNotice)
 					}
 					if st.Err != "" {
 						app.ApplyPacketWithError(nil, false, st.Err, st.ConnError)
