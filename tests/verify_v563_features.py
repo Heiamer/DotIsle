@@ -96,7 +96,7 @@ def run(args):
         os.environ["DOTISLE_FORCE_GSMTC_UNAVAILABLE"] = "1"
         app = Runtime(args.binary_dir, work_root / "data")
         app.data.mkdir(parents=True, exist_ok=True)
-        app_version = detect_runtime_version(args.binary_dir, fallback="5.6.4")
+        app_version = detect_runtime_version(args.binary_dir, fallback="6.0.0")
         write_consent_json(
             app.data,
             app_version=app_version,
@@ -400,7 +400,7 @@ def run(args):
         # 导出合法备份
         r_bk_exp = app.request("exportConfigBackup", {"path": str(backup_file)})
         assert r_bk_exp.get("success") is True, f"exportConfigBackup 失败: {r_bk_exp}"
-        assert r_bk_exp.get("appVersion") == "5.6.4" and r_bk_exp.get("schemaVersion") == 1, f"备份版本字段异常: {r_bk_exp}"
+        assert r_bk_exp.get("appVersion") == "6.0.0" and r_bk_exp.get("schemaVersion") == 1, f"备份版本字段异常: {r_bk_exp}"
         assert len(r_bk_exp.get("checksum", "")) == 64 and backup_file.is_file(), f"备份文件或校验和缺失: {r_bk_exp}"
 
         # 篡改备份文件后导入必须失败且原配置零损伤

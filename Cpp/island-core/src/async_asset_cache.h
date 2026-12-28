@@ -266,7 +266,7 @@ public:
         queue_.push_back(key);
         inFlight_.insert(key);
         ++jobsEnqueued_;
-        cv_.notify_one();
+        cv_.notify_all(); // The worker and waitFor callers share this condition variable.
         return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
     }
 
@@ -298,6 +298,10 @@ public:
 
     /// 桌面宿主 stop 之后，同进程预览仍需重新拉起后台线程。
     void ensureRunning() {
+        // A concurrent shutdown must finish joining the old worker before we can
+        // clear stopped_. Never block a rendering thread on an in-progress decode.
+        std::unique_lock lifecycle(lifecycleMu_, std::try_to_lock);
+        if (!lifecycle) return;
         std::lock_guard lk(mu_);
         stopped_ = false;
         ensureWorkerStartedLocked();
@@ -347,32 +351,35 @@ public:
 
     /// 停止并 join 后台线程（幂等，可重复调用；调用后可安全析构）。
     void shutdown() noexcept {
+        stopWorker(false);
+    }
+
+    /// 重置停止状态以支持跨生命周期重启（例如 dotisle_desktop_run 多轮启停）。
+    void restart() {
+        stopWorker(true);
+    }
+
+private:
+    void stopWorker(bool restartAfterJoin) noexcept {
+        std::lock_guard lifecycle(lifecycleMu_);
         std::thread workerToJoin;
         {
             std::lock_guard lk(mu_);
             stopped_ = true;
             queue_.clear();
             inFlight_.clear();
+            cache_.clear();
+            failedUntil_.clear();
             workerToJoin = std::move(worker_);
         }
         cv_.notify_all();
-        if (workerToJoin.joinable()) {
-            try {
-                workerToJoin.join();
-            } catch (...) {}
+        if (workerToJoin.joinable()) workerToJoin.join();
+        if (restartAfterJoin) {
+            std::lock_guard lk(mu_);
+            stopped_ = false;
         }
     }
 
-    /// 重置停止状态以支持跨生命周期重启（例如 dotisle_desktop_run 多轮启停）。
-    void restart() {
-        shutdown();
-        std::lock_guard lk(mu_);
-        stopped_ = false;
-        cache_.clear();
-        failedUntil_.clear();
-    }
-
-private:
     static std::uint64_t steadyNowMs() noexcept {
         const auto now = std::chrono::steady_clock::now().time_since_epoch();
         return static_cast<std::uint64_t>(
@@ -414,8 +421,9 @@ private:
                 if (loadCopy) {
                     loaded = loadCopy(key);
                     if (loaded.has_value() && (!validateCopy || validateCopy(*loaded))) {
-                        ok = true;
                         itemBytes = sizeCopy ? sizeCopy(*loaded) : 0u;
+                        // An uncacheable result must not trigger an endless ready/reload loop.
+                        ok = cfg_.maxCacheBytes == 0 || itemBytes <= cfg_.maxCacheBytes;
                     }
                 }
             } catch (...) {
@@ -457,6 +465,7 @@ private:
     }
 
     AsyncLoaderConfig cfg_;
+    std::mutex lifecycleMu_;
     mutable std::mutex mu_;
     std::condition_variable cv_;
     BoundedLruCache<Key, Result, Hash, Equal> cache_;

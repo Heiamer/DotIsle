@@ -1,4 +1,4 @@
-"""DotIsle 5.6.4 统一本地 / CI 验证门禁脚本。
+"""DotIsle 6.0.0 统一本地 / CI 验证门禁脚本。
 
 整合四阶段闭环校验，一条命令串联：
 1. `unit`：Python 单元测试、Python SDK 单元测试、Node 歌词时间轴单测、Go `-race` 单元测试与短时 Fuzz 烟测、可选 CMake CTest；
@@ -464,8 +464,15 @@ def run_soak_stage(
     try:
         proc.start()
         assert proc.proc is not None
-        # 预热一轮后采集基线
+        # IPC may be ready before D3D and the first swap chain. Compare like-for-like
+        # frames so one-time device initialization does not count as per-round drift.
+        deadline = time.monotonic() + 10.0
         warmup = proc.client.request("state")
+        while not warmup.get("renderFrames"):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Soak 预热期间未完成首帧渲染")
+            time.sleep(0.05)
+            warmup = proc.client.request("state")
         h0, ws0 = sample_windows_process_metrics(proc.proc.pid)
         samples.append(
             SoakSample(
@@ -661,7 +668,7 @@ def run_unified_gate(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DotIsle 5.6.4 统一本地 / CI 验证门禁")
+    parser = argparse.ArgumentParser(description="DotIsle 6.0.0 统一本地 / CI 验证门禁")
     parser.add_argument(
         "--stages",
         nargs="+",

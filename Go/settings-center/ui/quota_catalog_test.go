@@ -485,8 +485,14 @@ func TestQuota20CatalogCardDoesNotPreselectUnimplementedSource(t *testing.T) {
 		},
 		"profiles": []any{},
 	}
-	tt := ui.NewTester(a.View, 1200, 900)
+	tt := ui.NewTester(a.View, 1200, 1400)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	// 点击进入二级「数据源与 Hook 接入」子页面
+	if err := tt.Click("数据源与 Hook 接入"); err != nil {
+		t.Fatalf("enter data sources subpage failed: %v", err)
+	}
+	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("接入 豆包"); err != nil {
 		t.Fatalf("doubao catalog card missing: %v", err)

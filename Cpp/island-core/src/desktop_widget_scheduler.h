@@ -84,11 +84,10 @@ private:
 /// 严格对齐 desktop_bridge.cpp 中各组件的 paintWidgetContent 实现，不做多余轮询。
 constexpr TimeGranularity classifyWidgetTimeGranularity(
     std::wstring_view kind,
-    std::wstring_view size) noexcept {
-    // 模拟表盘/方形多表盘绘制秒针；黑胶唱片播放态按秒旋转；数字时钟的 small / large 尺寸绘制红色秒级进度条
-    if (kind == L"analogClock" || kind == L"squareClock" || kind == L"vinylRecord") return TimeGranularity::Second;
-    if (kind == L"clock") {
-        return (size == L"medium") ? TimeGranularity::Minute : TimeGranularity::Second;
+    std::wstring_view /*size*/) noexcept {
+    // 模拟表盘/方形多表盘/全尺寸数字时钟均包含实时秒针或秒数显示；黑胶唱片播放态按秒旋转
+    if (kind == L"analogClock" || kind == L"squareClock" || kind == L"vinylRecord" || kind == L"clock") {
+        return TimeGranularity::Second;
     }
 
     // 分钟级展示组件（含透明玻璃大时钟、每分钟轮播的 photoFrame 与按分钟刷新的磁盘容量 storage）

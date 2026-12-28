@@ -151,6 +151,32 @@ int main() {
         expect(lightSynth.preferDarkText, "light backdrop glass uses dark foreground text");
     }
 
+    // 5b. 可读性：任何壁纸上，卡片中央与前景主文字的对比度都不低于 4.5:1
+    {
+        const auto linear = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+        const auto luminance = [&](const std::uint8_t* bgra) {
+            return 0.2126f * linear(bgra[2] / 255.0f) + 0.7152f * linear(bgra[1] / 255.0f) + 0.0722f * linear(bgra[0] / 255.0f);
+        };
+        for (const auto& wall : {makeHighContrastStripeImage(180, 120), makeSolidImage(180, 120, 128, 128, 128), makeSolidImage(180, 120, 78, 127, 214),
+                                 makeSolidImage(180, 120, 250, 250, 250), makeSolidImage(180, 120, 8, 8, 10)}) {
+            const auto monet = extractMonetPalette(wall);
+            for (const auto material : {WidgetMaterialKind::LiquidGlass, WidgetMaterialKind::MonetFrost}) {
+                for (const bool dark : {false, true}) {
+                    const auto glass = synthesizeGlassBackdrop(wall, material, GlassParams{}, monet, 28.0f, 1.0f, 1.0f, dark);
+                    expect(glass.preferDarkText == !dark, "explicit surface tone is honoured");
+                    const float ink = dark ? 1.0f : 0.0116f;
+                    for (std::uint32_t y = 30; y < 90; y += 3) {
+                        for (std::uint32_t x = 30; x < 150; x += 3) {
+                            const float bg = luminance(glass.image.pixels.data() + (y * 180u + x) * 4u);
+                            const float ratio = (std::max(bg, ink) + 0.05f) / (std::min(bg, ink) + 0.05f);
+                            expect(ratio >= 4.5f, "glass keeps primary text readable");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 6. 彩色动态卡色板测试
     {
         const auto sunny = computeDynamicCardPalette(L"weather", 0, true);

@@ -183,16 +183,6 @@ func (a *App) paintLightField(w, h float32) {
 	})
 }
 
-func clamp01F(v float32) float32 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
-
 func abs32(v float32) float32 {
 	if v < 0 {
 		return -v

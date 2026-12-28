@@ -51,6 +51,13 @@ func BuildWidgetSnapshot(state map[string]any) map[string]any {
 			snapshot[key] = value
 		}
 	}
+	// musicPreview also carries playback progress; forwarding it whole would
+	// defeat deduplication, and widgets only need the cover file.
+	if preview, ok := state["musicPreview"].(map[string]any); ok {
+		if cover, ok := preview["coverPath"].(string); ok && cover != "" {
+			snapshot["musicPreview"] = map[string]any{"coverPath": cover}
+		}
+	}
 	return snapshot
 }
 

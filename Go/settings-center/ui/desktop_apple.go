@@ -109,7 +109,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	ry += 14
 
 	// 五档光学材质 2 列紧凑网格（3 行共 114px，给检查器底部留足 180px+ 从容呼吸空白）
-	heading60("五档光学材质对比", rx, ry, 13, t.text, rw)
+	heading60("材质", rx, ry, 13, t.text, rw)
 	ry += 24
 	matSwatches := map[string]uint32{
 		"liquidGlass": 0x4A5568,
@@ -176,7 +176,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 
 	// 透明度精密细轨滑块
 	opacity := a.widgetLibraryOpacity()
-	heading60(fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rx, ry, 13, t.text, rw)
+	heading60(fmt.Sprintf("透明度 %d%%", int(math.Round(opacity*100))), rx, ry, 13, t.text, rw)
 	ry += 24
 	Slider(p, "WidgetLibraryOpacity", rx, ry, rw-42, 24,
 		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
@@ -192,7 +192,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	cfg := a.widgetGlassSettings()
 	mode, _ := cfg["backdropMode"].(string)
 	isLive := mode == "live"
-	heading60("光学玻璃与桌面网格", rx, ry, 13, t.text, rw-72)
+	heading60("背景与圆角", rx, ry, 13, t.text, rw-72)
 	Button60(&t, "wg-reset-side", rx+rw-68, ry-3, 68, 24, "恢复默认", "", 2, true, func() {
 		a.updateWidgetGlass(map[string]any{
 			"backdropMode": "wallpaper", "refraction": 0.65, "dispersion": 0.35,
@@ -264,13 +264,7 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 	cw := desktop.Grid{Width: w, Gap: gap, Columns: uint32(columns)}.Resolve().Width
 	cardH := float32(236)
 	accent := t.blue
-	stageColor := uint32(0xEAEAEF)
-	if p.Dark {
-		stageColor = 0x111114
-	}
-	if p.HighContrast {
-		stageColor = t.inset
-	}
+	stageColor := t.inset
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(entries) == 0 {
 		// Empty search/category state: no card and no add target, never a hidden kind.

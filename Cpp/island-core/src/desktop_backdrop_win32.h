@@ -1,6 +1,7 @@
 #pragma once
 
 #include "desktop_widget_glass_core.h"
+#include "desktop_render_cache.h"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -21,6 +22,78 @@
 #pragma comment(lib, "dwmapi.lib")
 
 namespace island::desktop_glass {
+
+struct ScreenDc {
+    HDC dc = GetDC(nullptr);
+    ScreenDc() = default;
+    ScreenDc(const ScreenDc&) = delete;
+    ScreenDc& operator=(const ScreenDc&) = delete;
+    ~ScreenDc() { if (dc) ReleaseDC(nullptr, dc); }
+};
+
+struct WidgetGdiSurface {
+    HDC memDc = nullptr;
+    HBITMAP dib = nullptr;
+    HGDIOBJ oldBmp = nullptr;
+    void* bits = nullptr;
+    UINT w = 0;
+    UINT h = 0;
+
+    WidgetGdiSurface() = default;
+    WidgetGdiSurface(const WidgetGdiSurface&) = delete;
+    WidgetGdiSurface& operator=(const WidgetGdiSurface&) = delete;
+    ~WidgetGdiSurface() { reset(); }
+
+    void reset() {
+        if (memDc && oldBmp) {
+            SelectObject(memDc, oldBmp);
+            oldBmp = nullptr;
+        }
+        if (dib) {
+            DeleteObject(dib);
+            dib = nullptr;
+        }
+        if (memDc) {
+            DeleteDC(memDc);
+            memDc = nullptr;
+        }
+        bits = nullptr;
+        w = 0;
+        h = 0;
+    }
+
+    bool ensure(HDC screenDc, UINT reqW, UINT reqH) {
+        if (!screenDc || reqW == 0 || reqH == 0) return false;
+        const bool hasLive = (memDc != nullptr && dib != nullptr && bits != nullptr);
+        if (desktop_cache::evaluateGdiSurfaceCache(w, h, reqW, reqH, hasLive) == desktop_cache::CacheAction::Reuse) {
+            return true;
+        }
+        reset();
+        memDc = CreateCompatibleDC(screenDc);
+        if (!memDc) return false;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = static_cast<LONG>(reqW);
+        bmi.bmiHeader.biHeight = -static_cast<LONG>(reqH);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!dib || !bits) {
+            reset();
+            return false;
+        }
+        oldBmp = SelectObject(memDc, dib);
+        if (!oldBmp || oldBmp == HGDI_ERROR) {
+            oldBmp = nullptr;
+            reset();
+            return false;
+        }
+        w = reqW;
+        h = reqH;
+        return true;
+    }
+};
 
 /// Win32 双模桌面背景采样与莫奈取色服务：
 /// - 默认 Wallpaper 模式：经 IDesktopWallpaper / SPI_GETDESKWALLPAPER 读取并缓存每块显示器壁纸，零捕屏闪烁；
@@ -411,31 +484,11 @@ private:
         const int srcH = static_cast<int>(screenRect.bottom - screenRect.top);
         if (srcW <= 0 || srcH <= 0 || outW == 0 || outH == 0) return false;
 
-        HDC screenDc = GetDC(nullptr);
-        if (!screenDc) return false;
-        HDC memDc = CreateCompatibleDC(screenDc);
-        if (!memDc) {
-            ReleaseDC(nullptr, screenDc);
-            return false;
-        }
-
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = static_cast<LONG>(outW);
-        bmi.bmiHeader.biHeight = -static_cast<LONG>(outH);
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        void* bits = nullptr;
-        HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!dib || !bits) {
-            if (dib) DeleteObject(dib);
-            DeleteDC(memDc);
-            ReleaseDC(nullptr, screenDc);
-            return false;
-        }
-
-        HGDIOBJ oldObj = SelectObject(memDc, dib);
+        ScreenDc screen;
+        WidgetGdiSurface surface;
+        if (!surface.ensure(screen.dc, outW, outH)) return false;
+        const HDC screenDc = screen.dc;
+        const HDC memDc = surface.memDc;
         SetStretchBltMode(memDc, HALFTONE);
         const BOOL ok = (srcW == static_cast<int>(outW) && srcH == static_cast<int>(outH))
             ? BitBlt(memDc, 0, 0, static_cast<int>(outW), static_cast<int>(outH),
@@ -448,7 +501,8 @@ private:
             out.width = outW;
             out.height = outH;
             out.pixels.resize(static_cast<std::size_t>(outW) * outH * 4u);
-            std::memcpy(out.pixels.data(), bits, out.pixels.size());
+            GdiFlush();
+            std::memcpy(out.pixels.data(), surface.bits, out.pixels.size());
             // 强制不透明 Alpha 并执行黑帧自检（防止 DRM/锁定桌面返回全零黑帧）
             std::uint64_t energy = 0;
             for (std::size_t i = 0; i < out.pixels.size(); i += 4u) {
@@ -458,10 +512,6 @@ private:
             validFrame = (energy > 0);
         }
 
-        SelectObject(memDc, oldObj);
-        DeleteObject(dib);
-        DeleteDC(memDc);
-        ReleaseDC(nullptr, screenDc);
         return validFrame;
     }
 

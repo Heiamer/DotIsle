@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"dotisle/settings/prefs"
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -51,10 +52,9 @@ type leafToggleRow struct {
 	def                bool
 }
 
-// leafHeading is the 21px section title, +44 advance.
 func leafHeading(p *Palette, title string, x, y, w float32) float32 {
-	Label(title, x+16, y+3, 14, p.Scheme.OnSurfaceVariant, true, w-32)
-	return y + 31
+	t := theme60(p)
+	return couiCategory60(&t, title, x, y+4, w)
 }
 
 // leafToggles is the toggle panel: rows*76+12, each row 76 DIP with its switch.
@@ -83,58 +83,48 @@ func (a *App) leafToggles(p *Palette, x, y, w float32, rows []leafToggleRow) flo
 	return y + float32(len(rows))*settingToggleH + 16
 }
 
-// leafAction is the 96px panel with a trailing tonal button, +112 advance.
+// leafAction is one settings row in its own card, with a trailing button.
 func leafAction(p *Palette, x, y, w float32, title, detail, label string, onClick func()) float32 {
-	if currentBuildApp != nil && currentBuildApp.Shell60 {
-		t := theme60(p)
-		card60(&t, x, y, w, 70, 0)
-		label60(title, x+18, y+13, 14, t.text, 500, w-188)
-		if detail != "" {
-			label60(detail, x+18, y+37, 12, t.secondary, 400, w-188).Style(style.Overflow(style.Clip))
-		}
-		Button60(&t, title, x+w-146, y+19, 128, 32, label, "", ButtonKindSecondary, true, onClick).Label(title)
-		return y + 83
-	}
-	s := &p.Scheme
-	settingCard(x, y, w, 70, s.Container)
-	textY := float32(13)
+	t := theme60(p)
+	const pad, buttonW, h = themes.CardPad60, float32(120), float32(62)
+	card60(&t, x, y, w, h, 0)
+	textW := w - 2*pad - buttonW - 12
 	if detail == "" {
-		textY = 25
+		label60(title, x+pad, y+(h-19)/2, themes.TypeBodyStrong60.Size, t.text, 500, textW)
+	} else {
+		label60(title, x+pad, y+11, themes.TypeBodyStrong60.Size, t.text, 500, textW)
+		label60(detail, x+pad, y+33, 12, t.secondary, 400, textW).Tooltip(detail)
 	}
-	Label(title, x+16, y+textY, 14, s.OnSurface, false, w-184)
-	Label(detail, x+16, y+39, 12, s.OnSurfaceVariant, false, w-184)
-	Button(p, title, x+w-158, y+17, 142, 36, label, "", true, true, onClick)
-	return y + 83
+	Button60(&t, title, x+w-pad-buttonW, y+(h-32)/2, buttonW, 32, label, "", ButtonKindSecondary, true, onClick).Label(title)
+	return y + h + themes.CardGap60
 }
 
-// leafChoices is the 108px choice panel with full-width chips (38 high), +124.
+// leafChoices is a card holding one segmented choice.
 func leafChoices(p *Palette, x, y, w float32, title string, options [][2]string, current string, onPick func(value string)) float32 {
-	s := &p.Scheme
-	settingCard(x, y, w, 108, s.Container)
-	Label(title, x+24, y+14, 14, s.OnSurface, true, w-48)
-	labels := make([]string, len(options))
-	selected := -1
-	for i, opt := range options {
-		labels[i] = opt[0]
-		if current == opt[1] {
-			selected = i
-		}
-	}
-	Segmented(p, x+24, y+52, w-48, labels, selected, func(i int) { onPick(options[i][1]) })
-	return y + 124
+	t := theme60(p)
+	card60(&t, x, y, w, generalChoiceH60(w, len(options)), 0)
+	return generalChoice60(&t, x, y, w, title, options, current, false, onPick) + themes.CardGap60
 }
 
-// leafRange is the 96px slider panel: 15px title, "{v:.1} {unit}" trailing at the
-// right (13 bold primary), settings slider below; commits the rounded value.
+// rangeRow60 is a card with title, slider and live value on one line. slider
+// draws the control into the box it is given.
+func rangeRow60(t *tokens60, x, y, w float32, title, value string, slider func(x, y, w float32)) float32 {
+	const pad, h, valueW = themes.CardPad60, themes.RowHeight56, float32(64)
+	card60(t, x, y, w, h, 0)
+	trackW := min(float32(320), w-2*pad-valueW-150)
+	label60(title, x+pad, y+(h-19)/2, themes.TypeBodyStrong60.Size, t.text, 500, w-2*pad-valueW-trackW-12).Tooltip(title)
+	slider(x+w-pad-valueW-trackW, y+(h-28)/2, trackW)
+	rightLabel60(value, x+w-pad-valueW, y+(h-18)/2, valueW, 13, t.secondary, false)
+	return y + h + themes.CardGap60
+}
+
 func (a *App) leafRange(p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string, onCommit func(float64)) float32 {
-	s := &p.Scheme
-	settingCard(x, y, w, 96, s.Container)
+	t := theme60(p)
 	committed := a.leafFloat(key, def)
 	value := min + (max-min)*leafSliderFrac(key, committed, min, max)
-	Label(title, x+24, y+14, 15, s.OnSurface, false, w-160)
-	leafTrailingLabel(fmt.Sprintf("%.1f %s", value, unit), x+w-24, y+14, 13, s.Primary, true, 108)
-	leafSettingsSlider(p, title, key, x+24, y+52, w-48, min, max, committed, onCommit)
-	return y + 112
+	return rangeRow60(&t, x, y, w, title, fmt.Sprintf("%.0f %s", value, unit), func(x, y, w float32) {
+		leafSettingsSlider(p, title, key, x, y, w, min, max, committed, onCommit)
+	})
 }
 
 // leafTrailingLabel right-aligns one line inside a max-width box (trailing_label).
@@ -572,9 +562,7 @@ func (a *App) artworkSeed() float64 {
 func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{{"当前歌词柔光", "只在音乐展开卡片的当前歌词周围加柔光。", "MusicLyricGlow", true}})
 	s := &p.Scheme
-	// views.rs group(): title 20 bold, panel rows*80+16, 0.5px separators.
-	Label("聆听偏好", x, y+5, 20, s.OnSurface, true, w)
-	y += 48
+	y = leafHeading(p, "聆听偏好", x, y, w)
 	rows := [][2]string{
 		{"显示翻译", "Translation"},
 		{"逐字高亮", "WordHighlight"},
@@ -586,11 +574,15 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 		"使用现有音乐服务补全歌曲信息和歌词",
 	}
 	stored := [3]*bool{&a.Prefs.Translation, &a.Prefs.WordHighlight, &a.Prefs.Online}
-	settingCard(x, y, w, float32(len(rows)*80+16), s.Container)
+	settingCard(x, y, w, float32(len(rows))*settingToggleH, s.Container)
 	for i, row := range rows {
 		key := row[1]
 		on := a.leafBool(key, *stored[i])
-		ToggleRow(p, key, x+24, y+8+float32(i)*80, w-48, row[0], details[i], on, func() {
+		top := y + float32(i)*settingToggleH
+		if i > 0 {
+			settingSeparator(p, x+16, top, w-32)
+		}
+		settingToggleRow(p, key, row[0], details[i], x+16, top, w-32, on, func() {
 			before := a.Prefs
 			*stored[i] = !on
 			if !a.savePrefs() {
@@ -599,26 +591,17 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 			}
 			a.pushNative(key, !on)
 		})
-		if i+1 < len(rows) {
-			// TODO(mygo 1.0): .Top(y + 88 + float32(i)*80) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(AlphaCol(s.Outline, 0.5)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Position(style.Absolute), style.Left(x+24), style.Top(y+88+float32(i)*80), style.Width(w-48), style.Height(1), style.Background(AlphaCol(s.Outline, 0.5)))
-		}
 	}
-	y += float32(len(rows)*80+16) + 28
+	y += float32(len(rows))*settingToggleH + themes.CardGap60
 	// 本地歌词 folder panel.
 	folders := a.localLyricFolders()
-	settingCard(x, y, w, 88, s.Container)
-	Label("本地歌词", x+24, y+16, 17, s.OnSurface, true, w-220)
-	Label(fmt.Sprintf("%d 个文件夹 · 支持本地歌词优先匹配", len(folders)),
-		x+24, y+48, 12, s.OnSurfaceVariant, false, w-220)
-	// Action::Paths: native directory picker, then append to LocalFolders.
-	Button(p, "管理歌词文件夹", x+w-172, y+22, 148, 44, "管理文件夹", "folder", true, a.Connected && !a.localFoldersPending, func() {
+	settingCard(x, y, w, 62, s.Container)
+	Label("本地歌词", x+themes.CardPad60, y+11, 14, s.OnSurface, false, w-180)
+	Label(fmt.Sprintf("%d 个文件夹，匹配时优先使用", len(folders)), x+themes.CardPad60, y+33, 12, s.OnSurfaceVariant, false, w-180)
+	Button(p, "管理歌词文件夹", x+w-themes.CardPad60-120, y+15, 120, 32, "添加文件夹", "", true, a.Connected && !a.localFoldersPending, func() {
 		a.pickLocalFolder()
 	})
-	y += 116
-	Label("同步偏移与播放器来源在「音乐与歌词」中统一管理。", x, y, 13, s.OnSurfaceVariant, false, w)
-	y += 30
+	y += 62 + themes.CardGap60
 	// Folder list with working per-folder removal (NativeEdit LocalFolders array).
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(folders) > 0 {
@@ -886,10 +869,10 @@ var leafSoundOpen = [3]bool{}
 func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	Label("12 款原创短音 · 柔和起落、统一音量", x, y+4, 13, s.OnSurfaceVariant, false, w-210)
-	Button(p, "恢复推荐音色", x+w-190, y-4, 190, 40, "恢复推荐音色", "", true, true, func() {
+	Button(p, "恢复推荐音色", x+w-120, y-2, 120, 32, "恢复推荐音色", "", true, true, func() {
 		a.command("resetBuiltinSounds", nil)
 	})
-	y += 56
+	y += 44
 	sections := [3]struct {
 		index   int
 		title   string
@@ -958,7 +941,7 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 	headerHit.OnClick(func() {
 		leafSoundOpen[index] = !leafSoundOpen[index]
 	})
-	Label(title, x+24, y+11, 17, ink, true, w-250)
+	Label(title, x+24, y+14, 14, ink, true, w-250)
 	volumeNow := math.Round(a.leafFloat(volume, level))
 	Label(fmt.Sprintf("%s · %d%%", func() string {
 		if custom {
@@ -970,8 +953,8 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 	if open {
 		expand = "收起 ∧"
 	}
-	Label(expand, x+w-190, y+26, 12, ink, false, 80)
-	Button(p, "试听"+title, x+w-90, y+18, 70, 40, "试听", "", true, true, func() {
+	Label(expand, x+w-150, y+29, 12, ink, false, 50)
+	Button(p, "试听"+title, x+w-86, y+22, 68, 32, "试听", "", true, true, func() {
 		a.command(previewCommand, previewValue(""))
 	})
 	y += 88
@@ -1107,7 +1090,6 @@ func (a *App) appRulesBody(p *Palette, x, y, w float32) float32 {
 // ---- tab 8 · 计时与待办偏好 (preferences_ui.rs extra tab 8) ------------------------------
 
 func (a *App) focusPrefsBody(p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
 	y = leafHeading(p, "待办与专注", x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"待办到期提醒", "到期后显示提醒。", "TodoRemindersEnabled", true},
@@ -1115,24 +1097,7 @@ func (a *App) focusPrefsBody(p *Palette, x, y, w float32) float32 {
 		{"专注正向计时", "为新建专注计时使用正向显示。", "FocusCountUp", false},
 		{"锁屏暂停专注", "解锁后可逐项继续计时。", "FocusPauseOnLock", false},
 	})
-	// 新待办默认颜色 row with the current color swatch; the full palette picker
-	// (Action::PickColor("TodoDefaultColor", …)) lands separately.
-	settingCard(x, y, w, 96, s.Container)
-	Label("新待办默认颜色", x+24, y+16, 14, s.OnSurface, true, w-222)
-	Label("单个待办仍保留各自颜色。", x+24, y+48, 12, s.OnSurfaceVariant, false, w-222)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if rgb, ok := parseHexColor(a.leafString("TodoDefaultColor", "#F3D79B")); ok {
-		// TODO(mygo 1.0): .Border(Col(s.OutlineVariant)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(Col(rgb)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-260), style.Top(y+34), style.Width(28), style.Height(28), style.Radius(14), style.BorderWidth(1), style.BorderColor(Col(s.OutlineVariant)), style.Background(Col(rgb)))
-	}
-	entry := Button(p, "选择待办颜色", x+w-176, y+26, 152, 44, "选择颜色", "", true, true, func() {
-		current := a.leafString("TodoDefaultColor", "#F3D79B")
-		a.openPicker("TodoDefaultColor", "新待办默认颜色", hexValue(current), 0xF3D79B)
-	})
-	a.anchorPicker(entry, "TodoDefaultColor")
-	y += 112
-	return y
+	return a.islandColorRow(p, x, y, w, "新待办默认颜色", "TodoDefaultColor", "#F3D79B")
 }
 
 // ---- tab 9 · 模块管理 (module_management.rs render) --------------------------------------

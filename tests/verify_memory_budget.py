@@ -19,6 +19,10 @@ PAGES = ('overview', 'plugins', 'island', 'about', 'widgets', 'timers', 'about',
 kernel = c.WinDLL('kernel32', use_last_error=True)
 kernel.OpenProcess.restype = w.HANDLE
 kernel.CloseHandle.argtypes = [w.HANDLE]
+kernel.GetProcessHandleCount.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+kernel.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+user.IsWindow.argtypes = [w.HWND]
+user.GetGuiResources.argtypes = [w.HANDLE, w.DWORD]
 user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 
 
@@ -29,7 +33,12 @@ def measure(process, seconds):
     while time.monotonic() - start < seconds:
         rows.append(sample(process))
         time.sleep(.1)
-    return dict(workingMiB=round(statistics.median(r[2] for r in rows) / MIB, 2),
+    handle = w.HANDLE(int(process._handle))
+    handles = w.DWORD()
+    if not kernel.GetProcessHandleCount(handle, c.byref(handles)):
+        raise c.WinError(c.get_last_error())
+    return dict(handles=handles.value, gdi=user.GetGuiResources(handle, 0), user=user.GetGuiResources(handle, 1),
+                workingMiB=round(statistics.median(r[2] for r in rows) / MIB, 2),
                 privateMiB=round(statistics.median(r[1] for r in rows) / MIB, 2),
                 maxSampleWorkingMiB=round(max(r[2] for r in rows) / MIB, 2),
                 maxSamplePrivateMiB=round(max(r[1] for r in rows) / MIB, 2),
@@ -45,38 +54,50 @@ def verify(runtime, scratch, captures):
         app.write_settings()
         config = app.data / 'settings.json'
         settings = json.loads(config.read_text(encoding='utf-8'))
-        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False,
+        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False, HiddenDisplay='None',
                         IslandKeepVisibleEnabled=False, WeatherAlertsEnabled=False,
                         AllowedSources=['LyricIsland.Verify13'])
         config.write_text(json.dumps(settings), encoding='utf-8')
         version = json.loads((app.runtime / 'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))['version']
         (app.data / 'center-release-notes.json').write_text(json.dumps({'version': version}), encoding='utf-8')
-        app.launch()
+        if app.launch()['islandEnabled']:
+            assert app.request('toggleVisibility')['success']
+        wait(lambda: not app.request('state')['islandVisible'], 'initial hide')
         results['hidden'] = measure(app.process, 2)
 
         def update(key, value):
             assert app.request('update', {'key': key, 'value': value})['success']
 
         update('IslandResidentShowTime', True)
-        update('IslandKeepVisibleEnabled', True)
+        assert app.request('updatePersistent', {'mode': 'always_on', 'expand_trigger': 'click'})['success']
+        assert app.request('toggleVisibility')['success']
         wait(lambda: app.request('state')['residentIdle'], 'resident island')
         results['resident'] = measure(app.process, 4)
-        assert app.request('testPointerClick')['success']
+        assert app.request('expand')['success']
         wait(lambda: app.request('state')['expanded'], 'expanded island')
         results['expanded'] = measure(app.process, 4)
         if captures:
             assert app.request('debugSnapshot', str(app.data / 'island.png'))['success']
 
-        geometry = app.request('state')['islandGeometry']['card']
-        close = {'x': (geometry['w'] - 34) / geometry['w'], 'y': 28 / geometry['h']}
-        assert app.request('testPointerClick', close)['success']
+        generation = app.request('state')['rendererGeneration']
+        assert app.request('collapse')['success']
         wait(lambda: not app.request('state')['expanded'], 'island collapsed')
-        update('IslandKeepVisibleEnabled', False)
+        assert app.request('toggleVisibility')['success']
         wait(lambda: not app.request('state')['islandVisible'], 'hidden island')
         time.sleep(10)
-        results['hiddenAfter10Seconds'] = measure(app.process, 2)
         state = app.request('state')
         results['rendererAfter10Seconds'] = state['rendererLoaded']
+        results['hiddenAfter10Seconds'] = measure(app.process, 2)
+        assert app.request('toggleVisibility')['success']
+
+        def renderer_restored():
+            restored = app.request('state')
+            return (restored['islandVisible'] and restored['rendererLoaded']
+                    and restored['rendererGeneration'] > generation)
+
+        results['rendererRestored'] = wait(renderer_restored, 'island restored after idle retirement')
+        assert app.request('toggleVisibility')['success']
+        wait(lambda: not app.request('state')['islandVisible'], 'hidden before opening settings')
 
         def center_child():
             return next((p['pid'] for p in children(app) if p['name'] == 'LyricIsland.Center.exe'), None)
@@ -87,15 +108,26 @@ def verify(runtime, scratch, captures):
             hwnd = wait(lambda: center_window(pid), 'center window')
             wait(lambda: not app.request('state')['pendingPage'], f'{page} acknowledged')
             if handle is None:
-                handle = kernel.OpenProcess(0x410, False, pid)
+                handle = kernel.OpenProcess(0x100410, False, pid)  # SYNCHRONIZE | QUERY_INFORMATION | VM_READ
                 assert handle, c.WinError(c.get_last_error())
             results['center'][f'{i}-{page}'] = measure(SimpleNamespace(_handle=handle), 3)
         results['dpi'] = user.GetDpiForWindow(w.HWND(hwnd))
         # Native WM_CLOSE works even when the Settings overlay covers the titlebar.
         assert user.PostMessageW(w.HWND(hwnd), 0x10, 0, 0), c.WinError(c.get_last_error())
         wait(lambda: not center_window(pid), 'center hidden', seconds=4)
-        wait(lambda: not center_child(), 'center exited with no widgets or edits', seconds=10)
-        results['closedCenterExited'] = True
+        # The 6.0 local API keeps the center resident. Wait beyond the cache
+        # release grace period and verify that reopening reuses the same window.
+        time.sleep(4)
+        assert center_child() == pid and (app.data / 'api-endpoint.json').is_file()
+        assert user.IsWindow(hwnd) and not center_window(pid)
+        results['centerAfterClose'] = measure(SimpleNamespace(_handle=handle), 2)
+        assert app.request('settings', {'page': 'overview'})['success']
+        assert wait(lambda: center_window(pid), 'reopened center') == hwnd
+        wait(lambda: not app.request('state')['pendingPage'], 'reopen acknowledged')
+        assert user.PostMessageW(hwnd, 0x10, 0, 0)
+        wait(lambda: not center_window(pid), 'reopened center hidden', seconds=4)
+        stop(app)
+        results['closedCenterExited'] = kernel.WaitForSingleObject(handle, 10_000) == 0
         results['captureDirectory'] = str(app.data) if captures else None
         return results
     finally:
@@ -117,7 +149,8 @@ if __name__ == '__main__':
     report['meetsBudget'] = (max(p['workingMiB'] for p in island_phases) <= 110
                              and max(p['maxSampleWorkingMiB'] for p in island_phases) <= 120
                              and max(p['maxSamplePrivateMiB'] for p in report['center'].values()) <= 200
-                             and not report['rendererAfter10Seconds'] and report['closedCenterExited'])
+                             and not report['rendererAfter10Seconds'] and report['rendererRestored']
+                             and report['closedCenterExited'])
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False), flush=True)
     if args.enforce and not report['meetsBudget']:

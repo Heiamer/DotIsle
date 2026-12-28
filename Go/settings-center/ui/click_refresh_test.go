@@ -9,6 +9,7 @@ import (
 
 func TestClickReleaseAndCancel(t *testing.T) {
 	a, tt := navigationTester60(t)
+	a.showIslandGroup60(islandMotionStage60, 0)
 	a.Connected = true
 	calls := 0
 	a.onCommand = func(name string, body any) {
@@ -56,12 +57,14 @@ func TestClickReleaseAndCancel(t *testing.T) {
 // A physical press and release are separated by render ticks and IPC packets.
 // Tester.Click batches both edges and cannot catch a lost target between them.
 func TestClickAcrossRefresh(t *testing.T) {
-	for _, label := range []string{"灵动岛", "打开灵动岛设置", "逐字高亮", "功能中心", "弹跳", "展开"} {
+	for _, label := range []string{"灵动岛", "逐字高亮", "功能中心", "弹跳", "展开"} {
 		t.Run(label, func(t *testing.T) {
 			a, tt := navigationTester60(t)
 			tt.SetPreferences(ui.Preferences{TextScale: 1})
 			if label == "展开" {
 				a.navigate(PageIsland60)
+			} else if label == "逐字高亮" || label == "弹跳" {
+				a.showIslandGroup60(islandMotionStage60, 0)
 			}
 			tt.Frame()
 			tt.Advance(time.Second)

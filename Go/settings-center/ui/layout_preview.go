@@ -59,7 +59,7 @@ func (a *App) musicPreviewAppearance() []any {
 	preview, _ := a.State["musicPreview"].(map[string]any)
 	appearance := []any{preview["width"], a.State["settingsDark"]}
 	for _, key := range []string{
-		"FontSize", "IslandFontFamilyRender", "IslandMaterial", "IslandSizeMode", "MiniMaterial", "PopupMaterial",
+		"FontSize", "IslandFontFamilyRender", "ClassicCapsuleMaterial", "IslandMaterial", "IslandSizeMode", "MiniMaterial", "MiniExpandedMaterial", "PopupMaterial",
 		"IslandColorSource", "IslandDynamicSeedColor", "DynamicColorHighContrast", "ExpandedMonetEnabled",
 		"ExpandedCoverOverlay", "ExpandedTextColor", "ExpandedComponentColor", "LyricProgressColor", "LyricColorFromCover", "TransportTheme",
 		"AcrylicCardFrost", "AcrylicCardOpacity", "IslandOpacity", "Translation", "TranslationButton", "Motion",
@@ -203,8 +203,6 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 				elem := element
 				designScale := 400 / width
 				elem.X *= float64(designScale)
-				var dragging bool
-				var lastX, lastY float32
 				node.OnPointer(func(ev ui.PointerEvent) {
 					if e.Pending {
 						return
@@ -215,19 +213,22 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 							return
 						}
 						e.Selected, e.Tab, e.Scroll = elem.ID, 0, *ui.NewScrollState()
-						dragging = true
-						lastX, lastY = ev.Window.X, ev.Window.Y
+						e.DragActive = true
+						e.DragLastX, e.DragLastY = ev.Window.X, ev.Window.Y
 					case ui.PointerMove:
-						if !dragging {
+						if !e.DragActive {
 							return
 						}
-						dx := (ev.Window.X - lastX) / max(scale, 0.01)
-						dy := (ev.Window.Y - lastY) / max(scale, 0.01)
-						lastX, lastY = ev.Window.X, ev.Window.Y
+						dx := (ev.Window.X - e.DragLastX) / max(scale, 0.01)
+						dy := (ev.Window.Y - e.DragLastY) / max(scale, 0.01)
+						if dx == 0 && dy == 0 {
+							return
+						}
+						e.DragLastX, e.DragLastY = ev.Window.X, ev.Window.Y
 						e.drag(elem, dx*designScale, dy, true)
 					case ui.PointerRelease, ui.PointerCancel:
-						if dragging {
-							dragging = false
+						if e.DragActive {
+							e.DragActive = false
 							e.drag(elem, 0, 0, false)
 							a.requestRebuild()
 						}

@@ -755,6 +755,28 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
         self.assertIn("SHA-256", joined)
         self.assertIn("cache key", joined)
 
+    def test_shipping_builds_install_verified_skia_and_forbid_silent_fallback(self) -> None:
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        for name, job_id in (
+            ("ci.yml", "cpp-release-build-and-test"),
+            ("windows-cpp-release.yml", "build"),
+        ):
+            with self.subTest(workflow=name):
+                steps = gate.load_workflow_yaml(workflows_dir / name)["jobs"][job_id]["steps"]
+                names = [step.get("name") for step in steps]
+                prepare = steps[names.index("Prepare Skia m151")]["run"]
+                match = gate.SHA256_HEX_RE.search(prepare)
+                self.assertIsNotNone(match)
+                self.assertIn("Get-FileHash", prepare)
+                cache_key = steps[names.index("Cache Skia m151")]["with"]["key"]
+                self.assertIn(match.group(1)[:16], cache_key)
+
+                configure = next(
+                    i for i, step in enumerate(steps) if "cmake -S" in str(step.get("run"))
+                )
+                self.assertGreater(configure, names.index("Prepare Skia m151"))
+                self.assertIn("-DDOTISLE_REQUIRE_SKIA=ON", steps[configure]["run"])
+
     def test_precommit_and_ci_linter_versions_are_pinned_and_full_repo_scanned(self) -> None:
         precommit_path = REPO_ROOT / ".pre-commit-config.yaml"
         ruff_toml_path = REPO_ROOT / "ruff.toml"

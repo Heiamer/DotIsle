@@ -19,7 +19,7 @@ func navigationTester60(t *testing.T) (*App, *ui.Tester) {
 	return a, tt
 }
 
-func TestShellNavigationHomeAndOverview(t *testing.T) {
+func TestShellNavigationDeduplicatedOverviewAndIsland(t *testing.T) {
 	a, tt := navigationTester60(t)
 	click := func(label string) {
 		t.Helper()
@@ -28,68 +28,82 @@ func TestShellNavigationHomeAndOverview(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	checkHome := func() {
-		t.Helper()
-		if a.Page != PageHome || !tt.HasText("常用入口") || a.navSelected60(PageOverview60) || a.layoutEdit60 {
-			t.Fatal("home must be independent of the overview and its editor")
-		}
-		for _, label := range []string{"卡片视图", "滚动视图", "编辑布局"} {
-			if _, ok := tt.Find(label); ok {
-				t.Fatalf("overview action %q appeared on home", label)
-			}
-		}
-		for _, text := range tt.Texts() {
-			if len(text) == 3 && text[1:] == "/6" {
-				t.Fatalf("sidebar still shows an extension count %q", text)
-			}
+	// 默认进入去重后的统一「概览」工作台，不再存在重复的「首页」侧栏项
+	if !a.navSelected60(PageOverview60) || !tt.HasText("今日用机时长") {
+		t.Fatal("default landing must be the unified overview workbench")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "首页"); ok {
+		t.Fatal("redundant 首页 sidebar item must be removed")
+	}
+	for _, text := range tt.Texts() {
+		if len(text) == 3 && text[1:] == "/6" {
+			t.Fatalf("sidebar still shows an extension count %q", text)
 		}
 	}
-	checkHome()
-	click("功能概览：查看音乐、专注、待办与系统状态")
-	if a.Page != PageOverview60 || !tt.HasText("今日用机时长") {
-		t.Fatal("home shortcut did not open the overview")
-	}
-	click("滚动视图")
-	if a.layout.OverviewView != "scroll" {
-		t.Fatal("scroll view selection did not take effect")
-	}
-	click("卡片视图")
-	if a.layout.OverviewView != "cards" {
-		t.Fatal("card view selection did not take effect")
+
+	// 滚动视图已彻底移除，保留默认卡片视图与自定义布局
+	if _, ok := tt.AccessByRole(ui.RoleButton, "滚动视图"); ok {
+		t.Fatal("scroll view button must be completely removed")
 	}
 	click("编辑布局")
 	if !a.layoutEdit60 {
 		t.Fatal("overview editor did not open")
 	}
 	click("取消")
-	click("首页")
-	checkHome()
+	if a.layoutEdit60 {
+		t.Fatal("overview editor did not close on cancel")
+	}
+
+	// 音乐岛与歌词动效预演已归位到「灵动岛 → 动效预演」专属页面
+	click("灵动岛")
+	if a.Page != PageIsland60 || !tt.HasText("实时预览") {
+		t.Fatalf("island page missing preview: page=%d", a.Page)
+	}
+	click("动效预演")
+	if a.islandBaseTab != islandMotionStage60 || (!tt.HasText("暂停示例") && !tt.HasText("播放示例")) {
+		t.Fatalf("island motion stage missing: tab=%d", a.islandBaseTab)
+	}
+	click("概览")
+	if a.Page != PageOverview60 {
+		t.Fatalf("clicking 概览 landed on page=%d, want %d", a.Page, PageOverview60)
+	}
 }
 
-func TestShellNavigationHomeStatus(t *testing.T) {
+func TestQuotaSourcesDialogClosesViaCloseButtonAndEscape(t *testing.T) {
 	a, tt := navigationTester60(t)
-	for _, tc := range []struct {
-		connected     bool
-		badge, detail string
-	}{
-		{false, "等待连接", "请启动点屿主程序，连接后即可查看实时预览。"},
-		{true, "已连接", "打开灵动岛设置，调整位置并查看实时预览。"},
-	} {
-		a.Connected = tc.connected
-		a.Refresh()
-		tt.Frame()
-		if !tt.HasText(tc.badge) || !tt.HasText(tc.detail) || tt.HasText("欢迎使用点屿") {
-			t.Fatalf("unexpected home status for connected=%v: %v", tc.connected, tt.Texts())
-		}
-		for _, label := range []string{"灵动岛：位置、外观、交互与预览", "功能中心：启用需要的功能，进入各自配置", "功能概览：查看音乐、专注、待办与系统状态", "通用设置：主题、启动、隐私与快捷键"} {
-			if node, ok := tt.AccessByRole(ui.RoleButton, label); !ok || node.Bounds.H == 0 {
-				t.Fatalf("missing home shortcut %q", label)
-			}
-		}
-		recordUIFixFrame(t, "home-"+tc.badge, tt)
+	a.State["aiQuota"] = map[string]any{
+		"settings": map[string]any{"enabled": true},
+		"catalog": []any{
+			map[string]any{"id": "kimi", "name": "Kimi Code", "kind": "api", "auth": "apiKey"},
+		},
 	}
-	if err := tt.Click("打开灵动岛设置"); err != nil || a.Page != PageIsland60 {
-		t.Fatalf("home status action failed: page=%d err=%v", a.Page, err)
+	a.navigate(PageQuota60)
+	a.quotaSources.open = true
+	a.Refresh()
+	tt.Frame()
+	if !tt.HasText("AI 额度来源") {
+		t.Fatal("AI 额度来源 dialog did not render")
+	}
+	// 点击右上角关闭按钮应立即关闭弹窗
+	if err := tt.Click("关闭额度来源"); err != nil {
+		t.Fatalf("click close button failed: %v", err)
+	}
+	tt.Frame()
+	if a.quotaSources.open || tt.HasText("全部来源目录") {
+		t.Fatalf("AI 额度来源 dialog failed to close after clicking ×: open=%v hasText=%v texts=%v", a.quotaSources.open, tt.HasText("全部来源目录"), tt.Texts())
+	}
+
+	// 再次打开后，按 Esc 也必须能够立即关闭
+	a.quotaSources.open = true
+	a.Refresh()
+	tt.Frame()
+	if !tt.HasText("全部来源目录") {
+		t.Fatal("AI 额度来源 dialog did not reopen")
+	}
+	tt.KeyPress(0, ui.KeyEscape)
+	tt.Frame()
+	if a.quotaSources.open || tt.HasText("全部来源目录") {
+		t.Fatalf("AI 额度来源 dialog failed to close on Escape: open=%v hasText=%v", a.quotaSources.open, tt.HasText("全部来源目录"))
 	}
 }
 
@@ -100,7 +114,7 @@ func TestShellNavigationGlobalSearch(t *testing.T) {
 		tab           uint8
 		base, sub     int
 	}{
-		{"首页", "首页", PageHome, 0, 0, 0},
+		{"首页", "概览", PageOverview60, 0, 0, 0},
 		{"概览", "概览", PageOverview60, 0, 0, 0},
 		{"功能概览", "概览", PageOverview60, 0, 0, 0},
 		{"功能中心", "功能中心", PageModules60, 0, 0, 0},
@@ -117,7 +131,7 @@ func TestShellNavigationGlobalSearch(t *testing.T) {
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			a, tt := navigationTester60(t)
-			if tc.page == PageHome {
+			if tc.page == PageOverview60 {
 				if err := tt.Click("功能中心"); err != nil {
 					t.Fatal(err)
 				}

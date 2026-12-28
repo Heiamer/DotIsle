@@ -49,9 +49,6 @@ func (a *App) loadCenterLayout() {
 		}
 	}
 	a.layout = layout
-	if layout.OverviewView == "scroll" {
-		a.homeView60 = 1
-	}
 	if err != nil {
 		a.pushToast("布局读取失败：" + err.Error())
 	}

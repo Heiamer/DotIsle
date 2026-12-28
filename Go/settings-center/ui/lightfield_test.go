@@ -206,45 +206,30 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 		return out
 	}
 
-	smokedTabs := collect("玄墨水晶")
-	acrylicTabs := collect("亚克力")
-	lumenTabs := collect("耀光玻璃")
-	liquidTabs := collect("液态玻璃 Beta")
-	if len(smokedTabs) != 3 || len(acrylicTabs) != 3 || len(lumenTabs) != 3 {
-		t.Fatalf("expected 3 visible three-material groups, got smoked=%d acrylic=%d lumen=%d", len(smokedTabs), len(acrylicTabs), len(lumenTabs))
-	}
-	if len(liquidTabs) != 0 {
-		t.Fatalf("retired Liquid Glass Beta must not be selectable, got %d controls", len(liquidTabs))
+	crystalTabs := collect("曜光流体")
+	monetTabs := collect("冰雾毛玻璃")
+	if len(crystalTabs) != 3 || len(monetTabs) != 3 {
+		t.Fatalf("expected 3 visible four-material groups, got fluid=%d frost=%d", len(crystalTabs), len(monetTabs))
 	}
 
-	// 分别点击三个控件的「亚克力」，确认每个控件写入独立键 AcrylicClassic
+	// 分别点击三个控件的「曜光流体」，确认每个控件写入独立键 LiquidGlass
 	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "PopupMaterial"}
 	for i, key := range allKeys {
-		r := acrylicTabs[i]
+		r := crystalTabs[i]
 		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
-		if got := a.settings()[key]; got != "AcrylicClassic" {
-			t.Fatalf("%s did not switch to AcrylicClassic: got %v", key, got)
+		if got := a.settings()[key]; got != "LiquidGlass" {
+			t.Fatalf("%s did not switch to LiquidGlass: got %v", key, got)
 		}
 	}
 
-	// 分别点击四个控件的「耀光玻璃」，确认配置写入恢复材质
+	// 分别点击三个控件的「冰雾毛玻璃」，确认写回 MonetFrost
 	for i, key := range allKeys {
-		r := lumenTabs[i]
+		r := monetTabs[i]
 		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
-		if got := a.settings()[key]; got != "LightField" {
-			t.Fatalf("%s did not switch to LightField: got %v", key, got)
-		}
-	}
-
-	// 分别点击四个控件的「玄墨水晶」，确认写回新默认键
-	for i, key := range allKeys {
-		r := smokedTabs[i]
-		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-		tt.Frame()
-		if got := a.settings()[key]; got != "SmokedCrystal" {
-			t.Fatalf("%s did not switch to SmokedCrystal: got %v", key, got)
+		if got := a.settings()[key]; got != "MonetFrost" {
+			t.Fatalf("%s did not switch to MonetFrost: got %v", key, got)
 		}
 	}
 }

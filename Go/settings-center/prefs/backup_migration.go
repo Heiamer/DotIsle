@@ -21,7 +21,7 @@ import (
 const (
 	MigrationSchemaVersion       = 1
 	MigrationJournalVersion      = 1
-	MigrationAppVersion          = "5.6.4"
+	MigrationAppVersion          = "6.0.0"
 	MaxBackupBytes               = 16 * 1024 * 1024
 	MaxSingleClipboardImageBytes = 2 * 1024 * 1024
 	MaxTotalClipboardImagesBytes = 6 * 1024 * 1024
@@ -2360,7 +2360,7 @@ const coreDefaultsJSON = `{
 	"IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
 	"ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
 	"IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
-	"CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":true,"ExpandedCoverOverlay":false,
+	"CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":false,"ExpandedCoverOverlay":false,
 	"ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
 	"AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
 	"MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,

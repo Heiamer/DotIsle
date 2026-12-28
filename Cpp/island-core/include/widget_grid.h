@@ -33,8 +33,9 @@ inline RECT place(RECT work, POINT desired, SIZE size, float scale,
             const double score = dx * dx + dy * dy;
             if (score >= distance) continue;
             const RECT candidate = bounds(x,y);
-            // A single pixel of rounding tolerance keeps adjacent spans on the same grid.
-            const long margin = inset - 1;
+            // 相邻网格槽之间已天然隔开完整 gap（12dp）空隙；仅拦截真实重叠（保留 2px 安全边界），
+            // 彻底杜绝同行/同列紧贴并排小组件被误判碰撞弹开贴不上的问题。
+            constexpr long margin = 2L;
             if (std::ranges::any_of(occupied, [&](RECT other) {
                 return x < other.right + margin && candidate.right + margin > other.left &&
                        y < other.bottom + margin && candidate.bottom + margin > other.top;

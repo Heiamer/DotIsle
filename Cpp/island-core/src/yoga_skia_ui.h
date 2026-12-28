@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class SkCanvas;
@@ -167,7 +168,7 @@ struct ShellStyle {
     bool frameless = false;
 };
 
-/// 将 Yoga 声明式组件树 + SkSL 苹果级超椭圆外壳渲染为预乘 BGRA 像素缓冲（支持任意 DPI 缩放）
+/// 将 Yoga 声明式组件树 + 材质外壳渲染为预乘 BGRA 像素缓冲（支持任意 DPI 缩放）
 bool renderWidgetTreeToBgra(
     float dipW,
     float dipH,
@@ -181,6 +182,12 @@ bool renderWidgetTreeToBgra(
 
 /// 宽字符串转 UTF-8（供小组件渲染数据转换使用）
 std::string wideToUtf8(std::wstring_view ws);
+
+/// 测量单行文字宽度
+float measureLabel(std::string_view text, float size, int weight);
+
+/// 在自绘回调中写单行文字；centerY 对齐大写字母与数字的视觉中线
+void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, uint32_t color, TextAlign align = TextAlign::Left);
 
 /// 使用 Skia 绘制苹果级连续曲率圆角超椭圆路径
 void drawRoundedRectPath(SkCanvas& canvas, float x, float y, float w, float h, float r, uint32_t fillArgb, uint32_t strokeArgb = 0u, float strokeW = 0.f);

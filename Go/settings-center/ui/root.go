@@ -29,7 +29,7 @@ import (
 var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置", "插件"}
 
 // Pages60 为控制中心导航轨路由列表。
-var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "通用设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒", "日历同步", "扩展模块"}
+var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "通用设置", "AI 额度", "智能邮箱", "喝水提醒", "久坐提醒", "日历同步", "扩展模块"}
 
 const (
 	PageHome = iota
@@ -48,6 +48,7 @@ const (
 	PageSedentary60
 	PageCalendar60
 	PageModules60
+	PageShelf60
 )
 
 // TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
@@ -105,14 +106,26 @@ type App struct {
 	// navigation, overview, focus/todos, island and quota pages to the new
 	// production views; the legacy page path remains for 5.x regression tests.
 	Shell60               bool
-	homeView60            int
 	focusView60           int
 	todoFilter60          int
 	focusTaskID60         string
 	overviewTodoDraft     string
 	todoDraft60           string
+	shelfTab60            int    // 暂存架与剪贴板工作台分段: 0=文件暂存架, 1=剪贴板历史, 2=通知收件箱
+	shelfConfigOpen60     bool   // 是否展开底部/顶部参数配置抽屉
+	shelfPathDraft60      string // 快速添加本地文件路径输入框
+	clipSearch60          string // 剪贴板关键词搜索
+	clipKindFilter60      int    // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
+	inboxFilter60         int    // 通知收件箱筛选: 0=全部, 1=未读, 2=验证码
 	quotaSearch60         string
 	quotaTab60            int
+	quotaSubPage60        int   // 0=时间轴主视图, 1=数据源与 Hook 接入二级页
+	quotaSpan60           int   // 0=1小时, 1=1天, 2=7天(默认), 3=30天
+	quotaOffsetSec60      int64 // 时间轴水平拖动偏移秒数（正=看未来, 负=看过去）
+	quotaDragActive60     bool
+	quotaOvDrag60         bool
+	quotaDragStartX60     float32
+	quotaDragBaseOff60    int64
 	islandPreview60       int
 	islandBaseTab         int // 灵动岛统一工作台分段 Tab: 0=外观与模块, 1=空闲常驻条, 2=多屏与交互, 3=材质与光效, 4=布局编辑器
 	islandAdvSubTab       int // 材质与光效子分段: 0=尺寸与排版(128), 1=材质与取色(129), 2=光效与动效(131)
@@ -128,8 +141,10 @@ type App struct {
 	calendarMonthOffset60 int
 	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
 	topSearchQuery20      string // 全局实时搜索词
-	sidebarExpanded20     bool   // 左侧精密导航轨是否展开为完整文字列表（默认收起为 68px 极窄图标轨）
-	widgetGlassExpanded   bool   // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
+	sidebarFolded20       bool   // the user folded the sidebar to its icon rail
+	shellW60              float32
+	islandAsideShown      bool // the island preview is pinned beside the settings
+	widgetGlassExpanded   bool // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
 
 	todoDialog  bool
 	editTodoID  string
@@ -1019,6 +1034,10 @@ func (a *App) View() {
 }
 
 func (a *App) viewBody() {
+	if a.musicStage.native.active && (a.Page != PageIsland60 || a.islandBaseTab != islandMotionStage60 || !a.Connected) {
+		a.musicStage.native.reset()
+		a.musicStage.start = time.Time{}
+	}
 	if a.Page != PageIsland60 && (a.nativeIslandPreview60.pending || a.nativeIslandPreview60.cancel != nil || a.nativeIslandPreview60.frame != nil) {
 		a.nativeIslandPreview60.reset()
 	}

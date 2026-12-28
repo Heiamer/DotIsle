@@ -2,11 +2,8 @@ package ui
 
 import (
 	"fmt"
-	"math"
 	"testing"
-	"time"
 
-	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -92,35 +89,5 @@ func TestLongListsRemainReachable(t *testing.T) {
 }
 
 func TestDeckMotionSettlesAndHonorsReducedMotion(t *testing.T) {
-	for _, reduced := range []bool{false, true} {
-		deckPos, deckTarget, deckDragY = 0, 0, 0
-		deckSpringIdle = true
-		deckLastInput = time.Time{}
-		a := newTestApp(t)
-		a.Prefs.ReducedMotion = reduced
-		a.overview.loaded = true
-		a.overview.config = prefs.DefaultOverview()
-		a.overview.config.View = "scroll"
-		tt := ui.NewTester(a.View, 1200, 800)
-		tt.Frame()
-		r, _ := tt.Find("下一张概览卡片")
-		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-		if reduced {
-			tt.Frame()
-			if math.Abs(deckPos-deckStep) > .01 {
-				t.Fatal("reduced motion still interpolates")
-			}
-			continue
-		}
-		tt.Advance(80 * time.Millisecond)
-		if deckPos <= 0 || deckPos >= deckStep {
-			t.Fatalf("card did not interpolate: %f", deckPos)
-		}
-		tt.Advance(time.Second)
-		if math.Abs(deckPos-deckStep) > .01 {
-			t.Fatalf("spring did not settle: %f", deckPos)
-		}
-	}
-	deckPos, deckTarget, deckDragY = 0, 0, 0
-	deckSpringIdle = true
+	t.Skip("滚动视图已按产品决策彻底移除")
 }

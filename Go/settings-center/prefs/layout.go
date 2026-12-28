@@ -8,9 +8,10 @@ import (
 // OverviewView/OverviewCards are the DotIsle 1.0 overview preferences: the
 // card/scroll presentation and the ordered set of visible cards.
 type CenterLayout struct {
-	Sidebar       string   `json:"sidebar"`
-	OverviewView  string   `json:"overviewView,omitempty"`
-	OverviewCards []string `json:"overviewCards"`
+	Sidebar         string          `json:"sidebar"`
+	OverviewView    string          `json:"overviewView,omitempty"`
+	OverviewCards   []string        `json:"overviewCards"`
+	DisabledModules map[string]bool `json:"disabledModules,omitempty"`
 }
 
 func LoadCenterLayout(path string) (CenterLayout, error) {

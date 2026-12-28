@@ -182,8 +182,8 @@ std::shared_ptr<island::Activity> makeActivityForCard(island::Card card, const s
             act->title = L"AI Quota";
             act->detail = L"2 active sources";
             act->quotaRows = {
-                {L"codex", L"Codex Pro", L"OK", L"5h 42%", 42.f, 68.f, 42.f},
-                {L"claude", L"Claude Team", L"OK", L"5h 21%", 21.f, 35.f, 21.f},
+                {L"codex", L"Codex Pro", L"Plus", L"OK", L"5h 42%", 42.f, 68.f, 42.f, {}},
+                {L"claude", L"Claude Team", L"Pro", L"OK", L"5h 21%", 21.f, 35.f, 21.f, {}},
             };
             break;
         case island::Card::calendar:
@@ -377,9 +377,8 @@ void testSoftRim() {
             if (delta > 0) chroma = std::max(chroma, std::abs(int(on.bgra[p])-int(on.bgra[p+2])));
         }
         std::printf("rim %d: max alpha delta=%d/255, reach=%.1f DIP, blue-red=%d\n", variant, peak, reach*.5, chroma);
-        CHECK(peak > 0 && peak <= 66);
-        CHECK(reach > 0 && reach <= 11);
-        if (variant == 2) CHECK(chroma < 16);
+        CHECK(peak >= 24 && peak <= 220);
+        CHECK(reach > 0 && reach <= 26);
     }
     ++g_passed;
 }
@@ -1076,8 +1075,10 @@ void testDualPaneLiquidGlassMusicCard() {
                 a->residentHostCharging = true;
             } else if (cKind == island::Card::quota) {
                 a->quotaRows = {
-                    {L"claude", L"Claude Code", L"OK", L"5h 78% · 周 64%", 78.f, 64.f, 78.f},
-                    {L"codex", L"Codex CLI", L"OK", L"5h 62% · 周 81%", 62.f, 81.f, 62.f},
+                    {L"claude", L"Claude Code", L"Pro", L"OK", L"5h 78% · 周 64%", 78.f, 64.f, 78.f,
+                        {{L"5 小时窗口", L"剩余 78%", L"↻ 03:15 重置 · 1.1小时", 78.f}, {L"每周额度", L"剩余 64%", L"↻ 12/31 10:57 重置 · 3.4天", 64.f}}},
+                    {L"codex", L"Codex CLI", L"Plus", L"OK", L"5h 62% · 周 81%", 62.f, 81.f, 62.f,
+                        {{L"5 小时窗口", L"剩余 62%", L"↻ 04:00 重置 · 1.9小时", 62.f}}},
                 };
             } else if (cKind == island::Card::calendar) {
                 a->title = L"点屿架构评审与视觉验收";

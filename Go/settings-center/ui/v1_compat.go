@@ -64,6 +64,11 @@ func wrapClick(fn func()) func() {
 	}
 	app := currentBuildApp
 	return func() {
+		// MyGo 触发 OnClick 时代表本次鼠标松开已完成点击结算，
+		// 立即释放 clickGuard（避免顶层模态层拦截 PointerUp 导致弹窗关闭被锁死 2 秒）
+		if app != nil && app.clickGuard != nil && app.clickGuard.release != nil {
+			app.clickGuard.release()
+		}
 		fn()
 		if app != nil {
 			app.Refresh()

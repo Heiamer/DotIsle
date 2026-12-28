@@ -12,30 +12,15 @@ import (
 func TestOverviewSwitchAndCardSelectionPersist(t *testing.T) {
 	a := newTestApp(t)
 	a.overview.loaded, a.overview.config = true, prefs.DefaultOverview()
-	a.overview.config.ScrollPlugin = true
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
-	r, ok := tt.Find("滚动视图")
+	if _, ok := tt.Find("滚动视图"); ok {
+		t.Fatal("scroll view must be completely removed")
+	}
+	r, ok := tt.Find("自定义概览组件")
 	if !ok {
-		t.Fatal("missing view selector")
+		t.Fatal("missing customize button")
 	}
-	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-	tt.Frame()
-	saved, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
-	if err != nil || saved.View != "scroll" {
-		t.Fatalf("view not saved: %+v %v", saved, err)
-	}
-	before := deckPos
-	tt.Scroll(ui.Point{X: 700, Y: 430}, 0, 240)
-	tt.Advance(32 * time.Millisecond)
-	tt.Frame()
-	if deckPos == before {
-		t.Fatal("scroll view swallowed wheel input")
-	}
-	r, _ = tt.Find("卡片视图")
-	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-	tt.Frame()
-	r, _ = tt.Find("自定义概览组件")
 	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	r, ok = tt.Find("显示音乐")
@@ -44,7 +29,7 @@ func TestOverviewSwitchAndCardSelectionPersist(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
-	saved, err = prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
+	saved, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,26 +46,14 @@ func TestScrollViewIsOptInPlugin(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 	if _, ok := tt.Find("滚动视图"); ok {
-		t.Fatal("scroll view is enabled by default")
+		t.Fatal("scroll view must be completely removed")
 	}
 	a.Page = PagePlugins
 	a.Refresh()
 	tt.Frame()
-	tt.Frame() // retained layout measures contentH on the first plugins frame
-	if err := tt.Click("启用滚动视图"); err != nil {
-		t.Fatal(err)
-	}
 	tt.Frame()
-	saved, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
-	if err != nil || !saved.ScrollPlugin {
-		t.Fatalf("scroll plugin not saved: %+v %v", saved, err)
-	}
-	a.Page = PageHome
-	a.Refresh()
-	tt.Frame()
-	tt.Frame()
-	if _, ok := tt.Find("滚动视图"); !ok {
-		t.Fatal("scroll view missing after enabling the plugin")
+	if _, ok := tt.Find("启用滚动视图"); ok {
+		t.Fatal("scroll view toggle must be completely removed from plugins page")
 	}
 }
 

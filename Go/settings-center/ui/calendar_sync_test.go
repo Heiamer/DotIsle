@@ -153,7 +153,7 @@ func TestCalendarPageCOUI17HeaderAndFormSubmit(t *testing.T) {
 	}, 980, 960)
 	tt.Frame()
 
-	for _, want := range []string{"日历同步与灵动岛日程倒计时", "一站式从其他应用导入日历", "本地 .ics 文件", "Apple iCloud", "飞书日历", "工作会议", "架构评审会", "入会"} {
+	for _, want := range []string{"日历同步与灵动岛日程倒计时", "从其他应用导入", "本地 .ics 文件", "Apple iCloud", "飞书日历", "工作会议", "架构评审会", "入会"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected calendar workbench text %q: %v", want, tt.Texts())
 		}
