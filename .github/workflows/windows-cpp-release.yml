@@ -345,8 +345,8 @@ jobs:
             $fp = Join-Path $installDir $reqBin
             if (-not (Test-Path -LiteralPath $fp)) { throw "Installed binary missing after silent install: $fp" }
           }
-          & (Join-Path $installDir 'LyricIsland.exe') --module-check
-          if ($LASTEXITCODE -ne 0) { throw "Installed LyricIsland.exe --module-check failed (exit=$LASTEXITCODE)" }
+          $moduleCheck = Start-Process -FilePath (Join-Path $installDir 'LyricIsland.exe') -ArgumentList '--module-check' -WorkingDirectory $installDir -WindowStyle Hidden -Wait -PassThru
+          if ($moduleCheck.ExitCode -ne 0) { throw "Installed LyricIsland.exe --module-check failed (exit=$($moduleCheck.ExitCode))" }
           $uninstExe = Join-Path $installDir 'unins000.exe'
           $uninstProc = Start-Process -FilePath $uninstExe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$uninstallLog") -WindowStyle Hidden -Wait -PassThru
           if ($uninstProc.ExitCode -ne 0) { throw "Installer silent uninstall failed (exit=$($uninstProc.ExitCode))" }
@@ -528,7 +528,7 @@ jobs:
               --repo $env:GITHUB_WORKSPACE `
               --version $env:VERSION `
               --assets "publish/public-release" `
-              --public @platforms `
+              --public-only --public @platforms `
               --report $reportPath
             $rc = $LASTEXITCODE
             $allChecked = $false

@@ -148,7 +148,7 @@ jobs:
               --repo $env:GITHUB_WORKSPACE `
               --version $env:VERSION `
               --assets "assets" `
-              --public @platforms `
+              --public-only --public @platforms `
               --report $reportPath
             $rc = $LASTEXITCODE
             $allChecked = $false
