@@ -3248,7 +3248,7 @@ void Model::snapshot(const Object& state) {
     }
     bool music = activity->card==Card::music;
     float nominal = activity->hasSatellite() ? 288.f : 250.f;
-    bool measured = music && (live || !activity->autoCompact);
+    bool measured = ipc_cache::usesMeasuredCompactWidth(music, static_cast<bool>(live), activity->autoCompact);
     state.SetNamedValue(L"compactTargetWidth",num(measured ? server.compactTarget.load() : nominal));
     state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
     state.SetNamedValue(L"compactSecondary",str(music && live && !activity->mini ?
