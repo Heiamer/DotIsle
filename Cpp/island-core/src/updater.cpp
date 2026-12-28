@@ -169,11 +169,29 @@ void UpdaterService::notify() {
 
 bool UpdaterService::transferring() const {
     std::scoped_lock lock(mu);
-    return st.phase == L"downloading" || st.phase == L"verifying";
+    return updater_core::computeUpdateReminderState(st.phase, st.version, st.skippedVersion).transferring;
+}
+
+bool UpdaterService::busy() const {
+    if (workerRunning.load(std::memory_order_acquire)) return true;
+    std::scoped_lock lock(mu);
+    return st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying";
+}
+
+bool UpdaterService::updateAvailable() const {
+    std::scoped_lock lock(mu);
+    return updater_core::computeUpdateReminderState(st.phase, st.version, st.skippedVersion).reminderActive;
+}
+
+std::wstring UpdaterService::availableVersion() const {
+    std::scoped_lock lock(mu);
+    if (!updater_core::computeUpdateReminderState(st.phase, st.version, st.skippedVersion).reminderActive) return {};
+    return st.version;
 }
 
 Object UpdaterService::snapshot() const {
     std::scoped_lock lock(mu);
+    const auto rem = updater_core::computeUpdateReminderState(st.phase, st.version, st.skippedVersion);
     Object o;
     o.SetNamedValue(L"phase", str(st.phase));
     o.SetNamedValue(L"version", str(st.version));
@@ -184,6 +202,8 @@ Object UpdaterService::snapshot() const {
     o.SetNamedValue(L"message", str(st.message));
     o.SetNamedValue(L"receivedBytes", num(static_cast<double>(st.receivedBytes)));
     o.SetNamedValue(L"totalBytes", num(static_cast<double>(st.totalBytes)));
+    o.SetNamedValue(L"updateAvailable", flag(rem.updateAvailable));
+    o.SetNamedValue(L"reminderActive", flag(rem.reminderActive));
     return o;
 }
 

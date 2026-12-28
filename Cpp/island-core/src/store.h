@@ -85,7 +85,9 @@ struct Focus {
     mutable uint64_t cachedDocRev = 0;
     mutable uint64_t cachedRuntimeRev = 0;
     mutable uint64_t listRebuildCount = 0;
+    std::vector<Activity> pendingRecoveryTransitions;
     void load(const Path& path);
+    bool hasRunning() const;
     bool advance(double milliseconds,std::vector<Activity>* transitions = nullptr);
     double focused(double milliseconds) const;
     Array list() const;

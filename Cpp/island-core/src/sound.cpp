@@ -10,7 +10,7 @@ static constexpr struct { View id, file; } cues[]{
     {L"Rise",L"rise.wav"},{L"Drop",L"drop.wav"},{L"Finish",L"finish.wav"}
 };
 static constexpr struct { const wchar_t* prefix; View kind; double volume; } categories[]{
-    {L"Notification",L"Soft",35},{L"Todo",L"Bell",45},{L"Device",L"Connect",55}
+    {L"Notification",L"Soft",35},{L"Todo",L"Bell",45},{L"Device",L"Connect",55},{L"Timer",L"Finish",55}
 };
 static constexpr size_t maxBytes = 8*1024*1024;
 
@@ -185,11 +185,21 @@ Sounds::Sounds() = default;
 Sounds::~Sounds() = default;
 
 bool Sounds::play(const Object& config,Text category,bool muted,const Object& preview) {
-    if (!preview && (!config.GetNamedBoolean(category+L"SoundEnabled") || GetTickCount64()<next || current)) return false;
-    auto volume = config.GetNamedNumber(category+L"Volume");
+    View defaultKind = L"Soft";
+    double defaultVol = 45;
+    for (auto c : categories) {
+        if (category == c.prefix) {
+            defaultKind = c.kind;
+            defaultVol = c.volume;
+            break;
+        }
+    }
+    const bool enabled = config.GetNamedBoolean(category+L"SoundEnabled", true);
+    if (!preview && (!enabled || GetTickCount64()<next || current)) return false;
+    auto volume = config.GetNamedNumber(category+L"Volume", defaultVol);
     if (!preview && !volume) return false;
-    auto kind = field(config,category+L"Sound");
-    bool useCustom = field(config,category+L"SoundSource")==L"Custom";
+    auto kind = field(config,category+L"Sound", defaultKind);
+    bool useCustom = field(config,category+L"SoundSource", L"Builtin")==L"Custom";
     if (preview && preview.HasKey(L"kind")) { kind = field(preview,L"kind"); useCustom = false; }
     Chime clip;
     if (useCustom) {

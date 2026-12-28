@@ -1324,7 +1324,7 @@ bool isValidBackupName(std::string_view name) {
 bool isAllowedMigrationTarget(std::string_view rel) {
   const std::string norm = normalizeForwardSlashes(rel);
   if (norm == "settings.json" || norm == "preferences.json" ||
-      norm == "clipboard_history.json") {
+      norm == "clipboard_history.json" || isAllowedSubsystemDataFile(norm)) {
     return true;
   }
   static constexpr std::string_view kImgPrefix = "clipboard_images/";
@@ -3241,9 +3241,19 @@ JsonValue normalizeSettingsObject(const JsonValue &input) {
   return island::settings_merge::normalizeSettingsJsonValue(input, true);
 }
 
+bool isAllowedSubsystemDataFile(std::string_view name) {
+  for (std::string_view allowed : kAllowedSubsystemDataFiles) {
+    if (name == allowed) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string computePayloadChecksum(
     const JsonValue &settings, const std::optional<JsonValue> &preferences,
-    const std::optional<JsonValue> &clipboard) {
+    const std::optional<JsonValue> &clipboard,
+    const std::optional<JsonValue> &dataFiles) {
   JsonValue::Object payload;
   payload["settings"] = settings;
   if (preferences.has_value()) {
@@ -3251,6 +3261,10 @@ std::string computePayloadChecksum(
   }
   if (clipboard.has_value()) {
     payload["clipboard"] = *clipboard;
+  }
+  if (dataFiles.has_value() && dataFiles->isObject() &&
+      !dataFiles->asObject().empty()) {
+    payload["dataFiles"] = *dataFiles;
   }
   return sha256Hex(serializeCanonicalJson(JsonValue(std::move(payload))));
 }
@@ -3959,6 +3973,38 @@ ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
       result.skippedImageCount, result.strippedSensitiveCount,
       result.strippedKeys);
 
+  // 收集白名单内的子系统 JSON 数据文件（待办、计时器、工作流、专注统计、屏幕时长、规则、用量、插件、历史、收件箱）
+  std::optional<JsonValue> dataFilesVal;
+  if (!dataDir.empty()) {
+    JsonValue::Object collectedDataFiles;
+    for (std::string_view fileName : kAllowedSubsystemDataFiles) {
+      fs::path dfPath;
+      std::error_code dfEc;
+      if (!isSafeDataSubpath(dataDir, fileName, dfPath) ||
+          !fs::exists(dfPath, dfEc) || dfEc) {
+        continue;
+      }
+      std::string rawDf;
+      BackupError dfReadErr;
+      if (!readFileBytes(dfPath, rawDf, dfReadErr)) {
+        continue;
+      }
+      JsonValue parsedDf;
+      if (!parseJsonStrict(rawDf, parsedDf, nullptr) ||
+          (!parsedDf.isObject() && !parsedDf.isArray())) {
+        continue;
+      }
+      result.strippedSensitiveCount += stripSensitiveFields(
+          parsedDf, &result.strippedKeys,
+          std::string("dataFiles.") + std::string(fileName));
+      collectedDataFiles[std::string(fileName)] = std::move(parsedDf);
+    }
+    if (!collectedDataFiles.empty()) {
+      result.dataFileCount = collectedDataFiles.size();
+      dataFilesVal = JsonValue(std::move(collectedDataFiles));
+    }
+  }
+
   result.strippedCategories = summarizeStrippedCategories(result.strippedKeys);
   result.reenterCredentials =
       buildReenterCredentialHints(settingsVal, result.strippedCategories);
@@ -3970,10 +4016,11 @@ ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
   bundle.settings = std::move(settingsVal);
   bundle.preferences = std::move(prefsVal);
   bundle.clipboard = std::move(clipboardVal);
+  bundle.dataFiles = std::move(dataFilesVal);
   bundle.strippedCategories = result.strippedCategories;
   bundle.reenterCredentials = result.reenterCredentials;
   bundle.checksum = computePayloadChecksum(bundle.settings, bundle.preferences,
-                                           bundle.clipboard);
+                                           bundle.clipboard, bundle.dataFiles);
 
   JsonValue::Object root;
   root["schemaVersion"] = JsonValue(bundle.schemaVersion);
@@ -3986,6 +4033,9 @@ ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
   }
   if (bundle.clipboard.has_value()) {
     root["clipboard"] = *bundle.clipboard;
+  }
+  if (bundle.dataFiles.has_value()) {
+    root["dataFiles"] = *bundle.dataFiles;
   }
 
   JsonValue::Object meta;
@@ -4160,6 +4210,36 @@ bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
     clipboard = clipIt->second;
   }
 
+  // 4c. optional dataFiles validation (strict allowlist + JSON object/array check)
+  std::optional<JsonValue> dataFiles;
+  if (const auto dfIt = obj.find("dataFiles");
+      dfIt != obj.end() && !dfIt->second.isNull()) {
+    if (!dfIt->second.isObject()) {
+      outError = {"INVALID_DATA_FILES",
+                  "备份文件 dataFiles 字段必须是 JSON 对象",
+                  "Backup dataFiles must be a JSON object"};
+      return false;
+    }
+    for (const auto &[fileName, fileVal] : dfIt->second.asObject()) {
+      if (!isAllowedSubsystemDataFile(fileName)) {
+        outError = {"DISALLOWED_DATA_FILE",
+                    "备份文件包含不允许迁移的数据文件：" + fileName,
+                    "Backup contains disallowed data file: " + fileName};
+        return false;
+      }
+      if (!fileVal.isObject() && !fileVal.isArray()) {
+        outError = {"INVALID_DATA_FILE_CONTENT",
+                    "备份数据文件 " + fileName + " 内容必须是 JSON 对象或数组",
+                    "Backup data file " + fileName +
+                        " must be a JSON object or array"};
+        return false;
+      }
+    }
+    if (!dfIt->second.asObject().empty()) {
+      dataFiles = dfIt->second;
+    }
+  }
+
   // 5. checksum verification
   const auto csIt = obj.find("checksum");
   if (csIt == obj.end() || !csIt->second.isString() ||
@@ -4169,7 +4249,7 @@ bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
     return false;
   }
   const std::string expectedChecksum =
-      computePayloadChecksum(setIt->second, prefs, clipboard);
+      computePayloadChecksum(setIt->second, prefs, clipboard, dataFiles);
   if (toLowerAscii(csIt->second.asString()) != expectedChecksum) {
     outError = {"CHECKSUM_MISMATCH",
                 "备份文件校验和不匹配，文件可能已损坏或被篡改",
@@ -4229,6 +4309,7 @@ bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
   outBundle.settings = setIt->second;
   outBundle.preferences = std::move(prefs);
   outBundle.clipboard = std::move(clipboard);
+  outBundle.dataFiles = std::move(dataFiles);
   outBundle.strippedCategories = std::move(strippedCats);
   outBundle.reenterCredentials = std::move(hints);
   return true;
@@ -4278,6 +4359,10 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
     result.strippedSensitiveCount += stripSensitiveFields(
         *bundle.clipboard, &importStrippedKeys, "clipboard");
   }
+  if (bundle.dataFiles.has_value()) {
+    result.strippedSensitiveCount += stripSensitiveFields(
+        *bundle.dataFiles, &importStrippedKeys, "dataFiles");
+  }
 
   JsonValue normalized = normalizeSettingsObject(bundle.settings);
   const auto settingsPath = dataDir / "settings.json";
@@ -4325,6 +4410,20 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
                         false});
         ++restoredClipImages;
       }
+    }
+  }
+
+  std::size_t restoredDataFiles = 0;
+  if (bundle.dataFiles.has_value() && bundle.dataFiles->isObject()) {
+    for (const auto &[fileName, fileVal] : bundle.dataFiles->asObject()) {
+      if (!isAllowedSubsystemDataFile(fileName)) {
+        result.error = {"DISALLOWED_DATA_FILE",
+                        "备份文件包含不允许迁移的数据文件：" + fileName,
+                        "Backup contains disallowed data file: " + fileName};
+        return result;
+      }
+      plan.push_back({fileName, serializePrettyJson(fileVal), "", false});
+      ++restoredDataFiles;
     }
   }
 
@@ -4501,6 +4600,7 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
   result.preferences = std::move(bundle.preferences);
   result.clipboardRestoredCount = restoredClipEntries;
   result.clipboardImageRestoredCount = restoredClipImages;
+  result.dataFilesRestoredCount = restoredDataFiles;
   result.reenterCredentials = std::move(finalHints);
   return result;
 }

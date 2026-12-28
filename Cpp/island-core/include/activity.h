@@ -119,7 +119,7 @@ struct Activity {
     float acrylicCapsuleFrost = 40.f, acrylicCapsuleOpacity = 0.f;
     unsigned seedColor = 0xa9e6cd;
     bool coverBackground = false, expandedMonet = true, lyricColorFromCover = false, expandedCoverOverlay = false;
-    bool musicGlow = false, timerGlow = false, updateGlow = false;
+    bool musicGlow = false, timerGlow = false, updateGlow = false, updateAvailable = false;
     std::wstring musicGlowMode = L"Breath";
     std::wstring display;
     multi_monitor::Config multiMonitor;

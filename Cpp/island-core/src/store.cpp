@@ -38,8 +38,13 @@ void saveJson(const Path& path,const IJsonValue& value) {
 
 void Document::load(const Path& file,unsigned capacity,void (*validate)(const Object&)) {
     path = file;
+    error.clear();
     try {
-        if (file.empty() || !std::filesystem::exists(file)) return;
+        if (file.empty() || !std::filesystem::exists(file)) {
+            items = Array{};
+            ++revision;
+            return;
+        }
         auto next = Array::Parse(readJson(file));
         require(next.Size()<=capacity,L"记录过多");
         std::set<Text> ids;
@@ -51,7 +56,11 @@ void Document::load(const Path& file,unsigned capacity,void (*validate)(const Ob
         }
         items = next;
         ++revision;
-    } catch (...) { error = file.filename().wstring()+L" 读取失败，原文件已保留"; }
+    } catch (...) {
+        items = Array{};
+        error = file.filename().wstring()+L" 读取失败，原文件已保留";
+        ++revision;
+    }
 }
 
 void Document::commit(const Array& next) {

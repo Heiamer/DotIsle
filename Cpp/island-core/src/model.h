@@ -14,7 +14,10 @@
 #include "ai_quota.h"
 #include "ai_session.h"
 #include "calendar_sync.h"
+#include "calendar_reminder_core.h"
+#include "focus_timer_core.h"
 #include "updater.h"
+#include "updater_core.h"
 #include "weather.h"
 #include "file_shelf.h"
 #include "clipboard_history.h"
@@ -66,9 +69,13 @@ private:
     ai_session::AiSessionTracker aiSessions;
     std::atomic<bool> aiSessionsDirty{false};
     calendar::CalendarSyncMonitor calendarSync;
+    calendar_reminder::CalendarReminderEngine calendarReminderEngine;
+    std::deque<Activity> pendingCalendarReminders;
+    focus_timer::PhaseTransitionQueue<Activity> pendingTimerTransitions;
     ULONGLONG lastCalendarTick = 0;
     bool hasActiveCalendar = false;
     UpdaterService updater;
+    updater_core::AutoUpdateScheduler updateScheduler;
     FileShelf fileShelf;
     ClipboardHistory clipboardHistory;
     NotificationInbox notificationInbox;
@@ -163,7 +170,7 @@ private:
     unsigned coverSeq = 0;
     Activity notice;
     std::vector<Text> components;
-    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false, updateChecked = false;
+    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false;
     struct GesturePractice {
         bool active = false;
         Text owner;
@@ -195,7 +202,7 @@ private:
     void publish(bool animate = false);
     void markStateChanged();
     bool reconcileAutoStartFromSystem(bool persistIfDrifted, bool force = false);
-    bool reloadSettings(Text* outError = nullptr);
+    bool reloadSettings(Text* outError = nullptr, bool reloadData = false);
     bool saveSettings(const Object& next) const;
     void refreshDisplays();
     void rememberPosition();

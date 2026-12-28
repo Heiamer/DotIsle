@@ -3445,6 +3445,11 @@ std::optional<CalendarCountdown> CalendarSyncMonitor::activeCountdown(const Cale
     return selectActiveCountdown(events_, nowSec, clamped.leadMinutes);
 }
 
+std::vector<CalendarEvent> CalendarSyncMonitor::eventsSnapshot() const {
+    std::lock_guard lock(mutex_);
+    return events_;
+}
+
 void CalendarSyncMonitor::removeSource(const std::string& sourceId, const std::filesystem::path& dataDir) {
     removeCalendarCredentialDpapi(dataDir, sourceId);
     std::lock_guard lock(mutex_);

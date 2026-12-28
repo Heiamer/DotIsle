@@ -251,6 +251,7 @@ public:
     CalendarSyncSnapshot snapshot(const CalendarConfig& cfg, int64_t nowSec) const;
     uint64_t snapshotRevision() const noexcept { return stateRev_.load(std::memory_order_acquire); }
     std::optional<CalendarCountdown> activeCountdown(const CalendarConfig& cfg, int64_t nowSec) const;
+    std::vector<CalendarEvent> eventsSnapshot() const;
     void removeSource(const std::string& sourceId, const std::filesystem::path& dataDir);
     void stop();
 

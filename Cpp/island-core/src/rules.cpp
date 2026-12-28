@@ -23,7 +23,17 @@ static void validateRule(const Object& rule) {
 
 void Rules::load(const Path& directory,View today) {
     date = today;
-    if (directory.empty()) return;
+    usage = Object{};
+    dirty = false;
+    unreadable = false;
+    alerts.clear();
+    cachedList = nullptr;
+    cachedDocRev = 0;
+    ++usageRevision;
+    if (directory.empty()) {
+        usageFile.clear();
+        return;
+    }
     rules.load(directory/L"rules.json",32,validateRule);
     usageFile = directory/L"usage.json";
     try {
