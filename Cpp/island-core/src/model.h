@@ -8,6 +8,7 @@
 #include "im_aggregator.h"
 #include "devices.h"
 #include "battery.h"
+#include "battery_alert_core.h"
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
@@ -122,6 +123,8 @@ private:
     idle::Engine idleEngine;
     idle::Decision lastIdleDecision;
     std::vector<WirelessBattery> batteries;
+    battery_alert::LowBatteryAlertStateMachine lowBatteryAlerts;
+    ULONGLONG nextShelfPruneTick = 0;
     ULONGLONG nextBattery = 0, residentSwitchAt = 0, nextIdlePoll = 0;
     ULONGLONG nextDockBattery = 0;
     unsigned residentSlot = 0;

@@ -1,6 +1,7 @@
 #include "media.h"
 #include "media_fallback.h"
 #include "media_polling.h"
+#include "media_session_core.h"
 #include "lyrics.h"
 #include "online_lyrics.h"
 #include "qq_transport.h"
@@ -18,6 +19,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Media.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <chrono>
@@ -417,7 +419,8 @@ struct Backend {
     }
 
     unsigned lastSessionCount = 0, lastSessionIndex = 0;
-    std::atomic<int>* lockedSlotPtr = nullptr;
+    std::wstring lockedSessionKey;
+    bool pendingCycleSession = false;
 
     void shutdown() {
         if (wakeAlive) wakeAlive->store(false, std::memory_order_release);
@@ -453,39 +456,51 @@ struct Backend {
         probeGsmtc();
         const auto current = manager.GetCurrentSession();
         std::vector<Session> valid;
-        Session best{nullptr};
-        int priority = 5;
-        unsigned bestIdx = 0;
+        std::vector<media_session::SessionDescriptor> descriptors;
         for (const auto& candidate : manager.GetSessions()) {
             try {
                 if (!policy->allows(candidate.SourceAppUserModelId(),pinned)) continue;
                 auto info = candidate.GetPlaybackInfo();
                 if (!info || info.PlaybackStatus()==Status::Closed) continue;
-                unsigned idx = static_cast<unsigned>(valid.size());
+                media_session::SessionDescriptor desc;
+                desc.sourceAppId = candidate.SourceAppUserModelId().c_str();
+                desc.playing = (info.PlaybackStatus() == Status::Playing);
+                desc.isCurrent = (candidate == current);
+                desc.isActive = (candidate == active);
                 valid.push_back(candidate);
-                const int rank = info.PlaybackStatus()==Status::Playing ? (candidate==current ? 0 : 1) :
-                    candidate==active ? 2 : candidate==current ? 3 : 4;
-                if (rank<priority) {
-                    best = candidate;
-                    priority = rank;
-                    bestIdx = idx;
-                }
+                descriptors.push_back(std::move(desc));
             } catch (const winrt::hresult_error&) {}
         }
+        media_session::assignStableSessionKeys(descriptors);
         lastSessionCount = static_cast<unsigned>(valid.size());
-        if (lastSessionCount <= 1) {
-            if (lockedSlotPtr) lockedSlotPtr->store(-1, std::memory_order_relaxed);
+
+        const bool cycling = std::exchange(pendingCycleSession, false);
+        const auto decision = cycling
+            ? media_session::cycleLockedSession(descriptors, lockedSessionKey)
+            : media_session::selectSession(descriptors, lockedSessionKey);
+
+        if (decision.lockCleared) {
+            lockedSessionKey.clear();
+        } else if (!decision.lockedKey.empty()) {
+            lockedSessionKey = decision.lockedKey;
+        }
+
+        if (decision.selectedIndex < 0 || static_cast<size_t>(decision.selectedIndex) >= valid.size()) {
             lastSessionIndex = 0;
-            return valid.empty() ? Session{nullptr} : valid.front();
+            return Session{nullptr};
         }
-        int locked = lockedSlotPtr ? lockedSlotPtr->load(std::memory_order_relaxed) : -1;
-        if (locked >= 0) {
-            unsigned slot = static_cast<unsigned>(locked) % lastSessionCount;
-            lastSessionIndex = slot;
-            return valid[slot];
+
+        // 切源激活目标播放器时，自动暂停其他正在播放的 SMTC 会话
+        for (int pauseIdx : decision.indicesToAutoPause) {
+            if (pauseIdx >= 0 && static_cast<size_t>(pauseIdx) < valid.size()) {
+                try {
+                    (void)awaitResult(valid[static_cast<size_t>(pauseIdx)].TryPauseAsync());
+                } catch (const winrt::hresult_error&) {}
+            }
         }
-        lastSessionIndex = bestIdx;
-        return best;
+
+        lastSessionIndex = static_cast<unsigned>(decision.selectedIndex);
+        return valid[static_cast<size_t>(decision.selectedIndex)];
     }
 
     void switchSession(const Session& selected) {
@@ -758,6 +773,30 @@ struct Backend {
         const auto speed = info.PlaybackRate();
         double rate = speed ? speed.Value() : 1.;
         if (!std::isfinite(rate) || rate<0 || rate>32) rate = 1.;
+        auto controls = info.Controls();
+        const bool smtcCanSeekFlag = controls && controls.IsPlaybackPositionEnabled();
+        sample.canChangeRepeat = controls && controls.IsRepeatEnabled();
+        sample.canChangeShuffle = controls && controls.IsShuffleEnabled();
+        if (auto rep = info.AutoRepeatMode()) {
+            switch (rep.Value()) {
+            case winrt::Windows::Media::MediaPlaybackAutoRepeatMode::Track:
+                sample.repeatMode = RepeatMode::track;
+                break;
+            case winrt::Windows::Media::MediaPlaybackAutoRepeatMode::List:
+                sample.repeatMode = RepeatMode::list;
+                break;
+            default:
+                sample.repeatMode = RepeatMode::none;
+                break;
+            }
+        } else {
+            sample.repeatMode = RepeatMode::none;
+        }
+        if (auto shuf = info.IsShuffleActive()) {
+            sample.shuffleActive = shuf.Value();
+        } else {
+            sample.shuffleActive = false;
+        }
         auto timeline = active.GetTimelineProperties();
         sample.canSeek = false;
         const auto now = Clock::now();
@@ -823,8 +862,12 @@ struct Backend {
                     }
                     double elapsed = playing ? std::chrono::duration<double>(now-anchor).count()*rate : 0.;
                     sample.position = std::clamp(baseSec+elapsed,0.,sample.duration);
-                    auto controls = info.Controls();
-                    sample.canSeek = controls && controls.IsPlaybackPositionEnabled();
+                    sample.canSeek = media_session::resolveSeekCapability({
+                        .hasGsmtcTimeline = true,
+                        .smtcPlaybackPositionEnabled = smtcCanSeekFlag,
+                        .hasSeekBounds = hasSeekBounds,
+                        .durationSeconds = sample.duration,
+                    });
                 }
             }
         }
@@ -920,7 +963,12 @@ struct Backend {
                 playing = nativePlaying;
                 double extra = playing ? (tick - nativeCapturedMs) / 1000.0 * rate : 0.0;
                 sample.position = std::clamp(nativePosition + extra, 0.0, nativeDuration);
-                sample.canSeek = true;
+                const bool hasNeteaseWin = nativeTarget.has_value() && (NeteaseWindow::findMainWindow(*nativeTarget) != nullptr);
+                sample.canSeek = media_session::resolveSeekCapability({
+                    .usedNeteaseNative = true,
+                    .neteaseNativeHasWindow = hasNeteaseWin,
+                    .durationSeconds = sample.duration,
+                });
             }
             if (!usedNeteaseTimeline && cdpProbeBackoff.shouldProbe(tick, force)) {
                 const uint16_t port = cdpPort();
@@ -1015,9 +1063,9 @@ struct Backend {
             }
             if (fallbackDur > 0.0) synthPosition = std::clamp(synthPosition, 0.0, fallbackDur);
             sample.position = synthPosition;
-            if (!testMode && pinned.empty() && fallbackDur > 0.0) sample.canSeek = true;
+            // 严禁伪造 Seek：仅靠合成时钟推进进度时，真实标记为不可拖动
+            sample.canSeek = false;
         }
-        if (!testMode && pinned.empty() && sample.duration > 0.0) sample.canSeek = true;
         sample.playing = playing;
         sample.rate = rate;
         auto cue = lyrics.at(sample.position+settings.offset.load()/1000.);
@@ -1556,7 +1604,7 @@ struct Backend {
         case Control::previous: return awaitResult(active.TrySkipPreviousAsync());
         case Control::next: return awaitResult(active.TrySkipNextAsync());
         case Control::seek: {
-            if (seconds<0 || (sample.duration > 0 && seconds>sample.duration)) return false;
+            if (!sample.canSeek || !std::isfinite(seconds) || seconds<0 || (sample.duration > 0 && seconds>sample.duration)) return false;
             bool isNetease = !sample.source.empty() && (
                 sample.source.find(L"cloudmusic") != std::wstring::npos ||
                 sample.source.find(L"CloudMusic") != std::wstring::npos ||
@@ -1577,6 +1625,11 @@ struct Backend {
                     return true;
                 }
             }
+            auto info = active.GetPlaybackInfo();
+            auto controls = info ? info.Controls() : nullptr;
+            if (!controls || !controls.IsPlaybackPositionEnabled() || !hasSeekBounds) {
+                return false;
+            }
             auto ticks = std::llround(seconds*1e7);
             if (startTicks<=INT64_MAX-ticks) {
                 int64_t targetTicks = startTicks + ticks;
@@ -1586,12 +1639,30 @@ struct Backend {
                     return true;
                 }
             }
-            if (!testMode && pinned.empty()) {
-                synthPosition = seconds;
-                synthAnchor = Clock::now();
-                return true;
-            }
+            // 严禁伪造 Seek 成功或篡改本地 synthPosition
             return false;
+        }
+        case Control::repeatMode: {
+            auto info = active.GetPlaybackInfo();
+            auto controls = info ? info.Controls() : nullptr;
+            if (!controls || !controls.IsRepeatEnabled()) return false;
+            auto cur = media_session::RepeatMode::None;
+            if (auto rep = info.AutoRepeatMode()) {
+                if (rep.Value() == winrt::Windows::Media::MediaPlaybackAutoRepeatMode::Track) cur = media_session::RepeatMode::Track;
+                else if (rep.Value() == winrt::Windows::Media::MediaPlaybackAutoRepeatMode::List) cur = media_session::RepeatMode::List;
+            }
+            const auto next = media_session::nextRepeatMode(cur);
+            winrt::Windows::Media::MediaPlaybackAutoRepeatMode target = winrt::Windows::Media::MediaPlaybackAutoRepeatMode::None;
+            if (next == media_session::RepeatMode::Track) target = winrt::Windows::Media::MediaPlaybackAutoRepeatMode::Track;
+            else if (next == media_session::RepeatMode::List) target = winrt::Windows::Media::MediaPlaybackAutoRepeatMode::List;
+            return awaitResult(active.TryChangeAutoRepeatModeAsync(target));
+        }
+        case Control::shuffle: {
+            auto info = active.GetPlaybackInfo();
+            auto controls = info ? info.Controls() : nullptr;
+            if (!controls || !controls.IsShuffleEnabled()) return false;
+            const bool currentlyActive = info.IsShuffleActive() ? info.IsShuffleActive().Value() : false;
+            return awaitResult(active.TryChangeShuffleActiveAsync(!currentlyActive));
         }
         default: return false;
         }
@@ -1633,7 +1704,10 @@ void Media::notifyWake() {
 }
 
 uint64_t Media::enqueue(Control control, const Playback& current, double seconds) {
-    if (current.key.empty() || (control==Control::seek && (!current.canSeek || !std::isfinite(seconds) || seconds<0 || seconds>current.duration))) return 0;
+    if (current.key.empty()) return 0;
+    if (control == Control::seek && (!current.canSeek || !std::isfinite(seconds) || seconds < 0 || seconds > current.duration)) return 0;
+    if (control == Control::repeatMode && !current.canChangeRepeat) return 0;
+    if (control == Control::shuffle && !current.canChangeShuffle) return 0;
     std::lock_guard lock(mutex);
     if (suspended || commands.size()>=8) return 0;
     commands.push_back({++sequence,control,current.key,seconds});
@@ -1643,14 +1717,16 @@ uint64_t Media::enqueue(Control control, const Playback& current, double seconds
 }
 
 void Media::cycleSession() {
-    int cur = lockedSessionSlot.load(std::memory_order_relaxed);
-    lockedSessionSlot.store(cur < 0 ? 1 : (cur + 1), std::memory_order_relaxed);
-    notifyWake();
+    {
+        std::lock_guard lock(mutex);
+        pendingCycleSession = true;
+        wakeRequested = true;
+    }
+    signal.notify_one();
 }
 
 void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
     Backend backend(settings);
-    backend.lockedSlotPtr = &lockedSessionSlot;
     backend.onWake = [this] { notifyWake(); };
     struct PollShutdownGuard {
         Backend& ref;
@@ -1676,6 +1752,10 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
             signal.wait(lock,stop,[&]{ return !suspended; });
             if (stop.stop_requested()) break;
             eventWoken = std::exchange(wakeRequested, false);
+            if (std::exchange(pendingCycleSession, false)) {
+                backend.pendingCycleSession = true;
+                eventWoken = true;
+            }
             if (!commands.empty()) {
                 command = std::move(commands.front());
                 commands.pop_front();

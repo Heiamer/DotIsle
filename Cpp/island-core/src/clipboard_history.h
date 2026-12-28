@@ -80,6 +80,19 @@ public:
     // Writes an existing history entry (text / image / files) back to the real Win32 clipboard.
     bool copyBackToSystemClipboard(View id, HWND owner = nullptr);
 
+    struct AutoPasteResult {
+        bool copied = false;
+        bool pasted = false;
+        Text errorCode;
+        Text message;
+    };
+
+    // Writes entry back to clipboard, restores focus to targetHwnd, and sends Ctrl+V via SendInput.
+    AutoPasteResult restoreFocusAndPaste(View id, HWND targetHwnd, HWND selfHwnd = nullptr);
+
+    // Returns draggable local file paths for image (cached BMP) or files entries.
+    std::vector<Text> collectDraggablePaths(View id) const;
+
     // Searches clipboard entries by keyword, kind ("text"/"image"/"files"/"all"), and pinned flag.
     Object search(View keyword, View kind = {}, bool pinnedOnly = false, unsigned limit = 50, unsigned offset = 0) const;
 
