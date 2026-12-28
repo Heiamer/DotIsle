@@ -3871,10 +3871,15 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         const auto action = field(value, L"action");
         Text msg;
         if (action == L"openSettings") {
-            const auto checked = launch_security::ValidateLaunchTarget(L"ms-settings:notifications", true);
+            launch_security::LaunchTargetPolicy settingsPolicy{};
+            settingsPolicy.allowHttps = false;
+            settingsPolicy.allowLocalPath = false;
+            settingsPolicy.allowControlledMsSettings = true;
+            constexpr std::wstring_view kNotificationSettingsUri = L"ms-settings:notifications";
+            const auto checked = launch_security::ValidateLaunchTarget(kNotificationSettingsUri, settingsPolicy);
             require(checked.ok, L"系统通知设置目标未通过安全校验");
             if (!testPipe()) {
-                ShellExecuteW(window, L"open", checked.normalized.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                ShellExecuteW(window, L"open", L"ms-settings:notifications", nullptr, nullptr, SW_SHOWNORMAL);
             }
             msg = L"已打开 Windows 系统通知设置";
         } else if (action == L"muteApp") {
@@ -3892,12 +3897,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                     }
                 }
             }
-            const auto muteRes = notification_lifecycle::applyAppMuteToBlocklist(blocked, targetApp);
+            bool blacklistEnabled = next.GetNamedBoolean(L"NotificationBlacklistEnabled", false);
+            const auto muteRes = notification_lifecycle::applyAppMuteToBlocklist(
+                blocked, blacklistEnabled, itemOpt->appId, itemOpt->appName);
             require(muteRes.applied, L"该应用标识无效，无法加入静音列表");
             Array nextBlocked;
             for (const auto& entry : blocked) nextBlocked.Append(str(entry));
             next.SetNamedValue(L"NotificationBlockedApps", nextBlocked);
-            next.SetNamedValue(L"NotificationBlacklistEnabled", flag(true));
+            next.SetNamedValue(L"NotificationBlacklistEnabled", flag(blacklistEnabled));
             saveSettings(next);
             config = next;
             centerSettings = nullptr;
@@ -3906,7 +3913,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (sysId != 0 && !testPipe()) {
                 notifications.dismissSystemNotification(sysId);
             }
-            msg = muteRes.alreadyBlocked ? L"该应用已在通知静音名单中" : L"已静音该应用通知";
+            msg = muteRes.alreadyMuted ? L"该应用已在通知静音名单中" : L"已静音该应用通知";
         } else {
             msg = notificationInbox.invokeAction(id, action, window, !testPipe());
         }
@@ -5886,10 +5893,15 @@ void Model::input() {
                                 }
                                 notificationInbox.syncFromNotifications(notifications);
                             } else if (actionKey == L"openSettings") {
-                                const auto checked = launch_security::ValidateLaunchTarget(L"ms-settings:notifications", true);
+                                launch_security::LaunchTargetPolicy settingsPolicy{};
+                                settingsPolicy.allowHttps = false;
+                                settingsPolicy.allowLocalPath = false;
+                                settingsPolicy.allowControlledMsSettings = true;
+                                constexpr std::wstring_view kNotificationSettingsUri = L"ms-settings:notifications";
+                                const auto checked = launch_security::ValidateLaunchTarget(kNotificationSettingsUri, settingsPolicy);
                                 require(checked.ok, L"系统通知设置目标未通过安全校验");
                                 if (!testPipe()) {
-                                    ShellExecuteW(window, L"open", checked.normalized.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                    ShellExecuteW(window, L"open", L"ms-settings:notifications", nullptr, nullptr, SW_SHOWNORMAL);
                                 }
                             } else if (actionKey.starts_with(L"markRead:")) {
                                 notificationInbox.markRead(actionKey.substr(9), true);
