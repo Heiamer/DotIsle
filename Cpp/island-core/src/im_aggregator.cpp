@@ -1538,12 +1538,14 @@ bool UiaWorker::enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, 
             impl_->lastProbeByConv.clear();
         }
     }
-    impl_->lastProbeByConv[request.conversationId] = nowMs;
-    if (!impl_->running) {
+    if (!impl_->lifecycle.isRunningLocked()) {
         impl_->stopping = false;
-        impl_->running = true;
-        impl_->thread = std::thread([this]() { impl_->loop(); });
+        if (!impl_->lifecycle.startLocked([this]() { impl_->loop(); })) {
+            if (failStatusOut) *failStatusOut = UiaStatus::Unavailable;
+            return false;
+        }
     }
+    impl_->lastProbeByConv[request.conversationId] = nowMs;
     impl_->pending.push_back(std::move(request));
     impl_->cv.notify_one();
     return true;
