@@ -1,11 +1,17 @@
 package ui
 
 import (
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"dotisle/settings/localapi"
 	"dotisle/settings/prefs"
 )
 
@@ -37,6 +43,7 @@ func TestBuildDiagnosticBundleIncludesLogsAndNativeDiagnostics(t *testing.T) {
 			}, nil
 		},
 	}
+	app.ApplyPacket(map[string]any{}, true, "")
 	app.SyncPrefsDiagnostics()
 	bundle := app.BuildDiagnosticBundle()
 	if len(bundle.LogSummary) == 0 {
@@ -52,6 +59,161 @@ func TestBuildDiagnosticBundleIncludesLogsAndNativeDiagnostics(t *testing.T) {
 	raw := strings.ToLower(strings.TrimSpace(bundle.NativeDiagnostics["lastError"].(string)))
 	if strings.Contains(raw, "native-json-secret") {
 		t.Fatalf("native diagnostics leaked JSON password: %#v", bundle.NativeDiagnostics)
+	}
+}
+
+func TestBuildDiagnosticBundleSkipsNativeCollectLogsWhenOfflineOrCircuitOpen(t *testing.T) {
+	cases := []struct {
+		name            string
+		setup           func(app *App)
+		wantOffline     bool
+		wantCircuitOpen bool
+	}{
+		{
+			name:        "initial_never_connected",
+			setup:       func(app *App) {},
+			wantOffline: true,
+		},
+		{
+			name: "disconnected_after_online",
+			setup: func(app *App) {
+				app.ApplyPacket(map[string]any{}, true, "")
+				app.ApplyPacket(nil, false, "pipe disconnected")
+			},
+			wantOffline: true,
+		},
+		{
+			name: "connected_but_circuit_open",
+			setup: func(app *App) {
+				app.ApplyPacket(map[string]any{}, true, "")
+				app.ApplyCrashRecoveryState(true, `C:\Users\Test\crash.zip`, "crash circuit opened")
+			},
+			wantOffline:     false,
+			wantCircuitOpen: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var collectCalls atomic.Int32
+			app := &App{
+				Data:      dir,
+				onCommand: func(string, any) {},
+				onAsyncRequest: func(name string, _ any) (map[string]any, error) {
+					collectCalls.Add(1)
+					t.Errorf("collectLogs must not be called when offline or circuit open (got %q)", name)
+					return nil, os.ErrDeadlineExceeded
+				},
+			}
+			tc.setup(app)
+
+			start := time.Now()
+			bundle := app.BuildDiagnosticBundle()
+			elapsed := time.Since(start)
+			if collectCalls.Load() != 0 {
+				t.Fatalf("expected 0 collectLogs calls, got %d", collectCalls.Load())
+			}
+			if elapsed > 200*time.Millisecond {
+				t.Fatalf("offline/circuit-open BuildDiagnosticBundle took %v, expected immediate return", elapsed)
+			}
+			if bundle.Offline != tc.wantOffline {
+				t.Fatalf("bundle.Offline=%v, want %v", bundle.Offline, tc.wantOffline)
+			}
+			if tc.wantCircuitOpen {
+				cr, _ := bundle.NativeDiagnostics["crashRecovery"].(map[string]any)
+				if cr == nil || cr["circuitOpen"] != true {
+					t.Fatalf("expected crashRecovery.circuitOpen=true, got %#v", bundle.NativeDiagnostics)
+				}
+			}
+			exportPath, err := app.ExportOfflineDiagnostics("zip")
+			if err != nil {
+				t.Fatalf("ExportOfflineDiagnostics failed: %v", err)
+			}
+			if collectCalls.Load() != 0 {
+				t.Fatalf("ExportOfflineDiagnostics unexpectedly called collectLogs (%d)", collectCalls.Load())
+			}
+			if _, err := os.Stat(exportPath); err != nil {
+				t.Fatalf("exported diagnostic bundle missing: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalAPIConcurrentOfflineDiagnosticsWithRealAppProvider(t *testing.T) {
+	dir := t.TempDir()
+	var collectCalls atomic.Int32
+	app := &App{
+		Data:      dir,
+		onCommand: func(string, any) {},
+		onAsyncRequest: func(name string, _ any) (map[string]any, error) {
+			collectCalls.Add(1)
+			return nil, os.ErrDeadlineExceeded
+		},
+	}
+	app.ApplyCrashRecoveryState(true, "", "circuit breaker active")
+
+	srv, err := localapi.Start(dir, func(string, any) (map[string]any, error) {
+		return nil, os.ErrDeadlineExceeded
+	})
+	if err != nil {
+		t.Fatalf("localapi.Start: %v", err)
+	}
+	defer srv.Close()
+	srv.SetDiagnosticsProvider(app.BuildDiagnosticBundle)
+
+	rawEndpoint, err := os.ReadFile(filepath.Join(dir, "api-endpoint.json"))
+	if err != nil {
+		t.Fatalf("read api-endpoint.json: %v", err)
+	}
+	var endpoint struct {
+		Address string `json:"address"`
+		Token   string `json:"token"`
+	}
+	if err := json.Unmarshal(rawEndpoint, &endpoint); err != nil {
+		t.Fatalf("unmarshal api-endpoint.json: %v", err)
+	}
+
+	endpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/diagnostics"},
+		{http.MethodGet, "/api/v1/diagnostics/export?format=json"},
+		{http.MethodPost, "/api/v1/diagnostics/export?format=zip"},
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	var wg sync.WaitGroup
+	start := time.Now()
+	for i := 0; i < 6; i++ {
+		ep := endpoints[i%len(endpoints)]
+		wg.Add(1)
+		go func(method, path string) {
+			defer wg.Done()
+			req, err := http.NewRequest(method, "http://"+endpoint.Address+path, nil)
+			if err != nil {
+				t.Errorf("new request %s %s: %v", method, path, err)
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+endpoint.Token)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Errorf("%s %s failed: %v", method, path, err)
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("%s %s status=%d, want 200", method, path, resp.StatusCode)
+			}
+		}(ep.method, ep.path)
+	}
+	wg.Wait()
+	if collectCalls.Load() != 0 {
+		t.Fatalf("concurrent offline diagnostics unexpectedly dialed collectLogs %d times", collectCalls.Load())
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("concurrent offline diagnostics stalled for %v", time.Since(start))
 	}
 }
 

@@ -5,9 +5,12 @@ import "slices"
 func (a *App) DetachCenterWindow() {
 	a.Win = nil
 	a.centerVisible = false
+	a.dirtyWhileHidden = false
 	a.mailPollGate.SetVisible(false)
 	a.contentMounted = false
 	a.backdropWindow, a.backdropChecked = 0, false
+	a.quotaSources.Cancel()
+	a.CancelQuotaLogin()
 	a.ReleaseCenterCaches()
 }
 
@@ -15,6 +18,9 @@ func (a *App) DetachCenterWindow() {
 func (a *App) ReleaseCenterCaches() {
 	clearCoverCache()
 	clearWallpaperCache()
+	clearSponsorBitmaps()
+	clearStageBackdropCache60()
+	clearQuotaLogos()
 	a.clearWidgetPreviewCache()
 	a.clearProgressPreviewCache()
 	a.clearLayoutPreviewBitmap()

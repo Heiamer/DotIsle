@@ -325,7 +325,9 @@ func (a *App) overviewClock(r overviewRect) {
 	a.cardHeader(r, "时钟与日历")
 	now := time.Now()
 	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(time.Second, a.requestRebuild)
+	if !a.isCenterHidden() {
+		c.After(time.Second, a.requestRebuild)
+	}
 	Label("24 小时", r.x+r.w-76, r.y+20, 10, s.OnSurfaceVariant, false, 56)
 	Label(now.Format("15:04"), r.x+20, r.y+51, 50, s.OnSurface, true, r.w-40)
 	weekday := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()]

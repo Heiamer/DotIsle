@@ -3,7 +3,6 @@
 package main
 
 import (
-	"math"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -34,11 +33,10 @@ var (
 	procSetWindowPos        = user32Placement.NewProc("SetWindowPos")
 	procGetDpiForMonitor    = shcorePlacement.NewProc("GetDpiForMonitor")
 
-	enumMonitorMu      sync.Mutex
-	enumMonitorOnce    sync.Once
-	enumMonitorCB      uintptr
-	enumMonitorDst     *[]WorkArea
-	enumMonitorUseDIPs bool
+	enumMonitorMu   sync.Mutex
+	enumMonitorOnce sync.Once
+	enumMonitorCB   uintptr
+	enumMonitorDst  *[]PhysicalWorkArea
 )
 
 const (
@@ -70,22 +68,12 @@ func initEnumMonitorCallback() {
 			info.CbSize = uint32(unsafe.Sizeof(info))
 			r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info)))
 			if r != 0 {
-				left := int(info.RcWork.Left)
-				top := int(info.RcWork.Top)
-				right := int(info.RcWork.Right)
-				bottom := int(info.RcWork.Bottom)
-				if enumMonitorUseDIPs {
-					scale := float64(monitorDPI(hmon)) / 96.0
-					left = int(math.Round(float64(left) / scale))
-					top = int(math.Round(float64(top) / scale))
-					right = int(math.Round(float64(right) / scale))
-					bottom = int(math.Round(float64(bottom) / scale))
-				}
-				*enumMonitorDst = append(*enumMonitorDst, WorkArea{
-					Left:    left,
-					Top:     top,
-					Right:   right,
-					Bottom:  bottom,
+				*enumMonitorDst = append(*enumMonitorDst, PhysicalWorkArea{
+					Left:    int(info.RcWork.Left),
+					Top:     int(info.RcWork.Top),
+					Right:   int(info.RcWork.Right),
+					Bottom:  int(info.RcWork.Bottom),
+					DPI:     monitorDPI(hmon),
 					Primary: (info.DwFlags & monitorInfoPrimary) != 0,
 				})
 			}
@@ -94,18 +82,34 @@ func initEnumMonitorCallback() {
 	})
 }
 
-func enumerateMonitorWorkAreasScaled(useDIPs bool) []WorkArea {
+func enumeratePhysicalMonitorWorkAreas() []PhysicalWorkArea {
 	initEnumMonitorCallback()
 	enumMonitorMu.Lock()
 	defer enumMonitorMu.Unlock()
-	var areas []WorkArea
+	var areas []PhysicalWorkArea
 	enumMonitorDst = &areas
-	enumMonitorUseDIPs = useDIPs
 	defer func() {
 		enumMonitorDst = nil
-		enumMonitorUseDIPs = false
 	}()
 	procEnumDisplayMonitors.Call(0, 0, enumMonitorCB, 0)
+	return areas
+}
+
+func enumerateMonitorWorkAreasScaled(useDIPs bool) []WorkArea {
+	physical := enumeratePhysicalMonitorWorkAreas()
+	if useDIPs {
+		return PhysicalWorkAreasToDIPSpace(physical)
+	}
+	areas := make([]WorkArea, 0, len(physical))
+	for _, m := range physical {
+		areas = append(areas, WorkArea{
+			Left:    m.Left,
+			Top:     m.Top,
+			Right:   m.Right,
+			Bottom:  m.Bottom,
+			Primary: m.Primary,
+		})
+	}
 	return areas
 }
 
@@ -114,13 +118,12 @@ func enumerateMonitorWorkAreas() []WorkArea {
 }
 
 func clampCenterPositionOnScreen(x, y, width, height int) (int, int, bool) {
-	areas := enumerateMonitorWorkAreasScaled(true)
-	clamped, changed := ClampWindowPosition(WindowRect{
+	clamped, changed := ClampCenterPositionInDIPSpace(WindowRect{
 		X:      x,
 		Y:      y,
 		Width:  width,
 		Height: height,
-	}, areas)
+	}, enumeratePhysicalMonitorWorkAreas())
 	return clamped.X, clamped.Y, changed
 }
 

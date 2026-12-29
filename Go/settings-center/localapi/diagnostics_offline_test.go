@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"dotisle/settings/diagnostics"
 )
@@ -99,5 +102,74 @@ func TestOfflineDiagnosticsPostExport(t *testing.T) {
 	delResp.Body.Close()
 	if delResp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for DELETE, got %d", delResp.StatusCode)
+	}
+}
+
+func TestOfflineDiagnosticsConcurrentEndpointsZeroDial(t *testing.T) {
+	dir := t.TempDir()
+	var dialCalls atomic.Int32
+	srv, err := Start(dir, func(command string, value any) (map[string]any, error) {
+		dialCalls.Add(1)
+		return nil, errors.New("island offline")
+	})
+	if err != nil {
+		t.Fatalf("localapi.Start: %v", err)
+	}
+	defer srv.Close()
+
+	srv.SetDiagnosticsProvider(func() diagnostics.DiagnosticBundle {
+		return diagnostics.BuildBundle(diagnostics.BundleInput{
+			AppVersion: "6.0.0",
+			DataDir:    dir,
+			Offline:    true,
+			NativeDiagnostics: map[string]any{
+				"crashRecovery": map[string]any{
+					"circuitOpen": true,
+				},
+			},
+		})
+	})
+
+	endpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/diagnostics"},
+		{http.MethodGet, "/api/v1/diagnostics/export?format=json"},
+		{http.MethodPost, "/api/v1/diagnostics/export?format=zip"},
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	var wg sync.WaitGroup
+	start := time.Now()
+	for i := 0; i < 9; i++ {
+		ep := endpoints[i%len(endpoints)]
+		wg.Add(1)
+		go func(method, path string) {
+			defer wg.Done()
+			req, err := http.NewRequest(method, "http://"+srv.address+path, nil)
+			if err != nil {
+				t.Errorf("new request %s %s: %v", method, path, err)
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+srv.token)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Errorf("%s %s failed: %v", method, path, err)
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("%s %s status=%d, want 200", method, path, resp.StatusCode)
+			}
+		}(ep.method, ep.path)
+	}
+	wg.Wait()
+
+	if dialCalls.Load() != 0 {
+		t.Fatalf("offline diagnostics unexpectedly invoked native bridge %d times", dialCalls.Load())
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("concurrent offline diagnostics took %v, expected immediate response", elapsed)
 	}
 }
