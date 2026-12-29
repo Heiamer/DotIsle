@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 
+	"dotisle/settings/ui/core"
 	s "github.com/egoist/mygo/style"
 )
 
@@ -104,23 +105,50 @@ func imBoolSetting(cfg map[string]any, key string, fallback bool) bool {
 	return fallback
 }
 
-func (a *App) imAggregatorCardHeight() float32 {
-	_, _, convs := a.imAggregatorState()
+func (a *App) imAggregatorCardHeight(w float32) float32 {
+	stateMap, cfgMap, convs := a.imAggregatorState()
+	uiaReadBody := imBoolSetting(cfgMap, "uiaReadBody", true)
+	uiaReason := stateString(stateMap, "", "uiaReason")
+	if !uiaReadBody {
+		uiaReason = "UIA 正文读取已关闭"
+	} else if uiaReason == "" || uiaReason == "UIA 正文读取已关闭" {
+		uiaReason = "已启用实时正文读取（仅在非免打扰新消息到达时按需触发）"
+	}
+	headerDesc := "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持一键跳回原窗口"
+	headerH := max(float32(64), 38+core.WrappedTextHeight(headerDesc, w-200, 12, LineHeight(12))+10)
+	uiaH := max(float32(58), 32+core.WrappedTextHeight(uiaReason, w-100, 12, LineHeight(12))+10)
+	platHint := "启用平台（微信默认关闭，开启前需确认风控风险警告）"
+	platHintH := core.WrappedTextHeight(platHint, w-40, 12, LineHeight(12))
+	base := headerH + uiaH + 10 + platHintH + 8 + 76 + 18
+
 	shown := len(convs)
 	hasOverflow := shown > 4
 	if shown > 4 {
 		shown = 4
 	}
-	// 2 行 7 平台胶囊区 + 标题/UIA 开关区
-	base := float32(256)
 	if shown == 0 {
-		return base + 42
+		emptyHint := "暂无未读 IM 聚合消息，收到新消息后可在此或灵动岛一键跳回原窗口。"
+		return base + max(float32(42), core.WrappedTextHeight(emptyHint, w-40, 12, LineHeight(12))+18)
+	}
+	rowsH := float32(0)
+	for i := 0; i < shown; i++ {
+		conv := convs[i]
+		subtitle := conv.Body
+		if subtitle == "" {
+			if conv.UiaReason != "" {
+				subtitle = "未读取到正文（" + conv.UiaReason + "）"
+			} else {
+				subtitle = "未读取到正文"
+			}
+		}
+		subH := core.WrappedTextHeight(subtitle, w-220, 12, LineHeight(12))
+		rowsH += max(float32(56), 23+subH+12)
 	}
 	extra := float32(12)
 	if hasOverflow {
 		extra += 36
 	}
-	return base + float32(shown)*56 + extra
+	return base + rowsH + extra
 }
 
 // imAggregatorCard60 在 COUI 17 风格控制中心中渲染 IM 消息聚合与 Windows UIA 正文读取卡片。
@@ -135,13 +163,17 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 		uiaReason = "已启用实时正文读取（仅在非免打扰新消息到达时按需触发）"
 	}
 
-	cardH := a.imAggregatorCardHeight()
+	headerDesc := "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持一键跳回原窗口"
+	headerH := max(float32(64), 38+core.WrappedTextHeight(headerDesc, w-200, 12, LineHeight(12))+10)
+	uiaH := max(float32(58), 32+core.WrappedTextHeight(uiaReason, w-100, 12, LineHeight(12))+10)
+	platHint := "启用平台（微信默认关闭，开启前需确认风控风险警告）"
+
+	cardH := a.imAggregatorCardHeight(w)
 	card60(t, x, y, w, cardH, 14)
 
 	heading60("IM 消息聚合", x+20, y+16, 15, t.text, w-200)
-	label60("聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持一键跳回原窗口", x+20, y+38, 12, t.secondary, 400, w-200).Style(s.Overflow(s.Clip))
+	wrappedLabel60(headerDesc, x+20, y+38, 12, t.secondary, 400, w-200)
 
-	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 	Button60(t, "刷新 IM 聚合", x+w-148, y+16, 76, 30, "刷新", "restart_alt", 1, true, func() {
 		a.command("imRefresh", nil)
 	}).Label("刷新 IM 聚合").Style(s.Radius(15))
@@ -149,32 +181,35 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 		a.command("imConfigure", map[string]any{"enabled": !enabled})
 	}).Label("IM 消息聚合总开关")
 
-	rule60(t, x+20, y+64, w-40)
+	rowY := y + headerH
+	rule60(t, x+20, rowY, w-40)
 
 	// Windows UIA 实时正文读取开关
-	label60("Windows UIA 实时正文读取", x+20, y+76, 13, t.text, 600, w-100)
-	label60(uiaReason, x+20, y+96, 12, t.secondary, 400, w-100).Style(s.Overflow(s.Clip))
-	toggle60(t, x+w-60, y+82, uiaReadBody, func() {
+	label60("Windows UIA 实时正文读取", x+20, rowY+12, 13, t.text, 600, w-100)
+	wrappedLabel60(uiaReason, x+20, rowY+32, 12, t.secondary, 400, w-100)
+	toggle60(t, x+w-60, rowY+18, uiaReadBody, func() {
 		a.command("imConfigure", map[string]any{"uiaReadBody": !uiaReadBody})
 	}).Label("UIA 实时正文读取开关")
 
-	rule60(t, x+20, y+122, w-40)
+	rowY += uiaH
+	rule60(t, x+20, rowY, w-40)
 
 	// 7 平台自适应两行流式开关（兼容 520dp 窄宽容器）
-	label60("启用平台（微信默认关闭，开启前需确认风控风险警告）", x+20, y+132, 12, t.secondary, 500, w-40).Style(s.Overflow(s.Clip))
+	platHintH := wrappedLabel60(platHint, x+20, rowY+10, 12, t.secondary, 500, w-40)
 	const gap = float32(8)
 	const colsPerRow = 4
 	btnW := (w - 40 - float32(colsPerRow-1)*gap) / float32(colsPerRow)
 	if btnW < 72 {
 		btnW = 72
 	}
+	platStartY := rowY + 10 + platHintH + 8
 	for i, plat := range imAggregatorPlatforms {
 		defaultOn := plat.Key != "wechat"
 		on := imBoolSetting(cfgMap, plat.Key, defaultOn)
 		row := i / colsPerRow
 		col := i % colsPerRow
 		bx := x + 20 + float32(col)*(btnW+gap)
-		by := y + 154 + float32(row)*38
+		by := platStartY + float32(row)*38
 		kind := 1
 		if on && enabled {
 			kind = 0
@@ -197,12 +232,13 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 		}).Label("IM平台 " + lbl).Style(s.Radius(15))
 	}
 
-	rule60(t, x+20, y+234, w-40)
+	rowY = platStartY + 76 + 8
+	rule60(t, x+20, rowY, w-40)
 
 	// 实时聚合未读会话列表
-	rowY := y + 244
+	rowY += 10
 	if len(convs) == 0 {
-		label60("暂无未读 IM 聚合消息，收到新消息后可在此或灵动岛一键跳回原窗口。", x+20, rowY+6, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
+		wrappedLabel60("暂无未读 IM 聚合消息，收到新消息后可在此或灵动岛一键跳回原窗口。", x+20, rowY+6, 12, t.secondary, 400, w-40)
 		return cardH
 	}
 
@@ -224,8 +260,8 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 				subtitle = "未读取到正文"
 			}
 		}
-		label60(title, x+20, rowY+2, 13, t.text, 600, w-220).Style(s.Overflow(s.Clip))
-		label60(subtitle, x+20, rowY+23, 12, t.secondary, 400, w-220).Style(s.Overflow(s.Clip))
+		label60(title, x+20, rowY+2, 13, t.text, 600, w-220)
+		subH := wrappedLabel60(subtitle, x+20, rowY+23, 12, t.secondary, 400, w-220)
 
 		convID := conv.ID
 		convPlat := conv.Platform
@@ -236,11 +272,11 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 			a.command("imDismiss", map[string]any{"id": convID})
 		}).Label("标记已读 " + convID).Style(s.Radius(15))
 
-		rowY += 56
+		rowY += max(float32(56), 23+subH+12)
 	}
 
 	if len(convs) > shown {
-		label60(fmt.Sprintf("共 %d 个未读会话，已展示最新 %d 个", len(convs), shown), x+20, rowY+6, 12, t.secondary, 400, w-140).Style(s.Overflow(s.Clip))
+		wrappedLabel60(fmt.Sprintf("共 %d 个未读会话，已展示最新 %d 个", len(convs), shown), x+20, rowY+6, 12, t.secondary, 400, w-140)
 		Button60(t, "全部标记已读", x+w-116, rowY, 96, 28, "全部已读", "", 1, true, func() {
 			a.command("imDismiss", map[string]any{"all": true})
 		}).Label("全部标记已读").Style(s.Radius(14))

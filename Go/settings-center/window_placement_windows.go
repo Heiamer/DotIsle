@@ -117,14 +117,22 @@ func enumerateMonitorWorkAreas() []WorkArea {
 	return enumerateMonitorWorkAreasScaled(false)
 }
 
-func clampCenterPositionOnScreen(x, y, width, height int) (int, int, bool) {
-	clamped, changed := ClampCenterPositionInDIPSpace(WindowRect{
+func clampCenterBoundsOnScreen(x, y, width, height int, hasPosition bool) (WindowRect, int, int, bool) {
+	areas := enumerateMonitorWorkAreasScaled(true)
+	if !hasPosition {
+		rect, minW, minH := ComputeInitialCenterBounds(width, height, areas)
+		return rect, minW, minH, len(areas) > 0
+	}
+	_, minW, minH := ComputeInitialCenterBounds(width, height, areas)
+	clamped, changed := ClampWindowPosition(WindowRect{
 		X:      x,
 		Y:      y,
 		Width:  width,
 		Height: height,
-	}, enumeratePhysicalMonitorWorkAreas())
-	return clamped.X, clamped.Y, changed
+	}, areas)
+	minW = min(minW, clamped.Width)
+	minH = min(minH, clamped.Height)
+	return clamped, minW, minH, changed
 }
 
 func moveWindowIfOffscreen(hwnd uintptr, x, y, width, height int) {
@@ -148,5 +156,9 @@ func moveWindowIfOffscreen(hwnd uintptr, x, y, width, height int) {
 	if !changed {
 		return
 	}
-	procSetWindowPos.Call(hwnd, 0, uintptr(clamped.X), uintptr(clamped.Y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+	flags := uintptr(swpNoZOrder | swpNoActivate)
+	if clamped.Width == width && clamped.Height == height {
+		flags |= swpNoSize
+	}
+	procSetWindowPos.Call(hwnd, 0, uintptr(clamped.X), uintptr(clamped.Y), uintptr(clamped.Width), uintptr(clamped.Height), flags)
 }

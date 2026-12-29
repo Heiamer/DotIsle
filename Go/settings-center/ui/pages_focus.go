@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"dotisle/settings/island"
+	"dotisle/settings/ui/core"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -654,7 +655,6 @@ func (a *App) timerList(p *Palette, timers []goTimer, ly, w float32) {
 		appleWidgetSurface(p, overviewRect{"", 0, ly, w, 86})
 		sel := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(0), style.Top(ly), style.Width(w-132), style.Height(86), style.Cursor(style.CursorPointer)).Label("选择" + t.Name)
 		hoverLayer(&sel, style.Transparent, s.OnSurface, true)
-		// TODO(mygo 1.0): this handler changes focusUI.selected, focusUI.mode, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		sel.OnClick(func() {
 			// Action::SelectTimer re-maps the mode from the timer.
 			focusUI.selected = t.ID
@@ -668,6 +668,7 @@ func (a *App) timerList(p *Palette, timers []goTimer, ly, w float32) {
 			default:
 				focusUI.mode = 0
 			}
+			a.requestRebuild()
 		})
 		running := uint32(s.Outline)
 		if t.Running {
@@ -1350,11 +1351,10 @@ func (a *App) loadTemplate(id string) {
 func (a *App) focusDialogs() {
 	switch focusDialog.kind {
 	case fdTimerPrefs:
-		open := true
-		a.dialogCard(&open, 560, 496, func(p *Palette) {
+		a.dialogCard(560, 496, nil, fdClose, func(p *Palette, dismiss func()) {
 			s := &p.Scheme
 			Label("计时参数", 28, 24, 20, s.OnSurface, true, 450)
-			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, dismiss)
 			labels := [3]string{focusDialog.pLabel0, "番茄钟休息时长 · 秒", "番茄钟轮数 · 1–16"}
 			values := [3]*string{&focusDialog.pSecs, &focusDialog.pRest, &focusDialog.pRounds}
 			maxs := [3]int{6, 4, 2}
@@ -1368,15 +1368,11 @@ func (a *App) focusDialogs() {
 			if focusDialog.pErr != "" {
 				Label(focusDialog.pErr, 28, 496-104, 12, s.Error, true, 560-56)
 			}
-			Button(p, "取消计时参数", 560-248, 496-70, 96, 44, "取消", "", true, true, func() { open = false })
+			Button(p, "取消计时参数", 560-248, 496-70, 96, 44, "取消", "", true, true, dismiss)
 			Button(p, "保存计时参数", 560-140, 496-70, 112, 44, "保存", "", false, true, a.saveTimerPrefs)
 		})
-		if !open {
-			fdClose()
-		}
 	case fdStage:
-		open := true
-		a.dialogCard(&open, 560, 360, func(p *Palette) {
+		a.dialogCard(560, 360, nil, closeStageDialog60, func(p *Palette, dismiss func()) {
 			s := &p.Scheme
 			title := "添加阶段"
 			nameLabel := "阶段名称 · 留空自动命名"
@@ -1385,26 +1381,22 @@ func (a *App) focusDialogs() {
 				nameLabel = "阶段名称"
 			}
 			Label(title, 28, 24, 20, s.OnSurface, true, 450)
-			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, dismiss)
 			a.dialogField(p, 28, 88, 560-56, nameLabel, &focusDialog.sName, 40)
 			a.dialogField(p, 28, 172, 560-56, "分钟 · 1–240", &focusDialog.sMins, 3)
 			if focusDialog.sErr != "" {
 				Label(focusDialog.sErr, 28, 360-104, 12, s.Error, true, 560-56)
 			}
-			Button(p, "取消阶段", 560-248, 360-70, 96, 44, "取消", "", true, true, func() { open = false })
+			Button(p, "取消阶段", 560-248, 360-70, 96, 44, "取消", "", true, true, dismiss)
 			Button(p, "保存阶段", 560-140, 360-70, 112, 44, "保存阶段", "", false, true, a.submitStageDialog)
 		})
-		if !open {
-			closeStageDialog60()
-		}
 	case fdWorkflow60:
 		a.workflowDialog60()
 	case fdTemplate:
-		open := true
-		a.dialogCard(&open, 560, 360, func(p *Palette) {
+		a.dialogCard(560, 360, nil, fdClose, func(p *Palette, dismiss func()) {
 			s := &p.Scheme
 			Label("保存流程模板", 28, 24, 20, s.OnSurface, true, 450)
-			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+			IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, dismiss)
 			a.dialogField(p, 28, 88, 560-56, "模板名称", &focusDialog.tName, 60)
 			if workflowUI.templateID != "" {
 				Chip(p, "覆盖已加载模板", 28, 176, 176, 40, "覆盖已加载模板", focusDialog.tOverwrite, func() {
@@ -1419,12 +1411,9 @@ func (a *App) focusDialogs() {
 			if focusDialog.tErr != "" {
 				Label(focusDialog.tErr, 28, 360-104, 12, s.Error, true, 560-56)
 			}
-			Button(p, "取消模板", 560-248, 360-70, 96, 44, "取消", "", true, true, func() { open = false })
+			Button(p, "取消模板", 560-248, 360-70, 96, 44, "取消", "", true, true, dismiss)
 			Button(p, "保存模板", 560-140, 360-70, 112, 44, "保存模板", "", false, true, a.submitTemplateDialog)
 		})
-		if !open {
-			fdClose()
-		}
 	case fdTemplates:
 		a.templatesDialog()
 	case fdModules:
@@ -1434,14 +1423,37 @@ func (a *App) focusDialogs() {
 	}
 }
 
-// dialogCard is the shared 560-wide dialog surface (views.rs dialog panel).
-func (a *App) dialogCard(open *bool, dw, dh float32, build func(p *Palette)) {
+// dialogCard 为专注与工作流弹窗提供 MyGo v1.0 原生信号驱动的共享模态容器，
+// 关闭按钮、取消按钮、背景遮罩点击与 Escape 快捷键统一通过 dismiss 原子同步关闭。
+func (a *App) dialogCard(dw, dh float32, canDismiss func() bool, onDismiss func(), build func(p *Palette, dismiss func())) {
 	p := &a.Palette
-	dialogBaseCompat(open, a.requestRebuild, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	guard := core.NewDialogDismissGuard(canDismiss, func() {
+		if onDismiss != nil {
+			onDismiss()
+		}
+		a.requestRebuild()
+	})
+	openSig := ui.NewSignal(true)
+	dismiss := func() {
+		if !guard.Dismiss() {
+			if !openSig.Peek() {
+				openSig.Set(true)
+			}
+			return
+		}
+		if openSig.Peek() {
+			openSig.Set(false)
+		}
+	}
+	ui.Effect(func() {
+		if !openSig.Get() && guard.Open() {
+			if !guard.Dismiss() {
+				openSig.Set(true)
+			}
+		}
+	})
+	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
 		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		if a.Shell60 {
 			t := theme60(p)
@@ -1450,7 +1462,7 @@ func (a *App) dialogCard(open *bool, dw, dh float32, build func(p *Palette)) {
 		} else {
 			overlayStyle(&panel, p)
 		}
-		panel.Children(func() { build(p) })
+		panel.Children(func() { build(p, dismiss) })
 	})
 }
 
@@ -1502,10 +1514,9 @@ func (a *App) templatesDialog() {
 		dh = wh - 40
 	}
 	const dw = float32(620)
-	open := true
-	a.dialogCard(&open, dw, dh, func(p *Palette) {
+	a.dialogCard(dw, dh, nil, fdClose, func(p *Palette, dismiss func()) {
 		Label("流程模板", 28, 24, 20, s.OnSurface, true, dw-110)
-		IconButton(p, "关闭模板库", dw-68, 20, 44, 44, "close", false, true, func() { open = false })
+		IconButton(p, "关闭模板库", dw-68, 20, 44, 44, "close", false, true, dismiss)
 		hint := "加载会复制成当前草稿；删除不影响正在运行的流程。"
 		if len(templates) == 0 {
 			hint = "还没有保存的模板。"
@@ -1516,16 +1527,12 @@ func (a *App) templatesDialog() {
 			return
 		}
 		cw := (dw - 64) / 2
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, t := range templates {
 			if i >= 16 {
 				break
 			}
 			cx := 28 + float32(i%2)*(cw+8)
 			cy := 104 + float32(i/2)*58
-			// TODO(mygo 1.0): .Left(cx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Top(cy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cw), style.Height(50), style.Radius(14), style.Background(Col(s.High)))
 			Label(t.Name, cx+14, cy+6, 15, s.OnSurface, true, cw-160)
 			Label(wfSummaryOf(t.Stages), cx+14, cy+28, 11, s.OnSurfaceVariant, false, cw-160)
@@ -1539,11 +1546,8 @@ func (a *App) templatesDialog() {
 				a.command("workflowTemplateDelete", t.ID)
 			})
 		}
-		Button(p, "关闭模板", dw-140, dh-62, 112, 44, "关闭", "", true, true, func() { open = false })
+		Button(p, "关闭模板", dw-140, dh-62, 112, 44, "关闭", "", true, true, dismiss)
 	})
-	if !open {
-		fdClose()
-	}
 }
 
 // wfSummaryOf formats a native template's stage list.
@@ -1574,16 +1578,14 @@ func (a *App) modulesDialog() {
 		focusUI.modulePage = pages - 1
 	}
 	page := focusUI.modulePage
-	open := true
-	a.dialogCard(&open, dw, dh, func(p *Palette) {
+	a.dialogCard(dw, dh, nil, closeStageDialog60, func(p *Palette, dismiss func()) {
 		Label("流程模块库", 28, 24, 20, s.OnSurface, true, 280)
 		Button60(&t, "新建模块", dw-182, 18, 112, 32, "新建模块", "add", 0, len(library) < 24, func() {
 			a.openModuleDialog(-1)
 		})
-		IconButton(p, "关闭模块库", dw-72, 20, 44, 44, "close", false, true, func() { open = false })
+		IconButton(p, "关闭模块库", dw-72, 20, 44, 44, "close", false, true, dismiss)
 		Label("供编排流程时快速添加的阶段", 28, 74, 13, s.OnSurfaceVariant, false, dw-56)
 		cw := (dw - 64) / 2
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for index, module := range library {
 			if index < page*8 || index >= page*8+8 {
 				continue
@@ -1591,10 +1593,6 @@ func (a *App) modulesDialog() {
 			cell := index - page*8
 			cx := 28 + float32(cell%2)*(cw+8)
 			cy := 97 + float32(cell/2)*57
-			// TODO(mygo 1.0): .Left(cx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Top(cy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Width(cw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cw), style.Height(49), style.Radius(10), style.Background(Col(t.inset)))
 			Label(module.Name, cx+14, cy+7, 15, s.OnSurface, true, cw-106)
 			Label(fmt.Sprintf("%d 分钟", module.Minutes), cx+14, cy+27, 11, s.OnSurfaceVariant, false, cw-106)
@@ -1615,11 +1613,8 @@ func (a *App) modulesDialog() {
 		Button(p, "下一页", 240, dh-68, 100, 40, "下一页", "", true, page+1 < pages, func() {
 			focusUI.modulePage = page + 1
 		})
-		Button60(&t, "完成模块库", dw-124, dh-57, 96, 36, "完成", "", 0, true, func() { open = false })
+		Button60(&t, "完成模块库", dw-124, dh-57, 96, 36, "完成", "", 0, true, dismiss)
 	})
-	if !open {
-		closeStageDialog60()
-	}
 }
 
 // openModuleDialog is tool_preferences.rs edit_module; index < 0 creates.
@@ -1687,23 +1682,19 @@ func (a *App) removeModule(index int) {
 func (a *App) moduleEditDialog() {
 	p := &a.Palette
 	s := &p.Scheme
-	open := true
-	a.dialogCard(&open, 560, 340, func(p *Palette) {
+	a.dialogCard(560, 340, nil, func() { focusDialog.kind = fdModules }, func(p *Palette, dismiss func()) {
 		title := "新建模块"
 		if focusDialog.mIndex >= 0 {
 			title = "编辑模块"
 		}
 		Label(title, 28, 24, 20, s.OnSurface, true, 450)
-		IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, func() { open = false })
+		IconButton(p, "取消", 560-68, 20, 44, 44, "close", false, true, dismiss)
 		a.dialogField(p, 28, 88, 560-56, "模块名称", &focusDialog.mName, 40)
 		a.dialogField(p, 28, 172, 560-56, "时长 · 分钟", &focusDialog.mMins, 3)
 		if focusDialog.mErr != "" {
 			Label(focusDialog.mErr, 28, 340-104, 12, s.Error, true, 560-56)
 		}
-		Button(p, "取消模块", 560-248, 340-70, 96, 44, "取消", "", true, true, func() { open = false })
+		Button(p, "取消模块", 560-248, 340-70, 96, 44, "取消", "", true, true, dismiss)
 		Button(p, "保存模块", 560-140, 340-70, 112, 44, "保存", "", false, true, a.saveModule)
 	})
-	if !open {
-		focusDialog.kind = fdModules
-	}
 }

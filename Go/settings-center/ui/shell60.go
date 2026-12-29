@@ -6,6 +6,7 @@ package ui
 
 import (
 	"dotisle/settings/themes"
+	"dotisle/settings/ui/core"
 	"fmt"
 	"math"
 	"strings"
@@ -124,9 +125,14 @@ func (a *App) view60() {
 	w, h := _sz.Width, _sz.Height
 	a.shellW60 = w
 
+	mica := core.ResolveMicaSurface(a.backdropMica, pal.Dark, pal.HighContrast)
+	canvasBg := Col(t.canvas)
+	if mica.UseMicaBackdrop {
+		canvasBg = style.Transparent
+	}
 	th := baseTheme(pal.Dark)
 	th.Dark = pal.Dark
-	th.Background = Col(t.canvas)
+	th.Background = canvasBg
 	th.Font = UIFont
 	th.Surface, th.SurfaceHover, th.SurfacePressed = Col(t.surface), Col(t.hover), Col(t.inset)
 	th.Text, th.TextMuted = Col(t.text), Col(t.secondary)
@@ -137,7 +143,7 @@ func (a *App) view60() {
 	th.DisableAutoDimming = true
 	th.FontSize = 14
 	a.applyTheme(c, th)
-	c.Root().Style(style.Background(Col(t.canvas)))
+	c.Root().Style(style.Background(canvasBg))
 	traceFrame(w, h, a.Page)
 	a.frameNow = c.Now()
 
@@ -147,7 +153,10 @@ func (a *App) view60() {
 		if !opaqueOpening {
 			page := ui.Box().Key("page-surface-60").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h))
 			page.Children(func() {
-				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(t.canvas))).IgnoreInput(true)
+				// 仅在未激活真实 DWM Mica 时铺设实色底板；激活 Mica 时透出原生磨砂层次。
+				if !mica.UseMicaBackdrop {
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(t.canvas))).IgnoreInput(true)
+				}
 				a.couiDesktopSidebar20(&t, h)
 				a.couiDesktopHeader20(&t, w)
 				a.content60(&t, w, h)
@@ -264,19 +273,6 @@ func (a *App) title60(page int) (string, string) {
 	return Pages[page%len(Pages)], date
 }
 
-func (a *App) captionButtons60(t *tokens60, w float32) {
-	caption60(t, w-69, 18, "minimize", false, func() {
-		if a.Win != nil {
-			a.Win.Minimize()
-		}
-	})
-	caption60(t, w-45, 18, "close", true, func() {
-		if a.Win != nil {
-			a.Win.Hide()
-		}
-	})
-}
-
 func caption60(t *tokens60, x, y float32, kind string, close bool, onClick func()) {
 	hoverBg := hoverFill60(t)
 	if close {
@@ -308,7 +304,7 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	}
 	sideW := a.desktopSideWidth20()
 	bodyX := sideW
-	bodyW := max(float32(520), w-sideW)
+	bodyW := core.ClampBodyWidth(w, sideW)
 	clipTop := couiDesktopTopH
 	clipHeight := max(float32(200), h-clipTop)
 	clipH = float64(clipHeight)
@@ -334,10 +330,10 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	if !searching && base == PageIsland60 {
 		asideW = a.islandAsideW60(bodyW)
 	}
-	pageW := bodyW - navW - asideW
+	pageW := max(float32(0), bodyW-navW-asideW)
 	a.islandAsideShown = asideW > 0
 	body.Children(func() {
-		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(navW), style.Top(0), style.Width(pageW), style.Height(scrollH)).TrackScroll(ensureScroll(&a.Scroll[base]))
+		scroller := scrollContainer60(route+"-scroll", navW, 0, pageW, scrollH, &a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box().Style(style.Width(style.Fill), style.Height(max(scrollH, a.contentH[base])))
 			page.Children(func() {
@@ -547,6 +543,41 @@ func rightLabel60(text string, x, y, w, size float32, rgb uint32, bold bool) *ui
 
 func label60(text string, x, y, size float32, rgb uint32, weight int, maxw float32) *ui.Element {
 	return labelWeight60(text, x, y, size, rgb, weight, maxw)
+}
+
+// scrollContainer60 为控制中心提供统一的垂直滚动容器，始终显示细滚动条并接入 TrackScroll 持久化滚动偏移。
+func scrollContainer60(key string, x, y, w, h float32, state *ui.ScrollState) ui.Element {
+	sv := ui.ScrollView().Scrollbars(true).Style(
+		style.Position(style.Absolute),
+		style.Left(x), style.Top(y),
+		style.Width(max(float32(0), w)), style.Height(max(float32(0), h)),
+	).TrackScroll(ensureScroll(state))
+	if key != "" {
+		sv.Key(key)
+	}
+	return sv
+}
+
+// wrappedLabel60 以多行自动折行渲染长路径、状态说明与诊断文案（不施加 SingleLine 与 Overflow(Clip) 硬截断），
+// 并返回估算高度用于调用方动态推进纵向布局游标。
+func wrappedLabel60(text string, x, y, size float32, rgb uint32, weight int, maxw float32) float32 {
+	size = clampSize60(size)
+	weight = clampWeight60(weight)
+	lh := LineHeight(size)
+	h := core.WrappedTextHeight(text, maxw, size, lh)
+	e := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(max(float32(40), maxw)))
+	e.Children(func() {
+		ui.Text(text).Style(
+			style.Font(textFamily60(text)),
+			style.FontFeatures("tnum"),
+			style.FontSize(size),
+			style.FixedLineHeight(lh),
+			style.TextColor(Col(rgb)),
+			style.FontWeight(style.Weight(weight)),
+			style.Width(style.Fill),
+		)
+	})
+	return h
 }
 
 func centered60(text string, x, y, w, h, size float32, rgb uint32, weight int) *ui.Element {

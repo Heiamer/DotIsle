@@ -688,27 +688,6 @@ func TestRenderedControlsContrast60(t *testing.T) {
 	}
 }
 
-func TestCaptionButtons60OmitsMaximize(t *testing.T) {
-	a := newTestApp(t)
-	a.Shell60 = true
-	tok := theme60(&a.Palette)
-	tt := ui.NewTester(func() {
-		a.captionButtons60(&tok, 1220)
-	}, 1220, 64)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Frame()
-
-	if _, ok := tt.AccessByRole(ui.RoleButton, "minimize"); !ok {
-		t.Fatal("captionButtons60 missing minimize button")
-	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, "close"); !ok {
-		t.Fatal("captionButtons60 missing close button")
-	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, "maximize"); ok {
-		t.Fatal("captionButtons60 must not expose dead maximize button on fixed-size window")
-	}
-}
-
 func TestIslandModules60NativeToggleMapping(t *testing.T) {
 	for _, key := range []string{"devices", "verification", "quota"} {
 		if !islandModuleHasNativeToggle60(key) {

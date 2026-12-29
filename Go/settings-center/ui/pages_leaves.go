@@ -13,6 +13,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+	"dotisle/settings/ui/core"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -145,12 +146,14 @@ func leafTrailingLabel(text string, right, y, size float32, rgb uint32, bold boo
 // draw the MIUIX pill slider (28px track, radius 14, thumb 28*0.36) with a
 // commit-on-release contract: preview while dragging, one native edit on release.
 type leafSliderState struct {
-	frac      float64
-	prev      float64
-	hadPrev   bool
-	commit    float64
-	sawCommit bool
-	held      bool // the pointer was down in some build since the last release
+	fracSig    *ui.Signal[float64]
+	pressedSig *ui.Signal[bool]
+	frac       float64
+	prev       float64
+	hadPrev    bool
+	commit     float64
+	sawCommit  bool
+	held       bool // the pointer was down in some build since the last release
 }
 
 var leafSliders = map[string]*leafSliderState{}
@@ -158,8 +161,20 @@ var leafSliders = map[string]*leafSliderState{}
 func leafSliderStateFor(key string, committed, min, max float64) *leafSliderState {
 	st, ok := leafSliders[key]
 	if !ok {
-		st = &leafSliderState{frac: leafFraction(committed, min, max), commit: committed}
+		f := leafFraction(committed, min, max)
+		st = &leafSliderState{
+			fracSig:    ui.NewSignal(f),
+			pressedSig: ui.NewSignal(false),
+			frac:       f,
+			commit:     committed,
+		}
 		leafSliders[key] = st
+	}
+	if st.fracSig == nil {
+		st.fracSig = ui.NewSignal(st.frac)
+	}
+	if st.pressedSig == nil {
+		st.pressedSig = ui.NewSignal(st.held)
 	}
 	return st
 }
@@ -173,57 +188,37 @@ func leafSliderFrac(key string, def, min, max float64) float64 {
 }
 
 func leafFraction(v, min, max float64) float64 {
-	if max <= min {
-		return 0
-	}
-	f := (v - min) / (max - min)
-	if f < 0 {
-		return 0
-	}
-	if f > 1 {
-		return 1
-	}
-	return f
+	return core.LeafFraction(v, min, max)
 }
 
-// leafSettingsSlider mirrors settings_slider::render: outline_variant pill track,
-// primary fill up to the thumb centre plus its radius, white thumb with the same
-// shadow, engagement growth while pressed.
+// leafSettingsSlider 使用 MyGo v1.0 持久化信号驱动轨道/圆柄渲染，
+// 拖拽期间实时预览并在松手时提交，方向键微调在事件回调中即时提交。
 func leafSettingsSlider(p *Palette, label, key string, x, y, w float32, min, max, committed float64, onCommit func(float64)) {
 	st := leafSliderStateFor(key, committed, min, max)
-	fracSig := ui.NewSignal(st.frac)
-	ui.Effect(func() { st.frac = fracSig.Get() })
-	knob := ui.SliderBase(fracSig, 0, 1).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(28)).
+	if !st.held && (!st.sawCommit || st.commit != committed) {
+		st.commit = committed
+		st.sawCommit = true
+		if !st.hadPrev || st.frac == st.prev {
+			st.frac = leafFraction(committed, min, max)
+			st.fracSig.Set(st.frac)
+		}
+	}
+	knob := ui.SliderBase(st.fracSig, 0, 1).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(28)).
 		Label(label).FocusRing(false)
-	frac := st.frac
-	prev, hadPrev := st.prev, st.hadPrev
-	pressed := st.held
-	knob.Children(func() { sliderVisual(p, w, 28, frac, true, pressed) })
-	// Release commit mirrors kit.Slider: the held flag ends the gesture exactly
-	// once even when the last move was already built before the up arrived (a
-	// paused real release, or every PostMessage-driven drag); frac != prev alone
-	// missed those. Keyboard commits stay behind the Focused() gate so stray
-	// slot writes can never persist a value the user never touched.
+	knob.Children(func() { sliderVisualReactive(p, w, 28, st.fracSig, st.pressedSig, true) })
+
 	commitFrac := func(f float64, rewind bool) {
-		v := math.Round(min + (max-min)*f)
-		if v < min {
-			v = min
-		}
-		if v > max {
-			v = max
-		}
+		v := core.RoundSliderCommit(f, min, max)
 		if v != st.commit {
-			onCommit(v)
+			if onCommit != nil {
+				onCommit(v)
+			}
 			st.commit = v
 			st.sawCommit = true
 		}
-		// Only a finished gesture snaps the knob to the committed value. Rewinding
-		// on keyboard commits too would fight mygo's 0.01 fraction grid: on small
-		// ranges one arrow step is worth less than half a unit, so the rounded
-		// rewind made every press re-commit the same value forever.
 		if rewind {
 			st.frac = leafFraction(v, min, max)
-			fracSig.Set(st.frac)
+			st.fracSig.Set(st.frac)
 		}
 	}
 	knob.OnPointer(func(ev ui.PointerEvent) {
@@ -231,39 +226,28 @@ func leafSettingsSlider(p *Palette, label, key string, x, y, w float32, min, max
 		case ui.PointerPress:
 			if ev.Button == 0 {
 				st.held = true
+				st.pressedSig.Set(true)
 				st.commit = committed
 				st.sawCommit = true
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if st.held {
 				st.held = false
-				if onCommit != nil {
-					commitFrac(st.frac, true)
-				}
+				st.pressedSig.Set(false)
+				v := core.Clamp01(st.fracSig.Peek())
+				st.frac = v
+				commitFrac(v, true)
 			}
 		}
 	})
-	if pressed {
-		st.held = true
-		st.commit = committed
-		st.sawCommit = true
-	} else if st.held {
-		st.held = false
-		if onCommit != nil {
-			commitFrac(st.frac, true)
+	// 拖拽时同步本地预览值；非按压态下的方向键微调直接触发 onCommit（迁移自构建体）。
+	knob.OnChange(func() {
+		v := core.Clamp01(st.fracSig.Peek())
+		st.frac = v
+		if !st.held {
+			commitFrac(v, false)
 		}
-	} else if hadPrev && frac != prev && knob.Focused() && onCommit != nil {
-		commitFrac(frac, false)
-	} else if !pressed {
-		// Idle: follow the committed value when it changed elsewhere (snapshot sync).
-		if !st.sawCommit || st.commit != committed {
-			st.commit = committed
-			st.sawCommit = true
-			if hadPrev && frac == prev {
-				st.frac = leafFraction(committed, min, max)
-			}
-		}
-	}
+	})
 	st.prev = st.frac
 	st.hadPrev = true
 }
@@ -935,9 +919,9 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 	}())
 	headerHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w-100), style.Height(76), style.Cursor(style.CursorPointer)).Label("切换" + title)
 	hoverLayer(&headerHit, style.Transparent, ink, true)
-	// TODO(mygo 1.0): this handler changes leafSoundOpen[index], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	headerHit.OnClick(func() {
 		leafSoundOpen[index] = !leafSoundOpen[index]
+		a.requestRebuild()
 	})
 	Label(title, x+24, y+14, 14, ink, true, w-250)
 	volumeNow := math.Round(a.leafFloat(volume, level))

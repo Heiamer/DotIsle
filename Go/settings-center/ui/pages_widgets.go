@@ -149,6 +149,7 @@ func (a *App) setWidgetLibraryValue(key, value string) {
 		a.widgetSizes = map[string]string{}
 	}
 	a.widgetSizes[key] = value
+	a.requestRebuild()
 }
 
 func (a *App) widgetLibraryMaterial() string {

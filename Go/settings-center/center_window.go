@@ -78,25 +78,26 @@ func (c *centerWindow) show() {
 	if c.app.Shell60 {
 		width, height = ui.WindowW60, ui.WindowH60
 	}
+	if c.hasPosition && c.position.Width > 0 && c.position.Height > 0 {
+		width, height = c.position.Width, c.position.Height
+	}
+	bounds, minW, minH, hasWorkArea := clampCenterBoundsOnScreen(c.position.X, c.position.Y, width, height, c.hasPosition)
 	options := mygo.WindowOptions{
 		Title:             "点屿 · 控制中心",
-		Width:             width,
-		Height:            height,
-		MinWidth:          width,
-		MinHeight:         height,
-		MaxWidth:          width,
-		MaxHeight:         height,
-		DisableResize:     true,
-		DisableMaximize:   true,
+		Width:             bounds.Width,
+		Height:            bounds.Height,
+		MinWidth:          minW,
+		MinHeight:         minH,
+		DisableResize:     false,
+		DisableMaximize:   false,
 		DisableFullScreen: true,
 		Frameless:         true,
 		Vibrancy:          mygo.VibrancyMica,
 		BackgroundColor:   "transparent",
 		Content:           content,
 	}
-	if c.hasPosition {
-		x, y, _ := clampCenterPositionOnScreen(c.position.X, c.position.Y, width, height)
-		options.X, options.Y = x, y
+	if c.hasPosition || hasWorkArea {
+		options.X, options.Y = bounds.X, bounds.Y
 	}
 	win := mygo.NewWindow(options)
 	c.app.Win = win

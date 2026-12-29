@@ -61,7 +61,7 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, h float32) {
 	listY, footH := inputY+inputH+10, float32(40)
 	listW, listH := w-16, y+h-footH-listY
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x+8), s.Top(listY), s.Width(listW), s.Height(listH), s.Overflow(s.Clip)).Children(func() {
-		ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(ensureScroll(&a.Scroll[11])).Children(func() {
+		ui.ScrollView().Scrollbars(true).Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(ensureScroll(&a.Scroll[11])).Children(func() {
 			const rowH float32 = 44
 			cursor := float32(0)
 			for _, group := range a.todoGroups60() {
@@ -202,6 +202,7 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 			a.focusTaskID60 = todo.ID
 			a.todoFilter60 = 0
 			a.focusView60 = 0
+			a.requestRebuild()
 		}
 	})
 	row.Children(func() {
@@ -249,79 +250,82 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 				tag = todo.Date
 			}
 		}
-		hovered := hoveredSig.Peek()
-		actionReserve := float32(12)
-		if hovered {
-			actionReserve = 48
-		}
-		rightEnd := w - actionReserve
-		rightW := float32(0)
-		if done || active {
-			rightW = textWidth60(right, 12) + 8
-			rightInk := t.muted
-			rightBold := false
-			if active && !done {
-				rightInk, rightBold = t.focus, true
+		// 使用 ui.Dynamic 响应式订阅 hoveredSig.Get()，悬停进出时即时显隐图钉与跳转箭头并让位右侧标签。
+		ui.Dynamic(func() {
+			hovered := hoveredSig.Get()
+			actionReserve := float32(12)
+			if hovered {
+				actionReserve = 48
 			}
-			rightLabel60(right, rightEnd-rightW, (h-16)/2, rightW, 12, rightInk, rightBold)
-		}
+			rightEnd := w - actionReserve
+			rightW := float32(0)
+			if done || active {
+				rightW = textWidth60(right, 12) + 8
+				rightInk := t.muted
+				rightBold := false
+				if active && !done {
+					rightInk, rightBold = t.focus, true
+				}
+				rightLabel60(right, rightEnd-rightW, (h-16)/2, rightW, 12, rightInk, rightBold)
+			}
 
-		// §6.3 日期标签统一中性风格（bg.inset + secondary）；仅逾期用 sem.critical，2小时内用 sem.warning
-		if !done && tag != "" && !active {
-			tagColor := t.secondary
-			tagBg := Col(t.inset)
-			switch tagUrgency {
-			case 1:
-				tagColor = t.orange
-				tagBg = AlphaCol(t.orange, t.spec.SemTagBgAlpha())
-			case 2:
-				tagColor = t.red
-				tagBg = AlphaCol(t.red, t.spec.SemTagBgAlpha())
+			// §6.3 日期标签统一中性风格（bg.inset + secondary）；仅逾期用 sem.critical，2小时内用 sem.warning
+			if !done && tag != "" && !active {
+				tagColor := t.secondary
+				tagBg := Col(t.inset)
+				switch tagUrgency {
+				case 1:
+					tagColor = t.orange
+					tagBg = AlphaCol(t.orange, t.spec.SemTagBgAlpha())
+				case 2:
+					tagColor = t.red
+					tagBg = AlphaCol(t.red, t.spec.SemTagBgAlpha())
+				}
+				chipW := textWidth60(tag, 12) + 16
+				chipX := rightEnd - chipW
+				if rightW > 0 {
+					chipX = rightEnd - rightW - 10 - chipW
+				}
+				ui.Box().Style(s.Position(s.Absolute), s.Left(chipX), s.Top((h-22)/2), s.Width(chipW), s.Height(22), s.Radius(11), s.Background(tagBg)).IgnoreInput(true)
+				centered60(tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
 			}
-			chipW := textWidth60(tag, 12) + 16
-			chipX := rightEnd - chipW
-			if rightW > 0 {
-				chipX = rightEnd - rightW - 10 - chipW
+			// 保持子节点数量稳定，仅悬停时展示图钉与跳转箭头
+			pinAlpha := 0.0
+			if hovered {
+				pinAlpha = 0.85
 			}
-			ui.Box().Style(s.Position(s.Absolute), s.Left(chipX), s.Top((h-22)/2), s.Width(chipW), s.Height(22), s.Radius(11), s.Background(tagBg)).IgnoreInput(true)
-			centered60(tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
-		}
-		// 保持子节点数量稳定，仅悬停时展示图钉与跳转箭头
-		pinAlpha := 0.0
-		if hovered {
-			pinAlpha = 0.85
-		}
-		pinColor := AlphaCol(t.secondary, pinAlpha)
-		if active && hovered {
-			pinColor = AlphaCol(t.focus, 1)
-		}
-		ui.Box().Style(s.Position(s.Absolute), s.Left(w-40), s.Top((h-14)/2), s.Width(14), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			if pinAlpha == 0 {
-				return
+			pinColor := AlphaCol(t.secondary, pinAlpha)
+			if active && hovered {
+				pinColor = AlphaCol(t.focus, 1)
 			}
-			var pin ui.Path
-			pin.MoveTo(r.X+4, r.Y+2)
-			pin.LineTo(r.X+10, r.Y+2)
-			pin.LineTo(r.X+8.5, r.Y+7)
-			pin.LineTo(r.X+11, r.Y+9)
-			pin.LineTo(r.X+3, r.Y+9)
-			pin.LineTo(r.X+5.5, r.Y+7)
-			pin.Close()
-			pin.MoveTo(r.X+7, r.Y+9)
-			pin.LineTo(r.X+7, r.Y+13.5)
-			pc.StrokePath(&pin, 1.2, pinColor)
-		})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(w-22), s.Top((h-14)/2), s.Width(13), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			if !hovered {
-				return
-			}
-			var path ui.Path
-			path.MoveTo(r.X+1, r.Y+13)
-			path.LineTo(r.X+12, r.Y+1)
-			path.MoveTo(r.X+4, r.Y+1)
-			path.LineTo(r.X+12, r.Y+1)
-			path.LineTo(r.X+12, r.Y+9)
-			pc.StrokePath(&path, 1.2, Col(t.blue))
+			ui.Box().Style(s.Position(s.Absolute), s.Left(w-40), s.Top((h-14)/2), s.Width(14), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+				if pinAlpha == 0 {
+					return
+				}
+				var pin ui.Path
+				pin.MoveTo(r.X+4, r.Y+2)
+				pin.LineTo(r.X+10, r.Y+2)
+				pin.LineTo(r.X+8.5, r.Y+7)
+				pin.LineTo(r.X+11, r.Y+9)
+				pin.LineTo(r.X+3, r.Y+9)
+				pin.LineTo(r.X+5.5, r.Y+7)
+				pin.Close()
+				pin.MoveTo(r.X+7, r.Y+9)
+				pin.LineTo(r.X+7, r.Y+13.5)
+				pc.StrokePath(&pin, 1.2, pinColor)
+			})
+			ui.Box().Style(s.Position(s.Absolute), s.Left(w-22), s.Top((h-14)/2), s.Width(13), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+				if !hovered {
+					return
+				}
+				var path ui.Path
+				path.MoveTo(r.X+1, r.Y+13)
+				path.LineTo(r.X+12, r.Y+1)
+				path.MoveTo(r.X+4, r.Y+1)
+				path.LineTo(r.X+12, r.Y+1)
+				path.LineTo(r.X+12, r.Y+9)
+				pc.StrokePath(&path, 1.2, Col(t.blue))
+			})
 		})
 	})
 }

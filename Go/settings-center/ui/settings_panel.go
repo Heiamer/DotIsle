@@ -200,7 +200,7 @@ func (a *App) settingsPanelView(w, h float32) {
 				bodyBottom = h - extensionFooterHeight
 			}
 			// TODO(mygo 1.0): .Width(bodyW + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.ScrollView().Key("settings-body-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(x-3), s.Top(top), s.Width(bodyW+14), s.Height(max(0, bodyBottom-top))).Scrollbars(false).TrackScroll(ensureScroll(&state.scroll)).
+			ui.ScrollView().Key("settings-body-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(x-3), s.Top(top), s.Width(bodyW+14), s.Height(max(0, bodyBottom-top))).Scrollbars(true).TrackScroll(ensureScroll(&state.scroll)).
 				Label("设置选项").Children(func() {
 				// TODO(mygo 1.0): .Width(bodyW + 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				// TODO(mygo 1.0): .Height(state.bodyHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -265,7 +265,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	query := strings.TrimSpace(state.query)
 	top := oy + 96
 	ui.ScrollView().Key("settings-navigation").Style(s.Position(s.Absolute), s.Left(ox+12), s.Top(top), s.Width(w-24), s.Height(max(60, oy+h-top-14))).
-		Scrollbars(false).TrackScroll(ensureScroll(&state.navScroll)).Label("设置分类").Children(func() {
+		Scrollbars(true).TrackScroll(ensureScroll(&state.navScroll)).Label("设置分类").Children(func() {
 		if query == "" {
 			visible := make([]int, 0, len(settingsCategories))
 			for i, category := range settingsCategories {
@@ -327,41 +327,49 @@ func (a *App) settingsNavItem(t *tokens60, label, name, icon string, w, y float3
 
 const settingsNavW60 float32 = 184
 
-// settingsNav60 lists every category in one fixed column, so none is hidden
-// behind a "more" tab.
+// settingsNav60 将通用设置二级分类包裹在持久化垂直 ScrollView 中，
+// 确保矮视口或高 DPI 缩放下全部分类均可完整滚动访问。
 func (a *App) settingsNav60(t *tokens60, w, h float32) {
 	active, _ := settingLocation(settingLeaf(a.SettingsTab))
 	ui.Box().Style(s.Position(s.Absolute), s.Left(w-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
 	const itemH, pitch float32 = 36, 40
-	rowIdx := 0
+	visibleCats := make([]int, 0, len(settingsCategories))
 	for i, category := range settingsCategories {
 		// Shell60 下灵动岛全部二级设置已统一整合到主页一级导航「灵动岛 → 高级设置」，通用设置中不再重复展示
 		if a.Shell60 && category.name == "灵动岛" {
 			continue
 		}
-		selected := i == active
-		btn := ui.ButtonBase().Key("settings-cat-"+category.name).Style(
-			s.Position(s.Absolute), s.Left(10), s.Top(16+float32(rowIdx)*pitch), s.Width(w-21), s.Height(itemH), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("设置分类 " + category.name).AccessSelected(selected)
-		ink, weight := t.secondary, 400
-		if selected {
-			ink, weight = t.text, 500
-			btn.Style(s.Background(Col(t.control)))
-		} else {
-			btn.Style(s.Hover(s.Background(hoverFill60(t))))
-		}
-		catTab := category.sections[0].tab
-		btn.OnClick(func() {
-			if !selected {
-				a.openSettings(catTab)
+		visibleCats = append(visibleCats, i)
+	}
+	contentH := max(h, 16+float32(len(visibleCats))*pitch+16)
+	scrollContainer60("settings-nav-60", 0, 0, max(float32(0), w-1), h, &a.settingsNavScroll60).Children(func() {
+		ui.Box().Style(s.Width(max(float32(0), w-1)), s.Height(contentH)).Children(func() {
+			for rowIdx, i := range visibleCats {
+				category := settingsCategories[i]
+				selected := i == active
+				btn := ui.ButtonBase().Key("settings-cat-"+category.name).Style(
+					s.Position(s.Absolute), s.Left(10), s.Top(16+float32(rowIdx)*pitch), s.Width(max(float32(40), w-21)), s.Height(itemH), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
+					ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("设置分类 " + category.name).AccessSelected(selected)
+				ink, weight := t.secondary, 400
+				if selected {
+					ink, weight = t.text, 500
+					btn.Style(s.Background(Col(t.control)))
+				} else {
+					btn.Style(s.Hover(s.Background(hoverFill60(t))))
+				}
+				catTab := category.sections[0].tab
+				btn.OnClick(func() {
+					if !selected {
+						a.openSettings(catTab)
+					}
+				})
+				btn.Children(func() {
+					icon60(category.icon, 11, 10, 16, ink).IgnoreInput(true)
+					label60(category.name, 37, 9, 13, ink, weight, max(float32(40), w-66)).IgnoreInput(true)
+				})
 			}
 		})
-		btn.Children(func() {
-			icon60(category.icon, 11, 10, 16, ink).IgnoreInput(true)
-			label60(category.name, 37, 9, 13, ink, weight, w-66).IgnoreInput(true)
-		})
-		rowIdx++
-	}
+	})
 }
 
 func (a *App) settingsInlinePage60(x, y, w float32) float32 {

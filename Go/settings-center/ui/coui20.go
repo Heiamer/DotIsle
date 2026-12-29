@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"dotisle/settings/themes"
+	"dotisle/settings/ui/core"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -19,7 +20,7 @@ const (
 )
 
 func (a *App) sidebarFolded60() bool {
-	return a.sidebarFolded20 || a.shellW60 < sidebarFoldW60
+	return core.ShouldFoldSidebar(a.shellW60, a.sidebarFolded20)
 }
 
 func (a *App) desktopSideWidth20() float32 {
@@ -33,7 +34,12 @@ func (a *App) desktopSideWidth20() float32 {
 // groups, then settings and the connection state at the foot.
 func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 	sideW, folded := a.desktopSideWidth20(), a.sidebarFolded60()
-	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h), s.Background(Col(t.sidebar))).DragWindow()
+	mica := core.ResolveMicaSurface(a.backdropMica, t.dark, t.highContrast)
+	sidebarBg := Col(t.sidebar)
+	if mica.UseMicaBackdrop {
+		sidebarBg = AlphaCol(t.sidebar, float64(mica.SidebarAlpha))
+	}
+	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h), s.Background(sidebarBg)).DragWindow()
 	ui.Box().Style(s.Position(s.Absolute), s.Left(sideW-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
 
 	ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(12), s.Width(28), s.Height(28), s.Radius(themes.RadiusInset60), s.Background(Col(t.text))).IgnoreInput(true).Children(func() {
@@ -92,9 +98,7 @@ func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 		sepH = 20
 	}
 	totalNavH := float32(len(main)+len(extra))*40 + sepH + 8
-	ui.ScrollView().Key("side20-nav-scroll").Scrollbars(false).Style(
-		s.Position(s.Absolute), s.Left(0), s.Top(navTop), s.Width(sideW-1), s.Height(navAvailH),
-	).Children(func() {
+	scrollContainer60("side20-nav-scroll", 0, navTop, sideW-1, navAvailH, &a.sidebarNavScroll).Children(func() {
 		ui.Box().Style(s.Width(sideW-1), s.Height(max(navAvailH, totalNavH))).Children(func() {
 			y := float32(2)
 			y = a.couiSideNavItems20(t, main, y, sideW)

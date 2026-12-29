@@ -132,7 +132,7 @@ func (a *App) navigation(w, h float32) {
 				Label("控制中心", 20, 46, 12, s.OnSurfaceVariant, false, panelW-76).IgnoreInput(true)
 				IconButton(&p, "关闭导航", panelW-50, 18, 34, 34, "close", false, true, func() { a.navigationOpen = false })
 				settingSeparator(&p, 18, 74, panelW-36)
-				ui.ScrollView().Key("navigation-pages").Style(style.Position(style.Absolute), style.Left(10), style.Top(86), style.Width(panelW-20), style.Height(max(0, h-98))).Scrollbars(false).Children(func() {
+				ui.ScrollView().Key("navigation-pages").Style(style.Position(style.Absolute), style.Left(10), style.Top(86), style.Width(panelW-20), style.Height(max(0, h-98))).Scrollbars(true).Children(func() {
 					ui.Box().Style(style.Width(panelW-20), style.Height(float32(len(navigationPages))*43)).Children(func() {
 						row := float32(0)
 						for _, entry := range navigationPages {

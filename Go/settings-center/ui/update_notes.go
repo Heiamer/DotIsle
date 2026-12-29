@@ -185,7 +185,7 @@ func (a *App) updateNotesView(w, h float32) {
 			Label(title, 28, 24, 22, s.OnSurface, true, dw-100)
 			Label(meta, 28, 63, 13, s.OnSurfaceVariant, false, dw-56)
 			IconButton(p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, dismiss)
-			ui.ScrollView().Scrollbars(false).Key("release-notes-body").Style(style.Position(style.Absolute), style.Left(28), style.Top(103), style.Width(dw-56), style.Height(dh-185)).
+			ui.ScrollView().Scrollbars(true).Key("release-notes-body").Style(style.Position(style.Absolute), style.Left(28), style.Top(103), style.Width(dw-56), style.Height(dh-185)).
 				TrackScroll(ensureScroll(&notes.scroll)).Label("更新内容").Children(func() {
 				paragraphs := notes.paragraphs
 				if len(paragraphs) == 0 {
