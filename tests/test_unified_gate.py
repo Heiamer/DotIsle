@@ -75,6 +75,45 @@ class UnifiedGateTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertTrue(any("WorkingSet" in e for e in res["errors"]))
 
+    def test_soak_evaluator_detects_gdi_and_user_object_leaks(self) -> None:
+        stable = [
+            qa_unified_gate.SoakSample(0, 100, 30 * 1024 * 1024, True, True, gdi_objects=40, user_objects=22),
+            qa_unified_gate.SoakSample(1, 102, 31 * 1024 * 1024, True, True, gdi_objects=46, user_objects=25),
+        ]
+        res_ok = qa_unified_gate.evaluate_soak_samples(stable, max_gdi_delta=16, max_user_delta=16)
+        self.assertTrue(res_ok["ok"], msg=str(res_ok))
+        self.assertEqual(res_ok["baseline_gdi_objects"], 40)
+        self.assertEqual(res_ok["peak_gdi_objects"], 46)
+        self.assertEqual(res_ok["gdi_delta"], 6)
+        self.assertEqual(res_ok["baseline_user_objects"], 22)
+        self.assertEqual(res_ok["peak_user_objects"], 25)
+        self.assertEqual(res_ok["user_delta"], 3)
+
+        gdi_leak = [
+            qa_unified_gate.SoakSample(0, 100, 30 * 1024 * 1024, True, True, gdi_objects=40, user_objects=20),
+            qa_unified_gate.SoakSample(1, 102, 31 * 1024 * 1024, True, True, gdi_objects=95, user_objects=21),
+        ]
+        res_gdi = qa_unified_gate.evaluate_soak_samples(gdi_leak, max_gdi_delta=32, max_user_delta=32)
+        self.assertFalse(res_gdi["ok"])
+        self.assertTrue(any("GDI 对象数增长超限" in e for e in res_gdi["errors"]))
+
+        user_leak = [
+            qa_unified_gate.SoakSample(0, 100, 30 * 1024 * 1024, True, True, gdi_objects=40, user_objects=20),
+            qa_unified_gate.SoakSample(1, 102, 31 * 1024 * 1024, True, True, gdi_objects=42, user_objects=75),
+        ]
+        res_user = qa_unified_gate.evaluate_soak_samples(user_leak, max_gdi_delta=32, max_user_delta=32)
+        self.assertFalse(res_user["ok"])
+        self.assertTrue(any("USER 对象数增长超限" in e for e in res_user["errors"]))
+
+        invalid = [
+            qa_unified_gate.SoakSample(0, 100, 30 * 1024 * 1024, True, True, gdi_objects=10, user_objects=10),
+            qa_unified_gate.SoakSample(1, 100, 30 * 1024 * 1024, True, True, gdi_objects=-1, user_objects=-1),
+        ]
+        res_inv = qa_unified_gate.evaluate_soak_samples(invalid)
+        self.assertFalse(res_inv["ok"])
+        self.assertTrue(any("GDI 对象数无效" in e for e in res_inv["errors"]))
+        self.assertTrue(any("USER 对象数无效" in e for e in res_inv["errors"]))
+
     def test_soak_evaluator_detects_crash_and_rpc_failure(self) -> None:
         samples = [
             qa_unified_gate.SoakSample(0, 100, 30 * 1024 * 1024, True, True),

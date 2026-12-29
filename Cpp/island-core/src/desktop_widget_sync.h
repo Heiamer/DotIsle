@@ -251,6 +251,73 @@ inline void projectPointIntoWorkArea(int& x, int& y, int width, int height, cons
     y = std::clamp(y, workArea.top, maxY);
 }
 
+inline std::uint32_t sanitizeWidgetDpi(std::uint32_t rawDpi) noexcept {
+    if (rawDpi == 0u) return 96u;
+    return std::clamp<std::uint32_t>(rawDpi, 96u, 480u);
+}
+
+struct PlacementDpiPrepResult {
+    std::uint32_t dpi = 96u;
+    bool dpiChanged = false;
+    RectInt workArea{};
+    int x = 0;
+    int y = 0;
+    int pixelWidth = 1;
+    int pixelHeight = 1;
+    float effectiveScale = 1.0f;
+    bool projected = false;
+};
+
+// 混合 DPI 热插拔重连落位前准备：
+// 命中 targetMatch.monitor 后，先将组件 DPI 同步为目标屏 DPI 并重算目标像素尺寸与有效缩放，
+// 再执行 projectPointIntoWorkArea 与后续网格避让，彻底消除“先按旧 DPI 落位再按新 DPI 改窗尺寸”导致的重叠与越界。
+inline PlacementDpiPrepResult prepareTargetMonitorPlacement(
+    int currentX,
+    int currentY,
+    std::uint32_t currentDpi,
+    int logicalWidth,
+    int logicalHeight,
+    float userScale,
+    std::string_view savedTargetDisplay,
+    const TargetMonitorMatch& targetMatch,
+    const RectInt& fallbackWorkArea) noexcept {
+    PlacementDpiPrepResult res{};
+    res.x = currentX;
+    res.y = currentY;
+    res.dpi = sanitizeWidgetDpi(currentDpi);
+    res.workArea = fallbackWorkArea;
+
+    if (targetMatch.monitor) {
+        if (targetMatch.monitor->workArea.valid()) {
+            res.workArea = targetMatch.monitor->workArea;
+        }
+        if (targetMatch.monitor->dpi > 0u) {
+            const std::uint32_t targetDpi = sanitizeWidgetDpi(targetMatch.monitor->dpi);
+            if (targetDpi != res.dpi) {
+                res.dpi = targetDpi;
+                res.dpiChanged = true;
+            }
+        }
+    }
+
+    const float clampedScale = std::clamp(userScale, 0.75f, 2.0f);
+    res.effectiveScale = clampedScale * (static_cast<float>(res.dpi) / 96.0f);
+    res.pixelWidth = std::max(1, static_cast<int>(static_cast<float>(std::max(1, logicalWidth)) * res.effectiveScale + 0.5f));
+    res.pixelHeight = std::max(1, static_cast<int>(static_cast<float>(std::max(1, logicalHeight)) * res.effectiveScale + 0.5f));
+
+    if (targetMatch.monitor && shouldProjectOntoSavedMonitor(savedTargetDisplay, targetMatch)) {
+        projectPointIntoWorkArea(res.x, res.y, res.pixelWidth, res.pixelHeight, targetMatch.monitor->workArea);
+        res.projected = true;
+    }
+    return res;
+}
+
+// 整理排列（arrangeWidgets）同屏匹配必须比较未扣除桌面边距的原始显示器工作区，
+// 再以扣除安全边距后的有效矩形作为网格排布边界，避免非零边距下 EqualRect 恒为 false。
+inline constexpr bool isSameRawWorkArea(const RectInt& peerRawWorkArea, const RectInt& ownerRawWorkArea) noexcept {
+    return peerRawWorkArea.valid() && peerRawWorkArea == ownerRawWorkArea;
+}
+
 struct SmartStackMember {
     std::string id;
     std::string stackId;

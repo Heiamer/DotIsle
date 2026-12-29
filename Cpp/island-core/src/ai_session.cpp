@@ -1552,6 +1552,7 @@ void AiSessionTracker::setConfig(const Config& cfg) {
         }
     }
     wakePendingRequests(pendingToWake, "{}");
+    bgHookEventPending_.store(true, std::memory_order_release);
     triggerAsyncPoll();
 }
 
@@ -1585,7 +1586,9 @@ void AiSessionTracker::setApprovalCallback(ApprovalCallback cb) {
 void AiSessionTracker::startBackground(std::function<void()> onChanged) {
     stopBackground();
     bgIterations_.store(0, std::memory_order_release);
+    bgLastWaitMs_.store(0, std::memory_order_release);
     bgWorker_ = std::jthread([this, cb = std::move(onChanged)](std::stop_token stop) {
+        uint32_t consecutiveEmptyProbes = 0;
         while (!stop.stop_requested()) {
             uint64_t seenEpoch = 0;
             {
@@ -1594,18 +1597,54 @@ void AiSessionTracker::startBackground(std::function<void()> onChanged) {
             }
             bgIterations_.fetch_add(1, std::memory_order_acq_rel);
             const bool enabledNow = config().enabled;
-            if (enabledNow) {
-                if (poll(0) && cb) cb();
+            const bool suspendedNow = bgSuspended_.load(std::memory_order_acquire);
+            const bool hookTriggered = bgHookEventPending_.exchange(false, std::memory_order_acq_rel);
+
+            PollScheduleInput preIn{};
+            preIn.enabled = enabledNow;
+            preIn.suspended = suspendedNow;
+            preIn.hookEventPending = hookTriggered;
+            const auto preDecision = evaluatePollSchedule(preIn);
+
+            if (!preDecision.shouldPoll) {
+                consecutiveEmptyProbes = 0;
+                bgLastWaitMs_.store(0u, std::memory_order_release);
+                std::unique_lock lock(bgMutex_);
+                if (bgWakeEpoch_ != seenEpoch) {
+                    continue;
+                }
+                // 禁用态或待机挂起态（锁屏/全屏/隐藏）完全事件驱动等待：零周期唤醒。
+                bgCv_.wait(lock, stop, [&] { return bgWakeEpoch_ != seenEpoch; });
+                continue;
             }
+
+            if (hookTriggered) {
+                consecutiveEmptyProbes = 0;
+            }
+            if (poll(0) && cb) cb();
+
+            const bool hasActiveOrMatched = lastPollHadMatchedProcess_.load(std::memory_order_acquire);
+            const bool postHookPending = bgHookEventPending_.load(std::memory_order_acquire);
+            consecutiveEmptyProbes = nextConsecutiveEmptyProbes(
+                consecutiveEmptyProbes, hasActiveOrMatched, postHookPending);
+
+            PollScheduleInput postIn{};
+            postIn.enabled = config().enabled;
+            postIn.suspended = bgSuspended_.load(std::memory_order_acquire);
+            postIn.hasActiveOrMatchedProcess = hasActiveOrMatched;
+            postIn.consecutiveEmptyProbes = consecutiveEmptyProbes;
+            postIn.hookEventPending = postHookPending;
+            const auto postDecision = evaluatePollSchedule(postIn);
+            bgLastWaitMs_.store(postDecision.nextWaitMs, std::memory_order_release);
+
             std::unique_lock lock(bgMutex_);
             if (bgWakeEpoch_ != seenEpoch) {
                 continue;
             }
-            if (!enabledNow) {
-                // 禁用态完全事件驱动等待：零周期唤醒，直到 setConfig/triggerAsyncPoll 或 stopBackground 唤醒。
+            if (postDecision.indefiniteWait) {
                 bgCv_.wait(lock, stop, [&] { return bgWakeEpoch_ != seenEpoch; });
             } else {
-                bgCv_.wait_for(lock, stop, std::chrono::milliseconds(1500),
+                bgCv_.wait_for(lock, stop, std::chrono::milliseconds(postDecision.nextWaitMs),
                                [&] { return bgWakeEpoch_ != seenEpoch; });
             }
         }
@@ -1624,7 +1663,19 @@ void AiSessionTracker::stopBackground() {
     }
 }
 
+void AiSessionTracker::setSuspended(bool suspended) {
+    const bool prev = bgSuspended_.exchange(suspended, std::memory_order_acq_rel);
+    if (prev == suspended) {
+        return;
+    }
+    if (!suspended) {
+        bgHookEventPending_.store(true, std::memory_order_release);
+    }
+    triggerAsyncPoll();
+}
+
 void AiSessionTracker::triggerAsyncPoll() {
+    bgHookEventPending_.store(true, std::memory_order_release);
     {
         std::lock_guard lock(bgMutex_);
         ++bgWakeEpoch_;
@@ -1683,6 +1734,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
     };
 
     std::vector<AiSession> nextSessions;
+    bool anyMatchedProcess = false;
 
     auto buildTemplateFromState = [](AgentKind kind,
                                      const std::filesystem::path& file,
@@ -1739,6 +1791,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
             if (liveProcs.empty()) {
                 continue;
             }
+            anyMatchedProcess = true;
 
             // Verification Step 2 (MANDATORY): Real fresh session file with strict timestamp + non-terminal status
             std::vector<std::filesystem::path> files;
@@ -1969,6 +2022,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
 
         changed = (nextSessions != sessions_);
         sessions_ = std::move(nextSessions);
+        lastPollHadMatchedProcess_.store(anyMatchedProcess || !sessions_.empty(), std::memory_order_release);
     }
 
     wakePendingRequests(timedOutHooks, "{}");
@@ -2290,6 +2344,7 @@ std::optional<std::string> AiSessionTracker::ingestHookPayload(std::string_view 
 
     auto parsedEv = hooks::parseHookEventPayload(rawJson, nowSec);
     if (!parsedEv) return std::nullopt;
+    bgHookEventPending_.store(true, std::memory_order_release);
     const auto& ev = *parsedEv;
 
     std::vector<std::shared_ptr<PendingHookRequest>> dismissedPending;
