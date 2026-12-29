@@ -39,7 +39,7 @@ func TestCommandFailuresAndModuleExitAcknowledgement(t *testing.T) {
 		message string
 	}{
 		{map[string]any{"success": false, "message": "模块正在校验"}, nil, "模块正在校验"},
-		{nil, errors.New("pipe timeout"), "pipe timeout"},
+		{nil, errors.New("pipe timeout"), "与灵动岛通信超时"},
 		{map[string]any{}, nil, "操作未成功"},
 	} {
 		if a.applyCommandReply("moduleApply", tc.reply, tc.err) {

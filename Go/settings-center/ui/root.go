@@ -98,6 +98,7 @@ type App struct {
 	SettingsTab         uint8
 	settingsPanel       settingsPanelState
 	general60           generalSettingsState60
+	hotkeys60           hotkeyPanelState60
 	musicStage          musicStage60
 	IslandTab           uint8
 	Scroll              [20]ui.ScrollState
@@ -105,6 +106,9 @@ type App struct {
 	Palette             Palette
 	Win                 *mygo.Window
 	ShowCenter          func() // Restores the resident window or recreates it after idle release.
+	OnLaunchCore        func() error
+	OnReconnect         func()
+	OnExportDiagnostics func() (string, error)
 	asyncRequests       atomic.Int32
 	overview            overviewState
 	layout              prefs.CenterLayout
@@ -129,8 +133,10 @@ type App struct {
 	shelfConfigOpen60     bool   // 是否展开底部/顶部参数配置抽屉
 	shelfPathDraft60      string // 快速添加本地文件路径输入框
 	clipSearch60          string // 剪贴板关键词搜索
-	clipKindFilter60      int    // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
-	inboxFilter60         int    // 通知收件箱筛选: 0=全部, 1=未读, 2=验证码
+	clipSearchSig60       *ui.Signal[string]
+	clipKindFilter60      int             // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
+	clipExpanded60        map[string]bool // 剪贴板长文本展开态（按条目 ID 记录）
+	inboxFilter60         int             // 通知收件箱筛选: 0=全部, 1=未读, 2=验证码
 	quotaSearch60         string
 	quotaTab60            int
 	quotaSubPage60        int   // 0=时间轴主视图, 1=数据源与 Hook 接入二级页
@@ -200,6 +206,7 @@ type App struct {
 	showQuickReminder   bool
 	showRuleDialog      bool
 	showSponsorDialog   bool
+	showOfflineRecovery bool
 	ruleEditID          string
 	fontPicker          *fontPickerState
 	EnableCityPrompt    bool
@@ -239,7 +246,10 @@ type App struct {
 }
 
 // scrollY is the current page's scroll offset (gallery culling).
-func (a *App) scrollY() float32 { return ensureScroll(&a.Scroll[a.centerPage()]).Y() }
+func (a *App) scrollY() float32 {
+	a.ensureScrollsInit()
+	return ensureScroll(&a.Scroll[a.centerPage()]).Y()
+}
 
 // traceEvent appends one debug line when DOTISLE_TRACE_UI is set.
 func traceEvent(format string, args ...any) {
@@ -519,7 +529,6 @@ func diagnosticLogFiles(dataDir string) []string {
 			}
 		}
 	}
-	add(filepath.Join(os.TempDir(), "dotisle-desktop-host.log"))
 	return files
 }
 
@@ -888,7 +897,10 @@ func (a *App) navigate(page int) {
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings {
-		a.settingsPanel = settingsPanelState{}
+		a.settingsPanel = settingsPanelState{
+			navScroll: *ui.NewScrollState(),
+			scroll:    *ui.NewScrollState(),
+		}
 	}
 	a.Page = page
 	a.requestRebuild()
@@ -928,7 +940,11 @@ func (a *App) openSettings(tab uint8) {
 		ensureScroll(&a.Scroll[PageSettings]).ScrollTo(0, 0)
 	}
 	if a.Page != PageSettings {
-		a.settingsPanel = settingsPanelState{returnPage: a.Page}
+		a.settingsPanel = settingsPanelState{
+			returnPage: a.Page,
+			navScroll:  *ui.NewScrollState(),
+			scroll:     *ui.NewScrollState(),
+		}
 	}
 	if a.Page != PageSettings || a.SettingsTab != tab {
 		a.settingsPanel.scroll, a.settingsPanel.bodyHeight = *ui.NewScrollState(), 0
@@ -957,6 +973,7 @@ func (a *App) toggleDark() {
 		a.Prefs = before
 		return
 	}
+	a.refreshVisibleWidgetPreviews()
 	a.pushNative("SettingsTheme", theme)
 }
 
@@ -1147,6 +1164,7 @@ func boolInt(b bool) int {
 
 // View builds the reactive control center view tree in MyGo v1.0.
 func (a *App) View() {
+	a.ensureScrollsInit()
 	a.bindClickGuard()
 	st := a.signals()
 	ui.Dynamic(func() {

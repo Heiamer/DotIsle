@@ -2,6 +2,7 @@
 #include "media_fallback.h"
 #include "media_polling.h"
 #include "media_session_core.h"
+#include "music_pulse_core.h"
 #include "lyrics.h"
 #include "online_lyrics.h"
 #include "qq_transport.h"
@@ -26,6 +27,7 @@
 #include <chrono>
 #include <cwctype>
 #include <functional>
+#include <system_error>
 #include <utility>
 
 namespace island {
@@ -140,12 +142,30 @@ std::wstring processExeNameLower(DWORD pid) {
     if (!pid) return {};
     UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     if (!proc) return {};
-    wchar_t path[32768]{};
-    DWORD len = ARRAYSIZE(path);
-    if (!QueryFullProcessImageNameW(proc.get(), 0, path, &len) || len == 0) return {};
-    auto name = std::filesystem::path(std::wstring_view(path, len)).filename().wstring();
-    for (auto& ch : name) ch = static_cast<wchar_t>(std::towlower(ch));
-    return name;
+    // 优先使用 1024 宽字符（2 KiB）栈缓冲，避免每次调用清零 64 KiB 栈内存；仅超长路径按需动态扩展
+    wchar_t stackBuf[1024]{};
+    DWORD len = ARRAYSIZE(stackBuf);
+    std::wstring_view pathView;
+    std::wstring heapBuf;
+    if (QueryFullProcessImageNameW(proc.get(), 0, stackBuf, &len) && len > 0) {
+        pathView = std::wstring_view(stackBuf, len);
+    } else if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        DWORD cap = 4096;
+        while (cap <= 32768) {
+            heapBuf.assign(cap, L'\0');
+            len = cap;
+            if (QueryFullProcessImageNameW(proc.get(), 0, heapBuf.data(), &len) && len > 0) {
+                pathView = std::wstring_view(heapBuf.data(), len);
+                break;
+            }
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) return {};
+            cap *= 2;
+        }
+        if (pathView.empty()) return {};
+    } else {
+        return {};
+    }
+    return music_pulse::toLowerWideAsciiAndUnicode(music_pulse::extractFileNameView(pathView));
 }
 
 bool isProcessAlive(DWORD pid) {
@@ -209,27 +229,40 @@ bool isProcessPlayingAudio(DWORD targetPid, std::wstring_view targetExeLower) {
     });
 }
 
-bool matchesAudioSource(DWORD pid, const std::wstring& source) {
-    const std::wstring exe = std::filesystem::path(source).filename().wstring();
-    if (source.find(L"cloudmusic") != std::wstring::npos) return processExeNameLower(pid) == L"cloudmusic.exe";
-    if (exe.ends_with(L".exe")) return processExeNameLower(pid) == exe;
+bool matchesAudioSource(DWORD pid, const music_pulse::ParsedAudioSourceTarget& target) {
+    if (target.matchByExe) {
+        return music_pulse::matchesParsedAudioSourceExe(target, processExeNameLower(pid));
+    }
     UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     if (!process) return false;
     wchar_t appId[256]{};
     UINT32 size = ARRAYSIZE(appId);
     return GetApplicationUserModelId(process.get(), &size, appId) == ERROR_SUCCESS &&
-        _wcsicmp(appId, source.c_str()) == 0;
+        _wcsicmp(appId, target.rawLower.c_str()) == 0;
 }
 
-std::vector<ComPtr<IAudioMeterInformation>> musicMeters(const std::wstring& source) {
+std::vector<ComPtr<IAudioMeterInformation>> musicMeters(const std::wstring& source,
+                                                        IMMDeviceEnumerator* reusableEnumerator = nullptr) {
     std::vector<ComPtr<IAudioMeterInformation>> meters;
-    ComPtr<IMMDeviceEnumerator> enumerator;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) return meters;
-    visitAudioMeters(*enumerator.Get(), [&](DWORD pid) { return matchesAudioSource(pid, source); },
-        [&](ComPtr<IAudioMeterInformation> meter) {
-            meters.push_back(std::move(meter));
-            return false;
-        });
+    ComPtr<IMMDeviceEnumerator> ownedEnumerator;
+    IMMDeviceEnumerator* enumerator = reusableEnumerator;
+    if (!enumerator) {
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&ownedEnumerator))) ||
+            !ownedEnumerator) {
+            return meters;
+        }
+        enumerator = ownedEnumerator.Get();
+    }
+
+    // 预解析音频源：空源或通配源 "*" 直接短路绑定系统默认渲染端点，跳过全量会话与 OpenProcess 枚举
+    const auto target = music_pulse::parseAudioSourceTarget(source);
+    if (!target.isWildcardOrEmpty) {
+        visitAudioMeters(*enumerator, [&](DWORD pid) { return matchesAudioSource(pid, target); },
+            [&](ComPtr<IAudioMeterInformation> meter) {
+                meters.push_back(std::move(meter));
+                return false;
+            });
+    }
     if (meters.empty()) {
         ComPtr<IMMDevice> device;
         ComPtr<IAudioMeterInformation> meter;
@@ -1710,63 +1743,106 @@ struct Backend {
 }
 
 std::array<float, 5> MusicPulse::sample(std::wstring_view current) {
+    // 声明在锁外：若前一次采样线程已因 COM/异常退出，确保在释放 mutex 后再 join 回收，避免死锁
+    std::jthread finishedWorker;
     std::scoped_lock lock(mutex);
     if (source != current) {
         source = current;
         levels = {};
-        if (!source.empty() && !worker.joinable()) {
-            worker = std::jthread([this](std::stop_token stop) { poll(stop); });
-        }
         signal.notify_all();
+    }
+    // 初始化失败时音源通常不会变化，同一音源也要在退避期后重新启动。
+    if (!source.empty() && !workerRunning && Clock::now() >= retryAfter) {
+        finishedWorker = std::move(worker);
+        try {
+            worker = std::jthread([this](std::stop_token stop) { poll(stop); });
+            workerRunning = true;
+        } catch (const std::system_error&) {
+            retryAfter = Clock::now() + std::chrono::milliseconds(music_pulse::kWorkerRestartCooldownMs);
+        }
     }
     return levels;
 }
 
 void MusicPulse::poll(std::stop_token stop) {
     const auto init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(init)) return;
-    try {
-        std::unique_lock lock(mutex);
-        while (signal.wait(lock, stop, [&] { return !source.empty(); }) && !stop.stop_requested()) {
-            const auto active = source;
-            auto lower = active;
-            std::ranges::transform(lower, lower.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
-            auto refreshAt = Clock::time_point{};
-            std::vector<ComPtr<IAudioMeterInformation>> meters;
-            float baseline = 0.f, envelope = 0.f, crest = .003f;
-            std::array<float, 7> history{};
-            while (!stop.stop_requested() && source == active) {
-                lock.unlock();
+    const bool comInitialized = SUCCEEDED(init);
+    // RAII 退出守卫：无论正常停止、COM 初始化失败或异常退出，均重置 workerRunning 以支持后续安全重启
+    struct ExitGuard {
+        MusicPulse& self;
+        bool uninitCom;
+        ~ExitGuard() noexcept {
+            {
+                std::scoped_lock lk(self.mutex);
+                self.levels = {};
+                self.workerRunning = false;
+                self.retryAfter = Clock::now() + std::chrono::milliseconds(music_pulse::kWorkerRestartCooldownMs);
+            }
+            if (uninitCom) CoUninitialize();
+        }
+    } guard{*this, comInitialized};
+
+    if (!comInitialized && init != RPC_E_CHANGED_MODE) {
+        return;
+    }
+
+    // 采样线程内复用单个 IMMDeviceEnumerator，减少每 3 秒重复 CoCreateInstance 开销
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    std::vector<music_pulse::PeakSampleResult> sampleResults;
+    sampleResults.reserve(8);
+
+    std::unique_lock lock(mutex);
+    while (signal.wait(lock, stop, [&] { return !source.empty(); }) && !stop.stop_requested()) {
+        const auto active = source;
+        const auto lower = music_pulse::toLowerWideAsciiAndUnicode(active);
+        auto refreshAt = Clock::time_point{};
+        std::vector<ComPtr<IAudioMeterInformation>> meters;
+        music_pulse::PulseEnvelopeFilter filter;
+        while (!stop.stop_requested() && source == active) {
+            lock.unlock();
+            std::array<float, 5> nextLevels{};
+            // 仅在无锁区域包裹 WASAPI 调用异常，彻底消除 unique_lock 异常重入死锁风险
+            try {
                 const auto now = Clock::now();
                 if (now >= refreshAt) {
-                    meters = musicMeters(lower);
-                    refreshAt = now + (meters.empty() ? 1s : 3s);
+                    if (!enumerator) {
+                        (void)CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
+                    }
+                    meters = enumerator ? musicMeters(lower, enumerator.Get()) : std::vector<ComPtr<IAudioMeterInformation>>{};
+                    refreshAt = now + std::chrono::milliseconds(
+                        meters.empty() ? music_pulse::kEmptyMetersRefreshMs : music_pulse::kSteadyMetersRefreshMs);
                 }
-                float peak = 0.f;
+
+                sampleResults.clear();
                 for (const auto& meter : meters) {
                     float value = 0.f;
-                    if (SUCCEEDED(meter->GetPeakValue(&value))) peak = std::max(peak, value);
+                    const HRESULT hr = meter ? meter->GetPeakValue(&value) : E_POINTER;
+                    sampleResults.push_back(music_pulse::PeakSampleResult{static_cast<std::int32_t>(hr), value});
                 }
-                // 随歌曲响度调整动态范围，保留轻声起音和真正的静音。
-                const float level = std::clamp(peak - .0001f, 0.f, 1.f);
-                crest = std::max({.003f, level, crest * .975f});
-                baseline += (level - baseline) * .075f;
-                const float attack = std::max(0.f, level - baseline);
-                const float target = std::min(1.f, (.62f * level + 1.4f * attack) / crest);
-                envelope += (target - envelope) * (target > envelope ? .92f : .42f);
-                std::shift_right(history.begin(), history.end(), 1);
-                history.front() = envelope < .005f ? 0.f : envelope;
-                lock.lock();
-                // 中间柱显示最新峰值，两侧展示最近 150 毫秒内的不同采样。
-                if (source == active) levels = {history[5], history[2], history[0], history[1], history[6]};
-                signal.wait_for(lock, stop, 25ms, [&] { return source != active; });
+
+                const auto outcome = music_pulse::evaluatePeakPoll(sampleResults);
+                const auto refreshAction = music_pulse::decidePostPollRefresh(outcome, !meters.empty());
+                if (refreshAction.clearMeters) {
+                    meters.clear();
+                    if (refreshAction.resetEnumerator) {
+                        enumerator.Reset();
+                    }
+                    // 设备切换或全部计量器失效时立即触发 150ms 防抖重建，消除最长 3 秒假死
+                    refreshAt = now + std::chrono::milliseconds(refreshAction.nextRefreshDelayMs);
+                }
+                nextLevels = filter.step(outcome.peak);
+            } catch (...) {
+                meters.clear();
+                enumerator.Reset();
+                filter.reset();
+                refreshAt = Clock::now() + std::chrono::milliseconds(music_pulse::kDeviceInvalidatedDebounceMs);
+                nextLevels = {};
             }
+            lock.lock();
+            if (source == active) levels = nextLevels;
+            signal.wait_for(lock, stop, 25ms, [&] { return source != active; });
         }
-    } catch (...) {
-        std::scoped_lock lock(mutex);
-        levels = {};
     }
-    CoUninitialize();
 }
 
 void Media::start(HWND window, const Settings& settings) {

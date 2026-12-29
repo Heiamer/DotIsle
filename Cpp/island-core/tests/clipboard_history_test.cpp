@@ -202,11 +202,51 @@ int main() {
                                    static_cast<uint32_t>(savedEmoji.back()) > 0xDBFFu),
            "truncated text must never end with a lone high surrogate");
 
+    // 7. 灵动岛剪贴板扩展卡片多条历史独立选中回写 / 置顶 / 删除与越界回退
+    Path cardDir = makeTempDir(L"card_select");
+    ClipboardHistory cardHist;
+    cardHist.load(cardDir, 20, 4096, true);
+    cardHist.recordText(L"entry-oldest-3");
+    cardHist.recordText(L"entry-middle-2");
+    cardHist.recordText(L"entry-newest-1");
+    expect(cardHist.items().size() == 3, "cardHist has 3 entries");
+    const Text id0 = cardHist.items()[0].id;
+    const Text id1 = cardHist.items()[1].id;
+    const Text id2 = cardHist.items()[2].id;
+
+    Activity card{};
+    expect(cardHist.presentCard(card, true), "presentCard returns true with 3 entries");
+    expect(card.blocks.size() == 3, "presentCard shows 3 blocks");
+    expect(card.buttons.size() == 5, "presentCard includes copy/pin/remove/select/clear when >1 entry");
+    expect(card.buttons[0].id == L"copy:" + id0, "default selected entry is #1");
+    expect(card.buttons[3].id == L"select:1", "switch button advances from #1 to #2");
+
+    // 切换选中第 2 条历史记录
+    expect(cardHist.selectCardIndex(1), "selectCardIndex(1) succeeds");
+    expect(cardHist.presentCard(card, true), "presentCard after select 1");
+    expect(card.detail == L"entry-middle-2", "detail matches 2nd entry");
+    expect(card.blocks[1].label.starts_with(L"▶ "), "2nd block carries active marker");
+    expect(card.buttons[0].id == L"copy:" + id1, "copy button targets 2nd entry");
+    expect(card.buttons[1].id == L"pin:" + id1, "pin button targets 2nd entry");
+    expect(card.buttons[2].id == L"remove:" + id1, "remove button targets 2nd entry");
+    expect(card.buttons[3].id == L"select:2", "switch button advances from #2 to #3");
+
+    // 切换选中第 3 条历史记录并执行置顶与删除
+    expect(cardHist.selectCardIndex(2), "selectCardIndex(2) succeeds");
+    expect(cardHist.presentCard(card, true), "presentCard after select 2");
+    expect(card.detail == L"entry-oldest-3", "detail matches 3rd entry");
+    expect(card.buttons[0].id == L"copy:" + id2, "copy button targets 3rd entry");
+    expect(card.buttons[3].id == L"select:0", "switch button wraps from #3 to #1");
+    expect(cardHist.togglePin(id2), "pinning 3rd entry succeeds");
+    expect(cardHist.remove(id2), "removing 3rd entry succeeds");
+    expect(cardHist.selectedCardIndex() == 0, "removed selected entry falls back cleanly to index 0");
+
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::remove_all(corruptDir, ec);
     std::filesystem::remove_all(imgDir, ec);
     std::filesystem::remove_all(edgeDir, ec);
+    std::filesystem::remove_all(cardDir, ec);
     }
     CoUninitialize();
     std::printf("clipboard_history_test: ALL PASS\n");

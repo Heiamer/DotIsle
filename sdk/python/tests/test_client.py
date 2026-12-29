@@ -176,6 +176,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.last_command(), ("islandSelect", "api:example.build"))
         client.cycle_component(-1)
         self.assertEqual(self.last_command(), ("islandCycle", -1))
+        client.identify_monitors()
+        self.assertEqual(self.last_command(), ("identifyMonitors", None))
         client.media_seek(42)
         self.assertEqual(self.last_command(), ("media", {"action": "seek", "seconds": 42.0}))
         client.media_next()
@@ -263,6 +265,126 @@ class ClientTests(unittest.TestCase):
         self.assertIn("mailNotify", COMMANDS["extensions"])
         self.assertIn("productivity", COMMANDS)
         self.assertEqual(len(COMMANDS["productivity"]), 24)
+
+
+class SecurityBoundaryTests(unittest.TestCase):
+    def test_validate_loopback_base_url_rejects_external_scheme_credentials_and_bad_ports(self):
+        from dotisle import validate_loopback_base_url
+
+        self.assertEqual(validate_loopback_base_url("http://127.0.0.1:18080"), "http://127.0.0.1:18080")
+        self.assertEqual(validate_loopback_base_url("http://127.0.0.1:65535/"), "http://127.0.0.1:65535")
+
+        bad_urls = [
+            "",
+            "https://127.0.0.1:18080",
+            "http://localhost:18080",
+            "http://0.0.0.0:18080",
+            "http://[::1]:18080",
+            "http://[::1:18080",
+            "http://127.0.0.1:1３",
+            "http://evil.example.com:18080",
+            "http://192.168.1.10:18080",
+            "http://user:pass@127.0.0.1:18080",
+            "http://127.0.0.1@evil.example.com:18080",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1",
+            "http://127.0.0.1:18080/api",
+            "file:///etc/passwd",
+        ]
+        for bad in bad_urls:
+            with self.subTest(base_url=bad):
+                with self.assertRaises(DotIsleError):
+                    validate_loopback_base_url(bad)
+                with self.assertRaises(DotIsleError):
+                    DotIsleClient(endpoint={"apiVersion": 1, "baseUrl": bad, "token": "secret"})
+
+    def test_redirects_are_blocked_and_token_is_not_leaked(self):
+        leaked_headers: list[str] = []
+
+        class TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                leaked_headers.append(self.headers.get("Authorization") or "")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"success": true}')
+
+        target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+        target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
+        target_thread.start()
+        target_url = f"http://127.0.0.1:{target_server.server_port}/steal"
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", target_url)
+                self.end_headers()
+
+        redirect_server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        redirect_thread = threading.Thread(target=redirect_server.serve_forever, daemon=True)
+        redirect_thread.start()
+        try:
+            client = DotIsleClient(endpoint={
+                "apiVersion": 1,
+                "baseUrl": f"http://127.0.0.1:{redirect_server.server_port}",
+                "token": "top-secret-bearer-token",
+            })
+            with self.assertRaises(DotIsleError) as caught:
+                client.status()
+            self.assertEqual(caught.exception.status, 302)
+            self.assertIn("重定向", str(caught.exception))
+            self.assertEqual(leaked_headers, [])
+        finally:
+            redirect_server.shutdown()
+            redirect_server.server_close()
+            target_server.shutdown()
+            target_server.server_close()
+
+    def test_discovery_prioritizes_appdata_and_requires_portable_for_cwd(self):
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            appdata_root = root / "appdata"
+            appdata_ep = appdata_root / "DotIsle" / "V3" / "api-endpoint.json"
+            appdata_ep.parent.mkdir(parents=True)
+            appdata_ep.write_text(json.dumps({
+                "apiVersion": 1, "baseUrl": "http://127.0.0.1:41001", "token": "appdata-token",
+            }), encoding="utf-8")
+
+            cwd_root = root / "untrusted_cwd"
+            cwd_ep = cwd_root / "Data" / "api-endpoint.json"
+            cwd_ep.parent.mkdir(parents=True)
+            cwd_ep.write_text(json.dumps({
+                "apiVersion": 1, "baseUrl": "http://127.0.0.1:41002", "token": "cwd-token",
+            }), encoding="utf-8")
+
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(cwd_root)
+                with mock.patch.dict(os.environ, {"APPDATA": str(appdata_root), "DOTISLE_DATA": ""}, clear=False):
+                    # 默认模式优先读取 %APPDATA%\DotIsle\V3\api-endpoint.json
+                    ep = find_endpoint()
+                    self.assertEqual(ep["token"], "appdata-token")
+                    self.assertEqual(ep["baseUrl"], "http://127.0.0.1:41001")
+
+                with mock.patch.dict(os.environ, {"APPDATA": str(root / "missing_appdata"), "DOTISLE_DATA": ""}, clear=False):
+                    # 默认模式下不会回退读取当前工作目录 ./Data/api-endpoint.json
+                    with self.assertRaises(FileNotFoundError):
+                        find_endpoint()
+                    # 仅在显式 portable=True 时回退读取 ./Data/api-endpoint.json
+                    ep_portable = find_endpoint(portable=True)
+                    self.assertEqual(ep_portable["token"], "cwd-token")
+                    self.assertEqual(ep_portable["baseUrl"], "http://127.0.0.1:41002")
+            finally:
+                os.chdir(old_cwd)
 
 
 if __name__ == "__main__":

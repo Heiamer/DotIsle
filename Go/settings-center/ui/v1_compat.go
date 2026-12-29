@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"reflect"
 	"runtime"
 	"sync"
 	"weak"
@@ -14,18 +13,19 @@ import (
 // Keeping them in a side table avoids adding unexported fields that might interfere
 // with struct literals in tests.
 type v1AppSignals struct {
-	rev       *ui.Signal[uint64]
-	pageSig   *ui.Signal[int]
-	springs   map[string]*appSpring
-	scrolls   map[string]*ui.ScrollState
-	boolSigs  map[string]*ui.Signal[bool]
-	strSigs   map[string]*ui.Signal[string]
-	building  bool
-	hasTheme  bool
-	lastTheme ui.Theme
-	ptrX      float32
-	ptrY      float32
-	ptrInside bool
+	rev          *ui.Signal[uint64]
+	pageSig      *ui.Signal[int]
+	springs      map[string]*appSpring
+	scrolls      map[string]*ui.ScrollState
+	scrollsReady bool
+	boolSigs     map[string]*ui.Signal[bool]
+	strSigs      map[string]*ui.Signal[string]
+	building     bool
+	hasTheme     bool
+	lastTheme    ui.Theme
+	ptrX         float32
+	ptrY         float32
+	ptrInside    bool
 }
 
 // namedBoolSignal 返回按 App 实例持久化的 bool 信号，供 CrychicUI choice.Toggle / button.ThemeToggle 等组件使用。
@@ -110,14 +110,35 @@ var (
 	currentBuildApp *App
 )
 
+// InitScrollStates 显式构造 App 内全部 ScrollState，替代对第三方私有字段的反射探测。
+func (a *App) InitScrollStates() {
+	if a == nil {
+		return
+	}
+	for i := range a.Scroll {
+		a.Scroll[i] = *ui.NewScrollState()
+	}
+	a.settingsPanel.navScroll = *ui.NewScrollState()
+	a.settingsPanel.scroll = *ui.NewScrollState()
+	if a.updateNotes != nil && a.updateNotes.scroll == nil {
+		a.updateNotes.scroll = ui.NewScrollState()
+	}
+	a.signals().scrollsReady = true
+}
+
+func (a *App) ensureScrollsInit() {
+	if a == nil {
+		return
+	}
+	st := a.signals()
+	if !st.scrollsReady {
+		a.InitScrollStates()
+	}
+}
+
 func ensureScroll(st *ui.ScrollState) *ui.ScrollState {
 	if st == nil {
 		return ui.NewScrollState()
-	}
-	// Field 0 of ui.ScrollState is the internal signal pointer (`place`).
-	// Checking it directly detects zero-value structs even after a value reset.
-	if reflect.ValueOf(st).Elem().Field(0).IsNil() {
-		*st = *ui.NewScrollState()
 	}
 	return st
 }

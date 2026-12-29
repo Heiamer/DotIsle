@@ -152,6 +152,10 @@ func (a *App) dialogViews(w, h float32) {
 		a.sponsorDialogView(w, h)
 		return
 	}
+	if a.showOfflineRecovery {
+		a.offlineRecoveryDialogView(w, h)
+		return
+	}
 	if a.updateNotes != nil {
 		a.updateNotesView(w, h)
 		return

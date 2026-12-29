@@ -170,6 +170,7 @@ func (a *App) hasActiveModalDialog() bool {
 	}
 	return a.layoutEdit60 ||
 		a.showSponsorDialog ||
+		a.showOfflineRecovery ||
 		a.showQuickReminder ||
 		a.showRuleDialog ||
 		a.todoDialog ||

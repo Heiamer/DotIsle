@@ -114,16 +114,27 @@ class SettingsAndIpcContractTests(unittest.TestCase):
 
     def test_numeric_bounds_and_motion_gap_aligned(self) -> None:
         pages_island = (GO_UI_DIR / "pages_island.go").read_text(encoding="utf-8")
+        settings_sync = (REPO_ROOT / "Go" / "settings-center" / "prefs" / "settings_sync.go").read_text(encoding="utf-8")
         model_cpp = CPP_MODEL_CPP.read_text(encoding="utf-8")
 
-        # CapsuleCornerRadius: 21, [8, 32]
-        self.assertIn('"CapsuleCornerRadius", 21, 8, 32', pages_island)
+        # CapsuleCornerRadius: 21, [8, 32]（Go UI 通过 prefs.CanonicalNumericBounds 单一真相源绑定）
+        self.assertRegex(
+            settings_sync,
+            r'"CapsuleCornerRadius"\s*:\s*\{Min:\s*8,\s*Max:\s*32,\s*Fallback:\s*21\}',
+        )
+        self.assertIn('capRadius := prefs.CanonicalNumericBounds["CapsuleCornerRadius"]', pages_island)
+        self.assertIn('"CapsuleCornerRadius", capRadius.Fallback, capRadius.Min, capRadius.Max', pages_island)
         self.assertIn('L"CapsuleCornerRadius"', model_cpp)
         self.assertIn("data.GetNumber()>=8 && data.GetNumber()<=32", model_cpp)
 
-        # MotionGap: accepted in C++ configure() and present in Go UI
+        # MotionGap: accepted in C++ configure() and bound to prefs.CanonicalMotionBounds in Go UI
+        self.assertRegex(
+            settings_sync,
+            r'"Gap"\s*:\s*\{Min:\s*0,\s*Max:\s*24,\s*Fallback:\s*8\}',
+        )
+        self.assertIn('motionGap := prefs.CanonicalMotionBounds["Gap"]', pages_island)
+        self.assertIn('"MotionGap", motionGap.Fallback, motionGap.Min, motionGap.Max', pages_island)
         self.assertIn('{L"MotionGap",0,24}', model_cpp)
-        self.assertIn('"MotionGap", 8, 0, 24', pages_island)
 
         # SpringMass: fractional step commit helper used in islandRange
         self.assertIn("islandRangeCommitValue(min, max, f)", pages_island)

@@ -112,7 +112,7 @@ func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
 		}
 	})
 
-	t.Run("pressing Enter on search 布局编辑器 routes to PageIsland60 motion stage", func(t *testing.T) {
+	t.Run("pressing Enter on search 播放进度样式 routes to PageIsland60 motion stage", func(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
 		a.State["pendingPage"] = ""
@@ -129,11 +129,11 @@ func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
 		if err := tt.Click("搜索设置"); err != nil {
 			t.Fatal(err)
 		}
-		tt.Type("布局编辑器")
+		tt.Type("播放进度样式")
 		tt.Key(0, ui.KeyEnter)
 		tt.Frame()
 		if a.Page != PageIsland60 || a.islandBaseTab != islandMotionStage60 {
-			t.Fatalf("pressing Enter on search 布局编辑器 under Shell60: got (page=%d, baseTab=%d), want (PageIsland60=%d, motion stage)",
+			t.Fatalf("pressing Enter on search 播放进度样式 under Shell60: got (page=%d, baseTab=%d), want (PageIsland60=%d, motion stage)",
 				a.Page, a.islandBaseTab, PageIsland60)
 		}
 	})

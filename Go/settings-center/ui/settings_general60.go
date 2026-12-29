@@ -14,6 +14,7 @@ const (
 	generalDaily60 generalTarget60 = iota + 1
 	generalIsland60
 	generalBackup60
+	generalHotkeys60
 )
 
 func (a *App) revealGeneralSearch60(query string) {
@@ -23,6 +24,8 @@ func (a *App) revealGeneralSearch60(query string) {
 		a.settingsPanel.generalTarget = generalDaily60
 	case containsFold("紧凑尺寸 恢复尺寸 字体加载 选择字体", query):
 		a.settingsPanel.generalTarget = generalIsland60
+	case containsFold("全局快捷键 快捷键 热键 剪贴板 暂存架 专注计时 快速入会 AI 会话", query):
+		a.settingsPanel.generalTarget = generalHotkeys60
 	default:
 		a.settingsPanel.generalTarget = 0
 		ensureScroll(&a.Scroll[PageSettings]).ScrollTo(0, 0)
@@ -133,16 +136,27 @@ func (a *App) generalWindow60(p *Palette, x, y, w float32, setTheme func(string)
 		on := a.leafBool(row.key, row.def)
 		y = generalToggle60(&t, x, y, w, row.title, row.detail, row.key, on, true, func() { a.pushNative(row.key, !on) })
 	}
-	y = generalChoice60(&t, x, y, w, "控制中心打开页面", [][2]string{{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"}, {"待办", "todos"}, {"设置", "settings"}}, a.leafString("ControlCenterStartPage", "overview"), true, func(value string) { a.pushNative("ControlCenterStartPage", value) })
+	startPage := a.leafString("ControlCenterStartPage", "overview")
+	if startPage == "todos" || startPage == "focus" {
+		startPage = "timers"
+	}
+	y = generalChoice60(&t, x, y, w, "控制中心打开页面", [][2]string{{"概览", "overview"}, {"灵动岛", "island"}, {"专注与待办", "timers"}, {"桌面组件", "widgets"}, {"通用设置", "settings"}}, startPage, true, func(value string) { a.pushNative("ControlCenterStartPage", value) })
 	y = generalChoice60(&t, x, y, w, "界面主题", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}}, a.leafString("SettingsTheme", "System"), false, setTheme) + gap + 6
 	y = SectionHeader60(&t, "快速提醒", "", x, y, w)
 	card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
-	y = generalAction60(&t, x, y, w, "一句话提醒", "输入提醒内容和时间。", "一句话创建提醒", ButtonKindSecondary, true, a.openQuickReminder) + gap
+	canQuick := a.Connected || a.onCommand != nil
+	quickDetail := "输入提醒内容和时间。"
+	if !canQuick {
+		quickDetail = "连接灵动岛后可解析并创建一句话提醒。"
+	}
+	y = generalAction60(&t, x, y, w, "一句话提醒", quickDetail, "一句话创建提醒", ButtonKindSecondary, canQuick, a.openQuickReminder) + gap
 	hotkey := a.leafString("QuickReminderHotkey", "")
 	if hotkey == "" {
 		hotkey = "尚未设置"
 	}
 	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey", "全局快捷键", hotkey, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
+	a.revealGeneral60(generalHotkeys60, y+6)
+	y = a.islandHotkeysSection60(&t, x, y+6, w)
 	y = SectionHeader60(&t, "高级设置", "", x, y+6, w)
 	a.revealGeneral60(generalDaily60, y)
 	y = a.generalDisclosure60(&t, x, y, w, "天气与日常", "所在城市、降水提醒与用机时长", &a.general60.dailyOpen, generalDaily60)

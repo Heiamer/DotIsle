@@ -18,6 +18,26 @@ func generalClick60(t *testing.T, tt *ui.Tester, name string) {
 	tt.Frame()
 }
 
+func generalClickContent60(t *testing.T, tt *ui.Tester, minX float32, name string) {
+	t.Helper()
+	var n ui.AccessInfo
+	ok := false
+	for _, cand := range tt.AccessAll() {
+		if cand.Role == ui.RoleButton && cand.Name == name && cand.Bounds.X >= minX {
+			n = cand
+			ok = true
+			break
+		}
+	}
+	b := n.Bounds
+	if !ok || n.Disabled || b.W <= 0 || b.H <= 0 || b.Y < 0 || b.Y+b.H > WindowH60-14 {
+		t.Fatalf("missing visible content action %q (minX=%v): %+v", name, minX, b)
+	}
+	tt.ClickAt(b.Center())
+	tt.Frame()
+	tt.Frame()
+}
+
 func TestSettingsGeneral60Search(t *testing.T) {
 	for _, tc := range []struct{ query, result, action string }{
 		{"所在城市", "启动与窗口", "设置城市"},
@@ -204,7 +224,7 @@ func TestSettingsGeneral60Save(t *testing.T) {
 	check := func(label, k string, want any) {
 		t.Helper()
 		before := calls
-		generalClick60(t, tt, label)
+		generalClickContent60(t, tt, a.desktopSideWidth20(), label)
 		if calls != before+1 || key != k || value != want {
 			t.Fatalf("%s dispatched %d %s=%v", label, calls-before, key, value)
 		}
@@ -212,7 +232,7 @@ func TestSettingsGeneral60Save(t *testing.T) {
 	check("AutoStart", "AutoStart", true)
 	check("StartupSignatureEnabled", "StartupSignatureEnabled", false)
 	check("StartupGreetingEnabled", "StartupGreetingEnabled", false)
-	check("计时", "ControlCenterStartPage", "timers")
+	check("专注与待办", "ControlCenterStartPage", "timers")
 	check("深色", "SettingsTheme", "Dark")
 	if !a.Prefs.Dark {
 		t.Fatal("theme preference not saved")

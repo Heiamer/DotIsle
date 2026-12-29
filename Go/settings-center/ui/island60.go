@@ -163,8 +163,8 @@ func (a *App) ensureIslandDraft60() {
 	d := islandDraft60{
 		loaded:         true,
 		sizeMode:       "classic",
-		topGap:         12,
-		cornerRadius:   38,
+		topGap:         prefs.CanonicalNumericBounds["IslandTopGap"].Fallback,
+		cornerRadius:   prefs.CanonicalMotionBounds["Radius"].Fallback,
 		dualSatellite:  true,
 		hideFullscreen: true,
 		modules:        map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false},

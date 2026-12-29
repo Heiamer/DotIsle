@@ -1713,6 +1713,30 @@ void Model::recordRuntimeError(diagnostics::ErrorCategory category, std::string_
     }
 }
 
+// 成功返回空指针。错误消息由静态字符串提供，保证 IPC 捕获异常时仍然有效。
+const wchar_t* Model::openValidatedMeetingUrl(const std::string& urlUtf8, View sourceTag) {
+    if (urlUtf8.empty() || !calendar::validateCalendarUrl(urlUtf8)) {
+        recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
+                           L"会议链接无效或不安全（仅允许公网 https:// 地址）", sourceTag);
+        return L"会议链接无效或不安全（仅允许公网 https:// 地址）";
+    }
+    launch_security::LaunchTargetPolicy meetingPolicy{};
+    meetingPolicy.allowHttps = true;
+    meetingPolicy.allowMailto = false;
+    meetingPolicy.allowLocalPath = false;
+    const auto meetingCheck = launch_security::ValidateLaunchTarget(std::string_view(urlUtf8), meetingPolicy);
+    if (!meetingCheck.ok) {
+        recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
+                           meetingCheck.errorWide, sourceTag);
+        return L"会议链接未通过安全策略校验";
+    }
+    const auto urlW = utf8ToWideModel(urlUtf8);
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+        return L"无法打开会议链接";
+    }
+    return nullptr;
+}
+
 Array Model::recentErrorsJson() const {
     Array arr;
     const auto snap = errorRing.snapshot();
@@ -1992,9 +2016,18 @@ bool Model::configure(View command,const Object& value) {
         auto key = field(value,L"key");
         auto data = value.Lookup(L"value");
         if (key==L"ProgressBarThumbSelection") {
+            require(data && data.ValueType()==JsonValueType::String, L"滑块样式参数类型错误");
             const auto shape = data.GetString();
             const bool thumbEnabled = shape!=L"None";
-            auto layout = next.GetNamedObject(L"MusicCustomLayout");
+            Object layout;
+            if (auto existing = next.TryLookup(L"MusicCustomLayout"); existing && existing.ValueType()==JsonValueType::Object) {
+                layout = existing.GetObject();
+            } else if (auto fallback = base.TryLookup(L"MusicCustomLayout"); fallback && fallback.ValueType()==JsonValueType::Object) {
+                layout = Object::Parse(fallback.Stringify());
+                next.SetNamedValue(L"MusicCustomLayout", layout);
+            } else {
+                next.SetNamedValue(L"MusicCustomLayout", layout);
+            }
             if (thumbEnabled) {
                 validateProgress(L"ProgressBarThumb",shape);
                 next.SetNamedValue(L"ProgressBarThumb",data);
@@ -2225,6 +2258,57 @@ bool Model::configure(View command,const Object& value) {
             require(data.ValueType()==JsonValueType::Boolean, L"动画锁定参数必须为布尔值");
             next.GetNamedObject(L"Motion").SetNamedValue(L"Lock", data);
             if (next.HasKey(L"MotionLock")) next.Remove(L"MotionLock");
+        } else if (key==L"Motion") {
+            require(data.ValueType()==JsonValueType::Object, L"动画配置必须为对象");
+            auto patch = data.GetObject();
+            Object options;
+            if (auto existing = next.TryLookup(L"Motion"); existing && existing.ValueType()==JsonValueType::Object) {
+                options = existing.GetObject();
+            } else {
+                options = Object::Parse(base.Lookup(L"Motion").Stringify());
+                next.SetNamedValue(L"Motion", options);
+            }
+            const struct { View name; settings_merge::NumericRange range; } motionRanges[]{
+                {L"Radius", settings_merge::bounds::kMotionRadius},
+                {L"Duration", settings_merge::bounds::kMotionDuration},
+                {L"CollapseDuration", settings_merge::bounds::kMotionCollapseDuration},
+                {L"Gap", settings_merge::bounds::kMotionGap},
+            };
+            for (const auto& item : motionRanges) {
+                if (auto v = patch.TryLookup(item.name); v) {
+                    require(v.ValueType()==JsonValueType::Number && settings_merge::bounds::inRange(v.GetNumber(), item.range), L"动画参数无效");
+                    options.SetNamedValue(item.name, v);
+                }
+            }
+            if (auto v = patch.TryLookup(L"Lock"); v) {
+                require(v.ValueType()==JsonValueType::Boolean, L"动画锁定参数必须为布尔值");
+                options.SetNamedValue(L"Lock", v);
+            }
+            if (auto v = patch.TryLookup(L"Curve"); v) {
+                curveOf(v);
+                options.SetNamedValue(L"Curve", v);
+            }
+            if (auto sp = patch.TryLookup(L"Spring"); sp) {
+                require(sp.ValueType()==JsonValueType::Object, L"弹簧参数必须为对象");
+                auto spPatch = sp.GetObject();
+                Object spring;
+                if (auto existingSp = options.TryLookup(L"Spring"); existingSp && existingSp.ValueType()==JsonValueType::Object) {
+                    spring = existingSp.GetObject();
+                } else {
+                    options.SetNamedValue(L"Spring", spring);
+                }
+                const struct { View name; settings_merge::NumericRange range; } springRanges[]{
+                    {L"Stiffness", settings_merge::bounds::kSpringStiffness},
+                    {L"Damping", settings_merge::bounds::kSpringDamping},
+                    {L"Mass", settings_merge::bounds::kSpringMass},
+                };
+                for (const auto& item : springRanges) {
+                    if (auto sv = spPatch.TryLookup(item.name); sv) {
+                        require(sv.ValueType()==JsonValueType::Number && settings_merge::bounds::inRange(sv.GetNumber(), item.range), L"弹簧参数无效");
+                        spring.SetNamedValue(item.name, sv);
+                    }
+                }
+            }
         } else if (motion) {
             const struct { View name; double low,high; } ranges[]{
                 {L"MotionRadius",8,48},{L"MotionDuration",250,1200},{L"MotionCollapseDuration",150,700},
@@ -2289,7 +2373,15 @@ bool Model::configure(View command,const Object& value) {
         if (key==L"Animation" && value.GetNamedBoolean(L"syncReducedMotion", false)) {
             next.SetNamedValue(L"ReduceMotionEnabled", flag(!data.GetBoolean()));
         }
-        auto layout = next.GetNamedObject(L"MusicCustomLayout");
+        Object layout;
+        if (auto existingLayout = next.TryLookup(L"MusicCustomLayout"); existingLayout && existingLayout.ValueType()==JsonValueType::Object) {
+            layout = existingLayout.GetObject();
+        } else if (auto fallbackLayout = base.TryLookup(L"MusicCustomLayout"); fallbackLayout && fallbackLayout.ValueType()==JsonValueType::Object) {
+            layout = Object::Parse(fallbackLayout.Stringify());
+            next.SetNamedValue(L"MusicCustomLayout", layout);
+        } else {
+            next.SetNamedValue(L"MusicCustomLayout", layout);
+        }
         constexpr std::pair<View,View> styles[]{{L"TransportTheme",L"transportTheme"},{L"ProgressBarStyle",L"barStyle"},{L"ProgressBarThumb",L"thumbStyle"},
             {L"ProgressBarThumbEnabled",L"thumbEnabled"},{L"ProgressBarThumbSpin",L"thumbSpin"}};
         for (auto [setting,member] : styles) {
@@ -4176,36 +4268,23 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     if (command==L"soundPreview" || command==L"deviceSoundPreview") {
         require(allowAlerts(),L"灵动岛已暂停提示");
-        auto category = command==L"deviceSoundPreview" ? L"Device" : value.GetNamedBoolean(L"todo",false) ? L"Todo" : L"Notification";
+        Text category = command==L"deviceSoundPreview" ? Text(L"Device") : (value.GetNamedBoolean(L"todo",false) ? Text(L"Todo") : Text(L"Notification"));
+        if (auto requestedCat = field(value, L"category"); !requestedCat.empty()) {
+            if (requestedCat==L"Notification" || requestedCat==L"Todo" || requestedCat==L"Device" || requestedCat==L"Timer") {
+                category = requestedCat;
+            }
+        }
         sounds.play(config,category,testPipe(),value);
         if (testPipe()) response.SetNamedValue(L"mutedForTest",flag(true));
         return;
     }
-    if (command==L"islandPreview" || command==L"playbackProgressPreview" || command==L"musicLayoutPreview") {
+    if (command==L"islandPreview" || command==L"playbackProgressPreview") {
         bool bar = command==L"playbackProgressPreview";
-        bool layout = command==L"musicLayoutPreview";
         const bool stage = command == L"islandPreview" && value.GetNamedBoolean(L"motionStage", false);
-        require((layout || bar || stage || server.visible) &&
+        require((bar || stage || server.visible) &&
             fullscreen::allowLiveUpdates({enabled, server.manual.load(), server.locked.load(), server.fullscreenSuppressed.load()}),
             L"当前没有可预览的内容");
         auto request = std::make_shared<Settings::Preview>();
-        if (layout) {
-            validateLayout(value);
-            auto sample = std::make_shared<Activity>(*server.activity.load());
-            sample->card = Card::music;
-            auto geometry = layoutGeometry(value,sample->fontSize);
-            // 编辑器的选框和预览位图须使用同一份 404 × 168 自定义画布。
-            sample->panel = geometry;
-            if (value.GetNamedBoolean(L"enabled")) {
-                sample->transport = transportTheme(field(value,L"transportTheme"));
-                sample->style = {field(value,L"barStyle"),field(value,L"thumbStyle"),value.GetNamedBoolean(L"thumbEnabled"),
-                    value.GetNamedBoolean(L"thumbSpin"),sample->style.glow};
-            }
-            request->layout = sample;
-            auto live = server.live.load();
-            response.SetNamedValue(L"elements",layoutElements(geometry));
-            response.SetNamedValue(L"hasTrack",flag(!live || !live->key.empty()));
-        }
         if (bar) {
             auto& options = request->progress.emplace();
             options.width = std::clamp(integer(value,L"width",360,0,UINT_MAX),80u,1200u);
@@ -4218,8 +4297,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (options.style.enabled) validateProgress(L"ProgressBarThumb",options.style.thumb);
         }
         request->mini = value.GetNamedBoolean(L"mini",server.activity.load()->mini);
-        request->gap = layout ? 0.f : static_cast<float>(settings_merge::bounds::clampRange(value.GetNamedNumber(L"gap",0), settings_merge::bounds::kIslandTopGap));
-        request->mode = layout ? 2 : integer(value,L"mode",0,0,2);
+        request->gap = static_cast<float>(settings_merge::bounds::clampRange(value.GetNamedNumber(L"gap",0), settings_merge::bounds::kIslandTopGap));
+        request->mode = integer(value,L"mode",0,0,2);
         auto radius = value.GetNamedNumber(L"radius",server.activity.load()->radius);
         if (request->mode==2) request->radius = static_cast<float>(std::clamp(radius,8.,48.));
         if (stage) {
@@ -4259,9 +4338,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"png",str(png));
             return;
         }
-        response.SetNamedValue(L"width",num(bar ? request->progress->width : layout ? 404 : previewWidth));
-        response.SetNamedValue(L"height",num(bar ? 28 : layout ? 168 : canvasHeight));
-        response.SetNamedValue(L"padding",num(layout ? layoutPadding : 0));
+        response.SetNamedValue(L"width",num(bar ? request->progress->width : previewWidth));
+        response.SetNamedValue(L"height",num(bar ? 28 : canvasHeight));
+        response.SetNamedValue(L"padding",num(0));
         response.SetNamedValue(L"png",str(png));
         return;
     }
@@ -4406,19 +4485,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
             if (activeCal) urlUtf8 = activeCal->meetingUrl;
         }
-        require(!urlUtf8.empty() && calendar::validateCalendarUrl(urlUtf8), L"会议链接无效或不安全（仅允许公网 https:// 地址）");
-        launch_security::LaunchTargetPolicy meetingPolicy{};
-        meetingPolicy.allowHttps = true;
-        meetingPolicy.allowMailto = false;
-        meetingPolicy.allowLocalPath = false;
-        const auto meetingCheck = launch_security::ValidateLaunchTarget(std::string_view(urlUtf8), meetingPolicy);
-        if (!meetingCheck.ok) {
-            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
-                               meetingCheck.errorWide, L"calendarOpenMeeting");
-            throw L"会议链接未通过安全策略校验";
+        if (const auto* errorMessage = openValidatedMeetingUrl(urlUtf8, L"calendarOpenMeeting")) {
+            throw errorMessage;
         }
-        auto urlW = utf8ToWideModel(urlUtf8);
-        require(reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32, L"无法打开会议链接");
         response.SetNamedValue(L"message", str(L"已打开会议链接"));
     }
     else if (command==L"pageSeen") {
@@ -5634,6 +5703,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
         }
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
+    } else if (command==L"identifyMonitors") {
+        if (!testPipe()) {
+            require(window && PostMessageW(window, Settings::identifyMonitors, 0, 0), L"无法发送屏幕识别请求");
+        }
+        response.SetNamedValue(L"identified", flag(true));
+        response.SetNamedValue(L"durationMs", num(2000.0));
+        response.SetNamedValue(L"message", str(L"已发送屏幕识别请求，编号将显示 2 秒"));
     } else if (command==L"hotkeyStatus") {
         hotkey_engine::HotkeyConfigMap curCfg;
         hotkey_engine::HotkeyRegistrationReport curRep;
@@ -6203,9 +6279,8 @@ void Model::input() {
                 } else if (event.id == L"joinActiveMeeting") {
                     auto calCfg = calendarConfigFromJson(config);
                     auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
-                    if (activeCal && !activeCal->meetingUrl.empty() && calendar::validateCalendarUrl(activeCal->meetingUrl)) {
-                        auto urlW = utf8ToWideModel(activeCal->meetingUrl);
-                        ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    if (activeCal && !activeCal->meetingUrl.empty()) {
+                        openValidatedMeetingUrl(activeCal->meetingUrl, L"hotkey:joinActiveMeeting");
                     }
                 }
             }
@@ -6281,6 +6356,13 @@ void Model::input() {
                             }
                             else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
                             else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
+                            else if (actionKey.starts_with(L"select:")) {
+                                const auto selKey = actionKey.substr(7);
+                                if (selKey == L"0") clipboardHistory.selectCardIndex(0);
+                                else if (selKey == L"1") clipboardHistory.selectCardIndex(1);
+                                else if (selKey == L"2") clipboardHistory.selectCardIndex(2);
+                                else clipboardHistory.selectCardEntry(selKey);
+                            }
                         } else if (cardKey == L"inbox:main") {
                             if (actionKey == L"clear") {
                                 const auto sysIds = notificationInbox.collectSystemNotificationIds();

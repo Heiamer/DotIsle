@@ -40,6 +40,7 @@ public:
     static constexpr unsigned kMinItemBytes = 1024;
     static constexpr unsigned kMaxItemBytes = 262144;
     static constexpr unsigned kDefaultMaxItemBytes = 65536;
+    static constexpr size_t kCardVisibleEntries = 3;
 
     static unsigned clampMaxItems(double raw);
     static unsigned clampMaxItemBytes(double raw);
@@ -103,6 +104,9 @@ public:
 
     Array listJson() const;
     Object snapshot() const;
+    size_t selectedCardIndex() const;
+    bool selectCardIndex(size_t index);
+    bool selectCardEntry(View id);
     bool presentCard(Activity& card, bool enabled) const;
 
     const std::vector<ClipboardEntry>& items() const { return entries; }
@@ -121,6 +125,7 @@ private:
     unsigned privacySkipped = 0;
     Text lastSelfWrittenFingerprint;
     ULONGLONG lastSelfWrittenAt = 0;
+    Text selectedCardEntryId;
     std::vector<ClipboardEntry> entries;
 
     void enforceLimit();
