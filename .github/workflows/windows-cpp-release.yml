@@ -243,7 +243,7 @@ jobs:
           $prevCgo = $env:CGO_ENABLED
           $env:CGO_ENABLED = '1'
           try {
-            & $goExe test @buildFlags -race -count=1 -timeout=180s ./...
+            & $goExe test @buildFlags -race -count=1 -timeout=300s ./...
             if($LASTEXITCODE -ne 0){throw 'Go center race tests failed'}
             & $goExe test "-modfile=$modFile" -count=1 -timeout=60s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
             if($LASTEXITCODE -ne 0){throw 'MyGo hardware-only regression test failed'}

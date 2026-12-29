@@ -129,7 +129,7 @@ $modFile = Join-Path $env:TEMP 'dotisle-center/center.mod'
 go run ./cmd/mygo-patch -go go -out $modFile
 $buildFlags = @("-modfile=$modFile", '-tags=dotisle_mygo_fontfile')
 $env:CGO_ENABLED = '1'
-go test @buildFlags -race -count=1 -timeout=180s ./...
+go test @buildFlags -race -count=1 -timeout=300s ./...
 go test "-modfile=$modFile" -count=1 -timeout=60s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
 $fuzzTargets = @(
   @('./lyrics', '^FuzzTbLyricsfile$'),

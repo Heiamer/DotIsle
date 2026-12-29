@@ -254,7 +254,48 @@ def check_source_gate(repo: Path, version: str) -> dict[str, Any]:
     return res
 
 
-def check_runtime_gate(runtime: Path) -> dict[str, Any]:
+def _probe_desktop_dll_in_subprocess(runtime: Path) -> tuple[bool, list[str], int]:
+    """在隔离短生命周期子进程中加载 dotisle_desktop.dll 校验 ABI 导出，避免父进程锁住临时目录导致清理失败。"""
+    probe_code = (
+        "import ctypes, json, os, sys\n"
+        "rt, dll, syms = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])\n"
+        "hdir = os.add_dll_directory(rt)\n"
+        "try:\n"
+        "    lib = ctypes.WinDLL(dll)\n"
+        "    missing = [s for s in syms if not hasattr(lib, s)]\n"
+        "    print(json.dumps({'ok': not missing, 'missing': missing}))\n"
+        "finally:\n"
+        "    hdir.close()\n"
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            probe_code,
+            str(runtime),
+            str(runtime / "dotisle_desktop.dll"),
+            json.dumps(list(REQUIRED_DESKTOP_EXPORTS)),
+        ],
+        cwd=runtime,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip() or f"exit={proc.returncode}"
+        return False, [f"加载 dotisle_desktop.dll 失败: {detail}"], 0
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError) as exc:
+        return False, [f"解析 dotisle_desktop.dll 探测结果失败: {exc}"], 0
+    missing = data.get("missing") or []
+    if missing:
+        return False, [f"dotisle_desktop.dll 缺少导出符号: {', '.join(missing)}"], len(REQUIRED_DESKTOP_EXPORTS)
+    return True, [], len(REQUIRED_DESKTOP_EXPORTS)
+
+
+def check_runtime_gate(runtime: Path, *, isolate_dll_probe: bool = False) -> dict[str, Any]:
     res = verify_runtime_layout(runtime, VERIFICATION_CONTRACT)
     if not runtime.is_dir():
         return res
@@ -278,17 +319,39 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
     # 校验 dotisle_desktop.dll 导出全部 7 个 ABI 符号
     desktop_dll = runtime / "dotisle_desktop.dll"
     if desktop_dll.is_file() and _is_windows():
-        try:
-            os.add_dll_directory(str(runtime))
-            lib = ctypes.WinDLL(str(desktop_dll))
-            missing_syms = [sym for sym in REQUIRED_DESKTOP_EXPORTS if not hasattr(lib, sym)]
-            res["desktop_exports_checked"] = len(REQUIRED_DESKTOP_EXPORTS)
-            if missing_syms:
+        if isolate_dll_probe:
+            ok_dll, dll_errs, checked = _probe_desktop_dll_in_subprocess(runtime)
+            if checked:
+                res["desktop_exports_checked"] = checked
+            if not ok_dll:
                 res["ok"] = False
-                res["errors"].append(f"dotisle_desktop.dll 缺少导出符号: {', '.join(missing_syms)}")
-        except OSError as exc:
-            res["ok"] = False
-            res["errors"].append(f"加载 dotisle_desktop.dll 失败: {exc}")
+                res["errors"].extend(dll_errs)
+        else:
+            dll_dir = None
+            lib = None
+            try:
+                dll_dir = os.add_dll_directory(str(runtime))
+                lib = ctypes.WinDLL(str(desktop_dll))
+                missing_syms = [sym for sym in REQUIRED_DESKTOP_EXPORTS if not hasattr(lib, sym)]
+                res["desktop_exports_checked"] = len(REQUIRED_DESKTOP_EXPORTS)
+                if missing_syms:
+                    res["ok"] = False
+                    res["errors"].append(f"dotisle_desktop.dll 缺少导出符号: {', '.join(missing_syms)}")
+            except OSError as exc:
+                res["ok"] = False
+                res["errors"].append(f"加载 dotisle_desktop.dll 失败: {exc}")
+            finally:
+                handle = getattr(lib, "_handle", None)
+                if isinstance(handle, int) and handle:
+                    try:
+                        k32 = ctypes.windll.kernel32
+                        k32.FreeLibrary.argtypes = [ctypes.c_void_p]
+                        k32.FreeLibrary.restype = ctypes.c_int
+                        k32.FreeLibrary(ctypes.c_void_p(handle))
+                    except (AttributeError, OSError):
+                        pass
+                if dll_dir is not None:
+                    dll_dir.close()
 
     return res
 
@@ -673,7 +736,7 @@ def check_assets_gate(
                         res["errors"].extend(errs_7z)
                     elif live_probes and os.name == "nt":
                         rt_7z = extract_root / f"DotIsle-{version}"
-                        rt_probe = check_runtime_gate(rt_7z)
+                        rt_probe = check_runtime_gate(rt_7z, isolate_dll_probe=True)
                         res["archives"][portable_7z_name]["runtime_probe_ok"] = rt_probe["ok"]
                         if not rt_probe["ok"]:
                             res["ok"] = False
