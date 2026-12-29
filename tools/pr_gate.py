@@ -48,6 +48,7 @@ PROTECTED_GOVERNANCE_EXACT_FILES = {
     ".pre-commit-config.yaml",
     "ruff.toml",
     "tools/pr_gate.py",
+    "tools/local_check.py",
     "tools/check_release_workflows.py",
     "tools/verification_contract.py",
     "tools/verification_contract.json",
@@ -454,19 +455,22 @@ def _find_silent_except_handlers_from_added_lines(
     return hits
 
 
+VERIFICATION_SCRIPT_EXTENSIONS = frozenset({".py", ".ps1", ".cmd", ".bat", ".sh"})
+
+
 def is_e2e_or_verification_script(file_path: str) -> bool:
     norm = normalize_path(file_path)
     if norm in GATE_RULE_SELF_FILES:
         return False
     p = Path(norm)
-    if p.suffix.lower() != ".py":
+    if p.suffix.lower() not in VERIFICATION_SCRIPT_EXTENSIONS:
         return False
     name = p.name.lower()
-    if norm.startswith("tests/"):
-        return (not name.startswith("test_")) or ("e2e" in name)
+    if norm.startswith(("tests/", "sdk/python/tests/", "e2e/")):
+        return True
     if norm.startswith("build/"):
         return name.startswith(("e2e_", "verify_"))
-    return norm.startswith("e2e/")
+    return False
 
 
 def _is_likely_root_filename(token: str) -> bool:
@@ -676,7 +680,7 @@ def check_fake_degradation(
                     if pattern.search(text):
                         errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
 
-        if is_e2e_file and lines:
+        if is_e2e_file and suffix == ".py" and lines:
             added_line_nos = {line_no for line_no, _ in lines}
             silent_hits: list[tuple[int, str]] | None = None
             if repo_root is not None:

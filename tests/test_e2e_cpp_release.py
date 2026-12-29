@@ -106,10 +106,24 @@ def create_complete_release_assets(
                 if p.is_file():
                     zf.write(p, f"LyricIsland-{version}/{p.relative_to(stage_root).as_posix()}")
 
-    # 7z 主便携包（合法 7z 魔数头 + 非空载荷）
-    (assets_dir / f"DotIsle-{version}-Portable.7z").write_bytes(
-        e2e_cpp_release.SEVENZIP_MAGIC + b"\x00\x04dummy-7z-payload"
-    )
+        # 7z 主便携包：使用真实 7z 命令打包完整运行时目录（供真实 7z x 解包验收）
+        sevenzip = e2e_cpp_release._find_sevenzip_exe()
+        if not sevenzip:
+            raise RuntimeError("测试环境缺少 7z 可执行文件，无法生成测试用 Portable.7z")
+        portable_7z = assets_dir / f"DotIsle-{version}-Portable.7z"
+        dot_stage_root = Path(stage_tmp) / f"DotIsle-{version}"
+        import shutil as _shutil
+
+        _shutil.copytree(stage_root, dot_stage_root)
+        proc = subprocess.run(
+            [sevenzip, "a", "-t7z", "-mx=1", str(portable_7z), f"DotIsle-{version}"],
+            cwd=stage_tmp,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not portable_7z.is_file():
+            raise RuntimeError(f"7z 打包测试归档失败: {proc.stdout}\n{proc.stderr}")
 
     # 源码 ZIP 归档
     source_zip = assets_dir / f"DotIsle-{version}-Source.zip"
@@ -347,6 +361,234 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
             self.assertFalse(res["ok"])
             self.assertTrue(any("RuntimeFiles.json" in e and "哈希" in e for e in res["errors"]), msg=str(res["errors"]))
+
+    def test_7z_missing_tool_and_corrupted_contents_fail_closed(self) -> None:
+        # 1. 缺少 7z 可执行文件时必须 fail-closed
+        with tempfile.TemporaryDirectory(prefix="e2e-no-7z-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            with patch.object(e2e_cpp_release, "_find_sevenzip_exe", return_value=None):
+                res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("7z" in e for e in res["errors"]), msg=str(res["errors"]))
+
+        # 2. 合法 7z 魔数头但载荷损坏无法解包时必须 fail-closed
+        with tempfile.TemporaryDirectory(prefix="e2e-fake-7z-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            (assets_dir / f"DotIsle-{self.VERSION}-Portable.7z").write_bytes(
+                e2e_cpp_release.SEVENZIP_MAGIC + b"\x00\x04corrupted-payload"
+            )
+            write_sha256_manifests(assets_dir, self.VERSION)
+            res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("7z x 解包失败" in e for e in res["errors"]), msg=str(res["errors"]))
+
+    def test_verify_installer_states_passes_clean_upgrade_corrupted_and_detects_regressions(self) -> None:
+        version = self.VERSION
+
+        def make_fake_runner(*, overwrite_settings: bool = False, keep_legacy: bool = False,
+                             default_uninstall_purges: bool = False, purgedata_keeps: bool = False):
+            def runner(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+                exe = Path(cmd[0])
+                args = cmd[1:]
+                dir_arg = next((a for a in args if a.startswith("/DIR=")), "")
+                if dir_arg:
+                    install_dir = Path(dir_arg[len("/DIR="):])
+                    create_valid_runtime_tree(install_dir, version)
+                    (install_dir / "unins000.exe").write_bytes(b"MZ-unins")
+                    if not keep_legacy:
+                        for legacy in e2e_cpp_release.LEGACY_INSTALLER_BINARIES:
+                            lp = install_dir / legacy
+                            if lp.exists():
+                                lp.unlink()
+                    if overwrite_settings:
+                        data_dir = install_dir / "Data"
+                        data_dir.mkdir(parents=True, exist_ok=True)
+                        (data_dir / "settings.json").write_text('{"theme":"reset"}\n', encoding="utf-8")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="installed", stderr="")
+                if exe.name.lower().startswith("unins"):
+                    install_dir = exe.parent
+                    is_purge = "/PURGEDATA" in args
+                    for item in list(install_dir.iterdir()):
+                        if item.name == "Data":
+                            if (is_purge and not purgedata_keeps) or (not is_purge and default_uninstall_purges):
+                                import shutil as _shutil
+                                _shutil.rmtree(item)
+                        else:
+                            if item.is_dir():
+                                import shutil as _shutil
+                                _shutil.rmtree(item)
+                            else:
+                                item.unlink()
+                    return subprocess.CompletedProcess(cmd, 0, stdout="uninstalled", stderr="")
+                if "--module-check" in args or "--check-renderer-build" in args:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unknown command")
+            return runner
+
+        def make_fake_probe(*, fail_corrupted: bool = False):
+            def probe(exe: Path, _args: list[str], *, cwd: Path, **_kwargs) -> tuple[bool, str]:
+                settings = cwd / "Data" / "settings.json"
+                if fail_corrupted and settings.is_file() and b"broken_json" in settings.read_bytes():
+                    return False, "corrupted config caused crash"
+                return True, f"alive:{exe.name}"
+            return probe
+
+        with tempfile.TemporaryDirectory(prefix="e2e-inst-states-") as tmp:
+            setup_exe = Path(tmp) / f"DotIsle-{version}-Setup.exe"
+            setup_exe.write_bytes(b"MZ-setup-stub")
+
+            # 正向：全部三态通过
+            ok_res = e2e_cpp_release.verify_installer_states(
+                setup_exe, version,
+                run_cmd=make_fake_runner(),
+                probe_process=make_fake_probe(),
+                allow_non_windows_runner=True,
+            )
+            self.assertTrue(ok_res["ok"], msg=str(ok_res))
+
+            # 负向 1：覆盖升级覆盖用户 Data/settings.json
+            bad_settings = e2e_cpp_release.verify_installer_states(
+                setup_exe, version,
+                run_cmd=make_fake_runner(overwrite_settings=True),
+                probe_process=make_fake_probe(),
+                allow_non_windows_runner=True,
+            )
+            self.assertFalse(bad_settings["ok"])
+            self.assertTrue(any("Data/settings.json" in e for e in bad_settings["errors"]))
+
+            # 负向 2：覆盖升级未清理旧架构残留二进制
+            bad_legacy = e2e_cpp_release.verify_installer_states(
+                setup_exe, version,
+                run_cmd=make_fake_runner(keep_legacy=True),
+                probe_process=make_fake_probe(),
+                allow_non_windows_runner=True,
+            )
+            self.assertFalse(bad_legacy["ok"])
+            self.assertTrue(any("残留" in e for e in bad_legacy["errors"]))
+
+            # 负向 3：默认卸载误删用户配置
+            bad_def_unins = e2e_cpp_release.verify_installer_states(
+                setup_exe, version,
+                run_cmd=make_fake_runner(default_uninstall_purges=True),
+                probe_process=make_fake_probe(),
+                allow_non_windows_runner=True,
+            )
+            self.assertFalse(bad_def_unins["ok"])
+            self.assertTrue(any("默认静默卸载误删" in e for e in bad_def_unins["errors"]))
+
+            # 负向 4：/PURGEDATA 未清除 Data/settings.json
+            bad_purge = e2e_cpp_release.verify_installer_states(
+                setup_exe, version,
+                run_cmd=make_fake_runner(purgedata_keeps=True),
+                probe_process=make_fake_probe(),
+                allow_non_windows_runner=True,
+            )
+            self.assertFalse(bad_purge["ok"])
+            self.assertTrue(any("/PURGEDATA" in e for e in bad_purge["errors"]))
+
+            # 负向 5：损坏配置启动崩溃
+            bad_corrupt = e2e_cpp_release.verify_installer_states(
+                setup_exe, version,
+                run_cmd=make_fake_runner(),
+                probe_process=make_fake_probe(fail_corrupted=True),
+                allow_non_windows_runner=True,
+            )
+            self.assertFalse(bad_corrupt["ok"])
+            self.assertTrue(any("损坏配置" in e for e in bad_corrupt["errors"]))
+
+    def test_public_mirrors_rate_limit_backoff_and_manifest_strict_anonymous_download(self) -> None:
+        import io
+        import urllib.error
+        from email.message import Message
+
+        version = self.VERSION
+        manifest_name = f"LyricIsland-{version}-SHA256.txt"
+        archive_name = f"LyricIsland-{version}-Portable.zip"
+
+        with tempfile.TemporaryDirectory(prefix="e2e-mirror-429-") as tmp:
+            root = Path(tmp)
+            (root / manifest_name).write_bytes(b"sha256-content")
+            (root / archive_name).write_bytes(b"archive-content")
+
+            # 1. HTTP 429 带 Retry-After 退避重试后成功
+            attempts = {"api": 0}
+            slept: list[float] = []
+
+            def open_with_429(request, *, timeout):
+                if request.full_url.startswith("https://api.github.com/"):
+                    attempts["api"] += 1
+                    if attempts["api"] == 1:
+                        hdrs = Message()
+                        hdrs["Retry-After"] = "2"
+                        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", hdrs, None)
+                    payload = {
+                        "assets": [
+                            {"name": manifest_name, "browser_download_url": f"https://cdn.example/{manifest_name}"},
+                            {"name": archive_name, "browser_download_url": f"https://cdn.example/{archive_name}"},
+                        ]
+                    }
+                    return io.BytesIO(json.dumps(payload).encode())
+                # 严格匿名校验：下载请求不得带 Authorization 头
+                self.assertIsNone(request.get_header("Authorization"))
+                name = request.full_url.rsplit("/", 1)[1]
+                return io.BytesIO((root / name).read_bytes())
+
+            with patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=open_with_429):
+                res_429 = e2e_cpp_release.check_public_mirrors(
+                    root, root, version, ["github"], sleep_fn=slept.append
+                )
+            self.assertTrue(res_429["ok"], msg=str(res_429))
+            self.assertEqual(attempts["api"], 2)
+            self.assertEqual(slept, [2.0])
+
+            # 2. 使用 --publish-manifest 绕过限流元数据 API，直接执行严格匿名 SHA-256 下载校验
+            pub_manifest = root / "gitee-manifest.json"
+            pub_manifest.write_text(
+                json.dumps(
+                    {
+                        "schema": "dotisle-mirror-publish-manifest-v1",
+                        "version": version,
+                        "tag": f"v{version}",
+                        "channels": {
+                            "gitee": {
+                                "ok": True,
+                                "assets": {
+                                    manifest_name: f"https://gitee.com/heiamer/DotIsle/releases/download/v{version}/{manifest_name}",
+                                    archive_name: f"https://gitee.com/heiamer/DotIsle/releases/download/v{version}/{archive_name}",
+                                },
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            seen_urls: list[str] = []
+
+            def open_manifest_only(request, *, timeout):
+                seen_urls.append(request.full_url)
+                self.assertNotIn("/api/v5/", request.full_url, "使用 manifest 时不应再请求易限流元数据 API")
+                self.assertIsNone(request.get_header("Authorization"))
+                name = request.full_url.rsplit("/", 1)[1]
+                return io.BytesIO((root / name).read_bytes())
+
+            with patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=open_manifest_only):
+                res_mf = e2e_cpp_release.check_public_mirrors(
+                    root, root, version, ["gitee"], publish_manifests=[pub_manifest]
+                )
+            self.assertTrue(res_mf["ok"], msg=str(res_mf))
+            self.assertEqual(len(seen_urls), 2)
+
+            # 3. 匿名下载返回 403 时必须 fail-closed
+            def open_403(request, *, timeout):
+                raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", Message(), None)
+
+            with patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=open_403):
+                res_403 = e2e_cpp_release.check_public_mirrors(
+                    root, root, version, ["gitee"], publish_manifests=[pub_manifest], sleep_fn=lambda _: None
+                )
+            self.assertFalse(res_403["ok"])
 
 
 if __name__ == "__main__":

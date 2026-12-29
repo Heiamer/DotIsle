@@ -696,6 +696,117 @@ new file mode 100644
         )
         self.assertTrue(safe_report.passed, msg=str(safe_report.to_dict()))
 
+    def test_protects_tools_local_check_against_silent_edits(self) -> None:
+        silent_body = _replace_claimed_files("- `tools/`")
+        report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=silent_body,
+            changed_files=["tools/local_check.py"],
+            diff_text="",
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(report.passed)
+        redline = report.checks[3]
+        self.assertFalse(redline.passed)
+        self.assertTrue(any("tools/local_check.py" in d for d in redline.details))
+
+        explicit_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=_replace_claimed_files("- `tools/local_check.py`"),
+            changed_files=["tools/local_check.py"],
+            diff_text="",
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(explicit_report.passed, msg=str(explicit_report.to_dict()))
+
+    def test_expanded_zero_laziness_scans_ps1_and_regular_unit_tests_without_false_positives(self) -> None:
+        self.assertTrue(pr_gate.is_e2e_or_verification_script("tests/test_sample.py"))
+        self.assertTrue(pr_gate.is_e2e_or_verification_script("sdk/python/tests/test_client.py"))
+        self.assertTrue(pr_gate.is_e2e_or_verification_script("tests/verify_app.ps1"))
+        self.assertTrue(pr_gate.is_e2e_or_verification_script("build/verify_release.cmd"))
+        self.assertTrue(pr_gate.is_e2e_or_verification_script("e2e/run_check.sh"))
+        self.assertFalse(pr_gate.is_e2e_or_verification_script("tools/helper.py"))
+
+        # 负向：普通单元测试引入 @unittest.skip、sdk/python/tests 引入 pytest.skip、.ps1 引入 Stop-Process -Force / taskkill /F
+        bad_diff = """diff --git a/tests/test_sample_unit.py b/tests/test_sample_unit.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_sample_unit.py
+@@ -0,0 +1,5 @@
++import unittest
++class SampleTests(unittest.TestCase):
++    @unittest.skip("lazy")
++    def test_foo(self):
++        pass
+diff --git a/sdk/python/tests/test_sdk_unit.py b/sdk/python/tests/test_sdk_unit.py
+new file mode 100644
+--- /dev/null
++++ b/sdk/python/tests/test_sdk_unit.py
+@@ -0,0 +1,3 @@
++def test_bar():
++    pytest.skip("not now")
+diff --git a/tests/verify_live.ps1 b/tests/verify_live.ps1
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_live.ps1
+@@ -0,0 +1,3 @@
++Stop-Process -Name LyricIsland -Force
++taskkill /F /IM LyricIsland.exe
+"""
+        body = _replace_claimed_files(
+            "- `tests/test_sample_unit.py`\n"
+            "- `sdk/python/tests/test_sdk_unit.py`\n"
+            "- `tests/verify_live.ps1`"
+        )
+        bad_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=body,
+            changed_files=[
+                "tests/test_sample_unit.py",
+                "sdk/python/tests/test_sdk_unit.py",
+                "tests/verify_live.ps1",
+            ],
+            diff_text=bad_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(bad_report.passed)
+        scan = bad_report.checks[2]
+        self.assertFalse(scan.passed)
+        joined = "\n".join(scan.details)
+        self.assertIn("tests/test_sample_unit.py", joined)
+        self.assertIn("sdk/python/tests/test_sdk_unit.py", joined)
+        self.assertIn("tests/verify_live.ps1", joined)
+
+        # 正向：合规的 .ps1（即使含注释字样 except: pass 也不触发 Python AST）与合规单元测试应通过
+        good_diff = """diff --git a/tests/verify_clean.ps1 b/tests/verify_clean.ps1
+new file mode 100644
+--- /dev/null
++++ b/tests/verify_clean.ps1
+@@ -0,0 +1,4 @@
++# except Exception: pass (comment in PowerShell should not trigger Python AST)
++Write-Host "Running clean verification"
+diff --git a/tests/test_clean_unit.py b/tests/test_clean_unit.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_clean_unit.py
+@@ -0,0 +1,4 @@
++import unittest
++class CleanTests(unittest.TestCase):
++    def test_ok(self):
++        self.assertEqual(1 + 1, 2)
+"""
+        good_body = _replace_claimed_files(
+            "- `tests/verify_clean.ps1`\n- `tests/test_clean_unit.py`"
+        )
+        good_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=good_body,
+            changed_files=["tests/verify_clean.ps1", "tests/test_clean_unit.py"],
+            diff_text=good_diff,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(good_report.passed, msg=str(good_report.to_dict()))
+
 
 if __name__ == "__main__":
     unittest.main()

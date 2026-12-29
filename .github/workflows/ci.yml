@@ -55,6 +55,11 @@ jobs:
           python tools/verification_contract.py verify-shader --repo "$env:GITHUB_WORKSPACE"
           if ($LASTEXITCODE -ne 0) { throw 'crystal.hlsl checksum verification failed' }
 
+      - name: Verify repository version consistency (including workflows)
+        run: |
+          python tools/verification_contract.py verify-versions --repo "$env:GITHUB_WORKSPACE" --check-workflows
+          if ($LASTEXITCODE -ne 0) { throw 'Version consistency verification failed' }
+
       - name: Python syntax and Ruff lint check (full repository)
         run: |
           $lintFiles = @(git ls-files '*.py')
@@ -64,9 +69,11 @@ jobs:
           ruff check --config ruff.toml .
           if ($LASTEXITCODE -ne 0) { throw 'ruff check failed' }
 
-      - name: Validate CI workflows, templates and pre-commit YAML
+      - name: Validate repository YAML files (workflows, templates, pre-commit and manifests)
         run: |
-          python -c "import pathlib, yaml; files = list(pathlib.Path('.github/workflows').glob('*.yml')) + list(pathlib.Path('tools/ci-templates').glob('*.yml')) + [pathlib.Path('.pre-commit-config.yaml')]; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in files]; print(f'YAML OK ({len(files)} files)')"
+          $yamlFiles = @(git ls-files '*.yml' '*.yaml')
+          if ($LASTEXITCODE -ne 0 -or $yamlFiles.Count -eq 0) { throw 'Failed to discover YAML files via git ls-files' }
+          python -c "import pathlib, sys, yaml; files = [pathlib.Path(p) for p in sys.argv[1:]]; assert files, 'empty yaml list'; [list(yaml.safe_load_all(p.read_text(encoding='utf-8'))) for p in files]; print(f'YAML OK ({len(files)} files)')" @yamlFiles
           if ($LASTEXITCODE -ne 0) { throw 'YAML validation failed' }
 
       - name: Run Python SDK contract & unit tests
@@ -237,15 +244,13 @@ jobs:
           }
           "DOTISLE_SKIA_DIR=$skia" >> $env:GITHUB_ENV
 
-      - name: Cache C++23 Release Ninja build directory
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.temp }}/cpp-release-build
-          key: ${{ runner.os }}-cpp-release-ninja-${{ hashFiles('Cpp/island-core/CMakeLists.txt', 'Cpp/island-core/src/**', 'Cpp/island-core/include/**', 'Cpp/island-core/tests/**', 'Cpp/island-core/shaders/**') }}
-          restore-keys: |
-            ${{ runner.os }}-cpp-release-ninja-
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Configure, build Release (Ninja) and run CTest
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_VERSION: "cpp-release-msvc-v1"
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found at $vswhere" }
@@ -269,6 +274,8 @@ jobs:
           cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
             -DCMAKE_C_COMPILER=cl `
             -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             "-DDOTISLE_SKIA_DIR=$env:DOTISLE_SKIA_DIR" `
             -DDOTISLE_REQUIRE_SKIA=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
@@ -300,6 +307,11 @@ jobs:
           "CPP_RUNTIME_DIR=$runtime" >> $env:GITHUB_ENV
           "CPP_TEST_BINS_DIR=$testBins" >> $env:GITHUB_ENV
 
+      - name: Show sccache statistics
+        if: always()
+        run: |
+          sccache --show-stats
+
       - name: Upload C++ runtime artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -324,7 +336,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Configure, build MSVC ASan (/fsanitize=address /Zi /DEBUG) and run CTest
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Configure, build MSVC ASan (/fsanitize=address /Z7 /DEBUG) and run CTest
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_VERSION: "cpp-asan-msvc-v1"
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found at $vswhere" }
@@ -348,6 +366,8 @@ jobs:
           cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
             -DCMAKE_C_COMPILER=cl `
             -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             -DDOTISLE_ENABLE_ASAN=ON `
             -DDOTISLE_SKIA_DIR=
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
@@ -390,6 +410,11 @@ jobs:
           ctest --test-dir $bld -C Release --output-on-failure --verbose --timeout 90
           if ($LASTEXITCODE -ne 0) { throw 'CTest ASan failed' }
 
+      - name: Show sccache statistics
+        if: always()
+        run: |
+          sccache --show-stats
+
   cpp-linux-ubsan:
     name: C++23 Linux ASan & UBSan Core Tests
     runs-on: ubuntu-latest
@@ -404,10 +429,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
       - name: Configure, build C++23 with ASan+UBSan and run pure C++23 CTest
         env:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_VERSION: "cpp-linux-ubsan-v1"
         run: |
           set -euo pipefail
           if ! command -v ninja >/dev/null 2>&1; then
@@ -417,11 +447,18 @@ jobs:
           bld="${RUNNER_TEMP}/cpp-linux-ubsan"
           cmake -S "${GITHUB_WORKSPACE}/Cpp/island-core" -B "$bld" -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DDOTISLE_ENABLE_ASAN=ON \
             -DDOTISLE_ENABLE_UBSAN=ON \
             -DDOTISLE_WARNINGS_AS_ERRORS=ON
           cmake --build "$bld" --parallel
-          ctest --test-dir "$bld" --exclude-regex '^ai_session_routing$' --output-on-failure --timeout 90
+          ctest --test-dir "$bld" --output-on-failure --timeout 90
+
+      - name: Show sccache statistics
+        if: always()
+        run: |
+          sccache --show-stats
 
   windows-full-e2e-gate:
     name: Real Process E2E, Cross-Lang Interop & Portable ZIP Gate

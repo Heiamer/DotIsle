@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version without the leading v (e.g. 5.5.9)
+        description: Release version without the leading v (e.g. 6.0.0)
         required: true
-        default: "5.5.9"
+        default: "6.0.0"
       publish:
         description: Publish to GitHub + GitCode + Gitee instead of leaving a draft
         type: boolean
@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-cpp-release-${{ inputs.version || github.ref_name }}
+  group: windows-cpp-release-${{ inputs.version && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) || (startsWith(github.ref_name, 'v') && github.ref_name || format('v{0}', github.ref_name)) }}
   cancel-in-progress: false
 
 jobs:
@@ -82,6 +82,27 @@ jobs:
           } else {
             "MIRROR=no" >> $env:GITHUB_OUTPUT
           }
+
+      - name: Verify repository version consistency before build
+        run: |
+          python tools/verification_contract.py verify-versions --repo "$env:GITHUB_WORKSPACE" --version "$env:VERSION" --check-workflows
+          if ($LASTEXITCODE -ne 0) { throw 'Pre-build version consistency verification failed' }
+
+      - name: Cache Python pip packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/pip-cache
+          key: ${{ runner.os }}-pip-py312-pyyaml6.0.2-v1
+          restore-keys: |
+            ${{ runner.os }}-pip-py312-
+
+      - name: Install pinned PyYAML for package manifests
+        env:
+          PIP_CACHE_DIR: ${{ runner.temp }}/pip-cache
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyyaml==6.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install pyyaml==6.0.2' }
 
       - name: Preflight three-mirror secrets and release notes
         if: ${{ !inputs.verify_only && ((startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !contains(inputs.version, '-rc'))) }}
@@ -314,6 +335,22 @@ jobs:
             if(Test-Path -LiteralPath $fp){Copy-Item $fp $mirrors -Force}
           }
 
+      - name: Generate and strictly validate WinGet and Scoop package manifests
+        run: |
+          $pkgOut = 'publish/packaging-manifests'
+          if (Test-Path -LiteralPath $pkgOut) { Remove-Item -LiteralPath $pkgOut -Recurse -Force }
+          python tools/generate_package_manifests.py `
+            --version "$env:VERSION" `
+            --checksums-file "publish/public-release/DotIsle-$env:VERSION-SHA256.txt" `
+            --output-root $pkgOut
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet/Scoop package manifest generation failed' }
+          python tools/generate_package_manifests.py `
+            --version "$env:VERSION" `
+            --output-root $pkgOut `
+            --check --strict-sha256
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet/Scoop package manifest strict validation failed' }
+          Compress-Archive -Path "$pkgOut/*" -DestinationPath "publish/public-release/DotIsle-$env:VERSION-PackageManifests.zip" -Force
+
       - name: Run full C++ 3.0 E2E acceptance gate
         run: |
           New-Item -ItemType Directory -Force validation | Out-Null
@@ -326,38 +363,16 @@ jobs:
             --report "validation/e2e-cpp-report.json"
           if($LASTEXITCODE -ne 0){throw 'C++ 3.0 E2E acceptance gate failed'}
 
-      - name: Verify installer silent install/uninstall round-trip and portable 7z integrity
+      - name: Verify installer three-state acceptance (clean, upgrade, corrupted config recovery)
         run: |
-          $p7z = Join-Path $env:GITHUB_WORKSPACE "publish/public-release/DotIsle-$env:VERSION-Portable.7z"
-          if (-not (Test-Path -LiteralPath $p7z)) { throw "Missing portable 7z archive: $p7z" }
-          & $env:SEVENZIP_EXE t $p7z | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "7z archive integrity test failed: $p7z" }
-
-          $setupExe = Join-Path $env:GITHUB_WORKSPACE "publish/public-release/DotIsle-$env:VERSION-Setup.exe"
-          if (-not (Test-Path -LiteralPath $setupExe)) { throw "Missing setup installer: $setupExe" }
-          $installDir = Join-Path $env:RUNNER_TEMP "dotisle-setup-verify-$env:VERSION"
-          $installLog = Join-Path $env:RUNNER_TEMP "dotisle-setup-install.log"
-          $uninstallLog = Join-Path $env:RUNNER_TEMP "dotisle-setup-uninstall.log"
-          if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
-          $instProc = Start-Process -FilePath $setupExe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS', "/DIR=$installDir", "/LOG=$installLog") -WindowStyle Hidden -Wait -PassThru
-          if ($instProc.ExitCode -ne 0) { throw "Installer silent install failed (exit=$($instProc.ExitCode))" }
-          foreach ($reqBin in @('LyricIsland.exe', 'LyricIsland.Center.exe', 'DotIsle.Updater.exe', 'dotisle_core.dll', 'dotisle_desktop.dll', 'unins000.exe')) {
-            $fp = Join-Path $installDir $reqBin
-            if (-not (Test-Path -LiteralPath $fp)) { throw "Installed binary missing after silent install: $fp" }
-          }
-          $moduleCheck = Start-Process -FilePath (Join-Path $installDir 'LyricIsland.exe') -ArgumentList '--module-check' -WorkingDirectory $installDir -WindowStyle Hidden -Wait -PassThru
-          if ($moduleCheck.ExitCode -ne 0) { throw "Installed LyricIsland.exe --module-check failed (exit=$($moduleCheck.ExitCode))" }
-          $uninstExe = Join-Path $installDir 'unins000.exe'
-          $uninstProc = Start-Process -FilePath $uninstExe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$uninstallLog") -WindowStyle Hidden -Wait -PassThru
-          if ($uninstProc.ExitCode -ne 0) { throw "Installer silent uninstall failed (exit=$($uninstProc.ExitCode))" }
-          Start-Sleep -Seconds 2
-          foreach ($removedBin in @('LyricIsland.exe', 'LyricIsland.Center.exe', 'dotisle_core.dll')) {
-            if (Test-Path -LiteralPath (Join-Path $installDir $removedBin)) {
-              throw "Binary remained after silent uninstall: $removedBin"
-            }
-          }
-          if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
-          Write-Host "Installer silent install/uninstall round-trip and 7z integrity verified for v$env:VERSION"
+          New-Item -ItemType Directory -Force validation | Out-Null
+          python build/e2e_cpp_release.py `
+            --repo "$env:GITHUB_WORKSPACE" `
+            --version "$env:VERSION" `
+            --setup-exe "publish/public-release/DotIsle-$env:VERSION-Setup.exe" `
+            --verify-installer-states `
+            --report "validation/installer-states-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer three-state acceptance gate failed' }
 
       - name: Generate SLSA build provenance attestations
         if: ${{ !inputs.verify_only }}
@@ -376,17 +391,25 @@ jobs:
           retention-days: 7
           path: |
             publish/public-release/**
+            publish/packaging-manifests/**
             validation/e2e-cpp-report.json
+            validation/installer-states-report.json
 
   release:
-    name: Publish GitHub Release & Three-Mirror Verification
+    name: Publish GitHub Release & Anonymous Verification
     needs:
       - build
     if: ${{ !inputs.verify_only }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.version.outputs.VERSION }}
+      prerelease: ${{ steps.version.outputs.PRERELEASE }}
+      has_gitee: ${{ steps.version.outputs.HAS_GITEE }}
+      has_gitcode: ${{ steps.version.outputs.HAS_GITCODE }}
+      should_publish_mirrors: ${{ steps.version.outputs.SHOULD_PUBLISH_MIRRORS }}
     defaults:
       run:
         shell: pwsh
@@ -406,6 +429,9 @@ jobs:
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
           RELEASE_INPUT_VERSION: ${{ inputs.version }}
           RELEASE_REF_NAME: ${{ github.ref_name }}
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_EVENT_NAME: ${{ github.event_name }}
+          RELEASE_PUBLISH_INPUT: ${{ inputs.publish }}
         run: |
           $rawInput = $env:RELEASE_INPUT_VERSION
           if ($rawInput) {
@@ -420,12 +446,19 @@ jobs:
             }
             $version = $rawRef.Substring(1)
           }
+          $isPrerelease = $version.Contains('-rc')
           "VERSION=$version" >> $env:GITHUB_ENV
-          "PRERELEASE=$($version.Contains('-rc').ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
+          "PRERELEASE=$($isPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
+          "VERSION=$version" >> $env:GITHUB_OUTPUT
+          "PRERELEASE=$($isPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $hasGitee = -not [string]::IsNullOrWhiteSpace($env:GITEE_TOKEN)
           $hasGitcode = -not [string]::IsNullOrWhiteSpace($env:GITCODE_TOKEN)
           "HAS_GITEE=$($hasGitee.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "HAS_GITCODE=$($hasGitcode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          $isTagRelease = $env:RELEASE_REF.StartsWith('refs/tags/')
+          $isExplicitPublish = ($env:RELEASE_EVENT_NAME -eq 'workflow_dispatch') -and ($env:RELEASE_PUBLISH_INPUT -eq 'true')
+          $shouldPublishMirrors = (-not $isPrerelease) -and ($isTagRelease -or $isExplicitPublish)
+          "SHOULD_PUBLISH_MIRRORS=$($shouldPublishMirrors.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           if ($hasGitee -or $hasGitcode) {
             "MIRROR=yes" >> $env:GITHUB_OUTPUT
           } else {
@@ -477,93 +510,257 @@ jobs:
           }
           if($LASTEXITCODE -ne 0){throw 'GitHub release publish failed'}
 
-      - name: Publish to GitCode and Gitee mirrors (Three-Mirror Convention)
-        if: ${{ steps.version.outputs.MIRROR == 'yes' && ((startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !contains(inputs.version, '-rc'))) }}
+      - name: Anonymous GitHub post-publish verification
+        if: ${{ (startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !contains(inputs.version, '-rc')) }}
+        run: |
+          New-Item -ItemType Directory -Force validation | Out-Null
+          python build/e2e_cpp_release.py `
+            --repo "$env:GITHUB_WORKSPACE" `
+            --version "$env:VERSION" `
+            --assets "publish/public-release" `
+            --public-only --public github `
+            --report "validation/public-mirrors-github-e2e.json"
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub anonymous post-publish verification failed' }
+
+      - name: Upload GitHub post-publish verification report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-cpp-release-github-report-${{ env.VERSION || 'unresolved' }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: validation/public-mirrors-github-e2e.json
+
+  mirror-gitee:
+    name: Publish & Verify Gitee Mirror
+    needs:
+      - release
+    if: ${{ !inputs.verify_only && needs.release.outputs.should_publish_mirrors == 'true' && needs.release.outputs.has_gitee == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Resolve release version
+        env:
+          RELEASE_INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $rawInput = $env:RELEASE_INPUT_VERSION
+          if ($rawInput) {
+            if ($rawInput -cnotmatch '\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z') {
+              throw "Invalid release input version: $rawInput"
+            }
+            $version = $rawInput
+          } else {
+            $rawRef = $env:RELEASE_REF_NAME
+            if ($rawRef -cnotmatch '\Av\d+\.\d+\.\d+(-rc[1-9]\d*)?\z') {
+              throw "Invalid release tag ref: $rawRef"
+            }
+            $version = $rawRef.Substring(1)
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Download built release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-cpp-release-${{ env.VERSION || 'unresolved' }}
+          path: ${{ github.workspace }}
+
+      - name: Publish to Gitee mirror
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
           REPLACE_EXISTING: ${{ inputs.replace_existing }}
+          DOTISLE_PUBLISH_TIMEOUT: "180"
+          DOTISLE_TAG_SYNC_TIMEOUT: "300"
         run: |
           if ($env:REPLACE_EXISTING -cnotmatch '\A(|true|false)\z') {
             throw "Invalid replace_existing value: $env:REPLACE_EXISTING"
           }
-          if($env:VERSION -match '-rc'){
-            Write-Host "rc build $env:VERSION: mirror publish skipped"
-          }else{
-            $mirrors = 'publish/mirror-ota'
-            if (Test-Path -LiteralPath $mirrors) { Remove-Item -LiteralPath $mirrors -Recurse -Force }
-            New-Item -ItemType Directory -Force $mirrors | Out-Null
-            foreach ($mf in @("LyricIsland-$env:VERSION-Portable.zip", "LyricIsland-$env:VERSION-SHA256.txt")) {
-              $fp = Join-Path 'publish/public-release' $mf
-              if (-not (Test-Path -LiteralPath $fp)) { throw "Missing mirror asset in public-release: $fp" }
-              Copy-Item -LiteralPath $fp -Destination $mirrors -Force
-            }
-            $channels = @()
-            if (-not [string]::IsNullOrWhiteSpace($env:GITEE_TOKEN)) { $channels += 'gitee' }
-            if (-not [string]::IsNullOrWhiteSpace($env:GITCODE_TOKEN)) { $channels += 'gitcode' }
-            if ($channels.Count -eq 0) { throw 'No mirror tokens configured' }
-            $extra=@('--channels', ($channels -join ','))
-            if($env:REPLACE_EXISTING -eq 'true'){$extra += '--replace'}
-            python build/publish_release_channels.py --version $env:VERSION --assets-dir $mirrors --notes-file "publish/public-release/DotIsle-$env:VERSION-Notes.md" @extra
-            if($LASTEXITCODE -ne 0){throw 'GitCode/Gitee mirror publish failed'}
+          if ($env:VERSION -match '-rc') {
+            throw "Refusing to publish RC prerelease version $env:VERSION to Gitee mirror"
           }
+          $mirrors = 'publish/mirror-ota'
+          if (Test-Path -LiteralPath $mirrors) { Remove-Item -LiteralPath $mirrors -Recurse -Force }
+          New-Item -ItemType Directory -Force $mirrors, 'validation' | Out-Null
+          foreach ($mf in @("LyricIsland-$env:VERSION-Portable.zip", "LyricIsland-$env:VERSION-SHA256.txt")) {
+            $fp = Join-Path 'publish/public-release' $mf
+            if (-not (Test-Path -LiteralPath $fp)) { throw "Missing mirror asset in public-release: $fp" }
+            Copy-Item -LiteralPath $fp -Destination $mirrors -Force
+          }
+          $extra = @('--channels', 'gitee', '--output-manifest', 'validation/gitee-manifest.json')
+          if ($env:REPLACE_EXISTING -eq 'true') { $extra += '--replace' }
+          python build/publish_release_channels.py --version $env:VERSION --assets-dir $mirrors --notes-file "publish/public-release/DotIsle-$env:VERSION-Notes.md" @extra
+          if ($LASTEXITCODE -ne 0) { throw 'Gitee mirror publish failed' }
 
-      - name: Anonymous three-mirror post-publish verification
-        if: ${{ (startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !contains(inputs.version, '-rc')) }}
-        env:
-          HAS_GITCODE: ${{ steps.version.outputs.HAS_GITCODE }}
-          HAS_GITEE: ${{ steps.version.outputs.HAS_GITEE }}
+      - name: Anonymous Gitee post-publish verification
         run: |
-          New-Item -ItemType Directory -Force validation | Out-Null
-          $platforms = @('github')
-          if ($env:HAS_GITCODE -eq 'true') { $platforms += 'gitcode' }
-          if ($env:HAS_GITEE -eq 'true') { $platforms += 'gitee' }
-          $reportPath = 'validation/public-mirrors-e2e.json'
-          $backoffs = @(15, 30, 60)
-          $maxAttempts = $backoffs.Count + 1
-          $verified = $false
-          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            Write-Host "Post-publish anonymous verification attempt $attempt/$maxAttempts for: $($platforms -join ', ')"
-            python build/e2e_cpp_release.py `
-              --repo $env:GITHUB_WORKSPACE `
-              --version $env:VERSION `
-              --assets "publish/public-release" `
-              --public-only --public @platforms `
-              --report $reportPath
-            $rc = $LASTEXITCODE
-            $allChecked = $false
-            if ($rc -eq 0 -and (Test-Path -LiteralPath $reportPath)) {
-              $rep = Get-Content -LiteralPath $reportPath -Raw -Encoding utf8 | ConvertFrom-Json
-              $allChecked = $true
-              foreach ($plat in $platforms) {
-                $pNode = $rep.gates.public_mirrors.platforms.$plat
-                $checkedCount = 0
-                if ($null -ne $pNode -and $null -ne $pNode.checked_assets) {
-                  $checkedCount = @($pNode.checked_assets.PSObject.Properties).Count
-                }
-                if ($null -eq $pNode -or -not $pNode.ok -or $checkedCount -lt 1) {
-                  Write-Warning "Platform '$plat' verification incomplete (ok=$($pNode.ok), checked_assets=$checkedCount)"
-                  $allChecked = $false
-                }
-              }
-            }
-            if ($rc -eq 0 -and $allChecked) {
-              $verified = $true
-              break
-            }
-            if ($attempt -lt $maxAttempts) {
-              $waitSec = $backoffs[$attempt - 1]
-              Write-Host "Verification attempt $attempt failed (exit=$rc, allChecked=$allChecked); backing off ${waitSec}s for rate limit / propagation..."
-              Start-Sleep -Seconds $waitSec
-            }
-          }
-          if (-not $verified) { throw 'Public mirror anonymous verification failed after backoff retries' }
+          python build/e2e_cpp_release.py `
+            --repo "$env:GITHUB_WORKSPACE" `
+            --version "$env:VERSION" `
+            --assets "publish/public-release" `
+            --public-only --public gitee `
+            --publish-manifest "validation/gitee-manifest.json" `
+            --report "validation/public-mirrors-gitee-e2e.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Gitee anonymous post-publish verification failed' }
 
-      - name: Upload post-publish mirror verification report
+      - name: Upload Gitee mirror verification report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-cpp-release-mirrors-report-${{ env.VERSION || 'unresolved' }}
+          name: windows-cpp-release-gitee-report-${{ env.VERSION || 'unresolved' }}
           retention-days: 7
           if-no-files-found: ignore
-          path: validation/public-mirrors-e2e.json
+          path: |
+            validation/gitee-manifest.json
+            validation/public-mirrors-gitee-e2e.json
+
+  mirror-gitcode:
+    name: Publish & Verify GitCode Mirror
+    needs:
+      - release
+    if: ${{ !inputs.verify_only && needs.release.outputs.should_publish_mirrors == 'true' && needs.release.outputs.has_gitcode == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Resolve release version
+        env:
+          RELEASE_INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $rawInput = $env:RELEASE_INPUT_VERSION
+          if ($rawInput) {
+            if ($rawInput -cnotmatch '\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z') {
+              throw "Invalid release input version: $rawInput"
+            }
+            $version = $rawInput
+          } else {
+            $rawRef = $env:RELEASE_REF_NAME
+            if ($rawRef -cnotmatch '\Av\d+\.\d+\.\d+(-rc[1-9]\d*)?\z') {
+              throw "Invalid release tag ref: $rawRef"
+            }
+            $version = $rawRef.Substring(1)
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Download built release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-cpp-release-${{ env.VERSION || 'unresolved' }}
+          path: ${{ github.workspace }}
+
+      - name: Publish to GitCode mirror
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          REPLACE_EXISTING: ${{ inputs.replace_existing }}
+          DOTISLE_PUBLISH_TIMEOUT: "180"
+          DOTISLE_TAG_SYNC_TIMEOUT: "300"
+        run: |
+          if ($env:REPLACE_EXISTING -cnotmatch '\A(|true|false)\z') {
+            throw "Invalid replace_existing value: $env:REPLACE_EXISTING"
+          }
+          if ($env:VERSION -match '-rc') {
+            throw "Refusing to publish RC prerelease version $env:VERSION to GitCode mirror"
+          }
+          $mirrors = 'publish/mirror-ota'
+          if (Test-Path -LiteralPath $mirrors) { Remove-Item -LiteralPath $mirrors -Recurse -Force }
+          New-Item -ItemType Directory -Force $mirrors, 'validation' | Out-Null
+          foreach ($mf in @("LyricIsland-$env:VERSION-Portable.zip", "LyricIsland-$env:VERSION-SHA256.txt")) {
+            $fp = Join-Path 'publish/public-release' $mf
+            if (-not (Test-Path -LiteralPath $fp)) { throw "Missing mirror asset in public-release: $fp" }
+            Copy-Item -LiteralPath $fp -Destination $mirrors -Force
+          }
+          $extra = @('--channels', 'gitcode', '--output-manifest', 'validation/gitcode-manifest.json')
+          if ($env:REPLACE_EXISTING -eq 'true') { $extra += '--replace' }
+          python build/publish_release_channels.py --version $env:VERSION --assets-dir $mirrors --notes-file "publish/public-release/DotIsle-$env:VERSION-Notes.md" @extra
+          if ($LASTEXITCODE -ne 0) { throw 'GitCode mirror publish failed' }
+
+      - name: Anonymous GitCode post-publish verification
+        run: |
+          python build/e2e_cpp_release.py `
+            --repo "$env:GITHUB_WORKSPACE" `
+            --version "$env:VERSION" `
+            --assets "publish/public-release" `
+            --public-only --public gitcode `
+            --publish-manifest "validation/gitcode-manifest.json" `
+            --report "validation/public-mirrors-gitcode-e2e.json"
+          if ($LASTEXITCODE -ne 0) { throw 'GitCode anonymous post-publish verification failed' }
+
+      - name: Upload GitCode mirror verification report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-cpp-release-gitcode-report-${{ env.VERSION || 'unresolved' }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            validation/gitcode-manifest.json
+            validation/public-mirrors-gitcode-e2e.json
+
+  release-summary:
+    name: Three-Mirror Release Summary Gate
+    needs:
+      - release
+      - mirror-gitee
+      - mirror-gitcode
+    if: ${{ always() && !inputs.verify_only }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Aggregate required release channel results
+        env:
+          RELEASE_RESULT: ${{ needs.release.result }}
+          GITEE_RESULT: ${{ needs.mirror-gitee.result }}
+          GITCODE_RESULT: ${{ needs.mirror-gitcode.result }}
+          SHOULD_PUBLISH_MIRRORS: ${{ needs.release.outputs.should_publish_mirrors }}
+          HAS_GITEE: ${{ needs.release.outputs.has_gitee }}
+          HAS_GITCODE: ${{ needs.release.outputs.has_gitcode }}
+        run: |
+          Write-Host "Channel summary: github=$env:RELEASE_RESULT, gitee=$env:GITEE_RESULT, gitcode=$env:GITCODE_RESULT (should_publish_mirrors=$env:SHOULD_PUBLISH_MIRRORS)"
+          $failures = @()
+          if ($env:RELEASE_RESULT -ne 'success') {
+            $failures += "github ($env:RELEASE_RESULT)"
+          }
+          if ($env:SHOULD_PUBLISH_MIRRORS -eq 'true') {
+            if ($env:HAS_GITEE -eq 'true' -and $env:GITEE_RESULT -ne 'success') {
+              $failures += "gitee ($env:GITEE_RESULT)"
+            }
+            if ($env:HAS_GITCODE -eq 'true' -and $env:GITCODE_RESULT -ne 'success') {
+              $failures += "gitcode ($env:GITCODE_RESULT)"
+            }
+          }
+          if ($failures.Count -gt 0) {
+            throw "Required release channel(s) failed or skipped: $($failures -join ', ')"
+          }
+          Write-Host "All required release channels succeeded."

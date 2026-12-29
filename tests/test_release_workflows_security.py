@@ -434,8 +434,13 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
 
         mirrors_wf = gate.load_workflow_yaml(workflows_dir / "publish-release-mirrors.yml")
         self.assertEqual(
-            mirrors_wf["jobs"]["mirrors"]["permissions"].get("contents"), "write"
+            mirrors_wf["jobs"]["prepare"]["permissions"].get("contents"), "write"
         )
+        for mirror_job in ("mirror-gitee", "mirror-gitcode", "mirrors-summary"):
+            self.assertIn(mirror_job, mirrors_wf["jobs"])
+            self.assertEqual(
+                mirrors_wf["jobs"][mirror_job]["permissions"].get("contents"), "read"
+            )
 
         cpp_rel = gate.load_workflow_yaml(workflows_dir / "windows-cpp-release.yml")
         self.assertIn("build", cpp_rel["jobs"])
@@ -699,26 +704,42 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
 
         unsafe_mirrors = {
             "jobs": {
-                "mirrors": {
+                "prepare": {
                     "steps": [
                         {
                             "name": "Resolve release version",
                             "run": '"VERSION=$version" >> $env:GITHUB_ENV',
                         },
                         {
-                            "name": "Publish to Gitee and GitCode mirrors",
-                            "run": "python build/publish_release_channels.py --version $env:VERSION",
+                            "name": "Enforce RC prerelease guard for domestic mirrors",
+                            "run": "Write-Host 'no guard'",
                         },
                         {
                             "name": "Publish the GitHub release when it is still a draft",
                             "run": "gh release edit $tag --draft=false --prerelease=false --latest",
                         },
                     ]
-                }
+                },
+                "mirror-gitee": {
+                    "steps": [
+                        {
+                            "name": "Publish to Gitee mirror",
+                            "run": "python build/publish_release_channels.py --version $env:VERSION --channels gitee",
+                        }
+                    ]
+                },
+                "mirror-gitcode": {
+                    "steps": [
+                        {
+                            "name": "Publish to GitCode mirror",
+                            "run": "python build/publish_release_channels.py --version $env:VERSION --channels gitcode",
+                        }
+                    ]
+                },
             }
         }
         errors = gate.validate_release_rc_guard("publish-release-mirrors.yml", unsafe_mirrors)
-        self.assertGreaterEqual(len(errors), 3)
+        self.assertGreaterEqual(len(errors), 5)
         joined = "\n".join(errors)
         self.assertIn("PRERELEASE", joined)
         self.assertIn("-rc", joined)
@@ -865,9 +886,122 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
             (fake / "tools" / "ci-templates").mkdir(parents=True)
             (fake / ".github" / "workflows" / "ci.yml").write_text("name: A\n", encoding="utf-8")
             (fake / "tools" / "ci-templates" / "ci.yml").write_text("name: B\n", encoding="utf-8")
+            (fake / ".github" / "workflows" / "extra.yaml").write_text("name: X\n", encoding="utf-8")
+            (fake / "tools" / "ci-templates" / "extra.yaml").write_text("name: Y\n", encoding="utf-8")
             errs = gate.validate_workflow_template_sync(fake)
-            self.assertEqual(len(errs), 1)
-            self.assertIn("workflow/template drift", errs[0])
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("ci.yml" in e for e in errs))
+            self.assertTrue(any("extra.yaml" in e for e in errs))
+
+    def test_release_concurrency_group_normalizes_v_prefix_and_rejects_legacy_expr(self) -> None:
+        rel_data = gate.load_workflow_yaml(
+            REPO_ROOT / ".github" / "workflows" / "windows-cpp-release.yml"
+        )
+        self.assertEqual(
+            gate.validate_release_concurrency("windows-cpp-release.yml", rel_data),
+            [],
+        )
+        self.assertEqual(
+            gate.validate_release_concurrency("windows-cpp-release.yaml", rel_data),
+            [],
+        )
+
+        # 负向：旧版未归一化表达式 inputs.version || github.ref_name 必须被拒绝
+        legacy_wf = {
+            "concurrency": {
+                "group": "windows-cpp-release-${{ inputs.version || github.ref_name }}",
+                "cancel-in-progress": False,
+            }
+        }
+        legacy_errors = gate.validate_release_concurrency("windows-cpp-release.yml", legacy_wf)
+        self.assertTrue(legacy_errors)
+        self.assertTrue(any("unnormalized" in e or "mismatch" in e for e in legacy_errors))
+
+        # 负向：cancel-in-progress 为 true 或缺失必须被拒绝
+        bad_cancel_wf = {
+            "concurrency": {
+                "group": rel_data["concurrency"]["group"],
+                "cancel-in-progress": True,
+            }
+        }
+        cancel_errors = gate.validate_release_concurrency("windows-cpp-release.yml", bad_cancel_wf)
+        self.assertTrue(any("cancel-in-progress" in e for e in cancel_errors))
+
+    def test_dual_yaml_extension_security_scan_and_ci_yaml_syntax_glob(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wf-yaml-ext-") as tmp:
+            fake = Path(tmp)
+            wf_dir = fake / ".github" / "workflows"
+            cmake_dir = fake / "Cpp" / "island-core"
+            wf_dir.mkdir(parents=True)
+            cmake_dir.mkdir(parents=True)
+            (cmake_dir / "CMakeLists.txt").write_text(
+                "add_executable(sample_test tests/sample.cpp)\nadd_test(NAME sample COMMAND sample_test)\n",
+                encoding="utf-8",
+            )
+            # 故意在 .yaml 和 .YAML 中放入未固定 SHA 的 action 与内联 run 插值
+            (wf_dir / "unsafe-lower.yaml").write_text(
+                "name: BadLower\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                "      - name: Inject\n        run: echo ${{ github.ref_name }}\n",
+                encoding="utf-8",
+            )
+            (wf_dir / "UNSAFE-UPPER.YAML").write_text(
+                "name: BadUpper\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - uses: actions/setup-python@main\n",
+                encoding="utf-8",
+            )
+            passed, errs = gate.run_all_checks(fake)
+            self.assertFalse(passed)
+            joined = "\n".join(errs)
+            self.assertIn("unsafe-lower.yaml", joined)
+            self.assertIn("UNSAFE-UPPER.YAML", joined)
+
+        ci_data = gate.load_workflow_yaml(REPO_ROOT / ".github" / "workflows" / "ci.yml")
+        yaml_step = gate._find_step(
+            ci_data,
+            "lint-and-python-tests",
+            "Validate repository YAML files (workflows, templates, pre-commit and manifests)",
+        )
+        self.assertIsNotNone(yaml_step)
+        assert yaml_step is not None
+        yaml_run = str(yaml_step.get("run") or "")
+        self.assertIn("*.yml", yaml_run)
+        self.assertIn("*.yaml", yaml_run)
+        self.assertIn("safe_load_all", yaml_run)
+
+    def test_ci_cpp_jobs_use_pinned_sccache_and_linux_ubsan_runs_all_tests(self) -> None:
+        ci_data = gate.load_workflow_yaml(REPO_ROOT / ".github" / "workflows" / "ci.yml")
+        jobs = ci_data["jobs"]
+
+        # 确认三个 C++ Job 均配置了 40 位 SHA 固定的 sccache-action 与统计输出，且移除了失效 Ninja 缓存
+        for job_id in ("cpp-release-build-and-test", "cpp-asan-build-and-test", "cpp-linux-ubsan"):
+            job = jobs[job_id]
+            steps = job.get("steps") or []
+            sccache_steps = [
+                s for s in steps
+                if isinstance(s, dict) and str(s.get("uses") or "").startswith("mozilla-actions/sccache-action@")
+            ]
+            self.assertEqual(len(sccache_steps), 1, f"{job_id} missing sccache-action step")
+            self.assertRegex(
+                str(sccache_steps[0]["uses"]),
+                r"\Amozilla-actions/sccache-action@[0-9a-f]{40}\Z",
+            )
+            stats_steps = [
+                s for s in steps
+                if isinstance(s, dict) and "sccache --show-stats" in str(s.get("run") or "")
+            ]
+            self.assertEqual(len(stats_steps), 1, f"{job_id} missing sccache --show-stats step")
+            self.assertIn("always()", str(stats_steps[0].get("if") or ""))
+            for s in steps:
+                if isinstance(s, dict) and str(s.get("uses") or "").startswith("actions/cache@"):
+                    self.assertNotIn("cpp-release-build", str((s.get("with") or {}).get("path", "")))
+
+        # 确认 Linux UBSan 不再排除 ai_session_routing
+        ubsan_steps = jobs["cpp-linux-ubsan"].get("steps") or []
+        ctest_run = "\n".join(str(s.get("run") or "") for s in ubsan_steps if isinstance(s, dict))
+        self.assertIn("ctest", ctest_run)
+        self.assertNotIn("--exclude-regex", ctest_run)
+        self.assertNotIn("ai_session_routing", ctest_run)
 
 
 if __name__ == "__main__":

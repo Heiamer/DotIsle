@@ -101,6 +101,54 @@ class LocalCheckTests(unittest.TestCase):
             saved = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertTrue(saved["passed"], msg=str(saved))
 
+    def test_missing_pyyaml_fails_closed_for_yaml_files(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(prefix="local-check-noyaml-") as tmp:
+            root = Path(tmp)
+            (root / "sample.yml").write_text("name: test\n", encoding="utf-8")
+            with patch.dict(sys.modules, {"yaml": None}):
+                res = local_check.check_file_hygiene(root, ["sample.yml"])
+            self.assertFalse(res.passed)
+            self.assertTrue(any("PyYAML" in d for d in res.details), msg=str(res.details))
+
+    def test_missing_ruff_fails_closed_for_python_files(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(prefix="local-check-noruff-") as tmp:
+            root = Path(tmp)
+            (root / "sample.py").write_text("x = 1\n", encoding="utf-8")
+            with patch.object(local_check.shutil, "which", return_value=None):
+                res_lint = local_check.check_python_lint(root, ["sample.py"], check_format=False)
+                res_fmt = local_check.check_python_lint(root, ["sample.py"], check_format=True)
+            self.assertFalse(res_lint.passed)
+            self.assertTrue(any("ruff" in d for d in res_lint.details), msg=str(res_lint.details))
+            self.assertFalse(res_fmt.passed)
+            self.assertTrue(any("ruff" in d for d in res_fmt.details), msg=str(res_fmt.details))
+
+    def test_missing_gofmt_and_clang_format_fail_closed_only_when_target_files_exist(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(prefix="local-check-notools-") as tmp:
+            root = Path(tmp)
+            go_file = root / "Go" / "settings-center" / "main.go"
+            cpp_file = root / "Cpp" / "island-core" / "main.cpp"
+            go_file.parent.mkdir(parents=True)
+            cpp_file.parent.mkdir(parents=True)
+            go_file.write_text("package main\n", encoding="utf-8")
+            cpp_file.write_text("int main() { return 0; }\n", encoding="utf-8")
+            with patch.object(local_check.shutil, "which", return_value=None):
+                go_empty = local_check.check_go_format(root, ["README.md"])
+                go_has = local_check.check_go_format(root, ["Go/settings-center/main.go"])
+                cpp_empty = local_check.check_cpp_format(root, ["README.md"])
+                cpp_has = local_check.check_cpp_format(root, ["Cpp/island-core/main.cpp"])
+            self.assertTrue(go_empty.passed)
+            self.assertFalse(go_has.passed)
+            self.assertTrue(any("gofmt" in d for d in go_has.details))
+            self.assertTrue(cpp_empty.passed)
+            self.assertFalse(cpp_has.passed)
+            self.assertTrue(any("clang-format" in d for d in cpp_has.details))
+
 
 if __name__ == "__main__":
     unittest.main()
