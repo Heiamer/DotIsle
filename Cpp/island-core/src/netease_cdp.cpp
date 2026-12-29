@@ -1,4 +1,5 @@
 #include "netease_cdp.h"
+#include "netease_cdp_core.h"
 #include "media_fallback.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -269,23 +270,11 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
 } // namespace
 
 bool NeteaseCdp::validWebSocketPath(std::string_view url, uint16_t port, std::string& outPath) {
-    std::string prefix = "ws://127.0.0.1:" + std::to_string(port);
-    if (!url.starts_with(prefix)) return false;
-    auto path = url.substr(prefix.size());
-    constexpr std::string_view marker = "/devtools/page/";
-    if (!path.starts_with(marker)) return false;
-    auto id = path.substr(marker.size());
-    if (id.empty() || id.size() > 128) return false;
-    for (char c : id) {
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-') return false;
-    }
-    outPath = std::string(path);
-    return true;
+    return netease_cdp_core::validNeteaseWebSocketPath(url, port, outPath);
 }
 
 bool NeteaseCdp::validSongId(std::wstring_view songId) {
-    if (songId.empty() || songId.size() > 32) return false;
-    return std::ranges::all_of(songId, [](wchar_t c) { return c >= L'0' && c <= L'9'; });
+    return netease_cdp_core::validNeteaseSongId(songId);
 }
 
 bool NeteaseCdp::isTrustedCoverUrl(std::wstring_view url) {

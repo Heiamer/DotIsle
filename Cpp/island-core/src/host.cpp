@@ -2,6 +2,7 @@
 #include <utility>
 #include "handles.h"
 #include "media.h"
+#include "music_pulse_core.h"
 #include "notification_inbox.h"
 #include "netease_window.h"
 #include "morph.h"
@@ -3056,11 +3057,28 @@ struct Host {
             bool suspended = manual || fsSuppressed || sessionPaused || (!card.enabled && !stripMode && !sideStripMode);
             frame.hiddenStrip = stripMode && !edgeRevealed;
             const bool secondaryMusicVisible = fsSuppressed && !isSideMode && !card.taskbar.enabled &&
-                card.multiMonitor.enabled && card.multiMonitor.perMonitorFullscreenHide && secondaryIslands.visibleWindowCount() > 0;
-            const bool showMusicPulse = media && card.enabled && !manual && !sessionPaused &&
-                (!fsSuppressed || secondaryMusicVisible) && frame.playing && frame.live && !frame.live->key.empty() &&
-                card.animation && !card.persistent.reducedMotion &&
-                (card.card == Card::music || (frame.dual && card.secondary == L"music"));
+                card.multiMonitor.enabled && card.multiMonitor.perMonitorFullscreenHide &&
+                secondaryIslands.visibleWindowCount() > 0 && !card.mini;
+            const bool taskbarMusicVisible = card.taskbar.enabled && !fsSuppressed &&
+                taskbar.window != nullptr && IsWindowVisible(taskbar.window) != FALSE && taskbar.expanded;
+            // 仅在屏幕上存在可见音波或律动光晕时唤醒 40Hz WASAPI 采样，迷你/隐藏/空闲省电态传空源立即休眠
+            const bool showMusicPulse = music_pulse::shouldSampleMusicPulse(music_pulse::VisibilityInput{
+                .mediaAvailable = static_cast<bool>(media),
+                .cardEnabled = card.enabled,
+                .manualHidden = manual,
+                .sessionPaused = sessionPaused,
+                .fullscreenSuppressed = fsSuppressed,
+                .playing = frame.playing,
+                .hasLiveTrackKey = frame.live && !frame.live->key.empty(),
+                .animationEnabled = card.animation,
+                .reducedMotion = card.persistent.reducedMotion,
+                .isMusicCardOrDualMusic = (card.card == Card::music || (frame.dual && card.secondary == L"music")),
+                .miniMode = card.mini,
+                .hiddenStrip = frame.hiddenStrip,
+                .stopMediaAnimation = card.idleState.stopMediaAnimation,
+                .secondaryMusicVisible = secondaryMusicVisible,
+                .taskbarMusicVisible = taskbarMusicVisible,
+            });
             std::wstring_view audioSource;
             if (showMusicPulse) audioSource = frame.live->source.empty() ? L"*" : std::wstring_view(frame.live->source);
             frame.musicPulse = musicPulse.sample(audioSource);

@@ -109,7 +109,7 @@ func TestMaterialDefaultsAndExplicitSavedValuesAreDistinct(t *testing.T) {
 	}
 }
 
-func TestMaterialOptionsOfferFourUnifiedChoices(t *testing.T) {
+func TestMaterialOptionsOfferFiveUnifiedChoices(t *testing.T) {
 	if len(materialOptions) != 5 {
 		t.Fatalf("materialOptions has %d choices, want 5", len(materialOptions))
 	}

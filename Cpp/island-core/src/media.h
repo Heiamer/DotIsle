@@ -15,6 +15,7 @@ private:
     std::mutex mutex;
     std::condition_variable_any signal;
     std::array<float, 5> levels{};
+    bool workerRunning = false;
     std::jthread worker;
 };
 
