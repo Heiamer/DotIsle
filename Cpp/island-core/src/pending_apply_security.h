@@ -232,6 +232,14 @@ inline PendingApplyValidation validatePendingApplyPaths(
         return res;
     }
 
+    // 严格锁定重启目标为 appDir 直接子项 LyricIsland.exe（大小写不敏感），
+    // 阻断同目录 DotIsle.Updater.exe、LyricIsland.Center.exe 等任意其他二进制切换。
+    const auto exeParts = detail::normalizePathComponents(exe);
+    if (exeParts.empty() || detail::asciiLower(exeParts.back()) != "lyricisland.exe") {
+        res.errorZh = "pending-apply exe 必须严格为受控程序目录下的 LyricIsland.exe";
+        return res;
+    }
+
     if (!cwd.empty() &&
         !detail::isSubpathOf(cwd, appDir, true, false) &&
         !detail::isSubpathOf(cwd, dataDir, true, false)) {
@@ -241,6 +249,224 @@ inline PendingApplyValidation validatePendingApplyPaths(
 
     res.ok = true;
     return res;
+}
+
+struct PendingApplyArgsValidation {
+    bool ok = false;
+    std::string rebuiltArgs;
+    std::string errorZh;
+};
+
+/// 按 Windows CommandLineToArgvW 规则对单个参数执行安全双引号与反斜杠转义（兼容含空格、中文与尾部反斜杠的路径）。
+inline std::string quoteWindowsArg(std::string_view arg) {
+    bool needsQuotes = arg.empty();
+    for (unsigned char ch : arg) {
+        if (ch == ' ' || ch == '\t' || ch == '"') {
+            needsQuotes = true;
+            break;
+        }
+    }
+    if (!needsQuotes) {
+        return std::string(arg);
+    }
+    std::string out;
+    out.reserve(arg.size() + 4);
+    out.push_back('"');
+    size_t backslashes = 0;
+    for (char ch : arg) {
+        if (ch == '\\') {
+            ++backslashes;
+        } else if (ch == '"') {
+            out.append(backslashes * 2 + 1, '\\');
+            out.push_back('"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                out.append(backslashes, '\\');
+                backslashes = 0;
+            }
+            out.push_back(ch);
+        }
+    }
+    if (backslashes > 0) {
+        out.append(backslashes * 2, '\\');
+    }
+    out.push_back('"');
+    return out;
+}
+
+/// 严格解析 Windows 风格命令行参数串：
+/// - 拒绝任何控制字符（除空格与制表符外，阻断 \r、\n、\0 等注入）；
+/// - 拒绝未闭合双引号；
+/// - 正确还原反斜杠转义的双引号与含空格/中文路径。
+inline bool parseWindowsCommandLineArgs(std::string_view rawArgs,
+                                        std::vector<std::string>& outArgs,
+                                        std::string* errorZhOut = nullptr) {
+    outArgs.clear();
+    for (unsigned char ch : rawArgs) {
+        if ((ch < 0x20u && ch != '\t') || ch == 0x7Fu) {
+            if (errorZhOut) *errorZhOut = "pending-apply args 包含非法控制字符或换行符";
+            return false;
+        }
+    }
+
+    size_t i = 0;
+    const size_t n = rawArgs.size();
+    while (i < n) {
+        while (i < n && (rawArgs[i] == ' ' || rawArgs[i] == '\t')) {
+            ++i;
+        }
+        if (i >= n) break;
+
+        std::string token;
+        bool inQuotes = false;
+        while (i < n) {
+            const char ch = rawArgs[i];
+            if (!inQuotes && (ch == ' ' || ch == '\t')) {
+                break;
+            }
+            if (ch == '\\') {
+                size_t bsCount = 0;
+                while (i < n && rawArgs[i] == '\\') {
+                    ++bsCount;
+                    ++i;
+                }
+                if (i < n && rawArgs[i] == '"') {
+                    token.append(bsCount / 2, '\\');
+                    if ((bsCount % 2) == 1) {
+                        token.push_back('"');
+                        ++i;
+                    } else {
+                        inQuotes = !inQuotes;
+                        ++i;
+                    }
+                } else {
+                    token.append(bsCount, '\\');
+                }
+            } else if (ch == '"') {
+                if (inQuotes && i + 1 < n && rawArgs[i + 1] == '"') {
+                    token.push_back('"');
+                    i += 2;
+                } else {
+                    inQuotes = !inQuotes;
+                    ++i;
+                }
+            } else {
+                token.push_back(ch);
+                ++i;
+            }
+        }
+        if (inQuotes) {
+            if (errorZhOut) *errorZhOut = "pending-apply args 包含未闭合的双引号";
+            outArgs.clear();
+            return false;
+        }
+        outArgs.push_back(std::move(token));
+    }
+    return true;
+}
+
+/// 严格白名单校验并安全重建 pending-apply.txt 启动参数：
+/// 仅放行：
+/// - `--demo`
+/// - `--data-dir <path>`（其中 `<path>` 必须语法安全且经 isSubpathOf 确认受控于当前 `expectedDataDir`）
+/// 严格拒绝所有未知参数及内部调度开关（`--apply`、`--apply-module-update`、`--wait-pid`、`--wait-settings-pid` 等）。
+inline PendingApplyArgsValidation validateAndRebuildPendingApplyArgs(
+    std::string_view rawArgs,
+    std::string_view expectedDataDir) {
+    PendingApplyArgsValidation res{};
+    std::vector<std::string> tokens;
+    if (!parseWindowsCommandLineArgs(rawArgs, tokens, &res.errorZh)) {
+        return res;
+    }
+    if (tokens.empty()) {
+        res.ok = true;
+        return res;
+    }
+
+    bool seenDemo = false;
+    bool seenDataDir = false;
+    std::vector<std::string> safeTokens;
+    safeTokens.reserve(tokens.size());
+
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const std::string& tok = tokens[i];
+        if (tok == "--demo") {
+            if (!seenDemo) {
+                safeTokens.push_back(tok);
+                seenDemo = true;
+            }
+            continue;
+        }
+        if (tok == "--data-dir") {
+            if (i + 1 >= tokens.size()) {
+                res.errorZh = "pending-apply args 中 --data-dir 缺少路径参数";
+                return res;
+            }
+            const std::string& dirArg = tokens[++i];
+            if (expectedDataDir.empty() || detail::hasUnsafePathSyntax(expectedDataDir)) {
+                res.errorZh = "pending-apply 缺少有效的受控 dataDir 基线，拒绝 --data-dir 参数";
+                return res;
+            }
+            if (detail::hasUnsafePathSyntax(dirArg) ||
+                !detail::isSubpathOf(dirArg, expectedDataDir, true, false)) {
+                res.errorZh = "pending-apply args 中 --data-dir 越出当前受控数据目录";
+                return res;
+            }
+            if (seenDataDir) {
+                res.errorZh = "pending-apply args 包含重复的 --data-dir 参数";
+                return res;
+            }
+            seenDataDir = true;
+            safeTokens.push_back("--data-dir");
+            safeTokens.push_back(dirArg);
+            continue;
+        }
+        res.errorZh = "pending-apply args 包含非白名单启动参数，拒绝执行";
+        return res;
+    }
+
+    for (size_t i = 0; i < safeTokens.size(); ++i) {
+        if (i > 0) res.rebuiltArgs.push_back(' ');
+        res.rebuiltArgs += quoteWindowsArg(safeTokens[i]);
+    }
+    res.ok = true;
+    return res;
+}
+
+/// 写入 pending-apply.txt 前对转发的 argv 实施白名单过滤与安全重序列化（跳过未知/内部调度参数）。
+inline std::string sanitizeForwardedArgsForPendingApply(
+    const std::vector<std::string>& rawArgv,
+    std::string_view expectedDataDir) {
+    bool seenDemo = false;
+    bool seenDataDir = false;
+    std::vector<std::string> safeTokens;
+    for (size_t i = 0; i < rawArgv.size(); ++i) {
+        const std::string& tok = rawArgv[i];
+        if (tok == "--demo") {
+            if (!seenDemo) {
+                safeTokens.push_back(tok);
+                seenDemo = true;
+            }
+        } else if (tok == "--data-dir" && i + 1 < rawArgv.size()) {
+            const std::string& dirArg = rawArgv[++i];
+            if (!seenDataDir &&
+                !expectedDataDir.empty() &&
+                !detail::hasUnsafePathSyntax(expectedDataDir) &&
+                !detail::hasUnsafePathSyntax(dirArg) &&
+                detail::isSubpathOf(dirArg, expectedDataDir, true, false)) {
+                safeTokens.push_back("--data-dir");
+                safeTokens.push_back(dirArg);
+                seenDataDir = true;
+            }
+        }
+    }
+    std::string rebuilt;
+    for (size_t i = 0; i < safeTokens.size(); ++i) {
+        if (i > 0) rebuilt.push_back(' ');
+        rebuilt += quoteWindowsArg(safeTokens[i]);
+    }
+    return rebuilt;
 }
 
 } // namespace island::pending_apply_security

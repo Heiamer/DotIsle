@@ -7088,20 +7088,20 @@ bool Model::launchModuleApplyHelper(DWORD callerSettingsPid) {
     if (!len || len >= ARRAYSIZE(exePath)) return false;
     int argc = 0;
     std::unique_ptr<LPWSTR, decltype(&LocalFree)> argv(CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
-    std::wstring forwarded;
+    std::vector<std::string> forwardedRaw;
     for (int i = 1; argv && i < argc; ++i) {
-        if (!forwarded.empty()) forwarded += L" ";
-        forwarded += L"\"";
-        forwarded += argv.get()[i];
-        forwarded += L"\"";
+        forwardedRaw.push_back(wideToUtf8Model(argv.get()[i]));
     }
+    const std::string dataDirUtf8 = wideToUtf8Model(directory.wstring());
+    const std::string sanitizedForwardedArgs =
+        island::pending_apply_security::sanitizeForwardedArgsForPendingApply(forwardedRaw, dataDirUtf8);
     const auto pending = module_mgmt::ModuleManager::readPendingApply(directory);
     const auto stagedPathOpt = module_mgmt::ModuleManager::pathFromUtf8(pending.staged);
     if (!stagedPathOpt.has_value() || stagedPathOpt->empty()) return false;
     module_mgmt::ModuleManager::writePendingApply(
         directory, currentModuleAppDir(), pending.id, pending.fileName, *stagedPathOpt,
         pending.rollback, pending.rollbackFailed,
-        wideToUtf8Model(exePath), wideToUtf8Model(forwarded),
+        wideToUtf8Model(exePath), sanitizedForwardedArgs,
         wideToUtf8Model(Path(exePath).parent_path().wstring()));
     std::wstring helper = module_mgmt::buildModuleApplyHelperArgs(
         exePath, static_cast<uint32_t>(GetCurrentProcessId()),

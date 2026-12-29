@@ -2,6 +2,7 @@
 #include "crash_dump_and_log_core.h"
 #include "utf8_util.h"
 #include "pending_apply_security.h"
+#include "system_library_loader.h"
 #include <windows.h>
 #include <dbghelp.h>
 #include <shellapi.h>
@@ -336,21 +337,28 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesyste
     const auto cwdUtf8 = readPendingField(pending, "cwd");
     if (stagedUtf8.empty() || liveUtf8.empty() || exeUtf8.empty()) return 2;
 
+    const std::string dataDirUtf8 = island::utf8::wideToUtf8(dataDir.wstring());
+    const std::string appDirUtf8 = island::utf8::wideToUtf8(appDir.wstring());
     const auto validation = island::pending_apply_security::validatePendingApplyPaths(
-        island::utf8::wideToUtf8(dataDir.wstring()),
-        island::utf8::wideToUtf8(appDir.wstring()),
+        dataDirUtf8,
+        appDirUtf8,
         stagedUtf8,
         liveUtf8,
         exeUtf8,
         cwdUtf8);
     if (!validation.ok) return 2;
 
+    const auto argsValidation = island::pending_apply_security::validateAndRebuildPendingApplyArgs(
+        argsUtf8,
+        dataDirUtf8);
+    if (!argsValidation.ok) return 2;
+
     const auto staged = utf8ToWide(stagedUtf8);
     const auto live = utf8ToWide(liveUtf8);
-    const auto exe = utf8ToWide(exeUtf8);
-    const auto args = utf8ToWide(argsUtf8);
+    const auto canonicalExe = (appDir / L"LyricIsland.exe").wstring();
+    const auto safeArgs = utf8ToWide(argsValidation.rebuiltArgs);
     const auto cwd = utf8ToWide(cwdUtf8);
-    if (isReparsePoint(staged) || isReparsePoint(live) || isReparsePoint(exe) ||
+    if (isReparsePoint(staged) || isReparsePoint(live) || isReparsePoint(canonicalExe) ||
         (!cwd.empty() && isReparsePoint(cwd))) {
         return 2;
     }
@@ -359,16 +367,16 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesyste
     if (!island::atomic_file::atomicReplaceFileFromSource(staged, live, replaceErr, 40)) {
         return 3;
     }
-    std::wstring command = L"\"" + exe + L"\"";
-    if (!args.empty()) {
+    std::wstring command = L"\"" + canonicalExe + L"\"";
+    if (!safeArgs.empty()) {
         command.push_back(L' ');
-        command += args;
+        command += safeArgs;
     }
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION info{};
     std::wstring mutableCmd = command;
-    const auto workDir = cwd.empty() ? std::filesystem::path(exe).parent_path().wstring() : cwd;
-    if (!CreateProcessW(exe.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
+    const auto workDir = cwd.empty() ? appDir.wstring() : cwd;
+    if (!CreateProcessW(canonicalExe.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
                         CREATE_UNICODE_ENVIRONMENT, nullptr, workDir.c_str(), &startup, &info)) {
         return 4;
     }
@@ -380,6 +388,7 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesyste
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
+    island::system_loader::hardenProcessDllSearchDirectories();
     int count{};
     std::unique_ptr<LPWSTR,decltype(&LocalFree)> args(CommandLineToArgvW(GetCommandLineW(),&count),LocalFree);
     bool check = false;

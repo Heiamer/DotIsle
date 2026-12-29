@@ -120,6 +120,54 @@ inline bool verifyPipeSddlPolicy(std::wstring_view sddl, std::wstring_view expec
     return sddl == exactExpected;
 }
 
+/// 构造受保护的私有文件/目录 SDDL（阻断继承，仅允许 SYSTEM 与当前登录用户完全控制）：
+/// - D:P：受保护 DACL（阻断父目录宽泛权限继承）；
+/// - (A;;FA;;;SY)：允许 SYSTEM 文件完全访问（FILE_ALL_ACCESS）；
+/// - (A;;FA;;;<ownerUserSid>)：仅允许当前用户 SID 文件完全访问；
+/// - 隐式拒绝 Everyone(WD) / Authenticated Users(AU) / Builtin Users(BU) / Anonymous(AN) 等宽泛主体。
+inline std::optional<std::wstring> buildRestrictedFileSddl(std::wstring_view ownerUserSid) {
+    if (!isValidWindowsSidString(ownerUserSid)) {
+        return std::nullopt;
+    }
+    std::wstring sddl;
+    sddl.reserve(32 + ownerUserSid.size());
+    sddl.append(L"D:P(A;;FA;;;SY)(A;;FA;;;");
+    sddl.append(ownerUserSid);
+    sddl.push_back(L')');
+    return sddl;
+}
+
+/// 校验私有凭据文件/目录 SDDL 是否严格满足最小权限策略（拒绝 WD/AU/BU/AN 等宽泛主体与未受保护 DACL）。
+inline bool verifyRestrictedFileSddlPolicy(std::wstring_view sddl, std::wstring_view expectedUserSid) noexcept {
+    if (!isValidWindowsSidString(expectedUserSid)) {
+        return false;
+    }
+    if (!sddl.starts_with(L"D:P")) {
+        return false;
+    }
+    constexpr std::wstring_view kForbiddenTrustees[] = {
+        L";;;WD)",
+        L";;;AU)",
+        L";;;AN)",
+        L";;;BU)",
+        L";;;IU)",
+        L";;;NU)",
+        L";;;BG)",
+        L";;;S-1-1-0)",
+        L";;;S-1-5-11)",
+        L";;;S-1-5-7)",
+    };
+    for (const auto forbidden : kForbiddenTrustees) {
+        if (sddl.find(forbidden) != std::wstring_view::npos) {
+            return false;
+        }
+    }
+    std::wstring exactExpected = L"D:P(A;;FA;;;SY)(A;;FA;;;";
+    exactExpected.append(expectedUserSid);
+    exactExpected.push_back(L')');
+    return sddl == exactExpected;
+}
+
 /// 命名管道已连接客户端的身份摘要（由薄 Win32 壳采集，交由纯 C++23 策略判定）。
 struct PipeClientIdentity {
     uint32_t clientPid = 0;

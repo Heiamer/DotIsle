@@ -8,6 +8,9 @@
 // 4. POST Hook 端点强制校验 Content-Type: application/json，拒绝简单跨站表单/纯文本请求；
 // 5. 拒绝重复关键安全头、Transfer-Encoding 走私与畸形 Content-Length。
 
+#include "pipe_security_core.h"
+#include "system_library_loader.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -15,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -26,6 +30,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace island::ai_session::http_security {
@@ -89,7 +100,7 @@ inline std::string generateRandomHexToken(size_t byteCount = kDefaultTokenBytes)
     bool filled = false;
 
 #ifdef _WIN32
-    if (HMODULE bcryptMod = LoadLibraryW(L"bcrypt.dll")) {
+    if (HMODULE bcryptMod = island::system_loader::loadSystemLibraryW(L"bcrypt.dll")) {
         using BCryptGenRandomFn = LONG(WINAPI*)(void*, uint8_t*, ULONG, ULONG);
         auto fn = reinterpret_cast<BCryptGenRandomFn>(
             reinterpret_cast<void*>(GetProcAddress(bcryptMod, "BCryptGenRandom")));
@@ -475,7 +486,95 @@ inline std::string buildAuthenticatedHookCurlCommand(std::string_view authConfig
     return cmd;
 }
 
-/// 持久化高熵 Bearer Token 与 curl 认证配置文件到 <dataDir>/ai-sessions/（拒绝符号链接，原子写入）。
+#ifdef _WIN32
+namespace detail_win32 {
+
+struct LocalFreeDeleter {
+    void operator()(void* p) const noexcept {
+        if (p) LocalFree(p);
+    }
+};
+
+inline bool isReparsePointWin32(const std::filesystem::path& p) noexcept {
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+inline std::optional<std::wstring> queryCurrentProcessUserSidW() {
+    HANDLE rawToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawToken) || !rawToken) {
+        return std::nullopt;
+    }
+    DWORD needed = 0;
+    GetTokenInformation(rawToken, TokenUser, nullptr, 0, &needed);
+    if (needed == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        CloseHandle(rawToken);
+        return std::nullopt;
+    }
+    std::vector<BYTE> buf(needed);
+    if (!GetTokenInformation(rawToken, TokenUser, buf.data(), needed, &needed)) {
+        CloseHandle(rawToken);
+        return std::nullopt;
+    }
+    CloseHandle(rawToken);
+    const auto* tu = reinterpret_cast<const TOKEN_USER*>(buf.data());
+    if (!tu || !tu->User.Sid || !IsValidSid(tu->User.Sid)) {
+        return std::nullopt;
+    }
+    LPWSTR sidStr = nullptr;
+    if (!ConvertSidToStringSidW(tu->User.Sid, &sidStr) || !sidStr) {
+        return std::nullopt;
+    }
+    std::wstring out(sidStr);
+    LocalFree(sidStr);
+    return out;
+}
+
+inline bool volumeSupportsPersistentAcls(const std::filesystem::path& targetPath) noexcept {
+    const std::wstring root = targetPath.root_path().wstring();
+    if (root.empty()) return true;
+    DWORD fsFlags = 0;
+    if (!GetVolumeInformationW(root.c_str(), nullptr, 0, nullptr, nullptr, &fsFlags, nullptr, 0)) {
+        return true; // 无法探测时按 NTFS 严格 fail-closed 处理
+    }
+    return (fsFlags & FILE_PERSISTENT_ACLS) != 0;
+}
+
+inline bool applyProtectedPrivateDacl(const std::filesystem::path& targetPath, PSECURITY_DESCRIPTOR sd) {
+    if (!sd) return false;
+    const DWORD attrs = GetFileAttributesW(targetPath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return false;
+    }
+    BOOL daclPresent = FALSE;
+    BOOL daclDefaulted = FALSE;
+    PACL pDacl = nullptr;
+    if (!GetSecurityDescriptorDacl(sd, &daclPresent, &pDacl, &daclDefaulted) || !daclPresent || !pDacl) {
+        return false;
+    }
+    std::wstring mutablePath = targetPath.wstring();
+    const DWORD err = SetNamedSecurityInfoW(
+        mutablePath.data(),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        nullptr,
+        nullptr,
+        pDacl,
+        nullptr);
+    if (err == ERROR_SUCCESS) {
+        return true;
+    }
+    // 仅在明确为无持久 ACL 的文件系统（如 FAT32/exFAT U 盘）且系统返回不支持时容忍；NTFS 严格 fail-closed
+    if ((err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED) && !volumeSupportsPersistentAcls(targetPath)) {
+        return true;
+    }
+    return false;
+}
+
+} // namespace detail_win32
+#endif
+
+/// 持久化高熵 Bearer Token 与 curl 认证配置文件到 <dataDir>/ai-sessions/（拒绝符号链接，私有权限 + 随机独占临时文件原子写入）。
 inline std::string loadOrCreatePersistedHookToken(const std::filesystem::path& dataDir,
                                                   std::filesystem::path* outCurlConfigPath = nullptr) {
     if (dataDir.empty()) {
@@ -492,8 +591,62 @@ inline std::string loadOrCreatePersistedHookToken(const std::filesystem::path& d
         std::filesystem::is_symlink(curlCfgFile, ec)) {
         return {};
     }
+
+#ifdef _WIN32
+    if (detail_win32::isReparsePointWin32(dir) ||
+        detail_win32::isReparsePointWin32(tokenFile) ||
+        detail_win32::isReparsePointWin32(curlCfgFile)) {
+        return {};
+    }
+
+    const auto userSidOpt = detail_win32::queryCurrentProcessUserSidW();
+    if (!userSidOpt) {
+        return {};
+    }
+    const auto sddlOpt = island::pipe_security::buildRestrictedFileSddl(*userSidOpt);
+    if (!sddlOpt || !island::pipe_security::verifyRestrictedFileSddlPolicy(*sddlOpt, *userSidOpt)) {
+        return {};
+    }
+    PSECURITY_DESCRIPTOR rawSd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddlOpt->c_str(), SDDL_REVISION_1, &rawSd, nullptr) ||
+        !rawSd) {
+        return {};
+    }
+    std::unique_ptr<void, detail_win32::LocalFreeDeleter> sdGuard(rawSd);
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+    sa.lpSecurityDescriptor = rawSd;
+    sa.bInheritHandle = FALSE;
+
+    if (!std::filesystem::exists(dataDir, ec)) {
+        ec.clear();
+        std::filesystem::create_directories(dataDir, ec);
+        if (ec) return {};
+    }
+    if (detail_win32::isReparsePointWin32(dataDir)) {
+        return {};
+    }
+    if (!std::filesystem::exists(dir, ec)) {
+        if (!CreateDirectoryW(dir.c_str(), &sa)) {
+            const DWORD createErr = GetLastError();
+            if (createErr != ERROR_ALREADY_EXISTS) {
+                return {};
+            }
+        }
+    }
+    if (detail_win32::isReparsePointWin32(dir)) {
+        return {};
+    }
+    if (!detail_win32::applyProtectedPrivateDacl(dir, rawSd)) {
+        return {};
+    }
+#else
     std::filesystem::create_directories(dir, ec);
     if (ec) return {};
+    if (std::filesystem::is_symlink(dir, ec)) return {};
+    (void)::chmod(dir.c_str(), 0700);
+#endif
 
     std::string token;
     bool loadedExisting = false;
@@ -512,35 +665,103 @@ inline std::string loadOrCreatePersistedHookToken(const std::filesystem::path& d
         token = generateRandomHexToken(kDefaultTokenBytes);
     }
 
-    auto writeAtomic = [](const std::filesystem::path& target, std::string_view content) -> bool {
+    auto writeAtomic = [&](const std::filesystem::path& target, std::string_view content) -> bool {
         std::error_code wec;
         if (std::filesystem::is_symlink(target, wec)) return false;
-        std::filesystem::path tmp = target;
-        tmp += ".tmp";
-        if (std::filesystem::is_symlink(tmp, wec)) return false;
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!out) return false;
-            out.write(content.data(), static_cast<std::streamsize>(content.size()));
-            out.flush();
-            if (!out) return false;
+        const std::string randSuffix = generateRandomHexToken(8);
+        const std::string tmpName = "." + target.filename().string() + "-" + randSuffix + ".tmp";
+        const std::filesystem::path tmp = target.parent_path() / tmpName;
+
+#ifdef _WIN32
+        if (detail_win32::isReparsePointWin32(target)) return false;
+        HANDLE hFile = CreateFileW(
+            tmp.c_str(),
+            GENERIC_WRITE,
+            0,
+            &sa,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) {
+            return false;
         }
-#ifndef _WIN32
-        std::filesystem::permissions(tmp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-                                     std::filesystem::perm_options::replace, wec);
-#endif
-        std::filesystem::rename(tmp, target, wec);
-        if (wec) {
-            std::filesystem::remove(tmp, wec);
+        bool writeOk = true;
+        size_t offset = 0;
+        while (offset < content.size()) {
+            DWORD written = 0;
+            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(content.size() - offset, 65536u));
+            if (!WriteFile(hFile, content.data() + offset, chunk, &written, nullptr) || written == 0) {
+                writeOk = false;
+                break;
+            }
+            offset += written;
+        }
+        if (writeOk && !FlushFileBuffers(hFile)) {
+            writeOk = false;
+        }
+        CloseHandle(hFile);
+        if (!writeOk) {
+            DeleteFileW(tmp.c_str());
+            return false;
+        }
+        if (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmp.c_str());
             return false;
         }
         return true;
+#else
+        const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd < 0) {
+            return false;
+        }
+        bool writeOk = (::fchmod(fd, 0600) == 0);
+        size_t offset = 0;
+        while (writeOk && offset < content.size()) {
+            const ssize_t n = ::write(fd, content.data() + offset, content.size() - offset);
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR) continue;
+                writeOk = false;
+                break;
+            }
+            offset += static_cast<size_t>(n);
+        }
+        if (writeOk && ::fsync(fd) != 0) {
+            writeOk = false;
+        }
+        if (::close(fd) != 0) {
+            writeOk = false;
+        }
+        if (!writeOk) {
+            (void)::unlink(tmp.c_str());
+            return false;
+        }
+        if (::rename(tmp.c_str(), target.c_str()) != 0) {
+            (void)::unlink(tmp.c_str());
+            return false;
+        }
+        return true;
+#endif
     };
 
     if (!loadedExisting) {
         if (!writeAtomic(tokenFile, token + "\n")) {
             return {};
         }
+    } else {
+        // 存量升级兼容：对已存在且有效的 hook.token 自动收敛为受保护私有权限（不破坏原有令牌值）
+#ifdef _WIN32
+        if (!detail_win32::applyProtectedPrivateDacl(tokenFile, rawSd)) {
+            return {};
+        }
+#else
+        struct stat st{};
+        if (::lstat(tokenFile.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+            return {};
+        }
+        if (::chmod(tokenFile.c_str(), 0600) != 0) {
+            return {};
+        }
+#endif
     }
     const std::string curlCfg = formatCurlAuthConfig(token);
     if (curlCfg.empty() || !writeAtomic(curlCfgFile, curlCfg)) {

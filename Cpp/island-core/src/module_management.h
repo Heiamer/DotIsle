@@ -331,6 +331,44 @@ public:
         return {true, state_.message, false};
     }
 
+    // 提交已通过锁定句柄原子写入并核验 SHA-256 的暂存副本（避免二次按原始路径读取造成 TOCTOU 窗口）
+    CommandOutcome commitPreStagedFile(const std::filesystem::path& appDir,
+                                       const std::filesystem::path& dataDir,
+                                       std::string_view id,
+                                       const std::filesystem::path& preStagedPath) {
+        if (!isKnownModuleId(id)) {
+            state_.phase = "failed";
+            state_.message = "未知模块标识";
+            return {false, state_.message, false};
+        }
+        const auto pe = validatePeDllFile(preStagedPath);
+        if (!pe.valid) {
+            state_.phase = "failed";
+            state_.stagedId.clear();
+            state_.stagedPath.clear();
+            state_.stagedIsRollback = false;
+            state_.message = pe.errorZh;
+            refreshItemsFlags(appDir, dataDir);
+            return {false, pe.errorZh, false};
+        }
+        if (pe.is64Bit != processIs64Bit()) {
+            state_.phase = "failed";
+            state_.stagedId.clear();
+            state_.stagedPath.clear();
+            state_.stagedIsRollback = false;
+            state_.message = "模块 DLL 架构与当前进程不匹配";
+            refreshItemsFlags(appDir, dataDir);
+            return {false, state_.message, false};
+        }
+        state_.phase = "staged";
+        state_.stagedId = std::string(id);
+        state_.stagedPath = preStagedPath.string();
+        state_.stagedIsRollback = false;
+        state_.message = "已校验并暂存模块 " + state_.stagedId + "，等待安装并重启";
+        refresh(appDir, dataDir);
+        return {true, state_.message, false};
+    }
+
     CommandOutcome cancel(const std::filesystem::path& appDir,
                           const std::filesystem::path& dataDir) {
         if (!dataDir.empty()) {
@@ -606,18 +644,26 @@ public:
             errorZh = "模块安装事务缺少暂存或目标路径";
             return false;
         }
+        const std::string dataDirUtf8 = pathToUtf8(dataDir);
+        const std::string appDirUtf8 = pathToUtf8(appDir);
         const std::string exeForValidation = pending.exe.empty()
             ? pathToUtf8(appDir / "LyricIsland.exe")
             : pending.exe;
         const auto validation = island::pending_apply_security::validatePendingApplyPaths(
-            pathToUtf8(dataDir),
-            pathToUtf8(appDir),
+            dataDirUtf8,
+            appDirUtf8,
             pending.staged,
             pending.live,
             exeForValidation,
             pending.cwd);
         if (!validation.ok) {
             errorZh = validation.errorZh.empty() ? "模块安装事务路径校验失败" : validation.errorZh;
+            return false;
+        }
+        const auto argsValidation = island::pending_apply_security::validateAndRebuildPendingApplyArgs(
+            pending.args, dataDirUtf8);
+        if (!argsValidation.ok) {
+            errorZh = argsValidation.errorZh.empty() ? "模块安装事务启动参数校验失败" : argsValidation.errorZh;
             return false;
         }
         const auto stagedOpt = pathFromUtf8(pending.staged);

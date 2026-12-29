@@ -1,6 +1,7 @@
 // 独立纯 C++23 点屿更新器（DotIsle.Updater.exe）：
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
+#include "system_library_loader.h"
 #include "utf8_util.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -990,6 +991,7 @@ bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool co
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    island::system_loader::hardenProcessDllSearchDirectories();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 

@@ -1,6 +1,7 @@
 #include "config_backup.h"
 #include "json_escape.h"
 #include "settings_merge.h"
+#include "system_library_loader.h"
 #include "utf8_util.h"
 
 #include <algorithm>
@@ -1382,7 +1383,7 @@ void inspectMailboxDpapi(const fs::path &dataDir, bool &existsOut,
   using CryptUnprotectFn = BOOL(WINAPI *)(LocalDataBlob *, LPWSTR *,
                                           LocalDataBlob *, PVOID, PVOID, DWORD,
                                           LocalDataBlob *);
-  HMODULE mod = LoadLibraryW(L"crypt32.dll");
+  HMODULE mod = island::system_loader::loadSystemLibraryW(L"crypt32.dll");
   if (!mod) {
     return;
   }

@@ -492,7 +492,7 @@ void testPersistedTokenSymlinkGuards() {
         }
     }
 
-    // 4. hook.token.tmp 或 hook-auth.curl.tmp 为符号链接时必须拒绝
+    // 4. 预置 hook.token.tmp 符号链接时不得跟随或写入诱饵文件（使用随机独占临时文件，诱饵内容逐字节不变）
     {
         const auto caseDir = base / "case_tmp_symlink";
         fs::create_directories(caseDir / "ai-sessions", ec);
@@ -500,9 +500,147 @@ void testPersistedTokenSymlinkGuards() {
         fs::create_symlink(decoyFile, caseDir / "ai-sessions" / "hook.token.tmp", symEc);
         if (!symEc) {
             const std::string tok = loadOrCreatePersistedHookToken(caseDir);
-            check(tok.empty(), "hook.token.tmp symlink must be rejected");
+            check(isValidHookBearerToken(tok), "random exclusive temp file must bypass decoy hook.token.tmp symlink safely");
+            std::ifstream decoyIn(decoyFile, std::ios::binary);
+            std::string decoyContent((std::istreambuf_iterator<char>(decoyIn)), std::istreambuf_iterator<char>());
+            check(decoyContent == "decoy\n", "decoy symlink target must remain completely untouched");
         }
     }
+
+    fs::remove_all(base, ec);
+}
+
+void testFileSddlPolicyAndTempInodeAndAclHardening() {
+    // 1. 纯 C++23 文件级 SDDL 构造与不变量自检
+    {
+        using namespace island::pipe_security;
+        const std::wstring sid = L"S-1-5-21-3623811015-3361044348-30300820-1013";
+        const auto sddl = buildRestrictedFileSddl(sid);
+        check(sddl.has_value(), "buildRestrictedFileSddl must succeed for valid SID");
+        check(*sddl == L"D:P(A;;FA;;;SY)(A;;FA;;;" + sid + L")", "file SDDL must match D:P(A;;FA;;;SY)(A;;FA;;;<sid>)");
+        check(verifyRestrictedFileSddlPolicy(*sddl, sid), "verifyRestrictedFileSddlPolicy must accept valid file SDDL");
+
+        // 拒绝宽泛主体与未受保护 DACL
+        check(!verifyRestrictedFileSddlPolicy(L"D:(A;;FA;;;SY)(A;;FA;;;" + sid + L")", sid), "unprotected DACL rejected");
+        check(!verifyRestrictedFileSddlPolicy(L"D:P(A;;FA;;;SY)(A;;FA;;;" + sid + L")(A;;FA;;;WD)", sid), "WD rejected");
+        check(!verifyRestrictedFileSddlPolicy(L"D:P(A;;FA;;;SY)(A;;FA;;;" + sid + L")(A;;FA;;;AU)", sid), "AU rejected");
+        check(!verifyRestrictedFileSddlPolicy(L"D:P(A;;FA;;;SY)(A;;FA;;;" + sid + L")(A;;FA;;;BU)", sid), "BU rejected");
+        check(!verifyRestrictedFileSddlPolicy(L"D:P(A;;FA;;;SY)(A;;FA;;;" + sid + L")(A;;FA;;;AN)", sid), "AN rejected");
+        check(!buildRestrictedFileSddl(L"S-1-5-21-1-2-3)(A;;FA;;;WD)").has_value(), "SDDL injection in SID rejected");
+    }
+
+    namespace fs = std::filesystem;
+    const auto base = fs::temp_directory_path() / "dotisle_http_hook_acl_inode_test";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    const auto aiDir = base / "ai-sessions";
+    fs::create_directories(aiDir, ec);
+
+#ifndef _WIN32
+    // 2. POSIX：预创建 hook.token.tmp / hook-auth.curl.tmp 常规文件，验证绝不复用其 inode 且预持有只读句柄读不到任何字节
+    {
+        const auto preTokenTmp = aiDir / "hook.token.tmp";
+        const auto preCurlTmp = aiDir / "hook-auth.curl.tmp";
+        const int preTokenFd = ::open(preTokenTmp.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+        const int preCurlFd = ::open(preCurlTmp.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+        check(preTokenFd >= 0 && preCurlFd >= 0, "pre-create .tmp files must succeed");
+        struct stat beforeTokenSt{};
+        struct stat beforeCurlSt{};
+        check(::fstat(preTokenFd, &beforeTokenSt) == 0, "fstat preTokenFd");
+        check(::fstat(preCurlFd, &beforeCurlSt) == 0, "fstat preCurlFd");
+
+        fs::path curlCfg;
+        const std::string token = loadOrCreatePersistedHookToken(base, &curlCfg);
+        check(isValidHookBearerToken(token), "loadOrCreatePersistedHookToken must succeed with pre-existing .tmp files");
+
+        struct stat afterTokenSt{};
+        struct stat afterCurlSt{};
+        check(::stat((aiDir / "hook.token").c_str(), &afterTokenSt) == 0, "stat hook.token");
+        check(::stat(curlCfg.c_str(), &afterCurlSt) == 0, "stat hook-auth.curl");
+        check(afterTokenSt.st_ino != beforeTokenSt.st_ino, "hook.token must NOT reuse pre-created hook.token.tmp inode");
+        check(afterCurlSt.st_ino != beforeCurlSt.st_ino, "hook-auth.curl must NOT reuse pre-created hook-auth.curl.tmp inode");
+        check((afterTokenSt.st_mode & 0777) == 0600, "hook.token mode must be 0600");
+        check((afterCurlSt.st_mode & 0777) == 0600, "hook-auth.curl mode must be 0600");
+
+        char probeBuf[64]{};
+        check(::pread(preTokenFd, probeBuf, sizeof(probeBuf), 0) == 0, "pre-held hook.token.tmp fd must observe 0 bytes");
+        check(::pread(preCurlFd, probeBuf, sizeof(probeBuf), 0) == 0, "pre-held hook-auth.curl.tmp fd must observe 0 bytes");
+        ::close(preTokenFd);
+        ::close(preCurlFd);
+
+        // 存量升级：故意放宽既有 hook.token 为 0644 后再次调用，权限必须被自动收敛回 0600 且令牌不变
+        check(::chmod((aiDir / "hook.token").c_str(), 0644) == 0, "widen existing hook.token to 0644");
+        const std::string token2 = loadOrCreatePersistedHookToken(base, &curlCfg);
+        check(token2 == token, "existing token value must be preserved when converging permissions");
+        struct stat convergedSt{};
+        check(::stat((aiDir / "hook.token").c_str(), &convergedSt) == 0, "stat converged hook.token");
+        check((convergedSt.st_mode & 0777) == 0600, "existing hook.token permissions must converge to 0600");
+    }
+#else
+    // 2. Windows 实机 ACL 验证：校验 hook.token 与 hook-auth.curl 具备 SE_DACL_PROTECTED 且仅含 SYSTEM 与当前用户 SID
+    {
+        fs::path curlCfg;
+        const std::string token = loadOrCreatePersistedHookToken(base, &curlCfg);
+        check(isValidHookBearerToken(token), "Win32 loadOrCreatePersistedHookToken must succeed");
+
+        const auto verifyPrivateDacl = [&](const fs::path& target) {
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            PACL pDacl = nullptr;
+            const DWORD err = GetNamedSecurityInfoW(
+                target.c_str(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                nullptr,
+                nullptr,
+                &pDacl,
+                nullptr,
+                &sd);
+            check(err == ERROR_SUCCESS && sd != nullptr && pDacl != nullptr, "GetNamedSecurityInfoW must succeed");
+            if (err == ERROR_SUCCESS && sd && pDacl) {
+                SECURITY_DESCRIPTOR_CONTROL ctrl = 0;
+                DWORD rev = 0;
+                check(GetSecurityDescriptorControl(sd, &ctrl, &rev) != FALSE, "GetSecurityDescriptorControl");
+                check((ctrl & SE_DACL_PROTECTED) != 0, "DACL must have SE_DACL_PROTECTED");
+
+                LPWSTR sddlStr = nullptr;
+                check(ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                          sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddlStr, nullptr) != FALSE &&
+                          sddlStr != nullptr,
+                      "ConvertSecurityDescriptorToStringSecurityDescriptorW");
+                if (sddlStr) {
+                    const std::wstring sddl(sddlStr);
+                    check(sddl.find(L";;;WD)") == std::wstring::npos, "Win32 DACL must not contain Everyone (WD)");
+                    check(sddl.find(L";;;BU)") == std::wstring::npos, "Win32 DACL must not contain Builtin Users (BU)");
+                    check(sddl.find(L";;;AU)") == std::wstring::npos, "Win32 DACL must not contain Authenticated Users (AU)");
+                    check(sddl.find(L";;;SY)") != std::wstring::npos, "Win32 DACL must contain SYSTEM (SY)");
+                    LocalFree(sddlStr);
+                }
+                LocalFree(sd);
+            }
+        };
+
+        verifyPrivateDacl(aiDir / "hook.token");
+        verifyPrivateDacl(curlCfg);
+
+        // 存量升级：故意对既有 hook.token 赋予宽泛 Everyone 权限后再次调用，必须自动收敛回受保护私有 DACL 且保留原令牌
+        PSECURITY_DESCRIPTOR wideSd = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:(A;;FA;;;WD)", SDDL_REVISION_1, &wideSd, nullptr) &&
+            wideSd) {
+            BOOL daclPresent = FALSE;
+            BOOL daclDefaulted = FALSE;
+            PACL wideDacl = nullptr;
+            if (GetSecurityDescriptorDacl(wideSd, &daclPresent, &wideDacl, &daclDefaulted) && daclPresent && wideDacl) {
+                std::wstring tokPathW = (aiDir / "hook.token").wstring();
+                SetNamedSecurityInfoW(tokPathW.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, wideDacl, nullptr);
+            }
+            LocalFree(wideSd);
+        }
+        const std::string token2 = loadOrCreatePersistedHookToken(base, &curlCfg);
+        check(token2 == token, "existing token must remain intact after Win32 DACL convergence");
+        verifyPrivateDacl(aiDir / "hook.token");
+    }
+#endif
 
     fs::remove_all(base, ec);
 }
@@ -516,6 +654,7 @@ int main() {
     testHttpBodyCompletenessAndJsonSurrogateDecoding();
     testHttpEdgeCasesAndRouteAliases();
     testPersistedTokenSymlinkGuards();
+    testFileSddlPolicyAndTempInodeAndAclHardening();
     if (g_failures != 0) {
         std::fprintf(stderr, "ai_session_http_security_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);
         return 1;

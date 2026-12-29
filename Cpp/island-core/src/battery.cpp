@@ -1,4 +1,5 @@
 #include "battery.h"
+#include "system_library_loader.h"
 #include <windows.h>
 #include <objbase.h>
 #include <cfgmgr32.h>
@@ -436,7 +437,7 @@ void appendXInputWirelessGamepads(std::vector<WirelessBattery>& out, std::unorde
         BYTE BatteryLevel;
     };
     using FnGetBattery = DWORD(WINAPI*)(DWORD, BYTE, XInputBatteryInfo*);
-    static HMODULE mod = LoadLibraryW(L"xinput1_4.dll");
+    static HMODULE mod = island::system_loader::loadSystemLibraryW(L"xinput1_4.dll");
     if (!mod) return;
     static auto fn = reinterpret_cast<FnGetBattery>(GetProcAddress(mod, "XInputGetBatteryInformation"));
     if (!fn) return;

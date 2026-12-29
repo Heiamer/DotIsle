@@ -148,12 +148,33 @@ void testAiHookCorruptedJsonRejectedAndAtomicReplace() {
 
 void testModuleInspectPathAndTrustBoundary() {
     using namespace island::module_mgmt;
-    const std::vector<std::string> roots = {
+    const std::string kOfficialThumb =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const std::string kThirdPartyThumb =
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const std::string kRootThumb =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    ModuleTrustPolicy basePolicy{};
+    basePolicy.controlledRoots = {
         R"(C:\Program Files\DotIsle)",
         R"(C:\Users\Alice\AppData\Local\DotIsle\Cache\ModuleStage)",
     };
+    basePolicy.allowedThumbprints = {kOfficialThumb};
+    basePolicy.allowUnsignedInControlledRoots = true;
 
-    // 阻断 UNC / 设备前缀 / NT 命名空间 / ADS / 目录穿越 / 尾随点空格 / 非 DLL
+    ModuleAuthenticodeInfo officialSig{};
+    officialSig.signatureValid = true;
+    officialSig.revocationChecked = true;
+    officialSig.hasCodeSigningEku = true;
+    officialSig.leafSha256 = kOfficialThumb;
+    officialSig.chainSha256 = {kOfficialThumb, kRootThumb};
+    officialSig.subjectName = "DotIsle Official";
+    officialSig.organizationName = "DotIsle";
+
+    ModuleAuthenticodeInfo unsignedSig{};
+
+    // 1. 阻断 UNC / 设备前缀 / NT 命名空间 / ADS / 目录穿越 / 尾随点空格 / 非 DLL（即便声称官方签名也必须无条件拒绝）
     for (const char* badPath : {
              "",
              R"(\\attacker\share\dotisle_focus.dll)",
@@ -175,29 +196,151 @@ void testModuleInspectPathAndTrustBoundary() {
         std::string err;
         CHECK(!validateModuleDllPathString(badPath, &err));
         CHECK(!err.empty());
-        // 即便声称已签名也必须无条件拒绝非法路径
-        CHECK(!evaluateModuleLoadPolicy(badPath, true, roots, true, &err));
+        CHECK(!evaluateModuleLoadPolicy(badPath, officialSig, basePolicy, &err));
     }
 
-    // 未验签且不在受控目录白名单内的 DLL 必须拒绝
+    // 2. 未验签且不在受控目录白名单内的 DLL 必须拒绝
     {
         std::string err;
-        CHECK(!evaluateModuleLoadPolicy(R"(C:\Users\Alice\Downloads\untrusted.dll)", false, roots, true, &err));
+        CHECK(!evaluateModuleLoadPolicy(R"(C:\Users\Alice\Downloads\untrusted.dll)", unsignedSig, basePolicy, &err));
         CHECK(!err.empty());
     }
 
-    // 未验签但严格位于受控目录白名单内：allowUnsignedInControlledRoots=true 时放行，false 时拒绝
+    // 3. 第三方有效签名（完整链 + EKU + 吊销通过，但指纹不在官方白名单内）-> 必须拒绝！
     {
+        ModuleAuthenticodeInfo thirdPartySig = officialSig;
+        thirdPartySig.leafSha256 = kThirdPartyThumb;
+        thirdPartySig.chainSha256 = {kThirdPartyThumb, kRootThumb};
+        thirdPartySig.subjectName = "Microsoft Windows";
+        thirdPartySig.organizationName = "Microsoft Corporation";
         std::string err;
-        CHECK(evaluateModuleLoadPolicy(R"(C:\Program Files\DotIsle\dotisle_focus.dll)", false, roots, true, &err));
-        CHECK(!evaluateModuleLoadPolicy(R"(C:\Program Files\DotIsle\dotisle_focus.dll)", false, roots, false, &err));
+        CHECK(!evaluateModuleLoadPolicy(R"(D:\External\third_party_signed.dll)", thirdPartySig, basePolicy, &err));
+        CHECK(!err.empty());
     }
 
-    // 已通过 Authenticode 验签且路径合法的本地 DLL 放行
+    // 4. 缺失 Code Signing EKU -> 必须拒绝
+    {
+        ModuleAuthenticodeInfo noEku = officialSig;
+        noEku.hasCodeSigningEku = false;
+        std::string err;
+        CHECK(!evaluateModuleLoadPolicy(R"(D:\External\no_eku.dll)", noEku, basePolicy, &err));
+        CHECK(!err.empty());
+    }
+
+    // 5. 吊销状态检查未通过 -> 必须拒绝
+    {
+        ModuleAuthenticodeInfo badRevoke = officialSig;
+        badRevoke.revocationChecked = false;
+        std::string err;
+        CHECK(!evaluateModuleLoadPolicy(R"(D:\External\revoked.dll)", badRevoke, basePolicy, &err));
+        CHECK(!err.empty());
+    }
+
+    // 6. 无官方白名单且宿主未签名时，对外部已签名 DLL 必须 fail-closed 拒绝
+    {
+        ModuleTrustPolicy noWhitelistPolicy{};
+        noWhitelistPolicy.controlledRoots = basePolicy.controlledRoots;
+        noWhitelistPolicy.allowUnsignedInControlledRoots = true;
+        std::string err;
+        CHECK(!evaluateModuleLoadPolicy(R"(D:\External\signed_without_whitelist.dll)", officialSig, noWhitelistPolicy, &err));
+        CHECK(!err.empty());
+    }
+
+    // 7. 匹配主进程自身签名者指纹时，合法外部官方 DLL 放行
+    {
+        ModuleTrustPolicy hostMatchPolicy{};
+        hostMatchPolicy.controlledRoots = basePolicy.controlledRoots;
+        hostMatchPolicy.hostProcessThumbprint = kOfficialThumb;
+        std::string err;
+        CHECK(evaluateModuleLoadPolicy(R"(D:\SignedModules\dotisle_focus.dll)", officialSig, hostMatchPolicy, &err));
+    }
+
+    // 8. 同时配置指纹与发布者主体白名单时，主体不匹配也必须拒绝
+    {
+        ModuleTrustPolicy strictSubPolicy = basePolicy;
+        strictSubPolicy.allowedSubjects = {"DotIsle Official"};
+        ModuleAuthenticodeInfo wrongSub = officialSig;
+        wrongSub.subjectName = "Evil Publisher";
+        wrongSub.organizationName = "Evil Corp";
+        std::string err;
+        CHECK(!evaluateModuleLoadPolicy(R"(D:\SignedModules\dotisle_focus.dll)", wrongSub, strictSubPolicy, &err));
+        CHECK(evaluateModuleLoadPolicy(R"(D:\SignedModules\dotisle_focus.dll)", officialSig, strictSubPolicy, &err));
+    }
+
+    // 9. 未验签但严格位于受控目录白名单内：allowUnsignedInControlledRoots=true 放行，false 拒绝
     {
         std::string err;
-        CHECK(evaluateModuleLoadPolicy(R"(D:\SignedModules\dotisle_focus.dll)", true, roots, true, &err));
+        CHECK(evaluateModuleLoadPolicy(R"(C:\Program Files\DotIsle\dotisle_focus.dll)", unsignedSig, basePolicy, &err));
+        ModuleTrustPolicy disallowUnsigned = basePolicy;
+        disallowUnsigned.allowUnsignedInControlledRoots = false;
+        CHECK(!evaluateModuleLoadPolicy(R"(C:\Program Files\DotIsle\dotisle_focus.dll)", unsignedSig, disallowUnsigned, &err));
     }
+
+    // 10. 合法官方指纹的外部 DLL 放行（含大小写不敏感匹配）
+    {
+        ModuleAuthenticodeInfo upperThumb = officialSig;
+        for (char& ch : upperThumb.leafSha256) {
+            if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+        }
+        std::string err;
+        CHECK(evaluateModuleLoadPolicy(R"(D:\SignedModules\dotisle_focus.dll)", upperThumb, basePolicy, &err));
+    }
+
+#ifdef _WIN32
+    // Windows 实机校验：
+    // A. 将合法第三方已签名的系统 DLL（System32\version.dll）复制到非受控目录后，verifyModuleBeforeExecutableLoad 必须拒绝
+    {
+        const auto extDir = makeUniqueTempDir("ext_signed_dll");
+        wchar_t sysDir[MAX_PATH]{};
+        const UINT sysLen = GetSystemDirectoryW(sysDir, MAX_PATH);
+        CHECK(sysLen > 0 && sysLen < MAX_PATH);
+        const std::filesystem::path srcSysDll = std::filesystem::path(sysDir) / L"version.dll";
+        const std::filesystem::path copiedDll = extDir / L"third_party_version.dll";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(srcSysDll, ec)) {
+            std::filesystem::copy_file(srcSysDll, copiedDll, std::filesystem::copy_options::overwrite_existing, ec);
+            CHECK(!ec);
+            std::string errZh;
+            const auto locked = verifyModuleBeforeExecutableLoad(copiedDll, {}, errZh);
+            CHECK(!locked.has_value());
+            CHECK(!errZh.empty());
+        }
+        std::filesystem::remove_all(extDir, ec);
+    }
+
+    // B. 受控目录内只读锁定会话存活期间：外部写/重命名/删除因 FILE_SHARE_READ 独占写锁被拒绝，且锁定写入的 staged.dll SHA-256 一致
+    {
+        const auto ctrlDir = makeUniqueTempDir("ctrl_lock_dll");
+        wchar_t sysDir[MAX_PATH]{};
+        const UINT sysLen = GetSystemDirectoryW(sysDir, MAX_PATH);
+        CHECK(sysLen > 0 && sysLen < MAX_PATH);
+        const std::filesystem::path srcSysDll = std::filesystem::path(sysDir) / L"version.dll";
+        const std::filesystem::path ctrlDll = ctrlDir / L"dotisle_focus.dll";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(srcSysDll, ec)) {
+            std::filesystem::copy_file(srcSysDll, ctrlDll, std::filesystem::copy_options::overwrite_existing, ec);
+            CHECK(!ec);
+            std::string errZh;
+            const auto locked = verifyModuleBeforeExecutableLoad(ctrlDll, {ctrlDir}, errZh);
+            CHECK(locked.has_value() && static_cast<bool>(*locked));
+            CHECK(isValidSha256Hex(locked->sha256Hex()));
+
+            // 锁定期间尝试以写模式打开、重命名、删除均必须失败
+            HANDLE hWrite = CreateFileW(ctrlDll.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            CHECK(hWrite == INVALID_HANDLE_VALUE);
+            CHECK(DeleteFileW(ctrlDll.c_str()) == FALSE);
+            const auto renamedPath = ctrlDir / L"renamed.dll";
+            CHECK(MoveFileW(ctrlDll.c_str(), renamedPath.c_str()) == FALSE);
+
+            // 直接通过锁定句柄原子写出 staged.dll 并验证 SHA-256 完全一致
+            const auto stagedDll = ctrlDir / L"stage" / L"staged.dll";
+            std::string stageErr;
+            CHECK(writeLockedSessionToStagedAtomically(*locked, stagedDll, stageErr));
+            CHECK(island::backup::sha256Hex(readBytes(stagedDll)) == locked->sha256Hex());
+        }
+        std::filesystem::remove_all(ctrlDir, ec);
+    }
+#endif
 }
 
 void testWicWallpaperDecodeBoundsAndOverflow() {
@@ -403,15 +546,32 @@ void testPendingApplyPathTraversalBlocked() {
                appDir)
                .ok);
 
-    // exe 劫持至系统二进制或越出 appDir -> 拦截
-    CHECK(!validatePendingApplyPaths(
-               dataDir,
-               appDir,
-               R"(C:\Users\Alice\AppData\Local\DotIsle\Cache\ModuleStage\focus\dotisle_focus.dll)",
-               R"(C:\Program Files\DotIsle\dotisle_focus.dll)",
-               R"(C:\Windows\System32\cmd.exe)",
-               appDir)
-               .ok);
+    // exe 劫持至同目录非 LyricIsland.exe（DotIsle.Updater.exe / LyricIsland.Center.exe）或系统二进制 -> 拦截
+    for (const char* badExe : {
+             R"(C:\Program Files\DotIsle\DotIsle.Updater.exe)",
+             R"(C:\Program Files\DotIsle\LyricIsland.Center.exe)",
+             R"(C:\Program Files\DotIsle\other.exe)",
+             R"(C:\Windows\System32\cmd.exe)",
+         }) {
+        CHECK(!validatePendingApplyPaths(
+                   dataDir,
+                   appDir,
+                   R"(C:\Users\Alice\AppData\Local\DotIsle\Cache\ModuleStage\focus\dotisle_focus.dll)",
+                   R"(C:\Program Files\DotIsle\dotisle_focus.dll)",
+                   badExe,
+                   appDir)
+                   .ok);
+    }
+
+    // 大小写不敏感的 LyricIsland.exe 放行
+    CHECK(validatePendingApplyPaths(
+              dataDir,
+              appDir,
+              R"(C:\Users\Alice\AppData\Local\DotIsle\Cache\ModuleStage\focus\dotisle_focus.dll)",
+              R"(C:\Program Files\DotIsle\dotisle_focus.dll)",
+              R"(C:\Program Files\DotIsle\lyricisland.EXE)",
+              appDir)
+              .ok);
 
     // cwd 越出受控目录 -> 拦截
     CHECK(!validatePendingApplyPaths(
@@ -422,6 +582,51 @@ void testPendingApplyPathTraversalBlocked() {
                R"(C:\Program Files\DotIsle\LyricIsland.exe)",
                R"(C:\Windows\System32)")
                .ok);
+
+    // 启动参数白名单校验与安全重序列化
+    {
+        const std::string cnDataDir = "C:\\Users\\Alice Smith\\\xE6\xB5\x8B\xE8\xAF\x95\xE6\x95\xB0\xE6\x8D\xAE\\DotIsle";
+        // 空参数放行
+        const auto emptyRes = validateAndRebuildPendingApplyArgs("", cnDataDir);
+        CHECK(emptyRes.ok && emptyRes.rebuiltArgs.empty());
+
+        // 合法 --demo 与含空格+中文路径的 --data-dir 放行并正确安全转义
+        const auto validRes = validateAndRebuildPendingApplyArgs(
+            "--demo --data-dir \"" + cnDataDir + "\"", cnDataDir);
+        CHECK(validRes.ok);
+        CHECK(validRes.rebuiltArgs == "--demo --data-dir \"" + cnDataDir + "\"");
+        // 验证安全重序列化结果再次解析后完全一致
+        std::vector<std::string> reparsed;
+        CHECK(parseWindowsCommandLineArgs(validRes.rebuiltArgs, reparsed));
+        CHECK(reparsed.size() == 3u && reparsed[0] == "--demo" && reparsed[1] == "--data-dir" && reparsed[2] == cnDataDir);
+
+        // 拒绝各类注入参数、内部调度开关、越界 --data-dir、控制字符与未闭合引号
+        for (const char* badArgs : {
+                 "--apply --target C:\\Program Files\\DotIsle --package C:\\Temp\\evil.zip --sha256 00",
+                 "--apply-module-update --data-dir C:\\Users\\Alice\\AppData\\Local\\DotIsle",
+                 "--wait-pid 1234",
+                 "--wait-settings-pid 5678",
+                 "--module-check",
+                 "--data-dir C:\\Temp\\evil",
+                 "--data-dir",
+                 "--data-dir \"C:\\Users\\Alice\\AppData\\Local\\DotIsle\\..\\evil\"",
+                 "--demo --unknown-flag",
+                 "--demo\r\n--apply",
+                 "--demo \"unclosed quote",
+             }) {
+            const auto badRes = validateAndRebuildPendingApplyArgs(badArgs, dataDir);
+            CHECK(!badRes.ok);
+            CHECK(!badRes.errorZh.empty());
+        }
+
+        // sanitizeForwardedArgsForPendingApply 过滤非法参数并仅保留白名单参数
+        const std::vector<std::string> rawForwarded = {
+            "--apply-module-update", "--wait-pid", "999", "--demo",
+            "--data-dir", cnDataDir, "--evil", "1"
+        };
+        const std::string sanitized = sanitizeForwardedArgsForPendingApply(rawForwarded, cnDataDir);
+        CHECK(sanitized == "--demo --data-dir \"" + cnDataDir + "\"");
+    }
 }
 
 } // namespace

@@ -22,6 +22,7 @@
 
 #include "wechat4_logic.h"
 #include "pe_and_int_guard.h"
+#include "system_library_loader.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -705,7 +706,7 @@ inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
 // 动态查询注册表 HKCR\weixin\shell\open\command（不引入额外静态链接依赖）
 inline std::wstring readRegisteredWeixinProtocolCommand() {
     using RegGetValueWFn = LONG(WINAPI*)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
-    HMODULE advapi = LoadLibraryW(L"advapi32.dll");
+    HMODULE advapi = island::system_loader::loadSystemLibraryW(L"advapi32.dll");
     if (!advapi) {
         return {};
     }
@@ -752,7 +753,7 @@ inline bool readExecutableVersionInfo(const std::wstring& canonicalExePath, WeCh
     using GetFileVersionInfoWFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
     using VerQueryValueWFn = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
 
-    HMODULE verMod = LoadLibraryW(L"version.dll");
+    HMODULE verMod = island::system_loader::loadSystemLibraryW(L"version.dll");
     if (!verMod) {
         return false;
     }
@@ -903,7 +904,7 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile,
         using GetAclInformationFn = BOOL(WINAPI*)(PACL, LPVOID, DWORD, ACL_INFORMATION_CLASS);
         using GetAceFn = BOOL(WINAPI*)(PACL, DWORD, LPVOID*);
 
-        HMODULE advapi = LoadLibraryW(L"advapi32.dll");
+        HMODULE advapi = island::system_loader::loadSystemLibraryW(L"advapi32.dll");
         if (!advapi) {
             return false;
         }
@@ -1038,11 +1039,11 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile,
     using CertGetEnhancedKeyUsageFn = BOOL(WINAPI*)(PCCERT_CONTEXT, DWORD, PCERT_ENHKEY_USAGE, DWORD*);
     using CertGetCertPropFn = BOOL(WINAPI*)(PCCERT_CONTEXT, DWORD, void*, DWORD*);
 
-    HMODULE wintrust = LoadLibraryW(L"wintrust.dll");
+    HMODULE wintrust = island::system_loader::loadSystemLibraryW(L"wintrust.dll");
     if (!wintrust) {
         return false;
     }
-    HMODULE crypt32 = LoadLibraryW(L"crypt32.dll");
+    HMODULE crypt32 = island::system_loader::loadSystemLibraryW(L"crypt32.dll");
     auto verifyTrust = reinterpret_cast<WinVerifyTrustFn>(GetProcAddress(wintrust, "WinVerifyTrust"));
     auto provDataFromState =
         reinterpret_cast<ProvDataFromStateDataFn>(GetProcAddress(wintrust, "WTHelperProvDataFromStateData"));

@@ -675,6 +675,42 @@ void testModuleHotUpdateUtf8JournalAndAtomicReplace() {
         assert(content == "KEEP-INTACT");
     }
 
+    // 3b. applyPendingFiles rejects DotIsle.Updater.exe target and injected --apply args before touching live DLL
+    {
+        std::ofstream(liveDll, std::ios::binary) << "KEEP-INTACT-2";
+        island::backup::BackupError berr;
+        const std::string updaterExeUtf8 = island::module_mgmt::ModuleManager::pathToUtf8(appDir / "DotIsle.Updater.exe");
+        const std::string badExePending =
+            "id=focus\nfileName=dotisle_focus.dll\n"
+            "staged=" + island::module_mgmt::ModuleManager::pathToUtf8(stagedDll) + "\n"
+            "live=" + island::module_mgmt::ModuleManager::pathToUtf8(liveDll) + "\n"
+            "exe=" + updaterExeUtf8 + "\n"
+            "args=--apply --target C:\\Evil\n"
+            "cwd=" + cwdUtf8 + "\n";
+        assert(island::backup::atomicWriteFile(
+            island::module_mgmt::ModuleManager::pendingApplyPath(dataDir), badExePending, berr));
+        std::string errZh;
+        assert(!island::module_mgmt::ModuleManager::applyPendingFiles(dataDir, appDir, errZh));
+        assert(!errZh.empty());
+
+        const std::string badArgsPending =
+            "id=focus\nfileName=dotisle_focus.dll\n"
+            "staged=" + island::module_mgmt::ModuleManager::pathToUtf8(stagedDll) + "\n"
+            "live=" + island::module_mgmt::ModuleManager::pathToUtf8(liveDll) + "\n"
+            "exe=" + exeUtf8 + "\n"
+            "args=--data-dir C:\\Temp\\evil\n"
+            "cwd=" + cwdUtf8 + "\n";
+        assert(island::backup::atomicWriteFile(
+            island::module_mgmt::ModuleManager::pendingApplyPath(dataDir), badArgsPending, berr));
+        errZh.clear();
+        assert(!island::module_mgmt::ModuleManager::applyPendingFiles(dataDir, appDir, errZh));
+        assert(!errZh.empty());
+
+        std::ifstream in(liveDll, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(content == "KEEP-INTACT-2");
+    }
+
     // 4. atomicReplaceFileFromSource failure (missing source) preserves destination untouched
     {
         std::string errZh;

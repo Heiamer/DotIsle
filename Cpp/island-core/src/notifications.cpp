@@ -1,4 +1,5 @@
 #include "notifications.h"
+#include "system_library_loader.h"
 #include "telemetry_policy.h"
 #include "utf8_util.h"
 #include "notification_cache.h"
@@ -439,7 +440,7 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
     self->wpnLastPoll = now;
 
     if (!self->sqliteMod) {
-        self->sqliteMod = LoadLibraryW(L"winsqlite3.dll");
+        self->sqliteMod = island::system_loader::loadSystemLibraryW(L"winsqlite3.dll");
         if (!self->sqliteMod) return false;
     }
     using fn_open_v2 = int (__cdecl*)(const char*, void**, int, const char*);

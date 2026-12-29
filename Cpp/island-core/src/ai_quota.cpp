@@ -3,6 +3,7 @@
 #include "ai_quota_parse.h"
 #include "utf8_util.h"
 #include <winsock2.h>
+#include "cli_path_security_core.h"
 #include <ws2tcpip.h>
 #include <windows.h>
 #undef GetObject
@@ -990,15 +991,20 @@ std::optional<LocalReading> parseCodexRateLimitResult(const JsonObject& resObj, 
 
 std::filesystem::path findLocalCliExecutable(std::wstring_view toolName, bool allowCmd = false) {
     std::error_code ec;
+    const std::wstring localAppData = envVar(L"LOCALAPPDATA");
+    const auto untrustedDirs = island::cli_path_security::win32::collectUntrustedSearchDirsW();
+
     if (toolName == L"agy") {
         if (auto custom = envVar(L"ANTIGRAVITY_CLI_PATH"); !custom.empty()) {
-            std::filesystem::path p(custom);
-            if (p.is_absolute() && std::filesystem::is_regular_file(p, ec)) return p;
+            // ANTIGRAVITY_CLI_PATH 必须为盘符绝对 .exe 路径，拒绝 UNC、重解析点与低信任目录（绝不放行 .cmd）
+            auto verified = island::cli_path_security::win32::verifyTrustedCliFileW(
+                std::filesystem::path(custom), false, localAppData, untrustedDirs, false);
+            if (!verified.empty()) return verified;
         }
     }
     std::vector<std::filesystem::path> dirs;
-    if (auto lp = envVar(L"LOCALAPPDATA"); !lp.empty()) {
-        std::filesystem::path l(lp);
+    if (!localAppData.empty()) {
+        std::filesystem::path l(localAppData);
         if (toolName == L"agy") dirs.push_back(l / L"agy" / L"bin");
         if (toolName == L"codex") {
             // 优先按修改时间倒序查找 %LOCALAPPDATA%\OpenAI\Codex\bin\<版本目录>\codex.exe（与本机 codex.cmd 一致）
@@ -1036,33 +1042,18 @@ std::filesystem::path findLocalCliExecutable(std::wstring_view toolName, bool al
     if (auto ap = envVar(L"APPDATA"); !ap.empty()) {
         dirs.push_back(std::filesystem::path(ap) / L"npm");
     }
-    // 先在已知目录与 PATH 优先找原生 .exe
-    for (const auto& d : dirs) {
-        auto exe = d / (std::wstring(toolName) + L".exe");
-        if (std::filesystem::is_regular_file(exe, ec)) return exe;
-    }
-    wchar_t found[MAX_PATH]{};
-    const std::wstring exeName = std::wstring(toolName) + L".exe";
-    if (SearchPathW(nullptr, exeName.c_str(), nullptr, MAX_PATH, found, nullptr) > 0) {
-        return std::filesystem::path(found);
-    }
-    // 仅在工具安装检测时回退查找 .cmd 包装启动器（绝不用于直接执行子进程）
-    if (allowCmd) {
-        for (const auto& d : dirs) {
-            auto cmd = d / (std::wstring(toolName) + L".cmd");
-            if (std::filesystem::is_regular_file(cmd, ec)) return cmd;
-        }
-        const std::wstring cmdName = std::wstring(toolName) + L".cmd";
-        if (SearchPathW(nullptr, cmdName.c_str(), nullptr, MAX_PATH, found, nullptr) > 0) {
-            return std::filesystem::path(found);
-        }
-    }
-    return {};
+
+    // 不使用不安全的默认目录搜索，仅遍历预设受信任安装目录与经清洗后的绝对 PATH 目录
+    const std::wstring pathEnv = envVar(L"PATH");
+    return island::cli_path_security::win32::findTrustedCliExecutableInDirsW(
+        toolName, dirs, pathEnv, localAppData, untrustedDirs, allowCmd);
 }
 
 std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t nowSec) {
-    std::filesystem::path exe = findLocalCliExecutable(L"codex");
-    if (exe.empty() || stop.stop_requested()) return std::nullopt;
+    std::filesystem::path exe = findLocalCliExecutable(L"codex", false);
+    if (exe.empty() || !island::cli_path_security::isSafeCliExecutablePath(exe.wstring(), false) || stop.stop_requested()) {
+        return std::nullopt;
+    }
 
     static std::atomic<std::uint64_t> codexPipeSeq{0};
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -1557,7 +1548,9 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
 
 std::optional<LocalReading> readAntigravityCli(int64_t nowSec, calendar::CancelGroup* cancelGroup) {
     std::filesystem::path exe = findLocalCliExecutable(L"agy", false);
-    if (exe.empty()) return std::nullopt;
+    if (exe.empty() || !island::cli_path_security::isSafeCliExecutablePath(exe.wstring(), false)) {
+        return std::nullopt;
+    }
 
     // 在独立空临时目录执行官方只读命令 `agy.exe -p /usage --output-format json`，零对话轮次、零 token 消耗
     std::error_code ec;
