@@ -2,6 +2,7 @@
 #include "telemetry_policy.h"
 #include "utf8_util.h"
 #include "notification_cache.h"
+#include "notification_lifecycle_core.h"
 #include "notification_text.h"
 #include "notification_wnf.h"
 #include <atomic>
