@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace island::notification_lifecycle {
@@ -122,5 +124,38 @@ struct PermissionBackoffState {
         accessRequested = false;
     }
 };
+
+struct WpnTempSnapshotPaths {
+    std::filesystem::path mainDb;
+    std::filesystem::path walFile;
+    std::filesystem::path shmFile;
+};
+
+/// 生成按当前进程 PID 隔离的便携模式临时通知数据库快照路径（主库 + -wal + -shm）。
+[[nodiscard]] inline WpnTempSnapshotPaths makeWpnTempSnapshotPaths(
+    const std::filesystem::path& tempDir,
+    std::uint32_t processId) {
+    const std::string stem = "dotisle_wpn_ro_" + std::to_string(processId) + ".db";
+    WpnTempSnapshotPaths paths{};
+    paths.mainDb = tempDir / stem;
+    paths.walFile = tempDir / (stem + "-wal");
+    paths.shmFile = tempDir / (stem + "-shm");
+    return paths;
+}
+
+/// 清理便携模式临时通知数据库及其 -wal/-shm 副文件（不抛异常，返回全部文件均已清理或本不存在）。
+inline bool cleanupWpnTempSnapshotFiles(const WpnTempSnapshotPaths& paths) noexcept {
+    bool allClean = true;
+    const std::filesystem::path* files[3] = {&paths.mainDb, &paths.walFile, &paths.shmFile};
+    for (const auto* p : files) {
+        if (!p || p->empty()) continue;
+        std::error_code ec;
+        std::filesystem::remove(*p, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            allClean = false;
+        }
+    }
+    return allClean;
+}
 
 } // namespace island::notification_lifecycle

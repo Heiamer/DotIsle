@@ -2,6 +2,7 @@
 
 #include "ai_session_dir_cache.h"
 #include "ai_session_jsonl_tail.h"
+#include "ai_session_poll_policy.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -195,11 +196,16 @@ public:
     void startBackground(std::function<void()> onChanged);
     /// 停止后台轮询线程。
     void stopBackground();
-    /// 唤醒后台线程立即执行一次探测（非阻塞）。
+    /// 同步系统待机/挂起态（锁屏、全屏抑制、手动隐藏或禁用时挂起后台轮询，零周期唤醒）。
+    void setSuspended(bool suspended);
+    [[nodiscard]] bool isSuspended() const noexcept { return bgSuspended_.load(std::memory_order_acquire); }
+    /// 唤醒后台线程立即执行一次探测（非阻塞），并重置空扫退避。
     void triggerAsyncPoll();
 
-    /// 返回后台轮询线程实际唤醒迭代次数（供单测验证禁用态零无效唤醒）。
+    /// 返回后台轮询线程实际唤醒迭代次数（供单测验证禁用态/挂起态零无效唤醒）。
     uint64_t bgLoopIterationsForTesting() const noexcept { return bgIterations_.load(std::memory_order_acquire); }
+    /// 返回最近一次后台轮询计算的等待间隔毫秒数（供单测验证退避与重置）。
+    uint32_t bgLastWaitMsForTesting() const noexcept { return bgLastWaitMs_.load(std::memory_order_acquire); }
 
     /// 返回增量目录扫描统计信息（供单测验证冷却期命中与 mtime 变更即时重扫）。
     IncrementalDirScanStats dirScanStatsForTesting() const {
@@ -349,6 +355,10 @@ private:
     std::mutex bgMutex_;
     std::condition_variable_any bgCv_;
     uint64_t bgWakeEpoch_ = 0;
+    std::atomic<bool> bgSuspended_{false};
+    std::atomic<bool> bgHookEventPending_{false};
+    std::atomic<bool> lastPollHadMatchedProcess_{false};
+    std::atomic<uint32_t> bgLastWaitMs_{0};
     std::atomic<uint64_t> bgIterations_{0};
     std::jthread bgWorker_;
 
