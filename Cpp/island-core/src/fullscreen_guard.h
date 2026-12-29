@@ -65,6 +65,7 @@ enum class TransitionReason : std::uint8_t {
     ExitedTargetInvalid,          ///< 记忆窗口已最小化、隐藏、被 DWM cloak、销毁或句柄被其他进程复用，退出免打扰
     ExitedTargetNotFullscreen,    ///< 记忆窗口退出全屏尺寸或移离目标显示器，退出免打扰
     ExitedReplacedByNormalWindow, ///< 同显示器被常规非全屏前台窗口替代，退出免打扰
+    EnteredFromZOrderBaseline,    ///< 冷启动/重置 Z 序基线扫描发现非前台全屏窗口并建立记忆
 };
 
 /// 单次评估结果（分离“是否应隐藏/免打扰”与“是否检测到全屏”，避免关闭免打扰时改写全屏探测语义）。
@@ -188,6 +189,22 @@ public:
 
     constexpr std::uint64_t triggerProcessCreateTime() const noexcept {
         return triggerProcessCreateTime_;
+    }
+
+    /// 冷启动/重置后由 Z 序基线扫描发现的非前台全屏窗口建立记忆基线（绝不伪造无效窗口状态）。
+    constexpr EvaluationResult seedFromBaseline(
+        const WindowSnapshot& baseline,
+        MonitorId islandMonitor,
+        Rect islandMonitorBounds,
+        std::int32_t coverTolerancePx = 2) noexcept {
+        if (!isEligibleFullscreenWindow(baseline, islandMonitor, islandMonitorBounds, coverTolerancePx)) {
+            return EvaluationResult{false, false, 0, 0, TransitionReason::Inactive};
+        }
+        triggerWindow_ = baseline.handle;
+        triggerMonitor_ = islandMonitor != 0 ? islandMonitor : baseline.monitor;
+        triggerProcessId_ = baseline.processId;
+        triggerProcessCreateTime_ = baseline.processCreateTime;
+        return EvaluationResult{true, true, triggerWindow_, triggerMonitor_, TransitionReason::EnteredFromZOrderBaseline};
     }
 
     constexpr EvaluationResult evaluate(const EvaluationInput& in) noexcept {

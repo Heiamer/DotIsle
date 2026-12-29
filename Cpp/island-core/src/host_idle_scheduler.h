@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 
 namespace island::host_idle {
 
@@ -12,6 +13,50 @@ inline constexpr std::uint32_t kInfiniteWaitMs = 0xFFFFFFFFu;
 
 /// 活跃外部文件拖拽期间的高响应热区探测节拍（仅在用户按住左键且 SysDragImage 存在时启用）。
 inline constexpr std::int64_t kActiveDragPollIntervalNs = 33'333'333; // ~30Hz
+
+/// 底部提示窗悬停暂停时的有界低频退出检测周期（WS_EX_TRANSPARENT 窗口不投递 WM_MOUSELEAVE）。
+inline constexpr std::int64_t kBottomHintHoverPollIntervalNs = 160'000'000; // 160ms
+
+/// 底部提示自动隐藏定时器安全余量（避免时钟取整导致提前唤醒空转）。
+inline constexpr std::int64_t kBottomHintDeadlineMarginNs = 5'000'000; // 5ms
+
+struct BottomHintWaitInput {
+    bool visible = false;
+    bool policyActive = false;
+    bool pausedByHover = false;
+    bool pausedByFocus = false;
+    std::uint64_t remainingMs = 0;
+    std::int64_t nowNs = 0;
+};
+
+struct BottomHintWaitSchedule {
+    bool pending = false;
+    std::int64_t deadlineNs = 0;
+};
+
+/// 纯 C++23 底部提示休眠截止时间计算：
+/// - 不可见或暂停策略未激活：不武装定时器；
+/// - 鼠标悬停暂停：因 WS_EX_TRANSPARENT 不收 WM_MOUSELEAVE，按有界低频 160ms 周期探测离开，杜绝 100ns 忙等；
+/// - 仅主窗聚焦暂停：不武装定时器，完全由 Win32 失焦消息事件驱动唤醒（零轮询）；
+/// - 正常倒计时：按真实剩余时长 + 5ms 精确设点；已归零待隐藏时按 +5ms 余量避免过期钳位 100ns。
+constexpr BottomHintWaitSchedule computeBottomHintWaitSchedule(const BottomHintWaitInput& in) noexcept {
+    if (!in.visible || !in.policyActive) {
+        return {};
+    }
+    if (in.pausedByHover) {
+        return {true, in.nowNs + kBottomHintHoverPollIntervalNs};
+    }
+    if (in.pausedByFocus) {
+        return {false, 0};
+    }
+    if (in.remainingMs == 0) {
+        return {true, in.nowNs + kBottomHintDeadlineMarginNs};
+    }
+    constexpr std::uint64_t kMaxSafeMs =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() / 2'000'000);
+    const std::int64_t remNs = static_cast<std::int64_t>(std::min(in.remainingMs, kMaxSafeMs)) * 1'000'000LL;
+    return {true, in.nowNs + remNs + kBottomHintDeadlineMarginNs};
+}
 
 /// 主宿主单轮事件循环的全部活跃定时源快照（纯 C++23，无 Win32 头文件依赖）。
 /// 所有时间均使用同一单调时钟的纳秒时间戳（nowNs）。
@@ -138,6 +183,19 @@ constexpr bool shouldAcceptScopedFullscreenEvent(
     if (eventHwnd == 0 || idObject != 0 || idChild != 0) return false;
     return (watchedForegroundHwnd != 0 && eventHwnd == watchedForegroundHwnd) ||
            (watchedTriggerHwnd != 0 && eventHwnd == watchedTriggerHwnd);
+}
+
+/// 多触发窗版本：接受匹配监听窗口集合中任一有效句柄的 OBJID_WINDOW / CHILDID_SELF 事件。
+constexpr bool shouldAcceptScopedFullscreenEvent(
+    std::uint64_t eventHwnd,
+    std::int32_t idObject,
+    std::int32_t idChild,
+    std::span<const std::uint64_t> watchedHwnds) noexcept {
+    if (eventHwnd == 0 || idObject != 0 || idChild != 0) return false;
+    for (const auto h : watchedHwnds) {
+        if (h != 0 && h == eventHwnd) return true;
+    }
+    return false;
 }
 
 /// WinEvent 过滤策略：判断外部文件拖拽进程级钩子是否应当启用。

@@ -6944,6 +6944,18 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* sharedDevic
     const uint64_t nowMs = GetTickCount64();
     if (!hwRetry) hwRetry = std::make_unique<HardwareRetry>();
 
+    // 恢复前先校验保留的非 WARP 硬件设备健康度（如休眠唤醒 / GPU TDR 期间已失效则立即丢弃重建），
+    // 防止沿用已移除设备建图失败后直接误降级至 WARP。
+    if (ownsDevice && retainedDevice && !retainedDevice->warp) {
+        const HRESULT removedReason = retainedDevice->deviceRemovedReason();
+        if (render_lifecycle::shouldDropRetainedDevice(render_lifecycle::kHrOk, static_cast<int32_t>(removedReason))) {
+            std::fprintf(stderr, "[DotIsle] Dropping removed retained hardware device (0x%08lX) before resume\n",
+                static_cast<unsigned long>(removedReason));
+            std::fflush(stderr);
+            retainedDevice.reset();
+        }
+    }
+
     // 若之前因休眠唤醒/TDR 瞬时失败降级至 WARP，在退避窗口到期后主动尝试恢复硬件渲染，
     // 防止永久锁死软件渲染；若硬件仍不可用则保留/回退 WARP 并延长退避窗口，避免紧循环探测。
     const bool retryingHardwareFromWarp =
@@ -6952,6 +6964,8 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* sharedDevic
     if (retryingHardwareFromWarp) {
         previousWarpDevice = std::move(retainedDevice);
     }
+
+    const bool reusedRetainedHardware = ownsDevice && retainedDevice && !retainedDevice->warp;
 
     if (ownsDevice && !retainedDevice) {
         try {
@@ -6990,6 +7004,27 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* sharedDevic
         if (retainedDevice->warp) {
             hwRetry->backoff.recordWarpFallback(nowMs);
             throw;
+        }
+        if (reusedRetainedHardware) {
+            std::fprintf(stderr, "[DotIsle] Retained hardware device setup failed, retrying once with fresh hardware device\n");
+            std::fflush(stderr);
+            resources.reset();
+            retainedDevice.reset();
+            try {
+                retainedDevice = std::make_unique<Device>(/*forceWarp=*/false);
+                buildWithCurrentDevice();
+                if (retainedDevice->warp) {
+                    if (!hwRetry->backoff.inBackoff(nowMs)) {
+                        hwRetry->backoff.recordWarpFallback(nowMs);
+                    }
+                } else {
+                    hwRetry->backoff.recordHardwareSuccess();
+                }
+                return;
+            } catch (...) {
+                resources.reset();
+                retainedDevice.reset();
+            }
         }
         std::fprintf(stderr, "[DotIsle] Hardware renderer setup failed, falling back to WARP software device\n");
         std::fflush(stderr);
@@ -7059,6 +7094,14 @@ HRESULT Renderer::deviceRemovedReason() const noexcept {
 }
 bool Renderer::usingWarp() const noexcept {
     return retainedDevice && retainedDevice->warp;
+}
+bool Renderer::shouldRetryHardwareRecovery(uint64_t nowMs) const noexcept {
+    if (!hwRetry) return false;
+    return render_lifecycle::shouldAttemptActiveWarpHardwareRecovery(active(), usingWarp(), hwRetry->backoff, nowMs);
+}
+std::optional<uint64_t> Renderer::nextHardwareRecoveryMs(uint64_t nowMs) const noexcept {
+    if (!hwRetry) return std::nullopt;
+    return render_lifecycle::nextActiveWarpHardwareRecoveryMs(active(), usingWarp(), hwRetry->backoff, nowMs);
 }
 bool Renderer::draw(const Frame& frame) {
     if (!resources) return false;

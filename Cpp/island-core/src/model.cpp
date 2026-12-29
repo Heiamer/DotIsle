@@ -22,6 +22,7 @@
 #include "media_fallback.h"
 #include "displays.h"
 #include "multi_monitor.h"
+#include "multimonitor_runtime_core.h"
 #include "sources.h"
 #include "activation.h"
 #include <wincodec.h>
@@ -5891,13 +5892,23 @@ void Model::input() {
             }
             else if (event.command==L"sideDockSnap") {
                 if (!invalidSettings) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     auto sd = config.GetNamedObject(L"sideDock", Object{});
-                    sd.SetNamedValue(L"edge", str(event.id == L"Right" ? L"Right" : L"Left"));
+                    sd.SetNamedValue(L"edge", str(payload.primaryValue == L"Right" ? L"Right" : L"Left"));
                     if (event.revision >= 0.0 && event.revision <= 1.0) sd.SetNamedValue(L"yRatio", num(event.revision));
                     config.SetNamedValue(L"sideDock", sd);
                     config.SetNamedValue(L"dockMode", str(L"Side"));
                     config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
                     config.SetNamedValue(L"Floating", flag(false));
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
+                    }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
                     publish(true);
@@ -5905,6 +5916,7 @@ void Model::input() {
             }
             else if (event.command==L"taskbarSnap") {
                 if (!invalidSettings) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     config.SetNamedValue(L"dockMode", str(L"Taskbar"));
                     config.SetNamedValue(L"TaskbarModeEnabled", flag(true));
                     config.SetNamedValue(L"Floating", flag(false));
@@ -5917,6 +5929,15 @@ void Model::input() {
                         tb.SetNamedValue(L"alignMode", str(L"Free"));
                         config.SetNamedValue(L"taskbar", tb);
                     }
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
+                    }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
                     publish(true);
@@ -5924,10 +5945,20 @@ void Model::input() {
             }
             else if (event.command==L"sideDockDetach" || event.command==L"sideDockToTop") {
                 if (!invalidSettings) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     config.SetNamedValue(L"dockMode", str(L"Top"));
                     config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
                     if (event.command==L"sideDockToTop" && event.revision >= 0.05 && event.revision <= 0.95) {
                         config.SetNamedValue(L"CenterX", num(event.revision));
+                    }
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
                     }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
@@ -5936,7 +5967,17 @@ void Model::input() {
             }
             else if (event.command==L"topEdgeMoveX") {
                 if (!invalidSettings && event.revision >= 0.05 && event.revision <= 0.95) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     config.SetNamedValue(L"CenterX", num(event.revision));
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
+                    }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
                     publish(false);

@@ -1,4 +1,5 @@
 #include "warp_pixel_check.h"
+#include "render_lifecycle.h"
 
 #include <cmath>
 #include <cstdint>
@@ -1147,10 +1148,25 @@ void testDualPaneLiquidGlassMusicCard() {
 
 #endif // _WIN32
 
+void testWarpActiveRecoveryPolicy() {
+    namespace rl = island::render_lifecycle;
+    // Active WARP fallback must schedule bounded hardware recovery probes instead of staying locked in WARP forever
+    rl::HardwareRecoveryBackoff backoff;
+    CHECK(!rl::shouldAttemptActiveWarpHardwareRecovery(false, true, backoff, 1000));
+    CHECK(rl::shouldAttemptActiveWarpHardwareRecovery(true, true, backoff, 1000));
+    backoff.recordWarpFallback(1000);
+    CHECK(!rl::shouldAttemptActiveWarpHardwareRecovery(true, true, backoff, 5999));
+    CHECK(rl::shouldAttemptActiveWarpHardwareRecovery(true, true, backoff, 6000));
+    const auto nextMs = rl::nextActiveWarpHardwareRecoveryMs(true, true, backoff, 1000);
+    CHECK(nextMs.has_value() && *nextMs == 6000);
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
     testPortablePixelEvaluator();
+    testWarpActiveRecoveryPolicy();
 #ifdef _WIN32
     ComScope com;
     testWarpOffscreenCardAndDockMatrix();
