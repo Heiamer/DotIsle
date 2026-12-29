@@ -514,7 +514,13 @@ func diagnosticLogFiles(dataDir string) []string {
 	return files
 }
 
-func (a *App) nativeDiagnosticsSnapshot() map[string]any {
+func (a *App) nativeDiagnosticsSnapshot(connected bool) map[string]any {
+	if a == nil {
+		return nil
+	}
+	if !connected && a.onAsyncRequest == nil {
+		return nil
+	}
 	reply, err := a.requestIslandAsync("collectLogs", map[string]any{})
 	if err != nil || reply == nil {
 		return nil
@@ -583,7 +589,7 @@ func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 	a.diagMu.RUnlock()
 
 	connSnap := a.ConnTracker.Snapshot()
-	nativeDiag := a.nativeDiagnosticsSnapshot()
+	nativeDiag := a.nativeDiagnosticsSnapshot(connSnap.Connected)
 	if circuitOpen || crashBundle != "" || recoveryNotice != "" {
 		merged := map[string]any{}
 		for k, v := range nativeDiag {

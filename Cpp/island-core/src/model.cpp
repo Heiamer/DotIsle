@@ -5071,8 +5071,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                     aiSessionsDirty.store(true, std::memory_order_relaxed);
                     SetEvent(server.wake.value);
                 });
+                if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
+                    aiSessions.startHttpHookServer(
+                        *hookPort,
+                        ai_session::http_security::loadOrCreatePersistedHookToken(directory));
+                }
             } else if (!nextAiCfg.enabled) {
                 aiSessions.stopHookServer();
+                aiSessions.stopHttpHookServer();
             }
             aiSessions.triggerAsyncPoll();
             publish(false);
