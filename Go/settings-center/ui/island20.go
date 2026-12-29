@@ -331,7 +331,7 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 		cur += row
 		rule60(t, left, cur, inner)
 	}
-	rangeRow("顶部悬空距", "island-top-gap", d.topGap, 0, 32, func(value float64) {
+	rangeRow("顶部悬空距", "island-top-gap", d.topGap, 0, 24, func(value float64) {
 		next := a.islandDraft
 		next.topGap = math.Round(value)
 		next.dirty = true

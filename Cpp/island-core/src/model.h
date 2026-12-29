@@ -151,7 +151,7 @@ private:
     Text desktopWidgetError;
     void refreshDesktopWidgetError();
     void initializeModules();
-    bool launchModuleApplyHelper();
+    bool launchModuleApplyHelper(DWORD callerSettingsPid = 0);
     void invalidateSettingsSnapshot() noexcept {
         centerSettings = nullptr;
         cachedOverviewWidgets = nullptr;

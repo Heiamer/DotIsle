@@ -173,3 +173,61 @@ func readTextFrame(reader *bufio.Reader) ([]byte, error) {
 	_, err := io.ReadFull(reader, b)
 	return b, err
 }
+
+func TestCommandFailureReturns422AndPropagatesErrorCode(t *testing.T) {
+	s := &Server{address: "127.0.0.1:12345", token: "test-key", commands: make(chan struct{}, 1)}
+	s.bridge = func(command string, _ any) (map[string]any, error) {
+		switch command {
+		case "clipboardPaste":
+			return map[string]any{
+				"success":   false,
+				"copied":    true,
+				"pasted":    false,
+				"errorCode": "PASTE_TARGET_MISSING",
+				"message":   "未找到可回贴的目标窗口",
+			}, nil
+		case "updateInstall":
+			return map[string]any{
+				"success": false,
+				"message": "无法启动更新安装程序，请稍后重试",
+			}, nil
+		case "aiSessionInstallHook":
+			return map[string]any{
+				"success":   false,
+				"errorCode": "UNSUPPORTED_HOOK_TOOL",
+				"message":   "不支持的 Agent 工具类型",
+			}, nil
+		default:
+			return map[string]any{"success": true}, nil
+		}
+	}
+
+	for _, tc := range []struct {
+		cmd      string
+		wantCode string
+	}{
+		{"clipboardPaste", "PASTE_TARGET_MISSING"},
+		{"updateInstall", ""},
+		{"aiSessionInstallHook", "UNSUPPORTED_HOOK_TOOL"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://"+s.address+"/api/v1/commands/"+tc.cmd, strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+s.token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+
+		var body map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: decode body: %v (raw=%q)", tc.cmd, err, w.Body.String())
+		}
+		if w.Code != 422 {
+			t.Fatalf("%s: status = %d, want 422 (body=%v)", tc.cmd, w.Code, body)
+		}
+		if body["success"] != false {
+			t.Fatalf("%s: expected success=false, got %v", tc.cmd, body)
+		}
+		if tc.wantCode != "" && body["errorCode"] != tc.wantCode {
+			t.Fatalf("%s: errorCode = %v, want %q", tc.cmd, body["errorCode"], tc.wantCode)
+		}
+	}
+}

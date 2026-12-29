@@ -253,11 +253,16 @@ class ClientTests(unittest.TestCase):
         self.assertIn("usbOpen", COMMANDS["system"])
         self.assertIn("systemToggleStatus", COMMANDS["system"])
         self.assertIn("systemToggle", COMMANDS["system"])
+        self.assertIn("audioOutputList", COMMANDS["system"])
+        self.assertIn("audioOutputSwitch", COMMANDS["system"])
+        self.assertIn("bluetoothDeviceList", COMMANDS["system"])
+        self.assertIn("bluetoothDeviceControl", COMMANDS["system"])
         self.assertIn("aiSessionRespond", COMMANDS["extensions"])
         self.assertIn("calendarRefresh", COMMANDS["extensions"])
+        self.assertIn("calendarTestSource", COMMANDS["extensions"])
         self.assertIn("mailNotify", COMMANDS["extensions"])
         self.assertIn("productivity", COMMANDS)
-        self.assertEqual(len(COMMANDS["productivity"]), 17)
+        self.assertEqual(len(COMMANDS["productivity"]), 24)
 
 
 if __name__ == "__main__":

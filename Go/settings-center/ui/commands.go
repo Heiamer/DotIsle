@@ -55,11 +55,17 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		return false
 	}
 	if reply["success"] != true {
-		if imMessages, ok := reply["imMessages"]; ok {
-			if a.State == nil {
-				a.State = map[string]any{}
+		failDirty := false
+		for _, key := range []string{"imMessages", "moduleManagement", "moduleVersions"} {
+			if snap, ok := reply[key]; ok {
+				if a.State == nil {
+					a.State = map[string]any{}
+				}
+				a.State[key] = snap
+				failDirty = true
 			}
-			a.State["imMessages"] = imMessages
+		}
+		if failDirty {
 			a.Refresh()
 		}
 		message := stateString(reply, "", "message")
@@ -97,6 +103,12 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.pushToast(stateString(reply, "已标记未读会话为已读", "message"))
 	case "shelfClear", "clipboardClear", "inboxMarkAllRead", "inboxRefresh", "inboxClear":
 		a.pushToast(stateString(reply, "操作已完成", "message"))
+	case "moduleApply":
+		if reply["shouldExitForApply"] != true {
+			if msg := stateString(reply, "", "message"); msg != "" {
+				a.pushToast(msg)
+			}
+		}
 	case "updateReview":
 		version, channel := stateString(reply, "", "version"), stateString(reply, "", "channel")
 		if version == "" || (channel != "stable" && channel != "beta") {
@@ -174,7 +186,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.State["pluginCards"] = pluginCards
 		dirty = true
 	}
-	for _, key := range []string{"fileShelf", "clipboardHistory", "notificationInbox"} {
+	for _, key := range []string{"fileShelf", "clipboardHistory", "notificationInbox", "moduleManagement", "moduleVersions"} {
 		if snap, ok := reply[key]; ok {
 			if a.State == nil {
 				a.State = map[string]any{}
@@ -186,5 +198,5 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 	if dirty {
 		a.Refresh()
 	}
-	return name == "moduleApply"
+	return name == "moduleApply" && reply["shouldExitForApply"] == true
 }

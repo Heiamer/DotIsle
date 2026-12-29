@@ -10,9 +10,10 @@ import (
 	"sync"
 )
 
-// widgetSnapshotKeys lists the 15 top-level state keys forwarded to the native
-// desktop widget host alongside settings.WeatherCity.
+// widgetSnapshotKeys lists the top-level state keys forwarded to the native
+// desktop widget host alongside forwarded settings fields.
 var widgetSnapshotKeys = [...]string{
+	"displays",
 	"desktopWidgets",
 	"plugins",
 	"widgetData",
@@ -42,6 +43,12 @@ func BuildWidgetSnapshot(state map[string]any) map[string]any {
 		}
 		if theme, ok := settings["SettingsTheme"]; ok && theme != nil {
 			forwardedSettings["SettingsTheme"] = theme
+		}
+		if anim, ok := settings["Animation"]; ok && anim != nil {
+			forwardedSettings["Animation"] = anim
+		}
+		if reduceMotion, ok := settings["ReduceMotionEnabled"]; ok && reduceMotion != nil {
+			forwardedSettings["ReduceMotionEnabled"] = reduceMotion
 		}
 	}
 	snapshot := make(map[string]any, len(widgetSnapshotKeys)+1)
