@@ -15,7 +15,6 @@ import argparse
 import ctypes
 import ctypes.wintypes as wintypes
 import json
-import subprocess
 import sys
 import tempfile
 import time
@@ -32,10 +31,13 @@ for _p in (str(TESTS_DIR), str(PY_SDK_DIR)):
 
 from dotisle import DotIsleClient  # noqa: E402
 from e2e_harness import (  # noqa: E402
-    WindowsNamedPipeClient,
-    build_isolated_env,
+    Runtime,
+    center_children,
     configure_utf8_io,
-    make_test_pipe_name,
+    detect_runtime_version,
+    real_center_window,
+    stop,
+    strict_rmtree,
 )
 
 configure_utf8_io()
@@ -229,7 +231,11 @@ def scan_logs_for_panic(log_paths: list[Path], stderr_text: str = "") -> list[st
     return hits
 
 
-def _find_center_window_win32(center_exe_name: str = "LyricIsland.Center.exe") -> tuple[int, int, int, int]:
+def _find_center_window_win32(
+    center_exe_name: str = "LyricIsland.Center.exe",
+    *,
+    target_pid: int = 0,
+) -> tuple[int, int, int, int]:
     """在 Windows 上定位可见的 LyricIsland.Center.exe 主窗口，返回 (pid, hwnd, width, height)。"""
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
@@ -243,6 +249,10 @@ def _find_center_window_win32(center_exe_name: str = "LyricIsland.Center.exe") -
     def _callback(hwnd: int, _lparam: int) -> bool:
         if not user32.IsWindowVisible(hwnd):
             return True
+        cls_buf = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(hwnd, cls_buf, len(cls_buf))
+        if cls_buf.value == "#32770":
+            return True
         rect = wintypes.RECT()
         if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
             return True
@@ -253,6 +263,11 @@ def _find_center_window_win32(center_exe_name: str = "LyricIsland.Center.exe") -
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if pid.value == 0:
+            return True
+        if target_pid > 0:
+            if int(pid.value) == target_pid:
+                found.append((int(pid.value), int(hwnd), int(width), int(height)))
+                return False
             return True
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
         if not handle:
@@ -364,6 +379,72 @@ def _close_center_process_win32(pid: int, hwnd: int = 0) -> None:
         kernel32.CloseHandle(handle)
 
 
+def wait_for_center_and_localapi(
+    app: Runtime,
+    *,
+    trace_path: Path,
+    timeout_s: float = 35.0,
+    poll_interval_s: float = 0.2,
+    children_fn: Any = None,
+    window_ready_fn: Any = None,
+) -> int:
+    """等待 LyricIsland.Center.exe 进程、api-endpoint.json 与首帧可见主窗口全部就绪。"""
+    get_children = center_children if children_fn is None else children_fn
+    is_window_ready = real_center_window if window_ready_fn is None else window_ready_fn
+    endpoint_file = app.data / "api-endpoint.json"
+    deadline = time.monotonic() + timeout_s
+
+    center_pid = 0
+    endpoint_ready = False
+    first_frame_ready = False
+    window_ready = False
+    last_error = ""
+
+    while time.monotonic() < deadline:
+        if app.process is not None and app.process.poll() is not None:
+            raise RuntimeError(
+                f"LyricIsland.exe 提前退出，退出码={app.process.returncode}"
+            )
+
+        centers = get_children(app)
+        if centers:
+            center_pid = int(centers[0]["pid"])
+
+        if endpoint_file.is_file():
+            try:
+                discovery = json.loads(endpoint_file.read_text(encoding="utf-8"))
+                endpoint_ready = bool(
+                    isinstance(discovery, dict)
+                    and discovery.get("baseUrl")
+                    and discovery.get("token")
+                )
+            except (OSError, ValueError) as exc:
+                endpoint_ready = False
+                last_error = f"读取 api-endpoint.json 失败: {exc}"
+
+        if trace_path.is_file():
+            try:
+                trace_data = json.loads(trace_path.read_text(encoding="utf-8"))
+                first_frame_ready = "first-frame" in trace_data
+            except (OSError, ValueError) as exc:
+                first_frame_ready = False
+                last_error = f"读取启动追踪 {trace_path.name} 失败: {exc}"
+
+        window_ready = bool(center_pid > 0 and is_window_ready(center_pid))
+
+        if center_pid > 0 and endpoint_ready and first_frame_ready and window_ready:
+            return center_pid
+
+        time.sleep(poll_interval_s)
+
+    detail = f"（最近一次读取异常: {last_error}）" if last_error else ""
+    raise TimeoutError(
+        "等待 LyricIsland.Center.exe 就绪并写出 api-endpoint.json 超时: "
+        f"center_pid={center_pid}, endpoint_ready={endpoint_ready}, "
+        f"first_frame_ready={first_frame_ready}, window_ready={window_ready}{detail}"
+    )
+
+
 def run_verification(runtime_dir: Path) -> dict[str, Any]:
     if sys.platform != "win32":
         raise RuntimeError(
@@ -380,125 +461,137 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
     route_results: list[dict[str, Any]] = []
     center_pid = 0
     center_hwnd = 0
-    proc: subprocess.Popen[str] | None = None
+    tmp_dir = Path(tempfile.mkdtemp(prefix="dotisle-center-routes-e2e-"))
+    data_dir = tmp_dir / "Data"
+    app = Runtime(
+        runtime_dir,
+        data_dir,
+        pipe_prefix="LyricIsland.Settings.test.center_routes.",
+    )
 
-    with tempfile.TemporaryDirectory(prefix="dotisle-center-routes-e2e-") as tmp_dir:
-        data_dir = Path(tmp_dir) / "Data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        pipe_name = make_test_pipe_name("center_routes")
-        env = build_isolated_env(data_dir=data_dir, pipe_name=pipe_name)
-
-        proc = subprocess.Popen(
-            [str(island_exe)],
-            cwd=str(runtime_dir),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+    try:
+        app.data.mkdir(parents=True, exist_ok=True)
+        app.write_settings(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            WeatherAlertsEnabled=False,
         )
-        try:
-            pipe_client = WindowsNamedPipeClient(pipe_name)
-            deadline = time.monotonic() + 25.0
-            endpoint_file = data_dir / "api-endpoint.json"
-            last_pipe_error = ""
-            while time.monotonic() < deadline:
-                if proc.poll() is not None:
-                    raise RuntimeError(f"LyricIsland.exe 提前退出，退出码={proc.returncode}")
-                if endpoint_file.is_file():
-                    try:
-                        if pipe_client.request("ping", None, timeout_s=2.0).get("success"):
-                            break
-                    except (OSError, TimeoutError, RuntimeError) as exc:
-                        last_pipe_error = str(exc)
-                time.sleep(0.25)
-            else:
-                detail = f"（最近一次 IPC 错误: {last_pipe_error}）" if last_pipe_error else ""
-                raise TimeoutError(f"等待 LyricIsland.exe 就绪并写出 api-endpoint.json 超时{detail}")
+        version = detect_runtime_version(app.runtime)
+        (app.data / "center-release-notes.json").write_text(
+            json.dumps({"version": version}, ensure_ascii=False),
+            encoding="utf-8",
+        )
 
-            client = DotIsleClient(data_dir=data_dir, timeout=10.0)
-            for entry in build_route_plan():
-                route = entry["route"]
-                resp = client.open_settings(page=route)
-                if not resp.get("success"):
-                    route_results.append(
-                        {
-                            "route": route,
-                            "main_pages": entry["main_pages"],
-                            "passed": False,
-                            "detail": f"LocalAPI settings(page={route}) 返回失败: {resp}",
-                        }
-                    )
-                    continue
+        trace_path = app.data / "center-startup.json"
+        state = app.launch(env={"DOTISLE_STARTUP_TRACE": str(trace_path)})
+        if state.get("centerFrontend") != "go":
+            raise RuntimeError(
+                f"期望 centerFrontend='go'，实际返回: {state.get('centerFrontend')!r}"
+            )
 
-                win_deadline = time.monotonic() + 15.0
-                pid, hwnd, width, height = (0, 0, 0, 0)
-                while time.monotonic() < win_deadline:
-                    pid, hwnd, width, height = _find_center_window_win32()
-                    if pid > 0 and hwnd > 0:
-                        center_pid = pid
-                        center_hwnd = hwnd
-                        break
-                    time.sleep(0.25)
+        # 通过主进程命名管道真实拉起 LyricIsland.Center.exe（由 Go 控制中心写出 api-endpoint.json）
+        open_reply = app.request("settings", {"page": "overview"})
+        if not open_reply.get("success"):
+            raise RuntimeError(f"通过命名管道触发控制中心启动失败: {open_reply}")
 
-                if pid <= 0 or hwnd <= 0:
-                    route_results.append(
-                        {
-                            "route": route,
-                            "main_pages": entry["main_pages"],
-                            "passed": False,
-                            "detail": "未检测到可见且非零尺寸的 LyricIsland.Center.exe 主窗口",
-                        }
-                    )
-                    continue
+        center_pid = wait_for_center_and_localapi(app, trace_path=trace_path, timeout_s=35.0)
+        client = DotIsleClient(data_dir=app.data, timeout=10.0)
 
-                # 等待界面帧完成渲染
-                time.sleep(0.45)
-                pixels = _capture_window_bgra_win32(hwnd, width, height)
-                frame = analyze_bgra_frame(pixels, width, height)
-                log_files = list(data_dir.rglob("*.log"))
-                panic_hits = scan_logs_for_panic(log_files)
-                ok = bool(frame.get("passed")) and not panic_hits
+        for entry in build_route_plan():
+            route = entry["route"]
+            if app.process is not None and app.process.poll() is not None:
+                raise RuntimeError(
+                    f"遍历路由 {route} 时 LyricIsland.exe 提前退出，退出码={app.process.returncode}"
+                )
+            resp = client.open_settings(page=route)
+            if not resp.get("success"):
                 route_results.append(
                     {
                         "route": route,
                         "main_pages": entry["main_pages"],
-                        "passed": ok,
-                        "pid": pid,
-                        "hwnd": hex(hwnd),
-                        "frame": frame,
-                        "panic_hits": panic_hits,
+                        "passed": False,
+                        "detail": f"LocalAPI settings(page={route}) 返回失败: {resp}",
                     }
                 )
+                continue
 
-            try:
-                exit_resp = pipe_client.request("exit", None, timeout_s=3.0)
-                if not exit_resp.get("success"):
-                    print(
-                        f"[center-routes-e2e] 警告: exit 命令返回非成功状态: {exit_resp}",
-                        file=sys.stderr,
+            ack_deadline = time.monotonic() + 10.0
+            pending_cleared = False
+            last_state_error = ""
+            while time.monotonic() < ack_deadline:
+                if app.process is not None and app.process.poll() is not None:
+                    raise RuntimeError(
+                        f"等待路由 {route} 确认时 LyricIsland.exe 提前退出，退出码={app.process.returncode}"
                     )
-            except (OSError, TimeoutError, RuntimeError) as exc:
+                try:
+                    cur_state = app.request("state")
+                    if not cur_state.get("pendingPage"):
+                        pending_cleared = True
+                        break
+                except (OSError, TimeoutError, RuntimeError) as exc:
+                    last_state_error = str(exc)
+                time.sleep(0.15)
+            if not pending_cleared:
+                detail = f"（{last_state_error}）" if last_state_error else ""
                 print(
-                    f"[center-routes-e2e] 警告: 发送 exit 命令失败: {exc}",
+                    f"[center-routes-e2e] 警告: 路由 {route} 的 pendingPage 在 10s 内未清空{detail}",
                     file=sys.stderr,
                 )
-        finally:
-            if center_pid > 0:
-                _close_center_process_win32(center_pid, center_hwnd)
-            if proc is not None:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=8)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=5)
-                if proc.stdout is not None:
-                    proc.stdout.close()
-                if proc.stderr is not None:
-                    proc.stderr.close()
+
+            win_deadline = time.monotonic() + 15.0
+            pid, hwnd, width, height = (0, 0, 0, 0)
+            while time.monotonic() < win_deadline:
+                centers = center_children(app)
+                if centers:
+                    center_pid = int(centers[0]["pid"])
+                pid, hwnd, width, height = _find_center_window_win32(target_pid=center_pid)
+                if pid > 0 and hwnd > 0:
+                    center_pid = pid
+                    center_hwnd = hwnd
+                    break
+                time.sleep(0.2)
+
+            if pid <= 0 or hwnd <= 0:
+                route_results.append(
+                    {
+                        "route": route,
+                        "main_pages": entry["main_pages"],
+                        "passed": False,
+                        "detail": "未检测到可见且非零尺寸的 LyricIsland.Center.exe 主窗口",
+                    }
+                )
+                continue
+
+            # 等待界面帧完成渲染
+            time.sleep(0.45)
+            pixels = _capture_window_bgra_win32(hwnd, width, height)
+            frame = analyze_bgra_frame(pixels, width, height)
+            log_files = list(app.data.rglob("*.log"))
+            panic_hits = scan_logs_for_panic(log_files)
+            ok = bool(frame.get("passed")) and not panic_hits
+            route_results.append(
+                {
+                    "route": route,
+                    "main_pages": entry["main_pages"],
+                    "passed": ok,
+                    "pid": pid,
+                    "hwnd": hex(hwnd),
+                    "frame": frame,
+                    "panic_hits": panic_hits,
+                }
+            )
+    finally:
+        if center_pid > 0:
+            _close_center_process_win32(center_pid, center_hwnd)
+        try:
+            stop(app)
+        except (OSError, TimeoutError, RuntimeError, AssertionError) as exc:
+            print(
+                f"[center-routes-e2e] 警告: 优雅关闭 LyricIsland.exe 失败，已回退清理: {exc}",
+                file=sys.stderr,
+            )
+            app.stop()
+        strict_rmtree(tmp_dir, timeout_s=8.0, preserve_primary_exception=True)
 
     passed_count = sum(1 for item in route_results if item["passed"])
     all_passed = (

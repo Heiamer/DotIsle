@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests import verify_center_routes_e2e as center_e2e
 
@@ -85,6 +87,95 @@ class CenterRoutesContractAndDetectorTests(unittest.TestCase):
         self.assertEqual(ci_text, tpl_text)
         self.assertIn("tests/verify_center_routes_e2e.py", ci_text)
         self.assertIn("validation/verify-center-routes-report.json", ci_text)
+
+    def test_wait_for_center_and_localapi_succeeds_when_all_signals_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            trace_path = data_dir / "center-startup.json"
+            fake_proc = SimpleNamespace(poll=lambda: None, returncode=None)
+            fake_app = SimpleNamespace(data=data_dir, process=fake_proc)
+
+            step = {"n": 0}
+
+            def fake_children(_app):
+                step["n"] += 1
+                if step["n"] == 2:
+                    (data_dir / "api-endpoint.json").write_text(
+                        json.dumps(
+                            {
+                                "apiVersion": 1,
+                                "baseUrl": "http://127.0.0.1:43210",
+                                "token": "secret-token",
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    trace_path.write_text(
+                        json.dumps({"main": 1, "first-frame": 42}),
+                        encoding="utf-8",
+                    )
+                    return [{"pid": 4321, "name": "LyricIsland.Center.exe"}]
+                return []
+
+            pid = center_e2e.wait_for_center_and_localapi(
+                fake_app,
+                trace_path=trace_path,
+                timeout_s=2.0,
+                poll_interval_s=0.01,
+                children_fn=fake_children,
+                window_ready_fn=lambda p: p == 4321,
+            )
+            self.assertEqual(pid, 4321)
+
+    def test_wait_for_center_and_localapi_fails_fast_on_island_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            trace_path = data_dir / "center-startup.json"
+            fake_proc = SimpleNamespace(poll=lambda: 7, returncode=7)
+            fake_app = SimpleNamespace(data=data_dir, process=fake_proc)
+
+            with self.assertRaises(RuntimeError) as ctx:
+                center_e2e.wait_for_center_and_localapi(
+                    fake_app,
+                    trace_path=trace_path,
+                    timeout_s=1.0,
+                    poll_interval_s=0.01,
+                    children_fn=lambda _app: [],
+                    window_ready_fn=lambda _pid: False,
+                )
+            self.assertIn("退出码=7", str(ctx.exception))
+
+    def test_wait_for_center_and_localapi_reports_diagnostics_on_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            trace_path = data_dir / "center-startup.json"
+            (data_dir / "api-endpoint.json").write_text("{broken-json", encoding="utf-8")
+            fake_proc = SimpleNamespace(poll=lambda: None, returncode=None)
+            fake_app = SimpleNamespace(data=data_dir, process=fake_proc)
+
+            with self.assertRaises(TimeoutError) as ctx:
+                center_e2e.wait_for_center_and_localapi(
+                    fake_app,
+                    trace_path=trace_path,
+                    timeout_s=0.05,
+                    poll_interval_s=0.01,
+                    children_fn=lambda _app: [{"pid": 9999, "name": "LyricIsland.Center.exe"}],
+                    window_ready_fn=lambda _pid: False,
+                )
+            msg = str(ctx.exception)
+            self.assertIn("center_pid=9999", msg)
+            self.assertIn("endpoint_ready=False", msg)
+            self.assertIn("api-endpoint.json", msg)
+
+    def test_verify_center_routes_uses_e2e_runtime_and_triggers_center_launch(self):
+        src = (ROOT / "tests" / "verify_center_routes_e2e.py").read_text(encoding="utf-8")
+        self.assertIn("Runtime(", src)
+        self.assertIn("app.write_settings(", src)
+        self.assertIn("app.launch(", src)
+        self.assertIn('app.request("settings", {"page": "overview"})', src)
+        self.assertIn("wait_for_center_and_localapi(", src)
+        self.assertIn("_close_center_process_win32(", src)
+        self.assertIn("stop(app)", src)
 
 
 if __name__ == "__main__":
