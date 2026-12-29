@@ -225,6 +225,36 @@ class LocalCheckTests(unittest.TestCase):
         rc = local_check.main(["--repo-root", str(REPO_ROOT), "--scope", "all"])
         self.assertEqual(rc, 0)
 
+    def test_local_check_workflows_gate_enforces_tag_sync_timeout_upper_bound(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory(prefix="local-check-timeout-bound-") as tmp:
+            fake = Path(tmp)
+            shutil.copytree(REPO_ROOT / ".github", fake / ".github")
+            shutil.copytree(REPO_ROOT / "tools" / "ci-templates", fake / "tools" / "ci-templates")
+            (fake / "Cpp" / "island-core").mkdir(parents=True)
+            shutil.copy2(
+                REPO_ROOT / "Cpp" / "island-core" / "CMakeLists.txt",
+                fake / "Cpp" / "island-core" / "CMakeLists.txt",
+            )
+            # 放宽到 901 必须被门禁拦截
+            mir_wf = fake / ".github" / "workflows" / "publish-release-mirrors.yml"
+            mir_wf.write_text(
+                mir_wf.read_text(encoding="utf-8").replace(
+                    'DOTISLE_TAG_SYNC_TIMEOUT: "900"',
+                    'DOTISLE_TAG_SYNC_TIMEOUT: "901"',
+                ),
+                encoding="utf-8",
+            )
+            import check_release_workflows as gate
+
+            passed, errs = gate.run_all_checks(fake)
+            self.assertFalse(passed)
+            self.assertTrue(
+                any("DOTISLE_TAG_SYNC_TIMEOUT=901 must be within 1..900" in e for e in errs),
+                msg="\n".join(errs),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

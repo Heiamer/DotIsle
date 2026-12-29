@@ -1400,5 +1400,139 @@ class TagSyncTimeoutTests(unittest.TestCase):
         self.assertEqual(captured["body"], payload)
 
 
+class GitCode403AndDegradationTests(unittest.TestCase):
+    def setUp(self):
+        self.gitcode = {"host": "gitcode.com", "owner": "Heiamer", "repo": "DotIsle"}
+
+    def test_classify_gitcode_403_distinguishes_mirror_readonly_from_auth_failure(self):
+        for body in (
+            '{"message": "Repository is a read-only mirror currently syncing"}',
+            "mirror repository push is disabled",
+            "仓库镜像同步中，当前为只读状态",
+        ):
+            with self.subTest(mirror_body=body):
+                self.assertEqual(
+                    channels.classify_gitcode_http_403(body), "mirror_readonly"
+                )
+
+        for body in (
+            '{"message": "403 Forbidden: invalid token"}',
+            "Unauthorized: bad credentials",
+            "令牌无效或鉴权失败",
+            "plain 403 forbidden without mirror hint",
+        ):
+            with self.subTest(auth_body=body):
+                self.assertEqual(
+                    channels.classify_gitcode_http_403(body), "auth_failed"
+                )
+
+    def test_gitcode_403_mirror_readonly_uses_exponential_backoff_and_succeeds(self):
+        responses = iter(
+            [
+                (403, '{"message": "Repository mirror is read-only while syncing"}'),
+                (403, '{"message": "镜像同步中，只读"}'),
+                (201, '{"id": 108}'),
+            ]
+        )
+        sleeps = []
+        output = io.StringIO()
+        with (
+            mock.patch.object(
+                channels, "http_request", side_effect=lambda *a, **kw: next(responses)
+            ),
+            mock.patch.object(channels.time, "sleep", side_effect=sleeps.append),
+            contextlib.redirect_stdout(output),
+        ):
+            release = channels.create_release(
+                self.gitcode, "6.0.2", "- notes", SPECIAL_TOKEN
+            )
+        self.assertEqual(release["id"], 108)
+        self.assertEqual(sleeps, [5, 15])
+        self.assertIn("指数退避重试", output.getvalue())
+
+    def test_gitcode_403_auth_failure_fails_fast_without_retrying(self):
+        sleeps = []
+        with (
+            mock.patch.object(
+                channels,
+                "http_request",
+                return_value=(403, f'{{"message": "Invalid token {SPECIAL_TOKEN}"}}'),
+            ) as mock_req,
+            mock.patch.object(channels.time, "sleep", side_effect=sleeps.append),
+            self.assertRaises(ValueError) as ctx,
+        ):
+            channels.create_release(self.gitcode, "6.0.2", "- notes", SPECIAL_TOKEN)
+        self.assertEqual(mock_req.call_count, 1)
+        self.assertEqual(sleeps, [])
+        self.assertNotIsInstance(ctx.exception, channels.GitCodeMirrorDegradedError)
+        self.assertIn("鉴权失败", str(ctx.exception))
+        self.assertNotIn(SPECIAL_TOKEN, str(ctx.exception))
+
+    def test_publish_degrades_gitcode_mirror_sync_warning_without_blocking_gitee(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = "6.0.2"
+            assets_dir = root / "assets"
+            assets_dir.mkdir()
+            archive = assets_dir / f"LyricIsland-{version}-Portable.zip"
+            archive.write_bytes(b"zip-bytes")
+            checksum = assets_dir / f"LyricIsland-{version}-SHA256.txt"
+            checksum.write_text(
+                f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n",
+                encoding="utf-8",
+            )
+            notes = root / f"DotIsle-{version}-Notes.md"
+            notes.write_text("# 6.0.2\n", encoding="utf-8")
+            sources = root / "UpdateSources.json"
+            sources.write_text(
+                json.dumps(
+                    {
+                        "giteeRepository": "https://gitee.com/heiamer/DotIsle",
+                        "gitcodeRepository": "https://gitcode.com/Heiamer/DotIsle",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manifest_path = root / "manifest.json"
+
+            def fake_run_channel(channel, *args, **kwargs):
+                if channel == "gitee":
+                    return {
+                        "channel": "gitee",
+                        "ok": True,
+                        "assets": {archive.name: "https://gitee.com/a.zip"},
+                    }
+                raise channels.GitCodeMirrorDegradedError(
+                    "GitCode 镜像只读同步等待超时"
+                )
+
+            output = io.StringIO()
+            with (
+                mock.patch.dict(
+                    channels.os.environ,
+                    {"GITEE_TOKEN": "tok-gitee", "GITCODE_TOKEN": "tok-gitcode"},
+                    clear=False,
+                ),
+                mock.patch.object(channels, "run_channel", side_effect=fake_run_channel),
+                contextlib.redirect_stdout(output),
+            ):
+                rc = channels.publish(
+                    version,
+                    assets_dir,
+                    notes,
+                    sources,
+                    root,
+                    channels=("gitee", "gitcode"),
+                    output_manifest=manifest_path,
+                    allow_gitcode_degrade=True,
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("::warning::[gitcode]", output.getvalue())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertTrue(manifest["channels"]["gitee"]["ok"])
+            self.assertFalse(manifest["channels"]["gitcode"]["ok"])
+            self.assertTrue(manifest["channels"]["gitcode"]["degraded"])
+
+
 if __name__ == "__main__":
     unittest.main()
