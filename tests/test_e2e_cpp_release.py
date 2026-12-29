@@ -3,14 +3,19 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
+from email.message import Message
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = REPO_ROOT / "build"
@@ -69,15 +74,36 @@ def write_sha256_manifests(assets_dir: Path, version: str) -> None:
         )
 
 
+def create_real_7z_archive(source_dir: Path, archive_path: Path) -> None:
+    """使用系统 7z 工具打包真实 .7z 归档（以 source_dir 目录名为唯一顶层目录）。"""
+    seven_zip = e2e_cpp_release.find_7z_executable()
+    if seven_zip is None:
+        raise RuntimeError("测试环境缺少 7z 可执行工具，无法构造真实 .7z 归档夹具")
+    if archive_path.exists():
+        archive_path.unlink()
+    proc = subprocess.run(
+        [seven_zip, "a", "-t7z", str(archive_path), source_dir.name],
+        cwd=source_dir.parent,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"打包 7z 夹具失败: {proc.stderr or proc.stdout}")
+
+
 def create_complete_release_assets(
     assets_dir: Path,
     version: str,
     *,
     drop_runtime_rel: str | None = None,
     add_forbidden_binary: str | None = None,
+    add_extra_binary: str | None = None,
     corrupt_inventory_hash: bool = False,
 ) -> None:
-    """构造完整有效的发布产物目录（含 Portable.zip、Portable.7z、Source.zip、Setup.exe 及双套 SHA-256 清单）。"""
+    """构造完整有效的发布产物目录（含 Portable.zip、真实 Portable.7z、Source.zip、Setup.exe 及双套 SHA-256 清单）。"""
     assets_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="dotisle-stage-") as stage_tmp:
@@ -94,27 +120,31 @@ def create_complete_release_assets(
             (stage_root / add_forbidden_binary).write_bytes(b"MZ-forbidden")
             e2e_cpp_release.generate_runtime_inventory(stage_root, version)
 
+        if add_extra_binary is not None:
+            (stage_root / add_extra_binary).write_bytes(b"MZ-rogue-extra")
+            e2e_cpp_release.generate_runtime_inventory(stage_root, version)
+
+        compat_zip = assets_dir / f"LyricIsland-{version}-Portable.zip"
         if corrupt_inventory_hash:
             inv_path = stage_root / "Assets" / "RuntimeFiles.json"
             inv = json.loads(inv_path.read_text(encoding="utf-8"))
             inv["files"]["LyricIsland.exe"] = "0" * 64
             inv_path.write_text(json.dumps(inv, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-        compat_zip = assets_dir / f"LyricIsland-{version}-Portable.zip"
         with zipfile.ZipFile(compat_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for p in sorted(stage_root.rglob("*")):
                 if p.is_file():
                     zf.write(p, f"LyricIsland-{version}/{p.relative_to(stage_root).as_posix()}")
 
-    # 7z 主便携包（合法 7z 魔数头 + 非空载荷）
-    (assets_dir / f"DotIsle-{version}-Portable.7z").write_bytes(
-        e2e_cpp_release.SEVENZIP_MAGIC + b"\x00\x04dummy-7z-payload"
-    )
+        # 真实 7z 主便携包（以 DotIsle-{version} 为唯一顶层目录）
+        dotisle_stage = Path(stage_tmp) / f"DotIsle-{version}"
+        shutil.copytree(stage_root, dotisle_stage)
+        create_real_7z_archive(dotisle_stage, assets_dir / f"DotIsle-{version}-Portable.7z")
 
     # 源码 ZIP 归档
     source_zip = assets_dir / f"DotIsle-{version}-Source.zip"
     with zipfile.ZipFile(source_zip, "w", compression=zipfile.ZIP_DEFLATED) as szf:
-        szf.writestr(f"DotIsle-{version}-Source/CMakeLists.txt", "project(island_core VERSION 5.6.4)\n")
+        szf.writestr(f"DotIsle-{version}-Source/CMakeLists.txt", "project(island_core VERSION 6.0.0)\n")
 
     # 安装器可执行产物（PE MZ 头 + 非空载荷）
     (assets_dir / f"DotIsle-{version}-Setup.exe").write_bytes(b"MZ\x90\x00dotisle-setup-stub")
@@ -125,30 +155,57 @@ def create_complete_release_assets(
 
 
 class E2eCppReleaseAssetsGateTests(unittest.TestCase):
-    def test_public_mirror_checks_both_ota_assets(self) -> None:
+    def test_public_mirror_checks_all_dotisle_and_compat_assets(self) -> None:
         version = "6.0.0"
-        manifest = f"LyricIsland-{version}-SHA256.txt"
-        archive = f"LyricIsland-{version}-Portable.zip"
+        all_assets = {
+            f"DotIsle-{version}-SHA256.txt": b"dot-sha",
+            f"DotIsle-{version}-Portable.7z": b"dot-7z",
+            f"DotIsle-{version}-Setup.exe": b"dot-setup",
+            f"LyricIsland-{version}-SHA256.txt": b"compat-sha",
+            f"LyricIsland-{version}-Portable.zip": b"compat-zip",
+        }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / manifest).write_bytes(b"checksum")
-            (root / archive).write_bytes(b"archive")
-            for remote in ({manifest: b"checksum"}, {manifest: b"checksum", archive: b"bad"},
-                           {manifest: b"checksum", archive: b"archive"}):
-                with self.subTest(assets=remote):
-                    metadata = {"assets": [{"name": name, "browser_download_url": f"https://example.test/{name}"}
-                                           for name in remote]}
+            for name, payload in all_assets.items():
+                (root / name).write_bytes(payload)
+
+            cases = [
+                # 仅含旧版 LyricIsland-* 兼容包、缺少 DotIsle-* 主产物必须失败
+                (
+                    {
+                        f"LyricIsland-{version}-SHA256.txt": b"compat-sha",
+                        f"LyricIsland-{version}-Portable.zip": b"compat-zip",
+                    },
+                    False,
+                ),
+                # 某个主产物哈希篡改必须失败
+                ({**all_assets, f"DotIsle-{version}-Portable.7z": b"tampered"}, False),
+                # 全部 5 个主产物与兼容包完整匹配必须通过
+                (dict(all_assets), True),
+            ]
+            for remote, expected_ok in cases:
+                with self.subTest(expected_ok=expected_ok, keys=sorted(remote)):
+                    metadata = {
+                        "assets": [
+                            {"name": name, "browser_download_url": f"https://example.test/{name}"}
+                            for name in remote
+                        ]
+                    }
 
                     def open_asset(request, *, timeout):
-                        import io
-
                         if request.full_url.startswith("https://api.github.com/"):
                             return io.BytesIO(json.dumps(metadata).encode())
                         return io.BytesIO(remote[request.full_url.rsplit("/", 1)[1]])
 
                     with patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=open_asset):
-                        result = e2e_cpp_release.check_public_mirrors(root, root, version, ["github"])
-                    self.assertEqual(result["ok"], remote.get(archive) == b"archive")
+                        result = e2e_cpp_release.check_public_mirrors(
+                            root,
+                            root,
+                            version,
+                            ["github"],
+                            sleep_fn=lambda _s: None,
+                        )
+                    self.assertEqual(result["ok"], expected_ok, msg=str(result))
 
     VERSION = "6.0.0"
 
@@ -347,6 +404,231 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
             self.assertFalse(res["ok"])
             self.assertTrue(any("RuntimeFiles.json" in e and "哈希" in e for e in res["errors"]), msg=str(res["errors"]))
+
+    def test_truncated_7z_and_rogue_non_whitelist_dll_are_blocked(self) -> None:
+        # 1. 14 字节截断 7z 归档（合法 6 字节魔数头 + 截断载荷）必须 fail-closed
+        with tempfile.TemporaryDirectory(prefix="e2e-7z-trunc-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            (assets_dir / f"DotIsle-{self.VERSION}-Portable.7z").write_bytes(
+                e2e_cpp_release.SEVENZIP_MAGIC + b"\x00\x04truncated"
+            )
+            write_sha256_manifests(assets_dir, self.VERSION)
+            res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
+            self.assertFalse(res["ok"])
+            self.assertTrue(
+                any("Portable.7z" in e and ("损坏" in e or "解压" in e) for e in res["errors"]),
+                msg=str(res["errors"]),
+            )
+
+        # 2. 注入非白名单 rogue_debug.dll 的兼容包与 7z 主包必须同时拦截
+        with tempfile.TemporaryDirectory(prefix="e2e-rogue-dll-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION, add_extra_binary="rogue_debug.dll")
+            res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
+            self.assertFalse(res["ok"])
+            joined = "\n".join(res["errors"])
+            self.assertIn("rogue_debug.dll", joined)
+            self.assertIn("非白名单二进制", joined)
+
+        # 3. 缺少 7z 解压工具且无 py7zr 时必须 fail-closed
+        with tempfile.TemporaryDirectory(prefix="e2e-no-7z-") as tmp:
+            assets_dir = Path(tmp) / "public-release"
+            create_complete_release_assets(assets_dir, self.VERSION)
+            with (
+                patch.object(e2e_cpp_release, "find_7z_executable", return_value=None),
+                patch.dict(sys.modules, {"py7zr": None}),
+            ):
+                res = e2e_cpp_release.check_assets_gate(assets_dir, self.VERSION)
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("7z" in e for e in res["errors"]), msg=str(res["errors"]))
+
+    def test_public_mirrors_429_418_diagnostics_retry_after_and_token_fallback(self) -> None:
+        version = self.VERSION
+        all_assets = {
+            f"DotIsle-{version}-SHA256.txt": b"dot-sha",
+            f"DotIsle-{version}-Portable.7z": b"dot-7z",
+            f"DotIsle-{version}-Setup.exe": b"dot-setup",
+            f"LyricIsland-{version}-SHA256.txt": b"compat-sha",
+            f"LyricIsland-{version}-Portable.zip": b"compat-zip",
+        }
+        metadata = {
+            "assets": [
+                {"name": name, "browser_download_url": f"https://gitcode.test/{name}"}
+                for name in all_assets
+            ]
+        }
+
+        with tempfile.TemporaryDirectory(prefix="e2e-mirror-diag-") as tmp:
+            root = Path(tmp)
+            for name, payload in all_assets.items():
+                (root / name).write_bytes(payload)
+            (root / "Assets").mkdir()
+            (root / "Assets" / "UpdateSources.json").write_text(
+                json.dumps({"gitcodeRepository": "Heiamer/DotIsle"}),
+                encoding="utf-8",
+            )
+
+            # 1. 匿名 429 + Retry-After，无令牌时重试耗尽并记录 rate_limited_429
+            sleeps: list[float] = []
+
+            def always_429(request, *, timeout):
+                hdrs = Message()
+                hdrs["Retry-After"] = "2"
+                raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", hdrs, None)
+
+            with (
+                patch.dict(os.environ, {"GITCODE_TOKEN": ""}, clear=False),
+                patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=always_429),
+            ):
+                res_429 = e2e_cpp_release.check_public_mirrors(
+                    root, root, version, ["gitcode"], max_retries=2, sleep_fn=sleeps.append
+                )
+            self.assertFalse(res_429["ok"])
+            self.assertIn("rate_limited_429", res_429["platforms"]["gitcode"]["error_categories"])
+            self.assertEqual(sleeps, [2.0])
+
+            # 2. 匿名 418 WAF 拦截，提供 GITCODE_TOKEN 时自动回退成功且绝不泄露令牌值
+            secret_token = "gc-super-secret-readonly-token-999"
+
+            def waf_418_until_token(request, *, timeout):
+                auth = request.get_header("Authorization")
+                if auth != f"Bearer {secret_token}":
+                    raise urllib.error.HTTPError(request.full_url, 418, "WAF Blocked", Message(), None)
+                if request.full_url.startswith("https://api.gitcode.com/"):
+                    return io.BytesIO(json.dumps(metadata).encode())
+                return io.BytesIO(all_assets[request.full_url.rsplit("/", 1)[1]])
+
+            with (
+                patch.dict(os.environ, {"GITCODE_TOKEN": secret_token}, clear=False),
+                patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=waf_418_until_token),
+            ):
+                res_fallback = e2e_cpp_release.check_public_mirrors(
+                    root, root, version, ["gitcode"], max_retries=3, sleep_fn=lambda _s: None
+                )
+            self.assertTrue(res_fallback["ok"], msg=str(res_fallback))
+            self.assertTrue(res_fallback["platforms"]["gitcode"]["auth_fallback_used"])
+            self.assertIn("waf_blocked_418", res_fallback["platforms"]["gitcode"]["error_categories"])
+            self.assertNotIn(secret_token, json.dumps(res_fallback, ensure_ascii=False))
+
+    def test_check_runtime_gate_and_run_live_smoke_with_stubs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-rt-smoke-") as tmp:
+            runtime_dir = Path(tmp) / "runtime"
+            create_valid_runtime_tree(runtime_dir, self.VERSION)
+
+            # 1. check_runtime_gate 正向与 --module-check 失败分支
+            ok_proc = MagicMock(returncode=0, stderr="")
+            with patch.object(e2e_cpp_release.subprocess, "run", return_value=ok_proc):
+                rt_ok = e2e_cpp_release.check_runtime_gate(runtime_dir)
+            self.assertTrue(rt_ok["ok"], msg=str(rt_ok))
+            self.assertEqual(rt_ok["module_check_exit"], 0)
+
+            bad_proc = MagicMock(returncode=1, stderr="module load error")
+            with patch.object(e2e_cpp_release.subprocess, "run", return_value=bad_proc):
+                rt_bad = e2e_cpp_release.check_runtime_gate(runtime_dir)
+            self.assertFalse(rt_bad["ok"])
+            self.assertTrue(any("--module-check" in e for e in rt_bad["errors"]))
+
+            # 2. run_live_smoke 正向：隔离参数 + ping/state + prepareUpdateExit 优雅退出
+            captured_popen: dict[str, object] = {}
+
+            class _FakeProc:
+                def __init__(self, args, cwd, env, *, early_exit=None, exit_timeout=False):
+                    captured_popen["args"] = args
+                    captured_popen["env"] = env
+                    self.pid = 42424
+                    self._early_exit = early_exit
+                    self._exit_timeout = exit_timeout
+                    self._exited = early_exit is not None
+                    self.terminated = False
+
+                def poll(self):
+                    return self._early_exit if self._exited else None
+
+                def wait(self, timeout=None):
+                    if self._exit_timeout and not self.terminated:
+                        raise subprocess.TimeoutExpired(cmd="LyricIsland.exe", timeout=timeout or 1)
+                    self._exited = True
+                    return 0
+
+                def terminate(self):
+                    self.terminated = True
+
+                def kill(self):
+                    self.terminated = True
+
+            def happy_pipe(pipe_name, command, value=None, **kwargs):
+                if command == "ping":
+                    return {"success": True}
+                if command == "state":
+                    return {"success": True, "version": self.VERSION}
+                if command == "prepareUpdateExit":
+                    return {"success": True}
+                return {"success": False}
+
+            with (
+                patch.object(e2e_cpp_release, "_is_windows", return_value=True),
+                patch.object(
+                    e2e_cpp_release.subprocess,
+                    "Popen",
+                    side_effect=lambda args, cwd, env: _FakeProc(args, cwd, env),
+                ),
+            ):
+                smoke_ok = e2e_cpp_release.run_live_smoke(
+                    runtime_dir,
+                    pipe_request_fn=happy_pipe,
+                    startup_timeout_s=1.0,
+                    exit_timeout_s=1.0,
+                    poll_interval_s=0.01,
+                )
+            self.assertTrue(smoke_ok["ok"], msg=str(smoke_ok))
+            self.assertTrue(smoke_ok["ping_ok"])
+            self.assertTrue(smoke_ok["state_ok"])
+            self.assertTrue(smoke_ok["graceful_exit"])
+            self.assertIn("--data-dir", captured_popen["args"])
+            self.assertIn("--startup", captured_popen["args"])
+            self.assertEqual(captured_popen["env"]["DOTISLE_TEST_STORE"], "1")
+            self.assertTrue(
+                captured_popen["env"]["LYRICISLAND_TEST_PIPE"].startswith(e2e_cpp_release.SMOKE_PIPE_PREFIX)
+            )
+
+            # 3. run_live_smoke 提前崩溃分支
+            with (
+                patch.object(e2e_cpp_release, "_is_windows", return_value=True),
+                patch.object(
+                    e2e_cpp_release.subprocess,
+                    "Popen",
+                    side_effect=lambda args, cwd, env: _FakeProc(args, cwd, env, early_exit=1073741819),
+                ),
+            ):
+                smoke_crash = e2e_cpp_release.run_live_smoke(
+                    runtime_dir,
+                    pipe_request_fn=happy_pipe,
+                    startup_timeout_s=0.5,
+                    exit_timeout_s=0.5,
+                    poll_interval_s=0.01,
+                )
+            self.assertFalse(smoke_crash["ok"])
+            self.assertTrue(any("提前异常退出" in e for e in smoke_crash["errors"]))
+
+            # 4. run_live_smoke 优雅退出超时分支
+            with (
+                patch.object(e2e_cpp_release, "_is_windows", return_value=True),
+                patch.object(
+                    e2e_cpp_release.subprocess,
+                    "Popen",
+                    side_effect=lambda args, cwd, env: _FakeProc(args, cwd, env, exit_timeout=True),
+                ),
+            ):
+                smoke_hang = e2e_cpp_release.run_live_smoke(
+                    runtime_dir,
+                    pipe_request_fn=happy_pipe,
+                    startup_timeout_s=0.5,
+                    exit_timeout_s=0.1,
+                    poll_interval_s=0.01,
+                )
+            self.assertFalse(smoke_hang["ok"])
+            self.assertTrue(any("未完成优雅退出" in e for e in smoke_hang["errors"]))
 
 
 if __name__ == "__main__":

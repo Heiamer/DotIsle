@@ -7,7 +7,11 @@ import (
 
 func FuzzParseJSONStrictAndBackupValidation(f *testing.F) {
 	f.Add([]byte(`{"SettingsTheme":"Dark","CompactWidth":320,"HiddenDisplay":"Invalid"}`))
-	f.Add([]byte("\xef\xbb\xbf{\"schemaVersion\":1,\"appVersion\":\"5.6.4\",\"checksum\":\"0000\",\"settings\":{}}"))
+	f.Add([]byte("\xef\xbb\xbf{\"schemaVersion\":1,\"appVersion\":\"6.0.0\",\"checksum\":\"0000\",\"settings\":{}}"))
+	f.Add([]byte(`{"schemaVersion":1,"appVersion":"6.0.0","checksum":"0000","settings":{},"dataFiles":{"todos.json":[]}}`))
+	f.Add([]byte(`{"schemaVersion":1,"appVersion":"6.0.0","checksum":"0000","settings":{},"dataFiles":{"../settings.json":{}}}`))
+	f.Add([]byte(`{"schemaVersion":1,"appVersion":"6.0.0","checksum":"0000","settings":{},"dataFiles":{"todos.json":"scalar"}}`))
+	f.Add([]byte(`{"schemaVersion":1,"appVersion":"6.0.0","checksum":"0000","settings":{},"dataFiles":[]}`))
 	f.Add([]byte(`{"a":1} trailing`))
 	f.Add([]byte(`[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]`))
 	f.Add([]byte{})
@@ -30,6 +34,56 @@ func FuzzParseJSONStrictAndBackupValidation(f *testing.F) {
 			}
 		}
 		_, _, _ = ValidateBackupBytes(raw)
+	})
+}
+
+func FuzzValidateBackupDataFiles(f *testing.F) {
+	f.Add("todos.json", `[]`)
+	f.Add("timers.json", `{"items":[]}`)
+	f.Add("../settings.json", `{}`)
+	f.Add(`..\a.json`, `{}`)
+	f.Add("secrets.dpapi", `{}`)
+	f.Add("todos.json", `"not-an-object"`)
+	f.Add("todos.json", `12345`)
+	f.Add("todos.json", `true`)
+
+	baseSettings := DefaultIslandSettingsMap()
+	f.Fuzz(func(t *testing.T, fileName string, rawVal string) {
+		if len(fileName) > 256 {
+			fileName = fileName[:256]
+		}
+		if len(rawVal) > 4096 {
+			rawVal = rawVal[:4096]
+		}
+		var parsedVal any
+		if err := json.Unmarshal([]byte(rawVal), &parsedVal); err != nil {
+			parsedVal = rawVal
+		}
+		dataFiles := map[string]any{fileName: parsedVal}
+		checksum := ComputeBackupPayloadChecksum(baseSettings, nil, nil, dataFiles)
+		doc := map[string]any{
+			"schemaVersion": MigrationSchemaVersion,
+			"appVersion":    MigrationAppVersion,
+			"exportedAt":    "2026-05-01T00:00:00Z",
+			"checksum":      checksum,
+			"settings":      baseSettings,
+			"dataFiles":     dataFiles,
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			return
+		}
+		_, _, valErr := ValidateBackupBytes(raw)
+		if valErr == nil {
+			if !IsAllowedSubsystemDataFile(fileName) {
+				t.Fatalf("ValidateBackupBytes accepted disallowed dataFiles key: %q", fileName)
+			}
+			switch parsedVal.(type) {
+			case map[string]any, []any:
+			default:
+				t.Fatalf("ValidateBackupBytes accepted non-container dataFiles value for %q: %T", fileName, parsedVal)
+			}
+		}
 	})
 }
 

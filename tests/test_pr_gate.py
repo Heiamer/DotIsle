@@ -696,6 +696,35 @@ new file mode 100644
         )
         self.assertTrue(safe_report.passed, msg=str(safe_report.to_dict()))
 
+    def test_protected_governance_files_and_packaging_prefix(self) -> None:
+        self.assertIn("tools/local_check.py", pr_gate.PROTECTED_GOVERNANCE_EXACT_FILES)
+        self.assertIn("tools/generate_package_manifests.py", pr_gate.PROTECTED_GOVERNANCE_EXACT_FILES)
+        self.assertIn("packaging", pr_gate.KNOWN_MODULE_PREFIXES)
+
+        # 未精确声明 tools/generate_package_manifests.py 时必须拦截
+        unclaimed_report = pr_gate.evaluate_pr_gate(
+            pr_title=VALID_PR_TITLE,
+            pr_body=_replace_claimed_files("- `tools/`：更新清单脚本"),
+            changed_files=["tools/generate_package_manifests.py"],
+            diff_text="",
+            repo_root=REPO_ROOT,
+        )
+        self.assertFalse(unclaimed_report.passed)
+        all_details = [d for chk in unclaimed_report.checks for d in chk.details]
+        self.assertTrue(
+            any("tools/generate_package_manifests.py" in d for d in all_details),
+            msg=str(all_details),
+        )
+
+        # 无反引号声明 packaging/scoop/dotisle.json 应能被 extract_claimed_paths 识别
+        claimed_files, claimed_modules = pr_gate.extract_claimed_paths(
+            "## 变更文件与模块\n\n- packaging/scoop/dotisle.json\n"
+        )
+        self.assertTrue(
+            "packaging/scoop/dotisle.json" in claimed_files or "packaging" in claimed_modules,
+            msg=f"claimed_files={claimed_files}, claimed_modules={claimed_modules}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

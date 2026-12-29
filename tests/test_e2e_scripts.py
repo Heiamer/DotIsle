@@ -288,6 +288,38 @@ class ProcessE2eScriptTests(unittest.TestCase):
             qa_process_e2e.verify_p2_security_hardening_contract(VulnerablePipe(data_dir), data_dir, result)
             self.assertFalse(result.passed)
 
+    def test_pr350_to_353_scenarios_registered_in_defaults_and_fail_closed(self) -> None:
+        expected_new = {
+            "http_hook_security",
+            "notification_lifecycle",
+            "offline_diagnostics",
+            "quick_reminder_and_update_reminder",
+            "single_instance_handoff",
+        }
+        self.assertTrue(expected_new.issubset(set(qa_process_e2e.DEFAULT_SCENARIOS)))
+        parser = qa_process_e2e.build_arg_parser()
+        default_args = parser.parse_args(["--exe", "LyricIsland.exe"])
+        self.assertTrue(expected_new.issubset(set(default_args.scenarios)))
+
+        selected_args = parser.parse_args(
+            ["--exe", "LyricIsland.exe", "--scenarios", *sorted(expected_new)]
+        )
+        self.assertEqual(set(selected_args.scenarios), expected_new)
+
+        with tempfile.TemporaryDirectory(prefix="e2e-offline-missing-") as tmp:
+            tmp_dir = Path(tmp)
+            fake_exe = tmp_dir / "LyricIsland.exe"
+            fake_exe.write_bytes(b"MZ")
+            res = qa_process_e2e.run_offline_diagnostics_scenario(fake_exe, tmp_dir)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("LyricIsland.Center.exe" in c["detail"] for c in res.to_dict()["checks"]))
+
+        source = (TESTS_DIR / "qa_process_e2e.py").read_text(encoding="utf-8")
+        self.assertNotIn("ignore_errors=True", source)
+        self.assertNotIn("taskkill", source)
+        self.assertNotIn("SIGKILL", source)
+        self.assertNotIn('"skipped":', source)
+
 
 class FullE2eGateScriptTests(unittest.TestCase):
     def test_source_gate_passes_on_real_repo_564(self) -> None:
