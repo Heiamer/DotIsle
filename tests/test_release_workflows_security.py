@@ -1026,6 +1026,112 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
         self.assertNotIn("--exclude-regex", ctest_run)
         self.assertNotIn("ai_session_routing", ctest_run)
 
+    def test_release_timeout_bounds_and_dual_workflow_alignment(self) -> None:
+        rel_data = gate.load_workflow_yaml(
+            REPO_ROOT / ".github" / "workflows" / "windows-cpp-release.yml"
+        )
+        mir_data = gate.load_workflow_yaml(
+            REPO_ROOT / ".github" / "workflows" / "publish-release-mirrors.yml"
+        )
+        self.assertEqual(
+            gate.validate_release_timeout_alignment(
+                {"windows-cpp-release": rel_data, "publish-release-mirrors": mir_data}
+            ),
+            [],
+        )
+
+        # 验证边界值：1 与 900 允许，0、901、非整数、缺失均拒绝
+        for ok_val in ("1", "300", "900"):
+            with self.subTest(ok_tag_sync=ok_val):
+                errs = gate._validate_bounded_timeout_env(
+                    "synthetic.yml",
+                    "mirror-gitcode",
+                    "Publish to GitCode mirror",
+                    {"DOTISLE_TAG_SYNC_TIMEOUT": ok_val},
+                    "DOTISLE_TAG_SYNC_TIMEOUT",
+                    gate.MAX_TAG_SYNC_TIMEOUT_SECONDS,
+                )
+                self.assertEqual(errs, [])
+
+        for bad_val in ("", "0", "-5", "901", "abc", None):
+            with self.subTest(bad_tag_sync=bad_val):
+                env = {} if bad_val is None else {"DOTISLE_TAG_SYNC_TIMEOUT": bad_val}
+                errs = gate._validate_bounded_timeout_env(
+                    "synthetic.yml",
+                    "mirror-gitcode",
+                    "Publish to GitCode mirror",
+                    env,
+                    "DOTISLE_TAG_SYNC_TIMEOUT",
+                    gate.MAX_TAG_SYNC_TIMEOUT_SECONDS,
+                )
+                self.assertEqual(len(errs), 1)
+
+        # 模拟双发布工作流超时参数漂移必须被拦截
+        import copy
+
+        drifted = copy.deepcopy(rel_data)
+        gitcode_step = gate._find_step(drifted, "mirror-gitcode", "Publish to GitCode mirror")
+        assert gitcode_step is not None
+        gitcode_step["env"]["DOTISLE_TAG_SYNC_TIMEOUT"] = "300"
+        drift_errors = gate.validate_release_timeout_alignment(
+            {"windows-cpp-release": drifted, "publish-release-mirrors": mir_data}
+        )
+        self.assertEqual(len(drift_errors), 1)
+        self.assertIn("DOTISLE_TAG_SYNC_TIMEOUT", drift_errors[0])
+
+    def test_windows_cpp_release_supports_preflight_only_three_state_dry_run(self) -> None:
+        rel_data = gate.load_workflow_yaml(
+            REPO_ROOT / ".github" / "workflows" / "windows-cpp-release.yml"
+        )
+        triggers = rel_data.get("on") or rel_data.get(True) or {}
+        inputs = triggers.get("workflow_dispatch", {}).get("inputs", {})
+        self.assertIn("preflight_only", inputs)
+        self.assertEqual(inputs["preflight_only"].get("type"), "boolean")
+        self.assertIs(inputs["preflight_only"].get("default"), False)
+
+        dry_run_step = gate._find_step(rel_data, "build", "Run release mirror dry-run preflight")
+        self.assertIsNotNone(dry_run_step)
+        assert dry_run_step is not None
+        self.assertIn("inputs.preflight_only", str(dry_run_step.get("if", "")))
+        self.assertIn("--dry-run", str(dry_run_step.get("run", "")))
+
+        for job_id in ("release", "mirror-gitee", "mirror-gitcode", "release-summary"):
+            self.assertIn("!inputs.preflight_only", str(rel_data["jobs"][job_id].get("if", "")))
+
+    def test_node24_action_pins_enforced_and_node20_shas_rejected(self) -> None:
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        for wf_path in sorted(workflows_dir.glob("*.yml")):
+            data = gate.load_workflow_yaml(wf_path)
+            self.assertEqual(
+                gate.validate_node24_action_pins(wf_path.name, data),
+                [],
+                f"{wf_path.name} contains non-Node24 action pins",
+            )
+
+        legacy_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {
+                            "name": "Legacy checkout",
+                            "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+                        },
+                        {
+                            "name": "Legacy cache",
+                            "uses": "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+                        },
+                        {
+                            "name": "Legacy setup-python",
+                            "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+                        },
+                    ]
+                }
+            }
+        }
+        errs = gate.validate_node24_action_pins("legacy.yml", legacy_wf)
+        self.assertEqual(len(errs), 3)
+        self.assertTrue(all("Node.js 20" in e for e in errs))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 Set-StrictMode -Version Latest
 
 $script:DotIsleVersion = '6.0.2'
@@ -7,33 +7,68 @@ $script:DotIsleCommandGroups = [ordered]@{
     media         = @('media', 'favorite', 'neteaseEnableSilent', 'playbackProgressPreview', 'musicLayoutPreview')
     timers        = @('timerCreate', 'timerAction', 'timerWorkflowEdit', 'workflowTemplateSave', 'workflowTemplateDelete', 'focusResume', 'focusResumeDismiss')
     todos         = @('todos', 'todoSave', 'todoRestore', 'todoComplete', 'todoDelete', 'todoSnooze', 'quickReminderPreview', 'quickReminderCommit')
-    notifications = @('toggleNotifications', 'notificationPreview', 'notificationSourceIcon', 'historyClear', 'historyOpen', 'soundPreview', 'deviceSoundPreview', 'devicePreview', 'osdPreview', 'soundSelect', 'resetBuiltinSounds', 'appRuleSave', 'appRuleAction', 'appRuleClearUsage', 'foregroundInfo')
-    system        = @('toggleMicMute', 'widgetVolume', 'weatherSetCity', 'weatherLocate', 'weatherRefresh', 'collectLogs', 'synchronize', 'clearError')
-    settings      = @('settings', 'settingsFocus', 'update', 'resetMotion', 'resetAppearance', 'resetSettingsColors', 'toggleAutoStart')
-    extensions    = @('extensionSetEnabled', 'reminderPluginConfigure', 'hydrationRecord', 'aiQuotaConfigure', 'aiQuotaRefresh', 'aiQuotaSourceAdd', 'aiQuotaSourceRemove', 'aiQuotaSourceTrigger', 'pluginInstall', 'pluginEnable', 'pluginRemove', 'pluginActionInvoke')
+    notifications = @('toggleNotifications', 'notificationPreview', 'notificationSourceIcon', 'historyClear', 'historyOpen', 'soundPreview', 'deviceSoundPreview', 'devicePreview', 'osdPreview', 'soundSelect', 'resetBuiltinSounds', 'appRuleSave', 'appRuleAction', 'appRuleClearUsage', 'foregroundInfo', 'imConfigure', 'imRefresh', 'imFocus', 'imDismiss')
+    system        = @('toggleMicMute', 'widgetVolume', 'weatherSetCity', 'weatherLocate', 'weatherRefresh', 'collectLogs', 'synchronize', 'clearError', 'usbList', 'usbEject', 'usbOpen', 'systemToggleStatus', 'systemToggle', 'audioOutputList', 'audioOutputSwitch', 'bluetoothDeviceList', 'bluetoothDeviceControl')
+    settings      = @('settings', 'settingsFocus', 'update', 'reloadSettings', 'resetMotion', 'resetAppearance', 'resetSettingsColors', 'toggleAutoStart', 'hotkeyStatus', 'hotkeyUpdate', 'hotkeyReset')
+    extensions    = @('extensionSetEnabled', 'reminderPluginConfigure', 'hydrationRecord', 'aiQuotaConfigure', 'aiQuotaRefresh', 'aiQuotaSourceAdd', 'aiQuotaSourceRemove', 'aiQuotaSourceTrigger', 'aiSessionConfigure', 'aiSessionRefresh', 'aiSessionRespond', 'aiSessionFocus', 'aiSessionInstallHook', 'calendarConfigure', 'calendarRefresh', 'calendarSourceAdd', 'calendarSourceRemove', 'calendarTestSource', 'calendarOpenMeeting', 'mailNotify', 'pluginCardsRefresh', 'pluginInstall', 'pluginEnable', 'pluginRemove', 'pluginActionInvoke')
     widgets       = @('widgetAdd', 'widgetUpdate', 'widgetRemove', 'widgetLaunch', 'overviewWidgetSet', 'overviewWidgetRemove')
-    updates       = @('updateChannel', 'updateSource', 'updateCheck', 'updateDownload', 'updateCancel', 'updateReview', 'updateInstall')
+    productivity  = @('shelfAdd', 'shelfRemove', 'shelfClear', 'shelfOpen', 'shelfReveal', 'shelfDragOut', 'shelfCopyToClipboard', 'shelfPruneMissing', 'shelfPruneExpired', 'shelfPin', 'clipboardCapture', 'clipboardSearch', 'clipboardCopy', 'clipboardPaste', 'clipboardDragOut', 'clipboardPin', 'clipboardRemove', 'clipboardClear', 'inboxMarkRead', 'inboxMarkAllRead', 'inboxRemove', 'inboxClear', 'inboxAction', 'inboxRefresh')
+    updates       = @('updateChannel', 'updateSource', 'updateCheck', 'updateDownload', 'updateCancel', 'updateReview', 'updateInstall', 'updateSkip', 'updateUnskip')
+    modules       = @('moduleRefresh', 'moduleStage', 'moduleApply', 'moduleCancel', 'moduleRollback')
 }
 
 # ---------------------------------------------------------------------------
 # 私有辅助函数
 # ---------------------------------------------------------------------------
 
+function Assert-DotIsleLoopbackBaseUrl {
+    param([string]$BaseUrl)
+    if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
+        throw '无效的 baseUrl：必须为 http://127.0.0.1:<1-65535>'
+    }
+    $trimmed = $BaseUrl.Trim()
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($trimmed, [System.UriKind]::Absolute, [ref]$uri)) {
+        throw "无效的 baseUrl: $trimmed"
+    }
+    if ($uri.Scheme -cne 'http') {
+        throw "不安全的 baseUrl 协议 $($uri.Scheme)：仅允许 http://127.0.0.1:<1-65535>"
+    }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo) -or $trimmed.Contains('@')) {
+        throw '不安全的 baseUrl：禁止包含用户名或密码凭据'
+    }
+    if ($uri.Host -cne '127.0.0.1') {
+        throw "不安全的 baseUrl 主机 $($uri.Host)：仅允许 127.0.0.1 本机回环地址"
+    }
+    if ($uri.Query -or $uri.Fragment -or ($uri.AbsolutePath -ne '' -and $uri.AbsolutePath -ne '/')) {
+        throw '无效的 baseUrl：禁止包含路径、查询参数或片段'
+    }
+    if ($trimmed -notmatch '^http://127\.0\.0\.1:([1-9]\d{0,4})/?$') {
+        throw '无效的 baseUrl：必须严格符合 http://127.0.0.1:<1-65535>'
+    }
+    $port = [int]$Matches[1]
+    if ($port -lt 1 -or $port -gt 65535) {
+        throw "无效的 baseUrl 端口 ${port}：有效范围为 1..65535"
+    }
+    return "http://127.0.0.1:$port"
+}
+
 function Get-DotIsleEndpoint {
-    param([string]$DataDir)
+    param([string]$DataDir, [switch]$Portable)
     $candidates = New-Object System.Collections.Generic.List[string]
     if ($DataDir) { $candidates.Add((Join-Path $DataDir 'api-endpoint.json')) }
     if ($env:DOTISLE_DATA) { $candidates.Add((Join-Path $env:DOTISLE_DATA 'api-endpoint.json')) }
-    $candidates.Add((Join-Path (Get-Location).Path 'Data\api-endpoint.json'))
     if ($env:APPDATA) { $candidates.Add((Join-Path $env:APPDATA 'DotIsle\V3\api-endpoint.json')) }
+    if ($Portable) { $candidates.Add((Join-Path (Get-Location).Path 'Data\api-endpoint.json')) }
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             $endpoint = Get-Content -LiteralPath $candidate -Raw -Encoding UTF8 | ConvertFrom-Json
             if ([int]$endpoint.apiVersion -ne 1) { throw "不支持的 API 版本: $($endpoint.apiVersion)" }
+            $endpoint.baseUrl = Assert-DotIsleLoopbackBaseUrl -BaseUrl ([string]$endpoint.baseUrl)
             return $endpoint
         }
     }
-    throw '未找到 api-endpoint.json；请确认点屿已启动，或用 -DataDir 指定数据目录。'
+    throw '未找到 api-endpoint.json；请确认点屿已启动，或用 -DataDir 指定数据目录（便携版请显式传入 -Portable）。'
 }
 
 function Invoke-DotIsleRequest {
@@ -42,19 +77,21 @@ function Invoke-DotIsleRequest {
         [Parameter(Mandatory)][string]$Path,
         [object]$Body,
         [bool]$HasBody = $false,
-        [string]$DataDir
+        [string]$DataDir,
+        [switch]$Portable
     )
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
-        $endpoint = Get-DotIsleEndpoint -DataDir $DataDir
+        $endpoint = Get-DotIsleEndpoint -DataDir $DataDir -Portable:$Portable
+        $baseUrl = Assert-DotIsleLoopbackBaseUrl -BaseUrl ([string]$endpoint.baseUrl)
         $headers = @{ Authorization = "Bearer $($endpoint.token)" }
-        $uri = "$($endpoint.baseUrl)$Path"
+        $uri = "$baseUrl$Path"
         try {
             if ($HasBody) {
                 if ($null -eq $Body) { $json = 'null' } else { $json = ConvertTo-Json -InputObject $Body -Depth 8 -Compress }
                 $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-                return Invoke-RestMethod -Uri $uri -Method $Method -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bytes -ErrorAction Stop
+                return Invoke-RestMethod -Uri $uri -Method $Method -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bytes -MaximumRedirection 0 -ErrorAction Stop
             }
-            return Invoke-RestMethod -Uri $uri -Method $Method -Headers $headers -ErrorAction Stop
+            return Invoke-RestMethod -Uri $uri -Method $Method -Headers $headers -MaximumRedirection 0 -ErrorAction Stop
         } catch {
             $status = 0
             $message = $_.Exception.Message
@@ -99,9 +136,10 @@ function Invoke-DotIsleCommand {
     param(
         [Parameter(Mandatory)][string]$Name,
         [object]$Body,
-        [string]$DataDir
+        [string]$DataDir,
+        [switch]$Portable
     )
-    Invoke-DotIsleRequest -Method Post -Path "/api/v1/commands/$([uri]::EscapeDataString($Name))" -Body $Body -HasBody $true -DataDir $DataDir
+    Invoke-DotIsleRequest -Method Post -Path "/api/v1/commands/$([uri]::EscapeDataString($Name))" -Body $Body -HasBody $true -DataDir $DataDir -Portable:$Portable
 }
 
 function New-DotIslePayload {
@@ -772,6 +810,42 @@ function DotIsle-GetForegroundInfo {
     Invoke-DotIsleCommand -Name 'foregroundInfo' -DataDir $DataDir
 }
 
+function DotIsle-SetImConfig {
+    <# .SYNOPSIS 更新 IM 消息聚合与 Windows UIA 正文读取配置。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'imConfigure' -Body $Config -DataDir $DataDir
+}
+
+function DotIsle-SyncImMessages {
+    <# .SYNOPSIS 刷新 IM 聚合状态并按需触发未读会话的正文读取。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'imRefresh' -DataDir $DataDir
+}
+
+function DotIsle-FocusImConversation {
+    <# .SYNOPSIS 跳回对应 IM 聊天窗口并标记该会话已读。 #>
+    [CmdletBinding()]
+    param([string]$Id, [string]$Platform, [string]$DataDir)
+    $body = [ordered]@{}
+    if ($Id) { $body.id = $Id }
+    if ($Platform) { $body.platform = $Platform }
+    Invoke-DotIsleCommand -Name 'imFocus' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-DismissImConversation {
+    <# .SYNOPSIS 忽略/已读指定 IM 会话，或清空全部未读会话。 #>
+    [CmdletBinding()]
+    param([string]$Id, [switch]$All, [string]$DataDir)
+    $body = [ordered]@{ all = [bool]$All }
+    if ($Id) { $body.id = $Id }
+    Invoke-DotIsleCommand -Name 'imDismiss' -Body $body -DataDir $DataDir
+}
+
 # ---------------------------------------------------------------------------
 # 系统
 # ---------------------------------------------------------------------------
@@ -843,6 +917,98 @@ function DotIsle-ClearLastError {
     Invoke-DotIsleCommand -Name 'clearError' -DataDir $DataDir
 }
 
+function DotIsle-GetUsbDrives {
+    <# .SYNOPSIS 列出可安全弹出的可移动 USB 卷。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'usbList' -DataDir $DataDir
+}
+
+function DotIsle-EjectUsbDrive {
+    <# .SYNOPSIS 安全弹出指定可移动盘符（例如 E:）。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Drive,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'usbEject' -Body @{ drive = $Drive } -DataDir $DataDir
+}
+
+function DotIsle-OpenUsbDrive {
+    <# .SYNOPSIS 在资源管理器中打开指定可移动盘符。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Drive,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'usbOpen' -Body @{ drive = $Drive } -DataDir $DataDir
+}
+
+function DotIsle-GetSystemToggleStatus {
+    <# .SYNOPSIS 查询系统快捷开关状态（bluetooth / wifi / nightLight / micMute）。 #>
+    [CmdletBinding()]
+    param([string]$Target, [string]$DataDir)
+    $body = [ordered]@{}
+    if ($Target) { $body.target = $Target }
+    Invoke-DotIsleCommand -Name 'systemToggleStatus' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-SetSystemToggle {
+    <# .SYNOPSIS 切换系统快捷开关。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Target,
+        [string]$Action,
+        [bool]$Enabled,
+        [string]$DataDir
+    )
+    $body = [ordered]@{ target = $Target }
+    if ($PSBoundParameters.ContainsKey('Action')) { $body.action = $Action }
+    if ($PSBoundParameters.ContainsKey('Enabled')) { $body.enabled = $Enabled }
+    Invoke-DotIsleCommand -Name 'systemToggle' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-GetAudioOutputs {
+    <# .SYNOPSIS 列出当前可用的系统音频输出设备。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'audioOutputList' -DataDir $DataDir
+}
+
+function DotIsle-SetAudioOutput {
+    <# .SYNOPSIS 切换默认音频输出设备。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'audioOutputSwitch' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-GetBluetoothDevices {
+    <# .SYNOPSIS 列出当前已配对或可见的蓝牙设备状态。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'bluetoothDeviceList' -DataDir $DataDir
+}
+
+function DotIsle-InvokeBluetoothDeviceControl {
+    <# .SYNOPSIS 控制指定蓝牙设备（如连接或断开）。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$Action,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id; action = $Action }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'bluetoothDeviceControl' -Body $body -DataDir $DataDir
+}
+
 # ---------------------------------------------------------------------------
 # 设置
 # ---------------------------------------------------------------------------
@@ -903,6 +1069,46 @@ function DotIsle-SwitchAutoStart {
     [CmdletBinding()]
     param([string]$DataDir)
     Invoke-DotIsleCommand -Name 'toggleAutoStart' -DataDir $DataDir
+}
+
+function DotIsle-ReloadSettings {
+    <# .SYNOPSIS 重新从磁盘加载设置文件。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'reloadSettings' -DataDir $DataDir
+}
+
+function DotIsle-GetHotkeyStatus {
+    <# .SYNOPSIS 读取灵动岛全局热键绑定与最近一次注册报告。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'hotkeyStatus' -DataDir $DataDir
+}
+
+function DotIsle-SetHotkey {
+    <# .SYNOPSIS 更新全局热键（可传单个 Action/Hotkey 或完整 Bindings 映射）。 #>
+    [CmdletBinding()]
+    param(
+        [string]$Action,
+        [string]$Hotkey,
+        [hashtable]$Bindings,
+        [string]$DataDir
+    )
+    if ($PSBoundParameters.ContainsKey('Bindings')) {
+        Invoke-DotIsleCommand -Name 'hotkeyUpdate' -Body @{ bindings = $Bindings } -DataDir $DataDir
+        return
+    }
+    $body = [ordered]@{}
+    if ($PSBoundParameters.ContainsKey('Action')) { $body.action = $Action }
+    if ($PSBoundParameters.ContainsKey('Hotkey')) { $body.hotkey = $Hotkey }
+    Invoke-DotIsleCommand -Name 'hotkeyUpdate' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-ResetHotkeys {
+    <# .SYNOPSIS 将全局热键恢复为默认绑定。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'hotkeyReset' -DataDir $DataDir
 }
 
 # ---------------------------------------------------------------------------
@@ -1039,6 +1245,144 @@ function DotIsle-InvokePluginAction {
         [string]$DataDir
     )
     Invoke-DotIsleCommand -Name 'pluginActionInvoke' -Body @{ pluginId = $PluginId; surface = $Surface.ToLowerInvariant(); actionId = $ActionId } -DataDir $DataDir
+}
+
+function DotIsle-SetAiSessionConfig {
+    <# .SYNOPSIS 更新 AI 会话监测配置。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'aiSessionConfigure' -Body $Config -DataDir $DataDir
+}
+
+function DotIsle-SyncAiSessions {
+    <# .SYNOPSIS 立即刷新 AI 会话状态。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'aiSessionRefresh' -DataDir $DataDir
+}
+
+function DotIsle-SendAiSessionResponse {
+    <# .SYNOPSIS 响应 AI 会话等待中的权限或输入请求。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$Action,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id; action = $Action }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'aiSessionRespond' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-FocusAiSession {
+    <# .SYNOPSIS 聚焦指定 AI 会话对应的终端或编辑器窗口。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'aiSessionFocus' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-InstallAiSessionHook {
+    <# .SYNOPSIS 为指定 AI 代理安装或更新会话钩子。 #>
+    [CmdletBinding()]
+    param(
+        [string]$Agent,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{}
+    if ($Agent) { $body.agent = $Agent }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'aiSessionInstallHook' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-SetCalendarConfig {
+    <# .SYNOPSIS 更新日历同步配置。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'calendarConfigure' -Body $Config -DataDir $DataDir
+}
+
+function DotIsle-SyncCalendar {
+    <# .SYNOPSIS 立即刷新日历日程。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'calendarRefresh' -DataDir $DataDir
+}
+
+function DotIsle-AddCalendarSource {
+    <# .SYNOPSIS 添加或更新日历订阅源。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Source,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'calendarSourceAdd' -Body $Source -DataDir $DataDir
+}
+
+function DotIsle-RemoveCalendarSource {
+    <# .SYNOPSIS 移除日历订阅源。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'calendarSourceRemove' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-TestCalendarSource {
+    <# .SYNOPSIS 测试日历订阅源连通性与解析结果。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Source,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'calendarTestSource' -Body $Source -DataDir $DataDir
+}
+
+function DotIsle-OpenCalendarMeeting {
+    <# .SYNOPSIS 打开日历会议链接或详情。 #>
+    [CmdletBinding()]
+    param(
+        [string]$Id,
+        [string]$Url,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{}
+    if ($Id) { $body.id = $Id }
+    if ($Url) { $body.url = $Url }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'calendarOpenMeeting' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-SendMailNotification {
+    <# .SYNOPSIS 触发智能邮箱提醒通知。 #>
+    [CmdletBinding()]
+    param(
+        [hashtable]$Payload = @{},
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'mailNotify' -Body $Payload -DataDir $DataDir
+}
+
+function DotIsle-SyncPluginCards {
+    <# .SYNOPSIS 刷新插件卡片状态。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'pluginCardsRefresh' -DataDir $DataDir
 }
 
 # ---------------------------------------------------------------------------
@@ -1184,6 +1528,330 @@ function DotIsle-InstallUpdate {
     Invoke-DotIsleCommand -Name 'updateInstall' -DataDir $DataDir
 }
 
+function DotIsle-SkipSoftwareUpdate {
+    <# .SYNOPSIS 跳过指定版本的更新提醒。 #>
+    [CmdletBinding()]
+    param(
+        [string]$Version,
+        [string]$DataDir
+    )
+    $body = [ordered]@{}
+    if ($Version) { $body.version = $Version }
+    Invoke-DotIsleCommand -Name 'updateSkip' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-UnskipSoftwareUpdate {
+    <# .SYNOPSIS 取消已跳过版本的忽略状态。 #>
+    [CmdletBinding()]
+    param(
+        [string]$Version,
+        [string]$DataDir
+    )
+    $body = [ordered]@{}
+    if ($Version) { $body.version = $Version }
+    Invoke-DotIsleCommand -Name 'updateUnskip' -Body $body -DataDir $DataDir
+}
+
+# ---------------------------------------------------------------------------
+# 效率工具（文件暂存架、剪贴板历史、消息收件箱）
+# ---------------------------------------------------------------------------
+
+function DotIsle-AddShelfItem {
+    <# .SYNOPSIS 向灵动岛文件暂存架添加本地文件或目录。 #>
+    [CmdletBinding()]
+    param(
+        [string[]]$Paths,
+        [hashtable]$Payload = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{}
+    foreach ($key in $Payload.Keys) { $body[$key] = $Payload[$key] }
+    if ($PSBoundParameters.ContainsKey('Paths')) { $body.paths = @($Paths) }
+    Invoke-DotIsleCommand -Name 'shelfAdd' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-RemoveShelfItem {
+    <# .SYNOPSIS 从文件暂存架移除指定条目。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'shelfRemove' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-ClearShelf {
+    <# .SYNOPSIS 清空文件暂存架。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'shelfClear' -DataDir $DataDir
+}
+
+function DotIsle-OpenShelfItem {
+    <# .SYNOPSIS 打开暂存架中的指定文件。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'shelfOpen' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-RevealShelfItem {
+    <# .SYNOPSIS 在资源管理器中定位暂存架条目。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'shelfReveal' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-StartShelfDragOut {
+    <# .SYNOPSIS 触发暂存架条目的原生拖出操作。 #>
+    [CmdletBinding()]
+    param(
+        [string]$Id,
+        [string[]]$Ids,
+        [string]$DataDir
+    )
+    $body = [ordered]@{}
+    if ($Id) { $body.id = $Id }
+    if ($PSBoundParameters.ContainsKey('Ids')) { $body.ids = @($Ids) }
+    Invoke-DotIsleCommand -Name 'shelfDragOut' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-CopyShelfItem {
+    <# .SYNOPSIS 将暂存架条目复制到系统剪贴板。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'shelfCopyToClipboard' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-PruneMissingShelfItems {
+    <# .SYNOPSIS 清理暂存架中已失效或不存在的文件条目。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'shelfPruneMissing' -DataDir $DataDir
+}
+
+function DotIsle-PruneExpiredShelfItems {
+    <# .SYNOPSIS 清理暂存架中已过期的文件条目。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'shelfPruneExpired' -DataDir $DataDir
+}
+
+function DotIsle-SetShelfItemPin {
+    <# .SYNOPSIS 置顶或（-Unpin）取消置顶暂存架条目。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [switch]$Unpin,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'shelfPin' -Body @{ id = $Id; pinned = (-not $Unpin) } -DataDir $DataDir
+}
+
+function DotIsle-CaptureClipboard {
+    <# .SYNOPSIS 立即抓取当前系统剪贴板内容并写入历史。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'clipboardCapture' -DataDir $DataDir
+}
+
+function DotIsle-SearchClipboard {
+    <# .SYNOPSIS 按关键字搜索剪贴板历史。 #>
+    [CmdletBinding()]
+    param(
+        [string]$Query = '',
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ query = $Query }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'clipboardSearch' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-CopyClipboardItem {
+    <# .SYNOPSIS 将指定剪贴板历史条目写回系统剪贴板。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'clipboardCopy' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-PasteClipboardItem {
+    <# .SYNOPSIS 将指定剪贴板历史条目粘贴到当前活动窗口。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'clipboardPaste' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-StartClipboardDragOut {
+    <# .SYNOPSIS 触发剪贴板历史条目的拖出操作。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'clipboardDragOut' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-SetClipboardItemPin {
+    <# .SYNOPSIS 置顶或（-Unpin）取消置顶剪贴板历史条目。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [switch]$Unpin,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'clipboardPin' -Body @{ id = $Id; pinned = (-not $Unpin) } -DataDir $DataDir
+}
+
+function DotIsle-RemoveClipboardItem {
+    <# .SYNOPSIS 移除指定剪贴板历史条目。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'clipboardRemove' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-ClearClipboard {
+    <# .SYNOPSIS 清空剪贴板历史。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'clipboardClear' -DataDir $DataDir
+}
+
+function DotIsle-MarkInboxRead {
+    <# .SYNOPSIS 将收件箱中的指定消息标记为已读。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'inboxMarkRead' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-MarkAllInboxRead {
+    <# .SYNOPSIS 将收件箱中全部消息标记为已读。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'inboxMarkAllRead' -DataDir $DataDir
+}
+
+function DotIsle-RemoveInboxItem {
+    <# .SYNOPSIS 从收件箱移除指定消息。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [string]$DataDir
+    )
+    Invoke-DotIsleCommand -Name 'inboxRemove' -Body @{ id = $Id } -DataDir $DataDir
+}
+
+function DotIsle-ClearInbox {
+    <# .SYNOPSIS 清空收件箱消息。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'inboxClear' -DataDir $DataDir
+}
+
+function DotIsle-InvokeInboxAction {
+    <# .SYNOPSIS 执行收件箱消息的交互动作。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$Action,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id; action = $Action }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'inboxAction' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-SyncInbox {
+    <# .SYNOPSIS 刷新收件箱状态。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'inboxRefresh' -DataDir $DataDir
+}
+
+# ---------------------------------------------------------------------------
+# 扩展模块热更新与回滚
+# ---------------------------------------------------------------------------
+
+function DotIsle-SyncModules {
+    <# .SYNOPSIS 刷新扩展模块清单与状态。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'moduleRefresh' -DataDir $DataDir
+}
+
+function DotIsle-StageModule {
+    <# .SYNOPSIS 下载并暂存指定扩展模块版本。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'moduleStage' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-ApplyModule {
+    <# .SYNOPSIS 应用已暂存的扩展模块更新。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'moduleApply' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-CancelModule {
+    <# .SYNOPSIS 取消正在进行的扩展模块任务。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'moduleCancel' -Body $body -DataDir $DataDir
+}
+
+function DotIsle-RollbackModule {
+    <# .SYNOPSIS 将扩展模块回滚到上一个稳定版本。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [hashtable]$Options = @{},
+        [string]$DataDir
+    )
+    $body = [ordered]@{ id = $Id }
+    foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
+    Invoke-DotIsleCommand -Name 'moduleRollback' -Body $body -DataDir $DataDir
+}
+
 Export-ModuleMember -Function @(
     'DotIsle-PushMsg', 'DotIsle-RemoveMsg', 'DotIsle-GetStatus', 'DotIsle-GetState',
     'DotIsle-GetCapabilities', 'DotIsle-GetCommands', 'DotIsle-InvokeCommand', 'DotIsle-WaitAction',
@@ -1200,17 +1868,40 @@ Export-ModuleMember -Function @(
     'DotIsle-OpenNotificationHistory', 'DotIsle-PlaySoundPreview', 'DotIsle-PlayDeviceSoundPreview',
     'DotIsle-ShowDevicePreview', 'DotIsle-ShowOsdPreview', 'DotIsle-SelectSound',
     'DotIsle-ResetBuiltinSounds', 'DotIsle-SaveAppRule', 'DotIsle-InvokeAppRuleAction',
-    'DotIsle-ClearAppRuleUsage', 'DotIsle-GetForegroundInfo', 'DotIsle-SwitchMicMute',
-    'DotIsle-SetWidgetVolume', 'DotIsle-SetWeatherCity', 'DotIsle-UpdateWeatherLocation',
-    'DotIsle-UpdateWeather', 'DotIsle-SaveDiagnostics', 'DotIsle-SyncSystemState', 'DotIsle-ClearLastError',
-    'DotIsle-OpenSettings', 'DotIsle-OpenFocusSettings', 'DotIsle-UpdateSetting', 'DotIsle-ResetMotion',
-    'DotIsle-ResetAppearance', 'DotIsle-ResetSettingsColors', 'DotIsle-SwitchAutoStart',
+    'DotIsle-ClearAppRuleUsage', 'DotIsle-GetForegroundInfo', 'DotIsle-SetImConfig',
+    'DotIsle-SyncImMessages', 'DotIsle-FocusImConversation', 'DotIsle-DismissImConversation',
+    'DotIsle-SwitchMicMute', 'DotIsle-SetWidgetVolume', 'DotIsle-SetWeatherCity',
+    'DotIsle-UpdateWeatherLocation', 'DotIsle-UpdateWeather', 'DotIsle-SaveDiagnostics',
+    'DotIsle-SyncSystemState', 'DotIsle-ClearLastError', 'DotIsle-GetUsbDrives',
+    'DotIsle-EjectUsbDrive', 'DotIsle-OpenUsbDrive', 'DotIsle-GetSystemToggleStatus',
+    'DotIsle-SetSystemToggle', 'DotIsle-GetAudioOutputs', 'DotIsle-SetAudioOutput',
+    'DotIsle-GetBluetoothDevices', 'DotIsle-InvokeBluetoothDeviceControl',
+    'DotIsle-OpenSettings', 'DotIsle-OpenFocusSettings', 'DotIsle-UpdateSetting',
+    'DotIsle-ReloadSettings', 'DotIsle-ResetMotion', 'DotIsle-ResetAppearance',
+    'DotIsle-ResetSettingsColors', 'DotIsle-SwitchAutoStart', 'DotIsle-GetHotkeyStatus',
+    'DotIsle-SetHotkey', 'DotIsle-ResetHotkeys',
     'DotIsle-EnableExtension', 'DotIsle-SetReminderPlugin', 'DotIsle-AddHydration',
     'DotIsle-SetAiQuotaConfig', 'DotIsle-SyncAiQuota', 'DotIsle-AddAiQuotaSource',
-    'DotIsle-RemoveAiQuotaSource', 'DotIsle-SetAiQuotaSourceAgent', 'DotIsle-InstallPlugin',
-    'DotIsle-EnablePlugin', 'DotIsle-RemovePlugin', 'DotIsle-InvokePluginAction', 'DotIsle-AddWidget',
-    'DotIsle-UpdateWidget', 'DotIsle-RemoveWidget', 'DotIsle-OpenWidgetLauncher', 'DotIsle-SetOverviewWidget',
-    'DotIsle-RemoveOverviewWidget', 'DotIsle-SetUpdateChannel', 'DotIsle-SetUpdateSource',
-    'DotIsle-SearchSoftwareUpdate', 'DotIsle-StartUpdateDownload', 'DotIsle-StopUpdate',
-    'DotIsle-GetUpdateReleaseNotes', 'DotIsle-InstallUpdate'
+    'DotIsle-RemoveAiQuotaSource', 'DotIsle-SetAiQuotaSourceAgent',
+    'DotIsle-SetAiSessionConfig', 'DotIsle-SyncAiSessions', 'DotIsle-SendAiSessionResponse',
+    'DotIsle-FocusAiSession', 'DotIsle-InstallAiSessionHook',
+    'DotIsle-SetCalendarConfig', 'DotIsle-SyncCalendar', 'DotIsle-AddCalendarSource',
+    'DotIsle-RemoveCalendarSource', 'DotIsle-TestCalendarSource', 'DotIsle-OpenCalendarMeeting',
+    'DotIsle-SendMailNotification', 'DotIsle-SyncPluginCards',
+    'DotIsle-InstallPlugin', 'DotIsle-EnablePlugin', 'DotIsle-RemovePlugin', 'DotIsle-InvokePluginAction',
+    'DotIsle-AddWidget', 'DotIsle-UpdateWidget', 'DotIsle-RemoveWidget', 'DotIsle-OpenWidgetLauncher',
+    'DotIsle-SetOverviewWidget', 'DotIsle-RemoveOverviewWidget',
+    'DotIsle-AddShelfItem', 'DotIsle-RemoveShelfItem', 'DotIsle-ClearShelf', 'DotIsle-OpenShelfItem',
+    'DotIsle-RevealShelfItem', 'DotIsle-StartShelfDragOut', 'DotIsle-CopyShelfItem',
+    'DotIsle-PruneMissingShelfItems', 'DotIsle-PruneExpiredShelfItems', 'DotIsle-SetShelfItemPin',
+    'DotIsle-CaptureClipboard', 'DotIsle-SearchClipboard', 'DotIsle-CopyClipboardItem',
+    'DotIsle-PasteClipboardItem', 'DotIsle-StartClipboardDragOut', 'DotIsle-SetClipboardItemPin',
+    'DotIsle-RemoveClipboardItem', 'DotIsle-ClearClipboard',
+    'DotIsle-MarkInboxRead', 'DotIsle-MarkAllInboxRead', 'DotIsle-RemoveInboxItem',
+    'DotIsle-ClearInbox', 'DotIsle-InvokeInboxAction', 'DotIsle-SyncInbox',
+    'DotIsle-SetUpdateChannel', 'DotIsle-SetUpdateSource', 'DotIsle-SearchSoftwareUpdate',
+    'DotIsle-StartUpdateDownload', 'DotIsle-StopUpdate', 'DotIsle-GetUpdateReleaseNotes',
+    'DotIsle-InstallUpdate', 'DotIsle-SkipSoftwareUpdate', 'DotIsle-UnskipSoftwareUpdate',
+    'DotIsle-SyncModules', 'DotIsle-StageModule', 'DotIsle-ApplyModule',
+    'DotIsle-CancelModule', 'DotIsle-RollbackModule'
 )

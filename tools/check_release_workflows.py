@@ -42,6 +42,54 @@ TAG_RE = re.compile(r"\Av\d+\.\d+\.\d+(?:-rc[1-9]\d*)?\Z")
 CHANNELS_RE = re.compile(r"\A(?:gitee|gitcode)(?:,(?:gitee|gitcode))*\Z")
 BOOL_INPUT_RE = re.compile(r"\A(?:|true|false)\Z")
 
+MAX_PUBLISH_TIMEOUT_SECONDS = 300
+MAX_TAG_SYNC_TIMEOUT_SECONDS = 900
+
+# 已知依赖 Node.js 20 的旧版 Action SHA（禁止回退使用）
+DEPRECATED_NODE20_ACTION_SHAS: dict[str, frozenset[str]] = {
+    "actions/checkout": frozenset({"11d5960a326750d5838078e36cf38b85af677262"}),
+    "actions/cache": frozenset({"0057852bfaa89a56745cba8c7296529d2fc39830"}),
+    "actions/setup-python": frozenset({"a26af69be951a213d495a4c3e4e4022e16d87065"}),
+    "actions/setup-node": frozenset({"49933ea5288caeca8642d1e84afbd3f7d6820020"}),
+    "actions/upload-artifact": frozenset({"ea165f8d65b6e75b540449e92b4886f43607fa02"}),
+    "actions/download-artifact": frozenset({"d3f86a106a0bac45b974a628896c90dbdf5c8093"}),
+    "actions/attest-build-provenance": frozenset({"e8998f949152b193b063cb0ec769d69d929409be"}),
+}
+
+# 已验证运行于 Node.js 24（或无 Node20 依赖）的受支持 Action 固定 SHA 集合
+APPROVED_NODE24_ACTION_SHAS: dict[str, frozenset[str]] = {
+    "actions/checkout": frozenset({
+        "d23441a48e516b6c34aea4fa41551a30e30af803",  # v6.1.0
+        "3d3c42e5aac5ba805825da76410c181273ba90b1",  # v7.0.1
+    }),
+    "actions/cache": frozenset({
+        "caa296126883cff596d87d8935842f9db880ef25",  # v5.1.0
+        "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",  # v6.1.0
+    }),
+    "actions/setup-python": frozenset({
+        "ece7cb06caefa5fff74198d8649806c4678c61a1",  # v6.3.0
+        "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",  # v7.1.0
+    }),
+    "actions/setup-node": frozenset({
+        "249970729cb0ef3589644e2896645e5dc5ba9c38",  # v6.5.0
+        "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",  # v7.2.0
+    }),
+    "actions/upload-artifact": frozenset({
+        "b7c566a772e6b6bfb58ed0dc250532a479d7789f",  # v6.0.0
+        "cf430e030ddbb5b0abf93d22962f4752f3646cd9",  # v7.0.2
+    }),
+    "actions/download-artifact": frozenset({
+        "37930b1c2abaa49bbe596cd826c3c89aef350131",  # v7.0.0
+        "9000827ccba6bdab643e8b6fd33ac0654aef8333",  # v8.0.2
+    }),
+    "actions/attest-build-provenance": frozenset({
+        "4d101475d8b20a2381f78447822ac1eab6504dd8",  # v4.2.2
+    }),
+    "mozilla-actions/sccache-action": frozenset({
+        "fc920bf0ec8de6ee65d409111f7ec508035751ba",  # v0.0.11
+    }),
+}
+
 ADD_TEST_RE = re.compile(
     r"add_test\(\s*NAME\s+([A-Za-z0-9_.-]+)\s+COMMAND\s+([A-Za-z0-9_.-]+)\b"
 )
@@ -410,12 +458,22 @@ def validate_release_env_hardening(
                 )
             errors.extend(
                 _validate_bounded_timeout_env(
-                    workflow_name, job_id, step_name, env, "DOTISLE_PUBLISH_TIMEOUT", 300
+                    workflow_name,
+                    job_id,
+                    step_name,
+                    env,
+                    "DOTISLE_PUBLISH_TIMEOUT",
+                    MAX_PUBLISH_TIMEOUT_SECONDS,
                 )
             )
             errors.extend(
                 _validate_bounded_timeout_env(
-                    workflow_name, job_id, step_name, env, "DOTISLE_TAG_SYNC_TIMEOUT", 300
+                    workflow_name,
+                    job_id,
+                    step_name,
+                    env,
+                    "DOTISLE_TAG_SYNC_TIMEOUT",
+                    MAX_TAG_SYNC_TIMEOUT_SECONDS,
                 )
             )
 
@@ -487,12 +545,22 @@ def validate_release_env_hardening(
                 )
             errors.extend(
                 _validate_bounded_timeout_env(
-                    workflow_name, job_id, step_name, env, "DOTISLE_PUBLISH_TIMEOUT", 300
+                    workflow_name,
+                    job_id,
+                    step_name,
+                    env,
+                    "DOTISLE_PUBLISH_TIMEOUT",
+                    MAX_PUBLISH_TIMEOUT_SECONDS,
                 )
             )
             errors.extend(
                 _validate_bounded_timeout_env(
-                    workflow_name, job_id, step_name, env, "DOTISLE_TAG_SYNC_TIMEOUT", 300
+                    workflow_name,
+                    job_id,
+                    step_name,
+                    env,
+                    "DOTISLE_TAG_SYNC_TIMEOUT",
+                    MAX_TAG_SYNC_TIMEOUT_SECONDS,
                 )
             )
 
@@ -538,6 +606,76 @@ def validate_action_sha_pinning(
                 errors.append(
                     f"{workflow_name} [{job_id} / {step_name}]: "
                     f"action `{ref}` must be pinned to a 40-character lowercase commit SHA"
+                )
+    return errors
+
+
+def validate_node24_action_pins(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """校验工作流中受管 GitHub Actions 已升级至 Node.js 24 固定 SHA，禁止回退旧版 Node.js 20 SHA。"""
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        for idx, step in enumerate(job.get("steps") or [], start=1):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if not isinstance(uses, str):
+                continue
+            ref = uses.strip()
+            if "@" not in ref or ref.startswith("./") or ref.startswith("docker://"):
+                continue
+            action_name, sha = ref.split("@", 1)
+            step_name = step.get("name") or f"step #{idx}"
+            if sha in DEPRECATED_NODE20_ACTION_SHAS.get(action_name, ()):
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: "
+                    f"action `{ref}` uses deprecated Node.js 20 SHA; upgrade to Node.js 24 pinned SHA"
+                )
+            elif (
+                action_name in APPROVED_NODE24_ACTION_SHAS
+                and sha not in APPROVED_NODE24_ACTION_SHAS[action_name]
+            ):
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: "
+                    f"action `{ref}` is not in the approved Node.js 24 SHA allowlist"
+                )
+    return errors
+
+
+def validate_release_timeout_alignment(
+    loaded_workflows: dict[str, dict[str, Any]],
+) -> list[str]:
+    """校验 windows-cpp-release 与 publish-release-mirrors 的镜像超时参数保持一致，防止漂移。"""
+    release_wf = loaded_workflows.get("windows-cpp-release")
+    mirrors_wf = loaded_workflows.get("publish-release-mirrors")
+    if release_wf is None or mirrors_wf is None:
+        return []
+
+    errors: list[str] = []
+    for job_id, step_name in (
+        ("mirror-gitee", "Publish to Gitee mirror"),
+        ("mirror-gitcode", "Publish to GitCode mirror"),
+    ):
+        rel_step = _find_step(release_wf, job_id, step_name)
+        mir_step = _find_step(mirrors_wf, job_id, step_name)
+        if rel_step is None or mir_step is None:
+            continue
+        rel_env = rel_step.get("env") or {}
+        mir_env = mir_step.get("env") or {}
+        for key in ("DOTISLE_PUBLISH_TIMEOUT", "DOTISLE_TAG_SYNC_TIMEOUT"):
+            rel_val = str(rel_env.get(key, "")).strip()
+            mir_val = str(mir_env.get(key, "")).strip()
+            if rel_val != mir_val:
+                errors.append(
+                    f"release timeout drift [{job_id} / {key}]: "
+                    f"windows-cpp-release.yml={rel_val!r} != publish-release-mirrors.yml={mir_val!r}"
                 )
     return errors
 
@@ -924,14 +1062,17 @@ def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
     if not workflow_files:
         return False, [f"No workflow YAML files found in {workflows_dir}"]
 
+    loaded_by_stem: dict[str, dict[str, Any]] = {}
     for wf_path in workflow_files:
         try:
             data = load_workflow_yaml(wf_path)
         except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
             errors.append(f"{wf_path.name}: failed to parse YAML: {exc}")
             continue
+        loaded_by_stem[wf_path.stem] = data
         errors.extend(scan_workflow_run_interpolations(wf_path.name, data))
         errors.extend(validate_action_sha_pinning(wf_path.name, data))
+        errors.extend(validate_node24_action_pins(wf_path.name, data))
         errors.extend(validate_release_concurrency(wf_path.name, data))
         errors.extend(validate_release_env_hardening(wf_path.name, data))
         errors.extend(validate_release_rc_guard(wf_path.name, data))
@@ -940,6 +1081,7 @@ def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
         errors.extend(verify_workflow_script_references(wf_path.name, data, repo_root))
         errors.extend(verify_workflow_ctest_coverage(wf_path.name, data, cmake_info))
 
+    errors.extend(validate_release_timeout_alignment(loaded_by_stem))
     errors.extend(validate_workflow_template_sync(repo_root))
     return (len(errors) == 0), errors
 
