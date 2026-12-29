@@ -1,4 +1,5 @@
 #include "yoga_skia_ui.h"
+#include "skia_text_fallback_core.h"
 
 #include <yoga/Yoga.h>
 
@@ -24,6 +25,7 @@
 #include "include/core/SkRect.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkSurface.h"
+#include "include/core/SkTextBlob.h"
 #include "include/core/SkTypeface.h"
 #include "include/effects/SkGradient.h"
 #include "include/ports/SkTypeface_win.h"
@@ -63,20 +65,34 @@ std::wstring moduleDirectory() {
     return {};
 }
 
+struct FallbackCacheKey {
+    int weight = 400;
+    bool preferCjk = false;
+    bool serif = false;
+    SkUnichar cp = 0;
+
+    bool operator==(const FallbackCacheKey&) const noexcept = default;
+};
+
+struct FallbackCacheKeyHash {
+    std::size_t operator()(const FallbackCacheKey& k) const noexcept {
+        std::size_t h = skia_text::FontFaceCacheKeyHash{}(skia_text::FontFaceCacheKey{k.weight, k.preferCjk, k.serif});
+        h ^= static_cast<std::size_t>(k.cp) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        return h;
+    }
+};
+
 struct FontCache {
     std::mutex mu;
     sk_sp<SkFontMgr> mgr;
     std::unordered_map<int, sk_sp<SkTypeface>> latinFaces;
     std::unordered_map<int, sk_sp<SkTypeface>> cjkFaces;
-    std::unordered_map<int, sk_sp<SkTypeface>> serifFaces;
+    std::unordered_map<skia_text::FontFaceCacheKey, sk_sp<SkTypeface>, skia_text::FontFaceCacheKeyHash> serifFaces;
+    std::unordered_map<FallbackCacheKey, sk_sp<SkTypeface>, FallbackCacheKeyHash> fallbackFaces;
     bool initialized = false;
 
     static int normalizeWeight(int w) noexcept {
-        if (w <= 350) return 300;
-        if (w <= 450) return 400;
-        if (w <= 550) return 500;
-        if (w <= 650) return 600;
-        return 700;
+        return skia_text::normalizeFontWeight(w);
     }
 
     void ensureInitLocked() {
@@ -121,17 +137,17 @@ struct FontCache {
         }
     }
 
-    sk_sp<SkTypeface> getFace(int weight, bool preferCjk, bool serif) {
-        std::lock_guard lk(mu);
+    sk_sp<SkTypeface> getFaceLocked(int weight, bool preferCjk, bool serif) {
         ensureInitLocked();
         if (!mgr) return nullptr;
         const int w = normalizeWeight(weight);
         if (serif) {
-            if (auto it = serifFaces.find(w); it != serifFaces.end()) return it->second;
+            const skia_text::FontFaceCacheKey key{w, preferCjk, true};
+            if (auto it = serifFaces.find(key); it != serifFaces.end()) return it->second;
             SkFontStyle st(w, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant);
             auto tf = mgr->matchFamilyStyle(preferCjk ? "NSimSun" : "Georgia", st);
             if (!tf) tf = mgr->matchFamilyStyle("Microsoft YaHei UI", st);
-            serifFaces[w] = tf;
+            serifFaces[key] = tf;
             return tf;
         }
         if (preferCjk) {
@@ -150,8 +166,45 @@ struct FontCache {
         latinFaces[w] = tf;
         return tf;
     }
+
+    sk_sp<SkTypeface> getFace(int weight, bool preferCjk, bool serif) {
+        std::lock_guard lk(mu);
+        return getFaceLocked(weight, preferCjk, serif);
+    }
+
+    /// 当主字体缺失指定码点字形（unicharToGlyph == 0）时，按随包次字体 -> 系统 DirectWrite 回退链解析并缓存。
+    sk_sp<SkTypeface> resolveFallbackFace(int weight, bool preferCjk, bool serif, SkUnichar cp) {
+        std::lock_guard lk(mu);
+        ensureInitLocked();
+        if (!mgr) return nullptr;
+        const int w = normalizeWeight(weight);
+        sk_sp<SkTypeface> primary = getFaceLocked(w, preferCjk, serif);
+        if (primary && primary->unicharToGlyph(cp) != 0) {
+            return primary;
+        }
+        // 先尝试另一随包字体（GoogleSansFlex <-> NotoSansSC），避免不必要的系统字体查询
+        if (auto secondary = getFaceLocked(w, !preferCjk, serif); secondary && secondary->unicharToGlyph(cp) != 0) {
+            return secondary;
+        }
+        const FallbackCacheKey key{w, preferCjk, serif, cp};
+        if (auto it = fallbackFaces.find(key); it != fallbackFaces.end()) {
+            return it->second ? it->second : primary;
+        }
+        SkFontStyle st(w, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant);
+        sk_sp<SkTypeface> matched = mgr->matchFamilyStyleCharacter(nullptr, st, nullptr, 0, cp);
+        if (!matched) {
+            matched = primary;
+        }
+        if (fallbackFaces.size() >= 4096u) {
+            fallbackFaces.clear();
+        }
+        fallbackFaces.emplace(key, matched);
+        return matched;
+    }
+
     void reset() noexcept {
         std::lock_guard lk(mu);
+        fallbackFaces.clear();
         serifFaces.clear();
         cjkFaces.clear();
         latinFaces.clear();
@@ -182,107 +235,139 @@ FontCache& fontCache() {
     return *ptr;
 }
 
-bool hasNonAscii(std::string_view s) noexcept {
-    for (unsigned char ch : s) {
-        if (ch >= 0x80u) return true;
-    }
-    return false;
-}
-
-SkFont makeFont(float size, int weight, std::string_view text, bool serif) {
-    const bool cjk = hasNonAscii(text);
-    sk_sp<SkTypeface> tf = fontCache().getFace(weight, cjk, serif);
-    SkFont font(tf, size);
+SkFont configureFont(sk_sp<SkTypeface> tf, float size) {
+    SkFont font(std::move(tf), size);
     font.setSubpixel(true);
     font.setEdging(SkFont::Edging::kSubpixelAntiAlias);
     font.setHinting(SkFontHinting::kSlight);
     return font;
 }
 
-// 解码一个 UTF-8 码点，返回消费字节数
-size_t nextUtf8Step(std::string_view s, size_t pos) noexcept {
-    if (pos >= s.size()) return 0;
-    const unsigned char c = static_cast<unsigned char>(s[pos]);
-    if (c < 0x80u) return 1;
-    if ((c & 0xE0u) == 0xC0u) return std::min<size_t>(2, s.size() - pos);
-    if ((c & 0xF0u) == 0xE0u) return std::min<size_t>(3, s.size() - pos);
-    if ((c & 0xF8u) == 0xF0u) return std::min<size_t>(4, s.size() - pos);
-    return 1;
+SkFont makeFont(float size, int weight, std::string_view text, bool serif) {
+    const bool cjk = skia_text::hasNonAscii(text);
+    return configureFont(fontCache().getFace(weight, cjk, serif), size);
 }
 
-// 单行省略号截断（精确按字符边界截断，不产生乱码）
-std::string ellipsizeLine(const SkFont& font, std::string_view text, float maxW) {
-    if (text.empty() || maxW <= 2.f) return {};
-    const float fullW = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
-    if (fullW <= maxW + 0.5f) return std::string(text);
-    constexpr std::string_view kEllipsis = "\xE2\x80\xA6"; // "…"
-    const float ellW = font.measureText(kEllipsis.data(), kEllipsis.size(), SkTextEncoding::kUTF8);
-    const float budget = std::max(0.f, maxW - ellW);
-    size_t pos = 0;
-    size_t lastOk = 0;
-    while (pos < text.size()) {
-        const size_t step = nextUtf8Step(text, pos);
-        const float w = font.measureText(text.data(), pos + step, SkTextEncoding::kUTF8);
-        if (w > budget) break;
-        pos += step;
-        lastOk = pos;
+skia_text::TabularMetrics computeTabularMetricsForFont(const SkFont& font) {
+    std::array<float, 10> widths{};
+    for (int d = 0; d < 10; ++d) {
+        const char ch = static_cast<char>('0' + d);
+        widths[static_cast<std::size_t>(d)] = font.measureText(&ch, 1, SkTextEncoding::kUTF8);
     }
-    std::string out(text.substr(0, lastOk));
-    out.append(kEllipsis);
-    return out;
+    return skia_text::computeTabularMetrics(widths);
 }
 
-// 多行换行切分（兼容中英文与显式 '\n'）
-std::vector<std::string> wrapLines(const SkFont& font, std::string_view text, float maxW, int maxLines) {
-    std::vector<std::string> out;
-    if (text.empty() || maxLines <= 0) return out;
-    if (maxLines == 1) {
-        out.push_back(ellipsizeLine(font, text, maxW));
-        return out;
-    }
-    size_t pos = 0;
-    while (pos < text.size() && static_cast<int>(out.size()) < maxLines) {
-        const bool isLast = static_cast<int>(out.size()) == maxLines - 1;
-        size_t nl = text.find('\n', pos);
-        std::string_view seg = (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
-        if (isLast) {
-            // 最后一行把剩余内容合并（替换换行为空格）再做省略号截断
-            std::string rest(text.substr(pos));
-            for (char& ch : rest) {
-                if (ch == '\n' || ch == '\r') ch = ' ';
+/// 使用多字体字形回退与可选等宽数字（tabularNums）精确测量单行 UTF-8 文本宽度。
+float measureRichText(std::string_view text, float size, int weight, bool serif, bool tabularNums) {
+    if (text.empty()) return 0.f;
+    const std::string clean = skia_text::sanitizeUtf8(text);
+    const bool preferCjk = skia_text::hasNonAscii(clean);
+    const SkFont primary = configureFont(fontCache().getFace(weight, preferCjk, serif), size);
+    const skia_text::TabularMetrics tabMetrics = tabularNums ? computeTabularMetricsForFont(primary) : skia_text::TabularMetrics{};
+
+    return skia_text::measureUtf8Width(
+        clean, tabularNums, tabMetrics,
+        [&](char32_t cp, std::string_view cpBytes) -> float {
+            const auto uni = static_cast<SkUnichar>(cp);
+            if (primary.unicharToGlyph(uni) != 0) {
+                return primary.measureText(cpBytes.data(), cpBytes.size(), SkTextEncoding::kUTF8);
             }
-            out.push_back(ellipsizeLine(font, rest, maxW));
-            break;
+            const SkFont fb = configureFont(fontCache().resolveFallbackFace(weight, preferCjk, serif, uni), size);
+            return fb.measureText(cpBytes.data(), cpBytes.size(), SkTextEncoding::kUTF8);
+        });
+}
+
+/// 使用多字体字形回退、SkTextBlobBuilder 与 tabularNums 等宽数字定位绘制单行 UTF-8 文本。
+void drawRichText(
+    SkCanvas& canvas,
+    std::string_view text,
+    float x,
+    float baselineY,
+    float size,
+    int weight,
+    bool serif,
+    bool tabularNums,
+    const SkPaint& paint) {
+    if (text.empty()) return;
+    const std::string clean = skia_text::sanitizeUtf8(text);
+    const bool preferCjk = skia_text::hasNonAscii(clean);
+    sk_sp<SkTypeface> primaryTf = fontCache().getFace(weight, preferCjk, serif);
+    const SkFont primaryFont = configureFont(primaryTf, size);
+    const skia_text::TabularMetrics tabMetrics = tabularNums ? computeTabularMetricsForFont(primaryFont) : skia_text::TabularMetrics{};
+
+    // 字体槽位表：0 固定为主字体，后续为按需命中的系统/次字体回退槽位
+    std::vector<SkFont> slotFonts;
+    slotFonts.push_back(primaryFont);
+
+    auto resolveSlot = [&](char32_t cp) -> std::uint32_t {
+        const auto uni = static_cast<SkUnichar>(cp);
+        if (primaryFont.unicharToGlyph(uni) != 0) {
+            return 0u;
         }
-        if (seg.empty()) {
-            out.emplace_back();
-            pos = nl + 1;
-            continue;
+        sk_sp<SkTypeface> fbTf = fontCache().resolveFallbackFace(weight, preferCjk, serif, uni);
+        if (!fbTf || (primaryTf && fbTf->uniqueID() == primaryTf->uniqueID())) {
+            return 0u;
         }
-        if (font.measureText(seg.data(), seg.size(), SkTextEncoding::kUTF8) <= maxW + 0.5f) {
-            out.emplace_back(seg);
-            pos = (nl == std::string_view::npos) ? text.size() : nl + 1;
-            continue;
-        }
-        size_t cur = 0;
-        size_t bestBreak = 0;
-        while (cur < seg.size()) {
-            const size_t step = nextUtf8Step(seg, cur);
-            const float w = font.measureText(seg.data(), cur + step, SkTextEncoding::kUTF8);
-            if (w > maxW && cur > 0) break;
-            cur += step;
-            if (step > 1 || seg[cur - 1] == ' ' || seg[cur - 1] == '-' || seg[cur - 1] == '/') {
-                bestBreak = cur;
+        for (std::size_t i = 1; i < slotFonts.size(); ++i) {
+            if (slotFonts[i].getTypeface() && slotFonts[i].getTypeface()->uniqueID() == fbTf->uniqueID()) {
+                return static_cast<std::uint32_t>(i);
             }
         }
-        const size_t take = (bestBreak > 0 && cur < seg.size() && bestBreak >= cur / 2) ? bestBreak : std::max<size_t>(1, cur);
-        std::string line(seg.substr(0, take));
-        while (!line.empty() && line.back() == ' ') line.pop_back();
-        out.push_back(std::move(line));
-        pos += take;
-        while (pos < text.size() && text[pos] == ' ') ++pos;
+        slotFonts.push_back(configureFont(std::move(fbTf), size));
+        return static_cast<std::uint32_t>(slotFonts.size() - 1u);
+    };
+
+    const auto runs = skia_text::segmentTextRuns(clean, resolveSlot);
+    if (runs.empty()) return;
+
+    SkTextBlobBuilder builder;
+    float cursorX = 0.f;
+    std::vector<SkGlyphID> glyphs;
+    std::vector<SkScalar> positions;
+
+    for (const auto& run : runs) {
+        const SkFont& runFont = slotFonts[run.fontSlot];
+        glyphs.clear();
+        positions.clear();
+
+        std::size_t pos = run.byteOffset;
+        const std::size_t end = run.byteOffset + run.byteLength;
+        while (pos < end) {
+            const auto dec = skia_text::decodeUtf8At(clean, pos);
+            if (dec.byteLength == 0u) break;
+            const std::size_t step = std::min(dec.byteLength, end - pos);
+            const SkGlyphID gid = runFont.unicharToGlyph(static_cast<SkUnichar>(dec.codepoint));
+            if (tabularNums && skia_text::isAsciiDigit(dec.codepoint) && tabMetrics.digitSlotWidth > 0.f) {
+                const int d = static_cast<int>(dec.codepoint - U'0');
+                glyphs.push_back(gid);
+                positions.push_back(cursorX + skia_text::tabularDigitOffsetX(tabMetrics, d));
+                cursorX += tabMetrics.digitSlotWidth;
+            } else {
+                const float adv = runFont.measureText(clean.data() + pos, step, SkTextEncoding::kUTF8);
+                glyphs.push_back(gid);
+                positions.push_back(cursorX);
+                cursorX += adv;
+            }
+            pos += step;
+        }
+
+        if (!glyphs.empty()) {
+            const auto& buf = builder.allocRunPosH(runFont, static_cast<int>(glyphs.size()), 0.f);
+            std::memcpy(buf.glyphs, glyphs.data(), glyphs.size() * sizeof(SkGlyphID));
+            std::memcpy(buf.pos, positions.data(), positions.size() * sizeof(SkScalar));
+        }
     }
-    return out;
+
+    if (auto blob = builder.make()) {
+        canvas.drawTextBlob(blob, x, baselineY, paint);
+    }
+}
+
+// 多行换行切分（基于多字体回退宽度测量，兼容中英文、Emoji 与显式 '\n'）
+std::vector<std::string> wrapLines(std::string_view text, float maxW, int maxLines, float size, int weight, bool serif, bool tabularNums) {
+    return skia_text::wrapUtf8Lines(text, maxW, maxLines, [&](std::string_view sv) {
+        return measureRichText(sv, size, weight, serif, tabularNums);
+    });
 }
 
 // 构造苹果连续曲率超椭圆（Continuous Corner Squircle）路径
@@ -419,20 +504,19 @@ YGSize measureTextNode(YGNodeConstRef ygNode, float width, YGMeasureMode widthMo
                        float /*height*/, YGMeasureMode /*heightMode*/) {
     const auto* node = static_cast<const UiNode*>(YGNodeGetContext(ygNode));
     if (!node) return {0.f, 0.f};
-    const SkFont font = makeFont(node->fontSize, node->fontWeight, node->text, node->serif);
     const float lineH = std::ceil(node->fontSize * node->lineHeightScale);
     if (node->text.empty()) return {0.f, lineH};
 
     const float availW = (widthMode == YGMeasureModeUndefined || width <= 0.f) ? 4096.f : width;
     if (node->maxLines == 1) {
-        const float rawW = font.measureText(node->text.data(), node->text.size(), SkTextEncoding::kUTF8);
+        const float rawW = measureRichText(node->text, node->fontSize, node->fontWeight, node->serif, node->tabularNums);
         const float finalW = (widthMode == YGMeasureModeExactly) ? width : std::min(rawW, availW);
         return {std::ceil(finalW), lineH};
     }
-    const auto lines = wrapLines(font, node->text, availW, node->maxLines);
+    const auto lines = wrapLines(node->text, availW, node->maxLines, node->fontSize, node->fontWeight, node->serif, node->tabularNums);
     float maxLineW = 0.f;
     for (const auto& l : lines) {
-        maxLineW = std::max(maxLineW, font.measureText(l.data(), l.size(), SkTextEncoding::kUTF8));
+        maxLineW = std::max(maxLineW, measureRichText(l, node->fontSize, node->fontWeight, node->serif, node->tabularNums));
     }
     const float finalW = (widthMode == YGMeasureModeExactly) ? width : std::min(maxLineW, availW);
     const float totalH = std::max(lineH, static_cast<float>(lines.size()) * lineH);
@@ -491,7 +575,7 @@ struct YgTreeHolder {
     }
 };
 
-void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float parentX, float parentY, std::vector<HitBox>* outHits) {
+void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float parentX, float parentY, const ShellStyle& shell, std::vector<HitBox>* outHits) {
     const float x = parentX + YGNodeLayoutGetLeft(yg);
     const float y = parentY + YGNodeLayoutGetTop(yg);
     const float w = YGNodeLayoutGetWidth(yg);
@@ -553,7 +637,7 @@ void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float pare
             SkFontMetrics fm{};
             font.getMetrics(&fm);
             const float lineH = std::ceil(node.fontSize * node.lineHeightScale);
-            const auto lines = wrapLines(font, node.text, w, node.maxLines);
+            const auto lines = wrapLines(node.text, w, node.maxLines, node.fontSize, node.fontWeight, node.serif, node.tabularNums);
             SkPaint tp;
             tp.setAntiAlias(true);
             tp.setColor(node.textArgb);
@@ -561,12 +645,12 @@ void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float pare
             for (size_t i = 0; i < lines.size(); ++i) {
                 const auto& line = lines[i];
                 if (line.empty()) continue;
-                const float tw = font.measureText(line.data(), line.size(), SkTextEncoding::kUTF8);
+                const float tw = measureRichText(line, node.fontSize, node.fontWeight, node.serif, node.tabularNums);
                 float tx = x;
                 if (node.textAlign == TextAlign::Center) tx = x + (w - tw) * 0.5f;
                 else if (node.textAlign == TextAlign::Right) tx = x + w - tw;
                 const float ty = y + static_cast<float>(i) * lineH + baselineOffset;
-                canvas.drawSimpleText(line.data(), line.size(), SkTextEncoding::kUTF8, tx, ty, font, tp);
+                drawRichText(canvas, line, tx, ty, node.fontSize, node.fontWeight, node.serif, node.tabularNums, tp);
             }
         }
         break;
@@ -599,13 +683,14 @@ void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float pare
                 const SkFont f = makeFont(node.ringCenterFontSize, 700, node.ringCenterText, false);
                 SkFontMetrics fm{};
                 f.getMetrics(&fm);
-                const float tw = f.measureText(node.ringCenterText.data(), node.ringCenterText.size(), SkTextEncoding::kUTF8);
+                const float tw = measureRichText(node.ringCenterText, node.ringCenterFontSize, 700, false, node.tabularNums);
                 SkPaint cp;
                 cp.setAntiAlias(true);
                 cp.setColor(node.ringCenterArgb);
-                canvas.drawSimpleText(
-                    node.ringCenterText.data(), node.ringCenterText.size(), SkTextEncoding::kUTF8,
-                    cx - tw * 0.5f, cy - (fm.fAscent + fm.fDescent) * 0.5f, f, cp);
+                drawRichText(
+                    canvas, node.ringCenterText,
+                    cx - tw * 0.5f, cy - (fm.fAscent + fm.fDescent) * 0.5f,
+                    node.ringCenterFontSize, 700, false, node.tabularNums, cp);
             }
         }
         break;
@@ -704,10 +789,30 @@ void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float pare
         size_t idx = 0;
         for (const auto& ch : node.children) {
             if (!ch || idx >= childCount) continue;
-            paintNodeRecursive(canvas, YGNodeGetChild(yg, idx++), *ch, x, y, outHits);
+            paintNodeRecursive(canvas, YGNodeGetChild(yg, idx++), *ch, x, y, shell, outHits);
         }
         if (node.clipChildren) {
             canvas.restore();
+        }
+    }
+
+    // 交互态轻量悬停/按压视觉覆盖（仅在命中当前交互目标时绘制，静态默认为空，不影响既有像素基线）
+    if (!node.hitTag.empty() && w > 0.f && h > 0.f) {
+        const bool isPressed = !shell.pressedHitTag.empty() && node.hitTag == shell.pressedHitTag;
+        const bool isHovered = !isPressed && !shell.hoveredHitTag.empty() && node.hitTag == shell.hoveredHitTag;
+        if (isPressed || isHovered) {
+            const uint32_t overlayColor = isPressed
+                ? (shell.darkSurface ? argbF(0.16f, 0x000000u) : argbF(0.14f, 0x000000u))
+                : (shell.darkSurface ? argbF(0.10f, 0xFFFFFFu) : argbF(0.06f, 0x000000u));
+            const float feedbackR = rr > 0.5f ? rr : std::min(12.f, std::min(w, h) * 0.5f);
+            SkPaint fp;
+            fp.setAntiAlias(true);
+            fp.setColor(overlayColor);
+            if (feedbackR > 0.5f) {
+                canvas.drawRRect(SkRRect::MakeRectXY(rect, feedbackR, feedbackR), fp);
+            } else {
+                canvas.drawRect(rect, fp);
+            }
         }
     }
 }
@@ -866,7 +971,7 @@ void drawRoundedRectPath(SkCanvas& canvas, float x, float y, float w, float h, f
 }
 
 float measureLabel(std::string_view text, float size, int weight) {
-    return makeFont(size, weight, text, false).measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+    return measureRichText(text, size, weight, false, false);
 }
 
 void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, uint32_t color, TextAlign align) {
@@ -874,13 +979,13 @@ void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, 
     const SkFont font = makeFont(size, weight, text, false);
     SkFontMetrics fm{};
     font.getMetrics(&fm);
-    const float width = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+    const float width = measureRichText(text, size, weight, false, false);
     const float left = align == TextAlign::Center ? x - width * 0.5f : align == TextAlign::Right ? x - width : x;
     const float capHeight = fm.fCapHeight > 0.f ? fm.fCapHeight : size * 0.7f;
     SkPaint paint;
     paint.setAntiAlias(true);
     paint.setColor(color);
-    canvas.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, left, centerY + capHeight * 0.5f, font, paint);
+    drawRichText(canvas, text, left, centerY + capHeight * 0.5f, size, weight, false, false, paint);
 }
 
 bool renderWidgetTreeToBgra(
@@ -927,7 +1032,7 @@ bool renderWidgetTreeToBgra(
         canvas.clipPath(clipSquircle, true);
     }
     if (outHits) outHits->clear();
-    paintNodeRecursive(canvas, ygRoot, *root, 0.f, 0.f, outHits);
+    paintNodeRecursive(canvas, ygRoot, *root, 0.f, 0.f, shell, outHits);
     canvas.restore();
     return true;
 }

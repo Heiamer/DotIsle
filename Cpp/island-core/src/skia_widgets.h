@@ -191,6 +191,10 @@ struct WidgetSnapshot {
     bool systemMuted = false;
     int systemBrightnessPct = -1;
     std::string toggleKind = "wifi";
+
+    // 指针交互视觉反馈（默认空串，不影响静态默认像素基线）
+    std::string hoveredHitTag;
+    std::string pressedHitTag;
 };
 
 /// 该组件种类是否由 Skia + Yoga 渲染器负责
