@@ -86,6 +86,12 @@ func (a *App) notificationsPaused() bool {
 	return false
 }
 
+// openWindowsNotificationSettings 触发核心已有的 ms-settings:notifications 安全跳转。
+func (a *App) openWindowsNotificationSettings() {
+	a.command("inboxAction", map[string]any{"action": "openSettings"})
+	a.pushToast("已打开 Windows 系统通知设置")
+}
+
 // notificationsPage mirrors notification_center.rs render().
 func (a *App) notificationsPage(x, y, w float32) float32 {
 	p := &a.Palette
@@ -107,7 +113,7 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 			count++
 		}
 	}
-	bottom := float32(56 + 56)
+	bottom := float32(56 + 28 + 56)
 	if banner {
 		bottom += 90
 	}
@@ -136,6 +142,12 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 		Button(p, "通知设置", 126, 0, 116, 34, "通知设置", "settings", true, true, func() {
 			a.openSettings(242)
 		})
+		if a.hubModuleEnabled("shelf") {
+			Button(p, "通知收件箱", 252, 0, 116, 34, "通知收件箱", "widgets", true, true, func() {
+				a.shelfTab60 = 2
+				a.navigate(PageShelf60)
+			})
+		}
 		confirmClear := time.Since(noticeClearArmAt) < 4*time.Second
 		clearLabel := "清理记录"
 		if confirmClear {
@@ -150,13 +162,20 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 				a.pushToast("再次点击“确认清理？”以清空全部通知记录")
 			}
 		})
-		ly = 48
-		Segmented(p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })
+		Label("管理通知暂停、全类型历史与 IM 聚合规则；按未读或验证码集中回看请前往「通知收件箱」。", 2, 42, 12, s.OnSurfaceVariant, false, w-4)
+		ly = 72
+		Segmented(p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) {
+			noticeFilter = uint8(index)
+			a.requestRebuild()
+		})
 		ly += 56
 		if banner {
 			detail := stateString(a.State, "连接后显示 Windows 通知访问状态", "notificationState", "message")
 			Panel(p, 0, ly, w, 72, s.High)
-			Label(detail, 22, ly+23, 13, s.OnSurfaceVariant, false, w-44)
+			Label(detail, 22, ly+23, 13, s.OnSurfaceVariant, false, max(float32(120), w-232))
+			Button(p, "前往系统通知设置", w-196, ly+18, 176, 36, "前往系统通知设置", "settings", true, a.Connected || a.onCommand != nil, func() {
+				a.openWindowsNotificationSettings()
+			})
 			ly += 90
 		}
 		shown := 0

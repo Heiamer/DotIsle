@@ -510,6 +510,168 @@ void testExitCodeForApplyOutcomeAllStages() {
     }
 }
 
+struct SyntheticZipEntry {
+    std::string name;
+    std::string payload;
+    uint16_t versionMadeBy = 0x0014; // MS-DOS, ZIP 2.0
+    uint32_t externalAttr = 0;
+};
+
+std::vector<uint8_t> buildSyntheticZip(const std::vector<SyntheticZipEntry>& entries) {
+    auto push16 = [](std::vector<uint8_t>& buf, uint16_t v) {
+        buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    };
+    auto push32 = [](std::vector<uint8_t>& buf, uint32_t v) {
+        buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+        buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    };
+
+    std::vector<uint8_t> out;
+    std::vector<uint32_t> localOffsets;
+    localOffsets.reserve(entries.size());
+
+    for (const auto& e : entries) {
+        localOffsets.push_back(static_cast<uint32_t>(out.size()));
+        push32(out, 0x04034b50u); // Local file header
+        push16(out, 20);
+        push16(out, 0);
+        push16(out, 0); // store
+        push16(out, 0);
+        push16(out, 0);
+        push32(out, 0); // crc32 (预检不依赖 crc)
+        push32(out, static_cast<uint32_t>(e.payload.size()));
+        push32(out, static_cast<uint32_t>(e.payload.size()));
+        push16(out, static_cast<uint16_t>(e.name.size()));
+        push16(out, 0);
+        out.insert(out.end(), e.name.begin(), e.name.end());
+        out.insert(out.end(), e.payload.begin(), e.payload.end());
+    }
+
+    const uint32_t cdOffset = static_cast<uint32_t>(out.size());
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        push32(out, 0x02014b50u); // Central directory header
+        push16(out, e.versionMadeBy);
+        push16(out, 20);
+        push16(out, 0);
+        push16(out, 0);
+        push16(out, 0);
+        push16(out, 0);
+        push32(out, 0);
+        push32(out, static_cast<uint32_t>(e.payload.size()));
+        push32(out, static_cast<uint32_t>(e.payload.size()));
+        push16(out, static_cast<uint16_t>(e.name.size()));
+        push16(out, 0);
+        push16(out, 0);
+        push16(out, 0);
+        push16(out, 0);
+        push32(out, e.externalAttr);
+        push32(out, localOffsets[i]);
+        out.insert(out.end(), e.name.begin(), e.name.end());
+    }
+    const uint32_t cdSize = static_cast<uint32_t>(out.size()) - cdOffset;
+
+    push32(out, 0x06054b50u); // EOCD
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, static_cast<uint16_t>(entries.size()));
+    push16(out, static_cast<uint16_t>(entries.size()));
+    push32(out, cdSize);
+    push32(out, cdOffset);
+    push16(out, 0);
+    return out;
+}
+
+void testZipArchivePreflightBlocksZipSlipAndSymlinks() {
+    // 1. 合法归档必须放行
+    {
+        const auto okZip = buildSyntheticZip({
+            {"LyricIsland-6.0.2/LyricIsland.exe", "MZ"},
+            {"LyricIsland-6.0.2/Assets/Sounds/notification-soft.wav", "RIFF"},
+            {"LyricIsland-6.0.2/RuntimeFiles.json", "{}"},
+        });
+        std::wstring err;
+        CHECK(validateZipArchiveBytes(okZip, err), "valid portable ZIP must pass preflight");
+        CHECK(err.empty(), "valid ZIP must leave err empty");
+    }
+
+    // 本地文件头和中央目录必须同名，条目计数应覆盖整个目录。
+    {
+        auto zip = buildSyntheticZip({{"first.txt", "a"}, {"second.txt", "b"}});
+        std::wstring err;
+        zip[30] = 'F';
+        CHECK(!validateZipArchiveBytes(zip, err), "mismatched local name must be rejected");
+        zip[30] = 'f';
+        zip[zip.size() - 22 + 8] = 1;
+        zip[zip.size() - 22 + 10] = 1;
+        CHECK(!validateZipArchiveBytes(zip, err), "unaccounted directory entries must be rejected");
+    }
+
+    // 2. Zip Slip / 绝对路径 / 盘符 / 反斜杠越界 / 空字节必须 100% 拦截
+    std::string nulName = "good";
+    nulName.push_back('\0');
+    nulName.append("evil.txt");
+    const std::vector<std::string> badNames = {
+        "../evil.txt",
+        "LyricIsland-6.0.2/../../evil.txt",
+        "..\\evil.txt",
+        "sub\\..\\..\\evil.txt",
+        "/etc/passwd",
+        "\\Windows\\win.ini",
+        "C:\\Windows\\evil.dll",
+        "D:/evil.exe",
+        "file.txt:ads",
+        nulName,
+    };
+    for (const auto& bad : badNames) {
+        const auto maliciousZip = buildSyntheticZip({
+            {"LyricIsland-6.0.2/LyricIsland.exe", "MZ"},
+            {bad, "pwned"},
+        });
+        std::wstring err;
+        CHECK(!validateZipArchiveBytes(maliciousZip, err), "malicious ZIP entry must be blocked");
+        CHECK(!err.empty(), "blocked ZIP entry must return Chinese diagnostic error");
+    }
+
+    // 3. Unix 符号链接属性（0120000）必须 100% 拦截
+    {
+        SyntheticZipEntry symlinkEntry;
+        symlinkEntry.name = "LyricIsland-6.0.2/escape-link";
+        symlinkEntry.payload = "/etc/passwd";
+        symlinkEntry.versionMadeBy = (3u << 8) | 20u;           // Unix
+        symlinkEntry.externalAttr = (0120777u << 16);           // S_IFLNK | 0777
+        const auto symlinkZip = buildSyntheticZip({
+            {"LyricIsland-6.0.2/LyricIsland.exe", "MZ"},
+            symlinkEntry,
+        });
+        std::wstring err;
+        CHECK(!validateZipArchiveBytes(symlinkZip, err), "Unix symlink entry must be blocked");
+        CHECK(err.find(L"符号链接") != std::wstring::npos, "symlink rejection error must mention 符号链接");
+    }
+
+    // 4. 磁盘端到端预检验证：恶意 ZIP 文件被拦截且不会在目标目录之外创建任何文件
+    {
+        const auto root = std::filesystem::temp_directory_path() / "dotisle_zip_preflight_test";
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+        const auto stageDir = root / "stage";
+        std::filesystem::create_directories(stageDir, ec);
+        const auto zipFile = root / "evil.zip";
+        const auto evilZip = buildSyntheticZip({{"../escaped.txt", "evil"}});
+        {
+            std::ofstream out(zipFile, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(evilZip.data()), static_cast<std::streamsize>(evilZip.size()));
+        }
+        std::wstring err;
+        CHECK(!validateZipArchiveForExtract(zipFile, err), "disk preflight must reject Zip Slip archive");
+        CHECK(!std::filesystem::exists(root / "escaped.txt", ec), "no file may be created outside stageDir");
+        std::filesystem::remove_all(root, ec);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -518,6 +680,7 @@ int main() {
     testPartialInstallFailureRollbackAndAutoRecovery();
     testPersistedSkippedVersionThreeStatesAndCorruptionProtection();
     testExitCodeForApplyOutcomeAllStages();
+    testZipArchivePreflightBlocksZipSlipAndSymlinks();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "updater_core_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);

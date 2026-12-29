@@ -37,9 +37,95 @@ DEFAULT_TIMEOUT_SECONDS = 600
 PIPE_CLEANUP_TIMEOUT_SECONDS = 0.5
 UPLOAD_ATTEMPTS = 3
 UPLOAD_BACKOFF_SECONDS = (5, 20, 60)
+GITCODE_403_BACKOFF_SECONDS = (5, 15, 45)
 TAG_SYNC_TIMEOUT_SECONDS = 20 * 60
 TAG_SYNC_POLL_SECONDS = 30
 MAX_REDIRECTS = 5
+
+_GITCODE_403_MIRROR_READONLY_MARKERS = (
+    "mirror repository",
+    "is a mirror",
+    "read-only mirror",
+    "readonly mirror",
+    "mirror is read-only",
+    "read-only",
+    "readonly",
+    "read only",
+    "syncing",
+    "synchronizing",
+    "mirroring",
+    "push is disabled",
+    "cannot push",
+    "repository is locked",
+    "只读",
+    "镜像同步",
+    "同步中",
+    "同步未完成",
+)
+_GITCODE_403_AUTH_FAILURE_MARKERS = (
+    "unauthorized",
+    "invalid token",
+    "token expired",
+    "bad credentials",
+    "authentication",
+    "access denied",
+    "insufficient scope",
+    "鉴权",
+    "令牌",
+    "未授权",
+    "无权限",
+)
+
+
+class GitCodeMirrorDegradedError(ValueError):
+    """GitCode 镜像仓库处于只读同步等待或标签同步超时（可降级告警，不阻断主发布）。"""
+
+
+def classify_gitcode_http_403(body):
+    """区分 GitCode 403 响应为「mirror_readonly（镜像只读同步等待）」或「auth_failed（真正鉴权失败）」。"""
+    text = (body or "").lower()
+    if any(marker in text for marker in _GITCODE_403_MIRROR_READONLY_MARKERS):
+        return "mirror_readonly"
+    if any(marker in text for marker in _GITCODE_403_AUTH_FAILURE_MARKERS):
+        return "auth_failed"
+    return "auth_failed"
+
+
+def _is_gitcode_source(source):
+    return "gitcode" in str((source or {}).get("host", "")).lower()
+
+
+def _gitcode_http_with_403_backoff(
+    stage_name, request_fn, *, secrets=(), backoff_seconds=GITCODE_403_BACKOFF_SECONDS
+):
+    """对 GitCode 403 响应执行分类：镜像只读同步走指数退避，真正鉴权失败立即报错。"""
+    max_attempts = len(backoff_seconds) + 1
+    start_t = time.monotonic()
+    last_body = ""
+    for attempt in range(1, max_attempts + 1):
+        status, body = request_fn()
+        if status != 403:
+            return status, body
+        safe_body = sanitize_text(body, secrets)[:500]
+        last_body = safe_body
+        kind = classify_gitcode_http_403(safe_body)
+        elapsed = max(0.0, time.monotonic() - start_t)
+        if kind == "auth_failed":
+            raise ValueError(
+                f"GitCode 鉴权失败（{stage_name}，HTTP 403，耗时 {elapsed:.2f}s）: {safe_body}"
+            )
+        if attempt < max_attempts:
+            delay = backoff_seconds[attempt - 1]
+            print(
+                f"  [gitcode][{stage_name}] 检测到镜像只读同步 403（第 {attempt}/{max_attempts} 次，"
+                f"已耗时 {elapsed:.2f}s），{delay}s 后指数退避重试"
+            )
+            time.sleep(delay)
+    total_elapsed = max(0.0, time.monotonic() - start_t)
+    raise GitCodeMirrorDegradedError(
+        f"GitCode 镜像只读同步等待超时（{stage_name}，重试 {max_attempts} 次，耗时 {total_elapsed:.2f}s，"
+        f"HTTP 403）: {last_body}"
+    )
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 SENSITIVE_AUTH_HEADERS = frozenset(
     {"authorization", "private-token", "proxy-authorization", "cookie"}
@@ -1068,32 +1154,44 @@ def wait_for_tag_sync(source, tag, token, repo_root):
     timeout_seconds = tag_sync_timeout()
     duration_text = _format_duration(timeout_seconds)
     now = time.monotonic()
+    start_t = now
     deadline = now + timeout_seconds
     print(f"  waiting up to {duration_text} for {source['host']} to mirror tag {tag}")
+    attempt = 0
     while True:
         remaining = deadline - now
         if remaining <= 0:
-            raise ValueError(
-                f"Tag {tag} did not appear on {source['host']} after {duration_text}; the mirror "
+            elapsed = max(0.0, now - start_t)
+            raise GitCodeMirrorDegradedError(
+                f"Tag {tag} did not appear on {source['host']} after {duration_text} (elapsed {elapsed:.2f}s); the mirror "
                 "repository may still be syncing. Re-run this workflow once "
                 "the mirror catches up."
             )
+        attempt += 1
         remote_sha, reachable = remote_tag_sha(
             source, tag, token, repo_root, timeout=remaining
         )
         if reachable and remote_sha:
+            elapsed = max(0.0, now - start_t)
+            print(
+                f"  [gitcode][tag-sync] 镜像标签 {tag} 已就绪（第 {attempt} 次轮询，耗时 {elapsed:.2f}s）"
+            )
             return remote_sha
         now = time.monotonic()
         remaining = deadline - now
         if remaining <= 0:
-            raise ValueError(
-                f"Tag {tag} did not appear on {source['host']} after {duration_text}; the mirror "
+            elapsed = max(0.0, now - start_t)
+            raise GitCodeMirrorDegradedError(
+                f"Tag {tag} did not appear on {source['host']} after {duration_text} (elapsed {elapsed:.2f}s); the mirror "
                 "repository may still be syncing. Re-run this workflow once "
                 "the mirror catches up."
             )
-        sleep_seconds = min(TAG_SYNC_POLL_SECONDS, remaining)
+        # 指数退避轮询间隔（10s -> 20s -> 30s 上限），并严格裁剪至剩余预算内
+        backoff_poll = min(TAG_SYNC_POLL_SECONDS, 10 * (2 ** min(attempt - 1, 2)))
+        sleep_seconds = min(backoff_poll, remaining)
+        elapsed = max(0.0, now - start_t)
         print(
-            f"  tag {tag} is not mirrored yet; checking again in {sleep_seconds:g} seconds"
+            f"  tag {tag} is not mirrored yet (elapsed {elapsed:.2f}s); checking again in {sleep_seconds:g} seconds"
         )
         time.sleep(sleep_seconds)
         now = time.monotonic()
@@ -1154,9 +1252,15 @@ def ensure_tag(channel, source, tag, token, repo_root):
 
 def find_release(source, version, token):
     url = release_lookup_url(source, version)
-    status, body = http_request(
-        url, headers=api_auth_headers(source, token), secrets=(token,)
-    )
+    headers = api_auth_headers(source, token)
+    if _is_gitcode_source(source):
+        status, body = _gitcode_http_with_403_backoff(
+            "find_release",
+            lambda: http_request(url, headers=headers, secrets=(token,)),
+            secrets=(token,),
+        )
+    else:
+        status, body = http_request(url, headers=headers, secrets=(token,))
     if status == 404:
         return None
     if status != 200:
@@ -1172,13 +1276,19 @@ def create_release(source, version, notes_text, token):
         "Content-Type": "application/x-www-form-urlencoded",
         **api_auth_headers(source, token),
     }
-    status, body = http_request(
-        api_base_url(source) + "/releases",
-        method="POST",
-        data=data,
-        headers=headers,
-        secrets=(token,),
-    )
+    url = api_base_url(source) + "/releases"
+    if _is_gitcode_source(source):
+        status, body = _gitcode_http_with_403_backoff(
+            "create_release",
+            lambda: http_request(
+                url, method="POST", data=data, headers=headers, secrets=(token,)
+            ),
+            secrets=(token,),
+        )
+    else:
+        status, body = http_request(
+            url, method="POST", data=data, headers=headers, secrets=(token,)
+        )
     if status not in (200, 201):
         safe_body = sanitize_text(body, (token,))[:500]
         raise ValueError(f"Release creation failed: HTTP {status}: {safe_body}")
@@ -1315,8 +1425,12 @@ def upload_asset_gitcode(source, tag, asset, token):
     for attempt in range(1, UPLOAD_ATTEMPTS + 1):
         print(f"  第 {attempt} 次上传 {asset.name} 到 gitcode")
         try:
-            status, body = http_request(
-                meta_url, headers=api_auth_headers(source, token), secrets=(token,)
+            status, body = _gitcode_http_with_403_backoff(
+                f"upload_url:{asset.name}",
+                lambda: http_request(
+                    meta_url, headers=api_auth_headers(source, token), secrets=(token,)
+                ),
+                secrets=(token,),
             )
             if status != 200:
                 safe_body = sanitize_text(body, (token,))[:400]
@@ -1370,8 +1484,12 @@ def run_channel(
     channel, source, token, version, notes_text, assets, repo_root, replace=False
 ):
     tag = f"v{version}"
+    channel_start = time.monotonic()
     print(f"[{channel}] publishing {tag} to {source['host']}/{source['owner']}")
+    stage_start = time.monotonic()
     ensure_tag(channel, source, tag, token, repo_root)
+    print(f"  [{channel}][stage:ensure_tag] 完成，耗时 {time.monotonic() - stage_start:.2f}s")
+    stage_start = time.monotonic()
     release = find_release(source, version, token)
     if release is not None and replace and channel != "gitcode":
         delete_release(channel, source, release, tag, token)
@@ -1382,6 +1500,8 @@ def run_channel(
     else:
         print(f"  release already exists id={release.get('id')}")
         update_release_body(source, release, notes_text, token)
+    print(f"  [{channel}][stage:release_entry] 完成，耗时 {time.monotonic() - stage_start:.2f}s")
+    stage_start = time.monotonic()
     if channel == "gitcode" and release.get("id") is None:
         existing_map = {
             item.get("name", ""): item for item in gitcode_attachments(release)
@@ -1401,13 +1521,17 @@ def run_channel(
                 if old.get("id") is not None:
                     delete_gitcode_attachment(source, tag, old["id"], asset.name, token)
             upload_asset_gitcode(source, tag, asset, token)
+        print(f"  [{channel}][stage:upload_assets] 完成，耗时 {time.monotonic() - stage_start:.2f}s")
         refreshed = find_release(source, version, token) or {}
         attachments = gitcode_attachments(refreshed)
         names = [item.get("name", "") for item in attachments]
         missing = [asset.name for asset in assets if asset.name not in names]
         if missing:
             raise ValueError(f"Attachments missing after upload: {', '.join(missing)}")
-        print(f"  verified attachments: {', '.join(asset.name for asset in assets)}")
+        print(
+            f"  verified attachments: {', '.join(asset.name for asset in assets)} "
+            f"(总耗时 {time.monotonic() - channel_start:.2f}s)"
+        )
         asset_urls = _extract_asset_download_urls(
             attachments, [asset.name for asset in assets]
         )
@@ -1427,6 +1551,7 @@ def run_channel(
             print(f"  asset already attached: {asset.name}")
             continue
         upload_asset(channel, source, release_id, asset, token)
+    print(f"  [{channel}][stage:upload_assets] 完成，耗时 {time.monotonic() - stage_start:.2f}s")
     attachments = list_attachments(source, release_id, token)
     names = [item.get("name", "") for item in attachments]
     missing = [asset.name for asset in assets if asset.name not in names]
@@ -1442,7 +1567,10 @@ def run_channel(
         )
         for name, url in fallback_urls.items():
             asset_urls.setdefault(name, url)
-    print(f"  verified attachments: {', '.join(asset.name for asset in assets)}")
+    print(
+        f"  verified attachments: {', '.join(asset.name for asset in assets)} "
+        f"(总耗时 {time.monotonic() - channel_start:.2f}s)"
+    )
     return {
         "channel": channel,
         "tag": tag,
@@ -1461,6 +1589,7 @@ def publish(
     replace=False,
     channels=CHANNELS,
     output_manifest=None,
+    allow_gitcode_degrade=False,
 ):
     verify_version(version)
     archive, checksum, digest = verify_checksum(assets_dir, version)
@@ -1485,7 +1614,12 @@ def publish(
         raise ValueError(
             f"Missing tokens: {', '.join(missing)} (set them in the repository secrets)"
         )
+    degrade_enabled = bool(allow_gitcode_degrade) or (
+        os.environ.get("DOTISLE_ALLOW_GITCODE_DEGRADE", "").strip().lower()
+        in ("1", "true", "yes")
+    )
     failed = []
+    degraded = []
     manifest_channels = {}
     for channel in selected:
         try:
@@ -1502,16 +1636,40 @@ def publish(
             if isinstance(channel_result, dict):
                 manifest_channels[channel] = {
                     "ok": True,
+                    "degraded": False,
                     "assets": dict(channel_result.get("assets") or {}),
                 }
             else:
-                manifest_channels[channel] = {"ok": True, "assets": {}}
+                manifest_channels[channel] = {"ok": True, "degraded": False, "assets": {}}
+        except GitCodeMirrorDegradedError as error:
+            safe_err = sanitize_text(error, tokens.values())
+            if channel == "gitcode" and degrade_enabled:
+                print(
+                    f"::warning::[gitcode] 镜像只读/同步延迟降级告警（不阻断 Gitee/GitHub 主发布）: {safe_err}"
+                )
+                degraded.append(channel)
+                manifest_channels[channel] = {
+                    "ok": False,
+                    "degraded": True,
+                    "warning": safe_err,
+                    "assets": {},
+                }
+            else:
+                print(f"[{channel}] FAILED: {safe_err}")
+                failed.append(channel)
+                manifest_channels[channel] = {
+                    "ok": False,
+                    "degraded": False,
+                    "error": safe_err,
+                    "assets": {},
+                }
         except Exception as error:  # noqa: BLE001
             safe_err = sanitize_text(error, tokens.values())
             print(f"[{channel}] FAILED: {safe_err}")
             failed.append(channel)
             manifest_channels[channel] = {
                 "ok": False,
+                "degraded": False,
                 "error": safe_err,
                 "assets": {},
             }
@@ -1530,6 +1688,11 @@ def publish(
         )
     if failed:
         raise ValueError(f"Channel publish failed: {', '.join(failed)}")
+    if degraded:
+        print(
+            f"Published with non-blocking mirror degradation warning ({', '.join(degraded)}) for {version}"
+        )
+        return 0
     print(f"All channels verified for {version}")
     return 0
 
@@ -1575,6 +1738,11 @@ def main(argv=None):
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--channels", default="gitee,gitcode")
     parser.add_argument("--output-manifest", type=Path, default=None)
+    parser.add_argument(
+        "--allow-gitcode-degrade",
+        action="store_true",
+        help="GitCode 镜像处于只读同步延迟或标签同步超时时输出降级告警而不阻断主发布。",
+    )
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     sources_path = args.sources or root / "Assets/UpdateSources.json"
@@ -1591,6 +1759,7 @@ def main(argv=None):
             replace=args.replace,
             channels=ch,
             output_manifest=args.output_manifest,
+            allow_gitcode_degrade=args.allow_gitcode_degrade,
         )
     except Exception as error:  # noqa: BLE001
         print(f"Error: {sanitize_text(error, active_secrets())}")

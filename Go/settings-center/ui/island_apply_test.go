@@ -42,11 +42,11 @@ func TestIslandApply60NativeAcknowledged(t *testing.T) {
 	if _, ok := sent["MotionGap"]; ok {
 		t.Fatal("top-gap setting must not write the morph gap")
 	}
-	if sent["IslandTopGap"] != 12.0 || sent["IslandDualSatellite"] != true || len(sent["IslandModuleOrder"].([]string)) != 5 {
+	if sent["IslandTopGap"] != 3.0 || sent["IslandDualSatellite"] != true || len(sent["IslandModuleOrder"].([]string)) != 5 {
 		t.Fatalf("native top gap, dual mode or order was not submitted: %#v", sent)
 	}
-	if sent["MotionRadius"] != float64(38) {
-		t.Fatalf("MotionRadius = %#v, want 38", sent["MotionRadius"])
+	if sent["MotionRadius"] != float64(30) {
+		t.Fatalf("MotionRadius = %#v, want 30", sent["MotionRadius"])
 	}
 	if sent["IslandSizeMode"] != "Classic" {
 		t.Fatalf("IslandSizeMode = %#v", sent["IslandSizeMode"])
@@ -68,7 +68,7 @@ func TestIslandApply60NativeAcknowledged(t *testing.T) {
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.TopGap != 12 || saved.ExpandedCornerRadius != 38 || !saved.DualSatellite {
+	if saved.TopGap != 3 || saved.ExpandedCornerRadius != 30 || !saved.DualSatellite {
 		t.Fatalf("saved preview draft = %+v", saved)
 	}
 }

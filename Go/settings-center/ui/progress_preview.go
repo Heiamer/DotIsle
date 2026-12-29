@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"encoding/base64"
+	"image"
 	"image/png"
 	"time"
 
@@ -41,7 +42,8 @@ func (a *App) clearProgressPreviewCache() {
 
 const progressPreviewPanicBackoff = 10 * time.Second
 
-func fetchProgressPreviewBitmap(key progressPreviewKey) *ui.Bitmap {
+// fetchProgressPreviewImage 仅在后台协程执行 IPC 拉取与 PNG 解码，严禁在后台创建 GPU 位图。
+func fetchProgressPreviewImage(key progressPreviewKey) image.Image {
 	reply, err := island.Request("playbackProgressPreview", key)
 	if err != nil || reply["success"] != true {
 		return nil
@@ -55,7 +57,53 @@ func fetchProgressPreviewBitmap(key progressPreviewKey) *ui.Bitmap {
 	if err != nil {
 		return nil
 	}
+	return img
+}
+
+func fetchProgressPreviewBitmap(key progressPreviewKey) *ui.Bitmap {
+	img := fetchProgressPreviewImage(key)
+	if img == nil {
+		return nil
+	}
 	return ui.NewBitmap(img)
+}
+
+func (a *App) triggerProgressPreviewImageLoad(state *progressPreviewState, key progressPreviewKey, now time.Time, fetch func(progressPreviewKey) image.Image) (string, bool) {
+	if state.key == key && now.Before(state.retry) {
+		return "原生预览暂不可用", false
+	}
+	if state.loading {
+		return "正在读取原生预览…", false
+	}
+	state.loading = true
+	gen := state.gen
+	a.startAsync(func() {
+		img := fetch(key)
+		a.applyAsync(func() {
+			if state.gen != gen {
+				return
+			}
+			state.loading = false
+			stage := a.Page == PageIsland60 && a.islandBaseTab == islandMotionStage60
+			if !a.Connected || (!stage && (a.Page != PageSettings || a.SettingsTab != 133)) {
+				return
+			}
+			var bitmap *ui.Bitmap
+			if img != nil {
+				bitmap = ui.NewBitmap(img)
+			}
+			state.key, state.bitmap = key, bitmap
+			state.retry = time.Now().Add(3 * time.Second)
+		})
+	}, func(any) {
+		if state.gen != gen {
+			return
+		}
+		state.loading = false
+		state.key, state.bitmap = key, nil
+		state.retry = time.Now().Add(progressPreviewPanicBackoff)
+	})
+	return "正在读取原生预览…", true
 }
 
 func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progressPreviewKey, now time.Time, fetch func(progressPreviewKey) *ui.Bitmap) (string, bool) {
@@ -115,7 +163,7 @@ func (a *App) drawProgressPreview(p *Palette, x, y, w float32, thumbOn bool) {
 	if state.key == key && now.Before(state.retry) {
 		label = "原生预览暂不可用"
 	} else if a.Win != nil && a.centerVisible && !state.loading {
-		label, _ = a.triggerProgressPreviewLoad(state, key, now, fetchProgressPreviewBitmap)
+		label, _ = a.triggerProgressPreviewImageLoad(state, key, now, fetchProgressPreviewImage)
 	}
 	Label(label, x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 }

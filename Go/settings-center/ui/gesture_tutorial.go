@@ -16,6 +16,7 @@ type gestureTutorial struct {
 	pending         bool
 	observed        bool
 	mandatory       bool
+	scroll          *ui.ScrollState
 }
 
 type practiceCopy struct {
@@ -33,13 +34,13 @@ var practicePrompts = map[string]practiceCopy{
 		title:      "点击胶囊，展开卡片",
 		detail:     "抬头看屏幕顶部中央的「练习卡片 A」，用鼠标左键点击它一下。展开成功后会自动进入下一步。",
 		actionHint: "日常播歌时，收起态显示实时逐字歌词与进度，展开后可直接切歌、拖进度条、调节音量或切换多播放器来源。",
-		proTip:     "提示：如果你更喜欢免点击展开，完成教程后可在「灵动岛 → 交互与提示」切换为「悬停展开」。",
+		proTip:     "提示：如果你更喜欢免点击展开，完成教程后可在「灵动岛 → 高级设置 → 多屏与交互」切换为「悬停展开」。",
 	},
 	"hoverExpand": {
 		title:      "移到胶囊上，展开卡片",
 		detail:     "把鼠标指针移到屏幕顶部的「练习卡片 A」上方并稍作停留（无需点击），展开成功后会自动进入下一步。",
 		actionHint: "日常播歌、番茄钟或待办提醒时，轻扫顶部胶囊即可快速展开控制台查看完整信息。",
-		proTip:     "提示：如需防误触，可随时在「灵动岛 → 交互与提示」改回「点击展开」。",
+		proTip:     "提示：如需防误触，可随时在「灵动岛 → 高级设置 → 多屏与交互」改回「点击展开」。",
 	},
 	"move": {
 		title:      "按住胶囊，沿屏边挪动灵动岛",
@@ -57,7 +58,7 @@ var practicePrompts = map[string]practiceCopy{
 		title:      "移开指针，收起卡片",
 		detail:     "把鼠标指针移出展开的「练习卡片 A」区域，稍等片刻它就会自动回弹收起为胶囊。",
 		actionHint: "内置三角防误收保持区，移向按钮时不会意外合拢。",
-		proTip:     "提示：可在「灵动岛 → 交互与提示」自由调整悬停延迟与自动收起时间。",
+		proTip:     "提示：可在「灵动岛 → 高级设置 → 多屏与交互」自由调整悬停延迟与自动收起时间。",
 	},
 	"swipe": {
 		title:      "滚动鼠标滚轮，切换活动",
@@ -81,7 +82,7 @@ var practicePrompts = map[string]practiceCopy{
 		title:      "实操完成，可以开始使用了",
 		detail:     "恭喜你已掌握点屿 DotIsle 的全部核心交互！点击下方「完成教程」后将不再弹出本引导（除非清除数据或重装）。",
 		actionHint: "上手推荐：① 拖向左右屏边体验侧边竖排双栏歌词 · ② 在「灵动岛」按需开启常驻监控微件或任务栏嵌入模式",
-		proTip:     "日后如果想重新复习手势，随时可在「灵动岛 → 交互与提示 → 练习手势」再次启动本教程。",
+		proTip:     "日后如果想重新复习手势，随时可在「灵动岛 → 高级设置 → 多屏与交互 → 练习手势」再次启动本教程。",
 	},
 }
 
@@ -195,7 +196,8 @@ func (a *App) gestureTutorialView(w, h float32) {
 		return
 	}
 	colors := theme60(&a.Palette)
-	pw, ph := min(float32(620), w-32), min(float32(436), h-32)
+	pw := min(float32(620), max(float32(320), w-32))
+	ph := min(float32(436), max(float32(280), h-32))
 	copy := practicePrompts[t.step]
 	switch t.step {
 	case "recover":
@@ -205,7 +207,7 @@ func (a *App) gestureTutorialView(w, h float32) {
 				title:      "从任务栏托盘找回点屿",
 				detail:     "在任务栏右下角找到点屿图标（也可能在 ︿ 折叠区里），右键选择「显示 / 隐藏灵动岛」即可恢复。",
 				actionHint: "当前隐藏样式为「完全隐藏」，随时可通过托盘右键或快捷键找回。",
-				proTip:     "提示：如果希望隐藏后一键点回，可在「灵动岛 → 交互与提示」将隐藏样式设为「蓝色边条」。",
+				proTip:     "提示：如果希望隐藏后一键点回，可在「灵动岛 → 高级设置 → 多屏与交互」将隐藏样式设为「蓝色边条」。",
 			}
 		default:
 			copy = practiceCopy{
@@ -239,60 +241,84 @@ func (a *App) gestureTutorialView(w, h float32) {
 				}
 				label60(heading, 24, 22, 13, colors.blue, 600, pw-48)
 				heading60(copy.title, 24, 52, 21, colors.text, pw-48)
-				ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(88), s.Width(pw-48)).Children(func() {
-					// TODO(mygo 1.0): .Font(textFamily60(copy.detail)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): .TextColor(Col(colors.secondary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Text(copy.detail).Style(s.Font(textFamily60(copy.detail)), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(Col(colors.secondary)))
+
+				// 固定底部状态与操作栏高度，正文包裹在 ScrollView 内防止窄/矮视口裁切重叠。
+				const footerH float32 = 104
+				bodyTop := float32(84)
+				bodyH := max(float32(80), ph-bodyTop-footerH)
+				contentY := float32(4)
+				detailH := float32(62)
+				if pw < 460 {
+					detailH = 82
+				}
+				progressH := float32(0)
+				if t.total > 0 {
+					progressH = 16
+				}
+				cardH := float32(72)
+				if pw < 460 {
+					cardH = 88
+				}
+				innerH := contentY + detailH + progressH
+				if copy.actionHint != "" {
+					innerH += cardH + 10
+				}
+				if copy.proTip != "" {
+					innerH += cardH + 10
+				}
+				innerH += 8
+
+				if t.scroll == nil {
+					t.scroll = ui.NewScrollState()
+				}
+				scroller := ui.ScrollView().Key("gesture-tutorial-scroll").TrackScroll(t.scroll).Style(
+					s.Position(s.Absolute), s.Left(0), s.Top(bodyTop), s.Width(pw), s.Height(bodyH),
+				)
+				scroller.Children(func() {
+					ui.Box().Style(s.Width(pw), s.Height(max(bodyH, innerH))).Children(func() {
+						cy := contentY
+						ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cy), s.Width(pw-48)).Children(func() {
+							ui.Text(copy.detail).Style(s.Font(textFamily60(copy.detail)), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(Col(colors.secondary)))
+						})
+						cy += detailH
+
+						// 步骤进度条（实操进行中与完成态显示）
+						if t.total > 0 {
+							barWidth := (pw - 48 - float32(t.total-1)*6) / float32(t.total)
+							for i := 0; i < t.total; i++ {
+								ink := colors.control
+								if i <= t.index {
+									ink = colors.blue
+								}
+								ui.Box().Style(s.Position(s.Absolute), s.Left(24+float32(i)*(barWidth+6)), s.Top(cy+2), s.Width(barWidth), s.Height(4), s.Radius(2), s.Background(Col(ink)))
+							}
+							cy += progressH
+						}
+
+						// 卡片 1：核心操作要点
+						if copy.actionHint != "" {
+							ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cy), s.Width(pw-48), s.Height(cardH), s.Radius(12), s.Background(Col(colors.control))).Children(func() {
+								label60("操作要点", 14, 10, 11.5, colors.blue, 600, pw-76)
+								ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
+									ui.Text(copy.actionHint).Style(s.Font(textFamily60(copy.actionHint)), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(Col(colors.text)))
+								})
+							})
+							cy += cardH + 10
+						}
+
+						// 卡片 2：进阶技巧与功能提示
+						if copy.proTip != "" {
+							ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cy), s.Width(pw-48), s.Height(cardH), s.Radius(12), s.Background(AlphaCol(colors.blue, .08))).Children(func() {
+								label60("实用技巧", 14, 10, 11.5, colors.blue, 600, pw-76)
+								ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
+									ui.Text(copy.proTip).Style(s.Font(textFamily60(copy.proTip)), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(Col(colors.secondary)))
+								})
+							})
+						}
+					})
 				})
 
-				// 步骤进度条（实操进行中与完成态显示）
-				cardTop := float32(158)
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if t.total > 0 {
-					barWidth := (pw - 48 - float32(t.total-1)*6) / float32(t.total)
-					for i := 0; i < t.total; i++ {
-						ink := colors.control
-						if i <= t.index {
-							ink = colors.blue
-						}
-						// TODO(mygo 1.0): .Left(24 + float32(i)*(barWidth+6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						// TODO(mygo 1.0): .Width(barWidth) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						// TODO(mygo 1.0): .Background(Col(ink)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						ui.Box().Style(s.Position(s.Absolute), s.Left(24+float32(i)*(barWidth+6)), s.Top(154), s.Width(barWidth), s.Height(4), s.Radius(2), s.Background(Col(ink)))
-					}
-					cardTop = 170
-				}
-
-				// 卡片 1：核心操作要点
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if copy.actionHint != "" {
-					// TODO(mygo 1.0): .Background(Col(colors.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cardTop), s.Width(pw-48), s.Height(68), s.Radius(12), s.Background(Col(colors.control))).Children(func() {
-						label60("操作要点", 14, 10, 11.5, colors.blue, 600, pw-76)
-						ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
-							// TODO(mygo 1.0): .Font(textFamily60(copy.actionHint)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-							// TODO(mygo 1.0): .TextColor(Col(colors.text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-							ui.Text(copy.actionHint).Style(s.Font(textFamily60(copy.actionHint)), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(Col(colors.text)))
-						})
-					})
-					cardTop += 78
-				}
-
-				// 卡片 2：进阶技巧与功能提示
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if copy.proTip != "" {
-					// TODO(mygo 1.0): .Background(AlphaCol(colors.blue, .08)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cardTop), s.Width(pw-48), s.Height(68), s.Radius(12), s.Background(AlphaCol(colors.blue, .08))).Children(func() {
-						label60("实用技巧", 14, 10, 11.5, colors.blue, 600, pw-76)
-						ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
-							// TODO(mygo 1.0): .Font(textFamily60(copy.proTip)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-							// TODO(mygo 1.0): .TextColor(Col(colors.secondary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-							ui.Text(copy.proTip).Style(s.Font(textFamily60(copy.proTip)), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(Col(colors.secondary)))
-						})
-					})
-				}
-
-				statusY := ph - 98
+				statusY := ph - 96
 				if t.error != "" {
 					label60(t.error, 24, statusY, 12, colors.red, 500, pw-48)
 				} else if t.step != "" && t.step != "done" {
@@ -301,8 +327,9 @@ func (a *App) gestureTutorialView(w, h float32) {
 					label60("完成或跳过后将写入本机数据目录，日后启动与升级不再重复弹出。", 24, statusY, 12, colors.secondary, 400, pw-48)
 				}
 
-				rule60(&colors, 24, ph-72, pw-48)
-				Button60(&colors, "跳过教程", 24, ph-58, 112, 36, "跳过教程", "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
+				rule60(&colors, 24, ph-68, pw-48)
+				skipW := min(float32(112), (pw-60)/2)
+				Button60(&colors, "跳过教程", 24, ph-54, skipW, 36, "跳过教程", "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
 				if t.step == "" || t.step == "done" {
 					label, action := "开始练习", "start"
 					if t.step == "done" {
@@ -311,7 +338,8 @@ func (a *App) gestureTutorialView(w, h float32) {
 					if t.pending {
 						label = "请稍候…"
 					}
-					Button60(&colors, label, pw-164, ph-58, 140, 36, label, "", 0, !t.pending && a.Connected, func() { a.gesturePracticeAction(action) })
+					actW := min(float32(140), pw-48-skipW-12)
+					Button60(&colors, label, pw-24-actW, ph-54, actW, 36, label, "", 0, !t.pending && a.Connected, func() { a.gesturePracticeAction(action) })
 				}
 			})
 		})

@@ -123,7 +123,7 @@ func (a *App) syncExtensionPages() {
 		a.widgetExamples, a.widgetLibrary = nil, nil
 		a.widgetSizes = nil
 		// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-		a.Scroll[PageWidgets] = ui.ScrollState{}
+		a.Scroll[PageWidgets] = *ui.NewScrollState()
 		a.contentH[PageWidgets] = 0
 		if !a.overview.widgetsDisabled {
 			a.overview = overviewState{}

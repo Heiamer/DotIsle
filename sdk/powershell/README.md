@@ -13,7 +13,7 @@ DotIsle-RemoveMsg -Id 'demo.build'
 
 > 函数统一以 `DotIsle-` 开头，PowerShell 会把前缀当作动词并提示“未批准的动词”警告；导入时加 `-DisableNameChecking` 即可关闭该提示。
 
-所有函数支持 `-DataDir` 指定数据目录；省略时依次查找 `DOTISLE_DATA`、`.\Data\api-endpoint.json` 与 `%APPDATA%\DotIsle\V3\api-endpoint.json`。`DotIsle-GetCommands` 返回能力表中的全部公开命令，`DotIsle-InvokeCommand -Name <命令> -Value <值>` 可直接调用任意公开命令。
+所有函数支持 `-DataDir` 指定数据目录；省略时依次查找 `DOTISLE_DATA` 与 `%APPDATA%\DotIsle\V3\api-endpoint.json`。显式传入 `-Portable` 时，最后再查找当前工作目录中的 `.\Data\api-endpoint.json`。`DotIsle-GetCommands` 返回能力表中的全部公开命令，`DotIsle-InvokeCommand -Name <命令> -Value <值>` 可直接调用任意公开命令。
 
 ## 函数一览
 
@@ -21,8 +21,8 @@ DotIsle-RemoveMsg -Id 'demo.build'
 | --- | --- |
 | 通用 | `DotIsle-GetCapabilities` `DotIsle-GetCommands` `DotIsle-GetStatus` `DotIsle-GetState` `DotIsle-InvokeCommand` `DotIsle-WaitState` |
 | 展示条目 | `DotIsle-PushMsg`（`-Icon` / `-Progress` / `-Indeterminate` / `-Link` / `-Options`）`DotIsle-RemoveMsg` `DotIsle-WaitAction` |
-| 灵动岛 | `DotIsle-SetIslandState` `DotIsle-ExpandIsland` `DotIsle-SelectIslandComponent` `DotIsle-SwitchIslandComponent` `DotIsle-ClearIslandNotice` `DotIsle-ShowIslandPreview` `DotIsle-SetPersistentConfig` `DotIsle-InvokeGesturePractice` |
-| 媒体 | `DotIsle-InvokeMediaAction` `DotIsle-AddFavoriteTrack` `DotIsle-EnableNeteaseSilent` `DotIsle-ShowPlaybackPreview` `DotIsle-ShowMusicLayoutPreview` |
+| 灵动岛 | `DotIsle-SetIslandState` `DotIsle-ExpandIsland` `DotIsle-SelectIslandComponent` `DotIsle-SwitchIslandComponent` `DotIsle-ClearIslandNotice` `DotIsle-ShowIslandPreview` `DotIsle-SetPersistentConfig` `DotIsle-InvokeGesturePractice` `DotIsle-ShowMonitorIdentify` |
+| 媒体 | `DotIsle-InvokeMediaAction` `DotIsle-AddFavoriteTrack` `DotIsle-EnableNeteaseSilent` `DotIsle-ShowPlaybackPreview` |
 | 计时 / 专注 | `DotIsle-NewTimer` `DotIsle-InvokeTimerAction` `DotIsle-EditTimerWorkflow` `DotIsle-SaveWorkflowTemplate` `DotIsle-RemoveWorkflowTemplate` `DotIsle-ResumeFocus` `DotIsle-DismissFocusResume` |
 | 待办 / 快速提醒 | `DotIsle-GetTodos` `DotIsle-SaveTodo` `DotIsle-RestoreTodo` `DotIsle-CompleteTodo` `DotIsle-RemoveTodo` `DotIsle-InvokeTodoSnooze` `DotIsle-TestQuickReminder` `DotIsle-SaveQuickReminder` |
 | 通知 / 提示 / 音效 | `DotIsle-SwitchNotificationPause` `DotIsle-ShowNotificationPreview` `DotIsle-GetNotificationSourceIcon` `DotIsle-ClearNotificationHistory` `DotIsle-OpenNotificationHistory` `DotIsle-PlaySoundPreview` `DotIsle-PlayDeviceSoundPreview` `DotIsle-ShowDevicePreview` `DotIsle-ShowOsdPreview` `DotIsle-SelectSound` `DotIsle-ResetBuiltinSounds` `DotIsle-SaveAppRule` `DotIsle-InvokeAppRuleAction` `DotIsle-ClearAppRuleUsage` `DotIsle-GetForegroundInfo` |

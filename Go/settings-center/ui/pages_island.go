@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -157,6 +158,17 @@ func islandRangeCommitValue(min, max, f float64) float64 {
 	return v
 }
 
+// islandRangeCommitPayload 将滑块提交值映射为规范契约键；Motion* / Spring* 以标准嵌套 Motion 对象提交，不再下发废弃扁平旧键。
+func islandRangeCommitPayload(key string, val float64) (string, any) {
+	if field, ok := strings.CutPrefix(key, "Motion"); ok && field != "" {
+		return "Motion", map[string]any{field: val}
+	}
+	if field, ok := strings.CutPrefix(key, "Spring"); ok && field != "" {
+		return "Motion", map[string]any{"Spring": map[string]any{field: val}}
+	}
+	return key, val
+}
+
 // islandRange shows the value under the knob while it is being dragged.
 func (a *App) islandRange(p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string) float32 {
 	t := theme60(p)
@@ -170,7 +182,10 @@ func (a *App) islandRange(p *Palette, x, y, w float32, title, key string, def, m
 		text = trimFloat(value) + " " + unit
 	}
 	return rangeRow60(&t, x, y, w, title, text, func(x, y, w float32) {
-		Slider(p, key, x, y, w, 28, fraction, true, func(f float64) { a.pushNative(key, islandRangeCommitValue(min, max, f)) })
+		Slider(p, key, x, y, w, 28, fraction, true, func(f float64) {
+			commitKey, commitVal := islandRangeCommitPayload(key, islandRangeCommitValue(min, max, f))
+			a.pushNative(commitKey, commitVal)
+		})
 	})
 }
 
@@ -235,9 +250,10 @@ func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
 	Label("音乐布局 · 光屿画廊（固定）", x, y-4, 12, p.Scheme.OnSurfaceVariant, false, w-8)
 	y += 26
 	y = a.islandHeading(p, "胶囊尺寸", x, y, w)
+	fontSize := prefs.CanonicalNumericBounds["FontSize"]
 	y = a.islandRange(p, x, y, w, "基础宽度", "CompactWidth", 260, 180, 420, "px")
 	y = a.islandRange(p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 260, 600, "px")
-	y = a.islandRange(p, x, y, w, "歌词字号", "FontSize", 14, 11, 20, "px")
+	y = a.islandRange(p, x, y, w, "歌词字号", "FontSize", fontSize.Fallback, fontSize.Min, fontSize.Max, "px")
 	Button(p, "推荐字号", x, y, 180, 34, "应用 V3 推荐字号 · 14", "", true, true, func() {
 		a.pushNative("FontSize", 14.0)
 	})
@@ -313,7 +329,8 @@ func (a *App) islandTabMaterial(p *Palette, x, y, w float32) float32 {
 	}
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{})
 	y = a.islandHeading(p, "灵动岛透明度", x, y, w)
-	y = a.islandRange(p, x, y, w, "灵动岛整体透明度", "IslandOpacity", 100, 25, 100, "%")
+	opacityBound := prefs.CanonicalNumericBounds["IslandOpacity"]
+	y = a.islandRange(p, x, y, w, "灵动岛整体透明度", "IslandOpacity", opacityBound.Fallback, opacityBound.Min, opacityBound.Max, "%")
 	y = a.islandHeading(p, "亚克力叠层", x, y, w)
 	y = a.islandRange(p, x, y, w, "展开卡片磨砂", "AcrylicCardFrost", 40, 0, 100, "%")
 	y = a.islandRange(p, x, y, w, "展开卡片叠层强度", "AcrylicCardOpacity", 60, 0, 100, "%")
@@ -450,13 +467,20 @@ func (a *App) islandTabMotion(p *Palette, x, y, w float32) float32 {
 	// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 8–48; 0 used to square
 	// the collapsed capsule and is now rejected natively, so the knob must not
 	// offer it).
-	y = a.islandRange(p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
-	y = a.islandRange(p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
-	y = a.islandRange(p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
-	y = a.islandRange(p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
-	y = a.islandRange(p, x, y, w, "弹簧刚度", "SpringStiffness", 380, 100, 1000, "")
-	y = a.islandRange(p, x, y, w, "弹簧阻尼", "SpringDamping", 28, 10, 80, "")
-	y = a.islandRange(p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 21, 8, 32, "px")
+	motionDur := prefs.CanonicalMotionBounds["Duration"]
+	motionCollapse := prefs.CanonicalMotionBounds["CollapseDuration"]
+	motionGap := prefs.CanonicalMotionBounds["Gap"]
+	springMass := prefs.CanonicalSpringBounds["Mass"]
+	springStiff := prefs.CanonicalSpringBounds["Stiffness"]
+	springDamp := prefs.CanonicalSpringBounds["Damping"]
+	capRadius := prefs.CanonicalNumericBounds["CapsuleCornerRadius"]
+	y = a.islandRange(p, x, y, w, "动效时长", "MotionDuration", motionDur.Fallback, motionDur.Min, motionDur.Max, "ms")
+	y = a.islandRange(p, x, y, w, "收起时长", "MotionCollapseDuration", motionCollapse.Fallback, motionCollapse.Min, motionCollapse.Max, "ms")
+	y = a.islandRange(p, x, y, w, "卡片间距", "MotionGap", motionGap.Fallback, motionGap.Min, motionGap.Max, "px")
+	y = a.islandRange(p, x, y, w, "弹簧质量", "SpringMass", springMass.Fallback, springMass.Min, springMass.Max, "")
+	y = a.islandRange(p, x, y, w, "弹簧刚度", "SpringStiffness", springStiff.Fallback, springStiff.Min, springStiff.Max, "")
+	y = a.islandRange(p, x, y, w, "弹簧阻尼", "SpringDamping", springDamp.Fallback, springDamp.Min, springDamp.Max, "")
+	y = a.islandRange(p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", capRadius.Fallback, capRadius.Min, capRadius.Max, "px")
 	return y
 }
 
@@ -504,7 +528,8 @@ func (a *App) islandTabPlayers(p *Palette, x, y, w float32) float32 {
 		{"浏览器媒体", "在浏览器中播放的音频也唤出灵动岛。", "BrowserMediaEnabled", false},
 	})
 	y = a.islandHeading(p, "歌词同步", x, y, w)
-	y = a.islandRange(p, x, y, w, "同步偏移", "OffsetMilliseconds", 0, -5000, 5000, "ms")
+	offsetBound := prefs.CanonicalNumericBounds["OffsetMilliseconds"]
+	y = a.islandRange(p, x, y, w, "同步偏移", "OffsetMilliseconds", offsetBound.Fallback, offsetBound.Min, offsetBound.Max, "ms")
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"在线补全歌曲信息", "信息缺失时补全封面、歌名与歌词。", "OnlineSongInfo", true},
 	})

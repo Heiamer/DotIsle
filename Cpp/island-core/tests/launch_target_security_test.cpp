@@ -241,6 +241,54 @@ void testOnlineLyricsRandomPipeName() {
     CHECK(!isRandomLyricPipeName(L"\\\\.\\pipe\\OtherPipe.4242.0123456789abcdeffedcba9876543210"));
 }
 
+void testAumidValidation() {
+    for (const char* good : {
+             "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+             "Microsoft.ScreenSketch_8wekyb3d8bbwe!App",
+             "QQNT",
+             "com.squirrel.Discord.Discord",
+             "DotIsle.App-6.0+stable!Main",
+         }) {
+        CHECK(isValidAumid(std::string_view(good)));
+    }
+    for (const wchar_t* goodW : {
+             L"Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+             L"Tencent.WeChat!App",
+         }) {
+        CHECK(isValidAumid(std::wstring_view(goodW)));
+    }
+
+    for (const char* bad : {
+             "",
+             " ",
+             "Microsoft.App!Main --arg",
+             "Microsoft.App\r\n!Main",
+             "Microsoft.App\t!Main",
+             "..\\..\\Windows\\System32\\cmd.exe",
+             "sub/app",
+             "sub\\app",
+             "App..Evil",
+             ".LeadingDot",
+             "TrailingDot.",
+             "https://evil.example",
+             "file:evil",
+             "App&calc.exe",
+             "App|whoami",
+             "App\"quote",
+             "App;cmd",
+         }) {
+        CHECK(!isValidAumid(std::string_view(bad)));
+    }
+    std::string tooLong(257, 'A');
+    CHECK(!isValidAumid(std::string_view(tooLong)));
+
+    std::wstring badWideWithNul = L"Microsoft.App";
+    badWideWithNul.push_back(L'\0');
+    badWideWithNul.append(L"!App");
+    CHECK(!isValidAumid(std::wstring_view(badWideWithNul)));
+    CHECK(!isValidAumid(std::wstring_view(L"应用名含中文")));
+}
+
 } // namespace
 
 int main() {
@@ -250,6 +298,7 @@ int main() {
     testRejectUnsafeProtocolsAndMalformedUrls();
     testAllowValidTargetsAndControlledAllowlist();
     testOnlineLyricsRandomPipeName();
+    testAumidValidation();
     std::printf("launch_target_security_test PASSED\n");
     return 0;
 }

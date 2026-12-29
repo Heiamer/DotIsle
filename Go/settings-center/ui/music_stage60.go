@@ -276,10 +276,16 @@ func (a *App) stageProgressStyles60(t *tokens60, x, y, w float32) float32 {
 	height := 46 + 2*26 + chipGridH60(inner, len(musicBarStyles)) + chipGridH60(inner, len(stageProgressThumbs)) + 2*pad
 	card60(t, x, y, w, height, 0)
 	top := cardHead60(t, "music_note", "播放进度样式", x, y, w)
+	canEdit := a.Connected || a.onCommand != nil
 	if a.Connected && a.Win != nil && !a.Win.IsMinimized() {
 		previewW := min(inner-148, float32(320))
 		if previewW >= 80 {
 			a.drawProgressPreview(&a.Palette, x+w-pad-previewW, y+9, previewW, a.islandBool("ProgressBarThumbEnabled", false))
+		}
+	} else if !canEdit {
+		hintW := min(inner-148, float32(280))
+		if hintW >= 120 {
+			rightLabel60("离线状态 · 连接灵动岛后可调整", x+w-pad-hintW, y+15, hintW, 12, t.muted, false)
 		}
 	}
 	chips := func(title, id string, top float32, options [][2]string, selected string, choose func(string)) float32 {
@@ -293,7 +299,10 @@ func (a *App) stageProgressStyles60(t *tokens60, x, y, w float32) float32 {
 			if active {
 				kind = ButtonKindChipOn
 			}
-			Button60(t, id+value, x+pad+float32(i%cols)*(cell+chipGap60), top+float32(i/cols)*chipPitch60, cell, chipH60, opt[0], "", kind, true, func() { choose(value) }).Label(title + " " + opt[0]).AccessSelected(active)
+			btn := Button60(t, id+value, x+pad+float32(i%cols)*(cell+chipGap60), top+float32(i/cols)*chipPitch60, cell, chipH60, opt[0], "", kind, canEdit, func() { choose(value) }).Label(title + " " + opt[0]).AccessSelected(active)
+			if !canEdit {
+				btn.Tooltip("连接灵动岛后可切换" + title)
+			}
 		}
 		return top + chipGridH60(inner, len(options))
 	}
