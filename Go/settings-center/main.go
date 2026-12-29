@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"dotisle/settings/consent"
@@ -120,6 +121,7 @@ func main() {
 	}
 	app.SyncPrefsDiagnostics()
 	app.LoadStartupSettings()
+	defer app.CancelQuotaLogin()
 	defer app.StopMail()
 
 	host := desktop.New(data)
@@ -127,11 +129,11 @@ func main() {
 	pumpCtrl := island.NewPumpControl(!*warm)
 	defer pumpCtrl.Close()
 	center := &centerWindow{
-		app:           app,
-		allowIdleExit: os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1",
-		released:      *warm,
-		onVisibility:  pumpCtrl.SetWindowVisible,
+		app:          app,
+		released:     *warm,
+		onVisibility: pumpCtrl.SetWindowVisible,
 	}
+	center.SetAllowIdleExit(os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1")
 	apiLifecycle := &localAPILifecycle{
 		startFn: func() (localAPIService, error) {
 			srv, err := localapi.Start(data, island.Request)
@@ -142,6 +144,9 @@ func main() {
 			srv.SetDiagnosticsProvider(app.BuildDiagnosticBundle)
 			return srv, nil
 		},
+		onStarted: func() {
+			center.SetAllowIdleExit(false)
+		},
 	}
 	closeAPI := apiLifecycle.Close
 	// Start localapi eagerly so offline diagnostics (/api/v1/diagnostics & /export)
@@ -150,23 +155,28 @@ func main() {
 		log.Printf("local API eager start: %v", err)
 	}
 	publishAPI := func(state *island.State) {
-		if _, err := apiLifecycle.PublishRaw(state.RawJSON, state.Raw, func() {
-			center.allowIdleExit = false
-		}); err != nil {
+		if _, err := apiLifecycle.PublishRaw(state.RawJSON, state.Raw, nil); err != nil {
 			log.Printf("local API: %v", err)
 		}
 	}
 	defer closeAPI()
+	var mainLoopRunning atomic.Bool
 	shutdown := &sessionShutdown{
 		dataDir:  data,
 		closeAPI: closeAPI,
 		stopHost: host.Stop,
-		stopMail: app.StopMail,
-		quitApp: func() {
-			go mygo.RunOnMain(func() {
-				mygo.App.Quit()
-			})
+		cancelBackground: func() {
+			app.CancelMailWorkers()
+			app.CancelQuotaLogin()
 		},
+		runOnMain: func(fn func()) {
+			if !mainLoopRunning.Load() {
+				return
+			}
+			go mygo.RunOnMain(fn)
+		},
+		stopMail: app.StopMail,
+		quitApp:  mygo.App.Quit,
 	}
 	stopSessionWatcher := startSessionWatcher(shutdown)
 	defer stopSessionWatcher()
@@ -178,19 +188,25 @@ func main() {
 	// while re-attaching automatically if the owner crashes and restarts with a new PID.
 	ownerWatcher := island.NewOwnerWatcher(func() {
 		// 当主进程正常退出或被用户从任务管理器/任务栏终止时，立即切断状态泵阻止抢跑自愈复活，
-		// 并立刻关闭本地 API 与桌面小组件子进程，500ms 内保证控制中心彻底退出零残留。
+		// 并立刻关闭本地 API、后台邮箱/登录子进程与桌面小组件子进程，500ms 内保证控制中心彻底退出零残留。
 		pumpCtrl.Close()
 		closeAPI()
 		host.Stop()
+		app.CancelMailWorkers()
+		app.CancelQuotaLogin()
 		time.AfterFunc(500*time.Millisecond, func() { os.Exit(0) })
-		mygo.RunOnMain(func() {
-			mygo.App.Quit()
-		})
+		if mainLoopRunning.Load() {
+			mygo.RunOnMain(func() {
+				app.StopMail()
+				mygo.App.Quit()
+			})
+		}
 	})
 	watchOwner := ownerWatcher.Watch
 	startupMark("preferences")
 
 	mygo.App.WhenReady(func() {
+		mainLoopRunning.Store(true)
 		startupMark("ready")
 		app.ShowCenter = center.show
 		// Closing the last MyGo window must not stop active background work.
@@ -210,6 +226,8 @@ func main() {
 					// before the native event loop starts, so end this stray host now.
 					closeAPI()
 					host.Stop()
+					app.CancelQuotaLogin()
+					app.StopMail()
 
 					os.Exit(0)
 				}
@@ -256,6 +274,8 @@ func main() {
 					if st.Exited {
 						closeAPI()
 						host.Stop()
+						app.CancelQuotaLogin()
+						app.StopMail()
 						mygo.App.Quit()
 						return
 					}
@@ -286,8 +306,10 @@ func main() {
 			}
 		}()
 	})
-	if err := mygo.App.Run(); err != nil {
-		log.Print(err)
+	runErr := mygo.App.Run()
+	mainLoopRunning.Store(false)
+	if runErr != nil {
+		log.Print(runErr)
 		closeAPI()
 		os.Exit(1)
 	}

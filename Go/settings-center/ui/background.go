@@ -73,6 +73,9 @@ func (a *App) backgroundSlot() prefs.Background {
 // cached per (path, blur, display size) pair. Cache misses kick off an asynchronous
 // decode + blur off the UI thread and trigger a refresh once ready.
 func (a *App) wallpaper() (*ui.Bitmap, string) {
+	if a.isCenterHidden() {
+		return nil, ""
+	}
 	bg := a.backgroundSlot()
 	if !bg.Enabled || bg.Path == "" {
 		clearWallpaperCache()
@@ -118,6 +121,10 @@ func (a *App) wallpaper() (*ui.Bitmap, string) {
 			}
 			a.applyAsync(func() {
 				if wallpaperCache.gen != gen || wallpaperCache.pendingKey != key {
+					return
+				}
+				if a.isCenterHidden() {
+					wallpaperCache.pendingKey = ""
 					return
 				}
 				var bmp *ui.Bitmap
