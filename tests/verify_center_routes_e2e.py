@@ -213,7 +213,11 @@ def scan_logs_for_panic(log_paths: list[Path], stderr_text: str = "") -> list[st
         if path.is_file():
             try:
                 content = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            except OSError as exc:
+                print(
+                    f"[center-routes-e2e] 警告: 无法读取日志文件 {path}: {exc}",
+                    file=sys.stderr,
+                )
                 continue
             sources.append((path.name, content))
 
@@ -330,16 +334,34 @@ def _capture_window_bgra_win32(hwnd: int, width: int, height: int) -> bytes:
         user32.ReleaseDC(hwnd, hdc_win)
 
 
-def _terminate_pid_win32(pid: int) -> None:
+def _close_center_process_win32(pid: int, hwnd: int = 0) -> None:
+    """优雅关闭控制中心窗口并等待进程退出，仅在超时后通过 Win32 TerminateProcess 回收。"""
     if pid <= 0 or sys.platform != "win32":
         return
-    subprocess.run(
-        ["taskkill", "/PID", str(pid), "/T", "/F"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=10,
-        check=False,
-    )
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    WM_CLOSE = 0x0010
+    SYNCHRONIZE = 0x00100000
+    PROCESS_TERMINATE = 0x0001
+    WAIT_TIMEOUT = 0x00000102
+
+    if hwnd > 0 and user32.IsWindow(hwnd):
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+    handle = kernel32.OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, False, pid)
+    if not handle:
+        return
+    try:
+        wait_res = kernel32.WaitForSingleObject(handle, 5000)
+        if wait_res == WAIT_TIMEOUT:
+            print(
+                f"[center-routes-e2e] 警告: 控制中心进程 pid={pid} 未在 5 秒内响应 WM_CLOSE，执行句柄回收",
+                file=sys.stderr,
+            )
+            kernel32.TerminateProcess(handle, 1)
+            kernel32.WaitForSingleObject(handle, 3000)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def run_verification(runtime_dir: Path) -> dict[str, Any]:
@@ -357,6 +379,7 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
 
     route_results: list[dict[str, Any]] = []
     center_pid = 0
+    center_hwnd = 0
     proc: subprocess.Popen[str] | None = None
 
     with tempfile.TemporaryDirectory(prefix="dotisle-center-routes-e2e-") as tmp_dir:
@@ -379,6 +402,7 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
             pipe_client = WindowsNamedPipeClient(pipe_name)
             deadline = time.monotonic() + 25.0
             endpoint_file = data_dir / "api-endpoint.json"
+            last_pipe_error = ""
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     raise RuntimeError(f"LyricIsland.exe 提前退出，退出码={proc.returncode}")
@@ -386,11 +410,12 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
                     try:
                         if pipe_client.request("ping", None, timeout_s=2.0).get("success"):
                             break
-                    except Exception:
-                        pass
+                    except (OSError, TimeoutError, RuntimeError) as exc:
+                        last_pipe_error = str(exc)
                 time.sleep(0.25)
             else:
-                raise TimeoutError("等待 LyricIsland.exe 就绪并写出 api-endpoint.json 超时")
+                detail = f"（最近一次 IPC 错误: {last_pipe_error}）" if last_pipe_error else ""
+                raise TimeoutError(f"等待 LyricIsland.exe 就绪并写出 api-endpoint.json 超时{detail}")
 
             client = DotIsleClient(data_dir=data_dir, timeout=10.0)
             for entry in build_route_plan():
@@ -413,6 +438,7 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
                     pid, hwnd, width, height = _find_center_window_win32()
                     if pid > 0 and hwnd > 0:
                         center_pid = pid
+                        center_hwnd = hwnd
                         break
                     time.sleep(0.25)
 
@@ -447,18 +473,32 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
                 )
 
             try:
-                pipe_client.request("exit", None, timeout_s=3.0)
-            except Exception:
-                pass
+                exit_resp = pipe_client.request("exit", None, timeout_s=3.0)
+                if not exit_resp.get("success"):
+                    print(
+                        f"[center-routes-e2e] 警告: exit 命令返回非成功状态: {exit_resp}",
+                        file=sys.stderr,
+                    )
+            except (OSError, TimeoutError, RuntimeError) as exc:
+                print(
+                    f"[center-routes-e2e] 警告: 发送 exit 命令失败: {exc}",
+                    file=sys.stderr,
+                )
         finally:
             if center_pid > 0:
-                _terminate_pid_win32(center_pid)
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                _close_center_process_win32(center_pid, center_hwnd)
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
 
     passed_count = sum(1 for item in route_results if item["passed"])
     all_passed = (
