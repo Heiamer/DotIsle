@@ -11,11 +11,14 @@
 #include "activity.h"
 #include "accessibility_core.h"
 #include "accessibility_uia.h"
+#include "drag_hotzone.h"
+#include "file_shelf.h"
 #include "multi_monitor_fullscreen_cache.h"
 #include "renderer.h"
 #include "render_lifecycle.h"
 #include "taskbar.h"
 #include <dwmapi.h>
+#include <ole2.h>
 #include <shellscalingapi.h>
 #include <winrt/base.h>
 #include <cstdio>
@@ -132,6 +135,33 @@ Rect computeMonitorPlacement(const Rect& workArea, unsigned dpi, const Placement
         upper = std::clamp(upper, minTop, maxTop);
     }
     return {left, upper, left + width, upper + height};
+}
+
+std::vector<MonitorIdentifyPlan> planMonitorIdentifyOverlays(const std::vector<MonitorInfo>& monitors) {
+    std::vector<MonitorIdentifyPlan> plans;
+    plans.reserve(monitors.size());
+    unsigned seq = 0;
+    for (const auto& mon : monitors) {
+        const Rect& area = mon.workArea.valid() ? mon.workArea : mon.monitorBounds;
+        if (!area.valid()) continue;
+        ++seq;
+        const unsigned safeDpi = clampDpi(mon.dpi);
+        const double scale = static_cast<double>(safeDpi) / 96.0;
+        const long boxW = std::min(area.width(), std::max(1L, std::lround(176.0 * scale)));
+        const long boxH = std::min(area.height(), std::max(1L, std::lround(96.0 * scale)));
+        const long topGap = std::lround(28.0 * scale);
+        const long left = area.left + (area.width() - boxW) / 2;
+        const long maxTop = std::max(area.top, area.bottom - boxH);
+        const long topPos = std::clamp(area.top + topGap, area.top, maxTop);
+        MonitorIdentifyPlan item;
+        item.number = seq;
+        item.monitorId = mon.id;
+        item.label = mon.label.empty() ? (L"显示器 " + std::to_wstring(seq)) : mon.label;
+        item.bounds = {left, topPos, left + boxW, topPos + boxH};
+        item.dpi = safeDpi;
+        plans.push_back(std::move(item));
+    }
+    return plans;
 }
 
 std::vector<SecondaryIslandPlan> planSecondaryIslands(
@@ -442,9 +472,81 @@ struct SecondaryHostManager::Impl {
         Rect lastBounds{};
         bool visible = false;
         bool lastTopmost = true;
+        bool clickThrough = true;
         std::wstring monitorLabel;
         render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
         std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+        IDropTarget* dropTarget = nullptr;
+        bool dragDropRegistered = false;
+        bool sysDragActive = false;
+        bool sysDragRejected = false;
+        bool topDragReady = false;
+        bool shelfDragHover = false;
+
+        void setClickThrough(bool enableClickThrough) {
+            if (!window || clickThrough == enableClickThrough) return;
+            const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            const LONG_PTR nextEx = enableClickThrough ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+            if (nextEx != ex) {
+                SetWindowLongPtrW(window, GWL_EXSTYLE, nextEx);
+            }
+            clickThrough = enableClickThrough;
+        }
+
+        void revokeDropTarget() {
+            if (window && dragDropRegistered) {
+                RevokeDragDrop(window);
+                dragDropRegistered = false;
+            }
+            if (dropTarget) {
+                dropTarget->Release();
+                dropTarget = nullptr;
+            }
+            sysDragActive = false;
+            sysDragRejected = false;
+            topDragReady = false;
+            shelfDragHover = false;
+            setClickThrough(true);
+        }
+
+        void ensureDropTarget(const SecondaryDropCallbacks& cb, bool shelfEnabled) {
+            if (!window || !shelfEnabled || !cb.onDrop) {
+                revokeDropTarget();
+                return;
+            }
+            if (dragDropRegistered && dropTarget) return;
+            revokeDropTarget();
+            dropTarget = FileShelf::createDropTarget(
+                [this, onDrop = cb.onDrop](std::vector<std::wstring> paths) {
+                    shelfDragHover = false;
+                    sysDragActive = false;
+                    topDragReady = false;
+                    setClickThrough(true);
+                    if (onDrop) onDrop(std::move(paths));
+                },
+                [this, onHover = cb.onDragHover](bool entering) {
+                    shelfDragHover = entering;
+                    if (!entering && !topDragReady) {
+                        setClickThrough(true);
+                    }
+                    if (onHover) onHover(entering);
+                },
+                [this, onReject = cb.onRejectNonFile]() {
+                    sysDragRejected = true;
+                    topDragReady = false;
+                    shelfDragHover = false;
+                    setClickThrough(true);
+                    if (onReject) onReject();
+                });
+            if (dropTarget) {
+                if (SUCCEEDED(RegisterDragDrop(window, dropTarget))) {
+                    dragDropRegistered = true;
+                } else {
+                    dropTarget->Release();
+                    dropTarget = nullptr;
+                }
+            }
+        }
 
         static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto* self = reinterpret_cast<Instance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -488,6 +590,7 @@ struct SecondaryHostManager::Impl {
         }
 
         void destroy() {
+            revokeDropTarget();
             if (uiaHost) {
                 uiaHost->disconnect();
                 uiaHost.reset();
@@ -500,27 +603,204 @@ struct SecondaryHostManager::Impl {
             }
             visible = false;
             dpiDirty = false;
+            clickThrough = true;
             lastBounds = {};
         }
 
         ~Instance() { destroy(); }
     };
 
+    struct IdentifyOverlayInstance {
+        static constexpr UINT_PTR kDismissTimerId = 1;
+        HWND window = nullptr;
+        unsigned number = 1;
+        std::wstring label;
+        unsigned dpi = 96;
+
+        static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+            auto* self = reinterpret_cast<IdentifyOverlayInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            switch (msg) {
+            case WM_TIMER:
+                if (wp == kDismissTimerId) {
+                    KillTimer(hwnd, kDismissTimerId);
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+                break;
+            case WM_PAINT: {
+                PAINTSTRUCT ps{};
+                HDC hdc = BeginPaint(hwnd, &ps);
+                if (hdc && self) {
+                    RECT rc{};
+                    GetClientRect(hwnd, &rc);
+                    const double scale = static_cast<double>(clampDpi(self->dpi)) / 96.0;
+                    const int radius = std::max(12, static_cast<int>(std::lround(18.0 * scale)));
+                    HBRUSH bgBrush = CreateSolidBrush(RGB(18, 22, 30));
+                    HPEN borderPen = CreatePen(PS_SOLID, std::max(1, static_cast<int>(std::lround(1.5 * scale))), RGB(96, 165, 250));
+                    HGDIOBJ oldBrush = SelectObject(hdc, bgBrush);
+                    HGDIOBJ oldPen = SelectObject(hdc, borderPen);
+                    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+                    SelectObject(hdc, oldPen);
+                    SelectObject(hdc, oldBrush);
+                    DeleteObject(borderPen);
+                    DeleteObject(bgBrush);
+
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, RGB(255, 255, 255));
+                    HFONT numFont = CreateFontW(
+                        -std::max(28, static_cast<int>(std::lround(42.0 * scale))), 0, 0, 0, FW_BOLD,
+                        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                    HGDIOBJ oldFont = SelectObject(hdc, numFont);
+                    RECT numRc = rc;
+                    numRc.top += static_cast<int>(std::lround(6.0 * scale));
+                    numRc.bottom = rc.top + static_cast<int>(std::lround(58.0 * scale));
+                    const std::wstring numStr = std::to_wstring(self->number);
+                    DrawTextW(hdc, numStr.c_str(), -1, &numRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(hdc, oldFont);
+                    DeleteObject(numFont);
+
+                    SetTextColor(hdc, RGB(191, 219, 254));
+                    HFONT lblFont = CreateFontW(
+                        -std::max(11, static_cast<int>(std::lround(13.0 * scale))), 0, 0, 0, FW_SEMIBOLD,
+                        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+                    HGDIOBJ oldLblFont = SelectObject(hdc, lblFont);
+                    RECT lblRc = rc;
+                    lblRc.left += static_cast<int>(std::lround(10.0 * scale));
+                    lblRc.right -= static_cast<int>(std::lround(10.0 * scale));
+                    lblRc.top = numRc.bottom;
+                    lblRc.bottom -= static_cast<int>(std::lround(8.0 * scale));
+                    DrawTextW(hdc, self->label.c_str(), -1, &lblRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    SelectObject(hdc, oldLblFont);
+                    DeleteObject(lblFont);
+                }
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            case WM_NCDESTROY:
+                if (self) {
+                    self->window = nullptr;
+                }
+                break;
+            default:
+                break;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+
+        void destroy() {
+            if (window) {
+                KillTimer(window, kDismissTimerId);
+                DestroyWindow(window);
+                window = nullptr;
+            }
+        }
+
+        ~IdentifyOverlayInstance() { destroy(); }
+    };
+
     std::map<std::wstring, std::unique_ptr<Instance>> instances;
+    std::vector<std::unique_ptr<IdentifyOverlayInstance>> identifyOverlays;
     std::vector<MonitorInfo> cachedMonitors;
     fullscreen::MultiMonitorFullscreenCache fullscreenCache;
     std::map<std::wstring, bool> cachedFullscreen;
     std::wstring cachedActiveMonId;
     bool lastPerMonitorFullscreenHide = true;
     render_lifecycle::TopologyCacheState topologyCache;
+    SecondaryDropCallbacks dropCallbacks;
+    bool fileShelfEnabled = true;
 };
 
 SecondaryHostManager::SecondaryHostManager() : impl_(std::make_unique<Impl>()) {}
 SecondaryHostManager::~SecondaryHostManager() { clearAll(); }
 
+void SecondaryHostManager::setDropCallbacks(SecondaryDropCallbacks callbacks) {
+    if (!impl_) return;
+    impl_->dropCallbacks = std::move(callbacks);
+    for (auto& [id, inst] : impl_->instances) {
+        if (inst && inst->window) {
+            inst->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
+        }
+    }
+}
+
+void SecondaryHostManager::setFileShelfEnabled(bool enabled) {
+    if (!impl_) return;
+    if (impl_->fileShelfEnabled == enabled) return;
+    impl_->fileShelfEnabled = enabled;
+    for (auto& [id, inst] : impl_->instances) {
+        if (inst && inst->window) {
+            inst->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
+        }
+    }
+}
+
+bool SecondaryHostManager::hasActiveTopDrag() const {
+    if (!impl_) return false;
+    for (const auto& [id, inst] : impl_->instances) {
+        if (inst && (inst->topDragReady || inst->shelfDragHover)) return true;
+    }
+    return false;
+}
+
+void SecondaryHostManager::dismissIdentifyOverlays() {
+    if (!impl_) return;
+    impl_->identifyOverlays.clear();
+}
+
+void SecondaryHostManager::identifyMonitors(uint32_t durationMs) {
+    if (!impl_) return;
+    dismissIdentifyOverlays();
+    const uint32_t safeDuration = std::clamp<uint32_t>(durationMs, 500u, 8000u);
+    std::vector<MonitorInfo> monitors;
+    try {
+        monitors = enumeratePhysicalMonitors();
+    } catch (...) {
+        return;
+    }
+    const auto plans = planMonitorIdentifyOverlays(monitors);
+    if (plans.empty()) return;
+
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = Impl::IdentifyOverlayInstance::procedure;
+    wc.lpszClassName = L"DotIsle.Core.MonitorIdentifyOverlay";
+    RegisterClassW(&wc);
+
+    for (const auto& plan : plans) {
+        auto overlay = std::make_unique<Impl::IdentifyOverlayInstance>();
+        overlay->number = plan.number;
+        overlay->label = plan.label;
+        overlay->dpi = plan.dpi;
+        const DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        overlay->window = CreateWindowExW(
+            exStyle,
+            wc.lpszClassName,
+            L"点屿 · 屏幕编号",
+            WS_POPUP,
+            static_cast<int>(plan.bounds.left),
+            static_cast<int>(plan.bounds.top),
+            static_cast<int>(plan.bounds.width()),
+            static_cast<int>(plan.bounds.height()),
+            nullptr,
+            nullptr,
+            wc.hInstance,
+            nullptr);
+        if (!overlay->window) continue;
+        SetWindowLongPtrW(overlay->window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(overlay.get()));
+        SetLayeredWindowAttributes(overlay->window, 0, 232, LWA_ALPHA);
+        SetTimer(overlay->window, Impl::IdentifyOverlayInstance::kDismissTimerId, safeDuration, nullptr);
+        ShowWindow(overlay->window, SW_SHOWNOACTIVATE);
+        UpdateWindow(overlay->window);
+        impl_->identifyOverlays.push_back(std::move(overlay));
+    }
+}
+
 void SecondaryHostManager::clearAll() {
     if (!impl_) return;
     impl_->instances.clear();
+    impl_->identifyOverlays.clear();
     impl_->fullscreenCache.clear();
     impl_->cachedFullscreen.clear();
     impl_->cachedActiveMonId.clear();
@@ -528,6 +808,10 @@ void SecondaryHostManager::clearAll() {
 
 void SecondaryHostManager::invalidateTopology() {
     if (!impl_) return;
+    for (auto& [id, inst] : impl_->instances) {
+        if (inst) inst->revokeDropTarget();
+    }
+    impl_->identifyOverlays.clear();
     impl_->topologyCache.invalidate();
     impl_->fullscreenCache.invalidateTopology();
 }
@@ -783,10 +1067,12 @@ void SecondaryHostManager::sync(
                 slot->lastBounds = plan.bounds;
                 slot->uiaHost = std::make_unique<accessibility::IslandUiaHost>(
                     slot->window, [](const accessibility::SemanticNode&) {});
+                slot->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
             } else {
                 if (!slot->renderer.active()) {
                     slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
                 }
+                slot->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
                 if (slot->lastBounds != plan.bounds || slot->lastTopmost != card.topmost) {
                     SetWindowPos(
                         slot->window,
@@ -799,6 +1085,58 @@ void SecondaryHostManager::sync(
                     slot->lastBounds = plan.bounds;
                     slot->lastTopmost = card.topmost;
                 }
+            }
+
+            // 复用 drag_hotzone 为副屏灵动岛宿主评估顶部 OLE 拖放热区，仅在拖拽文件进入该副屏顶部热区时临时开放输入承接 IDropTarget。
+            if (slot->window && slot->dragDropRegistered && impl_->fileShelfEnabled) {
+                const bool lbuttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+                drag_hotzone::ExternalTopDragInput secDragIn{};
+                secDragIn.fileShelfEnabled = impl_->fileShelfEnabled;
+                secDragIn.sysDragRejected = slot->sysDragRejected;
+                secDragIn.lbuttonDown = lbuttonDown;
+                secDragIn.sysDragActive = slot->sysDragActive;
+                secDragIn.cardCenter = card.center;
+                secDragIn.floating = card.floating;
+                secDragIn.hostMonitorDpi = plan.monitor.dpi;
+                if (lbuttonDown && !secDragIn.sysDragRejected) {
+                    POINT cur{};
+                    if (GetCursorPos(&cur)) {
+                        secDragIn.hasCursor = true;
+                        secDragIn.cursor = {cur.x, cur.y};
+                        HMONITOR secMon = reinterpret_cast<HMONITOR>(plan.monitor.nativeHandle);
+                        if (!secMon) secMon = MonitorFromWindow(slot->window, MONITOR_DEFAULTTONEAREST);
+                        HMONITOR curMon = MonitorFromPoint(cur, MONITOR_DEFAULTTONULL);
+                        secDragIn.hostMonitorId = reinterpret_cast<uint64_t>(secMon);
+                        secDragIn.cursorMonitorId = reinterpret_cast<uint64_t>(curMon);
+                        const Rect& monRect = plan.monitor.monitorBounds.valid() ? plan.monitor.monitorBounds : plan.monitor.workArea;
+                        if (monRect.valid()) {
+                            secDragIn.hasHostMonitorRect = true;
+                            secDragIn.hostMonitorRect = {
+                                static_cast<int>(monRect.left), static_cast<int>(monRect.top),
+                                static_cast<int>(monRect.right), static_cast<int>(monRect.bottom)};
+                            secDragIn.hostWorkArea = {
+                                static_cast<int>(plan.monitor.workArea.left), static_cast<int>(plan.monitor.workArea.top),
+                                static_cast<int>(plan.monitor.workArea.right), static_cast<int>(plan.monitor.workArea.bottom)};
+                        }
+                        RECT secWinRc{};
+                        if (GetWindowRect(slot->window, &secWinRc) && secWinRc.right > secWinRc.left && secWinRc.bottom > secWinRc.top) {
+                            secDragIn.hasWindowRect = true;
+                            secDragIn.windowRect = {secWinRc.left, secWinRc.top, secWinRc.right, secWinRc.bottom};
+                        }
+                        const auto zone = drag_hotzone::computeTopHotzone(secDragIn);
+                        if (zone.valid && zone.rect.containsInclusive(secDragIn.cursor)) {
+                            secDragIn.sysDragImageWindowPresent = slot->sysDragActive || (FindWindowW(L"SysDragImage", nullptr) != nullptr);
+                        }
+                    }
+                }
+                const auto secDragOut = drag_hotzone::evaluateExternalTopDrag(secDragIn);
+                slot->sysDragActive = secDragOut.nextSysDragActive;
+                slot->sysDragRejected = secDragOut.nextSysDragRejected;
+                slot->topDragReady = secDragOut.externalTopDrag;
+                slot->setClickThrough(!(slot->topDragReady || slot->shelfDragHover));
+            } else if (slot->window) {
+                slot->topDragReady = false;
+                slot->setClickThrough(!slot->shelfDragHover);
             }
 
             if (slot->renderer.draw(secondaryFrame)) {

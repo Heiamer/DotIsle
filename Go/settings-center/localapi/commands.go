@@ -2,7 +2,7 @@ package localapi
 
 // Public feature commands use the same validation and handlers as the native UI.
 var featureCommands = map[string][]string{
-	"island":        {"toggleVisibility", "expand", "collapse", "islandSelect", "islandCycle", "dismissNotice", "islandPreview", "updatePersistent", "gesturePractice"},
+	"island":        {"toggleVisibility", "expand", "collapse", "islandSelect", "islandCycle", "dismissNotice", "islandPreview", "updatePersistent", "gesturePractice", "identifyMonitors"},
 	"media":         {"media", "favorite", "neteaseEnableSilent", "playbackProgressPreview", "musicLayoutPreview"},
 	"timers":        {"timerCreate", "timerAction", "timerWorkflowEdit", "workflowTemplateSave", "workflowTemplateDelete", "focusResume", "focusResumeDismiss"},
 	"todos":         {"todos", "todoSave", "todoRestore", "todoComplete", "todoDelete", "todoSnooze", "quickReminderPreview", "quickReminderCommit"},

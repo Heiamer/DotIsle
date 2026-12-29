@@ -541,10 +541,16 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		id := stateString(it, "", "id")
 		kind := strings.ToLower(stateString(it, "text", "kind"))
 		preview := stateString(it, "", "preview")
+		fullText := stateString(it, "", "text")
 		if preview == "" {
-			preview = stateString(it, "", "text")
+			preview = fullText
+		}
+		if fullText == "" {
+			fullText = preview
 		}
 		sourceApp := stateString(it, "", "sourceApp")
+		imagePath := stateString(it, "", "imagePath")
+		imageHash := stateString(it, "", "imageHash")
 		pinned := it["pinned"] == true
 		byteLen, _ := stateFloat(it, "byteLength")
 		copiedAt, _ := stateFloat(it, "copiedAt")
@@ -552,10 +558,14 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		imgH, _ := stateFloat(it, "imageHeight")
 
 		iconName, kindTag, tone := "clipboard", "文本", t.orange
+		var thumbBmp *ui.Bitmap
 		if kind == "image" {
 			iconName, kindTag, tone = "layers", "图片", t.blue
 			if preview == "" && imgW > 0 && imgH > 0 {
 				preview = fmt.Sprintf("剪贴板图片 %.0f × %.0f", imgW, imgH)
+			}
+			if imagePath != "" {
+				thumbBmp = a.clipboardThumbnailBitmap(imagePath, imageHash)
 			}
 		} else if kind == "files" || kind == "file" {
 			iconName, kindTag, tone = "folder", "文件", t.green
@@ -577,21 +587,74 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		}
 		metaLine := strings.Join(metaParts, " · ")
 
+		expandable := kind == "text" && isLongClipboardText(fullText)
+		expanded := expandable && a.isClipboardItemExpanded(id)
+
+		leftOffset := float32(64)
+		if kind == "image" && thumbBmp != nil {
+			leftOffset = 84
+		}
+		rightReserve := float32(208)
+		if expandable {
+			rightReserve = 282
+		}
+		textW := max(float32(120), w-leftOffset-rightReserve)
+
+		var expandedLines []string
 		rowH := float32(72)
 		if i == 0 && a.clipKindFilter60 == 0 && kw == "" {
 			rowH = 84
 		}
+		if kind == "image" && thumbBmp != nil && rowH < 78 {
+			rowH = 78
+		}
+		if expanded {
+			expandedLines = wrapClipboardFullLines(fullText, textW, 10)
+			calcH := float32(48) + float32(len(expandedLines))*19
+			if calcH > rowH {
+				rowH = calcH
+			}
+		}
+
 		card60(t, x, cursor, w, rowH, themes.RadiusCard60)
 		if pinned {
 			ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(cursor+14), s.Width(3), s.Height(rowH-28), s.Radius(1.5), s.Background(Col(t.blue))).IgnoreInput(true)
 		}
-		iconTile60(t, iconName, x+16, cursor+(rowH-36)/2, 36, tone)
-		textW := max(float32(120), w-268)
-		label60(previewOneLine, x+64, cursor+14, boolFloat32(rowH > 76, 14, 13.5), t.text, 600, textW).Style(s.Overflow(s.Clip)).Tooltip(preview)
-		label60(metaLine, x+64, cursor+rowH-28, 11.5, t.secondary, 400, textW).Style(s.Overflow(s.Clip))
+		if kind == "image" && thumbBmp != nil {
+			thumbY := cursor + (rowH-44)/2
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(x+14), s.Top(thumbY), s.Width(58), s.Height(44),
+				s.Radius(8), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.text, 0.10)),
+				s.Overflow(s.Clip),
+			).IgnoreInput(true).Children(func() {
+				ui.Image(thumbBmp).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(58), s.Height(44)).IgnoreInput(true)
+			})
+		} else {
+			iconTile60(t, iconName, x+16, cursor+(rowH-36)/2, 36, tone)
+		}
 
 		itemID := id
+		if expanded {
+			lineY := cursor + 12
+			for _, ln := range expandedLines {
+				label60(ln, x+leftOffset, lineY, 12.5, t.text, 500, textW).Style(s.Overflow(s.Clip))
+				lineY += 19
+			}
+		} else {
+			label60(previewOneLine, x+leftOffset, cursor+14, boolFloat32(rowH > 76, 14, 13.5), t.text, 600, textW).Style(s.Overflow(s.Clip)).Tooltip(fullText)
+		}
+		label60(metaLine, x+leftOffset, cursor+rowH-26, 11.5, t.secondary, 400, textW).Style(s.Overflow(s.Clip))
+
 		btnY := cursor + (rowH-30)/2
+		if expanded {
+			btnY = cursor + 12
+		}
+		if expandable {
+			Button60(t, "clip-expand-"+itemID, x+w-270, btnY, 68, 30, boolText(expanded, "收起", "展开全文"), "", ButtonKindSecondary, true, func() {
+				a.toggleClipboardItemExpanded(itemID)
+				a.requestRebuild()
+			})
+		}
 		Button60(t, "clip-copy-"+itemID, x+w-196, btnY, 64, 30, "复制", "", ButtonKindPrimary, canAct, func() {
 			a.command("clipboardCopy", map[string]any{"id": itemID})
 			a.pushToast("已回写到系统剪贴板")

@@ -77,6 +77,16 @@ struct SecondaryRoutingDecision {
     bool operator==(const SecondaryRoutingDecision&) const = default;
 };
 
+struct MonitorIdentifyPlan {
+    unsigned number = 1;
+    std::wstring monitorId;
+    std::wstring label;
+    Rect bounds{};
+    unsigned dpi = 96;
+
+    bool operator==(const MonitorIdentifyPlan&) const = default;
+};
+
 std::wstring routingModeToString(RoutingMode mode);
 RoutingMode routingModeFromString(const std::wstring& value, bool* valid = nullptr);
 
@@ -85,6 +95,7 @@ Config sanitizeConfig(const Config& raw);
 bool displayListContains(const std::vector<std::wstring>& list, const std::wstring& id, const std::wstring& device);
 
 Rect computeMonitorPlacement(const Rect& workArea, unsigned dpi, const PlacementParams& params);
+std::vector<MonitorIdentifyPlan> planMonitorIdentifyOverlays(const std::vector<MonitorInfo>& monitors);
 
 std::vector<SecondaryIslandPlan> planSecondaryIslands(
     const std::vector<MonitorInfo>& monitors,
@@ -103,6 +114,7 @@ SecondaryRoutingDecision evaluateSecondaryRouting(
 
 #ifdef _WIN32
 #include <windows.h>
+#include <functional>
 #include <memory>
 
 namespace island {
@@ -117,6 +129,12 @@ std::vector<MonitorInfo> enumeratePhysicalMonitors();
 bool isFullscreenOnMonitor(HMONITOR monitor, HWND primaryWindow, HWND secondaryWindow = nullptr);
 std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors);
 
+struct SecondaryDropCallbacks {
+    std::function<void(std::vector<std::wstring>)> onDrop;
+    std::function<void(bool)> onDragHover;
+    std::function<void()> onRejectNonFile;
+};
+
 class SecondaryHostManager {
 public:
     static constexpr UINT kDpiChangedMessage = WM_APP + 62;
@@ -125,6 +143,12 @@ public:
 
     SecondaryHostManager(const SecondaryHostManager&) = delete;
     SecondaryHostManager& operator=(const SecondaryHostManager&) = delete;
+
+    void setDropCallbacks(SecondaryDropCallbacks callbacks);
+    void setFileShelfEnabled(bool enabled);
+    bool hasActiveTopDrag() const;
+    void identifyMonitors(uint32_t durationMs = 2000);
+    void dismissIdentifyOverlays();
 
     void clearAll();
     void invalidateTopology();
