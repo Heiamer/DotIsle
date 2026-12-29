@@ -129,10 +129,10 @@ type App struct {
 	focusTaskID60         string
 	overviewTodoDraft     string
 	todoDraft60           string
-	shelfTab60            int             // 暂存架与剪贴板工作台分段: 0=文件暂存架, 1=剪贴板历史, 2=通知收件箱
-	shelfConfigOpen60     bool            // 是否展开底部/顶部参数配置抽屉
-	shelfPathDraft60      string          // 快速添加本地文件路径输入框
-	clipSearch60          string          // 剪贴板关键词搜索
+	shelfTab60            int    // 暂存架与剪贴板工作台分段: 0=文件暂存架, 1=剪贴板历史, 2=通知收件箱
+	shelfConfigOpen60     bool   // 是否展开底部/顶部参数配置抽屉
+	shelfPathDraft60      string // 快速添加本地文件路径输入框
+	clipSearch60          string // 剪贴板关键词搜索
 	clipSearchSig60       *ui.Signal[string]
 	clipKindFilter60      int             // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
 	clipExpanded60        map[string]bool // 剪贴板长文本展开态（按条目 ID 记录）
