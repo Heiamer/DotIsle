@@ -4,10 +4,12 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -57,6 +59,38 @@ inline const ModuleDescriptor* findModule(std::string_view id) noexcept {
 
 inline bool isKnownModuleId(std::string_view id) noexcept {
     return findModule(id) != nullptr;
+}
+
+// 校验并返回来自控制中心的 callerSettingsPid；非有限、非正整数、越界或与当前主进程相同均返回 0。
+inline uint32_t parseCallerSettingsPid(double rawPid, uint32_t currentPid) noexcept {
+    if (!std::isfinite(rawPid) || rawPid <= 0.0) return 0;
+    if (rawPid > static_cast<double>((std::numeric_limits<uint32_t>::max)())) return 0;
+    const double floored = std::floor(rawPid);
+    if (floored != rawPid) return 0;
+    const auto pid = static_cast<uint32_t>(floored);
+    if (pid == 0 || pid == currentPid) return 0;
+    return pid;
+}
+
+// 构造模块安装助手命令行，必要时附加 --wait-settings-pid 以便同时等待控制中心释放已加载 DLL。
+inline std::wstring buildModuleApplyHelperArgs(std::wstring_view exePath,
+                                               uint32_t waitPid,
+                                               uint32_t waitSettingsPid,
+                                               std::wstring_view dataDir) {
+    std::wstring helper;
+    helper.reserve(exePath.size() + dataDir.size() + 96);
+    helper += L"\"";
+    helper += exePath;
+    helper += L"\" --apply-module-update --wait-pid ";
+    helper += std::to_wstring(waitPid);
+    if (waitSettingsPid != 0 && waitSettingsPid != waitPid) {
+        helper += L" --wait-settings-pid ";
+        helper += std::to_wstring(waitSettingsPid);
+    }
+    helper += L" --data-dir \"";
+    helper += dataDir;
+    helper += L"\"";
+    return helper;
 }
 
 inline bool isSafeModulePath(const std::filesystem::path& p) {

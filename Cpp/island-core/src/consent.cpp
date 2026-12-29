@@ -602,14 +602,18 @@ struct ConsentDialog {
 } // namespace
 
 bool consent(const Path& data) {
+    const LANGID uiLang = GetUserDefaultUILanguage();
+    const std::string systemLang = (PRIMARYLANGID(uiLang) == LANG_ENGLISH) ? "en-US" : "zh-CN";
+    const auto earlyCopy = consent_i18n::copyForLocale(consent_i18n::resolveConsentLocale("", systemLang));
+
     auto name = data.wstring();
     std::ranges::replace(name, L'/', L'\\');
     CharLowerBuffW(name.data(), static_cast<DWORD>(name.size()));
     auto identity = L"Local.DotIsle.Consent." + digest(winrt::to_string(name));
     Handle mutex(CreateMutexW(nullptr, FALSE, identity.c_str()));
-    require(mutex.value != nullptr, L"无法锁定本机协议记录");
+    require(mutex.value != nullptr, earlyCopy.errLockFailedW);
     auto result = WaitForSingleObject(mutex.value, INFINITE);
-    require(result == WAIT_OBJECT_0 || result == WAIT_ABANDONED, L"无法锁定本机协议记录");
+    require(result == WAIT_OBJECT_0 || result == WAIT_ABANDONED, earlyCopy.errLockFailedW);
     struct Unlock { HANDLE handle; ~Unlock() { ReleaseMutex(handle); } } guard{mutex.value};
 
     auto file = data / L"consent.json";
@@ -637,20 +641,18 @@ bool consent(const Path& data) {
             }
         }
     } catch (...) {}
-    const LANGID uiLang = GetUserDefaultUILanguage();
-    const std::string systemLang = (PRIMARYLANGID(uiLang) == LANG_ENGLISH) ? "en-US" : "zh-CN";
     const auto copy = consent_i18n::copyForLocale(consent_i18n::resolveConsentLocale(configuredLang, systemLang));
 
     HMODULE module{};
     require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCWSTR>(&isSystemLightTheme), &module) != FALSE, L"无法定位协议");
+                               reinterpret_cast<LPCWSTR>(&isSystemLightTheme), &module) != FALSE, copy.errLocateTermsW);
     auto resource = FindResourceW(module, MAKEINTRESOURCEW(copy.disclaimerResourceId), RT_RCDATA);
     if (!resource) {
         resource = FindResourceW(module, MAKEINTRESOURCEW(102), RT_RCDATA);
     }
-    require(resource != nullptr, L"缺少使用声明");
+    require(resource != nullptr, copy.errMissingTermsW);
     auto bytes = static_cast<const char*>(LockResource(LoadResource(module, resource)));
-    require(bytes != nullptr, L"缺少使用声明");
+    require(bytes != nullptr, copy.errMissingTermsW);
     std::string raw(bytes, SizeofResource(module, resource));
     std::erase(raw, '\r');
 
@@ -665,7 +667,7 @@ bool consent(const Path& data) {
     dlg.acceptButton = utf8::utf8ToWide(copy.acceptButton);
     dlg.content = std::wstring(winrt::to_hstring(raw));
     int decision = dlg.show(module);
-    require(decision != -1, L"无法打开使用声明");
+    require(decision != -1, copy.errOpenTermsW);
     if (decision != IDOK) return false;
 
     auto receipt = Object::Parse(LR"({"accepted":true,"appVersion":"6.0.0","revision":"2026-11-17.1"})");

@@ -26,6 +26,18 @@ type Response struct {
 	RawJSON []byte
 }
 
+const (
+	// ServerKeepAliveIdle mirrors C++ pipe_framing::kKeepAliveIdleMs (5000ms).
+	ServerKeepAliveIdle = 5000 * time.Millisecond
+	// DefaultIdleTTL proactively recycles idle client connections strictly
+	// before the native server closes them, keeping a >= 1500ms safety margin.
+	DefaultIdleTTL = 3500 * time.Millisecond
+	// gracefulCloseTimeout bounds the best-effort close handshake frame.
+	gracefulCloseTimeout = 150 * time.Millisecond
+)
+
+var gracefulCloseFrame = []byte(`{"version":1,"command":"close","value":null}` + "\n")
+
 // PersistentClientConfig tunes connection reuse, reconnect backoff, and timeouts.
 type PersistentClientConfig struct {
 	// Dial opens a new connection to the target pipe (may block up to its own deadline).
@@ -40,6 +52,13 @@ type PersistentClientConfig struct {
 	RetryDelay time.Duration
 	// MaxBackoff caps exponential dial backoff. Defaults to 500ms when <= 0.
 	MaxBackoff time.Duration
+	// IdleTTL is the maximum idle duration a cached connection may be reused
+	// before the client proactively performs a graceful close and redials.
+	// Defaults to DefaultIdleTTL (3500ms) and is always strictly clamped below
+	// ServerKeepAliveIdle (5000ms).
+	IdleTTL time.Duration
+	// Now provides the clock for idle TTL checks (defaults to time.Now).
+	Now func() time.Time
 	// ReaderBufferSize sets the bufio.Reader buffer size (default 64 KiB).
 	ReaderBufferSize int
 }
@@ -62,6 +81,7 @@ type PersistentClient struct {
 	conn            PipeConn
 	reader          *bufio.Reader
 	connKey         string
+	lastActiveAt    time.Time
 	consecutiveFail int
 
 	// inflightMu coordinates singleflight coalescing for concurrent "state" calls.
@@ -78,6 +98,8 @@ type ClientStats struct {
 	DialCount         int64
 	ReuseCount        int64
 	ReconnectCount    int64
+	IdleRotations     int64
+	GracefulCloses    int64
 	CoalescedRequests int64
 }
 
@@ -88,6 +110,12 @@ func NewPersistentClient(cfg PersistentClientConfig) *PersistentClient {
 	}
 	if cfg.MaxBackoff <= 0 {
 		cfg.MaxBackoff = 500 * time.Millisecond
+	}
+	if cfg.IdleTTL <= 0 || cfg.IdleTTL >= ServerKeepAliveIdle {
+		cfg.IdleTTL = DefaultIdleTTL
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	if cfg.ReaderBufferSize <= 0 {
 		cfg.ReaderBufferSize = 1 << 16
@@ -102,11 +130,11 @@ func (c *PersistentClient) Stats() ClientStats {
 	return c.stats
 }
 
-// Close closes any currently cached persistent connection.
+// Close gracefully closes any currently cached persistent connection.
 func (c *PersistentClient) Close() {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
-	c.closeConnLocked()
+	c.gracefulCloseConnLocked()
 }
 
 func (c *PersistentClient) closeConnLocked() {
@@ -115,8 +143,26 @@ func (c *PersistentClient) closeConnLocked() {
 		c.conn = nil
 		c.reader = nil
 		c.connKey = ""
+		c.lastActiveAt = time.Time{}
 		c.requestsOnConn = 0
 	}
+}
+
+// gracefulCloseConnLocked sends a lightweight close control frame so the native
+// single-instance Named Pipe server exits its keep-alive loop immediately
+// instead of waiting for kKeepAliveIdleMs, then closes the handle.
+func (c *PersistentClient) gracefulCloseConnLocked() {
+	if c.conn == nil {
+		return
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(gracefulCloseTimeout))
+	if n, err := c.conn.Write(gracefulCloseFrame); err == nil && n == len(gracefulCloseFrame) && c.reader != nil {
+		_, _ = c.reader.ReadBytes('\n')
+	}
+	c.statsMu.Lock()
+	c.stats.GracefulCloses++
+	c.statsMu.Unlock()
+	c.closeConnLocked()
 }
 
 func (c *PersistentClient) timeout() time.Duration {
@@ -259,7 +305,13 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 
 	targetKey := c.currentPipeKey()
 	if c.conn != nil && c.connKey != targetKey {
-		c.closeConnLocked()
+		c.gracefulCloseConnLocked()
+	}
+	if c.conn != nil && !c.lastActiveAt.IsZero() && c.cfg.Now().Sub(c.lastActiveAt) >= c.cfg.IdleTTL {
+		c.gracefulCloseConnLocked()
+		c.statsMu.Lock()
+		c.stats.IdleRotations++
+		c.statsMu.Unlock()
 	}
 
 	reused := false
@@ -335,12 +387,13 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 		return Response{}, delivered, reused, err
 	}
 	c.consecutiveFail = 0
+	c.lastActiveAt = c.cfg.Now()
 	// The native settings server accepts one client at a time. Yield after a
-	// bounded burst so 90 ms polling cannot indefinitely starve other clients.
+	// bounded burst so polling cannot indefinitely starve other clients.
 	const maxRequestsPerConnection = 12
 	c.requestsOnConn++
 	if c.requestsOnConn >= maxRequestsPerConnection {
-		c.closeConnLocked()
+		c.gracefulCloseConnLocked()
 	}
 	return Response{Map: out, RawJSON: rawCopy}, delivered, false, nil
 }

@@ -235,8 +235,8 @@ func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
 	Label("音乐布局 · 光屿画廊（固定）", x, y-4, 12, p.Scheme.OnSurfaceVariant, false, w-8)
 	y += 26
 	y = a.islandHeading(p, "胶囊尺寸", x, y, w)
-	y = a.islandRange(p, x, y, w, "基础宽度", "CompactWidth", 260, 140, 480, "px")
-	y = a.islandRange(p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 140, 480, "px")
+	y = a.islandRange(p, x, y, w, "基础宽度", "CompactWidth", 260, 180, 420, "px")
+	y = a.islandRange(p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 260, 600, "px")
 	y = a.islandRange(p, x, y, w, "歌词字号", "FontSize", 14, 11, 20, "px")
 	Button(p, "推荐字号", x, y, 180, 34, "应用 V3 推荐字号 · 14", "", true, true, func() {
 		a.pushNative("FontSize", 14.0)
@@ -301,7 +301,7 @@ func (a *App) islandTabMaterial(p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(p, "固定颜色", x, y, w)
 	y = a.islandColorRow(p, x, y, w, "展开卡片文字", "ExpandedTextColor", "#FFFFFF")
 	y = a.islandColorRow(p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#A9E6CD")
-	y = a.islandColorRow(p, x, y, w, "歌词进度高亮", "LyricProgressColor", "#FFFFFF")
+	y = a.islandColorRow(p, x, y, w, "歌词进度高亮", "LyricProgressColor", "#DDF6FF")
 	y = a.islandHeading(p, "卡片与弹窗材质", x, y, w)
 	materialSettings := migrateIslandMaterialSettings60(a.settings())
 	for _, row := range []struct{ title, key, def string }{

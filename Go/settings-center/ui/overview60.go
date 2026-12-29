@@ -611,8 +611,8 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		// 第二行：GPU / 实时网络或内存用量，保持纯正硬件监控信息
 		raw, _ := a.State["systemMetrics"].(map[string]any)
 		gpu, hasGPU := stateFloat(raw, "gpuPercent")
-		rx, hasRx := stateFloat(raw, "netRxKbps")
-		tx, hasTx := stateFloat(raw, "netTxKbps")
+		rx, hasRx := stateFloat(raw, "rxKiB")
+		tx, hasTx := stateFloat(raw, "txKiB")
 		m := a.widgetSystemMetrics()
 		icon60("speed", x+16, iconTop, 16, t.green)
 		leftLabel := "GPU  —"

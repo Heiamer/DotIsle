@@ -1,7 +1,13 @@
+#include "ai_hook_install.h"
+#include "consent_i18n.h"
+#include "media_session_core.h"
 #include "module_management.h"
+#include "pipe_framing.h"
 #include "settings_merge.h"
+#include "tracking_hourly_core.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -595,6 +601,156 @@ void testWindowsModelIpcParityAndDockSync() {
 
 #endif // _WIN32
 
+void testPipeKeepAliveAndGracefulClosePolicy() {
+    namespace pf = island::pipe_framing;
+    CHECK(pf::kKeepAliveIdleMs >= 5000u);
+    CHECK(pf::kFrameBodyTimeoutMs == 2000u);
+    CHECK(pf::kFirstRequestTimeoutMs == 4000u);
+
+    // Waiting for first byte of next frame on reused connection uses kKeepAliveIdleMs (not cut off by 2000ms).
+    const auto idleWait = pf::computeFrameReadPolicy(false, false, 10000, 10500);
+    CHECK(!idleWait.expired);
+    CHECK(idleWait.timeoutMs == pf::kKeepAliveIdleMs);
+
+    // Once partial bytes arrive on reused connection, enforce strict frame body deadline (2000ms).
+    const auto partialOk = pf::computeFrameReadPolicy(false, true, 10000, 11500);
+    CHECK(!partialOk.expired);
+    CHECK(partialOk.timeoutMs == 1500u);
+
+    const auto partialExpired = pf::computeFrameReadPolicy(false, true, 11500, 11500);
+    CHECK(partialExpired.expired);
+    CHECK(partialExpired.timeoutMs == 0u);
+
+    // First request on new connection respects 4000ms deadline.
+    const auto firstReq = pf::computeFrameReadPolicy(true, false, 1000, 5000);
+    CHECK(!firstReq.expired);
+    CHECK(firstReq.timeoutMs == 4000u);
+
+    // Graceful close control frame recognition.
+    CHECK(pf::isGracefulCloseCommand("close"));
+    CHECK(pf::isGracefulCloseCommand(L"close"));
+    CHECK(!pf::isGracefulCloseCommand("exit"));
+    CHECK(!pf::isGracefulCloseCommand("state"));
+    ++g_passed;
+}
+
+void testModuleApplyPidAndAiHookWhitelistAndNoOpWrite() {
+    // 1. callerSettingsPid validation
+    CHECK(mm::parseCallerSettingsPid(0.0, 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(-5.0, 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(1000.0, 1000) == 0u); // cannot equal host PID
+    CHECK(mm::parseCallerSettingsPid(1234.5, 1000) == 0u); // non-integer rejected
+    CHECK(mm::parseCallerSettingsPid(std::numeric_limits<double>::quiet_NaN(), 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(std::numeric_limits<double>::infinity(), 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(5e12, 1000) == 0u); // exceeds uint32_t
+    CHECK(mm::parseCallerSettingsPid(4242.0, 1000) == 4242u);
+
+    // 2. Module apply helper command line construction
+    const auto withSettingsPid = mm::buildModuleApplyHelperArgs(L"C:\\DotIsle\\LyricIsland.exe", 1000, 4242, L"C:\\Data");
+    CHECK(withSettingsPid.find(L"--wait-pid 1000") != std::wstring::npos);
+    CHECK(withSettingsPid.find(L"--wait-settings-pid 4242") != std::wstring::npos);
+    CHECK(withSettingsPid.find(L"--data-dir \"C:\\Data\"") != std::wstring::npos);
+
+    const auto withoutSettingsPid = mm::buildModuleApplyHelperArgs(L"C:\\DotIsle\\LyricIsland.exe", 1000, 0, L"C:\\Data");
+    CHECK(withoutSettingsPid.find(L"--wait-pid 1000") != std::wstring::npos);
+    CHECK(withoutSettingsPid.find(L"--wait-settings-pid") == std::wstring::npos);
+
+    // 3. AI hook tool whitelist
+    namespace ah = island::ai_hook_install;
+    CHECK(ah::isSupportedHookTool("claude"));
+    CHECK(ah::isSupportedHookTool("cursor"));
+    CHECK(ah::isSupportedHookTool("gemini"));
+    CHECK(ah::isSupportedHookTool("antigravity"));
+    CHECK(ah::isSupportedHookTool("all"));
+    CHECK(ah::isSupportedHookTool(L"claude"));
+    CHECK(!ah::isSupportedHookTool(""));
+    CHECK(!ah::isSupportedHookTool("unknown_ide"));
+    CHECK(!ah::isSupportedHookTool(L"vscode"));
+
+    // 4. AI hook installer no-op write guard (does not rewrite file when already configured)
+    const auto root = makeTempDir("aihook_noop");
+    const auto cfgPath = root / "settings.json";
+    const std::vector<std::string> events = {"PreToolUse", "Stop"};
+    const std::string hookCmd = "curl -sS --connect-timeout 5 -m 310 -X POST http://127.0.0.1:19876/hook";
+
+    const auto first = ah::installAgentHookConfig(cfgPath, events, hookCmd);
+    CHECK(first.ok && first.modified);
+    const auto firstBytes = readBytes(cfgPath);
+    // Rewind mtime by 10 seconds so any spurious rewrite is deterministically detected.
+    const auto oldTime = std::filesystem::last_write_time(cfgPath) - std::chrono::seconds(10);
+    std::filesystem::last_write_time(cfgPath, oldTime);
+
+    const auto second = ah::installAgentHookConfig(cfgPath, events, hookCmd);
+    CHECK(second.ok && !second.modified);
+    CHECK(readBytes(cfgPath) == firstBytes);
+    CHECK(std::filesystem::last_write_time(cfgPath) == oldTime);
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    ++g_passed;
+}
+
+void testHourlyTrackingBucketsAndSeekStatus() {
+    namespace th = island::tracking_hourly;
+
+    // 1. Same-hour accumulation (14:30 -> 60s)
+    th::HourlyBuckets today{};
+    th::addIntervalToHourlyBuckets(14.5 * th::kMsPerHour, 60000.0, today, nullptr);
+    CHECK(std::abs(today[14] - 60000.0) < 1e-6);
+    CHECK(today[13] == 0.0 && today[15] == 0.0);
+
+    // 2. Cross-hour split (ends at 15:00:20 with 50s -> 30s in hour 14, 20s in hour 15)
+    th::addIntervalToHourlyBuckets(15.0 * th::kMsPerHour + 20000.0, 50000.0, today, nullptr);
+    CHECK(std::abs(today[14] - 90000.0) < 1e-6);
+    CHECK(std::abs(today[15] - 20000.0) < 1e-6);
+
+    // 3. Cross-midnight split (ends at 00:00:10 with 40s -> 30s in prev[23], 10s in today[0])
+    th::HourlyBuckets prev{};
+    th::HourlyBuckets nextDay{};
+    th::addIntervalToHourlyBuckets(10000.0, 40000.0, nextDay, &prev);
+    CHECK(std::abs(prev[23] - 30000.0) < 1e-6);
+    CHECK(std::abs(nextDay[0] - 10000.0) < 1e-6);
+
+    // 4. Bucket validation rejects negative / NaN / Inf / > day
+    CHECK(th::isValidHourlyBucketValue(0.0));
+    CHECK(th::isValidHourlyBucketValue(3600000.0));
+    CHECK(!th::isValidHourlyBucketValue(-1.0));
+    CHECK(!th::isValidHourlyBucketValue(std::numeric_limits<double>::quiet_NaN()));
+    CHECK(!th::isValidHourlyBucketValue(std::numeric_limits<double>::infinity()));
+    CHECK(!th::isValidHourlyBucketValue(th::kMsPerDay + 1.0));
+
+    // 5. Seek status contract
+    namespace ms = island::media_session;
+    CHECK(ms::resolveSeekStatus(false, false, L"cloudmusic.exe").empty());
+    CHECK(ms::resolveSeekStatus(true, true, L"cloudmusic.exe").empty());
+    CHECK(ms::resolveSeekStatus(true, false, L"CloudMusic.exe") == L"播放器尚未提供静默进度通道");
+    CHECK(!ms::resolveSeekStatus(true, false, L"Spotify.exe").empty());
+    ++g_passed;
+}
+
+void testConsentLocaleTrimmingAndLocalizedErrors() {
+    namespace ci = island::consent_i18n;
+    CHECK(ci::normalizeConsentLocale(" en-US ") == "en-US");
+    CHECK(ci::normalizeConsentLocale("\tEN_gb\r\n") == "en-US");
+    CHECK(ci::normalizeConsentLocale("   ") == "zh-CN");
+    CHECK(ci::resolveConsentLocale("   ", " en-US ") == "en-US");
+    CHECK(ci::resolveConsentLocale(" en-US ", "zh-CN") == "en-US");
+    CHECK(ci::resolveConsentLocale("", "   ") == "zh-CN");
+
+    const auto enCopy = ci::copyForLocale(" en-US ");
+    CHECK(enCopy.locale == "en-US");
+    CHECK(enCopy.errLockFailed.find("consent") != std::string_view::npos);
+    CHECK(enCopy.errLocateTerms.find("terms") != std::string_view::npos);
+    CHECK(enCopy.errMissingTerms.find("missing") != std::string_view::npos);
+    CHECK(enCopy.errOpenTerms.find("dialog") != std::string_view::npos);
+    CHECK(enCopy.errLockFailedW != nullptr && enCopy.errOpenTermsW != nullptr);
+
+    const auto zhCopy = ci::copyForLocale("zh-CN");
+    CHECK(zhCopy.locale == "zh-CN");
+    CHECK(!zhCopy.errLockFailed.empty() && !zhCopy.errOpenTerms.empty());
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -604,6 +760,10 @@ int main() {
     testModuleManagementPeAndLifecycle();
     testSettingsMergePartialAndAliases();
     testCanonicalBoundsAndStateCImmutability();
+    testPipeKeepAliveAndGracefulClosePolicy();
+    testModuleApplyPidAndAiHookWhitelistAndNoOpWrite();
+    testHourlyTrackingBucketsAndSeekStatus();
+    testConsentLocaleTrimmingAndLocalizedErrors();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
     winrt::uninit_apartment();

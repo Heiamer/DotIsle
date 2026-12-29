@@ -18,12 +18,34 @@ struct ConsentCopy {
     std::string_view declineButton;
     std::string_view acceptButton;
     int disclaimerResourceId;
+    std::string_view errLockFailed;
+    std::string_view errLocateTerms;
+    std::string_view errMissingTerms;
+    std::string_view errOpenTerms;
+    const wchar_t* errLockFailedW;
+    const wchar_t* errLocateTermsW;
+    const wchar_t* errMissingTermsW;
+    const wchar_t* errOpenTermsW;
 };
 
+inline std::string_view trimAsciiSpace(std::string_view sv) noexcept {
+    auto isWs = [](unsigned char ch) noexcept {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
+    };
+    while (!sv.empty() && isWs(static_cast<unsigned char>(sv.front()))) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && isWs(static_cast<unsigned char>(sv.back()))) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
 inline std::string normalizeConsentLocale(std::string_view lang) {
+    const std::string_view trimmed = trimAsciiSpace(lang);
     std::string lower;
-    lower.reserve(lang.size());
-    for (char ch : lang) {
+    lower.reserve(trimmed.size());
+    for (char ch : trimmed) {
         const auto code = static_cast<uint32_t>(static_cast<unsigned char>(ch));
         if (code >= static_cast<uint32_t>('A') && code <= static_cast<uint32_t>('Z')) {
             lower.push_back(static_cast<char>(code + (static_cast<uint32_t>('a') - static_cast<uint32_t>('A'))));
@@ -39,13 +61,15 @@ inline std::string normalizeConsentLocale(std::string_view lang) {
     return "zh-CN";
 }
 
-/// 优先采用 settings.json 中的 Language 设置；若为空则回退到系统 UI 语言；最终默认 zh-CN。
+/// 优先采用 settings.json 中的 Language 设置；若为空或纯空白则回退到系统 UI 语言；最终默认 zh-CN。
 inline std::string resolveConsentLocale(std::string_view configuredLang, std::string_view systemLang) {
-    if (!configuredLang.empty()) {
-        return normalizeConsentLocale(configuredLang);
+    const std::string_view trimmedConfigured = trimAsciiSpace(configuredLang);
+    if (!trimmedConfigured.empty()) {
+        return normalizeConsentLocale(trimmedConfigured);
     }
-    if (!systemLang.empty()) {
-        return normalizeConsentLocale(systemLang);
+    const std::string_view trimmedSystem = trimAsciiSpace(systemLang);
+    if (!trimmedSystem.empty()) {
+        return normalizeConsentLocale(trimmedSystem);
     }
     return "zh-CN";
 }
@@ -62,6 +86,14 @@ inline ConsentCopy copyForLocale(std::string_view locale) {
             "Decline & Exit",
             "Agree & Continue",
             105,
+            "Failed to lock the local consent record",
+            "Failed to locate the terms of use resource module",
+            "Terms of use resource is missing",
+            "Failed to open the terms of use dialog",
+            L"Failed to lock the local consent record",
+            L"Failed to locate the terms of use resource module",
+            L"Terms of use resource is missing",
+            L"Failed to open the terms of use dialog",
         };
     }
     return ConsentCopy{
@@ -74,6 +106,14 @@ inline ConsentCopy copyForLocale(std::string_view locale) {
         "不同意并退出",
         "同意并继续",
         102,
+        "无法锁定本机协议记录",
+        "无法定位协议",
+        "缺少使用声明",
+        "无法打开使用声明",
+        L"无法锁定本机协议记录",
+        L"无法定位协议",
+        L"缺少使用声明",
+        L"无法打开使用声明",
     };
 }
 

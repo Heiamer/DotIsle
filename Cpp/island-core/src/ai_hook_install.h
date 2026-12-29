@@ -17,6 +17,16 @@
 
 namespace island::ai_hook_install {
 
+inline bool isSupportedHookTool(std::string_view tool) noexcept {
+    return tool == "claude" || tool == "cursor" || tool == "gemini" ||
+           tool == "antigravity" || tool == "all";
+}
+
+inline bool isSupportedHookTool(std::wstring_view tool) noexcept {
+    return tool == L"claude" || tool == L"cursor" || tool == L"gemini" ||
+           tool == L"antigravity" || tool == L"all";
+}
+
 inline constexpr std::string_view kHookEndpointNeedle = "127.0.0.1:19876/hook";
 inline constexpr std::string_view kHookCommand =
     "curl -sS --connect-timeout 5 -m 310 -X POST -H \"Content-Type: application/json\" "
@@ -166,6 +176,12 @@ inline HookInstallResult installAgentHookConfig(
             evArr.emplace_back(std::move(entry));
             changed = true;
         }
+    }
+
+    if (!changed) {
+        result.ok = true;
+        result.modified = false;
+        return result;
     }
 
     const std::string serialized = island::backup::serializePrettyJson(root) + "\n";
