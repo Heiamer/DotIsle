@@ -1602,13 +1602,13 @@ def run_http_hook_security_scenario(
                     {415},
                 ),
                 (
-                    "超限请求体 (>256KiB)",
+                    "超限请求体 (>512KiB)",
                     {
                         "Host": f"127.0.0.1:{hook_port}",
                         "Authorization": f"Bearer {token_text}",
                         "Content-Type": "application/json",
                     },
-                    b'{"agent":"claude","session_id":"evil-oversize","pad":"' + (b"x" * (260 * 1024)) + b'"}',
+                    b'{"agent":"claude","session_id":"evil-oversize","pad":"' + (b"x" * (520 * 1024)) + b'"}',
                     {413},
                 ),
             ]
