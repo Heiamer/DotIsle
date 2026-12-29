@@ -1,18 +1,20 @@
-// Material scope: DotIsle 6.0 refines island surface materials into four distinct finishes:
-//   - 曜光流体 (LiquidGlass): classic fluid light-field glass (velvet dark top -> translucent frost bottom)
-//   - 冰雾毛玻璃 (MonetFrost): real-time Windows HostBackdrop Gaussian frosted glass with Monet tint
+// Material scope: DotIsle 6.0 refines island surface materials into five distinct finishes:
+//   - 凝光视效 (LiquidGlass): 16px creamy blur + uniform translucent glass + bottom Monet bloom + dual-arc rim light
+//   - 云母材质 (MonetFrost): Windows 11 native blurred wallpaper Mica + dark Mica luminosity/tint + subtle top bevel
+//   - 莫奈毛玻璃 (MonetGlass): desktop-widget-grade 24px frost + adaptive Monet dark veil + 135° soft rim
 //   - 流彩渐变 (ColorCard): vibrant adaptive gradient surface from cover/Monet accent
 //   - 曜黑哑光 (SolidDark): deep matte obsidian with maximum contrast (default)
 //
-// Legacy keys (Obsidian, SmokedCrystal, AcrylicClassic, Acrylic, LightField, Glass, SolidLight)
+// Legacy keys (Obsidian, SmokedCrystal, AcrylicClassic, Acrylic, LightField, Glass, SolidLight, Luminous, Mica)
 // map read-only to their corresponding current key without mutating saved snapshots.
 package ui
 
 import "strings"
 
-var materialOptions = [4][2]string{
-	{"曜光流体", "LiquidGlass"},
-	{"冰雾毛玻璃", "MonetFrost"},
+var materialOptions = [5][2]string{
+	{"凝光视效", "LiquidGlass"},
+	{"云母材质", "MonetFrost"},
+	{"莫奈毛玻璃", "MonetGlass"},
 	{"流彩渐变", "ColorCard"},
 	{"曜黑哑光", "SolidDark"},
 }
@@ -35,16 +37,18 @@ var islandMaterialDefaults60 = map[string]string{
 	"PopupMaterial":          "SolidDark",
 }
 
-// normalizeIslandMaterialValue60 maps legacy identifiers to the four unified
-// material keys ("LiquidGlass", "MonetFrost", "ColorCard", "SolidDark").
+// normalizeIslandMaterialValue60 maps legacy identifiers to the five unified
+// material keys ("LiquidGlass", "MonetFrost", "MonetGlass", "ColorCard", "SolidDark").
 func normalizeIslandMaterialValue60(value string) string {
 	canonical := strings.ToLower(strings.TrimSpace(value))
 	canonical = strings.NewReplacer("-", "", "_", "", " ", "").Replace(canonical)
 	switch canonical {
-	case "liquidglass", "glass", "lumen", "lightfield":
+	case "liquidglass", "glass", "lumen", "lightfield", "luminous", "luminousglass":
 		return "LiquidGlass"
-	case "monetfrost":
+	case "monetfrost", "mica", "micaalt":
 		return "MonetFrost"
+	case "monetglass", "monetblur":
+		return "MonetGlass"
 	case "colorcard":
 		return "ColorCard"
 	case "soliddark", "solidlight", "obsidian", "smokedcrystal", "acrylic", "acrylicclassic":

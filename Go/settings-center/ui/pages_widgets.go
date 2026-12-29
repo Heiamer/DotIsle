@@ -32,6 +32,22 @@ type widgetLibraryState struct {
 	previews   map[widgetPreviewKey]widgetPreviewResult
 	pending    bool
 	previewGen uint64
+	previewRev *ui.Signal[uint64]
+	slotSigs   map[string]*ui.Signal[uint64]
+	sched      *widgetPreviewScheduler
+}
+
+func (s *widgetLibraryState) previewSig() *ui.Signal[uint64] {
+	if s.previewRev == nil {
+		s.previewRev = ui.NewSignal(uint64(0))
+	}
+	return s.previewRev
+}
+
+func (s *widgetLibraryState) bumpPreview() {
+	if s.previewRev != nil {
+		s.previewRev.Set(s.previewRev.Peek() + 1)
+	}
 }
 
 func (a *App) widgetLibraryState() *widgetLibraryState {
@@ -472,7 +488,10 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 		cat := cat
 		chipW := cat.width * catScale
 		tabItem60(&t, "wl-cat-"+cat.key, "wl-cat-"+cat.key, cat.label, cx, y+58, chipW, 36,
-			a.widgetLibraryCategory() == cat.key, func() { a.setWidgetLibraryValue("_category", cat.key) })
+			a.widgetLibraryCategory() == cat.key, func() {
+				a.setWidgetLibraryValue("_category", cat.key)
+				a.cancelPendingWidgetPreviews()
+			})
 		cx += chipW + 8
 	}
 
@@ -505,10 +524,11 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 		} else {
 			card.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(AlphaCol(s.OnSurface, 0.07)))
 		}
-		card.OnClick(func() {
+		card.OnClick(wrapClick(func() {
 			a.setWidgetLibraryValue("_defaultSize", sz.key)
 			a.setWidgetLibraryValue("_sizeOverride", "1")
-		})
+			a.cancelPendingWidgetPreviews()
+		}))
 		card.Children(func() {
 			pw, ph := float32(34), float32(34)
 			if sz.key == "medium" {
@@ -534,12 +554,15 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	}
 	segmented60(&t, materialNames, rightX, y+128, rightW, 34, materialIndex, func(i int) {
 		a.setWidgetLibraryValue("_material", widgetMaterials[i].key)
+		a.cancelPendingWidgetPreviews()
 	})
 	// The Slider works in 0..1 fractions; the committed 5..100% value and this
 	// callback are exact inverse mappings so the thumb does not move next frame.
 	Slider(p, "WidgetLibraryOpacity", rightX, y+172, rightW-48, 26,
 		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(fraction)))
+			a.cancelPendingWidgetPreviews()
+			a.Refresh()
 		})
 	Label(fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
 
@@ -603,9 +626,10 @@ func (a *App) widgetMaterialShowcase(p *Palette, x, y, w float32) float32 {
 		} else {
 			btn.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(cardLine))
 		}
-		btn.OnClick(func() {
+		btn.OnClick(wrapClick(func() {
 			a.setWidgetLibraryValue("_material", mat)
-		})
+			a.cancelPendingWidgetPreviews()
+		}))
 		btn.Children(func() {
 			previewSz := float32(70)
 			if cardW < 112 {
@@ -702,7 +726,7 @@ func (a *App) updateWidgetGlass(patch map[string]any) {
 		a.State["settings"] = settings
 	}
 	settings["DesktopWidgetGlass"] = next
-	a.clearWidgetPreviewCache()
+	a.cancelPendingWidgetPreviews()
 	a.pushNative("DesktopWidgetGlass", next)
 	a.Refresh()
 }

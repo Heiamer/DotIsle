@@ -388,10 +388,16 @@ struct Renderer::Resources {
     winrt::Windows::UI::Composition::SpriteVisual wucContentVisual{nullptr};
     winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry wucBackdropGeom{nullptr};
     winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry wucSatelliteBackdropGeom{nullptr};
-    winrt::Windows::UI::Composition::CompositionBrush frostBrush{nullptr}, smokedBrush{nullptr};
-    bool smokedActive = false;
+    winrt::Windows::UI::Composition::CompositionBrush frostBrush{nullptr}, smokedBrush{nullptr}, monetGlassBrush{nullptr};
+    int activeWucBrushKind = -1; // 0=凝光视效, 1=原生云母, 2=莫奈毛玻璃
+    bool wucLuminousBlended = false;
+    bool wucMicaNative = false;
     bool useWucHostBackdrop = false;
     bool wucSatelliteActive = false;
+    bool wucLastVisible = false;
+    float wucLastPx = -1.f, wucLastPy = -1.f, wucLastPw = -1.f, wucLastPh = -1.f, wucLastPr = -1.f;
+    bool wucSatLastVisible = false;
+    float wucSatLastPx = -1.f, wucSatLastPy = -1.f, wucSatLastPd = -1.f;
     bool currentHighContrast = false;
     uint32_t currentHcBg = 0x000000u;
     uint32_t currentHcText = 0xFFFFFFu;
@@ -637,8 +643,8 @@ struct Renderer::Resources {
             ComPtr<ID2D1Effect> blurFx;
             if (FAILED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &blurFx))) return nullptr;
             blurFx->SetInput(0, rawBmp.Get());
-            // 960x540 空间奶油级深度平滑磨砂半径 sigma = 32.0f，将背后点阵与杂乱窗口柔化为丝滑光雾
-            blurFx->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 32.f);
+            // 960x540 空间超大半径云母级高斯模糊（sigma = 48.0f），让整张壁纸主色调大范围柔和扩散成丝滑云团
+            blurFx->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 48.f);
             blurFx->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
 
             ComPtr<ID2D1Image> prevTarget;
@@ -666,23 +672,24 @@ struct Renderer::Resources {
     }
 
     // 为灵动岛物理液态玻璃着色器准备与画布像素对齐的双层背景（清晰折射输入 + 平滑磨砂输入）
-    // 必须在 dc->BeginDraw() 之前调用；仅在尺寸/窗口位置/壁纸变化时重建一次，热路径零开销。
-    void ensureLiquidGlassBackdrops() {
+    // 必须在 dc->BeginDraw() 之前调用；在 WUC 实时背板模式下着色器不采样离屏壁纸，拖动窗口时跳过无用的离屏重绘。
+    void ensureLiquidGlassBackdrops(bool trackWindowPosition = true) {
         if (!dc || !liquidGlass || backdropSize.width == 0 || backdropSize.height == 0) return;
+        const bool sizeChanged = !liquidBgClear || !liquidBgBlur ||
+            liquidBgClear->GetPixelSize().width != backdropSize.width ||
+            liquidBgClear->GetPixelSize().height != backdropSize.height;
+        if (!trackWindowPosition && !sizeChanged && !liquidBgDirty) return;
         ensureWallpaperBlurred();
 
         RECT curWinRect{};
         if (hostWindow && IsWindow(hostWindow)) {
             GetWindowRect(hostWindow, &curWinRect);
         }
-        const bool rectChanged =
+        const bool rectChanged = trackWindowPosition && (
             curWinRect.left != liquidBgWindowRect.left ||
             curWinRect.top != liquidBgWindowRect.top ||
             curWinRect.right != liquidBgWindowRect.right ||
-            curWinRect.bottom != liquidBgWindowRect.bottom;
-        const bool sizeChanged = !liquidBgClear || !liquidBgBlur ||
-            liquidBgClear->GetPixelSize().width != backdropSize.width ||
-            liquidBgClear->GetPixelSize().height != backdropSize.height;
+            curWinRect.bottom != liquidBgWindowRect.bottom);
         if (!liquidBgDirty && !rectChanged && !sizeChanged) return;
 
         liquidBgWindowRect = curWinRect;
@@ -737,21 +744,34 @@ struct Renderer::Resources {
                 const D2D1_RECT_F srcRect = RectF(
                     wSz.width * normSlice.left, wSz.height * normSlice.top,
                     wSz.width * normSlice.right, wSz.height * normSlice.bottom);
-                dc->DrawBitmap(srcWallpaper, dstRect, 1.f, D2D1_INTERPOLATION_MODE_LINEAR, &srcRect);
+                if (blurredFallback) {
+                    // 云母/模糊背景：先以整张模糊壁纸铺底引入全局氛围色温（避免顶部纯白壁纸失色），
+                    // 再叠加当前窗口坐标的精确局部切片以保留位置随动感
+                    const D2D1_RECT_F fullRect = RectF(0.f, 0.f, wSz.width, wSz.height);
+                    dc->DrawBitmap(srcWallpaper, dstRect, 1.f, D2D1_INTERPOLATION_MODE_LINEAR, &fullRect);
+                    dc->DrawBitmap(srcWallpaper, dstRect, 0.55f, D2D1_INTERPOLATION_MODE_LINEAR, &srcRect);
+                } else {
+                    dc->DrawBitmap(srcWallpaper, dstRect, 1.f, D2D1_INTERPOLATION_MODE_LINEAR, &srcRect);
+                }
             } else {
-                // 无壁纸环境兜底：绘制柔和中性深空冷暖光带，确保边缘透镜折射有清晰层次而不发绿发黑
-                dc->Clear(ColorF(0x151822u, 1.f));
+                // 无壁纸环境兜底：绘制柔和云母冷暖氛围云团，确保云母与凝光材质在任何环境均有优雅光影层次
+                dc->Clear(ColorF(0x141824u, 1.f));
                 const float w = dstRect.right;
                 const float h = dstRect.bottom;
                 if (auto* g1 = getCachedRadialGradient(
-                        {{0.f, ColorF(0x6d84a8u, blurredFallback ? 0.42f : 0.60f)}, {1.f, ColorF(0x6d84a8u, 0.f)}},
-                        Point2F(w * 0.25f, h * 0.25f), w * 0.42f, h * 0.65f)) {
+                        {{0.f, ColorF(0x4b74b8u, blurredFallback ? 0.56f : 0.70f)}, {0.60f, ColorF(0x3a5288u, blurredFallback ? 0.22f : 0.30f)}, {1.f, ColorF(0x3a5288u, 0.f)}},
+                        Point2F(w * 0.24f, h * 0.28f), w * 0.48f, h * 0.72f)) {
                     dc->FillRectangle(dstRect, g1);
                 }
                 if (auto* g2 = getCachedRadialGradient(
-                        {{0.f, ColorF(0xb08a5eu, blurredFallback ? 0.34f : 0.50f)}, {1.f, ColorF(0xb08a5eu, 0.f)}},
-                        Point2F(w * 0.78f, h * 0.55f), w * 0.38f, h * 0.60f)) {
+                        {{0.f, ColorF(0x8858a8u, blurredFallback ? 0.46f : 0.60f)}, {0.62f, ColorF(0x5c3c7au, blurredFallback ? 0.18f : 0.25f)}, {1.f, ColorF(0x5c3c7au, 0.f)}},
+                        Point2F(w * 0.54f, h * 0.62f), w * 0.44f, h * 0.68f)) {
                     dc->FillRectangle(dstRect, g2);
+                }
+                if (auto* g3 = getCachedRadialGradient(
+                        {{0.f, ColorF(0xc07c64u, blurredFallback ? 0.36f : 0.48f)}, {1.f, ColorF(0xc07c64u, 0.f)}},
+                        Point2F(w * 0.80f, h * 0.36f), w * 0.40f, h * 0.64f)) {
+                    dc->FillRectangle(dstRect, g3);
                 }
             }
             (void)dc->EndDraw();
@@ -933,20 +953,10 @@ struct Renderer::Resources {
         return out;
     }
 
-    void drawAgentBrandBadge(const std::wstring& cardId, float cx, float cy, float r, float alpha, bool warningRing) {
+    void drawAgentBrandBadge(const std::wstring& cardId, float cx, float cy, float r, float alpha, bool warningRing,
+                             std::wstring_view cardTitle = {}) {
         if (!dc || alpha <= 0.f) return;
-        std::wstring lower = cardId;
-        std::ranges::transform(lower, lower.begin(), towlower);
-        const bool isClaude = lower.find(L"claude") != std::wstring::npos;
-        const bool isCodex = lower.find(L"codex") != std::wstring::npos;
-        const bool isCursor = lower.find(L"cursor") != std::wstring::npos;
-        const bool isGemini = lower.find(L"gemini") != std::wstring::npos;
-
-        const unsigned bgRgb = isClaude ? 0xD96846u
-                             : isCodex  ? 0x5B6CFAu
-                             : isCursor ? 0x1E222Cu
-                             : isGemini ? 0x3B82F6u
-                                        : 0x2563EBu; // Antigravity 靛青蓝
+        const auto brandProvider = QuotaLogos::inferAgentProvider(cardId, cardTitle);
 
         if (warningRing) {
             ink->SetColor(ColorF(0xF5C451u));
@@ -954,44 +964,28 @@ struct Renderer::Resources {
             dc->DrawEllipse(Ellipse(Point2F(cx, cy), r + 3.0f, r + 3.0f), ink.Get(), 1.55f);
         }
 
-        ink->SetColor(ColorF(bgRgb));
-        ink->SetOpacity(alpha);
-        dc->FillEllipse(Ellipse(Point2F(cx, cy), r, r), ink.Get());
-        if (isCursor) {
-            ink->SetColor(ColorF(0xFFFFFFu));
-            ink->SetOpacity(0.32f * alpha);
-            dc->DrawEllipse(Ellipse(Point2F(cx, cy), r - 0.5f, r - 0.5f), ink.Get(), 1.0f);
+        // 优先直接渲染 Agent 自身的高清品牌图标，彻底替换通用蓝底四角星
+        bool drewBrandLogo = false;
+        if (!brandProvider.empty()) {
+            drewBrandLogo = quotaLogos.draw(dc.Get(), brandProvider, true, cx, cy, r * 2.15f, alpha);
         }
-
-        // 内部白色高识别品牌几何图标
-        ink->SetColor(ColorF(0xFFFFFFu));
-        ink->SetOpacity(alpha);
-        if (isClaude) {
-            constexpr int rays = 12;
-            for (int i = 0; i < rays; ++i) {
-                const float ang = static_cast<float>(i) * (6.2831853f / static_cast<float>(rays)) + 0.15f;
-                const float innerR = (i % 2 == 0) ? r * 0.14f : r * 0.24f;
-                const float outerR = (i % 2 == 0) ? r * 0.78f : r * 0.62f;
-                dc->DrawLine(
-                    Point2F(cx + std::cos(ang) * innerR, cy + std::sin(ang) * innerR),
-                    Point2F(cx + std::cos(ang) * outerR, cy + std::sin(ang) * outerR),
-                    ink.Get(), (i % 2 == 0) ? 1.55f : 1.15f, getRoundCapStrokeStyle());
-            }
-        } else if (isCodex) {
-            dc->DrawEllipse(Ellipse(Point2F(cx - r * 0.18f, cy), r * 0.36f, r * 0.36f), ink.Get(), 1.5f);
-            dc->DrawEllipse(Ellipse(Point2F(cx + r * 0.18f, cy), r * 0.36f, r * 0.36f), ink.Get(), 1.5f);
-        } else if (isCursor) {
-            const float s = r * 0.56f;
-            dc->DrawLine(Point2F(cx, cy - s), Point2F(cx + s * 0.86f, cy - s * 0.45f), ink.Get(), 1.45f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx + s * 0.86f, cy - s * 0.45f), Point2F(cx + s * 0.86f, cy + s * 0.45f), ink.Get(), 1.45f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx + s * 0.86f, cy + s * 0.45f), Point2F(cx, cy + s), ink.Get(), 1.45f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx, cy + s), Point2F(cx - s * 0.86f, cy + s * 0.45f), ink.Get(), 1.45f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx - s * 0.86f, cy + s * 0.45f), Point2F(cx - s * 0.86f, cy - s * 0.45f), ink.Get(), 1.45f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx - s * 0.86f, cy - s * 0.45f), Point2F(cx, cy - s), ink.Get(), 1.45f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx, cy), Point2F(cx, cy + s), ink.Get(), 1.35f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx, cy), Point2F(cx + s * 0.86f, cy - s * 0.45f), ink.Get(), 1.35f, getRoundCapStrokeStyle());
-            dc->DrawLine(Point2F(cx, cy), Point2F(cx - s * 0.86f, cy - s * 0.45f), ink.Get(), 1.35f, getRoundCapStrokeStyle());
-        } else {
+        if (!drewBrandLogo) {
+            std::wstring lower = cardId;
+            std::ranges::transform(lower, lower.begin(), towlower);
+            const bool isClaude = lower.find(L"claude") != std::wstring::npos;
+            const bool isCodex = lower.find(L"codex") != std::wstring::npos;
+            const bool isCursor = lower.find(L"cursor") != std::wstring::npos;
+            const bool isGemini = lower.find(L"gemini") != std::wstring::npos;
+            const unsigned bgRgb = isClaude ? 0xD96846u
+                                 : isCodex  ? 0x5B6CFAu
+                                 : isCursor ? 0x1E222Cu
+                                 : isGemini ? 0x3B82F6u
+                                            : 0x2563EBu;
+            ink->SetColor(ColorF(bgRgb));
+            ink->SetOpacity(alpha);
+            dc->FillEllipse(Ellipse(Point2F(cx, cy), r, r), ink.Get());
+            ink->SetColor(ColorF(0xFFFFFFu));
+            ink->SetOpacity(alpha);
             ComPtr<ID2D1PathGeometry> star;
             if (factory && SUCCEEDED(factory->CreatePathGeometry(&star))) {
                 ComPtr<ID2D1GeometrySink> sink;
@@ -1086,6 +1080,103 @@ struct Renderer::Resources {
         }
     };
 
+    // 原生 COM 封装 D2D1 Flood（纯色源）与 Blend 节点，供 Windows.UI.Composition 在 DWM GPU 管线上直接执行
+    // 凝光视效两层混色（Luminosity + Overlay），零截屏延迟
+    struct D2D1FloodColorEffect : winrt::implements<D2D1FloodColorEffect,
+        winrt::Windows::Graphics::Effects::IGraphicsEffect,
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource,
+        ABI::Windows::Graphics::Effects::IGraphicsEffectD2D1Interop> {
+        winrt::hstring name{L"Flood"};
+        std::array<float, 4> color{0.f, 0.f, 0.f, 1.f};
+
+        winrt::hstring Name() const { return name; }
+        void Name(winrt::hstring const& v) { name = v; }
+
+        HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) noexcept override {
+            if (!id) return E_POINTER;
+            *id = CLSID_D2D1Flood;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*, ABI::Windows::Graphics::Effects::GRAPHICS_EFFECT_PROPERTY_MAPPING*) noexcept override {
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
+            if (!count) return E_POINTER;
+            *count = 1;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetProperty(UINT index, ABI::Windows::Foundation::IPropertyValue** value) noexcept override {
+            if (!value) return E_POINTER;
+            *value = nullptr;
+            if (index != D2D1_FLOOD_PROP_COLOR) return E_INVALIDARG;
+            try {
+                auto boxed = winrt::Windows::Foundation::PropertyValue::CreateSingleArray(color);
+                auto pv = boxed.as<ABI::Windows::Foundation::IPropertyValue>();
+                *value = pv.detach();
+                return S_OK;
+            } catch (...) { return E_FAIL; }
+        }
+        HRESULT STDMETHODCALLTYPE GetSource(UINT, ABI::Windows::Graphics::Effects::IGraphicsEffectSource**) noexcept override {
+            return E_INVALIDARG;
+        }
+        HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
+            if (!count) return E_POINTER;
+            *count = 0;
+            return S_OK;
+        }
+    };
+
+    struct D2D1BlendModeEffect : winrt::implements<D2D1BlendModeEffect,
+        winrt::Windows::Graphics::Effects::IGraphicsEffect,
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource,
+        ABI::Windows::Graphics::Effects::IGraphicsEffectD2D1Interop> {
+        winrt::hstring name{L"Blend"};
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource background{nullptr};
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource foreground{nullptr};
+        uint32_t mode = D2D1_BLEND_MODE_LUMINOSITY;
+
+        winrt::hstring Name() const { return name; }
+        void Name(winrt::hstring const& v) { name = v; }
+
+        HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) noexcept override {
+            if (!id) return E_POINTER;
+            *id = CLSID_D2D1Blend;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*, ABI::Windows::Graphics::Effects::GRAPHICS_EFFECT_PROPERTY_MAPPING*) noexcept override {
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
+            if (!count) return E_POINTER;
+            *count = 1;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetProperty(UINT index, ABI::Windows::Foundation::IPropertyValue** value) noexcept override {
+            if (!value) return E_POINTER;
+            *value = nullptr;
+            if (index != D2D1_BLEND_PROP_MODE) return E_INVALIDARG;
+            try {
+                auto boxed = winrt::Windows::Foundation::PropertyValue::CreateUInt32(mode);
+                auto pv = boxed.as<ABI::Windows::Foundation::IPropertyValue>();
+                *value = pv.detach();
+                return S_OK;
+            } catch (...) { return E_FAIL; }
+        }
+        HRESULT STDMETHODCALLTYPE GetSource(UINT index, ABI::Windows::Graphics::Effects::IGraphicsEffectSource** out) noexcept override {
+            if (!out) return E_POINTER;
+            auto src = (index == 0) ? background : (index == 1 ? foreground : nullptr);
+            if (!src) return E_INVALIDARG;
+            auto raw = src.as<ABI::Windows::Graphics::Effects::IGraphicsEffectSource>();
+            *out = raw.detach();
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
+            if (!count) return E_POINTER;
+            *count = 2;
+            return S_OK;
+        }
+    };
+
     static winrt::Windows::UI::Composition::CompositionBrush createCouiBackdropBlurBrush(
         winrt::Windows::UI::Composition::Compositor const& comp, float sigma) {
         namespace wuc = winrt::Windows::UI::Composition;
@@ -1103,6 +1194,103 @@ struct Renderer::Resources {
             return brush;
         } catch (...) {
             return hostBackdrop;
+        }
+    }
+
+    // 原生 COM 封装 D2D1 Composite 节点（用于 Mica 材质按 SourceOver 叠加预乘 Tint 层）
+    struct D2D1CompositeModeEffect : winrt::implements<D2D1CompositeModeEffect,
+        winrt::Windows::Graphics::Effects::IGraphicsEffect,
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource,
+        ABI::Windows::Graphics::Effects::IGraphicsEffectD2D1Interop> {
+        winrt::hstring name{L"Composite"};
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource background{nullptr};
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource foreground{nullptr};
+        uint32_t mode = D2D1_COMPOSITE_MODE_SOURCE_OVER;
+
+        winrt::hstring Name() const { return name; }
+        void Name(winrt::hstring const& v) { name = v; }
+
+        HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) noexcept override {
+            if (!id) return E_POINTER;
+            *id = CLSID_D2D1Composite;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*, ABI::Windows::Graphics::Effects::GRAPHICS_EFFECT_PROPERTY_MAPPING*) noexcept override {
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
+            if (!count) return E_POINTER;
+            *count = 1;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetProperty(UINT index, ABI::Windows::Foundation::IPropertyValue** value) noexcept override {
+            if (!value) return E_POINTER;
+            *value = nullptr;
+            if (index != D2D1_COMPOSITE_PROP_MODE) return E_INVALIDARG;
+            try {
+                auto boxed = winrt::Windows::Foundation::PropertyValue::CreateUInt32(mode);
+                auto pv = boxed.as<ABI::Windows::Foundation::IPropertyValue>();
+                *value = pv.detach();
+                return S_OK;
+            } catch (...) { return E_FAIL; }
+        }
+        HRESULT STDMETHODCALLTYPE GetSource(UINT index, ABI::Windows::Graphics::Effects::IGraphicsEffectSource** out) noexcept override {
+            if (!out) return E_POINTER;
+            auto src = (index == 0) ? background : (index == 1 ? foreground : nullptr);
+            if (!src) return E_INVALIDARG;
+            auto raw = src.as<ABI::Windows::Graphics::Effects::IGraphicsEffectSource>();
+            *out = raw.detach();
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
+            if (!count) return E_POINTER;
+            *count = 2;
+            return S_OK;
+        }
+    };
+
+    // Windows 11 原生云母画刷（Mica）：直接调用系统级 TryCreateBlurredWallpaperBackdropBrush()，
+    // 严格按 Fluent Design Dark Mica 管线合成（仅采桌面壁纸，永不穿透背后应用窗口）。
+    // 注意 Windows Composition / Direct2D 底层已知特性：CLSID_D2D1Blend 的 COLOR 与 LUMINOSITY 枚举语义互换，
+    // 传 D2D1_BLEND_MODE_COLOR 才会实际执行“采用前景亮度 + 保留壁纸色相/饱和度”的真正 Luminosity 混合！
+    static winrt::Windows::UI::Composition::CompositionBrush createNativeMicaBackdropBrush(
+        winrt::Windows::UI::Composition::Compositor const& comp, bool& nativeMicaOut) {
+        namespace wuc = winrt::Windows::UI::Composition;
+        nativeMicaOut = false;
+        try {
+            auto wallpaperBrush = comp.TryCreateBlurredWallpaperBackdropBrush();
+            if (!wallpaperBrush) return nullptr;
+
+            // Step 1: 真正 Luminosity Blend（枚举传 D2D1_BLEND_MODE_COLOR），
+            // 用 #32353E @ 1.0 将壁纸亮度温和收敛到 Win11 Dark Mica 温润暗度带，同时 100% 保留壁纸色相与彩度
+            auto lumColor = winrt::make_self<D2D1FloodColorEffect>();
+            lumColor->name = L"MicaLumColor";
+            lumColor->color = {50.f / 255.f, 53.f / 255.f, 62.f / 255.f, 1.0f};
+            auto lumBlend = winrt::make_self<D2D1BlendModeEffect>();
+            lumBlend->name = L"MicaLumBlend";
+            lumBlend->background = wuc::CompositionEffectSourceParameter(L"wallpaper");
+            lumBlend->foreground = lumColor.as<winrt::Windows::Graphics::Effects::IGraphicsEffectSource>();
+            lumBlend->mode = D2D1_BLEND_MODE_COLOR;
+
+            // Step 2: SourceOver Tint（#272A32 @ 0.48 预乘），温润丝绒暗云母基底，让桌面壁纸色温清晰透润且与曜黑哑光鲜明区分
+            constexpr float tintA = 0.48f;
+            auto tintColor = winrt::make_self<D2D1FloodColorEffect>();
+            tintColor->name = L"MicaTintColor";
+            tintColor->color = {(39.f / 255.f) * tintA, (42.f / 255.f) * tintA, (50.f / 255.f) * tintA, tintA};
+            auto compFx = winrt::make_self<D2D1CompositeModeEffect>();
+            compFx->name = L"MicaTintComp";
+            compFx->background = lumBlend.as<winrt::Windows::Graphics::Effects::IGraphicsEffectSource>();
+            compFx->foreground = tintColor.as<winrt::Windows::Graphics::Effects::IGraphicsEffectSource>();
+            compFx->mode = D2D1_COMPOSITE_MODE_SOURCE_OVER;
+
+            auto factory = comp.CreateEffectFactory(compFx.as<winrt::Windows::Graphics::Effects::IGraphicsEffect>());
+            auto brush = factory.CreateBrush();
+            brush.SetSourceParameter(L"wallpaper", wallpaperBrush);
+            nativeMicaOut = true;
+            return brush;
+        } catch (...) {
+            nativeMicaOut = false;
+            return nullptr;
         }
     }
 
@@ -1129,23 +1317,36 @@ struct Renderer::Resources {
         if (!useWucHostBackdrop || !wucBackdropVisual || !wucBackdropGeom) return;
         try {
             if (!visible || wDp <= 2.f || hDp <= 2.f) {
-                wucBackdropVisual.IsVisible(false);
+                if (wucLastVisible) {
+                    wucBackdropVisual.IsVisible(false);
+                    wucLastVisible = false;
+                }
                 updateWucSatelliteBackdrop(false, 0, 0, 0);
                 return;
             }
-            // 展开卡片使用 G2 连续超椭圆曲线，底层 WUC 圆角裁剪内缩 1dp 并微增 6% 半径以严丝合缝藏入 G2 轮廓内，零溢出重影
-            const bool expandedSquircle = hDp > 100.f;
-            const float insetDp = expandedSquircle ? 1.0f : 0.f;
-            const float effRadius = expandedSquircle ? (radiusDp * 1.06f) : radiusDp;
-            const float px = std::round((xDp + insetDp) * scale);
-            const float py = std::round((yDp + insetDp) * scale);
-            const float pw = std::max(1.f, std::round((wDp - insetDp * 2.f) * scale));
-            const float ph = std::max(1.f, std::round((hDp - insetDp * 2.f) * scale));
-            const float pr = std::clamp(std::round(effRadius * scale), 0.f, std::min(pw, ph) * 0.5f);
-            wucBackdropGeom.Offset({px, py});
-            wucBackdropGeom.Size({pw, ph});
-            wucBackdropGeom.CornerRadius({pr, pr});
-            wucBackdropVisual.IsVisible(true);
+            // 与前景 HLSL 标准圆角（p=2.0）严格 1:1 同心同半径对齐，仅内缩 0.5 物理像素防止抗锯齿溢边；
+            // 脏检查避免静止帧/歌词逐字滚动时每帧重复向 DWM 提交无变化的视觉树事务
+            const float px = xDp * scale + 0.5f;
+            const float py = yDp * scale + 0.5f;
+            const float pw = std::max(1.f, wDp * scale - 1.0f);
+            const float ph = std::max(1.f, hDp * scale - 1.0f);
+            const float pr = std::clamp(radiusDp * scale - 0.5f, 0.f, std::min(pw, ph) * 0.5f);
+            const bool geomChanged = !wucLastVisible
+                || std::fabs(px - wucLastPx) > 0.01f
+                || std::fabs(py - wucLastPy) > 0.01f
+                || std::fabs(pw - wucLastPw) > 0.01f
+                || std::fabs(ph - wucLastPh) > 0.01f
+                || std::fabs(pr - wucLastPr) > 0.01f;
+            if (geomChanged) {
+                wucBackdropGeom.Offset({px, py});
+                wucBackdropGeom.Size({pw, ph});
+                wucBackdropGeom.CornerRadius({pr, pr});
+                wucLastPx = px; wucLastPy = py; wucLastPw = pw; wucLastPh = ph; wucLastPr = pr;
+            }
+            if (!wucLastVisible) {
+                wucBackdropVisual.IsVisible(true);
+                wucLastVisible = true;
+            }
         } catch (...) {}
     }
 
@@ -1154,17 +1355,30 @@ struct Renderer::Resources {
         if (!useWucHostBackdrop || !wucSatelliteBackdropVisual || !wucSatelliteBackdropGeom) return;
         try {
             if (!visible || diameterDp <= 4.f) {
-                wucSatelliteBackdropVisual.IsVisible(false);
+                if (wucSatLastVisible) {
+                    wucSatelliteBackdropVisual.IsVisible(false);
+                    wucSatLastVisible = false;
+                }
                 return;
             }
             const float px = std::round((cxDp - diameterDp * 0.5f) * scale);
             const float py = std::round((cyDp - diameterDp * 0.5f) * scale);
             const float pd = std::max(1.f, std::round(diameterDp * scale));
             const float pr = pd * 0.5f;
-            wucSatelliteBackdropGeom.Offset({px, py});
-            wucSatelliteBackdropGeom.Size({pd, pd});
-            wucSatelliteBackdropGeom.CornerRadius({pr, pr});
-            wucSatelliteBackdropVisual.IsVisible(true);
+            const bool geomChanged = !wucSatLastVisible
+                || std::fabs(px - wucSatLastPx) > 0.01f
+                || std::fabs(py - wucSatLastPy) > 0.01f
+                || std::fabs(pd - wucSatLastPd) > 0.01f;
+            if (geomChanged) {
+                wucSatelliteBackdropGeom.Offset({px, py});
+                wucSatelliteBackdropGeom.Size({pd, pd});
+                wucSatelliteBackdropGeom.CornerRadius({pr, pr});
+                wucSatLastPx = px; wucSatLastPy = py; wucSatLastPd = pd;
+            }
+            if (!wucSatLastVisible) {
+                wucSatelliteBackdropVisual.IsVisible(true);
+                wucSatLastVisible = true;
+            }
             wucSatelliteActive = true;
         } catch (...) {}
     }
@@ -1244,15 +1458,24 @@ struct Renderer::Resources {
                             root.Size({static_cast<float>(desc.Width), static_cast<float>(desc.Height)});
                             root.BorderMode(wuc::CompositionBorderMode::Soft);
 
-                            auto blurBrush = createCouiBackdropBlurBrush(wucCompositor, 28.f);
-                            frostBrush = blurBrush;
-                            // 系统背板已有一层低通，曜光保留近处色块的轮廓。
-                            smokedBrush = createCouiBackdropBlurBrush(wucCompositor, 6.f);
+                            // 凝光视效与莫奈毛玻璃均采用单级硬件高斯模糊 HostBackdrop（0 个 D2D1Blend 节点），
+                            // 彻底规避 Windows DWM 在多级 Blend HostBackdrop 动态裁剪动画中的丢帧白闪；
+                            // 光学上黑下透与莫奈凝光底晕全部在前景 D2D1 HLSL 着色器中单遍完成
+                            wucLuminousBlended = false;
+                            auto luminousBrush = createCouiBackdropBlurBrush(wucCompositor, 12.f);
+                            auto micaBrush = createNativeMicaBackdropBrush(wucCompositor, wucMicaNative);
+                            auto monetBlurBrush = createCouiBackdropBlurBrush(wucCompositor, 24.f);
+                            smokedBrush = luminousBrush;
+                            frostBrush = micaBrush ? micaBrush : luminousBrush;
+                            monetGlassBrush = monetBlurBrush ? monetBlurBrush : luminousBrush;
+                            activeWucBrushKind = 0;
+                            wucLastVisible = false;
+                            wucSatLastVisible = false;
 
                             auto bgVisual = wucCompositor.CreateSpriteVisual();
                             bgVisual.Size({static_cast<float>(desc.Width), static_cast<float>(desc.Height)});
                             bgVisual.BorderMode(wuc::CompositionBorderMode::Soft);
-                            bgVisual.Brush(blurBrush);
+                            bgVisual.Brush(luminousBrush);
                             auto geom = wucCompositor.CreateRoundedRectangleGeometry();
                             geom.Offset({0.f, 0.f});
                             geom.Size({0.f, 0.f});
@@ -1263,7 +1486,7 @@ struct Renderer::Resources {
                             auto satVisual = wucCompositor.CreateSpriteVisual();
                             satVisual.Size({static_cast<float>(desc.Width), static_cast<float>(desc.Height)});
                             satVisual.BorderMode(wuc::CompositionBorderMode::Soft);
-                            satVisual.Brush(blurBrush);
+                            satVisual.Brush(luminousBrush);
                             auto satGeom = wucCompositor.CreateRoundedRectangleGeometry();
                             satGeom.Offset({0.f, 0.f});
                             satGeom.Size({0.f, 0.f});
@@ -1426,8 +1649,16 @@ struct Renderer::Resources {
                 wucContentVisual = nullptr;
                 wucRoot = nullptr;
                 wucTarget = nullptr;
+                frostBrush = nullptr;
+                smokedBrush = nullptr;
+                monetGlassBrush = nullptr;
+                activeWucBrushKind = -1;
+                wucLuminousBlended = false;
+                wucMicaNative = false;
                 useWucHostBackdrop = false;
                 wucSatelliteActive = false;
+                wucLastVisible = false;
+                wucSatLastVisible = false;
             },
             [this]() {
                 if (wucCompositor) {
@@ -1454,8 +1685,16 @@ struct Renderer::Resources {
                 wucContentVisual = nullptr;
                 wucRoot = nullptr;
                 wucTarget = nullptr;
+                frostBrush = nullptr;
+                smokedBrush = nullptr;
+                monetGlassBrush = nullptr;
+                activeWucBrushKind = -1;
+                wucLuminousBlended = false;
+                wucMicaNative = false;
                 useWucHostBackdrop = false;
                 wucSatelliteActive = false;
+                wucLastVisible = false;
+                wucSatLastVisible = false;
             },
             [this]() {
                 if (wucCompositor) {
@@ -2881,7 +3120,7 @@ struct Renderer::Resources {
             if (copy.approval) {
                 // 图 3 同款待批准单行胶囊：警告环品牌标 + 粗体动作 + 灰字目标 + 金字「待批准」+ 纯白「允许」+ 暗灰「拒绝」
                 const auto [allowBox, rejectBox] = ActivityLayout::compactSessionApprovalBoxes(w, h);
-                drawAgentBrandBadge(card.id, 24.f, cy, 10.f, alpha, true);
+                drawAgentBrandBadge(card.id, 24.f, cy, 10.f, alpha, true, card.title);
 
                 // 右侧「待批准」金黄色标签
                 const float badgeW = 48.f;
@@ -2953,7 +3192,7 @@ struct Renderer::Resources {
             const float contentW = iconR * 2.f + iconGap + actionW + (showSub ? (pairGap + subW) : 0.f);
             const float startX = std::max(14.f, (w - contentW) * 0.5f);
 
-            drawAgentBrandBadge(card.id, startX + iconR, cy, iconR, alpha, copy.waiting);
+            drawAgentBrandBadge(card.id, startX + iconR, cy, iconR, alpha, copy.waiting, card.title);
             const float actX = startX + iconR * 2.f + iconGap;
             drawCachedText(18, copy.action, 13.5f, DWRITE_FONT_WEIGHT_BOLD, actX, 0.f, actionW, h,
                            DWRITE_TEXT_ALIGNMENT_LEADING, 0xFFFFFFu, alpha);
@@ -3234,21 +3473,28 @@ struct Renderer::Resources {
             const bool hasProgress = card.displayProgress >= 0.f || card.displayIndeterminate;
             const bool hasBadge = !hasLink && !card.value.empty() && card.value.size() <= 10;
             constexpr float tileSize = 26.f;
-            drawIconTileBackdrop(18.f, 10.f, tileSize, 8.5f, tint, headerAlpha, 0.18f);
-            if (!card.displayIcon.empty()) {
-                if (auto* icon = ensureDisplayIcon(card.displayIcon)) {
-                    dc->DrawBitmap(icon, RectF(21.f, 13.f, 41.f, 33.f), headerAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
+            const auto agentBrand = card.id.starts_with(L"ai_session:")
+                ? QuotaLogos::inferAgentProvider(card.id, card.title)
+                : std::wstring_view{};
+            if (!agentBrand.empty() && quotaLogos.draw(dc.Get(), agentBrand, true, 18.f + tileSize * 0.5f, 10.f + tileSize * 0.5f, tileSize, headerAlpha)) {
+                // 直接绘制 Agent 专属高清品牌图标，无需额外底框
+            } else {
+                drawIconTileBackdrop(18.f, 10.f, tileSize, 8.5f, tint, headerAlpha, 0.18f);
+                if (!card.displayIcon.empty()) {
+                    if (auto* icon = ensureDisplayIcon(card.displayIcon)) {
+                        dc->DrawBitmap(icon, RectF(21.f, 13.f, 41.f, 33.f), headerAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
+                    } else {
+                        drawCachedText(61, builtinIconGlyph(builtinIconName(card.displayIcon)), 13.f, DWRITE_FONT_WEIGHT_BOLD,
+                            18.f, 10.f, tileSize, tileSize, DWRITE_TEXT_ALIGNMENT_CENTER, tint, headerAlpha);
+                    }
                 } else {
-                    drawCachedText(61, builtinIconGlyph(builtinIconName(card.displayIcon)), 13.f, DWRITE_FONT_WEIGHT_BOLD,
+                    const wchar_t* fallbackGlyph = card.id.starts_with(L"ai_session:") ? L"✦" :
+                        card.id.starts_with(L"shelf:") ? L"▤" :
+                        card.id.starts_with(L"clipboard:") ? L"❐" :
+                        card.id.starts_with(L"inbox:") ? L"◉" : L"◈";
+                    drawCachedText(61, fallbackGlyph, 13.f, DWRITE_FONT_WEIGHT_BOLD,
                         18.f, 10.f, tileSize, tileSize, DWRITE_TEXT_ALIGNMENT_CENTER, tint, headerAlpha);
                 }
-            } else {
-                const wchar_t* fallbackGlyph = card.id.starts_with(L"ai_session:") ? L"✦" :
-                    card.id.starts_with(L"shelf:") ? L"▤" :
-                    card.id.starts_with(L"clipboard:") ? L"❐" :
-                    card.id.starts_with(L"inbox:") ? L"◉" : L"◈";
-                drawCachedText(61, fallbackGlyph, 13.f, DWRITE_FONT_WEIGHT_BOLD,
-                    18.f, 10.f, tileSize, tileSize, DWRITE_TEXT_ALIGNMENT_CENTER, tint, headerAlpha);
             }
             const float titleX = 52.f;
             const float rightReserve = hasLink ? 108.f : (hasBadge ? 116.f : 50.f);
@@ -3448,10 +3694,15 @@ struct Renderer::Resources {
         }
 
         if (card.card == Card::quota) {
-            // AI 额度卡片：紫色 IconTile + 标题 + 源数徽标 + 暗色微卡片双环槽 + 底部双胶囊
-            drawIconTileBackdrop(18.f, 10.f, 24.f, 7.5f, icnPurple, headerAlpha, 0.20f);
-            drawCachedText(64, L"⚡", 12.5f, DWRITE_FONT_WEIGHT_BOLD, 18.f, 10.f, 24.f, 24.f,
-                DWRITE_TEXT_ALIGNMENT_CENTER, icnPurple, headerAlpha);
+            // AI 额度卡片：优先绘制当前聚焦 Agent 的专属品牌图标 + 标题 + 源数徽标 + 双环槽 + 底部双胶囊
+            const std::wstring_view quotaBrand = !card.quotaRows.empty()
+                ? std::wstring_view(card.quotaRows[std::min(card.quotaFocus, card.quotaRows.size() - 1)].provider)
+                : std::wstring_view{};
+            if (quotaBrand.empty() || !quotaLogos.draw(dc.Get(), quotaBrand, true, 30.f, 22.f, 24.f, headerAlpha)) {
+                drawIconTileBackdrop(18.f, 10.f, 24.f, 7.5f, icnPurple, headerAlpha, 0.20f);
+                drawCachedText(64, L"⚡", 12.5f, DWRITE_FONT_WEIGHT_BOLD, 18.f, 10.f, 24.f, 24.f,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, icnPurple, headerAlpha);
+            }
             drawCachedText(65, L"AI 剩余额度", 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 50.f, 10.f, 160.f, 24.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
             const unsigned n = std::min(4u, static_cast<unsigned>(card.quotaRows.size()));
@@ -3634,22 +3885,26 @@ struct Renderer::Resources {
         const auto& activeMat = isPopup ? card.popupMaterial :
             isExpanded ? card.islandMaterial :
             (rect.bottom - rect.top) < 30.f ? card.miniMaterial : card.classicMaterial;
-        // 灵动岛四档原生材质体系（全部统一走单一 G2 连续曲线路径，零双圆角重影）：
-        // 1. 曜光流体 (LiquidGlass / LightField / Glass)：上黑下透的中性烟熏玻璃
-        // 2. 冰雾毛玻璃 (MonetFrost)：真·Windows HostBackdrop 32px 实时穿透窗口高斯模糊 + 轻盈烟熏冰雾膜 + 霜白边光
-        // 3. 流彩渐变 (ColorCard)：封面/莫奈强调色饱满三段渐变卡
-        // 4. 曜黑哑光 (SolidDark；旧 SolidLight 平滑归并)：深邃暗黑哑光基底
-        const bool isFluidLightField = activeMat == L"LiquidGlass" || activeMat == L"Glass" || activeMat == L"LightField";
-        const bool isIceFrost = activeMat == L"MonetFrost";
+        // 灵动岛五档原生材质体系（全部统一标准圆角/连续超椭圆路径，零双圆角重影）：
+        // 1. 凝光视效 (LiquidGlass / LightField / Glass / Luminous)：16px 奶油实时模糊 + 均匀清透暗玻 + 底部莫奈微彩 + 双弧水晶细边
+        // 2. 云母材质 (MonetFrost / Mica)：Windows 11 原生壁纸云母（仅采桌面壁纸，不透背后应用窗）
+        // 3. 莫奈毛玻璃 (MonetGlass / MonetBlur)：移植自桌面小组件，24px 大半径柔雾磨砂 + 莫奈深面纱 + 135° 柔和微光边
+        // 4. 流彩渐变 (ColorCard)：封面/莫奈强调色饱满三段渐变卡
+        // 5. 曜黑哑光 (SolidDark；旧 SolidLight 平滑归并)：深邃暗黑哑光基底
+        const bool isLuminousGlass = activeMat == L"LiquidGlass" || activeMat == L"Glass" || activeMat == L"LightField"
+            || activeMat == L"Luminous" || activeMat == L"LuminousGlass";
+        const bool isMica = activeMat == L"MonetFrost" || activeMat == L"Mica" || activeMat == L"MicaAlt";
+        const bool isMonetGlass = activeMat == L"MonetGlass" || activeMat == L"MonetBlur";
         const bool isColorCard = activeMat == L"ColorCard";
         const bool isAcrylic = activeMat == L"AcrylicClassic";
-        const bool isLightField = isFluidLightField || isIceFrost;
+        const bool isLightField = isLuminousGlass || isMica || isMonetGlass;
         const unsigned accent = resolveAccent(card);
         const bool allowContentMonet = (card.colorSource != L"Content") || (card.card == Card::music && lastArt != nullptr);
         const bool useMonet = allowContentMonet && (isExpanded ? card.expandedMonet : card.coverBackground);
         const bool useCoverOverlay = (isExpanded && card.expandedCoverOverlay) || (!isExpanded && card.coverBackground && card.acrylicCapsuleOpacity > 1.f);
-        // 展开大卡采用与 GPU 着色器 100% 同源的苹果级 G2 连续超椭圆曲线（Continuous Squircle），收起胶囊保持标准半圆
-        const bool useSquircle = isExpanded && !customGeo;
+        // 凝光视效与云母材质统一采用与 WUC / HLSL 100% 像素重合的标准圆角（p = 2.0），彻底消除双圆角错位；
+        // 其余不透明材质保留连续超椭圆曲率
+        const bool useSquircle = isExpanded && !customGeo && !isLightField;
         auto shell = RoundedRect(rect, radius, radius);
         ComPtr<ID2D1PathGeometry> squircle = useSquircle ? createSquircleGeometry(rect, radius) : nullptr;
         auto fillShellShape = [&](ID2D1Brush* brush) {
@@ -3747,117 +4002,211 @@ struct Renderer::Resources {
         const unsigned monetBot = monetDarkTone(accent, isExpanded ? 0.14f : 0.19f, 0.40f, 0.64f);
         const unsigned monetGlow = monetDarkTone(accent, 0.58f, 0.52f, 0.82f);
 
-        // 三种光效（音乐光晕 / 计时运行光晕 / 更新微光）：先在外围铺一层 14dp 柔和漫射外光，壳体绘制后再叠清晰内沿流光边
+        // 三种边缘柔光（音乐光晕 / 计时运行光晕 / 更新微光）：
+        // 采用柔和多色流光光晕（蓝→青→靛紫→霓粉丝滑旋转梯度 + 多层空气感羽化外晕 + 轻盈内沿漫射）
         const bool rim = !isPopup && rect.bottom-rect.top >= 28.f && rect.right-rect.left > 52.f;
         const bool motion = card.animation && !card.persistent.reducedMotion;
         const bool media = card.card == Card::music && card.musicGlow;
         const bool timer = card.card == Card::timer && card.timerGlow;
         float activeGlowLevel = 0.f;
         float activeGlowPulse = 1.f;
-        unsigned activeGlowTint = 0x38bdf8u;
+        float activeGlowAngle = 0.f;
+        std::array<unsigned, 4> activeGlowPalette{0x4E9BFFu, 0x58D8F8u, 0x9B7BFFu, 0xE67CE8u};
+        auto makeOrbitGlowBrush = [&](const std::array<unsigned, 4>& pal, float angleRad, float opacityMul, float whiten = 0.f) -> ID2D1LinearGradientBrush* {
+            const float cx = (rect.left + rect.right) * 0.5f;
+            const float cy = (rect.top + rect.bottom) * 0.5f;
+            const float rx = (rect.right - rect.left) * 0.56f;
+            const float ry = (rect.bottom - rect.top) * 0.68f;
+            const float dx = std::cos(angleRad) * rx;
+            const float dy = std::sin(angleRad) * ry;
+            auto c = [&](unsigned rgb) -> D2D1_COLOR_F {
+                const unsigned col = whiten > 0.001f ? mixColor(rgb, 0xFFFFFFu, whiten) : rgb;
+                return ColorF(col, std::clamp(opacityMul, 0.f, 1.f));
+            };
+            return getCachedLinearGradient(
+                {
+                    {0.00f, c(pal[0])},
+                    {0.34f, c(pal[1])},
+                    {0.68f, c(pal[2])},
+                    {1.00f, c(pal[3])},
+                },
+                Point2F(cx - dx, cy - dy),
+                Point2F(cx + dx, cy + dy));
+        };
         if (rim && (media || timer || card.updateGlow)) {
             const auto now = std::chrono::steady_clock::now();
             const bool active = card.updateGlow || (media && playing) || (timer && card.running);
             if (wasGlowing && !active) glowStopped = now;
             wasGlowing = active;
             const float tail = motion && glowStopped != std::chrono::steady_clock::time_point{}
-                ? std::max(0.f, 1.f-std::chrono::duration<float>(now-glowStopped).count()/.42f) : 0.f;
+                ? std::max(0.f, 1.f-std::chrono::duration<float>(now-glowStopped).count()/.48f) : 0.f;
             const float level = active ? 1.f : tail*tail;
             if (level > .001f) {
                 const double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
                 const bool rhythm = media && !card.updateGlow && card.musicGlowMode == L"Rhythm";
-                const float pulse = !motion ? 1.f : rhythm
-                    ? .76f + .16f*float(std::sin(seconds*5.2)) + .08f*float(std::sin(seconds*8.6))
-                    : .82f + .18f*float(std::sin(seconds*(card.updateGlow ? 2.1 : 1.45)));
-                const unsigned tint = card.updateGlow ? 0x38bdf8u : (timer ? 0xff9f0au : monetDarkTone(accent, 0.66f, 0.68f, 0.94f));
+                const float pulse = !motion ? 0.92f : rhythm
+                    ? 0.72f + 0.18f * float(std::sin(seconds * 5.2)) + 0.10f * float(std::sin(seconds * 8.6))
+                    : 0.80f + 0.20f * float(std::sin(seconds * (card.updateGlow ? 1.65 : 1.15)));
+                // 柔和多色光谱：音乐光晕为冰蓝/雾青/靛紫/霓粉（轻融 18% 封面色），计时为柔暖晨金→雾紫极光，更新为清透雾蓝极光
+                if (card.updateGlow) {
+                    activeGlowPalette = {0x38BDF8u, 0x60A5FAu, 0x818CF8u, 0x5EEAD4u};
+                } else if (timer) {
+                    activeGlowPalette = {0xFBC15Au, 0xFB8D62u, 0xA78BFAu, 0x60A5FAu};
+                } else {
+                    const unsigned accentSoft = monetDarkTone(accent, 0.68f, 0.62f, 0.88f);
+                    activeGlowPalette = {
+                        mixColor(0x4E9BFFu, accentSoft, 0.16f),
+                        mixColor(0x58D8F8u, accentSoft, 0.14f),
+                        mixColor(0x9B7BFFu, accentSoft, 0.20f),
+                        mixColor(0xE67CE8u, accentSoft, 0.18f),
+                    };
+                }
                 activeGlowLevel = level;
                 activeGlowPulse = pulse;
-                activeGlowTint = tint;
-                ink->SetColor(ColorF(tint));
-                // 6 层平滑高斯衰减外溢柔光（扩展至 14 DIP，明暗壁纸均清晰可见）
-                for (int i = 5; i >= 0; --i) {
-                    ink->SetOpacity(.34f * std::exp(-.46f * i) * level * pulse);
-                    drawShellBorder(ink.Get(), 2.2f + 2.4f * i);
+                activeGlowAngle = motion ? static_cast<float>(std::fmod(seconds * 0.68, 2.0 * std::numbers::pi)) : 0.42f;
+
+                // 纤薄空气感多色外柔光（仅 3 层超克制微雾，总扩散约 3.5~4.5 DIP，彻底杜绝厚重廉价荧光圈）
+                static constexpr float kOuterWidths[3] = {5.0f, 3.0f, 1.5f};
+                static constexpr float kOuterAlphas[3] = {0.065f, 0.135f, 0.26f};
+                for (int i = 0; i < 3; ++i) {
+                    const float layerAlpha = kOuterAlphas[i] * level * pulse;
+                    if (auto* outerBrush = makeOrbitGlowBrush(activeGlowPalette, activeGlowAngle, layerAlpha)) {
+                        drawShellBorder(outerBrush, kOuterWidths[i]);
+                    }
                 }
-                ink->SetOpacity(1.f);
-                ink->SetColor(ColorF(ColorF::White));
             }
         } else if (rim) {
             wasGlowing = false;
             glowStopped = {};
         }
 
-        // 横向顶栏/任务栏胶囊、纵向侧边栏竖胶囊及同步开启独立圆形 WUC 背板的卫星圆岛均走真·实时高斯模糊透视层
+        // 横向顶栏/任务栏胶囊、纵向侧边栏竖胶囊及同步开启独立圆形 WUC 背板的卫星圆岛（仅凝光视效启用实时 HostBackdrop 透视层）
         const float shellW = rect.right - rect.left;
         const float shellH = rect.bottom - rect.top;
         const bool isSatelliteBox = shellW <= 50.f && shellH <= 50.f;
         const bool isMainShell = (shellW > 54.f && shellH > 26.f) || (shellH > 80.f && shellW > 26.f);
         const bool liveFrost = useWucHostBackdrop && (isMainShell || (isSatelliteBox && wucSatelliteActive));
-        if (isFluidLightField) {
-            // 黑色透射层不抬高暗部。白底下沿约 45% 亮度，背后各处独立透色。
-            const bool translucent = liveFrost || offscreenTarget != nullptr;
-            const float topAlpha = isExpanded ? 1.f : .94f;
-            const float baseAlpha = translucent ? .55f : .90f;
-            if (auto* veil = makeGrad({{0.f, ColorF(0x000000u, topAlpha)},
-                                       {1.f, ColorF(0x000000u, baseAlpha)}})) {
-                fillShellShape(veil);
+        bool shaderPaintedBorder = false;
+        auto drawIslandMaterialShader = [&](const IslandLiquidGlassParams& shaderParams) -> bool {
+            if (isSatelliteBox || customGeo || !liquidGlass || !liquidBgBlur) return false;
+            if (FAILED(liquidGlass->SetValue(0, reinterpret_cast<const BYTE*>(&shaderParams), sizeof(shaderParams)))) {
+                return false;
             }
-            if (auto* grain = ensureCouiNoiseBrush()) {
-                grain->SetOpacity(.018f);
-                fillShellShape(grain);
+            D2D1_MATRIX_3X2_F prevTx{};
+            dc->GetTransform(&prevTx);
+            float prevDpiX = 96.f, prevDpiY = 96.f;
+            dc->GetDpi(&prevDpiX, &prevDpiY);
+            dc->SetDpi(96.f, 96.f);
+            dc->SetTransform(Matrix3x2F::Identity());
+            const float pxLeft = std::max(0.f, std::floor(rect.left * scale) - 2.f);
+            const float pxTop = std::max(0.f, std::floor(rect.top * scale) - 2.f);
+            const float pxRight = std::min(static_cast<float>(backdropSize.width), std::ceil(rect.right * scale) + 2.f);
+            const float pxBottom = std::min(static_cast<float>(backdropSize.height), std::ceil(rect.bottom * scale) + 2.f);
+            if (pxRight > pxLeft + 1.f && pxBottom > pxTop + 1.f) {
+                const D2D1_RECT_F srcPx = RectF(pxLeft, pxTop, pxRight, pxBottom);
+                dc->DrawImage(liquidGlass.Get(), Point2F(pxLeft, pxTop), srcPx,
+                              D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             }
-        } else if (isIceFrost) {
-            // 2. 深邃墨黑烟熏毛玻璃（真·Win11 HostBackdropBrush 28px 实时穿透高斯模糊 + 高深邃度墨黑烟熏膜 + 四周暗角 + 封面丝绒柔光）：
-            // 无论压在纯白网页还是暗色窗口上，四周保持墨玉深邃感绝不发灰，中央微透背后柔光云团与封面漫射雾晕；
-            // 控制中心离屏实时预览（!window）保留清晰半透冰雾层次，避免回退为死黑实心块。
-            const bool isOffscreenPreview = offscreenTarget != nullptr;
-            const float aTop = liveFrost ? (isExpanded ? 0.88f : 0.85f) : (isOffscreenPreview ? 0.78f : 0.96f);
-            const float aMid = liveFrost ? (isExpanded ? 0.84f : 0.82f) : (isOffscreenPreview ? 0.70f : 0.95f);
-            const float aBot = liveFrost ? (isExpanded ? 0.90f : 0.87f) : (isOffscreenPreview ? 0.80f : 0.97f);
-            if (auto* grad = makeGrad({
-                    {0.00f, ColorF(0x080a0fu, aTop)},
-                    {0.48f, ColorF(0x10141eu, aMid)},
-                    {1.00f, ColorF(0x07090du, aBot)}
-                })) {
-                fillShellShape(grad);
+            dc->SetDpi(prevDpiX, prevDpiY);
+            dc->SetTransform(prevTx);
+            return true;
+        };
+
+        if (isLuminousGlass) {
+            // 1. 凝光视效：真机通过 DWM HostBackdrop 实时模糊与双层 Luminosity+Overlay 混色，
+            // 前景 GPU 着色器精确渲染凝光柔雾内晕与非对称双弧背景感知轮廓高光；离线/无 WUC 环境走完整单遍着色管线
+            const bool overlayMode = liveFrost || (offscreenTarget != nullptr);
+            const auto sp = makeLuminousGlassParams(
+                rect.left, rect.top, shellW, shellH, radius, scale,
+                isExpanded, overlayMode, liveFrost && wucLuminousBlended, accent, useMonet);
+            if (drawIslandMaterialShader(sp)) {
+                shaderPaintedBorder = true;
+            } else {
+                // 卫星圆岛或自定义几何回退：与主胶囊凝光视效像素级同色同透明度（顶 0.86 -> 中 0.78 -> 底 0.70）+ 底部莫奈微彩
+                const float topA = liveFrost ? 0.86f : 0.92f;
+                const float midA = liveFrost ? 0.78f : 0.86f;
+                const float botA = liveFrost ? 0.70f : 0.80f;
+                if (auto* veil = makeGrad({
+                        {0.00f, ColorF(0x030406u, topA)},
+                        {0.52f, ColorF(0x06070au, midA)},
+                        {1.00f, ColorF(0x08090du, botA)}
+                    })) {
+                    fillShellShape(veil);
+                }
+                const unsigned satMonet = (accent != 0u) ? mixColor(accent, 0xB894D8u, 0.25f) : 0xB894D8u;
+                if (auto* botGlow = getCachedRadialGradient(
+                        {
+                            {0.00f, ColorF(satMonet, useMonet ? 0.22f : 0.16f)},
+                            {0.58f, ColorF(satMonet, useMonet ? 0.08f : 0.05f)},
+                            {1.00f, ColorF(satMonet, 0.0f)}
+                        },
+                        Point2F((rect.left + rect.right) * 0.5f, rect.bottom - shellH * 0.06f),
+                        shellW * 0.55f, shellH * 0.42f)) {
+                    fillShellShape(botGlow);
+                }
+                if (auto* grain = ensureCouiNoiseBrush()) {
+                    grain->SetOpacity(0.014f);
+                    fillShellShape(grain);
+                }
             }
-            const float w = rect.right - rect.left;
-            const float h = rect.bottom - rect.top;
-            // 四周克制暗角（Vignette）：消除纯白背景下边缘发灰，还原暗夜墨玉四周沉稳、中心柔透的层次感
-            if (auto* vignette = getCachedRadialGradient(
-                    {
-                        {0.00f, ColorF(0x050507u, 0.00f)},
-                        {0.58f, ColorF(0x050507u, 0.04f)},
-                        {0.88f, ColorF(0x040406u, 0.22f)},
-                        {1.00f, ColorF(0x040406u, 0.36f)}
-                    },
-                    Point2F(rect.left + w * 0.44f, rect.top + h * 0.46f), w * 0.64f, h * 0.78f)) {
-                fillShellShape(vignette);
+        } else if (isMica) {
+            // 2. 原生云母材质（Windows 11 Dark Mica）：
+            // 真机 Windows 11 上主胶囊与卫星圆岛统一由 DWM TryCreateBlurredWallpaperBackdropBrush() 输出正宗原生 Mica，
+            // 前景仅叠极克制 Win11 顶部微光细边与微噪点，零双层重影与色差；不支持时自动回退至桌面壁纸云母着色器
+            if (liveFrost && wucMicaNative && !customGeo) {
+                if (auto* topSheen = makeGrad({
+                        {0.00f, ColorF(0xf4f7ffu, 0.045f)},
+                        {0.24f, ColorF(0xf4f7ffu, 0.010f)},
+                        {1.00f, ColorF(0xffffffu, 0.0f)}
+                    })) {
+                    fillShellShape(topSheen);
+                }
+                if (auto* grain = ensureCouiNoiseBrush()) {
+                    grain->SetOpacity(0.012f);
+                    fillShellShape(grain);
+                }
+            } else {
+                const auto sp = makeMicaParams(
+                    rect.left, rect.top, shellW, shellH, radius, scale, isExpanded, accent, useMonet);
+                if (drawIslandMaterialShader(sp)) {
+                    shaderPaintedBorder = true;
+                } else {
+                    const unsigned micaTop = useMonet ? mixColor(0x212329u, monetTop, 0.24f) : 0x212329u;
+                    const unsigned micaBot = useMonet ? mixColor(0x191b21u, monetBot, 0.20f) : 0x191b21u;
+                    if (auto* grad = makeGrad({
+                            {0.00f, ColorF(micaTop, 0.96f)},
+                            {1.00f, ColorF(micaBot, 0.97f)}
+                        })) {
+                        fillShellShape(grad);
+                    }
+                    if (auto* grain = ensureCouiNoiseBrush()) {
+                        grain->SetOpacity(0.014f);
+                        fillShellShape(grain);
+                    }
+                }
             }
-            // 封面/主题超柔雾光漫反射（如丝绒般从左侧封面中心向卡片中上部柔和晕开）
-            const unsigned haloRgb = (card.card == Card::music && allowContentMonet)
-                ? mixColor(0xeef2f7u, monetGlow, 0.42f)
-                : 0xdbe4f0u;
-            const float haloPeak = isOffscreenPreview ? (isExpanded ? 0.22f : 0.18f) : (isExpanded ? 0.14f : 0.11f);
-            const float cx = rect.left + w * (isExpanded ? 0.28f : 0.34f);
-            const float cy = rect.top + h * (isExpanded ? 0.36f : 0.42f);
-            if (auto* mistHalo = getCachedRadialGradient(
-                    {
-                        {0.00f, ColorF(haloRgb, haloPeak)},
-                        {0.46f, ColorF(haloRgb, haloPeak * 0.34f)},
-                        {0.82f, ColorF(haloRgb, haloPeak * 0.05f)},
-                        {1.00f, ColorF(haloRgb, 0.0f)}
-                    },
-                    Point2F(cx, cy), w * 0.56f, h * 0.90f)) {
-                fillShellShape(mistHalo);
-            }
-            // 顶部极轻柔和天光倒角微辉（不抢文字对比，仅勾勒丝滑曲面）
-            if (auto* topSheen = makeGrad({
-                    {0.00f, ColorF(0xffffffu, isOffscreenPreview ? 0.16f : 0.06f)},
-                    {0.20f, ColorF(0xffffffu, isOffscreenPreview ? 0.04f : 0.015f)},
-                    {1.00f, ColorF(0xffffffu, 0.0f)}
-                })) {
-                fillShellShape(topSheen);
+        } else if (isMonetGlass) {
+            // 3. 莫奈毛玻璃（移植自桌面小组件 MonetFrost）：真机走 WUC 24px 大半径柔雾模糊 + 莫奈深面纱前景着色器
+            const bool overlayMode = liveFrost || (offscreenTarget != nullptr);
+            const auto sp = makeMonetGlassParams(
+                rect.left, rect.top, shellW, shellH, radius, scale, isExpanded, overlayMode, accent);
+            if (drawIslandMaterialShader(sp)) {
+                shaderPaintedBorder = true;
+            } else {
+                // 卫星圆岛或自定义几何回退：小组件同款莫奈深面纱
+                const unsigned mgTop = monetDarkTone(accent != 0u ? accent : 0x636B88u, 0.16f, 0.28f, 0.54f);
+                const unsigned mgBot = monetDarkTone(accent != 0u ? accent : 0x636B88u, 0.19f, 0.30f, 0.56f);
+                const float mgAlpha = liveFrost ? 0.70f : 0.88f;
+                if (auto* grad = makeGrad({
+                        {0.00f, ColorF(mgTop, mgAlpha)},
+                        {1.00f, ColorF(mgBot, mgAlpha)}
+                    })) {
+                    fillShellShape(grad);
+                }
+                if (auto* grain = ensureCouiNoiseBrush()) {
+                    grain->SetOpacity(0.014f);
+                    fillShellShape(grain);
+                }
             }
         } else if (isColorCard) {
             // 3. 流彩渐变（ColorCard）：提取音乐封面/系统莫奈强调色生成饱满高质感三段渐变壳体
@@ -3943,9 +4292,9 @@ struct Renderer::Resources {
                     float coverAlpha = isExpanded
                         ? std::clamp(card.acrylicCardOpacity / 100.f * 0.55f, 0.18f, 0.55f)
                         : std::clamp(card.acrylicCapsuleOpacity / 100.f * 0.45f, 0.12f, 0.45f);
-                    dc->DrawBitmap(backdrop.Get(), rect, isFluidLightField ? coverAlpha * .28f : coverAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
+                    dc->DrawBitmap(backdrop.Get(), rect, isLuminousGlass ? coverAlpha * .28f : coverAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
                     ink->SetColor(ColorF(0x050608u));
-                    ink->SetOpacity(isFluidLightField ? .04f : .42f);
+                    ink->SetOpacity(isLuminousGlass ? .04f : .42f);
                     dc->FillRectangle(rect, ink.Get());
                     dc->PopLayer();
                 }
@@ -4034,28 +4383,29 @@ struct Renderer::Resources {
             }
         }
 
-        if (isFluidLightField) {
-            // 顶光、底部反射与内沿柔光共用卡片轮廓，避免叠出第二圈实线。
-            if (auto* halo = makeGrad({{0.f, ColorF(0xffffffu, .055f)},
-                                       {.42f, ColorF(0xffffffu, .008f)},
-                                       {1.f, ColorF(0xffffffu, .036f)}})) {
-                drawShellBorder(halo, 2.f, 1.f);
+        if (shaderPaintedBorder) {
+            // 凝光视效双弧轮廓高光与云母 1px 顶部微光边已由 GPU 像素着色器精准渲染，零双线重影
+        } else if (isLuminousGlass) {
+            // 卫星圆岛等回退路径的凝光内辉与上亮下柔双弧轮廓高光
+            if (auto* halo = makeGrad({{0.f, ColorF(0xffffffu, .085f)},
+                                       {.45f, ColorF(0xffffffu, .012f)},
+                                       {1.f, ColorF(0xffffffu, .055f)}})) {
+                drawShellBorder(halo, 2.2f, 1.0f);
             }
-            if (auto* edge = makeGrad({{0.f, ColorF(0xffffffu, .29f)},
-                                       {.25f, ColorF(0xffffffu, .06f)},
+            if (auto* edge = makeGrad({{0.f, ColorF(0xffffffu, .36f)},
+                                       {.28f, ColorF(0xffffffu, .06f)},
                                        {.72f, ColorF(0xffffffu, .06f)},
-                                       {1.f, ColorF(0xffffffu, .18f)}})) {
-                drawShellBorder(edge, 1.f / scale, .5f / scale);
+                                       {1.f, ColorF(0xffffffu, .24f)}})) {
+                drawShellBorder(edge, 1.0f / scale, 0.5f / scale);
             }
-        } else if (isIceFrost) {
-            // 深邃烟熏毛玻璃专属 1px 暗夜微光内切角描边（克制高级，零刺眼白框）
-            if (auto* smokeRim = makeGrad({
-                    {0.00f, ColorF(0xffffffu, 0.16f)},
-                    {0.22f, ColorF(0xffffffu, 0.095f)},
-                    {0.78f, ColorF(0xffffffu, 0.085f)},
-                    {1.00f, ColorF(0xffffffu, 0.11f)}
+        } else if (isMica || isMonetGlass) {
+            // Win11 原生云母 / 莫奈毛玻璃回退路径的 1px 顶部微光切面描边（克制温润，零杂边）
+            if (auto* micaRim = makeGrad({
+                    {0.00f, ColorF(0xf5f8ffu, 0.22f)},
+                    {0.26f, ColorF(0xf5f8ffu, 0.09f)},
+                    {1.00f, ColorF(0xf5f8ffu, 0.065f)}
                 })) {
-                drawShellBorder(smokeRim, 1.0f / scale, 0.5f / scale);
+                drawShellBorder(micaRim, 1.0f / scale, 0.5f / scale);
             }
         } else if (card.card != Card::music && !isLightField && !useMonet) {
             ink->SetColor(ColorF(ColorF::White));
@@ -4091,15 +4441,14 @@ struct Renderer::Resources {
             }
         }
 
-        // 三种光效的第二层：在壳体表面之上叠加清晰细腻的 2.0dp 内沿流光边缘，白底桌面也一眼可见光晕
+        // 边缘柔光的第二层：仅叠加极纤细精致的 1.05dp 流光发丝边与极轻内沿柔折射（不厚、不糊、不廉价）
         if (activeGlowLevel > 0.001f) {
-            ink->SetColor(ColorF(activeGlowTint));
-            ink->SetOpacity(0.68f * activeGlowLevel * activeGlowPulse);
-            drawShellBorder(ink.Get(), 2.0f, 0.8f);
-            ink->SetOpacity(0.28f * activeGlowLevel * activeGlowPulse);
-            drawShellBorder(ink.Get(), 5.0f, 2.2f);
-            ink->SetColor(ColorF(ColorF::White));
-            ink->SetOpacity(1.f);
+            if (auto* innerHalo = makeOrbitGlowBrush(activeGlowPalette, activeGlowAngle, 0.14f * activeGlowLevel * activeGlowPulse)) {
+                drawShellBorder(innerHalo, 1.8f, 0.9f);
+            }
+            if (auto* crispThread = makeOrbitGlowBrush(activeGlowPalette, activeGlowAngle, 0.56f * activeGlowLevel * activeGlowPulse, 0.32f)) {
+                drawShellBorder(crispThread, 1.05f, 0.5f);
+            }
         }
 
         if (hasCursor && cursorX >= rect.left && cursorX <= rect.right && cursorY >= rect.top && cursorY <= rect.bottom) {
@@ -4532,7 +4881,7 @@ struct Renderer::Resources {
                 const unsigned tint = activityTint(card);
                 if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
                     const auto copy = compactAiSessionCopy(card);
-                    drawAgentBrandBadge(card.id, cx, morphT + 20.f, 10.f, pillAlpha, copy.waiting);
+                    drawAgentBrandBadge(card.id, cx, morphT + 20.f, 10.f, pillAlpha, copy.waiting, card.title);
                     const std::wstring shortState = copy.approval ? L"审批"
                         : (copy.waiting ? L"回复" : (card.value == L"执行工具" ? L"工具" : L"思考"));
                     const unsigned stateCol = copy.waiting ? 0xF5C451u : 0xFFFFFFu;
@@ -5070,7 +5419,7 @@ struct Renderer::Resources {
             if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
                 const auto copy = compactAiSessionCopy(card);
                 const float cx = badgeX + badgeSize * 0.5f, cy = badgeY + badgeSize * 0.5f;
-                drawAgentBrandBadge(card.id, cx, cy, badgeSize * 0.42f, 1.f, copy.waiting);
+                drawAgentBrandBadge(card.id, cx, cy, badgeSize * 0.42f, 1.f, copy.waiting, card.title);
                 const float tx = badgeX + badgeSize + 10.f;
                 const float badgeReserve = copy.waiting ? 54.f : 0.f;
                 const float tw = std::max(40.f, c.left + c.width - tx - 12.f - badgeReserve);
@@ -5262,18 +5611,37 @@ struct Renderer::Resources {
         currentHcHighlight = frame.hcHighlight;
         currentHcHighlightText = frame.hcHighlightText;
         prepareActivity(frame);
-        if (useWucHostBackdrop && frame.activity) {
+        const auto isLuminousMat = [](const std::wstring& m) {
+            return m == L"LiquidGlass" || m == L"Glass" || m == L"LightField" || m == L"Luminous" || m == L"LuminousGlass";
+        };
+        const auto isMicaMat = [](const std::wstring& m) {
+            return m == L"MonetFrost" || m == L"Mica" || m == L"MicaAlt";
+        };
+        const auto isMonetGlassMat = [](const std::wstring& m) {
+            return m == L"MonetGlass" || m == L"MonetBlur";
+        };
+        const auto usesWucBackdrop = [&](const std::wstring& m) {
+            return isLuminousMat(m) || isMonetGlassMat(m) || (wucMicaNative && isMicaMat(m));
+        };
+        if (frame.activity) {
             const auto& card = *frame.activity;
             const bool expanded = frame.taskbar ? frame.taskbarExpanded :
                 frame.sideDock ? frame.sideExpandMix > .5f : frame.height > 100.f;
             const auto& material = card.card == Card::notice ? card.popupMaterial :
                 expanded ? card.islandMaterial : frame.height < 30.f ? card.miniMaterial : card.classicMaterial;
-            const bool smoked = material == L"LiquidGlass" || material == L"LightField" || material == L"Glass";
-            if (smokedActive != smoked) {
-                const auto& brush = smoked ? smokedBrush : frostBrush;
-                wucBackdropVisual.Brush(brush);
-                wucSatelliteBackdropVisual.Brush(brush);
-                smokedActive = smoked;
+            if (isLuminousMat(material) || isMicaMat(material) || isMonetGlassMat(material)) {
+                const bool needsLiveWallpaperSlice = !useWucHostBackdrop || (isMicaMat(material) && !wucMicaNative);
+                ensureLiquidGlassBackdrops(needsLiveWallpaperSlice);
+            }
+            if (useWucHostBackdrop) {
+                const int wantKind = isLuminousMat(material) ? 0 : (isMonetGlassMat(material) ? 2 : 1);
+                if (activeWucBrushKind != wantKind) {
+                    const auto& brush = (wantKind == 0) ? smokedBrush
+                        : (wantKind == 2 ? monetGlassBrush : frostBrush);
+                    wucBackdropVisual.Brush(brush);
+                    wucSatelliteBackdropVisual.Brush(brush);
+                    activeWucBrushKind = wantKind;
+                }
             }
         }
         if (!frame.bottom) {
@@ -5312,10 +5680,7 @@ struct Renderer::Resources {
             return;
         }
         if (frame.sideDock) {
-            const auto isGlassMat = [](const std::wstring& m) {
-                return m == L"LiquidGlass" || m == L"Glass" || m == L"MonetFrost" || m == L"LightField";
-            };
-            // 侧边栏所有形态已统一为标准全圆角胶囊/卡片，收起态与展开态均可安全启用 WUC Soft 抗锯齿实时高斯模糊
+            // 仅凝光视效启用 WUC 实时背后模糊；云母材质直接采样桌面壁纸，无需穿透应用窗口
             const float mix = std::clamp(frame.sideExpandMix, 0.f, 1.f);
             const float hideMix = std::clamp(frame.sideHideMix, 0.f, 1.f);
             const bool hasMorphBox = frame.sideMorphBox.width > 1.f && frame.sideMorphBox.height > 1.f;
@@ -5328,8 +5693,8 @@ struct Renderer::Resources {
                 : (hasMorphBox ? std::clamp(frame.sideMorphRadius, 2.f, std::min(bw, bh) * 0.5f)
                                : std::lerp(std::min(bw, bh) * 0.5f, std::min(bh * 0.5f, frame.activity ? frame.activity->radius : 22.f), mix));
             const bool sideNeedsGlass = frame.activity && hideMix < 0.45f && (
-                (mix > 0.5f && isGlassMat(frame.activity->islandMaterial)) ||
-                (mix <= 0.5f && isGlassMat(frame.activity->classicMaterial)));
+                (mix > 0.5f && usesWucBackdrop(frame.activity->islandMaterial)) ||
+                (mix <= 0.5f && usesWucBackdrop(frame.activity->classicMaterial)));
             if (sideNeedsGlass && !currentHighContrast && !frame.sideHiddenStrip && !frame.sidePreview) {
                 updateWucBackdrop(true, bx, by, bw, bh, br);
             } else {
@@ -5347,8 +5712,7 @@ struct Renderer::Resources {
         }
         if (frame.taskbar) {
             const bool tbNeedsGlass = !currentHighContrast && frame.taskbarExpanded && frame.activity &&
-                (frame.activity->islandMaterial == L"LiquidGlass" || frame.activity->islandMaterial == L"Glass" ||
-                 frame.activity->islandMaterial == L"MonetFrost" || frame.activity->islandMaterial == L"LightField");
+                usesWucBackdrop(frame.activity->islandMaterial);
             if (tbNeedsGlass) {
                 const Box& cb = frame.taskbarCard;
                 updateWucBackdrop(true, cb.left, cb.top, cb.width, cb.height, std::min(cb.height * 0.5f, frame.activity->radius));
@@ -5483,17 +5847,14 @@ struct Renderer::Resources {
         }
         if (medium>0 && frame.activity->card==Card::music) progress.prepare(dc.Get(),frame.activity->style,resolveAccent(*frame.activity));
         float reveal = frame.dual && frame.height>=33.f && frame.width <= (canvasWidth - 60.f) ? std::max(0.f,1-(std::max(0.f, frame.height-42.f))/7.56f) : 0.f;
-        // 检测当前帧是否使用实时毛玻璃 / 曜光流体材质：启用 Windows.UI.Composition HostBackdropBrush
-        // 实现真正穿透背后桌面与任意应用窗口的 24px GPU 实时高斯模糊，与上层单一 G2 连续曲线壳体严丝合缝融合
-        const auto isGlassMaterial = [](const std::wstring& m) {
-            return m == L"LiquidGlass" || m == L"Glass" || m == L"MonetFrost" || m == L"LightField";
-        };
-        const bool isCurrentFrostedGlass = frame.activity && !frame.hiddenStrip && frame.height >= 26.f && (
-            (frame.activity->card == Card::notice && isGlassMaterial(frame.activity->popupMaterial)) ||
-            (frame.height > 100.f && isGlassMaterial(frame.activity->islandMaterial)) ||
-            (frame.height < 30.f && isGlassMaterial(frame.activity->miniMaterial)) ||
-            (frame.height >= 30.f && frame.height <= 100.f && isGlassMaterial(frame.activity->classicMaterial)));
-        if (isCurrentFrostedGlass) {
+        // 凝光视效使用 HostBackdropBrush 实时穿透模糊 + 双层凝光混色；
+        // 云母材质在 Win11 上使用系统原生 TryCreateBlurredWallpaperBackdropBrush（仅采桌面壁纸，不透窗口）
+        const bool isCurrentLuminousBackdrop = frame.activity && !frame.hiddenStrip && frame.height >= 26.f && (
+            (frame.activity->card == Card::notice && usesWucBackdrop(frame.activity->popupMaterial)) ||
+            (frame.height > 100.f && usesWucBackdrop(frame.activity->islandMaterial)) ||
+            (frame.height < 30.f && usesWucBackdrop(frame.activity->miniMaterial)) ||
+            (frame.height >= 30.f && frame.height <= 100.f && usesWucBackdrop(frame.activity->classicMaterial)));
+        if (isCurrentLuminousBackdrop) {
             updateWucBackdrop(true, left, shellTop, frame.width, frame.height, frame.radius);
             if (reveal > 0.25f) {
                 const float halfCanvas = canvasWidth * 0.5f;

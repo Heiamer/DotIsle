@@ -107,10 +107,6 @@ func (a *App) pluginsPage(x, y, w float32) float32 {
 		name := stateString(entry, id, "name")
 		enabled := entry["enabled"] == true
 		err := stateString(entry, "", "error")
-		if y+194 < a.scrollY() || y > a.scrollY()+float32(clipH) {
-			y += 214
-			continue
-		}
 		appleWidgetSurface(p, overviewRect{"", x, y, w, 194})
 		Label(name, x+22, y+20, 18, s.OnSurface, true, w-250)
 		Label(id+" · "+stateString(entry, "", "version"), x+22, y+50, 11, s.OnSurfaceVariant, false, w-250)
@@ -227,10 +223,6 @@ func (a *App) reminderPluginRows(x, y, w float32) float32 {
 		height := float32(138)
 		if plugin.id == "hydration" {
 			height = 263
-		}
-		if y+height < a.scrollY() || y > a.scrollY()+float32(clipH) {
-			y += height + 12
-			continue
 		}
 		value, supported := values[plugin.id].(map[string]any)
 		available := a.Connected && supported

@@ -484,8 +484,8 @@ func (a *App) stageActiveMaterial60() string {
 }
 
 // drawStageMaterialShell60 在动效预演画布中 1:1 还原四档原生材质的光学层次：
-// 1. 冰雾毛玻璃（MonetFrost）：同坐标真·28px 高斯模糊壁纸穿透 + 墨玉烟熏透光膜 + 四周暗角 + 封面柔雾光晕 + 霜白棱光边
-// 2. 曜光流体（LiquidGlass）：同坐标模糊壁纸穿透 + 上墨黑丝绒过渡至下高透莫奈光场折射 + 镜面玻璃折痕
+// 1. 凝光视效（LiquidGlass）：同坐标大半径高斯模糊壁纸穿透 + 深色凝光双层混色 + 柔雾内辉光 + 上沿主弧/下沿副弧非对称双弧光边
+// 2. 云母材质（MonetFrost）：超大半径柔化壁纸色彩云团 + 深邃温润 Dark Mica Luminosity/Tint 基底 + 克制顶部微光细边
 // 3. 流彩渐变（ColorCard）：高饱和三段封面/莫奈渐变卡 + 顶部玻璃反光
 // 4. 曜黑哑光（SolidDark）：完全不透背景的纯粹极深黑哑光基底
 func drawStageMaterialShell60(p *ui.Painter, r ui.Rect, radius float32, mat string, sceneOffset ui.Point, sceneSize ui.Point, backdrop *stageBackdropPair60, accent, near, far uint32) {
@@ -498,35 +498,57 @@ func drawStageMaterialShell60(p *ui.Painter, r ui.Rect, radius float32, mat stri
 			}
 		}
 		switch mat {
-		case "LiquidGlass":
-			if backdrop != nil && backdrop.smoke != nil {
-				p.Image(backdrop.smoke, ui.Rect{X: r.X - sceneOffset.X, Y: r.Y - sceneOffset.Y, W: sceneSize.X, H: sceneSize.Y}, ui.Cover)
-			}
-			p.FillGradient(r, ui.LinearGradient{Angle: 180, From: Col(0), To: AlphaCol(0, .55)}, 0)
-		case "MonetFrost": // 冰雾毛玻璃：真·高斯模糊穿透背板 + 轻盈墨玉烟熏膜 + 四周暗角 + 封面丝绒雾晕 + 霜白边光
+		case "LiquidGlass": // 凝光视效：高斯模糊背板 + 深色凝光双层混色膜 + 柔雾内辉光 + 上下非对称凝光微光
 			drawBackdropBlur()
-			// 轻盈墨玉烟熏半透膜：保住文字高对比，同时清晰透出背后 28px 模糊亮斑与色彩层次
+			// 等效 Luminosity(0xA4515151) + Overlay(0xB30F0F0F) 的深邃通透凝光叠层
 			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-				{At: 0.00, Color: AlphaCol(0x0A0D14, 0.56)},
-				{At: 0.48, Color: AlphaCol(0x111622, 0.44)},
-				{At: 1.00, Color: AlphaCol(0x090C12, 0.58)},
+				{At: 0.00, Color: AlphaCol(0x0D1016, 0.64)},
+				{At: 0.50, Color: AlphaCol(0x141822, 0.52)},
+				{At: 1.00, Color: AlphaCol(0x090B10, 0.66)},
 			}}, 0)
-			// 左侧封面丝绒柔雾漫射光晕
-			haloCol := mix(0xF0F6FF, accent, 0.46)
-			p.FillRadialGradient(ui.Rect{X: r.X - r.W*0.06, Y: r.Y - r.H*0.18, W: r.W * 0.72, H: r.H * 1.36}, ui.RadialGradient{
-				Center: ui.Point{X: 0.34, Y: 0.46}, Radius: r.W * 0.42,
+			// 凝光柔雾内辉光（贴近上下沿向中心四次方收束）
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0.00, Color: AlphaCol(0xFFFFFF, 0.16)},
+				{At: 0.14, Color: AlphaCol(0xF0F6FF, 0.05)},
+				{At: 0.50, Color: AlphaCol(0xFFFFFF, 0.00)},
+				{At: 0.86, Color: AlphaCol(0xE8F1FF, 0.04)},
+				{At: 1.00, Color: AlphaCol(0xFFFFFF, 0.11)},
+			}}, 0)
+			// 极克制主题色相漫射点缀
+			p.FillRadialGradient(ui.Rect{X: r.X - r.W*0.04, Y: r.Y - r.H*0.16, W: r.W * 0.68, H: r.H * 1.32}, ui.RadialGradient{
+				Center: ui.Point{X: 0.30, Y: 0.42}, Radius: r.W * 0.44,
 				Stops: []ui.GradientStop{
-					{At: 0.00, Color: AlphaCol(haloCol, 0.24)},
-					{At: 0.48, Color: AlphaCol(haloCol, 0.09)},
-					{At: 1.00, Color: AlphaCol(haloCol, 0)},
+					{At: 0.00, Color: AlphaCol(accent, 0.14)},
+					{At: 0.55, Color: AlphaCol(accent, 0.04)},
+					{At: 1.00, Color: AlphaCol(accent, 0)},
 				},
 			}, 0)
-			// 顶部霜白毛玻璃天光倒角微辉
+		case "MonetFrost": // 云母材质：超大半径柔化桌面壁纸云团 + 深色云母温润炭灰基底 + 顶部轻柔天光漫射
+			drawBackdropBlur()
+			// 标准 Dark Mica 温润炭灰 Luminosity + Tint 叠层（沉静哑光、透出柔和壁纸色温）
 			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-				{At: 0.00, Color: AlphaCol(0xFFFFFF, 0.26)},
-				{At: 0.16, Color: AlphaCol(0xEEF6FF, 0.07)},
-				{At: 0.55, Color: AlphaCol(0xFFFFFF, 0)},
-				{At: 1.00, Color: AlphaCol(0xFFFFFF, 0.08)},
+				{At: 0.00, Color: AlphaCol(0x1E2026, 0.80)},
+				{At: 0.52, Color: AlphaCol(0x1B1D23, 0.76)},
+				{At: 1.00, Color: AlphaCol(0x181A20, 0.83)},
+			}}, 0)
+			// 云母顶部极轻天光漫射（无刺眼反光，还原温润石材微光）
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0.00, Color: AlphaCol(0xF4F7FF, 0.06)},
+				{At: 0.28, Color: AlphaCol(0xF4F7FF, 0.015)},
+				{At: 1.00, Color: AlphaCol(0xFFFFFF, 0)},
+			}}, 0)
+		case "MonetGlass": // 莫奈毛玻璃：大半径磨砂 + 小组件同源莫奈深面纱 + 柔和顶光
+			drawBackdropBlur()
+			monetBase := mix(accent, 0x1E222E, 0.68)
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0.00, Color: AlphaCol(monetBase, 0.72)},
+				{At: 0.55, Color: AlphaCol(monetBase, 0.68)},
+				{At: 1.00, Color: AlphaCol(mix(monetBase, accent, 0.16), 0.72)},
+			}}, 0)
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{At: 0.00, Color: AlphaCol(0xF6F8FF, 0.07)},
+				{At: 0.30, Color: AlphaCol(0xF6F8FF, 0.015)},
+				{At: 1.00, Color: AlphaCol(0xFFFFFF, 0)},
 			}}, 0)
 		case "ColorCard": // 流彩渐变：三段饱满封面/莫奈氛围渐变卡（不透背景）
 			midCol := mix(near, far, 0.48)
@@ -556,9 +578,11 @@ func drawStageMaterialShell60(p *ui.Painter, r ui.Rect, radius float32, mat stri
 func stageMaterialBorder60(mat string) s.Color {
 	switch mat {
 	case "LiquidGlass":
-		return AlphaCol(0xFFFFFF, 0.13)
+		return AlphaCol(0xEEF4FF, 0.42)
 	case "MonetFrost":
-		return AlphaCol(0xEEF6FF, 0.38)
+		return AlphaCol(0xE8EEFA, 0.14)
+	case "MonetGlass":
+		return AlphaCol(0xEEF3FF, 0.22)
 	case "ColorCard":
 		return AlphaCol(0xFFFFFF, 0.32)
 	default:
@@ -807,7 +831,8 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 			)
 			if fx[2] {
 				card.Style(s.Shadow(
-					s.BoxShadow{Blur: 28, Spread: 3, Color: AlphaCol(accent, 0.48+0.20*breath)},
+					s.BoxShadow{X: -2, Y: -1, Blur: 10, Spread: 0, Color: AlphaCol(0x5CA8FF, 0.24+0.10*breath)},
+					s.BoxShadow{X: 2, Y: 1, Blur: 10, Spread: 0, Color: AlphaCol(0xB47CFF, 0.22+0.10*breath)},
 					s.BoxShadow{Y: 14, Blur: 32, Spread: -4, Color: AlphaCol(0x000000, 0.48)},
 				))
 			}
@@ -878,7 +903,8 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 		)
 		if fx[2] {
 			isle.Style(s.Shadow(
-				s.BoxShadow{Blur: 28, Spread: 3, Color: AlphaCol(accent, 0.48+0.20*breath)},
+				s.BoxShadow{X: -2, Y: -1, Blur: 9, Spread: 0, Color: AlphaCol(0x5CA8FF, 0.26+0.10*breath)},
+				s.BoxShadow{X: 2, Y: 1, Blur: 9, Spread: 0, Color: AlphaCol(0xB47CFF, 0.24+0.10*breath)},
 				s.BoxShadow{Y: 12, Blur: 28, Spread: -4, Color: AlphaCol(0x000000, 0.42)},
 			))
 		}

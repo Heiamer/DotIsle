@@ -144,7 +144,7 @@ def create_complete_release_assets(
     # 源码 ZIP 归档
     source_zip = assets_dir / f"DotIsle-{version}-Source.zip"
     with zipfile.ZipFile(source_zip, "w", compression=zipfile.ZIP_DEFLATED) as szf:
-        szf.writestr(f"DotIsle-{version}-Source/CMakeLists.txt", "project(island_core VERSION 6.0.0)\n")
+        szf.writestr(f"DotIsle-{version}-Source/CMakeLists.txt", f"project(island_core VERSION {version})\n")
 
     # 安装器可执行产物（PE MZ 头 + 非空载荷）
     (assets_dir / f"DotIsle-{version}-Setup.exe").write_bytes(b"MZ\x90\x00dotisle-setup-stub")
@@ -207,7 +207,7 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                         )
                     self.assertEqual(result["ok"], expected_ok, msg=str(result))
 
-    VERSION = "6.0.0"
+    VERSION = "6.0.2"
 
     def test_non_object_inventory_fails_even_with_correct_archive_hashes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

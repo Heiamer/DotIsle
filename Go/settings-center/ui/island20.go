@@ -18,13 +18,13 @@ func (a *App) islandAsideW60(w float32) float32 {
 	if w < islandAsideMin60 || a.islandBaseTab == 4 || a.islandBaseTab == islandMotionStage60 {
 		return 0
 	}
-	return min(float32(420), w*.36) + 20
+	return min(float32(424), w*.36) + themes.PageX60
 }
 
 // islandAside60 stays put while the settings scroll, so every change is seen.
 func (a *App) islandAside60(t *tokens60, x, y, w float32) {
 	a.ensureIslandDraft60()
-	const stageH float32 = 252
+	const stageH float32 = 256
 	a.islandPreviewCard60(t, x, y, w, stageH)
 	a.islandGuide20(t, x, y+stageH+themes.CardGap60, w)
 }
@@ -34,15 +34,15 @@ func (a *App) islandAside60(t *tokens60, x, y, w float32) {
 func (a *App) island20Page(x, y, w float32) float32 {
 	a.ensureIslandDraft60()
 	t := theme60(&a.Palette)
-	right := float32(20)
+	right := themes.PageX60
 	if a.islandAsideShown {
-		right = themes.CardGap60
+		right = float32(20)
 	}
-	x, y, w = x+20, y+10, w-20-right
+	x, y, w = x+themes.PageX60, y+themes.PageTop60, w-themes.PageX60-right
 	if !a.islandAsideShown && a.islandBaseTab != 4 && a.islandBaseTab != islandMotionStage60 {
-		const stageH float32 = 190
+		const stageH float32 = 196
 		a.islandPreviewCard60(&t, x, y, w, stageH)
-		y = a.islandGuide20(&t, x, y+stageH+themes.SpaceSM60, w) + themes.SpaceSM60
+		y = a.islandGuide20(&t, x, y+stageH+themes.CardGap60, w) + themes.CardGap60
 	}
 	return a.islandGroups60(&t, x, y, w)
 }
@@ -52,9 +52,9 @@ func (a *App) islandPresets20(t *tokens60, x, y, w float32) float32 {
 	presets := [...]struct {
 		key, title, badge, desc string
 	}{
-		{"music", "纯净听歌党", "推荐", "标准岛，关闭双胶囊"},
-		{"productivity", "桌面效率党", "办公", "标准岛，开启双胶囊、验证码和设备提醒"},
-		{"gaming", "游戏防误触", "沉浸", "迷你胶囊，关闭双胶囊"},
+		{"music", "纯净听歌党", "推荐", "标准悬浮岛，关闭双胶囊"},
+		{"productivity", "桌面效率党", "办公", "标准悬浮岛，开启双胶囊、验证码和设备提醒"},
+		{"gaming", "游戏防误触", "沉浸", "全屏自动隐藏，关闭双胶囊"},
 	}
 	const gap = themes.CardGap60
 	const cardH float32 = 76
@@ -130,7 +130,7 @@ func (a *App) applyScenePreset20(key string) {
 		a.applyIsland60()
 		a.pushToast("已切换「桌面效率党」预设（即时生效）")
 	case "gaming":
-		d.sizeMode = "mini"
+		d.sizeMode = "classic"
 		d.dualSatellite = false
 		d.hideFullscreen = true
 		d.dirty = true
@@ -268,57 +268,87 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 	const pad = themes.CardPad60
 	const row = themes.RowHeight44
 	const inset = themes.SpaceXS60
-	// 基础外观卡保持清爽聚焦：形态 + 5 档统一材质 + 悬空距 + 全屏隐藏 + 显示器 + 圆角 + 双胶囊；其余字体/尺寸等均归入「高级设置」二级菜单
-	const matRowH float32 = 82
-	const h = 4*row + matRowH + 2*themes.RowHeight56 + 2*inset
+	// 基础外观卡保持清爽聚焦：四档原生材质（内嵌圆角分组轨道） + 悬空距 + 全屏隐藏 + 显示器 + 圆角 + 双胶囊；其余字体/尺寸等均归入「高级设置」二级菜单
+	const matRowH float32 = 96
+	const h = 3*row + matRowH + 2*themes.RowHeight56 + 2*inset
 	card60(t, x, y, w, h, themes.RadiusCard60)
 	left, right := x+pad, x+w-pad
 	inner := right - left
 	cur := y + inset
 	d := &a.islandDraft
-	mode := 0
-	if d.sizeMode == "mini" {
-		mode = 1
-	}
-	// The segmented picker and display menu exceed SettingRow60's trailing slot.
+	// The display menu exceeds SettingRow60's trailing slot.
 	wideRow := func(title string, control func(float32)) {
 		label60(title, left, cur+(row-themes.TypeBodyStrong60.LineHeight)/2, themes.TypeBodyStrong60.Size, t.text, 500, inner-280)
 		control(cur + (row-30)/2)
 		cur += row
 		rule60(t, left, cur, inner)
 	}
-	wideRow("灵动岛形态", func(top float32) {
-		segmented60(t, []string{"标准悬浮岛", "迷你胶囊"}, right-216, top, 216, 30, mode, func(i int) {
-			next := a.islandDraft
-			if i == 1 {
-				next.sizeMode = "mini"
-			} else {
-				next.sizeMode = "classic"
-			}
-			next.dirty = true
-			a.islandDraft = next
-			a.applyIsland60()
-		})
-	})
-	// 4 档灵动岛原生材质：曜光流体 / 冰雾毛玻璃 / 流彩渐变 / 曜黑哑光
+	// 5 档灵动岛原生材质：凝光视效 / 云母材质 / 莫奈毛玻璃 / 流彩渐变 / 曜黑哑光（同心内嵌圆角轨道分组）
 	curMat := materialSelectedValue60(a.settings(), "IslandMaterial", "SolidDark")
-	label60("灵动岛材质", left, cur+11, themes.TypeBodyStrong60.Size, t.text, 500, 140)
-	rightLabel60("四档原生渲染材质 · 实时生效", right-210, cur+12, 210, 11.5, t.muted, false)
-	const matGap float32 = 8
-	matBtnW := (inner - matGap*float32(len(materialOptions)-1)) / float32(len(materialOptions))
+	label60("灵动岛材质", left, cur+14, themes.TypeBodyStrong60.Size, t.text, 600, 140)
+	rightLabel60("五档原生渲染材质 · 实时生效", right-220, cur+15, 220, 12, t.muted, false)
+	const trayPad float32 = 4
+	const trayH float32 = 42
+	ui.Box().Style(
+		style.Position(style.Absolute), style.Left(left), style.Top(cur+42), style.Width(inner), style.Height(trayH),
+		style.Radius(themes.RadiusInset60+2), style.Background(Col(t.inset)),
+	).IgnoreInput(true)
+	const matGap float32 = 4
+	matBtnW := (inner - trayPad*2 - matGap*float32(len(materialOptions)-1)) / float32(len(materialOptions))
+	selMatIdx := 0
+	for i, opt := range materialOptions {
+		if opt[1] == curMat {
+			selMatIdx = i
+			break
+		}
+	}
+	c := ui.Current()
+	matPos := namedSpringValue("island-mat-slider", float32(selMatIdx), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+	matThumb := ui.Box().Style(
+		style.Position(style.Absolute),
+		style.Left(left+trayPad+matPos*(matBtnW+matGap)),
+		style.Top(cur+42+trayPad),
+		style.Width(matBtnW),
+		style.Height(trayH-trayPad*2),
+		style.Radius(themes.RadiusControl60),
+		style.Background(Col(t.blue)),
+	).IgnoreInput(true)
+	if !t.highContrast {
+		matThumb.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: AlphaCol(t.blue, 0.28)}))
+	}
 	for i, opt := range materialOptions {
 		i, opt := i, opt
 		active := opt[1] == curMat
-		kind := ButtonKindInset
+		btn := ui.ButtonBase().Key("btn60-island-mat-"+opt[1]).Label(opt[0]).AccessSelected(active).Style(
+			style.Position(style.Absolute),
+			style.Left(left+trayPad+float32(i)*(matBtnW+matGap)),
+			style.Top(cur+42+trayPad),
+			style.Width(matBtnW),
+			style.Height(trayH-trayPad*2),
+			style.Radius(themes.RadiusControl60),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.Cursor(style.CursorPointer),
+			style.Background(style.Transparent),
+			style.Pressed(style.Scale(0.97)),
+			poseOnlySnappy,
+		)
+		ink, weight := t.secondary, 500
 		if active {
-			kind = ButtonKindPrimary
+			ink, weight = t.onBlue, 600
+		} else {
+			btn.Style(style.Hover(style.Background(hoverFill60(t))))
 		}
-		Button60(t, "island-mat-"+opt[1], left+float32(i)*(matBtnW+matGap), cur+40, matBtnW, 32, opt[0], "", kind, true, func() {
+		btn.OnClick(wrapClick(func() {
+			playSelectCue()
 			for _, key := range islandMaterialKeys60 {
 				a.pushNative(key, opt[1])
 			}
 			a.pushToast("已切换为「" + opt[0] + "」材质")
-		}).AccessSelected(active)
+		}))
+		btn.Children(func() {
+			centered60(opt[0], 0, 0, matBtnW, trayH-trayPad*2, 13, ink, weight).IgnoreInput(true)
+		})
 	}
 	cur += matRowH
 	rule60(t, left, cur, inner)

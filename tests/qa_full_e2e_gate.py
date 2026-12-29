@@ -255,7 +255,7 @@ def run_full_e2e_gate(
 
 
 def print_gate_summary(report: dict[str, Any]) -> None:
-    version = report.get("version", "6.0.0")
+    version = report.get("version", "6.0.2")
     is_gha = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
     print(f"=== DotIsle {version} 全链路 E2E 门禁报告 ===")
     gates = report.get("gates", {})
@@ -294,9 +294,9 @@ def print_gate_summary(report: dict[str, Any]) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DotIsle 6.0.0 全链路实机 E2E 与打包完整性验收门禁")
+    parser = argparse.ArgumentParser(description="DotIsle 6.0.2 全链路实机 E2E 与打包完整性验收门禁")
     parser.add_argument("--repo", type=Path, default=Path("."), help="仓库根目录")
-    parser.add_argument("--version", default="6.0.0", help="目标版本号（默认 6.0.0）")
+    parser.add_argument("--version", default="6.0.2", help="目标版本号（默认 6.0.2）")
     parser.add_argument("--runtime", type=Path, help="已安装的运行时目录路径")
     parser.add_argument("--package-zip", type=Path, help="待校验的便携包 ZIP 文件路径")
     parser.add_argument("--package-only", action="store_true", help="仅校验源码锁与打包目录/ZIP 完整性（不启动实机进程）")

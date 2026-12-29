@@ -13,7 +13,7 @@
 namespace {
 
 constexpr const char* kModuleId = DOTISLE_MODULE_ID;
-constexpr const char* kModuleVersion = "6.0.0";
+constexpr const char* kModuleVersion = "6.0.2";
 
 std::string describeJson() {
     std::string json = "{\"ok\":true,\"value\":{\"id\":\"";

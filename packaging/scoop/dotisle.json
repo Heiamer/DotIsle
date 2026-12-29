@@ -1,13 +1,13 @@
 {
-  "version": "6.0.0",
+  "version": "6.0.2",
   "description": "Native Windows desktop island for lyrics, notifications, timers, and widgets.",
   "homepage": "https://github.com/Heiamer/DotIsle",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Heiamer/DotIsle/releases/download/v6.0.0/DotIsle-6.0.0-Portable.7z",
-      "hash": "d23d28e5db9406a494c8266afe82ccf1c17339b600ab92740f2e96c7a7705b9a",
-      "extract_dir": "DotIsle-6.0.0"
+      "url": "https://github.com/Heiamer/DotIsle/releases/download/v6.0.2/DotIsle-6.0.2-Portable.7z",
+      "hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "extract_dir": "DotIsle-6.0.2"
     }
   },
   "bin": "LyricIsland.exe",

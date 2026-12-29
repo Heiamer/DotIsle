@@ -12,6 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	crychicbtn "github.com/ELY-Open-Source/CrychicUI/button"
+	crychicchoice "github.com/ELY-Open-Source/CrychicUI/choice"
+	crychicfb "github.com/ELY-Open-Source/CrychicUI/feedback"
+	crychicket "github.com/ELY-Open-Source/CrychicUI/kit"
+	crychicmotion "github.com/ELY-Open-Source/CrychicUI/motion"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -108,6 +113,15 @@ func (a *App) view60() {
 		a.loadOverview()
 	}
 	a.loadCenterLayout()
+	// 真实桌面窗口遵循点屿自身的动画设置（突破 Windows「最佳性能」关闭系统动画时 MyGo 默认降级为 MotionReduced 的限制）；
+	// 单元测试（a.Win == nil）保持由 ui.Tester 显式注入的 Preferences 控制。
+	if a.Win != nil {
+		if a.reducedMotion() {
+			c.SetMotion(ui.MotionReduced)
+		} else {
+			c.SetMotion(ui.MotionFull)
+		}
+	}
 	sysPrefs := c.Preferences()
 	a.Palette = BuildPaletteWithPreferences(&a.Prefs, a.settings(), a.State, sysPrefs)
 	a.syncBackdropTheme()
@@ -132,16 +146,31 @@ func (a *App) view60() {
 	th.Text, th.TextMuted = Col(t.text), Col(t.secondary)
 	th.Accent, th.AccentText = Col(t.blue), Col(t.onBlue)
 	th.AccentHover, th.AccentPressed, th.InactiveAccent = Col(mix(t.blue, 0xFFFFFF, .1)), Col(mix(t.blue, 0x000000, .1)), Col(t.blue)
-	th.Border, th.Focus = Col(t.border), Col(t.blue)
-	th.Radius, th.Spacing = FieldRadius, 4
+	th.Success, th.Warning, th.Danger = Col(t.green), Col(t.orange), Col(t.red)
+	th.Border, th.BorderStrong, th.Focus = Col(t.border), Col(t.border), Col(t.blue)
+	th.Radius, th.Spacing = themes.RadiusControl60, 4
 	th.DisableAutoDimming = true
 	th.FontSize = 14
+	initCrychicSound()
 	a.applyTheme(c, th)
 	c.Root().Style(style.Background(Col(t.canvas)))
 	traceFrame(w, h, a.Page)
 	a.frameNow = c.Now()
 
 	root := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+	if a.Win != nil {
+		st := a.signals()
+		root.OnPointerMove(func(px, py float32) {
+			st.ptrX, st.ptrY, st.ptrInside = px, py, true
+		}).OnHover(func(in bool) {
+			if !in {
+				st.ptrInside = false
+				if a.Win != nil {
+					a.Win.Invalidate()
+				}
+			}
+		})
+	}
 	root.Children(func() {
 		opaqueOpening := a.prepareOpening()
 		if !opaqueOpening {
@@ -288,7 +317,7 @@ func caption60(t *tokens60, x, y float32, kind string, close bool, onClick func(
 		style.Background(style.Transparent),
 		style.Hover(style.Background(hoverBg)),
 		style.Pressed(style.Scale(0.94)),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+		poseOnlySnappy,
 	).Label(kind)
 	if onClick != nil {
 		btn.OnClick(onClick)
@@ -337,15 +366,23 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	pageW := bodyW - navW - asideW
 	a.islandAsideShown = asideW > 0
 	body.Children(func() {
-		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(navW), style.Top(0), style.Width(pageW), style.Height(scrollH)).TrackScroll(ensureScroll(&a.Scroll[base]))
+		scrollSt := ensureScroll(&a.Scroll[base])
+		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(navW), style.Top(0), style.Width(pageW), style.Height(scrollH)).TrackScroll(scrollSt)
+		if a.Win != nil {
+			gain := float32(2.4)
+			if base == PageWidgets || a.contentH[base] > scrollH*2.2 {
+				gain = 2.8
+			}
+			attachSmoothWheel(&scroller, scrollSt, gain)
+		}
 		scroller.Children(func() {
 			page := ui.Box().Style(style.Width(style.Fill), style.Height(max(scrollH, a.contentH[base])))
 			page.Children(func() {
 				var measured float32
 				if searching {
-					measured = a.couiSearchResultsView20(t, 20, 16, pageW-40) + 24
+					measured = a.couiSearchResultsView20(t, themes.PageX60, themes.PageTop60, pageW-themes.PageX60*2) + themes.PageBottom60
 				} else {
-					measured = a.pageBody60WithTop(pageW, base, 0) + 16
+					measured = a.pageBody60WithTop(pageW, base, 0) + themes.PageBottom60
 				}
 				if measured != a.contentH[base] {
 					a.contentH[base] = measured
@@ -353,14 +390,20 @@ func (a *App) content60(t *tokens60, w, h float32) {
 				}
 			})
 		})
+		// CrychicUI motion.ScrollProgress：所有 16 个页面内容区顶部阅读进度光条
+		if !t.reducedMotion && !t.highContrast && a.contentH[base] > scrollH+24 {
+			crychicmotion.ScrollProgress("页面滚动进度", scrollSt).Style(
+				style.Position(style.Absolute), style.Left(navW), style.Top(0), style.Width(pageW), style.Height(2.5),
+			).IgnoreInput(true)
+		}
 		if navW > 0 {
 			a.settingsNav60(t, navW, clipHeight)
 		}
 		if asideW > 0 {
-			a.islandAside60(t, pageW, 16, asideW-20)
+			a.islandAside60(t, pageW, themes.PageTop60, asideW-themes.PageX60)
 		}
 		if showExtFooter {
-			a.extensionFooter(t, navW+20, scrollH, pageW-40)
+			a.extensionFooter(t, navW+themes.PageX60, scrollH, pageW-themes.PageX60*2)
 		}
 	})
 }
@@ -371,33 +414,34 @@ func (a *App) pageBody60(w float32, page int) float32 {
 
 func (a *App) pageBody60WithTop(w float32, page int, y float32) float32 {
 	x := float32(0)
+	const padX, padTop = themes.PageX60, themes.PageTop60
 	switch page {
 	case PageHome, PageOverview60:
 		return a.overview60Page(x, y, w)
 	case PageIsland60:
 		return a.island20Page(x, y, w)
 	case PageModules60:
-		return a.modulesHubPage(x+20, y+12, w-40)
+		return a.modulesHubPage(x+padX, y+padTop, w-padX*2)
 	case PageShelf60:
-		return a.shelfWorkbench60Page(x+20, y+12, w-40)
+		return a.shelfWorkbench60Page(x+padX, y+padTop, w-padX*2)
 	case PageSettings:
-		return a.settingsInlinePage60(x+20, y+12, w-40)
+		return a.settingsInlinePage60(x+padX, y+padTop, w-padX*2)
 	case PageFocus60, PageFocus, PageTodos:
 		return a.focus20Page(x, y, w)
 	case PageQuota60:
-		return a.quota20Page(x+20, y+12, w-40)
+		return a.quota20Page(x+padX, y+padTop, w-padX*2)
 	case PageCalendar60:
-		return a.calendar60Page(x+20, y+12, w-40)
+		return a.calendar60Page(x+padX, y+padTop, w-padX*2)
 	case PageMail60:
-		return a.mail20Page(x+20, y+12, w-40)
+		return a.mail20Page(x+padX, y+padTop, w-padX*2)
 	case PageHydration60, PageSedentary60:
-		return a.health20Page(x+20, y+12, w-40)
+		return a.health20Page(x+padX, y+padTop, w-padX*2)
 	case PageWidgets:
 		return a.widgetsPage(x, y, w)
 	case PageNotifications:
-		return a.notificationsPage(x+20, y+12, w-40)
+		return a.notificationsPage(x+padX, y+padTop, w-padX*2)
 	case PagePlugins:
-		return a.pluginsPage(x+20, y+12, w-40)
+		return a.pluginsPage(x+padX, y+padTop, w-padX*2)
 	}
 	return y
 }
@@ -433,14 +477,48 @@ func couiCategory60(t *tokens60, title string, x, y, w float32) float32 {
 }
 
 func card60(t *tokens60, x, y, w, h, radius float32) *ui.Element {
-	if radius <= 0 || radius >= 12 {
+	if radius <= 0 || radius > themes.RadiusCard60+2 {
 		radius = themes.RadiusCard60
 	}
-	card := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), surface60(t, radius))
+	// 全站卡片基于 CrychicUI kit.Card 并在非减动效/非高对比度下叠加跨重建持久化的指针跟随柔光，
+	// 彻底避免概览页播放进度刷新重建树时 fx.MagicCard 局部光标动画归零导致鼠标光团凭空消失。
+	card := crychicket.Card()
+	card.Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Padding(0), surface60(t, radius), poseOnlySnappy)
+	if !t.highContrast && !t.reducedMotion && currentBuildApp != nil && currentBuildApp.Win != nil {
+		app := currentBuildApp
+		st := app.signals()
+		card.OnPointerMove(func(lx, ly float32) {
+			wx, wy := card.LocalToWindow(lx, ly)
+			st.ptrX, st.ptrY, st.ptrInside = wx, wy, true
+			card.Repaint()
+		}).OnHover(func(_ bool) {
+			card.Repaint()
+		}).Draw(func(p *ui.Painter, r ui.Rect) {
+			if p.ReduceMotion() || !st.ptrInside || app.hasActiveModalDialog() {
+				return
+			}
+			// 使用 MyGo 原生 LocalToWindow / WindowToLocal 严格互逆映射，
+			// 自动计入侧边栏偏移、顶栏偏移与 ScrollView 滚动偏移，彻底根治滚动错位与侧边栏隔空乱亮。
+			lx, ly, ok := card.WindowToLocal(st.ptrX, st.ptrY)
+			if !ok || lx < 0 || lx > r.W || ly < 0 || ly > r.H {
+				return
+			}
+			px, py := r.X+lx, r.Y+ly
+			p.Clip(r, radius, func() {
+				accent := p.Theme().Accent
+				const rings = 10
+				reach := p.Theme().Space(22)
+				for i := range rings {
+					var disc ui.Path
+					p.FillPath(disc.Circle(px, py, reach*(1-float32(i)/rings)), accent.Alpha(0.22/rings))
+				}
+			})
+		})
+	}
 	return &card
 }
 
-// surface60 is the one card look: solid fill, hairline border, one soft shadow.
+// surface60 is the one card look: solid fill, hairline border, soft layered elevation.
 func surface60(t *tokens60, radius float32) style.Attr {
 	attrs := []style.Attr{style.Radius(radius), style.Background(Col(t.surface)), style.BorderWidth(1)}
 	if t.highContrast {
@@ -449,7 +527,10 @@ func surface60(t *tokens60, radius float32) style.Attr {
 	}
 	attrs = append(attrs, hairline60(t))
 	if t.spec.HasSurfaceShadow {
-		attrs = append(attrs, style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha)}))
+		attrs = append(attrs, style.Shadow(
+			style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha)},
+			style.BoxShadow{Y: 4, Blur: 12, Spread: -3, Color: AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha*0.85)},
+		))
 	}
 	return style.Of(attrs...)
 }
@@ -487,29 +568,11 @@ func cardHead60(t *tokens60, icon, title string, x, y, w float32) float32 {
 }
 
 func modalMotion60(t *tokens60, backdrop, panel *ui.Element) {
-	c := ui.Current()
-	if t.reducedMotion || c.Preferences().ReduceMotion {
-		return
-	}
-	exit := ui.CubicBezier(.4, 0, 1, 1)
-	backdrop.Style(
-		style.Enter(style.Opacity(0)),
-		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    ui.Animation{Duration: motionSettle, Ease: motionEase},
-			ExitDuration: motionQuick,
-			ExitEase:     exit,
-		}),
-	)
-	panel.Style(
-		style.Enter(style.Opacity(0), style.Y(7), style.Scale(.985)),
-		style.Exit(style.Opacity(0), style.Y(4), style.Scale(.985)),
-		ui.Animate(&ui.Transition{
-			Animation:    ui.Animation{Duration: motionSettle, Ease: motionEase},
-			ExitDuration: motionQuick,
-			ExitEase:     exit,
-		}),
-	)
+	// MyGo 1.0 保留模式下任何弹窗内交互触发重建时，Enter(Opacity(0)) 会让整张面板瞬间退回半透明并透出底层页面；
+	// 此处不施加 Enter(Opacity(0))，确保模态面板始终 100% 实色清晰且零闪烁。
+	_ = t
+	_ = backdrop
+	_ = panel
 }
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
@@ -521,14 +584,6 @@ func modalSurface60(panel *ui.Element, t *tokens60) {
 	}
 	if !t.highContrast {
 		attrs = append(attrs, style.Shadow(style.BoxShadow{Y: 2, Blur: 6, Color: AlphaCol(0, .08)}, style.BoxShadow{Y: 18, Blur: 48, Spread: -8, Color: AlphaCol(0, .26)}))
-	}
-	c := ui.Current()
-	if !t.reducedMotion && !c.Preferences().ReduceMotion {
-		attrs = append(attrs,
-			style.Enter(style.Opacity(0), style.Y(8)),
-			style.Exit(style.Opacity(0), style.Y(4)),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy}),
-		)
 	}
 	panel.Style(attrs...)
 }
@@ -626,8 +681,9 @@ func icon60(name string, x, y, size float32, rgb uint32) *ui.Element {
 	return Icon(name, x, y, size, rgb)
 }
 
-// Button60 draws every text button of the shell. Filled is reserved for the one
-// main action of a view; choices use the chip kinds.
+// Button60 draws every text button of the shell via CrychicUI button components
+// (button.Solid / button.Outline / button.Ghost / button.IconLabel), preserving
+// exact layout slots, accessibility labels, high-contrast tokens and zero-flicker pose motion.
 func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
 	c := ui.Current()
 	radius := min(themes.RadiusControl60, h/2)
@@ -649,48 +705,69 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 		}
 		bg, hoverBg = Col(fill), Col(mix(fill, t.text, .05))
 	}
-	attrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(radius),
-		style.Justify(style.Center), style.Align(style.Center), style.Gap(6), style.Cursor(style.CursorPointer),
-		style.Background(bg),
+
+	act := func() {}
+	if enabled && onClick != nil {
+		act = wrapClick(onClick)
 	}
-	if bordered || t.highContrast && kind != ButtonKindText {
+	displayText := text
+	if displayText == "" {
+		displayText = label
+	}
+	if displayText == "" {
+		displayText = " "
+	}
+
+	var btn ui.Element
+	if iconName != "" && text == "" {
+		btn = crychicbtn.IconButton(displayText, mapIconToCrychicLucide(iconName), act)
+	} else if iconName != "" {
+		btn = crychicbtn.IconLabel(displayText, mapIconToCrychicLucide(iconName), act)
+	} else {
+		switch kind {
+		case ButtonKindPrimary:
+			btn = crychicbtn.Solid(displayText, act)
+		case ButtonKindText, ButtonKindInset:
+			btn = crychicbtn.Ghost(displayText, act)
+		default:
+			btn = crychicbtn.Outline(displayText, act)
+		}
+	}
+
+	size := float32(13)
+	if h >= 40 {
+		size = 14
+	}
+	attrs := []style.Attr{
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h),
+		style.Padding(0, 8), style.Radius(radius),
+		style.Justify(style.Center), style.Align(style.Center), style.Gap(6),
+		style.Font(textFamily60(displayText)), style.FontFeatures("tnum"), style.FontSize(size), style.FontWeight(500),
+		style.Background(bg), style.TextColor(Col(ink)),
+	}
+	if bordered || (t.highContrast && kind != ButtonKindText) {
 		attrs = append(attrs, style.BorderWidth(1), hairline60(t))
 		if kind == ButtonKindChipOn {
 			attrs = append(attrs, style.BorderColor(Col(t.blue)))
 		}
+	} else {
+		attrs = append(attrs, style.BorderWidth(0), style.BorderColor(style.Transparent))
 	}
 	if (kind == ButtonKindSecondary || kind == ButtonKindPrimary) && enabled && !t.highContrast {
 		attrs = append(attrs, style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha)}))
 	}
 	if enabled {
-		attrs = append(attrs, style.Hover(style.Background(hoverBg)), style.Pressed(style.Scale(0.97)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
+		attrs = append(attrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(hoverBg)), style.Pressed(style.Scale(0.97)), poseOnlySnappy)
 	}
-	btn := ui.ButtonBase().Key("btn60-" + label).Style(attrs...).Label(text)
+	btn.Key("btn60-" + label).Label(text).Style(attrs...)
 	pressMotion(&Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
 	if !enabled {
 		btn.Disabled(true).DimDisabled(false)
-		btn.Style(style.Cursor(style.CursorDefault))
+		btn.Style(style.Cursor(style.CursorDefault), style.TextColor(Col(t.muted)))
 		if kind == ButtonKindPrimary {
 			btn.Style(style.Background(Col(t.inset)))
 		}
-		ink = t.muted
 	}
-	if enabled && onClick != nil {
-		btn.OnClick(wrapClick(onClick))
-	}
-	btn.Children(func() {
-		if svg := Symbol(map[string]string{"plus": "add"}[iconName]); svg != nil {
-			ui.Icon(svg).Style(style.FontSize(15), style.TextColor(Col(ink)))
-		} else if svg := Symbol(iconName); svg != nil {
-			ui.Icon(svg).Style(style.FontSize(15), style.TextColor(Col(ink)))
-		}
-		size := float32(13)
-		if h >= 40 {
-			size = 14
-		}
-		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontFeatures("tnum"), style.FontSize(size), style.FixedLineHeight(18), style.TextColor(Col(ink)), style.FontWeight(500), style.SingleLine(true))
-	})
 	return &btn
 }
 
@@ -704,39 +781,24 @@ func toggleThumbColor60(t *tokens60, on bool) uint32 {
 	return 0xFFFFFF
 }
 
-// toggle60 is a 36x20 switch in a 24-high slot; the 16 knob springs across.
+// toggle60 使用 CrychicUI choice.Toggle 原生开关（36×20 物理弹簧轨道 + 16×16 拇指），
+// 同时保留跨重建物理弹簧定位、高对比度边框与完整无障碍语义。
 func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
-	c := ui.Current()
-	track := t.switchOff
-	if on {
-		track = t.blue
-	}
-	attrs := []style.Attr{
-		style.Position(style.Absolute), style.Left(x), style.Top(y + 2), style.Width(36), style.Height(20), style.Radius(10), style.Cursor(style.CursorPointer),
-		style.Background(Col(track)),
-		style.Hover(style.Background(Col(mix(track, t.text, .08)))),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
-	}
+	sig := ui.NewSignal(on)
+	btn := crychicchoice.Toggle(" ", sig).Role(ui.RoleButton).Label("开关").Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(y+2), style.Width(36), style.Height(20),
+		style.Radius(10), style.Overflow(style.Clip), style.Gap(0), style.Cursor(style.CursorPointer),
+		style.Pressed(style.Scale(0.95)), poseOnlySnappy,
+	)
 	if t.highContrast {
-		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(Col(t.border)))
+		btn.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
 	}
-	btn := ui.ButtonBase().Style(attrs...).Label("开关")
 	if onClick != nil {
-		btn.OnClick(wrapClick(onClick))
+		cb := wrapClick(onClick)
+		btn.OnChange(func() {
+			cb()
+		})
 	}
-	btn.Children(func() {
-		knobX := float32(2)
-		if on {
-			knobX = 18
-		}
-		knobX = appSpringValue(btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		knob := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(2), style.X(knobX), style.Width(16), style.Height(16), style.Radius(8),
-			style.Background(Col(toggleThumbColor60(t, on))),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy})).IgnoreInput(true)
-		if !t.highContrast {
-			knob.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 3, Color: AlphaCol(0, .25)}))
-		}
-	})
 	return &btn
 }
 
@@ -752,13 +814,17 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 	if t.dark && !t.highContrast {
 		trackFill = t.canvas
 	}
-	track := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(trackFill)), style.BorderWidth(1), hairline60(t)).IgnoreInput(true)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(outerR), style.Background(Col(trackFill)), style.BorderWidth(1), hairline60(t)).IgnoreInput(true)
 	pitch := (w - 4) / float32(len(labels))
 	if selected >= 0 && selected < len(labels) {
-		position := appSpringValue(track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		pageTag := 0
+		if currentBuildApp != nil {
+			pageTag = currentBuildApp.Page
+		}
+		segKey := fmt.Sprintf("seg60-%d-%s-%d", pageTag, strings.Join(labels, "|"), int(math.Round(float64(y))))
+		position := namedSpringValue(segKey, float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
 		thumb := ui.Box().Style(style.Position(style.Absolute), style.Left(x+2), style.Top(y+2), style.X(position*pitch), style.Width(pitch), style.Height(h-4), style.Radius(innerR),
-			style.Background(Col(t.controlSelected)),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true})).IgnoreInput(true)
+			style.Background(Col(t.controlSelected))).IgnoreInput(true)
 		if t.highContrast {
 			thumb.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
 		} else {
@@ -770,7 +836,10 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 		btn := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+2+float32(i)*pitch), style.Top(y+2), style.Width(pitch), style.Height(h-4),
 			style.Radius(innerR), style.Cursor(style.CursorPointer)).Label(label).AccessSelected(i == selected)
 		if onSelect != nil {
-			btn.OnClick(wrapClick(func() { onSelect(i) }))
+			btn.OnClick(wrapClick(func() {
+				playSelectCue()
+				onSelect(i)
+			}))
 		}
 		btn.Children(func() {
 			ink, weight := t.secondary, 400
@@ -783,16 +852,27 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 }
 
 func chip60(t *tokens60, text string, x, y, w, h float32, color uint32, fill bool) {
+	if text == "" {
+		return
+	}
 	h = max(h, 20)
 	bg, ink := AlphaCol(color, t.spec.SemTagBgAlpha()), color
 	if fill {
 		bg, ink = Col(color), t.onBlue
 	}
-	pill := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(h/2), style.Background(bg)).IgnoreInput(true)
+	// 使用 CrychicUI kit.Card 渲染标签胶囊，避免 display.Badge 内置 kit.Arrive 在页面状态重建时反复淡入闪烁。
+	pill := crychicket.Card().Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h),
+		style.Padding(0, 6), style.Justify(style.Center), style.Align(style.Center),
+		style.Radius(h/2), style.Background(bg), style.BorderWidth(0), style.BorderColor(style.Transparent),
+		style.Shadow(style.BoxShadow{}),
+	).IgnoreInput(true)
 	if t.highContrast {
 		pill.Style(style.BorderWidth(1), style.BorderColor(Col(color)))
 	}
-	centered60(text, x, y, w, h, 12, ink, 500).IgnoreInput(true)
+	pill.Children(func() {
+		ui.Text(text).Style(style.Font(textFamily60(text)), style.FontSize(12), style.FontWeight(500), style.TextColor(Col(ink)), style.SingleLine(true))
+	})
 }
 
 func rule60(t *tokens60, x, y, w float32) {
@@ -803,13 +883,11 @@ func progressBar60(t *tokens60, x, y, w, h float32, fraction float64, color uint
 	if h < 4 {
 		h = 4
 	}
-	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(h/2), style.Background(Col(track))).IgnoreInput(true)
 	fraction = clampF64(fraction, 0, 1)
-	if fraction <= 0 {
-		return
-	}
-	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w*float32(fraction)), style.Height(h), style.Radius(h/2), style.Background(Col(color)),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true})).IgnoreInput(true)
+	crychicfb.ProgressBar("进度", fraction).Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h),
+		style.Radius(h/2), style.Background(Col(track)),
+	).IgnoreInput(true)
 }
 
 // ring60 用单段连续三次贝塞尔圆弧路径（圆头）绘制进度环，满足 6.0 连续单段弧约束。
@@ -857,5 +935,30 @@ func ring60(x, y, size, stroke float32, fraction float64, fg, track uint32) {
 		}
 		strokeArc(1.0, track)
 		strokeArc(clampF64(fraction, 0, 1), fg)
+	})
+}
+
+// attachSmoothWheel 为任意 ScrollView 挂载平滑鼠标滚轮步长加速（仅作用于普通鼠标滚轮，
+// 精确触控板完全走原生 1:1 手势），彻底消除 MyGo 默认滚轮过慢问题。
+func attachSmoothWheel(scroller *ui.Element, scrollSt *ui.ScrollState, gain float32) {
+	if scroller == nil || scrollSt == nil || gain <= 1 {
+		return
+	}
+	scroller.OnScroll(func(ev ui.ScrollEvent) bool {
+		if ev.Precise || ev.DY == 0 {
+			return false
+		}
+		maxY := scrollSt.MaxY()
+		if maxY <= 0 {
+			return false
+		}
+		curY := scrollSt.Y()
+		if _, ty, ok := scrollSt.Target(); ok {
+			curY = ty
+		}
+		step := ev.DY * gain
+		targetY := min(max(curY+step, 0), maxY)
+		scrollSt.ScrollTo(scrollSt.X(), targetY, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+		return true
 	})
 }

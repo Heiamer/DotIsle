@@ -2,9 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"math"
+	"time"
 
 	"dotisle/settings/themes"
 
+	crychicbtn "github.com/ELY-Open-Source/CrychicUI/button"
+	crychicket "github.com/ELY-Open-Source/CrychicUI/kit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -13,9 +17,49 @@ import (
 // view share them.
 
 func (a *App) musicCard60(t *tokens60, x, y, w, h float32) {
-	card60(t, x, y, w, h, 0)
 	hasTrack := a.hasTrack()
 	playing := hasTrack && a.playing()
+	card60(t, x, y, w, h, 0)
+	if playing && !t.reducedMotion && !t.highContrast {
+		// 正在播放时基于全局单调时钟相位绘制 360° 连续圆角锥形流光细边，
+		// 彻底避免概览页播放进度每秒刷新重建树时局部计时器归零导致的顶边流光跳回闪烁。
+		const beamPeriod = 4800 * time.Millisecond
+		accentCol := Col(t.blue)
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+			s.Radius(themes.RadiusCard60),
+		).IgnoreInput(true).Draw(func(p *ui.Painter, r ui.Rect) {
+			if p.ReduceMotion() || r.W < 4 || r.H < 4 {
+				return
+			}
+			p.AnimationFrame()
+			periodNs := beamPeriod.Nanoseconds()
+			nowNs := p.Now().UnixNano()
+			phase := float32(((nowNs%periodNs)+periodNs)%periodNs) / float32(periodNs)
+			scale := max(p.Scale(), 1)
+			snap := func(v float32) float32 { return float32(math.Round(float64(v*scale))) / scale }
+			width := max(snap(1.5), 1/scale)
+			half := width / 2
+			x0, y0, x1, y1 := snap(r.X)+half, snap(r.Y)+half, snap(r.X+r.W)-half, snap(r.Y+r.H)-half
+			c := max(min(themes.RadiusCard60, r.W/2, r.H/2)-half, 0)
+			k := c * (1 - 0.5523)
+			line := new(ui.Path).MoveTo(x0+c, y0).LineTo(x1-c, y0).CubeTo(x1-k, y0, x1, y0+k, x1, y0+c).
+				LineTo(x1, y1-c).CubeTo(x1, y1-k, x1-k, y1, x1-c, y1).
+				LineTo(x0+c, y1).CubeTo(x0+k, y1, x0, y1-k, x0, y1-c).
+				LineTo(x0, y0+c).CubeTo(x0, y0+k, x0+k, y0, x0+c, y0).Close()
+			none := accentCol.Alpha(0)
+			soft := accentCol.Alpha(0.72)
+			p.StrokePathConicGradient(line, width, ui.ConicGradient{
+				Angle: 360 * phase,
+				Stops: []ui.GradientStop{
+					{Color: none, At: 0},
+					{Color: none, At: 0.78},
+					{Color: soft, At: 0.94},
+					{Color: none, At: 1},
+				},
+			})
+		})
+	}
 
 	cover := h - 32
 	cx, cy := x+16, y+16
@@ -100,13 +144,15 @@ func (a *App) mediaButton60(t *tokens60, label, icon, action string, x, y, size 
 		ui.Box().Style(look).Label(label).IgnoreInput(true).Children(glyph)
 		return
 	}
-	btn := ui.ButtonBase().Key("ov-media-"+action).Style(look, s.Cursor(s.CursorPointer), s.Hover(s.Background(hover)),
-		s.Pressed(s.Scale(0.94)), ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label(label)
-	btn.OnClick(func() {
+	btn := crychicbtn.IconButton(label, mapIconToCrychicLucide(icon), func() {
 		a.mediaCommand(action)
 		a.requestRebuild()
-	})
-	btn.Children(glyph)
+	}).Key("ov-media-"+action).Style(
+		look, s.Padding(0), s.BorderWidth(0), s.TextColor(Col(ink)),
+		s.Cursor(s.CursorPointer), s.Hover(s.Background(hover)),
+		s.Pressed(s.Scale(0.94)), poseOnlySnappy,
+	)
+	_ = btn
 }
 
 func (a *App) usageCard60(t *tokens60, x, y, w, h float32) {
@@ -125,7 +171,12 @@ func (a *App) usageCard60(t *tokens60, x, y, w, h float32) {
 	legend(x+w-64, "活跃", t.usage())
 	legend(x+w-14, "专注", t.focus)
 
-	heading60(compactDuration60(today), x+16, top+12, 22, t.text, 200)
+	// 使用 CrychicUI kit.Numeric 为今日用机时长主数字提供翻牌滚轮过渡
+	crychicket.Numeric(compactDuration60(today)).Style(
+		s.Position(s.Absolute), s.Left(x+16), s.Top(top+12), s.Width(200),
+		s.Font(UIFont), s.FontFeatures("tnum"), s.FontSize(22), s.FixedLineHeight(LineHeight(22)),
+		s.FontWeight(600), s.TextColor(Col(t.text)), s.SingleLine(true),
+	)
 	if yesterday, ok := stateFloat(screen, "yesterdayMs"); ok && yesterday > 0 {
 		word, change := "多", (today-yesterday)/yesterday*100
 		if change < 0 {

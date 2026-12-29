@@ -415,9 +415,15 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 		} else {
 			const lineStep float32 = 21
 			contentH := max(bodyH-16, float32(len(wrappedLines))*lineStep+20)
-			ui.ScrollView().Key("mail-body-scroll-"+strconv.FormatUint(uint64(msg.UID), 10)).Style(
+			mailScrollKey := "mail-body-scroll-" + strconv.FormatUint(uint64(msg.UID), 10)
+			mailScrollSt := a.namedScroll(mailScrollKey)
+			mailScroller := ui.ScrollView().Key(mailScrollKey).TrackScroll(mailScrollSt).Style(
 				s.Position(s.Absolute), s.Left(x+22), s.Top(bodyTop+6), s.Width(w-44), s.Height(bodyH-12),
-			).Children(func() {
+			)
+			if a.Win != nil {
+				attachSmoothWheel(&mailScroller, mailScrollSt, 2.2)
+			}
+			mailScroller.Children(func() {
 				ui.Box().Style(s.Width(w-48), s.Height(contentH)).Children(func() {
 					for idx, ln := range wrappedLines {
 						if ln == "" {

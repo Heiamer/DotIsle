@@ -139,9 +139,9 @@ func TestIslandGroupsQuickConfig60(t *testing.T) {
 		title, detail, size string
 		dual                bool
 	}{
-		{"游戏防误触", "迷你胶囊，关闭双胶囊", "Mini", false},
-		{"桌面效率党", "标准岛，开启双胶囊、验证码和设备提醒", "Classic", true},
-		{"纯净听歌党", "标准岛，关闭双胶囊", "Classic", false},
+		{"游戏防误触", "全屏自动隐藏，关闭双胶囊", "Classic", false},
+		{"桌面效率党", "标准悬浮岛，开启双胶囊、验证码和设备提醒", "Classic", true},
+		{"纯净听歌党", "标准悬浮岛，关闭双胶囊", "Classic", false},
 	} {
 		clear(sent)
 		if !tt.HasText(tc.detail) {
@@ -171,9 +171,8 @@ func TestIslandGroupsNarrow60(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	recordUIFixFrame(t, "narrow-basic", tt)
-	islandClick60(t, tt, "迷你胶囊")
-	if sent["IslandSizeMode"] != "Mini" {
-		t.Fatal(sent)
+	if tt.HasText("迷你胶囊") || tt.HasText("灵动岛形态") {
+		t.Fatal("mini capsule / island form selector must be removed from basic settings")
 	}
 	before := a.islandDraft.hideFullscreen
 	islandClick60(t, tt, "全屏应用自动隐藏")

@@ -353,12 +353,6 @@ func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
 		a.islandPreview60 = i
 	})
 	state := &a.nativeIslandPreview60
-	hidden := a.State["sessionLocked"] == true || a.islandSuppressedByFullscreen() || a.State["islandEnabled"] == false
-	if !a.Connected || hidden {
-		state.reset()
-	} else {
-		a.requestIslandPreview60()
-	}
 	areaX, areaY, areaW, areaH := x+12, top+12, w-24, h-46-24
 	previewBackdrop := ui.Box().Style(s.Position(s.Absolute), s.Left(areaX), s.Top(areaY), s.Width(areaW), s.Height(areaH), s.Radius(themes.RadiusInset60), s.Overflow(s.Clip)).IgnoreInput(true)
 	previewBackdrop.Draw(func(p *ui.Painter, r ui.Rect) {
@@ -374,20 +368,33 @@ func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
 			}}, 0)
 		})
 	})
-	if a.Connected && state.frame != nil && state.mode == a.islandPreview60 {
-		ui.Image(state.frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(areaX+6), s.Top(areaY+6), s.Width(areaW-12), s.Height(areaH-12)).IgnoreInput(true)
-		return
-	}
-	message := "正在连接灵动岛…"
-	if a.Connected {
-		message = "正在读取原生预览…"
-		if hidden {
-			message = "灵动岛已隐藏，预览暂停"
-		} else if state.mode == a.islandPreview60 && state.err != "" {
-			message = state.err
-		}
-	}
-	centered60(message, areaX+12, areaY, areaW-24, areaH, 13, 0xF4F4F5, 400).IgnoreInput(true)
+	// 将实时预览拉取与渲染隔离在局部 ui.Dynamic 内：预览每 350ms 刷新只更新本框图像，不再触发整个灵动岛页重建。
+	revSig := state.sig()
+	ui.Box().Style(s.Position(s.Absolute), s.Left(areaX), s.Top(areaY), s.Width(areaW), s.Height(areaH), s.Radius(themes.RadiusInset60), s.Overflow(s.Clip)).IgnoreInput(true).Children(func() {
+		ui.Dynamic(func() {
+			_ = revSig.Get()
+			hidden := a.State["sessionLocked"] == true || a.islandSuppressedByFullscreen() || a.State["islandEnabled"] == false
+			if !a.Connected || hidden {
+				state.reset()
+			} else {
+				a.requestIslandPreview60()
+			}
+			if a.Connected && state.frame != nil && state.mode == a.islandPreview60 {
+				ui.Image(state.frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(6), s.Top(6), s.Width(areaW-12), s.Height(areaH-12)).IgnoreInput(true)
+				return
+			}
+			message := "正在连接灵动岛…"
+			if a.Connected {
+				message = "正在读取原生预览…"
+				if hidden {
+					message = "灵动岛已隐藏，预览暂停"
+				} else if state.mode == a.islandPreview60 && state.err != "" {
+					message = state.err
+				}
+			}
+			centered60(message, 12, 0, areaW-24, areaH, 13, 0xF4F4F5, 400).IgnoreInput(true)
+		})
+	})
 }
 
 type nativeIslandPreview60 struct {
@@ -401,6 +408,20 @@ type nativeIslandPreview60 struct {
 	due     time.Time
 	epoch   uint64
 	misses  int
+	rev     *ui.Signal[uint64]
+}
+
+func (s *nativeIslandPreview60) sig() *ui.Signal[uint64] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(0))
+	}
+	return s.rev
+}
+
+func (s *nativeIslandPreview60) bump() {
+	if s.rev != nil {
+		s.rev.Set(s.rev.Peek() + 1)
+	}
 }
 
 func (s *nativeIslandPreview60) stopTimer() {
@@ -412,7 +433,7 @@ func (s *nativeIslandPreview60) stopTimer() {
 
 func (s *nativeIslandPreview60) reset() {
 	s.stopTimer()
-	*s = nativeIslandPreview60{epoch: s.epoch + 1}
+	*s = nativeIslandPreview60{epoch: s.epoch + 1, rev: s.rev}
 }
 
 // Only bridge short gaps for the same mode. A permanent failure must surface,
@@ -469,7 +490,7 @@ func (a *App) requestIslandPreview60() {
 				if state.epoch == epoch && state.due.Equal(due) {
 					state.cancel = nil
 					if a.Page == PageIsland60 && a.Connected && a.centerVisible {
-						a.requestRebuild()
+						state.bump()
 					}
 				}
 			})
@@ -485,7 +506,7 @@ func (a *App) requestIslandPreview60() {
 		if err == nil {
 			frame, img, err = decodeLayoutPreview(reply)
 		}
-		a.applyAsync(func() {
+		a.applyAsyncQuiet(func() {
 			if epoch != state.epoch {
 				return
 			}
@@ -495,11 +516,13 @@ func (a *App) requestIslandPreview60() {
 			}
 			if err != nil {
 				state.failed(mode, key, err.Error())
+				state.bump()
 				return
 			}
 			frame.Bitmap = ui.NewBitmap(img)
 			state.mode, state.key, state.misses = mode, key, 0
 			state.frame, state.err = frame, ""
+			state.bump()
 		})
 	}, func(any) {
 		if epoch != state.epoch {
@@ -508,6 +531,7 @@ func (a *App) requestIslandPreview60() {
 		state.pending = false
 		if a.islandPreview60 == mode {
 			state.failed(mode, key, "生成灵动岛预览时发生内部异常")
+			state.bump()
 		}
 	})
 }

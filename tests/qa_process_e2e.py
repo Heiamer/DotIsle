@@ -60,7 +60,7 @@ from e2e_harness.mock_update import MockUpdateFeed
 
 configure_utf8_io()
 
-EXPECTED_APP_VERSION = "6.0.0"
+EXPECTED_APP_VERSION = "6.0.2"
 DEFAULT_SCENARIOS: tuple[str, ...] = (
     "clean_install",
     "upgrade",

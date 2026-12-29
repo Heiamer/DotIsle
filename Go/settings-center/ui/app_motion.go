@@ -27,7 +27,7 @@ func (s *appSpring) settled() bool {
 func (s *appSpring) sample(now time.Time, target, stiffness, damping float64, reduced bool) float32 {
 	dt := now.Sub(s.at).Seconds()
 	s.at = now
-	if reduced {
+	if reduced || dt < 0 {
 		s.jump(target, now)
 		return float32(target)
 	}
@@ -67,6 +67,30 @@ var (
 	appTweens   = map[appMotionKey]*appTween{}
 	namedTweens = map[string]*appTween{}
 )
+
+// namedSpringValue 提供按当前 App 实例隔离、跨视图重建持久化的临界阻尼物理弹簧，
+// 用于开关、分段滑块、侧栏选中指示器等交互控件；收敛后自动停帧零空转，且不会跨测试污染。
+func namedSpringValue(key string, target float32, duration time.Duration, reduced bool) float32 {
+	if reduced || currentBuildApp == nil {
+		return target
+	}
+	c := ui.Current()
+	st := currentBuildApp.signals()
+	if st.springs == nil {
+		st.springs = map[string]*appSpring{}
+	}
+	s, ok := st.springs[key]
+	if !ok {
+		s = &appSpring{value: float64(target), target: float64(target), at: c.Now()}
+		st.springs[key] = s
+	}
+	omega := 2 * math.Pi / duration.Seconds()
+	value := s.sample(c.Now(), float64(target), omega*omega, 1, reduced)
+	if !s.settled() {
+		requestAnimFrame(nil)
+	}
+	return value
+}
 
 func appSpringValue(e ui.Element, key string, target float32, duration time.Duration, reduced bool) float32 {
 	c := ui.Current()

@@ -128,7 +128,7 @@ func (a *App) saveCenterLayout60() {
 func (a *App) overview60Page(x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
-	const pad, top, gap = float32(20), float32(16), themes.CardGap60
+	const pad, top, gap = themes.PageX60, themes.PageTop60, themes.CardGap60
 	visible := a.visibleCards60()
 	x, y, w = x+pad, y+top, w-2*pad
 	if len(visible) == 0 {
@@ -156,7 +156,7 @@ func (a *App) overview60Page(x, y, w float32) float32 {
 		return y + 260
 	}
 
-	const sideW float32 = 300
+	const sideW float32 = 316
 	side := shown("focus") || shown("todos") || shown("quick")
 	mainW := w
 	if side {
@@ -233,9 +233,6 @@ func boolText(cond bool, a, b string) string {
 
 func (a *App) overviewItem60(t *tokens60, key string, x, y, w, h float32) {
 	attrs := []style.Attr{style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h)}
-	if !t.reducedMotion && !ui.Current().Preferences().ReduceMotion {
-		attrs = append(attrs, style.Enter(style.Opacity(0), style.Y(10), style.Scale(0.985)), ui.Animate(&ui.Transition{Animation: ui.Smooth}))
-	}
 	ui.Box().Key("overview-card-" + key).Style(attrs...).Children(func() {
 		switch key {
 		case "music":
@@ -614,13 +611,16 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		rx, hasRx := stateFloat(raw, "rxKiB")
 		tx, hasTx := stateFloat(raw, "txKiB")
 		m := a.widgetSystemMetrics()
-		icon60("speed", x+16, iconTop, 16, t.green)
+		hwIcon := "ram"
 		leftLabel := "GPU  —"
 		if hasGPU && gpu >= 0 {
+			hwIcon = "gauge"
 			leftLabel = fmt.Sprintf("GPU  %.0f%%", gpu)
 		} else if m.hasSizes && m.totalGiB > 0 {
+			hwIcon = "ram"
 			leftLabel = fmt.Sprintf("内存  %.1f / %.0f GB", m.usedGiB, m.totalGiB)
 		}
+		icon60(hwIcon, x+16, iconTop, 16, t.green)
 		rightLabel := "运行平稳"
 		if hasRx && hasTx && (rx > 0 || tx > 0) {
 			fmtRate := func(kbps float64) string {
@@ -659,7 +659,7 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 				}
 			}
 		} else if m.hasBattery && m.battery >= 0 {
-			icon = "battery_full"
+			icon = boolText(m.power, "bolt", "battery")
 			name = boolText(m.power, "本机电源（充电中）", "本机电池")
 			known = true
 			pct = m.battery
@@ -670,7 +670,11 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		}
 		devBtn := ui.ButtonBase().Key("overview-device-row").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Cursor(style.CursorPointer)).Label("蓝牙与外设设置")
 		devBtn.OnClick(func() { a.openSettings(5) })
-		icon60(icon, x+16, iconTop, 16, t.text).IgnoreInput(true)
+		iconCol := t.text
+		if known {
+			iconCol = ink
+		}
+		icon60(icon, x+16, iconTop, 16, iconCol).IgnoreInput(true)
 		label60(name, x+44, textTop, 13, t.text, 400, w-128).IgnoreInput(true)
 		if known {
 			ring60(x+w-34, y+(h-18)/2, 18, 2.2, pct/100, ink, t.inset)
@@ -719,7 +723,12 @@ func (a *App) layoutEditor60(t *tokens60, w, h float32) {
 			label60("选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
 			options := a.overviewOptions60()
 			// TODO(mygo 1.0): .Height(listH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.ScrollView().Key("overview-visibility-list").Style(style.Position(style.Absolute), style.Left(24), style.Top(80), style.Width(width-48), style.Height(listH)).Children(func() {
+			ovScrollSt := a.namedScroll("overview-visibility-list")
+			ovScroller := ui.ScrollView().Key("overview-visibility-list").Scrollbars(true).TrackScroll(ovScrollSt).Style(style.Position(style.Absolute), style.Left(24), style.Top(80), style.Width(width-48), style.Height(listH))
+			if a.Win != nil {
+				attachSmoothWheel(&ovScroller, ovScrollSt, 2.2)
+			}
+			ovScroller.Children(func() {
 				// TODO(mygo 1.0): .Height(float32(len(options)) * 42) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Width(style.Fill), style.Height(float32(len(options))*42)).Children(func() {
 					for i, key := range options {

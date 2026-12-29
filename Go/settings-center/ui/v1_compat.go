@@ -16,9 +16,75 @@ import (
 type v1AppSignals struct {
 	rev       *ui.Signal[uint64]
 	pageSig   *ui.Signal[int]
+	springs   map[string]*appSpring
+	scrolls   map[string]*ui.ScrollState
+	boolSigs  map[string]*ui.Signal[bool]
+	strSigs   map[string]*ui.Signal[string]
 	building  bool
 	hasTheme  bool
 	lastTheme ui.Theme
+	ptrX      float32
+	ptrY      float32
+	ptrInside bool
+}
+
+// namedBoolSignal 返回按 App 实例持久化的 bool 信号，供 CrychicUI choice.Toggle / button.ThemeToggle 等组件使用。
+func (a *App) namedBoolSignal(key string, current bool) *ui.Signal[bool] {
+	if a == nil {
+		return ui.NewSignal(current)
+	}
+	st := a.signals()
+	if st.boolSigs == nil {
+		st.boolSigs = map[string]*ui.Signal[bool]{}
+	}
+	sig, ok := st.boolSigs[key]
+	if !ok || sig == nil {
+		sig = ui.NewSignal(current)
+		st.boolSigs[key] = sig
+		return sig
+	}
+	if sig.Peek() != current {
+		sig.Set(current)
+	}
+	return sig
+}
+
+// namedStringSignal 返回按 App 实例持久化的 string 信号，供 CrychicUI input.SearchInput 等组件使用。
+func (a *App) namedStringSignal(key string, current string) *ui.Signal[string] {
+	if a == nil {
+		return ui.NewSignal(current)
+	}
+	st := a.signals()
+	if st.strSigs == nil {
+		st.strSigs = map[string]*ui.Signal[string]{}
+	}
+	sig, ok := st.strSigs[key]
+	if !ok || sig == nil {
+		sig = ui.NewSignal(current)
+		st.strSigs[key] = sig
+		return sig
+	}
+	if sig.Peek() != current {
+		sig.Set(current)
+	}
+	return sig
+}
+
+// namedScroll 返回按 App 实例持久化的 ScrollState，防止整树刷新时弹窗或侧栏滚动位置自动弹回顶部。
+func (a *App) namedScroll(key string) *ui.ScrollState {
+	if a == nil {
+		return ui.NewScrollState()
+	}
+	st := a.signals()
+	if st.scrolls == nil {
+		st.scrolls = map[string]*ui.ScrollState{}
+	}
+	sc, ok := st.scrolls[key]
+	if !ok || sc == nil {
+		sc = ui.NewScrollState()
+		st.scrolls[key] = sc
+	}
+	return sc
 }
 
 func (a *App) applyTheme(c *ui.Context, th ui.Theme) {

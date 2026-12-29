@@ -1,4 +1,4 @@
-# DotIsle PowerShell SDK (6.0.0)
+# DotIsle PowerShell SDK (6.0.2)
 
 版本号与 DotIsle 主程序保持一致，兼容 Windows PowerShell 5.1 与 PowerShell 7+，覆盖点屿本地 API 的全部公开功能。
 

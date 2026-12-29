@@ -187,9 +187,7 @@ func (a *App) todosPage(x, y, w float32) float32 {
 		}
 		top := float32(114)
 		for index, item := range todos {
-			if y+top+78 >= a.scrollY() && y+top <= a.scrollY()+float32(clipH) {
-				a.todoAgendaRow(item, index, 0, top, w, 78, index == 0, true)
-			}
+			a.todoAgendaRow(item, index, 0, top, w, 78, index == 0, true)
 			top += 90
 		}
 	})

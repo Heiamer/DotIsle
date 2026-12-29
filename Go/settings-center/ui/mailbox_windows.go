@@ -9,9 +9,6 @@ import (
 
 func (a *App) mailPluginRow(x, y, w float32) float32 {
 	const height = 102
-	if y+height < a.scrollY() || y > a.scrollY()+float32(clipH) {
-		return y + height + 12
-	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	appleWidgetSurface(p, overviewRect{"", x, y, w, height})
 	Label("邮箱", x+22, y+16, 18, s.OnSurface, true, w-160)

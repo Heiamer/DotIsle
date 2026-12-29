@@ -125,10 +125,10 @@ class VerificationContractTests(unittest.TestCase):
         self.assertTrue(any("拒绝静默跳过" in e for e in res["errors"]))
 
     def test_verify_version_consistency_passes_on_repo_and_detects_drift(self) -> None:
-        # 1. 当前仓库主干默认模式必须通过（非 workflow 文件全部与 CMakeLists.txt 6.0.0 一致）
+        # 1. 当前仓库主干默认模式必须通过（非 workflow 文件全部与 CMakeLists.txt 6.0.2 一致）
         res = vc.verify_version_consistency(REPO_ROOT)
         self.assertTrue(res["ok"], msg=str(res["errors"]))
-        self.assertEqual(res["source_version"], "6.0.0")
+        self.assertEqual(res["source_version"], "6.0.2")
         self.assertEqual(vc.main(["verify-versions", "--repo", str(REPO_ROOT)]), 0)
 
         # 2. 构造隔离临时仓库验证：单一真相源漂移可被精确检出，且 --check-workflows 开关可控

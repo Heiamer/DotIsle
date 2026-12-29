@@ -578,11 +578,17 @@ func ApplyPartialSettingUpdateWithOptions(settings map[string]any, key string, v
 			}
 		}
 	case "TransportTheme", "ProgressBarStyle", "ProgressBarThumb", "ProgressBarThumbEnabled", "ProgressBarThumbSpin":
-		next[key] = cloneJSONValue(value)
+		normVal := cloneJSONValue(value)
+		if key == "TransportTheme" {
+			if s, ok := normVal.(string); ok {
+				normVal = normalizeTransportTheme(s)
+			}
+		}
+		next[key] = normVal
 		layout := ensureSubMap(next, "MusicCustomLayout")
 		for _, pair := range musicCustomLayoutStylePairs {
 			if pair[0] == key {
-				layout[pair[1]] = cloneJSONValue(value)
+				layout[pair[1]] = cloneJSONValue(normVal)
 				break
 			}
 		}

@@ -15,7 +15,7 @@ namespace island {
 // 便携包下载、SHA-256 校验，并拉起独立仿 Rust 悬浮卡片更新器 DotIsle.Updater.exe 完成热替换重启。
 class UpdaterService {
 public:
-    static constexpr const wchar_t* kCurrentVersion = L"6.0.0";
+    static constexpr const wchar_t* kCurrentVersion = L"6.0.2";
 
     UpdaterService() = default;
     ~UpdaterService();

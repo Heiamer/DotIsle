@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"dotisle/settings/themes"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // The shell and layout preview depend on the original 0..4 page numbers.
@@ -53,37 +55,82 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 	case 2, 3, 4:
 		group = 3
 	}
-	const tabH float32 = 42
-	rule60(t, x, y+tabH, w)
+	const tabH float32 = 38
 	quick := a.islandBaseTab == islandQuickConfig60
 	tabs := [...]struct {
 		name string
 		base int
 		w    float32
 	}{
-		{"基础", 0, 56},
-		{"模块", 1, 56},
-		{"动效预演", islandMotionStage60, 76},
-		{"高级设置", 2, 76},
+		{"基础", 0, 62},
+		{"模块", 1, 62},
+		{"动效预演", islandMotionStage60, 84},
+		{"高级设置", 2, 84},
 	}
-	tx := x
+	// 内嵌圆角分组胶囊轨道 + 跨重建物理弹簧滑块底托，丝滑切换同级视图且零闪烁
+	const trayPad float32 = 3
+	var totalTabsW float32 = trayPad * 2
+	var tabLefts [len(tabs)]float32
+	curX := x + trayPad
+	for i, tab := range tabs {
+		tabLefts[i] = curX
+		totalTabsW += tab.w
+		curX += tab.w + 2
+		if i > 0 {
+			totalTabsW += 2
+		}
+	}
+	ui.Box().Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(totalTabsW), style.Height(tabH),
+		style.Radius(themes.RadiusInset60), style.Background(Col(t.inset)),
+	).IgnoreInput(true)
+	if !quick && group >= 0 && group < len(tabs) {
+		c := ui.Current()
+		reduced := t.reducedMotion || c.Preferences().ReduceMotion
+		thumbX := namedSpringValue("island-group-x", tabLefts[group], motionSettle, reduced)
+		thumbW := namedSpringValue("island-group-w", tabs[group].w, motionSettle, reduced)
+		thumb := ui.Box().Style(
+			style.Position(style.Absolute), style.Left(thumbX), style.Top(y+trayPad), style.Width(thumbW), style.Height(tabH-trayPad*2),
+			style.Radius(themes.RadiusControl60), style.Background(Col(t.controlSelected)),
+		).IgnoreInput(true)
+		if t.highContrast {
+			thumb.Style(style.BorderWidth(1), style.BorderColor(Col(t.border)))
+		} else {
+			thumb.Style(style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha)}))
+		}
+	}
 	for i, tab := range tabs {
 		i, tab := i, tab
-		tabItem60(t, "island-section-"+tab.name, tab.name, tab.name, tx, y, tab.w, tabH, group == i && !quick, func() {
+		selected := group == i && !quick
+		btn := ui.ButtonBase().Key("island-section-"+tab.name).Label(tab.name).AccessSelected(selected).Style(
+			style.Position(style.Absolute), style.Left(tabLefts[i]), style.Top(y+trayPad), style.Width(tab.w), style.Height(tabH-trayPad*2),
+			style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer), style.Pressed(style.Scale(0.97)),
+			poseOnlySnappy,
+		)
+		ink, weight := t.secondary, 400
+		if selected {
+			ink, weight = t.text, 600
+		} else {
+			btn.Style(style.Background(style.Transparent), style.Hover(style.Background(hoverFill60(t))))
+		}
+		btn.OnClick(wrapClick(func() {
 			if i != group || quick {
+				playSelectCue()
 				a.showIslandGroup60(tab.base, 0)
 			}
+		}))
+		btn.Children(func() {
+			centered60(tab.name, 0, 0, tab.w, tabH-trayPad*2, 13, ink, weight).IgnoreInput(true)
 		})
-		tx += tab.w + 4
 	}
 	action, target := "快速配置", islandQuickConfig60
 	if quick {
 		action, target = "返回基础", 0
 	}
 	if a.islandBaseTab == 1 {
-		Button60(t, "island-goto-modules", x+w-112, y+4, 112, 32, "管理扩展模块", "", ButtonKindText, true, func() { a.navigate(PageModules60) })
+		Button60(t, "island-goto-modules", x+w-116, y+3, 116, 32, "管理扩展模块", "", ButtonKindText, true, func() { a.navigate(PageModules60) })
 	} else {
-		Button60(t, "island-open-quick", x+w-88, y+4, 88, 32, action, "", ButtonKindSecondary, true, func() { a.showIslandGroup60(target, 0) })
+		Button60(t, "island-open-quick", x+w-92, y+3, 92, 32, action, "", ButtonKindSecondary, true, func() { a.showIslandGroup60(target, 0) })
 	}
 	y += tabH + gap
 	switch a.islandBaseTab {

@@ -356,7 +356,7 @@ inline std::string escapeJsonString(std::string_view s) {
 }
 
 struct DiagnosticsBundleData {
-    std::string version = "6.0.0";
+    std::string version = "6.0.2";
     std::uint32_t processId = 0;
     std::int64_t generatedAtMs = 0;
     std::string dataDirectory;

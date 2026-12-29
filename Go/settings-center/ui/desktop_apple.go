@@ -75,7 +75,10 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		cat := cat
 		cw := max(float32(72), textWidth60(cat.label, 13)+24)
 		tabItem60(&t, "wl-cat-"+cat.key, "wl-cat-"+cat.key, cat.label, cx, ly, cw, 34,
-			a.widgetLibraryCategory() == cat.key, func() { a.setWidgetLibraryValue("_category", cat.key) })
+			a.widgetLibraryCategory() == cat.key, func() {
+				a.setWidgetLibraryValue("_category", cat.key)
+				a.cancelPendingWidgetPreviews()
+			})
 		cx += cw + 4
 	}
 	ly += 48
@@ -99,6 +102,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		if !ok {
 			return
 		}
+		a.pushToast("正在添加「" + widgetKindLabel(kind) + "」到桌面…")
 		a.command("widgetAdd", map[string]any{
 			"kind": kind, "size": resolvedWidgetSize(kind, a.widgetLibrarySize()), "style": "original",
 			"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
@@ -137,7 +141,10 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			style.BorderWidth(1), style.BorderColor(Col(boolColor(on, t.blue, t.border))),
 			style.Hover(style.Background(Col(t.inset))),
 		).Label("切换材质 " + mat.label).AccessSelected(on)
-		btn.OnClick(func() { a.setWidgetLibraryValue("_material", mat.key) })
+		btn.OnClick(wrapClick(func() {
+			a.setWidgetLibraryValue("_material", mat.key)
+			a.cancelPendingWidgetPreviews()
+		}))
 		btn.Children(func() {
 			ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(16), style.Height(16), style.Radius(4), style.Background(Col(matSwatches[mat.key])), style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.22))).IgnoreInput(true)
 			label60(mat.label, 30, 7, 12, boolColor(on, t.text, t.secondary), boolWeight(on, 600, 400), mw-36).IgnoreInput(true)
@@ -164,10 +171,11 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			style.Background(Col(boolColor(selected, t.inset, t.surface))),
 			style.BorderWidth(1), style.BorderColor(Col(boolColor(selected, t.blue, t.border))),
 		).Label(sz.label + " " + widgetSizeGrid(sz.key)).AccessSelected(selected)
-		btn.OnClick(func() {
+		btn.OnClick(wrapClick(func() {
 			a.setWidgetLibraryValue("_defaultSize", sz.key)
 			a.setWidgetLibraryValue("_sizeOverride", "1")
-		})
+			a.cancelPendingWidgetPreviews()
+		}))
 		btn.Children(func() {
 			centered60(sz.label+" "+widgetSizeGrid(sz.key), 0, 0, szW, 34, 12, boolColor(selected, t.text, t.secondary), boolWeight(selected, 600, 400)).IgnoreInput(true)
 		})
@@ -181,6 +189,8 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	Slider(p, "WidgetLibraryOpacity", rx, ry, rw-42, 24,
 		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(fraction)))
+			a.cancelPendingWidgetPreviews()
+			a.Refresh()
 		})
 	rightLabel60(fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rx+rw-38, ry+4, 38, 12, t.secondary, false)
 	ry += 38
@@ -301,13 +311,8 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 		}
 		for i, entry := range cards {
 			xx, yy := x+float32(i%columns)*(cw+gap), y+float32(i/columns)*(cardH+gap)
-			viewH := float32(clipH)
-			if h := ui.Current().Size().Get().Height; h > viewH {
-				viewH = h
-			}
-			if yy+cardH < a.scrollY() || yy > a.scrollY()+viewH {
-				continue
-			}
+			// MyGo 1.0 保留模式由 ScrollView 原生做 GPU 视口裁剪；
+			// 建树期不得读取响应式信号 a.scrollY()，否则每滚 1px 都会整树销毁重建并截断平滑滚轮惯性滑行。
 			selected := hasSelection && entry.kind == selectedKind && resolvedWidgetSize(entry.kind, a.widgetSizeOf(entry.kind)) == entry.size
 			cardBorder := AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)
 			if p.HighContrast {
@@ -332,7 +337,7 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 				stage.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)))
 			}
 			stage.OnClick(wrapClick(func() {
-				a.setWidgetLibrarySelection(entry.kind)
+				a.widgetLibraryState().selected = entry.kind
 				a.setWidgetSize(entry.kind, size)
 				a.setWidgetLibraryValue("_defaultSize", size)
 			}))
@@ -346,8 +351,9 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 			label60(detail, xx+12, yy+201, 12, t.muted, 400, cw-124)
 			Button60(t, "add-"+entry.kind+size+"Original",
 				xx+cw-104, yy+184, 94, 30, "添加到桌面", "", ButtonKindPrimary, a.widgetLibraryCanAdd(true), func() {
-					a.setWidgetLibrarySelection(entry.kind)
+					a.widgetLibraryState().selected = entry.kind
 					a.setWidgetSize(entry.kind, size)
+					a.pushToast("正在添加「" + entry.label + "」到桌面…")
 					a.command("widgetAdd", map[string]any{
 						"kind": entry.kind, "size": size, "style": "original",
 						"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),

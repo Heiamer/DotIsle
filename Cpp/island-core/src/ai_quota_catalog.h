@@ -298,4 +298,76 @@ inline bool removeQuotaDpapiFileSafe(const std::filesystem::path& dataDir,
     return true;
 }
 
+inline bool containsWideAsciiIgnoreCase(std::wstring_view haystack, std::wstring_view needle) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) return false;
+    auto toLowerAscii = [](wchar_t ch) noexcept -> wchar_t {
+        return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+    };
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool ok = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (toLowerAscii(haystack[i + j]) != toLowerAscii(needle[j])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+/// 判断 Antigravity 额度分组/模型是否属于 Gemini 系列。
+inline bool isAntigravityGeminiBucket(std::wstring_view groupName, std::wstring_view bucketId) noexcept {
+    return containsWideAsciiIgnoreCase(groupName, L"gemini") ||
+           containsWideAsciiIgnoreCase(bucketId, L"gemini");
+}
+
+/// 判断 Antigravity 额度分组/模型是否属于 Claude / GPT 第三方模型池。
+inline bool isAntigravityClaudeOrGptBucket(std::wstring_view groupName, std::wstring_view bucketId) noexcept {
+    return containsWideAsciiIgnoreCase(groupName, L"claude") ||
+           containsWideAsciiIgnoreCase(bucketId, L"claude") ||
+           containsWideAsciiIgnoreCase(groupName, L"gpt") ||
+           containsWideAsciiIgnoreCase(bucketId, L"gpt") ||
+           containsWideAsciiIgnoreCase(groupName, L"openai") ||
+           containsWideAsciiIgnoreCase(bucketId, L"openai") ||
+           containsWideAsciiIgnoreCase(groupName, L"anthropic") ||
+           containsWideAsciiIgnoreCase(bucketId, L"anthropic");
+}
+
+/// Antigravity 汇总策略：周额度仅统计 Gemini 分组，忽略 Claude / GPT 模型池；
+/// 5 小时额度优先采用 Gemini 分组，避免第三方模型池拉低主摘要与卫星环。
+struct AntigravitySummaryAccumulator {
+    double geminiFiveHour = -1.0;
+    double fallbackFiveHour = -1.0;
+    double geminiWeekly = -1.0;
+    double unnamedWeekly = -1.0;
+
+    void observe(std::wstring_view groupName, std::wstring_view bucketId, std::uint64_t windowMinutes, double leftPct) noexcept {
+        if (leftPct < 0.0 || leftPct > 100.0) return;
+        const bool isGemini = isAntigravityGeminiBucket(groupName, bucketId);
+        const bool isExcluded = isAntigravityClaudeOrGptBucket(groupName, bucketId);
+        if (windowMinutes == 300u) {
+            if (isGemini) {
+                if (geminiFiveHour < 0.0 || leftPct < geminiFiveHour) geminiFiveHour = leftPct;
+            } else if (!isExcluded) {
+                if (fallbackFiveHour < 0.0 || leftPct < fallbackFiveHour) fallbackFiveHour = leftPct;
+            }
+        } else if (windowMinutes == 10080u) {
+            if (isGemini) {
+                if (geminiWeekly < 0.0 || leftPct < geminiWeekly) geminiWeekly = leftPct;
+            } else if (groupName.empty() && !isExcluded) {
+                if (unnamedWeekly < 0.0 || leftPct < unnamedWeekly) unnamedWeekly = leftPct;
+            }
+        }
+    }
+
+    double resolvedFiveHour() const noexcept {
+        return geminiFiveHour >= 0.0 ? geminiFiveHour : fallbackFiveHour;
+    }
+
+    double resolvedWeekly() const noexcept {
+        return geminiWeekly >= 0.0 ? geminiWeekly : unnamedWeekly;
+    }
+};
+
 } // namespace island::ai_quota

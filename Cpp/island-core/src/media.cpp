@@ -102,7 +102,7 @@ std::shared_ptr<Artwork> downloadTrustedNeteaseCoverWithSession(HINTERNET shared
     UniqueWinHttp localSession;
     HINTERNET session = sharedSession;
     if (!session) {
-        localSession.reset(WinHttpOpen(L"DotIsle/6.0.0 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        localSession.reset(WinHttpOpen(L"DotIsle/6.0.2 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
         if (!localSession) return {};
         WinHttpSetTimeouts(localSession.get(), 800, 800, 1000, 1500);
@@ -403,7 +403,7 @@ struct Backend {
               },
               [this]() {
                   tlCoverComInitialized() = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
-                  coverHttpSession.reset(WinHttpOpen(L"DotIsle/6.0.0 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                  coverHttpSession.reset(WinHttpOpen(L"DotIsle/6.0.2 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
                   if (coverHttpSession) {
                       WinHttpSetTimeouts(coverHttpSession.get(), 800, 800, 1000, 1500);

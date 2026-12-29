@@ -79,9 +79,6 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 	extraRows := max(0, (len(toggleOptions)+1)/2-2)
 	extraH := float32(extraRows) * 41
 	height := float32(583) + extraH
-	if y+height < a.scrollY() || y > a.scrollY()+float32(clipH) {
-		return y + height + 12
-	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	settings, _ := state["settings"].(map[string]any)
 	five, week := 20, 10

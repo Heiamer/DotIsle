@@ -74,14 +74,18 @@ func (s *hostRetryScheduler) backoffDelay(attempt int) time.Duration {
 	return delay
 }
 
-// UpdateSnapshot 缓存最近一次有效的标准化小组件快照并标记小组件处于启用状态。
+// UpdateSnapshot 缓存最近一次有效的标准化小组件快照并标记小组件处于启用状态；
+// 若调度器已被 Stop() 永久停止，则不再复活，避免退出期最后一帧交错重激活定时器。
 func (s *hostRetryScheduler) UpdateSnapshot(raw []byte) {
 	if len(raw) == 0 {
 		return
 	}
 	cp := bytes.Clone(raw)
 	s.mu.Lock()
-	s.stopped = false
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
 	s.enabled = true
 	s.lastRaw = cp
 	s.mu.Unlock()

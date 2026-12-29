@@ -206,13 +206,13 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 		return out
 	}
 
-	crystalTabs := collect("曜光流体")
-	monetTabs := collect("冰雾毛玻璃")
+	crystalTabs := collect("凝光视效")
+	monetTabs := collect("云母材质")
 	if len(crystalTabs) != 3 || len(monetTabs) != 3 {
-		t.Fatalf("expected 3 visible four-material groups, got fluid=%d frost=%d", len(crystalTabs), len(monetTabs))
+		t.Fatalf("expected 3 visible four-material groups, got luminous=%d mica=%d", len(crystalTabs), len(monetTabs))
 	}
 
-	// 分别点击三个控件的「曜光流体」，确认每个控件写入独立键 LiquidGlass
+	// 分别点击三个控件的「凝光视效」，确认每个控件写入独立键 LiquidGlass
 	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "PopupMaterial"}
 	for i, key := range allKeys {
 		r := crystalTabs[i]
@@ -223,7 +223,7 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 		}
 	}
 
-	// 分别点击三个控件的「冰雾毛玻璃」，确认写回 MonetFrost
+	// 分别点击三个控件的「云母材质」，确认写回 MonetFrost
 	for i, key := range allKeys {
 		r := monetTabs[i]
 		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})

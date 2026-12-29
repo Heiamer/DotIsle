@@ -42,25 +42,30 @@ func (v *quotaSourcePanel) Cancel() {
 	v.busy = false
 }
 
-func (a *App) setQuotaLoginCancel(cancel context.CancelFunc) {
+func (a *App) setQuotaLoginCancel(cancel context.CancelFunc) uint64 {
 	if a == nil {
-		return
+		return 0
 	}
 	a.quotaLoginMu.Lock()
 	prev := a.quotaLoginCancel
+	a.quotaLoginGen++
+	gen := a.quotaLoginGen
 	a.quotaLoginCancel = cancel
 	a.quotaLoginMu.Unlock()
 	if prev != nil {
 		prev()
 	}
+	return gen
 }
 
-func (a *App) clearQuotaLoginCancel() {
+func (a *App) clearQuotaLoginCancel(gen uint64) {
 	if a == nil {
 		return
 	}
 	a.quotaLoginMu.Lock()
-	a.quotaLoginCancel = nil
+	if a.quotaLoginGen == gen {
+		a.quotaLoginCancel = nil
+	}
 	a.quotaLoginMu.Unlock()
 }
 
@@ -269,10 +274,11 @@ func (a *App) addQuotaSource() {
 	v.status = "正在保存来源…"
 	var ctx context.Context
 	var cancel context.CancelFunc
+	var loginGen uint64
 	if browser {
 		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
 		v.cancel = cancel
-		a.setQuotaLoginCancel(cancel)
+		loginGen = a.setQuotaLoginCancel(cancel)
 		v.status = "正在准备官网授权…"
 	}
 	a.startAsync(func() {
@@ -281,7 +287,7 @@ func (a *App) addQuotaSource() {
 		wroteDpapi := false
 		if browser {
 			defer func() {
-				a.clearQuotaLoginCancel()
+				a.clearQuotaLoginCancel(loginGen)
 				cancel()
 			}()
 			var err error

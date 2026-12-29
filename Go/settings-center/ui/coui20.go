@@ -5,14 +5,18 @@ import (
 	"strings"
 
 	"dotisle/settings/themes"
+
+	crychicbtn "github.com/ELY-Open-Source/CrychicUI/button"
+	crychicfb "github.com/ELY-Open-Source/CrychicUI/feedback"
+	crychicinput "github.com/ELY-Open-Source/CrychicUI/input"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 const (
-	couiDesktopSideW         float32 = 56  // icon rail
-	couiDesktopSideExpandedW float32 = 208 // icons with labels, the default
-	couiDesktopTopH          float32 = 52
+	couiDesktopSideW         float32 = 60  // icon rail
+	couiDesktopSideExpandedW float32 = 220 // icons with labels, the default
+	couiDesktopTopH          float32 = 58
 	couiDesktopPadX          float32 = 0
 	// Below this window width the sidebar always folds to the rail.
 	sidebarFoldW60 float32 = 1000
@@ -33,14 +37,21 @@ func (a *App) desktopSideWidth20() float32 {
 // groups, then settings and the connection state at the foot.
 func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 	sideW, folded := a.desktopSideWidth20(), a.sidebarFolded60()
-	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h), s.Background(Col(t.sidebar))).DragWindow()
+	sideBg := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h), s.Background(Col(t.sidebar))).DragWindow()
+	if a.Win != nil {
+		st := a.signals()
+		sideBg.OnPointerMove(func(lx, ly float32) {
+			wx, wy := sideBg.LocalToWindow(lx, ly)
+			st.ptrX, st.ptrY, st.ptrInside = wx, wy, true
+		})
+	}
 	ui.Box().Style(s.Position(s.Absolute), s.Left(sideW-1), s.Top(0), s.Width(1), s.Height(h), s.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
 
-	ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(12), s.Width(28), s.Height(28), s.Radius(themes.RadiusInset60), s.Background(Col(t.text))).IgnoreInput(true).Children(func() {
+	ui.Box().Style(s.Position(s.Absolute), s.Left(16), s.Top(15), s.Width(28), s.Height(28), s.Radius(themes.RadiusControl60), s.Background(Col(t.text))).IgnoreInput(true).Children(func() {
 		icon60("island", 4, 4, 20, t.sidebar)
 	})
 	if !folded {
-		heading60("点屿", 52, 16, 15, t.text, 80).IgnoreInput(true)
+		heading60("点屿", 54, 19, 15.5, t.text, 96).IgnoreInput(true)
 	}
 
 	main := []navItem60{
@@ -77,40 +88,45 @@ func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 	}
 	extra = append(extra, navItem60{PageModules60, "功能中心", "widgets"})
 
-	footH := float32(56)
-	sponsorReserve := float32(76)
+	footH := float32(58)
+	sponsorReserve := float32(78)
 	if folded {
 		footH = 92
-		sponsorReserve = 44
+		sponsorReserve = 46
 	}
-	navTop := couiDesktopTopH + 10
-	sponsorTop := h - footH - 46 - sponsorReserve
-	navBottom := sponsorTop - 8
+	navTop := couiDesktopTopH + 8
+	sponsorTop := h - footH - 50 - sponsorReserve
+	navBottom := sponsorTop - 10
 	navAvailH := max(float32(100), navBottom-navTop)
-	sepH := float32(36)
+	sepH := float32(42)
 	if folded {
-		sepH = 20
+		sepH = 22
 	}
-	totalNavH := float32(len(main)+len(extra))*40 + sepH + 8
-	ui.ScrollView().Key("side20-nav-scroll").Scrollbars(false).Style(
+	totalNavH := float32(len(main)+len(extra))*42 + sepH + 10
+	navScrollSt := a.namedScroll("side20-nav-scroll")
+	navScroller := ui.ScrollView().Key("side20-nav-scroll").Scrollbars(false).TrackScroll(navScrollSt).Style(
 		s.Position(s.Absolute), s.Left(0), s.Top(navTop), s.Width(sideW-1), s.Height(navAvailH),
-	).Children(func() {
+	)
+	if a.Win != nil {
+		attachSmoothWheel(&navScroller, navScrollSt, 2.2)
+	}
+	navScroller.Children(func() {
 		ui.Box().Style(s.Width(sideW-1), s.Height(max(navAvailH, totalNavH))).Children(func() {
 			y := float32(2)
 			y = a.couiSideNavItems20(t, main, y, sideW)
 			if folded {
-				rule60(t, 16, y+8, sideW-32)
-				y += 18
+				rule60(t, 16, y+9, sideW-32)
+				y += 20
 			} else {
-				label60("扩展", 18, y+12, 12, t.muted, 500, 100).IgnoreInput(true)
-				y += 34
+				label60("扩展", 20, y+16, 12, t.muted, 600, 100).IgnoreInput(true)
+				y += 38
 			}
 			a.couiSideNavItems20(t, extra, y, sideW)
 		})
 	})
 
 	a.sidebarSponsorCard60(t, sponsorTop, sideW, folded)
-	a.couiSideNavItems20(t, []navItem60{{PageSettings, "通用设置", "settings"}}, h-footH-46, sideW)
+	a.couiSideNavItems20(t, []navItem60{{PageSettings, "通用设置", "settings"}}, h-footH-48, sideW)
 	rule60(t, 0, h-footH, sideW-1)
 	a.sidebarFoot60(t, h-footH, sideW, folded)
 }
@@ -122,9 +138,10 @@ func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 			s.Position(s.Absolute), s.Left(8), s.Top(y+4), s.Width(sideW-17), s.Height(36),
 			s.Radius(themes.RadiusControl60), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 			s.Background(AlphaCol(0xF59E0B, 0.14)), s.Hover(s.Background(AlphaCol(0xF59E0B, 0.24))),
-			s.Pressed(s.Scale(0.95)), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+			s.Pressed(s.Scale(0.95)), poseOnlySnappy,
 		).Label("赞助支持点屿").Tooltip("赞助支持点屿 · 请开发者喝杯咖啡")
 		btn.OnClick(func() {
+			playOpenCue()
 			a.showSponsorDialog = true
 			a.Refresh()
 		})
@@ -149,9 +166,10 @@ func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 		s.Radius(12), s.Cursor(s.CursorPointer),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(borderCol),
 		s.Hover(s.Background(hoverBg)), s.Pressed(s.Scale(0.98)),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+		poseOnlySnappy,
 	).Label("赞助支持点屿").Tooltip("点击查看支付宝 / 微信赞赏码与答谢名单")
 	card.OnClick(func() {
+		playOpenCue()
 		a.showSponsorDialog = true
 		a.Refresh()
 	})
@@ -179,9 +197,10 @@ func (a *App) sidebarFoot60(t *tokens60, y, sideW float32, folded bool) {
 	}
 	status := ui.ButtonBase().Key("side20-status").Style(
 		s.Position(s.Absolute), s.Left(8), s.Top(y+8), s.Width(w), s.Height(40), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(hoverFill60(t))), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+		s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Scale(0.98)), poseOnlySnappy,
 	).Label("灵动岛状态与快捷帮助").Tooltip(text + "，点击查看教程")
 	status.OnClick(func() {
+		playOpenCue()
 		a.startGestureTutorial()
 		a.Refresh()
 	})
@@ -190,10 +209,22 @@ func (a *App) sidebarFoot60(t *tokens60, y, sideW float32, folded bool) {
 			ui.Box().Style(s.Position(s.Absolute), s.Left(16), s.Top(16), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(dot))).IgnoreInput(true)
 			return
 		}
-		ui.Box().Style(s.Position(s.Absolute), s.Left(10), s.Top(9), s.Width(7), s.Height(7), s.Radius(3.5), s.Background(Col(dot))).IgnoreInput(true)
-		label60(text, 26, 4, 12, t.text, 500, w-30).IgnoreInput(true)
+		connState := func() crychicfb.Connection {
+			if a.Connected {
+				return crychicfb.Online
+			}
+			if t.reducedMotion || ui.Current().Preferences().ReduceMotion {
+				return crychicfb.Offline
+			}
+			return crychicfb.Reconnecting
+		}
+		crychicfb.ConnectionStatus(connState, crychicfb.ConnectionStatusOptions{
+			Online:       "灵动岛运行中",
+			Reconnecting: "等待连接",
+			Offline:      "等待连接",
+		}).Style(s.Position(s.Absolute), s.Left(8), s.Top(3), s.Font(UIFont), s.FontSize(12), s.TextColor(Col(t.text))).IgnoreInput(true)
 		if version := stateString(a.State, "", "version"); version != "" {
-			label60("版本 "+version, 26, 20, 12, t.muted, 400, w-30).IgnoreInput(true)
+			label60("版本 "+version, 22, 21, 11.5, t.muted, 400, w-26).IgnoreInput(true)
 		}
 	})
 
@@ -201,48 +232,91 @@ func (a *App) sidebarFoot60(t *tokens60, y, sideW float32, folded bool) {
 	if folded {
 		themeX, themeY = 11, y+50
 	}
-	shellIconButton60(t, "side20-theme-toggle", "切换深浅主题", darkModeIcon(a.Palette.Dark), themeX, themeY, 34, func() {
+	darkSig := ui.NewSignal(a.Palette.Dark)
+	crychicbtn.ThemeToggle(darkSig, crychicbtn.ThemeToggleOptions{Label: "切换深浅主题"}).Key("side20-theme-toggle").Style(
+		s.Position(s.Absolute), s.Left(themeX), s.Top(themeY), s.Width(34), s.Height(34),
+		s.Radius(themes.RadiusControl60), s.Background(s.Transparent), s.BorderWidth(0),
+		s.Hover(s.Background(hoverFill60(t))), poseOnlySnappy,
+	).OnChange(func() {
 		a.toggleDark()
 		a.requestRebuild()
 	})
 }
 
 func shellIconButton60(t *tokens60, key, label, icon string, x, y, size float32, onClick func()) {
-	btn := ui.ButtonBase().Key(key).Style(
-		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size), s.Radius(themes.RadiusControl60),
-		s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Scale(0.94)), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
-	).Label(label).Tooltip(label)
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		ui.Icon(Symbol(icon)).Style(s.FontSize(16), s.TextColor(Col(t.secondary)))
-	})
+	act := func() {}
+	if onClick != nil {
+		act = onClick
+	}
+	crychicbtn.IconButton(label, mapIconToCrychicLucide(icon), act).Key(key).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size),
+		s.Padding(0), s.Radius(themes.RadiusControl60), s.Background(s.Transparent), s.BorderWidth(0),
+		s.TextColor(Col(t.secondary)), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Scale(0.94)), poseOnlySnappy,
+	)
 }
 
 // couiSideNavItems20 lays out one group of destinations and returns its end.
 func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float32) float32 {
-	const itemH, pitch float32 = 36, 40
+	const itemH, pitch float32 = 38, 42
 	folded := a.sidebarFolded60()
-	itemW := sideW - 17
+	padX := float32(12)
+	if folded {
+		padX = 10
+	}
+	itemW := sideW - padX*2 - 1
+	selectedIdx := -1
+	searching := strings.TrimSpace(a.topSearchQuery20) != ""
+	for i, item := range items {
+		if a.navSelected60(item.page) && !searching {
+			selectedIdx = i
+			break
+		}
+	}
+	if selectedIdx >= 0 && len(items) > 1 {
+		c := ui.Current()
+		springKey := fmt.Sprintf("side20-pill-%d", items[0].page)
+		pillY := namedSpringValue(springKey, y+float32(selectedIdx)*pitch, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(padX), s.Top(pillY), s.Width(itemW), s.Height(itemH),
+			s.Radius(themes.RadiusControl60), s.Background(activeFill60(t)),
+		).IgnoreInput(true)
+		if !folded {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(padX), s.Top(pillY+10), s.Width(3), s.Height(itemH-20),
+				s.Radius(1.5), s.Background(Col(t.blue)),
+			).IgnoreInput(true)
+		}
+	}
 	for i, item := range items {
 		item := item
-		selected := a.navSelected60(item.page) && strings.TrimSpace(a.topSearchQuery20) == ""
+		selected := i == selectedIdx
 		btn := ui.ButtonBase().Key(fmt.Sprintf("side20-nav-%d", item.page)).Style(
-			s.Position(s.Absolute), s.Left(8), s.Top(y+float32(i)*pitch), s.Width(itemW), s.Height(itemH),
+			s.Position(s.Absolute), s.Left(padX), s.Top(y+float32(i)*pitch), s.Width(itemW), s.Height(itemH),
 			s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer), s.Pressed(s.Scale(0.98)),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+			poseOnlySnappy,
 		).Label(item.label).AccessSelected(selected)
 		ink, weight := t.secondary, 400
 		if selected {
-			ink, weight = t.blue, 500
-			btn.Style(s.Background(activeFill60(t)))
+			ink, weight = t.blue, 600
+			if len(items) == 1 {
+				btn.Style(s.Background(activeFill60(t)))
+			}
 		} else {
 			btn.Style(s.Hover(s.Background(hoverFill60(t))))
 		}
 		if folded {
 			btn.Tooltip(item.label)
 		}
+		if a.Win != nil {
+			st := a.signals()
+			btn.OnPointerMove(func(lx, ly float32) {
+				wx, wy := btn.LocalToWindow(lx, ly)
+				st.ptrX, st.ptrY, st.ptrInside = wx, wy, true
+			})
+		}
 		btn.OnClick(func() {
+			playSelectCue()
 			a.topSearchQuery20 = ""
 			if item.page == PageSettings {
 				a.openSettings(TabRoot)
@@ -252,11 +326,11 @@ func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float3
 		})
 		btn.Children(func() {
 			if folded {
-				icon60(item.icon, (itemW-18)/2, 9, 18, ink).IgnoreInput(true)
+				icon60(item.icon, (itemW-18)/2, 10, 18, ink).IgnoreInput(true)
 				return
 			}
-			icon60(item.icon, 11, 9, 18, ink).IgnoreInput(true)
-			label60(item.label, 40, 9, 13.5, ink, weight, itemW-48).IgnoreInput(true)
+			icon60(item.icon, 11, 10, 18, ink).IgnoreInput(true)
+			label60(item.label, 40, 10, 13.5, ink, weight, itemW-48).IgnoreInput(true)
 		})
 	}
 	return y + float32(len(items))*pitch
@@ -266,87 +340,72 @@ func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float3
 // search and the window buttons.
 func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 	sideW := a.desktopSideWidth20()
-	ui.Box().Style(s.Position(s.Absolute), s.Left(sideW), s.Top(0), s.Width(w-sideW), s.Height(couiDesktopTopH)).DragWindow()
+	ui.Box().Style(s.Position(s.Absolute), s.Left(sideW), s.Top(0), s.Width(w-sideW), s.Height(couiDesktopTopH), s.Background(Col(t.canvas))).DragWindow()
 	rule60(t, sideW, couiDesktopTopH-1, w-sideW)
 
-	x := sideW + 20
+	x := sideW + themes.PageX60
 	if w >= sidebarFoldW60 {
-		shellIconButton60(t, "side20-brand-toggle", "展开或收起导航栏", "panel_left", sideW+12, 10, 32, func() {
+		shellIconButton60(t, "side20-brand-toggle", "展开或收起导航栏", "panel_left", sideW+16, 13, 32, func() {
 			a.sidebarFolded20 = !a.sidebarFolded20
 			a.requestRebuild()
 		})
-		x = sideW + 54
+		x = sideW + 58
 	}
 	searching := strings.TrimSpace(a.topSearchQuery20) != ""
 
-	caption60(t, w-74, 12, "minimize", false, func() {
+	caption60(t, w-76, 15, "minimize", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(t, w-40, 12, "close", true, func() {
+	caption60(t, w-42, 15, "close", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
 		}
 	})
 
-	const barY, barH float32 = 10, 32
-	searchW := float32(200)
+	const barY, barH float32 = 13, 32
+	searchW := float32(216)
 	if w < sidebarFoldW60 {
-		searchW = 148
+		searchW = 156
 	}
-	searchX := w - 88 - searchW
-	actionsRight := searchX - 10
+	searchX := w - 92 - searchW
+	actionsRight := searchX - 12
 	a.headerSearch60(t, searchX, barY, searchW, barH, searching)
 
 	if searching {
-		heading60("全局搜索", x, 16, 15, t.text, 110)
-		label60("查找页面、功能与设置", x+74, 18, 12, t.muted, 400, max(100, actionsRight-x-150))
-		Button60(t, "取消搜索", actionsRight-60, barY, 60, barH, "取消", "", ButtonKindSecondary, true, func() {
+		heading60("全局搜索", x, 19, 16, t.text, 110)
+		label60("查找页面、功能与设置", x+78, 21, 12.5, t.muted, 400, max(100, actionsRight-x-150))
+		Button60(t, "取消搜索", actionsRight-64, barY, 64, barH, "取消", "", ButtonKindSecondary, true, func() {
 			a.topSearchQuery20 = ""
 		})
 		return
 	}
 	title, subtitle := a.title60(a.Page)
-	heading60(title, x, 16, 15, t.text, 160)
-	tw := textWidth60(title, 15)
-	if room := actionsRight - (x + tw + 14) - 240; room > 88 {
-		label60(subtitle, x+tw+10, 18, 12, t.muted, 400, room)
+	heading60(title, x, 19, 16, t.text, 180)
+	tw := textWidth60(title, 16)
+	if room := actionsRight - (x + tw + 16) - 230; room > 96 {
+		label60(subtitle, x+tw+14, 21, 12.5, t.muted, 400, room)
 	}
 	a.couiPageActions20(t, a.Page, actionsRight, barY)
 }
 
 func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
-	box := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))
+	query := ui.NewSignal(a.topSearchQuery20)
+	searchBox := crychicinput.SearchInput(query, crychicinput.SearchInputOptions{
+		Placeholder: "搜索功能与设置",
+	}).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+		s.Radius(h/2), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t),
+		s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)),
+	)
 	if searching {
-		box.Style(s.BorderColor(Col(t.blue)))
+		searchBox.Style(s.BorderColor(Col(t.blue)))
 	}
-	box.Children(func() {
-		icon60("search", 10, 8, 15, t.muted).IgnoreInput(true)
-		inputW := w - 42
-		if searching {
-			inputW -= 20
-		}
-		query := ui.NewSignal(a.topSearchQuery20)
-		ui.Effect(func() {
-			if v := query.Get(); v != a.topSearchQuery20 {
-				a.topSearchQuery20 = v
-				a.requestRebuild()
-			}
-		})
-		ui.TextInputBase(query).
-			Placeholder("搜索功能与设置…").Style(s.Position(s.Absolute), s.Left(32), s.Top(6), s.Width(inputW), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
-			Label("搜索功能与设置")
-		if searching {
-			clr := ui.ButtonBase().Key("side-search-clear").Style(s.Position(s.Absolute), s.Left(w-26), s.Top(5), s.Width(20), s.Height(20), s.Radius(themes.RadiusTag60),
-				s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverFill60(t)))).Label("清除搜索")
-			clr.OnClick(func() {
-				a.topSearchQuery20 = ""
-				a.requestRebuild()
-			})
-			clr.Children(func() {
-				ui.Icon(Symbol("close")).Style(s.FontSize(12), s.TextColor(Col(t.secondary)))
-			})
+	searchBox.OnChange(func() {
+		if v := query.Peek(); v != a.topSearchQuery20 {
+			a.topSearchQuery20 = v
+			a.requestRebuild()
 		}
 	})
 }
@@ -486,11 +545,12 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 				s.Background(s.Transparent),
 				s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
 				s.Pressed(s.Scale(0.99)),
-				ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+				poseOnlySnappy,
 			).Label(res.title)
 		if res.action != nil {
 			act := res.action
 			rowBtn.OnClick(func() {
+				playSelectCue()
 				act()
 				a.requestRebuild()
 			})

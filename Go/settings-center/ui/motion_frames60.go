@@ -139,12 +139,9 @@ func (a *App) drawMotionFrame60(w, h float32, backdrop *stageBackdropPair60) {
 	target.OnClick(func() { a.musicStage.expandedDemo = !a.musicStage.expandedDemo; a.requestRebuild() })
 	material := st.material
 	target.Draw(func(p *ui.Painter, r ui.Rect) {
-		if material == "LiquidGlass" || material == "MonetFrost" {
-			blur := backdrop.blur
-			if material == "LiquidGlass" {
-				blur = backdrop.smoke
-			}
-			p.Clip(r, radius, func() { p.Image(blur, ui.Rect{X: r.X - cx, Y: r.Y - cy, W: w, H: h}, ui.Cover) })
+		// 仅凝光视效在动效预演画布中穿透底层模糊壁纸；云母材质已由原生内核直采壁纸合成不透明云母面
+		if material == "LiquidGlass" && backdrop != nil && backdrop.blur != nil {
+			p.Clip(r, radius, func() { p.Image(backdrop.blur, ui.Rect{X: r.X - cx, Y: r.Y - cy, W: w, H: h}, ui.Cover) })
 		}
 	})
 	pad *= scale

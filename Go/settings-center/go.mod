@@ -13,6 +13,7 @@ require (
 )
 
 require (
+	github.com/ELY-Open-Source/CrychicUI v1.1.2-0.20261225040805-91cbeeed8955 // indirect
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect

@@ -7,6 +7,9 @@ package ui
 import (
 	"dotisle/settings/themes"
 
+	crychicfb "github.com/ELY-Open-Source/CrychicUI/feedback"
+	crychicicon "github.com/ELY-Open-Source/CrychicUI/icon"
+	crychicket "github.com/ELY-Open-Source/CrychicUI/kit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -48,34 +51,41 @@ func tabItem60(t *tokens60, key, label, text string, x, y, w, h float32, selecte
 					return hoverFill60(t)
 				}
 				return s.Transparent
-			}), ui.Animate(&ui.Transition{Animation: ui.Snappy})).IgnoreInput(true)
+			})).IgnoreInput(true)
 		weight, ink := 400, t.secondary
 		if selected {
 			weight, ink = 600, t.blue
-			barAttrs := []s.Attr{
-				s.Position(s.Absolute), s.Left(10), s.Top(h - 2), s.Width(w - 20),
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(10), s.Top(h-2), s.Width(w-20),
 				s.Height(2), s.Radius(1), s.Background(Col(t.blue)),
-			}
-			if !t.reducedMotion {
-				barAttrs = append(barAttrs, s.Enter(s.Opacity(0), s.Scale(0.4)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
-			}
-			ui.Box().Style(barAttrs...).IgnoreInput(true)
+			).IgnoreInput(true)
 		}
 		centered60(text, 0, 0, w, h-4, 13, ink, weight).IgnoreInput(true)
 	})
 }
 
-// Badge60 渲染无边框的浅色胶囊徽章，返回徽章宽度便于水平排布。
+// Badge60 使用 CrychicUI kit.Card 原语渲染语义胶囊徽章（零重建淡入闪屏），返回徽章宽度便于水平排布。
 func Badge60(t *tokens60, tone themes.StatusTone60, text string, x, y float32) float32 {
+	if text == "" {
+		return 0
+	}
 	colors := t.spec.StatusTone(tone)
 	const h float32 = 21
 	w := badgeWidth60(text)
-	pill := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(h/2), s.Background(Col(colors.Background))).IgnoreInput(true)
+	pill := crychicket.Card().Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+		s.Padding(0, 6), s.Justify(s.Center), s.Align(s.Center),
+		s.Radius(h/2), s.Background(Col(colors.Background)), s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Shadow(s.BoxShadow{}),
+	).IgnoreInput(true)
 	if t.highContrast {
 		pill.Style(s.BorderWidth(1), s.BorderColor(Col(colors.Border)))
 	}
 	pill.Children(func() {
-		centered60(text, 0, 0, w, h, themes.TypeBadge60.Size, colors.Foreground, themes.TypeBadge60.Weight)
+		ui.Text(text).Style(
+			s.Font(textFamily60(text)), s.FontSize(themes.TypeBadge60.Size),
+			s.FontWeight(s.Weight(themes.TypeBadge60.Weight)), s.TextColor(Col(colors.Foreground)), s.SingleLine(true),
+		)
 	})
 	return w
 }
@@ -84,8 +94,7 @@ func badgeWidth60(text string) float32 {
 	return max(42, textWidth60(text, themes.TypeBadge60.Size)+20)
 }
 
-// ProgressBar60 renders a spring-interpolated horizontal progress track with
-// MyGo v1.0 native width transition.
+// ProgressBar60 使用 CrychicUI feedback.ProgressBar 渲染平滑进度条。
 func ProgressBar60(t *tokens60, x, y, w, h, ratio float32, fillRGB uint32) {
 	if ratio < 0 {
 		ratio = 0
@@ -94,18 +103,10 @@ func ProgressBar60(t *tokens60, x, y, w, h, ratio float32, fillRGB uint32) {
 		ratio = 1
 	}
 	rad := h * 0.5
-	track := ui.Box().Style(
+	crychicfb.ProgressBar("进度", float64(ratio)).Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-		s.Radius(rad), s.Background(Col(t.inset)), s.Overflow(s.Clip),
+		s.Radius(rad), s.Background(Col(t.inset)),
 	).IgnoreInput(true)
-	track.Children(func() {
-		fillW := w * ratio
-		ui.Box().Style(
-			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(fillW), s.Height(h),
-			s.Radius(rad), s.Background(Col(fillRGB)),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true}),
-		).IgnoreInput(true)
-	})
 }
 
 // SettingRow60 renders a standardized setting row (title + optional description +
@@ -136,88 +137,93 @@ func SettingRow60(t *tokens60, x, y, w float32, title, desc string, divider bool
 	return y + h
 }
 
-// StatusBanner60 renders an inline semantic banner (info / success / warning / critical)
-// with an optional right-aligned action button, returning the next Y coordinate.
+// StatusBanner60 使用 CrychicUI kit.Card + icon 渲染语义提示横幅（零重建滑入闪屏），并支持右侧快捷按钮。
 func StatusBanner60(t *tokens60, tone themes.StatusTone60, iconName, title, detail string, x, y, w float32, actionLabel string, onAction func()) float32 {
 	colors := t.spec.StatusTone(tone)
 	h := float32(52)
 	if detail != "" {
 		h = 64
 	}
-	attrs := []s.Attr{
+	alertTitle, alertDetail := title, detail
+	if alertTitle == "" && alertDetail == "" {
+		alertTitle = "提示"
+	}
+	btnW := float32(0)
+	if actionLabel != "" && onAction != nil {
+		btnW = textWidth60(actionLabel, themes.TypeCaption60.Size) + themes.SpaceLG60*2
+		if btnW < 76 {
+			btnW = 76
+		}
+	}
+	lucideName := mapIconToCrychicLucide(iconName)
+	if iconName == "" {
+		switch tone {
+		case themes.ToneSuccess:
+			lucideName = "circle-check"
+		case themes.ToneWarning:
+			lucideName = "triangle-alert"
+		case themes.ToneCritical:
+			lucideName = "circle-x"
+		default:
+			lucideName = "info"
+		}
+	}
+	textMaxW := max(120, w-56-btnW)
+	crychicket.Card().Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-		s.Radius(themes.RadiusInset60), s.Background(Col(colors.Background)),
-		s.BorderWidth(1), s.BorderColor(Col(colors.Border)),
-	}
-	if !t.reducedMotion {
-		attrs = append(attrs, s.Enter(s.Opacity(0), s.Y(6)), ui.Animate(&ui.Transition{Animation: ui.Smooth}))
-	}
-	box := ui.Box().Style(attrs...)
-	box.Children(func() {
-		textX := themes.SpaceLG60
-		if iconName != "" {
-			icon60(iconName, themes.SpaceMD60, (h-20)*0.5, 20, colors.Foreground)
-			textX = themes.SpaceMD60 + 28
-		}
-		btnW := float32(0)
-		if actionLabel != "" && onAction != nil {
-			btnW = textWidth60(actionLabel, themes.TypeCaption60.Size) + themes.SpaceLG60*2
-			if btnW < 76 {
-				btnW = 76
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
+		s.Padding(10, 14), s.Radius(themes.RadiusInset60),
+		s.Background(Col(colors.Background)), s.BorderWidth(1), s.BorderColor(Col(colors.Border)),
+		s.Shadow(s.BoxShadow{}),
+	).IgnoreInput(true).Children(func() {
+		ui.Icon(crychicicon.Must(lucideName)).Style(s.Size(18, 18), s.NoShrink(true), s.TextColor(Col(colors.Foreground)))
+		ui.Column().Style(s.Gap(2), s.Width(textMaxW)).Children(func() {
+			ui.Text(alertTitle).Style(
+				s.Font(textFamily60(alertTitle)), s.FontSize(themes.TypeBodyStrong60.Size),
+				s.FontWeight(600), s.TextColor(Col(t.text)), s.SingleLine(true),
+			)
+			if alertDetail != "" {
+				ui.Text(alertDetail).Style(
+					s.Font(textFamily60(alertDetail)), s.FontSize(themes.TypeCaption60.Size),
+					s.FontWeight(400), s.TextColor(Col(t.secondary)), s.SingleLine(true),
+				)
 			}
-			Button60(t, actionLabel, w-btnW-themes.SpaceMD60, (h-themes.ControlHSM60)*0.5, btnW, themes.ControlHSM60, actionLabel, "", ButtonKindSecondary, true, onAction)
-		}
-		textMaxW := w - textX - btnW - themes.SpaceLG60
-		if detail == "" {
-			label60(title, textX, (h-themes.TypeBodyStrong60.LineHeight)*0.5, themes.TypeBodyStrong60.Size, colors.Foreground, themes.TypeBodyStrong60.Weight, textMaxW)
-		} else {
-			topPad := (h - (themes.TypeBodyStrong60.LineHeight + themes.TypeCaption60.LineHeight + 2)) * 0.5
-			label60(title, textX, topPad, themes.TypeBodyStrong60.Size, colors.Foreground, themes.TypeBodyStrong60.Weight, textMaxW)
-			label60(detail, textX, topPad+themes.TypeBodyStrong60.LineHeight+2, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, textMaxW)
-		}
+		})
 	})
+	if btnW > 0 {
+		Button60(t, actionLabel, x+w-btnW-themes.SpaceMD60, y+(h-themes.ControlHSM60)*0.5, btnW, themes.ControlHSM60, actionLabel, "", ButtonKindSecondary, true, onAction)
+	}
 	return y + h + themes.SpaceMD60
 }
 
-// EmptyState60 renders a centered empty-state placeholder inside a card60 container
-// with an icon, title, explanatory copy, and optional primary action button.
+// EmptyState60 使用 CrychicUI fx.MagicCard + icon + Button60 渲染居中空态卡片（零重建上滑闪屏）。
 func EmptyState60(t *tokens60, iconName, title, detail string, x, y, w, h float32, actionLabel string, onAction func()) {
 	card := card60(t, x, y, w, h, themes.RadiusCard60)
-	if !t.reducedMotion {
-		card.Style(s.Enter(s.Opacity(0), s.Y(8)), ui.Animate(&ui.Transition{Animation: ui.Smooth}))
-	}
+	card.Style(s.Justify(s.Center), s.Align(s.Center))
 	card.Children(func() {
-		contentH := float32(36 + themes.SpaceSM60 + themes.TypeSectionTitle60.LineHeight)
-		if detail != "" {
-			contentH += themes.SpaceXS60 + themes.TypeCaption60.LineHeight
+		safeTitle := title
+		if safeTitle == "" {
+			safeTitle = "暂无内容"
 		}
-		if actionLabel != "" && onAction != nil {
-			contentH += themes.SpaceLG60 + themes.ControlHMD60
-		}
-		cy := (h - contentH) * 0.5
-		if cy < themes.SpaceLG60 {
-			cy = themes.SpaceLG60
-		}
-		if iconName != "" {
-			iconWrap := ui.Box().Style(s.Position(s.Absolute), s.Left((w-36)*0.5), s.Top(cy), s.Width(36), s.Height(36), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
-			iconWrap.Children(func() {
-				icon60(iconName, 8, 8, 20, t.secondary)
+		ui.Column().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(16)).Children(func() {
+			ui.Box().Style(
+				s.Size(44, 44), s.Radius(14), s.Justify(s.Center), s.Align(s.Center),
+				s.Background(Col(t.inset)),
+			).IgnoreInput(true).Children(func() {
+				ui.Icon(crychicicon.Must(mapIconToCrychicLucide(iconName))).Style(s.Size(22, 22), s.TextColor(Col(t.muted)))
 			})
-			cy += 36 + themes.SpaceSM60
-		}
-		centered60(title, themes.SpaceXL60, cy, w-themes.SpaceXL60*2, themes.TypeSectionTitle60.LineHeight, themes.TypeSectionTitle60.Size, t.text, themes.TypeSectionTitle60.Weight)
-		cy += themes.TypeSectionTitle60.LineHeight + themes.SpaceXS60
-		if detail != "" {
-			centered60(detail, themes.SpaceXL60, cy, w-themes.SpaceXL60*2, themes.TypeCaption60.LineHeight, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight)
-			cy += themes.TypeCaption60.LineHeight
-		}
-		if actionLabel != "" && onAction != nil {
-			cy += themes.SpaceLG60
-			btnW := textWidth60(actionLabel, themes.TypeBodyStrong60.Size) + themes.SpaceXL60*2
-			if btnW < 112 {
-				btnW = 112
+			ui.Text(safeTitle).Style(
+				s.Font(textFamily60(safeTitle)), s.FontSize(14), s.FontWeight(600), s.TextColor(Col(t.text)), s.SingleLine(true),
+			)
+			if detail != "" {
+				ui.Text(detail).Style(
+					s.Font(textFamily60(detail)), s.FontSize(12), s.FontWeight(400), s.TextColor(Col(t.secondary)), s.SingleLine(true),
+				)
 			}
-			Button60(t, actionLabel, (w-btnW)*0.5, cy, btnW, themes.ControlHMD60, actionLabel, "", ButtonKindPrimary, true, onAction)
-		}
+		})
 	})
+	if actionLabel != "" && onAction != nil {
+		bw := max(96, textWidth60(actionLabel, 13)+28)
+		Button60(t, actionLabel, x+(w-bw)/2, y+h-48, bw, 32, actionLabel, "", ButtonKindPrimary, true, onAction)
+	}
 }

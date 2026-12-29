@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
 PackageIdentifier: Heiamer.DotIsle
-PackageVersion: 6.0.0
+PackageVersion: 6.0.2
 PackageLocale: zh-CN
 Publisher: Heiamer
 PublisherUrl: https://github.com/Heiamer/DotIsle
@@ -16,6 +16,6 @@ Tags:
 - 歌词
 - 桌面小组件
 - 通知
-ReleaseNotesUrl: https://github.com/Heiamer/DotIsle/releases/tag/v6.0.0
+ReleaseNotesUrl: https://github.com/Heiamer/DotIsle/releases/tag/v6.0.2
 ManifestType: locale
 ManifestVersion: 1.6.0

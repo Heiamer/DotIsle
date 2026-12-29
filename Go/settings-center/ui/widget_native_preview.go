@@ -2,6 +2,8 @@ package ui
 
 import (
 	"encoding/json"
+	"image"
+	"sync"
 	"time"
 
 	"dotisle/settings/desktop"
@@ -20,6 +22,59 @@ type widgetPreviewResult struct {
 	at     time.Time
 }
 
+type widgetPreviewJob struct {
+	slot      string
+	key       widgetPreviewKey
+	gen       uint64
+	placement map[string]any
+	// payloadJSON 为非样板实时快照预先剥离出的轻量子集（<1KB），
+	// 样板卡片则走 exampleSnapshot 并在后台仅序列化一次，彻底消除主线程 50 次大对象 Marshal 卡顿与 data race。
+	snapshotJSON json.RawMessage
+	example      bool
+	exampleSnap  map[string]any
+}
+
+type widgetPreviewScheduler struct {
+	mu          sync.Mutex
+	queue       []widgetPreviewJob
+	inFlight    map[widgetPreviewKey]bool
+	running     bool
+	gen         uint64
+	exampleDay  string
+	exampleJSON json.RawMessage
+}
+
+func (s *widgetLibraryState) scheduler() *widgetPreviewScheduler {
+	if s.sched == nil {
+		s.sched = &widgetPreviewScheduler{
+			inFlight: make(map[widgetPreviewKey]bool),
+		}
+	}
+	return s.sched
+}
+
+// slotSig 为每张小组件卡片提供独立局部刷新信号，避免任一预览图加载完毕触发全部 50+ 卡片重建。
+func (s *widgetLibraryState) slotSig(slot string) *ui.Signal[uint64] {
+	if s.slotSigs == nil {
+		s.slotSigs = make(map[string]*ui.Signal[uint64])
+	}
+	sig := s.slotSigs[slot]
+	if sig == nil {
+		sig = ui.NewSignal(uint64(0))
+		s.slotSigs[slot] = sig
+	}
+	return sig
+}
+
+func (s *widgetLibraryState) bumpSlot(slot string) {
+	if s.slotSigs == nil {
+		return
+	}
+	if sig := s.slotSigs[slot]; sig != nil {
+		sig.Set(sig.Peek() + 1)
+	}
+}
+
 func previewSource(snapshot map[string]any, kind string) map[string]any {
 	items, _ := snapshot["desktopWidgets"].([]any)
 	for _, item := range items {
@@ -36,7 +91,7 @@ func (a *App) previewContent(kind string) (map[string]any, map[string]any, bool)
 		return a.State, source, false
 	}
 	// 纯时间/静态日历类直接展示真实系统时间；其余组件在未摆放或暂无实时数据时自动使用隔离的精装样板数据（带「示例」标记），
-	// 让组件库中所有 50 款卡片呈现苹果级完整观感而非空态毛坯。
+	// 让组件库中所有 50 款卡片呈现完整精致观感而非空态毛坯。
 	switch kind {
 	case "clock", "analogClock", "glassClock", "squareClock", "moonPhase",
 		"lunarCalendar", "yearProgress", "uptime", "quickToggle", "shortcuts", "quickDock":
@@ -47,80 +102,224 @@ func (a *App) previewContent(kind string) (map[string]any, map[string]any, bool)
 	}
 }
 
-func (a *App) clearWidgetPreviewCache() {
+// cancelPendingWidgetPreviews 仅丢弃尚未开始的旧预览排队任务并推进代际号，
+// 保留已有缓存以便用户来回切换材质或尺寸时瞬间命中、0ms 秒切。
+func (a *App) cancelPendingWidgetPreviews() {
 	if a.widgetLibrary == nil {
 		return
 	}
 	a.widgetLibrary.previewGen++
-	a.widgetLibrary.previews = nil
 	a.widgetLibrary.pending = false
+	if a.widgetLibrary.sched != nil {
+		sc := a.widgetLibrary.sched
+		sc.mu.Lock()
+		sc.gen = a.widgetLibrary.previewGen
+		sc.queue = nil
+		clear(sc.inFlight)
+		sc.mu.Unlock()
+	}
+}
+
+func (a *App) clearWidgetPreviewCache() {
+	if a.widgetLibrary == nil {
+		return
+	}
+	a.cancelPendingWidgetPreviews()
+	a.widgetLibrary.previews = nil
+}
+
+// previewGlassSignature 仅提取真正影响卡片静态预览视觉的参数，
+// 避免切换壁纸直读/实时背后窗口或边距等参数时造成全部预览缓存无效重绘。
+func (a *App) previewGlassSignature(material string) string {
+	if material != "liquidGlass" && material != "monetFrost" {
+		return ""
+	}
+	cfg := a.widgetGlassSettings()
+	subset := map[string]any{
+		"cornerPreset":  cfg["cornerPreset"],
+		"refraction":    cfg["refraction"],
+		"dispersion":    cfg["dispersion"],
+		"blur":          cfg["blur"],
+		"saturation":    cfg["saturation"],
+		"specularAngle": cfg["specularAngle"],
+		"tintStrength":  cfg["tintStrength"],
+		"borderEnabled": cfg["borderEnabled"],
+	}
+	if raw, err := json.Marshal(subset); err == nil {
+		return string(raw)
+	}
+	return ""
+}
+
+// buildLightLiveSnapshot 为实时预览构建极简只读 JSON 快照（仅含必要字段），
+// 既避免主线程序列化几十 KB 完整 a.State，又彻底杜绝后台读取 a.State 的并发数据竞争。
+func (a *App) buildLightLiveSnapshot(id string) json.RawMessage {
+	mini := map[string]any{
+		"settingsDark": a.Prefs.Dark,
+		"settings": map[string]any{
+			"DesktopWidgetGlass": a.widgetGlassSettings(),
+			"SettingsTheme":      map[bool]string{true: "Dark", false: "Light"}[a.Prefs.Dark],
+		},
+	}
+	if a.State != nil {
+		if sm, ok := a.State["systemMetrics"]; ok {
+			mini["systemMetrics"] = sm
+		}
+		if wd, ok := a.State["widgetData"].(map[string]any); ok && id != "" {
+			if one, exists := wd[id]; exists {
+				mini["widgetData"] = map[string]any{id: one}
+			}
+		}
+		if ts, ok := a.State["timers"]; ok {
+			mini["timers"] = ts
+		}
+		if todos, ok := a.State["todos"]; ok {
+			mini["todos"] = todos
+		}
+		if track, ok := a.State["media"]; ok {
+			mini["media"] = track
+		}
+	}
+	raw, err := json.Marshal(mini)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(raw)
 }
 
 func (a *App) nativeWidgetPreview(kind, size string, x, y, w, h float32) bool {
 	return a.widgetPreviewWithMaterial(kind, size, a.widgetLibraryMaterial(), x, y, w, h)
 }
 
-func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h float32) bool {
-	state := a.widgetLibraryState()
-	snapshot, source, example := a.previewContent(kind)
-	id := stateString(source, "library-"+kind, "id")
-	revision, _ := source["revision"].(float64)
-	glassSig := ""
-	if material == "liquidGlass" || material == "monetFrost" {
-		if rawGlass, err := json.Marshal(a.widgetGlassSettings()); err == nil {
-			glassSig = string(rawGlass)
-		}
+func (a *App) enqueueWidgetPreview(state *widgetLibraryState, job widgetPreviewJob) {
+	sc := state.scheduler()
+	sc.mu.Lock()
+	if job.gen < sc.gen || sc.inFlight[job.key] {
+		sc.mu.Unlock()
+		return
 	}
-	key := widgetPreviewKey{kind, size, material, id, glassSig, a.widgetLibraryOpacity(), revision}
-	result, cached := state.previews[key]
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if result.bitmap != nil {
-		ui.Image(result.bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true)
-	} else {
-		label := "正在加载预览…"
-		if cached {
-			label = "预览不可用"
-		}
-		CenteredText(label, x, y, w, h, 12, theme60(&a.Palette).secondary, false).IgnoreInput(true)
+	sc.inFlight[job.key] = true
+	sc.queue = append(sc.queue, job)
+	needStart := !sc.running
+	if needStart {
+		sc.running = true
 	}
-	refresh := time.Minute
-	if source != nil && !example {
-		refresh = 2 * time.Second
-	}
-	if a.Win == nil || state.pending || cached && time.Since(result.at) < refresh {
-		return example
-	}
-	state.pending = true
-	gen := state.previewGen
-	placement := map[string]any{"id": id, "kind": kind, "size": size, "x": 0, "y": 0, "material": key.material, "opacity": key.opacity}
-	if config, ok := source["config"].(map[string]any); ok {
-		placement["config"] = config
-	}
-	payload, err := json.Marshal(map[string]any{"placement": placement, "snapshot": snapshot})
-	if err != nil {
-		state.pending = false
-		return example
+	sc.mu.Unlock()
+
+	if !needStart {
+		return
 	}
 	a.startAsync(func() {
-		img, err := desktop.Preview(json.RawMessage(payload))
-		a.applyAsync(func() {
-			if state.previewGen != gen {
-				return
+		a.runWidgetPreviewWorker(state, sc)
+	}, func(any) {
+		sc.mu.Lock()
+		sc.running = false
+		sc.queue = nil
+		clear(sc.inFlight)
+		sc.mu.Unlock()
+	})
+}
+
+func (a *App) runWidgetPreviewWorker(state *widgetLibraryState, sc *widgetPreviewScheduler) {
+	for {
+		sc.mu.Lock()
+		var job widgetPreviewJob
+		hasJob := false
+		for len(sc.queue) > 0 {
+			cand := sc.queue[0]
+			sc.queue = sc.queue[1:]
+			if cand.gen != sc.gen {
+				delete(sc.inFlight, cand.key)
+				continue
 			}
-			state.pending = false
+			job = cand
+			hasJob = true
+			break
+		}
+		if !hasJob {
+			sc.running = false
+			sc.mu.Unlock()
+			return
+		}
+		sc.mu.Unlock()
+
+		// 在后台线程拼装最终请求 JSON，样板快照按日只序列化一次并注入最新玻璃/主题参数。
+		var snapRaw json.RawMessage
+		if job.example {
+			today := time.Now().Format("2006-01-02")
+			sc.mu.Lock()
+			cachedSnap := sc.exampleJSON
+			cachedDay := sc.exampleDay
+			sc.mu.Unlock()
+			if cachedDay != today || len(cachedSnap) == 0 {
+				if rawSnap, mErr := json.Marshal(job.exampleSnap); mErr == nil {
+					cachedSnap = json.RawMessage(rawSnap)
+					sc.mu.Lock()
+					sc.exampleDay = today
+					sc.exampleJSON = cachedSnap
+					sc.mu.Unlock()
+				}
+			}
+			snapRaw = cachedSnap
+			if len(job.snapshotJSON) > 2 && len(snapRaw) > 2 {
+				// 将当前实时玻璃参数与深浅色主题轻度覆写进样板副本，确保切圆角/玻璃立即在预览体现
+				var merged map[string]any
+				var overlay map[string]any
+				if json.Unmarshal(snapRaw, &merged) == nil && json.Unmarshal(job.snapshotJSON, &overlay) == nil {
+					for k, v := range overlay {
+						merged[k] = v
+					}
+					if patched, pErr := json.Marshal(merged); pErr == nil {
+						snapRaw = json.RawMessage(patched)
+					}
+				}
+			}
+		} else {
+			snapRaw = job.snapshotJSON
+		}
+
+		payload, err := json.Marshal(map[string]any{
+			"placement": job.placement,
+			"snapshot":  snapRaw,
+		})
+
+		// 若排队或序列化期间用户已切换材质/尺寸，直接跳过昂贵的原生渲染调用。
+		sc.mu.Lock()
+		stale := job.gen != sc.gen
+		sc.mu.Unlock()
+		if stale {
+			sc.mu.Lock()
+			delete(sc.inFlight, job.key)
+			sc.mu.Unlock()
+			continue
+		}
+
+		var decoded image.Image
+		if err == nil {
+			if img, pErr := desktop.Preview(json.RawMessage(payload)); pErr == nil && img != nil {
+				decoded = img
+			}
+		}
+
+		sc.mu.Lock()
+		delete(sc.inFlight, job.key)
+		stillCurrent := job.gen == sc.gen
+		sc.mu.Unlock()
+
+		// 回到 UI 主线程构造 GPU Bitmap 并写入 260 槽缓存，仅刷新该单张卡片的局部信号。
+		a.applyAsyncQuiet(func() {
 			if a.Win == nil || !a.centerVisible {
 				return
 			}
 			if state.previews == nil {
-				state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
+				state.previews = make(map[widgetPreviewKey]widgetPreviewResult, 64)
 			}
-			// Keep a single revision per placement and a bounded set of offscreen cards.
 			for old := range state.previews {
-				if old.source == key.source && old.size == key.size && old.material == key.material && old != key {
+				if old.source == job.key.source && old.size == job.key.size && old.material == job.key.material && old.glassSig == job.key.glassSig && old != job.key {
 					delete(state.previews, old)
 				}
 			}
-			if len(state.previews) >= 20 {
+			if len(state.previews) >= 260 {
 				var oldest widgetPreviewKey
 				var at time.Time
 				for old, entry := range state.previews {
@@ -130,25 +329,98 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 				}
 				delete(state.previews, oldest)
 			}
-			result := widgetPreviewResult{at: time.Now()}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if err == nil {
-				result.bitmap = ui.NewBitmap(img)
+			var bmp *ui.Bitmap
+			if decoded != nil {
+				bmp = ui.NewBitmap(decoded)
 			}
-			state.previews[key] = result
+			state.previews[job.key] = widgetPreviewResult{
+				bitmap: bmp,
+				at:     time.Now(),
+			}
+			if stillCurrent {
+				state.bumpSlot(job.slot)
+			}
 		})
-	}, func(any) {
-		if state.previewGen != gen {
-			return
-		}
-		state.pending = false
-		if a.Win == nil || !a.centerVisible {
-			return
-		}
-		if state.previews == nil {
-			state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
-		}
-		state.previews[key] = widgetPreviewResult{at: time.Now()}
+	}
+}
+
+func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h float32) bool {
+	state := a.widgetLibraryState()
+	snapshot, source, example := a.previewContent(kind)
+	id := stateString(source, "library-"+kind, "id")
+	revision, _ := source["revision"].(float64)
+	glassSig := a.previewGlassSignature(material)
+	key := widgetPreviewKey{kind, size, material, id, glassSig, a.widgetLibraryOpacity(), revision}
+	slot := kind + ":" + size + ":" + material
+	slotSig := state.slotSig(slot)
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true).Children(func() {
+		ui.Dynamic(func() {
+			_ = slotSig.Get()
+			result, cached := state.previews[key]
+			if result.bitmap != nil {
+				ui.Image(result.bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(w), s.Height(h)).IgnoreInput(true)
+			} else {
+				label := "正在加载预览…"
+				if cached {
+					label = "预览不可用"
+				}
+				CenteredText(label, 0, 0, w, h, 12, theme60(&a.Palette).secondary, false).IgnoreInput(true)
+			}
+			refresh := 5 * time.Minute
+			if source != nil && !example {
+				refresh = 15 * time.Second
+			}
+			if a.Win == nil || (cached && time.Since(result.at) < refresh) {
+				return
+			}
+			placement := map[string]any{
+				"id":       id,
+				"kind":     kind,
+				"size":     size,
+				"x":        0,
+				"y":        0,
+				"material": key.material,
+				"opacity":  key.opacity,
+			}
+			if config, ok := source["config"].(map[string]any); ok {
+				placement["config"] = cloneMapShallow(config)
+			}
+			var snapJSON json.RawMessage
+			if example {
+				// 仅序列化轻量的主题与玻璃覆盖配置（约 200B）
+				if raw, err := json.Marshal(map[string]any{
+					"settingsDark": a.Prefs.Dark,
+					"settings": map[string]any{
+						"DesktopWidgetGlass": a.widgetGlassSettings(),
+						"SettingsTheme":      map[bool]string{true: "Dark", false: "Light"}[a.Prefs.Dark],
+					},
+				}); err == nil {
+					snapJSON = json.RawMessage(raw)
+				}
+			} else {
+				snapJSON = a.buildLightLiveSnapshot(id)
+			}
+			a.enqueueWidgetPreview(state, widgetPreviewJob{
+				slot:         slot,
+				key:          key,
+				gen:          state.previewGen,
+				placement:    placement,
+				snapshotJSON: snapJSON,
+				example:      example,
+				exampleSnap:  snapshot,
+			})
+		})
 	})
 	return example
+}
+
+func cloneMapShallow(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }

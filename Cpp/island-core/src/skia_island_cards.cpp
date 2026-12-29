@@ -1,6 +1,7 @@
 #include "skia_island_cards.h"
 
 #include "accessibility_contrast_core.h"
+#include "quota_logos.h"
 #include "skia_widget_glyphs.h"
 #include "yoga_skia_ui.h"
 
@@ -13,6 +14,7 @@
 #include <include/core/SkData.h>
 #include <include/core/SkImage.h>
 #include <include/core/SkPaint.h>
+#include <include/core/SkPixmap.h>
 #include <include/core/SkRRect.h>
 #include <include/core/SkShader.h>
 #include <include/core/SkSurface.h>
@@ -25,7 +27,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 namespace island::skia_island {
 namespace {
@@ -176,9 +180,41 @@ void drawPill(SkCanvas& c, float sc, const Box& b, const std::string& text, uint
                   !enabled ? kTextMut : textTone ? textTone : kTextPri, TextAlign::Center);
 }
 
-// 展开卡统一页眉：左侧图标，右侧两行文字
-void drawHeader(SkCanvas& c, float sc, Icon icon, uint32_t tone, const std::string& title, const std::string& sub, float right) {
-    glyphs::drawIcon(c, icon, 34.f, 34.f, 32.f, tone, 1.9f);
+// 按品牌 ID 缓存并绘制 Agent/额度专属高清图标（与 D2D1 QuotaLogos 共用同一嵌入式高清品牌图集）
+bool drawBrandLogoSkia(SkCanvas& c, std::wstring_view provider, float cx, float cy, float size) {
+    if (provider.empty() || size <= 0.f) return false;
+    static std::mutex cacheMtx;
+    static std::unordered_map<std::wstring, sk_sp<SkImage>> imageCache;
+    sk_sp<SkImage> img;
+    {
+        std::lock_guard lk(cacheMtx);
+        if (auto it = imageCache.find(std::wstring(provider)); it != imageCache.end()) {
+            img = it->second;
+        }
+    }
+    if (!img) {
+        QuotaLogoPixels px{};
+        if (!QuotaLogos::lookupPixels(provider, true, px) || !px.data || px.cell == 0) return false;
+        const SkImageInfo info = SkImageInfo::Make(
+            static_cast<int>(px.cell), static_cast<int>(px.cell), kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+        SkPixmap pixmap(info, px.data, px.stride);
+        img = SkImages::RasterFromPixmapCopy(pixmap);
+        if (!img) return false;
+        std::lock_guard lk(cacheMtx);
+        imageCache.emplace(std::wstring(provider), img);
+    }
+    const float half = size * 0.5f;
+    const SkRect dst = SkRect::MakeLTRB(cx - half, cy - half, cx + half, cy + half);
+    c.drawImageRect(img, dst, SkSamplingOptions(SkCubicResampler::Mitchell()));
+    return true;
+}
+
+// 展开卡统一页眉：左侧图标（支持品牌专属图标或通用矢量图标），右侧两行文字
+void drawHeader(SkCanvas& c, float sc, Icon icon, uint32_t tone, const std::string& title, const std::string& sub,
+                float right, std::wstring_view brandProvider = {}) {
+    if (brandProvider.empty() || !drawBrandLogoSkia(c, brandProvider, 34.f, 34.f, 30.f)) {
+        glyphs::drawIcon(c, icon, 34.f, 34.f, 32.f, tone, 1.9f);
+    }
     const float w = right - 62.f;
     if (sub.empty()) {
         drawTextInBox(c, 62.f, 14.f, w, 40.f, sc, title, 17.f, 600, kTextPri);
@@ -680,7 +716,12 @@ struct CardPainter {
     void quota() const {
         const float qw = ActivityLayout::quotaWidth;
         const float qh = ActivityLayout::quotaHeight;
-        glyphs::drawIcon(c, Icon::Spark, 30.f, 28.f, 22.f, kPurple);
+        const std::wstring_view quotaBrand = !card.quotaRows.empty()
+            ? std::wstring_view(card.quotaRows[std::min(card.quotaFocus, card.quotaRows.size() - 1)].provider)
+            : std::wstring_view{};
+        if (quotaBrand.empty() || !drawBrandLogoSkia(c, quotaBrand, 30.f, 28.f, 24.f)) {
+            glyphs::drawIcon(c, Icon::Spark, 30.f, 28.f, 22.f, kPurple);
+        }
         std::string headTitle = "AI 剩余额度";
         std::string planBadge;
         if (card.quotaRows.size() == 1) {
@@ -794,7 +835,11 @@ struct CardPainter {
         const std::string percent = card.displayIndeterminate ? "处理中" : formatPct(card.displayProgress * 100.f);
         const bool detailInHeader = card.value.empty() || (card.blocks.empty() && progress);
         const bool link = !card.displayLink.empty();
-        drawHeader(c, sc, Icon::Spark, tone, wideToUtf8(card.title), wideToUtf8(detailInHeader ? card.detail : card.value), kCardW - (link ? 110.f : 50.f));
+        const auto agentBrand = card.id.starts_with(L"ai_session:")
+            ? QuotaLogos::inferAgentProvider(card.id, card.title)
+            : std::wstring_view{};
+        drawHeader(c, sc, Icon::Spark, tone, wideToUtf8(card.title), wideToUtf8(detailInHeader ? card.detail : card.value),
+                   kCardW - (link ? 110.f : 50.f), agentBrand);
         if (link) drawTextInBox(c, kCardW - 106.f, 14.f, 56.f, 28.f, sc, "打开", 14.f, 600, tone, TextAlign::Right);
 
         const float contentW = kCardW - 2.f * kTextInset;
@@ -916,8 +961,9 @@ uint64_t hashExpandedActivity(const Frame& frame, unsigned tintRgb, float dpiSca
     h.u64(frame.hcWindowBg);
     h.u64(frame.hcWindowText);
     for (const auto& t : card.todoRows) { h.wstr(t.id); h.wstr(t.title); h.wstr(t.clock); }
+    h.u64(card.quotaFocus);
     for (const auto& q : card.quotaRows) {
-        h.wstr(q.name); h.wstr(q.plan); h.wstr(q.status); h.wstr(q.detail);
+        h.wstr(q.provider); h.wstr(q.name); h.wstr(q.plan); h.wstr(q.status); h.wstr(q.detail);
         h.f32(q.percent); h.f32(q.hourPct); h.f32(q.weekPct);
         for (const auto& m : q.metrics) {
             h.wstr(m.label); h.wstr(m.value); h.wstr(m.resetText); h.f32(m.remaining);

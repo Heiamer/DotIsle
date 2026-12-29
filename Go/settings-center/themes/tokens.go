@@ -47,23 +47,23 @@ type Palette60 struct {
 	SemMusic    uint32 // 歌词高亮、音浪
 }
 
-// 间距与布局常量，单位为 DIP。
+// 间距与布局常量，单位为 DIP（严格 4pt 网格，遵循宽裕留白与同心嵌套圆角阶梯）。
 const (
 	Grid60       float32 = 4
-	CardPad60    float32 = 16
-	CardGap60    float32 = 14
+	CardPad60    float32 = 20
+	CardGap60    float32 = 16
 	PageX60      float32 = 24
-	PageTop60    float32 = 14
-	PageBottom60 float32 = 20
-	RowHeight44  float32 = 46
-	RowHeight56  float32 = 58
+	PageTop60    float32 = 18
+	PageBottom60 float32 = 24
+	RowHeight44  float32 = 48
+	RowHeight56  float32 = 62
 
-	// 圆角阶梯：卡片 10dp，内嵌容器 8dp，按钮/分段控件 6dp，小标签 5dp；徽章一律为全圆角胶囊。
-	RadiusCard60    float32 = 10
-	RadiusInset60   float32 = 8
-	RadiusControl60 float32 = 6
-	RadiusSegment60 float32 = 6
-	RadiusTag60     float32 = 5
+	// 同心圆角阶梯：卡片 14dp，内嵌容器 10dp，按钮/分段控件 8dp，小标签 6dp；徽章一律为全圆角胶囊。
+	RadiusCard60    float32 = 14
+	RadiusInset60   float32 = 10
+	RadiusControl60 float32 = 8
+	RadiusSegment60 float32 = 8
+	RadiusTag60     float32 = 6
 
 	MinFontSize60  float32 = 12
 	CJKMaxWeight60 int     = 600
@@ -96,12 +96,12 @@ func Tokens60(dark bool) Palette60 {
 	if dark {
 		return Palette60{
 			Dark:              true,
-			BgSidebar:         0x141416,
+			BgSidebar:         0x131316,
 			BgCanvas:          0x18181B,
-			BgSurface:         0x202024,
+			BgSurface:         0x222226,
 			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.095},
-			BorderControl:     0x7A7A86,
-			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.22},
+			BorderControl:     0x80808C,
+			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.24},
 			HasSurfaceShadow:  true,
 			BgInset:           0x2A2A2F,
 			BgControl:         0x2E2E34,
@@ -109,7 +109,7 @@ func Tokens60(dark bool) Palette60 {
 			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0.28},
 			HasSelectedShadow: true,
 			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.055},
-			BgRowActive:       AlphaColor60{RGB: 0x60A5FA, Alpha: 0.15},
+			BgRowActive:       AlphaColor60{RGB: 0x60A5FA, Alpha: 0.16},
 			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.075},
 			SwitchTrackOff:    0x7A7A85,
 			TextPrimary:       0xF4F4F5,
@@ -127,26 +127,26 @@ func Tokens60(dark bool) Palette60 {
 	}
 	return Palette60{
 		Dark:              false,
-		BgSidebar:         0xF5F5F6,
-		BgCanvas:          0xFBFBFC,
+		BgSidebar:         0xF4F4F6,
+		BgCanvas:          0xF6F6F8,
 		BgSurface:         0xFFFFFF,
-		BorderSurface:     AlphaColor60{RGB: 0x18181B, Alpha: 0.115},
-		BorderControl:     0x85858F,
-		ShadowSurface:     AlphaColor60{RGB: 0x18181B, Alpha: 0.055},
+		BorderSurface:     AlphaColor60{RGB: 0x18181B, Alpha: 0.085},
+		BorderControl:     0x767680,
+		ShadowSurface:     AlphaColor60{RGB: 0x18181B, Alpha: 0.05},
 		HasSurfaceShadow:  true,
-		BgInset:           0xF4F4F5,
-		BgControl:         0xF1F1F3,
+		BgInset:           0xF3F3F6,
+		BgControl:         0xEFEFF3,
 		BgControlSelected: 0xFFFFFF,
-		ShadowSelected:    AlphaColor60{RGB: 0x18181B, Alpha: 0.13},
+		ShadowSelected:    AlphaColor60{RGB: 0x18181B, Alpha: 0.12},
 		HasSelectedShadow: true,
 		BgRowHover:        AlphaColor60{RGB: 0x18181B, Alpha: 0.045},
-		BgRowActive:       AlphaColor60{RGB: 0x2563EB, Alpha: 0.08},
-		Divider:           AlphaColor60{RGB: 0x18181B, Alpha: 0.08},
-		SwitchTrackOff:    0x8A8A94,
+		BgRowActive:       AlphaColor60{RGB: 0x1B58DC, Alpha: 0.08},
+		Divider:           AlphaColor60{RGB: 0x18181B, Alpha: 0.07},
+		SwitchTrackOff:    0x868690,
 		TextPrimary:       0x18181B,
 		TextSecondary:     0x52525B,
-		TextTertiary:      0x696972,
-		Accent:            0x1F5FE6,
+		TextTertiary:      0x62626C,
+		Accent:            0x1B58DC,
 		AccentTextOn:      0xFFFFFF,
 		SemFocus:          0x6D3FE0,
 		SemWater:          0x0369A1,

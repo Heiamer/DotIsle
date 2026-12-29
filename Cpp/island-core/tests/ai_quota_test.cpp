@@ -246,6 +246,37 @@ void testMalformedJsonTypeSafetyContract() {
     CHECK(safeNumOr(malformed, L"validStrNum", 0.0) == 42.5);
 }
 
+void testAntigravityWeeklyOnlyCountsGemini() {
+    // 复现真实多分组场景：Gemini 每周 99.6% / 5h 98.5%，Claude and GPT 每周 50.0% / 5h 100.0%
+    AntigravitySummaryAccumulator acc{};
+    acc.observe(L"Gemini Models", L"gemini-weekly", 10080u, 99.6);
+    acc.observe(L"Gemini Models", L"gemini-5h", 300u, 98.5);
+    acc.observe(L"Claude and GPT models", L"claude-gpt-weekly", 10080u, 50.0);
+    acc.observe(L"Claude and GPT models", L"claude-gpt-5h", 300u, 100.0);
+    CHECK(std::fabs(acc.resolvedWeekly() - 99.6) < 1e-6);
+    CHECK(std::fabs(acc.resolvedFiveHour() - 98.5) < 1e-6);
+
+    // 即使 Claude/GPT 5 小时与每周额度都跌至极低，也绝不能覆盖 Gemini 汇总
+    acc.observe(L"Claude and GPT models", L"claude-gpt-weekly", 10080u, 12.0);
+    acc.observe(L"Claude and GPT models", L"claude-gpt-5h", 300u, 8.0);
+    CHECK(std::fabs(acc.resolvedWeekly() - 99.6) < 1e-6);
+    CHECK(std::fabs(acc.resolvedFiveHour() - 98.5) < 1e-6);
+
+    // 若账号下仅有 Claude/GPT 分组而无 Gemini 分组，周额度不拿 Claude/GPT 充数
+    AntigravitySummaryAccumulator claudeOnly{};
+    claudeOnly.observe(L"Claude and GPT models", L"claude-gpt-weekly", 10080u, 50.0);
+    claudeOnly.observe(L"Claude and GPT models", L"claude-gpt-5h", 300u, 40.0);
+    CHECK(claudeOnly.resolvedWeekly() < 0.0);
+    CHECK(claudeOnly.resolvedFiveHour() < 0.0);
+
+    // 兼容无分组名的单组旧格式（非 Claude/GPT）
+    AntigravitySummaryAccumulator unnamed{};
+    unnamed.observe(L"", L"default-weekly", 10080u, 88.0);
+    unnamed.observe(L"", L"default-5h", 300u, 91.0);
+    CHECK(std::fabs(unnamed.resolvedWeekly() - 88.0) < 1e-6);
+    CHECK(std::fabs(unnamed.resolvedFiveHour() - 91.0) < 1e-6);
+}
+
 void testQuotaTimestampAndMoneyBoundarySafety() {
     using namespace island::ai_quota_parse;
 
@@ -292,6 +323,7 @@ int main() {
     testValidateProfileRejectsInvalidLocalAndUnimplemented();
     testCleanUpgradeAndMissingDpapiDecisions();
     testMalformedJsonTypeSafetyContract();
+    testAntigravityWeeklyOnlyCountsGemini();
     testQuotaTimestampAndMoneyBoundarySafety();
     std::printf("ai_quota_test PASS\n");
     return 0;

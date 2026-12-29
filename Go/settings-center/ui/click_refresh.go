@@ -19,6 +19,15 @@ type clickRefreshGuard struct {
 func (a *App) bindClickGuard() {
 	c := ui.Current()
 	g := &clickRefreshGuard{}
+	st := a.signals()
+	// 始终在窗口根节点统一记录指针按下/松开的真实窗口坐标（覆盖侧边栏、顶栏、按钮、卡片等所有子元素），
+	// 确保跨重建或切页瞬间 card60 的指针光团坐标永远精确对齐真实鼠标位置，绝不隔空错位乱亮。
+	c.Root().ObserveInput(func(ev ui.InputEvent) {
+		switch ev.Kind {
+		case ui.InputPointerDown, ui.InputPointerUp:
+			st.ptrX, st.ptrY, st.ptrInside = ev.X, ev.Y, true
+		}
+	})
 	if capture, ok := any(c).(interface{ DotIsleClickHeld() bool }); ok {
 		g.held = capture.DotIsleClickHeld
 		g.release = func() {}

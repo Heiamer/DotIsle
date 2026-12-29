@@ -69,6 +69,7 @@ type App struct {
 	quotaSources        quotaSourcePanel
 	quotaLoginMu        sync.Mutex
 	quotaLoginCancel    context.CancelFunc
+	quotaLoginGen       uint64
 	Prefs               prefs.Preferences
 	PrefsReadOnly       bool
 	PrefsLoadErr        error
@@ -182,16 +183,18 @@ type App struct {
 	reminderFields      [4]leafEditField
 
 	// Open color picker dialog and the toast message (fresh for a few seconds).
-	picker          *pickerState
-	toast           string
-	toastAt         time.Time
-	onCommand       func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
-	onRequest       func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
-	onAsyncRequest  func(name string, value any) (map[string]any, error) // 仅用于单元测试拦截异步 island.Request 调用
-	onApplyAsync    func(fn func())                                      // 仅用于无窗口单元测试同步/自定义派发 UI 回调
-	onAsyncPanicLog func(summary string)                                 // 可选自定义 panic 日志注入（便于测试隔离与断言）
-	frameNow        time.Time
-	contentMounted  bool
+	picker             *pickerState
+	toast              string
+	toastAt            time.Time
+	onCommand          func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
+	onRequest          func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
+	onAsyncRequest     func(name string, value any) (map[string]any, error) // 仅用于单元测试拦截异步 island.Request 调用
+	onApplyAsync       func(fn func())                                      // 仅用于无窗口单元测试同步/自定义派发 UI 回调
+	onAsyncPanicLog    func(summary string)                                 // 可选自定义 panic 日志注入（便于测试隔离与断言）
+	frameNow           time.Time
+	contentMounted     bool
+	lastPacketDigest60 string
+	lastPacketPage60   int
 
 	// Dialog switches owned by the page layer.
 	showQuickReminder   bool
@@ -684,7 +687,9 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 		a.ErrorRing.Push(diagnostics.CategoryIPC, recorded.Code, recorded.Reason, recorded.Context, "island-pump", now)
 	}
 	a.packetAt = now
-	a.Refresh()
+	if a.shouldRefreshForPacket(state, connected, connErr) {
+		a.Refresh()
+	}
 	if connErr != lastTracedErr {
 		lastTracedErr = connErr
 		motion, _ := a.settings()["Motion"].(map[string]any)
@@ -771,6 +776,23 @@ func (a *App) applyAsync(fn func()) {
 	mygo.RunOnMain(func() {
 		fn()
 		a.Refresh()
+	})
+}
+
+// applyAsyncQuiet 在 UI 主线程执行回调但不触发整页树重建（用于灵动岛实时预览等局部信号更新，避免连带重建整页）。
+func (a *App) applyAsyncQuiet(fn func()) {
+	if fn == nil {
+		return
+	}
+	if a.onApplyAsync != nil {
+		a.onApplyAsync(fn)
+		return
+	}
+	mygo.RunOnMain(func() {
+		fn()
+		if a.Win != nil && (a.centerVisible || a.ShowCenter == nil) {
+			a.Win.Invalidate()
+		}
 	})
 }
 

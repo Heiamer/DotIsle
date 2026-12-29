@@ -61,7 +61,12 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, h float32) {
 	listY, footH := inputY+inputH+10, float32(40)
 	listW, listH := w-16, y+h-footH-listY
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x+8), s.Top(listY), s.Width(listW), s.Height(listH), s.Overflow(s.Clip)).Children(func() {
-		ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(ensureScroll(&a.Scroll[11])).Children(func() {
+		todoScrollSt := ensureScroll(&a.Scroll[11])
+		todoScroller := ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(todoScrollSt)
+		if a.Win != nil {
+			attachSmoothWheel(&todoScroller, todoScrollSt, 2.2)
+		}
+		todoScroller.Children(func() {
 			const rowH float32 = 44
 			cursor := float32(0)
 			for _, group := range a.todoGroups60() {

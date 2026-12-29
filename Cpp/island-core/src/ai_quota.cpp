@@ -299,7 +299,7 @@ std::optional<std::string> httpRequestExternalSecure(
     }
 
     UniqueWinHttp hSession(WinHttpOpen(
-        L"DotIsle/6.0.0",
+        L"DotIsle/6.0.2",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -505,7 +505,7 @@ std::optional<std::string> httpRequestLocalDaemon(
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
     if (std::wstring_view(host, uc.dwHostNameLength) != L"127.0.0.1") return std::nullopt;
 
-    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/6.0.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/6.0.2", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     if (!hSession) return std::nullopt;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
@@ -690,7 +690,7 @@ std::optional<std::string> httpRequestOfficialHttps(
 
     auto sendOnce = [&](DWORD accessType) -> std::optional<std::string> {
         UniqueWinHttp hSession(WinHttpOpen(
-            L"DotIsle/6.0.0",
+            L"DotIsle/6.0.2",
             accessType,
             WINHTTP_NO_PROXY_NAME,
             WINHTTP_NO_PROXY_BYPASS,
@@ -1178,7 +1178,7 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         return false;
     };
 
-    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"6.0.0"},"capabilities":{}}})")) {
+    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"6.0.2"},"capabilities":{}}})")) {
         char chunk[4096];
         const ULONGLONG deadline = GetTickCount64() + std::max<DWORD>(codex_pipe::kDefaultCodexTimeoutMs, 12000);
         for (;;) {
@@ -1480,6 +1480,7 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
         }
     }
     if (groupsArr) {
+        ai_quota::AntigravitySummaryAccumulator summaryAcc{};
         for (const auto& gv : groupsArr) {
             if (!gv || gv.ValueType() != JsonValueType::Object) continue;
             auto grp = gv.GetObject();
@@ -1509,10 +1510,12 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
                 if (auto ts = parseStampSec(bk.TryLookup(L"resetTime"))) reset = *ts;
                 else if (auto ts2 = parseStampSec(bk.TryLookup(L"reset_time"))) reset = *ts2;
                 r.metrics.push_back({label, formatPercentLeft(left), reset, wm, left});
-                if (wm == 300 && (r.fiveHour < 0.0 || left < r.fiveHour)) r.fiveHour = left;
-                if (wm == 10080 && (r.weekly < 0.0 || left < r.weekly)) r.weekly = left;
+                // Antigravity 周额度仅关心 Gemini 分组，忽略 Claude / GPT 模型池；5h 亦优先统计 Gemini
+                summaryAcc.observe(gName, bid, wm, left);
             }
         }
+        r.fiveHour = summaryAcc.resolvedFiveHour();
+        r.weekly = summaryAcc.resolvedWeekly();
     }
     if (r.metrics.empty()) {
         auto usVal = root.TryLookup(L"userStatus");
@@ -1521,6 +1524,8 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
             if (cmVal && cmVal.ValueType() == JsonValueType::Object) {
                 auto arrVal = cmVal.GetObject().TryLookup(L"clientModelConfigs");
                 if (arrVal && arrVal.ValueType() == JsonValueType::Array) {
+                    double geminiMin = -1.0;
+                    double fallbackMin = -1.0;
                     for (const auto& mv : arrVal.GetArray()) {
                         if (mv.ValueType() != JsonValueType::Object) continue;
                         auto m = mv.GetObject();
@@ -1533,8 +1538,13 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
                         int64_t reset = 0;
                         if (auto ts = parseStampSec(qiVal.GetObject().TryLookup(L"resetTime"))) reset = *ts;
                         r.metrics.push_back({label, formatPercentLeft(left), reset, 0, left});
-                        if (r.fiveHour < 0.0 || left < r.fiveHour) r.fiveHour = left;
+                        if (ai_quota::isAntigravityGeminiBucket(label, L"")) {
+                            if (geminiMin < 0.0 || left < geminiMin) geminiMin = left;
+                        } else if (!ai_quota::isAntigravityClaudeOrGptBucket(label, L"")) {
+                            if (fallbackMin < 0.0 || left < fallbackMin) fallbackMin = left;
+                        }
                     }
+                    r.fiveHour = geminiMin >= 0.0 ? geminiMin : fallbackMin;
                 }
             }
         }

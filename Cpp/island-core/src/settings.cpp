@@ -320,7 +320,7 @@ static std::string reply(const Settings& server, Model& model,
         return appendRenderFrames(*cached, server.frames.load(std::memory_order_relaxed));
     }
     model.recordStateCacheMiss();
-    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"6.0.0"));
+    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"6.0.2"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId",JsonValue::CreateNumberValue(GetCurrentProcessId()));
     state.SetNamedValue(L"dataDirectory",JsonValue::CreateStringValue(server.data));

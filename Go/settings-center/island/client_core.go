@@ -170,10 +170,10 @@ func (c *PersistentClient) scheduleIdleReleaseLocked() {
 			return
 		}
 		c.idleTimer = nil
-		c.gracefulCloseConnLocked()
 		c.statsMu.Lock()
 		c.stats.IdleReleases++
 		c.statsMu.Unlock()
+		c.gracefulCloseConnLocked()
 	})
 }
 

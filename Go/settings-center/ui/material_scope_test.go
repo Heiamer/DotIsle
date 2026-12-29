@@ -11,7 +11,7 @@ import (
 )
 
 func TestLiquidGlassMaterialAliasesNormalizeToLiquidGlass(t *testing.T) {
-	aliases := []string{"LiquidGlass", "liquidGlass", "liquid_glass", "Liquid Glass"}
+	aliases := []string{"LiquidGlass", "liquidGlass", "liquid_glass", "Liquid Glass", "Luminous", "luminous_glass"}
 	for _, key := range islandMaterialKeys60 {
 		for _, alias := range aliases {
 			settings := map[string]any{
@@ -42,7 +42,13 @@ func TestLegacyMaterialAliasesNormalizeReadOnlyToCanonical(t *testing.T) {
 		"SolidLight":     "SolidDark",
 		"ColorCard":      "ColorCard",
 		"MonetFrost":     "MonetFrost",
+		"Mica":           "MonetFrost",
+		"mica_alt":       "MonetFrost",
+		"MonetGlass":     "MonetGlass",
+		"monet_blur":     "MonetGlass",
 		"LightField":     "LiquidGlass",
+		"Luminous":       "LiquidGlass",
+		"LuminousGlass":  "LiquidGlass",
 		"Glass":          "LiquidGlass",
 		"glass":          "LiquidGlass",
 		"LiquidGlass":    "LiquidGlass",
@@ -104,11 +110,11 @@ func TestMaterialDefaultsAndExplicitSavedValuesAreDistinct(t *testing.T) {
 }
 
 func TestMaterialOptionsOfferFourUnifiedChoices(t *testing.T) {
-	if len(materialOptions) != 4 {
-		t.Fatalf("materialOptions has %d choices, want 4", len(materialOptions))
+	if len(materialOptions) != 5 {
+		t.Fatalf("materialOptions has %d choices, want 5", len(materialOptions))
 	}
-	wantNames := []string{"曜光流体", "冰雾毛玻璃", "流彩渐变", "曜黑哑光"}
-	wantValues := []string{"LiquidGlass", "MonetFrost", "ColorCard", "SolidDark"}
+	wantNames := []string{"凝光视效", "云母材质", "莫奈毛玻璃", "流彩渐变", "曜黑哑光"}
+	wantValues := []string{"LiquidGlass", "MonetFrost", "MonetGlass", "ColorCard", "SolidDark"}
 	for i, option := range materialOptions {
 		if option[0] != wantNames[i] {
 			t.Errorf("materialOptions[%d] name = %q, want %q", i, option[0], wantNames[i])

@@ -30,7 +30,7 @@
 namespace island::module_mgmt {
 
 inline constexpr std::uintmax_t kMaxModuleDllBytes = 64u * 1024u * 1024u;
-inline constexpr std::string_view kBuiltinModuleVersion = "6.0.0";
+inline constexpr std::string_view kBuiltinModuleVersion = "6.0.2";
 
 struct ModuleDescriptor {
     std::string_view id;

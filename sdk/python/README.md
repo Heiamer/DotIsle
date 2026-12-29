@@ -1,4 +1,4 @@
-# DotIsle Python SDK (6.0.0)
+# DotIsle Python SDK (6.0.2)
 
 版本号与 DotIsle 主程序保持一致，仅使用 Python 标准库（3.9+），覆盖点屿本地 API 的全部公开功能。
 

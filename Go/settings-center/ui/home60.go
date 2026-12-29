@@ -126,9 +126,14 @@ func (a *App) homeRow60(t *tokens60, key, label string, x, y, w, h float32, onCl
 	btn := ui.ButtonBase().Key(key).Label(label).Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
 		s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Background(activeFill60(t))),
-		ui.Animate(&ui.Transition{Animation: ui.Snappy}))
-	btn.OnClick(onClick)
+		s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Background(activeFill60(t)), s.Scale(0.99)),
+		poseOnlySnappy)
+	if onClick != nil {
+		btn.OnClick(func() {
+			playTapCue()
+			onClick()
+		})
+	}
 	btn.Children(func() {
 		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(w), s.Height(h)).IgnoreInput(true).Children(func() { content(w) })
 	})

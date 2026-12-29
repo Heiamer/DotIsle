@@ -670,7 +670,7 @@ bool consent(const Path& data) {
     require(decision != -1, copy.errOpenTermsW);
     if (decision != IDOK) return false;
 
-    auto receipt = Object::Parse(LR"({"accepted":true,"appVersion":"6.0.0","revision":"2026-11-17.1"})");
+    auto receipt = Object::Parse(LR"({"accepted":true,"appVersion":"6.0.2","revision":"2026-11-17.1"})");
     receipt.SetNamedValue(L"sha256", str(digest(raw)));
     receipt.SetNamedValue(L"acceptedAtUnix", num(static_cast<double>(std::time(nullptr))));
     saveJson(file, receipt);

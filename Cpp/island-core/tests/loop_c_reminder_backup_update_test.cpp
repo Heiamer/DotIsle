@@ -606,7 +606,7 @@ void testAutoUpdateDefaultsAndScheduler() {
   // 2. 6-hour periodic monotonic scheduler
   AutoUpdateScheduler sched;
   EXPECT_EQ(sched.intervalMs(), kAutoUpdateCheckIntervalMs);
-  EXPECT_EQ(kAutoUpdateCheckIntervalMs, 6ULL * 60ULL * 60ULL * 1000ULL);
+  static_assert(kAutoUpdateCheckIntervalMs == 6ULL * 60ULL * 60ULL * 1000ULL);
 
   // Disabled or busy -> never triggers
   EXPECT_TRUE(!sched.shouldTrigger(1000ULL, false, false));

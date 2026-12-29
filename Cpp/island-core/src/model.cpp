@@ -1776,7 +1776,7 @@ bool Model::reloadSettings(Text* outError, bool reloadData) {
     server.mediaPolicy.store(policyOf(config));
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(std::lround(std::clamp(safeNum(config, L"WaterMl", 0.0), 0.0, 50000.0)));
-    // 6.0.0 全量子系统热重载（配置导入/外部写入后完整刷新全部持久化子系统，避免旧内存态脏回写覆盖磁盘）
+    // 6.0.2 全量子系统热重载（配置导入/外部写入后完整刷新全部持久化子系统，避免旧内存态脏回写覆盖磁盘）
     if (reloadData && !directory.empty()) {
         dirtyTimers = false;
         extensions.load(directory);
@@ -2048,8 +2048,9 @@ bool Model::configure(View command,const Object& value) {
             require(ml==L"Console" || ml==L"SideBySide" || ml==L"Separated" || ml==L"LyricFocus" || ml==L"LyricRight" || ml==L"Immersive",L"音乐展开布局无效");
         } else if (key==L"ClassicCapsuleMaterial" || key==L"IslandMaterial" || key==L"MiniMaterial" || key==L"MiniExpandedMaterial" || key==L"PopupMaterial") {
             auto mat = data.GetString();
-            require(mat==L"LiquidGlass" || mat==L"MonetFrost" || mat==L"ColorCard" || mat==L"SolidDark" || mat==L"SolidLight" ||
-                    mat==L"Obsidian" || mat==L"SmokedCrystal" || mat==L"LightField" || mat==L"AcrylicClassic" || mat==L"Acrylic" || mat==L"Glass",L"材质选项无效");
+            require(mat==L"LiquidGlass" || mat==L"MonetFrost" || mat==L"MonetGlass" || mat==L"MonetBlur" || mat==L"ColorCard" || mat==L"SolidDark" || mat==L"SolidLight" ||
+                    mat==L"Obsidian" || mat==L"SmokedCrystal" || mat==L"LightField" || mat==L"AcrylicClassic" || mat==L"Acrylic" || mat==L"Glass" ||
+                    mat==L"Luminous" || mat==L"LuminousGlass" || mat==L"Mica" || mat==L"MicaAlt",L"材质选项无效");
         } else if (key==L"IslandColorSource") {
             auto src = data.GetString();
             require(src==L"Content" || src==L"System" || src==L"Custom",L"颜色来源无效");
@@ -3585,8 +3586,8 @@ void Model::snapshot(const Object& state) {
         cachedPersistentActivity = activity;
     }
     state.SetNamedValue(L"persistent", cachedPersistent);
-    state.SetNamedValue(L"version",str(L"6.0.0"));
-    state.SetNamedValue(L"bundleVersion",str(L"6.0.0"));
+    state.SetNamedValue(L"version",str(L"6.0.2"));
+    state.SetNamedValue(L"bundleVersion",str(L"6.0.2"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -4219,7 +4220,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             sample->updateGlow = false;
             sample->secondary.clear();
             const auto material = field(value,L"material");
-            require(material == L"LiquidGlass" || material == L"MonetFrost" || material == L"SolidDark" || material == L"ColorCard", L"预演材质无效");
+            require(material == L"LiquidGlass" || material == L"MonetFrost" || material == L"MonetGlass" || material == L"MonetBlur" || material == L"SolidDark" || material == L"ColorCard" ||
+                    material == L"Luminous" || material == L"LuminousGlass" || material == L"Mica" || material == L"MicaAlt", L"预演材质无效");
             sample->classicMaterial = sample->islandMaterial = material;
             applyLyricEffects(*sample, value);
             sample->lyricColorFromCover = value.GetNamedBoolean(L"LyricColorFromCover",false);
@@ -4573,7 +4575,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         Object diag;
         diag.SetNamedValue(L"schemaVersion", num(2));
         diag.SetNamedValue(L"redacted", flag(true));
-        diag.SetNamedValue(L"version",str(L"6.0.0"));
+        diag.SetNamedValue(L"version",str(L"6.0.2"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"generatedAtMs", num(static_cast<double>(unixNowModel() * 1000LL)));
         diag.SetNamedValue(L"dataDirectory",str(utf8ToWideModel(diagnostics::redactSensitiveText(wideToUtf8Model(server.data), 512))));
