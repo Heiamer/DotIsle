@@ -455,7 +455,7 @@ jobs:
           $hasGitcode = -not [string]::IsNullOrWhiteSpace($env:GITCODE_TOKEN)
           "HAS_GITEE=$($hasGitee.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "HAS_GITCODE=$($hasGitcode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          $isTagRelease = $env:RELEASE_REF.StartsWith('refs/tags/')
+          $isTagRelease = "$($env:RELEASE_REF)".StartsWith('refs/tags/')
           $isExplicitPublish = ($env:RELEASE_EVENT_NAME -eq 'workflow_dispatch') -and ($env:RELEASE_PUBLISH_INPUT -eq 'true')
           $shouldPublishMirrors = (-not $isPrerelease) -and ($isTagRelease -or $isExplicitPublish)
           "SHOULD_PUBLISH_MIRRORS=$($shouldPublishMirrors.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT

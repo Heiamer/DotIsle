@@ -323,36 +323,40 @@ class ReleaseWorkflowPowerShellExecutionTests(unittest.TestCase):
 
     def test_publish_release_mirrors_blocks_channel_and_replace_injection(self) -> None:
         version_script = self._extract_step_run(
-            "publish-release-mirrors.yml", "mirrors", "Resolve release version"
+            "publish-release-mirrors.yml", "prepare", "Resolve release version"
         )
         publish_script = self._extract_step_run(
             "publish-release-mirrors.yml",
-            "mirrors",
-            "Publish to Gitee and GitCode mirrors",
+            "mirror-gitee",
+            "Publish to Gitee mirror",
         )
         with tempfile.TemporaryDirectory(prefix="dotisle-mirror-inject-") as tmp:
             tmp_dir = Path(tmp)
             sentinel = tmp_dir / "pwned.txt"
             env_file = tmp_dir / "github_env.txt"
+            out_file = tmp_dir / "github_output.txt"
 
             res_ver = self._run_pwsh(
                 version_script,
                 {
                     "RELEASE_INPUT_VERSION": f"5.6.4'; Set-Content -LiteralPath '{sentinel}' 'pwned'; '",
+                    "RELEASE_CHANNELS": "gitee,gitcode",
+                    "REPLACE_EXISTING": "false",
                     "GITHUB_ENV": str(env_file),
+                    "GITHUB_OUTPUT": str(out_file),
                 },
             )
             self.assertNotEqual(res_ver.returncode, 0)
             self.assertFalse(sentinel.exists())
 
             res_ch = self._run_pwsh(
-                publish_script,
+                version_script,
                 {
-                    "VERSION": "5.6.4",
+                    "RELEASE_INPUT_VERSION": "5.6.4",
                     "RELEASE_CHANNELS": f"gitee'; Set-Content -LiteralPath '{sentinel}' 'pwned'; '",
                     "REPLACE_EXISTING": "false",
-                    "GITEE_TOKEN": "secret-gitee",
-                    "GITCODE_TOKEN": "secret-gitcode",
+                    "GITHUB_ENV": str(env_file),
+                    "GITHUB_OUTPUT": str(out_file),
                 },
             )
             self.assertNotEqual(res_ch.returncode, 0)
@@ -362,10 +366,8 @@ class ReleaseWorkflowPowerShellExecutionTests(unittest.TestCase):
                 publish_script,
                 {
                     "VERSION": "5.6.4",
-                    "RELEASE_CHANNELS": "gitee,gitcode",
                     "REPLACE_EXISTING": f"true'; Set-Content -LiteralPath '{sentinel}' 'pwned'; '",
                     "GITEE_TOKEN": "secret-gitee",
-                    "GITCODE_TOKEN": "secret-gitcode",
                 },
             )
             self.assertNotEqual(res_rep.returncode, 0)
@@ -373,39 +375,60 @@ class ReleaseWorkflowPowerShellExecutionTests(unittest.TestCase):
 
     def test_publish_release_mirrors_rejects_rc_and_exports_prerelease(self) -> None:
         version_script = self._extract_step_run(
-            "publish-release-mirrors.yml", "mirrors", "Resolve release version"
+            "publish-release-mirrors.yml", "prepare", "Resolve release version"
         )
-        publish_script = self._extract_step_run(
+        guard_script = self._extract_step_run(
             "publish-release-mirrors.yml",
-            "mirrors",
-            "Publish to Gitee and GitCode mirrors",
+            "prepare",
+            "Enforce RC prerelease guard for domestic mirrors",
+        )
+        gitee_script = self._extract_step_run(
+            "publish-release-mirrors.yml",
+            "mirror-gitee",
+            "Publish to Gitee mirror",
+        )
+        gitcode_script = self._extract_step_run(
+            "publish-release-mirrors.yml",
+            "mirror-gitcode",
+            "Publish to GitCode mirror",
         )
         with tempfile.TemporaryDirectory(prefix="dotisle-mirror-rc-") as tmp:
             env_file = Path(tmp) / "github_env.txt"
+            out_file = Path(tmp) / "github_output.txt"
             res_ver = self._run_pwsh(
                 version_script,
                 {
                     "RELEASE_INPUT_VERSION": "5.6.4-rc2",
+                    "RELEASE_CHANNELS": "gitee,gitcode",
+                    "REPLACE_EXISTING": "false",
                     "GITHUB_ENV": str(env_file),
+                    "GITHUB_OUTPUT": str(out_file),
                 },
             )
             self.assertEqual(res_ver.returncode, 0, msg=res_ver.stderr)
             env_text = env_file.read_text(encoding="utf-8")
             self.assertIn("VERSION=5.6.4-rc2", env_text)
             self.assertIn("PRERELEASE=true", env_text)
+            out_text = out_file.read_text(encoding="utf-8")
+            self.assertIn("RUN_GITEE=false", out_text)
+            self.assertIn("RUN_GITCODE=false", out_text)
 
-            res_rc = self._run_pwsh(
-                publish_script,
-                {
-                    "VERSION": "5.6.4-rc2",
-                    "RELEASE_CHANNELS": "gitee,gitcode",
-                    "REPLACE_EXISTING": "false",
-                    "GITEE_TOKEN": "secret-gitee",
-                    "GITCODE_TOKEN": "secret-gitcode",
-                },
-            )
-            self.assertNotEqual(res_rc.returncode, 0)
-            self.assertIn("RC", res_rc.stderr + res_rc.stdout)
+            res_guard = self._run_pwsh(guard_script, {"VERSION": "5.6.4-rc2"})
+            self.assertNotEqual(res_guard.returncode, 0)
+            self.assertIn("RC", res_guard.stderr + res_guard.stdout)
+
+            for script in (gitee_script, gitcode_script):
+                res_rc = self._run_pwsh(
+                    script,
+                    {
+                        "VERSION": "5.6.4-rc2",
+                        "REPLACE_EXISTING": "false",
+                        "GITEE_TOKEN": "secret-gitee",
+                        "GITCODE_TOKEN": "secret-gitcode",
+                    },
+                )
+                self.assertNotEqual(res_rc.returncode, 0)
+                self.assertIn("RC", res_rc.stderr + res_rc.stdout)
 
 
 class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
