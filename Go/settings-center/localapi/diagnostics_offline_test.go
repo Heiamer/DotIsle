@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,6 +131,25 @@ func TestOfflineDiagnosticsConcurrentEndpointsZeroDial(t *testing.T) {
 		})
 	})
 
+	rawEndpoint, err := os.ReadFile(filepath.Join(dir, "api-endpoint.json"))
+	if err != nil {
+		t.Fatalf("read api-endpoint.json: %v", err)
+	}
+	var endpoint struct {
+		BaseURL string `json:"baseUrl"`
+		Token   string `json:"token"`
+	}
+	if err := json.Unmarshal(rawEndpoint, &endpoint); err != nil {
+		t.Fatalf("unmarshal api-endpoint.json: %v", err)
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(endpoint.BaseURL), "/")
+	if baseURL != "http://"+srv.address || endpoint.Token != srv.token {
+		t.Fatalf("unexpected api-endpoint.json payload: %s", string(rawEndpoint))
+	}
+	if parsedURL, err := url.Parse(baseURL); err != nil || parsedURL.Scheme != "http" || parsedURL.Host == "" {
+		t.Fatalf("invalid baseUrl in api-endpoint.json: %q (err=%v)", baseURL, err)
+	}
+
 	endpoints := []struct {
 		method string
 		path   string
@@ -147,12 +167,12 @@ func TestOfflineDiagnosticsConcurrentEndpointsZeroDial(t *testing.T) {
 		wg.Add(1)
 		go func(method, path string) {
 			defer wg.Done()
-			req, err := http.NewRequest(method, "http://"+srv.address+path, nil)
+			req, err := http.NewRequest(method, baseURL+path, nil)
 			if err != nil {
 				t.Errorf("new request %s %s: %v", method, path, err)
 				return
 			}
-			req.Header.Set("Authorization", "Bearer "+srv.token)
+			req.Header.Set("Authorization", "Bearer "+endpoint.Token)
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Errorf("%s %s failed: %v", method, path, err)

@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,11 +168,19 @@ func TestLocalAPIConcurrentOfflineDiagnosticsWithRealAppProvider(t *testing.T) {
 		t.Fatalf("read api-endpoint.json: %v", err)
 	}
 	var endpoint struct {
-		Address string `json:"address"`
+		BaseURL string `json:"baseUrl"`
 		Token   string `json:"token"`
 	}
 	if err := json.Unmarshal(rawEndpoint, &endpoint); err != nil {
 		t.Fatalf("unmarshal api-endpoint.json: %v", err)
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(endpoint.BaseURL), "/")
+	if baseURL == "" || strings.TrimSpace(endpoint.Token) == "" {
+		t.Fatalf("api-endpoint.json missing baseUrl or token: %s", string(rawEndpoint))
+	}
+	parsedURL, err := url.Parse(baseURL)
+	if err != nil || parsedURL.Scheme != "http" || parsedURL.Host == "" {
+		t.Fatalf("invalid baseUrl in api-endpoint.json: %q (err=%v)", baseURL, err)
 	}
 
 	endpoints := []struct {
@@ -191,7 +200,7 @@ func TestLocalAPIConcurrentOfflineDiagnosticsWithRealAppProvider(t *testing.T) {
 		wg.Add(1)
 		go func(method, path string) {
 			defer wg.Done()
-			req, err := http.NewRequest(method, "http://"+endpoint.Address+path, nil)
+			req, err := http.NewRequest(method, baseURL+path, nil)
 			if err != nil {
 				t.Errorf("new request %s %s: %v", method, path, err)
 				return
