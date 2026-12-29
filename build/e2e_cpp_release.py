@@ -256,7 +256,7 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
 
     # 校验 dotisle_desktop.dll 导出全部 7 个 ABI 符号
     desktop_dll = runtime / "dotisle_desktop.dll"
-    if desktop_dll.is_file() and os.name == "nt":
+    if desktop_dll.is_file() and _is_windows():
         try:
             os.add_dll_directory(str(runtime))
             lib = ctypes.WinDLL(str(desktop_dll))

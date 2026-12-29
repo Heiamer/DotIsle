@@ -262,6 +262,8 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
@@ -318,6 +320,8 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                     ],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=False,
                 )
                 self.assertNotEqual(proc.returncode, 0, msg=f"CLI 缺失 {victim_name} 时必须返回非零退出码")
@@ -516,15 +520,27 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             runtime_dir = Path(tmp) / "runtime"
             create_valid_runtime_tree(runtime_dir, self.VERSION)
 
-            # 1. check_runtime_gate 正向与 --module-check 失败分支
+            # 1. check_runtime_gate 正向、--module-check 失败及 Windows DLL 导出校验分支
             ok_proc = MagicMock(returncode=0, stderr="")
-            with patch.object(e2e_cpp_release.subprocess, "run", return_value=ok_proc):
+            fake_dll = MagicMock()
+            for sym in e2e_cpp_release.REQUIRED_DESKTOP_EXPORTS:
+                setattr(fake_dll, sym, object())
+            with (
+                patch.object(e2e_cpp_release.subprocess, "run", return_value=ok_proc),
+                patch.object(e2e_cpp_release, "_is_windows", return_value=True),
+                patch.object(e2e_cpp_release.os, "add_dll_directory", create=True),
+                patch.object(e2e_cpp_release.ctypes, "WinDLL", create=True, return_value=fake_dll),
+            ):
                 rt_ok = e2e_cpp_release.check_runtime_gate(runtime_dir)
             self.assertTrue(rt_ok["ok"], msg=str(rt_ok))
             self.assertEqual(rt_ok["module_check_exit"], 0)
+            self.assertEqual(rt_ok["desktop_exports_checked"], len(e2e_cpp_release.REQUIRED_DESKTOP_EXPORTS))
 
             bad_proc = MagicMock(returncode=1, stderr="module load error")
-            with patch.object(e2e_cpp_release.subprocess, "run", return_value=bad_proc):
+            with (
+                patch.object(e2e_cpp_release.subprocess, "run", return_value=bad_proc),
+                patch.object(e2e_cpp_release, "_is_windows", return_value=False),
+            ):
                 rt_bad = e2e_cpp_release.check_runtime_gate(runtime_dir)
             self.assertFalse(rt_bad["ok"])
             self.assertTrue(any("--module-check" in e for e in rt_bad["errors"]))
