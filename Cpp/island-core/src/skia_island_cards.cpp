@@ -1094,7 +1094,7 @@ bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float
         if (tile.isOverflow) {
             drawLabel(c, "+" + std::to_string(std::max(1, frame.stripOverflowCount)), mid, cy, font, 600, kTextSec, TextAlign::Center);
         } else if (tile.id == L"clock") {
-            const const char* kWeekdays[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
+            const char* kWeekdays[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
             char text[24]{};
             if (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24) std::snprintf(text, sizeof(text), "%u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
             else std::snprintf(text, sizeof(text), "%u:%02u", now.wHour, now.wMinute);

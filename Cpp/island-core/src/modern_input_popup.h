@@ -79,8 +79,8 @@ public:
             pos = clampPopupToWorkArea(config_.anchorPoint.x, config_.anchorPoint.y, pxW, pxH,
                                        work.left, work.top, work.right, work.bottom);
         } else {
-            pos.x = work.left + std::max(0, ((work.right - work.left) - pxW) / 2);
-            pos.y = work.top + std::max(0, ((work.bottom - work.top) - pxH) / 2);
+            pos.x = static_cast<int>(work.left) + std::max<int>(0, (static_cast<int>(work.right - work.left) - pxW) / 2);
+            pos.y = static_cast<int>(work.top) + std::max<int>(0, (static_cast<int>(work.bottom - work.top) - pxH) / 2);
         }
 
         static constexpr wchar_t kClassName[] = L"DotIsleModernInputPopup";
@@ -118,8 +118,8 @@ public:
                 realPos = clampPopupToWorkArea(config_.anchorPoint.x, config_.anchorPoint.y, realW, realH,
                                                work.left, work.top, work.right, work.bottom);
             } else {
-                realPos.x = work.left + std::max(0, ((work.right - work.left) - realW) / 2);
-                realPos.y = work.top + std::max(0, ((work.bottom - work.top) - realH) / 2);
+                realPos.x = static_cast<int>(work.left) + std::max<int>(0, (static_cast<int>(work.right - work.left) - realW) / 2);
+                realPos.y = static_cast<int>(work.top) + std::max<int>(0, (static_cast<int>(work.bottom - work.top) - realH) / 2);
             }
             SetWindowPos(hwnd_, config_.topmost ? HWND_TOPMOST : nullptr,
                          realPos.x, realPos.y, realW, realH,

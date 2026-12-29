@@ -699,7 +699,7 @@ Node buildMiniCalendarWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     const float stripW = w - 32.f;
     root->add(UiNode::custom(stripW, 56.f, [now = s.now, p, wide](SkCanvas& c, float x, float y, float cw, float ch) {
         (void)ch;
-        const const char* kWk[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
+        const char* kWk[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
         const int todayMonIdx = (static_cast<int>(now.wDayOfWeek) + 6) % 7;
         const float cellW = cw / 7.f;
         const int prevDays = daysInMonth(now.wMonth == 1 ? now.wYear - 1 : now.wYear, now.wMonth == 1 ? 12 : now.wMonth - 1);
@@ -933,7 +933,7 @@ Node buildHabitTrackerWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     const float stripH = wide ? 56.f : 28.f;
     root->add(UiNode::custom(stripW, stripH, [now = s.now, p, doneToday, wide](SkCanvas& c, float x, float y, float cw, float ch) {
         (void)ch;
-        const const char* kWk[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
+        const char* kWk[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
         const int todayIdx = (static_cast<int>(now.wDayOfWeek) + 6) % 7;
         const float slotW = cw / 7.f;
         const float r = wide ? 15.f : 7.5f;

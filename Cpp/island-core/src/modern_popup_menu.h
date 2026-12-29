@@ -170,12 +170,12 @@ struct PopupMenuWindow {
         for (size_t i = 0; i < layout.items.size() && i < items.size(); ++i) {
             const auto& row = layout.items[i];
             const auto& spec = items[i];
-            const float top = row.rect.top - scrollY;
-            const float bottom = row.rect.bottom - scrollY;
-            if (bottom < 0.f || top > layout.height) continue;
+            const float rowTop = row.rect.top - scrollY;
+            const float rowBottom = row.rect.bottom - scrollY;
+            if (rowBottom < 0.f || rowTop > layout.height) continue;
 
             if (row.separator) {
-                const float midY = std::floor((top + bottom) * 0.5f) + 0.5f;
+                const float midY = std::floor((rowTop + rowBottom) * 0.5f) + 0.5f;
                 brush->SetColor(D2D1::ColorF(sepCol, 1.f));
                 rt->DrawLine(D2D1::Point2F(row.rect.left + 8.f, midY),
                              D2D1::Point2F(row.rect.right - 8.f, midY), brush.Get(), 1.f);
@@ -186,15 +186,15 @@ struct PopupMenuWindow {
             if (isHover) {
                 brush->SetColor(D2D1::ColorF(hoverBg, 1.f));
                 rt->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(row.rect.left, top + 1.f, row.rect.right, bottom - 1.f),
+                    D2D1::RoundedRect(D2D1::RectF(row.rect.left, rowTop + 1.f, row.rect.right, rowBottom - 1.f),
                                       metrics.itemCornerRadius, metrics.itemCornerRadius),
                     brush.Get());
             }
 
             if (row.checked && checkFmt) {
                 brush->SetColor(D2D1::ColorF(accent, 1.f));
-                const D2D1_RECT_F chkRect = D2D1::RectF(row.rect.left + 4.f, top,
-                                                        row.rect.left + metrics.checkColumnWidth, bottom);
+                const D2D1_RECT_F chkRect = D2D1::RectF(row.rect.left + 4.f, rowTop,
+                                                        row.rect.left + metrics.checkColumnWidth, rowBottom);
                 rt->DrawTextW(L"\u2713", 1, checkFmt.Get(), chkRect, brush.Get());
             }
 
@@ -202,7 +202,7 @@ struct PopupMenuWindow {
                 const uint32_t textCol = !row.enabled ? muted : (row.destructive ? danger : fg);
                 brush->SetColor(D2D1::ColorF(textCol, 1.f));
                 const D2D1_RECT_F txtRect = D2D1::RectF(row.rect.left + metrics.checkColumnWidth,
-                                                        top, row.rect.right - 10.f, bottom);
+                                                        rowTop, row.rect.right - 10.f, rowBottom);
                 rt->DrawTextW(spec.label.c_str(), static_cast<UINT32>(spec.label.size()),
                               textFmt.Get(), txtRect, brush.Get());
             }

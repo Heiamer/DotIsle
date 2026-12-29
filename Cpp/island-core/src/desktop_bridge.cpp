@@ -1938,7 +1938,7 @@ std::wstring formatTimeHM(const SYSTEMTIME& st) {
 }
 
 std::wstring weekdayCn(WORD dow) {
-    const const wchar_t* kNames[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
+    const wchar_t* kNames[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
     return kNames[dow % 7];
 }
 
@@ -2490,7 +2490,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const float radius = compact ? 8.2f : 14.f;
         auto label = tk.make(compact ? 10.f : 13.f,DWRITE_FONT_WEIGHT_MEDIUM,DWRITE_TEXT_ALIGNMENT_CENTER);
         auto number = tk.make(compact ? 10.5f : 16.f,DWRITE_FONT_WEIGHT_MEDIUM,DWRITE_TEXT_ALIGNMENT_CENTER,false,true);
-        const const wchar_t* week[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
+        const wchar_t* week[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
         for (int col=0; col<7; ++col) {
             const auto track = columns.span(7,col);
             const float left = x+track.start, right = left+track.length;
@@ -3550,7 +3550,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         drawPill(rt, brush, tk, w - pad - 68.f, 17.f, 68.f, 22.f, std::format(L"{:.0f} / {:.0f}", count, goal),
                  c.green, doneToday ? 0.24f : 0.14f, c.green);
         const int todayIdx = (static_cast<int>(d.now.wDayOfWeek) + 6) % 7;
-        const const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
+        const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
         if (isSmall) {
             drawHeroWithUnit(rt, brush, tk, pad, 50.f, w - pad * 2.f, 34.f, std::format(L"{:.0f}", count), island::i18n::trWCStr(island::i18n::TextKey::WidgetHabitTimesUnit), c);
             const float slotW = (w - pad * 2.f) / 7.f;
@@ -4090,7 +4090,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         swprintf_s(ym, island::i18n::trWCStr(island::i18n::TextKey::WidgetDateYmPrintf), d.now.wYear, d.now.wMonth);
         drawText(rt, brush, fTitle.Get(), ym, D2D1::RectF(pad, 18.f, 140.f, 36.f), c.textPrimary);
         if (isWide) drawText(rt, brush, fWhisperR.Get(), weekdayCn(d.now.wDayOfWeek), D2D1::RectF(w - 100.f, 20.f, w - pad, 36.f), c.red);
-        const const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
+        const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
         const float weekPad = isSmall ? 10.f : pad;
         const float slotW = (w - weekPad * 2.f) / 7.f;
         const float radius = isSmall ? 9.5f : 11.f;
@@ -4330,7 +4330,7 @@ void fillWeatherSnapshot(const WidgetRenderData& d, skia_widgets::WidgetSnapshot
 
     auto days = namedArr(data, L"forecast");
     if (!days) return;
-    const const char* kWeekdays[7]{island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
+    const char* kWeekdays[7]{island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
     const auto today = localDate(d.now);
     int offset = 0;
     for (auto entry : days) {

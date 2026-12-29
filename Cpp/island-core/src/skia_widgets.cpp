@@ -176,7 +176,7 @@ std::string durationText(double seconds) {
 }
 
 std::string weekdayZh(int wday) {
-    const const char* kDays[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
+    const char* kDays[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
     return kDays[std::clamp(wday, 0, 6)];
 }
 
@@ -429,7 +429,7 @@ int daysInMonth(int year, int month) noexcept {
 /// 月历网格（周一打头，符合中文职场习惯；今日采用圆角方格高亮，彻底区分外部产品样式）
 Node monthGrid(const SYSTEMTIME& now, const WidgetPalette& p, float w, float h, float fontSize, bool withLunar) {
     return UiNode::custom(w, h, [=](SkCanvas& c, float x, float y, float bw, float bh) {
-        const const char* kHeads[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
+        const char* kHeads[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
         const int monBasedToday = (now.wDayOfWeek + 6) % 7; // Mon=0 .. Sun=6
         const int first = ((monBasedToday - (now.wDay - 1)) % 7 + 7) % 7;
         const int total = daysInMonth(now.wYear, now.wMonth);

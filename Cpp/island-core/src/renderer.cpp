@@ -5052,7 +5052,7 @@ struct Renderer::Resources {
 
             SYSTEMTIME st{};
             GetLocalTime(&st);
-            const const wchar_t* weeks[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
+            const wchar_t* weeks[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
             wchar_t topBuf[64]{};
             swprintf_s(topBuf, island::i18n::trWCStr(island::i18n::TextKey::IslandResidentClockPrintf), st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
             float tx = badgeX + badgeSize + 9.f;
@@ -5665,7 +5665,7 @@ struct Renderer::Resources {
 
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        const const wchar_t* kWeekdays[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
+        const wchar_t* kWeekdays[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
 
         for (size_t i = 0; i < frame.stripTiles.size(); ++i) {
             const auto& tile = frame.stripTiles[i];

@@ -635,7 +635,7 @@ inline bool paintShowcaseWidget(
 
         const int days = daysInMonth(d.now.wYear, d.now.wMonth);
         const int firstW = firstWeekdayOfMonth(d.now.wYear, d.now.wMonth);
-        const const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
+        const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
 
         if (isWide && !isTall) {
             const float leftW = 114.f;
