@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 
 $script:DotIsleVersion = '6.0.2'
 $script:DotIsleCommandGroups = [ordered]@{
-    island        = @('toggleVisibility', 'expand', 'collapse', 'islandSelect', 'islandCycle', 'dismissNotice', 'islandPreview', 'updatePersistent', 'gesturePractice')
+    island        = @('toggleVisibility', 'expand', 'collapse', 'islandSelect', 'islandCycle', 'dismissNotice', 'islandPreview', 'updatePersistent', 'gesturePractice', 'identifyMonitors')
     media         = @('media', 'favorite', 'neteaseEnableSilent', 'playbackProgressPreview')
     timers        = @('timerCreate', 'timerAction', 'timerWorkflowEdit', 'workflowTemplateSave', 'workflowTemplateDelete', 'focusResume', 'focusResumeDismiss')
     todos         = @('todos', 'todoSave', 'todoRestore', 'todoComplete', 'todoDelete', 'todoSnooze', 'quickReminderPreview', 'quickReminderCommit')
@@ -384,6 +384,13 @@ function DotIsle-InvokeGesturePractice {
         [string]$DataDir
     )
     Invoke-DotIsleCommand -Name 'gesturePractice' -Body @{ id = $Id; action = $Action.ToLowerInvariant() } -DataDir $DataDir
+}
+
+function DotIsle-ShowMonitorIdentify {
+    <# .SYNOPSIS 在各显示器顶部短暂显示屏幕编号标识（约 2 秒后自动隐藏）。 #>
+    [CmdletBinding()]
+    param([string]$DataDir)
+    Invoke-DotIsleCommand -Name 'identifyMonitors' -DataDir $DataDir
 }
 
 # ---------------------------------------------------------------------------
@@ -1850,7 +1857,7 @@ Export-ModuleMember -Function @(
     'DotIsle-GetCapabilities', 'DotIsle-GetCommands', 'DotIsle-InvokeCommand', 'DotIsle-WaitAction',
     'DotIsle-WaitState', 'DotIsle-SetIslandState', 'DotIsle-ExpandIsland', 'DotIsle-SelectIslandComponent',
     'DotIsle-SwitchIslandComponent', 'DotIsle-ClearIslandNotice', 'DotIsle-ShowIslandPreview',
-    'DotIsle-SetPersistentConfig', 'DotIsle-InvokeGesturePractice', 'DotIsle-InvokeMediaAction',
+    'DotIsle-SetPersistentConfig', 'DotIsle-InvokeGesturePractice', 'DotIsle-ShowMonitorIdentify', 'DotIsle-InvokeMediaAction',
     'DotIsle-AddFavoriteTrack', 'DotIsle-EnableNeteaseSilent', 'DotIsle-ShowPlaybackPreview',
     'DotIsle-NewTimer', 'DotIsle-InvokeTimerAction',
     'DotIsle-EditTimerWorkflow', 'DotIsle-SaveWorkflowTemplate', 'DotIsle-RemoveWorkflowTemplate',
