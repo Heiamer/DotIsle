@@ -78,6 +78,85 @@ void testD2dResourceLruCache() {
               "d2d_lru: device reset epoch bump clears all cached resources");
     }
 
+    // 1b. 纤薄光晕帧变透明度移出渐变缓存键，改用画刷 SetOpacity 复用缓存（防 100% 未命中与静态壳体画刷冲刷）
+    {
+        struct MockLinearBrush {
+            int id = 0;
+            float opacity = 1.0f;
+            void setOpacity(float op) noexcept { opacity = std::clamp(op, 0.0f, 1.0f); }
+        };
+        DeviceResourceLruCache<GradientBrushCacheKey, MockLinearBrush, GradientBrushCacheKeyHash> linearCache(32);
+
+        // 预先放入 6 个静态壳体渐变画刷
+        std::vector<GradientBrushCacheKey> shellKeys;
+        shellKeys.reserve(6);
+        for (int s = 0; s < 6; ++s) {
+            GradientBrushCacheKey sk{};
+            sk.stopCount = 3;
+            sk.stops[0] = makeGradientStopKey(0.0f, 0.05f * static_cast<float>(s), 0.06f, 0.08f, 0.92f);
+            sk.stops[1] = makeGradientStopKey(0.5f, 0.07f * static_cast<float>(s), 0.08f, 0.11f, 0.85f);
+            sk.stops[2] = makeGradientStopKey(1.0f, 0.09f * static_cast<float>(s), 0.10f, 0.14f, 0.78f);
+            linearCache.put(sk, MockLinearBrush{100 + s, 1.0f});
+            shellKeys.push_back(sk);
+        }
+
+        // 构造固定 alpha=1.0f 的光晕调色板键（普通层 + 提亮细丝层）
+        GradientBrushCacheKey glowBaseKey{};
+        glowBaseKey.stopCount = 4;
+        glowBaseKey.stops[0] = makeGradientStopKey(0.00f, 0.30f, 0.60f, 1.00f, 1.0f);
+        glowBaseKey.stops[1] = makeGradientStopKey(0.34f, 0.35f, 0.85f, 0.97f, 1.0f);
+        glowBaseKey.stops[2] = makeGradientStopKey(0.68f, 0.61f, 0.48f, 1.00f, 1.0f);
+        glowBaseKey.stops[3] = makeGradientStopKey(1.00f, 0.90f, 0.49f, 0.91f, 1.0f);
+
+        GradientBrushCacheKey glowCrispKey = glowBaseKey;
+        glowCrispKey.stops[0] = makeGradientStopKey(0.00f, 0.52f, 0.73f, 1.00f, 1.0f);
+
+        int createdCount = 0;
+        auto acquireLinear = [&](const GradientBrushCacheKey& key, float opacity = 1.0f) -> MockLinearBrush& {
+            if (auto* hit = linearCache.find(key)) {
+                hit->setOpacity(opacity);
+                return *hit;
+            }
+            MockLinearBrush created{++createdCount, 1.0f};
+            created.setOpacity(opacity);
+            return linearCache.put(key, created);
+        };
+
+        // 模拟 120 帧连续律动光晕，每帧 5 次不同动态透明度（3 外层 + 1 内晕 + 1 细丝）
+        for (int frameIdx = 0; frameIdx < 120; ++frameIdx) {
+            const float pulse = 0.26f + 0.74f * (static_cast<float>(frameIdx % 40) / 39.0f);
+            auto& b0 = acquireLinear(glowBaseKey, 0.065f * pulse);
+            auto& b1 = acquireLinear(glowBaseKey, 0.135f * pulse);
+            auto& b2 = acquireLinear(glowBaseKey, 0.260f * pulse);
+            auto& b3 = acquireLinear(glowBaseKey, 0.140f * pulse);
+            auto& b4 = acquireLinear(glowCrispKey, 0.560f * pulse);
+            (void)b0; (void)b1; (void)b2; (void)b3; (void)b4;
+        }
+
+        // 600 次光晕调用仅新建 2 个缓存条目，命中率 > 99%，零淘汰，且全部 6 个静态壳体画刷仍保留在缓存中
+        bool allShellsIntact = true;
+        for (const auto& sk : shellKeys) {
+            if (linearCache.find(sk) == nullptr) {
+                allShellsIntact = false;
+                break;
+            }
+        }
+        check(createdCount == 2 && linearCache.evictions() == 0 && linearCache.hitRate() > 0.99 && allShellsIntact,
+              "d2d_lru: orbit glow dynamic opacity reuses cached brushes with >99% hit rate and zero shell eviction");
+
+        // 复用防串扰验证：低透明度调用后，默认 opacity=1.0f 调用必须将画刷不透明度重置为 1.0f；超界值须钳制到 [0, 1]
+        auto& lowOp = acquireLinear(glowBaseKey, 0.18f);
+        const float opLow = lowOp.opacity;
+        auto& defaultOp = acquireLinear(glowBaseKey);
+        const float opDefault = defaultOp.opacity;
+        auto& clampHigh = acquireLinear(glowBaseKey, 2.5f);
+        const float opHigh = clampHigh.opacity;
+        auto& clampLow = acquireLinear(glowBaseKey, -0.4f);
+        const float opNeg = clampLow.opacity;
+        check(opLow > 0.17f && opLow < 0.19f && opDefault == 1.0f && opHigh == 1.0f && opNeg == 0.0f,
+              "d2d_lru: SetOpacity resets and clamps opacity on cache reuse without cross-talk");
+    }
+
     // 2. 环形进度弧 / 超椭圆 / 圆角裁剪 / 虚线描边键区分度与 -0.0f 规范化
     {
         const auto a1 = makeArcGeometryCacheKey(20.f, 20.f, 12.f, 45.f);

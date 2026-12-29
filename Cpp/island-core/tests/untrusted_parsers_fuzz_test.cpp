@@ -11,7 +11,11 @@
 #include "autostart_sync.h"
 #include "calendar_duration.h"
 #include "calendar_sync.h"
+#include "clipboard_core.h"
+#include "clipboard_history_core.h"
 #include "config_backup.h"
+#include "media_fallback.h"
+#include "netease_cdp_core.h"
 #include "notification_text.h"
 #include "online_lyrics_codec.h"
 #include "online_lyrics_parse.h"
@@ -1315,6 +1319,276 @@ void testConfigBackupDataFilesFuzz() {
     std::printf("[PASS] testConfigBackupDataFilesFuzz\n");
 }
 
+void testClipboardHistoryParserFuzz() {
+    using namespace island::clipboard_core;
+
+    // 1. 超大文本与畸形 UTF-16（高代理项截断边界、孤立低代理项、反转代理对、内嵌 NUL 与控制字符）
+    {
+        // 300 KiB 超大文本截断时必须保持有界且不撕裂末尾高代理项
+        std::u16string huge(150'000, u'A');
+        huge[4095] = static_cast<char16_t>(0xD83Du);
+        huge[4096] = static_cast<char16_t>(0xDE00u);
+        bool truncated = false;
+        const auto safe = truncateUtf16Safe(huge, 4096, &truncated);
+        CHECK(truncated);
+        CHECK(safe.size() == 4095);
+        CHECK(!safe.empty() && !isUtf16HighSurrogate(static_cast<uint32_t>(safe.back())));
+
+        // 孤立高代理项、孤立低代理项、反转代理对、控制字符
+        std::wstring weirdWide;
+        weirdWide.push_back(static_cast<wchar_t>(0xD83D));
+        weirdWide.push_back(L'\0');
+        weirdWide.push_back(static_cast<wchar_t>(0xDC00));
+        weirdWide.push_back(static_cast<wchar_t>(0x001F));
+        weirdWide.push_back(static_cast<wchar_t>(0xD83D));
+        bool wTrunc = false;
+        const auto wSafe = truncateUtf16Safe(weirdWide, 1, &wTrunc);
+        CHECK(wTrunc && wSafe.empty());
+        const auto wZero = truncateUtf16Safe(weirdWide, 0, &wTrunc);
+        CHECK(wTrunc && wZero.empty());
+    }
+
+    // 2. 损坏图片元数据（CF_DIB / CF_DIBV5 畸形头、INT32_MIN 高度、超大宽高、溢出步幅、坏 BMP 头）
+    {
+        // 构造合法 2x2 32bpp DIB 并验证 BMP 封装/解包往返
+        std::vector<uint8_t> validDib(40u + 2u * 2u * 4u, 0u);
+        writeLe32(validDib.data() + 0, 40u);
+        writeLe32(validDib.data() + 4, 2u);
+        writeLe32(validDib.data() + 8, 2u);
+        writeLe16(validDib.data() + 12, 1u);
+        writeLe16(validDib.data() + 14, 32u);
+        writeLe32(validDib.data() + 16, 0u);
+        std::vector<uint8_t> bmpOut;
+        DibInfo dibInfo{};
+        CHECK(buildBmpFromDib(validDib.data(), validDib.size(), bmpOut, &dibInfo));
+        CHECK(dibInfo.valid && dibInfo.width == 2u && dibInfo.height == 2u);
+        std::vector<uint8_t> extractedDib;
+        CHECK(extractDibFromBmp(bmpOut.data(), bmpOut.size(), extractedDib));
+        CHECK(extractedDib == validDib);
+
+        // 恶意 DIB 边界：INT32_MIN 高度、超大尺寸、非法 bpp、截断像素、超配额
+        auto makeBadDib = [&](uint32_t biSize, uint32_t w, uint32_t h, uint16_t planes, uint16_t bpp, uint32_t comp) {
+            std::vector<uint8_t> buf(48u, 0u);
+            writeLe32(buf.data() + 0, biSize);
+            writeLe32(buf.data() + 4, w);
+            writeLe32(buf.data() + 8, h);
+            writeLe16(buf.data() + 12, planes);
+            writeLe16(buf.data() + 14, bpp);
+            writeLe32(buf.data() + 16, comp);
+            return buf;
+        };
+        const auto badHeightMin = makeBadDib(40u, 4u, 0x80000000u, 1u, 32u, 0u);
+        CHECK(!parseDibBuffer(badHeightMin.data(), badHeightMin.size()).valid);
+        const auto badHugeDim = makeBadDib(40u, 20000u, 20000u, 1u, 32u, 0u);
+        CHECK(!parseDibBuffer(badHugeDim.data(), badHugeDim.size()).valid);
+        const auto badBpp = makeBadDib(40u, 4u, 4u, 1u, 23u, 0u);
+        CHECK(!parseDibBuffer(badBpp.data(), badBpp.size()).valid);
+        const auto badComp = makeBadDib(40u, 4u, 4u, 1u, 32u, 99u);
+        CHECK(!parseDibBuffer(badComp.data(), badComp.size()).valid);
+        const auto badHdrSize = makeBadDib(500u, 4u, 4u, 1u, 32u, 0u);
+        CHECK(!parseDibBuffer(badHdrSize.data(), badHdrSize.size()).valid);
+        CHECK(!parseDibBuffer(validDib.data(), 12u).valid);
+        CHECK(!extractDibFromBmp(validDib.data(), validDib.size(), extractedDib));
+    }
+
+    // 3. 剪贴板图片路径穿越、保留设备名、控制字符与非法前缀拦截
+    {
+        CHECK(sanitizeClipboardImagePath("clipboard_images/img_01.bmp") == "clipboard_images/img_01.bmp");
+        CHECK(sanitizeClipboardImagePath("clipboard_images\\img_02.png") == "clipboard_images/img_02.png");
+        CHECK(sanitizeClipboardImagePath("../secrets.dpapi").empty());
+        CHECK(sanitizeClipboardImagePath("clipboard_images/../evil.bmp").empty());
+        CHECK(sanitizeClipboardImagePath("clipboard_images/sub/a.bmp").empty());
+        CHECK(sanitizeClipboardImagePath("C:/Windows/win.ini").empty());
+        CHECK(sanitizeClipboardImagePath("\\\\server\\share\\a.bmp").empty());
+        CHECK(sanitizeClipboardImagePath("clipboard_images/CON.bmp").empty());
+        CHECK(sanitizeClipboardImagePath("clipboard_images/COM1.png").empty());
+        CHECK(sanitizeClipboardImagePath("clipboard_images/bad\x01.bmp").empty());
+        CHECK(sanitizeClipboardImagePathWide(L"clipboard_images/NUL.bmp").empty());
+        CHECK(sanitizeClipboardImagePathWide(L"clipboard_images/ok_123.bmp") == L"clipboard_images/ok_123.bmp");
+    }
+
+    // 4. 截断/畸形剪贴板历史 JSON、控制字符文件列表与确定性 Fuzz（400 轮）
+    {
+        const std::string validHistoryJson =
+            R"([{"id":"clip-1","kind":"text","text":"hello 世界","sourceApp":"notepad.exe","pinned":false,"copiedAt":1767225600},)"
+            R"({"id":"clip-2","kind":"image","imagePath":"clipboard_images/a.bmp","imageHash":"0123456789abcdef","imageWidth":16,"imageHeight":16,"byteLength":1024},)"
+            R"({"id":"clip-3","kind":"files","files":["C:\\temp\\a.txt","C:\\temp\\b.png"]}])";
+        island::backup::JsonValue parsed;
+        CHECK(island::backup::parseJsonStrict(validHistoryJson, parsed, nullptr) && parsed.isArray());
+
+        // 截断历史 JSON 必须被安全拒绝
+        for (size_t cut = 1; cut < 32 && cut < validHistoryJson.size(); ++cut) {
+            island::backup::JsonValue trunc;
+            CHECK(!island::backup::parseJsonStrict(validHistoryJson.substr(0, cut), trunc, nullptr));
+        }
+
+        // 含控制字符、超长路径与重复条目的文件列表必须被清洗去重
+        const std::vector<std::string> hostileFiles = {
+            "  C:\\Docs\\report.pdf  ",
+            "c:\\docs\\report.pdf",
+            std::string("bad\x07path.txt"),
+            std::string(40000, 'x'),
+            "",
+        };
+        const auto cleaned = sanitizeFileList(hostileFiles);
+        CHECK(cleaned.size() == 1u && cleaned[0] == "C:\\Docs\\report.pdf");
+        CHECK(isProcessBlacklisted("C:\\Program Files\\KeePassXC\\KeePassXC.exe", {}));
+        CHECK(!isProcessBlacklisted("bad\x01proc.exe", {}));
+
+        DeterministicRng rng(0xC11B0A2DULL);
+        for (int i = 0; i < 400; ++i) {
+            const std::string rawBytes = (i % 3 == 0) ? rng.mutate(validHistoryJson, 64) : rng.randomBytes(256);
+            (void)parseClipboardKind(rawBytes);
+            (void)normalizeProcessName(rawBytes);
+            (void)sanitizeClipboardImagePath(rawBytes);
+            (void)parseDibBuffer(reinterpret_cast<const uint8_t*>(rawBytes.data()), rawBytes.size());
+            std::vector<uint8_t> tmpOut;
+            (void)extractDibFromBmp(reinterpret_cast<const uint8_t*>(rawBytes.data()), rawBytes.size(), tmpOut);
+
+            const std::wstring wRaw = makeRandomWide(rng, 128);
+            bool wTrunc = false;
+            const auto tWide = truncateUtf16Safe(wRaw, rng.nextRange(64), &wTrunc);
+            CHECK(tWide.size() <= wRaw.size());
+            (void)sanitizeClipboardImagePathWide(wRaw);
+
+            island::backup::JsonValue histVal;
+            if (island::backup::parseJsonStrict(rawBytes, histVal, nullptr) && histVal.isArray()) {
+                for (const auto& item : histVal.asArray()) {
+                    if (!item.isObject()) continue;
+                    const auto& obj = item.asObject();
+                    SearchableEntry entry{};
+                    if (auto it = obj.find("kind"); it != obj.end() && it->second.isString()) {
+                        if (auto k = parseClipboardKind(it->second.asString())) {
+                            entry.kind = std::string(kindToString(*k));
+                        }
+                    }
+                    if (auto it = obj.find("text"); it != obj.end() && it->second.isString()) {
+                        entry.text = it->second.asString();
+                    }
+                    if (auto it = obj.find("imagePath"); it != obj.end() && it->second.isString()) {
+                        const auto safePath = sanitizeClipboardImagePath(it->second.asString());
+                        CHECK(safePath.empty() || isValidClipboardImagePath(safePath));
+                    }
+                    (void)matchesSearchQuery(entry, SearchQuery{.keyword = "hello", .kind = "all"});
+                }
+            }
+        }
+    }
+
+    std::printf("[PASS] testClipboardHistoryParserFuzz\n");
+}
+
+void testNeteaseCdpAndLyricsParserFuzz() {
+    using namespace island::netease_cdp_core;
+    using namespace island::lyrics_parse;
+
+    // 1. CDP WebSocket 路径校验边界（端口不匹配、外域 SSRF、路径穿越、超长 ID、非法字符）
+    {
+        std::string outPath;
+        CHECK(validNeteaseWebSocketPath("ws://127.0.0.1:9223/devtools/page/ABC-123-def", 9223, outPath));
+        CHECK(outPath == "/devtools/page/ABC-123-def");
+        CHECK(!validNeteaseWebSocketPath("ws://127.0.0.1:9224/devtools/page/ABC", 9223, outPath));
+        CHECK(!validNeteaseWebSocketPath("ws://[::1]:9223/devtools/page/ABC", 9223, outPath));
+        CHECK(!validNeteaseWebSocketPath("ws://evil.com:9223/devtools/page/ABC", 9223, outPath));
+        CHECK(!validNeteaseWebSocketPath("ws://127.0.0.1:9223/devtools/page/../../etc", 9223, outPath));
+        CHECK(!validNeteaseWebSocketPath("ws://127.0.0.1:9223/devtools/page/", 9223, outPath));
+        CHECK(!validNeteaseWebSocketPath("ws://127.0.0.1:9223/devtools/page/" + std::string(200, 'a'), 9223, outPath));
+        CHECK(validNeteaseSongId(L"186016"));
+        CHECK(!validNeteaseSongId(L""));
+        CHECK(!validNeteaseSongId(L"186016abc"));
+        CHECK(!validNeteaseSongId(std::wstring(40, L'1')));
+    }
+
+    // 2. CDP WebSocket 响应帧与 Timeline JSON 边界（残缺帧、异常封面 URL、非法转义、超界时长）
+    {
+        const std::string validWsFrame =
+            R"({"id":1,"result":{"result":{"type":"object","value":{"songId":"186016","title":"晴天","artist":"周杰伦","album":"叶惠美","coverUrl":"http://p2.music.126.net/abc.jpg","position":42.5,"duration":269.0,"hasTimeline":true,"playing":true,"controlReady":true}}}})";
+        const auto extracted = extractCdpEvaluateValueJson(validWsFrame, 1);
+        CHECK(extracted.has_value());
+        if (extracted) {
+            const auto tl = island::parseNeteaseCdpTimelineJson(*extracted, 1000);
+            CHECK(tl.has_value());
+            CHECK(tl->songId == L"186016");
+            CHECK(tl->coverUrl == L"https://p2.music.126.net/abc.jpg");
+        }
+
+        // 拒绝错误帧、exceptionDetails、不匹配 id、超大帧与截断帧
+        CHECK(!extractCdpEvaluateValueJson(R"({"id":1,"error":{"code":-32000,"message":"fail"}})", 1).has_value());
+        CHECK(!extractCdpEvaluateValueJson(R"({"id":1,"result":{"exceptionDetails":{"text":"boom"},"result":{"value":{}}}})", 1).has_value());
+        CHECK(!extractCdpEvaluateValueJson(R"({"id":2,"result":{"result":{"value":{}}}})", 1).has_value());
+        CHECK(!extractCdpEvaluateValueJson(std::string(kMaxCdpFrameBytes + 16, '{'), 1).has_value());
+        CHECK(!extractCdpEvaluateValueJson(validWsFrame.substr(0, 48), 1).has_value());
+
+        // 异常封面 URL 与非法转义边界
+        CHECK(island::isTrustedNeteaseCoverUrl(L"https://p1.music.126.net/cover.jpg"));
+        CHECK(!island::isTrustedNeteaseCoverUrl(L"https://music.126.net.evil.com/a.jpg"));
+        CHECK(!island::isTrustedNeteaseCoverUrl(L"javascript:alert(1)"));
+        CHECK(!island::isTrustedNeteaseCoverUrl(L"https://user@p1.music.126.net/a.jpg"));
+        CHECK(!island::isTrustedNeteaseCoverUrl(L"https://p1.music.126.net:99999/a.jpg"));
+        CHECK(!island::normalizeTrustedNeteaseCoverUrl(L"https://p1.music.126.net:8443/a.jpg").has_value());
+        CHECK(!island::normalizeTrustedNeteaseCoverUrl(L"http://127.0.0.1/a.jpg").has_value());
+
+        // 非法 \u 转义与孤立代理对不得崩溃
+        CHECK(!island::parseNeteaseCdpTimelineJson(R"({"songId":"123","title":"\uZZZZ","playing":true})", 1).has_value());
+        const auto badSurrogate = island::parseNeteaseCdpTimelineJson(
+            "{\"songId\":\"123\",\"title\":\"\\ud83d\",\"playing\":true,\"coverUrl\":\"https://p1.music.126.net/x.jpg\"}", 1);
+        (void)badSurrogate;
+    }
+
+    // 3. 网易云 YRC / LRC 残缺歌词时间戳与非法转义边界
+    {
+        const std::string brokenYrc =
+            "[1000,500](1000,200,0)晴(1200,300,0)天\n"
+            "[bad,time](abc,def,0)broken\n"
+            "[99999999999999999999,10](-5,-10,0)overflow\n"
+            "[2000,](2000,100\n"
+            "{\"t\":0,\"c\":[{\"tx\":\"作词：\\uZZZZ\"}]}\n";
+        const auto yrcLines = parseWordLines(brokenYrc, "Yrc");
+        CHECK(yrcLines.size() <= kMaxOutputLines);
+        for (const auto& ln : yrcLines) {
+            CHECK(isValidUtf8(ln.text));
+        }
+    }
+
+    // 4. 确定性 Fuzz（400 轮随机/变异 CDP WebSocket 帧、Timeline JSON、封面 URL 与网易云 YRC/LRC 歌词）
+    {
+        DeterministicRng rng(0x7E7EA5E1ULL);
+        const std::string seedFrame =
+            R"({"id":1,"result":{"result":{"value":{"songId":"186016","title":"晴天\n","artist":"周杰伦","coverUrl":"https://p1.music.126.net/a.jpg","position":12.5,"duration":240.0,"hasTimeline":true,"playing":true,"controlReady":true}}}})";
+        const std::string seedYrc = "[1000,500](1000,200,0)山海(1200,300,0)之间\n[2000,400](2000,200,0)晚霞";
+
+        for (int i = 0; i < 400; ++i) {
+            const std::string wsMut = (i % 2 == 0) ? rng.mutate(seedFrame, 64) : rng.randomBytes(320);
+            std::string wsPath;
+            (void)validNeteaseWebSocketPath(wsMut, 9223, wsPath);
+            if (auto valJson = extractCdpEvaluateValueJson(wsMut, 1)) {
+                (void)island::parseNeteaseCdpTimelineJson(*valJson, static_cast<uint64_t>(i));
+            }
+            (void)island::parseNeteaseCdpTimelineJson(wsMut, static_cast<uint64_t>(i));
+
+            const std::wstring wMut = makeRandomWide(rng, 96);
+            (void)validNeteaseSongId(wMut);
+            (void)island::isTrustedNeteaseCoverUrl(wMut);
+            (void)island::normalizeTrustedNeteaseCoverUrl(wMut);
+            (void)island::parseDesktopWindowTitle(island::DesktopPlayerKind::netease, wMut);
+
+            const std::string yrcMut = (i % 2 == 0) ? rng.mutate(seedYrc, 64) : rng.randomBytes(256);
+            const auto yrcOut = parseWordLines(yrcMut, "Yrc");
+            CHECK(yrcOut.size() <= kMaxOutputLines);
+            for (const auto& ln : yrcOut) {
+                CHECK(isValidUtf8(ln.text));
+            }
+            const auto lrcOut = parseLrcLines(yrcMut);
+            CHECK(lrcOut.size() <= kMaxOutputLines);
+            for (const auto& ln : lrcOut) {
+                CHECK(isValidUtf8(ln.text));
+            }
+        }
+    }
+
+    std::printf("[PASS] testNeteaseCdpAndLyricsParserFuzz\n");
+}
+
 } // namespace
 
 int main() {
@@ -1332,6 +1606,8 @@ int main() {
     testQuickReminderParserFuzz();
     testAutoStartSyncFuzz();
     testConfigBackupDataFilesFuzz();
+    testClipboardHistoryParserFuzz();
+    testNeteaseCdpAndLyricsParserFuzz();
 
     std::printf("untrusted_parsers_fuzz_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

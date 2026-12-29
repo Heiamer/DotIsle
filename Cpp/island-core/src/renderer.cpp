@@ -1722,8 +1722,10 @@ struct Renderer::Resources {
     }
 
     ID2D1LinearGradientBrush* getCachedLinearGradient(
-        std::initializer_list<D2D1_GRADIENT_STOP> stops, D2D1_POINT_2F startPt, D2D1_POINT_2F endPt) {
+        std::initializer_list<D2D1_GRADIENT_STOP> stops, D2D1_POINT_2F startPt, D2D1_POINT_2F endPt,
+        float opacity = 1.0f) {
         if (!dc || stops.size() == 0 || stops.size() > render_cache::kMaxCachedGradientStops) return nullptr;
+        const float clampedOpacity = std::clamp(opacity, 0.0f, 1.0f);
         render_cache::GradientBrushCacheKey key{};
         key.stopCount = static_cast<std::uint8_t>(stops.size());
         std::size_t idx = 0;
@@ -1733,6 +1735,8 @@ struct Renderer::Resources {
         if (auto* cachedBrush = linearGradCache.find(key); cachedBrush && *cachedBrush) {
             (*cachedBrush)->SetStartPoint(startPt);
             (*cachedBrush)->SetEndPoint(endPt);
+            // 统一重置画刷不透明度，避免不同调用方复用同一缓存画刷时产生透明度串扰
+            (*cachedBrush)->SetOpacity(clampedOpacity);
             return cachedBrush->Get();
         }
         ComPtr<ID2D1GradientStopCollection> coll;
@@ -1742,6 +1746,7 @@ struct Renderer::Resources {
             !brush) {
             return nullptr;
         }
+        brush->SetOpacity(clampedOpacity);
         return linearGradCache.put(key, std::move(brush)).Get();
     }
 
@@ -4023,7 +4028,8 @@ struct Renderer::Resources {
             const float dy = std::sin(angleRad) * ry;
             auto c = [&](unsigned rgb) -> D2D1_COLOR_F {
                 const unsigned col = whiten > 0.001f ? mixColor(rgb, 0xFFFFFFu, whiten) : rgb;
-                return ColorF(col, std::clamp(opacityMul, 0.f, 1.f));
+                // 停靠点固定 alpha=1.0f，将帧变透明度移出缓存键，通过画刷 SetOpacity 复用缓存
+                return ColorF(col, 1.0f);
             };
             return getCachedLinearGradient(
                 {
@@ -4033,7 +4039,8 @@ struct Renderer::Resources {
                     {1.00f, c(pal[3])},
                 },
                 Point2F(cx - dx, cy - dy),
-                Point2F(cx + dx, cy + dy));
+                Point2F(cx + dx, cy + dy),
+                opacityMul);
         };
         if (rim && (media || timer || card.updateGlow)) {
             const auto now = std::chrono::steady_clock::now();
@@ -7277,6 +7284,10 @@ void Renderer::PauseRenderer() {
     resources->coverBrush.Reset();
     resources->cover.Reset();
     resources->lastArt.reset();
+    // 休眠暂停时同步释放离屏预览 GPU 位图与 WIC 工厂缓存（下次 renderOffscreenPreview 自动懒重建）
+    resources->previewCrop.Reset();
+    resources->previewPixels.Reset();
+    resources->previewWic.Reset();
     if (retainedDevice) retainedDevice->trim();
 }
 void Renderer::ResetRenderer() {
