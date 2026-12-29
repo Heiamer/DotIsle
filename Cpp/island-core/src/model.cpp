@@ -5706,6 +5706,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
         }
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
+    } else if (command==L"identifyMonitors") {
+        if (!testPipe() && window) {
+            PostMessageW(window, Settings::identifyMonitors, 0, 0);
+        }
+        response.SetNamedValue(L"identified", flag(true));
+        response.SetNamedValue(L"durationMs", num(2000.0));
+        response.SetNamedValue(L"message", str(L"已在各显示器顶部显示屏幕编号"));
     } else if (command==L"hotkeyStatus") {
         hotkey_engine::HotkeyConfigMap curCfg;
         hotkey_engine::HotkeyRegistrationReport curRep;
@@ -6352,6 +6359,13 @@ void Model::input() {
                             }
                             else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
                             else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
+                            else if (actionKey.starts_with(L"select:")) {
+                                const auto selKey = actionKey.substr(7);
+                                if (selKey == L"0") clipboardHistory.selectCardIndex(0);
+                                else if (selKey == L"1") clipboardHistory.selectCardIndex(1);
+                                else if (selKey == L"2") clipboardHistory.selectCardIndex(2);
+                                else clipboardHistory.selectCardEntry(selKey);
+                            }
                         } else if (cardKey == L"inbox:main") {
                             if (actionKey == L"clear") {
                                 const auto sysIds = notificationInbox.collectSystemNotificationIds();

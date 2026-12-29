@@ -86,6 +86,12 @@ func (a *App) notificationsPaused() bool {
 	return false
 }
 
+// openWindowsNotificationSettings 触发核心已有的 ms-settings:notifications 安全跳转。
+func (a *App) openWindowsNotificationSettings() {
+	a.command("inboxAction", map[string]any{"action": "openSettings"})
+	a.pushToast("已打开 Windows 系统通知设置")
+}
+
 // notificationsPage mirrors notification_center.rs render().
 func (a *App) notificationsPage(x, y, w float32) float32 {
 	p := &a.Palette
@@ -156,7 +162,10 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 		if banner {
 			detail := stateString(a.State, "连接后显示 Windows 通知访问状态", "notificationState", "message")
 			Panel(p, 0, ly, w, 72, s.High)
-			Label(detail, 22, ly+23, 13, s.OnSurfaceVariant, false, w-44)
+			Label(detail, 22, ly+23, 13, s.OnSurfaceVariant, false, max(float32(120), w-232))
+			Button(p, "前往系统通知设置", w-196, ly+18, 176, 36, "前往系统通知设置", "settings", true, a.Connected || a.onCommand != nil, func() {
+				a.openWindowsNotificationSettings()
+			})
 			ly += 90
 		}
 		shown := 0

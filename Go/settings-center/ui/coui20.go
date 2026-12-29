@@ -195,14 +195,17 @@ func (a *App) sidebarFoot60(t *tokens60, y, sideW float32, folded bool) {
 	if folded {
 		w = 40
 	}
+	tooltip := text + "，点击查看教程"
+	if !a.Connected {
+		tooltip = text + "，点击打开离线恢复面板"
+	}
 	status := ui.ButtonBase().Key("side20-status").Style(
 		s.Position(s.Absolute), s.Left(8), s.Top(y+8), s.Width(w), s.Height(40), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(hoverFill60(t))), s.Pressed(s.Scale(0.98)), poseOnlySnappy,
-	).Label("灵动岛状态与快捷帮助").Tooltip(text + "，点击查看教程")
+	).Label("灵动岛状态与快捷帮助").Tooltip(tooltip)
 	status.OnClick(func() {
 		playOpenCue()
-		a.startGestureTutorial()
-		a.Refresh()
+		a.handleSidebarStatusClick()
 	})
 	status.Children(func() {
 		if folded {

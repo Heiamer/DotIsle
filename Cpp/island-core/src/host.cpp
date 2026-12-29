@@ -2424,6 +2424,9 @@ struct Host {
                 host->dirty = true;
                 if (host->settings.wake.value) SetEvent(host->settings.wake.value);
                 return 0;
+            case Settings::identifyMonitors:
+                host->secondaryIslands.identifyMonitors(2000);
+                return 0;
             case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
                 host->highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
                 host->dirty = true;
@@ -2728,6 +2731,51 @@ struct Host {
             dropTarget->Release();
             dropTarget = nullptr;
         }
+        secondaryIslands.setDropCallbacks(multi_monitor::SecondaryDropCallbacks{
+            .onDrop = [this, aliveGuard](std::vector<std::wstring> paths) {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                shelfDropTargetHover = false;
+                if (frame.shelfDragHover) {
+                    frame.shelfDragHover = false;
+                    settings.send(L"shelfDragHover", L"0");
+                }
+                frame.hiddenStrip = false;
+                hiddenMini = false;
+                settings.tier = 2;
+                opening = true;
+                activity = Clock::now();
+                for (const auto& p : paths) settings.send(L"shelfDrop", p);
+                SetEvent(settings.wake.value);
+                dirty = true;
+            },
+            .onDragHover = [this, aliveGuard](bool entering) {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                if (entering && !settings.fileShelfEnabled.load(std::memory_order_relaxed)) return;
+                shelfDropTargetHover = entering;
+                if (entering == frame.shelfDragHover) return;
+                frame.shelfDragHover = entering;
+                if (entering) {
+                    frame.hiddenStrip = false;
+                    hiddenMini = false;
+                    settings.tier = 2;
+                    opening = true;
+                    activity = Clock::now();
+                    settings.send(L"shelfDragHover", L"1");
+                } else {
+                    settings.send(L"shelfDragHover", L"0");
+                    if (frame.activity && frame.activity->shelfTiles.empty()) {
+                        settings.tier = 0;
+                        opening = false;
+                    }
+                }
+                SetEvent(settings.wake.value);
+                dirty = true;
+            },
+            .onRejectNonFile = [this, aliveGuard]() {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                dirty = true;
+            },
+        });
         g_activeHost = this;
         fsForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
             &Host::onFullscreenGlobalWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -3701,6 +3749,7 @@ struct Host {
                             frame.age = card.animation ? elapsed(activity) : 8.f;
                             frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
                             try {
+                                secondaryIslands.setFileShelfEnabled(settings.fileShelfEnabled.load(std::memory_order_relaxed));
                                 secondaryIslands.sync(card, frame, renderer, window, false, false);
                             } catch (...) {
                                 secondaryIslands.clearAll();
@@ -4036,6 +4085,7 @@ struct Host {
                         renderRecovery.recordSuccess();
                     }
                     try {
+                        secondaryIslands.setFileShelfEnabled(settings.fileShelfEnabled.load(std::memory_order_relaxed));
                         secondaryIslands.sync(card, frame, renderer, window,
                             manual || settings.locked || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode,
                             secondaryForceReset);

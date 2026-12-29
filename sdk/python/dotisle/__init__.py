@@ -36,7 +36,7 @@ API_VERSION = 1
 # 与 Go/settings-center/localapi/commands.go 的 featureCommands 保持一致。
 COMMANDS: dict[str, tuple[str, ...]] = {
     "island": ("toggleVisibility", "expand", "collapse", "islandSelect", "islandCycle", "dismissNotice",
-               "islandPreview", "updatePersistent", "gesturePractice"),
+               "islandPreview", "updatePersistent", "gesturePractice", "identifyMonitors"),
     "media": ("media", "favorite", "neteaseEnableSilent", "playbackProgressPreview"),
     "timers": ("timerCreate", "timerAction", "timerWorkflowEdit", "workflowTemplateSave",
                "workflowTemplateDelete", "focusResume", "focusResumeDismiss"),

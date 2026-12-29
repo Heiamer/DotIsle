@@ -129,6 +129,10 @@ func main() {
 	defer host.Stop()
 	pumpCtrl := island.NewPumpControl(!*warm)
 	defer pumpCtrl.Close()
+	app.OnLaunchCore = func() error {
+		return island.LaunchCore(data)
+	}
+	app.OnReconnect = pumpCtrl.Wake
 	center := &centerWindow{
 		app:          app,
 		released:     *warm,

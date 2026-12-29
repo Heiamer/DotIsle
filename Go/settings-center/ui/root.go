@@ -98,6 +98,7 @@ type App struct {
 	SettingsTab         uint8
 	settingsPanel       settingsPanelState
 	general60           generalSettingsState60
+	hotkeys60           hotkeyPanelState60
 	musicStage          musicStage60
 	IslandTab           uint8
 	Scroll              [20]ui.ScrollState
@@ -105,6 +106,9 @@ type App struct {
 	Palette             Palette
 	Win                 *mygo.Window
 	ShowCenter          func() // Restores the resident window or recreates it after idle release.
+	OnLaunchCore        func() error
+	OnReconnect         func()
+	OnExportDiagnostics func() (string, error)
 	asyncRequests       atomic.Int32
 	overview            overviewState
 	layout              prefs.CenterLayout
@@ -125,12 +129,13 @@ type App struct {
 	focusTaskID60         string
 	overviewTodoDraft     string
 	todoDraft60           string
-	shelfTab60            int    // 暂存架与剪贴板工作台分段: 0=文件暂存架, 1=剪贴板历史, 2=通知收件箱
-	shelfConfigOpen60     bool   // 是否展开底部/顶部参数配置抽屉
-	shelfPathDraft60      string // 快速添加本地文件路径输入框
-	clipSearch60          string // 剪贴板关键词搜索
-	clipKindFilter60      int    // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
-	inboxFilter60         int    // 通知收件箱筛选: 0=全部, 1=未读, 2=验证码
+	shelfTab60            int             // 暂存架与剪贴板工作台分段: 0=文件暂存架, 1=剪贴板历史, 2=通知收件箱
+	shelfConfigOpen60     bool            // 是否展开底部/顶部参数配置抽屉
+	shelfPathDraft60      string          // 快速添加本地文件路径输入框
+	clipSearch60          string          // 剪贴板关键词搜索
+	clipKindFilter60      int             // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
+	clipExpanded60        map[string]bool // 剪贴板长文本展开态（按条目 ID 记录）
+	inboxFilter60         int             // 通知收件箱筛选: 0=全部, 1=未读, 2=验证码
 	quotaSearch60         string
 	quotaTab60            int
 	quotaSubPage60        int   // 0=时间轴主视图, 1=数据源与 Hook 接入二级页
@@ -200,6 +205,7 @@ type App struct {
 	showQuickReminder   bool
 	showRuleDialog      bool
 	showSponsorDialog   bool
+	showOfflineRecovery bool
 	ruleEditID          string
 	fontPicker          *fontPickerState
 	EnableCityPrompt    bool
