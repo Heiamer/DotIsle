@@ -1184,6 +1184,8 @@ struct Host {
     bool regionTopDrag = false;
     bool regionShelfDragHover = false;
     bool fullscreenDirty = true;
+    fullscreen::FullscreenGuard fullscreenGuard;
+    fullscreen::FullscreenGuard taskbarFullscreenGuard;
     bool lockKeysDirty = true;
     bool rawInputRegistered = false;
     bool dragCaptureHookEnabled = false;
@@ -2876,8 +2878,8 @@ struct Host {
         bool animate = true;
         bool mediaPaused = false;
         bool prevFsSuppressed = false;
-        fullscreen::FullscreenGuard fullscreenGuard;
-        fullscreen::FullscreenGuard taskbarFullscreenGuard;
+        fullscreenGuard.reset();
+        taskbarFullscreenGuard.reset();
         bool lastHideFullscreen = true;
         Clock::time_point renderRetry{};
         std::optional<Clock::time_point> retireRendererAt;
