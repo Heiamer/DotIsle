@@ -132,3 +132,38 @@ func TestShouldReleaseIdleConnBeforeSleep(t *testing.T) {
 		t.Fatal("non-positive idleTTL must not trigger release")
 	}
 }
+
+func TestShouldReleasePipeBeforeSleepMatrix(t *testing.T) {
+	visible := PumpContext{WindowVisible: true, HasSubscribers: false}
+	subscribed := PumpContext{WindowVisible: false, HasSubscribers: true}
+	both := PumpContext{WindowVisible: true, HasSubscribers: true}
+	hidden := PumpContext{WindowVisible: false, HasSubscribers: false}
+
+	cases := []struct {
+		name  string
+		delay time.Duration
+		ctx   PumpContext
+		want  bool
+	}{
+		{name: "foreground playing 90ms", delay: 90 * time.Millisecond, ctx: visible, want: false},
+		{name: "foreground timer 150ms", delay: 150 * time.Millisecond, ctx: visible, want: false},
+		{name: "subscriber playing 90ms", delay: 90 * time.Millisecond, ctx: subscribed, want: false},
+		{name: "subscriber timer 150ms", delay: 150 * time.Millisecond, ctx: subscribed, want: false},
+		{name: "visible+subscriber 90ms", delay: 90 * time.Millisecond, ctx: both, want: false},
+		{name: "foreground below threshold 399ms", delay: 399 * time.Millisecond, ctx: visible, want: false},
+		{name: "foreground at threshold 400ms", delay: 400 * time.Millisecond, ctx: visible, want: true},
+		{name: "foreground fullscreen 500ms", delay: 500 * time.Millisecond, ctx: visible, want: true},
+		{name: "foreground idle 600ms", delay: 600 * time.Millisecond, ctx: visible, want: true},
+		{name: "subscriber fullscreen 500ms", delay: 500 * time.Millisecond, ctx: subscribed, want: true},
+		{name: "hidden fullscreen 2s", delay: 2 * time.Second, ctx: hidden, want: true},
+		{name: "hidden no widgets 5s", delay: 5 * time.Second, ctx: hidden, want: true},
+		{name: "hidden with widgets playing 500ms", delay: 500 * time.Millisecond, ctx: hidden, want: true},
+		{name: "hidden short delay 90ms", delay: 90 * time.Millisecond, ctx: hidden, want: true},
+	}
+
+	for _, tc := range cases {
+		if got := ShouldReleasePipeBeforeSleep(tc.delay, tc.ctx); got != tc.want {
+			t.Errorf("%s: ShouldReleasePipeBeforeSleep(%v, %+v) = %v, want %v", tc.name, tc.delay, tc.ctx, got, tc.want)
+		}
+	}
+}

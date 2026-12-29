@@ -88,3 +88,15 @@ func PollIntervalForContext(state map[string]any, ctx PumpContext) time.Duration
 func ShouldReleaseIdleConnBeforeSleep(delay, idleTTL time.Duration) bool {
 	return idleTTL > 0 && delay >= idleTTL
 }
+
+// ShouldReleasePipeBeforeSleep reports whether the state pump should
+// proactively send a graceful close and release its persistent Named Pipe
+// connection before sleeping for delay. Any background sleep (hidden window
+// with no active subscribers) or any non-high-frequency poll delay >= 400ms
+// yields the pipe immediately so external callers are never starved.
+func ShouldReleasePipeBeforeSleep(delay time.Duration, ctx PumpContext) bool {
+	if !ctx.WindowVisible && !ctx.HasSubscribers {
+		return true
+	}
+	return delay >= 400*time.Millisecond
+}

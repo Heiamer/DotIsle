@@ -136,6 +136,8 @@ var defaultClient = NewPersistentClient(PersistentClientConfig{
 	ReadTimeout: func() time.Duration { return pipeReadTimeout },
 	RetryDelay:  120 * time.Millisecond,
 	MaxBackoff:  500 * time.Millisecond,
+	IdleRelease: 350 * time.Millisecond,
+	MaxConnAge:  1500 * time.Millisecond,
 })
 
 // requestResp performs one pipe round trip via the shared persistent client.
@@ -753,10 +755,10 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 			}
 			previous, previousRaw, lastError = state, stateResp.RawJSON, ""
 		}
-		// Proactively release the persistent Named Pipe slot before a sleep
-		// that already meets or exceeds DefaultIdleTTL (e.g. 5s hidden idle),
-		// since the connection would expire before the next poll anyway.
-		if ShouldReleaseIdleConnBeforeSleep(delay, DefaultIdleTTL) {
+		// Proactively release the persistent Named Pipe connection before any
+		// background or non-high-frequency sleep (>= 400ms) so external clients
+		// are never starved.
+		if ShouldReleasePipeBeforeSleep(delay, ctx) {
 			defaultClient.Close()
 		}
 		// Lyric frames, commands, mode transitions, and owner process exit wake

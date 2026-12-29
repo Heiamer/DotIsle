@@ -57,6 +57,14 @@ type PersistentClientConfig struct {
 	// Defaults to DefaultIdleTTL (3500ms) and is always strictly clamped below
 	// ServerKeepAliveIdle (5000ms).
 	IdleTTL time.Duration
+	// IdleRelease optionally schedules a proactive graceful close after the
+	// cached connection has been idle for this duration. When <= 0, proactive
+	// idle release is disabled (preserving lazy IdleTTL rotation behavior).
+	IdleRelease time.Duration
+	// MaxConnAge optionally bounds how long a single cached connection may be
+	// held across repeated requests before the client proactively performs a
+	// graceful close to yield the pipe. When <= 0, age-based yielding is disabled.
+	MaxConnAge time.Duration
 	// Now provides the clock for idle TTL checks (defaults to time.Now).
 	Now func() time.Time
 	// ReaderBufferSize sets the bufio.Reader buffer size (default 64 KiB).
@@ -81,7 +89,10 @@ type PersistentClient struct {
 	conn            PipeConn
 	reader          *bufio.Reader
 	connKey         string
+	connOpenedAt    time.Time
 	lastActiveAt    time.Time
+	idleTimer       *time.Timer
+	activitySeq     uint64
 	consecutiveFail int
 
 	// inflightMu coordinates singleflight coalescing for concurrent "state" calls.
@@ -99,6 +110,8 @@ type ClientStats struct {
 	ReuseCount        int64
 	ReconnectCount    int64
 	IdleRotations     int64
+	IdleReleases      int64
+	MaxAgeRotations   int64
 	GracefulCloses    int64
 	CoalescedRequests int64
 }
@@ -137,12 +150,42 @@ func (c *PersistentClient) Close() {
 	c.gracefulCloseConnLocked()
 }
 
+func (c *PersistentClient) stopIdleTimerLocked() {
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+		c.idleTimer = nil
+	}
+}
+
+func (c *PersistentClient) scheduleIdleReleaseLocked() {
+	c.stopIdleTimerLocked()
+	if c.conn == nil || c.cfg.IdleRelease <= 0 {
+		return
+	}
+	seq := c.activitySeq
+	c.idleTimer = time.AfterFunc(c.cfg.IdleRelease, func() {
+		c.connMu.Lock()
+		defer c.connMu.Unlock()
+		if c.conn == nil || c.activitySeq != seq {
+			return
+		}
+		c.idleTimer = nil
+		c.gracefulCloseConnLocked()
+		c.statsMu.Lock()
+		c.stats.IdleReleases++
+		c.statsMu.Unlock()
+	})
+}
+
 func (c *PersistentClient) closeConnLocked() {
+	c.activitySeq++
+	c.stopIdleTimerLocked()
 	if c.conn != nil {
 		_ = c.conn.Close()
 		c.conn = nil
 		c.reader = nil
 		c.connKey = ""
+		c.connOpenedAt = time.Time{}
 		c.lastActiveAt = time.Time{}
 		c.requestsOnConn = 0
 	}
@@ -152,6 +195,7 @@ func (c *PersistentClient) closeConnLocked() {
 // single-instance Named Pipe server exits its keep-alive loop immediately
 // instead of waiting for kKeepAliveIdleMs, then closes the handle.
 func (c *PersistentClient) gracefulCloseConnLocked() {
+	c.stopIdleTimerLocked()
 	if c.conn == nil {
 		return
 	}
@@ -303,6 +347,9 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
+	c.activitySeq++
+	c.stopIdleTimerLocked()
+
 	targetKey := c.currentPipeKey()
 	if c.conn != nil && c.connKey != targetKey {
 		c.gracefulCloseConnLocked()
@@ -327,6 +374,7 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 		c.conn = conn
 		c.reader = bufio.NewReaderSize(conn, c.cfg.ReaderBufferSize)
 		c.connKey = targetKey
+		c.connOpenedAt = c.cfg.Now()
 		c.consecutiveFail = 0
 		c.statsMu.Lock()
 		c.stats.DialCount++
@@ -387,13 +435,22 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 		return Response{}, delivered, reused, err
 	}
 	c.consecutiveFail = 0
-	c.lastActiveAt = c.cfg.Now()
-	// The native settings server accepts one client at a time. Yield after a
-	// bounded burst so polling cannot indefinitely starve other clients.
+	now := c.cfg.Now()
+	c.lastActiveAt = now
+	// The native settings server accepts bounded connections. Yield after a
+	// bounded burst or max connection age, and arm the proactive idle release
+	// timer so polling/idle clients never starve other callers.
 	const maxRequestsPerConnection = 12
 	c.requestsOnConn++
 	if c.requestsOnConn >= maxRequestsPerConnection {
 		c.gracefulCloseConnLocked()
+	} else if c.cfg.MaxConnAge > 0 && !c.connOpenedAt.IsZero() && now.Sub(c.connOpenedAt) >= c.cfg.MaxConnAge {
+		c.gracefulCloseConnLocked()
+		c.statsMu.Lock()
+		c.stats.MaxAgeRotations++
+		c.statsMu.Unlock()
+	} else {
+		c.scheduleIdleReleaseLocked()
 	}
 	return Response{Map: out, RawJSON: rawCopy}, delivered, false, nil
 }
