@@ -448,4 +448,37 @@ inline std::vector<std::string> resolveDraggablePaths(
     return out;
 }
 
+inline constexpr bool isUtf16HighSurrogate(uint32_t codeUnit) noexcept {
+    return codeUnit >= 0xD800u && codeUnit <= 0xDBFFu;
+}
+
+/// 按 UTF-16 码元上限安全截断文本：若截断后末尾残留高代理项（0xD800..0xDBFF）则回退一个码元，避免撕裂 Emoji 或扩展汉字。
+inline std::u16string truncateUtf16Safe(std::u16string_view input, size_t maxUnits, bool* truncatedOut = nullptr) {
+    if (truncatedOut) *truncatedOut = false;
+    if (input.size() <= maxUnits) {
+        return std::u16string(input);
+    }
+    if (truncatedOut) *truncatedOut = true;
+    if (maxUnits == 0) return {};
+    std::u16string out(input.substr(0, maxUnits));
+    if (!out.empty() && isUtf16HighSurrogate(static_cast<uint32_t>(out.back()))) {
+        out.pop_back();
+    }
+    return out;
+}
+
+inline std::wstring truncateUtf16Safe(std::wstring_view input, size_t maxUnits, bool* truncatedOut = nullptr) {
+    if (truncatedOut) *truncatedOut = false;
+    if (input.size() <= maxUnits) {
+        return std::wstring(input);
+    }
+    if (truncatedOut) *truncatedOut = true;
+    if (maxUnits == 0) return {};
+    std::wstring out(input.substr(0, maxUnits));
+    if (!out.empty() && isUtf16HighSurrogate(static_cast<uint32_t>(out.back()))) {
+        out.pop_back();
+    }
+    return out;
+}
+
 } // namespace island::clipboard_core

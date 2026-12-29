@@ -12,6 +12,81 @@ namespace island::pipe_framing {
 inline constexpr std::size_t kMaxPipeRequestBytes = 65536;
 inline constexpr std::size_t kMaxPipeDrainBytes = 262144;
 inline constexpr std::size_t kPipeWriteChunkBytes = 32768;
+inline constexpr uint32_t kMaxPipeInstances = 4;
+inline constexpr uint32_t kKeepAliveIdleMs = 5000;
+inline constexpr uint32_t kFirstRequestTimeoutMs = 4000;
+inline constexpr uint32_t kFrameBodyTimeoutMs = 2000;
+
+inline bool isPipeDeadlineExpired(uint64_t nowMs, uint64_t deadlineMs) noexcept {
+  return deadlineMs != 0 && nowMs >= deadlineMs;
+}
+
+// Computes the next wait timeout for a single-threaded multi-slot Named Pipe
+// event loop: the minimum of modelDelayMs and the remaining time until the
+// earliest active slot deadline (0 if any slot deadline has already expired).
+inline uint32_t computePipeWaitTimeoutMs(uint32_t modelDelayMs,
+                                         uint64_t nowMs,
+                                         const uint64_t* activeDeadlinesMs,
+                                         std::size_t count) noexcept {
+  uint32_t waitMs = modelDelayMs;
+  if (!activeDeadlinesMs) {
+    return waitMs;
+  }
+  for (std::size_t i = 0; i < count; ++i) {
+    const uint64_t deadline = activeDeadlinesMs[i];
+    if (deadline == 0) {
+      continue;
+    }
+    if (nowMs >= deadline) {
+      return 0;
+    }
+    const uint64_t remaining = deadline - nowMs;
+    if (remaining < static_cast<uint64_t>(waitMs)) {
+      waitMs = static_cast<uint32_t>(remaining);
+    }
+  }
+  return waitMs;
+}
+
+struct FrameReadPolicy {
+  uint32_t timeoutMs = kFrameBodyTimeoutMs;
+  bool expired = false;
+};
+
+// Computes the next ReadFile timeout for a Named Pipe frame loop:
+// - Waiting for the first byte of a reused keep-alive connection uses
+//   kKeepAliveIdleMs (5000ms) so 600ms/2s polling never hits premature idle
+//   disconnects.
+// - First request on a new connection uses kFirstRequestTimeoutMs (4000ms).
+// - Once any partial bytes of a frame have arrived, remaining reads are
+//   bounded by frameDeadlineMs (kFrameBodyTimeoutMs = 2000ms) to prevent
+//   half-frame stalls.
+inline FrameReadPolicy computeFrameReadPolicy(bool isFirstRequest,
+                                              bool hasPartialBytes,
+                                              uint64_t nowMs,
+                                              uint64_t frameDeadlineMs,
+                                              uint32_t keepAliveIdleMs = kKeepAliveIdleMs) noexcept {
+  if (!isFirstRequest && !hasPartialBytes) {
+    return FrameReadPolicy{keepAliveIdleMs, false};
+  }
+  if (nowMs >= frameDeadlineMs) {
+    return FrameReadPolicy{0, true};
+  }
+  const uint64_t remaining = frameDeadlineMs - nowMs;
+  const uint32_t cap = isFirstRequest ? kFirstRequestTimeoutMs : kFrameBodyTimeoutMs;
+  const uint32_t timeout = static_cast<uint32_t>(std::min<uint64_t>(remaining, cap));
+  return FrameReadPolicy{timeout == 0 ? 1u : timeout, false};
+}
+
+// Returns true when the command name requests a graceful keep-alive connection
+// close without shutting down the host process.
+inline bool isGracefulCloseCommand(std::string_view command) noexcept {
+  return command == "close";
+}
+
+inline bool isGracefulCloseCommand(std::wstring_view command) noexcept {
+  return command == L"close";
+}
 
 enum class FrameStatus {
   Incomplete,

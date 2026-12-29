@@ -73,3 +73,79 @@ func TestClampWindowPosition(t *testing.T) {
 		}
 	})
 }
+
+func TestPhysicalWorkAreasToDIPSpaceMixedDPIAndNegativeMonitors(t *testing.T) {
+	t.Run("100 percent primary plus 200 percent right secondary has zero overlap and zero truncation", func(t *testing.T) {
+		physical := []PhysicalWorkArea{
+			{Left: 0, Top: 0, Right: 1920, Bottom: 1080, DPI: 96, Primary: true},
+			{Left: 1920, Top: 0, Right: 5760, Bottom: 2160, DPI: 192, Primary: false},
+		}
+		dips := PhysicalWorkAreasToDIPSpace(physical)
+		if len(dips) != 2 {
+			t.Fatalf("expected 2 DIP work areas, got %d", len(dips))
+		}
+		wantPrimary := WorkArea{Left: 0, Top: 0, Right: 1920, Bottom: 1080, Primary: true}
+		wantRight := WorkArea{Left: 1920, Top: 0, Right: 3840, Bottom: 1080, Primary: false}
+		if dips[0] != wantPrimary || dips[1] != wantRight {
+			t.Fatalf("got %+v, want [%+v %+v]", dips, wantPrimary, wantRight)
+		}
+		// 位于右侧 4K 200% 副屏右半区的窗口必须以 0 DIP 误差原位恢复，不被截断或弹回主屏。
+		desired := WindowRect{X: 2800, Y: 140, Width: 960, Height: 640}
+		got, changed := ClampCenterPositionInDIPSpace(desired, physical)
+		if changed || got != desired {
+			t.Fatalf("expected 0 DIP error on right 200%% monitor, got %+v (changed=%v)", got, changed)
+		}
+	})
+
+	t.Run("100 percent primary plus 200 percent left negative secondary matches MyGo dipSpace", func(t *testing.T) {
+		physical := []PhysicalWorkArea{
+			{Left: 0, Top: 0, Right: 1920, Bottom: 1080, DPI: 96, Primary: true},
+			{Left: -3840, Top: 0, Right: 0, Bottom: 2160, DPI: 192, Primary: false},
+		}
+		dips := PhysicalWorkAreasToDIPSpace(physical)
+		wantLeft := WorkArea{Left: -3840, Top: 0, Right: -1920, Bottom: 1080, Primary: false}
+		if len(dips) != 2 || dips[1] != wantLeft {
+			t.Fatalf("left negative 200%% monitor dipSpace=%+v, want %+v", dips, wantLeft)
+		}
+		desired := WindowRect{X: -3200, Y: 120, Width: 960, Height: 640}
+		got, changed := ClampCenterPositionInDIPSpace(desired, physical)
+		if changed || got != desired {
+			t.Fatalf("expected 0 DIP error on left negative 200%% monitor, got %+v (changed=%v)", got, changed)
+		}
+	})
+
+	t.Run("125 percent primary plus 150 percent right secondary aligns without overlap", func(t *testing.T) {
+		physical := []PhysicalWorkArea{
+			{Left: 0, Top: 0, Right: 1920, Bottom: 1080, DPI: 120, Primary: true},
+			{Left: 1920, Top: 0, Right: 4480, Bottom: 1440, DPI: 144, Primary: false},
+		}
+		dips := PhysicalWorkAreasToDIPSpace(physical)
+		wantPrimary := WorkArea{Left: 0, Top: 0, Right: 1536, Bottom: 864, Primary: true}
+		wantRight := WorkArea{Left: 1536, Top: 0, Right: 3243, Bottom: 960, Primary: false}
+		if len(dips) != 2 || dips[0] != wantPrimary || dips[1] != wantRight {
+			t.Fatalf("125%%+150%% dipSpace=%+v, want [%+v %+v]", dips, wantPrimary, wantRight)
+		}
+		desired := WindowRect{X: 2000, Y: 100, Width: 960, Height: 640}
+		got, changed := ClampCenterPositionInDIPSpace(desired, physical)
+		if changed || got != desired {
+			t.Fatalf("expected 0 DIP error on 150%% secondary, got %+v (changed=%v)", got, changed)
+		}
+	})
+
+	t.Run("100 percent primary plus 200 percent top negative secondary preserves placement", func(t *testing.T) {
+		physical := []PhysicalWorkArea{
+			{Left: 0, Top: 0, Right: 1920, Bottom: 1080, DPI: 96, Primary: true},
+			{Left: 0, Top: -2160, Right: 3840, Bottom: 0, DPI: 192, Primary: false},
+		}
+		dips := PhysicalWorkAreasToDIPSpace(physical)
+		wantTop := WorkArea{Left: 0, Top: -2160, Right: 1920, Bottom: -1080, Primary: false}
+		if len(dips) != 2 || dips[1] != wantTop {
+			t.Fatalf("top negative 200%% dipSpace=%+v, want %+v", dips, wantTop)
+		}
+		desired := WindowRect{X: 400, Y: -1900, Width: 960, Height: 640}
+		got, changed := ClampCenterPositionInDIPSpace(desired, physical)
+		if changed || got != desired {
+			t.Fatalf("expected 0 DIP error on top negative 200%% monitor, got %+v (changed=%v)", got, changed)
+		}
+	})
+}

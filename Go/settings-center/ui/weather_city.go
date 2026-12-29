@@ -16,9 +16,23 @@ type cityPromptState struct {
 	saving, locating            bool
 }
 
+// SetCenterVisible 切换控制中心窗口可见性；恢复可见时若隐藏期积累了脏标记，则统一触发一次重建与重绘。
+func (a *App) SetCenterVisible(visible bool) {
+	if a == nil {
+		return
+	}
+	a.centerVisible = visible
+	a.mailPollGate.SetVisible(visible)
+	if visible && a.dirtyWhileHidden {
+		a.dirtyWhileHidden = false
+		a.Refresh()
+	}
+}
+
 // Background widget startup must not ask for input until the center is shown.
 func (a *App) BeginCenterVisit() {
 	a.centerVisible = true
+	a.dirtyWhileHidden = false
 	a.mailPollGate.SetVisible(true)
 	if a.tutorialRequired {
 		a.forceGestureTutorial()

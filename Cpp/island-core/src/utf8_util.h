@@ -195,6 +195,15 @@ inline std::optional<std::basic_string<CharT>> utf8ToUtf16UnitsStrict(std::strin
 
 } // namespace detail
 
+inline bool isValidUtf8(std::string_view s) noexcept {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        uint32_t cp = 0;
+        if (!detail::decodeNextUtf8(s, i, cp)) return false;
+    }
+    return true;
+}
+
 inline std::u16string utf8ToUtf16(std::string_view s) {
     return detail::utf8ToUtf16Units<char16_t>(s);
 }

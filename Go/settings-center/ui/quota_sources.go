@@ -29,6 +29,56 @@ type quotaSourcePanel struct {
 	requiresDpapi, supportsLocalToggle, samplerImplemented             bool
 }
 
+// Cancel 幂等取消进行中的 AI 额度浏览器/Cookie 登录上下文并清空句柄。
+func (v *quotaSourcePanel) Cancel() {
+	if v == nil {
+		return
+	}
+	if v.cancel != nil {
+		cancel := v.cancel
+		v.cancel = nil
+		cancel()
+	}
+	v.busy = false
+}
+
+func (a *App) setQuotaLoginCancel(cancel context.CancelFunc) {
+	if a == nil {
+		return
+	}
+	a.quotaLoginMu.Lock()
+	prev := a.quotaLoginCancel
+	a.quotaLoginCancel = cancel
+	a.quotaLoginMu.Unlock()
+	if prev != nil {
+		prev()
+	}
+}
+
+func (a *App) clearQuotaLoginCancel() {
+	if a == nil {
+		return
+	}
+	a.quotaLoginMu.Lock()
+	a.quotaLoginCancel = nil
+	a.quotaLoginMu.Unlock()
+}
+
+// CancelQuotaLogin 可在任意协程（包括宿主退出、ownerWatcher 与 WM_ENDSESSION 链路）
+// 安全取消进行中的 AI 额度浏览器登录上下文，确保子浏览器进程终止并清理临时 Profile 目录。
+func (a *App) CancelQuotaLogin() {
+	if a == nil {
+		return
+	}
+	a.quotaLoginMu.Lock()
+	cancel := a.quotaLoginCancel
+	a.quotaLoginCancel = nil
+	a.quotaLoginMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (v *quotaSourcePanel) resolvedCap(state map[string]any) quotaProviderCap {
 	if v.authKind != "" || v.requiresDpapi || v.supportsLocalToggle || v.samplerImplemented {
 		return quotaProviderCap{
@@ -222,6 +272,7 @@ func (a *App) addQuotaSource() {
 	if browser {
 		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
 		v.cancel = cancel
+		a.setQuotaLoginCancel(cancel)
 		v.status = "正在准备官网授权…"
 	}
 	a.startAsync(func() {
@@ -229,7 +280,10 @@ func (a *App) addQuotaSource() {
 		ok := false
 		wroteDpapi := false
 		if browser {
-			defer cancel()
+			defer func() {
+				a.clearQuotaLoginCancel()
+				cancel()
+			}()
 			var err error
 			secret, err = quotaBrowserLogin(ctx, kind, func(address string) error {
 				if ctx.Err() != nil {

@@ -321,6 +321,12 @@ var (
 	stageBackdropCache [2]*stageBackdropPair60 // 0=冷调桌面壁纸, 1=暖调桌面壁纸
 )
 
+func clearStageBackdropCache60() {
+	stageBackdropMu.Lock()
+	stageBackdropCache = [2]*stageBackdropPair60{}
+	stageBackdropMu.Unlock()
+}
+
 func loadDemoWallpaper60(bw, bh int) *image.NRGBA {
 	root := assetsRoot()
 	if root == "" {

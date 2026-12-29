@@ -38,6 +38,11 @@ HYGIENE_EXCLUDED_EXACT = frozenset(
         "licenses/HarmonyOS-Sans-LICENSE.txt",
     }
 )
+HYGIENE_EXCLUDED_PREFIXES = ("licenses/",)
+HYGIENE_EXCLUDED_SVG_PREFIXES = (
+    "Assets/",
+    "Go/settings-center/ui/assets/icons/",
+)
 CRLF_EXTENSIONS = frozenset({".bat", ".cmd", ".ps1", ".psm1", ".psd1"})
 TEXT_EXTENSIONS = frozenset(
     {
@@ -104,6 +109,18 @@ def _norm_rel(path: str) -> str:
     return path.replace("\\", "/").removeprefix("./")
 
 
+def _is_hygiene_excluded(rel_path: str) -> bool:
+    if rel_path in HYGIENE_EXCLUDED_EXACT:
+        return True
+    if any(rel_path.startswith(prefix) for prefix in HYGIENE_EXCLUDED_PREFIXES):
+        return True
+    if rel_path.lower().endswith(".svg") and any(
+        rel_path.startswith(prefix) for prefix in HYGIENE_EXCLUDED_SVG_PREFIXES
+    ):
+        return True
+    return False
+
+
 def _is_text_candidate(rel_path: str) -> bool:
     p = Path(rel_path)
     if p.name in TEXT_EXACT_NAMES:
@@ -120,11 +137,23 @@ def discover_target_files(
 ) -> list[str]:
     """发现本次待检查的仓库相对路径列表。"""
     if explicit_files:
+        root_resolved = repo_root.resolve()
         found: list[str] = []
+        invalid: list[str] = []
         for raw in explicit_files:
             rel = _norm_rel(raw)
-            if (repo_root / rel).is_file():
-                found.append(rel)
+            candidate = (root_resolved / rel).resolve()
+            try:
+                rel_resolved = candidate.relative_to(root_resolved).as_posix()
+            except ValueError:
+                invalid.append(f"{raw}（越界路径，不在仓库根目录内）")
+                continue
+            if not candidate.is_file():
+                invalid.append(f"{raw}（路径不存在或不是普通文件）")
+                continue
+            found.append(rel_resolved)
+        if invalid:
+            raise ValueError("以下 --files 路径无效或不存在: " + "; ".join(invalid))
         return sorted(set(found))
 
     commands = [["git", "ls-files", "-z"]] if scope == "all" else [
@@ -155,7 +184,7 @@ def check_file_hygiene(repo_root: Path, rel_paths: list[str]) -> CheckItem:
 
     missing_yaml_files: list[str] = []
     for rel in rel_paths:
-        if rel in HYGIENE_EXCLUDED_EXACT:
+        if _is_hygiene_excluded(rel):
             continue
         full = repo_root / rel
         if not full.is_file() or not _is_text_candidate(rel):
@@ -225,9 +254,22 @@ def check_file_hygiene(repo_root: Path, rel_paths: list[str]) -> CheckItem:
     return CheckItem("文件卫生与配置语法（EOF/尾空格/行尾/JSON/TOML/YAML）", not errors, errors)
 
 
-def check_python_lint(repo_root: Path, rel_paths: list[str], *, check_format: bool = False) -> CheckItem:
+def check_python_lint(
+    repo_root: Path,
+    rel_paths: list[str],
+    *,
+    scope: str = "changed",
+    check_format: bool = False,
+) -> CheckItem:
     errors: list[str] = []
-    py_files = [rel for rel in rel_paths if Path(rel).suffix.lower() == ".py" and not rel.startswith("Cpp/island-core/third_party/")]
+    py_files = [
+        rel
+        for rel in rel_paths
+        if Path(rel).suffix.lower() == ".py" and not rel.startswith("Cpp/island-core/third_party/")
+    ]
+    if not py_files and scope != "all":
+        return CheckItem("Python 语法编译与 Ruff 静态检查", True, ["无变更的 Python 源码文件"])
+
     for rel in py_files:
         try:
             py_compile.compile(str(repo_root / rel), doraise=True)
@@ -339,7 +381,25 @@ def check_contracts_and_workflows(repo_root: Path, *, check_workflow_versions: b
             CheckItem(
                 "工作流安全、模板同步与 CTest 覆盖",
                 False,
-                [f"缺少工作流安全校验依赖（{exc}），请先安装: pip install pyyaml==6.0.2"],
+                [f"缺少工作流安全校验依赖 PyYAML（{exc}），请先安装: pip install pyyaml==6.0.2"],
+            )
+        )
+
+    try:
+        import generate_package_manifests as gpm
+
+        pkg_errors = gpm.validate_manifests(
+            repo_root / "packaging",
+            repo_root=repo_root,
+            allow_placeholder=False,
+        )
+        items.append(CheckItem("包管理器清单校验（WinGet/Scoop）", not pkg_errors, pkg_errors))
+    except ImportError as exc:
+        items.append(
+            CheckItem(
+                "包管理器清单校验（WinGet/Scoop）",
+                False,
+                [f"缺少包管理器清单校验依赖 PyYAML（{exc}），请先安装: pip install pyyaml==6.0.2"],
             )
         )
 
@@ -359,7 +419,7 @@ def run_local_checks(
     rel_paths = discover_target_files(repo_root, scope=scope, base_ref=base_ref, explicit_files=explicit_files)
     checks: list[CheckItem] = [
         check_file_hygiene(repo_root, rel_paths),
-        check_python_lint(repo_root, rel_paths, check_format=check_format),
+        check_python_lint(repo_root, rel_paths, scope=scope, check_format=check_format),
         check_go_format(repo_root, rel_paths, scope=scope),
     ]
     if cpp_format:
@@ -403,7 +463,11 @@ def main(argv: list[str] | None = None) -> int:
             check_workflow_versions=args.check_workflow_versions,
         )
     except subprocess.CalledProcessError as exc:
-        parser.exit(1, f"无法确定待检查文件（Git 退出码 {exc.returncode}）: {exc.cmd}\n")
+        print(f"无法确定待检查文件（Git 退出码 {exc.returncode}）: {exc.cmd}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"参数路径校验失败: {exc}", file=sys.stderr)
+        return 1
 
     print("=== DotIsle 本地一键检查报告 ===")
     print(f"扫描范围: {report['scope']} ({report['checked_files_count']} 个文件)")

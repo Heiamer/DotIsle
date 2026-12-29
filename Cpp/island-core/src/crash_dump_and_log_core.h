@@ -42,7 +42,7 @@ inline std::string formatUtcIso8601(std::int64_t epochSec) {
 #else
     gmtime_r(&tt, &utc);
 #endif
-    char buf[32]{};
+    char buf[96]{};
     std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
                   utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
                   utc.tm_hour, utc.tm_min, utc.tm_sec);
@@ -61,7 +61,7 @@ inline std::string formatUtcCompact(std::int64_t epochSec) {
 #else
     gmtime_r(&tt, &utc);
 #endif
-    char buf[32]{};
+    char buf[96]{};
     std::snprintf(buf, sizeof(buf), "%04d%02d%02d-%02d%02d%02d",
                   utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
                   utc.tm_hour, utc.tm_min, utc.tm_sec);
@@ -238,6 +238,118 @@ inline std::string formatCrashSummaryLine(std::uint32_t pid,
                   pid, exceptionCode, static_cast<unsigned long long>(exceptionAddress),
                   dumpWritten ? "true" : "false", dumpError);
     return std::string(buf) + island::diagnostics::redactSensitiveText(dumpPath, 384);
+}
+
+struct UtcTimestampParts {
+    std::uint16_t year = 1970;
+    std::uint16_t month = 1;
+    std::uint16_t day = 1;
+    std::uint16_t hour = 0;
+    std::uint16_t minute = 0;
+    std::uint16_t second = 0;
+};
+
+/// 零堆分配、无锁构造 Minidump 文件名（供未处理异常过滤器安全调用）。
+inline std::size_t formatCrashDumpFileNameNoAlloc(char* out,
+                                                  std::size_t cap,
+                                                  const UtcTimestampParts& utc,
+                                                  std::uint32_t pid,
+                                                  std::uint32_t exceptionCode) noexcept {
+    if (!out || cap == 0) return 0;
+    const int n = std::snprintf(
+        out, cap,
+        "dotisle-crash-%04u%02u%02u-%02u%02u%02u-pid%u-0x%08X.dmp",
+        static_cast<unsigned>(utc.year),
+        static_cast<unsigned>(utc.month),
+        static_cast<unsigned>(utc.day),
+        static_cast<unsigned>(utc.hour),
+        static_cast<unsigned>(utc.minute),
+        static_cast<unsigned>(utc.second),
+        static_cast<unsigned>(pid),
+        static_cast<unsigned>(exceptionCode));
+    if (n <= 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    const std::size_t written = static_cast<std::size_t>(n);
+    return written < cap ? written : (cap - 1);
+}
+
+/// 零堆分配、无锁拼接宽字符转储目录与 ASCII 文件名（供未处理异常过滤器安全调用）。
+inline std::size_t formatWideCrashDumpPathNoAlloc(wchar_t* out,
+                                                  std::size_t cap,
+                                                  const wchar_t* crashDir,
+                                                  const char* asciiFileName) noexcept {
+    if (!out || cap == 0) return 0;
+    out[0] = L'\0';
+    if (!crashDir || crashDir[0] == L'\0' || !asciiFileName || asciiFileName[0] == '\0') {
+        return 0;
+    }
+    std::size_t pos = 0;
+    for (std::size_t i = 0; crashDir[i] != L'\0'; ++i) {
+        if (pos + 1 >= cap) {
+            out[0] = L'\0';
+            return 0;
+        }
+        out[pos++] = crashDir[i];
+    }
+    if (pos > 0 && out[pos - 1] != L'\\' && out[pos - 1] != L'/') {
+        if (pos + 1 >= cap) {
+            out[0] = L'\0';
+            return 0;
+        }
+        out[pos++] = L'\\';
+    }
+    for (std::size_t i = 0; asciiFileName[i] != '\0'; ++i) {
+        if (pos + 1 >= cap) {
+            out[0] = L'\0';
+            return 0;
+        }
+        const unsigned char ch = static_cast<unsigned char>(asciiFileName[i]);
+        if (ch < 0x20u || ch >= 0x7Fu || ch == '/' || ch == '\\') {
+            out[0] = L'\0';
+            return 0;
+        }
+        out[pos++] = static_cast<wchar_t>(ch);
+    }
+    out[pos] = L'\0';
+    return pos;
+}
+
+/// 零堆分配、无锁构造崩溃摘要日志行（含时间戳、级别与换行符，直接通过原生文件句柄追加写入）。
+inline std::size_t formatCrashSummaryLineNoAlloc(char* out,
+                                                 std::size_t cap,
+                                                 const UtcTimestampParts& utc,
+                                                 std::uint32_t pid,
+                                                 std::uint32_t exceptionCode,
+                                                 std::uintptr_t exceptionAddress,
+                                                 const char* dumpFileName,
+                                                 bool dumpWritten,
+                                                 std::uint32_t dumpError) noexcept {
+    if (!out || cap == 0) return 0;
+    const char* safeName = (dumpFileName && dumpFileName[0] != '\0') ? dumpFileName : "unavailable";
+    const int n = std::snprintf(
+        out, cap,
+        "[%04u-%02u-%02uT%02u:%02u:%02uZ] [FATAL] [crash] "
+        "UNHANDLED_EXCEPTION pid=%u code=0x%08X addr=0x%llX dumpWritten=%s dumpErr=%u dump=%s\n",
+        static_cast<unsigned>(utc.year),
+        static_cast<unsigned>(utc.month),
+        static_cast<unsigned>(utc.day),
+        static_cast<unsigned>(utc.hour),
+        static_cast<unsigned>(utc.minute),
+        static_cast<unsigned>(utc.second),
+        static_cast<unsigned>(pid),
+        static_cast<unsigned>(exceptionCode),
+        static_cast<unsigned long long>(exceptionAddress),
+        dumpWritten ? "true" : "false",
+        static_cast<unsigned>(dumpError),
+        safeName);
+    if (n <= 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    const std::size_t written = static_cast<std::size_t>(n);
+    return written < cap ? written : (cap - 1);
 }
 
 } // namespace island::crash_diag

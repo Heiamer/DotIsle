@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -15,6 +16,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import local_check
+import pr_gate
 
 
 class LocalCheckTests(unittest.TestCase):
@@ -102,8 +104,6 @@ class LocalCheckTests(unittest.TestCase):
             self.assertTrue(saved["passed"], msg=str(saved))
 
     def test_missing_pyyaml_fails_closed_for_yaml_files(self) -> None:
-        from unittest.mock import patch
-
         with tempfile.TemporaryDirectory(prefix="local-check-noyaml-") as tmp:
             root = Path(tmp)
             (root / "sample.yml").write_text("name: test\n", encoding="utf-8")
@@ -113,8 +113,6 @@ class LocalCheckTests(unittest.TestCase):
             self.assertTrue(any("PyYAML" in d for d in res.details), msg=str(res.details))
 
     def test_missing_ruff_fails_closed_for_python_files(self) -> None:
-        from unittest.mock import patch
-
         with tempfile.TemporaryDirectory(prefix="local-check-noruff-") as tmp:
             root = Path(tmp)
             (root / "sample.py").write_text("x = 1\n", encoding="utf-8")
@@ -127,8 +125,6 @@ class LocalCheckTests(unittest.TestCase):
             self.assertTrue(any("ruff" in d for d in res_fmt.details), msg=str(res_fmt.details))
 
     def test_missing_gofmt_and_clang_format_fail_closed_only_when_target_files_exist(self) -> None:
-        from unittest.mock import patch
-
         with tempfile.TemporaryDirectory(prefix="local-check-notools-") as tmp:
             root = Path(tmp)
             go_file = root / "Go" / "settings-center" / "main.go"
@@ -148,6 +144,86 @@ class LocalCheckTests(unittest.TestCase):
             self.assertTrue(cpp_empty.passed)
             self.assertFalse(cpp_has.passed)
             self.assertTrue(any("clang-format" in d for d in cpp_has.details))
+
+    def test_missing_pyyaml_fails_closed_on_yaml_hygiene_and_contracts(self) -> None:
+        real_import = __import__
+
+        def block_yaml(name: str, *args, **kwargs):
+            if name in {"yaml", "check_release_workflows", "generate_package_manifests"}:
+                raise ImportError("simulated missing PyYAML")
+            return real_import(name, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="local-check-noyaml-") as tmp:
+            root = Path(tmp)
+            (root / "sample.yml").write_bytes(b"key: value\n")
+            (root / "sample.json").write_bytes(b'{"ok": true}\n')
+
+            with patch("builtins.__import__", side_effect=block_yaml):
+                # 含 YAML 文件时必须 fail-closed
+                yaml_res = local_check.check_file_hygiene(root, ["sample.yml"])
+                self.assertFalse(yaml_res.passed)
+                self.assertTrue(any("PyYAML" in d for d in yaml_res.details))
+
+                # 不含 YAML 文件时不触发 PyYAML 依赖阻断
+                json_res = local_check.check_file_hygiene(root, ["sample.json"])
+                self.assertTrue(json_res.passed, msg=str(json_res.details))
+
+                # check_contracts_and_workflows 缺 PyYAML 时工作流与包清单两项必须 fail-closed
+                with (
+                    patch.dict(sys.modules, {"check_release_workflows": None, "generate_package_manifests": None}),
+                ):
+                    items = local_check.check_contracts_and_workflows(REPO_ROOT)
+                wf_item = next(i for i in items if "工作流安全" in i.name)
+                pkg_item = next(i for i in items if "包管理器清单" in i.name)
+                self.assertFalse(wf_item.passed)
+                self.assertTrue(any("PyYAML" in d for d in wf_item.details))
+                self.assertFalse(pkg_item.passed)
+                self.assertTrue(any("PyYAML" in d for d in pkg_item.details))
+
+    def test_missing_ruff_fails_closed_and_incremental_zero_py_skips(self) -> None:
+        with patch.object(local_check.shutil, "which", return_value=None):
+            # 增量模式零 Python 变更不触发全仓 ruff 且不因缺 ruff 误报
+            inc_res = local_check.check_python_lint(REPO_ROOT, ["README.md"], scope="changed")
+            self.assertTrue(inc_res.passed, msg=str(inc_res.details))
+            self.assertTrue(any("无变更的 Python 源码文件" in d for d in inc_res.details))
+
+            # 存在 Python 文件但缺 ruff 必须 fail-closed
+            py_res = local_check.check_python_lint(REPO_ROOT, ["tools/local_check.py"], scope="changed")
+            self.assertFalse(py_res.passed)
+            self.assertTrue(any("ruff" in d for d in py_res.details))
+
+            # --scope all 即使 rel_paths 为空，缺 ruff 也必须 fail-closed
+            all_res = local_check.check_python_lint(REPO_ROOT, [], scope="all")
+            self.assertFalse(all_res.passed)
+            self.assertTrue(any("ruff" in d for d in all_res.details))
+
+        # 增量模式零 Python 变更不得调用 subprocess.run（避免退化为 ruff check .）
+        with (
+            patch.object(local_check.shutil, "which", return_value="/usr/bin/ruff"),
+            patch.object(local_check.subprocess, "run") as mock_run,
+        ):
+            inc_ok = local_check.check_python_lint(REPO_ROOT, ["README.md"], scope="changed")
+            self.assertTrue(inc_ok.passed)
+            mock_run.assert_not_called()
+
+    def test_explicit_missing_or_escaped_files_fail_nonzero(self) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            local_check.discover_target_files(
+                REPO_ROOT,
+                explicit_files=["tools/local_check.py", "does/not/exist.py", "../outside.py", "tools"],
+            )
+        msg = str(ctx.exception)
+        self.assertIn("does/not/exist.py", msg)
+        self.assertIn("../outside.py", msg)
+        self.assertIn("tools", msg)
+
+        rc = local_check.main(["--repo-root", str(REPO_ROOT), "--files", "does/not/exist.py"])
+        self.assertNotEqual(rc, 0)
+
+    def test_scope_all_passes_on_clean_repo_and_governance_protects_local_check(self) -> None:
+        self.assertIn("tools/local_check.py", pr_gate.PROTECTED_GOVERNANCE_EXACT_FILES)
+        rc = local_check.main(["--repo-root", str(REPO_ROOT), "--scope", "all"])
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

@@ -514,9 +514,8 @@ func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 	y = leafChoices(p, x, y, w, "外观模式", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}},
 		a.leafString("SettingsTheme", "System"), func(value string) {
 			before := a.Prefs
-			if value != "System" {
-				a.Prefs.Dark = value == "Dark"
-			}
+			a.Prefs.ThemeMode = value
+			a.Prefs.Dark = value == "Dark"
 			if !a.savePrefs() {
 				a.Prefs = before
 				return
@@ -730,12 +729,11 @@ func leafUpdateStatus(phase string) string {
 func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 	setTheme := func(value string) {
 		before := a.Prefs
-		if value == "Light" || value == "Dark" {
-			a.Prefs.Dark = value == "Dark"
-			if !a.savePrefs() {
-				a.Prefs = before
-				return
-			}
+		a.Prefs.ThemeMode = value
+		a.Prefs.Dark = value == "Dark"
+		if !a.savePrefs() {
+			a.Prefs = before
+			return
 		}
 		a.pushNative("SettingsTheme", value)
 	}

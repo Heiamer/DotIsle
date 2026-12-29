@@ -22,9 +22,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -78,6 +80,140 @@ LEGACY_INSTALLER_BINARIES = (
 DEFAULT_MIRROR_MAX_ATTEMPTS = 4
 DEFAULT_MIRROR_MAX_BACKOFF_SECONDS = 180.0
 DEFAULT_MIRROR_INITIAL_BACKOFF_SECONDS = 15.0
+
+SMOKE_PIPE_PREFIX = "LyricIsland.Settings.test.cpp.smoke."
+
+MIRROR_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+PLATFORM_TOKEN_ENVS: dict[str, str] = {
+    "github": "GITHUB_TOKEN",
+    "gitcode": "GITCODE_TOKEN",
+    "gitee": "GITEE_TOKEN",
+}
+
+
+def find_7z_executable() -> str | None:
+    """查找系统 7z 可执行文件（Linux/macOS/Windows）。"""
+    for name in ("7z", "7zz", "7za", "7z.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if os.name == "nt":
+        for candidate in (
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" / "7z.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "7-Zip" / "7z.exe",
+        ):
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def extract_7z_archive(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    sevenzip_exe: str | None = None,
+) -> str:
+    """将 .7z 归档解压至隔离目录；缺少解压能力或归档损坏时 fail-closed 抛错。"""
+    seven_zip = _find_sevenzip_exe(sevenzip_exe)
+    if seven_zip is not None:
+        proc = subprocess.run(
+            [seven_zip, "x", "-y", f"-o{dest_dir}", str(archive_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            summary = detail[-1][:300] if detail else f"exit={proc.returncode}"
+            raise RuntimeError(
+                f"{archive_path.name} 7z x 解包失败（归档损坏或解压校验失败, exit={proc.returncode}）: {summary}"
+            )
+        return "7z-cli"
+
+    try:
+        import py7zr  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "缺少系统 7z 可执行工具且未安装 py7zr，拒绝降级为魔数头检查，无法解压校验 .7z 归档完整性（fail-closed）"
+        ) from exc
+
+    try:
+        with py7zr.SevenZipFile(archive_path, mode="r") as zf:
+            zf.extractall(path=dest_dir)
+    except Exception as exc:
+        raise RuntimeError(f"{archive_path.name} py7zr 解压校验失败（归档损坏）: {exc}") from exc
+    return "py7zr"
+
+
+def send_smoke_pipe_request(
+    pipe_name: str,
+    command: str,
+    value: Any = None,
+    *,
+    timeout_s: float = 8.0,
+    connect_timeout_s: float = 3.0,
+) -> dict[str, Any]:
+    """向隔离命名管道发送 JSON v1 请求并读取单行响应（与 Cpp/island-core/src/settings.cpp 对齐）。"""
+    pipe_path = pipe_name if pipe_name.startswith("\\\\.\\pipe\\") else "\\\\.\\pipe\\" + pipe_name
+    payload = (
+        json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
+        + b"\n"
+    )
+    deadline = time.monotonic() + connect_timeout_s
+    last_err: OSError | None = None
+    handle = None
+    while time.monotonic() < deadline:
+        try:
+            handle = Path(pipe_path).open("r+b", buffering=0)
+            break
+        except OSError as exc:
+            last_err = exc
+            time.sleep(0.1)
+    if handle is None:
+        raise ConnectionError(f"无法连接隔离命名管道 {pipe_path}: {last_err}")
+
+    with handle:
+        handle.write(payload)
+        box: dict[str, bytes | None] = {"line": None}
+        err_box: dict[str, Exception | None] = {"exc": None}
+
+        def _reader() -> None:
+            buf = bytearray()
+            try:
+                while b"\n" not in buf:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > 2 * 1024 * 1024:
+                        break
+                box["line"] = bytes(buf)
+            except OSError as exc:
+                err_box["exc"] = exc
+
+        worker = threading.Thread(target=_reader, daemon=True)
+        worker.start()
+        worker.join(timeout_s)
+        if worker.is_alive():
+            raise TimeoutError(f"等待命名管道 {command} 响应超时（>{timeout_s:.1f}s）")
+        if err_box["exc"] is not None:
+            raise ConnectionError(f"读取命名管道 {command} 响应失败: {err_box['exc']}") from err_box["exc"]
+        raw = box["line"]
+        if not raw or b"\n" not in raw:
+            raise ConnectionError(f"命名管道在返回 {command} 完整响应前关闭")
+        first_line = raw.split(b"\n", 1)[0].decode("utf-8", errors="replace")
+        parsed = json.loads(first_line)
+        if not isinstance(parsed, dict):
+            raise TypeError(f"命名管道返回非对象 JSON: {parsed!r}")
+        return parsed
 
 
 def parse_sha256_manifest_strict(path: Path) -> tuple[dict[str, str], list[str]]:
@@ -141,7 +277,7 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
 
     # 校验 dotisle_desktop.dll 导出全部 7 个 ABI 符号
     desktop_dll = runtime / "dotisle_desktop.dll"
-    if desktop_dll.is_file() and os.name == "nt":
+    if desktop_dll.is_file() and _is_windows():
         try:
             os.add_dll_directory(str(runtime))
             lib = ctypes.WinDLL(str(desktop_dll))
@@ -157,27 +293,128 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
     return res
 
 
-def run_live_smoke(runtime: Path) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": []}
-    if os.name != "nt":
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def run_live_smoke(
+    runtime: Path,
+    *,
+    pipe_request_fn: Callable[..., dict[str, Any]] | None = None,
+    startup_timeout_s: float = 15.0,
+    exit_timeout_s: float = 10.0,
+    poll_interval_s: float = 0.2,
+) -> dict[str, Any]:
+    res: dict[str, Any] = {
+        "ok": True,
+        "errors": [],
+        "ping_ok": False,
+        "state_ok": False,
+        "graceful_exit": False,
+    }
+    if not _is_windows():
         return {
             "ok": False,
             "errors": [f"隔离冷启动实跑探针仅支持 Windows（当前平台: {sys.platform}），拒绝静默跳过"],
         }
+
+    request_fn = pipe_request_fn or send_smoke_pipe_request
+    pipe_name = f"{SMOKE_PIPE_PREFIX}{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    res["pipe_name"] = pipe_name
+
     with tempfile.TemporaryDirectory(prefix="dotisle-e2e-smoke-") as tmp:
-        isolated = Path(tmp) / "DotIsle"
+        tmp_path = Path(tmp)
+        isolated = tmp_path / "DotIsle"
+        data_dir = tmp_path / "Data"
+        data_dir.mkdir(parents=True, exist_ok=True)
         shutil.copytree(runtime, isolated)
         launcher = isolated / "LyricIsland.exe"
-        proc = subprocess.Popen([str(launcher)], cwd=isolated)
+
+        env = dict(os.environ)
+        env["LYRICISLAND_TEST_PIPE"] = pipe_name
+        env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
+        env["DOTISLE_TEST_STORE"] = "1"
+        env["DOTISLE_POC_MEDIA"] = "0"
+
+        proc = subprocess.Popen(
+            [str(launcher), "--data-dir", str(data_dir), "--startup"],
+            cwd=isolated,
+            env=env,
+        )
+        res["pid"] = proc.pid
         try:
-            time.sleep(2.5)
-            code = proc.poll()
-            if code is not None:
+            # 1. 等待隔离命名管道就绪并探测 ping
+            deadline = time.monotonic() + startup_timeout_s
+            last_probe_err: str | None = None
+            while time.monotonic() < deadline:
+                code = proc.poll()
+                if code is not None:
+                    res["ok"] = False
+                    res["errors"].append(f"隔离冷启动在 IPC 就绪前提前异常退出 (exit={code})")
+                    return res
+                try:
+                    ping_resp = request_fn(pipe_name, "ping", None, timeout_s=4.0, connect_timeout_s=1.0)
+                    if ping_resp.get("success") is True:
+                        res["ping_ok"] = True
+                        break
+                    last_probe_err = f"ping 返回失败: {ping_resp}"
+                except (OSError, TimeoutError, ValueError, TypeError, ConnectionError) as exc:
+                    last_probe_err = str(exc)
+                time.sleep(poll_interval_s)
+
+            if not res["ping_ok"]:
                 res["ok"] = False
-                res["errors"].append(f"隔离冷启动在 2.5s 内异常退出 (exit={code})")
-            else:
-                res["pid"] = proc.pid
-                res["alive_after_sec"] = 2.5
+                res["errors"].append(
+                    f"隔离冷启动在 {startup_timeout_s:.1f}s 内未响应 ping 探活: {last_probe_err or '超时'}"
+                )
+                return res
+
+            # 2. 探测 state 快照确认主循环存活
+            try:
+                state_resp = request_fn(pipe_name, "state", None, timeout_s=5.0, connect_timeout_s=2.0)
+                if state_resp.get("success") is True:
+                    res["state_ok"] = True
+                    res["state_version"] = state_resp.get("version")
+                else:
+                    res["ok"] = False
+                    res["errors"].append(f"隔离冷启动 state 探活失败: {state_resp}")
+                    return res
+            except (OSError, TimeoutError, ValueError, TypeError, ConnectionError) as exc:
+                res["ok"] = False
+                res["errors"].append(f"隔离冷启动 state 探活异常: {exc}")
+                return res
+
+            # 3. 发送 prepareUpdateExit（回退 exit）并校验在超时窗口内优雅退出
+            exit_sent = False
+            for exit_cmd in ("prepareUpdateExit", "exit"):
+                try:
+                    exit_resp = request_fn(pipe_name, exit_cmd, None, timeout_s=4.0, connect_timeout_s=2.0)
+                    if exit_resp.get("success") is True:
+                        res["exit_command"] = exit_cmd
+                        exit_sent = True
+                        break
+                except (OSError, TimeoutError, ValueError, TypeError, ConnectionError):
+                    if proc.poll() is not None:
+                        res["exit_command"] = exit_cmd
+                        exit_sent = True
+                        break
+
+            if not exit_sent:
+                res["ok"] = False
+                res["errors"].append("发送 prepareUpdateExit / exit 优雅退出指令失败")
+                return res
+
+            try:
+                exit_code = proc.wait(timeout=exit_timeout_s)
+                res["exit_code"] = exit_code
+                if exit_code == 0:
+                    res["graceful_exit"] = True
+                else:
+                    res["ok"] = False
+                    res["errors"].append(f"隔离冷启动优雅退出返回非零退出码 (exit={exit_code})")
+            except subprocess.TimeoutExpired:
+                res["ok"] = False
+                res["errors"].append(f"隔离冷启动在 {exit_timeout_s:.1f}s 内未完成优雅退出")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -232,18 +469,7 @@ def _find_sevenzip_exe(explicit: str | None = None) -> str | None:
         resolved = shutil.which(env_exe)
         if resolved:
             return resolved
-    for name in ("7z", "7za", "7zz", "7z.exe"):
-        resolved = shutil.which(name)
-        if resolved:
-            return resolved
-    if os.name == "nt":
-        for candidate in (
-            Path(r"C:\Program Files\7-Zip\7z.exe"),
-            Path(r"C:\Program Files (x86)\7-Zip\7z.exe"),
-        ):
-            if candidate.is_file():
-                return str(candidate)
-    return None
+    return find_7z_executable()
 
 
 def _verify_archive_runtime_entries(
@@ -322,6 +548,28 @@ def _verify_archive_runtime_entries(
         ):
             errors.append(f"{archive_name} 的 Assets/Sounds 目录缺少 .wav 音频资源")
 
+        # 复用 verify_runtime_layout 规则：拦截根目录非白名单 .exe/.dll 与 Data/ 私密数据泄漏
+        root_bins = {
+            p
+            for p in actual_rels
+            if "/" not in p and Path(p).suffix.lower() in {".exe", ".dll"}
+        }
+        extra_bins = sorted(root_bins - REQUIRED_BINARIES)
+        if extra_bins:
+            errors.append(
+                f"{archive_name} 根目录存在非白名单二进制: {', '.join(extra_bins)}"
+            )
+        leaked_data = sorted(
+            p
+            for p in actual_rels
+            if p.startswith("Data/")
+            and Path(p).suffix.lower() in VERIFICATION_CONTRACT.leaked_data_extensions
+        )
+        if leaked_data:
+            errors.append(
+                f"{archive_name} 检测到私有数据文件泄漏: {', '.join(leaked_data[:8])}"
+            )
+
     names = {Path(n).name for n in file_entries}
     root_binaries = {n.split("/", 1)[-1] for n in file_entries}
     missing = sorted(REQUIRED_BINARIES - root_binaries)
@@ -388,7 +636,7 @@ def check_assets_gate(
                 res["ok"] = False
                 res["errors"].append(f"{fname} 哈希不匹配: 清单 {expected} != 实际 {actual}")
 
-    # 2. 严格校验主便携 7z 归档：必须调用真实 7z x 解包执行全量运行时契约与 RuntimeFiles.json 校验（严禁回退仅查魔数头）
+    # 2. 严格校验主便携 7z 归档：必须调用真实 7z x / py7zr 解包执行全量运行时契约与 RuntimeFiles.json 校验（严禁回退仅查魔数头）
     portable_7z = assets / portable_7z_name
     if not portable_7z.is_file():
         res["ok"] = False
@@ -402,64 +650,47 @@ def check_assets_gate(
             res["ok"] = False
             res["errors"].append(f"{portable_7z_name} 文件为空或不是有效的 7z 归档")
         else:
-            sz_bin = _find_sevenzip_exe(sevenzip_exe)
-            if not sz_bin:
-                res["ok"] = False
-                res["errors"].append(
-                    f"缺少 7z 可执行文件，拒绝降级为魔数头检查，无法解包验证 {portable_7z_name}"
-                )
-            else:
-                with tempfile.TemporaryDirectory(prefix="dotisle-7z-verify-") as tmp_dir:
-                    extract_root = Path(tmp_dir)
-                    proc = subprocess.run(
-                        [sz_bin, "x", "-y", f"-o{extract_root}", str(portable_7z)],
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=120,
-                        check=False,
+            with tempfile.TemporaryDirectory(prefix="dotisle-7z-verify-") as tmp_dir:
+                extract_root = Path(tmp_dir)
+                try:
+                    backend = extract_7z_archive(portable_7z, extract_root, sevenzip_exe=sevenzip_exe)
+                    res["archives"][portable_7z_name]["extractor"] = backend
+                    extracted_files = sorted(
+                        p.relative_to(extract_root).as_posix()
+                        for p in extract_root.rglob("*")
+                        if p.is_file()
                     )
-                    if proc.returncode != 0:
-                        detail = (proc.stderr or proc.stdout or "").strip()[:300]
+                    ok_7z, errs_7z, info_7z = _verify_archive_runtime_entries(
+                        portable_7z_name,
+                        extracted_files,
+                        lambda rel: (extract_root / rel).read_bytes(),
+                        version,
+                        expected_top_dir=f"DotIsle-{version}",
+                    )
+                    res["archives"][portable_7z_name].update(info_7z)
+                    if not ok_7z:
                         res["ok"] = False
-                        res["errors"].append(
-                            f"{portable_7z_name} 7z x 解包失败 (exit={proc.returncode}): {detail}"
-                        )
-                    else:
-                        extracted_files = sorted(
-                            p.relative_to(extract_root).as_posix()
-                            for p in extract_root.rglob("*")
-                            if p.is_file()
-                        )
-                        ok_7z, errs_7z, info_7z = _verify_archive_runtime_entries(
-                            portable_7z_name,
-                            extracted_files,
-                            lambda rel: (extract_root / rel).read_bytes(),
-                            version,
-                            expected_top_dir=f"DotIsle-{version}",
-                        )
-                        res["archives"][portable_7z_name].update(info_7z)
-                        if not ok_7z:
+                        res["errors"].extend(errs_7z)
+                    elif live_probes and os.name == "nt":
+                        rt_7z = extract_root / f"DotIsle-{version}"
+                        rt_probe = check_runtime_gate(rt_7z)
+                        res["archives"][portable_7z_name]["runtime_probe_ok"] = rt_probe["ok"]
+                        if not rt_probe["ok"]:
                             res["ok"] = False
-                            res["errors"].extend(errs_7z)
-                        elif live_probes and os.name == "nt":
-                            rt_7z = extract_root / f"DotIsle-{version}"
-                            rt_probe = check_runtime_gate(rt_7z)
-                            res["archives"][portable_7z_name]["runtime_probe_ok"] = rt_probe["ok"]
-                            if not rt_probe["ok"]:
+                            res["errors"].extend(
+                                f"{portable_7z_name} 解包运行时校验失败: {e}" for e in rt_probe["errors"]
+                            )
+                        else:
+                            smoke_probe = run_live_smoke(rt_7z)
+                            res["archives"][portable_7z_name]["live_smoke_ok"] = smoke_probe["ok"]
+                            if not smoke_probe["ok"]:
                                 res["ok"] = False
                                 res["errors"].extend(
-                                    f"{portable_7z_name} 解包运行时校验失败: {e}" for e in rt_probe["errors"]
+                                    f"{portable_7z_name} 解包冷启动失败: {e}" for e in smoke_probe["errors"]
                                 )
-                            else:
-                                smoke_probe = run_live_smoke(rt_7z)
-                                res["archives"][portable_7z_name]["live_smoke_ok"] = smoke_probe["ok"]
-                                if not smoke_probe["ok"]:
-                                    res["ok"] = False
-                                    res["errors"].extend(
-                                        f"{portable_7z_name} 解包冷启动失败: {e}" for e in smoke_probe["errors"]
-                                    )
+                except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    res["ok"] = False
+                    res["errors"].append(str(exc))
 
     # 3. 严格校验源码 ZIP 归档存在、可打开且非空
     source_zip = assets / source_zip_name
@@ -775,28 +1006,39 @@ def verify_installer_states(
     return res
 
 
-def _parse_retry_after_seconds(headers: Any, *, now_ts: float | None = None) -> float | None:
-    """解析 HTTP 响应头中的 Retry-After（秒数或 HTTP-date）与 X-RateLimit-Reset，返回建议等待秒数。"""
-    if headers is None:
+def _parse_retry_after_seconds(
+    headers_or_raw: Any,
+    *,
+    now_ts: float | None = None,
+    max_delay_s: float | None = None,
+) -> float | None:
+    """解析 HTTP 响应头（或原始字符串）中的 Retry-After（秒数或 HTTP-date）与 X-RateLimit-Reset，返回建议等待秒数。"""
+    if headers_or_raw is None:
         return None
     now = time.time() if now_ts is None else now_ts
 
-    raw_retry = headers.get("Retry-After") if hasattr(headers, "get") else None
+    def _clamp(val: float) -> float:
+        out = max(0.0, val)
+        return min(out, max_delay_s) if max_delay_s is not None else out
+
+    raw_retry: Any = headers_or_raw if isinstance(headers_or_raw, str) else (
+        headers_or_raw.get("Retry-After") if hasattr(headers_or_raw, "get") else None
+    )
     if raw_retry is not None:
         val = str(raw_retry).strip()
         if val:
             try:
-                return max(0.0, float(val))
+                return _clamp(float(val))
             except ValueError:
                 try:
                     dt = parsedate_to_datetime(val)
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=UTC)
-                    return max(0.0, dt.timestamp() - now)
+                    return _clamp(dt.timestamp() - now)
                 except (TypeError, ValueError, OverflowError):
                     raw_retry = None
 
-    raw_reset = headers.get("X-RateLimit-Reset") if hasattr(headers, "get") else None
+    raw_reset = headers_or_raw.get("X-RateLimit-Reset") if hasattr(headers_or_raw, "get") else None
     if raw_reset is not None:
         val = str(raw_reset).strip()
         if val:
@@ -804,11 +1046,21 @@ def _parse_retry_after_seconds(headers: Any, *, now_ts: float | None = None) -> 
                 reset_num = float(val)
                 # 大于 1e9 视为 Unix 时间戳，否则视为剩余秒数
                 if reset_num > 1_000_000_000:
-                    return max(0.0, reset_num - now)
-                return max(0.0, reset_num)
+                    return _clamp(reset_num - now)
+                return _clamp(reset_num)
             except ValueError:
                 return None
     return None
+
+
+def _classify_http_error(code: int) -> str:
+    if code == 429:
+        return "rate_limited_429"
+    if code == 418:
+        return "waf_blocked_418"
+    if code == 404:
+        return "not_found_404"
+    return f"http_{code}"
 
 
 def _load_publish_manifest_urls(manifest_paths: list[Path] | None) -> dict[str, dict[str, str]]:
@@ -840,7 +1092,7 @@ def _load_publish_manifest_urls(manifest_paths: list[Path] | None) -> dict[str, 
 
 
 def _metadata_auth_headers(plat: str) -> dict[str, str]:
-    """仅在显式允许时为元数据 API 查询构造鉴权头（严禁用于附件下载）。"""
+    """仅在显式允许时为元数据 API 查询构造鉴权头（严禁用于普通 403 附件下载）。"""
     if plat == "github":
         tok = os.environ.get("GH_TOKEN", "").strip() or os.environ.get("GITHUB_TOKEN", "").strip()
         return {"Authorization": f"Bearer {tok}"} if tok else {}
@@ -861,8 +1113,9 @@ def check_public_mirrors(
     *,
     publish_manifests: list[Path] | None = None,
     max_attempts: int = DEFAULT_MIRROR_MAX_ATTEMPTS,
+    max_retries: int | None = None,
     max_backoff_seconds: float = DEFAULT_MIRROR_MAX_BACKOFF_SECONDS,
-    sleep_fn: Callable[[float], None] = time.sleep,
+    sleep_fn: Callable[[float], None] | None = None,
     allow_auth_metadata: bool = False,
 ) -> dict[str, Any]:
     res: dict[str, Any] = {"ok": True, "platforms": {}}
@@ -870,6 +1123,8 @@ def check_public_mirrors(
     cfg = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.is_file() else {}
     tag = f"v{version}"
     manifest_urls = _load_publish_manifest_urls(publish_manifests)
+    sleeper = sleep_fn or time.sleep
+    effective_attempts = max(1, int(max_retries if max_retries is not None else max_attempts))
 
     local_hashes: dict[str, str] = {}
     if assets and assets.is_dir():
@@ -877,23 +1132,55 @@ def check_public_mirrors(
             if p.is_file():
                 local_hashes[p.name] = sha256_file(p)
 
+    required_ota_assets = (
+        f"LyricIsland-{version}-SHA256.txt",
+        f"LyricIsland-{version}-Portable.zip",
+    )
+    extra_dotisle_assets = (
+        f"DotIsle-{version}-SHA256.txt",
+        f"DotIsle-{version}-Portable.7z",
+        f"DotIsle-{version}-Setup.exe",
+    )
+    if any(name in local_hashes for name in extra_dotisle_assets):
+        target_assets: tuple[str, ...] = (*extra_dotisle_assets, *required_ota_assets)
+    else:
+        target_assets = required_ota_assets
+
+    def _platform_env_token(plat: str) -> str:
+        token_env = PLATFORM_TOKEN_ENVS.get(plat, "")
+        return os.environ.get(token_env, "").strip() if token_env else ""
+
     def urlopen_with_retry(
         url: str,
         *,
+        plat: str,
         headers: dict[str, str],
         timeout: int,
         reader: Callable[[Any], Any],
-        stats: dict[str, Any],
+        p_res: dict[str, Any],
+        allow_waf_token_fallback: bool,
+        allow_rate_token_fallback: bool,
     ) -> Any:
         spent_backoff = 0.0
-        attempts = max(1, int(max_attempts))
-        for attempt in range(1, attempts + 1):
-            req = urllib.request.Request(url, headers=dict(headers))
+        stats = p_res["retry_stats"]
+        env_token = _platform_env_token(plat)
+        use_token_fallback = False
+        attempt = 0
+
+        while attempt < effective_attempts:
+            req_headers = dict(headers)
+            if use_token_fallback and env_token:
+                req_headers["Authorization"] = f"Bearer {env_token}"
+            req = urllib.request.Request(url, headers=req_headers)
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     return reader(resp)
             except urllib.error.HTTPError as exc:
                 status = exc.code
+                cat = _classify_http_error(status)
+                if cat not in p_res["error_categories"]:
+                    p_res["error_categories"].append(cat)
+
                 retry_hdr = exc.headers.get("Retry-After") if exc.headers else None
                 reset_hdr = exc.headers.get("X-RateLimit-Reset") if exc.headers else None
                 stats["last_http_status"] = status
@@ -902,9 +1189,23 @@ def check_public_mirrors(
                 if reset_hdr is not None:
                     stats["last_ratelimit_reset"] = str(reset_hdr)
 
-                # 401/403/404 等非限流客户端错误立即 fail-closed，不做无意义重试
-                retryable = status == 429 or 500 <= status < 600
-                if not retryable or attempt >= attempts:
+                # 匿名 WAF 418 或元数据限流且存在只读令牌时自动回退鉴权（绝不记录令牌值；下载 403 始终 fail-closed）
+                can_fallback = (
+                    bool(env_token)
+                    and not use_token_fallback
+                    and (
+                        (status == 418 and allow_waf_token_fallback)
+                        or (status in (403, 429) and allow_rate_token_fallback)
+                    )
+                )
+                if can_fallback:
+                    use_token_fallback = True
+                    p_res["auth_fallback_used"] = True
+                    continue
+
+                attempt += 1
+                retryable = status in (418, 429) or 500 <= status < 600
+                if not retryable or attempt >= effective_attempts:
                     raise
 
                 parsed_wait = _parse_retry_after_seconds(exc.headers)
@@ -922,39 +1223,53 @@ def check_public_mirrors(
                         None,
                     ) from exc
                 if wait_sec > 0:
-                    sleep_fn(wait_sec)
+                    sleeper(wait_sec)
                     spent_backoff += wait_sec
-                stats["retries"] = stats.get("retries", 0) + 1
+                p_res["retries"] = p_res.get("retries", 0) + 1
+                stats["retries"] = p_res["retries"]
                 stats["retry_backoff_seconds"] = round(spent_backoff, 3)
-            except (urllib.error.URLError, TimeoutError):
-                if attempt >= attempts:
+            except (urllib.error.URLError, TimeoutError, OSError):
+                if "network_error" not in p_res["error_categories"]:
+                    p_res["error_categories"].append("network_error")
+                attempt += 1
+                if attempt >= effective_attempts:
                     raise
                 wait_sec = DEFAULT_MIRROR_INITIAL_BACKOFF_SECONDS * (2 ** (attempt - 1))
                 remaining_budget = max_backoff_seconds - spent_backoff
                 if wait_sec > remaining_budget:
                     raise
                 if wait_sec > 0:
-                    sleep_fn(wait_sec)
+                    sleeper(wait_sec)
                     spent_backoff += wait_sec
-                stats["retries"] = stats.get("retries", 0) + 1
+                p_res["retries"] = p_res.get("retries", 0) + 1
+                stats["retries"] = p_res["retries"]
                 stats["retry_backoff_seconds"] = round(spent_backoff, 3)
         raise RuntimeError(f"请求 {url} 超过最大重试次数")
 
-    def fetch_json(url: str, *, plat: str, stats: dict[str, Any]) -> dict[str, Any]:
-        headers = {"User-Agent": "DotIsle-E2E-Verifier/3.0"}
+    def fetch_json(url: str, *, plat: str, p_res: dict[str, Any]) -> dict[str, Any]:
+        headers = {
+            "User-Agent": MIRROR_USER_AGENT,
+            "Accept": "application/json, */*",
+        }
         if allow_auth_metadata:
             headers.update(_metadata_auth_headers(plat))
         return urlopen_with_retry(
             url,
+            plat=plat,
             headers=headers,
             timeout=20,
             reader=lambda resp: json.loads(resp.read().decode("utf-8", errors="replace")),
-            stats=stats,
+            p_res=p_res,
+            allow_waf_token_fallback=True,
+            allow_rate_token_fallback=True,
         )
 
-    def fetch_anonymous_sha256(url: str, *, stats: dict[str, Any]) -> str:
-        # 严格匿名下载：强制仅携带 User-Agent，禁止任何 Authorization / PRIVATE-TOKEN / Cookie 头
-        anon_headers = {"User-Agent": "DotIsle-E2E-Verifier/3.0"}
+    def fetch_anonymous_sha256(url: str, *, plat: str, p_res: dict[str, Any]) -> str:
+        # 严格匿名下载：默认仅携带 User-Agent，禁止任何 Authorization / PRIVATE-TOKEN / Cookie 头（仅 418 WAF 允许回退只读令牌）
+        anon_headers = {
+            "User-Agent": MIRROR_USER_AGENT,
+            "Accept": "application/json, */*",
+        }
 
         def _hash_stream(resp: Any) -> str:
             h = hashlib.sha256()
@@ -964,10 +1279,13 @@ def check_public_mirrors(
 
         return urlopen_with_retry(
             url,
+            plat=plat,
             headers=anon_headers,
             timeout=60,
             reader=_hash_stream,
-            stats=stats,
+            p_res=p_res,
+            allow_waf_token_fallback=True,
+            allow_rate_token_fallback=False,
         )
 
     def parse_owner_repo(raw_val: str) -> str:
@@ -977,16 +1295,15 @@ def check_public_mirrors(
             return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 2 else ""
         return raw_val
 
-    required_ota_assets = (
-        f"LyricIsland-{version}-SHA256.txt",
-        f"LyricIsland-{version}-Portable.zip",
-    )
-
     for plat in platforms:
         p_res: dict[str, Any] = {
             "ok": True,
             "errors": [],
+            "error_categories": [],
+            "auth_fallback_used": False,
+            "retries": 0,
             "checked_assets": {},
+            "asset_diagnostics": {},
             "url_source": "",
             "retry_stats": {"retries": 0, "retry_backoff_seconds": 0.0},
         }
@@ -1007,7 +1324,7 @@ def check_public_mirrors(
             continue
 
         direct_urls = manifest_urls.get(plat, {})
-        has_complete_manifest = all(bool(direct_urls.get(name)) for name in required_ota_assets)
+        has_complete_manifest = all(bool(direct_urls.get(name)) for name in target_assets)
 
         if not has_complete_manifest and not api_url:
             p_res["ok"] = False
@@ -1021,26 +1338,56 @@ def check_public_mirrors(
                 asset_urls = dict(direct_urls)
                 p_res["url_source"] = "publish_manifest"
             else:
-                rel = fetch_json(api_url, plat=plat, stats=p_res["retry_stats"])
-                remote_assets = rel.get("assets", [])
-                asset_urls = {item.get("name"): item.get("browser_download_url") for item in remote_assets}
+                rel = fetch_json(api_url, plat=plat, p_res=p_res)
+                remote_assets = rel.get("assets", []) if isinstance(rel, dict) else []
+                asset_urls = {
+                    item.get("name"): item.get("browser_download_url")
+                    for item in remote_assets
+                    if isinstance(item, dict)
+                }
                 p_res["url_source"] = "api"
 
-            for aname in required_ota_assets:
+            for aname in target_assets:
                 dl = asset_urls.get(aname)
                 local_hash = local_hashes.get(aname)
                 if not dl or not local_hash:
                     p_res["ok"] = False
-                    p_res["errors"].append(f"{plat} 或本地缺少 OTA 附件 {aname}")
+                    if "not_found_404" not in p_res["error_categories"]:
+                        p_res["error_categories"].append("not_found_404")
+                    p_res["checked_assets"][aname] = False
+                    p_res["asset_diagnostics"][aname] = "missing_remote_or_local"
+                    p_res["errors"].append(f"{plat} 或本地缺少发布附件 {aname}")
                     continue
-                matches = fetch_anonymous_sha256(dl, stats=p_res["retry_stats"]) == local_hash
-                p_res["checked_assets"][aname] = matches
-                if not matches:
+                try:
+                    remote_hash = fetch_anonymous_sha256(dl, plat=plat, p_res=p_res)
+                    matches = remote_hash == local_hash
+                    p_res["checked_assets"][aname] = matches
+                    if matches:
+                        p_res["asset_diagnostics"][aname] = "ok"
+                    else:
+                        p_res["ok"] = False
+                        if "hash_mismatch" not in p_res["error_categories"]:
+                            p_res["error_categories"].append("hash_mismatch")
+                        p_res["asset_diagnostics"][aname] = "hash_mismatch"
+                        p_res["errors"].append(f"{plat} 附件 {aname} 哈希与本地不一致")
+                except urllib.error.HTTPError as exc:
+                    cat = _classify_http_error(exc.code)
                     p_res["ok"] = False
-                    p_res["errors"].append(f"{plat} 附件 {aname} 哈希与本地不一致")
-        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                    p_res["checked_assets"][aname] = False
+                    p_res["asset_diagnostics"][aname] = cat
+                    p_res["errors"].append(f"{plat} 下载附件 {aname} 失败 [{cat}]: HTTP {exc.code}")
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    p_res["ok"] = False
+                    p_res["checked_assets"][aname] = False
+                    p_res["asset_diagnostics"][aname] = "network_error"
+                    p_res["errors"].append(f"{plat} 下载附件 {aname} 网络异常: {exc}")
+        except urllib.error.HTTPError as exc:
+            cat = _classify_http_error(exc.code)
             p_res["ok"] = False
-            p_res["errors"].append(f"匿名访问 {plat} 失败: {exc}")
+            p_res["errors"].append(f"访问 {plat} Release API 失败 [{cat}]: HTTP {exc.code}")
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            p_res["ok"] = False
+            p_res["errors"].append(f"访问 {plat} 失败: {exc}")
 
         if not p_res["ok"]:
             res["ok"] = False

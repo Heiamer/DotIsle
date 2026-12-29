@@ -468,6 +468,145 @@ void testLyricsPipeLineBufferAndTimeout() {
     ++g_passed;
 }
 
+void testOrchestrateDeviceResumeAndActiveWarpRecovery() {
+    auto runScenario = [](bool initialHasRetained,
+                          bool initialWarp,
+                          int32_t initialRemovedReason,
+                          bool createHwSucceeds,
+                          bool createWarpSucceeds,
+                          std::vector<bool> buildResults,
+                          rl::HardwareRecoveryBackoff& backoff,
+                          uint64_t nowMs,
+                          int& dropCalls,
+                          int& createHwCalls,
+                          int& createWarpCalls,
+                          int& buildCalls) {
+        bool hasRetained = initialHasRetained;
+        bool isWarp = initialWarp;
+        bool stashedWarp = false;
+        std::size_t buildIdx = 0;
+        return rl::orchestrateDeviceResume(
+            true,
+            backoff,
+            nowMs,
+            [&]() { return hasRetained; },
+            [&]() { return isWarp; },
+            [&]() { return initialRemovedReason; },
+            [&]() {
+                ++dropCalls;
+                hasRetained = false;
+                isWarp = false;
+            },
+            [&]() {
+                stashedWarp = hasRetained && isWarp;
+                hasRetained = false;
+                isWarp = false;
+            },
+            [&]() {
+                if (stashedWarp) {
+                    hasRetained = true;
+                    isWarp = true;
+                    stashedWarp = false;
+                }
+            },
+            [&]() { return stashedWarp; },
+            [&]() {
+                ++createHwCalls;
+                if (!createHwSucceeds) return false;
+                hasRetained = true;
+                isWarp = false;
+                return true;
+            },
+            [&]() {
+                ++createWarpCalls;
+                if (!createWarpSucceeds) return false;
+                hasRetained = true;
+                isWarp = true;
+                return true;
+            },
+            [&]() {
+                ++buildCalls;
+                const bool ok = (buildIdx < buildResults.size()) ? buildResults[buildIdx] : false;
+                ++buildIdx;
+                return ok;
+            });
+    };
+
+    // 1. Retained device already removed/reset -> dropped BEFORE buildResources, builds fresh hardware directly
+    {
+        rl::HardwareRecoveryBackoff backoff;
+        int dropCalls = 0, createHwCalls = 0, createWarpCalls = 0, buildCalls = 0;
+        const auto res = runScenario(
+            true, false, rl::kHrDxgiDeviceRemoved, true, true, {true},
+            backoff, 1000, dropCalls, createHwCalls, createWarpCalls, buildCalls);
+        CHECK(res.succeeded);
+        CHECK(!res.usingWarp);
+        CHECK(res.droppedRemovedRetained);
+        CHECK(!res.retriedFreshHardware);
+        CHECK(!res.fellBackToWarp);
+        CHECK(dropCalls == 1 && createHwCalls == 1 && createWarpCalls == 0 && buildCalls == 1);
+    }
+
+    // 2. Retained hardware looks OK but buildResources fails -> retries fresh hardware ONCE and stays hardware (no WARP)
+    {
+        rl::HardwareRecoveryBackoff backoff;
+        int dropCalls = 0, createHwCalls = 0, createWarpCalls = 0, buildCalls = 0;
+        const auto res = runScenario(
+            true, false, rl::kHrOk, true, true, {false, true},
+            backoff, 2000, dropCalls, createHwCalls, createWarpCalls, buildCalls);
+        CHECK(res.succeeded);
+        CHECK(!res.usingWarp);
+        CHECK(!res.droppedRemovedRetained);
+        CHECK(res.retriedFreshHardware);
+        CHECK(!res.fellBackToWarp);
+        CHECK(dropCalls == 1 && createHwCalls == 1 && createWarpCalls == 0 && buildCalls == 2);
+        CHECK(backoff.consecutiveFallbacks() == 0);
+    }
+
+    // 3. Retained hardware fails AND fresh hardware retry fails -> falls back to WARP and records backoff
+    {
+        rl::HardwareRecoveryBackoff backoff;
+        int dropCalls = 0, createHwCalls = 0, createWarpCalls = 0, buildCalls = 0;
+        const auto res = runScenario(
+            true, false, rl::kHrOk, true, true, {false, false, true},
+            backoff, 3000, dropCalls, createHwCalls, createWarpCalls, buildCalls);
+        CHECK(res.succeeded);
+        CHECK(res.usingWarp);
+        CHECK(res.retriedFreshHardware);
+        CHECK(res.fellBackToWarp);
+        CHECK(createHwCalls == 1 && createWarpCalls == 1 && buildCalls == 3);
+        CHECK(backoff.consecutiveFallbacks() == 1);
+        CHECK(backoff.inBackoff(3000));
+    }
+
+    // 4. Active WARP hardware recovery backoff: 5s -> 10s -> 20s -> 40s -> 60s
+    {
+        rl::HardwareRecoveryBackoff backoff;
+        uint64_t now = 10000;
+        // Not using WARP -> never triggers active WARP recovery
+        CHECK(!rl::shouldAttemptActiveWarpHardwareRecovery(true, false, backoff, now));
+        CHECK(!rl::nextActiveWarpHardwareRecoveryMs(true, false, backoff, now).has_value());
+        // Inactive renderer -> never triggers active WARP recovery
+        CHECK(!rl::shouldAttemptActiveWarpHardwareRecovery(false, true, backoff, now));
+        CHECK(!rl::nextActiveWarpHardwareRecoveryMs(false, true, backoff, now).has_value());
+
+        const uint64_t expectedDelays[] = {5000, 10000, 20000, 40000, 60000, 60000};
+        for (uint64_t expectedDelay : expectedDelays) {
+            backoff.recordWarpFallback(now);
+            const auto nextMs = rl::nextActiveWarpHardwareRecoveryMs(true, true, backoff, now);
+            CHECK(nextMs.has_value() && *nextMs == now + expectedDelay);
+            CHECK(!rl::shouldAttemptActiveWarpHardwareRecovery(true, true, backoff, now));
+            CHECK(!rl::shouldAttemptActiveWarpHardwareRecovery(true, true, backoff, *nextMs - 1));
+            CHECK(rl::shouldAttemptActiveWarpHardwareRecovery(true, true, backoff, *nextMs));
+            now = *nextMs;
+        }
+        backoff.recordHardwareSuccess();
+        CHECK(backoff.consecutiveFallbacks() == 0);
+        CHECK(!rl::nextActiveWarpHardwareRecoveryMs(true, true, backoff, now).has_value());
+    }
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -481,6 +620,7 @@ int main() {
     testRuntimeDpiChangeAndInputRegionScaling();
     testModalMenuLifecycleUnwindOnShutdown();
     testLyricsPipeLineBufferAndTimeout();
+    testOrchestrateDeviceResumeAndActiveWarpRecovery();
     std::printf("render_lifecycle_test: %d/%d groups PASSED\n", g_passed, g_passed);
     return 0;
 }

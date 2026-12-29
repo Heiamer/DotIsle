@@ -5,6 +5,7 @@ import (
 	"log"
 	"runtime"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -22,11 +23,21 @@ type centerWindow struct {
 	hasPosition, ready bool
 	hideGeneration     uint64
 	release            *time.Timer
-	allowIdleExit      bool
+	allowIdleExit      atomic.Bool
 	idleExit           bool
 	released           bool
 	gpuAlert           bool
 	onVisibility       func(bool)
+}
+
+func (c *centerWindow) AllowIdleExit() bool {
+	return c != nil && c.allowIdleExit.Load()
+}
+
+func (c *centerWindow) SetAllowIdleExit(v bool) {
+	if c != nil {
+		c.allowIdleExit.Store(v)
+	}
 }
 
 func (c *centerWindow) notifyVisibility(visible bool) {
@@ -126,7 +137,7 @@ func (c *centerWindow) show() {
 				// Recreating a hardware window on every visit can accumulate driver
 				// events. Resident centers reuse one hidden window. MyGo trims its
 				// idle frame buffers and textures separately from our bitmap caches.
-				if !c.allowIdleExit {
+				if !c.AllowIdleExit() {
 					c.app.ReleaseCenterCaches()
 					go debug.FreeOSMemory()
 					return
@@ -166,7 +177,7 @@ func (c *centerWindow) hardwareFailure(err error) {
 }
 
 func (c *centerWindow) tryIdleExit() bool {
-	if c.allowIdleExit && c.released && !c.idleExit && c.app.CanIdleExit() {
+	if c.AllowIdleExit() && c.released && !c.idleExit && c.app.CanIdleExit() {
 		c.idleExit = true
 		mygo.App.Quit()
 	}

@@ -1,5 +1,6 @@
 #include "widget_grid.h"
 #include "desktop_widget_scheduler.h"
+#include "desktop_widget_session_core.h"
 #include "desktop_widget_sync.h"
 #include "desktop_render_cache.h"
 #include "desktop_widget_glass_core.h"
@@ -19,6 +20,7 @@
 #include "accessibility_uia.h"
 #ifdef DOTISLE_HAS_SKIA
 #include "skia_widgets.h"
+#include "yoga_skia_ui.h"
 #endif
 #include <d2d1_1.h>
 #include <dwrite_3.h>
@@ -47,8 +49,10 @@
 #include <cwctype>
 #include <utility>
 #include <windowsx.h>
+#include <wtsapi32.h>
 #pragma comment(lib,"winmm.lib")
 #pragma comment(lib,"shell32.lib")
+#pragma comment(lib,"wtsapi32.lib")
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -89,6 +93,66 @@ std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
 std::atomic<uint64_t> g_photoCacheGeneration{0};
 std::atomic<uint64_t> g_wallpaperInvalidateSeq{0};
+std::atomic<bool> g_desktopSessionSuspended{false};
+std::atomic<uint64_t> g_sessionRecoverySeq{0};
+UINT g_taskbarCreatedMsg = 0;
+std::mutex g_desktopSessionMutex;
+island::desktop_widget::DesktopSessionState g_desktopSessionState;
+
+void handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent ev) noexcept {
+    island::desktop_widget::DesktopSessionTransition tr{};
+    {
+        std::lock_guard lk(g_desktopSessionMutex);
+        tr = g_desktopSessionState.onEvent(ev);
+    }
+    g_desktopSessionSuspended.store(tr.suspended, std::memory_order_release);
+    if (tr.invalidateWallpaper) {
+        g_wallpaperInvalidateSeq.fetch_add(1, std::memory_order_release);
+    }
+    if (tr.markNeedsPlacement || tr.markDirty || tr.reanchorBottom) {
+        g_sessionRecoverySeq.fetch_add(1, std::memory_order_release);
+    }
+    if (tr.wakeLoop) {
+        std::lock_guard wlk(g_wakeMutex);
+        if (g_wakeEvent) SetEvent(g_wakeEvent);
+    }
+}
+
+LRESULT CALLBACK desktopHostSentinelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_taskbarCreatedMsg != 0 && msg == g_taskbarCreatedMsg) {
+        handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent::TaskbarCreated);
+        return 0;
+    }
+    switch (msg) {
+    case WM_WTSSESSION_CHANGE:
+        switch (wp) {
+        case WTS_SESSION_LOCK:
+            handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent::SessionLock);
+            break;
+        case WTS_SESSION_UNLOCK:
+            handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent::SessionUnlock);
+            break;
+        case WTS_CONSOLE_CONNECT:
+            handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent::ConsoleConnect);
+            break;
+        case WTS_REMOTE_CONNECT:
+            handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent::RemoteConnect);
+            break;
+        default:
+            break;
+        }
+        return 0;
+    case WM_POWERBROADCAST:
+        if (wp == PBT_APMSUSPEND) {
+            handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent::PowerSuspend);
+        } else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+            handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent::PowerResume);
+        }
+        return TRUE;
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
 
 #include <roapi.h>
 #pragma comment(lib, "runtimeobject.lib")
@@ -2002,11 +2066,19 @@ struct PhotoAsyncService {
                   if (g_wakeEvent) SetEvent(g_wakeEvent);
               },
               []() {
-                  (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                  tlPhotoComInitialized() = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
               },
               []() {
-                  CoUninitialize();
+                  if (tlPhotoComInitialized()) {
+                      tlPhotoComInitialized() = false;
+                      CoUninitialize();
+                  }
               }) {}
+
+    static bool& tlPhotoComInitialized() noexcept {
+        thread_local bool initialized = false;
+        return initialized;
+    }
 
     ~PhotoAsyncService() {
         shutdown();
@@ -5593,11 +5665,12 @@ void positionWidget(WidgetWindow& widget, RECT rect, bool save) {
 desktop_glass::GlassParams g_desktopGlassParams{};
 
 void arrangeWidgets(WidgetWindow& owner) {
-    const auto work = applyDesktopMargins(availableSpace(owner.x,owner.y), g_desktopGlassParams);
+    const RECT rawWork = availableSpace(owner.x, owner.y);
+    const RECT work = applyDesktopMargins(rawWork, g_desktopGlassParams);
     std::vector<RECT> occupied;
     std::vector<WidgetWindow*> movable;
     for (auto* peer : *owner.peers) {
-        if (!EqualRect(&peer->workArea,&work)) continue;
+        if (!EqualRect(&peer->workArea, &rawWork)) continue;
         if (peer->locked) occupied.push_back(peer->bounds());
         else movable.push_back(peer);
     }
@@ -6376,6 +6449,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     lastCoverImage.reset();
                     lastCoverPath.clear();
                 }
+                // 必须在 CoScopeGuard::~CoScopeGuard() 执行 CoUninitialize/RoUninitialize 之前释放 DirectWrite 字体缓存，
+                // 消除 DirectWrite COM 对象泄漏与同进程二次运行时的悬空套间指针。
+                skia_ui::shutdownFontCache();
 #endif
                 std::lock_guard wlk(g_wakeMutex);
                 g_wakeEvent = nullptr;
@@ -6394,6 +6470,48 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = L"DotIsle.DesktopWidget.Native";
         RegisterClassW(&wc);
+
+        {
+            std::lock_guard lk(g_desktopSessionMutex);
+            g_desktopSessionState.reset();
+        }
+        g_desktopSessionSuspended.store(false, std::memory_order_release);
+        g_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
+
+        WNDCLASSW sentinelWc{};
+        sentinelWc.lpfnWndProc = desktopHostSentinelWndProc;
+        sentinelWc.hInstance = GetModuleHandleW(nullptr);
+        sentinelWc.lpszClassName = L"DotIsle.DesktopHost.Sentinel";
+        RegisterClassW(&sentinelWc);
+        // 必须创建为不可见顶层窗口（非 HWND_MESSAGE），才能稳定接收 Explorer 广播的 TaskbarCreated 与 WM_POWERBROADCAST。
+        HWND sentinelHwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            sentinelWc.lpszClassName, L"", WS_POPUP,
+            0, 0, 0, 0, nullptr, nullptr, sentinelWc.hInstance, nullptr);
+        bool wtsRegistered = false;
+        if (sentinelHwnd) {
+            if (WTSRegisterSessionNotification(sentinelHwnd, NOTIFY_FOR_THIS_SESSION)) {
+                wtsRegistered = true;
+            } else {
+                const DWORD err = GetLastError();
+                wchar_t dbg[160]{};
+                swprintf_s(dbg, L"[DotIsle] WTSRegisterSessionNotification 失败（err=%lu），降级为仅电源/Explorer 恢复\n", err);
+                OutputDebugStringW(dbg);
+            }
+        }
+        struct SentinelCleanup {
+            HWND hwnd = nullptr;
+            bool wts = false;
+            ~SentinelCleanup() noexcept {
+                if (hwnd) {
+                    if (wts) {
+                        WTSUnRegisterSessionNotification(hwnd);
+                    }
+                    DestroyWindow(hwnd);
+                }
+            }
+        } sentinelGuard{sentinelHwnd, wtsRegistered};
+        uint64_t seenSessionRecoverySeq = g_sessionRecoverySeq.load(std::memory_order_acquire);
 
         ComPtr<IWICImagingFactory> wic;
         ComPtr<ID2D1Factory> d2d;
@@ -6666,15 +6784,18 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     }
                     if (!widget.dragging) {
                         RECT area = availableSpace(widget.x,widget.y);
+                        UINT curDpi = monitorDpiForPoint(widget.x, widget.y);
                         if (!widget.targetDisplay.empty()) {
                             const auto targetMatch = desktop_widget::resolveTargetMonitorMatch(
                                 displayDescriptors, wideToUtf8(widget.targetDisplay), widget.x, widget.y);
                             if (targetMatch.monitor) {
                                 area = {targetMatch.monitor->workArea.left, targetMatch.monitor->workArea.top,
                                         targetMatch.monitor->workArea.right, targetMatch.monitor->workArea.bottom};
+                                if (targetMatch.monitor->dpi > 0) {
+                                    curDpi = mm_runtime::sanitizeDpi(targetMatch.monitor->dpi);
+                                }
                             }
                         }
-                        const UINT curDpi = monitorDpiForPoint(widget.x, widget.y);
                         if (curDpi != widget.dpi) {
                             widget.dpi = curDpi;
                             widget.needsPlacement = true;
@@ -6698,6 +6819,16 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         if (visible) widget->dirty = true;
                     }
                 }
+                const uint64_t curRecoverySeq = g_sessionRecoverySeq.load(std::memory_order_acquire);
+                const bool sessionRecoveredThisSync = (curRecoverySeq != seenSessionRecoverySeq);
+                if (sessionRecoveredThisSync) {
+                    seenSessionRecoverySeq = curRecoverySeq;
+                    for (auto* widget : peers) {
+                        widget->dpi = monitorDpiForPoint(widget->x, widget->y);
+                        widget->needsPlacement = true;
+                        widget->dirty = true;
+                    }
+                }
                 // Reserve locked and settled windows before placing new or resized cards.
                 auto priority = [](const WidgetWindow* widget) {
                     if (widget->locked || widget->dragging) return 0;
@@ -6711,19 +6842,30 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 for (auto* widget : peers) {
                     if (!widget->stackVisible) continue;
                     if (!widget->dragging && widget->needsPlacement) {
-                        RECT workRect = availableSpace(widget->x, widget->y);
+                        const RECT fallbackRawWork = availableSpace(widget->x, widget->y);
                         const std::string savedTargetDisplay = wideToUtf8(widget->targetDisplay);
                         const auto targetMatch = desktop_widget::resolveTargetMonitorMatch(
                             displayDescriptors, savedTargetDisplay, widget->x, widget->y);
-                        if (targetMatch.monitor) {
-                            workRect = {targetMatch.monitor->workArea.left, targetMatch.monitor->workArea.top,
-                                        targetMatch.monitor->workArea.right, targetMatch.monitor->workArea.bottom};
-                            const auto px = widget->pixels();
-                            if (desktop_widget::shouldProjectOntoSavedMonitor(savedTargetDisplay, targetMatch)) {
-                                desktop_widget::projectPointIntoWorkArea(
-                                    widget->x, widget->y, px.cx, px.cy, targetMatch.monitor->workArea);
-                            }
+                        // 混合 DPI 热插拔重连先同步目标屏 DPI 再执行坐标投影与网格避让，避免旧 DPI 落位 + 新 DPI 改窗尺寸错位。
+                        const auto prep = desktop_widget::prepareTargetMonitorPlacement(
+                            widget->x,
+                            widget->y,
+                            widget->dpi,
+                            widget->w,
+                            widget->h,
+                            widget->scale,
+                            savedTargetDisplay,
+                            targetMatch,
+                            desktop_widget::RectInt{
+                                fallbackRawWork.left, fallbackRawWork.top,
+                                fallbackRawWork.right, fallbackRawWork.bottom});
+                        if (prep.dpiChanged) {
+                            widget->dpi = mm_runtime::sanitizeDpi(prep.dpi);
+                            widget->dirty = true;
                         }
+                        widget->x = prep.x;
+                        widget->y = prep.y;
+                        RECT workRect{prep.workArea.left, prep.workArea.top, prep.workArea.right, prep.workArea.bottom};
                         workRect = applyDesktopMargins(workRect, layoutGlass);
                         const std::string persistDispId = desktop_widget::persistableDisplayId(savedTargetDisplay, targetMatch);
                         auto rect = widget_grid::place(workRect,{widget->x,widget->y},
@@ -6737,6 +6879,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         widget->needsPlacement = false;
                         widget->autoPlace = false;
                         widget->dirty = true;
+                    } else if (sessionRecoveredThisSync && widget->hwnd) {
+                        SetWindowPos(widget->hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     }
                     occupied.push_back(widget->bounds());
                 }
@@ -6799,9 +6943,20 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
             }
 
-            // 全屏/最大化窗口遮挡智能休眠：完全被遮盖时跳过背景捕获与重绘（0% 遮挡绘制）
+            const bool sessionSuspended = g_desktopSessionSuspended.load(std::memory_order_acquire);
+            if (sessionSuspended) {
+                return desktop_widget::kInfiniteWaitMs;
+            }
+
+            const bool liveModeRequested = (glassParams.backdropMode == desktop_glass::BackdropSampleMode::Live);
+            // 全屏/最大化窗口遮挡智能休眠：仅在存在玻璃组件或 Live 背景需求时执行 EnumWindows，跳过非玻璃冗余枚举
             bool occludedSleep = false;
-            if (glassParams.pauseOnOccluded && !visibleWidgetRects.empty()) {
+            if (desktop_widget::shouldCheckOcclusion(
+                    glassParams.pauseOnOccluded,
+                    !visibleWidgetRects.empty(),
+                    anyGlassWidget,
+                    liveModeRequested,
+                    sessionSuspended)) {
                 const auto occluders = desktop_glass::Win32DesktopBackdropService::collectOccluderWindows(selfHwnds);
                 occludedSleep = desktop_glass::areAllWidgetsOccluded(visibleWidgetRects, occluders);
             }
@@ -6810,17 +6965,19 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 backdropService.refreshWallpaperIfNeeded(wic.Get(), false);
             }
             const std::uint32_t liveIntervalMs = std::max<std::uint32_t>(16u, 1000u / std::clamp<std::uint32_t>(glassParams.liveCaptureFps, 15u, 60u));
-            const bool liveActive = !occludedSleep && anyGlassWidget &&
-                (glassParams.backdropMode == desktop_glass::BackdropSampleMode::Live);
+            const bool liveActive = !occludedSleep && anyGlassWidget && liveModeRequested;
             if (liveActive && (nowMs - lastLiveCaptureMs >= liveIntervalMs)) {
                 lastLiveCaptureMs = nowMs;
                 ++liveCaptureFrame;
             }
 
-            if (!occludedSleep && wic && d2d && fonts.dw) {
-                desktop_glass::BgraImage sampledBackdrop;
-                for (auto& [id, ww] : windows) {
-                    if (!ww->hwnd || !ww->stackVisible) continue;
+            for (auto& [id, ww] : windows) {
+                if (!ww->hwnd || !ww->stackVisible) continue;
+                bool stillFlipping = false;
+                std::uint32_t flipRemainingMs = 0;
+
+                if (!occludedSleep && wic && d2d && fonts.dw) {
+                    desktop_glass::BgraImage sampledBackdrop;
                     const bool flipActive = !ww->previousClock.empty();
                     const std::uint64_t renderHash = computeWidgetRenderHash(
                         *ww, parsedRoot, wdRoot, clockNow, historyGeneration,
@@ -6832,8 +6989,6 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         renderHash,
                         ww->lastRenderHash);
 
-                    bool stillFlipping = false;
-                    std::uint32_t flipRemainingMs = 0;
                     if (needPaint) {
                         WidgetRenderData rd;
                         if (flipActive) {
@@ -6885,14 +7040,14 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             ww->lastRenderHash = renderHash;
                         }
                     }
-
-                    desktop_widget::WidgetScheduleEntry entry{};
-                    entry.granularity = desktop_widget::classifyWidgetTimeGranularity(ww->kind, ww->size);
-                    entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame");
-                    entry.clockFlipAnimating = stillFlipping;
-                    entry.clockFlipRemainingMs = flipRemainingMs;
-                    scheduleEntries.push_back(entry);
                 }
+
+                desktop_widget::WidgetScheduleEntry entry{};
+                entry.granularity = desktop_widget::classifyWidgetTimeGranularity(ww->kind, ww->size);
+                entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame");
+                entry.clockFlipAnimating = stillFlipping;
+                entry.clockFlipRemainingMs = flipRemainingMs;
+                scheduleEntries.push_back(entry);
             }
 
             SYSTEMTIME afterSt{};
@@ -6903,14 +7058,17 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 afterSt.wHour, afterSt.wMinute, afterSt.wSecond, afterSt.wMilliseconds,
                 afterTickMs
             };
-            std::uint32_t schedWait = occludedSleep
-                ? 600u
-                : desktop_widget::computeDesktopWaitTimeoutMs(scheduleEntries, afterNow);
-            if (liveActive) {
-                const std::uint64_t elapsed = afterTickMs >= lastLiveCaptureMs ? (afterTickMs - lastLiveCaptureMs) : 0ULL;
-                const std::uint32_t liveRem = elapsed >= liveIntervalMs ? 1u : static_cast<std::uint32_t>(liveIntervalMs - elapsed);
-                schedWait = std::min(schedWait, liveRem);
-            }
+            const std::uint64_t liveElapsed = afterTickMs >= lastLiveCaptureMs ? (afterTickMs - lastLiveCaptureMs) : 0ULL;
+            const std::uint32_t liveRem = liveElapsed >= liveIntervalMs ? 1u : static_cast<std::uint32_t>(liveIntervalMs - liveElapsed);
+            desktop_widget::DesktopEffectiveWaitInput waitIn{};
+            waitIn.sessionSuspended = sessionSuspended;
+            waitIn.occludedSleep = occludedSleep;
+            waitIn.anyGlassWidget = anyGlassWidget;
+            waitIn.liveModeRequested = liveModeRequested;
+            waitIn.liveIntervalMs = liveIntervalMs;
+            waitIn.liveRemainingMs = liveRem;
+            const std::uint32_t schedWait = desktop_widget::computeEffectiveDesktopWaitTimeoutMs(
+                scheduleEntries, afterNow, waitIn);
             if (auto persistWait = persistQueue.nextWaitMs(afterTickMs)) {
                 return std::min(schedWait, *persistWait);
             }
@@ -6950,6 +7108,14 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
     // 外层 CoScopeGuard 复用单一 WinRT/COM 套间，避免循环内 90+ 次渲染重复销毁工厂缓存与套间。
     CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
     if (!coGuard.ok()) return 5;
+    // 确保无论正常返回还是异常退出，都在 CoScopeGuard::~CoScopeGuard() 反初始化 COM 前释放 Skia DirectWrite 字体缓存。
+    struct VerifyFontCacheCleanupGuard {
+        ~VerifyFontCacheCleanupGuard() noexcept {
+#ifdef DOTISLE_HAS_SKIA
+            skia_ui::shutdownFontCache();
+#endif
+        }
+    } verifyFontCacheGuard;
     try {
         std::wstring dir = utf8ToWide(path, len);
         if (dir.empty()) return 1;

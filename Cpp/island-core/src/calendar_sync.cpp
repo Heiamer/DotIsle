@@ -1,6 +1,7 @@
 #include "calendar_sync.h"
 #include "calendar_duration.h"
 #include "calendar_winhttp_guard.h"
+#include "config_backup.h"
 #include "local_ics_path_core.h"
 #include "utf8_util.h"
 
@@ -2911,35 +2912,18 @@ bool saveCalendarCredentialDpapi(
         if (errorOut) *errorOut = "DPAPI 加密凭据失败";
         return false;
     }
-    std::error_code ec;
-    auto target = credentialFilePath(dataDir, sourceId);
-    std::filesystem::create_directories(target.parent_path(), ec);
-    auto tmp = target;
-    tmp += ".tmp";
-    bool written = false;
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (ofs) {
-            ofs.write(reinterpret_cast<const char*>(outBlob.pbData), static_cast<std::streamsize>(outBlob.cbData));
-            ofs.flush();
-            written = ofs.good();
-        }
-    }
+    const auto target = credentialFilePath(dataDir, sourceId);
+    island::backup::BackupError writeErr;
+    const bool written = island::backup::atomicWriteFile(
+        target,
+        std::string_view(reinterpret_cast<const char*>(outBlob.pbData),
+                         static_cast<std::size_t>(outBlob.cbData)),
+        writeErr);
     LocalFree(outBlob.pbData);
     if (!written) {
-        std::filesystem::remove(tmp, ec);
-        if (errorOut) *errorOut = "写入加密凭据文件失败";
-        return false;
-    }
-    std::filesystem::rename(tmp, target, ec);
-    if (ec) {
-        std::filesystem::remove(target, ec);
-        ec.clear();
-        std::filesystem::rename(tmp, target, ec);
-    }
-    if (ec) {
-        std::filesystem::remove(tmp, ec);
-        if (errorOut) *errorOut = "替换加密凭据文件失败";
+        if (errorOut) {
+            *errorOut = writeErr.messageZh.empty() ? "替换加密凭据文件失败" : writeErr.messageZh;
+        }
         return false;
     }
     return true;

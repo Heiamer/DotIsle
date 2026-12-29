@@ -386,6 +386,11 @@ struct Backend {
     UniqueWinHttp coverHttpSession;
     media_async::NeteaseCoverAsyncLoader<std::shared_ptr<Artwork>> coverAsync;
 
+    static bool& tlCoverComInitialized() noexcept {
+        thread_local bool initialized = false;
+        return initialized;
+    }
+
     explicit Backend(const Settings& server)
         : settings(server),
           coverAsync(
@@ -397,7 +402,7 @@ struct Backend {
                   if (alive && alive->load(std::memory_order_acquire) && onWake) onWake();
               },
               [this]() {
-                  (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                  tlCoverComInitialized() = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
                   coverHttpSession.reset(WinHttpOpen(L"DotIsle/6.0.0 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
                   if (coverHttpSession) {
@@ -406,7 +411,10 @@ struct Backend {
               },
               [this]() {
                   coverHttpSession.reset();
-                  CoUninitialize();
+                  if (tlCoverComInitialized()) {
+                      tlCoverComInitialized() = false;
+                      CoUninitialize();
+                  }
               }) {
         auto root = environment(L"DOTISLE_POC_MEDIA_DIR");
         folder = std::filesystem::path(root.empty() ? settings.data : root)/L"Lyrics";

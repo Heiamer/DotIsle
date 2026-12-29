@@ -563,7 +563,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				t.Fatalf("%s: Settings Island Size tab missing 'CompactWidth' slider", mode.name)
 			}
 			islandSettingsImg := ttIslandSettings.Image()
-			islandFrac := clamp01((a.islandFloat("CompactWidth", 260) - 140) / (480 - 140))
+			islandFrac := clamp01((a.islandFloat("CompactWidth", 260) - 180) / (420 - 180))
 			assertSliderVisualPixels(t, islandSettingsImg, islandSliderRect, islandFrac, tok.blue, tok.onBlue, mode.minVisual, mode.name+" Settings CompactWidth slider")
 
 			// 2c. Widgets page (PageWidgets, pages_widgets.go:445-457 -> default_style.go / kit.go):

@@ -110,9 +110,7 @@ Path executableDir() {
 } // namespace
 
 UpdaterService::~UpdaterService() {
-    cancelFlag.store(true, std::memory_order_release);
-    cancelGroup.cancel();
-    if (worker.joinable()) worker.join();
+    shutdown();
 }
 
 void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged, std::wstring endpoint) {
@@ -293,14 +291,20 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
 }
 
 void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
-    if (workerRunning.load(std::memory_order_acquire)) return;
+    if (shuttingDown.load(std::memory_order_acquire) || workerRunning.load(std::memory_order_acquire)) return;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") return;
     }
-    cancelFlag.store(true, std::memory_order_release);
-    cancelGroup.cancel();
-    if (worker.joinable()) worker.join();
+    workerLifecycle.stop(
+        workerMu,
+        /*permanent=*/false,
+        []() {},
+        [this]() {
+            cancelFlag.store(true, std::memory_order_release);
+            cancelGroup.cancel();
+        });
+    if (shuttingDown.load(std::memory_order_acquire)) return;
     cancelFlag.store(false, std::memory_order_release);
     cancelGroup.reset();
     uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -317,8 +321,11 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
     }
     notify();
 
-    workerRunning.store(true,std::memory_order_release);
-    worker = std::thread([this, channel, source, gen]() {
+    std::unique_lock<std::mutex> wlock(workerMu);
+    if (shuttingDown.load(std::memory_order_acquire)) return;
+    workerLifecycle.startLocked(
+        wlock,
+        [this, channel, source, gen]() {
         WorkerDone finished{workerRunning};
         const HRESULT init = RoInitialize(RO_INIT_MULTITHREADED);
         // Prefer the selected mirror, then try the other public feeds.
@@ -377,11 +384,12 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
             }
         }
         notify();
-    });
+    },
+    [this]() { workerRunning.store(true, std::memory_order_release); });
 }
 
 void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
-    if (workerRunning.load(std::memory_order_acquire)) return;
+    if (shuttingDown.load(std::memory_order_acquire) || workerRunning.load(std::memory_order_acquire)) return;
     std::wstring pkgUrl, shaUrl, pkgName, ver;
     Path cacheDir;
     bool allowLoopback = false;
@@ -400,9 +408,15 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         return;
     }
 
-    cancelFlag.store(true, std::memory_order_release);
-    cancelGroup.cancel();
-    if (worker.joinable()) worker.join();
+    workerLifecycle.stop(
+        workerMu,
+        /*permanent=*/false,
+        []() {},
+        [this]() {
+            cancelFlag.store(true, std::memory_order_release);
+            cancelGroup.cancel();
+        });
+    if (shuttingDown.load(std::memory_order_acquire)) return;
     cancelFlag.store(false, std::memory_order_release);
     cancelGroup.reset();
     uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -416,8 +430,11 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     }
     notify();
 
-    workerRunning.store(true, std::memory_order_release);
-    worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen, allowLoopback]() {
+    std::unique_lock<std::mutex> wlock(workerMu);
+    if (shuttingDown.load(std::memory_order_acquire)) return;
+    workerLifecycle.startLocked(
+        wlock,
+        [this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen, allowLoopback]() {
         WorkerDone finished{workerRunning};
         std::wstring err;
 
@@ -519,7 +536,8 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
             st.message = L"v" + ver + L" 已下载并校验完成，点击立即安装并重启";
         }
         notify();
-    });
+    },
+    [this]() { workerRunning.store(true, std::memory_order_release); });
 }
 
 void UpdaterService::cancel() {
@@ -534,6 +552,31 @@ void UpdaterService::cancel() {
         st.totalBytes = 0;
     }
     notify();
+}
+
+void UpdaterService::shutdown() {
+    shuttingDown.store(true, std::memory_order_release);
+    cancelFlag.store(true, std::memory_order_release);
+    cancelGroup.cancel();
+    generation.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::scoped_lock lock(mu);
+        onChanged = {};
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying") {
+            st.phase = L"idle";
+            st.message = L"更新已取消，原程序保持不变";
+            st.receivedBytes = 0;
+            st.totalBytes = 0;
+        }
+    }
+    workerLifecycle.stop(
+        workerMu,
+        /*permanent=*/true,
+        []() {},
+        [this]() {
+            cancelFlag.store(true, std::memory_order_release);
+            cancelGroup.cancel();
+        });
 }
 
 bool UpdaterService::skip(std::wstring version) {

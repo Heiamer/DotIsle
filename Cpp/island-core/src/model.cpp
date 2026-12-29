@@ -10,6 +10,7 @@
 #include "config_backup.h"
 #include "ai_hook_install.h"
 #include "pipe_framing.h"
+#include "pe_and_int_guard.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
 #include "launch_target_security.h"
@@ -22,6 +23,7 @@
 #include "media_fallback.h"
 #include "displays.h"
 #include "multi_monitor.h"
+#include "multimonitor_runtime_core.h"
 #include "sources.h"
 #include "activation.h"
 #include <wincodec.h>
@@ -787,16 +789,17 @@ static ai_session::Config aiSessionConfigFrom(const Object& config, bool default
         auto v = obj.TryLookup(k);
         return (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
     };
-    cfg.activeWindowSec = std::clamp<int64_t>(static_cast<int64_t>(readNum(L"activeWindowSec", 600.0)), 30, 3600);
+    cfg.activeWindowSec = pe_int_guard::clampDoubleToInt<int64_t>(readNum(L"activeWindowSec", 600.0), 30, 3600, 600);
     auto hasStaleThreshold = obj.TryLookup(L"staleThresholdSec");
-    double staleDef = (hasStaleThreshold && hasStaleThreshold.ValueType() == JsonValueType::Number)
+    double staleDef = (hasStaleThreshold && hasStaleThreshold.ValueType() == JsonValueType::Number &&
+                       std::isfinite(hasStaleThreshold.GetNumber()))
                           ? hasStaleThreshold.GetNumber()
                           : static_cast<double>(cfg.activeWindowSec);
-    cfg.staleThresholdSec = std::clamp<int64_t>(static_cast<int64_t>(staleDef), 30, 3600);
+    cfg.staleThresholdSec = pe_int_guard::clampDoubleToInt<int64_t>(staleDef, 30, 3600, cfg.activeWindowSec);
     cfg.staleRetentionSec = std::max<int64_t>(
         cfg.staleThresholdSec,
-        std::clamp<int64_t>(static_cast<int64_t>(readNum(L"staleRetentionSec", 1800.0)), 60, 7200));
-    cfg.approvalTimeoutSec = std::clamp<int64_t>(static_cast<int64_t>(readNum(L"approvalTimeoutSec", 300.0)), 5, 3600);
+        pe_int_guard::clampDoubleToInt<int64_t>(readNum(L"staleRetentionSec", 1800.0), 60, 7200, 1800));
+    cfg.approvalTimeoutSec = pe_int_guard::clampDoubleToInt<int64_t>(readNum(L"approvalTimeoutSec", 300.0), 5, 3600, 300);
     cfg.allowApproval = readBool(L"allowApproval", true);
     cfg.jumpToWindow = readBool(L"jumpToWindow", true);
     return cfg;
@@ -881,7 +884,27 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
     out.SetNamedValue(L"hookStatus", hookStatus);
     out.SetNamedValue(L"activeCount", num(static_cast<double>(listSnapshot.size())));
     out.SetNamedValue(L"pendingApprovals", num(static_cast<double>(pendingApprovals)));
+    out.SetNamedValue(L"httpHookPort", num(static_cast<double>(tracker.httpHookPort())));
     return out;
+}
+
+static std::optional<uint16_t> resolveHttpHookPort(bool isTestPipe) {
+    if (!isTestPipe) {
+        return uint16_t{19876};
+    }
+    const auto portEnv = environment(L"DOTISLE_TEST_HTTP_HOOK_PORT");
+    if (portEnv.empty()) {
+        return std::nullopt;
+    }
+    try {
+        size_t pos = 0;
+        const unsigned long parsed = std::stoul(portEnv, &pos, 10);
+        if (pos == portEnv.size() && parsed <= 65535UL) {
+            return static_cast<uint16_t>(parsed);
+        }
+    } catch (...) {
+    }
+    return std::nullopt;
 }
 
 static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, View component, Activity& next) {
@@ -1260,6 +1283,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     }
     const auto aiCfg = aiSessionConfigFrom(config, !testPipe());
     aiSessions.setConfig(aiCfg);
+    aiSessions.setSuspended(server.locked || server.fullscreenSuppressed || server.manual || !enabled);
     aiSessions.setSearchPaths(ai_session::defaultSearchPaths(directory));
     aiSessions.startBackground([this] {
         aiSessionsDirty.store(true, std::memory_order_relaxed);
@@ -1273,9 +1297,9 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
-        if (!testPipe()) {
+        if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
             aiSessions.startHttpHookServer(
-                19876,
+                *hookPort,
                 ai_session::http_security::loadOrCreatePersistedHookToken(directory));
         }
     }
@@ -1790,9 +1814,9 @@ bool Model::reloadSettings(Text* outError, bool reloadData) {
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
-        if (!testPipe()) {
+        if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
             aiSessions.startHttpHookServer(
-                19876,
+                *hookPort,
                 ai_session::http_security::loadOrCreatePersistedHookToken(directory));
         }
     } else if (!nextAiCfg.enabled) {
@@ -1970,7 +1994,15 @@ bool Model::configure(View command,const Object& value) {
         bool motion = key.starts_with(L"Motion") || key.starts_with(L"Spring");
         bool capNull = key==L"CapsuleCornerRadius" && data.ValueType()==JsonValueType::Null;
         require(motion || capNull || key==L"IslandModuleOrder" || (key!=L"SoundLibraryVersion" && base.HasKey(key) && base.Lookup(key).ValueType()==data.ValueType()),L"不支持的设置或类型错误");
-        if (key==L"IslandModuleOrder") validateOrder(data.GetArray());
+        if (key==L"IslandModuleOrder") {
+            if (data.ValueType() == JsonValueType::Null) {
+                // Canonical default: null
+            } else if (data.ValueType() == JsonValueType::Array) {
+                validateOrder(data.GetArray());
+            } else {
+                require(false, L"模块排序参数无效");
+            }
+        }
         else if (key==L"PlayerResponseMode") require(data.GetString()==L"All" || data.GetString()==L"Selected",L"播放器响应范围无效");
         else if (key==L"SelectedSources" || key==L"IgnoredSources" || key==L"LocalFolders") {
             data = mediaList(key,data.GetArray());
@@ -2531,7 +2563,7 @@ static Object widgetOptions(const Object& item) {
 void Model::refreshWidgetSources() {
     const auto primary = weatherCity();
     weather.select(primary);
-    desktopGpu = desktopDisk = desktopNet = desktopAudio = false;
+    desktopGpu = desktopDisk = desktopNet = desktopAudio = desktopBattery = false;
     std::vector<Text> cities;
     if (config.GetNamedBoolean(L"WidgetSystemEnabled",true)) {
         for (auto entry : config.GetNamedArray(L"DesktopWidgets",Array{})) {
@@ -2543,6 +2575,7 @@ void Model::refreshWidgetSources() {
             desktopDisk |= kind == L"diskSpeed" || kind == L"system" || kind == L"System";
             desktopNet |= kind == L"netSpeed";
             desktopAudio |= kind == L"volumeSlider";
+            desktopBattery |= kind == L"battery" || kind == L"wireless";
             if (kind != L"weather" && kind != L"daylight") continue;
             auto city = field(widgetOptions(item),L"city");
             if (!city.empty() && city != primary) {
@@ -2681,7 +2714,10 @@ void Model::publish(bool animate) {
                     qm.remaining = static_cast<float>(std::clamp(rv.GetNumber(), 0.0, 100.0));
                 }
                 if (auto rsv = mObj.TryLookup(L"resetAt"); rsv && rsv.ValueType() == JsonValueType::Number) {
-                    qm.resetText = formatResetText(static_cast<int64_t>(rsv.GetNumber()));
+                    const double rawReset = rsv.GetNumber();
+                    if (std::isfinite(rawReset) && rawReset > 0.0 && rawReset < 9223372036854775808.0) {
+                        qm.resetText = formatResetText(static_cast<int64_t>(rawReset));
+                    }
                 }
                 if (!qm.label.empty() || qm.remaining >= 0.f) {
                     row.metrics.push_back(std::move(qm));
@@ -3071,14 +3107,14 @@ void Model::publish(bool animate) {
             pcfg.edgePeekAnchor = persistent::parseEdgeAnchor(field(po, L"edge_peek_anchor", L"top"));
             pcfg.idleContent = persistent::parseIdleContent(field(po, L"idle_content", L"clock"));
             pcfg.idleClockFormat = persistent::parseClockFormat(field(po, L"idle_clock_format", L"date_hm"));
-            pcfg.stripMaxTiles = static_cast<int>(std::lround(po.GetNamedNumber(L"strip_max_tiles", 10.0)));
-            pcfg.stripMaxWidth = static_cast<int>(std::lround(po.GetNamedNumber(L"strip_max_width", 960.0)));
+            pcfg.stripMaxTiles = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"strip_max_tiles", 10.0), 1, 64, 10);
+            pcfg.stripMaxWidth = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"strip_max_width", 960.0), 200, 4096, 960);
             pcfg.stripCompressOnMedia = po.GetNamedBoolean(L"strip_compress_on_media", true);
             pcfg.avoidMaximized = po.GetNamedBoolean(L"avoid_maximized", false);
-            pcfg.idleOpacity = static_cast<int>(std::lround(po.GetNamedNumber(L"idle_opacity", 55.0)));
+            pcfg.idleOpacity = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"idle_opacity", 55.0), 10, 100, 55);
             pcfg.expandTrigger = persistent::parseExpandTrigger(field(po, L"expand_trigger", L"hover"));
-            pcfg.hoverExpandDelayMs = static_cast<int>(std::lround(po.GetNamedNumber(L"hover_expand_delay_ms", 300.0)));
-            pcfg.collapseDelayMs = static_cast<int>(std::lround(po.GetNamedNumber(L"collapse_delay_ms", 450.0)));
+            pcfg.hoverExpandDelayMs = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"hover_expand_delay_ms", 300.0), 0, 5000, 300);
+            pcfg.collapseDelayMs = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"collapse_delay_ms", 450.0), 0, 5000, 450);
             pcfg.wheelPagingEnabled = po.GetNamedBoolean(L"wheel_paging_enabled", true);
             pcfg.globalClickThrough = po.GetNamedBoolean(L"global_click_through", false);
             pcfg.reducedMotion = po.GetNamedBoolean(L"reduced_motion", false);
@@ -3273,14 +3309,14 @@ void Model::snapshot(const Object& state) {
     snapshotVis.manualHidden = server.manual;
     snapshotVis.locked = server.locked;
     snapshotVis.fullscreen = server.fullscreenSuppressed;
-    snapshotVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
-        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    snapshotVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio;
     snapshotVis.production = server.media && !testPipe();
     telemetry::FeatureFlags snapshotFlags{};
     snapshotFlags.desktopGpu = desktopGpu;
     snapshotFlags.desktopNet = desktopNet;
     snapshotFlags.desktopDisk = desktopDisk;
     snapshotFlags.desktopAudio = desktopAudio;
+    snapshotFlags.desktopBattery = desktopBattery;
     const auto snapshotProbe = telemetry::evaluateProbes(snapshotVis, snapshotFlags);
     bool wantVolumePoll = false;
     if (desktopAudio && snapshotProbe.sampleSnapshotVolume && now >= nextVolume) {
@@ -3950,10 +3986,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             target = reinterpret_cast<HWND>(static_cast<uintptr_t>(hv.GetNumber()));
         }
         const auto res = clipboardHistory.restoreFocusAndPaste(field(value, L"id"), target, window);
+        const bool ok = res.pasted && res.errorCode.empty();
+        response.SetNamedValue(L"success", flag(ok));
         response.SetNamedValue(L"copied", flag(res.copied));
         response.SetNamedValue(L"pasted", flag(res.pasted));
         if (!res.errorCode.empty()) response.SetNamedValue(L"errorCode", str(res.errorCode));
-        response.SetNamedValue(L"message", str(res.message));
+        response.SetNamedValue(L"message", str(res.message.empty() && !ok ? L"剪贴板回贴失败" : res.message));
         return;
     }
     if (command == L"clipboardDragOut") {
@@ -4878,10 +4916,17 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             }
         } else if (command==L"aiSessionInstallHook") {
             // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），严格拒写损坏 JSON、原子替换并注入 Bearer Token 认证
+            const auto tool = field(value, L"tool", L"all");
+            if (!ai_hook_install::isSupportedHookTool(std::wstring_view(tool))) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"errorCode", str(L"UNSUPPORTED_HOOK_TOOL"));
+                response.SetNamedValue(L"message", str(L"不支持的 Agent 工具类型，仅支持 claude / cursor / gemini / antigravity / all"));
+                response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
+                return;
+            }
             wchar_t upBuf[MAX_PATH]{};
             require(GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0, L"无法获取用户目录");
             const std::filesystem::path home(upBuf);
-            const auto tool = field(value, L"tool", L"all");
             std::filesystem::path curlConfigPath;
             const std::string hookToken = ai_session::http_security::loadOrCreatePersistedHookToken(directory, &curlConfigPath);
             require(!hookToken.empty() && !curlConfigPath.empty(), L"无法生成本地 Hook 认证令牌");
@@ -4908,6 +4953,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (tool == L"gemini" || tool == L"antigravity" || tool == L"all") {
                 installOne(home / L".gemini" / L"settings.json", {"BeforeTool", "AfterTool"});
             }
+            if (configuredCount == 0) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"message", str(L"未能写入 Hook 配置文件"));
+                response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
+                return;
+            }
             // 自动启用 AI 会话监控并启动带 Bearer Token 认证的本地 HTTP Hook 服务（19876）
             if (!invalidSettings) {
                 auto next = Object::Parse(config.Stringify());
@@ -4918,9 +4969,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 config = next;
                 centerSettings = nullptr;
                 aiSessions.setConfig(aiSessionConfigFrom(config, !testPipe()));
-                if (!testPipe()) aiSessions.startHttpHookServer(19876, hookToken);
+                if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
+                    aiSessions.startHttpHookServer(*hookPort, hookToken);
+                }
             }
-            replyMsg = configuredCount > 0 ? L"已一键写入本地 Agent Hook 并启用实时监听" : L"未能写入 Hook 配置文件";
+            replyMsg = L"已一键写入本地 Agent Hook 并启用实时监听";
+            response.SetNamedValue(L"success", flag(true));
             response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
         } else if (command==L"aiQuotaSourceAdd") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
@@ -5049,8 +5103,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                     aiSessionsDirty.store(true, std::memory_order_relaxed);
                     SetEvent(server.wake.value);
                 });
+                if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
+                    aiSessions.startHttpHookServer(
+                        *hookPort,
+                        ai_session::http_security::loadOrCreatePersistedHookToken(directory));
+                }
             } else if (!nextAiCfg.enabled) {
                 aiSessions.stopHookServer();
+                aiSessions.stopHttpHookServer();
             }
             aiSessions.triggerAsyncPoll();
             publish(false);
@@ -5497,6 +5557,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
             std::wstring msg;
             bool started = updater.launchInstall(Path(selfPath).parent_path(), msg);
+            if (!started && msg.empty()) {
+                msg = L"无法启动更新安装程序，请稍后重试";
+            }
+            response.SetNamedValue(L"success", flag(started));
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
             response.SetNamedValue(L"message",str(msg));
             if (started && window) PostMessageW(window, WM_CLOSE, 0, 0);
@@ -5780,9 +5844,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 }
             }
         } else if (command==L"moduleApply") {
+            DWORD callerSettingsPid = 0;
+            if (auto pv = value.TryLookup(L"callerSettingsPid"); pv && pv.ValueType() == JsonValueType::Number) {
+                callerSettingsPid = static_cast<DWORD>(
+                    module_mgmt::parseCallerSettingsPid(pv.GetNumber(), static_cast<uint32_t>(GetCurrentProcessId())));
+            }
             outcome = moduleManager.apply(appDir, dataDir, testPipe());
             if (outcome.success && outcome.shouldExitForApply) {
-                if (!launchModuleApplyHelper()) {
+                if (!launchModuleApplyHelper(callerSettingsPid)) {
                     outcome.success = false;
                     outcome.shouldExitForApply = false;
                     outcome.messageZh = "无法启动模块安装助手";
@@ -5891,13 +5960,23 @@ void Model::input() {
             }
             else if (event.command==L"sideDockSnap") {
                 if (!invalidSettings) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     auto sd = config.GetNamedObject(L"sideDock", Object{});
-                    sd.SetNamedValue(L"edge", str(event.id == L"Right" ? L"Right" : L"Left"));
+                    sd.SetNamedValue(L"edge", str(payload.primaryValue == L"Right" ? L"Right" : L"Left"));
                     if (event.revision >= 0.0 && event.revision <= 1.0) sd.SetNamedValue(L"yRatio", num(event.revision));
                     config.SetNamedValue(L"sideDock", sd);
                     config.SetNamedValue(L"dockMode", str(L"Side"));
                     config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
                     config.SetNamedValue(L"Floating", flag(false));
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
+                    }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
                     publish(true);
@@ -5905,6 +5984,7 @@ void Model::input() {
             }
             else if (event.command==L"taskbarSnap") {
                 if (!invalidSettings) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     config.SetNamedValue(L"dockMode", str(L"Taskbar"));
                     config.SetNamedValue(L"TaskbarModeEnabled", flag(true));
                     config.SetNamedValue(L"Floating", flag(false));
@@ -5917,6 +5997,15 @@ void Model::input() {
                         tb.SetNamedValue(L"alignMode", str(L"Free"));
                         config.SetNamedValue(L"taskbar", tb);
                     }
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
+                    }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
                     publish(true);
@@ -5924,10 +6013,20 @@ void Model::input() {
             }
             else if (event.command==L"sideDockDetach" || event.command==L"sideDockToTop") {
                 if (!invalidSettings) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     config.SetNamedValue(L"dockMode", str(L"Top"));
                     config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
                     if (event.command==L"sideDockToTop" && event.revision >= 0.05 && event.revision <= 0.95) {
                         config.SetNamedValue(L"CenterX", num(event.revision));
+                    }
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
                     }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
@@ -5936,7 +6035,17 @@ void Model::input() {
             }
             else if (event.command==L"topEdgeMoveX") {
                 if (!invalidSettings && event.revision >= 0.05 && event.revision <= 0.95) {
+                    const auto payload = mm_runtime::parseDockCommandPayload(event.id);
                     config.SetNamedValue(L"CenterX", num(event.revision));
+                    if (!payload.targetDisplayId.empty()) {
+                        const auto list = displays();
+                        for (const auto& scr : list) {
+                            if (scr.id == payload.targetDisplayId || scr.device == payload.targetDisplayId) {
+                                config.SetNamedValue(L"Display", str(scr.id));
+                                break;
+                            }
+                        }
+                    }
                     saveSettings(config);
                     invalidateSettingsSnapshot();
                     publish(false);
@@ -6447,7 +6556,7 @@ void Model::flush() {
 
 void Model::shutdown() {
     flush();
-    updater.cancel();
+    updater.shutdown();
     calendarSync.stop();
     quotaMonitor.stop();
     aiSessions.stopHookServer();
@@ -6462,8 +6571,7 @@ DWORD Model::delay() const {
     ctx.visibility.manualHidden = server.manual;
     ctx.visibility.locked = server.locked;
     ctx.visibility.fullscreen = server.fullscreenSuppressed;
-    ctx.visibility.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
-        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    ctx.visibility.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio;
     ctx.soundsActive = sounds.active();
     ctx.timerRunning = running;
     ctx.noticeActive = noticeUntil != 0;
@@ -6487,6 +6595,8 @@ void Model::tick() {
         publish(false);
         SetEvent(server.wake.value);
     }
+    const bool aiStandby = server.locked || server.fullscreenSuppressed || server.manual || !enabled;
+    aiSessions.setSuspended(aiStandby);
     if (aiSessionsDirty.exchange(false, std::memory_order_relaxed)) {
         publish(false);
         SetEvent(server.wake.value);
@@ -6587,7 +6697,7 @@ void Model::tick() {
                     }
                     card.detail = std::move(detail);
                     card.value = tasks.now;
-                    pendingCalendarReminders.push_back(std::move(card));
+                    pendingCalendarReminders.enqueue(m.dedupeKey, m.startSec, m.endSec, std::move(card), nowUnix);
                 }
             }
         }
@@ -6598,8 +6708,7 @@ void Model::tick() {
     telemetryVis.manualHidden = server.manual;
     telemetryVis.locked = server.locked;
     telemetryVis.fullscreen = server.fullscreenSuppressed;
-    telemetryVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
-        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    telemetryVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio;
     telemetryVis.production = production;
     telemetry::FeatureFlags telemetryFlags{};
     telemetryFlags.wantIslandMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
@@ -6607,7 +6716,10 @@ void Model::tick() {
     telemetryFlags.desktopNet = desktopNet;
     telemetryFlags.desktopDisk = desktopDisk;
     telemetryFlags.desktopAudio = desktopAudio;
-    telemetryFlags.showDevicesOrReminders = config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    telemetryFlags.desktopBattery = desktopBattery;
+    telemetryFlags.showResidentDevices = config.GetNamedBoolean(L"IslandResidentShowDevices");
+    telemetryFlags.deviceRemindersEnabled = config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    telemetryFlags.showDevicesOrReminders = telemetryFlags.showResidentDevices;
     if (telemetryVis.islandVisible() && config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
         auto po = config.GetNamedObject(L"persistent");
         if (field(po, L"mode", L"active_only") != L"active_only") {
@@ -6679,12 +6791,14 @@ void Model::tick() {
         }
     }
     if (allow && !phase && !noticeUntil && !pendingCalendarReminders.empty()) {
-        notice = std::move(pendingCalendarReminders.front());
-        pendingCalendarReminders.pop_front();
-        noticeKind = L"calendar";
-        noticeUntil = now + 6500;
-        track(L"calendar", notice);
-        changed = true;
+        Activity nextCalNotice;
+        if (pendingCalendarReminders.popNextValid(unixNowModel(), nextCalNotice)) {
+            notice = std::move(nextCalNotice);
+            noticeKind = L"calendar";
+            noticeUntil = now + 6500;
+            track(L"calendar", notice);
+            changed = true;
+        }
     }
     if (minute && tasks.today!=automation.date) {
         automation.date = tasks.today;
@@ -6952,7 +7066,7 @@ void Model::initializeModules() {
     }
 }
 
-bool Model::launchModuleApplyHelper() {
+bool Model::launchModuleApplyHelper(DWORD callerSettingsPid) {
     if (directory.empty()) return false;
     wchar_t exePath[32768]{};
     const DWORD len = GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
@@ -6967,18 +7081,16 @@ bool Model::launchModuleApplyHelper() {
         forwarded += L"\"";
     }
     const auto pending = module_mgmt::ModuleManager::readPendingApply(directory);
+    const auto stagedPathOpt = module_mgmt::ModuleManager::pathFromUtf8(pending.staged);
+    if (!stagedPathOpt.has_value() || stagedPathOpt->empty()) return false;
     module_mgmt::ModuleManager::writePendingApply(
-        directory, currentModuleAppDir(), pending.id, pending.fileName, pending.staged,
+        directory, currentModuleAppDir(), pending.id, pending.fileName, *stagedPathOpt,
         pending.rollback, pending.rollbackFailed,
         wideToUtf8Model(exePath), wideToUtf8Model(forwarded),
         wideToUtf8Model(Path(exePath).parent_path().wstring()));
-    std::wstring helper = L"\"";
-    helper += exePath;
-    helper += L"\" --apply-module-update --wait-pid ";
-    helper += std::to_wstring(GetCurrentProcessId());
-    helper += L" --data-dir \"";
-    helper += directory.wstring();
-    helper += L"\"";
+    std::wstring helper = module_mgmt::buildModuleApplyHelperArgs(
+        exePath, static_cast<uint32_t>(GetCurrentProcessId()),
+        static_cast<uint32_t>(callerSettingsPid), directory.wstring());
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION info{};
     std::wstring mutableCmd = helper;

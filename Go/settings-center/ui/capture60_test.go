@@ -182,7 +182,7 @@ func installFixture60(a *App, cover string) {
 			"currentLine":        "为你弹奏萧邦的夜曲",
 			"currentTranslation": "纪念我死去的爱情",
 			"nextLine":           "纪念我死去的爱情",
-			"wordScanProgress":   float64(.42),
+			"wordFraction":       float64(.42),
 		},
 	}
 	a.State["todos"] = []any{

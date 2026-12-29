@@ -25,7 +25,18 @@ var sponsorHonorRoll = []string{
 
 const sponsorNoticeText = "请您捐赠时备注您的id 以便我们将您登记上感谢名单，谢谢您对点屿的支持"
 
-var sponsorBitmaps = sync.OnceValue(func() [2]*ui.Bitmap {
+var (
+	sponsorBitmapsMu     sync.Mutex
+	sponsorBitmapsCached [2]*ui.Bitmap
+	sponsorBitmapsLoaded bool
+)
+
+func sponsorBitmaps() [2]*ui.Bitmap {
+	sponsorBitmapsMu.Lock()
+	defer sponsorBitmapsMu.Unlock()
+	if sponsorBitmapsLoaded {
+		return sponsorBitmapsCached
+	}
 	decode := func(raw []byte) *ui.Bitmap {
 		img, err := jpeg.Decode(bytes.NewReader(raw))
 		if err != nil {
@@ -33,8 +44,17 @@ var sponsorBitmaps = sync.OnceValue(func() [2]*ui.Bitmap {
 		}
 		return ui.NewBitmap(img)
 	}
-	return [2]*ui.Bitmap{decode(sponsorAlipayJPG), decode(sponsorWechatJPG)}
-})
+	sponsorBitmapsCached = [2]*ui.Bitmap{decode(sponsorAlipayJPG), decode(sponsorWechatJPG)}
+	sponsorBitmapsLoaded = true
+	return sponsorBitmapsCached
+}
+
+func clearSponsorBitmaps() {
+	sponsorBitmapsMu.Lock()
+	sponsorBitmapsCached = [2]*ui.Bitmap{}
+	sponsorBitmapsLoaded = false
+	sponsorBitmapsMu.Unlock()
+}
 
 // sponsorDialogView 渲染原生双码赞助与答谢名单弹窗。
 func (a *App) sponsorDialogView(w, h float32) {

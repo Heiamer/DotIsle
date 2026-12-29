@@ -1,6 +1,8 @@
 #pragma once
 #include <windows.h>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <cstdio>
 #include <source_location>
 #include "music.h"
@@ -116,6 +118,8 @@ public:
     bool active() const { return resources != nullptr; }
     HRESULT deviceRemovedReason() const noexcept;
     bool usingWarp() const noexcept;
+    bool shouldRetryHardwareRecovery(uint64_t nowMs) const noexcept;
+    std::optional<uint64_t> nextHardwareRecoveryMs(uint64_t nowMs) const noexcept;
 private:
     struct Resources;
     struct Device;

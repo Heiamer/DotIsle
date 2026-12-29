@@ -197,55 +197,7 @@ private:
     }
 
     std::optional<std::string> parseString() {
-        if (pos_ >= src_.size() || src_[pos_] != '"') return std::nullopt;
-        ++pos_;
-        std::string out;
-        while (pos_ < src_.size()) {
-            char c = src_[pos_++];
-            if (c == '"') return out;
-            if (static_cast<unsigned char>(c) < 0x20) return std::nullopt;
-            if (c == '\\') {
-                if (pos_ >= src_.size()) return std::nullopt;
-                char e = src_[pos_++];
-                switch (e) {
-                case '"': out.push_back('"'); break;
-                case '\\': out.push_back('\\'); break;
-                case '/': out.push_back('/'); break;
-                case 'b': out.push_back('\b'); break;
-                case 'f': out.push_back('\f'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case 't': out.push_back('\t'); break;
-                case 'u': {
-                    if (pos_ + 4 > src_.size()) return std::nullopt;
-                    unsigned code = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = src_[pos_++];
-                        code <<= 4;
-                        if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
-                        else return std::nullopt;
-                    }
-                    if (code < 0x80) {
-                        out.push_back(static_cast<char>(code));
-                    } else if (code < 0x800) {
-                        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    }
-                    break;
-                }
-                default: return std::nullopt;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return std::nullopt;
+        return hooks::decodeJsonStringLiteral(src_, pos_);
     }
 
     std::optional<JsonNode> parseNumber() {
@@ -1552,6 +1504,7 @@ void AiSessionTracker::setConfig(const Config& cfg) {
         }
     }
     wakePendingRequests(pendingToWake, "{}");
+    bgHookEventPending_.store(true, std::memory_order_release);
     triggerAsyncPoll();
 }
 
@@ -1585,7 +1538,9 @@ void AiSessionTracker::setApprovalCallback(ApprovalCallback cb) {
 void AiSessionTracker::startBackground(std::function<void()> onChanged) {
     stopBackground();
     bgIterations_.store(0, std::memory_order_release);
+    bgLastWaitMs_.store(0, std::memory_order_release);
     bgWorker_ = std::jthread([this, cb = std::move(onChanged)](std::stop_token stop) {
+        uint32_t consecutiveEmptyProbes = 0;
         while (!stop.stop_requested()) {
             uint64_t seenEpoch = 0;
             {
@@ -1594,18 +1549,54 @@ void AiSessionTracker::startBackground(std::function<void()> onChanged) {
             }
             bgIterations_.fetch_add(1, std::memory_order_acq_rel);
             const bool enabledNow = config().enabled;
-            if (enabledNow) {
-                if (poll(0) && cb) cb();
+            const bool suspendedNow = bgSuspended_.load(std::memory_order_acquire);
+            const bool hookTriggered = bgHookEventPending_.exchange(false, std::memory_order_acq_rel);
+
+            PollScheduleInput preIn{};
+            preIn.enabled = enabledNow;
+            preIn.suspended = suspendedNow;
+            preIn.hookEventPending = hookTriggered;
+            const auto preDecision = evaluatePollSchedule(preIn);
+
+            if (!preDecision.shouldPoll) {
+                consecutiveEmptyProbes = 0;
+                bgLastWaitMs_.store(0u, std::memory_order_release);
+                std::unique_lock lock(bgMutex_);
+                if (bgWakeEpoch_ != seenEpoch) {
+                    continue;
+                }
+                // 禁用态或待机挂起态（锁屏/全屏/隐藏）完全事件驱动等待：零周期唤醒。
+                bgCv_.wait(lock, stop, [&] { return bgWakeEpoch_ != seenEpoch; });
+                continue;
             }
+
+            if (hookTriggered) {
+                consecutiveEmptyProbes = 0;
+            }
+            if (poll(0) && cb) cb();
+
+            const bool hasActiveOrMatched = lastPollHadMatchedProcess_.load(std::memory_order_acquire);
+            const bool postHookPending = bgHookEventPending_.load(std::memory_order_acquire);
+            consecutiveEmptyProbes = nextConsecutiveEmptyProbes(
+                consecutiveEmptyProbes, hasActiveOrMatched, postHookPending);
+
+            PollScheduleInput postIn{};
+            postIn.enabled = config().enabled;
+            postIn.suspended = bgSuspended_.load(std::memory_order_acquire);
+            postIn.hasActiveOrMatchedProcess = hasActiveOrMatched;
+            postIn.consecutiveEmptyProbes = consecutiveEmptyProbes;
+            postIn.hookEventPending = postHookPending;
+            const auto postDecision = evaluatePollSchedule(postIn);
+            bgLastWaitMs_.store(postDecision.nextWaitMs, std::memory_order_release);
+
             std::unique_lock lock(bgMutex_);
             if (bgWakeEpoch_ != seenEpoch) {
                 continue;
             }
-            if (!enabledNow) {
-                // 禁用态完全事件驱动等待：零周期唤醒，直到 setConfig/triggerAsyncPoll 或 stopBackground 唤醒。
+            if (postDecision.indefiniteWait) {
                 bgCv_.wait(lock, stop, [&] { return bgWakeEpoch_ != seenEpoch; });
             } else {
-                bgCv_.wait_for(lock, stop, std::chrono::milliseconds(1500),
+                bgCv_.wait_for(lock, stop, std::chrono::milliseconds(postDecision.nextWaitMs),
                                [&] { return bgWakeEpoch_ != seenEpoch; });
             }
         }
@@ -1624,7 +1615,19 @@ void AiSessionTracker::stopBackground() {
     }
 }
 
+void AiSessionTracker::setSuspended(bool suspended) {
+    const bool prev = bgSuspended_.exchange(suspended, std::memory_order_acq_rel);
+    if (prev == suspended) {
+        return;
+    }
+    if (!suspended) {
+        bgHookEventPending_.store(true, std::memory_order_release);
+    }
+    triggerAsyncPoll();
+}
+
 void AiSessionTracker::triggerAsyncPoll() {
+    bgHookEventPending_.store(true, std::memory_order_release);
     {
         std::lock_guard lock(bgMutex_);
         ++bgWakeEpoch_;
@@ -1683,6 +1686,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
     };
 
     std::vector<AiSession> nextSessions;
+    bool anyMatchedProcess = false;
 
     auto buildTemplateFromState = [](AgentKind kind,
                                      const std::filesystem::path& file,
@@ -1739,6 +1743,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
             if (liveProcs.empty()) {
                 continue;
             }
+            anyMatchedProcess = true;
 
             // Verification Step 2 (MANDATORY): Real fresh session file with strict timestamp + non-terminal status
             std::vector<std::filesystem::path> files;
@@ -1969,6 +1974,7 @@ bool AiSessionTracker::poll(int64_t nowSec) {
 
         changed = (nextSessions != sessions_);
         sessions_ = std::move(nextSessions);
+        lastPollHadMatchedProcess_.store(anyMatchedProcess || !sessions_.empty(), std::memory_order_release);
     }
 
     wakePendingRequests(timedOutHooks, "{}");
@@ -2290,6 +2296,7 @@ std::optional<std::string> AiSessionTracker::ingestHookPayload(std::string_view 
 
     auto parsedEv = hooks::parseHookEventPayload(rawJson, nowSec);
     if (!parsedEv) return std::nullopt;
+    bgHookEventPending_.store(true, std::memory_order_release);
     const auto& ev = *parsedEv;
 
     std::vector<std::shared_ptr<PendingHookRequest>> dismissedPending;
@@ -3333,6 +3340,26 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             if (n <= 0) break;
             sent += static_cast<size_t>(n);
         }
+        // RFC 7230 §6.6 优雅半关闭：先发 FIN 再有界排空对端残余请求体，避免提前 closesocket 触发 TCP RST
+        // （例如客户端分两次 send 发送请求头与请求体，而服务端在头校验阶段即返回 401/403/415/413）。
+        shutdown(client, SD_SEND);
+        if (!isStopped()) {
+            constexpr size_t kMaxGracefulDrainBytes = 64 * 1024;
+            constexpr int64_t kMaxGracefulDrainMs = 200;
+            DWORD drainTimeoutMs = 50;
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+                       reinterpret_cast<const char*>(&drainTimeoutMs), sizeof(drainTimeoutMs));
+            const auto drainDeadline = std::chrono::steady_clock::now() +
+                                       std::chrono::milliseconds(kMaxGracefulDrainMs);
+            char drainBuf[2048];
+            size_t drained = 0;
+            while (!isStopped() && drained < kMaxGracefulDrainBytes &&
+                   std::chrono::steady_clock::now() < drainDeadline) {
+                const int dn = recv(client, drainBuf, static_cast<int>(sizeof(drainBuf)), 0);
+                if (dn <= 0) break;
+                drained += static_cast<size_t>(dn);
+            }
+        }
         closeSlotSocket(slot);
     };
 
@@ -3353,15 +3380,34 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     const std::string expectedToken = httpHookToken();
     char tmp[4096];
 
+    http_security::BodyReadOutcome readOutcome = http_security::BodyReadOutcome::Complete;
     while (!isStopped()) {
         const auto nowTp = std::chrono::steady_clock::now();
-        if (nowTp >= readDeadline) break;
+        if (nowTp >= readDeadline) {
+            readOutcome = http_security::BodyReadOutcome::TimedOut;
+            break;
+        }
         const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(readDeadline - nowTp).count();
         DWORD stepTimeoutMs = static_cast<DWORD>(std::clamp<int64_t>(remMs, 1, 5000));
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&stepTimeoutMs), sizeof(stepTimeoutMs));
 
         const int n = recv(client, tmp, sizeof(tmp), 0);
-        if (n <= 0) break;
+        if (n == 0) {
+            readOutcome = http_security::BodyReadOutcome::PrematureEofOrError;
+            break;
+        }
+        if (n < 0) {
+            const int wsaErr = WSAGetLastError();
+            if (wsaErr == WSAETIMEDOUT) {
+                if (std::chrono::steady_clock::now() >= readDeadline) {
+                    readOutcome = http_security::BodyReadOutcome::TimedOut;
+                    break;
+                }
+                continue;
+            }
+            readOutcome = http_security::BodyReadOutcome::PrematureEofOrError;
+            break;
+        }
         reqBuf.append(tmp, static_cast<size_t>(n));
         if (headerEnd == std::string::npos) {
             headerEnd = reqBuf.find("\r\n\r\n");
@@ -3380,6 +3426,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             }
         }
         if (headerEnd != std::string::npos && reqBuf.size() >= headerEnd + 4 + parsedHead.contentLength) {
+            readOutcome = http_security::BodyReadOutcome::Complete;
             break;
         }
     }
@@ -3401,8 +3448,18 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
         return;
     }
 
-    const std::string_view body(reqBuf.data() + headerEnd + 4,
-                                std::min<size_t>(parsedHead.contentLength, reqBuf.size() - (headerEnd + 4)));
+    const size_t receivedBodyBytes = reqBuf.size() - (headerEnd + 4);
+    const auto bodyCheck = http_security::validateHttpBodyCompleteness(
+        parsedHead.contentLength,
+        receivedBodyBytes,
+        isStopped() ? http_security::BodyReadOutcome::ServerStopped : readOutcome);
+    if (!bodyCheck.ok) {
+        sendHttpAndClose(bodyCheck.statusCode, bodyCheck.statusText,
+                         std::string("{\"error\":\"") + bodyCheck.errorCode + "\"}");
+        return;
+    }
+
+    const std::string_view body(reqBuf.data() + headerEnd + 4, parsedHead.contentLength);
     if (body.empty()) {
         sendHttpAndClose(200, "OK", "{}");
         return;

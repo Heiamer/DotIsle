@@ -59,7 +59,13 @@ struct FeatureFlags {
     bool desktopNet = false;
     bool desktopDisk = false;
     bool desktopAudio = false;
+    bool desktopBattery = false;
 
+    // 灵动岛常驻无线设备展示（仅在灵动岛真实可见时触发 30s 无线电量轮询）
+    bool showResidentDevices = false;
+    // 设备插拔事件提醒（由事件驱动，不应触发后台 30s 蓝牙电量轮询）
+    bool deviceRemindersEnabled = false;
+    // 兼容旧字段：等同于 showResidentDevices（不再包含仅事件驱动的 DeviceRemindersEnabled）
     bool showDevicesOrReminders = false;
 
     bool osdEnabled = false;

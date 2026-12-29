@@ -276,7 +276,11 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, name string, value
 		if message == "" {
 			message = "native command rejected"
 		}
-		fail(w, 422, message)
+		payload := map[string]any{"success": false, "error": message}
+		if code, ok := reply["errorCode"].(string); ok && code != "" {
+			payload["errorCode"] = code
+		}
+		send(w, 422, payload)
 		return
 	}
 	send(w, 200, reply)
