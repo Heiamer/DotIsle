@@ -969,7 +969,7 @@ inline CommandOutcome stageInspected(ModuleManager& mgr,
                                      const std::filesystem::path& dataDir,
                                      std::string_view id,
                                      const std::filesystem::path& sourcePath) {
-    if (!ModuleManager::isKnownModuleId(id)) {
+    if (!isKnownModuleId(id)) {
         return {false, "未知模块标识", false};
     }
     std::vector<std::filesystem::path> roots;
