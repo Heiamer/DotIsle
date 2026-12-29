@@ -463,7 +463,7 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(129)
 		}},
-		{"播放进度样式", "在动效预演中设置进度条和滑块", "进度条 滑块 音乐卡片 布局编辑器", "页面", func() {
+		{"播放进度样式", "在动效预演中设置进度条和滑块", "进度条 滑块 音乐卡片", "页面", func() {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(tabIslandProgressStyles)
 		}},

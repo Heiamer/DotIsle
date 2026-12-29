@@ -37,7 +37,7 @@ var settingsCategories = []settingCategory{
 		{129, "材质与取色", "设置胶囊和展开卡片的材质与颜色。", "耀光玻璃 亚克力 莫奈 动态取色 透明度"},
 		{130, "交互与提示", "调整常驻、悬停、拖动、手势和系统状态提示。", "托盘 位置 教程 cpu 时间 电量 滑动 全屏 自动隐藏 游戏"},
 		{131, "光效与动效", "调整光效、形变曲线和圆角。", "动画 高光 过渡"},
-		{tabIslandProgressStyles, "播放进度样式", "自定义音乐进度条及滑块。", "进度条样式 滑块样式 布局编辑器"},
+		{tabIslandProgressStyles, "播放进度样式", "自定义音乐进度条及滑块。", "进度条样式 滑块样式"},
 	}},
 	{"音乐与歌词", "music_note", []settingSection{
 		{132, "播放器与同步", "选择媒体来源，调整同步偏移。", "浏览器 媒体源 播放器 歌词延时"},
@@ -245,7 +245,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 			v := querySig.Peek()
 			if v != state.query {
 				state.query = v
-				state.navScroll = ui.ScrollState{}
+				state.navScroll = *ui.NewScrollState()
 				a.requestRebuild()
 			}
 		}).

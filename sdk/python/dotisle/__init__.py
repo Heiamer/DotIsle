@@ -36,7 +36,7 @@ API_VERSION = 1
 COMMANDS: dict[str, tuple[str, ...]] = {
     "island": ("toggleVisibility", "expand", "collapse", "islandSelect", "islandCycle", "dismissNotice",
                "islandPreview", "updatePersistent", "gesturePractice"),
-    "media": ("media", "favorite", "neteaseEnableSilent", "playbackProgressPreview", "musicLayoutPreview"),
+    "media": ("media", "favorite", "neteaseEnableSilent", "playbackProgressPreview"),
     "timers": ("timerCreate", "timerAction", "timerWorkflowEdit", "workflowTemplateSave",
                "workflowTemplateDelete", "focusResume", "focusResumeDismiss"),
     "todos": ("todos", "todoSave", "todoRestore", "todoComplete", "todoDelete", "todoSnooze",
@@ -350,10 +350,6 @@ class DotIsleClient:
     def preview_playback_progress(self, **options: Any) -> dict[str, Any]:
         """生成播放进度条预览图。options 如 width、ink、rail、animate、bar、thumb、thumbOn、spin、glow。"""
         return self.command("playbackProgressPreview", _compact(options))
-
-    def preview_music_layout(self, **options: Any) -> dict[str, Any]:
-        """生成音乐展开布局预览。options 为布局配置对象（enabled、transportTheme、barStyle 等）。"""
-        return self.command("musicLayoutPreview", _compact(options))
 
     # ---- 计时器 / 专注 / 流程 ----
     def timer_create(self, mode: str = "countdown", name: str = "", *,

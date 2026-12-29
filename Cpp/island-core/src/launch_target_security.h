@@ -405,4 +405,54 @@ inline LaunchTargetValidation ValidateLaunchTarget(std::wstring_view target,
     return ValidateLaunchTarget(std::string_view(*utf8), policy);
 }
 
+/// 校验 Windows AUMID（Application User Model ID）合法性，用于收口 shell:AppsFolder\<AUMID> 启动路径。
+/// 规则：非空且不超过 256 字符；禁止控制字符、空白、路径分隔符与命令注入字符；
+/// 仅允许 [A-Za-z0-9._!+-]，禁止首尾点号及 ".." 目录穿越片段。
+inline bool isValidAumid(std::string_view aumid) noexcept {
+    if (aumid.empty() || aumid.size() > 256) {
+        return false;
+    }
+    if (aumid.front() == '.' || aumid.back() == '.') {
+        return false;
+    }
+    if (aumid.contains("..")) {
+        return false;
+    }
+    for (unsigned char ch : aumid) {
+        const bool ok = detail::isAsciiAlpha(ch) ||
+                        detail::isAsciiDigit(ch) ||
+                        ch == '.' || ch == '_' || ch == '!' || ch == '-' || ch == '+';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 校验 Windows AUMID 合法性（宽字符版本）。
+inline bool isValidAumid(std::wstring_view aumid) noexcept {
+    if (aumid.empty() || aumid.size() > 256) {
+        return false;
+    }
+    if (aumid.front() == L'.' || aumid.back() == L'.') {
+        return false;
+    }
+    if (aumid.contains(L"..")) {
+        return false;
+    }
+    for (wchar_t ch : aumid) {
+        if (ch <= 0x20 || ch >= 0x7F) {
+            return false;
+        }
+        const auto uc = static_cast<unsigned char>(ch);
+        const bool ok = detail::isAsciiAlpha(uc) ||
+                        detail::isAsciiDigit(uc) ||
+                        uc == '.' || uc == '_' || uc == '!' || uc == '-' || uc == '+';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace island::launch_security

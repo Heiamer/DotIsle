@@ -49,6 +49,10 @@ inline constexpr NumericRange kMotionGap{0.0, 24.0, 8.0};
 inline constexpr NumericRange kSpringStiffness{100.0, 1000.0, 380.0};
 inline constexpr NumericRange kSpringDamping{10.0, 80.0, 28.0};
 inline constexpr NumericRange kSpringMass{0.3, 2.0, 0.8};
+inline constexpr NumericRange kNotificationVolume{0.0, 100.0, 35.0};
+inline constexpr NumericRange kTodoVolume{0.0, 100.0, 45.0};
+inline constexpr NumericRange kDeviceVolume{0.0, 100.0, 55.0};
+inline constexpr NumericRange kTimerVolume{0.0, 100.0, 55.0};
 
 inline bool inRange(double v, NumericRange r) noexcept {
   return std::isfinite(v) && v >= r.min && v <= r.max;
@@ -150,6 +154,11 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
         "NotificationsEnabled":true,"PauseNotifications":false,"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
+        "SoundLibraryVersion":2,
+        "NotificationSoundEnabled":true,"NotificationSound":"Soft","NotificationSoundPath":"","NotificationSoundSource":"Builtin","NotificationVolume":35,
+        "TodoSoundEnabled":true,"TodoSound":"Bell","TodoSoundPath":"","TodoSoundSource":"Builtin","TodoVolume":45,
+        "DeviceSoundEnabled":true,"DeviceSound":"Connect","DeviceSoundPath":"","DeviceSoundSource":"Builtin","DeviceVolume":55,
+        "TimerSoundEnabled":true,"TimerSound":"Finish","TimerSoundPath":"","TimerSoundSource":"Builtin","TimerVolume":55,
         "HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,
         "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
         "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
@@ -675,6 +684,24 @@ inline backup::JsonValue normalizeSettingsJsonValue(
   clampField("ClipboardMaxItemBytes", bounds::kClipboardMaxItemBytes);
   clampField("NotificationInboxMaxItems", bounds::kNotificationInboxMaxItems);
   clampField("IslandTopGap", bounds::kIslandTopGap);
+  clampField("NotificationVolume", bounds::kNotificationVolume);
+  clampField("TodoVolume", bounds::kTodoVolume);
+  clampField("DeviceVolume", bounds::kDeviceVolume);
+  clampField("TimerVolume", bounds::kTimerVolume);
+  for (const char *prefix : {"Notification", "Todo", "Device", "Timer"}) {
+    const std::string srcKey = std::string(prefix) + "SoundSource";
+    const std::string pathKey = std::string(prefix) + "SoundPath";
+    auto srcIt = dst.find(srcKey);
+    const bool validSrc = (srcIt != dst.end() && srcIt->second.isString() &&
+                           (srcIt->second.asString() == "Builtin" ||
+                            srcIt->second.asString() == "Custom"));
+    if (!validSrc) {
+      auto pathIt = dst.find(pathKey);
+      const bool hasPath =
+          (pathIt != dst.end() && pathIt->second.isString() && !pathIt->second.asString().empty());
+      dst[srcKey] = backup::JsonValue(std::string(hasPath ? "Custom" : "Builtin"));
+    }
+  }
   {
     auto it = dst.find("CapsuleCornerRadius");
     double r = (it != dst.end() && it->second.isNumber() &&
@@ -712,11 +739,16 @@ inline backup::JsonValue normalizeSettingsJsonValue(
        it->second.asString() != "Left" && it->second.asString() != "Right")) {
     dst["TaskbarDockAlign"] = backup::JsonValue(std::string("Auto"));
   }
+  // 迁移层统一收敛已移除的 Mini 枚举：HiddenDisplay=="Mini" -> "Strip"，非 "Classic" 的 IslandSizeMode -> "Classic"
   if (auto it = dst.find("HiddenDisplay");
       it == dst.end() || !it->second.isString() ||
-      (it->second.asString() != "None" && it->second.asString() != "Strip" &&
-       it->second.asString() != "Mini")) {
+      (it->second.asString() != "None" && it->second.asString() != "Strip")) {
     dst["HiddenDisplay"] = backup::JsonValue(std::string("Strip"));
+  }
+  if (auto it = dst.find("IslandSizeMode");
+      it == dst.end() || !it->second.isString() ||
+      it->second.asString() != "Classic") {
+    dst["IslandSizeMode"] = backup::JsonValue(std::string("Classic"));
   }
   if (auto it = dst.find("SettingsTheme");
       it == dst.end() || !it->second.isString() ||
@@ -775,6 +807,50 @@ inline backup::JsonValue normalizeSettingsJsonValue(
     backup::stripSensitiveFields(merged);
   }
   return merged;
+}
+
+/// 纯 C++23 滑块样式 IPC 配置前置校验与安全对象查找助手（与 Model::configure 的 ProgressBarThumbSelection 保持同源契约）。
+inline bool applyProgressBarThumbSelection(backup::JsonValue &settings,
+                                           const backup::JsonValue &value,
+                                           std::string &errOut) {
+  if (!settings.isObject()) {
+    errOut = "配置对象无效";
+    return false;
+  }
+  if (!value.isString()) {
+    errOut = "滑块样式参数类型错误";
+    return false;
+  }
+  const std::string &shape = value.asString();
+  const bool thumbEnabled = (shape != "None");
+  if (thumbEnabled) {
+    constexpr std::array<std::string_view, 8> kValidThumbs = {
+        "Pill", "Circle", "Square", "Diamond", "Heart", "Flower", "Clam", "Puffy"};
+    if (std::ranges::find(kValidThumbs, std::string_view(shape)) == kValidThumbs.end()) {
+      errOut = "滑块样式无效";
+      return false;
+    }
+  }
+  auto &root = settings.asObject();
+  auto it = root.find("MusicCustomLayout");
+  if (it == root.end() || !it->second.isObject()) {
+    backup::JsonValue defaultsObj = canonicalDefaultSettingsObject();
+    if (auto defIt = defaultsObj.asObject().find("MusicCustomLayout");
+        defIt != defaultsObj.asObject().end() && defIt->second.isObject()) {
+      root["MusicCustomLayout"] = defIt->second;
+    } else {
+      root["MusicCustomLayout"] = backup::JsonValue(backup::JsonValue::Object{});
+    }
+  }
+  auto &layout = root["MusicCustomLayout"].asObject();
+  if (thumbEnabled) {
+    root["ProgressBarThumb"] = backup::JsonValue(shape);
+    layout["thumbStyle"] = backup::JsonValue(shape);
+  }
+  layout["thumbEnabled"] = backup::JsonValue(thumbEnabled);
+  root["ProgressBarThumbEnabled"] = backup::JsonValue(thumbEnabled);
+  errOut.clear();
+  return true;
 }
 
 } // namespace island::settings_merge

@@ -1,10 +1,10 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 Set-StrictMode -Version Latest
 
 $script:DotIsleVersion = '6.0.2'
 $script:DotIsleCommandGroups = [ordered]@{
     island        = @('toggleVisibility', 'expand', 'collapse', 'islandSelect', 'islandCycle', 'dismissNotice', 'islandPreview', 'updatePersistent', 'gesturePractice')
-    media         = @('media', 'favorite', 'neteaseEnableSilent', 'playbackProgressPreview', 'musicLayoutPreview')
+    media         = @('media', 'favorite', 'neteaseEnableSilent', 'playbackProgressPreview')
     timers        = @('timerCreate', 'timerAction', 'timerWorkflowEdit', 'workflowTemplateSave', 'workflowTemplateDelete', 'focusResume', 'focusResumeDismiss')
     todos         = @('todos', 'todoSave', 'todoRestore', 'todoComplete', 'todoDelete', 'todoSnooze', 'quickReminderPreview', 'quickReminderCommit')
     notifications = @('toggleNotifications', 'notificationPreview', 'notificationSourceIcon', 'historyClear', 'historyOpen', 'soundPreview', 'deviceSoundPreview', 'devicePreview', 'osdPreview', 'soundSelect', 'resetBuiltinSounds', 'appRuleSave', 'appRuleAction', 'appRuleClearUsage', 'foregroundInfo')
@@ -386,13 +386,6 @@ function DotIsle-ShowPlaybackPreview {
     [CmdletBinding()]
     param([hashtable]$Options = @{}, [string]$DataDir)
     Invoke-DotIsleCommand -Name 'playbackProgressPreview' -Body $Options -DataDir $DataDir
-}
-
-function DotIsle-ShowMusicLayoutPreview {
-    <# .SYNOPSIS 生成音乐展开布局预览图。-Options 为布局配置对象。 #>
-    [CmdletBinding()]
-    param([hashtable]$Options = @{}, [string]$DataDir)
-    Invoke-DotIsleCommand -Name 'musicLayoutPreview' -Body $Options -DataDir $DataDir
 }
 
 # ---------------------------------------------------------------------------
@@ -1191,7 +1184,7 @@ Export-ModuleMember -Function @(
     'DotIsle-SwitchIslandComponent', 'DotIsle-ClearIslandNotice', 'DotIsle-ShowIslandPreview',
     'DotIsle-SetPersistentConfig', 'DotIsle-InvokeGesturePractice', 'DotIsle-InvokeMediaAction',
     'DotIsle-AddFavoriteTrack', 'DotIsle-EnableNeteaseSilent', 'DotIsle-ShowPlaybackPreview',
-    'DotIsle-ShowMusicLayoutPreview', 'DotIsle-NewTimer', 'DotIsle-InvokeTimerAction',
+    'DotIsle-NewTimer', 'DotIsle-InvokeTimerAction',
     'DotIsle-EditTimerWorkflow', 'DotIsle-SaveWorkflowTemplate', 'DotIsle-RemoveWorkflowTemplate',
     'DotIsle-ResumeFocus', 'DotIsle-DismissFocusResume', 'DotIsle-GetTodos', 'DotIsle-SaveTodo',
     'DotIsle-RestoreTodo', 'DotIsle-CompleteTodo', 'DotIsle-RemoveTodo', 'DotIsle-InvokeTodoSnooze',

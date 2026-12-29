@@ -266,8 +266,8 @@ func (h *Host) start() error {
 	defer read.Close()
 	cmd := exec.Command(exe, "--"+HostFlag, "--data-dir", h.data)
 	cmd.Stdin = read
-	// 落盘宿主 stderr 便于定位异常；Go 标准库在 Windows 上会自动只继承 Stdio 句柄，勿重复填入 AdditionalInheritedHandles
-	if f, err := os.OpenFile(filepath.Join(os.TempDir(), "dotisle-desktop-host.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+	// 落盘宿主 stderr 至用户私有数据目录 Logs/desktop-host.log（含重解析点校验）；Go 标准库在 Windows 上会自动只继承 Stdio 句柄，勿重复填入 AdditionalInheritedHandles
+	if f, err := openDesktopHostLogFile(h.data); err == nil {
 		cmd.Stderr = f
 		defer f.Close()
 	}

@@ -161,6 +161,7 @@ private:
     Text selected = L"music", preferred, error, pendingPage, noticeKind, shelfPrevSelected;
     diagnostics::ErrorRingBuffer errorRing{64};
     void recordRuntimeError(diagnostics::ErrorCategory category, std::string_view code, View message, View context = {});
+    bool openValidatedMeetingUrl(const std::string& urlUtf8, View sourceTag, std::wstring* errOut = nullptr);
     Array recentErrorsJson() const;
     Object errorSummaryJson() const;
     bool shelfDragHover = false;

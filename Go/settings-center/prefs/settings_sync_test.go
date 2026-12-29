@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -665,5 +666,151 @@ func TestFourCppContractLinkagesOfflineSync(t *testing.T) {
 	sFolders := ApplyPartialSettingUpdate(sBase, "LocalFolders", []string{`D:\Music`})
 	if sFolders["LocalFoldersConfigured"] != true {
 		t.Fatalf("expected LocalFoldersConfigured=true after LocalFolders update, got %v", sFolders["LocalFoldersConfigured"])
+	}
+}
+
+func TestDualEndCanonicalDefaultsAnd21SoundKeysParity(t *testing.T) {
+	goDefaults := CoreDefaultsMap()
+
+	// 1. 校验 21 项音效键在 Go 默认表中完整存在且与 sound.cpp 默认值一致
+	if v, ok := asFiniteFloat(goDefaults["SoundLibraryVersion"]); !ok || v != 2 {
+		t.Fatalf("expected SoundLibraryVersion=2, got %v", goDefaults["SoundLibraryVersion"])
+	}
+	soundSpecs := []struct {
+		prefix string
+		kind   string
+		vol    float64
+	}{
+		{"Notification", "Soft", 35},
+		{"Todo", "Bell", 45},
+		{"Device", "Connect", 55},
+		{"Timer", "Finish", 55},
+	}
+	for _, spec := range soundSpecs {
+		if goDefaults[spec.prefix+"SoundEnabled"] != true {
+			t.Fatalf("%sSoundEnabled default want true, got %v", spec.prefix, goDefaults[spec.prefix+"SoundEnabled"])
+		}
+		if goDefaults[spec.prefix+"Sound"] != spec.kind {
+			t.Fatalf("%sSound default want %s, got %v", spec.prefix, spec.kind, goDefaults[spec.prefix+"Sound"])
+		}
+		if goDefaults[spec.prefix+"SoundPath"] != "" {
+			t.Fatalf("%sSoundPath default want empty, got %v", spec.prefix, goDefaults[spec.prefix+"SoundPath"])
+		}
+		if goDefaults[spec.prefix+"SoundSource"] != "Builtin" {
+			t.Fatalf("%sSoundSource default want Builtin, got %v", spec.prefix, goDefaults[spec.prefix+"SoundSource"])
+		}
+		if v, ok := asFiniteFloat(goDefaults[spec.prefix+"Volume"]); !ok || v != spec.vol {
+			t.Fatalf("%sVolume default want %v, got %v", spec.prefix, spec.vol, goDefaults[spec.prefix+"Volume"])
+		}
+	}
+
+	// 2. 与 C++ settings_merge.h canonicalCoreDefaultsJson() 实现 100% 默认键对齐校验
+	headerPath := filepath.Join("..", "..", "..", "Cpp", "island-core", "src", "settings_merge.h")
+	rawHeader, err := os.ReadFile(headerPath)
+	if err != nil {
+		t.Fatalf("read settings_merge.h failed: %v", err)
+	}
+	content := string(rawHeader)
+	marker := "canonicalCoreDefaultsJson() noexcept {\n  return R\"("
+	start := strings.Index(content, marker)
+	if start < 0 {
+		t.Fatalf("canonicalCoreDefaultsJson marker not found in settings_merge.h")
+	}
+	rest := content[start+len(marker):]
+	end := strings.Index(rest, ")\";")
+	if end < 0 {
+		t.Fatalf("canonicalCoreDefaultsJson closing delimiter not found")
+	}
+	cppJSON := rest[:end]
+	cppParsed, err := parseJSONStrict([]byte(cppJSON))
+	if err != nil {
+		t.Fatalf("parse C++ canonicalCoreDefaultsJson failed: %v", err)
+	}
+	cppDefaults, ok := cppParsed.(map[string]any)
+	if !ok {
+		t.Fatalf("C++ canonicalCoreDefaultsJson root is not object")
+	}
+	for k := range cppDefaults {
+		if _, exists := goDefaults[k]; !exists {
+			t.Errorf("Go coreDefaultsJSON missing key from C++ settings_merge.h: %s", k)
+		}
+	}
+	for k := range goDefaults {
+		if _, exists := cppDefaults[k]; !exists {
+			t.Errorf("C++ settings_merge.h missing key from Go coreDefaultsJSON: %s", k)
+		}
+	}
+
+	// 3. 三态音效迁移与 [0, 100] 音量边界夹紧 + Mini 枚举收敛
+	// 态 A：全新空配置补齐全部 21 项默认值
+	fresh := NormalizeSettingsMap(map[string]any{})
+	if fresh["TimerSound"] != "Finish" || fresh["TimerSoundSource"] != "Builtin" {
+		t.Fatalf("state A missing Timer defaults: sound=%v source=%v", fresh["TimerSound"], fresh["TimerSoundSource"])
+	}
+	// 态 B：旧版配置（缺 Timer* 键、含自定义路径无 SoundSource、含越界音量与废弃 Mini 枚举）平滑升级保留
+	legacy := map[string]any{
+		"NotificationVolume": 150.0,
+		"TodoVolume":         -20.0,
+		"DeviceVolume":       66.0,
+		"TimerVolume":        200.0,
+		"TodoSoundPath":      `C:\Sounds\custom-todo.wav`,
+		"TodoSoundSource":    "UnknownLegacy",
+		"HiddenDisplay":      "Mini",
+		"IslandSizeMode":     "Mini",
+	}
+	migNorm := NormalizeSettingsMap(legacy)
+	syncNorm := NormalizeSyncedSettingsMap(legacy)
+	for name, norm := range map[string]map[string]any{"backup": migNorm, "sync": syncNorm} {
+		if v, _ := asFiniteFloat(norm["NotificationVolume"]); v != 100 {
+			t.Fatalf("%s: NotificationVolume want 100, got %v", name, norm["NotificationVolume"])
+		}
+		if v, _ := asFiniteFloat(norm["TodoVolume"]); v != 0 {
+			t.Fatalf("%s: TodoVolume want 0, got %v", name, norm["TodoVolume"])
+		}
+		if v, _ := asFiniteFloat(norm["DeviceVolume"]); v != 66 {
+			t.Fatalf("%s: DeviceVolume want 66, got %v", name, norm["DeviceVolume"])
+		}
+		if v, _ := asFiniteFloat(norm["TimerVolume"]); v != 100 {
+			t.Fatalf("%s: TimerVolume want 100, got %v", name, norm["TimerVolume"])
+		}
+		if norm["TodoSoundSource"] != "Custom" {
+			t.Fatalf("%s: TodoSoundSource with custom path want Custom, got %v", name, norm["TodoSoundSource"])
+		}
+		if norm["HiddenDisplay"] != "Strip" {
+			t.Fatalf("%s: deprecated HiddenDisplay==Mini must converge to Strip, got %v", name, norm["HiddenDisplay"])
+		}
+		if norm["IslandSizeMode"] != "Classic" {
+			t.Fatalf("%s: deprecated IslandSizeMode==Mini must converge to Classic, got %v", name, norm["IslandSizeMode"])
+		}
+	}
+}
+
+func TestIslandEditorCanonicalDefaultsColdStartAndOutOfRange(t *testing.T) {
+	def := DefaultIslandEditor()
+	if def.TopGap != 3 || def.ExpandedCornerRadius != 30 {
+		t.Fatalf("DefaultIslandEditor want TopGap=3 Radius=30, got TopGap=%v Radius=%v", def.TopGap, def.ExpandedCornerRadius)
+	}
+
+	// 离线冷启动（文件不存在）
+	dir := t.TempDir()
+	cold, err := LoadIslandEditor(filepath.Join(dir, "island-editor.json"))
+	if err != nil {
+		t.Fatalf("cold start LoadIslandEditor failed: %v", err)
+	}
+	if cold.TopGap != 3 || cold.ExpandedCornerRadius != 30 {
+		t.Fatalf("cold start want TopGap=3 Radius=30, got TopGap=%v Radius=%v", cold.TopGap, cold.ExpandedCornerRadius)
+	}
+
+	// 越界值回退至规范默认值 3 / 30
+	badPath := filepath.Join(dir, "island-editor-bad.json")
+	if err := os.WriteFile(badPath, []byte(`{"topGap":-5,"expandedCornerRadius":99}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := LoadIslandEditor(badPath)
+	if err != nil {
+		t.Fatalf("LoadIslandEditor out-of-range failed: %v", err)
+	}
+	if repaired.TopGap != 3 || repaired.ExpandedCornerRadius != 30 {
+		t.Fatalf("out-of-range fallback want TopGap=3 Radius=30, got TopGap=%v Radius=%v", repaired.TopGap, repaired.ExpandedCornerRadius)
 	}
 }

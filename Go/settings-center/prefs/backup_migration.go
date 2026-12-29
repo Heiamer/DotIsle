@@ -2428,6 +2428,11 @@ const coreDefaultsJSON = `{
 	"SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
 	"ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
 	"NotificationsEnabled":true,"PauseNotifications":false,"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
+	"SoundLibraryVersion":2,
+	"NotificationSoundEnabled":true,"NotificationSound":"Soft","NotificationSoundPath":"","NotificationSoundSource":"Builtin","NotificationVolume":35,
+	"TodoSoundEnabled":true,"TodoSound":"Bell","TodoSoundPath":"","TodoSoundSource":"Builtin","TodoVolume":45,
+	"DeviceSoundEnabled":true,"DeviceSound":"Connect","DeviceSoundPath":"","DeviceSoundSource":"Builtin","DeviceVolume":55,
+	"TimerSoundEnabled":true,"TimerSound":"Finish","TimerSoundPath":"","TimerSoundSource":"Builtin","TimerVolume":55,
 	"HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,
 	"MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
 	"NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
@@ -2563,6 +2568,17 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 		b := CanonicalNumericBounds[key]
 		clampField(key, b.Min, b.Max, b.Fallback)
 	}
+	for _, prefix := range []string{"Notification", "Todo", "Device", "Timer"} {
+		srcKey := prefix + "SoundSource"
+		pathKey := prefix + "SoundPath"
+		if src, ok := dst[srcKey].(string); !ok || (src != "Builtin" && src != "Custom") {
+			if p, ok := dst[pathKey].(string); ok && p != "" {
+				dst[srcKey] = "Custom"
+			} else {
+				dst[srcKey] = "Builtin"
+			}
+		}
+	}
 
 	clampNested := func(target map[string]any, key string, b NumericBound) {
 		v, ok := toFloat64Value(target[key])
@@ -2640,8 +2656,12 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 	if ta, ok := dst["TaskbarDockAlign"].(string); !ok || (ta != "Free" && ta != "Auto" && ta != "Left" && ta != "Right") {
 		dst["TaskbarDockAlign"] = "Auto"
 	}
-	if hd, ok := dst["HiddenDisplay"].(string); !ok || (hd != "None" && hd != "Strip" && hd != "Mini") {
+	// 迁移层统一收敛已移除的 Mini 枚举：HiddenDisplay=="Mini" -> "Strip"，非 "Classic" 的 IslandSizeMode -> "Classic"
+	if hd, ok := dst["HiddenDisplay"].(string); !ok || (hd != "None" && hd != "Strip") {
 		dst["HiddenDisplay"] = "Strip"
+	}
+	if sm, ok := dst["IslandSizeMode"].(string); !ok || sm != "Classic" {
+		dst["IslandSizeMode"] = "Classic"
 	}
 	if st, ok := dst["SettingsTheme"].(string); !ok || (st != "System" && st != "Light" && st != "Dark") {
 		dst["SettingsTheme"] = "System"

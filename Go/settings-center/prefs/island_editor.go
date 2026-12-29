@@ -21,8 +21,8 @@ type IslandEditor struct {
 
 func DefaultIslandEditor() IslandEditor {
 	return IslandEditor{
-		TopGap:               12,
-		ExpandedCornerRadius: 38,
+		TopGap:               CanonicalNumericBounds["IslandTopGap"].Fallback,
+		ExpandedCornerRadius: CanonicalMotionBounds["Radius"].Fallback,
 		DualSatellite:        true,
 		ModuleOrder:          []string{"music", "devices", "verification", "focus", "quota"},
 		ModuleVisibility:     map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false},
@@ -49,13 +49,15 @@ func LoadIslandEditor(path string) (IslandEditor, error) {
 		MarkCorrupt(path, "灵动岛编辑器配置读取失败，原文件已保留："+err.Error())
 		return DefaultIslandEditor(), err
 	}
-	if p.TopGap < 0 {
-		p.TopGap = 12
-	} else if p.TopGap > 32 {
-		p.TopGap = 32
+	topGapBound := CanonicalNumericBounds["IslandTopGap"]
+	if p.TopGap < topGapBound.Min {
+		p.TopGap = topGapBound.Fallback
+	} else if p.TopGap > topGapBound.Max {
+		p.TopGap = topGapBound.Max
 	}
-	if p.ExpandedCornerRadius < 8 || p.ExpandedCornerRadius > 48 {
-		p.ExpandedCornerRadius = 38
+	radiusBound := CanonicalMotionBounds["Radius"]
+	if p.ExpandedCornerRadius < radiusBound.Min || p.ExpandedCornerRadius > radiusBound.Max {
+		p.ExpandedCornerRadius = radiusBound.Fallback
 	}
 	if len(p.ModuleOrder) == 0 {
 		p.ModuleOrder = DefaultIslandEditor().ModuleOrder

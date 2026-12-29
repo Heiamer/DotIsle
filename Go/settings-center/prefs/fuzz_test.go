@@ -28,7 +28,7 @@ func FuzzParseJSONStrictAndBackupValidation(f *testing.F) {
 					t.Fatal("NormalizeSettingsMap returned nil")
 				}
 				hd, _ := norm["HiddenDisplay"].(string)
-				if hd != "None" && hd != "Strip" && hd != "Mini" {
+				if hd != "None" && hd != "Strip" {
 					t.Fatalf("HiddenDisplay not normalized: %q", hd)
 				}
 			}

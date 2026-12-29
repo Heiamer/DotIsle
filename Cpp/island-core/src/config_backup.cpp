@@ -1114,8 +1114,8 @@ bool isLocalLogOrCachePath(std::string_view value) {
   }
   const auto lower = toLowerAscii(value);
   const bool looksLikePath =
-      (lower.find('\\') != std::string::npos ||
-       lower.find('/') != std::string::npos);
+      (lower.contains('\\') ||
+       lower.contains('/'));
   if (!looksLikePath) {
     return false;
   }
@@ -1129,7 +1129,7 @@ bool isLocalLogOrCachePath(std::string_view value) {
       "\\logs\\",       "/logs/",        "appdata\\local\\temp",
       "appdata/local/temp"};
   for (const auto marker : kPathMarkers) {
-    if (lower.find(marker) != std::string::npos) {
+    if (lower.contains(marker)) {
       return true;
     }
   }
@@ -1172,50 +1172,50 @@ bool isStructuredAllowlistArray(std::string_view key) {
 
 std::string classifyStrippedKeyPath(std::string_view keyPath) {
   const auto lower = toLowerAscii(keyPath);
-  if (lower.find("mail") != std::string::npos ||
-      lower.find("imap") != std::string::npos ||
-      lower.find("smtp") != std::string::npos ||
-      lower.find("authcode") != std::string::npos ||
-      lower.find("auth_code") != std::string::npos) {
+  if (lower.contains("mail") ||
+      lower.contains("imap") ||
+      lower.contains("smtp") ||
+      lower.contains("authcode") ||
+      lower.contains("auth_code")) {
     return "mail_auth_code";
   }
-  if (lower.find("dpapi") != std::string::npos ||
-      lower.find("encrypted") != std::string::npos ||
-      lower.find("protected") != std::string::npos) {
+  if (lower.contains("dpapi") ||
+      lower.contains("encrypted") ||
+      lower.contains("protected")) {
     return "dpapi_credential";
   }
-  if (lower.find("cookie") != std::string::npos ||
-      lower.find("session") != std::string::npos ||
-      lower.find("csrf") != std::string::npos) {
+  if (lower.contains("cookie") ||
+      lower.contains("session") ||
+      lower.contains("csrf")) {
     return "cookie_session";
   }
-  if (lower.find("aiquota") != std::string::npos ||
-      lower.find("quota") != std::string::npos ||
-      lower.find("bearer") != std::string::npos ||
-      lower.find("oauth") != std::string::npos ||
-      lower.find("token") != std::string::npos) {
+  if (lower.contains("aiquota") ||
+      lower.contains("quota") ||
+      lower.contains("bearer") ||
+      lower.contains("oauth") ||
+      lower.contains("token")) {
     return "ai_quota_token";
   }
-  if (lower.find("thirdparty") != std::string::npos ||
-      lower.find("third_party") != std::string::npos ||
-      lower.find("rawconfig") != std::string::npos ||
-      lower.find("raw_config") != std::string::npos ||
-      lower.find("loginstate") != std::string::npos ||
-      lower.find("login_state") != std::string::npos ||
-      lower.find("accountstate") != std::string::npos ||
-      lower.find("credentialsjson") != std::string::npos ||
-      lower.find("authjson") != std::string::npos) {
+  if (lower.contains("thirdparty") ||
+      lower.contains("third_party") ||
+      lower.contains("rawconfig") ||
+      lower.contains("raw_config") ||
+      lower.contains("loginstate") ||
+      lower.contains("login_state") ||
+      lower.contains("accountstate") ||
+      lower.contains("credentialsjson") ||
+      lower.contains("authjson")) {
     return "third_party_config";
   }
-  if (lower.find("logpath") != std::string::npos ||
-      lower.find("logfile") != std::string::npos ||
-      lower.find("logsdir") != std::string::npos ||
-      lower.find("cache") != std::string::npos ||
-      lower.find("tempdir") != std::string::npos ||
-      lower.find("tmppath") != std::string::npos) {
+  if (lower.contains("logpath") ||
+      lower.contains("logfile") ||
+      lower.contains("logsdir") ||
+      lower.contains("cache") ||
+      lower.contains("tempdir") ||
+      lower.contains("tmppath")) {
     return "log_cache_path";
   }
-  if (lower.find("calendar") != std::string::npos) {
+  if (lower.contains("calendar")) {
     return "calendar_credential";
   }
   return "api_key";
@@ -1344,8 +1344,8 @@ bool isAllowedMigrationTarget(std::string_view rel) {
     const std::string_view fileName =
         std::string_view(norm).substr(kImgPrefix.size());
     if (!isSafeRelativeSubpath(fileName) ||
-        fileName.find('/') != std::string_view::npos ||
-        fileName.find('\\') != std::string_view::npos) {
+        fileName.contains('/') ||
+        fileName.contains('\\')) {
       return false;
     }
     return isAllowedImageExtension(fs::path(std::string(fileName)));
@@ -1663,8 +1663,8 @@ bool validateClipboardPayload(const JsonValue &clipVal, BackupError &outError) {
       }
       const std::string &name = nameIt->second.asString();
       if (!isSafeRelativeSubpath(name) ||
-          name.find('/') != std::string::npos ||
-          name.find('\\') != std::string::npos ||
+          name.contains('/') ||
+          name.contains('\\') ||
           !isAllowedImageExtension(fs::path(name))) {
         outError = {"UNSAFE_IMAGE_PATH",
                     "剪贴板图片文件名非法或存在路径穿越攻击",
@@ -1941,7 +1941,7 @@ bool isSensitiveKeyName(std::string_view key) {
       "tempdir",            "temp_dir",        "tmppath",
       "tmp_path"};
   for (const auto pat : kPatterns) {
-    if (norm.find(pat) != std::string::npos) {
+    if (norm.contains(pat)) {
       return true;
     }
   }
@@ -1991,9 +1991,9 @@ bool isSensitiveValueString(std::string_view value) {
   };
 
   // 1. DPAPI / PEM / private key markers
-  if (lower.find("dpapi:") != std::string::npos ||
-      value.find("AQAAANCMnd8BFdERjHoAwE/Cl+s") != std::string_view::npos ||
-      value.find("-----BEGIN ") != std::string_view::npos) {
+  if (lower.contains("dpapi:") ||
+      value.contains("AQAAANCMnd8BFdERjHoAwE/Cl+s") ||
+      value.contains("-----BEGIN ")) {
     return true;
   }
 
@@ -2458,7 +2458,7 @@ bool isSensitiveValueString(std::string_view value) {
         "cred",   "bearer", "priv",   "jwt",    "key",    "cipher",
         "digest", "hmac",   "opaque", "hunter", "qwerty"};
     for (const auto b : kBanned) {
-      if (folded.find(b) != std::string_view::npos)
+      if (folded.contains(b))
         return false;
     }
     return true;
@@ -3085,7 +3085,7 @@ bool isSensitiveValueString(std::string_view value) {
         "&signature=",   "?session=",      "&session=",      "?sid=",
         "&sid=",         "?cookie=",       "&cookie="};
     for (const auto m : kUrlMarkers) {
-      if (lower.find(m) != std::string::npos) {
+      if (lower.contains(m)) {
         return true;
       }
     }

@@ -39,6 +39,10 @@ var CanonicalNumericBounds = map[string]NumericBound{
 	"NotificationInboxMaxItems": {Min: 10, Max: 200, Fallback: 80},
 	"IslandTopGap":              {Min: 0, Max: 32, Fallback: 3},
 	"CapsuleCornerRadius":       {Min: 8, Max: 32, Fallback: 21},
+	"NotificationVolume":        {Min: 0, Max: 100, Fallback: 35},
+	"TodoVolume":                {Min: 0, Max: 100, Fallback: 45},
+	"DeviceVolume":              {Min: 0, Max: 100, Fallback: 55},
+	"TimerVolume":               {Min: 0, Max: 100, Fallback: 55},
 }
 
 // CanonicalMotionBounds is the single source of truth on the Go side for Motion.* numeric ranges.
@@ -73,6 +77,10 @@ var canonicalNumericBoundKeys = []string{
 	"ClipboardMaxItemBytes",
 	"NotificationInboxMaxItems",
 	"IslandTopGap",
+	"NotificationVolume",
+	"TodoVolume",
+	"DeviceVolume",
+	"TimerVolume",
 }
 
 var flatImHintToNested = map[string]string{
@@ -289,6 +297,23 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	// Clamp top-level canonical numeric fields using the shared bounds table.
 	for _, key := range canonicalNumericBoundKeys {
 		clampToBound(merged, key, CanonicalNumericBounds[key])
+	}
+	for _, prefix := range []string{"Notification", "Todo", "Device", "Timer"} {
+		srcKey := prefix + "SoundSource"
+		pathKey := prefix + "SoundPath"
+		if src, ok := merged[srcKey].(string); !ok || (src != "Builtin" && src != "Custom") {
+			if p, ok := merged[pathKey].(string); ok && p != "" {
+				merged[srcKey] = "Custom"
+			} else {
+				merged[srcKey] = "Builtin"
+			}
+		}
+	}
+	if hd, ok := merged["HiddenDisplay"].(string); !ok || (hd != "None" && hd != "Strip") {
+		merged["HiddenDisplay"] = "Strip"
+	}
+	if sm, ok := merged["IslandSizeMode"].(string); !ok || sm != "Classic" {
+		merged["IslandSizeMode"] = "Classic"
 	}
 	if _, ok := merged["FileShelfAutoClearAfterDrag"].(bool); !ok {
 		merged["FileShelfAutoClearAfterDrag"] = false
