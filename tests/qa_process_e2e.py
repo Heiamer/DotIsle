@@ -733,27 +733,38 @@ def run_corrupted_scenario(exe: Path, work_root: Path) -> ScenarioResult:
         res.error = str(exc)
         return res
 
-    # 空文件 (0 字节) settings.json 也必须进入只读保护态且保留原 0 字节文件
-    empty_dir = work_root / "empty-settings-data"
-    empty_dir.mkdir(parents=True, exist_ok=True)
-    empty_path = empty_dir / "settings.json"
-    empty_path.write_bytes(b"")
-    pipe_empty = make_test_pipe_name("empty")
-    proc_empty = ManagedIslandProcess(exe, empty_dir, pipe_empty)
-    try:
-        proc_empty.start()
-        verify_corrupted_contract(proc_empty.client, empty_path, b"", res)
-        ok_stop_e, stop_detail_e = proc_empty.graceful_stop()
-        res.record("empty-settings: 优雅退出 (exit=0)", ok_stop_e, stop_detail_e)
-        res.record(
-            "empty-settings: 退出后 0 字节文件保持未覆写",
-            empty_path.read_bytes() == b"",
-            f"len={len(empty_path.read_bytes())}",
-        )
-    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
-        proc_empty._force_reap_after_failure()
-        res.passed = False
-        res.error = str(exc)
+    # 扩展 State C 损坏配置子场景：空文件、非法 UTF-8、GBK 中文、裸 null、JSON 数组根节点
+    extra_corrupt_cases = [
+        ("empty-settings", b""),
+        ("invalid-utf8", b'{"SettingsTheme":"\xff\xfe"}'),
+        ("gbk-chinese", b'{"Display":"\xd6\xf7\xc6\xc1"}'),
+        ("bare-null", b"null"),
+        ("array-root", b"[]"),
+    ]
+    for label, payload in extra_corrupt_cases:
+        sub_dir = work_root / f"{label}-data"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        sub_path = sub_dir / "settings.json"
+        sub_path.write_bytes(payload)
+        sub_sha = sha256_bytes(payload)
+        pipe_sub = make_test_pipe_name(label.replace("-", "_"))
+        proc_sub = ManagedIslandProcess(exe, sub_dir, pipe_sub)
+        try:
+            proc_sub.start()
+            verify_corrupted_contract(proc_sub.client, sub_path, payload, res)
+            ok_stop_s, stop_detail_s = proc_sub.graceful_stop()
+            res.record(f"{label}: 优雅退出 (exit=0)", ok_stop_s, stop_detail_s)
+            post_bytes = sub_path.read_bytes()
+            res.record(
+                f"{label}: 退出后原文件逐字节保留",
+                post_bytes == payload and sha256_bytes(post_bytes) == sub_sha,
+                f"len={len(post_bytes)} sha256={sha256_bytes(post_bytes)[:16]}",
+            )
+        except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+            proc_sub._force_reap_after_failure()
+            res.passed = False
+            res.error = str(exc)
+            return res
     return res
 
 
@@ -770,6 +781,15 @@ def verify_expanded_ipc_commands_contract(
         r_cards.get("success") is True and isinstance(r_cards.get("pluginCards"), dict),
         str(r_cards)[:160],
     )
+
+    # 1b. IslandModuleOrder 规范默认值 null、合法 5 模块数组及非法标量拦截
+    valid_order = ["music", "devices", "verification", "focus", "quota"]
+    r_ord_arr = client.request("update", {"key": "IslandModuleOrder", "value": valid_order})
+    res.record("ipc: IslandModuleOrder 合法 5 模块数组成功", r_ord_arr.get("success") is True, str(r_ord_arr)[:140])
+    r_ord_bad = client.request("update", {"key": "IslandModuleOrder", "value": "invalid-scalar"})
+    res.record("ipc: IslandModuleOrder 拒绝非法标量", r_ord_bad.get("success") is False, str(r_ord_bad)[:140])
+    r_ord_null = client.request("update", {"key": "IslandModuleOrder", "value": None})
+    res.record("ipc: IslandModuleOrder 重置为规范默认值 null 成功", r_ord_null.get("success") is True, str(r_ord_null)[:140])
 
     # 2. 文件暂存架（含 Win32 Shell 开关门禁、添加/移除/清空与无效 ID 拒绝）
     r_shelf_en = client.request("update", {"key": "FileShelfEnabled", "value": True})

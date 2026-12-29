@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -140,6 +141,9 @@ func StripUTF8BOM(raw []byte) []byte {
 
 func parseJSONStrict(raw []byte) (any, error) {
 	cleaned := StripUTF8BOM(raw)
+	if !utf8.Valid(cleaned) {
+		return nil, ErrPrefs("配置文件包含非法 UTF-8 字节，原文件已保留")
+	}
 	dec := json.NewDecoder(bytes.NewReader(cleaned))
 	dec.UseNumber()
 	var val any
@@ -2459,7 +2463,7 @@ func jsonValueKind(v any) string {
 		return "number"
 	case string:
 		return "string"
-	case []any:
+	case []any, []string, [4]float64:
 		return "array"
 	case map[string]any:
 		return "object"
@@ -2527,21 +2531,12 @@ func normalizeLanguageCode(lang string) string {
 	}
 }
 
-// NormalizeSettingsMap 执行 Go 侧顶层补全默认值、钳制数值范围、归一化枚举与敏感剥离。
-// 生产备份导入统一走 C++ 内核管道，嵌套对象深合并与媒体清洗以 C++ normalizeSettingsObject 为准。
+// NormalizeSettingsMap 执行 Go 侧有界递归深合并、类型守卫、钳制数值范围、归一化枚举与敏感剥离，
+// 语义与 C++ settings_merge::deepMergeObject 对齐。
 func NormalizeSettingsMap(input map[string]any) map[string]any {
 	dst := DefaultIslandSettingsMap()
-	for k, v := range input {
-		if defVal, exists := dst[k]; exists {
-			if k == "IslandModuleOrder" && (v == nil || jsonValueKind(v) == "array") {
-				dst[k] = v
-				continue
-			}
-			if jsonValueKind(defVal) != jsonValueKind(v) {
-				continue
-			}
-		}
-		dst[k] = v
+	if input != nil {
+		mergePartialSettingsDepth(dst, input, 0)
 	}
 
 	clampField := func(key string, lo, hi, fallback float64) {

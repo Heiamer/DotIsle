@@ -314,3 +314,120 @@ func TestOnlineMirrorOnlyUpdatesAcknowledgedKey(t *testing.T) {
 		t.Fatalf("lost acknowledged preferences: %v", err)
 	}
 }
+
+func TestOfflinePushNativeRefreshesStateSettingsSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	a := &App{
+		Prefs:     prefs.Default(),
+		Data:      dir,
+		Connected: false,
+		State: map[string]any{
+			"settings": map[string]any{"CompactWidth": 260.0, "SettingsTheme": "Light"},
+		},
+	}
+	a.pushNative("CompactWidth", 340.0)
+	if got := a.pref("CompactWidth"); got != 340.0 {
+		t.Fatalf("expected in-memory a.State[settings][CompactWidth]=340 immediately after offline pushNative, got %v", got)
+	}
+	a.pushNative("Animation", false)
+	if got := a.pref("ReduceMotionEnabled"); got != true {
+		t.Fatalf("expected offline Animation=false to set ReduceMotionEnabled=true in memory, got %v", got)
+	}
+	if !a.Prefs.ReducedMotion {
+		t.Fatal("expected offline Animation=false to mirror Prefs.ReducedMotion=true")
+	}
+}
+
+func TestOfflineThemeDarkToSystemSavePrefsNoRevert(t *testing.T) {
+	dir := t.TempDir()
+	a := &App{
+		Prefs:     prefs.Default(),
+		Data:      dir,
+		Connected: false,
+		State:     map[string]any{"settings": prefs.CoreDefaultsMap()},
+	}
+	// Switch to Dark.
+	a.Prefs.ThemeMode = "Dark"
+	a.Prefs.Dark = true
+	if !a.savePrefs() {
+		t.Fatal("savePrefs Dark failed")
+	}
+	a.pushNative("SettingsTheme", "Dark")
+
+	// Switch back to System.
+	a.Prefs.ThemeMode = "System"
+	a.Prefs.Dark = false
+	if !a.savePrefs() {
+		t.Fatal("savePrefs System failed")
+	}
+	a.pushNative("SettingsTheme", "System")
+
+	// Subsequent unrelated savePrefs must NOT revert SettingsTheme to Dark.
+	a.Prefs.OffsetMs = 120
+	if !a.savePrefs() {
+		t.Fatal("subsequent savePrefs failed")
+	}
+	disk, err := prefs.LoadSettingsMap(dir)
+	if err != nil {
+		t.Fatalf("LoadSettingsMap failed: %v", err)
+	}
+	if disk["SettingsTheme"] != "System" {
+		t.Fatalf("expected SettingsTheme=System on disk, got %v", disk["SettingsTheme"])
+	}
+	if a.pref("SettingsTheme") != "System" {
+		t.Fatalf("expected SettingsTheme=System in memory, got %v", a.pref("SettingsTheme"))
+	}
+}
+
+func TestOfflineApplyIsland60PersistsAndRespectsCorruptGuard(t *testing.T) {
+	dir := t.TempDir()
+	a := &App{
+		Prefs:     prefs.Default(),
+		Data:      dir,
+		Connected: false,
+		State:     map[string]any{"settings": prefs.CoreDefaultsMap()},
+	}
+	a.islandDraft = islandDraft60{
+		loaded:        true,
+		dirty:         true,
+		topGap:        12,
+		cornerRadius:  24,
+		dualSatellite: true,
+		order:         []string{"music", "devices", "verification", "focus", "quota"},
+		modules:       map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false},
+	}
+	a.applyIsland60()
+	disk, err := prefs.LoadSettingsMap(dir)
+	if err != nil {
+		t.Fatalf("LoadSettingsMap after offline applyIsland60 failed: %v", err)
+	}
+	if disk["IslandTopGap"] != 12.0 || disk["IslandDualSatellite"] != true {
+		t.Fatalf("offline applyIsland60 did not persist to settings.json: gap=%v dual=%v", disk["IslandTopGap"], disk["IslandDualSatellite"])
+	}
+	if a.pref("IslandTopGap") != 12.0 {
+		t.Fatalf("offline applyIsland60 did not refresh in-memory settings: got %v", a.pref("IslandTopGap"))
+	}
+
+	// Corrupt settings.json must block offline applyIsland60 and preserve raw bytes.
+	corruptDir := t.TempDir()
+	corruptBytes := []byte{0x7b, 0x22, 0x53, 0x22, 0x3a, 0x22, 0xff, 0xfe, 0x22, 0x7d}
+	settingsPath := filepath.Join(corruptDir, "settings.json")
+	if err := os.WriteFile(settingsPath, corruptBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cApp := &App{
+		Prefs:     prefs.Default(),
+		Data:      corruptDir,
+		Connected: false,
+		State:     map[string]any{"settings": prefs.CoreDefaultsMap()},
+	}
+	cApp.islandDraft = a.islandDraft
+	cApp.applyIsland60()
+	after, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, corruptBytes) {
+		t.Fatalf("corrupt settings.json was modified by offline applyIsland60!")
+	}
+}

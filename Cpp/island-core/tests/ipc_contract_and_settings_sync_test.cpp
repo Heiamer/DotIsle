@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cassert>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -595,6 +596,92 @@ void testWindowsModelIpcParityAndDockSync() {
 
 #endif // _WIN32
 
+void testModuleHotUpdateUtf8JournalAndAtomicReplace() {
+    namespace fs = std::filesystem;
+    const auto base = fs::temp_directory_path() / "dotisle-batch5-mod-test";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+
+    // 1. Unicode/Chinese path roundtrip via writePendingApply + readPendingApply + validatePendingApplyPaths + applyPendingFiles
+    const auto cnRoot = base / island::utf8::utf8ToWide("\xE6\xB5\x8B\xE8\xAF\x95\xE7\x94\xA8\xE6\x88\xB7"); // "测试用户"
+    const auto dataDir = cnRoot / "Data";
+    const auto appDir = cnRoot / "App";
+    const auto stageDir = dataDir / "Cache" / "ModuleStage";
+    fs::create_directories(stageDir, ec);
+    fs::create_directories(appDir, ec);
+    const auto stagedDll = stageDir / "dotisle_focus.dll";
+    const auto liveDll = appDir / "dotisle_focus.dll";
+    {
+        std::ofstream(stagedDll, std::ios::binary) << "NEW-DLL-PAYLOAD-V2";
+        std::ofstream(liveDll, std::ios::binary) << "OLD-DLL-PAYLOAD-V1";
+    }
+    const std::string exeUtf8 = island::module_mgmt::ModuleManager::pathToUtf8(appDir / "LyricIsland.exe");
+    const std::string cwdUtf8 = island::module_mgmt::ModuleManager::pathToUtf8(appDir);
+    assert(island::module_mgmt::ModuleManager::writePendingApply(
+        dataDir, appDir, "focus", "dotisle_focus.dll", stagedDll, false, false, exeUtf8, "", cwdUtf8));
+
+    const auto parsed = island::module_mgmt::ModuleManager::readPendingApply(dataDir);
+    assert(island::utf8::isValidUtf8(parsed.staged));
+    assert(island::utf8::isValidUtf8(parsed.live));
+    assert(island::utf8::isValidUtf8(parsed.backup));
+    const auto val = island::pending_apply_security::validatePendingApplyPaths(
+        island::module_mgmt::ModuleManager::pathToUtf8(dataDir),
+        island::module_mgmt::ModuleManager::pathToUtf8(appDir),
+        parsed.staged, parsed.live, parsed.exe, parsed.cwd);
+    assert(val.ok);
+
+    std::string applyErr;
+    assert(island::module_mgmt::ModuleManager::applyPendingFiles(dataDir, appDir, applyErr));
+    {
+        std::ifstream in(liveDll, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(content == "NEW-DLL-PAYLOAD-V2");
+    }
+
+    // 2. writeJournal escapes quotes, backslashes, CR/LF and Chinese paths -> parseJsonStrict succeeds
+    const std::string trickyMsg = "替换 \"C:\\Users\\\xE6\xB5\x8B\xE8\xAF\x95\\dotisle_focus.dll\" 失败\r\n重试";
+    island::module_mgmt::ModuleManager::writeJournal(dataDir, "failed", "focus", trickyMsg);
+    {
+        std::ifstream jin(dataDir / "module-update-result.json", std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(jin)), std::istreambuf_iterator<char>());
+        island::backup::JsonValue jv;
+        std::string jerr;
+        assert(island::backup::parseJsonStrict(raw, jv, &jerr) && jv.isObject());
+        assert(jv.asObject().at("message").asString() == trickyMsg);
+    }
+
+    // 3. applyPendingFiles rejects path traversal (..), UNC, and ADS paths without modifying disk
+    {
+        std::ofstream(liveDll, std::ios::binary) << "KEEP-INTACT";
+        island::backup::BackupError berr;
+        const std::string badPending =
+            "id=focus\nfileName=dotisle_focus.dll\n"
+            "staged=\\\\evil-server\\share\\dotisle_focus.dll\n"
+            "live=" + island::module_mgmt::ModuleManager::pathToUtf8(appDir / ".." / "escape.dll") + "\n"
+            "exe=" + exeUtf8 + "\n";
+        assert(island::backup::atomicWriteFile(
+            island::module_mgmt::ModuleManager::pendingApplyPath(dataDir), badPending, berr));
+        std::string errZh;
+        assert(!island::module_mgmt::ModuleManager::applyPendingFiles(dataDir, appDir, errZh));
+        assert(!errZh.empty());
+        std::ifstream in(liveDll, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(content == "KEEP-INTACT");
+    }
+
+    // 4. atomicReplaceFileFromSource failure (missing source) preserves destination untouched
+    {
+        std::string errZh;
+        assert(!island::atomic_file::atomicReplaceFileFromSource(stageDir / "nonexistent.dll", liveDll, errZh, 1));
+        std::ifstream in(liveDll, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(content == "KEEP-INTACT");
+    }
+
+    fs::remove_all(base, ec);
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -604,6 +691,7 @@ int main() {
     testModuleManagementPeAndLifecycle();
     testSettingsMergePartialAndAliases();
     testCanonicalBoundsAndStateCImmutability();
+    testModuleHotUpdateUtf8JournalAndAtomicReplace();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
     winrt::uninit_apartment();

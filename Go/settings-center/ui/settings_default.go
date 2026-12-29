@@ -50,9 +50,8 @@ func (a *App) appearanceBody(p *Palette, x, y, w float32) float32 {
 		// TODO(mygo 1.0): this handler changes a.Prefs.Dark, a.Prefs, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		button.OnClick(func() {
 			before := a.Prefs
-			if item[1] != "System" {
-				a.Prefs.Dark = item[1] == "Dark"
-			}
+			a.Prefs.ThemeMode = item[1]
+			a.Prefs.Dark = item[1] == "Dark"
 			if !a.savePrefs() {
 				a.Prefs = before
 			} else {

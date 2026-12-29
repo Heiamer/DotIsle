@@ -1,5 +1,11 @@
 #pragma once
 
+#include "atomic_file_replace.h"
+#include "config_backup.h"
+#include "json_escape.h"
+#include "pending_apply_security.h"
+#include "utf8_util.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -422,17 +428,19 @@ public:
             refresh(appDir, dataDir);
             return true;
         }
-        if (!parsed.id.empty() && !parsed.backup.empty() &&
-            std::filesystem::is_regular_file(parsed.backup, ec) && !appDir.empty()) {
-            const auto* desc = findModule(parsed.id);
-            if (desc) {
-                const auto liveDll = appDir / desc->fileName;
-                ec.clear();
-                std::filesystem::copy_file(parsed.backup, liveDll,
-                                           std::filesystem::copy_options::overwrite_existing, ec);
+        if (!parsed.id.empty() && !parsed.backup.empty() && !appDir.empty()) {
+            const auto backupPathOpt = pathFromUtf8(parsed.backup);
+            if (backupPathOpt && std::filesystem::is_regular_file(*backupPathOpt, ec)) {
+                const auto* desc = findModule(parsed.id);
+                if (desc) {
+                    const auto liveDll = appDir / desc->fileName;
+                    std::string replaceErr;
+                    (void)island::atomic_file::atomicReplaceFileFromSource(*backupPathOpt, liveDll, replaceErr, 10);
+                }
             }
         }
-        writePendingApply(dataDir, appDir, parsed.id, parsed.fileName, parsed.backup, true, true,
+        const auto rollbackSource = pathFromUtf8(parsed.backup).value_or(std::filesystem::path{});
+        writePendingApply(dataDir, appDir, parsed.id, parsed.fileName, rollbackSource, true, true,
                           parsed.exe, parsed.args, parsed.cwd);
         writeJournal(dataDir, "rolling_back", parsed.id,
                      errorZh.empty() ? "新模块启动失败，正在回滚" : std::string(errorZh));
@@ -496,6 +504,18 @@ public:
         return out;
     }
 
+    static std::string pathToUtf8(const std::filesystem::path& p) {
+        if (p.empty()) return {};
+        return island::utf8::wideToUtf8(p.wstring());
+    }
+
+    static std::optional<std::filesystem::path> pathFromUtf8(std::string_view utf8) {
+        if (utf8.empty()) return std::filesystem::path{};
+        const auto wide = island::utf8::utf8ToWideStrict(utf8);
+        if (!wide.has_value()) return std::nullopt;
+        return std::filesystem::path(*wide);
+    }
+
     static bool writePendingApply(const std::filesystem::path& dataDir,
                                   const std::filesystem::path& appDir,
                                   std::string_view id,
@@ -506,44 +526,78 @@ public:
                                   std::string_view exe = {},
                                   std::string_view args = {},
                                   std::string_view cwd = {}) {
-        std::error_code ec;
-        const auto stageDir = dataDir / "Cache" / "ModuleStage";
-        std::filesystem::create_directories(stageDir, ec);
-        if (ec) return false;
-        std::ofstream out(pendingApplyPath(dataDir), std::ios::binary | std::ios::trunc);
-        if (!out) return false;
         const auto live = appDir.empty() ? std::filesystem::path{} : (appDir / std::string(fileName));
-        out << "id=" << id << "\n"
-            << "fileName=" << fileName << "\n"
-            << "staged=" << staged.string() << "\n"
-            << "live=" << live.string() << "\n"
-            << "backup=" << backupPath(dataDir, id).string() << "\n"
-            << "exe=" << exe << "\n"
-            << "args=" << args << "\n"
-            << "cwd=" << cwd << "\n"
-            << "rollback=" << (rollback ? "1" : "0") << "\n"
-            << "rollbackFailed=" << (rollbackFailed ? "1" : "0") << "\n";
-        return static_cast<bool>(out);
+        std::string payload;
+        payload.reserve(512);
+        payload += "id=";
+        payload += id;
+        payload += "\nfileName=";
+        payload += fileName;
+        payload += "\nstaged=";
+        payload += pathToUtf8(staged);
+        payload += "\nlive=";
+        payload += pathToUtf8(live);
+        payload += "\nbackup=";
+        payload += pathToUtf8(backupPath(dataDir, id));
+        payload += "\nexe=";
+        payload += exe;
+        payload += "\nargs=";
+        payload += args;
+        payload += "\ncwd=";
+        payload += cwd;
+        payload += "\nrollback=";
+        payload += (rollback ? "1" : "0");
+        payload += "\nrollbackFailed=";
+        payload += (rollbackFailed ? "1" : "0");
+        payload += "\n";
+
+        island::backup::BackupError writeErr;
+        return island::backup::atomicWriteFile(pendingApplyPath(dataDir), payload, writeErr);
     }
 
-    static bool applyPendingFiles(const std::filesystem::path& dataDir, std::string& errorZh) {
+    static bool applyPendingFiles(const std::filesystem::path& dataDir,
+                                  const std::filesystem::path& appDir,
+                                  std::string& errorZh) {
+        if (dataDir.empty() || appDir.empty()) {
+            errorZh = "模块安装事务缺少数据目录或程序目录";
+            return false;
+        }
+        const auto pendingPath = pendingApplyPath(dataDir);
+        if (island::atomic_file::isSymlinkOrReparsePoint(pendingPath)) {
+            errorZh = "模块安装事务文件为符号链接或重解析点，拒绝执行";
+            return false;
+        }
         const auto pending = readPendingApply(dataDir);
         if (pending.staged.empty() || pending.live.empty()) {
             errorZh = "模块安装事务缺少暂存或目标路径";
             return false;
         }
-        std::error_code ec;
-        const auto live = std::filesystem::path(pending.live);
-        std::filesystem::create_directories(live.parent_path(), ec);
-        for (int attempt = 0; attempt < 40; ++attempt) {
-            ec.clear();
-            std::filesystem::copy_file(pending.staged, live,
-                                       std::filesystem::copy_options::overwrite_existing, ec);
-            if (!ec) return true;
-            SleepMs(50);
+        const std::string exeForValidation = pending.exe.empty()
+            ? pathToUtf8(appDir / "LyricIsland.exe")
+            : pending.exe;
+        const auto validation = island::pending_apply_security::validatePendingApplyPaths(
+            pathToUtf8(dataDir),
+            pathToUtf8(appDir),
+            pending.staged,
+            pending.live,
+            exeForValidation,
+            pending.cwd);
+        if (!validation.ok) {
+            errorZh = validation.errorZh.empty() ? "模块安装事务路径校验失败" : validation.errorZh;
+            return false;
         }
-        errorZh = "替换模块 DLL 失败";
-        return false;
+        const auto stagedOpt = pathFromUtf8(pending.staged);
+        const auto liveOpt = pathFromUtf8(pending.live);
+        if (!stagedOpt.has_value() || !liveOpt.has_value()) {
+            errorZh = "模块安装事务路径包含非法 UTF-8 字节";
+            return false;
+        }
+        if (island::atomic_file::isSymlinkOrReparsePoint(*stagedOpt) ||
+            island::atomic_file::isSymlinkOrReparsePoint(*liveOpt)) {
+            errorZh = "模块暂存或目标路径为符号链接或重解析点，拒绝替换";
+            return false;
+        }
+        return island::atomic_file::atomicReplaceFileFromSource(*stagedOpt, *liveOpt, errorZh, 40);
     }
 
 private:
@@ -575,15 +629,22 @@ public:
                              std::string_view phase,
                              std::string_view id,
                              std::string_view message) {
-        std::error_code ec;
-        std::filesystem::create_directories(dataDir, ec);
-        std::ofstream out(dataDir / "module-update-result.json", std::ios::binary | std::ios::trunc);
-        if (!out) return;
         const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::system_clock::now().time_since_epoch())
                                .count();
-        out << "{\"phase\":\"" << phase << "\",\"id\":\"" << id
-            << "\",\"message\":\"" << message << "\",\"stamp\":" << stamp << "}\n";
+        std::string payload;
+        payload.reserve(128 + phase.size() + id.size() + message.size());
+        payload += "{\"phase\":";
+        island::json_util::appendJsonQuoted(payload, phase);
+        payload += ",\"id\":";
+        island::json_util::appendJsonQuoted(payload, id);
+        payload += ",\"message\":";
+        island::json_util::appendJsonQuoted(payload, message);
+        payload += ",\"stamp\":";
+        payload += std::to_string(stamp);
+        payload += "}\n";
+        island::backup::BackupError writeErr;
+        (void)island::backup::atomicWriteFile(dataDir / "module-update-result.json", payload, writeErr);
     }
 
 private:
