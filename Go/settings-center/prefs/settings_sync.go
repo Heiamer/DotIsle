@@ -233,6 +233,20 @@ func ensureSubMap(root map[string]any, key string) map[string]any {
 	return sub
 }
 
+// 旧配置可能只有文件路径。必须在原始输入中判断来源是否缺失，合并后已经填入默认的 Builtin。
+func normalizeSoundSources(merged, input map[string]any) {
+	for _, prefix := range []string{"Notification", "Todo", "Device", "Timer"} {
+		key := prefix + "SoundSource"
+		if source, _ := input[key].(string); source == "Builtin" || source == "Custom" {
+			continue
+		}
+		merged[key] = "Builtin"
+		if path, _ := merged[prefix+"SoundPath"].(string); path != "" {
+			merged[key] = "Custom"
+		}
+	}
+}
+
 // NormalizeSyncedSettingsMap merges in onto canonical defaults, migrates and removes
 // legacy flat Motion*/Spring*/MotionLock aliases, and synchronizes bidirectional
 // dockMode / TaskbarModeEnabled / TaskbarDockAlign / TaskbarPosition aliases.
@@ -298,17 +312,7 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	for _, key := range canonicalNumericBoundKeys {
 		clampToBound(merged, key, CanonicalNumericBounds[key])
 	}
-	for _, prefix := range []string{"Notification", "Todo", "Device", "Timer"} {
-		srcKey := prefix + "SoundSource"
-		pathKey := prefix + "SoundPath"
-		if src, ok := merged[srcKey].(string); !ok || (src != "Builtin" && src != "Custom") {
-			if p, ok := merged[pathKey].(string); ok && p != "" {
-				merged[srcKey] = "Custom"
-			} else {
-				merged[srcKey] = "Builtin"
-			}
-		}
-	}
+	normalizeSoundSources(merged, in)
 	if hd, ok := merged["HiddenDisplay"].(string); !ok || (hd != "None" && hd != "Strip") {
 		merged["HiddenDisplay"] = "Strip"
 	}
@@ -564,6 +568,11 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 func ApplyPartialSettingUpdateWithOptions(settings map[string]any, key string, value any, syncReducedMotion bool) map[string]any {
 	next := NormalizeSyncedSettingsMap(settings)
 	switch key {
+	case "NotificationSoundPath", "TodoSoundPath", "DeviceSoundPath", "TimerSoundPath":
+		if path, ok := value.(string); ok {
+			next[key] = path
+			delete(next, strings.TrimSuffix(key, "Path")+"Source")
+		}
 	case "ProgressBarThumbSelection":
 		if shape, ok := value.(string); ok {
 			layout := ensureSubMap(next, "MusicCustomLayout")

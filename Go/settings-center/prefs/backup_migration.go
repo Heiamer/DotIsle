@@ -2568,17 +2568,7 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 		b := CanonicalNumericBounds[key]
 		clampField(key, b.Min, b.Max, b.Fallback)
 	}
-	for _, prefix := range []string{"Notification", "Todo", "Device", "Timer"} {
-		srcKey := prefix + "SoundSource"
-		pathKey := prefix + "SoundPath"
-		if src, ok := dst[srcKey].(string); !ok || (src != "Builtin" && src != "Custom") {
-			if p, ok := dst[pathKey].(string); ok && p != "" {
-				dst[srcKey] = "Custom"
-			} else {
-				dst[srcKey] = "Builtin"
-			}
-		}
-	}
+	normalizeSoundSources(dst, input)
 
 	clampNested := func(target map[string]any, key string, b NumericBound) {
 		v, ok := toFloat64Value(target[key])

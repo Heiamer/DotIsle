@@ -2526,6 +2526,10 @@ int main() {
           "26b. all 4 sound volumes clamped to [0, 100]");
     CHECK(nm.at("TimerSoundSource").asString() == "Custom",
           "26b. invalid TimerSoundSource with non-empty path migrates to Custom");
+    legacySound.asObject().erase("TimerSoundSource");
+    const auto migrated = island::settings_merge::normalizeSettingsJsonValue(legacySound, false);
+    CHECK(migrated.asObject().at("TimerSoundSource").asString() == "Custom",
+          "26b. missing TimerSoundSource with non-empty path migrates to Custom");
     CHECK(nm.at("HiddenDisplay").asString() == "Strip",
           "26c. deprecated HiddenDisplay==Mini converges to Strip");
     CHECK(nm.at("IslandSizeMode").asString() == "Classic",

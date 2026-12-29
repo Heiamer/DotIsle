@@ -1,5 +1,6 @@
 #pragma once
 #include "host.h"
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -16,6 +17,7 @@ private:
     std::condition_variable_any signal;
     std::array<float, 5> levels{};
     bool workerRunning = false;
+    std::chrono::steady_clock::time_point retryAfter{};
     std::jthread worker;
 };
 

@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cwctype>
 #include <functional>
+#include <system_error>
 #include <utility>
 
 namespace island {
@@ -1748,14 +1749,17 @@ std::array<float, 5> MusicPulse::sample(std::wstring_view current) {
     if (source != current) {
         source = current;
         levels = {};
-        if (!source.empty() && !workerRunning) {
-            if (worker.joinable()) {
-                finishedWorker = std::move(worker);
-            }
-            workerRunning = true;
-            worker = std::jthread([this](std::stop_token stop) { poll(stop); });
-        }
         signal.notify_all();
+    }
+    // 初始化失败时音源通常不会变化，同一音源也要在退避期后重新启动。
+    if (!source.empty() && !workerRunning && Clock::now() >= retryAfter) {
+        finishedWorker = std::move(worker);
+        try {
+            worker = std::jthread([this](std::stop_token stop) { poll(stop); });
+            workerRunning = true;
+        } catch (const std::system_error&) {
+            retryAfter = Clock::now() + std::chrono::milliseconds(music_pulse::kWorkerRestartCooldownMs);
+        }
     }
     return levels;
 }
@@ -1772,6 +1776,7 @@ void MusicPulse::poll(std::stop_token stop) {
                 std::scoped_lock lk(self.mutex);
                 self.levels = {};
                 self.workerRunning = false;
+                self.retryAfter = Clock::now() + std::chrono::milliseconds(music_pulse::kWorkerRestartCooldownMs);
             }
             if (uninitCom) CoUninitialize();
         }

@@ -691,11 +691,14 @@ inline backup::JsonValue normalizeSettingsJsonValue(
   for (const char *prefix : {"Notification", "Todo", "Device", "Timer"}) {
     const std::string srcKey = std::string(prefix) + "SoundSource";
     const std::string pathKey = std::string(prefix) + "SoundPath";
-    auto srcIt = dst.find(srcKey);
-    const bool validSrc = (srcIt != dst.end() && srcIt->second.isString() &&
-                           (srcIt->second.asString() == "Builtin" ||
-                            srcIt->second.asString() == "Custom"));
-    if (!validSrc) {
+    // 旧配置可能未记录来源，不能将补齐的默认值视为用户显式选择。
+    if (input.isObject()) {
+      const auto &stored = input.asObject();
+      const auto src = stored.find(srcKey);
+      if (src != stored.end() && src->second.isString() &&
+          (src->second.asString() == "Builtin" || src->second.asString() == "Custom")) {
+        continue;
+      }
       auto pathIt = dst.find(pathKey);
       const bool hasPath =
           (pathIt != dst.end() && pathIt->second.isString() && !pathIt->second.asString().empty());

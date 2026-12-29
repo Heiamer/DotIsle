@@ -669,6 +669,20 @@ func TestFourCppContractLinkagesOfflineSync(t *testing.T) {
 	}
 }
 
+func TestLegacySoundSourceBeforeDefaults(t *testing.T) {
+	legacy := map[string]any{"TimerSoundPath": "alarm.wav", "DeviceSoundPath": "device.wav", "DeviceSoundSource": "Builtin"}
+	for _, normalize := range []func(map[string]any) map[string]any{NormalizeSettingsMap, NormalizeSyncedSettingsMap} {
+		got := normalize(legacy)
+		if got["TimerSoundSource"] != "Custom" || got["DeviceSoundSource"] != "Builtin" {
+			t.Errorf("音效来源迁移错误 Timer=%v Device=%v", got["TimerSoundSource"], got["DeviceSoundSource"])
+		}
+	}
+	updated := ApplyPartialSettingUpdate(nil, "TimerSoundPath", "alarm.wav")
+	if updated["TimerSoundSource"] != "Custom" || ApplyPartialSettingUpdate(updated, "TimerSoundPath", "")["TimerSoundSource"] != "Builtin" {
+		t.Error("离线更新和清空音效路径应同步切换来源")
+	}
+}
+
 func TestDualEndCanonicalDefaultsAnd21SoundKeysParity(t *testing.T) {
 	goDefaults := CoreDefaultsMap()
 
