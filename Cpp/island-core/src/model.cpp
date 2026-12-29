@@ -4299,8 +4299,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (options.style.enabled) validateProgress(L"ProgressBarThumb",options.style.thumb);
         }
         request->mini = value.GetNamedBoolean(L"mini",server.activity.load()->mini);
-        request->gap = layout ? 0.f : static_cast<float>(settings_merge::bounds::clampRange(value.GetNamedNumber(L"gap",0), settings_merge::bounds::kIslandTopGap));
-        request->mode = layout ? 2 : integer(value,L"mode",0,0,2);
+        request->gap = static_cast<float>(settings_merge::bounds::clampRange(value.GetNamedNumber(L"gap",0), settings_merge::bounds::kIslandTopGap));
+        request->mode = integer(value,L"mode",0,0,2);
         auto radius = value.GetNamedNumber(L"radius",server.activity.load()->radius);
         if (request->mode==2) request->radius = static_cast<float>(std::clamp(radius,8.,48.));
         if (stage) {
@@ -4340,9 +4340,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"png",str(png));
             return;
         }
-        response.SetNamedValue(L"width",num(bar ? request->progress->width : layout ? 404 : previewWidth));
-        response.SetNamedValue(L"height",num(bar ? 28 : layout ? 168 : canvasHeight));
-        response.SetNamedValue(L"padding",num(layout ? layoutPadding : 0));
+        response.SetNamedValue(L"width",num(bar ? request->progress->width : previewWidth));
+        response.SetNamedValue(L"height",num(bar ? 28 : canvasHeight));
+        response.SetNamedValue(L"padding",num(0));
         response.SetNamedValue(L"png",str(png));
         return;
     }
