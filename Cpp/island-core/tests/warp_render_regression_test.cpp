@@ -808,9 +808,10 @@ void testRealHandleLeakRegression() {
             CHECK(renderer.draw(frame));
             CHECK(!renderer.lyricTransitionActive());
             renderer.PauseRenderer();
-            // 休眠暂停释放 previewCrop/previewPixels/previewWic 后，再次生成离屏预览必须安全懒重建且零泄漏
+            // 休眠暂停期间 preview 不应唤醒主渲染器；恢复绘制后再次生成离屏预览必须安全懒重建且零泄漏
+            CHECK(renderer.preview(sample, std::nullopt).empty());
+            CHECK(renderer.draw(frame));
             CHECK(!renderer.preview(sample, std::nullopt).empty());
-            renderer.draw(frame);
             renderer.SuspendRenderer();
             renderer.ResetRenderer();
         }
