@@ -28,6 +28,7 @@ type Preferences struct {
 	Backgrounds        []Background `json:"backgrounds"`
 	Schema             uint32       `json:"schema"`
 	Dark               bool         `json:"dark"`
+	ThemeMode          string       `json:"themeMode,omitempty"`
 	Monet              bool         `json:"monet"`
 	Seed               uint32       `json:"seed"`
 	Translation        bool         `json:"translation"`
@@ -63,6 +64,7 @@ func Default() Preferences {
 var knownPrefKeys = map[string]bool{
 	"backgrounds":        true,
 	"dark":               true,
+	"themeMode":          true,
 	"monet":              true,
 	"seed":               true,
 	"translation":        true,

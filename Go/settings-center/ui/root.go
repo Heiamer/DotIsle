@@ -809,6 +809,13 @@ func (a *App) settings() map[string]any {
 	return map[string]any{}
 }
 
+func (a *App) setStateSettings(settings map[string]any) {
+	if a.State == nil {
+		a.State = map[string]any{}
+	}
+	a.State["settings"] = prefs.NormalizeSyncedSettingsMap(settings)
+}
+
 func (a *App) pref(key string) any { return a.settings()[key] }
 
 func (a *App) overviewLandingPage() int {
@@ -892,15 +899,16 @@ func (a *App) openSettings(tab uint8) {
 func (a *App) toggleDark() {
 	before := a.Prefs
 	a.Prefs.Dark = !resolveSettingsDark(&a.Prefs, a.settings(), a.State["settingsDark"])
-	if !a.savePrefs() {
-		a.Prefs = before
-		return
-	}
 	// config.rs validate_setting only accepts "System"/"Light"/"Dark" strings for
 	// SettingsTheme; a structured value is rejected and the island keeps the old theme.
 	theme := "Light"
 	if a.Prefs.Dark {
 		theme = "Dark"
+	}
+	a.Prefs.ThemeMode = theme
+	if !a.savePrefs() {
+		a.Prefs = before
+		return
 	}
 	a.pushNative("SettingsTheme", theme)
 }
@@ -983,7 +991,11 @@ func (a *App) reloadProtectedPrefs() error {
 // mirrorSettingToPreferences mirrors a C++-acknowledged setting change into
 // in-memory Preferences and preferences.json without touching settings.json.
 func (a *App) mirrorSettingToPreferences(key string, value any) {
-	synced, shared := prefs.MirrorAcknowledgedSetting(key, value, a.Prefs)
+	a.mirrorSettingToPreferencesWithOptions(key, value, false)
+}
+
+func (a *App) mirrorSettingToPreferencesWithOptions(key string, value any, syncReducedMotion bool) {
+	synced, shared := prefs.MirrorAcknowledgedSettingWithOptions(key, value, syncReducedMotion, a.Prefs)
 	if !shared {
 		return
 	}
@@ -1027,7 +1039,7 @@ func (a *App) pushNative(key string, value any) {
 					return
 				}
 				if err == nil && reply != nil && reply["success"] == true {
-					a.mirrorSettingToPreferences(key, value)
+					a.mirrorSettingToPreferencesWithOptions(key, value, key == "Animation")
 				}
 			})
 		}, func(any) {
@@ -1062,7 +1074,7 @@ func (a *App) pushNative(key string, value any) {
 			a.pushToast("设置保存失败：" + msg)
 			return
 		}
-		settings = prefs.ApplyPartialSettingUpdate(settings, key, value)
+		settings = prefs.ApplyPartialSettingUpdateWithOptions(settings, key, value, key == "Animation")
 		synced := prefs.SyncSettingsToPreferences(settings, a.Prefs)
 		if err := prefs.SaveSyncedDualStore(a.Data, synced, settings); err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_SAVE_FAILED", err.Error(), "pushNative")
@@ -1070,6 +1082,7 @@ func (a *App) pushNative(key string, value any) {
 			a.pushToast("设置保存失败：" + err.Error())
 			return
 		}
+		a.setStateSettings(settings)
 		a.Prefs = synced
 		a.SyncPrefsDiagnostics()
 	}

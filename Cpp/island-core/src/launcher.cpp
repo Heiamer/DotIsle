@@ -1,3 +1,4 @@
+#include "atomic_file_replace.h"
 #include "crash_dump_and_log_core.h"
 #include "utf8_util.h"
 #include "pending_apply_security.h"
@@ -190,18 +191,10 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesyste
         return 2;
     }
 
-    std::error_code ec;
-    bool copied = false;
-    for (int attempt = 0; attempt < 40; ++attempt) {
-        ec.clear();
-        std::filesystem::copy_file(staged, live, std::filesystem::copy_options::overwrite_existing, ec);
-        if (!ec) {
-            copied = true;
-            break;
-        }
-        Sleep(50);
+    std::string replaceErr;
+    if (!island::atomic_file::atomicReplaceFileFromSource(staged, live, replaceErr, 40)) {
+        return 3;
     }
-    if (!copied) return 3;
     std::wstring command = L"\"" + exe + L"\"";
     if (!args.empty()) {
         command.push_back(L' ');
