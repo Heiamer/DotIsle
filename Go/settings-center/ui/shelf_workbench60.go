@@ -41,29 +41,37 @@ func (a *App) shelfWorkbench60Page(x, y, w float32) float32 {
 		a.requestRebuild()
 	})
 
-	if w-segW >= 240 {
+	renderSectionToggle := func(tx, ty, availW float32) {
 		switch a.shelfTab60 {
 		case 0:
 			on := a.leafBool("FileShelfEnabled", true)
-			label60(boolText(on, "拖放暂存已启用", "暂存架已停用"), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
-			toggle60(&t, x+w-44, cursor+5, on, func() {
+			label60(boolText(on, "拖放暂存已启用", "暂存架已停用"), tx+availW-154, ty+8, 12, boolColor(on, t.green, t.muted), 500, 104)
+			toggle60(&t, tx+availW-44, ty+5, on, func() {
 				a.pushNative("FileShelfEnabled", !on)
 			}).Disabled(!canAct).Label("启用文件暂存架")
 		case 1:
 			on := a.leafBool("ClipboardHistoryEnabled", false)
-			label60(boolText(on, "剪贴板监听中", "监听未开启"), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
-			toggle60(&t, x+w-44, cursor+5, on, func() {
+			label60(boolText(on, "剪贴板监听中", "监听未开启"), tx+availW-154, ty+8, 12, boolColor(on, t.green, t.muted), 500, 104)
+			toggle60(&t, tx+availW-44, ty+5, on, func() {
 				a.pushNative("ClipboardHistoryEnabled", !on)
 			}).Disabled(!canAct).Label("启用剪贴板历史")
 		case 2:
 			on := a.leafBool("NotificationInboxEnabled", true)
-			label60(boolText(on, "收件箱同步中", "收件箱已停用"), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
-			toggle60(&t, x+w-44, cursor+5, on, func() {
+			label60(boolText(on, "收件箱同步中", "收件箱已停用"), tx+availW-154, ty+8, 12, boolColor(on, t.green, t.muted), 500, 104)
+			toggle60(&t, tx+availW-44, ty+5, on, func() {
 				a.pushNative("NotificationInboxEnabled", !on)
 			}).Disabled(!canAct).Label("启用通知收件箱")
 		}
 	}
-	cursor += 46
+	if w-segW >= 240 {
+		renderSectionToggle(x, cursor, w)
+		cursor += 46
+	} else {
+		// 窄窗下自动将分区总开关折行至分段导航下方，确保任意合法窗口宽度下均可操作。
+		cursor += 42
+		renderSectionToggle(x, cursor, w)
+		cursor += 40
+	}
 
 	// 可折叠高级参数设置面板（含 TTL 自动过期、拖出后自动移出、隐私保护与体积上限）
 	if a.shelfConfigOpen60 {
@@ -459,9 +467,14 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		cursor = StatusBanner60(t, themes.ToneCritical, "", clipErr, "", x, cursor, w, "", nil) + 12
 	}
 
-	// 顶部搜索与类型筛选栏
+	// 顶部搜索与类型筛选栏（Signal 持久化在 App 上并赋予稳定 Key，避免每键重建导致失焦）
 	card60(t, x, cursor, w, 98, themes.RadiusCard60)
-	searchSig := ui.NewSignal(a.clipSearch60)
+	if a.clipSearchSig60 == nil {
+		a.clipSearchSig60 = ui.NewSignal(a.clipSearch60)
+	} else if a.clipSearchSig60.Peek() != a.clipSearch60 {
+		a.clipSearchSig60.Set(a.clipSearch60)
+	}
+	searchSig := a.clipSearchSig60
 	ui.Effect(func() {
 		if v := searchSig.Get(); v != a.clipSearch60 {
 			a.clipSearch60 = v
@@ -469,13 +482,13 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		}
 	})
 	searchW := max(float32(180), w-280)
-	searchBox := ui.Box().Style(
+	searchBox := ui.Box().Key("clip-search-box").Style(
 		s.Position(s.Absolute), s.Left(x+14), s.Top(cursor+12), s.Width(searchW), s.Height(32),
 		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t),
 	)
 	searchBox.Children(func() {
 		icon60("search", 10, 8, 15, t.muted).IgnoreInput(true)
-		ui.TextInputBase(searchSig).
+		ui.TextInputBase(searchSig).Key("clip-search-input").
 			Placeholder("搜索剪贴板正文、来源应用或文件名…").
 			Style(s.Position(s.Absolute), s.Left(30), s.Top(6), s.Width(searchW-38), s.Height(20), s.FixedLineHeight(20),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0))
@@ -615,8 +628,9 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	unread := mapIntField(snap, "unreadCount")
 	inboxErr := stateString(snap, "", "error")
 
-	card60(t, x, cursor, w, 92, themes.RadiusCard60)
-	label60(fmt.Sprintf("共 %d 条系统通知 · %d 条未读", len(items), unread), x+16, cursor+16, 13.5, t.text, 600, max(120, w-340))
+	card60(t, x, cursor, w, 118, themes.RadiusCard60)
+	label60(fmt.Sprintf("共 %d 条系统通知 · %d 条未读", len(items), unread), x+16, cursor+14, 13.5, t.text, 600, max(120, w-340))
+	label60("专注系统通知与验证码归档回看；实时暂停、权限与 IM 消息聚合请前往「通知与 IM」。", x+16, cursor+36, 11.5, t.secondary, 400, max(120, w-340)).Style(s.Overflow(s.Clip))
 	Button60(t, "收件箱全部已读", x+w-312, cursor+10, 92, 30, "全部已读", "", ButtonKindSecondary, canAct && unread > 0, func() {
 		a.command("inboxMarkAllRead", map[string]any{})
 	})
@@ -626,12 +640,21 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	Button60(t, "清空通知收件箱", x+w-112, cursor+10, 96, 30, "清空收件箱", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
 		a.command("inboxClear", map[string]any{})
 	})
-	rule60(t, x+16, cursor+48, w-32)
-	segmented60(t, []string{"全部通知", "仅未读", "含验证码"}, x+16, cursor+55, min(float32(280), w-32), 28, a.inboxFilter60, func(idx int) {
+	rule60(t, x+16, cursor+62, w-32)
+	segInboxW := min(float32(280), w-164)
+	if !a.hubModuleEnabled("notifications") {
+		segInboxW = min(float32(280), w-32)
+	}
+	segmented60(t, []string{"全部通知", "仅未读", "含验证码"}, x+16, cursor+74, max(float32(180), segInboxW), 28, a.inboxFilter60, func(idx int) {
 		a.inboxFilter60 = idx
 		a.requestRebuild()
 	})
-	cursor += 104
+	if a.hubModuleEnabled("notifications") {
+		Button60(t, "跳转通知与IM", x+w-132, cursor+74, 116, 28, "前往通知与 IM", "", ButtonKindText, true, func() {
+			a.navigate(PageNotifications)
+		})
+	}
+	cursor += 130
 
 	if inboxErr != "" {
 		cursor = StatusBanner60(t, themes.ToneCritical, "", inboxErr, "", x, cursor, w, "", nil) + 12

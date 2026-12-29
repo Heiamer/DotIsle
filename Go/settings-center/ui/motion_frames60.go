@@ -4,7 +4,6 @@ import (
 	"image"
 	"time"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -96,7 +95,10 @@ func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string,
 		st.schedule(a, st.at.Add(interval))
 	}
 	epoch := st.epoch
-	options["seconds"] = phase * stageDuration60.Seconds()
+	// 仅在示例模式（!follow）下传入示例播放秒数，避免覆写跟随真实播放器的暂停/实时进度。
+	if !follow {
+		options["seconds"] = phase * stageDuration60.Seconds()
+	}
 	finish := func(frame *layoutPreviewFrame, img image.Image, radius float32, message string) {
 		if epoch != st.epoch {
 			return
@@ -142,7 +144,7 @@ func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string,
 			frame = nil
 			message = "请使用配套版本的灵动岛内核"
 		}
-		mygo.RunOnMain(func() { finish(frame, img, float32(radius), message) })
+		a.applyAsyncQuiet(func() { finish(frame, img, float32(radius), message) })
 	}, func(any) { finish(nil, nil, 0, "原生动效预演暂时不可用") })
 }
 

@@ -183,8 +183,9 @@ func (a *App) colorPickerView(w, h float32) {
 			a.requestRebuild()
 		})
 		back.Children(func() {
+			t := theme60(&a.Palette)
 			r := p.bounds(w, h)
-			card := ui.Box().Key("color-card").Style(style.Position(style.Absolute), style.Left(r.X), style.Top(r.Y), style.Width(r.W), style.Height(r.H), style.Radius(32), style.Background(Col(0xFFFFFF))).Label("颜色卡片")
+			card := ui.Box().Key("color-card").Style(style.Position(style.Absolute), style.Left(r.X), style.Top(r.Y), style.Width(r.W), style.Height(r.H), style.Radius(32), style.Background(Col(t.surface)), style.BorderWidth(1), style.BorderColor(flatBorder60(&a.Palette))).Label("颜色卡片")
 			elevationStyle(&card, &a.Palette, elevationPopover)
 			popoverMotion(&a.Palette, &card)
 			card.OnClick(func() {})
@@ -262,18 +263,18 @@ func (a *App) colorPickerView(w, h float32) {
 					x := 15 + float32(math.Mod(.94-p.hsv.h+1, 1))*(hueW-30)
 					ui.Box().Style(style.Position(style.Absolute), style.Left(x-11), style.Top(4), style.Width(22), style.Height(22), style.Radius(11), style.BorderWidth(3.5), style.BorderColor(Col(0xFFFFFF)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(0, .16)})).IgnoreInput(true)
 				})
-				shuffle := ui.ButtonBase().Key("color-shuffle").Style(style.Position(style.Absolute), style.Left(294), style.Top(407), style.Width(48), style.Height(48), style.Radius(24), style.Background(Col(0xEEEEEF)), style.Cursor(style.CursorPointer)).Label("随机颜色").Tooltip("随机颜色")
-				hoverLayer(&shuffle, Col(0xEEEEEF), 0x1D1D1F, true)
+				shuffle := ui.ButtonBase().Key("color-shuffle").Style(style.Position(style.Absolute), style.Left(294), style.Top(407), style.Width(48), style.Height(48), style.Radius(24), style.Background(Col(t.inset)), style.Cursor(style.CursorPointer)).Label("随机颜色").Tooltip("随机颜色")
+				hoverLayer(&shuffle, Col(t.inset), t.text, true)
 				shuffle.OnClick(func() {
 					p.hsv = hsv{rand.Float64(), .5 + rand.Float64()*.4, .8 + rand.Float64()*.2}
 					p.updateHex()
 					a.requestRebuild()
 				})
-				shuffle.Children(func() { Icon("shuffle", 13, 13, 22, 0x29292B) })
+				shuffle.Children(func() { Icon("shuffle", 13, 13, 22, t.text) })
 
-				field := ui.Box().Key("color-field").Style(style.Position(style.Absolute), style.Left(18), style.Top(468), style.Width(324), style.Height(54), style.Radius(18), style.Background(Col(0xEEEEEF)))
+				field := ui.Box().Key("color-field").Style(style.Position(style.Absolute), style.Left(18), style.Top(468), style.Width(324), style.Height(54), style.Radius(18), style.Background(Col(t.inset)))
 				if p.err != "" {
-					field.Style(style.BorderWidth(1), style.BorderColor(Col(0xE5484D)))
+					field.Style(style.BorderWidth(1), style.BorderColor(Col(t.red)))
 				}
 				field.Children(func() {
 					reset := ui.ButtonBase().Key("color-reset").Style(style.Position(style.Absolute), style.Left(8), style.Top(7), style.Width(40), style.Height(40), style.Radius(20), style.Cursor(style.CursorPointer)).Label("恢复默认颜色").Tooltip("恢复默认颜色")
@@ -309,10 +310,10 @@ func (a *App) colorPickerView(w, h float32) {
 							a.pickerSave()
 							a.requestRebuild()
 							return true
-						}).Style(style.Position(style.Absolute), style.Left(60), style.Top(8), style.Width(246), style.Height(38), style.Font(UIFont), style.FontSize(21), style.FontWeight(400), style.TextColor(Col(0x1D1D1F)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).Label("HEX 色值")
+						}).Style(style.Position(style.Absolute), style.Left(60), style.Top(8), style.Width(246), style.Height(38), style.Font(UIFont), style.FontSize(21), style.FontWeight(400), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).Label("HEX 色值")
 				})
 				if p.err != "" {
-					Label(p.err, 26, 446, 11, 0xD33139, false, 258)
+					Label(p.err, 26, 446, 11, t.red, false, 258)
 				}
 			})
 		})

@@ -20,7 +20,7 @@ func TestSettingsSubcategoriesClickable(t *testing.T) {
 		wantTab uint8
 	}{
 		{"设置分组 材质与取色", 129},
-		{"设置分组 交互与提示", 130},
+		{"设置分组 多屏与交互", 130},
 		{"设置分组 光效与动效", 131},
 		{"设置分组 播放进度样式", tabIslandProgressStyles},
 		{"设置分类 通知与提醒", 2},

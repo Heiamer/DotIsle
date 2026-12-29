@@ -25,15 +25,16 @@ import (
 // todoDialogDraft). The shown shadows detect the open transition so every
 // open prefills fresh, like the Rust Action::QuickReminder / Action::EditRule.
 var dialogUI struct {
-	quickShown bool   // the dialog was rendered since the flag went up
-	quickText  string // the one field, 300 runes (model.rs Field::new)
-	quickSent  string // text the last quickReminderPreview was sent for
-	quickSeq   uint64 // bumped per request; stale replies are dropped
-	quickToken string // previewToken of the latest successful parse
-	quickDate  string
-	quickTime  string
-	quickTitle string
-	quickErr   string
+	quickShown  bool   // the dialog was rendered since the flag went up
+	quickText   string // the one field, 300 runes (model.rs Field::new)
+	quickSent   string // text the last quickReminderPreview was sent for
+	quickSeq    uint64 // bumped per request; stale replies are dropped
+	quickToken  string // previewToken of the latest successful parse
+	quickDate   string
+	quickTime   string
+	quickTitle  string
+	quickErr    string
+	quickScroll ui.ScrollState
 
 	ruleShown    bool   // the dialog was rendered since the flag went up
 	ruleInitID   string // editID the draft was last prefilled for
@@ -46,6 +47,7 @@ var dialogUI struct {
 	ruleEnabled  bool
 	ruleErr      string
 	ruleRevision any // the edited rule's revision for appRuleAction
+	ruleScroll   ui.ScrollState
 }
 
 // openQuickReminder is Action::QuickReminder (model.rs): raise the flag; the
@@ -115,8 +117,6 @@ func parseRuleMinutes(s string) uint32 {
 // text changes so the preview follows typing; 解析时间 sends it again like
 // Action::SaveModal does.
 func (a *App) quickReminderDialog(w, h float32) {
-	_ = w // DialogBase centers the 560x380 panel over the window
-	_ = h
 	// First frame after the flag went up: Action::QuickReminder opens with a
 	// fresh field and no parse result.
 	if !dialogUI.quickShown {
@@ -128,6 +128,7 @@ func (a *App) quickReminderDialog(w, h float32) {
 		dialogUI.quickTime = ""
 		dialogUI.quickTitle = ""
 		dialogUI.quickErr = ""
+		dialogUI.quickScroll = *ui.NewScrollState()
 		dialogUI.quickSeq++
 	}
 	// A text change clears the parse and the error like Model::input, then
@@ -140,38 +141,52 @@ func (a *App) quickReminderDialog(w, h float32) {
 	}
 	p := &a.Palette
 	s := &p.Scheme
-	const dw, dh = float32(560), float32(380)
+	dw := min(float32(560), max(float32(300), w-32))
+	dh := min(float32(380), max(float32(260), h-32))
 	open := true
 	dismissQuick := func() {
 		a.showQuickReminder = false
 		dialogUI.quickShown = false
 		a.requestRebuild()
 	}
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
 	dialogBaseCompat(&open, dismissQuick, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
 			Label("一句话快速提醒", 28, 24, 20, s.OnSurface, true, dw-110)
 			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissQuick)
-			a.dialogField(p, 28, 88, dw-56, "例如：20分钟后取快递", &dialogUI.quickText, 300)
-			Label("支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 166, 12,
-				s.OnSurfaceVariant, false, dw-56)
+
+			const headerH float32 = 76
+			const footerH float32 = 108
+			bodyH := max(float32(80), dh-headerH-footerH)
+			innerH := float32(130)
 			if dialogUI.quickToken != "" {
-				Label(fmt.Sprintf("%s %s · %s", dialogUI.quickDate, dialogUI.quickTime,
-					dialogUI.quickTitle), 28, 206, 17, s.Primary, true, dw-56)
-				Button(p, "确认创建提醒", 28, 250, 196, 44, "确认创建提醒", "check", true, true,
-					a.sendQuickCommit)
+				innerH = 236
 			}
+			scroller := ui.ScrollView().Key("quick-reminder-scroll").TrackScroll(ensureScroll(&dialogUI.quickScroll)).Style(
+				style.Position(style.Absolute), style.Left(0), style.Top(headerH), style.Width(dw), style.Height(bodyH),
+			)
+			scroller.Children(func() {
+				ui.Box().Style(style.Width(dw), style.Height(max(bodyH, innerH))).Children(func() {
+					a.dialogField(p, 28, 12, dw-56, "例如：20分钟后取快递", &dialogUI.quickText, 300)
+					Label("支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 90, 12,
+						s.OnSurfaceVariant, false, dw-56)
+					if dialogUI.quickToken != "" {
+						Label(fmt.Sprintf("%s %s · %s", dialogUI.quickDate, dialogUI.quickTime,
+							dialogUI.quickTitle), 28, 130, 17, s.Primary, true, dw-56)
+						Button(p, "确认创建提醒", 28, 174, min(float32(196), dw-56), 44, "确认创建提醒", "check", true, true,
+							a.sendQuickCommit)
+					}
+				})
+			})
 			if dialogUI.quickErr != "" {
 				Label(dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
-			Button(p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissQuick)
-			Button(p, "解析时间", dw-140, dh-70, 112, 44, "解析时间", "", false, true,
+			cancelW := min(float32(96), (dw-68)/2)
+			parseW := min(float32(112), dw-56-cancelW-12)
+			Button(p, "取消快速提醒", dw-28-parseW-12-cancelW, dh-70, cancelW, 44, "取消", "", true, true, dismissQuick)
+			Button(p, "解析时间", dw-28-parseW, dh-70, parseW, 44, "解析时间", "", false, true,
 				a.sendQuickPreview)
 		})
 	})
@@ -198,7 +213,7 @@ func (a *App) sendQuickPreview() {
 			dialogUI.quickToken = ""
 			switch {
 			case err != nil:
-				dialogUI.quickErr = err.Error()
+				dialogUI.quickErr = localizeIPCError(err)
 			case reply["success"] == true:
 				dialogUI.quickToken, _ = reply["previewToken"].(string)
 				dialogUI.quickDate, _ = reply["date"].(string)
@@ -229,7 +244,7 @@ func (a *App) sendQuickCommit() {
 		a.applyAsync(func() {
 			switch {
 			case err != nil:
-				dialogUI.quickErr = err.Error()
+				dialogUI.quickErr = localizeIPCError(err)
 			case reply["success"] == false:
 				dialogUI.quickErr = leafStr(reply["message"], "操作失败")
 			default:
@@ -250,31 +265,27 @@ func (a *App) sendQuickCommit() {
 // is the rule being edited ("" = new rule); the draft prefills on every open
 // and whenever the edit target changes.
 func (a *App) ruleDialog(w, h float32, editID string) {
-	_ = w // DialogBase centers the 560x620 panel over the window
-	_ = h
 	// First frame after the flag went up (Action::EditRule) or a new edit
 	// target: prefill the five fields from the appRules item.
 	if !dialogUI.ruleShown || dialogUI.ruleInitID != editID {
 		dialogUI.ruleShown = true
 		dialogUI.ruleInitID = editID
 		dialogUI.ruleErr = ""
+		dialogUI.ruleScroll = *ui.NewScrollState()
 		a.prefillRuleDraft(editID)
 	}
 	p := &a.Palette
 	s := &p.Scheme
-	const dw, dh = float32(560), float32(620)
+	dw := min(float32(560), max(float32(320), w-32))
+	dh := min(float32(620), max(float32(320), h-32))
 	open := true
 	dismissRule := func() {
 		a.showRuleDialog = false
 		dialogUI.ruleShown = false
 		a.requestRebuild()
 	}
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
 	dialogBaseCompat(&open, dismissRule, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		backdrop.Style(style.Background(AlphaCol(0, 0.5)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {
@@ -284,39 +295,65 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 			}
 			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
 			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissRule)
-			labels := [5]string{
-				"规则名称",
-				"程序完整路径 · .exe",
-				"提醒内容",
-				"进入提醒冷却 · 5 / 15 / 30 / 60 分钟",
-				"前台累计阈值 · 10–240 分钟",
+
+			// 顶部标题与底部操作栏固定，中间表单区域通过 ScrollView 滚动防止窄/矮窗口裁切。
+			const headerH float32 = 76
+			const footerH float32 = 108
+			bodyH := max(float32(120), dh-headerH-footerH)
+			narrowWay := dw < 480
+			innerH := float32(442)
+			if narrowWay {
+				innerH = 474
 			}
-			values := [5]*string{&dialogUI.ruleName, &dialogUI.rulePath,
-				&dialogUI.ruleMsg, &dialogUI.ruleCool, &dialogUI.ruleThresh}
-			maxs := [5]int{60, 260, 200, 3, 3}
-			for i := 0; i < 5; i++ {
-				a.dialogField(p, 28, 88+float32(i)*74, dw-56, labels[i], values[i], maxs[i])
-			}
-			Chip(p, "按前台累计时长触发", 28, 470, 232, 38, "按前台累计时长触发",
-				dialogUI.ruleDaily, func() {
-					dialogUI.ruleDaily = !dialogUI.ruleDaily
+			scroller := ui.ScrollView().Key("rule-dialog-scroll").TrackScroll(ensureScroll(&dialogUI.ruleScroll)).Style(
+				style.Position(style.Absolute), style.Left(0), style.Top(headerH), style.Width(dw), style.Height(bodyH),
+			)
+			scroller.Children(func() {
+				ui.Box().Style(style.Width(dw), style.Height(max(bodyH, innerH))).Children(func() {
+					labels := [5]string{
+						"规则名称",
+						"程序完整路径 · .exe",
+						"提醒内容",
+						"进入提醒冷却 · 5 / 15 / 30 / 60 分钟",
+						"前台累计阈值 · 10–240 分钟",
+					}
+					values := [5]*string{&dialogUI.ruleName, &dialogUI.rulePath,
+						&dialogUI.ruleMsg, &dialogUI.ruleCool, &dialogUI.ruleThresh}
+					maxs := [5]int{60, 260, 200, 3, 3}
+					for i := 0; i < 5; i++ {
+						a.dialogField(p, 28, 12+float32(i)*74, dw-56, labels[i], values[i], maxs[i])
+					}
+					chipW := min(float32(232), dw-56)
+					Chip(p, "按前台累计时长触发", 28, 394, chipW, 38, "按前台累计时长触发",
+						dialogUI.ruleDaily, func() {
+							dialogUI.ruleDaily = !dialogUI.ruleDaily
+						})
+					way := "当前方式：进入应用时提醒"
+					if dialogUI.ruleDaily {
+						way = "当前方式：每天累计前台使用时长"
+					}
+					if narrowWay {
+						Label(way, 28, 440, 12, s.OnSurfaceVariant, false, dw-56)
+					} else {
+						Label(way, 28+chipW+20, 404, 12, s.OnSurfaceVariant, false, dw-56-chipW-20)
+					}
 				})
-			way := "当前方式：进入应用时提醒"
-			if dialogUI.ruleDaily {
-				way = "当前方式：每天累计前台使用时长"
-			}
-			Label(way, 280, 480, 12, s.OnSurfaceVariant, false, dw-308)
+			})
 			if dialogUI.ruleErr != "" {
 				Label(dialogUI.ruleErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
+			saveW := float32(112)
+			cancelW := float32(96)
+			delW := float32(96)
+			if dw < 400 {
+				saveW, cancelW, delW = 88, 76, 76
+			}
 			if editID != "" {
-				// The delete entry: appRuleAction "delete" (lyric-native main.rs
-				// handles disable/enable/delete with the revision guard).
-				Button(p, "删除应用提醒", 28, dh-70, 96, 44, "删除", "", true, true,
+				Button(p, "删除应用提醒", 28, dh-70, delW, 44, "删除", "", true, true,
 					a.sendRuleDelete)
 			}
-			Button(p, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissRule)
-			Button(p, "保存应用提醒", dw-140, dh-70, 112, 44, "保存", "", false, true,
+			Button(p, "取消应用提醒", dw-28-saveW-12-cancelW, dh-70, cancelW, 44, "取消", "", true, true, dismissRule)
+			Button(p, "保存应用提醒", dw-28-saveW, dh-70, saveW, 44, "保存", "", false, true,
 				a.sendRuleSave)
 		})
 	})
@@ -336,7 +373,7 @@ func (a *App) sendRuleSave() {
 		a.applyAsync(func() {
 			switch {
 			case err != nil:
-				dialogUI.ruleErr = err.Error()
+				dialogUI.ruleErr = localizeIPCError(err)
 			case reply["success"] == false:
 				dialogUI.ruleErr = leafStr(reply["message"], "操作失败")
 			default:
@@ -385,7 +422,7 @@ func (a *App) sendRuleDelete() {
 		a.applyAsync(func() {
 			switch {
 			case err != nil:
-				dialogUI.ruleErr = err.Error()
+				dialogUI.ruleErr = localizeIPCError(err)
 			case reply["success"] == false:
 				dialogUI.ruleErr = leafStr(reply["message"], "操作失败")
 			default:

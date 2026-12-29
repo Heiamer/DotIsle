@@ -125,7 +125,7 @@ func TestShellNavigationGlobalSearch(t *testing.T) {
 		{"歌词柔光", "歌词与本地文件", PageSettings, 1, 0, 0},
 		{"尺寸与排版", "尺寸与排版", PageIsland60, 0, 3, 0},
 		{"材质与取色", "材质与取色", PageIsland60, 0, 3, 1},
-		{"交互与提示", "交互与提示", PageIsland60, 0, 2, 0},
+		{"多屏与交互", "多屏与交互", PageIsland60, 0, 2, 0},
 		{"圆角", "光效与动效", PageIsland60, 0, 3, 2},
 		{"滑块样式", "播放进度样式", PageIsland60, 0, islandMotionStage60, 0},
 	} {

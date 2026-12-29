@@ -212,7 +212,7 @@ func TestSettingsGeneral60Save(t *testing.T) {
 	check("AutoStart", "AutoStart", true)
 	check("StartupSignatureEnabled", "StartupSignatureEnabled", false)
 	check("StartupGreetingEnabled", "StartupGreetingEnabled", false)
-	check("计时", "ControlCenterStartPage", "timers")
+	check("专注与待办", "ControlCenterStartPage", "timers")
 	check("深色", "SettingsTheme", "Dark")
 	if !a.Prefs.Dark {
 		t.Fatal("theme preference not saved")
