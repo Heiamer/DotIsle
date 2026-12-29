@@ -1,4 +1,5 @@
 #include "ai_quota_catalog.h"
+#include "ai_quota_parse.h"
 
 #include <cmath>
 #include <cstdio>
@@ -245,6 +246,45 @@ void testMalformedJsonTypeSafetyContract() {
     CHECK(safeNumOr(malformed, L"validStrNum", 0.0) == 42.5);
 }
 
+void testQuotaTimestampAndMoneyBoundarySafety() {
+    using namespace island::ai_quota_parse;
+
+    // 极端浮点值绝不触发 float-cast-overflow UB，均安全返回 nullopt
+    CHECK(!parseQuotaTimestampSecFromNumber(1e30).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(1e20).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(9.5e15).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(std::numeric_limits<double>::quiet_NaN()).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(std::numeric_limits<double>::infinity()).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(-std::numeric_limits<double>::infinity()).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(0.0).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(-100.0).has_value());
+    CHECK(!parseQuotaTimestampSecFromNumber(static_cast<double>(kMaxQuotaTimestampSec + 1LL)).has_value());
+
+    // 合法秒级与毫秒级时间戳准确解析
+    const auto secVal = parseQuotaTimestampSecFromNumber(1760000000.0);
+    CHECK(secVal.has_value() && *secVal == 1760000000LL);
+    const auto msVal = parseQuotaTimestampSecFromNumber(1760000000000.0);
+    CHECK(msVal.has_value() && *msVal == 1760000000LL);
+
+    // 字符串 ISO-8601 与越界拒绝
+    const auto isoVal = parseQuotaTimestampSecFromString("2026-04-10T12:00:00Z");
+    CHECK(isoVal.has_value() && *isoVal > 1700000000LL && *isoVal <= kMaxQuotaTimestampSec);
+    CHECK(!parseQuotaTimestampSecFromString("2200-01-01T00:00:00Z").has_value());
+    CHECK(!parseQuotaTimestampSecFromString("999999999999999999999999999").has_value());
+    CHECK(!parseQuotaTimestampSecFromString("").has_value());
+
+    // formatMoneyUtf8 金额钳制与超长货币名安全截断（绝不缓冲区溢出或 swprintf 失败）
+    CHECK(formatMoneyUtf8(std::numeric_limits<double>::quiet_NaN(), "USD").empty());
+    CHECK(formatMoneyUtf8(std::numeric_limits<double>::infinity(), "USD").empty());
+    CHECK(formatMoneyUtf8(12.34, "USD") == "$12.34");
+    CHECK(formatMoneyUtf8(56.78, "CNY") == "\xC2\xA5" "56.78");
+    const std::string hugeMoney = formatMoneyUtf8(1e30, "USD");
+    CHECK(!hugeMoney.empty() && hugeMoney[0] == '$');
+    const std::string longCur = formatMoneyUtf8(99.5, std::string(200, 'X'));
+    CHECK(longCur == "99.50");
+    CHECK(formatMoneyUtf8(99.5, "POINTS") == "99.50 POINTS");
+}
+
 } // namespace
 
 int main() {
@@ -252,6 +292,7 @@ int main() {
     testValidateProfileRejectsInvalidLocalAndUnimplemented();
     testCleanUpgradeAndMissingDpapiDecisions();
     testMalformedJsonTypeSafetyContract();
+    testQuotaTimestampAndMoneyBoundarySafety();
     std::printf("ai_quota_test PASS\n");
     return 0;
 }

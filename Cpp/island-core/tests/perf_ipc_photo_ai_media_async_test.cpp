@@ -480,6 +480,133 @@ void testNeteaseCoverAsyncLoader() {
               "netease_cover_async: trackGen discards stale slow cover and coalesces skipped mid track");
         loader.shutdown();
     }
+
+    // 2. 并发 shutdown() + 析构竞态屏障测试（确定性条件变量屏障，杜绝 UAF）
+    for (int round = 0; round < 8; ++round) {
+        std::mutex barrierMu;
+        std::condition_variable barrierCv;
+        bool inFetch = false;
+        bool releaseFetch = false;
+        std::atomic<bool> fetchFinished{false};
+        std::atomic<bool> destroyedBeforeFetchDone{false};
+
+        auto loader = std::make_unique<NeteaseCoverAsyncLoader<FakeArt>>(
+            NeteaseCoverLoaderConfig{4u, 5'000ULL},
+            [&](std::wstring_view) -> FakeArt {
+                {
+                    std::lock_guard lk(barrierMu);
+                    inFetch = true;
+                }
+                barrierCv.notify_all();
+                {
+                    std::unique_lock lk(barrierMu);
+                    barrierCv.wait(lk, [&]() { return releaseFetch; });
+                }
+                fetchFinished.store(true, std::memory_order_release);
+                return std::make_shared<int>(777);
+            });
+
+        (void)loader->request(1, L"https://p1.music.126.net/race-cover.jpg", 1'000ULL);
+        {
+            std::unique_lock lk(barrierMu);
+            barrierCv.wait(lk, [&]() { return inFetch; });
+        }
+
+        std::atomic<int> shutdownEntered{0};
+        std::atomic<int> returnedBeforeRelease{0};
+        std::thread t1([&]() {
+            shutdownEntered.fetch_add(1, std::memory_order_release);
+            loader->shutdown();
+            if (!fetchFinished.load(std::memory_order_acquire)) {
+                returnedBeforeRelease.fetch_add(1, std::memory_order_release);
+            }
+        });
+        std::thread t2([&]() {
+            shutdownEntered.fetch_add(1, std::memory_order_release);
+            loader->shutdown();
+            if (!fetchFinished.load(std::memory_order_acquire)) {
+                returnedBeforeRelease.fetch_add(1, std::memory_order_release);
+            }
+        });
+        std::thread tDestruct([&]() {
+            // 等待至少一个并发 shutdown 启动后再触发析构竞态
+            while (shutdownEntered.load(std::memory_order_acquire) < 1) {
+                std::this_thread::yield();
+            }
+            loader->shutdown();
+            if (!fetchFinished.load(std::memory_order_acquire)) {
+                destroyedBeforeFetchDone.store(true, std::memory_order_release);
+            }
+        });
+
+        // 短暂让出以确保并发停机线程均已进入屏障等待，再释放下载钩子
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        {
+            std::lock_guard lk(barrierMu);
+            releaseFetch = true;
+        }
+        barrierCv.notify_all();
+
+        t1.join();
+        t2.join();
+        tDestruct.join();
+
+        // 停机完成后 request() 必须持续拒绝新任务且不再拉起线程
+        const bool rejectedAfterStop = !loader->request(2, L"https://p1.music.126.net/after-stop.jpg", 2'000ULL);
+        loader.reset();
+        check(returnedBeforeRelease.load(std::memory_order_acquire) == 0 &&
+                  !destroyedBeforeFetchDone.load(std::memory_order_acquire) &&
+                  rejectedAfterStop,
+              "netease_cover_async: concurrent shutdown and destructor strictly block until worker join completes");
+    }
+
+    // 3. 共享 SingleWorkerGuard 可重启停机屏障与自线程保护测试
+    {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool stopFlag = false;
+        bool started = false;
+        bool release = false;
+        island::worker_lifecycle::SingleWorkerGuard guard;
+
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            {
+                std::unique_lock lk(mu);
+                started = false;
+                release = false;
+                const bool ok = guard.startLocked(
+                    lk,
+                    [&]() {
+                        {
+                            std::lock_guard g(mu);
+                            started = true;
+                        }
+                        cv.notify_all();
+                        std::unique_lock g(mu);
+                        cv.wait(g, [&]() { return release || stopFlag; });
+                    },
+                    [&]() { stopFlag = false; });
+                check(ok && guard.isRunningLocked(), "worker_lifecycle_guard: startLocked transitions Idle->Running");
+            }
+            {
+                std::unique_lock lk(mu);
+                cv.wait(lk, [&]() { return started; });
+            }
+            std::thread s1([&]() {
+                guard.stop(mu, false, [&]() { stopFlag = true; }, [&]() { cv.notify_all(); });
+            });
+            std::thread s2([&]() {
+                guard.stop(mu, false, [&]() { stopFlag = true; }, [&]() { cv.notify_all(); });
+            });
+            s1.join();
+            s2.join();
+            {
+                std::lock_guard lk(mu);
+                check(!guard.isRunningLocked() && !guard.isStoppingLocked(),
+                      "worker_lifecycle_guard: restartable stop returns cleanly to Idle");
+            }
+        }
+    }
 }
 
 } // namespace

@@ -163,6 +163,77 @@ inline void appendUtf8CodePoint(std::string& out, uint32_t cp) {
     }
 }
 
+/// 按 RFC 8259 解码 JSON 字符串字面量（从起始双引号开始）：
+/// - 正确合并 UTF-16 高低代理对（\uD800..\uDBFF 后紧跟 \uDC00..\uDFFF）为标准 4 字节 UTF-8；
+/// - 严格拒绝孤立高代理项、孤立低代理项、截断或非法十六进制转义，返回 std::nullopt。
+inline std::optional<std::string> decodeJsonStringLiteral(std::string_view src, size_t& pos) {
+    if (pos >= src.size() || src[pos] != '"') return std::nullopt;
+    ++pos;
+    auto parseHex4 = [&](uint32_t& outUnit) -> bool {
+        if (pos + 4 > src.size()) return false;
+        uint32_t code = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char h = src[pos++];
+            code <<= 4;
+            if (h >= '0' && h <= '9') code |= static_cast<uint32_t>(h - '0');
+            else if (h >= 'a' && h <= 'f') code |= static_cast<uint32_t>(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') code |= static_cast<uint32_t>(h - 'A' + 10);
+            else return false;
+        }
+        outUnit = code;
+        return true;
+    };
+
+    std::string out;
+    while (pos < src.size()) {
+        const char c = src[pos++];
+        if (c == '"') return out;
+        if (static_cast<unsigned char>(c) < 0x20u) return std::nullopt;
+        if (c == '\\') {
+            if (pos >= src.size()) return std::nullopt;
+            const char e = src[pos++];
+            switch (e) {
+            case '"': out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/': out.push_back('/'); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'u': {
+                uint32_t code = 0;
+                if (!parseHex4(code)) return std::nullopt;
+                if (code >= 0xD800u && code <= 0xDBFFu) {
+                    // 高代理项后必须紧跟 \uYYYY 低代理项
+                    if (pos + 2 > src.size() || src[pos] != '\\' || src[pos + 1] != 'u') {
+                        return std::nullopt;
+                    }
+                    pos += 2;
+                    uint32_t low = 0;
+                    if (!parseHex4(low) || low < 0xDC00u || low > 0xDFFFu) {
+                        return std::nullopt;
+                    }
+                    const uint32_t cp = 0x10000u + ((code - 0xD800u) << 10) + (low - 0xDC00u);
+                    appendUtf8CodePoint(out, cp);
+                } else if (code >= 0xDC00u && code <= 0xDFFFu) {
+                    // 拒绝孤立低代理项
+                    return std::nullopt;
+                } else {
+                    appendUtf8CodePoint(out, code);
+                }
+                break;
+            }
+            default:
+                return std::nullopt;
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return std::nullopt;
+}
+
 /// 过滤非法 UTF-8 字节后按 UTF-8 字符边界安全截断文本（仅用于 UI 展示，绝不用于 wire 协议键值）。
 inline std::string truncateUtf8Safe(std::string_view s, size_t maxBytes, std::string_view ellipsis = "...") {
     if (maxBytes == 0) return {};

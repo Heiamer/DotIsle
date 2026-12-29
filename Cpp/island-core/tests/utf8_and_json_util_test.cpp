@@ -1,8 +1,12 @@
+#include "clipboard_core.h"
 #include "json_escape.h"
+#include "pe_and_int_guard.h"
 #include "utf8_util.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -172,6 +176,55 @@ void testLongStrings() {
     }
 }
 
+void testClipboardUtf16SafeTruncationAndDoubleToIntGuards() {
+    using island::clipboard_core::truncateUtf16Safe;
+    using island::pe_int_guard::clampDoubleToInt;
+    using island::pe_int_guard::roundDoubleToInt;
+
+    // 1. UTF-16 代理对安全截断：Emoji (U+1F600 = D83D DE00) 与扩展汉字 (U+20000 = D840 DC00)
+    const std::u16string emojiStr = {u'A', 0xD83Du, 0xDE00u, u'B'};
+    bool truncated = false;
+    // maxUnits=2 正好落在高代理 0xD83D 处 -> 回退为 "A"（绝不残留孤立高代理）
+    const std::u16string cutMid = truncateUtf16Safe(emojiStr, 2, &truncated);
+    CHECK(truncated && cutMid.size() == 1u && cutMid[0] == u'A');
+    // maxUnits=3 包含完整代理对 -> "A😀"
+    const std::u16string cutFull = truncateUtf16Safe(emojiStr, 3, &truncated);
+    CHECK(truncated && cutFull.size() == 3u && cutFull[1] == 0xD83Du && cutFull[2] == 0xDE00u);
+    // 单码元边界且首字符为代理对 -> 回退为空串
+    const std::u16string onlyExtCjk = {0xD840u, 0xDC00u};
+    const std::u16string cutOne = truncateUtf16Safe(onlyExtCjk, 1, &truncated);
+    CHECK(truncated && cutOne.empty());
+    // 无需截断 -> 原样返回
+    const std::u16string noCut = truncateUtf16Safe(emojiStr, 10, &truncated);
+    CHECK(!truncated && noCut == emojiStr);
+
+    // 2. clampDoubleToInt / roundDoubleToInt（UBSan float-cast-overflow 零触发）
+    const double nanVal = std::numeric_limits<double>::quiet_NaN();
+    const double posInf = std::numeric_limits<double>::infinity();
+    const double negInf = -std::numeric_limits<double>::infinity();
+
+    CHECK(clampDoubleToInt<int64_t>(1e30, 0, std::numeric_limits<int64_t>::max(), 0) == std::numeric_limits<int64_t>::max());
+    CHECK(clampDoubleToInt<int64_t>(9223372036854775808.0, 0, std::numeric_limits<int64_t>::max(), 0) == std::numeric_limits<int64_t>::max());
+    CHECK(clampDoubleToInt<int64_t>(-1e30, 30, 3600, 600) == 30);
+    CHECK(clampDoubleToInt<int64_t>(nanVal, 30, 3600, 600) == 600);
+    CHECK(clampDoubleToInt<int64_t>(posInf, 30, 3600, 600) == 600);
+    CHECK(clampDoubleToInt<int64_t>(negInf, 30, 3600, 600) == 600);
+    CHECK(clampDoubleToInt<int64_t>(1200.0, 30, 3600, 600) == 1200);
+
+    CHECK(clampDoubleToInt<uint64_t>(1e30, 0u, std::numeric_limits<uint64_t>::max(), 0u) == std::numeric_limits<uint64_t>::max());
+    CHECK(clampDoubleToInt<uint64_t>(18446744073709551616.0, 0u, std::numeric_limits<uint64_t>::max(), 0u) == std::numeric_limits<uint64_t>::max());
+    CHECK(clampDoubleToInt<uint64_t>(-5.0, 0u, 100u, 10u) == 0u);
+    CHECK(clampDoubleToInt<unsigned>(1e20, 0u, std::numeric_limits<unsigned>::max(), 0u) == std::numeric_limits<unsigned>::max());
+    CHECK(clampDoubleToInt<unsigned>(-1.0, 0u, 100u, 0u) == 0u);
+
+    CHECK(roundDoubleToInt<int>(1e30, 1, 64, 10) == 64);
+    CHECK(roundDoubleToInt<int>(-1e30, 1, 64, 10) == 1);
+    CHECK(roundDoubleToInt<int>(nanVal, 1, 64, 10) == 10);
+    CHECK(roundDoubleToInt<int>(posInf, 1, 64, 10) == 10);
+    CHECK(roundDoubleToInt<int>(9.6, 1, 64, 10) == 10);
+    CHECK(roundDoubleToInt<int>(9.4, 1, 64, 10) == 9);
+}
+
 } // namespace
 
 int main() {
@@ -181,6 +234,7 @@ int main() {
     testUtf8InvalidSequencesAndLoneSurrogates();
     testJsonEscapeBasicsAndControlChars();
     testLongStrings();
+    testClipboardUtf16SafeTruncationAndDoubleToIntGuards();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "utf8_and_json_util_test FAILED (%d failures)\n", gFailures);

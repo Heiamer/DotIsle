@@ -125,46 +125,56 @@ inline std::string formatPercentLeftUtf8(double left) {
 
 } // namespace detail
 
+inline std::string formatMoneyUtf8(double amount, std::string_view currency) {
+    return detail::formatMoneyUtf8(amount, currency);
+}
+
+inline std::optional<int64_t> parseQuotaTimestampSecFromNumber(double d) noexcept {
+    if (!std::isfinite(d) || d <= 0.0 || d > 9e15) return std::nullopt;
+    const int64_t n = static_cast<int64_t>(d);
+    const int64_t sec = (n >= 100000000000LL) ? (n / 1000) : n;
+    if (sec <= 0 || sec > kMaxQuotaTimestampSec) return std::nullopt;
+    return sec;
+}
+
+inline std::optional<int64_t> parseQuotaTimestampSecFromString(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 64) return std::nullopt;
+    if (s.size() >= 19 && s[4] == '-' && s[7] == '-' && (s[10] == 'T' || s[10] == ' ') &&
+        s[13] == ':' && s[16] == ':') {
+        int y = 0, mo = 0, d = 0, h = 0, mi = 0, sc = 0;
+        auto parseInt = [](std::string_view sv, int& out) noexcept {
+            if (sv.empty()) return false;
+            auto res = std::from_chars(sv.data(), sv.data() + sv.size(), out);
+            return res.ec == std::errc{} && res.ptr == sv.data() + sv.size();
+        };
+        if (parseInt(s.substr(0, 4), y) && parseInt(s.substr(5, 2), mo) &&
+            parseInt(s.substr(8, 2), d) && parseInt(s.substr(11, 2), h) &&
+            parseInt(s.substr(14, 2), mi) && parseInt(s.substr(17, 2), sc)) {
+            if (y >= 1970 && y <= 2099 && mo >= 1 && mo <= 12 &&
+                d >= 1 && d <= detail::daysInMonth(y, mo) &&
+                h >= 0 && h <= 23 && mi >= 0 && mi <= 59 && sc >= 0 && sc <= 59) {
+                const int64_t days = detail::daysFromCivil(y, static_cast<unsigned>(mo), static_cast<unsigned>(d));
+                const int64_t ts = days * 86400LL + h * 3600LL + mi * 60LL + sc;
+                if (ts > 0 && ts <= kMaxQuotaTimestampSec) return ts;
+            }
+        }
+        return std::nullopt;
+    }
+    int64_t n = 0;
+    const auto res = std::from_chars(s.data(), s.data() + s.size(), n);
+    if (res.ec == std::errc{} && res.ptr == s.data() + s.size() && n > 0) {
+        const int64_t sec = (n >= 100000000000LL) ? (n / 1000) : n;
+        if (sec > 0 && sec <= kMaxQuotaTimestampSec) return sec;
+    }
+    return std::nullopt;
+}
+
 inline std::optional<int64_t> parseQuotaTimestampSec(const backup::JsonValue& v) {
     if (v.isNumber()) {
-        const double d = v.asNumber();
-        if (!std::isfinite(d) || d <= 0.0 || d > 9e15) return std::nullopt;
-        const int64_t n = static_cast<int64_t>(d);
-        const int64_t sec = (n >= 100000000000LL) ? (n / 1000) : n;
-        if (sec <= 0 || sec > kMaxQuotaTimestampSec) return std::nullopt;
-        return sec;
+        return parseQuotaTimestampSecFromNumber(v.asNumber());
     }
     if (v.isString()) {
-        const std::string& s = v.asString();
-        if (s.empty() || s.size() > 64) return std::nullopt;
-        if (s.size() >= 19 && s[4] == '-' && s[7] == '-' && (s[10] == 'T' || s[10] == ' ') &&
-            s[13] == ':' && s[16] == ':') {
-            int y = 0, mo = 0, d = 0, h = 0, mi = 0, sc = 0;
-            auto parseInt = [](std::string_view sv, int& out) {
-                if (sv.empty()) return false;
-                auto res = std::from_chars(sv.data(), sv.data() + sv.size(), out);
-                return res.ec == std::errc{} && res.ptr == sv.data() + sv.size();
-            };
-            const std::string_view sv(s);
-            if (parseInt(sv.substr(0, 4), y) && parseInt(sv.substr(5, 2), mo) &&
-                parseInt(sv.substr(8, 2), d) && parseInt(sv.substr(11, 2), h) &&
-                parseInt(sv.substr(14, 2), mi) && parseInt(sv.substr(17, 2), sc)) {
-                if (y >= 1970 && y <= 2099 && mo >= 1 && mo <= 12 &&
-                    d >= 1 && d <= detail::daysInMonth(y, mo) &&
-                    h >= 0 && h <= 23 && mi >= 0 && mi <= 59 && sc >= 0 && sc <= 59) {
-                    const int64_t days = detail::daysFromCivil(y, static_cast<unsigned>(mo), static_cast<unsigned>(d));
-                    const int64_t ts = days * 86400LL + h * 3600LL + mi * 60LL + sc;
-                    if (ts > 0 && ts <= kMaxQuotaTimestampSec) return ts;
-                }
-            }
-            return std::nullopt;
-        }
-        int64_t n = 0;
-        const auto res = std::from_chars(s.data(), s.data() + s.size(), n);
-        if (res.ec == std::errc{} && res.ptr == s.data() + s.size() && n > 0) {
-            const int64_t sec = (n >= 100000000000LL) ? (n / 1000) : n;
-            if (sec > 0 && sec <= kMaxQuotaTimestampSec) return sec;
-        }
+        return parseQuotaTimestampSecFromString(v.asString());
     }
     return std::nullopt;
 }

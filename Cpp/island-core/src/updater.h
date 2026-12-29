@@ -1,6 +1,7 @@
 #pragma once
 #include "calendar_winhttp_guard.h"
 #include "store.h"
+#include "worker_lifecycle_guard.h"
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -32,6 +33,7 @@ public:
     void checkAsync(std::wstring channel, std::wstring source);
     void downloadAsync(std::wstring channel, std::wstring source);
     void cancel();
+    void shutdown();
     bool skip(std::wstring version = {});
     bool unskip();
     bool launchInstall(const Path& appDir, std::wstring& outMessage);
@@ -77,7 +79,9 @@ private:
     std::atomic<uint64_t> generation{0};
     std::atomic<uint64_t> stateRev{1};
     std::atomic<bool> workerRunning{false};
-    std::thread worker;
+    std::atomic<bool> shuttingDown{false};
+    std::mutex workerMu;
+    worker_lifecycle::SingleWorkerGuard workerLifecycle;
 };
 
 } // namespace island

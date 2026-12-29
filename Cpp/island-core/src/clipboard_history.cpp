@@ -1,5 +1,6 @@
 #include "clipboard_history.h"
 #include "clipboard_history_core.h"
+#include "pe_and_int_guard.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <chrono>
@@ -284,13 +285,17 @@ void ClipboardHistory::load(const Path& directory,
             entry.imagePath = clipboard_core::sanitizeClipboardImagePathWide(field(obj, L"imagePath"));
             entry.pinned = obj.GetNamedBoolean(L"pinned", false);
             entry.truncated = obj.GetNamedBoolean(L"truncated", false);
-            entry.copiedAtEpoch = static_cast<int64_t>(std::max(0.0, obj.GetNamedNumber(L"copiedAt", 0.0)));
+            entry.copiedAtEpoch = pe_int_guard::clampDoubleToInt<int64_t>(
+                obj.GetNamedNumber(L"copiedAt", 0.0), 0, std::numeric_limits<int64_t>::max(), 0);
 
             if (kindEnum == clipboard_core::ClipboardKind::Image) {
                 entry.imageHash = field(obj, L"imageHash");
-                entry.imageWidth = static_cast<unsigned>(std::max(0.0, obj.GetNamedNumber(L"imageWidth", 0.0)));
-                entry.imageHeight = static_cast<unsigned>(std::max(0.0, obj.GetNamedNumber(L"imageHeight", 0.0)));
-                entry.byteLength = static_cast<size_t>(std::max(0.0, obj.GetNamedNumber(L"byteLength", 0.0)));
+                entry.imageWidth = pe_int_guard::clampDoubleToInt<unsigned>(
+                    obj.GetNamedNumber(L"imageWidth", 0.0), 0u, std::numeric_limits<unsigned>::max(), 0u);
+                entry.imageHeight = pe_int_guard::clampDoubleToInt<unsigned>(
+                    obj.GetNamedNumber(L"imageHeight", 0.0), 0u, std::numeric_limits<unsigned>::max(), 0u);
+                entry.byteLength = pe_int_guard::clampDoubleToInt<size_t>(
+                    obj.GetNamedNumber(L"byteLength", 0.0), 0u, std::numeric_limits<size_t>::max(), 0u);
                 entry.preview = field(obj, L"preview");
                 if (entry.preview.empty()) {
                     entry.preview = L"[图片] " + std::to_wstring(entry.imageWidth) + L"×" + std::to_wstring(entry.imageHeight);
@@ -325,10 +330,12 @@ void ClipboardHistory::load(const Path& directory,
                 if (!seenFingerprints.insert(L"txt:" + text).second) continue;
 
                 const size_t maxWchars = std::max<size_t>(1, maxBytes / sizeof(wchar_t));
-                if (text.size() > maxWchars) {
-                    text.resize(maxWchars);
+                bool wasTruncated = false;
+                text = clipboard_core::truncateUtf16Safe(text, maxWchars, &wasTruncated);
+                if (wasTruncated) {
                     entry.truncated = true;
                 }
+                if (text.empty() || isWhitespaceOnly(text)) continue;
                 entry.text = std::move(text);
                 entry.preview = buildPreview(entry.text);
                 entry.byteLength = entry.text.size() * sizeof(wchar_t);
@@ -375,13 +382,10 @@ ClipboardCaptureResult ClipboardHistory::recordText(View rawText, bool sensitive
     }
 
     const size_t maxWchars = std::max<size_t>(1, maxBytes / sizeof(wchar_t));
-    Text content;
     bool truncated = false;
-    if (rawText.size() > maxWchars) {
-        content.assign(rawText.substr(0, maxWchars));
-        truncated = true;
-    } else {
-        content.assign(rawText);
+    Text content = clipboard_core::truncateUtf16Safe(rawText, maxWchars, &truncated);
+    if (content.empty() || isWhitespaceOnly(content)) {
+        return {false, false, false, {}, L"text", L"忽略空白剪贴板内容"};
     }
 
     const Text normSource = sourceApp.empty() ? Text{} : utf8ToWide(clipboard_core::normalizeProcessName(wideToUtf8(sourceApp)));
