@@ -133,6 +133,7 @@ type App struct {
 	shelfConfigOpen60     bool            // 是否展开底部/顶部参数配置抽屉
 	shelfPathDraft60      string          // 快速添加本地文件路径输入框
 	clipSearch60          string          // 剪贴板关键词搜索
+	clipSearchSig60       *ui.Signal[string]
 	clipKindFilter60      int             // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
 	clipExpanded60        map[string]bool // 剪贴板长文本展开态（按条目 ID 记录）
 	inboxFilter60         int             // 通知收件箱筛选: 0=全部, 1=未读, 2=验证码
@@ -965,6 +966,7 @@ func (a *App) toggleDark() {
 		a.Prefs = before
 		return
 	}
+	a.refreshVisibleWidgetPreviews()
 	a.pushNative("SettingsTheme", theme)
 }
 

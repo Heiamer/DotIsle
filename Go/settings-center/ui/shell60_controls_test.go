@@ -589,9 +589,9 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			widgetFrac := widgetLibraryOpacityFraction(a.widgetLibraryOpacity())
 			assertSliderVisualPixels(t, widgetsImg, widgetSliderRect, widgetFrac, tok.blue, tok.onBlue, mode.minVisual, mode.name+" PageWidgets WidgetLibraryOpacity slider (50%)")
 
-			wlAddBtn, ok := ttWidgets.AccessByRole(ui.RoleButton, "wl-add")
+			wlAddBtn, ok := ttWidgets.AccessByRole(ui.RoleButton, "添加到桌面")
 			if !ok {
-				t.Fatalf("%s: PageWidgets missing enabled 'wl-add' button", mode.name)
+				t.Fatalf("%s: PageWidgets missing enabled '添加到桌面' button", mode.name)
 			}
 			foundBg, maxRatio, bestRGB = bestPixelContrastInRect(widgetsImg, wlAddBtn.Bounds, 3, tok.blue, darkerOnBlue, 14)
 			if !foundBg {

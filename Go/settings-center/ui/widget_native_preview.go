@@ -15,6 +15,52 @@ type widgetPreviewKey struct {
 	kind, size, material, source, glassSig string
 	opacity                                float64
 	revision                               float64
+	dark                                   bool
+}
+
+const widgetPreviewFailBackoff = 8 * time.Second
+
+// widgetPreviewRefreshInterval 返回预览缓存的有效期：渲染失败（位图为空）使用 8 秒短退避，
+// 实时摆放小组件 15 秒刷新，静态样板 5 分钟刷新。
+func widgetPreviewRefreshInterval(result widgetPreviewResult, cached, liveSource bool) time.Duration {
+	if cached && result.bitmap == nil {
+		return widgetPreviewFailBackoff
+	}
+	if liveSource {
+		return 15 * time.Second
+	}
+	return 5 * time.Minute
+}
+
+// mergeWidgetPreviewSnapshot 将实时玻璃与深浅色覆盖配置合并进样板快照，
+// 对顶层 settings 对象执行键级深合并，避免整对象覆盖导致样板自带配置丢失。
+func mergeWidgetPreviewSnapshot(baseRaw, overlayRaw json.RawMessage) json.RawMessage {
+	if len(overlayRaw) <= 2 || len(baseRaw) <= 2 {
+		return baseRaw
+	}
+	var merged map[string]any
+	var overlay map[string]any
+	if json.Unmarshal(baseRaw, &merged) != nil || json.Unmarshal(overlayRaw, &overlay) != nil {
+		return baseRaw
+	}
+	for k, v := range overlay {
+		if k == "settings" {
+			if baseSettings, okBase := merged["settings"].(map[string]any); okBase {
+				if overSettings, okOver := v.(map[string]any); okOver {
+					for sk, sv := range overSettings {
+						baseSettings[sk] = sv
+					}
+					merged["settings"] = baseSettings
+					continue
+				}
+			}
+		}
+		merged[k] = v
+	}
+	if patched, err := json.Marshal(merged); err == nil {
+		return json.RawMessage(patched)
+	}
+	return baseRaw
 }
 
 type widgetPreviewResult struct {
@@ -126,6 +172,18 @@ func (a *App) clearWidgetPreviewCache() {
 	}
 	a.cancelPendingWidgetPreviews()
 	a.widgetLibrary.previews = nil
+}
+
+// refreshVisibleWidgetPreviews 在深浅色主题切换时取消旧排队任务并触发当前可见预览槽位按新主题重新渲染，
+// 同时保留旧主题缓存以便来回切换主题时直接命中。
+func (a *App) refreshVisibleWidgetPreviews() {
+	if a.widgetLibrary == nil {
+		return
+	}
+	a.cancelPendingWidgetPreviews()
+	for slot := range a.widgetLibrary.slotSigs {
+		a.widgetLibrary.bumpSlot(slot)
+	}
 }
 
 // previewGlassSignature 仅提取真正影响卡片静态预览视觉的参数，
@@ -260,20 +318,7 @@ func (a *App) runWidgetPreviewWorker(state *widgetLibraryState, sc *widgetPrevie
 					sc.mu.Unlock()
 				}
 			}
-			snapRaw = cachedSnap
-			if len(job.snapshotJSON) > 2 && len(snapRaw) > 2 {
-				// 将当前实时玻璃参数与深浅色主题轻度覆写进样板副本，确保切圆角/玻璃立即在预览体现
-				var merged map[string]any
-				var overlay map[string]any
-				if json.Unmarshal(snapRaw, &merged) == nil && json.Unmarshal(job.snapshotJSON, &overlay) == nil {
-					for k, v := range overlay {
-						merged[k] = v
-					}
-					if patched, pErr := json.Marshal(merged); pErr == nil {
-						snapRaw = json.RawMessage(patched)
-					}
-				}
-			}
+			snapRaw = mergeWidgetPreviewSnapshot(cachedSnap, job.snapshotJSON)
 		} else {
 			snapRaw = job.snapshotJSON
 		}
@@ -315,7 +360,7 @@ func (a *App) runWidgetPreviewWorker(state *widgetLibraryState, sc *widgetPrevie
 				state.previews = make(map[widgetPreviewKey]widgetPreviewResult, 64)
 			}
 			for old := range state.previews {
-				if old.source == job.key.source && old.size == job.key.size && old.material == job.key.material && old.glassSig == job.key.glassSig && old != job.key {
+				if old.source == job.key.source && old.size == job.key.size && old.material == job.key.material && old.glassSig == job.key.glassSig && old.dark == job.key.dark && old != job.key {
 					delete(state.previews, old)
 				}
 			}
@@ -350,7 +395,7 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 	id := stateString(source, "library-"+kind, "id")
 	revision, _ := source["revision"].(float64)
 	glassSig := a.previewGlassSignature(material)
-	key := widgetPreviewKey{kind, size, material, id, glassSig, a.widgetLibraryOpacity(), revision}
+	key := widgetPreviewKey{kind, size, material, id, glassSig, a.widgetLibraryOpacity(), revision, a.Prefs.Dark}
 	slot := kind + ":" + size + ":" + material
 	slotSig := state.slotSig(slot)
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true).Children(func() {
@@ -366,10 +411,7 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 				}
 				CenteredText(label, 0, 0, w, h, 12, theme60(&a.Palette).secondary, false).IgnoreInput(true)
 			}
-			refresh := 5 * time.Minute
-			if source != nil && !example {
-				refresh = 15 * time.Second
-			}
+			refresh := widgetPreviewRefreshInterval(result, cached, source != nil && !example)
 			if a.Win == nil || (cached && time.Since(result.at) < refresh) {
 				return
 			}

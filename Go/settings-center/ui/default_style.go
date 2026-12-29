@@ -57,8 +57,8 @@ func fieldStyle(e *ui.Element, p *Palette) {
 		FocusRingColor(Col(p.Scheme.OnSurface)).FocusRingOffset(2)
 }
 
-// sliderVisual 精密工业细轨滑块：4px 细腻轨道 + 暖金/主题强调填充 + 14px 实心旋钮。
-func sliderVisual(p *Palette, w, h float32, fraction float64, enabled, pressed bool) {
+// sliderVisual 精密工业细轨滑块：4px 细腻轨道 + 暖金/主题强调填充 + 14px 实心旋钮（通过 Signal 实时响应拖动与按压态）。
+func sliderVisual(p *Palette, w, h float32, fracSig *ui.Signal[float64], pressedSig *ui.Signal[bool], enabled bool) {
 	s := &p.Scheme
 	trackFill := AlphaCol(0x111114, 0.14)
 	fillRGB := s.Primary
@@ -76,21 +76,44 @@ func sliderVisual(p *Palette, w, h float32, fraction float64, enabled, pressed b
 	}
 	const trackH float32 = 4
 	trackY := (h - trackH) / 2
-	frac := float32(clamp01(fraction))
-	dotSize := float32(14)
-	if pressed {
-		dotSize = 16
+	readFrac := func() float32 {
+		if fracSig == nil {
+			return 0
+		}
+		return float32(clamp01(fracSig.Get()))
 	}
-	fillW := max(trackH, w*frac)
-	kx := clampF32(w*frac-dotSize/2, 0, max(0, w-dotSize))
+	readDotSize := func() float32 {
+		if pressedSig != nil && pressedSig.Get() {
+			return 16
+		}
+		return 14
+	}
 
-	track := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(w), style.Height(trackH), style.Radius(2), style.Background(trackFill))
+	track := ui.Box().Style(
+		style.Position(style.Absolute), style.Left(0), style.Top(trackY),
+		style.Width(w), style.Height(trackH), style.Radius(2), style.Background(trackFill),
+	).IgnoreInput(true)
 	if p.HighContrast {
 		track.Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
 	}
-	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(fillW), style.Height(trackH), style.Radius(2), style.Background(fillCol))
+	ui.Box().Style(
+		style.Position(style.Absolute), style.Left(0), style.Top(trackY),
+		style.Width(func() float32 { return max(trackH, w*readFrac()) }),
+		style.Height(trackH), style.Radius(2), style.Background(fillCol),
+	).IgnoreInput(true)
 
-	knob := ui.Box().Style(style.Position(style.Absolute), style.Left(kx), style.Top((h-dotSize)/2), style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(Col(s.OnPrimary)), style.BorderWidth(1.5), style.BorderColor(Col(fillRGB)))
+	knob := ui.Box().Style(
+		style.Position(style.Absolute),
+		style.Left(func() float32 {
+			d := readDotSize()
+			return clampF32(w*readFrac()-d/2, 0, max(0, w-d))
+		}),
+		style.Top(func() float32 { return (h - readDotSize()) / 2 }),
+		style.Width(readDotSize),
+		style.Height(readDotSize),
+		style.Radius(func() float32 { return readDotSize() / 2 }),
+		style.Background(Col(s.OnPrimary)), style.BorderWidth(1.5), style.BorderColor(Col(fillRGB)),
+	).IgnoreInput(true)
 	if !p.HighContrast {
 		knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .30)}))
 	}

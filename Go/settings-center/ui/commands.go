@@ -1,11 +1,70 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 
 	"dotisle/settings/diagnostics"
 	"github.com/egoist/mygo"
 )
+
+// localizeIPCError 将底层管道与系统 IPC 错误映射为面向用户的规范简体中文提示，
+// 原始英文错误仍由调用方记录在诊断日志中供排障使用。
+func localizeIPCError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
+		return "与灵动岛通信超时，请稍后重试"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "请求已取消"
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "与灵动岛的连接已断开，请确认主程序正在运行"
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return "未连接到灵动岛主程序，请先启动点屿"
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return "无权访问灵动岛通信通道，请检查运行权限"
+	}
+	raw := strings.TrimSpace(err.Error())
+	low := strings.ToLower(raw)
+	switch {
+	case strings.Contains(low, "cannot find the file"),
+		strings.Contains(low, "no such file"),
+		strings.Contains(low, "pipe is being closed"),
+		strings.Contains(low, "all pipe instances are busy"):
+		return "未连接到灵动岛主程序，请先启动点屿"
+	case strings.Contains(low, "timeout"),
+		strings.Contains(low, "timed out"),
+		strings.Contains(low, "deadline exceeded"):
+		return "与灵动岛通信超时，请稍后重试"
+	case strings.Contains(low, "broken pipe"),
+		strings.Contains(low, "pipe has been ended"),
+		strings.Contains(low, "eof"),
+		strings.Contains(low, "connection reset"),
+		strings.Contains(low, "connection refused"):
+		return "与灵动岛的连接已中断，请稍后重试"
+	case strings.Contains(low, "access is denied"),
+		strings.Contains(low, "permission denied"):
+		return "无权访问灵动岛通信通道，请检查运行权限"
+	case strings.Contains(low, "invalid character"),
+		strings.Contains(low, "unexpected end of json"):
+		return "灵动岛返回数据格式异常，请稍后重试"
+	}
+	for _, r := range raw {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return raw
+		}
+	}
+	return "与灵动岛通信失败，请确认主程序正在运行后重试"
+}
 
 // ReportError displays an error from an embedded native module on the UI thread.
 func (a *App) ReportError(message string) {
@@ -51,7 +110,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 	a.resetCommandState(name)
 	if err != nil {
 		a.RecordRuntimeError(diagnostics.CategoryIPC, "COMMAND_REQUEST_FAILED", err.Error(), name)
-		a.pushToast("请求失败：" + err.Error())
+		a.pushToast("请求失败：" + localizeIPCError(err))
 		return false
 	}
 	if reply["success"] != true {

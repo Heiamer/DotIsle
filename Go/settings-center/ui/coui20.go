@@ -450,14 +450,6 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.topSearchQuery20 = ""
 			a.navigate(PageIsland60)
 		}},
-		{"专注与待办", "番茄钟、倒计时、秒表、工作流与待办清单", "专注 番茄钟 计时 待办 统计", "页面", func() {
-			a.topSearchQuery20 = ""
-			a.navigate(PageFocus60)
-		}},
-		{"IM 消息聚合", "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持 Windows UIA 正文读取", "IM 消息 聚合 微信 QQ Discord Telegram 钉钉 飞书 企业微信 UIA 正文 通知", "设置", func() {
-			a.topSearchQuery20 = ""
-			a.openSettings(2)
-		}},
 		{"多显示器与副屏灵动岛", "配置副屏镜像、仅主屏通知或跟随活动屏，支持逐屏全屏自动隐藏", "多显示器 副屏 双屏 路由 全屏 隐藏 灵动岛 交互 手势", "页面", func() {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(130)
@@ -470,27 +462,43 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(tabIslandProgressStyles)
 		}},
-		{"轻量插件卡片", "自动扫描本地只读沙箱插件目录，查看卡片状态与安全诊断日志", "插件 卡片 扩展 沙箱 manifest state JSON", "设置", func() {
-			a.topSearchQuery20 = ""
-			a.openSettings(tabExtensions)
-		}},
 		{"配置备份与恢复", "导出脱敏 JSON 备份、SHA-256 校验恢复或带自动回滚点的恢复出厂设置", "备份 导出 导入 恢复 重置 出厂设置 回滚 JSON", "设置", func() {
 			a.topSearchQuery20 = ""
 			a.openBackupSettings60()
 		}},
-		{"暂存架与剪贴板", "可视化文件暂存架、剪贴板历史搜索流与通知收件箱工作台", "效率 暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码", "扩展", func() {
+	}
+	if a.hubModuleEnabled("focus") {
+		entries = append(entries, quickEntry{"专注与待办", "番茄钟、倒计时、秒表、工作流与待办清单", "专注 番茄钟 计时 待办 统计", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageFocus60)
+		}})
+	}
+	if a.hubModuleEnabled("notifications") {
+		entries = append(entries, quickEntry{"IM 消息聚合", "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持 Windows UIA 正文读取", "IM 消息 聚合 微信 QQ Discord Telegram 钉钉 飞书 企业微信 UIA 正文 通知", "设置", func() {
+			a.topSearchQuery20 = ""
+			a.openSettings(2)
+		}})
+	}
+	if a.hubModuleEnabled("plugins") {
+		entries = append(entries, quickEntry{"轻量插件卡片", "自动扫描本地只读沙箱插件目录，查看卡片状态与安全诊断日志", "插件 卡片 扩展 沙箱 manifest state JSON", "设置", func() {
+			a.topSearchQuery20 = ""
+			a.openSettings(tabExtensions)
+		}})
+	}
+	if a.hubModuleEnabled("shelf") {
+		entries = append(entries, quickEntry{"暂存架与剪贴板", "可视化文件暂存架、剪贴板历史搜索流与通知收件箱工作台", "效率 暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码", "扩展", func() {
 			a.topSearchQuery20 = ""
 			a.navigate(PageShelf60)
-		}},
+		}})
 	}
-	if a.extensionEnabled(PageWidgets) {
-		entries = append(entries, quickEntry{"桌面组件", "添加与管理桌面小组件，选择纯黑/纯白材质", "桌面 组件 小组件 天气 时钟", "页面", func() {
+	if a.hubModuleEnabled("widgets") {
+		entries = append(entries, quickEntry{"桌面组件", "添加与管理桌面小组件，支持流光玻璃、莫奈毛玻璃、色卡与纯色材质", "桌面 组件 小组件 天气 时钟 流光玻璃 莫奈毛玻璃", "页面", func() {
 			a.topSearchQuery20 = ""
 			a.navigate(PageWidgets)
 		}})
 	}
 	for _, ext := range extensions60 {
-		if ext.page == PageWidgets || !a.extensionEnabled(ext.page) {
+		if ext.page == PageWidgets || !a.hubModuleEnabled(ext.id) {
 			continue
 		}
 		ext := ext

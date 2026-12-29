@@ -107,7 +107,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			"kind": kind, "size": resolvedWidgetSize(kind, a.widgetLibrarySize()), "style": "original",
 			"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 		})
-	}).Key("wl-add").Label("wl-add")
+	}).Key("wl-add").Label("添加到桌面")
 	ry += 44
 	rule60(&t, rightX, ry, rightW)
 	ry += 14

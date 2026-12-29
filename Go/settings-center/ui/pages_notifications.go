@@ -113,7 +113,7 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 			count++
 		}
 	}
-	bottom := float32(56 + 56)
+	bottom := float32(56 + 28 + 56)
 	if banner {
 		bottom += 90
 	}
@@ -142,6 +142,12 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 		Button(p, "通知设置", 126, 0, 116, 34, "通知设置", "settings", true, true, func() {
 			a.openSettings(242)
 		})
+		if a.hubModuleEnabled("shelf") {
+			Button(p, "通知收件箱", 252, 0, 116, 34, "通知收件箱", "widgets", true, true, func() {
+				a.shelfTab60 = 2
+				a.navigate(PageShelf60)
+			})
+		}
 		confirmClear := time.Since(noticeClearArmAt) < 4*time.Second
 		clearLabel := "清理记录"
 		if confirmClear {
@@ -156,8 +162,12 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 				a.pushToast("再次点击“确认清理？”以清空全部通知记录")
 			}
 		})
-		ly = 48
-		Segmented(p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })
+		Label("管理通知暂停、全类型历史与 IM 聚合规则；按未读或验证码集中回看请前往「通知收件箱」。", 2, 42, 12, s.OnSurfaceVariant, false, w-4)
+		ly = 72
+		Segmented(p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) {
+			noticeFilter = uint8(index)
+			a.requestRebuild()
+		})
 		ly += 56
 		if banner {
 			detail := stateString(a.State, "连接后显示 Windows 通知访问状态", "notificationState", "message")
