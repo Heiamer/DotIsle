@@ -27,6 +27,7 @@ import ctypes
 import http.client
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1489,6 +1490,11 @@ def run_http_hook_security_scenario(
     res = ScenarioResult(scenario="http_hook_security", passed=True)
     data_dir = work_root / "http-hook-security-data"
     data_dir.mkdir(parents=True, exist_ok=True)
+    # 测试管道默认关闭 AiSessionMonitor 以保持其他场景隔离，此处显式开启以验证启动期 HTTP Hook 绑定与令牌落盘。
+    (data_dir / "settings.json").write_text(
+        json.dumps({"AiSessionMonitor": {"enabled": True}}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     pipe = make_test_pipe_name("http_hook_sec")
     proc = ManagedIslandProcess(
         exe,
@@ -1512,8 +1518,8 @@ def run_http_hook_security_scenario(
             f"httpHookPort={hook_port}",
         )
 
-        token_file = data_dir / "hook.token"
-        curl_file = data_dir / "hook-auth.curl"
+        token_file = data_dir / "ai-sessions" / "hook.token"
+        curl_file = data_dir / "ai-sessions" / "hook-auth.curl"
         token_text = token_file.read_text(encoding="utf-8").strip() if token_file.is_file() else ""
         curl_text = curl_file.read_text(encoding="utf-8") if curl_file.is_file() else ""
         res.record(
@@ -1616,13 +1622,13 @@ def run_http_hook_security_scenario(
                     {415},
                 ),
                 (
-                    "超限请求体 (>256KiB)",
+                    "超限请求体 (>512KiB)",
                     {
                         "Host": f"127.0.0.1:{hook_port}",
                         "Authorization": f"Bearer {token_text}",
                         "Content-Type": "application/json",
                     },
-                    b'{"agent":"claude","session_id":"evil-oversize","pad":"' + (b"x" * (260 * 1024)) + b'"}',
+                    b'{"agent":"claude","session_id":"evil-oversize","pad":"' + (b"x" * (520 * 1024)) + b'"}',
                     {413},
                 ),
             ]
@@ -1678,6 +1684,7 @@ def run_notification_lifecycle_scenario(
     seeded_app_id = "DotIsle.E2E.NoisyApp"
     history_payload = [
         {
+            "id": "h-e2e-notif-1",
             "kind": "notice",
             "t": int(time.time()),
             "appId": seeded_app_id,
@@ -1807,14 +1814,22 @@ def run_offline_diagnostics_scenario(
         res.record("offline-diag: 控制中心可执行文件存在", False, f"缺少 {center_exe}")
         return res
 
+    # 将控制中心复制到不含 LyricIsland.exe 的隔离目录并清除 DOTISLE_MODULE_DIR，
+    # 防止 worker() 自动拉起主进程破坏离线态。
+    isolated_bin_dir = work_root / "offline-center-bin"
+    isolated_bin_dir.mkdir(parents=True, exist_ok=True)
+    isolated_center_exe = isolated_bin_dir / "LyricIsland.Center.exe"
+    shutil.copy2(center_exe, isolated_center_exe)
+
     pipe_unused = make_test_pipe_name("offline_diag_unused")
     env = build_isolated_env(data_dir, pipe_unused)
+    env.pop("DOTISLE_MODULE_DIR", None)
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     center_proc: subprocess.Popen[bytes] | None = None
     try:
         center_proc = subprocess.Popen(
-            [str(center_exe), "--warm", "--data-dir", str(data_dir)],
-            cwd=str(center_exe.parent),
+            [str(isolated_center_exe), "--warm", "--data-dir", str(data_dir)],
+            cwd=str(isolated_bin_dir),
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

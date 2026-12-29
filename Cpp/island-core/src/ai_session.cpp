@@ -3340,6 +3340,26 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             if (n <= 0) break;
             sent += static_cast<size_t>(n);
         }
+        // RFC 7230 §6.6 优雅半关闭：先发 FIN 再有界排空对端残余请求体，避免提前 closesocket 触发 TCP RST
+        // （例如客户端分两次 send 发送请求头与请求体，而服务端在头校验阶段即返回 401/403/415/413）。
+        shutdown(client, SD_SEND);
+        if (!isStopped()) {
+            constexpr size_t kMaxGracefulDrainBytes = 64 * 1024;
+            constexpr int64_t kMaxGracefulDrainMs = 200;
+            DWORD drainTimeoutMs = 50;
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+                       reinterpret_cast<const char*>(&drainTimeoutMs), sizeof(drainTimeoutMs));
+            const auto drainDeadline = std::chrono::steady_clock::now() +
+                                       std::chrono::milliseconds(kMaxGracefulDrainMs);
+            char drainBuf[2048];
+            size_t drained = 0;
+            while (!isStopped() && drained < kMaxGracefulDrainBytes &&
+                   std::chrono::steady_clock::now() < drainDeadline) {
+                const int dn = recv(client, drainBuf, static_cast<int>(sizeof(drainBuf)), 0);
+                if (dn <= 0) break;
+                drained += static_cast<size_t>(dn);
+            }
+        }
         closeSlotSocket(slot);
     };
 
