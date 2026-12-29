@@ -735,4 +735,150 @@ private:
     bool inBackoff_ = false;
 };
 
+/// 活跃态 WARP 硬件恢复到期判定（纯 C++23）：
+/// 当渲染器当前处于活跃 WARP 软件渲染模式且退避窗口已到期时返回 true，驱动宿主重新探测硬件设备。
+inline bool shouldAttemptActiveWarpHardwareRecovery(
+    bool rendererActive,
+    bool usingWarp,
+    const HardwareRecoveryBackoff& backoff,
+    uint64_t nowMs) noexcept {
+    return rendererActive && usingWarp && backoff.shouldRetryHardware(nowMs);
+}
+
+/// 返回下一次活跃态 WARP 硬件恢复探测的到期时间戳（毫秒）；非 WARP 活跃态或未处于退避期时返回 nullopt。
+inline std::optional<uint64_t> nextActiveWarpHardwareRecoveryMs(
+    bool rendererActive,
+    bool usingWarp,
+    const HardwareRecoveryBackoff& backoff,
+    uint64_t nowMs) noexcept {
+    if (!rendererActive || !usingWarp || !backoff.inBackoff(nowMs)) {
+        return std::nullopt;
+    }
+    return backoff.nextRetryMs();
+}
+
+/// ResumeRenderer 纯 C++23 设备恢复与单次健康硬件重建编排结果。
+struct ResumeDeviceOutcome {
+    bool succeeded = false;
+    bool usingWarp = false;
+    bool droppedRemovedRetained = false;
+    bool retriedFreshHardware = false;
+    bool fellBackToWarp = false;
+};
+
+/// 纯 C++23 渲染器恢复决策状态机（供 Renderer::ResumeRenderer 行为与 Linux ASan/UBSan 单测共同验证）：
+/// 1. 复用非 WARP retainedDevice 前先通过 shouldDropRetainedDevice(kHrOk, queryRemovedReason()) 预检，失效则立即丢弃；
+/// 2. 处于 WARP 且退避到期时，暂存旧 WARP 设备并尝试新建硬件设备；
+/// 3. 复用旧硬件设备建图失败时，先丢弃旧设备并单次新建全新硬件设备重试建图；仅当全新硬件再次失败时才降级 WARP 并记录退避。
+template <
+    class HasRetainedFn,
+    class IsRetainedWarpFn,
+    class QueryRemovedReasonFn,
+    class DropRetainedFn,
+    class StashWarpFn,
+    class RestoreWarpFn,
+    class HasStashedWarpFn,
+    class CreateHardwareFn,
+    class CreateWarpFn,
+    class BuildResourcesFn>
+inline ResumeDeviceOutcome orchestrateDeviceResume(
+    bool ownsDevice,
+    HardwareRecoveryBackoff& backoff,
+    uint64_t nowMs,
+    HasRetainedFn&& hasRetained,
+    IsRetainedWarpFn&& isRetainedWarp,
+    QueryRemovedReasonFn&& queryRemovedReason,
+    DropRetainedFn&& dropRetained,
+    StashWarpFn&& stashWarp,
+    RestoreWarpFn&& restoreWarp,
+    HasStashedWarpFn&& hasStashedWarp,
+    CreateHardwareFn&& createHardware,
+    CreateWarpFn&& createWarp,
+    BuildResourcesFn&& buildResources) {
+    ResumeDeviceOutcome out{};
+
+    // 1. 恢复前预检保留的非 WARP 硬件设备是否已失效（如休眠唤醒 / GPU TDR）
+    if (ownsDevice && hasRetained() && !isRetainedWarp()) {
+        const int32_t removedReason = queryRemovedReason();
+        if (shouldDropRetainedDevice(kHrOk, removedReason)) {
+            dropRetained();
+            out.droppedRemovedRetained = true;
+        }
+    }
+
+    // 2. 若之前降级至 WARP 且退避到期，暂存 WARP 设备并尝试切回硬件
+    if (ownsDevice && hasRetained() && isRetainedWarp() && backoff.shouldRetryHardware(nowMs)) {
+        stashWarp();
+    }
+
+    const bool reusedRetainedHardware = ownsDevice && hasRetained() && !isRetainedWarp();
+
+    // 3. 若当前无设备，优先新建硬件设备
+    if (ownsDevice && !hasRetained()) {
+        if (!createHardware()) {
+            if (hasStashedWarp()) {
+                restoreWarp();
+                backoff.recordWarpFallback(nowMs);
+            } else {
+                return out;
+            }
+        }
+    }
+
+    // 4. 使用当前设备建图
+    if (buildResources()) {
+        out.succeeded = true;
+        out.usingWarp = hasRetained() && isRetainedWarp();
+        if (ownsDevice && hasRetained()) {
+            if (isRetainedWarp()) {
+                if (!backoff.inBackoff(nowMs)) {
+                    backoff.recordWarpFallback(nowMs);
+                }
+            } else {
+                backoff.recordHardwareSuccess();
+            }
+        }
+        return out;
+    }
+
+    if (!ownsDevice || !hasRetained()) {
+        return out;
+    }
+    if (isRetainedWarp()) {
+        backoff.recordWarpFallback(nowMs);
+        out.usingWarp = true;
+        return out;
+    }
+
+    // 5. 复用旧硬件设备建图失败：在降级 WARP 前先丢弃旧设备并单次尝试全新健康硬件设备
+    if (reusedRetainedHardware) {
+        out.retriedFreshHardware = true;
+        dropRetained();
+        if (createHardware() && buildResources()) {
+            out.succeeded = true;
+            out.usingWarp = hasRetained() && isRetainedWarp();
+            if (out.usingWarp) {
+                if (!backoff.inBackoff(nowMs)) {
+                    backoff.recordWarpFallback(nowMs);
+                }
+            } else {
+                backoff.recordHardwareSuccess();
+            }
+            return out;
+        }
+    }
+
+    // 6. 全新硬件仍失败：记录退避并降级至 WARP（优先复用既有 WARP 设备）
+    out.fellBackToWarp = true;
+    backoff.recordWarpFallback(nowMs);
+    if (hasStashedWarp()) {
+        restoreWarp();
+    } else if (!createWarp()) {
+        return out;
+    }
+    out.usingWarp = true;
+    out.succeeded = buildResources();
+    return out;
+}
+
 } // namespace island::render_lifecycle
