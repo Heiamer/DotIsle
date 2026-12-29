@@ -18,9 +18,11 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace island::updater_core {
 
@@ -1043,6 +1045,203 @@ inline UpdateReminderState computeUpdateReminderState(
     const bool isSkipped = !skippedVersion.empty() && !version.empty() && (version == skippedVersion);
     s.reminderActive = s.updateAvailable && !isSkipped;
     return s;
+}
+
+// ---------------------------------------------------------------------------
+// 5. OTA 更新包解压前纯 C++23 ZIP 中央目录 Zip Slip / 符号链接预检器
+// ---------------------------------------------------------------------------
+
+inline constexpr size_t kMaxUpdateZipBytes = 512ULL * 1024ULL * 1024ULL; // 512 MB 上限
+
+namespace zip_detail {
+
+inline uint16_t readLe16(std::span<const uint8_t> data, size_t off) noexcept {
+    return static_cast<uint16_t>(data[off]) |
+           (static_cast<uint16_t>(data[off + 1]) << 8);
+}
+
+inline uint32_t readLe32(std::span<const uint8_t> data, size_t off) noexcept {
+    return static_cast<uint32_t>(data[off]) |
+           (static_cast<uint32_t>(data[off + 1]) << 8) |
+           (static_cast<uint32_t>(data[off + 2]) << 16) |
+           (static_cast<uint32_t>(data[off + 3]) << 24);
+}
+
+inline bool isAsciiAlphaZip(unsigned char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+} // namespace zip_detail
+
+/// 校验单个 ZIP 归档条目路径：拒绝空路径、空字节、控制字符、绝对路径、盘符/冒号流与任意 ".." 越界段。
+inline bool validateZipEntryPath(std::string_view name, std::wstring& err) {
+    if (name.empty() || name.size() > 1024) {
+        err = L"更新包包含空路径或超长路径条目";
+        return false;
+    }
+    for (unsigned char ch : name) {
+        if (ch == 0 || ch < 0x20 || ch == 0x7f) {
+            err = L"更新包条目路径包含空字节或非法控制字符";
+            return false;
+        }
+    }
+    if (name.front() == '/' || name.front() == '\\') {
+        err = L"更新包包含绝对路径或 UNC 路径条目";
+        return false;
+    }
+    if (name.size() >= 2 && zip_detail::isAsciiAlphaZip(static_cast<unsigned char>(name[0])) && name[1] == ':') {
+        err = L"更新包包含带盘符的路径条目";
+        return false;
+    }
+    if (name.contains(':')) {
+        err = L"更新包包含非法冒号路径条目";
+        return false;
+    }
+
+    size_t pos = 0;
+    while (pos < name.size()) {
+        size_t next = name.find_first_of("/\\", pos);
+        const std::string_view seg = (next == std::string_view::npos)
+                                         ? name.substr(pos)
+                                         : name.substr(pos, next - pos);
+        if (seg == "..") {
+            err = L"更新包包含目录穿越（..）越界条目";
+            return false;
+        }
+        if (next == std::string_view::npos) break;
+        pos = next + 1;
+    }
+    return true;
+}
+
+/// 解析 ZIP 中央目录并遍历全部条目，解压前阻断 Zip Slip 与 Unix 符号链接条目。
+inline bool validateZipArchiveBytes(std::span<const uint8_t> data, std::wstring& err) {
+    constexpr size_t kEocdMinSize = 22;
+    constexpr size_t kMaxCommentLen = 65535;
+    constexpr uint32_t kEocdSig = 0x06054b50u;
+    constexpr uint32_t kCdHeaderSig = 0x02014b50u;
+    constexpr size_t kCdHeaderFixedSize = 46;
+
+    if (data.size() < kEocdMinSize) {
+        err = L"更新包不是有效的 ZIP 归档（长度不足）";
+        return false;
+    }
+
+    const size_t minSearchPos = (data.size() > kEocdMinSize + kMaxCommentLen)
+                                    ? (data.size() - kEocdMinSize - kMaxCommentLen)
+                                    : 0;
+    size_t eocdPos = std::string_view::npos;
+    for (size_t pos = data.size() - kEocdMinSize;; --pos) {
+        if (zip_detail::readLe32(data, pos) == kEocdSig) {
+            const uint16_t commentLen = zip_detail::readLe16(data, pos + 20);
+            if (pos + kEocdMinSize + commentLen == data.size()) {
+                eocdPos = pos;
+                break;
+            }
+        }
+        if (pos == minSearchPos) break;
+    }
+    if (eocdPos == std::string_view::npos) {
+        err = L"更新包缺少有效的 ZIP 中央目录结束标记";
+        return false;
+    }
+
+    const uint16_t diskNumber = zip_detail::readLe16(data, eocdPos + 4);
+    const uint16_t cdStartDisk = zip_detail::readLe16(data, eocdPos + 6);
+    const uint16_t entriesOnDisk = zip_detail::readLe16(data, eocdPos + 8);
+    const uint16_t totalEntries = zip_detail::readLe16(data, eocdPos + 10);
+    const uint32_t cdSize = zip_detail::readLe32(data, eocdPos + 12);
+    const uint32_t cdOffset = zip_detail::readLe32(data, eocdPos + 16);
+
+    if (diskNumber != 0 || cdStartDisk != 0 || entriesOnDisk != totalEntries) {
+        err = L"更新包不支持分卷 ZIP 归档";
+        return false;
+    }
+    if (totalEntries == 0xFFFFu || cdSize == 0xFFFFFFFFu || cdOffset == 0xFFFFFFFFu) {
+        err = L"更新包不支持未受检的 ZIP64 扩展格式";
+        return false;
+    }
+    if (totalEntries == 0) {
+        err = L"更新包 ZIP 归档为空";
+        return false;
+    }
+    if (static_cast<size_t>(cdOffset) > eocdPos ||
+        static_cast<size_t>(cdSize) > eocdPos - static_cast<size_t>(cdOffset)) {
+        err = L"更新包 ZIP 中央目录偏移或长度越界";
+        return false;
+    }
+
+    size_t cursor = static_cast<size_t>(cdOffset);
+    const size_t cdEnd = cursor + static_cast<size_t>(cdSize);
+    for (uint16_t i = 0; i < totalEntries; ++i) {
+        if (cursor > cdEnd || cdEnd - cursor < kCdHeaderFixedSize) {
+            err = L"更新包 ZIP 中央目录条目截断";
+            return false;
+        }
+        if (zip_detail::readLe32(data, cursor) != kCdHeaderSig) {
+            err = L"更新包 ZIP 中央目录条目签名无效";
+            return false;
+        }
+
+        const uint16_t versionMadeBy = zip_detail::readLe16(data, cursor + 4);
+        const uint16_t nameLen = zip_detail::readLe16(data, cursor + 28);
+        const uint16_t extraLen = zip_detail::readLe16(data, cursor + 30);
+        const uint16_t commentLen = zip_detail::readLe16(data, cursor + 32);
+        const uint32_t externalAttr = zip_detail::readLe32(data, cursor + 38);
+
+        const size_t tailLen = static_cast<size_t>(nameLen) +
+                               static_cast<size_t>(extraLen) +
+                               static_cast<size_t>(commentLen);
+        if (tailLen > cdEnd - cursor - kCdHeaderFixedSize) {
+            err = L"更新包 ZIP 条目元数据长度越界";
+            return false;
+        }
+
+        // 检查 Unix 符号链接属性（S_IFLNK = 0120000，S_IFMT = 0170000）
+        const uint8_t hostOs = static_cast<uint8_t>(versionMadeBy >> 8);
+        const uint32_t unixMode = (externalAttr >> 16) & 0xFFFFu;
+        if (hostOs == 3u && (unixMode & 0170000u) == 0120000u) {
+            err = L"更新包包含被禁止的 Unix 符号链接条目";
+            return false;
+        }
+
+        const std::string_view entryName(
+            reinterpret_cast<const char*>(data.data() + cursor + kCdHeaderFixedSize),
+            nameLen);
+        if (!validateZipEntryPath(entryName, err)) {
+            return false;
+        }
+
+        cursor += kCdHeaderFixedSize + tailLen;
+    }
+
+    return true;
+}
+
+/// 从磁盘读取更新包并在调用 tar.exe 解压前执行 ZIP 中央目录安全预检。
+inline bool validateZipArchiveForExtract(const std::filesystem::path& zipPath, std::wstring& err) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(zipPath, ec) || ec) {
+        err = L"找不到待解压的更新包文件";
+        return false;
+    }
+    const auto fileSize = std::filesystem::file_size(zipPath, ec);
+    if (ec || fileSize == 0 || fileSize > kMaxUpdateZipBytes) {
+        err = L"更新包文件大小无效或超出安全上限";
+        return false;
+    }
+    std::ifstream in(zipPath, std::ios::binary);
+    if (!in) {
+        err = L"无法打开更新包执行解压前安全预检";
+        return false;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(fileSize));
+    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!in || static_cast<size_t>(in.gcount()) != bytes.size()) {
+        err = L"读取更新包内容失败";
+        return false;
+    }
+    return validateZipArchiveBytes(bytes, err);
 }
 
 } // namespace island::updater_core

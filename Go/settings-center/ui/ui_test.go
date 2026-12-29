@@ -38,9 +38,7 @@ func newTestApp(t *testing.T) *App {
 		},
 		Connected: true,
 	}
-	for i := range a.Scroll {
-		a.Scroll[i] = *ui.NewScrollState()
-	}
+	a.InitScrollStates()
 	return a
 }
 
@@ -309,5 +307,44 @@ func TestLeafSliderOutTrackDragCommitsOnce(t *testing.T) {
 	tt.Frame()
 	if len(got) != 1 {
 		t.Fatalf("release committed %d times, want 1: %v", len(got), got)
+	}
+}
+
+func TestIslandDraft60CanonicalDefaultsAndNestedMotionPayload(t *testing.T) {
+	// 离线冷启动与字段缺失快照：悬空距与展开圆角必须为规范常量 3 与 30，不得回退旧值 12 / 38
+	offlineApp := &App{
+		Prefs: prefs.Default(),
+		Data:  t.TempDir(),
+		State: map[string]any{
+			"settings": map[string]any{},
+		},
+		Connected: false,
+	}
+	offlineApp.InitScrollStates()
+	offlineApp.ensureIslandDraft60()
+	if offlineApp.islandDraft.topGap != 3 || offlineApp.islandDraft.cornerRadius != 30 {
+		t.Fatalf("offline cold start draft want topGap=3 cornerRadius=30, got topGap=%v cornerRadius=%v",
+			offlineApp.islandDraft.topGap, offlineApp.islandDraft.cornerRadius)
+	}
+
+	// 动效与弹簧滑块提交必须打包为标准嵌套 Motion 对象，不再下发扁平旧键
+	k1, v1 := islandRangeCommitPayload("MotionDuration", 520)
+	if k1 != "Motion" {
+		t.Fatalf("MotionDuration commit key want Motion, got %q", k1)
+	}
+	if m, ok := v1.(map[string]any); !ok || m["Duration"] != 520.0 {
+		t.Fatalf("MotionDuration commit payload want map[Duration:520], got %#v", v1)
+	}
+	k2, v2 := islandRangeCommitPayload("SpringStiffness", 420)
+	if k2 != "Motion" {
+		t.Fatalf("SpringStiffness commit key want Motion, got %q", k2)
+	}
+	if m, ok := v2.(map[string]any); !ok {
+		t.Fatalf("SpringStiffness commit payload want map, got %#v", v2)
+	} else if sp, ok := m["Spring"].(map[string]any); !ok || sp["Stiffness"] != 420.0 {
+		t.Fatalf("SpringStiffness nested Spring want Stiffness=420, got %#v", m)
+	}
+	if leafDefaultCue("Timer") != "Finish" {
+		t.Fatalf("Timer default cue want Finish, got %q", leafDefaultCue("Timer"))
 	}
 }

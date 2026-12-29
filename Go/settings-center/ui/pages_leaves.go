@@ -857,12 +857,14 @@ func leafDefaultCue(prefix string) string {
 		return "Bell"
 	case "Device":
 		return "Connect"
+	case "Timer":
+		return "Finish"
 	}
 	return "Soft"
 }
 
 // soundOpen keeps the accordion state (m.details); Rust defaults to all closed.
-var leafSoundOpen = [3]bool{}
+var leafSoundOpen = [4]bool{}
 
 func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
@@ -871,7 +873,7 @@ func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 		a.command("resetBuiltinSounds", nil)
 	})
 	y += 44
-	sections := [3]struct {
+	sections := [4]struct {
 		index   int
 		title   string
 		prefix  string
@@ -883,10 +885,12 @@ func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 	}{
 		{0, "应用通知", "Notification", "NotificationSoundEnabled", "NotificationSound",
 			"NotificationVolume", "NotificationSoundPath", 35},
-		{1, "待办与计时", "Todo", "TodoSoundEnabled", "TodoSound",
+		{1, "待办提醒", "Todo", "TodoSoundEnabled", "TodoSound",
 			"TodoVolume", "TodoSoundPath", 45},
 		{2, "设备连接", "Device", "DeviceSoundEnabled", "DeviceSound",
 			"DeviceVolume", "DeviceSoundPath", 55},
+		{3, "计时器", "Timer", "TimerSoundEnabled", "TimerSound",
+			"TimerVolume", "TimerSoundPath", 55},
 	}
 	for _, sec := range sections {
 		y = a.soundSection(p, x, y, w, sec.index, sec.title, sec.prefix,
@@ -916,7 +920,7 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 		previewCommand = "deviceSoundPreview"
 	}
 	previewValue := func(kindID string) map[string]any {
-		value := map[string]any{"todo": prefix == "Todo"}
+		value := map[string]any{"category": prefix, "todo": prefix == "Todo"}
 		if kindID != "" {
 			value["kind"] = kindID
 		}

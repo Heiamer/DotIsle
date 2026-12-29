@@ -2455,8 +2455,85 @@ int main() {
           "25. IslandModuleOrder rejects scalar string");
   }
 
+  // 26. 滑块样式前置类型校验、21 项音效键契约与废弃 Mini 枚举收敛回归
+  {
+    // 26a. ProgressBarThumbSelection 负向用例：null / 整数 / 布尔 / 非法名称 / 缺失或损坏 MusicCustomLayout
+    JsonValue cfg = island::settings_merge::canonicalDefaultSettingsObject();
+    std::string thumbErr;
+    CHECK(!island::settings_merge::applyProgressBarThumbSelection(cfg, JsonValue(nullptr), thumbErr),
+          "26a. ProgressBarThumbSelection rejects null");
+    CHECK(!island::settings_merge::applyProgressBarThumbSelection(cfg, JsonValue(42.0), thumbErr),
+          "26a. ProgressBarThumbSelection rejects integer");
+    CHECK(!island::settings_merge::applyProgressBarThumbSelection(cfg, JsonValue(true), thumbErr),
+          "26a. ProgressBarThumbSelection rejects bool");
+    CHECK(!island::settings_merge::applyProgressBarThumbSelection(cfg, JsonValue("InvalidThumb"), thumbErr),
+          "26a. ProgressBarThumbSelection rejects unknown thumb style");
+
+    // 缺失或损坏的 MusicCustomLayout 必须按需安全补建而不崩不抛异常
+    cfg.asObject().erase("MusicCustomLayout");
+    CHECK(island::settings_merge::applyProgressBarThumbSelection(cfg, JsonValue("Circle"), thumbErr),
+          "26a. ProgressBarThumbSelection rebuilds missing MusicCustomLayout");
+    CHECK(cfg.asObject().at("MusicCustomLayout").isObject() &&
+              cfg.asObject().at("MusicCustomLayout").asObject().at("thumbStyle").asString() == "Circle" &&
+              cfg.asObject().at("MusicCustomLayout").asObject().at("thumbEnabled").asBool() == true &&
+              cfg.asObject().at("ProgressBarThumbEnabled").asBool() == true,
+          "26a. ProgressBarThumbSelection updates rebuilt MusicCustomLayout and top-level keys");
+
+    cfg.asObject()["MusicCustomLayout"] = JsonValue("corrupted");
+    CHECK(island::settings_merge::applyProgressBarThumbSelection(cfg, JsonValue("None"), thumbErr),
+          "26a. ProgressBarThumbSelection repairs corrupted MusicCustomLayout on None");
+    CHECK(cfg.asObject().at("MusicCustomLayout").isObject() &&
+              cfg.asObject().at("MusicCustomLayout").asObject().at("thumbEnabled").asBool() == false &&
+              cfg.asObject().at("ProgressBarThumbEnabled").asBool() == false,
+          "26a. ProgressBarThumbSelection disables thumb cleanly on None");
+
+    // 26b. 21 项音效键与 [0, 100] 音量边界规范校验
+    const JsonValue defaultsObj = island::settings_merge::canonicalDefaultSettingsObject();
+    const auto &defMap = defaultsObj.asObject();
+    CHECK(defMap.contains("SoundLibraryVersion") && defMap.at("SoundLibraryVersion").asNumber() == 2.0,
+          "26b. canonical defaults contain SoundLibraryVersion=2");
+    const std::array<std::tuple<const char *, const char *, double>, 4> soundSpecs = {{
+        {"Notification", "Soft", 35.0},
+        {"Todo", "Bell", 45.0},
+        {"Device", "Connect", 55.0},
+        {"Timer", "Finish", 55.0},
+    }};
+    for (const auto &[prefix, kind, vol] : soundSpecs) {
+      const std::string p(prefix);
+      CHECK(defMap.contains(p + "SoundEnabled") && defMap.at(p + "SoundEnabled").asBool() == true,
+            "26b. sound enabled key present");
+      CHECK(defMap.contains(p + "Sound") && defMap.at(p + "Sound").asString() == kind,
+            "26b. sound default kind matches sound.cpp");
+      CHECK(defMap.contains(p + "SoundPath") && defMap.at(p + "SoundPath").asString().empty(),
+            "26b. sound path default empty");
+      CHECK(defMap.contains(p + "SoundSource") && defMap.at(p + "SoundSource").asString() == "Builtin",
+            "26b. sound source default Builtin");
+      CHECK(defMap.contains(p + "Volume") && defMap.at(p + "Volume").asNumber() == vol,
+            "26b. sound volume default matches sound.cpp");
+    }
+
+    JsonValue legacySound;
+    CHECK(parseJsonStrict(
+              R"({"NotificationVolume":250,"TodoVolume":-10,"DeviceVolume":80,"TimerVolume":120,"TimerSoundPath":"C:\\Sounds\\alarm.wav","TimerSoundSource":"Invalid","HiddenDisplay":"Mini","IslandSizeMode":"Mini"})",
+              legacySound, nullptr),
+          "26b. parse legacy sound + Mini enum sample");
+    const JsonValue norm = island::settings_merge::normalizeSettingsJsonValue(legacySound, false);
+    const auto &nm = norm.asObject();
+    CHECK(nm.at("NotificationVolume").asNumber() == 100.0 &&
+              nm.at("TodoVolume").asNumber() == 0.0 &&
+              nm.at("DeviceVolume").asNumber() == 80.0 &&
+              nm.at("TimerVolume").asNumber() == 100.0,
+          "26b. all 4 sound volumes clamped to [0, 100]");
+    CHECK(nm.at("TimerSoundSource").asString() == "Custom",
+          "26b. invalid TimerSoundSource with non-empty path migrates to Custom");
+    CHECK(nm.at("HiddenDisplay").asString() == "Strip",
+          "26c. deprecated HiddenDisplay==Mini converges to Strip");
+    CHECK(nm.at("IslandSizeMode").asString() == "Classic",
+          "26c. deprecated IslandSizeMode==Mini converges to Classic");
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 7 settings_merge/BOM/write-guard/pipe_framing/clipboard_core/utf8-strict suites, 25 total).\n");
+    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 8 settings_merge/BOM/write-guard/pipe_framing/clipboard_core/utf8-strict/batch-c suites, 26 total).\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",

@@ -116,6 +116,7 @@ func main() {
 		SettingsTab:        ui.TabRoot,
 		EnableCityPrompt:   true,
 	}
+	app.InitScrollStates()
 	if prefsLoadErr != nil {
 		app.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_STARTUP_LOAD_FAILED", prefsLoadErr.Error(), "startup")
 	}

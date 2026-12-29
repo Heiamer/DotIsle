@@ -239,7 +239,10 @@ type App struct {
 }
 
 // scrollY is the current page's scroll offset (gallery culling).
-func (a *App) scrollY() float32 { return ensureScroll(&a.Scroll[a.centerPage()]).Y() }
+func (a *App) scrollY() float32 {
+	a.ensureScrollsInit()
+	return ensureScroll(&a.Scroll[a.centerPage()]).Y()
+}
 
 // traceEvent appends one debug line when DOTISLE_TRACE_UI is set.
 func traceEvent(format string, args ...any) {
@@ -519,7 +522,6 @@ func diagnosticLogFiles(dataDir string) []string {
 			}
 		}
 	}
-	add(filepath.Join(os.TempDir(), "dotisle-desktop-host.log"))
 	return files
 }
 
@@ -1147,6 +1149,7 @@ func boolInt(b bool) int {
 
 // View builds the reactive control center view tree in MyGo v1.0.
 func (a *App) View() {
+	a.ensureScrollsInit()
 	a.bindClickGuard()
 	st := a.signals()
 	ui.Dynamic(func() {
