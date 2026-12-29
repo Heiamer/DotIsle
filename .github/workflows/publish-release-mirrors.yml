@@ -143,7 +143,7 @@ jobs:
       - prepare
     if: ${{ needs.prepare.outputs.run_gitee == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     defaults:
@@ -179,7 +179,7 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           REPLACE_EXISTING: ${{ inputs.replace }}
-          DOTISLE_PUBLISH_TIMEOUT: "180"
+          DOTISLE_PUBLISH_TIMEOUT: "300"
           DOTISLE_TAG_SYNC_TIMEOUT: "300"
         run: |
           if ($env:REPLACE_EXISTING -cnotmatch '\A(|true|false)\z') {
@@ -222,7 +222,7 @@ jobs:
       - prepare
     if: ${{ needs.prepare.outputs.run_gitcode == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     defaults:
@@ -258,8 +258,8 @@ jobs:
         env:
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
           REPLACE_EXISTING: ${{ inputs.replace }}
-          DOTISLE_PUBLISH_TIMEOUT: "180"
-          DOTISLE_TAG_SYNC_TIMEOUT: "300"
+          DOTISLE_PUBLISH_TIMEOUT: "300"
+          DOTISLE_TAG_SYNC_TIMEOUT: "900"
         run: |
           if ($env:REPLACE_EXISTING -cnotmatch '\A(|true|false)\z') {
             throw "Invalid replace value: $env:REPLACE_EXISTING"

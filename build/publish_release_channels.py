@@ -13,6 +13,7 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -545,10 +546,18 @@ def http_request(url, method="GET", data=None, headers=None, secrets=()):
     timeout = request_timeout()
 
     for redirect_count in range(MAX_REDIRECTS + 1):
+        # 大于 64 KB 的字节载荷改用 io.BytesIO + Content-Length 流式分块发送，
+        # 让 http.client 按 8 KB 分块调用 sendall，避免跨境慢链路整包写入触发写超时。
+        payload = current_data
+        req_headers = dict(current_headers)
+        if isinstance(current_data, (bytes, bytearray)) and len(current_data) > 64 * 1024:
+            payload = io.BytesIO(current_data)
+            if not any(k.lower() == "content-length" for k in req_headers):
+                req_headers["Content-Length"] = str(len(current_data))
         request = urllib.request.Request(
-            current_url, data=current_data, method=current_method
+            current_url, data=payload, method=current_method
         )
-        for key, value in current_headers.items():
+        for key, value in req_headers.items():
             request.add_header(key, value)
         try:
             with _open_no_redirect(request, timeout=timeout) as response:

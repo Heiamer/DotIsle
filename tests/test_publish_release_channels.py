@@ -1364,6 +1364,41 @@ class TagSyncTimeoutTests(unittest.TestCase):
                 self.assertIn(checksum.name, ch_assets)
                 self.assertTrue(ch_assets[archive.name].startswith("https://"))
 
+    def test_http_request_streams_large_binary_payload_with_content_length(self):
+        captured = {}
+
+        class FakeResp:
+            status = 201
+
+            def read(self):
+                return b'{"ok":true}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_open(req, timeout=None):
+            captured["data_type"] = type(req.data)
+            captured["body"] = req.data.read() if hasattr(req.data, "read") else req.data
+            captured["content_length"] = req.get_header("Content-length")
+            return FakeResp()
+
+        payload = b"A" * (128 * 1024)
+        with mock.patch.object(channels, "_open_no_redirect", side_effect=fake_open):
+            status, body = channels.http_request(
+                "https://gitee.com/api/v5/repos/heiamer/abc/releases/1/attach_files",
+                method="POST",
+                data=payload,
+                headers={"Content-Type": "multipart/form-data; boundary=x"},
+            )
+        self.assertEqual(status, 201)
+        self.assertEqual(body, '{"ok":true}')
+        self.assertIs(captured["data_type"], io.BytesIO)
+        self.assertEqual(captured["content_length"], str(len(payload)))
+        self.assertEqual(captured["body"], payload)
+
 
 if __name__ == "__main__":
     unittest.main()
