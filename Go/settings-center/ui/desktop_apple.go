@@ -40,6 +40,14 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		return a.appleWidgetsGridSection(p, s, &t, x+16, y, w-32)
 	}
 
+	y = a.widgetTopModeBar(&t, x, y, w)
+	if a.widgetModeTab == 1 {
+		return a.widgetDeckPage(&t, x, y, w)
+	}
+	if a.widgetModeTab == 2 {
+		return a.widgetStudioPage(&t, x, y, w)
+	}
+
 	// -------- 左区：顶部标题与水平下划线分类 Tab + 紧凑搜索框 + 深空精品组件网格 --------
 	lx := x + 20
 	lw := leftW - 40

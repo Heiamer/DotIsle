@@ -3548,6 +3548,7 @@ void Model::snapshot(const Object& state) {
     auto overview = cachedOverviewWidgets;
     state.SetNamedValue(L"desktopWidgets",desktop);
     state.SetNamedValue(L"overviewWidgets",overview);
+    state.SetNamedValue(L"widgetPeekPulse",num(static_cast<double>(widgetPeekPulse)));
     {
         auto reading = weather.snapshot();
         if (reading) state.SetNamedValue(L"weather",reading);
@@ -5485,6 +5486,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         refreshWidgetSources();
         centerSettings = nullptr;
         response.SetNamedValue(overviewEdit ? L"overviewWidgets" : L"desktopWidgets",list);
+    } else if (command==L"widgetPeekToggle") {
+        ++widgetPeekPulse;
+        markStateChanged();
+        response.SetNamedValue(L"widgetPeekPulse", num(static_cast<double>(widgetPeekPulse)));
     } else if (command==L"neteaseEnableSilent") {
         response.SetNamedValue(L"message",str(L"请使用 --remote-debugging-port=9223 启动网易云音乐以启用精确进度同步"));
     } else if (command==L"wechatWarningConfirm" || command==L"wechatWarningCancel" || command==L"wechatWarningOpen") {
@@ -6207,6 +6212,11 @@ void Model::input() {
                         auto urlW = utf8ToWideModel(activeCal->meetingUrl);
                         ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     }
+                } else if (event.id == L"toggleWidgetPeek") {
+                    ++widgetPeekPulse;
+                    markStateChanged();
+                    publish(false);
+                    SetEvent(server.wake.value);
                 }
             }
             else if (event.command==L"clipboardUpdate") {

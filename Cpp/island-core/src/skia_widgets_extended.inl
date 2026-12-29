@@ -1763,8 +1763,8 @@ Node buildVolumeSliderWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     const float capH = h - 28.f;
     const float capW = (w - 28.f - 12.f) * 0.5f;
     auto root = UiNode::row()->setPad(14.f)->setGap(12.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-    root->add(makeCapsule(capW, capH, volF, s.systemMuted ? Icon::Mute : Icon::Speaker, "系统音量", p.blue, vol, "action:13"));
-    root->add(makeCapsule(capW, capH, briF, Icon::Sun, "屏幕亮度", p.amber, bri, "action:14"));
+    root->add(makeCapsule(capW, capH, volF, s.systemMuted ? Icon::Mute : Icon::Speaker, "系统音量", p.blue, vol, "slider:volume:v"));
+    root->add(makeCapsule(capW, capH, briF, Icon::Sun, "屏幕亮度", p.amber, bri, "slider:brightness:v"));
     return root;
 }
 
@@ -1832,9 +1832,395 @@ Node buildDropzoneWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     top->add(UiNode::label(s.widgetTitle.empty() ? "文件暂存台" : s.widgetTitle, 15.f, 700, p.textPrimary));
     top->add(UiNode::label(folder, 12.5f, 500, p.textSecondary));
     right->add(top);
-    right->add(pillTag(configured ? "目录就绪" : "右键选目录",
+    right->add(pillTag(configured ? "目录就绪" : "拖入即可暂存",
                        configured ? withAlpha(p.blue, 0.16f) : p.pillBg,
                        configured ? p.blue : p.textSecondary, 11.f)->setAlignSelf(Align::Start));
     root->add(right);
     return root;
 }
+
+/// 36. 时光拍立得相册（白边错落堆叠 + 日期手写体落款 + 支持拖入换图）
+Node buildPolaroidMemoriesWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
+    const std::string caption = s.photoCaption.empty()
+        ? (s.widgetTitle.empty() ? "时光回忆" : s.widgetTitle)
+        : s.photoCaption;
+    char dateBuf[32];
+    std::snprintf(dateBuf, sizeof(dateBuf), "%04u.%02u.%02u",
+                  static_cast<unsigned>(s.now.wYear ? s.now.wYear : 2026),
+                  static_cast<unsigned>(s.now.wMonth ? s.now.wMonth : 1),
+                  static_cast<unsigned>(s.now.wDay ? s.now.wDay : 1));
+    const std::string dateStr(dateBuf);
+    const auto* photo = s.photoImage;
+
+    return UiNode::custom(w, h, [photo, caption, dateStr, p](SkCanvas& c, float x, float y, float bw, float bh) {
+        const bool wide = bw >= 260.f;
+        const float cardW = wide ? std::min(bh * 0.88f, bw * 0.44f) : std::min(bw * 0.72f, bh * 0.74f);
+        const float cardH = std::min(bh - 28.f, cardW * 1.12f);
+        const float cx = wide ? (x + bw * 0.29f) : (x + bw * 0.5f);
+        const float cy = y + bh * 0.52f;
+
+        // 底层错落背卡，营造真实桌面拍立得相纸堆叠感
+        auto drawPaper = [&](float angleDeg, float ox, float oy, bool front) {
+            c.save();
+            c.translate(cx + ox, cy + oy);
+            c.rotate(angleDeg);
+            const SkRect paper = SkRect::MakeXYWH(-cardW * 0.5f, -cardH * 0.5f, cardW, cardH);
+            const SkRRect paperRr = SkRRect::MakeRectXY(paper, 8.f, 8.f);
+            // 纸张投影
+            c.drawRRect(SkRRect::MakeRectXY(paper.makeOffset(0.f, 4.f), 8.f, 8.f), fillPaint(0x36000000u));
+            c.drawRRect(paperRr, fillPaint(front ? 0xFFFDFCF9u : 0xFFEAECEF));
+            c.drawRRect(paperRr, strokePaint(0x28000000u, 0.8f));
+
+            const float pad = std::max(6.f, cardW * 0.065f);
+            const float photoH = std::max(24.f, cardH - pad * 2.f - std::max(18.f, cardH * 0.17f));
+            const SkRect imgRc = SkRect::MakeXYWH(paper.left() + pad, paper.top() + pad, cardW - pad * 2.f, photoH);
+            c.save();
+            c.clipRRect(SkRRect::MakeRectXY(imgRc, 4.f, 4.f), true);
+            if (front && photo && photo->valid()) {
+                const SkImageInfo info = SkImageInfo::Make(
+                    static_cast<int>(photo->width), static_cast<int>(photo->height),
+                    kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+                auto skData = SkData::MakeWithoutCopy(photo->pixels.data(), photo->pixels.size());
+                if (auto img = SkImages::RasterFromData(info, skData, static_cast<size_t>(photo->width) * 4u)) {
+                    const float imgRatio = static_cast<float>(photo->width) / static_cast<float>(photo->height);
+                    const float dstRatio = imgRc.width() / imgRc.height();
+                    SkRect src = SkRect::MakeWH(static_cast<float>(photo->width), static_cast<float>(photo->height));
+                    if (imgRatio > dstRatio) {
+                        const float cropW = static_cast<float>(photo->height) * dstRatio;
+                        src = SkRect::MakeXYWH((static_cast<float>(photo->width) - cropW) * 0.5f, 0.f, cropW, static_cast<float>(photo->height));
+                    } else {
+                        const float cropH = static_cast<float>(photo->width) / dstRatio;
+                        src = SkRect::MakeXYWH(0.f, (static_cast<float>(photo->height) - cropH) * 0.5f, static_cast<float>(photo->width), cropH);
+                    }
+                    c.drawImageRect(img, src, imgRc, SkSamplingOptions(SkFilterMode::kLinear), nullptr, SkCanvas::kFast_SrcRectConstraint);
+                }
+            } else {
+                c.drawRect(imgRc, fillPaint(front ? 0xFFE5EAF2u : 0xFFD5DCE8u));
+                if (front) {
+                    glyphs::drawIcon(c, Icon::Photo, imgRc.centerX(), imgRc.centerY() - 4.f, 22.f, 0xFF64748Bu, 1.8f);
+                }
+            }
+            c.restore();
+
+            if (front) {
+                const float capY = imgRc.bottom() + 4.f;
+                drawTextBlock(c, dateStr, paper.left() + pad, capY, cardW - pad * 2.f, 16.f, 10.f, 600, 0xFF475569u, TextAlign::Center, 1);
+            }
+            c.restore();
+        };
+
+        drawPaper(-7.5f, -5.f, 2.f, false);
+        drawPaper(5.5f, 5.f, 1.f, false);
+        drawPaper(-1.5f, 0.f, 0.f, true);
+
+        if (wide) {
+            const float tx = x + bw * 0.56f;
+            const float tw = bw - (tx - x) - 16.f;
+            drawTextBlock(c, "MEMORIES", tx, y + 20.f, tw, 16.f, 10.5f, 700, p.amber, TextAlign::Left, 1);
+            drawTextBlock(c, caption, tx, y + 42.f, tw, 44.f, 16.f, 700, p.textPrimary, TextAlign::Left, 2);
+            drawTextBlock(c, photo && photo->valid() ? "拖入图片或文件夹即时换片" : "拖入图片或右键选择相册",
+                          tx, y + bh - 36.f, tw, 18.f, 11.f, 500, p.textSecondary, TextAlign::Left, 1);
+        }
+    });
+}
+
+/// 37. AI Agent 实时看板（多会话状态监测 + 桌面一键审批/跳转终端）
+Node buildAiAgentBoardWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
+    auto agentColor = [&](const std::string& aid) -> uint32_t {
+        if (aid == "claude") return 0xFFD97757u;
+        if (aid == "codex") return 0xFF10A37Fu;
+        if (aid == "gemini" || aid == "antigravity") return 0xFF4285F4u;
+        if (aid == "cursor") return 0xFF8B5CF6u;
+        return p.purple;
+    };
+    auto statusLabel = [](const AiAgentEntry& a) -> std::string {
+        if (a.waitingApproval) return "等待审批";
+        if (a.status == "thinking") return "思考中";
+        if (a.status == "tool_use") return "执行工具";
+        if (a.status == "running") return "运行中";
+        return "待机";
+    };
+
+    auto root = UiNode::col()->setPadXY(16.f, 14.f)->setGap(8.f)->setJustify(Justify::SpaceBetween);
+    auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
+    auto titleRow = UiNode::row()->setGap(7.f)->setAlign(Align::Center);
+    titleRow->add(iconNode(Icon::Spark, 16.f, p.purple, 2.f));
+    titleRow->add(UiNode::label("AI Agent 看板", 13.5f, 700, p.textPrimary));
+    head->add(titleRow);
+    const int count = static_cast<int>(s.aiAgents.size());
+    head->add(pillTag(count > 0 ? (std::to_string(count) + " 活跃") : "空闲",
+                      count > 0 ? withAlpha(p.purple, 0.20f) : p.pillBg,
+                      count > 0 ? p.purple : p.textSecondary, 10.5f));
+    root->add(head);
+
+    if (s.aiAgents.empty()) {
+        root->add(emptyState(Icon::Spark, "暂无活跃 Agent", "启动 Claude / Codex / Cursor 后自动上桌", p, w - 32.f, p.purple)->setGrow(1.f));
+        return root;
+    }
+
+    const size_t maxRows = (h >= 260.f) ? 4u : (w >= 260.f ? 2u : 1u);
+    auto list = UiNode::col()->setGap(8.f)->setGrow(1.f);
+    for (size_t i = 0; i < std::min(maxRows, s.aiAgents.size()); ++i) {
+        const auto& a = s.aiAgents[i];
+        const uint32_t col = agentColor(a.agentId);
+        auto card = UiNode::col()->setPadXY(10.f, 8.f)->setGap(5.f)
+                        ->setBg(p.subtleTileBg, 12.f)->setBorder(a.waitingApproval ? withAlpha(p.amber, 0.65f) : p.subtleBorder, a.waitingApproval ? 1.2f : 0.7f);
+        auto top = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center)->setGap(6.f);
+        auto left = UiNode::row()->setGap(6.f)->setAlign(Align::Center)->setGrow(1.f);
+        left->add(UiNode::box()->setSize(8.f, 8.f)->setShrink(0.f)->setBg(col, 4.f));
+        const std::string name = a.displayName.empty() ? "AI Agent" : a.displayName;
+        left->add(UiNode::label(a.project.empty() ? name : (name + " · " + a.project), 12.5f, 700, p.textPrimary)->setGrow(1.f));
+        top->add(left);
+        top->add(pillTag(statusLabel(a),
+                         a.waitingApproval ? withAlpha(p.amber, 0.24f) : withAlpha(col, 0.16f),
+                         a.waitingApproval ? p.amber : col, 10.f));
+        card->add(top);
+
+        if (!a.detail.empty()) {
+            card->add(UiNode::label(a.detail, 11.f, 500, p.textSecondary));
+        }
+
+        if (a.waitingApproval && w >= 220.f) {
+            auto btns = UiNode::row()->setGap(8.f);
+            btns->add(UiNode::box()->setGrow(1.f)->setHeight(24.f)->setBg(withAlpha(p.green, 0.22f), 8.f)
+                          ->setAlign(Align::Center)->setJustify(Justify::Center)
+                          ->setHitTag("ai:approve:" + a.id)
+                          ->add(UiNode::label("允许", 11.5f, 700, p.green)));
+            btns->add(UiNode::box()->setGrow(1.f)->setHeight(24.f)->setBg(withAlpha(p.red, 0.20f), 8.f)
+                          ->setAlign(Align::Center)->setJustify(Justify::Center)
+                          ->setHitTag("ai:reject:" + a.id)
+                          ->add(UiNode::label("拒绝", 11.5f, 700, p.red)));
+            card->add(btns);
+        } else {
+            card->setHitTag("ai:focus:" + a.id);
+        }
+        list->add(card);
+    }
+    root->add(list);
+    return root;
+}
+
+/// 38. 拟物机械翻页时钟（双瓣翻页叶片 + 中缝折痕 + 星期日期徽标）
+Node buildFlipClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
+    char hh[8], mm[8], dateBuf[32];
+    std::snprintf(hh, sizeof(hh), "%02u", static_cast<unsigned>(s.now.wHour));
+    std::snprintf(mm, sizeof(mm), "%02u", static_cast<unsigned>(s.now.wMinute));
+    static constexpr const char* kWeekdays[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    const char* wd = kWeekdays[s.now.wDayOfWeek % 7];
+    std::snprintf(dateBuf, sizeof(dateBuf), "%u月%u日 · %s",
+                  static_cast<unsigned>(s.now.wMonth ? s.now.wMonth : 1),
+                  static_cast<unsigned>(s.now.wDay ? s.now.wDay : 1),
+                  wd);
+    const std::string hourStr(hh), minStr(mm), dateStr(dateBuf);
+
+    return UiNode::custom(w, h, [hourStr, minStr, dateStr, p](SkCanvas& c, float x, float y, float bw, float bh) {
+        const float padX = bw < 200.f ? 12.f : 18.f;
+        const float padTop = 14.f;
+        const float footH = bh >= 140.f ? 22.f : 0.f;
+        const float gap = bw < 200.f ? 8.f : 14.f;
+        const float tileW = (bw - padX * 2.f - gap) * 0.5f;
+        const float tileH = std::max(44.f, bh - padTop * 2.f - footH);
+        const float tileY = y + padTop;
+        const float rad = std::min(16.f, tileW * 0.16f);
+        const float digitSize = std::clamp(std::min(tileW * 0.68f, tileH * 0.64f), 28.f, 76.f);
+
+        auto drawFlap = [&](float fx, const std::string& digits) {
+            const SkRect rc = SkRect::MakeXYWH(fx, tileY, tileW, tileH);
+            const SkRRect rr = SkRRect::MakeRectXY(rc, rad, rad);
+            const uint32_t topFace = p.dark ? 0xD815171Cu : 0xF2FFFFFFu;
+            const uint32_t botFace = p.dark ? 0xE60E1014u : 0xECF1F5F9u;
+            c.save();
+            c.clipRRect(rr, true);
+            c.drawRect(SkRect::MakeXYWH(fx, tileY, tileW, tileH * 0.5f), fillPaint(topFace));
+            c.drawRect(SkRect::MakeXYWH(fx, tileY + tileH * 0.5f, tileW, tileH * 0.5f), fillPaint(botFace));
+            // 顶部细微高光
+            c.drawRect(SkRect::MakeXYWH(fx, tileY, tileW, 1.5f), fillPaint(p.dark ? 0x22FFFFFFu : 0x99FFFFFFu));
+            drawTextBlock(c, digits, fx, tileY + (tileH - digitSize) * 0.5f - 2.f, tileW, digitSize + 6.f,
+                          digitSize, 800, p.textPrimary, TextAlign::Center, 1);
+            // 中缝机械折痕与左右合页小柱
+            const float midY = tileY + tileH * 0.5f;
+            c.drawRect(SkRect::MakeXYWH(fx, midY - 1.2f, tileW, 2.4f), fillPaint(p.dark ? 0xCC000000u : 0x33000000u));
+            c.drawRect(SkRect::MakeXYWH(fx, midY + 1.2f, tileW, 1.0f), fillPaint(p.dark ? 0x18FFFFFFu : 0x80FFFFFFu));
+            c.drawRoundRect(SkRect::MakeXYWH(fx + 2.f, midY - 5.f, 4.f, 10.f), 2.f, 2.f, fillPaint(p.dark ? 0x88333944u : 0x6694A3B8u));
+            c.drawRoundRect(SkRect::MakeXYWH(fx + tileW - 6.f, midY - 5.f, 4.f, 10.f), 2.f, 2.f, fillPaint(p.dark ? 0x88333944u : 0x6694A3B8u));
+            c.restore();
+            c.drawRRect(rr, strokePaint(p.subtleBorder, 1.0f));
+        };
+
+        drawFlap(x + padX, hourStr);
+        drawFlap(x + padX + tileW + gap, minStr);
+
+        if (footH > 0.f) {
+            drawTextBlock(c, dateStr, x + padX, tileY + tileH + 6.f, bw - padX * 2.f, 18.f,
+                          11.5f, 600, p.textSecondary, TextAlign::Center, 1);
+        }
+    });
+}
+
+/// 39. 声明式原生小组件渲染器（直接将 Schema v1 声明式树编译为 Skia+Yoga UiNode，100% 原生融入五档材质）
+Node buildDeclarativeWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
+    namespace dw = island::declarative_widget;
+    if (s.declarativeSpecJson.empty()) {
+        return emptyState(Icon::Spark, "自定义声明式组件", "在控制中心「组件工坊」中一句话生成", p, w - 32.f, p.blue);
+    }
+    const auto parsed = dw::parseAndValidateSpec(s.declarativeSpecJson);
+    if (!parsed.ok) {
+        const std::string msg = parsed.errors.empty() ? "声明式规范校验未通过" : parsed.errors.front().messageZh;
+        return emptyState(Icon::Spark, "组件规范待修复", msg, p, w - 32.f, p.amber);
+    }
+
+    dw::EvalContext ctx{};
+    ctx.state = parsed.spec.initialState;
+    if (!s.declarativeStateJson.empty()) {
+        dw::mergeStateJson(s.declarativeStateJson, ctx.state);
+    }
+    for (const auto& sd : parsed.spec.settings) {
+        ctx.settings[sd.key] = sd.defaultValue;
+    }
+    char dateBuf[16], hhBuf[8], mmBuf[8];
+    std::snprintf(dateBuf, sizeof(dateBuf), "%04u-%02u-%02u",
+                  static_cast<unsigned>(s.now.wYear ? s.now.wYear : 2026),
+                  static_cast<unsigned>(s.now.wMonth ? s.now.wMonth : 1),
+                  static_cast<unsigned>(s.now.wDay ? s.now.wDay : 1));
+    std::snprintf(hhBuf, sizeof(hhBuf), "%02u", static_cast<unsigned>(s.now.wHour));
+    std::snprintf(mmBuf, sizeof(mmBuf), "%02u", static_cast<unsigned>(s.now.wMinute));
+    ctx.dateKey = dateBuf;
+    ctx.hourText = hhBuf;
+    ctx.minuteText = mmBuf;
+    if (parsed.spec.permissions.allowSystemMetrics) {
+        ctx.cpuPct = s.cpuPct;
+        ctx.memPct = s.memPct;
+        ctx.gpuPct = s.gpuPct;
+        ctx.batteryPct = s.hostBatteryPct;
+    }
+
+    const std::string sizeSlot = (w >= 260.f && h >= 260.f) ? "4x4" : (w >= 260.f ? "4x2" : "2x2");
+    const auto* layoutRoot = dw::selectLayoutForSize(parsed.spec, sizeSlot);
+    if (!layoutRoot) {
+        return emptyState(Icon::Spark, parsed.spec.name, "未找到匹配尺寸的布局定义", p, w - 32.f, p.blue);
+    }
+
+    auto resolveColor = [&](std::string_view token, uint32_t fallback) -> uint32_t {
+        if (token.empty()) return fallback;
+        if (token == "blue" || token == "accent") return p.blue;
+        if (token == "green") return p.green;
+        if (token == "amber" || token == "orange") return p.amber;
+        if (token == "red") return p.red;
+        if (token == "purple") return p.purple;
+        if (token == "primary") return p.textPrimary;
+        if (token == "secondary") return p.textSecondary;
+        if (token == "muted") return p.textMuted;
+        if (token == "tile") return p.subtleTileBg;
+        if (token == "pill") return p.pillBg;
+        if (token.size() == 7 && token[0] == '#') {
+            char* endPtr = nullptr;
+            const unsigned long rgb = std::strtoul(std::string(token.substr(1)).c_str(), &endPtr, 16);
+            if (endPtr && *endPtr == '\0') return argb(0xFFu, static_cast<uint32_t>(rgb));
+        }
+        return fallback;
+    };
+
+    auto parseAlign = [](std::string_view a) noexcept -> Align {
+        if (a == "start") return Align::Start;
+        if (a == "center") return Align::Center;
+        if (a == "end") return Align::End;
+        return Align::Stretch;
+    };
+    auto parseJustify = [](std::string_view j) noexcept -> Justify {
+        if (j == "center") return Justify::Center;
+        if (j == "end") return Justify::End;
+        if (j == "between" || j == "spaceBetween") return Justify::SpaceBetween;
+        if (j == "around") return Justify::SpaceAround;
+        if (j == "evenly") return Justify::SpaceEvenly;
+        return Justify::Start;
+    };
+
+    std::function<Node(const dw::DeclarativeNode&)> compileNode = [&](const dw::DeclarativeNode& dn) -> Node {
+        Node out;
+        if (dn.type == "column") {
+            out = UiNode::col();
+        } else if (dn.type == "row") {
+            out = UiNode::row();
+        } else if (dn.type == "spacer") {
+            return UiNode::spacer(dn.grow > 0.f ? dn.grow : 1.f);
+        } else if (dn.type == "divider") {
+            return UiNode::divider(resolveColor(dn.color, p.divider));
+        } else if (dn.type == "text") {
+            const std::string resolved = dw::resolveTemplateText(dn.text, ctx);
+            out = UiNode::label(resolved, dn.fontSize, dn.fontWeight, resolveColor(dn.color, p.textPrimary));
+        } else if (dn.type == "badge") {
+            const uint32_t col = resolveColor(dn.color, p.blue);
+            out = pillTag(dw::resolveTemplateText(dn.text.empty() ? dn.label : dn.text, ctx),
+                          withAlpha(col, 0.18f), col, std::min(dn.fontSize, 12.f));
+        } else if (dn.type == "icon") {
+            Icon ic = Icon::Spark;
+            if (dn.icon == "drop" || dn.icon == "drop.fill") ic = Icon::Drop;
+            else if (dn.icon == "sun") ic = Icon::Sun;
+            else if (dn.icon == "moon") ic = Icon::Moon;
+            else if (dn.icon == "clock") ic = Icon::Clock;
+            else if (dn.icon == "check") ic = Icon::Check;
+            else if (dn.icon == "music") ic = Icon::Music;
+            else if (dn.icon == "bolt") ic = Icon::Bolt;
+            out = iconNode(ic, dn.fontSize > 13.f ? dn.fontSize : 18.f, resolveColor(dn.color, p.blue), 2.f);
+        } else if (dn.type == "ring") {
+            const float dia = dn.width > 0.f ? dn.width : (h < 180.f ? 84.f : 104.f);
+            const float frac = static_cast<float>(std::clamp(dw::resolveNumericValue(dn.valueExpr, ctx, 0.0), 0.0, 1.0));
+            const std::string centerTxt = dw::resolveTemplateText(dn.label, ctx);
+            out = UiNode::ring(dia, dn.thickness, frac, resolveColor(dn.color, p.blue), p.trackBg,
+                               centerTxt, std::max(12.f, dia * 0.20f), p.textPrimary);
+        } else if (dn.type == "progressBar") {
+            const float frac = static_cast<float>(std::clamp(dw::resolveNumericValue(dn.valueExpr, ctx, 0.0), 0.0, 1.0));
+            out = UiNode::progressBar(dn.height > 0.f ? dn.height : 8.f, frac, resolveColor(dn.color, p.blue), p.trackBg);
+        } else if (dn.type == "sparkline") {
+            out = UiNode::sparkline(dn.series, resolveColor(dn.color, p.blue));
+            if (dn.height > 0.f) out->setHeight(dn.height);
+            else out->setHeight(42.f);
+        } else if (dn.type == "heatmap") {
+            const uint32_t col = resolveColor(dn.color, p.green);
+            const std::vector<float> vals = dn.series;
+            const float hw = dn.width > 0.f ? dn.width : std::max(80.f, w - 36.f);
+            const float hh = dn.height > 0.f ? dn.height : 56.f;
+            out = UiNode::custom(hw, hh, [vals, col, track = p.subtleTileBg](SkCanvas& c, float x, float y, float bw, float bh) {
+                const int cols = 7;
+                const int rows = 4;
+                const float g = 4.f;
+                const float cw = (bw - g * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+                const float ch = (bh - g * static_cast<float>(rows - 1)) / static_cast<float>(rows);
+                for (int r = 0; r < rows; ++r) {
+                    for (int cl = 0; cl < cols; ++cl) {
+                        const size_t idx = static_cast<size_t>(r * cols + cl);
+                        const float v = idx < vals.size() ? std::clamp(vals[idx], 0.f, 1.f) : 0.f;
+                        const uint32_t fill = v > 0.05f ? withAlpha(col, 0.22f + 0.78f * v) : track;
+                        c.drawRoundRect(SkRect::MakeXYWH(x + cl * (cw + g), y + r * (ch + g), cw, ch), 4.f, 4.f, fillPaint(fill));
+                    }
+                }
+            });
+        } else if (dn.type == "button") {
+            const uint32_t col = resolveColor(dn.color, p.blue);
+            out = UiNode::box()->setPadXY(12.f, 7.f)->setBg(withAlpha(col, 0.22f), 10.f)
+                      ->setAlign(Align::Center)->setJustify(Justify::Center)
+                      ->add(UiNode::label(dw::resolveTemplateText(dn.text.empty() ? dn.label : dn.text, ctx),
+                                          std::min(dn.fontSize, 13.f), 700, col));
+            if (!dn.action.empty()) out->setHitTag("decl:" + dn.action);
+        } else {
+            out = UiNode::box();
+        }
+
+        if (dn.width > 0.f) out->setWidth(dn.width);
+        if (dn.height > 0.f) out->setHeight(dn.height);
+        if (dn.grow > 0.f) out->setGrow(dn.grow);
+        if (dn.pad >= 0.f) out->setPad(dn.pad);
+        if (dn.gap >= 0.f) out->setGap(dn.gap);
+        if (!dn.align.empty()) out->setAlign(parseAlign(dn.align));
+        if (!dn.justify.empty()) out->setJustify(parseJustify(dn.justify));
+        if (!dn.bg.empty()) out->setBg(resolveColor(dn.bg, p.subtleTileBg), dn.radius >= 0.f ? dn.radius : 12.f);
+        for (const auto& ch : dn.children) {
+            out->add(compileNode(ch));
+        }
+        return out;
+    };
+
+    return compileNode(*layoutRoot);
+}
+
+

@@ -194,6 +194,7 @@ private:
     void stopPractice();
     double pendingId = 0, generation = 0, stateGeneration = 0;
     uint64_t lastQuotaRev = 0;
+    uint64_t widgetPeekPulse = 0;
     ULONGLONG nextAgentPoll = 0;
     ULONGLONG lastAgentSnapshotMs = 0;
     Text foregroundAgent;

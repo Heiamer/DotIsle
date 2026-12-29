@@ -1588,7 +1588,7 @@ struct Host {
     }
 
     void action(int id) {
-        if (media && id > 5 && (id < 10 || id > 15)) return;
+        if (media && id > 5 && (id < 10 || id > 16)) return;
         switch (id) {
         case 1:
             settings.tier = settings.tier==0 ? 2 : 0;
@@ -1636,6 +1636,9 @@ struct Host {
             break;
         case 15:
             settings.send(L"hotkeyWorkflow", L"joinActiveMeeting");
+            break;
+        case 16:
+            settings.send(L"hotkeyWorkflow", L"toggleWidgetPeek");
             break;
         default: return;
         }

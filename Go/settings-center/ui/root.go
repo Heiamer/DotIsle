@@ -178,6 +178,8 @@ type App struct {
 	overviewEditor      *overviewEditorState
 	widgetExamples      *App
 	widgetLibrary       *widgetLibraryState
+	widgetModeTab       int // 桌面小组件页模式切换: 0=组件库, 1=桌搭方案, 2=点屿组件工坊(AI)
+	widgetStudio        *widgetStudioUIState
 	localFoldersPending bool
 	startupWidgetsOff   bool
 	reminderFields      [4]leafEditField

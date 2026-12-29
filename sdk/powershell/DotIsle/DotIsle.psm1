@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 Set-StrictMode -Version Latest
 
 $script:DotIsleVersion = '6.0.2'
@@ -11,7 +11,7 @@ $script:DotIsleCommandGroups = [ordered]@{
     system        = @('toggleMicMute', 'widgetVolume', 'weatherSetCity', 'weatherLocate', 'weatherRefresh', 'collectLogs', 'synchronize', 'clearError')
     settings      = @('settings', 'settingsFocus', 'update', 'resetMotion', 'resetAppearance', 'resetSettingsColors', 'toggleAutoStart')
     extensions    = @('extensionSetEnabled', 'reminderPluginConfigure', 'hydrationRecord', 'aiQuotaConfigure', 'aiQuotaRefresh', 'aiQuotaSourceAdd', 'aiQuotaSourceRemove', 'aiQuotaSourceTrigger', 'pluginInstall', 'pluginEnable', 'pluginRemove', 'pluginActionInvoke')
-    widgets       = @('widgetAdd', 'widgetUpdate', 'widgetRemove', 'widgetLaunch', 'overviewWidgetSet', 'overviewWidgetRemove')
+    widgets       = @('widgetAdd', 'widgetUpdate', 'widgetRemove', 'widgetLaunch', 'widgetPeekToggle', 'overviewWidgetSet', 'overviewWidgetRemove')
     updates       = @('updateChannel', 'updateSource', 'updateCheck', 'updateDownload', 'updateCancel', 'updateReview', 'updateInstall')
 }
 

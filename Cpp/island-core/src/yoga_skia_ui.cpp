@@ -1,4 +1,5 @@
 #include "yoga_skia_ui.h"
+#include "desktop_widget_interaction_core.h"
 
 #include <yoga/Yoga.h>
 
@@ -335,7 +336,8 @@ void paintShell(SkCanvas& canvas, float dipW, float dipH, float dpiScale, const 
         const auto glass = desktop_glass::synthesizeGlassBackdrop(
             *source, shell.material, shell.glassParams, shell.monet,
             shell.cornerRadius * static_cast<float>(source->width) / dipW, alpha,
-            static_cast<float>(source->width) / dipW, shell.darkSurface);
+            static_cast<float>(source->width) / dipW, shell.darkSurface,
+            shell.cursorHighlight);
         if (auto image = makeImageFromBgra(glass.image)) {
             canvas.drawImageRect(image, SkRect::MakeWH(dipW, dipH), SkSamplingOptions(SkFilterMode::kLinear));
         }
@@ -928,6 +930,29 @@ bool renderWidgetTreeToBgra(
     }
     if (outHits) outHits->clear();
     paintNodeRecursive(canvas, ygRoot, *root, 0.f, 0.f, outHits);
+    if (shell.stackSize >= 2) {
+        const auto dots = desktop_widget::computeStackIndicatorDots(dipW, dipH, shell.stackSize, shell.stackIndex);
+        if (!dots.empty()) {
+            const float padY = 5.f;
+            const float pillW = 7.f;
+            const float pillLeft = dots.front().cx - pillW * 0.5f;
+            const float pillTop = dots.front().cy - padY;
+            const float pillH = (dots.back().cy - dots.front().cy) + padY * 2.f;
+            SkPaint pillPaint;
+            pillPaint.setAntiAlias(true);
+            pillPaint.setColor(shell.darkSurface ? 0x52000000u : 0x38FFFFFFu);
+            canvas.drawRoundRect(SkRect::MakeXYWH(pillLeft, pillTop, pillW, pillH), pillW * 0.5f, pillW * 0.5f, pillPaint);
+
+            SkPaint dotPaint;
+            dotPaint.setAntiAlias(true);
+            for (const auto& dot : dots) {
+                dotPaint.setColor(dot.active
+                    ? (shell.darkSurface ? 0xF5FFFFFFu : 0xF0111827u)
+                    : (shell.darkSurface ? 0x66FFFFFFu : 0x55111827u));
+                canvas.drawCircle(dot.cx, dot.cy, dot.radius, dotPaint);
+            }
+        }
+    }
     canvas.restore();
     return true;
 }

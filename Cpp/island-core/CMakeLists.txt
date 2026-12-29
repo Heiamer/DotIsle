@@ -175,6 +175,21 @@ if(BUILD_TESTING)
   target_include_directories(desktop_widget_glass_test PRIVATE src)
   add_test(NAME desktop_widget_glass COMMAND desktop_widget_glass_test)
 
+  add_executable(desktop_widget_stack_peek_test tests/desktop_widget_stack_peek_test.cpp)
+  target_include_directories(desktop_widget_stack_peek_test PRIVATE src)
+  add_test(NAME desktop_widget_stack_peek COMMAND desktop_widget_stack_peek_test)
+  add_dependencies(desktop_widget_glass_test desktop_widget_stack_peek_test)
+
+  add_executable(desktop_widget_interaction_test tests/desktop_widget_interaction_test.cpp)
+  target_include_directories(desktop_widget_interaction_test PRIVATE src)
+  add_test(NAME desktop_widget_interaction COMMAND desktop_widget_interaction_test)
+  add_dependencies(desktop_widget_glass_test desktop_widget_interaction_test)
+
+  add_executable(declarative_widget_core_test tests/declarative_widget_core_test.cpp)
+  target_include_directories(declarative_widget_core_test PRIVATE src)
+  add_test(NAME declarative_widget_core COMMAND declarative_widget_core_test)
+  add_dependencies(desktop_widget_glass_test declarative_widget_core_test)
+
   add_executable(ai_quota_test tests/ai_quota_test.cpp)
   target_include_directories(ai_quota_test PRIVATE src)
   add_test(NAME ai_quota COMMAND ai_quota_test)

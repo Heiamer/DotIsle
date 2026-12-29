@@ -28,6 +28,9 @@ var widgetSnapshotKeys = [...]string{
 	"hydrationToday",
 	"reminderPlugins",
 	"aiQuota",
+	"aiSessions",
+	"calendar",
+	"widgetPeekPulse",
 	"processId",
 }
 

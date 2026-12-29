@@ -90,14 +90,16 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         return TimeGranularity::Second;
     }
 
-    // 分钟级展示组件（含透明玻璃大时钟、每分钟轮播的 photoFrame 与按分钟刷新的磁盘容量 storage）
+    // 分钟级展示组件（含透明玻璃大时钟、翻页时钟、拍立得相册与磁盘容量）
     if (kind == L"glassClock" ||
+        kind == L"flipClock" ||
         kind == L"worldClock" ||
         kind == L"today" ||
         kind == L"daylight" ||
         kind == L"schedule" ||
         kind == L"uptime" ||
         kind == L"photoFrame" ||
+        kind == L"polaroidMemories" ||
         kind == L"storage" ||
         kind == L"moonPhase") {
         return TimeGranularity::Minute;

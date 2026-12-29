@@ -252,7 +252,7 @@ void testRuntimeManagerRebindDisableAndRollback() {
   CHECK(!rep1.allSucceeded);
   CHECK(rep1.registeredCount == 3);
   CHECK(rep1.failedCount == 1);
-  CHECK(rep1.disabledCount == 6);
+  CHECK(rep1.disabledCount == kActionCount - 4);
   CHECK(rep1.errorCode == "OS_HOTKEY_CONFLICT");
   CHECK(rep1.conflictHotkeyId == "toggleTier");
   CHECK(rep1.entries[0].status == RegistrationStatus::Conflict);
@@ -277,7 +277,7 @@ void testRuntimeManagerRebindDisableAndRollback() {
   auto rep2 = mgr.applyConfig(cfg2, "", true);
   CHECK(rep2.allSucceeded);
   CHECK(rep2.registeredCount == 3);
-  CHECK(rep2.disabledCount == 7);
+  CHECK(rep2.disabledCount == kActionCount - 3);
   CHECK(rep2.failedCount == 0);
   CHECK(mgr.isRegistered(HotkeyAction::ToggleTier));
   CHECK(!mgr.isRegistered(HotkeyAction::ExitApp));
@@ -342,6 +342,7 @@ void testWorkflowExtensionsAndSuggestion() {
   CHECK(defs.get(HotkeyAction::RejectAiSession).empty());
   CHECK(defs.get(HotkeyAction::ToggleFocusTimer).empty());
   CHECK(defs.get(HotkeyAction::JoinActiveMeeting).empty());
+  CHECK(defs.get(HotkeyAction::ToggleWidgetPeek).empty());
 
   CHECK(parseActionId("openClipboard") == HotkeyAction::OpenClipboard);
   CHECK(parseActionId("openFileShelf") == HotkeyAction::OpenFileShelf);
@@ -349,6 +350,7 @@ void testWorkflowExtensionsAndSuggestion() {
   CHECK(parseActionId("rejectAiSession") == HotkeyAction::RejectAiSession);
   CHECK(parseActionId("toggleFocusTimer") == HotkeyAction::ToggleFocusTimer);
   CHECK(parseActionId("joinActiveMeeting") == HotkeyAction::JoinActiveMeeting);
+  CHECK(parseActionId("toggleWidgetPeek") == HotkeyAction::ToggleWidgetPeek);
 
   CHECK(actionFromWin32Id(10) == HotkeyAction::OpenClipboard);
   CHECK(actionFromWin32Id(11) == HotkeyAction::OpenFileShelf);
@@ -356,6 +358,7 @@ void testWorkflowExtensionsAndSuggestion() {
   CHECK(actionFromWin32Id(13) == HotkeyAction::RejectAiSession);
   CHECK(actionFromWin32Id(14) == HotkeyAction::ToggleFocusTimer);
   CHECK(actionFromWin32Id(15) == HotkeyAction::JoinActiveMeeting);
+  CHECK(actionFromWin32Id(16) == HotkeyAction::ToggleWidgetPeek);
 
   // Legacy 4-key JSON still parses cleanly with new workflow actions defaulting to disabled.
   HotkeyConfigMap legacyParsed;
@@ -365,6 +368,7 @@ void testWorkflowExtensionsAndSuggestion() {
       legacyParsed, &errCode, &errZh, true));
   CHECK(legacyParsed.get(HotkeyAction::OpenClipboard).empty());
   CHECK(legacyParsed.get(HotkeyAction::JoinActiveMeeting).empty());
+  CHECK(legacyParsed.get(HotkeyAction::ToggleWidgetPeek).empty());
 
   // Alternative hotkey suggestion avoids current conflict, already-bound keys, and reserved keys.
   const auto pV = parseHotkey("Ctrl+Alt+V");

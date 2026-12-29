@@ -166,6 +166,9 @@ struct ShellStyle {
     uint32_t solidBgTop = 0xFF1C1C1Eu;
     uint32_t solidBgBot = 0xFF1C1C1Eu;
     bool frameless = false;
+    desktop_glass::CursorHighlight cursorHighlight{};
+    int stackSize = 1;
+    int stackIndex = 0;
 };
 
 /// 将 Yoga 声明式组件树 + 材质外壳渲染为预乘 BGRA 像素缓冲（支持任意 DPI 缩放）

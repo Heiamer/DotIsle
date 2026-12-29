@@ -1,6 +1,7 @@
 #include "skia_widgets.h"
 #include "desktop_widget_lunar.h"
 #include "skia_widget_glyphs.h"
+#include "declarative_widget_core.h"
 
 #pragma warning(push, 0)
 #include "include/core/SkCanvas.h"
@@ -1518,6 +1519,8 @@ constexpr std::pair<std::wstring_view, Builder> kBuilders[] = {
     {L"quickDock", buildQuickDockWidget}, {L"shortcuts", buildShortcutsWidget}, {L"launcher", buildLauncherWidget},
     {L"appFolder", buildAppFolderWidget}, {L"volumeSlider", buildVolumeSliderWidget},
     {L"clipboard", buildClipboardWidget}, {L"dropzone", buildDropzoneWidget},
+    {L"polaroidMemories", buildPolaroidMemoriesWidget}, {L"aiAgentBoard", buildAiAgentBoardWidget},
+    {L"flipClock", buildFlipClockWidget}, {L"declarative", buildDeclarativeWidget},
 };
 
 Builder findBuilder(std::wstring_view kind) noexcept {
@@ -1547,6 +1550,9 @@ bool renderSkiaWidget(
     ShellStyle shell;
     const WidgetPalette palette = makePalette(snap, shell);
     shell.cornerRadius = desktop_glass::cornerRadiusForPreset(snap.glassParams.cornerPreset, dipW, dipH);
+    shell.cursorHighlight = snap.cursorHighlight;
+    shell.stackSize = snap.stackSize;
+    shell.stackIndex = snap.stackIndex;
     return renderWidgetTreeToBgra(dipW, dipH, dpiScale, shell, build(snap, palette, dipW, dipH), outBgra, outPxW, outPxH, outHits);
 }
 

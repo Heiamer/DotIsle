@@ -108,6 +108,8 @@ var widgetKindLabels = []widgetLibraryEntry{
 	{"quickDock", "控制矩阵"}, {"shortcuts", "系统快捷"}, {"launcher", "快捷启动"},
 	{"appFolder", "应用文件夹"}, {"volumeSlider", "音量与亮度"},
 	{"clipboard", "剪贴板速览"}, {"dropzone", "文件暂存台"},
+	{"polaroidMemories", "时光拍立得相册"}, {"aiAgentBoard", "AI Agent 看板"},
+	{"flipClock", "拟物翻页时钟"}, {"declarative", "自定义声明式组件"},
 }
 
 // 桌面小组件提供 5 档材质，涵盖晶透玻璃、莫奈毛玻璃、彩色动态卡与纯色极简。
@@ -227,11 +229,11 @@ func widgetLibraryOpacityValue(fraction float64) float64 {
 // widgetCategoryOf 将 26 种组件归入 A4 小组件库的四个筛选胶囊。
 func widgetCategoryOf(kind string) string {
 	switch kind {
-	case "calendar", "todos", "focus", "today", "schedule", "anniversary", "focusStats", "screenTime", "clock", "worldClock", "weather", "yearProgress", "pomodoro", "habitTracker", "countdown", "waterGoal", "clipboard", "miniCalendar", "glassClock", "lunarCalendar", "weatherForecast":
+	case "calendar", "todos", "focus", "today", "schedule", "anniversary", "focusStats", "screenTime", "clock", "worldClock", "weather", "yearProgress", "pomodoro", "habitTracker", "countdown", "waterGoal", "clipboard", "miniCalendar", "glassClock", "lunarCalendar", "weatherForecast", "flipClock", "declarative":
 		return "效率与日程"
-	case "music", "quote", "photoFrame", "analogClock", "appFolder", "launcher", "note", "plugin", "volumeSlider", "whiteNoise", "daylight", "squareClock", "moonPhase", "vinylRecord":
+	case "music", "quote", "photoFrame", "analogClock", "appFolder", "launcher", "note", "plugin", "volumeSlider", "whiteNoise", "daylight", "squareClock", "moonPhase", "vinylRecord", "polaroidMemories":
 		return "音乐与桌搭"
-	case "system", "battery", "storage", "wireless", "systemPro", "dropzone", "quickDock", "activityRings", "aiQuota", "netSpeed", "cpuTemp", "diskSpeed", "uptime", "shortcuts", "netQuality", "quickToggle":
+	case "system", "battery", "storage", "wireless", "systemPro", "dropzone", "quickDock", "activityRings", "aiQuota", "netSpeed", "cpuTemp", "diskSpeed", "uptime", "shortcuts", "netQuality", "quickToggle", "aiAgentBoard":
 		return "硬件与性能"
 	}
 	return "全部"
@@ -311,7 +313,8 @@ var widgetSizes = []struct {
 func widgetSizeOptions(kind string) int {
 	switch kind {
 	case "clock", "calendar", "weather", "music", "system", "systemPro", "todos", "note", "worldClock", "aiQuota", "photoFrame", "appFolder", "plugin",
-		"glassClock", "lunarCalendar", "moonPhase", "vinylRecord", "weatherForecast":
+		"glassClock", "lunarCalendar", "moonPhase", "vinylRecord", "weatherForecast",
+		"polaroidMemories", "aiAgentBoard", "flipClock", "declarative":
 		return len(widgetSizes)
 	}
 	return 2

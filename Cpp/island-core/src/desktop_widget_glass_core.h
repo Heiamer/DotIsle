@@ -125,10 +125,19 @@ struct BgraImage {
     }
 };
 
-/// 光学玻璃底板合成结果（含合成后 BGRA 像素及文本对比度引导）。
+/// 鼠标悬停追光参数（归一化坐标，供流光玻璃实时聚光与边缘高光响应）。
+struct CursorHighlight {
+    bool active = false;
+    float normX = 0.5f;
+    float normY = 0.5f;
+    float intensity = 0.85f;
+};
+
+/// 光学玻璃底板合成结果（含合成后 BGRA 像素、纹理复杂度及文本对比度引导）。
 struct GlassBackdropResult {
     BgraImage image;
     float averageLuma = 0.5f;
+    float textureComplexity = 0.0f;
     bool preferDarkText = false;
 };
 
@@ -559,7 +568,8 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
     float cornerRadiusPx,
     float opacity = 1.0f,
     float pixelScale = 1.0f,
-    std::optional<bool> darkSurface = std::nullopt) {
+    std::optional<bool> darkSurface = std::nullopt,
+    CursorHighlight cursor = {}) {
     GlassBackdropResult res;
     if (!rawBackdrop.valid()) return res;
 
@@ -592,18 +602,34 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
         }
     }
 
-    // 背景亮度分布：取第 8 与第 92 百分位，避免个别亮斑或暗线影响整体判断
+    // 背景亮度分布与局部高频纹理复杂度：
+    // 1) 取第 8 与第 92 百分位判断主体明暗；
+    // 2) 在原始底图上采样相邻像素亮度梯度均值，量化动漫/照片等花哨背景的视觉干扰度。
     std::array<std::uint32_t, 64> histogram{};
     std::uint32_t samples = 0;
     double lumaSum = 0.0;
+    double gradSum = 0.0;
+    std::uint32_t gradSamples = 0;
     const std::uint32_t step = std::max<std::uint32_t>(1u, std::min(w, h) / 48u);
     for (std::uint32_t y = 0; y < h; y += step) {
         for (std::uint32_t x = 0; x < w; x += step) {
-            const std::uint8_t* s = soft.pixels.data() + (static_cast<std::size_t>(y) * w + x) * 4u;
+            const std::size_t pixIdx = (static_cast<std::size_t>(y) * w + x) * 4u;
+            const std::uint8_t* s = soft.pixels.data() + pixIdx;
             const float l = detail::rgbLuma(s[2] / 255.0f, s[1] / 255.0f, s[0] / 255.0f);
             ++histogram[static_cast<std::size_t>(std::clamp(l * 63.0f, 0.0f, 63.0f))];
             lumaSum += l;
             ++samples;
+
+            if (x + step < w && y + step < h) {
+                const std::uint8_t* r0 = rawBackdrop.pixels.data() + pixIdx;
+                const std::uint8_t* rx = rawBackdrop.pixels.data() + (static_cast<std::size_t>(y) * w + (x + step)) * 4u;
+                const std::uint8_t* ry = rawBackdrop.pixels.data() + (static_cast<std::size_t>(y + step) * w + x) * 4u;
+                const float l0 = detail::rgbLuma(r0[2] / 255.0f, r0[1] / 255.0f, r0[0] / 255.0f);
+                const float lx = detail::rgbLuma(rx[2] / 255.0f, rx[1] / 255.0f, rx[0] / 255.0f);
+                const float ly = detail::rgbLuma(ry[2] / 255.0f, ry[1] / 255.0f, ry[0] / 255.0f);
+                gradSum += 0.5 * (std::abs(lx - l0) + std::abs(ly - l0));
+                ++gradSamples;
+            }
         }
     }
     const auto percentile = [&](float q) {
@@ -616,9 +642,12 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
         return 1.0f;
     };
     const float meanLuma = static_cast<float>(lumaSum / std::max(1u, samples));
+    const float textureComplexity = gradSamples > 0
+        ? detail::clamp01(static_cast<float>(gradSum / static_cast<double>(gradSamples)) * 2.2f)
+        : 0.0f;
     const bool dark = darkSurface.value_or(meanLuma < 0.50f);
 
-    // 面纱颜色与浓度：从用户设定起步，不够可读时再加深
+    // 面纱颜色与浓度：从用户设定起步，遇高纹理复杂度壁纸或亮度不足时自适应补足护眼面纱
     float veilR = dark ? 0.07f : 1.0f, veilG = dark ? 0.08f : 1.0f, veilB = dark ? 0.10f : 1.0f;
     float veil = 0.06f + params.tintStrength * 0.36f;
     if (!liquid) {
@@ -630,6 +659,10 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
             veilB += (1.0f - veilB) * 0.45f;
         }
         veil = 0.38f + params.tintStrength * 0.40f;
+    } else if (textureComplexity > 0.16f) {
+        // 仅在高频杂乱壁纸上轻柔增厚护眼面纱（纯色/柔美渐变壁纸保持零额外遮罩）
+        const float extraVeil = std::clamp((textureComplexity - 0.16f) * 0.24f, 0.0f, 0.18f);
+        veil = std::min(0.84f, veil + extraVeil);
     }
     const float veilLuma = detail::rgbLuma(veilR, veilG, veilB);
     const float worst = percentile(dark ? 0.92f : 0.08f);
@@ -649,6 +682,13 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
     const float saturation = liquid ? params.saturation : std::min(1.5f, params.saturation * 0.95f);
     const float boxW = halfW - px1;
     const float boxH = halfH - px1;
+
+    const bool hasCursorLight = liquid && cursor.active && cursor.intensity > 0.01f;
+    const float curX = detail::clamp01(cursor.normX) * static_cast<float>(w);
+    const float curY = detail::clamp01(cursor.normY) * static_cast<float>(h);
+    const float curRadius = std::max(48.0f * px1, minDim * 0.62f);
+    const float curInvR2 = 1.0f / (curRadius * curRadius);
+    const float curStrength = detail::clamp01(cursor.intensity);
 
     res.image.width = w;
     res.image.height = h;
@@ -700,14 +740,23 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
             b += (veilB - b) * veil;
 
             float white = (1.0f - vertical) * (dark ? 0.025f : 0.05f);
+            float cursorRimBoost = 0.0f;
+            if (hasCursorLight) {
+                const float dx = static_cast<float>(x) + 0.5f - curX;
+                const float dy = static_cast<float>(y) + 0.5f - curY;
+                const float falloff = std::exp(-(dx * dx + dy * dy) * curInvR2 * 2.4f);
+                // 克制的表面追光漫反射 + 边缘倒角聚光增益
+                white += falloff * curStrength * (dark ? 0.085f : 0.11f);
+                cursorRimBoost = falloff * curStrength;
+            }
             if (params.borderEnabled) {
                 // 主光侧与对角的反光侧更亮，侧面只留一线微光
                 const float lit = 0.22f + 0.78f * std::pow(std::abs(facing), 1.6f) * (facing > 0.0f ? 1.0f : 0.72f);
                 const float line = detail::clamp01(1.0f - std::abs(depth - 1.5f * px1) / (1.0f * px1));
-                white += line * lit * (liquid ? (dark ? 0.46f : 0.88f) : (dark ? 0.14f : 0.34f));
+                white += line * (lit + cursorRimBoost * 0.55f) * (liquid ? (dark ? 0.46f : 0.88f) : (dark ? 0.14f : 0.34f));
                 if (liquid && depth < rim) {
                     const float t = 1.0f - depth / rim;
-                    white += t * t * t * lit * (dark ? 0.10f : 0.22f);
+                    white += t * t * t * (lit + cursorRimBoost * 0.45f) * (dark ? 0.10f : 0.22f);
                 }
             }
             white = detail::clamp01(white);
@@ -736,6 +785,7 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
     }
 
     res.averageLuma = outCount > 0 ? static_cast<float>(outLuma / static_cast<double>(outCount)) : meanLuma;
+    res.textureComplexity = textureComplexity;
     res.preferDarkText = !dark;
     return res;
 }

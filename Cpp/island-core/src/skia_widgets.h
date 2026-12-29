@@ -63,7 +63,17 @@ struct WorldCityEntry {
     bool valid = true;
 };
 
-/// 小组件渲染所需的数据快照，不依赖 WinRT 与 D2D（全量 50 款 Skia+Yoga 通用）
+struct AiAgentEntry {
+    std::string id;
+    std::string agentId;     // "claude" | "codex" | "gemini" | "antigravity" | "cursor"
+    std::string displayName;
+    std::string project;
+    std::string status;      // "running" | "thinking" | "tool_use" | "waiting_approval" | "stale"
+    std::string detail;      // 当前工具/审批说明
+    bool waitingApproval = false;
+};
+
+/// 小组件渲染所需的数据快照，不依赖 WinRT 与 D2D（全量 Skia+Yoga 通用）
 struct WidgetSnapshot {
     std::wstring kind;
     std::wstring size;
@@ -75,6 +85,9 @@ struct WidgetSnapshot {
     desktop_glass::GlassParams glassParams{};
     desktop_glass::MonetPalette monet{};
     const desktop_glass::BgraImage* backdrop = nullptr;
+    desktop_glass::CursorHighlight cursorHighlight{};
+    int stackSize = 1;
+    int stackIndex = 0;
     SYSTEMTIME now{};
     std::string widgetTitle;
 
@@ -167,8 +180,9 @@ struct WidgetSnapshot {
     bool hostBatteryCharging = false;
     std::vector<StorageDiskEntry> storageDisks;
 
-    // AI 额度
+    // AI 额度与 AI Agent 实时会话看板
     std::vector<QuotaEntry> quotas;
+    std::vector<AiAgentEntry> aiAgents;
 
     // 无线设备电量
     std::vector<DeviceBatteryEntry> devices;
@@ -191,6 +205,10 @@ struct WidgetSnapshot {
     bool systemMuted = false;
     int systemBrightnessPct = -1;
     std::string toggleKind = "wifi";
+
+    // 声明式原生小组件描述 JSON 与持久化运行态 JSON（供 kind == L"declarative" 或声明式插件使用）
+    std::string declarativeSpecJson;
+    std::string declarativeStateJson;
 };
 
 /// 该组件种类是否由 Skia + Yoga 渲染器负责
