@@ -1510,7 +1510,7 @@ size_t UiaWorker::pendingCount() const {
 }
 
 bool UiaWorker::enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, UiaStatus* failStatusOut) {
-    std::lock_guard<std::mutex> lock(impl_->mu);
+    std::unique_lock<std::mutex> lock(impl_->mu);
     if (impl_->lifecycle.isStoppingLocked()) {
         if (failStatusOut) *failStatusOut = UiaStatus::Unavailable;
         return false;
@@ -1539,8 +1539,11 @@ bool UiaWorker::enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, 
         }
     }
     if (!impl_->lifecycle.isRunningLocked()) {
-        impl_->stopping = false;
-        if (!impl_->lifecycle.startLocked([this]() { impl_->loop(); })) {
+        if (!impl_->lifecycle.startLocked(
+                lock,
+                [this]() { impl_->loop(); },
+                [this]() { impl_->stopping = false; },
+                /*waitWhileStopping=*/false)) {
             if (failStatusOut) *failStatusOut = UiaStatus::Unavailable;
             return false;
         }
