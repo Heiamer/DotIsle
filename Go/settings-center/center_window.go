@@ -3,14 +3,12 @@ package main
 import (
 	"fmt"
 	"log"
-	"runtime"
 	"runtime/debug"
 	"time"
-	"unsafe"
 
 	"dotisle/settings/ui"
+	"dotisle/settings/windialog"
 	"github.com/egoist/mygo"
-	"golang.org/x/sys/windows"
 )
 
 const centerWindowGrace = 3 * time.Second
@@ -155,12 +153,16 @@ func (c *centerWindow) hardwareFailure(err error) {
 	}
 	c.ready, c.released = false, true
 	c.notifyVisibility(false)
-	title, _ := windows.UTF16PtrFromString("点屿 · 控制中心")
-	text, _ := windows.UTF16PtrFromString(fmt.Sprintf("D3D11 硬件渲染不可用，已关闭控制中心，未切换到 CPU 渲染。\n\n请检查显卡驱动，再重新打开控制中心。\n\n%v", err))
-	const errorDialog = 0x00010010 // MB_SETFOREGROUND | MB_ICONERROR
-	windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), errorDialog)
-	runtime.KeepAlive(text)
-	runtime.KeepAlive(title)
+	spec := windialog.BuildErrorTaskDialogSpec(
+		"点屿 · 控制中心",
+		"D3D11 硬件渲染不可用",
+		fmt.Sprintf("已关闭控制中心，未切换到 CPU 渲染。\n\n请检查显卡驱动，再重新打开控制中心。\n\n%v", err),
+		0,
+		windialog.IsSystemDarkTheme(),
+	)
+	if tdErr := windialog.ShowTaskDialog(spec); tdErr != nil {
+		log.Printf("hardware failure task dialog error: %v", tdErr)
+	}
 	c.gpuAlert = false
 	c.tryIdleExit()
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "host.h"
+#include "modern_input_popup.h"
 
 namespace island {
 struct Shortcut {
@@ -23,10 +24,8 @@ public:
 
 class QuickDialog {
     Settings& settings;
-    HWND dialog{};
-    std::wstring token;
-    unsigned request = 0;
-    static INT_PTR CALLBACK procedure(HWND hwnd,UINT message,WPARAM key,LPARAM param);
+    modern_ui::ModernInputPopup popup;
+    modern_ui::QuickReminderState state;
     void submit();
 public:
     explicit QuickDialog(Settings& owner) : settings(owner) {}
@@ -34,6 +33,6 @@ public:
     HWND open(bool show = true);
     void close();
     void receive();
-    bool translate(MSG& message) { return dialog && IsDialogMessageW(dialog,&message); }
+    bool translate(MSG& message) { return popup.translateMessage(message); }
 };
 }

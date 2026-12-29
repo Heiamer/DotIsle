@@ -18,6 +18,7 @@
 #include "drag_hotzone.h"
 #include "host_idle_scheduler.h"
 #include "session_lifecycle.h"
+#include "modern_popup_menu.h"
 #include "render_lifecycle.h"
 #include "accessibility_core.h"
 #include "accessibility_contrast_core.h"
@@ -687,7 +688,7 @@ struct Host {
     void requestExit() {
         closing = true;
         menuLifecycle.requestShutdown([this] {
-            EndMenu();
+            modern_ui::cancelActivePopupMenu();
             if (window) {
                 SendMessageW(window, WM_CANCELMODE, 0, 0);
             }
@@ -1343,24 +1344,23 @@ struct Host {
         } menuScope{menuLifecycle};
         POINT cursor{};
         GetCursorPos(&cursor);
-        auto menu = CreatePopupMenu();
-        if (!menu) return;
-        // 1:1 还原原版 DotIsle 托盘右键菜单（Rust/crates/lyric-native/src/main.rs）
+        // 1:1 还原点屿托盘右键菜单，使用现代 Direct2D + DirectWrite 自绘圆角菜单取代原生 HMENU
         const auto& card = *frame.activity;
-        AppendMenuW(menu, MF_STRING, 1, L"展开灵动岛");
-        AppendMenuW(menu, MF_STRING, 2, L"显示 / 隐藏灵动岛");
-        AppendMenuW(menu, MF_STRING, 3, L"设置");
-        AppendMenuW(menu, MF_STRING | (card.autoStart ? MF_CHECKED : MF_UNCHECKED), 7, L"开机启动");
         const bool notifActive = card.notificationsEnabled && !card.pauseNotifications;
         const wchar_t* notifLabel = !card.notificationsEnabled ? L"开启通知"
             : (card.pauseNotifications ? L"恢复通知（已暂停）" : L"暂停通知（已开启）");
-        AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel);
-        AppendMenuW(menu, MF_STRING, 5, L"重启点屿");
-        AppendMenuW(menu, MF_STRING, 4, L"退出");
-        SetForegroundWindow(window);
-        auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
-        DestroyMenu(menu);
-        PostMessageW(window, WM_NULL, 0, 0);
+        std::vector<modern_ui::MenuItemSpec> menuItems;
+        menuItems.reserve(9);
+        menuItems.push_back(modern_ui::MenuItemSpec::item(1, L"展开灵动岛"));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(2, L"显示 / 隐藏灵动岛"));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(3, L"设置"));
+        menuItems.push_back(modern_ui::MenuItemSpec::divider());
+        menuItems.push_back(modern_ui::MenuItemSpec::item(7, L"开机启动", card.autoStart));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(6, notifLabel, notifActive));
+        menuItems.push_back(modern_ui::MenuItemSpec::divider());
+        menuItems.push_back(modern_ui::MenuItemSpec::item(5, L"重启点屿"));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(4, L"退出", false, true, true));
+        const uint32_t result = modern_ui::showPopupMenu(window, cursor, std::move(menuItems));
         if (closing || menuLifecycle.isShutdownRequested()) return;
         switch (result) {
         case 1: settings.send(L"expand"); break;

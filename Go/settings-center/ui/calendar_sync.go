@@ -296,8 +296,12 @@ func (a *App) importLocalIcsDialog() {
 		a.pushToast("尚未连接到灵动岛服务")
 		return
 	}
+	var owner uintptr
+	if a.Win != nil {
+		owner = a.Win.NativeHandle()
+	}
 	a.startAsync(func() {
-		path, ok := pickLocalIcsFile()
+		path, ok := pickLocalIcsFile(owner)
 		if !ok || path == "" {
 			return
 		}

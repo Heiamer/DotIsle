@@ -15,7 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// NUL-terminated double-NUL filter strings for GetOpenFileNameW.
+// 双 NUL 结尾过滤串（供 windialog.ParseDoubleNulFilter 解析为 COMDLG_FILTERSPEC）。
 const (
 	filterImages    = "图片文件\x00*.png;*.jpg;*.jpeg;*.bmp\x00所有文件\x00*.*\x00\x00"
 	filterModuleDLL = "模块 DLL\x00*.dll\x00所有文件\x00*.*\x00\x00"

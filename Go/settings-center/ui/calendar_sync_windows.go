@@ -4,17 +4,17 @@ package ui
 
 import (
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
 
+	"dotisle/settings/windialog"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	calComdlg32          = windows.NewLazySystemDLL("comdlg32.dll")
-	procGetOpenFileNameW = calComdlg32.NewProc("GetOpenFileNameW")
 	calUser32            = windows.NewLazySystemDLL("user32.dll")
 	calKernel32          = windows.NewLazySystemDLL("kernel32.dll")
 	procCalOpenClip      = calUser32.NewProc("OpenClipboard")
@@ -26,53 +26,22 @@ var (
 	procCalRtlMoveMemory = calKernel32.NewProc("RtlMoveMemory")
 )
 
-type openFileNameW struct {
-	lStructSize       uint32
-	hwndOwner         uintptr
-	hInstance         uintptr
-	lpstrFilter       *uint16
-	lpstrCustomFilter *uint16
-	nMaxCustFilter    uint32
-	nFilterIndex      uint32
-	lpstrFile         *uint16
-	nMaxFile          uint32
-	lpstrFileTitle    *uint16
-	nMaxFileTitle     uint32
-	lpstrInitialDir   *uint16
-	lpstrTitle        *uint16
-	flags             uint32
-	nFileOffset       uint16
-	nFileExtension    uint16
-	lpstrDefExt       *uint16
-	lCustData         uintptr
-	lpfnHook          uintptr
-	lpTemplateName    *uint16
-	pvReserved        unsafe.Pointer
-	dwReserved        uint32
-	flagsEx           uint32
-}
-
-// pickLocalIcsFile 打开 Windows 原生文件选择框供用户直接选择 .ics / .ical 日历文件。
-func pickLocalIcsFile() (string, bool) {
-	filter := encodeWin32FileFilter(calendarIcsFileFilter)
-	title, err := windows.UTF16PtrFromString("选择要导入的本地日历文件 (.ics)")
+// pickLocalIcsFile 通过现代 COM IFileOpenDialog 打开文件选择框供用户直接选择 .ics / .ical 日历文件。
+func pickLocalIcsFile(owner uintptr) (string, bool) {
+	path, cancelled, err := windialog.OpenFile(
+		owner,
+		"选择要导入的本地日历文件 (.ics)",
+		windialog.ParseDoubleNulFilter(calendarIcsFileFilter),
+		"",
+	)
 	if err != nil {
-		title = nil
-	}
-	buf := make([]uint16, 4096)
-	ofn := openFileNameW{
-		lStructSize: uint32(unsafe.Sizeof(openFileNameW{})),
-		lpstrFilter: &filter[0],
-		lpstrFile:   &buf[0],
-		nMaxFile:    uint32(len(buf)),
-		lpstrTitle:  title,
-		flags:       0x00001000 | 0x00000800 | 0x00000008, // OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
-	}
-	r, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
-	if r == 0 {
+		log.Printf("[calendar] COM IFileOpenDialog 选择日历文件失败: %v", err)
 		return "", false
 	}
-	return windows.UTF16ToString(buf), true
+	if cancelled || path == "" {
+		return "", false
+	}
+	return path, true
 }
 
 // readClipboardText 读取当前 Windows 剪贴板中的文本，便于一键粘贴日历订阅链接。

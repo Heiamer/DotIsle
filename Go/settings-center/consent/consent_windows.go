@@ -8,14 +8,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
-	"unsafe"
 
 	"dotisle/settings/prefs"
+	"dotisle/settings/windialog"
 	"golang.org/x/sys/windows"
 )
 
@@ -115,11 +116,17 @@ func saveWithText(data, text string) error {
 	dest, _ := windows.UTF16PtrFromString(filepath.Join(data, "consent.json"))
 	return windows.MoveFileEx(old, dest, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
 }
-func message(text, title string, flags uintptr) uintptr {
-	p, _ := windows.UTF16PtrFromString(text)
-	t, _ := windows.UTF16PtrFromString(title)
-	result, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(t)), flags)
-	return result
+func showSaveErrorDialog(title, body string) {
+	spec := windialog.BuildErrorTaskDialogSpec(
+		title,
+		title,
+		body,
+		0,
+		windialog.IsSystemDarkTheme(),
+	)
+	if err := windialog.ShowTaskDialog(spec); err != nil {
+		log.Printf("[consent] TaskDialogIndirect 显示失败: %v", err)
+	}
 }
 
 func Ensure(data string) bool {
@@ -176,7 +183,7 @@ func Ensure(data string) bool {
 			return saveWithText(data, copy.DisclaimerText)
 		},
 		showSaveError: func() {
-			message(copy.SaveErrorBody, copy.SaveErrorTitle, 0x10010)
+			showSaveErrorDialog(copy.SaveErrorTitle, copy.SaveErrorBody)
 		},
 	})
 }

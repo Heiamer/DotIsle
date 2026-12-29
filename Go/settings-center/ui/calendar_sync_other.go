@@ -4,7 +4,7 @@ package ui
 
 import "errors"
 
-func pickLocalIcsFile() (string, bool) { return "", false }
+func pickLocalIcsFile(owner uintptr) (string, bool) { return "", false }
 
 func readClipboardText() string { return "" }
 
