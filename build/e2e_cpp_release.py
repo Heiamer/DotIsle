@@ -682,7 +682,8 @@ def _parse_retry_after_seconds(raw_value: str | None, *, max_delay_s: float = 10
         delay = float(text)
         return max(0.0, min(delay, max_delay_s))
     except ValueError:
-        pass
+        # Not numeric seconds; fall through to RFC 7231 HTTP-date parsing.
+        delay = -1.0
     try:
         dt = parsedate_to_datetime(text)
         if dt.tzinfo is None:

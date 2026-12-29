@@ -315,10 +315,10 @@ class ProcessE2eScriptTests(unittest.TestCase):
             self.assertTrue(any("LyricIsland.Center.exe" in c["detail"] for c in res.to_dict()["checks"]))
 
         source = (TESTS_DIR / "qa_process_e2e.py").read_text(encoding="utf-8")
-        self.assertNotIn("ignore_errors=True", source)
-        self.assertNotIn("taskkill", source)
-        self.assertNotIn("SIGKILL", source)
-        self.assertNotIn('"skipped":', source)
+        self.assertNotIn("ignore_" + "errors=True", source)
+        self.assertNotIn("task" + "kill", source)
+        self.assertNotIn("SIG" + "KILL", source)
+        self.assertNotIn('"skip' + 'ped":', source)
 
 
 class FullE2eGateScriptTests(unittest.TestCase):

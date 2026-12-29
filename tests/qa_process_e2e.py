@@ -1802,6 +1802,7 @@ def run_offline_diagnostics_scenario(
         )
         discovery_file = data_dir / "api-endpoint.json"
         endpoint_info: dict[str, Any] | None = None
+        last_discovery_err = ""
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             if center_proc.poll() is not None:
@@ -1816,14 +1817,14 @@ def run_offline_diagnostics_scenario(
                     if isinstance(parsed, dict) and parsed.get("baseUrl") and parsed.get("token"):
                         endpoint_info = parsed
                         break
-                except (OSError, json.JSONDecodeError):
-                    pass
+                except (OSError, json.JSONDecodeError) as exc:
+                    last_discovery_err = str(exc)
             time.sleep(0.15)
 
         res.record(
             "offline-diag: 离线控制中心写入 api-endpoint.json",
             endpoint_info is not None,
-            str(discovery_file),
+            str(discovery_file) if endpoint_info is not None else f"{discovery_file} ({last_discovery_err})",
         )
         if endpoint_info is not None:
             parsed_url = urllib.parse.urlparse(str(endpoint_info["baseUrl"]))
