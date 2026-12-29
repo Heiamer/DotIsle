@@ -225,6 +225,19 @@ void testClipboardUtf16SafeTruncationAndDoubleToIntGuards() {
     CHECK(roundDoubleToInt<int>(9.4, 1, 64, 10) == 9);
 }
 
+void testIsValidUtf8Strict() {
+    CHECK(island::utf8::isValidUtf8(""));
+    CHECK(island::utf8::isValidUtf8("hello world"));
+    CHECK(island::utf8::isValidUtf8("\xE4\xB8\xBB\xE5\xB1\x8F\xF0\x9F\x8E\xB5")); // "主屏🎵"
+    CHECK(!island::utf8::isValidUtf8(std::string_view("\xFF\xFE", 2)));
+    CHECK(!island::utf8::isValidUtf8(std::string_view("\xD6\xF7\xC6\xC1", 4))); // GBK "主屏"
+    CHECK(!island::utf8::isValidUtf8(std::string_view("\x80", 1)));             // lone continuation
+    CHECK(!island::utf8::isValidUtf8(std::string_view("\xC0\xAF", 2)));         // overlong '/'
+    CHECK(!island::utf8::isValidUtf8(std::string_view("\xE2\x82", 2)));         // truncated 3-byte
+    CHECK(!island::utf8::isValidUtf8(std::string_view("\xED\xA0\x80", 3)));     // UTF-16 high surrogate
+    CHECK(!island::utf8::isValidUtf8(std::string_view("\xF4\x90\x80\x80", 4))); // > U+10FFFF
+}
+
 } // namespace
 
 int main() {
@@ -235,6 +248,7 @@ int main() {
     testJsonEscapeBasicsAndControlChars();
     testLongStrings();
     testClipboardUtf16SafeTruncationAndDoubleToIntGuards();
+    testIsValidUtf8Strict();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "utf8_and_json_util_test FAILED (%d failures)\n", gFailures);

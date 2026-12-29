@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
@@ -777,6 +778,58 @@ func (a *App) applyIsland60() {
 		toast := "设置请求已发送"
 		if quotaFailure != "" {
 			toast = "设置请求已发送；" + quotaFailure
+		}
+		a.pushToast(toast)
+		return
+	}
+	if !a.Connected {
+		if a.Data == "" {
+			a.pushToast("主进程离线且未配置数据目录，无法保存设置")
+			return
+		}
+		settingsPath := filepath.Join(a.Data, "settings.json")
+		if err := prefs.CheckWritable(settingsPath); err != nil {
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_READONLY_BLOCKED", err.Error(), "applyIsland60")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + err.Error())
+			return
+		}
+		settings, err := prefs.LoadSettingsMap(a.Data)
+		if err != nil {
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_CORRUPT_BLOCKED", err.Error(), "applyIsland60")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + err.Error())
+			return
+		}
+		if a.PrefsReadOnly {
+			msg := "偏好文件异常，原文件已保留（只读保护）"
+			if a.PrefsLoadErr != nil {
+				msg = a.PrefsLoadErr.Error()
+			}
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_READONLY_BLOCKED", msg, "applyIsland60")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + msg)
+			return
+		}
+		for _, update := range updates {
+			settings = prefs.ApplyPartialSettingUpdate(settings, update.key, update.value)
+		}
+		synced := prefs.SyncSettingsToPreferences(settings, a.Prefs)
+		if err := prefs.SaveSyncedDualStore(a.Data, synced, settings); err != nil {
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_SAVE_FAILED", err.Error(), "applyIsland60")
+			a.SyncPrefsDiagnostics()
+			a.pushToast("设置保存失败：" + err.Error())
+			return
+		}
+		a.setStateSettings(settings)
+		a.Prefs = synced
+		a.SyncPrefsDiagnostics()
+		toast := "设置已离线保存，启动主进程后生效"
+		if localErr != nil {
+			toast += "（本地草稿保存失败：" + localErr.Error() + "）"
+		}
+		if sendQuota || quotaFailure != "" {
+			toast += "；AI 额度开关需主进程在线生效"
 		}
 		a.pushToast(toast)
 		return

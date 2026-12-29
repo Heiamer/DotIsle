@@ -1974,7 +1974,15 @@ bool Model::configure(View command,const Object& value) {
         bool motion = key.starts_with(L"Motion") || key.starts_with(L"Spring");
         bool capNull = key==L"CapsuleCornerRadius" && data.ValueType()==JsonValueType::Null;
         require(motion || capNull || key==L"IslandModuleOrder" || (key!=L"SoundLibraryVersion" && base.HasKey(key) && base.Lookup(key).ValueType()==data.ValueType()),L"不支持的设置或类型错误");
-        if (key==L"IslandModuleOrder") validateOrder(data.GetArray());
+        if (key==L"IslandModuleOrder") {
+            if (data.ValueType() == JsonValueType::Null) {
+                // Canonical default: null
+            } else if (data.ValueType() == JsonValueType::Array) {
+                validateOrder(data.GetArray());
+            } else {
+                require(false, L"模块排序参数无效");
+            }
+        }
         else if (key==L"PlayerResponseMode") require(data.GetString()==L"All" || data.GetString()==L"Selected",L"播放器响应范围无效");
         else if (key==L"SelectedSources" || key==L"IgnoredSources" || key==L"LocalFolders") {
             data = mediaList(key,data.GetArray());
@@ -7020,8 +7028,10 @@ bool Model::launchModuleApplyHelper() {
         forwarded += L"\"";
     }
     const auto pending = module_mgmt::ModuleManager::readPendingApply(directory);
+    const auto stagedPathOpt = module_mgmt::ModuleManager::pathFromUtf8(pending.staged);
+    if (!stagedPathOpt.has_value() || stagedPathOpt->empty()) return false;
     module_mgmt::ModuleManager::writePendingApply(
-        directory, currentModuleAppDir(), pending.id, pending.fileName, pending.staged,
+        directory, currentModuleAppDir(), pending.id, pending.fileName, *stagedPathOpt,
         pending.rollback, pending.rollbackFailed,
         wideToUtf8Model(exePath), wideToUtf8Model(forwarded),
         wideToUtf8Model(Path(exePath).parent_path().wstring()));

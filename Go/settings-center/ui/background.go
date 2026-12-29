@@ -571,5 +571,9 @@ func (a *App) savePrefsErr() error {
 		return err
 	}
 	settings = prefs.SyncPreferencesToSettings(a.Prefs, settings)
-	return prefs.SaveSyncedDualStore(a.Data, a.Prefs, settings)
+	if err := prefs.SaveSyncedDualStore(a.Data, a.Prefs, settings); err != nil {
+		return err
+	}
+	a.setStateSettings(settings)
+	return nil
 }

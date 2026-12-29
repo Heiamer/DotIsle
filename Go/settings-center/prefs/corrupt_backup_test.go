@@ -122,3 +122,43 @@ func TestBackupCorruptFileCollisionSafeAndReadOnlyDirAbort(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictUTF8RejectionInParseExportAndImportBackup(t *testing.T) {
+	badCases := []struct {
+		name string
+		raw  []byte
+	}{
+		{"invalid_utf8_fffe", []byte{0x7b, 0x22, 0x44, 0x69, 0x73, 0x70, 0x6c, 0x61, 0x79, 0x22, 0x3a, 0x22, 0xff, 0xfe, 0x22, 0x7d}},
+		{"gbk_chinese", []byte{0x7b, 0x22, 0x44, 0x69, 0x73, 0x70, 0x6c, 0x61, 0x79, 0x22, 0x3a, 0x22, 0xd6, 0xf7, 0xc6, 0xc1, 0x22, 0x7d}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseJSONStrict(tc.raw); err == nil {
+				t.Fatalf("parseJSONStrict accepted invalid UTF-8 bytes (%s)", tc.name)
+			}
+
+			// ExportConfigBackup must reject settings.json containing invalid UTF-8 bytes.
+			dir := t.TempDir()
+			settingsPath := filepath.Join(dir, "settings.json")
+			if err := os.WriteFile(settingsPath, tc.raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadSettingsMap(dir); err == nil {
+				t.Fatalf("LoadSettingsMap accepted invalid UTF-8 (%s)", tc.name)
+			}
+			if _, err := ExportConfigBackup(dir, "", ExportBackupOptions{}); err == nil {
+				t.Fatalf("ExportConfigBackup accepted invalid UTF-8 settings.json (%s)", tc.name)
+			}
+			after, err := os.ReadFile(settingsPath)
+			if err != nil || !bytes.Equal(after, tc.raw) {
+				t.Fatalf("original settings.json was mutated during failed ExportConfigBackup (%s)", tc.name)
+			}
+
+			// ImportConfigBackupBytes must reject backup payload containing invalid UTF-8 bytes.
+			dstDir := t.TempDir()
+			if _, err := ImportConfigBackupBytes(dstDir, tc.raw, 0); err == nil {
+				t.Fatalf("ImportConfigBackupBytes accepted invalid UTF-8 payload (%s)", tc.name)
+			}
+		})
+	}
+}

@@ -2409,8 +2409,54 @@ int main() {
     fs::remove_all(dstDir, ec);
   }
 
+  // ---- Suite 25: Strict UTF-8 validation in parseJsonStrict & IslandModuleOrder null/array/scalar ----
+  {
+    JsonValue parsed;
+    std::string err;
+
+    const std::string badUtf8 = std::string("{\"Display\":\"") + "\xFF\xFE" + "\"}";
+    CHECK(!parseJsonStrict(badUtf8, parsed, &err),
+          "25. parseJsonStrict rejects 0xFF 0xFE bytes in string");
+
+    const std::string gbkJson = std::string("{\"Display\":\"") + "\xD6\xF7\xC6\xC1" + "\"}";
+    CHECK(!parseJsonStrict(gbkJson, parsed, &err),
+          "25. parseJsonStrict rejects GBK Chinese bytes in string");
+
+    const std::string truncatedUtf8 = std::string("{\"Display\":\"") + "\xE4\xB8" + "\"}";
+    CHECK(!parseJsonStrict(truncatedUtf8, parsed, &err),
+          "25. parseJsonStrict rejects truncated UTF-8 sequence");
+
+    const std::string surrogateUtf8 = std::string("{\"Display\":\"") + "\xED\xA0\x80" + "\"}";
+    CHECK(!parseJsonStrict(surrogateUtf8, parsed, &err),
+          "25. parseJsonStrict rejects UTF-16 surrogate bytes");
+
+    const std::string validBomUtf8 = std::string("\xEF\xBB\xBF") + "{\"Display\":\"\xE4\xB8\xBB\xE5\xB1\x8F\"}";
+    CHECK(parseJsonStrict(validBomUtf8, parsed, &err) && parsed.isObject(),
+          "25. parseJsonStrict accepts valid UTF-8 with BOM");
+
+    CHECK(parseJsonStrict("null", parsed, &err) && parsed.isNull() && !parsed.isObject(),
+          "25. bare null parses as non-object");
+    CHECK(parseJsonStrict("[]", parsed, &err) && parsed.isArray() && !parsed.isObject(),
+          "25. array root parses as non-object");
+
+    CHECK(island::settings_merge::detail::isValidModuleOrder(JsonValue(nullptr)),
+          "25. IslandModuleOrder accepts canonical null");
+    JsonValue::Array validOrd{JsonValue("music"), JsonValue("devices"),
+                              JsonValue("verification"), JsonValue("focus"),
+                              JsonValue("quota")};
+    CHECK(island::settings_merge::detail::isValidModuleOrder(JsonValue(validOrd)),
+          "25. IslandModuleOrder accepts valid 5-module array");
+    JsonValue::Array dupOrd{JsonValue("music"), JsonValue("music"),
+                            JsonValue("verification"), JsonValue("focus"),
+                            JsonValue("quota")};
+    CHECK(!island::settings_merge::detail::isValidModuleOrder(JsonValue(dupOrd)),
+          "25. IslandModuleOrder rejects duplicate module array");
+    CHECK(!island::settings_merge::detail::isValidModuleOrder(JsonValue("music")),
+          "25. IslandModuleOrder rejects scalar string");
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 6 settings_merge/BOM/write-guard/pipe_framing/clipboard_core suites, 24 total).\n");
+    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 7 settings_merge/BOM/write-guard/pipe_framing/clipboard_core/utf8-strict suites, 25 total).\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",

@@ -378,6 +378,18 @@ private:
         return false;
       }
       if (ch != '\\') {
+        if (ch >= 0x80u) {
+          const std::size_t seqStart = pos_ - 1u;
+          std::size_t seqIdx = seqStart;
+          uint32_t cp = 0;
+          if (!island::utf8::detail::decodeNextUtf8(src_, seqIdx, cp)) {
+            err = "invalid UTF-8 byte sequence in JSON string";
+            return false;
+          }
+          out.append(src_.data() + seqStart, seqIdx - seqStart);
+          pos_ = seqIdx;
+          continue;
+        }
         out.push_back(static_cast<char>(ch));
         continue;
       }
@@ -1721,6 +1733,11 @@ std::string_view stripUtf8Bom(std::string_view input) {
 bool parseJsonStrict(std::string_view input, JsonValue &out,
                      std::string *errorOut) {
   const auto stripped = stripUtf8Bom(input);
+  if (!island::utf8::isValidUtf8(stripped)) {
+    if (errorOut)
+      *errorOut = "invalid UTF-8 byte sequence";
+    return false;
+  }
   JsonParser parser(stripped);
   std::string err;
   if (!parser.parse(out, err)) {

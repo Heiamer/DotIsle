@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const maxSettingsSyncMergeDepth = 16
@@ -95,6 +96,27 @@ func CoreDefaultsMap() map[string]any {
 	return out
 }
 
+var musicCustomLayoutStylePairs = [][2]string{
+	{"TransportTheme", "transportTheme"},
+	{"ProgressBarStyle", "barStyle"},
+	{"ProgressBarThumb", "thumbStyle"},
+	{"ProgressBarThumbEnabled", "thumbEnabled"},
+	{"ProgressBarThumbSpin", "thumbSpin"},
+}
+
+func normalizeTransportTheme(name string) string {
+	switch name {
+	case "Ripple":
+		return "Reef"
+	case "Glaze":
+		return "Mist"
+	case "Reef", "Sand", "Mist", "InkIsle", "Tide", "Whitespace", "Halo", "Layered":
+		return name
+	default:
+		return "Layered"
+	}
+}
+
 func cloneJSONValue(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
@@ -109,6 +131,14 @@ func cloneJSONValue(v any) any {
 			cp[i] = cloneJSONValue(val)
 		}
 		return cp
+	case []string:
+		cp := make([]any, len(x))
+		for i, val := range x {
+			cp[i] = val
+		}
+		return cp
+	case [4]float64:
+		return []any{x[0], x[1], x[2], x[3]}
 	default:
 		return v
 	}
@@ -125,11 +155,33 @@ func mergePartialSettingsDepth(dst, patch map[string]any, depth int) {
 		return
 	}
 	for k, v := range patch {
+		if depth == 0 {
+			if v == nil && strings.HasSuffix(k, "SoundSource") {
+				continue
+			}
+			if k == "CapsuleCornerRadius" && v == nil {
+				continue
+			}
+			if k == "IslandModuleOrder" {
+				if v == nil || jsonValueKind(v) == "array" {
+					dst[k] = cloneJSONValue(v)
+				}
+				continue
+			}
+		}
 		if existing, ok := dst[k]; ok {
 			dstChild, dstIsMap := existing.(map[string]any)
 			srcChild, srcIsMap := v.(map[string]any)
 			if dstIsMap && srcIsMap {
 				mergePartialSettingsDepth(dstChild, srcChild, depth+1)
+				continue
+			}
+			if k == "Curve" && (v == nil || jsonValueKind(v) == "array") && (existing == nil || jsonValueKind(existing) == "array") {
+				dst[k] = cloneJSONValue(v)
+				continue
+			}
+			if jsonValueKind(existing) != jsonValueKind(v) {
+				// Type mismatch against canonical default: keep existing default.
 				continue
 			}
 		}
@@ -217,6 +269,12 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 			motion["Lock"] = b
 		}
 		delete(merged, "MotionLock")
+	}
+	if rawCurve, exists := merged["MotionCurve"]; exists {
+		if rawCurve == nil || jsonValueKind(rawCurve) == "array" {
+			motion["Curve"] = cloneJSONValue(rawCurve)
+		}
+		delete(merged, "MotionCurve")
 	}
 	if _, ok := motion["Lock"].(bool); !ok {
 		motion["Lock"] = false
@@ -473,6 +531,12 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 // ApplyPartialSettingUpdate applies a single settings update (matching C++ Model::configure)
 // with recursive deep-merge for nested objects and bidirectional alias synchronization.
 func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) map[string]any {
+	return ApplyPartialSettingUpdateWithOptions(settings, key, value, false)
+}
+
+// ApplyPartialSettingUpdateWithOptions applies a single settings update with optional
+// syncReducedMotion flag (matching C++ Model::configure for Animation).
+func ApplyPartialSettingUpdateWithOptions(settings map[string]any, key string, value any, syncReducedMotion bool) map[string]any {
 	next := NormalizeSyncedSettingsMap(settings)
 	switch key {
 	case "taskbar", "sideDock", "idleFallback", "Motion", "DesktopWidgetSizes", "DesktopWidgetGlass",
@@ -496,6 +560,48 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 					}
 				}
 			}
+			if key == "MusicCustomLayout" {
+				if enabled, ok := dst["enabled"].(bool); ok && enabled {
+					for _, pair := range musicCustomLayoutStylePairs {
+						settingKey, memberKey := pair[0], pair[1]
+						if memberVal, exists := dst[memberKey]; exists {
+							if settingKey == "TransportTheme" {
+								if s, ok := memberVal.(string); ok {
+									next[settingKey] = normalizeTransportTheme(s)
+								}
+							} else {
+								next[settingKey] = cloneJSONValue(memberVal)
+							}
+						}
+					}
+				}
+			}
+		}
+	case "TransportTheme", "ProgressBarStyle", "ProgressBarThumb", "ProgressBarThumbEnabled", "ProgressBarThumbSpin":
+		next[key] = cloneJSONValue(value)
+		layout := ensureSubMap(next, "MusicCustomLayout")
+		for _, pair := range musicCustomLayoutStylePairs {
+			if pair[0] == key {
+				layout[pair[1]] = cloneJSONValue(value)
+				break
+			}
+		}
+	case "MotionCurve":
+		if value == nil || jsonValueKind(value) == "array" {
+			ensureSubMap(next, "Motion")["Curve"] = cloneJSONValue(value)
+		}
+		delete(next, "MotionCurve")
+	case "Animation":
+		if b, ok := value.(bool); ok {
+			next["Animation"] = b
+			if syncReducedMotion {
+				next["ReduceMotionEnabled"] = !b
+			}
+		}
+	case "LocalFolders":
+		if jsonValueKind(value) == "array" {
+			next["LocalFolders"] = cloneJSONValue(value)
+			next["LocalFoldersConfigured"] = true
 		}
 	case "MotionRadius", "MotionDuration", "MotionCollapseDuration", "MotionGap",
 		"MotionLock", "SpringStiffness", "SpringDamping", "SpringMass":
@@ -574,10 +680,15 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 // (preferences.json) into a normalized settings.json map without losing other keys.
 func SyncPreferencesToSettings(p Preferences, settings map[string]any) map[string]any {
 	next := NormalizeSyncedSettingsMap(settings)
-	if p.Dark {
-		next["SettingsTheme"] = "Dark"
-	} else if cur, _ := next["SettingsTheme"].(string); cur == "Dark" {
-		next["SettingsTheme"] = "Light"
+	switch p.ThemeMode {
+	case "System", "Light", "Dark":
+		next["SettingsTheme"] = p.ThemeMode
+	default:
+		if p.Dark {
+			next["SettingsTheme"] = "Dark"
+		} else if cur, _ := next["SettingsTheme"].(string); cur == "Dark" {
+			next["SettingsTheme"] = "Light"
+		}
 	}
 	next["ControlCenterMonetEnabled"] = p.Monet
 	next["Translation"] = p.Translation
@@ -592,7 +703,20 @@ func SyncPreferencesToSettings(p Preferences, settings map[string]any) map[strin
 	for _, f := range p.LocalFolders {
 		folders = append(folders, f)
 	}
+	prevFolders, _ := next["LocalFolders"].([]any)
+	foldersChanged := len(prevFolders) != len(folders)
+	if !foldersChanged {
+		for i := range folders {
+			if s, ok := prevFolders[i].(string); !ok || s != p.LocalFolders[i] {
+				foldersChanged = true
+				break
+			}
+		}
+	}
 	next["LocalFolders"] = folders
+	if len(folders) > 0 || foldersChanged {
+		next["LocalFoldersConfigured"] = true
+	}
 	return NormalizeSyncedSettingsMap(next)
 }
 
@@ -605,6 +729,20 @@ func SyncSettingsToPreferences(settings map[string]any, base Preferences) Prefer
 // MirrorAcknowledgedSetting projects just one IPC acknowledgement. A full state
 // snapshot may predate other successful replies and must not be reapplied here.
 func MirrorAcknowledgedSetting(key string, value any, base Preferences) (Preferences, bool) {
+	return MirrorAcknowledgedSettingWithOptions(key, value, false, base)
+}
+
+// MirrorAcknowledgedSettingWithOptions projects one IPC acknowledgement, including
+// Animation with syncReducedMotion mirroring to Preferences.ReducedMotion.
+func MirrorAcknowledgedSettingWithOptions(key string, value any, syncReducedMotion bool, base Preferences) (Preferences, bool) {
+	if key == "Animation" && syncReducedMotion {
+		if b, ok := value.(bool); ok {
+			p := base
+			p.ReducedMotion = !b
+			return p, true
+		}
+		return base, false
+	}
 	switch key {
 	case "SettingsTheme", "ControlCenterMonetEnabled", "Translation", "WordHighlight",
 		"OnlineSongInfo", "BrowserMediaEnabled", "OffsetMilliseconds", "ReduceMotionEnabled",
@@ -619,8 +757,13 @@ func projectPreferences(s map[string]any, base Preferences) Preferences {
 	if theme, ok := s["SettingsTheme"].(string); ok {
 		switch theme {
 		case "Dark":
+			p.ThemeMode = "Dark"
 			p.Dark = true
 		case "Light":
+			p.ThemeMode = "Light"
+			p.Dark = false
+		case "System":
+			p.ThemeMode = "System"
 			p.Dark = false
 		}
 	}
