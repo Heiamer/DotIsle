@@ -182,6 +182,7 @@ def check_file_hygiene(repo_root: Path, rel_paths: list[str]) -> CheckItem:
     except ImportError:
         yaml_mod = None
 
+    missing_yaml_files: list[str] = []
     for rel in rel_paths:
         if _is_hygiene_excluded(rel):
             continue
@@ -236,14 +237,19 @@ def check_file_hygiene(repo_root: Path, rel_paths: list[str]) -> CheckItem:
                 errors.append(f"{rel}: TOML 语法错误: {exc}")
         elif suffix in {".yml", ".yaml"}:
             if yaml_mod is None:
-                errors.append(
-                    f"{rel}: 缺少依赖 PyYAML，无法校验 YAML 语法（请执行 pip install pyyaml）"
-                )
+                missing_yaml_files.append(rel)
             else:
                 try:
-                    yaml_mod.safe_load(text)
+                    list(yaml_mod.safe_load_all(text))
                 except Exception as exc:
                     errors.append(f"{rel}: YAML 语法错误: {exc}")
+
+    if missing_yaml_files:
+        sample = ", ".join(missing_yaml_files[:5])
+        suffix_more = f" 等 {len(missing_yaml_files)} 个文件" if len(missing_yaml_files) > 5 else ""
+        errors.append(
+            f"缺少 PyYAML 依赖，无法校验 YAML 文件（{sample}{suffix_more}），请先安装: pip install pyyaml==6.0.2"
+        )
 
     return CheckItem("文件卫生与配置语法（EOF/尾空格/行尾/JSON/TOML/YAML）", not errors, errors)
 
@@ -272,7 +278,7 @@ def check_python_lint(
 
     ruff_bin = shutil.which("ruff")
     if ruff_bin is None:
-        errors.append("缺少依赖 ruff，无法执行 Python 静态检查（请执行 pip install ruff==0.17.6）")
+        errors.append("缺少 ruff 工具，无法执行 Python 静态检查与格式化校验，请先安装: pip install ruff==0.17.6")
     else:
         ruff_targets = py_files if py_files else ["."]
         cmd = [ruff_bin, "check", "--config", "ruff.toml", *ruff_targets]
@@ -293,15 +299,21 @@ def check_python_lint(
 
 def check_go_format(repo_root: Path, rel_paths: list[str], *, scope: str = "changed") -> CheckItem:
     errors: list[str] = []
-    gofmt_bin = shutil.which("gofmt")
-    if gofmt_bin is None:
-        return CheckItem("Go 格式化检查（gofmt）", True, ["跳过：当前环境未安装 gofmt"])
-
     go_files = [rel for rel in rel_paths if rel.startswith("Go/settings-center/") and rel.endswith(".go")]
     if not go_files and scope == "all":
-        go_files = ["Go/settings-center"]
+        go_dir = repo_root / "Go" / "settings-center"
+        if go_dir.is_dir() and any(go_dir.rglob("*.go")):
+            go_files = ["Go/settings-center"]
     if not go_files:
         return CheckItem("Go 格式化检查（gofmt）", True, ["无变更的 Go 源码文件"])
+
+    gofmt_bin = shutil.which("gofmt")
+    if gofmt_bin is None:
+        return CheckItem(
+            "Go 格式化检查（gofmt）",
+            False,
+            [f"缺少 gofmt 工具，无法校验 {len(go_files)} 个 Go 源码目标，请安装 Go 1.27.3 并确保 gofmt 在 PATH 中"],
+        )
 
     proc = subprocess.run([gofmt_bin, "-l", *go_files], cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0:
@@ -315,10 +327,6 @@ def check_go_format(repo_root: Path, rel_paths: list[str], *, scope: str = "chan
 
 def check_cpp_format(repo_root: Path, rel_paths: list[str]) -> CheckItem:
     errors: list[str] = []
-    clang_fmt = shutil.which("clang-format")
-    if clang_fmt is None:
-        return CheckItem("C++ 增量格式化检查（clang-format）", True, ["跳过：当前环境未安装 clang-format"])
-
     cpp_files = [
         rel
         for rel in rel_paths
@@ -327,6 +335,14 @@ def check_cpp_format(repo_root: Path, rel_paths: list[str]) -> CheckItem:
     ]
     if not cpp_files:
         return CheckItem("C++ 增量格式化检查（clang-format）", True, ["无变更的 C++ 源码文件"])
+
+    clang_fmt = shutil.which("clang-format")
+    if clang_fmt is None:
+        return CheckItem(
+            "C++ 增量格式化检查（clang-format）",
+            False,
+            [f"缺少 clang-format 工具，无法校验 {len(cpp_files)} 个 C++ 源码文件，请安装 clang-format 并确保其在 PATH 中"],
+        )
 
     proc = subprocess.run(
         [clang_fmt, "--dry-run", "--Werror", *cpp_files],
@@ -360,12 +376,12 @@ def check_contracts_and_workflows(repo_root: Path, *, check_workflow_versions: b
 
         wf_ok, wf_errors = crw.run_all_checks(repo_root)
         items.append(CheckItem("工作流安全、模板同步与 CTest 覆盖", wf_ok, wf_errors))
-    except ImportError:
+    except ImportError as exc:
         items.append(
             CheckItem(
                 "工作流安全、模板同步与 CTest 覆盖",
                 False,
-                ["缺少依赖 PyYAML，无法执行工作流安全、模板同步与 CTest 覆盖校验（请执行 pip install pyyaml）"],
+                [f"缺少工作流安全校验依赖 PyYAML（{exc}），请先安装: pip install pyyaml==6.0.2"],
             )
         )
 
@@ -378,12 +394,12 @@ def check_contracts_and_workflows(repo_root: Path, *, check_workflow_versions: b
             allow_placeholder=False,
         )
         items.append(CheckItem("包管理器清单校验（WinGet/Scoop）", not pkg_errors, pkg_errors))
-    except ImportError:
+    except ImportError as exc:
         items.append(
             CheckItem(
                 "包管理器清单校验（WinGet/Scoop）",
                 False,
-                ["缺少依赖 PyYAML，无法执行包管理器清单校验（请执行 pip install pyyaml）"],
+                [f"缺少包管理器清单校验依赖 PyYAML（{exc}），请先安装: pip install pyyaml==6.0.2"],
             )
         )
 

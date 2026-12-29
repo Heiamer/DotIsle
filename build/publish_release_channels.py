@@ -1199,7 +1199,7 @@ def update_release_body(source, release, notes_text, token):
         )
 
 
-def list_attachment_names(source, release_id, token):
+def list_attachments(source, release_id, token):
     url = f"{api_base_url(source)}/releases/{release_id}/attach_files"
     status, body = http_request(
         url, headers=api_auth_headers(source, token), secrets=(token,)
@@ -1210,7 +1210,31 @@ def list_attachment_names(source, release_id, token):
     data = json.loads(body)
     if isinstance(data, dict):
         data = data.get("files") or data.get("attach_files") or []
-    return [item.get("name", "") for item in data]
+    return [item for item in data if isinstance(item, dict)]
+
+
+def list_attachment_names(source, release_id, token):
+    return [item.get("name", "") for item in list_attachments(source, release_id, token)]
+
+
+def _extract_asset_download_urls(items, wanted_names):
+    urls = {}
+    wanted = set(wanted_names)
+    for item in items or ():
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name", "")
+        if name not in wanted:
+            continue
+        url = (
+            item.get("browser_download_url")
+            or item.get("download_url")
+            or item.get("url")
+            or ""
+        )
+        if isinstance(url, str) and url.strip():
+            urls[name] = url.strip()
+    return urls
 
 
 def upload_asset(channel, source, release_id, asset, token):
@@ -1369,12 +1393,22 @@ def run_channel(
                     delete_gitcode_attachment(source, tag, old["id"], asset.name, token)
             upload_asset_gitcode(source, tag, asset, token)
         refreshed = find_release(source, version, token) or {}
-        names = gitcode_attachment_names(refreshed)
+        attachments = gitcode_attachments(refreshed)
+        names = [item.get("name", "") for item in attachments]
         missing = [asset.name for asset in assets if asset.name not in names]
         if missing:
             raise ValueError(f"Attachments missing after upload: {', '.join(missing)}")
         print(f"  verified attachments: {', '.join(asset.name for asset in assets)}")
-        return
+        asset_urls = _extract_asset_download_urls(
+            attachments, [asset.name for asset in assets]
+        )
+        return {
+            "channel": channel,
+            "tag": tag,
+            "version": version,
+            "ok": True,
+            "assets": asset_urls,
+        }
     release_id = release.get("id")
     if release_id is None:
         raise ValueError("Release response has no id")
@@ -1384,11 +1418,29 @@ def run_channel(
             print(f"  asset already attached: {asset.name}")
             continue
         upload_asset(channel, source, release_id, asset, token)
-    names = list_attachment_names(source, release_id, token)
+    attachments = list_attachments(source, release_id, token)
+    names = [item.get("name", "") for item in attachments]
     missing = [asset.name for asset in assets if asset.name not in names]
     if missing:
         raise ValueError(f"Attachments missing after upload: {', '.join(missing)}")
+    asset_urls = _extract_asset_download_urls(
+        attachments, [asset.name for asset in assets]
+    )
+    if len(asset_urls) < len(assets):
+        refreshed = find_release(source, version, token) or {}
+        fallback_urls = _extract_asset_download_urls(
+            refreshed.get("assets") or [], [asset.name for asset in assets]
+        )
+        for name, url in fallback_urls.items():
+            asset_urls.setdefault(name, url)
     print(f"  verified attachments: {', '.join(asset.name for asset in assets)}")
+    return {
+        "channel": channel,
+        "tag": tag,
+        "version": version,
+        "ok": True,
+        "assets": asset_urls,
+    }
 
 
 def publish(
@@ -1399,6 +1451,7 @@ def publish(
     repo_root,
     replace=False,
     channels=CHANNELS,
+    output_manifest=None,
 ):
     verify_version(version)
     archive, checksum, digest = verify_checksum(assets_dir, version)
@@ -1424,9 +1477,10 @@ def publish(
             f"Missing tokens: {', '.join(missing)} (set them in the repository secrets)"
         )
     failed = []
+    manifest_channels = {}
     for channel in selected:
         try:
-            run_channel(
+            channel_result = run_channel(
                 channel,
                 sources[channel],
                 tokens[channel],
@@ -1436,9 +1490,35 @@ def publish(
                 repo_root,
                 replace=replace,
             )
+            if isinstance(channel_result, dict):
+                manifest_channels[channel] = {
+                    "ok": True,
+                    "assets": dict(channel_result.get("assets") or {}),
+                }
+            else:
+                manifest_channels[channel] = {"ok": True, "assets": {}}
         except Exception as error:  # noqa: BLE001
-            print(f"[{channel}] FAILED: {sanitize_text(error, tokens.values())}")
+            safe_err = sanitize_text(error, tokens.values())
+            print(f"[{channel}] FAILED: {safe_err}")
             failed.append(channel)
+            manifest_channels[channel] = {
+                "ok": False,
+                "error": safe_err,
+                "assets": {},
+            }
+    if output_manifest is not None:
+        manifest_path = Path(output_manifest)
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "dotisle-mirror-publish-manifest-v1",
+            "version": version,
+            "tag": f"v{version}",
+            "channels": manifest_channels,
+        }
+        manifest_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
     if failed:
         raise ValueError(f"Channel publish failed: {', '.join(failed)}")
     print(f"All channels verified for {version}")
@@ -1485,6 +1565,7 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--channels", default="gitee,gitcode")
+    parser.add_argument("--output-manifest", type=Path, default=None)
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     sources_path = args.sources or root / "Assets/UpdateSources.json"
@@ -1500,6 +1581,7 @@ def main(argv=None):
             root,
             replace=args.replace,
             channels=ch,
+            output_manifest=args.output_manifest,
         )
     except Exception as error:  # noqa: BLE001
         print(f"Error: {sanitize_text(error, active_secrets())}")

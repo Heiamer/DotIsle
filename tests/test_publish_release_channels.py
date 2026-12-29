@@ -1288,6 +1288,82 @@ class TagSyncTimeoutTests(unittest.TestCase):
             self.assertNotIn(SPECIAL_TOKEN, sync_logged)
             self.assertNotIn(expected_b64, sync_logged)
 
+    def test_output_manifest_exports_structured_public_download_urls_for_gitee_and_gitcode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = "6.0.0"
+            assets = root / "mirror-ota"
+            assets.mkdir()
+            archive = assets / f"LyricIsland-{version}-Portable.zip"
+            archive.write_bytes(b"portable-zip-bytes")
+            checksum = assets / f"LyricIsland-{version}-SHA256.txt"
+            checksum.write_text(
+                f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n",
+                encoding="utf-8",
+            )
+            notes = root / f"DotIsle-{version}-Notes.md"
+            notes.write_text("# Notes\n", encoding="utf-8")
+            sources = root / "UpdateSources.json"
+            sources.write_text(
+                json.dumps(
+                    {
+                        "giteeRepository": "https://gitee.com/heiamer/DotIsle",
+                        "gitcodeRepository": "https://gitcode.com/Heiamer/DotIsle",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manifest_path = root / "out" / "mirror-manifest.json"
+
+            def fake_run_channel(name, source, token, ver, note_text, files, repo_root, replace=False):
+                arch, chk = files
+                return {
+                    "channel": name,
+                    "tag": f"v{ver}",
+                    "release_id": "42",
+                    "assets": {
+                        arch.name: f"https://{source['host']}/{source['owner']}/{source['repo']}/releases/download/v{ver}/{arch.name}",
+                        chk.name: f"https://{source['host']}/{source['owner']}/{source['repo']}/releases/download/v{ver}/{chk.name}",
+                    },
+                }
+
+            with (
+                mock.patch.dict(
+                    channels.os.environ,
+                    {"GITEE_TOKEN": "tok-gitee", "GITCODE_TOKEN": "tok-gitcode"},
+                    clear=False,
+                ),
+                mock.patch.object(channels, "run_channel", side_effect=fake_run_channel),
+            ):
+                rc = channels.main(
+                    [
+                        "--version",
+                        version,
+                        "--assets-dir",
+                        str(assets),
+                        "--notes-file",
+                        str(notes),
+                        "--sources",
+                        str(sources),
+                        "--channels",
+                        "gitee,gitcode",
+                        "--output-manifest",
+                        str(manifest_path),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue(manifest_path.is_file())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema"], "dotisle-mirror-publish-manifest-v1")
+            self.assertEqual(manifest["version"], version)
+            self.assertEqual(manifest["tag"], f"v{version}")
+            for ch in ("gitee", "gitcode"):
+                self.assertIn(ch, manifest["channels"])
+                ch_assets = manifest["channels"][ch]["assets"]
+                self.assertIn(archive.name, ch_assets)
+                self.assertIn(checksum.name, ch_assets)
+                self.assertTrue(ch_assets[archive.name].startswith("https://"))
+
 
 if __name__ == "__main__":
     unittest.main()

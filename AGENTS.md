@@ -83,9 +83,9 @@ pre-commit run --all-files
 
 ### 4.2 着色器锁定、Lint、YAML、Python & Node.js 测试（对齐 `lint-and-python-tests`）
 ```powershell
-# 1) 校验 crystal.hlsl 锁定哈希与全仓版本号单一真相源一致性
+# 1) 校验 crystal.hlsl 锁定哈希与全仓版本号单一真相源一致性（含工作流默认版本）
 python tools/verification_contract.py verify-shader --repo .
-python tools/verification_contract.py verify-versions --repo .
+python tools/verification_contract.py verify-versions --repo . --check-workflows
 
 # 2) 校验 GitHub Actions 工作流安全性、动作 SHA 锁定、模板同步与 CTest 覆盖
 python tools/check_release_workflows.py --repo-root .
@@ -98,8 +98,9 @@ $pyFiles = @(git ls-files '*.py')
 python -m py_compile @pyFiles
 ruff check --config ruff.toml .
 
-# 4) 校验 CI / 模板 / pre-commit YAML
-python -c "import pathlib, yaml; files = list(pathlib.Path('.github/workflows').glob('*.yml')) + list(pathlib.Path('tools/ci-templates').glob('*.yml')) + [pathlib.Path('.pre-commit-config.yaml')]; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in files]; print(f'YAML OK ({len(files)} files)')"
+# 4) 校验全仓受追踪 YAML（工作流、模板、pre-commit 与 WinGet 清单）
+$yamlFiles = @(git ls-files '*.yml' '*.yaml')
+python -c "import pathlib, sys, yaml; files = [pathlib.Path(p) for p in sys.argv[1:]]; assert files, 'empty yaml list'; [list(yaml.safe_load_all(p.read_text(encoding='utf-8'))) for p in files]; print(f'YAML OK ({len(files)} files)')" @yamlFiles
 
 # 5) Python SDK 单元测试
 $env:PYTHONPATH = 'sdk/python'
@@ -115,22 +116,50 @@ $unitFiles = @(Get-ChildItem tests -Filter 'test_*.py' | Where-Object { $nativeE
 python -m unittest @unitFiles -v
 ```
 
-### 4.3 Go 1.27.3 控制中心格式化、单测与硬件构建（对齐 `go-test-and-build`）
+### 4.3 Go 1.27.3 控制中心格式化、竞态/模糊单测与硬件构建（对齐 `go-test-and-build`）
+> **前置条件**：Windows 上执行 `go test -race` 需确保 MinGW `gcc.exe` 位于 `PATH`（如 `C:\msys64\mingw64\bin`），并开启 `CGO_ENABLED=1`。
+
 ```powershell
-# 一键完整门禁（gofmt + mygo-patch + go vet + 全量 go test + MyGo 硬件回归 + 构建 LyricIsland.Center.exe）
+# 1) 一键构建入口（gofmt + mygo-patch + go vet + 普通 go test + MyGo 硬件回归 + 构建 LyricIsland.Center.exe）
 Push-Location Go/settings-center
 cmd /c build.cmd
+
+# 2) 与 CI 1:1 对齐的竞态检测、硬件回归与 7 项 3 秒 Fuzz 冒烟测试
+$modFile = Join-Path $env:TEMP 'dotisle-center/center.mod'
+go run ./cmd/mygo-patch -go go -out $modFile
+$buildFlags = @("-modfile=$modFile", '-tags=dotisle_mygo_fontfile')
+$env:CGO_ENABLED = '1'
+go test @buildFlags -race -count=1 -timeout=180s ./...
+go test "-modfile=$modFile" -count=1 -timeout=60s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
+$fuzzTargets = @(
+  @('./lyrics', '^FuzzTbLyricsfile$'),
+  @('./lyrics', '^FuzzParseJSON$'),
+  @('./lyrics', '^FuzzTbScoreAndVariants$'),
+  @('./mailbox', '^FuzzPreviewAndPlainHTML$'),
+  @('./mailbox', '^FuzzValidateAccount$'),
+  @('./localapi', '^FuzzLocalAPICommandPayload$'),
+  @('./prefs', '^FuzzParseJSONStrictAndBackupValidation$')
+)
+foreach ($ft in $fuzzTargets) {
+  go test @buildFlags -run='^$' "-fuzz=$($ft[1])" -fuzztime=3s $ft[0]
+}
 Pop-Location
 ```
 跨平台（Linux/macOS）单测与短时 Fuzz 可通过 `python3 tests/qa_unified_gate.py --stages unit` 执行。
 
 ### 4.4 C++23 Release 构建与 CTest（对齐 `cpp-release-build-and-test`）
-> **Skia 依赖说明**：CMake 默认探测 `C:/dotisle_deps/skia-m151-x64`（官方 `aseprite/skia` `m151` Release x64 `/MT` 预编译包），可用 `-DDOTISLE_SKIA_DIR=<路径>` 指定；若本机无 Skia 则自动降级编译原生 D2D1 路径。`ci.yml` 的 Release 任务与 `windows-cpp-release.yml` 会下载该包并校验 SHA-256，且以 `-DDOTISLE_REQUIRE_SKIA=ON` 禁止静默降级；升级 Skia 时须同步更新两处的地址、哈希与缓存键。ASan 任务固定走 D2D1 路径，因为预编译包未启用 ASan 容器标注，混合链接会报 `LNK2038`。建议构建目录使用短路径（如 `C:\dotisle_build`）以规避 MSVC `MSB3491` 260 字符限制。
+> **Skia 与构建缓存说明**：CMake 默认探测 `C:/dotisle_deps/skia-m151-x64`（官方 `aseprite/skia` `m151` Release x64 `/MT` 预编译包），可用 `-DDOTISLE_SKIA_DIR=<路径>` 指定；若本机无 Skia 则自动降级编译原生 D2D1 路径。`ci.yml` 的 Release 任务与 `windows-cpp-release.yml` 会下载该包并校验 SHA-256，且以 `-DDOTISLE_REQUIRE_SKIA=ON` 禁止静默降级；升级 Skia 时须同步更新两处的地址、哈希与缓存键。ASan 任务固定走 D2D1 路径，因为预编译包未启用 ASan 容器标注，混合链接会报 `LNK2038`。CI 中三个 C++ 作业均使用 `sccache`（`SCCACHE_GHA_ENABLED=true`）进行基于内容哈希的编译缓存，本地若已安装 `sccache` 可追加 `-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache` 加速二次编译。建议构建目录使用短路径（如 `C:\dotisle_build`）以规避 MSVC `MSB3491` 260 字符限制。
 
+在 Visual Studio x64 Developer Shell（含 `cl` 与 `ninja.exe` 位于 `PATH`）中执行：
 ```powershell
 $bld = 'C:\dotisle_build\release'
-cmake -S Cpp/island-core -B $bld -A x64 -DDOTISLE_SKIA_DIR=C:/dotisle_deps/skia-m151-x64 -DDOTISLE_REQUIRE_SKIA=ON
-cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test
+cmake -S Cpp/island-core -B $bld -G "Ninja Multi-Config" `
+  -DCMAKE_C_COMPILER=cl `
+  -DCMAKE_CXX_COMPILER=cl `
+  -DDOTISLE_SKIA_DIR=C:/dotisle_deps/skia-m151-x64 `
+  -DDOTISLE_REQUIRE_SKIA=ON
+# 可选：若本机已安装 sccache，可在上方 cmake 命令中追加 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+cmake --build $bld --config Release --parallel
 ctest --test-dir $bld -C Release --output-on-failure --timeout 90
 
 # WIN32 GUI 程序须通过 Start-Process -Wait -PassThru 获取退出码
@@ -139,7 +168,7 @@ if ($p.ExitCode -ne 0) { throw "module-check failed: $($p.ExitCode)" }
 ```
 
 ### 4.5 C++23 MSVC ASan 构建与 CTest（对齐 `cpp-asan-build-and-test`）
-在 Visual Studio x64 Developer Shell（含 `cl`、`ninja` 与 `clang_rt.asan_dynamic-x86_64.dll` 位于 `PATH`）中执行：
+在 Visual Studio x64 Developer Shell（含 `cl`、`ninja` 与 `clang_rt.asan_dynamic-x86_64.dll` 位于 `PATH`；`DOTISLE_ENABLE_ASAN=ON` 使用 `/Z7` 兼容 `sccache` 且保留 `/DEBUG /INCREMENTAL:NO`）中执行：
 ```powershell
 $asanBld = 'C:\dotisle_build\asan'
 cmake -S Cpp/island-core -B $asanBld -G "Ninja Multi-Config" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DDOTISLE_ENABLE_ASAN=ON -DDOTISLE_SKIA_DIR=
@@ -147,7 +176,23 @@ cmake --build $asanBld --config Release --parallel --target LyricIsland DotIsle.
 ctest --test-dir $asanBld -C Release --output-on-failure --verbose --timeout 90
 ```
 
-### 4.6 视觉实拍审图（修改 UI / 着色器 / 排版必跑）
+### 4.6 C++23 Linux ASan & UBSan 核心测试（对齐 `cpp-linux-ubsan`）
+在 Linux（需安装 `ninja-build`、GCC/Clang 及 CMake 3.25+）中执行全量 35 项纯 C++23 测试：
+```bash
+export ASAN_OPTIONS=detect_leaks=1
+export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+bld="/tmp/dotisle-cpp-linux-ubsan"
+cmake -S Cpp/island-core -B "$bld" -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DDOTISLE_ENABLE_ASAN=ON \
+  -DDOTISLE_ENABLE_UBSAN=ON \
+  -DDOTISLE_WARNINGS_AS_ERRORS=ON
+# 可选：若本机已安装 sccache，可追加 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+cmake --build "$bld" --parallel
+ctest --test-dir "$bld" --output-on-failure --timeout 90
+```
+
+### 4.7 视觉实拍审图（修改 UI / 着色器 / 排版必跑）
 ```powershell
 $env:DOTISLE_ISLAND_CAPTURE_PATH = "$PWD\validation\island_music_dual.png"
 $env:DOTISLE_ISLAND_CAPTURE_DIR  = "$PWD\validation\island_cards"
@@ -155,7 +200,7 @@ New-Item -ItemType Directory -Force -Path $env:DOTISLE_ISLAND_CAPTURE_DIR | Out-
 & "C:\dotisle_build\release\Release\warp_render_regression_test.exe"
 ```
 
-### 4.7 跨语言原生 E2E、便携包组装与进程级门禁（对齐 `windows-full-e2e-gate`）
+### 4.8 跨语言原生 E2E、便携包组装与进程级门禁（对齐 `windows-full-e2e-gate`）
 ```powershell
 # 1) 跨语言备份互通与原生特性 E2E（零跳过）
 $env:DOTISLE_CPP_TEST_BIN_DIR = 'C:\dotisle_build\release\Release'
@@ -179,7 +224,7 @@ python tests/verify_update_matrix.py --runtime $stage --package-zip $zip --versi
 ```
 更多统一门禁脚本（`tests/qa_unified_gate.py`）与不可信输入 Fuzz 说明见 [docs/VERIFICATION-GATE.md](docs/VERIFICATION-GATE.md)。
 
-### 4.8 PR 描述与红线门禁本地复现（对齐 `pr-gate.yml`）
+### 4.9 PR 描述与红线门禁本地复现（对齐 `pr-gate.yml`）
 PR 必须使用中文标题，完整填写 `.github/PULL_REQUEST_TEMPLATE.md` 的结构化章节（变更文件与模块精确列表、真实测试报告与日志），且严禁提交未声明的根目录文件或越界修改。提交 PR 前可在本地直接跑同款校验器：
 ```powershell
 # 本地复现时必须传入 PR 标题与正文文件（或 --event-path <event.json>），否则中文标题与测试报告校验将失败
