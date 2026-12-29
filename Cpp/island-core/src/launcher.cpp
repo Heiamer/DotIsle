@@ -1,9 +1,12 @@
 #include "atomic_file_replace.h"
 #include "crash_dump_and_log_core.h"
+#include "modern_ui_core.h"
 #include "utf8_util.h"
 #include "pending_apply_security.h"
 #include <windows.h>
+#include <commctrl.h>
 #include <dbghelp.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <atomic>
 #include <bit>
@@ -377,6 +380,71 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesyste
     return 0;
 }
 
+bool isLauncherDarkTheme() noexcept {
+    DWORD val = 1;
+    DWORD sz = sizeof(val);
+    RegGetValueW(HKEY_CURRENT_USER,
+                 L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"AppsUseLightTheme",
+                 RRF_RT_REG_DWORD,
+                 nullptr,
+                 &val,
+                 &sz);
+    return val == 0;
+}
+
+std::wstring detectLauncherLocale() noexcept {
+    const LANGID langId = GetUserDefaultUILanguage();
+    return ((langId & 0x3ffu) == 0x09u) ? L"en-US" : L"zh-CN";
+}
+
+HRESULT CALLBACK launcherTaskDialogCallback(HWND hwnd, UINT msg, WPARAM, LPARAM, LONG_PTR refData) {
+    if (msg == TDN_CREATED && hwnd && refData != 0) {
+        const BOOL dark = TRUE;
+        constexpr DWORD kDarkAttr = 20;      // DWMWA_USE_IMMERSIVE_DARK_MODE
+        constexpr DWORD kDarkAttrLegacy = 19;
+        if (FAILED(DwmSetWindowAttribute(hwnd, kDarkAttr, &dark, sizeof(dark)))) {
+            DwmSetWindowAttribute(hwnd, kDarkAttrLegacy, &dark, sizeof(dark));
+        }
+    }
+    return S_OK;
+}
+
+// 现代系统 comctl32 v6 TaskDialogIndirect 启动报错弹窗（零图形管线依赖、严禁静默回退至老式提示框）。
+bool showLauncherTaskDialog(island::modern_ui::LauncherErrorKind kind, std::wstring_view detail = {}) {
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&icc);
+
+    const auto spec = island::modern_ui::buildLauncherErrorSpec(kind, detail, detectLauncherLocale());
+    const bool dark = isLauncherDarkTheme();
+
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = nullptr;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+    cfg.dwCommonButtons = TDCBF_OK_BUTTON;
+    cfg.pszWindowTitle = spec.windowTitle.c_str();
+    cfg.pszMainIcon = spec.errorIcon ? TD_ERROR_ICON : TD_INFORMATION_ICON;
+    cfg.pszMainInstruction = spec.mainInstruction.c_str();
+    cfg.pszContent = spec.content.c_str();
+    cfg.pfCallback = &launcherTaskDialogCallback;
+    cfg.lpCallbackData = dark ? 1 : 0;
+
+    const HRESULT hr = TaskDialogIndirect(&cfg, nullptr, nullptr, nullptr);
+    if (FAILED(hr)) {
+        char buf[160]{};
+        std::snprintf(buf, sizeof(buf),
+                      "TaskDialogIndirect failed (hr=0x%08lX); verify comctl32 v6 manifest is embedded",
+                      static_cast<unsigned long>(hr));
+        crashContext().logger.append("ERROR", "launcher", buf);
+        OutputDebugStringA("[DotIsle][Launcher] ");
+        OutputDebugStringA(buf);
+        OutputDebugStringA("\n");
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
@@ -404,8 +472,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
             }
         }
     }
-    auto fail = [check](const wchar_t* message) {
-        if (!check) MessageBoxW(nullptr,message,L"点屿 · Native",MB_OK|MB_ICONERROR);
+    auto fail = [check](island::modern_ui::LauncherErrorKind kind, std::wstring_view detail = {}) {
+        if (!check) {
+            showLauncherTaskDialog(kind, detail);
+        }
         return 1;
     };
     if (applyUpdate) {
@@ -419,7 +489,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     }
     wchar_t path[32768]{};
     auto length = GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
-    if (!length || length>=ARRAYSIZE(path)) return fail(L"无法定位程序目录");
+    if (!length || length>=ARRAYSIZE(path)) return fail(island::modern_ui::LauncherErrorKind::LocateDirectoryFailed);
     const auto exeDir = std::filesystem::path(path).parent_path();
     if (!check) {
         auto& ctx = crashContext();
@@ -439,7 +509,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
             crashContext().logger.append("ERROR", "launcher", "failed to load dotisle_core.dll");
             shutdownCrashHelper(crashContext());
         }
-        return fail(L"无法加载同目录的 dotisle_core.dll");
+        return fail(island::modern_ui::LauncherErrorKind::LoadCoreDllFailed);
     }
     using Version = uint32_t(__cdecl*)();
     using Run = int32_t(__cdecl*)();
@@ -451,14 +521,14 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
             crashContext().logger.append("ERROR", "launcher", "dotisle_core.dll ABI mismatch");
             shutdownCrashHelper(crashContext());
         }
-        return fail(L"灵动岛核心不兼容，请使用同一版本的完整目录。");
+        return fail(island::modern_ui::LauncherErrorKind::CoreAbiMismatch);
     }
     if (check) return 0;
     const int32_t rc = run();
     if (rc != 0) {
         crashContext().logger.append("ERROR", "launcher", "dotisle_module_run returned non-zero exit code");
         shutdownCrashHelper(crashContext());
-        return fail(L"灵动岛未能正常运行，请检查是否已有点屿在运行或缺少资源文件。");
+        return fail(island::modern_ui::LauncherErrorKind::CoreRunFailed);
     }
     crashContext().logger.append("INFO", "launcher", "LyricIsland launcher exited cleanly");
     shutdownCrashHelper(crashContext());

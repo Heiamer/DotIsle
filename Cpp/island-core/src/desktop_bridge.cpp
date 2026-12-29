@@ -14,6 +14,7 @@
 #include "launch_target_security.h"
 #include "quota_logos.h"
 #include "session_lifecycle.h"
+#include "modern_input_popup.h"
 #include "store.h"
 #include "handles.h"
 #include "utf8_util.h"
@@ -5121,10 +5122,18 @@ WidgetField primaryField(const WidgetWindow& widget) {
 }
 
 struct QuickEditor {
-    HWND window = nullptr;
+    std::unique_ptr<island::modern_ui::ModernInputPopup> popup;
     WidgetWindow* widget = nullptr;
     WidgetField field;
     POINT origin{};
+
+    void close() {
+        widget = nullptr;
+        if (popup) {
+            auto local = std::move(popup);
+            local->close();
+        }
+    }
 };
 thread_local QuickEditor editor;
 
@@ -5174,71 +5183,65 @@ Text saveQuickValue(Text text) {
     return {};
 }
 
-INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
-    try {
-        if (message==WM_INITDIALOG) {
-            if (!editor.widget) {
-                DestroyWindow(dialog);
-                return FALSE;
-            }
-            const auto& widget=*editor.widget;
-            const auto& field=editor.field;
-            auto text=safeField(widget.config,field.key.c_str());
-            if (field.maximum) text=std::to_wstring(static_cast<int>(reading(widget.config,field.key,field.initial)));
-            SetDlgItemTextW(dialog,502,field.label.c_str());
-            SendDlgItemMessageW(dialog,503,EM_SETLIMITTEXT,field.maximum ? 5 : 2048,0);
-            SetDlgItemTextW(dialog,503,text.c_str());
-            if (field.maximum) SetDlgItemTextW(dialog,504,std::format(L"范围  {} – {}",field.minimum,field.maximum).c_str());
-            if (field.key==L"city" && widget.kind!=L"worldClock") SetDlgItemTextW(dialog,504,L"留空时使用全局天气城市");
-            MONITORINFO info{sizeof(info)};
-            GetMonitorInfoW(MonitorFromPoint(editor.origin,MONITOR_DEFAULTTONEAREST),&info);
-            RECT bounds{};
-            GetWindowRect(dialog,&bounds);
-            auto area=info.rcWork;
-            auto x=std::clamp(editor.origin.x,area.left,std::max(area.left,area.right-bounds.right+bounds.left));
-            auto y=std::clamp(editor.origin.y,area.top,std::max(area.top,area.bottom-bounds.bottom+bounds.top));
-            SetWindowPos(dialog,HWND_TOPMOST,x,y,0,0,SWP_NOSIZE);
-            return TRUE;
-        }
-        if (message==WM_COMMAND && LOWORD(wp)==IDOK) {
-            if (!editor.widget) {
-                DestroyWindow(dialog);
-                return TRUE;
-            }
-            wchar_t input[2049]{};
-            GetDlgItemTextW(dialog,503,input,ARRAYSIZE(input));
-            auto error=saveQuickValue(input);
-            if (!error.empty()) SetDlgItemTextW(dialog,504,error.c_str());
-            else DestroyWindow(dialog);
-            return TRUE;
-        }
-        if (message==WM_CLOSE || (message==WM_COMMAND && LOWORD(wp)==IDCANCEL)) {
-            DestroyWindow(dialog);
-            return TRUE;
-        }
-        if (message==WM_NCDESTROY) {
-            if (editor.window == dialog || editor.window == nullptr) editor = {};
-        }
-    } catch (...) { SetDlgItemTextW(dialog,504,L"保存失败，请重试"); }
-    return FALSE;
-}
-
 void editBesideWidget(WidgetWindow& widget,WidgetField field,POINT cursor) {
-    if (editor.window) DestroyWindow(editor.window);
+    editor.close();
     editor.widget=&widget;
     editor.field=std::move(field);
     editor.origin=cursor;
-    HMODULE module=nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&quickEditorProc),&module);
-    editor.window=CreateDialogParamW(module,MAKEINTRESOURCEW(501),nullptr,quickEditorProc,0);
-    if (editor.window) {
-        // The background host inherits SW_HIDE for its first ShowWindow call.
-        SetWindowPos(editor.window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
-        SetForegroundWindow(editor.window);
-        SetFocus(GetDlgItem(editor.window,503));
-        SendDlgItemMessageW(editor.window,503,EM_SETSEL,0,-1);
-    } else editor={};
+
+    const auto& f = editor.field;
+    auto text = safeField(widget.config, f.key.c_str());
+    if (f.maximum) text = std::to_wstring(static_cast<int>(reading(widget.config, f.key, f.initial)));
+
+    std::wstring hint;
+    if (f.maximum) hint = std::format(L"范围  {} – {}", f.minimum, f.maximum);
+    else if (f.key == L"city" && widget.kind != L"worldClock") hint = L"留空时使用全局天气城市";
+
+    auto popup = std::make_unique<island::modern_ui::ModernInputPopup>();
+    island::modern_ui::InputPopupConfig cfg;
+    cfg.windowTitle = L"编辑小组件";
+    cfg.promptText = f.label;
+    cfg.initialText = std::move(text);
+    cfg.statusText = std::move(hint);
+    cfg.cancelLabel = L"取消";
+    cfg.primaryLabel = L"保存";
+    cfg.editControlId = 503;
+    cfg.statusControlId = 504;
+    cfg.maxLength = f.maximum ? 5 : 2048;
+    cfg.widthDip = 368.f;
+    cfg.heightDip = 192.f;
+    cfg.useCursorAnchor = true;
+    cfg.anchorPoint = cursor;
+    cfg.topmost = true;
+    cfg.selectAllOnShow = true;
+    auto* popupRaw = popup.get();
+    cfg.onSubmit = [popupRaw] {
+        try {
+            if (!editor.widget) {
+                editor.close();
+                return;
+            }
+            const auto error = saveQuickValue(popupRaw->text());
+            if (!error.empty()) {
+                popupRaw->setStatusText(error);
+            } else {
+                editor.close();
+            }
+        } catch (...) {
+            popupRaw->setStatusText(L"保存失败，请重试");
+        }
+    };
+    cfg.onDestroyed = [popupRaw] {
+        if (editor.popup.get() == popupRaw) {
+            editor.widget = nullptr;
+            editor.popup.reset();
+        }
+    };
+
+    editor.popup = std::move(popup);
+    if (!editor.popup->create(std::move(cfg), true)) {
+        editor.close();
+    }
 }
 
 
@@ -5354,20 +5357,19 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
             g_widgetMenuLifecycle.endMenu();
         }
     } menuScope;
-    HMENU menu = CreatePopupMenu();
-    if (!menu) return;
-    struct Guard { HMENU handle; ~Guard(){DestroyMenu(handle);} } guard{menu};
-    auto add = [&](UINT id,const Text& label,bool checked=false) {
-        AppendMenuW(menu,MF_STRING|(checked ? MF_CHECKED : 0),id,label.c_str());
+    std::vector<island::modern_ui::MenuItemSpec> menuItems;
+    menuItems.reserve(32);
+    auto add = [&](UINT id,const Text& label,bool checked=false,bool destructive=false) {
+        menuItems.push_back(island::modern_ui::MenuItemSpec::item(id,label,checked,true,destructive));
     };
-    auto separator = [&]{AppendMenuW(menu,MF_SEPARATOR,0,nullptr);};
+    auto separator = [&]{menuItems.push_back(island::modern_ui::MenuItemSpec::divider());};
     auto& kind = widget.kind;
     bool weather = kind==L"weather" || kind==L"weatherForecast" || kind==L"daylight";
     auto primary=primaryField(widget);
     if (!primary.key.empty()) add(40,primary.label+L"…");
     add(41,L"设置缩放比例…");
     add(42,L"设置不透明度…");
-    add(1,L"更多设置(&E)…");
+    add(1,L"更多设置…");
     if (weather) add(2,L"刷新天气");
     if (kind==L"hydration" || kind==L"waterGoal") add(3,L"记录一杯水");
     if (kind==L"habitTracker") {
@@ -5458,9 +5460,9 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     add(43,L"整理此屏幕的小组件");
     separator();
     add(37,L"管理小组件");
-    add(38,L"删除小组件");
+    add(38,L"删除小组件",false,true);
     if (g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
-    UINT choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,cursor.x,cursor.y,widget.hwnd,nullptr);
+    UINT choice=island::modern_ui::showPopupMenu(widget.hwnd,cursor,std::move(menuItems));
     if (!choice || g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     if (choice==43) return arrangeWidgets(widget);
     if (choice==40) return editBesideWidget(widget,primary,cursor);
@@ -5897,14 +5899,11 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 self->dragging = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
             }
-            if (editor.window) {
-                DestroyWindow(editor.window);
-                editor.window = nullptr;
-            }
+            editor.close();
             std::fflush(stdout);
             g_stop.store(true, std::memory_order_release);
             g_widgetMenuLifecycle.requestShutdown([hwnd] {
-                EndMenu();
+                island::modern_ui::cancelActivePopupMenu();
                 SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
             });
             {
@@ -6547,6 +6546,7 @@ __declspec(dllexport) int32_t dotisle_desktop_push(const uint8_t* data, size_t l
 __declspec(dllexport) void dotisle_desktop_stop() {
     g_stop.store(true, std::memory_order_release);
     g_widgetMenuLifecycle.requestShutdown([] {
+        island::modern_ui::cancelActivePopupMenu();
         if (HWND menuHwnd = g_activeMenuHwnd.load(std::memory_order_acquire)) {
             PostMessageW(menuHwnd, WM_CANCELMODE, 0, 0);
         }
@@ -7025,8 +7025,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 if (!alive.contains(it->first)) {
                     persistQueue.remove(wideToUtf8(it->first));
                     if (editor.widget==it->second.get()) {
-                        editor.widget = nullptr;
-                        if (editor.window) DestroyWindow(editor.window);
+                        editor.close();
                     }
                     if (noiseOwner==it->first) toggleNoise(noiseOwner);
                     it = windows.erase(it);
@@ -7223,14 +7222,14 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     g_stop.store(true, std::memory_order_release);
                     break;
                 }
-                if (editor.window && IsDialogMessageW(editor.window,&msg)) continue;
+                if (editor.popup && editor.popup->translateMessage(msg)) continue;
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
 
         flushPositionEntries(persistQueue.flushAll(), GetTickCount64());
-        if (editor.window) DestroyWindow(editor.window);
+        editor.close();
         if (!noiseOwner.empty()) toggleNoise(noiseOwner);
         history={};
         windows.clear();

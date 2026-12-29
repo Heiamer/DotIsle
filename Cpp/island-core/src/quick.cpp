@@ -66,71 +66,73 @@ bool QuickBinding::pressed() {
 }
 
 HWND QuickDialog::open(bool show) {
-    if (!dialog) {
-        HMODULE module{};
-        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(&procedure),&module)) return nullptr;
-        dialog = CreateDialogParamW(module,MAKEINTRESOURCEW(110),nullptr,procedure,reinterpret_cast<LPARAM>(this));
+    if (!popup.hwnd()) {
+        modern_ui::InputPopupConfig cfg;
+        cfg.windowTitle = L"点屿 · 一句话提醒";
+        cfg.promptText = L"例如：20分钟后喝水，或明天9:00交稿";
+        cfg.cancelLabel = L"取消";
+        cfg.primaryLabel = state.primaryButtonLabel();
+        cfg.editControlId = 111;
+        cfg.statusControlId = 112;
+        cfg.maxLength = 512;
+        cfg.widthDip = 440.f;
+        cfg.heightDip = 204.f;
+        cfg.useCursorAnchor = false;
+        cfg.topmost = true;
+        cfg.onSubmit = [this] {
+            try {
+                submit();
+            } catch (...) {
+                state.onSendFailed(L"提醒提交失败");
+                popup.setBusy(false);
+                popup.setStatusText(state.statusMessage);
+            }
+        };
+        cfg.onTextChanged = [this] {
+            state.onTextChanged();
+            popup.setStatusText(L"");
+            popup.setPrimaryLabel(state.primaryButtonLabel());
+        };
+        cfg.onDestroyed = [this] {
+            state.reset();
+        };
+        popup.create(std::move(cfg), show);
+    } else if (show) {
+        popup.show();
     }
-    if (dialog && show) {
-        ShowWindow(dialog,SW_SHOWNORMAL);
-        SetForegroundWindow(dialog);
-        SetFocus(GetDlgItem(dialog,111));
-    }
-    return dialog;
+    return popup.hwnd();
 }
 
 void QuickDialog::close() {
-    if (dialog) DestroyWindow(dialog);
+    popup.close();
 }
 
 void QuickDialog::submit() {
-    if (!IsWindowEnabled(GetDlgItem(dialog,IDOK))) return;
-    wchar_t input[513]{};
-    GetDlgItemTextW(dialog,111,input,ARRAYSIZE(input));
-    if (!settings.send(token.empty() ? L"quickParse" : L"quickSave",token.empty() ? input : token,++request)) {
-        SetDlgItemTextW(dialog,112,L"当前忙，请稍后重试");
+    if (!popup.hwnd() || !state.canSubmit()) return;
+    const std::wstring input = popup.text();
+    const std::wstring cmd = state.commandName();
+    const std::wstring payload = state.token.empty() ? input : state.token;
+    const unsigned reqId = state.beginSubmit();
+    if (!settings.send(cmd, payload, reqId)) {
+        state.onSendFailed(L"当前忙，请稍后重试");
+        popup.setBusy(false);
+        popup.setStatusText(state.statusMessage);
         return;
     }
-    EnableWindow(GetDlgItem(dialog,IDOK),FALSE);
-    EnableWindow(GetDlgItem(dialog,111),FALSE);
+    popup.setBusy(true);
 }
 
 void QuickDialog::receive() {
     auto reply = settings.quickReply.exchange(nullptr);
-    if (!reply || !dialog || reply->request!=request) return;
-    if (reply->saved) { close(); return; }
-    token = reply->token;
-    SetDlgItemTextW(dialog,112,reply->message.c_str());
-    SetDlgItemTextW(dialog,IDOK,token.empty() ? L"解析时间" : L"确认创建");
-    EnableWindow(GetDlgItem(dialog,111),TRUE);
-    EnableWindow(GetDlgItem(dialog,IDOK),TRUE);
-    if (IsWindowVisible(dialog)) SetFocus(GetDlgItem(dialog,token.empty() ? 111 : IDOK));
-}
-
-INT_PTR CALLBACK QuickDialog::procedure(HWND hwnd,UINT message,WPARAM key,LPARAM param) {
-    if (message==WM_INITDIALOG) {
-        SetWindowLongPtrW(hwnd,DWLP_USER,param);
-        SendDlgItemMessageW(hwnd,111,EM_SETLIMITTEXT,512,0);
-        return TRUE;
+    if (!reply || !popup.hwnd()) return;
+    if (reply->request != state.requestId) return;
+    if (state.onReply(reply->request, reply->saved, reply->token, reply->message)) {
+        close();
+        return;
     }
-    auto self = reinterpret_cast<QuickDialog*>(GetWindowLongPtrW(hwnd,DWLP_USER));
-    if (!self) return FALSE;
-    if (message==WM_NCDESTROY) {
-        self->dialog = nullptr;
-        self->token.clear();
-        ++self->request;
-    } else if (message==WM_CLOSE || (message==WM_COMMAND && LOWORD(key)==IDCANCEL)) {
-        self->close();
-        return TRUE;
-    } else if (message==WM_COMMAND && LOWORD(key)==111 && HIWORD(key)==EN_CHANGE) {
-        self->token.clear();
-        SetDlgItemTextW(hwnd,112,L"");
-        SetDlgItemTextW(hwnd,IDOK,L"解析时间");
-    } else if (message==WM_COMMAND && LOWORD(key)==IDOK) {
-        try { self->submit(); } catch (...) { SetDlgItemTextW(hwnd,112,L"提醒提交失败"); }
-        return TRUE;
-    }
-    return FALSE;
+    popup.setStatusText(state.statusMessage);
+    popup.setPrimaryLabel(state.primaryButtonLabel());
+    popup.setBusy(false);
+    popup.focusPrimaryOrInput(state.token.empty());
 }
 }
