@@ -16,6 +16,7 @@
 #include "sidedock.h"
 #include "file_shelf.h"
 #include "drag_hotzone.h"
+#include "desktop_widget_pointer_fsm.h"
 #include "host_idle_scheduler.h"
 #include "session_lifecycle.h"
 #include "render_lifecycle.h"
@@ -2395,6 +2396,19 @@ struct Host {
                     host->settings.send(L"toggleVisibility");
                 }
                 return 0;
+            case WM_SETCURSOR:
+                if (LOWORD(param) == HTCLIENT) {
+                    const bool interactive = !host->dragging && (
+                        (host->frame.hover != Control::none && host->frame.hover != Control::surface) ||
+                        host->frame.stripHoverTile >= 0 ||
+                        host->frame.todoHoverRow >= 0 ||
+                        host->frame.hiddenStrip ||
+                        host->hiddenMini);
+                    const auto cursor = desktop_widget::resolveHostSurfaceCursor(true, interactive);
+                    SetCursor(LoadCursorW(nullptr, cursor == desktop_widget::PointerCursor::Hand ? IDC_HAND : IDC_ARROW));
+                    return TRUE;
+                }
+                break;
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MOUSEMOVE: host->pointer(message,param); return 0;
             case WM_MOUSELEAVE:
                 host->frame.hover = Control::none;
@@ -4143,6 +4157,16 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             host.trayMenu();
         }
         return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            const bool interactive = !self->dragging && (
+                (self->hover != Control::none && self->hover != Control::surface) ||
+                (!self->expanded && self->hover == Control::surface));
+            const auto cursor = desktop_widget::resolveHostSurfaceCursor(true, interactive);
+            SetCursor(LoadCursorW(nullptr, cursor == desktop_widget::PointerCursor::Hand ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        return DefWindowProcW(hwnd, message, wp, lp);
     case WM_MOUSELEAVE:
         self->hovered = false;
         self->hasCursor = false;
@@ -4454,6 +4478,16 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             host.trayMenu();
         }
         return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            const bool interactive = !self->dragging && (
+                (self->hover != Control::none && self->hover != Control::surface) ||
+                (!self->expanded && self->hovered));
+            const auto cursor = desktop_widget::resolveHostSurfaceCursor(true, interactive);
+            SetCursor(LoadCursorW(nullptr, cursor == desktop_widget::PointerCursor::Hand ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        return DefWindowProcW(hwnd, message, wp, lp);
     case WM_MOUSELEAVE:
         self->hovered = false;
         self->hasCursor = false;

@@ -387,6 +387,10 @@ if(BUILD_TESTING)
   target_include_directories(p2_installer_autostart_single_instance_test PRIVATE src)
   add_test(NAME p2_installer_autostart_single_instance COMMAND p2_installer_autostart_single_instance_test)
 
+  add_executable(ui_batch8_widget_actions_fallback_cursor_test tests/ui_batch8_widget_actions_fallback_cursor_test.cpp)
+  target_include_directories(ui_batch8_widget_actions_fallback_cursor_test PRIVATE src)
+  add_test(NAME ui_batch8_widget_actions_fallback_cursor COMMAND ui_batch8_widget_actions_fallback_cursor_test)
+
   if(WIN32)
     add_executable(island_media_fixture tests/fixture.cpp)
     target_link_libraries(island_media_fixture PRIVATE windowsapp user32)
@@ -475,6 +479,7 @@ if(BUILD_TESTING)
     add_dependencies(activity_test notification_lifecycle_core_test)
     add_dependencies(activity_test loop_c_reminder_backup_update_test)
     add_dependencies(activity_test p2_installer_autostart_single_instance_test)
+    add_dependencies(activity_test ui_batch8_widget_actions_fallback_cursor_test)
   endif()
 endif()
 

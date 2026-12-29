@@ -735,7 +735,7 @@ Node buildPomodoroWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(UiNode::label(clock, 20.f, 700, p.textPrimary));
-        root->add(roundButton(s.focusRunning ? Icon::Pause : Icon::Play, 34.f, p.red, p.onAccent, "action:6"));
+        root->add(roundButton(s.focusRunning ? Icon::Pause : Icon::Play, 34.f, p.red, p.onAccent, makeWidgetActionHitTag(WidgetActionId::FocusToggle)));
         return root;
     }
 
@@ -762,7 +762,7 @@ Node buildPomodoroWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     };
 
     if (w < 260.f) {
-        auto root = UiNode::col()->setPad(12.f)->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag("action:6");
+        auto root = UiNode::col()->setPad(12.f)->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag(makeWidgetActionHitTag(WidgetActionId::FocusToggle));
         root->add(tomatoDial(std::min(w, h) - 24.f));
         return root;
     }
@@ -775,8 +775,8 @@ Node buildPomodoroWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     top->add(UiNode::label(s.focusPhase.empty() ? "深度专注 · 保持节奏" : s.focusPhase, 14.f, 700, p.textPrimary));
     right->add(top);
     auto btns = UiNode::row()->setGap(10.f)->setAlign(Align::Center);
-    btns->add(roundButton(s.focusRunning ? Icon::Pause : Icon::Play, 38.f, p.red, p.onAccent, "action:6"));
-    btns->add(roundButton(Icon::Reset, 38.f, p.pillBg, p.textPrimary, "action:7"));
+    btns->add(roundButton(s.focusRunning ? Icon::Pause : Icon::Play, 38.f, p.red, p.onAccent, makeWidgetActionHitTag(WidgetActionId::FocusToggle)));
+    btns->add(roundButton(Icon::Reset, 38.f, p.pillBg, p.textPrimary, makeWidgetActionHitTag(WidgetActionId::FocusReset)));
     right->add(btns);
     root->add(right);
     return root;
@@ -971,7 +971,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
         l->add(iconNode(Icon::Drop, 18.f, aqua, 2.f));
         l->add(UiNode::label(std::to_string(drank) + " ml", 16.f, 700, p.textPrimary));
         root->add(l);
-        root->add(roundButton(Icon::Plus, 32.f, aqua, p.onAccent, "action:3"));
+        root->add(roundButton(Icon::Plus, 32.f, aqua, p.onAccent, makeWidgetActionHitTag(WidgetActionId::HydrationRecord)));
         return root;
     }
 
@@ -1019,7 +1019,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
         lbl->add(iconNode(Icon::Drop, 15.f, aqua, 2.f));
         lbl->add(UiNode::label("饮水", 13.f, 700, p.textPrimary));
         top->add(lbl);
-        top->add(roundButton(Icon::Plus, 26.f, aqua, p.onAccent, "action:3"));
+        top->add(roundButton(Icon::Plus, 26.f, aqua, p.onAccent, makeWidgetActionHitTag(WidgetActionId::HydrationRecord)));
         root->add(top);
         auto mid = UiNode::row()->setGap(3.f)->setAlign(Align::End);
         mid->add(UiNode::label(std::to_string(drank), 28.f, 700, p.textPrimary)->setLineHeight(1.0f));
@@ -1043,7 +1043,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     left->add(num);
 
     auto addBtn = UiNode::row()->setPadXY(12.f, 6.f)->setGap(5.f)->setBg(withAlpha(aqua, 0.18f), 99.f)
-                      ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag("action:3");
+                      ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag(makeWidgetActionHitTag(WidgetActionId::HydrationRecord));
     addBtn->add(iconNode(Icon::Plus, 12.f, aqua, 2.2f));
     addBtn->add(UiNode::label("喝一杯 +250 ml", 11.5f, 700, aqua));
     auto btnWrap = UiNode::row();
@@ -1065,7 +1065,7 @@ Node buildWhiteNoiseWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
         l->add(UiNode::label(title, 13.5f, 600, p.textPrimary));
         root->add(l);
         root->add(roundButton(playing ? Icon::Pause : Icon::Play, 32.f, playing ? p.blue : p.pillBg,
-                              playing ? p.onAccent : p.textPrimary, "action:18"));
+                              playing ? p.onAccent : p.textPrimary, makeWidgetActionHitTag(WidgetActionId::WhiteNoiseToggle)));
         return root;
     }
 
@@ -1099,7 +1099,7 @@ Node buildWhiteNoiseWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     })->setShrink(0.f));
     if (wide) {
         mid->add(roundButton(playing ? Icon::Pause : Icon::Play, 44.f, playing ? p.blue : p.pillBg,
-                             playing ? p.onAccent : p.textPrimary, "action:18"));
+                             playing ? p.onAccent : p.textPrimary, makeWidgetActionHitTag(WidgetActionId::WhiteNoiseToggle)));
     }
     root->add(mid);
 
@@ -1107,7 +1107,7 @@ Node buildWhiteNoiseWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     bot->add(UiNode::label(playing ? "环境白噪音专注护航中" : "点击开始自然白噪音", 11.5f, 500, p.textSecondary));
     if (!wide) {
         bot->add(roundButton(playing ? Icon::Pause : Icon::Play, 28.f, playing ? p.blue : p.pillBg,
-                             playing ? p.onAccent : p.textPrimary, "action:18"));
+                             playing ? p.onAccent : p.textPrimary, makeWidgetActionHitTag(WidgetActionId::WhiteNoiseToggle)));
     }
     root->add(bot);
     return root;
@@ -1547,18 +1547,18 @@ Node buildNetQualityWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
 /// 29 & 30. 控制矩阵 / 系统快捷（同源 2×2 苹果控制中心微透明圆角磁贴）
 Node buildTileMatrixWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h, bool isDock) {
     (void)s;
-    struct Tile { Icon icon; const char* name; const char* sub; uint32_t col; int action; };
+    struct Tile { Icon icon; const char* name; const char* sub; uint32_t col; WidgetActionId action; };
     const Tile dockTiles[4] = {
-        {Icon::Wifi, "网络", "Wi-Fi", p.blue, 16},
-        {Icon::Bluetooth, "蓝牙", "外设", p.blue, 17},
-        {Icon::Sun, "显示", "亮度", p.amber, 14},
-        {Icon::Power, "电源", "节能", p.green, 22},
+        {Icon::Wifi, "网络", "Wi-Fi", p.blue, WidgetActionId::SettingsNetwork},
+        {Icon::Bluetooth, "蓝牙", "外设", p.blue, WidgetActionId::SettingsBluetooth},
+        {Icon::Sun, "显示", "亮度", p.amber, WidgetActionId::SettingsDisplay},
+        {Icon::Power, "电源", "节能", p.green, WidgetActionId::SettingsPowerSleep},
     };
     const Tile shortcutTiles[4] = {
-        {Icon::Settings, "设置", "系统", p.blue, 16},
-        {Icon::Clipboard, "剪贴板", "历史", p.green, 21},
-        {Icon::Power, "电源", "管理", p.amber, 22},
-        {Icon::Cpu, "任务管", "性能", p.red, 23},
+        {Icon::Settings, "设置", "系统", p.blue, WidgetActionId::SettingsSystem},
+        {Icon::Clipboard, "剪贴板", "历史", p.green, WidgetActionId::SettingsClipboard},
+        {Icon::Power, "电源", "管理", p.amber, WidgetActionId::SettingsPowerSleep},
+        {Icon::Cpu, "任务管", "性能", p.red, WidgetActionId::OpenTaskManager},
     };
     const Tile* tiles = isDock ? dockTiles : shortcutTiles;
     const bool wide = w >= 260.f;
@@ -1566,7 +1566,7 @@ Node buildTileMatrixWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
         auto root = UiNode::row()->setPadXY(12.f, 0.f)->setGap(8.f)->setAlign(Align::Center)->setJustify(Justify::SpaceEvenly);
         const int n = w < 180.f ? 2 : 4;
         for (int i = 0; i < n; ++i) {
-            root->add(roundButton(tiles[i].icon, 36.f, tiles[i].col, p.onAccent, "action:" + std::to_string(tiles[i].action)));
+            root->add(roundButton(tiles[i].icon, 36.f, tiles[i].col, p.onAccent, makeWidgetActionHitTag(tiles[i].action)));
         }
         return root;
     }
@@ -1576,7 +1576,7 @@ Node buildTileMatrixWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
         auto row = UiNode::row()->setGrow(1.f)->setGap(10.f);
         for (int c0 = 0; c0 < 2; ++c0) {
             const auto& t = tiles[r * 2 + c0];
-            const std::string tag = "action:" + std::to_string(t.action);
+            const std::string tag = makeWidgetActionHitTag(t.action);
             if (wide) {
                 auto cell = UiNode::row()->setGrow(1.f)->setPadXY(12.f, 8.f)->setGap(10.f)
                                 ->setBg(p.subtleTileBg, 14.f)->setBorder(p.subtleBorder, 0.8f)
@@ -1763,8 +1763,8 @@ Node buildVolumeSliderWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     const float capH = h - 28.f;
     const float capW = (w - 28.f - 12.f) * 0.5f;
     auto root = UiNode::row()->setPad(14.f)->setGap(12.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-    root->add(makeCapsule(capW, capH, volF, s.systemMuted ? Icon::Mute : Icon::Speaker, "系统音量", p.blue, vol, "action:13"));
-    root->add(makeCapsule(capW, capH, briF, Icon::Sun, "屏幕亮度", p.amber, bri, "action:14"));
+    root->add(makeCapsule(capW, capH, volF, s.systemMuted ? Icon::Mute : Icon::Speaker, "系统音量", p.blue, vol, makeWidgetActionHitTag(WidgetActionId::VolumeMuteToggle)));
+    root->add(makeCapsule(capW, capH, briF, Icon::Sun, "屏幕亮度", p.amber, bri, makeWidgetActionHitTag(WidgetActionId::SettingsDisplay)));
     return root;
 }
 
@@ -1774,13 +1774,13 @@ Node buildClipboardWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     const std::string ctype = s.clipboardKind.empty() ? "文本" : s.clipboardKind;
     const bool hasContent = (ctype != "空");
     if (h < 100.f) {
-        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setHitTag("action:21");
+        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setHitTag(makeWidgetActionHitTag(WidgetActionId::SettingsClipboard));
         root->add(iconNode(Icon::Clipboard, 18.f, hasContent ? p.blue : p.textSecondary, 2.f));
         root->add(UiNode::label("剪贴板 · " + ctype, 13.5f, 600, p.textPrimary));
         return root;
     }
 
-    auto root = UiNode::col()->setPadXY(18.f, 16.f)->setJustify(Justify::SpaceBetween)->setHitTag("action:21");
+    auto root = UiNode::col()->setPadXY(18.f, 16.f)->setJustify(Justify::SpaceBetween)->setHitTag(makeWidgetActionHitTag(WidgetActionId::SettingsClipboard));
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
     head->add(UiNode::label("剪贴板速览", 14.f, 700, p.textPrimary));
     head->add(pillTag("Win+V", p.pillBg, p.textSecondary, 10.5f));

@@ -80,19 +80,29 @@ private:
     std::uint64_t hash_ = kOffsetBasis;
 };
 
-/// 根据桌面组件的真实渲染实现判定其时间依赖粒度。
+/// 单个桌面组件的实例级时间调度选项（纯 C++23，供配置感知时间粒度判定使用）。
+struct WidgetTimeOptions {
+    bool showSeconds = false; ///< glassClock 等支持秒数开关的组件是否开启秒级展示
+};
+
+/// 根据桌面组件的真实渲染实现与实例配置判定其时间依赖粒度。
 /// 严格对齐 desktop_bridge.cpp 中各组件的 paintWidgetContent 实现，不做多余轮询。
 constexpr TimeGranularity classifyWidgetTimeGranularity(
     std::wstring_view kind,
-    std::wstring_view /*size*/) noexcept {
+    std::wstring_view /*size*/,
+    WidgetTimeOptions options = {}) noexcept {
+    // 透明玻璃大时钟：开启 showSeconds 时按秒调度，关闭时严格退回分钟级休眠
+    if (kind == L"glassClock") {
+        return options.showSeconds ? TimeGranularity::Second : TimeGranularity::Minute;
+    }
+
     // 模拟表盘/方形多表盘/全尺寸数字时钟均包含实时秒针或秒数显示；黑胶唱片播放态按秒旋转
     if (kind == L"analogClock" || kind == L"squareClock" || kind == L"vinylRecord" || kind == L"clock") {
         return TimeGranularity::Second;
     }
 
-    // 分钟级展示组件（含透明玻璃大时钟、每分钟轮播的 photoFrame 与按分钟刷新的磁盘容量 storage）
-    if (kind == L"glassClock" ||
-        kind == L"worldClock" ||
+    // 分钟级展示组件（含世界时钟、每分钟轮播的 photoFrame 与按分钟刷新的磁盘容量 storage）
+    if (kind == L"worldClock" ||
         kind == L"today" ||
         kind == L"daylight" ||
         kind == L"schedule" ||

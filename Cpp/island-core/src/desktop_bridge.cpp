@@ -1,4 +1,6 @@
 #include "widget_grid.h"
+#include "desktop_widget_action.h"
+#include "desktop_widget_pointer_fsm.h"
 #include "desktop_widget_scheduler.h"
 #include "desktop_widget_sync.h"
 #include "desktop_render_cache.h"
@@ -354,6 +356,8 @@ struct WidgetRenderData {
     Object snapshot{nullptr};
     Object config{nullptr};
     Object widgetData{nullptr};
+    std::string hoveredHitTag;
+    std::string pressedHitTag;
 };
 
 desktop_glass::GlassParams parseGlassParamsFromSnapshot(const Object& snapshot) {
@@ -4612,6 +4616,9 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             }
         }
 
+        sk.hoveredHitTag = d.hoveredHitTag;
+        sk.pressedHitTag = d.pressedHitTag;
+
         std::vector<uint8_t> skBgra;
         uint32_t pxW = 0, pxH = 0;
         std::vector<skia_ui::HitBox> hits;
@@ -4619,7 +4626,9 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             if (d.actionTargets) {
                 auto& actions = d.actionTargets->emplace();
                 for (const auto& hb : hits) {
-                    if (hb.tag.starts_with("action:")) actions.push_back({Box{hb.x, hb.y, hb.w, hb.h}, std::atoi(hb.tag.c_str() + 7)});
+                    if (const auto parsedAct = desktop_widget::parseWidgetActionHitTag(hb.tag)) {
+                        actions.push_back({Box{hb.x, hb.y, hb.w, hb.h}, desktop_widget::toWidgetActionInt(*parsedAct)});
+                    }
                 }
             }
             if (d.todoTargets) {
@@ -4913,6 +4922,7 @@ struct WidgetWindow {
         return 0;
     }
     bool dragging = false;
+    desktop_widget::DesktopWidgetPointerFsm pointerFsm;
     std::vector<TodoTarget> todoTargets;
     Text pressedTodo;
     Text todoAt(LPARAM pos) const {
@@ -5163,21 +5173,36 @@ void editBesideWidget(WidgetWindow& widget,WidgetField field,POINT cursor) {
 void arrangeWidgets(WidgetWindow& owner);
 
 void runWidgetAction(WidgetWindow& widget,int choice) {
+    const auto actionOpt = desktop_widget::widgetActionFromInt(choice);
+    if (!actionOpt) {
+        return;
+    }
+    const auto actionId = *actionOpt;
     Object value;
     value.SetNamedValue(L"id",str(widget.id));
-    if (choice==10) return toggleNoise(widget.id);
-    if ((choice>=14 && choice<=17) || (choice>=21 && choice<=23)) {
+    if (actionId == desktop_widget::WidgetActionId::HydrationRecord) {
+        sendWidgetCommand(L"hydrationRecord", value);
+        return;
+    }
+    if (actionId == desktop_widget::WidgetActionId::WhiteNoiseToggle) return toggleNoise(widget.id);
+    if (actionId == desktop_widget::WidgetActionId::SettingsDisplay ||
+        actionId == desktop_widget::WidgetActionId::SettingsSystem ||
+        actionId == desktop_widget::WidgetActionId::SettingsNetwork ||
+        actionId == desktop_widget::WidgetActionId::SettingsBluetooth ||
+        actionId == desktop_widget::WidgetActionId::SettingsClipboard ||
+        actionId == desktop_widget::WidgetActionId::SettingsPowerSleep ||
+        actionId == desktop_widget::WidgetActionId::OpenTaskManager) {
         Text target;
         launch_security::LaunchTargetPolicy policy{};
         policy.allowHttps = false;
         policy.allowMailto = false;
-        if (choice==14) target=L"ms-settings:display";
-        if (choice==15) target=L"ms-settings:";
-        if (choice==16) target=L"ms-settings:network";
-        if (choice==17) target=L"ms-settings:bluetooth";
-        if (choice==21) target=L"ms-settings:clipboard";
-        if (choice==22) target=L"ms-settings:powersleep";
-        if (choice==23) {
+        if (actionId == desktop_widget::WidgetActionId::SettingsDisplay) target=L"ms-settings:display";
+        if (actionId == desktop_widget::WidgetActionId::SettingsSystem) target=L"ms-settings:";
+        if (actionId == desktop_widget::WidgetActionId::SettingsNetwork) target=L"ms-settings:network";
+        if (actionId == desktop_widget::WidgetActionId::SettingsBluetooth) target=L"ms-settings:bluetooth";
+        if (actionId == desktop_widget::WidgetActionId::SettingsClipboard) target=L"ms-settings:clipboard";
+        if (actionId == desktop_widget::WidgetActionId::SettingsPowerSleep) target=L"ms-settings:powersleep";
+        if (actionId == desktop_widget::WidgetActionId::OpenTaskManager) {
             wchar_t dir[MAX_PATH]{};
             const UINT len = GetSystemDirectoryW(dir, MAX_PATH);
             if (len == 0 || len >= MAX_PATH) {
@@ -5204,7 +5229,7 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         }
         return;
     }
-    if (choice==25) {
+    if (actionId == desktop_widget::WidgetActionId::FocusReset) {
         if (!widget.timer) return;
         value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
         value.SetNamedValue(L"revision",widget.timer.Lookup(L"revision"));
@@ -5212,7 +5237,7 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         sendWidgetCommand(L"timerAction",value);
         return;
     }
-    if (choice==6) {
+    if (actionId == desktop_widget::WidgetActionId::FocusToggle) {
         if (widget.timer) {
             value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
             value.SetNamedValue(L"revision",widget.timer.Lookup(L"revision"));
@@ -5227,12 +5252,16 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         sendWidgetCommand(L"timerCreate",timer);
         return;
     }
-    if (choice>=18 && choice<=20) {
-        value.SetNamedValue(L"action",str(choice==18 ? L"previous" : choice==19 ? L"toggle" : L"next"));
+    if (actionId == desktop_widget::WidgetActionId::MediaPrevious ||
+        actionId == desktop_widget::WidgetActionId::MediaToggle ||
+        actionId == desktop_widget::WidgetActionId::MediaNext) {
+        value.SetNamedValue(L"action",str(
+            actionId == desktop_widget::WidgetActionId::MediaPrevious ? L"previous" :
+            actionId == desktop_widget::WidgetActionId::MediaToggle ? L"toggle" : L"next"));
         sendWidgetCommand(L"media",value);
         return;
     }
-    if (choice==13) {
+    if (actionId == desktop_widget::WidgetActionId::VolumeMuteToggle) {
         value.SetNamedValue(L"step",num(5));
         value.SetNamedValue(L"mute",flag(true));
         sendWidgetCommand(L"widgetVolume",value);
@@ -5878,10 +5907,42 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             try { showWidgetMenu(*self,cursor); } catch (...) { MessageBeep(MB_ICONWARNING); }
         }
         return 0;
+    case WM_SETCURSOR:
+        if (self && LOWORD(lp) == HTCLIENT) {
+            POINT screenPt{};
+            if (GetCursorPos(&screenPt) && ScreenToClient(hwnd, &screenPt)) {
+                const LPARAM clientLp = MAKELPARAM(screenPt.x, screenPt.y);
+                desktop_widget::PointerTarget hit{};
+                if (const int act = self->actionAt(clientLp); act != 0) {
+                    hit = desktop_widget::PointerTarget::actionFromRaw(act);
+                } else if (!self->todoTargets.empty()) {
+                    if (const auto todoId = self->todoAt(clientLp); !todoId.empty()) {
+                        hit = desktop_widget::PointerTarget::todo(wideToUtf8(todoId));
+                    }
+                } else if (const auto* button = widgetPluginHit(*self, clientLp)) {
+                    hit = desktop_widget::PointerTarget::pluginButton(wideToUtf8(button->id), button->enabled);
+                }
+                const auto cursor = self->pointerFsm.resolveCursor(true, hit);
+                SetCursor(LoadCursorW(nullptr, cursor == desktop_widget::PointerCursor::Hand ? IDC_HAND : IDC_ARROW));
+                return TRUE;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_MOUSELEAVE:
+        if (self) {
+            const auto step = self->pointerFsm.onMouseLeave();
+            if (step.needsRepaint) {
+                self->dirty = true;
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
+            }
+        }
+        return 0;
     case WM_CAPTURECHANGED:
         g_gridOverlay.destroy();
         if (self) {
-            if (self->dragging) {
+            const auto step = self->pointerFsm.onCaptureChanged();
+            if (self->dragging || step.canceledDragging) {
                 self->dragging = false;
                 const auto start = self->dragStartWin;
                 positionWidget(*self,{start.x,start.y},false);
@@ -5890,129 +5951,197 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->pressedTodo.clear();
             self->pressedAction = 0;
             self->pressedPluginId.clear();
+            if (step.needsRepaint) {
+                self->dirty = true;
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
+            }
         }
         return 0;
     case WM_LBUTTONDOWN:
-        if (self && (self->pressedAction=self->actionAt(lp))!=0) {
-            SetCapture(hwnd);
-            return 0;
-        }
-        if (self && !self->todoTargets.empty()) {
-            self->pressedTodo = self->todoAt(lp);
-            if (!self->pressedTodo.empty()) {
-                SetCapture(hwnd);
-                return 0;
+        if (self) {
+            POINT screenPt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &screenPt);
+            RECT wr{};
+            GetWindowRect(hwnd, &wr);
+            self->dragStartCursor = screenPt;
+            self->dragStartWin = {wr.left, wr.top};
+
+            desktop_widget::PointerTarget hit{};
+            if (const int act = self->actionAt(lp); act != 0) {
+                hit = desktop_widget::PointerTarget::actionFromRaw(act);
+            } else if (!self->todoTargets.empty()) {
+                if (const auto todoId = self->todoAt(lp); !todoId.empty()) {
+                    hit = desktop_widget::PointerTarget::todo(wideToUtf8(todoId));
+                }
+            } else if (const auto* button = widgetPluginHit(*self, lp)) {
+                hit = desktop_widget::PointerTarget::pluginButton(wideToUtf8(button->id), button->enabled);
+                if (button->enabled) {
+                    self->pressedPluginId = safeField(self->config, L"pluginId");
+                }
             }
-        }
-        if (self) if (auto button = widgetPluginHit(*self,lp)) {
-            if (button->enabled) {
-                self->pressedPluginButton = button->id;
-                self->pressedPluginId = safeField(self->config,L"pluginId");
+
+            const auto step = self->pointerFsm.onLeftButtonDown(hit, screenPt.x, screenPt.y, self->locked);
+            self->pressedAction = (self->pointerFsm.pressedTarget().kind == desktop_widget::PointerTargetKind::Action)
+                ? self->pointerFsm.pressedTarget().actionId : 0;
+            if (step.shouldStartCapture) {
                 SetCapture(hwnd);
             }
-            return 0;
-        }
-        if (self && !self->locked) {
-            self->dragging = true;
-            self->dragStartCursor = {GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
-            ClientToScreen(hwnd,&self->dragStartCursor);
-            RECT r{};
-            GetWindowRect(hwnd, &r);
-            self->dragStartWin = {r.left, r.top};
-            SetCapture(hwnd);
-            RECT work{};
-            const RECT snap = computeWidgetSnapTarget(*self, &work);
-            g_gridOverlay.show(work, snap, self->effectiveScale(), hwnd);
+            if (step.beganDragging) {
+                self->dragging = true;
+                RECT work{};
+                const RECT snap = computeWidgetSnapTarget(*self, &work);
+                g_gridOverlay.show(work, snap, self->effectiveScale(), hwnd);
+            }
+            if (step.needsRepaint) {
+                self->dirty = true;
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
+            }
         }
         return 0;
     case WM_MOUSEMOVE:
-        if (self && self->dragging && (wp & MK_LBUTTON)) {
-            POINT cur{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
-            ClientToScreen(hwnd,&cur);
-            self->x = self->dragStartWin.x + (cur.x - self->dragStartCursor.x);
-            self->y = self->dragStartWin.y + (cur.y - self->dragStartCursor.y);
-            SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-            RECT work{};
-            const RECT snap = computeWidgetSnapTarget(*self, &work);
-            g_gridOverlay.show(work, snap, self->effectiveScale(), hwnd);
-            // 晶透玻璃与莫奈毛玻璃支持「拖到哪，映到哪」实时折射刷新（~60fps 节流）
-            if (desktop_glass::materialNeedsBackdrop(desktop_glass::parseMaterialKind(self->material, false))) {
-                const ULONGLONG nowTick = GetTickCount64();
-                if (nowTick - self->lastDragPaintMs >= 16ULL) {
-                    self->lastDragPaintMs = nowTick;
-                    self->dirty = true;
-                    std::lock_guard wlk(g_wakeMutex);
-                    if (g_wakeEvent) SetEvent(g_wakeEvent);
+        if (self) {
+            POINT cur{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &cur);
+
+            desktop_widget::PointerTarget hit{};
+            if (!self->dragging) {
+                if (const int act = self->actionAt(lp); act != 0) {
+                    hit = desktop_widget::PointerTarget::actionFromRaw(act);
+                } else if (!self->todoTargets.empty()) {
+                    if (const auto todoId = self->todoAt(lp); !todoId.empty()) {
+                        hit = desktop_widget::PointerTarget::todo(wideToUtf8(todoId));
+                    }
+                } else if (const auto* button = widgetPluginHit(*self, lp)) {
+                    hit = desktop_widget::PointerTarget::pluginButton(wideToUtf8(button->id), button->enabled);
                 }
+            }
+
+            const auto threshold = desktop_widget::DragThreshold::fromSystemMetrics(
+                GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+            const auto step = self->pointerFsm.onMouseMove(
+                hit, cur.x, cur.y, (wp & MK_LBUTTON) != 0, self->locked, threshold);
+            if (step.needsTrackMouseEvent) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+            }
+            if (step.shouldReleaseCapture && GetCapture() == hwnd) {
+                ReleaseCapture();
+            }
+            if (step.beganDragging) {
+                self->dragging = true;
+                self->pressedAction = 0;
+                self->pressedTodo.clear();
+                self->pressedPluginButton.clear();
+                self->pressedPluginId.clear();
+            }
+            if (self->dragging && (wp & MK_LBUTTON)) {
+                self->x = self->dragStartWin.x + (cur.x - self->dragStartCursor.x);
+                self->y = self->dragStartWin.y + (cur.y - self->dragStartCursor.y);
+                SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                RECT work{};
+                const RECT snap = computeWidgetSnapTarget(*self, &work);
+                g_gridOverlay.show(work, snap, self->effectiveScale(), hwnd);
+                // 晶透玻璃与莫奈毛玻璃支持「拖到哪，映到哪」实时折射刷新（~60fps 节流）
+                if (desktop_glass::materialNeedsBackdrop(desktop_glass::parseMaterialKind(self->material, false))) {
+                    const ULONGLONG nowTick = GetTickCount64();
+                    if (nowTick - self->lastDragPaintMs >= 16ULL) {
+                        self->lastDragPaintMs = nowTick;
+                        self->dirty = true;
+                        std::lock_guard wlk(g_wakeMutex);
+                        if (g_wakeEvent) SetEvent(g_wakeEvent);
+                    }
+                }
+            }
+            if (step.needsRepaint) {
+                self->dirty = true;
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
             }
         }
         return 0;
     case WM_LBUTTONUP:
-        if (self && self->pressedAction) {
-            const int action = std::exchange(self->pressedAction,0);
-            ReleaseCapture();
-            if (action==self->actionAt(lp)) {
-                try { runWidgetAction(*self,action); } catch (...) { MessageBeep(MB_ICONWARNING); }
+        if (self) {
+            desktop_widget::PointerTarget hit{};
+            if (!self->dragging) {
+                if (const int act = self->actionAt(lp); act != 0) {
+                    hit = desktop_widget::PointerTarget::actionFromRaw(act);
+                } else if (!self->todoTargets.empty()) {
+                    if (const auto todoId = self->todoAt(lp); !todoId.empty()) {
+                        hit = desktop_widget::PointerTarget::todo(wideToUtf8(todoId));
+                    }
+                } else if (const auto* button = widgetPluginHit(*self, lp)) {
+                    hit = desktop_widget::PointerTarget::pluginButton(wideToUtf8(button->id), button->enabled);
+                }
             }
-            return 0;
-        }
-        if (self && !self->pressedTodo.empty()) {
-            auto id = std::exchange(self->pressedTodo,Text{});
-            ReleaseCapture();
-            if (id==self->todoAt(lp)) {
-                try {
-                    Object value;
-                    value.SetNamedValue(L"id",str(id));
-                    value.SetNamedValue(L"completed",flag(true));
-                    sendWidgetCommand(L"todoComplete",value);
-                } catch (...) { MessageBeep(MB_ICONWARNING); }
+            const auto pluginId = std::exchange(self->pressedPluginId, Text{});
+            const auto step = self->pointerFsm.onLeftButtonUp(hit);
+            self->pressedAction = 0;
+            self->pressedTodo.clear();
+            self->pressedPluginButton.clear();
+            if (step.shouldReleaseCapture && GetCapture() == hwnd) {
+                ReleaseCapture();
             }
-            return 0;
-        }
-        if (self && !self->pressedPluginButton.empty()) {
-            auto button = widgetPluginHit(*self,lp);
-            auto id = std::exchange(self->pressedPluginButton,Text{});
-            auto plugin = std::exchange(self->pressedPluginId,Text{});
-            ReleaseCapture();
-            if (button && button->enabled && button->id == id && safeField(self->config,L"pluginId") == plugin) {
-                try {
-                    Object value;
-                    value.SetNamedValue(L"pluginId",str(plugin));
-                    value.SetNamedValue(L"surface",str(L"desktop"));
-                    value.SetNamedValue(L"actionId",str(id));
-                    sendWidgetCommand(L"pluginActionInvoke",value);
-                } catch (...) { MessageBeep(MB_ICONWARNING); }
+            if (step.needsRepaint) {
+                self->dirty = true;
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
             }
-            return 0;
-        }
-        if (self && self->dragging) {
-            self->dragging = false;
-            g_gridOverlay.destroy();
-            ReleaseCapture();
-            if (self->x!=self->dragStartWin.x || self->y!=self->dragStartWin.y) {
-                try {
-                    std::vector<RECT> occupied;
-                    for (auto* peer : *self->peers) {
-                        if (peer != self && desktop_widget::widgetOccupiesCollisionSlot(peer->stackVisible)) {
-                            occupied.push_back(peer->bounds());
+            if (step.triggeredTarget) {
+                const auto& trig = *step.triggeredTarget;
+                if (trig.kind == desktop_widget::PointerTargetKind::Action) {
+                    try { runWidgetAction(*self, trig.actionId); } catch (...) { MessageBeep(MB_ICONWARNING); }
+                } else if (trig.kind == desktop_widget::PointerTargetKind::Todo) {
+                    try {
+                        const Text id = utf8ToWide(reinterpret_cast<const uint8_t*>(trig.id.data()), trig.id.size());
+                        Object value;
+                        value.SetNamedValue(L"id", str(id));
+                        value.SetNamedValue(L"completed", flag(true));
+                        sendWidgetCommand(L"todoComplete", value);
+                    } catch (...) { MessageBeep(MB_ICONWARNING); }
+                } else if (trig.kind == desktop_widget::PointerTargetKind::PluginButton) {
+                    const Text id = utf8ToWide(reinterpret_cast<const uint8_t*>(trig.id.data()), trig.id.size());
+                    if (!pluginId.empty() && safeField(self->config, L"pluginId") == pluginId) {
+                        try {
+                            Object value;
+                            value.SetNamedValue(L"pluginId", str(pluginId));
+                            value.SetNamedValue(L"surface", str(L"desktop"));
+                            value.SetNamedValue(L"actionId", str(id));
+                            sendWidgetCommand(L"pluginActionInvoke", value);
+                        } catch (...) { MessageBeep(MB_ICONWARNING); }
+                    }
+                }
+                return 0;
+            }
+            if (self->dragging || step.finishedDragging) {
+                self->dragging = false;
+                g_gridOverlay.destroy();
+                if (self->x != self->dragStartWin.x || self->y != self->dragStartWin.y) {
+                    try {
+                        std::vector<RECT> occupied;
+                        for (auto* peer : *self->peers) {
+                            if (peer != self && desktop_widget::widgetOccupiesCollisionSlot(peer->stackVisible)) {
+                                occupied.push_back(peer->bounds());
+                            }
                         }
-                    }
-                    const auto size = self->pixels();
-                    const UINT targetDpi = monitorDpiForPoint(self->x + size.cx/2, self->y + size.cy/2);
-                    if (self->dpi != targetDpi) {
-                        self->dpi = targetDpi;
-                        self->dirty = true;
-                    }
-                    // 松手落位与拖动蓝色吸附预览 100% 共享 computeWidgetSnapTarget，所见即所得绝不偏差或误弹
-                    const auto rect = computeWidgetSnapTarget(*self);
-                    RECT overlap{};
-                    for (auto& other : occupied) if (IntersectRect(&overlap,&rect,&other)) {
-                        const auto start = self->dragStartWin;
-                        positionWidget(*self,{start.x,start.y},false);
-                        return 0;
-                    }
-                    positionWidget(*self,rect,true);
-                } catch (...) { MessageBeep(MB_ICONWARNING); }
+                        const auto size = self->pixels();
+                        const UINT targetDpi = monitorDpiForPoint(self->x + size.cx/2, self->y + size.cy/2);
+                        if (self->dpi != targetDpi) {
+                            self->dpi = targetDpi;
+                            self->dirty = true;
+                        }
+                        // 松手落位与拖动蓝色吸附预览 100% 共享 computeWidgetSnapTarget，所见即所得绝不偏差或误弹
+                        const auto rect = computeWidgetSnapTarget(*self);
+                        RECT overlap{};
+                        for (auto& other : occupied) if (IntersectRect(&overlap,&rect,&other)) {
+                            const auto start = self->dragStartWin;
+                            positionWidget(*self,{start.x,start.y},false);
+                            return 0;
+                        }
+                        positionWidget(*self,rect,true);
+                    } catch (...) { MessageBeep(MB_ICONWARNING); }
+                }
             }
         }
         return 0;
@@ -6152,9 +6281,14 @@ std::uint64_t computeWidgetRenderHash(
     } else {
         h.mixByte(0);
     }
-    const auto gran = desktop_widget::classifyWidgetTimeGranularity(ww.kind, ww.size);
+    const desktop_widget::WidgetTimeOptions timeOpts{
+        ww.config ? ww.config.GetNamedBoolean(L"showSeconds", false) : false
+    };
+    const auto gran = desktop_widget::classifyWidgetTimeGranularity(ww.kind, ww.size, timeOpts);
     const bool isUptime = (ww.kind == L"uptime" || ww.kind == L"photoFrame");
     h.mixU64(desktop_widget::computeTimeBucket(gran, clockNow, isUptime));
+    h.mixUtf8(ww.pointerFsm.activeHoverVisual().toHitTag());
+    h.mixUtf8(ww.pointerFsm.activePressedVisual().toHitTag());
 
     const auto& k = ww.kind;
     if (k == L"system" || k == L"systemPro" || k == L"cpuTemp" || k == L"diskSpeed" || k == L"netSpeed" || k == L"netQuality") {
@@ -6862,6 +6996,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         rd.config = ww->config;
                         if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
                         rd.now = localSt;
+                        rd.hoveredHitTag = ww->pointerFsm.activeHoverVisual().toHitTag();
+                        rd.pressedHitTag = ww->pointerFsm.activePressedVisual().toHitTag();
                         const float effScale = ww->effectiveScale();
                         const auto pxSz = ww->pixels();
                         const auto matKind = desktop_glass::parseMaterialKind(ww->material, systemDark);
@@ -6887,7 +7023,10 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     }
 
                     desktop_widget::WidgetScheduleEntry entry{};
-                    entry.granularity = desktop_widget::classifyWidgetTimeGranularity(ww->kind, ww->size);
+                    const desktop_widget::WidgetTimeOptions entryTimeOpts{
+                        ww->config ? ww->config.GetNamedBoolean(L"showSeconds", false) : false
+                    };
+                    entry.granularity = desktop_widget::classifyWidgetTimeGranularity(ww->kind, ww->size, entryTimeOpts);
                     entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame");
                     entry.clockFlipAnimating = stillFlipping;
                     entry.clockFlipRemainingMs = flipRemainingMs;

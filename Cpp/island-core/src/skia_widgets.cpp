@@ -1,4 +1,5 @@
 #include "skia_widgets.h"
+#include "desktop_widget_action.h"
 #include "desktop_widget_lunar.h"
 #include "skia_widget_glyphs.h"
 
@@ -26,6 +27,8 @@ namespace island::skia_widgets {
 namespace {
 
 using namespace island::skia_ui;
+using island::desktop_widget::WidgetActionId;
+using island::desktop_widget::makeWidgetActionHitTag;
 using glyphs::Icon;
 using Node = std::shared_ptr<UiNode>;
 
@@ -672,9 +675,9 @@ Node buildFocusWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(kPad, 0.f)->setGap(12.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-        if (w < 140.f) return root->setJustify(Justify::Center)->add(roundButton(icon, 40.f, p.red, p.onAccent, "action:6"));
+        if (w < 140.f) return root->setJustify(Justify::Center)->add(roundButton(icon, 40.f, p.red, p.onAccent, makeWidgetActionHitTag(WidgetActionId::FocusToggle)));
         root->add(UiNode::label(clock, 28.f, 700, p.textPrimary)->setLineHeight(1.08f));
-        root->add(roundButton(icon, 36.f, p.red, p.onAccent, "action:6"));
+        root->add(roundButton(icon, 36.f, p.red, p.onAccent, makeWidgetActionHitTag(WidgetActionId::FocusToggle)));
         return root;
     }
 
@@ -682,14 +685,14 @@ Node buildFocusWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
         auto row = UiNode::row()->setGap(8.f)->setAlign(Align::Center);
         if (fullLabel) {
             auto primary = UiNode::row()->setHeight(btnH)->setPadXY(14.f, 0.f)->setGap(6.f)->setBg(p.red, btnH * 0.5f)
-                ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag("action:6")->setShrink(0.f);
+                ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag(makeWidgetActionHitTag(WidgetActionId::FocusToggle))->setShrink(0.f);
             primary->add(iconNode(icon, 14.f, p.onAccent, 2.2f));
             primary->add(UiNode::label(btnText, 12.5f, 600, p.onAccent));
             row->add(primary);
         } else {
-            row->add(roundButton(icon, btnH, p.red, p.onAccent, "action:6"));
+            row->add(roundButton(icon, btnH, p.red, p.onAccent, makeWidgetActionHitTag(WidgetActionId::FocusToggle)));
         }
-        row->add(roundButton(Icon::Reset, btnH, p.pillBg, p.textPrimary, "action:25"));
+        row->add(roundButton(Icon::Reset, btnH, p.pillBg, p.textPrimary, makeWidgetActionHitTag(WidgetActionId::FocusReset)));
         return row;
     };
 
@@ -902,13 +905,13 @@ Node albumArt(const WidgetSnapshot& s, float side, float radius) {
 
 Node transportRow(const WidgetSnapshot& s, const WidgetPalette& p, float size, float gap) {
     auto row = UiNode::row()->setAlign(Align::Center)->setJustify(Justify::Center)->setGap(gap);
-    const auto button = [&](Icon icon, float side, const char* tag) {
+    const auto button = [&](Icon icon, float side, WidgetActionId actionId) {
         return UiNode::box()->setSize(size * 1.5f, size * 1.5f)->setShrink(0.f)->setAlign(Align::Center)
-            ->setJustify(Justify::Center)->setHitTag(tag)->add(iconNode(icon, side, p.textPrimary));
+            ->setJustify(Justify::Center)->setHitTag(makeWidgetActionHitTag(actionId))->add(iconNode(icon, side, p.textPrimary));
     };
-    row->add(button(Icon::Rewind, size, "action:18"));
-    row->add(button(s.musicPlaying ? Icon::Pause : Icon::Play, size * 1.15f, "action:19"));
-    row->add(button(Icon::Forward, size, "action:20"));
+    row->add(button(Icon::Rewind, size, WidgetActionId::MediaPrevious));
+    row->add(button(s.musicPlaying ? Icon::Pause : Icon::Play, size * 1.15f, WidgetActionId::MediaToggle));
+    row->add(button(Icon::Forward, size, WidgetActionId::MediaNext));
     return row;
 }
 
@@ -1025,13 +1028,13 @@ Node buildVinylWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     const std::string artist = s.hasMusic ? s.musicArtist : "打开音乐应用开始聆听";
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(8.f, 0.f)->setGap(12.f)->setAlign(Align::Center)->setJustify(Justify::Center);
-        root->add(vinylDisc(s, h - 12.f)->setHitTag("action:19"));
+        root->add(vinylDisc(s, h - 12.f)->setHitTag(makeWidgetActionHitTag(WidgetActionId::MediaToggle)));
         if (w >= 140.f) root->add(UiNode::label(title, 14.f, 600, p.textPrimary)->setGrow(1.f));
         return root;
     }
     if (w >= 260.f && h < 260.f) {
         auto root = UiNode::row()->setPad(kPad)->setGap(18.f)->setAlign(Align::Center);
-        root->add(vinylDisc(s, h - 2.f * kPad)->setHitTag("action:19"));
+        root->add(vinylDisc(s, h - 2.f * kPad)->setHitTag(makeWidgetActionHitTag(WidgetActionId::MediaToggle)));
         auto side = UiNode::col()->setGrow(1.f)->setGap(2.f);
         side->add(UiNode::label(title, 17.f, 600, p.textPrimary));
         side->add(UiNode::label(artist, 14.f, 400, p.textSecondary));
@@ -1041,12 +1044,12 @@ Node buildVinylWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     }
     if (h >= 260.f) {
         auto root = UiNode::col()->setPad(22.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-        root->add(vinylDisc(s, 188.f)->setHitTag("action:19"));
+        root->add(vinylDisc(s, 188.f)->setHitTag(makeWidgetActionHitTag(WidgetActionId::MediaToggle)));
         root->add(UiNode::label(title, 17.f, 600, p.textPrimary, TextAlign::Center));
         root->add(transportRow(s, p, 26.f, 20.f));
         return root;
     }
-    return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)->add(vinylDisc(s, 136.f)->setHitTag("action:19"));
+    return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)->add(vinylDisc(s, 136.f)->setHitTag(makeWidgetActionHitTag(WidgetActionId::MediaToggle)));
 }
 
 // ---------------- 月相（天文柔光外晕 + 星尘 + 照明度条） ----------------
@@ -1431,18 +1434,18 @@ Node buildNetSpeedWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
 // ---------------- 快捷开关（宽卡升级为 2×2 / 3×2 苹果控制中心快捷矩阵） ----------------
 
 Node buildQuickToggleWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    struct Mode { const char* key; Icon icon; const char* name; const char* hint; uint32_t color; int action; };
+    struct Mode { const char* key; Icon icon; const char* name; const char* hint; uint32_t color; WidgetActionId action; };
     const Mode modes[] = {
-        {"wifi", Icon::Wifi, "Wi-Fi", "网络设置", p.blue, 16},
-        {"bluetooth", Icon::Bluetooth, "蓝牙", "设备连接", p.blue, 17},
-        {"mute", Icon::Mute, "静音", "切换声音", p.red, 13},
-        {"focus", Icon::Timer, "专注", s.focusRunning ? "计时中" : "开始专注", p.amber, 6},
-        {"display", Icon::Sun, "显示", "亮度色温", p.amber, 14},
-        {"power", Icon::Power, "电源", "节能睡眠", p.green, 22},
+        {"wifi", Icon::Wifi, "Wi-Fi", "网络设置", p.blue, WidgetActionId::SettingsNetwork},
+        {"bluetooth", Icon::Bluetooth, "蓝牙", "设备连接", p.blue, WidgetActionId::SettingsBluetooth},
+        {"mute", Icon::Mute, "静音", "切换声音", p.red, WidgetActionId::VolumeMuteToggle},
+        {"focus", Icon::Timer, "专注", s.focusRunning ? "计时中" : "开始专注", p.amber, WidgetActionId::FocusToggle},
+        {"display", Icon::Sun, "显示", "亮度色温", p.amber, WidgetActionId::SettingsDisplay},
+        {"power", Icon::Power, "电源", "节能睡眠", p.green, WidgetActionId::SettingsPowerSleep},
     };
 
     const auto makeTile = [&](const Mode& m, bool compact) {
-        const std::string tag = "action:" + std::to_string(m.action);
+        const std::string tag = makeWidgetActionHitTag(m.action);
         const float dia = compact ? 34.f : 38.f;
         auto tile = UiNode::row()->setGrow(1.f)->setPadXY(11.f, 9.f)->setGap(10.f)
             ->setBg(p.subtleTileBg, 14.f)->setBorder(p.subtleBorder, 0.8f)
@@ -1473,7 +1476,7 @@ Node buildQuickToggleWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
 
     const Mode* mode = &modes[0];
     for (const auto& m : modes) if (s.toggleKind == m.key) mode = &m;
-    const std::string tag = "action:" + std::to_string(mode->action);
+    const std::string tag = makeWidgetActionHitTag(mode->action);
     const float dia = h < 100.f ? 44.f : 48.f;
     auto badge = UiNode::box()->setSize(dia, dia)->setShrink(0.f)->setBg(mode->color, dia * 0.5f)
         ->setAlign(Align::Center)->setJustify(Justify::Center)
@@ -1547,6 +1550,8 @@ bool renderSkiaWidget(
     ShellStyle shell;
     const WidgetPalette palette = makePalette(snap, shell);
     shell.cornerRadius = desktop_glass::cornerRadiusForPreset(snap.glassParams.cornerPreset, dipW, dipH);
+    shell.hoveredHitTag = snap.hoveredHitTag;
+    shell.pressedHitTag = snap.pressedHitTag;
     return renderWidgetTreeToBgra(dipW, dipH, dpiScale, shell, build(snap, palette, dipW, dipH), outBgra, outPxW, outPxH, outHits);
 }
 
