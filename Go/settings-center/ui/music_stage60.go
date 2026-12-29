@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"image"
 	"image/color"
 	"image/png"
@@ -49,7 +50,7 @@ type musicStage60 struct {
 }
 
 var lineModes60 = [...]string{"Slide", "Scatter", "Ink", "Flip", "Curtain", "Wave", "Zoom", "Comet"}
-var lineModeNames60 = [...]string{"轻移", "星散", "潮墨", "翻页", "启幕", "风弦", "推镜", "流萤"}
+var lineModeNames60 = [...]string{tr(i18n.KeyUiMusicStage600e912139), tr(i18n.KeyUiMusicStage60Ab2b537b), tr(i18n.KeyUiMusicStage600e3686c2), tr(i18n.KeyUiMusicStage60Cfd0fb44), tr(i18n.KeyUiMusicStage60Ff43b5bc), tr(i18n.KeyUiMusicStage60Acb902ed), tr(i18n.KeyUiMusicStage60B29f0144), tr(i18n.KeyUiMusicStage60F16b3b96)}
 
 func lineModeTitle60(key string) string {
 	for i, name := range lineModes60 {
@@ -57,7 +58,7 @@ func lineModeTitle60(key string) string {
 			return lineModeNames60[i]
 		}
 	}
-	return "轻移"
+	return tr(i18n.KeyUiMusicStage600e912139)
 }
 
 func materialTitle60(key string) string {
@@ -66,7 +67,7 @@ func materialTitle60(key string) string {
 			return opt[0]
 		}
 	}
-	return "曜黑哑光"
+	return tr(i18n.KeyUiMaterialScope60f07d1b)
 }
 
 func (a *App) linePicker60(t *tokens60, x, y, w float32) string {
@@ -124,9 +125,9 @@ var musicOptions60 = [...]struct {
 	key, name, detail string
 	initial           bool
 }{
-	{"WordHighlight", "逐字高亮", "跟随歌词时间轴逐字点亮", true},
-	{"LyricColorFromCover", "封面取色", "用封面色点亮已唱部分（默认纯白）", false},
-	{"MusicGlowEnabled", "音乐光晕", "在经典岛外沿铺一层柔光", false},
+	{"WordHighlight", tr(i18n.KeyUiMusicStage600ebcdd0a), tr(i18n.KeyUiMusicStage6062dd1b52), true},
+	{"LyricColorFromCover", tr(i18n.KeyUiMusicStage60592202ca), tr(i18n.KeyUiMusicStage60Fa381975), false},
+	{"MusicGlowEnabled", tr(i18n.KeyUiMusicStage608ce92f2a), tr(i18n.KeyUiMusicStage607596fd83), false},
 }
 
 const stageDuration60 = 8 * time.Second
@@ -208,15 +209,15 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 	}
 	a.musicScene60(t, x+12, y+12, w-24, sceneH, phase, effects, mode, word, layers, follow)
 
-	action, icon := "播放示例", "play_arrow"
+	action, icon := tr(i18n.KeyUiMusicStage6031f3feca), "play_arrow"
 	if m.playing {
-		action, icon = "暂停示例", "pause"
+		action, icon = tr(i18n.KeyUiMusicStage60Fde4a84d), "pause"
 	} else if m.elapsed > 0 {
-		action = "继续示例"
+		action = tr(i18n.KeyUiMusicStage60075cbb80)
 	}
 	barY := y + 12 + sceneH + 12
 	if follow {
-		action, icon = "切换示例", ""
+		action, icon = tr(i18n.KeyUiMusicStage60F8c12253), ""
 	}
 	Button60(t, "stage-play", x+12, barY, 104, barH, action, icon, ButtonKindSecondary, true, func() {
 		if follow {
@@ -227,13 +228,13 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 		m.start = time.Time{}
 		a.requestRebuild()
 	})
-	segmented60(t, []string{"胶囊态", "展开卡"}, x+124, barY, 132, barH, boolInt(m.expandedDemo), func(i int) {
+	segmented60(t, []string{tr(i18n.KeyUiMusicStage6003c5cc78), tr(i18n.KeyUiMusicStage60A68cf333)}, x+124, barY, 132, barH, boolInt(m.expandedDemo), func(i int) {
 		m.expandedDemo = i == 1
 		a.requestRebuild()
 	})
 	space := w - 432
 	if canFollow && !follow && space >= 68 {
-		Button60(t, "stage-follow", x+264, barY, min(space, 96), barH, "跟随播放", "", ButtonKindText, true, func() {
+		Button60(t, "stage-follow", x+264, barY, min(space, 96), barH, tr(i18n.KeyUiMusicStage60E70f8c42), "", ButtonKindText, true, func() {
 			m.useExample = false
 			a.requestRebuild()
 		})
@@ -254,7 +255,7 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 			}
 		}
 	}
-	segmented60(t, []string{"原样", "效果"}, x+w-156, barY, 144, barH, boolInt(!m.plain), func(i int) {
+	segmented60(t, []string{tr(i18n.KeyUiMusicStage6040f6fd75), tr(i18n.KeyUiMusicStage60151ddd4f)}, x+w-156, barY, 144, barH, boolInt(!m.plain), func(i int) {
 		m.plain = i == 0
 		a.requestRebuild()
 	})
@@ -269,13 +270,13 @@ func (a *App) stageControls60(t *tokens60, x, y, w float32, effects [3]bool) (mo
 	lineH, wordH := chipGridH60(inner, len(lineModes60)), chipGridH60(inner, len(wordModes60))
 	h := 46 + 50 + 14 + lineH + 14 + wordH + 14 + chipH60 + 16
 	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "music_note", "歌词动效", x, y, w)
-	hint := "离线试用，不会改动桌面岛"
+	top := cardHead60(t, "music_note", tr(i18n.KeyUiMusicStage60Ee20d315), x, y, w)
+	hint := tr(i18n.KeyUiMusicStage60A515a2f7)
 	if a.Connected {
-		hint = "点击即生效"
+		hint = tr(i18n.KeyUiMusicStage60D06622d1)
 	}
 	label60(hint, x+110, y+15, 12, t.muted, 400, 200)
-	Button60(t, "stage-motion", x+w-138, y+8, 130, 30, "光效与动效设置", "", ButtonKindText, true, func() { a.openUnifiedIslandSetting(131) })
+	Button60(t, "stage-motion", x+w-138, y+8, 130, 30, tr(i18n.KeyUiMusicStage607f85b557), "", ButtonKindText, true, func() { a.openUnifiedIslandSetting(131) })
 
 	slot := (w - 32) / float32(len(musicOptions60))
 	for i, opt := range musicOptions60 {
@@ -297,13 +298,13 @@ func (a *App) stageControls60(t *tokens60, x, y, w float32, effects [3]bool) (mo
 
 	cy := top + 64
 	row := func(title string) { label60(title, x+16, cy+7, 13, t.secondary, 400, labelW) }
-	row("换行")
+	row(tr(i18n.KeyUiMusicStage60156ab43e))
 	mode = a.linePicker60(t, left, cy, inner)
 	cy += lineH + 14
-	row("逐字")
+	row(tr(i18n.KeyUiMusicStage6070443798))
 	word = a.wordPicker60(t, left, cy, inner)
 	cy += wordH + 14
-	row("粒子")
+	row(tr(i18n.KeyUiMusicStage60C4a81a7c))
 	layers = a.lyricLayers60(t, left, cy, inner)
 	return mode, word, layers, y + h
 }
@@ -569,7 +570,7 @@ func stageMaterialBorder60(mat string) s.Color {
 // renderStageLyricLine60 统一渲染胶囊态与展开卡的 8 种换行转场 + 16 种逐字特效，
 // 8 秒周期内包含 4.0s（句1→句2）与 7.22s→8.0s（句2→句1）两次丝滑闭环转场，确保任何特效一眼可见。
 func renderStageLyricLine60(baseX, baseY, cellW, cellH, fontSize float32, phase float64, wordHighlight bool, mode, word string, primaryInk, accent uint32) {
-	first, next := []rune("晚风穿过霓虹夜色"), []rune("星光落在琉璃海面")
+	first, next := []rune(tr(i18n.KeyIslandLyricSample1)), []rune(tr(i18n.KeyIslandLyricSample3))
 	seconds := phase * stageDuration60.Seconds()
 	duration := .78
 	if mode == "Slide" {
@@ -722,7 +723,7 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 				btn := ui.ButtonBase().Key("stage-mat-"+opt[1]).Style(
 					s.Position(s.Absolute), s.Left(barX+3+float32(i)*slotW), s.Top(barY+2), s.Width(slotW), s.Height(pillH-4),
 					s.Radius(10), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-				).Label("预演材质 " + opt[0]).AccessSelected(active)
+				).Label(tr(i18n.KeyUiMusicStage60Bfbdf23c) + opt[0]).AccessSelected(active)
 				if active {
 					btn.Style(s.Background(AlphaCol(0xFFFFFF, 0.24)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, 0.34)))
 				} else {
@@ -756,16 +757,16 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 		// 画布左上角实时动效组合徽章
 		statusPill := materialTitle60(curMat) + " · " + lineModeTitle60(mode) + " · " + wordModeTitle60(word)
 		if a.musicStage.plain {
-			statusPill = materialTitle60(curMat) + " · 原样对照"
+			statusPill = materialTitle60(curMat) + tr(i18n.KeyUiMusicStage6050e609de)
 		}
 		if native {
 			if follow {
-				statusPill = "跟随播放"
+				statusPill = tr(i18n.KeyUiMusicStage60E70f8c42)
 			} else {
-				statusPill = "原生示例"
+				statusPill = tr(i18n.KeyUiMusicStage601eadebf2)
 			}
 		} else {
-			statusPill = "离线示意 · " + statusPill
+			statusPill = tr(i18n.KeyUiMusicStage607544f9bb) + statusPill
 		}
 		pillW := min(min(float32(236), max(float32(120), w-348)), max(float32(108), textWidth60(statusPill, 11)+24))
 		if pillW >= 120 {
@@ -789,10 +790,10 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 		trackTitle := strings.TrimSpace(stateString(a.State, "", "title"))
 		trackArtist := strings.TrimSpace(stateString(a.State, "", "artist"))
 		if trackTitle == "" {
-			trackTitle = "山海之间有一座岛"
-			trackArtist = "点屿原声 · 无损音质"
+			trackTitle = tr(i18n.KeyUiMusicStage609ff12718)
+			trackArtist = tr(i18n.KeyUiMusicStage6011e745ec)
 		} else if trackArtist == "" {
-			trackArtist = "正在播放 · 动效预演"
+			trackArtist = tr(i18n.KeyUiMusicStage60123f115b)
 		}
 
 		// 展开双栏音乐卡片 1:1 真实形态演示（同步展示四档材质真实穿透效果 + 8 种换行 + 16 种逐字 + 4 种粒子）
@@ -856,7 +857,7 @@ func (a *App) musicScene60(t *tokens60, x, y, w, h float32, phase float64, fx [3
 					ui.Box().Style(s.Position(s.Absolute), s.Left(rx+float32(i)*5), s.Top(28-bar/2), s.Width(2.6), s.Height(bar), s.Radius(1.3), s.Background(Col(accent)))
 				}
 				icon60("sliders", cardW-36, 20, 16, mutedInk)
-				lines := [4]string{"远方灯火微亮在海岸线", "晚风穿过霓虹夜色", "星光落在琉璃海面", "把未完的故事轻轻写下"}
+				lines := [4]string{tr(i18n.KeyUiMusicStage60C5169068), tr(i18n.KeyIslandLyricSample1), tr(i18n.KeyIslandLyricSample3), tr(i18n.KeyUiMusicStage603dc51dee)}
 				activeIdx := 1
 				if phase >= 0.5 {
 					activeIdx = 2

@@ -3,6 +3,7 @@ package ui
 
 import (
 	"bytes"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"errors"
 	"image"
@@ -484,11 +485,11 @@ func (a *App) musicPage(x, y, w float32) {
 	a.recordDisc(x+24, y+24, 252, 252)
 	px := x + 310
 	avail := w - 340
-	status := "等待播放器"
+	status := tr(i18n.KeyUiOverview601c73a785)
 	if a.ConnErr != "" {
-		status = "等待播放器"
+		status = tr(i18n.KeyUiOverview601c73a785)
 	} else if hasTrack {
-		status = "正在播放"
+		status = tr(i18n.KeyUiOverview6099854c7c)
 	}
 	Label(status, px, y+25, 12, s.OnPrimaryContainer, true, avail)
 	Label(a.trackTitle(), px, y+60, 36, s.OnPrimaryContainer, true, avail)
@@ -497,7 +498,7 @@ func (a *App) musicPage(x, y, w float32) {
 	// Progress with the interpolated position; the knob previews the drag and
 	// commits the absolute-second seek on release.
 	fraction, duration := a.mediaFraction()
-	Seekbar(p, "播放进度", px, y+164, avail, 28, fraction,
+	Seekbar(p, tr(i18n.KeyUiDashboard7a5c0fd3), px, y+164, avail, 28, fraction,
 		hasTrack && stateBool(a.State, "canSeek"), func(f float64) {
 			a.seekTo(f, duration)
 		})
@@ -505,14 +506,14 @@ func (a *App) musicPage(x, y, w float32) {
 
 	body := float32(320)
 	if hasTrack && !stateBool(a.State, "canSeek") {
-		statusText := stateString(a.State, "播放器尚未提供静默进度通道", "seekStatus")
+		statusText := stateString(a.State, tr(i18n.KeyUiPagesMusicD46df252), "seekStatus")
 		Panel(p, x, y+body, w, 64, s.Container)
-		Label("播放进度", x+24, y+body+12, 15, s.OnSurface, true, 200)
+		Label(tr(i18n.KeyUiDashboard7a5c0fd3), x+24, y+body+12, 15, s.OnSurface, true, 200)
 		Label(statusText, x+24, y+body+38, 12, s.OnSurfaceVariant, false, w-280)
 		if src := stateString(a.State, "", "player"); equalFold(src, "cloudmusic.exe") &&
-			statusText == "播放器尚未提供静默进度通道" {
-			Button(p, "查看连接状态", x+w-216, y+body+10, 192, 44,
-				"查看连接状态", "", true, true, func() {
+			statusText == tr(i18n.KeyUiPagesMusicD46df252) {
+			Button(p, tr(i18n.KeyUiPagesMusic602cb4e9), x+w-216, y+body+10, 192, 44,
+				tr(i18n.KeyUiPagesMusic602cb4e9), "", true, true, func() {
 					a.command("neteaseEnableSilent", nil)
 				})
 		}
@@ -521,8 +522,8 @@ func (a *App) musicPage(x, y, w float32) {
 
 	// Lyric card with the word-scan highlight clip and translation.
 	Panel(p, x, y+body, w, 194, s.Container)
-	Label("歌词", x+26, y+body+22, 13, s.OnSurfaceVariant, true, 100)
-	line := stateString(a.lyricFrame(), "把耳朵交给音乐，把此刻留给自己。", "currentLine")
+	Label(tr(i18n.KeyUiPagesMusic315d810f), x+26, y+body+22, 13, s.OnSurfaceVariant, true, 100)
+	line := stateString(a.lyricFrame(), tr(i18n.KeyUiPagesHomeCards0c446fd6), "currentLine")
 	Label(line, x+26, y+body+56, 28, s.OnSurface, true, w-52)
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.Prefs.WordHighlight && hasTrack {
@@ -542,19 +543,19 @@ func (a *App) musicPage(x, y, w float32) {
 		Label(stateString(a.lyricFrame(), "", "currentTranslation"),
 			x+28, y+body+105, 14, s.OnSurfaceVariant, false, w-56)
 	}
-	Label(stateString(a.lyricFrame(), "歌词会在歌曲播放后自动匹配", "nextLine"),
+	Label(stateString(a.lyricFrame(), tr(i18n.KeyUiPagesMusic4b6ec05c), "nextLine"),
 		x+28, y+body+147, 18, s.OnSurfaceVariant, false, w-56)
 
 	// Offset card: ±100 ms lyric sync (Action::Offset).
 	oy := y + body + 214
 	Panel(p, x, oy, w, 72, s.High)
-	Label("歌词同步", x+24, oy+13, 15, s.OnSurface, true, 200)
-	Label("向左提前，向右延后 · 每次 100 ms", x+24, oy+39, 12, s.OnSurfaceVariant, false, w-300)
-	IconButton(p, "歌词提前 100 毫秒", x+w-238, oy+14, 44, 44, "arrow_back", false, true, func() {
+	Label(tr(i18n.KeyUiPagesIsland4319e8cb), x+24, oy+13, 15, s.OnSurface, true, 200)
+	Label(tr(i18n.KeyUiPagesMusic69d353f5), x+24, oy+39, 12, s.OnSurfaceVariant, false, w-300)
+	IconButton(p, tr(i18n.KeyUiPagesMusic1338ea21), x+w-238, oy+14, 44, 44, "arrow_back", false, true, func() {
 		a.shiftOffset(-100)
 	})
 	CenteredText(formatOffset(a.Prefs.OffsetMs), x+w-187, oy+14, 120, 44, 15, s.Primary, true)
-	IconButton(p, "歌词延后 100 毫秒", x+w-60, oy+14, 44, 44, "arrow_forward", false, true, func() {
+	IconButton(p, tr(i18n.KeyUiPagesMusicC116f4d4), x+w-60, oy+14, 44, 44, "arrow_forward", false, true, func() {
 		a.shiftOffset(100)
 	})
 }
@@ -669,7 +670,7 @@ func (a *App) playerControls(x, y float32, large bool) {
 
 	// Prev (Reef: bare icon).
 	// TODO(mygo 1.0): .Top(y + pad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	prev := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+pad), style.Width(44), style.Height(44), style.Justify(style.Center), style.Align(style.Center), style.Radius(22)).Label("上一首")
+	prev := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+pad), style.Width(44), style.Height(44), style.Justify(style.Center), style.Align(style.Center), style.Radius(22)).Label(tr(i18n.KeyWidgetMenuPrevTrack))
 	if !enabled {
 		prev.Disabled(true)
 	}
@@ -696,7 +697,7 @@ func (a *App) playerControls(x, y float32, large bool) {
 		radius = size * 0.28
 	}
 	// TODO(mygo 1.0): .Background(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	play := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+56), style.Top(y), style.Width(size), style.Height(size), style.Justify(style.Center), style.Align(style.Center), style.Radius(radius), style.Background(Col(s.Primary))).Label(map[bool]string{true: "暂停播放", false: "开始播放"}[playing])
+	play := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+56), style.Top(y), style.Width(size), style.Height(size), style.Justify(style.Center), style.Align(style.Center), style.Radius(radius), style.Background(Col(s.Primary))).Label(map[bool]string{true: tr(i18n.KeyUiDashboard00673eae), false: tr(i18n.KeyUiDashboardEc6b94fc)}[playing])
 	if !enabled {
 		play.Disabled(true)
 	}
@@ -713,7 +714,7 @@ func (a *App) playerControls(x, y float32, large bool) {
 
 	// Next (Reef: bare icon).
 	// TODO(mygo 1.0): .Top(y + pad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	next := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+size+68), style.Top(y+pad), style.Width(44), style.Height(44), style.Justify(style.Center), style.Align(style.Center), style.Radius(22)).Label("下一首")
+	next := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+size+68), style.Top(y+pad), style.Width(44), style.Height(44), style.Justify(style.Center), style.Align(style.Center), style.Radius(22)).Label(tr(i18n.KeyWidgetMenuNextTrack))
 	if !enabled {
 		next.Disabled(true)
 	}

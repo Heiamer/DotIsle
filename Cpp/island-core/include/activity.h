@@ -100,6 +100,7 @@ struct TaskbarConfig {
 };
 struct Activity {
     std::optional<PanelGeometry> panel;
+    std::wstring language = L"zh-CN";
     std::wstring dockMode = L"Top"; // Top / Side / Taskbar
     bool dragToSideDock = true;
     SideDockConfig sideDock;

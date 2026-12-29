@@ -2,6 +2,7 @@ package ui
 
 import (
 	"crypto/rand"
+	"dotisle/settings/i18n"
 	"encoding/hex"
 	"fmt"
 	"time"
@@ -35,7 +36,7 @@ func (a *App) openWechatWarning() {
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		a.pushToast("无法打开微信提醒警告，请重试。")
+		a.pushToast(tr(i18n.KeyUiWechatWarning43e359bc))
 		return
 	}
 	w := &wechatWarning{id: hex.EncodeToString(nonce[:])}
@@ -50,7 +51,7 @@ func (a *App) openWechatWarning() {
 			}
 			if err != nil || reply["success"] != true {
 				a.cancelWechatWarning()
-				a.pushToast("无法启动确认倒计时，请重试。")
+				a.pushToast(tr(i18n.KeyUiWechatWarning174d1041))
 				return
 			}
 			w.armed = true
@@ -59,7 +60,7 @@ func (a *App) openWechatWarning() {
 		if a.wechatWarning == w {
 			a.cancelWechatWarning()
 		}
-		a.pushToast("启动确认倒计时时发生内部异常，请重试。")
+		a.pushToast(tr(i18n.KeyUiWechatWarning3100c862))
 	})
 }
 
@@ -102,7 +103,7 @@ func (a *App) confirmWechatWarning(w *wechatWarning) {
 				a.cancelWechatWarning()
 			}
 			if err != nil || reply["success"] != true {
-				a.pushToast(stateString(reply, "未启用微信提醒，请重新打开警告后重试。", "message"))
+				a.pushToast(stateString(reply, tr(i18n.KeyUiWechatWarningEb09cbef), "message"))
 				return
 			}
 			// 同步开启 IM 消息聚合器中的微信平台，确保无需重复开启两处开关
@@ -110,11 +111,11 @@ func (a *App) confirmWechatWarning(w *wechatWarning) {
 			if !imBoolSetting(cfgMap, "wechat", false) {
 				a.command("imConfigure", map[string]any{"wechat": true})
 			}
-			a.pushToast("微信提醒已启用（请留意账号风控风险）。")
+			a.pushToast(tr(i18n.KeyUiWechatWarning9633492c))
 		})
 	}, func(any) {
 		w.saving = false
-		a.pushToast("确认微信提醒设置时发生内部异常，请重试。")
+		a.pushToast(tr(i18n.KeyUiWechatWarning79a1a436))
 	})
 }
 
@@ -139,23 +140,23 @@ func (a *App) wechatWarningView(width, height float32) {
 		backdrop.Style(style.Background(AlphaCol(0, .36)))
 		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
 		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		panel.Style(style.Width(dw)).Style(style.Height(dh)).Label("微信提醒风险提示")
+		panel.Style(style.Width(dw)).Style(style.Height(dh)).Label(tr(i18n.KeyUiWechatWarning9066ded2))
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {
-			Label("微信提醒风控风险提示", 28, 24, 22, s.OnSurface, true, dw-56)
-			Label("开启微信消息提醒或正文读取可能触发账号风控、限制或封号风险。", 28, 74, 14, s.OnSurface, true, dw-56)
-			Label("此功能默认关闭，不注入进程、不读取微信数据库，请自行评估风险。", 28, 104, 14, s.OnSurfaceVariant, false, dw-56)
-			Label("微信 4.0 最小化到托盘时仅支持闪烁提醒；保持窗口非最小化可识别正文。", 28, 134, 14, s.OnSurfaceVariant, false, dw-56)
-			Label("请仔细阅读以上提示，等待倒计时结束后再确认开启。", 28, 164, 14, s.OnSurfaceVariant, false, dw-56)
+			Label(tr(i18n.KeyUiWechatWarningE736fa6a), 28, 24, 22, s.OnSurface, true, dw-56)
+			Label(tr(i18n.KeyUiWechatWarning125e3dfa), 28, 74, 14, s.OnSurface, true, dw-56)
+			Label(tr(i18n.KeyUiWechatWarning3e36cad1), 28, 104, 14, s.OnSurfaceVariant, false, dw-56)
+			Label(tr(i18n.KeyUiWechatWarningC59ed863), 28, 134, 14, s.OnSurfaceVariant, false, dw-56)
+			Label(tr(i18n.KeyUiWechatWarning776b3f1a), 28, 164, 14, s.OnSurfaceVariant, false, dw-56)
 			left := w.remaining(time.Now())
-			label := "确认并启用"
+			label := tr(i18n.KeyUiWechatWarningD4f31fb0)
 			if left != 0 {
-				label = fmt.Sprintf("请阅读（%d 秒）", left)
+				label = fmt.Sprintf(tr(i18n.KeyUiWechatWarningFfa53449), left)
 			} else if w.saving {
-				label = "正在启用…"
+				label = tr(i18n.KeyUiWechatWarning49f28ebe)
 			}
-			Button(p, "取消启用微信提醒", dw-265, dh-66, 96, 40, "取消", "", true, !w.saving, a.cancelWechatWarning)
-			Button(p, "确认并启用微信提醒", dw-155, dh-66, 127, 40, label, "", false, left == 0 && !w.saving && a.Connected, func() { a.confirmWechatWarning(w) })
+			Button(p, tr(i18n.KeyUiVerificationDesign7271db2d), dw-265, dh-66, 96, 40, tr(i18n.KeyUiBackupPanel4d0b4688), "", true, !w.saving, a.cancelWechatWarning)
+			Button(p, tr(i18n.KeyUiWechatWarning8548ac8c), dw-155, dh-66, 127, 40, label, "", false, left == 0 && !w.saving && a.Connected, func() { a.confirmWechatWarning(w) })
 		})
 	})
 	if !open && !w.saving {

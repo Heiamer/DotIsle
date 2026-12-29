@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strconv"
 	"strings"
@@ -45,19 +46,19 @@ func quotaRow(state map[string]any, index int) (map[string]any, int, int) {
 
 func quotaStatus(state, settings map[string]any) string {
 	if state["nativeSources"] != true {
-		return "额度监控未就绪"
+		return tr(i18n.KeyUiQuotaPlugins59de4866)
 	}
 	if settings["enabled"] != true {
-		return "监控未启用"
+		return tr(i18n.KeyUiQuotaPlugins9e72ef7b)
 	}
 	if state["pending"] == true {
-		return "正在读取…"
+		return tr(i18n.KeyUiAboutNeoswissFcabadb2)
 	}
 	status := stateString(state, "", "status")
-	if status != "" && status != "就绪" {
+	if status != "" && status != tr(i18n.KeyUiAboutNeoswissB796f2d4) {
 		return status
 	}
-	return "暂无已启用的额度来源"
+	return tr(i18n.KeyUiQuotaPluginsB44dbffe)
 }
 
 func (a *App) quotaPluginRow(x, y, w float32) float32 {
@@ -69,13 +70,13 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 		if cap.LocalSettingKey == "" {
 			continue
 		}
-		title := cap.Name + " 本机额度"
+		title := cap.Name + tr(i18n.KeyUiQuotaPluginsE32f2699)
 		if cap.LocalSettingKey == "antigravity" {
-			title = "Antigravity 额度"
+			title = tr(i18n.KeyUiQuotaPlugins08e01f55)
 		}
 		toggleOptions = append(toggleOptions, quotaToggleOption{key: cap.LocalSettingKey, title: title})
 	}
-	toggleOptions = append(toggleOptions, quotaToggleOption{key: "codexQuestions", title: "Codex 快捷回复"})
+	toggleOptions = append(toggleOptions, quotaToggleOption{key: "codexQuestions", title: tr(i18n.KeyUiQuotaPluginsCba67d7b)})
 	extraRows := max(0, (len(toggleOptions)+1)/2-2)
 	extraH := float32(extraRows) * 41
 	height := float32(583) + extraH
@@ -112,16 +113,16 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 		a.command("aiQuotaConfigure", values)
 	}
 	appleWidgetSurface(p, overviewRect{"", x, y, w, height})
-	Label("AI 额度", x+22, y+17, 20, s.OnSurface, true, w-245)
-	toggle := pluginChoice(enabled, "停用", "启用")
-	Button(p, "配置额度来源", x+w-209, y+14, 104, 34, "配置来源", "", false, available, func() { a.quotaSources.open = true; a.Refresh() })
-	Button(p, toggle+"AI 额度监控", x+w-94, y+14, 72, 34, toggle, "", enabled, available, func() { send(!enabled, five, week, currency) })
-	Label("按周期或余额提醒 · 未配置的来源不读取", x+22, y+53, 12, s.OnSurfaceVariant, false, w-44)
+	Label(tr(i18n.KeyWidgetQuotaTitle), x+22, y+17, 20, s.OnSurface, true, w-245)
+	toggle := pluginChoice(enabled, tr(i18n.KeyUiPagesLeavesD989e551), tr(i18n.KeyUiModulesHubD4e9ca3d))
+	Button(p, tr(i18n.KeyUiQuotaPlugins6bbe0af9), x+w-209, y+14, 104, 34, tr(i18n.KeyUiQuotaPlugins6055a922), "", false, available, func() { a.quotaSources.open = true; a.Refresh() })
+	Button(p, toggle+tr(i18n.KeyWidgetQuotaMonitorTitle), x+w-94, y+14, 72, 34, toggle, "", enabled, available, func() { send(!enabled, five, week, currency) })
+	Label(tr(i18n.KeyUiQuotaPluginsF54f28c5), x+22, y+53, 12, s.OnSurfaceVariant, false, w-44)
 	layout := []struct {
 		name   string
 		value  *string
 		offset float32
-	}{{"5 小时低于（%）", &f.five, 0}, {"每周低于（%）", &f.week, 113}}
+	}{{tr(i18n.KeyUiQuotaPlugins9cdd39e0), &f.five, 0}, {tr(i18n.KeyUiQuotaPluginsF36421bf), &f.week, 113}}
 	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, field := range layout {
 		fx := x + 22 + field.offset
@@ -135,8 +136,8 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 	}
 	fiveNext, fiveOK := quotaPercent(f.five)
 	weekNext, weekOK := quotaPercent(f.week)
-	Button(p, "保存额度阈值", x+248, y+104, 72, 36, "保存", "", true, available && fiveOK && weekOK && (five != fiveNext || week != weekNext), func() { send(enabled, fiveNext, weekNext, currency) })
-	Button(p, "刷新额度数据", x+w-94, y+104, 72, 36, "刷新", "", true, available && enabled && state["pending"] != true, func() { a.command("aiQuotaRefresh", nil) })
+	Button(p, tr(i18n.KeyUiQuotaPlugins96bca2cb), x+248, y+104, 72, 36, tr(i18n.KeyUiCalendarSyncFadf24db), "", true, available && fiveOK && weekOK && (five != fiveNext || week != weekNext), func() { send(enabled, fiveNext, weekNext, currency) })
+	Button(p, tr(i18n.KeyUiQuotaPlugins702bb623), x+w-94, y+104, 72, 36, tr(i18n.KeyUiExtensions2038108eaa), "", true, available && enabled && state["pending"] != true, func() { a.command("aiQuotaRefresh", nil) })
 	t := theme60(p)
 	choice := func(label string, x, y, w float32, text string, on bool, pick func()) {
 		kind := ButtonKindInset
@@ -145,24 +146,24 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 		}
 		Button60(&t, label, x, y, w, 34, text, "", kind, available, pick).Label(label).AccessSelected(on)
 	}
-	Label("中转站低余额提醒", x+22, y+161, 13, s.OnSurface, true, 172)
-	choice("美元余额提醒", x+22, y+184, 98, "美元 < US$1", currency == "USD", func() {
+	Label(tr(i18n.KeyUiQuotaPluginsFb6d03f0), x+22, y+161, 13, s.OnSurface, true, 172)
+	choice(tr(i18n.KeyUiQuotaPluginsD176a1c4), x+22, y+184, 98, tr(i18n.KeyUiQuotaPlugins8436dd80), currency == "USD", func() {
 		if currency != "USD" {
 			send(enabled, five, week, "USD")
 		}
 	})
-	choice("人民币余额提醒", x+129, y+184, 98, "人民币 < ¥1", currency == "CNY", func() {
+	choice(tr(i18n.KeyUiQuotaPlugins419c4971), x+129, y+184, 98, tr(i18n.KeyUiQuotaPlugins14f6d196), currency == "CNY", func() {
 		if currency != "CNY" {
 			send(enabled, five, week, "CNY")
 		}
 	})
-	choice("积分余额提醒", x+236, y+184, 98, "积分 < 1", currency == "POINTS", func() {
+	choice(tr(i18n.KeyUiQuotaPluginsCec41f3d), x+236, y+184, 98, tr(i18n.KeyUiQuotaPlugins8f18ba89), currency == "POINTS", func() {
 		if currency != "POINTS" {
 			send(enabled, five, week, "POINTS")
 		}
 	})
-	Label("只提醒所选单位，不换算 TOKEN。", x+22, y+222, 12, s.OnSurfaceVariant, false, w-44)
-	Label("开启后才随本机 Agent 上岛；中转站单独绑定。", x+22, y+244, 12, s.OnSurfaceVariant, false, w-44)
+	Label(tr(i18n.KeyUiQuotaPlugins482925fb), x+22, y+222, 12, s.OnSurfaceVariant, false, w-44)
+	Label(tr(i18n.KeyUiQuotaPluginsC2a4964f), x+22, y+244, 12, s.OnSurfaceVariant, false, w-44)
 	gap := float32(8)
 	cell := min(float32(186), (w-44-gap)/2)
 	for i, option := range toggleOptions {
@@ -170,7 +171,7 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 		left := x + 22 + float32(i%2)*(cell+gap)
 		top := y + 267 + 41*float32(i/2)
 		key := option.key
-		choice(option.title, left, top, cell, option.title+pluginChoice(on, " · 开", " · 关"), on, func() {
+		choice(option.title, left, top, cell, option.title+pluginChoice(on, tr(i18n.KeyUiQuotaPlugins59db8957), tr(i18n.KeyUiQuotaPluginsEfb6db51)), on, func() {
 			send(enabled, five, week, currency, key)
 		})
 	}
@@ -179,34 +180,34 @@ func (a *App) quotaPluginRow(x, y, w float32) float32 {
 	row, index, count := quotaRow(state, f.row)
 	if row == nil {
 		Label(quotaStatus(state, settings), x+22, y+247, 15, s.OnSurface, true, w-44)
-		Label("可添加 DeepSeek Harness、New API、Sub2API 等已转译来源。", x+22, y+278, 12, s.OnSurfaceVariant, false, w-44)
+		Label(tr(i18n.KeyUiQuotaPlugins9d7bd338), x+22, y+278, 12, s.OnSurfaceVariant, false, w-44)
 	} else {
 		quotaLogo(p.Dark, x+22, y+240, 26, stateString(row, "", "provider"))
-		Label(stateString(row, "额度来源", "name"), x+56, y+242, 17, s.OnSurface, true, w-208)
+		Label(stateString(row, tr(i18n.KeyUiQuota60B88f10e8), "name"), x+56, y+242, 17, s.OnSurface, true, w-208)
 		Label(strings.Trim(strings.Join([]string{stateString(row, "", "status"), stateString(row, "", "plan")}, " · "), " ·"), x+22, y+273, 12, s.OnSurfaceVariant, false, w-44)
 		Label(fmt.Sprintf("%d / %d", index+1, count), x+w-139, y+248, 12, s.OnSurfaceVariant, false, 57)
-		IconButton(p, "上一个额度来源", x+w-83, y+237, 28, 28, "arrow_back", false, index > 0, func() { f.row = index - 1; f.metric = 0 })
-		IconButton(p, "下一个额度来源", x+w-50, y+237, 28, 28, "arrow_forward", false, index+1 < count, func() { f.row = index + 1; f.metric = 0 })
+		IconButton(p, tr(i18n.KeyUiQuotaPlugins15587771), x+w-83, y+237, 28, 28, "arrow_back", false, index > 0, func() { f.row = index - 1; f.metric = 0 })
+		IconButton(p, tr(i18n.KeyUiQuotaPlugins8b91c5e0), x+w-50, y+237, 28, 28, "arrow_forward", false, index+1 < count, func() { f.row = index + 1; f.metric = 0 })
 		metrics := quotaDetailMetrics(row)
 		at := min(max(f.metric, 0), max(len(metrics)-1, 0)/3*3)
 		for i := at; i < min(at+3, len(metrics)); i++ {
 			metric, _ := metrics[i].(map[string]any)
-			label := stateString(metric, "额度", "label")
+			label := stateString(metric, tr(i18n.KeyUiQuota203fa9a9d3), "label")
 			if epoch, ok := stateFloat(metric, "resetAt"); ok {
-				label += " · " + time.Unix(int64(epoch), 0).Format("01/02 15:04") + " 重置"
+				label += " · " + time.Unix(int64(epoch), 0).Format("01/02 15:04") + tr(i18n.KeyUiQuota20C5f940ce)
 			}
 			line := y + 308 + float32(i-at)*31
 			Label(label, x+22, line, 12, s.OnSurfaceVariant, false, w*.55-28)
 			Label(stateString(metric, "—", "value"), x+w*.56, line, 13, s.OnSurface, true, w*.44-22)
 		}
 		if len(metrics) == 0 {
-			Label("该渠道还没有可显示的额度。", x+22, y+311, 12, s.OnSurfaceVariant, false, w-44)
+			Label(tr(i18n.KeyUiQuotaPlugins31bcf814), x+22, y+311, 12, s.OnSurfaceVariant, false, w-44)
 		} else if len(metrics) > 3 {
-			IconButton(p, "上一组额度", x+w-83, y+396, 28, 28, "arrow_back", false, at > 0, func() { f.metric = at - 3 })
-			IconButton(p, "下一组额度", x+w-50, y+396, 28, 28, "arrow_forward", false, at+3 < len(metrics), func() { f.metric = at + 3 })
+			IconButton(p, tr(i18n.KeyUiQuotaPlugins1581b509), x+w-83, y+396, 28, 28, "arrow_back", false, at > 0, func() { f.metric = at - 3 })
+			IconButton(p, tr(i18n.KeyUiQuotaPlugins4f8ec9eb), x+w-50, y+396, 28, 28, "arrow_forward", false, at+3 < len(metrics), func() { f.metric = at + 3 })
 		}
 	}
-	Button(p, "将 AI 额度卡添加到概览", x+22, y+406, 132, 32, "添加到概览", "add", true, true, a.addQuotaOverviewCard)
+	Button(p, tr(i18n.KeyUiQuotaPlugins6991f2e6), x+22, y+406, 132, 32, tr(i18n.KeyUiPlugins577dddbc), "add", true, true, a.addQuotaOverviewCard)
 	return y - offset + height + 12
 }
 
@@ -214,13 +215,13 @@ func (a *App) addQuotaOverviewCard() {
 	a.loadOverview()
 	for _, key := range a.overview.config.Cards {
 		if key == "aiQuota" {
-			a.pushToast("AI 额度已在概览中")
+			a.pushToast(tr(i18n.KeyUiQuotaPluginsD300c792))
 			return
 		}
 	}
 	a.overview.config.Cards = append(a.overview.config.Cards, "aiQuota")
 	a.saveOverview()
-	a.pushToast("AI 额度已添加到概览")
+	a.pushToast(tr(i18n.KeyUiQuotaPlugins7318dde2))
 }
 
 func quotaHasWindows(row map[string]any) bool {
@@ -263,40 +264,40 @@ func quotaOverviewToken(row map[string]any) string {
 
 func (a *App) dashboardQuota(r overviewRect) {
 	p, s := &a.Palette, &a.Palette.Scheme
-	a.cardHeader(r, "AI 额度")
+	a.cardHeader(r, tr(i18n.KeyWidgetQuotaTitle))
 	state, _ := a.State["aiQuota"].(map[string]any)
 	settings, _ := state["settings"].(map[string]any)
 	row, index, count := quotaRow(state, a.quotaFields.row)
 	x, y, w := r.x+20, r.y, r.w-40
 	if row == nil {
 		Label(quotaStatus(state, settings), x, y+62, 15, s.OnSurface, true, w)
-		Label("设置额度来源，查看实时余额和用量。", x, y+92, 12, s.OnSurfaceVariant, false, w)
+		Label(tr(i18n.KeyUiQuotaPlugins08fa374c), x, y+92, 12, s.OnSurfaceVariant, false, w)
 	} else {
 		quotaLogo(p.Dark, x, y+55, 24, stateString(row, "", "provider"))
-		Label(stateString(row, "额度来源", "name"), x+32, y+58, 15, s.OnSurface, true, w-107)
+		Label(stateString(row, tr(i18n.KeyUiQuota60B88f10e8), "name"), x+32, y+58, 15, s.OnSurface, true, w-107)
 		if count > 1 {
-			IconButton(p, "概览：上一个额度来源", x+w-64, y+51, 27, 27, "arrow_back", false, index > 0, func() { a.quotaFields.row = index - 1; a.quotaFields.metric = 0 })
-			IconButton(p, "概览：下一个额度来源", x+w-30, y+51, 27, 27, "arrow_forward", false, index+1 < count, func() { a.quotaFields.row = index + 1; a.quotaFields.metric = 0 })
+			IconButton(p, tr(i18n.KeyUiQuotaPlugins2a171b6d), x+w-64, y+51, 27, 27, "arrow_back", false, index > 0, func() { a.quotaFields.row = index - 1; a.quotaFields.metric = 0 })
+			IconButton(p, tr(i18n.KeyUiQuotaPlugins0cc22848), x+w-30, y+51, 27, 27, "arrow_forward", false, index+1 < count, func() { a.quotaFields.row = index + 1; a.quotaFields.metric = 0 })
 		}
-		Label(stateString(row, "等待更新", "status"), x, y+86, 12, s.OnSurfaceVariant, false, w)
+		Label(stateString(row, tr(i18n.KeyUiQuota60Dfc0ea2e), "status"), x, y+86, 12, s.OnSurfaceVariant, false, w)
 		metrics, _ := row["metrics"].([]any)
 		if quotaHasWindows(row) {
-			for i, m := range []struct{ title, key string }{{"5 小时剩余", "fiveHour"}, {"本周剩余", "weekly"}} {
+			for i, m := range []struct{ title, key string }{{tr(i18n.KeyUiQuotaPluginsA14c6ae9), "fiveHour"}, {tr(i18n.KeyUiQuotaPluginsC8668078), "weekly"}} {
 				left := x + float32(i)*(w/2+4)
 				Label(m.title, left, y+123, 12, s.OnSurfaceVariant, false, w/2-4)
 				Label(quotaFormat(row, m.key), left, y+149, 24, s.OnSurface, true, w/2-4)
 			}
 		} else if token := quotaOverviewToken(row); token != "" {
-			Label("剩余 TOKEN / 总量", x, y+123, 12, s.OnSurfaceVariant, false, w)
+			Label(tr(i18n.KeyUiQuotaPlugins88e3ab8f), x, y+123, 12, s.OnSurfaceVariant, false, w)
 			Label(token, x, y+149, 16, s.OnSurface, true, w)
 		} else if row["provider"] == "zcode" {
-			Label("当前额度", x, y+123, 12, s.OnSurfaceVariant, false, w)
+			Label(tr(i18n.KeyUiQuotaPlugins42440e9d), x, y+123, 12, s.OnSurfaceVariant, false, w)
 			Label("—", x, y+149, 21, s.OnSurface, true, w)
 		} else if len(metrics) > 0 {
 			metric, _ := metrics[0].(map[string]any)
-			Label(stateString(metric, "当前额度", "label"), x, y+123, 12, s.OnSurfaceVariant, false, w)
+			Label(stateString(metric, tr(i18n.KeyUiQuotaPlugins42440e9d), "label"), x, y+123, 12, s.OnSurfaceVariant, false, w)
 			Label(stateString(metric, "—", "value"), x, y+149, 21, s.OnSurface, true, w)
 		}
 	}
-	Button(p, "打开 AI 额度插件设置", x, y+r.h-51, min(138, w), 32, "额度设置", "", false, true, func() { a.navigate(PagePlugins) })
+	Button(p, tr(i18n.KeyUiQuotaPluginsA520161c), x, y+r.h-51, min(138, w), 32, tr(i18n.KeyUiQuotaPlugins24d9b288), "", false, true, func() { a.navigate(PagePlugins) })
 }

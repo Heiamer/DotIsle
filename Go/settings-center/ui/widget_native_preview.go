@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"encoding/json"
 	"time"
 
@@ -77,9 +78,9 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 	if result.bitmap != nil {
 		ui.Image(result.bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true)
 	} else {
-		label := "正在加载预览…"
+		label := tr(i18n.KeyUiWidgetNativePreview3117effd)
 		if cached {
-			label = "预览不可用"
+			label = tr(i18n.KeyUiWidgetNativePreview5ab95f41)
 		}
 		CenteredText(label, x, y, w, h, 12, theme60(&a.Palette).secondary, false).IgnoreInput(true)
 	}

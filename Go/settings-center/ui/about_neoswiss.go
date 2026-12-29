@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"time"
@@ -287,7 +288,7 @@ func paintAboutGlyphMatrix(p *Palette, tk neoSwissTokens,
 		style.Radius(14), style.Background(Col(panelBg)),
 		style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.10)),
 		style.Overflow(style.Clip),
-	).Label("DotIsle 点阵标识")
+	).Label(tr(i18n.KeyUiAboutNeoswissF2a3e579))
 	st := aboutMatrixSt
 	if st.startTime.IsZero() {
 		st.startTime = c.Now()
@@ -411,29 +412,29 @@ func paintNeoSwissProgress(p *Palette, tk neoSwissTokens, x, y, w float32, phase
 func aboutPhaseBadge(phase string) string {
 	switch phase {
 	case "checking":
-		return "检测中"
+		return tr(i18n.KeyUiAboutNeoswiss769ff6f5)
 	case "available":
-		return "有更新"
+		return tr(i18n.KeyUiAboutNeoswissD0a9c9cd)
 	case "downloading":
-		return "下载中"
+		return tr(i18n.KeyUiAboutNeoswiss327d59b5)
 	case "switching":
-		return "切源中"
+		return tr(i18n.KeyUiAboutNeoswiss92638d5e)
 	case "verifying":
-		return "校验中"
+		return tr(i18n.KeyUiAboutNeoswissF6437554)
 	case "ready":
-		return "已就绪"
+		return tr(i18n.KeyUiAboutNeoswissF2afde89)
 	case "applying", "restarting":
-		return "安装中"
+		return tr(i18n.KeyUiAboutNeoswiss411642f1)
 	case "completed":
-		return "已完成"
+		return tr(i18n.KeyCommonStatusCompleted)
 	case "failed":
-		return "异常"
+		return tr(i18n.KeyUiAboutNeoswiss5caf2793)
 	case "cancelled":
-		return "已取消"
+		return tr(i18n.KeyUiAboutNeoswissA5ffdc95)
 	case "skipped":
-		return "已跳过"
+		return tr(i18n.KeyUiAboutNeoswiss9f38afd4)
 	}
-	return "就绪"
+	return tr(i18n.KeyUiAboutNeoswissB796f2d4)
 }
 
 // aboutNeoSwissBody 渲染融合 Neo-Swiss 印刷网格与 Kimi 字符矩阵动画的「关于与更新」页面。
@@ -460,7 +461,7 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 
 	// 精密点阵风格品牌主卡：左上角 3×3 点阵状态灯 + 清晰版本与通道徽标 + 右侧 49×11 圆形 LED DOTISLE 点阵屏
 	card60(&t, x, y, w, 134, 0)
-	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(134)).Label("关于点屿品牌卡片").IgnoreInput(true).
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(134)).Label(tr(i18n.KeyUiAboutNeoswiss2ebb03ec)).IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			// 左半卡极克制点阵纹理装饰（4 行细微圆点）
 			dotCol := AlphaCol(t.text, 0.06)
@@ -475,19 +476,19 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 		dotC := AlphaCol(t.blue, 0.35+0.32*float64(i))
 		ui.Box().Style(style.Position(style.Absolute), style.Left(x+22+float32(i)*8), style.Top(y+18), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(dotC)).IgnoreInput(true)
 	}
-	heading60("点屿  DotIsle", x+22, y+30, 23, t.text, 210)
-	channelLabel := "正式版"
+	heading60(tr(i18n.KeyUiAboutNeoswissAc06f93c), x+22, y+30, 23, t.text, 210)
+	channelLabel := tr(i18n.KeyUiAboutNeoswiss66a09c3a)
 	if channel == "beta" {
-		channelLabel = "测试版"
+		channelLabel = tr(i18n.KeyUiAboutNeoswiss6bb1fe4c)
 	}
-	label60("v"+version+"  ·  "+channelLabel+"  ·  Skia + Yoga 原生内核", x+22, y+64, 12.5, t.secondary, 400, w*0.48)
-	Button60(&t, "about-notes", x+22, y+90, 108, 30, "本次更新", "arrow_forward", ButtonKindInset, a.releaseVersion() != "", a.openInstalledNotes).Label("查看本版更新内容")
+	label60("v"+version+"  ·  "+channelLabel+tr(i18n.KeyUiAboutNeoswiss37142f59), x+22, y+64, 12.5, t.secondary, 400, w*0.48)
+	Button60(&t, "about-notes", x+22, y+90, 108, 30, tr(i18n.KeyUiAboutNeoswiss696d0b6d), "arrow_forward", ButtonKindInset, a.releaseVersion() != "", a.openInstalledNotes).Label(tr(i18n.KeyUiAboutNeoswiss5fbde00f))
 	mw := min(float32(400), w*.48)
 	paintAboutGlyphMatrix(p, tk, x+w-mw-14, y+14, mw, 106, phase, progress)
 	y += 150
 	// 点阵风软件更新状态卡（带 24 点阵进度指示条）
 	card60(&t, x, y, w, 130, 0)
-	heading60("软件更新", x+20, y+16, 17, t.text, 92)
+	heading60(tr(i18n.KeyUpdaterUiHeader), x+20, y+16, 17, t.text, 92)
 	tone := themes.ToneNeutral
 	switch phase {
 	case "failed":
@@ -498,24 +499,24 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 	Badge60(&t, tone, aboutPhaseBadge(phase), x+108, y+17)
 	status := leafUpdateStatus(phase)
 	if phase == "idle" {
-		status = channelLabel + "渠道 · 当前已是最新版本 v" + version
+		status = channelLabel + tr(i18n.KeyUiAboutNeoswiss7dd1b84e) + version
 	}
 	if v := leafStr(u["version"], ""); v != "" && phase != "idle" {
 		status += "  ·  v" + normalVersion(v)
 	}
 	message := leafStr(u["message"], "")
 	if message == "" {
-		message = "检查当前渠道是否有新版本"
+		message = tr(i18n.KeyUiAboutNeoswiss04123273)
 	}
 	if !a.Connected && phase == "idle" {
-		message = "连接点屿主程序后即可检查更新"
+		message = tr(i18n.KeyUiAboutNeoswissF60d2826)
 	}
 	if phase == "downloading" {
-		message = fmt.Sprintf("已下载 %.1f MB", received/1048576)
+		message = fmt.Sprintf(tr(i18n.KeyUiAboutNeoswissBfa05a84), received/1048576)
 		if total > 0 {
 			message += fmt.Sprintf(" / %.1f MB（%.0f%%）", total/1048576, progress*100)
 		} else {
-			message += " · 总大小未知"
+			message += tr(i18n.KeyUiAboutNeoswiss6ee2d99f)
 		}
 	}
 	label60(status, x+20, y+50, 14, t.text, 500, w-208).Style(style.Overflow(style.Clip))
@@ -544,7 +545,7 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 		})
 	if label, cmd := leafUpdateAction(phase); cmd != "" {
 		if cmd == "updateReview" && a.updateReviewLoading {
-			label = "正在读取…"
+			label = tr(i18n.KeyUiAboutNeoswissFcabadb2)
 		}
 		by := y + 40
 		if phase == "ready" {
@@ -556,23 +557,23 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 			} else {
 				a.command(cmd, nil)
 			}
-		}).Label("更新" + cmd)
+		}).Label(tr(i18n.KeyUiAboutNeoswissD9db02d0) + cmd)
 	}
 	if phase == "ready" {
-		Button60(&t, "about-cancel", x+w-166, y+64, 146, 30, "取消更新", "", ButtonKindSecondary, a.Connected, func() { a.command("updateCancel", nil) }).Label("取消就绪的更新")
+		Button60(&t, "about-cancel", x+w-166, y+64, 146, 30, tr(i18n.KeyUiAboutNeoswissD00d1d7d), "", ButtonKindSecondary, a.Connected, func() { a.command("updateCancel", nil) }).Label(tr(i18n.KeyUiAboutNeoswiss101db15b))
 	}
 	y += 142
-	heading60("更新偏好", x, y, 16, t.text, w)
+	heading60(tr(i18n.KeyUiAboutNeoswiss24b6e2b0), x, y, 16, t.text, w)
 	y += 32
 	card60(&t, x, y, w, 198, 0)
 	on := a.leafBool("AutoCheckUpdatesEnabled", true)
-	label60("自动检查更新", x+20, y+11, 14, t.text, 500, w-104)
-	label60("后台检查，下载和安装前由你确认", x+20, y+35, 12, t.secondary, 400, w-104)
-	toggle60(&t, x+w-60, y+21, on, func() { a.pushNative("AutoCheckUpdatesEnabled", !on) }).Label("自动检查更新").AccessSelected(on)
+	label60(tr(i18n.KeyUiAboutNeoswissF54e16b8), x+20, y+11, 14, t.text, 500, w-104)
+	label60(tr(i18n.KeyUiAboutNeoswiss6cbaf908), x+20, y+35, 12, t.secondary, 400, w-104)
+	toggle60(&t, x+w-60, y+21, on, func() { a.pushNative("AutoCheckUpdatesEnabled", !on) }).Label(tr(i18n.KeyUiAboutNeoswissF54e16b8)).AccessSelected(on)
 	choice := func(top float32, title, detail, cmd, active string, options [2][2]string) {
 		rule60(&t, x+20, top, w-40)
 		if locked {
-			detail = "更新结束或取消后可切换"
+			detail = tr(i18n.KeyUiAboutNeoswiss492bcb8f)
 		}
 		label60(title, x+20, top+11, 14, t.text, 500, w-232)
 		label60(detail, x+20, top+35, 12, t.secondary, 400, w-232).Style(style.Overflow(style.Clip))
@@ -594,12 +595,12 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 			}).Label(name).AccessSelected(selected)
 		}
 	}
-	choice(y+66, "更新渠道", "测试版可提前体验新功能", "updateChannel", channel, [2][2]string{{"正式版", "stable"}, {"测试版", "beta"}})
-	choice(y+132, "更新源", "优先使用所选源，失败时自动切换", "updateSource", source, [2][2]string{{"GITCODE", "gitcode"}, {"GITHUB", "github"}})
+	choice(y+66, tr(i18n.KeyUiAboutNeoswiss8af0ad9f), tr(i18n.KeyUiAboutNeoswiss280d8525), "updateChannel", channel, [2][2]string{{tr(i18n.KeyUiAboutNeoswiss66a09c3a), "stable"}, {tr(i18n.KeyUiAboutNeoswiss6bb1fe4c), "beta"}})
+	choice(y+132, tr(i18n.KeyUiAboutNeoswiss04acd641), tr(i18n.KeyUiAboutNeoswissC0972763), "updateSource", source, [2][2]string{{"GITCODE", "gitcode"}, {"GITHUB", "github"}})
 	y += 214
 	card60(&t, x, y, w, 62, 0)
-	label60("点屿开屏动画", x+20, y+20, 14, t.text, 500, w-188)
-	Button60(&t, "about-replay", x+w-158, y+14, 138, 34, "重播开屏动画", "play", ButtonKindSecondary, true, func() {
+	label60(tr(i18n.KeyUiAboutNeoswiss79d1d355), x+20, y+20, 14, t.text, 500, w-188)
+	Button60(&t, "about-replay", x+w-158, y+14, 138, 34, tr(i18n.KeyUiAboutNeoswiss471a568b), "play", ButtonKindSecondary, true, func() {
 		a.signaturePending = true
 		a.signatureStart = time.Time{}
 		a.Refresh()

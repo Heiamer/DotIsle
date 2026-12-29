@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"maps"
 	"strings"
 	"time"
@@ -111,12 +112,12 @@ func (a *App) applyCitySaveReply(draft *cityPromptState, reply map[string]any, e
 	}
 	draft.saving = false
 	if err != nil {
-		draft.error = "保存失败：" + err.Error()
+		draft.error = tr(i18n.KeyUiCalendarSyncB1216300) + err.Error()
 		a.Refresh()
 		return
 	}
 	if reply["success"] != true {
-		draft.error = stateString(reply, "城市未保存，请重试。", "message")
+		draft.error = stateString(reply, tr(i18n.KeyUiWeatherCity68585590), "message")
 		a.Refresh()
 		return
 	}
@@ -136,7 +137,7 @@ func (a *App) applyCitySaveReply(draft *cityPromptState, reply map[string]any, e
 	nextState["settings"] = nextSettings
 	a.State = nextState
 	a.cityPrompt = nil
-	a.pushToast("城市已保存")
+	a.pushToast(tr(i18n.KeyUiWeatherCity5c7c9f86))
 }
 
 func (a *App) saveCityPrompt() {
@@ -146,15 +147,15 @@ func (a *App) saveCityPrompt() {
 	}
 	city := strings.TrimSpace(draft.text)
 	if city == "" {
-		draft.error = "请填写城市名称，例如上海或北京。"
+		draft.error = tr(i18n.KeyUiWeatherCityD0f70f0f)
 		return
 	}
 	if utf8.RuneCountInString(city) > 64 {
-		draft.error = "城市名称请控制在 64 个字以内。"
+		draft.error = tr(i18n.KeyUiWeatherCityEa15702a)
 		return
 	}
 	if a.Win == nil || !a.Connected {
-		draft.error = "暂未连接到点屿，请连接后重试。"
+		draft.error = tr(i18n.KeyUiWeatherCity47b8b637)
 		return
 	}
 	draft.saving, draft.sent, draft.error = true, city, ""
@@ -163,7 +164,7 @@ func (a *App) saveCityPrompt() {
 		a.applyAsync(func() { a.applyCitySaveReply(draft, reply, err) })
 	}, func(any) {
 		draft.saving = false
-		draft.error = "保存城市时发生内部异常，请重试。"
+		draft.error = tr(i18n.KeyUiWeatherCityB049260d)
 	})
 }
 
@@ -196,11 +197,11 @@ func (a *App) cityPromptView() {
 		panel.Style(s.Width(dw)).Style(s.Height(dh))
 		modalSurface60(&panel, &t)
 		panel.Children(func() {
-			heading60("设置所在城市", 24, 23, 17, t.text, dw-96)
-			label60("填写城市后，查看当地天气和降水提醒。", 24, 49, 13, t.secondary, 400, dw-48)
+			heading60(tr(i18n.KeyUiWeatherCityB1e6abeb), 24, 23, 17, t.text, dw-96)
+			label60(tr(i18n.KeyUiWeatherCityA8133470), 24, 49, 13, t.secondary, 400, dw-48)
 			// TODO(mygo 1.0): .Left(dw - 52) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			close := ui.ButtonBase().Key("city-dismiss").Style(s.Position(s.Absolute), s.Left(dw-52), s.Top(16), s.Width(28), s.Height(28), s.Radius(8), s.Background(Col(t.inset))).Label("稍后填写城市").Disabled(draft.saving)
+			close := ui.ButtonBase().Key("city-dismiss").Style(s.Position(s.Absolute), s.Left(dw-52), s.Top(16), s.Width(28), s.Height(28), s.Radius(8), s.Background(Col(t.inset))).Label(tr(i18n.KeyUiWeatherCityFb9cb2d5)).Disabled(draft.saving)
 			if !draft.saving {
 				close.Style(s.Hover(s.Background(Col(t.control))))
 			}
@@ -213,7 +214,7 @@ func (a *App) cityPromptView() {
 			})
 			close.Children(func() { icon60("close", 7, 7, 14, t.secondary).IgnoreInput(true) })
 
-			label60("城市", 24, 83, 12, t.text, 500, dw-48)
+			label60(tr(i18n.KeyUiWeatherCity590157b8), 24, 83, 12, t.text, 500, dw-48)
 			const inputTop, inputH, locationTop = 104, 40, 172
 			// TODO(mygo 1.0): .Width(dw - 48) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -222,43 +223,43 @@ func (a *App) cityPromptView() {
 			textSig := ui.NewSignal(draft.text)
 			ui.Effect(func() { draft.text = textSig.Get() })
 			input := ui.TextInputBase(textSig).
-				Placeholder("例如 上海 / Beijing").
-				MaxLength(64).Style(s.Position(s.Absolute), s.Left(35), s.Top(inputTop+9), s.Width(dw-70), s.Height(22), s.FixedLineHeight(22), s.Font(textFamily60("城市")), s.FontSize(14), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("城市 · 例如 上海 / Beijing").Disabled(draft.saving)
+				Placeholder(tr(i18n.KeyUiWeatherCity8e6f78c9)).
+				MaxLength(64).Style(s.Position(s.Absolute), s.Left(35), s.Top(inputTop+9), s.Width(dw-70), s.Height(22), s.FixedLineHeight(22), s.Font(textFamily60(tr(i18n.KeyUiWeatherCity590157b8))), s.FontSize(14), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label(tr(i18n.KeyUiWeatherCityA8978a65)).Disabled(draft.saving)
 			FieldOutline(24, inputTop, dw-48, inputH, 8, input.Focused() && !draft.saving, t.blue)
 
-			locationLabel := "定位当前城市"
+			locationLabel := tr(i18n.KeyUiWeatherCityC668c9ee)
 			if draft.locating {
-				locationLabel = "正在定位…"
+				locationLabel = tr(i18n.KeyUiWeatherCityCab9215e)
 			}
 			Button60(&t, locationLabel, 24, locationTop, 112, 30, locationLabel, "", 3, !draft.locating && !draft.saving, func() {
 				a.requestWeatherLocation(draft)
-			}).Label("定位当前城市")
-			label60("按网络 IP 估算（wttr.in），不上传 GPS。", 148, locationTop+7, 12, t.secondary, 400, dw-172)
+			}).Label(tr(i18n.KeyUiWeatherCityC668c9ee))
+			label60(tr(i18n.KeyUiWeatherCityB4f75864), 148, locationTop+7, 12, t.secondary, 400, dw-172)
 			statusY := float32(213)
 			if draft.location != "" {
-				label60("定位结果："+draft.location+" · 请确认或直接修改", 24, statusY, 12, t.secondary, 400, dw-48)
+				label60(tr(i18n.KeyUiWeatherCity09325c32)+draft.location+tr(i18n.KeyUiWeatherCityE19b3d83), 24, statusY, 12, t.secondary, 400, dw-48)
 				statusY += 20
 			}
 			if draft.error != "" {
 				label60(draft.error, 24, statusY, 12, t.red, 400, dw-48)
 			}
 			rule60(&t, 24, dh-61, dw-48)
-			Button60(&t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, func() {
+			Button60(&t, tr(i18n.KeyUiWeatherCity93507a85), dw-210, dh-47, 84, 32, tr(i18n.KeyUiWeatherCity93507a85), "", 3, !draft.saving, func() {
 				if !draft.saving {
 					open = false
 					a.cityPrompt = nil
 				}
 			})
-			label := "保存城市"
+			label := tr(i18n.KeyUiWeatherCity649aa20f)
 			kind := 0
 			if draft.saving {
-				label = "正在保存…"
+				label = tr(i18n.KeyUiWeatherCity9ca32f98)
 			}
 			if draft.saving || !a.Connected {
 				kind = 1
 			}
-			Button60(&t, "保存城市", dw-118, dh-47, 94, 32, label, "", kind, !draft.saving && a.Connected, a.saveCityPrompt).
-				Label("保存城市")
+			Button60(&t, tr(i18n.KeyUiWeatherCity649aa20f), dw-118, dh-47, 94, 32, label, "", kind, !draft.saving && a.Connected, a.saveCityPrompt).
+				Label(tr(i18n.KeyUiWeatherCity649aa20f))
 		})
 	})
 	if !open && !draft.saving {

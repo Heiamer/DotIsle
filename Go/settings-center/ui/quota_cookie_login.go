@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"dotisle/settings/i18n"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -203,7 +204,7 @@ func quotaCookiesThroughTab(ctx context.Context, port int, e quotaCookieEdition,
 func quotaCookieLogin(ctx context.Context, kind string, notify func()) (quotaSession, error) {
 	browser := quotaChromium()
 	if browser == "" {
-		return quotaSession{}, errors.New("找不到 Microsoft Edge 或 Google Chrome。")
+		return quotaSession{}, errors.New(tr(i18n.KeyUiQuotaCookieLoginA781540d))
 	}
 	e := quotaCookieProvider(kind)
 	if e.home == "" {
@@ -251,7 +252,7 @@ func quotaCookieLogin(ctx context.Context, kind string, notify func()) (quotaSes
 	for quotaWait(ctx, 1200*time.Millisecond) {
 		select {
 		case <-done:
-			return quotaSession{}, errors.New("登录窗口已关闭，未保存登录。")
+			return quotaSession{}, errors.New(tr(i18n.KeyUiQuotaCookieLogin8c3a846c))
 		default:
 		}
 		cookie, csrf := quotaCookieHeader(e.endpoint, quotaCookiesThroughTab(ctx, port, e, origin))

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"dotisle/settings/desktop"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"dotisle/settings/ui/core"
 	"encoding/json"
@@ -78,9 +79,9 @@ type musicEditor struct {
 
 var nativeMusicLayout = desktop.Layout
 
-var layoutThumbs = append(append([][2]string{{"无滑块", "None"}}, leafProgressThumbs...),
-	[2]string{"圆点", "Default"}, [2]string{"饼干", "Cookie"}, [2]string{"四叶", "Clover"}, [2]string{"八叶", "Clover8"},
-	[2]string{"宝石", "Gem"}, [2]string{"三角", "Triangle"}, [2]string{"五角", "Pentagon"}, [2]string{"十二叶", "Cookie12"})
+var layoutThumbs = append(append([][2]string{{tr(i18n.KeyUiLayoutEditor9148b805), "None"}}, leafProgressThumbs...),
+	[2]string{tr(i18n.KeyUiLayoutEditor8fba6cd6), "Default"}, [2]string{tr(i18n.KeyUiLayoutEditorBd3f702e), "Cookie"}, [2]string{tr(i18n.KeyUiLayoutEditor22b4c437), "Clover"}, [2]string{tr(i18n.KeyUiLayoutEditor1a3e5d37), "Clover8"},
+	[2]string{tr(i18n.KeyUiLayoutEditor92e5dcd9), "Gem"}, [2]string{tr(i18n.KeyUiLayoutEditorB721d167), "Triangle"}, [2]string{tr(i18n.KeyUiLayoutEditorFe8391d0), "Pentagon"}, [2]string{tr(i18n.KeyUiLayoutEditor0a79a03b), "Cookie12"})
 
 func (layout *musicLayout) selectThumb(value string) {
 	layout.ThumbEnabled = value != "None"
@@ -277,7 +278,7 @@ func (a *App) applyMusicLayout() {
 				return
 			}
 			if reply["success"] != true {
-				e.Error = stateString(reply, "布局保存失败", "message")
+				e.Error = stateString(reply, tr(i18n.KeyUiLayoutEditor19e616ca), "message")
 				return
 			}
 			e.Baseline = raw
@@ -286,7 +287,7 @@ func (a *App) applyMusicLayout() {
 		})
 	}, func(any) {
 		e.Pending = false
-		e.Error = "保存布局时发生内部异常，请重试"
+		e.Error = tr(i18n.KeyUiLayoutEditorD57b1633)
 	})
 }
 
@@ -320,7 +321,7 @@ func (a *App) musicLayoutEditor(p *Palette, x, y, w float32) float32 {
 	if a.musicEditor == nil {
 		draft, elements, height, err := decodeLayout(a.settings()["MusicCustomLayout"], a.leafString("MusicExpandedLayout", "Console"), a.leafFloat("FontSize", 14))
 		if err != nil {
-			Label("布局编辑器加载失败："+err.Error(), x, y, 13, p.Scheme.Error, false, w)
+			Label(tr(i18n.KeyUiLayoutEditor943eea39)+err.Error(), x, y, 13, p.Scheme.Error, false, w)
 			return y + 60
 		}
 		if !draft.Enabled {
@@ -342,25 +343,25 @@ func (a *App) musicLayoutEditor(p *Palette, x, y, w float32) float32 {
 	e.BaseLayout, e.FontSize = a.leafString("MusicExpandedLayout", "Console"), a.leafFloat("FontSize", 14)
 	e.refresh()
 	a.requestLayoutPreview(e)
-	Label("自定义布局", x, y+9, 13, s.OnSurface, true, 90)
-	Switch(p, "启用自定义布局", x+92, y+6, e.Draft.Enabled, func() {
+	Label(tr(i18n.KeyUiLayoutEditorEcf83e08), x, y+9, 13, s.OnSurface, true, 90)
+	Switch(p, tr(i18n.KeyUiLayoutEditor29bf0861), x+92, y+6, e.Draft.Enabled, func() {
 		e.edit(func(l *musicLayout) {
 			l.Enabled = !l.Enabled
 		}, false)
 	})
-	Button(p, "布局撤销", x+161, y, 62, 36, "撤销", "", true, len(e.Undo) > 0 && !e.Pending, func() { e.history(false) })
-	Button(p, "布局重做", x+231, y, 62, 36, "重做", "", true, len(e.Redo) > 0 && !e.Pending, func() { e.history(true) })
-	applyLabel := "应用到灵动岛"
+	Button(p, tr(i18n.KeyUiLayoutEditorA59d66b9), x+161, y, 62, 36, tr(i18n.KeyUiLayoutEditor9fcefd8d), "", true, len(e.Undo) > 0 && !e.Pending, func() { e.history(false) })
+	Button(p, tr(i18n.KeyUiLayoutEditor2f15566e), x+231, y, 62, 36, tr(i18n.KeyUiLayoutEditor1238f0d3), "", true, len(e.Redo) > 0 && !e.Pending, func() { e.history(true) })
+	applyLabel := tr(i18n.KeyUiLayoutEditor4d2bbabb)
 	if e.Applied && layoutJSON(e.Draft) == e.Baseline {
-		applyLabel = "已应用"
+		applyLabel = tr(i18n.KeyUiLayoutEditorC99c6952)
 	}
-	Button(p, "应用灵动岛布局", x+w-136, y, 136, 36, applyLabel, "check", false, a.Connected && !e.Pending && layoutJSON(e.Draft) != e.Baseline, a.applyMusicLayout)
+	Button(p, tr(i18n.KeyUiLayoutEditorE259b36e), x+w-136, y, 136, 36, applyLabel, "check", false, a.Connected && !e.Pending && layoutJSON(e.Draft) != e.Baseline, a.applyMusicLayout)
 	y += 52
 	panelH := max(float32(400), float32(clipH)-y-24)
 	previewW := min(float32(480), (w-16)*.46)
 	rightX, rightW := x+previewW+16, w-previewW-16
-	Panel(p, x, y, previewW, panelH, s.Container).Label("布局预览面板")
-	Label("实时预览", x+20, y+18, 15, s.OnSurface, true, previewW-130)
+	Panel(p, x, y, previewW, panelH, s.Container).Label(tr(i18n.KeyUiLayoutEditor2b59823e))
+	Label(tr(i18n.KeyUiIsland60F95aacf3), x+20, y+18, 15, s.OnSurface, true, previewW-130)
 	if e.Preview != nil {
 		Label(fmt.Sprintf("%.0f × %.0f", e.Preview.Width, e.Preview.Height), x+previewW-108, y+20, 12, s.OnSurfaceVariant, false, 92)
 	}
@@ -382,12 +383,12 @@ func (a *App) musicLayoutEditor(p *Palette, x, y, w float32) float32 {
 			pc.StrokePath(&grid, 1, AlphaCol(s.OnSurface, .035))
 		})
 	a.drawLayoutPreview(p, e, x, stageY, previewW, stageH)
-	Button(p, "布局还原已保存", x+16, y+panelH-48, (previewW-40)/2, 32, "还原已保存", "", true, !e.Pending && layoutJSON(e.Draft) != e.Baseline, e.restoreSaved)
-	Button(p, "布局恢复默认", x+24+(previewW-40)/2, y+panelH-48, (previewW-40)/2, 32, "恢复默认布局", "", true, !e.Pending, func() {
+	Button(p, tr(i18n.KeyUiLayoutEditor32275404), x+16, y+panelH-48, (previewW-40)/2, 32, tr(i18n.KeyUiLayoutEditor94042b5c), "", true, !e.Pending && layoutJSON(e.Draft) != e.Baseline, e.restoreSaved)
+	Button(p, tr(i18n.KeyUiLayoutEditorD36d1be9), x+24+(previewW-40)/2, y+panelH-48, (previewW-40)/2, 32, tr(i18n.KeyUiLayoutEditorE003f209), "", true, !e.Pending, func() {
 		e.resetLayout(false)
 	})
-	Panel(p, rightX, y, rightW, panelH, s.Container).Label("布局调整面板")
-	Segmented(p, rightX+16, y+14, rightW-32, []string{"元素", "布局", "模块", "按钮", "样式"}, e.Tab, func(tab int) {
+	Panel(p, rightX, y, rightW, panelH, s.Container).Label(tr(i18n.KeyUiLayoutEditorD6c8f7a6))
+	Segmented(p, rightX+16, y+14, rightW-32, []string{tr(i18n.KeyUiLayoutEditor74f529b6), tr(i18n.KeyUiLayoutEditorB0961e17), tr(i18n.KeyUiIslandGroups60C1bebd4a), tr(i18n.KeyUiLayoutEditorA6a6eaa2), tr(i18n.KeyUiLayoutEditor393a6c91)}, e.Tab, func(tab int) {
 		e.Tab = tab
 		// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 		e.Scroll = ui.ScrollState{}
@@ -403,7 +404,7 @@ func (a *App) musicLayoutEditor(p *Palette, x, y, w float32) float32 {
 	// TODO(mygo 1.0): .Width(rightW - 32) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Height(panelH - inset - 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.ScrollView().Key("layout-inspector-"+itoa(e.Tab)).Style(style.Position(style.Absolute), style.Left(rightX+16), style.Top(y+inset), style.Width(rightW-32), style.Height(panelH-inset-16)).
-		Scrollbars(true).TrackScroll(ensureScroll(&e.Scroll)).Label("布局选项").Children(func() {
+		Scrollbars(true).TrackScroll(ensureScroll(&e.Scroll)).Label(tr(i18n.KeyUiLayoutEditor13e781af)).Children(func() {
 		// TODO(mygo 1.0): .Width(rightW - 32) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Height(max(e.InspectorHeight, panelH-inset-16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Width(rightW-32), style.Height(max(e.InspectorHeight, panelH-inset-16))).Children(func() {
@@ -471,7 +472,7 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 	if st.pressedSig == nil {
 		st.pressedSig = ui.NewSignal(st.Held)
 	}
-	knob := ui.SliderBase(st.sig, lo, hi).Style(style.Position(style.Absolute), style.Left(x), style.Top(y+24), style.Width(w), style.Height(28)).Label("布局" + label).
+	knob := ui.SliderBase(st.sig, lo, hi).Style(style.Position(style.Absolute), style.Left(x), style.Top(y+24), style.Width(w), style.Height(28)).Label(tr(i18n.KeyUiLayoutEditorB0961e17) + label).
 		Disabled(e.Pending).DimDisabled(false).FocusRing(false)
 	app := currentBuildApp
 	knob.OnPointer(func(ev ui.PointerEvent) {
@@ -539,8 +540,8 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 
 func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {
 	e, s := a.musicEditor, &p.Scheme
-	names := map[string]string{"header": "封面与歌曲信息", "lyrics": "当前歌词", "translation": "翻译与下一句", "status": "播放状态", "progress": "播放进度", "controls": "播放控制"}
-	controlNames := map[int]string{9: "喜欢", 16: "音量", 3: "上一首", 4: "播放 / 暂停", 5: "下一首", 6: "翻译", 7: "设置"}
+	names := map[string]string{"header": tr(i18n.KeyUiLayoutEditorBa9994a4), "lyrics": tr(i18n.KeyUiLayoutEditor56157203), "translation": tr(i18n.KeyUiLayoutEditor8bd56fc9), "status": tr(i18n.KeyUiLayoutEditor96eeab52), "progress": tr(i18n.KeyUiDashboard7a5c0fd3), "controls": tr(i18n.KeyUiLayoutEditor314c9abd)}
+	controlNames := map[int]string{9: tr(i18n.KeyUiLayoutEditor28aa475a), 16: tr(i18n.KeyWidgetAudioVolume), 3: tr(i18n.KeyWidgetMenuPrevTrack), 4: tr(i18n.KeyWidgetMenuPlayPause), 5: tr(i18n.KeyWidgetMenuNextTrack), 6: tr(i18n.KeyUiLayoutEditor23141370), 7: tr(i18n.KeyCommonActionSettings)}
 	switch e.Tab {
 	case 0:
 		selected := musicElement{ID: -1}
@@ -552,58 +553,58 @@ func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {
 			}
 		}
 		if selected.ID < 0 {
-			Label("点击左侧预览选择元素", x+4, y, 12, s.OnSurfaceVariant, false, w-8)
+			Label(tr(i18n.KeyUiLayoutEditor6e405597), x+4, y, 12, s.OnSurfaceVariant, false, w-8)
 			return y + 36
 		}
 		Label(selected.Label, x+4, y, 15, s.OnSurface, true, w-8)
 		y += 36
-		e.slider(p, "横向", x+4, y, w-8, selected.X, 12, 388, func(v float64) { e.place(selected.ID, v, selected.Y, nil) })
+		e.slider(p, tr(i18n.KeyUiLayoutEditor5f14560d), x+4, y, w-8, selected.X, 12, 388, func(v float64) { e.place(selected.ID, v, selected.Y, nil) })
 		y += 68
-		e.slider(p, "纵向", x+4, y, w-8, selected.Y, 12, e.maxElementY(selected.ID), func(v float64) { e.place(selected.ID, selected.X, v, nil) })
+		e.slider(p, tr(i18n.KeyUiLayoutEditorF96695fe), x+4, y, w-8, selected.Y, 12, e.maxElementY(selected.ID), func(v float64) { e.place(selected.ID, selected.X, v, nil) })
 		y += 68
 		if selected.Resizable {
-			e.slider(p, "宽度", x+4, y, w-8, selected.W, 24, 376, func(v float64) { e.place(selected.ID, selected.X, selected.Y, &v) })
+			e.slider(p, tr(i18n.KeyUiLayoutEditor86ec1ca7), x+4, y, w-8, selected.W, 24, 376, func(v float64) { e.place(selected.ID, selected.X, selected.Y, &v) })
 			y += 68
 		}
 		y += 16
-		Label("选择元素", x+4, y+6, 13, s.OnSurface, true, w-8)
+		Label(tr(i18n.KeyUiLayoutEditor9e36bd59), x+4, y+6, 13, s.OnSurface, true, w-8)
 		y += 34
 		cw := (w - 8) / 2
 		for i, element := range elements {
 			id := element.ID
-			Chip(p, "选择布局元素"+element.Label, x+float32(i%2)*(cw+8), y+float32(i/2)*36, cw, 30, element.Label, e.Selected == id, func() { e.Selected = id })
+			Chip(p, tr(i18n.KeyUiLayoutEditorB0be6da4)+element.Label, x+float32(i%2)*(cw+8), y+float32(i/2)*36, cw, 30, element.Label, e.Selected == id, func() { e.Selected = id })
 		}
 		y += float32((len(elements)+1)/2)*36 + 18
 
 	case 1:
-		y = leafChoices(p, x, y, w, "内容对齐", [][2]string{{"靠左", "0"}, {"居中", "1"}, {"靠右", "2"}}, itoa(e.Draft.Alignment), func(v string) { e.change(func(l *musicLayout) { l.Alignment = intValue(v) }) })
+		y = leafChoices(p, x, y, w, tr(i18n.KeyUiLayoutEditor1d253337), [][2]string{{tr(i18n.KeyUiLayoutEditor60f411fe), "0"}, {tr(i18n.KeyUiLayoutEditor50093247), "1"}, {tr(i18n.KeyUiLayoutEditorE97afe2b), "2"}}, itoa(e.Draft.Alignment), func(v string) { e.change(func(l *musicLayout) { l.Alignment = intValue(v) }) })
 		for _, row := range []struct {
 			name          string
 			value, lo, hi float64
 			set           func(float64)
 		}{
-			{"模块间距", e.Draft.Gap, 4, 16, func(v float64) { e.Draft.Gap = math.Round(v) }},
-			{"封面尺寸", e.Draft.CoverSize, 40, 80, func(v float64) { e.Draft.CoverSize = math.Round(v) }},
+			{tr(i18n.KeyUiLayoutEditor2a3f5ff2), e.Draft.Gap, 4, 16, func(v float64) { e.Draft.Gap = math.Round(v) }},
+			{tr(i18n.KeyUiLayoutEditor5a5d7971), e.Draft.CoverSize, 40, 80, func(v float64) { e.Draft.CoverSize = math.Round(v) }},
 		} {
 			r := row
 			e.slider(p, r.name, x+4, y, w-8, r.value, r.lo, r.hi, r.set)
 			y += 72
 		}
-		ToggleRow(p, "布局显示封面", x, y, w, "显示专辑封面", "", e.Draft.ShowCover, func() { e.change(func(l *musicLayout) { l.ShowCover = !l.ShowCover }) })
+		ToggleRow(p, tr(i18n.KeyUiLayoutEditor2dfce8d0), x, y, w, tr(i18n.KeyUiLayoutEditor18d1c47b), "", e.Draft.ShowCover, func() { e.change(func(l *musicLayout) { l.ShowCover = !l.ShowCover }) })
 		y += 76
 	case 2:
-		Label("拖动预览调整位置；箭头调整模块顺序。", x+4, y+4, 12, s.OnSurfaceVariant, false, w-8)
+		Label(tr(i18n.KeyUiLayoutEditorD6aec72c), x+4, y+4, 12, s.OnSurfaceVariant, false, w-8)
 		y += 36
 		for i, slot := range e.Draft.Modules {
 			index := i
 			required := slot.Kind == "header" || slot.Kind == "controls"
 			Label(names[slot.Kind], x+4, y+14, 13, s.OnSurface, true, w-148)
 			if !required {
-				Switch(p, "布局模块"+slot.Kind, x+w-138, y+12, slot.Visible, func() { e.change(func(l *musicLayout) { l.Modules[index].Visible = !l.Modules[index].Visible }) })
+				Switch(p, tr(i18n.KeyUiLayoutEditor60b8e3de)+slot.Kind, x+w-138, y+12, slot.Visible, func() { e.change(func(l *musicLayout) { l.Modules[index].Visible = !l.Modules[index].Visible }) })
 			}
 			for j, d := range []int{-1, 1} {
 				delta := d
-				Button(p, "布局移动"+slot.Kind+itoa(d), x+w-88+float32(j)*46, y+5, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Modules), func() {
+				Button(p, tr(i18n.KeyUiLayoutEditorDaa7c524)+slot.Kind+itoa(d), x+w-88+float32(j)*46, y+5, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Modules), func() {
 					e.change(func(l *musicLayout) {
 						l.Modules[index], l.Modules[index+delta] = l.Modules[index+delta], l.Modules[index]
 					})
@@ -612,17 +613,17 @@ func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {
 			y += 52
 		}
 	case 3:
-		Label("播放按钮排列", x+4, y+4, 14, s.OnSurface, true, w-8)
+		Label(tr(i18n.KeyUiLayoutEditor7790bf9b), x+4, y+4, 14, s.OnSurface, true, w-8)
 		y += 38
 		for i, id := range e.Draft.Controls {
 			index, control := i, id
 			Label(controlNames[id], x+4, y+10, 13, s.OnSurface, true, w-156)
-			Button(p, "移除布局按钮"+itoa(id), x+w-148, y, 52, 34, "移除", "", true, !e.Pending && id != 4, func() {
+			Button(p, tr(i18n.KeyUiLayoutEditorB03d8f70)+itoa(id), x+w-148, y, 52, 34, tr(i18n.KeyUiCalendarSync2f752c00), "", true, !e.Pending && id != 4, func() {
 				e.change(func(l *musicLayout) { l.Controls = append(l.Controls[:index], l.Controls[index+1:]...) })
 			})
 			for j, d := range []int{-1, 1} {
 				delta := d
-				Button(p, "移动布局按钮"+itoa(control)+itoa(d), x+w-88+float32(j)*46, y, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Controls), func() {
+				Button(p, tr(i18n.KeyUiLayoutEditorC42751d5)+itoa(control)+itoa(d), x+w-88+float32(j)*46, y, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Controls), func() {
 					e.change(func(l *musicLayout) {
 						l.Controls[index], l.Controls[index+delta] = l.Controls[index+delta], l.Controls[index]
 					})
@@ -640,13 +641,13 @@ func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {
 			}
 			if !present {
 				control := id
-				Button(p, "添加布局按钮"+itoa(id), x, y, w, 34, "添加"+controlNames[id], "add", true, !e.Pending, func() { e.change(func(l *musicLayout) { l.Controls = append(l.Controls, control) }) })
+				Button(p, tr(i18n.KeyUiLayoutEditor7344b3cf)+itoa(id), x, y, w, 34, tr(i18n.KeyUiFocusTodos6094191ce2)+controlNames[id], "add", true, !e.Pending, func() { e.change(func(l *musicLayout) { l.Controls = append(l.Controls, control) }) })
 				y += 42
 			}
 		}
 	case 4:
-		Label("播放按钮主题", x+4, y+8, 14, s.OnSurface, true, w-126)
-		Button(p, "恢复默认样式", x+w-116, y, 116, 32, "恢复默认样式", "", true, !e.Pending, func() { e.resetLayout(true) })
+		Label(tr(i18n.KeyUiLayoutEditor8cc18397), x+4, y+8, 14, s.OnSurface, true, w-126)
+		Button(p, tr(i18n.KeyUiLayoutEditor7cfa5c33), x+w-116, y, 116, 32, tr(i18n.KeyUiLayoutEditor7cfa5c33), "", true, !e.Pending, func() { e.resetLayout(true) })
 		y = transportCards(p, x, y+44, w, e.Draft.TransportTheme, func(value string) {
 			e.change(func(layout *musicLayout) { layout.TransportTheme = value })
 		})
@@ -659,8 +660,8 @@ func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {
 			options     [][2]string
 			set         func(*musicLayout, string)
 		}{
-			{"进度条样式", e.Draft.BarStyle, musicBarStyles, func(l *musicLayout, v string) { l.BarStyle = v }},
-			{"滑块样式", thumb, layoutThumbs, (*musicLayout).selectThumb},
+			{tr(i18n.KeyUiLayoutEditor75a1e503), e.Draft.BarStyle, musicBarStyles, func(l *musicLayout, v string) { l.BarStyle = v }},
+			{tr(i18n.KeyUiLayoutEditorC3f6b864), thumb, layoutThumbs, (*musicLayout).selectThumb},
 		} {
 			r := row
 			Label(r.name, x+4, y+4, 14, s.OnSurface, true, w-8)
@@ -669,12 +670,12 @@ func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {
 			cw := (w+8)/float32(columns) - 8
 			for i, opt := range r.options {
 				v := opt[1]
-				Chip(p, "布局样式"+r.name+v, x+float32(i%columns)*(cw+8), y+float32(i/columns)*46, cw, 38, opt[0], r.value == v, func() { e.change(func(l *musicLayout) { r.set(l, v) }) })
+				Chip(p, tr(i18n.KeyUiLayoutEditorE5cb863b)+r.name+v, x+float32(i%columns)*(cw+8), y+float32(i/columns)*46, cw, 38, opt[0], r.value == v, func() { e.change(func(l *musicLayout) { r.set(l, v) }) })
 			}
 			y += float32((len(r.options)+columns-1)/columns)*46 + 16
 		}
 		if e.Draft.ThumbEnabled {
-			ToggleRow(p, "布局滑块自转", x, y, w, "滑块自转", "随播放缓慢旋转。", e.Draft.ThumbSpin, func() { e.change(func(l *musicLayout) { l.ThumbSpin = !l.ThumbSpin }) })
+			ToggleRow(p, tr(i18n.KeyUiLayoutEditor7ad235a4), x, y, w, tr(i18n.KeyUiLayoutEditorD3446a59), tr(i18n.KeyUiLayoutEditorFdc34ff4), e.Draft.ThumbSpin, func() { e.change(func(l *musicLayout) { l.ThumbSpin = !l.ThumbSpin }) })
 			y += 76
 		}
 	}

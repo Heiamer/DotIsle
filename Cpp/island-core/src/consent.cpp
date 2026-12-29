@@ -1,5 +1,6 @@
 // 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
+#include "i18n_catalog.h"
 #include "consent_i18n.h"
 #include "store.h"
 #include "accessibility_core.h"
@@ -26,11 +27,11 @@ namespace {
 Text digest(std::string_view input) {
     std::array<BYTE, 32> bytes{};
     BCRYPT_ALG_HANDLE algorithm{};
-    require(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)), L"SHA-256 不可用");
+    require(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)), island::i18n::trWCStr(island::i18n::TextKey::ConsentErrShaUnavail));
     auto status = BCryptHash(algorithm, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(input.data())),
                              static_cast<ULONG>(input.size()), bytes.data(), 32);
     BCryptCloseAlgorithmProvider(algorithm, 0);
-    require(BCRYPT_SUCCESS(status), L"SHA-256 计算失败");
+    require(BCRYPT_SUCCESS(status), island::i18n::trWCStr(island::i18n::TextKey::ConsentErrShaFail));
     Text hash;
     for (auto byte : bytes) hash += std::format(L"{:02x}", byte);
     return hash;
@@ -103,8 +104,8 @@ struct ConsentDialog {
         accessibility::NativeSurfaceDescriptor desc{};
         desc.kind = accessibility::NativeSurfaceKind::ConsentDialog;
         desc.visible = hwnd && IsWindowVisible(hwnd) != FALSE;
-        desc.title = L"点屿 · 使用声明与免责条款";
-        desc.summary = reachedBottom ? L"已阅读至底部，可以同意并继续" : L"请向下滚动阅读至底部";
+        desc.title = island::i18n::trWCStr(island::i18n::TextKey::ConsentUiTitle);
+        desc.summary = reachedBottom ? island::i18n::trWCStr(island::i18n::TextKey::ConsentUiReadyAgree) : island::i18n::trWCStr(island::i18n::TextKey::ConsentUiScrollHint);
         if (hwnd) {
             RECT wr{};
             if (GetWindowRect(hwnd, &wr)) {
@@ -112,12 +113,12 @@ struct ConsentDialog {
                                      static_cast<double>(wr.right - wr.left), static_cast<double>(wr.bottom - wr.top)};
             }
         }
-        desc.actions.push_back({L"dotisle.consent.accept", L"同意并继续",
-                                reachedBottom ? L"同意条款并继续启动点屿" : L"请先滚动阅读至底部",
+        desc.actions.push_back({L"dotisle.consent.accept", island::i18n::trWCStr(island::i18n::TextKey::ConsentUiAccept),
+                                reachedBottom ? island::i18n::trWCStr(island::i18n::TextKey::ConsentUiAcceptDesc) : island::i18n::trWCStr(island::i18n::TextKey::ConsentUiScrollFirst),
                                 accessibility::NodeActionKind::AcceptConsent, L"", toScreen(acceptRect()), reachedBottom});
-        desc.actions.push_back({L"dotisle.consent.cancel", L"不同意并退出", L"拒绝条款并退出点屿",
+        desc.actions.push_back({L"dotisle.consent.cancel", island::i18n::trWCStr(island::i18n::TextKey::ConsentUiDecline), island::i18n::trWCStr(island::i18n::TextKey::ConsentUiDeclineDesc),
                                 accessibility::NodeActionKind::CancelConsent, L"", toScreen(cancelRect()), true});
-        desc.actions.push_back({L"dotisle.consent.close", L"关闭", L"关闭使用声明对话框",
+        desc.actions.push_back({L"dotisle.consent.close", island::i18n::trWCStr(island::i18n::TextKey::CommonActionClose), island::i18n::trWCStr(island::i18n::TextKey::ConsentUiCloseDesc),
                                 accessibility::NodeActionKind::DismissSurface, L"", toScreen(closeRect()), true});
         return accessibility::buildNativeSurfaceTree(desc);
     }
@@ -162,7 +163,7 @@ struct ConsentDialog {
         if (maxScroll <= 1.f || scrollY >= maxScroll - 6.f) reachedBottom = true;
         if (!wasReached && reachedBottom && uiaHost) {
             syncAccessibility(true);
-            uiaHost->announceLiveRegion(L"已阅读至底部，可以点击同意并继续");
+            uiaHost->announceLiveRegion(island::i18n::trWCStr(island::i18n::TextKey::ConsentUiReadyClick));
         }
         InvalidateRect(hwnd, nullptr, FALSE);
     }

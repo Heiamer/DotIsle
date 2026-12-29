@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strings"
 	"time"
@@ -68,14 +69,14 @@ func (a *App) overviewWidget(r overviewRect) {
 	}
 	data := src.data
 	if overviewConfigurable(kind) {
-		IconButton(p, "设置"+overviewName(r.key), r.x+r.w-50, r.y+10, 32, 32, "more_horiz", false, true, func() { a.openOverviewEditor(kind) })
+		IconButton(p, tr(i18n.KeyCommonActionSettings)+overviewName(r.key), r.x+r.w-50, r.y+10, 32, 32, "more_horiz", false, true, func() { a.openOverviewEditor(kind) })
 	}
 	x, y, w := r.x+20, r.y+54, r.w-40
 	empty := func(title, detail, action string) {
 		Label(title, x, y+25, 17, s.OnSurface, true, w)
 		Label(detail, x, y+64, 11, s.OnSurfaceVariant, false, w)
 		if action != "" {
-			widgetTextAction(p, "设置"+overviewName(r.key)+"内容", action, x, r.y+r.h-44, w, func() { a.openOverviewEditor(kind) })
+			widgetTextAction(p, tr(i18n.KeyCommonActionSettings)+overviewName(r.key)+tr(i18n.KeyUiOverviewWidgets163aec91), action, x, r.y+r.h-44, w, func() { a.openOverviewEditor(kind) })
 		}
 	}
 	value := func(text, detail string) {
@@ -86,7 +87,7 @@ func (a *App) overviewWidget(r overviewRect) {
 	case "schedule":
 		a.scheduleCard(config, x, y, w, r.h-70, false)
 		if stateString(config, "", "deadline") == "" {
-			widgetTextAction(p, "设置日程时间", "设置日期与时间", x, r.y+r.h-44, w, func() { a.openOverviewEditor("schedule") })
+			widgetTextAction(p, tr(i18n.KeyUiOverviewWidgets52ceb48a), tr(i18n.KeyUiOverviewWidgetsB791ce2a), x, r.y+r.h-44, w, func() { a.openOverviewEditor("schedule") })
 		}
 	case "screenTime":
 		a.screenTimeCard(x, y, w, r.h-70, false)
@@ -94,11 +95,11 @@ func (a *App) overviewWidget(r overviewRect) {
 		now := time.Now()
 		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(time.Minute, a.requestRebuild)
-		weekdayName := []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}[now.Weekday()]
-		Label(now.Format("2006年1月"), x, y-2, 15, s.OnSurface, true, w-70)
+		weekdayName := []string{tr(i18n.KeyCommonWeekdaySun), tr(i18n.KeyCommonWeekdayMon), tr(i18n.KeyCommonWeekdayTue), tr(i18n.KeyCommonWeekdayWed), tr(i18n.KeyCommonWeekdayThu), tr(i18n.KeyCommonWeekdayFri), tr(i18n.KeyCommonWeekdaySat)}[now.Weekday()]
+		Label(now.Format(tr(i18n.KeyUiOverviewWidgets335573f9)), x, y-2, 15, s.OnSurface, true, w-70)
 		cardBadge(&a.Palette, weekdayName, x+w-52, y-4, 52, true)
 		cell := w / 7
-		for i, name := range []string{"一", "二", "三", "四", "五", "六", "日"} {
+		for i, name := range []string{tr(i18n.KeyCommonWeekdayShortMon), tr(i18n.KeyCommonWeekdayShortTue), tr(i18n.KeyCommonWeekdayShortWed), tr(i18n.KeyCommonWeekdayShortThu), tr(i18n.KeyCommonWeekdayShortFri), tr(i18n.KeyCommonWeekdayShortSat), tr(i18n.KeyCommonWeekdayShortSun)} {
 			fg := s.OnSurfaceVariant
 			if i >= 5 {
 				fg = mix(s.OnSurfaceVariant, s.Primary, 0.25)
@@ -155,8 +156,8 @@ func (a *App) overviewWidget(r overviewRect) {
 			name      string
 			amount    float64
 			available bool
-		}{{"CPU", m.cpu, m.hasCPU}, {"内存", m.memory, m.hasMemory}} {
-			text := "暂时无读数"
+		}{{"CPU", m.cpu, m.hasCPU}, {tr(i18n.KeyCommonSysMemory), m.memory, m.hasMemory}} {
+			text := tr(i18n.KeyUiOverviewWidgets45b8f522)
 			if entry.available {
 				text = fmt.Sprintf("%.0f%%", entry.amount)
 			}
@@ -176,32 +177,32 @@ func (a *App) overviewWidget(r overviewRect) {
 			if entry.available {
 				progressLine(p, xx, y+100, tw-12, entry.amount/100)
 			} else {
-				Label("等待读数", xx, y+96, 10, s.OnSurfaceVariant, false, tw-8)
+				Label(tr(i18n.KeyWidgetTempWaiting), xx, y+96, 10, s.OnSurfaceVariant, false, tw-8)
 			}
 		}
 	case "battery":
 		raw, _ := a.State["systemMetrics"].(map[string]any)
 		if percent, ok := stateFloat(raw, "batteryPercent"); ok && percent >= 0 && percent <= 100 {
-			status := "正在使用电池"
+			status := tr(i18n.KeyUiOverviewWidgets60b52e83)
 			if stateBool(raw, "externalPower") {
-				status = "已连接电源"
+				status = tr(i18n.KeyUiDashboardSystem2a1c56b2)
 			}
 			value(fmt.Sprintf("%.0f%%", percent), status)
 			progressLine(p, x, y+112, w, percent/100)
 		} else {
-			empty("未检测到电池", "等待设备提供电量读数", "")
+			empty(tr(i18n.KeyWidgetBatteryNone), tr(i18n.KeyUiOverviewWidgets9c098fd4), "")
 		}
 	case "today":
 		for i, entry := range []struct {
 			count int
 			label string
-		}{{a.pendingTodos(), "待办事项"}, {a.runningTimers(), "运行中计时"}} {
+		}{{a.pendingTodos(), tr(i18n.KeyWidgetTodoTitle)}, {a.runningTimers(), tr(i18n.KeyUiDesktopAppleDf670281)}} {
 			tw := (w - 12) / 2
 			xx := x + float32(i)*(tw+12)
 			Label(itoa(entry.count), xx, y+15, 42, s.Primary, true, tw-12)
 			Label(entry.label, xx+2, y+80, 11, s.OnSurfaceVariant, false, tw-12)
 		}
-		widgetTextAction(p, "今日安排打开待办", "查看待办事项", x, r.y+r.h-44, w, func() { a.navigate(PageTodos) })
+		widgetTextAction(p, tr(i18n.KeyUiOverviewWidgets52703967), tr(i18n.KeyUiOverviewWidgetsC6781742), x, r.y+r.h-44, w, func() { a.navigate(PageTodos) })
 		return
 	case "focusStats":
 		root, _ := a.State["widgetData"].(map[string]any)
@@ -209,7 +210,7 @@ func (a *App) overviewWidget(r overviewRect) {
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ms, ok := stateFloat(stats, "todayMs"); ok {
 			Label(itoa(int(ms/60000)), x, y, 36, s.OnSurface, true, w)
-			Label("今日专注 · 分钟", x, y+48, 11, s.OnSurfaceVariant, false, w)
+			Label(tr(i18n.KeyUiDesktopApple569797a7), x, y+48, 11, s.OnSurfaceVariant, false, w)
 			week, _ := stats["week"].([]any)
 			maximum := float64(1)
 			for _, v := range week {
@@ -231,7 +232,7 @@ func (a *App) overviewWidget(r overviewRect) {
 				ui.Box().Style(style.Position(style.Absolute), style.Left(x+float32(i)*(barW+6)), style.Top(y+115-barH), style.Width(barW), style.Height(barH), style.Radius(3), style.Background(Col(mix(s.High, s.Primary, .3+.7*clamp01(v/maximum))))).IgnoreInput(true)
 			}
 		} else {
-			empty("暂无专注记录", "完成专注计时后在这里查看", "")
+			empty(tr(i18n.KeyUiOverviewWidgets5f8136c3), tr(i18n.KeyUiOverviewWidgets4a9cd179), "")
 		}
 	case "note":
 		if text := stateString(config, "", "text"); text != "" {
@@ -242,68 +243,68 @@ func (a *App) overviewWidget(r overviewRect) {
 				Label(line, x, y+float32(i)*28, 14, s.OnSurface, false, w)
 			}
 		} else {
-			empty("还没有便签", "点击右上角写下内容", "编辑内容")
+			empty(tr(i18n.KeyUiOverviewWidgets0daa0ca1), tr(i18n.KeyUiOverviewWidgets6fc35b50), tr(i18n.KeyUiOverviewWidgetsB527a049))
 		}
 	case "anniversary":
 		date, days, err := calendarDateDistance(stateString(config, "", "date"), time.Now())
 		if err != nil {
-			empty("设置一个重要日期", "点击右上角选择日期", "设置日期")
+			empty(tr(i18n.KeyUiOverviewWidgetsA189fbc1), tr(i18n.KeyUiOverviewWidgetsEe8f0746), tr(i18n.KeyUiOverviewWidgets21892b98))
 		} else {
 			detail := stateString(config, date.Format("2006-01-02"), "title")
-			prefix := "还有 "
+			prefix := tr(i18n.KeyUiOverviewWidgetsE2698ec3)
 			if days < 0 {
-				prefix = "已经 "
+				prefix = tr(i18n.KeyUiOverviewWidgets6e9a1554)
 				days = -days
 			}
-			value(itoa(days)+" 天", prefix+detail)
-			Label(date.Format("2006年1月2日"), x, y+107, 11, s.OnSurfaceVariant, false, w)
+			value(itoa(days)+tr(i18n.KeyWidgetUnitSpDay), prefix+detail)
+			Label(date.Format(tr(i18n.KeyUiOverview9e4fd5c0)), x, y+107, 11, s.OnSurfaceVariant, false, w)
 		}
 	case "weather":
 		if temperature, ok := stateFloat(data, "temperature"); ok {
 			detail := stateString(data, "", "city")
 			if stateBool(data, "stale") {
-				detail += " · 数据待更新"
+				detail += tr(i18n.KeyUiOverviewWidgets07bd433c)
 			}
 			Label(detail, x, y-2, 14, s.OnSurface, true, w)
 			Label(fmt.Sprintf("%.0f°", temperature), x-2, y+22, 52, s.OnSurface, false, w)
 			high, hok := stateFloat(data, "high")
 			low, lok := stateFloat(data, "low")
 			if hok && lok {
-				label := fmt.Sprintf("最高 %.0f° · 最低 %.0f°", high, low)
+				label := fmt.Sprintf(tr(i18n.KeyUiOverviewWidgetsD947afee), high, low)
 				if stateString(data, "", "dailyRangeKind") == "available-hourly-samples" {
-					label = fmt.Sprintf("预报范围 %.0f°–%.0f°", low, high)
+					label = fmt.Sprintf(tr(i18n.KeyUiOverviewWidgets6f6fb7d2), low, high)
 				}
 				Label(label, x, y+115, 11, s.OnSurfaceVariant, false, w)
 			}
 		} else if msg := stateString(data, "", "error"); msg != "" {
-			empty("天气暂不可用", msg, "修改城市")
+			empty(tr(i18n.KeyUiOverviewWidgets708c399c), msg, tr(i18n.KeyUiOverviewWidgetsD0ab4443))
 		} else {
-			empty("等待天气数据", "点击右上角设置城市后同步", "设置城市")
+			empty(tr(i18n.KeyUiDesktopAppleA8dc7d77), tr(i18n.KeyUiOverviewWidgets3f99e9c1), tr(i18n.KeyWidgetEditSetCity))
 		}
 	case "storage":
 		free, fok := stateFloat(data, "free")
 		total, tok := stateFloat(data, "total")
 		if fok && tok && total > 0 && free >= 0 && free <= total {
-			value(fmt.Sprintf("%.0f GB", free/1e9), stateString(data, "", "drive")+" 可用 · 共 "+fmt.Sprintf("%.0f GB", total/1e9))
+			value(fmt.Sprintf("%.0f GB", free/1e9), stateString(data, "", "drive")+tr(i18n.KeyUiOverviewWidgetsF8b16c19)+fmt.Sprintf("%.0f GB", total/1e9))
 			progressLine(p, x, y+112, w, 1-free/total)
 		} else {
-			empty("暂无磁盘读数", "点击右上角选择磁盘", "选择磁盘")
+			empty(tr(i18n.KeyUiDesktopAppleF8d5fb25), tr(i18n.KeyUiOverviewWidgets43e858a9), tr(i18n.KeyUiOverviewWidgets27af4b03))
 		}
 	case "worldClock":
 		if clock := stateString(data, "", "clock"); clock != "" {
 			value(clock, stateString(data, "", "date"))
 			Label(stateString(config, stateString(data, "", "city"), "city"), x, y+107, 12, s.OnSurfaceVariant, false, w)
 		} else {
-			empty("等待世界时钟", "点击右上角选择城市", "选择城市")
+			empty(tr(i18n.KeyUiOverviewWidgets6fe3b988), tr(i18n.KeyUiOverviewWidgets80c85639), tr(i18n.KeyUiDesktopApple0006e106))
 		}
 	case "launcher":
 		target := stateString(config, "", "target")
 		if target == "" {
-			empty(stateString(config, "添加常用入口", "title"), "点击右上角设置目标", "设置目标")
+			empty(stateString(config, tr(i18n.KeyUiOverviewWidgetsB200d22c), "title"), tr(i18n.KeyUiOverviewWidgets6f70e267), tr(i18n.KeyUiOverviewWidgets6726ff84))
 			return
 		}
-		empty(stateString(config, "添加常用入口", "title"), target, "")
-		Button(p, "打开概览快捷入口", x, r.y+r.h-46, w, 32, "打开", "", false, a.Connected, func() { a.command("widgetLaunch", map[string]any{"id": src.id}) })
+		empty(stateString(config, tr(i18n.KeyUiOverviewWidgetsB200d22c), "title"), target, "")
+		Button(p, tr(i18n.KeyUiOverviewWidgets7d53f250), x, r.y+r.h-46, w, 32, tr(i18n.KeyCommonActionOpen), "", false, a.Connected, func() { a.command("widgetLaunch", map[string]any{"id": src.id}) })
 		return
 	}
 }

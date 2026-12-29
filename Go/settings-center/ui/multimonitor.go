@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strings"
 
@@ -101,7 +102,7 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 		}
 	}
 
-	cursor := couiCategory60(t, "多显示器与副屏灵动岛", x, y, w)
+	cursor := couiCategory60(t, tr(i18n.KeyUiCoui2074ff7881), x, y, w)
 
 	const headerH = float32(72)
 	const modeH = float32(82)
@@ -115,21 +116,21 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 	card60(t, x, cursor, w, cardH, themes.RadiusCard60)
 
 	// 1. 总开关
-	heading60("副屏灵动岛", x+20, cursor+16, 15, t.text, w-120)
-	label60("支持在指定副屏镜像、仅主屏弹窗或随当前活动屏幕智能路由显示", x+20, cursor+40, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+	heading60(tr(i18n.KeyUiMultimonitorE0555e3a), x+20, cursor+16, 15, t.text, w-120)
+	label60(tr(i18n.KeyUiMultimonitorD1d4a31e), x+20, cursor+40, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
 	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 	toggle60(t, x+w-62, cursor+22, cfg.Enabled, func() {
 		next := cfg
 		next.Enabled = !cfg.Enabled
 		a.saveMultiMonitor(next)
-	}).Disabled(!canWrite).Label("副屏灵动岛总开关")
+	}).Disabled(!canWrite).Label(tr(i18n.KeyUiMultimonitor76f92e64))
 
 	rowY := cursor + headerH
 	rule60(t, x+20, rowY, w-40)
 
 	// 2. 路由模式分段选择
-	label60("多屏消息与展开路由模式", x+20, rowY+12, 13, t.text, 600, w-40).Style(s.Overflow(s.Clip))
-	modeLabels := []string{"全屏镜像", "仅主屏通知", "跟随活动屏"}
+	label60(tr(i18n.KeyUiMultimonitorDa84f167), x+20, rowY+12, 13, t.text, 600, w-40).Style(s.Overflow(s.Clip))
+	modeLabels := []string{tr(i18n.KeyUiMultimonitor6ad64640), tr(i18n.KeyUiMultimonitorE1b1b945), tr(i18n.KeyUiMultimonitorBa47bc14)}
 	modeKeys := []string{"Mirror", "PrimaryOnly", "ActiveMonitor"}
 	selectedMode := 0
 	for i, k := range modeKeys {
@@ -151,24 +152,24 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 	rule60(t, x+20, rowY, w-40)
 
 	// 3. 逐屏全屏隐藏
-	label60("逐屏全屏自动隐藏", x+20, rowY+11, 13, t.text, 600, w-120).Style(s.Overflow(s.Clip))
-	label60("仅隐藏正在全屏游戏或全屏视频的那一块屏幕上的灵动岛，不影响其余屏幕", x+20, rowY+31, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+	label60(tr(i18n.KeyUiMultimonitor481a37c5), x+20, rowY+11, 13, t.text, 600, w-120).Style(s.Overflow(s.Clip))
+	label60(tr(i18n.KeyUiMultimonitor6eedcc91), x+20, rowY+31, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
 	toggle60(t, x+w-62, rowY+15, cfg.PerMonitorFullscreenHide, func() {
 		next := cfg
 		next.PerMonitorFullscreenHide = !cfg.PerMonitorFullscreenHide
 		a.saveMultiMonitor(next)
-	}).Disabled(!canWrite).Label("逐屏全屏隐藏开关")
+	}).Disabled(!canWrite).Label(tr(i18n.KeyUiMultimonitorFdd5e36c))
 
 	rowY += fsRowH
 	rule60(t, x+20, rowY, w-40)
 
 	// 4. 副屏列表
 	if len(secondary) == 0 {
-		label60("当前仅检测到主显示器，接入扩展副屏后可在此单独启用副屏灵动岛。", x+20, rowY+16, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
+		label60(tr(i18n.KeyUiMultimonitorDcb36653), x+20, rowY+16, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 		return cursor + cardH
 	}
 
-	label60(fmt.Sprintf("选择启用副屏（已检测到 %d 块扩展屏）", len(secondary)), x+20, rowY+10, 12, t.secondary, 500, w-40).Style(s.Overflow(s.Clip))
+	label60(fmt.Sprintf(tr(i18n.KeyUiMultimonitorE56d8402), len(secondary)), x+20, rowY+10, 12, t.secondary, 500, w-40).Style(s.Overflow(s.Clip))
 	rowY += 34
 	for i, d := range secondary {
 		d := d
@@ -177,14 +178,14 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 		}
 		on := containsDisplayID(cfg.EnabledDisplays, d.id, d.device)
 		label60(d.label, x+20, rowY+8, 13, t.text, 600, w-120).Style(s.Overflow(s.Clip))
-		statusText := "未启用副屏灵动岛"
+		statusText := tr(i18n.KeyUiMultimonitor07c38f56)
 		if on {
-			statusText = "已启用副屏灵动岛"
+			statusText = tr(i18n.KeyUiMultimonitor25fecec5)
 		}
 		label60(statusText, x+20, rowY+27, 11.5, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
 		toggle60(t, x+w-62, rowY+12, on, func() {
 			a.saveMultiMonitor(toggleSecondaryDisplay(cfg, d.id, d.device))
-		}).Disabled(!canWrite).Label("副屏开关 " + d.label)
+		}).Disabled(!canWrite).Label(tr(i18n.KeyUiMultimonitor9cdfe25b) + d.label)
 		rowY += dispRowH
 	}
 	return cursor + cardH

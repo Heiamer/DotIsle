@@ -1,6 +1,8 @@
 #include "skia_island_cards.h"
 
 #include "accessibility_contrast_core.h"
+#include "i18n_catalog.h"
+#include "i18n_layout_core.h"
 #include "skia_widget_glyphs.h"
 #include "yoga_skia_ui.h"
 
@@ -315,8 +317,8 @@ void drawLyrics(SkCanvas& c, const Frame& frame, float sc, unsigned accentRgb, L
     const auto& next = frame.live ? frame.live->nextLine : empty;
     const auto& now = frame.live && !frame.live->line.empty() ? frame.live->line : next;
     if (now.empty()) {
-        drawTextInBox(c, x, 78.f, w, 24.f, sc, "暂无歌词", 16.f, 600, kTextSec);
-        drawTextInBox(c, x, 102.f, w, 20.f, sc, "找到歌词后会自动显示", 13.f, 500, kTextMut);
+        drawTextInBox(c, x, 78.f, w, 24.f, sc, island::i18n::trCStr(island::i18n::TextKey::IslandMusicNoLyrics), 16.f, 600, kTextSec);
+        drawTextInBox(c, x, 102.f, w, 20.f, sc, island::i18n::trCStr(island::i18n::TextKey::IslandMusicLyricsAutoHint), 13.f, 500, kTextMut);
         return;
     }
     // 切句弹簧滚滚动效（0.42s easeOutQuart 上推 + 焦点渐亮）
@@ -452,7 +454,7 @@ bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale,
 
     drawCoverArt(c, frame);
     const std::wstring title = frame.live && !frame.live->title.empty() ? frame.live->title
-        : frame.activity && !frame.activity->title.empty() ? frame.activity->title : L"未在播放";
+        : frame.activity && !frame.activity->title.empty() ? frame.activity->title : island::i18n::trWCStr(island::i18n::TextKey::CommonMusicNotPlaying);
     const std::wstring artist = frame.live && !frame.live->artist.empty() ? frame.live->artist
         : frame.activity ? frame.activity->detail : std::wstring{};
     auto names = UiNode::col()->setJustify(Justify::Center)->setGap(2.f);
@@ -497,7 +499,7 @@ bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale,
     drawSpectrum(c, frame, lyric.left, 34.f, accent);
     if (frame.live && frame.live->sessionCount > 1) {
         drawTextInBox(c, lyric.left + 34.f, 24.f, 120.f, 20.f, sc,
-                      "播放源 " + std::to_string(frame.live->sessionIndex + 1) + "/" + std::to_string(frame.live->sessionCount), 13.f, 500, kTextSec);
+                      island::i18n::trStr(island::i18n::TextKey::IslandMusicSourcePrefix) + std::to_string(frame.live->sessionIndex + 1) + "/" + std::to_string(frame.live->sessionCount), 13.f, 500, kTextSec);
     }
     const Box gear = MusicLayout::settingsBox(w);
     const bool gearHot = frame.hover == Control::settings || frame.pressed == Control::settings;
@@ -557,7 +559,7 @@ struct CardPainter {
     void timer() const {
         const bool finished = card.primary == L"restart";
         const bool paused = !card.running && !finished;
-        drawHeader(c, sc, Icon::Timer, tone, wideToUtf8(card.title), finished ? "已完成" : wideToUtf8(card.detail), kCardW - 50.f);
+        drawHeader(c, sc, Icon::Timer, tone, wideToUtf8(card.title), finished ? island::i18n::trCStr(island::i18n::TextKey::CommonStatusCompleted) : wideToUtf8(card.detail), kCardW - 50.f);
         if (!card.timerIndefinite) drawBar(c, kTextInset, 78.f, kCardW - 2.f * kTextInset, 6.f, card.progress, paused ? kTextSec : tone);
 
         float left = kTextInset;
@@ -569,7 +571,7 @@ struct CardPainter {
             if (card.auxiliary == L"extend5") {
                 c.drawCircle(second.left + second.width * 0.5f, second.top + second.height * 0.5f, second.width * 0.5f,
                              fillOf(argbF(down(Control::auxiliary) ? 0.30f : hot(Control::auxiliary) ? 0.23f : 0.15f, 0xFFFFFFFFu)));
-                drawTextInBox(c, second.left, second.top, second.width, second.height, sc, "+5 分", 14.f, 600, kTextPri, TextAlign::Center);
+                drawTextInBox(c, second.left, second.top, second.width, second.height, sc, island::i18n::trCStr(island::i18n::TextKey::IslandTimerPlus5), 14.f, 600, kTextPri, TextAlign::Center);
             } else {
                 drawCircleButton(c, second, card.auxiliary == L"lap" ? Icon::Lap : Icon::Reset, 0u, hot(Control::auxiliary), down(Control::auxiliary));
             }
@@ -582,20 +584,33 @@ struct CardPainter {
     }
 
     void todo() const {
+        const auto loc = island::i18n::parseLocaleWide(card.language);
         const auto total = static_cast<int>(card.todoRows.size());
         glyphs::drawIcon(c, Icon::Check, 31.f, 28.f, 26.f, tone, 2.6f);
-        drawTextInBox(c, 52.f, 14.f, kCardW - 176.f, 28.f, sc, "待办", 17.f, 600, kTextPri);
-        drawTextInBox(c, 96.f, 14.f, kCardW - 220.f, 28.f, sc,
-                      "剩 " + std::to_string(total) + " 项，已完成 " + std::to_string(card.todoDoneCount), 13.f, 500, kTextSec);
+        const std::string todoTitle(island::i18n::textUtf8(loc, island::i18n::TextKey::CommonTodoTitle));
+        const std::string todoSummary = island::i18n::formatUtf8(
+            loc,
+            island::i18n::TextKey::IslandTodoSummaryFmt,
+            {{"remaining", std::to_string(total)}, {"done", std::to_string(card.todoDoneCount)}});
+        const float rightLimit = ActivityLayout::todoManageBox(kCardW).left - 10.f;
+        const auto headSlots = island::i18n_layout::computeInlineTitleDetailSlots(
+            52.f, rightLimit, measureLabel(todoTitle, 17.f, 600), 10.f, 28.f, 48.f);
+        drawTextInBox(c, headSlots.titleX, 14.f, headSlots.titleW, 28.f, sc, todoTitle, 17.f, 600, kTextPri);
+        if (headSlots.detailVisible) {
+            drawTextInBox(c, headSlots.detailX, 14.f, headSlots.detailW, 28.f, sc, todoSummary, 13.f, 500, kTextSec);
+        }
         drawCircleButton(c, ActivityLayout::todoManageBox(kCardW), Icon::List, 0u, hot(Control::todoManage), down(Control::todoManage));
         drawCircleButton(c, ActivityLayout::todoNewBox(kCardW), Icon::Plus, tone, hot(Control::todoNew), down(Control::todoNew));
         if (total == 0) {
-            drawTextInBox(c, kTextInset, 60.f, kCardW - 2.f * kTextInset, 80.f, sc, "今天没有待办", 16.f, 500, kTextSec, TextAlign::Center);
+            drawTextInBox(c, kTextInset, 60.f, kCardW - 2.f * kTextInset, 80.f, sc,
+                          std::string(island::i18n::textUtf8(loc, island::i18n::TextKey::IslandTodoNoneToday)),
+                          16.f, 500, kTextSec, TextAlign::Center);
             return;
         }
         constexpr int kRows = static_cast<int>(ActivityLayout::todoVisibleRows);
         const int maxScroll = std::max(0, total - kRows);
         const int start = std::clamp(frame.todoScroll, 0, maxScroll);
+        const std::string snoozeLabel(island::i18n::textUtf8(loc, island::i18n::TextKey::IslandTodoSnooze));
         for (int row = 0; row < std::min(kRows, total - start); ++row) {
             const auto& item = card.todoRows[static_cast<size_t>(start + row)];
             const Box box = ActivityLayout::todoRowBox(kCardW, static_cast<unsigned>(row));
@@ -607,9 +622,12 @@ struct CardPainter {
             ring.setStrokeWidth(1.7f);
             c.drawCircle(box.left + 17.f, cy, 8.5f, ring);
             if (over) glyphs::drawIcon(c, Icon::Check, box.left + 17.f, cy, 13.f, tone, 3.2f);
-            drawTextInBox(c, box.left + 38.f, box.top, box.width - 128.f, box.height, sc, wideToUtf8(item.title), 15.f, 500, kTextPri);
-            // 行尾是「稍后提醒」热区，悬停时直接写明
-            drawTextInBox(c, box.left + box.width - 84.f, box.top, 72.f, box.height, sc, over ? "稍后提醒" : wideToUtf8(item.clock),
+            const std::string trailing = over ? snoozeLabel : wideToUtf8(item.clock);
+            const auto rowSlots = island::i18n_layout::computeTrailingActionSlots(
+                box.left, box.width, 38.f, 12.f, 10.f, measureLabel(trailing, 13.f, 500), 48.f, 120.f, 80.f);
+            drawTextInBox(c, rowSlots.mainX, box.top, rowSlots.mainW, box.height, sc, wideToUtf8(item.title), 15.f, 500, kTextPri);
+            // 行尾是「稍后提醒」热区，悬停时按实测文本宽度动态分配槽位避免英文截断
+            drawTextInBox(c, rowSlots.actionX, box.top, rowSlots.actionW, box.height, sc, trailing,
                           13.f, 500, over ? tone : kTextSec, TextAlign::Right);
         }
         if (maxScroll > 0) {
@@ -626,18 +644,18 @@ struct CardPainter {
             fillRound(c, {kTextInset, 18.f, 38.f, 38.f}, 12.f, argbF(0.20f, badgeCol));
             glyphs::drawIcon(c, Icon::Spark, kTextInset + 19.f, 37.f, 20.f, badgeCol, 2.f);
             drawTextInBox(c, kTextInset + 48.f, 16.f, 180.f, 22.f, sc,
-                          card.title.empty() ? "练习卡片" : wideToUtf8(card.title), 16.5f, 700, kTextPri);
+                          card.title.empty() ? island::i18n::trCStr(island::i18n::TextKey::IslandPracticeTitle) : wideToUtf8(card.title), 16.5f, 700, kTextPri);
             drawTextInBox(c, kTextInset + 48.f, 39.f, 180.f, 18.f, sc,
-                          card.value.empty() ? "手势实操" : wideToUtf8(card.value), 12.5f, 500, badgeCol);
+                          card.value.empty() ? island::i18n::trCStr(island::i18n::TextKey::IslandPracticeSubtitle) : wideToUtf8(card.value), 12.5f, 500, badgeCol);
 
             // 中央醒目教学指引语
             fillRound(c, {kTextInset, 72.f, kCardW - 2.f * kTextInset, 46.f}, 14.f, 0x16FFFFFFu);
             drawTextInBox(c, kTextInset + 14.f, 72.f, kCardW - 2.f * kTextInset - 28.f, 46.f, sc,
-                          card.detail.empty() ? "跟随提示完成点击、滚轮切卡与右键隐藏" : wideToUtf8(card.detail),
+                          card.detail.empty() ? island::i18n::trCStr(island::i18n::TextKey::IslandPracticeGuide) : wideToUtf8(card.detail),
                           14.5f, 600, kTextPri, TextAlign::Center, 2);
 
             drawTextInBox(c, kTextInset, 130.f, kCardW - 2.f * kTextInset, 22.f, sc,
-                          isSecond ? "当前：卡片 B · 滚轮可切回卡片 A" : "当前：卡片 A · 滚轮可切换至卡片 B",
+                          isSecond ? island::i18n::trCStr(island::i18n::TextKey::IslandPracticeAtB) : island::i18n::trCStr(island::i18n::TextKey::IslandPracticeAtA),
                           12.f, 500, kTextSec, TextAlign::Center);
             return;
         }
@@ -647,14 +665,14 @@ struct CardPainter {
         drawTextInBox(c, kTextInset + measureLabel(clock, 36.f, 600) + 12.f, 22.f, 170.f, 26.f, sc, wideToUtf8(card.residentDate), 14.f, 500, kTextSec);
 
         struct Metric { std::string name; int pct; uint32_t color; };
-        std::vector<Metric> metrics{{"处理器", card.residentCpu, loadColor(card.residentCpu, kBlue)},
-                                    {"内存", card.residentMem, loadColor(card.residentMem, kPurple)}};
-        if (card.residentGpu >= 0) metrics.push_back({"显卡", card.residentGpu, loadColor(card.residentGpu, kCyan)});
+        std::vector<Metric> metrics{{island::i18n::trCStr(island::i18n::TextKey::CommonSysCpu), card.residentCpu, loadColor(card.residentCpu, kBlue)},
+                                    {island::i18n::trCStr(island::i18n::TextKey::CommonSysMemory), card.residentMem, loadColor(card.residentMem, kPurple)}};
+        if (card.residentGpu >= 0) metrics.push_back({island::i18n::trCStr(island::i18n::TextKey::CommonSysGpu), card.residentGpu, loadColor(card.residentGpu, kCyan)});
         const bool wireless = card.residentDeviceBattery >= 0 && !card.residentDeviceName.empty();
         const int battery = wireless ? card.residentDeviceBattery : card.residentHostBattery;
         const bool charging = wireless ? card.residentBatteryCharging : card.residentHostCharging;
         if (battery >= 0) {
-            metrics.push_back({wireless ? wideToUtf8(card.residentDeviceName) : charging ? "充电中" : "电量", battery,
+            metrics.push_back({wireless ? wideToUtf8(card.residentDeviceName) : charging ? island::i18n::trCStr(island::i18n::TextKey::IslandResidentCharging) : island::i18n::trCStr(island::i18n::TextKey::CommonSysBattery), battery,
                                battery <= 20 && !charging ? kRed : kGreen});
         }
         const bool network = battery < 0 && card.residentNetRxKbps >= 0 && card.residentNetTxKbps >= 0;
@@ -672,22 +690,22 @@ struct CardPainter {
         }
 
         const auto buttons = ActivityLayout::residentButtons(kCardW, kCardH);
-        pill(buttons[0].second, "开始专注", kOrange, buttons[0].first);
-        pill(buttons[1].second, "记待办", 0u, buttons[1].first);
-        pill(buttons[2].second, "控制中心", 0u, buttons[2].first);
+        pill(buttons[0].second, island::i18n::trCStr(island::i18n::TextKey::CommonActionStartFocus), kOrange, buttons[0].first);
+        pill(buttons[1].second, island::i18n::trCStr(island::i18n::TextKey::IslandActionAddTodo), 0u, buttons[1].first);
+        pill(buttons[2].second, island::i18n::trCStr(island::i18n::TextKey::CommonAppSettingsCenter), 0u, buttons[2].first);
     }
 
     void quota() const {
         const float qw = ActivityLayout::quotaWidth;
         const float qh = ActivityLayout::quotaHeight;
         glyphs::drawIcon(c, Icon::Spark, 30.f, 28.f, 22.f, kPurple);
-        std::string headTitle = "AI 剩余额度";
+        std::string headTitle = island::i18n::trCStr(island::i18n::TextKey::IslandQuotaTitle);
         std::string planBadge;
         if (card.quotaRows.size() == 1) {
-            headTitle = wideToUtf8(card.quotaRows[0].name) + " · 剩余额度";
+            headTitle = wideToUtf8(card.quotaRows[0].name) + island::i18n::trCStr(island::i18n::TextKey::IslandQuotaRemainingSuffix);
             planBadge = wideToUtf8(card.quotaRows[0].plan);
         } else if (card.quotaRows.size() > 1) {
-            headTitle = "AI 剩余额度 · " + std::to_string(card.quotaRows.size()) + " 个运行中";
+            headTitle = island::i18n::trStr(island::i18n::TextKey::IslandQuotaTitlePrefix) + std::to_string(card.quotaRows.size()) + island::i18n::trCStr(island::i18n::TextKey::IslandQuotaRunningSuffix);
         }
         const float badgeRight = qw - 54.f;
         if (!planBadge.empty()) {
@@ -726,7 +744,7 @@ struct CardPainter {
                 const float pct = row.hourPct >= 0.f ? row.hourPct : (row.weekPct >= 0.f ? row.weekPct : row.percent);
                 std::string sub;
                 if (row.hourPct >= 0.f && row.weekPct >= 0.f) {
-                    sub = "本周余量 " + formatPct(row.weekPct);
+                    sub = island::i18n::trStr(island::i18n::TextKey::IslandQuotaWeekRemPrefix) + formatPct(row.weekPct);
                 } else {
                     sub = wideToUtf8(row.status);
                 }
@@ -740,7 +758,7 @@ struct CardPainter {
         const float bodyBottom = qh - 58.f;
         if (tracks.empty()) {
             drawTextInBox(c, bodyX, bodyTop + 34.f, bodyW, 56.f, sc,
-                          card.value.empty() ? "当前未检测到运行中的 AI 工具" : wideToUtf8(card.value), 14.5f, 500, kTextSec, TextAlign::Center, 2);
+                          card.value.empty() ? island::i18n::trCStr(island::i18n::TextKey::IslandQuotaNoneRunning) : wideToUtf8(card.value), 14.5f, 500, kTextSec, TextAlign::Center, 2);
         } else {
             const size_t n = tracks.size();
             const float availH = bodyBottom - bodyTop;
@@ -773,29 +791,37 @@ struct CardPainter {
             }
         }
         const auto buttons = ActivityLayout::quotaButtons(qw, qh);
-        pill(buttons[0], "刷新额度", kPurple, Control::primary);
-        pill(buttons[1], "打开控制中心", 0u, Control::auxiliary);
+        pill(buttons[0], island::i18n::trCStr(island::i18n::TextKey::IslandQuotaRefresh), kPurple, Control::primary);
+        pill(buttons[1], island::i18n::trCStr(island::i18n::TextKey::IslandActionOpenCenter), 0u, Control::auxiliary);
     }
 
     void calendar() const {
-        const std::string state = card.calendarOngoing ? "正在进行" : "即将开始";
-        drawHeader(c, sc, Icon::Calendar, tone, card.title.empty() ? "未命名日程" : wideToUtf8(card.title),
+        const std::string state = card.calendarOngoing ? island::i18n::trCStr(island::i18n::TextKey::IslandCalOngoing) : island::i18n::trCStr(island::i18n::TextKey::CommonCalStartingSoon);
+        drawHeader(c, sc, Icon::Calendar, tone, card.title.empty() ? island::i18n::trCStr(island::i18n::TextKey::IslandCalUntitled) : wideToUtf8(card.title),
                    wideToUtf8(card.detail.empty() ? card.calendarRange : card.detail), kCardW - 50.f);
         const std::string value = card.value.empty() ? state : wideToUtf8(card.value);
         drawTextInBox(c, kTextInset, 64.f, 250.f, 46.f, sc, value, 30.f, 600, tone);
         if (!card.value.empty()) drawTextInBox(c, kCardW - 120.f, 70.f, 100.f, 34.f, sc, state, 14.f, 500, kTextSec, TextAlign::Right);
         const auto buttons = ActivityLayout::quotaButtons(kCardW, kCardH);
-        pill(buttons[0], card.displayLink.empty() ? "立即同步" : "加入会议", tone, Control::primary);
-        pill(buttons[1], "日历设置", 0u, Control::auxiliary);
+        pill(buttons[0], card.displayLink.empty() ? island::i18n::trCStr(island::i18n::TextKey::IslandCalSyncNow) : island::i18n::trCStr(island::i18n::TextKey::IslandCalJoinMeeting), tone, Control::primary);
+        pill(buttons[1], island::i18n::trCStr(island::i18n::TextKey::IslandCalSettings), 0u, Control::auxiliary);
     }
 
     void extension() const {
+        const auto loc = island::i18n::parseLocaleWide(card.language);
         const bool progress = card.displayProgress >= 0.f || card.displayIndeterminate;
-        const std::string percent = card.displayIndeterminate ? "处理中" : formatPct(card.displayProgress * 100.f);
+        const std::string percent = card.displayIndeterminate
+            ? std::string(island::i18n::textUtf8(loc, island::i18n::TextKey::CommonStatusProcessing))
+            : formatPct(card.displayProgress * 100.f);
         const bool detailInHeader = card.value.empty() || (card.blocks.empty() && progress);
         const bool link = !card.displayLink.empty();
-        drawHeader(c, sc, Icon::Spark, tone, wideToUtf8(card.title), wideToUtf8(detailInHeader ? card.detail : card.value), kCardW - (link ? 110.f : 50.f));
-        if (link) drawTextInBox(c, kCardW - 106.f, 14.f, 56.f, 28.f, sc, "打开", 14.f, 600, tone, TextAlign::Right);
+        const std::string openLabel(island::i18n::textUtf8(loc, island::i18n::TextKey::CommonActionOpen));
+        const float openSlotW = link ? std::clamp(std::ceil(measureLabel(openLabel, 14.f, 600) + 8.f), 48.f, 96.f) : 0.f;
+        drawHeader(c, sc, Icon::Spark, tone, wideToUtf8(card.title), wideToUtf8(detailInHeader ? card.detail : card.value),
+                   kCardW - (link ? (openSlotW + 54.f) : 50.f));
+        if (link) {
+            drawTextInBox(c, kCardW - 50.f - openSlotW, 14.f, openSlotW, 28.f, sc, openLabel, 14.f, 600, tone, TextAlign::Right);
+        }
 
         const float contentW = kCardW - 2.f * kTextInset;
         float bottom = card.buttons.empty() ? kCardH - 18.f : kCardH - 54.f;
@@ -1068,7 +1094,7 @@ bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float
         if (tile.isOverflow) {
             drawLabel(c, "+" + std::to_string(std::max(1, frame.stripOverflowCount)), mid, cy, font, 600, kTextSec, TextAlign::Center);
         } else if (tile.id == L"clock") {
-            static constexpr const char* kWeekdays[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+            const const char* kWeekdays[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
             char text[24]{};
             if (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24) std::snprintf(text, sizeof(text), "%u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
             else std::snprintf(text, sizeof(text), "%u:%02u", now.wHour, now.wMinute);
@@ -1098,7 +1124,7 @@ bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float
         } else if (tile.id == L"network") {
             rates(tile, "↓", card.residentNetRxKbps, kBlue, "↑", card.residentNetTxKbps, kGreen);
         } else if (tile.id == L"disk") {
-            rates(tile, "读", card.residentDiskReadKbps, kTextSec, "写", card.residentDiskWriteKbps, kTextSec);
+            rates(tile, island::i18n::trCStr(island::i18n::TextKey::IslandDiskReadShort), card.residentDiskReadKbps, kTextSec, island::i18n::trCStr(island::i18n::TextKey::IslandDiskWriteShort), card.residentDiskWriteKbps, kTextSec);
         } else if (tile.id == L"weather") {
             const std::string temp = card.residentWeatherTemp > -900 ? std::to_string(card.residentWeatherTemp) + "°" : "—";
             const float x = reading(tile, glyph + 3.f, "28°", temp, kTextPri);

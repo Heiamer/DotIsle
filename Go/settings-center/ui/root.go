@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"dotisle/settings/i18n"
 	"errors"
 	"fmt"
 	"os"
@@ -28,10 +29,10 @@ import (
 // The first seven entries are the 5.x routes kept for the legacy view path;
 // the DotIsle 1.0 routes are appended so both shells can coexist while the
 // production control center migrates in vertical slices.
-var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置", "插件"}
+var Pages = []string{tr(i18n.KeyUiCoui205060421d), tr(i18n.KeyUiOverviewEditor7359f06c), tr(i18n.KeyIslandBadgeTimer), tr(i18n.KeyCommonTodoTitle), tr(i18n.KeyUiPagesHomeCards7a66c0d0), tr(i18n.KeyCommonActionSettings), tr(i18n.KeyWidgetPluginTitle)}
 
 // Pages60 为控制中心导航轨路由列表。
-var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "通用设置", "AI 额度", "智能邮箱", "喝水提醒", "久坐提醒", "日历同步", "扩展模块"}
+var Pages60 = []string{tr(i18n.KeyUiCoui205060421d), tr(i18n.KeyUiCoui2049dca265), tr(i18n.KeyUiRootE6e1b799), tr(i18n.KeyUiCoui204c54093a), tr(i18n.KeyUiCoui20918a0a7c), tr(i18n.KeyWidgetQuotaTitle), tr(i18n.KeyUiCoui20Dfb8560a), tr(i18n.KeyUiExtensionManagementCd2ff969), tr(i18n.KeyUiExtensionManagement1733f2c2), tr(i18n.KeyUiExtensionManagementFa0bc354), tr(i18n.KeyUiCoui20Bc179305)}
 
 const (
 	PageHome = iota
@@ -695,11 +696,11 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 var lastTracedErr = "\x00first"
 
 func (a *App) trackTitle() string {
-	return stateString(a.State, "此刻，留一点空白", "title")
+	return stateString(a.State, tr(i18n.KeyUiRoot59622207), "title")
 }
 
 func (a *App) trackArtist() string {
-	return stateString(a.State, "打开音乐播放器，点屿会自动连接", "artist")
+	return stateString(a.State, tr(i18n.KeyUiRoot81867f8d), "artist")
 }
 
 func (a *App) playing() bool {
@@ -784,7 +785,7 @@ func (a *App) dispatchAsyncPanic(r any, callbacks []func(any)) {
 			return
 		}
 		a.applyAsync(func() {
-			a.pushToast("后台任务发生异常，已自动恢复")
+			a.pushToast(tr(i18n.KeyUiRootE45408e7))
 		})
 		return
 	}
@@ -937,19 +938,19 @@ func (a *App) toggleDark() {
 
 func (a *App) savePrefs() bool {
 	if a.PrefsReadOnly {
-		msg := "偏好文件异常，原文件已保留（只读保护）"
+		msg := tr(i18n.KeyUiBackground121037be)
 		if a.PrefsLoadErr != nil {
 			msg = a.PrefsLoadErr.Error()
 		}
 		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_READONLY_BLOCKED", msg, "savePrefs")
 		a.SyncPrefsDiagnostics()
-		a.pushToast("偏好保存失败：" + msg)
+		a.pushToast(tr(i18n.KeyUiRoot74a3e97c) + msg)
 		return false
 	}
 	if err := a.savePrefsErr(); err != nil {
 		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_SAVE_FAILED", err.Error(), "savePrefs")
 		a.SyncPrefsDiagnostics()
-		a.pushToast("偏好保存失败：" + err.Error())
+		a.pushToast(tr(i18n.KeyUiRoot74a3e97c) + err.Error())
 		return false
 	}
 	a.SyncPrefsDiagnostics()
@@ -961,7 +962,7 @@ func (a *App) savePrefs() bool {
 func (a *App) confirmOverwriteCorruptPrefs() error {
 	path, _, _ := prefs.Paths(a.Data)
 	if !a.PrefsReadOnly && !prefs.IsCorrupt(path) {
-		return prefs.ErrPrefs("当前偏好文件未处于损坏只读保护")
+		return prefs.ErrPrefs(tr(i18n.KeyUiRoot5ea4d014))
 	}
 	if _, err := prefs.SaveConfirmedOverwrite(path, &a.Prefs); err != nil {
 		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_CONFIRMED_OVERWRITE_FAILED", err.Error(), "confirmOverwriteCorruptPrefs")
@@ -1066,7 +1067,7 @@ func (a *App) pushNative(key string, value any) {
 			})
 		}, func(any) {
 			a.resetCommandState("update")
-			a.pushToast("执行命令时发生内部异常，请重试。")
+			a.pushToast(tr(i18n.KeyUiCommandsA5ead683))
 		})
 		return
 	}
@@ -1076,24 +1077,24 @@ func (a *App) pushNative(key string, value any) {
 		if err := prefs.CheckWritable(settingsPath); err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_READONLY_BLOCKED", err.Error(), "pushNative")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + err.Error())
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + err.Error())
 			return
 		}
 		settings, err := prefs.LoadSettingsMap(a.Data)
 		if err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_CORRUPT_BLOCKED", err.Error(), "pushNative")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + err.Error())
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + err.Error())
 			return
 		}
 		if a.PrefsReadOnly {
-			msg := "偏好文件异常，原文件已保留（只读保护）"
+			msg := tr(i18n.KeyUiBackground121037be)
 			if a.PrefsLoadErr != nil {
 				msg = a.PrefsLoadErr.Error()
 			}
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_READONLY_BLOCKED", msg, "pushNative")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + msg)
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + msg)
 			return
 		}
 		settings = prefs.ApplyPartialSettingUpdateWithOptions(settings, key, value, key == "Animation")
@@ -1101,7 +1102,7 @@ func (a *App) pushNative(key string, value any) {
 		if err := prefs.SaveSyncedDualStore(a.Data, synced, settings); err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_SAVE_FAILED", err.Error(), "pushNative")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + err.Error())
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + err.Error())
 			return
 		}
 		a.setStateSettings(settings)
@@ -1292,15 +1293,15 @@ func (a *App) titlebar(w, h float32) {
 	if opticalReduced(&a.Palette) {
 		bar.Style(style.Background(Col(s.Surface)))
 	}
-	a.titleGlassButton("打开导航", 12, 8, 36, 36, "menu", func() { a.ToggleNavigation() })
+	a.titleGlassButton(tr(i18n.KeyUiRoot99aaea15), 12, 8, 36, 36, "menu", func() { a.ToggleNavigation() })
 	themeX := w - 142
-	a.titleGlassButton("切换明暗主题", themeX, 8, 34, 34, darkModeIcon(a.Palette.Dark), a.toggleDark)
-	a.captionButton(w-92, "最小化窗口", "minimize", false, func() {
+	a.titleGlassButton(tr(i18n.KeyUiRoot7ec7bb64), themeX, 8, 34, 34, darkModeIcon(a.Palette.Dark), a.toggleDark)
+	a.captionButton(w-92, tr(i18n.KeyUiRoot47cc009a), "minimize", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	a.captionButton(w-46, "关闭窗口", "close", true, func() {
+	a.captionButton(w-46, tr(i18n.KeyUiRoot51daeffe), "close", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
 		}
@@ -1338,16 +1339,16 @@ func (a *App) header(w, h float32) {
 	page := a.centerPage()
 	title, desc := Pages[page], pageDescription(page)
 	if page == PageHome {
-		title, desc = "概览", "音乐、计时与待办事项"
+		title, desc = tr(i18n.KeyUiCoui205060421d), tr(i18n.KeyUiRootB8ed7b90)
 	}
 	Label(title, x, TitleY-3, 24, s.OnSurface, true, w-x-220)
 	Label(desc, x, SubtitleY+2, 13, s.OnSurfaceVariant, false, w-x-210)
 	searchX := w - 252
 	if page == PageTodos {
 		searchX = w - 430
-		Button(&a.Palette, "新建待办", w-178, TodoActionY, 146, 40, "新建待办", "add", false, true, func() { a.openTodoDialog("") })
+		Button(&a.Palette, tr(i18n.KeyWidgetMenuNewTodo), w-178, TodoActionY, 146, 40, tr(i18n.KeyWidgetMenuNewTodo), "add", false, true, func() { a.openTodoDialog("") })
 	}
-	search := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(searchX), style.Top(TodoActionY), style.Width(220), style.Height(40), style.Cursor(style.CursorPointer)).Label("搜索与跳转").Hidden(a.paletteOpen)
+	search := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(searchX), style.Top(TodoActionY), style.Width(220), style.Height(40), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiPaletteEcfb14e9)).Hidden(a.paletteOpen)
 	if !a.Palette.HighContrast {
 		bg := AlphaCol(0xFFFFFF, 0.62)
 		hoverBg := AlphaCol(0xFFFFFF, 0.84)
@@ -1377,7 +1378,7 @@ func (a *App) header(w, h float32) {
 	})
 	search.Children(func() {
 		Icon("search", 14, 11, 17, s.OnSurfaceVariant)
-		Label("搜索...", 40, 11, 13, s.OnSurfaceVariant, false, 100)
+		Label(tr(i18n.KeyUiRoot16ad6d3c), 40, 11, 13, s.OnSurfaceVariant, false, 100)
 		if !opticalReduced(&a.Palette) {
 			kbdBg := AlphaCol(0x111827, 0.045)
 			kbdBorder := AlphaCol(0x111827, 0.06)
@@ -1394,17 +1395,17 @@ func (a *App) header(w, h float32) {
 func pageDescription(page int) string {
 	switch page {
 	case PagePlugins:
-		return "自由组合积木，扩展灵动岛、概览与桌面。"
+		return tr(i18n.KeyUiRootA82d800c)
 	case PageWidgets:
-		return "把时间、音乐与小事，轻轻放到桌面。"
+		return tr(i18n.KeyUiRoot82343ac0)
 	case PageFocus:
-		return "选择一段时间，专心完成眼前的事。"
+		return tr(i18n.KeyUiRoot2a191d27)
 	case PageTodos:
-		return "记录安排，按时提醒。"
+		return tr(i18n.KeyUiRootEa9f122c)
 	case PageNotifications:
-		return "收拢每一条提醒，按自己的节奏查看。"
+		return tr(i18n.KeyUiRoot7c1fae33)
 	case PageSettings:
-		return "外观、灵动岛与日常偏好，一个地方就好。"
+		return tr(i18n.KeyUiRootA9c7101f)
 	}
 	return ""
 }
@@ -1418,9 +1419,9 @@ func darkModeIcon(dark bool) string {
 
 func islandToggleText(p *prefs.Preferences) string {
 	if p.Island {
-		return "隐藏灵动岛"
+		return tr(i18n.KeyUiRoot48d22dcd)
 	}
-	return "显示灵动岛"
+	return tr(i18n.KeyUiRoot96a19603)
 }
 
 // content reserves the sidebar and gives every page a bounded scroll viewport.

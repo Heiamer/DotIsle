@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"math"
 	"time"
 
@@ -12,9 +13,9 @@ type lyricLayers60 [4]bool
 
 var lyricLayerOptions60 = [...]struct{ key, title string }{
 	{"LyricEmojiEnabled", "Emoji"},
-	{"LyricSnowEnabled", "飘雪"},
-	{"LyricPetalsEnabled", "落樱"},
-	{"LyricStarsEnabled", "星芒"},
+	{"LyricSnowEnabled", tr(i18n.KeyUiLyricFx605b46908c)},
+	{"LyricPetalsEnabled", tr(i18n.KeyUiLyricFx6016e662c8)},
+	{"LyricStarsEnabled", tr(i18n.KeyUiLyricFx60A6ff597a)},
 }
 
 func (a *App) lyricLayers60(t *tokens60, x, y, w float32) lyricLayers60 {

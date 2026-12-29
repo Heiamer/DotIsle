@@ -1,6 +1,8 @@
 #pragma once
 // 跨平台纯 C++23 首启免责声明多语言文案表（仅文案/i18n，不涉及任何 UI 布局或样式参数）。
 
+#include "i18n_core.h"
+
 #include <array>
 #include <cstdint>
 #include <string>
@@ -42,36 +44,13 @@ inline std::string_view trimAsciiSpace(std::string_view sv) noexcept {
 }
 
 inline std::string normalizeConsentLocale(std::string_view lang) {
-    const std::string_view trimmed = trimAsciiSpace(lang);
-    std::string lower;
-    lower.reserve(trimmed.size());
-    for (char ch : trimmed) {
-        const auto code = static_cast<uint32_t>(static_cast<unsigned char>(ch));
-        if (code >= static_cast<uint32_t>('A') && code <= static_cast<uint32_t>('Z')) {
-            lower.push_back(static_cast<char>(code + (static_cast<uint32_t>('a') - static_cast<uint32_t>('A'))));
-        } else if (ch == '_') {
-            lower.push_back('-');
-        } else {
-            lower.push_back(ch);
-        }
-    }
-    if (lower == "en" || lower.starts_with("en-")) {
-        return "en-US";
-    }
-    return "zh-CN";
+    return std::string(island::i18n::localeCodeUtf8(island::i18n::parseLocale(trimAsciiSpace(lang))));
 }
 
 /// 优先采用 settings.json 中的 Language 设置；若为空或纯空白则回退到系统 UI 语言；最终默认 zh-CN。
 inline std::string resolveConsentLocale(std::string_view configuredLang, std::string_view systemLang) {
-    const std::string_view trimmedConfigured = trimAsciiSpace(configuredLang);
-    if (!trimmedConfigured.empty()) {
-        return normalizeConsentLocale(trimmedConfigured);
-    }
-    const std::string_view trimmedSystem = trimAsciiSpace(systemLang);
-    if (!trimmedSystem.empty()) {
-        return normalizeConsentLocale(trimmedSystem);
-    }
-    return "zh-CN";
+    return std::string(island::i18n::localeCodeUtf8(
+        island::i18n::resolveLocale(trimAsciiSpace(configuredLang), trimAsciiSpace(systemLang))));
 }
 
 inline ConsentCopy copyForLocale(std::string_view locale) {

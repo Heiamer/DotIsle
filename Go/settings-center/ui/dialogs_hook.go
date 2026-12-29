@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,9 +17,9 @@ import (
 )
 
 // 双 NUL 结尾过滤串（供 windialog.ParseDoubleNulFilter 解析为 COMDLG_FILTERSPEC）。
-const (
-	filterImages    = "图片文件\x00*.png;*.jpg;*.jpeg;*.bmp\x00所有文件\x00*.*\x00\x00"
-	filterModuleDLL = "模块 DLL\x00*.dll\x00所有文件\x00*.*\x00\x00"
+var (
+	filterImages    = tr(i18n.KeyUiDialogsHookA6d57088)
+	filterModuleDLL = tr(i18n.KeyUiDialogsHook100c001c)
 )
 
 // settingsColorHex reads a settings color key with a fallback.
@@ -41,12 +42,12 @@ func hexValue(hex string) uint32 {
 
 // pickBackgroundImage opens the image dialog and runs the import flow.
 func (a *App) pickBackgroundImage() {
-	path := openFileDialog(a.Win.NativeHandle(), "选择背景图片", filterImages, "")
+	path := openFileDialog(a.Win.NativeHandle(), tr(i18n.KeyUiDialogsHook097a50cb), filterImages, "")
 	if path == "" {
 		return
 	}
 	if err := a.importBackground(path); err != nil {
-		a.pushToast(fmt.Sprintf("背景导入失败：%v", err))
+		a.pushToast(fmt.Sprintf(tr(i18n.KeyUiDialogsHook65e40ac5), err))
 	}
 }
 
@@ -55,7 +56,7 @@ func (a *App) pickLocalFolder() {
 	if a.localFoldersPending {
 		return
 	}
-	folder := openFolderDialog(a.Win.NativeHandle(), "选择本地歌词文件夹")
+	folder := openFolderDialog(a.Win.NativeHandle(), tr(i18n.KeyUiDialogsHook0957b063))
 	if folder == "" {
 		return
 	}
@@ -119,13 +120,13 @@ func (a *App) setLocalLyricFolders(folders []string) {
 		})
 	}, func(any) {
 		a.localFoldersPending = false
-		a.pushToast("保存本地歌词目录时发生内部异常，请重试")
+		a.pushToast(tr(i18n.KeyUiDialogsHookEba4ad9c))
 	})
 }
 
 // pickModuleDLL stages a replacement module DLL (platform::choose_module flow).
 func (a *App) pickModuleDLL(id string) {
-	path := openFileDialog(a.Win.NativeHandle(), "选择替换 DLL（"+id+"）", filterModuleDLL, "")
+	path := openFileDialog(a.Win.NativeHandle(), tr(i18n.KeyUiDialogsHook59a63f4d)+id+"）", filterModuleDLL, "")
 	if path == "" {
 		return
 	}

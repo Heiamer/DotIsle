@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 
@@ -13,18 +14,18 @@ import (
 var persistentWidgetMeta = []struct {
 	id, label, desc, defaultInteract string
 }{
-	{"clock", "时钟", "现在几点、今天几号", "display_only"},
-	{"cpu", "CPU 占用", "CPU 用了多少、跑多快", "display_only"},
-	{"gpu", "显卡占用", "显卡用了多少", "display_only"},
-	{"memory", "内存占用", "内存用了多少", "display_only"},
-	{"network", "实时网速", "现在下载和上传有多快", "display_only"},
-	{"disk", "磁盘读写", "硬盘正在读写多少", "display_only"},
-	{"battery", "电脑电量", "这台电脑还剩多少电", "display_only"},
-	{"devices", "耳机鼠标电量", "蓝牙耳机、鼠标还剩多少电", "display_only"},
-	{"ai_quota", "AI 额度", "点一下打开 AI 额度", "expandable"},
-	{"todo", "待办提醒", "点一下打开待办清单", "expandable"},
-	{"weather", "天气", "现在天气怎么样", "display_only"},
-	{"system_load", "系统负载", "CPU 和内存用了多少（简单版）", "display_only"},
+	{"clock", tr(i18n.KeyUiDesktopAppleCb6d970c), tr(i18n.KeyUiPersistentCardD4691523), "display_only"},
+	{"cpu", tr(i18n.KeyUiPersistentCard89f8a08e), tr(i18n.KeyUiPersistentCardB04ac33a), "display_only"},
+	{"gpu", tr(i18n.KeyUiPersistentCard24114e79), tr(i18n.KeyUiPersistentCard532e87fd), "display_only"},
+	{"memory", tr(i18n.KeyUiPersistentCard871ca4ff), tr(i18n.KeyUiPersistentCard899367a5), "display_only"},
+	{"network", tr(i18n.KeyWidgetNetTitle), tr(i18n.KeyUiPersistentCardD2791dd6), "display_only"},
+	{"disk", tr(i18n.KeyWidgetDiskTitle), tr(i18n.KeyUiPersistentCard9de0d6a1), "display_only"},
+	{"battery", tr(i18n.KeyUiPersistentCard5bd84937), tr(i18n.KeyUiPersistentCardAcf73330), "display_only"},
+	{"devices", tr(i18n.KeyUiPersistentCard39bce209), tr(i18n.KeyUiPersistentCard3fd88fe4), "display_only"},
+	{"ai_quota", tr(i18n.KeyWidgetQuotaTitle), tr(i18n.KeyUiPersistentCard816d0466), "expandable"},
+	{"todo", tr(i18n.KeyUiPersistentCard6a901ddf), tr(i18n.KeyUiPersistentCardA207dc61), "expandable"},
+	{"weather", tr(i18n.KeyWidgetWeatherTitle), tr(i18n.KeyUiPersistentCardF6af99e8), "display_only"},
+	{"system_load", tr(i18n.KeyUiPersistentCard31b7bfc7), tr(i18n.KeyUiPersistentCard4081eec3), "display_only"},
 }
 
 func persistentWidgetLabel(id string) string {
@@ -282,15 +283,15 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 
 	ix := x + 20
 	iy := y + 20
-	Label("屏幕小条", ix, iy, 16, s.OnSurface, true, innerW)
+	Label(tr(i18n.KeyUiPersistentCard6f3bbaca), ix, iy, 16, s.OnSurface, true, innerW)
 	iy += 36
 
 	// 1. 什么时候显示？
-	Label("什么时候显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+	Label(tr(i18n.KeyUiPersistentCard76cf0cff), ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 	iy += 20
 	persistentSegBar(p, "pm-mode", ix, iy, innerW, [][2]string{
-		{"一直显示", "always_on"},
-		{"关闭", "active_only"},
+		{tr(i18n.KeyUiPersistentCard89472c9e), "always_on"},
+		{tr(i18n.KeyCommonActionClose), "active_only"},
 	}, mode, func(v string) {
 		cfg["mode"] = v
 		a.commitPersistentConfig(cfg)
@@ -302,11 +303,11 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if mode != "active_only" {
 		// 2. 小条怎么显示？
-		Label("小条怎么显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		Label(tr(i18n.KeyUiPersistentCard769f1278), ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 20
 		persistentSegBar(p, "pm-layout", ix, iy, innerW, [][2]string{
-			{"全部放在一排", "inline_strip"},
-			{"一次只看一个", "compact_pager"},
+			{tr(i18n.KeyUiPersistentCard57f81791), "inline_strip"},
+			{tr(i18n.KeyUiPersistentCardD2238449), "compact_pager"},
 		}, layoutStyle, func(v string) {
 			cfg["layout_style"] = v
 			if v == "compact_pager" {
@@ -320,11 +321,11 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 		iy += 18 + 12
 
 		// 3. 怎么打开待办和 AI 额度？
-		Label("怎么打开待办和 AI 额度？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		Label(tr(i18n.KeyUiPersistentCard91cdae7f), ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 20
 		persistentSegBar(p, "pm-trigger", ix, iy, innerW, [][2]string{
-			{"鼠标移上去就打开", "hover"},
-			{"点一下才打开", "click"},
+			{tr(i18n.KeyUiPersistentCard5dc32652), "hover"},
+			{tr(i18n.KeyUiPersistentCard1b3ef47f), "click"},
 		}, expandTrigger, func(v string) {
 			cfg["expand_trigger"] = v
 			a.commitPersistentConfig(cfg)
@@ -334,7 +335,7 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 		iy += 18 + 12
 
 		if expandTrigger == "hover" {
-			Label(fmt.Sprintf("鼠标停留多久才打开（%.1f 秒）", float64(hoverDelay)/1000), ix, iy, 12, s.OnSurface, false, innerW-160)
+			Label(fmt.Sprintf(tr(i18n.KeyUiPersistentCard8f313793), float64(hoverDelay)/1000), ix, iy, 12, s.OnSurface, false, innerW-160)
 			frac := clamp01(float64(hoverDelay-150) / 450.0)
 			Slider(p, "pm-hover-delay", ix+160, iy-4, innerW-160, 26, frac, true, func(f float64) {
 				ms := int(math.Round(150 + clamp01(f)*450))
@@ -344,37 +345,37 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 			iy += 26 + 12
 		}
 
-		ToggleRow(p, "pm-reduced-motion", ix, iy, innerW, "减弱动画", "少一些弹跳和缩放，看起来更安静。", reducedMotion, func() {
+		ToggleRow(p, "pm-reduced-motion", ix, iy, innerW, tr(i18n.KeyUiPersistentCardE9ff6964), tr(i18n.KeyUiPersistentCard7bf36f99), reducedMotion, func() {
 			cfg["reduced_motion"] = !reducedMotion
 			a.commitPersistentConfig(cfg)
 		})
 		iy += 50
 
 		if layoutStyle == "compact_pager" {
-			Label("平时显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+			Label(tr(i18n.KeyUiPersistentCard9d7912d1), ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 			iy += 20
 			persistentSegBar(p, "pm-idle", ix, iy, innerW, [][2]string{
-				{"时间日期", "clock"},
-				{"什么都不显示", "blank"},
-				{"选中的内容", "widget_pager"},
+				{tr(i18n.KeyUiPersistentCard51ec681e), "clock"},
+				{tr(i18n.KeyUiPersistentCardFcbf9a45), "blank"},
+				{tr(i18n.KeyUiPersistentCard063413be), "widget_pager"},
 			}, idleContent, func(v string) {
 				cfg["idle_content"] = v
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 48
-			ToggleRow(p, "pm-wheel", ix, iy, innerW, "滚轮切换内容", "用鼠标滚轮切换显示的内容。", wheelPaging, func() {
+			ToggleRow(p, "pm-wheel", ix, iy, innerW, tr(i18n.KeyUiPersistentCard81b262a7), tr(i18n.KeyUiPersistentCard256bfc48), wheelPaging, func() {
 				cfg["wheel_paging_enabled"] = !wheelPaging
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 44
 		} else {
-			Label("一行最多显示几个？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+			Label(tr(i18n.KeyUiPersistentCardFeb46498), ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 			iy += 20
 			persistentSegBar(p, "pm-max-tiles", ix, iy, innerW, [][2]string{
-				{"2 个", "2"},
-				{"4 个", "4"},
-				{"6 个", "6"},
-				{"8 个", "8"},
+				{tr(i18n.KeyUiPersistentCard6d38cb1c), "2"},
+				{tr(i18n.KeyUiPersistentCard9d8cffad), "4"},
+				{tr(i18n.KeyUiPersistentCardB5828578), "6"},
+				{tr(i18n.KeyUiPersistentCard49e96c92), "8"},
 			}, fmt.Sprintf("%d", stripMax), func(v string) {
 				var n int
 				_, _ = fmt.Sscanf(v, "%d", &n)
@@ -384,12 +385,12 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 				}
 			})
 			iy += 48
-			ToggleRow(p, "pm-compress", ix, iy, innerW, "放音乐时自动缩短", "放音乐或计时时，小条自动变短。", stripCompress, func() {
+			ToggleRow(p, "pm-compress", ix, iy, innerW, tr(i18n.KeyUiPersistentCard4514619c), tr(i18n.KeyUiPersistentCard8de44108), stripCompress, func() {
 				cfg["strip_compress_on_media"] = !stripCompress
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 44
-			ToggleRow(p, "pm-avoid-max", ix, iy, innerW, "窗口最大化时变淡", "窗口最大化时自动变淡，减少遮挡。", avoidMaximized, func() {
+			ToggleRow(p, "pm-avoid-max", ix, iy, innerW, tr(i18n.KeyUiPersistentCard5e0361d6), tr(i18n.KeyUiPersistentCard1225f832), avoidMaximized, func() {
 				cfg["avoid_maximized"] = !avoidMaximized
 				a.commitPersistentConfig(cfg)
 			})
@@ -397,11 +398,11 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 		}
 
 		// 4. 小条上显示什么？（内嵌 #F4F5F7 圆角槽 r=16px）
-		Label("小条上显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		Label(tr(i18n.KeyUiPersistentCard34159f77), ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 22
-		hint := "在屏幕上点「待办提醒」或「AI 额度」，就能打开它；其他内容只是看看，不会挡住鼠标。"
+		hint := tr(i18n.KeyUiPersistentCardE8ccdf5c)
 		if layoutStyle == "compact_pager" {
-			hint = "滚动鼠标滚轮可以换内容；点「待办提醒」或「AI 额度」就能打开它，其他内容只是看看。"
+			hint = tr(i18n.KeyUiPersistentCard531374a9)
 		}
 		Label(hint, ix+2, iy, 12, s.OnSurfaceVariant, false, innerW-4)
 		iy += 20 + 8
@@ -426,7 +427,7 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 
 			// 上移 / 下移排序按钮
 			// TODO(mygo 1.0): .Top(ry + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			upBtn := ui.ButtonBase().Key("pm-up-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-112), style.Top(ry+14), style.Width(24), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer)).Label("上移 " + persistentWidgetLabel(wid))
+			upBtn := ui.ButtonBase().Key("pm-up-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-112), style.Top(ry+14), style.Width(24), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiPersistentCard2bad1d6f) + persistentWidgetLabel(wid))
 			if idx == 0 {
 				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 				upBtn.Disabled(true).Style(ui.LiveOpacity(0.35))
@@ -442,7 +443,7 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 			upBtn.Children(func() { CenteredText("↑", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
 			// TODO(mygo 1.0): .Top(ry + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			dnBtn := ui.ButtonBase().Key("pm-dn-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-86), style.Top(ry+14), style.Width(24), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer)).Label("下移 " + persistentWidgetLabel(wid))
+			dnBtn := ui.ButtonBase().Key("pm-dn-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-86), style.Top(ry+14), style.Width(24), style.Height(24), style.Radius(12), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiPersistentCardE821c7b1) + persistentWidgetLabel(wid))
 			if idx == len(widgets)-1 {
 				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 				dnBtn.Disabled(true).Style(ui.LiveOpacity(0.35))
@@ -460,7 +461,7 @@ func (a *App) persistentModeCard(p *Palette, x, y, w float32) float32 {
 			// 显示开关（#1677FF 选中态）
 			// TODO(mygo 1.0): .Top(ry + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			enBtn := ui.ButtonBase().Key("pm-en-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-64), style.Top(ry+14), style.Width(46), style.Height(24), style.Radius(12), style.Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))), style.Cursor(style.CursorPointer)).Label("显示 " + persistentWidgetLabel(wid))
+			enBtn := ui.ButtonBase().Key("pm-en-"+wid).Style(style.Position(style.Absolute), style.Left(ix+innerW-64), style.Top(ry+14), style.Width(46), style.Height(24), style.Radius(12), style.Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiPersistentCard5d908bf5) + persistentWidgetLabel(wid))
 			// TODO(mygo 1.0): this handler changes item["enabled"], cfg["idle_content"], cfg["widgets"], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			enBtn.OnClick(func() {
 				item["enabled"] = !en

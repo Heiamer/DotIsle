@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 
 	"dotisle/settings/prefs"
@@ -118,7 +119,7 @@ func (a *App) pluginCardsSection60(t *tokens60, x, y, w float32) float32 {
 	canWrite := a.Connected || a.onCommand != nil
 	effectiveEnabled := snap.Enabled
 
-	cursor := couiCategory60(t, "轻量插件卡片（沙箱 JSON 协议）", x, y, w)
+	cursor := couiCategory60(t, tr(i18n.KeyUiPluginsCards7d87c253), x, y, w)
 
 	const maxVisibleDiags = 5
 	shownCards := len(snap.Cards)
@@ -178,17 +179,17 @@ func (a *App) pluginCardsSection60(t *tokens60, x, y, w float32) float32 {
 
 	card60(t, x, cursor, w, cardH, themes.RadiusCard60)
 
-	heading60("本地只读插件卡片", x+20, cursor+16, 15, t.text, w-210)
+	heading60(tr(i18n.KeyUiPluginsCardsDd3b863d), x+20, cursor+16, 15, t.text, w-210)
 	wrappedLabel60(headerDesc, x+20, cursor+38, 12, t.secondary, 400, w-210)
 
-	Button60(t, "重新扫描插件卡片", x+w-156, cursor+16, 86, 30, "重新扫描", "", 1, canWrite, func() {
+	Button60(t, tr(i18n.KeyUiPluginsCardsA65411e2), x+w-156, cursor+16, 86, 30, tr(i18n.KeyUiPluginsCards7b3a48e2), "", 1, canWrite, func() {
 		a.command("pluginCardsRefresh", map[string]any{})
-	}).Label("重新扫描插件卡片").Style(s.Radius(15))
+	}).Label(tr(i18n.KeyUiPluginsCardsA65411e2)).Style(s.Radius(15))
 	toggle60(t, x+w-60, cursor+19, effectiveEnabled, func() {
 		next := cfg
 		next.Enabled = !effectiveEnabled
 		a.savePluginCards(next)
-	}).Disabled(!canWrite).Label("轻量插件卡片开关")
+	}).Disabled(!canWrite).Label(tr(i18n.KeyUiPluginsCards80a4e6ca))
 
 	rowY := cursor + headerH
 	rule60(t, x+20, rowY, w-40)
@@ -229,7 +230,7 @@ func (a *App) pluginCardsSection60(t *tokens60, x, y, w float32) float32 {
 	if shownDiags > 0 {
 		rule60(t, x+20, rowY, w-40)
 		rowY += 8
-		label60(fmt.Sprintf("安全校验与诊断日志（共 %d 条）", len(snap.Diagnostics)), x+20, rowY, 12, t.red, 600, w-40)
+		label60(fmt.Sprintf(tr(i18n.KeyUiPluginsCardsB149b2c5), len(snap.Diagnostics)), x+20, rowY, 12, t.red, 600, w-40)
 		rowY += 20
 		for i := 0; i < shownDiags; i++ {
 			d := snap.Diagnostics[i]
@@ -238,7 +239,7 @@ func (a *App) pluginCardsSection60(t *tokens60, x, y, w float32) float32 {
 			rowY += max(float32(22), diagH+6)
 		}
 		if len(snap.Diagnostics) > shownDiags {
-			label60(fmt.Sprintf("其余 %d 条诊断已折叠", len(snap.Diagnostics)-shownDiags), x+20, rowY, 11.5, t.secondary, 400, w-40)
+			label60(fmt.Sprintf(tr(i18n.KeyUiPluginsCards09829df8), len(snap.Diagnostics)-shownDiags), x+20, rowY, 11.5, t.secondary, 400, w-40)
 		}
 	}
 

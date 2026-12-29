@@ -8,13 +8,16 @@
 // map read-only to their corresponding current key without mutating saved snapshots.
 package ui
 
-import "strings"
+import (
+	"dotisle/settings/i18n"
+	"strings"
+)
 
 var materialOptions = [4][2]string{
-	{"曜光流体", "LiquidGlass"},
-	{"冰雾毛玻璃", "MonetFrost"},
-	{"流彩渐变", "ColorCard"},
-	{"曜黑哑光", "SolidDark"},
+	{tr(i18n.KeyUiMaterialScope45f206f6), "LiquidGlass"},
+	{tr(i18n.KeyUiMaterialScopeC0e48cb2), "MonetFrost"},
+	{tr(i18n.KeyUiMaterialScope8e7d110b), "ColorCard"},
+	{tr(i18n.KeyUiMaterialScope60f07d1b), "SolidDark"},
 }
 
 // All five island material keys covered by the compatibility contract.

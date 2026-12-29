@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,11 +27,11 @@ func (a *App) mail20Page(x, y, w float32) float32 {
 	cursor := y
 
 	// Separate the account summary from the two independent island alerts.
-	heading60("智能邮箱助手", x, cursor+4, 18, t.text, 128)
-	chip60(&t, "6.0 收发工作台", x+132, cursor+5, 98, 22, t.blue, false)
-	summary := fmt.Sprintf("%d 个账户  ·  %d 封未读  ·  %d 条验证码  ·  IMAP / TLS SMTP 双向收发", len(m.accounts), m.totalUnread(), len(m.codes))
+	heading60(tr(i18n.KeyUiExtensions20346db5e4), x, cursor+4, 18, t.text, 128)
+	chip60(&t, tr(i18n.KeyUiExtensions20Ea3a0f99), x+132, cursor+5, 98, 22, t.blue, false)
+	summary := fmt.Sprintf(tr(i18n.KeyUiExtensions209395b9f7), len(m.accounts), m.totalUnread(), len(m.codes))
 	if len(m.accounts) == 0 {
-		summary = "支持 11 家主流邮箱一键接入，实时收发阅读、正文摘要上岛与验证码提取。"
+		summary = tr(i18n.KeyUiExtensions2048414379)
 	}
 	label60(summary, x, cursor+37, 13, t.secondary, 400, w-16)
 	left, top := x+w-330, cursor+14
@@ -38,20 +39,20 @@ func (a *App) mail20Page(x, y, w float32) float32 {
 		left, top = x, cursor+70
 		cursor += 54
 	}
-	label60("新邮件上岛", left, top+2, 14, t.text, 500, 86)
+	label60(tr(i18n.KeyUiExtensions20764d2965), left, top+2, 14, t.text, 500, 86)
 	toggle60(&t, left+88, top, notifyNewOn, func() {
 		a.mailNotifyMuted.Store(notifyNewOn)
 		if notifyNewOn {
-			a.pushToast("已关闭普通新邮件上岛提醒")
+			a.pushToast(tr(i18n.KeyUiExtensions2014fe7a4b))
 		} else {
-			a.pushToast("已开启新邮件到达上岛提醒")
+			a.pushToast(tr(i18n.KeyUiExtensions207d98aaf1))
 		}
 		a.Refresh()
-	}).Label("新邮件上岛").AccessSelected(notifyNewOn)
-	label60("验证码上岛", left+176, top+2, 14, t.text, 500, 86)
+	}).Label(tr(i18n.KeyUiExtensions20764d2965)).AccessSelected(notifyNewOn)
+	label60(tr(i18n.KeyUiExtensions20464e2a9b), left+176, top+2, 14, t.text, 500, 86)
 	toggle60(&t, left+268, top, otpEnabled, func() {
 		a.pushNative("VerificationCodeEnabled", !otpEnabled)
-	}).Label("验证码上岛").AccessSelected(otpEnabled)
+	}).Label(tr(i18n.KeyUiExtensions20464e2a9b)).AccessSelected(otpEnabled)
 	cursor += 76
 
 	// 2. 已接入邮箱时，展示多邮箱快速切换条 + 网页直达 + 全部刷新
@@ -112,7 +113,7 @@ func (a *App) mailAccountBar20(t *tokens60, m *mailState, x, y, w float32) float
 			kind = ButtonKindChipOn
 		}
 		id := entry.account.ID()
-		Button60(t, "切换邮箱 "+entry.account.Address, cx, y+11, bw, 32, title, "", kind, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions2000e05d51)+entry.account.Address, cx, y+11, bw, 32, title, "", kind, true, func() {
 			m.selectAccount(id)
 			a.Refresh()
 		})
@@ -121,15 +122,15 @@ func (a *App) mailAccountBar20(t *tokens60, m *mailState, x, y, w float32) float
 
 	// 右侧快捷操作组：写邮件（主操作）+ 刷新 + 网页邮箱 + 管理账户
 	rx := x + w - 14
-	Button60(t, "管理邮箱账户", rx-76, y+11, 76, 32, "管理账户", "", 1, true, func() {
+	Button60(t, tr(i18n.KeyUiExtensions205b15d46f), rx-76, y+11, 76, 32, tr(i18n.KeyUiCoui207e0e3d0b), "", 1, true, func() {
 		m.managing, m.adding, m.confirming = true, false, false
 		a.mailOpen = true
 		a.Refresh()
-	}).Label("管理邮箱账户")
+	}).Label(tr(i18n.KeyUiExtensions205b15d46f))
 	rx -= 84
 	if active := m.active(); active != nil {
 		if webURL := mailbox.WebmailURL(active.account.Address); webURL != "" {
-			Button60(t, "打开网页邮箱", rx-64, y+11, 64, 32, "网页版", "", 1, true, func() {
+			Button60(t, tr(i18n.KeyUiExtensions20Ce3ebc29), rx-64, y+11, 64, 32, tr(i18n.KeyUiExtensions20624f3820), "", 1, true, func() {
 				if err := quotaOpenLogin(webURL); err != nil {
 					a.pushToast(err.Error())
 				}
@@ -137,15 +138,15 @@ func (a *App) mailAccountBar20(t *tokens60, m *mailState, x, y, w float32) float
 			rx -= 72
 		}
 	}
-	Button60(t, "刷新全部邮箱", rx-58, y+11, 58, 32, "刷新", "", 1, true, func() {
+	Button60(t, tr(i18n.KeyUiExtensions20E9d2825e), rx-58, y+11, 58, 32, tr(i18n.KeyUiExtensions2038108eaa), "", 1, true, func() {
 		a.refreshAllMail()
-		a.pushToast("正在同步最新邮件…")
+		a.pushToast(tr(i18n.KeyUiExtensions20845e2a18))
 	})
 	rx -= 66
-	Button60(t, "撰写新邮件", rx-82, y+11, 82, 32, "写邮件", "", ButtonKindPrimary, m.active() != nil, func() {
+	Button60(t, tr(i18n.KeyUiExtensions20417fe2af), rx-82, y+11, 82, 32, tr(i18n.KeyUiExtensions20C4f5f7a1), "", ButtonKindPrimary, m.active() != nil, func() {
 		m.openComposeNew()
 		a.Refresh()
-	}).Label("撰写新邮件")
+	}).Label(tr(i18n.KeyUiExtensions20417fe2af))
 	return y + h
 }
 
@@ -158,15 +159,15 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 		m.activeID = active.account.ID()
 	}
 
-	heading60("收件箱", x+22, y+18, 16, t.text, 90)
-	statusText := "已连接"
+	heading60(tr(i18n.KeyUiExtensions20Cd83e6e1), x+22, y+18, 16, t.text, 90)
+	statusText := tr(i18n.KeyUiExtensions2065fe35c4)
 	if active != nil && active.status != "" {
 		statusText = active.status
 	}
 	rightLabel60(statusText, x+112, y+22, w-134, 12, t.secondary, false)
 
 	// 4 维分段筛选：全部 / 未读 / 验证码 / 星标
-	filters := []string{"全部", "未读", "验证码", "星标"}
+	filters := []string{tr(i18n.KeyUiDesktopApple778fc8f9), tr(i18n.KeyUiExtensions201e230aa2), tr(i18n.KeyUiExtensions203e3d59a2), tr(i18n.KeyUiExtensions201801ad5a)}
 	rule60(t, x+20, y+84, w-40)
 	for i, label := range filters {
 		i := i
@@ -195,27 +196,27 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 				a.requestRebuild()
 			}
 		})
-		ui.TextInputBase(qSig).Placeholder("搜索发件人或邮件主题…").
+		ui.TextInputBase(qSig).Placeholder(tr(i18n.KeyUiExtensions20Cf593bd9)).
 			Style(s.Position(s.Absolute), s.Left(30), s.Top(6), s.Width(max(80, w-68)), s.Height(18), s.FixedLineHeight(18),
 				s.Font(UIFont), s.FontSize(12), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
-			Label("搜索收件箱")
+			Label(tr(i18n.KeyUiExtensions207d3577d2))
 	})
 
 	listTop := searchY + 38
 	msgs := m.filteredMessages(active)
 	if len(msgs) == 0 {
 		ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(listTop), s.Width(w-40), s.Height(max(120, y+h-listTop-24)), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
-		emptyTitle := "当前筛选下暂无邮件"
+		emptyTitle := tr(i18n.KeyUiExtensions2033655864)
 		if strings.TrimSpace(m.searchQuery) != "" {
-			emptyTitle = "未找到匹配「" + strings.TrimSpace(m.searchQuery) + "」的邮件"
+			emptyTitle = tr(i18n.KeyUiExtensions20D50e58d1) + strings.TrimSpace(m.searchQuery) + tr(i18n.KeyUiExtensions204a83c604)
 		} else if active != nil && !active.loaded {
-			emptyTitle = "正在拉取最新邮件…"
+			emptyTitle = tr(i18n.KeyUiExtensions20F5cb854f)
 		} else if m.filterTab == 1 {
-			emptyTitle = "全部邮件均已读"
+			emptyTitle = tr(i18n.KeyUiExtensions20D2210627)
 		} else if m.filterTab == 2 {
-			emptyTitle = "近期没有验证码类邮件"
+			emptyTitle = tr(i18n.KeyUiExtensions20E1642660)
 		} else if m.filterTab == 3 {
-			emptyTitle = "暂无星标邮件"
+			emptyTitle = tr(i18n.KeyUiExtensions204016bfd3)
 		}
 		centered60(emptyTitle, x+24, listTop+92, w-48, 24, 13.5, t.secondary, 500)
 		return y + h
@@ -242,7 +243,7 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 		selected := !m.composing && m.read != nil && m.read.account == active && m.read.message.UID == msg.UID
 
 		rowBtn := ui.ButtonBase().Key("mail-row-"+strconv.FormatUint(uint64(msg.UID), 10)).
-			Style(s.Position(s.Absolute), s.Left(x+14), s.Top(ry), s.Width(w-28), s.Height(rowH-4), s.Radius(themes.RadiusInset60), s.Cursor(s.CursorPointer)).Label("查看邮件 " + mailSubject(msg))
+			Style(s.Position(s.Absolute), s.Left(x+14), s.Top(ry), s.Width(w-28), s.Height(rowH-4), s.Radius(themes.RadiusInset60), s.Cursor(s.CursorPointer)).Label(tr(i18n.KeyUiExtensions2009e8c306) + mailSubject(msg))
 		if selected {
 			rowBtn.Style(s.Background(Col(t.rowActive)))
 		} else {
@@ -275,7 +276,7 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 			subjMaxW := max(80, innerW-38)
 			if isCodeLikeMessage(msg) {
 				subjMaxW = max(60, innerW-92)
-				chip60(t, "验证码", innerW-62, 28, 52, 20, t.blue, false)
+				chip60(t, tr(i18n.KeyUiExtensions203e3d59a2), innerW-62, 28, 52, 20, t.blue, false)
 			}
 			label60(mailSubject(msg), 26, 29, 12, t.secondary, 400, subjMaxW).Style(s.Overflow(s.Clip)).IgnoreInput(true)
 		})
@@ -283,14 +284,14 @@ func (a *App) mailInboxCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 
 	// 底部分页栏
 	footY := y + h - 42
-	label60(fmt.Sprintf("第 %d / %d 页 · 共 %d 封", page+1, totalPages, len(msgs)), x+22, footY+6, 12, t.muted, 400, 180)
+	label60(fmt.Sprintf(tr(i18n.KeyUiExtensions205bdac988), page+1, totalPages, len(msgs)), x+22, footY+6, 12, t.muted, 400, 180)
 	if totalPages > 1 {
-		Button60(t, "上一页邮件", x+w-146, footY, 60, 28, "上一页", "", 1, page > 0, func() {
+		Button60(t, tr(i18n.KeyUiExtensions20Abcf2085), x+w-146, footY, 60, 28, tr(i18n.KeyUiExtensions20B41561d8), "", 1, page > 0, func() {
 			if active != nil && active.page > 0 {
 				active.page--
 			}
 		})
-		Button60(t, "下一页邮件", x+w-80, footY, 60, 28, "下一页", "", 1, page+1 < totalPages, func() {
+		Button60(t, tr(i18n.KeyUiExtensions2014d47756), x+w-80, footY, 60, 28, tr(i18n.KeyUiExtensions2067a246a3), "", 1, page+1 < totalPages, func() {
 			if active != nil && active.page+1 < totalPages {
 				active.page++
 			}
@@ -312,20 +313,20 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 	card60(t, x, y, w, h, themes.RadiusCard60)
 
 	// 顶部完整客户端工具栏：回复 / 已读 / 星标 / 删除 / 验证码库
-	seenLabel := "已读"
+	seenLabel := tr(i18n.KeyUiExtensions20642ec8b5)
 	nextSeen := true
 	if !msg.Unread {
-		seenLabel = "未读"
+		seenLabel = tr(i18n.KeyUiExtensions201e230aa2)
 		nextSeen = false
 	}
-	flagLabel := "星标"
+	flagLabel := tr(i18n.KeyUiExtensions201801ad5a)
 	nextFlag := true
 	if msg.Flagged {
-		flagLabel = "取消星"
+		flagLabel = tr(i18n.KeyUiExtensions208c64fd48)
 		nextFlag = false
 	}
 	bx := x + 16
-	Button60(t, "回复邮件", bx, y+15, 58, 30, "回复", "", ButtonKindPrimary, true, func() {
+	Button60(t, tr(i18n.KeyUiExtensions2096293825), bx, y+15, 58, 30, tr(i18n.KeyIslandAiBadgeReply), "", ButtonKindPrimary, true, func() {
 		m.openComposeReply(msg)
 		a.Refresh()
 	})
@@ -339,18 +340,18 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 	})
 	bx += 64
 	if m.deleteConfirmUID == msg.UID {
-		btn := Button60(t, "确认删除该邮件", bx, y+15, 74, 30, "确认删除", "", ButtonKindPrimary, true, func() {
+		btn := Button60(t, tr(i18n.KeyUiExtensions20F83baf93), bx, y+15, 74, 30, tr(i18n.KeyUiExtensions203c06abe1), "", ButtonKindPrimary, true, func() {
 			a.deleteMail(read.account, msg.UID)
 		})
 		btn.Style(s.Background(Col(t.red)))
 	} else {
-		Button60(t, "删除邮件", bx, y+15, 54, 30, "删除", "", ButtonKindInset, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions204c862066), bx, y+15, 54, 30, tr(i18n.KeyUiExtensions203755f56f), "", ButtonKindInset, true, func() {
 			m.deleteConfirmUID = msg.UID
-			a.pushToast("再次点击「确认删除」将彻底移除该邮件")
+			a.pushToast(tr(i18n.KeyUiExtensions2061ae416e))
 			a.Refresh()
 		})
 	}
-	Button60(t, "返回验证码记录", x+w-88, y+15, 72, 30, "验证码库", "", ButtonKindInset, true, func() {
+	Button60(t, tr(i18n.KeyUiExtensions20Aa26e409), x+w-88, y+15, 72, 30, tr(i18n.KeyUiExtensions20Ebce1b85), "", ButtonKindInset, true, func() {
 		m.closeRead()
 		a.Refresh()
 	})
@@ -360,11 +361,11 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 	// 邮件头信息 + 复制正文按钮
 	heading60(mailSubject(msg), x+20, y+64, 15, t.text, w-106).Style(s.Overflow(s.Clip))
 	if read.preview != nil {
-		Button60(t, "复制邮件全文", x+w-84, y+62, 66, 26, "复制全文", "", ButtonKindInset, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions20D0bf088a), x+w-84, y+62, 66, 26, tr(i18n.KeyUiExtensions20Ecb629bb), "", ButtonKindInset, true, func() {
 			var copied string
 			read.preview.Read(func(raw []byte) { copied = string(raw) })
 			if copied != "" && copyTextToClipboard(copied) {
-				a.pushToast("已复制邮件正文到剪贴板")
+				a.pushToast(tr(i18n.KeyUiExtensions20F89813a1))
 			}
 		})
 	}
@@ -378,11 +379,11 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 	if read.extractedCode != "" {
 		codeVal := read.extractedCode
 		ui.Box().Style(s.Position(s.Absolute), s.Left(x+18), s.Top(bodyTop), s.Width(w-36), s.Height(42), s.Radius(themes.RadiusInset60), s.Background(Col(t.rowActive))).IgnoreInput(true)
-		label60("识别到验证码：", x+32, bodyTop+12, 12, t.secondary, 500, 96)
+		label60(tr(i18n.KeyUiExtensions209d90ca98), x+32, bodyTop+12, 12, t.secondary, 500, 96)
 		heading60(codeVal, x+124, bodyTop+9, 17, t.blue, 120)
-		Button60(t, "复制正文验证码", x+w-96, bodyTop+6, 70, 30, "复制", "", ButtonKindPrimary, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions20988e446d), x+w-96, bodyTop+6, 70, 30, tr(i18n.KeyIslandOsdCopied), "", ButtonKindPrimary, true, func() {
 			if copyTextToClipboard(codeVal) {
-				a.pushToast("已复制验证码：" + codeVal)
+				a.pushToast(tr(i18n.KeyUiExtensions203ccdfabd) + codeVal)
 			}
 		})
 		bodyTop += 50
@@ -411,7 +412,7 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 			}
 		})
 		if !ok {
-			centered60("暂时无法解密预览，请刷新收件箱后重试。", x+28, bodyTop+bodyH/2-12, w-56, 24, 13, t.secondary, 500)
+			centered60(tr(i18n.KeyUiExtensions201b1f98a1), x+28, bodyTop+bodyH/2-12, w-56, 24, 13, t.secondary, 500)
 		} else {
 			const lineStep float32 = 21
 			contentH := max(bodyH-16, float32(len(wrappedLines))*lineStep+20)
@@ -435,60 +436,60 @@ func (a *App) mailDetailOrCodesCard20(t *tokens60, m *mailState, x, y, w, h floa
 // mailComposeCard20 渲染原生写信 / 回复工作台，支持 TLS SMTP 直接发信。
 func (a *App) mailComposeCard20(t *tokens60, m *mailState, x, y, w, h float32) float32 {
 	card60(t, x, y, w, h, themes.RadiusCard60)
-	title := "撰写新邮件"
+	title := tr(i18n.KeyUiExtensions20417fe2af)
 	if m.composeInReplyTo != "" {
-		title = "回复邮件"
+		title = tr(i18n.KeyUiExtensions2096293825)
 	}
 	heading60(title, x+20, y+18, 16, t.text, 160)
 	if active := m.active(); active != nil {
-		rightLabel60("发件："+active.account.Address, x+170, y+21, w-190, 11.5, t.secondary, false)
+		rightLabel60(tr(i18n.KeyUiExtensions20763080a3)+active.account.Address, x+170, y+21, w-190, 11.5, t.secondary, false)
 	}
 	rule60(t, x+18, y+52, w-36)
 
 	toSig := ui.NewSignal(m.composeTo)
 	ui.Effect(func() { m.composeTo = toSig.Get() })
-	label60("收件人", x+20, y+66, 12.5, t.secondary, 500, 56)
+	label60(tr(i18n.KeyUiExtensions20529414cf), x+20, y+66, 12.5, t.secondary, 500, 56)
 	toBox := ui.Box().Style(s.Position(s.Absolute), s.Left(x+76), s.Top(y+60), s.Width(w-96), s.Height(34),
 		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t))
 	toBox.Children(func() {
 		ui.TextInputBase(toSig).Placeholder("name@example.com").Disabled(m.sending).
 			Style(s.Position(s.Absolute), s.Left(10), s.Top(7), s.Width(max(80, w-116)), s.Height(18), s.FixedLineHeight(18),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
-			Label("收件人邮箱")
+			Label(tr(i18n.KeyUiExtensions20Df4c209c))
 	})
 
 	subjSig := ui.NewSignal(m.composeSubject)
 	ui.Effect(func() { m.composeSubject = subjSig.Get() })
-	label60("主题", x+20, y+110, 12.5, t.secondary, 500, 56)
+	label60(tr(i18n.KeyUiExtensions20E848ddd4), x+20, y+110, 12.5, t.secondary, 500, 56)
 	subjBox := ui.Box().Style(s.Position(s.Absolute), s.Left(x+76), s.Top(y+104), s.Width(w-96), s.Height(34),
 		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t))
 	subjBox.Children(func() {
-		ui.TextInputBase(subjSig).Placeholder("请输入邮件主题").Disabled(m.sending).
+		ui.TextInputBase(subjSig).Placeholder(tr(i18n.KeyUiExtensions205ce6c870)).Disabled(m.sending).
 			Style(s.Position(s.Absolute), s.Left(10), s.Top(7), s.Width(max(80, w-116)), s.Height(18), s.FixedLineHeight(18),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
-			Label("邮件主题")
+			Label(tr(i18n.KeyUiExtensions20546e8c5f))
 	})
 
 	bodyTop := y + 150
 	bodyH := max(float32(140), y+h-62-bodyTop)
 	bodySig := ui.NewSignal(m.composeBody)
 	ui.Effect(func() { m.composeBody = bodySig.Get() })
-	field := ui.TextArea(bodySig).Placeholder("在这里输入正文内容…").
+	field := ui.TextArea(bodySig).Placeholder(tr(i18n.KeyUiExtensions202ec686c5)).
 		Style(s.Position(s.Absolute), s.Left(x+20), s.Top(bodyTop), s.Width(w-40), s.Height(bodyH)).
-		Label("邮件正文")
+		Label(tr(i18n.KeyUiExtensions20B50e32cc))
 	fieldStyle(&field, &a.Palette)
 	field.Disabled(m.sending)
 
 	btnY := y + h - 46
-	sendText := "发送邮件"
+	sendText := tr(i18n.KeyUiExtensions204a37ce16)
 	if m.sending {
-		sendText = "发送中…"
+		sendText = tr(i18n.KeyUiExtensions20C1b89448)
 	}
-	Button60(t, "取消写信", x+20, btnY, 76, 32, "取消", "", ButtonKindInset, !m.sending, func() {
+	Button60(t, tr(i18n.KeyUiExtensions20F4a2dbe3), x+20, btnY, 76, 32, tr(i18n.KeyUiBackupPanel4d0b4688), "", ButtonKindInset, !m.sending, func() {
 		m.closeCompose()
 		a.Refresh()
 	})
-	Button60(t, "发送邮件", x+w-116, btnY, 96, 32, sendText, "", ButtonKindPrimary, !m.sending, func() {
+	Button60(t, tr(i18n.KeyUiExtensions204a37ce16), x+w-116, btnY, 96, 32, sendText, "", ButtonKindPrimary, !m.sending, func() {
 		a.sendComposedMail()
 	})
 	return y + h
@@ -497,13 +498,13 @@ func (a *App) mailComposeCard20(t *tokens60, m *mailState, x, y, w, h float32) f
 // mailCodesCard20 渲染「已提取的验证码记录」核心大卡：大号蓝字验证码 + 来源主题 + 捕获时间 + 一键复制剪贴板。
 func (a *App) mailCodesCard20(t *tokens60, m *mailState, x, y, w, h float32) float32 {
 	card60(t, x, y, w, h, themes.RadiusCard60)
-	heading60(fmt.Sprintf("验证码记录  ·  %d", len(m.codes)), x+22, y+20, 16, t.text, 220)
-	label60("仅显示本次会话的记录", x+22, y+44, 12, t.secondary, 400, w-150).Style(s.Overflow(s.Clip))
+	heading60(fmt.Sprintf(tr(i18n.KeyUiExtensions20D1fb2976), len(m.codes)), x+22, y+20, 16, t.text, 220)
+	label60(tr(i18n.KeyUiExtensions20E9d76883), x+22, y+44, 12, t.secondary, 400, w-150).Style(s.Overflow(s.Clip))
 
 	if len(m.codes) > 0 {
-		Button60(t, "清空验证码记录", x+w-96, y+18, 74, 30, "清空", "", 1, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions20D0cafa60), x+w-96, y+18, 74, 30, tr(i18n.KeyCommonActionClear), "", 1, true, func() {
 			m.codes = nil
-			a.pushToast("已清空本次验证码记录")
+			a.pushToast(tr(i18n.KeyUiExtensions2093eae42c))
 		})
 	}
 
@@ -516,11 +517,11 @@ func (a *App) mailCodesCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 			ui.Box().Style(s.Position(s.Absolute), s.Left(dx), s.Top(mid-58), s.Width(28), s.Height(38), s.Radius(8), s.Background(Col(t.inset))).IgnoreInput(true)
 			ui.Box().Style(s.Position(s.Absolute), s.Left(dx+11), s.Top(mid-42), s.Width(6), s.Height(6), s.Radius(3), s.Background(Col(t.muted))).IgnoreInput(true)
 		}
-		hint := "添加邮箱后，新识别的验证码会显示在这里。"
+		hint := tr(i18n.KeyUiExtensions200f8348d9)
 		if len(m.accounts) > 0 {
-			hint = "选择邮件可查看正文、标记已读或添加星标。"
+			hint = tr(i18n.KeyUiExtensions209e741b5c)
 		}
-		centered60("暂无验证码", x+16, mid+4, w-32, 24, 16, t.text, 600)
+		centered60(tr(i18n.KeyUiExtensions206a7d3658), x+16, mid+4, w-32, 24, 16, t.text, 600)
 		centered60(hint, x+16, mid+36, w-32, 22, 13, t.secondary, 400)
 		return y + h
 	}
@@ -545,7 +546,7 @@ func (a *App) mailCodesCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 
 		subj := rec.Subject
 		if subj == "" {
-			subj = "验证码邮件"
+			subj = tr(i18n.KeyUiExtensions201cefe872)
 		}
 		metaX := x + 20 + codeW + 14
 		metaW := max(80, w-20-codeW-14-96)
@@ -553,11 +554,11 @@ func (a *App) mailCodesCard20(t *tokens60, m *mailState, x, y, w, h float32) flo
 		label60(rec.CapturedAt.Local().Format("15:04:05")+" · "+rec.Account, metaX, ry+34, 12, t.secondary, 400, metaW).Style(s.Overflow(s.Clip))
 
 		codeVal := rec.Code
-		Button60(t, "复制验证码 "+codeVal, x+w-88, ry+16, 68, 32, "复制", "", 0, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions2067de01fa)+codeVal, x+w-88, ry+16, 68, 32, tr(i18n.KeyIslandOsdCopied), "", 0, true, func() {
 			if copyTextToClipboard(codeVal) {
-				a.pushToast("已复制验证码：" + codeVal)
+				a.pushToast(tr(i18n.KeyUiExtensions203ccdfabd) + codeVal)
 			} else {
-				a.pushToast("复制失败，请手动查看：" + codeVal)
+				a.pushToast(tr(i18n.KeyUiExtensions20746a3b37) + codeVal)
 			}
 		})
 	}
@@ -571,19 +572,19 @@ func (a *App) mailShowcaseOrCodesCard20(t *tokens60, m *mailState, x, y, w, h fl
 		return a.mailCodesCard20(t, m, x, y, w, h)
 	}
 	card60(t, x, y, w, h, themes.RadiusCard60)
-	heading60("桌面级邮箱工作台", x+22, y+20, 16, t.text, 180)
+	heading60(tr(i18n.KeyUiExtensions20033c5f4c), x+22, y+20, 16, t.text, 180)
 	chip60(t, "IMAP + TLS SMTP", x+w-134, y+20, 112, 22, t.blue, false)
-	label60("接入后即可收发邮件、全文阅读与接收灵动岛正文摘要", x+22, y+44, 12, t.secondary, 400, w-44).Style(s.Overflow(s.Clip))
+	label60(tr(i18n.KeyUiExtensions2079e7f40f), x+22, y+44, 12, t.secondary, 400, w-44).Style(s.Overflow(s.Clip))
 	rule60(t, x+20, y+74, w-40)
 
 	features := [4]struct {
 		icon, title, desc string
 		tone              uint32
 	}{
-		{"message", "新邮件正文摘要上岛", "自动抓取正文开头摘要推上灵动岛，点击通知直达阅读", t.blue},
-		{"mail", "30 封收件箱与全文阅读", "四维筛选（全部/未读/验证码/星标）、即时搜索与多段滚动阅读", t.green},
-		{"edit", "原生 TLS SMTP 写信与回复", "应用内直接写邮件与一键回复，支持已读/星标双向同步与防误删", t.orange},
-		{"bolt", "验证码高亮捕获直达复制", "登录验证码大字高亮提示并一键复制，保留本次会话记录", t.focus},
+		{"message", tr(i18n.KeyUiExtensions20E78a4a73), tr(i18n.KeyUiExtensions20Aaef3840), t.blue},
+		{"mail", tr(i18n.KeyUiExtensions20871498c2), tr(i18n.KeyUiExtensions200bca1d6f), t.green},
+		{"edit", tr(i18n.KeyUiExtensions205a3b5387), tr(i18n.KeyUiExtensions205f9601a2), t.orange},
+		{"bolt", tr(i18n.KeyUiExtensions207b95adfe), tr(i18n.KeyUiExtensions20Bf8d8935), t.focus},
 	}
 	const rowH float32 = 58
 	for i, ft := range features {
@@ -599,8 +600,8 @@ func (a *App) mailShowcaseOrCodesCard20(t *tokens60, m *mailState, x, y, w, h fl
 
 	// 底部快捷动作条：一键开启邮箱配置
 	footY := y + h - 46
-	label60("验证码记录 · 0 条（接入邮箱后实时捕获）", x+22, footY+8, 12, t.muted, 400, w-156).Style(s.Overflow(s.Clip))
-	Button60(t, "立即接入邮箱", x+w-124, footY, 104, 32, "立即接入", "plus", ButtonKindPrimary, true, func() {
+	label60(tr(i18n.KeyUiExtensions208459168d), x+22, footY+8, 12, t.muted, 400, w-156).Style(s.Overflow(s.Clip))
+	Button60(t, tr(i18n.KeyUiExtensions20641abfd4), x+w-124, footY, 104, 32, tr(i18n.KeyUiExtensions2056830b5c), "plus", ButtonKindPrimary, true, func() {
 		m.clearForm()
 		m.adding, m.managing, m.status = true, false, ""
 		a.mailOpen = true
@@ -615,23 +616,23 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(m.accounts) == 0 {
-		heading60("快速接入邮箱", x+22, y+20, 16, t.text, 180)
-		label60("自动推导 11 家主流邮箱的 IMAP 与 SMTP 收发参数", x+22, y+44, 12, t.secondary, 400, w-138).Style(s.Overflow(s.Clip))
-		Button60(t, "手动配置 IMAP", x+w-116, y+18, 94, 30, "手动配置", "", 1, true, func() {
+		heading60(tr(i18n.KeyUiExtensions20242e733c), x+22, y+20, 16, t.text, 180)
+		label60(tr(i18n.KeyUiExtensions201dcfc228), x+22, y+44, 12, t.secondary, 400, w-138).Style(s.Overflow(s.Clip))
+		Button60(t, tr(i18n.KeyUiExtensions20Bfe4bb90), x+w-116, y+18, 94, 30, tr(i18n.KeyUiExtensions2042767ab3), "", 1, true, func() {
 			m.clearForm()
 			m.adding, m.managing, m.status = true, false, ""
 			a.mailOpen = true
 			a.Refresh()
-		}).Label("手动配置 IMAP")
+		}).Label(tr(i18n.KeyUiExtensions20Bfe4bb90))
 
 		providers := [4]struct {
 			name, domain, hint string
 			dot                uint32
 		}{
-			{"QQ 邮箱", "imap.qq.com", "QQ / Foxmail · 16 位授权码即开即收发", 0x0080FF},
-			{"网易 163 / 126 / Yeah", "imap.163.com", "自动配置安全 IMAP 与 465 TLS 发信", 0xDB382C},
-			{"Outlook / 微软", "outlook.office365.com", "支持个人与企业邮箱 · STARTTLS 发信", 0x00A1FF},
-			{"更多主流与企业邮箱", "", "Gmail / iCloud / 阿里云 / 新浪 / 139 / 189", 0x5A47FF},
+			{tr(i18n.KeyUiExtensions20F86708d8), "imap.qq.com", tr(i18n.KeyUiExtensions20B9947c8c), 0x0080FF},
+			{tr(i18n.KeyUiExtensions20E069667f), "imap.163.com", tr(i18n.KeyUiExtensions20A56d92c6), 0xDB382C},
+			{tr(i18n.KeyUiExtensions20F337756e), "outlook.office365.com", tr(i18n.KeyUiExtensions209cb0dd07), 0x00A1FF},
+			{tr(i18n.KeyUiExtensions209022a1a7), "", tr(i18n.KeyUiExtensions20B974952b), 0x5A47FF},
 		}
 		pw := w - 28
 		const ph float32 = 64
@@ -641,7 +642,7 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 			if i != 0 {
 				rule60(t, x+22, py-2, w-44)
 			}
-			box := ui.ButtonBase().Key("mail20-pv-"+strconv.Itoa(i)).Style(s.Position(s.Absolute), s.Left(px), s.Top(py), s.Width(pw), s.Height(ph), s.Radius(themes.RadiusInset60), s.Hover(s.Background(Col(t.rowActive))), s.Cursor(s.CursorPointer)).Label("登录 " + pv.name)
+			box := ui.ButtonBase().Key("mail20-pv-"+strconv.Itoa(i)).Style(s.Position(s.Absolute), s.Left(px), s.Top(py), s.Width(pw), s.Height(ph), s.Radius(themes.RadiusInset60), s.Hover(s.Background(Col(t.rowActive))), s.Cursor(s.CursorPointer)).Label(tr(i18n.KeyUiExtensions207f3f43ee) + pv.name)
 			// TODO(mygo 1.0): this handler changes m.server, m.adding, m.managing, m.status, a.mailOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			box.OnClick(func() {
 				m.clearForm()
@@ -662,9 +663,9 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 		return y + h
 	}
 
-	heading60(fmt.Sprintf("已连接邮箱（%d）", len(m.accounts)), x+22, y+20, 16, t.text, 200)
+	heading60(fmt.Sprintf(tr(i18n.KeyUiExtensions20F0685835), len(m.accounts)), x+22, y+20, 16, t.text, 200)
 	if active := m.active(); active != nil {
-		Button60(t, "立即刷新邮箱", x+w-108, y+18, 86, 30, "立即刷新", "", 1, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions20A2ea4c67), x+w-108, y+18, 86, 30, tr(i18n.KeyUiExtensions20B914633a), "", 1, true, func() {
 			select {
 			case active.refresh <- struct{}{}:
 			default:
@@ -682,14 +683,14 @@ func (a *App) mailAccountsCard20(t *tokens60, m *mailState, x, y, w float32) flo
 		}
 		state := entry.status
 		if state == "" {
-			state = "IMAP 在线 · 只读监听"
+			state = tr(i18n.KeyUiExtensions204aad28e4)
 		}
 		// TODO(mygo 1.0): .Top(ry + 24) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.green)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(ry+24), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(t.green))).IgnoreInput(true)
 		label60(entry.account.Address, x+38, ry+12, 14, t.text, 500, w-152).Style(s.Overflow(s.Clip))
 		label60(state, x+38, ry+34, 12, t.secondary, 400, w-152).Style(s.Overflow(s.Clip))
-		Button60(t, "查看收件箱 "+entry.account.Address, x+w-104, ry+16, 82, 32, "收件箱", "", 1, true, func() {
+		Button60(t, tr(i18n.KeyUiExtensions205e95de08)+entry.account.Address, x+w-104, ry+16, 82, 32, tr(i18n.KeyUiExtensions20Cd83e6e1), "", 1, true, func() {
 			m.selectAccount(entry.account.ID())
 			m.managing, m.adding = false, false
 			a.mailOpen = true
@@ -706,9 +707,9 @@ func (a *App) mailGuideFooter20(t *tokens60, x, y, w float32) float32 {
 	}
 	card60(t, x, y, w, h, themes.RadiusCard60)
 	steps := [3]struct{ num, title, desc string }{
-		{"1", "开启 IMAP / SMTP 授权码", "在网页版邮箱开启服务，使用授权码更安全"},
-		{"2", "本机 DPAPI 隔离加密", "凭据仅当前 Windows 用户隔离保存，无云端中转"},
-		{"3", "双向同步与原生 TLS 发信", "支持写信回复、已读星标双向同步与防误删确认"},
+		{"1", tr(i18n.KeyUiExtensions2032aa1b87), tr(i18n.KeyUiExtensions20D972a302)},
+		{"2", tr(i18n.KeyUiExtensions2027e5afaa), tr(i18n.KeyUiExtensions203598e085)},
+		{"3", tr(i18n.KeyUiExtensions20C6409243), tr(i18n.KeyUiExtensions20634bdee5)},
 	}
 	const gap float32 = 16
 	sw := (w - 44 - gap*2) / 3
@@ -786,11 +787,11 @@ func (a *App) healthHydrationCard20(t *tokens60, x, y, w float32) float32 {
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(y+20), s.Width(40), s.Height(40), s.Radius(themes.RadiusInset60), s.Background(AlphaCol(t.water, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
 		icon60("water", 10, 10, 20, t.water)
 	})
-	heading60("喝水提醒", x+72, y+19, 16, t.text, 160)
-	label60("累计活跃用机时间，定时补水", x+72, y+41, 12, t.secondary, 400, w-160).Style(s.Overflow(s.Clip))
+	heading60(tr(i18n.KeyUiExtensionManagementCd2ff969), x+72, y+19, 16, t.text, 160)
+	label60(tr(i18n.KeyUiExtensions20Bd2ec804), x+72, y+41, 12, t.secondary, 400, w-160).Style(s.Overflow(s.Clip))
 	toggle60(t, x+w-56, y+26, on, func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "enabled": !on})
-	}).Label("喝水定时提醒")
+	}).Label(tr(i18n.KeyUiExtensions20B149a26b))
 
 	// 中部饮水进度圆环 + 一键打卡槽
 	heroY := y + 76
@@ -803,24 +804,24 @@ func (a *App) healthHydrationCard20(t *tokens60, x, y, w float32) float32 {
 
 	infoX := x + 158
 	infoW := max(140, w-192)
-	heading60("今日饮水进度", infoX, heroY+20, 15, t.text, infoW)
-	goalSub := fmt.Sprintf("目标 %.0f mL · 每 %.0f 分钟提醒", goal, mins)
+	heading60(tr(i18n.KeyUiExtensions2054ede1ad), infoX, heroY+20, 15, t.text, infoW)
+	goalSub := fmt.Sprintf(tr(i18n.KeyUiExtensions20Ac9fb00e), goal, mins)
 	if drank >= goal {
-		goalSub = fmt.Sprintf("今日 %.0f mL 目标已达成！", goal)
+		goalSub = fmt.Sprintf(tr(i18n.KeyUiExtensions207672798e), goal)
 	}
 	label60(goalSub, infoX, heroY+44, 12, t.secondary, 400, infoW).Style(s.Overflow(s.Clip))
-	Button60(t, "记录喝水一杯", infoX, heroY+78, min(float32(180), infoW), 38, fmt.Sprintf("打卡 +%.0f mL", serving), "plus", 0, available || !a.Connected, func() {
+	Button60(t, tr(i18n.KeyUiExtensions2085c10608), infoX, heroY+78, min(float32(180), infoW), 38, fmt.Sprintf(tr(i18n.KeyUiExtensions2065d86604), serving), "plus", 0, available || !a.Connected, func() {
 		a.command("hydrationRecord", nil)
 	})
 
 	// 下部：3 组清爽 COUI 17 胶囊配置（间隔 / 每日目标 / 单杯容量）
 	curY := heroY + 156
-	heading60("提醒与杯量", x+22, curY, 14, t.text, 220)
+	heading60(tr(i18n.KeyUiExtensions20D1d7ffde), x+22, curY, 14, t.text, 220)
 	curY += 32
 
 	// 1. 提醒间隔
-	label60("提醒间隔（分钟）", x+22, curY, 13, t.secondary, 500, 140)
-	rightLabel60(fMins.text+" 分钟", x+w-102, curY, 80, 12, t.water, true)
+	label60(tr(i18n.KeyUiExtensions20Efc53e72), x+22, curY, 13, t.secondary, 500, 140)
+	rightLabel60(fMins.text+tr(i18n.KeyWidgetUnitSpMinutes), x+w-102, curY, 80, 12, t.water, true)
 	minOpts := []int{30, 45, 60, 90}
 	minSel := -1
 	for i, v := range minOpts {
@@ -828,14 +829,14 @@ func (a *App) healthHydrationCard20(t *tokens60, x, y, w float32) float32 {
 			minSel = i
 		}
 	}
-	chipSelectRow60(t, "hyd20-min", []string{"30 分", "45 分", "60 分", "90 分"}, minSel, x+22, curY+24, w-44, 34, 8, func(i int) {
+	chipSelectRow60(t, "hyd20-min", []string{tr(i18n.KeyUiExtensions208f0ff351), tr(i18n.KeyUiExtensions20847a053d), tr(i18n.KeyUiExtensions2057f1e569), tr(i18n.KeyUiExtensions202a04089f)}, minSel, x+22, curY+24, w-44, 34, 8, func(i int) {
 		fMins.text = strconv.Itoa(minOpts[i])
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "minutes": minOpts[i]})
 	})
 	curY += 74
 
 	// 2. 每日目标
-	label60("每日饮水目标（mL）", x+22, curY, 13, t.secondary, 500, 160)
+	label60(tr(i18n.KeyUiExtensions200f59031a), x+22, curY, 13, t.secondary, 500, 160)
 	rightLabel60(fGoal.text+" mL", x+w-102, curY, 80, 12, t.water, true)
 	goalOpts := []int{1500, 2000, 2500, 3000}
 	goalSel := -1
@@ -853,7 +854,7 @@ func (a *App) healthHydrationCard20(t *tokens60, x, y, w float32) float32 {
 	curY += 74
 
 	// 3. 单杯容量
-	label60("单杯容量（mL）", x+22, curY, 13, t.secondary, 500, 140)
+	label60(tr(i18n.KeyUiExtensions2005a7bdca), x+22, curY, 13, t.secondary, 500, 140)
 	rightLabel60(fServ.text+" mL", x+w-102, curY, 80, 12, t.water, true)
 	servOpts := []int{200, 250, 330, 500}
 	servSel := -1
@@ -871,7 +872,7 @@ func (a *App) healthHydrationCard20(t *tokens60, x, y, w float32) float32 {
 	curY += 74
 
 	// 底部自定义保存条
-	label60("锁屏或离开电脑时自动暂停计时，不产生无效催促。", x+22, curY+8, 12, t.muted, 400, w-44).Style(s.Overflow(s.Clip))
+	label60(tr(i18n.KeyUiExtensions20Eef4bec2), x+22, curY+8, 12, t.muted, 400, w-44).Style(s.Overflow(s.Clip))
 	return y + cardH
 }
 
@@ -897,31 +898,31 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x+22), s.Top(y+20), s.Width(40), s.Height(40), s.Radius(themes.RadiusInset60), s.Background(AlphaCol(t.focus, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
 		icon60("stand", 10, 10, 20, t.focus)
 	})
-	heading60("久坐起身提醒", x+72, y+19, 16, t.text, 160)
-	label60("连续用机定时提醒活动，离席自动重计", x+72, y+41, 12, t.secondary, 400, w-160).Style(s.Overflow(s.Clip))
+	heading60(tr(i18n.KeyUiExtensions20Fa31cae2), x+72, y+19, 16, t.text, 160)
+	label60(tr(i18n.KeyUiExtensions207a363d33), x+72, y+41, 12, t.secondary, 400, w-160).Style(s.Overflow(s.Clip))
 	toggle60(t, x+w-56, y+26, on, func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "enabled": !on})
-	}).Label("久坐定时提醒")
+	}).Label(tr(i18n.KeyUiExtensions20376e7669))
 
 	// 中部守护状态高亮槽
 	heroY := y + 76
 	// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x+20), s.Top(heroY), s.Width(w-40), s.Height(138), s.Radius(themes.RadiusInset60), s.Background(Col(t.inset))).IgnoreInput(true)
 	badgeColor := t.muted
-	badgeText := "守护未开启"
-	desc := fmt.Sprintf("当前设定连续工作 %.0f 分钟后在灵动岛温和提醒起身放松。", mins)
+	badgeText := tr(i18n.KeyUiExtensions20Db6ba1df)
+	desc := fmt.Sprintf(tr(i18n.KeyUiExtensions202662685e), mins)
 	if on {
 		badgeColor = t.green
-		badgeText = "久坐守护运行中"
-		desc = fmt.Sprintf("每连续用机 %.0f 分钟温和弹出灵动岛提醒，离席或锁屏自动重计。", mins)
+		badgeText = tr(i18n.KeyUiExtensions20D958a7fe)
+		desc = fmt.Sprintf(tr(i18n.KeyUiExtensions200de0b7f0), mins)
 	}
 	chip60(t, badgeText, x+38, heroY+20, 112, 24, badgeColor, false)
-	heading60(fmt.Sprintf("每 %.0f 分钟提醒一次", mins), x+38, heroY+54, 22, t.text, w-76)
+	heading60(fmt.Sprintf(tr(i18n.KeyUiExtensions20F2c8717e), mins), x+38, heroY+54, 22, t.text, w-76)
 	label60(desc, x+38, heroY+90, 12, t.secondary, 400, w-76).Style(s.Overflow(s.Clip))
 
 	// 连续工作计时阈值（胶囊快选 + 自定义输入）
 	curY := heroY + 156
-	heading60("连续用机多久提醒", x+22, curY, 14, t.text, 220)
+	heading60(tr(i18n.KeyUiExtensions201a6996b1), x+22, curY, 14, t.text, 220)
 	curY += 30
 	opts := []int{30, 45, 60, 90}
 	sel := -1
@@ -930,7 +931,7 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 			sel = i
 		}
 	}
-	chipSelectRow60(t, "sed20-min", []string{"30 分钟", "45 分钟", "60 分钟", "90 分钟"}, sel, x+22, curY, w-44, 34, 8, func(i int) {
+	chipSelectRow60(t, "sed20-min", []string{tr(i18n.KeyUiExtensions20F83df1e0), tr(i18n.KeyUiExtensions202dad3476), tr(i18n.KeyUiExtensions201966ba1b), tr(i18n.KeyUiExtensions2098344af9)}, sel, x+22, curY, w-44, 34, 8, func(i int) {
 		f.text = strconv.Itoa(opts[i])
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "minutes": opts[i]})
 	})
@@ -943,22 +944,22 @@ func (a *App) healthSedentaryCard20(t *tokens60, x, y, w float32) float32 {
 			f.text = sedSig.Peek()
 			a.requestRebuild()
 		}).
-		MaxLength(4).Style(s.Position(s.Absolute), s.Left(x+38), s.Top(curY+8), s.Width(98), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("久坐分钟")
+		MaxLength(4).Style(s.Position(s.Absolute), s.Left(x+38), s.Top(curY+8), s.Width(98), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label(tr(i18n.KeyUiExtensions20Cdb4dda9))
 	v, okMin := reminderMinutes(f.text)
-	Button60(t, "保存久坐间隔", x+162, curY, 96, 34, "保存分钟", "", 1, okMin && (available || !a.Connected), func() {
+	Button60(t, tr(i18n.KeyUiExtensions203ce315fb), x+162, curY, 96, 34, tr(i18n.KeyUiExtensions204a295241), "", 1, okMin && (available || !a.Connected), func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "minutes": v})
 	})
 
 	// 底部微习惯贴士列表
 	curY += 54
-	heading60("起身时可以做", x+22, curY, 14, t.text, 200)
+	heading60(tr(i18n.KeyUiExtensions20Dc960814), x+22, curY, 14, t.text, 200)
 	tips := [3]struct {
 		title, body string
 		tint        uint32
 	}{
-		{"起身走动与接水", "站立拉伸腰背并顺手补一杯温水，恢复下肢血液循环", t.blue},
-		{"极目远眺 20 秒", "看 6 米外远处景物，让持续聚焦的睫状肌充分放松", t.green},
-		{"肩颈缓慢绕环", "顺逆时针绕肩 5 周配合深呼吸，缓解久坐肩颈僵硬", t.focus},
+		{tr(i18n.KeyUiExtensions20440d21f4), tr(i18n.KeyUiExtensions20C9e7f300), t.blue},
+		{tr(i18n.KeyUiExtensions20D3aaa40a), tr(i18n.KeyUiExtensions2044561129), t.green},
+		{tr(i18n.KeyUiExtensions2021e5a0b1), tr(i18n.KeyUiExtensions20646e96a9), t.focus},
 	}
 	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, tip := range tips {

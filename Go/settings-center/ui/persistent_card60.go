@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"strconv"
 
 	"dotisle/settings/themes"
@@ -10,23 +11,23 @@ import (
 
 func persistentModeDesc(mode string) string {
 	if mode == "active_only" {
-		return "不显示小条，其他功能照常使用。"
+		return tr(i18n.KeyUiPersistentCard604f172f9b)
 	}
-	return "小条会一直留在屏幕上。"
+	return tr(i18n.KeyUiPersistentCard60997eea7c)
 }
 
 func persistentLayoutDesc(layoutStyle string) string {
 	if layoutStyle == "compact_pager" {
-		return "一次只显示一个，滚动鼠标滚轮可以换下一个。"
+		return tr(i18n.KeyUiPersistentCard60D173d41d)
 	}
-	return "选中的内容排成一排，一眼都能看到。"
+	return tr(i18n.KeyUiPersistentCard60B2560413)
 }
 
 func persistentTriggerDesc(expandTrigger string) string {
 	if expandTrigger == "click" {
-		return "点一下「待办提醒」或「AI 额度」，才会打开。"
+		return tr(i18n.KeyUiPersistentCard60B48c910c)
 	}
-	return "鼠标停在「待办提醒」或「AI 额度」上，就会自动打开。"
+	return tr(i18n.KeyUiPersistentCard605c1f4ffc)
 }
 
 // persistentSample60 返回预览里每项内容显示的示例文字，帮助用户一眼看懂小条长什么样。
@@ -37,25 +38,25 @@ func persistentSample60(id string) string {
 	case "cpu":
 		return "CPU 23%"
 	case "gpu":
-		return "显卡 18%"
+		return tr(i18n.KeyUiPersistentCard60B9286114)
 	case "memory":
-		return "内存 48%"
+		return tr(i18n.KeyUiPersistentCard606a9910e5)
 	case "network":
-		return "网速 1.2 MB/s"
+		return tr(i18n.KeyUiPersistentCard60665c6689)
 	case "disk":
-		return "磁盘 0 MB/s"
+		return tr(i18n.KeyUiPersistentCard60A8e908eb)
 	case "battery":
-		return "电量 86%"
+		return tr(i18n.KeyUiPersistentCard60Ad18e5ae)
 	case "devices":
-		return "耳机 72%"
+		return tr(i18n.KeyUiPersistentCard60B7f8dea1)
 	case "ai_quota":
-		return "AI 额度 80%"
+		return tr(i18n.KeyUiPersistentCard609538654d)
 	case "todo":
-		return "待办 3 件"
+		return tr(i18n.KeyUiPersistentCard60C5cc8da5)
 	case "weather":
-		return "晴 22°C"
+		return tr(i18n.KeyUiPersistentCard6001327b9d)
 	case "system_load":
-		return "CPU 23% · 内存 48%"
+		return tr(i18n.KeyUiPersistentCard606429a065)
 	}
 	return id
 }
@@ -137,7 +138,7 @@ func persistentStripPreview60(t *tokens60, x, y, w float32, layoutStyle string, 
 		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(t.control))).IgnoreInput(true)
-		previewText60("小条已关闭", px, y, pillW, pillH, t.secondary, 400)
+		previewText60(tr(i18n.KeyUiPersistentCard60Afc9f274), px, y, pillW, pillH, t.secondary, 400)
 		return
 	}
 
@@ -148,7 +149,7 @@ func persistentStripPreview60(t *tokens60, x, y, w float32, layoutStyle string, 
 		px := x + (w-pillW)/2
 		// TODO(mygo 1.0): .Left(px) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Position(s.Absolute), s.Left(px), s.Top(y), s.Width(pillW), s.Height(pillH), s.Radius(21), s.Background(Col(darkBg)), s.BorderWidth(1), s.BorderColor(AlphaCol(0xFFFFFF, .12))).IgnoreInput(true)
-		previewText60("还没有选内容", px, y, pillW, pillH, 0xB8C0CC, 400)
+		previewText60(tr(i18n.KeyUiPersistentCard60Efb40022), px, y, pillW, pillH, 0xB8C0CC, 400)
 		return
 	}
 
@@ -303,17 +304,17 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 	innerW := w - pad*2
 	ix := x + pad
 	iy := y + 18
-	heading60("屏幕小条", ix, iy, 15, t.text, innerW-120)
-	Button60(t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
+	heading60(tr(i18n.KeyUiPersistentCard6f3bbaca), ix, iy, 15, t.text, innerW-120)
+	Button60(t, tr(i18n.KeyUiPersistentCard60F1dfd3d6), x+w-pad-84, iy-4, 84, 26, tr(i18n.KeyUiPersistentCard60F1dfd3d6), "", 2, true, func() {
 		a.openSettingsSearchMatch(130)
 	})
 	iy += 24
-	label60("把一排常用信息放在屏幕上，随时都能看到。", ix, iy, 12, t.secondary, 400, innerW)
+	label60(tr(i18n.KeyUiPersistentCard60Ba18db5f), ix, iy, 12, t.secondary, 400, innerW)
 	iy += 22
 
 	// 1. 一个总开关
 	on := mode != "active_only"
-	persistentSwitchRow60(t, "pm-show", "在屏幕上显示小条", ix, iy, innerW, 56, on, func() {
+	persistentSwitchRow60(t, "pm-show", tr(i18n.KeyUiPersistentCard60A77d04ce), ix, iy, innerW, 56, on, func() {
 		if on {
 			cfg["mode"] = "active_only"
 		} else {
@@ -333,18 +334,18 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 			hasDetail = true
 		}
 	}
-	caption := "这就是小条在屏幕上的样子。"
+	caption := tr(i18n.KeyUiPersistentCard6081b270de)
 	if !on {
-		caption = "打开上面的开关，小条就会出现在屏幕上。"
+		caption = tr(i18n.KeyUiPersistentCard60974c0663)
 	} else if len(enabled) == 0 {
-		caption = "在下面打开想看的内容，它就会出现在这里。"
+		caption = tr(i18n.KeyUiPersistentCard60980cf5dc)
 	} else if layoutStyle == "compact_pager" {
-		caption = "这就是小条在屏幕上的样子，滚轮可以换下一个。"
+		caption = tr(i18n.KeyUiPersistentCard608a61223d)
 		if hasDetail {
-			caption = "这就是小条在屏幕上的样子，滚轮可以换下一个，带蓝点的内容点一下就能打开。"
+			caption = tr(i18n.KeyUiPersistentCard609119f9c6)
 		}
 	} else if hasDetail {
-		caption = "这就是小条在屏幕上的样子，带蓝点的内容点一下就能打开。"
+		caption = tr(i18n.KeyUiPersistentCard600ca2d420)
 	}
 	label60(caption, ix, iy, 12, t.secondary, 400, innerW)
 	iy += 16 + 16
@@ -352,9 +353,9 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if on {
 		// 3. 显示什么？
-		label60("小条上显示什么？", ix, iy, 13, t.text, 500, innerW)
+		label60(tr(i18n.KeyUiPersistentCard34159f77), ix, iy, 13, t.text, 500, innerW)
 		iy += 22
-		label60("打开想看的内容，点 ↑ ↓ 可以换顺序。", ix, iy, 12, t.secondary, 400, innerW)
+		label60(tr(i18n.KeyUiPersistentCard600c532f3e), ix, iy, 12, t.secondary, 400, innerW)
 		iy += 16 + 6
 		slotH := float32(len(widgets))*52 + 8
 		// TODO(mygo 1.0): .Height(slotH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -378,20 +379,20 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 			label60(persistentWidgetDesc(wid), ix+12, ry+27, 12, t.secondary, 400, innerW-132)
 
 			// 上移 / 下移排序
-			Button60(t, "上移"+wid, ix+innerW-112, ry+14, 24, 24, "↑", "", 3, idx > 0, func() {
+			Button60(t, tr(i18n.KeyUiPersistentCard608a0c8397)+wid, ix+innerW-112, ry+14, 24, 24, "↑", "", 3, idx > 0, func() {
 				if idx > 0 {
 					widgets[idx-1], widgets[idx] = widgets[idx], widgets[idx-1]
 					cfg["widgets"] = widgets
 					a.commitPersistentConfig(cfg)
 				}
-			}).Label("上移 " + persistentWidgetLabel(wid))
-			Button60(t, "下移"+wid, ix+innerW-86, ry+14, 24, 24, "↓", "", 3, idx < len(widgets)-1, func() {
+			}).Label(tr(i18n.KeyUiPersistentCard2bad1d6f) + persistentWidgetLabel(wid))
+			Button60(t, tr(i18n.KeyUiPersistentCard6005c46fa3)+wid, ix+innerW-86, ry+14, 24, 24, "↓", "", 3, idx < len(widgets)-1, func() {
 				if idx < len(widgets)-1 {
 					widgets[idx+1], widgets[idx] = widgets[idx], widgets[idx+1]
 					cfg["widgets"] = widgets
 					a.commitPersistentConfig(cfg)
 				}
-			}).Label("下移 " + persistentWidgetLabel(wid))
+			}).Label(tr(i18n.KeyUiPersistentCardE821c7b1) + persistentWidgetLabel(wid))
 
 			toggle60(t, ix+innerW-52, ry+14, en, func() {
 				item["enabled"] = !en
@@ -400,26 +401,26 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 				}
 				cfg["widgets"] = widgets
 				a.commitPersistentConfig(cfg)
-			}).Label("显示 " + persistentWidgetLabel(wid))
+			}).Label(tr(i18n.KeyUiPersistentCard5d908bf5) + persistentWidgetLabel(wid))
 		}
 		iy += slotH + 10
 
-		hint := "在屏幕上点「待办提醒」或「AI 额度」，就能打开它；其他内容只是看看，不会挡住鼠标。"
+		hint := tr(i18n.KeyUiPersistentCardE8ccdf5c)
 		if layoutStyle == "compact_pager" {
-			hint = "滚动鼠标滚轮可以换内容；点「待办提醒」或「AI 额度」就能打开它，其他内容只是看看。"
+			hint = tr(i18n.KeyUiPersistentCard531374a9)
 		}
 		label60(hint, ix, iy, 12, t.secondary, 400, innerW)
 		iy += 16 + 16
 
 		// 4. 小条怎么显示？
-		label60("小条怎么显示？", ix, iy, 13, t.text, 500, innerW)
+		label60(tr(i18n.KeyUiPersistentCard769f1278), ix, iy, 13, t.text, 500, innerW)
 		iy += 22
 		layouts := []string{"inline_strip", "compact_pager"}
 		layoutIdx := 0
 		if layoutStyle == "compact_pager" {
 			layoutIdx = 1
 		}
-		segmented60(t, []string{"全部放在一排", "一次只看一个"}, ix, iy, innerW, 36, layoutIdx, func(i int) {
+		segmented60(t, []string{tr(i18n.KeyUiPersistentCard57f81791), tr(i18n.KeyUiPersistentCardD2238449)}, ix, iy, innerW, 36, layoutIdx, func(i int) {
 			cfg["layout_style"] = layouts[i]
 			if layouts[i] == "compact_pager" {
 				cfg["idle_content"] = "widget_pager"
@@ -432,13 +433,13 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 		iy += 8 + 16 + 16
 
 		// 5. 怎么打开待办和 AI 额度？
-		label60("怎么打开待办和 AI 额度？", ix, iy, 13, t.text, 500, innerW)
+		label60(tr(i18n.KeyUiPersistentCard91cdae7f), ix, iy, 13, t.text, 500, innerW)
 		iy += 22
 		triggerIdx := 0
 		if expandTrigger == "click" {
 			triggerIdx = 1
 		}
-		segmented60(t, []string{"鼠标移上去就打开", "点一下才打开"}, ix, iy, innerW, 36, triggerIdx, func(i int) {
+		segmented60(t, []string{tr(i18n.KeyUiPersistentCard5dc32652), tr(i18n.KeyUiPersistentCard1b3ef47f)}, ix, iy, innerW, 36, triggerIdx, func(i int) {
 			if i == 0 {
 				cfg["expand_trigger"] = "hover"
 			} else {

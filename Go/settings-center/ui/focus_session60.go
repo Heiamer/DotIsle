@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strings"
 
@@ -48,42 +49,42 @@ func focusFace60(timer goTimer, hasTimer bool) (clock, subtitle string, fraction
 	switch focusUI.mode {
 	case 1:
 		if focusUI.seconds > 0 {
-			return formatTimerTime(int64(focusUI.seconds)), "倒计时", 0
+			return formatTimerTime(int64(focusUI.seconds)), tr(i18n.KeyWidgetCountdownTitle), 0
 		}
-		return fmt.Sprintf("%02d:00", focusUI.minutes), "倒计时", 0
+		return fmt.Sprintf("%02d:00", focusUI.minutes), tr(i18n.KeyWidgetCountdownTitle), 0
 	case 2:
-		return "00:00", "正向计时，可分段计次", 0
+		return "00:00", tr(i18n.KeyUiFocusSession60767f5e84), 0
 	case 3:
 		total := wfTotalMinutes(workflowUI.stages)
-		subtitle = fmt.Sprintf("共 %d 个阶段", len(workflowUI.stages))
+		subtitle = fmt.Sprintf(tr(i18n.KeyUiFocusSession602883a574), len(workflowUI.stages))
 		if total >= 60 {
 			return formatTimerTime(int64(total) * 60), subtitle, 0
 		}
 		return fmt.Sprintf("%02d:00", total), subtitle, 0
 	}
-	return fmt.Sprintf("%02d:00", focusUI.minutes), "番茄专注", 0
+	return fmt.Sprintf("%02d:00", focusUI.minutes), tr(i18n.KeyWidgetFocusPomoTitle), 0
 }
 
 func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "timer", "专注计时", x, y, w)
+	top := cardHead60(t, "timer", tr(i18n.KeyWidgetFocusTitle), x, y, w)
 	focusUI.mode = max(0, min(3, focusUI.mode))
 	if focusUI.minutes <= 0 {
 		focusUI.minutes = deckMinutes
 	}
 	timer, hasTimer := a.currentGoTimer60()
-	status, tone := "等待开始", themes.ToneNeutral
+	status, tone := tr(i18n.KeyUiFocusSession60259d841c), themes.ToneNeutral
 	if hasTimer {
-		status = "已暂停"
+		status = tr(i18n.KeyWidgetFocusPaused)
 		if timer.Running {
-			status, tone = "已同步到岛", themes.ToneSuccess
+			status, tone = tr(i18n.KeyUiFocusSession60C6fe0bd0), themes.ToneSuccess
 		}
 	}
 	Badge60(t, tone, status, x+w-14-badgeWidth60(status), y+12)
 
 	const pad float32 = 16
 	left, inner := x+pad, w-2*pad
-	segmented60(t, []string{"番茄钟", "倒计时", "秒表", "流程"}, left, top+14, inner, 34, focusUI.mode, func(i int) {
+	segmented60(t, []string{tr(i18n.KeyWidgetFocusPomodoro), tr(i18n.KeyWidgetCountdownTitle), tr(i18n.KeyIslandTimerStopwatch), tr(i18n.KeyUiFocusSession6009d316b9)}, left, top+14, inner, 34, focusUI.mode, func(i int) {
 		focusUI.mode = i
 		if i == 0 && focusUI.minutes > 240 {
 			focusUI.minutes = 25
@@ -123,7 +124,7 @@ func (a *App) focusSessionCard60(t *tokens60, x, y, w, h float32) {
 
 	ui.Box().Style(s.Position(s.Absolute), s.Left(left), s.Top(taskY), s.Width(inner), s.Height(46), s.Radius(themes.RadiusControl60), s.Background(Col(t.inset))).IgnoreInput(true)
 	icon60("target", left+14, taskY+15, 16, t.focus).IgnoreInput(true)
-	title, ink := "点左侧任意待办，关联本次专注", t.secondary
+	title, ink := tr(i18n.KeyUiFocusSession604df90459), t.secondary
 	if hasTask {
 		title, ink = task.Title, t.text
 	}
@@ -140,7 +141,7 @@ func (a *App) focusOptions60(t *tokens60, x, y, w float32, timer goTimer, hasTim
 	presets := func(key, more, moreText string, minutes []int) {
 		labels, selected := make([]string, len(minutes)), -1
 		for i, m := range minutes {
-			labels[i] = fmt.Sprintf("%d分", m)
+			labels[i] = fmt.Sprintf(tr(i18n.KeyUiDailyWidgetsB76be406), m)
 			if focusUI.minutes == m && (focusUI.seconds == 0 || focusUI.seconds == m*60) {
 				selected = i
 			}
@@ -154,17 +155,17 @@ func (a *App) focusOptions60(t *tokens60, x, y, w float32, timer goTimer, hasTim
 	}
 	switch focusUI.mode {
 	case 0:
-		presets("focus-pomo-min", "番茄参数", "参数", []int{15, 25, 45})
+		presets("focus-pomo-min", tr(i18n.KeyUiFocusSession60E843a787), tr(i18n.KeyUiFocusSession60749d7652), []int{15, 25, 45})
 	case 1:
-		presets("focus-cd-min", "倒计时自定义", "自定义", []int{5, 15, 30, 60})
+		presets("focus-cd-min", tr(i18n.KeyUiFocusSession60Ffc46e65), tr(i18n.KeyUiFocusSession60C493338e), []int{5, 15, 30, 60})
 	case 2:
-		text := "开始后可随时分段计次"
+		text := tr(i18n.KeyUiFocusSession60A9191ba5)
 		canLap := hasTimer && timer.Mode == "stopwatch" && timer.Running
 		if hasTimer && timer.Mode == "stopwatch" {
-			text = fmt.Sprintf("已计次 %d 段", len(timer.Laps))
+			text = fmt.Sprintf(tr(i18n.KeyUiFocusSession6008f5764c), len(timer.Laps))
 		}
 		label60(text, x, y+7, 13, t.secondary, 400, w-buttonW-gap)
-		Button60(t, "秒表计次", right, y, buttonW, h, "计次", "", ButtonKindSecondary, canLap, func() { a.timerAction(timer.ID, "lap") })
+		Button60(t, tr(i18n.KeyUiFocusSession606ce5cbe7), right, y, buttonW, h, tr(i18n.KeyIslandTimerLap), "", ButtonKindSecondary, canLap, func() { a.timerAction(timer.ID, "lap") })
 	case 3:
 		parts := []string{}
 		for i, stage := range workflowUI.stages {
@@ -176,8 +177,8 @@ func (a *App) focusOptions60(t *tokens60, x, y, w float32, timer goTimer, hasTim
 		}
 		chain := strings.Join(parts, " → ")
 		label60(chain, x, y+7, 12, t.secondary, 400, w-2*56-2*gap).Tooltip(chain)
-		Button60(t, "流程模板", x+w-2*56-gap, y, 56, h, "模板", "", ButtonKindSecondary, true, func() { focusDialog.kind = fdTemplates })
-		Button60(t, "流程编辑", x+w-56, y, 56, h, "编辑", "", ButtonKindSecondary, true, func() {
+		Button60(t, tr(i18n.KeyUiFocusSession607f95651e), x+w-2*56-gap, y, 56, h, tr(i18n.KeyUiFocusSession6006d0f38d), "", ButtonKindSecondary, true, func() { focusDialog.kind = fdTemplates })
+		Button60(t, tr(i18n.KeyUiFocusSession60479aa88b), x+w-56, y, 56, h, tr(i18n.KeyIslandAiEdit), "", ButtonKindSecondary, true, func() {
 			if hasTimer && timer.Mode == "workflow" {
 				a.openWorkflow60(&timer)
 			} else {
@@ -190,10 +191,10 @@ func (a *App) focusOptions60(t *tokens60, x, y, w float32, timer goTimer, hasTim
 func (a *App) focusActions60(t *tokens60, x, y, w float32, timer goTimer, hasTimer bool, task goTodo, hasTask bool) {
 	// Starting another mode over a paused timer replaces it.
 	replacing := hasTimer && !timer.Running && focusModeIndex60(timer.Mode) != focusUI.mode
-	primary, action := [...]string{"开始专注", "开始倒计时", "开始秒表", "开始流程"}[focusUI.mode], "start"
+	primary, action := [...]string{tr(i18n.KeyCommonActionStartFocus), tr(i18n.KeyUiFocusSession60F6b4ddfc), tr(i18n.KeyUiFocusSession608ea1ba60), tr(i18n.KeyUiFocusSession601e792616)}[focusUI.mode], "start"
 	if hasTimer && !replacing {
 		action = timer.primaryAction()
-		if text := map[string]string{"pause": "暂停", "resume": "继续", "next": "下一阶段", "restart": "重新开始"}[action]; text != "" {
+		if text := map[string]string{"pause": tr(i18n.KeyCommonActionPause), "resume": tr(i18n.KeyCommonActionResume), "next": tr(i18n.KeyUiDashboard8915da48), "restart": tr(i18n.KeyUiFocusSession60F17fc9b7)}[action]; text != "" {
 			primary = text
 		}
 	}
@@ -208,7 +209,7 @@ func (a *App) focusActions60(t *tokens60, x, y, w float32, timer goTimer, hasTim
 		}
 		a.startFocus60(task, hasTask)
 	})
-	Button60(t, "结束", x+w-endW, y, endW, h, "结束", "", ButtonKindSecondary, hasTimer, func() { a.timerAction(timer.ID, "delete") })
+	Button60(t, tr(i18n.KeyUiFocusSession6076b98808), x+w-endW, y, endW, h, tr(i18n.KeyUiFocusSession6076b98808), "", ButtonKindSecondary, hasTimer, func() { a.timerAction(timer.ID, "delete") })
 }
 
 func (a *App) startFocus60(task goTodo, hasTask bool) {
@@ -250,7 +251,7 @@ func (a *App) focusStats60(t *tokens60, x, y, w, h float32) {
 	}
 	rule60(t, x, y, w)
 	half := w / 2
-	for i, item := range [2][2]string{{"今日完成", fmt.Sprintf("%d 项", done)}, {"深度专注", compactDuration60(a.focusToday60())}} {
+	for i, item := range [2][2]string{{tr(i18n.KeyUiFocusSession60451f8c77), fmt.Sprintf(tr(i18n.KeyUiFocusSession601183dbfa), done)}, {tr(i18n.KeyUiFocusSession606ea76e38), compactDuration60(a.focusToday60())}} {
 		left := x + float32(i)*half
 		centered60(item[1], left, y+8, half, 20, 14, t.text, 600)
 		centered60(item[0], left, y+28, half, 18, 12, t.muted, 400)

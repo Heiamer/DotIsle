@@ -5,6 +5,7 @@ package ui
 
 import (
 	"cmp"
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"slices"
@@ -23,13 +24,13 @@ func (a *App) quotaAgents60(t *tokens60, x, y, w float32, state, settings map[st
 	agents := quotaLocalToggleList(state)
 	cardH := max(float32(285), float32(76)+float32(len(agents))*52)
 	card60(t, x, y, w, cardH, 14)
-	heading60("本机 Agent 自动上岛", x+20, y+18, 14, t.text, w-40)
-	label60("零配置读取本地认证与实时余量", x+20, y+39, 12, t.secondary, 400, w-40)
+	heading60(tr(i18n.KeyUiQuota601c10867c), x+20, y+18, 14, t.text, w-40)
+	label60(tr(i18n.KeyUiQuota60Ef8dc7d8), x+20, y+39, 12, t.secondary, 400, w-40)
 	for i, agent := range agents {
 		rowY := y + 64 + float32(i)*52
 		quotaLogo(t.dark, x+20, rowY+9, 28, agent.ID)
 		label60(quotaAgentDisplayName60(agent), x+58, rowY+4, 13, t.text, 600, w-130)
-		detail, ink := "等待连接", t.secondary
+		detail, ink := tr(i18n.KeyUiCoui205496f3e8), t.secondary
 		for _, row := range readings {
 			if stateString(row, "", "provider") != agent.ID {
 				continue
@@ -38,7 +39,7 @@ func (a *App) quotaAgents60(t *tokens60, x, y, w float32, state, settings map[st
 			if status := stateString(row, "", "status"); status != "" {
 				if quotaNeedsAuth60(status) {
 					detail, ink = status, t.red
-				} else if detail == "等待连接" {
+				} else if detail == tr(i18n.KeyUiCoui205496f3e8) {
 					detail = status
 				}
 			}
@@ -95,7 +96,7 @@ func quotaList60(state map[string]any, key string) []map[string]any {
 }
 
 func quotaNeedsAuth60(status string) bool {
-	for _, word := range []string{"授权", "过期", "失效", "失败", "错误"} {
+	for _, word := range []string{tr(i18n.KeyUiQuota603a6e607f), tr(i18n.KeyUiQuota607cf7bfff), tr(i18n.KeyUiQuota6047daa24e), tr(i18n.KeyUiQuota603e3c8068), tr(i18n.KeyUiQuota60B859c7be)} {
 		if strings.Contains(status, word) {
 			return true
 		}
@@ -145,7 +146,7 @@ func quotaDetailText60(row map[string]any) string {
 	if status := stateString(row, "", "status"); status != "" {
 		return status
 	}
-	return "等待更新"
+	return tr(i18n.KeyUiQuota60Dfc0ea2e)
 }
 
 func quotaCompactNumber60(value float64) string {
@@ -245,7 +246,7 @@ func defaultLocalQuotaCaps() []quotaProviderCap {
 // parseQuotaProviderCap 解析 catalog 条目能力字段；对旧版 island-core 缺失新字段时提供安全的 mode 回退。
 func parseQuotaProviderCap(entry map[string]any) quotaProviderCap {
 	id := stateString(entry, "", "id")
-	name := stateString(entry, "额度来源", "name")
+	name := stateString(entry, tr(i18n.KeyUiQuota60B88f10e8), "name")
 	mode := stateString(entry, "pending", "mode")
 	suggested := stateString(entry, "", "suggestedAgent")
 

@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"slices"
 	"strings"
 
@@ -13,7 +14,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const fontSample = "海边来信 · 让好音乐陪你"
+var fontSample = tr(i18n.KeyUiFontpickerFf38c82b)
 
 const defaultIslandFont = "Noto Sans SC"
 
@@ -124,9 +125,9 @@ func (a *App) fontPickerView(w, h float32) {
 	overlay := Panel(&a.Palette, px, py, pw, ph, s.Surface)
 	overlayStyle(overlay, &a.Palette)
 	overlay.OnClick(func() {})
-	Label("选择字体 · 灵动岛", px+28, py+20, 24, s.OnSurface, true, max(float32(180), pw-110))
-	IconButton(&a.Palette, "取消选择字体", px+pw-64, py+16, 44, 44, "close", false, true, dismiss)
-	Label("搜索本机已安装的字体；选中后先预览，确认才会应用。", px+28, py+58, 12, s.OnSurfaceVariant, false, max(float32(180), pw-56))
+	Label(tr(i18n.KeyUiFontpicker2b80cb77), px+28, py+20, 24, s.OnSurface, true, max(float32(180), pw-110))
+	IconButton(&a.Palette, tr(i18n.KeyUiFontpicker51faccc0), px+pw-64, py+16, 44, 44, "close", false, true, dismiss)
+	Label(tr(i18n.KeyUiFontpicker8e657a15), px+28, py+58, 12, s.OnSurfaceVariant, false, max(float32(180), pw-56))
 
 	// 搜索框（底边与列表顶边保持 10px 清晰间距，彻底消除重叠）。
 	ui.Box().Style(
@@ -143,7 +144,7 @@ func (a *App) fontPickerView(w, h float32) {
 		}
 	})
 	ui.TextInput(p.querySig).
-		Placeholder("搜索字体名称").
+		Placeholder(tr(i18n.KeyUiFontpicker3138e982)).
 		Style(
 			mygostyle.Position(mygostyle.Absolute),
 			mygostyle.Left(lay.SearchX+14), mygostyle.Top(lay.SearchY+6),
@@ -181,7 +182,7 @@ func (a *App) fontPickerView(w, h float32) {
 						mygostyle.Width(rowW), mygostyle.Height(lay.RowHeight),
 						mygostyle.Radius(10), mygostyle.Background(rowBase),
 						mygostyle.Cursor(mygostyle.CursorPointer),
-					).Label("字体 " + fam)
+					).Label(tr(i18n.KeyUiFontpickerB4c5ebd9) + fam)
 					hoverLayer(&row, rowBase, s.OnSurface, true)
 					row.OnClick(func() {
 						p.selected = fam
@@ -203,7 +204,7 @@ func (a *App) fontPickerView(w, h float32) {
 			})
 		})
 	if len(rows) == 0 {
-		Label("没有匹配的字体", lay.ListX+14, lay.ListY+10, 14, s.OnSurfaceVariant, false, max(float32(120), lay.ListW-28))
+		Label(tr(i18n.KeyUiFontpickerBf4326fb), lay.ListX+14, lay.ListY+10, 14, s.OnSurfaceVariant, false, max(float32(120), lay.ListW-28))
 	}
 
 	// 预览区。
@@ -211,38 +212,38 @@ func (a *App) fontPickerView(w, h float32) {
 	ensurePreviewFont(family)
 	rx := lay.PreviewX
 	rw := lay.PreviewW
-	Label("预览", rx, lay.SearchY, 13, s.OnSurfaceVariant, true, rw)
+	Label(tr(i18n.KeyUiFontpickerDe61aa8e), rx, lay.SearchY, 13, s.OnSurfaceVariant, true, rw)
 	Panel(&a.Palette, rx, lay.SearchY+20, rw, 176, s.Container)
 	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rx+14), mygostyle.Top(lay.SearchY+38), mygostyle.Width(max(float32(80), rw-28)), mygostyle.Height(44), mygostyle.Radius(10), mygostyle.Background(Col(s.High))).Children(func() {
 		ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(12), mygostyle.Top(0), mygostyle.Width(max(float32(60), rw-52)), mygostyle.Height(44), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center)).Children(func() {
 			ui.Text(fontSample).Style(mygostyle.Font(family), mygostyle.FontSize(19), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.SingleLine(true))
 		})
 	})
-	Label("示例文字", rx+14, lay.SearchY+96, 11, s.OnSurfaceVariant, false, max(float32(80), rw-28))
+	Label(tr(i18n.KeyUiFontpickerC94a5b55), rx+14, lay.SearchY+96, 11, s.OnSurfaceVariant, false, max(float32(80), rw-28))
 	name := p.selected
 	if name == "" {
-		name = map[bool]string{true: p.current, false: "默认字体"}[p.current != defaultIslandFont]
+		name = map[bool]string{true: p.current, false: tr(i18n.KeyUiFontpicker622e51a5)}[p.current != defaultIslandFont]
 	}
 	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rx+14), mygostyle.Top(lay.SearchY+120), mygostyle.Width(max(float32(80), rw-28)), mygostyle.Height(40)).Children(func() {
 		CenteredText(name, 0, 0, max(float32(80), rw-28), 40, 22, s.Primary, true)
 	})
-	Label("字体名称", rx+14, lay.SearchY+162, 11, s.OnSurfaceVariant, false, max(float32(80), rw-28))
-	Label("选择只会预览；点确认更换后才会应用到灵动岛。", rx, lay.SearchY+216, 11, s.OnSurfaceVariant, false, rw)
+	Label(tr(i18n.KeyUiFontpicker98231940), rx+14, lay.SearchY+162, 11, s.OnSurfaceVariant, false, max(float32(80), rw-28))
+	Label(tr(i18n.KeyUiFontpickerAb8ed015), rx, lay.SearchY+216, 11, s.OnSurfaceVariant, false, rw)
 	if p.selected != "" {
-		Label("确认后会立即重新排版展开卡片与胶囊。", rx, lay.SearchY+236, 11, s.OnSurfaceVariant, false, rw)
+		Label(tr(i18n.KeyUiFontpickerB3d029c0), rx, lay.SearchY+236, 11, s.OnSurfaceVariant, false, rw)
 	}
 
 	// 底部操作按钮。
-	Button(&a.Palette, "恢复默认", px+28, lay.ActionsTopY, 150, 44, "恢复默认", "", true, true, func() {
+	Button(&a.Palette, tr(i18n.KeyUiCoui20A191935b), px+28, lay.ActionsTopY, 150, 44, tr(i18n.KeyUiCoui20A191935b), "", true, true, func() {
 		a.pushNative("IslandFontFamily", defaultIslandFont)
-		a.pushToast("已恢复默认字体")
+		a.pushToast(tr(i18n.KeyUiFontpickerE71efb58))
 		dismiss()
 	})
-	Button(&a.Palette, "取消", px+pw-256, lay.ActionsTopY, 100, 44, "取消", "", true, true, dismiss)
-	Button(&a.Palette, "确认更换", px+pw-142, lay.ActionsTopY, 114, 44, "确认更换", "", false,
+	Button(&a.Palette, tr(i18n.KeyUiBackupPanel4d0b4688), px+pw-256, lay.ActionsTopY, 100, 44, tr(i18n.KeyUiBackupPanel4d0b4688), "", true, true, dismiss)
+	Button(&a.Palette, tr(i18n.KeyUiFontpickerB51b16de), px+pw-142, lay.ActionsTopY, 114, 44, tr(i18n.KeyUiFontpickerB51b16de), "", false,
 		p.selected != "", func() {
 			a.pushNative("IslandFontFamily", p.selected)
-			a.pushToast("灵动岛字体已切换为 " + p.selected)
+			a.pushToast(tr(i18n.KeyUiFontpicker85560a99) + p.selected)
 			dismiss()
 		})
 }

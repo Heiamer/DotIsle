@@ -35,14 +35,14 @@ std::string durationZh(int totalMinutes) {
     if (totalMinutes >= 1440) {
         const int d = totalMinutes / 1440;
         const int h = (totalMinutes % 1440) / 60;
-        return std::to_string(d) + " 天 " + std::to_string(h) + " 时";
+        return std::to_string(d) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitSpDaySp) + std::to_string(h) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpHour);
     }
     if (totalMinutes >= 60) {
         const int h = totalMinutes / 60;
         const int m = totalMinutes % 60;
-        return std::to_string(h) + " 时 " + std::to_string(m) + " 分";
+        return std::to_string(h) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitSpHourSp) + std::to_string(m) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpMin);
     }
-    return std::to_string(totalMinutes) + " 分钟";
+    return std::to_string(totalMinutes) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpMinutes);
 }
 
 /// 240° 开口工业仪表弧（供硬件温度、单指标仪表使用）
@@ -152,10 +152,10 @@ Node buildAnalogClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
         root->add(dialNode(h - 28.f));
         root->add(UiNode::box()->setSize(1.f, h - 42.f)->setBg(p.divider)->setShrink(0.f));
         auto right = UiNode::col()->setGrow(1.f)->setGap(4.f)->setJustify(Justify::Center);
-        right->add(UiNode::label(weekdayZh(s.now.wDayOfWeek) + " · " + std::to_string(s.now.wMonth) + "月" + std::to_string(s.now.wDay) + "日",
+        right->add(UiNode::label(weekdayZh(s.now.wDayOfWeek) + " · " + std::to_string(s.now.wMonth) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitMonth) + std::to_string(s.now.wDay) + island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun),
                                  12.5f, 600, p.red));
         right->add(UiNode::label(clockText(s.now), 38.f, 300, p.textPrimary)->setLineHeight(1.05f));
-        right->add(UiNode::label(":" + fmt2(s.now.wSecond) + " 秒", 12.f, 500, p.textSecondary));
+        right->add(UiNode::label(":" + fmt2(s.now.wSecond) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpSec), 12.f, 500, p.textSecondary));
         root->add(right);
         return root;
     }
@@ -163,7 +163,7 @@ Node buildAnalogClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
     auto root = UiNode::col()->setPad(13.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::Center);
     root->add(dialNode(side));
     if (h >= 260.f) {
-        root->add(UiNode::label(std::to_string(s.now.wMonth) + "月" + std::to_string(s.now.wDay) + "日  " + weekdayZh(s.now.wDayOfWeek),
+        root->add(UiNode::label(std::to_string(s.now.wMonth) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitMonth) + std::to_string(s.now.wDay) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitDay2sp) + weekdayZh(s.now.wDayOfWeek),
                                 13.5f, 600, p.textSecondary, TextAlign::Center));
     }
     return root;
@@ -237,7 +237,7 @@ Node buildGlassClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     auto root = UiNode::col()->setPadXY(20.f, 16.f)->setJustify(Justify::SpaceBetween)->setAlign(wide ? Align::Center : Align::Start);
     auto top = UiNode::row()->setGap(8.f)->setAlign(Align::Center);
     top->add(UiNode::box()->setSize(6.f, 6.f)->setBg(p.blue, 3.f)->setShrink(0.f));
-    top->add(UiNode::label(std::to_string(s.now.wMonth) + "月" + std::to_string(s.now.wDay) + "日  " + weekdayZh(s.now.wDayOfWeek),
+    top->add(UiNode::label(std::to_string(s.now.wMonth) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitMonth) + std::to_string(s.now.wDay) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitDay2sp) + weekdayZh(s.now.wDayOfWeek),
                            12.5f, 500, p.textSecondary));
     root->add(top);
 
@@ -249,7 +249,7 @@ Node buildGlassClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     root->add(timeRow);
 
     const auto lun = desktop_astro::solarToLunar(s.now.wYear, s.now.wMonth, s.now.wDay);
-    root->add(UiNode::label("农历 " + wideToUtf8(lun.monthName + lun.dayName) + (s.now.wHour < 12 ? " · 上午" : " · 下午"),
+    root->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetLunarPrefix) + wideToUtf8(lun.monthName + lun.dayName) + (s.now.wHour < 12 ? island::i18n::trCStr(island::i18n::TextKey::WidgetClockAmSuffix) : island::i18n::trCStr(island::i18n::TextKey::WidgetClockPmSuffix)),
                             11.5f, 500, p.textMuted));
     return root;
 }
@@ -259,10 +259,10 @@ Node buildWorldClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     std::vector<WorldCityEntry> cities = s.worldCities;
     if (cities.empty()) {
         cities = {
-            {"北京", s.now.wHour, s.now.wMinute, 0, s.now.wHour >= 6 && s.now.wHour < 18, true},
-            {"东京", (s.now.wHour + 1) % 24, s.now.wMinute, 1, ((s.now.wHour + 1) % 24) >= 6 && ((s.now.wHour + 1) % 24) < 18, true},
-            {"伦敦", (s.now.wHour + 16) % 24, s.now.wMinute, -8, ((s.now.wHour + 16) % 24) >= 6 && ((s.now.wHour + 16) % 24) < 18, true},
-            {"纽约", (s.now.wHour + 11) % 24, s.now.wMinute, -13, ((s.now.wHour + 11) % 24) >= 6 && ((s.now.wHour + 11) % 24) < 18, true},
+            {island::i18n::trCStr(island::i18n::TextKey::WidgetCityBeijing), s.now.wHour, s.now.wMinute, 0, s.now.wHour >= 6 && s.now.wHour < 18, true},
+            {island::i18n::trCStr(island::i18n::TextKey::WidgetCityTokyo), (s.now.wHour + 1) % 24, s.now.wMinute, 1, ((s.now.wHour + 1) % 24) >= 6 && ((s.now.wHour + 1) % 24) < 18, true},
+            {island::i18n::trCStr(island::i18n::TextKey::WidgetCityLondon), (s.now.wHour + 16) % 24, s.now.wMinute, -8, ((s.now.wHour + 16) % 24) >= 6 && ((s.now.wHour + 16) % 24) < 18, true},
+            {island::i18n::trCStr(island::i18n::TextKey::WidgetCityNewYork), (s.now.wHour + 11) % 24, s.now.wMinute, -13, ((s.now.wHour + 11) % 24) >= 6 && ((s.now.wHour + 11) % 24) < 18, true},
         };
     }
 
@@ -292,7 +292,7 @@ Node buildWorldClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     };
 
     auto diffLabel = [](int diff) -> std::string {
-        if (diff == 0) return "本地";
+        if (diff == 0) return island::i18n::trCStr(island::i18n::TextKey::WidgetClockLocal);
         return (diff > 0 ? "+" : "") + std::to_string(diff) + "h";
     };
 
@@ -374,11 +374,11 @@ Node buildYearProgressWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     auto root = UiNode::col()->setPadXY(18.f, 15.f)->setJustify(Justify::SpaceBetween);
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
     auto titleCol = UiNode::col()->setGap(1.f);
-    titleCol->add(UiNode::label(std::to_string(s.now.wYear) + " 年度进度", 11.5f, 600, p.textSecondary));
+    titleCol->add(UiNode::label(std::to_string(s.now.wYear) + island::i18n::trCStr(island::i18n::TextKey::WidgetYearProgressSuffix), 11.5f, 600, p.textSecondary));
     titleCol->add(UiNode::label(pctBuf, wide ? 30.f : 26.f, 700, p.textPrimary)->setLineHeight(1.05f));
     head->add(titleCol);
     if (wide) {
-        head->add(pillTag(std::to_string(passed) + " / " + std::to_string(totalDays) + " 天",
+        head->add(pillTag(std::to_string(passed) + " / " + std::to_string(totalDays) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpDay),
                           withAlpha(p.blue, 0.16f), p.blue, 11.f));
     }
     root->add(head);
@@ -432,9 +432,9 @@ Node buildUptimeWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w,
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
     auto leftH = UiNode::row()->setGap(7.f)->setAlign(Align::Center);
     leftH->add(UiNode::box()->setSize(8.f, 8.f)->setBg(p.green, 4.f)->setShrink(0.f));
-    leftH->add(UiNode::label(s.widgetTitle.empty() ? "系统运行时长" : s.widgetTitle, 13.5f, 700, p.textPrimary));
+    leftH->add(UiNode::label(s.widgetTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetUptimeTitle) : s.widgetTitle, 13.5f, 700, p.textPrimary));
     head->add(leftH);
-    if (wide) head->add(pillTag("稳定在线", withAlpha(p.green, 0.16f), p.green, 11.f));
+    if (wide) head->add(pillTag(island::i18n::trCStr(island::i18n::TextKey::WidgetUptimeStable), withAlpha(p.green, 0.16f), p.green, 11.f));
     root->add(head);
 
     root->add(UiNode::label(dur, wide ? 32.f : 23.f, 700, p.textPrimary)->setLineHeight(1.08f));
@@ -451,7 +451,7 @@ Node buildUptimeWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w,
                         fillPaint(withAlpha(p.green, alpha)));
         }
     })->setShrink(0.f));
-    root->add(UiNode::label("自上次开机持续运行", 11.5f, 500, p.textMuted));
+    root->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetUptimeContinuous), 11.5f, 500, p.textMuted));
     return root;
 }
 
@@ -459,7 +459,7 @@ Node buildUptimeWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w,
 
 /// 7. 便签（极简纸感备忘录：顶部 3.5dp 暖琥珀微带，去除老版大黄块压迫感）
 Node buildNoteWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    const std::string title = s.noteTitle.empty() ? "备忘录" : s.noteTitle;
+    const std::string title = s.noteTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetNoteTitle) : s.noteTitle;
     const std::string body = s.noteText;
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
@@ -473,7 +473,7 @@ Node buildNoteWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, f
     hLeft->add(UiNode::box()->setSize(3.5f, 16.f)->setBg(p.amber, 2.f)->setShrink(0.f));
     hLeft->add(UiNode::label(title, 14.f, 700, p.textPrimary));
     head->add(hLeft);
-    head->add(UiNode::label(std::to_string(s.now.wMonth) + "月" + std::to_string(s.now.wDay) + "日", 11.5f, 500, p.textMuted));
+    head->add(UiNode::label(std::to_string(s.now.wMonth) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitMonth) + std::to_string(s.now.wDay) + island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun), 11.5f, 500, p.textMuted));
     root->add(head);
     root->add(UiNode::divider(p.divider));
 
@@ -488,8 +488,8 @@ Node buildNoteWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, f
             if (ly <= y + ch) c.drawLine(x, ly, x + cw, ly, strokePaint(withAlpha(p.divider, 0.65f), 0.75f));
         }
         if (body.empty()) {
-            drawTextBlock(c, "记录灵感、会议摘记或每日备忘…", x, y, cw, step, 13.f, 500, p.textSecondary, TextAlign::Left, 1);
-            drawTextBlock(c, "右键小组件可随时编辑内容", x, y + step, cw, step, 11.5f, 400, p.textMuted, TextAlign::Left, 1);
+            drawTextBlock(c, island::i18n::trCStr(island::i18n::TextKey::WidgetNotePlaceholder2), x, y, cw, step, 13.f, 500, p.textSecondary, TextAlign::Left, 1);
+            drawTextBlock(c, island::i18n::trCStr(island::i18n::TextKey::WidgetNoteRcEdit), x, y + step, cw, step, 11.5f, 400, p.textMuted, TextAlign::Left, 1);
         } else {
             size_t pos = 0;
             for (int line = 0; line < maxLines && pos < body.size(); ++line) {
@@ -508,11 +508,11 @@ Node buildNoteWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, f
 Node buildDateEventCard(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h, bool anniversary) {
     const uint32_t accent = anniversary ? 0xFFFF4F79u : p.amber;
     const Icon icon = anniversary ? Icon::HeartFilled : Icon::Lap;
-    const std::string tagStr = anniversary ? (s.eventDaysDelta < 0 ? "已相伴" : "纪念日") : "倒计时";
-    const std::string title = s.eventTitle.empty() ? (anniversary ? "特别的日子" : "目标节点") : s.eventTitle;
+    const std::string tagStr = anniversary ? (s.eventDaysDelta < 0 ? island::i18n::trCStr(island::i18n::TextKey::WidgetAnnivTogether) : island::i18n::trCStr(island::i18n::TextKey::WidgetAnnivTitle)) : island::i18n::trCStr(island::i18n::TextKey::WidgetCountdownTitle);
+    const std::string title = s.eventTitle.empty() ? (anniversary ? island::i18n::trCStr(island::i18n::TextKey::WidgetAnnivSpecialDay) : island::i18n::trCStr(island::i18n::TextKey::WidgetCountdownMilestone)) : s.eventTitle;
     const int absDays = std::abs(s.eventDaysDelta);
     const std::string numStr = s.hasEventDate ? std::to_string(absDays) : "—";
-    const std::string unitStr = !s.hasEventDate ? "待设置" : (anniversary ? (s.eventDaysDelta < 0 ? "天前" : "天后") : "剩余天");
+    const std::string unitStr = !s.hasEventDate ? island::i18n::trCStr(island::i18n::TextKey::WidgetStatusUnset) : (anniversary ? (s.eventDaysDelta < 0 ? island::i18n::trCStr(island::i18n::TextKey::WidgetDateDaysAgo) : island::i18n::trCStr(island::i18n::TextKey::WidgetDateDaysLeft)) : island::i18n::trCStr(island::i18n::TextKey::WidgetCountdownDaysLeftShort));
 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
@@ -520,7 +520,7 @@ Node buildDateEventCard(const WidgetSnapshot& s, const WidgetPalette& p, float w
         left->add(iconNode(icon, 16.f, accent, 2.f));
         left->add(UiNode::label(title, 13.5f, 600, p.textPrimary));
         root->add(left);
-        root->add(UiNode::label(numStr + " 天", 17.f, 700, accent));
+        root->add(UiNode::label(numStr + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpDay), 17.f, 700, accent));
         return root;
     }
 
@@ -537,7 +537,7 @@ Node buildDateEventCard(const WidgetSnapshot& s, const WidgetPalette& p, float w
         mid->add(UiNode::label(unitStr, 12.5f, 600, accent)->setLineHeight(1.35f));
         root->add(mid);
 
-        root->add(UiNode::label(s.hasEventDate ? s.eventDate : "右键设置目标日期", 11.5f, 500, p.textSecondary));
+        root->add(UiNode::label(s.hasEventDate ? s.eventDate : island::i18n::trCStr(island::i18n::TextKey::WidgetCountdownRcSet), 11.5f, 500, p.textSecondary));
         return root;
     }
 
@@ -550,7 +550,7 @@ Node buildDateEventCard(const WidgetSnapshot& s, const WidgetPalette& p, float w
     badge->add(UiNode::label(tagStr, 12.f, 700, accent));
     left->add(badge);
     left->add(UiNode::label(title, 20.f, 700, p.textPrimary, TextAlign::Left, 2)->setLineHeight(1.2f));
-    left->add(UiNode::label(s.hasEventDate ? ("目标日期 · " + s.eventDate) : "右键设置目标日期", 12.f, 500, p.textSecondary));
+    left->add(UiNode::label(s.hasEventDate ? (island::i18n::trStr(island::i18n::TextKey::WidgetCountdownTargetDatePrefix) + s.eventDate) : island::i18n::trCStr(island::i18n::TextKey::WidgetCountdownRcSet), 12.f, 500, p.textSecondary));
     root->add(left);
 
     root->add(UiNode::box()->setSize(1.f, h - 46.f)->setBg(p.divider)->setShrink(0.f));
@@ -572,8 +572,8 @@ Node buildCountdownWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
 
 /// 10. 日程倒计时（左侧 3.5dp 苹果红事件竖线 + 右侧拆行倒计时读数）
 Node buildScheduleWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    const std::string title = s.eventTitle.empty() ? "重要日程" : s.eventTitle;
-    const std::string leftTxt = s.eventLeftText.empty() ? (s.hasEventDate ? "即将开始" : "待配置") : s.eventLeftText;
+    const std::string title = s.eventTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetDeadlineImportant) : s.eventTitle;
+    const std::string leftTxt = s.eventLeftText.empty() ? (s.hasEventDate ? island::i18n::trCStr(island::i18n::TextKey::CommonCalStartingSoon) : island::i18n::trCStr(island::i18n::TextKey::WidgetStatusUnconfigured)) : s.eventLeftText;
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         auto left = UiNode::row()->setGap(8.f)->setAlign(Align::Center);
@@ -588,23 +588,23 @@ Node buildScheduleWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     root->add(UiNode::box()->setSize(4.f, h - 36.f)->setBg(p.red, 2.f)->setShrink(0.f));
 
     auto mid = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 36.f);
-    mid->add(UiNode::label("即将到来", 11.5f, 700, p.red));
+    mid->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetCountdownUpcoming), 11.5f, 700, p.red));
     auto titleBox = UiNode::col()->setGap(4.f);
     titleBox->add(UiNode::label(title, w >= 260.f ? 19.f : 16.f, 700, p.textPrimary, TextAlign::Left, 2)->setLineHeight(1.2f));
-    titleBox->add(UiNode::label(s.hasEventDate ? s.eventDate : "右键设定日程截止时间", 11.5f, 500, p.textSecondary));
+    titleBox->add(UiNode::label(s.hasEventDate ? s.eventDate : island::i18n::trCStr(island::i18n::TextKey::WidgetDeadlineRcSet), 11.5f, 500, p.textSecondary));
     mid->add(titleBox);
     if (w < 260.f) {
         mid->add(pillTag(leftTxt, withAlpha(p.red, 0.16f), p.red, 11.5f)->setAlignSelf(Align::Start));
     } else {
-        mid->add(pillTag(s.hasEventDate ? "提醒已开启" : "待配置日程", withAlpha(p.red, 0.14f), p.red, 11.f)->setAlignSelf(Align::Start));
+        mid->add(pillTag(s.hasEventDate ? island::i18n::trCStr(island::i18n::TextKey::WidgetDeadlineReminderOn) : island::i18n::trCStr(island::i18n::TextKey::WidgetDeadlineUnset), withAlpha(p.red, 0.14f), p.red, 11.f)->setAlignSelf(Align::Start));
     }
     root->add(mid);
 
     if (w >= 260.f) {
         root->add(UiNode::box()->setSize(1.f, h - 46.f)->setBg(p.divider)->setShrink(0.f));
         std::string topBig = leftTxt;
-        std::string botSub = "剩余时间";
-        const std::string dayMark = "天";
+        std::string botSub = island::i18n::trCStr(island::i18n::TextKey::WidgetDeadlineTimeLeft);
+        const std::string dayMark = island::i18n::trCStr(island::i18n::TextKey::WidgetUnitDay);
         const auto dayPos = leftTxt.find(dayMark);
         if (dayPos != std::string::npos) {
             topBig = leftTxt.substr(0, dayPos + dayMark.size());
@@ -626,7 +626,7 @@ Node buildScheduleWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
 /// 11. 今日概览（轻盈 Bento 信息面：大时钟 + 下条待办 + 硬件细条，零套娃盒）
 Node buildTodayWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     const auto lun = desktop_astro::solarToLunar(s.now.wYear, s.now.wMonth, s.now.wDay);
-    const std::string nextTodo = s.todos.empty() ? "今日日程清爽，暂无待办" : s.todos[0].title;
+    const std::string nextTodo = s.todos.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetAgendaClearNoTodo) : s.todos[0].title;
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(16.f, 0.f)->setGap(12.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(UiNode::label(clockText(s.now), 22.f, 600, p.textPrimary));
@@ -637,9 +637,9 @@ Node buildTodayWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     const bool wide = w >= 260.f;
     auto root = UiNode::col()->setPadXY(18.f, 15.f)->setJustify(Justify::SpaceBetween);
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
-    head->add(UiNode::label(s.widgetTitle.empty() ? "今日概览" : s.widgetTitle, 13.5f, 700, p.textPrimary));
+    head->add(UiNode::label(s.widgetTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetTodayTitle) : s.widgetTitle, 13.5f, 700, p.textPrimary));
     if (wide) {
-        head->add(UiNode::label(std::to_string(s.now.wMonth) + "月" + std::to_string(s.now.wDay) + "日 " +
+        head->add(UiNode::label(std::to_string(s.now.wMonth) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitMonth) + std::to_string(s.now.wDay) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitDaySp) +
                                     weekdayZh(s.now.wDayOfWeek) + " · " + wideToUtf8(lun.monthName + lun.dayName),
                                 11.5f, 600, p.red));
     }
@@ -659,10 +659,10 @@ Node buildTodayWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
         auto stats = UiNode::col()->setWidth(122.f)->setShrink(0.f)->setGap(9.f)->setJustify(Justify::Center);
         struct MiniStat { const char* name; float val; uint32_t col; };
         const float bat = s.hostBatteryPct >= 0 ? static_cast<float>(s.hostBatteryPct) : s.diskPct;
-        const char* thirdName = s.hostBatteryPct >= 0 ? "电量" : "磁盘";
+        const char* thirdName = s.hostBatteryPct >= 0 ? island::i18n::trCStr(island::i18n::TextKey::CommonSysBattery) : island::i18n::trCStr(island::i18n::TextKey::CommonSysDisk);
         const MiniStat rows[3] = {
             {"CPU", s.cpuPct, p.blue},
-            {"内存", s.memPct, p.green},
+            {island::i18n::trCStr(island::i18n::TextKey::CommonSysMemory), s.memPct, p.green},
             {thirdName, bat, p.amber},
         };
         for (const auto& r : rows) {
@@ -684,7 +684,7 @@ Node buildTodayWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
 Node buildMiniCalendarWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-        root->add(UiNode::label(std::to_string(s.now.wMonth) + "月" + std::to_string(s.now.wDay) + "日", 18.f, 700, p.textPrimary));
+        root->add(UiNode::label(std::to_string(s.now.wMonth) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitMonth) + std::to_string(s.now.wDay) + island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun), 18.f, 700, p.textPrimary));
         root->add(pillTag(weekdayZh(s.now.wDayOfWeek), withAlpha(p.red, 0.16f), p.red, 11.f));
         return root;
     }
@@ -692,14 +692,14 @@ Node buildMiniCalendarWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     const bool wide = w >= 260.f;
     auto root = UiNode::col()->setPadXY(16.f, 14.f)->setJustify(Justify::SpaceBetween);
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
-    head->add(UiNode::label(std::to_string(s.now.wYear) + "年" + std::to_string(s.now.wMonth) + "月", 13.5f, 700, p.textPrimary));
+    head->add(UiNode::label(std::to_string(s.now.wYear) + island::i18n::trStr(island::i18n::TextKey::WidgetUnitYear) + std::to_string(s.now.wMonth) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitMonth), 13.5f, 700, p.textPrimary));
     head->add(UiNode::label(weekdayZh(s.now.wDayOfWeek), 11.5f, 700, p.red));
     root->add(head);
 
     const float stripW = w - 32.f;
     root->add(UiNode::custom(stripW, 56.f, [now = s.now, p, wide](SkCanvas& c, float x, float y, float cw, float ch) {
         (void)ch;
-        static constexpr const char* kWk[7] = {"一", "二", "三", "四", "五", "六", "日"};
+        const const char* kWk[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
         const int todayMonIdx = (static_cast<int>(now.wDayOfWeek) + 6) % 7;
         const float cellW = cw / 7.f;
         const int prevDays = daysInMonth(now.wMonth == 1 ? now.wYear - 1 : now.wYear, now.wMonth == 1 ? 12 : now.wMonth - 1);
@@ -723,7 +723,7 @@ Node buildMiniCalendarWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     })->setShrink(0.f));
 
     root->add(UiNode::divider(p.divider));
-    const std::string agenda = s.todos.empty() ? "今日暂无待办安排" : ("下项 · " + s.todos[0].title);
+    const std::string agenda = s.todos.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetTodoNoneScheduled) : (island::i18n::trStr(island::i18n::TextKey::WidgetTodoNextPrefix) + s.todos[0].title);
     root->add(UiNode::label(agenda, 11.5f, 500, p.textSecondary));
     return root;
 }
@@ -757,7 +757,7 @@ Node buildPomodoroWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
             c.drawArc(oval, -90.f, 360.f, false, strokePaint(p.trackBg, 4.f));
             if (frac > 0.01f) c.drawArc(oval, -90.f, 360.f * frac, false, strokePaint(red, 4.5f));
             drawTextBlock(c, clock, x + 8.f, cy - 15.f, dw - 16.f, 24.f, dia * 0.21f, 700, p.textPrimary, TextAlign::Center, 1);
-            drawTextBlock(c, s.focusRunning ? "番茄专注" : "25分钟循环", x + 8.f, cy + 10.f, dw - 16.f, 16.f, 10.f, 600, red, TextAlign::Center, 1);
+            drawTextBlock(c, s.focusRunning ? island::i18n::trCStr(island::i18n::TextKey::WidgetFocusPomoTitle) : island::i18n::trCStr(island::i18n::TextKey::WidgetFocusCycle25), x + 8.f, cy + 10.f, dw - 16.f, 16.f, 10.f, 600, red, TextAlign::Center, 1);
         })->setShrink(0.f);
     };
 
@@ -771,8 +771,8 @@ Node buildPomodoroWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     root->add(tomatoDial(std::min(126.f, h - 28.f)));
     auto right = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 36.f);
     auto top = UiNode::col()->setGap(4.f);
-    top->add(pillTag(s.focusRunning ? "进行中" : "番茄钟", withAlpha(p.red, 0.16f), p.red, 11.f)->setAlignSelf(Align::Start));
-    top->add(UiNode::label(s.focusPhase.empty() ? "深度专注 · 保持节奏" : s.focusPhase, 14.f, 700, p.textPrimary));
+    top->add(pillTag(s.focusRunning ? island::i18n::trCStr(island::i18n::TextKey::WidgetFocusInProgress) : island::i18n::trCStr(island::i18n::TextKey::WidgetFocusPomodoro), withAlpha(p.red, 0.16f), p.red, 11.f)->setAlignSelf(Align::Start));
+    top->add(UiNode::label(s.focusPhase.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetFocusDeepRhythm) : s.focusPhase, 14.f, 700, p.textPrimary));
     right->add(top);
     auto btns = UiNode::row()->setGap(10.f)->setAlign(Align::Center);
     btns->add(roundButton(s.focusRunning ? Icon::Pause : Icon::Play, 38.f, p.red, p.onAccent, makeWidgetActionHitTag(WidgetActionId::FocusToggle)));
@@ -788,7 +788,7 @@ Node buildDurationStatsCard(const WidgetSnapshot& s, const WidgetPalette& p, flo
     const int goal = std::max(1, s.focusGoalMinutes);
     const float ratio = mins < 0 ? 0.f : static_cast<float>(mins) / static_cast<float>(goal);
     const uint32_t accent = isFocus ? p.blue : (ratio > 1.f ? p.amber : 0xFF30C4D8u);
-    const std::string title = s.widgetTitle.empty() ? (isFocus ? "今日专注" : "屏幕使用时间") : s.widgetTitle;
+    const std::string title = s.widgetTitle.empty() ? (isFocus ? island::i18n::trCStr(island::i18n::TextKey::WidgetStatsFocusToday) : island::i18n::trCStr(island::i18n::TextKey::WidgetStatsScreenTime)) : s.widgetTitle;
     const std::string pctStr = mins < 0 ? "—" : std::to_string(static_cast<int>(std::lround(ratio * 100.f))) + "%";
 
     if (h < 100.f) {
@@ -804,7 +804,7 @@ Node buildDurationStatsCard(const WidgetSnapshot& s, const WidgetPalette& p, flo
         root->add(UiNode::label(durationZh(mins), 23.f, 700, p.textPrimary)->setLineHeight(1.08f));
         auto bot = UiNode::col()->setGap(6.f);
         bot->add(slimProgressBar(w - 32.f, 6.f, ratio, accent, p.trackBg));
-        bot->add(UiNode::label((isFocus ? "目标 " : "限额 ") + std::to_string(goal) + " 分钟", 11.f, 500, p.textSecondary));
+        bot->add(UiNode::label((isFocus ? island::i18n::trCStr(island::i18n::TextKey::WidgetStatsGoalPrefix) : island::i18n::trCStr(island::i18n::TextKey::WidgetStatsLimitPrefix)) + std::to_string(goal) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpMinutes), 11.f, 500, p.textSecondary));
         root->add(bot);
         return root;
     }
@@ -813,14 +813,14 @@ Node buildDurationStatsCard(const WidgetSnapshot& s, const WidgetPalette& p, flo
     auto left = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 36.f);
     left->add(UiNode::label(title, 13.5f, 700, p.textPrimary));
     left->add(UiNode::label(durationZh(mins), 30.f, 700, p.textPrimary)->setLineHeight(1.05f));
-    std::string sub = (isFocus ? "目标 " : "限额 ") + std::to_string(goal) + " 分钟";
+    std::string sub = (isFocus ? island::i18n::trCStr(island::i18n::TextKey::WidgetStatsGoalPrefix) : island::i18n::trCStr(island::i18n::TextKey::WidgetStatsLimitPrefix)) + std::to_string(goal) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpMinutes);
     if (mins >= 0) {
         const int diff = std::abs(goal - mins);
-        sub += (ratio > 1.f ? " · 超出 " : " · 距目标 ") + std::to_string(diff) + " 分";
+        sub += (ratio > 1.f ? island::i18n::trCStr(island::i18n::TextKey::WidgetStatsOverPrefix) : island::i18n::trCStr(island::i18n::TextKey::WidgetStatsToGoalPrefix)) + std::to_string(diff) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpMin);
     }
     left->add(UiNode::label(sub, 11.5f, 500, p.textSecondary));
     root->add(left);
-    root->add(openArcGauge(96.f, 7.5f, ratio, accent, p.trackBg, pctStr, isFocus ? "达成" : "占比", p));
+    root->add(openArcGauge(96.f, 7.5f, ratio, accent, p.trackBg, pctStr, isFocus ? island::i18n::trCStr(island::i18n::TextKey::WidgetStatsAchieved) : island::i18n::trCStr(island::i18n::TextKey::WidgetStatsRatio), p));
     return root;
 }
 
@@ -862,7 +862,7 @@ Node buildActivityRingsWidget(const WidgetSnapshot& s, const WidgetPalette& p, f
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::Center);
         root->add(triRings(std::min(52.f, h - 14.f)));
-        if (w >= 160.f) root->add(UiNode::label("效率三环", 14.f, 700, p.textPrimary));
+        if (w >= 160.f) root->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetRingsTitle), 14.f, 700, p.textPrimary));
         return root;
     }
 
@@ -870,9 +870,9 @@ Node buildActivityRingsWidget(const WidgetSnapshot& s, const WidgetPalette& p, f
         auto root = UiNode::col()->setPad(14.f)->setGap(8.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(triRings(102.f));
         auto leg = UiNode::row()->setGap(8.f)->setAlign(Align::Center);
-        leg->add(UiNode::label("专注", 11.f, 700, p.red));
-        leg->add(UiNode::label("饮水", 11.f, 700, p.blue));
-        leg->add(UiNode::label("待办", 11.f, 700, p.green));
+        leg->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetRingsFocus), 11.f, 700, p.red));
+        leg->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetRingsWater), 11.f, 700, p.blue));
+        leg->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::CommonTodoTitle), 11.f, 700, p.green));
         root->add(leg);
         return root;
     }
@@ -889,9 +889,9 @@ Node buildActivityRingsWidget(const WidgetSnapshot& s, const WidgetPalette& p, f
         r->add(UiNode::label(val, 14.f, 700, p.textPrimary));
         return r;
     };
-    legend->add(rowItem("专注", s.focusTodayMinutes < 0 ? "—" : std::to_string(s.focusTodayMinutes) + " 分钟", p.red));
-    legend->add(rowItem("饮水", s.hydrationDrankMl < 0 ? "—" : std::to_string(s.hydrationDrankMl) + " ml", p.blue));
-    legend->add(rowItem("待办", std::to_string(s.todosDoneCount) + " / " + std::to_string(s.todosTotalCount), p.green));
+    legend->add(rowItem(island::i18n::trCStr(island::i18n::TextKey::WidgetRingsFocus), s.focusTodayMinutes < 0 ? "—" : std::to_string(s.focusTodayMinutes) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitSpMinutes), p.red));
+    legend->add(rowItem(island::i18n::trCStr(island::i18n::TextKey::WidgetRingsWater), s.hydrationDrankMl < 0 ? "—" : std::to_string(s.hydrationDrankMl) + " ml", p.blue));
+    legend->add(rowItem(island::i18n::trCStr(island::i18n::TextKey::CommonTodoTitle), std::to_string(s.todosDoneCount) + " / " + std::to_string(s.todosTotalCount), p.green));
     root->add(legend);
     return root;
 }
@@ -903,7 +903,7 @@ Node buildHabitTrackerWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     const int goal = std::max(1, s.habitGoal);
     const int count = std::max(0, s.habitCount);
     const bool doneToday = count >= goal;
-    const std::string title = s.habitTitle.empty() ? "每日习惯" : s.habitTitle;
+    const std::string title = s.habitTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetHabitTitle) : s.habitTitle;
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(UiNode::label(title, 13.5f, 700, p.textPrimary));
@@ -923,17 +923,17 @@ Node buildHabitTrackerWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     if (!wide) {
         auto mid = UiNode::row()->setGap(4.f)->setAlign(Align::End);
         mid->add(UiNode::label(std::to_string(count), 36.f, 700, p.textPrimary)->setLineHeight(0.95f));
-        mid->add(UiNode::label("次", 13.f, 600, p.textSecondary)->setLineHeight(1.3f));
+        mid->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetHabitTimesUnit), 13.f, 600, p.textSecondary)->setLineHeight(1.3f));
         root->add(mid);
     } else {
-        root->add(UiNode::label(doneToday ? "今日打卡已完成，继续保持连胜" : "本周习惯打卡印章", 12.f, 500, p.textSecondary));
+        root->add(UiNode::label(doneToday ? island::i18n::trCStr(island::i18n::TextKey::WidgetHabitStreakKeep) : island::i18n::trCStr(island::i18n::TextKey::WidgetHabitWeekStampsFull), 12.f, 500, p.textSecondary));
     }
 
     const float stripW = w - 36.f;
     const float stripH = wide ? 56.f : 28.f;
     root->add(UiNode::custom(stripW, stripH, [now = s.now, p, doneToday, wide](SkCanvas& c, float x, float y, float cw, float ch) {
         (void)ch;
-        static constexpr const char* kWk[7] = {"一", "二", "三", "四", "五", "六", "日"};
+        const const char* kWk[7] = {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
         const int todayIdx = (static_cast<int>(now.wDayOfWeek) + 6) % 7;
         const float slotW = cw / 7.f;
         const float r = wide ? 15.f : 7.5f;
@@ -1017,7 +1017,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
         auto top = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
         auto lbl = UiNode::row()->setGap(5.f)->setAlign(Align::Center);
         lbl->add(iconNode(Icon::Drop, 15.f, aqua, 2.f));
-        lbl->add(UiNode::label("饮水", 13.f, 700, p.textPrimary));
+        lbl->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetRingsWater), 13.f, 700, p.textPrimary));
         top->add(lbl);
         top->add(roundButton(Icon::Plus, 26.f, aqua, p.onAccent, makeWidgetActionHitTag(WidgetActionId::HydrationRecord)));
         root->add(top);
@@ -1026,7 +1026,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
         mid->add(UiNode::label("ml", 12.f, 600, p.textSecondary)->setLineHeight(1.3f));
         root->add(mid);
         root->add(slimProgressBar(w - 30.f, 7.f, frac, aqua, p.trackBg));
-        root->add(UiNode::label("目标 " + std::to_string(goal) + " ml", 11.f, 500, p.textSecondary));
+        root->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetStatsGoalPrefix) + std::to_string(goal) + " ml", 11.f, 500, p.textSecondary));
         return root;
     }
 
@@ -1034,7 +1034,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     auto left = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 32.f);
     auto head = UiNode::row()->setGap(6.f)->setAlign(Align::Center);
     head->add(iconNode(Icon::Drop, 16.f, aqua, 2.f));
-    head->add(UiNode::label("今日饮水", 13.5f, 700, p.textPrimary));
+    head->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetWaterToday), 13.5f, 700, p.textPrimary));
     left->add(head);
 
     auto num = UiNode::row()->setGap(5.f)->setAlign(Align::End);
@@ -1045,7 +1045,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     auto addBtn = UiNode::row()->setPadXY(12.f, 6.f)->setGap(5.f)->setBg(withAlpha(aqua, 0.18f), 99.f)
                       ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag(makeWidgetActionHitTag(WidgetActionId::HydrationRecord));
     addBtn->add(iconNode(Icon::Plus, 12.f, aqua, 2.2f));
-    addBtn->add(UiNode::label("喝一杯 +250 ml", 11.5f, 700, aqua));
+    addBtn->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetWaterAddCup), 11.5f, 700, aqua));
     auto btnWrap = UiNode::row();
     btnWrap->add(addBtn);
     left->add(btnWrap);
@@ -1057,7 +1057,7 @@ Node buildWaterWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
 /// 20. 白噪音氛围（12 根对称细腻律动声纹柱 + 真实播放控制按钮）
 Node buildWhiteNoiseWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     const bool playing = s.whiteNoisePlaying;
-    const std::string title = s.whiteNoiseTitle.empty() ? "白噪音氛围" : s.whiteNoiseTitle;
+    const std::string title = s.whiteNoiseTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetNoiseAmbient) : s.whiteNoiseTitle;
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         auto l = UiNode::row()->setGap(7.f)->setAlign(Align::Center);
@@ -1076,7 +1076,7 @@ Node buildWhiteNoiseWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     l->add(iconNode(Icon::Waveform, 16.f, playing ? p.blue : p.textSecondary, 2.f));
     l->add(UiNode::label(title, 14.f, 700, p.textPrimary));
     head->add(l);
-    head->add(pillTag(playing ? "播放中" : "已暂停", playing ? withAlpha(p.green, 0.18f) : p.pillBg,
+    head->add(pillTag(playing ? island::i18n::trCStr(island::i18n::TextKey::WidgetNoisePlaying) : island::i18n::trCStr(island::i18n::TextKey::WidgetFocusPaused), playing ? withAlpha(p.green, 0.18f) : p.pillBg,
                       playing ? p.green : p.textSecondary, 11.f));
     root->add(head);
 
@@ -1104,7 +1104,7 @@ Node buildWhiteNoiseWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     root->add(mid);
 
     auto bot = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
-    bot->add(UiNode::label(playing ? "环境白噪音专注护航中" : "点击开始自然白噪音", 11.5f, 500, p.textSecondary));
+    bot->add(UiNode::label(playing ? island::i18n::trCStr(island::i18n::TextKey::WidgetNoisePlayingDesc) : island::i18n::trCStr(island::i18n::TextKey::WidgetNoiseClickStart), 11.5f, 500, p.textSecondary));
     if (!wide) {
         bot->add(roundButton(playing ? Icon::Pause : Icon::Play, 28.f, playing ? p.blue : p.pillBg,
                              playing ? p.onAccent : p.textPrimary, makeWidgetActionHitTag(WidgetActionId::WhiteNoiseToggle)));
@@ -1119,12 +1119,12 @@ Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     const float sunrise = 6.45f;
     const float sunset = 17.85f;
     const bool isDay = (curHour >= sunrise && curHour <= sunset);
-    const std::string city = s.weatherCity.empty() ? "本地日照" : s.weatherCity;
+    const std::string city = s.weatherCity.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightLocal) : s.weatherCity;
 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(iconNode(isDay ? Icon::Sun : Icon::Moon, 18.f, isDay ? p.amber : p.purple, 2.f));
-        root->add(UiNode::label(isDay ? "日落 17:51" : "日出 06:27", 14.f, 700, p.textPrimary));
+        root->add(UiNode::label(isDay ? island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightSunsetSample) : island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightSunriseSample), 14.f, 700, p.textPrimary));
         return root;
     }
 
@@ -1135,7 +1135,7 @@ Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     l->add(iconNode(isDay ? Icon::Sun : Icon::Moon, 15.f, isDay ? p.amber : p.purple, 2.f));
     l->add(UiNode::label(city, 13.5f, 700, p.textPrimary));
     head->add(l);
-    head->add(UiNode::label(isDay ? "白昼" : "星夜", 11.5f, 600, isDay ? p.amber : p.purple));
+    head->add(UiNode::label(isDay ? island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightDaytime) : island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightStarryNight), 11.5f, 600, isDay ? p.amber : p.purple));
     root->add(head);
 
     const float chartW = w - 36.f;
@@ -1175,9 +1175,9 @@ Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     })->setShrink(0.f));
 
     auto foot = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
-    foot->add(UiNode::label("日出 06:27", 11.5f, 600, p.textSecondary));
-    if (wide) foot->add(UiNode::label("日照 11时24分", 11.f, 500, p.textMuted));
-    foot->add(UiNode::label("日落 17:51", 11.5f, 600, p.textSecondary));
+    foot->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightSunriseSample), 11.5f, 600, p.textSecondary));
+    if (wide) foot->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightDurationSample), 11.f, 500, p.textMuted));
+    foot->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetDaylightSunsetSample), 11.5f, 600, p.textSecondary));
     root->add(foot);
     return root;
 }
@@ -1185,7 +1185,7 @@ Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
 /// 22. 多维气象预报（顶部实况 + 多日温区彩条预报列表）
 Node buildWeatherForecastWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     if (!s.hasWeather) {
-        return emptyState(Icon::Sun, s.weatherCity.empty() ? "多维气象预报" : s.weatherCity, "等待气象数据同步", p, w, p.amber);
+        return emptyState(Icon::Sun, s.weatherCity.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetWeatherMultiForecast) : s.weatherCity, island::i18n::trCStr(island::i18n::TextKey::WidgetWeatherWaitingData), p, w, p.amber);
     }
     if (h < 100.f) {
         return buildWeatherWidget(s, p, w, h);
@@ -1197,9 +1197,9 @@ Node buildWeatherForecastWidget(const WidgetSnapshot& s, const WidgetPalette& p,
     auto left = UiNode::row()->setGap(10.f)->setAlign(Align::Center);
     left->add(weatherNode(s.weatherCode, s.weatherIsDay, 30.f, p));
     auto info = UiNode::col()->setGap(1.f);
-    info->add(UiNode::label(s.weatherCity.empty() ? "本地" : s.weatherCity, 13.5f, 700, p.textPrimary));
+    info->add(UiNode::label(s.weatherCity.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetClockLocal) : s.weatherCity, 13.5f, 700, p.textPrimary));
     std::string sub = weatherText(s.weatherCode, s.weatherIsDay);
-    if (s.weatherHumidity != kMissing) sub += " · 湿度 " + std::to_string(s.weatherHumidity) + "%";
+    if (s.weatherHumidity != kMissing) sub += island::i18n::trStr(island::i18n::TextKey::WidgetWeatherHumiditySep) + std::to_string(s.weatherHumidity) + "%";
     info->add(UiNode::label(sub, 11.f, 500, p.textSecondary));
     left->add(info);
     head->add(left);
@@ -1212,11 +1212,11 @@ Node buildWeatherForecastWidget(const WidgetSnapshot& s, const WidgetPalette& p,
     if (days.empty()) {
         const int base = s.weatherTemp;
         days = {
-            {"今天", base - 4, base + 3, s.weatherCode},
-            {"明天", base - 3, base + 4, 1},
-            {"后天", base - 5, base + 2, 2},
-            {"周四", base - 2, base + 5, 0},
-            {"周五", base - 3, base + 3, 1},
+            {island::i18n::trCStr(island::i18n::TextKey::CommonDayToday), base - 4, base + 3, s.weatherCode},
+            {island::i18n::trCStr(island::i18n::TextKey::CommonDayTomorrow), base - 3, base + 4, 1},
+            {island::i18n::trCStr(island::i18n::TextKey::CommonDayDayAfter), base - 5, base + 2, 2},
+            {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), base - 2, base + 5, 0},
+            {island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), base - 3, base + 3, 1},
         };
     }
     int lowest = days[0].low, highest = days[0].high;
@@ -1243,15 +1243,15 @@ Node buildBatteryWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(iconNode(Icon::Bolt, 18.f, col, 2.f));
-        root->add(UiNode::label(valid ? std::to_string(pct) + "%" : "交流供电", 16.f, 700, p.textPrimary));
+        root->add(UiNode::label(valid ? std::to_string(pct) + "%" : island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryAc), 16.f, 700, p.textPrimary));
         return root;
     }
 
     if (w < 260.f) {
         auto root = UiNode::col()->setPad(14.f)->setGap(6.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(ringNode(86.f, 8.f, valid ? pct / 100.f : 1.f, col, p.trackBg, Icon::Bolt, col));
-        root->add(UiNode::label(valid ? std::to_string(pct) + "%" : "交流供电", 18.f, 700, p.textPrimary, TextAlign::Center));
-        root->add(UiNode::label(valid ? (s.hostBatteryCharging ? "正在充电" : "本机电量") : "台式机电源", 11.f, 500, p.textSecondary, TextAlign::Center));
+        root->add(UiNode::label(valid ? std::to_string(pct) + "%" : island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryAc), 18.f, 700, p.textPrimary, TextAlign::Center));
+        root->add(UiNode::label(valid ? (s.hostBatteryCharging ? island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryChargingNow) : island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryPcLevel)) : island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryDesktopPower), 11.f, 500, p.textSecondary, TextAlign::Center));
         return root;
     }
 
@@ -1259,8 +1259,8 @@ Node buildBatteryWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
     root->add(ringNode(102.f, 8.5f, valid ? pct / 100.f : 1.f, col, p.trackBg, Icon::Bolt, col));
     auto right = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 36.f);
     auto top = UiNode::col()->setGap(2.f);
-    top->add(UiNode::label("本机电源", 12.f, 600, p.textSecondary));
-    top->add(UiNode::label(valid ? std::to_string(pct) + "%" : "交流供电", 30.f, 700, p.textPrimary)->setLineHeight(1.05f));
+    top->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryPcPower), 12.f, 600, p.textSecondary));
+    top->add(UiNode::label(valid ? std::to_string(pct) + "%" : island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryAc), 30.f, 700, p.textPrimary)->setLineHeight(1.05f));
     right->add(top);
     if (!s.devices.empty()) {
         auto sub = UiNode::col()->setGap(5.f);
@@ -1273,7 +1273,7 @@ Node buildBatteryWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
         }
         right->add(sub);
     } else {
-        right->add(pillTag(valid ? (s.hostBatteryCharging ? "快速充电中" : "健康度良好") : "持续稳定供电",
+        right->add(pillTag(valid ? (s.hostBatteryCharging ? island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryFastCharging) : island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryGoodHealth)) : island::i18n::trCStr(island::i18n::TextKey::WidgetBatteryStablePower),
                            withAlpha(col, 0.16f), col, 11.f));
     }
     root->add(right);
@@ -1283,17 +1283,17 @@ Node buildBatteryWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
 /// 24. 存储空间（本地真实磁盘容量环 + 多分区进度条）
 Node buildStorageWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     if (s.storageDisks.empty()) {
-        return emptyState(Icon::Disk, "存储空间", "正在读取磁盘分区信息", p, w, p.blue);
+        return emptyState(Icon::Disk, island::i18n::trCStr(island::i18n::TextKey::WidgetStorageTitle), island::i18n::trCStr(island::i18n::TextKey::WidgetStorageReading), p, w, p.blue);
     }
     const auto& mainDisk = s.storageDisks[0];
     const float freeGb = std::max(0.f, mainDisk.totalGb - mainDisk.usedGb);
     const uint32_t col = mainDisk.usedPct >= 85.f ? p.red : p.blue;
     char freeBuf[32]{};
-    std::snprintf(freeBuf, sizeof(freeBuf), "%.0f GB 可用", freeGb);
+    std::snprintf(freeBuf, sizeof(freeBuf), island::i18n::trCStr(island::i18n::TextKey::WidgetStorageGbFreePrintf), freeGb);
 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-        root->add(UiNode::label("磁盘 " + mainDisk.drive, 14.f, 700, p.textPrimary));
+        root->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetStorageDiskPrefix) + mainDisk.drive, 14.f, 700, p.textPrimary));
         root->add(UiNode::label(freeBuf, 13.f, 600, col));
         return root;
     }
@@ -1301,7 +1301,7 @@ Node buildStorageWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
     if (w < 260.f) {
         auto root = UiNode::col()->setPad(14.f)->setGap(6.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(ringNode(84.f, 7.5f, mainDisk.usedPct / 100.f, col, p.trackBg, Icon::Disk, p.textPrimary));
-        root->add(UiNode::label("本地磁盘 " + mainDisk.drive, 13.f, 700, p.textPrimary, TextAlign::Center));
+        root->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetStorageLocalDiskPrefix) + mainDisk.drive, 13.f, 700, p.textPrimary, TextAlign::Center));
         root->add(UiNode::label(freeBuf, 11.5f, 500, p.textSecondary, TextAlign::Center));
         return root;
     }
@@ -1317,7 +1317,7 @@ Node buildStorageWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
         std::snprintf(cap, sizeof(cap), "%.0f / %.0f GB", dk.usedGb, dk.totalGb);
         auto item = UiNode::col()->setGap(4.f);
         auto top = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
-        top->add(UiNode::label("磁盘 " + dk.drive, 13.f, 700, p.textPrimary));
+        top->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetStorageDiskPrefix) + dk.drive, 13.f, 700, p.textPrimary));
         top->add(UiNode::label(cap, 11.5f, 500, p.textSecondary));
         item->add(top);
         item->add(slimProgressBar(w - 156.f, 6.f, dk.usedPct / 100.f, dc, p.trackBg));
@@ -1336,7 +1336,7 @@ Node buildSystemProWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
     auto hL = UiNode::row()->setGap(6.f)->setAlign(Align::Center);
     hL->add(iconNode(Icon::Cpu, 15.f, p.blue, 2.f));
-    hL->add(UiNode::label("性能探针 Pro", 13.5f, 700, p.textPrimary));
+    hL->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetSysProbePro), 13.5f, 700, p.textPrimary));
     head->add(hL);
     if (s.cpuTempC >= 0.f) {
         head->add(pillTag(std::to_string(static_cast<int>(std::lround(s.cpuTempC))) + "°C",
@@ -1347,9 +1347,9 @@ Node buildSystemProWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     struct Metric { const char* name; float val; uint32_t col; };
     const Metric ms[4] = {
         {"CPU", s.cpuPct, p.blue},
-        {"内存", s.memPct, p.green},
+        {island::i18n::trCStr(island::i18n::TextKey::CommonSysMemory), s.memPct, p.green},
         {"GPU", s.gpuPct, p.purple},
-        {"磁盘", s.diskPct, p.amber},
+        {island::i18n::trCStr(island::i18n::TextKey::CommonSysDisk), s.diskPct, p.amber},
     };
     auto row = UiNode::row()->setGap(10.f)->setJustify(Justify::SpaceBetween);
     const float colW = (w - 36.f - 30.f) * 0.25f;
@@ -1412,7 +1412,7 @@ Node buildCpuTempWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
     const bool valid = (temp >= 0.f);
     const float frac = valid ? std::clamp((temp - 25.f) / 70.f, 0.06f, 1.f) : 0.f;
     const uint32_t col = !valid ? p.textMuted : (temp < 60.f ? p.green : (temp < 80.f ? p.amber : p.red));
-    const char* badge = !valid ? "等待读数" : (temp < 60.f ? "凉爽" : (temp < 80.f ? "温热" : "偏高"));
+    const char* badge = !valid ? island::i18n::trCStr(island::i18n::TextKey::WidgetTempWaiting) : (temp < 60.f ? island::i18n::trCStr(island::i18n::TextKey::WidgetTempCool) : (temp < 80.f ? island::i18n::trCStr(island::i18n::TextKey::WidgetTempWarm) : island::i18n::trCStr(island::i18n::TextKey::WidgetTempHot)));
     const std::string tStr = valid ? std::to_string(static_cast<int>(std::lround(temp))) + "°" : "—";
 
     if (h < 100.f) {
@@ -1423,7 +1423,7 @@ Node buildCpuTempWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
     }
     if (w < 260.f) {
         auto root = UiNode::col()->setPad(14.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-        root->add(UiNode::label("核心温度", 12.5f, 700, p.textPrimary, TextAlign::Center));
+        root->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetTempTitle), 12.5f, 700, p.textPrimary, TextAlign::Center));
         root->add(openArcGauge(96.f, 7.5f, frac, col, p.trackBg, tStr, badge, p));
         return root;
     }
@@ -1432,7 +1432,7 @@ Node buildCpuTempWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w
     auto left = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 36.f);
     auto head = UiNode::row()->setGap(6.f)->setAlign(Align::Center);
     head->add(iconNode(Icon::Thermometer, 16.f, col, 2.f));
-    head->add(UiNode::label("处理器温度", 13.5f, 700, p.textPrimary));
+    head->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetTempCpuTemp), 13.5f, 700, p.textPrimary));
     left->add(head);
     left->add(UiNode::label(valid ? tStr + "C" : "—", 38.f, 700, p.textPrimary)->setLineHeight(1.0f));
     auto foot = UiNode::row()->setGap(8.f)->setAlign(Align::Center);
@@ -1453,8 +1453,8 @@ Node buildDiskSpeedWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     };
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(12.f)->setAlign(Align::Center)->setJustify(Justify::SpaceEvenly);
-        root->add(UiNode::label("读 " + rateText(s.diskReadKbps), 13.5f, 700, p.blue));
-        if (w >= 220.f) root->add(UiNode::label("写 " + rateText(s.diskWriteKbps), 13.5f, 700, p.amber));
+        root->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetDiskReadPrefix) + rateText(s.diskReadKbps), 13.5f, 700, p.blue));
+        if (w >= 220.f) root->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetDiskWritePrefix) + rateText(s.diskWriteKbps), 13.5f, 700, p.amber));
         return root;
     }
 
@@ -1462,7 +1462,7 @@ Node buildDiskSpeedWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     auto root = UiNode::col()->setPadXY(18.f, 15.f)->setJustify(Justify::SpaceBetween);
     auto head = UiNode::row()->setGap(6.f)->setAlign(Align::Center);
     head->add(iconNode(Icon::Disk, 15.f, p.blue, 2.f));
-    head->add(UiNode::label("磁盘读写", 13.5f, 700, p.textPrimary));
+    head->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetDiskTitle), 13.5f, 700, p.textPrimary));
     root->add(head);
 
     auto makeLedRow = [&](const char* label, float kib, uint32_t col) {
@@ -1485,8 +1485,8 @@ Node buildDiskSpeedWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
         })->setShrink(0.f));
         return r;
     };
-    root->add(makeLedRow("读取", s.diskReadKbps, p.blue));
-    root->add(makeLedRow("写入", s.diskWriteKbps, p.amber));
+    root->add(makeLedRow(island::i18n::trCStr(island::i18n::TextKey::WidgetDiskRead), s.diskReadKbps, p.blue));
+    root->add(makeLedRow(island::i18n::trCStr(island::i18n::TextKey::WidgetDiskWrite), s.diskWriteKbps, p.amber));
     return root;
 }
 
@@ -1495,13 +1495,13 @@ Node buildNetQualityWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     const float ping = s.netPingMs >= 0.f ? s.netPingMs : 24.f;
     const bool live = (s.netPingMs >= 0.f);
     const uint32_t col = ping < 50.f ? p.green : (ping < 120.f ? p.amber : p.red);
-    const char* grade = ping < 50.f ? "极佳" : (ping < 120.f ? "良好" : "波动");
+    const char* grade = ping < 50.f ? island::i18n::trCStr(island::i18n::TextKey::WidgetNetExcellent) : (ping < 120.f ? island::i18n::trCStr(island::i18n::TextKey::WidgetNetGood) : island::i18n::trCStr(island::i18n::TextKey::WidgetNetJittery));
     const std::string msStr = live ? std::to_string(static_cast<int>(std::lround(ping))) : "—";
 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(iconNode(Icon::Wifi, 17.f, col, 2.f));
-        root->add(UiNode::label(live ? (msStr + " ms") : "监测中", 16.f, 700, p.textPrimary));
+        root->add(UiNode::label(live ? (msStr + " ms") : island::i18n::trCStr(island::i18n::TextKey::WidgetNetMonitoring), 16.f, 700, p.textPrimary));
         return root;
     }
 
@@ -1510,9 +1510,9 @@ Node buildNetQualityWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
     auto hL = UiNode::row()->setGap(6.f)->setAlign(Align::Center);
     hL->add(iconNode(Icon::Wifi, 15.f, col, 2.f));
-    hL->add(UiNode::label("网络延迟", 13.5f, 700, p.textPrimary));
+    hL->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetNetLatency), 13.5f, 700, p.textPrimary));
     head->add(hL);
-    head->add(pillTag(live ? grade : "在线", withAlpha(col, 0.16f), col, 11.f));
+    head->add(pillTag(live ? grade : island::i18n::trCStr(island::i18n::TextKey::WidgetNetOnline), withAlpha(col, 0.16f), col, 11.f));
     root->add(head);
 
     auto num = UiNode::row()->setGap(5.f)->setAlign(Align::End);
@@ -1537,8 +1537,8 @@ Node buildNetQualityWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
 
     if (wide) {
         auto foot = UiNode::row()->setJustify(Justify::SpaceBetween);
-        foot->add(UiNode::label("下载 " + rateText(s.netDownKbps), 11.f, 500, p.textSecondary));
-        foot->add(UiNode::label("上传 " + rateText(s.netUpKbps), 11.f, 500, p.textSecondary));
+        foot->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetNetDownPrefix) + rateText(s.netDownKbps), 11.f, 500, p.textSecondary));
+        foot->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetNetUpPrefix) + rateText(s.netUpKbps), 11.f, 500, p.textSecondary));
         root->add(foot);
     }
     return root;
@@ -1549,16 +1549,16 @@ Node buildTileMatrixWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     (void)s;
     struct Tile { Icon icon; const char* name; const char* sub; uint32_t col; WidgetActionId action; };
     const Tile dockTiles[4] = {
-        {Icon::Wifi, "网络", "Wi-Fi", p.blue, WidgetActionId::SettingsNetwork},
-        {Icon::Bluetooth, "蓝牙", "外设", p.blue, WidgetActionId::SettingsBluetooth},
-        {Icon::Sun, "显示", "亮度", p.amber, WidgetActionId::SettingsDisplay},
-        {Icon::Power, "电源", "节能", p.green, WidgetActionId::SettingsPowerSleep},
+        {Icon::Wifi, island::i18n::trCStr(island::i18n::TextKey::WidgetShortcutNetwork), "Wi-Fi", p.blue, WidgetActionId::SettingsNetwork},
+        {Icon::Bluetooth, island::i18n::trCStr(island::i18n::TextKey::WidgetShortcutBluetooth), island::i18n::trCStr(island::i18n::TextKey::WidgetDockPeripherals), p.blue, WidgetActionId::SettingsBluetooth},
+        {Icon::Sun, island::i18n::trCStr(island::i18n::TextKey::WidgetShortcutDisplay), island::i18n::trCStr(island::i18n::TextKey::WidgetDisplayBrightness), p.amber, WidgetActionId::SettingsDisplay},
+        {Icon::Power, island::i18n::trCStr(island::i18n::TextKey::WidgetShortcutPower), island::i18n::trCStr(island::i18n::TextKey::WidgetDockPowerSave), p.green, WidgetActionId::SettingsPowerSleep},
     };
     const Tile shortcutTiles[4] = {
-        {Icon::Settings, "设置", "系统", p.blue, WidgetActionId::SettingsSystem},
-        {Icon::Clipboard, "剪贴板", "历史", p.green, WidgetActionId::SettingsClipboard},
-        {Icon::Power, "电源", "管理", p.amber, WidgetActionId::SettingsPowerSleep},
-        {Icon::Cpu, "任务管", "性能", p.red, WidgetActionId::OpenTaskManager},
+        {Icon::Settings, island::i18n::trCStr(island::i18n::TextKey::CommonActionSettings), island::i18n::trCStr(island::i18n::TextKey::WidgetDockSystem), p.blue, WidgetActionId::SettingsSystem},
+        {Icon::Clipboard, island::i18n::trCStr(island::i18n::TextKey::WidgetClipTitle), island::i18n::trCStr(island::i18n::TextKey::WidgetDockHistory), p.green, WidgetActionId::SettingsClipboard},
+        {Icon::Power, island::i18n::trCStr(island::i18n::TextKey::WidgetShortcutPower), island::i18n::trCStr(island::i18n::TextKey::WidgetDockManage), p.amber, WidgetActionId::SettingsPowerSleep},
+        {Icon::Cpu, island::i18n::trCStr(island::i18n::TextKey::WidgetDockTaskmgrShort), island::i18n::trCStr(island::i18n::TextKey::WidgetDockPerf), p.red, WidgetActionId::OpenTaskManager},
     };
     const Tile* tiles = isDock ? dockTiles : shortcutTiles;
     const bool wide = w >= 260.f;
@@ -1612,7 +1612,7 @@ Node buildShortcutsWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
 
 /// 31. 快捷启动（柔和圆角应用徽标 + 一键启动按钮）
 Node buildLauncherWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    const std::string target = s.launcherTarget.empty() ? "待配置应用" : s.launcherTarget;
+    const std::string target = s.launcherTarget.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetLauncherUnset) : s.launcherTarget;
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
         root->add(UiNode::box()->setSize(34.f, 34.f)->setBg(withAlpha(p.blue, 0.18f), 11.f)->setShrink(0.f)
@@ -1625,16 +1625,16 @@ Node buildLauncherWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
         root->add(UiNode::box()->setSize(52.f, 52.f)->setBg(withAlpha(p.blue, 0.18f), 16.f)->setShrink(0.f)
                       ->setAlign(Align::Center)->setJustify(Justify::Center)->add(iconNode(Icon::Play, 22.f, p.blue, 2.f)));
         root->add(UiNode::label(target, 13.5f, 700, p.textPrimary, TextAlign::Center));
-        root->add(UiNode::label("快捷启动", 11.f, 500, p.textSecondary, TextAlign::Center));
+        root->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetLauncherTitle), 11.f, 500, p.textSecondary, TextAlign::Center));
         return root;
     }
     auto root = UiNode::row()->setPadXY(20.f, 16.f)->setGap(18.f)->setAlign(Align::Center);
     auto left = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 32.f);
     auto top = UiNode::col()->setGap(4.f);
-    top->add(UiNode::label(s.widgetTitle.empty() ? "快捷启动" : s.widgetTitle, 14.5f, 700, p.textPrimary));
+    top->add(UiNode::label(s.widgetTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetLauncherTitle) : s.widgetTitle, 14.5f, 700, p.textPrimary));
     top->add(UiNode::label(target, 12.5f, 500, p.textSecondary));
     left->add(top);
-    left->add(pillTag(s.launcherTarget.empty() ? "右键配置目标" : "一键启动", withAlpha(p.blue, 0.18f), p.blue, 11.5f)->setAlignSelf(Align::Start));
+    left->add(pillTag(s.launcherTarget.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetLauncherRcSet) : island::i18n::trCStr(island::i18n::TextKey::WidgetLauncherOneClick), withAlpha(p.blue, 0.18f), p.blue, 11.5f)->setAlignSelf(Align::Start));
     root->add(left);
 
     const uint32_t cols[4] = {p.blue, p.green, p.amber, p.purple};
@@ -1684,7 +1684,7 @@ Node buildAppFolderWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
         root->add(iconNode(Icon::Folder, 20.f, p.blue, 2.f));
-        root->add(UiNode::label(s.widgetTitle.empty() ? "应用文件夹" : s.widgetTitle, 13.5f, 700, p.textPrimary));
+        root->add(UiNode::label(s.widgetTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderTitle) : s.widgetTitle, 13.5f, 700, p.textPrimary));
         return root;
     }
     if (w < 260.f) {
@@ -1692,9 +1692,9 @@ Node buildAppFolderWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     }
     if (h >= 260.f) {
         auto root = UiNode::col()->setPadXY(18.f, 16.f)->setGap(10.f);
-        root->add(UiNode::label(s.widgetTitle.empty() ? "应用文件夹" : s.widgetTitle, 14.5f, 700, p.textPrimary));
+        root->add(UiNode::label(s.widgetTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderTitle) : s.widgetTitle, 14.5f, 700, p.textPrimary));
         if (count == 0) {
-            root->add(emptyState(Icon::Folder, "应用文件夹", "右键添加常用应用", p, w - 36.f, p.blue)->setGrow(1.f));
+            root->add(emptyState(Icon::Folder, island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderTitle), island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderRcAdd), p, w - 36.f, p.blue)->setGrow(1.f));
         } else {
             for (size_t i = 0; i < std::min<size_t>(7, count); ++i) {
                 if (i > 0) root->add(UiNode::divider(p.divider));
@@ -1710,12 +1710,12 @@ Node buildAppFolderWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     auto root = UiNode::row()->setPadXY(18.f, 16.f)->setGap(18.f)->setAlign(Align::Center);
     root->add(makeCluster(118.f));
     auto right = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 36.f);
-    right->add(UiNode::label(s.widgetTitle.empty() ? "应用文件夹" : s.widgetTitle, 14.5f, 700, p.textPrimary));
+    right->add(UiNode::label(s.widgetTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderTitle) : s.widgetTitle, 14.5f, 700, p.textPrimary));
     auto num = UiNode::row()->setGap(4.f)->setAlign(Align::End);
     num->add(UiNode::label(std::to_string(count), 32.f, 700, p.textPrimary)->setLineHeight(1.0f));
-    num->add(UiNode::label("个应用", 12.f, 600, p.textSecondary)->setLineHeight(1.3f));
+    num->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderAppsSuffix), 12.f, 600, p.textSecondary)->setLineHeight(1.3f));
     right->add(num);
-    right->add(pillTag(count > 0 ? "一键直达" : "右键添加", withAlpha(p.blue, 0.16f), p.blue, 11.f)->setAlignSelf(Align::Start));
+    right->add(pillTag(count > 0 ? island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderQuickLaunch) : island::i18n::trCStr(island::i18n::TextKey::WidgetAppfolderRcAddShort), withAlpha(p.blue, 0.16f), p.blue, 11.f)->setAlignSelf(Align::Start));
     root->add(right);
     return root;
 }
@@ -1763,26 +1763,26 @@ Node buildVolumeSliderWidget(const WidgetSnapshot& s, const WidgetPalette& p, fl
     const float capH = h - 28.f;
     const float capW = (w - 28.f - 12.f) * 0.5f;
     auto root = UiNode::row()->setPad(14.f)->setGap(12.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-    root->add(makeCapsule(capW, capH, volF, s.systemMuted ? Icon::Mute : Icon::Speaker, "系统音量", p.blue, vol, makeWidgetActionHitTag(WidgetActionId::VolumeMuteToggle)));
-    root->add(makeCapsule(capW, capH, briF, Icon::Sun, "屏幕亮度", p.amber, bri, makeWidgetActionHitTag(WidgetActionId::SettingsDisplay)));
+    root->add(makeCapsule(capW, capH, volF, s.systemMuted ? Icon::Mute : Icon::Speaker, island::i18n::trCStr(island::i18n::TextKey::WidgetAudioSysVolume), p.blue, vol, makeWidgetActionHitTag(WidgetActionId::VolumeMuteToggle)));
+    root->add(makeCapsule(capW, capH, briF, Icon::Sun, island::i18n::trCStr(island::i18n::TextKey::WidgetDisplayScreenBrightness), p.amber, bri, makeWidgetActionHitTag(WidgetActionId::SettingsDisplay)));
     return root;
 }
 
 /// 34. 剪贴板速览（Win+V 键帽徽标 + 干净状态行，无套娃黑框）
 Node buildClipboardWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     (void)w;
-    const std::string ctype = s.clipboardKind.empty() ? "文本" : s.clipboardKind;
-    const bool hasContent = (ctype != "空");
+    const std::string ctype = s.clipboardKind.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetClipText) : s.clipboardKind;
+    const bool hasContent = (ctype != island::i18n::trCStr(island::i18n::TextKey::WidgetClipEmpty));
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setHitTag(makeWidgetActionHitTag(WidgetActionId::SettingsClipboard));
         root->add(iconNode(Icon::Clipboard, 18.f, hasContent ? p.blue : p.textSecondary, 2.f));
-        root->add(UiNode::label("剪贴板 · " + ctype, 13.5f, 600, p.textPrimary));
+        root->add(UiNode::label(island::i18n::trStr(island::i18n::TextKey::WidgetClipTitlePrefix) + ctype, 13.5f, 600, p.textPrimary));
         return root;
     }
 
     auto root = UiNode::col()->setPadXY(18.f, 16.f)->setJustify(Justify::SpaceBetween)->setHitTag(makeWidgetActionHitTag(WidgetActionId::SettingsClipboard));
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
-    head->add(UiNode::label("剪贴板速览", 14.f, 700, p.textPrimary));
+    head->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetClipQuickView), 14.f, 700, p.textPrimary));
     head->add(pillTag("Win+V", p.pillBg, p.textSecondary, 10.5f));
     root->add(head);
 
@@ -1792,19 +1792,19 @@ Node buildClipboardWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
                   ->setAlign(Align::Center)->setJustify(Justify::Center)
                   ->add(iconNode(Icon::Clipboard, 20.f, hasContent ? p.blue : p.textSecondary, 2.f)));
     auto txt = UiNode::col()->setGrow(1.f)->setGap(3.f);
-    txt->add(UiNode::label(hasContent ? ("已就绪 · " + ctype) : "剪贴板为空", 15.f, 700, p.textPrimary));
-    txt->add(UiNode::label(hasContent ? "点击打开 Windows 剪贴板历史" : "复制文本或截图后自动同步", 11.5f, 500, p.textSecondary));
+    txt->add(UiNode::label(hasContent ? (island::i18n::trStr(island::i18n::TextKey::WidgetClipReadyPrefix) + ctype) : island::i18n::trCStr(island::i18n::TextKey::WidgetClipIsEmpty), 15.f, 700, p.textPrimary));
+    txt->add(UiNode::label(hasContent ? island::i18n::trCStr(island::i18n::TextKey::WidgetClipOpenWinHist) : island::i18n::trCStr(island::i18n::TextKey::WidgetClipAutoSyncHint), 11.5f, 500, p.textSecondary));
     body->add(txt);
     root->add(body);
 
     root->add(UiNode::divider(p.divider));
-    root->add(UiNode::label("实时监听本机剪贴板状态", 11.f, 500, p.textMuted));
+    root->add(UiNode::label(island::i18n::trCStr(island::i18n::TextKey::WidgetClipLiveWatch), 11.f, 500, p.textMuted));
     return root;
 }
 
 /// 35. 文件暂存台（手绘精致虚线拖放域 + 目录就绪状态）
 Node buildDropzoneWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    const std::string folder = s.dropzoneFolder.empty() ? "拖入文件暂存" : s.dropzoneFolder;
+    const std::string folder = s.dropzoneFolder.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetShelfDropHint) : s.dropzoneFolder;
     const bool configured = !s.dropzoneFolder.empty();
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
@@ -1817,7 +1817,7 @@ Node buildDropzoneWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
         return UiNode::custom(bw, bh, [p](SkCanvas& c, float x, float y, float dw, float dh) {
             drawDashedRoundRect(c, SkRect::MakeXYWH(x + 1.f, y + 1.f, dw - 2.f, dh - 2.f), 16.f, withAlpha(p.blue, 0.62f), 1.5f);
             glyphs::drawIcon(c, Icon::Folder, x + dw * 0.5f, y + dh * 0.42f, 26.f, p.blue, 1.9f);
-            drawTextBlock(c, "拖放文件", x + 8.f, y + dh * 0.64f, dw - 16.f, 18.f, 11.5f, 600, p.blue, TextAlign::Center, 1);
+            drawTextBlock(c, island::i18n::trCStr(island::i18n::TextKey::WidgetShelfDropFiles), x + 8.f, y + dh * 0.64f, dw - 16.f, 18.f, 11.5f, 600, p.blue, TextAlign::Center, 1);
         })->setShrink(0.f);
     };
 
@@ -1829,10 +1829,10 @@ Node buildDropzoneWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     root->add(dashedBox(122.f, h - 32.f));
     auto right = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween)->setHeight(h - 36.f);
     auto top = UiNode::col()->setGap(4.f);
-    top->add(UiNode::label(s.widgetTitle.empty() ? "文件暂存台" : s.widgetTitle, 15.f, 700, p.textPrimary));
+    top->add(UiNode::label(s.widgetTitle.empty() ? island::i18n::trCStr(island::i18n::TextKey::WidgetShelfTitle) : s.widgetTitle, 15.f, 700, p.textPrimary));
     top->add(UiNode::label(folder, 12.5f, 500, p.textSecondary));
     right->add(top);
-    right->add(pillTag(configured ? "目录就绪" : "右键选目录",
+    right->add(pillTag(configured ? island::i18n::trCStr(island::i18n::TextKey::WidgetShelfFolderReady) : island::i18n::trCStr(island::i18n::TextKey::WidgetShelfRcFolder),
                        configured ? withAlpha(p.blue, 0.16f) : p.pillBg,
                        configured ? p.blue : p.textSecondary, 11.f)->setAlignSelf(Align::Start));
     root->add(right);

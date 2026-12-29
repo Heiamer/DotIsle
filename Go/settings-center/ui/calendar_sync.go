@@ -3,6 +3,7 @@ package ui
 
 import (
 	"crypto/rand"
+	"dotisle/settings/i18n"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -73,7 +74,7 @@ func validCalendarSourceID(id string) bool {
 func newCalendarSourceID() (string, error) {
 	var buf [8]byte
 	if _, err := rand.Read(buf[:]); err != nil {
-		return "", errors.New("无法生成日历源 ID")
+		return "", errors.New(tr(i18n.KeyUiCalendarSync9ea4719f))
 	}
 	return "cal-" + hex.EncodeToString(buf[:]), nil
 }
@@ -142,32 +143,32 @@ func isPublicCalendarIP(ip net.IP) bool {
 func validateCalendarSourceURL(raw string) error {
 	s := normalizeCalendarURL(raw)
 	if s == "" || len(s) > 2048 {
-		return errors.New("请输入有效的 HTTPS 或 webcal:// 日历地址")
+		return errors.New(tr(i18n.KeyUiCalendarSync5e9214a1))
 	}
 	for i := 0; i < len(s); i++ {
 		if s[i] <= 0x20 || s[i] == 0x7f {
-			return errors.New("日历地址不能包含空白或控制字符")
+			return errors.New(tr(i18n.KeyUiCalendarSyncD5868af2))
 		}
 	}
 	u, err := url.Parse(s)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") {
-		return errors.New("仅支持 https:// 或 webcal:// 安全协议")
+		return errors.New(tr(i18n.KeyUiCalendarSync2a83dc1b))
 	}
 	if u.User != nil {
-		return errors.New("禁止在地址中嵌入明文凭据，请使用下方加密凭据栏")
+		return errors.New(tr(i18n.KeyUiCalendarSync62493b77))
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "" {
-		return errors.New("缺少服务器主机名")
+		return errors.New(tr(i18n.KeyUiCalendarSync3a12370a))
 	}
 	if host == "localhost" || host == "ip6-localhost" || host == "ip6-loopback" ||
 		strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") ||
 		strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".home.arpa") ||
 		strings.HasSuffix(host, ".localdomain") {
-		return errors.New("已拦截本地或内网域名（SSRF 防护）")
+		return errors.New(tr(i18n.KeyUiCalendarSync587031d8))
 	}
 	if ip := net.ParseIP(host); ip != nil && !isPublicCalendarIP(ip) {
-		return errors.New("已拦截私有或回环 IP 地址（SSRF 防护）")
+		return errors.New(tr(i18n.KeyUiCalendarSyncC3fb04f7))
 	}
 	return nil
 }
@@ -177,9 +178,9 @@ func maskCalendarURL(raw, kind string) string {
 	if strings.EqualFold(kind, "file") {
 		base := filepath.Base(raw)
 		if base == "" || base == "." {
-			return "本地 .ics 文件"
+			return tr(i18n.KeyUiCalendarSyncD86893d7)
 		}
-		return "本地文件 · " + base
+		return tr(i18n.KeyUiCalendarSync6ed7769a) + base
 	}
 	u, err := url.Parse(normalizeCalendarURL(raw))
 	if err != nil || u.Host == "" {
@@ -277,15 +278,15 @@ func calendarList60(state map[string]any, key string) []map[string]any {
 func (a *App) calendarHeader60(t *tokens60, right, y float32) {
 	_, settings := a.calendarState60()
 	enabled := settings["enabled"] == true
-	Button60(t, "导入本地日历", right-122, y, 122, 32, "导入 .ics 文件", "add", 0, a.Connected, func() {
+	Button60(t, tr(i18n.KeyUiCalendarSync9af29b73), right-122, y, 122, 32, tr(i18n.KeyUiCalendarSyncE7eb74e0), "add", 0, a.Connected, func() {
 		a.importLocalIcsDialog()
 	})
-	Button60(t, "添加日历源", right-228, y, 98, 32, "订阅链接", "", 1, a.Connected, func() {
+	Button60(t, tr(i18n.KeyUiCalendarSync3e0989c1), right-228, y, 98, 32, tr(i18n.KeyUiCalendarSyncB1a934b2), "", 1, a.Connected, func() {
 		a.calendarForm.open = !a.calendarForm.open
 		a.calendarForm.errMsg = ""
 		a.Refresh()
 	})
-	Button60(t, "立即同步日历", right-322, y, 86, 32, "立即同步", "", 1, a.Connected && enabled, func() {
+	Button60(t, tr(i18n.KeyUiCalendarSyncEab947a1), right-322, y, 86, 32, tr(i18n.KeyIslandCalSyncNow), "", 1, a.Connected && enabled, func() {
 		a.command("calendarRefresh", map[string]any{})
 	})
 }
@@ -293,7 +294,7 @@ func (a *App) calendarHeader60(t *tokens60, right, y float32) {
 // importLocalIcsDialog 弹出 Windows 原生文件选择器，选中 .ics 后一键导入并自动开启同步。
 func (a *App) importLocalIcsDialog() {
 	if !a.Connected {
-		a.pushToast("尚未连接到灵动岛服务")
+		a.pushToast(tr(i18n.KeyUiCalendarSyncBd6fcdc0))
 		return
 	}
 	var owner uintptr
@@ -313,7 +314,7 @@ func (a *App) importLocalIcsDialog() {
 
 func (a *App) importLocalIcsPath(fullPath string) {
 	if !a.Connected {
-		a.pushToast("尚未连接到灵动岛服务")
+		a.pushToast(tr(i18n.KeyUiCalendarSyncBd6fcdc0))
 		return
 	}
 	id, err := newCalendarSourceID()
@@ -324,7 +325,7 @@ func (a *App) importLocalIcsPath(fullPath string) {
 	base := filepath.Base(fullPath)
 	name := strings.TrimSuffix(base, filepath.Ext(base))
 	if name == "" {
-		name = "本地日历"
+		name = tr(i18n.KeyUiCalendarSync76c5a798)
 	}
 	payload := map[string]any{
 		"id":      id,
@@ -350,7 +351,7 @@ func (a *App) submitCalendarSourceForm() {
 	username := strings.TrimSpace(f.username)
 	secret := f.secret
 	if name == "" {
-		f.errMsg = "请输入日历名称"
+		f.errMsg = tr(i18n.KeyUiCalendarSyncA79ed0b6)
 		a.Refresh()
 		return
 	}
@@ -360,12 +361,12 @@ func (a *App) submitCalendarSourceForm() {
 		return
 	}
 	if strings.ContainsAny(username, "\r\n\x00") || strings.ContainsAny(secret, "\r\n\x00") {
-		f.errMsg = "用户名或密码包含非法控制字符"
+		f.errMsg = tr(i18n.KeyUiCalendarSync67b84d8b)
 		a.Refresh()
 		return
 	}
 	if !a.Connected {
-		f.errMsg = "尚未连接到灵动岛服务"
+		f.errMsg = tr(i18n.KeyUiCalendarSyncBd6fcdc0)
 		a.Refresh()
 		return
 	}
@@ -391,7 +392,7 @@ func (a *App) submitCalendarSourceForm() {
 	if a.onCommand != nil {
 		if secret != "" {
 			if a.Data == "" {
-				f.errMsg = "数据目录未就绪，无法加密保存凭据"
+				f.errMsg = tr(i18n.KeyUiCalendarSyncE9bf5f24)
 				a.Refresh()
 				return
 			}
@@ -426,7 +427,7 @@ func (a *App) submitCalendarSourceForm() {
 			if dataDir == "" {
 				a.applyAsync(func() {
 					f.busy = false
-					f.errMsg = "数据目录未就绪，无法加密保存凭据"
+					f.errMsg = tr(i18n.KeyUiCalendarSyncE9bf5f24)
 				})
 				return
 			}
@@ -452,9 +453,9 @@ func (a *App) submitCalendarSourceForm() {
 			a.applyAsync(func() {
 				f.busy = false
 				if err != nil {
-					f.errMsg = "保存失败：" + err.Error()
+					f.errMsg = tr(i18n.KeyUiCalendarSyncB1216300) + err.Error()
 				} else {
-					f.errMsg = stateString(reply, "保存日历源失败", "message")
+					f.errMsg = stateString(reply, tr(i18n.KeyUiCalendarSync5b34f3db), "message")
 				}
 			})
 			return
@@ -466,7 +467,7 @@ func (a *App) submitCalendarSourceForm() {
 		})
 	}, func(any) {
 		f.busy = false
-		f.errMsg = "保存日历源时发生内部异常，请重试"
+		f.errMsg = tr(i18n.KeyUiCalendarSync25fb5f01)
 		a.pushToast(f.errMsg)
 	})
 }
@@ -518,12 +519,12 @@ func (a *App) calendarQuickImportCard20(t *tokens60, x, y, w float32) float32 {
 		isFile                                       bool
 	}
 	presets := []preset{
-		{"本地 .ics 文件", "免配置", "", "", "", "直接导入从 Outlook / 飞书 / 微信 / 腾讯会议导出的 .ics", 0, 0x0080FF, true},
-		{"Apple iCloud", "CalDAV", "iCloud 日历", "https://caldav.icloud.com/", "https://account.apple.com/", "用 Apple ID + 应用专用密码登录，也支持粘贴 webcal://", 1, 0x5856D6, false},
-		{"飞书日历", "ICS", "飞书日历", "", "https://www.feishu.cn/calendar", "飞书日历 → 设置 → 订阅日历，复制链接后点粘贴", 0, 0x00A1FF, false},
-		{"Outlook / 365", "ICS", "Outlook 日历", "", "https://outlook.live.com/calendar/0/options/calendar/SharedCalendars", "Outlook 网页版 → 共享日历 → 发布 ICS 链接", 0, 0x0078D4, false},
-		{"Google 日历", "ICS", "Google 日历", "", "https://calendar.google.com/calendar/u/0/r/settings", "Google 日历设置 → 整合日历 → 复制 iCal 秘密地址", 0, 0x34A853, false},
-		{"钉钉 / 企微 / 课表", "ICS", "工作与课表", "", "", "粘贴任意 https:// 或 webcal:// 订阅链接一键导入", 0, 0xFF9500, false},
+		{tr(i18n.KeyUiCalendarSyncD86893d7), tr(i18n.KeyUiCalendarSyncFd78d95b), "", "", "", tr(i18n.KeyUiCalendarSync7df887e4), 0, 0x0080FF, true},
+		{"Apple iCloud", "CalDAV", tr(i18n.KeyUiCalendarSync141d5912), "https://caldav.icloud.com/", "https://account.apple.com/", tr(i18n.KeyUiCalendarSync2c72278d), 1, 0x5856D6, false},
+		{tr(i18n.KeyUiCalendarSync07f78aa4), "ICS", tr(i18n.KeyUiCalendarSync07f78aa4), "", "https://www.feishu.cn/calendar", tr(i18n.KeyUiCalendarSyncD903f688), 0, 0x00A1FF, false},
+		{"Outlook / 365", "ICS", tr(i18n.KeyUiCalendarSyncCfaab2eb), "", "https://outlook.live.com/calendar/0/options/calendar/SharedCalendars", tr(i18n.KeyUiCalendarSyncF376dd22), 0, 0x0078D4, false},
+		{tr(i18n.KeyUiCalendarSync947b3c19), "ICS", tr(i18n.KeyUiCalendarSync947b3c19), "", "https://calendar.google.com/calendar/u/0/r/settings", tr(i18n.KeyUiCalendarSync09dbc13e), 0, 0x34A853, false},
+		{tr(i18n.KeyUiCalendarSync484d3cb0), "ICS", tr(i18n.KeyUiCalendarSync97be0897), "", "", tr(i18n.KeyUiCalendarSync3af061dd), 0, 0xFF9500, false},
 	}
 
 	cols := 3
@@ -544,13 +545,13 @@ func (a *App) calendarQuickImportCard20(t *tokens60, x, y, w float32) float32 {
 	totalH := 56 + gridH + localH + 18
 	card60(t, x, y, w, totalH, themes.RadiusCard60)
 
-	heading60("从其他应用导入", x+22, y+18, 15, t.text, 240)
-	Button60(t, "扫描本机日历文件", x+w-132, y+14, 110, 28, "扫描本机 .ics", "", 1, true, func() {
+	heading60(tr(i18n.KeyUiCalendarSync8b076220), x+22, y+18, 15, t.text, 240)
+	Button60(t, tr(i18n.KeyUiCalendarSync233b868a), x+w-132, y+14, 110, 28, tr(i18n.KeyUiCalendarSyncF791d952), "", 1, true, func() {
 		a.scanLocalIcsFiles()
 		if len(a.calendarForm.localFiles) == 0 {
-			a.pushToast("下载/桌面/文档目录暂未发现 .ics 文件")
+			a.pushToast(tr(i18n.KeyUiCalendarSync13fd3e17))
 		} else {
-			a.pushToast(fmt.Sprintf("发现 %d 个本地 .ics 日历文件", len(a.calendarForm.localFiles)))
+			a.pushToast(fmt.Sprintf(tr(i18n.KeyUiCalendarSync1c346a84), len(a.calendarForm.localFiles)))
 		}
 		a.Refresh()
 	})
@@ -565,7 +566,7 @@ func (a *App) calendarQuickImportCard20(t *tokens60, x, y, w float32) float32 {
 		// TODO(mygo 1.0): .Top(py) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Width(cardW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		btn := ui.ButtonBase().Key("cal-preset-"+strconv.Itoa(i)).Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(cardW), style.Height(tileH), style.Radius(themes.RadiusInset60), style.Background(Col(t.inset)), style.Hover(style.Background(Col(t.rowActive))), style.Cursor(style.CursorPointer)).Label("导入 " + pv.name)
+		btn := ui.ButtonBase().Key("cal-preset-"+strconv.Itoa(i)).Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(cardW), style.Height(tileH), style.Radius(themes.RadiusInset60), style.Background(Col(t.inset)), style.Hover(style.Background(Col(t.rowActive))), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiCalendarSync80a66d3c) + pv.name)
 		btn.OnClick(func() {
 			if pv.isFile {
 				a.importLocalIcsDialog()
@@ -595,7 +596,7 @@ func (a *App) calendarQuickImportCard20(t *tokens60, x, y, w float32) float32 {
 	// 若本机下载/桌面/文档目录自动发现了 .ics 文件，展示一行一键导入胶囊
 	if len(localFiles) > 0 {
 		ly := y + 54 + gridH + 14
-		label60("本机发现：", x+22, ly+7, 12, t.blue, 600, 68)
+		label60(tr(i18n.KeyUiCalendarSync9eceab11), x+22, ly+7, 12, t.blue, 600, 68)
 		lx := x + 90
 		for _, lf := range localFiles {
 			lf := lf
@@ -604,7 +605,7 @@ func (a *App) calendarQuickImportCard20(t *tokens60, x, y, w float32) float32 {
 			if lx+bw > x+w-20 {
 				break
 			}
-			Button60(t, "一键导入 "+tag, lx, ly, bw, 28, tag, "add", 1, a.Connected, func() {
+			Button60(t, tr(i18n.KeyUiCalendarSync9e32a399)+tag, lx, ly, bw, 28, tag, "add", 1, a.Connected, func() {
 				a.importLocalIcsPath(lf.Path)
 			})
 			lx += bw + 8
@@ -622,21 +623,21 @@ func (a *App) calendarControlCard20(t *tokens60, state, settings map[string]any,
 	lastErr := stateString(state, "", "lastError")
 	lastSync, _ := stateFloat(state, "lastSyncSec")
 
-	heading60("日历同步与灵动岛日程倒计时", x+22, y+18, 15, t.text, 240)
-	sub := fmt.Sprintf("已接入 %d 个日历源 · 24 小时内 %d 场日程", srcCount, upCount)
+	heading60(tr(i18n.KeyUiCalendarSyncBe23080c), x+22, y+18, 15, t.text, 240)
+	sub := fmt.Sprintf(tr(i18n.KeyUiCalendarSync084bbf16), srcCount, upCount)
 	subCol := t.secondary
 	if pending {
-		sub = "正在后台安全同步日历…"
+		sub = tr(i18n.KeyUiCalendarSyncD0f7520f)
 		subCol = t.blue
 	} else if lastErr != "" {
-		sub = "上次同步异常：" + lastErr
+		sub = tr(i18n.KeyUiCalendarSync056f41b6) + lastErr
 		subCol = t.red
 	} else if lastSync > 0 {
-		sub += " · 上次同步 " + time.Unix(int64(lastSync), 0).Local().Format("15:04")
+		sub += tr(i18n.KeyUiCalendarSyncD665a1ca) + time.Unix(int64(lastSync), 0).Local().Format("15:04")
 	}
 	label60(sub, x+22, y+42, 12, subCol, 400, max(float32(140), w-180)).Style(style.Overflow(style.Clip))
 
-	label60("启用同步", x+w-148, y+22, 13, t.text, 500, 68)
+	label60(tr(i18n.KeyUiCalendarSync1334e2b7), x+w-148, y+22, 13, t.text, 500, 68)
 	toggle60(t, x+w-66, y+20, enabled, func() {
 		if a.Connected {
 			a.command("calendarConfigure", map[string]any{"enabled": !enabled})
@@ -655,7 +656,7 @@ func (a *App) calendarControlCard20(t *tokens60, state, settings map[string]any,
 	}
 
 	refreshOpts := []int{5, 15, 30, 60}
-	refreshLabels := []string{"5分", "15分", "30分", "60分"}
+	refreshLabels := []string{tr(i18n.KeyUiCalendarSync9b87f09b), tr(i18n.KeyUiCalendarSync54252b90), tr(i18n.KeyUiCalendarSync08477099), tr(i18n.KeyUiCalendarSync5862af51)}
 	refreshIdx := -1
 	for i, v := range refreshOpts {
 		if v == refreshMin {
@@ -664,7 +665,7 @@ func (a *App) calendarControlCard20(t *tokens60, state, settings map[string]any,
 		}
 	}
 	leadOpts := []int{5, 10, 15, 30}
-	leadLabels := []string{"提前5分", "提前10分", "提前15分", "提前30分"}
+	leadLabels := []string{tr(i18n.KeyUiCalendarSync0283e9ef), tr(i18n.KeyUiCalendarSync465b6419), tr(i18n.KeyUiCalendarSyncAa09ca1f), tr(i18n.KeyUiCalendarSync217f8f4d)}
 	leadIdx := -1
 	for i, v := range leadOpts {
 		if v == leadMin {
@@ -673,7 +674,7 @@ func (a *App) calendarControlCard20(t *tokens60, state, settings map[string]any,
 		}
 	}
 
-	label60("刷新频率", x+22, y+80, 12, t.secondary, 500, 56)
+	label60(tr(i18n.KeyUiCalendarSync42d5fbc7), x+22, y+80, 12, t.secondary, 500, 56)
 	seg1W := min(float32(236), max(float32(160), (w-180)*0.44))
 	segmented60(t, refreshLabels, x+82, y+74, seg1W, 30, refreshIdx, func(i int) {
 		if a.Connected {
@@ -683,7 +684,7 @@ func (a *App) calendarControlCard20(t *tokens60, state, settings map[string]any,
 
 	leadX := x + 82 + seg1W + 20
 	if leadX+260 <= x+w-20 {
-		label60("上岛提醒", leadX, y+80, 12, t.secondary, 500, 56)
+		label60(tr(i18n.KeyUiCalendarSync44327727), leadX, y+80, 12, t.secondary, 500, 56)
 		seg2W := min(float32(288), x+w-22-(leadX+60))
 		segmented60(t, leadLabels, leadX+60, y+74, seg2W, 30, leadIdx, func(i int) {
 			if a.Connected {
@@ -699,61 +700,61 @@ func (a *App) calendarFormCard20(t *tokens60, x, y, w float32) float32 {
 	const h float32 = 256
 	card60(t, x, y, w, h, themes.RadiusCard60)
 
-	heading60("添加 ICS / CalDAV 订阅源", x+22, y+18, 15, t.text, 220)
+	heading60(tr(i18n.KeyUiCalendarSyncBe8ca69b), x+22, y+18, 15, t.text, 220)
 	if f.guideURL != "" {
 		gURL := f.guideURL
-		Button60(t, "前往平台获取链接", x+w-346, y+14, 132, 30, "打开获取页面", "", 1, true, func() {
+		Button60(t, tr(i18n.KeyUiCalendarSync745be603), x+w-346, y+14, 132, 30, tr(i18n.KeyUiCalendarSync3c3e2b5d), "", 1, true, func() {
 			if err := quotaOpenLogin(gURL); err != nil {
 				a.pushToast(err.Error())
 			}
 		})
 	}
-	segmented60(t, []string{"ICS 订阅", "CalDAV"}, x+w-204, y+14, 182, 30, f.kindIdx, func(i int) {
+	segmented60(t, []string{tr(i18n.KeyUiCalendarSyncBd130c2d), "CalDAV"}, x+w-204, y+14, 182, 30, f.kindIdx, func(i int) {
 		f.kindIdx = i
 	})
 
 	const gap float32 = 14
 	colW := (w - 44 - gap) / 2
 
-	label60("日历名称", x+22, y+56, 12, t.secondary, 500, colW)
+	label60(tr(i18n.KeyUiCalendarSync7252ae99), x+22, y+56, 12, t.secondary, 500, colW)
 	nameSig := ui.NewSignal(f.name)
 	ui.Effect(func() { f.name = nameSig.Get() })
 	ui.TextInput(nameSig).
-		Placeholder("例如：工作会议 / 个人日程").Key("cal-input-name").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
-		Label("日历名称")
+		Placeholder(tr(i18n.KeyUiCalendarSync0c0094dd)).Key("cal-input-name").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Label(tr(i18n.KeyUiCalendarSync7252ae99))
 
-	label60("订阅地址（支持 https:// 与 webcal:// 自动转换）", x+22+colW+gap, y+56, 12, t.secondary, 500, colW-82).Style(style.Overflow(style.Clip))
-	Button60(t, "粘贴剪贴板链接", x+w-96, y+52, 74, 22, "粘贴链接", "", 1, true, func() {
+	label60(tr(i18n.KeyUiCalendarSync209452eb), x+22+colW+gap, y+56, 12, t.secondary, 500, colW-82).Style(style.Overflow(style.Clip))
+	Button60(t, tr(i18n.KeyUiCalendarSync9ee97c85), x+w-96, y+52, 74, 22, tr(i18n.KeyUiCalendarSync0f0307ec), "", 1, true, func() {
 		if clip := readClipboardText(); clip != "" {
 			f.rawURL = normalizeCalendarURL(clip)
 			f.errMsg = ""
-			a.pushToast("已从剪贴板填入订阅链接")
+			a.pushToast(tr(i18n.KeyUiCalendarSync30f36087))
 			a.Refresh()
 		} else {
-			a.pushToast("剪贴板为空")
+			a.pushToast(tr(i18n.KeyWidgetClipIsEmpty))
 		}
 	})
 	urlSig := ui.NewSignal(f.rawURL)
 	ui.Effect(func() { f.rawURL = urlSig.Get() })
 	ui.TextInput(urlSig).
-		Placeholder("https:// 或 webcal:// 订阅链接").Key("cal-input-url").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
-		Label("HTTPS 订阅地址")
+		Placeholder(tr(i18n.KeyUiCalendarSyncEee18eec)).Key("cal-input-url").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+76), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Label(tr(i18n.KeyUiCalendarSyncD8d21579))
 
-	label60("用户名（可选，CalDAV Basic 认证）", x+22, y+124, 12, t.secondary, 500, colW)
+	label60(tr(i18n.KeyUiCalendarSyncF16d9fa6), x+22, y+124, 12, t.secondary, 500, colW)
 	userSig := ui.NewSignal(f.username)
 	ui.Effect(func() { f.username = userSig.Get() })
 	ui.TextInput(userSig).
-		Placeholder("留空则按 Bearer 令牌认证").Key("cal-input-user").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
-		Label("日历用户名")
+		Placeholder(tr(i18n.KeyUiCalendarSync6da2b6ab)).Key("cal-input-user").Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Label(tr(i18n.KeyUiCalendarSync494b4c61))
 
-	label60("密码 / 令牌（DPAPI 本机加密，绝不写入配置）", x+22+colW+gap, y+124, 12, t.secondary, 500, colW)
+	label60(tr(i18n.KeyUiCalendarSync5a36427e), x+22+colW+gap, y+124, 12, t.secondary, 500, colW)
 	secretSig := ui.NewSignal(f.secret)
 	ui.Effect(func() { f.secret = secretSig.Get() })
 	ui.TextInput(secretSig).
-		Placeholder("应用专用密码或访问令牌（可选）").Key("cal-input-secret").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
-		Label("日历加密凭据")
+		Placeholder(tr(i18n.KeyUiCalendarSync1dfe2007)).Key("cal-input-secret").Style(style.Position(style.Absolute), style.Left(x+22+colW+gap), style.Top(y+144), style.Width(colW), style.Height(36), style.Radius(themes.RadiusControl60), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(t), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(t.text))).
+		Label(tr(i18n.KeyUiCalendarSync2f733816))
 
-	hint := "支持自动将 webcal:// 转为 https://，拦截内网 IP 保障安全"
+	hint := tr(i18n.KeyUiCalendarSync00aa9a9c)
 	if f.guideHint != "" {
 		hint = f.guideHint
 	}
@@ -763,15 +764,15 @@ func (a *App) calendarFormCard20(t *tokens60, x, y, w float32) float32 {
 		label60(hint, x+22, y+202, 12, t.muted, 400, max(float32(120), w-220)).Style(style.Overflow(style.Clip))
 	}
 
-	Button60(t, "取消添加日历", x+w-190, y+196, 74, 34, "取消", "", 1, !f.busy, func() {
+	Button60(t, tr(i18n.KeyUiCalendarSyncF0b4a7b7), x+w-190, y+196, 74, 34, tr(i18n.KeyUiBackupPanel4d0b4688), "", 1, !f.busy, func() {
 		f.reset()
 		a.Refresh()
 	})
-	saveText := "保存"
+	saveText := tr(i18n.KeyUiCalendarSyncFadf24db)
 	if f.busy {
-		saveText = "保存中"
+		saveText = tr(i18n.KeyUiCalendarSyncA032e8fd)
 	}
-	Button60(t, "保存日历源", x+w-108, y+196, 86, 34, saveText, "", 0, !f.busy, func() {
+	Button60(t, tr(i18n.KeyUiCalendarSync02c5c073), x+w-108, y+196, 86, 34, saveText, "", 0, !f.busy, func() {
 		a.submitCalendarSourceForm()
 	})
 	return y + h
@@ -794,13 +795,13 @@ func (a *App) calendarSourcesCard20(t *tokens60, sources, statuses []map[string]
 	h := max(float32(280), headerH+bodyH)
 	card60(t, x, y, w, h, themes.RadiusCard60)
 
-	heading60(fmt.Sprintf("已连接日历源（%d）", len(sources)), x+22, y+20, 15, t.text, w-120).Style(style.Overflow(style.Clip))
+	heading60(fmt.Sprintf(tr(i18n.KeyUiCalendarSyncBe45359c), len(sources)), x+22, y+20, 15, t.text, w-120).Style(style.Overflow(style.Clip))
 	if len(sources) == 0 {
 		// TODO(mygo 1.0): .Height(h - 82) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		centered60("尚未导入任何日历源", x+24, y+124, w-48, 24, 14, t.text, 600)
-		centered60("选择上方任一来源即可导入", x+28, y+154, w-56, 22, 12, t.secondary, 400)
-		Button60(t, "立即导入本地 .ics", x+(w-148)/2, y+192, 148, 34, "导入本地 .ics", "add", 0, a.Connected, func() {
+		centered60(tr(i18n.KeyUiCalendarSync546839bc), x+24, y+124, w-48, 24, 14, t.text, 600)
+		centered60(tr(i18n.KeyUiCalendarSync13ea7daa), x+28, y+154, w-56, 22, 12, t.secondary, 400)
+		Button60(t, tr(i18n.KeyUiCalendarSync5a9b5bbf), x+(w-148)/2, y+192, 148, 34, tr(i18n.KeyUiCalendarSyncB7336252), "add", 0, a.Connected, func() {
 			a.importLocalIcsDialog()
 		})
 		return y + h
@@ -812,11 +813,11 @@ func (a *App) calendarSourcesCard20(t *tokens60, sources, statuses []map[string]
 			rule60(t, x+22, ry, w-44)
 		}
 		id := stateString(src, "", "id")
-		name := stateString(src, "未命名日历", "name")
+		name := stateString(src, tr(i18n.KeyUiCalendarSyncAc2e48e6), "name")
 		kindRaw := stateString(src, "ics", "kind")
 		kindLabel := strings.ToUpper(kindRaw)
 		if strings.EqualFold(kindRaw, "file") {
-			kindLabel = "本地"
+			kindLabel = tr(i18n.KeyWidgetClockLocal)
 		}
 		rawURL := stateString(src, "", "url")
 		hasCred := src["hasCredential"] == true
@@ -826,19 +827,19 @@ func (a *App) calendarSourcesCard20(t *tokens60, sources, statuses []map[string]
 		stCol := t.secondary
 		if st != nil {
 			if errMsg := stateString(st, "", "error"); errMsg != "" {
-				stText = "同步异常：" + errMsg
+				stText = tr(i18n.KeyUiCalendarSyncC5c4c116) + errMsg
 				stCol = t.red
 			} else if cnt, ok := stateFloat(st, "eventCount"); ok {
-				stText = fmt.Sprintf("%s · %d 条日程", maskCalendarURL(rawURL, kindRaw), int(cnt))
+				stText = fmt.Sprintf(tr(i18n.KeyUiCalendarSync7d9f2c77), maskCalendarURL(rawURL, kindRaw), int(cnt))
 			}
 		}
 		if hasCred {
-			stText += " · 已加密"
+			stText += tr(i18n.KeyUiCalendarSyncB5b6cacc)
 		}
 
 		heading60(name, x+22, ry+14, 14, t.text, max(float32(80), w-172)).Style(style.Overflow(style.Clip))
 		chip60(t, kindLabel, x+w-142, ry+14, 56, 22, t.blue, false)
-		Button60(t, "移除日历源 "+name, x+w-80, ry+20, 58, 30, "移除", "", 1, a.Connected, func() {
+		Button60(t, tr(i18n.KeyUiCalendarSyncCb485260)+name, x+w-80, ry+20, 58, 30, tr(i18n.KeyUiCalendarSync2f752c00), "", 1, a.Connected, func() {
 			a.command("calendarSourceRemove", map[string]any{"id": id})
 		})
 		label60(stText, x+22, ry+40, 12, stCol, 400, max(float32(100), w-114)).Style(style.Overflow(style.Clip))
@@ -856,12 +857,12 @@ func (a *App) calendarUpcomingCard20(t *tokens60, upcoming []map[string]any, x, 
 	h := max(float32(280), headerH+bodyH)
 	card60(t, x, y, w, h, themes.RadiusCard60)
 
-	heading60(fmt.Sprintf("即将开始的日程（%d）", len(upcoming)), x+22, y+20, 15, t.text, w-44).Style(style.Overflow(style.Clip))
+	heading60(fmt.Sprintf(tr(i18n.KeyUiCalendarSyncF92e8d57), len(upcoming)), x+22, y+20, 15, t.text, w-44).Style(style.Overflow(style.Clip))
 	if len(upcoming) == 0 {
 		// TODO(mygo 1.0): .Height(h - 82) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Background(Col(t.inset)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		centered60("未来 24 小时暂无待开始日程", x+24, y+138, w-48, 24, 14, t.secondary, 500)
-		centered60("临近日程会自动弹出到灵动岛并展示实时倒计时", x+24, y+168, w-48, 22, 12, t.muted, 400)
+		centered60(tr(i18n.KeyUiCalendarSync677ce7f8), x+24, y+138, w-48, 24, 14, t.secondary, 500)
+		centered60(tr(i18n.KeyUiCalendarSync22d394d8), x+24, y+168, w-48, 22, 12, t.muted, 400)
 		return y + h
 	}
 
@@ -870,7 +871,7 @@ func (a *App) calendarUpcomingCard20(t *tokens60, upcoming []map[string]any, x, 
 		if i > 0 {
 			rule60(t, x+22, ry, w-44)
 		}
-		summary := stateString(ev, "未命名日程", "summary")
+		summary := stateString(ev, tr(i18n.KeyIslandCalUntitled), "summary")
 		timeRange := stateString(ev, "", "timeRange")
 		location := stateString(ev, "", "location")
 		countdown := stateString(ev, "", "countdown")
@@ -893,9 +894,9 @@ func (a *App) calendarUpcomingCard20(t *tokens60, upcoming []map[string]any, x, 
 		if meetingURL != "" {
 			rightW = 170
 			u := meetingURL
-			Button60(t, "入会 "+summary, x+w-84, ry+22, 64, 30, "入会", "", 0, true, func() {
+			Button60(t, tr(i18n.KeyUiCalendarSync3d0cb4b9)+summary, x+w-84, ry+22, 64, 30, tr(i18n.KeyUiCalendarSync32b6ab06), "", 0, true, func() {
 				if err := validateCalendarSourceURL(u); err != nil {
-					a.pushToast("拒绝打开不安全链接：" + err.Error())
+					a.pushToast(tr(i18n.KeyUiCalendarSync5957c6fc) + err.Error())
 					return
 				}
 				if err := quotaOpenLogin(u); err != nil {

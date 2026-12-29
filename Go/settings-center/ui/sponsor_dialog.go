@@ -3,6 +3,7 @@ package ui
 
 import (
 	"bytes"
+	"dotisle/settings/i18n"
 	_ "embed"
 	"image/jpeg"
 	"strings"
@@ -21,10 +22,10 @@ var sponsorWechatJPG []byte
 
 // sponsorHonorRoll 与 README.md「赞助答谢名单」保持同步。
 var sponsorHonorRoll = []string{
-	"爱发电用户_cd84b",
+	tr(i18n.KeyUiSponsorDialogAa1e6489),
 }
 
-const sponsorNoticeText = "请您捐赠时备注您的id 以便我们将您登记上感谢名单，谢谢您对点屿的支持"
+var sponsorNoticeText = tr(i18n.KeyUiSponsorDialog20be95b9)
 
 var (
 	sponsorBitmapsMu     sync.Mutex
@@ -84,11 +85,11 @@ func (a *App) sponsorDialogView(w, h float32) {
 
 	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(AlphaCol(0, 0.42)))
-		panel.Style(s.Width(dw), s.Height(dh), s.Radius(16), s.Background(Col(tk.card)), s.BorderWidth(1), s.BorderColor(tk.hairline)).Label("赞助支持点屿")
+		panel.Style(s.Width(dw), s.Height(dh), s.Radius(16), s.Background(Col(tk.card)), s.BorderWidth(1), s.BorderColor(tk.hairline)).Label(tr(i18n.KeyUiCoui2057d0ceb6))
 		panel.Children(func() {
 			// 顶栏标题与关闭按钮（固定顶部）
-			nsLabel("赞助支持点屿", 24, 20, max(float32(120), dw-90), 19, 700, Col(tk.textPrimary))
-			IconButton(p, "关闭赞助窗口", dw-58, 14, 38, 38, "close", false, true, dismiss)
+			nsLabel(tr(i18n.KeyUiCoui2057d0ceb6), 24, 20, max(float32(120), dw-90), 19, 700, Col(tk.textPrimary))
+			IconButton(p, tr(i18n.KeyUiSponsorDialog15424317), dw-58, 14, 38, 38, "close", false, true, dismiss)
 
 			// 中间主体区：在矮视口自动内部滚动，与底部关闭按钮严格保持非负安全间隙。
 			innerW := max(float32(200), dw-48)
@@ -116,8 +117,8 @@ func (a *App) sponsorDialogView(w, h float32) {
 						rgb   uint32
 						bmp   *ui.Bitmap
 					}{
-						{"支付宝", "打开支付宝扫一扫", 0x1677FF, bitmaps[0]},
-						{"微信赞赏", "打开微信扫一扫", 0x07C160, bitmaps[1]},
+						{tr(i18n.KeyUiSponsorDialog66f1177d), tr(i18n.KeyUiSponsorDialog1f5e2fc2), 0x1677FF, bitmaps[0]},
+						{tr(i18n.KeyUiSponsorDialog48889d53), tr(i18n.KeyUiSponsorDialog72c5f775), 0x07C160, bitmaps[1]},
 					}
 
 					for i, ch := range channels {
@@ -150,8 +151,8 @@ func (a *App) sponsorDialogView(w, h float32) {
 						s.Width(innerW), s.Height(lay.HonorH), s.Radius(12),
 						s.Background(Col(tk.control)), s.BorderWidth(1), s.BorderColor(tk.hairline),
 					).Children(func() {
-						nsLabel("赞助答谢名单", 16, 12, max(float32(120), innerW-32), 12.5, 600, Col(tk.textPrimary))
-						body := "虚位以待 · 捐赠时备注您的 ID 后将同步收录至此处与 README 答谢名单"
+						nsLabel(tr(i18n.KeyUiSponsorDialogFa4cb9b6), 16, 12, max(float32(120), innerW-32), 12.5, 600, Col(tk.textPrimary))
+						body := tr(i18n.KeyUiSponsorDialog18eae85f)
 						if len(sponsorHonorRoll) > 0 {
 							body = strings.Join(sponsorHonorRoll, "  ·  ")
 						}
@@ -161,7 +162,7 @@ func (a *App) sponsorDialogView(w, h float32) {
 			})
 
 			// 底部确认按钮（固定底部，与主体区保持严格安全间隙）
-			neoSwissButton(tk, "关闭赞助支持", dw-124, lay.CloseBtnTop, 100, lay.CloseBtnH, "关闭", false, true, dismiss)
+			neoSwissButton(tk, tr(i18n.KeyUiSponsorDialog3c5246ba), dw-124, lay.CloseBtnTop, 100, lay.CloseBtnH, tr(i18n.KeyCommonActionClose), false, true, dismiss)
 		})
 	})
 }

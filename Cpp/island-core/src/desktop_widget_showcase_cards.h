@@ -1,5 +1,6 @@
 #pragma once
 
+#include "i18n_catalog.h"
 #include "desktop_widget_lunar.h"
 
 #include <d2d1_1.h>
@@ -479,7 +480,7 @@ inline bool paintShowcaseWidget(
             swprintf_s(timeBuf, L"%d:%02u", hr, d.now.wMinute);
         }
         wchar_t dateBuf[48]{};
-        swprintf_s(dateBuf, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
+        swprintf_s(dateBuf, island::i18n::trWCStr(island::i18n::TextKey::WidgetDateMdWdPrintf), d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
 
         const float widthScale = std::clamp(w / 340.f, 0.55f, 1.55f);
         const float dateFontSz = std::clamp(14.5f * widthScale, 12.f, 20.f);
@@ -507,7 +508,7 @@ inline bool paintShowcaseWidget(
 
         if (isTall) {
             const auto lunar = island::desktop_astro::solarToLunar(d.now.wYear, d.now.wMonth, d.now.wDay);
-            const std::wstring sub = lunar.gzYear + L"年 · " + lunar.monthName + lunar.dayName;
+            const std::wstring sub = lunar.gzYear + island::i18n::trWStr(island::i18n::TextKey::WidgetDateYearSep) + lunar.monthName + lunar.dayName;
             auto fSubC = tk.make(13.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
             drawText(rt, brush, fSubC.Get(), sub, D2D1::RectF(16.f, timeY + timeH + 8.f, w - 16.f, timeY + timeH + 32.f),
                      mainCol, c.light ? 0.62f : 0.72f);
@@ -603,9 +604,9 @@ inline bool paintShowcaseWidget(
             auto fSub = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL);
             drawText(rt, brush, fDay.Get(), weekdayCn(d.now.wDayOfWeek), D2D1::RectF(rx, 28.f, rx + rw, 46.f), c.red);
             wchar_t md[24]{};
-            swprintf_s(md, L"%u月%u日", d.now.wMonth, d.now.wDay);
+            swprintf_s(md, island::i18n::trWCStr(island::i18n::TextKey::WidgetDateMdPrintf), d.now.wMonth, d.now.wDay);
             drawText(rt, brush, fBig.Get(), md, D2D1::RectF(rx, 50.f, rx + rw, 94.f), c.textPrimary);
-            drawText(rt, brush, fSub.Get(), lunar.monthName + lunar.dayName + L" · " + lunar.gzYear + L"年",
+            drawText(rt, brush, fSub.Get(), lunar.monthName + lunar.dayName + L" · " + lunar.gzYear + island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitYear),
                      D2D1::RectF(rx, 102.f, rx + rw, 122.f), c.textSecondary, c.textSecondaryAlpha);
             drawText(rt, brush, fSub.Get(), formatTimeHM(d.now),
                      D2D1::RectF(rx, 124.f, rx + rw, 144.f), c.textTertiary, c.textTertiaryAlpha);
@@ -617,7 +618,7 @@ inline bool paintShowcaseWidget(
     if (k == L"lunarCalendar") {
         const auto todayLunar = island::desktop_astro::solarToLunar(d.now.wYear, d.now.wMonth, d.now.wDay);
         wchar_t headBuf[32]{};
-        swprintf_s(headBuf, L"%ls %u月", weekdayCn(d.now.wDayOfWeek).c_str(), d.now.wMonth);
+        swprintf_s(headBuf, island::i18n::trWCStr(island::i18n::TextKey::WidgetDateWdMPrintf), weekdayCn(d.now.wDayOfWeek).c_str(), d.now.wMonth);
 
         if (isSmall) {
             auto fRed = tk.make(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
@@ -627,14 +628,14 @@ inline bool paintShowcaseWidget(
             drawText(rt, brush, fRed.Get(), headBuf, D2D1::RectF(pad, 16.f, w - pad, 34.f), c.red);
             drawText(rt, brush, fDay.Get(), std::to_wstring(d.now.wDay), D2D1::RectF(pad, 36.f, w - pad, 98.f), c.textPrimary);
             drawText(rt, brush, fLun.Get(), todayLunar.monthName + todayLunar.dayName, D2D1::RectF(pad, 106.f, w - pad, 126.f), c.textPrimary, 0.90f);
-            drawText(rt, brush, fGz.Get(), todayLunar.gzYear + L"年 · " + todayLunar.zodiac + L"年",
+            drawText(rt, brush, fGz.Get(), todayLunar.gzYear + island::i18n::trWStr(island::i18n::TextKey::WidgetDateYearSep) + todayLunar.zodiac + island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitYear),
                      D2D1::RectF(pad, 128.f, w - pad, 146.f), c.textSecondary, c.textSecondaryAlpha);
             return true;
         }
 
         const int days = daysInMonth(d.now.wYear, d.now.wMonth);
         const int firstW = firstWeekdayOfMonth(d.now.wYear, d.now.wMonth);
-        static constexpr const wchar_t* kWk[7]{L"日", L"一", L"二", L"三", L"四", L"五", L"六"};
+        const const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
 
         if (isWide && !isTall) {
             const float leftW = 114.f;
@@ -645,7 +646,7 @@ inline bool paintShowcaseWidget(
             drawText(rt, brush, fRed.Get(), headBuf, D2D1::RectF(pad, 16.f, pad + leftW, 32.f), c.red);
             drawText(rt, brush, fDay.Get(), std::to_wstring(d.now.wDay), D2D1::RectF(pad, 34.f, pad + leftW, 92.f), c.textPrimary);
             drawText(rt, brush, fLun.Get(), todayLunar.monthName + todayLunar.dayName, D2D1::RectF(pad, 98.f, pad + leftW, 118.f), c.textPrimary, 0.90f);
-            drawText(rt, brush, fGz.Get(), todayLunar.gzYear + L"·" + todayLunar.zodiac + L"年", D2D1::RectF(pad, 120.f, pad + leftW, 138.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fGz.Get(), todayLunar.gzYear + L"·" + todayLunar.zodiac + island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitYear), D2D1::RectF(pad, 120.f, pad + leftW, 138.f), c.textSecondary, c.textSecondaryAlpha);
 
             const float gx = pad + leftW + 8.f;
             const float gw = w - pad - gx;
@@ -684,7 +685,7 @@ inline bool paintShowcaseWidget(
         drawText(rt, brush, fHead.Get(), headBuf, D2D1::RectF(pad, 18.f, w - pad, 36.f), c.red);
         drawText(rt, brush, fHeroDay.Get(), std::to_wstring(d.now.wDay), D2D1::RectF(pad, 36.f, w * 0.52f, 92.f), c.textPrimary);
         drawText(rt, brush, fLunarV.Get(), todayLunar.monthName + todayLunar.dayName, D2D1::RectF(w * 0.55f, 48.f, w - pad, 66.f), c.textPrimary, 0.88f);
-        drawText(rt, brush, fLunarV.Get(), todayLunar.gzYear + L"·" + todayLunar.zodiac + L"年", D2D1::RectF(w * 0.55f, 68.f, w - pad, 86.f), c.textSecondary, c.textSecondaryAlpha);
+        drawText(rt, brush, fLunarV.Get(), todayLunar.gzYear + L"·" + todayLunar.zodiac + island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitYear), D2D1::RectF(w * 0.55f, 68.f, w - pad, 86.f), c.textSecondary, c.textSecondaryAlpha);
         drawDivider(rt, brush, pad, w - pad, 98.f, c);
 
         const float gw = w - pad * 2.f;
@@ -744,12 +745,12 @@ inline bool paintShowcaseWidget(
         auto fMeta = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL);
         auto fNum = tk.make(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
         drawText(rt, brush, fTitle.Get(), moon.name, D2D1::RectF(tx, ty, tx + tw, ty + 28.f), c.textPrimary);
-        drawText(rt, brush, fMeta.Get(), std::format(L"月面照明 {}%", illumPct), D2D1::RectF(tx, ty + 34.f, tx + tw, ty + 52.f), c.textSecondary, c.textSecondaryAlpha);
+        drawText(rt, brush, fMeta.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetMoonIllumFmt), illumPct), D2D1::RectF(tx, ty + 34.f, tx + tw, ty + 52.f), c.textSecondary, c.textSecondaryAlpha);
         drawRangeBar(rt, brush, tx, ty + 56.f, tw, 5.f, 0.f, static_cast<float>(moon.illumination), c, kAmber);
-        drawText(rt, brush, fMeta.Get(), L"月龄", D2D1::RectF(tx, ty + 74.f, tx + tw * 0.5f, ty + 92.f), c.textSecondary, c.textSecondaryAlpha);
-        drawText(rt, brush, fNum.Get(), std::format(L"{:.1f} 天", moon.ageDays), D2D1::RectF(tx + tw * 0.4f, ty + 74.f, tx + tw, ty + 92.f), c.textPrimary);
-        drawText(rt, brush, fMeta.Get(), L"下次满月", D2D1::RectF(tx, ty + 96.f, tx + tw * 0.55f, ty + 114.f), c.textSecondary, c.textSecondaryAlpha);
-        drawText(rt, brush, fNum.Get(), std::format(L"{:.0f} 天后", std::ceil(moon.daysToFullMoon)), D2D1::RectF(tx + tw * 0.45f, ty + 96.f, tx + tw, ty + 114.f), c.textPrimary);
+        drawText(rt, brush, fMeta.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetMoonAge), D2D1::RectF(tx, ty + 74.f, tx + tw * 0.5f, ty + 92.f), c.textSecondary, c.textSecondaryAlpha);
+        drawText(rt, brush, fNum.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetMoonAgeFmt), moon.ageDays), D2D1::RectF(tx + tw * 0.4f, ty + 74.f, tx + tw, ty + 92.f), c.textPrimary);
+        drawText(rt, brush, fMeta.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetMoonNextFull), D2D1::RectF(tx, ty + 96.f, tx + tw * 0.55f, ty + 114.f), c.textSecondary, c.textSecondaryAlpha);
+        drawText(rt, brush, fNum.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetMoonDaysAfterFmt), std::ceil(moon.daysToFullMoon)), D2D1::RectF(tx + tw * 0.45f, ty + 96.f, tx + tw, ty + 114.f), c.textPrimary);
         return true;
     }
 
@@ -757,8 +758,8 @@ inline bool paintShowcaseWidget(
     if (k == L"vinylRecord") {
         auto media = namedObj(d.snapshot, L"media");
         const bool playing = media && media.GetNamedBoolean(L"playing", false);
-        const std::wstring track = safeField(media, L"title", L"未在播放");
-        const std::wstring artist = safeField(media, L"artist", L"点击唱盘或播放键开始");
+        const std::wstring track = safeField(media, L"title", island::i18n::trWCStr(island::i18n::TextKey::CommonMusicNotPlaying));
+        const std::wstring artist = safeField(media, L"artist", island::i18n::trWCStr(island::i18n::TextKey::WidgetVinylClickPlay));
 
         const float discR = isTall ? 88.f : (isWide ? 58.f : 50.f);
         const float cx = isTall ? (w * 0.5f) : (isWide ? (pad + discR + 2.f) : (w * 0.5f - 4.f));
@@ -837,7 +838,7 @@ inline bool paintShowcaseWidget(
         auto wd = d.widgetData ? d.widgetData : namedObj(d.snapshot, L"weather");
         std::wstring city = safeField(d.config, L"city");
         if (city.empty()) city = safeField(wd, L"city");
-        if (city.empty()) city = safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity", L"杭州");
+        if (city.empty()) city = safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity", island::i18n::trWCStr(island::i18n::TextKey::WidgetCityHangzhou));
         const double rawTemp = reading(wd, L"temperature", reading(wd, L"temp", 22.0));
         const int curTemp = static_cast<int>(std::lround(rawTemp));
         const int highTemp = static_cast<int>(std::lround(reading(wd, L"high", rawTemp + 4.0)));
@@ -846,13 +847,13 @@ inline bool paintShowcaseWidget(
         const bool isDay = (d.now.wHour >= 6 && d.now.wHour < 19);
 
         auto condText = [](int wc) -> const wchar_t* {
-            if (wc == 0) return L"晴朗";
-            if (wc >= 1 && wc <= 3) return L"大部晴朗";
-            if (wc == 45 || wc == 48) return L"轻雾";
-            if ((wc >= 51 && wc <= 67) || (wc >= 80 && wc <= 86)) return L"阵雨";
-            if (wc >= 71 && wc <= 77) return L"降雪";
-            if (wc >= 95) return L"雷阵雨";
-            return L"多云";
+            if (wc == 0) return island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherSunny);
+            if (wc >= 1 && wc <= 3) return island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherMostlyClear);
+            if (wc == 45 || wc == 48) return island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherMist);
+            if ((wc >= 51 && wc <= 67) || (wc >= 80 && wc <= 86)) return island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherShowers);
+            if (wc >= 71 && wc <= 77) return island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherSnowing);
+            if (wc >= 95) return island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherTstorm);
+            return island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherCloudy);
         };
 
         auto fCity = tk.make(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
@@ -867,14 +868,14 @@ inline bool paintShowcaseWidget(
         if (isSmall) {
             drawRichWeatherIcon(d2d, rt, brush, w - pad - 24.f, 52.f, 36.f, code, isDay, c.light);
             drawText(rt, brush, fMiniL.Get(), condText(code), D2D1::RectF(pad, 102.f, w - pad, 120.f), c.textPrimary);
-            drawText(rt, brush, fMiniL.Get(), std::format(L"最高{}°  最低{}°", highTemp, lowTemp),
+            drawText(rt, brush, fMiniL.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWeatherHlCompactWide), highTemp, lowTemp),
                      D2D1::RectF(pad, 124.f, w - pad, 142.f), c.textSecondary, c.textSecondaryAlpha);
             return true;
         }
 
         drawRichWeatherIcon(d2d, rt, brush, w - pad - 18.f, 32.f, 26.f, code, isDay, c.light);
         drawText(rt, brush, fDesc.Get(), condText(code), D2D1::RectF(w * 0.45f, 48.f, w - pad, 64.f), c.textPrimary);
-        drawText(rt, brush, fDesc.Get(), std::format(L"最高{}° 最低{}°", highTemp, lowTemp),
+        drawText(rt, brush, fDesc.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWeatherHlCompact), highTemp, lowTemp),
                  D2D1::RectF(w * 0.45f, 65.f, w - pad, 82.f), c.textSecondary, c.textSecondaryAlpha);
         drawDivider(rt, brush, pad, w - pad, 88.f, c);
 
@@ -885,7 +886,7 @@ inline bool paintShowcaseWidget(
         for (int i = 0; i < 6; ++i) {
             const float x0 = pad + static_cast<float>(i) * colW;
             const int hh = (d.now.wHour + i) % 24;
-            const std::wstring label = (i == 0) ? L"现在" : std::format(L"{}时", hh);
+            const std::wstring label = (i == 0) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherNow) : island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWeatherHourFmt), hh);
             const int tVal = curTemp + kHourDelta[i];
             const int hCode = (i == 0) ? code : kHourCodes[i];
             drawText(rt, brush, fMini.Get(), label, D2D1::RectF(x0, hrTop, x0 + colW, hrTop + 15.f), c.textSecondary, c.textSecondaryAlpha);
@@ -905,7 +906,7 @@ inline bool paintShowcaseWidget(
 
         for (int i = 0; i < 5; ++i) {
             const float ry = 176.f + static_cast<float>(i) * 30.f;
-            const std::wstring dayLbl = (i == 0) ? L"今天" : weekdayCn(static_cast<WORD>((d.now.wDayOfWeek + i) % 7));
+            const std::wstring dayLbl = (i == 0) ? island::i18n::trWCStr(island::i18n::TextKey::CommonDayToday) : weekdayCn(static_cast<WORD>((d.now.wDayOfWeek + i) % 7));
             const int dl = lowTemp + kLowOff[i];
             const int dh = highTemp + kHighOff[i];
             const int dc = (i == 0) ? code : kDayCodes[i];
@@ -933,16 +934,16 @@ inline bool paintShowcaseWidget(
             : static_cast<int>(std::clamp(12.0 + std::fmod(rx * 0.13 + tx * 0.21, 14.0), 8.0, 42.0));
         const double lossPct = std::clamp(reading(sys, L"packetLossPct", 0.0), 0.0, 100.0);
         const uint32_t stateCol = (pingMs <= 35 && lossPct < 1.0) ? c.green : ((pingMs <= 90) ? kAmber : c.red);
-        const wchar_t* stateLabel = (pingMs <= 35 && lossPct < 1.0) ? L"稳定" : ((pingMs <= 90) ? L"良好" : L"波动");
+        const wchar_t* stateLabel = (pingMs <= 35 && lossPct < 1.0) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetNetStable) : ((pingMs <= 90) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetNetGood) : island::i18n::trWCStr(island::i18n::TextKey::WidgetNetJittery));
 
-        drawAWHeader(d2d, rt, brush, tk, pad, 16.f, w - pad * 2.f, L"wifi", titleOf(L"网络质量"), stateLabel, c, stateCol);
+        drawAWHeader(d2d, rt, brush, tk, pad, 16.f, w - pad * 2.f, L"wifi", titleOf(island::i18n::trWCStr(island::i18n::TextKey::WidgetNetQuality)), stateLabel, c, stateCol);
         drawHeroWithUnit(rt, brush, tk, pad, 40.f, w * 0.62f, isSmall ? 30.f : 36.f, std::to_wstring(pingMs), L"ms", c, c.textPrimary);
 
         if (isWide) {
             auto fLoss = tk.make(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
             auto fLossSub = tk.make(10.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
             drawText(rt, brush, fLoss.Get(), std::format(L"{:.1f}%", lossPct), D2D1::RectF(w * 0.6f, 44.f, w - pad, 62.f), c.textPrimary);
-            drawText(rt, brush, fLossSub.Get(), L"丢包率", D2D1::RectF(w * 0.6f, 62.f, w - pad, 78.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fLossSub.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetNetLoss), D2D1::RectF(w * 0.6f, 62.f, w - pad, 78.f), c.textSecondary, c.textSecondaryAlpha);
         }
 
         // 平滑面积趋势折线（取代生硬等高柱子）
@@ -962,13 +963,13 @@ inline bool paintShowcaseWidget(
         const std::wstring mode = safeField(d.config, L"toggleKind", L"wifi");
         const wchar_t* glyph = L"wifi";
         const wchar_t* name = L"Wi-Fi";
-        const wchar_t* sub = L"网络设置";
+        const wchar_t* sub = island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuNetSettings);
         uint32_t accent = c.blue;
-        if (mode == L"bluetooth") { glyph = L"bluetooth"; name = L"蓝牙"; sub = L"外设连接"; accent = 0x2563ebu; }
-        else if (mode == L"mute") { glyph = L"speaker"; name = L"静音切换"; sub = L"音频输出"; accent = c.pink; }
-        else if (mode == L"focus") { glyph = L"bolt"; name = L"一键专注"; sub = L"25 分钟番茄"; accent = kAmber; }
-        else if (mode == L"display") { glyph = L"sun"; name = L"显示亮度"; sub = L"屏幕与色温"; accent = c.orange; }
-        else if (mode == L"power") { glyph = L"power"; name = L"电源睡眠"; sub = L"节能与锁屏"; accent = c.green; }
+        if (mode == L"bluetooth") { glyph = L"bluetooth"; name = island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutBluetooth); sub = island::i18n::trWCStr(island::i18n::TextKey::WidgetTogglePeripherals); accent = 0x2563ebu; }
+        else if (mode == L"mute") { glyph = L"speaker"; name = island::i18n::trWCStr(island::i18n::TextKey::WidgetToggleMuteSwitch); sub = island::i18n::trWCStr(island::i18n::TextKey::WidgetToggleAudioOut); accent = c.pink; }
+        else if (mode == L"focus") { glyph = L"bolt"; name = island::i18n::trWCStr(island::i18n::TextKey::WidgetToggleQuickFocus); sub = island::i18n::trWCStr(island::i18n::TextKey::WidgetTogglePomo25); accent = kAmber; }
+        else if (mode == L"display") { glyph = L"sun"; name = island::i18n::trWCStr(island::i18n::TextKey::WidgetToggleDisplayBright); sub = island::i18n::trWCStr(island::i18n::TextKey::WidgetToggleScreenTemp); accent = c.orange; }
+        else if (mode == L"power") { glyph = L"power"; name = island::i18n::trWCStr(island::i18n::TextKey::WidgetTogglePowerSleep); sub = island::i18n::trWCStr(island::i18n::TextKey::WidgetToggleSaveLock); accent = c.green; }
 
         const bool tinySquare = (w < 120.f && h < 120.f);
         const bool stripWide = (w >= 140.f && h < 120.f);

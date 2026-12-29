@@ -1,3 +1,4 @@
+#include "i18n_catalog.h"
 #include "host.h"
 #include <utility>
 #include "handles.h"
@@ -203,7 +204,7 @@ struct BottomHint {
             wc.lpszClassName = L"DotIsle.Core.BottomHint";
             RegisterClassW(&wc);
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT,
-                wc.lpszClassName,L"点屿 · 系统状态",WS_POPUP,left,upper,width,height,nullptr,nullptr,wc.hInstance,nullptr);
+                wc.lpszClassName,island::i18n::trWCStr(island::i18n::TextKey::HostWinOsdTitle),WS_POPUP,left,upper,width,height,nullptr,nullptr,wc.hInstance,nullptr);
             if (!window) return;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             resolution = dpi;
@@ -247,7 +248,7 @@ struct BottomHint {
             accessibility::NativeSurfaceDescriptor desc{};
             desc.kind = accessibility::NativeSurfaceKind::BottomHint;
             desc.visible = true;
-            desc.title = L"点屿系统状态提示";
+            desc.title = island::i18n::trWCStr(island::i18n::TextKey::HostWinOsdDesc);
             std::wstring status = notice->title;
             if (!notice->value.empty()) {
                 if (!status.empty()) status += L" ";
@@ -449,7 +450,7 @@ struct TaskbarHost {
         desc.kind = accessibility::NativeSurfaceKind::TaskbarBar;
         desc.visible = window && IsWindowVisible(window) != FALSE;
         desc.expanded = expanded;
-        desc.title = L"点屿任务栏组件";
+        desc.title = island::i18n::trWCStr(island::i18n::TextKey::HostWinTaskbarDesc);
         desc.summary = summary;
         if (window) {
             RECT wr{};
@@ -527,7 +528,7 @@ struct TaskbarHost {
             wc.lpszClassName = L"DotIsle.Core.Taskbar";
             RegisterClassW(&wc);
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                wc.lpszClassName, L"点屿 · 任务栏", WS_POPUP, winX, winY, winW, winH, nullptr, nullptr, wc.hInstance, nullptr);
+                wc.lpszClassName, island::i18n::trWCStr(island::i18n::TextKey::HostWinTaskbarTitle), WS_POPUP, winX, winY, winW, winH, nullptr, nullptr, wc.hInstance, nullptr);
             if (!window) return mm_runtime::TaskbarPlacementStatus::CreateFailed;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             dpi = targetDpi;
@@ -662,7 +663,7 @@ struct SideDockHost {
         desc.kind = accessibility::NativeSurfaceKind::SideDock;
         desc.visible = window && IsWindowVisible(window) != FALSE;
         desc.expanded = expanded;
-        desc.title = L"点屿侧边栏";
+        desc.title = island::i18n::trWCStr(island::i18n::TextKey::HostWinSidedockDesc);
         desc.summary = summary;
         if (window) {
             RECT wr{};
@@ -715,7 +716,7 @@ struct SideDockHost {
             wc.lpszClassName = L"DotIsle.Core.SideDock";
             RegisterClassW(&wc);
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                wc.lpszClassName, L"点屿 · 侧边吸附", WS_POPUP,
+                wc.lpszClassName, island::i18n::trWCStr(island::i18n::TextKey::HostWinSidedockTitle), WS_POPUP,
                 place.winX, place.winY, place.winW, place.winH,
                 nullptr, nullptr, wc.hInstance, nullptr);
             if (!window) return false;
@@ -1163,7 +1164,7 @@ struct Host {
             req->generation != settings.hotkeyApplyGeneration.load(std::memory_order_acquire)) {
             report.allSucceeded = false;
             report.errorCode = "HOTKEY_APPLY_TIMEOUT";
-            report.messageZh = "热键应用请求已取消，未改写运行时热键";
+            report.messageZh = island::i18n::trCStr(island::i18n::TextKey::HostHotkeyCancelled);
         } else if (hotkeyManager) {
             report = hotkeyManager->applyConfig(req->config, req->externalQuickHotkey, req->rollbackOnFailure);
             std::scoped_lock lock(settings.hotkeyLock);
@@ -1173,7 +1174,7 @@ struct Host {
         } else {
             report.allSucceeded = false;
             report.errorCode = "HOST_NOT_READY";
-            report.messageZh = "宿主窗口尚未就绪";
+            report.messageZh = island::i18n::trCStr(island::i18n::TextKey::HostHotkeyNotReady);
         }
         req->finished.store(true, std::memory_order_release);
         try {
@@ -1435,19 +1436,19 @@ struct Host {
         // 1:1 还原点屿托盘右键菜单，使用现代 Direct2D + DirectWrite 自绘圆角菜单取代原生 HMENU
         const auto& card = *frame.activity;
         const bool notifActive = card.notificationsEnabled && !card.pauseNotifications;
-        const wchar_t* notifLabel = !card.notificationsEnabled ? L"开启通知"
-            : (card.pauseNotifications ? L"恢复通知（已暂停）" : L"暂停通知（已开启）");
+        const wchar_t* notifLabel = !card.notificationsEnabled ? island::i18n::trWCStr(island::i18n::TextKey::HostTrayEnableNotif)
+            : (card.pauseNotifications ? island::i18n::trWCStr(island::i18n::TextKey::HostTrayResumeNotif) : island::i18n::trWCStr(island::i18n::TextKey::HostTrayPauseNotif));
         std::vector<modern_ui::MenuItemSpec> menuItems;
         menuItems.reserve(9);
-        menuItems.push_back(modern_ui::MenuItemSpec::item(1, L"展开灵动岛"));
-        menuItems.push_back(modern_ui::MenuItemSpec::item(2, L"显示 / 隐藏灵动岛"));
-        menuItems.push_back(modern_ui::MenuItemSpec::item(3, L"设置"));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(1, island::i18n::trWCStr(island::i18n::TextKey::HostTrayExpand)));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(2, island::i18n::trWCStr(island::i18n::TextKey::HostTrayToggleVisible)));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(3, island::i18n::trWCStr(island::i18n::TextKey::CommonActionSettings)));
         menuItems.push_back(modern_ui::MenuItemSpec::divider());
-        menuItems.push_back(modern_ui::MenuItemSpec::item(7, L"开机启动", card.autoStart));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(7, island::i18n::trWCStr(island::i18n::TextKey::HostTrayAutostart), card.autoStart));
         menuItems.push_back(modern_ui::MenuItemSpec::item(6, notifLabel, notifActive));
         menuItems.push_back(modern_ui::MenuItemSpec::divider());
-        menuItems.push_back(modern_ui::MenuItemSpec::item(5, L"重启点屿"));
-        menuItems.push_back(modern_ui::MenuItemSpec::item(4, L"退出", false, true, true));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(5, island::i18n::trWCStr(island::i18n::TextKey::HostTrayRestart)));
+        menuItems.push_back(modern_ui::MenuItemSpec::item(4, island::i18n::trWCStr(island::i18n::TextKey::HostTrayExit), false, true, true));
         const uint32_t result = modern_ui::showPopupMenu(window, cursor, std::move(menuItems));
         if (closing || menuLifecycle.isShutdownRequested()) return;
         switch (result) {
@@ -2763,7 +2764,7 @@ struct Host {
             auto image = std::filesystem::path(path).parent_path()/L"Assets"/L"DotIsle-Tray.ico";
             trayIcon.reset(static_cast<HICON>(LoadImageW(nullptr,image.c_str(),IMAGE_ICON,0,0,LR_LOADFROMFILE|LR_DEFAULTSIZE)));
             icon.hIcon = trayIcon ? trayIcon.get() : LoadIconW(nullptr,IDI_APPLICATION);
-            wcscpy_s(icon.szTip,L"点屿 · DotIsle");
+            wcscpy_s(icon.szTip,island::i18n::trWCStr(island::i18n::TextKey::HostTrayTip));
             trayRecovery.onTaskbarCreated(GetTickCount64(), registerTrayIcon());
         }
         frame.live = settings.live.load();
@@ -3797,7 +3798,7 @@ struct Host {
                     }
                     if (!pending) compact = desired;
                     settings.compactTarget = compact;
-                    const bool isCompactOsd = card.card == Card::notice && card.device == DeviceKind::none && card.detail == L"系统状态";
+                    const bool isCompactOsd = card.card == Card::notice && card.device == DeviceKind::none && card.detail == island::i18n::trWCStr(island::i18n::TextKey::IslandOsdSysStatus);
                     const bool isCompactDevice = card.card == Card::notice && card.device != DeviceKind::none;
                     // 常驻模式：在纯待机收起态下应用 InlineStrip 展开长条或 EdgePeekTop 微光条
                     const bool mediaPlayingNow = (card.card == Card::music && frame.playing && frame.live && !frame.live->key.empty());

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"dotisle/settings/i18n"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,7 +35,7 @@ func (a *App) wirelessBatteries() []wirelessBattery {
 		seen[id] = true
 		percent, known := stateFloat(v, "batteryPercent")
 		known = known && percent >= 0 && percent <= 100
-		out = append(out, wirelessBattery{id, stateString(v, "无线设备", "name"), stateString(v, "device", "kind"), percent, known})
+		out = append(out, wirelessBattery{id, stateString(v, tr(i18n.KeyWidgetWirelessTitle), "name"), stateString(v, "device", "kind"), percent, known})
 	}
 	return out
 }
@@ -43,8 +44,8 @@ func (a *App) wirelessBatteryBody(r overviewRect) {
 	devices := a.wirelessBatteries()
 	if len(devices) == 0 {
 		Icon("headphones", r.x+22, r.y+66, 32, s.OnSurfaceVariant)
-		Label("暂无连接的无线设备", r.x+22, r.y+117, 16, s.OnSurface, true, r.w-44)
-		Label("连接蓝牙耳机、鼠标或键盘后显示", r.x+22, r.y+151, 11, s.OnSurfaceVariant, false, r.w-44)
+		Label(tr(i18n.KeyUiOverviewMore7ab59bdc), r.x+22, r.y+117, 16, s.OnSurface, true, r.w-44)
+		Label(tr(i18n.KeyUiOverviewMore482cc4a6), r.x+22, r.y+151, 11, s.OnSurfaceVariant, false, r.w-44)
 		return
 	}
 	columns := 2
@@ -92,7 +93,7 @@ func (a *App) wirelessBatteryBody(r overviewRect) {
 		CenteredText(text, x, y+78, cell, 28, 22, s.OnSurface, true)
 		CenteredText(device.name, x+3, y+111, cell-6, 20, 11, s.OnSurfaceVariant, false)
 		if !device.known {
-			CenteredText("未提供电量", x, y+132, cell, 16, 9, s.OnSurfaceVariant, false)
+			CenteredText(tr(i18n.KeyUiOverviewMore8b8f8449), x, y+132, cell, 16, 9, s.OnSurfaceVariant, false)
 		}
 	}
 }
@@ -107,7 +108,7 @@ func (a *App) overviewMore(r overviewRect) {
 		a.wirelessBatteryBody(r)
 	case "cpu", "memory":
 		m := a.widgetSystemMetrics()
-		v, known, label := m.cpu, m.hasCPU, "实时使用率"
+		v, known, label := m.cpu, m.hasCPU, tr(i18n.KeyUiOverviewMore75d9db13)
 		if r.key == "memory" {
 			v, known = m.memory, m.hasMemory
 		}
@@ -119,9 +120,9 @@ func (a *App) overviewMore(r overviewRect) {
 		Label(text, x, y+20, 38, s.OnSurface, true, w-106)
 		Label(label, x, y+78, 11, s.OnSurfaceVariant, false, w-108)
 		if !known {
-			Label("等待读数", x, r.y+r.h-52, 12, s.OnSurfaceVariant, false, w)
+			Label(tr(i18n.KeyWidgetTempWaiting), x, r.y+r.h-52, 12, s.OnSurfaceVariant, false, w)
 		} else {
-			detail := "由系统实时更新"
+			detail := tr(i18n.KeyUiOverviewMoreF309fe9d)
 			if r.key == "memory" {
 				raw, _ := a.State["systemMetrics"].(map[string]any)
 				used, ok := stateFloat(raw, "memoryUsedGib")
@@ -139,9 +140,9 @@ func (a *App) overviewMore(r overviewRect) {
 		weekday := (int(now.Weekday()) + 6) % 7
 		progress := (float64(weekday*86400 + now.Hour()*3600 + now.Minute()*60)) / 604800
 		Label(fmt.Sprintf("%.0f%%", progress*100), x, y+2, 42, s.OnSurface, true, w)
-		Label("这一周，走到这里", x, y+66, 12, s.OnSurfaceVariant, false, w)
+		Label(tr(i18n.KeyUiOverviewMoreAbaf6fc2), x, y+66, 12, s.OnSurfaceVariant, false, w)
 		cell := (w - 36) / 7
-		for i, name := range []string{"一", "二", "三", "四", "五", "六", "日"} {
+		for i, name := range []string{tr(i18n.KeyCommonWeekdayShortMon), tr(i18n.KeyCommonWeekdayShortTue), tr(i18n.KeyCommonWeekdayShortWed), tr(i18n.KeyCommonWeekdayShortThu), tr(i18n.KeyCommonWeekdayShortFri), tr(i18n.KeyCommonWeekdayShortSat), tr(i18n.KeyCommonWeekdayShortSun)} {
 			bg := mix(s.Container, s.OnSurface, .06)
 			if i <= weekday {
 				bg = s.Primary
@@ -163,8 +164,8 @@ func (a *App) overviewMore(r overviewRect) {
 		}
 		slices.SortStableFunc(items, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
 		if len(items) == 0 {
-			Label("接下来，留给自己", x, y+30, 18, s.OnSurface, true, w)
-			Label("新建待办后，安排会显示在这里", x, y+70, 11, s.OnSurfaceVariant, false, w)
+			Label(tr(i18n.KeyUiOverviewMore952712a2), x, y+30, 18, s.OnSurface, true, w)
+			Label(tr(i18n.KeyUiOverviewMoreA627e066), x, y+70, 11, s.OnSurfaceVariant, false, w)
 			return
 		}
 		for i, item := range items {

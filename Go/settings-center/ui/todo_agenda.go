@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,10 +18,10 @@ func todoAccent(t goTodo, index int) uint32 {
 func todoTimeLabel(t goTodo, today string) string {
 	date := t.Date
 	if date == today {
-		date = "今天"
+		date = tr(i18n.KeyCommonDayToday)
 	}
 	if t.Daily {
-		date = "每天"
+		date = tr(i18n.KeyUiFocusTodos605e4715ff)
 	}
 	return strings.TrimSpace(date + "  " + t.Time)
 }
@@ -98,9 +99,9 @@ func (a *App) todoAgendaRow(t goTodo, index int, x, y, w, h float32, featured, f
 				Label(todoTimeLabel(t, today), 6, (h-46)/2+25, 11, s.OnSurfaceVariant, false, w-58-trailing)
 			}
 		})
-		label := "完成待办 " + t.ID
+		label := tr(i18n.KeyUiTodoAgendaA7a3ffb2) + t.ID
 		if done {
-			label = "恢复待办 " + t.ID
+			label = tr(i18n.KeyUiTodoAgendaE2638975) + t.ID
 		}
 		check := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(w-trailing), style.Top((h-36)/2), style.Width(36), style.Height(36), style.Radius(18), style.Cursor(style.CursorPointer)).Label(label)
 		check.OnClick(func() {
@@ -124,7 +125,7 @@ func (a *App) todoAgendaRow(t goTodo, index int, x, y, w, h float32, featured, f
 			}
 		})
 		if full {
-			IconButton(p, "移除待办 "+t.ID, w-50, (h-36)/2, 36, 36, "delete", false, true, func() { a.command("todoDelete", map[string]any{"id": t.ID}) })
+			IconButton(p, tr(i18n.KeyUiTodoAgenda4e37a81d)+t.ID, w-50, (h-36)/2, 36, 36, "delete", false, true, func() { a.command("todoDelete", map[string]any{"id": t.ID}) })
 		}
 	})
 }
@@ -144,11 +145,11 @@ func (a *App) todoAgendaEmpty(r overviewRect) {
 	ui.Box().Style(style.Position(style.Absolute), style.Left(r.x+20), style.Top(r.y+56), style.Width(46), style.Height(46), style.Radius(14), style.Background(badgeBg), style.BorderWidth(1), style.BorderColor(badgeRim)).IgnoreInput(true)
 	Icon("checklist", r.x+32, r.y+68, 22, s.Primary)
 	Label("0", r.x+78, r.y+52, 40, s.OnSurface, true, r.w-100)
-	Label("今日待办已清零", r.x+78, r.y+98, 11, s.OnSurfaceVariant, false, r.w-100)
-	Label("今天，轻松一点。", r.x+22, r.y+126, 16, s.OnSurface, true, r.w-44)
-	Label("右上角添加下一件要做的事", r.x+22, r.y+156, 11.5, s.OnSurfaceVariant, false, r.w-44)
+	Label(tr(i18n.KeyUiTodoAgenda7a2ad265), r.x+78, r.y+98, 11, s.OnSurfaceVariant, false, r.w-100)
+	Label(tr(i18n.KeyUiDashboardExpanded54aff328), r.x+22, r.y+126, 16, s.OnSurface, true, r.w-44)
+	Label(tr(i18n.KeyUiTodoAgenda86e3fd38), r.x+22, r.y+156, 11.5, s.OnSurfaceVariant, false, r.w-44)
 }
 
 func todoSummary(pending, total int) string {
-	return fmt.Sprintf("%d 件未完成 · 共 %d 件", pending, total)
+	return fmt.Sprintf(tr(i18n.KeyUiPagesTodosF181f882), pending, total)
 }

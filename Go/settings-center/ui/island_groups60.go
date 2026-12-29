@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 
 	"dotisle/settings/themes"
@@ -18,11 +19,11 @@ var islandAdvanced60 = [...]struct {
 	tab       uint8
 	base, sub int
 }{
-	{"多屏与交互", 130, 2, 0},
-	{"尺寸与排版", 128, 3, 0},
-	{"材质与取色", 129, 3, 1},
-	{"光效与动效", 131, 3, 2},
-	{"布局编辑器", TabLayoutEditor, 4, 0},
+	{tr(i18n.KeyUiIslandGroups60024090cf), 130, 2, 0},
+	{tr(i18n.KeyUiIslandGroups60224cbc03), 128, 3, 0},
+	{tr(i18n.KeyUiIslandGroups60Ca266d9c), 129, 3, 1},
+	{tr(i18n.KeyUiIslandGroups60869c8455), 131, 3, 2},
+	{tr(i18n.KeyUiIslandGroups60Fc92ff99), TabLayoutEditor, 4, 0},
 }
 
 func (a *App) showIslandGroup60(base, sub int) {
@@ -61,10 +62,10 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		base int
 		w    float32
 	}{
-		{"基础", 0, 56},
-		{"模块", 1, 56},
-		{"动效预演", islandMotionStage60, 76},
-		{"高级设置", 2, 76},
+		{tr(i18n.KeyUiIslandGroups605f83e7f6), 0, 56},
+		{tr(i18n.KeyUiIslandGroups60C1bebd4a), 1, 56},
+		{tr(i18n.KeyUiIslandGroups600bda2771), islandMotionStage60, 76},
+		{tr(i18n.KeyUiIslandGroups60Dd07e641), 2, 76},
 	}
 	tx := x
 	for i, tab := range tabs {
@@ -76,12 +77,12 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		})
 		tx += tab.w + 4
 	}
-	action, target := "快速配置", islandQuickConfig60
+	action, target := tr(i18n.KeyUiIsland20E8bd778c), islandQuickConfig60
 	if quick {
-		action, target = "返回基础", 0
+		action, target = tr(i18n.KeyUiIslandGroups60C32c070b), 0
 	}
 	if a.islandBaseTab == 1 {
-		Button60(t, "island-goto-modules", x+w-112, y+4, 112, 32, "管理扩展模块", "", ButtonKindText, true, func() { a.navigate(PageModules60) })
+		Button60(t, "island-goto-modules", x+w-112, y+4, 112, 32, tr(i18n.KeyUiIslandGroups6045582c11), "", ButtonKindText, true, func() { a.navigate(PageModules60) })
 	} else {
 		Button60(t, "island-open-quick", x+w-88, y+4, 88, 32, action, "", ButtonKindSecondary, true, func() { a.showIslandGroup60(target, 0) })
 	}
@@ -106,14 +107,14 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 // islandModuleRoutingSummary60 explains what wins when several things want the island.
 func (a *App) islandModuleRoutingSummary60(t *tokens60, x, y, w float32) float32 {
 	rows := [...][2]string{
-		{"先显示突发事件", "验证码、设备连接和 Agent 审批会临时占用灵动岛"},
-		{"再回到常驻内容", "没有突发事件时显示音乐歌词或番茄钟"},
-		{"全屏时让开", "全屏游戏或视频时，按设置自动隐藏"},
+		{tr(i18n.KeyUiIslandGroups60Ea0d400f), tr(i18n.KeyUiIslandGroups608853197b)},
+		{tr(i18n.KeyUiIslandGroups6062bbb582), tr(i18n.KeyUiIslandGroups6045a1d4b5)},
+		{tr(i18n.KeyUiIslandGroups6027d20dad), tr(i18n.KeyUiIslandGroups6004d57d8d)},
 	}
 	const rowH = themes.RowHeight56
 	h := 46 + float32(len(rows))*rowH + 4
 	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "info", "同时有多件事时怎么显示", x, y, w) + 2
+	top := cardHead60(t, "info", tr(i18n.KeyUiIslandGroups6048af526d), x, y, w) + 2
 	for i, row := range rows {
 		rowY := top + float32(i)*rowH
 		if i > 0 {

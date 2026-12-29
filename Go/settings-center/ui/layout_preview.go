@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"encoding/base64"
 	"encoding/json"
@@ -124,13 +125,13 @@ func (a *App) requestLayoutPreview(e *musicEditor) {
 	}, func(any) {
 		e.PreviewLoad = false
 		e.PreviewAt = time.Now()
-		e.PreviewError = "生成预览时发生内部异常"
+		e.PreviewError = tr(i18n.KeyUiLayoutPreviewAe72f4c5)
 	})
 }
 
 func decodeLayoutPreview(reply map[string]any) (*layoutPreviewFrame, image.Image, error) {
 	if reply["success"] != true {
-		return nil, nil, fmt.Errorf("%s", stateString(reply, "原生预览不可用", "message"))
+		return nil, nil, fmt.Errorf("%s", stateString(reply, tr(i18n.KeyUiLayoutPreview81184a81), "message"))
 	}
 	encoded, _ := reply["png"].(string)
 	data, err := base64.StdEncoding.DecodeString(encoded)
@@ -146,7 +147,7 @@ func decodeLayoutPreview(reply map[string]any) (*layoutPreviewFrame, image.Image
 		*dst, _ = reply[k].(float64)
 	}
 	if next.Width <= 0 || next.Height <= 0 || next.Padding < 0 {
-		return nil, nil, fmt.Errorf("原生预览尺寸无效")
+		return nil, nil, fmt.Errorf("%s", tr(i18n.KeyUiLayoutPreview05a678f7))
 	}
 
 	next.HasTrack, _ = reply["hasTrack"].(bool)
@@ -177,9 +178,9 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 			// The headless tester can exercise the layout handles without a live pipe.
 			frame = &layoutPreviewFrame{Width: 400, Height: e.Height, Elements: e.Geometry}
 		} else {
-			label := "正在读取原生预览…"
+			label := tr(i18n.KeyUiIsland60D280bad1)
 			if !a.Connected {
-				label = "灵动岛未连接"
+				label = tr(i18n.KeyUiLayoutPreviewF8983eae)
 			} else if e.PreviewError != "" {
 				label = e.PreviewError
 			}
@@ -190,12 +191,12 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 	width, height, pad := float32(frame.Width), float32(frame.Height), float32(frame.Padding)
 	cw, ch := width+2*pad, height+2*pad
 	scale := min((w-52)/cw, (h-16)/max(ch, 1))
-	ui.Box().Key("music-layout-canvas").Style(s.Position(s.Absolute), s.Left(x+(w-scale*cw)/2), s.Top(y+(h-scale*ch)/2), s.Width(cw), s.Height(ch), s.Origin(0, 0), s.Scale(scale)).Label("灵动岛布局实时预览").Children(func() {
+	ui.Box().Key("music-layout-canvas").Style(s.Position(s.Absolute), s.Left(x+(w-scale*cw)/2), s.Top(y+(h-scale*ch)/2), s.Width(cw), s.Height(ch), s.Origin(0, 0), s.Scale(scale)).Label(tr(i18n.KeyUiLayoutPreviewA6982672)).Children(func() {
 		if frame.Bitmap != nil {
 			ui.Image(frame.Bitmap).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).IgnoreInput(true)
 		}
 		for _, element := range frame.Elements {
-			node := ui.ButtonBase().Key(fmt.Sprintf("music-layout-%d", element.ID)).Style(s.Position(s.Absolute), s.Left(pad+float32(element.X)), s.Top(pad+float32(element.Y)), s.Width(float32(element.W)), s.Height(float32(element.H)), s.Radius(5)).Label("布局元素" + element.Label).FocusRing(false)
+			node := ui.ButtonBase().Key(fmt.Sprintf("music-layout-%d", element.ID)).Style(s.Position(s.Absolute), s.Left(pad+float32(element.X)), s.Top(pad+float32(element.Y)), s.Width(float32(element.W)), s.Height(float32(element.H)), s.Radius(5)).Label(tr(i18n.KeyUiLayoutPreview41b152cb) + element.Label).FocusRing(false)
 			if e.Selected == element.ID {
 				node.Style(s.BorderWidth(1.5), s.BorderColor(Col(p.Scheme.Primary)))
 			}

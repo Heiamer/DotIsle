@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -93,8 +94,8 @@ func (a *App) moveCatalogCard(key string, delta int) {
 // pages. Each tile uses the exact same card renderer as the grid overview.
 func (a *App) overviewInformation(r overviewRect) {
 	p := &a.Palette
-	a.cardHeader(r, "信息组件")
-	Button(p, "自定义滚动信息组件", r.x+r.w-136, r.y+10, 116, 32, "自定义组件", "add", true, true, func() { a.openOverviewCatalog("information") })
+	a.cardHeader(r, tr(i18n.KeyUiOverviewA66ffee1))
+	Button(p, tr(i18n.KeyUiOverviewCustom86de06b5), r.x+r.w-136, r.y+10, 116, 32, tr(i18n.KeyUiOverviewCustom8507a8e3), "add", true, true, func() { a.openOverviewCatalog("information") })
 	keys := a.overview.config.Information
 	if len(keys) == 0 {
 		keys = prefs.DefaultOverview().Information
@@ -117,7 +118,7 @@ func (a *App) overviewInformation(r overviewRect) {
 	contentH := float32(rows)*(tileH+12) - 12
 	viewH := r.h - 70
 	ui.ScrollView().Scrollbars(true).Key("information-mosaic").Style(s.Position(s.Absolute), s.Left(r.x+20), s.Top(r.y+54), s.Width(r.w-40), s.Height(viewH)).
-		TrackScroll(scroll).Label("滚动信息组件").OnScroll(func(ev ui.ScrollEvent) bool {
+		TrackScroll(scroll).Label(tr(i18n.KeyUiOverviewCustomFd3dfdfe)).OnScroll(func(ev ui.ScrollEvent) bool {
 		maxY := max(scroll.MaxY(), max(float32(0), contentH-viewH))
 		if (ev.DY > 0 && scroll.Y() < maxY) || (ev.DY < 0 && scroll.Y() > 0) {
 			scroll.ScrollTo(0, max(float32(0), min(maxY, scroll.Y()+ev.DY)))

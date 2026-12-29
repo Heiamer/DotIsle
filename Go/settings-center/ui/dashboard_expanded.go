@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"dotisle/settings/i18n"
 	"fmt"
 	"slices"
 
@@ -16,12 +17,12 @@ func expandedOverview(r overviewRect) bool { return r.w >= 620 && r.h >= 340 }
 func (a *App) expandedMusic(r overviewRect) {
 	p, s := &a.Palette, &a.Palette.Scheme
 	g := expandedGuides(r)
-	a.cardHeader(r, "音乐")
-	status := "未播放"
+	a.cardHeader(r, tr(i18n.KeyUiDashboardAfb3c40c))
+	status := tr(i18n.KeyUiDashboard6d97e334)
 	if a.hasTrack() {
-		status = "已暂停"
+		status = tr(i18n.KeyWidgetFocusPaused)
 		if a.playing() {
-			status = "播放中"
+			status = tr(i18n.KeyWidgetNoisePlaying)
 		}
 	}
 	cardBadge(p, status, r.x+r.w-overviewInset-64, r.y+20, 64, a.playing())
@@ -46,13 +47,13 @@ func (a *App) expandedMusic(r overviewRect) {
 	tx, tw := g.bodyX, g.bodyW
 	title, artist := a.trackTitle(), a.trackArtist()
 	if !a.hasTrack() {
-		title, artist = "还没有播放音乐", "打开播放器后自动连接"
+		title, artist = tr(i18n.KeyUiDashboardF80afec7), tr(i18n.KeyUiDashboard533e69f2)
 	}
 	overviewText(title, tx, cy, tw, overviewLead, s.OnSurface, 1)
 	overviewText(artist, tx, cy+40, tw, overviewCaption, s.OnSurfaceVariant, 1)
-	lyric := stateString(a.lyricFrame(), "等待歌词", "currentLine")
+	lyric := stateString(a.lyricFrame(), tr(i18n.KeyUiDashboard506eabc7), "currentLine")
 	if !a.hasTrack() {
-		lyric = "播放器就绪后，歌曲与歌词会同步到这里"
+		lyric = tr(i18n.KeyUiDashboardD75fc52d)
 	}
 	lines := 1
 	if cover >= 176 {
@@ -64,7 +65,7 @@ func (a *App) expandedMusic(r overviewRect) {
 	}
 	fraction, duration := a.mediaFraction()
 	seekY := r.y + r.h - 124
-	Seekbar(p, "播放进度", r.x+24, seekY, r.w-48, 20, fraction, stateBool(a.State, "canSeek"), func(f float64) { a.seekTo(f, duration) })
+	Seekbar(p, tr(i18n.KeyUiDashboard7a5c0fd3), r.x+24, seekY, r.w-48, 20, fraction, stateBool(a.State, "canSeek"), func(f float64) { a.seekTo(f, duration) })
 	overviewText(formatTimerTime(int64(a.interpolatedPosition())), g.left, seekY+24, 64, overviewCaption, s.OnSurfaceVariant, 1)
 	overviewText(formatTimerTime(int64(duration)), r.x+r.w-80, seekY+24, 56, overviewCaption, s.OnSurfaceVariant, 1)
 	a.dashboardTransport(r.x+(r.w-172)/2, r.y+r.h-68)
@@ -73,13 +74,13 @@ func (a *App) expandedMusic(r overviewRect) {
 func (a *App) expandedFocus(r overviewRect) {
 	p, s := &a.Palette, &a.Palette.Scheme
 	g := expandedGuides(r)
-	a.cardHeader(r, "专注计时")
-	IconButton(p, "打开全部计时", r.x+r.w-56, r.y+16, 32, 32, "timer", false, true, func() { a.navigate(PageFocus) })
+	a.cardHeader(r, tr(i18n.KeyWidgetFocusTitle))
+	IconButton(p, tr(i18n.KeyUiDashboard82b317bc), r.x+r.w-56, r.y+16, 32, 32, "timer", false, true, func() { a.navigate(PageFocus) })
 	var timer *goTimer
 	if items := a.timerItems(); len(items) > 0 {
 		timer = &items[0]
 	}
-	clock, detail, progress := fmt.Sprintf("%02d:00", deckMinutes), "选择时长，开始专注", float64(0)
+	clock, detail, progress := fmt.Sprintf("%02d:00", deckMinutes), tr(i18n.KeyUiDashboard0c992745), float64(0)
 	if timer != nil {
 		clock, detail, progress = timer.clock(), timer.subtitle(), timer.progress()
 	}
@@ -97,23 +98,23 @@ func (a *App) expandedFocus(r overviewRect) {
 	if timer == nil {
 		chipW := (w - 24) / 3
 		for i, minutes := range []int{15, 25, 45} {
-			Chip(p, fmt.Sprintf("概览专注 %d 分钟", minutes), x+float32(i)*(chipW+12), y+48, chipW, 40, fmt.Sprintf("%d 分钟", minutes), deckMinutes == minutes, func() { deckMinutes = minutes })
+			Chip(p, fmt.Sprintf(tr(i18n.KeyUiDashboardF998010c), minutes), x+float32(i)*(chipW+12), y+48, chipW, 40, fmt.Sprintf(tr(i18n.KeyUiDashboardD78a80fc), minutes), deckMinutes == minutes, func() { deckMinutes = minutes })
 		}
 	}
-	label, icon := "开始专注", "play_arrow"
+	label, icon := tr(i18n.KeyCommonActionStartFocus), "play_arrow"
 	if timer != nil {
 		switch timer.primaryAction() {
 		case "pause":
-			label, icon = "暂停专注", "pause"
+			label, icon = tr(i18n.KeyWidgetMenuPauseFocus), "pause"
 		case "resume":
-			label = "继续专注"
+			label = tr(i18n.KeyWidgetMenuResumeFocus)
 		case "next":
-			label, icon = "下一阶段", "skip_next"
+			label, icon = tr(i18n.KeyUiDashboard8915da48), "skip_next"
 		default:
-			label = "再来一轮"
+			label = tr(i18n.KeyUiDashboard08e34e8c)
 		}
 	}
-	Button(p, "专注主操作", x, y+stackH-48, w, 48, label, icon, false, a.Connected, func() {
+	Button(p, tr(i18n.KeyUiDashboard2ee280d5), x, y+stackH-48, w, 48, label, icon, false, a.Connected, func() {
 		if timer == nil {
 			a.command("timerCreate", a.quickFocusValue())
 			return
@@ -125,8 +126,8 @@ func (a *App) expandedFocus(r overviewRect) {
 func (a *App) expandedTodos(r overviewRect) {
 	p, s := &a.Palette, &a.Palette.Scheme
 	g := expandedGuides(r)
-	a.cardHeader(r, "待办事项")
-	IconButton(p, "添加待办", r.x+r.w-56, r.y+16, 32, 32, "add", false, true, func() { a.openTodoDialog("") })
+	a.cardHeader(r, tr(i18n.KeyWidgetTodoTitle))
+	IconButton(p, tr(i18n.KeyUiDashboardCf873628), r.x+r.w-56, r.y+16, 32, 32, "add", false, true, func() { a.openTodoDialog("") })
 	today, _ := a.todoNow()
 	pending := []goTodo{}
 	for _, item := range a.todoItems() {
@@ -135,13 +136,13 @@ func (a *App) expandedTodos(r overviewRect) {
 		}
 	}
 	slices.SortStableFunc(pending, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
-	a.overviewCount(g, len(pending), "件待完成")
+	a.overviewCount(g, len(pending), tr(i18n.KeyUiDashboardExpandedA97516ca))
 	x, w := g.bodyX, g.bodyW
 	if len(pending) == 0 {
 		y := (g.top + g.bottom - 136) / 2
-		overviewText("今天，轻松一点。", x, y, w, overviewLead, s.OnSurface, 1)
-		overviewText("添加下一件要做的事，按自己的节奏完成。", x, y+44, w, overviewCaption, s.OnSurfaceVariant, 1)
-		Button(p, "概览空态添加待办", x, y+88, 160, 44, "添加待办", "add", false, true, func() { a.openTodoDialog("") })
+		overviewText(tr(i18n.KeyUiDashboardExpanded54aff328), x, y, w, overviewLead, s.OnSurface, 1)
+		overviewText(tr(i18n.KeyUiDashboardExpandedFbb3606a), x, y+44, w, overviewCaption, s.OnSurfaceVariant, 1)
+		Button(p, tr(i18n.KeyUiDashboardExpandedA84ce5c6), x, y+88, 160, 44, tr(i18n.KeyUiDashboardCf873628), "add", false, true, func() { a.openTodoDialog("") })
 		return
 	}
 	rows := int((g.bottom - g.top - 44) / 80)
@@ -151,20 +152,20 @@ func (a *App) expandedTodos(r overviewRect) {
 		}
 		a.todoAgendaRow(item, i, x, g.top+float32(i)*80, w, 72, i == 0, false)
 	}
-	widgetTextAction(p, "概览全部待办", "全部待办 · "+itoa(len(pending)), x, r.y+r.h-48, w, func() { a.navigate(PageTodos) })
+	widgetTextAction(p, tr(i18n.KeyUiDashboard106fb074), tr(i18n.KeyUiDashboard2e8b21ce)+itoa(len(pending)), x, r.y+r.h-48, w, func() { a.navigate(PageTodos) })
 }
 
 func (a *App) expandedQuick(r overviewRect) {
 	p, s := &a.Palette, &a.Palette.Scheme
-	a.cardHeader(r, "快捷设置")
+	a.cardHeader(r, tr(i18n.KeyUiDashboardE5fcb6fe))
 	rows := []struct {
 		title, detail, icon string
 		on                  bool
 		action              func()
 	}{
-		{"灵动岛", "显示在桌面上方", "dialpad", a.Prefs.Island, func() { a.command("toggleVisibility", nil) }},
-		{"勿扰模式", "暂停通知提醒", "volume_up", a.notificationsPaused(), func() { a.pushNative("PauseNotifications", !a.notificationsPaused()) }},
-		{"深色外观", "控制中心显示主题", "dark_mode", a.Palette.Dark, a.toggleDark},
+		{tr(i18n.KeyUiCoui2049dca265), tr(i18n.KeyUiDashboard7ee6a41d), "dialpad", a.Prefs.Island, func() { a.command("toggleVisibility", nil) }},
+		{tr(i18n.KeyUiDashboard00188fe7), tr(i18n.KeyUiDashboard7e32c564), "volume_up", a.notificationsPaused(), func() { a.pushNative("PauseNotifications", !a.notificationsPaused()) }},
+		{tr(i18n.KeyUiDashboard59f58bfe), tr(i18n.KeyUiDashboardBfba2b3f), "dark_mode", a.Palette.Dark, a.toggleDark},
 	}
 	rowH := (r.h - 96) / 3
 	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -195,15 +196,15 @@ func (a *App) expandedQuick(r overviewRect) {
 func (a *App) expandedNotifications(r overviewRect) {
 	p, s := &a.Palette, &a.Palette.Scheme
 	g := expandedGuides(r)
-	a.cardHeader(r, "通知记录")
+	a.cardHeader(r, tr(i18n.KeyUiDashboardExpanded95ee10e5))
 	events := a.historyEvents()
-	a.overviewCount(g, len(events), "条通知")
+	a.overviewCount(g, len(events), tr(i18n.KeyUiDashboardExpanded024027e4))
 	x, w := g.bodyX, g.bodyW
 	if len(events) == 0 {
 		y := (g.top + g.bottom - 104) / 2
-		overviewText("暂时没有通知", x, y, w, overviewLead, s.OnSurface, 1)
-		overviewText("新收到的通知与到期提醒会显示在这里", x, y+44, w, overviewCaption, s.OnSurfaceVariant, 1)
-		widgetTextAction(p, "概览全部通知", "查看全部通知", x, y+80, w, func() { a.navigate(PageNotifications) })
+		overviewText(tr(i18n.KeyUiDashboardExpanded9fd18634), x, y, w, overviewLead, s.OnSurface, 1)
+		overviewText(tr(i18n.KeyUiDashboardExpandedCcc17200), x, y+44, w, overviewCaption, s.OnSurfaceVariant, 1)
+		widgetTextAction(p, tr(i18n.KeyUiDashboardExpanded65c3e022), tr(i18n.KeyUiDashboardExpandedB7b87b6b), x, y+80, w, func() { a.navigate(PageNotifications) })
 		return
 	}
 	rows := int((g.bottom - g.top - 44) / 88)
@@ -229,5 +230,5 @@ func (a *App) expandedNotifications(r overviewRect) {
 			ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+80), style.Width(w), style.Height(1), style.Background(AlphaCol(s.OnSurface, .06))).IgnoreInput(true)
 		}
 	}
-	widgetTextAction(p, "概览全部通知", "查看全部通知", x, r.y+r.h-48, w, func() { a.navigate(PageNotifications) })
+	widgetTextAction(p, tr(i18n.KeyUiDashboardExpanded65c3e022), tr(i18n.KeyUiDashboardExpandedB7b87b6b), x, r.y+r.h-48, w, func() { a.navigate(PageNotifications) })
 }

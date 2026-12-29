@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -132,7 +133,7 @@ func (a *App) pickerSave() {
 	}
 	rgb, ok := parseHexColor(strings.TrimSpace(p.hex))
 	if !ok {
-		p.err = "请输入 6 位 HEX 色值"
+		p.err = tr(i18n.KeyUiColorpicker69d09538)
 		return
 	}
 	if p.key == "IslandDynamicSeedColor" {
@@ -140,7 +141,7 @@ func (a *App) pickerSave() {
 	}
 	a.pushNative(p.key, fmt.Sprintf("#%06X", rgb))
 	a.picker = nil
-	a.toast, a.toastAt = "颜色已更新", a.frameNow
+	a.toast, a.toastAt = tr(i18n.KeyUiColorpickerD69657df), a.frameNow
 }
 
 func (p *pickerState) bounds(w, h float32) ui.Rect {
@@ -169,7 +170,7 @@ func (a *App) colorPickerView(w, h float32) {
 	previousHSV := p.hsv
 	ui.Overlay(func() {
 		back := ui.Box().Key("color-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).
-			Modal().Role(ui.RoleDialog).Label("调色板 · " + p.title)
+			Modal().Role(ui.RoleDialog).Label(tr(i18n.KeyUiColorpicker47653e94) + p.title)
 		back.OverlayShortcut(0, ui.KeyEscape, func() {
 			a.picker = nil
 			a.requestRebuild()
@@ -188,14 +189,14 @@ func (a *App) colorPickerView(w, h float32) {
 			card := ui.Box().Key("color-card").Style(
 				style.Position(style.Absolute), style.Left(r.X), style.Top(r.Y), style.Width(r.W), style.Height(r.H),
 				style.Radius(32), style.Background(Col(t.surface)), style.BorderWidth(1), hairline60(&t),
-			).Label("颜色卡片")
+			).Label(tr(i18n.KeyUiColorpicker08f6911b))
 			elevationStyle(&card, &a.Palette, elevationPopover)
 			popoverMotion(&a.Palette, &card)
 			card.OnClick(func() {})
 			card.Children(func() {
 				for i, rgb := range pickerPresets {
 					rgbVal := rgb
-					swatch := ui.ButtonBase().Key("preset-"+itoa(i)).Style(style.Position(style.Absolute), style.Left(17+float32(i)*36), style.Top(16), style.Width(36), style.Height(40), style.Radius(20), style.Cursor(style.CursorPointer)).Label(fmt.Sprintf("预设颜色 #%06X", rgbVal))
+					swatch := ui.ButtonBase().Key("preset-"+itoa(i)).Style(style.Position(style.Absolute), style.Left(17+float32(i)*36), style.Top(16), style.Width(36), style.Height(40), style.Radius(20), style.Cursor(style.CursorPointer)).Label(fmt.Sprintf(tr(i18n.KeyUiColorpickerEee184fc), rgbVal))
 					swatch.OnClick(func() {
 						p.setRGB(rgbVal)
 						a.requestRebuild()
@@ -205,7 +206,7 @@ func (a *App) colorPickerView(w, h float32) {
 					})
 				}
 				const padW, padH = float32(336), float32(336)
-				pad := ui.Box().Key("color-sv").Style(style.Position(style.Absolute), style.Left(12), style.Top(60), style.Width(padW), style.Height(padH), style.Radius(24), style.Overflow(style.Clip), style.Cursor(style.CursorCrosshair)).Focusable().Label("饱和度与明度")
+				pad := ui.Box().Key("color-sv").Style(style.Position(style.Absolute), style.Left(12), style.Top(60), style.Width(padW), style.Height(padH), style.Radius(24), style.Overflow(style.Clip), style.Cursor(style.CursorCrosshair)).Focusable().Label(tr(i18n.KeyUiColorpickerF7a0d509))
 				padClick(&pad, padW, padH, func(x, y float64) {
 					p.hsv.s, p.hsv.v = x, 1-y
 					p.updateHex()
@@ -240,7 +241,7 @@ func (a *App) colorPickerView(w, h float32) {
 				})
 
 				const hueW, hueH = float32(264), float32(30)
-				hue := ui.Box().Key("color-hue").Style(style.Position(style.Absolute), style.Left(18), style.Top(416), style.Width(hueW), style.Height(hueH), style.Radius(15), style.Overflow(style.Clip), style.Cursor(style.CursorPointer)).Focusable().Label("色相")
+				hue := ui.Box().Key("color-hue").Style(style.Position(style.Absolute), style.Left(18), style.Top(416), style.Width(hueW), style.Height(hueH), style.Radius(15), style.Overflow(style.Clip), style.Cursor(style.CursorPointer)).Focusable().Label(tr(i18n.KeyUiColorpicker59b00949))
 				padClick(&hue, hueW, hueH, func(x, _ float64) {
 					p.hsv.h = math.Mod(.94-x+1, 1)
 					p.updateHex()
@@ -270,7 +271,7 @@ func (a *App) colorPickerView(w, h float32) {
 				shuffle := ui.ButtonBase().Key("color-shuffle").Style(
 					style.Position(style.Absolute), style.Left(294), style.Top(407), style.Width(48), style.Height(48),
 					style.Radius(24), style.Background(Col(t.control)), style.BorderWidth(1), hairline60(&t), style.Cursor(style.CursorPointer),
-				).Label("随机颜色").Tooltip("随机颜色")
+				).Label(tr(i18n.KeyUiColorpickerE51953c6)).Tooltip(tr(i18n.KeyUiColorpickerE51953c6))
 				hoverLayer(&shuffle, Col(t.control), t.text, true)
 				shuffle.OnClick(func() {
 					p.hsv = hsv{rand.Float64(), .5 + rand.Float64()*.4, .8 + rand.Float64()*.2}
@@ -287,7 +288,7 @@ func (a *App) colorPickerView(w, h float32) {
 					field.Style(style.BorderWidth(1), style.BorderColor(Col(t.red)))
 				}
 				field.Children(func() {
-					reset := ui.ButtonBase().Key("color-reset").Style(style.Position(style.Absolute), style.Left(8), style.Top(7), style.Width(40), style.Height(40), style.Radius(20), style.Cursor(style.CursorPointer)).Label("恢复默认颜色").Tooltip("恢复默认颜色")
+					reset := ui.ButtonBase().Key("color-reset").Style(style.Position(style.Absolute), style.Left(8), style.Top(7), style.Width(40), style.Height(40), style.Radius(20), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiColorpicker744a950e)).Tooltip(tr(i18n.KeyUiColorpicker744a950e))
 					reset.OnClick(func() {
 						p.setRGB(p.fallback)
 						a.requestRebuild()
@@ -320,7 +321,7 @@ func (a *App) colorPickerView(w, h float32) {
 							a.pickerSave()
 							a.requestRebuild()
 							return true
-						}).Style(style.Position(style.Absolute), style.Left(60), style.Top(8), style.Width(246), style.Height(38), style.Font(UIFont), style.FontSize(21), style.FontWeight(400), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).Label("HEX 色值")
+						}).Style(style.Position(style.Absolute), style.Left(60), style.Top(8), style.Width(246), style.Height(38), style.Font(UIFont), style.FontSize(21), style.FontWeight(400), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).Label(tr(i18n.KeyUiColorpickerB664179e))
 				})
 				if p.err != "" {
 					Label(p.err, 26, 446, 11, t.red, false, 258)

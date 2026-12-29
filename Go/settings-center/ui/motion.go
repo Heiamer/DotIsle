@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -113,7 +114,7 @@ func (a *App) opening(w, h float32) {
 	elapsed := c.Now().Sub(a.signatureStart).Seconds()
 	_, alpha := sigInk(elapsed, reduced)
 	s := &a.Palette.Scheme
-	cover := ui.ButtonBase().Key("opening-cover").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h), style.Background(Col(s.Surface)), style.Opacity(float32(alpha))).Label("跳过开屏动画")
+	cover := ui.ButtonBase().Key("opening-cover").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h), style.Background(Col(s.Surface)), style.Opacity(float32(alpha))).Label(tr(i18n.KeyUiMotion7e9e5058))
 	cover.OnClick(func() {
 		a.signatureStart = time.Time{}
 		a.resetOpeningLight()

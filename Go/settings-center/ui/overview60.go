@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -77,13 +78,13 @@ func (a *App) overviewOptions60() []string {
 func overviewLabel60(key string) string {
 	switch key {
 	case "music":
-		return "音乐与歌词"
+		return tr(i18n.KeyUiIsland60768d60e4)
 	case "usage":
-		return "用机时长"
+		return tr(i18n.KeyUiHome60E4441369)
 	case "todos":
-		return "今日待办"
+		return tr(i18n.KeyWidgetTodoTodayTitle)
 	case "calendar":
-		return "日历与状态"
+		return tr(i18n.KeyUiOverview60103e0a65)
 	}
 	return overviewName(key)
 }
@@ -119,7 +120,7 @@ func (a *App) saveCenterLayout60() {
 		return
 	}
 	if err := prefs.SaveCenterLayout(filepath.Join(a.Data, "center-layout.json"), a.layout); err != nil {
-		a.pushToast("布局保存失败：" + err.Error())
+		a.pushToast(tr(i18n.KeyUiOverview608b70a83b) + err.Error())
 	}
 }
 
@@ -132,7 +133,7 @@ func (a *App) overview60Page(x, y, w float32) float32 {
 	visible := a.visibleCards60()
 	x, y, w = x+pad, y+top, w-2*pad
 	if len(visible) == 0 {
-		EmptyState60(&t, "overview", "没有显示的概览卡片", "点右上角「编辑布局」选择要显示的内容。", x, y, w, 240, "", nil)
+		EmptyState60(&t, "overview", tr(i18n.KeyUiOverview60458c4ed0), tr(i18n.KeyUiOverview60F84bc8a4), x, y, w, 240, "", nil)
 		return y + 240
 	}
 	shown := func(key string) bool { return containsString(visible, key) }
@@ -261,19 +262,19 @@ func (a *App) overviewItem60(t *tokens60, key string, x, y, w, h float32) {
 
 func (a *App) musicStatus60() (string, string) {
 	if !a.hasTrack() {
-		return "等待播放器", "岛上无歌曲"
+		return tr(i18n.KeyUiOverview601c73a785), tr(i18n.KeyUiOverview60291de43d)
 	}
 	if a.playing() {
-		return "正在播放", "岛上播放中"
+		return tr(i18n.KeyUiOverview6099854c7c), tr(i18n.KeyUiOverview6020406f00)
 	}
-	return "已暂停", "岛上已暂停"
+	return tr(i18n.KeyWidgetFocusPaused), tr(i18n.KeyUiOverview6038b925ec)
 }
 
 // overviewSeekbar60 uses the shared slider gesture (click, drag preview and one
 // release commit) while preserving the B card's 4 DIP rail geometry. Disabled
 // bars fall back to a plain box with no input and no pointer affordance.
 func (a *App) overviewSeekbar60(t *tokens60, x, y, w, h float32, fraction float64, enabled bool, onCommit func(float64)) {
-	control := sliderControl(&a.Palette, "概览播放进度", x, y, w, h, fraction, enabled, onCommit,
+	control := sliderControl(&a.Palette, tr(i18n.KeyUiOverview60660035f7), x, y, w, h, fraction, enabled, onCommit,
 		func(_ *Palette, w, h float32, fracSig *ui.Signal[float64], _ *ui.Signal[bool], enabled bool) {
 			railX, railW := float32(4), w-8
 			railY := (h - 4) / 2
@@ -337,7 +338,7 @@ func (a *App) usageChart60(t *tokens60, x, y, w, h float32) {
 		ui.Box().Style(style.Position(style.Absolute), style.Left(plotX), style.Top(lineY), style.Width(plotW), style.Height(1), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
 		text := "0"
 		if i < 2 {
-			text = fmt.Sprintf("%.0f 分", maxMs*float64(frac)/60000)
+			text = fmt.Sprintf(tr(i18n.KeyUiOverview60905ad80f), maxMs*float64(frac)/60000)
 		}
 		label60(text, x, lineY-8, 12, t.muted, 400, axisW-4)
 	}
@@ -402,19 +403,19 @@ func (a *App) focusToday60() float64 {
 
 func compactDuration60(ms float64) string {
 	if ms <= 0 {
-		return "0 分钟"
+		return tr(i18n.KeyUiOverview6092e929b6)
 	}
 	if ms < 60000 {
-		return "不到 1 分钟"
+		return tr(i18n.KeyUiOverview60Dc6524e8)
 	}
 	minutes := int(math.Round(ms / 60000))
 	if minutes >= 60 {
 		if minutes%60 == 0 {
-			return fmt.Sprintf("%d 小时", minutes/60)
+			return fmt.Sprintf(tr(i18n.KeyUiOverview6057d1b81c), minutes/60)
 		}
-		return fmt.Sprintf("%d 小时 %d 分", minutes/60, minutes%60)
+		return fmt.Sprintf(tr(i18n.KeyUiOverview60Db93b964), minutes/60, minutes%60)
 	}
-	return fmt.Sprintf("%d 分钟", minutes)
+	return fmt.Sprintf(tr(i18n.KeyUiDashboardD78a80fc), minutes)
 }
 
 // ---------------------------------------------------------------------------
@@ -465,7 +466,7 @@ func (a *App) todoRow60(t *tokens60, todo goTodo, x, y, w, h float32, date strin
 		}
 	}
 	row := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+1), style.Width(w), style.Height(h-2), style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
-		style.Hover(style.Background(hoverFill60(t)))).Label("选择待办：" + todo.Title)
+		style.Hover(style.Background(hoverFill60(t)))).Label(tr(i18n.KeyUiOverview60843de175) + todo.Title)
 	row.OnClick(func() {
 		a.focusTaskID60 = todo.ID
 		a.requestRebuild()
@@ -481,12 +482,12 @@ func (a *App) todoRow60(t *tokens60, todo goTodo, x, y, w, h float32, date strin
 		}
 		when, whenInk := todo.Time, t.muted
 		if when == "" {
-			when = "今日"
+			when = tr(i18n.KeyUiOverview60574cd4fb)
 		}
 		if selected && !done {
-			when, whenInk = "当前任务", t.focus
+			when, whenInk = tr(i18n.KeyUiOverview60E94d4252), t.focus
 			if timer, ok := a.currentGoTimer60(); ok && (timer.TodoID == todo.ID || timer.TodoID == "") {
-				when = boolText(timer.Running, "计时中", "已暂停")
+				when = boolText(timer.Running, tr(i18n.KeyIslandTimerRunning), tr(i18n.KeyWidgetFocusPaused))
 			}
 		}
 		label60(todo.Title, 36, (h-18)/2, 13, ink, weight, w-110).Tooltip(todo.Title)
@@ -498,7 +499,7 @@ func (a *App) todoRow60(t *tokens60, todo goTodo, x, y, w, h float32, date strin
 // drawn as a dot.
 func (a *App) todoCheck60(t *tokens60, todo goTodo, x, y float32, done, active bool) {
 	const size float32 = 16
-	check := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(size), style.Height(size), style.Radius(size/2), style.Cursor(style.CursorPointer)).Label("完成：" + todo.Title)
+	check := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(size), style.Height(size), style.Radius(size/2), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiOverview60955c3bc6) + todo.Title)
 	switch {
 	case done:
 		check.Style(style.Background(Col(t.blue)))
@@ -569,12 +570,12 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		}
 		icon60("memory", x+16, iconTop, 16, t.blue)
 		label60("CPU  "+cpu, x+44, textTop, 13, t.text, 500, w/2-38)
-		rightLabel60("内存  "+ram, x+w/2, textTop, w/2-16, 13, t.text, false)
+		rightLabel60(tr(i18n.KeyIslandResidentMemPrefix)+ram, x+w/2, textTop, w/2-16, 13, t.text, false)
 	case "weather":
 		weather, _ := a.State["weather"].(map[string]any)
 		city := stateString(weather, "", "city")
 		temp, tok := stateFloat(weather, "temperature")
-		edit := ui.ButtonBase().Key("overview-weather-city").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Cursor(style.CursorPointer)).Label("设置天气城市").Disabled(!a.Connected)
+		edit := ui.ButtonBase().Key("overview-weather-city").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiIsland20415b8fb6)).Disabled(!a.Connected)
 		edit.OnClick(func() {
 			a.cityPromptAsked = true
 			a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
@@ -582,11 +583,11 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		})
 		icon60("light_mode", x+16, iconTop, 16, t.orange)
 		if city == "" || !tok {
-			label, action := "当地天气", "设置城市"
+			label, action := tr(i18n.KeyUiOverview6098f5f28f), tr(i18n.KeyWidgetEditSetCity)
 			if configured := a.configuredWeatherCity(); configured != "" {
-				label, action = configured+" · 更新中", "更改城市"
+				label, action = configured+tr(i18n.KeyUiOverview601dd050a1), tr(i18n.KeyUiOverview60Bcac1366)
 				if stateString(weather, "", "error") != "" {
-					label, action = "天气获取失败", "重新设置"
+					label, action = tr(i18n.KeyUiOverview6014869e23), tr(i18n.KeyUiOverview600cda6a5e)
 				}
 			}
 			label60(label, x+44, textTop, 13, t.secondary, 400, w-122).IgnoreInput(true)
@@ -596,12 +597,12 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		label60(fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, t.text, 400, w-122).IgnoreInput(true)
 		high, hok := stateFloat(weather, "high")
 		low, lok := stateFloat(weather, "low")
-		right := "实时"
+		right := tr(i18n.KeyWidgetStatusLive)
 		if hok && lok {
 			right = fmt.Sprintf("%d° / %d°", int(math.Round(high)), int(math.Round(low)))
 		}
 		if stateBool(weather, "stale") {
-			right = "待更新"
+			right = tr(i18n.KeyUiOverview6030e81c81)
 		}
 		rightLabel60(right, x+w-92, textTop+1, 76, 12, t.secondary, false).IgnoreInput(true)
 	case "hardware":
@@ -616,9 +617,9 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		if hasGPU && gpu >= 0 {
 			leftLabel = fmt.Sprintf("GPU  %.0f%%", gpu)
 		} else if m.hasSizes && m.totalGiB > 0 {
-			leftLabel = fmt.Sprintf("内存  %.1f / %.0f GB", m.usedGiB, m.totalGiB)
+			leftLabel = fmt.Sprintf(tr(i18n.KeyUiOverview60Fbf800c6), m.usedGiB, m.totalGiB)
 		}
-		rightLabel := "运行平稳"
+		rightLabel := tr(i18n.KeyUiOverview606b2679e7)
 		if hasRx && hasTx && (rx > 0 || tx > 0) {
 			fmtRate := func(kbps float64) string {
 				if kbps >= 1024 {
@@ -636,11 +637,11 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 		devices := a.wirelessBatteries()
 		m := a.widgetSystemMetrics()
 		icon := "headphones"
-		name := "未连接无线外设"
+		name := tr(i18n.KeyUiOverview60Abe4148d)
 		pct := float64(0)
 		known := false
 		ink := t.muted
-		rightText := "外设设置"
+		rightText := tr(i18n.KeyUiOverview60D929a14b)
 		if len(devices) > 0 {
 			device := devices[0]
 			name = device.name
@@ -657,7 +658,7 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 			}
 		} else if m.hasBattery && m.battery >= 0 {
 			icon = "battery_full"
-			name = boolText(m.power, "本机电源（充电中）", "本机电池")
+			name = boolText(m.power, tr(i18n.KeyUiOverview60E58e24a3), tr(i18n.KeyUiOverview607a8325cb))
 			known = true
 			pct = m.battery
 			ink = t.green
@@ -665,7 +666,7 @@ func (a *App) statusRow60(t *tokens60, x, y, w, h float32, kind string) {
 				ink = t.orange
 			}
 		}
-		devBtn := ui.ButtonBase().Key("overview-device-row").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Cursor(style.CursorPointer)).Label("蓝牙与外设设置")
+		devBtn := ui.ButtonBase().Key("overview-device-row").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiOverview602f9d700b))
 		devBtn.OnClick(func() { a.openSettings(5) })
 		icon60(icon, x+16, iconTop, 16, t.text).IgnoreInput(true)
 		label60(name, x+44, textTop, 13, t.text, 400, w-128).IgnoreInput(true)
@@ -682,21 +683,21 @@ func weatherLabel60(weather map[string]any) string {
 	code, _ := stateFloat(weather, "code")
 	switch {
 	case code == 0:
-		return "晴朗"
+		return tr(i18n.KeyWidgetWeatherSunny)
 	case code >= 1 && code <= 3:
-		return "多云"
+		return tr(i18n.KeyWidgetWeatherCloudy)
 	case code == 45 || code == 48:
-		return "有雾"
+		return tr(i18n.KeyWidgetWeatherFoggy)
 	case code >= 51 && code <= 67:
-		return "有雨"
+		return tr(i18n.KeyUiOverview60690a2e1a)
 	case code >= 71 && code <= 77:
-		return "有雪"
+		return tr(i18n.KeyUiOverview60Feb98917)
 	case code >= 80 && code <= 86:
-		return "阵雨"
+		return tr(i18n.KeyWidgetWeatherShowers)
 	case code >= 95 && code <= 99:
-		return "雷雨"
+		return tr(i18n.KeyWidgetWeatherThunderstorm)
 	}
-	return "天气更新中"
+	return tr(i18n.KeyUiOverview607f083d67)
 }
 
 func (a *App) layoutEditor60(t *tokens60, w, h float32) {
@@ -712,8 +713,8 @@ func (a *App) layoutEditor60(t *tokens60, w, h float32) {
 		panel.Style(style.Width(width)).Style(style.Height(height))
 		modalSurface60(&panel, t)
 		panel.Children(func() {
-			heading60("自定义概览布局", 26, 22, 20, t.text, 300)
-			label60("选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
+			heading60(tr(i18n.KeyUiOverview6099555c2f), 26, 22, 20, t.text, 300)
+			label60(tr(i18n.KeyUiOverview60D13f45fc), 26, 54, 12, t.secondary, 400, 400)
 			options := a.overviewOptions60()
 			// TODO(mygo 1.0): .Height(listH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.ScrollView().Key("overview-visibility-list").Style(style.Position(style.Absolute), style.Left(24), style.Top(80), style.Width(width-48), style.Height(listH)).Children(func() {
@@ -731,16 +732,16 @@ func (a *App) layoutEditor60(t *tokens60, w, h float32) {
 							} else {
 								a.layoutDraft60 = append(a.layoutDraft60, key)
 							}
-						}).Label("显示" + label).Role(ui.RoleCheckBox).Checked(on)
+						}).Label(tr(i18n.KeyWidgetShortcutDisplay) + label).Role(ui.RoleCheckBox).Checked(on)
 					}
 				})
 			})
 			footer := height - 58
-			Button60(t, "恢复默认", 26, footer, 100, 36, "恢复默认", "", 1, true, func() {
+			Button60(t, tr(i18n.KeyUiCoui20A191935b), 26, footer, 100, 36, tr(i18n.KeyUiCoui20A191935b), "", 1, true, func() {
 				a.layoutDraft60 = append([]string{}, defaultCards60...)
 			})
-			Button60(t, "取消", 260, footer, 88, 36, "取消", "", 1, true, func() { a.layoutEdit60 = false })
-			Button60(t, "保存", 358, footer, 96, 36, "保存", "", 0, true, func() {
+			Button60(t, tr(i18n.KeyUiBackupPanel4d0b4688), 260, footer, 88, 36, tr(i18n.KeyUiBackupPanel4d0b4688), "", 1, true, func() { a.layoutEdit60 = false })
+			Button60(t, tr(i18n.KeyUiCalendarSyncFadf24db), 358, footer, 96, 36, tr(i18n.KeyUiCalendarSyncFadf24db), "", 0, true, func() {
 				saved := make([]string, 0, len(a.layoutDraft60))
 				for _, key := range options {
 					if containsString(a.layoutDraft60, key) {

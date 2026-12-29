@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"math"
 
 	"github.com/egoist/mygo/style"
@@ -321,7 +322,7 @@ func (a *App) paintMatrixOpening(w, h float32, elapsed float64, reduced bool) {
 		if globalAlpha <= 0.002 {
 			return
 		}
-		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Label("Dotisle Rossela 字标").IgnoreInput(true).
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Label(tr(i18n.KeyUiSignature6c5b7e9c)).IgnoreInput(true).
 			Draw(func(pc *ui.Painter, _ ui.Rect) {
 				tr := func(pt sigPoint) (float32, float32) {
 					return float32(cache.tx + pt.x*cache.scale), float32(cache.ty + pt.y*cache.scale)
@@ -352,7 +353,7 @@ func (a *App) paintMatrixOpening(w, h float32, elapsed float64, reduced bool) {
 	glyphAlpha := (1.0 - morph) * globalAlpha
 	vectorAlpha := morph * globalAlpha
 
-	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Label("Dotisle Rossela 字标").IgnoreInput(true).
+	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Label(tr(i18n.KeyUiSignature6c5b7e9c)).IgnoreInput(true).
 		Draw(func(pc *ui.Painter, _ ui.Rect) {
 			// Layer 1: 全屏均匀字符矩阵 + 锐利方格拼出 Rossela 字标
 			if glyphAlpha > 0.002 {

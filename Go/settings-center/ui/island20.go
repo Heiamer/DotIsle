@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"strings"
@@ -48,13 +49,13 @@ func (a *App) island20Page(x, y, w float32) float32 {
 }
 
 func (a *App) islandPresets20(t *tokens60, x, y, w float32) float32 {
-	y = SectionHeader60(t, "快速配置", "点击后立即生效。三套配置都会开启全屏自动隐藏。", x, y, w)
+	y = SectionHeader60(t, tr(i18n.KeyUiIsland20E8bd778c), tr(i18n.KeyUiIsland208dcf689a), x, y, w)
 	presets := [...]struct {
 		key, title, badge, desc string
 	}{
-		{"music", "纯净听歌党", "推荐", "标准岛，关闭双胶囊"},
-		{"productivity", "桌面效率党", "办公", "标准岛，开启双胶囊、验证码和设备提醒"},
-		{"gaming", "游戏防误触", "沉浸", "迷你胶囊，关闭双胶囊"},
+		{"music", tr(i18n.KeyUiIsland20D0e9c394), tr(i18n.KeyUiIsland2062b46f24), tr(i18n.KeyUiIsland20Cafb3138)},
+		{"productivity", tr(i18n.KeyUiIsland207bb12354), tr(i18n.KeyUiIsland20743d047b), tr(i18n.KeyUiIsland202df5eef3)},
+		{"gaming", tr(i18n.KeyUiIsland20590f9730), tr(i18n.KeyUiIsland203613f20a), tr(i18n.KeyUiIsland20F374c07a)},
 	}
 	const gap = themes.CardGap60
 	const cardH float32 = 76
@@ -79,7 +80,7 @@ func (a *App) islandPresets20(t *tokens60, x, y, w float32) float32 {
 
 func (a *App) renderPresetCard20(t *tokens60, x, y, w, h float32, key, title, badge, desc string) {
 	active := a.activePreset20 == key
-	btn := ui.ButtonBase().Key("island-preset-"+key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(themes.RadiusCard60), style.Cursor(style.CursorPointer)).Label("场景预设 " + title)
+	btn := ui.ButtonBase().Key("island-preset-"+key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(themes.RadiusCard60), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiIsland20250daf06) + title)
 	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 	btn.Style(style.Background(Col(t.surface)))
 	if active {
@@ -97,7 +98,7 @@ func (a *App) renderPresetCard20(t *tokens60, x, y, w, h float32, key, title, ba
 		tag := badge
 		tagCol := t.secondary
 		if active {
-			tag = "使用中"
+			tag = tr(i18n.KeyUiIsland20E6aa2cbd)
 			tagCol = t.blue
 		}
 		chip60(t, tag, w-themes.CardPad60-52, 12, 52, 22, tagCol, active)
@@ -116,7 +117,7 @@ func (a *App) applyScenePreset20(key string) {
 		d.dirty = true
 		a.islandDraft = d
 		a.applyIsland60()
-		a.pushToast("已切换「纯净听歌党」预设（即时生效）")
+		a.pushToast(tr(i18n.KeyUiIsland20Cdc04330))
 	case "productivity":
 		d.sizeMode = "classic"
 		d.dualSatellite = true
@@ -128,7 +129,7 @@ func (a *App) applyScenePreset20(key string) {
 		d.dirty = true
 		a.islandDraft = d
 		a.applyIsland60()
-		a.pushToast("已切换「桌面效率党」预设（即时生效）")
+		a.pushToast(tr(i18n.KeyUiIsland20241124e9))
 	case "gaming":
 		d.sizeMode = "mini"
 		d.dualSatellite = false
@@ -136,20 +137,20 @@ func (a *App) applyScenePreset20(key string) {
 		d.dirty = true
 		a.islandDraft = d
 		a.applyIsland60()
-		a.pushToast("已切换「游戏防误触」预设（即时生效）")
+		a.pushToast(tr(i18n.KeyUiIsland20121393f8))
 	}
 }
 
 // islandGuide20 pairs the connection state with the three gestures worth knowing.
 func (a *App) islandGuide20(t *tokens60, x, y, w float32) float32 {
-	status, hint, tone := "等待连接", "请启动点屿主程序以查看预览。", themes.ToneWarning
+	status, hint, tone := tr(i18n.KeyUiCoui205496f3e8), tr(i18n.KeyUiIsland20A72bf5b8), themes.ToneWarning
 	if a.Connected {
-		status, hint, tone = "已连接", "更改设置后立即生效。", themes.ToneSuccess
+		status, hint, tone = tr(i18n.KeyUiExtensions2065fe35c4), tr(i18n.KeyUiIsland20448c524d), themes.ToneSuccess
 	}
 	steps := [...][3]string{
-		{"target", "点击或悬停", "展开卡片，切歌、调进度和音量"},
-		{"layers", "滚动滚轮", "切换音乐、番茄钟和常驻内容"},
-		{"open_with", "拖动或右键", "拖到屏幕两侧贴边，右键隐藏"},
+		{"target", tr(i18n.KeyUiIsland20255f991b), tr(i18n.KeyUiIsland200fec6cb5)},
+		{"layers", tr(i18n.KeyUiIsland206638a54f), tr(i18n.KeyUiIsland20698d4e7c)},
+		{"open_with", tr(i18n.KeyUiIsland209180dabd), tr(i18n.KeyUiIsland20Ebde78ce)},
 	}
 	const headH, stepH float32 = 46, 50
 	h := headH
@@ -161,13 +162,13 @@ func (a *App) islandGuide20(t *tokens60, x, y, w float32) float32 {
 	right := x + w - 8
 	if !a.Shell60 {
 		// Shell60 already places the tutorial in its title bar.
-		Button60(t, "30 秒教程", right-102, y+8, 102, 30, "30 秒教程", "play_arrow", ButtonKindSecondary, true, func() {
+		Button60(t, tr(i18n.KeyUiCoui20F856d672), right-102, y+8, 102, 30, tr(i18n.KeyUiCoui20F856d672), "play_arrow", ButtonKindSecondary, true, func() {
 			a.startGestureTutorial()
 			a.Refresh()
 		})
 		right -= 108
 	}
-	guide := boolText(a.guideCollapsed60, "收起指南", "展开指南")
+	guide := boolText(a.guideCollapsed60, tr(i18n.KeyUiIsland20A501feac), tr(i18n.KeyUiIsland2075726251))
 	Button60(t, guide, right-76, y+8, 76, 30, guide, "", ButtonKindText, true, func() {
 		a.guideCollapsed60 = !a.guideCollapsed60
 	})
@@ -197,7 +198,7 @@ func (a *App) islandStatusGroup20(t *tokens60, x, y, w float32) float32 {
 	city := strings.TrimSpace(a.configuredWeatherCity())
 	weatherVal := weatherLabel60(weather)
 	if city == "" && weatherVal == "" {
-		weatherVal = "未设置城市 · 点击配置"
+		weatherVal = tr(i18n.KeyUiIsland20505caf0f)
 	} else if weatherVal == "" {
 		weatherVal = city
 	}
@@ -206,7 +207,7 @@ func (a *App) islandStatusGroup20(t *tokens60, x, y, w float32) float32 {
 		style.Radius(themes.RadiusCard60),
 		style.Hover(style.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))),
 		style.Cursor(style.CursorPointer),
-	).Label("设置天气城市")
+	).Label(tr(i18n.KeyUiIsland20415b8fb6))
 	// TODO(mygo 1.0): this handler changes a.cityPrompt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	r0.OnClick(func() {
 		a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
@@ -217,8 +218,8 @@ func (a *App) islandStatusGroup20(t *tokens60, x, y, w float32) float32 {
 		ui.Box().Style(style.Position(style.Absolute), style.Left(20), style.Top(13), style.Width(36), style.Height(36), style.Radius(12), style.Background(AlphaCol(t.orange, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
 			icon60("light_mode", 9, 9, 18, t.orange)
 		})
-		label60("天气与所在城市", 68, 12, 15, t.text, 500, 200).IgnoreInput(true)
-		label60("用于在灵动岛常驻条与桌面组件中显示实时温度", 68, 35, 12, t.secondary, 400, w-300).Style(style.Overflow(style.Clip)).IgnoreInput(true)
+		label60(tr(i18n.KeyUiIsland201a654b56), 68, 12, 15, t.text, 500, 200).IgnoreInput(true)
+		label60(tr(i18n.KeyUiIsland20142455b8), 68, 35, 12, t.secondary, 400, w-300).Style(style.Overflow(style.Clip)).IgnoreInput(true)
 		rightLabel60(weatherVal+"  ›", w-240, 21, 220, 13, t.secondary, false).IgnoreInput(true)
 	})
 
@@ -230,16 +231,16 @@ func (a *App) islandStatusGroup20(t *tokens60, x, y, w float32) float32 {
 	mem, _ := stateFloat(metrics, "memoryPercent")
 	bat, _ := a.State["battery"].(map[string]any)
 	batPct, hasBat := stateFloat(bat, "percent")
-	sysVal := fmt.Sprintf("CPU %.0f%% · 内存 %.0f%%", cpu, mem)
+	sysVal := fmt.Sprintf(tr(i18n.KeyUiIsland20B74e3327), cpu, mem)
 	if hasBat && batPct >= 0 {
-		sysVal += fmt.Sprintf(" · 电量 %.0f%%", batPct)
+		sysVal += fmt.Sprintf(tr(i18n.KeyUiIsland201a174c7b), batPct)
 	}
 	// TODO(mygo 1.0): .Background(AlphaCol(t.green, t.spec.SemIconBgAlpha())) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y1+13), style.Width(36), style.Height(36), style.Radius(12), style.Background(AlphaCol(t.green, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
 		icon60("bolt", 9, 9, 18, t.green)
 	})
-	label60("系统实时负载与电量", x+68, y1+12, 15, t.text, 500, 220)
-	label60("同步自原生内核，可按需在上方开启常驻监控显示", x+68, y1+35, 12, t.secondary, 400, w-320).Style(style.Overflow(style.Clip))
+	label60(tr(i18n.KeyUiIsland201fdab862), x+68, y1+12, 15, t.text, 500, 220)
+	label60(tr(i18n.KeyUiIsland203210385b), x+68, y1+35, 12, t.secondary, 400, w-320).Style(style.Overflow(style.Clip))
 	rightLabel60(sysVal, x+w-260, y1+21, 240, 13, t.secondary, false)
 
 	// 行 3：高频设置快捷直达（解决 Issue #30 找不到各项设置藏在哪的问题）
@@ -249,15 +250,15 @@ func (a *App) islandStatusGroup20(t *tokens60, x, y, w float32) float32 {
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(y2+13), style.Width(36), style.Height(36), style.Radius(12), style.Background(AlphaCol(t.blue, t.spec.SemIconBgAlpha()))).IgnoreInput(true).Children(func() {
 		icon60("settings", 9, 9, 18, t.blue)
 	})
-	label60("常用进阶设置直达", x+68, y2+12, 15, t.text, 500, 180)
-	label60("直达歌词来源、通知筛选与灵动岛材质动效", x+68, y2+35, 12, t.secondary, 400, w-400).Style(style.Overflow(style.Clip))
-	Button60(t, "音乐歌词设置", x+w-316, y2+14, 92, 34, "音乐歌词", "", 1, true, func() {
+	label60(tr(i18n.KeyUiIsland20Eaaf04bf), x+68, y2+12, 15, t.text, 500, 180)
+	label60(tr(i18n.KeyUiIsland208097b975), x+68, y2+35, 12, t.secondary, 400, w-400).Style(style.Overflow(style.Clip))
+	Button60(t, tr(i18n.KeyUiIsland2041cc1d7f), x+w-316, y2+14, 92, 34, tr(i18n.KeyUiIsland2083f24dc0), "", 1, true, func() {
 		a.openSettings(132)
 	})
-	Button60(t, "通知提醒设置", x+w-216, y2+14, 92, 34, "通知提醒", "", 1, true, func() {
+	Button60(t, tr(i18n.KeyUiIsland204149301d), x+w-216, y2+14, 92, 34, tr(i18n.KeyUiIsland201613e49e), "", 1, true, func() {
 		a.openSettings(2)
 	})
-	Button60(t, "材质与动效", x+w-116, y2+14, 96, 34, "材质动效", "", 1, true, func() {
+	Button60(t, tr(i18n.KeyUiIsland20F23112b6), x+w-116, y2+14, 96, 34, tr(i18n.KeyUiIsland20E83881b5), "", 1, true, func() {
 		a.openUnifiedIslandSetting(129)
 	})
 
@@ -287,8 +288,8 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 		cur += row
 		rule60(t, left, cur, inner)
 	}
-	wideRow("灵动岛形态", func(top float32) {
-		segmented60(t, []string{"标准悬浮岛", "迷你胶囊"}, right-216, top, 216, 30, mode, func(i int) {
+	wideRow(tr(i18n.KeyUiIsland20512521f4), func(top float32) {
+		segmented60(t, []string{tr(i18n.KeyUiIsland203963600b), tr(i18n.KeyUiIsland2032af51e4)}, right-216, top, 216, 30, mode, func(i int) {
 			next := a.islandDraft
 			if i == 1 {
 				next.sizeMode = "mini"
@@ -302,8 +303,8 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 	})
 	// 4 档灵动岛原生材质：曜光流体 / 冰雾毛玻璃 / 流彩渐变 / 曜黑哑光
 	curMat := materialSelectedValue60(a.settings(), "IslandMaterial", "SolidDark")
-	label60("灵动岛材质", left, cur+11, themes.TypeBodyStrong60.Size, t.text, 500, 140)
-	rightLabel60("四档原生渲染材质 · 实时生效", right-210, cur+12, 210, 11.5, t.muted, false)
+	label60(tr(i18n.KeyUiIsland20A4c7f42a), left, cur+11, themes.TypeBodyStrong60.Size, t.text, 500, 140)
+	rightLabel60(tr(i18n.KeyUiIsland20196fdec0), right-210, cur+12, 210, 11.5, t.muted, false)
 	const matGap float32 = 8
 	matBtnW := (inner - matGap*float32(len(materialOptions)-1)) / float32(len(materialOptions))
 	for i, opt := range materialOptions {
@@ -317,7 +318,7 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 			for _, key := range islandMaterialKeys60 {
 				a.pushNative(key, opt[1])
 			}
-			a.pushToast("已切换为「" + opt[0] + "」材质")
+			a.pushToast(tr(i18n.KeyUiIsland2069ea789f) + opt[0] + tr(i18n.KeyUiIsland2041ebb23e))
 		}).AccessSelected(active)
 	}
 	cur += matRowH
@@ -331,38 +332,38 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 		cur += row
 		rule60(t, left, cur, inner)
 	}
-	rangeRow("顶部悬空距", "island-top-gap", d.topGap, 0, 24, func(value float64) {
+	rangeRow(tr(i18n.KeyUiIsland200b09919d), "island-top-gap", d.topGap, 0, 24, func(value float64) {
 		next := a.islandDraft
 		next.topGap = math.Round(value)
 		next.dirty = true
 		a.islandDraft = next
 		a.applyIsland60()
 	})
-	cur = SettingRow60(t, left, cur, inner, "全屏应用自动隐藏", "退出全屏后自动恢复显示。", true, func(rx, ry, rh float32) {
+	cur = SettingRow60(t, left, cur, inner, tr(i18n.KeyUiIsland2060317a33), tr(i18n.KeyUiIsland205246cfb7), true, func(rx, ry, rh float32) {
 		toggle60(t, rx-36, ry+(rh-24)/2, d.hideFullscreen, func() {
 			next := a.islandDraft
 			next.hideFullscreen = !next.hideFullscreen
 			next.dirty = true
 			a.islandDraft = next
 			a.applyIsland60()
-		}).Label("全屏应用自动隐藏")
+		}).Label(tr(i18n.KeyUiIsland2060317a33))
 	})
-	wideRow("显示所在屏幕", func(top float32) { a.islandDisplayPicker(right-216, top, 216, 30) })
-	rangeRow("展开卡片圆角", "island-corner", d.cornerRadius, 8, 48, func(value float64) {
+	wideRow(tr(i18n.KeyUiIsland20Ca84ded4), func(top float32) { a.islandDisplayPicker(right-216, top, 216, 30) })
+	rangeRow(tr(i18n.KeyUiIsland20Ac34aa8d), "island-corner", d.cornerRadius, 8, 48, func(value float64) {
 		next := a.islandDraft
 		next.cornerRadius = math.Round(value)
 		next.dirty = true
 		a.islandDraft = next
 		a.applyIsland60()
 	})
-	SettingRow60(t, left, cur, inner, "多任务双胶囊显示", "听歌时，将运行中的番茄钟单独显示。", false, func(rx, ry, rh float32) {
+	SettingRow60(t, left, cur, inner, tr(i18n.KeyUiIsland209bdcca01), tr(i18n.KeyUiIsland2017cb5171), false, func(rx, ry, rh float32) {
 		toggle60(t, rx-36, ry+(rh-24)/2, d.dualSatellite, func() {
 			next := a.islandDraft
 			next.dualSatellite = !next.dualSatellite
 			next.dirty = true
 			a.islandDraft = next
 			a.applyIsland60()
-		}).Label("多任务双胶囊显示")
+		}).Label(tr(i18n.KeyUiIsland209bdcca01))
 	})
 	return y + h
 }
@@ -373,8 +374,8 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 	const rowH = themes.RowHeight56 + themes.Grid60
 	cardH := headerH + float32(len(a.islandDraft.order))*rowH + themes.SpaceSM60
 	card60(t, x, y, w, cardH, themes.RadiusCard60)
-	heading60("上岛模块与顺序", x+themes.CardPad60, y+13, themes.TypeSectionTitle60.Size, t.text, 160)
-	rightLabel60("拖动把手排序", x+w-themes.CardPad60-100, y+15, 100, themes.TypeCaption60.Size, t.secondary, false)
+	heading60(tr(i18n.KeyUiIsland20E4ddf169), x+themes.CardPad60, y+13, themes.TypeSectionTitle60.Size, t.text, 160)
+	rightLabel60(tr(i18n.KeyUiIsland20F0cee535), x+w-themes.CardPad60-100, y+15, 100, themes.TypeCaption60.Size, t.secondary, false)
 
 	modIcons := map[string]struct {
 		icon  string
@@ -400,7 +401,7 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 			ui.Box().Style(style.Position(style.Absolute), style.Left(x+12), style.Top(cursor+4), style.Width(w-24), style.Height(rowH-8), style.Radius(10), style.Background(Col(t.rowActive))).IgnoreInput(true)
 		}
 
-		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(style.Position(style.Absolute), style.Left(x+14), style.Top(cursor+(rowH-36)/2), style.Width(28), style.Height(36), style.Radius(8), style.Cursor(style.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
+		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(style.Position(style.Absolute), style.Left(x+14), style.Top(cursor+(rowH-36)/2), style.Width(28), style.Height(36), style.Radius(8), style.Cursor(style.CursorGrab)).Label(tr(i18n.KeyUiIsland2087c702fd) + label[0] + tr(i18n.KeyUiIsland2020ee03ce))
 		var startY float32
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
@@ -473,7 +474,7 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 				a.applyIsland60()
 			}).Label(label[0])
 		} else {
-			chip60(t, "核心常驻", x+w-themes.CardPad60-66, cursor+(rowH-22)/2, 66, 22, t.secondary, false)
+			chip60(t, tr(i18n.KeyUiIsland20C1810cf9), x+w-themes.CardPad60-66, cursor+(rowH-22)/2, 66, 22, t.secondary, false)
 		}
 	}
 	return y + cardH

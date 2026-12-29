@@ -28,44 +28,38 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	size := rectSize()
 	uv := pos / max(size, vec2(1.0, 1.0))
 
-	// 1. 顺光方向对角基底渐变（左上受光，右下沉稳）
+	// 1. Directional diagonal base gradient (top-left lit, bottom-right grounded)
 	diag := clamp(uv.x*0.42+uv.y*0.58, 0.0, 1.0)
 	col := mix(BaseTL, BaseBR, diag)
 
-	// 2. 左上 32° 主自然窗光柔和漫射团 + 克制斜向流动建筑天光波带（为上层光学玻璃提供通透折射基底）
+	// 2. Soft 32-deg natural key wash + subtle skylight beams
 	pSun := (uv - vec2(0.14+0.035*sin(Phase*0.45), 0.06+0.025*cos(Phase*0.38))) * vec2(0.85, 1.15)
 	sunWash := exp(-dot(pSun, pSun) / 0.34)
 
-	// 顶部偏右一缕极轻薄的天光空气透视
 	pSky := (uv - vec2(0.68+0.04*cos(Phase*0.32), 0.10+0.025*sin(Phase*0.41))) * vec2(0.95, 1.35)
 	skyWash := exp(-dot(pSky, pSky) / 0.28)
 
-	// 右下极远端微弱石膏/环境反射光，平衡构图重心
 	pBounce := (uv - vec2(0.86-0.03*sin(Phase*0.29), 0.88)) * vec2(1.0, 1.2)
 	bounceWash := exp(-dot(pBounce, pBounce) / 0.24)
 
-	// 柔和斜向建筑天光波带，在呼吸中缓慢漫游，让玻璃透射产生自然光学纵深
 	beamDistA := (uv.x*0.72 - uv.y*0.58 + 0.12 + 0.05*sin(Phase*0.38)) / 0.26
 	beamA := exp(-(beamDistA * beamDistA))
 	beamDistB := (uv.x*0.55 + uv.y*0.78 - 0.92 + 0.04*cos(Phase*0.31)) / 0.32
 	beamB := exp(-(beamDistB * beamDistB))
 
 	if Dark >= 0.5 {
-		// 深色暗室：纯正碳黑底板上仅叠加极克制银灰顶光漫射，绝不发藏青或蓝紫
 		col += KeyLight * (sunWash*0.24 + beamA*0.12) * Intensity
 		col += AirTint * (skyWash*0.14 + beamB*0.06) * Intensity
 		col += WarmBounce * bounceWash * (0.08 * Intensity)
 	} else {
-		// 浅色展馆：纯净无彩色冷雾石膏底面上落下一缕自然窗光，清晰托出透明光学玻璃的质感
 		col = mix(col, KeyLight, clamp((sunWash*0.54+beamA*0.30)*Intensity, 0.0, 0.68))
 		col = mix(col, AirTint, clamp((skyWash*0.26+beamB*0.16)*Intensity, 0.0, 0.34))
 		col = mix(col, WarmBounce, clamp(bounceWash*0.18*Intensity, 0.0, 0.22))
-		// 底部与右下极克制沉稳阴影压暗（约 6% 向 BaseBR 过渡），塑造建筑空间景深
 		depthMask := smoothstep(0.35, 1.0, uv.y*0.65+uv.x*0.35)
 		col = mix(col, BaseBR, depthMask*0.10)
 	}
 
-	// 4. 极微弱有序抖动消除 8-bit 梯度色带
+	// 4. Subtle ordered dither to eliminate 8-bit banding
 	dither := (fract(sin(dot(pos, vec2(12.9898, 78.233)))*43758.5453) - 0.5) * (1.0 / 255.0)
 	col = clamp(col+vec3(dither), 0.0, 1.0)
 	return vec4(col, 1.0)

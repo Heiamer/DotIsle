@@ -3,6 +3,7 @@ package ui
 
 import (
 	"cmp"
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"slices"
@@ -100,12 +101,12 @@ func (a *App) dashboardMusic(r overviewRect) {
 	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(r, "音乐")
-	status := "未播放"
+	a.cardHeader(r, tr(i18n.KeyUiDashboardAfb3c40c))
+	status := tr(i18n.KeyUiDashboard6d97e334)
 	if a.hasTrack() {
-		status = "已暂停"
+		status = tr(i18n.KeyWidgetFocusPaused)
 		if a.playing() {
-			status = "播放中"
+			status = tr(i18n.KeyWidgetNoisePlaying)
 		}
 	}
 	cardBadge(p, status, x+w-84, y+14, 64, a.playing())
@@ -132,21 +133,21 @@ func (a *App) dashboardMusic(r overviewRect) {
 	}
 	title, artist := a.trackTitle(), a.trackArtist()
 	if !a.hasTrack() {
-		title, artist = "还没有播放音乐", "打开播放器后自动连接"
+		title, artist = tr(i18n.KeyUiDashboardF80afec7), tr(i18n.KeyUiDashboard533e69f2)
 	}
 	Label(title, x+tx, y+55, titleSize, s.OnSurface, true, w-tx-20)
 	Label(artist, x+tx, y+84, 11, s.OnSurfaceVariant, false, w-tx-20)
 	lyric := stateString(a.lyricFrame(), "", "currentLine")
 	if lyric == "" {
-		lyric = "等待歌词"
+		lyric = tr(i18n.KeyUiDashboard506eabc7)
 		if !a.hasTrack() {
-			lyric = "播放器就绪后，歌曲与歌词会同步到这里"
+			lyric = tr(i18n.KeyUiDashboardD75fc52d)
 		}
 	}
 	Label(lyric, x+20, y+127, 13, s.OnSurfaceVariant, false, w-40)
 	Label(stateString(a.lyricFrame(), "", "currentTranslation"), x+20, y+148, 10, s.OnSurfaceVariant, false, w-40)
 	fraction, duration := a.mediaFraction()
-	Seekbar(p, "播放进度", x+20, y+r.h-98, w-40, 20, fraction, stateBool(a.State, "canSeek"), func(f float64) { a.seekTo(f, duration) })
+	Seekbar(p, tr(i18n.KeyUiDashboard7a5c0fd3), x+20, y+r.h-98, w-40, 20, fraction, stateBool(a.State, "canSeek"), func(f float64) { a.seekTo(f, duration) })
 	Label(formatTimerTime(int64(a.interpolatedPosition())), x+20, y+r.h-79, 10, s.OnSurfaceVariant, false, 48)
 	Label(formatTimerTime(int64(duration)), x+w-62, y+r.h-79, 10, s.OnSurfaceVariant, false, 44)
 	a.dashboardTransport(x+(w-172)/2, y+r.h-56)
@@ -155,13 +156,13 @@ func (a *App) dashboardMusic(r overviewRect) {
 func (a *App) dashboardTransport(x, y float32) {
 	p := &a.Palette
 	enabled := a.hasTrack()
-	IconButton(p, "上一首", x, y+2, 40, 40, "skip_previous", false, enabled, func() { a.mediaCommand("previous") })
-	icon, label := "play_arrow", "开始播放"
+	IconButton(p, tr(i18n.KeyWidgetMenuPrevTrack), x, y+2, 40, 40, "skip_previous", false, enabled, func() { a.mediaCommand("previous") })
+	icon, label := "play_arrow", tr(i18n.KeyUiDashboardEc6b94fc)
 	if a.playing() {
-		icon, label = "pause", "暂停播放"
+		icon, label = "pause", tr(i18n.KeyUiDashboard00673eae)
 	}
 	IconButton(p, label, x+64, y, 44, 44, icon, true, enabled, func() { a.mediaCommand("toggle") })
-	IconButton(p, "下一首", x+132, y+2, 40, 40, "skip_next", false, enabled, func() { a.mediaCommand("next") })
+	IconButton(p, tr(i18n.KeyWidgetMenuNextTrack), x+132, y+2, 40, 40, "skip_next", false, enabled, func() { a.mediaCommand("next") })
 }
 
 func (a *App) dashboardFocus(r overviewRect) {
@@ -171,13 +172,13 @@ func (a *App) dashboardFocus(r overviewRect) {
 	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(r, "专注计时")
-	IconButton(p, "打开全部计时", x+w-50, y+10, 32, 32, "timer", false, true, func() { a.navigate(PageFocus) })
+	a.cardHeader(r, tr(i18n.KeyWidgetFocusTitle))
+	IconButton(p, tr(i18n.KeyUiDashboard82b317bc), x+w-50, y+10, 32, 32, "timer", false, true, func() { a.navigate(PageFocus) })
 	var timer *goTimer
 	if items := a.timerItems(); len(items) > 0 {
 		timer = &items[0]
 	}
-	clock, detail := fmt.Sprintf("%02d:00", deckMinutes), "选择时长，开始专注"
+	clock, detail := fmt.Sprintf("%02d:00", deckMinutes), tr(i18n.KeyUiDashboard0c992745)
 	if timer != nil {
 		clock, detail = timer.clock(), timer.subtitle()
 	}
@@ -198,12 +199,12 @@ func (a *App) dashboardFocus(r overviewRect) {
 	// TODO(mygo 1.0): .Top(y + 56) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-76), style.Top(y+56), style.Width(56), style.Height(56), style.Radius(28), style.Background(ringWell)).IgnoreInput(true)
 	widgetCircle(x+w-74, y+58, 52, progress, ringInk, ringTrack)
-	ringLabel := "就绪"
+	ringLabel := tr(i18n.KeyUiAboutNeoswissB796f2d4)
 	if timer != nil {
 		if progress > 0 {
 			ringLabel = fmt.Sprintf("%d%%", int(math.Round(progress*100)))
 		} else if timer.Running {
-			ringLabel = "进行"
+			ringLabel = tr(i18n.KeyUiDashboardFa1dfd2a)
 		}
 	}
 	CenteredText(ringLabel, x+w-74, y+73, 52, 20, 10, s.OnSurfaceVariant, true).IgnoreInput(true)
@@ -227,7 +228,7 @@ func (a *App) dashboardFocus(r overviewRect) {
 			// TODO(mygo 1.0): .Left(xx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Top(y + 148) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Width(chipW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			button := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(xx), style.Top(y+148), style.Width(chipW), style.Height(30), style.Radius(15), style.Cursor(style.CursorPointer)).Label(fmt.Sprintf("概览专注 %d 分钟", minutes))
+			button := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(xx), style.Top(y+148), style.Width(chipW), style.Height(30), style.Radius(15), style.Cursor(style.CursorPointer)).Label(fmt.Sprintf(tr(i18n.KeyUiDashboardF998010c), minutes))
 			bg, fg := style.Transparent, s.OnSurfaceVariant
 			if selected {
 				if p.HighContrast {
@@ -251,23 +252,25 @@ func (a *App) dashboardFocus(r overviewRect) {
 			button.OnClick(func() {
 				deckMinutes = minutes
 			})
-			button.Children(func() { CenteredText(fmt.Sprintf("%d 分钟", minutes), 0, 0, chipW, 30, 12, fg, selected) })
+			button.Children(func() {
+				CenteredText(fmt.Sprintf(tr(i18n.KeyUiDashboardD78a80fc), minutes), 0, 0, chipW, 30, 12, fg, selected)
+			})
 		}
 	}
-	label, icon := "开始专注", "play_arrow"
+	label, icon := tr(i18n.KeyCommonActionStartFocus), "play_arrow"
 	if timer != nil {
 		switch timer.primaryAction() {
 		case "pause":
-			label, icon = "暂停专注", "pause"
+			label, icon = tr(i18n.KeyWidgetMenuPauseFocus), "pause"
 		case "resume":
-			label = "继续专注"
+			label = tr(i18n.KeyWidgetMenuResumeFocus)
 		case "next":
-			label, icon = "下一阶段", "skip_next"
+			label, icon = tr(i18n.KeyUiDashboard8915da48), "skip_next"
 		default:
-			label = "再来一轮"
+			label = tr(i18n.KeyUiDashboard08e34e8c)
 		}
 	}
-	Button(p, "专注主操作", x+20, y+r.h-56, w-40, 40, label, icon, false, a.Connected, func() {
+	Button(p, tr(i18n.KeyUiDashboard2ee280d5), x+20, y+r.h-56, w-40, 40, label, icon, false, a.Connected, func() {
 		if timer == nil {
 			a.command("timerCreate", a.quickFocusValue())
 			return
@@ -287,8 +290,8 @@ func (a *App) dashboardTodos(r overviewRect) {
 	}
 	p := &a.Palette
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(r, "待办事项")
-	IconButton(p, "添加待办", x+w-50, y+10, 32, 32, "add", false, true, func() { a.openTodoDialog("") })
+	a.cardHeader(r, tr(i18n.KeyWidgetTodoTitle))
+	IconButton(p, tr(i18n.KeyUiDashboardCf873628), x+w-50, y+10, 32, 32, "add", false, true, func() { a.openTodoDialog("") })
 	today, _ := a.todoNow()
 	items := a.todoItems()
 	slices.SortStableFunc(items, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
@@ -308,7 +311,7 @@ func (a *App) dashboardTodos(r overviewRect) {
 		}
 		a.todoAgendaRow(item, i, x+10, y+48+float32(i)*64, w-20, 58, i == 0, false)
 	}
-	widgetTextAction(p, "概览全部待办", "全部待办 · "+itoa(len(pending)), x+22, y+r.h-40, w-44, func() { a.navigate(PageTodos) })
+	widgetTextAction(p, tr(i18n.KeyUiDashboard106fb074), tr(i18n.KeyUiDashboard2e8b21ce)+itoa(len(pending)), x+22, y+r.h-40, w-44, func() { a.navigate(PageTodos) })
 }
 
 func (a *App) dashboardQuick(r overviewRect) {
@@ -318,15 +321,15 @@ func (a *App) dashboardQuick(r overviewRect) {
 	}
 	p, s := &a.Palette, &a.Palette.Scheme
 	x, y, w := r.x, r.y, r.w
-	a.cardHeader(r, "快捷设置")
+	a.cardHeader(r, tr(i18n.KeyUiDashboardE5fcb6fe))
 	rows := []struct {
 		title, detail, icon string
 		on                  bool
 		action              func()
 	}{
-		{"灵动岛", "显示在桌面上方", "dialpad", a.Prefs.Island, func() { a.command("toggleVisibility", nil) }},
-		{"勿扰模式", "暂停通知提醒", "volume_up", a.notificationsPaused(), func() { a.pushNative("PauseNotifications", !a.notificationsPaused()) }},
-		{"深色外观", "控制中心显示主题", "dark_mode", a.Palette.Dark, a.toggleDark},
+		{tr(i18n.KeyUiCoui2049dca265), tr(i18n.KeyUiDashboard7ee6a41d), "dialpad", a.Prefs.Island, func() { a.command("toggleVisibility", nil) }},
+		{tr(i18n.KeyUiDashboard00188fe7), tr(i18n.KeyUiDashboard7e32c564), "volume_up", a.notificationsPaused(), func() { a.pushNative("PauseNotifications", !a.notificationsPaused()) }},
+		{tr(i18n.KeyUiDashboard59f58bfe), tr(i18n.KeyUiDashboardBfba2b3f), "dark_mode", a.Palette.Dark, a.toggleDark},
 	}
 	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, row := range rows {

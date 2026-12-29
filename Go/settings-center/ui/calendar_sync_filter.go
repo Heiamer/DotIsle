@@ -1,8 +1,11 @@
 package ui
 
-import "unicode/utf16"
+import (
+	"dotisle/settings/i18n"
+	"unicode/utf16"
+)
 
-const calendarIcsFileFilter = "日历文件 (*.ics;*.ical)\x00*.ics;*.ical\x00所有文件 (*.*)\x00*.*\x00\x00"
+var calendarIcsFileFilter = tr(i18n.KeyUiCalendarSyncFilter5b211b83)
 
 // encodeWin32FileFilter 将包含嵌入式 '\x00' 分隔符的 Win32 OPENFILENAMEW 过滤器字符串
 // 安全编码为 UTF-16 切片（避免 syscall.StringToUTF16 遇到 NUL 直接 panic），并保证以双 0x0000 结尾。

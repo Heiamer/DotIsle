@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -50,7 +51,7 @@ func (a *App) loadCenterLayout() {
 	}
 	a.layout = layout
 	if err != nil {
-		a.pushToast("布局读取失败：" + err.Error())
+		a.pushToast(tr(i18n.KeyUiSidebar213eb4c2) + err.Error())
 	}
 }
 
@@ -69,21 +70,21 @@ func (a *App) navigation(w, h float32) {
 		return
 	}
 	ui.Overlay(func() {
-		menu := ui.Box().Key("navigation-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Modal().Role(ui.RoleDialog).Label("页面导航")
+		menu := ui.Box().Key("navigation-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).Modal().Role(ui.RoleDialog).Label(tr(i18n.KeyUiSidebar5f3a2198))
 		menu.OverlayShortcut(0, ui.KeyEscape, func() {
 			a.navigationOpen = false
 			a.requestRebuild()
 		})
 		menu.Children(func() {
 			panelW := min(navigationPanelW, w)
-			outside := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(panelW), style.Top(0), style.Width(w-panelW), style.Height(h), style.Background(style.Transparent)).Label("收起导航")
+			outside := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(panelW), style.Top(0), style.Width(w-panelW), style.Height(h), style.Background(style.Transparent)).Label(tr(i18n.KeyUiSidebar6fb54f6f))
 			outside.OnClick(func() {
 				a.navigationOpen = false
 				a.requestRebuild()
 			})
 			// 全高贴边建筑玻璃抽屉：几何严格契合 (0, 0, panelW, h) 且绝不扰动右侧页面像素；
 			// 直接绘制高密度冰白/曜石霜膜，避免动画中抓取下层画面。
-			panel := ui.Box().Key("navigation-panel").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(panelW), style.Height(h), style.Radius(0), style.Overflow(style.Clip)).Label("侧边导航栏")
+			panel := ui.Box().Key("navigation-panel").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(panelW), style.Height(h), style.Radius(0), style.Overflow(style.Clip)).Label(tr(i18n.KeyUiSidebar6b992d0b))
 			if !a.reducedMotion() {
 				panel.Style(
 					style.Enter(style.X(-24)),
@@ -128,9 +129,9 @@ func (a *App) navigation(w, h float32) {
 						pc.Line(r.X+r.W-0.5, r.Y, r.X+r.W-0.5, r.Y+r.H, 1, edge)
 					})
 				}
-				Label("点屿", 20, 18, 20, s.OnSurface, true, panelW-76).IgnoreInput(true)
-				Label("控制中心", 20, 46, 12, s.OnSurfaceVariant, false, panelW-76).IgnoreInput(true)
-				IconButton(&p, "关闭导航", panelW-50, 18, 34, 34, "close", false, true, func() { a.navigationOpen = false })
+				Label(tr(i18n.KeyUiCoui20A33fee67), 20, 18, 20, s.OnSurface, true, panelW-76).IgnoreInput(true)
+				Label(tr(i18n.KeyCommonAppSettingsCenter), 20, 46, 12, s.OnSurfaceVariant, false, panelW-76).IgnoreInput(true)
+				IconButton(&p, tr(i18n.KeyUiSidebar3b25082e), panelW-50, 18, 34, 34, "close", false, true, func() { a.navigationOpen = false })
 				settingSeparator(&p, 18, 74, panelW-36)
 				ui.ScrollView().Key("navigation-pages").Style(style.Position(style.Absolute), style.Left(10), style.Top(86), style.Width(panelW-20), style.Height(max(0, h-98))).Scrollbars(true).Children(func() {
 					ui.Box().Style(style.Width(panelW-20), style.Height(float32(len(navigationPages))*43)).Children(func() {
@@ -141,7 +142,7 @@ func (a *App) navigation(w, h float32) {
 								continue
 							}
 							name := Pages[page]
-							a.settingsNavItem(&t, "切换到"+name, name, entry.icon, panelW-20, row*43, a.Page == page, func() {
+							a.settingsNavItem(&t, tr(i18n.KeyUiSidebarDcfa6ff7)+name, name, entry.icon, panelW-20, row*43, a.Page == page, func() {
 								if page == PageSettings {
 									a.openSettings(TabRoot)
 								} else {

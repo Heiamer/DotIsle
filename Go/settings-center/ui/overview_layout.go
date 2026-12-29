@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -44,18 +45,18 @@ func overviewText(text string, x, y, w float32, style overviewType, color uint32
 
 func (a *App) overviewEmpty(r overviewRect, notification bool) {
 	s := &a.Palette.Scheme
-	title, message, detail := "待办事项", "暂无待办事项", "新建待办，安排今天的计划"
+	title, message, detail := tr(i18n.KeyWidgetTodoTitle), tr(i18n.KeyUiOverviewLayout11ab8ef2), tr(i18n.KeyUiOverviewLayout451224a5)
 	if notification {
-		title, message, detail = "通知记录", "还没有通知", "收到的通知与到期提醒会显示在这里"
+		title, message, detail = tr(i18n.KeyUiDashboardExpanded95ee10e5), tr(i18n.KeyUiOverviewLayoutCf4b2045), tr(i18n.KeyUiOverviewLayoutF861df10)
 	}
 	a.cardHeader(r, title)
 	y := r.y + 64 + (r.h-88-132)/2
 	overviewText(message, r.x+24, y, r.w-48, overviewType{22, 32, 600}, s.OnSurface, 1, mygostyle.Center)
 	overviewText(detail, r.x+24, y+44, r.w-48, overviewCaption, s.OnSurfaceVariant, 1, mygostyle.Center)
 	if notification {
-		widgetTextAction(&a.Palette, "概览全部通知", "查看通知记录", r.x+(r.w-100)/2, y+88, 100, func() { a.navigate(PageNotifications) })
+		widgetTextAction(&a.Palette, tr(i18n.KeyUiDashboardExpanded65c3e022), tr(i18n.KeyUiOverviewLayoutF52b4038), r.x+(r.w-100)/2, y+88, 100, func() { a.navigate(PageNotifications) })
 	} else {
-		Button(&a.Palette, "概览空态添加待办", r.x+(r.w-144)/2, y+88, 144, 40, "新建待办", "add", false, true, func() { a.openTodoDialog("") })
+		Button(&a.Palette, tr(i18n.KeyUiDashboardExpandedA84ce5c6), r.x+(r.w-144)/2, y+88, 144, 40, tr(i18n.KeyWidgetMenuNewTodo), "add", false, true, func() { a.openTodoDialog("") })
 	}
 }
 

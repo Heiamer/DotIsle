@@ -1,3 +1,4 @@
+#include "i18n_catalog.h"
 #include "renderer.h"
 #include "render_lifecycle.h"
 #include "async_asset_cache.h"
@@ -856,7 +857,7 @@ struct Renderer::Resources {
     static CompactAiCopy compactAiSessionCopy(const Activity& card) {
         CompactAiCopy out{};
         out.approval = ActivityLayout::isCompactAiApproval(card);
-        out.waiting = out.approval || card.value == L"等待审批" || card.value == L"等待回复";
+        out.waiting = out.approval || card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiWaitingApproval) || card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiWaitingReply);
         auto stripPrefix = [](const std::wstring& src, std::wstring_view prefix, std::wstring& tail) -> bool {
             if (src.size() >= prefix.size() && std::wstring_view(src).substr(0, prefix.size()) == prefix) {
                 size_t pos = prefix.size();
@@ -867,8 +868,8 @@ struct Renderer::Resources {
             return false;
         };
         if (out.waiting) {
-            if (card.value == L"等待回复") {
-                out.action = L"等待你的回复";
+            if (card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiWaitingReply)) {
+                out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiWaitingYourReply);
                 out.subject = card.detail;
                 return out;
             }
@@ -880,46 +881,46 @@ struct Renderer::Resources {
             std::ranges::transform(lower, lower.begin(), towlower);
             if (lower.find(L"bash") != std::wstring::npos || lower.find(L"powershell") != std::wstring::npos ||
                 lower.find(L"shell") != std::wstring::npos || lower.find(L"run_command") != std::wstring::npos ||
-                lower.find(L"exec_command") != std::wstring::npos || lower.find(L"运行") != std::wstring::npos ||
+                lower.find(L"exec_command") != std::wstring::npos || lower.find(island::i18n::trWCStr(island::i18n::TextKey::IslandAiRun)) != std::wstring::npos ||
                 lower.find(L"npm ") != std::wstring::npos || lower.find(L"git ") != std::wstring::npos) {
-                out.action = L"请求运行命令";
+                out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiReqRunCmd);
             } else if (lower.find(L"edit") != std::wstring::npos || lower.find(L"write") != std::wstring::npos ||
-                       lower.find(L"patch") != std::wstring::npos || lower.find(L"编辑") != std::wstring::npos ||
-                       lower.find(L"写入") != std::wstring::npos) {
-                out.action = L"请求修改文件";
+                       lower.find(L"patch") != std::wstring::npos || lower.find(island::i18n::trWCStr(island::i18n::TextKey::IslandAiEdit)) != std::wstring::npos ||
+                       lower.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDiskWrite)) != std::wstring::npos) {
+                out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiReqEditFile);
             } else {
-                out.action = L"请求执行操作";
+                out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiReqAction);
             }
             out.subject = card.detail;
             return out;
         }
         std::wstring tail;
-        if (stripPrefix(card.detail, L"开始处理指令", tail)) {
-            out.action = L"开始处理指令";
+        if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiStartingPrompt), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiStartingPrompt);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"运行 ", tail)) {
-            out.action = L"运行终端命令";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiRunPrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiRunningCmd);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"编辑 ", tail)) {
-            out.action = L"编辑源码文件";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiEditPrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiEditingFile);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"读取 ", tail)) {
-            out.action = L"读取源码文件";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiReadPrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiReadingFile);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"写入 ", tail)) {
-            out.action = L"写入文件";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiWritePrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiWritingFile);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"检索 ", tail)) {
-            out.action = L"检索代码";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiGrepPrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiSearchingCode);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"查找 ", tail)) {
-            out.action = L"查找文件";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiFindPrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiFindingFiles);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"搜索 ", tail)) {
-            out.action = L"搜索网页";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiWebPrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiSearchingWeb);
             out.subject = std::move(tail);
-        } else if (stripPrefix(card.detail, L"子任务 ", tail)) {
-            out.action = L"委派子任务";
+        } else if (stripPrefix(card.detail, island::i18n::trWCStr(island::i18n::TextKey::IslandAiSubtaskPrefix), tail)) {
+            out.action = island::i18n::trWCStr(island::i18n::TextKey::IslandAiDelegating);
             out.subject = std::move(tail);
         } else if (!card.detail.empty()) {
             out.action = card.detail;
@@ -927,7 +928,7 @@ struct Renderer::Resources {
                 out.subject = card.title;
             }
         } else {
-            out.action = card.value.empty() ? L"正在处理任务" : card.value;
+            out.action = card.value.empty() ? island::i18n::trWCStr(island::i18n::TextKey::IslandAiProcessing) : card.value;
             out.subject = card.title;
         }
         return out;
@@ -1815,13 +1816,13 @@ struct Renderer::Resources {
     }
 
     void seedLabels() {
-        label(0, L"晚风经过海岸", L"Noto Sans SC", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        label(0, island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1), L"Noto Sans SC", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         label(1, L"Afterglow - DotIsle", L"Google Sans Flex", 13.5f, DWRITE_FONT_WEIGHT_NORMAL);
-        label(2, L"夜の向こう", L"Noto Sans JP", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        label(2, island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine2), L"Noto Sans JP", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         label(3, L"Nightfall - DotIsle", L"Google Sans Flex", 13.5f, DWRITE_FONT_WEIGHT_NORMAL);
-        label(4, L"晚风经过海岸", L"Noto Sans SC", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        label(5, L"夜の向こう", L"Noto Sans JP", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        label(26,L"译",L"Noto Sans SC",16,DWRITE_FONT_WEIGHT_SEMI_BOLD,20);
+        label(4, island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1), L"Noto Sans SC", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        label(5, island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine2), L"Noto Sans JP", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        label(26,island::i18n::trWCStr(island::i18n::TextKey::IslandLyricTransBadge),L"Noto Sans SC",16,DWRITE_FONT_WEIGHT_SEMI_BOLD,20);
         for (size_t index=0; index<=10; ++index) {
             const wchar_t glyph[]{static_cast<wchar_t>(L'0'+index),0};
             label(7+index,glyph,L"Consolas",12,DWRITE_FONT_WEIGHT_NORMAL);
@@ -1863,7 +1864,7 @@ struct Renderer::Resources {
     void updateText(const Frame& frame) {
         const auto& live = *frame.live;
         std::wstring_view line = live.line.empty() ? live.title : live.line;
-        if (line.empty()) line = live.failed ? L"音乐模块不可用" : live.ready ? L"暂无播放" : L"正在连接音乐模块";
+        if (line.empty()) line = live.failed ? island::i18n::trWCStr(island::i18n::TextKey::IslandMusicModUnavail) : live.ready ? island::i18n::trWCStr(island::i18n::TextKey::IslandMusicNone) : island::i18n::trWCStr(island::i18n::TextKey::IslandMusicConnecting);
         auto& card = *frame.activity;
         const auto subtitle = card.mini ? std::wstring_view{} : live.secondaryLyric(card.compactTranslation, card.chineseTwoLine);
         const float size = subtitle.empty() ? card.fontSize : std::min(card.fontSize, 16.f);
@@ -1913,7 +1914,7 @@ struct Renderer::Resources {
         auto& card = *frame.activity;
         float size = std::clamp(card.fontSize*0.8f,9.f,11.f);
         if (labels[25] && miniFont==size && card.card==Card::music && frame.live && cached[25]==primary) return;
-        auto text = frame.live ? primary : frame.alternate ? L"夜の向こう" : L"晚风经过海岸";
+        auto text = frame.live ? primary : frame.alternate ? island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine2) : island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1);
         if (card.card != Card::music) {
             text = card.value;
             if (card.card == Card::extension && card.displayProgress >= 0 && !card.displayIndeterminate)
@@ -2164,7 +2165,7 @@ struct Renderer::Resources {
         };
         std::wstring_view title = live ? std::wstring_view(live->title) : frame.alternate ? L"Nightfall" : L"Afterglow";
         std::wstring_view artist = live ? std::wstring_view(live->artist) : L"DotIsle";
-        std::wstring_view line = live ? std::wstring_view(primary) : frame.alternate ? L"夜の向こう" : L"晚风经过海岸";
+        std::wstring_view line = live ? std::wstring_view(primary) : frame.alternate ? island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine2) : island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1);
         auto secondary = artist;
         if (live && !live->nextLine.empty()) secondary = live->nextLine;
         if (live && frame.activity->translation && !live->translation.empty()) secondary = live->translation;
@@ -2172,7 +2173,7 @@ struct Renderer::Resources {
         prepare(2,artist,13);
         prepare(3,line,frame.activity->fontSize+3.5f);
         prepare(4,secondary,13.5f);
-        prepare(5,frame.playing ? L"播放中" : L"已暂停",12);
+        prepare(5,frame.playing ? island::i18n::trWCStr(island::i18n::TextKey::WidgetNoisePlaying) : island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusPaused),12);
         auto timestamp = [&](unsigned id,int seconds) {
             wchar_t buffer[24]{};
             if (seconds < 0) wcscpy_s(buffer, L"--:--");
@@ -2393,7 +2394,7 @@ struct Renderer::Resources {
     void paintNotice(const Frame& frame) {
         const auto& card = *frame.activity;
         const bool device = card.device != DeviceKind::none;
-        const bool system = frame.bottom || (!device && card.detail == L"系统状态");
+        const bool system = frame.bottom || (!device && card.detail == island::i18n::trWCStr(island::i18n::TextKey::IslandOsdSysStatus));
         const bool otp = !device && !system && card.value.size() >= 4 && card.value.size() <= 8 &&
             std::ranges::all_of(card.value, [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; });
         const float w = frame.bottom ? 248.f : device ? 292.f : system ? 232.f : 404.f;
@@ -2529,15 +2530,15 @@ struct Renderer::Resources {
         const float cy = h * 0.5f;
         if (device || system) {
             const int batPct = parseBatteryPercent(card.value);
-            const bool isCharging = card.title.find(L"充电") != std::wstring::npos || card.detail.find(L"充电") != std::wstring::npos;
+            const bool isCharging = card.title.find(island::i18n::trWCStr(island::i18n::TextKey::IslandOsdCharging)) != std::wstring::npos || card.detail.find(island::i18n::trWCStr(island::i18n::TextKey::IslandOsdCharging)) != std::wstring::npos;
             const unsigned tone = (batPct >= 0 && batPct <= 20 && !isCharging) ? icnRed :
                 (batPct >= 0 && isCharging) ? icnChargeGreen : (card.running ? icnGreen : icnSecondary);
             if (device && deviceIcon) {
                 drawIconTileBackdrop(10.f, cy - 16.f, 32.f, 10.f, card.running ? icnGreen : 0xffffffu, 1.f, card.running ? 0.16f : 0.10f);
                 dc->DrawBitmap(deviceIcon.Get(), RectF(14.f, cy - 12.f, 38.f, cy + 12.f), 1.f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             } else {
-                const bool caps = card.title.find(L"大写") != std::wstring::npos;
-                const bool num = card.title.find(L"数字") != std::wstring::npos;
+                const bool caps = card.title.find(island::i18n::trWCStr(island::i18n::TextKey::IslandOsdCaps)) != std::wstring::npos;
+                const bool num = card.title.find(island::i18n::trWCStr(island::i18n::TextKey::IslandOsdNum)) != std::wstring::npos;
                 ink->SetColor(ColorF(tone));
                 ink->SetOpacity(0.18f);
                 dc->FillEllipse(Ellipse(Point2F(22.f, cy), 12.f, 12.f), ink.Get());
@@ -2580,7 +2581,7 @@ struct Renderer::Resources {
             Matrix3x2F origin{};
             dc->GetTransform(&origin);
             drawPillButton({w - btnW - 18.f, cy - 20.f, btnW, 40.f}, true, frame.hover == Control::surface,
-                frame.pressed == Control::surface, L"复制", 45, 1.f, origin, 14.5f, icnBlue, true);
+                frame.pressed == Control::surface, island::i18n::trWCStr(island::i18n::TextKey::IslandOsdCopied), 45, 1.f, origin, 14.5f, icnBlue, true);
             return;
         }
         // 标准应用通知弹窗：同心连续圆角图标 + 主副两行清晰墨水层级 + 右侧 IslandRoundButton 关闭钮
@@ -2724,8 +2725,8 @@ struct Renderer::Resources {
         case Card::calendar: return card.calendarOngoing ? icnGreen : icnBlue;
         case Card::extension:
             if (card.id.starts_with(L"ai_session:")) {
-                if (card.value == L"运行超时" || card.value == L"等待审批" || card.value == L"等待回复") return icnOrange;
-                if (card.value == L"上下文压缩中") return icnSky;
+                if (card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiTimeout) || card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiWaitingApproval) || card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiWaitingReply)) return icnOrange;
+                if (card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiCompacting)) return icnSky;
                 return icnLagoon;
             }
             if (card.id.starts_with(L"shelf:")) return icnBlue;
@@ -2742,15 +2743,15 @@ struct Renderer::Resources {
     }
 
     static std::wstring timerState(const Activity& card) {
-        if (card.primary == L"restart") return L"已完成";
-        if (card.primary == L"next") return L"等待继续";
-        if (!card.running) return L"已暂停";
-        return card.timerIndefinite ? L"秒表" : L"计时中";
+        if (card.primary == L"restart") return island::i18n::trWCStr(island::i18n::TextKey::CommonStatusCompleted);
+        if (card.primary == L"next") return island::i18n::trWCStr(island::i18n::TextKey::IslandAiWaitingContinue);
+        if (!card.running) return island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusPaused);
+        return card.timerIndefinite ? island::i18n::trWCStr(island::i18n::TextKey::IslandTimerStopwatch) : island::i18n::trWCStr(island::i18n::TextKey::IslandTimerRunning);
     }
 
     static std::wstring quotaSummary(const QuotaRow& row) {
         if (row.hourPct < 0 && row.weekPct < 0) return row.detail.empty() ? row.status : row.detail;
-        return L"5h " + formatQuotaPct(row.hourPct) + L"   周 " + formatQuotaPct(row.weekPct);
+        return L"5h " + formatQuotaPct(row.hourPct) + island::i18n::trWStr(island::i18n::TextKey::IslandQuotaWeekPrefix) + formatQuotaPct(row.weekPct);
     }
 
     static float activityPercent(const Activity& card) {
@@ -2854,7 +2855,7 @@ struct Renderer::Resources {
                 const int pct = i ? card.residentMem : card.residentCpu;
                 const float x = w * (i ? 0.75f : 0.25f);
                 const bool wide = w >= 210.f;
-                const auto label = std::wstring(wide ? (i ? L"内存  " : L"CPU  ") : L"") + formatQuotaPct(static_cast<float>(pct));
+                const auto label = std::wstring(wide ? (i ? island::i18n::trWCStr(island::i18n::TextKey::IslandResidentMemPrefix) : L"CPU  ") : L"") + formatQuotaPct(static_cast<float>(pct));
                 const float left = x - (wide ? 46.f : 29.f);
                 drawQuotaArc(left + 8.f, cy, 7.5f, 2.2f, static_cast<float>(pct), i ? icnPurple : icnSky, alpha, true);
                 drawCachedText(40 + i, label, wide ? 13.f : 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -2886,7 +2887,7 @@ struct Renderer::Resources {
                 // 右侧「待批准」金黄色标签
                 const float badgeW = 48.f;
                 const float badgeX = allowBox.left - badgeW - 8.f;
-                drawCachedUiText(L"待批准", badgeX, 0.f, badgeW, h, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                drawCachedUiText(island::i18n::trWCStr(island::i18n::TextKey::IslandAiPendingApproval), badgeX, 0.f, badgeW, h, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                  0xF5C451u, alpha, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
                 // 纯白高对比「允许」胶囊按钮（Control::extensionFirst）
@@ -2899,7 +2900,7 @@ struct Renderer::Resources {
                     RoundedRect(RectF(allowBox.left, allowBox.top, allowBox.left + allowBox.width, allowBox.top + allowBox.height),
                                 allowBox.height * 0.5f, allowBox.height * 0.5f),
                     ink.Get());
-                drawCachedUiText(L"允许", allowBox.left, allowBox.top, allowBox.width, allowBox.height, 12.5f,
+                drawCachedUiText(island::i18n::trWCStr(island::i18n::TextKey::IslandAiAllow), allowBox.left, allowBox.top, allowBox.width, allowBox.height, 12.5f,
                                  DWRITE_FONT_WEIGHT_BOLD, 0x0B0D12u, alpha, DWRITE_TEXT_ALIGNMENT_CENTER);
 
                 // 暗灰「拒绝」胶囊按钮（Control::extensionSecond）
@@ -2919,7 +2920,7 @@ struct Renderer::Resources {
                                       rejectBox.left + rejectBox.width - 0.5f, rejectBox.top + rejectBox.height - 0.5f),
                                 rejectBox.height * 0.5f, rejectBox.height * 0.5f),
                     ink.Get(), 1.0f);
-                drawCachedUiText(L"拒绝", rejectBox.left, rejectBox.top, rejectBox.width, rejectBox.height, 12.5f,
+                drawCachedUiText(island::i18n::trWCStr(island::i18n::TextKey::IslandAiDeny), rejectBox.left, rejectBox.top, rejectBox.width, rejectBox.height, 12.5f,
                                  DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xE5E7EBu, alpha, DWRITE_TEXT_ALIGNMENT_CENTER);
 
                 // 中间双段文案：粗体亮白动作 + 8dp 间距 + 次级浅灰命令
@@ -2975,8 +2976,8 @@ struct Renderer::Resources {
             dc->FillEllipse(Ellipse(Point2F(22.f, cy), 11.f, 11.f), ink.Get());
             drawCachedText(61, badgeLetter, 13.f, DWRITE_FONT_WEIGHT_BOLD, 11.f, 0.f, 22.f, h,
                 DWRITE_TEXT_ALIGNMENT_CENTER, 0x0B0C10u, alpha);
-            title = isB ? L"练习卡片 B" : L"练习卡片 A";
-            value = card.detail.empty() ? L"手势实操" : card.detail;
+            title = isB ? island::i18n::trWCStr(island::i18n::TextKey::IslandPracticeCardB) : island::i18n::trWCStr(island::i18n::TextKey::IslandPracticeCardA);
+            value = card.detail.empty() ? island::i18n::trWCStr(island::i18n::TextKey::IslandPracticeSubtitle) : card.detail;
             const float avail = std::max(0.f, w - 42.f);
             if (avail >= 80.f) {
                 drawCachedText(18, title, 13.f, DWRITE_FONT_WEIGHT_BOLD, 40.f, 0.f, 84.f, h,
@@ -3008,7 +3009,7 @@ struct Renderer::Resources {
             }
         } else if (card.card == Card::extension) {
             if (card.displayProgress >= 0) value = formatQuotaPct(card.displayProgress * 100.f);
-            else if (card.displayIndeterminate) value = L"处理中";
+            else if (card.displayIndeterminate) value = island::i18n::trWCStr(island::i18n::TextKey::CommonStatusProcessing);
             if (auto* icon = card.displayIcon.empty() ? nullptr : ensureDisplayIcon(card.displayIcon)) {
                 dc->DrawBitmap(icon, RectF(11.f, cy - 10.f, 31.f, cy + 10.f), alpha, D2D1_INTERPOLATION_MODE_LINEAR);
             } else {
@@ -3028,7 +3029,7 @@ struct Renderer::Resources {
             } else {
                 dc->FillEllipse(Ellipse(Point2F(21.f, cy), 2.6f, 2.6f), ink.Get());
             }
-            if (card.card == Card::todo && value.empty()) value = std::to_wstring(card.todoRows.size()) + L" 项";
+            if (card.card == Card::todo && value.empty()) value = std::to_wstring(card.todoRows.size()) + island::i18n::trWCStr(island::i18n::TextKey::IslandCountItemsSuffix);
         }
         const bool longTime = card.card == Card::timer && value.size() > 5;
         const float reserve = useBatteryTrail ? 78.f : (value.empty() ? 0.f : std::min(w - 52.f, longTime ? 96.f : 76.f));
@@ -3128,7 +3129,7 @@ struct Renderer::Resources {
             drawStatusBadge(152.f, 12.f, 76.f, 22.f, card.value, 60, icnBlue, headerAlpha, 11.f);
             if (!card.shelfTiles.empty()) {
                 auto clearBox = ActivityLayout::shelfClearBox(w);
-                drawPillButton(clearBox, false, false, false, L"清空", 59, headerAlpha, origin, 11.f);
+                drawPillButton(clearBox, false, false, false, island::i18n::trWCStr(island::i18n::TextKey::CommonActionClear), 59, headerAlpha, origin, 11.f);
             }
 
             const float vpLeft = ActivityLayout::ShelfGrid::left;
@@ -3144,7 +3145,7 @@ struct Renderer::Resources {
                 dc->FillRoundedRectangle(RoundedRect(dropRc, 16.f, 16.f), ink.Get());
                 ink->SetOpacity(0.78f * ea);
                 dc->DrawRoundedRectangle(RoundedRect(dropRc, 16.f, 16.f), ink.Get(), 1.6f, getShelfDashStrokeStyle());
-                drawCachedText(21, L"⬇  松开鼠标，放入文件中转站", 14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                drawCachedText(21, island::i18n::trWCStr(island::i18n::TextKey::IslandShelfDropRelease), 14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     dropRc.left + 12.f, dropRc.top, dropRc.right - dropRc.left - 24.f, dropRc.bottom - dropRc.top,
                     DWRITE_TEXT_ALIGNMENT_CENTER, icnSky, ea);
                 return;
@@ -3206,7 +3207,7 @@ struct Renderer::Resources {
                 ink->SetColor(ColorF(icnBlue));
                 ink->SetOpacity(0.75f * ea);
                 dc->DrawRoundedRectangle(RoundedRect(RectF(vpLeft - 2.f, vpTop, vpRight + 2.f, vpBot), 14.f, 14.f), ink.Get(), 1.5f);
-                drawCachedText(53, L"松开鼠标，追加文件到中转站", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                drawCachedText(53, island::i18n::trWCStr(island::i18n::TextKey::IslandShelfDropAppend), 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     vpLeft, h - 20.f, vpRight - vpLeft, 16.f, DWRITE_TEXT_ALIGNMENT_CENTER, icnSky, ea);
             } else if (maxX > 0.f) {
                 // 极细横向滚动条指示器
@@ -3222,7 +3223,7 @@ struct Renderer::Resources {
                 ink->SetOpacity(0.55f * ea);
                 dc->FillRoundedRectangle(RoundedRect(RectF(thumbX, trackY, thumbX + thumbW, trackY + 3.5f), 1.75f, 1.75f), ink.Get());
             } else {
-                drawCachedText(53, L"按住文件卡片拖动即可中转 · 滚轮可横向浏览", 10.5f, DWRITE_FONT_WEIGHT_MEDIUM,
+                drawCachedText(53, island::i18n::trWCStr(island::i18n::TextKey::IslandShelfDragHint), 10.5f, DWRITE_FONT_WEIGHT_MEDIUM,
                     vpLeft, h - 20.f, vpRight - vpLeft, 16.f, DWRITE_TEXT_ALIGNMENT_CENTER, icnSecondary, ea * 0.52f);
             }
             return;
@@ -3255,7 +3256,7 @@ struct Renderer::Resources {
             drawCachedText(18, card.title, 16.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 10.f, w - titleX - rightReserve, 26.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
             if (hasLink) {
-                drawStatusBadge(w - 104.f, 12.f, 56.f, 22.f, L"打开 ↗", 60, tint, headerAlpha, 11.5f);
+                drawStatusBadge(w - 104.f, 12.f, 56.f, 22.f, island::i18n::trWCStr(island::i18n::TextKey::IslandActionOpenArrow), 60, tint, headerAlpha, 11.5f);
             } else if (hasBadge) {
                 drawStatusBadge(w - 114.f, 12.f, 66.f, 22.f, card.value, 60, tint, headerAlpha, 11.f);
             }
@@ -3266,7 +3267,7 @@ struct Renderer::Resources {
                 const float py = bottom + 8.f;
                 const float barW = width - 64.f;
                 drawLinearProgress(18.f, py, barW, 6.f, card.displayProgress, tint, ea, card.displayIndeterminate, frame.steadyTime > 0.f ? frame.steadyTime : frame.age);
-                drawCachedText(59, card.displayIndeterminate ? L"处理中" : formatQuotaPct(std::clamp(card.displayProgress, 0.f, 1.f) * 100.f),
+                drawCachedText(59, card.displayIndeterminate ? island::i18n::trWCStr(island::i18n::TextKey::CommonStatusProcessing) : formatQuotaPct(std::clamp(card.displayProgress, 0.f, 1.f) * 100.f),
                     13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 80.f, bottom, 62.f, 22.f, DWRITE_TEXT_ALIGNMENT_TRAILING, tint, ea, true);
             }
             const float feedbackSpace = card.extensionFeedback.empty() ? 0.f : 16.f;
@@ -3329,17 +3330,17 @@ struct Renderer::Resources {
             dc->DrawLine(Point2F(34.f, 34.f), Point2F(34.f, 27.f), ink.Get(), 2.4f);
             drawCachedText(19, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 62.f, 13.f, w - 112.f, 22.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
-            drawCachedText(20, finished ? std::wstring(L"已完成") : card.detail, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 62.f, 35.f, w - 112.f, 19.f,
+            drawCachedText(20, finished ? std::wstring(island::i18n::trWCStr(island::i18n::TextKey::CommonStatusCompleted)) : card.detail, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 62.f, 35.f, w - 112.f, 19.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha * 0.65f);
             if (!card.timerIndefinite) drawLinearProgress(20.f, 75.f, w - 40.f, 6.f, card.progress, timerPaused ? icnSecondary : tint, ea);
             float left = 20.f;
             if (!card.primary.empty()) {
                 const auto btns = ActivityLayout::timerButtons(h);
-                const std::wstring primaryLabel = card.primary == L"pause" ? L"暂停" : card.primary == L"next" ? L"下一段" : finished ? L"重来" : L"继续";
-                const std::wstring auxLabel = card.auxiliary == L"lap" ? L"计次" : card.auxiliary == L"extend5" ? L"+5 分" : L"重置";
+                const std::wstring primaryLabel = card.primary == L"pause" ? island::i18n::trWCStr(island::i18n::TextKey::CommonActionPause) : card.primary == L"next" ? island::i18n::trWCStr(island::i18n::TextKey::IslandTimerNextPhase) : finished ? island::i18n::trWCStr(island::i18n::TextKey::IslandTimerRestart) : island::i18n::trWCStr(island::i18n::TextKey::CommonActionResume);
+                const std::wstring auxLabel = card.auxiliary == L"lap" ? island::i18n::trWCStr(island::i18n::TextKey::IslandTimerLap) : card.auxiliary == L"extend5" ? island::i18n::trWCStr(island::i18n::TextKey::IslandTimerPlus5) : island::i18n::trWCStr(island::i18n::TextKey::CommonActionReset);
                 drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary, primaryLabel, 23, ea, origin, 14.f, tint);
                 drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary, auxLabel, 24, ea, origin, 14.f);
-                drawPillButton(btns[2].second, false, frame.hover == Control::settings, frame.pressed == Control::settings, L"设置", 48, ea, origin, 14.f);
+                drawPillButton(btns[2].second, false, frame.hover == Control::settings, frame.pressed == Control::settings, island::i18n::trWCStr(island::i18n::TextKey::CommonActionSettings), 48, ea, origin, 14.f);
                 left = btns[2].second.left + btns[2].second.width + 14.f;
             }
             drawTimer(frame, card.value, 0, left, 98.f, w - 20.f - left, 58.f, card.value.size() > 5 ? 40.f : 54.f,
@@ -3350,9 +3351,9 @@ struct Renderer::Resources {
         if (card.card == Card::todo) {
             const int total = static_cast<int>(card.todoRows.size());
             drawQuotaArc(31.f, 28.f, 9.f, 2.6f, activityPercent(card), icnBlue, headerAlpha, true);
-            drawCachedText(49, L"待办", 17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 52.f, 14.f, 44.f, 28.f,
+            drawCachedText(49, island::i18n::trWCStr(island::i18n::TextKey::CommonTodoTitle), 17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 52.f, 14.f, 44.f, 28.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
-            drawCachedText(50, L"剩 " + std::to_wstring(total) + L" 项，已完成 " + std::to_wstring(card.todoDoneCount), 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
+            drawCachedText(50, island::i18n::trWStr(island::i18n::TextKey::IslandTodoLeftPrefix) + std::to_wstring(total) + island::i18n::trWStr(island::i18n::TextKey::IslandTodoLeftDoneSep) + std::to_wstring(card.todoDoneCount), 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
                 96.f, 14.f, w - 220.f, 28.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha * 0.65f);
             drawPillButton(ActivityLayout::todoManageBox(w), false, frame.hover == Control::todoManage, frame.pressed == Control::todoManage,
                 L"☰", 53, headerAlpha, origin, 13.f);
@@ -3382,7 +3383,7 @@ struct Renderer::Resources {
                 const auto slot = static_cast<unsigned>(40 + row * 2);
                 drawCachedText(slot, item.title, 15.f, DWRITE_FONT_WEIGHT_MEDIUM, box.left + 38.f, box.top, box.width - 128.f, box.height,
                     DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-                drawCachedText(slot + 1, hot ? std::wstring(L"稍后提醒") : item.clock, 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
+                drawCachedText(slot + 1, hot ? std::wstring(island::i18n::trWCStr(island::i18n::TextKey::IslandTodoSnooze)) : item.clock, 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
                     box.left + box.width - 84.f, box.top, 72.f, box.height, DWRITE_TEXT_ALIGNMENT_TRAILING, hot ? icnBlue : 0xffffffu, hot ? ea : ea * 0.65f, true);
             }
             if (maxScroll > 0) {
@@ -3407,7 +3408,7 @@ struct Renderer::Resources {
             const float tileW = (w - 36.f - gap * (count - 1)) / count;
             const int metrics[]{card.residentCpu, card.residentMem, card.residentGpu};
             const unsigned colors[]{icnSky, icnPurple, icnOrange};
-            const wchar_t* names[]{L"CPU", L"内存", L"GPU"};
+            const wchar_t* names[]{L"CPU", island::i18n::trWCStr(island::i18n::TextKey::CommonSysMemory), L"GPU"};
             for (int i = 0; i < count; ++i) {
                 const float x = 18.f + i * (tileW + gap);
                 const float value = static_cast<float>(metrics[i]);
@@ -3424,7 +3425,7 @@ struct Renderer::Resources {
             const int battery = wireless ? card.residentDeviceBattery : card.residentHostBattery;
             const bool charging = wireless ? card.residentBatteryCharging : card.residentHostCharging;
             if (battery >= 0) {
-                const auto name = wireless ? card.residentDeviceName : (charging ? L"电源已连接 · 充电中" : L"本机电量");
+                const auto name = wireless ? card.residentDeviceName : (charging ? island::i18n::trWCStr(island::i18n::TextKey::IslandResidentAcCharging) : island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryPcLevel));
                 const unsigned batTone = charging ? icnChargeGreen : (battery <= 20 ? icnRed : icnGreen);
                 drawCachedText(65, name, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 20.f, 92.f, w - 134.f, 22.f,
                     DWRITE_TEXT_ALIGNMENT_LEADING, icnSecondary, ea * 0.72f);
@@ -3439,11 +3440,11 @@ struct Renderer::Resources {
             }
             auto btns = ActivityLayout::residentButtons(w, h);
             drawPillButton(btns[0].second, true, frame.hover == Control::residentFocus, frame.pressed == Control::residentFocus,
-                L"开始专注", 60, ea, origin, 13.f, icnLagoon, true);
+                island::i18n::trWCStr(island::i18n::TextKey::CommonActionStartFocus), 60, ea, origin, 13.f, icnLagoon, true);
             drawPillButton(btns[1].second, false, frame.hover == Control::residentTodo, frame.pressed == Control::residentTodo,
-                L"记待办", 61, ea, origin, 13.f);
+                island::i18n::trWCStr(island::i18n::TextKey::IslandActionAddTodo), 61, ea, origin, 13.f);
             drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter, frame.pressed == Control::residentCenter,
-                L"控制中心", 62, ea, origin, 13.f);
+                island::i18n::trWCStr(island::i18n::TextKey::CommonAppSettingsCenter), 62, ea, origin, 13.f);
             return;
         }
 
@@ -3452,11 +3453,11 @@ struct Renderer::Resources {
             drawIconTileBackdrop(18.f, 10.f, 24.f, 7.5f, icnPurple, headerAlpha, 0.20f);
             drawCachedText(64, L"⚡", 12.5f, DWRITE_FONT_WEIGHT_BOLD, 18.f, 10.f, 24.f, 24.f,
                 DWRITE_TEXT_ALIGNMENT_CENTER, icnPurple, headerAlpha);
-            drawCachedText(65, L"AI 剩余额度", 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 50.f, 10.f, 160.f, 24.f,
+            drawCachedText(65, island::i18n::trWCStr(island::i18n::TextKey::IslandQuotaTitle), 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 50.f, 10.f, 160.f, 24.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
             const unsigned n = std::min(4u, static_cast<unsigned>(card.quotaRows.size()));
             if (n > 0) {
-                drawStatusBadge(w - 118.f, 12.f, 68.f, 22.f, std::to_wstring(card.quotaRows.size()) + L" 个来源",
+                drawStatusBadge(w - 118.f, 12.f, 68.f, 22.f, std::to_wstring(card.quotaRows.size()) + island::i18n::trWCStr(island::i18n::TextKey::IslandQuotaSourcesSuffix),
                     66, icnPurple, headerAlpha, 11.f);
             } else {
                 drawCachedText(67, card.value, 15.f, DWRITE_FONT_WEIGHT_MEDIUM, 20.f, 48.f, w - 40.f, 52.f,
@@ -3484,9 +3485,9 @@ struct Renderer::Resources {
             }
             auto btns = ActivityLayout::quotaButtons(w, h);
             drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                L"刷新额度", 82, ea, origin, 13.f, icnPurple, false);
+                island::i18n::trWCStr(island::i18n::TextKey::IslandQuotaRefresh), 82, ea, origin, 13.f, icnPurple, false);
             drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                L"控制中心", 83, ea, origin, 13.f);
+                island::i18n::trWCStr(island::i18n::TextKey::CommonAppSettingsCenter), 83, ea, origin, 13.f);
             return;
         }
 
@@ -3496,11 +3497,11 @@ struct Renderer::Resources {
             drawIconTileBackdrop(18.f, 12.f, 38.f, 11.f, tone, headerAlpha, 0.20f);
             drawCachedText(64, card.calendarOngoing ? L"●" : L"◷", 17.f, DWRITE_FONT_WEIGHT_BOLD,
                 18.f, 12.f, 38.f, 38.f, DWRITE_TEXT_ALIGNMENT_CENTER, tone, headerAlpha);
-            drawStatusBadge(64.f, 12.f, 92.f, 22.f, card.calendarOngoing ? L"● 正在进行" : L"即将开始",
+            drawStatusBadge(64.f, 12.f, 92.f, 22.f, card.calendarOngoing ? island::i18n::trWCStr(island::i18n::TextKey::IslandCalOngoingDot) : island::i18n::trWCStr(island::i18n::TextKey::CommonCalStartingSoon),
                 65, tone, headerAlpha, 11.5f);
             drawCachedText(66, card.value, 16.f, DWRITE_FONT_WEIGHT_BOLD,
                 w - 156.f, 10.f, 108.f, 26.f, DWRITE_TEXT_ALIGNMENT_TRAILING, tone, headerAlpha, true);
-            drawCachedText(67, card.title.empty() ? L"未命名日程" : card.title, 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            drawCachedText(67, card.title.empty() ? island::i18n::trWCStr(island::i18n::TextKey::IslandCalUntitled) : card.title, 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 64.f, 38.f, w - 84.f, 26.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
             std::wstring sub = card.detail.empty() ? card.calendarRange : card.detail;
             if (!sub.empty()) {
@@ -3517,11 +3518,11 @@ struct Renderer::Resources {
                     18.f, 93.f, w - 36.f, 18.f, DWRITE_TEXT_ALIGNMENT_LEADING, icnSky, ea * 0.90f);
             }
             auto btns = ActivityLayout::quotaButtons(w, h);
-            const std::wstring primaryLabel = card.displayLink.empty() ? L"立即同步" : L"一键入会";
+            const std::wstring primaryLabel = card.displayLink.empty() ? island::i18n::trWCStr(island::i18n::TextKey::IslandCalSyncNow) : island::i18n::trWCStr(island::i18n::TextKey::IslandCalJoinNow);
             drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
                 primaryLabel, 82, ea, origin, 13.5f, tone, false);
             drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                L"日历设置", 83, ea, origin, 13.f);
+                island::i18n::trWCStr(island::i18n::TextKey::IslandCalSettings), 83, ea, origin, 13.f);
         }
     }
 
@@ -4246,9 +4247,9 @@ struct Renderer::Resources {
         // 判定三态：正在检索 / 纯音乐 / 未找到歌词
         std::wstring_view policy = cfg.notFound;
         bool isSearching = !live.ready;
-        bool isInstrumental = live.title.find(L"纯音乐") != std::wstring::npos ||
+        bool isInstrumental = live.title.find(island::i18n::trWCStr(island::i18n::TextKey::IslandMusicInstrumental)) != std::wstring::npos ||
             live.title.find(L"Instrumental") != std::wstring::npos ||
-            live.title.find(L"伴奏") != std::wstring::npos;
+            live.title.find(island::i18n::trWCStr(island::i18n::TextKey::IslandMusicBacking)) != std::wstring::npos;
         if (isSearching) {
             if (cfg.hideSearchingHint) return live.title;
             policy = cfg.searching;
@@ -4436,7 +4437,7 @@ struct Renderer::Resources {
         dc->FillRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get());
         ink->SetOpacity(hot ? 0.36f : 0.20f);
         dc->DrawRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get(), 0.75f);
-        std::wstring cap = L"会话 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount);
+        std::wstring cap = island::i18n::trWStr(island::i18n::TextKey::IslandAiSessionPrefix) + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount);
         if (!labels[41] || cached[41] != cap) {
             cached[41] = cap;
             label(41, cap, L"Noto Sans SC", 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, sb.width - 8.f);
@@ -4533,8 +4534,8 @@ struct Renderer::Resources {
                 if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
                     const auto copy = compactAiSessionCopy(card);
                     drawAgentBrandBadge(card.id, cx, morphT + 20.f, 10.f, pillAlpha, copy.waiting);
-                    const std::wstring shortState = copy.approval ? L"审批"
-                        : (copy.waiting ? L"回复" : (card.value == L"执行工具" ? L"工具" : L"思考"));
+                    const std::wstring shortState = copy.approval ? island::i18n::trWCStr(island::i18n::TextKey::IslandAiBadgeApprove)
+                        : (copy.waiting ? island::i18n::trWCStr(island::i18n::TextKey::IslandAiBadgeReply) : (card.value == island::i18n::trWCStr(island::i18n::TextKey::IslandAiBadgeToolExec) ? island::i18n::trWCStr(island::i18n::TextKey::IslandAiBadgeTool) : island::i18n::trWCStr(island::i18n::TextKey::IslandAiBadgeThinking)));
                     const unsigned stateCol = copy.waiting ? 0xF5C451u : 0xFFFFFFu;
                     drawCachedUiText(shortState, cx - 17.f, cy - 10.f, 34.f, 20.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, stateCol, pillAlpha);
                     drawCachedUiText(L"AI", cx - 16.f, morphT + morphH - 25.f, 32.f, 16.f, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -4567,9 +4568,9 @@ struct Renderer::Resources {
                         if (hours) drawCachedUiText(value.substr(last+1), cx-17, y+34, 34, 16, 12, DWRITE_FONT_WEIGHT_MEDIUM, secondaryText, pillAlpha);
                     }
                 } else drawCachedUiText(value, cx-17, cy-9, 34, 20, value.size() > 3 ? 11.f : 14.f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, pillAlpha);
-                const auto label = card.card == Card::todo ? L"待办" : card.card == Card::quota ? L"AI" :
-                    card.card == Card::calendar ? L"日程" :
-                    card.card == Card::timer ? (card.timerIndefinite ? L"秒表" : L"计时") : L"任务";
+                const auto label = card.card == Card::todo ? island::i18n::trWCStr(island::i18n::TextKey::CommonTodoTitle) : card.card == Card::quota ? L"AI" :
+                    card.card == Card::calendar ? island::i18n::trWCStr(island::i18n::TextKey::IslandBadgeSchedule) :
+                    card.card == Card::timer ? (card.timerIndefinite ? island::i18n::trWCStr(island::i18n::TextKey::IslandTimerStopwatch) : island::i18n::trWCStr(island::i18n::TextKey::IslandBadgeTimer)) : island::i18n::trWCStr(island::i18n::TextKey::IslandBadgeTask);
                 if (card.hasSatellite()) satelliteMark(frame,cx,morphT+morphH-12,true,pillAlpha);
                 else drawCachedUiText(label, cx-16, morphT+morphH-27, 32, 17, 10, DWRITE_FONT_WEIGHT_MEDIUM, tint, pillAlpha);
                 }
@@ -4638,7 +4639,7 @@ struct Renderer::Resources {
                     } else if (tile.id == L"devices") {
                         const int pct = card.residentDeviceBattery;
                         const unsigned col = pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
-                        drawSideRing(ty, pct, L"设备", col);
+                        drawSideRing(ty, pct, island::i18n::trWCStr(island::i18n::TextKey::WidgetDevGeneric), col);
                     } else if (tile.id == L"ai_quota") {
                         const int pct = card.residentQuotaPct;
                         const unsigned col = pct < 0 ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 15 ? 0xf59e0bu : 0x38bdf8u));
@@ -4653,7 +4654,7 @@ struct Renderer::Resources {
                         ink->SetColor(ColorF(0x1677ffu));
                         ink->SetOpacity(0.95f * pillAlpha);
                         dc->DrawEllipse(Ellipse(Point2F(cx, ty + 9.f), 5.2f, 5.2f), ink.Get(), 1.5f);
-                        drawSideText(std::to_wstring(pending) + L"项", c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.94f);
+                        drawSideText(std::to_wstring(pending) + island::i18n::trWCStr(island::i18n::TextKey::IslandUnitItem), c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.94f);
                     } else if (tile.id == L"system_load") {
                         std::wstring cStr = card.residentCpu >= 0 ? (L"C " + std::to_wstring(card.residentCpu) + L"%") : L"C —";
                         std::wstring mStr = card.residentMem >= 0 ? (L"M " + std::to_wstring(card.residentMem) + L"%") : L"M —";
@@ -4664,7 +4665,7 @@ struct Renderer::Resources {
                     } else if (tile.id == L"gpu") {
                         drawSideRing(ty, card.residentGpu, L"GPU", amber);
                     } else if (tile.id == L"memory") {
-                        drawSideRing(ty, card.residentMem, L"内存", lilac);
+                        drawSideRing(ty, card.residentMem, island::i18n::trWCStr(island::i18n::TextKey::CommonSysMemory), lilac);
                     } else if (tile.id == L"network") {
                         std::wstring up = L"↑" + persistent::fmtBytesRate(card.residentNetTxKbps, true);
                         std::wstring dn = L"↓" + persistent::fmtBytesRate(card.residentNetRxKbps, true);
@@ -4701,7 +4702,7 @@ struct Renderer::Resources {
                     paintPlayerBadge(coverR.right - 2.5f, coverR.bottom - 2.5f, 8.f, frame.live->source);
                 }
 
-                std::wstring lyric = frame.live ? frame.live->line : std::wstring(L"晚风经过海岸");
+                std::wstring lyric = frame.live ? frame.live->line : std::wstring(island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1));
                 if (lyric.empty() && h <= sidedock::kCapsuleHeightInstrumental + 4.f) {
                     // 纯音乐/无歌词退化：4 根精致横向微频谱条
                     float midY = coverR.bottom + 14.f;
@@ -5051,13 +5052,13 @@ struct Renderer::Resources {
 
             SYSTEMTIME st{};
             GetLocalTime(&st);
-            constexpr const wchar_t* weeks[]{L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
+            const const wchar_t* weeks[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
             wchar_t topBuf[64]{};
-            swprintf_s(topBuf, L"%02u:%02u · %u月%u日 %ls", st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
+            swprintf_s(topBuf, island::i18n::trWCStr(island::i18n::TextKey::IslandResidentClockPrintf), st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
             float tx = badgeX + badgeSize + 9.f;
             float tw = std::max(48.f, c.left + c.width - tx - 12.f);
             prepLabel(36, topBuf, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tw);
-            prepLabel(37, L"点屿常驻 · 点击展开面板", 11.5f, DWRITE_FONT_WEIGHT_NORMAL, tw);
+            prepLabel(37, island::i18n::trWCStr(island::i18n::TextKey::IslandResidentExpandHint), 11.5f, DWRITE_FONT_WEIGHT_NORMAL, tw);
             ink->SetColor(ColorF(textMain));
             text(36, tx, c.top + 2.5f, 1.f);
             ink->SetColor(ColorF(textMuted));
@@ -5081,7 +5082,7 @@ struct Renderer::Resources {
                 ink->SetColor(ColorF(textMuted));
                 text(37, tx, c.top + 18.f, 0.92f);
                 if (copy.waiting) {
-                    drawCachedUiText(copy.approval ? L"待批准" : L"待回复", c.left + c.width - 56.f, c.top, 46.f, c.height,
+                    drawCachedUiText(copy.approval ? island::i18n::trWCStr(island::i18n::TextKey::IslandAiPendingApproval) : island::i18n::trWCStr(island::i18n::TextKey::IslandAiPendingReply), c.left + c.width - 56.f, c.top, 46.f, c.height,
                                      11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, light ? 0xB45309u : 0xF5C451u, 1.f, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 }
                 ink->SetColor(ColorF(ColorF::White));
@@ -5170,7 +5171,7 @@ struct Renderer::Resources {
         std::wstring noLyricFallback = frame.live ? resolveNoLyricText(frame, card.taskbar.noLyricDisplay) : std::wstring{};
         std::wstring_view mainLine = frame.live
             ? (frame.live->line.empty() ? std::wstring_view(noLyricFallback) : std::wstring_view(primary))
-            : (frame.alternate ? L"夜の向こう" : L"晚风经过海岸");
+            : (frame.alternate ? island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine2) : island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1));
         std::wstring subLine;
         if (frame.live) {
             const auto secondary = frame.live->secondaryLyric(card.compactTranslation, card.chineseTwoLine);
@@ -5290,8 +5291,8 @@ struct Renderer::Resources {
         if (frame.live) updateText(frame);
         else if (!frame.bottom && compactFont!=frame.activity->fontSize) {
             compactFont = frame.activity->fontSize;
-            label(4,L"晚风经过海岸",L"Noto Sans SC",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
-            label(5,L"夜の向こう",L"Noto Sans JP",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
+            label(4,island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1),L"Noto Sans SC",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
+            label(5,island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine2),L"Noto Sans JP",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
         }
         if (frame.topSnapPreview) {
             updateWucBackdrop(false, 0, 0, 0, 0, 0);
@@ -5664,7 +5665,7 @@ struct Renderer::Resources {
 
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        static constexpr const wchar_t* kWeekdays[]{L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
+        const const wchar_t* kWeekdays[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
 
         for (size_t i = 0; i < frame.stripTiles.size(); ++i) {
             const auto& tile = frame.stripTiles[i];
@@ -5722,7 +5723,7 @@ struct Renderer::Resources {
                 drawMetricRingTile(tile.x, tile.width, L"G", L"GPU", card.residentGpu, sub, 0xff9f0au);
             } else if (tile.id == L"memory") {
                 std::wstring sub = persistent::fmtGib(card.residentMemUsedGib);
-                if (sub.empty()) sub = L"内存";
+                if (sub.empty()) sub = island::i18n::trWCStr(island::i18n::TextKey::CommonSysMemory);
                 drawMetricRingTile(tile.x, tile.width, L"M", L"RAM", card.residentMem, sub, 0xbf5af2u);
             } else if (tile.id == L"network") {
                 if (inl) {
@@ -5848,7 +5849,7 @@ struct Renderer::Resources {
                 } else {
                     dc->DrawEllipse(Ellipse(Point2F(tile.x + 9.f, cy), 4.5f, 4.5f), ink.Get(), 1.6f);
                 }
-                std::wstring tStr = std::to_wstring(pending) + L" 项";
+                std::wstring tStr = std::to_wstring(pending) + island::i18n::trWCStr(island::i18n::TextKey::IslandCountItemsSuffix);
                 drawFixedText(tStr, tile.x + 20.f, 0.f, tile.width - 20.f, stripH, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                               0xffffffu, 0.96f, DWRITE_TEXT_ALIGNMENT_LEADING);
             } else if (tile.id == L"system_load") {
@@ -6405,7 +6406,7 @@ struct Renderer::Resources {
             demoTrack->artist = L"DotIsle";
         }
         demoTrack->title = frame.alternate ? L"Nightfall" : L"Afterglow";
-        demoTrack->line = frame.alternate ? L"夜の向こう" : L"晚风经过海岸";
+        demoTrack->line = frame.alternate ? island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine2) : island::i18n::trWCStr(island::i18n::TextKey::IslandLyricDemoLine1);
         demoTrack->position = frame.progress * frame.duration;
         Frame sample = frame;
         sample.live = demoTrack;
@@ -6450,7 +6451,7 @@ struct Renderer::Resources {
         ink->SetOpacity(0.12f * expanded);
         dc->FillRoundedRectangle(RoundedRect(RectF(lyricBox.left, lyricBox.top, lyricBox.left + lyricBox.width, lyricBox.top + lyricBox.height), 16.f, 16.f), ink.Get());
         if (frame.live && frame.live->sessionCount > 1) {
-            drawCachedUiText(L"播放源 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount),
+            drawCachedUiText(island::i18n::trWStr(island::i18n::TextKey::IslandMusicSourcePrefix) + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount),
                 lyricBox.left + 18.f, 26.f, 120.f, 20.f, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.65f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, true);
         }
         {
@@ -6481,9 +6482,9 @@ struct Renderer::Resources {
             const float metaX = coverX + side + 14.f;
             const float metaW = std::max(60.f, splitX - 18.f - metaX);
             const std::wstring songTitle = frame.live && !frame.live->title.empty() ? frame.live->title
-                : (frame.activity && !frame.activity->title.empty() ? frame.activity->title : L"点屿音乐");
+                : (frame.activity && !frame.activity->title.empty() ? frame.activity->title : island::i18n::trWCStr(island::i18n::TextKey::IslandMusicBrand));
             const std::wstring songArtist = frame.live && !frame.live->artist.empty() ? frame.live->artist
-                : (frame.activity && !frame.activity->detail.empty() ? frame.activity->detail : L"等待播放器同步");
+                : (frame.activity && !frame.activity->detail.empty() ? frame.activity->detail : island::i18n::trWCStr(island::i18n::TextKey::IslandMusicWaitingPlayer));
             paintSourceBadge(frame, expanded);
             dc->PushAxisAlignedClip(RectF(metaX, 14.f, splitX - 12.f, 86.f), D2D1_ANTIALIAS_MODE_ALIASED);
             drawCachedUiText(songTitle, metaX, 27.f, metaW, 25.f, 17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
@@ -6577,8 +6578,8 @@ struct Renderer::Resources {
 
             const bool hasAnyLyrics = !curLine.empty() || !prevLine.empty() || !nextLine.empty();
             if (!hasAnyLyrics) {
-                drawCachedUiText(L"暂无歌词", lx, 80.f, lw, 24.f, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.68f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
-                drawCachedUiText(L"找到歌词后会自动显示", lx, 104.f, lw, 18.f, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.40f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                drawCachedUiText(island::i18n::trWCStr(island::i18n::TextKey::IslandMusicNoLyrics), lx, 80.f, lw, 24.f, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.68f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+                drawCachedUiText(island::i18n::trWCStr(island::i18n::TextKey::IslandMusicLyricsAutoHint), lx, 104.f, lw, 18.f, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.40f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, false);
             } else {
                 // 上一句歌词与译文（上方淡灰层次）
                 if (!prevLine.empty()) {
@@ -7161,10 +7162,10 @@ std::wstring Renderer::motionPreview(Frame& sample, bool demo) {
             sample.progress = static_cast<float>(live->position / live->duration);
             sample.playing = true;
             const bool second = sample.age >= 4.f;
-            live->prevLine = second ? L"晚风穿过霓虹夜色" : L"远方灯火沿岸亮起";
-            live->line = second ? L"星光落在琉璃海面" : L"晚风穿过霓虹夜色";
+            live->prevLine = second ? island::i18n::trWCStr(island::i18n::TextKey::IslandLyricSample1) : island::i18n::trWCStr(island::i18n::TextKey::IslandLyricSample2);
+            live->line = second ? island::i18n::trWCStr(island::i18n::TextKey::IslandLyricSample3) : island::i18n::trWCStr(island::i18n::TextKey::IslandLyricSample1);
             live->translation = second ? L"Starlight on a sea of glass" : L"A breeze through the neon night";
-            live->nextLine = second ? L"把故事写进明天" : L"星光落在琉璃海面";
+            live->nextLine = second ? island::i18n::trWCStr(island::i18n::TextKey::IslandLyricSample4) : island::i18n::trWCStr(island::i18n::TextKey::IslandLyricSample3);
             const float cursor = std::fmod(sample.age, 4.f) * 2.f;
             live->wordStart = static_cast<unsigned>(cursor);
             live->wordEnd = live->wordStart + 1;

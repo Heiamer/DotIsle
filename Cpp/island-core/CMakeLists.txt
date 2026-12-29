@@ -173,6 +173,10 @@ if(BUILD_TESTING)
   target_include_directories(desktop_widget_glass_test PRIVATE src)
   add_test(NAME desktop_widget_glass COMMAND desktop_widget_glass_test)
 
+  add_executable(i18n_and_layout_test tests/i18n_and_layout_test.cpp)
+  target_include_directories(i18n_and_layout_test PRIVATE src)
+  add_test(NAME i18n_and_layout COMMAND i18n_and_layout_test)
+
   add_executable(ai_quota_test tests/ai_quota_test.cpp)
   target_include_directories(ai_quota_test PRIVATE src)
   add_test(NAME ai_quota COMMAND ai_quota_test)
@@ -505,6 +509,7 @@ if(BUILD_TESTING)
     add_dependencies(activity_test batch2_power_lifecycle_cleanup_test)
     add_dependencies(activity_test ui_batch8_widget_actions_fallback_cursor_test)
     add_dependencies(activity_test modern_ui_core_test)
+    add_dependencies(activity_test i18n_and_layout_test)
   endif()
 endif()
 

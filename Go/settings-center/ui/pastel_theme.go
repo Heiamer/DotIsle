@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -102,7 +103,7 @@ func centerColorSeedForApp(a *App, settings, state map[string]any, dark bool) ui
 func (a *App) pastelSettings(p *Palette, x, y, w float32) float32 {
 	on := a.leafBool("ControlCenterDynamicColorEnabled", false)
 	Panel(p, x, y, w, 88, p.Scheme.Container)
-	appearanceToggleRow(p, "ControlCenterDynamicColorEnabled", x, y, w, 88, "动态取色", "低饱和马卡龙色彩，随歌曲封面或系统配色变化", on, func() { a.pushNative("ControlCenterDynamicColorEnabled", !on) })
+	appearanceToggleRow(p, "ControlCenterDynamicColorEnabled", x, y, w, 88, tr(i18n.KeyUiPastelTheme9d180a2c), tr(i18n.KeyUiPastelThemeEbf9167a), on, func() { a.pushNative("ControlCenterDynamicColorEnabled", !on) })
 	textY := y + (88-LineHeight(14)-4-LineHeight(12))/2
 	// TODO(mygo 1.0): .Top(textY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Background(Col(p.Scheme.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -112,9 +113,9 @@ func (a *App) pastelSettings(p *Palette, x, y, w float32) float32 {
 	if !on {
 		return y
 	}
-	y = leafChoices(p, x, y, w, "取色来源", [][2]string{{"歌曲封面", "Content"}, {"系统强调色", "System"}, {"自定义", "Custom"}}, a.leafString("ControlCenterColorSource", "Content"), func(source string) { a.pushNative("ControlCenterColorSource", source) })
+	y = leafChoices(p, x, y, w, tr(i18n.KeyUiPastelTheme36c04ae0), [][2]string{{tr(i18n.KeyUiPastelTheme5c9ca5b1), "Content"}, {tr(i18n.KeyUiPagesIsland6a5656af), "System"}, {tr(i18n.KeyUiFocusSession60C493338e), "Custom"}}, a.leafString("ControlCenterColorSource", "Content"), func(source string) { a.pushNative("ControlCenterColorSource", source) })
 	if a.leafString("ControlCenterColorSource", "Content") == "Custom" {
-		y = leafChoices(p, x, y, w, "马卡龙色彩", [][2]string{{"淡蓝", "#9ABFE8"}, {"淡绿", "#A9D8C2"}, {"淡粉", "#E4B4CD"}}, a.leafString("ControlCenterCustomColor", "#9ABFE8"), func(color string) { a.pushNative("ControlCenterCustomColor", color) })
+		y = leafChoices(p, x, y, w, tr(i18n.KeyUiPastelThemeB0716841), [][2]string{{tr(i18n.KeyUiPastelTheme4d23e8f3), "#9ABFE8"}, {tr(i18n.KeyUiPastelTheme32f191cc), "#A9D8C2"}, {tr(i18n.KeyUiPastelTheme218edfc8), "#E4B4CD"}}, a.leafString("ControlCenterCustomColor", "#9ABFE8"), func(color string) { a.pushNative("ControlCenterCustomColor", color) })
 	}
 	return y
 }
