@@ -610,7 +610,7 @@ jobs:
           python build/e2e_cpp_release.py `
             --repo "$env:GITHUB_WORKSPACE" `
             --version "$env:VERSION" `
-            --assets "publish/public-release" `
+            --assets "publish/mirror-ota" `
             --public-only --public gitee `
             --publish-manifest "validation/gitee-manifest.json" `
             --report "validation/public-mirrors-gitee-e2e.json"
@@ -706,7 +706,7 @@ jobs:
           python build/e2e_cpp_release.py `
             --repo "$env:GITHUB_WORKSPACE" `
             --version "$env:VERSION" `
-            --assets "publish/public-release" `
+            --assets "publish/mirror-ota" `
             --public-only --public gitcode `
             --publish-manifest "validation/gitcode-manifest.json" `
             --report "validation/public-mirrors-gitcode-e2e.json"

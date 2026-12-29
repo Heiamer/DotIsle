@@ -874,6 +874,96 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             self.assertFalse(smoke_hang["ok"])
             self.assertTrue(any("未完成优雅退出" in e for e in smoke_hang["errors"]))
 
+    def test_domestic_mirrors_check_ota_pair_even_with_full_public_assets_dir(self) -> None:
+        """当 --assets 目录包含全部 5 项公开产物时，国内镜像只校验 2 个 OTA 附件并命中 publish_manifest 直链。"""
+        version = self.VERSION
+        with tempfile.TemporaryDirectory(prefix="e2e-domestic-ota-pair-") as tmp:
+            root = Path(tmp)
+            assets_dir = root / "public-release"
+            assets_dir.mkdir()
+            (root / "Assets").mkdir()
+            (root / "Assets" / "UpdateSources.json").write_text(
+                json.dumps(
+                    {
+                        "githubRepository": "Heiamer/DotIsle",
+                        "giteeRepository": "Heiamer/DotIsle",
+                        "gitcodeRepository": "Heiamer/DotIsle",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            payloads = {
+                f"DotIsle-{version}-SHA256.txt": b"dotisle-sha-list\n",
+                f"DotIsle-{version}-Portable.7z": b"7z-fake-payload",
+                f"DotIsle-{version}-Setup.exe": b"setup-fake-payload",
+                f"LyricIsland-{version}-SHA256.txt": b"ota-sha-list\n",
+                f"LyricIsland-{version}-Portable.zip": b"ota-zip-payload",
+            }
+            for name, raw in payloads.items():
+                (assets_dir / name).write_bytes(raw)
+
+            pub_manifest = root / "gitee-manifest.json"
+            pub_manifest.write_text(
+                json.dumps(
+                    {
+                        "schema": "dotisle-mirror-publish-manifest-v1",
+                        "version": version,
+                        "tag": f"v{version}",
+                        "channels": {
+                            "gitee": {
+                                "ok": True,
+                                "assets": {
+                                    f"LyricIsland-{version}-SHA256.txt": "https://gitee.com/dl/sha.txt",
+                                    f"LyricIsland-{version}-Portable.zip": "https://gitee.com/dl/ota.zip",
+                                },
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            seen_urls: list[str] = []
+
+            class _Resp:
+                def __init__(self, data: bytes) -> None:
+                    self._stream = io.BytesIO(data)
+
+                def read(self, size: int = -1) -> bytes:
+                    return self._stream.read(size)
+
+                def __enter__(self) -> _Resp:
+                    return self
+
+                def __exit__(self, *args: object) -> None:
+                    return None
+
+            def fake_open(req: Any, timeout: int = 20) -> _Resp:
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                seen_urls.append(url)
+                if url == "https://gitee.com/dl/sha.txt":
+                    return _Resp(payloads[f"LyricIsland-{version}-SHA256.txt"])
+                if url == "https://gitee.com/dl/ota.zip":
+                    return _Resp(payloads[f"LyricIsland-{version}-Portable.zip"])
+                raise AssertionError(f"unexpected metadata or extra asset request: {url}")
+
+            with patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=fake_open):
+                res = e2e_cpp_release.check_public_mirrors(
+                    root,
+                    assets_dir,
+                    version,
+                    ["gitee"],
+                    publish_manifests=[pub_manifest],
+                )
+            self.assertTrue(res["ok"], msg=str(res))
+            gitee_res = res["platforms"]["gitee"]
+            self.assertEqual(gitee_res["url_source"], "publish_manifest")
+            self.assertEqual(
+                set(gitee_res["checked_assets"].keys()),
+                {f"LyricIsland-{version}-SHA256.txt", f"LyricIsland-{version}-Portable.zip"},
+            )
+            self.assertEqual(len(seen_urls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

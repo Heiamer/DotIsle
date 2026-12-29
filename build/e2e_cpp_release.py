@@ -1141,10 +1141,15 @@ def check_public_mirrors(
         f"DotIsle-{version}-Portable.7z",
         f"DotIsle-{version}-Setup.exe",
     )
-    if any(name in local_hashes for name in extra_dotisle_assets):
-        target_assets: tuple[str, ...] = (*extra_dotisle_assets, *required_ota_assets)
-    else:
-        target_assets = required_ota_assets
+    has_extra_dotisle_local = any(name in local_hashes for name in extra_dotisle_assets)
+
+    def _target_assets_for_platform(plat: str) -> tuple[str, ...]:
+        # 国内镜像（gitee / gitcode）按三源发布契约仅托管 2 个 OTA 附件，
+        # 即使 --assets 传入包含全部 5 项产物的 publish/public-release 目录也不得误检 DotIsle-* 安装包，
+        # 同时确保 publish_manifest 直链命中生效。
+        if plat == "github" and has_extra_dotisle_local:
+            return (*extra_dotisle_assets, *required_ota_assets)
+        return required_ota_assets
 
     def _platform_env_token(plat: str) -> str:
         token_env = PLATFORM_TOKEN_ENVS.get(plat, "")
@@ -1323,8 +1328,9 @@ def check_public_mirrors(
             res["ok"] = False
             continue
 
+        platform_targets = _target_assets_for_platform(plat)
         direct_urls = manifest_urls.get(plat, {})
-        has_complete_manifest = all(bool(direct_urls.get(name)) for name in target_assets)
+        has_complete_manifest = all(bool(direct_urls.get(name)) for name in platform_targets)
 
         if not has_complete_manifest and not api_url:
             p_res["ok"] = False
@@ -1347,7 +1353,7 @@ def check_public_mirrors(
                 }
                 p_res["url_source"] = "api"
 
-            for aname in target_assets:
+            for aname in platform_targets:
                 dl = asset_urls.get(aname)
                 local_hash = local_hashes.get(aname)
                 if not dl or not local_hash:
