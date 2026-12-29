@@ -150,20 +150,6 @@ bool isArtistFirst(DesktopPlayerKind kind) noexcept {
     }
 }
 
-void appendUtf32ToWide(uint32_t cp, std::wstring& out) {
-#if WCHAR_MAX <= 0xFFFF
-    if (cp <= 0xFFFFu) {
-        out.push_back(static_cast<wchar_t>(cp));
-    } else if (cp <= 0x10FFFFu) {
-        cp -= 0x10000u;
-        out.push_back(static_cast<wchar_t>(0xD800u + (cp >> 10)));
-        out.push_back(static_cast<wchar_t>(0xDC00u + (cp & 0x3FFu)));
-    }
-#else
-    out.push_back(static_cast<wchar_t>(cp));
-#endif
-}
-
 std::wstring utf8ToWidePortable(std::string_view s) {
     return island::utf8::utf8ToWide(s);
 }
