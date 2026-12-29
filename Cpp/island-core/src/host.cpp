@@ -789,6 +789,7 @@ struct Host {
     Settings settings;
     QuickDialog quick{settings};
     std::shared_ptr<Media>& media = settings.media;
+    MusicPulse musicPulse;
     Frame frame;
     Spring width{250},height{42},radius{21},posY{top};
     IslandMorph morph;
@@ -826,6 +827,7 @@ struct Host {
             sample.progress = frame.progress;
             sample.duration = frame.duration;
             sample.age = frame.age;
+            sample.musicPulse = frame.musicPulse;
             sample.wordFraction = frame.wordFraction;
             sample.liked = frame.liked;
             sample.muted = frame.muted;
@@ -3053,6 +3055,15 @@ struct Host {
             hiddenMini = false;
             bool suspended = manual || fsSuppressed || sessionPaused || (!card.enabled && !stripMode && !sideStripMode);
             frame.hiddenStrip = stripMode && !edgeRevealed;
+            const bool secondaryMusicVisible = fsSuppressed && !isSideMode && !card.taskbar.enabled &&
+                card.multiMonitor.enabled && card.multiMonitor.perMonitorFullscreenHide && secondaryIslands.visibleWindowCount() > 0;
+            const bool showMusicPulse = media && card.enabled && !manual && !sessionPaused &&
+                (!fsSuppressed || secondaryMusicVisible) && frame.playing && frame.live && !frame.live->key.empty() &&
+                card.animation && !card.persistent.reducedMotion &&
+                (card.card == Card::music || (frame.dual && card.secondary == L"music"));
+            std::wstring_view audioSource;
+            if (showMusicPulse) audioSource = frame.live->source.empty() ? L"*" : std::wstring_view(frame.live->source);
+            frame.musicPulse = musicPulse.sample(audioSource);
             if (!fullscreen::allowQuickOpen({card.enabled, manual, sessionPaused, fsSuppressed})) quick.close();
             if (reset || suspended || !fullscreen::allowOsd({card.enabled, manual, sessionPaused, fsSuppressed, settings.osdEnabled.load()})) bottom.clear();
             else {
@@ -3635,8 +3646,9 @@ struct Host {
                     (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) &&
                     frame.live->wordDuration > 0 && frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
                 bool tbWaveAnim = tbPlayingAnim && card.taskbar.coverProgressStyle == L"Wave";
+                const bool tbMeter = taskbar.expanded && showMusicPulse;
                 const bool tbParticles=tbPlayingAnim && taskbar.renderer.lyricParticlesActive(frame);
-                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles;
+                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles || tbMeter;
                 if (ticking || tbKaraoke || tbWaveAnim || tbParticles) {
                     next = now + std::chrono::nanoseconds(16666667);
                 } else if (animate) {
@@ -4046,8 +4058,8 @@ struct Host {
                     // 只要有可见的音波律动条（收起态 5 根频谱条 / 卫星 3 根频谱条）、动态进度条或无限旋转计时环，持续推进动画帧，防止 8 秒后卡死
                     const bool extIndeterminateAnim = card.animation && card.card == Card::extension && card.displayIndeterminate && tier == 2;
                     bool waveAnim = renderer.lyricParticlesActive(frame) || (card.animation && (
-                        (card.card==Card::music && frame.playing && !card.mini && (tier<2 || card.style.bar!=L"Normal" || card.style.enabled || card.style.glow)) ||
-                        (frame.dual && card.secondary==L"music" && frame.playing && tier==0) ||
+                        (card.card==Card::music && frame.playing && !card.mini && effectiveAnim) ||
+                        (frame.dual && card.secondary==L"music" && frame.playing && tier==0 && effectiveAnim) ||
                         (card.card==Card::timer && card.timerIndefinite && card.running) ||
                         extIndeterminateAnim
                     ));

@@ -37,7 +37,7 @@ var CanonicalNumericBounds = map[string]NumericBound{
 	"ClipboardMaxItems":         {Min: 5, Max: 200, Fallback: 50},
 	"ClipboardMaxItemBytes":     {Min: 1024, Max: 262144, Fallback: 65536},
 	"NotificationInboxMaxItems": {Min: 10, Max: 200, Fallback: 80},
-	"IslandTopGap":              {Min: 0, Max: 24, Fallback: 3},
+	"IslandTopGap":              {Min: 0, Max: 32, Fallback: 3},
 	"CapsuleCornerRadius":       {Min: 8, Max: 32, Fallback: 21},
 }
 
@@ -539,6 +539,17 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 func ApplyPartialSettingUpdateWithOptions(settings map[string]any, key string, value any, syncReducedMotion bool) map[string]any {
 	next := NormalizeSyncedSettingsMap(settings)
 	switch key {
+	case "ProgressBarThumbSelection":
+		if shape, ok := value.(string); ok {
+			layout := ensureSubMap(next, "MusicCustomLayout")
+			enabled := shape != "None"
+			if enabled {
+				next["ProgressBarThumb"] = shape
+				layout["thumbStyle"] = shape
+			}
+			next["ProgressBarThumbEnabled"] = enabled
+			layout["thumbEnabled"] = enabled
+		}
 	case "taskbar", "sideDock", "idleFallback", "Motion", "DesktopWidgetSizes", "DesktopWidgetGlass",
 		"MultiMonitor", "PluginCards", "ReminderPlugins", "AiQuotaMonitor",
 		"CalendarSync", "AiSessionMonitor", "ImAggregator", "MusicCustomLayout":

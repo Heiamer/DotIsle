@@ -151,7 +151,8 @@ func chipGridH60(w float32, count int) float32 {
 func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 	m := &a.musicStage
 	now := ui.Current().Now()
-	visible := a.Win == nil || a.centerVisible
+	sceneH := min(float32(320), max(float32(244), ui.Current().Size().Get().Height-516))
+	visible := a.Win == nil || (a.centerVisible && !a.Win.IsMinimized())
 	media, _ := a.State["media"].(map[string]any)
 	canFollow := a.Connected && a.Win != nil && stateString(media, "", "title") != ""
 	follow := canFollow && !m.useExample
@@ -179,7 +180,7 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 				m.start = now.Add(-m.elapsed)
 			}
 			if !a.Connected || a.Win == nil {
-				a.requestAnimFrame()
+				m.native.schedule(a, now.Add(time.Second/15))
 			}
 		}
 	}
@@ -188,7 +189,6 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 		phase = .28
 	}
 	const barH float32 = 34
-	sceneH := min(float32(320), max(float32(244), ui.Current().Size().Get().Height-516))
 	stageH := 12 + sceneH + 12 + barH + 12
 	card60(t, x, y, w, stageH, 0)
 
@@ -206,7 +206,11 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 		mode, word = "", "None"
 		layers = lyricLayers60{}
 	}
-	a.musicScene60(t, x+12, y+12, w-24, sceneH, phase, effects, mode, word, layers, follow)
+	if visible {
+		a.musicScene60(t, x+12, y+12, w-24, sceneH, phase, effects, mode, word, layers, follow)
+	} else if m.native.active || m.native.cancel != nil {
+		m.native.reset()
+	}
 
 	action, icon := "播放示例", "play_arrow"
 	if m.playing {
@@ -258,7 +262,52 @@ func (a *App) musicStageView60(t *tokens60, x, y, w float32) float32 {
 		m.plain = i == 0
 		a.requestRebuild()
 	})
-	return end
+	return a.stageProgressStyles60(t, x, end+themes.CardGap60, w)
+}
+
+var stageProgressThumbs = append(append([][2]string{{"无滑块", "None"}}, leafProgressThumbs...),
+	[2]string{"圆点", "Default"}, [2]string{"饼干", "Cookie"}, [2]string{"四叶", "Clover"}, [2]string{"八叶", "Clover8"},
+	[2]string{"宝石", "Gem"}, [2]string{"三角", "Triangle"}, [2]string{"五角", "Pentagon"}, [2]string{"十二叶", "Cookie12"})
+
+// stageProgressStyles60 updates the shared style fields used by native cards.
+func (a *App) stageProgressStyles60(t *tokens60, x, y, w float32) float32 {
+	const pad float32 = 16
+	inner := w - 2*pad
+	height := 46 + 2*26 + chipGridH60(inner, len(musicBarStyles)) + chipGridH60(inner, len(stageProgressThumbs)) + 2*pad
+	card60(t, x, y, w, height, 0)
+	top := cardHead60(t, "music_note", "播放进度样式", x, y, w)
+	if a.Connected && a.Win != nil && !a.Win.IsMinimized() {
+		previewW := min(inner-148, float32(320))
+		if previewW >= 80 {
+			a.drawProgressPreview(&a.Palette, x+w-pad-previewW, y+9, previewW, a.islandBool("ProgressBarThumbEnabled", false))
+		}
+	}
+	chips := func(title, id string, top float32, options [][2]string, selected string, choose func(string)) float32 {
+		label60(title, x+pad, top, 13, t.secondary, 500, inner)
+		top += 26
+		cols, cell := chipGrid60(inner, len(options))
+		for i, opt := range options {
+			value := opt[1]
+			active := value == selected
+			kind := ButtonKindInset
+			if active {
+				kind = ButtonKindChipOn
+			}
+			Button60(t, id+value, x+pad+float32(i%cols)*(cell+chipGap60), top+float32(i/cols)*chipPitch60, cell, chipH60, opt[0], "", kind, true, func() { choose(value) }).Label(title + " " + opt[0]).AccessSelected(active)
+		}
+		return top + chipGridH60(inner, len(options))
+	}
+	top = chips("进度条样式", "stage-bar-", top, musicBarStyles, a.islandString("ProgressBarStyle", "Normal"), func(value string) {
+		a.pushNative("ProgressBarStyle", value)
+	})
+	thumb := "None"
+	if a.islandBool("ProgressBarThumbEnabled", false) {
+		thumb = a.islandString("ProgressBarThumb", "Pill")
+	}
+	chips("滑块样式", "stage-thumb-", top+pad, stageProgressThumbs, thumb, func(value string) {
+		a.pushNative("ProgressBarThumbSelection", value)
+	})
+	return y + height
 }
 
 // stageControls60 is the card of lyric effects under the stage.
@@ -447,11 +496,10 @@ func getStageBackdrop60(warm bool) *stageBackdropPair60 {
 			}
 		}
 	}
-	blurred := frosted(src, 24, 1)
-	pair := &stageBackdropPair60{
-		sharp: ui.NewBitmap(src),
-		blur:  ui.NewBitmap(blurred),
-		smoke: ui.NewBitmap(frosted(src, 14, 1)),
+	pair := &stageBackdropPair60{sharp: ui.NewBitmap(src)}
+	if warm {
+		pair.blur = ui.NewBitmap(frosted(src, 24, 1))
+		pair.smoke = ui.NewBitmap(frosted(src, 14, 1))
 	}
 	stageBackdropCache[idx] = pair
 	return pair

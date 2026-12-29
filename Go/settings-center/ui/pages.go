@@ -5,7 +5,7 @@ func settingsHubName(tab uint8) string {
 	case 9:
 		return "模块管理"
 	case 135:
-		return "灵动岛布局编辑器"
+		return "播放进度样式"
 	case 0:
 		return "控制中心外观"
 	case 1:

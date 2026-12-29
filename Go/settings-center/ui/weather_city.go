@@ -56,10 +56,6 @@ func (a *App) EndCenterVisit() {
 	a.signaturePending = false
 	a.signatureStart = time.Time{}
 	a.cancelOverviewGesture()
-	if e := a.musicEditor; e != nil {
-		e.Preview = nil
-		e.PreviewKey = layoutPreviewKey{}
-	}
 }
 
 func (a *App) configuredWeatherCity() string {

@@ -271,17 +271,6 @@ void drawCoverArt(SkCanvas& c, const Frame& frame) {
     c.restore();
 }
 
-void drawSpectrum(SkCanvas& c, const Frame& frame, float x, float cy, uint32_t color) {
-    static constexpr float kHeights[5] = {8.f, 14.f, 18.f, 12.f, 7.f};
-    static constexpr float kPeriods[5] = {175.f, 142.f, 128.f, 156.f, 188.f};
-    for (int i = 0; i < 5; ++i) {
-        const float phase = static_cast<float>(i) * 1.2f;
-        const float wave = 0.65f + 0.35f * std::sin(frame.age * 1000.f / kPeriods[i] + phase);
-        const float h = frame.playing ? std::max(3.f, kHeights[i] * wave) : 3.f;
-        fillRound(c, {x + static_cast<float>(i) * 4.6f, cy - h * 0.5f, 2.8f, h}, 1.4f, color);
-    }
-}
-
 // 为超长滚动歌词区域施加左右边缘柔和羽化渐隐遮罩，彻底消除边缘硬切半字
 void applyHorizontalEdgeFade(SkCanvas& c, float x, float y, float w, float h, bool fadeLeft, bool fadeRight) {
     if ((!fadeLeft && !fadeRight) || w <= 24.f) return;
@@ -434,10 +423,11 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
     h.i32(frame.pagerIndex);
     h.i32(frame.pagerTotal);
     h.i32(static_cast<int32_t>(std::lround(frame.pagerDotsAlpha * 20.f)));
-    h.i32(static_cast<int32_t>(std::lround(frame.progress * 1000.f)));
+    const bool standardRail = !frame.activity || frame.activity->style.standardRail();
+    h.i32(standardRail);
+    if (standardRail || frame.pressed == Control::seek || !frame.live)
+        h.i32(static_cast<int32_t>(std::lround(frame.progress * 1000.f)));
     h.i32(static_cast<int32_t>(std::lround(frame.duration)));
-    // 动态频谱按 30Hz 量化节拍，兼顾流畅波形与缓存复用；歌词切句滚动 0.42s 内按 60Hz 丝滑过渡
-    h.i32(frame.playing ? static_cast<int32_t>(frame.age * 30.f) : 0);
     h.i32(static_cast<int32_t>(std::lround(frame.wordFraction * 100.f)));
     h.i32(static_cast<int32_t>(std::lround(lyrics.progress * 60.f)));
     h.i32(lyrics.overlay ? 1 : 0);
@@ -484,7 +474,6 @@ bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale,
     SkCanvas& c = *target.canvas;
 
     const MusicLayout layout(w, sc);
-    const uint32_t accent = rgbToArgb(accentRgb ? accentRgb : 0xFFFFFFu);
 
     drawCoverArt(c, frame);
     const std::wstring title = frame.live && !frame.live->title.empty() ? frame.live->title
@@ -502,7 +491,10 @@ bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale,
     const float seconds = frame.live && !seeking ? static_cast<float>(frame.live->position) : frame.progress * frame.duration;
     const int position = std::clamp(static_cast<int>(seconds), 0, duration);
     const bool hotRail = seeking || frame.hover == Control::seek;
-    drawBar(c, layout.railLeft, layout.railY, layout.railWidth, hotRail ? 9.f : 6.f, frame.progress, kTextPri);
+    // 自定义进度和律动在缓存层上用 D2D 绘制，音量变化无需重排整卡。
+    if (!frame.activity || frame.activity->style.standardRail()) {
+        drawBar(c, layout.railLeft, layout.railY, layout.railWidth, hotRail ? 9.f : 6.f, frame.progress, kTextPri);
+    }
     drawTextInBox(c, 18.f, layout.railY - 9.f, 38.f, 18.f, sc, duration > 0 ? formatClockSec(position, false) : "—", 12.f, 500, kTextSec);
     if (duration > 0) {
         drawTextInBox(c, layout.splitX - 58.f, layout.railY - 9.f, 42.f, 18.f, sc, formatClockSec(duration - position, true), 12.f, 500, kTextSec, TextAlign::Right);
@@ -530,7 +522,6 @@ bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale,
     // 右侧歌词区与整张玻璃卡片浑然一体，以严格居中的竖向发丝分隔线对称划分左右两栏（左右均留 16dp 呼吸间距）
     const Box lyric = MusicLayout::lyricBox(w);
     fillRound(c, {layout.splitX, 22.f, 1.f, h - 44.f}, 0.5f, 0x1AFFFFFFu);
-    drawSpectrum(c, frame, lyric.left, 34.f, accent);
     if (frame.live && frame.live->sessionCount > 1) {
         drawTextInBox(c, lyric.left + 34.f, 24.f, 120.f, 20.f, sc,
                       "播放源 " + std::to_string(frame.live->sessionIndex + 1) + "/" + std::to_string(frame.live->sessionCount), 13.f, 500, kTextSec);

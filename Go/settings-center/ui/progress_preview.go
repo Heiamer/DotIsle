@@ -74,7 +74,8 @@ func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progre
 				return
 			}
 			state.loading = false
-			if a.Page != PageSettings || a.SettingsTab != 133 || !a.Connected {
+			stage := a.Page == PageIsland60 && a.islandBaseTab == islandMotionStage60
+			if !a.Connected || (!stage && (a.Page != PageSettings || a.SettingsTab != 133)) {
 				return
 			}
 			state.key, state.bitmap = key, bitmap

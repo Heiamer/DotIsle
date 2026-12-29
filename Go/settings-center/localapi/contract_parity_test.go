@@ -189,8 +189,8 @@ func TestSliderBoundsLyricColorAndV6SnapshotKeysParityWithCpp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read island20.go: %v", err)
 	}
-	if !strings.Contains(string(island20), `rangeRow("顶部悬空距", "island-top-gap", d.topGap, 0, 24,`) {
-		t.Fatalf("island20.go IslandTopGap range must be [0, 24] matching settings_merge.h")
+	if !strings.Contains(string(island20), `rangeRow("顶部悬空距", d.topGap, 0, 32,`) {
+		t.Fatalf("island20.go IslandTopGap range must be [0, 32] matching settings_merge.h")
 	}
 
 	pagesIsland, err := os.ReadFile(filepath.Join(root, "Go", "settings-center", "ui", "pages_island.go"))

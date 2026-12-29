@@ -743,7 +743,7 @@ func (a *App) moveIslandModule60(from, to int) {
 // ---------------------------------------------------------------------------
 // Apply / reset
 
-func (a *App) applyIsland60() {
+func (a *App) applyIsland60(only ...string) {
 	a.ensureIslandDraft60()
 	// An unrelated Apply must not push stale values over a native edit that
 	// arrived since the page opened. Untouched fields follow the latest snapshot;
@@ -766,7 +766,16 @@ func (a *App) applyIsland60() {
 		{"IslandTopGap", "顶部悬空距", d.topGap},
 		{"IslandDualSatellite", "双活分离卫星岛", d.dualSatellite},
 	}
-	quotaSettings, sendQuota, quotaFailure := a.quotaApply60(d)
+	var quotaSettings map[string]any
+	var sendQuota bool
+	var quotaFailure string
+	if len(only) == 0 {
+		quotaSettings, sendQuota, quotaFailure = a.quotaApply60(d)
+	} else {
+		updates = slices.DeleteFunc(updates, func(update islandNativeUpdate60) bool {
+			return !slices.Contains(only, update.key)
+		})
+	}
 	preFailures := []string{}
 	if quotaFailure != "" {
 		preFailures = append(preFailures, quotaFailure)
@@ -807,6 +816,15 @@ func (a *App) applyIsland60() {
 		return
 	}
 	if !a.Connected {
+		if len(only) > 0 && a.Data == "" {
+			for _, update := range updates {
+				a.pushNative(update.key, update.value)
+			}
+			if localErr != nil {
+				a.finishIslandApply60(nil, nil, d, localErr)
+			}
+			return
+		}
 		if a.Data == "" {
 			a.pushToast("主进程离线且未配置数据目录，无法保存设置")
 			return
@@ -858,7 +876,14 @@ func (a *App) applyIsland60() {
 		a.pushToast(toast)
 		return
 	}
+	previous := a.islandApplyDone
+	done := make(chan struct{})
+	a.islandApplyDone = done
 	a.startAsync(func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
 		failures, applied := a.sendIslandApply60(updates, quotaSettings, sendQuota, preFailures)
 		a.applyAsync(func() { a.finishIslandApply60(failures, applied, d, localErr) })
 	}, func(any) {

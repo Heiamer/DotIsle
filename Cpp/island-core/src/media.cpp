@@ -13,6 +13,7 @@
 #include <winhttp.h>
 #include "handles.h"
 #include <audiopolicy.h>
+#include <appmodel.h>
 #include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <psapi.h>
@@ -155,15 +156,10 @@ bool isProcessAlive(DWORD pid) {
     return GetExitCodeProcess(proc.get(), &code) != FALSE && code == STILL_ACTIVE;
 }
 
-/// 通过 Windows Core Audio WASAPI 遍历全部活动渲染端点，真实探测目标进程（或同可执行名音频子进程）是否正在输出音频。
-/// 无法确认正在播放音频时诚实返回 false，绝不伪造播放状态。
-bool isProcessPlayingAudio(DWORD targetPid, std::wstring_view targetExeLower) {
-    ComPtr<IMMDeviceEnumerator> enumerator;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
-        return false;
-    }
+template<class Match, class Visit>
+bool visitAudioMeters(IMMDeviceEnumerator& enumerator, Match matches, Visit visit) {
     ComPtr<IMMDeviceCollection> collection;
-    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection)) || !collection) {
+    if (FAILED(enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection)) || !collection) {
         return false;
     }
     UINT devCount = 0;
@@ -193,22 +189,57 @@ bool isProcessPlayingAudio(DWORD targetPid, std::wstring_view targetExeLower) {
             DWORD sessionPid = 0;
             if (FAILED(ctrl2->GetProcessId(&sessionPid)) || sessionPid == 0) continue;
 
-            bool matched = (sessionPid == targetPid);
-            if (!matched && !targetExeLower.empty()) {
-                matched = (processExeNameLower(sessionPid) == targetExeLower);
-            }
-            if (!matched) continue;
+            if (!matches(sessionPid)) continue;
 
             ComPtr<IAudioMeterInformation> meter;
-            if (SUCCEEDED(ctrl.As(&meter)) && meter) {
-                float peak = 0.0f;
-                if (SUCCEEDED(meter->GetPeakValue(&peak)) && peak > 1e-4f) {
-                    return true;
-                }
-            }
+            if (SUCCEEDED(ctrl.As(&meter)) && meter && visit(std::move(meter))) return true;
         }
     }
     return false;
+}
+
+bool isProcessPlayingAudio(DWORD targetPid, std::wstring_view targetExeLower) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) return false;
+    return visitAudioMeters(*enumerator.Get(), [&](DWORD pid) {
+        return pid == targetPid || (!targetExeLower.empty() && processExeNameLower(pid) == targetExeLower);
+    }, [](const ComPtr<IAudioMeterInformation>& meter) {
+        float peak = 0.f;
+        return SUCCEEDED(meter->GetPeakValue(&peak)) && peak > 1e-4f;
+    });
+}
+
+bool matchesAudioSource(DWORD pid, const std::wstring& source) {
+    const std::wstring exe = std::filesystem::path(source).filename().wstring();
+    if (source.find(L"cloudmusic") != std::wstring::npos) return processExeNameLower(pid) == L"cloudmusic.exe";
+    if (exe.ends_with(L".exe")) return processExeNameLower(pid) == exe;
+    UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!process) return false;
+    wchar_t appId[256]{};
+    UINT32 size = ARRAYSIZE(appId);
+    return GetApplicationUserModelId(process.get(), &size, appId) == ERROR_SUCCESS &&
+        _wcsicmp(appId, source.c_str()) == 0;
+}
+
+std::vector<ComPtr<IAudioMeterInformation>> musicMeters(const std::wstring& source) {
+    std::vector<ComPtr<IAudioMeterInformation>> meters;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) return meters;
+    visitAudioMeters(*enumerator.Get(), [&](DWORD pid) { return matchesAudioSource(pid, source); },
+        [&](ComPtr<IAudioMeterInformation> meter) {
+            meters.push_back(std::move(meter));
+            return false;
+        });
+    if (meters.empty()) {
+        ComPtr<IMMDevice> device;
+        ComPtr<IAudioMeterInformation> meter;
+        if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device)) && device &&
+            SUCCEEDED(device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr,
+                reinterpret_cast<void**>(meter.GetAddressOf()))) && meter) {
+            meters.push_back(std::move(meter));
+        }
+    }
+    return meters;
 }
 
 HWND findProcessMainWindowByExe(std::wstring_view targetExeLower) {
@@ -1676,6 +1707,66 @@ struct Backend {
         }
     }
 };
+}
+
+std::array<float, 5> MusicPulse::sample(std::wstring_view current) {
+    std::scoped_lock lock(mutex);
+    if (source != current) {
+        source = current;
+        levels = {};
+        if (!source.empty() && !worker.joinable()) {
+            worker = std::jthread([this](std::stop_token stop) { poll(stop); });
+        }
+        signal.notify_all();
+    }
+    return levels;
+}
+
+void MusicPulse::poll(std::stop_token stop) {
+    const auto init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(init)) return;
+    try {
+        std::unique_lock lock(mutex);
+        while (signal.wait(lock, stop, [&] { return !source.empty(); }) && !stop.stop_requested()) {
+            const auto active = source;
+            auto lower = active;
+            std::ranges::transform(lower, lower.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+            auto refreshAt = Clock::time_point{};
+            std::vector<ComPtr<IAudioMeterInformation>> meters;
+            float baseline = 0.f, envelope = 0.f, crest = .003f;
+            std::array<float, 7> history{};
+            while (!stop.stop_requested() && source == active) {
+                lock.unlock();
+                const auto now = Clock::now();
+                if (now >= refreshAt) {
+                    meters = musicMeters(lower);
+                    refreshAt = now + (meters.empty() ? 1s : 3s);
+                }
+                float peak = 0.f;
+                for (const auto& meter : meters) {
+                    float value = 0.f;
+                    if (SUCCEEDED(meter->GetPeakValue(&value))) peak = std::max(peak, value);
+                }
+                // 随歌曲响度调整动态范围，保留轻声起音和真正的静音。
+                const float level = std::clamp(peak - .0001f, 0.f, 1.f);
+                crest = std::max({.003f, level, crest * .975f});
+                baseline += (level - baseline) * .075f;
+                const float attack = std::max(0.f, level - baseline);
+                const float target = std::min(1.f, (.62f * level + 1.4f * attack) / crest);
+                envelope += (target - envelope) * (target > envelope ? .92f : .42f);
+                std::shift_right(history.begin(), history.end(), 1);
+                history.front() = envelope < .005f ? 0.f : envelope;
+                lock.lock();
+                // 中间柱显示最新峰值，两侧展示最近 150 毫秒内的不同采样。
+                if (source == active) levels = {history[5], history[2], history[0], history[1], history[6]};
+                signal.wait_for(lock, stop, 25ms, [&] { return source != active; });
+            }
+        }
+    } catch (...) {
+        std::scoped_lock lock(mutex);
+        levels = {};
+    }
+    CoUninitialize();
 }
 
 void Media::start(HWND window, const Settings& settings) {

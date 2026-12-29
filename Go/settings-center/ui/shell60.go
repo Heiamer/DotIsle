@@ -108,7 +108,6 @@ func (a *App) view60() {
 			logPanic(r)
 		}
 	}()
-	a.releaseLayoutPreview()
 	if a.extensionEnabled(PageWidgets) {
 		a.loadOverview()
 	}

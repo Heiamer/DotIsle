@@ -79,34 +79,14 @@ func verifyDesign(output, data, cover string, coverage *[]map[string]any) error 
 			}
 		}
 		a = fixture(dark)
-		a.Page, a.SettingsTab = PageSettings, TabLayoutEditor
-		tt = ui.NewTester(a.View, WindowW, WindowH)
+		a.Shell60 = true
+		a.Page, a.islandBaseTab = PageIsland60, islandMotionStage60
+		tt = ui.NewTester(a.View, WindowW60, WindowH60)
 		tt.Frame()
-		if a.musicEditor == nil || a.musicEditor.Error != "" {
-			return fmt.Errorf("editor initialization failed")
-		}
-		for tab := 0; tab < 5; tab++ {
-			a.musicEditor.Tab = tab
-			// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-			a.musicEditor.Scroll = ui.ScrollState{}
-			tt.Frame()
-			tt.Frame()
-			left, lok := tt.Find("布局预览面板")
-			right, rok := tt.Find("布局调整面板")
-			if !lok || !rok || left.Y != right.Y || left.H != right.H || left.Y+left.H > WindowH-24 {
-				return fmt.Errorf("editor panes escaped the viewport: %v %v", left, right)
-			}
-			if tab == 0 {
-				for _, label := range []string{"布局横向", "布局纵向", "布局宽度"} {
-					r, ok := tt.Find(label)
-					if !ok || r.Y+r.H > WindowH-24 {
-						return fmt.Errorf("editor slider off screen: %s %v", label, r)
-					}
-				}
-			}
-			if err := capture(fmt.Sprintf("layout-editor-tab-%d-%t", tab, dark), tt); err != nil {
-				return err
-			}
+		tt.Scroll(ui.Point{X: 860, Y: 490}, 0, 1000)
+		tt.Frame()
+		if err := capture(fmt.Sprintf("music-progress-styles-%t", dark), tt); err != nil {
+			return err
 		}
 		a = fixture(dark)
 		a.StartSignature()

@@ -463,9 +463,9 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(129)
 		}},
-		{"灵动岛布局编辑器", "自定义音乐卡片元素排布并实时预览到灵动岛", "布局 编辑器 音乐卡片 控件 按钮 进度条 灵动岛", "页面", func() {
+		{"播放进度样式", "在动效预演中设置进度条和滑块", "进度条 滑块 音乐卡片 布局编辑器", "页面", func() {
 			a.topSearchQuery20 = ""
-			a.openUnifiedIslandSetting(135)
+			a.openUnifiedIslandSetting(tabIslandProgressStyles)
 		}},
 		{"轻量插件卡片", "自动扫描本地只读沙箱插件目录，查看卡片状态与安全诊断日志", "插件 卡片 扩展 沙箱 manifest state JSON", "设置", func() {
 			a.topSearchQuery20 = ""

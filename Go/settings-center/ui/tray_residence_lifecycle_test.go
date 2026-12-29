@@ -54,7 +54,7 @@ func TestReleaseCenterCachesClearsAndLazilyRebuildsGlobalBitmaps(t *testing.T) {
 	if len(logos) == 0 {
 		t.Fatal("expected quotaLogos to load provider brand icons")
 	}
-	backdrop := getStageBackdrop60(false)
+	backdrop := getStageBackdrop60(true)
 	if backdrop == nil || backdrop.sharp == nil || backdrop.blur == nil || backdrop.smoke == nil {
 		t.Fatal("expected stageBackdropCache to load 3 layers")
 	}

@@ -141,13 +141,14 @@ type App struct {
 	quotaDragStartX60     float32
 	quotaDragBaseOff60    int64
 	islandPreview60       int
-	islandBaseTab         int // 灵动岛统一工作台分段 Tab: 0=外观与模块, 1=空闲常驻条, 2=多屏与交互, 3=材质与光效, 4=布局编辑器
+	islandBaseTab         int // 灵动岛统一工作台分段 Tab: 0=外观与模块, 1=空闲常驻条, 2=多屏与交互, 3=材质与光效
 	islandAdvSubTab       int // 材质与光效子分段: 0=尺寸与排版(128), 1=材质与取色(129), 2=光效与动效(131)
 	activePreset20        string
 	modulesFilter20       int // 扩展模块中心分类筛选: 0=全部, 1=影音与系统, 2=效率与桌面, 3=连接与智能, 4=健康与生态
 	nativeIslandPreview60 nativeIslandPreview60
 	islandModuleDrag60    islandModuleDrag60
 	islandDraft           islandDraft60
+	islandApplyDone       chan struct{}
 	usage60               usageTracker60
 	workflowEdit60        workflowEdit60
 	layoutEdit60          bool
@@ -169,7 +170,6 @@ type App struct {
 
 	// Widgets page: per-kind size choices (model.widget_sizes), default medium.
 	widgetSizes         map[string]string
-	musicEditor         *musicEditor
 	progressPreview     progressPreviewState
 	gestureTutorial     *gestureTutorial
 	tutorialRequired    bool
@@ -387,9 +387,9 @@ func (a *App) applyPendingPage() {
 		}
 	case localapi.PendingPageLayout:
 		if a.Shell60 {
-			a.openUnifiedIslandSetting(TabLayoutEditor)
+			a.openUnifiedIslandSetting(tabIslandProgressStyles)
 		} else {
-			a.openSettings(TabLayoutEditor)
+			a.openSettings(tabIslandProgressStyles)
 		}
 	case localapi.PendingPageMusic:
 		a.openSettings(241)
@@ -1169,11 +1169,12 @@ func (a *App) View() {
 }
 
 func (a *App) viewBody() {
-	if a.musicStage.native.active && (a.Page != PageIsland60 || a.islandBaseTab != islandMotionStage60 || !a.Connected) {
+	stage := a.Page == PageIsland60 && a.islandBaseTab == islandMotionStage60 && strings.TrimSpace(a.topSearchQuery20) == ""
+	if (!stage && (a.musicStage.native.active || a.musicStage.native.cancel != nil)) || (a.musicStage.native.active && !a.Connected) {
 		a.musicStage.native.reset()
 		a.musicStage.start = time.Time{}
 	}
-	if a.Page != PageIsland60 && (a.nativeIslandPreview60.pending || a.nativeIslandPreview60.cancel != nil || a.nativeIslandPreview60.frame != nil) {
+	if (a.Page != PageIsland60 || stage) && (a.nativeIslandPreview60.pending || a.nativeIslandPreview60.cancel != nil || a.nativeIslandPreview60.frame != nil) {
 		a.nativeIslandPreview60.reset()
 	}
 	c := ui.Current()
@@ -1186,7 +1187,6 @@ func (a *App) viewBody() {
 			logPanic(r)
 		}
 	}()
-	a.releaseLayoutPreview()
 	a.loadOverview()
 	a.loadCenterLayout()
 	if a.Page != PageHome || a.overview.config.View != "cards" || a.overview.manage {

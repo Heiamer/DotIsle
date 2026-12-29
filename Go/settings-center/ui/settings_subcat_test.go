@@ -22,7 +22,7 @@ func TestSettingsSubcategoriesClickable(t *testing.T) {
 		{"设置分组 材质与取色", 129},
 		{"设置分组 交互与提示", 130},
 		{"设置分组 光效与动效", 131},
-		{"设置分组 布局编辑器", 135},
+		{"设置分组 播放进度样式", tabIslandProgressStyles},
 		{"设置分类 通知与提醒", 2},
 		{"设置分组 设备连接", 5},
 		{"设置分组 提醒音效", 6},

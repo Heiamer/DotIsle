@@ -65,7 +65,7 @@ func Verify(output string) (err error) {
 	for page, name := range Pages {
 		routes = append(routes, route{name, page, TabRoot, false})
 	}
-	for _, tab := range []uint8{0, 1, 2, 3, 4, 5, 6, 7, 8, 128, 129, 130, 131, 132, 133, 134, 135, 240, 241, 242, 243, 244, 245} {
+	for _, tab := range []uint8{0, 1, 2, 3, 4, 5, 6, 7, 8, 128, 129, 130, 131, 132, 133, 134, 240, 241, 242, 243, 244, 245} {
 		routes = append(routes, route{fmt.Sprintf("settings-%d", tab), PageSettings, tab, false})
 	}
 	routes = append(routes, route{"overview-scroll", PageHome, TabRoot, true})
@@ -121,9 +121,6 @@ func Verify(output string) (err error) {
 			tt.Frame()
 			if len(tt.Texts()) < 5 {
 				return fmt.Errorf("empty route %s", route.name)
-			}
-			if a.musicEditor != nil && a.musicEditor.Error != "" {
-				return fmt.Errorf("layout editor: %s", a.musicEditor.Error)
 			}
 			name := fmt.Sprintf("%s-%t.png", route.name, dark)
 			f, e := os.Create(filepath.Join(output, name))
