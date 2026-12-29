@@ -157,6 +157,11 @@ class VerificationContractTests(unittest.TestCase):
                 "README.md": "python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime out\n",
                 "README_EN.md": "python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime out\n",
                 "AGENTS.md": "$ver = '6.0.0'\n",
+                "packaging/scoop/dotisle.json": '{"version": "6.0.0"}\n',
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.yaml": "PackageVersion: 6.0.0\n",
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.installer.yaml": "PackageVersion: 6.0.0\n",
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.locale.en-US.yaml": "PackageVersion: 6.0.0\n",
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.locale.zh-CN.yaml": "PackageVersion: 6.0.0\n",
                 ".github/workflows/windows-cpp-release.yml": '        default: "5.5.9"\n',
             }
             for rel, content in files.items():
@@ -175,14 +180,21 @@ class VerificationContractTests(unittest.TestCase):
             self.assertTrue(any("windows-cpp-release.yml" in e for e in bad_wf["errors"]))
             self.assertEqual(vc.main(["verify-versions", "--repo", str(fake), "--check-workflows"]), 1)
 
-            # 非 workflow 文件漂移必须立即拦截
+            # 非 workflow 文件漂移必须立即拦截（含 Scoop 与 WinGet 清单）
             (fake / "build/installer_cpp.iss").write_text('#define AppVersion "5.6.4"\n', encoding="utf-8")
             (fake / "sdk/python/pyproject.toml").write_text('[project]\nversion = "5.6.4"\n', encoding="utf-8")
+            (fake / "packaging/scoop/dotisle.json").write_text('{"version": "5.6.4"}\n', encoding="utf-8")
+            (
+                fake
+                / "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.installer.yaml"
+            ).write_text("PackageVersion: 5.6.4\n", encoding="utf-8")
             bad_drift = vc.verify_version_consistency(fake)
             self.assertFalse(bad_drift["ok"])
             joined = "\n".join(bad_drift["errors"])
             self.assertIn("build/installer_cpp.iss", joined)
             self.assertIn("sdk/python/pyproject.toml", joined)
+            self.assertIn("packaging/scoop/dotisle.json", joined)
+            self.assertIn("Heiamer.DotIsle.installer.yaml", joined)
 
 
 if __name__ == "__main__":

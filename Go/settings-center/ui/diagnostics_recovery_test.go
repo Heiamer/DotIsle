@@ -226,6 +226,33 @@ func TestLocalAPIConcurrentOfflineDiagnosticsWithRealAppProvider(t *testing.T) {
 	}
 }
 
+func TestBuildDiagnosticBundleOfflineSkipsDeadPipeWithoutHook(t *testing.T) {
+	dir := t.TempDir()
+	crashDir := filepath.Join(dir, "CrashDumps")
+	if err := os.MkdirAll(crashDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(crashDir, "sample.dmp"), []byte("MDMP-TEST"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{
+		Data:      dir,
+		onCommand: func(string, any) {},
+	}
+	app.SyncPrefsDiagnostics()
+	bundle := app.BuildDiagnosticBundle()
+	if !bundle.Offline {
+		t.Fatal("expected bundle.Offline=true when island is disconnected")
+	}
+	if bundle.NativeDiagnostics != nil {
+		t.Fatalf("expected nil NativeDiagnostics when offline without test hook, got %#v", bundle.NativeDiagnostics)
+	}
+	if len(bundle.CrashDumps) != 1 {
+		t.Fatalf("expected 1 crash dump in offline bundle, got %d", len(bundle.CrashDumps))
+	}
+}
+
 func TestConfirmOverwriteCorruptPrefsBacksUpThenWrites(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath, _, _ := prefs.Paths(dir)

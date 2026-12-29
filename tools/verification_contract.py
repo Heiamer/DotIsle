@@ -264,6 +264,33 @@ def verify_version_consistency(
     check_regex("README_EN.md", "e2e_cpp_release_version", r"build/e2e_cpp_release\.py[^\n]*--version\s+([0-9]+\.[0-9]+\.[0-9]+)")
     check_regex("AGENTS.md", "portable_version", r"\$ver\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'")
 
+    # 6.5 包管理器清单（Scoop / WinGet）版本一致性
+    scoop_rel = "packaging/scoop/dotisle.json"
+    scoop_path = repo_root / scoop_rel
+    if not scoop_path.is_file():
+        record(scoop_rel, "version", "<missing>", base_version, False, f"缺少 Scoop 清单文件: {scoop_rel}")
+    else:
+        try:
+            scoop_doc = json.loads(scoop_path.read_text(encoding="utf-8"))
+            scoop_ver = str(scoop_doc.get("version", "<not-found>")) if isinstance(scoop_doc, dict) else "<invalid-root>"
+        except (OSError, ValueError) as exc:
+            scoop_ver = f"<invalid-json: {exc}>"
+        record(scoop_rel, "version", scoop_ver, base_version, scoop_ver == base_version)
+
+    winget_dir_rel = f"packaging/winget/manifests/h/Heiamer/DotIsle/{base_version}"
+    for winget_file in (
+        "Heiamer.DotIsle.yaml",
+        "Heiamer.DotIsle.installer.yaml",
+        "Heiamer.DotIsle.locale.en-US.yaml",
+        "Heiamer.DotIsle.locale.zh-CN.yaml",
+    ):
+        check_regex(
+            f"{winget_dir_rel}/{winget_file}",
+            "PackageVersion",
+            r"""^\s*PackageVersion:\s*['"]?([0-9]+\.[0-9]+\.[0-9]+)['"]?\s*$""",
+            flags=re.MULTILINE,
+        )
+
     # 7. 可选检测 .github/workflows/*.yml 中的默认版本漂移（默认仅告警不阻断，--check-workflows 开启阻断）
     workflows_dir = repo_root / ".github" / "workflows"
     if workflows_dir.is_dir():

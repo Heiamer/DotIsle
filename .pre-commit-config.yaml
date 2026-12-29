@@ -10,12 +10,12 @@ repos:
       - id: check-toml
       - id: check-merge-conflict
       - id: end-of-file-fixer
-        exclude: ^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/HarmonyOS-Sans-LICENSE\.txt)$
+        exclude: ^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/.*|Assets/.*\.svg|Go/settings-center/ui/assets/icons/.*\.svg)$
       - id: trailing-whitespace
-        exclude: ^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/HarmonyOS-Sans-LICENSE\.txt)$
+        exclude: ^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/.*|Assets/.*\.svg|Go/settings-center/ui/assets/icons/.*\.svg)$
       - id: mixed-line-ending
         args: [--fix=lf]
-        exclude: (\.(bat|cmd|ps1|psm1|psd1)$|^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/HarmonyOS-Sans-LICENSE\.txt)$)
+        exclude: (\.(bat|cmd|ps1|psm1|psd1)$|^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/.*|Assets/.*\.svg|Go/settings-center/ui/assets/icons/.*\.svg)$)
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6

@@ -24,13 +24,17 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
+import http.client
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import zipfile
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,10 +56,22 @@ from e2e_harness import (  # noqa: F401
     strict_rmtree,
     validate_test_pipe_name,
 )
+from e2e_harness.mock_update import MockUpdateFeed
 
 configure_utf8_io()
 
 EXPECTED_APP_VERSION = "6.0.0"
+DEFAULT_SCENARIOS: tuple[str, ...] = (
+    "clean_install",
+    "upgrade",
+    "corrupted",
+    "ipc_and_shell_regression",
+    "http_hook_security",
+    "notification_lifecycle",
+    "offline_diagnostics",
+    "quick_reminder_and_update_reminder",
+    "single_instance_handoff",
+)
 CORRUPTED_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "CompactWidth": 320, CORRUPTED_TAIL_DO_NOT_OVERWRITE\n'
 REPO_ROOT = TESTS_DIR.parent
 AGENT_HOOK_SCRIPT = REPO_ROOT / "sdk" / "agent-hook" / "dotisle-agent-hook.py"
@@ -171,11 +187,13 @@ class ManagedIslandProcess:
         pipe_name: str,
         startup_timeout_s: float = 15.0,
         max_captured_bytes: int = 64 * 1024,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.exe = exe
         self.data_dir = data_dir
         self.pipe_name = pipe_name
         self.startup_timeout_s = startup_timeout_s
+        self.extra_env = dict(extra_env or {})
         self.proc: subprocess.Popen[bytes] | None = None
         self.client = WindowsNamedPipeClient(pipe_name, connect_timeout_s=startup_timeout_s)
         self._max_captured_bytes = max(4096, int(max_captured_bytes))
@@ -252,6 +270,8 @@ class ManagedIslandProcess:
     def start(self) -> dict[str, Any]:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         env = build_isolated_env(self.data_dir, self.pipe_name)
+        if self.extra_env:
+            env.update(self.extra_env)
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.proc = subprocess.Popen(
             [str(self.exe), "--demo", "--data-dir", str(self.data_dir)],
@@ -1436,13 +1456,712 @@ def run_ipc_and_shell_regression_scenario(
     return res
 
 
+def _send_loopback_http(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes = b"",
+    timeout_s: float = 5.0,
+) -> tuple[int, bytes]:
+    """向本机 127.0.0.1 环回端口发送原始 HTTP 请求并返回 (status, body)。"""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout_s)
+    try:
+        req_headers = dict(headers or {})
+        if body and "Content-Length" not in req_headers:
+            req_headers["Content-Length"] = str(len(body))
+        conn.putrequest(method, path, skip_host=("Host" in req_headers))
+        for key, value in req_headers.items():
+            conn.putheader(key, value)
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+def run_http_hook_security_scenario(
+    exe: Path,
+    work_root: Path,
+    expected_version: str = EXPECTED_APP_VERSION,
+) -> ScenarioResult:
+    """PR #350: 真进程 AI 会话环回 HTTP Hook 鉴权、Host/Origin/Content-Type/体积限制与无状态污染 E2E。"""
+    res = ScenarioResult(scenario="http_hook_security", passed=True)
+    data_dir = work_root / "http-hook-security-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    # 测试管道默认关闭 AiSessionMonitor 以保持其他场景隔离，此处显式开启以验证启动期 HTTP Hook 绑定与令牌落盘。
+    (data_dir / "settings.json").write_text(
+        json.dumps({"AiSessionMonitor": {"enabled": True}}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    pipe = make_test_pipe_name("http_hook_sec")
+    proc = ManagedIslandProcess(
+        exe,
+        data_dir,
+        pipe,
+        extra_env={"DOTISLE_TEST_HTTP_HOOK_PORT": "0"},
+    )
+    try:
+        proc.start()
+        state = proc.client.request("state", timeout_s=10.0)
+        res.record(
+            "http-hook: 进程启动就绪且版本匹配",
+            state.get("success") is True and state.get("version") == expected_version,
+            f"version={state.get('version')!r}",
+        )
+        ai_state = state.get("aiSessions") if isinstance(state.get("aiSessions"), dict) else {}
+        hook_port = int(ai_state.get("httpHookPort") or 0)
+        res.record(
+            "http-hook: 环回 HTTP Hook 端口已绑定",
+            1 <= hook_port <= 65535,
+            f"httpHookPort={hook_port}",
+        )
+
+        token_file = data_dir / "ai-sessions" / "hook.token"
+        curl_file = data_dir / "ai-sessions" / "hook-auth.curl"
+        token_text = token_file.read_text(encoding="utf-8").strip() if token_file.is_file() else ""
+        curl_text = curl_file.read_text(encoding="utf-8") if curl_file.is_file() else ""
+        res.record(
+            "http-hook: hook.token 已落盘且为 64 位十六进制令牌",
+            len(token_text) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in token_text),
+            f"exists={token_file.is_file()}, len={len(token_text)}",
+        )
+        res.record(
+            "http-hook: hook-auth.curl 已落盘并包含 Bearer 授权头",
+            curl_file.is_file() and f"Bearer {token_text}" in curl_text,
+            f"exists={curl_file.is_file()}",
+        )
+
+        if 1 <= hook_port <= 65535 and token_text:
+            valid_session_id = "e2e-http-hook-valid-1"
+            valid_payload = json.dumps(
+                {
+                    "agent": "claude",
+                    "session_id": valid_session_id,
+                    "event": "PreToolUse",
+                    "tool": "Bash",
+                    "cwd": str(data_dir),
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            status_ok, body_ok = _send_loopback_http(
+                hook_port,
+                "POST",
+                "/hook",
+                headers={
+                    "Host": f"127.0.0.1:{hook_port}",
+                    "Authorization": f"Bearer {token_text}",
+                    "Content-Type": "application/json",
+                },
+                body=valid_payload,
+            )
+            res.record(
+                "http-hook: 合法 Bearer Token + Host + JSON 请求返回 200",
+                status_ok == 200,
+                f"status={status_ok}, body={body_ok[:120]!r}",
+            )
+
+            seen_valid = False
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                snap = proc.client.request("state", timeout_s=5.0)
+                sessions = (snap.get("aiSessions") or {}).get("sessions") or []
+                if any(isinstance(s, dict) and valid_session_id in str(s.get("id", "")) for s in sessions):
+                    seen_valid = True
+                    break
+                time.sleep(0.15)
+            res.record("http-hook: 合法请求已更新 aiSessions 状态快照", seen_valid)
+
+            negative_cases: list[tuple[str, dict[str, str], bytes, set[int]]] = [
+                (
+                    "缺少 Authorization",
+                    {"Host": f"127.0.0.1:{hook_port}", "Content-Type": "application/json"},
+                    json.dumps({"agent": "claude", "session_id": "evil-no-auth", "event": "PreToolUse"}).encode("utf-8"),
+                    {401, 403},
+                ),
+                (
+                    "错误 Bearer Token",
+                    {
+                        "Host": f"127.0.0.1:{hook_port}",
+                        "Authorization": "Bearer " + ("0" * 64),
+                        "Content-Type": "application/json",
+                    },
+                    json.dumps({"agent": "claude", "session_id": "evil-bad-tok", "event": "PreToolUse"}).encode("utf-8"),
+                    {401, 403},
+                ),
+                (
+                    "非法 Host 头",
+                    {
+                        "Host": "evil.example",
+                        "Authorization": f"Bearer {token_text}",
+                        "Content-Type": "application/json",
+                    },
+                    json.dumps({"agent": "claude", "session_id": "evil-host", "event": "PreToolUse"}).encode("utf-8"),
+                    {403},
+                ),
+                (
+                    "跨源 Origin 头",
+                    {
+                        "Host": f"127.0.0.1:{hook_port}",
+                        "Origin": "https://evil.example",
+                        "Authorization": f"Bearer {token_text}",
+                        "Content-Type": "application/json",
+                    },
+                    json.dumps({"agent": "claude", "session_id": "evil-origin", "event": "PreToolUse"}).encode("utf-8"),
+                    {403},
+                ),
+                (
+                    "非法 Content-Type",
+                    {
+                        "Host": f"127.0.0.1:{hook_port}",
+                        "Authorization": f"Bearer {token_text}",
+                        "Content-Type": "text/plain",
+                    },
+                    json.dumps({"agent": "claude", "session_id": "evil-ctype", "event": "PreToolUse"}).encode("utf-8"),
+                    {415},
+                ),
+                (
+                    "超限请求体 (>512KiB)",
+                    {
+                        "Host": f"127.0.0.1:{hook_port}",
+                        "Authorization": f"Bearer {token_text}",
+                        "Content-Type": "application/json",
+                    },
+                    b'{"agent":"claude","session_id":"evil-oversize","pad":"' + (b"x" * (520 * 1024)) + b'"}',
+                    {413},
+                ),
+            ]
+            for label, hdrs, payload, expected_codes in negative_cases:
+                try:
+                    code, resp_bytes = _send_loopback_http(
+                        hook_port,
+                        "POST",
+                        "/hook",
+                        headers=hdrs,
+                        body=payload,
+                    )
+                    res.record(
+                        f"http-hook: 拒绝{label}",
+                        code in expected_codes,
+                        f"status={code}, expected={sorted(expected_codes)}, body={resp_bytes[:80]!r}",
+                    )
+                except (OSError, http.client.HTTPException) as exc:
+                    # Oversized body may cause early connection close after 413 on some TCP stacks.
+                    res.record(f"http-hook: 拒绝{label}", label.startswith("超限"), f"conn_closed={exc}")
+
+            snap_after = proc.client.request("state", timeout_s=5.0)
+            sessions_after = (snap_after.get("aiSessions") or {}).get("sessions") or []
+            polluted = [
+                s.get("id")
+                for s in sessions_after
+                if isinstance(s, dict) and "evil-" in str(s.get("id", ""))
+            ]
+            res.record(
+                "http-hook: 负向请求未污染 aiSessions 会话状态",
+                len(polluted) == 0,
+                f"polluted={polluted}",
+            )
+
+        ok_stop, stop_detail = proc.graceful_stop()
+        res.record("http-hook: 优雅退出 (exit=0)", ok_stop, stop_detail)
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+    return res
+
+
+def run_notification_lifecycle_scenario(
+    exe: Path,
+    work_root: Path,
+    expected_version: str = EXPECTED_APP_VERSION,
+) -> ScenarioResult:
+    """PR #351: 真进程通知收件箱刷新、openSettings 安全校验、muteApp 静音持久化与重启生效 E2E。"""
+    res = ScenarioResult(scenario="notification_lifecycle", passed=True)
+    data_dir = work_root / "notification-lifecycle-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    seeded_app_id = "DotIsle.E2E.NoisyApp"
+    history_payload = [
+        {
+            "id": "h-e2e-notif-1",
+            "kind": "notice",
+            "t": int(time.time()),
+            "appId": seeded_app_id,
+            "appName": "NoisyApp",
+            "title": "E2E 通知生命周期验证",
+            "body": "验证码 842190，用于验证 muteApp 持久化",
+            "date": "2026-05-01",
+            "clock": "12:00",
+        }
+    ]
+    (data_dir / "history.json").write_text(
+        json.dumps(history_payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    pipe1 = make_test_pipe_name("notif_life_1")
+    proc1 = ManagedIslandProcess(exe, data_dir, pipe1)
+    proc2: ManagedIslandProcess | None = None
+    try:
+        proc1.start()
+        state1 = proc1.client.request("state", timeout_s=10.0)
+        res.record(
+            "notif-lifecycle: 首次启动就绪且版本匹配",
+            state1.get("success") is True and state1.get("version") == expected_version,
+            f"version={state1.get('version')!r}",
+        )
+
+        ref_reply = proc1.client.request("inboxRefresh", timeout_s=8.0)
+        inbox_obj = ref_reply.get("notificationInbox") if isinstance(ref_reply.get("notificationInbox"), dict) else {}
+        items = inbox_obj.get("items") if isinstance(inbox_obj.get("items"), list) else []
+        seeded_item = next(
+            (item for item in items if isinstance(item, dict) and item.get("appId") == seeded_app_id),
+            None,
+        )
+        res.record(
+            "notif-lifecycle: inboxRefresh 返回 notificationState 与预置通知条目",
+            ref_reply.get("success") is True
+            and isinstance(ref_reply.get("notificationState"), dict)
+            and seeded_item is not None,
+            f"items_count={len(items)}",
+        )
+
+        open_reply = proc1.client.request("inboxAction", {"id": "", "action": "openSettings"}, timeout_s=8.0)
+        res.record(
+            "notif-lifecycle: inboxAction(openSettings) 通过受控 ms-settings 策略校验",
+            open_reply.get("success") is True,
+            str(open_reply)[:160],
+        )
+
+        if seeded_item is not None:
+            item_id = str(seeded_item.get("id", ""))
+            mute_reply = proc1.client.request("inboxAction", {"id": item_id, "action": "muteApp"}, timeout_s=8.0)
+            post_inbox = mute_reply.get("notificationInbox") if isinstance(mute_reply.get("notificationInbox"), dict) else {}
+            post_items = post_inbox.get("items") if isinstance(post_inbox.get("items"), list) else []
+            removed = all(
+                not (isinstance(it, dict) and str(it.get("id", "")) == item_id)
+                for it in post_items
+            )
+            res.record(
+                "notif-lifecycle: inboxAction(muteApp) 成功移除条目",
+                mute_reply.get("success") is True and removed,
+                f"item_id={item_id}, remaining={len(post_items)}",
+            )
+
+            settings_file = data_dir / "settings.json"
+            disk_cfg = json.loads(settings_file.read_text(encoding="utf-8-sig")) if settings_file.is_file() else {}
+            blocked_disk = disk_cfg.get("NotificationBlockedApps") or []
+            res.record(
+                "notif-lifecycle: settings.json 已落盘 NotificationBlockedApps 与 BlacklistEnabled",
+                disk_cfg.get("NotificationBlacklistEnabled") is True and seeded_app_id in blocked_disk,
+                f"enabled={disk_cfg.get('NotificationBlacklistEnabled')!r}, blocked={blocked_disk!r}",
+            )
+
+        ok_stop1, stop1_detail = proc1.graceful_stop()
+        res.record("notif-lifecycle: 首次实例优雅退出 (exit=0)", ok_stop1, stop1_detail)
+
+        pipe2 = make_test_pipe_name("notif_life_2")
+        proc2 = ManagedIslandProcess(exe, data_dir, pipe2)
+        proc2.start()
+        state2 = proc2.client.request("state", timeout_s=10.0)
+        cfg2 = state2.get("settings") if isinstance(state2.get("settings"), dict) else {}
+        blocked_after = cfg2.get("NotificationBlockedApps") or []
+        res.record(
+            "notif-lifecycle: 重启后静音名单与开关持久化生效",
+            cfg2.get("NotificationBlacklistEnabled") is True and seeded_app_id in blocked_after,
+            f"enabled={cfg2.get('NotificationBlacklistEnabled')!r}, blocked={blocked_after!r}",
+        )
+        ok_stop2, stop2_detail = proc2.graceful_stop()
+        res.record("notif-lifecycle: 重启实例优雅退出 (exit=0)", ok_stop2, stop2_detail)
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc1._force_reap_after_failure()
+        if proc2 is not None:
+            proc2._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+    return res
+
+
+def run_offline_diagnostics_scenario(
+    exe: Path,
+    work_root: Path,
+    expected_version: str = EXPECTED_APP_VERSION,
+) -> ScenarioResult:
+    """PR #352: 主进程离线时启动真实控制中心可执行文件，验证离线诊断查询与 zip/json 导出落盘。"""
+    res = ScenarioResult(scenario="offline_diagnostics", passed=True)
+    data_dir = work_root / "offline-diag-data"
+    crash_dir = data_dir / "CrashDumps"
+    crash_dir.mkdir(parents=True, exist_ok=True)
+    (crash_dir / "e2e-sample-crash.dmp").write_bytes(b"MDMP-DOTISLE-E2E-OFFLINE-DIAG")
+    (data_dir / "consent.json").write_text(
+        json.dumps(
+            {
+                "appVersion": expected_version,
+                "revision": "2026-11-17.1",
+                "sha256": "e2e-fixture",
+                "accepted": True,
+                "acceptedAtUnix": 1700000000,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    center_exe = exe.parent / "LyricIsland.Center.exe"
+    if not center_exe.is_file():
+        res.record("offline-diag: 控制中心可执行文件存在", False, f"缺少 {center_exe}")
+        return res
+
+    # 将控制中心复制到不含 LyricIsland.exe 的隔离目录并清除 DOTISLE_MODULE_DIR，
+    # 防止 worker() 自动拉起主进程破坏离线态。
+    isolated_bin_dir = work_root / "offline-center-bin"
+    isolated_bin_dir.mkdir(parents=True, exist_ok=True)
+    isolated_center_exe = isolated_bin_dir / "LyricIsland.Center.exe"
+    shutil.copy2(center_exe, isolated_center_exe)
+
+    pipe_unused = make_test_pipe_name("offline_diag_unused")
+    env = build_isolated_env(data_dir, pipe_unused)
+    env.pop("DOTISLE_MODULE_DIR", None)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    center_proc: subprocess.Popen[bytes] | None = None
+    try:
+        center_proc = subprocess.Popen(
+            [str(isolated_center_exe), "--warm", "--data-dir", str(data_dir)],
+            cwd=str(isolated_bin_dir),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=creationflags,
+        )
+        discovery_file = data_dir / "api-endpoint.json"
+        endpoint_info: dict[str, Any] | None = None
+        last_discovery_err = ""
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            if center_proc.poll() is not None:
+                _, stderr_b = center_proc.communicate(timeout=3)
+                raise RuntimeError(
+                    f"LyricIsland.Center.exe 提前退出 (exit={center_proc.returncode}): "
+                    f"{stderr_b.decode('utf-8', errors='replace')[:300]}"
+                )
+            if discovery_file.is_file():
+                try:
+                    parsed = json.loads(discovery_file.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict) and parsed.get("baseUrl") and parsed.get("token"):
+                        endpoint_info = parsed
+                        break
+                except (OSError, json.JSONDecodeError) as exc:
+                    last_discovery_err = str(exc)
+            time.sleep(0.15)
+
+        res.record(
+            "offline-diag: 离线控制中心写入 api-endpoint.json",
+            endpoint_info is not None,
+            str(discovery_file) if endpoint_info is not None else f"{discovery_file} ({last_discovery_err})",
+        )
+        if endpoint_info is not None:
+            parsed_url = urllib.parse.urlparse(str(endpoint_info["baseUrl"]))
+            port = parsed_url.port or 0
+            host_header = parsed_url.netloc
+            auth_headers = {
+                "Host": host_header,
+                "Authorization": f"Bearer {endpoint_info['token']}",
+            }
+
+            st_diag, body_diag = _send_loopback_http(port, "GET", "/api/v1/diagnostics", headers=auth_headers)
+            diag_json = json.loads(body_diag.decode("utf-8")) if st_diag == 200 else {}
+            res.record(
+                "offline-diag: GET /api/v1/diagnostics 返回 200 与诊断摘要",
+                st_diag == 200 and diag_json.get("success") is True and isinstance(diag_json.get("diagnostics"), dict),
+                f"status={st_diag}",
+            )
+
+            st_zip, body_zip = _send_loopback_http(
+                port,
+                "POST",
+                "/api/v1/diagnostics/export?format=zip",
+                headers=auth_headers,
+            )
+            zip_json = json.loads(body_zip.decode("utf-8")) if st_zip == 200 else {}
+            zip_out = Path(str(zip_json.get("path", ""))) if zip_json.get("path") else None
+            zip_valid = False
+            if zip_out is not None and zip_out.is_file() and zip_out.stat().st_size > 0:
+                with zipfile.ZipFile(zip_out, "r") as zf:
+                    zip_valid = zf.testzip() is None and len(zf.namelist()) > 0
+            res.record(
+                "offline-diag: POST /api/v1/diagnostics/export?format=zip 落盘且可正常解压",
+                st_zip == 200
+                and zip_json.get("success") is True
+                and zip_json.get("offline") is True
+                and int(zip_json.get("crashDumpCount") or 0) >= 1
+                and zip_out is not None
+                and zip_out.parent == (data_dir / "Diagnostics")
+                and zip_valid,
+                f"status={st_zip}, resp={zip_json}",
+            )
+
+            st_json, body_json = _send_loopback_http(
+                port,
+                "POST",
+                "/api/v1/diagnostics/export?format=json",
+                headers=auth_headers,
+            )
+            exp_json = json.loads(body_json.decode("utf-8")) if st_json == 200 else {}
+            json_out = Path(str(exp_json.get("path", ""))) if exp_json.get("path") else None
+            json_bundle = json.loads(json_out.read_text(encoding="utf-8")) if (json_out and json_out.is_file()) else {}
+            res.record(
+                "offline-diag: POST /api/v1/diagnostics/export?format=json 落盘且包含 offline/crashDumps",
+                st_json == 200
+                and exp_json.get("success") is True
+                and exp_json.get("offline") is True
+                and int(exp_json.get("crashDumpCount") or 0) >= 1
+                and json_out is not None
+                and json_out.parent == (data_dir / "Diagnostics")
+                and json_bundle.get("offline") is True,
+                f"status={st_json}, resp={exp_json}",
+            )
+
+            st_bad, _ = _send_loopback_http(
+                port,
+                "POST",
+                "/api/v1/diagnostics/export?format=xml",
+                headers=auth_headers,
+            )
+            res.record(
+                "offline-diag: 非法导出格式返回 HTTP 400",
+                st_bad == 400,
+                f"status={st_bad}",
+            )
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+        res.passed = False
+        res.error = str(exc)
+    finally:
+        if center_proc is not None and center_proc.poll() is None:
+            center_proc.terminate()
+            try:
+                center_proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                res.record("offline-diag: 控制中心在 8s 内响应终止退出", False, "terminate 超时")
+        if center_proc is not None:
+            for stream in (center_proc.stdout, center_proc.stderr):
+                if stream is not None and not stream.closed:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+    return res
+
+
+def run_quick_reminder_and_update_reminder_scenario(
+    exe: Path,
+    work_root: Path,
+    expected_version: str = EXPECTED_APP_VERSION,
+) -> ScenarioResult:
+    """PR #353: 真进程快速提醒解析/幂等提交/持久化 + 隔离 Mock 更新源定时提醒字段校验。"""
+    res = ScenarioResult(scenario="quick_reminder_and_update_reminder", passed=True)
+    data_dir = work_root / "quick-reminder-update-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    empty_zip_bytes = b"PK\x05\x06" + (b"\x00" * 18)
+
+    pipe1 = make_test_pipe_name("qr_upd_1")
+    proc1: ManagedIslandProcess | None = None
+    proc2: ManagedIslandProcess | None = None
+    with MockUpdateFeed(version="9.9.9", package_bytes=empty_zip_bytes) as feed:
+        proc1 = ManagedIslandProcess(
+            exe,
+            data_dir,
+            pipe1,
+            extra_env={"DOTISLE_TEST_UPDATE_ENDPOINT": feed.endpoint},
+        )
+        try:
+            proc1.start()
+            state1 = proc1.client.request("state", timeout_s=10.0)
+            res.record(
+                "qr-update: 进程启动就绪且版本匹配",
+                state1.get("success") is True and state1.get("version") == expected_version,
+                f"version={state1.get('version')!r}",
+            )
+
+            bad_preview = proc1.client.request("quickReminderPreview", {"text": ""}, timeout_s=8.0)
+            res.record(
+                "qr-update: quickReminderPreview 拒绝空输入",
+                bad_preview.get("success") is False,
+                str(bad_preview)[:140],
+            )
+
+            preview = proc1.client.request("quickReminderPreview", {"text": "明天 23:55 E2E自动化提醒"}, timeout_s=8.0)
+            preview_token = str(preview.get("previewToken") or "")
+            res.record(
+                "qr-update: quickReminderPreview 解析合法自然语言提醒",
+                preview.get("success") is True
+                and bool(preview_token)
+                and preview.get("time") == "23:55"
+                and "E2E自动化提醒" in str(preview.get("title") or ""),
+                str(preview)[:180],
+            )
+
+            req_id = "e2e-qr-commit-idempotent-1"
+            commit1 = proc1.client.request(
+                "quickReminderCommit",
+                {"previewToken": preview_token, "clientRequestId": req_id},
+                timeout_s=8.0,
+            )
+            todo_id1 = str(commit1.get("id") or "")
+            res.record(
+                "qr-update: quickReminderCommit 提交创建提醒成功",
+                commit1.get("success") is True and bool(todo_id1),
+                f"id={todo_id1!r}",
+            )
+
+            commit2 = proc1.client.request(
+                "quickReminderCommit",
+                {"previewToken": preview_token, "clientRequestId": req_id},
+                timeout_s=8.0,
+            )
+            todo_id2 = str(commit2.get("id") or "")
+            todos_after = commit2.get("todos") if isinstance(commit2.get("todos"), list) else []
+            matching_count = sum(1 for t in todos_after if isinstance(t, dict) and str(t.get("id", "")) == todo_id1)
+            res.record(
+                "qr-update: quickReminderCommit 重复 clientRequestId 幂等返回且不重复写入",
+                commit2.get("success") is True and todo_id2 == todo_id1 and matching_count == 1,
+                f"id1={todo_id1!r}, id2={todo_id2!r}, matches={matching_count}",
+            )
+
+            upd_reply = proc1.client.request("updateCheck", timeout_s=8.0)
+            res.record(
+                "qr-update: updateCheck 触发隔离 Mock 更新源检查",
+                upd_reply.get("success") is True,
+                str(upd_reply)[:160],
+            )
+
+            upd_ready = False
+            last_upd_snap: dict[str, Any] = {}
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                snap = proc1.client.request("state", timeout_s=5.0)
+                last_upd_snap = {
+                    "updateAvailable": snap.get("updateAvailable"),
+                    "updateReminderActive": snap.get("updateReminderActive"),
+                    "updateCheckIntervalMs": snap.get("updateCheckIntervalMs"),
+                }
+                interval_ms = snap.get("updateCheckIntervalMs")
+                if (
+                    snap.get("updateAvailable") is True
+                    and snap.get("updateReminderActive") is True
+                    and isinstance(interval_ms, (int, float))
+                    and interval_ms > 0
+                ):
+                    upd_ready = True
+                    break
+                time.sleep(0.2)
+            res.record(
+                "qr-update: state 快照暴露 updateAvailable / updateReminderActive / updateCheckIntervalMs",
+                upd_ready,
+                str(last_upd_snap),
+            )
+
+            ok_stop1, stop1_detail = proc1.graceful_stop()
+            res.record("qr-update: 首次实例优雅退出 (exit=0)", ok_stop1, stop1_detail)
+
+            pipe2 = make_test_pipe_name("qr_upd_2")
+            proc2 = ManagedIslandProcess(exe, data_dir, pipe2)
+            proc2.start()
+            state2 = proc2.client.request("state", timeout_s=10.0)
+            todos_reloaded = state2.get("todos") if isinstance(state2.get("todos"), list) else []
+            persisted = any(
+                isinstance(t, dict) and str(t.get("id", "")) == todo_id1
+                for t in todos_reloaded
+            )
+            res.record(
+                "qr-update: 重启后快速提醒待办持久化保留",
+                persisted,
+                f"todo_id={todo_id1!r}, reloaded_count={len(todos_reloaded)}",
+            )
+            ok_stop2, stop2_detail = proc2.graceful_stop()
+            res.record("qr-update: 重启实例优雅退出 (exit=0)", ok_stop2, stop2_detail)
+        except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+            proc1._force_reap_after_failure()
+            if proc2 is not None:
+                proc2._force_reap_after_failure()
+            res.passed = False
+            res.error = str(exc)
+    return res
+
+
+def run_single_instance_handoff_scenario(
+    exe: Path,
+    work_root: Path,
+    expected_version: str = EXPECTED_APP_VERSION,
+) -> ScenarioResult:
+    """PR #353: 真进程双实例启动切换：次实例移交后干净退出无孤儿进程，主实例持续响应管道请求。"""
+    res = ScenarioResult(scenario="single_instance_handoff", passed=True)
+    data_dir = work_root / "single-instance-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    pipe = make_test_pipe_name("single_inst")
+    primary = ManagedIslandProcess(exe, data_dir, pipe)
+    secondary: subprocess.Popen[bytes] | None = None
+    try:
+        primary.start()
+        state_before = primary.client.request("state", timeout_s=10.0)
+        res.record(
+            "single-instance: 主实例启动就绪且版本匹配",
+            state_before.get("success") is True and state_before.get("version") == expected_version,
+            f"version={state_before.get('version')!r}",
+        )
+
+        env = build_isolated_env(data_dir, pipe)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        secondary = subprocess.Popen(
+            [str(exe), "--demo", "--data-dir", str(data_dir)],
+            cwd=str(exe.parent),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=creationflags,
+        )
+        try:
+            sec_out, sec_err = secondary.communicate(timeout=10.0)
+            sec_exit = secondary.returncode
+            res.record(
+                "single-instance: 次实例完成激活移交并干净退出 (exit=0)",
+                sec_exit == 0,
+                f"exit={sec_exit}, stderr={sec_err.decode('utf-8', errors='replace')[:120]!r}",
+            )
+            _ = sec_out
+        except subprocess.TimeoutExpired:
+            secondary.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                secondary.wait(timeout=4)
+            res.record("single-instance: 次实例完成激活移交并干净退出 (exit=0)", False, "次实例 10s 内未退出")
+
+        ping_after = primary.client.request("ping", timeout_s=5.0)
+        state_after = primary.client.request("state", timeout_s=5.0)
+        res.record(
+            "single-instance: 主实例在次实例退出后继续正常响应 ping 与 state",
+            ping_after.get("success") is True and state_after.get("success") is True,
+            f"ping={ping_after.get('success')}, state={state_after.get('success')}",
+        )
+
+        ok_stop, stop_detail = primary.graceful_stop()
+        res.record("single-instance: 主实例优雅退出 (exit=0)", ok_stop, stop_detail)
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        primary._force_reap_after_failure()
+        if secondary is not None and secondary.poll() is None:
+            secondary.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                secondary.wait(timeout=4)
+        res.passed = False
+        res.error = str(exc)
+    return res
+
+
 def run_process_e2e_suite(
     exe: Path,
     scenarios: list[str] | None = None,
     keep_temp: bool = False,
     expected_version: str = EXPECTED_APP_VERSION,
 ) -> dict[str, Any]:
-    selected = scenarios or ["clean_install", "upgrade", "corrupted", "ipc_and_shell_regression"]
+    selected = scenarios or list(DEFAULT_SCENARIOS)
     report: dict[str, Any] = {
         "ok": False,
         "exe": str(exe),
@@ -1475,6 +2194,31 @@ def run_process_e2e_suite(
         "upgrade": run_upgrade_scenario,
         "corrupted": run_corrupted_scenario,
         "ipc_and_shell_regression": lambda target_exe, root: run_ipc_and_shell_regression_scenario(
+            target_exe,
+            root,
+            expected_version=expected_version,
+        ),
+        "http_hook_security": lambda target_exe, root: run_http_hook_security_scenario(
+            target_exe,
+            root,
+            expected_version=expected_version,
+        ),
+        "notification_lifecycle": lambda target_exe, root: run_notification_lifecycle_scenario(
+            target_exe,
+            root,
+            expected_version=expected_version,
+        ),
+        "offline_diagnostics": lambda target_exe, root: run_offline_diagnostics_scenario(
+            target_exe,
+            root,
+            expected_version=expected_version,
+        ),
+        "quick_reminder_and_update_reminder": lambda target_exe, root: run_quick_reminder_and_update_reminder_scenario(
+            target_exe,
+            root,
+            expected_version=expected_version,
+        ),
+        "single_instance_handoff": lambda target_exe, root: run_single_instance_handoff_scenario(
             target_exe,
             root,
             expected_version=expected_version,
@@ -1538,8 +2282,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--scenarios",
         nargs="+",
-        choices=["clean_install", "upgrade", "corrupted", "ipc_and_shell_regression"],
-        default=["clean_install", "upgrade", "corrupted", "ipc_and_shell_regression"],
+        choices=list(DEFAULT_SCENARIOS),
+        default=list(DEFAULT_SCENARIOS),
         help="要运行的 E2E 场景列表",
     )
     parser.add_argument("--report", type=Path, help="输出 JSON 报告路径")

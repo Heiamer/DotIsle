@@ -884,7 +884,27 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
     out.SetNamedValue(L"hookStatus", hookStatus);
     out.SetNamedValue(L"activeCount", num(static_cast<double>(listSnapshot.size())));
     out.SetNamedValue(L"pendingApprovals", num(static_cast<double>(pendingApprovals)));
+    out.SetNamedValue(L"httpHookPort", num(static_cast<double>(tracker.httpHookPort())));
     return out;
+}
+
+static std::optional<uint16_t> resolveHttpHookPort(bool isTestPipe) {
+    if (!isTestPipe) {
+        return uint16_t{19876};
+    }
+    const auto portEnv = environment(L"DOTISLE_TEST_HTTP_HOOK_PORT");
+    if (portEnv.empty()) {
+        return std::nullopt;
+    }
+    try {
+        size_t pos = 0;
+        const unsigned long parsed = std::stoul(portEnv, &pos, 10);
+        if (pos == portEnv.size() && parsed <= 65535UL) {
+            return static_cast<uint16_t>(parsed);
+        }
+    } catch (...) {
+    }
+    return std::nullopt;
 }
 
 static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, View component, Activity& next) {
@@ -1277,9 +1297,9 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
-        if (!testPipe()) {
+        if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
             aiSessions.startHttpHookServer(
-                19876,
+                *hookPort,
                 ai_session::http_security::loadOrCreatePersistedHookToken(directory));
         }
     }
@@ -1794,9 +1814,9 @@ bool Model::reloadSettings(Text* outError, bool reloadData) {
             aiSessionsDirty.store(true, std::memory_order_relaxed);
             SetEvent(server.wake.value);
         });
-        if (!testPipe()) {
+        if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
             aiSessions.startHttpHookServer(
-                19876,
+                *hookPort,
                 ai_session::http_security::loadOrCreatePersistedHookToken(directory));
         }
     } else if (!nextAiCfg.enabled) {
@@ -4949,7 +4969,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 config = next;
                 centerSettings = nullptr;
                 aiSessions.setConfig(aiSessionConfigFrom(config, !testPipe()));
-                if (!testPipe()) aiSessions.startHttpHookServer(19876, hookToken);
+                if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
+                    aiSessions.startHttpHookServer(*hookPort, hookToken);
+                }
             }
             replyMsg = L"已一键写入本地 Agent Hook 并启用实时监听";
             response.SetNamedValue(L"success", flag(true));
@@ -5081,8 +5103,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                     aiSessionsDirty.store(true, std::memory_order_relaxed);
                     SetEvent(server.wake.value);
                 });
+                if (const auto hookPort = resolveHttpHookPort(testPipe()); hookPort.has_value()) {
+                    aiSessions.startHttpHookServer(
+                        *hookPort,
+                        ai_session::http_security::loadOrCreatePersistedHookToken(directory));
+                }
             } else if (!nextAiCfg.enabled) {
                 aiSessions.stopHookServer();
+                aiSessions.stopHttpHookServer();
             }
             aiSessions.triggerAsyncPoll();
             publish(false);
