@@ -121,8 +121,11 @@ class AiSessionHooksE2ETest(unittest.TestCase):
         self.assertIn("staleThresholdSec", model_cpp)
         self.assertIn("approvalTimeoutSec", model_cpp)
         self.assertIn("pendingToken", model_cpp)
-        self.assertIn('L"运行超时"', renderer_cpp)
-        self.assertIn('L"上下文压缩中"', renderer_cpp)
+        self.assertIn("TextKey::IslandAiTimeout", renderer_cpp)
+        self.assertIn("TextKey::IslandAiCompacting", renderer_cpp)
+        zh_catalog = json.loads((REPO_ROOT / "i18n" / "zh-CN.json").read_text(encoding="utf-8"))
+        self.assertEqual(zh_catalog.get("island.ai.timeout"), "运行超时")
+        self.assertEqual(zh_catalog.get("island.ai.compacting"), "上下文压缩中")
 
     def test_agent_hook_bridge_cli_handles_malformed_input_safely(self) -> None:
         """所有平台验证桥接脚本 CLI 畸形输入与未知参数均静默安全退出（绝不阻断上游 Agent）。"""

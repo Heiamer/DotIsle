@@ -98,9 +98,13 @@ class ConfigMigrationE2ETests(unittest.TestCase):
         self.assertIn("RecoverPendingBackupTransaction", prefs_go)
         self.assertIn("RecoverPendingBackupTransaction", panel_go)
         self.assertIn("DefaultBackupFilename", panel_go)
-        self.assertIn("包含剪贴板历史及图片", panel_go)
-        self.assertIn("确认覆盖导入该配置备份？", panel_go)
-        self.assertIn("需在新电脑重新填写的凭据清单", panel_go)
+        self.assertIn("KeyUiBackupPanel955eac4b", panel_go)
+        self.assertIn("KeyUiBackupPanel0e4b349b", panel_go)
+        self.assertIn("KeyUiBackupPanelF2ead619", panel_go)
+        zh_catalog = json.loads((REPO_ROOT / "i18n" / "zh-CN.json").read_text(encoding="utf-8"))
+        self.assertEqual(zh_catalog.get("ui.backup_panel.955eac4b"), "包含剪贴板历史及图片")
+        self.assertEqual(zh_catalog.get("ui.backup_panel.0e4b349b"), "确认覆盖导入该配置备份？")
+        self.assertEqual(zh_catalog.get("ui.backup_panel.f2ead619"), "需在新电脑重新填写的凭据清单")
 
     def test_clipboard_image_security_and_journal_structure(self) -> None:
         with tempfile.TemporaryDirectory(prefix="dotisle_mig_e2e_") as tmp:

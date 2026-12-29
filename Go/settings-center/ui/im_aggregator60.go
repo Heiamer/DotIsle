@@ -111,14 +111,14 @@ func (a *App) imAggregatorCardHeight(w float32) float32 {
 	uiaReadBody := imBoolSetting(cfgMap, "uiaReadBody", true)
 	uiaReason := stateString(stateMap, "", "uiaReason")
 	if !uiaReadBody {
-		uiaReason = "UIA 正文读取已关闭"
-	} else if uiaReason == "" || uiaReason == "UIA 正文读取已关闭" {
-		uiaReason = "已启用实时正文读取（仅在非免打扰新消息到达时按需触发）"
+		uiaReason = tr(i18n.KeyUiImAggregator60Cac936cf)
+	} else if uiaReason == "" || uiaReason == tr(i18n.KeyUiImAggregator60Cac936cf) {
+		uiaReason = tr(i18n.KeyUiImAggregator602ac3d40a)
 	}
-	headerDesc := "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持一键跳回原窗口"
+	headerDesc := tr(i18n.KeyUiImAggregator60E117a914)
 	headerH := max(float32(64), 38+core.WrappedTextHeight(headerDesc, w-200, 12, LineHeight(12))+10)
 	uiaH := max(float32(58), 32+core.WrappedTextHeight(uiaReason, w-100, 12, LineHeight(12))+10)
-	platHint := "启用平台（微信默认关闭，开启前需确认风控风险警告）"
+	platHint := tr(i18n.KeyUiImAggregator6082405d83)
 	platHintH := core.WrappedTextHeight(platHint, w-40, 12, LineHeight(12))
 	base := headerH + uiaH + 10 + platHintH + 8 + 76 + 18
 
@@ -128,7 +128,7 @@ func (a *App) imAggregatorCardHeight(w float32) float32 {
 		shown = 4
 	}
 	if shown == 0 {
-		emptyHint := "暂无未读 IM 聚合消息，收到新消息后可在此或灵动岛一键跳回原窗口。"
+		emptyHint := tr(i18n.KeyUiImAggregator609cb38712)
 		return base + max(float32(42), core.WrappedTextHeight(emptyHint, w-40, 12, LineHeight(12))+18)
 	}
 	rowsH := float32(0)
@@ -137,9 +137,9 @@ func (a *App) imAggregatorCardHeight(w float32) float32 {
 		subtitle := conv.Body
 		if subtitle == "" {
 			if conv.UiaReason != "" {
-				subtitle = "未读取到正文（" + conv.UiaReason + "）"
+				subtitle = tr(i18n.KeyUiImAggregator60C04ae1f0) + conv.UiaReason + ")"
 			} else {
-				subtitle = "未读取到正文"
+				subtitle = tr(i18n.KeyUiImAggregator60A69a55fa)
 			}
 		}
 		subH := core.WrappedTextHeight(subtitle, w-220, 12, LineHeight(12))
@@ -164,10 +164,10 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 		uiaReason = tr(i18n.KeyUiImAggregator602ac3d40a)
 	}
 
-	headerDesc := "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持一键跳回原窗口"
+	headerDesc := tr(i18n.KeyUiImAggregator60E117a914)
 	headerH := max(float32(64), 38+core.WrappedTextHeight(headerDesc, w-200, 12, LineHeight(12))+10)
 	uiaH := max(float32(58), 32+core.WrappedTextHeight(uiaReason, w-100, 12, LineHeight(12))+10)
-	platHint := "启用平台（微信默认关闭，开启前需确认风控风险警告）"
+	platHint := tr(i18n.KeyUiImAggregator6082405d83)
 
 	cardH := a.imAggregatorCardHeight(w)
 	card60(t, x, y, w, cardH, 14)

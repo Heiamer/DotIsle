@@ -5005,7 +5005,7 @@ int run(bool standalone) noexcept {
         // 正常析构与刷盘完成后立即 cancelAndJoin() 回收线程；仅当后台阻塞挂死超时才输出诊断日志并兜底退出。
         if (!standalone) {
             exitWatchdog.emplace(2800u, []() {
-                const char* msg = "[DotIsle] 退出看门狗超时（2800ms），仍有析构/后台线程未返回，执行兜底退出\n";
+                const char* msg = "[DotIsle] exit watchdog timeout (2800ms): destructors/background threads still running, forcing exit\n";
                 OutputDebugStringA(msg);
                 std::fputs(msg, stderr);
                 std::fflush(nullptr);

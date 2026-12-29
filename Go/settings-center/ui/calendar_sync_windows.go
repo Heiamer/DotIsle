@@ -36,7 +36,7 @@ func pickLocalIcsFile(owner uintptr) (string, bool) {
 		"",
 	)
 	if err != nil {
-		log.Printf("[calendar] COM IFileOpenDialog 选择日历文件失败: %v", err)
+		log.Printf("[calendar] COM IFileOpenDialog select calendar file failed: %v", err)
 		return "", false
 	}
 	if cancelled || path == "" {

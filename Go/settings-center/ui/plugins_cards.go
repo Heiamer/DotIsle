@@ -130,20 +130,20 @@ func (a *App) pluginCardsSection60(t *tokens60, x, y, w float32) float32 {
 	if shownDiags > maxVisibleDiags {
 		shownDiags = maxVisibleDiags
 	}
-	headerDesc := "自动扫描沙箱目录内 manifest.json + state.json，零脚本安全上岛"
+	headerDesc := tr(i18n.KeyUiPluginsCardsEaf5c86c)
 	headerH := max(float32(66), 38+core.WrappedTextHeight(headerDesc, w-210, 12, LineHeight(12))+10)
 
 	dirText := snap.Directory
 	if dirText == "" {
-		dirText = "默认数据目录/PluginCards"
+		dirText = tr(i18n.KeyUiPluginsCards52d0b436)
 	}
-	summary := fmt.Sprintf("目录：%s · 已发现 %d · 有效 %d · 拦截 %d",
+	summary := fmt.Sprintf(tr(i18n.KeyUiPluginsCards5283833c),
 		dirText, snap.DiscoveredPlugins, snap.ValidPlugins, snap.RejectedPlugins)
 	summaryH := core.WrappedTextHeight(summary, w-40, 12, LineHeight(12))
 
-	emptyHint := "暂无激活中的插件卡片，将含 manifest.json 与 active:true 的 state.json 放入插件目录后点击「重新扫描」。"
+	emptyHint := tr(i18n.KeyUiPluginsCards5f265f45)
 	if !effectiveEnabled {
-		emptyHint = "轻量插件卡片已关闭，开启后将自动加载本地只读插件卡片。"
+		emptyHint = tr(i18n.KeyUiPluginsCards38d57bfb)
 	}
 
 	cardH := headerH + 10 + summaryH + 10

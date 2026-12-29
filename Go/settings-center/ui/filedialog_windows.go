@@ -20,7 +20,7 @@ func runOnCOMSTA(fn func()) {
 func openFileDialog(owner uintptr, title, filter, initialDir string) string {
 	path, cancelled, err := windialog.OpenFile(uintptr(windows.HWND(owner)), title, windialog.ParseDoubleNulFilter(filter), initialDir)
 	if err != nil {
-		log.Printf("[ui] COM IFileOpenDialog 打开文件失败: %v", err)
+		log.Printf("[ui] COM IFileOpenDialog open file failed: %v", err)
 		return ""
 	}
 	if cancelled {
@@ -33,7 +33,7 @@ func openFileDialog(owner uintptr, title, filter, initialDir string) string {
 func openFolderDialog(owner uintptr, title string) string {
 	path, cancelled, err := windialog.PickFolder(owner, title, "")
 	if err != nil {
-		log.Printf("[ui] COM IFileOpenDialog 选择目录失败: %v", err)
+		log.Printf("[ui] COM IFileOpenDialog pick folder failed: %v", err)
 		return ""
 	}
 	if cancelled {

@@ -13,12 +13,14 @@
 namespace island::i18n {
 
 enum class TextKey : uint32_t {
+    CommonActionCancel,
     CommonActionClear,
     CommonActionClose,
     CommonActionOpen,
     CommonActionPause,
     CommonActionReset,
     CommonActionResume,
+    CommonActionSave,
     CommonActionSettings,
     CommonActionStart,
     CommonActionStartFocus,
@@ -424,6 +426,7 @@ enum class TextKey : uint32_t {
     WidgetEditSetCity,
     WidgetEditSetDrive,
     WidgetEditWaterGoalMl,
+    WidgetEditWindowTitle,
     WidgetEditWorldCity,
     WidgetEditWorldCityHint,
     WidgetErrComInit,
@@ -744,12 +747,14 @@ enum class TextKey : uint32_t {
 inline constexpr size_t kTextKeyCount = static_cast<size_t>(TextKey::Count);
 
 inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogKeyNames = {
+    "common.action.cancel",
     "common.action.clear",
     "common.action.close",
     "common.action.open",
     "common.action.pause",
     "common.action.reset",
     "common.action.resume",
+    "common.action.save",
     "common.action.settings",
     "common.action.start",
     "common.action.start_focus",
@@ -1155,6 +1160,7 @@ inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogKeyNames = 
     "widget.edit.set_city",
     "widget.edit.set_drive",
     "widget.edit.water_goal_ml",
+    "widget.edit.window_title",
     "widget.edit.world_city",
     "widget.edit.world_city_hint",
     "widget.err.com_init",
@@ -1472,12 +1478,14 @@ inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogKeyNames = 
 };
 
 inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogZhUtf8 = {
+    "取消",
     "清空",
     "关闭",
     "打开",
     "暂停",
     "重置",
     "继续",
+    "保存",
     "设置",
     "开始",
     "开始专注",
@@ -1883,6 +1891,7 @@ inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogZhUtf8 = {
     "设置城市",
     "设置盘符",
     "饮水目标（毫升）",
+    "编辑小组件",
     "世界时钟城市",
     "可选北京、东京、伦敦、纽约、悉尼、UTC",
     "{\"error\":\"COM/WinRT 套间初始化失败\"}",
@@ -2200,12 +2209,14 @@ inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogZhUtf8 = {
 };
 
 inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogEnUtf8 = {
+    "Cancel",
     "Clear",
     "Close",
     "Open",
     "Pause",
     "Reset",
     "Resume",
+    "Save",
     "Settings",
     "Start",
     "Start Focus",
@@ -2611,6 +2622,7 @@ inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogEnUtf8 = {
     "Set City",
     "Set Drive Letter",
     "Hydration Goal (ml)",
+    "Edit Widget",
     "World Clock City",
     "Options: Beijing, Tokyo, London, New York, Sydney, UTC",
     "{\"error\":\"COM/WinRT apartment initialization failed\"}",
@@ -2928,12 +2940,14 @@ inline constexpr std::array<std::string_view, kTextKeyCount> kCatalogEnUtf8 = {
 };
 
 inline constexpr std::array<std::wstring_view, kTextKeyCount> kCatalogZhWide = {
+    L"取消",
     L"清空",
     L"关闭",
     L"打开",
     L"暂停",
     L"重置",
     L"继续",
+    L"保存",
     L"设置",
     L"开始",
     L"开始专注",
@@ -3339,6 +3353,7 @@ inline constexpr std::array<std::wstring_view, kTextKeyCount> kCatalogZhWide = {
     L"设置城市",
     L"设置盘符",
     L"饮水目标（毫升）",
+    L"编辑小组件",
     L"世界时钟城市",
     L"可选北京、东京、伦敦、纽约、悉尼、UTC",
     L"{\"error\":\"COM/WinRT 套间初始化失败\"}",
@@ -3656,12 +3671,14 @@ inline constexpr std::array<std::wstring_view, kTextKeyCount> kCatalogZhWide = {
 };
 
 inline constexpr std::array<std::wstring_view, kTextKeyCount> kCatalogEnWide = {
+    L"Cancel",
     L"Clear",
     L"Close",
     L"Open",
     L"Pause",
     L"Reset",
     L"Resume",
+    L"Save",
     L"Settings",
     L"Start",
     L"Start Focus",
@@ -4067,6 +4084,7 @@ inline constexpr std::array<std::wstring_view, kTextKeyCount> kCatalogEnWide = {
     L"Set City",
     L"Set Drive Letter",
     L"Hydration Goal (ml)",
+    L"Edit Widget",
     L"World Clock City",
     L"Options: Beijing, Tokyo, London, New York, Sydney, UTC",
     L"{\"error\":\"COM/WinRT apartment initialization failed\"}",

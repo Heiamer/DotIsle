@@ -785,31 +785,31 @@ func (a *App) applyIsland60() {
 	}
 	if !a.Connected {
 		if a.Data == "" {
-			a.pushToast("主进程离线且未配置数据目录，无法保存设置")
+			a.pushToast(tr(i18n.KeyUiIsland60OfflineNoDataDir))
 			return
 		}
 		settingsPath := filepath.Join(a.Data, "settings.json")
 		if err := prefs.CheckWritable(settingsPath); err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_READONLY_BLOCKED", err.Error(), "applyIsland60")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + err.Error())
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + err.Error())
 			return
 		}
 		settings, err := prefs.LoadSettingsMap(a.Data)
 		if err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_CORRUPT_BLOCKED", err.Error(), "applyIsland60")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + err.Error())
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + err.Error())
 			return
 		}
 		if a.PrefsReadOnly {
-			msg := "偏好文件异常，原文件已保留（只读保护）"
+			msg := tr(i18n.KeyUiBackground121037be)
 			if a.PrefsLoadErr != nil {
 				msg = a.PrefsLoadErr.Error()
 			}
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_READONLY_BLOCKED", msg, "applyIsland60")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + msg)
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + msg)
 			return
 		}
 		for _, update := range updates {
@@ -819,18 +819,18 @@ func (a *App) applyIsland60() {
 		if err := prefs.SaveSyncedDualStore(a.Data, synced, settings); err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_SAVE_FAILED", err.Error(), "applyIsland60")
 			a.SyncPrefsDiagnostics()
-			a.pushToast("设置保存失败：" + err.Error())
+			a.pushToast(tr(i18n.KeyUiRootF495083a) + err.Error())
 			return
 		}
 		a.setStateSettings(settings)
 		a.Prefs = synced
 		a.SyncPrefsDiagnostics()
-		toast := "设置已离线保存，启动主进程后生效"
+		toast := tr(i18n.KeyUiIsland60SavedOffline)
 		if localErr != nil {
-			toast += "（本地草稿保存失败：" + localErr.Error() + "）"
+			toast += tr(i18n.KeyUiIsland60LocalDraftSaveFailedPrefix) + localErr.Error() + ")"
 		}
 		if sendQuota || quotaFailure != "" {
-			toast += "；AI 额度开关需主进程在线生效"
+			toast += tr(i18n.KeyUiIsland60AiQuotaRequiresOnlineSuffix)
 		}
 		a.pushToast(toast)
 		return

@@ -14,7 +14,7 @@ import (
 func saveBackupFileDialog(owner uintptr, title, filter, defaultName, initialDir string) string {
 	path, cancelled, err := windialog.SaveFile(uintptr(windows.HWND(owner)), title, windialog.ParseDoubleNulFilter(filter), defaultName, "json", initialDir)
 	if err != nil {
-		log.Printf("[ui] COM IFileSaveDialog 保存备份失败: %v", err)
+		log.Printf("[ui] COM IFileSaveDialog save backup failed: %v", err)
 		return ""
 	}
 	if cancelled {

@@ -3,12 +3,14 @@
 package i18n
 
 const (
-	KeyCommonActionClear Key = iota
+	KeyCommonActionCancel Key = iota
+	KeyCommonActionClear
 	KeyCommonActionClose
 	KeyCommonActionOpen
 	KeyCommonActionPause
 	KeyCommonActionReset
 	KeyCommonActionResume
+	KeyCommonActionSave
 	KeyCommonActionSettings
 	KeyCommonActionStart
 	KeyCommonActionStartFocus
@@ -1144,6 +1146,7 @@ const (
 	KeyUiIsland60A21eb6f8
 	KeyUiIsland60A2fd86ca
 	KeyUiIsland60Ada61ebd
+	KeyUiIsland60AiQuotaRequiresOnlineSuffix
 	KeyUiIsland60B0e24833
 	KeyUiIsland60B4e3b20f
 	KeyUiIsland60C17e5b3d
@@ -1155,6 +1158,9 @@ const (
 	KeyUiIsland60E9840b34
 	KeyUiIsland60F22c67e7
 	KeyUiIsland60F95aacf3
+	KeyUiIsland60LocalDraftSaveFailedPrefix
+	KeyUiIsland60OfflineNoDataDir
+	KeyUiIsland60SavedOffline
 	KeyUiIslandGroups60024090cf
 	KeyUiIslandGroups6004d57d8d
 	KeyUiIslandGroups600bda2771
@@ -3358,6 +3364,7 @@ const (
 	KeyWidgetEditSetCity
 	KeyWidgetEditSetDrive
 	KeyWidgetEditWaterGoalMl
+	KeyWidgetEditWindowTitle
 	KeyWidgetEditWorldCity
 	KeyWidgetEditWorldCityHint
 	KeyWidgetErrComInit
@@ -3675,12 +3682,14 @@ const (
 )
 
 var catalogKeyNames = [...]string{
+	"common.action.cancel",
 	"common.action.clear",
 	"common.action.close",
 	"common.action.open",
 	"common.action.pause",
 	"common.action.reset",
 	"common.action.resume",
+	"common.action.save",
 	"common.action.settings",
 	"common.action.start",
 	"common.action.start_focus",
@@ -4816,6 +4825,7 @@ var catalogKeyNames = [...]string{
 	"ui.island60.a21eb6f8",
 	"ui.island60.a2fd86ca",
 	"ui.island60.ada61ebd",
+	"ui.island60.ai_quota_requires_online_suffix",
 	"ui.island60.b0e24833",
 	"ui.island60.b4e3b20f",
 	"ui.island60.c17e5b3d",
@@ -4827,6 +4837,9 @@ var catalogKeyNames = [...]string{
 	"ui.island60.e9840b34",
 	"ui.island60.f22c67e7",
 	"ui.island60.f95aacf3",
+	"ui.island60.local_draft_save_failed_prefix",
+	"ui.island60.offline_no_data_dir",
+	"ui.island60.saved_offline",
 	"ui.island_groups60.024090cf",
 	"ui.island_groups60.04d57d8d",
 	"ui.island_groups60.0bda2771",
@@ -7030,6 +7043,7 @@ var catalogKeyNames = [...]string{
 	"widget.edit.set_city",
 	"widget.edit.set_drive",
 	"widget.edit.water_goal_ml",
+	"widget.edit.window_title",
 	"widget.edit.world_city",
 	"widget.edit.world_city_hint",
 	"widget.err.com_init",
@@ -7347,12 +7361,14 @@ var catalogKeyNames = [...]string{
 }
 
 var catalogZhCN = [...]string{
+	"取消",
 	"清空",
 	"关闭",
 	"打开",
 	"暂停",
 	"重置",
 	"继续",
+	"保存",
 	"设置",
 	"开始",
 	"开始专注",
@@ -8488,6 +8504,7 @@ var catalogZhCN = [...]string{
 	"AI 额度监控（可选扩展）",
 	"设置请求已发送",
 	"AI 额度（缺少当前设置快照，未提交）",
+	"；AI 额度开关需主进程在线生效",
 	"展开",
 	"专注与喝水提醒",
 	"全屏隐藏",
@@ -8499,6 +8516,9 @@ var catalogZhCN = [...]string{
 	"原生设置已应用",
 	"AI 额度（当前设置快照不完整，未提交）",
 	"实时预览",
+	"（本地草稿保存失败：",
+	"主进程离线且未配置数据目录，无法保存设置",
+	"设置已离线保存，启动主进程后生效",
 	"多屏与交互",
 	"全屏游戏或视频时，按设置自动隐藏",
 	"动效预演",
@@ -10702,6 +10722,7 @@ var catalogZhCN = [...]string{
 	"设置城市",
 	"设置盘符",
 	"饮水目标（毫升）",
+	"编辑小组件",
 	"世界时钟城市",
 	"可选北京、东京、伦敦、纽约、悉尼、UTC",
 	"{\"error\":\"COM/WinRT 套间初始化失败\"}",
@@ -11019,12 +11040,14 @@ var catalogZhCN = [...]string{
 }
 
 var catalogEnUS = [...]string{
+	"Cancel",
 	"Clear",
 	"Close",
 	"Open",
 	"Pause",
 	"Reset",
 	"Resume",
+	"Save",
 	"Settings",
 	"Start",
 	"Start Focus",
@@ -12160,6 +12183,7 @@ var catalogEnUS = [...]string{
 	"AI Quota item item (Optional Extension)",
 	"Settings Please item send send",
 	"AI Quota (item item Current Settings fast item, not tip item)",
+	"; AI quota toggles require the main process to be online",
 	"Expand",
 	"Focus & item water tip wake",
 	"Full screen Hide",
@@ -12171,6 +12195,9 @@ var catalogEnUS = [...]string{
 	"Original item Settings App",
 	"AI Quota (Current Settings fast item not done item, not tip item)",
 	"Live item item",
+	" (local draft save failed: ",
+	"Main process is offline and no data directory is configured; unable to save settings",
+	"Settings saved offline; will take effect after starting the main process",
 	"Multi screen & item item",
 	"Full screen item item or item item h, by Settings Auto Hide",
 	"Motion item item",
@@ -14374,6 +14401,7 @@ var catalogEnUS = [...]string{
 	"Set City",
 	"Set Drive Letter",
 	"Hydration Goal (ml)",
+	"Edit Widget",
 	"World Clock City",
 	"Options: Beijing, Tokyo, London, New York, Sydney, UTC",
 	"{\"error\":\"COM/WinRT apartment initialization failed\"}",

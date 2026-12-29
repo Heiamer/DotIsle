@@ -5203,17 +5203,22 @@ void editBesideWidget(WidgetWindow& widget,WidgetField field,POINT cursor) {
     if (f.maximum) text = std::to_wstring(static_cast<int>(reading(widget.config, f.key, f.initial)));
 
     std::wstring hint;
-    if (f.maximum) hint = std::format(L"范围  {} – {}", f.minimum, f.maximum);
-    else if (f.key == L"city" && widget.kind != L"worldClock") hint = L"留空时使用全局天气城市";
+    if (f.maximum) {
+        const auto minVal = f.minimum;
+        const auto maxVal = f.maximum;
+        hint = std::vformat(island::i18n::trWide(island::i18n::TextKey::WidgetEditRangeHintFmt), std::make_wformat_args(minVal, maxVal));
+    } else if (f.key == L"city" && widget.kind != L"worldClock") {
+        hint = island::i18n::trWStr(island::i18n::TextKey::WidgetEditCityBlankHint);
+    }
 
     auto popup = std::make_unique<island::modern_ui::ModernInputPopup>();
     island::modern_ui::InputPopupConfig cfg;
-    cfg.windowTitle = L"编辑小组件";
+    cfg.windowTitle = island::i18n::trWStr(island::i18n::TextKey::WidgetEditWindowTitle);
     cfg.promptText = f.label;
     cfg.initialText = std::move(text);
     cfg.statusText = std::move(hint);
-    cfg.cancelLabel = L"取消";
-    cfg.primaryLabel = L"保存";
+    cfg.cancelLabel = island::i18n::trWStr(island::i18n::TextKey::CommonActionCancel);
+    cfg.primaryLabel = island::i18n::trWStr(island::i18n::TextKey::CommonActionSave);
     cfg.editControlId = 503;
     cfg.statusControlId = 504;
     cfg.maxLength = f.maximum ? 5 : 2048;
@@ -5237,7 +5242,7 @@ void editBesideWidget(WidgetWindow& widget,WidgetField field,POINT cursor) {
                 editor.close();
             }
         } catch (...) {
-            popupRaw->setStatusText(L"保存失败，请重试");
+            popupRaw->setStatusText(island::i18n::trWStr(island::i18n::TextKey::WidgetEditSaveFailed));
         }
     };
     cfg.onDestroyed = [popupRaw] {
@@ -6639,7 +6644,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             } else {
                 const DWORD err = GetLastError();
                 wchar_t dbg[160]{};
-                swprintf_s(dbg, L"[DotIsle] WTSRegisterSessionNotification 失败（err=%lu），降级为仅电源/Explorer 恢复\n", err);
+                swprintf_s(dbg, L"[DotIsle] WTSRegisterSessionNotification failed (err=%lu), falling back to power/Explorer recovery\n", err);
                 OutputDebugStringW(dbg);
             }
         }
