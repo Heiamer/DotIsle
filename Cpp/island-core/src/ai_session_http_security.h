@@ -396,6 +396,52 @@ inline HttpHookValidationResult validateHttpHookRequest(const ParsedHttpHead& he
     return res;
 }
 
+enum class BodyReadOutcome : uint8_t {
+    Complete = 0,
+    TimedOut = 1,
+    PrematureEofOrError = 2,
+    ServerStopped = 3,
+};
+
+struct HttpBodyCompletenessResult {
+    bool ok = false;
+    int statusCode = 200;
+    std::string statusText = "OK";
+    std::string errorCode;
+};
+
+/// 严格校验已读取请求体长度是否满足 Content-Length 声明：
+/// - 读齐（含 Content-Length: 0）返回 ok=true；
+/// - 读取超时返回 408 Request Timeout；
+/// - 提前断连或底层读错返回 400 Bad Request；
+/// - 服务端停机返回 503 Service Unavailable。
+inline HttpBodyCompletenessResult validateHttpBodyCompleteness(
+    size_t declaredContentLength,
+    size_t receivedBodyBytes,
+    BodyReadOutcome readOutcome) {
+    HttpBodyCompletenessResult res{};
+    if (readOutcome == BodyReadOutcome::ServerStopped) {
+        res.statusCode = 503;
+        res.statusText = "Service Unavailable";
+        res.errorCode = "server_stopping";
+        return res;
+    }
+    if (receivedBodyBytes >= declaredContentLength) {
+        res.ok = true;
+        return res;
+    }
+    if (readOutcome == BodyReadOutcome::TimedOut) {
+        res.statusCode = 408;
+        res.statusText = "Request Timeout";
+        res.errorCode = "request_body_timeout";
+        return res;
+    }
+    res.statusCode = 400;
+    res.statusText = "Bad Request";
+    res.errorCode = "incomplete_request_body";
+    return res;
+}
+
 /// 生成供 curl -K 使用的独立鉴权配置文件内容，避免将 Bearer Token 暴露在进程命令行参数中。
 inline std::string formatCurlAuthConfig(std::string_view token) {
     if (!isValidHookBearerToken(token)) return {};

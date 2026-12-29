@@ -1,5 +1,7 @@
 #pragma once
 
+#include "worker_lifecycle_guard.h"
+
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -69,8 +71,8 @@ public:
     /// 非阻塞发起封面异步拉取；若命中 URL 缓存则立即写入当前代际的就绪槽并返回 true。
     bool request(std::uint64_t generation, std::wstring url, std::uint64_t nowMs = steadyNowMs()) {
         if (url.empty()) return false;
-        std::lock_guard lk(mu_);
-        if (stopped_) return false;
+        std::unique_lock lk(mu_);
+        if (stopped_ || !lifecycle_.canAcceptWorkLocked()) return false;
         activeGeneration_ = generation;
 
         if (auto cached = lookupCacheLocked(url)) {
@@ -97,7 +99,7 @@ public:
             return false;
         }
 
-        ensureWorkerStartedLocked();
+        ensureWorkerStartedLocked(lk);
         pending_ = PendingJob{generation, std::move(url)};
         cv_.notify_one();
         return false;
@@ -130,20 +132,15 @@ public:
     }
 
     void shutdown() noexcept {
-        std::thread toJoin;
-        {
-            std::lock_guard lk(mu_);
-            stopped_ = true;
-            pending_.reset();
-            completed_.reset();
-            toJoin = std::move(worker_);
-        }
-        cv_.notify_all();
-        if (toJoin.joinable()) {
-            try {
-                toJoin.join();
-            } catch (...) {}
-        }
+        lifecycle_.stop(
+            mu_,
+            /*permanent=*/true,
+            [this]() {
+                stopped_ = true;
+                pending_.reset();
+                completed_.reset();
+            },
+            [this]() { cv_.notify_all(); });
     }
 
     NeteaseCoverLoaderStats stats() const {
@@ -174,9 +171,9 @@ private:
             std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
     }
 
-    void ensureWorkerStartedLocked() {
-        if (!worker_.joinable() && !stopped_) {
-            worker_ = std::thread([this]() { workerLoop(); });
+    void ensureWorkerStartedLocked(std::unique_lock<std::mutex>& lk) {
+        if (!stopped_) {
+            lifecycle_.startLocked(lk, [this]() { workerLoop(); });
         }
     }
 
@@ -281,7 +278,7 @@ private:
 
     mutable std::mutex mu_;
     std::condition_variable cv_;
-    std::thread worker_;
+    island::worker_lifecycle::SingleWorkerGuard lifecycle_;
     bool stopped_ = false;
     std::uint64_t activeGeneration_ = 0;
     bool inFlight_ = false;

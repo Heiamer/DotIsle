@@ -66,8 +66,8 @@ private:
     Sounds sounds;
     QuickBinding binding;
     AiQuotaMonitor quotaMonitor;
-    ai_session::AiSessionTracker aiSessions;
     std::atomic<bool> aiSessionsDirty{false};
+    ai_session::AiSessionTracker aiSessions;
     calendar::CalendarSyncMonitor calendarSync;
     calendar_reminder::CalendarReminderEngine calendarReminderEngine;
     calendar_reminder::BoundedCalendarReminderQueue<Activity> pendingCalendarReminders;
