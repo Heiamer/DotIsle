@@ -938,8 +938,8 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                 def __exit__(self, *args: object) -> None:
                     return None
 
-            def fake_open(req: Any, timeout: int = 20) -> _Resp:
-                url = req.full_url if hasattr(req, "full_url") else str(req)
+            def fake_open(req: object, timeout: int = 20) -> _Resp:
+                url = getattr(req, "full_url", str(req))
                 seen_urls.append(url)
                 if url == "https://gitee.com/dl/sha.txt":
                     return _Resp(payloads[f"LyricIsland-{version}-SHA256.txt"])
