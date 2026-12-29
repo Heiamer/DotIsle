@@ -473,3 +473,197 @@ func TestFileShelfAutoClearAndTtlNormalization(t *testing.T) {
 		t.Fatalf("expected malformed FileShelfAutoClearAfterDrag reset to false, got %v", s["FileShelfAutoClearAfterDrag"])
 	}
 }
+
+func TestNormalizeSyncedSettingsTypeGuardsAndNestedPreservation(t *testing.T) {
+	// Scalar/array/null overwrites of object defaults must be rejected without wiping sibling keys.
+	bad := map[string]any{
+		"taskbar":         "not-an-object",
+		"sideDock":        123.0,
+		"ReminderPlugins": []any{"bad"},
+		"Animation":       "not-a-bool",
+		"IslandHotkeys":   nil,
+		"WaterDate":       "2026-12-28",
+	}
+	got := NormalizeSyncedSettingsMap(bad)
+	tb, ok := got["taskbar"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected taskbar default object preserved, got %T", got["taskbar"])
+	}
+	if _, hasNoLyric := tb["noLyricDisplay"]; !hasNoLyric {
+		t.Fatalf("expected taskbar.noLyricDisplay preserved, got %v", tb)
+	}
+	if _, hasAvoid := tb["autoAvoidIcons"]; !hasAvoid {
+		t.Fatalf("expected taskbar.autoAvoidIcons preserved, got %v", tb)
+	}
+	if _, ok := got["sideDock"].(map[string]any); !ok {
+		t.Fatalf("expected sideDock default object preserved, got %T", got["sideDock"])
+	}
+	if _, ok := got["ReminderPlugins"].(map[string]any); !ok {
+		t.Fatalf("expected ReminderPlugins default object preserved, got %T", got["ReminderPlugins"])
+	}
+	if _, ok := got["Animation"].(bool); !ok {
+		t.Fatalf("expected Animation default bool preserved, got %T", got["Animation"])
+	}
+	if _, ok := got["IslandHotkeys"].(map[string]any); !ok {
+		t.Fatalf("expected IslandHotkeys default object preserved, got %T", got["IslandHotkeys"])
+	}
+	if got["WaterDate"] != "2026-12-28" {
+		t.Fatalf("expected unknown extension key WaterDate preserved, got %v", got["WaterDate"])
+	}
+}
+
+func TestNormalizeSettingsMapRecursiveDeepMergeAndIsolation(t *testing.T) {
+	input := map[string]any{
+		"taskbar": map[string]any{
+			"alignMode": "Left",
+		},
+		"ReminderPlugins": map[string]any{
+			"hydration": map[string]any{
+				"enabled": true,
+				"goalMl":  "bad-string-type",
+			},
+		},
+		"WaterMl": 750.0,
+	}
+	got := NormalizeSettingsMap(input)
+
+	tb, ok := got["taskbar"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected taskbar map, got %T", got["taskbar"])
+	}
+	if tb["alignMode"] != "Left" {
+		t.Fatalf("expected taskbar.alignMode=Left, got %v", tb["alignMode"])
+	}
+	if _, exists := tb["noLyricDisplay"]; !exists {
+		t.Fatalf("expected taskbar.noLyricDisplay preserved, got %v", tb)
+	}
+
+	rp, ok := got["ReminderPlugins"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected ReminderPlugins map, got %T", got["ReminderPlugins"])
+	}
+	if _, exists := rp["sedentary"]; !exists {
+		t.Fatalf("expected ReminderPlugins.sedentary preserved, got %v", rp)
+	}
+	hyd, ok := rp["hydration"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected ReminderPlugins.hydration map, got %T", rp["hydration"])
+	}
+	if hyd["enabled"] != true {
+		t.Fatalf("expected ReminderPlugins.hydration.enabled=true, got %v", hyd["enabled"])
+	}
+	if jsonValueKind(hyd["goalMl"]) != "number" {
+		t.Fatalf("expected mismatched nested goalMl to keep numeric default, got %T (%v)", hyd["goalMl"], hyd["goalMl"])
+	}
+	if got["WaterMl"] != 750.0 {
+		t.Fatalf("expected unknown key WaterMl preserved, got %v", got["WaterMl"])
+	}
+
+	// Verify deep copy isolation: mutating output must not mutate input.
+	tb["alignMode"] = "Right"
+	if input["taskbar"].(map[string]any)["alignMode"] != "Left" {
+		t.Fatal("NormalizeSettingsMap shared map reference with caller input")
+	}
+
+	// Deep nesting beyond maxSettingsSyncMergeDepth must truncate safely without stack overflow.
+	deep := map[string]any{}
+	cur := deep
+	for i := 0; i < maxSettingsSyncMergeDepth+10; i++ {
+		next := map[string]any{}
+		cur["nested"] = next
+		cur = next
+	}
+	_ = NormalizeSettingsMap(map[string]any{"CustomDeep": deep})
+}
+
+func TestThreeStateThemeSyncAndLegacyDarkCompat(t *testing.T) {
+	// 1. Dark -> System -> SyncPreferencesToSettings must stay System.
+	p := Default()
+	s := CoreDefaultsMap()
+	s = ApplyPartialSettingUpdate(s, "SettingsTheme", "Dark")
+	p = SyncSettingsToPreferences(s, p)
+	if !p.Dark || p.ThemeMode != "Dark" {
+		t.Fatalf("expected Dark/Dark, got dark=%v mode=%q", p.Dark, p.ThemeMode)
+	}
+	s = ApplyPartialSettingUpdate(s, "SettingsTheme", "System")
+	p = SyncSettingsToPreferences(s, p)
+	if p.Dark || p.ThemeMode != "System" {
+		t.Fatalf("expected Dark=false ThemeMode=System, got dark=%v mode=%q", p.Dark, p.ThemeMode)
+	}
+	s2 := SyncPreferencesToSettings(p, s)
+	if s2["SettingsTheme"] != "System" {
+		t.Fatalf("expected SettingsTheme=System after SyncPreferencesToSettings, got %v", s2["SettingsTheme"])
+	}
+
+	// 2. Legacy preferences.json with only Dark=true and empty ThemeMode stays Dark.
+	legacy := Default()
+	legacy.Dark = true
+	legacy.ThemeMode = ""
+	sLegacy := SyncPreferencesToSettings(legacy, CoreDefaultsMap())
+	if sLegacy["SettingsTheme"] != "Dark" {
+		t.Fatalf("expected legacy Dark=true to map to SettingsTheme=Dark, got %v", sLegacy["SettingsTheme"])
+	}
+}
+
+func TestFourCppContractLinkagesOfflineSync(t *testing.T) {
+	// 1. MotionCurve -> Motion.Curve and remove top-level MotionCurve.
+	s := ApplyPartialSettingUpdate(CoreDefaultsMap(), "MotionCurve", [4]float64{0.2, 0, 0, 1})
+	if _, hasTop := s["MotionCurve"]; hasTop {
+		t.Fatal("expected top-level MotionCurve removed")
+	}
+	motion := s["Motion"].(map[string]any)
+	curve, ok := motion["Curve"].([]any)
+	if !ok || len(curve) != 4 {
+		t.Fatalf("expected Motion.Curve 4-element array, got %#v", motion["Curve"])
+	}
+	s = ApplyPartialSettingUpdate(s, "MotionCurve", nil)
+	if s["Motion"].(map[string]any)["Curve"] != nil {
+		t.Fatalf("expected Motion.Curve reset to nil, got %#v", s["Motion"].(map[string]any)["Curve"])
+	}
+
+	// 2. Animation with syncReducedMotion=true vs false.
+	sPlain := ApplyPartialSettingUpdateWithOptions(CoreDefaultsMap(), "Animation", false, false)
+	if sPlain["Animation"] != false || sPlain["ReduceMotionEnabled"] != false {
+		t.Fatalf("plain Animation update should not overwrite ReduceMotionEnabled: anim=%v rm=%v", sPlain["Animation"], sPlain["ReduceMotionEnabled"])
+	}
+	sLinked := ApplyPartialSettingUpdateWithOptions(CoreDefaultsMap(), "Animation", false, true)
+	if sLinked["Animation"] != false || sLinked["ReduceMotionEnabled"] != true {
+		t.Fatalf("syncReducedMotion Animation update must set ReduceMotionEnabled=true: anim=%v rm=%v", sLinked["Animation"], sLinked["ReduceMotionEnabled"])
+	}
+	mirrored, shared := MirrorAcknowledgedSettingWithOptions("Animation", false, true, Default())
+	if !shared || !mirrored.ReducedMotion {
+		t.Fatalf("expected MirrorAcknowledgedSettingWithOptions to mirror ReducedMotion=true, got shared=%v rm=%v", shared, mirrored.ReducedMotion)
+	}
+
+	// 3. MusicCustomLayout 5-key bidirectional sync.
+	sMusic := ApplyPartialSettingUpdate(CoreDefaultsMap(), "MusicCustomLayout", map[string]any{
+		"enabled":        true,
+		"transportTheme": "Ripple",
+		"barStyle":       "Glow",
+		"thumbStyle":     "Dot",
+		"thumbEnabled":   true,
+		"thumbSpin":      true,
+	})
+	if sMusic["TransportTheme"] != "Reef" || sMusic["ProgressBarStyle"] != "Glow" ||
+		sMusic["ProgressBarThumb"] != "Dot" || sMusic["ProgressBarThumbEnabled"] != true ||
+		sMusic["ProgressBarThumbSpin"] != true {
+		t.Fatalf("MusicCustomLayout enabled=true failed to sync 5 top-level keys: %v %v %v %v %v",
+			sMusic["TransportTheme"], sMusic["ProgressBarStyle"], sMusic["ProgressBarThumb"],
+			sMusic["ProgressBarThumbEnabled"], sMusic["ProgressBarThumbSpin"])
+	}
+	sMusic = ApplyPartialSettingUpdate(sMusic, "ProgressBarStyle", "Wave")
+	if sMusic["MusicCustomLayout"].(map[string]any)["barStyle"] != "Wave" {
+		t.Fatalf("top-level ProgressBarStyle failed to sync back to MusicCustomLayout.barStyle: %v",
+			sMusic["MusicCustomLayout"].(map[string]any)["barStyle"])
+	}
+
+	// 4. LocalFolders sets LocalFoldersConfigured=true.
+	sBase := CoreDefaultsMap()
+	if sBase["LocalFoldersConfigured"] != false {
+		t.Fatalf("expected default LocalFoldersConfigured=false, got %v", sBase["LocalFoldersConfigured"])
+	}
+	sFolders := ApplyPartialSettingUpdate(sBase, "LocalFolders", []string{`D:\Music`})
+	if sFolders["LocalFoldersConfigured"] != true {
+		t.Fatalf("expected LocalFoldersConfigured=true after LocalFolders update, got %v", sFolders["LocalFoldersConfigured"])
+	}
+}

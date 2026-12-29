@@ -123,11 +123,11 @@ func Preview(value any) (image.Image, error) {
 }
 
 type Host struct {
-	mu      sync.Mutex
-	data    string
-	worker  *hostProcess
-	retryAt time.Time
-	dedup   SnapshotDeduplicator
+	mu        sync.Mutex
+	data      string
+	worker    *hostProcess
+	dedup     SnapshotDeduplicator
+	scheduler *hostRetryScheduler
 }
 
 type hostProcess struct {
@@ -139,7 +139,64 @@ type hostProcess struct {
 
 const HostFlag = "desktop-widget-host"
 
-func New(data string) *Host { return &Host{data: data} }
+func New(data string) *Host {
+	h := &Host{data: data}
+	h.scheduler = newHostRetryScheduler(defaultHostRetryInitial, defaultHostRetryMax, h.retryStartAndReplay)
+	return h
+}
+
+func (h *Host) ensureSchedulerLocked() *hostRetryScheduler {
+	if h.scheduler == nil {
+		h.scheduler = newHostRetryScheduler(defaultHostRetryInitial, defaultHostRetryMax, h.retryStartAndReplay)
+	}
+	return h.scheduler
+}
+
+func marshalWidgetSnapshot(state map[string]any) ([]byte, error) {
+	raw, err := json.Marshal(BuildWidgetSnapshot(state))
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func pushWorkerRaw(worker *hostProcess, raw []byte) {
+	if worker == nil || len(raw) == 0 {
+		return
+	}
+	updates := worker.updates
+	select {
+	case updates <- raw:
+	default:
+		select {
+		case <-updates:
+		default:
+		}
+		updates <- raw
+	}
+}
+
+func (h *Host) retryStartAndReplay(raw []byte) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sched := h.ensureSchedulerLocked()
+	if !sched.IsEnabled() {
+		return nil
+	}
+	if h.worker != nil {
+		select {
+		case <-h.worker.done:
+			h.closeWorker()
+		default:
+			return nil
+		}
+	}
+	if err := h.start(); err != nil {
+		return err
+	}
+	pushWorkerRaw(h.worker, raw)
+	return nil
+}
 
 // Its winit event loop can only be created once per process. A dedicated owner
 // lets the center discard every widget window and rendering resource on disable,
@@ -147,6 +204,7 @@ func New(data string) *Host { return &Host{data: data} }
 func (h *Host) Apply(state map[string]any) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	sched := h.ensureSchedulerLocked()
 	settings, _ := state["settings"].(map[string]any)
 	items, _ := state["desktopWidgets"].([]any)
 	if settings["WidgetSystemEnabled"] == false || len(items) == 0 {
@@ -157,18 +215,29 @@ func (h *Host) Apply(state map[string]any) error {
 		select {
 		case err := <-h.worker.done:
 			h.closeWorker()
-			h.retryAt = time.Now().Add(5 * time.Second)
+			if raw, mErr := marshalWidgetSnapshot(state); mErr == nil {
+				sched.UpdateSnapshot(raw)
+			}
+			sched.ScheduleRetry()
 			return fmt.Errorf("桌面组件宿主已退出：%v", err)
 		default:
 		}
 	} else {
-		if time.Now().Before(h.retryAt) {
+		if sched.InCooldown() {
+			if raw, mErr := marshalWidgetSnapshot(state); mErr == nil {
+				sched.UpdateSnapshot(raw)
+			}
+			sched.ScheduleRetry()
 			return nil
 		}
 		if err := h.start(); err != nil {
-			h.retryAt = time.Now().Add(5 * time.Second)
+			if raw, mErr := marshalWidgetSnapshot(state); mErr == nil {
+				sched.UpdateSnapshot(raw)
+			}
+			sched.ScheduleRetry()
 			return err
 		}
+		sched.ResetBackoff()
 	}
 	// A slow renderer must not block the center or queue obsolete snapshots.
 	// Only forward fields consumed by the native cards, and skip marshaling /
@@ -180,16 +249,8 @@ func (h *Host) Apply(state map[string]any) error {
 	if !changed {
 		return nil
 	}
-	updates := h.worker.updates
-	select {
-	case updates <- raw:
-	default:
-		select {
-		case <-updates:
-		default:
-		}
-		updates <- raw
-	}
+	sched.UpdateSnapshot(raw)
+	pushWorkerRaw(h.worker, raw)
 	return nil
 }
 
@@ -243,6 +304,7 @@ func (h *Host) start() error {
 			}
 		}
 		worker.done <- cmd.Wait()
+		h.onWorkerExited(worker)
 	}()
 	go func() {
 		defer write.Close()
@@ -255,6 +317,18 @@ func (h *Host) start() error {
 	return nil
 }
 
+func (h *Host) onWorkerExited(worker *hostProcess) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.worker != worker {
+		return
+	}
+	h.closeWorker()
+	if h.scheduler != nil && h.scheduler.IsEnabled() {
+		h.scheduler.ScheduleRetry()
+	}
+}
+
 func (h *Host) closeWorker() {
 	close(h.worker.updates)
 	h.worker.input.Close()
@@ -265,10 +339,16 @@ func (h *Host) closeWorker() {
 func (h *Host) Stop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.scheduler != nil {
+		h.scheduler.Stop()
+	}
 	h.stopLocked()
 }
 
 func (h *Host) stopLocked() {
+	if h.scheduler != nil {
+		h.scheduler.Clear()
+	}
 	if worker := h.worker; worker != nil {
 		// Close stdin first so RunHost exits dotisle_desktop_run cleanly via
 		// EOF -> dotisle_desktop_stop(), falling back to Kill() only if stuck.
@@ -281,7 +361,6 @@ func (h *Host) stopLocked() {
 		}
 	}
 	h.dedup.Reset()
-	h.retryAt = time.Time{}
 }
 
 // RunHost runs in the dedicated child. EOF also stops it if its center exits

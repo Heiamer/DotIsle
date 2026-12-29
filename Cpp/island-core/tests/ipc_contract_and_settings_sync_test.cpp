@@ -1,9 +1,16 @@
+#include "ai_hook_install.h"
+#include "consent_i18n.h"
+#include "media_session_core.h"
 #include "module_management.h"
+#include "pipe_framing.h"
 #include "settings_merge.h"
+#include "tracking_hourly_core.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cassert>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -595,6 +602,262 @@ void testWindowsModelIpcParityAndDockSync() {
 
 #endif // _WIN32
 
+void testModuleHotUpdateUtf8JournalAndAtomicReplace() {
+    namespace fs = std::filesystem;
+    const auto base = fs::temp_directory_path() / "dotisle-batch5-mod-test";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+
+    // 1. Unicode/Chinese path roundtrip via writePendingApply + readPendingApply + validatePendingApplyPaths + applyPendingFiles
+    const auto cnRoot = base / island::utf8::utf8ToWide("\xE6\xB5\x8B\xE8\xAF\x95\xE7\x94\xA8\xE6\x88\xB7"); // "测试用户"
+    const auto dataDir = cnRoot / "Data";
+    const auto appDir = cnRoot / "App";
+    const auto stageDir = dataDir / "Cache" / "ModuleStage";
+    fs::create_directories(stageDir, ec);
+    fs::create_directories(appDir, ec);
+    const auto stagedDll = stageDir / "dotisle_focus.dll";
+    const auto liveDll = appDir / "dotisle_focus.dll";
+    {
+        std::ofstream(stagedDll, std::ios::binary) << "NEW-DLL-PAYLOAD-V2";
+        std::ofstream(liveDll, std::ios::binary) << "OLD-DLL-PAYLOAD-V1";
+    }
+    const std::string exeUtf8 = island::module_mgmt::ModuleManager::pathToUtf8(appDir / "LyricIsland.exe");
+    const std::string cwdUtf8 = island::module_mgmt::ModuleManager::pathToUtf8(appDir);
+    assert(island::module_mgmt::ModuleManager::writePendingApply(
+        dataDir, appDir, "focus", "dotisle_focus.dll", stagedDll, false, false, exeUtf8, "", cwdUtf8));
+
+    const auto parsed = island::module_mgmt::ModuleManager::readPendingApply(dataDir);
+    assert(island::utf8::isValidUtf8(parsed.staged));
+    assert(island::utf8::isValidUtf8(parsed.live));
+    assert(island::utf8::isValidUtf8(parsed.backup));
+    const auto val = island::pending_apply_security::validatePendingApplyPaths(
+        island::module_mgmt::ModuleManager::pathToUtf8(dataDir),
+        island::module_mgmt::ModuleManager::pathToUtf8(appDir),
+        parsed.staged, parsed.live, parsed.exe, parsed.cwd);
+    assert(val.ok);
+
+    std::string applyErr;
+    assert(island::module_mgmt::ModuleManager::applyPendingFiles(dataDir, appDir, applyErr));
+    {
+        std::ifstream in(liveDll, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(content == "NEW-DLL-PAYLOAD-V2");
+    }
+
+    // 2. writeJournal escapes quotes, backslashes, CR/LF and Chinese paths -> parseJsonStrict succeeds
+    const std::string trickyMsg = "替换 \"C:\\Users\\\xE6\xB5\x8B\xE8\xAF\x95\\dotisle_focus.dll\" 失败\r\n重试";
+    island::module_mgmt::ModuleManager::writeJournal(dataDir, "failed", "focus", trickyMsg);
+    {
+        std::ifstream jin(dataDir / "module-update-result.json", std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(jin)), std::istreambuf_iterator<char>());
+        island::backup::JsonValue jv;
+        std::string jerr;
+        assert(island::backup::parseJsonStrict(raw, jv, &jerr) && jv.isObject());
+        assert(jv.asObject().at("message").asString() == trickyMsg);
+    }
+
+    // 3. applyPendingFiles rejects path traversal (..), UNC, and ADS paths without modifying disk
+    {
+        std::ofstream(liveDll, std::ios::binary) << "KEEP-INTACT";
+        island::backup::BackupError berr;
+        const std::string badPending =
+            "id=focus\nfileName=dotisle_focus.dll\n"
+            "staged=\\\\evil-server\\share\\dotisle_focus.dll\n"
+            "live=" + island::module_mgmt::ModuleManager::pathToUtf8(appDir / ".." / "escape.dll") + "\n"
+            "exe=" + exeUtf8 + "\n";
+        assert(island::backup::atomicWriteFile(
+            island::module_mgmt::ModuleManager::pendingApplyPath(dataDir), badPending, berr));
+        std::string errZh;
+        assert(!island::module_mgmt::ModuleManager::applyPendingFiles(dataDir, appDir, errZh));
+        assert(!errZh.empty());
+        std::ifstream in(liveDll, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(content == "KEEP-INTACT");
+    }
+
+    // 4. atomicReplaceFileFromSource failure (missing source) preserves destination untouched
+    {
+        std::string errZh;
+        assert(!island::atomic_file::atomicReplaceFileFromSource(stageDir / "nonexistent.dll", liveDll, errZh, 1));
+        std::ifstream in(liveDll, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(content == "KEEP-INTACT");
+    }
+
+    fs::remove_all(base, ec);
+    ++g_passed;
+}
+
+void testPipeKeepAliveAndGracefulClosePolicy() {
+    namespace pf = island::pipe_framing;
+    CHECK(pf::kKeepAliveIdleMs >= 5000u);
+    CHECK(pf::kFrameBodyTimeoutMs == 2000u);
+    CHECK(pf::kFirstRequestTimeoutMs == 4000u);
+
+    // Waiting for first byte of next frame on reused connection uses kKeepAliveIdleMs (not cut off by 2000ms).
+    const auto idleWait = pf::computeFrameReadPolicy(false, false, 10000, 10500);
+    CHECK(!idleWait.expired);
+    CHECK(idleWait.timeoutMs == pf::kKeepAliveIdleMs);
+
+    // Once partial bytes arrive on reused connection, enforce strict frame body deadline (2000ms).
+    const auto partialOk = pf::computeFrameReadPolicy(false, true, 10000, 11500);
+    CHECK(!partialOk.expired);
+    CHECK(partialOk.timeoutMs == 1500u);
+
+    const auto partialExpired = pf::computeFrameReadPolicy(false, true, 11500, 11500);
+    CHECK(partialExpired.expired);
+    CHECK(partialExpired.timeoutMs == 0u);
+
+    // First request on new connection respects 4000ms deadline.
+    const auto firstReq = pf::computeFrameReadPolicy(true, false, 1000, 5000);
+    CHECK(!firstReq.expired);
+    CHECK(firstReq.timeoutMs == 4000u);
+
+    // Graceful close control frame recognition.
+    CHECK(pf::isGracefulCloseCommand("close"));
+    CHECK(pf::isGracefulCloseCommand(L"close"));
+    CHECK(!pf::isGracefulCloseCommand("exit"));
+    CHECK(!pf::isGracefulCloseCommand("state"));
+
+    // Multi-instance Named Pipe pool guarantees secondary clients are never starved
+    // by a persistent keep-alive client (e.g. ControlCenter polling every 500ms/2s).
+    CHECK(pf::kMaxPipeInstances >= 4u);
+
+    // Deadline expiration & multi-slot wait timeout calculation.
+    CHECK(!pf::isPipeDeadlineExpired(1000, 0));
+    CHECK(!pf::isPipeDeadlineExpired(1000, 1001));
+    CHECK(pf::isPipeDeadlineExpired(1000, 1000));
+    CHECK(pf::isPipeDeadlineExpired(1500, 1000));
+
+    const uint64_t noDeadlines[4] = {0, 0, 0, 0};
+    CHECK(pf::computePipeWaitTimeoutMs(250u, 1000, noDeadlines, 4) == 250u);
+
+    const uint64_t futureDeadlines[4] = {0, 1400, 1120, 6000};
+    CHECK(pf::computePipeWaitTimeoutMs(500u, 1000, futureDeadlines, 4) == 120u);
+    CHECK(pf::computePipeWaitTimeoutMs(50u, 1000, futureDeadlines, 4) == 50u);
+
+    const uint64_t expiredDeadlines[4] = {0, 999, 5000, 0};
+    CHECK(pf::computePipeWaitTimeoutMs(500u, 1000, expiredDeadlines, 4) == 0u);
+    ++g_passed;
+}
+
+void testModuleApplyPidAndAiHookWhitelistAndNoOpWrite() {
+    // 1. callerSettingsPid validation
+    CHECK(mm::parseCallerSettingsPid(0.0, 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(-5.0, 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(1000.0, 1000) == 0u); // cannot equal host PID
+    CHECK(mm::parseCallerSettingsPid(1234.5, 1000) == 0u); // non-integer rejected
+    CHECK(mm::parseCallerSettingsPid(std::numeric_limits<double>::quiet_NaN(), 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(std::numeric_limits<double>::infinity(), 1000) == 0u);
+    CHECK(mm::parseCallerSettingsPid(5e12, 1000) == 0u); // exceeds uint32_t
+    CHECK(mm::parseCallerSettingsPid(4242.0, 1000) == 4242u);
+
+    // 2. Module apply helper command line construction
+    const auto withSettingsPid = mm::buildModuleApplyHelperArgs(L"C:\\DotIsle\\LyricIsland.exe", 1000, 4242, L"C:\\Data");
+    CHECK(withSettingsPid.find(L"--wait-pid 1000") != std::wstring::npos);
+    CHECK(withSettingsPid.find(L"--wait-settings-pid 4242") != std::wstring::npos);
+    CHECK(withSettingsPid.find(L"--data-dir \"C:\\Data\"") != std::wstring::npos);
+
+    const auto withoutSettingsPid = mm::buildModuleApplyHelperArgs(L"C:\\DotIsle\\LyricIsland.exe", 1000, 0, L"C:\\Data");
+    CHECK(withoutSettingsPid.find(L"--wait-pid 1000") != std::wstring::npos);
+    CHECK(withoutSettingsPid.find(L"--wait-settings-pid") == std::wstring::npos);
+
+    // 3. AI hook tool whitelist
+    namespace ah = island::ai_hook_install;
+    CHECK(ah::isSupportedHookTool("claude"));
+    CHECK(ah::isSupportedHookTool("cursor"));
+    CHECK(ah::isSupportedHookTool("gemini"));
+    CHECK(ah::isSupportedHookTool("antigravity"));
+    CHECK(ah::isSupportedHookTool("all"));
+    CHECK(ah::isSupportedHookTool(L"claude"));
+    CHECK(!ah::isSupportedHookTool(""));
+    CHECK(!ah::isSupportedHookTool("unknown_ide"));
+    CHECK(!ah::isSupportedHookTool(L"vscode"));
+
+    // 4. AI hook installer no-op write guard (does not rewrite file when already configured)
+    const auto root = makeTempDir("aihook_noop");
+    const auto cfgPath = root / "settings.json";
+    const std::vector<std::string> events = {"PreToolUse", "Stop"};
+    const std::string hookCmd = "curl -sS --connect-timeout 5 -m 310 -X POST http://127.0.0.1:19876/hook";
+
+    const auto first = ah::installAgentHookConfig(cfgPath, events, hookCmd);
+    CHECK(first.ok && first.modified);
+    const auto firstBytes = readBytes(cfgPath);
+    // Rewind mtime by 10 seconds so any spurious rewrite is deterministically detected.
+    const auto oldTime = std::filesystem::last_write_time(cfgPath) - std::chrono::seconds(10);
+    std::filesystem::last_write_time(cfgPath, oldTime);
+
+    const auto second = ah::installAgentHookConfig(cfgPath, events, hookCmd);
+    CHECK(second.ok && !second.modified);
+    CHECK(readBytes(cfgPath) == firstBytes);
+    CHECK(std::filesystem::last_write_time(cfgPath) == oldTime);
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    ++g_passed;
+}
+
+void testHourlyTrackingBucketsAndSeekStatus() {
+    namespace th = island::tracking_hourly;
+
+    // 1. Same-hour accumulation (14:30 -> 60s)
+    th::HourlyBuckets today{};
+    th::addIntervalToHourlyBuckets(14.5 * th::kMsPerHour, 60000.0, today, nullptr);
+    CHECK(std::abs(today[14] - 60000.0) < 1e-6);
+    CHECK(today[13] == 0.0 && today[15] == 0.0);
+
+    // 2. Cross-hour split (ends at 15:00:20 with 50s -> 30s in hour 14, 20s in hour 15)
+    th::addIntervalToHourlyBuckets(15.0 * th::kMsPerHour + 20000.0, 50000.0, today, nullptr);
+    CHECK(std::abs(today[14] - 90000.0) < 1e-6);
+    CHECK(std::abs(today[15] - 20000.0) < 1e-6);
+
+    // 3. Cross-midnight split (ends at 00:00:10 with 40s -> 30s in prev[23], 10s in today[0])
+    th::HourlyBuckets prev{};
+    th::HourlyBuckets nextDay{};
+    th::addIntervalToHourlyBuckets(10000.0, 40000.0, nextDay, &prev);
+    CHECK(std::abs(prev[23] - 30000.0) < 1e-6);
+    CHECK(std::abs(nextDay[0] - 10000.0) < 1e-6);
+
+    // 4. Bucket validation rejects negative / NaN / Inf / > day
+    CHECK(th::isValidHourlyBucketValue(0.0));
+    CHECK(th::isValidHourlyBucketValue(3600000.0));
+    CHECK(!th::isValidHourlyBucketValue(-1.0));
+    CHECK(!th::isValidHourlyBucketValue(std::numeric_limits<double>::quiet_NaN()));
+    CHECK(!th::isValidHourlyBucketValue(std::numeric_limits<double>::infinity()));
+    CHECK(!th::isValidHourlyBucketValue(th::kMsPerDay + 1.0));
+
+    // 5. Seek status contract
+    namespace ms = island::media_session;
+    CHECK(ms::resolveSeekStatus(false, false, L"cloudmusic.exe").empty());
+    CHECK(ms::resolveSeekStatus(true, true, L"cloudmusic.exe").empty());
+    CHECK(ms::resolveSeekStatus(true, false, L"CloudMusic.exe") == L"播放器尚未提供静默进度通道");
+    CHECK(!ms::resolveSeekStatus(true, false, L"Spotify.exe").empty());
+    ++g_passed;
+}
+
+void testConsentLocaleTrimmingAndLocalizedErrors() {
+    namespace ci = island::consent_i18n;
+    CHECK(ci::normalizeConsentLocale(" en-US ") == "en-US");
+    CHECK(ci::normalizeConsentLocale("\tEN_gb\r\n") == "en-US");
+    CHECK(ci::normalizeConsentLocale("   ") == "zh-CN");
+    CHECK(ci::resolveConsentLocale("   ", " en-US ") == "en-US");
+    CHECK(ci::resolveConsentLocale(" en-US ", "zh-CN") == "en-US");
+    CHECK(ci::resolveConsentLocale("", "   ") == "zh-CN");
+
+    const auto enCopy = ci::copyForLocale(" en-US ");
+    CHECK(enCopy.locale == "en-US");
+    CHECK(enCopy.errLockFailed.find("consent") != std::string_view::npos);
+    CHECK(enCopy.errLocateTerms.find("terms") != std::string_view::npos);
+    CHECK(enCopy.errMissingTerms.find("missing") != std::string_view::npos);
+    CHECK(enCopy.errOpenTerms.find("dialog") != std::string_view::npos);
+    CHECK(enCopy.errLockFailedW != nullptr && enCopy.errOpenTermsW != nullptr);
+
+    const auto zhCopy = ci::copyForLocale("zh-CN");
+    CHECK(zhCopy.locale == "zh-CN");
+    CHECK(!zhCopy.errLockFailed.empty() && !zhCopy.errOpenTerms.empty());
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -604,6 +867,11 @@ int main() {
     testModuleManagementPeAndLifecycle();
     testSettingsMergePartialAndAliases();
     testCanonicalBoundsAndStateCImmutability();
+    testModuleHotUpdateUtf8JournalAndAtomicReplace();
+    testPipeKeepAliveAndGracefulClosePolicy();
+    testModuleApplyPidAndAiHookWhitelistAndNoOpWrite();
+    testHourlyTrackingBucketsAndSeekStatus();
+    testConsentLocaleTrimmingAndLocalizedErrors();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
     winrt::uninit_apartment();

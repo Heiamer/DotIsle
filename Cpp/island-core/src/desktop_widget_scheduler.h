@@ -230,4 +230,66 @@ constexpr std::uint32_t computeDesktopWaitTimeoutMs(
     return best;
 }
 
+/// Live 玻璃背景被全屏/最大化窗口遮挡时的复查节拍（毫秒）。
+inline constexpr std::uint32_t kOccludedLiveRecheckMs = 600u;
+/// 存在时间驱动组件但无 Live 背景且被遮挡时的最小复查下界（毫秒），确保不短于自然调度下界。
+inline constexpr std::uint32_t kOccludedTimedRecheckFloorMs = 2000u;
+
+/// 判定当前轮次是否需要执行全量 EnumWindows 遮挡检测：
+/// - 锁屏/电源挂起、关闭 pauseOnOccluded 或无可见组件时直接跳过；
+/// - 既无玻璃材质组件也无 Live 实时背景需求时，跳过冗余全量 EnumWindows。
+[[nodiscard]] constexpr bool shouldCheckOcclusion(
+    bool pauseOnOccluded,
+    bool hasVisibleWidgets,
+    bool anyGlassWidget,
+    bool liveModeRequested,
+    bool sessionSuspended) noexcept {
+    if (sessionSuspended || !pauseOnOccluded || !hasVisibleWidgets) {
+        return false;
+    }
+    return anyGlassWidget || liveModeRequested;
+}
+
+struct DesktopEffectiveWaitInput {
+    bool sessionSuspended = false;
+    bool occludedSleep = false;
+    bool anyGlassWidget = false;
+    bool liveModeRequested = false;
+    std::uint32_t liveIntervalMs = 33u;
+    std::uint32_t liveRemainingMs = 33u;
+};
+
+/// 综合锁屏/电源挂起、遮挡休眠与 Live 背景需求计算桌面组件线程的最终等待超时：
+/// - 锁屏或电源挂起态直接返回 kInfiniteWaitMs（0 周期唤醒）；
+/// - 遮挡休眠态下：
+///   * 若无玻璃 Live 动态刷新需求且全部组件均为静态（naturalWait == kInfiniteWaitMs），保持 kInfiniteWaitMs，不再反相降为 600ms；
+///   * 若存在时钟等自然时间调度组件，返回 max(naturalWait, kOccludedTimedRecheckFloorMs)，绝不短于自然调度周期；
+///   * 仅当存在活跃 Live 玻璃背景需求时，按 max(kOccludedLiveRecheckMs, liveIntervalMs) 复查遮挡解除。
+[[nodiscard]] constexpr std::uint32_t computeEffectiveDesktopWaitTimeoutMs(
+    std::span<const WidgetScheduleEntry> widgets,
+    const LocalClockTime& now,
+    const DesktopEffectiveWaitInput& in) noexcept {
+    if (in.sessionSuspended) {
+        return kInfiniteWaitMs;
+    }
+
+    const std::uint32_t naturalWait = computeDesktopWaitTimeoutMs(widgets, now);
+    const bool liveDesired = in.anyGlassWidget && in.liveModeRequested;
+
+    if (in.occludedSleep) {
+        if (liveDesired) {
+            return std::max<std::uint32_t>(kOccludedLiveRecheckMs, std::max<std::uint32_t>(16u, in.liveIntervalMs));
+        }
+        if (naturalWait == kInfiniteWaitMs) {
+            return kInfiniteWaitMs;
+        }
+        return std::max<std::uint32_t>(naturalWait, kOccludedTimedRecheckFloorMs);
+    }
+
+    if (liveDesired) {
+        return std::min<std::uint32_t>(naturalWait, std::max<std::uint32_t>(1u, in.liveRemainingMs));
+    }
+    return naturalWait;
+}
+
 } // namespace island::desktop_widget

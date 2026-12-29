@@ -140,6 +140,10 @@ func (a *App) requestRebuild() {
 	if a == nil {
 		return
 	}
+	if a.isCenterHidden() {
+		a.dirtyWhileHidden = true
+		return
+	}
 	if deckDragging || a.overview.dragging != "" || a.overview.pressed != "" {
 		return
 	}

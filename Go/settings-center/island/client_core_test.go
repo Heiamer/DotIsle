@@ -311,3 +311,379 @@ func TestBusyClientReleasesSingleInstancePipe(t *testing.T) {
 		t.Fatalf("got %d dials; expected a yield after 12 replies", got)
 	}
 }
+
+func TestPersistentClientIdleTTLZeroReconnectUnderPolling(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	srv := &fakePipeServer{handler: func(req map[string]any, _ int) ([]byte, bool, bool) {
+		if req["command"] == "close" {
+			return []byte(`{"success":true,"closed":true}` + "\n"), true, false
+		}
+		return []byte(`{"success":true}` + "\n"), false, false
+	}}
+	client := NewPersistentClient(PersistentClientConfig{
+		Dial:       srv.dial,
+		Now:        nowFn,
+		RetryDelay: time.Millisecond,
+	})
+	defer client.Close()
+
+	// Foreground 600ms polling (5 ticks) and background 2s polling (4 ticks) stay
+	// well below DefaultIdleTTL (3500ms) and reuse the same connection with zero reconnects.
+	for i := 0; i < 5; i++ {
+		if _, err := client.Do("state", nil); err != nil {
+			t.Fatalf("foreground poll %d failed: %v", i, err)
+		}
+		advance(600 * time.Millisecond)
+	}
+	for i := 0; i < 4; i++ {
+		if _, err := client.Do("state", nil); err != nil {
+			t.Fatalf("background poll %d failed: %v", i, err)
+		}
+		advance(2 * time.Second)
+	}
+
+	st := client.Stats()
+	if st.DialCount != 1 {
+		t.Fatalf("expected 1 dial across 600ms/2s polling, got %+v", st)
+	}
+	if st.ReconnectCount != 0 {
+		t.Fatalf("expected 0 reconnects, got %+v", st)
+	}
+	if st.IdleRotations != 0 {
+		t.Fatalf("expected 0 idle rotations, got %+v", st)
+	}
+}
+
+func TestPersistentClientIdleTTLRotatesGracefullyBeforeWrite(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var closeFrames atomic.Int64
+	var writeAttempts atomic.Int64
+	srv := &fakePipeServer{handler: func(req map[string]any, _ int) ([]byte, bool, bool) {
+		if req["command"] == "close" {
+			closeFrames.Add(1)
+			return []byte(`{"success":true,"closed":true}` + "\n"), true, false
+		}
+		if req["command"] == "update" {
+			writeAttempts.Add(1)
+		}
+		return []byte(`{"success":true}` + "\n"), false, false
+	}}
+	client := NewPersistentClient(PersistentClientConfig{
+		Dial:       srv.dial,
+		IdleTTL:    DefaultIdleTTL,
+		Now:        func() time.Time { return now },
+		RetryDelay: time.Millisecond,
+	})
+	defer client.Close()
+
+	if _, err := client.Do("state", nil); err != nil {
+		t.Fatalf("initial state failed: %v", err)
+	}
+	// Advance past DefaultIdleTTL (3500ms) but before ServerKeepAliveIdle (5000ms).
+	now = now.Add(3600 * time.Millisecond)
+
+	resp, err := client.Do("update", map[string]any{"key": "IslandTopGap", "value": 12})
+	if err != nil {
+		t.Fatalf("write after idle TTL rotation failed: %v", err)
+	}
+	if resp.Map["success"] != true {
+		t.Fatalf("unexpected write reply: %v", resp.Map)
+	}
+	st := client.Stats()
+	if st.IdleRotations != 1 || st.DialCount != 2 || st.ReconnectCount != 0 {
+		t.Fatalf("unexpected stats after proactive idle rotation: %+v", st)
+	}
+	if closeFrames.Load() != 1 {
+		t.Fatalf("expected 1 graceful close handshake frame, got %d", closeFrames.Load())
+	}
+	if writeAttempts.Load() != 1 {
+		t.Fatalf("expected write delivered exactly once, got %d", writeAttempts.Load())
+	}
+}
+
+func TestPersistentClientClampsIdleTTLBelowServerKeepAlive(t *testing.T) {
+	client := NewPersistentClient(PersistentClientConfig{
+		IdleTTL: 10 * time.Second,
+	})
+	if client.cfg.IdleTTL >= ServerKeepAliveIdle {
+		t.Fatalf("IdleTTL %v must stay strictly below ServerKeepAliveIdle %v", client.cfg.IdleTTL, ServerKeepAliveIdle)
+	}
+	if client.cfg.IdleTTL != DefaultIdleTTL {
+		t.Fatalf("oversized IdleTTL should fall back to DefaultIdleTTL (%v), got %v", DefaultIdleTTL, client.cfg.IdleTTL)
+	}
+}
+
+// singleInstancePipeServer simulates a strict nMaxInstances=1 Named Pipe server
+// with keep-alive idle timeout (e.g. 5s) and graceful "close" frame handling.
+type singleInstancePipeServer struct {
+	slot          chan struct{}
+	keepAliveIdle time.Duration
+	dials         atomic.Int64
+	requests      atomic.Int64
+	closeFrames   atomic.Int64
+}
+
+func newSingleInstancePipeServer(keepAliveIdle time.Duration) *singleInstancePipeServer {
+	s := &singleInstancePipeServer{
+		slot:          make(chan struct{}, 1),
+		keepAliveIdle: keepAliveIdle,
+	}
+	s.slot <- struct{}{}
+	return s
+}
+
+func (s *singleInstancePipeServer) dialWithTimeout(timeout time.Duration) (PipeConn, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-s.slot:
+	case <-timer.C:
+		return nil, errors.New("connect timeout: single-instance pipe busy")
+	}
+	s.dials.Add(1)
+	clientConn, serverConn := net.Pipe()
+	go s.serve(serverConn)
+	return clientConn, nil
+}
+
+func (s *singleInstancePipeServer) serve(conn net.Conn) {
+	defer func() {
+		_ = conn.Close()
+		s.slot <- struct{}{}
+	}()
+	r := bufio.NewReader(conn)
+	for {
+		if s.keepAliveIdle > 0 {
+			_ = conn.SetReadDeadline(time.Now().Add(s.keepAliveIdle))
+		}
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		s.requests.Add(1)
+		var req map[string]any
+		if err := json.Unmarshal(line, &req); err != nil {
+			return
+		}
+		if req["command"] == "close" {
+			s.closeFrames.Add(1)
+			_, _ = conn.Write([]byte(`{"success":true,"closed":true}` + "\n"))
+			return
+		}
+		if _, err := conn.Write([]byte(`{"success":true}` + "\n")); err != nil {
+			return
+		}
+	}
+}
+
+func TestPersistentClientIdleReleasePreventsSingleInstanceStarvation(t *testing.T) {
+	srv := newSingleInstancePipeServer(5 * time.Second)
+
+	// Production-aligned IdleRelease (350ms) and MaxConnAge (1500ms).
+	client1 := NewPersistentClient(PersistentClientConfig{
+		Dial:        func() (PipeConn, error) { return srv.dialWithTimeout(600 * time.Millisecond) },
+		RetryDelay:  5 * time.Millisecond,
+		MaxBackoff:  20 * time.Millisecond,
+		IdleRelease: 350 * time.Millisecond,
+		MaxConnAge:  1500 * time.Millisecond,
+	})
+	defer client1.Close()
+
+	// Scenario 1: client1 performs a request and then goes idle (e.g. hidden 2s/5s poll).
+	if _, err := client1.Do("state", nil); err != nil {
+		t.Fatalf("client1 initial state failed: %v", err)
+	}
+
+	// Client2 (simulating external E2E/CLI caller) must acquire the single-instance
+	// pipe well under 600ms because client1's IdleRelease proactively sends "close".
+	client2 := NewPersistentClient(PersistentClientConfig{
+		Dial:        func() (PipeConn, error) { return srv.dialWithTimeout(550 * time.Millisecond) },
+		RetryDelay:  5 * time.Millisecond,
+		MaxBackoff:  20 * time.Millisecond,
+		IdleRelease: 100 * time.Millisecond,
+	})
+	defer client2.Close()
+
+	start := time.Now()
+	if _, err := client2.Do("state", nil); err != nil {
+		t.Fatalf("client2 starved against idle client1: %v", err)
+	}
+	elapsed := time.Since(start)
+	if elapsed >= 600*time.Millisecond {
+		t.Fatalf("client2 took %v (>= 600ms) to acquire pipe", elapsed)
+	}
+	client2.Close()
+
+	if got := srv.closeFrames.Load(); got < 1 {
+		t.Fatalf("expected >= 1 graceful close frame from IdleRelease, got %d", got)
+	}
+	if st := client1.Stats(); st.IdleReleases < 1 {
+		t.Fatalf("expected client1 IdleReleases >= 1, got %+v", st)
+	}
+
+	// Scenario 2: client1 polls at 500ms cadence; client2 contends concurrently
+	// and must still connect and succeed in < 600ms.
+	stopPoll := make(chan struct{})
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPoll:
+				return
+			case <-ticker.C:
+				_, _ = client1.Do("state", nil)
+			}
+		}
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	start2 := time.Now()
+	if _, err := client2.Do("state", nil); err != nil {
+		close(stopPoll)
+		<-pollDone
+		t.Fatalf("client2 starved during 500ms polling: %v", err)
+	}
+	if elapsed2 := time.Since(start2); elapsed2 >= 600*time.Millisecond {
+		close(stopPoll)
+		<-pollDone
+		t.Fatalf("client2 took %v (>= 600ms) during 500ms polling", elapsed2)
+	}
+	close(stopPoll)
+	<-pollDone
+}
+
+func TestPersistentClientMaxConnAgeYieldsSingleInstancePipe(t *testing.T) {
+	srv := newSingleInstancePipeServer(5 * time.Second)
+
+	// Client1 polls every 40ms with IdleRelease disabled, relying on MaxConnAge (200ms)
+	// to yield the single-instance pipe before starving other callers.
+	client1 := NewPersistentClient(PersistentClientConfig{
+		Dial:       func() (PipeConn, error) { return srv.dialWithTimeout(600 * time.Millisecond) },
+		RetryDelay: 5 * time.Millisecond,
+		MaxBackoff: 20 * time.Millisecond,
+		MaxConnAge: 200 * time.Millisecond,
+	})
+	defer client1.Close()
+
+	if _, err := client1.Do("state", nil); err != nil {
+		t.Fatalf("client1 initial state failed: %v", err)
+	}
+
+	stopPoll := make(chan struct{})
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPoll:
+				return
+			case <-ticker.C:
+				_, _ = client1.Do("state", nil)
+			}
+		}
+	}()
+
+	// External client2 tries to acquire the single-instance pipe while client1
+	// is continuously polling at 40ms.
+	start := time.Now()
+	conn2, err := srv.dialWithTimeout(550 * time.Millisecond)
+	elapsed := time.Since(start)
+	close(stopPoll)
+	if err != nil {
+		<-pollDone
+		t.Fatalf("client2 starved despite MaxConnAge=200ms: %v", err)
+	}
+	_ = conn2.Close()
+	<-pollDone
+
+	if elapsed >= 600*time.Millisecond {
+		t.Fatalf("client2 waited %v (>= 600ms) for MaxConnAge yield", elapsed)
+	}
+	if st := client1.Stats(); st.MaxAgeRotations < 1 {
+		t.Fatalf("expected MaxAgeRotations >= 1, got %+v", st)
+	}
+	if got := srv.closeFrames.Load(); got < 1 {
+		t.Fatalf("expected >= 1 graceful close frame on MaxConnAge yield, got %d", got)
+	}
+}
+
+func TestPersistentClientConcurrentDoIdleReleaseAndCloseRace(t *testing.T) {
+	srv := &fakePipeServer{handler: func(req map[string]any, _ int) ([]byte, bool, bool) {
+		if req["command"] == "close" {
+			return []byte(`{"success":true,"closed":true}` + "\n"), true, false
+		}
+		return []byte(`{"success":true}` + "\n"), false, false
+	}}
+	client := NewPersistentClient(PersistentClientConfig{
+		Dial:        srv.dial,
+		RetryDelay:  time.Millisecond,
+		MaxBackoff:  5 * time.Millisecond,
+		IdleRelease: 5 * time.Millisecond,
+		MaxConnAge:  15 * time.Millisecond,
+	})
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Concurrent state & mutation callers.
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if id%2 == 0 {
+						_, _ = client.Do("state", nil)
+					} else {
+						_, _ = client.Do("update", map[string]any{"worker": id})
+					}
+					time.Sleep(2 * time.Millisecond)
+				}
+			}
+		}(i)
+	}
+
+	// Concurrent explicit Close() callers racing with IdleRelease timers and Do().
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					client.Close()
+					time.Sleep(4 * time.Millisecond)
+				}
+			}
+		}()
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+	client.Close()
+	// Allow any in-flight AfterFunc callback to observe closed state cleanly.
+	time.Sleep(20 * time.Millisecond)
+}

@@ -58,3 +58,74 @@ func TestLeafUpdateActionSkippedDispatchesUpdateUnskip(t *testing.T) {
 		t.Fatalf("leafUpdateAction(skipped) = (%q, %q), want (恢复此次更新, updateUnskip)", label, cmd)
 	}
 }
+
+func TestApplyCommandReplyModuleApplyExitContractAndMerge(t *testing.T) {
+	a := &App{State: map[string]any{}}
+
+	// 1. moduleApply with shouldExitForApply == false must NOT quit, and must merge module snapshots.
+	modMgmt := map[string]any{"status": "idle", "pendingCount": float64(0)}
+	modVers := map[string]any{"core": "6.0.0"}
+	shouldQuit := a.applyCommandReply("moduleApply", map[string]any{
+		"success":            true,
+		"shouldExitForApply": false,
+		"message":            "当前没有待重启应用的模块",
+		"moduleManagement":   modMgmt,
+		"moduleVersions":     modVers,
+	}, nil)
+	if shouldQuit {
+		t.Fatalf("moduleApply with shouldExitForApply=false must not request app quit")
+	}
+	if a.State["moduleManagement"] == nil || a.State["moduleVersions"] == nil {
+		t.Fatalf("expected moduleManagement and moduleVersions merged into App.State, got %#v", a.State)
+	}
+
+	// 2. moduleApply with missing shouldExitForApply must NOT quit.
+	if a.applyCommandReply("moduleApply", map[string]any{"success": true}, nil) {
+		t.Fatalf("moduleApply with missing shouldExitForApply must not request app quit")
+	}
+
+	// 3. moduleApply with shouldExitForApply == true must return true to trigger quit.
+	if !a.applyCommandReply("moduleApply", map[string]any{
+		"success":            true,
+		"shouldExitForApply": true,
+		"moduleManagement":   map[string]any{"status": "applying"},
+		"moduleVersions":     map[string]any{"core": "6.0.1"},
+	}, nil) {
+		t.Fatalf("moduleApply with shouldExitForApply=true must request app quit")
+	}
+
+	// 4. Failed moduleApply must NOT quit, yet still merges latest moduleManagement/moduleVersions.
+	if a.applyCommandReply("moduleApply", map[string]any{
+		"success":            false,
+		"shouldExitForApply": true,
+		"message":            "无法启动模块安装助手",
+		"moduleManagement":   map[string]any{"status": "failed"},
+		"moduleVersions":     map[string]any{"core": "6.0.0"},
+	}, nil) {
+		t.Fatalf("failed moduleApply must never request app quit")
+	}
+	if mm, _ := a.State["moduleManagement"].(map[string]any); mm["status"] != "failed" {
+		t.Fatalf("expected failure reply to update moduleManagement, got %#v", a.State["moduleManagement"])
+	}
+}
+
+func TestHourlyUsage60Parses24HourBuckets(t *testing.T) {
+	hourlyActive := make([]any, 24)
+	hourlyFocus := make([]any, 24)
+	for i := 0; i < 24; i++ {
+		hourlyActive[i] = float64(i * 1000)
+		hourlyFocus[i] = float64(i * 500)
+	}
+	a := &App{
+		State: map[string]any{
+			"screenTime": map[string]any{
+				"hourlyActive": hourlyActive,
+				"hourlyFocus":  hourlyFocus,
+			},
+		},
+	}
+	active, focus := a.hourlyUsage60()
+	if active[14] != 14000 || focus[14] != 7000 || active[23] != 23000 || focus[0] != 0 {
+		t.Fatalf("unexpected hourlyUsage60 output: active[14]=%v focus[14]=%v active[23]=%v", active[14], focus[14], active[23])
+	}
+}

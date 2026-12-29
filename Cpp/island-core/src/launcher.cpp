@@ -1,3 +1,4 @@
+#include "atomic_file_replace.h"
 #include "crash_dump_and_log_core.h"
 #include "utf8_util.h"
 #include "pending_apply_security.h"
@@ -9,16 +10,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
 
 static std::wstring utf8ToWide(std::string_view utf8) {
     return island::utf8::utf8ToWide(utf8);
-}
-
-static std::string wideToUtf8(std::wstring_view wide) {
-    return island::utf8::wideToUtf8(wide);
 }
 
 namespace {
@@ -52,15 +50,200 @@ std::filesystem::path resolveLauncherDataDir(int count, LPWSTR* args, const std:
     return exeDir.empty() ? std::filesystem::temp_directory_path(ec) : (exeDir / L"Data");
 }
 
+using MiniDumpWriteDumpFn = BOOL(WINAPI*)(
+    HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
+    PMINIDUMP_EXCEPTION_INFORMATION,
+    PMINIDUMP_USER_STREAM_INFORMATION,
+    PMINIDUMP_CALLBACK_INFORMATION);
+
+bool isReparsePointRaw(const wchar_t* path) noexcept {
+    if (!path || path[0] == L'\0') return false;
+    const DWORD attrs = GetFileAttributesW(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+bool copyWidePathToFixed(wchar_t* dst, std::size_t cap, const std::wstring& src) noexcept {
+    if (!dst || cap == 0 || src.empty() || src.size() + 1 > cap) {
+        if (dst && cap > 0) dst[0] = L'\0';
+        return false;
+    }
+    for (std::size_t i = 0; i < src.size(); ++i) {
+        dst[i] = src[i];
+    }
+    dst[src.size()] = L'\0';
+    return true;
+}
+
+struct CrashHelperRequest {
+    DWORD pid = 0;
+    DWORD threadId = 0;
+    EXCEPTION_POINTERS* ep = nullptr;
+    char dumpFileName[128]{};
+    bool dumpWritten = false;
+    DWORD dumpErr = 0;
+};
+
 struct CrashContext {
     std::filesystem::path dataDir;
     island::crash_diag::RollingFileLogger logger;
     std::atomic<bool> dumpInProgress{false};
+
+    // 启动期预分配/预加载的无锁崩溃转储上下文（崩溃路径严禁堆分配、锁与 LoadLibrary）
+    wchar_t crashDirPath[1024]{};
+    wchar_t logFilePath[1024]{};
+    bool crashDirReady = false;
+    bool logFileReady = false;
+    HMODULE dbghelpModule = nullptr;
+    MiniDumpWriteDumpFn writeDumpFn = nullptr;
+    DWORD dbghelpLoadErr = 0;
+
+    HANDLE requestEvent = nullptr;
+    HANDLE doneEvent = nullptr;
+    HANDLE helperThread = nullptr;
+    std::atomic<bool> helperShutdown{false};
+    CrashHelperRequest req{};
 };
 
 CrashContext& crashContext() {
     static CrashContext ctx{};
     return ctx;
+}
+
+DWORD WINAPI crashDumpHelperThreadProc(LPVOID param) {
+    auto* ctx = static_cast<CrashContext*>(param);
+    if (!ctx || !ctx->requestEvent || !ctx->doneEvent) return 0;
+
+    for (;;) {
+        const DWORD waitRes = WaitForSingleObject(ctx->requestEvent, INFINITE);
+        if (waitRes != WAIT_OBJECT_0) break;
+        if (ctx->helperShutdown.load(std::memory_order_acquire)) break;
+
+        ctx->req.dumpWritten = false;
+        ctx->req.dumpErr = 0;
+
+        if (!ctx->crashDirReady) {
+            ctx->req.dumpErr = ERROR_PATH_NOT_FOUND;
+        } else if (isReparsePointRaw(ctx->crashDirPath)) {
+            ctx->req.dumpErr = ERROR_ACCESS_DENIED;
+        } else if (!ctx->writeDumpFn) {
+            ctx->req.dumpErr = ctx->dbghelpLoadErr != 0 ? ctx->dbghelpLoadErr : ERROR_PROC_NOT_FOUND;
+        } else {
+            wchar_t dumpPathBuf[1280]{};
+            const std::size_t pathLen = island::crash_diag::formatWideCrashDumpPathNoAlloc(
+                dumpPathBuf, ARRAYSIZE(dumpPathBuf), ctx->crashDirPath, ctx->req.dumpFileName);
+            if (pathLen == 0) {
+                ctx->req.dumpErr = ERROR_FILENAME_EXCED_RANGE;
+            } else if (isReparsePointRaw(dumpPathBuf)) {
+                ctx->req.dumpErr = ERROR_ACCESS_DENIED;
+            } else {
+                HANDLE hFile = CreateFileW(dumpPathBuf, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hFile != INVALID_HANDLE_VALUE) {
+                    MINIDUMP_EXCEPTION_INFORMATION mei{};
+                    mei.ThreadId = ctx->req.threadId;
+                    mei.ExceptionPointers = ctx->req.ep;
+                    mei.ClientPointers = FALSE;
+                    const auto flags = static_cast<MINIDUMP_TYPE>(
+                        MiniDumpNormal | MiniDumpWithHandleData | MiniDumpWithThreadInfo);
+                    if (ctx->writeDumpFn(GetCurrentProcess(), ctx->req.pid, hFile, flags,
+                                         ctx->req.ep ? &mei : nullptr, nullptr, nullptr)) {
+                        ctx->req.dumpWritten = true;
+                    } else {
+                        ctx->req.dumpErr = GetLastError();
+                    }
+                    CloseHandle(hFile);
+                    if (!ctx->req.dumpWritten) {
+                        DeleteFileW(dumpPathBuf);
+                    }
+                } else {
+                    ctx->req.dumpErr = GetLastError();
+                }
+            }
+        }
+
+        SetEvent(ctx->doneEvent);
+    }
+    return 0;
+}
+
+void initCrashContextStartup(CrashContext& ctx) {
+    if (!ctx.dataDir.empty()) {
+        std::error_code ec;
+        const std::filesystem::path crashDir = ctx.dataDir / L"CrashDumps";
+        if (!isReparsePointRaw(crashDir.c_str()) && !std::filesystem::is_symlink(crashDir, ec)) {
+            std::filesystem::create_directories(crashDir, ec);
+            if (!ec && !isReparsePointRaw(crashDir.c_str()) && !std::filesystem::is_symlink(crashDir, ec)) {
+                // 启动阶段延迟裁剪历史转储，避免崩溃路径触碰 std::filesystem / 堆分配
+                island::crash_diag::pruneOldCrashDumps(crashDir, 5);
+                ctx.crashDirReady = copyWidePathToFixed(
+                    ctx.crashDirPath, ARRAYSIZE(ctx.crashDirPath), crashDir.wstring());
+            }
+        }
+
+        const std::filesystem::path logsDir = ctx.dataDir / L"Logs";
+        const std::filesystem::path logFile = logsDir / L"runtime.log";
+        if (!isReparsePointRaw(logsDir.c_str()) && !std::filesystem::is_symlink(logsDir, ec)) {
+            std::filesystem::create_directories(logsDir, ec);
+            if (!ec && !isReparsePointRaw(logsDir.c_str()) && !isReparsePointRaw(logFile.c_str()) &&
+                !std::filesystem::is_symlink(logFile, ec)) {
+                ctx.logFileReady = copyWidePathToFixed(
+                    ctx.logFilePath, ARRAYSIZE(ctx.logFilePath), logFile.wstring());
+            }
+        }
+    }
+
+    ctx.dbghelpModule = LoadLibraryExW(L"dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (ctx.dbghelpModule) {
+        ctx.writeDumpFn = reinterpret_cast<MiniDumpWriteDumpFn>(
+            reinterpret_cast<void*>(GetProcAddress(ctx.dbghelpModule, "MiniDumpWriteDump")));
+        if (!ctx.writeDumpFn) {
+            ctx.dbghelpLoadErr = GetLastError();
+        }
+    } else {
+        ctx.dbghelpLoadErr = GetLastError();
+    }
+
+    ctx.helperShutdown.store(false, std::memory_order_release);
+    ctx.requestEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    ctx.doneEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (ctx.requestEvent && ctx.doneEvent) {
+        ctx.helperThread = CreateThread(nullptr, 256u * 1024u, crashDumpHelperThreadProc, &ctx, 0, nullptr);
+    }
+}
+
+void shutdownCrashHelper(CrashContext& ctx) noexcept {
+    if (ctx.helperThread) {
+        ctx.helperShutdown.store(true, std::memory_order_release);
+        if (ctx.requestEvent) SetEvent(ctx.requestEvent);
+        WaitForSingleObject(ctx.helperThread, 2000);
+        CloseHandle(ctx.helperThread);
+        ctx.helperThread = nullptr;
+    }
+    if (ctx.requestEvent) {
+        CloseHandle(ctx.requestEvent);
+        ctx.requestEvent = nullptr;
+    }
+    if (ctx.doneEvent) {
+        CloseHandle(ctx.doneEvent);
+        ctx.doneEvent = nullptr;
+    }
+    if (ctx.dbghelpModule) {
+        FreeLibrary(ctx.dbghelpModule);
+        ctx.dbghelpModule = nullptr;
+        ctx.writeDumpFn = nullptr;
+    }
+}
+
+void appendCrashSummaryLockFree(const CrashContext& ctx, const char* line, std::size_t len) noexcept {
+    if (!ctx.logFileReady || !line || len == 0) return;
+    if (isReparsePointRaw(ctx.logFilePath)) return;
+    HANDLE hLog = CreateFileW(ctx.logFilePath, FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hLog == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(hLog, line, static_cast<DWORD>(len), &written, nullptr);
+    CloseHandle(hLog);
 }
 
 LONG WINAPI dotisleUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
@@ -71,70 +254,45 @@ LONG WINAPI dotisleUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
     }
 
     const DWORD pid = GetCurrentProcessId();
+    const DWORD tid = GetCurrentThreadId();
     const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0xE0000001u;
     const uintptr_t addr = (ep && ep->ExceptionRecord)
         ? reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)
         : 0u;
 
-    std::filesystem::path dumpPath;
-    bool dumpWritten = false;
-    DWORD dumpErr = 0;
+    SYSTEMTIME st{};
+    GetSystemTime(&st);
+    const island::crash_diag::UtcTimestampParts utc{
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    };
 
-    if (!ctx.dataDir.empty()) {
-        std::error_code ec;
-        const std::filesystem::path crashDir = ctx.dataDir / L"CrashDumps";
-        if (!std::filesystem::is_symlink(crashDir, ec)) {
-            std::filesystem::create_directories(crashDir, ec);
-            if (!ec) {
-                const std::string dumpName = island::crash_diag::buildCrashDumpFileName(pid, code);
-                dumpPath = crashDir / utf8ToWide(dumpName);
-                HANDLE hFile = CreateFileW(dumpPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (hFile != INVALID_HANDLE_VALUE) {
-                    HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll");
-                    if (dbghelp) {
-                        using MiniDumpWriteDumpFn = BOOL(WINAPI*)(
-                            HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
-                            PMINIDUMP_EXCEPTION_INFORMATION,
-                            PMINIDUMP_USER_STREAM_INFORMATION,
-                            PMINIDUMP_CALLBACK_INFORMATION);
-                        auto writeDump = reinterpret_cast<MiniDumpWriteDumpFn>(
-                            reinterpret_cast<void*>(GetProcAddress(dbghelp, "MiniDumpWriteDump")));
-                        if (writeDump) {
-                            MINIDUMP_EXCEPTION_INFORMATION mei{};
-                            mei.ThreadId = GetCurrentThreadId();
-                            mei.ExceptionPointers = ep;
-                            mei.ClientPointers = FALSE;
-                            const auto flags = static_cast<MINIDUMP_TYPE>(
-                                MiniDumpNormal | MiniDumpWithHandleData | MiniDumpWithThreadInfo);
-                            if (writeDump(GetCurrentProcess(), pid, hFile, flags, ep ? &mei : nullptr, nullptr, nullptr)) {
-                                dumpWritten = true;
-                            } else {
-                                dumpErr = GetLastError();
-                            }
-                        } else {
-                            dumpErr = GetLastError();
-                        }
-                        FreeLibrary(dbghelp);
-                    } else {
-                        dumpErr = GetLastError();
-                    }
-                    CloseHandle(hFile);
-                    if (!dumpWritten) {
-                        std::filesystem::remove(dumpPath, ec);
-                    } else {
-                        island::crash_diag::pruneOldCrashDumps(crashDir, 5);
-                    }
-                } else {
-                    dumpErr = GetLastError();
-                }
-            }
+    ctx.req.pid = pid;
+    ctx.req.threadId = tid;
+    ctx.req.ep = ep;
+    ctx.req.dumpWritten = false;
+    ctx.req.dumpErr = 0;
+    island::crash_diag::formatCrashDumpFileNameNoAlloc(
+        ctx.req.dumpFileName, ARRAYSIZE(ctx.req.dumpFileName), utc, pid, code);
+
+    if (ctx.helperThread && ctx.requestEvent && ctx.doneEvent) {
+        SetEvent(ctx.requestEvent);
+        const DWORD waitRes = WaitForSingleObject(ctx.doneEvent, 10000);
+        if (waitRes == WAIT_TIMEOUT) {
+            ctx.req.dumpWritten = false;
+            ctx.req.dumpErr = WAIT_TIMEOUT;
+        } else if (waitRes != WAIT_OBJECT_0) {
+            ctx.req.dumpWritten = false;
+            ctx.req.dumpErr = GetLastError();
         }
+    } else {
+        ctx.req.dumpErr = ERROR_NOT_READY;
     }
 
-    ctx.logger.append("FATAL", "crash",
-                      island::crash_diag::formatCrashSummaryLine(
-                          pid, code, addr, wideToUtf8(dumpPath.wstring()), dumpWritten, dumpErr));
+    char summaryBuf[512]{};
+    const std::size_t summaryLen = island::crash_diag::formatCrashSummaryLineNoAlloc(
+        summaryBuf, ARRAYSIZE(summaryBuf), utc, pid, code, addr,
+        ctx.req.dumpFileName, ctx.req.dumpWritten, ctx.req.dumpErr);
+    appendCrashSummaryLockFree(ctx, summaryBuf, summaryLen);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -154,13 +312,20 @@ bool isReparsePoint(const std::filesystem::path& p) noexcept {
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
-int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesystem::path& appDir, DWORD waitPid) {
-    if (waitPid != 0) {
-        HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, waitPid);
-        if (proc) {
-            WaitForSingleObject(proc, 30000);
-            CloseHandle(proc);
-        }
+void waitForPidBounded(DWORD pid, DWORD timeoutMs = 30000) noexcept {
+    if (pid == 0) return;
+    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (proc) {
+        WaitForSingleObject(proc, timeoutMs);
+        CloseHandle(proc);
+    }
+}
+
+int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesystem::path& appDir,
+                      DWORD waitPid, DWORD waitSettingsPid) {
+    waitForPidBounded(waitPid, 30000);
+    if (waitSettingsPid != 0 && waitSettingsPid != waitPid) {
+        waitForPidBounded(waitSettingsPid, 30000);
     }
     const auto pending = dataDir / "Cache" / "ModuleStage" / "pending-apply.txt";
     if (isReparsePoint(pending)) return 2;
@@ -190,18 +355,10 @@ int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesyste
         return 2;
     }
 
-    std::error_code ec;
-    bool copied = false;
-    for (int attempt = 0; attempt < 40; ++attempt) {
-        ec.clear();
-        std::filesystem::copy_file(staged, live, std::filesystem::copy_options::overwrite_existing, ec);
-        if (!ec) {
-            copied = true;
-            break;
-        }
-        Sleep(50);
+    std::string replaceErr;
+    if (!island::atomic_file::atomicReplaceFileFromSource(staged, live, replaceErr, 40)) {
+        return 3;
     }
-    if (!copied) return 3;
     std::wstring command = L"\"" + exe + L"\"";
     if (!args.empty()) {
         command.push_back(L' ');
@@ -228,12 +385,24 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     bool check = false;
     bool applyUpdate = false;
     DWORD waitPid = 0;
+    DWORD waitSettingsPid = 0;
     for (int index=1; args && index<count; ++index) {
         const std::wstring_view option(args.get()[index]);
         if (option==L"--module-check") check = true;
         if (option==L"--demo") SetEnvironmentVariableW(L"DOTISLE_POC_MEDIA",L"0");
         if (option==L"--apply-module-update") applyUpdate = true;
-        if (option==L"--wait-pid" && index + 1 < count) waitPid = static_cast<DWORD>(_wtoi(args.get()[index + 1]));
+        if (option==L"--wait-pid" && index + 1 < count) {
+            const long long parsed = _wtoll(args.get()[index + 1]);
+            if (parsed > 0 && parsed <= static_cast<long long>((std::numeric_limits<DWORD>::max)())) {
+                waitPid = static_cast<DWORD>(parsed);
+            }
+        }
+        if (option==L"--wait-settings-pid" && index + 1 < count) {
+            const long long parsed = _wtoll(args.get()[index + 1]);
+            if (parsed > 0 && parsed <= static_cast<long long>((std::numeric_limits<DWORD>::max)())) {
+                waitSettingsPid = static_cast<DWORD>(parsed);
+            }
+        }
     }
     auto fail = [check](const wchar_t* message) {
         if (!check) MessageBoxW(nullptr,message,L"点屿 · Native",MB_OK|MB_ICONERROR);
@@ -246,7 +415,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
         const auto selfLen = GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
         if (!selfLen || selfLen >= ARRAYSIZE(selfPath)) return 2;
         const auto appDir = std::filesystem::path(selfPath).parent_path();
-        return applyModuleUpdate(dataDir, appDir, waitPid);
+        return applyModuleUpdate(dataDir, appDir, waitPid, waitSettingsPid);
     }
     wchar_t path[32768]{};
     auto length = GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
@@ -255,6 +424,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     if (!check) {
         auto& ctx = crashContext();
         ctx.dataDir = resolveLauncherDataDir(count, args.get(), exeDir);
+        initCrashContextStartup(ctx);
         if (!ctx.dataDir.empty()) {
             ctx.logger.configure(ctx.dataDir / L"Logs" / L"runtime.log");
             ctx.logger.append("INFO", "launcher", "LyricIsland launcher starting");
@@ -265,7 +435,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     auto file = exeDir/L"dotisle_core.dll";
     auto module = LoadLibraryExW(file.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) {
-        if (!check) crashContext().logger.append("ERROR", "launcher", "failed to load dotisle_core.dll");
+        if (!check) {
+            crashContext().logger.append("ERROR", "launcher", "failed to load dotisle_core.dll");
+            shutdownCrashHelper(crashContext());
+        }
         return fail(L"无法加载同目录的 dotisle_core.dll");
     }
     using Version = uint32_t(__cdecl*)();
@@ -274,15 +447,20 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     auto kind = std::bit_cast<Version>(GetProcAddress(module,"dotisle_module_kind"));
     auto run = std::bit_cast<Run>(GetProcAddress(module,"dotisle_module_run"));
     if (!abi || !kind || !run || abi()!=1 || kind()!=1) {
-        if (!check) crashContext().logger.append("ERROR", "launcher", "dotisle_core.dll ABI mismatch");
+        if (!check) {
+            crashContext().logger.append("ERROR", "launcher", "dotisle_core.dll ABI mismatch");
+            shutdownCrashHelper(crashContext());
+        }
         return fail(L"灵动岛核心不兼容，请使用同一版本的完整目录。");
     }
     if (check) return 0;
     const int32_t rc = run();
     if (rc != 0) {
         crashContext().logger.append("ERROR", "launcher", "dotisle_module_run returned non-zero exit code");
+        shutdownCrashHelper(crashContext());
         return fail(L"灵动岛未能正常运行，请检查是否已有点屿在运行或缺少资源文件。");
     }
     crashContext().logger.append("INFO", "launcher", "LyricIsland launcher exited cleanly");
+    shutdownCrashHelper(crashContext());
     return 0;
 }

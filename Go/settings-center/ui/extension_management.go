@@ -113,6 +113,8 @@ func (a *App) syncExtensionPages() {
 		a.settingsPanel.returnPage = a.overviewLandingPage()
 	}
 	if !a.extensionEnabled(PageQuota60) {
+		a.quotaSources.Cancel()
+		a.CancelQuotaLogin()
 		a.quotaSources = quotaSourcePanel{}
 		a.quotaSearch60 = ""
 	}

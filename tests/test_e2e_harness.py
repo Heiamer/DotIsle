@@ -77,6 +77,12 @@ class MockExpandedIpcPipe:
                 self.shelf_enabled = bool(val.get("value"))
             elif val.get("key") == "ClipboardHistoryEnabled":
                 self.clip_enabled = bool(val.get("value"))
+            elif val.get("key") == "IslandModuleOrder":
+                order_val = val.get("value")
+                if order_val is not None and not (
+                    isinstance(order_val, list) and all(isinstance(item, str) for item in order_val)
+                ):
+                    return {"success": False, "message": "IslandModuleOrder 参数类型无效"}
             return {"success": True}
         if command == "pluginCardsRefresh":
             return {"success": True, "pluginCards": {"items": []}}

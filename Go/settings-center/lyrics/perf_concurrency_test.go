@@ -1,9 +1,11 @@
 package lyrics
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -201,6 +203,99 @@ func TestLrclibRetryAfterCooldownConcurrentRace(t *testing.T) {
 	}
 	if hits.Load() != before {
 		t.Fatalf("cooldown call unexpectedly hit HTTP transport: before=%d after=%d", before, hits.Load())
+	}
+}
+
+func TestWorkerPanicRecoveryAndSlotReuse(t *testing.T) {
+	resetLrclibCooldownForTest(t)
+
+	c := newClient()
+	c.http.Transport = tbTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.RawQuery, "track_name=PanicTrack") {
+			panic("simulated transport explosion")
+		}
+		return tbResponse(`{"syncedLyrics":"[00:01.00]alive"}`), nil
+	})
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	serveErrCh := make(chan error, 1)
+	go func() {
+		err := serve(inR, outW, c)
+		_ = outW.Close()
+		serveErrCh <- err
+	}()
+
+	results := make(map[uint64]result)
+	readDone := make(chan error, 1)
+	go func() {
+		scanner := bufio.NewScanner(outR)
+		for scanner.Scan() {
+			var r result
+			if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
+				readDone <- fmt.Errorf("unmarshal response: %w", err)
+				return
+			}
+			if _, dup := results[r.ID]; dup {
+				readDone <- fmt.Errorf("duplicate response emitted for request ID %d", r.ID)
+				return
+			}
+			results[r.ID] = r
+			if len(results) == 35 {
+				_ = inW.Close()
+			}
+		}
+		readDone <- scanner.Err()
+	}()
+
+	enc := json.NewEncoder(inW)
+	// 先发送 2 条会触发 panic 的请求与 30 条正常并发请求，随后再发送 3 条请求验证 panic 后槽位已完整回收。
+	for id := uint64(1); id <= 35; id++ {
+		title := fmt.Sprintf("Track-%d", id)
+		if id == 1 || id == 5 {
+			title = "PanicTrack"
+		}
+		if err := enc.Encode(request{
+			ID:         id,
+			Version:    Protocol,
+			Op:         "taskbar-fetch",
+			Source:     "LRCLIB",
+			Title:      title,
+			Artist:     "Artist",
+			DurationMS: 180000,
+			TimeoutMS:  5000,
+		}); err != nil {
+			t.Fatalf("encode request %d: %v", id, err)
+		}
+	}
+
+	if err := <-readDone; err != nil {
+		t.Fatalf("read responses: %v", err)
+	}
+	if err := <-serveErrCh; err != nil {
+		t.Fatalf("serve failed after recovered panic: %v", err)
+	}
+	if len(results) != 35 {
+		t.Fatalf("expected 35 responses, got %d", len(results))
+	}
+	for _, panicID := range []uint64{1, 5} {
+		r := results[panicID]
+		if !strings.Contains(r.Error, "lyric worker panic: simulated transport explosion") {
+			t.Fatalf("request %d expected panic error response, got %+v", panicID, r)
+		}
+	}
+	okCount := 0
+	for id := uint64(1); id <= 35; id++ {
+		if id == 1 || id == 5 {
+			continue
+		}
+		r := results[id]
+		if r.Error == "" && r.Payload != nil && r.Payload.Original == "[00:01.00]alive" {
+			okCount++
+		}
+	}
+	if okCount == 0 {
+		t.Fatalf("expected healthy concurrent requests to succeed after panic recovery, got 0")
 	}
 }
 

@@ -6,6 +6,9 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace island::mm_runtime {
 
@@ -261,6 +264,49 @@ struct TaskbarOwnership {
     bool hostEligible = false; ///< 仅当归属目标屏、水平方向且未自动隐藏收起时为 true
 };
 
+/// 强类型任务栏岛放置结果，区分空间不足避让与宿主形态不支持/创建失败，杜绝双岛黑洞。
+enum class TaskbarPlacementStatus : std::uint8_t {
+    Mounted = 0,       ///< 任务栏岛已正常挂载并就绪
+    SpaceHidden,       ///< 可用空白区不足（TaskbarSpaceTier::Hidden）主动暂隐避让图标
+    UnsupportedHost,   ///< 无任务栏副屏、左/右垂直任务栏或自动隐藏收起条
+    CreateFailed,      ///< 窗口或渲染资源创建失败
+};
+
+/// 判断给定任务栏探测结果是否具备水平可见任务栏宿主条件。
+constexpr bool isTaskbarHostSupported(bool hasProbe, TaskbarEdge edge, bool isRevealStrip) noexcept {
+    return hasProbe && isHorizontalTaskbar(edge) && !isRevealStrip;
+}
+
+/// 主岛在任务栏模式下的回退显示判定输入。
+struct MainIslandTaskbarFallbackInput {
+    bool shelfForceShow = false;
+    bool snapPreviewTop = false;
+    bool taskbarModeEnabled = false;
+    bool isNoticeCard = false;
+    TaskbarPlacementStatus placementStatus = TaskbarPlacementStatus::UnsupportedHost;
+    bool taskbarFullscreenSuppressed = false;
+    bool taskbarIdleHidden = false;
+};
+
+/// 判断顶部主岛是否应因任务栏模式而隐藏：
+/// 仅当任务栏岛已挂载、空间不足主动避让或处于合法全屏抑制/空闲隐藏时压制主岛；
+/// 当任务栏宿主不受支持（无任务栏/垂直任务栏/自动隐藏收起态）或创建失败时，允许顶部主岛接管显示。
+constexpr bool shouldHideMainIslandForTaskbar(const MainIslandTaskbarFallbackInput& in) noexcept {
+    if (in.shelfForceShow || in.snapPreviewTop || !in.taskbarModeEnabled || in.isNoticeCard) {
+        return false;
+    }
+    if (in.taskbarFullscreenSuppressed || in.taskbarIdleHidden) {
+        return true;
+    }
+    return in.placementStatus == TaskbarPlacementStatus::Mounted ||
+           in.placementStatus == TaskbarPlacementStatus::SpaceHidden;
+}
+
+/// 判定 WM_SETTINGCHANGE 的 lParam 字符串是否为 Windows 11 任务栏布局变更广播。
+constexpr bool isTaskbarLayoutSettingChange(std::wstring_view settingName) noexcept {
+    return settingName == L"TraySettings";
+}
+
 namespace detail {
 
 struct SingleMonitorMatch {
@@ -455,6 +501,8 @@ struct DragSnapInput {
     bool taskbarRevealStrip = false;
     double edgeZoneDip = 64.0;
     double taskbarSnapBufferDip = 56.0;
+    bool draggingFromTopTaskbar = false;     ///< 当前正在顶部水平任务栏胶囊内部拖动
+    double topTaskbarDetachBufferDip = 56.0; ///< 顶部任务栏垂直向下拉离脱离阈值（默认与任务栏热区对齐）
 };
 
 struct DragSnapResult {
@@ -500,27 +548,181 @@ inline DragSnapResult evaluateDragSnap(const DragSnapInput& in) noexcept {
     out.nearRight = (in.cursor.x <= in.monitorBounds.right) && (distRight < edgePx);
     out.nearTop = (in.cursor.y >= in.monitorBounds.top) && (distTop < edgePx);
 
-    // 底部任务栏吸附：仅当目标显示器存在真实、可见、底部停靠的水平任务栏时启用；
-    // 无任务栏屏幕、顶部任务栏、垂直任务栏（左/右）与自动隐藏收起条一律拒绝吸附，彻底消除全屏拖拽劫持与幽灵吸附。
+    // 水平任务栏吸附：同时放行底部与顶部水平任务栏（仍严格拒绝垂直任务栏、自动隐藏收起条与无任务栏屏）。
     if (in.hasTaskbar &&
         in.taskbarRect.valid() &&
-        in.taskbarEdge == TaskbarEdge::Bottom &&
+        isHorizontalTaskbar(in.taskbarEdge) &&
         !in.taskbarRevealStrip) {
-        const std::int64_t snapTop = static_cast<std::int64_t>(in.taskbarRect.top) - tbBufPx;
-        const std::int64_t snapBottom = static_cast<std::int64_t>(in.monitorBounds.bottom) + 8;
+        std::int64_t snapTop = 0;
+        std::int64_t snapBottom = 0;
+        if (in.taskbarEdge == TaskbarEdge::Bottom) {
+            snapTop = static_cast<std::int64_t>(in.taskbarRect.top) - tbBufPx;
+            snapBottom = static_cast<std::int64_t>(in.monitorBounds.bottom) + 8;
+        } else {
+            snapTop = static_cast<std::int64_t>(in.monitorBounds.top) - 8;
+            snapBottom = static_cast<std::int64_t>(in.taskbarRect.bottom) + tbBufPx;
+        }
         if (static_cast<std::int64_t>(in.cursor.y) >= snapTop &&
             static_cast<std::int64_t>(in.cursor.y) <= snapBottom &&
             in.cursor.x >= in.taskbarRect.left &&
             in.cursor.x <= in.taskbarRect.right) {
             const double tbW = std::max(1.0, static_cast<double>(in.taskbarRect.width()));
             out.nearTaskbar = true;
+            if (in.taskbarEdge == TaskbarEdge::Top) {
+                out.nearTop = false;
+            }
             out.taskbarPosPct = std::clamp(
                 static_cast<double>(static_cast<std::int64_t>(in.cursor.x) - static_cast<std::int64_t>(in.taskbarRect.left)) / tbW * 100.0,
                 0.0, 100.0);
         }
+
+        // 顶部水平任务栏内水平拖动微调防误脱离仲裁：
+        // 在脱离阈值内抑制 nearTop，仅当光标明确垂直向下拉离顶部任务栏超过脱离阈值后才允许切回顶部主岛。
+        if (in.draggingFromTopTaskbar && in.taskbarEdge == TaskbarEdge::Top) {
+            const std::int64_t detachPx = std::max<std::int64_t>(
+                tbBufPx, std::llround(std::max(0.0, in.topTaskbarDetachBufferDip) * scale));
+            const std::int64_t detachThresholdY = static_cast<std::int64_t>(in.taskbarRect.bottom) + detachPx;
+            if (static_cast<std::int64_t>(in.cursor.y) <= detachThresholdY) {
+                out.nearTop = false;
+            } else {
+                out.nearTaskbar = false;
+                out.nearTop = static_cast<std::int64_t>(in.cursor.y) <= (detachThresholdY + edgePx);
+            }
+        }
     }
 
     return out;
+}
+
+/// 侧边停靠跨屏拖拽 Y 轴实时工作区与 DPI 钳位计算（纯 C++23，负坐标与混合 DPI 安全）。
+struct SideDockDragClampInput {
+    std::int32_t cursorY = 0;
+    std::int32_t dragDownY = 0;
+    std::int32_t dragStartWinY = 0;
+    RectPx workArea{};
+    unsigned monitorDpi = 96;
+    double capsuleHeightDp = 168.0;
+    double lockedCapYDp = 16.0;
+    double safeMarginDp = 16.0;
+};
+
+struct SideDockDragClampResult {
+    bool valid = false;
+    std::int32_t clampedWinY = 0;
+    double liveYRatio = 0.0;
+};
+
+inline SideDockDragClampResult computeSideDockDragClamp(const SideDockDragClampInput& in) noexcept {
+    SideDockDragClampResult out{};
+    if (!in.workArea.valid()) return out;
+    const double scale = dpiScale(in.monitorDpi);
+    const double safePx = std::max(0.0, in.safeMarginDp) * scale;
+    const double capHPx = std::max(1.0, in.capsuleHeightDp) * scale;
+    const double capOffPx = in.lockedCapYDp * scale;
+    const double minCapTop = static_cast<double>(in.workArea.top) + safePx;
+    const double maxCapTop = std::max(minCapTop, static_cast<double>(in.workArea.bottom) - capHPx - safePx);
+    const std::int64_t minWinY = std::llround(minCapTop - capOffPx);
+    const std::int64_t maxWinY = std::llround(maxCapTop - capOffPx);
+    const std::int64_t desiredWinY = static_cast<std::int64_t>(in.dragStartWinY) +
+        (static_cast<std::int64_t>(in.cursorY) - static_cast<std::int64_t>(in.dragDownY));
+    const std::int64_t clampedWinY = std::clamp<std::int64_t>(desiredWinY, minWinY, maxWinY);
+    const double curCapTop = static_cast<double>(clampedWinY) + capOffPx;
+    out.valid = true;
+    out.clampedWinY = static_cast<std::int32_t>(clampedWinY);
+    out.liveYRatio = (maxCapTop > minCapTop)
+        ? std::clamp((curCapTop - minCapTop) / (maxCapTop - minCapTop), 0.0, 1.0)
+        : 0.0;
+    return out;
+}
+
+/// 跨屏拖拽停靠命令负载编码与解析（向后兼容旧版无 display 负载，如 L"Left" / L"Right" / L""）。
+struct DockCommandPayload {
+    std::wstring primaryValue;
+    std::wstring targetDisplayId;
+};
+
+inline constexpr std::wstring_view kDockDisplayDelimiter = L"|display=";
+
+inline std::wstring encodeDockCommandPayload(std::wstring_view primaryValue, std::wstring_view targetDisplayId) {
+    if (targetDisplayId.empty()) {
+        return std::wstring(primaryValue);
+    }
+    std::wstring out;
+    out.reserve(primaryValue.size() + kDockDisplayDelimiter.size() + targetDisplayId.size());
+    out.append(primaryValue);
+    out.append(kDockDisplayDelimiter);
+    out.append(targetDisplayId);
+    return out;
+}
+
+inline DockCommandPayload parseDockCommandPayload(std::wstring_view payload) {
+    DockCommandPayload out{};
+    const auto pos = payload.find(kDockDisplayDelimiter);
+    if (pos == std::wstring_view::npos) {
+        out.primaryValue = std::wstring(payload);
+        return out;
+    }
+    out.primaryValue = std::wstring(payload.substr(0, pos));
+    out.targetDisplayId = std::wstring(payload.substr(pos + kDockDisplayDelimiter.size()));
+    return out;
+}
+
+/// 副屏窗口 DPI 变更重建判定（结合已构建 DPI 与 WM_DPICHANGED 脏标记）。
+constexpr bool shouldRebuildSecondaryForDpi(unsigned builtDpi, unsigned targetDpi, bool dpiDirty) noexcept {
+    return dpiDirty || sanitizeDpi(builtDpi) != sanitizeDpi(targetDpi);
+}
+
+/// 多触发窗 WinEvent 钩子池去重与增删差异规划（按 (pid, tid) 索引）。
+struct HookTargetKey {
+    std::uint32_t pid = 0;
+    std::uint32_t tid = 0;
+    constexpr bool operator==(const HookTargetKey&) const = default;
+    constexpr auto operator<=>(const HookTargetKey&) const = default;
+};
+
+struct HookTargetDescriptor {
+    std::uint64_t hwnd = 0;
+    std::uint32_t pid = 0;
+    std::uint32_t tid = 0;
+};
+
+struct HookPoolDiff {
+    std::vector<HookTargetKey> toAdd;
+    std::vector<HookTargetKey> toRemove;
+    std::vector<std::uint64_t> watchedHwnds;
+};
+
+inline HookPoolDiff planFullscreenHookPoolDiff(
+    std::span<const HookTargetDescriptor> desiredTargets,
+    std::span<const HookTargetKey> currentKeys,
+    std::uint32_t selfPid) {
+    HookPoolDiff diff{};
+    std::vector<HookTargetKey> desiredKeys;
+    desiredKeys.reserve(desiredTargets.size());
+    diff.watchedHwnds.reserve(desiredTargets.size());
+
+    for (const auto& t : desiredTargets) {
+        if (t.hwnd == 0 || t.pid == 0 || t.tid == 0 || t.pid == selfPid) continue;
+        if (std::find(diff.watchedHwnds.begin(), diff.watchedHwnds.end(), t.hwnd) == diff.watchedHwnds.end()) {
+            diff.watchedHwnds.push_back(t.hwnd);
+        }
+        const HookTargetKey key{t.pid, t.tid};
+        if (std::find(desiredKeys.begin(), desiredKeys.end(), key) == desiredKeys.end()) {
+            desiredKeys.push_back(key);
+        }
+    }
+
+    for (const auto& key : desiredKeys) {
+        if (std::find(currentKeys.begin(), currentKeys.end(), key) == currentKeys.end()) {
+            diff.toAdd.push_back(key);
+        }
+    }
+    for (const auto& key : currentKeys) {
+        if (std::find(desiredKeys.begin(), desiredKeys.end(), key) == desiredKeys.end()) {
+            diff.toRemove.push_back(key);
+        }
+    }
+    return diff;
 }
 
 // ============================================================================
@@ -589,28 +791,39 @@ constexpr bool isZOrderBlockingNormalWindow(
     return visibleArea * 2 >= monArea;
 }
 
+inline std::optional<ZOrderWindowInfo> findMonitorFullscreenZOrderTrigger(
+    std::uint64_t targetMonitorId,
+    const RectPx& monitorBounds,
+    const std::optional<ZOrderWindowInfo>& foreground,
+    std::span<const ZOrderWindowInfo> zOrderTopToBottom,
+    std::int32_t tolerancePx = 2) noexcept {
+    if (!monitorBounds.valid()) return std::nullopt;
+    if (foreground.has_value() &&
+        isZOrderWindowFullscreen(*foreground, targetMonitorId, monitorBounds, tolerancePx)) {
+        return *foreground;
+    }
+    for (const auto& win : zOrderTopToBottom) {
+        if (!win.visible || win.minimized || win.cloaked) continue;
+        if (targetMonitorId != 0 && win.monitorId != targetMonitorId) continue;
+        if (isZOrderWindowFullscreen(win, targetMonitorId, monitorBounds, tolerancePx)) {
+            return win;
+        }
+        if (isZOrderBlockingNormalWindow(win, targetMonitorId, monitorBounds)) {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
 inline bool evaluateMonitorFullscreenZOrder(
     std::uint64_t targetMonitorId,
     const RectPx& monitorBounds,
     const std::optional<ZOrderWindowInfo>& foreground,
     std::span<const ZOrderWindowInfo> zOrderTopToBottom,
     std::int32_t tolerancePx = 2) noexcept {
-    if (!monitorBounds.valid()) return false;
-    if (foreground.has_value() &&
-        isZOrderWindowFullscreen(*foreground, targetMonitorId, monitorBounds, tolerancePx)) {
-        return true;
-    }
-    for (const auto& win : zOrderTopToBottom) {
-        if (!win.visible || win.minimized || win.cloaked) continue;
-        if (targetMonitorId != 0 && win.monitorId != targetMonitorId) continue;
-        if (isZOrderWindowFullscreen(win, targetMonitorId, monitorBounds, tolerancePx)) {
-            return true;
-        }
-        if (isZOrderBlockingNormalWindow(win, targetMonitorId, monitorBounds)) {
-            return false;
-        }
-    }
-    return false;
+    return findMonitorFullscreenZOrderTrigger(
+               targetMonitorId, monitorBounds, foreground, zOrderTopToBottom, tolerancePx)
+        .has_value();
 }
 
 // ============================================================================

@@ -1,7 +1,10 @@
 #include "multimonitor_runtime_core.h"
+#include "multi_monitor_fullscreen_cache.h"
+#include "host_idle_scheduler.h"
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -443,6 +446,273 @@ void testPerMonitorSuspensionAndRenderPacing() {
     }
 }
 
+void testTaskbarFallbackAndTopTaskbarDragSnap() {
+    using namespace island::mm_runtime;
+
+    // 1. 强类型 TaskbarPlacementStatus 与主岛防黑洞回退决策
+    CHECK(isTaskbarHostSupported(true, TaskbarEdge::Bottom, false));
+    CHECK(isTaskbarHostSupported(true, TaskbarEdge::Top, false));
+    CHECK(!isTaskbarHostSupported(false, TaskbarEdge::Bottom, false)); // 无任务栏副屏
+    CHECK(!isTaskbarHostSupported(true, TaskbarEdge::Left, false));
+    CHECK(!isTaskbarHostSupported(true, TaskbarEdge::Right, false));
+    CHECK(!isTaskbarHostSupported(true, TaskbarEdge::Bottom, true));  // 自动隐藏收起态唤起条
+    CHECK(isTaskbarHostSupported(true, TaskbarEdge::Bottom, false));  // 自动隐藏弹出态
+
+    {
+        MainIslandTaskbarFallbackInput in{};
+        in.taskbarModeEnabled = true;
+        in.placementStatus = TaskbarPlacementStatus::Mounted;
+        CHECK(shouldHideMainIslandForTaskbar(in));
+
+        in.placementStatus = TaskbarPlacementStatus::SpaceHidden;
+        CHECK(shouldHideMainIslandForTaskbar(in));
+
+        // 无任务栏副屏 / 垂直任务栏 / 自动隐藏收起态 / 创建失败 -> 必须由顶部主岛接管，严禁双岛黑洞
+        in.placementStatus = TaskbarPlacementStatus::UnsupportedHost;
+        CHECK(!shouldHideMainIslandForTaskbar(in));
+
+        in.placementStatus = TaskbarPlacementStatus::CreateFailed;
+        CHECK(!shouldHideMainIslandForTaskbar(in));
+
+        // 真正被全屏或空闲压制时，主岛保持隐藏
+        in.placementStatus = TaskbarPlacementStatus::UnsupportedHost;
+        in.taskbarFullscreenSuppressed = true;
+        CHECK(shouldHideMainIslandForTaskbar(in));
+
+        in.taskbarFullscreenSuppressed = false;
+        in.taskbarIdleHidden = true;
+        CHECK(shouldHideMainIslandForTaskbar(in));
+
+        // 顶部通知/文件暂存架/顶部拖拽预览期间主岛绝不隐藏
+        in.placementStatus = TaskbarPlacementStatus::Mounted;
+        in.isNoticeCard = true;
+        CHECK(!shouldHideMainIslandForTaskbar(in));
+        in.isNoticeCard = false;
+        in.shelfForceShow = true;
+        CHECK(!shouldHideMainIslandForTaskbar(in));
+        in.shelfForceShow = false;
+        in.snapPreviewTop = true;
+        CHECK(!shouldHideMainIslandForTaskbar(in));
+    }
+
+    // 2. WM_SETTINGCHANGE(L"TraySettings") 精确识别
+    CHECK(isTaskbarLayoutSettingChange(L"TraySettings"));
+    CHECK(!isTaskbarLayoutSettingChange(L"UserPreferencesMask"));
+    CHECK(!isTaskbarLayoutSettingChange(L""));
+
+    // 3. 顶部任务栏拖拽吸附（含负坐标副屏与 150% DPI）及水平拖动防误脱离仲裁
+    {
+        DragSnapInput in{};
+        in.monitorBounds = {-1920, 0, 0, 1080};
+        in.workArea = {-1920, 48, 0, 1080};
+        in.monitorDpi = 144; // 150%
+        in.hasTaskbar = true;
+        in.taskbarRect = {-1920, 0, 0, 48};
+        in.taskbarEdge = TaskbarEdge::Top;
+        in.cursor = {-960, 24};
+        const auto snapFromOutside = evaluateDragSnap(in);
+        CHECK(snapFromOutside.valid);
+        CHECK(snapFromOutside.nearTaskbar);
+        CHECK(!snapFromOutside.nearTop); // 顶部任务栏优先，不与顶部灵动岛冲突
+        CHECK(std::abs(snapFromOutside.taskbarPosPct - 50.0) < 0.5);
+
+        // 从顶部任务栏内部水平拖动调整位置：不误触发 nearTop
+        in.draggingFromTopTaskbar = true;
+        in.cursor = {-1440, 20};
+        const auto dragInsideTopTb = evaluateDragSnap(in);
+        CHECK(dragInsideTopTb.valid);
+        CHECK(dragInsideTopTb.nearTaskbar);
+        CHECK(!dragInsideTopTb.nearTop);
+        CHECK(std::abs(dragInsideTopTb.taskbarPosPct - 25.0) < 0.5);
+
+        // 从顶部任务栏向下拉出脱离带（150% DPI 下 48 + 56*1.5 = 132px）：
+        // y=160 落入脱离转顶部主岛带（!nearTaskbar && nearTop）；y=300 完全离开顶部热区（!nearTaskbar && !nearTop）
+        in.cursor = {-960, 160};
+        const auto pullDownToTop = evaluateDragSnap(in);
+        CHECK(pullDownToTop.valid);
+        CHECK(!pullDownToTop.nearTaskbar);
+        CHECK(pullDownToTop.nearTop);
+
+        in.cursor = {-960, 300};
+        const auto pullDownFar = evaluateDragSnap(in);
+        CHECK(pullDownFar.valid);
+        CHECK(!pullDownFar.nearTaskbar);
+        CHECK(!pullDownFar.nearTop);
+    }
+}
+
+void testMultiMonitorFullscreenZOrderBaselineAndHookPool() {
+    using namespace island::mm_runtime;
+    using namespace island::fullscreen;
+
+    const std::uint64_t mon1Id = 1001;
+    const std::uint64_t mon2Id = 2002;
+    const std::uint64_t mon3Id = 3003;
+    const RectPx mon1{0, 0, 1920, 1080};
+    const RectPx mon2{-1920, 0, 0, 1080}; // 左侧负坐标副屏
+    const RectPx mon3{1920, 0, 3840, 1080};
+
+    // 1. 冷启动主屏持有焦点、负坐标副屏已有无边框全屏窗口 -> Z-order 基线扫描立即抑制副屏
+    {
+        MultiMonitorFullscreenCache cache;
+        std::vector<MonitorDescriptor> targets{
+            {mon1Id, L"DISPLAY1", Rect{mon1.left, mon1.top, mon1.right, mon1.bottom}},
+            {mon2Id, L"DISPLAY2", Rect{mon2.left, mon2.top, mon2.right, mon2.bottom}},
+            {mon3Id, L"DISPLAY3", Rect{mon3.left, mon3.top, mon3.right, mon3.bottom}},
+        };
+
+        WindowSnapshot fg{};
+        fg.handle = 0x1111;
+        fg.exists = true;
+        fg.visible = true;
+        fg.monitor = mon1Id;
+        fg.bounds = Rect{100, 100, 1200, 800};
+
+        ZOrderWindowInfo mon2Fs{};
+        mon2Fs.handle = 0x2222;
+        mon2Fs.monitorId = mon2Id;
+        mon2Fs.visible = true;
+        mon2Fs.frameBounds = mon2;
+
+        ZOrderWindowInfo mon3Fs{};
+        mon3Fs.handle = 0x3333;
+        mon3Fs.monitorId = mon3Id;
+        mon3Fs.visible = true;
+        mon3Fs.frameBounds = mon3;
+
+        auto snapshotFn = [&](WindowHandle h) -> WindowSnapshot {
+            WindowSnapshot s{};
+            s.handle = h;
+            if (h == 0x2222) {
+                s.exists = true;
+                s.visible = true;
+                s.monitor = mon2Id;
+                s.bounds = Rect{mon2.left, mon2.top, mon2.right, mon2.bottom};
+            } else if (h == 0x3333) {
+                s.exists = true;
+                s.visible = true;
+                s.monitor = mon3Id;
+                s.bounds = Rect{mon3.left, mon3.top, mon3.right, mon3.bottom};
+            }
+            return s;
+        };
+
+        const std::vector<ZOrderWindowInfo> baseline{mon2Fs, mon3Fs};
+        cache.refresh(targets, fg, true, snapshotFn, 2, baseline);
+
+        CHECK(!cache.isFullscreen(mon1Id));
+        CHECK(cache.isFullscreen(mon2Id));
+        CHECK(cache.isFullscreen(mon3Id));
+        CHECK(cache.queryByMonitor(mon2Id).reason == TransitionReason::EnteredFromZOrderBaseline);
+        CHECK(cache.queryByMonitor(mon2Id).triggerWindow == 0x2222);
+
+        const auto activeTriggers = cache.activeTriggerWindows(0x1111);
+        CHECK(activeTriggers.size() == 2);
+        CHECK((activeTriggers[0] == 0x2222 && activeTriggers[1] == 0x3333) ||
+              (activeTriggers[0] == 0x3333 && activeTriggers[1] == 0x2222));
+
+        // 多窗口作用域事件过滤器应放行全部活跃触发窗口并拒绝无关窗口
+        CHECK(island::host_idle::shouldAcceptScopedFullscreenEvent(0x2222, 0, 0, activeTriggers));
+        CHECK(island::host_idle::shouldAcceptScopedFullscreenEvent(0x3333, 0, 0, activeTriggers));
+        CHECK(!island::host_idle::shouldAcceptScopedFullscreenEvent(0x9999, 0, 0, activeTriggers));
+
+        // clear() 后再次 refresh 带入基线，立即恢复副屏全屏状态
+        cache.clear();
+        CHECK(!cache.isFullscreen(mon2Id));
+        cache.refresh(targets, fg, true, snapshotFn, 2, baseline);
+        CHECK(cache.isFullscreen(mon2Id));
+        CHECK(cache.isFullscreen(mon3Id));
+    }
+
+    // 2. 副屏全屏上方覆盖 >=50% 普通窗口 -> findMonitorFullscreenZOrderTrigger 返回 nullopt，不误隐藏
+    {
+        ZOrderWindowInfo normalLarge{};
+        normalLarge.handle = 0x4444;
+        normalLarge.monitorId = mon2Id;
+        normalLarge.visible = true;
+        normalLarge.frameBounds = {-1920, 0, -400, 900}; // >50% 面积
+
+        ZOrderWindowInfo fsBehind{};
+        fsBehind.handle = 0x2222;
+        fsBehind.monitorId = mon2Id;
+        fsBehind.visible = true;
+        fsBehind.frameBounds = mon2;
+
+        const std::vector<ZOrderWindowInfo> z{normalLarge, fsBehind};
+        CHECK(!findMonitorFullscreenZOrderTrigger(mon2Id, mon2, std::nullopt, z, 2).has_value());
+    }
+
+    // 3. 多触发窗口 WinEvent 钩子池差分与 (pid, tid) 去重
+    {
+        // 同进程同线程的 2 个全屏窗口合并为 1 条钩子；不同线程保留独立钩子；忽略本进程
+        const std::vector<HookTargetDescriptor> desired{
+            {0x1111, 100, 1}, // 本进程 -> 忽略
+            {0x2222, 200, 10},
+            {0x2223, 200, 10}, // 与 0x2222 同 (pid, tid) -> 去重
+            {0x3333, 300, 20},
+        };
+        const auto diff1 = planFullscreenHookPoolDiff(desired, {}, 100);
+        CHECK(diff1.toRemove.empty());
+        CHECK(diff1.toAdd.size() == 2);
+
+        // 单屏退出全屏（0x3333 消失）：仅卸载 (300, 20)，保留 (200, 10)
+        const std::vector<HookTargetKey> current{{200, 10}, {300, 20}};
+        const std::vector<HookTargetDescriptor> afterExit{{0x2222, 200, 10}};
+        const auto diff2 = planFullscreenHookPoolDiff(afterExit, current, 100);
+        CHECK(diff2.toAdd.empty());
+        CHECK(diff2.toRemove.size() == 1);
+        CHECK(diff2.toRemove[0].pid == 300 && diff2.toRemove[0].tid == 20);
+    }
+}
+
+void testSecondaryDpiAndCrossMonitorSideDockPayload() {
+    using namespace island::mm_runtime;
+
+    // 1. 副屏 DPI 变化重建判定
+    CHECK(shouldRebuildSecondaryForDpi(96, 144, false));
+    CHECK(shouldRebuildSecondaryForDpi(144, 192, false));
+    CHECK(!shouldRebuildSecondaryForDpi(144, 144, false));
+    CHECK(shouldRebuildSecondaryForDpi(144, 144, true)); // WM_DPICHANGED 脏标记强制触发重建
+
+    // 2. SideDock 实时多屏混合 DPI（96/144/192）与负坐标钳位
+    for (unsigned dpi : {96u, 144u, 192u}) {
+        SideDockDragClampInput in{};
+        in.cursorY = -1070; // 拖到负坐标显示器极顶部
+        in.dragDownY = -500;
+        in.dragStartWinY = -600;
+        in.workArea = {-1920, -1080, 0, -40};
+        in.monitorDpi = dpi;
+        in.capsuleHeightDp = 168.0f;
+        in.lockedCapYDp = 46.0f;
+        in.safeMarginDp = 14.0f;
+        const auto topOut = computeSideDockDragClamp(in);
+        CHECK(topOut.valid);
+        CHECK(topOut.liveYRatio >= 0.0 && topOut.liveYRatio <= 1.0);
+
+        in.cursorY = -20; // 拖到极底部
+        const auto botOut = computeSideDockDragClamp(in);
+        CHECK(botOut.valid);
+        CHECK(botOut.liveYRatio >= topOut.liveYRatio);
+        CHECK(botOut.liveYRatio <= 1.0);
+    }
+
+    // 3. 跨屏吸附命令载荷编解码（向后兼容无显示器 ID 的旧格式）
+    {
+        const auto encoded = encodeDockCommandPayload(L"Left", L"\\\\.\\DISPLAY2");
+        const auto parsed = parseDockCommandPayload(encoded);
+        CHECK(parsed.primaryValue == L"Left");
+        CHECK(parsed.targetDisplayId == L"\\\\.\\DISPLAY2");
+
+        const auto legacy = parseDockCommandPayload(L"Right");
+        CHECK(legacy.primaryValue == L"Right");
+        CHECK(legacy.targetDisplayId.empty());
+
+        const auto displayOnly = parseDockCommandPayload(encodeDockCommandPayload(L"", L"\\\\.\\DISPLAY3"));
+        CHECK(displayOnly.primaryValue.empty());
+        CHECK(displayOnly.targetDisplayId == L"\\\\.\\DISPLAY3");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -452,6 +722,9 @@ int main() {
     testWidgetDpiAndHotplugClamping();
     testSecondaryFullscreenZOrderDetection();
     testPerMonitorSuspensionAndRenderPacing();
+    testTaskbarFallbackAndTopTaskbarDragSnap();
+    testMultiMonitorFullscreenZOrderBaselineAndHookPool();
+    testSecondaryDpiAndCrossMonitorSideDockPayload();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "multimonitor_runtime_test: %d/%d checks FAILED\n", gFailures, gChecks);

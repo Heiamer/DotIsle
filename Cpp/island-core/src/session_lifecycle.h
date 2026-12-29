@@ -2,9 +2,14 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <mutex>
 #include <system_error>
+#include <thread>
 
 namespace island::session_lifecycle {
 
@@ -200,6 +205,68 @@ public:
 private:
     std::atomic<bool> shutdownRequested_{false};
     std::atomic<int> activeDepth_{0};
+};
+
+// 后台工作线程 COM 配对初始化判定：仅当 CoInitializeEx 返回 SUCCEEDED(hr)（S_OK / S_FALSE）时才允许调用 CoUninitialize()。
+// 当返回 RPC_E_CHANGED_MODE（0x80010106）等失败码时绝不误释外层套间引用计数。
+[[nodiscard]] constexpr bool shouldCallCoUninitialize(std::int32_t hresult) noexcept {
+    return hresult >= 0;
+}
+
+// 可立即唤醒并 join 的退出看门狗（零 detach）：
+// - 正常退出完成时调用 cancelAndJoin()，通过条件变量立即唤醒并回收线程，避免滞留于 DLL 中；
+// - 仅当析构/刷盘超过 timeoutMs 仍挂死时，才执行 onTimeout 兜底回调。
+class ShutdownWatchdog {
+public:
+    ShutdownWatchdog(uint32_t timeoutMs, std::function<void()> onTimeout)
+        : onTimeout_(std::move(onTimeout)) {
+        worker_ = std::thread([this, timeoutMs]() {
+            std::unique_lock lock(mutex_);
+            const bool cancelled = cv_.wait_for(
+                lock,
+                std::chrono::milliseconds(timeoutMs),
+                [this]() { return cancelled_; });
+            if (cancelled) return;
+            timedOut_.store(true, std::memory_order_release);
+            lock.unlock();
+            if (onTimeout_) {
+                onTimeout_();
+            }
+        });
+    }
+
+    ~ShutdownWatchdog() {
+        cancelAndJoin();
+    }
+
+    ShutdownWatchdog(const ShutdownWatchdog&) = delete;
+    ShutdownWatchdog& operator=(const ShutdownWatchdog&) = delete;
+
+    void cancelAndJoin() noexcept {
+        {
+            std::lock_guard lock(mutex_);
+            cancelled_ = true;
+        }
+        cv_.notify_all();
+        if (worker_.joinable()) {
+            try {
+                worker_.join();
+            } catch (...) {
+            }
+        }
+    }
+
+    [[nodiscard]] bool timedOut() const noexcept {
+        return timedOut_.load(std::memory_order_acquire);
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool cancelled_ = false;
+    std::atomic<bool> timedOut_{false};
+    std::function<void()> onTimeout_;
+    std::thread worker_;
 };
 
 } // namespace island::session_lifecycle

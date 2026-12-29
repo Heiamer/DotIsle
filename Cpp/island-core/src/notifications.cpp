@@ -2,6 +2,7 @@
 #include "telemetry_policy.h"
 #include "utf8_util.h"
 #include "notification_cache.h"
+#include "notification_lifecycle_core.h"
 #include "notification_text.h"
 #include "notification_wnf.h"
 #include <atomic>
@@ -475,10 +476,17 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
 
     wchar_t tempDir[MAX_PATH]{};
     if (!GetTempPathW(MAX_PATH, tempDir)) return false;
-    std::wstring tmpDb = std::wstring(tempDir) + L"dotisle_wpn_ro.db";
+    const auto snapPaths = notification_lifecycle::makeWpnTempSnapshotPaths(
+        std::filesystem::path(tempDir),
+        static_cast<std::uint32_t>(GetCurrentProcessId()));
+    // 清理守卫必须先于 closeDb 构造，保证按 C++ LIFO 顺序先 pClose(db) 再删除主库/-wal/-shm。
+    ScopeGuard cleanupTmp([&]() {
+        notification_lifecycle::cleanupWpnTempSnapshotFiles(snapPaths);
+    });
+    const std::wstring tmpDb = snapPaths.mainDb.wstring();
     if (!CopyFileW(dbSrc.c_str(), tmpDb.c_str(), FALSE)) return self->wpnActive;
-    CopyFileW((dbSrc + L"-wal").c_str(), (tmpDb + L"-wal").c_str(), FALSE);
-    CopyFileW((dbSrc + L"-shm").c_str(), (tmpDb + L"-shm").c_str(), FALSE);
+    CopyFileW((dbSrc + L"-wal").c_str(), snapPaths.walFile.c_str(), FALSE);
+    CopyFileW((dbSrc + L"-shm").c_str(), snapPaths.shmFile.c_str(), FALSE);
 
     void* db = nullptr;
     ScopeGuard closeDb([&]() {
@@ -861,8 +869,14 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
         retry = now+1000;
     } catch (...) {
         if (listener) {
-            listener->pending = nullptr;
-            listener->requesting = nullptr;
+            if (listener->pending) {
+                try { listener->pending.Cancel(); } catch (...) {}
+                listener->pending = nullptr;
+            }
+            if (listener->requesting) {
+                try { listener->requesting.Cancel(); } catch (...) {}
+                listener->requesting = nullptr;
+            }
             listener->source = nullptr;
             listener->wnfGate.reset();
             listener->appDisplayNameCache.clear();

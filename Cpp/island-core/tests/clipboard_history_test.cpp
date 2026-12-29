@@ -174,10 +174,39 @@ int main() {
     }
     expect(foundSafeImg, "valid imagePath survives persist and reload");
 
+    // 6. 脏 JSON 超大浮点数防 UB 与跨边界 Emoji 代理对安全截断回环
+    Path edgeDir = makeTempDir(L"edge_surrogate_float");
+    {
+        std::ofstream(edgeDir / L"clipboard_history.json", std::ios::binary) << R"([
+            {"id":"cb-huge-img","kind":"image","imageHash":"deadbeef","imagePath":"clipboard_images/x.png","copiedAt":1e30,"imageWidth":1e20,"imageHeight":1e20,"byteLength":1e30},
+            {"id":"cb-huge-txt","kind":"text","text":"safe-after-huge-ts","copiedAt":1e30}
+        ])";
+    }
+    ClipboardHistory edgeHist;
+    edgeHist.load(edgeDir, 20, 1024, true);
+    expect(edgeHist.error().empty(), "dirty huge float JSON loads safely without UB");
+    expect(edgeHist.items().size() == 2, "both entries loaded from huge float JSON");
+    expect(edgeHist.items()[0].copiedAtEpoch > 0, "huge copiedAt clamped to positive int64 max");
+    expect(edgeHist.items()[1].copiedAtEpoch > 0, "huge text copiedAt clamped safely");
+
+    // 构造跨 512 码元边界的 Emoji (U+1F600 = D83D DE00): 511 个 'A' + 1 个 Emoji (2 码元)
+    Text emojiBoundary(511, L'A');
+    emojiBoundary.push_back(static_cast<wchar_t>(0xD83D));
+    emojiBoundary.push_back(static_cast<wchar_t>(0xDE00));
+    auto recEmoji = edgeHist.recordText(emojiBoundary);
+    expect(recEmoji.captured, "emoji boundary text captured");
+    expect(!edgeHist.items().empty(), "edgeHist has captured emoji boundary item");
+    const Text& savedEmoji = edgeHist.items()[0].text;
+    expect(savedEmoji.size() == 511, "UTF-16 safe truncation backs off trailing high surrogate");
+    expect(!savedEmoji.empty() && (static_cast<uint32_t>(savedEmoji.back()) < 0xD800u ||
+                                   static_cast<uint32_t>(savedEmoji.back()) > 0xDBFFu),
+           "truncated text must never end with a lone high surrogate");
+
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::remove_all(corruptDir, ec);
     std::filesystem::remove_all(imgDir, ec);
+    std::filesystem::remove_all(edgeDir, ec);
     }
     CoUninitialize();
     std::printf("clipboard_history_test: ALL PASS\n");

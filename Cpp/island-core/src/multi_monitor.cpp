@@ -358,11 +358,87 @@ std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors) {
     return {};
 }
 
+namespace {
+
+std::vector<mm_runtime::ZOrderWindowInfo> collectZOrderBaselineWindows(HWND primaryWindow) {
+    struct EnumCtx {
+        HWND primaryWindow = nullptr;
+        DWORD selfPid = 0;
+        std::vector<mm_runtime::ZOrderWindowInfo> windows;
+    };
+    EnumCtx ctx{};
+    ctx.primaryWindow = primaryWindow;
+    ctx.selfPid = GetCurrentProcessId();
+    ctx.windows.reserve(64);
+
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<EnumCtx*>(lp);
+            if (!c || !hwnd || !IsWindowVisible(hwnd)) return TRUE;
+
+            mm_runtime::ZOrderWindowInfo info{};
+            info.handle = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hwnd));
+            info.visible = true;
+            info.minimized = (IsIconic(hwnd) != FALSE);
+            if (info.minimized) return TRUE;
+
+            DWORD cloaked = 0;
+            if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+                info.cloaked = (cloaked != 0);
+            }
+            if (info.cloaked) return TRUE;
+
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            info.isSelfProcess = (pid != 0 && pid == c->selfPid);
+            const auto role = classifyFullscreenWindowRole(hwnd, c->primaryWindow);
+            info.isShellOrSystem = (role != fullscreen::WindowRole::NormalApp);
+
+            const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            info.isTopmost = (exStyle & WS_EX_TOPMOST) != 0;
+            info.isToolWindow = (exStyle & WS_EX_TOOLWINDOW) != 0;
+            info.isTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
+            info.isNoActivate = (exStyle & WS_EX_NOACTIVATE) != 0;
+            info.isOwned = (GetWindow(hwnd, GW_OWNER) != nullptr);
+            info.zoomed = (IsZoomed(hwnd) != FALSE);
+            info.captionedMaximized = ((style & WS_CAPTION) == WS_CAPTION) && info.zoomed;
+
+            if (HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)) {
+                info.monitorId = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mon));
+            }
+
+            RECT frameRect{};
+            if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frameRect, sizeof(frameRect)))) {
+                GetWindowRect(hwnd, &frameRect);
+            }
+            info.frameBounds = {frameRect.left, frameRect.top, frameRect.right, frameRect.bottom};
+
+            RECT clientRect{};
+            if (GetClientRect(hwnd, &clientRect)) {
+                POINT pts[2] = {{clientRect.left, clientRect.top}, {clientRect.right, clientRect.bottom}};
+                MapWindowPoints(hwnd, nullptr, pts, 2);
+                info.clientBounds = {pts[0].x, pts[0].y, pts[1].x, pts[1].y};
+            }
+
+            c->windows.push_back(info);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+
+    return ctx.windows;
+}
+
+} // namespace
+
 struct SecondaryHostManager::Impl {
     struct Instance {
         HWND window{};
+        HWND primaryWindow{};
+        Impl* ownerImpl{};
         Renderer renderer;
         UINT dpi = 96;
+        bool dpiDirty = false;
         Rect lastBounds{};
         bool visible = false;
         bool lastTopmost = true;
@@ -374,6 +450,20 @@ struct SecondaryHostManager::Impl {
             auto* self = reinterpret_cast<Instance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
             if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
             switch (msg) {
+            case WM_DPICHANGED: {
+                const UINT newDpi = clampDpi(LOWORD(wp));
+                if (mm_runtime::shouldRebuildSecondaryForDpi(self->dpi, newDpi, true)) {
+                    self->dpiDirty = true;
+                }
+                if (self->ownerImpl) {
+                    self->ownerImpl->topologyCache.invalidate();
+                    self->ownerImpl->fullscreenCache.invalidateTopology();
+                }
+                if (self->primaryWindow) {
+                    PostMessageW(self->primaryWindow, SecondaryHostManager::kDpiChangedMessage, wp, 0);
+                }
+                return 0;
+            }
             case WM_GETOBJECT:
                 if (self->uiaHost) {
                     if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
@@ -409,6 +499,7 @@ struct SecondaryHostManager::Impl {
                 window = nullptr;
             }
             visible = false;
+            dpiDirty = false;
             lastBounds = {};
         }
 
@@ -456,6 +547,20 @@ HWND SecondaryHostManager::activeTriggerWindow(HWND excludeWindow) const {
     const auto exclude = static_cast<fullscreen::WindowHandle>(reinterpret_cast<std::uintptr_t>(excludeWindow));
     const auto handle = impl_->fullscreenCache.firstActiveTriggerWindow(exclude);
     return reinterpret_cast<HWND>(static_cast<std::uintptr_t>(handle));
+}
+
+std::vector<HWND> SecondaryHostManager::activeTriggerWindows(HWND excludeWindow) const {
+    std::vector<HWND> out;
+    if (!impl_) return out;
+    const auto exclude = static_cast<fullscreen::WindowHandle>(reinterpret_cast<std::uintptr_t>(excludeWindow));
+    const auto handles = impl_->fullscreenCache.activeTriggerWindows(exclude);
+    out.reserve(handles.size());
+    for (const auto handle : handles) {
+        if (handle != 0) {
+            out.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(handle)));
+        }
+    }
+    return out;
 }
 
 std::size_t SecondaryHostManager::activeWindowCount() const {
@@ -541,6 +646,12 @@ void SecondaryHostManager::sync(
             });
         }
         const auto fgSnapshot = collectFullscreenWindowSnapshot(GetForegroundWindow(), primaryWindow);
+        // 仅在冷启动、显示拓扑刷新、强制重置或开关变化等低频事件中执行单次 Z 序基线扫描，常态帧保持 O(M) 零 EnumWindows
+        std::vector<mm_runtime::ZOrderWindowInfo> zOrderBaseline;
+        if (card.multiMonitor.perMonitorFullscreenHide &&
+            (impl_->cachedFullscreen.empty() || monitorsRefreshed || effectiveForceReset || hideCfgChanged)) {
+            zOrderBaseline = collectZOrderBaselineWindows(primaryWindow);
+        }
         impl_->fullscreenCache.refresh(
             descriptors,
             fgSnapshot,
@@ -549,7 +660,8 @@ void SecondaryHostManager::sync(
                 HWND hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(rememberedHandle));
                 return collectFullscreenWindowSnapshot(hwnd, primaryWindow);
             },
-            2);
+            2,
+            zOrderBaseline);
         impl_->cachedFullscreen = impl_->fullscreenCache.snapshotByDisplayKey();
         impl_->cachedActiveMonId = impl_->fullscreenCache.activeDisplayKey();
         impl_->topologyCache.markProbesRefreshed(nowMs);
@@ -622,12 +734,14 @@ void SecondaryHostManager::sync(
         }
 
         if (!slot) slot = std::make_unique<Impl::Instance>();
+        slot->ownerImpl = impl_.get();
+        slot->primaryWindow = primaryWindow;
 
         const UINT targetDpi = plan.monitor.dpi;
         if (effectiveForceReset) {
             slot->recovery.reset();
         }
-        if (slot->window && (effectiveForceReset || slot->dpi != targetDpi)) {
+        if (slot->window && (effectiveForceReset || mm_runtime::shouldRebuildSecondaryForDpi(slot->dpi, targetDpi, slot->dpiDirty))) {
             slot->destroy();
         }
         if (!slot->recovery.canAttempt(nowMs)) {

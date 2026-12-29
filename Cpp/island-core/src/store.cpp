@@ -1,5 +1,6 @@
 #include "store.h"
 #include "settings_merge.h"
+#include "utf8_util.h"
 #include <fstream>
 #include <set>
 
@@ -10,7 +11,10 @@ winrt::hstring readJson(const Path& path) {
     std::ifstream stream(path,std::ios::binary);
     std::string bytes(static_cast<size_t>(length),'\0');
     require(!!stream.read(bytes.data(),static_cast<std::streamsize>(length)),L"读取数据文件失败");
-    return winrt::to_hstring(settings_merge::stripUtf8Bom(bytes));
+    const auto cleaned = settings_merge::stripUtf8Bom(bytes);
+    const auto wide = island::utf8::utf8ToWideStrict(cleaned);
+    require(wide.has_value(), L"配置文件包含非法 UTF-8 字节，原文件已保留");
+    return winrt::hstring(*wide);
 }
 
 void saveJson(const Path& path,const IJsonValue& value) {

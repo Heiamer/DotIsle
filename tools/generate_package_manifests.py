@@ -298,7 +298,7 @@ def validate_manifests(
     *,
     expected_version: str | None = None,
     repo_root: Path | None = None,
-    allow_placeholder: bool = True,
+    allow_placeholder: bool = False,
 ) -> list[str]:
     """Validate WinGet and Scoop manifests. Returns a list of error strings (empty = valid)."""
     errors: list[str] = []
@@ -368,6 +368,38 @@ def validate_manifests(
                     )
                 except ValueError as exc:
                     errors.append(f"Scoop hash invalid: {exc}")
+
+            autoupdate = scoop.get("autoupdate")
+            if not isinstance(autoupdate, dict):
+                errors.append("Scoop manifest autoupdate must be an object")
+            else:
+                auto_arch64 = (autoupdate.get("architecture") or {}).get("64bit")
+                if not isinstance(auto_arch64, dict):
+                    errors.append("Scoop autoupdate missing architecture.64bit object")
+                else:
+                    expected_auto_url = (
+                        f"{REPO_URL}/releases/download/v$version/DotIsle-$version-Portable.7z"
+                    )
+                    if auto_arch64.get("url") != expected_auto_url:
+                        errors.append(
+                            f"Scoop autoupdate.architecture.64bit.url mismatch: "
+                            f"got {auto_arch64.get('url')!r}, expected {expected_auto_url!r}"
+                        )
+                    if auto_arch64.get("extract_dir") != "DotIsle-$version":
+                        errors.append(
+                            f"Scoop autoupdate.architecture.64bit.extract_dir mismatch: "
+                            f"got {auto_arch64.get('extract_dir')!r}, expected 'DotIsle-$version'"
+                        )
+                auto_hash = autoupdate.get("hash")
+                expected_hash_url = (
+                    f"{REPO_URL}/releases/download/v$version/DotIsle-$version-SHA256.txt"
+                )
+                if not isinstance(auto_hash, dict) or auto_hash.get("url") != expected_hash_url:
+                    got_hash_url = auto_hash.get("url") if isinstance(auto_hash, dict) else auto_hash
+                    errors.append(
+                        f"Scoop autoupdate.hash.url mismatch: "
+                        f"got {got_hash_url!r}, expected {expected_hash_url!r}"
+                    )
         elif scoop is not None:
             errors.append("Scoop manifest root must be a JSON object")
 
@@ -381,7 +413,18 @@ def validate_manifests(
             f"Scoop version ({scoop_version}) does not match expected version ({target_version})"
         )
 
-    winget_dir = packaging_root / "winget" / "manifests" / "h" / "Heiamer" / "DotIsle" / target_version
+    winget_parent = packaging_root / "winget" / "manifests" / "h" / "Heiamer" / "DotIsle"
+    if winget_parent.is_dir():
+        stale_dirs = sorted(
+            p.name for p in winget_parent.iterdir() if p.is_dir() and p.name != target_version
+        )
+        if stale_dirs:
+            errors.append(
+                f"Stale WinGet version directories found under {winget_parent}: "
+                f"{', '.join(stale_dirs)}"
+            )
+
+    winget_dir = winget_parent / target_version
     required_files = {
         f"{PACKAGE_IDENTIFIER}.yaml": "version",
         f"{PACKAGE_IDENTIFIER}.installer.yaml": "installer",
@@ -450,6 +493,16 @@ def validate_manifests(
             for req in ("PackageLocale", "Publisher", "PackageName", "License", "ShortDescription"):
                 if not doc.get(req):
                     errors.append(f"{fname}: missing required field {req}")
+            expected_locale = "en-US" if expected_type == "defaultLocale" else "zh-CN"
+            if doc.get("PackageLocale") != expected_locale:
+                errors.append(
+                    f"{fname}: PackageLocale ({doc.get('PackageLocale')!r}) != {expected_locale!r}"
+                )
+            expected_notes_url = f"{REPO_URL}/releases/tag/v{target_version}"
+            if doc.get("ReleaseNotesUrl") != expected_notes_url:
+                errors.append(
+                    f"{fname}: ReleaseNotesUrl ({doc.get('ReleaseNotesUrl')!r}) != {expected_notes_url!r}"
+                )
 
     return errors
 
@@ -504,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
             packaging_root,
             expected_version=args.version,
             repo_root=repo_root,
-            allow_placeholder=not args.strict_sha256,
+            allow_placeholder=bool(args.allow_placeholder and not args.strict_sha256),
         )
         if errors:
             for err in errors:

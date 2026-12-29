@@ -1,5 +1,6 @@
 #include "ai_quota.h"
 #include "ai_quota_catalog.h"
+#include "ai_quota_parse.h"
 #include "utf8_util.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -58,40 +59,17 @@ std::wstring formatPercentLeft(double left) {
 }
 
 std::wstring formatMoney(double amount, const std::wstring& currency) {
-    wchar_t buf[64]{};
-    if (currency == L"USD") std::swprintf(buf, ARRAYSIZE(buf), L"$%.2f", amount);
-    else if (currency == L"CNY") std::swprintf(buf, ARRAYSIZE(buf), L"¥%.2f", amount);
-    else std::swprintf(buf, ARRAYSIZE(buf), L"%.2f %ls", amount, currency.c_str());
-    return buf;
+    return utf8ToWide(ai_quota_parse::formatMoneyUtf8(amount, wideToUtf8(currency)));
 }
 
 std::optional<int64_t> parseStampSec(const IJsonValue& v) {
     if (!v) return std::nullopt;
     try {
         if (v.ValueType() == JsonValueType::Number) {
-            double d = v.GetNumber();
-            if (!std::isfinite(d) || d <= 0.0) return std::nullopt;
-            int64_t n = static_cast<int64_t>(d);
-            return (n >= 100000000000LL) ? (n / 1000) : n;
+            return ai_quota_parse::parseQuotaTimestampSecFromNumber(v.GetNumber());
         }
         if (v.ValueType() == JsonValueType::String) {
-            std::wstring s(v.GetString());
-            if (s.size() >= 19 && s[4] == L'-' && s[7] == L'-' && (s[10] == L'T' || s[10] == L' ')) {
-                std::tm tm{};
-                int y = 0, mo = 0, d = 0, h = 0, mi = 0, sc = 0;
-                if (swscanf_s(s.c_str(), L"%d-%d-%d%*c%d:%d:%d", &y, &mo, &d, &h, &mi, &sc) == 6) {
-                    tm.tm_year = y - 1900;
-                    tm.tm_mon = mo - 1;
-                    tm.tm_mday = d;
-                    tm.tm_hour = h;
-                    tm.tm_min = mi;
-                    tm.tm_sec = sc;
-                    time_t t = _mkgmtime(&tm);
-                    if (t > 0) return static_cast<int64_t>(t);
-                }
-            }
-            int64_t n = std::stoll(s);
-            if (n > 0) return (n >= 100000000000LL) ? (n / 1000) : n;
+            return ai_quota_parse::parseQuotaTimestampSecFromString(wideToUtf8(std::wstring(v.GetString())));
         }
     } catch (...) {
     }
@@ -2204,6 +2182,10 @@ void AiQuotaMonitor::stop() {
     {
         std::lock_guard lock(mutex);
         stopping = true;
+        for (auto& pj : nextJob.profiles) {
+            secureZeroWString(pj.legacyPlaintextToken);
+        }
+        nextJob.profiles.clear();
     }
     cancelGroup.cancel();
     cv.notify_all();
@@ -2300,17 +2282,27 @@ void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem:
 
 void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& profilesArr,
                                     const std::filesystem::path& dataDir, bool force) {
+    auto clearJobSecrets = [](Job& target) noexcept {
+        for (auto& pj : target.profiles) {
+            secureZeroWString(pj.legacyPlaintextToken);
+        }
+        target.profiles.clear();
+    };
     bool enabled = jsonBool(settingsObj, L"enabled", false);
     if (!enabled) {
         std::lock_guard lock(mutex);
         readings.clear();
+        clearJobSecrets(nextJob);
         nextJob.enabled = false;
         pending.store(false, std::memory_order_release);
         stateRev.fetch_add(1, std::memory_order_release);
         return;
     }
     int64_t nowSec = unixNowSec();
-    if (!force && (pending.load(std::memory_order_acquire) || (nowSec - lastPollSec < 60))) return;
+    {
+        std::lock_guard lock(mutex);
+        if (!force && (pending.load(std::memory_order_acquire) || (nowSec - lastPollSec < 60))) return;
+    }
 
     Job job;
     job.enabled = true;
@@ -2347,6 +2339,11 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
     // 绝不在 IPC 管道线程里 join() 后台线程，改用常驻线程 + 条件变量瞬时唤醒
     {
         std::lock_guard lock(mutex);
+        if (!force && (pending.load(std::memory_order_acquire) || (nowSec - lastPollSec < 60))) {
+            clearJobSecrets(job);
+            return;
+        }
+        clearJobSecrets(nextJob);
         lastPollSec = nowSec;
         job.gen = ++latestGen;
         nextJob = std::move(job);
@@ -2368,9 +2365,18 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
         {
             std::unique_lock lock(mutex);
             cv.wait(lock, [&] { return stopping || stop.stop_requested() || nextJob.gen != doneGen; });
-            if (stopping || stop.stop_requested()) break;
-            job = nextJob;
-            doneGen = job.gen;
+            if (stopping || stop.stop_requested()) {
+                for (auto& pj : nextJob.profiles) {
+                    secureZeroWString(pj.legacyPlaintextToken);
+                }
+                nextJob.profiles.clear();
+                break;
+            }
+            const uint64_t takenGen = nextJob.gen;
+            job = std::move(nextJob);
+            nextJob.profiles.clear();
+            nextJob.gen = takenGen;
+            doneGen = takenGen;
         }
         std::vector<Reading> fresh;
         if (job.enabled && !stop.stop_requested()) {
@@ -2393,6 +2399,9 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                     pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec, &cancelGroup)));
                 secureZeroWString(pj.legacyPlaintextToken);
             }
+        }
+        for (auto& pj : job.profiles) {
+            secureZeroWString(pj.legacyPlaintextToken);
         }
         {
             std::lock_guard lock(mutex);

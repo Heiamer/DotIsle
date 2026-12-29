@@ -239,7 +239,7 @@ func decodeCoverAsync(path string, prevFailure coverFailureKind, prevSize int64,
 // coverBitmap returns the cached cover preview immediately, or schedules a
 // background decode on cache miss without blocking the UI thread.
 func (a *App) coverBitmap() *ui.Bitmap {
-	if a == nil || a.State == nil {
+	if a == nil || a.State == nil || a.isCenterHidden() {
 		return nil
 	}
 	preview, _ := a.State["musicPreview"].(map[string]any)
@@ -311,6 +311,11 @@ func (a *App) coverBitmap() *ui.Bitmap {
 				return
 			}
 			coverCache.inFlight = false
+			if res.ok && coverCache.refreshApp != nil && coverCache.refreshApp.isCenterHidden() {
+				coverCache.refreshApp = nil
+				coverCacheMu.Unlock()
+				return
+			}
 			if res.ok {
 				coverCache.path = path
 				coverCache.bmp = ui.NewBitmap(res.coverPixels)
@@ -521,7 +526,10 @@ func (a *App) musicPage(x, y, w float32) {
 	Label(line, x+26, y+body+56, 28, s.OnSurface, true, w-52)
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.Prefs.WordHighlight && hasTrack {
-		scan, _ := stateFloat(a.lyricFrame(), "wordScanProgress")
+		scan, _ := stateFloat(a.lyricFrame(), "wordFraction")
+		if scan > 1 {
+			scan = 1
+		}
 		if scan > 0 {
 			// TODO(mygo 1.0): .Width(float32(float64(w-52) * scan)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(x+26), style.Top(y+body+54), style.Width(float32(float64(w-52)*scan)), style.Height(45), style.Overflow(style.Clip)).Children(func() {

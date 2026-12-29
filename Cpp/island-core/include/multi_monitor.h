@@ -119,6 +119,7 @@ std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors);
 
 class SecondaryHostManager {
 public:
+    static constexpr UINT kDpiChangedMessage = WM_APP + 62;
     SecondaryHostManager();
     ~SecondaryHostManager();
 
@@ -130,6 +131,7 @@ public:
     void markFullscreenDirty();
     bool isFullscreenDirty() const;
     HWND activeTriggerWindow(HWND excludeWindow = nullptr) const;
+    std::vector<HWND> activeTriggerWindows(HWND excludeWindow = nullptr) const;
     void sync(
         const Activity& card,
         const Frame& baseFrame,

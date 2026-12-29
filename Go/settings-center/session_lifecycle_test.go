@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"dotisle/settings/localapi"
 )
@@ -184,5 +185,121 @@ func TestLocalAPILifecyclePreventsRestartAfterCloseAndInFlightRace(t *testing.T)
 	}
 	if _, err := os.Stat(endpoint2); !os.IsNotExist(err) {
 		t.Fatalf("in-flight localapi server must be closed immediately on Close race, stat err=%v", err)
+	}
+}
+
+func TestSessionShutdownDispatchesStopMailOnMainThreadWithoutRace(t *testing.T) {
+	mainQueue := make(chan func(), 64)
+	mainDone := make(chan struct{})
+
+	// 模拟无锁归属于 UI 主线程的邮箱状态；若 HandleEndSession 在独立线程直接调用 stopMail，
+	// -race 将立即报错。
+	var mailOpen bool
+	var mailRevision int
+	var events []string
+	var mainRunning atomic.Bool
+	mainRunning.Store(true)
+
+	go func() {
+		defer close(mainDone)
+		for fn := range mainQueue {
+			fn()
+		}
+	}()
+
+	var stopMailCalls, quitCalls, cancelBgCalls atomic.Int32
+	s := &sessionShutdown{
+		dataDir: t.TempDir(),
+		cancelBackground: func() {
+			cancelBgCalls.Add(1)
+		},
+		runOnMain: func(fn func()) {
+			if !mainRunning.Load() {
+				return
+			}
+			mainQueue <- fn
+		},
+		stopMail: func() {
+			stopMailCalls.Add(1)
+			mailOpen = false
+			mailRevision = 0
+			events = append(events, "stopMail")
+		},
+		quitApp: func() {
+			quitCalls.Add(1)
+			events = append(events, "quitApp")
+		},
+	}
+
+	// 模拟 UI 主线程并发执行邮箱状态更新回调，同时独立 Win32 会话线程触发多次 WM_ENDSESSION。
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			done := make(chan struct{})
+			mainQueue <- func() {
+				mailOpen = !mailOpen
+				mailRevision++
+				close(done)
+			}
+			<-done
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 5; i++ {
+			s.HandleEndSession(true)
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	wg.Wait()
+
+	// 刷新主线程队列并验证 stopMail 严格先于 quitApp 且仅执行一次。
+	close(mainQueue)
+	<-mainDone
+
+	if cancelBgCalls.Load() != 1 || stopMailCalls.Load() != 1 || quitCalls.Load() != 1 {
+		t.Fatalf("expected idempotent single execution: cancelBg=%d stopMail=%d quit=%d",
+			cancelBgCalls.Load(), stopMailCalls.Load(), quitCalls.Load())
+	}
+	if len(events) != 2 || events[0] != "stopMail" || events[1] != "quitApp" {
+		t.Fatalf("expected [stopMail quitApp] in strict order on main thread, got %v", events)
+	}
+}
+
+func TestSessionShutdownNonBlockingWhenMainLoopNotRunning(t *testing.T) {
+	var mainRunning atomic.Bool
+	var apiClosed, hostStopped, bgCanceled, mailStopped, appQuit atomic.Int32
+
+	s := &sessionShutdown{
+		dataDir:          t.TempDir(),
+		closeAPI:         func() { apiClosed.Add(1) },
+		stopHost:         func() { hostStopped.Add(1) },
+		cancelBackground: func() { bgCanceled.Add(1) },
+		runOnMain: func(fn func()) {
+			if !mainRunning.Load() {
+				return
+			}
+			fn()
+		},
+		stopMail: func() { mailStopped.Add(1) },
+		quitApp:  func() { appQuit.Add(1) },
+	}
+
+	start := time.Now()
+	if !s.HandleEndSession(true) {
+		t.Fatal("expected HandleEndSession(true) to execute")
+	}
+	if time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("HandleEndSession blocked when main loop was not running: %v", time.Since(start))
+	}
+	if apiClosed.Load() != 1 || hostStopped.Load() != 1 || bgCanceled.Load() != 1 {
+		t.Fatalf("non-UI cleanup must still complete: api=%d host=%d bg=%d",
+			apiClosed.Load(), hostStopped.Load(), bgCanceled.Load())
+	}
+	if mailStopped.Load() != 0 || appQuit.Load() != 0 {
+		t.Fatalf("UI-thread cleanup must be skipped without blocking when main loop is inactive: mail=%d quit=%d",
+			mailStopped.Load(), appQuit.Load())
 	}
 }

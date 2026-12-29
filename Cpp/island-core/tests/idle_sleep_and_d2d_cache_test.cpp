@@ -150,6 +150,102 @@ void testHostIdleScheduler() {
                   !pRecovered.armWaitableTimer && pRecovered.msgWaitTimeoutMs == kInfiniteWaitMs,
               "host_idle: secondary monitor backoff wakes idle main loop then returns to INFINITE after recovery");
     }
+
+    // 10. BottomHint 暂停计时器调度：杜绝悬停/键盘焦点超 1600ms 后的 100ns 忙等自旋
+    {
+        constexpr std::int64_t kNowNs = 100'000'000'000LL;
+
+        // 10a. 悬停超过 1700ms（wall-clock 已超过 1600ms，但倒计时已暂停）：应以 160ms 有界轮询，绝非 100ns 自旋
+        {
+            BottomHintWaitInput bh{};
+            bh.nowNs = kNowNs;
+            bh.visible = true;
+            bh.policyActive = true;
+            bh.pausedByHover = true;
+            bh.pausedByFocus = false;
+            bh.remainingMs = 1600;
+            const auto sched = computeBottomHintWaitSchedule(bh);
+            LoopWaitInput loopIn{};
+            loopIn.nowNs = kNowNs;
+            loopIn.bottomHidePending = sched.pending;
+            loopIn.bottomHideDeadlineNs = sched.deadlineNs;
+            const auto plan = computeLoopWaitPlan(loopIn);
+            check(sched.pending &&
+                      sched.deadlineNs == kNowNs + kBottomHintHoverPollIntervalNs &&
+                      plan.armWaitableTimer &&
+                      plan.timerDelayNs == kBottomHintHoverPollIntervalNs &&
+                      plan.timerDelayNs > 100'000'000LL,
+                  "host_idle: hovered BottomHint past 1600ms uses bounded 160ms poll instead of 100ns busy spin");
+        }
+
+        // 10b. 移出悬停后（wall-clock 已 2200ms，真实剩余 600ms）：按 remainingMs + 5ms 安全余量精确唤醒
+        {
+            BottomHintWaitInput bh{};
+            bh.nowNs = kNowNs;
+            bh.visible = true;
+            bh.policyActive = true;
+            bh.pausedByHover = false;
+            bh.pausedByFocus = false;
+            bh.remainingMs = 600;
+            const auto sched = computeBottomHintWaitSchedule(bh);
+            LoopWaitInput loopIn{};
+            loopIn.nowNs = kNowNs;
+            loopIn.bottomHidePending = sched.pending;
+            loopIn.bottomHideDeadlineNs = sched.deadlineNs;
+            const auto plan = computeLoopWaitPlan(loopIn);
+            check(sched.pending &&
+                      plan.armWaitableTimer &&
+                      plan.timerDelayNs == 600LL * 1'000'000LL + kBottomHintDeadlineMarginNs,
+                  "host_idle: unhovered BottomHint schedules exact remainingMs + 5ms margin");
+        }
+
+        // 10c. 键盘焦点持有期间（2000ms+）：零轮询，直接进入 INFINITE 睡眠
+        {
+            BottomHintWaitInput bh{};
+            bh.nowNs = kNowNs;
+            bh.visible = true;
+            bh.policyActive = true;
+            bh.pausedByHover = false;
+            bh.pausedByFocus = true;
+            bh.remainingMs = 1600;
+            const auto sched = computeBottomHintWaitSchedule(bh);
+            LoopWaitInput loopIn{};
+            loopIn.nowNs = kNowNs;
+            loopIn.bottomHidePending = sched.pending;
+            loopIn.bottomHideDeadlineNs = sched.deadlineNs;
+            const auto plan = computeLoopWaitPlan(loopIn);
+            check(!sched.pending && !plan.armWaitableTimer && plan.msgWaitTimeoutMs == kInfiniteWaitMs,
+                  "host_idle: focused BottomHint enters INFINITE sleep with zero polling");
+        }
+
+        // 10d. 未暂停但剩余时间为 0ms：仍给予 5ms 安全余量，绝不退化为 100ns 忙等
+        {
+            BottomHintWaitInput bh{};
+            bh.nowNs = kNowNs;
+            bh.visible = true;
+            bh.policyActive = true;
+            bh.pausedByHover = false;
+            bh.pausedByFocus = false;
+            bh.remainingMs = 0;
+            const auto sched = computeBottomHintWaitSchedule(bh);
+            check(sched.pending &&
+                      sched.deadlineNs == kNowNs + kBottomHintDeadlineMarginNs,
+                  "host_idle: zero remaining dismiss time uses 5ms safety margin");
+        }
+
+        // 10e. 不可见状态：不武装任何定时器
+        {
+            BottomHintWaitInput bh{};
+            bh.nowNs = kNowNs;
+            bh.visible = false;
+            bh.policyActive = true;
+            bh.pausedByHover = true;
+            bh.remainingMs = 1000;
+            const auto sched = computeBottomHintWaitSchedule(bh);
+            check(!sched.pending,
+                  "host_idle: hidden BottomHint never arms timer");
+        }
+    }
 }
 
 void testDesktopWidgetScheduler() {

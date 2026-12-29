@@ -5,8 +5,10 @@
 // 纯 C++23，支持 Linux GCC ASan/UBSan、MinGW 交叉编译检查与 Windows MSVC Release/ASan CTest。
 
 #include "ai_quota_parse.h"
+#include "ai_session_http_security.h"
 #include "ai_session_jsonl_tail.h"
 #include "apple_ttml_parse.h"
+#include "autostart_sync.h"
 #include "calendar_duration.h"
 #include "calendar_sync.h"
 #include "config_backup.h"
@@ -14,6 +16,7 @@
 #include "online_lyrics_codec.h"
 #include "online_lyrics_parse.h"
 #include "pipe_framing.h"
+#include "quick_reminder_parser.h"
 #include "settings_merge.h"
 #include "updater_manifest_parse.h"
 #include "wechat4_logic.h"
@@ -1067,6 +1070,251 @@ void testWeChat4LogicFuzz() {
     std::printf("[PASS] testWeChat4LogicFuzz\n");
 }
 
+void testAiSessionHttpSecurityFuzz() {
+    using namespace island::ai_session::http_security;
+    constexpr uint16_t kPort = 19876;
+    const std::string token(64, 'a');
+
+    // 1. 确定性对抗报文：超 16 KiB 头部、obs-fold、裸 CR/LF、控制字符头名、HTTP/2.0、重复关键头
+    {
+        const std::string hugeHead =
+            "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nX-Pad: " +
+            std::string(kMaxHttpHeaderBytes + 64, 'x');
+        const auto parsed = parseHttpRequestHead(hugeHead);
+        CHECK(!parsed.valid && parsed.errorStatus == 431);
+        const auto res = validateHttpHookRequest(parsed, kPort, token);
+        CHECK(!res.ok && res.statusCode == 431);
+    }
+    const std::vector<std::string> hostileHeads = {
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\r\n folded: value\r\nAuthorization: Bearer " + token,
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\nAuthorization: Bearer " + token,
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\rAuthorization: Bearer " + token,
+        "POST /hook HTTP/1.1\r\nBad\x01Name: 1\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " + token,
+        "POST /hook HTTP/2.0\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " + token,
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nHost: localhost:19876\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/json",
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " + token + "\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/json",
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/json\r\nContent-Type: application/json",
+    };
+    for (const auto& raw : hostileHeads) {
+        const auto head = parseHttpRequestHead(raw);
+        const auto res = validateHttpHookRequest(head, kPort, token);
+        CHECK(!res.ok);
+    }
+
+    // 2. 确定性 Fuzz：500 轮随机/变异 HTTP 请求头
+    DeterministicRng rng(0x48545450534543ULL);
+    const std::string seedValid =
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:19876\r\nAuthorization: Bearer " +
+        token + "\r\nContent-Type: application/json\r\nContent-Length: 2";
+    for (int i = 0; i < 500; ++i) {
+        const std::string raw = (i % 2 == 0) ? rng.mutate(seedValid, 96) : rng.randomBytes(512);
+        const auto head = parseHttpRequestHead(raw);
+        const auto res = validateHttpHookRequest(head, kPort, token);
+        if (res.ok) {
+            CHECK(head.valid);
+            CHECK(head.origins.empty());
+            CHECK(head.hosts.size() == 1);
+            CHECK(head.authorizations.size() == 1);
+        }
+    }
+
+    std::printf("[PASS] testAiSessionHttpSecurityFuzz\n");
+}
+
+void testQuickReminderParserFuzz() {
+    using namespace island::quick_reminder;
+
+    // 1. 确定性边界：控制字符、孤立代理对、全角数字、超大字符串、整数溢出与极端日期
+    const std::vector<std::wstring> edgeInputs = {
+        L"",
+        L"   \t  ",
+        L"10分钟后 开会\x01",
+        L"\xD800 明天 9:00 孤立代理对",
+        L"\xDC00 15分钟后 反向代理对",
+        L"９９９９９９９９９９９９９９９９９９分钟后 溢出测试",
+        L"99999999999999999999小时后 溢出测试",
+        L"9999-12-31 23:59 极端年末",
+        L"10000-01-01 00:00 越界年份",
+        L"0000-00-00 99:99 非法日期",
+        L"２０２６-０２-２９ １２:３０ 非闰年全角",
+        std::wstring(2048, L'明') + L" 9:00 超长输入",
+        L"in 999999999999m overflow",
+    };
+    for (const auto& s : edgeInputs) {
+        const auto r = parseQuickReminder(s, L"2026-05-01", L"10:30");
+        if (r.ok) {
+            CHECK(!r.date.empty() && !r.time.empty() && !r.title.empty());
+        }
+    }
+
+    // 非法 today/now 基准参数不得崩溃
+    CHECK(!parseQuickReminder(L"10分钟后 喝水", L"bad-date", L"10:00").ok);
+    CHECK(!parseQuickReminder(L"10分钟后 喝水", L"2026-05-01", L"99:99").ok);
+
+    // 2. 确定性 Fuzz：500 轮中英文自然语言变异与随机宽字符串
+    DeterministicRng rng(0x5152454D494E44ULL);
+    const std::vector<std::wstring> seeds = {
+        L"明天 9:00 开会",
+        L"15分钟后 喝水",
+        L"今晚 8点半 健身",
+        L"in 25m standup",
+        L"2026-12-31 23:55 跨年",
+        L"开会 后天 14:30",
+    };
+    for (int i = 0; i < 500; ++i) {
+        const std::wstring raw = (i % 2 == 0)
+            ? mutateWide(rng, seeds[rng.nextRange(seeds.size())], 48)
+            : makeRandomWide(rng, 256);
+        const auto r = parseQuickReminder(raw, L"2026-05-01", L"10:30");
+        if (r.ok) {
+            CHECK(r.date.size() == 10);
+            CHECK(r.time.size() == 5);
+            CHECK(!r.title.empty());
+        }
+    }
+
+    std::printf("[PASS] testQuickReminderParserFuzz\n");
+}
+
+void testAutoStartSyncFuzz() {
+    using namespace island::autostart_sync;
+
+    // 1. 确定性边界：未闭合引号、连续转义符、UNC 路径、含空字符/控制字符命令、畸形 StartupApproved
+    CHECK(extractExecutableFromRunCommand("\"C:\\Program Files\\DotIsle\\LyricIsland.exe").empty());
+    CHECK(extractExecutableFromRunCommand("\"\"").empty());
+    CHECK(normalizeWindowsPath("\\\\Server\\Share\\DotIsle\\LyricIsland.exe") ==
+          "\\\\server\\share\\dotisle\\lyricisland.exe");
+    CHECK(normalizeWindowsPath("C://Program Files///DotIsle\\\\LyricIsland.exe\\") ==
+          "c:\\program files\\dotisle\\lyricisland.exe");
+    {
+        std::string withNull = "\"C:\\DotIsle\\LyricIsland.exe\" --startup";
+        withNull[10] = '\0';
+        (void)extractExecutableFromRunCommand(withNull);
+        (void)normalizeWindowsPath(withNull);
+    }
+
+    // 2. 确定性 Fuzz：500 轮注册表命令与 StartupApproved 二进制缓冲区变异
+    DeterministicRng rng(0x4155544F535441ULL);
+    const std::string seedCmd = "\"C:\\Program Files\\DotIsle\\LyricIsland.exe\" --startup";
+    const std::string expectedExe = "C:\\Program Files\\DotIsle\\LyricIsland.exe";
+    for (int i = 0; i < 500; ++i) {
+        AutoStartRegistrySnapshot snap{};
+        snap.hasRunValue = (rng.nextByte() & 1u) != 0;
+        snap.runCommand = (i % 2 == 0) ? rng.mutate(seedCmd, 64) : rng.randomBytes(160);
+        snap.hasStartupApproved = (rng.nextByte() & 1u) != 0;
+        const size_t approvedLen = rng.nextRange(24);
+        snap.startupApprovedBytes.resize(approvedLen);
+        for (size_t b = 0; b < approvedLen; ++b) {
+            snap.startupApprovedBytes[b] = rng.nextByte();
+        }
+
+        const std::string extracted = extractExecutableFromRunCommand(snap.runCommand);
+        const std::string norm = normalizeWindowsPath(extracted);
+        (void)norm;
+        const auto rec = reconcileAutoStartState(
+            (i % 2) == 0,
+            snap,
+            expectedExe,
+            (i % 3) == 0);
+        if (!snap.hasRunValue) {
+            CHECK(!rec.effectiveEnabled);
+        }
+        if ((i % 3) == 0) {
+            CHECK(!rec.shouldPersistConfig);
+        }
+    }
+
+    std::printf("[PASS] testAutoStartSyncFuzz\n");
+}
+
+void testConfigBackupDataFilesFuzz() {
+    using namespace island::backup;
+
+    // 1. 构造含非法 dataFiles 的确定性对抗备份载荷（非对象、路径穿越、非白名单、标量值类型混淆、篡改校验和）
+    const JsonValue baseSettings = defaultSettingsObject();
+    const std::string baseChecksum = computePayloadChecksum(baseSettings, std::nullopt, std::nullopt, std::nullopt);
+    const std::string validBaseJson =
+        "{\"schemaVersion\":1,\"appVersion\":\"6.0.0\",\"exportedAt\":\"2026-05-01T00:00:00Z\","
+        "\"checksum\":\"" + baseChecksum + "\",\"settings\":" + serializeCanonicalJson(baseSettings) + "}";
+    {
+        BackupBundle b{};
+        BackupError e{};
+        CHECK(validateBackupBytes(validBaseJson, b, e) && e.ok());
+    }
+
+    // 构造合法 dataFiles 基准
+    JsonValue::Object validDf;
+    validDf["todos.json"] = JsonValue::Array{};
+    const JsonValue validDfVal(validDf);
+    const std::string validDfChecksum =
+        computePayloadChecksum(baseSettings, std::nullopt, std::nullopt, validDfVal);
+    const std::string validDfJson =
+        "{\"schemaVersion\":1,\"appVersion\":\"6.0.0\",\"exportedAt\":\"2026-05-01T00:00:00Z\","
+        "\"checksum\":\"" + validDfChecksum + "\",\"settings\":" + serializeCanonicalJson(baseSettings) +
+        ",\"dataFiles\":{\"todos.json\":[]}}";
+    {
+        BackupBundle b{};
+        BackupError e{};
+        CHECK(validateBackupBytes(validDfJson, b, e) && e.ok());
+    }
+
+    // 恶意 dataFiles 载荷必须全部被 validateBackupBytes 拒绝
+    const std::vector<std::string> hostileDataFilesFragments = {
+        "\"dataFiles\":[]",
+        "\"dataFiles\":\"todos.json\"",
+        "\"dataFiles\":123",
+        "\"dataFiles\":{\"../settings.json\":{}}",
+        "\"dataFiles\":{\"..\\\\a.json\":{}}",
+        "\"dataFiles\":{\"C:/Windows/win.ini\":{}}",
+        "\"dataFiles\":{\"/etc/passwd\":{}}",
+        "\"dataFiles\":{\"secrets.dpapi\":{}}",
+        "\"dataFiles\":{\"evil.json\":{}}",
+        "\"dataFiles\":{\"todos.json\":\"not-object-or-array\"}",
+        "\"dataFiles\":{\"todos.json\":42}",
+        "\"dataFiles\":{\"todos.json\":true}",
+    };
+    for (const auto& frag : hostileDataFilesFragments) {
+        const std::string payload =
+            "{\"schemaVersion\":1,\"appVersion\":\"6.0.0\",\"exportedAt\":\"2026-05-01T00:00:00Z\","
+            "\"checksum\":\"" + validDfChecksum + "\",\"settings\":" + serializeCanonicalJson(baseSettings) +
+            "," + frag + "}";
+        BackupBundle b{};
+        BackupError e{};
+        CHECK(!validateBackupBytes(payload, b, e));
+    }
+
+    // 篡改合法 dataFiles 备份的校验和必须拒绝
+    {
+        std::string tampered = validDfJson;
+        const size_t pos = tampered.find(validDfChecksum);
+        CHECK(pos != std::string::npos);
+        tampered[pos] = (tampered[pos] == 'a') ? 'b' : 'a';
+        BackupBundle b{};
+        BackupError e{};
+        CHECK(!validateBackupBytes(tampered, b, e));
+    }
+
+    // 2. 确定性 Fuzz：300 轮针对带 dataFiles 备份载荷的随机变异
+    DeterministicRng rng(0x4441544146494CULL);
+    for (int i = 0; i < 300; ++i) {
+        const std::string mutated = (i % 2 == 0) ? rng.mutate(validDfJson, 64) : rng.randomBytes(512);
+        BackupBundle b{};
+        BackupError e{};
+        const bool ok = validateBackupBytes(mutated, b, e);
+        if (ok) {
+            CHECK(e.ok());
+            if (b.dataFiles && b.dataFiles->isObject()) {
+                for (const auto& [k, v] : b.dataFiles->asObject()) {
+                    CHECK(isAllowedSubsystemDataFile(k));
+                    CHECK(v.isObject() || v.isArray());
+                }
+            }
+        }
+    }
+
+    std::printf("[PASS] testConfigBackupDataFilesFuzz\n");
+}
+
 } // namespace
 
 int main() {
@@ -1080,6 +1328,10 @@ int main() {
     testAiSessionJsonlTailFuzz();
     testNotificationTextFuzz();
     testWeChat4LogicFuzz();
+    testAiSessionHttpSecurityFuzz();
+    testQuickReminderParserFuzz();
+    testAutoStartSyncFuzz();
+    testConfigBackupDataFilesFuzz();
 
     std::printf("untrusted_parsers_fuzz_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

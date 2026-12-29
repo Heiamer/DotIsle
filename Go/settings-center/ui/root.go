@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -59,11 +60,15 @@ type App struct {
 	mailOtpEnabled      atomic.Bool
 	mailNotifyMuted     atomic.Bool
 	mailPollGate        mailbox.PollGate
+	mailCancelMu        sync.Mutex
+	mailCancel          context.CancelFunc
 	mail                mailState
 	mailOpen            bool
 	calendarForm        calendarFormState
 	quotaFields         quotaFields
 	quotaSources        quotaSourcePanel
+	quotaLoginMu        sync.Mutex
+	quotaLoginCancel    context.CancelFunc
 	Prefs               prefs.Preferences
 	PrefsReadOnly       bool
 	PrefsLoadErr        error
@@ -196,6 +201,7 @@ type App struct {
 	fontPicker          *fontPickerState
 	EnableCityPrompt    bool
 	centerVisible       bool
+	dirtyWhileHidden    bool
 	cityPromptAsked     bool
 	cityPrompt          *cityPromptState
 	wechatWarning       *wechatWarning
@@ -514,7 +520,13 @@ func diagnosticLogFiles(dataDir string) []string {
 	return files
 }
 
-func (a *App) nativeDiagnosticsSnapshot() map[string]any {
+func (a *App) nativeDiagnosticsSnapshot(connected bool) map[string]any {
+	if a == nil {
+		return nil
+	}
+	if !connected && a.onAsyncRequest == nil {
+		return nil
+	}
 	reply, err := a.requestIslandAsync("collectLogs", map[string]any{})
 	if err != nil || reply == nil {
 		return nil
@@ -583,7 +595,10 @@ func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 	a.diagMu.RUnlock()
 
 	connSnap := a.ConnTracker.Snapshot()
-	nativeDiag := a.nativeDiagnosticsSnapshot()
+	var nativeDiag map[string]any
+	if connSnap.Connected && !circuitOpen {
+		nativeDiag = a.nativeDiagnosticsSnapshot(connSnap.Connected)
+	}
 	if circuitOpen || crashBundle != "" || recoveryNotice != "" {
 		merged := map[string]any{}
 		for k, v := range nativeDiag {
@@ -723,8 +738,18 @@ func (a *App) islandMasterEnabled() bool {
 	return a.Prefs.Island
 }
 
+// isCenterHidden 报告常驻控制中心窗口当前是否处于托盘隐藏态。
+// 无窗口或未绑定 ShowCenter 的无头测试环境不视为隐藏态。
+func (a *App) isCenterHidden() bool {
+	return a != nil && a.Win != nil && a.ShowCenter != nil && !a.centerVisible
+}
+
 // Refresh only queues a frame for a visible visit, never for the tray host.
 func (a *App) Refresh() {
+	if a.isCenterHidden() {
+		a.dirtyWhileHidden = true
+		return
+	}
 	a.requestRebuild()
 	if a.Win != nil && (a.centerVisible || a.ShowCenter == nil) {
 		a.Win.Invalidate()
@@ -807,6 +832,13 @@ func (a *App) settings() map[string]any {
 		return s
 	}
 	return map[string]any{}
+}
+
+func (a *App) setStateSettings(settings map[string]any) {
+	if a.State == nil {
+		a.State = map[string]any{}
+	}
+	a.State["settings"] = prefs.NormalizeSyncedSettingsMap(settings)
 }
 
 func (a *App) pref(key string) any { return a.settings()[key] }
@@ -892,15 +924,16 @@ func (a *App) openSettings(tab uint8) {
 func (a *App) toggleDark() {
 	before := a.Prefs
 	a.Prefs.Dark = !resolveSettingsDark(&a.Prefs, a.settings(), a.State["settingsDark"])
-	if !a.savePrefs() {
-		a.Prefs = before
-		return
-	}
 	// config.rs validate_setting only accepts "System"/"Light"/"Dark" strings for
 	// SettingsTheme; a structured value is rejected and the island keeps the old theme.
 	theme := "Light"
 	if a.Prefs.Dark {
 		theme = "Dark"
+	}
+	a.Prefs.ThemeMode = theme
+	if !a.savePrefs() {
+		a.Prefs = before
+		return
 	}
 	a.pushNative("SettingsTheme", theme)
 }
@@ -983,7 +1016,11 @@ func (a *App) reloadProtectedPrefs() error {
 // mirrorSettingToPreferences mirrors a C++-acknowledged setting change into
 // in-memory Preferences and preferences.json without touching settings.json.
 func (a *App) mirrorSettingToPreferences(key string, value any) {
-	synced, shared := prefs.MirrorAcknowledgedSetting(key, value, a.Prefs)
+	a.mirrorSettingToPreferencesWithOptions(key, value, false)
+}
+
+func (a *App) mirrorSettingToPreferencesWithOptions(key string, value any, syncReducedMotion bool) {
+	synced, shared := prefs.MirrorAcknowledgedSettingWithOptions(key, value, syncReducedMotion, a.Prefs)
 	if !shared {
 		return
 	}
@@ -1027,7 +1064,7 @@ func (a *App) pushNative(key string, value any) {
 					return
 				}
 				if err == nil && reply != nil && reply["success"] == true {
-					a.mirrorSettingToPreferences(key, value)
+					a.mirrorSettingToPreferencesWithOptions(key, value, key == "Animation")
 				}
 			})
 		}, func(any) {
@@ -1062,7 +1099,7 @@ func (a *App) pushNative(key string, value any) {
 			a.pushToast("设置保存失败：" + msg)
 			return
 		}
-		settings = prefs.ApplyPartialSettingUpdate(settings, key, value)
+		settings = prefs.ApplyPartialSettingUpdateWithOptions(settings, key, value, key == "Animation")
 		synced := prefs.SyncSettingsToPreferences(settings, a.Prefs)
 		if err := prefs.SaveSyncedDualStore(a.Data, synced, settings); err != nil {
 			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_SAVE_FAILED", err.Error(), "pushNative")
@@ -1070,6 +1107,7 @@ func (a *App) pushNative(key string, value any) {
 			a.pushToast("设置保存失败：" + err.Error())
 			return
 		}
+		a.setStateSettings(settings)
 		a.Prefs = synced
 		a.SyncPrefsDiagnostics()
 	}
@@ -1092,6 +1130,11 @@ func (a *App) View() {
 	ui.Dynamic(func() {
 		_ = st.rev.Get()
 		_ = ui.Current().Size().Get()
+		if a.isCenterHidden() {
+			a.dirtyWhileHidden = true
+			ui.Box()
+			return
+		}
 		prevApp := currentBuildApp
 		currentBuildApp = a
 		st.building = true

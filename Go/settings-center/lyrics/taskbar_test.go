@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTaskbarOriginalCppParity(t *testing.T) {
@@ -129,5 +132,54 @@ func TestTaskbarLyricsfileValidationAndTiming(t *testing.T) {
 	}
 	if !reflect.DeepEqual(tbPreview(200000, 60000, 30000, 30000), int64(60000)) || tbPreview(200000, 60000, 30000, 200000) != 0 {
 		t.Fatal("preview mismatch")
+	}
+}
+
+func TestParseRetryAfterDurationBounds(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		header string
+		want   time.Duration
+	}{
+		{name: "empty", header: "", want: minLrclibCooldown},
+		{name: "zero", header: "0", want: minLrclibCooldown},
+		{name: "negative", header: "-42", want: minLrclibCooldown},
+		{name: "negative_overflow", header: "-99999999999999999999999999", want: minLrclibCooldown},
+		{name: "normal_seconds", header: "15", want: 15 * time.Second},
+		{name: "exact_cap_seconds", header: "600", want: maxLrclibCooldown},
+		{name: "int64_mul_overflow_boundary", header: "9223372037", want: maxLrclibCooldown},
+		{name: "math_max_int64", header: strconv.FormatInt(math.MaxInt64, 10), want: maxLrclibCooldown},
+		{name: "positive_parse_err_range", header: "99999999999999999999999999", want: maxLrclibCooldown},
+		{name: "far_future_http_date_2099", header: "Wed, 21 Oct 2099 07:28:00 GMT", want: maxLrclibCooldown},
+		{name: "past_http_date", header: "Wed, 21 Oct 2015 07:28:00 GMT", want: minLrclibCooldown},
+		{name: "near_future_http_date", header: now.Add(45 * time.Second).Format(http.TimeFormat), want: 45 * time.Second},
+		{name: "malformed", header: "not-a-valid-header", want: minLrclibCooldown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseRetryAfterDuration(tc.header, now); got != tc.want {
+				t.Fatalf("parseRetryAfterDuration(%q) = %v, want %v", tc.header, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLrclibRecordCooldownClamped(t *testing.T) {
+	resetLrclibCooldownForTest(t)
+
+	before := time.Now()
+	tbLrclibRecordCooldown(before.Add(10 * 365 * 24 * time.Hour))
+
+	tbLrclib.Lock()
+	got := tbLrclib.retryAt
+	tbLrclib.Unlock()
+
+	maxExpected := time.Now().Add(maxLrclibCooldown + 2*time.Second)
+	if got.After(maxExpected) {
+		t.Fatalf("cooldown retryAt=%v exceeded cap %v", got, maxExpected)
+	}
+	if !got.After(before) {
+		t.Fatalf("cooldown retryAt=%v must be in the future after %v", got, before)
 	}
 }

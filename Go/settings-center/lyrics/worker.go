@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -98,6 +99,19 @@ func serve(input io.Reader, output io.Writer, client *client) error {
 		wg.Go(func() {
 			defer cancel()
 			defer func() { mu.Lock(); delete(active, req.ID); mu.Unlock() }()
+			responded := false
+			send := func(r result) {
+				if responded {
+					return
+				}
+				responded = true
+				respond(r)
+			}
+			defer func() {
+				if rec := recover(); rec != nil {
+					send(result{ID: req.ID, Error: fmt.Sprintf("lyric worker panic: %v", rec)})
+				}
+			}()
 			r := result{ID: req.ID}
 			var err error
 			switch req.Op {
@@ -116,7 +130,7 @@ func serve(input io.Reader, output io.Writer, client *client) error {
 			if err != nil {
 				r.Error = err.Error()
 			}
-			respond(r)
+			send(r)
 		})
 	}
 	return s.Err()
