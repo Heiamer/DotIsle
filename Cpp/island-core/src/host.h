@@ -55,6 +55,7 @@ struct Settings {
     std::atomic<uint64_t> lastExternalForegroundHwnd{0};
     std::atomic<bool> clipboardEnabled{false};
     std::atomic<bool> fileShelfEnabled{true};
+    std::atomic<uint8_t> languageCode{0}; // 0=zh-CN, 1=en-US
     struct QuickReply {
         unsigned request{};
         std::wstring token,message;

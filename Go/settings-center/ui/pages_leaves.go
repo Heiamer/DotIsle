@@ -6,6 +6,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"os"
@@ -370,7 +371,7 @@ func (a *App) leafEditRow(p *Palette, x, y, w float32, key, title, detail, butto
 	input := ti.Style(style.Position(style.Absolute), style.Left(x+24), style.Top(y+16), style.Width(w-184), style.Height(48), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
 	fieldStyle(&input, p)
 	st.focused = input.Focused()
-	Button(p, "保存"+key, x+w-152, y+18, 128, 44, "保存", "check", true, true, func() {
+	Button(p, tr(i18n.KeyUiCalendarSyncFadf24db)+key, x+w-152, y+18, 128, 44, tr(i18n.KeyUiCalendarSyncFadf24db), "check", true, true, func() {
 		a.leafCommitEdit(key, st.text)
 		leafEditOpen[key] = false
 	})
@@ -429,44 +430,44 @@ func (a *App) backgroundSettingsBody(p *Palette, x, y, w float32) float32 {
 		height = 132
 	}
 	settingCard(x, y, w, height, s.Container)
-	Label("自定义图片背景", x+24, y+16, 14, s.OnSurface, true, w-380)
-	Label("仅用于「默认」 · 支持 PNG / JPEG / BMP", x+24, y+46, 12, s.OnSurfaceVariant, false, w-380)
+	Label(tr(i18n.KeyUiPagesLeaves24a40ff2), x+24, y+16, 14, s.OnSurface, true, w-380)
+	Label(tr(i18n.KeyUiPagesLeaves57d7f652), x+24, y+46, 12, s.OnSurfaceVariant, false, w-380)
 	// Action::BackgroundPick: native file dialog, then the Rust import flow
 	// (copy into Data/Backgrounds, set path+enabled, persist preferences.json).
-	pickLabel := "选择图片"
+	pickLabel := tr(i18n.KeyUiPagesLeaves18104edf)
 	if loaded {
-		pickLabel = "更换图片"
+		pickLabel = tr(i18n.KeyUiPagesLeaves294eaf59)
 	}
-	Button(p, "更换背景图片", x+w-300, y+20, 140, 44, pickLabel, "folder", false, true, func() {
+	Button(p, tr(i18n.KeyUiPagesLeaves4bad0847), x+w-300, y+20, 140, 44, pickLabel, "folder", false, true, func() {
 		a.pickBackgroundImage()
 	})
-	Button(p, "恢复默认背景", x+w-148, y+20, 124, 44, "恢复默认", "", true, loaded, func() {
+	Button(p, tr(i18n.KeyUiPagesLeavesB7ef9674), x+w-148, y+20, 124, 44, tr(i18n.KeyUiCoui20A191935b), "", true, loaded, func() {
 		a.Prefs.Backgrounds[slot] = prefs.Background{Opacity: 0.3, Brightness: 1, Mode: "Cover"}
 		a.savePrefs()
 	})
 	// background.rs shows Cache::error in the status slot, in the error color, and
 	// keeps the hint otherwise.
-	status, statusColor := "选择自己的图片，预览后调整透明度、明暗与磨砂度", s.OnSurfaceVariant
+	status, statusColor := tr(i18n.KeyUiPagesLeaves5e697d9b), s.OnSurfaceVariant
 	if _, errMsg := a.wallpaper(); errMsg != "" {
 		status, statusColor = errMsg, s.Error
 	} else if loaded {
-		status = "图片已保存在本机，切换主题后仍会保留"
+		status = tr(i18n.KeyUiPagesLeavesD0516dec)
 	}
 	Label(status, x+24, y+90, 12, statusColor, false, w-48)
 	if !loaded {
 		return y + 148
 	}
-	ToggleRow(p, "使用图片背景", x+24, y+120, w-48, "使用图片背景", "关闭后保留图片与参数", bg.Enabled, func() {
+	ToggleRow(p, tr(i18n.KeyUiPagesLeavesC82ccfb8), x+24, y+120, w-48, tr(i18n.KeyUiPagesLeavesC82ccfb8), tr(i18n.KeyUiPagesLeaves79f41713), bg.Enabled, func() {
 		bg.Enabled = !bg.Enabled
 		a.savePrefs()
 	})
 	// BackgroundMode: Cover / Contain chips.
 	cw := (w - 56) / 2
-	Chip(p, "背景填满", x+24, y+200, cw, 40, "填满 · 居中裁切", bg.Mode != "Contain", func() {
+	Chip(p, tr(i18n.KeyUiPagesLeavesAb3c1519), x+24, y+200, cw, 40, tr(i18n.KeyUiPagesLeaves8f270bbc), bg.Mode != "Contain", func() {
 		bg.Mode = "Cover"
 		a.savePrefs()
 	})
-	Chip(p, "背景适应", x+24+cw+8, y+200, cw, 40, "适应 · 完整显示", bg.Mode == "Contain", func() {
+	Chip(p, tr(i18n.KeyUiPagesLeaves67226037), x+24+cw+8, y+200, cw, 40, tr(i18n.KeyUiPagesLeaves657c48f2), bg.Mode == "Contain", func() {
 		bg.Mode = "Contain"
 		a.savePrefs()
 	})
@@ -477,9 +478,9 @@ func (a *App) backgroundSettingsBody(p *Palette, x, y, w float32) float32 {
 		unit       string
 	}
 	rows := [3]leafBgRow{
-		{"图片透明度", "BackgroundOpacity", bg.Opacity * 100, 100, "%"},
-		{"图片明暗", "BackgroundBrightness", bg.Brightness * 100, 200, "%"},
-		{"图片磨砂度", "BackgroundBlur", bg.Blur, 40, ""},
+		{tr(i18n.KeyUiPagesLeavesF96b62f7), "BackgroundOpacity", bg.Opacity * 100, 100, "%"},
+		{tr(i18n.KeyUiPagesLeaves8117b72e), "BackgroundBrightness", bg.Brightness * 100, 200, "%"},
+		{tr(i18n.KeyUiPagesLeaves2aba2c46), "BackgroundBlur", bg.Blur, 40, ""},
 	}
 	for i, row := range rows {
 		yy := y + 256 + float32(i)*72
@@ -511,7 +512,7 @@ func (a *App) backgroundSettingsBody(p *Palette, x, y, w float32) float32 {
 // appearanceColorsBody is appearance.rs render (Original branch).
 func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = leafChoices(p, x, y, w, "外观模式", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}},
+	y = leafChoices(p, x, y, w, tr(i18n.KeyUiPagesLeavesB19be9f8), [][2]string{{tr(i18n.KeyUiPagesLeavesF4bbd91f), "System"}, {tr(i18n.KeyUiPagesLeaves80ec9e2b), "Light"}, {tr(i18n.KeyUiPagesLeaves30b2c979), "Dark"}},
 		a.leafString("SettingsTheme", "System"), func(value string) {
 			before := a.Prefs
 			if value != "System" {
@@ -525,11 +526,11 @@ func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 		})
 	settingCard(x, y, w, 164, s.Container)
 	contrast := a.leafBool("DynamicColorHighContrast", false)
-	ToggleRow(p, "增强颜色对比", x+24, y+8, w-48, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() {
+	ToggleRow(p, tr(i18n.KeyUiPagesLeaves4c1fa922), x+24, y+8, w-48, tr(i18n.KeyUiPagesLeaves4c1fa922), tr(i18n.KeyUiPagesLeavesB60ad758), contrast, func() {
 		a.pushNative("DynamicColorHighContrast", !contrast)
 	})
 	animationOn := !a.reducedMotion()
-	ToggleRow(p, "减少动态效果", x+24, y+88, w-48, "减少动态效果", "保留状态反馈，减少弹性与过渡", !animationOn, func() {
+	ToggleRow(p, tr(i18n.KeyUiPagesLeavesAd25121b), x+24, y+88, w-48, tr(i18n.KeyUiPagesLeavesAd25121b), tr(i18n.KeyUiPagesLeaves5b1150d2), !animationOn, func() {
 		before := a.Prefs
 		a.Prefs.ReducedMotion = animationOn
 		if !a.savePrefs() {
@@ -539,7 +540,7 @@ func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 		a.pushNative("Animation", !animationOn)
 	})
 	y += 180
-	Label("控制中心配色独立于专辑封面与系统强调色。", x+4, y, 12, s.OnSurfaceVariant, false, w-8)
+	Label(tr(i18n.KeyUiPagesLeaves26c6b7bb), x+4, y, 12, s.OnSurfaceVariant, false, w-8)
 	return y + 30
 }
 
@@ -560,18 +561,18 @@ func (a *App) artworkSeed() float64 {
 // ---- tab 1 · 歌词与本地文件 (views.rs group + extra tab 1) -----------------------------
 
 func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{{"当前歌词柔光", "只在音乐展开卡片的当前歌词周围加柔光。", "MusicLyricGlow", true}})
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{{tr(i18n.KeyUiPagesLeaves97e67b38), tr(i18n.KeyUiPagesLeaves5ce748f8), "MusicLyricGlow", true}})
 	s := &p.Scheme
-	y = leafHeading(p, "聆听偏好", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPagesLeaves2ca4e142), x, y, w)
 	rows := [][2]string{
-		{"显示翻译", "Translation"},
-		{"逐字高亮", "WordHighlight"},
-		{"在线歌曲补全", "OnlineSongInfo"},
+		{tr(i18n.KeyUiPagesLeaves3885975c), "Translation"},
+		{tr(i18n.KeyUiMusicStage600ebcdd0a), "WordHighlight"},
+		{tr(i18n.KeyUiPagesLeaves3798444a), "OnlineSongInfo"},
 	}
 	details := [3]string{
-		"有译文时在当前歌词下方显示",
-		"歌词随歌曲进度渐次点亮",
-		"使用现有音乐服务补全歌曲信息和歌词",
+		tr(i18n.KeyUiPagesLeavesD2e5e5f6),
+		tr(i18n.KeyUiPagesLeaves46adc829),
+		tr(i18n.KeyUiPagesLeaves505fe60e),
 	}
 	stored := [3]*bool{&a.Prefs.Translation, &a.Prefs.WordHighlight, &a.Prefs.Online}
 	settingCard(x, y, w, float32(len(rows))*settingToggleH, s.Container)
@@ -596,9 +597,9 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 	// 本地歌词 folder panel.
 	folders := a.localLyricFolders()
 	settingCard(x, y, w, 62, s.Container)
-	Label("本地歌词", x+themes.CardPad60, y+11, 14, s.OnSurface, false, w-180)
-	Label(fmt.Sprintf("%d 个文件夹，匹配时优先使用", len(folders)), x+themes.CardPad60, y+33, 12, s.OnSurfaceVariant, false, w-180)
-	Button(p, "管理歌词文件夹", x+w-themes.CardPad60-120, y+15, 120, 32, "添加文件夹", "", true, a.Connected && !a.localFoldersPending, func() {
+	Label(tr(i18n.KeyUiPagesLeaves0372ffc9), x+themes.CardPad60, y+11, 14, s.OnSurface, false, w-180)
+	Label(fmt.Sprintf(tr(i18n.KeyUiPagesLeavesC2b2c13e), len(folders)), x+themes.CardPad60, y+33, 12, s.OnSurfaceVariant, false, w-180)
+	Button(p, tr(i18n.KeyUiPagesLeaves381ca2b0), x+w-themes.CardPad60-120, y+15, 120, 32, tr(i18n.KeyUiPagesLeavesBb946899), "", true, a.Connected && !a.localFoldersPending, func() {
 		a.pickLocalFolder()
 	})
 	y += 62 + themes.CardGap60
@@ -616,7 +617,7 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 				Label(folder, 16, 15, 13, s.OnSurface, false, w-150)
 			})
 			index := i
-			IconButton(p, "移除歌词文件夹", x+w-64, rowY+6, 44, 44, "close", false, a.Connected && !a.localFoldersPending, func() {
+			IconButton(p, tr(i18n.KeyUiPagesLeavesE036c99a), x+w-64, rowY+6, 44, 44, "close", false, a.Connected && !a.localFoldersPending, func() {
 				remaining := make([]string, 0, len(folders)-1)
 				remaining = append(remaining, folders[:index]...)
 				remaining = append(remaining, folders[index+1:]...)
@@ -626,7 +627,7 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 		y += h + 16
 	}
 	// preferences_ui.rs extra(tab 1): Action::IslandSettings(4) → tab 132.
-	y = leafAction(p, x, y, w, "播放器与歌词来源", "管理播放器排除列表、在线补全与同步偏移。", "播放器与同步", func() {
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiPagesLeavesB9ec9063), tr(i18n.KeyUiPagesLeavesCa586dfe), tr(i18n.KeyUiPages09b2a4a3), func() {
 		a.openSettings(132)
 	})
 	return y
@@ -635,43 +636,43 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 // ---- tab 2 · 应用通知与历史 (preferences_ui.rs extra tab 2) -----------------------------
 
 func (a *App) notificationPrefsBody(p *Palette, x, y, w float32) float32 {
-	y = leafHeading(p, "应用通知", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPagesLeaves605a85c9), x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"验证码灵动岛", "识别通知中的验证码，点击即可复制；遵循应用筛选和暂停设置。", "VerificationCodeEnabled", true},
-		{"接收应用通知", "在灵动岛显示 Windows 通知。", "NotificationsEnabled", true},
-		{"暂停通知", "暂时暂停应用通知与到期提醒。", "PauseNotifications", false},
-		{"点击通知打开应用", "点击通知正文时打开来源。", "NotificationClickOpenApp", true},
-		{"只接收允许列表", "开启后仅接收列表中的应用。", "NotificationWhitelistEnabled", false},
-		{"屏蔽指定应用", "开启后忽略屏蔽列表中的应用。", "NotificationBlacklistEnabled", false},
+		{tr(i18n.KeyUiPagesLeavesEc6939ad), tr(i18n.KeyUiPagesLeaves5ca2e6cf), "VerificationCodeEnabled", true},
+		{tr(i18n.KeyUiPagesLeavesE7435416), tr(i18n.KeyUiPagesLeaves85891764), "NotificationsEnabled", true},
+		{tr(i18n.KeyUiPagesHomeCards43fb98fb), tr(i18n.KeyUiPagesLeaves2e9afd91), "PauseNotifications", false},
+		{tr(i18n.KeyUiPagesLeaves25f2b27e), tr(i18n.KeyUiPagesLeaves70222dd9), "NotificationClickOpenApp", true},
+		{tr(i18n.KeyUiPagesLeavesA73c2ecd), tr(i18n.KeyUiPagesLeaves7d92c70e), "NotificationWhitelistEnabled", false},
+		{tr(i18n.KeyUiPagesLeaves59c4ed2b), tr(i18n.KeyUiPagesLeavesD833af3b), "NotificationBlacklistEnabled", false},
 	})
 	y = a.leafEditRow(p, x, y, w, "NotificationAllowedApps",
-		"通知允许列表", "应用标识用分号分隔。", "编辑列表", "通知允许列表 · 分号分隔")
+		tr(i18n.KeyUiPagesLeaves78fafacf), tr(i18n.KeyUiPagesLeavesA00fcaa2), tr(i18n.KeyUiPagesLeaves353f5ba0), tr(i18n.KeyUiPagesLeavesE0745bd5))
 	y = a.leafEditRow(p, x, y, w, "NotificationBlockedApps",
-		"通知屏蔽列表", "应用标识用分号分隔。", "编辑列表", "通知屏蔽列表 · 分号分隔")
-	y = leafAction(p, x, y, w, "通知预览", "用本地示例检查横幅外观。", "预览通知", func() {
+		tr(i18n.KeyUiPagesLeaves269080e3), tr(i18n.KeyUiPagesLeavesA00fcaa2), tr(i18n.KeyUiPagesLeaves353f5ba0), tr(i18n.KeyUiPagesLeaves7f033543))
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiPagesLeaves3ab8a785), tr(i18n.KeyUiPagesLeavesBef592f4), tr(i18n.KeyUiPagesIsland7ca5d540), func() {
 		a.command("notificationPreview", nil)
 	})
-	y = leafHeading(p, "消息灵动岛", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPagesLeaves195b3d87), x, y, w)
 	t60 := theme60(p)
 	y += a.imAggregatorCard60(&t60, x, y, w) + 16
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"微信", "默认关闭；存在账号风控风险，开启前需阅读并确认风控警告。", wechatHintsKey, false},
-		{"飞书", "需在飞书中开启 Windows 系统通知。", "FeishuMessageHintsEnabled", true},
-		{"钉钉", "需在钉钉中开启 Windows 系统通知。", "DingTalkMessageHintsEnabled", true},
-		{"企业微信", "仅提醒有新消息，不读取聊天内容。", "WeComMessageHintsEnabled", true},
+		{tr(i18n.KeyUiImAggregator6068406df3), tr(i18n.KeyUiPagesLeaves550084f8), wechatHintsKey, false},
+		{tr(i18n.KeyUiImAggregator60A05c05ae), tr(i18n.KeyUiPagesLeavesBd5a5b8e), "FeishuMessageHintsEnabled", true},
+		{tr(i18n.KeyUiImAggregator6032f35a70), tr(i18n.KeyUiPagesLeavesBb7521bd), "DingTalkMessageHintsEnabled", true},
+		{tr(i18n.KeyUiImAggregator60C1983c6d), tr(i18n.KeyUiPagesLeavesE90f0a2e), "WeComMessageHintsEnabled", true},
 	})
 	if status := stateString(a.State, "", "notificationState", "desktopToast", "message"); status != "" {
 		Label(status, x+8, y, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 		y += 25
 	}
-	y = leafHeading(p, "通知记录", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiDashboardExpanded95ee10e5), x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"保留通知历史", "仅保留点屿实际接收的记录。", "NotificationHistoryEnabled", true},
+		{tr(i18n.KeyUiPagesLeaves419d53e0), tr(i18n.KeyUiPagesLeavesB07fe194), "NotificationHistoryEnabled", true},
 	})
-	y = a.leafRange(p, x, y, w, "历史保留时间", "NotificationHistoryDays", 7, 1, 30, "天", func(v float64) {
+	y = a.leafRange(p, x, y, w, tr(i18n.KeyUiPagesLeavesB97c1586), "NotificationHistoryDays", 7, 1, 30, tr(i18n.KeyWidgetUnitDay), func(v float64) {
 		a.pushNative("NotificationHistoryDays", int(v))
 	})
-	y = leafAction(p, x, y, w, "通知中心", "查看与清理已接收的记录。", "打开通知中心", func() {
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiPagesLeavesD3d59c09), tr(i18n.KeyUiPagesLeaves2a2620c2), tr(i18n.KeyUiPagesLeaves0e21b089), func() {
 		a.navigate(PageNotifications)
 	})
 	return y
@@ -682,47 +683,47 @@ func (a *App) notificationPrefsBody(p *Palette, x, y, w float32) float32 {
 func leafUpdateAction(phase string) (string, string) {
 	switch phase {
 	case "available":
-		return "查看更新", "updateReview"
+		return tr(i18n.KeyUiPagesLeavesDfc1ac74), "updateReview"
 	case "ready":
-		return "重启并安装", "updateApply"
+		return tr(i18n.KeyUiPagesLeaves33292ab3), "updateApply"
 	case "downloading", "switching", "verifying":
-		return "取消下载", "updateCancel"
+		return tr(i18n.KeyUiPagesLeaves7115f2e2), "updateCancel"
 	case "skipped":
-		return "恢复此次更新", "updateUnskip"
+		return tr(i18n.KeyUiPagesLeaves5665abd4), "updateUnskip"
 	case "checking", "applying", "restarting":
 		return "", ""
 	}
-	return "检查更新", "checkUpdate"
+	return tr(i18n.KeyUiPagesLeavesA6df3858), "checkUpdate"
 }
 
 func leafUpdateStatus(phase string) string {
 	switch phase {
 	case "checking":
-		return "正在检查更新…"
+		return tr(i18n.KeyUiPagesLeavesC8bea479)
 	case "available":
-		return "发现新版本"
+		return tr(i18n.KeyUiPagesLeaves01047404)
 	case "downloading":
-		return "正在下载更新"
+		return tr(i18n.KeyUiPagesLeavesE921821c)
 	case "switching":
-		return "正在切换更新源"
+		return tr(i18n.KeyUiPagesLeaves2865f0c4)
 	case "verifying":
-		return "正在校验更新包"
+		return tr(i18n.KeyUiPagesLeavesFa36cd04)
 	case "ready":
-		return "更新已就绪"
+		return tr(i18n.KeyUiPagesLeaves8a26edb0)
 	case "applying":
-		return "正在安装更新"
+		return tr(i18n.KeyUiPagesLeaves51592654)
 	case "restarting":
-		return "正在重启点屿"
+		return tr(i18n.KeyUiPagesLeavesFb05d4ee)
 	case "completed":
-		return "更新已完成"
+		return tr(i18n.KeyUiPagesLeavesD8533b3e)
 	case "failed":
-		return "更新未完成"
+		return tr(i18n.KeyUiPagesLeavesBb823c06)
 	case "cancelled":
-		return "已取消更新"
+		return tr(i18n.KeyUiPagesLeaves8a2d2a67)
 	case "skipped":
-		return "已跳过此次更新"
+		return tr(i18n.KeyUiPagesLeaves8e937ad7)
 	}
-	return "检查软件更新"
+	return tr(i18n.KeyUiPagesLeaves571e8083)
 }
 
 // ---- tab 4 · 启动、窗口与字体 (preferences_ui.rs extra tab 4) ---------------------------
@@ -743,70 +744,70 @@ func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 		return a.generalWindow60(p, x, y, w, setTheme)
 	}
 	s := &p.Scheme
-	y = leafHeading(p, "启动与窗口", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPagesLeaves8ae6c466), x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
-		{"设置开场动画", "全屏字符矩阵解码拼字并变身 Rossela 字标，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
-		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
+		{tr(i18n.KeyHostTrayAutostart), tr(i18n.KeyUiPagesLeaves0df3d521), "AutoStart", false},
+		{tr(i18n.KeyUiPagesLeaves3cdc0534), tr(i18n.KeyUiPagesLeavesCc4b8999), "StartupSignatureEnabled", true},
+		{tr(i18n.KeyUiPagesLeavesA211053c), tr(i18n.KeyUiPagesLeaves61838e8b), "StartupGreetingEnabled", true},
 	})
-	y = leafHeading(p, "天气与日常", x, y, w)
-	y = leafAction(p, x, y, w, "所在城市", "定位后确认，或手动设置天气和降水提醒的城市。", "设置城市", func() {
+	y = leafHeading(p, tr(i18n.KeyUiPagesLeaves1a036082), x, y, w)
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiPagesLeaves8b438244), tr(i18n.KeyUiPagesLeaves1d2fc6e5), tr(i18n.KeyWidgetEditSetCity), func() {
 		a.cityPromptAsked = true
 		a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
 		a.Refresh()
 	})
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"降水与降雪提醒", "提前约两小时提醒预计降水时段，精度随小时或三小时来源而定。", "WeatherAlertsEnabled", true},
+		{tr(i18n.KeyUiPagesLeaves6191034f), tr(i18n.KeyUiPagesLeavesA3c41c83), "WeatherAlertsEnabled", true},
 	})
-	y = leafAction(p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(PageHome) })
-	y = leafChoices(p, x, y, w, "控制中心打开页面", [][2]string{
-		{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"},
-		{"待办", "todos"}, {"设置", "settings"},
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiHome60E4441369), tr(i18n.KeyUiPagesLeaves8a801535), tr(i18n.KeyUiPagesLeavesDf4154c2), func() { a.navigate(PageHome) })
+	y = leafChoices(p, x, y, w, tr(i18n.KeyUiPagesLeavesA61a3fd4), [][2]string{
+		{tr(i18n.KeyUiCoui205060421d), "overview"}, {tr(i18n.KeyUiCoui2049dca265), "island"}, {tr(i18n.KeyIslandBadgeTimer), "timers"},
+		{tr(i18n.KeyCommonTodoTitle), "todos"}, {tr(i18n.KeyCommonActionSettings), "settings"},
 	}, a.leafString("ControlCenterStartPage", "overview"), func(value string) {
 		a.pushNative("ControlCenterStartPage", value)
 	})
-	y = leafChoices(p, x, y, w, "界面主题", [][2]string{
-		{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"},
+	y = leafChoices(p, x, y, w, tr(i18n.KeyUiPagesLeaves31472ea4), [][2]string{
+		{tr(i18n.KeyUiPagesLeavesF4bbd91f), "System"}, {tr(i18n.KeyUiPagesLeaves80ec9e2b), "Light"}, {tr(i18n.KeyUiPagesLeaves30b2c979), "Dark"},
 	}, a.leafString("SettingsTheme", "System"), setTheme)
-	y = leafHeading(p, "快速提醒", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPagesHomeCards31855adc), x, y, w)
 	// TODO: Action::QuickReminder opens the 一句话快速提醒 dialog (field, preview and
 	// quickReminderCommit); the dialog flow lands before this button can work.
-	Button(p, "快速提醒", x, y, 180, 44, "一句话创建提醒", "add", false, true, func() {
+	Button(p, tr(i18n.KeyUiPagesHomeCards31855adc), x, y, 180, 44, tr(i18n.KeyUiPagesLeaves03876984), "add", false, true, func() {
 		a.showQuickReminder = true
 	})
 	y += 64
 	hotkey := a.leafString("QuickReminderHotkey", "")
 	hotkeyDetail := hotkey
 	if hotkeyDetail == "" {
-		hotkeyDetail = "尚未设置"
+		hotkeyDetail = tr(i18n.KeyUiPagesLeavesB5561dd5)
 	}
 	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey",
-		"全局快捷键", hotkeyDetail, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
-	y = leafAction(p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
+		tr(i18n.KeyUiPagesLeavesA2c39c2d), hotkeyDetail, tr(i18n.KeyUiPagesLeaves00cf7a22), tr(i18n.KeyUiPagesLeaves76de3376))
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiPagesLeavesCdfefa7a), tr(i18n.KeyUiPagesLeaves717e090d), tr(i18n.KeyUiPagesIsland9c8d9980), func() {
 		a.command("resetAppearance", nil)
 	})
-	y = leafHeading(p, "字体", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPagesIslandB50d4d83), x, y, w)
 	family := a.leafString("IslandFontFamily", "")
 	if family == "" {
-		family = "默认字体"
+		family = tr(i18n.KeyUiFontpicker622e51a5)
 	}
 	// The font scope panel (132): scope chips write the local FontScope preference.
 	settingCard(x, y, w, 132, s.Container)
-	Label("字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
-	Label(fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
-	Button(p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
+	Label(tr(i18n.KeyUiPagesLeavesF183c20e), x+24, y+14, 14, s.OnSurface, true, w-160)
+	Label(fmt.Sprintf(tr(i18n.KeyUiPagesLeaves4b7ce5fd), family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
+	Button(p, tr(i18n.KeyUiPagesLeavesB088a371), x+w-124, y+16, 100, 34, tr(i18n.KeyUiPagesLeavesB088a371), "", false, a.Connected, func() {
 		a.openFontPicker()
 	})
 	scopeCw := (w - 48 - 16) / 3
-	for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
+	for i, opt := range [][2]string{{tr(i18n.KeyUiPagesLeaves4b1dbfa0), "Island"}, {tr(i18n.KeyUiPagesLeavesF10011a2), "Center"}, {tr(i18n.KeyUiPagesLeaves94100cd7), "Both"}} {
 		value := opt[1]
-		Chip(p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
+		Chip(p, tr(i18n.KeyUiPagesLeavesE14444e4)+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
 			a.Prefs.FontScope == value, func() {
 				a.Prefs.FontScope = value
 				a.savePrefs()
 			})
 	}
-	Label("换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
+	Label(tr(i18n.KeyUiPagesLeaves7e327251), x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
 	y += 148
 	y = a.backupSettingsSection(p, x, y, w)
 	return y
@@ -815,20 +816,20 @@ func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 // ---- tab 5 · 设备连接提醒 (preferences_ui.rs extra tab 5) -------------------------------
 
 func (a *App) devicesBody(p *Palette, x, y, w float32) float32 {
-	y = leafHeading(p, "设备连接", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyWidgetToggleDevConnect), x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"设备连接提醒", "识别设备接入和移除。", "DeviceRemindersEnabled", true},
-		{"耳机连接", "有线与蓝牙耳机接入时提醒。", "HeadphoneConnectionRemindersEnabled", true},
-		{"音响连接", "音响或扬声器接入时提醒。", "SpeakerConnectionRemindersEnabled", true},
-		{"手柄连接", "XInput 与 HID 手柄接入时提醒。", "GamepadConnectionRemindersEnabled", true},
-		{"鼠标连接", "休眠唤醒可能重复连接，原版默认关闭。", "MouseConnectionRemindersEnabled", false},
-		{"键盘连接", "休眠唤醒可能重复连接，原版默认关闭。", "KeyboardConnectionRemindersEnabled", false},
-		{"设备断开", "移除设备时也显示提醒。", "DeviceDisconnectRemindersEnabled", true},
+		{tr(i18n.KeyUiPages0da10a73), tr(i18n.KeyUiPagesLeaves8878d79e), "DeviceRemindersEnabled", true},
+		{tr(i18n.KeyUiPagesLeavesC1fd45b5), tr(i18n.KeyUiPagesLeaves6b73b108), "HeadphoneConnectionRemindersEnabled", true},
+		{tr(i18n.KeyUiPagesLeaves5cd096a6), tr(i18n.KeyUiPagesLeaves51eda58e), "SpeakerConnectionRemindersEnabled", true},
+		{tr(i18n.KeyUiPagesLeaves57befb31), tr(i18n.KeyUiPagesLeaves34feaa17), "GamepadConnectionRemindersEnabled", true},
+		{tr(i18n.KeyUiPagesLeavesBc8758b1), tr(i18n.KeyUiPagesLeavesDb5ee544), "MouseConnectionRemindersEnabled", false},
+		{tr(i18n.KeyUiPagesLeavesF6dbd6e8), tr(i18n.KeyUiPagesLeavesDb5ee544), "KeyboardConnectionRemindersEnabled", false},
+		{tr(i18n.KeyUiPagesLeaves7ee97790), tr(i18n.KeyUiPagesLeaves6c751920), "DeviceDisconnectRemindersEnabled", true},
 	})
-	y = leafAction(p, x, y, w, "设备提醒预览", "显示本地耳机连接示例。", "预览设备", func() {
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiPagesLeaves7f91ff92), tr(i18n.KeyUiPagesLeaves99d9537f), tr(i18n.KeyUiPagesLeaves4a577b96), func() {
 		a.command("devicePreview", map[string]any{"kind": "headphones", "connected": true})
 	})
-	y = leafAction(p, x, y, w, "系统状态提示", "大小写、小键盘、麦克风和触控板状态。", "前往设置", func() {
+	y = leafAction(p, x, y, w, tr(i18n.KeyUiPagesIsland2f2987a3), tr(i18n.KeyUiPagesLeaves24aa314d), tr(i18n.KeyUiPagesLeaves9ea2c95e), func() {
 		a.openSettings(130)
 	})
 	return y
@@ -838,18 +839,18 @@ func (a *App) devicesBody(p *Palette, x, y, w float32) float32 {
 
 // The 12 original cues (dotisle_domain::sound_catalog::CUES): id, name, detail.
 var leafSoundCues = [12][3]string{
-	{"Soft", "柔点", "轻柔圆润 · 推荐通知"},
-	{"Glass", "澄光", "通透轻亮 · 不尖锐"},
-	{"Bell", "轻铃", "温暖和声 · 推荐待办"},
-	{"Connect", "相遇", "轻快上行 · 推荐设备"},
-	{"Bubble", "气泡", "圆润弹起 · 灵巧反馈"},
-	{"Bloom", "花开", "三音绽放 · 轻盈舒展"},
-	{"Ripple", "涟漪", "细小回响 · 安静提醒"},
-	{"Breeze", "微风", "缓入轻落 · 柔和低频"},
-	{"Wood", "木语", "短促木质 · 克制清晰"},
-	{"Rise", "上扬", "三阶轻跃 · 积极反馈"},
-	{"Drop", "落点", "两音收束 · 自然落下"},
-	{"Finish", "和鸣", "完整和弦 · 完成提醒"},
+	{"Soft", tr(i18n.KeyUiPagesLeaves072d5355), tr(i18n.KeyUiPagesLeaves1b5c86e2)},
+	{"Glass", tr(i18n.KeyUiPagesLeaves3d47d695), tr(i18n.KeyUiPagesLeavesF714f446)},
+	{"Bell", tr(i18n.KeyUiPagesLeavesD53a696a), tr(i18n.KeyUiPagesLeaves9ff92cf5)},
+	{"Connect", tr(i18n.KeyUiPagesLeaves252ef75f), tr(i18n.KeyUiPagesLeaves3dbff6f1)},
+	{"Bubble", tr(i18n.KeyUiPagesLeavesD9be7c73), tr(i18n.KeyUiPagesLeavesCa82185c)},
+	{"Bloom", tr(i18n.KeyUiPagesLeaves6a8eee31), tr(i18n.KeyUiPagesLeaves33fd965e)},
+	{"Ripple", tr(i18n.KeyUiPagesLeavesB6f1b62e), tr(i18n.KeyUiPagesLeavesEe7d7f71)},
+	{"Breeze", tr(i18n.KeyUiPagesLeavesA9f17921), tr(i18n.KeyUiPagesLeaves4462b9b3)},
+	{"Wood", tr(i18n.KeyUiPagesLeavesA1c6a9cd), tr(i18n.KeyUiPagesLeavesB15b10c8)},
+	{"Rise", tr(i18n.KeyUiPagesLeavesF30e19e3), tr(i18n.KeyUiPagesLeaves4c685b08)},
+	{"Drop", tr(i18n.KeyUiPagesLeaves577b417f), tr(i18n.KeyUiPagesLeavesC3dc6bdd)},
+	{"Finish", tr(i18n.KeyUiPagesLeaves9b984a1d), tr(i18n.KeyUiPagesLeavesE3143779)},
 }
 
 // leafDefaultCue is sound_catalog::default_for.
@@ -868,8 +869,8 @@ var leafSoundOpen = [3]bool{}
 
 func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	Label("12 款原创短音 · 柔和起落、统一音量", x, y+4, 13, s.OnSurfaceVariant, false, w-210)
-	Button(p, "恢复推荐音色", x+w-120, y-2, 120, 32, "恢复推荐音色", "", true, true, func() {
+	Label(tr(i18n.KeyUiPagesLeaves98d84e24), x, y+4, 13, s.OnSurfaceVariant, false, w-210)
+	Button(p, tr(i18n.KeyUiPagesLeaves0dcf6f67), x+w-120, y-2, 120, 32, tr(i18n.KeyUiPagesLeaves0dcf6f67), "", true, true, func() {
 		a.command("resetBuiltinSounds", nil)
 	})
 	y += 44
@@ -883,11 +884,11 @@ func (a *App) soundsBody(p *Palette, x, y, w float32) float32 {
 		path    string
 		level   float64
 	}{
-		{0, "应用通知", "Notification", "NotificationSoundEnabled", "NotificationSound",
+		{0, tr(i18n.KeyUiPagesLeaves605a85c9), "Notification", "NotificationSoundEnabled", "NotificationSound",
 			"NotificationVolume", "NotificationSoundPath", 35},
-		{1, "待办与计时", "Todo", "TodoSoundEnabled", "TodoSound",
+		{1, tr(i18n.KeyUiPagesLeaves22a30aae), "Todo", "TodoSoundEnabled", "TodoSound",
 			"TodoVolume", "TodoSoundPath", 45},
-		{2, "设备连接", "Device", "DeviceSoundEnabled", "DeviceSound",
+		{2, tr(i18n.KeyWidgetToggleDevConnect), "Device", "DeviceSoundEnabled", "DeviceSound",
 			"DeviceVolume", "DeviceSoundPath", 55},
 	}
 	for _, sec := range sections {
@@ -935,7 +936,7 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 		}
 		return s.Container
 	}())
-	headerHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w-100), style.Height(76), style.Cursor(style.CursorPointer)).Label("切换" + title)
+	headerHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w-100), style.Height(76), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiPagesLeaves2f116b7d) + title)
 	hoverLayer(&headerHit, style.Transparent, ink, true)
 	// TODO(mygo 1.0): this handler changes leafSoundOpen[index], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	headerHit.OnClick(func() {
@@ -945,16 +946,16 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 	volumeNow := math.Round(a.leafFloat(volume, level))
 	Label(fmt.Sprintf("%s · %d%%", func() string {
 		if custom {
-			return "自定义 WAV"
+			return tr(i18n.KeyUiPagesLeaves64becc25)
 		}
 		return cueName
 	}(), int(volumeNow)), x+24, y+40, 12, ink, false, w-250)
-	expand := "展开 ∨"
+	expand := tr(i18n.KeyUiPagesLeavesDd079c0d)
 	if open {
-		expand = "收起 ∧"
+		expand = tr(i18n.KeyUiPagesLeavesCc33110c)
 	}
 	Label(expand, x+w-150, y+29, 12, ink, false, 50)
-	Button(p, "试听"+title, x+w-86, y+22, 68, 32, "试听", "", true, true, func() {
+	Button(p, tr(i18n.KeyUiPagesLeaves854b122e)+title, x+w-86, y+22, 68, 32, tr(i18n.KeyUiPagesLeaves854b122e), "", true, true, func() {
 		a.command(previewCommand, previewValue(""))
 	})
 	y += 88
@@ -963,7 +964,7 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 	}
 	// 启用提示音 toggle.
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"启用提示音", "温和提醒，不改变其他应用或系统音量。", enabled, true},
+		{tr(i18n.KeyUiPagesLeaves339335df), tr(i18n.KeyUiPagesLeaves5f373523), enabled, true},
 	})
 	// The 12-cue list: 12*56+16 panel with 52px rows and the radio circles.
 	listH := float32(len(leafSoundCues))*56 + 16
@@ -983,7 +984,7 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 		// The hit layer spans the row like the selected background; the 试听 button
 		// is built after it, so it stays on top and keeps its own click target.
 		// TODO(mygo 1.0): .Top(rowY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		rowHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+8), style.Top(rowY), style.Width(w-16), style.Height(52), style.Radius(16), style.Cursor(style.CursorPointer)).Label("选择音色" + cue[1])
+		rowHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x+8), style.Top(rowY), style.Width(w-16), style.Height(52), style.Radius(16), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiPagesLeaves509f1be0) + cue[1])
 		hoverLayer(&rowHit, style.Transparent, rowInk, true)
 		rowHit.OnClick(func() {
 			a.command("soundSelect", map[string]any{"category": prefix, "source": "Builtin", "kind": cueID})
@@ -1009,23 +1010,23 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 		ui.Box().Style(style.Position(style.Absolute), style.Left(x+32-innerR), style.Top(radioY-innerR), style.Width(2*innerR), style.Height(2*innerR), style.Radius(innerR), style.Background(Col(innerRGB)))
 		Label(cue[1], x+54, rowY+7, 14, rowInk, true, w-200)
 		Label(cue[2], x+54, rowY+29, 11, rowInk, false, w-200)
-		Button(p, "试听音色"+cue[1], x+w-92, rowY+7, 68, 38, "试听", "", true, true, func() {
+		Button(p, tr(i18n.KeyUiPagesLeaves67472ea1)+cue[1], x+w-92, rowY+7, 68, 38, tr(i18n.KeyUiPagesLeaves854b122e), "", true, true, func() {
 			a.command(previewCommand, previewValue(cueID))
 		})
 	}
 	y += listH + 16
 	// 音量 range.
-	y = a.leafRange(p, x, y, w, "音量", volume, level, 0, 100, "%", func(v float64) {
+	y = a.leafRange(p, x, y, w, tr(i18n.KeyWidgetAudioVolume), volume, level, 0, 100, "%", func(v float64) {
 		a.pushNative(volume, int(v))
 	})
 	// 自定义 WAV editor (Action::EditSetting on the path key).
 	wavDetail := customPath
 	if wavDetail == "" {
-		wavDetail = "本地 PCM WAV · 可选"
+		wavDetail = tr(i18n.KeyUiPagesLeavesB6d2939a)
 	}
-	y = a.leafEditRow(p, x, y, w, path, "自定义 WAV", wavDetail, "设置文件", "PCM WAV 完整路径 · 留空使用内置音色")
+	y = a.leafEditRow(p, x, y, w, path, tr(i18n.KeyUiPagesLeaves64becc25), wavDetail, tr(i18n.KeyUiPagesLeaves7900aa01), tr(i18n.KeyUiPagesLeavesEb3c444a))
 	if customPath != "" {
-		Button(p, "使用自定义音效"+title, x, y, leafMinF(w, 220), 40, "使用已保存的自定义文件", "", true, true, func() {
+		Button(p, tr(i18n.KeyUiPagesLeaves57deda2e)+title, x, y, leafMinF(w, 220), 40, tr(i18n.KeyUiPagesLeaves09d7a233), "", true, true, func() {
 			a.command("soundSelect", map[string]any{"category": prefix, "source": "Custom"})
 		})
 		y += 56
@@ -1044,15 +1045,15 @@ func leafMinF(a, b float32) float32 {
 
 func (a *App) appRulesBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = leafHeading(p, "按应用提醒", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPages61074587), x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"进入应用时提醒", "进入指定应用时显示预设提醒。", "AppEntryRemindersEnabled", false},
-		{"前台使用时长提醒", "按每天累计前台使用时间提醒。", "AppUsageRemindersEnabled", false},
+		{tr(i18n.KeyUiPagesLeaves75cf9eff), tr(i18n.KeyUiPagesLeavesBd0a3b3d), "AppEntryRemindersEnabled", false},
+		{tr(i18n.KeyUiPagesLeaves17d74f32), tr(i18n.KeyUiPagesLeavesBdb30d3b), "AppUsageRemindersEnabled", false},
 	})
 	// TODO: Action::EditRule(None) opens the 新建应用提醒 dialog (name, path, message,
 	// cooldown and threshold fields, trigger chip, appRuleSave); the dialog flow
 	// lands before this button can work.
-	Button(p, "新建应用提醒", x, y, 176, 44, "新建应用提醒", "add", false, true, func() {
+	Button(p, tr(i18n.KeyUiPagesDialogsBc95f6f3), x, y, 176, 44, tr(i18n.KeyUiPagesDialogsBc95f6f3), "add", false, true, func() {
 		a.ruleEditID = ""
 		a.showRuleDialog = true
 	})
@@ -1066,20 +1067,20 @@ func (a *App) appRulesBody(p *Palette, x, y, w float32) float32 {
 		id := leafStr(rule["id"], "")
 		enabled := rule["enabled"] == true
 		settingCard(x, y, w, 164, s.Container)
-		Label(leafStr(rule["name"], "应用提醒"), x+24, y+14, 18, s.OnSurface, true, w-260)
+		Label(leafStr(rule["name"], tr(i18n.KeyUiPagesLeaves4cc1abfd)), x+24, y+14, 18, s.OnSurface, true, w-260)
 		Label(leafStr(rule["message"], ""), x+24, y+46, 13, s.OnSurfaceVariant, false, w-48)
 		Label(leafStr(rule["executablePath"], ""), x+24, y+74, 11, s.OnSurfaceVariant, false, w-48)
 		// Action::EditRule(Some(id)): the rule dialog pre-fills from this row.
-		Button(p, "编辑规则"+id, x+24, y+110, 100, 36, "编辑", "", true, true, func() {
+		Button(p, tr(i18n.KeyUiPagesLeaves13794d21)+id, x+24, y+110, 100, 36, tr(i18n.KeyIslandAiEdit), "", true, true, func() {
 			a.ruleEditID = id
 			a.showRuleDialog = true
 		})
-		action, label := "enable", "启用"
+		action, label := "enable", tr(i18n.KeyUiModulesHubD4e9ca3d)
 		if enabled {
-			action, label = "disable", "停用"
+			action, label = "disable", tr(i18n.KeyUiPagesLeavesD989e551)
 		}
 		revision := rule["revision"]
-		Button(p, label+"规则"+id, x+136, y+110, 120, 36, label, "", true, true, func() {
+		Button(p, label+tr(i18n.KeyUiPagesLeavesEd904c68)+id, x+136, y+110, 120, 36, label, "", true, true, func() {
 			a.command("appRuleAction", map[string]any{"id": id, "action": action, "revision": revision})
 		})
 		y += 180
@@ -1090,25 +1091,25 @@ func (a *App) appRulesBody(p *Palette, x, y, w float32) float32 {
 // ---- tab 8 · 计时与待办偏好 (preferences_ui.rs extra tab 8) ------------------------------
 
 func (a *App) focusPrefsBody(p *Palette, x, y, w float32) float32 {
-	y = leafHeading(p, "待办与专注", x, y, w)
+	y = leafHeading(p, tr(i18n.KeyUiPagesLeavesA5d2c0a9), x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"待办到期提醒", "到期后显示提醒。", "TodoRemindersEnabled", true},
-		{"待办灵动岛组件", "有未完成待办时可切换到清单。", "TodoIslandEnabled", true},
-		{"专注正向计时", "为新建专注计时使用正向显示。", "FocusCountUp", false},
-		{"锁屏暂停专注", "解锁后可逐项继续计时。", "FocusPauseOnLock", false},
+		{tr(i18n.KeyUiPagesLeavesB081bb22), tr(i18n.KeyUiPagesLeavesEc41b0e6), "TodoRemindersEnabled", true},
+		{tr(i18n.KeyUiPagesLeaves3d1818ac), tr(i18n.KeyUiPagesLeaves60763fd7), "TodoIslandEnabled", true},
+		{tr(i18n.KeyUiPagesLeaves2477d23c), tr(i18n.KeyUiPagesLeaves1e09d4ba), "FocusCountUp", false},
+		{tr(i18n.KeyUiPagesLeaves78a7f61c), tr(i18n.KeyUiPagesLeavesA53705c7), "FocusPauseOnLock", false},
 	})
-	return a.islandColorRow(p, x, y, w, "新待办默认颜色", "TodoDefaultColor", "#F3D79B")
+	return a.islandColorRow(p, x, y, w, tr(i18n.KeyUiPagesLeaves0eb6927c), "TodoDefaultColor", "#F3D79B")
 }
 
 // ---- tab 9 · 模块管理 (module_management.rs render) --------------------------------------
 
 // The 15 internal modules (dotisle_module_api::MODULES): id, label.
 var leafModules = [15][2]string{
-	{"core", "CORE 核心"}, {"desktop", "桌面组件渲染"}, {"focus", "计时与流程"},
-	{"todos", "待办与快捷提醒"}, {"music", "音乐与播放器"}, {"lyrics", "歌词检索与同步"},
-	{"notifications", "通知接收"}, {"history", "通知历史"}, {"automation", "应用提醒规则"},
-	{"devices", "设备连接提醒"}, {"osd", "系统状态提示"}, {"sound", "音效"},
-	{"widgets", "桌面组件"}, {"themes", "主题与配色"}, {"glow", "外围光效"},
+	{"core", tr(i18n.KeyUiPagesLeaves0bbd3fc6)}, {"desktop", tr(i18n.KeyUiPagesLeaves8e246514)}, {"focus", tr(i18n.KeyUiPagesLeavesA031a40b)},
+	{"todos", tr(i18n.KeyUiPagesLeavesD1dd8182)}, {"music", tr(i18n.KeyUiPagesLeaves0bc0997b)}, {"lyrics", tr(i18n.KeyUiPagesLeavesD263b1a9)},
+	{"notifications", tr(i18n.KeyUiPagesLeaves18d4c712)}, {"history", tr(i18n.KeyUiPagesLeaves95d01541)}, {"automation", tr(i18n.KeyUiPagesLeavesE09c5a71)},
+	{"devices", tr(i18n.KeyUiPages0da10a73)}, {"osd", tr(i18n.KeyUiPagesIsland2f2987a3)}, {"sound", tr(i18n.KeyUiPagesLeaves505e64c2)},
+	{"widgets", tr(i18n.KeyUiCoui204c54093a)}, {"themes", tr(i18n.KeyUiPagesLeaves72b8407a)}, {"glow", tr(i18n.KeyUiPagesLeaves3c58bb98)},
 }
 
 // leafModuleVersion reads the module version from the moduleManagement snapshot,
@@ -1130,7 +1131,7 @@ func (a *App) leafModuleVersion(id string) string {
 			return v
 		}
 	}
-	return "尚未读取"
+	return tr(i18n.KeyUiPagesLeaves94e0d116)
 }
 
 func (a *App) moduleManagerBody(p *Palette, x, y, w float32) float32 {
@@ -1142,19 +1143,19 @@ func (a *App) moduleManagerBody(p *Palette, x, y, w float32) float32 {
 	phase := leafStr(state["phase"], "idle")
 	busy := phase == "checking" || phase == "applying"
 	staged := phase == "staged"
-	Label("每个功能独立更新，CORE 也可以替换", x, y, 19, s.OnSurface, true, w)
+	Label(tr(i18n.KeyUiPagesLeaves92cc312d), x, y, 19, s.OnSurface, true, w)
 	y += 34
-	Label("只选择可信的内部 DLL。校验通过后重启安装，启动失败会恢复原模块。", x, y, 12, s.OnSurfaceVariant, false, w)
+	Label(tr(i18n.KeyUiPagesLeaves3c6eaf38), x, y, 12, s.OnSurfaceVariant, false, w)
 	y += 32
 	settingCard(x, y, w, 132, s.Container)
-	Label(leafStr(state["message"], "连接主程序后可以查看模块版本"), x+20, y+16, 13, s.OnSurface, true, w-40)
-	Button(p, "刷新模块", x+20, y+66, 142, 42, "刷新模块", "", !busy, !busy, func() {
+	Label(leafStr(state["message"], tr(i18n.KeyUiPagesLeaves9d4a45cd)), x+20, y+16, 13, s.OnSurface, true, w-40)
+	Button(p, tr(i18n.KeyUiPagesLeaves145ffc0e), x+20, y+66, 142, 42, tr(i18n.KeyUiPagesLeaves145ffc0e), "", !busy, !busy, func() {
 		a.command("moduleRefresh", nil)
 	})
-	Button(p, "安装并重启", x+178, y+66, 154, 42, "安装并重启", "", staged, staged, func() {
+	Button(p, tr(i18n.KeyUiPagesLeaves8cbb7981), x+178, y+66, 154, 42, tr(i18n.KeyUiPagesLeaves8cbb7981), "", staged, staged, func() {
 		a.command("moduleApply", map[string]any{"callerSettingsPid": os.Getpid()})
 	})
-	Button(p, "取消暂存", x+348, y+66, 142, 42, "取消暂存", "", staged, staged, func() {
+	Button(p, tr(i18n.KeyUiPagesLeaves807956f3), x+348, y+66, 142, 42, tr(i18n.KeyUiPagesLeaves807956f3), "", staged, staged, func() {
 		a.command("moduleCancel", nil)
 	})
 	y += 152
@@ -1165,10 +1166,10 @@ func (a *App) moduleManagerBody(p *Palette, x, y, w float32) float32 {
 		Label(fmt.Sprintf("dotisle_%s.dll · %s · API 1", id, a.leafModuleVersion(id)),
 			x+20, y+55, 12, s.OnSurfaceVariant, false, w-365)
 		// platform::choose_module: native file dialog, then moduleStage {"id","path"}.
-		Button(p, "选择替换"+id, x+w-324, y+34, 142, 42, "选择替换 DLL", "", !busy, !busy, func() {
+		Button(p, tr(i18n.KeyUiPagesLeavesC381ffe0)+id, x+w-324, y+34, 142, 42, tr(i18n.KeyUiPagesLeavesAd981476), "", !busy, !busy, func() {
 			a.pickModuleDLL(id)
 		})
-		Button(p, "恢复上一版本"+id, x+w-166, y+34, 146, 42, "恢复上一版本", "", !busy, !busy, func() {
+		Button(p, tr(i18n.KeyUiPagesLeavesFb5a7208)+id, x+w-166, y+34, 146, 42, tr(i18n.KeyUiPagesLeavesFb5a7208), "", !busy, !busy, func() {
 			a.command("moduleRollback", map[string]any{"id": id})
 		})
 		y += 128

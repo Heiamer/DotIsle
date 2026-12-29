@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"image/png"
 	"os"
@@ -20,9 +21,9 @@ func verifyDesign(output, data, cover string, coverage *[]map[string]any) error 
 			theme = "Dark"
 		}
 		return &App{Prefs: prefs.Default(), Data: data, State: map[string]any{
-			"pendingPage": "", "version": "5.2.0", "title": "此刻，正在聆听", "artist": "验收示例",
+			"pendingPage": "", "version": "5.2.0", "title": tr(i18n.KeyUiVerification6d52a883), "artist": tr(i18n.KeyUiVerification7cfe16c6),
 			"settings":     map[string]any{"SettingsTheme": theme, "Animation": true},
-			"musicPreview": map[string]any{"coverPath": cover, "lyricFrame": map[string]any{"currentLine": "把这一刻留给自己"}},
+			"musicPreview": map[string]any{"coverPath": cover, "lyricFrame": map[string]any{"currentLine": tr(i18n.KeyUiVerificationC4469262)}},
 		}}
 	}
 	capture := func(name string, tt *ui.Tester) error {
@@ -43,7 +44,7 @@ func verifyDesign(output, data, cover string, coverage *[]map[string]any) error 
 		a.wechatWarning = &wechatWarning{deadline: time.Now().Add(wechatWarningDelay)}
 		warning := ui.NewTester(a.View, WindowW, WindowH)
 		warning.Frame()
-		if _, ok := warning.Find("取消启用微信提醒"); !ok {
+		if _, ok := warning.Find(tr(i18n.KeyUiVerificationDesign7271db2d)); !ok {
 			return fmt.Errorf("missing WeChat warning dialog controls")
 		}
 		if err := capture(fmt.Sprintf("wechat-warning-%t", dark), warning); err != nil {
@@ -58,7 +59,7 @@ func verifyDesign(output, data, cover string, coverage *[]map[string]any) error 
 		for i, key := range a.scrollPages() {
 			a.deckTo(float64(i)*deckStep, true)
 			tt.Frame()
-			r, ok := tt.Find("浏览" + overviewName(key) + "卡片")
+			r, ok := tt.Find(tr(i18n.KeyUiPagesHomeEf23ea67) + overviewName(key) + tr(i18n.KeyUiPagesHome46b64b21))
 			if !ok {
 				return fmt.Errorf("missing scroll page %s", key)
 			}
@@ -91,13 +92,13 @@ func verifyDesign(output, data, cover string, coverage *[]map[string]any) error 
 			a.musicEditor.Scroll = ui.ScrollState{}
 			tt.Frame()
 			tt.Frame()
-			left, lok := tt.Find("布局预览面板")
-			right, rok := tt.Find("布局调整面板")
+			left, lok := tt.Find(tr(i18n.KeyUiLayoutEditor2b59823e))
+			right, rok := tt.Find(tr(i18n.KeyUiLayoutEditorD6c8f7a6))
 			if !lok || !rok || left.Y != right.Y || left.H != right.H || left.Y+left.H > WindowH-24 {
 				return fmt.Errorf("editor panes escaped the viewport: %v %v", left, right)
 			}
 			if tab == 0 {
-				for _, label := range []string{"布局横向", "布局纵向", "布局宽度"} {
+				for _, label := range []string{tr(i18n.KeyUiVerificationDesign2c02094a), tr(i18n.KeyUiVerificationDesignB1725b99), tr(i18n.KeyUiVerificationDesignE4e6bc6f)} {
 					r, ok := tt.Find(label)
 					if !ok || r.Y+r.H > WindowH-24 {
 						return fmt.Errorf("editor slider off screen: %s %v", label, r)

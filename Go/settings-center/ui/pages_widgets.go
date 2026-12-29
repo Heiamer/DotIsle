@@ -8,6 +8,7 @@ package ui
 
 import (
 	"cmp"
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"slices"
@@ -56,53 +57,53 @@ func widgetKindLabel(kind string) string {
 
 // 向下兼容旧版持久化组件中文名称映射（不占新组件库网格，已摆放组件仍正常显示）
 var widgetLegacyKindLabels = map[string]string{
-	"note": "便签", "anniversary": "纪念日倒数", "today": "今日概览",
-	"battery": "电量", "storage": "存储空间", "worldClock": "世界时钟",
-	"launcher": "快捷启动", "focusStats": "专注统计", "schedule": "日程倒计时",
-	"screenTime": "用机时长", "analogClock": "模拟表盘", "activityRings": "效率三环",
-	"quickDock": "控制矩阵", "dropzone": "文件暂存台", "systemPro": "性能探针 Pro",
-	"appFolder": "应用文件夹", "yearProgress": "年度进度", "pomodoro": "极简番茄钟",
-	"habitTracker": "每日习惯打卡", "volumeSlider": "音量与亮度", "countdown": "事件倒计时",
-	"uptime": "系统运行时长", "waterGoal": "饮水打卡", "shortcuts": "系统快捷",
-	"cpuTemp": "硬件温度", "diskSpeed": "磁盘读写", "clipboard": "剪贴板速览",
-	"whiteNoise": "白噪音氛围", "daylight": "昼夜日照", "miniCalendar": "极简周历",
-	"glassClock": "透明玻璃时钟", "squareClock": "方形刻度表盘",
-	"weatherForecast": "多维气象预报", "netQuality": "网络延迟监测",
+	"note": tr(i18n.KeyUiPagesWidgets85c9e798), "anniversary": tr(i18n.KeyUiPagesWidgetsE96700f1), "today": tr(i18n.KeyWidgetTodayTitle),
+	"battery": tr(i18n.KeyCommonSysBattery), "storage": tr(i18n.KeyWidgetStorageTitle), "worldClock": tr(i18n.KeyUiPagesWidgets149f0fd0),
+	"launcher": tr(i18n.KeyWidgetLauncherTitle), "focusStats": tr(i18n.KeyUiPagesWidgets478e7a43), "schedule": tr(i18n.KeyWidgetDeadlineTitle),
+	"screenTime": tr(i18n.KeyUiHome60E4441369), "analogClock": tr(i18n.KeyWidgetClockAnalog), "activityRings": tr(i18n.KeyWidgetRingsTitle),
+	"quickDock": tr(i18n.KeyUiPagesWidgets3221dc06), "dropzone": tr(i18n.KeyWidgetShelfTitle), "systemPro": tr(i18n.KeyWidgetSysProbePro),
+	"appFolder": tr(i18n.KeyWidgetAppfolderTitle), "yearProgress": tr(i18n.KeyUiPagesWidgetsAfc319e8), "pomodoro": tr(i18n.KeyWidgetFocusMinimalPomo),
+	"habitTracker": tr(i18n.KeyUiPagesWidgets6d27cf4a), "volumeSlider": tr(i18n.KeyUiPagesWidgetsFf59592e), "countdown": tr(i18n.KeyWidgetCountdownEvent),
+	"uptime": tr(i18n.KeyWidgetUptimeTitle), "waterGoal": tr(i18n.KeyWidgetWaterCheckin), "shortcuts": tr(i18n.KeyUiPagesWidgets12c863f6),
+	"cpuTemp": tr(i18n.KeyUiPagesWidgets8ca25ff2), "diskSpeed": tr(i18n.KeyWidgetDiskTitle), "clipboard": tr(i18n.KeyWidgetClipQuickView),
+	"whiteNoise": tr(i18n.KeyWidgetNoiseAmbient), "daylight": tr(i18n.KeyUiPagesWidgetsDccce213), "miniCalendar": tr(i18n.KeyUiPagesWidgets8ce8fa42),
+	"glassClock": tr(i18n.KeyUiPagesWidgetsFb7f2ba8), "squareClock": tr(i18n.KeyUiPagesWidgetsEf52dfd9),
+	"weatherForecast": tr(i18n.KeyWidgetWeatherMultiForecast), "netQuality": tr(i18n.KeyUiPagesWidgetsB4d9ae2e),
 }
 
 // 全量 50 款原生 Skia + Yoga 桌面小组件（效率与日程 21 / 音乐与桌搭 13 / 硬件与性能 16）。
 var widgetKindLabels = []widgetLibraryEntry{
 	// 核心精选主力（置顶展示）
-	{"clock", "时钟"}, {"calendar", "日历"}, {"todos", "待办"},
-	{"focus", "专注计时"}, {"weather", "天气"}, {"lunarCalendar", "公农历月历"},
-	{"music", "音乐"}, {"vinylRecord", "黑胶唱片"}, {"moonPhase", "实时月相"},
-	{"photoFrame", "桌面相框"}, {"quote", "杂志日签"},
-	{"system", "系统状态"}, {"aiQuota", "AI 额度监控"}, {"wireless", "无线设备电量"},
-	{"netSpeed", "实时网速"}, {"quickToggle", "极简微件开关"},
+	{"clock", tr(i18n.KeyUiDesktopAppleCb6d970c)}, {"calendar", tr(i18n.KeyUiPagesHomeCards2ecbc116)}, {"todos", tr(i18n.KeyCommonTodoTitle)},
+	{"focus", tr(i18n.KeyWidgetFocusTitle)}, {"weather", tr(i18n.KeyWidgetWeatherTitle)}, {"lunarCalendar", tr(i18n.KeyUiPagesWidgets1f76b22b)},
+	{"music", tr(i18n.KeyUiDashboardAfb3c40c)}, {"vinylRecord", tr(i18n.KeyUiPagesWidgetsC9ab381f)}, {"moonPhase", tr(i18n.KeyUiPagesWidgets494f4d04)},
+	{"photoFrame", tr(i18n.KeyWidgetPhotoTitle)}, {"quote", tr(i18n.KeyUiPagesWidgetsB4217d41)},
+	{"system", tr(i18n.KeyIslandOsdSysStatus)}, {"aiQuota", tr(i18n.KeyWidgetQuotaMonitorTitle)}, {"wireless", tr(i18n.KeyWidgetWirelessBatteryTitle)},
+	{"netSpeed", tr(i18n.KeyWidgetNetTitle)}, {"quickToggle", tr(i18n.KeyUiPagesWidgets939f4928)},
 	// 扩展全量 34 款原生 Skia + Yoga 小组件
-	{"analogClock", "模拟表盘"}, {"squareClock", "方形刻度表盘"}, {"glassClock", "透明玻璃时钟"},
-	{"worldClock", "世界时钟"}, {"yearProgress", "年度进度"}, {"uptime", "系统运行时长"},
-	{"note", "便签"}, {"anniversary", "纪念日倒数"}, {"countdown", "事件倒计时"},
-	{"schedule", "日程倒计时"}, {"today", "今日概览"}, {"miniCalendar", "极简周历"},
-	{"pomodoro", "极简番茄钟"}, {"focusStats", "专注统计"}, {"screenTime", "用机时长"},
-	{"activityRings", "效率三环"}, {"habitTracker", "每日习惯打卡"}, {"waterGoal", "饮水打卡"},
-	{"whiteNoise", "白噪音氛围"}, {"daylight", "昼夜日照"}, {"weatherForecast", "多维气象预报"},
-	{"battery", "电量"}, {"storage", "存储空间"}, {"systemPro", "性能探针 Pro"},
-	{"cpuTemp", "硬件温度"}, {"diskSpeed", "磁盘读写"}, {"netQuality", "网络延迟监测"},
-	{"quickDock", "控制矩阵"}, {"shortcuts", "系统快捷"}, {"launcher", "快捷启动"},
-	{"appFolder", "应用文件夹"}, {"volumeSlider", "音量与亮度"},
-	{"clipboard", "剪贴板速览"}, {"dropzone", "文件暂存台"},
+	{"analogClock", tr(i18n.KeyWidgetClockAnalog)}, {"squareClock", tr(i18n.KeyUiPagesWidgetsEf52dfd9)}, {"glassClock", tr(i18n.KeyUiPagesWidgetsFb7f2ba8)},
+	{"worldClock", tr(i18n.KeyUiPagesWidgets149f0fd0)}, {"yearProgress", tr(i18n.KeyUiPagesWidgetsAfc319e8)}, {"uptime", tr(i18n.KeyWidgetUptimeTitle)},
+	{"note", tr(i18n.KeyUiPagesWidgets85c9e798)}, {"anniversary", tr(i18n.KeyUiPagesWidgetsE96700f1)}, {"countdown", tr(i18n.KeyWidgetCountdownEvent)},
+	{"schedule", tr(i18n.KeyWidgetDeadlineTitle)}, {"today", tr(i18n.KeyWidgetTodayTitle)}, {"miniCalendar", tr(i18n.KeyUiPagesWidgets8ce8fa42)},
+	{"pomodoro", tr(i18n.KeyWidgetFocusMinimalPomo)}, {"focusStats", tr(i18n.KeyUiPagesWidgets478e7a43)}, {"screenTime", tr(i18n.KeyUiHome60E4441369)},
+	{"activityRings", tr(i18n.KeyWidgetRingsTitle)}, {"habitTracker", tr(i18n.KeyUiPagesWidgets6d27cf4a)}, {"waterGoal", tr(i18n.KeyWidgetWaterCheckin)},
+	{"whiteNoise", tr(i18n.KeyWidgetNoiseAmbient)}, {"daylight", tr(i18n.KeyUiPagesWidgetsDccce213)}, {"weatherForecast", tr(i18n.KeyWidgetWeatherMultiForecast)},
+	{"battery", tr(i18n.KeyCommonSysBattery)}, {"storage", tr(i18n.KeyWidgetStorageTitle)}, {"systemPro", tr(i18n.KeyWidgetSysProbePro)},
+	{"cpuTemp", tr(i18n.KeyUiPagesWidgets8ca25ff2)}, {"diskSpeed", tr(i18n.KeyWidgetDiskTitle)}, {"netQuality", tr(i18n.KeyUiPagesWidgetsB4d9ae2e)},
+	{"quickDock", tr(i18n.KeyUiPagesWidgets3221dc06)}, {"shortcuts", tr(i18n.KeyUiPagesWidgets12c863f6)}, {"launcher", tr(i18n.KeyWidgetLauncherTitle)},
+	{"appFolder", tr(i18n.KeyWidgetAppfolderTitle)}, {"volumeSlider", tr(i18n.KeyUiPagesWidgetsFf59592e)},
+	{"clipboard", tr(i18n.KeyWidgetClipQuickView)}, {"dropzone", tr(i18n.KeyWidgetShelfTitle)},
 }
 
 // 桌面小组件提供 5 档材质，涵盖晶透玻璃、莫奈毛玻璃、彩色动态卡与纯色极简。
 var widgetMaterials = []struct {
 	key, label, en string
 }{
-	{"liquidGlass", "晶透玻璃", "Crystal Glass"},
-	{"monetFrost", "莫奈毛玻璃", "Monet Frost"},
-	{"colorCard", "彩色动态卡", "Color Card"},
-	{"solidDark", "纯黑曜石", "Solid Dark"},
-	{"solidLight", "纯白极简", "Solid Light"},
+	{"liquidGlass", tr(i18n.KeyUiPagesWidgets89747b2a), "Crystal Glass"},
+	{"monetFrost", tr(i18n.KeyWidgetMatMonetFrost), "Monet Frost"},
+	{"colorCard", tr(i18n.KeyWidgetMatColorCard), "Color Card"},
+	{"solidDark", tr(i18n.KeyWidgetMatSolidDark), "Solid Dark"},
+	{"solidLight", tr(i18n.KeyWidgetMatSolidLight), "Solid Light"},
 }
 
 // normalizeWidgetMaterial 规范化材质键，向下兼容历史 lumen / acrylic 持久化键。
@@ -131,7 +132,7 @@ func widgetMaterialLabel(key string) string {
 			return m.label
 		}
 	}
-	return "晶透玻璃"
+	return tr(i18n.KeyUiPagesWidgets89747b2a)
 }
 
 // widgetLibraryValue 读取小组件库的临时选择（存放在仅由组件页使用的 widgetSizes 映射中）。
@@ -212,16 +213,18 @@ func widgetLibraryOpacityValue(fraction float64) float64 {
 func widgetCategoryOf(kind string) string {
 	switch kind {
 	case "calendar", "todos", "focus", "today", "schedule", "anniversary", "focusStats", "screenTime", "clock", "worldClock", "weather", "yearProgress", "pomodoro", "habitTracker", "countdown", "waterGoal", "clipboard", "miniCalendar", "glassClock", "lunarCalendar", "weatherForecast":
-		return "效率与日程"
+		return tr(i18n.KeyUiDesktopApple68f7a412)
 	case "music", "quote", "photoFrame", "analogClock", "appFolder", "launcher", "note", "plugin", "volumeSlider", "whiteNoise", "daylight", "squareClock", "moonPhase", "vinylRecord":
-		return "音乐与桌搭"
+		return tr(i18n.KeyUiDesktopApple4eee1307)
 	case "system", "battery", "storage", "wireless", "systemPro", "dropzone", "quickDock", "activityRings", "aiQuota", "netSpeed", "cpuTemp", "diskSpeed", "uptime", "shortcuts", "netQuality", "quickToggle":
-		return "硬件与性能"
+		return tr(i18n.KeyUiDesktopAppleDcb6a358)
 	}
-	return "全部"
+	return tr(i18n.KeyUiDesktopApple778fc8f9)
 }
 
-func (a *App) widgetLibraryCategory() string { return a.widgetLibraryValue("_category", "全部") }
+func (a *App) widgetLibraryCategory() string {
+	return a.widgetLibraryValue("_category", tr(i18n.KeyUiDesktopApple778fc8f9))
+}
 
 // widgetLibraryMatches matches the Chinese display name and the serde kind key
 // (case-insensitive), trimmed; an empty query matches everything.
@@ -241,7 +244,7 @@ func (a *App) widgetLibraryEntries() []widgetLibraryEntry {
 	query := a.widgetLibraryState().query
 	out := make([]widgetLibraryEntry, 0, len(widgetKindLabels))
 	for _, entry := range widgetKindLabels {
-		if category != "全部" && widgetCategoryOf(entry.kind) != category {
+		if category != tr(i18n.KeyUiDesktopApple778fc8f9) && widgetCategoryOf(entry.kind) != category {
 			continue
 		}
 		if widgetLibraryMatches(entry, query) {
@@ -280,16 +283,16 @@ func (a *App) widgetLibraryCanAdd(hasSelection bool) bool {
 	return a.widgetEditor == nil && a.Connected && a.widgetCount() < 48 && hasSelection
 }
 
-var widgetStyleLabels = [5]string{"默认", "Miuix", "终端", "像素", "画廊"}
+var widgetStyleLabels = [5]string{tr(i18n.KeyUiPagesWidgetsC8d09cf9), "Miuix", tr(i18n.KeyUiPagesWidgets7f55a26d), tr(i18n.KeyUiPagesWidgets3edaf9c3), tr(i18n.KeyUiPagesWidgets7032f8c7)}
 
 var widgetSizes = []struct {
 	key      string
 	label    string
 	wPx, hPx float64
 }{
-	{"small", "小", 164, 164},
-	{"medium", "大", 340, 164},
-	{"large", "特大", 340, 340},
+	{"small", tr(i18n.KeyUiPagesWidgets922517cc), 164, 164},
+	{"medium", tr(i18n.KeyUiPagesWidgets0889c349), 340, 164},
+	{"large", tr(i18n.KeyWidgetMenuSizeLarge), 340, 340},
 }
 
 func widgetSizeOptions(kind string) int {
@@ -364,7 +367,7 @@ func (a *App) widgetStyleCard(p *Palette, x, y, cw float32, kind, size string, s
 		x+(cw-float32(pw*scale))/2, y+12, float32(pw*scale), float32(ph*scale))
 	Label(widgetStyleLabels[style], x+18, y+172, 15, s.OnSurface, true, cw-36)
 	styleKey := widgetStyleKeys[style]
-	Button(p, "add-"+kind+styleKey, x+16, y+206, cw-32, 32, "添加到桌面", "add", false,
+	Button(p, "add-"+kind+styleKey, x+16, y+206, cw-32, 32, tr(i18n.KeyUiDesktopApple89c47809), "add", false,
 		a.widgetCount() < 48, func() {
 			a.command("widgetAdd", map[string]any{
 				"kind": kind, "size": size, "style": styleKey})
@@ -437,7 +440,7 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
 	const panelH float32 = 284
 	card60(&t, x, y, w, panelH, 0)
-	heading60("桌面组件库", x+24, y+16, 20, t.text, w-312)
+	heading60(tr(i18n.KeyUiDesktopAppleE6d7054e), x+24, y+16, 20, t.text, w-312)
 	rule60(&t, x+24, y+94, w-48)
 	rule60(&t, x+24, y+222, w-48)
 	// 真实搜索：中文名称与 kind 键都参与匹配；字段固定在卡片右缘内，窄宽度时收缩。
@@ -454,17 +457,17 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 		}
 	})
 	ui.TextInputBase(querySig).
-		Placeholder("搜索时钟、天气、网速等组件…").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+36), mygostyle.Top(y+24), mygostyle.Width(searchW-48), mygostyle.Height(18), mygostyle.FixedLineHeight(18), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent)).Label("搜索组件").
+		Placeholder(tr(i18n.KeyUiPagesWidgets6787f73f)).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+36), mygostyle.Top(y+24), mygostyle.Width(searchW-48), mygostyle.Height(18), mygostyle.FixedLineHeight(18), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent)).Label(tr(i18n.KeyUiDesktopApple20353a11)).
 		FocusRing(false)
 
 	categories := []struct {
 		key, label string
 		width      float32
 	}{
-		{"全部", fmt.Sprintf("全部 (%d)", len(widgetKindLabels)), 108},
-		{"效率与日程", "效率与日程", 126},
-		{"音乐与桌搭", "音乐与桌搭", 126},
-		{"硬件与性能", "硬件与性能", 126},
+		{tr(i18n.KeyUiDesktopApple778fc8f9), fmt.Sprintf(tr(i18n.KeyUiDesktopApple01bc01ce), len(widgetKindLabels)), 108},
+		{tr(i18n.KeyUiDesktopApple68f7a412), tr(i18n.KeyUiDesktopApple68f7a412), 126},
+		{tr(i18n.KeyUiDesktopApple4eee1307), tr(i18n.KeyUiDesktopApple4eee1307), 126},
+		{tr(i18n.KeyUiDesktopAppleDcb6a358), tr(i18n.KeyUiDesktopAppleDcb6a358), 126},
 	}
 	catScale := widgetLibraryCategoryScale(w)
 	cx := x + 24
@@ -480,9 +483,9 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	// and query filters; an empty result clears it so Add cannot add a hidden kind.
 	entries := a.widgetLibraryEntries()
 	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
-	selectedLabel := "未选择组件"
+	selectedLabel := tr(i18n.KeyUiDesktopApple7cd5c581)
 	if hasSelection {
-		selectedLabel = "已选：" + widgetKindLabel(selectedKind)
+		selectedLabel = tr(i18n.KeyUiDesktopApple3e68e54b) + widgetKindLabel(selectedKind)
 	}
 
 	colGap := float32(26)
@@ -490,7 +493,7 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	rightX := x + 24 + leftW + colGap
 	rightW := w - 24 - (rightX - x)
 
-	Label("组件尺寸", x+24, y+106, 12, s.OnSurface, true, leftW)
+	Label(tr(i18n.KeyUiDesktopApple5b1caf20), x+24, y+106, 12, s.OnSurface, true, leftW)
 	count := widgetSizeOptions(selectedKind)
 	cardW := desktop.Grid{Width: leftW, Gap: 10, Columns: uint32(count)}.Resolve().Width
 	for i, sz := range widgetSizes[:count] {
@@ -523,7 +526,7 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	}
 
 	opacity := a.widgetLibraryOpacity()
-	Label(fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
+	Label(fmt.Sprintf(tr(i18n.KeyUiPagesWidgets5e636ec8), int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
 	materialNames := make([]string, len(widgetMaterials))
 	materialIndex := 0
 	for i, mat := range widgetMaterials {
@@ -544,8 +547,8 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	Label(fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
 
 	label60(selectedLabel, x+24, y+panelH-49, 14, t.text, 500, w-210)
-	label60("拖动松开后自动对齐，右键可整理当前屏幕", x+24, y+panelH-26, 11, t.secondary, 400, w-210)
-	Button(p, "wl-add", x+w-24-132, y+panelH-48, 132, 34, "+ 添加到桌面", "", false,
+	label60(tr(i18n.KeyUiPagesWidgets15c49aa5), x+24, y+panelH-26, 11, t.secondary, 400, w-210)
+	Button(p, "wl-add", x+w-24-132, y+panelH-48, 132, 34, tr(i18n.KeyUiDesktopApple63785d12), "", false,
 		a.widgetLibraryCanAdd(hasSelection), func() {
 			kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
 			if !ok {
@@ -569,8 +572,8 @@ func boolColor(flag bool, a, b uint32) uint32 {
 
 func (a *App) widgetMaterialShowcase(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
-	heading60("五档光学材质对比", x, y, 16, t.text, 168)
-	rightLabel60("流光折射、莫奈取色、动态彩卡与经典哑光，点击一键切换", x+176, y+3, w-176, 12, t.secondary, false)
+	heading60(tr(i18n.KeyUiPagesWidgets346fe387), x, y, 16, t.text, 168)
+	rightLabel60(tr(i18n.KeyUiPagesWidgets807a6394), x+176, y+3, w-176, 12, t.secondary, false)
 	top := y + 26
 	// 统一 5 列干净中性竖卡（上图下文居中），在任意窗口宽度下完整展示绝不截断，且彻底告别糖果色块
 	cols := 5
@@ -596,7 +599,7 @@ func (a *App) widgetMaterialShowcase(p *Palette, x, y, w float32) float32 {
 			mygostyle.Width(cardW), mygostyle.Height(cardH), mygostyle.Radius(themes.RadiusCard60),
 			mygostyle.Background(cardBg), mygostyle.Cursor(mygostyle.CursorPointer),
 			mygostyle.Hover(mygostyle.Background(Col(t.inset))),
-		).Label("切换材质 " + widgetMaterialLabel(mat))
+		).Label(tr(i18n.KeyUiDesktopApple046595fb) + widgetMaterialLabel(mat))
 		btn.AccessSelected(on)
 		if on {
 			btn.Style(mygostyle.BorderWidth(1.5), mygostyle.BorderColor(Col(t.blue)))
@@ -718,21 +721,21 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	if !a.widgetGlassExpanded {
 		const barH float32 = 50
 		card60(&t, x, y, w, barH, themes.RadiusCard60)
-		modeText := "壁纸直读"
+		modeText := tr(i18n.KeyUiDesktopApple7af16d25)
 		if isLive {
-			modeText = "实时背后窗口"
+			modeText = tr(i18n.KeyUiDesktopApple2cc0a2b4)
 		}
-		cpText := "中圆角"
+		cpText := tr(i18n.KeyUiDesktopAppleB732af79)
 		if cp, _ := cfg["cornerPreset"].(string); cp == "small" {
-			cpText = "小圆角"
+			cpText = tr(i18n.KeyUiDesktopApple1852a96f)
 		} else if cp == "large" {
-			cpText = "大圆角"
+			cpText = tr(i18n.KeyUiDesktopAppleD2d8c448)
 		}
 		refr, _ := stateFloat(cfg, "refraction")
-		heading60("光学玻璃、圆角与桌面网格", x+18, y+15, 14, t.text, 210)
-		summary := fmt.Sprintf("%s  ·  %s  ·  折射 %d%%", modeText, cpText, int(math.Round(refr*100)))
+		heading60(tr(i18n.KeyUiPagesWidgetsD20f4ecf), x+18, y+15, 14, t.text, 210)
+		summary := fmt.Sprintf(tr(i18n.KeyUiPagesWidgetsB5a01985), modeText, cpText, int(math.Round(refr*100)))
 		label60(summary, x+210, y+17, 12, t.secondary, 400, max(120, w-360)).Style(mygostyle.Overflow(mygostyle.Clip))
-		Button60(&t, "wg-expand", x+w-108, y+11, 90, 28, "展开精调", "", 1, true, func() {
+		Button60(&t, "wg-expand", x+w-108, y+11, 90, 28, tr(i18n.KeyUiPagesWidgetsA00edefa), "", 1, true, func() {
 			a.widgetGlassExpanded = true
 			a.Refresh()
 		})
@@ -744,12 +747,12 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		panelH = 468
 	}
 	card60(&t, x, y, w, panelH, themes.RadiusCard60)
-	heading60("光学玻璃、圆角与桌面网格", x+24, y+16, 15, t.text, w-256)
-	Button60(&t, "wg-collapse", x+w-24-184, y+13, 82, 28, "收起面板", "", 2, true, func() {
+	heading60(tr(i18n.KeyUiPagesWidgetsD20f4ecf), x+24, y+16, 15, t.text, w-256)
+	Button60(&t, "wg-collapse", x+w-24-184, y+13, 82, 28, tr(i18n.KeyUiPagesWidgets1553bf7b), "", 2, true, func() {
 		a.widgetGlassExpanded = false
 		a.Refresh()
 	})
-	Button(p, "wg-reset", x+w-24-92, y+13, 92, 28, "恢复默认", "", true, true, func() {
+	Button(p, "wg-reset", x+w-24-92, y+13, 92, 28, tr(i18n.KeyUiCoui20A191935b), "", true, true, func() {
 		a.updateWidgetGlass(map[string]any{
 			"backdropMode":     "wallpaper",
 			"refraction":       0.65,
@@ -775,8 +778,8 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	if isLive {
 		modeIdx = 1
 	}
-	Label("背景采样模式", x+24, y+56, 12, s.OnSurface, true, 120)
-	segmented60(&t, []string{"壁纸直读（节能莫奈）", "实时映出背后窗口"}, x+132, y+50, w-156, 32, modeIdx, func(i int) {
+	Label(tr(i18n.KeyUiPagesWidgets8e576e04), x+24, y+56, 12, s.OnSurface, true, 120)
+	segmented60(&t, []string{tr(i18n.KeyUiPagesWidgets19f652a2), tr(i18n.KeyUiPagesWidgetsCe3eb18b)}, x+132, y+50, w-156, 32, modeIdx, func(i int) {
 		m := "wallpaper"
 		if i == 1 {
 			m = "live"
@@ -790,13 +793,13 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	rightX := x + 24 + halfW + colGap
 
 	pauseOnOccluded, _ := cfg["pauseOnOccluded"].(bool)
-	Label("全屏/最大化遮挡自动休眠", x+24, y+98, 12, s.OnSurface, true, halfW-64)
+	Label(tr(i18n.KeyUiPagesWidgets00fc52a5), x+24, y+98, 12, s.OnSurface, true, halfW-64)
 	Switch(p, "wg-pause-occluded", x+24+halfW-52, y+94, pauseOnOccluded, func() {
 		a.updateWidgetGlass(map[string]any{"pauseOnOccluded": !pauseOnOccluded})
 	})
 
 	borderEnabled, _ := cfg["borderEnabled"].(bool)
-	Label("玻璃菲涅尔高光描边", rightX, y+98, 12, s.OnSurface, true, halfW-64)
+	Label(tr(i18n.KeyUiPagesWidgets7169e0d3), rightX, y+98, 12, s.OnSurface, true, halfW-64)
 	Switch(p, "wg-border-enabled", rightX+halfW-52, y+94, borderEnabled, func() {
 		a.updateWidgetGlass(map[string]any{"borderEnabled": !borderEnabled})
 	})
@@ -809,12 +812,12 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		min, max         float64
 	}
 	sliders := []glassSlider{
-		{"refraction", "折射强度", "%", 0, 1},
-		{"dispersion", "色散强度", "%", 0, 1},
-		{"blur", "模糊程度", "%", 0, 1},
-		{"saturation", "背景饱和度", "%", 0, 2},
-		{"tintStrength", "玻璃染色强度", "%", 0, 1},
-		{"specularAngle", "高光入射角", "°", 0, 360},
+		{"refraction", tr(i18n.KeyUiPagesWidgets176a2555), "%", 0, 1},
+		{"dispersion", tr(i18n.KeyUiPagesWidgets0dc3bc78), "%", 0, 1},
+		{"blur", tr(i18n.KeyUiPagesWidgets70e4e519), "%", 0, 1},
+		{"saturation", tr(i18n.KeyUiPagesWidgets7ba5ff1f), "%", 0, 2},
+		{"tintStrength", tr(i18n.KeyUiPagesWidgets99370fce), "%", 0, 1},
+		{"specularAngle", tr(i18n.KeyUiPagesWidgets5c9f2ba1), "°", 0, 360},
 	}
 	for i, item := range sliders {
 		item := item
@@ -850,8 +853,8 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	} else if cpKey == "large" {
 		cpIdx = 2
 	}
-	Label("全局圆角档位", x+24, y+326, 12, s.OnSurface, true, 100)
-	segmented60(&t, []string{"小圆角 (20)", "中圆角 (28)", "大圆角 (38)"}, x+132, y+320, w-156, 32, cpIdx, func(i int) {
+	Label(tr(i18n.KeyUiPagesWidgets5ad1982d), x+24, y+326, 12, s.OnSurface, true, 100)
+	segmented60(&t, []string{tr(i18n.KeyUiPagesWidgetsCd95fe27), tr(i18n.KeyUiPagesWidgetsD59862b1), tr(i18n.KeyUiPagesWidgetsCef6eecb)}, x+132, y+320, w-156, 32, cpIdx, func(i int) {
 		presets := []string{"small", "medium", "large"}
 		a.updateWidgetGlass(map[string]any{"cornerPreset": presets[i]})
 	})
@@ -859,8 +862,8 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	// 四边独立边距快捷滑块（上 / 下 / 左 / 右）
 	mColW := desktop.Grid{Width: w, Left: 24, Right: 24, Gap: 12, Columns: 4}.Resolve().Width
 	margins := []struct{ key, label string }{
-		{"marginLeft", "左边距"}, {"marginTop", "上边距"},
-		{"marginRight", "右边距"}, {"marginBottom", "下边距"},
+		{"marginLeft", tr(i18n.KeyUiPagesWidgetsC22a3ffa)}, {"marginTop", tr(i18n.KeyUiPagesWidgetsC2b2faa5)},
+		{"marginRight", tr(i18n.KeyUiPagesWidgetsA78c05fb)}, {"marginBottom", tr(i18n.KeyUiPagesWidgets0d9189e5)},
 	}
 	for i, m := range margins {
 		m := m
@@ -877,14 +880,14 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		rule60(&t, x+24, y+410, w-48)
 		fpsVal, _ := stateFloat(cfg, "liveCaptureFps")
 		fpsOpts := []int{15, 30, 45, 60}
-		fpsLabels := []string{"15 FPS", "30 FPS（均衡）", "45 FPS", "60 FPS"}
+		fpsLabels := []string{"15 FPS", tr(i18n.KeyUiPagesWidgets41068c2e), "45 FPS", "60 FPS"}
 		fpsIdx := 1
 		for i, v := range fpsOpts {
 			if int(math.Round(fpsVal)) == v {
 				fpsIdx = i
 			}
 		}
-		Label("实时采样上限", x+24, y+428, 12, s.OnSurface, true, 120)
+		Label(tr(i18n.KeyUiPagesWidgets7fd16ca5), x+24, y+428, 12, s.OnSurface, true, 120)
 		segmented60(&t, fpsLabels, x+132, y+422, w-156, 32, fpsIdx, func(i int) {
 			a.updateWidgetGlass(map[string]any{"liveCaptureFps": float64(fpsOpts[i])})
 		})
@@ -968,7 +971,7 @@ func (a *App) widgetClock(ws *widgetScheme, x, y, w, ix, iy, iw float32, big, sm
 	wLabel(ws, twoDigits(hour)+":"+twoDigits(minute), x, y+31,
 		boolSize(small, 34, 48), s.OnSurface, true, w)
 	month, day := int(now.Month()), now.Day()
-	wLabel(ws, itoa(month)+"月"+itoa(day)+"日 · "+widgetWeekdayLabel(now.Year(), month, day),
+	wLabel(ws, itoa(month)+tr(i18n.KeyWidgetUnitMonth)+itoa(day)+tr(i18n.KeyWidgetDateDaySep)+widgetWeekdayLabel(now.Year(), month, day),
 		x, y+boolSize(small, 88, 102), 11, s.OnSurfaceVariant, false, w)
 	if !big {
 		return
@@ -1006,7 +1009,7 @@ func (a *App) widgetCalendar(ws *widgetScheme, x, y, w, h float32, big bool) {
 func drawWidgetCalendar(ws *widgetScheme, x, y, w, h float32, now time.Time, big bool) {
 	s := &ws.colors
 	year, month, day := now.Year(), int(now.Month()), now.Day()
-	wLabel(ws, itoa(year)+" 年 "+itoa(month)+" 月", x, y,
+	wLabel(ws, itoa(year)+tr(i18n.KeyUiPagesWidgets2d89ef4a)+itoa(month)+tr(i18n.KeyUiPagesWidgetsDb6231d5), x, y,
 		boolSize(big, 22, 18), s.Primary, true, w)
 	cw := w / 7
 	top := y + boolSize(big, 45, 32)
@@ -1014,7 +1017,7 @@ func drawWidgetCalendar(ws *widgetScheme, x, y, w, h float32, now time.Time, big
 	first, days := widgetFirstWeekday(year, month), widgetDaysInMonth(year, month)
 	rows := (first + days + 6) / 7
 	ch := (y + h - top - headerH) / float32(rows)
-	for i, head := range [7]string{"一", "二", "三", "四", "五", "六", "日"} {
+	for i, head := range [7]string{tr(i18n.KeyCommonWeekdayShortMon), tr(i18n.KeyCommonWeekdayShortTue), tr(i18n.KeyCommonWeekdayShortWed), tr(i18n.KeyCommonWeekdayShortThu), tr(i18n.KeyCommonWeekdayShortFri), tr(i18n.KeyCommonWeekdayShortSat), tr(i18n.KeyCommonWeekdayShortSun)} {
 		wCenter(ws, head, x+float32(i)*cw, top, cw, headerH, boolSize(big, 12, 10), s.OnSurfaceVariant, false)
 	}
 	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -1056,10 +1059,10 @@ func (a *App) widgetTodos(ws *widgetScheme, x, y, w, ix, iy, ih float32, big, sm
 		}
 		return cmp.Compare(a.Time, b.Time)
 	})
-	wLabel(ws, itoa(len(items))+" 件小事", x, y+24,
+	wLabel(ws, itoa(len(items))+tr(i18n.KeyUiPagesWidgetsC1b598b3), x, y+24,
 		boolSize(small, 22, 27), s.OnSurface, true, w)
 	if len(items) == 0 {
-		wLabel(ws, "清爽的一天", x, y+71, 14, s.OnSurfaceVariant, false, w)
+		wLabel(ws, tr(i18n.KeyUiPagesHomeCardsDa0e0d6b), x, y+71, 14, s.OnSurfaceVariant, false, w)
 	}
 	rows := 1
 	if big {
@@ -1070,7 +1073,7 @@ func (a *App) widgetTodos(ws *widgetScheme, x, y, w, ix, iy, ih float32, big, sm
 		Icon("check", x-2, ty+6, 24, s.OnSurfaceVariant)
 		wLabel(ws, items[i].Title, x+33, ty+7, 13, s.OnSurface, true, w-37)
 	}
-	wButton(ws, x, iy+ih-44, w, 30, "添加待办", "add", true)
+	wButton(ws, x, iy+ih-44, w, 30, tr(i18n.KeyUiDashboardCf873628), "add", true)
 }
 
 // widgetFocus renders Kind::Focus: the timer clock, optional subtitle, primary
@@ -1085,23 +1088,23 @@ func (a *App) widgetFocus(ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big
 	wLabel(ws, clock, x, y+27, boolSize(small, 32, 43), s.OnSurface, true, w)
 	if big {
 		// Big cards carry the subtitle line between clock and button.
-		subtitle := "25 分钟专注 · 5 分钟休息"
+		subtitle := tr(i18n.KeyUiPagesWidgets16dcae00)
 		if timer != nil {
 			subtitle = timerSubtitle(timer)
 		}
 		wLabel(ws, subtitle, x, y+111, 13, s.OnSurfaceVariant, false, w)
 	}
-	label, icon := "开始专注", "play_arrow"
+	label, icon := tr(i18n.KeyCommonActionStartFocus), "play_arrow"
 	if timer != nil {
 		switch timerPrimaryAction(timer) {
 		case "pause":
-			label, icon = "暂停", "pause"
+			label, icon = tr(i18n.KeyCommonActionPause), "pause"
 		case "resume":
-			label, icon = "继续", "play_arrow"
+			label, icon = tr(i18n.KeyCommonActionResume), "play_arrow"
 		case "next":
-			label, icon = "下一阶段", "skip_next"
+			label, icon = tr(i18n.KeyUiDashboard8915da48), "skip_next"
 		default:
-			label = "重新开始"
+			label = tr(i18n.KeyUiFocusSession60F17fc9b7)
 		}
 	}
 	bw := w
@@ -1145,7 +1148,7 @@ func (a *App) widgetMusic(ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big
 	if big {
 		line := stateString(a.lyricFrame(), "", "currentLine")
 		if line == "" {
-			line = "把耳朵交给音乐，把此刻留给自己。"
+			line = tr(i18n.KeyUiPagesHomeCards0c446fd6)
 		}
 		wLabel(ws, line, x, y+125, 16, s.OnPrimaryContainer, false, w)
 		fraction, duration := a.mediaFraction()
@@ -1202,8 +1205,8 @@ func (a *App) widgetSystem(ws *widgetScheme, x, y, w, ix, iy, ih float32, big, s
 		has   bool
 	}{
 		{"CPU", m.cpu, m.hasCPU},
-		{"内存", m.memory, m.hasMemory},
-		{"电池", m.battery, m.hasBattery},
+		{tr(i18n.KeyCommonSysMemory), m.memory, m.hasMemory},
+		{tr(i18n.KeyUiPagesWidgets78e42e38), m.battery, m.hasBattery},
 	}
 	count := 3
 	if small {
@@ -1213,7 +1216,7 @@ func (a *App) widgetSystem(ws *widgetScheme, x, y, w, ix, iy, ih float32, big, s
 		entry := entries[i]
 		ty := y + 31 + float32(i)*boolSize(big, 78, 34)
 		wLabel(ws, entry.title, x, ty, 12, s.OnSurfaceVariant, false, 65)
-		text := "暂无读数"
+		text := tr(i18n.KeyUiPagesWidgets1b474582)
 		if entry.has {
 			text = itoa(int(math.Round(entry.value))) + "%"
 		}
@@ -1234,9 +1237,9 @@ func (a *App) widgetSystem(ws *widgetScheme, x, y, w, ix, iy, ih float32, big, s
 		}
 	}
 	if big {
-		footer := "等待系统读数"
+		footer := tr(i18n.KeyUiPagesWidgetsE1c8058e)
 		if m.hasSizes {
-			footer = fmt.Sprintf("内存 %.1f / %.1f GiB", m.usedGiB, m.totalGiB)
+			footer = fmt.Sprintf(tr(i18n.KeyUiPagesWidgetsBc8596aa), m.usedGiB, m.totalGiB)
 		}
 		wLabel(ws, footer, x, iy+ih-43, 12, s.OnSurfaceVariant, false, w)
 	}
@@ -1296,14 +1299,14 @@ func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, 
 	title := kindLabel(kind)
 	switch kind {
 	case "weather":
-		title = wdataString(data, "city", "北京")
+		title = wdataString(data, "city", tr(i18n.KeyWidgetCityBeijing))
 	case "worldClock":
 		title = "UTC"
 	}
 	wLabel(ws, title, x, y, 14, accent, true, w)
 	switch kind {
 	case "note":
-		text := []string{"记下一点想法", "点击编辑便签"}
+		text := []string{tr(i18n.KeyUiPagesWidgetsA5792455), tr(i18n.KeyUiPagesWidgets85b812b5)}
 		size := float32(16)
 		if small {
 			size = 14
@@ -1319,42 +1322,42 @@ func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, 
 			wLabel(ws, line, x, baseline+float32(i)*size*1.5, size, fg, false, w)
 		}
 	case "anniversary":
-		wLabel(ws, "值得期待", x, baseline+8, boolSize(small, 22, 28), fg, true, w)
-		wLabel(ws, "点击设置一个重要日期", x, baseline+66, 12, accent, false, w)
+		wLabel(ws, tr(i18n.KeyUiPagesWidgets6f5dc65b), x, baseline+8, boolSize(small, 22, 28), fg, true, w)
+		wLabel(ws, tr(i18n.KeyUiPagesWidgets16bf4714), x, baseline+66, 12, accent, false, w)
 	case "weather":
 		temperature := wdataFloat(data, "temperature", 18)
 		code := int(wdataFloat(data, "code", 2))
 		wLabel(ws, itoa(int(math.Round(temperature)))+"°", x, baseline+6,
 			boolSize(small, 44, 52), fg, false, w)
-		label := "天气更新中"
+		label := tr(i18n.KeyUiOverview607f083d67)
 		switch {
 		case code == 0:
-			label = "晴"
+			label = tr(i18n.KeyWidgetWeatherClear)
 		case code >= 1 && code <= 3:
-			label = "多云"
+			label = tr(i18n.KeyWidgetWeatherCloudy)
 		case code == 45 || code == 48:
-			label = "有雾"
+			label = tr(i18n.KeyWidgetWeatherFoggy)
 		case code >= 51 && code <= 67:
-			label = "有雨"
+			label = tr(i18n.KeyUiOverview60690a2e1a)
 		case code >= 71 && code <= 77:
-			label = "有雪"
+			label = tr(i18n.KeyUiOverview60Feb98917)
 		case code >= 80 && code <= 86:
-			label = "阵雨"
+			label = tr(i18n.KeyWidgetWeatherShowers)
 		case code >= 95 && code <= 99:
-			label = "雷雨"
+			label = tr(i18n.KeyWidgetWeatherThunderstorm)
 		}
 		wLabel(ws, label, x, bottom-38, 12, fg, false, w)
 		if large {
 			high, hok := stateFloat(data, "high")
 			low, lok := stateFloat(data, "low")
 			if hok && lok {
-				prefix := "最高 "
+				prefix := tr(i18n.KeyWidgetWeatherHighPrefix)
 				if stateString(data, "", "dailyRangeKind") == "available-hourly-samples" {
-					prefix = "预报范围 "
+					prefix = tr(i18n.KeyUiPagesWidgets32052f05)
 				}
 				wLabel(ws, prefix+itoa(int(math.Round(high)))+"° / "+itoa(int(math.Round(low)))+"°", x, baseline+112, 14, fg, false, w)
 			}
-			wLabel(ws, stateString(data, "天气来源待更新", "source"), x, bottom-62, 10, accent, false, w)
+			wLabel(ws, stateString(data, tr(i18n.KeyUiPagesWidgets51e57841), "source"), x, bottom-62, 10, accent, false, w)
 		}
 		if !small {
 			name := "light_mode"
@@ -1365,10 +1368,10 @@ func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, 
 		}
 	case "today":
 		now := time.Now()
-		wLabel(ws, itoa(int(now.Month()))+"月"+itoa(now.Day())+"日", x, baseline,
+		wLabel(ws, itoa(int(now.Month()))+tr(i18n.KeyWidgetUnitMonth)+itoa(now.Day())+tr(i18n.KeyCommonWeekdayShortSun), x, baseline,
 			boolSize(small, 24, 30), fg, true, w)
-		wLabel(ws, itoa(a.pendingTodos())+" 件待办", x, baseline+52, 17, fg, true, w)
-		wLabel(ws, itoa(a.runningTimers())+" 个计时进行中", x, baseline+82, 12, accent, false, w)
+		wLabel(ws, itoa(a.pendingTodos())+tr(i18n.KeyUiPagesWidgets3f72c07d), x, baseline+52, 17, fg, true, w)
+		wLabel(ws, itoa(a.runningTimers())+tr(i18n.KeyUiPagesWidgets053d9209), x, baseline+82, 12, accent, false, w)
 		if large {
 			row := 0
 			for _, t := range a.todoItems() {
@@ -1384,13 +1387,13 @@ func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, 
 		}
 	case "battery":
 		m := a.widgetSystemMetrics()
-		text, status := "—", "未检测到电池"
+		text, status := "—", tr(i18n.KeyWidgetBatteryNone)
 		if m.hasBattery {
 			text = itoa(int(m.battery)) + "%"
 			if m.power {
-				status = "已连接电源"
+				status = tr(i18n.KeyUiDashboardSystem2a1c56b2)
 			} else {
-				status = "正在使用电池"
+				status = tr(i18n.KeyUiOverviewWidgets60b52e83)
 			}
 		}
 		wLabel(ws, text, x, baseline, boolSize(small, 44, 52), fg, true, w)
@@ -1401,16 +1404,16 @@ func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, 
 		total := wdataFloat(data, "total", 512000000000)
 		wLabel(ws, itoa(int(math.Round(free/1e9)))+" GB", x, baseline,
 			boolSize(small, 30, 40), fg, true, w)
-		wLabel(ws, "C: 可用空间", x, baseline+53, 12, accent, false, w)
+		wLabel(ws, tr(i18n.KeyUiPagesWidgets23f2c13d), x, baseline+53, 12, accent, false, w)
 		wMeter(x, bottom-39, w, 8, float32(1-free/math.Max(total, 1)), accent, mix(bg, accent, 0.16))
 		if large {
-			wLabel(ws, "总容量 "+itoa(int(math.Round(total/1e9)))+" GB",
+			wLabel(ws, tr(i18n.KeyUiPagesWidgets2cdc1ddf)+itoa(int(math.Round(total/1e9)))+" GB",
 				x, baseline+110, 15, fg, false, w)
 		}
 	case "worldClock":
 		wLabel(ws, wdataString(data, "clock", "09:41"), x, baseline+4,
 			boolSize(small, 36, 56), fg, true, w)
-		wLabel(ws, wdataString(data, "date", "11月12日"), x, bottom-35, 12, accent, false, w)
+		wLabel(ws, wdataString(data, "date", tr(i18n.KeyUiPagesWidgets516e82f5)), x, bottom-35, 12, accent, false, w)
 		if large {
 			name := "dark_mode"
 			if hour := wdataFloat(data, "hour", 9); hour >= 6 && hour < 18 {
@@ -1419,12 +1422,12 @@ func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, 
 			Icon(name, x, baseline+108, 52, accent)
 		}
 	case "launcher":
-		wLabel(ws, "添加入口", x, baseline+8, boolSize(small, 20, 28), fg, true, w)
-		wLabel(ws, "点击选择常用程序或网页", x, bottom-32, 11, accent, false, w)
+		wLabel(ws, tr(i18n.KeyUiPagesWidgets54a405ed), x, baseline+8, boolSize(small, 20, 28), fg, true, w)
+		wLabel(ws, tr(i18n.KeyUiPagesWidgetsDdbc9a0d), x, bottom-32, 11, accent, false, w)
 	case "focusStats":
 		todayMs, week := a.widgetFocusStats()
 		wLabel(ws, itoa(int(todayMs/60000)), x, baseline, boolSize(small, 39, 48), fg, true, w)
-		wLabel(ws, "分钟 · 今日专注", x, baseline+58, 11, accent, false, w)
+		wLabel(ws, tr(i18n.KeyUiPagesWidgets72967df9), x, baseline+58, 11, accent, false, w)
 		if large {
 			max := 1.0
 			for _, v := range week {
@@ -1446,7 +1449,7 @@ func (a *App) widgetExtrasBody(ws *widgetScheme, kind, size string, ix, iy, iw, 
 				// TODO(mygo 1.0): .Background(Col(accent)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+float32(i)*cw), mygostyle.Top(bottom-51-bh), mygostyle.Width(cw-8), mygostyle.Height(bh), mygostyle.Radius(5), mygostyle.Background(Col(accent)))
 			}
-			wLabel(ws, "近七天 · 番茄专注与流程计时", x, bottom-32, 11, accent, false, w)
+			wLabel(ws, tr(i18n.KeyUiPagesWidgetsFdf0c7ad), x, bottom-32, 11, accent, false, w)
 		}
 	}
 }
@@ -1590,7 +1593,7 @@ func widgetFirstWeekday(year, month int) int {
 
 // widgetWeekdayLabel ports Date::weekday_label.
 func widgetWeekdayLabel(year, month, day int) string {
-	return [7]string{"星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"}[(widgetFirstWeekday(year, month)+day-1)%7]
+	return [7]string{tr(i18n.KeyUiDesktopAppleDded7a48), tr(i18n.KeyUiDesktopAppleC80c6361), tr(i18n.KeyUiDesktopApple584bd4db), tr(i18n.KeyUiDesktopApple712173f5), tr(i18n.KeyUiDesktopApple9e51ca47), tr(i18n.KeyUiDesktopApple77bef63c), tr(i18n.KeyUiDesktopAppleD9636d4a)}[(widgetFirstWeekday(year, month)+day-1)%7]
 }
 
 // widgetFormatTime formats seconds as m:ss (h:mm:ss past an hour), like the
@@ -1752,18 +1755,18 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 		Panel(p, x, y, w, 168, s.Container)
 		Label(fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
 			x+22, y+16, 15, s.OnSurface, true, w-300)
-		Label(fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
+		Label(fmt.Sprintf(tr(i18n.KeyUiPagesWidgetsA8f13568), widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
 			x+22, y+42, 11, s.OnSurfaceVariant, false, w-300)
 		if stackCounts[stackID] >= 2 {
-			Chip(p, "wr-stack-"+id, x+w-346, y+12, 92, 26, "智能叠放 ("+itoa(stackCounts[stackID])+")", false, func() {
+			Chip(p, "wr-stack-"+id, x+w-346, y+12, 92, 26, tr(i18n.KeyUiPagesWidgetsC649e631)+itoa(stackCounts[stackID])+")", false, func() {
 				a.command("widgetUpdate", map[string]any{"id": id, "stackId": "", "stackOrder": 0})
 			})
 		}
-		IconButton(p, "编辑桌面组件 "+id, x+w-238, y+12, 40, 40, "edit", false, true, func() { a.openWidgetEditor(id) })
-		IconButton(p, "移除桌面组件 "+id, x+w-196, y+12, 40, 40, "delete", false, true, func() {
+		IconButton(p, tr(i18n.KeyUiPagesWidgets59c53bef)+id, x+w-238, y+12, 40, 40, "edit", false, true, func() { a.openWidgetEditor(id) })
+		IconButton(p, tr(i18n.KeyUiPagesWidgets425915c2)+id, x+w-196, y+12, 40, 40, "delete", false, true, func() {
 			a.command("widgetRemove", map[string]any{"id": id})
 		})
-		Switch(p, "显示桌面组件 "+id, x+w-78, y+18, !hidden, func() {
+		Switch(p, tr(i18n.KeyUiPagesWidgets018ff8d7)+id, x+w-78, y+18, !hidden, func() {
 			a.command("widgetUpdate", map[string]any{"id": id, "hidden": !hidden})
 		})
 		for i, sz := range widgetSizes[:widgetSizeOptions(kind)] {
@@ -1773,7 +1776,7 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 					a.command("widgetUpdate", map[string]any{"id": id, "size": sz.key})
 				})
 		}
-		Label("材质", x+22, y+124, 11, s.OnSurfaceVariant, true, 40)
+		Label(tr(i18n.KeyUiDesktopApple4e6cca9c), x+22, y+124, 11, s.OnSurfaceVariant, true, 40)
 		matChipW := float32(88)
 		if avail := (w - 94 - float32(len(widgetMaterials)-1)*8) / float32(len(widgetMaterials)); avail < matChipW {
 			matChipW = max(64, avail)

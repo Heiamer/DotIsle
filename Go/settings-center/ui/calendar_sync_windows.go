@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"errors"
 	"os"
 	"path/filepath"
@@ -55,7 +56,7 @@ type openFileNameW struct {
 // pickLocalIcsFile 打开 Windows 原生文件选择框供用户直接选择 .ics / .ical 日历文件。
 func pickLocalIcsFile() (string, bool) {
 	filter := encodeWin32FileFilter(calendarIcsFileFilter)
-	title, err := windows.UTF16PtrFromString("选择要导入的本地日历文件 (.ics)")
+	title, err := windows.UTF16PtrFromString(tr(i18n.KeyUiCalendarSyncWindows68db86f3))
 	if err != nil {
 		title = nil
 	}
@@ -104,10 +105,10 @@ func readClipboardText() string {
 // saveCalendarCredentialDPAPI 使用 Windows DPAPI 将日历凭据安全落盘（当前用户隔离，绝不明文保存）。
 func saveCalendarCredentialDPAPI(dataDir, sourceID, username, secret string) (string, error) {
 	if dataDir == "" || !validCalendarSourceID(sourceID) {
-		return "", errors.New("凭据存储目录或日历源 ID 无效")
+		return "", errors.New(tr(i18n.KeyUiCalendarSyncWindows30b2dfc9))
 	}
 	if strings.ContainsAny(username, "\r\n\x00") || strings.ContainsAny(secret, "\r\n\x00") {
-		return "", errors.New("用户名或密码包含非法换行或控制字符")
+		return "", errors.New(tr(i18n.KeyUiCalendarSyncWindows662b1348))
 	}
 	payload := []byte(username + "\n" + secret)
 	defer clear(payload)
@@ -119,10 +120,10 @@ func saveCalendarCredentialDPAPI(dataDir, sourceID, username, secret string) (st
 	}
 	desc, err := windows.UTF16PtrFromString("DotIsle.Calendar")
 	if err != nil {
-		return "", errors.New("初始化 DPAPI 描述失败")
+		return "", errors.New(tr(i18n.KeyUiCalendarSyncWindows465f6212))
 	}
 	if err := windows.CryptProtectData(&inBlob, desc, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &outBlob); err != nil {
-		return "", errors.New("DPAPI 加密日历凭据失败")
+		return "", errors.New(tr(i18n.KeyUiCalendarSyncWindows7c43e687))
 	}
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(outBlob.Data)))
 
@@ -133,19 +134,19 @@ func saveCalendarCredentialDPAPI(dataDir, sourceID, username, secret string) (st
 
 	dir := filepath.Join(dataDir, "calendar")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", errors.New("创建日历凭据目录失败")
+		return "", errors.New(tr(i18n.KeyUiCalendarSyncWindowsDa0717a5))
 	}
 	target := filepath.Join(dir, sourceID+".dpapi")
 	tmp := target + ".tmp"
 	if err := os.WriteFile(tmp, cipher, 0o600); err != nil {
 		_ = os.Remove(tmp)
-		return "", errors.New("写入日历加密凭据失败")
+		return "", errors.New(tr(i18n.KeyUiCalendarSyncWindows943463c8))
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(target)
 		if err2 := os.Rename(tmp, target); err2 != nil {
 			_ = os.Remove(tmp)
-			return "", errors.New("替换日历加密凭据失败")
+			return "", errors.New(tr(i18n.KeyUiCalendarSyncWindows29e3ad76))
 		}
 	}
 	return target, nil

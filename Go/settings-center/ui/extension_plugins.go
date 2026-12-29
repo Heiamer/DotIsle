@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
@@ -14,23 +15,23 @@ func (a *App) extensionFooter(t *tokens60, x, y, w float32) {
 	const h = themes.ControlHMD60
 	top := y + (extensionFooterHeight-h)/2
 	if len(a.plugins()) == 0 {
-		hint := "选择包含 manifest.json 的插件文件夹"
+		hint := tr(i18n.KeyUiExtensionPlugins0a55658e)
 		if !a.Connected {
-			hint = "请启动点屿主程序，连接后即可导入插件。"
+			hint = tr(i18n.KeyUiExtensionPlugins16b03bb0)
 		}
 		label60(hint, x, y+(extensionFooterHeight-themes.TypeCaption60.LineHeight)/2, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-146).Style(s.Overflow(s.Clip)).Tooltip(hint)
 	} else {
-		Button60(t, "插件视图", x, top, 110, h, "插件视图", "", ButtonKindSecondary, true, func() { a.navigate(PagePlugins) })
+		Button60(t, tr(i18n.KeyUiExtensionPlugins2ebb1021), x, top, 110, h, tr(i18n.KeyUiExtensionPlugins2ebb1021), "", ButtonKindSecondary, true, func() { a.navigate(PagePlugins) })
 	}
-	label := pluginChoice(a.pluginImporting, "正在导入", "导入插件")
-	Button60(t, "导入插件", x+w-128, top, 128, h, label, "plus", ButtonKindPrimary, a.Connected && !a.pluginImporting, a.choosePluginFolder)
+	label := pluginChoice(a.pluginImporting, tr(i18n.KeyUiExtensionPluginsC3ddf132), tr(i18n.KeyUiExtensionPlugins61bcaf9c))
+	Button60(t, tr(i18n.KeyUiExtensionPlugins61bcaf9c), x+w-128, top, 128, h, label, "plus", ButtonKindPrimary, a.Connected && !a.pluginImporting, a.choosePluginFolder)
 }
 
 func (a *App) choosePluginFolder() {
 	if a.Win == nil || a.pluginImporting || !a.Connected {
 		return
 	}
-	folder := openFolderDialog(a.Win.NativeHandle(), "选择包含 manifest.json 的插件文件夹")
+	folder := openFolderDialog(a.Win.NativeHandle(), tr(i18n.KeyUiExtensionPlugins0a55658e))
 	if folder == "" {
 		return
 	}
@@ -43,14 +44,14 @@ func (a *App) choosePluginFolder() {
 		})
 	}, func(any) {
 		a.pluginImporting = false
-		a.pushToast("安装插件时发生内部异常，请重试")
+		a.pushToast(tr(i18n.KeyUiExtensionPlugins3f2af226))
 	})
 }
 
 func (a *App) extensionPluginRows(t *tokens60, x, y, w float32) float32 {
 	y += themes.CardGap60
 	if problem := stateString(a.State, "", "pluginError"); problem != "" {
-		y = StatusBanner60(t, themes.ToneWarning, "", "请检查插件目录和清单后重试。", "", x, y, w, "", nil)
+		y = StatusBanner60(t, themes.ToneWarning, "", tr(i18n.KeyUiExtensionPlugins623bc8f6), "", x, y, w, "", nil)
 		label60(problem, x, y+4, themes.TypeCaption60.Size, t.red, 500, w).Style(s.Overflow(s.Clip)).Tooltip(problem)
 		y += themes.ControlHSM60
 	}
@@ -58,7 +59,7 @@ func (a *App) extensionPluginRows(t *tokens60, x, y, w float32) float32 {
 	if len(entries) == 0 {
 		return a.pluginCardsSection60(t, x, y, w)
 	}
-	y = SectionHeader60(t, "已导入插件", "", x, y, w)
+	y = SectionHeader60(t, tr(i18n.KeyUiExtensionPlugins95e162ad), "", x, y, w)
 	const pad, rowH = themes.CardPad60, themes.RowHeight56
 	height := rowH * float32(len(entries))
 	card60(t, x, y, w, height, themes.RadiusCard60)
@@ -80,15 +81,15 @@ func (a *App) extensionPluginRows(t *tokens60, x, y, w float32) float32 {
 		}
 		ink := t.secondary
 		if problem := stateString(entry, "", "error"); problem != "" {
-			detail, ink = "检查插件文件后重试 · "+problem, t.red
+			detail, ink = tr(i18n.KeyUiExtensionPlugins3f25a9d9)+problem, t.red
 		}
 		label60(detail, textX, rowY+28, themes.TypeCaption60.Size, ink, themes.TypeCaption60.Weight, textW).Style(s.Overflow(s.Clip)).Tooltip(detail)
-		Button60(t, "移除插件 "+id, x+w-pad-118, rowY+(rowH-themes.ControlHSM60)/2, 62, themes.ControlHSM60, "移除", "", ButtonKindText, available, func() { a.command("pluginRemove", map[string]any{"id": id}) }).Label("移除插件 " + name)
+		Button60(t, tr(i18n.KeyUiExtensionPlugins17cb4b77)+id, x+w-pad-118, rowY+(rowH-themes.ControlHSM60)/2, 62, themes.ControlHSM60, tr(i18n.KeyUiCalendarSync2f752c00), "", ButtonKindText, available, func() { a.command("pluginRemove", map[string]any{"id": id}) }).Label(tr(i18n.KeyUiExtensionPlugins17cb4b77) + name)
 		toggle60(t, x+w-pad-40, rowY+(rowH-24)/2, enabled, func() {
 			if available {
 				a.command("pluginEnable", map[string]any{"id": id, "enabled": !enabled})
 			}
-		}).Label(name + " · " + pluginChoice(enabled, "已启用", "已停用")).Disabled(!available)
+		}).Label(name + " · " + pluginChoice(enabled, tr(i18n.KeyUiExtensionManagement25d28431), tr(i18n.KeyUiExtensionPlugins6c7dcbb7))).Disabled(!available)
 	}
 	return a.pluginCardsSection60(t, x, y+height+themes.CardGap60, w)
 }

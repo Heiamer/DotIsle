@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"dotisle/settings/i18n"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,7 +26,7 @@ func locateWeatherCity(ctx context.Context, client *http.Client, endpoint string
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", "", errors.New("定位服务暂不可用")
+		return "", "", errors.New(tr(i18n.KeyUiWeatherLocation168243c8))
 	}
 	type name struct {
 		Value string `json:"value"`
@@ -51,12 +52,12 @@ func locateWeatherCity(ctx context.Context, client *http.Client, endpoint string
 		return v
 	}
 	if len(result.Areas) == 0 {
-		return "", "", errors.New("未返回城市")
+		return "", "", errors.New(tr(i18n.KeyUiWeatherLocation8e2c281e))
 	}
 	area := result.Areas[0]
 	city := read(area.City)
 	if city == "" {
-		return "", "", errors.New("未返回城市")
+		return "", "", errors.New(tr(i18n.KeyUiWeatherLocation8e2c281e))
 	}
 	parts := []string{city}
 	for _, part := range []string{read(area.Region), read(area.Country)} {
@@ -88,7 +89,7 @@ func (a *App) requestWeatherLocation(draft *cityPromptState) {
 				return
 			}
 			if err != nil {
-				draft.error = "暂时无法定位。请重试或手动填写城市。"
+				draft.error = tr(i18n.KeyUiWeatherLocationCd08f739)
 			} else {
 				draft.text, draft.location = city, label
 			}
@@ -99,6 +100,6 @@ func (a *App) requestWeatherLocation(draft *cityPromptState) {
 			return
 		}
 		draft.locating = false
-		draft.error = "定位城市时发生内部异常，请重试或手动填写城市。"
+		draft.error = tr(i18n.KeyUiWeatherLocationE6539f6b)
 	})
 }

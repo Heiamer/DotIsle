@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strings"
 	"time"
@@ -36,7 +37,7 @@ type todoGroup60 struct {
 func (a *App) todoListCard60(t *tokens60, x, y, w, h float32) {
 	date, _ := a.todoNow()
 	card60(t, x, y, w, h, 0)
-	labels := []string{fmt.Sprintf("今日 %d", len(a.todayTodos60())), "计划", "已完成"}
+	labels := []string{fmt.Sprintf(tr(i18n.KeyUiFocusTodos609d5c1541), len(a.todayTodos60())), tr(i18n.KeyUiFocusTodos60C17bb5de), tr(i18n.KeyCommonStatusCompleted)}
 	left := x + 10
 	for i, label := range labels {
 		tabW := textWidth60(label, 13) + 28
@@ -47,12 +48,12 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, h float32) {
 		left += tabW + 4
 	}
 	rule60(t, x, y+45, w)
-	rightLabel60("待办清单", x+w-116, y+15, 100, 12, t.muted, false)
+	rightLabel60(tr(i18n.KeyUiDesktopAppleFebc09d1), x+w-116, y+15, 100, 12, t.muted, false)
 
 	const inputH float32 = 38
 	inputY := y + 60
-	todoInput60(t, x+16, inputY, w-32-76, inputH, "添加新待办", "添加新待办…", &a.todoDraft60, func() { a.sendFocusTodo60(date) })
-	Button60(t, "todo-submit", x+w-16-68, inputY, 68, inputH, "添加", "", ButtonKindPrimary, true, func() {
+	todoInput60(t, x+16, inputY, w-32-76, inputH, tr(i18n.KeyUiFocusTodos60A49b42f0), tr(i18n.KeyUiFocusTodos60F4819a60), &a.todoDraft60, func() { a.sendFocusTodo60(date) })
+	Button60(t, "todo-submit", x+w-16-68, inputY, 68, inputH, tr(i18n.KeyUiFocusTodos6094191ce2), "", ButtonKindPrimary, true, func() {
 		if strings.TrimSpace(a.todoDraft60) != "" {
 			a.sendFocusTodo60(date)
 		}
@@ -71,21 +72,21 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, h float32) {
 				label60(group.title, 10, cursor+6, 12, t.muted, 500, 160)
 				cursor += 30
 				for _, todo := range group.items {
-					a.todoListRow60(t, todo, 0, cursor, listW, rowH, date, group.title == "进行中" || group.title == "本周进行中")
+					a.todoListRow60(t, todo, 0, cursor, listW, rowH, date, group.title == tr(i18n.KeyWidgetFocusInProgress) || group.title == tr(i18n.KeyUiFocusTodos602ef44898))
 					cursor += rowH
 				}
 				cursor += 8
 			}
 			if cursor == 0 {
 				icon60("list_todo", listW/2-14, listH/2-60, 28, t.muted).IgnoreInput(true)
-				centered60("这里还是空的", 0, listH/2-20, listW, 24, 15, t.text, 500)
-				centered60("写下一件想完成的事。", 0, listH/2+6, listW, 20, 13, t.muted, 400)
+				centered60(tr(i18n.KeyUiFocusTodos6031aa41f0), 0, listH/2-20, listW, 24, 15, t.text, 500)
+				centered60(tr(i18n.KeyUiFocusTodos600bdebcb5), 0, listH/2+6, listW, 20, 13, t.muted, 400)
 			}
 			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(cursor), s.Width(1), s.Height(1)).IgnoreInput(true)
 		})
 	})
 	rule60(t, x, y+h-footH, w)
-	label60("点击待办，关联到右侧的计时器", x+16, y+h-footH+12, 12, t.muted, 400, w-32)
+	label60(tr(i18n.KeyUiFocusTodos6001719277), x+16, y+h-footH+12, 12, t.muted, 400, w-32)
 }
 
 func (a *App) todoGroups60() []todoGroup60 {
@@ -111,7 +112,7 @@ func (a *App) todoGroups60() []todoGroup60 {
 		}
 		sortTodosByTime60(pending)
 		sortTodosByTime60(done)
-		return []todoGroup60{{"本周进行中", pending}, {"已完成", done}}
+		return []todoGroup60{{tr(i18n.KeyUiFocusTodos602ef44898), pending}, {tr(i18n.KeyCommonStatusCompleted), done}}
 	}
 	switch a.todoFilter60 {
 	case 1:
@@ -128,7 +129,7 @@ func (a *App) todoGroups60() []todoGroup60 {
 		if len(pending) == 0 {
 			return nil
 		}
-		return []todoGroup60{{"计划", pending}}
+		return []todoGroup60{{tr(i18n.KeyUiFocusTodos60C17bb5de), pending}}
 	case 2:
 		done := []goTodo{}
 		for _, todo := range all {
@@ -140,7 +141,7 @@ func (a *App) todoGroups60() []todoGroup60 {
 		if len(done) == 0 {
 			return nil
 		}
-		return []todoGroup60{{"已完成", done}}
+		return []todoGroup60{{tr(i18n.KeyCommonStatusCompleted), done}}
 	default:
 		activeID := ""
 		if focus, ok := a.focusTask60(); ok && !todoDone(focus, date) {
@@ -162,13 +163,13 @@ func (a *App) todoGroups60() []todoGroup60 {
 		}
 		groups := []todoGroup60{}
 		if len(active) > 0 {
-			groups = append(groups, todoGroup60{"进行中", active})
+			groups = append(groups, todoGroup60{tr(i18n.KeyWidgetFocusInProgress), active})
 		}
 		if len(pending) > 0 {
-			groups = append(groups, todoGroup60{"待完成", pending})
+			groups = append(groups, todoGroup60{tr(i18n.KeyUiFocusTodos60F9ddfd64), pending})
 		}
 		if len(done) > 0 {
-			groups = append(groups, todoGroup60{"已完成", done})
+			groups = append(groups, todoGroup60{tr(i18n.KeyCommonStatusCompleted), done})
 		}
 		return groups
 	}
@@ -189,7 +190,7 @@ func sortTodosByTime60(items []goTodo) {
 
 func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date string, active bool) {
 	done := todoDone(todo, date)
-	row := ui.ButtonBase().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer), ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("待办：" + todo.Title)
+	row := ui.ButtonBase().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer), ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label(tr(i18n.KeyUiFocusTodos60C982d624) + todo.Title)
 	hoveredSig := ui.NewSignal(false)
 	row.OnHover(func(in bool) { hoveredSig.Set(in) })
 	if active {
@@ -223,10 +224,10 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 		tagUrgency := 0 // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
 		if !done {
 			if todo.Daily {
-				tag = "每天"
+				tag = tr(i18n.KeyUiFocusTodos605e4715ff)
 			} else if todo.Date == "" || todo.Date == date {
 				if todo.Time != "" {
-					tag = "今天 " + todo.Time
+					tag = tr(i18n.KeyUiFocusTodos60Af2b85af) + todo.Time
 					if due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+todo.Time, time.Local); err == nil {
 						diff := due.Sub(now)
 						if diff < 0 {
@@ -236,13 +237,13 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 						}
 					}
 				} else {
-					tag = "今天"
+					tag = tr(i18n.KeyCommonDayToday)
 				}
 			} else if todo.Date < date {
-				tag = "已逾期"
+				tag = tr(i18n.KeyUiFocusTodos60Bf6fc7bf)
 				tagUrgency = 2
 			} else if todo.Date == tomorrowStr {
-				tag = "明天"
+				tag = tr(i18n.KeyCommonDayTomorrow)
 			} else if len(todo.Date) == 10 {
 				tag = todo.Date[5:]
 			} else {
@@ -329,22 +330,22 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 func (a *App) todoRowWhen60(todo goTodo, date string, done, active bool) string {
 	if done {
 		if todo.Time != "" {
-			return strings.TrimSpace(todo.Time + " 完成")
+			return strings.TrimSpace(todo.Time + tr(i18n.KeyUiFocusTodos60E982a747))
 		}
-		return "已完成"
+		return tr(i18n.KeyCommonStatusCompleted)
 	}
 	if active {
 		if timer, ok := a.currentGoTimer60(); ok && timer.TodoID == todo.ID {
-			state := "计时中 "
+			state := tr(i18n.KeyUiFocusTodos60D365ae80)
 			if !timer.Running {
-				state = "已暂停 "
+				state = tr(i18n.KeyUiFocusTodos60F027cad1)
 			}
 			return state + timer.clock()
 		}
 	}
 	if todo.Date != "" && todo.Date > date {
 		if todo.Date == a.now60().AddDate(0, 0, 1).Format("2006-01-02") {
-			return "明天"
+			return tr(i18n.KeyCommonDayTomorrow)
 		}
 		if len(todo.Date) == 10 {
 			return todo.Date[5:]
@@ -352,9 +353,9 @@ func (a *App) todoRowWhen60(todo goTodo, date string, done, active bool) string 
 		return todo.Date
 	}
 	if todo.Time != "" {
-		return todo.Time + " 前"
+		return todo.Time + tr(i18n.KeyUiFocusTodos6071b71c60)
 	}
-	return "今天"
+	return tr(i18n.KeyCommonDayToday)
 }
 
 func parseTodoColor60(text string) uint32 {

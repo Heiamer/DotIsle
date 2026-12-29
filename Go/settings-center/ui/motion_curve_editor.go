@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -86,7 +87,7 @@ func (a *App) motionCurveEditor(p *Palette, x, y, w float32) float32 {
 	})
 	for i := 0; i < 2; i++ {
 		index := i
-		handle := ui.ButtonBase().Key(fmt.Sprint("curve-handle-", i)).Style(style.Position(style.Absolute), style.Left(graphX+float32(draft.points[i*2])*graphW-12), style.Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(s.Primary)), style.BorderWidth(5), style.BorderColor(Col(s.Container))).Label(fmt.Sprintf("曲线控制点%d", i+1))
+		handle := ui.ButtonBase().Key(fmt.Sprint("curve-handle-", i)).Style(style.Position(style.Absolute), style.Left(graphX+float32(draft.points[i*2])*graphW-12), style.Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(s.Primary)), style.BorderWidth(5), style.BorderColor(Col(s.Container))).Label(fmt.Sprintf(tr(i18n.KeyUiMotionCurveEditorAba04124), i+1))
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
 			case ui.PointerPress:
@@ -117,23 +118,23 @@ func (a *App) motionCurveEditor(p *Palette, x, y, w float32) float32 {
 			}
 		})
 	}
-	text := "原版弹簧 · 拖动控制点可切换为自定义曲线"
+	text := tr(i18n.KeyUiMotionCurveEditor3a9274dc)
 	if custom {
-		text = fmt.Sprintf("自定义曲线 · %.2f, %.2f, %.2f, %.2f", points[0], points[1], points[2], points[3])
+		text = fmt.Sprintf(tr(i18n.KeyUiMotionCurveEditor45f1aa0e), points[0], points[1], points[2], points[3])
 	}
 	Label(text, x+24, y+208, 12, s.OnSurfaceVariant, false, w-48)
 	y += 260
 	for i, preset := range []struct {
 		name  string
 		value any
-	}{{"原版弹簧", nil}, {"轻快", [4]float64{.2, 0, 0, 1}}, {"柔和", [4]float64{.4, 0, .2, 1}}, {"线性", [4]float64{0, 0, 1, 1}}} {
+	}{{tr(i18n.KeyUiMotionCurveEditor30206691), nil}, {tr(i18n.KeyUiMotionCurveEditor35519cde), [4]float64{.2, 0, 0, 1}}, {tr(i18n.KeyUiMotionCurveEditor84343b5f), [4]float64{.4, 0, .2, 1}}, {tr(i18n.KeyUiMotionCurveEditorEf7eedf9), [4]float64{0, 0, 1, 1}}} {
 		v := preset.value
 		selected := !custom && v == nil
 		if value, ok := v.([4]float64); ok {
 			selected = custom && points == value
 		}
 		cw := (w - 24) / 4
-		Chip(p, "动效曲线"+preset.name, x+float32(i)*(cw+8), y, cw, 38, preset.name, selected, func() { a.pushNative("MotionCurve", v) })
+		Chip(p, tr(i18n.KeyUiMotionCurveEditor34b7b9dd)+preset.name, x+float32(i)*(cw+8), y, cw, 38, preset.name, selected, func() { a.pushNative("MotionCurve", v) })
 	}
 	return y + 58
 }

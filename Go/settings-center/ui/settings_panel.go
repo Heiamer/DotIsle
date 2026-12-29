@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,40 +27,40 @@ type settingCategory struct {
 const tabExtensions = 10
 
 var settingsCategories = []settingCategory{
-	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动、主题、快捷键与高级设置。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 快捷键 降雪 字体加载"},
+	{tr(i18n.KeyUiSettingsPanel18d698da), "settings", []settingSection{
+		{4, tr(i18n.KeyUiPagesLeaves8ae6c466), tr(i18n.KeyUiSettingsPanel4abcda44), tr(i18n.KeyUiSettingsPanel9dc16ae4)},
 	}},
-	{"控制中心外观", "palette", []settingSection{
-		{0, "主题与背景", "选择明暗主题、动态取色、对比度与动效。", "颜色 深色 壁纸 背景 莫奈 减少动态效果 增强颜色对比 取色来源 自定义"},
+	{tr(i18n.KeyUiPages9930a859), "palette", []settingSection{
+		{0, tr(i18n.KeyUiSettingsPanel365267cd), tr(i18n.KeyUiSettingsPanel0b881cb2), tr(i18n.KeyUiSettingsPanel86aafdfd)},
 	}},
-	{"灵动岛", "island", []settingSection{
-		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊"},
-		{129, "材质与取色", "设置胶囊和展开卡片的材质与颜色。", "耀光玻璃 亚克力 莫奈 动态取色 透明度"},
-		{130, "交互与提示", "调整常驻、悬停、拖动、手势和系统状态提示。", "托盘 位置 教程 cpu 时间 电量 滑动 全屏 自动隐藏 游戏"},
-		{131, "光效与动效", "调整光效、形变曲线和圆角。", "动画 高光 过渡"},
-		{135, "布局编辑器", "编辑音乐卡片元素，并预览应用到灵动岛的效果。", "播放按钮 自定义 控件 进度条 滑块"},
+	{tr(i18n.KeyUiCoui2049dca265), "island", []settingSection{
+		{128, tr(i18n.KeyUiIslandGroups60224cbc03), tr(i18n.KeyUiSettingsPanel87d22f60), tr(i18n.KeyUiSettingsPanelB8acf63e)},
+		{129, tr(i18n.KeyUiIslandGroups60Ca266d9c), tr(i18n.KeyUiSettingsPanel5079d65c), tr(i18n.KeyUiSettingsPanelF55d8c50)},
+		{130, tr(i18n.KeyUiSettingsPanel3f4f0d52), tr(i18n.KeyUiSettingsPanel07a178e5), tr(i18n.KeyUiSettingsPanelDb1bcc27)},
+		{131, tr(i18n.KeyUiIslandGroups60869c8455), tr(i18n.KeyUiSettingsPanel246a08dd), tr(i18n.KeyUiSettingsPanel991150e4)},
+		{135, tr(i18n.KeyUiIslandGroups60Fc92ff99), tr(i18n.KeyUiSettingsPanel16d6dd38), tr(i18n.KeyUiSettingsPanel535507f9)},
 	}},
-	{"音乐与歌词", "music_note", []settingSection{
-		{132, "播放器与同步", "选择媒体来源，调整同步偏移。", "浏览器 媒体源 播放器 歌词延时"},
-		{1, "歌词与本地文件", "设置翻译、高亮和本地歌词匹配。", "翻译 逐字 歌词路径 歌词柔光 LRC"},
+	{tr(i18n.KeyUiIsland60768d60e4), "music_note", []settingSection{
+		{132, tr(i18n.KeyUiPages09b2a4a3), tr(i18n.KeyUiSettingsPanel913ffd68), tr(i18n.KeyUiSettingsPanelFa158b56)},
+		{1, tr(i18n.KeyUiPages22506923), tr(i18n.KeyUiSettingsPanelA70e7015), tr(i18n.KeyUiSettingsPanelE321f91c)},
 	}},
-	{"通知与提醒", "bell", []settingSection{
-		{2, "应用通知", "配置通知的接收、筛选与历史保留。", "微信 QQ 屏蔽 暂停 允许列表 清理"},
-		{5, "设备连接", "设置耳机、手柄等设备的连接提醒。", "蓝牙 电量 键盘 鼠标"},
-		{6, "提醒音效", "为通知、计时和设备连接选择提示音。", "声音 音量 铃声"},
-		{7, "按应用提醒", "管理进入应用和使用时长规则。", "提醒规则 应用规则 限时"},
+	{tr(i18n.KeyUiSettingsPanelE5a7fa0f), "bell", []settingSection{
+		{2, tr(i18n.KeyUiPagesLeaves605a85c9), tr(i18n.KeyUiSettingsPanel19428de0), tr(i18n.KeyUiSettingsPanel2d2b0988)},
+		{5, tr(i18n.KeyWidgetToggleDevConnect), tr(i18n.KeyUiSettingsPanelB573b94e), tr(i18n.KeyUiSettingsPanelC20bf8b0)},
+		{6, tr(i18n.KeyUiPagesC47664e1), tr(i18n.KeyUiSettingsPanel55e07c15), tr(i18n.KeyUiSettingsPanelAea4efe0)},
+		{7, tr(i18n.KeyUiPages61074587), tr(i18n.KeyUiSettingsPanel5fc7771b), tr(i18n.KeyUiSettingsPanelB7d1bb96)},
 	}},
-	{"计时与待办", "timer", []settingSection{
-		{8, "计时与待办偏好", "设置锁屏暂停、到期提醒和待办默认颜色。", "专注 番茄钟 颜色"},
+	{tr(i18n.KeyUiSettingsPanel7c7111dd), "timer", []settingSection{
+		{8, tr(i18n.KeyUiPages1c07ebab), tr(i18n.KeyUiSettingsPanelE2d32085), tr(i18n.KeyUiSettingsPanel71692f64)},
 	}},
-	{"扩展管理", "puzzle", []settingSection{
-		{tabExtensions, "扩展管理", "管理扩展功能与本地插件。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
+	{tr(i18n.KeyUiSettingsPanel9c35e5d9), "puzzle", []settingSection{
+		{tabExtensions, tr(i18n.KeyUiSettingsPanel9c35e5d9), tr(i18n.KeyUiSettingsPanel3ae65f55), tr(i18n.KeyUiSettingsPanelD37b434a)},
 	}},
-	{"效率工具", "clipboard", []settingSection{
-		{tabShelfClipboardInbox, "暂存架、剪贴板与收件箱", "配置文件暂存架、剪贴板历史与通知收件箱。", "暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码"},
+	{tr(i18n.KeyUiSettingsPanel4f61e988), "clipboard", []settingSection{
+		{tabShelfClipboardInbox, tr(i18n.KeyUiSettingsPanelE59250b8), tr(i18n.KeyUiSettingsPanel72e7114b), tr(i18n.KeyUiSettingsPanel2599e777)},
 	}},
-	{"关于与更新", "info", []settingSection{
-		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub"},
+	{tr(i18n.KeyUiPages0902e6b9), "info", []settingSection{
+		{3, tr(i18n.KeyUiPages0902e6b9), tr(i18n.KeyUiSettingsPanel034300ef), tr(i18n.KeyUiSettingsPanelE72473b2)},
 	}},
 }
 
@@ -108,7 +109,7 @@ func searchSettings(query string, matches []uint8) []uint8 {
 
 func (a *App) searchSettings(query string, matches []uint8) []uint8 {
 	matches = searchSettings(query, matches)
-	if a.extensionEnabled(PageWidgets) && containsFold("小组件系统 桌面组件 概览组件 widgets", query) && !slices.Contains(matches, tabExtensions) {
+	if a.extensionEnabled(PageWidgets) && containsFold(tr(i18n.KeyUiSettingsPanelAebbe0b9), query) && !slices.Contains(matches, tabExtensions) {
 		matches = append(matches, tabExtensions)
 	}
 	return matches
@@ -172,7 +173,7 @@ func (a *App) settingsPanelView(w, h float32) {
 	const side float32 = 200
 	ui.Overlay(func() {
 		back := ui.Box().Key("settings-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(t.canvas))).Modal().Role(ui.RoleDialog).
-			Label("点屿设置面板")
+			Label(tr(i18n.KeyUiSettingsPanel2693cba3))
 		back.OverlayShortcut(0, ui.KeyEscape, func() {
 			a.closeSettings()
 			a.requestRebuild()
@@ -201,7 +202,7 @@ func (a *App) settingsPanelView(w, h float32) {
 			}
 			// TODO(mygo 1.0): .Width(bodyW + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.ScrollView().Key("settings-body-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(x-3), s.Top(top), s.Width(bodyW+14), s.Height(max(0, bodyBottom-top))).Scrollbars(false).TrackScroll(ensureScroll(&state.scroll)).
-				Label("设置选项").Children(func() {
+				Label(tr(i18n.KeyUiSettingsPanel3e24c716)).Children(func() {
 				// TODO(mygo 1.0): .Width(bodyW + 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				// TODO(mygo 1.0): .Height(state.bodyHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(s.Width(bodyW+9), s.Height(state.bodyHeight)).Children(func() {
@@ -215,7 +216,7 @@ func (a *App) settingsPanelView(w, h float32) {
 			if section.tab == tabExtensions {
 				a.extensionFooter(&t, x, bodyBottom, bodyW)
 			}
-			Button60(&t, "关闭设置", w-158, 14, 76, 32, "返回", "", 1, true, a.closeSettings).Label("关闭设置")
+			Button60(&t, tr(i18n.KeyUiCoui207346c035), w-158, 14, 76, 32, tr(i18n.KeyUiCoui2011d02415), "", 1, true, a.closeSettings).Label(tr(i18n.KeyUiCoui207346c035))
 			caption60(&t, w-68, 16, "minimize", false, func() {
 				if a.Win != nil {
 					a.Win.Minimize()
@@ -232,7 +233,7 @@ func (a *App) settingsPanelView(w, h float32) {
 
 func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	state := &a.settingsPanel
-	heading60("系统设置", ox+18, oy+16, 16, t.text, w-36)
+	heading60(tr(i18n.KeyWidgetMenuSysSettings), ox+18, oy+16, 16, t.text, w-36)
 	searchBox := ui.Box().Style(s.Position(s.Absolute), s.Left(ox+14), s.Top(oy+48), s.Width(w-28), s.Height(32), s.Radius(FieldRadius), s.Background(Col(t.inset)), s.BorderWidth(1), s.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).IgnoreInput(true)
 	if t.highContrast {
 		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
@@ -240,7 +241,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	icon60("search", ox+24, oy+56, 15, t.secondary).IgnoreInput(true)
 	querySig := ui.NewSignal(state.query)
 	ui.TextInputBase(querySig).
-		Placeholder("搜索设置…").
+		Placeholder(tr(i18n.KeyUiSettingsPanel32318830)).
 		OnChange(func() {
 			v := querySig.Peek()
 			if v != state.query {
@@ -260,16 +261,16 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 				return true
 			}
 			return false
-		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
+		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60(tr(i18n.KeyUiSettingsPanel07f40562))), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label(tr(i18n.KeyUiSettingsPanel07f40562))
 
 	query := strings.TrimSpace(state.query)
 	top := oy + 96
 	ui.ScrollView().Key("settings-navigation").Style(s.Position(s.Absolute), s.Left(ox+12), s.Top(top), s.Width(w-24), s.Height(max(60, oy+h-top-14))).
-		Scrollbars(false).TrackScroll(ensureScroll(&state.navScroll)).Label("设置分类").Children(func() {
+		Scrollbars(false).TrackScroll(ensureScroll(&state.navScroll)).Label(tr(i18n.KeyUiSettingsPanelF7bbde69)).Children(func() {
 		if query == "" {
 			visible := make([]int, 0, len(settingsCategories))
 			for i, category := range settingsCategories {
-				if a.Shell60 && category.name == "灵动岛" {
+				if a.Shell60 && category.name == tr(i18n.KeyUiCoui2049dca265) {
 					continue
 				}
 				visible = append(visible, i)
@@ -278,7 +279,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 				for rowIdx, i := range visible {
 					category := settingsCategories[i]
 					tab := category.sections[0].tab
-					a.settingsNavItem(t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(rowIdx)*sidebarPitch60, i == active, func() {
+					a.settingsNavItem(t, tr(i18n.KeyUiSettingsPanel5131dd37)+category.name, category.name, category.icon, w-24, float32(rowIdx)*sidebarPitch60, i == active, func() {
 						if i != active {
 							a.openSettings(tab)
 						}
@@ -290,14 +291,14 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 		var buffer [24]uint8
 		matches := a.searchSettings(query, buffer[:0])
 		if len(matches) == 0 {
-			label60("没有匹配的设置", 6, 6, 13, t.secondary, 400, w-36)
+			label60(tr(i18n.KeyUiSettingsPanel9a802c3a), 6, 6, 13, t.secondary, 400, w-36)
 			return
 		}
 		ui.Box().Style(s.Width(w-24), s.Height(float32(len(matches))*sidebarPitch60), s.NoShrink(true)).Children(func() {
 			for i, tab := range matches {
 				tab := tab
 				category, section := settingLocation(tab)
-				a.settingsNavItem(t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
+				a.settingsNavItem(t, tr(i18n.KeyUiSettingsPanel0acfb742)+section.name, section.name, settingsCategories[category].icon,
 					w-24, float32(i)*sidebarPitch60, false, func() {
 						a.openSettingsSearchMatch(tab)
 					})
@@ -336,13 +337,13 @@ func (a *App) settingsNav60(t *tokens60, w, h float32) {
 	rowIdx := 0
 	for i, category := range settingsCategories {
 		// Shell60 下灵动岛全部二级设置已统一整合到主页一级导航「灵动岛 → 高级设置」，通用设置中不再重复展示
-		if a.Shell60 && category.name == "灵动岛" {
+		if a.Shell60 && category.name == tr(i18n.KeyUiCoui2049dca265) {
 			continue
 		}
 		selected := i == active
 		btn := ui.ButtonBase().Key("settings-cat-"+category.name).Style(
 			s.Position(s.Absolute), s.Left(10), s.Top(16+float32(rowIdx)*pitch), s.Width(w-21), s.Height(itemH), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
-			ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("设置分类 " + category.name).AccessSelected(selected)
+			ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label(tr(i18n.KeyUiSettingsPanel5131dd37) + category.name).AccessSelected(selected)
 		ink, weight := t.secondary, 400
 		if selected {
 			ink, weight = t.text, 500
@@ -394,7 +395,7 @@ func (a *App) settingsSubcategories(t *tokens60, sections []settingSection, acti
 			left, y = x, y+h+4
 			rule60(t, x, y+h, w)
 		}
-		tabItem60(t, "settings-section-"+strconv.Itoa(int(section.tab)), "设置分组 "+section.name, section.name, left, y, tabW, h, section.tab == active, func() {
+		tabItem60(t, "settings-section-"+strconv.Itoa(int(section.tab)), tr(i18n.KeyUiSettingsPanel8329c250)+section.name, section.name, left, y, tabW, h, section.tab == active, func() {
 			a.openSettings(section.tab)
 		})
 		left += tabW + 4

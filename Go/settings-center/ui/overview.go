@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"math"
 	"path/filepath"
 	"strings"
@@ -69,7 +70,7 @@ func (a *App) loadOverview() {
 	}
 	a.overview.config = p
 	if err != nil {
-		a.pushToast("概览配置读取失败：" + err.Error())
+		a.pushToast(tr(i18n.KeyUiOverviewF079748c) + err.Error())
 	}
 }
 func (a *App) saveOverview() {
@@ -77,7 +78,7 @@ func (a *App) saveOverview() {
 		return
 	}
 	if err := prefs.SaveOverview(filepath.Join(a.Data, "center-overview.json"), a.overview.config); err != nil {
-		a.pushToast("概览配置保存失败：" + err.Error())
+		a.pushToast(tr(i18n.KeyUiOverviewCf134a38) + err.Error())
 	}
 }
 
@@ -100,15 +101,15 @@ func overviewBuiltins(keys []string) []string {
 }
 func overviewName(key string) string {
 	if strings.HasPrefix(key, "plugin:") {
-		return "插件 · " + strings.TrimPrefix(key, "plugin:")
+		return tr(i18n.KeyUiOverviewCa111c6f) + strings.TrimPrefix(key, "plugin:")
 	}
 	if key == "widget:system" {
-		return "电脑状态"
+		return tr(i18n.KeyUiDashboardSystem0121fd3d)
 	}
 	if key == "information" {
-		return "信息组件"
+		return tr(i18n.KeyUiOverviewA66ffee1)
 	}
-	names := map[string]string{"music": "音乐", "clock": "时钟与日历", "todos": "待办事项", "focus": "专注计时", "quick": "快捷设置", "aiQuota": "AI 额度", "stats": "使用概况", "notifications": "通知记录", "widgets": "桌面组件", "wireless": "无线设备电量", "agenda": "接下来", "cpu": "处理器", "memory": "内存", "week": "本周进度"}
+	names := map[string]string{"music": tr(i18n.KeyUiDashboardAfb3c40c), "clock": tr(i18n.KeyUiOverview46379843), "todos": tr(i18n.KeyWidgetTodoTitle), "focus": tr(i18n.KeyWidgetFocusTitle), "quick": tr(i18n.KeyUiDashboardE5fcb6fe), "aiQuota": tr(i18n.KeyWidgetQuotaTitle), "stats": tr(i18n.KeyUiOverviewD2ef4246), "notifications": tr(i18n.KeyUiDashboardExpanded95ee10e5), "widgets": tr(i18n.KeyUiCoui204c54093a), "wireless": tr(i18n.KeyWidgetWirelessBatteryTitle), "agenda": tr(i18n.KeyUiOverview997fc05c), "cpu": tr(i18n.KeyCommonSysCpu), "memory": tr(i18n.KeyCommonSysMemory), "week": tr(i18n.KeyUiOverview3733919b)}
 	if name := names[key]; name != "" {
 		return name
 	}
@@ -185,13 +186,13 @@ func (a *App) overviewPage(x, y, w float32) float32 {
 		})
 	}
 	widgetsEnabled := a.extensionEnabled(PageWidgets)
-	label := "调整排列"
+	label := tr(i18n.KeyUiOverview052eea5a)
 	if a.overview.edit {
-		label = "完成排列"
+		label = tr(i18n.KeyUiOverviewA7f5ddff)
 	}
 	if widgetsEnabled {
-		Button(p, "调整概览排列", x+w-224, y+2, 112, 36, label, "", true, true, func() { a.cancelOverviewGesture(); a.overview.edit = !a.overview.edit })
-		Button(p, "自定义概览组件", x+w-104, y+2, 104, 36, "自定义", "add", true, true, func() { a.openOverviewCatalog("cards") })
+		Button(p, tr(i18n.KeyUiOverviewCf46c47c), x+w-224, y+2, 112, 36, label, "", true, true, func() { a.cancelOverviewGesture(); a.overview.edit = !a.overview.edit })
+		Button(p, tr(i18n.KeyUiOverview2b23d48a), x+w-104, y+2, 104, 36, tr(i18n.KeyUiFocusSession60C493338e), "add", true, true, func() { a.openOverviewCatalog("cards") })
 	}
 	a.overview.resizeOrigin = x
 	rects := overviewLayoutSized(a.overview.config.Cards, a.overview.config.Sizes, x, y+56, w)
@@ -244,7 +245,7 @@ func (a *App) overviewHandle(r overviewRect, rects []overviewRect) {
 	// TODO(mygo 1.0): .Left(r.x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Top(r.y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Width(r.w - 60) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	handle := ui.ButtonBase().Key("move-"+r.key).Style(style.Position(style.Absolute), style.Left(r.x), style.Top(r.y), style.Width(r.w-60), style.Height(height), style.Radius(CardRadius), style.Cursor(style.CursorPointer)).Label("长按排列" + overviewName(r.key))
+	handle := ui.ButtonBase().Key("move-"+r.key).Style(style.Position(style.Absolute), style.Left(r.x), style.Top(r.y), style.Width(r.w-60), style.Height(height), style.Radius(CardRadius), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiOverview261ae1d9) + overviewName(r.key))
 	handle.OnPointer(func(ev ui.PointerEvent) {
 		px, py := r.x+ev.X, r.y+ev.Y
 		switch ev.Kind {
@@ -322,17 +323,17 @@ func (a *App) overviewHandle(r overviewRect, rects []overviewRect) {
 func (a *App) overviewClock(r overviewRect) {
 	c := ui.Current()
 	s := &a.Palette.Scheme
-	a.cardHeader(r, "时钟与日历")
+	a.cardHeader(r, tr(i18n.KeyUiOverview46379843))
 	now := time.Now()
 	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(time.Second, a.requestRebuild)
-	Label("24 小时", r.x+r.w-76, r.y+20, 10, s.OnSurfaceVariant, false, 56)
+	Label(tr(i18n.KeyUiOverview284b0751), r.x+r.w-76, r.y+20, 10, s.OnSurfaceVariant, false, 56)
 	Label(now.Format("15:04"), r.x+20, r.y+51, 50, s.OnSurface, true, r.w-40)
-	weekday := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()]
-	Label(now.Format("2006年1月2日")+" · "+weekday, r.x+22, r.y+116, 12, s.OnSurfaceVariant, false, r.w-44)
+	weekday := []string{tr(i18n.KeyUiDesktopAppleD9636d4a), tr(i18n.KeyUiDesktopAppleDded7a48), tr(i18n.KeyUiDesktopAppleC80c6361), tr(i18n.KeyUiDesktopApple584bd4db), tr(i18n.KeyUiDesktopApple712173f5), tr(i18n.KeyUiDesktopApple9e51ca47), tr(i18n.KeyUiDesktopApple77bef63c)}[now.Weekday()]
+	Label(now.Format(tr(i18n.KeyUiOverview9e4fd5c0))+" · "+weekday, r.x+22, r.y+116, 12, s.OnSurfaceVariant, false, r.w-44)
 	start := now.AddDate(0, 0, -(int(now.Weekday())+6)%7)
 	cell := (r.w - 32) / 7
-	for i, name := range []string{"一", "二", "三", "四", "五", "六", "日"} {
+	for i, name := range []string{tr(i18n.KeyCommonWeekdayShortMon), tr(i18n.KeyCommonWeekdayShortTue), tr(i18n.KeyCommonWeekdayShortWed), tr(i18n.KeyCommonWeekdayShortThu), tr(i18n.KeyCommonWeekdayShortFri), tr(i18n.KeyCommonWeekdayShortSat), tr(i18n.KeyCommonWeekdayShortSun)} {
 		date := start.AddDate(0, 0, i)
 		xx := r.x + 16 + float32(i)*cell
 		fg := s.OnSurface
@@ -363,7 +364,7 @@ func (a *App) overviewExtra(r overviewRect) {
 	a.cardHeader(r, overviewName(r.key))
 	switch r.key {
 	case "stats":
-		labels := []string{"待办事项", "进行中计时", "桌面组件", "通知记录"}
+		labels := []string{tr(i18n.KeyWidgetTodoTitle), tr(i18n.KeyUiOverviewD6bee523), tr(i18n.KeyUiCoui204c54093a), tr(i18n.KeyUiDashboardExpanded95ee10e5)}
 		history, _ := a.State["notificationHistory"].([]any)
 		values := []int{a.pendingTodos(), a.runningTimers(), a.widgetCount(), len(history)}
 		if !a.extensionEnabled(PageWidgets) {
@@ -377,11 +378,11 @@ func (a *App) overviewExtra(r overviewRect) {
 		}
 	case "notifications":
 		events := a.historyEvents()
-		cardBadge(p, itoa(len(events))+" 条", x+w-80, y+14, 60, false)
+		cardBadge(p, itoa(len(events))+tr(i18n.KeyUiOverviewEb8c2d5a), x+w-80, y+14, 60, false)
 		if len(events) == 0 {
 			Icon("volume_up", x+20, y+64, 30, s.OnSurfaceVariant)
-			Label("暂时没有通知", x+66, y+65, 16, s.OnSurface, true, w-86)
-			Label("新收到的通知与到期提醒会显示在这里", x+20, y+115, 12, s.OnSurfaceVariant, false, w-40)
+			Label(tr(i18n.KeyUiDashboardExpanded9fd18634), x+66, y+65, 16, s.OnSurface, true, w-86)
+			Label(tr(i18n.KeyUiDashboardExpandedCcc17200), x+20, y+115, 12, s.OnSurfaceVariant, false, w-40)
 		}
 		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, event := range events {
@@ -405,18 +406,18 @@ func (a *App) overviewExtra(r overviewRect) {
 				ui.Box().Style(style.Position(style.Absolute), style.Left(x+20), style.Top(top+53), style.Width(w-40), style.Height(1), style.Background(Col(s.OutlineVariant))).IgnoreInput(true)
 			}
 		}
-		widgetTextAction(p, "概览全部通知", "查看全部通知", x+20, y+r.h-44, w-40, func() { a.navigate(PageNotifications) })
+		widgetTextAction(p, tr(i18n.KeyUiDashboardExpanded65c3e022), tr(i18n.KeyUiDashboardExpandedB7b87b6b), x+20, y+r.h-44, w-40, func() { a.navigate(PageNotifications) })
 	case "widgets":
 		cardBadge(p, itoa(a.widgetCount())+" / 16", x+w-80, y+14, 60, false)
-		Label("添加常用组件到桌面", x+20, y+55, 12, s.OnSurfaceVariant, false, w-40)
+		Label(tr(i18n.KeyUiOverview55bab2d3), x+20, y+55, 12, s.OnSurfaceVariant, false, w-40)
 		tw := (w - 56) / 3
-		for i, item := range []struct{ kind, title, icon string }{{"clock", "时钟", "timer"}, {"music", "音乐", "music_note"}, {"todos", "待办", "checklist"}} {
+		for i, item := range []struct{ kind, title, icon string }{{"clock", tr(i18n.KeyUiDesktopAppleCb6d970c), "timer"}, {"music", tr(i18n.KeyUiDashboardAfb3c40c), "music_note"}, {"todos", tr(i18n.KeyCommonTodoTitle), "checklist"}} {
 			xx := x + 20 + float32(i)*(tw+8)
 			// TODO(mygo 1.0): .Left(xx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Top(y + 84) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Width(tw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			tile := ui.ButtonBase().Key("quick-widget-"+item.kind).Style(style.Position(style.Absolute), style.Left(xx), style.Top(y+84), style.Width(tw), style.Height(82), style.Radius(14), style.Background(Col(s.High)), style.Cursor(style.CursorPointer)).Label("添加" + item.title + "桌面组件")
+			tile := ui.ButtonBase().Key("quick-widget-"+item.kind).Style(style.Position(style.Absolute), style.Left(xx), style.Top(y+84), style.Width(tw), style.Height(82), style.Radius(14), style.Background(Col(s.High)), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiFocusTodos6094191ce2) + item.title + tr(i18n.KeyUiCoui204c54093a))
 			enabled := a.Connected && a.widgetCount() < 16
 			tile.Disabled(!enabled)
 			hoverLayer(&tile, Col(s.High), s.OnSurface, enabled)
@@ -432,7 +433,7 @@ func (a *App) overviewExtra(r overviewRect) {
 				CenteredText(item.title, 4, 47, tw-8, 22, 12, s.OnSurface, true)
 			})
 		}
-		Button(p, "概览管理桌面组件", x+20, y+r.h-46, w-40, 32, "管理组件", "arrow_forward", true, true, func() { a.navigate(PageWidgets) })
+		Button(p, tr(i18n.KeyUiOverview117cd3f3), x+20, y+r.h-46, w-40, 32, tr(i18n.KeyUiOverview9784fbb1), "arrow_forward", true, true, func() { a.navigate(PageWidgets) })
 	default:
 		a.overviewWidget(r)
 	}
@@ -469,36 +470,36 @@ func (a *App) overviewManager() {
 			style.Radius(0),
 			style.Background(Col(s.Surface)),
 			style.Shadow(style.BoxShadow{X: -4, Y: 0, Blur: 18, Spread: 0, Color: AlphaCol(0, .08)}),
-		).Label("概览组件预览栏")
+		).Label(tr(i18n.KeyUiOverview2ba5c157))
 		panel.Children(func() {
 			// TODO(mygo 1.0): .Background(Col(s.Container)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(dw), style.Height(104), style.Background(Col(s.Container)))
-			title, detail := "自定义概览", "点选预览添加或移除，长按概览卡片标题排列"
+			title, detail := tr(i18n.KeyUiOverviewCc61df71), tr(i18n.KeyUiOverviewFc02b4fc)
 			if a.overview.catalogMode == "scroll" {
-				title, detail = "自定义滚动页", "点选添加或移除，下方箭头调整页面顺序"
+				title, detail = tr(i18n.KeyUiOverviewEb0c891b), tr(i18n.KeyUiOverviewDdf16f83)
 			}
 			if a.overview.catalogMode == "information" {
-				title, detail = "自定义信息组件", "点选添加或移除，下方箭头调整组件顺序"
+				title, detail = tr(i18n.KeyUiOverview5a6f6d4f), tr(i18n.KeyUiOverview72e190aa)
 			}
 			Label(title, 24, 23, 20, s.OnSurface, true, dw-90)
 			Label(detail, 24, 61, 12, s.OnSurfaceVariant, false, dw-48)
-			IconButton(p, "关闭组件预览栏", dw-58, 19, 34, 34, "close", false, true, func() {
+			IconButton(p, tr(i18n.KeyUiOverviewD5bd8aa0), dw-58, 19, 34, 34, "close", false, true, func() {
 				open = false
 				a.overview.manage = false
 			})
 			viewH := h - 186
 			catalogScroll := a.overview.catalogScrollState()
 			catalog := ui.ScrollView().Scrollbars(false).Style(style.Position(style.Absolute), style.Left(0), style.Top(104), style.Width(dw), style.Height(viewH)).
-				TrackScroll(catalogScroll).Label("滚动组件预览")
+				TrackScroll(catalogScroll).Label(tr(i18n.KeyUiOverview6503183a))
 			catalog.Children(func() {
 				// TODO(mygo 1.0): .Height(a.overview.catalogHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				body := ui.Box().Style(style.Width(dw), style.Height(a.overview.catalogHeight), style.NoShrink(true))
 				body.Children(func() {
 					y := float32(22)
 					for _, wide := range []bool{true, false} {
-						title := "方形卡片"
+						title := tr(i18n.KeyUiOverview41a54995)
 						if wide {
-							title = "横向卡片"
+							title = tr(i18n.KeyUiOverview18b6725b)
 						}
 						Label(title, 24, y, 13, s.OnSurfaceVariant, true, dw-48)
 						y += 30
@@ -529,9 +530,9 @@ func (a *App) overviewManager() {
 			// TODO(mygo 1.0): .Top(h - 82) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Background(Col(s.Container)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(h-82), style.Width(dw), style.Height(82), style.Background(Col(s.Container)))
-			Label("已添加 "+itoa(len(a.catalogCards()))+" 个组件", 24, h-69, 12, s.OnSurfaceVariant, false, dw-48)
-			Button(p, "恢复默认概览", 24, h-46, 118, 32, "恢复默认", "restart_alt", true, true, a.resetCatalog)
-			Button(p, "完成自定义概览", dw-116, h-57, 92, 36, "完成", "", false, true, func() {
+			Label(tr(i18n.KeyUiOverviewCb9c5ec8)+itoa(len(a.catalogCards()))+tr(i18n.KeyUiOverviewFf408c86), 24, h-69, 12, s.OnSurfaceVariant, false, dw-48)
+			Button(p, tr(i18n.KeyUiOverviewAb2bb4d6), 24, h-46, 118, 32, tr(i18n.KeyUiCoui20A191935b), "restart_alt", true, true, a.resetCatalog)
+			Button(p, tr(i18n.KeyUiOverviewCada3bab), dw-116, h-57, 92, 36, tr(i18n.KeyUiOverview33246f6a), "", false, true, func() {
 				open = false
 				a.overview.manage = false
 			})
@@ -553,7 +554,7 @@ func (a *App) toggleOverviewCard(key string) {
 	for i, current := range keys {
 		if current == key {
 			if len(keys) == 1 {
-				a.pushToast("至少保留一个项目")
+				a.pushToast(tr(i18n.KeyUiOverview953eb454))
 				return
 			}
 			a.setCatalogCards(append(keys[:i], keys[i+1:]...))
@@ -573,7 +574,7 @@ func (a *App) overviewCatalogItem(key string, x, y, w, ph float32) {
 		}
 	}
 	// TODO(mygo 1.0): .Background(Col(s.Container)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	item := ui.ButtonBase().Key("catalog-"+key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(ph+88), style.Background(Col(s.Container)), style.Radius(16), style.Cursor(style.CursorPointer)).Label("显示" + overviewName(key)).Role(ui.RoleCheckBox).Checked(selected)
+	item := ui.ButtonBase().Key("catalog-"+key).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(ph+88), style.Background(Col(s.Container)), style.Radius(16), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyWidgetShortcutDisplay) + overviewName(key)).Role(ui.RoleCheckBox).Checked(selected)
 	if selected {
 		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 		item.Style(style.BorderWidth(1), style.BorderColor(AlphaCol(s.Primary, .55)))
@@ -615,8 +616,8 @@ func (a *App) overviewCatalogItem(key string, x, y, w, ph float32) {
 				}
 			}
 			Label(itoa(index+1)+" / "+itoa(total), 14, ph+49, 10, s.OnSurfaceVariant, false, w-100)
-			IconButton(&a.Palette, "前移"+overviewName(key), w-78, ph+42, 28, 28, "arrow_back", false, index > 0, func() { a.moveCatalogCard(key, -1) })
-			IconButton(&a.Palette, "后移"+overviewName(key), w-44, ph+42, 28, 28, "arrow_forward", false, index < total-1, func() { a.moveCatalogCard(key, 1) })
+			IconButton(&a.Palette, tr(i18n.KeyUiOverviewF5e0c132)+overviewName(key), w-78, ph+42, 28, 28, "arrow_back", false, index > 0, func() { a.moveCatalogCard(key, -1) })
+			IconButton(&a.Palette, tr(i18n.KeyUiOverview1ef464f3)+overviewName(key), w-44, ph+42, 28, 28, "arrow_forward", false, index < total-1, func() { a.moveCatalogCard(key, 1) })
 		}
 	})
 }

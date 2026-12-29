@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"dotisle/settings/i18n"
 	"encoding/base64"
 	"image/png"
 	"time"
@@ -60,10 +61,10 @@ func fetchProgressPreviewBitmap(key progressPreviewKey) *ui.Bitmap {
 
 func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progressPreviewKey, now time.Time, fetch func(progressPreviewKey) *ui.Bitmap) (string, bool) {
 	if state.key == key && now.Before(state.retry) {
-		return "原生预览暂不可用", false
+		return tr(i18n.KeyUiProgressPreview2f07db0d), false
 	}
 	if state.loading {
-		return "正在读取原生预览…", false
+		return tr(i18n.KeyUiIsland60D280bad1), false
 	}
 	state.loading = true
 	gen := state.gen
@@ -88,7 +89,7 @@ func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progre
 		state.key, state.bitmap = key, nil
 		state.retry = time.Now().Add(progressPreviewPanicBackoff)
 	})
-	return "正在读取原生预览…", true
+	return tr(i18n.KeyUiIsland60D280bad1), true
 }
 
 func (a *App) drawProgressPreview(p *Palette, x, y, w float32, thumbOn bool) {
@@ -101,18 +102,18 @@ func (a *App) drawProgressPreview(p *Palette, x, y, w float32, thumbOn bool) {
 	state := &a.progressPreview
 	if !a.Connected {
 		state.bitmap = nil
-		Label("连接灵动岛后显示预览", x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
+		Label(tr(i18n.KeyUiProgressPreview4f7539cd), x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 		return
 	}
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if state.key == key && state.bitmap != nil {
-		ui.Image(state.bitmap).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(28)).Label("播放进度条预览").IgnoreInput(true)
+		ui.Image(state.bitmap).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(28)).Label(tr(i18n.KeyUiProgressPreviewBae071c9)).IgnoreInput(true)
 		return
 	}
-	label := "正在读取原生预览…"
+	label := tr(i18n.KeyUiIsland60D280bad1)
 	now := time.Now()
 	if state.key == key && now.Before(state.retry) {
-		label = "原生预览暂不可用"
+		label = tr(i18n.KeyUiProgressPreview2f07db0d)
 	} else if a.Win != nil && a.centerVisible && !state.loading {
 		label, _ = a.triggerProgressPreviewLoad(state, key, now, fetchProgressPreviewBitmap)
 	}

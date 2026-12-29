@@ -5,6 +5,7 @@ package ui
 
 import (
 	"cmp"
+	"dotisle/settings/i18n"
 	"fmt"
 	"slices"
 	"time"
@@ -161,9 +162,9 @@ func (a *App) todosPage(x, y, w float32) float32 {
 			num, label string
 			accent     uint32
 		}{
-			{fmt.Sprintf("%d", pending), "待完成事项", s.Primary},
-			{fmt.Sprintf("%d", dueToday), "今日 / 每日", s.OnSurface},
-			{fmt.Sprintf("%d", doneCount), "已完成", s.OnSurfaceVariant},
+			{fmt.Sprintf("%d", pending), tr(i18n.KeyUiPagesTodos688a292c), s.Primary},
+			{fmt.Sprintf("%d", dueToday), tr(i18n.KeyUiPagesTodosD732db40), s.OnSurface},
+			{fmt.Sprintf("%d", doneCount), tr(i18n.KeyCommonStatusCompleted), s.OnSurfaceVariant},
 		}
 		for i, st := range stats {
 			sx := float32(i) * (cardW + 12)
@@ -171,7 +172,7 @@ func (a *App) todosPage(x, y, w float32) float32 {
 			Label(st.num, sx+20, 12, 26, st.accent, true, cardW-40)
 			Label(st.label, sx+20, 44, 12, s.OnSurfaceVariant, false, cardW-40)
 		}
-		Label(fmt.Sprintf("%d 件未完成 · 共 %d 件", pending, len(todos)), 0, 86, 12.5, s.OnSurfaceVariant, false, w)
+		Label(fmt.Sprintf(tr(i18n.KeyUiPagesTodosF181f882), pending, len(todos)), 0, 86, 12.5, s.OnSurfaceVariant, false, w)
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(todos) == 0 {
 			appleWidgetSurface(p, overviewRect{"", 0, 114, w, 336})
@@ -181,8 +182,8 @@ func (a *App) todosPage(x, y, w float32) float32 {
 				// TODO(mygo 1.0): .TextColor(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Icon(svg).Style(style.FontSize(42), style.TextColor(Col(s.Primary)), style.Position(style.Absolute), style.Left(w/2-21), style.Top(199))
 			}
-			CenteredText("心里，少一点牵挂", 0, 286, w, 40, 17, s.OnSurface, true)
-			CenteredText("点击右上角「新建待办」，记下第一件重要的事。", 0, 334, w, 28, 13, s.OnSurfaceVariant, false)
+			CenteredText(tr(i18n.KeyUiPagesTodos5660b718), 0, 286, w, 40, 17, s.OnSurface, true)
+			CenteredText(tr(i18n.KeyUiPagesTodosD5e2e450), 0, 334, w, 28, 13, s.OnSurfaceVariant, false)
 			return
 		}
 		top := float32(114)
@@ -232,13 +233,13 @@ func (a *App) todoDialogView(w, h float32) {
 		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
-			title := "记下一件事"
+			title := tr(i18n.KeyUiPagesTodos7b9a51f1)
 			if todoDialogDraft.id != "" {
-				title = "编辑待办"
+				title = tr(i18n.KeyUiPagesHomeCards0a8982f4)
 			}
 			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissTodo)
-			labels := [4]string{"要记住的事", "日期 · YYYY-MM-DD", "时间 · HH:MM", "备注"}
+			IconButton(p, tr(i18n.KeyUiBackupPanel4d0b4688), dw-68, 20, 44, 44, "close", false, true, dismissTodo)
+			labels := [4]string{tr(i18n.KeyUiPagesTodos1f3eef01), tr(i18n.KeyUiOverviewEditor1e846a2f), tr(i18n.KeyUiPagesTodos5dc136a5), tr(i18n.KeyUiPagesTodosE0361480)}
 			values := [4]*string{&todoDialogDraft.title, &todoDialogDraft.date,
 				&todoDialogDraft.clock, &todoDialogDraft.content}
 			maxs := [4]int{120, 10, 5, 2048}
@@ -268,14 +269,14 @@ func (a *App) todoDialogView(w, h float32) {
 			titleInput.OnSubmit(func() {
 				a.sendTodoSave()
 			})
-			Chip(p, "每天重复", 28, 432, 128, 40, "每天重复", todoDialogDraft.daily, func() {
+			Chip(p, tr(i18n.KeyUiPagesTodos724c873c), 28, 432, 128, 40, tr(i18n.KeyUiPagesTodos724c873c), todoDialogDraft.daily, func() {
 				todoDialogDraft.daily = !todoDialogDraft.daily
 			})
 			if todoDialogDraft.err != "" {
 				Label(todoDialogDraft.err, 28, dh-104, 12, s.Error, true, dw-56)
 			}
-			Button(p, "取消待办", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissTodo)
-			Button(p, "保存待办", dw-140, dh-70, 112, 44, "保存", "", false, true, func() {
+			Button(p, tr(i18n.KeyUiPagesTodos2be00ec7), dw-248, dh-70, 96, 44, tr(i18n.KeyUiBackupPanel4d0b4688), "", true, true, dismissTodo)
+			Button(p, tr(i18n.KeyUiPagesTodos631b9d0d), dw-140, dh-70, 112, 44, tr(i18n.KeyUiCalendarSyncFadf24db), "", false, true, func() {
 				a.sendTodoSave()
 			})
 		})
@@ -315,7 +316,7 @@ func (a *App) sendTodoSave() {
 				} else if msg, _ := reply["message"].(string); msg != "" {
 					todoDialogDraft.err = msg
 				} else {
-					todoDialogDraft.err = "操作失败"
+					todoDialogDraft.err = tr(i18n.KeyUiPagesDialogs09e424b5)
 				}
 			}
 			a.Refresh()

@@ -12,6 +12,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strconv"
 	"strings"
@@ -156,22 +157,22 @@ func (a *App) quickReminderDialog(w, h float32) {
 		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
-			Label("一句话快速提醒", 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissQuick)
-			a.dialogField(p, 28, 88, dw-56, "例如：20分钟后取快递", &dialogUI.quickText, 300)
-			Label("支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 166, 12,
+			Label(tr(i18n.KeyUiPagesDialogs4c384f49), 28, 24, 20, s.OnSurface, true, dw-110)
+			IconButton(p, tr(i18n.KeyUiBackupPanel4d0b4688), dw-68, 20, 44, 44, "close", false, true, dismissQuick)
+			a.dialogField(p, 28, 88, dw-56, tr(i18n.KeyUiPagesDialogs7ff862d6), &dialogUI.quickText, 300)
+			Label(tr(i18n.KeyUiPagesDialogsDeccff4b), 28, 166, 12,
 				s.OnSurfaceVariant, false, dw-56)
 			if dialogUI.quickToken != "" {
 				Label(fmt.Sprintf("%s %s · %s", dialogUI.quickDate, dialogUI.quickTime,
 					dialogUI.quickTitle), 28, 206, 17, s.Primary, true, dw-56)
-				Button(p, "确认创建提醒", 28, 250, 196, 44, "确认创建提醒", "check", true, true,
+				Button(p, tr(i18n.KeyUiPagesDialogs10f0ee28), 28, 250, 196, 44, tr(i18n.KeyUiPagesDialogs10f0ee28), "check", true, true,
 					a.sendQuickCommit)
 			}
 			if dialogUI.quickErr != "" {
 				Label(dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
-			Button(p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissQuick)
-			Button(p, "解析时间", dw-140, dh-70, 112, 44, "解析时间", "", false, true,
+			Button(p, tr(i18n.KeyUiPagesDialogsA788239c), dw-248, dh-70, 96, 44, tr(i18n.KeyUiBackupPanel4d0b4688), "", true, true, dismissQuick)
+			Button(p, tr(i18n.KeyUiPagesDialogsE3175eb4), dw-140, dh-70, 112, 44, tr(i18n.KeyUiPagesDialogsE3175eb4), "", false, true,
 				a.sendQuickPreview)
 		})
 	})
@@ -206,7 +207,7 @@ func (a *App) sendQuickPreview() {
 				dialogUI.quickTitle, _ = reply["title"].(string)
 				dialogUI.quickErr = ""
 			default:
-				dialogUI.quickErr = leafStr(reply["message"], "操作失败")
+				dialogUI.quickErr = leafStr(reply["message"], tr(i18n.KeyUiPagesDialogs09e424b5))
 			}
 			a.Refresh()
 		})
@@ -231,13 +232,13 @@ func (a *App) sendQuickCommit() {
 			case err != nil:
 				dialogUI.quickErr = err.Error()
 			case reply["success"] == false:
-				dialogUI.quickErr = leafStr(reply["message"], "操作失败")
+				dialogUI.quickErr = leafStr(reply["message"], tr(i18n.KeyUiPagesDialogs09e424b5))
 			default:
 				a.showQuickReminder = false
 				dialogUI.quickShown = false
 				dialogUI.quickToken = ""
 				dialogUI.quickErr = ""
-				a.pushToast("提醒已创建")
+				a.pushToast(tr(i18n.KeyUiPagesDialogsB2b668e7))
 			}
 			a.Refresh()
 		})
@@ -278,18 +279,18 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 		panel.Style(style.Width(dw)).Style(style.Height(dh))
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {
-			title := "新建应用提醒"
+			title := tr(i18n.KeyUiPagesDialogsBc95f6f3)
 			if editID != "" {
-				title = "编辑应用提醒"
+				title = tr(i18n.KeyUiPagesDialogs2da1043a)
 			}
 			Label(title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(p, "取消", dw-68, 20, 44, 44, "close", false, true, dismissRule)
+			IconButton(p, tr(i18n.KeyUiBackupPanel4d0b4688), dw-68, 20, 44, 44, "close", false, true, dismissRule)
 			labels := [5]string{
-				"规则名称",
-				"程序完整路径 · .exe",
-				"提醒内容",
-				"进入提醒冷却 · 5 / 15 / 30 / 60 分钟",
-				"前台累计阈值 · 10–240 分钟",
+				tr(i18n.KeyUiPagesDialogs1937bcb1),
+				tr(i18n.KeyUiPagesDialogs13271787),
+				tr(i18n.KeyUiPagesDialogs7970147d),
+				tr(i18n.KeyUiPagesDialogsA6ae6bc2),
+				tr(i18n.KeyUiPagesDialogs8d4ddbbc),
 			}
 			values := [5]*string{&dialogUI.ruleName, &dialogUI.rulePath,
 				&dialogUI.ruleMsg, &dialogUI.ruleCool, &dialogUI.ruleThresh}
@@ -297,13 +298,13 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 			for i := 0; i < 5; i++ {
 				a.dialogField(p, 28, 88+float32(i)*74, dw-56, labels[i], values[i], maxs[i])
 			}
-			Chip(p, "按前台累计时长触发", 28, 470, 232, 38, "按前台累计时长触发",
+			Chip(p, tr(i18n.KeyUiPagesDialogs97c619fd), 28, 470, 232, 38, tr(i18n.KeyUiPagesDialogs97c619fd),
 				dialogUI.ruleDaily, func() {
 					dialogUI.ruleDaily = !dialogUI.ruleDaily
 				})
-			way := "当前方式：进入应用时提醒"
+			way := tr(i18n.KeyUiPagesDialogs2a3dea5c)
 			if dialogUI.ruleDaily {
-				way = "当前方式：每天累计前台使用时长"
+				way = tr(i18n.KeyUiPagesDialogs7a007446)
 			}
 			Label(way, 280, 480, 12, s.OnSurfaceVariant, false, dw-308)
 			if dialogUI.ruleErr != "" {
@@ -312,11 +313,11 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 			if editID != "" {
 				// The delete entry: appRuleAction "delete" (lyric-native main.rs
 				// handles disable/enable/delete with the revision guard).
-				Button(p, "删除应用提醒", 28, dh-70, 96, 44, "删除", "", true, true,
+				Button(p, tr(i18n.KeyUiPagesDialogs097793c6), 28, dh-70, 96, 44, tr(i18n.KeyUiExtensions203755f56f), "", true, true,
 					a.sendRuleDelete)
 			}
-			Button(p, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, dismissRule)
-			Button(p, "保存应用提醒", dw-140, dh-70, 112, 44, "保存", "", false, true,
+			Button(p, tr(i18n.KeyUiPagesDialogs5316fc9b), dw-248, dh-70, 96, 44, tr(i18n.KeyUiBackupPanel4d0b4688), "", true, true, dismissRule)
+			Button(p, tr(i18n.KeyUiPagesDialogs2689e084), dw-140, dh-70, 112, 44, tr(i18n.KeyUiCalendarSyncFadf24db), "", false, true,
 				a.sendRuleSave)
 		})
 	})
@@ -338,7 +339,7 @@ func (a *App) sendRuleSave() {
 			case err != nil:
 				dialogUI.ruleErr = err.Error()
 			case reply["success"] == false:
-				dialogUI.ruleErr = leafStr(reply["message"], "操作失败")
+				dialogUI.ruleErr = leafStr(reply["message"], tr(i18n.KeyUiPagesDialogs09e424b5))
 			default:
 				// native_sync.rs: appRuleSave success closes the dialog without
 				// a toast; the refreshed rules list comes with the snapshot.
@@ -387,7 +388,7 @@ func (a *App) sendRuleDelete() {
 			case err != nil:
 				dialogUI.ruleErr = err.Error()
 			case reply["success"] == false:
-				dialogUI.ruleErr = leafStr(reply["message"], "操作失败")
+				dialogUI.ruleErr = leafStr(reply["message"], tr(i18n.KeyUiPagesDialogs09e424b5))
 			default:
 				a.showRuleDialog = false
 				dialogUI.ruleShown = false

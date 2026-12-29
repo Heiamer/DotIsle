@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"crypto/rand"
+	"dotisle/settings/i18n"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -48,13 +49,13 @@ func (v *quotaSourcePanel) resolvedCap(state map[string]any) quotaProviderCap {
 }
 
 var quotaAgentOptions = [...]struct{ id, name string }{
-	{"", "不上岛"}, {"codex", "Codex"}, {"claude", "Claude"},
+	{"", tr(i18n.KeyUiQuotaSources2109fee0)}, {"codex", "Codex"}, {"claude", "Claude"},
 	{"zcode", "ZCode"}, {"cursor", "Cursor"}, {"dsh", "DeepSeek Harness"},
 	{"antigravity", "Antigravity"}, {"opencode", "OpenCode"},
 	{"grokbot", "Grok Bot"}, {"kimi", "Kimi Code"}, {"codeagent", "CodeAgent"}, {"commandcode", "Command Code"},
 	{"workbuddy", "WorkBuddy"}, {"workbuddy-ai", "WorkBuddy AI"}, {"mimo", "Xiaomi MiMo"}, {"qoder", "Qoder"},
-	{"qoder-cn", "Qoder CN"}, {"qwenwork", "QwenWork"}, {"qwenwork-cn", "千问办公"}, {"trae", "TRAE"},
-	{"trae-cn", "TRAE CN"}, {"doubao", "豆包"}, {"dola", "Dola"},
+	{"qoder-cn", "Qoder CN"}, {"qwenwork", "QwenWork"}, {"qwenwork-cn", tr(i18n.KeyUiQuotaSourcesBd63c3a8)}, {"trae", "TRAE"},
+	{"trae-cn", "TRAE CN"}, {"doubao", tr(i18n.KeyUiQuotaSources0e00b819)}, {"dola", "Dola"},
 }
 
 func quotaAgentName(id string) string {
@@ -86,8 +87,8 @@ func quotaTriggerValue(id string) any {
 
 func (a *App) quotaAgentPicker(x, y, w float32, paged bool) {
 	v, p := &a.quotaSources, &a.Palette
-	Label("上岛触发方式", x, y, 14, p.Scheme.OnSurface, true, w)
-	Label("绑定后随指定 Agent 启动检测并上岛；选「不上岛」只定时检测。", x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
+	Label(tr(i18n.KeyUiQuotaSources433531de), x, y, 14, p.Scheme.OnSurface, true, w)
+	Label(tr(i18n.KeyUiQuotaSources8d899046), x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
 	const gap = 8
 	const columns = 4
 	cell := (w - (columns-1)*gap) / columns
@@ -102,26 +103,26 @@ func (a *App) quotaAgentPicker(x, y, w float32, paged bool) {
 		page = min(max(v.triggerPage, 0), pages-1)
 	}
 	for i, option := range options[page*perPage : min((page+1)*perPage, len(options))] {
-		Button(p, "上岛触发："+option.name, x+float32(i%columns)*(cell+gap), y+48+40*float32(i/columns), cell, 34,
+		Button(p, tr(i18n.KeyUiQuotaSources2a4dd356)+option.name, x+float32(i%columns)*(cell+gap), y+48+40*float32(i/columns), cell, 34,
 			option.name, "", v.trigger != option.id, !v.busy, func() { v.trigger = option.id; a.Refresh() })
 	}
 	if pages > 1 {
-		IconButton(p, "上一页 Agent", x, y+132, 28, 28, "arrow_back", false, page > 0, func() { v.triggerPage--; a.Refresh() })
+		IconButton(p, tr(i18n.KeyUiQuotaSourcesD110a200), x, y+132, 28, 28, "arrow_back", false, page > 0, func() { v.triggerPage--; a.Refresh() })
 		Label(fmt.Sprintf("%d / %d", page+1, pages), x+38, y+137, 12, p.Scheme.OnSurfaceVariant, false, 42)
-		IconButton(p, "下一页 Agent", x+83, y+132, 28, 28, "arrow_forward", false, page+1 < pages, func() { v.triggerPage++; a.Refresh() })
+		IconButton(p, tr(i18n.KeyUiQuotaSourcesAfaecec5), x+83, y+132, 28, 28, "arrow_forward", false, page+1 < pages, func() { v.triggerPage++; a.Refresh() })
 	}
 }
 
 func storeQuotaKey(dir, id, provider, site, token string) error {
 	if dir == "" || len(id) != 32 || len(token) < 1 || len(token) > 8192 {
-		return errors.New("额度凭据无效")
+		return errors.New(tr(i18n.KeyUiQuotaSourcesC958fa33))
 	}
 	if _, err := hex.DecodeString(id); err != nil {
-		return errors.New("额度来源 ID 无效")
+		return errors.New(tr(i18n.KeyUiQuotaSources03e24e62))
 	}
 	for _, c := range token {
 		if c <= 0x20 || c >= 0x7f {
-			return errors.New("密钥含有无效字符")
+			return errors.New(tr(i18n.KeyUiQuotaSources3cafc1c9))
 		}
 	}
 	raw, err := json.Marshal(map[string]string{"provider": provider, "site": site, "token": token})
@@ -160,12 +161,12 @@ func (a *App) addQuotaSource() {
 	state, _ := a.quotaState60()
 	cap := v.resolvedCap(state)
 	if cap.SupportsLocalToggle {
-		v.status = "该来源为内置本机检测，请直接开启本机开关。"
+		v.status = tr(i18n.KeyUiQuotaSources5fae9047)
 		a.Refresh()
 		return
 	}
 	if !cap.SamplerImplemented {
-		v.status = "该来源暂未完成原生转译，暂不支持添加。"
+		v.status = tr(i18n.KeyUiQuotaSources8f793319)
 		a.Refresh()
 		return
 	}
@@ -174,13 +175,13 @@ func (a *App) addQuotaSource() {
 	cloudAK := cap.AuthKind == "cloud-ak"
 	requiresDpapi := cap.RequiresDpapi
 	if requiresDpapi && !browser && !script && strings.TrimSpace(v.secret) == "" {
-		v.status = "请填写额度 API 密钥。"
+		v.status = tr(i18n.KeyUiQuotaSources40c72841)
 		a.Refresh()
 		return
 	}
 	var bytes [16]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
-		v.status = "无法创建额度来源。"
+		v.status = tr(i18n.KeyUiQuotaSourcesEde782a7)
 		a.Refresh()
 		return
 	}
@@ -189,7 +190,7 @@ func (a *App) addQuotaSource() {
 		site = ""
 	}
 	if cap.Mode == "relay" && site == "" {
-		v.status = "请填写中转站地址。"
+		v.status = tr(i18n.KeyUiQuotaSourcesE650aeaa)
 		a.Refresh()
 		return
 	}
@@ -205,7 +206,7 @@ func (a *App) addQuotaSource() {
 	if cloudAK {
 		access := strings.TrimSpace(v.accessKey)
 		if access == "" || strings.Contains(secret, ":") || strings.Contains(access, ":") {
-			v.status = "请分别填写云访问密钥 ID 和密钥。"
+			v.status = tr(i18n.KeyUiQuotaSources3c05b364)
 			a.Refresh()
 			return
 		}
@@ -216,16 +217,16 @@ func (a *App) addQuotaSource() {
 	v.busy = true
 	v.secret = ""
 	v.accessKey = ""
-	v.status = "正在保存来源…"
+	v.status = tr(i18n.KeyUiQuotaSourcesBb56228f)
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if browser {
 		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
 		v.cancel = cancel
-		v.status = "正在准备官网授权…"
+		v.status = tr(i18n.KeyUiQuotaSources9946c00f)
 	}
 	a.startAsync(func() {
-		status := "额度来源已添加。"
+		status := tr(i18n.KeyUiQuotaSources3e55ea22)
 		ok := false
 		wroteDpapi := false
 		if browser {
@@ -240,40 +241,40 @@ func (a *App) addQuotaSource() {
 				}
 				a.applyAsync(func() {
 					if ctx.Err() == nil {
-						v.status = "请在默认浏览器完成授权，授权结果会自动返回。"
+						v.status = tr(i18n.KeyUiQuotaSources4ca46f92)
 					}
 				})
 				return nil
 			}, func() {
 				a.applyAsync(func() {
 					if ctx.Err() == nil {
-						v.status = "请在独立浏览器窗口登录；不会读取日常浏览器的登录。"
+						v.status = tr(i18n.KeyUiQuotaSourcesC6be3f56)
 					}
 				})
 			})
 			if ctx.Err() != nil {
-				status = "官网授权已取消或超时。"
+				status = tr(i18n.KeyUiQuotaSourcesE78ac89b)
 			} else if err != nil {
 				status = err.Error()
 			}
 			// Disable cancellation once committing the source and DPAPI file.
-			commitStatus := "正在保存来源…"
-			if status != "额度来源已添加。" {
+			commitStatus := tr(i18n.KeyUiQuotaSourcesBb56228f)
+			if status != tr(i18n.KeyUiQuotaSources3e55ea22) {
 				commitStatus = status
 			}
 			a.applyAsync(func() { v.cancel = nil; v.status = commitStatus })
 		}
-		if status == "额度来源已添加。" && requiresDpapi {
+		if status == tr(i18n.KeyUiQuotaSources3e55ea22) && requiresDpapi {
 			if secret == "" {
-				status = "缺少有效凭据，无法保存来源。"
+				status = tr(i18n.KeyUiQuotaSources50dc695e)
 			} else if err := storeQuotaKey(data, id, kind, site, secret); err != nil {
-				status = "无法加密并保存凭据，请检查密钥格式与数据目录。"
+				status = tr(i18n.KeyUiQuotaSources3e1ea856)
 			} else {
 				wroteDpapi = true
 			}
-		} else if status == "额度来源已添加。" && secret != "" {
+		} else if status == tr(i18n.KeyUiQuotaSources3e55ea22) && secret != "" {
 			if err := storeQuotaKey(data, id, kind, site, secret); err != nil {
-				status = "无法加密并保存凭据，请检查密钥格式与数据目录。"
+				status = tr(i18n.KeyUiQuotaSources3e1ea856)
 			} else {
 				wroteDpapi = true
 			}
@@ -281,7 +282,7 @@ func (a *App) addQuotaSource() {
 		var addReply map[string]any
 		var addErr error
 		calledAdd := false
-		if status == "额度来源已添加。" {
+		if status == tr(i18n.KeyUiQuotaSources3e55ea22) {
 			request := map[string]any{"id": id, "provider": kind, "name": title, "site": site}
 			if trigger != "" {
 				request["agent"] = trigger
@@ -289,14 +290,14 @@ func (a *App) addQuotaSource() {
 			calledAdd = true
 			addReply, addErr = a.requestIslandAsync("aiQuotaSourceAdd", request)
 			if addErr != nil {
-				status = "控制中心没有收到保存确认，请刷新后检查来源。"
+				status = tr(i18n.KeyUiQuotaSourcesD22387d9)
 				// 管道断开/超时同样属于未确认失败：已落盘的加密凭据必须一并清理，
 				// 否则 ai-quota/ 目录会随每次失败重试积累孤儿 .dpapi 文件。
 				if wroteDpapi {
 					_ = os.Remove(filepath.Join(data, "ai-quota", id+".dpapi"))
 				}
 			} else if addReply["success"] != true {
-				status = stateString(addReply, "额度来源保存失败。", "message")
+				status = stateString(addReply, tr(i18n.KeyUiQuotaSourcesFd04c2bf), "message")
 				if wroteDpapi {
 					_ = os.Remove(filepath.Join(data, "ai-quota", id+".dpapi"))
 				}
@@ -329,7 +330,7 @@ func (a *App) addQuotaSource() {
 	}, func(any) {
 		v.busy = false
 		v.cancel = nil
-		v.status = "保存额度来源时发生内部异常，请重试"
+		v.status = tr(i18n.KeyUiQuotaSources0f6424e2)
 		a.pushToast(v.status)
 	})
 }
@@ -364,24 +365,24 @@ func (a *App) quotaSourcesDialog() {
 		panel.Style(style.Width(w)).Style(style.Height(h))
 		overlayStyle(&panel, p)
 		panel.Children(func() {
-			Label("AI 额度来源", 24, 22, 21, s.OnSurface, true, w-110)
-			IconButton(p, "关闭额度来源", w-67, 14, 44, 44, "close", false, !v.busy, dismiss)
+			Label(tr(i18n.KeyUiQuotaSourcesD38a9b4c), 24, 22, 21, s.OnSurface, true, w-110)
+			IconButton(p, tr(i18n.KeyUiQuotaSources104f9dce), w-67, 14, 44, 44, "close", false, !v.busy, dismiss)
 			if v.editingTrigger != "" {
-				Button(p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, true, func() {
+				Button(p, tr(i18n.KeyUiQuotaSourcesA1a18920), 24, 72, 116, 34, tr(i18n.KeyUiQuotaSources53505b1f), "", false, true, func() {
 					v.editingTrigger, v.trigger = "", ""
 					a.Refresh()
 				})
 				quotaLogo(p.Dark, 24, 121, 26, v.editingProvider)
 				Label(v.title, 60, 124, 17, s.OnSurface, true, w-276)
 				if v.suggestedAgent != "" {
-					Button(p, "跟随本渠道客户端", w-193, 111, 169, 34, "跟随本渠道客户端", "", false, a.Connected, func() {
+					Button(p, tr(i18n.KeyUiQuotaSources88e8417d), w-193, 111, 169, 34, tr(i18n.KeyUiQuotaSources88e8417d), "", false, a.Connected, func() {
 						v.trigger = v.suggestedAgent
 						v.triggerPage = quotaAgentPage(v.trigger)
 						a.Refresh()
 					})
 				}
 				a.quotaAgentPicker(24, 163, w-48, true)
-				Button(p, "保存上岛触发方式", w-168, h-58, 144, 36, "保存上岛设置", "", true, a.Connected, func() {
+				Button(p, tr(i18n.KeyUiQuotaSourcesF647d26b), w-168, h-58, 144, 36, tr(i18n.KeyUiQuotaSourcesA01ab676), "", true, a.Connected, func() {
 					a.command("aiQuotaSourceTrigger", map[string]any{"id": v.editingTrigger, "agent": quotaTriggerValue(v.trigger)})
 					v.editingTrigger, v.trigger = "", ""
 					a.Refresh()
@@ -390,7 +391,7 @@ func (a *App) quotaSourcesDialog() {
 			}
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.selected != "" {
-				Button(p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, !v.busy, func() {
+				Button(p, tr(i18n.KeyUiQuotaSourcesA1a18920), 24, 72, 116, 34, tr(i18n.KeyUiQuotaSources53505b1f), "", false, !v.busy, func() {
 					v.selected = ""
 					v.mode = ""
 					v.authKind = ""
@@ -409,53 +410,53 @@ func (a *App) quotaSourcesDialog() {
 				if !selectedCap.SamplerImplemented && !selectedCap.SupportsLocalToggle {
 					// 防御性门禁：无论从哪个入口预选，未完成原生转译的来源一律不渲染
 					// 表单与提交按钮——addQuotaSource 必然拒绝，避免用户白填后失败。
-					Label("该来源待原生转译，暂不支持添加。", 24, 168, 13, s.OnSurfaceVariant, false, w-48)
+					Label(tr(i18n.KeyUiQuotaSourcesAcf5d408), 24, 168, 13, s.OnSurfaceVariant, false, w-48)
 					Label(v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-48)
 					return
 				}
 				if selectedCap.AuthKind == "script" {
-					Label("只运行你信任的脚本；脚本只看指定接口的 JSON，不读取密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
+					Label(tr(i18n.KeyUiQuotaSourcesB3edcb3b), 24, 153, 12, s.OnSurfaceVariant, false, w-48)
 					const firstFieldY float32 = 175
 					const fieldStep = dialogFieldHeight + 12
 					const scriptLabelY = firstFieldY + 2*fieldStep + dialogFieldHeight + 12
-					a.dialogFieldInput(p, 24, firstFieldY, w-48, "显示名（可选）", &v.name, 50, false, v.busy)
-					a.dialogFieldInput(p, 24, firstFieldY+fieldStep, w-48, "指定 HTTPS JSON 地址（可选）", &v.site, 512, false, v.busy)
-					a.dialogFieldInput(p, 24, firstFieldY+2*fieldStep, w-48, "仅发往该地址的 Bearer 密钥（可选）", &v.secret, 1024, true, v.busy)
+					a.dialogFieldInput(p, 24, firstFieldY, w-48, tr(i18n.KeyUiQuotaSources5c87b314), &v.name, 50, false, v.busy)
+					a.dialogFieldInput(p, 24, firstFieldY+fieldStep, w-48, tr(i18n.KeyUiQuotaSources6cdc3aec), &v.site, 512, false, v.busy)
+					a.dialogFieldInput(p, 24, firstFieldY+2*fieldStep, w-48, tr(i18n.KeyUiQuotaSourcesCb4c94e4), &v.secret, 1024, true, v.busy)
 					Label("JavaScript · fetchUsage(ctx)", 24, scriptLabelY, 13, s.OnSurface, true, w-48)
 					codeSig := ui.NewSignal(v.code)
 					ui.Effect(func() { v.code = codeSig.Get() })
-					field := ui.TextArea(codeSig).Placeholder("async function fetchUsage(ctx) { … }").Style(style.Position(style.Absolute), style.Left(24), style.Top(scriptLabelY+22), style.Width(w-48), style.Height(88)).Label("自定义额度脚本")
+					field := ui.TextArea(codeSig).Placeholder("async function fetchUsage(ctx) { … }").Style(style.Position(style.Absolute), style.Left(24), style.Top(scriptLabelY+22), style.Width(w-48), style.Height(88)).Label(tr(i18n.KeyUiQuotaSources6530123b))
 					fieldStyle(&field, p)
 					field.Disabled(v.busy)
 					Label(v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
-					Button(p, "保存并运行额度脚本", w-160, h-58, 136, 36, "保存并运行", "", false, !v.busy, a.addQuotaSource)
+					Button(p, tr(i18n.KeyUiQuotaSourcesC987e409), w-160, h-58, 136, 36, tr(i18n.KeyUiQuotaSources3453cee8), "", false, !v.busy, a.addQuotaSource)
 					return
 				}
 				if !selectedCap.RequiresDpapi {
-					Label("添加后读取 "+v.title+" 的本机登录或已保存的凭据。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label(tr(i18n.KeyUiQuotaSourcesCac1ed27)+v.title+tr(i18n.KeyUiQuotaSources632ba7a0), 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else if selectedCap.AuthKind == "browser" {
-					Label("在官网授权后读取额度。凭据由当前 Windows 用户加密保存。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label(tr(i18n.KeyUiQuotaSources4c4cc939), 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else if selectedCap.AuthKind == "cloud-ak" {
-					hint := "填写有权查询套餐与余额的云访问密钥，不是模型 API Key。"
+					hint := tr(i18n.KeyUiQuotaSources8689b490)
 					if v.selected == "aliyun-bss" {
-						hint = "填写只读云访问密钥，不是模型 API Key；RAM 用户需授予 AliyunBSSReadOnlyAccess。"
+						hint = tr(i18n.KeyUiQuotaSources2860b348)
 					}
 					Label(hint, 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else {
-					Label("密钥由 Windows 用户级加密保存，不通过设置管道传输。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label(tr(i18n.KeyUiQuotaSourcesF100ed42), 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				}
-				a.dialogField(p, 24, 186, w-48, "显示名（可选）", &v.name, 50)
+				a.dialogField(p, 24, 186, w-48, tr(i18n.KeyUiQuotaSources5c87b314), &v.name, 50)
 				const secondFieldY = 186 + dialogFieldHeight + 12
 				top := secondFieldY
 				if selectedCap.Mode == "relay" {
-					a.dialogField(p, 24, secondFieldY, w-48, "API 站点 · 使用 HTTPS，本机可用 HTTP", &v.site, 512)
+					a.dialogField(p, 24, secondFieldY, w-48, tr(i18n.KeyUiQuotaSources5a6b1879), &v.site, 512)
 					top = secondFieldY + dialogFieldHeight + 12
 				}
 				if selectedCap.RequiresDpapi && selectedCap.AuthKind != "browser" {
-					label := "额度 API 密钥"
+					label := tr(i18n.KeyUiQuotaSourcesC06e0243)
 					if selectedCap.AuthKind == "cloud-ak" {
-						a.dialogField(p, 24, secondFieldY, w-48, "云 Access Key ID", &v.accessKey, 256)
-						label = "云 Secret Access Key（加密保存）"
+						a.dialogField(p, 24, secondFieldY, w-48, tr(i18n.KeyUiQuotaSources782f1156), &v.accessKey, 256)
+						label = tr(i18n.KeyUiQuotaSources78642fcc)
 						top = secondFieldY + dialogFieldHeight + 12
 					}
 					secretSig := ui.NewSignal(v.secret)
@@ -469,24 +470,24 @@ func (a *App) quotaSourcesDialog() {
 				}
 				Label(v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
 				if v.cancel != nil {
-					Button(p, "取消官网授权", w-160, h-58, 136, 36, "取消授权", "", false, true, func() {
+					Button(p, tr(i18n.KeyUiQuotaSources36663bb5), w-160, h-58, 136, 36, tr(i18n.KeyUiQuotaSourcesE09af564), "", false, true, func() {
 						if v.cancel != nil {
 							v.cancel()
 						}
 					})
 				} else {
-					label := "添加来源"
+					label := tr(i18n.KeyUiCoui201fb2e289)
 					if selectedCap.AuthKind == "browser" {
-						label = "前往官网授权"
+						label = tr(i18n.KeyUiQuotaSources69954044)
 					}
-					Button(p, "添加此额度来源", w-160, h-58, 136, 36, label, "", false, !v.busy, a.addQuotaSource)
+					Button(p, tr(i18n.KeyUiQuotaSourcesB925484f), w-160, h-58, 136, 36, label, "", false, !v.busy, a.addQuotaSource)
 				}
 				return
 			}
 			if v.status != "" {
 				Label(v.status, 24, 61, 12, s.OnSurfaceVariant, false, w-48)
 			} else {
-				Label("全部来源目录 · 选择渠道配置；只读取已启用并授权的来源。", 24, 61, 12, s.OnSurfaceVariant, false, w-48)
+				Label(tr(i18n.KeyUiQuotaSourcesAe629aec), 24, 61, 12, s.OnSurfaceVariant, false, w-48)
 			}
 			type item struct {
 				id, provider, title, kind, agent, suggested string
@@ -526,9 +527,9 @@ func (a *App) quotaSourcesDialog() {
 				quotaLogo(p.Dark, 24, y+4, 27, entry.provider)
 				if entry.configured {
 					Label(entry.title, 61, y-1, 14, s.OnSurface, true, w-334)
-					summary := "定时检测 · 不上岛"
+					summary := tr(i18n.KeyUiQuotaSourcesB99c09ef)
 					if entry.agent != "" {
-						summary = quotaAgentName(entry.agent) + " · 启动时上岛"
+						summary = quotaAgentName(entry.agent) + tr(i18n.KeyUiQuotaSources2fec8d78)
 					}
 					Label(summary, 61, y+20, 12, s.OnSurfaceVariant, false, w-334)
 				} else {
@@ -537,7 +538,7 @@ func (a *App) quotaSourcesDialog() {
 				switch entry.kind {
 				case "saved":
 					{
-						Button(p, "修改检测方式 "+entry.title, w-254, y, 110, 35, "检测方式", "", false, a.Connected, func() {
+						Button(p, tr(i18n.KeyUiQuotaSourcesA7d7c0f5)+entry.title, w-254, y, 110, 35, tr(i18n.KeyUiQuotaSources6235a23c), "", false, a.Connected, func() {
 							v.editingTrigger, v.trigger, v.title = entry.id, entry.agent, entry.title
 							v.editingProvider = entry.provider
 							v.suggestedAgent = entry.suggested
@@ -545,13 +546,13 @@ func (a *App) quotaSourcesDialog() {
 							a.Refresh()
 						})
 					}
-					Button(p, "移除已配置来源 "+entry.title, w-136, y, 112, 35, "移除来源", "", false, a.Connected, func() { a.command("aiQuotaSourceRemove", map[string]any{"id": entry.id}) })
+					Button(p, tr(i18n.KeyUiQuotaSourcesE8b09d21)+entry.title, w-136, y, 112, 35, tr(i18n.KeyUiQuotaSourcesDea922bc), "", false, a.Connected, func() { a.command("aiQuotaSourceRemove", map[string]any{"id": entry.id}) })
 				case "local":
-					Label("内置本机读取", w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
+					Label(tr(i18n.KeyUiQuotaSources8f09403f), w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
 				case "pending":
-					Label("待原生转译", w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
+					Label(tr(i18n.KeyUiQuotaSourcesA4e4d2ee), w-144, y+9, 12, s.OnSurfaceVariant, false, 120)
 				default:
-					Button(p, "配置 "+entry.title, w-136, y, 112, 35, "配置", "", false, a.Connected, func() {
+					Button(p, tr(i18n.KeyUiQuotaSourcesEf01cc2c)+entry.title, w-136, y, 112, 35, tr(i18n.KeyUiModulesHubD7d7ce79), "", false, a.Connected, func() {
 						v.selected = entry.id
 						v.trigger = ""
 						v.triggerPage = 0
@@ -571,9 +572,9 @@ func (a *App) quotaSourcesDialog() {
 					})
 				}
 			}
-			Label(fmt.Sprintf("第 %d / %d 页", page+1, lastPage+1), 24, h-46, 12, s.OnSurfaceVariant, false, 160)
-			IconButton(p, "上一页额度来源", w-110, h-58, 36, 36, "arrow_back", false, page > 0, func() { v.page = page - 1; a.Refresh() })
-			IconButton(p, "下一页额度来源", w-64, h-58, 36, 36, "arrow_forward", false, page < lastPage, func() { v.page = page + 1; a.Refresh() })
+			Label(fmt.Sprintf(tr(i18n.KeyUiQuotaSources8e6ec249), page+1, lastPage+1), 24, h-46, 12, s.OnSurfaceVariant, false, 160)
+			IconButton(p, tr(i18n.KeyUiQuotaSources54c3c078), w-110, h-58, 36, 36, "arrow_back", false, page > 0, func() { v.page = page - 1; a.Refresh() })
+			IconButton(p, tr(i18n.KeyUiQuotaSources95bc1bcd), w-64, h-58, 36, 36, "arrow_forward", false, page < lastPage, func() { v.page = page + 1; a.Refresh() })
 		})
 	})
 	if !open && !v.busy {
@@ -583,19 +584,19 @@ func (a *App) quotaSourcesDialog() {
 
 func packQuotaScript(code, site, bearer string) (string, error) {
 	if strings.TrimSpace(code) == "" || len(code) > 4096 || strings.ContainsRune(code, 0) {
-		return "", errors.New("请输入 1–4096 字节的 JavaScript。")
+		return "", errors.New(tr(i18n.KeyUiQuotaSources679467e3))
 	}
 	if bearer != "" && (site == "" || !quotaLoginField(bearer, 1024)) {
-		return "", errors.New("填写密钥时必须指定 HTTPS 地址。")
+		return "", errors.New(tr(i18n.KeyUiQuotaSources5392dc17))
 	}
 	raw, err := json.Marshal(map[string]string{"code": code, "bearer": bearer})
 	if err != nil {
-		return "", errors.New("无法保存脚本。")
+		return "", errors.New(tr(i18n.KeyUiQuotaSources1c735603))
 	}
 	defer clear(raw)
 	packed := base64.RawURLEncoding.EncodeToString(raw)
 	if len(packed) > 8192 {
-		return "", errors.New("脚本或密钥过长，请精简后重试。")
+		return "", errors.New(tr(i18n.KeyUiQuotaSources74529743))
 	}
 	return packed, nil
 }

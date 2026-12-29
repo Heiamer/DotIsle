@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 
 	"github.com/egoist/mygo/style"
@@ -11,37 +12,37 @@ import (
 func (a *App) appearanceBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	if a.PrefsReadOnly {
-		Label("偏好配置只读保护中（原文件已保留，外部修复后可重载）", x+4, y+6, 12, s.Primary, true, w-140)
-		Button(p, "重新加载偏好", x+w-124, y, 120, 32, "重新加载", "", true, true, func() {
+		Label(tr(i18n.KeyUiSettingsDefaultAcb1c19f), x+4, y+6, 12, s.Primary, true, w-140)
+		Button(p, tr(i18n.KeyUiSettingsDefault81d71cb4), x+w-124, y, 120, 32, tr(i18n.KeyUiSettingsDefault5982c44c), "", true, true, func() {
 			if err := a.reloadProtectedPrefs(); err != nil {
-				a.pushToast("偏好重载失败：" + err.Error())
+				a.pushToast(tr(i18n.KeyUiSettingsDefaultBea86af3) + err.Error())
 			} else {
-				a.pushToast("已重新加载偏好并解除只读保护")
+				a.pushToast(tr(i18n.KeyUiSettingsDefault454be9a2))
 			}
 		})
 		y += 38
-		Button(p, "备份并覆盖损坏偏好", x+4, y, 180, 32, "备份并覆盖", "", true, true, func() {
+		Button(p, tr(i18n.KeyUiSettingsDefault6dd3d6e4), x+4, y, 180, 32, tr(i18n.KeyUiSettingsDefaultE6842e4b), "", true, true, func() {
 			if err := a.confirmOverwriteCorruptPrefs(); err != nil {
-				a.pushToast("损坏偏好覆盖失败：" + err.Error())
+				a.pushToast(tr(i18n.KeyUiSettingsDefaultD019866f) + err.Error())
 			} else {
-				a.pushToast("已备份损坏偏好并写入当前配置")
+				a.pushToast(tr(i18n.KeyUiSettingsDefaultC3a06582))
 			}
 		})
 		y += 38
 	}
 	if a.Shell60 {
 		t := theme60(p)
-		y = SectionHeader60(&t, "外观模式", "", x, y, w)
+		y = SectionHeader60(&t, tr(i18n.KeyUiPagesLeavesB19be9f8), "", x, y, w)
 	} else {
-		Label("外观模式", x+4, y, 14, s.OnSurface, true, w-8)
+		Label(tr(i18n.KeyUiPagesLeavesB19be9f8), x+4, y, 14, s.OnSurface, true, w-8)
 		y += 34
 	}
 	current := a.leafString("SettingsTheme", "System")
 	tw := (w - 24) / 3
-	for i, item := range [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}} {
+	for i, item := range [][2]string{{tr(i18n.KeyUiPagesLeavesF4bbd91f), "System"}, {tr(i18n.KeyUiPagesLeaves80ec9e2b), "Light"}, {tr(i18n.KeyUiPagesLeaves30b2c979), "Dark"}} {
 		xx := x + float32(i)*(tw+12)
 		// TODO(mygo 1.0): .Left(xx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		button := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(xx), style.Top(y), style.Width(tw), style.Height(160), style.Radius(20), style.Cursor(style.CursorPointer)).Label("外观" + item[0])
+		button := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(xx), style.Top(y), style.Width(tw), style.Height(160), style.Radius(20), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiSettingsDefault09b58aa3) + item[0])
 		surfaceStyle(&button, p, s.Container, 20)
 		if current == item[1] {
 			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
@@ -118,14 +119,14 @@ func (a *App) appearanceBody(p *Palette, x, y, w float32) float32 {
 	}
 	if a.Shell60 {
 		t := theme60(p)
-		y = SectionHeader60(&t, "辅助功能", "", x, y, w)
+		y = SectionHeader60(&t, tr(i18n.KeyUiSettingsDefault6d38f61b), "", x, y, w)
 		card60(&t, x, y, w, 2*themes.RowHeight56, themes.RadiusCard60)
-		y = generalToggle60(&t, x, y, w, "增强颜色对比", "提高文字和边界的辨识度。", "增强颜色对比", contrast, true, setContrast)
-		return generalToggle60(&t, x, y, w, "减少动态效果", "减少弹性与过渡，保留状态反馈。", "减少动态效果", !animationOn, false, setMotion) + themes.CardGap60
+		y = generalToggle60(&t, x, y, w, tr(i18n.KeyUiPagesLeaves4c1fa922), tr(i18n.KeyUiSettingsDefault6a5f3cb4), tr(i18n.KeyUiPagesLeaves4c1fa922), contrast, true, setContrast)
+		return generalToggle60(&t, x, y, w, tr(i18n.KeyUiPagesLeavesAd25121b), tr(i18n.KeyUiSettingsDefault89f9793b), tr(i18n.KeyUiPagesLeavesAd25121b), !animationOn, false, setMotion) + themes.CardGap60
 	}
 	settingCard(x, y, w, 164, s.Container)
-	appearanceToggleRow(p, "增强颜色对比", x, y, w, 82, "增强颜色对比", "提高文字和边界的辨识度", contrast, setContrast)
-	appearanceToggleRow(p, "减少动态效果", x, y+82, w, 82, "减少动态效果", "减少弹性与过渡，保留状态反馈", !animationOn, setMotion)
+	appearanceToggleRow(p, tr(i18n.KeyUiPagesLeaves4c1fa922), x, y, w, 82, tr(i18n.KeyUiPagesLeaves4c1fa922), tr(i18n.KeyUiPagesLeavesB60ad758), contrast, setContrast)
+	appearanceToggleRow(p, tr(i18n.KeyUiPagesLeavesAd25121b), x, y+82, w, 82, tr(i18n.KeyUiPagesLeavesAd25121b), tr(i18n.KeyUiSettingsDefault164e3895), !animationOn, setMotion)
 	y += 184
 	return a.backgroundSettingsBody(p, x, y, w)
 }

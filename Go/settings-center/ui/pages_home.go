@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"math"
 	"time"
 
@@ -135,7 +136,7 @@ func (a *App) homePage(x, y, w, viewportH float32) {
 		dy, _ := deckGeometry(d, h)
 		ty := y + float32(dy)
 		hidden := ty+h < 0 || ty > viewportH
-		card := ui.ButtonBase().Role(ui.RoleGroup).Key("deck-page-"+pages[i]).Label("浏览"+overviewName(pages[i])+"卡片").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(cardW), s.Height(h), s.X(0), s.Y(float32(dy))).Hidden(hidden)
+		card := ui.ButtonBase().Role(ui.RoleGroup).Key("deck-page-"+pages[i]).Label(tr(i18n.KeyUiPagesHomeEf23ea67)+overviewName(pages[i])+tr(i18n.KeyUiPagesHome46b64b21)).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(cardW), s.Height(h), s.X(0), s.Y(float32(dy))).Hidden(hidden)
 		wasDragged := a.deckGesture(card, count, h)
 		targetSlot := slot
 		dist := d

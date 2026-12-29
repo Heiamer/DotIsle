@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 
 	s "github.com/egoist/mygo/style"
@@ -26,13 +27,13 @@ type goImPlatformItem struct {
 
 // 完整覆盖 7 大桌面 IM 平台（含企业微信）。
 var imAggregatorPlatforms = []goImPlatformItem{
-	{Key: "wechat", Label: "微信"},
+	{Key: "wechat", Label: tr(i18n.KeyUiImAggregator6068406df3)},
 	{Key: "qq", Label: "QQ"},
 	{Key: "discord", Label: "Discord"},
 	{Key: "telegram", Label: "Telegram"},
-	{Key: "dingtalk", Label: "钉钉"},
-	{Key: "feishu", Label: "飞书"},
-	{Key: "wecom", Label: "企业微信"},
+	{Key: "dingtalk", Label: tr(i18n.KeyUiImAggregator6032f35a70)},
+	{Key: "feishu", Label: tr(i18n.KeyUiImAggregator60A05c05ae)},
+	{Key: "wecom", Label: tr(i18n.KeyUiImAggregator60C1983c6d)},
 }
 
 func (a *App) imAggregatorState() (map[string]any, map[string]any, []goImConversation) {
@@ -130,38 +131,38 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 	uiaReadBody := imBoolSetting(cfgMap, "uiaReadBody", true)
 	uiaReason := stateString(stateMap, "", "uiaReason")
 	if !uiaReadBody {
-		uiaReason = "UIA 正文读取已关闭"
-	} else if uiaReason == "" || uiaReason == "UIA 正文读取已关闭" {
-		uiaReason = "已启用实时正文读取（仅在非免打扰新消息到达时按需触发）"
+		uiaReason = tr(i18n.KeyUiImAggregator60Cac936cf)
+	} else if uiaReason == "" || uiaReason == tr(i18n.KeyUiImAggregator60Cac936cf) {
+		uiaReason = tr(i18n.KeyUiImAggregator602ac3d40a)
 	}
 
 	cardH := a.imAggregatorCardHeight()
 	card60(t, x, y, w, cardH, 14)
 
-	heading60("IM 消息聚合", x+20, y+16, 15, t.text, w-200)
-	label60("聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持一键跳回原窗口", x+20, y+38, 12, t.secondary, 400, w-200).Style(s.Overflow(s.Clip))
+	heading60(tr(i18n.KeyUiCoui20F736fe5d), x+20, y+16, 15, t.text, w-200)
+	label60(tr(i18n.KeyUiImAggregator60E117a914), x+20, y+38, 12, t.secondary, 400, w-200).Style(s.Overflow(s.Clip))
 
 	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-	Button60(t, "刷新 IM 聚合", x+w-148, y+16, 76, 30, "刷新", "restart_alt", 1, true, func() {
+	Button60(t, tr(i18n.KeyUiImAggregator601476054f), x+w-148, y+16, 76, 30, tr(i18n.KeyUiExtensions2038108eaa), "restart_alt", 1, true, func() {
 		a.command("imRefresh", nil)
-	}).Label("刷新 IM 聚合").Style(s.Radius(15))
+	}).Label(tr(i18n.KeyUiImAggregator601476054f)).Style(s.Radius(15))
 	toggle60(t, x+w-60, y+19, enabled, func() {
 		a.command("imConfigure", map[string]any{"enabled": !enabled})
-	}).Label("IM 消息聚合总开关")
+	}).Label(tr(i18n.KeyUiImAggregator60676b9f58))
 
 	rule60(t, x+20, y+64, w-40)
 
 	// Windows UIA 实时正文读取开关
-	label60("Windows UIA 实时正文读取", x+20, y+76, 13, t.text, 600, w-100)
+	label60(tr(i18n.KeyUiImAggregator60A130749e), x+20, y+76, 13, t.text, 600, w-100)
 	label60(uiaReason, x+20, y+96, 12, t.secondary, 400, w-100).Style(s.Overflow(s.Clip))
 	toggle60(t, x+w-60, y+82, uiaReadBody, func() {
 		a.command("imConfigure", map[string]any{"uiaReadBody": !uiaReadBody})
-	}).Label("UIA 实时正文读取开关")
+	}).Label(tr(i18n.KeyUiImAggregator6046591042))
 
 	rule60(t, x+20, y+122, w-40)
 
 	// 7 平台自适应两行流式开关（兼容 520dp 窄宽容器）
-	label60("启用平台（微信默认关闭，开启前需确认风控风险警告）", x+20, y+132, 12, t.secondary, 500, w-40).Style(s.Overflow(s.Clip))
+	label60(tr(i18n.KeyUiImAggregator6082405d83), x+20, y+132, 12, t.secondary, 500, w-40).Style(s.Overflow(s.Clip))
 	const gap = float32(8)
 	const colsPerRow = 4
 	btnW := (w - 40 - float32(colsPerRow-1)*gap) / float32(colsPerRow)
@@ -182,7 +183,7 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 		key := plat.Key
 		lbl := plat.Label
 		curOn := on
-		Button60(t, "IM平台 "+lbl, bx, by, btnW, 30, lbl, "", kind, enabled, func() {
+		Button60(t, tr(i18n.KeyUiImAggregator6098bebd4b)+lbl, bx, by, btnW, 30, lbl, "", kind, enabled, func() {
 			// 合规门禁：开启微信平台时必须走 10 秒风控风险确认弹窗，严禁绕过
 			if key == "wechat" {
 				if !curOn {
@@ -194,7 +195,7 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 				return
 			}
 			a.command("imConfigure", map[string]any{key: !curOn})
-		}).Label("IM平台 " + lbl).Style(s.Radius(15))
+		}).Label(tr(i18n.KeyUiImAggregator6098bebd4b) + lbl).Style(s.Radius(15))
 	}
 
 	rule60(t, x+20, y+234, w-40)
@@ -202,7 +203,7 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 	// 实时聚合未读会话列表
 	rowY := y + 244
 	if len(convs) == 0 {
-		label60("暂无未读 IM 聚合消息，收到新消息后可在此或灵动岛一键跳回原窗口。", x+20, rowY+6, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
+		label60(tr(i18n.KeyUiImAggregator609cb38712), x+20, rowY+6, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
 		return cardH
 	}
 
@@ -214,14 +215,14 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 		conv := convs[i]
 		title := fmt.Sprintf("%s · %s", conv.PlatformName, conv.Sender)
 		if conv.UnreadCount > 0 {
-			title = fmt.Sprintf("%s（%d 条未读）", title, conv.UnreadCount)
+			title = fmt.Sprintf(tr(i18n.KeyUiImAggregator6096ef9f94), title, conv.UnreadCount)
 		}
 		subtitle := conv.Body
 		if subtitle == "" {
 			if conv.UiaReason != "" {
-				subtitle = "未读取到正文（" + conv.UiaReason + "）"
+				subtitle = tr(i18n.KeyUiImAggregator60C04ae1f0) + conv.UiaReason + "）"
 			} else {
-				subtitle = "未读取到正文"
+				subtitle = tr(i18n.KeyUiImAggregator60A69a55fa)
 			}
 		}
 		label60(title, x+20, rowY+2, 13, t.text, 600, w-220).Style(s.Overflow(s.Clip))
@@ -229,21 +230,21 @@ func (a *App) imAggregatorCard60(t *tokens60, x, y, w float32) float32 {
 
 		convID := conv.ID
 		convPlat := conv.Platform
-		Button60(t, "跳回原窗口 "+convID, x+w-190, rowY+8, 102, 30, "跳回原窗口", "arrow_forward", 0, conv.CanFocus, func() {
+		Button60(t, tr(i18n.KeyUiImAggregator607c44419f)+convID, x+w-190, rowY+8, 102, 30, tr(i18n.KeyUiImAggregator605d4cde26), "arrow_forward", 0, conv.CanFocus, func() {
 			a.command("imFocus", map[string]any{"id": convID, "platform": convPlat})
-		}).Label("跳回原窗口 " + convID).Style(s.Radius(15))
-		Button60(t, "标记已读 "+convID, x+w-80, rowY+8, 60, 30, "已读", "", 1, true, func() {
+		}).Label(tr(i18n.KeyUiImAggregator607c44419f) + convID).Style(s.Radius(15))
+		Button60(t, tr(i18n.KeyUiImAggregator60A66f2853)+convID, x+w-80, rowY+8, 60, 30, tr(i18n.KeyUiExtensions20642ec8b5), "", 1, true, func() {
 			a.command("imDismiss", map[string]any{"id": convID})
-		}).Label("标记已读 " + convID).Style(s.Radius(15))
+		}).Label(tr(i18n.KeyUiImAggregator60A66f2853) + convID).Style(s.Radius(15))
 
 		rowY += 56
 	}
 
 	if len(convs) > shown {
-		label60(fmt.Sprintf("共 %d 个未读会话，已展示最新 %d 个", len(convs), shown), x+20, rowY+6, 12, t.secondary, 400, w-140).Style(s.Overflow(s.Clip))
-		Button60(t, "全部标记已读", x+w-116, rowY, 96, 28, "全部已读", "", 1, true, func() {
+		label60(fmt.Sprintf(tr(i18n.KeyUiImAggregator608f15f396), len(convs), shown), x+20, rowY+6, 12, t.secondary, 400, w-140).Style(s.Overflow(s.Clip))
+		Button60(t, tr(i18n.KeyUiImAggregator605645f09d), x+w-116, rowY, 96, 28, tr(i18n.KeyUiImAggregator60Ac210d6e), "", 1, true, func() {
 			a.command("imDismiss", map[string]any{"all": true})
-		}).Label("全部标记已读").Style(s.Radius(14))
+		}).Label(tr(i18n.KeyUiImAggregator605645f09d)).Style(s.Radius(14))
 	}
 	return cardH
 }

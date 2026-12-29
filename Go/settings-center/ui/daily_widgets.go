@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"time"
@@ -13,19 +14,19 @@ func scheduleText(config map[string]any, now time.Time) (string, string, string)
 	raw := stateString(config, "", "deadline")
 	at, err := time.ParseInLocation("2006-01-02 15:04", raw, now.Location())
 	if err != nil {
-		return "设置日程", "填写日期与时间", ""
+		return tr(i18n.KeyUiDailyWidgetsBe31ac4b), tr(i18n.KeyUiDailyWidgets2bb2e9dc), ""
 	}
 	minutes := int(math.Ceil(at.Sub(now).Minutes()))
 	if minutes <= 0 {
-		return "已到时间", stateString(config, "重要日程", "title"), at.Format("1月2日 15:04")
+		return tr(i18n.KeyUiDailyWidgets07fb0cce), stateString(config, tr(i18n.KeyWidgetDeadlineImportant), "title"), at.Format(tr(i18n.KeyUiDailyWidgets1bbcf9d6))
 	}
-	text := fmt.Sprintf("%d分", minutes)
+	text := fmt.Sprintf(tr(i18n.KeyUiDailyWidgetsB76be406), minutes)
 	if minutes >= 1440 {
-		text = fmt.Sprintf("%d天 %d小时", minutes/1440, minutes%1440/60)
+		text = fmt.Sprintf(tr(i18n.KeyUiDailyWidgetsFd08de6c), minutes/1440, minutes%1440/60)
 	} else if minutes >= 60 {
-		text = fmt.Sprintf("%d小时 %d分", minutes/60, minutes%60)
+		text = fmt.Sprintf(tr(i18n.KeyUiDailyWidgetsEcf65fd7), minutes/60, minutes%60)
 	}
-	return text, "距离 " + stateString(config, "重要日程", "title"), at.Format("1月2日 15:04")
+	return text, tr(i18n.KeyUiDailyWidgets3587547e) + stateString(config, tr(i18n.KeyWidgetDeadlineImportant), "title"), at.Format(tr(i18n.KeyUiDailyWidgets1bbcf9d6))
 }
 
 func (a *App) scheduleCard(config map[string]any, x, y, w, h float32, small bool) {
@@ -52,20 +53,20 @@ func (a *App) scheduleCard(config map[string]any, x, y, w, h float32, small bool
 func usageDuration(ms float64) string {
 	m := int(math.Max(0, ms) / 60000)
 	if m >= 60 {
-		return fmt.Sprintf("%d小时 %d分", m/60, m%60)
+		return fmt.Sprintf(tr(i18n.KeyUiDailyWidgetsEcf65fd7), m/60, m%60)
 	}
-	return fmt.Sprintf("%d分钟", m)
+	return fmt.Sprintf(tr(i18n.KeyUiDailyWidgets060fd7ed), m)
 }
 
 func (a *App) screenTimeCard(x, y, w, h float32, small bool) {
 	p, s := &a.Palette, &a.Palette.Scheme
 	data, _ := a.State["screenTime"].(map[string]any)
 	today, known := stateFloat(data, "todayMs")
-	text := "正在连接"
+	text := tr(i18n.KeyUiDailyWidgets50d95770)
 	if known {
 		text = usageDuration(today)
 		if today > 0 && today < 60000 {
-			text = "不足1分钟"
+			text = tr(i18n.KeyUiDailyWidgetsEdec687d)
 		}
 	}
 	size := float32(32)
@@ -73,10 +74,10 @@ func (a *App) screenTimeCard(x, y, w, h float32, small bool) {
 		size = 24
 	}
 	Label(text, x, y+2, size, s.OnSurface, true, w)
-	Label("今日活跃用机", x, y+44, 11, s.OnSurfaceVariant, false, w)
-	yesterday := "昨日暂无记录"
+	Label(tr(i18n.KeyUiDailyWidgetsC3aeae83), x, y+44, 11, s.OnSurfaceVariant, false, w)
+	yesterday := tr(i18n.KeyUiDailyWidgets37c7ee89)
 	if v, ok := stateFloat(data, "yesterdayMs"); ok {
-		yesterday = "昨日 " + usageDuration(v)
+		yesterday = tr(i18n.KeyUiDailyWidgetsE4d8c317) + usageDuration(v)
 	}
 	chartX, chartW := x, w
 	split := w >= 380 && h >= 160
@@ -90,7 +91,7 @@ func (a *App) screenTimeCard(x, y, w, h float32, small bool) {
 		Label(yesterday, x+10, y+79, 11, s.OnSurfaceVariant, false, w*.42-24)
 		// TODO(mygo 1.0): .Background(AlphaCol(s.Primary, 0.72)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Position(style.Absolute), style.Left(x+2), style.Top(y+h-20), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(AlphaCol(s.Primary, 0.72))).IgnoreInput(true)
-		Label("仅统计点屿运行期间", x+12, y+h-23, 10, s.OnSurfaceVariant, false, w*.45)
+		Label(tr(i18n.KeyUiDailyWidgets57050712), x+12, y+h-23, 10, s.OnSurfaceVariant, false, w*.45)
 	}
 	if h < 190 {
 		Label(yesterday, x, y+74, 11, s.OnSurfaceVariant, false, w)
@@ -131,7 +132,7 @@ func (a *App) screenTimeCard(x, y, w, h float32, small bool) {
 			trackBg = AlphaCol(0xFFFFFF, 0.055)
 		}
 		now := time.Now()
-		dayNames := []string{"日", "一", "二", "三", "四", "五", "六"}
+		dayNames := []string{tr(i18n.KeyCommonWeekdayShortSun), tr(i18n.KeyCommonWeekdayShortMon), tr(i18n.KeyCommonWeekdayShortTue), tr(i18n.KeyCommonWeekdayShortWed), tr(i18n.KeyCommonWeekdayShortThu), tr(i18n.KeyCommonWeekdayShortFri), tr(i18n.KeyCommonWeekdayShortSat)}
 		for i := 0; i < 7; i++ {
 			bx := chartX + float32(i)*(bw+gap)
 			// 满高圆角背景轨道槽，避免无记录的日子完全隐形
@@ -164,10 +165,10 @@ func (a *App) screenTimeCard(x, y, w, h float32, small bool) {
 			wd := now.AddDate(0, 0, i-6).Weekday()
 			lbl := dayNames[wd]
 			if i == 6 {
-				lbl = "今"
+				lbl = tr(i18n.KeyUiDailyWidgetsD2130d70)
 			}
 			CenteredText(lbl, bx-2, base+4, bw+4, 16, 9.5, s.OnSurfaceVariant, i == 6)
 		}
-		Label("近7天", chartX, y+4, 10, s.OnSurfaceVariant, false, chartW)
+		Label(tr(i18n.KeyUiDailyWidgets42cb91db), chartX, y+4, 10, s.OnSurfaceVariant, false, chartW)
 	}
 }

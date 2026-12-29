@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -62,7 +63,7 @@ func currentAccount() localAccount {
 			}
 		}
 		if account.Name == "" {
-			account.Name = "本机用户"
+			account.Name = tr(i18n.KeyUiAccountWindowsC2e60c4e)
 		}
 	})
 	return account

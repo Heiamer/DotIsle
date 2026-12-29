@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 
 	"dotisle/settings/themes"
@@ -19,16 +20,16 @@ func (a *App) home60Page(x, y, w float32) float32 {
 	x, w = x+pad, w-2*pad
 	y += 16
 
-	tone, status := themes.ToneWarning, "等待连接"
-	detail := "请启动点屿主程序，连接后即可查看实时预览。"
+	tone, status := themes.ToneWarning, tr(i18n.KeyUiCoui205496f3e8)
+	detail := tr(i18n.KeyUiHome60552ff49c)
 	if a.Connected {
-		tone, status = themes.ToneSuccess, "已连接"
-		detail = "打开灵动岛设置，调整位置并查看实时预览。"
+		tone, status = themes.ToneSuccess, tr(i18n.KeyUiExtensions2065fe35c4)
+		detail = tr(i18n.KeyUiHome606f444838)
 	}
-	heading60("我的灵动岛", x, y, 20, t.text, 128)
+	heading60(tr(i18n.KeyUiHome60Bcf75d69), x, y, 20, t.text, 128)
 	Badge60(&t, tone, status, x+112, y+3)
 	label60(detail, x, y+29, 13, t.secondary, 400, max(120, w-180))
-	Button60(&t, "home-open-island", x+w-138, y+8, 138, 34, "打开灵动岛设置", "", ButtonKindPrimary, true, func() {
+	Button60(&t, "home-open-island", x+w-138, y+8, 138, 34, tr(i18n.KeyUiHome601fbbdba9), "", ButtonKindPrimary, true, func() {
 		a.navigate(PageIsland60)
 	})
 	y += 62
@@ -55,7 +56,7 @@ func (a *App) homeAside60(t *tokens60, x, y, w, bottom float32) float32 {
 		}
 	}
 	screen, _ := a.State["screenTime"].(map[string]any)
-	usage := "暂无数据"
+	usage := tr(i18n.KeyWidgetStatusNoData)
 	if ms, ok := stateFloat(screen, "todayMs"); ok && ms > 0 {
 		usage = compactDuration60(ms)
 	}
@@ -64,14 +65,14 @@ func (a *App) homeAside60(t *tokens60, x, y, w, bottom float32) float32 {
 		color              uint32
 		page               int
 	}{
-		{"list_todo", "待办完成", fmt.Sprintf("%d / %d", done, len(todos)), t.green, PageFocus60},
-		{"target", "深度专注", compactDuration60(a.focusToday60()), t.focus, PageFocus60},
-		{"activity", "用机时长", usage, t.water, PageOverview60},
+		{"list_todo", tr(i18n.KeyUiHome60E1bfa8a9), fmt.Sprintf("%d / %d", done, len(todos)), t.green, PageFocus60},
+		{"target", tr(i18n.KeyUiFocusSession606ea76e38), compactDuration60(a.focusToday60()), t.focus, PageFocus60},
+		{"activity", tr(i18n.KeyUiHome60E4441369), usage, t.water, PageOverview60},
 	}
 	const todayRowH float32 = 42
 	h := 46 + float32(len(today))*todayRowH + 8
 	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "calendar_days", "今天", x, y, w) + 4
+	top := cardHead60(t, "calendar_days", tr(i18n.KeyCommonDayToday), x, y, w) + 4
 	for i, row := range today {
 		a.homeRow60(t, "home-today-"+row.label, row.label+" "+row.value, x+4, top+float32(i)*todayRowH, w-8, todayRowH, func() { a.navigate(row.page) }, func(rw float32) {
 			icon60(row.icon, 12, 13, 16, row.color)
@@ -86,14 +87,14 @@ func (a *App) homeAside60(t *tokens60, x, y, w, bottom float32) float32 {
 		color               uint32
 		page                int
 	}{
-		{"灵动岛", "位置、外观、交互与预览", "island", t.blue, PageIsland60},
-		{"功能中心", "启用需要的功能，进入各自配置", "widgets", t.focus, PageModules60},
-		{"功能概览", "查看音乐、专注、待办与系统状态", "overview", t.green, PageOverview60},
-		{"通用设置", "主题、启动、隐私与快捷键", "settings", t.orange, PageSettings},
+		{tr(i18n.KeyUiCoui2049dca265), tr(i18n.KeyUiHome604b2e0fec), "island", t.blue, PageIsland60},
+		{tr(i18n.KeyUiCoui2087e5a91c), tr(i18n.KeyUiHome606596938a), "widgets", t.focus, PageModules60},
+		{tr(i18n.KeyUiHome60E95e9d21), tr(i18n.KeyUiHome60F8a4e5c9), "overview", t.green, PageOverview60},
+		{tr(i18n.KeyUiCoui20918a0a7c), tr(i18n.KeyUiHome60252a76a0), "settings", t.orange, PageSettings},
 	}
 	h = 46 + float32(len(links))*homeRowH60 + 8
 	card60(t, x, y, w, h, 0)
-	top = cardHead60(t, "sparkles", "常用入口", x, y, w) + 4
+	top = cardHead60(t, "sparkles", tr(i18n.KeyUiDesktopApple36ec2fad), x, y, w) + 4
 	for i, link := range links {
 		a.homeRow60(t, "home-link-"+link.title, link.title+"："+link.detail, x+4, top+float32(i)*homeRowH60, w-8, homeRowH60, func() {
 			if link.page == PageSettings {
@@ -113,9 +114,9 @@ func (a *App) homeAside60(t *tokens60, x, y, w, bottom float32) float32 {
 	h = max(118, bottom-y)
 	card60(t, x, y, w, h, 0)
 	mid := y + (h-86)/2
-	label60("第一次用？", x+16, mid, 14, t.text, 500, w-32)
-	label60("在真实的灵动岛上练一遍点击、滚轮和拖动。", x+16, mid+22, 12, t.secondary, 400, w-32)
-	Button60(t, "home-tutorial", x+16, mid+52, w-32, 34, "启动 30 秒实操教程", "play_arrow", ButtonKindSecondary, true, func() {
+	label60(tr(i18n.KeyUiHome6022fad7a1), x+16, mid, 14, t.text, 500, w-32)
+	label60(tr(i18n.KeyUiHome60C2515e52), x+16, mid+22, 12, t.secondary, 400, w-32)
+	Button60(t, "home-tutorial", x+16, mid+52, w-32, 34, tr(i18n.KeyUiHome607efb4a18), "play_arrow", ButtonKindSecondary, true, func() {
 		a.startGestureTutorial()
 		a.Refresh()
 	})

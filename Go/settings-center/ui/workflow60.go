@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 
 	"github.com/egoist/mygo/style"
@@ -65,7 +66,7 @@ func (a *App) saveWorkflow60() {
 			return
 		}
 		if reply["success"] != true {
-			edit.message = stateString(reply, "无法保存流程", "message")
+			edit.message = stateString(reply, tr(i18n.KeyUiWorkflow6097bead27), "message")
 			return
 		}
 		a.closeWorkflow60()
@@ -80,7 +81,7 @@ func (a *App) saveWorkflow60() {
 		a.applyAsync(func() { finish(err, reply) })
 	}, func(any) {
 		edit.pending = false
-		edit.message = "保存流程时发生内部异常，请重试"
+		edit.message = tr(i18n.KeyUiWorkflow609328ba1b)
 	})
 }
 
@@ -94,7 +95,7 @@ func (a *App) workflowDialog60() {
 	open := true
 	a.dialogCard(&open, width, height, func(_ *Palette) {
 		t := theme60(&a.Palette)
-		title := "编辑流程"
+		title := tr(i18n.KeyUiWorkflow6018e0dda7)
 		first := 0
 		if edit.timer != nil {
 			title = edit.timer.Name
@@ -117,23 +118,23 @@ func (a *App) workflowDialog60() {
 				for i, stage := range stages {
 					y := float32(i) * 54
 					active := !frozen && i >= first
-					Button60(&t, "编辑阶段 "+stage.Name, 0, y+3, width-262, 42, stage.Name, "", 3, active, func() { a.openStageDialog(i) }).Label("编辑阶段 " + stage.Name)
-					centered60(fmt.Sprintf("%d 分钟", stage.Minutes), width-253, y+3, 70, 42, 12, t.secondary, 400)
-					Button60(&t, "上移", width-181, y+8, 32, 32, "↑", "", 2, active && i > first, func() { _ = wfMoveStage(i, -1) }).Label("上移 " + stage.Name)
-					Button60(&t, "下移", width-144, y+8, 32, 32, "↓", "", 2, active && i+1 < len(stages), func() { _ = wfMoveStage(i, 1) }).Label("下移 " + stage.Name)
-					Button60(&t, "删除阶段", width-104, y+8, 50, 32, "删除", "", 2, active && len(stages) > max(wfStageMin, first+1), func() { _ = wfDeleteStage(i) }).Label("删除阶段 " + stage.Name)
+					Button60(&t, tr(i18n.KeyUiWorkflow607f09266e)+stage.Name, 0, y+3, width-262, 42, stage.Name, "", 3, active, func() { a.openStageDialog(i) }).Label(tr(i18n.KeyUiWorkflow607f09266e) + stage.Name)
+					centered60(fmt.Sprintf(tr(i18n.KeyUiDashboardD78a80fc), stage.Minutes), width-253, y+3, 70, 42, 12, t.secondary, 400)
+					Button60(&t, tr(i18n.KeyUiPersistentCard608a0c8397), width-181, y+8, 32, 32, "↑", "", 2, active && i > first, func() { _ = wfMoveStage(i, -1) }).Label(tr(i18n.KeyUiPersistentCard2bad1d6f) + stage.Name)
+					Button60(&t, tr(i18n.KeyUiPersistentCard6005c46fa3), width-144, y+8, 32, 32, "↓", "", 2, active && i+1 < len(stages), func() { _ = wfMoveStage(i, 1) }).Label(tr(i18n.KeyUiPersistentCardE821c7b1) + stage.Name)
+					Button60(&t, tr(i18n.KeyUiPagesFocusCe14638f), width-104, y+8, 50, 32, tr(i18n.KeyUiExtensions203755f56f), "", 2, active && len(stages) > max(wfStageMin, first+1), func() { _ = wfDeleteStage(i) }).Label(tr(i18n.KeyUiWorkflow607282a5c3) + stage.Name)
 				}
 			})
 		})
 		y := height - 104
-		Button60(&t, "添加阶段", 24, y, 104, 32, "添加阶段", "add", 1, !frozen && len(stages) < wfStageMax, func() { a.openStageDialog(-1) })
-		Button60(&t, "流程模块库", 138, y, 106, 32, "模块库", "", 1, !frozen, func() { focusDialog.workflowReturn = fdWorkflow60; focusDialog.kind = fdModules })
+		Button60(&t, tr(i18n.KeyUiPagesFocus46db497b), 24, y, 104, 32, tr(i18n.KeyUiPagesFocus46db497b), "add", 1, !frozen && len(stages) < wfStageMax, func() { a.openStageDialog(-1) })
+		Button60(&t, tr(i18n.KeyUiPagesFocus212828a7), 138, y, 106, 32, tr(i18n.KeyUiWorkflow60B5ce73b9), "", 1, !frozen, func() { focusDialog.workflowReturn = fdWorkflow60; focusDialog.kind = fdModules })
 		label60(edit.message, 24, height-53, 12, t.red, 400, width-235)
 		if edit.timer == nil && workflowUI.templateID == "" {
-			Button60(&t, "另存为模板", 255, y, 104, 32, "保存模板", "", 2, !frozen, a.openTemplateDialog)
+			Button60(&t, tr(i18n.KeyUiWorkflow6069bc7c63), 255, y, 104, 32, tr(i18n.KeyUiPagesFocusFbfc58b5), "", 2, !frozen, a.openTemplateDialog)
 		}
-		Button60(&t, "取消", width-190, height-60, 75, 36, "取消", "", 1, !frozen, func() { open = false })
-		Button60(&t, "保存流程", width-105, height-60, 81, 36, "保存", "", 0, !frozen, a.saveWorkflow60).Label("保存流程")
+		Button60(&t, tr(i18n.KeyUiBackupPanel4d0b4688), width-190, height-60, 75, 36, tr(i18n.KeyUiBackupPanel4d0b4688), "", 1, !frozen, func() { open = false })
+		Button60(&t, tr(i18n.KeyUiWorkflow60082fa60c), width-105, height-60, 81, 36, tr(i18n.KeyUiCalendarSyncFadf24db), "", 0, !frozen, a.saveWorkflow60).Label(tr(i18n.KeyUiWorkflow60082fa60c))
 	})
 	if !open && !edit.pending {
 		a.closeWorkflow60()

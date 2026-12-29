@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "i18n_catalog.h"
 #include "pipe_framing.h"
 #include "pipe_security_win32.h"
 #include "settings_merge.h"
@@ -149,7 +150,8 @@ static std::string reply(const Settings& server, Model& model,
             exitRequested = true;
             return "{\"success\":true,\"restarted\":true}\n";
         }
-        return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法启动新实例\"}\n";
+        return std::string("{\"success\":false,\"error\":\"restart failed\",\"message\":\"") +
+            std::string(i18n::trUtf8(i18n::TextKey::SettingsErrRestartFailed)) + "\"}\n";
     }
     if (command == L"exportConfigBackup") {
         model.flush();
@@ -222,7 +224,7 @@ static std::string reply(const Settings& server, Model& model,
         if (server.data.empty()) {
             resp.SetNamedValue(L"success", flag(false));
             resp.SetNamedValue(L"errorCode", str(L"INVALID_DATA_DIR"));
-            resp.SetNamedValue(L"message", str(L"未启用持久化数据目录"));
+            resp.SetNamedValue(L"message", str(i18n::trWide(i18n::TextKey::SettingsErrNoDataDir)));
             return winrt::to_string(resp.Stringify()) + "\n";
         }
         auto val = request.GetNamedValue(L"value", nil());
@@ -238,10 +240,10 @@ static std::string reply(const Settings& server, Model& model,
             } else if (auto bk = obj.TryLookup(L"backup"); bk && bk.ValueType() == JsonValueType::Object) {
                 imp = backup::importConfigBackupBytes(fs::path(server.data), winrt::to_string(bk.Stringify()));
             } else {
-                imp.error = {"MISSING_INPUT", "缺少备份文件路径或 JSON 内容", "Missing backup path or JSON payload"};
+                imp.error = {"MISSING_INPUT", std::string(i18n::trUtf8(i18n::TextKey::SettingsErrMissingBackupInput)), "Missing backup path or JSON payload"};
             }
         } else {
-            imp.error = {"MISSING_INPUT", "缺少备份文件路径或 JSON 内容", "Missing backup path or JSON payload"};
+            imp.error = {"MISSING_INPUT", std::string(i18n::trUtf8(i18n::TextKey::SettingsErrMissingBackupInput)), "Missing backup path or JSON payload"};
         }
         if (!imp.success) {
             resp.SetNamedValue(L"success", flag(false));
@@ -344,7 +346,7 @@ static std::string reply(const Settings& server, Model& model,
     state.SetNamedValue(L"isPlaying",JsonValue::CreateBooleanValue(live ? live->playing : server.playing.load()));
     state.SetNamedValue(L"title",JsonValue::CreateStringValue(live ? live->title.c_str() : server.alternate.load() ? L"Nightfall" : L"Afterglow"));
     state.SetNamedValue(L"artist",JsonValue::CreateStringValue(live ? live->artist.c_str() : L"DotIsle"));
-    state.SetNamedValue(L"currentLine",JsonValue::CreateStringValue(live ? live->line.c_str() : server.alternate.load() ? L"夜の向こう" : L"晚风经过海岸"));
+    state.SetNamedValue(L"currentLine",JsonValue::CreateStringValue(live ? live->line.c_str() : server.alternate.load() ? std::wstring(i18n::trWide(i18n::TextKey::IslandLyricDemoLine2)).c_str() : std::wstring(i18n::trWide(i18n::TextKey::IslandLyricDemoLine1)).c_str()));
     state.SetNamedValue(L"lyric",state.Lookup(L"currentLine"));
     state.SetNamedValue(L"canSeek",JsonValue::CreateBooleanValue(!live || live->canSeek));
     state.SetNamedValue(L"hasCover",JsonValue::CreateBooleanValue(!live || live->artwork));

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 // focusCard60 is the compact timer: ring, preset lengths, one action.
 func (a *App) focusCard60(t *tokens60, x, y, w, h float32) {
 	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "timer", "专注计时", x, y, w)
+	top := cardHead60(t, "timer", tr(i18n.KeyWidgetFocusTitle), x, y, w)
 	task, hasTask := a.focusTask60()
 	timer, hasTimer := a.currentGoTimer60()
 	if hasTimer {
@@ -23,7 +24,7 @@ func (a *App) focusCard60(t *tokens60, x, y, w, h float32) {
 			task.Title, hasTask = timer.Name, true
 		}
 	}
-	clock, subtitle, fraction := fmt.Sprintf("%02d:00", deckMinutes), "未开始", 0.0
+	clock, subtitle, fraction := fmt.Sprintf("%02d:00", deckMinutes), tr(i18n.KeyUiOverviewToday60062e5e67), 0.0
 	if hasTimer {
 		clock, subtitle, fraction = timer.clock(), timer.subtitle(), timer.progress()
 	}
@@ -37,7 +38,7 @@ func (a *App) focusCard60(t *tokens60, x, y, w, h float32) {
 
 	tx, tw := x+18+size+16, w-size-50
 	mid := ringY + size/2
-	title, ink := "选择一件待办，开始专注", t.secondary
+	title, ink := tr(i18n.KeyUiOverviewToday607f0774e1), t.secondary
 	if hasTask {
 		title, ink = task.Title, t.text
 	}
@@ -52,15 +53,15 @@ func (a *App) focusCard60(t *tokens60, x, y, w, h float32) {
 		}
 	}
 	actionY := y + h - 14 - actionH
-	segmented60(t, []string{"15 分", "25 分", "45 分"}, x+14, actionY-10-presetH, w-28, presetH, selected, func(i int) {
+	segmented60(t, []string{tr(i18n.KeyUiOverviewToday605f389b78), tr(i18n.KeyUiOverviewToday60B6a156b6), tr(i18n.KeyUiExtensions20847a053d)}, x+14, actionY-10-presetH, w-28, presetH, selected, func(i int) {
 		deckMinutes = presets[i]
 		focusUI.minutes = presets[i]
 		focusUI.seconds = presets[i] * 60
 	})
-	label, action := "开始专注", "start"
+	label, action := tr(i18n.KeyCommonActionStartFocus), "start"
 	if hasTimer {
 		action = timer.primaryAction()
-		if text := map[string]string{"pause": "暂停专注", "resume": "继续专注", "next": "下一阶段", "restart": "重新开始"}[action]; text != "" {
+		if text := map[string]string{"pause": tr(i18n.KeyWidgetMenuPauseFocus), "resume": tr(i18n.KeyWidgetMenuResumeFocus), "next": tr(i18n.KeyUiDashboard8915da48), "restart": tr(i18n.KeyUiFocusSession60F17fc9b7)}[action]; text != "" {
 			label = text
 		}
 	}
@@ -81,7 +82,7 @@ func (a *App) focusCard60(t *tokens60, x, y, w, h float32) {
 
 func (a *App) todosCard60(t *tokens60, x, y, w, h float32) {
 	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "list_todo", "今日待办", x, y, w)
+	top := cardHead60(t, "list_todo", tr(i18n.KeyWidgetTodoTodayTitle), x, y, w)
 	date, _ := a.todoNow()
 	items, done := a.todayTodos60(), 0
 	for _, todo := range items {
@@ -90,7 +91,7 @@ func (a *App) todosCard60(t *tokens60, x, y, w, h float32) {
 		}
 	}
 	label60(fmt.Sprintf("%d / %d", done, len(items)), x+106, y+15, 12, t.muted, 400, 50)
-	Button60(t, "全部待办", x+w-60, y+8, 52, 30, "全部", "", ButtonKindText, true, func() {
+	Button60(t, tr(i18n.KeyUiOverviewToday6001105ea4), x+w-60, y+8, 52, 30, tr(i18n.KeyUiDesktopApple778fc8f9), "", ButtonKindText, true, func() {
 		a.todoFilter60 = 0
 		a.navigate(PageFocus60)
 	})
@@ -99,7 +100,7 @@ func (a *App) todosCard60(t *tokens60, x, y, w, h float32) {
 	inputY := y + h - 12 - inputH
 	rows := max(1, int((inputY-top-8)/rowH))
 	if len(items) == 0 {
-		centered60("今天还没有待办", x, top, w, inputY-top, 13, t.muted, 400)
+		centered60(tr(i18n.KeyUiOverviewToday6065ea8ed1), x, top, w, inputY-top, 13, t.muted, 400)
 	}
 	for i, todo := range items {
 		if i >= rows {
@@ -107,7 +108,7 @@ func (a *App) todosCard60(t *tokens60, x, y, w, h float32) {
 		}
 		a.todoRow60(t, todo, x+6, top+4+float32(i)*rowH, w-12, rowH, date)
 	}
-	todoInput60(t, x+12, inputY, w-24, inputH, "快速添加待办", "添加待办，回车同步到岛", &a.overviewTodoDraft, a.sendQuickTodo60)
+	todoInput60(t, x+12, inputY, w-24, inputH, tr(i18n.KeyUiOverviewToday60Eb2a598c), tr(i18n.KeyUiOverviewToday605658e29d), &a.overviewTodoDraft, a.sendQuickTodo60)
 }
 
 // todoInput60 is the one-line field that adds a todo on Enter.
@@ -136,21 +137,21 @@ func (a *App) calendarCard60(t *tokens60, x, y, w, h float32) {
 	card60(t, x, y, w, h, 0)
 	now := a.now60()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, a.calendarMonthOffset60, 0)
-	heading60(fmt.Sprintf("%d 年 %d 月", month.Year(), int(month.Month())), x+16, y+13, 14, t.text, 130)
+	heading60(fmt.Sprintf(tr(i18n.KeyUiOverviewToday604fdecc39), month.Year(), int(month.Month())), x+16, y+13, 14, t.text, 130)
 	shift := func(by int) func() {
 		return func() {
 			a.calendarMonthOffset60 += by
 			a.requestRebuild()
 		}
 	}
-	shellIconButton60(t, "ov-month-prev", "上个月", "chevron_left", x+w-72, y+8, 30, shift(-1))
-	shellIconButton60(t, "ov-month-next", "下个月", "chevron_right", x+w-40, y+8, 30, shift(1))
+	shellIconButton60(t, "ov-month-prev", tr(i18n.KeyUiOverviewToday6069bb1687), "chevron_left", x+w-72, y+8, 30, shift(-1))
+	shellIconButton60(t, "ov-month-next", tr(i18n.KeyUiOverviewToday608c9b38e2), "chevron_right", x+w-40, y+8, 30, shift(1))
 	if a.calendarMonthOffset60 != 0 {
-		Button60(t, "回到今天", x+w-124, y+8, 48, 30, "今天", "", ButtonKindText, true, func() { a.calendarMonthOffset60 = 0 }).Label("回到今天")
+		Button60(t, tr(i18n.KeyUiOverviewToday60Ffee45ca), x+w-124, y+8, 48, 30, tr(i18n.KeyCommonDayToday), "", ButtonKindText, true, func() { a.calendarMonthOffset60 = 0 }).Label(tr(i18n.KeyUiOverviewToday60Ffee45ca))
 	}
 
 	cellW := (w - 24) / 7
-	for i, name := range [...]string{"一", "二", "三", "四", "五", "六", "日"} {
+	for i, name := range [...]string{tr(i18n.KeyCommonWeekdayShortMon), tr(i18n.KeyCommonWeekdayShortTue), tr(i18n.KeyCommonWeekdayShortWed), tr(i18n.KeyCommonWeekdayShortThu), tr(i18n.KeyCommonWeekdayShortFri), tr(i18n.KeyCommonWeekdayShortSat), tr(i18n.KeyCommonWeekdayShortSun)} {
 		centered60(name, x+12+float32(i)*cellW, y+42, cellW, 20, 12, t.muted, 400)
 	}
 	offset := (int(month.Weekday()) + 6) % 7

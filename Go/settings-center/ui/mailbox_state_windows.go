@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"dotisle/settings/i18n"
 	"os"
 	"regexp"
 	"slices"
@@ -24,7 +25,7 @@ type mailCodeRecord struct {
 }
 
 var (
-	mailOtpKeywordRe = regexp.MustCompile(`(?i)(验证码|校验码|动态码|安全码|口令|确认码|verification|verify|passcode|one-time|otp|security\s*code|auth\s*code|code)`)
+	mailOtpKeywordRe = regexp.MustCompile(tr(i18n.KeyUiMailboxStateWindowsF66b8749))
 	mailOtpDigitRe   = regexp.MustCompile(`\b([0-9]{4,8})\b`)
 )
 
@@ -278,7 +279,7 @@ func (a *App) StopMail() {
 
 func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 	ctx, cancel := context.WithCancel(a.mail.ctx)
-	entry := &mailAccountState{account: account, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), status: "正在检查收件箱…"}
+	entry := &mailAccountState{account: account, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), status: tr(i18n.KeyUiMailboxStateWindows75a70858)}
 	if initial != nil {
 		entry.messages, entry.unreadCount, entry.validity, entry.loaded = initial.Messages, initial.UnreadCount, initial.Validity, true
 	}
@@ -300,7 +301,7 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 			if ctx.Err() != nil {
 				return 0, false
 			}
-			status := "已连接 · 只读收件箱"
+			status := tr(i18n.KeyUiMailboxStateWindowsAca6e5ed)
 			interval = 45 * time.Second
 			if err != nil {
 				status, interval = err.Error(), 90*time.Second
@@ -413,12 +414,12 @@ func (a *App) connectMail() {
 		return
 	}
 	if m.account(account.ID()) != nil {
-		m.status = "该邮箱已添加，请直接切换到该账户。"
+		m.status = tr(i18n.KeyUiMailboxStateWindowsCc6a0201)
 		a.Refresh()
 		return
 	}
 	accounts := append(m.credentials(nil), account)
-	m.working, m.status = true, "正在测试连接…"
+	m.working, m.status = true, tr(i18n.KeyUiMailboxStateWindows0c2a21fa)
 	ctx, cancel := context.WithTimeout(m.ctx, 14*time.Second)
 	mailSession := m.ctx
 	a.startAsync(func() {
@@ -434,7 +435,7 @@ func (a *App) connectMail() {
 				return
 			}
 			if err := mailbox.SaveAccounts(a.Data, accounts); err != nil {
-				m.status = "无法在当前 Windows 用户下保存加密凭据"
+				m.status = tr(i18n.KeyUiMailboxStateWindowsE54365ce)
 				return
 			}
 			m.clearForm()
@@ -446,7 +447,7 @@ func (a *App) connectMail() {
 			return
 		}
 		m.working = false
-		m.status = "连接邮箱时发生内部异常，请重试。"
+		m.status = tr(i18n.KeyUiMailboxStateWindows86e1f5e6)
 	})
 }
 
@@ -456,7 +457,7 @@ func (a *App) removeMail(entry *mailAccountState) {
 		return
 	}
 	if err := mailbox.SaveAccounts(a.Data, m.credentials(entry)); err != nil {
-		m.status = "无法删除本机凭据，请重试。"
+		m.status = tr(i18n.KeyUiMailboxStateWindows976a621f)
 		return
 	}
 	m.confirming, m.unreadable = false, false
@@ -476,7 +477,7 @@ func (a *App) removeMail(entry *mailAccountState) {
 func mailFromShort(from string) string {
 	from = strings.TrimSpace(from)
 	if from == "" {
-		return "未知发件人"
+		return tr(i18n.KeyUiMailboxStateWindows1cc645d7)
 	}
 	if name, _, ok := strings.Cut(from, "<"); ok {
 		if trimmed := strings.TrimSpace(strings.Trim(name, `"`)); trimmed != "" {
@@ -500,7 +501,7 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 	m.closeRead()
 	m.inlineRead = keepInline
 	ctx, cancel := context.WithTimeout(entry.ctx, 14*time.Second)
-	read := &mailRead{account: entry, message: message, validity: entry.validity, cancel: cancel, status: "正在加载邮件…"}
+	read := &mailRead{account: entry, message: message, validity: entry.validity, cancel: cancel, status: tr(i18n.KeyUiMailboxStateWindows3eda0841)}
 	m.read = read
 	a.startAsync(func() {
 		defer cancel()
@@ -517,9 +518,9 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 			}
 			switch {
 			case err != nil:
-				read.status = "暂时无法读取正文，请刷新收件箱后重试。"
+				read.status = tr(i18n.KeyUiMailboxStateWindowsF334c633)
 			case preview == nil:
-				read.status = "这封邮件没有可显示的纯文本。"
+				read.status = tr(i18n.KeyUiMailboxStateWindows09de0685)
 			default:
 				read.preview, read.status, read.extractedCode = preview, "", code
 				if code != "" {
@@ -531,7 +532,7 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 		if (!a.mailOpen && !m.inlineRead) || !m.acceptsRead(read) {
 			return
 		}
-		read.status = "读取邮件时发生内部异常，请刷新收件箱后重试。"
+		read.status = tr(i18n.KeyUiMailboxStateWindowsC5160670)
 	})
 }
 
@@ -565,18 +566,18 @@ func (a *App) toggleMailSeen(entry *mailAccountState, uid uint32, seen bool) {
 		a.applyAsync(func() {
 			if err != nil {
 				applyLocal(seen)
-				a.pushToast("更新已读状态失败：" + err.Error())
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindowsA38752f2) + err.Error())
 				return
 			}
 			if seen {
-				a.pushToast("已标记为已读")
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindows382b152b))
 			} else {
-				a.pushToast("已标记为未读")
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindowsA7a8850e))
 			}
 		})
 	}, func(any) {
 		applyLocal(seen)
-		a.pushToast("更新已读状态时发生内部异常，已恢复原状态。")
+		a.pushToast(tr(i18n.KeyUiMailboxStateWindows1d2fad75))
 	})
 }
 
@@ -604,18 +605,18 @@ func (a *App) toggleMailFlagged(entry *mailAccountState, uid uint32, flagged boo
 		a.applyAsync(func() {
 			if err != nil {
 				applyLocal(!flagged)
-				a.pushToast("更新星标失败：" + err.Error())
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindows73a53ee0) + err.Error())
 				return
 			}
 			if flagged {
-				a.pushToast("已添加星标")
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindows79120e9a))
 			} else {
-				a.pushToast("已取消星标")
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindows6cb6b607))
 			}
 		})
 	}, func(any) {
 		applyLocal(!flagged)
-		a.pushToast("更新星标状态时发生内部异常，已恢复原状态。")
+		a.pushToast(tr(i18n.KeyUiMailboxStateWindows64123170))
 	})
 }
 
@@ -626,14 +627,14 @@ func (a *App) deleteMail(entry *mailAccountState, uid uint32) {
 	}
 	validity := entry.validity
 	a.mail.deleteConfirmUID = 0
-	a.pushToast("正在删除邮件…")
+	a.pushToast(tr(i18n.KeyUiMailboxStateWindows23fa1587))
 	ctx, cancel := context.WithTimeout(entry.ctx, 14*time.Second)
 	a.startAsync(func() {
 		defer cancel()
 		err := mailbox.Delete(ctx, entry.account, validity, uid)
 		a.applyAsync(func() {
 			if err != nil {
-				a.pushToast("删除邮件失败：" + err.Error())
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindows538dfbe3) + err.Error())
 				return
 			}
 			entry.messages = slices.DeleteFunc(entry.messages, func(x mailbox.Message) bool { return x.UID == uid })
@@ -647,11 +648,11 @@ func (a *App) deleteMail(entry *mailAccountState, uid uint32) {
 			if a.mail.read != nil && a.mail.read.account == entry && a.mail.read.message.UID == uid {
 				a.mail.closeRead()
 			}
-			a.pushToast("已删除该邮件")
+			a.pushToast(tr(i18n.KeyUiMailboxStateWindows9c023dff))
 			a.Refresh()
 		})
 	}, func(any) {
-		a.pushToast("删除邮件时发生内部异常，请刷新重试。")
+		a.pushToast(tr(i18n.KeyUiMailboxStateWindows31f06757))
 	})
 }
 
@@ -669,15 +670,15 @@ func (a *App) sendComposedMail() {
 		InReplyTo: m.composeInReplyTo,
 	}
 	if outgoing.To == "" {
-		a.pushToast("请填写收件人邮箱地址")
+		a.pushToast(tr(i18n.KeyUiMailboxStateWindows240a2669))
 		return
 	}
 	if strings.TrimSpace(outgoing.Body) == "" {
-		a.pushToast("请填写邮件正文内容")
+		a.pushToast(tr(i18n.KeyUiMailboxStateWindows1c3e335d))
 		return
 	}
 	m.sending = true
-	a.pushToast("正在通过加密 SMTP 发送邮件…")
+	a.pushToast(tr(i18n.KeyUiMailboxStateWindows29b27f80))
 	a.Refresh()
 	ctx, cancel := context.WithTimeout(entry.ctx, 18*time.Second)
 	a.startAsync(func() {
@@ -686,17 +687,17 @@ func (a *App) sendComposedMail() {
 		a.applyAsync(func() {
 			m.sending = false
 			if err != nil {
-				a.pushToast("发信失败：" + err.Error())
+				a.pushToast(tr(i18n.KeyUiMailboxStateWindowsEb9ef21a) + err.Error())
 				a.Refresh()
 				return
 			}
 			m.closeCompose()
-			a.pushToast("邮件已成功发送至 " + outgoing.To)
+			a.pushToast(tr(i18n.KeyUiMailboxStateWindowsF842d9fc) + outgoing.To)
 			a.Refresh()
 		})
 	}, func(any) {
 		m.sending = false
-		a.pushToast("发信时发生内部异常，请稍后重试。")
+		a.pushToast(tr(i18n.KeyUiMailboxStateWindowsC3a88c25))
 		a.Refresh()
 	})
 }

@@ -1,3 +1,4 @@
+#include "i18n_catalog.h"
 #include "widget_grid.h"
 #include "desktop_widget_scheduler.h"
 #include "desktop_widget_sync.h"
@@ -409,6 +410,14 @@ bool isSnapshotDarkTheme(const Object& snapshot) {
         return appsLight == 0;
     }
     return false;
+}
+
+island::i18n::Locale syncSnapshotLocale(const Object& snapshot) {
+    auto settings = namedObj(snapshot, L"settings");
+    const std::wstring lang = safeField(settings, L"Language", L"zh-CN");
+    const auto loc = island::i18n::parseLocaleWide(lang);
+    island::i18n::setActiveLocale(loc);
+    return loc;
 }
 
 void extractWeatherCardHints(const WidgetRenderData& d, int& outCode, bool& outDay) {
@@ -1162,13 +1171,13 @@ const wchar_t* deviceGlyphForName(std::wstring_view name) {
     std::ranges::transform(low, low.begin(), [](wchar_t ch) { return std::towlower(ch); });
     if (low.find(L"airpod") != std::wstring::npos || low.find(L"bud") != std::wstring::npos ||
         low.find(L"head") != std::wstring::npos || low.find(L"ear") != std::wstring::npos ||
-        low.find(L"耳机") != std::wstring::npos || low.find(L"音频") != std::wstring::npos) return L"headphones";
+        low.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDevHeadphones)) != std::wstring::npos || low.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDevAudio)) != std::wstring::npos) return L"headphones";
     if (low.find(L"mouse") != std::wstring::npos || low.find(L"master") != std::wstring::npos ||
-        low.find(L"鼠标") != std::wstring::npos) return L"mouse";
+        low.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDevMouse)) != std::wstring::npos) return L"mouse";
     if (low.find(L"key") != std::wstring::npos || low.find(L"hhkb") != std::wstring::npos ||
-        low.find(L"键盘") != std::wstring::npos) return L"keyboard";
+        low.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDevKeyboard)) != std::wstring::npos) return L"keyboard";
     if (low.find(L"book") != std::wstring::npos || low.find(L"laptop") != std::wstring::npos ||
-        low.find(L"pc") != std::wstring::npos || low.find(L"本机") != std::wstring::npos) return L"laptop";
+        low.find(L"pc") != std::wstring::npos || low.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDevThisPc)) != std::wstring::npos) return L"laptop";
     return L"dev";
 }
 
@@ -1537,7 +1546,7 @@ void drawAWHeader(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush
         drawGlyph(d2d, rt, brush, glyph, x + 6.f, y + 8.f, 12.f, gcol, galpha);
         tx += 16.f;
     }
-    const bool suppressMeta = rightMeta.empty() || rightMeta == L"实时" || rightMeta == L"等待同步";
+    const bool suppressMeta = rightMeta.empty() || rightMeta == island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusLive) || rightMeta == island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusWaitingSync);
     const float metaW = suppressMeta ? 0.f : std::min(w * 0.42f, 92.f);
     drawTrackedCaption(rt, brush, tk, title, D2D1::RectF(tx, y, x + w - metaW, y + 16.f), c.textSecondary, c.textSecondaryAlpha);
     if (!suppressMeta) {
@@ -1811,26 +1820,26 @@ void drawDurationCn(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const Te
         auto mStr = std::format(L"{:02}", mins);
         drawInlineRuns(rt, brush, tk, x, y, maxW, lineH, {
             {dStr, fNum.Get(), c.textPrimary, 1.f, 0.f, 2.f, true},
-            {L"天", fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 7.f, false},
+            {island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitDay), fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 7.f, false},
             {hStr, fNum.Get(), c.textPrimary, 1.f, 0.f, 2.f, true},
-            {L"时", fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 7.f, false},
+            {island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitHour), fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 7.f, false},
             {mStr, fNum.Get(), c.textPrimary, 1.f, 0.f, 2.f, true},
-            {L"分", fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 0.f, false},
+            {island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitMinute), fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 0.f, false},
         });
     } else if (hours > 0) {
         auto hStr = std::to_wstring(hours);
         auto mStr = std::format(L"{:02}", mins);
         drawInlineRuns(rt, brush, tk, x, y, maxW, lineH, {
             {hStr, fNum.Get(), c.textPrimary, 1.f, 0.f, 2.f, true},
-            {L"时", fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 7.f, false},
+            {island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitHour), fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 7.f, false},
             {mStr, fNum.Get(), c.textPrimary, 1.f, 0.f, 2.f, true},
-            {L"分", fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 0.f, false},
+            {island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitMinute), fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 0.f, false},
         });
     } else {
         auto mStr = std::to_wstring(mins);
         drawInlineRuns(rt, brush, tk, x, y, maxW, lineH, {
             {mStr, fNum.Get(), c.textPrimary, 1.f, 0.f, 2.f, true},
-            {L"分", fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 0.f, false},
+            {island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitMinute), fUnit.Get(), c.textSecondary, c.textSecondaryAlpha, dy, 0.f, false},
         });
     }
 }
@@ -1860,7 +1869,7 @@ std::wstring formatTimeHM(const SYSTEMTIME& st) {
 }
 
 std::wstring weekdayCn(WORD dow) {
-    static constexpr const wchar_t* kNames[]{L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
+    const const wchar_t* kNames[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdaySat)};
     return kNames[dow % 7];
 }
 
@@ -1884,7 +1893,7 @@ Text nextTask(const WidgetRenderData& d) {
             if (first.empty() || label < first) first = label;
         }
     }
-    return first.empty() ? L"今日暂无待办" : first;
+    return first.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoNoneToday) : first;
 }
 
 Object activeTimer(const Object& snapshot) {
@@ -1902,8 +1911,8 @@ Object activeTimer(const Object& snapshot) {
 }
 
 bool cityLocalTime(View city, SYSTEMTIME& local) {
-    static const std::map<Text,Text> zones{{L"北京",L"China Standard Time"},{L"东京",L"Tokyo Standard Time"},
-        {L"伦敦",L"GMT Standard Time"},{L"纽约",L"Eastern Standard Time"},{L"悉尼",L"AUS Eastern Standard Time"}};
+    const std::map<Text,Text> zones{{island::i18n::trWCStr(island::i18n::TextKey::WidgetCityBeijing),L"China Standard Time"},{island::i18n::trWCStr(island::i18n::TextKey::WidgetCityTokyo),L"Tokyo Standard Time"},
+        {island::i18n::trWCStr(island::i18n::TextKey::WidgetCityLondon),L"GMT Standard Time"},{island::i18n::trWCStr(island::i18n::TextKey::WidgetCityNewYork),L"Eastern Standard Time"},{island::i18n::trWCStr(island::i18n::TextKey::WidgetCitySydney),L"AUS Eastern Standard Time"}};
     SYSTEMTIME utc{};
     GetSystemTime(&utc);
     if (city==L"UTC") { local = utc; return true; }
@@ -1935,16 +1944,16 @@ int parseClockMinutes(View hm, int fallback) {
 Text timeLeft(const Text& date, const SYSTEMTIME& now, bool timed) {
     SYSTEMTIME end{}, start=now;
     int n=swscanf_s(date.c_str(),L"%hu-%hu-%hu %hu:%hu",&end.wYear,&end.wMonth,&end.wDay,&end.wHour,&end.wMinute);
-    if (n!=(timed ? 5 : 3)) return L"请设置日期";
+    if (n!=(timed ? 5 : 3)) return island::i18n::trWCStr(island::i18n::TextKey::WidgetDatePleaseSet);
     if (!timed) start.wHour=start.wMinute=0;
     start.wSecond=start.wMilliseconds=0;
     FILETIME a{},b{};
-    if (!SystemTimeToFileTime(&start,&a) || !SystemTimeToFileTime(&end,&b)) return L"日期无效";
+    if (!SystemTimeToFileTime(&start,&a) || !SystemTimeToFileTime(&end,&b)) return island::i18n::trWCStr(island::i18n::TextKey::WidgetDateInvalid);
     auto ticks=[](FILETIME f){return (static_cast<int64_t>(f.dwHighDateTime)<<32)+f.dwLowDateTime;};
     auto minutes=(ticks(b)-ticks(a))/600000000;
-    if (!timed) return minutes==0 ? L"今天" : std::format(L"{}{} 天",minutes<0 ? L"已过 " : L"",std::abs(minutes)/1440);
-    if (minutes<0) return L"已结束";
-    return std::format(L"{} 天 {:02}:{:02}",minutes/1440,minutes/60%24,minutes%60);
+    if (!timed) return minutes==0 ? island::i18n::trWCStr(island::i18n::TextKey::CommonDayToday) : island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetDateDaysFmt),minutes<0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetDatePassedPrefix) : L"",std::abs(minutes)/1440);
+    if (minutes<0) return island::i18n::trWCStr(island::i18n::TextKey::WidgetDateEnded);
+    return island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetDateDaysHmFmt),minutes/1440,minutes/60%24,minutes%60);
 }
 
 thread_local Text noiseOwner;
@@ -2357,9 +2366,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         auto id = safeField(d.config,L"pluginId");
         auto plugin = desktopPlugin(d.snapshot,id);
         auto blocks = namedArr(namedObj(plugin,L"views"),L"desktop");
-        drawText(rt,brush,fTitle.Get(),safeField(plugin,L"name",L"插件"),D2D1::RectF(pad,12,w-pad,36),c.textPrimary);
+        drawText(rt,brush,fTitle.Get(),safeField(plugin,L"name",island::i18n::trWCStr(island::i18n::TextKey::WidgetPluginTitle)),D2D1::RectF(pad,12,w-pad,36),c.textPrimary);
         if (!blocks || !blocks.Size()) {
-            drawText(rt,brush,fSub.Get(),L"插件不可用",D2D1::RectF(pad,39,w-pad,h-8),c.textSecondary);
+            drawText(rt,brush,fSub.Get(),island::i18n::trWCStr(island::i18n::TextKey::WidgetPluginUnavailable),D2D1::RectF(pad,39,w-pad,h-8),c.textSecondary);
             return;
         }
         float y = 40.f;
@@ -2404,7 +2413,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const float radius = compact ? 8.2f : 14.f;
         auto label = tk.make(compact ? 10.f : 13.f,DWRITE_FONT_WEIGHT_MEDIUM,DWRITE_TEXT_ALIGNMENT_CENTER);
         auto number = tk.make(compact ? 10.5f : 16.f,DWRITE_FONT_WEIGHT_MEDIUM,DWRITE_TEXT_ALIGNMENT_CENTER,false,true);
-        constexpr const wchar_t* week[]{L"日",L"一",L"二",L"三",L"四",L"五",L"六"};
+        const const wchar_t* week[]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri),island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
         for (int col=0; col<7; ++col) {
             const auto track = columns.span(7,col);
             const float left = x+track.start, right = left+track.length;
@@ -2429,7 +2438,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     if (k == L"clock") {
         const auto lun = desktop_astro::solarToLunar(d.now.wYear, d.now.wMonth, d.now.wDay);
         const auto lunText = lun.monthName + lun.dayName;
-        const auto dateShort = std::format(L"{}月{}日 {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
+        const auto dateShort = island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetDateMdWdFmt), d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
         const auto dateWithLunar = dateShort + L" · " + lunText;
         if (isTall) {
             auto dateFmt = tk.make(13.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -2480,10 +2489,10 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                      D2D1::Point2F(cx + std::sin(sAng) * r * 0.94f, cy - std::cos(sAng) * r * 0.94f), brush, 1.4f, cap.Get());
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 3.2f, 3.2f), brush);
         if (isWide) {
-            drawText(rt, brush, fWhisper.Get(), L"模拟表盘", D2D1::RectF(178.f, 28.f, w - pad, 44.f), kAmber);
+            drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetClockAnalog), D2D1::RectF(178.f, 28.f, w - pad, 44.f), kAmber);
             drawText(rt, brush, fHeroImpact.Get(), formatTimeHM(d.now), D2D1::RectF(176.f, 46.f, w - pad, 108.f), c.textPrimary);
             wchar_t dt[32]{};
-            swprintf_s(dt, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
+            swprintf_s(dt, island::i18n::trWCStr(island::i18n::TextKey::WidgetDateMdWdPrintf), d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
             drawText(rt, brush, fSub.Get(), dt, D2D1::RectF(178.f, 114.f, w - pad, 136.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -2492,9 +2501,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     if (k == L"calendar" || (k == L"miniCalendar" && isTall)) {
         const auto lun = desktop_astro::solarToLunar(d.now.wYear, d.now.wMonth, d.now.wDay);
         const auto lunText = lun.monthName + lun.dayName;
-        const auto month = std::format(L"{}月", d.now.wMonth);
+        const auto month = island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetDateMonthFmt), d.now.wMonth);
         const auto nextStr = nextTask(d);
-        const bool hasAgenda = (nextStr != L"今日暂无待办");
+        const bool hasAgenda = (nextStr != island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoNoneToday));
         auto drawAgendaSlot = [&](float ax, float ay, float aw, float ah) {
             const float sr = std::min(10.f, ah * 0.36f);
             // 浅底玻璃用纯净奶白半透明微槽 + 细白高光描边，彻底告别灰脏底块
@@ -2507,7 +2516,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             brush->SetColor(D2D1::ColorF(hasAgenda ? c.red : c.blue, hasAgenda ? 0.92f : 0.72f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ax + 6.f, ay + 5.f, ax + 9.f, ay + ah - 5.f), 1.5f, 1.5f), brush);
             auto fSlot = tk.make(11.f, hasAgenda ? DWRITE_FONT_WEIGHT_MEDIUM : DWRITE_FONT_WEIGHT_NORMAL);
-            drawText(rt, brush, fSlot.Get(), hasAgenda ? nextStr : L"今日日程清爽",
+            drawText(rt, brush, fSlot.Get(), hasAgenda ? nextStr : island::i18n::trWCStr(island::i18n::TextKey::WidgetAgendaClear),
                      D2D1::RectF(ax + 15.f, ay, ax + aw - 8.f, ay + ah),
                      hasAgenda ? c.textPrimary : c.textSecondary, hasAgenda ? 0.96f : c.textSecondaryAlpha);
         };
@@ -2552,26 +2561,26 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         city = safeField(data,L"city",city);
         if (!data || !data.HasKey(L"temperature")) {
             const bool isDayNow = (d.now.wHour >= 6 && d.now.wHour < 19);
-            drawText(rt, brush, fTitle.Get(), city.empty() ? (k == L"daylight" ? L"日照轨迹" : L"天气") : city,
+            drawText(rt, brush, fTitle.Get(), city.empty() ? (k == L"daylight" ? island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightTitle) : island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherTitle)) : city,
                      D2D1::RectF(pad, 16.f, w - pad, 36.f), c.textPrimary);
             if (isSmall) {
                 drawLayeredWeatherIcon(d2d, rt, brush, w * 0.5f, h * 0.47f, 52.f, k == L"daylight" ? 0 : 2, isDayNow, c);
                 brush->SetColor(D2D1::ColorF(c.textPrimary, c.light ? 0.06f : 0.10f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, h - 42.f, w - pad, h - 16.f), 9.f, 9.f), brush);
-                drawText(rt, brush, fCenterWhisp.Get(), city.empty() ? L"轻点设置城市" : safeField(data, L"error", L"同步中…"),
+                drawText(rt, brush, fCenterWhisp.Get(), city.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherTapSetCity) : safeField(data, L"error", island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusSyncing)),
                          D2D1::RectF(pad + 4.f, h - 42.f, w - pad - 4.f, h - 16.f), c.textSecondary, c.textSecondaryAlpha);
             } else {
                 drawLayeredWeatherIcon(d2d, rt, brush, 66.f, h * 0.54f, 64.f, k == L"daylight" ? 0 : 2, isDayNow, c);
                 auto fHintTitle = tk.make(15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                drawText(rt, brush, fHintTitle.Get(), city.empty() ? L"暂未配置所在城市" : city,
+                drawText(rt, brush, fHintTitle.Get(), city.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherNoCity) : city,
                          D2D1::RectF(124.f, 52.f, w - pad, 74.f), c.textPrimary);
-                drawText(rt, brush, fSub.Get(), city.empty() ? L"在控制中心设置城市后自动同步" : safeField(data, L"error", L"正在同步实时气象…"),
+                drawText(rt, brush, fSub.Get(), city.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherSetCityHint) : safeField(data, L"error", island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherSyncingLive)),
                          D2D1::RectF(124.f, 78.f, w - pad, 104.f), c.textSecondary, c.textSecondaryAlpha);
             }
             return;
         }
         auto rise = field(data,L"sunrise",L"—"), set = field(data,L"sunset",L"—");
-        Text stale = data.GetNamedBoolean(L"stale", false) ? L" · 缓存" : L"";
+        Text stale = data.GetNamedBoolean(L"stale", false) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherCachedSuffix) : L"";
         if (k == L"daylight") {
             const int nowMin = static_cast<int>(d.now.wHour) * 60 + static_cast<int>(d.now.wMinute);
             const int riseMin = parseClockMinutes(rise, 372);
@@ -2583,21 +2592,21 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             } else {
                 sunFrac = nowMin < riseMin ? 0.12f : 0.88f;
             }
-            drawText(rt, brush, fTitle.Get(), title(city.empty() ? L"日照轨迹" : city + stale),
+            drawText(rt, brush, fTitle.Get(), title(city.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightTitle) : city + stale),
                      D2D1::RectF(pad, 16.f, w - 86.f, 36.f), c.textPrimary);
-            drawPill(rt, brush, tk, w - pad - 54.f, 16.f, 54.f, 22.f, isDay ? L"白昼" : L"夜间",
+            drawPill(rt, brush, tk, w - pad - 54.f, 16.f, 54.f, 22.f, isDay ? island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightDaytime) : island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightNighttime),
                      isDay ? kAmber : c.blue, 0.18f, isDay ? kAmber : c.blue, 1.f, 11.f);
             drawHorizonWave(d2d, rt, brush, pad, 46.f, w - pad * 2.f, 70.f, sunFrac, c);
-            drawText(rt, brush, fWhisper.Get(), L"日出 " + rise, D2D1::RectF(pad, h - 32.f, w * 0.5f, h - 14.f),
+            drawText(rt, brush, fWhisper.Get(), island::i18n::trWStr(island::i18n::TextKey::WidgetDaylightSunrisePrefix) + rise, D2D1::RectF(pad, h - 32.f, w * 0.5f, h - 14.f),
                      c.textSecondary, c.textSecondaryAlpha);
-            drawText(rt, brush, fWhisperR.Get(), L"日落 " + set, D2D1::RectF(w * 0.5f, h - 32.f, w - pad, h - 14.f),
+            drawText(rt, brush, fWhisperR.Get(), island::i18n::trWStr(island::i18n::TextKey::WidgetDaylightSunsetPrefix) + set, D2D1::RectF(w * 0.5f, h - 32.f, w - pad, h - 14.f),
                      c.textSecondary, c.textSecondaryAlpha);
             return;
         }
         const int wCode = static_cast<int>(reading(data, L"code"));
-        static const std::map<int, Text> conditions{{0, L"晴"}, {3, L"多云"}, {45, L"雾"}, {61, L"雨"}, {71, L"雪"}, {80, L"阵雨"}, {95, L"雷雨"}};
+        const std::map<int, Text> conditions{{0, island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherClear)}, {3, island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherCloudy)}, {45, island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherFog)}, {61, island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherRain)}, {71, island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherSnow)}, {80, island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherShowers)}, {95, island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherThunderstorm)}};
         auto codeIt = conditions.find(wCode);
-        Text condText = (codeIt == conditions.end()) ? L"多云" : codeIt->second;
+        Text condText = (codeIt == conditions.end()) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherCloudy) : codeIt->second;
         const uint32_t glyphCol = (wCode == 0) ? kAmber : (wCode >= 61 ? c.blue : c.cyan);
         const double temp = reading(data, L"temperature");
         const bool hasRange = data.HasKey(L"low") && data.HasKey(L"high");
@@ -2606,54 +2615,54 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const Text tempNum = std::format(L"{:.0f}°",temp);
         const bool isDayWeather = (d.now.wHour >= 6 && d.now.wHour < 19);
         if (isTall) {
-            drawText(rt,brush,fTitle.Get(),city.empty() ? L"天气" : city+stale,D2D1::RectF(pad,16,w-pad,39),c.textPrimary);
+            drawText(rt,brush,fTitle.Get(),city.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherTitle) : city+stale,D2D1::RectF(pad,16,w-pad,39),c.textPrimary);
             auto hero = tk.make(68,DWRITE_FONT_WEIGHT_LIGHT,DWRITE_TEXT_ALIGNMENT_LEADING,false,true);
             drawText(rt,brush,hero.Get(),tempNum,D2D1::RectF(pad,43,w-96,130),c.textPrimary);
             drawLayeredWeatherIcon(d2d, rt, brush, w - 58.f, 82.f, 58.f, wCode, isDayWeather, c);
             drawText(rt,brush,fTitle.Get(),condText,D2D1::RectF(pad,132,w-pad,158),c.textPrimary);
             if (hasRange) {
                 drawRangeBar(rt,brush,pad,174,w-2*pad,7,0,tempPos,c,glyphCol);
-                drawText(rt,brush,fSub.Get(),std::format(L"最低 {:.0f}°",lo),D2D1::RectF(pad,190,w/2,212),c.textSecondary,c.textSecondaryAlpha);
-                drawText(rt,brush,fWhisperR.Get(),std::format(L"最高 {:.0f}°",hi),D2D1::RectF(w/2,190,w-pad,212),c.textSecondary,c.textSecondaryAlpha);
+                drawText(rt,brush,fSub.Get(),island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWeatherLowFmt),lo),D2D1::RectF(pad,190,w/2,212),c.textSecondary,c.textSecondaryAlpha);
+                drawText(rt,brush,fWhisperR.Get(),island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWeatherHighFmt),hi),D2D1::RectF(w/2,190,w-pad,212),c.textSecondary,c.textSecondaryAlpha);
             }
             drawDivider(rt,brush,pad,w-pad,231,c);
-            drawText(rt,brush,fSub.Get(),L"日出",D2D1::RectF(pad,246,w/2,266),c.textSecondary,c.textSecondaryAlpha);
-            drawText(rt,brush,fSub.Get(),L"日落",D2D1::RectF(w/2,246,w-pad,266),c.textSecondary,c.textSecondaryAlpha);
+            drawText(rt,brush,fSub.Get(),island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightSunrise),D2D1::RectF(pad,246,w/2,266),c.textSecondary,c.textSecondaryAlpha);
+            drawText(rt,brush,fSub.Get(),island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightSunset),D2D1::RectF(w/2,246,w-pad,266),c.textSecondary,c.textSecondaryAlpha);
             auto hour = tk.make(26,DWRITE_FONT_WEIGHT_MEDIUM,DWRITE_TEXT_ALIGNMENT_LEADING,false,true);
             drawText(rt,brush,hour.Get(),rise,D2D1::RectF(pad,272,w/2,310),c.textPrimary);
             drawText(rt,brush,hour.Get(),set,D2D1::RectF(w/2,272,w-pad,310),c.textPrimary);
             return;
         }
         if (isSmall) {
-            drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale, D2D1::RectF(pad, 16.f, w - 52.f, 36.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), city.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherTitle) : city + stale, D2D1::RectF(pad, 16.f, w - 52.f, 36.f), c.textPrimary);
             drawLayeredWeatherIcon(d2d, rt, brush, w - pad - 16.f, 28.f, 28.f, wCode, isDayWeather, c);
             auto hero = tk.make(46,DWRITE_FONT_WEIGHT_LIGHT,DWRITE_TEXT_ALIGNMENT_LEADING,false,true);
             drawText(rt,brush,hero.Get(),tempNum,D2D1::RectF(pad,38,w-pad,94),c.textPrimary);
             drawText(rt,brush,fTitle.Get(),condText,D2D1::RectF(pad,99,w-pad,121),c.textPrimary);
-            if (hasRange) drawText(rt,brush,fWhisper.Get(),std::format(L"最高 {:.0f}°  最低 {:.0f}°",hi,lo),
+            if (hasRange) drawText(rt,brush,fWhisper.Get(),island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWeatherHlWideFmt),hi,lo),
                 D2D1::RectF(pad,122,w-pad,146),c.textSecondary,c.textSecondaryAlpha);
         } else {
-            drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale, D2D1::RectF(pad, 16.f, 184.f, 36.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), city.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWeatherTitle) : city + stale, D2D1::RectF(pad, 16.f, 184.f, 36.f), c.textPrimary);
             auto heroM = tk.make(50.f, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
             drawText(rt,brush,heroM.Get(),tempNum,D2D1::RectF(pad,38,190,100),c.textPrimary);
-            drawText(rt,brush,fSub.Get(),hasRange ? std::format(L"{} · 最低 {:.0f}° / 最高 {:.0f}°",condText,lo,hi) : condText,
+            drawText(rt,brush,fSub.Get(),hasRange ? island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWeatherCondLhFmt),condText,lo,hi) : condText,
                 D2D1::RectF(pad,106,198,126),c.textSecondary,c.textSecondaryAlpha);
             if (hasRange) drawRangeBar(rt,brush,pad,134,164,5,0,tempPos,c,glyphCol);
             // 右栏：分层多色气象图标 + 日出/日落时间
             const float rx = 204.f;
             drawLayeredWeatherIcon(d2d, rt, brush, rx + 58.f, 48.f, 46.f, wCode, isDayWeather, c);
             drawDivider(rt, brush, rx, w - pad, 86.f, c);
-            drawText(rt, brush, fWhisper.Get(), L"日出", D2D1::RectF(rx, 96.f, rx + 42.f, 114.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightSunrise), D2D1::RectF(rx, 96.f, rx + 42.f, 114.f), c.textSecondary, c.textSecondaryAlpha);
             drawText(rt, brush, fNumR.Get(), rise, D2D1::RectF(rx + 42.f, 94.f, w - pad, 114.f), c.textPrimary);
-            drawText(rt, brush, fWhisper.Get(), L"日落", D2D1::RectF(rx, 122.f, rx + 42.f, 140.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetDaylightSunset), D2D1::RectF(rx, 122.f, rx + 42.f, 140.f), c.textSecondary, c.textSecondaryAlpha);
             drawText(rt, brush, fNumR.Get(), set, D2D1::RectF(rx + 42.f, 120.f, w - pad, 140.f), c.textPrimary);
         }
         return;
     }
     if (k == L"music") {
         auto m = namedObj(d.snapshot,L"media");
-        Text track = safeField(m,L"title",L"未在播放");
-        Text artist = safeField(m,L"artist", m ? L"" : L"打开音乐应用开始聆听");
+        Text track = safeField(m,L"title",island::i18n::trWCStr(island::i18n::TextKey::CommonMusicNotPlaying));
+        Text artist = safeField(m,L"artist", m ? L"" : island::i18n::trWCStr(island::i18n::TextKey::WidgetMusicOpenAppHint));
         bool playing = m && m.GetNamedBoolean(L"playing",false);
         double duration = reading(m,L"duration");
         double progress = duration>0 ? std::clamp(reading(m,L"position")/duration,0.,1.) : 0;
@@ -2736,10 +2745,10 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     if (k == L"system") {
         struct Metric { View name, key; const wchar_t* glyph; bool higherBad; };
         const Metric items[]{
-            {L"处理器", L"cpuPercent", L"cpu", true},
-            {L"内存", L"memoryPercent", L"ram", true},
-            {L"显卡", L"gpuPercent", L"gpu", true},
-            {L"磁盘", L"diskPercent", L"disk", true},
+            {island::i18n::trWCStr(island::i18n::TextKey::CommonSysCpu), L"cpuPercent", L"cpu", true},
+            {island::i18n::trWCStr(island::i18n::TextKey::CommonSysMemory), L"memoryPercent", L"ram", true},
+            {island::i18n::trWCStr(island::i18n::TextKey::CommonSysGpu), L"gpuPercent", L"gpu", true},
+            {island::i18n::trWCStr(island::i18n::TextKey::CommonSysDisk), L"diskPercent", L"disk", true},
         };
         if (isSmall) {
             // 小卡 2x2 精致四环（无多余英文顶栏，最大化呼吸感）
@@ -2781,7 +2790,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         }
         if (isTall) {
             auto fSec = tk.make(11.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
-            drawText(rt, brush, fSec.Get(), L"处理器近期负载", D2D1::RectF(pad, 152.f, w - pad, 168.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fSec.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetSysCpuRecent), D2D1::RectF(pad, 152.f, w - pad, 168.f), c.textSecondary, c.textSecondaryAlpha);
             if (history[0].size() >= 2) {
                 drawSparkline(d2d, rt, brush, pad, 170.f, w - 2.f * pad, 44.f, history[0], c.blue);
             } else {
@@ -2805,13 +2814,13 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     }
     // 7. systemPro —— 性能探针 Pro（纯中文顶栏 + 状态圆点 + 渐变面积折线图）
     if (k == L"systemPro") {
-        drawAWHeader(d2d, rt, brush, tk, pad, 14.f, w - 2.f * pad, L"cpu", title(L"性能探针"), L"", c);
+        drawAWHeader(d2d, rt, brush, tk, pad, 14.f, w - 2.f * pad, L"cpu", title(island::i18n::trWCStr(island::i18n::TextKey::WidgetSysProbe)), L"", c);
         struct Row { const wchar_t* glyph; const wchar_t* name; View key; Text val; uint32_t col; };
         auto gb = reading(sys, L"memoryUsedGiB");
         const Row rows[]{
-            {L"cpu", L"处理器", L"cpuPercent", percent(L"cpuPercent"), c.blue},
-            {L"ram", L"内存", L"memoryPercent", gb < 0 ? percent(L"memoryPercent") : std::format(L"{:.1f} GiB", gb), c.green},
-            {L"gpu", L"显卡", L"gpuPercent", percent(L"gpuPercent"), c.purple},
+            {L"cpu", island::i18n::trWCStr(island::i18n::TextKey::CommonSysCpu), L"cpuPercent", percent(L"cpuPercent"), c.blue},
+            {L"ram", island::i18n::trWCStr(island::i18n::TextKey::CommonSysMemory), L"memoryPercent", gb < 0 ? percent(L"memoryPercent") : std::format(L"{:.1f} GiB", gb), c.green},
+            {L"gpu", island::i18n::trWCStr(island::i18n::TextKey::CommonSysGpu), L"gpuPercent", percent(L"gpuPercent"), c.purple},
         };
         for (int i = 0; i < 3; ++i) {
             float ry = 42.f + i * (isTall ? 96.f : 39.f);
@@ -2841,7 +2850,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const Text clock = safeField(timer, L"clock", std::format(L"{:02}:00", minutes));
         const bool running = timer && timer.GetNamedBoolean(L"running", false);
         const float progress = static_cast<float>(std::clamp(reading(timer, L"progress", 0.), 0., 1.));
-        const auto action = running ? L"暂停" : timer ? L"继续" : L"开始";
+        const auto action = running ? island::i18n::trWCStr(island::i18n::TextKey::CommonActionPause) : timer ? island::i18n::trWCStr(island::i18n::TextKey::CommonActionResume) : island::i18n::trWCStr(island::i18n::TextKey::CommonActionStart);
         const wchar_t* btnGlyph = running ? L"pause" : L"play";
         const float cx = isSmall ? w * 0.5f : 80.f;
         const float cy = isSmall ? 64.f : 82.f;
@@ -2896,14 +2905,14 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         rt->PopAxisAlignedClip();
         if (!isSmall) {
             auto fMini = tk.make(10.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
-            drawText(rt, brush, fMini.Get(), running ? L"专注中" : (timer ? L"已暂停" : L"准备就绪"),
+            drawText(rt, brush, fMini.Get(), running ? island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusFocusing) : (timer ? island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusPaused) : island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusReady)),
                      D2D1::RectF(cx - 34.f, cy + 12.f, cx + 34.f, cy + 26.f),
                      running ? color : c.textSecondary, running ? 0.96f : c.textSecondaryAlpha);
             auto fState = tk.make(16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
-            drawText(rt, brush, fState.Get(), tomato ? title(L"极简番茄钟") : title(L"专注计时"),
+            drawText(rt, brush, fState.Get(), tomato ? title(island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusMinimalPomo)) : title(island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusTitle)),
                      D2D1::RectF(166.f, tomato ? 48.f : 36.f, w - pad, tomato ? 70.f : 58.f), c.textPrimary);
-            const auto status = timer ? safeField(timer, L"subtitle", std::format(L"{} 分钟目标", minutes))
-                                      : std::format(L"{} 分钟专注 · 5 分钟休息", minutes);
+            const auto status = timer ? safeField(timer, L"subtitle", island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetFocusMinGoalFmt), minutes))
+                                      : island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetFocusPomoCycleFmt), minutes);
             drawText(rt, brush, fSub.Get(), status, D2D1::RectF(166.f, tomato ? 72.f : 63.f, w - pad, 88.f), c.textSecondary, c.textSecondaryAlpha);
         }
         // 严格保持 actionAt(LPARAM) 点击命中区（isSmall: 42,124,80,26 / medium: 166,102,80,26）
@@ -2927,7 +2936,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 10.f, 24.f), 10.f, 10.f), brush);
         drawGlyph(d2d, rt, brush, L"check", pad + 10.f, 24.f, 9.5f, 0xffffffu);
         auto fHead = tk.make(14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        drawText(rt, brush, fHead.Get(), title(L"待办事项"), D2D1::RectF(pad + 27.f, 14.f, w - 68.f, 34.f), c.textPrimary);
+        drawText(rt, brush, fHead.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoTitle)), D2D1::RectF(pad + 27.f, 14.f, w - 68.f, 34.f), c.textPrimary);
         auto fCount = tk.make(22.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
         drawText(rt, brush, fCount.Get(), std::to_wstring(pending.size()), D2D1::RectF(w - 72.f, 10.f, w - pad, 36.f),
                  pending.empty() ? c.textSecondary : accentCol, pending.empty() ? c.textSecondaryAlpha : 1.f);
@@ -2946,7 +2955,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 brush->SetColor(D2D1::ColorF(c.green, 0.18f));
                 rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(w * 0.5f, boxY + boxH * 0.36f), 14.f, 14.f), brush);
                 drawGlyph(d2d, rt, brush, L"check", w * 0.5f, boxY + boxH * 0.36f, 12.f, c.green);
-                drawText(rt, brush, fCenterWhisp.Get(), L"今日清单已清空",
+                drawText(rt, brush, fCenterWhisp.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoCleared),
                          D2D1::RectF(pad + 6.f, boxY + boxH * 0.58f, w - pad - 6.f, boxY + boxH - 6.f),
                          c.textSecondary, c.textSecondaryAlpha);
             } else {
@@ -2955,9 +2964,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 30.f, midY), 16.f, 16.f), brush);
                 drawGlyph(d2d, rt, brush, L"check", pad + 30.f, midY, 13.f, c.green);
                 auto fDoneT = tk.make(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                drawText(rt, brush, fDoneT.Get(), L"今日待办已全部完成",
+                drawText(rt, brush, fDoneT.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoAllDone),
                          D2D1::RectF(pad + 58.f, midY - 19.f, w - pad - 14.f, midY + 1.f), c.textPrimary);
-                drawText(rt, brush, fWhisper.Get(), L"保持专注，可随时在控制中心添加新事项",
+                drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoAddHint),
                          D2D1::RectF(pad + 58.f, midY + 3.f, w - pad - 14.f, midY + 21.f), c.textSecondary, c.textSecondaryAlpha);
             }
             return;
@@ -2972,7 +2981,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             if (i) drawDivider(rt, brush, pad + 24.f, w - pad, row.start, c);
             const auto due = safeField(pending[i], L"time");
             const float right = (due.empty() || isSmall) ? w - pad : w - pad - 56.f;
-            drawText(rt, brush, isTall ? fTitle.Get() : fSub.Get(), safeField(pending[i], L"title", L"待办事项"),
+            drawText(rt, brush, isTall ? fTitle.Get() : fSub.Get(), safeField(pending[i], L"title", island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoTitle)),
                      D2D1::RectF(pad + 24.f, cy - 11.f, right, cy + 11.f), c.textPrimary);
             if (!due.empty() && !isSmall) {
                 drawText(rt, brush, fWhisperR.Get(), due, D2D1::RectF(right, cy - 11.f, w - pad, cy + 11.f), c.textTertiary, c.textTertiaryAlpha);
@@ -2992,7 +3001,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         std::vector<Dev> devs;
         if (k==L"battery") {
             int level=static_cast<int>(reading(sys,L"batteryPercent"));
-            if (level>=0 && level<=100) devs.push_back({L"本机",level,sys.GetNamedBoolean(L"externalPower",false)});
+            if (level>=0 && level<=100) devs.push_back({island::i18n::trWCStr(island::i18n::TextKey::WidgetDevThisPc),level,sys.GetNamedBoolean(L"externalPower",false)});
         } else if (auto devices=namedArr(d.snapshot,L"deviceBatteries")) {
             for (auto entry : devices) {
                 if (entry.ValueType()!=JsonValueType::Object) continue;
@@ -3007,11 +3016,11 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawProgressRing(d2d, rt, brush, cx, cy, 34.f, 5.f, 0.f, c.trackBg, c.trackBgAlpha, c.green);
             drawGlyph(d2d, rt, brush, k == L"battery" ? L"bolt" : L"headphones", cx, cy, 18.f, c.textSecondary, c.textSecondaryAlpha);
             if (isSmall) {
-                drawText(rt, brush, fCenterWhisp.Get(), k == L"battery" ? L"未检测到电池" : L"暂无已连设备",
+                drawText(rt, brush, fCenterWhisp.Get(), k == L"battery" ? island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryNone) : island::i18n::trWCStr(island::i18n::TextKey::WidgetWirelessNone),
                          D2D1::RectF(pad, h - 32.f, w - pad, h - 14.f), c.textSecondary, c.textSecondaryAlpha);
             } else {
-                drawText(rt, brush, fTitle.Get(), k == L"battery" ? L"本机电源" : L"无线设备", D2D1::RectF(142.f, 48.f, w - pad, 68.f), c.textPrimary);
-                drawText(rt, brush, fSub.Get(), k == L"battery" ? L"当前设备未接入电池" : L"暂无已连接的蓝牙外设",
+                drawText(rt, brush, fTitle.Get(), k == L"battery" ? island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryPcPower) : island::i18n::trWCStr(island::i18n::TextKey::WidgetWirelessTitle), D2D1::RectF(142.f, 48.f, w - pad, 68.f), c.textPrimary);
+                drawText(rt, brush, fSub.Get(), k == L"battery" ? island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryNoBatteryDesc) : island::i18n::trWCStr(island::i18n::TextKey::WidgetWirelessNoBtDesc),
                          D2D1::RectF(142.f, 76.f, w - pad, 98.f), c.textSecondary, c.textSecondaryAlpha);
             }
             return;
@@ -3028,10 +3037,10 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             auto fPct = tk.make(22.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER,false,true);
             drawText(rt, brush, fPct.Get(), p, D2D1::RectF(cx - 36.f, cy - 14.f, cx + 36.f, cy + 16.f), c.textPrimary);
             if (isSmall) {
-                drawText(rt, brush, fCenterWhisp.Get(), dv.charging ? L"已接通电源" : L"电池供电", D2D1::RectF(pad, h - 30.f, w - pad, h - 12.f), c.textSecondary, c.textSecondaryAlpha);
+                drawText(rt, brush, fCenterWhisp.Get(), dv.charging ? island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryAcConnected) : island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryOnBattery), D2D1::RectF(pad, h - 30.f, w - pad, h - 12.f), c.textSecondary, c.textSecondaryAlpha);
             } else {
-                drawText(rt, brush, fTitle.Get(), title(L"本机电源"), D2D1::RectF(156.f, 44.f, w - pad, 64.f), c.textPrimary);
-                drawText(rt, brush, fSub.Get(), dv.charging ? L"已接通电源适配器" : L"电池供电", D2D1::RectF(156.f, 70.f, w - pad, 92.f), c.textSecondary, c.textSecondaryAlpha);
+                drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryPcPower)), D2D1::RectF(156.f, 44.f, w - pad, 64.f), c.textPrimary);
+                drawText(rt, brush, fSub.Get(), dv.charging ? island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryAcAdapter) : island::i18n::trWCStr(island::i18n::TextKey::WidgetBatteryOnBattery), D2D1::RectF(156.f, 70.f, w - pad, 92.f), c.textSecondary, c.textSecondaryAlpha);
                 drawRangeBar(rt, brush, 156.f, 108.f, w - pad - 156.f, 4.f, 0.f, dv.pct / 100.f, c, ringCol);
             }
         } else {
@@ -3065,16 +3074,16 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         if (isSmall) {
             drawProgressRing(d2d, rt, brush, w * 0.5f, 68.f, 40.f, 5.5f, frac, c.trackBg, c.trackBgAlpha, c.cyan);
             drawGlyph(d2d, rt, brush, L"drop", w * 0.5f, 68.f, 20.f, c.cyan);
-            drawText(rt, brush, fCenterWhisp.Get(), std::format(L"{} / {} 杯", cupsDone, cupsGoal),
+            drawText(rt, brush, fCenterWhisp.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWaterCupsFmt), cupsDone, cupsGoal),
                      D2D1::RectF(pad, h - 32.f, w - pad, h - 14.f), c.textSecondary, c.textSecondaryAlpha);
         } else {
             drawProgressRing(d2d, rt, brush, 76.f, 82.f, 44.f, 6.f, frac, c.trackBg, c.trackBgAlpha, c.cyan);
             drawGlyph(d2d, rt, brush, L"drop", 76.f, 68.f, 18.f, c.cyan);
             drawText(rt, brush, fNumBold.Get(), std::format(L"{:.0f}%", frac * 100.f),
                      D2D1::RectF(42.f, 86.f, 110.f, 106.f), c.textPrimary);
-            drawText(rt, brush, fTitle.Get(), title(L"饮水目标"), D2D1::RectF(146.f, 22.f, w - pad, 42.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetWaterGoalTitle)), D2D1::RectF(146.f, 22.f, w - pad, 42.f), c.textPrimary);
             drawHeroWithUnit(rt, brush, tk, 146.f, 46.f, w - pad - 146.f, 30.f,
-                             std::format(L"{} / {}", cupsDone, cupsGoal), L"杯", c);
+                             std::format(L"{} / {}", cupsDone, cupsGoal), island::i18n::trWCStr(island::i18n::TextKey::WidgetWaterCupUnit), c);
             const float gx = 146.f, gw = w - pad - gx, gap = 6.f;
             const float cw = (gw - gap * static_cast<float>(cupsGoal - 1)) / static_cast<float>(cupsGoal);
             for (int i = 0; i < cupsGoal; ++i) {
@@ -3083,7 +3092,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 brush->SetColor(D2D1::ColorF(filled ? c.cyan : c.trackBg, filled ? 1.f : c.trackBgAlpha));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx, 108.f, cx + cw, 128.f), 5.f, 5.f), brush);
             }
-            drawText(rt, brush, fWhisper.Get(), std::format(L"每杯 250 ml · 目标 {:.0f} ml", goal),
+            drawText(rt, brush, fWhisper.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWaterCupGoalFmt), goal),
                      D2D1::RectF(146.f, 134.f, w - pad, 150.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -3096,14 +3105,14 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const float frac = amount < 0.0 ? 0.f : static_cast<float>(std::clamp(amount / goal, 0.0, 1.0));
         const Text numStr = amount < 0.0 ? L"0" : std::format(L"{:.0f}", amount);
         if (isSmall) {
-            drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, w - 2.f * kSpaceL, L"drop", title(L"饮水打卡"), L"", c, c.blue);
+            drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, w - 2.f * kSpaceL, L"drop", title(island::i18n::trWCStr(island::i18n::TextKey::WidgetWaterCheckin)), L"", c, c.blue);
             drawHeroWithUnit(rt, brush, tk, kSpaceL, 48.f, w - 2.f * kSpaceL, 34.f, numStr, L"ml", c);
             drawRangeBar(rt, brush, kSpaceL, 98.f, w - 2.f * kSpaceL, 6.f, 0.f, frac, c, c.blue);
             drawMacWidgetButton(rt, brush, tk, kSpaceL, h - kSpaceL - 30.f, w - 2.f * kSpaceL, 30.f, L"+250 ml", c.blue, c);
         } else {
-            drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, 210.f, L"drop", title(L"饮水打卡"), L"", c, c.blue);
+            drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, 210.f, L"drop", title(island::i18n::trWCStr(island::i18n::TextKey::WidgetWaterCheckin)), L"", c, c.blue);
             drawHeroWithUnit(rt, brush, tk, kSpaceL, 46.f, 210.f, 40.f, numStr, L"ml", c);
-            drawText(rt, brush, fWhisper.Get(), std::format(L"每日目标 {:.0f} ml", goal),
+            drawText(rt, brush, fWhisper.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetWaterDailyGoalFmt), goal),
                      D2D1::RectF(kSpaceL, 96.f, 210.f, 114.f), c.textSecondary, c.textSecondaryAlpha);
             drawMacWidgetButton(rt, brush, tk, kSpaceL, h - kSpaceL - 30.f, 108.f, 30.f, L"+250 ml", c.blue, c);
             // 右侧 64×126 同心圆角竖向液位水位胶囊舱
@@ -3138,7 +3147,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         int dayVal = -1;
         bool passed = false;
         if (hasDate) {
-            if (left.find(L"已过") != Text::npos) passed = true;
+            if (left.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDatePassed)) != Text::npos) passed = true;
             for (wchar_t ch : left) {
                 if (ch >= L'0' && ch <= L'9') {
                     dayVal = (dayVal < 0 ? 0 : dayVal * 10) + (ch - L'0');
@@ -3149,16 +3158,16 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             brush->SetColor(D2D1::ColorF(c.pink, 0.16f));
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 13.f, 29.f), 13.f, 13.f), brush);
             drawGlyph(d2d, rt, brush, L"heart", pad + 13.f, 29.f, 12.f, c.pink);
-            drawText(rt, brush, fTitle.Get(), title(L"纪念日"), D2D1::RectF(pad + 33.f, 19.f, w - pad, 39.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetAnnivTitle)), D2D1::RectF(pad + 33.f, 19.f, w - pad, 39.f), c.textPrimary);
             if (dayVal >= 0) {
-                drawHeroWithUnit(rt, brush, tk, pad, 54.f, w - 2.f * pad, 38.f, std::to_wstring(dayVal), L"天", c, c.textPrimary);
+                drawHeroWithUnit(rt, brush, tk, pad, 54.f, w - 2.f * pad, 38.f, std::to_wstring(dayVal), island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitDay), c, c.textPrimary);
             } else {
                 auto fVal = tk.make(24.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                drawText(rt, brush, fVal.Get(), hasDate ? left : L"轻点设置", D2D1::RectF(pad, 60.f, w - pad, 94.f), c.textPrimary);
+                drawText(rt, brush, fVal.Get(), hasDate ? left : island::i18n::trWCStr(island::i18n::TextKey::WidgetActionTapSet), D2D1::RectF(pad, 60.f, w - pad, 94.f), c.textPrimary);
             }
             brush->SetColor(D2D1::ColorF(0xffffffu, c.light ? 0.46f : 0.11f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, h - 40.f, w - pad, h - 16.f), 9.f, 9.f), brush);
-            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? date : L"记录特别的日子",
+            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? date : island::i18n::trWCStr(island::i18n::TextKey::WidgetAnnivSubtitle),
                      D2D1::RectF(pad + 6.f, h - 40.f, w - pad - 6.f, h - 16.f), c.textSecondary, c.textSecondaryAlpha);
         } else {
             // 4x2 左信息 + 右精致玻璃数字徽章卡
@@ -3167,12 +3176,12 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             brush->SetColor(D2D1::ColorF(c.pink, 0.16f));
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 14.f, 30.f), 14.f, 14.f), brush);
             drawGlyph(d2d, rt, brush, L"heart", pad + 14.f, 30.f, 13.f, c.pink);
-            drawText(rt, brush, fWhisper.Get(), passed ? L"已相伴" : L"纪念日", D2D1::RectF(pad + 36.f, 21.f, rightX - 10.f, 39.f), c.pink);
+            drawText(rt, brush, fWhisper.Get(), passed ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAnnivTogether) : island::i18n::trWCStr(island::i18n::TextKey::WidgetAnnivTitle), D2D1::RectF(pad + 36.f, 21.f, rightX - 10.f, 39.f), c.pink);
             auto fBigT = tk.make(19.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            drawText(rt, brush, fBigT.Get(), title(L"特别的日子"), D2D1::RectF(pad, 56.f, rightX - 12.f, 84.f), c.textPrimary);
+            drawText(rt, brush, fBigT.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetAnnivSpecialDay)), D2D1::RectF(pad, 56.f, rightX - 12.f, 84.f), c.textPrimary);
             brush->SetColor(D2D1::ColorF(0xffffffu, c.light ? 0.46f : 0.11f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, h - 46.f, rightX - 14.f, h - 18.f), 10.f, 10.f), brush);
-            drawText(rt, brush, fWhisper.Get(), hasDate ? (L"目标 · " + date) : L"前往设置纪念日期",
+            drawText(rt, brush, fWhisper.Get(), hasDate ? (island::i18n::trWStr(island::i18n::TextKey::WidgetDateTargetPrefix) + date) : island::i18n::trWCStr(island::i18n::TextKey::WidgetAnnivSetDateHint),
                      D2D1::RectF(pad + 10.f, h - 46.f, rightX - 20.f, h - 18.f), c.textSecondary, c.textSecondaryAlpha);
 
             // 右侧独立圆角数字卡片
@@ -3184,7 +3193,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             auto fNum = tk.make(dayVal >= 1000 ? 30.f : 42.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
             drawText(rt, brush, fNum.Get(), dayVal >= 0 ? std::to_wstring(dayVal) : (hasDate ? L"0" : L"—"),
                      D2D1::RectF(rightX + 4.f, 36.f, w - pad - 4.f, 94.f), c.pink);
-            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? (passed ? L"天前" : L"天后") : L"待设置",
+            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? (passed ? island::i18n::trWCStr(island::i18n::TextKey::WidgetDateDaysAgo) : island::i18n::trWCStr(island::i18n::TextKey::WidgetDateDaysLeft)) : island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusUnset),
                      D2D1::RectF(rightX + 4.f, 98.f, w - pad - 4.f, 120.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -3203,16 +3212,16 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             brush->SetColor(D2D1::ColorF(kAmber, 0.16f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, 18.f, pad + 26.f, 44.f), 8.f, 8.f), brush);
             drawGlyph(d2d, rt, brush, L"flag", pad + 13.f, 31.f, 12.f, kAmber);
-            drawText(rt, brush, fTitle.Get(), title(L"倒计时"), D2D1::RectF(pad + 33.f, 20.f, w - pad, 40.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownTitle)), D2D1::RectF(pad + 33.f, 20.f, w - pad, 40.f), c.textPrimary);
             if (dayVal >= 0) {
-                drawHeroWithUnit(rt, brush, tk, pad, 56.f, w - 2.f * pad, 38.f, std::to_wstring(dayVal), L"天", c, c.textPrimary);
+                drawHeroWithUnit(rt, brush, tk, pad, 56.f, w - 2.f * pad, 38.f, std::to_wstring(dayVal), island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitDay), c, c.textPrimary);
             } else {
                 auto fVal = tk.make(24.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                drawText(rt, brush, fVal.Get(), hasDate ? left : L"轻点设置", D2D1::RectF(pad, 62.f, w - pad, 96.f), c.textPrimary);
+                drawText(rt, brush, fVal.Get(), hasDate ? left : island::i18n::trWCStr(island::i18n::TextKey::WidgetActionTapSet), D2D1::RectF(pad, 62.f, w - pad, 96.f), c.textPrimary);
             }
             brush->SetColor(D2D1::ColorF(0xffffffu, c.light ? 0.46f : 0.11f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, h - 40.f, w - pad, h - 16.f), 9.f, 9.f), brush);
-            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? date : L"设定目标日期",
+            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? date : island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownSetTarget),
                      D2D1::RectF(pad + 6.f, h - 40.f, w - pad - 6.f, h - 16.f), c.textSecondary, c.textSecondaryAlpha);
         } else {
             const float rightCardW = 112.f;
@@ -3220,12 +3229,12 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             brush->SetColor(D2D1::ColorF(kAmber, 0.18f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, 18.f, pad + 28.f, 46.f), 9.f, 9.f), brush);
             drawGlyph(d2d, rt, brush, L"flag", pad + 14.f, 32.f, 13.f, kAmber);
-            drawText(rt, brush, fWhisper.Get(), L"事件倒计时", D2D1::RectF(pad + 36.f, 22.f, rightX - 10.f, 40.f), kAmber);
+            drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownEvent), D2D1::RectF(pad + 36.f, 22.f, rightX - 10.f, 40.f), kAmber);
             auto fBigT = tk.make(19.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            drawText(rt, brush, fBigT.Get(), title(L"目标节点"), D2D1::RectF(pad, 56.f, rightX - 12.f, 84.f), c.textPrimary);
+            drawText(rt, brush, fBigT.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownMilestone)), D2D1::RectF(pad, 56.f, rightX - 12.f, 84.f), c.textPrimary);
             brush->SetColor(D2D1::ColorF(0xffffffu, c.light ? 0.46f : 0.11f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, h - 46.f, rightX - 14.f, h - 18.f), 10.f, 10.f), brush);
-            drawText(rt, brush, fWhisper.Get(), hasDate ? (L"截止 · " + date) : L"点击配置目标日期",
+            drawText(rt, brush, fWhisper.Get(), hasDate ? (island::i18n::trWStr(island::i18n::TextKey::WidgetCountdownDuePrefix) + date) : island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownClickSet),
                      D2D1::RectF(pad + 10.f, h - 46.f, rightX - 20.f, h - 18.f), c.textSecondary, c.textSecondaryAlpha);
 
             const D2D1_RECT_F badgeRc = D2D1::RectF(rightX, 20.f, w - pad, h - 20.f);
@@ -3236,7 +3245,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             auto fNum = tk.make(dayVal >= 1000 ? 30.f : 42.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
             drawText(rt, brush, fNum.Get(), dayVal >= 0 ? std::to_wstring(dayVal) : L"—",
                      D2D1::RectF(rightX + 4.f, 36.f, w - pad - 4.f, 94.f), kAmber);
-            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? L"剩余天数" : L"待设置",
+            drawText(rt, brush, fCenterWhisp.Get(), hasDate ? island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownDaysRemaining) : island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusUnset),
                      D2D1::RectF(rightX + 4.f, 98.f, w - pad - 4.f, 120.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -3249,16 +3258,16 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         brush->SetColor(D2D1::ColorF(c.red, 0.95f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, 22.f, pad + 4.f, h - 22.f), 2.f, 2.f), brush);
         const float leftEnd = isSmall ? (w - pad) : (w - pad - 122.f);
-        drawText(rt, brush, fWhisper.Get(), L"即将到来", D2D1::RectF(pad + 14.f, 22.f, leftEnd, 38.f), c.red);
+        drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownUpcoming), D2D1::RectF(pad + 14.f, 22.f, leftEnd, 38.f), c.red);
         auto fSchedT = tk.make(18.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        drawText(rt, brush, fSchedT.Get(), title(L"日程倒计时"), D2D1::RectF(pad + 14.f, 46.f, leftEnd, 72.f), c.textPrimary);
-        drawText(rt, brush, fWhisper.Get(), hasDate ? date : L"未设置截止时间",
+        drawText(rt, brush, fSchedT.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetDeadlineTitle)), D2D1::RectF(pad + 14.f, 46.f, leftEnd, 72.f), c.textPrimary);
+        drawText(rt, brush, fWhisper.Get(), hasDate ? date : island::i18n::trWCStr(island::i18n::TextKey::WidgetDeadlineNoDue),
                  D2D1::RectF(pad + 14.f, 76.f, leftEnd, 96.f), c.textSecondary, c.textSecondaryAlpha);
         if (isSmall) {
             drawPill(rt, brush, tk, pad + 14.f, h - 44.f, w - pad * 2.f - 14.f, 26.f,
-                     hasDate ? left : L"待配置日程", c.red, 0.15f, c.red, 1.f, 11.5f);
+                     hasDate ? left : island::i18n::trWCStr(island::i18n::TextKey::WidgetDeadlineUnset), c.red, 0.15f, c.red, 1.f, 11.5f);
         } else {
-            drawPill(rt, brush, tk, pad + 14.f, h - 46.f, 76.f, 24.f, hasDate ? L"提醒已开" : L"待配置",
+            drawPill(rt, brush, tk, pad + 14.f, h - 46.f, 76.f, 24.f, hasDate ? island::i18n::trWCStr(island::i18n::TextKey::WidgetDeadlineAlertOn) : island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusUnconfigured),
                      c.red, 0.14f, c.red, 1.f, 11.f);
             const float rx = w - pad - 114.f;
             const D2D1_RECT_F panelRc = D2D1::RectF(rx, 20.f, w - pad, h - 20.f);
@@ -3267,11 +3276,11 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             brush->SetColor(D2D1::ColorF(0xffffffu, c.light ? 0.62f : 0.16f));
             rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(panelRc.left + 0.5f, panelRc.top + 0.5f, panelRc.right - 0.5f, panelRc.bottom - 0.5f), 18.f, 18.f), brush, 0.9f);
             // 解析 "X 天 HH:MM" 拆成上下清晰排版
-            Text topBig = L"—", botSmall = L"剩余时间";
+            Text topBig = L"—", botSmall = island::i18n::trWCStr(island::i18n::TextKey::WidgetDeadlineTimeLeft);
             if (hasDate) {
                 const auto pos = left.find(L' ');
-                if (pos != Text::npos && left.find(L"天") != Text::npos) {
-                    const auto dayEnd = left.find(L"天");
+                if (pos != Text::npos && left.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitDay)) != Text::npos) {
+                    const auto dayEnd = left.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetUnitDay));
                     topBig = left.substr(0, dayEnd + 1);
                     if (dayEnd + 2 < left.size()) botSmall = left.substr(dayEnd + 2);
                 } else {
@@ -3306,9 +3315,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         }
         drawGlyph(d2d, rt, brush, L"clipboard", pad + 6.f, hdrH * 0.5f, 12.f, 0x3b2c06u, 0.85f);
         auto fHdrNote = tk.make(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
-        drawText(rt, brush, fHdrNote.Get(), title(L"备忘录"), D2D1::RectF(pad + 18.f, 9.f, w - 84.f, 30.f), 0x261d04u, 0.96f);
+        drawText(rt, brush, fHdrNote.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetNoteTitle)), D2D1::RectF(pad + 18.f, 9.f, w - 84.f, 30.f), 0x261d04u, 0.96f);
         auto fHdrDate = tk.make(11.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
-        drawText(rt, brush, fHdrDate.Get(), std::format(L"{}月{}日", d.now.wMonth, d.now.wDay),
+        drawText(rt, brush, fHdrDate.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetDateMdFmt), d.now.wMonth, d.now.wDay),
                  D2D1::RectF(w - 84.f, 10.f, w - pad, 29.f), 0x3b2c06u, 0.72f);
 
         const int lines = isTall ? 7 : 3;
@@ -3317,9 +3326,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         }
         if (body.empty()) {
             auto fHint = tk.make(13.f, DWRITE_FONT_WEIGHT_NORMAL);
-            drawText(rt, brush, fHint.Get(), L"记录灵感、待办摘记或常用备忘…",
+            drawText(rt, brush, fHint.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetNotePlaceholder),
                      D2D1::RectF(pad, hdrH + 10.f, w - pad, hdrH + 34.f), c.textSecondary, c.textSecondaryAlpha);
-            drawText(rt, brush, fWhisper.Get(), L"右键点击卡片可随时编辑便签文字",
+            drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetNoteEditHint),
                      D2D1::RectF(pad, hdrH + 44.f, w - pad, hdrH + 68.f), c.textTertiary, c.textTertiaryAlpha);
         } else {
             auto wrap = tk.make(13.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
@@ -3330,7 +3339,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     // 15. worldClock —— 昼夜双色迷你模拟表盘矩阵（2x2 单表盘 / 4x2 三城表盘）
     if (k == L"worldClock") {
         auto primary = safeField(d.config, L"city");
-        if (primary.empty()) primary = L"北京";
+        if (primary.empty()) primary = island::i18n::trWCStr(island::i18n::TextKey::WidgetCityBeijing);
         if (isSmall) {
             SYSTEMTIME st = d.now;
             bool ok = cityLocalTime(primary, st);
@@ -3341,13 +3350,13 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                      D2D1::RectF(pad, h - 32.f, w - pad, h - 12.f), c.textSecondary, c.textSecondaryAlpha);
         } else {
             std::vector<Text> cities{primary};
-            for (const wchar_t* cand : {L"东京", L"纽约", L"伦敦", L"北京"}) {
+            for (const wchar_t* cand : {island::i18n::trWCStr(island::i18n::TextKey::WidgetCityTokyo), island::i18n::trWCStr(island::i18n::TextKey::WidgetCityNewYork), island::i18n::trWCStr(island::i18n::TextKey::WidgetCityLondon), island::i18n::trWCStr(island::i18n::TextKey::WidgetCityBeijing)}) {
                 if (cities.size() >= 3) break;
                 if (std::find(cities.begin(), cities.end(), Text(cand)) == cities.end()) cities.emplace_back(cand);
             }
             if (isTall) {
-                if (std::find(cities.begin(),cities.end(),L"伦敦")==cities.end()) cities.emplace_back(L"伦敦");
-                else cities.emplace_back(L"北京");
+                if (std::find(cities.begin(),cities.end(),island::i18n::trWCStr(island::i18n::TextKey::WidgetCityLondon))==cities.end()) cities.emplace_back(island::i18n::trWCStr(island::i18n::TextKey::WidgetCityLondon));
+                else cities.emplace_back(island::i18n::trWCStr(island::i18n::TextKey::WidgetCityBeijing));
                 const surface_layout::Axis axis{w,8,8,4};
                 for (unsigned i=0; i<4; ++i) {
                     const auto col=axis.span(2,i%2), row=axis.span(2,i/2);
@@ -3385,12 +3394,12 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         if (GetDriveTypeW(root.c_str())==DRIVE_FIXED && GetDiskFreeSpaceExW(root.c_str(),&avail,&total,&freeBytes) && total.QuadPart>0) {
             usedFrac = static_cast<float>(1.0 - static_cast<double>(avail.QuadPart) / static_cast<double>(total.QuadPart));
             wchar_t fb[32]{};
-            swprintf_s(fb, L"%.0f GiB 可用", static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0));
+            swprintf_s(fb, island::i18n::trWCStr(island::i18n::TextKey::WidgetStorageGibFreePrintf), static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0));
             freeText = fb;
         } else {
-            drawText(rt, brush, fTitle.Get(), L"存储空间 (" + drive + L")", D2D1::RectF(pad, 20.f, w - pad, 40.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), island::i18n::trWStr(island::i18n::TextKey::WidgetStorageTitlePrefix) + drive + L")", D2D1::RectF(pad, 20.f, w - pad, 40.f), c.textPrimary);
             drawGlyph(d2d, rt, brush, L"disk", pad + 14.f, 80.f, 24.f, c.textSecondary, c.textSecondaryAlpha);
-            drawText(rt, brush, fSub.Get(), L"目标磁盘当前不可用", D2D1::RectF(pad + 36.f, 70.f, w - pad, 92.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fSub.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetStorageUnavailable), D2D1::RectF(pad + 36.f, 70.f, w - pad, 92.f), c.textSecondary, c.textSecondaryAlpha);
             return;
         }
         float cx = isSmall ? w * 0.5f : 78.f;
@@ -3401,11 +3410,11 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         if (isSmall) {
             drawText(rt, brush, fCenterWhisp.Get(), freeText, D2D1::RectF(pad, h - 30.f, w - pad, h - 12.f), c.textSecondary, c.textSecondaryAlpha);
         } else {
-            drawText(rt, brush, fTitle.Get(), title(L"本地磁盘 ("+root.substr(0,2)+L")"), D2D1::RectF(146.f, 36.f, w - pad, 56.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWStr(island::i18n::TextKey::WidgetStorageLocalPrefix)+root.substr(0,2)+L")"), D2D1::RectF(146.f, 36.f, w - pad, 56.f), c.textPrimary);
             drawText(rt, brush, fSub.Get(), freeText, D2D1::RectF(146.f, 60.f, w - pad, 80.f), c.textSecondary, c.textSecondaryAlpha);
             drawRangeBar(rt, brush, 146.f, 96.f, w - pad - 146.f, 4.f, 0.f, usedFrac, c, col);
             wchar_t p[24]{};
-            swprintf_s(p, L"已用 %d%%", static_cast<int>(std::lround(usedFrac * 100.f)));
+            swprintf_s(p, island::i18n::trWCStr(island::i18n::TextKey::WidgetStorageUsedPctPrintf), static_cast<int>(std::lround(usedFrac * 100.f)));
             drawText(rt, brush, fWhisper.Get(), p, D2D1::RectF(146.f, 110.f, w - pad, 126.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -3418,14 +3427,14 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const int64_t mins = ms<0 ? -1 : static_cast<int64_t>(ms/60000.);
         const float ratio = std::max(0.f,static_cast<float>(mins/goal));
         const auto accent = focus ? c.blue : ratio>1 ? kOrange : c.cyan;
-        drawText(rt,brush,fTitle.Get(),title(focus ? L"今日专注" : L"屏幕使用时间"),D2D1::RectF(pad,16,w-pad,38),c.textPrimary);
+        drawText(rt,brush,fTitle.Get(),title(focus ? island::i18n::trWCStr(island::i18n::TextKey::WidgetStatsFocusToday) : island::i18n::trWCStr(island::i18n::TextKey::WidgetStatsScreenTime)),D2D1::RectF(pad,16,w-pad,38),c.textPrimary);
         drawDurationCn(rt,brush,tk,pad,48,isSmall ? w-pad*2 : 180,isSmall ? 26.f : 32.f,mins,c);
-        auto goalText = std::format(L"{} {:.0f} 分钟",focus ? L"目标" : L"限额",goal);
+        auto goalText = island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetStatsLabelMinFmt),focus ? island::i18n::trWCStr(island::i18n::TextKey::WidgetStatsGoal) : island::i18n::trWCStr(island::i18n::TextKey::WidgetStatsLimit),goal);
         if (isSmall) drawRangeBar(rt,brush,pad,108,w-pad*2,5,0,ratio,c,accent);
         else {
             drawProgressRing(d2d,rt,brush,w-72,82,44,7,ratio,c.trackBg,c.trackBgAlpha,accent);
             drawText(rt,brush,fNumBold.Get(),mins<0 ? L"—" : std::format(L"{:.0f}%",ratio*100),D2D1::RectF(w-110,65,w-34,99),c.textPrimary);
-            if (mins>=0) goalText += std::format(L"  ·  {} {:.0f} 分钟",ratio>1 ? L"超出" : L"还差",std::abs(goal-mins));
+            if (mins>=0) goalText += island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetStatsSepMinFmt),ratio>1 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetStatsOver) : island::i18n::trWCStr(island::i18n::TextKey::WidgetStatsRemaining),std::abs(goal-mins));
         }
         drawText(rt,brush,fSub.Get(),goalText,D2D1::RectF(pad,119,isSmall ? w-pad : w-115,145),c.textSecondary,c.textSecondaryAlpha);
         return;
@@ -3448,11 +3457,11 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         drawProgressRing(d2d,rt,brush,cx,72,48,8,float(focus/std::max(1.,reading(d.config,L"minutes",60))),c.trackBg,c.trackBgAlpha,c.red);
         drawProgressRing(d2d,rt,brush,cx,72,36,8,float(water/std::max(1.,goal)),c.trackBg,c.trackBgAlpha,c.blue);
         drawProgressRing(d2d,rt,brush,cx,72,24,8,float(done)/std::max(total,1),c.trackBg,c.trackBgAlpha,c.green);
-        if (isSmall) drawText(rt,brush,fCenterWhisp.Get(),L"专注 · 饮水 · 待办",D2D1::RectF(12,128,w-12,148),c.textPrimary);
+        if (isSmall) drawText(rt,brush,fCenterWhisp.Get(),island::i18n::trWCStr(island::i18n::TextKey::WidgetRingsSubtitle),D2D1::RectF(12,128,w-12,148),c.textPrimary);
         else {
-            drawText(rt,brush,fTitle.Get(),focus<0 ? L"专注 —" : std::format(L"专注  {} 分钟",int(focus)),D2D1::RectF(158,32,w-pad,56),c.red);
-            drawText(rt,brush,fTitle.Get(),water<0 ? L"饮水 —" : std::format(L"饮水  {:.0f} ml",water),D2D1::RectF(158,68,w-pad,92),c.blue);
-            drawText(rt,brush,fTitle.Get(),std::format(L"待办  {} / {}",done,total),D2D1::RectF(158,104,w-pad,128),c.green);
+            drawText(rt,brush,fTitle.Get(),focus<0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetRingsFocusEmpty) : island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetRingsFocusMinFmt),int(focus)),D2D1::RectF(158,32,w-pad,56),c.red);
+            drawText(rt,brush,fTitle.Get(),water<0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetRingsWaterEmpty) : island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetRingsWaterMlFmt),water),D2D1::RectF(158,68,w-pad,92),c.blue);
+            drawText(rt,brush,fTitle.Get(),island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetRingsTodoFmt),done,total),D2D1::RectF(158,104,w-pad,128),c.green);
         }
         return;
     }
@@ -3460,13 +3469,13 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const double count = safeField(d.config, L"day") == localDate(d.now) ? reading(d.config, L"count", 0.0) : 0.0;
         const double goal = std::max(1.0, reading(d.config, L"goal", 1.0));
         const bool doneToday = count >= goal;
-        drawText(rt, brush, fTitle.Get(), title(L"每日习惯"), D2D1::RectF(pad, 18.f, w - 88.f, 38.f), c.textPrimary);
+        drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetHabitTitle)), D2D1::RectF(pad, 18.f, w - 88.f, 38.f), c.textPrimary);
         drawPill(rt, brush, tk, w - pad - 68.f, 17.f, 68.f, 22.f, std::format(L"{:.0f} / {:.0f}", count, goal),
                  c.green, doneToday ? 0.24f : 0.14f, c.green);
         const int todayIdx = (static_cast<int>(d.now.wDayOfWeek) + 6) % 7;
-        static constexpr const wchar_t* kWk[7]{L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+        const const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun)};
         if (isSmall) {
-            drawHeroWithUnit(rt, brush, tk, pad, 50.f, w - pad * 2.f, 34.f, std::format(L"{:.0f}", count), L"次", c);
+            drawHeroWithUnit(rt, brush, tk, pad, 50.f, w - pad * 2.f, 34.f, std::format(L"{:.0f}", count), island::i18n::trWCStr(island::i18n::TextKey::WidgetHabitTimesUnit), c);
             const float slotW = (w - pad * 2.f) / 7.f;
             for (int i = 0; i < 7; ++i) {
                 float cx = pad + slotW * (static_cast<float>(i) + 0.5f);
@@ -3476,7 +3485,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 if (checked) drawGlyph(d2d, rt, brush, L"check", cx, 126.f, 8.f, 0xffffffu);
             }
         } else {
-            drawText(rt, brush, fWhisper.Get(), doneToday ? L"今日打卡已完成" : L"本周打卡印章",
+            drawText(rt, brush, fWhisper.Get(), doneToday ? island::i18n::trWCStr(island::i18n::TextKey::WidgetHabitDoneToday) : island::i18n::trWCStr(island::i18n::TextKey::WidgetHabitWeekStamps),
                      D2D1::RectF(pad, 44.f, w - pad, 62.f), c.textSecondary, c.textSecondaryAlpha);
             const float slotW = (w - pad * 2.f) / 7.f;
             for (int i = 0; i < 7; ++i) {
@@ -3511,11 +3520,11 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         };
         auto [rxN, rxU] = fmtSpeed(L"rxKiB");
         auto [txN, txU] = fmtSpeed(L"txKiB");
-        drawAWHeader(d2d, rt, brush, tk, pad, 14.f, w - 2.f * pad, L"wifi", title(L"实时网速"), L"", c, c.green);
+        drawAWHeader(d2d, rt, brush, tk, pad, 14.f, w - 2.f * pad, L"wifi", title(island::i18n::trWCStr(island::i18n::TextKey::WidgetNetTitle)), L"", c, c.green);
         struct NetRow { const wchar_t* glyph; const wchar_t* name; Text num; Text unit; uint32_t col; size_t histIdx; };
         const NetRow rows[2]{
-            {L"arrowDown", L"下载", rxN, rxU, c.blue, 0},
-            {L"arrowUp", L"上传", txN, txU, c.green, 1},
+            {L"arrowDown", island::i18n::trWCStr(island::i18n::TextKey::WidgetNetDown), rxN, rxU, c.blue, 0},
+            {L"arrowUp", island::i18n::trWCStr(island::i18n::TextKey::WidgetNetUp), txN, txU, c.green, 1},
         };
         for (int i = 0; i < 2; ++i) {
             float ry = 46.f + static_cast<float>(i) * 54.f;
@@ -3547,9 +3556,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         };
         auto [rdStr, rdFrac] = fmtSpeed(L"readKiB");
         auto [wrStr, wrFrac] = fmtSpeed(L"writeKiB");
-        drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, w - 2.f * kSpaceL, L"disk", title(L"磁盘读写"), L"", c);
+        drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, w - 2.f * kSpaceL, L"disk", title(island::i18n::trWCStr(island::i18n::TextKey::WidgetDiskTitle)), L"", c);
         struct IoRow { const wchar_t* label; Text val; float frac; uint32_t col; };
-        const IoRow rows[2]{{L"读取", rdStr, rdFrac, c.blue}, {L"写入", wrStr, wrFrac, c.orange}};
+        const IoRow rows[2]{{island::i18n::trWCStr(island::i18n::TextKey::WidgetDiskRead), rdStr, rdFrac, c.blue}, {island::i18n::trWCStr(island::i18n::TextKey::WidgetDiskWrite), wrStr, wrFrac, c.orange}};
         const int segs = isSmall ? 10 : 16;
         const float segGap = 3.f;
         const float segW = (w - 2.f * kSpaceL - segGap * static_cast<float>(segs - 1)) / static_cast<float>(segs);
@@ -3572,9 +3581,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const bool valid = (temp >= 0.0);
         const float frac = valid ? static_cast<float>(std::clamp((temp - 25.0) / 70.0, 0.05, 1.0)) : 0.f;
         const uint32_t col = !valid ? c.textSecondary : (temp < 60.0 ? c.green : (temp < 80.0 ? c.orange : c.red));
-        const wchar_t* badge = !valid ? L"未接入" : (temp < 60.0 ? L"凉爽" : (temp < 80.0 ? L"温热" : L"偏高"));
+        const wchar_t* badge = !valid ? island::i18n::trWCStr(island::i18n::TextKey::WidgetTempOffline) : (temp < 60.0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetTempCool) : (temp < 80.0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetTempWarm) : island::i18n::trWCStr(island::i18n::TextKey::WidgetTempHot)));
         const Text tempStr = valid ? std::format(L"{:.0f}", temp) : L"—";
-        drawAWHeader(d2d, rt, brush, tk, pad, 14.f, w - 2.f * pad, L"cpu", title(L"核心温度"), isSmall ? L"" : badge, c, col);
+        drawAWHeader(d2d, rt, brush, tk, pad, 14.f, w - 2.f * pad, L"cpu", title(island::i18n::trWCStr(island::i18n::TextKey::WidgetTempTitle)), isSmall ? L"" : badge, c, col);
         if (isSmall) {
             drawThermalArc(d2d, rt, brush, w * 0.5f, 84.f, 40.f, 6.5f, frac, c, col);
             auto fVal = tk.make(26.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
@@ -3619,24 +3628,24 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawText(rt, brush, fNumBold.Get(), valStr, D2D1::RectF(x, y + 12.f, x + cw, y + 32.f), txtRgb);
         };
         if (isSmall) {
-            drawVerticalCapsule((w - 76.f) * 0.5f, 18.f, 76.f, h - 36.f, volFrac, L"speaker", muted ? L"静音" : percent(L"volume"));
+            drawVerticalCapsule((w - 76.f) * 0.5f, 18.f, 76.f, h - 36.f, volFrac, L"speaker", muted ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAudioMute) : percent(L"volume"));
         } else {
             if (isTall) {
                 const surface_layout::Axis cols{w,32,32,28};
                 for (unsigned i=0; i<2; ++i) {
                     auto track = cols.span(2,i);
-                    const auto label = i==0 ? (muted ? L"静音" : percent(L"volume")) : percent(L"brightness");
+                    const auto label = i==0 ? (muted ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAudioMute) : percent(L"volume")) : percent(L"brightness");
                     drawVerticalCapsule(track.start,24,track.length,246,i==0 ? volFrac : briFrac,i==0 ? L"speaker" : L"sun",label);
-                    drawText(rt,brush,fNumBold.Get(),i==0 ? L"音量" : L"亮度",D2D1::RectF(track.start,280,track.start+track.length,313),c.textPrimary);
+                    drawText(rt,brush,fNumBold.Get(),i==0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAudioVolume) : island::i18n::trWCStr(island::i18n::TextKey::WidgetDisplayBrightness),D2D1::RectF(track.start,280,track.start+track.length,313),c.textPrimary);
                 }
                 return;
             }
-            drawText(rt, brush, fTitle.Get(), title(L"系统音量"), D2D1::RectF(pad, 20.f, 160.f, 40.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetAudioSysVolume)), D2D1::RectF(pad, 20.f, 160.f, 40.f), c.textPrimary);
             drawHeroWithUnit(rt, brush, tk, pad, 50.f, 150.f, 40.f,
                              muted ? L"0" : (vol < 0.0 ? L"—" : std::format(L"{:.0f}", vol)), L"%", c);
-            drawPill(rt, brush, tk, pad, 114.f, 82.f, 24.f, muted ? L"已静音" : vol<0 ? L"暂无数据" : L"输出正常",
+            drawPill(rt, brush, tk, pad, 114.f, 82.f, 24.f, muted ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAudioMuted) : vol<0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusNoData) : island::i18n::trWCStr(island::i18n::TextKey::WidgetAudioNormal),
                      muted ? c.red : c.blue, 0.16f, muted ? c.red : c.blue);
-            drawVerticalCapsule(w - pad - 144.f, 18.f, 64.f, h - 36.f, volFrac, L"speaker", muted ? L"静音" : percent(L"volume"));
+            drawVerticalCapsule(w - pad - 144.f, 18.f, 64.f, h - 36.f, volFrac, L"speaker", muted ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAudioMute) : percent(L"volume"));
             drawVerticalCapsule(w-pad-68,18,64,h-36,briFrac,L"sun",percent(L"brightness"));
         }
         return;
@@ -3662,12 +3671,12 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                         float parsed = 0.f;
                         if (swscanf_s(vs.c_str(), L"%f", &parsed) == 1 && vs.find(L'%') != Text::npos) pct = parsed;
                     }
-                    allMetrics.push_back({field(source, L"provider"), field(source, L"name", L"AI"), field(m, L"label", L"余量"), vs, pct});
+                    allMetrics.push_back({field(source, L"provider"), field(source, L"name", L"AI"), field(m, L"label", island::i18n::trWCStr(island::i18n::TextKey::WidgetQuotaRemaining)), vs, pct});
                 }
             }
         }
-        drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, w - 2.f * kSpaceL, L"spark", title(L"AI 额度"),
-                     allMetrics.empty() ? L"" : std::format(L"{} 项", allMetrics.size()), c);
+        drawAWHeader(d2d, rt, brush, tk, kSpaceL, kSpaceL, w - 2.f * kSpaceL, L"spark", title(island::i18n::trWCStr(island::i18n::TextKey::WidgetQuotaTitle)),
+                     allMetrics.empty() ? L"" : island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetCountItemsFmt), allMetrics.size()), c);
         if (allMetrics.empty()) {
             drawRedactedBar(rt, brush, kSpaceL, 56.f, (w - 2.f * kSpaceL) * 0.56f, 24.f, c);
             drawRedactedBar(rt, brush, kSpaceL, 96.f, (w - 2.f * kSpaceL) * 0.88f, 6.f, c);
@@ -3697,7 +3706,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawText(rt, brush, fTag.Get(), L"LEFT", D2D1::RectF(pad + 4.f, 85.f, pad + 72.f, 99.f), c.textSecondary, c.textSecondaryAlpha);
             auto fHTitle = tk.make(16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
             drawText(rt, brush, fHTitle.Get(), hero.name + L" · " + hero.label, D2D1::RectF(pad + 90.f, 54.f, w - pad, 76.f), c.textPrimary);
-            drawText(rt, brush, fSub.Get(), safeField(quota, L"status", L"实时监控中"), D2D1::RectF(pad + 90.f, 78.f, w - pad, 100.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fSub.Get(), safeField(quota, L"status", island::i18n::trWCStr(island::i18n::TextKey::WidgetQuotaMonitoring)), D2D1::RectF(pad + 90.f, 78.f, w - pad, 100.f), c.textSecondary, c.textSecondaryAlpha);
 
             const size_t shown = std::min<size_t>(5, allMetrics.size());
             for (size_t i = 0; i < shown; ++i) {
@@ -3724,12 +3733,12 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         drawText(rt, brush, fSub.Get(), hero.name + L" · " + hero.label, D2D1::RectF(rx, 40.f, rx + rw, 60.f), c.textSecondary, c.textSecondaryAlpha);
         auto fHero = tk.make(hero.valStr.size() > 6 ? 26.f : 40.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
         drawText(rt, brush, fHero.Get(), hero.valStr, D2D1::RectF(rx, 60.f, rx + rw, 108.f), c.textPrimary);
-        const wchar_t* quotaStatus = heroPct <= 20.0 ? L"偏低" : (heroPct <= 45.0 ? L"注意" : L"充足");
+        const wchar_t* quotaStatus = heroPct <= 20.0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetQuotaLow) : (heroPct <= 45.0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetQuotaCaution) : island::i18n::trWCStr(island::i18n::TextKey::WidgetQuotaPlenty));
         drawPill(rt, brush, tk, rx, 118.f, 56.f, 24.f, quotaStatus, heroCol, 0.18f, heroCol);
         return;
     }
     if (k == L"quote") {
-        static constexpr View quotes[]{L"慢一点，也能走得很远。", L"从今天最想完成的一件事开始。", L"给生活留一点空白。"};
+        const View quotes[]{island::i18n::trWCStr(island::i18n::TextKey::WidgetQuoteSample1), island::i18n::trWCStr(island::i18n::TextKey::WidgetQuoteSample2), island::i18n::trWCStr(island::i18n::TextKey::WidgetQuoteSample3)};
         auto text = safeField(d.config, L"text");
         if (text.empty()) text = quotes[d.now.wDay % 3];
         brush->SetColor(D2D1::ColorF(kAmber, 1.f));
@@ -3737,8 +3746,8 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         auto font = tk.make(isSmall ? 14.5f : 17.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, true);
         drawText(rt, brush, font.Get(), text, D2D1::RectF(pad + 14.f, 24.f, w - pad, h - 44.f), c.textPrimary);
         drawDivider(rt, brush, pad, w - pad, h - 38.f, c);
-        drawText(rt, brush, fWhisper.Get(), title(L"每日一言"), D2D1::RectF(pad, h - 30.f, w * 0.55f, h - 14.f), kAmber);
-        drawText(rt, brush, fWhisperR.Get(), std::format(L"{}月{}日", d.now.wMonth, d.now.wDay),
+        drawText(rt, brush, fWhisper.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetQuoteTitle)), D2D1::RectF(pad, h - 30.f, w * 0.55f, h - 14.f), kAmber);
+        drawText(rt, brush, fWhisperR.Get(), island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetDateMdFmt), d.now.wMonth, d.now.wDay),
                  D2D1::RectF(w * 0.55f, h - 30.f, w - pad, h - 14.f), c.textSecondary, c.textSecondaryAlpha);
         return;
     }
@@ -3746,7 +3755,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         if (!paintPhoto(rt, safeField(d.config, L"folder"), w, h, photoSurfaceCache)) {
             drawDashedRoundedRect(d2d, rt, brush, D2D1::RectF(pad, pad, w - pad, h - pad), innerRadius(pad), c.textSecondary, c.textSecondaryAlpha * 0.6f);
             drawGlyph(d2d, rt, brush, L"photo", w * 0.5f, h * 0.5f - 14.f, 28.f, c.textSecondary, c.textSecondaryAlpha);
-            drawText(rt, brush, fCenterWhisp.Get(), L"相册待配置", D2D1::RectF(pad, h * 0.5f + 12.f, w - pad, h * 0.5f + 32.f),
+            drawText(rt, brush, fCenterWhisp.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetPhotoUnset), D2D1::RectF(pad, h * 0.5f + 12.f, w - pad, h * 0.5f + 32.f),
                      c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -3755,10 +3764,10 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         auto items = namedArr(d.config, L"items");
         const uint32_t count = items ? items.Size() : 0;
         if (isTall) {
-            drawText(rt,brush,fTitle.Get(),title(L"应用文件夹"),D2D1::RectF(pad,17,w-pad,40),c.textPrimary);
+            drawText(rt,brush,fTitle.Get(),title(island::i18n::trWCStr(island::i18n::TextKey::WidgetAppfolderTitle)),D2D1::RectF(pad,17,w-pad,40),c.textPrimary);
             if (!count) {
                 drawGlyph(d2d,rt,brush,L"folder",w/2,143,64,c.blue);
-                drawText(rt,brush,fCenterWhisp.Get(),L"右键添加应用",D2D1::RectF(pad,192,w-pad,218),c.textSecondary,c.textSecondaryAlpha);
+                drawText(rt,brush,fCenterWhisp.Get(),island::i18n::trWCStr(island::i18n::TextKey::WidgetAppfolderAddHint),D2D1::RectF(pad,192,w-pad,218),c.textSecondary,c.textSecondaryAlpha);
             }
             for (unsigned i=0; i<std::min(9u,count); ++i) {
                 const float y = 48+30.f*i;
@@ -3794,9 +3803,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawCluster(pad, pad, w - pad * 2.f);
         } else {
             drawCluster(pad, 22.f, 120.f);
-            drawText(rt, brush, fTitle.Get(), title(L"应用文件夹"), D2D1::RectF(156.f, 28.f, w - pad, 48.f), c.textPrimary);
-            drawHeroWithUnit(rt, brush, tk, 156.f, 54.f, w - pad - 156.f, 34.f, std::to_wstring(count), L"个应用", c);
-            drawPill(rt, brush, tk, 156.f, 114.f, 84.f, 24.f, count > 0 ? L"一键直达" : L"待添加",
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetAppfolderTitle)), D2D1::RectF(156.f, 28.f, w - pad, 48.f), c.textPrimary);
+            drawHeroWithUnit(rt, brush, tk, 156.f, 54.f, w - pad - 156.f, 34.f, std::to_wstring(count), island::i18n::trWCStr(island::i18n::TextKey::WidgetAppfolderAppsSuffix), c);
+            drawPill(rt, brush, tk, 156.f, 114.f, 84.f, 24.f, count > 0 ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAppfolderQuickLaunch) : island::i18n::trWCStr(island::i18n::TextKey::WidgetAppfolderEmptySlot),
                      c.blue, 0.16f, c.blue);
         }
         return;
@@ -3804,18 +3813,18 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     if (k == L"launcher") {
         auto target = safeField(d.config, L"target");
         auto name = Path(target).filename().wstring();
-        const Text label = target.empty() ? L"待配置应用" : (name.empty() ? target : name);
+        const Text label = target.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetLauncherUnset) : (name.empty() ? target : name);
         if (isSmall) {
             brush->SetColor(D2D1::ColorF(c.blue, 0.18f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(w * 0.5f - 28.f, 26.f, w * 0.5f + 28.f, 82.f), 16.f, 16.f), brush);
             drawGlyph(d2d, rt, brush, L"play", w * 0.5f, 54.f, 22.f, c.blue);
             auto fLbl = tk.make(14.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
             drawText(rt, brush, fLbl.Get(), label, D2D1::RectF(pad, 96.f, w - pad, 118.f), c.textPrimary);
-            drawText(rt, brush, fCenterWhisp.Get(), L"快捷启动", D2D1::RectF(pad, 122.f, w - pad, 140.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fCenterWhisp.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetLauncherTitle), D2D1::RectF(pad, 122.f, w - pad, 140.f), c.textSecondary, c.textSecondaryAlpha);
         } else {
-            drawText(rt, brush, fTitle.Get(), title(L"快捷启动"), D2D1::RectF(pad, 24.f, 170.f, 44.f), c.textPrimary);
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetLauncherTitle)), D2D1::RectF(pad, 24.f, 170.f, 44.f), c.textPrimary);
             drawText(rt, brush, fSub.Get(), label, D2D1::RectF(pad, 52.f, 170.f, 74.f), c.textSecondary, c.textSecondaryAlpha);
-            drawPill(rt, brush, tk, pad, 112.f, 84.f, 24.f, target.empty() ? L"待配置" : L"立即启动", c.blue, 0.18f, c.blue);
+            drawPill(rt, brush, tk, pad, 112.f, 84.f, 24.f, target.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetStatusUnconfigured) : island::i18n::trWCStr(island::i18n::TextKey::WidgetLauncherLaunchNow), c.blue, 0.18f, c.blue);
             const uint32_t cols[4]{c.blue, c.green, kAmber, kPurple};
             const wchar_t* glyphs[4]{L"play", L"folder", L"grid", L"spark"};
             for (int i = 0; i < 4; ++i) {
@@ -3831,7 +3840,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     if (k == L"dropzone") {
         auto target = safeField(d.config, L"folder");
         auto name = Path(target).filename().wstring();
-        const Text label = target.empty() ? L"拖入文件暂存" : (name.empty() ? target : name);
+        const Text label = target.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetShelfDropHint) : (name.empty() ? target : name);
         if (isSmall) {
             drawDashedRoundedRect(d2d, rt, brush, D2D1::RectF(pad, pad, w - pad, h - pad), innerRadius(pad), c.blue, 0.55f);
             drawGlyph(d2d, rt, brush, L"folder", w * 0.5f, 66.f, 26.f, c.blue);
@@ -3839,20 +3848,20 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         } else {
             drawDashedRoundedRect(d2d, rt, brush, D2D1::RectF(pad, 20.f, 146.f, h - 20.f), innerRadius(pad), c.blue, 0.55f);
             drawGlyph(d2d, rt, brush, L"folder", 82.f, 70.f, 28.f, c.blue);
-            drawText(rt, brush, fCenterWhisp.Get(), L"拖放区域", D2D1::RectF(pad, 102.f, 146.f, 122.f), c.blue);
-            drawText(rt, brush, fTitle.Get(), title(L"文件暂存台"), D2D1::RectF(164.f, 28.f, w - pad, 48.f), c.textPrimary);
+            drawText(rt, brush, fCenterWhisp.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetShelfDropZone), D2D1::RectF(pad, 102.f, 146.f, 122.f), c.blue);
+            drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetShelfTitle)), D2D1::RectF(164.f, 28.f, w - pad, 48.f), c.textPrimary);
             drawText(rt, brush, fSub.Get(), label, D2D1::RectF(164.f, 56.f, w - pad, 78.f), c.textSecondary, c.textSecondaryAlpha);
-            drawPill(rt, brush, tk, 164.f, 112.f, 88.f, 24.f, target.empty() ? L"待选目录" : L"目录就绪",
+            drawPill(rt, brush, tk, 164.f, 112.f, 88.f, 24.f, target.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetShelfSelectFolder) : island::i18n::trWCStr(island::i18n::TextKey::WidgetShelfFolderReady),
                      target.empty() ? c.pillBg : c.blue, target.empty() ? c.pillBgAlpha : 0.16f,
                      target.empty() ? c.textSecondary : c.blue);
         }
         return;
     }
     if (k == L"clipboard") {
-        const Text type = IsClipboardFormatAvailable(CF_HDROP) ? L"文件" : IsClipboardFormatAvailable(CF_DIB) ? L"图片" :
-                          IsClipboardFormatAvailable(CF_UNICODETEXT) ? L"文本" : CountClipboardFormats() ? L"其他格式" : L"空";
-        const bool hasContent = (type != L"空");
-        drawText(rt, brush, fTitle.Get(), title(L"剪贴板"), D2D1::RectF(pad, 18.f, w - 82.f, 38.f), c.textPrimary);
+        const Text type = IsClipboardFormatAvailable(CF_HDROP) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipFile) : IsClipboardFormatAvailable(CF_DIB) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipImage) :
+                          IsClipboardFormatAvailable(CF_UNICODETEXT) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipText) : CountClipboardFormats() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipOther) : island::i18n::trWCStr(island::i18n::TextKey::WidgetClipEmpty);
+        const bool hasContent = (type != island::i18n::trWCStr(island::i18n::TextKey::WidgetClipEmpty));
+        drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetClipTitle)), D2D1::RectF(pad, 18.f, w - 82.f, 38.f), c.textPrimary);
         drawPill(rt, brush, tk, w - pad - 58.f, 17.f, 58.f, 22.f, L"Win+V", c.pillBg, c.pillBgAlpha, c.textSecondary, c.textSecondaryAlpha, 10.5f);
         const D2D1_RECT_F chipRc = D2D1::RectF(pad, 52.f, w - pad, h - 22.f);
         brush->SetColor(D2D1::ColorF(c.pillBg, c.pillBgAlpha));
@@ -3861,14 +3870,14 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 30.f, (chipRc.top + chipRc.bottom) * 0.5f), 18.f, 18.f), brush);
         drawGlyph(d2d, rt, brush, L"clipboard", pad + 30.f, (chipRc.top + chipRc.bottom) * 0.5f, 16.f, hasContent ? c.blue : c.textSecondary);
         drawText(rt, brush, fTitle.Get(), type, D2D1::RectF(pad + 58.f, chipRc.top + 16.f, w - pad - 12.f, chipRc.top + 38.f), c.textPrimary);
-        drawText(rt, brush, fWhisper.Get(), hasContent ? L"剪贴板已就绪" : L"等待复制内容",
+        drawText(rt, brush, fWhisper.Get(), hasContent ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipReady) : island::i18n::trWCStr(island::i18n::TextKey::WidgetClipWaiting),
                  D2D1::RectF(pad + 58.f, chipRc.top + 42.f, w - pad - 12.f, chipRc.top + 62.f), c.textSecondary, c.textSecondaryAlpha);
         return;
     }
     if (k == L"whiteNoise") {
         const bool playing = (noiseOwner == d.id && !d.id.empty());
-        drawText(rt, brush, fTitle.Get(), title(L"白噪音"), D2D1::RectF(pad, 18.f, w - 86.f, 38.f), c.textPrimary);
-        drawPill(rt, brush, tk, w - pad - 62.f, 17.f, 62.f, 22.f, playing ? L"播放中" : L"已暂停",
+        drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetNoiseTitle)), D2D1::RectF(pad, 18.f, w - 86.f, 38.f), c.textPrimary);
+        drawPill(rt, brush, tk, w - pad - 62.f, 17.f, 62.f, 22.f, playing ? island::i18n::trWCStr(island::i18n::TextKey::WidgetNoisePlaying) : island::i18n::trWCStr(island::i18n::TextKey::WidgetFocusPaused),
                  playing ? c.green : c.pillBg, playing ? 0.20f : c.pillBgAlpha, playing ? c.green : c.textSecondary);
         static constexpr float kEq[6]{0.42f, 0.84f, 0.60f, 0.94f, 0.52f, 0.72f};
         if (isSmall) {
@@ -3879,10 +3888,10 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 brush->SetColor(D2D1::ColorF(playing ? c.blue : c.trackBg, playing ? 1.f : c.trackBgAlpha * 1.5f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, 100.f - bh, bx + 8.f, 100.f), 4.f, 4.f), brush);
             }
-            drawText(rt, brush, fCenterWhisp.Get(), playing ? L"点击暂停" : L"点击播放", D2D1::RectF(pad, h - 32.f, w - pad, h - 14.f),
+            drawText(rt, brush, fCenterWhisp.Get(), playing ? island::i18n::trWCStr(island::i18n::TextKey::WidgetNoiseClickPause) : island::i18n::trWCStr(island::i18n::TextKey::WidgetNoiseClickPlay), D2D1::RectF(pad, h - 32.f, w - pad, h - 14.f),
                      c.textSecondary, c.textSecondaryAlpha);
         } else {
-            drawText(rt,brush,fSub.Get(),playing ? L"点击暂停" : L"点击播放",D2D1::RectF(pad,54,w-pad,82),c.textSecondary,c.textSecondaryAlpha);
+            drawText(rt,brush,fSub.Get(),playing ? island::i18n::trWCStr(island::i18n::TextKey::WidgetNoiseClickPause) : island::i18n::trWCStr(island::i18n::TextKey::WidgetNoiseClickPlay),D2D1::RectF(pad,54,w-pad,82),c.textSecondary,c.textSecondaryAlpha);
             // 右侧频谱条 + 播放/暂停圆钮
             for (int i = 0; i < 6; ++i) {
                 float bh = (playing ? kEq[i] : 0.24f) * 42.f;
@@ -3900,18 +3909,18 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     if (k == L"shortcuts" || k == L"quickDock") {
         struct Tile { const wchar_t* glyph; const wchar_t* label; uint32_t col; };
         const Tile shortcuts[]{
-            {L"grid", L"设置", c.blue}, {L"clipboard", L"剪贴板", c.green},
-            {L"power", L"电源", c.orange}, {L"cpu", L"任务管理器", c.red},
+            {L"grid", island::i18n::trWCStr(island::i18n::TextKey::CommonActionSettings), c.blue}, {L"clipboard", island::i18n::trWCStr(island::i18n::TextKey::WidgetClipTitle), c.green},
+            {L"power", island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutPower), c.orange}, {L"cpu", island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutTaskmgr), c.red},
         };
         const Tile quick[]{
-            {L"wifi", L"网络", c.blue}, {L"bluetooth", L"蓝牙", c.blue},
-            {L"sun", L"显示", c.orange}, {L"power", L"电源", c.green},
+            {L"wifi", island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutNetwork), c.blue}, {L"bluetooth", island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutBluetooth), c.blue},
+            {L"sun", island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutDisplay), c.orange}, {L"power", island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutPower), c.green},
         };
         const auto* tiles = k == L"quickDock" ? quick : shortcuts;
         const float topY = isSmall ? pad : 42.f;
         if (isWide) {
             drawAWHeader(d2d, rt, brush, tk, pad, 14.f, w - 2.f * pad, L"grid",
-                         title(k == L"quickDock" ? L"设备控制" : L"快捷操作"), L"", c);
+                         title(k == L"quickDock" ? island::i18n::trWCStr(island::i18n::TextKey::WidgetDockDeviceCtrl) : island::i18n::trWCStr(island::i18n::TextKey::WidgetDockQuickActions)), L"", c);
         }
         const float gap = 10.f;
         const float tileW = (w - pad * 2.f - gap) * 0.5f;
@@ -3942,7 +3951,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         float pct = frac * 100.f;
         wchar_t pctStr[16]{}, dayPill[24]{};
         swprintf_s(pctStr, L"%.1f%%", pct);
-        swprintf_s(dayPill, L"%d/%d 天", passed, totalDays);
+        swprintf_s(dayPill, island::i18n::trWCStr(island::i18n::TextKey::WidgetYearDaysPrintf), passed, totalDays);
         auto fYearHero = tk.make(isSmall ? 28.f : 36.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
         drawText(rt, brush, fYearHero.Get(), pctStr, D2D1::RectF(kSpaceL, 18.f, w - 104.f, 60.f), c.textPrimary);
         if (isWide) {
@@ -3983,9 +3992,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         const int64_t minutes = static_cast<int64_t>(GetTickCount64() / 60000);
         brush->SetColor(D2D1::ColorF(c.green, 1.f));
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 5.f, 27.f), 4.f, 4.f), brush);
-        drawText(rt, brush, fTitle.Get(), title(L"系统运行时长"), D2D1::RectF(pad + 16.f, 17.f, w - 88.f, 37.f), c.textPrimary);
+        drawText(rt, brush, fTitle.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetUptimeTitle)), D2D1::RectF(pad + 16.f, 17.f, w - 88.f, 37.f), c.textPrimary);
         if (isWide) {
-            drawPill(rt, brush, tk, w - pad - 68.f, 16.f, 68.f, 22.f, L"稳定在线", c.green, 0.18f, c.green);
+            drawPill(rt, brush, tk, w - pad - 68.f, 16.f, 68.f, 22.f, island::i18n::trWCStr(island::i18n::TextKey::WidgetUptimeStable), c.green, 0.18f, c.green);
         }
         drawDurationCn(rt, brush, tk, pad, 46.f, w - pad * 2.f, isSmall ? 24.f : 32.f, minutes, c);
         const int bars = isSmall ? 12 : 24;
@@ -3996,15 +4005,15 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             brush->SetColor(D2D1::ColorF(c.green, i == bars - 1 ? 1.f : 0.72f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, 106.f, bx + bw, 120.f), 2.f, 2.f), brush);
         }
-        drawText(rt, brush, fWhisper.Get(), L"自上次系统启动", D2D1::RectF(pad, 128.f, w - pad, 146.f), c.textSecondary, c.textSecondaryAlpha);
+        drawText(rt, brush, fWhisper.Get(), island::i18n::trWCStr(island::i18n::TextKey::WidgetUptimeSinceBoot), D2D1::RectF(pad, 128.f, w - pad, 146.f), c.textSecondary, c.textSecondaryAlpha);
         return;
     }
     if (k == L"miniCalendar") {
         wchar_t ym[32]{};
-        swprintf_s(ym, L"%u年%u月", d.now.wYear, d.now.wMonth);
+        swprintf_s(ym, island::i18n::trWCStr(island::i18n::TextKey::WidgetDateYmPrintf), d.now.wYear, d.now.wMonth);
         drawText(rt, brush, fTitle.Get(), ym, D2D1::RectF(pad, 18.f, 140.f, 36.f), c.textPrimary);
         if (isWide) drawText(rt, brush, fWhisperR.Get(), weekdayCn(d.now.wDayOfWeek), D2D1::RectF(w - 100.f, 20.f, w - pad, 36.f), c.red);
-        static constexpr const wchar_t* kWk[7]{L"日", L"一", L"二", L"三", L"四", L"五", L"六"};
+        const const wchar_t* kWk[7]{island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSun), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortMon), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortTue), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortWed), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortThu), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortFri), island::i18n::trWCStr(island::i18n::TextKey::CommonWeekdayShortSat)};
         const float weekPad = isSmall ? 10.f : pad;
         const float slotW = (w - weekPad * 2.f) / 7.f;
         const float radius = isSmall ? 9.5f : 11.f;
@@ -4033,9 +4042,9 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
 
     // 38. today / 兜底 —— 苹果 Bento 双栏今日概览（带农历日期、日程微胶囊与实时百分比数据条）
     const auto todayLun = desktop_astro::solarToLunar(d.now.wYear, d.now.wMonth, d.now.wDay);
-    const auto dateStr = std::format(L"{}月{}日 {} · {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek), todayLun.monthName + todayLun.dayName);
+    const auto dateStr = island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetDateMdWdExtraFmt), d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek), todayLun.monthName + todayLun.dayName);
     auto fTodayHead = tk.make(14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    drawText(rt, brush, fTodayHead.Get(), title(L"今日概览"), D2D1::RectF(pad, 16.f, 140.f, 36.f), c.textPrimary);
+    drawText(rt, brush, fTodayHead.Get(), title(island::i18n::trWCStr(island::i18n::TextKey::WidgetTodayTitle)), D2D1::RectF(pad, 16.f, 140.f, 36.f), c.textPrimary);
     if (isWide) drawText(rt, brush, fWhisperR.Get(), dateStr, D2D1::RectF(140.f, 18.f, w - pad, 34.f), c.red);
     drawDivider(rt, brush, pad, w - pad, 42.f, c);
     auto fTodayClock = tk.make(42.f, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
@@ -4044,18 +4053,18 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     const float agendaW = isWide ? 156.f : (w - 2.f * pad);
     brush->SetColor(D2D1::ColorF(0xffffffu, c.light ? 0.46f : 0.11f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad, h - 42.f, pad + agendaW, h - 16.f), 9.f, 9.f), brush);
-    brush->SetColor(D2D1::ColorF(todayAgenda == L"今日暂无待办" ? c.blue : c.red, 0.85f));
+    brush->SetColor(D2D1::ColorF(todayAgenda == island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoNoneToday) ? c.blue : c.red, 0.85f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad + 6.f, h - 37.f, pad + 9.f, h - 21.f), 1.5f, 1.5f), brush);
-    drawText(rt, brush, fWhisper.Get(), todayAgenda == L"今日暂无待办" ? L"今日日程清爽" : todayAgenda,
+    drawText(rt, brush, fWhisper.Get(), todayAgenda == island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoNoneToday) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAgendaClear) : todayAgenda,
              D2D1::RectF(pad + 15.f, h - 42.f, pad + agendaW - 6.f, h - 16.f), c.textSecondary, c.textSecondaryAlpha);
     if (isWide) {
         brush->SetColor(D2D1::ColorF(c.divider, c.dividerAlpha));
         rt->DrawLine(D2D1::Point2F(182.f, 52.f), D2D1::Point2F(182.f, h - 16.f), brush, 1.f);
         struct MiniStat { const wchar_t* name; double val; uint32_t col; };
         const MiniStat stats[3]{
-            {L"处理器", reading(sys, L"cpuPercent"), c.blue},
-            {L"内存", reading(sys, L"memoryPercent"), c.green},
-            {L"电量", reading(sys, L"batteryPercent"), kAmber},
+            {island::i18n::trWCStr(island::i18n::TextKey::CommonSysCpu), reading(sys, L"cpuPercent"), c.blue},
+            {island::i18n::trWCStr(island::i18n::TextKey::CommonSysMemory), reading(sys, L"memoryPercent"), c.green},
+            {island::i18n::trWCStr(island::i18n::TextKey::CommonSysBattery), reading(sys, L"batteryPercent"), kAmber},
         };
         auto fStatPct = tk.make(11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
         for (int i = 0; i < 3; ++i) {
@@ -4244,7 +4253,7 @@ void fillWeatherSnapshot(const WidgetRenderData& d, skia_widgets::WidgetSnapshot
 
     auto days = namedArr(data, L"forecast");
     if (!days) return;
-    static constexpr const char* kWeekdays[7]{"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    const const char* kWeekdays[7]{island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySun), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayMon), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayTue), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayWed), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayThu), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdayFri), island::i18n::trCStr(island::i18n::TextKey::CommonWeekdaySat)};
     const auto today = localDate(d.now);
     int offset = 0;
     for (auto entry : days) {
@@ -4254,7 +4263,7 @@ void fillWeatherSnapshot(const WidgetRenderData& d, skia_widgets::WidgetSnapshot
         if (date < today) continue;
         const bool isToday = date == today;
         if (!isToday && offset == 0) offset = 1;
-        sk.weatherDaily.push_back({isToday ? "今天" : kWeekdays[(d.now.wDayOfWeek + offset) % 7],
+        sk.weatherDaily.push_back({isToday ? island::i18n::trCStr(island::i18n::TextKey::CommonDayToday) : kWeekdays[(d.now.wDayOfWeek + offset) % 7],
                                    whole(day, L"low", 0), whole(day, L"high", 0), whole(day, L"code", 0)});
         ++offset;
         auto hours = namedArr(day, L"hours");
@@ -4264,9 +4273,9 @@ void fillWeatherSnapshot(const WidgetRenderData& d, skia_widgets::WidgetSnapshot
             auto obj = slot.GetObject();
             const int hour = whole(obj, L"hour", 0);
             if (isToday && hour <= d.now.wHour) continue;
-            if (sk.weatherHourly.empty()) sk.weatherHourly.push_back({"现在", sk.weatherTemp, sk.weatherCode, sk.weatherIsDay});
+            if (sk.weatherHourly.empty()) sk.weatherHourly.push_back({island::i18n::trCStr(island::i18n::TextKey::WidgetWeatherNow), sk.weatherTemp, sk.weatherCode, sk.weatherIsDay});
             if (sk.weatherHourly.size() >= 6) break;
-            sk.weatherHourly.push_back({std::to_string(hour) + "时", whole(obj, L"temperature", 0), whole(obj, L"code", 0), hour >= 6 && hour < 19});
+            sk.weatherHourly.push_back({std::to_string(hour) + island::i18n::trCStr(island::i18n::TextKey::WidgetUnitHour), whole(obj, L"temperature", 0), whole(obj, L"code", 0), hour >= 6 && hour < 19});
         }
     }
 }
@@ -4327,7 +4336,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                 }
                 if (completed) continue;
                 sk.todos.push_back({skia_ui::wideToUtf8(safeField(obj, L"id")),
-                                    skia_ui::wideToUtf8(safeField(obj, L"title", L"未命名待办")),
+                                    skia_ui::wideToUtf8(safeField(obj, L"title", island::i18n::trWCStr(island::i18n::TextKey::WidgetTodoUntitled))),
                                     skia_ui::wideToUtf8(safeField(obj, L"time"))});
             }
         }
@@ -4358,7 +4367,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                 cfgGoal > 0.0 ? cfgGoal : reading(water, L"dailyGoalMl", 2000.0))));
         }
         if (d.kind == L"habitTracker") {
-            sk.habitTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", L"每日习惯"));
+            sk.habitTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", island::i18n::trWCStr(island::i18n::TextKey::WidgetHabitTitle)));
             sk.habitGoal = std::max(1, static_cast<int>(std::lround(reading(d.config, L"goal", 1.0))));
             sk.habitCount = (safeField(d.config, L"day") == todayStr)
                                 ? std::max(0, static_cast<int>(std::lround(reading(d.config, L"count", 0.0))))
@@ -4366,26 +4375,26 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         }
         if (d.kind == L"whiteNoise") {
             sk.whiteNoisePlaying = (noiseOwner == d.id && !d.id.empty());
-            sk.whiteNoiseTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", L"雨夜林风"));
+            sk.whiteNoiseTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", island::i18n::trWCStr(island::i18n::TextKey::WidgetNoiseRainForest)));
         }
 
         // 2b) 便签 / 纪念日 / 倒计时 / 日程 / 世界时钟
         if (d.kind == L"note") {
-            sk.noteTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", L"备忘录"));
+            sk.noteTitle = skia_ui::wideToUtf8(safeField(d.config, L"title", island::i18n::trWCStr(island::i18n::TextKey::WidgetNoteTitle)));
             sk.noteText = skia_ui::wideToUtf8(safeField(d.config, L"text"));
         } else if (d.kind == L"anniversary" || d.kind == L"countdown" || d.kind == L"schedule") {
             const bool isSchedule = (d.kind == L"schedule");
             const auto dateW = safeField(d.config, isSchedule ? L"deadline" : L"date");
             sk.eventTitle = skia_ui::wideToUtf8(safeField(
                 d.config, L"title",
-                d.kind == L"anniversary" ? L"特别的日子" : (d.kind == L"countdown" ? L"目标节点" : L"重要日程")));
+                d.kind == L"anniversary" ? island::i18n::trWCStr(island::i18n::TextKey::WidgetAnnivSpecialDay) : (d.kind == L"countdown" ? island::i18n::trWCStr(island::i18n::TextKey::WidgetCountdownMilestone) : island::i18n::trWCStr(island::i18n::TextKey::WidgetDeadlineImportant))));
             sk.eventDate = skia_ui::wideToUtf8(dateW);
             sk.hasEventDate = !dateW.empty();
             if (sk.hasEventDate) {
                 const Text left = timeLeft(dateW, d.now, isSchedule);
                 sk.eventLeftText = skia_ui::wideToUtf8(left);
                 int dayVal = -1;
-                const bool passed = (left.find(L"已过") != Text::npos);
+                const bool passed = (left.find(island::i18n::trWCStr(island::i18n::TextKey::WidgetDatePassed)) != Text::npos);
                 for (wchar_t ch : left) {
                     if (ch >= L'0' && ch <= L'9') {
                         dayVal = (dayVal < 0 ? 0 : dayVal * 10) + (ch - L'0');
@@ -4397,9 +4406,9 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             }
         } else if (d.kind == L"worldClock") {
             auto primary = safeField(d.config, L"city");
-            if (primary.empty()) primary = L"北京";
+            if (primary.empty()) primary = island::i18n::trWCStr(island::i18n::TextKey::WidgetCityBeijing);
             std::vector<Text> cities{primary};
-            for (const wchar_t* cand : {L"东京", L"纽约", L"伦敦", L"北京"}) {
+            for (const wchar_t* cand : {island::i18n::trWCStr(island::i18n::TextKey::WidgetCityTokyo), island::i18n::trWCStr(island::i18n::TextKey::WidgetCityNewYork), island::i18n::trWCStr(island::i18n::TextKey::WidgetCityLondon), island::i18n::trWCStr(island::i18n::TextKey::WidgetCityBeijing)}) {
                 if (cities.size() >= 4) break;
                 if (std::find(cities.begin(), cities.end(), Text(cand)) == cities.end()) cities.emplace_back(cand);
             }
@@ -4494,11 +4503,11 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                 }
             }
         } else if (d.kind == L"clipboard") {
-            const Text ctype = IsClipboardFormatAvailable(CF_HDROP) ? L"文件"
-                               : IsClipboardFormatAvailable(CF_DIB) ? L"图片"
-                               : IsClipboardFormatAvailable(CF_UNICODETEXT) ? L"文本"
-                               : CountClipboardFormats() ? L"其他格式"
-                               : L"空";
+            const Text ctype = IsClipboardFormatAvailable(CF_HDROP) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipFile)
+                               : IsClipboardFormatAvailable(CF_DIB) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipImage)
+                               : IsClipboardFormatAvailable(CF_UNICODETEXT) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipText)
+                               : CountClipboardFormats() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetClipOther)
+                               : island::i18n::trWCStr(island::i18n::TextKey::WidgetClipEmpty);
             sk.clipboardKind = skia_ui::wideToUtf8(ctype);
         } else if (d.kind == L"appFolder") {
             std::wstring gridModeRaw = safeField(d.config, L"caption");
@@ -4551,7 +4560,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                 auto obj = entry.GetObject();
                 const double level = reading(obj, L"batteryPercent");
                 if (level < 0.0 || level > 100.0 || !obj.GetNamedBoolean(L"connected", true)) continue;
-                sk.devices.push_back({skia_ui::wideToUtf8(safeField(obj, L"name", L"设备")),
+                sk.devices.push_back({skia_ui::wideToUtf8(safeField(obj, L"name", island::i18n::trWCStr(island::i18n::TextKey::WidgetDevGeneric))),
                                       static_cast<int>(std::lround(level)), false});
             }
         }
@@ -4829,7 +4838,7 @@ struct WidgetWindow {
         accessibility::NativeSurfaceDescriptor desc{};
         desc.kind = accessibility::NativeSurfaceKind::DesktopWidget;
         desc.visible = hwnd && IsWindowVisible(hwnd) != FALSE;
-        desc.title = kind.empty() ? L"点屿桌面小组件" : (L"点屿桌面小组件 · " + kind);
+        desc.title = kind.empty() ? island::i18n::trWCStr(island::i18n::TextKey::WidgetWinTitle) : (island::i18n::trWStr(island::i18n::TextKey::WidgetWinTitlePrefix) + kind);
         desc.summary = size;
         if (hwnd) {
             RECT wr{};
@@ -5023,18 +5032,18 @@ struct WidgetField {
 
 WidgetField primaryField(const WidgetWindow& widget) {
     const auto& kind=widget.kind;
-    if (kind==L"weather" || kind==L"weatherForecast" || kind==L"daylight") return {L"city",L"设置城市"};
-    if (kind==L"worldClock") return {L"city",L"世界时钟城市"};
-    if (kind==L"storage") return {L"drive",L"设置盘符"};
-    if (kind==L"focus" || kind==L"pomodoro") return {L"minutes",L"设置专注时长（分钟）",1,240,25};
-    if (kind==L"focusStats" || kind==L"screenTime" || kind==L"activityRings") return {L"minutes",L"每日目标（分钟）",1,1440,60};
-    if (kind==L"waterGoal" || kind==L"hydration") return {L"goalMl",L"饮水目标（毫升）",1,20000,widget.waterGoal};
-    if (kind==L"habitTracker") return {L"goal",L"每日打卡次数",1,999,1};
-    if (kind==L"anniversary" || kind==L"countdown") return {L"date",L"日期  YYYY-MM-DD"};
-    if (kind==L"schedule") return {L"deadline",L"日期与时间  YYYY-MM-DD HH:mm"};
-    if (kind==L"quote") return {L"text",L"编辑日签"};
-    if (kind==L"photoFrame" || kind==L"dropzone") return {L"folder",L"设置文件夹路径"};
-    if (kind==L"launcher") return {L"target",L"设置启动路径或 HTTPS 网址"};
+    if (kind==L"weather" || kind==L"weatherForecast" || kind==L"daylight") return {L"city",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditSetCity)};
+    if (kind==L"worldClock") return {L"city",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditWorldCity)};
+    if (kind==L"storage") return {L"drive",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditSetDrive)};
+    if (kind==L"focus" || kind==L"pomodoro") return {L"minutes",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditFocusMins),1,240,25};
+    if (kind==L"focusStats" || kind==L"screenTime" || kind==L"activityRings") return {L"minutes",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditDailyGoalMins),1,1440,60};
+    if (kind==L"waterGoal" || kind==L"hydration") return {L"goalMl",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditWaterGoalMl),1,20000,widget.waterGoal};
+    if (kind==L"habitTracker") return {L"goal",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditHabitGoal),1,999,1};
+    if (kind==L"anniversary" || kind==L"countdown") return {L"date",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditDateYmd)};
+    if (kind==L"schedule") return {L"deadline",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditDatetimeYmdhm)};
+    if (kind==L"quote") return {L"text",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditQuote)};
+    if (kind==L"photoFrame" || kind==L"dropzone") return {L"folder",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditFolderPath)};
+    if (kind==L"launcher") return {L"target",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditLaunchTarget)};
     return {};
 }
 
@@ -5047,7 +5056,7 @@ struct QuickEditor {
 thread_local QuickEditor editor;
 
 Text saveQuickValue(Text text) {
-    if (!editor.widget) return L"小组件已关闭，请重新打开编辑";
+    if (!editor.widget) return island::i18n::trWCStr(island::i18n::TextKey::WidgetEditClosedErr);
     const auto& widget=*editor.widget;
     const auto& field=editor.field;
     const auto& key=field.key;
@@ -5055,9 +5064,9 @@ Text saveQuickValue(Text text) {
     value.SetNamedValue(L"id",str(widget.id));
     JsonValue data{nullptr};
     if (field.maximum) {
-        if (text.empty() || text.size()>5 || text.find_first_not_of(L"0123456789")!=Text::npos) return L"请输入整数";
+        if (text.empty() || text.size()>5 || text.find_first_not_of(L"0123456789")!=Text::npos) return island::i18n::trWCStr(island::i18n::TextKey::WidgetEditIntErr);
         int number=_wtoi(text.c_str());
-        if (number<field.minimum || number>field.maximum) return std::format(L"请输入 {} 到 {} 之间的整数",field.minimum,field.maximum);
+        if (number<field.minimum || number>field.maximum) return island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetEditRangeErrFmt),field.minimum,field.maximum);
         if (key==L"opacity" || key==L"scale") {
             value.SetNamedValue(key,num(number/100.));
             if (key==L"scale") value.SetNamedValue(L"opacity",num(widget.opacity));
@@ -5070,7 +5079,7 @@ Text saveQuickValue(Text text) {
         text.erase(text.find_last_not_of(L" \t")+1);
         if (key==L"drive") {
             if (text.size()==1) text+=L":";
-            if (text.size()!=2 || text[1]!=L':' || text[0]>127 || !iswalpha(text[0])) return L"请输入盘符，例如 D:";
+            if (text.size()!=2 || text[1]!=L':' || text[0]>127 || !iswalpha(text[0])) return island::i18n::trWCStr(island::i18n::TextKey::WidgetEditDriveErr);
             text[0]=towupper(text[0]);
         }
         if (key==L"date" || key==L"deadline") {
@@ -5078,11 +5087,11 @@ Text saveQuickValue(Text text) {
             GetLocalTime(&now);
             bool timed=key==L"deadline";
             if (text.size()!=(timed ? 16 : 10) || text[4]!=L'-' || text[7]!=L'-' ||
-                (timed && (text[10]!=L' ' || text[13]!=L':')) || timeLeft(text,now,timed).starts_with(L"日期无效") ||
-                timeLeft(text,now,timed)==L"请设置日期") return L"请按上方格式填写有效日期";
+                (timed && (text[10]!=L' ' || text[13]!=L':')) || timeLeft(text,now,timed).starts_with(island::i18n::trWCStr(island::i18n::TextKey::WidgetDateInvalid)) ||
+                timeLeft(text,now,timed)==island::i18n::trWCStr(island::i18n::TextKey::WidgetDatePleaseSet)) return island::i18n::trWCStr(island::i18n::TextKey::WidgetEditDateErr);
         }
-        if (key==L"city" && text.size()>100) return L"城市名称过长";
-        if (widget.kind==L"worldClock" && key==L"city" && cityClock(text)==L"城市未支持") return L"可选北京、东京、伦敦、纽约、悉尼、UTC";
+        if (key==L"city" && text.size()>100) return island::i18n::trWCStr(island::i18n::TextKey::WidgetEditCityTooLong);
+        if (widget.kind==L"worldClock" && key==L"city" && cityClock(text)==island::i18n::trWCStr(island::i18n::TextKey::WidgetEditCityUnsupported)) return island::i18n::trWCStr(island::i18n::TextKey::WidgetEditWorldCityHint);
         data=str(text);
     }
     Object patch;
@@ -5106,8 +5115,8 @@ INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
             SetDlgItemTextW(dialog,502,field.label.c_str());
             SendDlgItemMessageW(dialog,503,EM_SETLIMITTEXT,field.maximum ? 5 : 2048,0);
             SetDlgItemTextW(dialog,503,text.c_str());
-            if (field.maximum) SetDlgItemTextW(dialog,504,std::format(L"范围  {} – {}",field.minimum,field.maximum).c_str());
-            if (field.key==L"city" && widget.kind!=L"worldClock") SetDlgItemTextW(dialog,504,L"留空时使用全局天气城市");
+            if (field.maximum) SetDlgItemTextW(dialog,504,island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetEditRangeHintFmt),field.minimum,field.maximum).c_str());
+            if (field.key==L"city" && widget.kind!=L"worldClock") SetDlgItemTextW(dialog,504,island::i18n::trWCStr(island::i18n::TextKey::WidgetEditCityBlankHint));
             MONITORINFO info{sizeof(info)};
             GetMonitorInfoW(MonitorFromPoint(editor.origin,MONITOR_DEFAULTTONEAREST),&info);
             RECT bounds{};
@@ -5137,7 +5146,7 @@ INT_PTR CALLBACK quickEditorProc(HWND dialog,UINT message,WPARAM wp,LPARAM) {
         if (message==WM_NCDESTROY) {
             if (editor.window == dialog || editor.window == nullptr) editor = {};
         }
-    } catch (...) { SetDlgItemTextW(dialog,504,L"保存失败，请重试"); }
+    } catch (...) { SetDlgItemTextW(dialog,504,island::i18n::trWCStr(island::i18n::TextKey::WidgetEditSaveFailed)); }
     return FALSE;
 }
 
@@ -5181,7 +5190,7 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
             wchar_t dir[MAX_PATH]{};
             const UINT len = GetSystemDirectoryW(dir, MAX_PATH);
             if (len == 0 || len >= MAX_PATH) {
-                OutputDebugStringW(L"[DotIsle][Security] 无法解析系统目录，已中止打开任务管理器\n");
+                OutputDebugStringW(island::i18n::trWCStr(island::i18n::TextKey::WidgetLogSecSysdir));
                 return;
             }
             target = (Path(std::wstring_view(dir, len)) / L"Taskmgr.exe").wstring();
@@ -5195,12 +5204,12 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         }
         const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), policy);
         if (!check.ok) {
-            const std::wstring logMsg = L"[DotIsle][Security] 已拦截非法系统快捷操作: " + check.errorWide + L"\n";
+            const std::wstring logMsg = island::i18n::trWStr(island::i18n::TextKey::WidgetLogSecShortcut) + check.errorWide + L"\n";
             OutputDebugStringW(logMsg.c_str());
             return;
         }
         if (reinterpret_cast<INT_PTR>(ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) <= 32) {
-            OutputDebugStringW(L"[DotIsle][Desktop] ShellExecuteW 执行系统快捷操作失败\n");
+            OutputDebugStringW(island::i18n::trWCStr(island::i18n::TextKey::WidgetLogExecShortcutFail));
         }
         return;
     }
@@ -5264,39 +5273,39 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     bool weather = kind==L"weather" || kind==L"weatherForecast" || kind==L"daylight";
     auto primary=primaryField(widget);
     if (!primary.key.empty()) add(40,primary.label+L"…");
-    add(41,L"设置缩放比例…");
-    add(42,L"设置不透明度…");
-    add(1,L"更多设置(&E)…");
-    if (weather) add(2,L"刷新天气");
-    if (kind==L"hydration" || kind==L"waterGoal") add(3,L"记录一杯水");
+    add(41,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuSetScale));
+    add(42,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuSetOpacity));
+    add(1,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuMoreSettings));
+    if (weather) add(2,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuRefreshWeather));
+    if (kind==L"hydration" || kind==L"waterGoal") add(3,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuLogCup));
     if (kind==L"habitTracker") {
-        add(4,L"今日打卡");
-        add(5,L"撤销一次打卡");
+        add(4,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuHabitCheckin));
+        add(5,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuHabitUndo));
     }
     if (kind==L"focus" || kind==L"pomodoro") {
-        add(6,widget.timer ? (widget.timer.GetNamedBoolean(L"running",false) ? L"暂停专注" : L"继续专注") : L"开始专注");
-        add(7,L"管理计时器");
+        add(6,widget.timer ? (widget.timer.GetNamedBoolean(L"running",false) ? island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuPauseFocus) : island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuResumeFocus)) : island::i18n::trWCStr(island::i18n::TextKey::CommonActionStartFocus));
+        add(7,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuManageTimers));
     }
     if (kind==L"todos" || kind==L"today" || kind==L"calendar" || kind==L"miniCalendar") {
-        add(8,L"新建待办");
-        add(9,L"管理待办");
+        add(8,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuNewTodo));
+        add(9,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuManageTodos));
     }
-    if (kind==L"whiteNoise") add(10,noiseOwner==widget.id ? L"停止白噪音" : L"播放白噪音");
+    if (kind==L"whiteNoise") add(10,noiseOwner==widget.id ? island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuStopNoise) : island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuPlayNoise));
     if (kind==L"volumeSlider" || kind==L"quickDock") {
-        add(11,L"音量 +5%");
-        add(12,L"音量 −5%");
-        add(13,L"静音 / 取消静音");
-        add(14,L"调节屏幕亮度…");
+        add(11,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuVolUp));
+        add(12,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuVolDown));
+        add(13,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuToggleMute));
+        add(14,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuAdjustBrightness));
     }
     if (kind==L"shortcuts" || kind==L"quickDock") {
-        add(15,L"系统设置");
-        add(16,L"网络设置");
-        add(17,L"蓝牙设置");
+        add(15,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuSysSettings));
+        add(16,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuNetSettings));
+        add(17,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuBtSettings));
     }
     if (kind==L"music" || kind==L"vinylRecord") {
-        add(18,L"上一首");
-        add(19,L"播放 / 暂停");
-        add(20,L"下一首");
+        add(18,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuPrevTrack));
+        add(19,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuPlayPause));
+        add(20,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuNextTrack));
     }
 #ifdef DOTISLE_HAS_SKIA
     const bool clockDial = kind==L"clock" && (widget.w<260 ? widget.w>=140 && widget.h>=140 : widget.h>=260);
@@ -5305,66 +5314,66 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
 #endif
     if (kind==L"squareClock" || clockDial) {
         const std::wstring fs = safeField(widget.config, L"faceStyle", clockDial ? L"classic" : L"square");
-        add(60, L"表盘 · 方形刻度", fs == L"square");
-        add(61, L"表盘 · 数字刻度", fs == L"digitalRim");
-        add(62, L"表盘 · 简约指针", fs == L"minimal");
-        add(63, L"表盘 · 经典表盘", fs == L"classic");
+        add(60, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuFaceSquare), fs == L"square");
+        add(61, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuFaceDigital), fs == L"digitalRim");
+        add(62, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuFaceMinimal), fs == L"minimal");
+        add(63, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuFaceClassic), fs == L"classic");
     }
     if (kind==L"quickToggle") {
         const std::wstring tkMode = safeField(widget.config, L"toggleKind", L"wifi");
-        add(70, L"开关 · Wi-Fi", tkMode == L"wifi");
-        add(71, L"开关 · 蓝牙", tkMode == L"bluetooth");
-        add(72, L"开关 · 静音切换", tkMode == L"mute");
-        add(73, L"开关 · 一键专注", tkMode == L"focus");
-        add(74, L"开关 · 显示亮度", tkMode == L"display");
-        add(75, L"开关 · 电源睡眠", tkMode == L"power");
+        add(70, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuToggleWifi), tkMode == L"wifi");
+        add(71, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuToggleBt), tkMode == L"bluetooth");
+        add(72, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuToggleMuteMode), tkMode == L"mute");
+        add(73, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuToggleFocus), tkMode == L"focus");
+        add(74, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuToggleDisplay), tkMode == L"display");
+        add(75, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuTogglePower), tkMode == L"power");
     }
     if (kind==L"glassClock") {
         const bool secOn = widget.config && widget.config.GetNamedBoolean(L"showSeconds", false);
         const bool h12On = widget.config && widget.config.GetNamedBoolean(L"hour12", false);
-        add(76, L"显示秒数", secOn);
-        add(77, L"12 小时制", h12On);
+        add(76, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuShowSeconds), secOn);
+        add(77, island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuHour12), h12On);
         for (int cols = 2; cols <= 7; ++cols) {
             const std::wstring szKey = std::to_wstring(cols) + L"x2";
-            add(80 + cols, std::format(L"宽度  {} 格", cols), widget.size == szKey || (cols == 4 && widget.size == L"medium"));
+            add(80 + cols, island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetMenuWidthColsFmt), cols), widget.size == szKey || (cols == 4 && widget.size == L"medium"));
         }
     }
-    if (kind==L"clipboard") add(21,L"剪贴板设置");
-    if (kind==L"battery") add(22,L"电源设置");
-    if (kind==L"wireless") add(17,L"蓝牙设置");
-    if (kind==L"system" || kind==L"systemPro" || kind==L"cpuTemp" || kind==L"diskSpeed" || kind==L"netSpeed") add(23,L"任务管理器");
+    if (kind==L"clipboard") add(21,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuClipSettings));
+    if (kind==L"battery") add(22,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuPowerSettings));
+    if (kind==L"wireless") add(17,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuBtSettings));
+    if (kind==L"system" || kind==L"systemPro" || kind==L"cpuTemp" || kind==L"diskSpeed" || kind==L"netSpeed") add(23,island::i18n::trWCStr(island::i18n::TextKey::WidgetShortcutTaskmgr));
     auto target=safeField(widget.config,kind==L"launcher" ? L"target" : L"folder");
     if (kind==L"storage") target=safeField(widget.config,L"drive",L"C:").substr(0,1)+L":\\";
-    if (!target.empty()) add(24,L"打开  "+target);
+    if (!target.empty()) add(24,island::i18n::trWStr(island::i18n::TextKey::WidgetMenuOpenPrefix)+target);
     auto items=namedArr(widget.config,L"items");
     if (kind==L"appFolder" && items) {
         for (unsigned i=0; i<std::min(9u,items.Size()); ++i) add(100+i,Path(Text(items.GetStringAt(i))).filename().wstring());
     }
     separator();
-    add(30,L"小号",widget.size==L"small");
-    add(31,L"大号",widget.size==L"medium");
-    if (supportsLargeWidget(kind)) add(32,L"特大",widget.size==L"large");
-    for (int scale : {100,125,150,175,200}) add(200+scale,std::format(L"缩放  {}%",scale),std::lround(widget.scale*100)==scale);
+    add(30,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuSizeSmall),widget.size==L"small");
+    add(31,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuSizeMedium),widget.size==L"medium");
+    if (supportsLargeWidget(kind)) add(32,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuSizeLarge),widget.size==L"large");
+    for (int scale : {100,125,150,175,200}) add(200+scale,island::i18n::vformatWide(island::i18n::trWide(island::i18n::TextKey::WidgetMenuScaleFmt),scale),std::lround(widget.scale*100)==scale);
     separator();
     const auto curMat = desktop_glass::parseMaterialKind(widget.material, false);
-    add(33,L"流光玻璃",curMat==desktop_glass::WidgetMaterialKind::LiquidGlass);
-    add(34,L"莫奈毛玻璃",curMat==desktop_glass::WidgetMaterialKind::MonetFrost);
-    add(44,L"彩色动态卡",curMat==desktop_glass::WidgetMaterialKind::ColorCard);
-    add(45,L"纯黑曜石",curMat==desktop_glass::WidgetMaterialKind::SolidDark);
-    add(46,L"纯白极简",curMat==desktop_glass::WidgetMaterialKind::SolidLight);
-    add(35,L"完全不透明",widget.opacity>=.999f);
-    add(36,L"锁定位置",widget.locked);
-    add(43,L"整理此屏幕的小组件");
+    add(33,island::i18n::trWCStr(island::i18n::TextKey::WidgetMatLiquidGlass),curMat==desktop_glass::WidgetMaterialKind::LiquidGlass);
+    add(34,island::i18n::trWCStr(island::i18n::TextKey::WidgetMatMonetFrost),curMat==desktop_glass::WidgetMaterialKind::MonetFrost);
+    add(44,island::i18n::trWCStr(island::i18n::TextKey::WidgetMatColorCard),curMat==desktop_glass::WidgetMaterialKind::ColorCard);
+    add(45,island::i18n::trWCStr(island::i18n::TextKey::WidgetMatSolidDark),curMat==desktop_glass::WidgetMaterialKind::SolidDark);
+    add(46,island::i18n::trWCStr(island::i18n::TextKey::WidgetMatSolidLight),curMat==desktop_glass::WidgetMaterialKind::SolidLight);
+    add(35,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuFullOpacity),widget.opacity>=.999f);
+    add(36,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuLockPos),widget.locked);
+    add(43,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuArrange));
     separator();
-    add(37,L"管理小组件");
-    add(38,L"删除小组件");
+    add(37,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuManage));
+    add(38,island::i18n::trWCStr(island::i18n::TextKey::WidgetMenuRemove));
     if (g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     UINT choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,cursor.x,cursor.y,widget.hwnd,nullptr);
     if (!choice || g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     if (choice==43) return arrangeWidgets(widget);
     if (choice==40) return editBesideWidget(widget,primary,cursor);
-    if (choice==41) return editBesideWidget(widget,{L"scale",L"缩放比例（%）",75,200,int(std::lround(widget.scale*100))},cursor);
-    if (choice==42) return editBesideWidget(widget,{L"opacity",L"不透明度（%）",5,100,int(std::lround(widget.opacity*100))},cursor);
+    if (choice==41) return editBesideWidget(widget,{L"scale",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditScalePct),75,200,int(std::lround(widget.scale*100))},cursor);
+    if (choice==42) return editBesideWidget(widget,{L"opacity",island::i18n::trWCStr(island::i18n::TextKey::WidgetEditOpacityPct),5,100,int(std::lround(widget.opacity*100))},cursor);
     Object value;
     value.SetNamedValue(L"id",str(widget.id));
     if (choice==1 || choice==37 || choice==7 || choice==8 || choice==9) {
@@ -5412,19 +5421,19 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         launchPolicy.blockDangerousExtensions = true;
         const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), launchPolicy);
         if (!check.ok) {
-            const std::wstring logMsg = L"[DotIsle][Security] 已拦截非法桌面小组件启动目标: " + check.errorWide + L"\n";
+            const std::wstring logMsg = island::i18n::trWStr(island::i18n::TextKey::WidgetLogSecTarget) + check.errorWide + L"\n";
             OutputDebugStringW(logMsg.c_str());
             return;
         }
         if (check.kind == launch_security::LaunchTargetKind::LocalPath) {
             std::error_code ec;
             if (!std::filesystem::exists(Path(target), ec) || ec) {
-                OutputDebugStringW(L"[DotIsle][Security] 桌面小组件本地启动目标不存在，已拒绝打开\n");
+                OutputDebugStringW(island::i18n::trWCStr(island::i18n::TextKey::WidgetLogSecMissing));
                 return;
             }
         }
         if (reinterpret_cast<INT_PTR>(ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) <= 32) {
-            OutputDebugStringW(L"[DotIsle][Desktop] ShellExecuteW 打开桌面小组件目标失败\n");
+            OutputDebugStringW(island::i18n::trWCStr(island::i18n::TextKey::WidgetLogExecTargetFail));
         }
         return;
     }
@@ -6235,13 +6244,13 @@ __declspec(dllexport) int dotisle_surface_grid_v1(const float* input, unsigned c
 __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size_t len, uint8_t* out, size_t capacity) {
     CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
     if (!coGuard.ok()) {
-        std::string err = R"({"error":"COM/WinRT 套间初始化失败"})";
+        std::string err = island::i18n::trCStr(island::i18n::TextKey::WidgetErrComInit);
         return writeOut(err.data(), err.size(), out, capacity);
     }
     try {
         std::wstring text = utf8ToWide(data, len);
         if (text.empty()) {
-            std::string err = R"({"error":"布局请求为空"})";
+            std::string err = island::i18n::trCStr(island::i18n::TextKey::WidgetErrEmptyReq);
             return writeOut(err.data(), err.size(), out, capacity);
         }
         auto root = Object::Parse(text);
@@ -6262,14 +6271,14 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size
     } catch (const wchar_t* msg) {
         // 纯字符串拼接错误响应：套间初始化失败（mode=None）时再构造 WinRT Object 会二次抛出
         // CO_E_NOTINITIALIZED 且穿透同级 catch(...)，直接越过 C ABI 边界终止进程。
-        std::wstring wide(msg ? msg : L"未知错误");
+        std::wstring wide(msg ? msg : island::i18n::trWCStr(island::i18n::TextKey::WidgetErrUnknown));
         for (auto& ch : wide) {
             if (ch < 0x20 || ch == 0x7f || ch == L'"' || ch == L'\\') ch = L' ';
         }
         std::string err = R"({"error":")" + wideToUtf8(std::wstring_view(wide)) + R"("})";
         return writeOut(err.data(), err.size(), out, capacity);
     } catch (...) {
-        std::string err = R"({"error":"布局几何计算失败"})";
+        std::string err = island::i18n::trCStr(island::i18n::TextKey::WidgetErrLayoutCalc);
         return writeOut(err.data(), err.size(), out, capacity);
     }
 }
@@ -6291,6 +6300,7 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, siz
             rd.snapshot = namedObj(root, L"snapshot");
             rd.glassParams = parseGlassParamsFromSnapshot(rd.snapshot);
             rd.systemDark = isSnapshotDarkTheme(rd.snapshot);
+            syncSnapshotLocale(rd.snapshot);
             if (auto p = namedObj(root, L"placement")) {
                 rd.size = field(p, L"size", L"small");
                 rd.kind = normalizeKind(field(p, L"kind", L"clock"));
@@ -6563,7 +6573,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         const auto createPx = ww->pixels();
                         ww->hwnd = CreateWindowExW(
                             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                            L"DotIsle.DesktopWidget.Native", L"点屿小组件", WS_POPUP,
+                            L"DotIsle.DesktopWidget.Native", island::i18n::trWCStr(island::i18n::TextKey::WidgetBrandShort), WS_POPUP,
                             ww->x, ww->y, createPx.cx, createPx.cy,
                             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
                         if (ww->hwnd) {
@@ -6771,6 +6781,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             auto wdRoot = namedObj(parsedRoot, L"widgetData");
             const desktop_glass::GlassParams glassParams = parseGlassParamsFromSnapshot(parsedRoot);
             const bool systemDark = isSnapshotDarkTheme(parsedRoot);
+            syncSnapshotLocale(parsedRoot);
 
             const uint64_t curWpSeq = g_wallpaperInvalidateSeq.load(std::memory_order_acquire);
             if (curWpSeq != seenWallpaperSeq) {
@@ -7018,24 +7029,24 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
         // 生成两张真实感壁纸桌面全景拼贴验收板（注入完整样板数据，直观检验装满真实内容后的苹果级观感）
         {
             const std::wstring sampleSnapJson =
-                LR"({"weather":{"city":"杭州","temperature":22,"code":0,"high":25,"low":16,"sunrise":"06:48","sunset":"17:32","day":1},)"
-                LR"("media":{"title":"慢慢展开","artist":"清晨电台","playing":true,"position":94,"duration":236},)"
-                LR"("todos":[{"id":"t1","title":"整理产品视觉走查清单","time":"15:00","completed":false,"daily":true},)"
-                LR"({"id":"t2","title":"傍晚公园慢跑 30 分钟","time":"18:30","completed":false,"daily":true},)"
-                LR"({"id":"t3","title":"阅读设计美学第 4 章","time":"21:00","completed":false,"daily":true}],)"
-                LR"("timers":[{"id":"f1","mode":"pomodoro","clock":"18:42","progress":0.28,"subtitle":"第 2 轮 · 25 分钟目标","running":true,"finished":false,"round":2}],)"
-                LR"("systemMetrics":{"cpuPercent":23,"memoryPercent":41,"gpuPercent":18,"diskPercent":54,"memoryUsedGiB":13.1,"batteryPercent":86,"externalPower":true,"cpuTemperature":48,"rxKiB":6420,"txKiB":860},)"
-                LR"("deviceBatteries":[{"name":"AirPods","connected":true,"batteryPercent":92},{"name":"无线鼠标","connected":true,"batteryPercent":84},{"name":"无线键盘","connected":true,"batteryPercent":96},{"name":"本机","connected":true,"batteryPercent":86}],)"
-                LR"("hydrationToday":{"drankMl":1250},"reminderPlugins":{"hydration":{"dailyGoalMl":2000}},)"
-                LR"("aiQuota":{"status":"实时同步","readings":[{"provider":"gemini","name":"Gemini Pro","metrics":[{"label":"日额度","value":"84%","percent":84}]}]}})";
+                std::wstring(island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoWeatherJson)) +
+                island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoMediaJson) +
+                island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoTodo1Json) +
+                island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoTodo2Json) +
+                island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoTodo3Json) +
+                island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoTimerJson) +
+                LR"("systemMetrics":{"cpuPercent":23,"memoryPercent":41,"gpuPercent":18,"diskPercent":54,"memoryUsedGiB":13.1,"batteryPercent":86,"externalPower":true,"cpuTemperature":48,"rxKiB":6420,"txKiB":860},)" +
+                island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoBatteryJson) +
+                LR"("hydrationToday":{"drankMl":1250},"reminderPlugins":{"hydration":{"dailyGoalMl":2000}},)" +
+                island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoQuotaJson);
             Object sampleSnap{nullptr};
             try { sampleSnap = Object::Parse(sampleSnapJson); } catch (...) {}
             Object noteCfg{nullptr}, annivCfg{nullptr}, schedCfg{nullptr}, countCfg{nullptr};
             try {
-                noteCfg = Object::Parse(LR"({"title":"灵感备忘","text":"把今天过得从容一点\n读完两章书，傍晚出去散步\n给周末的旅行整理清单"})");
-                annivCfg = Object::Parse(LR"({"title":"下一次海边旅行","date":"2027-01-23"})");
-                countCfg = Object::Parse(LR"({"title":"新品发布节点","date":"2027-01-09"})");
-                schedCfg = Object::Parse(LR"({"title":"产品设计评审","deadline":"2026-12-29 14:30"})");
+                noteCfg = Object::Parse(island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoNoteJson));
+                annivCfg = Object::Parse(island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoAnnivJson));
+                countCfg = Object::Parse(island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoCountdownJson));
+                schedCfg = Object::Parse(island::i18n::trWCStr(island::i18n::TextKey::WidgetDemoDeadlineJson));
             } catch (...) {}
 
             struct Placement { const wchar_t* kind; const wchar_t* size; const wchar_t* mat; int x; int y; Object cfg; };

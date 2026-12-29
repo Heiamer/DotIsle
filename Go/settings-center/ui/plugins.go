@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -53,24 +54,24 @@ func (a *App) addPluginCard(id string) {
 			cards = defaultCards60
 		}
 		if containsString(cards, key) {
-			a.pushToast("已经添加到概览")
+			a.pushToast(tr(i18n.KeyUiPlugins63b77604))
 			return
 		}
 		a.layout.OverviewCards = append(append([]string{}, cards...), key)
 		a.saveCenterLayout60()
-		a.pushToast("已添加到概览")
+		a.pushToast(tr(i18n.KeyUiPluginsFfa4b30b))
 		return
 	}
 	a.loadOverview()
 	for _, k := range a.overview.config.Cards {
 		if k == key {
-			a.pushToast("已经添加到概览")
+			a.pushToast(tr(i18n.KeyUiPlugins63b77604))
 			return
 		}
 	}
 	a.overview.config.Cards = append(a.overview.config.Cards, key)
 	a.saveOverview()
-	a.pushToast("已添加到概览")
+	a.pushToast(tr(i18n.KeyUiPluginsFfa4b30b))
 }
 func (a *App) pluginsPage(x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
@@ -83,12 +84,12 @@ func (a *App) pluginsPage(x, y, w float32) float32 {
 		y = a.quotaPluginRow(x, y, w)
 		y = a.mailPluginRow(x, y, w)
 	}
-	Label("插件积木", x, y, 24, s.OnSurface, true, w-170)
-	Button(p, "安装插件", x+w-150, y, 150, 38, "添加本地插件", "add", true, a.Connected, func() {
+	Label(tr(i18n.KeyUiPluginsEdb0d2cf), x, y, 24, s.OnSurface, true, w-170)
+	Button(p, tr(i18n.KeyUiPlugins76a38f0a), x+w-150, y, 150, 38, tr(i18n.KeyUiPlugins0db99aa8), "add", true, a.Connected, func() {
 		a.choosePluginFolder()
 	})
-	Label("将自己的内容放到灵动岛、概览和桌面。", x, y+44, 12, s.OnSurfaceVariant, false, w)
-	Label("选择插件文件夹即可连接；修改清单与数据后自动刷新。", x, y+68, 11, s.OnSurfaceVariant, false, w)
+	Label(tr(i18n.KeyUiPluginsD46387b7), x, y+44, 12, s.OnSurfaceVariant, false, w)
+	Label(tr(i18n.KeyUiPlugins7fb46f84), x, y+68, 11, s.OnSurfaceVariant, false, w)
 	y += 112
 	if err := stateString(a.State, "", "pluginError"); err != "" {
 		Label(err, x, y, 12, s.Error, false, w)
@@ -97,9 +98,9 @@ func (a *App) pluginsPage(x, y, w float32) float32 {
 	entries := a.plugins()
 	if len(entries) == 0 {
 		appleWidgetSurface(p, overviewRect{"", x, y, w, 176})
-		Label("从第一块积木开始", x+24, y+30, 20, s.OnSurface, true, w-48)
-		Label("开发文档：docs/PLUGIN-DEVELOPMENT.md", x+24, y+76, 12, s.OnSurfaceVariant, false, w-48)
-		Label("内附示例：examples/plugins/hello", x+24, y+106, 12, s.OnSurfaceVariant, false, w-48)
+		Label(tr(i18n.KeyUiPluginsD5f702e4), x+24, y+30, 20, s.OnSurface, true, w-48)
+		Label(tr(i18n.KeyUiPluginsB735c570), x+24, y+76, 12, s.OnSurfaceVariant, false, w-48)
+		Label(tr(i18n.KeyUiPluginsAa7c24e6), x+24, y+106, 12, s.OnSurfaceVariant, false, w-48)
 		return y + 200
 	}
 	for _, entry := range entries {
@@ -121,19 +122,19 @@ func (a *App) pluginsPage(x, y, w float32) float32 {
 			color = s.Error
 		}
 		Label(detail, x+22, y+82, 12, color, false, w-44)
-		Button(p, "启停插件 "+id, x+w-208, y+18, 86, 34, pluginChoice(enabled, "停用", "启用"), "", false, a.Connected, func() { a.command("pluginEnable", map[string]any{"id": id, "enabled": !enabled}) })
-		Button(p, "移除插件 "+id, x+w-110, y+18, 86, 34, "移除", "delete", false, a.Connected, func() { a.command("pluginRemove", map[string]any{"id": id}) })
+		Button(p, tr(i18n.KeyUiPluginsDd369dba)+id, x+w-208, y+18, 86, 34, pluginChoice(enabled, tr(i18n.KeyUiPagesLeavesD989e551), tr(i18n.KeyUiModulesHubD4e9ca3d)), "", false, a.Connected, func() { a.command("pluginEnable", map[string]any{"id": id, "enabled": !enabled}) })
+		Button(p, tr(i18n.KeyUiExtensionPlugins17cb4b77)+id, x+w-110, y+18, 86, 34, tr(i18n.KeyUiCalendarSync2f752c00), "delete", false, a.Connected, func() { a.command("pluginRemove", map[string]any{"id": id}) })
 		bx := x + 22
 		if len(pluginBlocks(entry, "island")) > 0 {
-			Label(pluginChoice(enabled, "灵动岛 · 已接入", "灵动岛 · 已停用"), bx, y+136, 12, s.Primary, false, 170)
+			Label(pluginChoice(enabled, tr(i18n.KeyUiPlugins8a55a83a), tr(i18n.KeyUiPlugins98937c72)), bx, y+136, 12, s.Primary, false, 170)
 			bx += 174
 		}
 		if a.extensionEnabled(PageWidgets) && len(pluginBlocks(entry, "overview")) > 0 {
-			Button(p, "添加插件到概览 "+id, bx, y+124, 136, 38, "添加到概览", "add", false, enabled && err == "", func() { a.addPluginCard(id) })
+			Button(p, tr(i18n.KeyUiPluginsD67b1bed)+id, bx, y+124, 136, 38, tr(i18n.KeyUiPlugins577dddbc), "add", false, enabled && err == "", func() { a.addPluginCard(id) })
 			bx += 148
 		}
 		if a.extensionEnabled(PageWidgets) && len(pluginBlocks(entry, "desktop")) > 0 {
-			Button(p, "添加插件到桌面 "+id, bx, y+124, 136, 38, "添加到桌面", "add", false, a.Connected && enabled && err == "" && a.widgetCount() < 16, func() {
+			Button(p, tr(i18n.KeyUiPluginsA5c47c07)+id, bx, y+124, 136, 38, tr(i18n.KeyUiDesktopApple89c47809), "add", false, a.Connected && enabled && err == "" && a.widgetCount() < 16, func() {
 				a.command("widgetAdd", map[string]any{"kind": "plugin", "size": "large", "config": map[string]any{"pluginId": id, "title": name}})
 			})
 		}
@@ -166,7 +167,7 @@ func (a *App) hydrationPlanRows(p *Palette, x, y, w float32, value map[string]an
 	for i, item := range []struct {
 		key, label string
 		draft      *leafEditField
-	}{{"goalMl", "每日总目标（mL）", goal}, {"servingMl", "每次喝多少（mL）", serving}} {
+	}{{"goalMl", tr(i18n.KeyUiPlugins4253b481), goal}, {"servingMl", tr(i18n.KeyUiPluginsA211d71a), serving}} {
 		stored, ok := stateFloat(value, item.key)
 		native := ""
 		if ok && stored > 0 {
@@ -191,38 +192,38 @@ func (a *App) hydrationPlanRows(p *Palette, x, y, w float32, value map[string]an
 	g, per, valid := hydrationAmounts(goal.text, serving.text)
 	changed := strconv.Itoa(g) != goal.lastNative || strconv.Itoa(per) != serving.lastNative
 	fieldWidth := min(float32(156), (w-155)/2)
-	Button(p, "保存喝水目标", x+58+2*fieldWidth, y+156, 84, 40, "保存目标", "", true, available && valid && changed, func() {
+	Button(p, tr(i18n.KeyUiPlugins55b59a4e), x+58+2*fieldWidth, y+156, 84, 40, tr(i18n.KeyUiPlugins9e77acc7), "", true, available && valid && changed, func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "goalMl": g, "servingMl": per})
 	})
 	stats, _ := a.State["hydrationToday"].(map[string]any)
 	drank, _ := stateFloat(stats, "drankMl")
 	storedGoal, goalKnown := stateFloat(value, "goalMl")
 	storedServing, servingKnown := stateFloat(value, "servingMl")
-	progress := "今日进度 · 暂不可用"
+	progress := tr(i18n.KeyUiPluginsBa890d09)
 	if available && goalKnown {
-		progress = "今日已喝 " + strconv.Itoa(int(drank)) + " / " + strconv.Itoa(int(storedGoal)) + " mL"
+		progress = tr(i18n.KeyUiPlugins19e0cbcb) + strconv.Itoa(int(drank)) + " / " + strconv.Itoa(int(storedGoal)) + " mL"
 		if drank >= storedGoal {
-			progress += " · 已达标"
+			progress += tr(i18n.KeyUiPluginsBb4a8db8)
 		}
 	}
 	Label(progress, x+22, y+220, 13, s.OnSurface, true, w-188)
-	text := "记录喝水"
+	text := tr(i18n.KeyUiPlugins020dfd51)
 	if servingKnown {
-		text = "记录 " + strconv.Itoa(int(storedServing)) + " mL"
+		text = tr(i18n.KeyUiPluginsC844d0e6) + strconv.Itoa(int(storedServing)) + " mL"
 	}
-	Button(p, "记录一次喝水", x+w-154, y+208, 132, 36, text, "", true, available && servingKnown, func() {
+	Button(p, tr(i18n.KeyUiPlugins8bfb88b0), x+w-154, y+208, 132, 36, text, "", true, available && servingKnown, func() {
 		a.command("hydrationRecord", nil)
 	})
 }
 
 func (a *App) reminderPluginRows(x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
-	Label("内置插件", x, y, 24, s.OnSurface, true, w)
+	Label(tr(i18n.KeyUiPlugins7ffdd176), x, y, 24, s.OnSurface, true, w)
 	y += 48
 	values, _ := a.State["reminderPlugins"].(map[string]any)
 	for i, plugin := range [...]struct{ id, name, detail string }{
-		{"sedentary", "久坐提醒", "连续用机时计时；离席后重新计时。"},
-		{"hydration", "喝水提醒", "累计活跃用机时间；离席期间暂停。"},
+		{"sedentary", tr(i18n.KeyUiExtensionManagement1733f2c2), tr(i18n.KeyUiPlugins621269f2)},
+		{"hydration", tr(i18n.KeyUiExtensionManagementCd2ff969), tr(i18n.KeyUiPlugins7413cbee)},
 	} {
 		height := float32(138)
 		if plugin.id == "hydration" {
@@ -247,15 +248,15 @@ func (a *App) reminderPluginRows(x, y, w float32) float32 {
 		Label(plugin.name, x+22, y+17, 18, s.OnSurface, true, w-151)
 		Label(plugin.detail, x+22, y+47, 12, s.OnSurfaceVariant, false, w-44)
 		on := value["enabled"] == true
-		toggle := pluginChoice(on, "停用", "启用")
+		toggle := pluginChoice(on, tr(i18n.KeyUiPagesLeavesD989e551), tr(i18n.KeyUiModulesHubD4e9ca3d))
 		Button(p, toggle+plugin.name, x+w-102, y+14, 80, 34, toggle, "", on, available && (on || configured != ""), func() {
 			a.command("reminderPluginConfigure", map[string]any{"id": plugin.id, "enabled": !on})
 		})
 		fieldWidth := min(float32(156), w-175)
 		textSig := ui.NewSignal(f.text)
 		ui.Effect(func() { f.text = textSig.Get() })
-		ti := ui.TextInput(textSig).Placeholder("1–1440 分钟")
-		input := ti.Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+78), style.Width(fieldWidth), style.Height(40), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(plugin.name + "间隔分钟数")
+		ti := ui.TextInput(textSig).Placeholder(tr(i18n.KeyUiPluginsF3ff1607))
+		input := ti.Style(style.Position(style.Absolute), style.Left(x+22), style.Top(y+78), style.Width(fieldWidth), style.Height(40), style.FontSize(14), style.TextColor(Col(s.OnSurface))).Label(plugin.name + tr(i18n.KeyUiPluginsFcb707ad))
 		fieldStyle(&input, p)
 		if !available {
 			input.Disabled(true)
@@ -270,8 +271,8 @@ func (a *App) reminderPluginRows(x, y, w float32) float32 {
 				a.command("reminderPluginConfigure", map[string]any{"id": plugin.id, "minutes": curV})
 			}
 		})
-		Label("分钟", x+30+fieldWidth, y+90, 12, s.OnSurfaceVariant, false, 32)
-		Button(p, "保存"+plugin.name+"间隔", x+70+fieldWidth, y+78, 76, 40, "保存", "", true, canSave, save)
+		Label(tr(i18n.KeyUiPlugins28bf227b), x+30+fieldWidth, y+90, 12, s.OnSurfaceVariant, false, 32)
+		Button(p, tr(i18n.KeyUiCalendarSyncFadf24db)+plugin.name+tr(i18n.KeyUiPlugins940c8865), x+70+fieldWidth, y+78, 76, 40, tr(i18n.KeyUiCalendarSyncFadf24db), "", true, canSave, save)
 		if plugin.id == "hydration" {
 			a.hydrationPlanRows(p, x, y, w, value, available)
 		}
@@ -303,9 +304,9 @@ func (a *App) pluginCard(r overviewRect) {
 	s := &a.Palette.Scheme
 	title := stateString(p, id, "name")
 	a.cardHeader(r, title)
-	IconButton(&a.Palette, "管理插件 "+id, r.x+r.w-50, r.y+10, 32, 32, "more_horiz", false, true, func() { a.navigate(PagePlugins) })
+	IconButton(&a.Palette, tr(i18n.KeyUiPluginsCa0feb71)+id, r.x+r.w-50, r.y+10, 32, 32, "more_horiz", false, true, func() { a.navigate(PagePlugins) })
 	if p["enabled"] != true || stateString(p, "", "error") != "" {
-		Label("插件未启用或已移除", r.x+20, r.y+80, 13, s.OnSurfaceVariant, false, r.w-40)
+		Label(tr(i18n.KeyUiPluginsB320f6b4), r.x+20, r.y+80, 13, s.OnSurfaceVariant, false, r.w-40)
 		return
 	}
 	a.drawPluginBlocks(id, pluginBlocks(p, "overview"), r.x+20, r.y+58, r.w-40, r.h-74)
@@ -340,7 +341,7 @@ func (a *App) drawPluginBlocks(pluginID string, blocks []any, x, y, w, h float32
 		for i, b := range buttons {
 			id, label := stateString(b, "", "id"), stateString(b, "", "label")
 			enabled := b["enabled"] == true && (a.Connected || a.onCommand != nil)
-			Button(&a.Palette, "插件按钮 "+pluginID+" "+id, x+float32(i)*(buttonW+8), y+contentH+8, buttonW, 36, label, "", i == 0, enabled, func() {
+			Button(&a.Palette, tr(i18n.KeyUiPlugins128be5ae)+pluginID+" "+id, x+float32(i)*(buttonW+8), y+contentH+8, buttonW, 36, label, "", i == 0, enabled, func() {
 				a.command("pluginActionInvoke", map[string]any{"pluginId": pluginID, "surface": "overview", "actionId": id})
 			})
 		}

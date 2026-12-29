@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
@@ -13,12 +14,12 @@ type extension60 struct {
 }
 
 var extensions60 = [...]extension60{
-	{"quota", "AI 额度", "bolt", "检查已接入的 AI 服务额度与余额。", PageQuota60},
-	{"calendar", "日历同步", "calendar", "同步 ICS / CalDAV 订阅，灵动岛展示日程倒计时与一键入会。", PageCalendar60},
-	{"mail", "智能邮箱", "mail", "未读收件箱速览、新邮件与验证码自动上岛。", PageMail60},
-	{"hydration", "喝水提醒", "water", "按活跃用机时间提醒喝水，并记录饮水量。", PageHydration60},
-	{"sedentary", "久坐提醒", "stand", "达到连续用机时长后提醒起身。", PageSedentary60},
-	{"widgets", "小组件系统", "folder", "管理桌面小组件，关闭后停止组件宿主。", PageWidgets},
+	{"quota", tr(i18n.KeyWidgetQuotaTitle), "bolt", tr(i18n.KeyUiExtensionManagementAe047ec8), PageQuota60},
+	{"calendar", tr(i18n.KeyUiExtensionManagementFa0bc354), "calendar", tr(i18n.KeyUiExtensionManagementD799d5f3), PageCalendar60},
+	{"mail", tr(i18n.KeyUiCoui20Dfb8560a), "mail", tr(i18n.KeyUiExtensionManagement897d8984), PageMail60},
+	{"hydration", tr(i18n.KeyUiExtensionManagementCd2ff969), "water", tr(i18n.KeyUiExtensionManagement33b28869), PageHydration60},
+	{"sedentary", tr(i18n.KeyUiExtensionManagement1733f2c2), "stand", tr(i18n.KeyUiExtensionManagement047594d4), PageSedentary60},
+	{"widgets", tr(i18n.KeyUiExtensionManagement665aa3a2), "folder", tr(i18n.KeyUiExtensionManagement9333278d), PageWidgets},
 }
 
 func (a *App) hubModuleEnabled(id string) bool {
@@ -150,14 +151,14 @@ func (a *App) toggleExtension(id string, enabled bool) {
 		})
 	}, func(any) {
 		delete(a.extensionPending, id)
-		a.pushToast("切换扩展状态时发生内部异常，请重试")
+		a.pushToast(tr(i18n.KeyUiExtensionManagementC92548aa))
 	})
 }
 
 func (a *App) extensionSettings(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
 	const pad, rowH = themes.CardPad60, themes.RowHeight56
-	y = SectionHeader60(&t, "功能开关", "", x, y, w)
+	y = SectionHeader60(&t, tr(i18n.KeyUiExtensionManagement728ecc14), "", x, y, w)
 	card60(&t, x, y, w, rowH*float32(len(extensions60)), themes.RadiusCard60)
 	for i, extension := range extensions60 {
 		rowY := y + float32(i)*rowH
@@ -167,10 +168,10 @@ func (a *App) extensionSettings(p *Palette, x, y, w float32) float32 {
 		icon60(extension.icon, x+pad, rowY+(rowH-20)/2, 20, t.blue)
 		enabled := a.extensionEnabled(extension.page)
 		available := a.Connected && !a.extensionPending[extension.id]
-		status := pluginChoice(enabled, "已启用", "已关闭")
+		status := pluginChoice(enabled, tr(i18n.KeyUiExtensionManagement25d28431), tr(i18n.KeyUiExtensionManagementF628761b))
 		detail := extension.detail
 		if a.extensionPending[extension.id] {
-			detail = "正在切换，请等待点屿确认。"
+			detail = tr(i18n.KeyUiExtensionManagement5101b30f)
 		}
 		label60(extension.name, x+pad+30, rowY+7, themes.TypeBodyStrong60.Size, t.text, themes.TypeBodyStrong60.Weight, w-2*pad-88)
 		label60(detail, x+pad+30, rowY+28, themes.TypeCaption60.Size, t.secondary, themes.TypeCaption60.Weight, w-2*pad-88).Style(s.Overflow(s.Clip)).Tooltip(detail)

@@ -1,6 +1,9 @@
 package ui
 
-import "dotisle/settings/themes"
+import (
+	"dotisle/settings/i18n"
+	"dotisle/settings/themes"
+)
 
 // Disclosures belong to the window. The one-shot scroll target belongs to
 // settingsPanelState, which is cleared when navigation leaves settings.
@@ -18,10 +21,10 @@ const (
 
 func (a *App) revealGeneralSearch60(query string) {
 	switch {
-	case containsFold("所在城市 天气 降水 降雪 用机时长", query):
+	case containsFold(tr(i18n.KeyUiSettingsGeneral6076e8461c), query):
 		a.general60.dailyOpen = true
 		a.settingsPanel.generalTarget = generalDaily60
-	case containsFold("紧凑尺寸 恢复尺寸 字体加载 选择字体", query):
+	case containsFold(tr(i18n.KeyUiSettingsGeneral601123230e), query):
 		a.settingsPanel.generalTarget = generalIsland60
 	default:
 		a.settingsPanel.generalTarget = 0
@@ -106,9 +109,9 @@ func generalChoiceH60(w float32, count int) float32 {
 
 func (a *App) generalDisclosure60(t *tokens60, x, y, w float32, title, detail string, open *bool, target generalTarget60) float32 {
 	card60(t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
-	label := "展开" + title
+	label := tr(i18n.KeyUiIsland60B0e24833) + title
 	if *open {
-		label = "收起" + title
+		label = tr(i18n.KeyUiIsland605d581564) + title
 	}
 	return generalAction60(t, x, y, w, title, detail, label, ButtonKindSecondary, true, func() {
 		*open = !*open
@@ -122,60 +125,61 @@ func (a *App) generalDisclosure60(t *tokens60, x, y, w float32, title, detail st
 func (a *App) generalWindow60(p *Palette, x, y, w float32, setTheme func(string)) float32 {
 	const gap = themes.CardGap60
 	t := theme60(p)
-	y = SectionHeader60(&t, "启动与窗口", "", x, y, w)
+	y = SectionHeader60(&t, tr(i18n.KeyUiPagesLeaves8ae6c466), "", x, y, w)
 	rows := []leafToggleRow{
-		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
-		{"设置开场动画", "打开控制中心时播放动画，点击可跳过。", "StartupSignatureEnabled", true},
-		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
+		{tr(i18n.KeyHostTrayAutostart), tr(i18n.KeyUiPagesLeaves0df3d521), "AutoStart", false},
+		{tr(i18n.KeyUiPagesLeaves3cdc0534), tr(i18n.KeyUiSettingsGeneral603fc2fd24), "StartupSignatureEnabled", true},
+		{tr(i18n.KeyUiPagesLeavesA211053c), tr(i18n.KeyUiPagesLeaves61838e8b), "StartupGreetingEnabled", true},
 	}
-	card60(&t, x, y, w, float32(len(rows))*themes.RowHeight56+generalChoiceH60(w, 5)+generalChoiceH60(w, 3), themes.RadiusCard60)
+	card60(&t, x, y, w, float32(len(rows))*themes.RowHeight56+generalChoiceH60(w, 5)+generalChoiceH60(w, 3)+generalChoiceH60(w, 2), themes.RadiusCard60)
 	for _, row := range rows {
 		on := a.leafBool(row.key, row.def)
 		y = generalToggle60(&t, x, y, w, row.title, row.detail, row.key, on, true, func() { a.pushNative(row.key, !on) })
 	}
-	y = generalChoice60(&t, x, y, w, "控制中心打开页面", [][2]string{{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"}, {"待办", "todos"}, {"设置", "settings"}}, a.leafString("ControlCenterStartPage", "overview"), true, func(value string) { a.pushNative("ControlCenterStartPage", value) })
-	y = generalChoice60(&t, x, y, w, "界面主题", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}}, a.leafString("SettingsTheme", "System"), false, setTheme) + gap + 6
-	y = SectionHeader60(&t, "快速提醒", "", x, y, w)
+	y = generalChoice60(&t, x, y, w, tr(i18n.KeyUiPagesLeavesA61a3fd4), [][2]string{{tr(i18n.KeyUiCoui205060421d), "overview"}, {tr(i18n.KeyUiCoui2049dca265), "island"}, {tr(i18n.KeyIslandBadgeTimer), "timers"}, {tr(i18n.KeyCommonTodoTitle), "todos"}, {tr(i18n.KeyCommonActionSettings), "settings"}}, a.leafString("ControlCenterStartPage", "overview"), true, func(value string) { a.pushNative("ControlCenterStartPage", value) })
+	y = generalChoice60(&t, x, y, w, tr(i18n.KeyUiPagesLeaves31472ea4), [][2]string{{tr(i18n.KeyUiPagesLeavesF4bbd91f), "System"}, {tr(i18n.KeyUiPagesLeaves80ec9e2b), "Light"}, {tr(i18n.KeyUiPagesLeaves30b2c979), "Dark"}}, a.leafString("SettingsTheme", "System"), true, setTheme)
+	y = generalChoice60(&t, x, y, w, tr(i18n.KeyCommonLangLabel), [][2]string{{tr(i18n.KeyCommonLangZhCn), string(i18n.LocaleZhCN)}, {tr(i18n.KeyCommonLangEnUs), string(i18n.LocaleEnUS)}}, string(a.locale()), false, a.setLanguage) + gap + 6
+	y = SectionHeader60(&t, tr(i18n.KeyUiPagesHomeCards31855adc), "", x, y, w)
 	card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
-	y = generalAction60(&t, x, y, w, "一句话提醒", "输入提醒内容和时间。", "一句话创建提醒", ButtonKindSecondary, true, a.openQuickReminder) + gap
+	y = generalAction60(&t, x, y, w, tr(i18n.KeyUiSettingsGeneral6066674c49), tr(i18n.KeyUiSettingsGeneral605a56968d), tr(i18n.KeyUiPagesLeaves03876984), ButtonKindSecondary, true, a.openQuickReminder) + gap
 	hotkey := a.leafString("QuickReminderHotkey", "")
 	if hotkey == "" {
-		hotkey = "尚未设置"
+		hotkey = tr(i18n.KeyUiPagesLeavesB5561dd5)
 	}
-	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey", "全局快捷键", hotkey, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
-	y = SectionHeader60(&t, "高级设置", "", x, y+6, w)
+	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey", tr(i18n.KeyUiPagesLeavesA2c39c2d), hotkey, tr(i18n.KeyUiPagesLeaves00cf7a22), tr(i18n.KeyUiPagesLeaves76de3376))
+	y = SectionHeader60(&t, tr(i18n.KeyUiIslandGroups60Dd07e641), "", x, y+6, w)
 	a.revealGeneral60(generalDaily60, y)
-	y = a.generalDisclosure60(&t, x, y, w, "天气与日常", "所在城市、降水提醒与用机时长", &a.general60.dailyOpen, generalDaily60)
+	y = a.generalDisclosure60(&t, x, y, w, tr(i18n.KeyUiPagesLeaves1a036082), tr(i18n.KeyUiSettingsGeneral601dae7498), &a.general60.dailyOpen, generalDaily60)
 	if a.general60.dailyOpen {
 		card60(&t, x, y, w, 3*themes.RowHeight56, themes.RadiusCard60)
 		city := a.configuredWeatherCity()
 		if city == "" {
-			city = "定位后确认，或手动选择天气城市。"
+			city = tr(i18n.KeyUiSettingsGeneral602a6a906e)
 		}
-		y = generalAction60(&t, x, y, w, "所在城市", city, "设置城市", ButtonKindSecondary, true, func() {
+		y = generalAction60(&t, x, y, w, tr(i18n.KeyUiPagesLeaves8b438244), city, tr(i18n.KeyWidgetEditSetCity), ButtonKindSecondary, true, func() {
 			a.cityPromptAsked = true
 			a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
 			a.Refresh()
 		})
 		alerts := a.leafBool("WeatherAlertsEnabled", true)
-		y = generalToggle60(&t, x, y, w, "降水与降雪提醒", "预计提前约两小时提醒，精度取决于天气数据。", "WeatherAlertsEnabled", alerts, true, func() { a.pushNative("WeatherAlertsEnabled", !alerts) })
-		y = generalAction60(&t, x, y, w, "用机时长", "本机累计，锁屏、休眠或连续 5 分钟无操作时暂停。", "查看概览", ButtonKindSecondary, true, func() { a.navigate(PageOverview60) }) + gap
+		y = generalToggle60(&t, x, y, w, tr(i18n.KeyUiPagesLeaves6191034f), tr(i18n.KeyUiSettingsGeneral6051cffa09), "WeatherAlertsEnabled", alerts, true, func() { a.pushNative("WeatherAlertsEnabled", !alerts) })
+		y = generalAction60(&t, x, y, w, tr(i18n.KeyUiHome60E4441369), tr(i18n.KeyUiSettingsGeneral60834b72ab), tr(i18n.KeyUiPagesLeavesDf4154c2), ButtonKindSecondary, true, func() { a.navigate(PageOverview60) }) + gap
 	}
 	a.revealGeneral60(generalIsland60, y)
 	// 灵动岛字体与紧凑尺寸设置已统一归位至「灵动岛」主页面，通用设置保持纯净系统选项
 	a.checkPendingBackupRecovery()
 	a.revealGeneral60(generalBackup60, y)
-	detail := "导出配置、导入恢复与恢复出厂设置"
+	detail := tr(i18n.KeyUiSettingsGeneral60779d9282)
 	if a.backup.statusText != "" {
 		detail = a.backup.statusText
 	}
-	y = a.generalDisclosure60(&t, x, y, w, "备份与恢复", detail, &a.general60.backupOpen, generalBackup60)
+	y = a.generalDisclosure60(&t, x, y, w, tr(i18n.KeyUiSettingsGeneral60Dddaeefb), detail, &a.general60.backupOpen, generalBackup60)
 	if a.general60.backupOpen {
 		switch {
 		case a.backup.busy:
-			y = StatusBanner60(&t, themes.ToneNeutral, "", "正在处理备份操作，请等待完成。", "", x, y, w, "", nil)
+			y = StatusBanner60(&t, themes.ToneNeutral, "", tr(i18n.KeyUiSettingsGeneral6055f95c74), "", x, y, w, "", nil)
 		case !a.Connected && a.onCommand == nil:
-			y = StatusBanner60(&t, themes.ToneWarning, "", "请启动点屿主程序，连接后可导出、导入或恢复出厂设置。", "", x, y, w, "", nil)
+			y = StatusBanner60(&t, themes.ToneWarning, "", tr(i18n.KeyUiSettingsGeneral60B2ee408d), "", x, y, w, "", nil)
 		}
 		y = a.backupSettingsSection(p, x, y, w)
 	}

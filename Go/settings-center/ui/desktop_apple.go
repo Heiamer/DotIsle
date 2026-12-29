@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"dotisle/settings/i18n"
 	"fmt"
 	"math"
 	"slices"
@@ -45,7 +46,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	lw := leftW - 40
 	ly := y + 14
 
-	heading60("桌面组件库", lx, ly+2, 18, t.text, 160)
+	heading60(tr(i18n.KeyUiDesktopAppleE6d7054e), lx, ly+2, 18, t.text, 160)
 	searchW := float32(212)
 	searchX := lx + lw - searchW
 	ui.Box().Style(style.Position(style.Absolute), style.Left(searchX), style.Top(ly), style.Width(searchW), style.Height(30), style.Radius(themes.RadiusControl60), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Background(Col(t.inset))).IgnoreInput(true)
@@ -59,16 +60,16 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		}
 	})
 	ui.TextInputBase(querySig).
-		Placeholder("搜索组件名称或键…").Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+6), style.Width(searchW-38), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
-		Label("搜索组件").FocusRing(false)
+		Placeholder(tr(i18n.KeyUiDesktopAppleC3c6f397)).Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+6), style.Width(searchW-38), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+		Label(tr(i18n.KeyUiDesktopApple20353a11)).FocusRing(false)
 
 	ly += 38
 	rule60(&t, x, ly+34, leftW)
 	categories := []struct{ key, label string }{
-		{"全部", fmt.Sprintf("全部 (%d)", len(widgetKindLabels))},
-		{"效率与日程", "效率与日程"},
-		{"音乐与桌搭", "音乐与桌搭"},
-		{"硬件与性能", "硬件与性能"},
+		{tr(i18n.KeyUiDesktopApple778fc8f9), fmt.Sprintf(tr(i18n.KeyUiDesktopApple01bc01ce), len(widgetKindLabels))},
+		{tr(i18n.KeyUiDesktopApple68f7a412), tr(i18n.KeyUiDesktopApple68f7a412)},
+		{tr(i18n.KeyUiDesktopApple4eee1307), tr(i18n.KeyUiDesktopApple4eee1307)},
+		{tr(i18n.KeyUiDesktopAppleDcb6a358), tr(i18n.KeyUiDesktopAppleDcb6a358)},
 	}
 	cx := lx
 	for _, cat := range categories {
@@ -87,14 +88,14 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	ry := y + 16
 	entries := a.widgetLibraryEntries()
 	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
-	selectedLabel := "未选择组件"
+	selectedLabel := tr(i18n.KeyUiDesktopApple7cd5c581)
 	if hasSelection {
-		selectedLabel = "已选：" + widgetKindLabel(selectedKind)
+		selectedLabel = tr(i18n.KeyUiDesktopApple3e68e54b) + widgetKindLabel(selectedKind)
 	}
 	heading60(selectedLabel, rx, ry, 14.5, t.text, rw)
-	label60("在左侧点击任意组件预览即可选中", rx, ry+22, 12, t.muted, 400, rw)
+	label60(tr(i18n.KeyUiDesktopApple93dd99c0), rx, ry+22, 12, t.muted, 400, rw)
 	ry += 48
-	Button60(&t, "wl-add", rx, ry, rw, 32, "+ 添加到桌面", "", ButtonKindPrimary, a.widgetLibraryCanAdd(hasSelection), func() {
+	Button60(&t, "wl-add", rx, ry, rw, 32, tr(i18n.KeyUiDesktopApple63785d12), "", ButtonKindPrimary, a.widgetLibraryCanAdd(hasSelection), func() {
 		kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
 		if !ok {
 			return
@@ -109,7 +110,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	ry += 14
 
 	// 五档光学材质 2 列紧凑网格（3 行共 114px，给检查器底部留足 180px+ 从容呼吸空白）
-	heading60("材质", rx, ry, 13, t.text, rw)
+	heading60(tr(i18n.KeyUiDesktopApple4e6cca9c), rx, ry, 13, t.text, rw)
 	ry += 24
 	matSwatches := map[string]uint32{
 		"liquidGlass": 0x4A5568,
@@ -136,7 +137,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			style.Background(Col(boolColor(on, t.inset, t.surface))),
 			style.BorderWidth(1), style.BorderColor(Col(boolColor(on, t.blue, t.border))),
 			style.Hover(style.Background(Col(t.inset))),
-		).Label("切换材质 " + mat.label).AccessSelected(on)
+		).Label(tr(i18n.KeyUiDesktopApple046595fb) + mat.label).AccessSelected(on)
 		btn.OnClick(func() { a.setWidgetLibraryValue("_material", mat.key) })
 		btn.Children(func() {
 			ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(16), style.Height(16), style.Radius(4), style.Background(Col(matSwatches[mat.key])), style.BorderWidth(1), style.BorderColor(AlphaCol(0xFFFFFF, 0.22))).IgnoreInput(true)
@@ -150,7 +151,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	ry += 14
 
 	// 组件尺寸 3 格紧凑选择
-	heading60("组件尺寸", rx, ry, 13, t.text, rw)
+	heading60(tr(i18n.KeyUiDesktopApple5b1caf20), rx, ry, 13, t.text, rw)
 	ry += 24
 	count := widgetSizeOptions(selectedKind)
 	szW := (rw - float32(count-1)*8) / float32(count)
@@ -176,7 +177,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 
 	// 透明度精密细轨滑块
 	opacity := a.widgetLibraryOpacity()
-	heading60(fmt.Sprintf("透明度 %d%%", int(math.Round(opacity*100))), rx, ry, 13, t.text, rw)
+	heading60(fmt.Sprintf(tr(i18n.KeyUiDesktopAppleB0f6c717), int(math.Round(opacity*100))), rx, ry, 13, t.text, rw)
 	ry += 24
 	Slider(p, "WidgetLibraryOpacity", rx, ry, rw-42, 24,
 		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
@@ -192,8 +193,8 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	cfg := a.widgetGlassSettings()
 	mode, _ := cfg["backdropMode"].(string)
 	isLive := mode == "live"
-	heading60("背景与圆角", rx, ry, 13, t.text, rw-72)
-	Button60(&t, "wg-reset-side", rx+rw-68, ry-3, 68, 24, "恢复默认", "", 2, true, func() {
+	heading60(tr(i18n.KeyUiDesktopApple98f86d2a), rx, ry, 13, t.text, rw-72)
+	Button60(&t, "wg-reset-side", rx+rw-68, ry-3, 68, 24, tr(i18n.KeyUiCoui20A191935b), "", 2, true, func() {
 		a.updateWidgetGlass(map[string]any{
 			"backdropMode": "wallpaper", "refraction": 0.65, "dispersion": 0.35,
 			"blur": 0.55, "saturation": 1.35, "specularAngle": 135.0,
@@ -207,7 +208,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	if isLive {
 		modeIdx = 1
 	}
-	segmented60(&t, []string{"壁纸直读", "实时背后窗口"}, rx, ry, rw, 28, modeIdx, func(i int) {
+	segmented60(&t, []string{tr(i18n.KeyUiDesktopApple7af16d25), tr(i18n.KeyUiDesktopApple2cc0a2b4)}, rx, ry, rw, 28, modeIdx, func(i int) {
 		m := "wallpaper"
 		if i == 1 {
 			m = "live"
@@ -222,7 +223,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	} else if cpKey == "large" {
 		cpIdx = 2
 	}
-	segmented60(&t, []string{"小圆角", "中圆角", "大圆角"}, rx, ry, rw, 28, cpIdx, func(i int) {
+	segmented60(&t, []string{tr(i18n.KeyUiDesktopApple1852a96f), tr(i18n.KeyUiDesktopAppleB732af79), tr(i18n.KeyUiDesktopAppleD2d8c448)}, rx, ry, rw, 28, cpIdx, func(i int) {
 		a.updateWidgetGlass(map[string]any{"cornerPreset": []string{"small", "medium", "large"}[i]})
 	})
 	ry += 40
@@ -249,9 +250,9 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 			cardCount++
 		}
 	}
-	title := "选择组件 · " + itoa(len(entries)) + " 款精选"
+	title := tr(i18n.KeyUiDesktopApple8fe63497) + itoa(len(entries)) + tr(i18n.KeyUiDesktopAppleC9bd4dc4)
 	if hasSelection {
-		title += " · 已选 " + widgetKindLabel(selectedKind)
+		title += tr(i18n.KeyUiDesktopApple6ed0ee03) + widgetKindLabel(selectedKind)
 	}
 	heading60(title, x, y, 14, t.text, w)
 	columns := 2
@@ -269,18 +270,18 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 	if len(entries) == 0 {
 		// Empty search/category state: no card and no add target, never a hidden kind.
 		Panel(p, x, y+30, w, 92, s.Container)
-		Label("没有匹配的组件", x+24, y+50, 14, s.OnSurface, true, w-48)
-		hint := "清空搜索或切换分类以继续选择；不会自动添加任何组件。"
+		Label(tr(i18n.KeyUiDesktopApple64b0f7ee), x+24, y+50, 14, s.OnSurface, true, w-48)
+		hint := tr(i18n.KeyUiDesktopAppleBf01d6dd)
 		if q := strings.TrimSpace(a.widgetLibraryState().query); q != "" {
 			if len(q) > 48 {
 				q = q[:48] + "…"
 			}
-			hint = fmt.Sprintf("没有中文名称或 kind 键匹配「%s」；清空搜索或切换分类后重试，不会自动添加组件。", q)
+			hint = fmt.Sprintf(tr(i18n.KeyUiDesktopApple01c66316), q)
 		}
 		Label(hint, x+24, y+75, 11, s.OnSurfaceVariant, false, w-48)
 		y += 134
 	} else {
-		Label("标有「示例」的内容只用于预览。", x, y+26, 11, s.OnSurfaceVariant, false, w)
+		Label(tr(i18n.KeyUiDesktopAppleE2f0f751), x, y+26, 11, s.OnSurfaceVariant, false, w)
 		y += 58
 		type galleryCard struct {
 			widgetLibraryEntry
@@ -297,7 +298,7 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 			cards = append(cards, galleryCard{entry, sz})
 		}
 		if cardCount > len(entries) && !overrideSize {
-			cards = append(cards, galleryCard{widgetLibraryEntry{"clock", "时钟"}, "medium"})
+			cards = append(cards, galleryCard{widgetLibraryEntry{"clock", tr(i18n.KeyUiDesktopAppleCb6d970c)}, "medium"})
 		}
 		for i, entry := range cards {
 			xx, yy := x+float32(i%columns)*(cw+gap), y+float32(i/columns)*(cardH+gap)
@@ -339,13 +340,13 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 			detail := fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1]))
 			stage.Children(func() {
 				if a.nativeWidgetPreview(entry.kind, size, (cw-20-float32(dims[0])*scale)/2, (158-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {
-					detail += " · 示例"
+					detail += tr(i18n.KeyUiDesktopApple2ef1dae9)
 				}
 			})
 			label60(entry.label, xx+12, yy+179, 13, t.text, 600, cw-124)
 			label60(detail, xx+12, yy+201, 12, t.muted, 400, cw-124)
 			Button60(t, "add-"+entry.kind+size+"Original",
-				xx+cw-104, yy+184, 94, 30, "添加到桌面", "", ButtonKindPrimary, a.widgetLibraryCanAdd(true), func() {
+				xx+cw-104, yy+184, 94, 30, tr(i18n.KeyUiDesktopApple89c47809), "", ButtonKindPrimary, a.widgetLibraryCanAdd(true), func() {
 					a.setWidgetLibrarySelection(entry.kind)
 					a.setWidgetSize(entry.kind, size)
 					a.command("widgetAdd", map[string]any{
@@ -360,7 +361,7 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 		Label(msg, x, y, 12, s.Error, false, w)
 		y += 32
 	}
-	heading60("已摆放组件 · "+itoa(a.widgetCount()), x, y, 15, t.text, w)
+	heading60(tr(i18n.KeyUiDesktopApple1336e047)+itoa(a.widgetCount()), x, y, 15, t.text, w)
 	y += 34
 	return a.widgetRows(p, x, y, w)
 }
@@ -465,11 +466,11 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 			a.screenTimeCard(xx, yy+30, ww, ph-yy-50, small)
 		case "clock":
 			now := time.Now()
-			value(now.Format("15:04"), now.Format("1月2日")+" · "+[]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()])
+			value(now.Format("15:04"), now.Format(tr(i18n.KeyUiDesktopAppleBb59aa3c))+" · "+[]string{tr(i18n.KeyUiDesktopAppleD9636d4a), tr(i18n.KeyUiDesktopAppleDded7a48), tr(i18n.KeyUiDesktopAppleC80c6361), tr(i18n.KeyUiDesktopApple584bd4db), tr(i18n.KeyUiDesktopApple712173f5), tr(i18n.KeyUiDesktopApple9e51ca47), tr(i18n.KeyUiDesktopApple77bef63c)}[now.Weekday()])
 		case "calendar":
 			now := time.Now()
 			if small {
-				Label([]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()], xx, yy+28, 13, s.Primary, true, ww)
+				Label([]string{tr(i18n.KeyUiDesktopAppleD9636d4a), tr(i18n.KeyUiDesktopAppleDded7a48), tr(i18n.KeyUiDesktopAppleC80c6361), tr(i18n.KeyUiDesktopApple584bd4db), tr(i18n.KeyUiDesktopApple712173f5), tr(i18n.KeyUiDesktopApple9e51ca47), tr(i18n.KeyUiDesktopApple77bef63c)}[now.Weekday()], xx, yy+28, 13, s.Primary, true, ww)
 				Label(itoa(now.Day()), xx, yy+48, 58, s.OnSurface, false, ww)
 			} else {
 				ws := &widgetScheme{colors: p.Scheme}
@@ -505,7 +506,7 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 				a.todoAgendaRow(t, i, xx-6, yy+27+float32(i)*55, ww+12, 49, i == 0, false)
 			}
 		case "focus":
-			clock, detail, progress := "25:00", "准备开始", float64(0)
+			clock, detail, progress := "25:00", tr(i18n.KeyUiDesktopApple604df535), float64(0)
 			if ts := a.timerItems(); len(ts) > 0 {
 				clock, detail, progress = ts[0].clock(), ts[0].subtitle(), ts[0].progress()
 			}
@@ -537,9 +538,9 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 				Label(clock, xx, clockY, font, s.OnSurface, true, textW)
 				Label(detail, xx, clockY+LineHeight(font)+5, 10, s.OnSurfaceVariant, false, textW)
 			}
-			label, icon := "开始专注", "play_arrow"
+			label, icon := tr(i18n.KeyCommonActionStartFocus), "play_arrow"
 			if ts := a.timerItems(); len(ts) > 0 && ts[0].Running {
-				label, icon = "暂停专注", "pause"
+				label, icon = tr(i18n.KeyWidgetMenuPauseFocus), "pause"
 			}
 			wButton(&widgetScheme{colors: p.Scheme}, xx, ph-52, ww, 30, label, icon, false)
 		case "music":
@@ -567,7 +568,7 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 			}
 			title := a.trackTitle()
 			if !a.hasTrack() {
-				title = "还没有播放音乐"
+				title = tr(i18n.KeyUiDashboardF80afec7)
 			}
 			Label(title, tx, ty, 12, s.OnSurface, true, pw-tx-24)
 			if !small {
@@ -582,7 +583,7 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 				name string
 				v    float64
 				ok   bool
-			}{{"CPU", m.cpu, m.hasCPU}, {"内存", m.memory, m.hasMemory}} {
+			}{{"CPU", m.cpu, m.hasCPU}, {tr(i18n.KeyCommonSysMemory), m.memory, m.hasMemory}} {
 				x, y, cw := xx+float32(i)*ww/2, yy+32, ww/2-10
 				if small {
 					x, y, cw = xx, yy+28+float32(i)*50, ww
@@ -598,7 +599,7 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 			devices := a.wirelessBatteries()
 			if len(devices) == 0 {
 				Icon("headphones", xx, yy+34, 28, s.OnSurfaceVariant)
-				Label("暂无连接的设备", xx, yy+78, 14, s.OnSurface, true, ww)
+				Label(tr(i18n.KeyUiDesktopApple7a97b7e3), xx, yy+78, 14, s.OnSurface, true, ww)
 			}
 			cols := 2
 			if small {
@@ -657,45 +658,45 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 		case "anniversary":
 			date, days, err := calendarDateDistance(stateString(config, "", "date"), time.Now())
 			if err != nil {
-				Label("设置重要日期", xx, yy+49, 16, s.OnSurface, true, ww)
+				Label(tr(i18n.KeyUiDesktopApple0311d96b), xx, yy+49, 16, s.OnSurface, true, ww)
 			} else {
 				if days < 0 {
 					days = -days
 				}
-				value(itoa(days), "天 · "+date.Format("2006-01-02"))
+				value(itoa(days), tr(i18n.KeyUiDesktopApple42d8a93c)+date.Format("2006-01-02"))
 			}
 		case "weather":
 			if t, ok := stateFloat(data, "temperature"); ok {
-				value(fmt.Sprintf("%.0f°", t), stateString(data, "天气", "city"))
+				value(fmt.Sprintf("%.0f°", t), stateString(data, tr(i18n.KeyWidgetWeatherTitle), "city"))
 			} else {
 				Icon("light_mode", xx, yy+32, 32, s.Primary)
-				Label("等待天气数据", xx, yy+83, 14, s.OnSurface, true, ww)
+				Label(tr(i18n.KeyUiDesktopAppleA8dc7d77), xx, yy+83, 14, s.OnSurface, true, ww)
 			}
 		case "battery":
 			raw, _ := a.State["systemMetrics"].(map[string]any)
 			if v, ok := stateFloat(raw, "batteryPercent"); ok {
-				value(fmt.Sprintf("%.0f%%", v), "电池电量")
+				value(fmt.Sprintf("%.0f%%", v), tr(i18n.KeyUiDesktopAppleAf8b0374))
 			} else {
-				value("—", "未检测到电池")
+				value("—", tr(i18n.KeyWidgetBatteryNone))
 			}
 		case "storage":
 			if free, ok := stateFloat(data, "free"); ok {
-				value(fmt.Sprintf("%.0f", free/1e9), "GB 可用")
+				value(fmt.Sprintf("%.0f", free/1e9), tr(i18n.KeyUiDesktopAppleF457a2ef))
 			} else {
-				Label("暂无磁盘读数", xx, yy+57, 16, s.OnSurface, true, ww)
+				Label(tr(i18n.KeyUiDesktopAppleF8d5fb25), xx, yy+57, 16, s.OnSurface, true, ww)
 			}
 		case "worldClock":
-			value(stateString(data, "—", "clock"), stateString(data, "选择城市", "city"))
+			value(stateString(data, "—", "clock"), stateString(data, tr(i18n.KeyUiDesktopApple0006e106), "city"))
 		case "launcher":
 			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+33), style.Width(50), style.Height(50), style.Radius(25), style.Background(Col(s.High)))
 			Icon("arrow_forward", xx+12, yy+45, 26, s.Primary)
-			Label(stateString(config, "常用入口", "title"), xx, yy+95, 16, s.OnSurface, true, ww)
+			Label(stateString(config, tr(i18n.KeyUiDesktopApple36ec2fad), "title"), xx, yy+95, 16, s.OnSurface, true, ww)
 		case "today":
 			for i, row := range []struct {
 				n     int
 				label string
-			}{{a.pendingTodos(), "待办事项"}, {a.runningTimers(), "运行中计时"}} {
+			}{{a.pendingTodos(), tr(i18n.KeyWidgetTodoTitle)}, {a.runningTimers(), tr(i18n.KeyUiDesktopAppleDf670281)}} {
 				x, y, cw := xx+float32(i)*ww/2, yy+30, ww/2
 				if small {
 					x, y, cw = xx, yy+26+float32(i)*48, ww
@@ -707,7 +708,7 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 			root, _ := a.State["widgetData"].(map[string]any)
 			stats, _ := root["focusStats"].(map[string]any)
 			ms, _ := stateFloat(stats, "todayMs")
-			value(itoa(int(ms/60000)), "今日专注 · 分钟")
+			value(itoa(int(ms/60000)), tr(i18n.KeyUiDesktopApple569797a7))
 		case "analogClock":
 			now := time.Now()
 			dial := float32(84)
@@ -738,8 +739,8 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 			if !small && !large {
 				rx := dx + dial + 20
 				rw := pw - 24 - rx
-				Label([]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[now.Weekday()], rx, yy+34, 13, 0xFF9F0A, true, rw)
-				Label(now.Format("1月2日"), rx, yy+58, 24, s.OnSurface, true, rw)
+				Label([]string{tr(i18n.KeyUiDesktopAppleD9636d4a), tr(i18n.KeyUiDesktopAppleDded7a48), tr(i18n.KeyUiDesktopAppleC80c6361), tr(i18n.KeyUiDesktopApple584bd4db), tr(i18n.KeyUiDesktopApple712173f5), tr(i18n.KeyUiDesktopApple9e51ca47), tr(i18n.KeyUiDesktopApple77bef63c)}[now.Weekday()], rx, yy+34, 13, 0xFF9F0A, true, rw)
+				Label(now.Format(tr(i18n.KeyUiDesktopAppleBb59aa3c)), rx, yy+58, 24, s.OnSurface, true, rw)
 				Label(now.Format("15:04:05"), rx, yy+94, 12, s.OnSurfaceVariant, false, rw)
 			}
 		case "activityRings":
@@ -763,7 +764,7 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 				for i, row := range []struct {
 					lbl string
 					col uint32
-				}{{"专注  72%", 0xFA114F}, {"待办  58%", 0x30D158}, {"活跃  84%", 0x32ADE6}} {
+				}{{tr(i18n.KeyUiDesktopApple39466044), 0xFA114F}, {tr(i18n.KeyUiDesktopApple6b899695), 0x30D158}, {tr(i18n.KeyUiDesktopAppleF5281770), 0x32ADE6}} {
 					// TODO(mygo 1.0): .Left(lx) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					// TODO(mygo 1.0): .Top(ly + float32(i)*30 + 5) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					// TODO(mygo 1.0): .Background(Col(row.col)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -776,10 +777,10 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 				label, icon string
 				tint        uint32
 			}{
-				{"快速专注", "light_mode", 0xFF7B61},
-				{"播放音乐", "play_arrow", 0x0A84FF},
-				{"下一曲", "skip_next", 0x5E5CE6},
-				{"待办清单", "arrow_forward", 0x30D158},
+				{tr(i18n.KeyUiDesktopApple57d0e3ea), "light_mode", 0xFF7B61},
+				{tr(i18n.KeyUiDesktopAppleD4d3a63d), "play_arrow", 0x0A84FF},
+				{tr(i18n.KeyUiDesktopAppleC9d8a110), "skip_next", 0x5E5CE6},
+				{tr(i18n.KeyUiDesktopAppleFebc09d1), "arrow_forward", 0x30D158},
 			}
 			gap := float32(8)
 			tw, th := (ww-gap)/2, (ph-yy-42-gap)/2
@@ -799,24 +800,24 @@ func (a *App) appleDesktopPreview(p *Palette, kind, size string, x, y, w, h floa
 			}
 		case "quote":
 			Label("“", xx+2, yy+22, 26, s.Primary, true, 24)
-			quoteText := stateString(config, "少即是多，让桌面留出呼吸的秩序。", "text")
+			quoteText := stateString(config, tr(i18n.KeyUiDesktopApple8a1368e0), "text")
 			Label(quoteText, xx+22, yy+34, 14, s.OnSurface, false, ww-26)
-			Label("Apple Design · 点击切换", xx+2, ph-40, 10, s.OnSurfaceVariant, false, ww)
+			Label(tr(i18n.KeyUiDesktopApple3f95ca74), xx+2, ph-40, 10, s.OnSurfaceVariant, false, ww)
 		case "photoFrame":
 			// TODO(mygo 1.0): .Width(ww) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Height(ph - yy - 68) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+26), style.Width(ww), style.Height(ph-yy-68), style.Radius(14), style.Background(Col(s.High)))
 			Icon("light_mode", xx+ww/2-14, yy+(ph-yy-68)/2+4, 28, 0xF59E0B)
-			CenteredText("拖入照片或目录", xx, yy+(ph-yy-68)/2+36, ww, 20, 11, s.OnSurface, true)
-			Label(stateString(config, "桌面相框 · 点击切换", "caption"), xx+2, ph-36, 11, s.OnSurfaceVariant, false, ww)
+			CenteredText(tr(i18n.KeyUiDesktopApple2d648758), xx, yy+(ph-yy-68)/2+36, ww, 20, 11, s.OnSurface, true)
+			Label(stateString(config, tr(i18n.KeyUiDesktopApple5a686253), "caption"), xx+2, ph-36, 11, s.OnSurfaceVariant, false, ww)
 		case "dropzone":
 			// TODO(mygo 1.0): .Width(ww) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Height(ph - yy - 56) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Left(xx), style.Top(yy+26), style.Width(ww), style.Height(ph-yy-56), style.Radius(16), style.Background(Col(s.High)))
 			Icon("arrow_forward", xx+ww/2-12, yy+(ph-yy-56)/2, 24, 0x06B6D4)
-			CenteredText("拖放文件至此暂存", xx, yy+(ph-yy-56)/2+28, ww, 20, 12, s.OnSurface, true)
+			CenteredText(tr(i18n.KeyUiDesktopApple36716fb8), xx, yy+(ph-yy-56)/2+28, ww, 20, 12, s.OnSurface, true)
 		case "systemPro":
 			m := a.widgetSystemMetrics()
 			cols := 3

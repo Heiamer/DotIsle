@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bufio"
+	"dotisle/settings/i18n"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func notesParagraphs(notes string) []string {
 }
 
 func bundledNotes(dir, version string) []string {
-	for _, name := range []string{"ReleaseNotes.md", "发布说明.md", "CHANGELOG.md"} {
+	for _, name := range []string{"ReleaseNotes.md", tr(i18n.KeyUiUpdateNotes38bf1645), "CHANGELOG.md"} {
 		file, err := os.Open(filepath.Join(dir, name))
 		if err != nil {
 			continue
@@ -62,7 +63,7 @@ func bundledNotes(dir, version string) []string {
 				if matched {
 					break
 				}
-				heading = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(heading), "点屿 DotIsle "))
+				heading = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(heading), tr(i18n.KeyUiUpdateNotes6801915e)))
 				first, _, _ := strings.Cut(heading, " ")
 				matched = normalVersion(first) == version
 				continue
@@ -124,7 +125,7 @@ func (a *App) dismissUpdateNotes() {
 	a.updateNotes = nil
 	if notes.channel == "" && a.Data != "" {
 		if err := prefs.SaveReleaseNotesReceipt(a.notesReceiptPath(), notes.version); err != nil {
-			a.pushToast("更新内容已关闭，无法保存已读记录。")
+			a.pushToast(tr(i18n.KeyUiUpdateNotes9f656f19))
 		}
 	}
 	a.Refresh()
@@ -162,13 +163,13 @@ func (a *App) updateNotesView(w, h float32) {
 		}
 		dismiss()
 	})
-	title, meta := "本次更新", "版本 "+normalVersion(notes.version)
+	title, meta := tr(i18n.KeyUiAboutNeoswiss696d0b6d), tr(i18n.KeyUiCoui20393e769d)+normalVersion(notes.version)
 	if notes.channel != "" {
-		title = "发现新版本"
+		title = tr(i18n.KeyUiPagesLeaves01047404)
 		if notes.channel == "beta" {
-			meta += "  ·  测试渠道"
+			meta += tr(i18n.KeyUiUpdateNotesC4cbbc97)
 		} else {
-			meta += "  ·  正式渠道"
+			meta += tr(i18n.KeyUiUpdateNotes96c29deb)
 		}
 		if notes.source != "" {
 			meta += "  ·  " + notes.source
@@ -184,12 +185,12 @@ func (a *App) updateNotesView(w, h float32) {
 		panel.Children(func() {
 			Label(title, 28, 24, 22, s.OnSurface, true, dw-100)
 			Label(meta, 28, 63, 13, s.OnSurfaceVariant, false, dw-56)
-			IconButton(p, "关闭更新内容", dw-66, 18, 40, 40, "close", false, !a.updateDownloading, dismiss)
+			IconButton(p, tr(i18n.KeyUiUpdateNotes6967e390), dw-66, 18, 40, 40, "close", false, !a.updateDownloading, dismiss)
 			ui.ScrollView().Scrollbars(false).Key("release-notes-body").Style(style.Position(style.Absolute), style.Left(28), style.Top(103), style.Width(dw-56), style.Height(dh-185)).
-				TrackScroll(ensureScroll(&notes.scroll)).Label("更新内容").Children(func() {
+				TrackScroll(ensureScroll(&notes.scroll)).Label(tr(i18n.KeyUiUpdateNotesE86c7cc3)).Children(func() {
 				paragraphs := notes.paragraphs
 				if len(paragraphs) == 0 {
-					paragraphs = []string{"这个版本没有提供更新说明。"}
+					paragraphs = []string{tr(i18n.KeyUiUpdateNotes29baa0f5)}
 				}
 				ui.Box().Style(style.Width(dw-72), style.Gap(10)).Children(func() {
 					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -201,15 +202,15 @@ func (a *App) updateNotesView(w, h float32) {
 				})
 			})
 			if notes.channel == "" {
-				Button(p, "已读更新内容", dw-136, dh-62, 108, 40, "知道了", "", false, true, dismiss)
+				Button(p, tr(i18n.KeyUiUpdateNotesC006811b), dw-136, dh-62, 108, 40, tr(i18n.KeyUiUpdateNotesCb63c62e), "", false, true, dismiss)
 				return
 			}
-			Button(p, "稍后更新", dw-270, dh-62, 102, 40, "稍后", "", true, !a.updateDownloading, dismiss)
-			label := "确认下载"
+			Button(p, tr(i18n.KeyUiUpdateNotes9923210d), dw-270, dh-62, 102, 40, tr(i18n.KeyUiUpdateNotes479fcc1c), "", true, !a.updateDownloading, dismiss)
+			label := tr(i18n.KeyUiUpdateNotesF770a5b6)
 			if a.updateDownloading {
-				label = "正在启动…"
+				label = tr(i18n.KeyUiUpdateNotes4fe38132)
 			}
-			Button(p, "确认下载更新", dw-156, dh-62, 128, 40, label, "", false, !a.updateDownloading && a.Connected, a.confirmUpdateDownload)
+			Button(p, tr(i18n.KeyUiUpdateNotesBbcb97a4), dw-156, dh-62, 128, 40, label, "", false, !a.updateDownloading && a.Connected, a.confirmUpdateDownload)
 		})
 	})
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 
 	"dotisle/settings/themes"
@@ -37,23 +38,23 @@ func (a *App) hubModulesCatalog() []hubModuleSpec {
 	shelfOn, shelfToggle := toggleOf("shelf")
 	pluginOn, pluginToggle := toggleOf("plugins")
 	return []hubModuleSpec{
-		{id: "media", group: "影音与系统", name: "音乐与歌词", icon: "music_note", desc: "选择播放器，调整歌词同步和卡片布局。",
+		{id: "media", group: tr(i18n.KeyUiModulesHub1d42f4d1), name: tr(i18n.KeyUiIsland60768d60e4), icon: "music_note", desc: tr(i18n.KeyUiModulesHub25808dc7),
 			isEnabled: mediaOn, onToggle: mediaToggle, openAction: func(a *App) { a.navigate(PageIsland60) }},
-		{id: "notifications", group: "影音与系统", name: "通知与 IM 消息", icon: "volume_up", desc: "管理消息通道、免打扰和提示音。",
+		{id: "notifications", group: tr(i18n.KeyUiModulesHub1d42f4d1), name: tr(i18n.KeyUiModulesHub6f982495), icon: "volume_up", desc: tr(i18n.KeyUiModulesHubB427433e),
 			isEnabled: notifOn, onToggle: notifToggle, openAction: func(a *App) { a.navigate(PageNotifications) }},
-		{id: "bluetooth", group: "影音与系统", name: "蓝牙外设提醒", icon: "bluetooth", desc: "选择需要连接和低电量提醒的设备。",
+		{id: "bluetooth", group: tr(i18n.KeyUiModulesHub1d42f4d1), name: tr(i18n.KeyUiModulesHubD5906040), icon: "bluetooth", desc: tr(i18n.KeyUiModulesHub97e2680c),
 			isEnabled: btOn, onToggle: btToggle, openAction: func(a *App) { a.openSettings(5) }},
-		{id: "focus", group: "效率与桌面", name: "专注与待办", icon: "timer", desc: "使用番茄钟、倒计时、秒表和今日待办。",
+		{id: "focus", group: tr(i18n.KeyUiModulesHub64e7029f), name: tr(i18n.KeyUiCoui20Ffd7dc92), icon: "timer", desc: tr(i18n.KeyUiModulesHub1e73721c),
 			isEnabled: focusOn, onToggle: focusToggle, openAction: func(a *App) { a.navigate(PageFocus60) }},
-		{id: "shelf", group: "效率与桌面", name: "暂存架与剪贴板", icon: "widgets", desc: "文件暂存拖放中转、剪贴板历史流与通知收件箱。",
+		{id: "shelf", group: tr(i18n.KeyUiModulesHub64e7029f), name: tr(i18n.KeyUiCoui20F0f598fd), icon: "widgets", desc: tr(i18n.KeyUiModulesHubEe94e0f4),
 			isEnabled: shelfOn, onToggle: shelfToggle, openAction: func(a *App) { a.navigate(PageShelf60) }},
-		hubExtension("widgets", "效率与桌面", "桌面小组件", "folder", "添加桌面小组件，调整尺寸和样式。", PageWidgets),
-		hubExtension("quota", "连接与智能", "AI 额度与会话", "bolt", "查看服务余量，管理编程会话审批。", PageQuota60),
-		hubExtension("mail", "连接与智能", "智能邮箱", "mail", "正文摘要上岛、30 封收件箱阅读、TLS SMTP 写信回复与验证码直达。", PageMail60),
-		hubExtension("calendar", "连接与智能", "日历同步", "calendar", "管理日历订阅、会议提醒和入会链接。", PageCalendar60),
-		hubExtension("hydration", "健康与生态", "喝水提醒", "water", "设置提醒间隔和杯量，记录今日饮水。", PageHydration60),
-		hubExtension("sedentary", "健康与生态", "久坐提醒", "stand", "设置连续用机多久后提醒起身。", PageSedentary60),
-		{id: "plugins", group: "健康与生态", name: "第三方插件与 API", icon: "puzzle", desc: "导入和管理插件，查看本地 API 卡片。",
+		hubExtension("widgets", tr(i18n.KeyUiModulesHub64e7029f), tr(i18n.KeyUiModulesHubF5f4160a), "folder", tr(i18n.KeyUiModulesHub16046117), PageWidgets),
+		hubExtension("quota", tr(i18n.KeyUiModulesHubB1dda4e8), tr(i18n.KeyUiModulesHubBa0934d9), "bolt", tr(i18n.KeyUiModulesHub9af7d947), PageQuota60),
+		hubExtension("mail", tr(i18n.KeyUiModulesHubB1dda4e8), tr(i18n.KeyUiCoui20Dfb8560a), "mail", tr(i18n.KeyUiModulesHub4a5e7fb7), PageMail60),
+		hubExtension("calendar", tr(i18n.KeyUiModulesHubB1dda4e8), tr(i18n.KeyUiExtensionManagementFa0bc354), "calendar", tr(i18n.KeyUiModulesHub5ea89d34), PageCalendar60),
+		hubExtension("hydration", tr(i18n.KeyUiModulesHub4dc903d1), tr(i18n.KeyUiExtensionManagementCd2ff969), "water", tr(i18n.KeyUiModulesHubAf2ad7a9), PageHydration60),
+		hubExtension("sedentary", tr(i18n.KeyUiModulesHub4dc903d1), tr(i18n.KeyUiExtensionManagement1733f2c2), "stand", tr(i18n.KeyUiModulesHub78212ccc), PageSedentary60),
+		{id: "plugins", group: tr(i18n.KeyUiModulesHub4dc903d1), name: tr(i18n.KeyUiModulesHub4dba2bd4), icon: "puzzle", desc: tr(i18n.KeyUiModulesHubB6c787e4),
 			isEnabled: pluginOn, onToggle: pluginToggle, openAction: func(a *App) { a.openSettings(tabExtensions) }},
 	}
 }
@@ -61,68 +62,68 @@ func (a *App) hubModulesCatalog() []hubModuleSpec {
 // Distinguish a saved switch value from evidence of a live connection.
 func (m hubModuleSpec) status(a *App, on bool) (themes.StatusTone60, string, string) {
 	if !a.Connected {
-		return themes.ToneNeutral, "未连接", m.desc
+		return themes.ToneNeutral, tr(i18n.KeyUiModulesHubF2f3e980), m.desc
 	}
 	if a.extensionPending[m.id] {
-		return themes.ToneAccent, "处理中", "请等待点屿确认更改。"
+		return themes.ToneAccent, tr(i18n.KeyCommonStatusProcessing), tr(i18n.KeyUiModulesHub4f4976bf)
 	}
 	if !on {
-		return themes.ToneNeutral, "未启用", m.desc
+		return themes.ToneNeutral, tr(i18n.KeyUiModulesHub8bb38ef0), m.desc
 	}
 	switch m.id {
 	case "media":
 		if a.hasTrack() {
-			return themes.ToneAccent, "已识别曲目", m.desc
+			return themes.ToneAccent, tr(i18n.KeyUiModulesHub32f6c056), m.desc
 		}
 	case "focus":
-		return themes.ToneNeutral, fmt.Sprintf("今日 %d 项待办", len(a.todayTodos60())), m.desc
+		return themes.ToneNeutral, fmt.Sprintf(tr(i18n.KeyUiModulesHub7e0b139b), len(a.todayTodos60())), m.desc
 	case "quota":
 		state, _ := a.quotaState60()
 		readings := quotaReadings60(state)
 		if len(readings) == 0 {
-			return themes.ToneWarning, "待接入", "进入配置，选择额度来源并完成授权。"
+			return themes.ToneWarning, tr(i18n.KeyUiModulesHub89be4d6f), tr(i18n.KeyUiModulesHubCf4728d2)
 		}
 		for _, r := range readings {
 			if quotaNeedsAuth60(stateString(r, "", "status")) {
-				return themes.ToneWarning, "来源异常", "进入配置，检查来源授权并刷新。"
+				return themes.ToneWarning, tr(i18n.KeyUiModulesHub6a6813f4), tr(i18n.KeyUiModulesHubB383ab59)
 			}
 		}
 	case "calendar":
 		state, _ := a.calendarState60()
 		if len(calendarList60(state, "sources")) == 0 {
-			return themes.ToneWarning, "待配置", "进入配置，导入 .ics 文件或订阅日历。"
+			return themes.ToneWarning, tr(i18n.KeyWidgetStatusUnconfigured), tr(i18n.KeyUiModulesHub063916bf)
 		}
 		for _, st := range calendarList60(state, "statuses") {
 			if stateString(st, "", "error") != "" {
-				return themes.ToneWarning, "同步异常", "进入配置，检查日历地址和凭据后重试。"
+				return themes.ToneWarning, tr(i18n.KeyUiModulesHubD60bcc29), tr(i18n.KeyUiModulesHub1540e576)
 			}
 		}
 	case "mail":
 		if a.mail.unreadable {
-			return themes.ToneWarning, "读取失败", "请检查当前 Windows 账户和邮箱凭据。"
+			return themes.ToneWarning, tr(i18n.KeyUiModulesHubD9f607a2), tr(i18n.KeyUiModulesHub237c6cf7)
 		}
 		if len(a.mail.accounts) == 0 {
-			return themes.ToneWarning, "待配置", "进入配置，添加你的第一个邮箱账户。"
+			return themes.ToneWarning, tr(i18n.KeyWidgetStatusUnconfigured), tr(i18n.KeyUiModulesHub1f93dbfa)
 		}
 		for _, account := range a.mail.accounts {
-			if account != nil && account.status != "" && account.status != "正在检查收件箱…" && account.status != "已连接 · 只读收件箱" {
-				return themes.ToneWarning, "连接异常", "进入配置，检查邮箱账户并刷新收件箱。"
+			if account != nil && account.status != "" && account.status != tr(i18n.KeyUiMailboxStateWindows75a70858) && account.status != tr(i18n.KeyUiMailboxStateWindowsAca6e5ed) {
+				return themes.ToneWarning, tr(i18n.KeyUiModulesHubCf539eb8), tr(i18n.KeyUiModulesHubCe72f446)
 			}
 		}
 	case "plugins":
 		if stateString(a.State, "", "pluginError") != "" {
-			return themes.ToneWarning, "插件异常", "进入配置，检查插件目录和清单文件。"
+			return themes.ToneWarning, tr(i18n.KeyUiModulesHub654667e5), tr(i18n.KeyUiModulesHub44219b74)
 		}
 		for _, entry := range a.plugins() {
 			if stateString(entry, "", "error") != "" {
-				return themes.ToneWarning, "插件异常", "进入配置，查看出错的插件并检查文件。"
+				return themes.ToneWarning, tr(i18n.KeyUiModulesHub654667e5), tr(i18n.KeyUiModulesHub9fe83025)
 			}
 		}
 	}
 	if m.onToggle == nil {
-		return themes.ToneNeutral, "内置", m.desc
+		return themes.ToneNeutral, tr(i18n.KeyUiModulesHub09ceea76), m.desc
 	}
-	return themes.ToneSuccess, "已启用", m.desc
+	return themes.ToneSuccess, tr(i18n.KeyUiExtensionManagement25d28431), m.desc
 }
 
 func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
@@ -145,14 +146,14 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 				m.onToggle(a, !on)
 			}
 		}).Key("hub-switch-" + m.id).Label(m.name).Disabled(!available)
-		label60(boolText(on, "已启用", "已停用"), x+pad+44, y+110, 12, t.muted, 400, 72)
+		label60(boolText(on, tr(i18n.KeyUiExtensionManagement25d28431), tr(i18n.KeyUiExtensionPlugins6c7dcbb7)), x+pad+44, y+110, 12, t.muted, 400, 72)
 	} else {
-		label60("始终可用", x+pad, y+110, 12, t.muted, 400, 110)
+		label60(tr(i18n.KeyUiModulesHub7f757d87), x+pad, y+110, 12, t.muted, 400, 110)
 	}
 
-	action := "配置"
+	action := tr(i18n.KeyUiModulesHubD7d7ce79)
 	if !on {
-		action = "启用"
+		action = tr(i18n.KeyUiModulesHubD4e9ca3d)
 	}
 	canOpen := m.onToggle == nil || available || (m.id == "plugins" && on)
 	Button60(t, m.id, x+w-pad-76, y+105, 76, 30, action, "", ButtonKindSecondary, canOpen, func() {
@@ -171,12 +172,12 @@ func (a *App) modulesHubPage(x, y, w float32) float32 {
 	const gap = themes.CardGap60
 	cursor := y + themes.SpaceMD60
 	if a.Connected {
-		label60("可自由开启或停用任意模块；启用的扩展会自动出现在左侧导航栏「扩展」分组下。", x, cursor, themes.TypeBody60.Size, t.secondary, themes.TypeBody60.Weight, w)
+		label60(tr(i18n.KeyUiModulesHub5e4827ab), x, cursor, themes.TypeBody60.Size, t.secondary, themes.TypeBody60.Weight, w)
 		cursor += themes.TypeBody60.LineHeight + gap
 	} else {
-		cursor = StatusBanner60(&t, themes.ToneWarning, "", "请启动点屿主程序，连接后即可启停功能和导入插件。", "", x, cursor, w, "", nil) + gap
+		cursor = StatusBanner60(&t, themes.ToneWarning, "", tr(i18n.KeyUiModulesHubC223d802), "", x, cursor, w, "", nil) + gap
 	}
-	filters := []string{"全部", "影音与系统", "效率与桌面", "连接与智能", "健康与生态"}
+	filters := []string{tr(i18n.KeyUiDesktopApple778fc8f9), tr(i18n.KeyUiModulesHub1d42f4d1), tr(i18n.KeyUiModulesHub64e7029f), tr(i18n.KeyUiModulesHubB1dda4e8), tr(i18n.KeyUiModulesHub4dc903d1)}
 	fx := x
 	rule60(&t, x, cursor+36, w)
 	for i, name := range filters {
@@ -186,7 +187,7 @@ func (a *App) modulesHubPage(x, y, w float32) float32 {
 			cursor += 44
 			rule60(&t, x, cursor+36, w)
 		}
-		tabItem60(&t, fmt.Sprintf("mod-hub-filter-%d", i), "筛选 "+name, name, fx, cursor, bw, 36, a.modulesFilter20 == i, func() {
+		tabItem60(&t, fmt.Sprintf("mod-hub-filter-%d", i), tr(i18n.KeyUiModulesHubCd72ec0f)+name, name, fx, cursor, bw, 36, a.modulesFilter20 == i, func() {
 			a.modulesFilter20 = i
 			a.requestRebuild()
 		})

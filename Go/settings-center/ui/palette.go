@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -28,7 +29,7 @@ func (a *App) paletteMatches() []int {
 
 func (a *App) palettePageName(page int) string {
 	if a.Shell60 && page == PageWidgets {
-		return "桌面组件"
+		return tr(i18n.KeyUiCoui204c54093a)
 	}
 	return Pages[page]
 }
@@ -47,7 +48,7 @@ func (a *App) paletteView(w, h float32) {
 	ui.Overlay(func() {
 		// The transparent input barrier leaves the page visually unchanged.
 		back := ui.Box().Key("search-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).
-			Modal().Role(ui.RoleDialog).Label("搜索与跳转")
+			Modal().Role(ui.RoleDialog).Label(tr(i18n.KeyUiPaletteEcfb14e9))
 		closePalette := func() {
 			a.paletteOpen = false
 			a.requestRebuild()
@@ -65,7 +66,7 @@ func (a *App) paletteView(w, h float32) {
 			py := float32(TodoActionY)
 			matches := a.paletteMatches()
 			ph := float32(68 + max(1, min(5, len(matches)))*40)
-			panel := ui.Box().Key("search-card").Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(pw), style.Height(ph)).Label("搜索卡片")
+			panel := ui.Box().Key("search-card").Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(pw), style.Height(ph)).Label(tr(i18n.KeyUiPalette24491d3c))
 			opticalOverlayStyle(&panel, &a.Palette, 20, false, a.opticalFlowAngle(315))
 			elevationStyle(&panel, &a.Palette, elevationPopover)
 			popoverMotion(&a.Palette, &panel)
@@ -74,7 +75,7 @@ func (a *App) paletteView(w, h float32) {
 				Icon("search", 18, 17, 20, s.OnSurfaceVariant)
 				querySig := ui.NewSignal(a.paletteQuery)
 				ui.TextInput(querySig).
-					Placeholder("搜索页面或设置").
+					Placeholder(tr(i18n.KeyUiPalette06d6d72b)).
 					OnChange(func() {
 						v := querySig.Peek()
 						if v != a.paletteQuery {
@@ -107,7 +108,7 @@ func (a *App) paletteView(w, h float32) {
 							return false
 						}
 						return true
-					}).Style(style.Position(style.Absolute), style.Left(48), style.Top(10), style.Width(pw-64), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).AutoFocus().Label("搜索内容")
+					}).Style(style.Position(style.Absolute), style.Left(48), style.Top(10), style.Width(pw-64), style.Height(36), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).AutoFocus().Label(tr(i18n.KeyUiPalette9131beb7))
 
 				if len(matches) > 0 {
 					a.paletteSelected = min(a.paletteSelected, len(matches)-1)
@@ -122,7 +123,7 @@ func (a *App) paletteView(w, h float32) {
 				end := min(len(matches), start+5)
 				for index, page := range matches[start:end] {
 					name := a.palettePageName(page)
-					row := ui.ButtonBase().Key("search-"+name).Style(style.Position(style.Absolute), style.Left(8), style.Top(60+float32(index)*40), style.Width(pw-16), style.Height(38), style.Radius(12), style.Cursor(style.CursorPointer)).Label("搜索结果 " + name)
+					row := ui.ButtonBase().Key("search-"+name).Style(style.Position(style.Absolute), style.Left(8), style.Top(60+float32(index)*40), style.Width(pw-16), style.Height(38), style.Radius(12), style.Cursor(style.CursorPointer)).Label(tr(i18n.KeyUiPalette2c7d5adf) + name)
 					base := style.Transparent
 					if index+start == a.paletteSelected {
 						if a.Palette.HighContrast {
@@ -153,7 +154,7 @@ func (a *App) paletteView(w, h float32) {
 					})
 				}
 				if len(matches) == 0 {
-					Label("未找到相关页面", 18, 70, 13, s.OnSurfaceVariant, false, pw-36)
+					Label(tr(i18n.KeyUiPaletteA18e0375), 18, 70, 13, s.OnSurfaceVariant, false, pw-36)
 				}
 			})
 		})

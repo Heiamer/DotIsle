@@ -1,4 +1,5 @@
 #include "model.h"
+#include "i18n_core.h"
 #include "utf8_util.h"
 #include "ai_quota_catalog.h"
 #include "ai_session_http_security.h"
@@ -1748,6 +1749,11 @@ bool Model::reloadSettings(Text* outError, bool reloadData) {
     invalidSettings = false;
     error.clear();
     config = next;
+    {
+        const auto activeLoc = i18n::parseLocaleWide(field(config, L"Language"));
+        i18n::setActiveLocale(activeLoc);
+        server.languageCode.store(static_cast<uint8_t>(activeLoc), std::memory_order_release);
+    }
     reconcileAutoStartFromSystem(true, true);
     server.mediaPolicy.store(policyOf(config));
     hydrationDate = field(config, L"WaterDate");
@@ -2206,6 +2212,12 @@ bool Model::configure(View command,const Object& value) {
         } else if (key==L"SettingsTheme") {
             auto theme = field(value,L"value");
             require(theme==L"Light" || theme==L"Dark" || theme==L"System",L"主题无效");
+        } else if (key==L"Language") {
+            require(data.ValueType()==JsonValueType::String, L"Invalid Language");
+            const auto normLoc = i18n::parseLocaleWide(Text(data.GetString()));
+            data = str(i18n::localeCodeWide(normLoc));
+            i18n::setActiveLocale(normLoc);
+            server.languageCode.store(static_cast<uint8_t>(normLoc), std::memory_order_release);
         } else if (key==L"WorkflowModules") {
             auto modules = data.GetArray();
             require(modules.Size()<=24,L"最多保存 24 个模块");
@@ -2606,6 +2618,12 @@ void Model::publish(bool animate) {
         noticeUntil = 0;
     }
     Activity next, todo;
+    {
+        const auto activeLoc = i18n::parseLocaleWide(field(config, L"Language"));
+        i18n::setActiveLocale(activeLoc);
+        server.languageCode.store(static_cast<uint8_t>(activeLoc), std::memory_order_release);
+        next.language = std::wstring(i18n::localeCodeWide(activeLoc));
+    }
     auto live = server.live.load();
     next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
     next.hidePaused = config.GetNamedBoolean(L"HideWhenPaused");

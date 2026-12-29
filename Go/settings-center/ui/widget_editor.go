@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"math"
 	"strconv"
 	"strings"
@@ -50,16 +51,16 @@ func (a *App) openWidgetEditor(id string) {
 		e.title = stateString(e.config, "", "title")
 		switch e.kind {
 		case "note":
-			e.field, e.label, e.limit = "text", "便签内容", 500
+			e.field, e.label, e.limit = "text", tr(i18n.KeyUiOverviewEditor3976abf1), 500
 		case "anniversary", "countdown":
-			e.field, e.label, e.limit = "date", "日期 · YYYY-MM-DD", 10
+			e.field, e.label, e.limit = "date", tr(i18n.KeyUiOverviewEditor1e846a2f), 10
 		case "schedule":
-			e.field, e.label, e.limit = "deadline", "日期与时间 · YYYY-MM-DD HH:mm", 16
+			e.field, e.label, e.limit = "deadline", tr(i18n.KeyUiOverviewEditor3850f233), 16
 		case "pomodoro", "focus":
-			e.field, e.label, e.limit = "minutes", "专注时长（1–240 分钟）", 3
+			e.field, e.label, e.limit = "minutes", tr(i18n.KeyUiWidgetEditorF7f8bd75), 3
 			e.minimum, e.maximum, e.initial = 1, 240, 25
 		case "waterGoal", "hydration":
-			e.field, e.label, e.limit = "goalMl", "每日饮水目标（毫升）", 5
+			e.field, e.label, e.limit = "goalMl", tr(i18n.KeyUiWidgetEditor2121d7dc), 5
 			e.minimum, e.maximum, e.initial = 1, 20000, 2000
 			plugins, _ := a.State["reminderPlugins"].(map[string]any)
 			water, _ := plugins["hydration"].(map[string]any)
@@ -67,29 +68,29 @@ func (a *App) openWidgetEditor(id string) {
 				e.initial = int(goal)
 			}
 		case "habitTracker":
-			e.field, e.label, e.limit = "goal", "每日打卡次数（1–999）", 3
+			e.field, e.label, e.limit = "goal", tr(i18n.KeyUiWidgetEditor122d7b38), 3
 			e.minimum, e.maximum, e.initial = 1, 999, 1
 		case "screenTime", "focusStats", "activityRings":
-			e.field, e.label, e.limit = "minutes", "每日目标（1–1440 分钟）", 4
+			e.field, e.label, e.limit = "minutes", tr(i18n.KeyUiWidgetEditorD58c0dc5), 4
 			e.minimum, e.maximum, e.initial = 1, 1440, 60
 		case "weather", "weatherForecast", "daylight":
-			e.field, e.label, e.limit = "city", "城市 · 可附省份或国家", 100
+			e.field, e.label, e.limit = "city", tr(i18n.KeyUiOverviewEditor7c3a007a), 100
 		case "squareClock":
-			e.field, e.label, e.limit = "faceStyle", "表盘风格 · square / digitalRim / minimal / classic", 20
+			e.field, e.label, e.limit = "faceStyle", tr(i18n.KeyUiWidgetEditorDb64bff7), 20
 		case "quickToggle":
-			e.field, e.label, e.limit = "toggleKind", "开关类型 · wifi / bluetooth / mute / focus / display / power", 20
+			e.field, e.label, e.limit = "toggleKind", tr(i18n.KeyUiWidgetEditor84f5bc11), 20
 		case "worldClock":
-			e.field, e.label, e.limit = "city", "城市 · 北京 / 东京 / 伦敦 / 纽约 / 悉尼 / UTC", 20
+			e.field, e.label, e.limit = "city", tr(i18n.KeyUiOverviewEditorDe0497af), 20
 		case "storage":
-			e.field, e.label, e.limit = "drive", "盘符 · 如 C: 或 D:", 3
+			e.field, e.label, e.limit = "drive", tr(i18n.KeyUiOverviewEditor37311587), 3
 		case "launcher":
-			e.field, e.label, e.limit = "target", "程序、文件夹路径或 HTTPS 网页", 2048
+			e.field, e.label, e.limit = "target", tr(i18n.KeyUiOverviewEditorCe4ca030), 2048
 		case "photoFrame", "dropzone":
-			e.field, e.label, e.limit = "folder", "文件夹路径", 512
+			e.field, e.label, e.limit = "folder", tr(i18n.KeyUiWidgetEditorFca6dd7e), 512
 		case "quote":
-			e.field, e.label, e.limit = "text", "自定义日签语录（留空使用内置语录）", 200
+			e.field, e.label, e.limit = "text", tr(i18n.KeyUiWidgetEditorFc25dc88), 200
 		case "appFolder":
-			e.field, e.label, e.limit = "caption", "网格模式 · 输入 4（2×2）或 9（3×3）", 2
+			e.field, e.label, e.limit = "caption", tr(i18n.KeyUiWidgetEditorBb730914), 2
 			e.appFolder.items = strings.Join(appFolderConfigItems(e.config), "\n")
 		}
 		e.value = stateString(e.config, "", e.field)
@@ -102,7 +103,7 @@ func (a *App) openWidgetEditor(id string) {
 		a.widgetEditor = e
 		return
 	}
-	a.pushToast("组件已移除")
+	a.pushToast(tr(i18n.KeyUiWidgetEditor79e21ce1))
 }
 
 func (a *App) saveWidgetEditor(e *widgetEditorState) {
@@ -112,14 +113,14 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	opacity, errOpacity := strconv.Atoi(strings.TrimSpace(e.opacity))
 	scale, errScale := strconv.Atoi(strings.TrimSpace(e.scale))
 	if errOpacity != nil || opacity < 5 || opacity > 100 || errScale != nil || scale < 75 || scale > 200 {
-		e.err = "不透明度请输入 5–100，缩放请输入 75–200"
+		e.err = tr(i18n.KeyUiWidgetEditor595b6fd2)
 		return
 	}
 	var value any = strings.TrimSpace(e.value)
 	if e.maximum > 0 {
 		n, err := strconv.Atoi(value.(string))
 		if err != nil || n < e.minimum || n > e.maximum {
-			e.err = "请输入有效范围内的整数"
+			e.err = tr(i18n.KeyUiWidgetEditor9f2d0dd3)
 			return
 		}
 		value = n
@@ -129,7 +130,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 		case "drive":
 			drive := strings.ToUpper(strings.TrimRight(text, ":/\\"))
 			if len(drive) != 1 || drive[0] < 'A' || drive[0] > 'Z' {
-				e.err = "请输入盘符，例如 D:"
+				e.err = tr(i18n.KeyWidgetEditDriveErr)
 				return
 			}
 			value = drive + ":"
@@ -139,7 +140,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 				layout += " 15:04"
 			}
 			if _, err := time.ParseInLocation(layout, text, time.Local); err != nil {
-				e.err = "日期或时间无效"
+				e.err = tr(i18n.KeyUiWidgetEditorF7ff76e0)
 				return
 			}
 		}
@@ -175,7 +176,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 			if err != nil {
 				e.err = err.Error()
 			} else if reply["success"] != true {
-				e.err = stateString(reply, "保存失败，请重试", "message")
+				e.err = stateString(reply, tr(i18n.KeyWidgetEditSaveFailed), "message")
 			} else {
 				a.widgetEditor = nil
 			}
@@ -185,7 +186,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 			return
 		}
 		e.saving = false
-		e.err = "保存组件配置时发生内部异常，请重试"
+		e.err = tr(i18n.KeyUiWidgetEditorFfd6a1bc)
 	})
 }
 
@@ -219,8 +220,8 @@ func (a *App) widgetEditorView() {
 			overlayStyle(&panel, p)
 		}
 		panel.Children(func() {
-			Label("编辑"+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
-			a.dialogField(p, 28, 78, 504, "标题", &e.title, 60)
+			Label(tr(i18n.KeyIslandAiEdit)+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
+			a.dialogField(p, 28, 78, 504, tr(i18n.KeyUiWidgetEditor748d7dc7), &e.title, 60)
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if e.field == "text" {
 				field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(158), style.Width(504), style.Height(122))
@@ -235,13 +236,13 @@ func (a *App) widgetEditorView() {
 			if e.kind == "appFolder" {
 				a.appFolderEditorFields(p, e, configTop+dialogFieldHeight+14)
 			}
-			a.dialogField(p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
-			a.dialogField(p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
+			a.dialogField(p, 28, errorTop-76, 244, tr(i18n.KeyUiWidgetEditor15b4a91b), &e.opacity, 3)
+			a.dialogField(p, 288, errorTop-76, 244, tr(i18n.KeyUiWidgetEditorD7c658ea), &e.scale, 3)
 			if e.err != "" {
 				Label(e.err, 28, errorTop, 12, s.Error, false, 504)
 			}
-			Button(p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, dismiss)
-			Button(p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
+			Button(p, tr(i18n.KeyUiWidgetEditorB43783a0), 316, height-68, 96, 40, tr(i18n.KeyUiBackupPanel4d0b4688), "", true, !e.saving, dismiss)
+			Button(p, tr(i18n.KeyUiWidgetEditor4d21d439), 424, height-68, 108, 40, tr(i18n.KeyUiCalendarSyncFadf24db), "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
 		})
 	})
 	if !open && !e.saving {

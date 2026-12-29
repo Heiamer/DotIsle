@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"image"
 	"time"
 
@@ -108,10 +109,10 @@ func (a *App) requestMotionFrame60(phase float64, fx [3]bool, line, word string,
 			message = err.Error()
 		} else if radius <= 0 || frame.Padding <= 0 {
 			frame = nil
-			message = "请使用配套版本的灵动岛内核"
+			message = tr(i18n.KeyUiMotionFrames60889a9f3e)
 		}
 		a.applyAsync(func() { finish(frame, img, float32(radius), message) })
-	}, func(any) { finish(nil, nil, 0, "原生动效预演暂时不可用") })
+	}, func(any) { finish(nil, nil, 0, tr(i18n.KeyUiMotionFrames60Ca81d9a4)) })
 }
 
 func (a *App) drawMotionFrame60(w, h float32, backdrop *stageBackdropPair60) {
@@ -120,9 +121,9 @@ func (a *App) drawMotionFrame60(w, h float32, backdrop *stageBackdropPair60) {
 	if frame == nil {
 		message := st.err
 		if !st.active {
-			message = "预演已暂停"
+			message = tr(i18n.KeyUiMotionFrames6037884006)
 		} else if message == "" {
-			message = "正在读取原生画面…"
+			message = tr(i18n.KeyUiMotionFrames602f65f48d)
 		}
 		centered60(message, 12, h/2-14, w-24, 28, 13, 0xffffff, 500).IgnoreInput(true)
 		return
@@ -135,7 +136,7 @@ func (a *App) drawMotionFrame60(w, h float32, backdrop *stageBackdropPair60) {
 	scale := min(maxZoom, (w-16)/(width+2*pad), (h-36)/(height+2*pad))
 	cx, cy := (w-width*scale)/2, (h-height*scale)/2+16
 	radius := st.radius * scale
-	target := ui.ButtonBase().Key("stage-shape").Label("切换灵动岛形态").Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(width*scale), s.Height(height*scale), s.Radius(radius), s.Cursor(s.CursorPointer), s.Background(s.Transparent), s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Spread: -4, Color: AlphaCol(0, .36)}))
+	target := ui.ButtonBase().Key("stage-shape").Label(tr(i18n.KeyUiMotionFrames608cc21f3b)).Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy), s.Width(width*scale), s.Height(height*scale), s.Radius(radius), s.Cursor(s.CursorPointer), s.Background(s.Transparent), s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Spread: -4, Color: AlphaCol(0, .36)}))
 	target.OnClick(func() { a.musicStage.expandedDemo = !a.musicStage.expandedDemo; a.requestRebuild() })
 	material := st.material
 	target.Draw(func(p *ui.Painter, r ui.Rect) {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -31,9 +32,9 @@ func (a *App) shelfWorkbench60Page(x, y, w float32) float32 {
 
 	// 工作台三段导航条 + 当前分区实时总开关
 	tabs := []string{
-		fmt.Sprintf("文件暂存架 (%d)", len(shelfItems)),
-		fmt.Sprintf("剪贴板历史 (%d)", len(clipItems)),
-		fmt.Sprintf("通知收件箱 (%d)", len(inboxItems)),
+		fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench6041a7c50c), len(shelfItems)),
+		fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench6092b90d68), len(clipItems)),
+		fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench60Ceb940bf), len(inboxItems)),
 	}
 	segW := min(float32(430), w)
 	segmented60(&t, tabs, x, cursor, segW, 34, a.shelfTab60, func(idx int) {
@@ -45,22 +46,22 @@ func (a *App) shelfWorkbench60Page(x, y, w float32) float32 {
 		switch a.shelfTab60 {
 		case 0:
 			on := a.leafBool("FileShelfEnabled", true)
-			label60(boolText(on, "拖放暂存已启用", "暂存架已停用"), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
+			label60(boolText(on, tr(i18n.KeyUiShelfWorkbench60Af891c0b), tr(i18n.KeyUiShelfWorkbench60B5df4d3b)), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
 			toggle60(&t, x+w-44, cursor+5, on, func() {
 				a.pushNative("FileShelfEnabled", !on)
-			}).Disabled(!canAct).Label("启用文件暂存架")
+			}).Disabled(!canAct).Label(tr(i18n.KeyUiShelfSettings0287c1bd))
 		case 1:
 			on := a.leafBool("ClipboardHistoryEnabled", false)
-			label60(boolText(on, "剪贴板监听中", "监听未开启"), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
+			label60(boolText(on, tr(i18n.KeyUiShelfWorkbench60D4042fd6), tr(i18n.KeyUiShelfWorkbench605a85e79d)), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
 			toggle60(&t, x+w-44, cursor+5, on, func() {
 				a.pushNative("ClipboardHistoryEnabled", !on)
-			}).Disabled(!canAct).Label("启用剪贴板历史")
+			}).Disabled(!canAct).Label(tr(i18n.KeyUiShelfSettings781b8c4c))
 		case 2:
 			on := a.leafBool("NotificationInboxEnabled", true)
-			label60(boolText(on, "收件箱同步中", "收件箱已停用"), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
+			label60(boolText(on, tr(i18n.KeyUiShelfWorkbench606d882415), tr(i18n.KeyUiShelfWorkbench605b552d39)), x+w-154, cursor+8, 12, boolColor(on, t.green, t.muted), 500, 104)
 			toggle60(&t, x+w-44, cursor+5, on, func() {
 				a.pushNative("NotificationInboxEnabled", !on)
-			}).Disabled(!canAct).Label("启用通知收件箱")
+			}).Disabled(!canAct).Label(tr(i18n.KeyUiShelfWorkbench601d2675c4))
 		}
 	}
 	cursor += 46
@@ -92,20 +93,20 @@ func (a *App) shelfOverviewStrip60(t *tokens60, x, y, w float32, shelfSnap, clip
 	clipSkipped := mapIntField(clipSnap, "privacySkipped")
 	unread := mapIntField(inboxSnap, "unreadCount")
 
-	shelfMeta := fmt.Sprintf("容量上限 %d · 永久保留", shelfMax)
+	shelfMeta := fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench603e5b6ec3), shelfMax)
 	if ttlHours > 0 {
-		shelfMeta = fmt.Sprintf("容量上限 %d · %d 小时自动过期", shelfMax, ttlHours)
+		shelfMeta = fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench6032938703), shelfMax, ttlHours)
 	}
 	if a.leafBool("FileShelfAutoClearAfterDrag", false) {
-		shelfMeta = fmt.Sprintf("容量上限 %d · 拖出后自动清理", shelfMax)
+		shelfMeta = fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench6074fede59), shelfMax)
 	}
-	clipMeta := fmt.Sprintf("已拦截敏感/密码 %d 条", clipSkipped)
+	clipMeta := fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench60De71804d), clipSkipped)
 	if !clipOn {
-		clipMeta = "隐私优先 · 默认关闭"
+		clipMeta = tr(i18n.KeyUiShelfWorkbench60E7857d26)
 	}
-	inboxMeta := fmt.Sprintf("%d 条未读 · 支持验证码直达", unread)
+	inboxMeta := fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench6004e8a87e), unread)
 	if !inboxOn {
-		inboxMeta = "同步已暂停"
+		inboxMeta = tr(i18n.KeyUiShelfWorkbench60853116c3)
 	}
 
 	cards := [3]struct {
@@ -115,9 +116,9 @@ func (a *App) shelfOverviewStrip60(t *tokens60, x, y, w float32, shelfSnap, clip
 		tone               uint32
 		activeBadge        bool
 	}{
-		{0, "folder", "文件暂存架", fmt.Sprintf("%d 项", shelfCnt), shelfMeta, boolText(shelfOn, "运行中", "已停用"), boolColor(shelfOn, t.blue, t.muted), shelfOn},
-		{1, "clipboard", "剪贴板历史", fmt.Sprintf("%d 条", clipCnt), clipMeta, boolText(clipOn, "监听中", "未开启"), boolColor(clipOn, t.green, t.muted), clipOn},
-		{2, "bell", "通知收件箱", fmt.Sprintf("%d 条", inboxCnt), inboxMeta, boolText(inboxOn, "同步中", "已停用"), boolColor(inboxOn, t.orange, t.muted), inboxOn},
+		{0, "folder", tr(i18n.KeyUiShelfWorkbench609ed3ba99), fmt.Sprintf(tr(i18n.KeyUiFocusSession601183dbfa), shelfCnt), shelfMeta, boolText(shelfOn, tr(i18n.KeyUiQuota2059424970), tr(i18n.KeyUiExtensionPlugins6c7dcbb7)), boolColor(shelfOn, t.blue, t.muted), shelfOn},
+		{1, "clipboard", tr(i18n.KeyUiShelfWorkbench60B377bb57), fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench60279e7621), clipCnt), clipMeta, boolText(clipOn, tr(i18n.KeyUiShelfWorkbench605af5555b), tr(i18n.KeyUiShelfWorkbench60B9004e6f)), boolColor(clipOn, t.green, t.muted), clipOn},
+		{2, "bell", tr(i18n.KeyUiShelfSettings7f0d5ec2), fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench60279e7621), inboxCnt), inboxMeta, boolText(inboxOn, tr(i18n.KeyUiShelfWorkbench6004816ddc), tr(i18n.KeyUiExtensionPlugins6c7dcbb7)), boolColor(inboxOn, t.orange, t.muted), inboxOn},
 	}
 
 	cw := (w - gap*2) / 3
@@ -165,7 +166,7 @@ func (a *App) pickShelfFile60() {
 		owner = a.Win.NativeHandle()
 	}
 	a.startAsync(func() {
-		p := openFileDialog(owner, "选择要加入暂存架的文件", "所有文件\x00*.*\x00\x00", "")
+		p := openFileDialog(owner, tr(i18n.KeyUiShelfWorkbench6037814c06), tr(i18n.KeyUiShelfWorkbench604a2d3e21), "")
 		if strings.TrimSpace(p) == "" {
 			return
 		}
@@ -181,7 +182,7 @@ func (a *App) pickShelfFolder60() {
 		owner = a.Win.NativeHandle()
 	}
 	a.startAsync(func() {
-		p := openFolderDialog(owner, "选择要加入暂存架的文件夹")
+		p := openFolderDialog(owner, tr(i18n.KeyUiShelfWorkbench605e8a903e))
 		if strings.TrimSpace(p) == "" {
 			return
 		}
@@ -227,20 +228,20 @@ func formatAgoShort60(epoch float64) string {
 	}
 	diff := time.Since(time.Unix(int64(epoch), 0))
 	if diff < time.Minute {
-		return "刚刚"
+		return tr(i18n.KeyUiShelfWorkbench609e636642)
 	}
 	if diff < time.Hour {
-		return fmt.Sprintf("%d 分钟前", int(diff.Minutes()))
+		return fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench604e8f2e6b), int(diff.Minutes()))
 	}
 	if diff < 24*time.Hour {
-		return fmt.Sprintf("%d 小时前", int(diff.Hours()))
+		return fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench601efddcae), int(diff.Hours()))
 	}
-	return fmt.Sprintf("%d 天前", int(diff.Hours()/24))
+	return fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench6016f75451), int(diff.Hours()/24))
 }
 
 func shelfFileTone60(t *tokens60, name string, isDir, missing bool) (string, string, uint32) {
 	if missing {
-		return "info", "失效", t.red
+		return "info", tr(i18n.KeyUiQuota6047daa24e), t.red
 	}
 	if isDir {
 		return "folder", "DIR", t.blue
@@ -289,37 +290,37 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	)
 	inputBox.Children(func() {
 		ui.TextInputBase(pathSig).
-			Placeholder("粘贴本地文件或文件夹路径，或点击右侧直接选取…").
+			Placeholder(tr(i18n.KeyUiShelfWorkbench6060e7a5bf)).
 			Style(s.Position(s.Absolute), s.Left(10), s.Top(6), s.Width(inputW-20), s.Height(20), s.FixedLineHeight(20),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).
-			Label("暂存文件路径")
+			Label(tr(i18n.KeyUiShelfWorkbench60D3fe18a8))
 	})
 	btnX := x + 14 + inputW + 8
-	Button60(t, "shelf-add-path", btnX, cursor+12, 74, 32, "添加", "add", ButtonKindPrimary, canAct, func() {
+	Button60(t, "shelf-add-path", btnX, cursor+12, 74, 32, tr(i18n.KeyUiFocusTodos6094191ce2), "add", ButtonKindPrimary, canAct, func() {
 		p := strings.Trim(strings.TrimSpace(a.shelfPathDraft60), "\"'")
 		if p == "" {
-			a.pushToast("请先输入或粘贴本地文件路径")
+			a.pushToast(tr(i18n.KeyUiShelfWorkbench603b43a0ea))
 			return
 		}
 		a.shelfPathDraft60 = ""
 		a.command("shelfAdd", map[string]any{"path": p})
 	})
-	Button60(t, "shelf-pick-file", btnX+82, cursor+12, 86, 32, "选文件", "folder", ButtonKindSecondary, canAct, a.pickShelfFile60)
-	Button60(t, "shelf-pick-folder", btnX+174, cursor+12, 94, 32, "选文件夹", "folder", ButtonKindSecondary, canAct, a.pickShelfFolder60)
+	Button60(t, "shelf-pick-file", btnX+82, cursor+12, 86, 32, tr(i18n.KeyUiShelfWorkbench605153c2d3), "folder", ButtonKindSecondary, canAct, a.pickShelfFile60)
+	Button60(t, "shelf-pick-folder", btnX+174, cursor+12, 94, 32, tr(i18n.KeyUiShelfWorkbench601a3a4ac5), "folder", ButtonKindSecondary, canAct, a.pickShelfFolder60)
 
 	// 第二行批量操作与拖出快捷键提示
 	rule60(t, x+14, cursor+52, w-28)
-	label60("支持拖入屏幕顶部灵动岛，或直接拖出至微信、浏览器与任意应用", x+14, cursor+64, 12, t.secondary, 400, max(120, w-364)).Style(s.Overflow(s.Clip))
-	Button60(t, "shelf-copy-all", x+w-344, cursor+59, 82, 28, "全部复制", "", ButtonKindSecondary, canAct && len(items) > 0, func() {
+	label60(tr(i18n.KeyUiShelfWorkbench6071162299), x+14, cursor+64, 12, t.secondary, 400, max(120, w-364)).Style(s.Overflow(s.Clip))
+	Button60(t, "shelf-copy-all", x+w-344, cursor+59, 82, 28, tr(i18n.KeyUiShelfWorkbench6007a5e874), "", ButtonKindSecondary, canAct && len(items) > 0, func() {
 		a.command("shelfCopyToClipboard", map[string]any{})
 	})
-	Button60(t, "shelf-prune", x+w-256, cursor+59, 76, 28, "清理失效", "", ButtonKindSecondary, canAct && missingCount > 0, func() {
+	Button60(t, "shelf-prune", x+w-256, cursor+59, 76, 28, tr(i18n.KeyUiShelfWorkbench60E5f02578), "", ButtonKindSecondary, canAct && missingCount > 0, func() {
 		a.command("shelfPruneMissing", map[string]any{})
 	})
-	Button60(t, "shelf-prune-expired", x+w-174, cursor+59, 78, 28, "清理过期", "", ButtonKindSecondary, canAct && len(items) > 0 && ttlHours > 0, func() {
+	Button60(t, "shelf-prune-expired", x+w-174, cursor+59, 78, 28, tr(i18n.KeyUiShelfWorkbench60Cf048e1f), "", ButtonKindSecondary, canAct && len(items) > 0 && ttlHours > 0, func() {
 		a.command("shelfPruneExpired", map[string]any{})
 	})
-	Button60(t, "清空文件暂存架", x+w-90, cursor+59, 76, 28, "清空", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
+	Button60(t, tr(i18n.KeyUiShelfSettings77a7296f), x+w-90, cursor+59, 76, 28, tr(i18n.KeyCommonActionClear), "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
 		a.command("shelfClear", map[string]any{})
 	})
 	cursor += 110
@@ -336,19 +337,19 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 			s.Radius(14), s.Background(AlphaCol(t.blue, 0.045)), s.BorderWidth(1.2), s.BorderColor(AlphaCol(t.blue, 0.28)),
 		).IgnoreInput(true)
 		iconTile60(t, "folder", x+(w-44)/2, cursor+34, 44, t.blue)
-		centered60("将任意文件或文件夹拖到屏幕顶部灵动岛", x+24, cursor+86, w-48, 22, 15, t.text, 600)
-		centered60("仅保存路径引用、不复制体积；暂存后可随时拖出到微信、浏览器或任意目标应用。", x+36, cursor+112, w-72, 20, 12.5, t.secondary, 400)
-		Button60(t, "shelf-empty-file", x+w/2-122, cursor+142, 116, 32, "选择本地文件", "add", ButtonKindPrimary, canAct, a.pickShelfFile60)
-		Button60(t, "shelf-empty-dir", x+w/2+6, cursor+142, 116, 32, "选择文件夹", "folder", ButtonKindSecondary, canAct, a.pickShelfFolder60)
+		centered60(tr(i18n.KeyUiShelfWorkbench60F8f4f271), x+24, cursor+86, w-48, 22, 15, t.text, 600)
+		centered60(tr(i18n.KeyUiShelfWorkbench600399fa60), x+36, cursor+112, w-72, 20, 12.5, t.secondary, 400)
+		Button60(t, "shelf-empty-file", x+w/2-122, cursor+142, 116, 32, tr(i18n.KeyUiShelfWorkbench6095462abb), "add", ButtonKindPrimary, canAct, a.pickShelfFile60)
+		Button60(t, "shelf-empty-dir", x+w/2+6, cursor+142, 116, 32, tr(i18n.KeyUiShelfWorkbench60Ed358091), "folder", ButtonKindSecondary, canAct, a.pickShelfFolder60)
 
 		// 底部三步高效流说明卡
 		tips := [3]struct {
 			icon, title, desc string
 			tone              uint32
 		}{
-			{"open_with", "拖入灵动岛即暂存", "跨应用传递文件，免切桌面翻目录", t.blue},
-			{"clock", "支持自动过期与清理", "右上角参数设置可配 TTL 与拖出自动清空", t.green},
-			{"clipboard", "原生拖出 / CF_HDROP", "卡片支持一键拖出或复制为系统文件对象", t.orange},
+			{"open_with", tr(i18n.KeyUiShelfWorkbench6015a1d26c), tr(i18n.KeyUiShelfWorkbench60C745976d), t.blue},
+			{"clock", tr(i18n.KeyUiShelfWorkbench60B6358ea9), tr(i18n.KeyUiShelfWorkbench60057e63c7), t.green},
+			{"clipboard", tr(i18n.KeyUiShelfWorkbench60Dd9b993c), tr(i18n.KeyUiShelfWorkbench604ccf0079), t.orange},
 		}
 		const tipGap float32 = 12
 		tipW := (w - 36 - tipGap*2) / 3
@@ -379,7 +380,7 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		cx := x + float32(col)*(cardW+gap)
 		cy := cursor + float32(row)*(cardH+gap)
 		id := stateString(item, "", "id")
-		name := stateString(item, "未命名文件", "name")
+		name := stateString(item, tr(i18n.KeyUiShelfWorkbench60460d54d3), "name")
 		fullPath := stateString(item, "", "path")
 		isDir := item["isDirectory"] == true
 		missing := item["missing"] == true
@@ -394,10 +395,10 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		label60(name, cx+62, cy+14, 13.5, t.text, 600, cardW-124).Style(s.Overflow(s.Clip)).Tooltip(fullPath)
 		meta := formatBytesShort60(sizeBytes)
 		if isDir {
-			meta = "文件夹"
+			meta = tr(i18n.KeyUiShelfWorkbench6046ecac29)
 		}
 		if missing {
-			meta = "原文件已移动或删除"
+			meta = tr(i18n.KeyUiShelfWorkbench6048ce551a)
 		} else if ago := formatAgoShort60(addedAt); ago != "" {
 			meta += " · " + ago
 		}
@@ -407,23 +408,23 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		rule60(t, cx+12, cy+88, cardW-24)
 		actW := (cardW - 56 - 18) / 4
 		itemID := id
-		Button60(t, "shelf-drag-"+itemID, cx+12, cy+97, actW, 26, "拖出", "", ButtonKindPrimary, canAct && !missing, func() {
+		Button60(t, "shelf-drag-"+itemID, cx+12, cy+97, actW, 26, tr(i18n.KeyUiShelfWorkbench609f6c1ac1), "", ButtonKindPrimary, canAct && !missing, func() {
 			a.command("shelfDragOut", map[string]any{"id": itemID})
 		})
-		Button60(t, "shelf-open-"+itemID, cx+12+actW+6, cy+97, actW, 26, "打开", "", ButtonKindSecondary, canAct && !missing, func() {
+		Button60(t, "shelf-open-"+itemID, cx+12+actW+6, cy+97, actW, 26, tr(i18n.KeyCommonActionOpen), "", ButtonKindSecondary, canAct && !missing, func() {
 			a.command("shelfOpen", map[string]any{"id": itemID})
 		})
-		Button60(t, "shelf-reveal-"+itemID, cx+12+(actW+6)*2, cy+97, actW, 26, "定位", "", ButtonKindSecondary, canAct && !missing, func() {
+		Button60(t, "shelf-reveal-"+itemID, cx+12+(actW+6)*2, cy+97, actW, 26, tr(i18n.KeyUiShelfWorkbench6084476c81), "", ButtonKindSecondary, canAct && !missing, func() {
 			a.command("shelfReveal", map[string]any{"id": itemID})
 		})
-		Button60(t, "shelf-copy-"+itemID, cx+12+(actW+6)*3, cy+97, actW, 26, "复制", "", ButtonKindSecondary, canAct && !missing, func() {
+		Button60(t, "shelf-copy-"+itemID, cx+12+(actW+6)*3, cy+97, actW, 26, tr(i18n.KeyIslandOsdCopied), "", ButtonKindSecondary, canAct && !missing, func() {
 			a.command("shelfCopyToClipboard", map[string]any{"id": itemID})
 		})
 		delBtn := ui.ButtonBase().Key("shelf-del-"+itemID).Style(
 			s.Position(s.Absolute), s.Left(cx+cardW-32), s.Top(cy+97), s.Width(22), s.Height(26),
 			s.Radius(6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(AlphaCol(t.red, 0.14))),
-		).Label("移除暂存文件 " + name).Tooltip("从暂存架移除")
+		).Label(tr(i18n.KeyUiShelfWorkbench609dcaa239) + name).Tooltip(tr(i18n.KeyUiShelfWorkbench60C4784e1a))
 		delBtn.OnClick(func() {
 			if canAct {
 				a.command("shelfRemove", map[string]any{"id": itemID})
@@ -447,9 +448,9 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 	clipErr := stateString(snap, "", "error")
 
 	if !clipEnabled {
-		cursor = StatusBanner60(t, themes.ToneAccent, "隐私优先 · 默认关闭",
-			"开启剪贴板历史后，将自动记录最近复制的文本、图片与文件，同时默认跳过密码管理器与一次性验证码。",
-			"", x, cursor, w, "立即启用", func() {
+		cursor = StatusBanner60(t, themes.ToneAccent, tr(i18n.KeyUiShelfWorkbench60E7857d26),
+			tr(i18n.KeyUiShelfWorkbench60082877bc),
+			"", x, cursor, w, tr(i18n.KeyUiShelfWorkbench6040d5fe2a), func() {
 				if canAct {
 					a.pushNative("ClipboardHistoryEnabled", true)
 				}
@@ -476,24 +477,24 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 	searchBox.Children(func() {
 		icon60("search", 10, 8, 15, t.muted).IgnoreInput(true)
 		ui.TextInputBase(searchSig).
-			Placeholder("搜索剪贴板正文、来源应用或文件名…").
+			Placeholder(tr(i18n.KeyUiShelfWorkbench6098e82558)).
 			Style(s.Position(s.Absolute), s.Left(30), s.Top(6), s.Width(searchW-38), s.Height(20), s.FixedLineHeight(20),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0))
 	})
-	Button60(t, "clip-capture-now", x+w-254, cursor+12, 128, 32, "抓取当前剪贴板", "add", ButtonKindPrimary, canAct && clipEnabled, func() {
+	Button60(t, "clip-capture-now", x+w-254, cursor+12, 128, 32, tr(i18n.KeyUiShelfWorkbench600603ee9e), "add", ButtonKindPrimary, canAct && clipEnabled, func() {
 		a.command("clipboardCapture", map[string]any{})
 	})
-	Button60(t, "清空非置顶剪贴板历史", x+w-118, cursor+12, 104, 32, "清空非置顶", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
+	Button60(t, tr(i18n.KeyUiShelfSettings9cfb33b1), x+w-118, cursor+12, 104, 32, tr(i18n.KeyUiShelfWorkbench6051e8118a), "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
 		a.command("clipboardClear", map[string]any{"includePinned": false})
 	})
 
 	// 筛选胶囊 + 隐私拦截统计
-	filterNames := []string{"全部", "文本", "图片", "文件", "已置顶"}
+	filterNames := []string{tr(i18n.KeyUiDesktopApple778fc8f9), tr(i18n.KeyWidgetClipText), tr(i18n.KeyWidgetClipImage), tr(i18n.KeyWidgetClipFile), tr(i18n.KeyUiShelfWorkbench60D7d97038)}
 	segmented60(t, filterNames, x+14, cursor+54, min(float32(340), w-220), 30, a.clipKindFilter60, func(idx int) {
 		a.clipKindFilter60 = idx
 		a.requestRebuild()
 	})
-	rightLabel60(fmt.Sprintf("已拦截敏感/密码 %d 条", clipSkipped), x+w-200, cursor+61, 186, 12, t.secondary, false)
+	rightLabel60(fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench60De71804d), clipSkipped), x+w-200, cursor+61, 186, 12, t.secondary, false)
 	cursor += 110
 
 	// 按搜索与筛选过滤记录
@@ -530,8 +531,8 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 	}
 
 	if len(filtered) == 0 {
-		EmptyState60(t, "clipboard", "暂无匹配的剪贴板记录",
-			boolText(clipEnabled, "复制任意文本、截图或文件后将自动出现在这里，支持一键回写与置顶收藏。", "启用剪贴板历史后即可开始记录。"),
+		EmptyState60(t, "clipboard", tr(i18n.KeyUiShelfWorkbench60597ad111),
+			boolText(clipEnabled, tr(i18n.KeyUiShelfWorkbench608730b585), tr(i18n.KeyUiShelfWorkbench6059965a45)),
 			x, cursor, w, 196, "", nil)
 		return cursor + 208
 	}
@@ -551,17 +552,17 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		imgW, _ := stateFloat(it, "imageWidth")
 		imgH, _ := stateFloat(it, "imageHeight")
 
-		iconName, kindTag, tone := "clipboard", "文本", t.orange
+		iconName, kindTag, tone := "clipboard", tr(i18n.KeyWidgetClipText), t.orange
 		if kind == "image" {
-			iconName, kindTag, tone = "layers", "图片", t.blue
+			iconName, kindTag, tone = "layers", tr(i18n.KeyWidgetClipImage), t.blue
 			if preview == "" && imgW > 0 && imgH > 0 {
-				preview = fmt.Sprintf("剪贴板图片 %.0f × %.0f", imgW, imgH)
+				preview = fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench60Fe0a1850), imgW, imgH)
 			}
 		} else if kind == "files" || kind == "file" {
-			iconName, kindTag, tone = "folder", "文件", t.green
+			iconName, kindTag, tone = "folder", tr(i18n.KeyWidgetClipFile), t.green
 		}
 		if preview == "" {
-			preview = "（空条目）"
+			preview = tr(i18n.KeyUiShelfWorkbench608c980d88)
 		}
 		previewOneLine := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(preview), "\r\n", " "), "\n", " ")
 
@@ -592,14 +593,14 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 
 		itemID := id
 		btnY := cursor + (rowH-30)/2
-		Button60(t, "clip-copy-"+itemID, x+w-196, btnY, 64, 30, "复制", "", ButtonKindPrimary, canAct, func() {
+		Button60(t, "clip-copy-"+itemID, x+w-196, btnY, 64, 30, tr(i18n.KeyIslandOsdCopied), "", ButtonKindPrimary, canAct, func() {
 			a.command("clipboardCopy", map[string]any{"id": itemID})
-			a.pushToast("已回写到系统剪贴板")
+			a.pushToast(tr(i18n.KeyUiShelfWorkbench60F615a59e))
 		})
-		Button60(t, "clip-pin-"+itemID, x+w-126, btnY, 64, 30, boolText(pinned, "取消置顶", "置顶"), "", ButtonKindSecondary, canAct, func() {
+		Button60(t, "clip-pin-"+itemID, x+w-126, btnY, 64, 30, boolText(pinned, tr(i18n.KeyUiShelfWorkbench60Cfb5cd4d), tr(i18n.KeyUiShelfWorkbench607bcf1864)), "", ButtonKindSecondary, canAct, func() {
 			a.command("clipboardPin", map[string]any{"id": itemID, "pinned": !pinned})
 		})
-		Button60(t, "clip-del-"+itemID, x+w-56, btnY, 44, 30, "删", "", ButtonKindSecondary, canAct, func() {
+		Button60(t, "clip-del-"+itemID, x+w-56, btnY, 44, 30, tr(i18n.KeyUiShelfWorkbench6038cadf48), "", ButtonKindSecondary, canAct, func() {
 			a.command("clipboardRemove", map[string]any{"id": itemID})
 		})
 		cursor += rowH + 10
@@ -616,18 +617,18 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	inboxErr := stateString(snap, "", "error")
 
 	card60(t, x, cursor, w, 92, themes.RadiusCard60)
-	label60(fmt.Sprintf("共 %d 条系统通知 · %d 条未读", len(items), unread), x+16, cursor+16, 13.5, t.text, 600, max(120, w-340))
-	Button60(t, "收件箱全部已读", x+w-312, cursor+10, 92, 30, "全部已读", "", ButtonKindSecondary, canAct && unread > 0, func() {
+	label60(fmt.Sprintf(tr(i18n.KeyUiShelfWorkbench60778d1d63), len(items), unread), x+16, cursor+16, 13.5, t.text, 600, max(120, w-340))
+	Button60(t, tr(i18n.KeyUiShelfSettingsFbf8306f), x+w-312, cursor+10, 92, 30, tr(i18n.KeyUiImAggregator60Ac210d6e), "", ButtonKindSecondary, canAct && unread > 0, func() {
 		a.command("inboxMarkAllRead", map[string]any{})
 	})
-	Button60(t, "刷新通知收件箱", x+w-212, cursor+10, 92, 30, "刷新状态", "", ButtonKindSecondary, canAct, func() {
+	Button60(t, tr(i18n.KeyUiShelfSettings3eb7d0c7), x+w-212, cursor+10, 92, 30, tr(i18n.KeyUiShelfSettings7cc7f07a), "", ButtonKindSecondary, canAct, func() {
 		a.command("inboxRefresh", map[string]any{})
 	})
-	Button60(t, "清空通知收件箱", x+w-112, cursor+10, 96, 30, "清空收件箱", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
+	Button60(t, tr(i18n.KeyUiShelfSettings748a80f6), x+w-112, cursor+10, 96, 30, tr(i18n.KeyUiShelfSettingsA78bae66), "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
 		a.command("inboxClear", map[string]any{})
 	})
 	rule60(t, x+16, cursor+48, w-32)
-	segmented60(t, []string{"全部通知", "仅未读", "含验证码"}, x+16, cursor+55, min(float32(280), w-32), 28, a.inboxFilter60, func(idx int) {
+	segmented60(t, []string{tr(i18n.KeyUiShelfWorkbench60A1ea74aa), tr(i18n.KeyUiShelfWorkbench60342dc7b5), tr(i18n.KeyUiShelfWorkbench60D2645463)}, x+16, cursor+55, min(float32(280), w-32), 28, a.inboxFilter60, func(idx int) {
 		a.inboxFilter60 = idx
 		a.requestRebuild()
 	})
@@ -655,19 +656,19 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	}
 
 	if len(filtered) == 0 {
-		emptyTitle := "收件箱暂无通知"
+		emptyTitle := tr(i18n.KeyUiShelfWorkbench6064cb9546)
 		if a.inboxFilter60 == 1 {
-			emptyTitle = "所有通知均已读"
+			emptyTitle = tr(i18n.KeyUiShelfWorkbench60Caf30394)
 		} else if a.inboxFilter60 == 2 {
-			emptyTitle = "暂无含验证码的通知"
+			emptyTitle = tr(i18n.KeyUiShelfWorkbench603dfb2484)
 		}
-		EmptyState60(t, "bell", emptyTitle, "系统通知、IM 消息与验证码到达后将自动汇集于此，方便随时回看、一键复制或打开来源应用。", x, cursor, w, 196, "", nil)
+		EmptyState60(t, "bell", emptyTitle, tr(i18n.KeyUiShelfWorkbench608e553c22), x, cursor, w, 196, "", nil)
 		return cursor + 208
 	}
 
 	for _, it := range filtered {
 		id := stateString(it, "", "id")
-		appName := stateString(it, "系统通知", "appName")
+		appName := stateString(it, tr(i18n.KeyUiShelfWorkbench60B7575d6f), "appName")
 		appID := stateString(it, "", "appId")
 		title := stateString(it, "", "title")
 		body := stateString(it, "", "body")
@@ -696,26 +697,26 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		itemID := id
 		btnY := cursor + (rowH-30)/2
 		rx := x + w - 16
-		Button60(t, "inbox-del-"+itemID, rx-48, btnY, 48, 30, "删除", "", ButtonKindSecondary, canAct, func() {
+		Button60(t, "inbox-del-"+itemID, rx-48, btnY, 48, 30, tr(i18n.KeyUiExtensions203755f56f), "", ButtonKindSecondary, canAct, func() {
 			a.command("inboxRemove", map[string]any{"id": itemID})
 		})
 		rx -= 56
 		if !read {
-			Button60(t, "inbox-read-"+itemID, rx-64, btnY, 64, 30, "标已读", "", ButtonKindSecondary, canAct, func() {
+			Button60(t, "inbox-read-"+itemID, rx-64, btnY, 64, 30, tr(i18n.KeyUiShelfWorkbench60Ea16dcad), "", ButtonKindSecondary, canAct, func() {
 				a.command("inboxMarkRead", map[string]any{"id": itemID, "read": true})
 			})
 			rx -= 72
 		}
 		if appID != "" {
-			Button60(t, "inbox-open-"+itemID, rx-60, btnY, 60, 30, "打开", "", ButtonKindSecondary, canAct, func() {
+			Button60(t, "inbox-open-"+itemID, rx-60, btnY, 60, 30, tr(i18n.KeyCommonActionOpen), "", ButtonKindSecondary, canAct, func() {
 				a.command("inboxAction", map[string]any{"id": itemID, "action": "openApp"})
 			})
 			rx -= 68
 		}
 		if otp != "" {
-			Button60(t, "inbox-otp-"+itemID, rx-124, btnY, 124, 30, "复制 "+otp, "", ButtonKindPrimary, canAct, func() {
+			Button60(t, "inbox-otp-"+itemID, rx-124, btnY, 124, 30, tr(i18n.KeyUiShelfWorkbench60C844fa56)+otp, "", ButtonKindPrimary, canAct, func() {
 				a.command("inboxAction", map[string]any{"id": itemID, "action": "copyCode"})
-				a.pushToast("已复制验证码 " + otp)
+				a.pushToast(tr(i18n.KeyUiShelfWorkbench6089448016) + otp)
 			})
 		}
 		cursor += rowH + 10
@@ -729,33 +730,33 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) float32 {
 	cardH := float32(406)
 	card60(t, x, y, w, cardH, themes.RadiusCard60)
-	heading60("工作台参数与隐私策略", x+18, y+14, 14, t.text, 240)
+	heading60(tr(i18n.KeyUiShelfWorkbench606f53a29c), x+18, y+14, 14, t.text, 240)
 	rule60(t, x+18, y+44, w-36)
 
 	// 1. 跳过敏感剪贴板内容
 	clipExclude := a.leafBool("ClipboardExcludeSensitive", true)
-	label60("跳过密码管理器与验证码内容", x+18, y+54, 13, t.text, 600, w-120)
-	label60("自动识别 Windows 隐私标记与一次性验证码（fail-closed）", x+18, y+74, 11.5, t.secondary, 400, w-120)
+	label60(tr(i18n.KeyUiShelfSettings38a1155b), x+18, y+54, 13, t.text, 600, w-120)
+	label60(tr(i18n.KeyUiShelfWorkbench609987261d), x+18, y+74, 11.5, t.secondary, 400, w-120)
 	toggle60(t, x+w-58, y+60, clipExclude, func() {
 		a.pushNative("ClipboardExcludeSensitive", !clipExclude)
-	}).Disabled(!canAct).Label("跳过敏感剪贴板内容")
+	}).Disabled(!canAct).Label(tr(i18n.KeyUiShelfWorkbench60Dad36f00))
 
 	// 2. 拖出完成后自动移出暂存架
 	rowY := y + 102
 	rule60(t, x+18, rowY, w-36)
 	autoClearDrag := a.leafBool("FileShelfAutoClearAfterDrag", false)
-	label60("拖出文件后自动移出暂存架", x+18, rowY+10, 13, t.text, 600, w-120)
-	label60("通过灵动岛或工作台成功拖出到目标应用后，自动释放该暂存条目", x+18, rowY+30, 11.5, t.secondary, 400, w-120)
+	label60(tr(i18n.KeyUiShelfWorkbench606856acd4), x+18, rowY+10, 13, t.text, 600, w-120)
+	label60(tr(i18n.KeyUiShelfWorkbench6009d84caa), x+18, rowY+30, 11.5, t.secondary, 400, w-120)
 	toggle60(t, x+w-58, rowY+16, autoClearDrag, func() {
 		a.pushNative("FileShelfAutoClearAfterDrag", !autoClearDrag)
-	}).Disabled(!canAct).Label("拖出后自动移出暂存架")
+	}).Disabled(!canAct).Label(tr(i18n.KeyUiShelfWorkbench607c654516))
 
 	// 3. 文件暂存自动过期时长（TTL）
 	rowY += 56
 	rule60(t, x+18, rowY, w-36)
 	ttlCur := int(a.leafFloat("FileShelfTtlHours", 0))
 	ttlOpts := []int{0, 24, 72, 168}
-	ttlLabels := []string{"永不过期", "24 小时", "72 小时", "7 天"}
+	ttlLabels := []string{tr(i18n.KeyUiShelfWorkbench600070ca26), tr(i18n.KeyUiOverview284b0751), tr(i18n.KeyUiShelfWorkbench6098231962), tr(i18n.KeyUiQuota20E45a8107)}
 	ttlSel := 0
 	for i, v := range ttlOpts {
 		if ttlCur == v {
@@ -763,7 +764,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 			break
 		}
 	}
-	label60("暂存自动过期", x+18, rowY+14, 12.5, t.text, 500, 120)
+	label60(tr(i18n.KeyUiShelfWorkbench6027897d05), x+18, rowY+14, 12.5, t.text, 500, 120)
 	segmented60(t, ttlLabels, x+144, rowY+8, w-162, 30, ttlSel, func(idx int) {
 		if canAct && idx >= 0 && idx < len(ttlOpts) {
 			a.pushNative("FileShelfTtlHours", ttlOpts[idx])
@@ -774,7 +775,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 	rowY += 48
 	shelfMax := int(a.leafFloat("FileShelfMaxItems", 24))
 	shelfOpts := []int{12, 24, 50, 100}
-	shelfLabels := []string{"12 个", "24 个", "50 个", "100 个"}
+	shelfLabels := []string{tr(i18n.KeyUiShelfSettings7cd2ee13), tr(i18n.KeyUiShelfSettingsE6d1c470), tr(i18n.KeyUiShelfSettings7a5c4a3a), tr(i18n.KeyUiShelfSettings058698d7)}
 	shelfSel := 1
 	for i, v := range shelfOpts {
 		if shelfMax == v {
@@ -782,7 +783,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 			break
 		}
 	}
-	label60("文件暂存上限", x+18, rowY+14, 12.5, t.text, 500, 120)
+	label60(tr(i18n.KeyUiShelfWorkbench60715e7000), x+18, rowY+14, 12.5, t.text, 500, 120)
 	segmented60(t, shelfLabels, x+144, rowY+8, w-162, 30, shelfSel, func(idx int) {
 		if canAct && idx >= 0 && idx < len(shelfOpts) {
 			a.pushNative("FileShelfMaxItems", shelfOpts[idx])
@@ -793,7 +794,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 	rowY += 48
 	clipMax := int(a.leafFloat("ClipboardMaxItems", 50))
 	clipOpts := []int{20, 50, 100, 200}
-	clipLabels := []string{"20 条", "50 条", "100 条", "200 条"}
+	clipLabels := []string{tr(i18n.KeyUiShelfSettings02ca52cc), tr(i18n.KeyUiShelfSettingsB5ff0dec), tr(i18n.KeyUiShelfSettingsF38883d2), tr(i18n.KeyUiShelfSettings2f00b491)}
 	clipSel := 1
 	for i, v := range clipOpts {
 		if clipMax == v {
@@ -801,7 +802,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 			break
 		}
 	}
-	label60("剪贴板保留上限", x+18, rowY+14, 12.5, t.text, 500, 120)
+	label60(tr(i18n.KeyUiShelfWorkbench60Ceecc062), x+18, rowY+14, 12.5, t.text, 500, 120)
 	segmented60(t, clipLabels, x+144, rowY+8, w-162, 30, clipSel, func(idx int) {
 		if canAct && idx >= 0 && idx < len(clipOpts) {
 			a.pushNative("ClipboardMaxItems", clipOpts[idx])
@@ -820,7 +821,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 			break
 		}
 	}
-	label60("单条文本上限", x+18, rowY+14, 12.5, t.text, 500, 120)
+	label60(tr(i18n.KeyUiShelfWorkbench60C38256d8), x+18, rowY+14, 12.5, t.text, 500, 120)
 	segmented60(t, byteLabels, x+144, rowY+8, w-162, 30, byteSel, func(idx int) {
 		if canAct && idx >= 0 && idx < len(byteOpts) {
 			a.pushNative("ClipboardMaxItemBytes", byteOpts[idx])
@@ -831,7 +832,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 	rowY += 48
 	inboxMax := int(a.leafFloat("NotificationInboxMaxItems", 80))
 	inboxOpts := []int{40, 80, 120, 200}
-	inboxLabels := []string{"40 条", "80 条", "120 条", "200 条"}
+	inboxLabels := []string{tr(i18n.KeyUiShelfSettings82168a81), tr(i18n.KeyUiShelfSettings8c17c6be), tr(i18n.KeyUiShelfSettingsEb14a18a), tr(i18n.KeyUiShelfSettings2f00b491)}
 	inboxSel := 1
 	for i, v := range inboxOpts {
 		if inboxMax == v {
@@ -839,7 +840,7 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 			break
 		}
 	}
-	label60("收件箱保留上限", x+18, rowY+14, 12.5, t.text, 500, 120)
+	label60(tr(i18n.KeyUiShelfWorkbench60E3de3743), x+18, rowY+14, 12.5, t.text, 500, 120)
 	segmented60(t, inboxLabels, x+144, rowY+8, w-162, 30, inboxSel, func(idx int) {
 		if canAct && idx >= 0 && idx < len(inboxOpts) {
 			a.pushNative("NotificationInboxMaxItems", inboxOpts[idx])

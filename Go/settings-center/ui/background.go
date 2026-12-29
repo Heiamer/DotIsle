@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"errors"
 	"fmt"
 	"image"
@@ -258,25 +259,25 @@ func loadWallpaper(path string, blur float64, maxW, maxH int) (*ui.Bitmap, error
 func decodeWallpaper(path string, maxW, maxH int, cover bool) (*image.NRGBA, error) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
-		return nil, errors.New("找不到图片，请重新选择")
+		return nil, errors.New(tr(i18n.KeyUiBackgroundA73f1344))
 	}
 	if info.Size() > wallpaperMaxBytes {
-		return nil, errors.New("图片超过 64 MB，请选择较小的图")
+		return nil, errors.New(tr(i18n.KeyUiBackground8a66f819))
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, errors.New("无法打开图片")
+		return nil, errors.New(tr(i18n.KeyUiBackgroundC83c7045))
 	}
 	defer file.Close()
 	// The decoders for PNG, JPEG, GIF, BMP and WebP are registered by mygo's own
 	// DecodeBitmap imports, so plain image.Decode covers the same set as image::.
 	img, _, err := image.Decode(file)
 	if err != nil {
-		return nil, errors.New("图片损坏或格式不支持，请选择 PNG、JPEG 或 BMP")
+		return nil, errors.New(tr(i18n.KeyUiBackground2ca91889))
 	}
 	b := img.Bounds()
 	if b.Dx() == 0 || b.Dy() == 0 {
-		return nil, errors.New("图片尺寸无效")
+		return nil, errors.New(tr(i18n.KeyUiBackgroundC0b5a913))
 	}
 	if b.Dx() > maxW || b.Dy() > maxH {
 		w, h := fitWithin(b.Dx(), b.Dy(), maxW, maxH)
@@ -511,18 +512,18 @@ func (a *App) importBackground(src string) error {
 	}
 	dir := filepath.Join(a.Data, "Backgrounds")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return errors.New("无法保存图片目录")
+		return errors.New(tr(i18n.KeyUiBackground5bd7eb64))
 	}
 	dst := filepath.Join(dir, fmt.Sprintf("theme-0-%d.png", time.Now().UnixNano()))
 	f, err := os.Create(dst)
 	if err != nil {
-		return errors.New("无法保存背景图片")
+		return errors.New(tr(i18n.KeyUiBackgroundF49da785))
 	}
 	encoded := png.Encode(f, img)
 	closed := f.Close()
 	if encoded != nil || closed != nil {
 		os.Remove(dst)
-		return errors.New("无法保存背景图片")
+		return errors.New(tr(i18n.KeyUiBackgroundF49da785))
 	}
 	old := a.Prefs
 	if len(a.Prefs.Backgrounds) == 0 {
@@ -549,7 +550,7 @@ func (a *App) savePrefsErr() error {
 		if a.PrefsLoadErr != nil {
 			return a.PrefsLoadErr
 		}
-		return prefs.ErrPrefs("偏好文件异常，原文件已保留（只读保护）")
+		return prefs.ErrPrefs(tr(i18n.KeyUiBackground121037be))
 	}
 	prefsPath, _, _ := prefs.Paths(a.Data)
 	if a.Connected {

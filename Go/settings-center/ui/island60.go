@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"image"
 	"maps"
 	"math"
@@ -64,11 +65,11 @@ type islandDraft60 struct {
 }
 
 var islandModuleLabels60 = map[string][2]string{
-	"music":        {"音乐与歌词", "封面、逐字歌词，滚轮调节音量"},
-	"devices":      {"设备连接与电量", "耳机、鼠标与手柄连接即时弹出"},
-	"verification": {"验证码与消息", "识别短信验证码并隐藏通知正文"},
-	"focus":        {"专注与喝水提醒", "番茄钟卫星岛与喝水打卡"},
-	"quota":        {"AI 额度监控（可选扩展）", "追踪常用 AI 模型配额与余额"},
+	"music":        {tr(i18n.KeyUiIsland60768d60e4), tr(i18n.KeyUiIsland604a89824c)},
+	"devices":      {tr(i18n.KeyUiIsland60C2934f79), tr(i18n.KeyUiIsland6060018aa8)},
+	"verification": {tr(i18n.KeyUiIsland6054000414), tr(i18n.KeyUiIsland6070f6fbb7)},
+	"focus":        {tr(i18n.KeyUiIsland60B4e3b20f), tr(i18n.KeyUiIsland60Cbcf1f7f)},
+	"quota":        {tr(i18n.KeyUiIsland60A21eb6f8), tr(i18n.KeyUiIsland608a21bc75)},
 }
 
 func numeric60(value any) (float64, bool) {
@@ -347,8 +348,8 @@ func (a *App) syncIslandNative60(d *islandDraft60) {
 
 func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
 	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "monitor", "实时预览", x, y, w)
-	segmented60(t, []string{"收起", "双活", "展开"}, x+w-174, y+8, 162, 30, a.islandPreview60, func(i int) {
+	top := cardHead60(t, "monitor", tr(i18n.KeyUiIsland60F95aacf3), x, y, w)
+	segmented60(t, []string{tr(i18n.KeyUiIsland605d581564), tr(i18n.KeyUiIsland60547c0f3f), tr(i18n.KeyUiIsland60B0e24833)}, x+w-174, y+8, 162, 30, a.islandPreview60, func(i int) {
 		a.islandPreview60 = i
 	})
 	state := &a.nativeIslandPreview60
@@ -377,11 +378,11 @@ func (a *App) islandPreviewCard60(t *tokens60, x, y, w, h float32) {
 		ui.Image(state.frame.Bitmap).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(areaX+6), s.Top(areaY+6), s.Width(areaW-12), s.Height(areaH-12)).IgnoreInput(true)
 		return
 	}
-	message := "正在连接灵动岛…"
+	message := tr(i18n.KeyUiIsland605da2cb76)
 	if a.Connected {
-		message = "正在读取原生预览…"
+		message = tr(i18n.KeyUiIsland60D280bad1)
 		if hidden {
-			message = "灵动岛已隐藏，预览暂停"
+			message = tr(i18n.KeyUiIsland607b91058d)
 		} else if state.mode == a.islandPreview60 && state.err != "" {
 			message = state.err
 		}
@@ -506,7 +507,7 @@ func (a *App) requestIslandPreview60() {
 		}
 		state.pending = false
 		if a.islandPreview60 == mode {
-			state.failed(mode, key, "生成灵动岛预览时发生内部异常")
+			state.failed(mode, key, tr(i18n.KeyUiIsland602ebfb88d))
 		}
 	})
 }
@@ -617,7 +618,7 @@ func islandModuleHasNativeToggle60(key string) bool {
 
 func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
 	card60(t, x, y, w, h, themes.RadiusCard60)
-	heading60("上岛模块", x+22, y+18, 15, t.text, 180)
+	heading60(tr(i18n.KeyUiIsland60287d9293), x+22, y+18, 15, t.text, 180)
 	const rowH float32 = 60
 	drag := &a.islandModuleDrag60
 	for i, key := range a.islandDraft.order {
@@ -625,7 +626,7 @@ func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
 		modKey := key
 		label := islandModuleLabels60[key]
 		cursor := y + 52 + float32(i)*rowH
-		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(s.Position(s.Absolute), s.Left(x+16), s.Top(cursor+12), s.Width(24), s.Height(36), s.Radius(6), s.Cursor(s.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
+		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(s.Position(s.Absolute), s.Left(x+16), s.Top(cursor+12), s.Width(24), s.Height(36), s.Radius(6), s.Cursor(s.CursorGrab)).Label(tr(i18n.KeyUiIsland2087c702fd) + label[0] + tr(i18n.KeyUiIsland2020ee03ce))
 		var startY float32
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
@@ -687,7 +688,7 @@ func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
 				a.islandDraft.dirty = true
 			}).Label(label[0])
 		} else {
-			chip60(t, "核心常驻", x+w-88, cursor+19, 66, 22, t.blue, false)
+			chip60(t, tr(i18n.KeyUiIsland20C1810cf9), x+w-88, cursor+19, 66, 22, t.blue, false)
 		}
 	}
 }
@@ -732,14 +733,14 @@ func (a *App) applyIsland60() {
 		size = "Mini"
 	}
 	updates := []islandNativeUpdate60{
-		{"IslandSizeMode", "岛屿形态", size},
-		{"HideIslandWhenFullscreen", "全屏隐藏", d.hideFullscreen},
-		{"DeviceRemindersEnabled", "设备提醒", d.modules["devices"]},
-		{"VerificationCodeEnabled", "验证码", d.modules["verification"]},
-		{"MotionRadius", "展开圆角", d.cornerRadius},
-		{"IslandModuleOrder", "上岛模块排序", d.order},
-		{"IslandTopGap", "顶部悬空距", d.topGap},
-		{"IslandDualSatellite", "双活分离卫星岛", d.dualSatellite},
+		{"IslandSizeMode", tr(i18n.KeyUiIsland60E90cb014), size},
+		{"HideIslandWhenFullscreen", tr(i18n.KeyUiIsland60C17e5b3d), d.hideFullscreen},
+		{"DeviceRemindersEnabled", tr(i18n.KeyUiIsland601718ca38), d.modules["devices"]},
+		{"VerificationCodeEnabled", tr(i18n.KeyUiExtensions203e3d59a2), d.modules["verification"]},
+		{"MotionRadius", tr(i18n.KeyUiIsland603806e905), d.cornerRadius},
+		{"IslandModuleOrder", tr(i18n.KeyUiIsland603df91070), d.order},
+		{"IslandTopGap", tr(i18n.KeyUiIsland200b09919d), d.topGap},
+		{"IslandDualSatellite", tr(i18n.KeyUiIsland60E53dcdfb), d.dualSatellite},
 	}
 	quotaSettings, sendQuota, quotaFailure := a.quotaApply60(d)
 	preFailures := []string{}
@@ -774,9 +775,9 @@ func (a *App) applyIsland60() {
 		if sendQuota {
 			a.onCommand("aiQuotaConfigure", quotaSettings)
 		}
-		toast := "设置请求已发送"
+		toast := tr(i18n.KeyUiIsland60A2fd86ca)
 		if quotaFailure != "" {
-			toast = "设置请求已发送；" + quotaFailure
+			toast = tr(i18n.KeyUiIsland60914fb361) + quotaFailure
 		}
 		a.pushToast(toast)
 		return
@@ -786,7 +787,7 @@ func (a *App) applyIsland60() {
 		a.applyAsync(func() { a.finishIslandApply60(failures, applied, d, localErr) })
 	}, func(any) {
 		failures := append([]string{}, preFailures...)
-		failures = append(failures, "应用设置时发生内部异常")
+		failures = append(failures, tr(i18n.KeyUiIsland6088a52f77))
 		a.finishIslandApply60(failures, nil, d, localErr)
 	})
 }
@@ -800,21 +801,21 @@ func (a *App) quotaApply60(d islandDraft60) (map[string]any, bool, string) {
 		return nil, false, ""
 	}
 	if !d.native.quotaKnown {
-		return nil, false, "AI 额度（缺少当前设置快照，未提交）"
+		return nil, false, tr(i18n.KeyUiIsland60Ada61ebd)
 	}
 	quota, ok := a.State["aiQuota"].(map[string]any)
 	if !ok {
-		return nil, false, "AI 额度（缺少当前设置快照，未提交）"
+		return nil, false, tr(i18n.KeyUiIsland60Ada61ebd)
 	}
 	qs, ok := quota["settings"].(map[string]any)
 	if !ok {
-		return nil, false, "AI 额度（缺少当前设置快照，未提交）"
+		return nil, false, tr(i18n.KeyUiIsland60Ada61ebd)
 	}
 	fiveHour, okFive := stateFloat(qs, "fiveHour")
 	weekly, okWeekly := stateFloat(qs, "weekly")
 	currency := stateString(qs, "", "relayCurrency")
 	if !okFive || !okWeekly || currency == "" {
-		return nil, false, "AI 额度（当前设置快照不完整，未提交）"
+		return nil, false, tr(i18n.KeyUiIsland60F22c67e7)
 	}
 	return map[string]any{
 		"enabled":       d.modules["quota"],
@@ -849,9 +850,9 @@ func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings ma
 	}
 	reply, err := a.requestIsland60("aiQuotaConfigure", quotaSettings)
 	if err != nil {
-		failures = append(failures, "AI 额度（"+err.Error()+"）")
+		failures = append(failures, tr(i18n.KeyUiIsland60771ab2d1)+err.Error()+"）")
 	} else if reply["success"] != true {
-		failures = append(failures, "AI 额度")
+		failures = append(failures, tr(i18n.KeyWidgetQuotaTitle))
 	} else {
 		applied["aiQuotaConfigure"] = true
 	}
@@ -904,12 +905,12 @@ func (a *App) finishIslandApply60(failures []string, applied map[string]bool, se
 	}
 	switch {
 	case len(failures) == 0 && localErr == nil:
-		a.pushToast("原生设置已应用")
+		a.pushToast(tr(i18n.KeyUiIsland60E9840b34))
 	case len(failures) == 0:
-		a.pushToast("原生设置已应用；本地预览保存失败：" + localErr.Error())
+		a.pushToast(tr(i18n.KeyUiIsland601a93b687) + localErr.Error())
 	case localErr == nil:
-		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览已保存")
+		a.pushToast(tr(i18n.KeyUiIsland604fdbd1e9) + strings.Join(failures, "、") + tr(i18n.KeyUiIsland6021b33e1f))
 	default:
-		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览保存失败：" + localErr.Error())
+		a.pushToast(tr(i18n.KeyUiIsland604fdbd1e9) + strings.Join(failures, "、") + tr(i18n.KeyUiIsland607d9c0fa0) + localErr.Error())
 	}
 }

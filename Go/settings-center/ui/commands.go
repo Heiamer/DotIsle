@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 
 	"dotisle/settings/diagnostics"
@@ -32,7 +33,7 @@ func (a *App) command(name string, value any) {
 		})
 	}, func(any) {
 		a.resetCommandState(name)
-		a.pushToast("执行命令时发生内部异常，请重试。")
+		a.pushToast(tr(i18n.KeyUiCommandsA5ead683))
 	})
 }
 
@@ -51,7 +52,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 	a.resetCommandState(name)
 	if err != nil {
 		a.RecordRuntimeError(diagnostics.CategoryIPC, "COMMAND_REQUEST_FAILED", err.Error(), name)
-		a.pushToast("请求失败：" + err.Error())
+		a.pushToast(tr(i18n.KeyUiCommands2b50c241) + err.Error())
 		return false
 	}
 	if reply["success"] != true {
@@ -64,43 +65,43 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		}
 		message := stateString(reply, "", "message")
 		if message == "" {
-			message = stateString(reply, "操作未成功，请重试。", "error")
+			message = stateString(reply, tr(i18n.KeyUiCommandsC571e7e9), "error")
 		}
 		a.RecordRuntimeError(diagnostics.CategoryIPC, "COMMAND_REJECTED", message, name)
-		a.pushToast(fmt.Sprintf("操作失败：%s", message))
+		a.pushToast(fmt.Sprintf(tr(i18n.KeyUiCommands4b3a0a66), message))
 		return false
 	}
 	switch name {
 	case "pluginActionInvoke":
-		a.pushToast(stateString(reply, "插件操作已提交", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommands96afc270), "message"))
 	case "pluginInstall":
-		a.pushToast("插件已导入")
+		a.pushToast(tr(i18n.KeyUiCommands6796451a))
 	case "pluginCardsRefresh":
-		a.pushToast(stateString(reply, "已重新扫描轻量插件卡片", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommands322d5382), "message"))
 	case "aiQuotaSourceTrigger":
-		a.pushToast(stateString(reply, "余额检测方式已保存", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommands0ced3cdb), "message"))
 	case "aiSessionConfigure":
-		a.pushToast(stateString(reply, "已保存 AI 会话追踪设置", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommandsCfb3b173), "message"))
 	case "aiSessionRespond":
-		a.pushToast(stateString(reply, "审批操作已提交", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommandsC76cbea6), "message"))
 	case "aiSessionFocus":
-		a.pushToast(stateString(reply, "已切换到目标窗口", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommandsA14fc091), "message"))
 	case "calendarConfigure", "calendarRefresh", "calendarSourceAdd", "calendarSourceRemove", "calendarOpenMeeting":
-		a.pushToast(stateString(reply, "已更新日历同步配置", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommandsCc4ee048), "message"))
 	case "imConfigure":
-		a.pushToast(stateString(reply, "已保存 IM 消息聚合设置", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommands341a82e5), "message"))
 	case "imRefresh":
-		a.pushToast(stateString(reply, "已刷新 IM 消息聚合状态", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommands7ed64550), "message"))
 	case "imFocus":
-		a.pushToast(stateString(reply, "已跳回原窗口", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommands189cb635), "message"))
 	case "imDismiss":
-		a.pushToast(stateString(reply, "已标记未读会话为已读", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommandsB5e65c64), "message"))
 	case "shelfClear", "clipboardClear", "inboxMarkAllRead", "inboxRefresh", "inboxClear":
-		a.pushToast(stateString(reply, "操作已完成", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommands43afc7c5), "message"))
 	case "updateReview":
 		version, channel := stateString(reply, "", "version"), stateString(reply, "", "channel")
 		if version == "" || (channel != "stable" && channel != "beta") {
-			a.pushToast("更新信息不完整，请重新检查。")
+			a.pushToast(tr(i18n.KeyUiCommands99cd604e))
 			return false
 		}
 		a.updateNotes = &updateNotes{version: version, channel: channel, source: stateString(reply, "", "source"),
@@ -128,7 +129,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 			a.State = map[string]any{}
 		}
 		a.State["reminderPlugins"] = reminders
-		a.pushToast("已保存")
+		a.pushToast(tr(i18n.KeyUiCommandsCdfab96f))
 		dirty = true
 	}
 	if today, ok := reply["hydrationToday"]; ok {
@@ -136,7 +137,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 			a.State = map[string]any{}
 		}
 		a.State["hydrationToday"] = today
-		a.pushToast(stateString(reply, "已记录喝水", "message"))
+		a.pushToast(stateString(reply, tr(i18n.KeyUiCommandsC80832f5), "message"))
 		dirty = true
 	}
 	if quota, ok := reply["aiQuota"]; ok {

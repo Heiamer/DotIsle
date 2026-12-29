@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strconv"
 )
@@ -46,8 +47,8 @@ func (a *App) hydrationHeader60(t *tokens60, right float32) {
 		serving = 250
 	}
 	available := a.Connected && ok
-	label := fmt.Sprintf("记录 +%dmL", int(serving))
-	Button60(t, "顶部记录喝水", right-116, 10, 116, 32, label, "plus", 0, available, func() {
+	label := fmt.Sprintf(tr(i18n.KeyUiExtensions603300c658), int(serving))
+	Button60(t, tr(i18n.KeyUiExtensions6054efc1f2), right-116, 10, 116, 32, label, "plus", 0, available, func() {
 		a.command("hydrationRecord", nil)
 	})
 }

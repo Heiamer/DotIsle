@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"dotisle/settings/i18n"
 	"image"
 	"io"
 	"os"
@@ -58,11 +59,11 @@ func parseAppFolderEditorItems(value string) ([]string, string) {
 	}
 	items := strings.Split(strings.ReplaceAll(value, "\r\n", "\n"), "\n")
 	if len(items) > 16 {
-		return nil, "最多保存 16 行。桌面读取前 9 行。"
+		return nil, tr(i18n.KeyUiAppFolderEditorBfbf889d)
 	}
 	for _, item := range items {
 		if len(item) > 1024 || strings.ContainsFunc(item, unicode.IsControl) {
-			return nil, "每行最多 1024 字节，且不能包含控制字符。"
+			return nil, tr(i18n.KeyUiAppFolderEditor226e3809)
 		}
 	}
 	return items, ""
@@ -146,7 +147,7 @@ func (a *App) triggerAppFolderPreviewLoad(state *appFolderEditor, items []string
 		state.loading = false
 		state.failedItems = value
 		state.retryAfter = time.Now().Add(appFolderPreviewPanicBackoff)
-		state.previewErr = "图标预览加载异常，已暂停自动重试"
+		state.previewErr = tr(i18n.KeyUiAppFolderEditorB48e4203)
 	})
 	return true
 }
@@ -154,8 +155,8 @@ func (a *App) triggerAppFolderPreviewLoad(state *appFolderEditor, items []string
 func (a *App) appFolderEditorFields(p *Palette, e *widgetEditorState, y float32) {
 	state := &e.appFolder
 	s := &p.Scheme
-	Label("应用条目 · 每行一条，图标路径可省略", 28, y, 12, s.OnSurfaceVariant, true, 504)
-	Label("名称|目标|图标路径", 28, y+18, 11, s.OnSurfaceVariant, false, 504)
+	Label(tr(i18n.KeyUiAppFolderEditor7067c4a6), 28, y, 12, s.OnSurfaceVariant, true, 504)
+	Label(tr(i18n.KeyUiAppFolderEditor1bba9b9c), 28, y+18, 11, s.OnSurfaceVariant, false, 504)
 	field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(y+38), style.Width(504), style.Height(88))
 	surfaceStyle(&field, p, s.Container, FieldRadius)
 	itemsSig := ui.NewSignal(state.items)
@@ -196,7 +197,7 @@ func (a *App) appFolderEditorFields(p *Palette, e *widgetEditorState, y float32)
 		x += 38
 	}
 	if x > 28 {
-		hint := "图片预览支持 PNG、JPEG、BMP · 系统图标在桌面显示"
+		hint := tr(i18n.KeyUiAppFolderEditorFf278675)
 		hintColor := s.OnSurfaceVariant
 		if state.previewErr != "" && state.failedItems == state.items {
 			hint = state.previewErr

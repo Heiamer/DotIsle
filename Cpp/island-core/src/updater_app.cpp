@@ -1,6 +1,7 @@
 // 独立纯 C++23 点屿更新器（DotIsle.Updater.exe）：
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
+#include "i18n_catalog.h"
 #include "utf8_util.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -48,8 +49,8 @@ constexpr float kCardR = 28.f;
 constexpr float kPi = 3.14159265358979323846f;
 
 struct UiState {
-    std::wstring title = L"正在准备更新";
-    std::wstring subtitle = L"请保持点屿运行，完成后将自动重启";
+    std::wstring title = island::i18n::trWCStr(island::i18n::TextKey::UpdaterStatusPreparing);
+    std::wstring subtitle = island::i18n::trWCStr(island::i18n::TextKey::UpdaterStatusKeepRunningFull);
     std::wstring value;
     float progress = -1.f; // <0 表示不确定往复彗星，0..1 表示确定进度
     bool done = false;
@@ -84,7 +85,7 @@ island::accessibility::SemanticTree buildUpdaterSurfaceTree(const AppCtx& ctx, c
     island::accessibility::NativeSurfaceDescriptor desc{};
     desc.kind = island::accessibility::NativeSurfaceKind::UpdaterOverlay;
     desc.visible = ctx.hwnd && IsWindowVisible(ctx.hwnd) != FALSE;
-    desc.title = s.title.empty() ? L"点屿更新服务" : s.title;
+    desc.title = s.title.empty() ? island::i18n::trWCStr(island::i18n::TextKey::UpdaterAppTitle) : s.title;
     desc.summary = s.subtitle;
     if (!s.value.empty()) {
         if (!desc.summary.empty()) desc.summary += L" · ";
@@ -322,7 +323,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float rightEdge = card.right - pad;
     if (fLabel) {
         brush->SetColor(D2D1::ColorF(highContrast ? hcText : 0xa8aab0u, 1.f));
-        static constexpr std::wstring_view kHdr = L"软件更新";
+        const std::wstring_view kHdr = island::i18n::trWCStr(island::i18n::TextKey::UpdaterUiHeader);
         rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
     }
     if (fTitle) {
@@ -391,12 +392,12 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     // 底部状态栏
     if (fFoot) {
         brush->SetColor(D2D1::ColorF(highContrast ? hcText : 0xb8bcc4u, 1.f));
-        static constexpr std::wstring_view kSvc = L"点屿更新服务";
+        const std::wstring_view kSvc = island::i18n::trWCStr(island::i18n::TextKey::UpdaterAppTitle);
         rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
     }
     if (fFootR) {
         brush->SetColor(D2D1::ColorF(highContrast ? hcText : 0xb8bcc4u, 1.f));
-        std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
+        std::wstring_view hint = s.failed ? island::i18n::trWCStr(island::i18n::TextKey::UpdaterUiKeptOriginal) : (s.progress >= 1.f ? island::i18n::trWCStr(island::i18n::TextKey::UpdaterUiDoneReady) : island::i18n::trWCStr(island::i18n::TextKey::UpdaterUiKeepRunning));
         rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
     }
 
@@ -665,54 +666,54 @@ bool safeRelative(const fs::path& rel) {
 bool collectFiles(const fs::path& root, std::vector<fs::path>& files, std::wstring& err) {
     std::error_code ec;
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-    if (ec) { err = L"无法读取更新包目录"; return false; }
+    if (ec) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrReadPkgDir); return false; }
     for (; it != end; it.increment(ec)) {
-        if (ec) { err = L"遍历更新包失败"; return false; }
+        if (ec) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrWalkPkg); return false; }
         std::error_code sec;
         const auto status = fs::symlink_status(it->path(), sec);
-        if (sec) { err = L"读取更新包文件状态失败"; return false; }
-        if (fs::is_symlink(status)) { err = L"更新包包含链接，已拒绝"; return false; }
+        if (sec) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrStatPkg); return false; }
+        if (fs::is_symlink(status)) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrSymlink); return false; }
         if (!fs::is_regular_file(status)) continue;
         const fs::path rel = fs::relative(it->path(), root, sec);
-        if (sec || !safeRelative(rel)) { err = L"更新包包含无效路径"; return false; }
+        if (sec || !safeRelative(rel)) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrInvalidPath); return false; }
         files.push_back(rel);
     }
-    if (ec) { err = L"遍历更新包失败"; return false; }
+    if (ec) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrWalkPkg); return false; }
     return true;
 }
 
 bool validatePayload(const fs::path& root, const std::wstring& version, std::vector<fs::path>& files, std::wstring& err) {
     std::error_code ec;
-    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) { err = L"更新包缺少 LyricIsland.exe"; return false; }
+    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrMissingExe); return false; }
     if (!collectFiles(root, files, err)) return false;
     std::ifstream ifs(root / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
-    if (!ifs) { err = L"更新包缺少 Assets/RuntimeFiles.json 校验清单"; return false; }
+    if (!ifs) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrMissingManifest); return false; }
     const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
     const RuntimeInventory inv = parseInventory(raw);
     if (!inv.present || inv.schema != 1 || inv.product != L"DotIsle" || inv.version != version) {
-        err = L"更新包文件清单与目标版本不符";
+        err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrVersionMismatch);
         return false;
     }
     std::map<std::wstring, std::wstring> declared;
     for (const auto& [name, hash] : inv.files) {
         if (hash.size() != 64 || hash.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-            err = L"更新包清单包含无效摘要";
+            err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrInvalidHash);
             return false;
         }
         const fs::path rel(name);
-        if (!safeRelative(rel)) { err = L"更新包清单包含无效路径"; return false; }
+        if (!safeRelative(rel)) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrManifestPath); return false; }
         declared[lowerCopy(normalizeRelative(name))] = hash;
     }
-    if (declared.find(L"lyricisland.exe") == declared.end()) { err = L"更新包清单缺少 LyricIsland.exe"; return false; }
-    if (declared.size() + 1 != files.size()) { err = L"更新包文件与清单不符"; return false; }
+    if (declared.find(L"lyricisland.exe") == declared.end()) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrManifestExe); return false; }
+    if (declared.size() + 1 != files.size()) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrFileMismatch); return false; }
     for (const auto& rel : files) {
         const std::wstring key = lowerCopy(rel.wstring());
         if (key == L"assets\\runtimefiles.json") continue;
         const auto it = declared.find(key);
-        if (it == declared.end()) { err = L"更新包包含清单外文件：" + rel.wstring(); return false; }
+        if (it == declared.end()) { err = island::i18n::trWStr(island::i18n::TextKey::UpdaterErrExtraFile) + rel.wstring(); return false; }
         const std::wstring actual = sha256File(root / rel);
         if (actual.empty() || _wcsicmp(actual.c_str(), it->second.c_str()) != 0) {
-            err = L"更新文件摘要不符：" + rel.wstring();
+            err = island::i18n::trWStr(island::i18n::TextKey::UpdaterErrHashMismatch) + rel.wstring();
             return false;
         }
     }
@@ -809,12 +810,12 @@ bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, size_t& s
     const auto pids = appProcessesInDirectory(targetDir);
     if (pids.empty()) return true;
     stoppedCount = pids.size();
-    log.write(L"发现同目录运行中的点屿进程，正在请求退出");
+    log.write(island::i18n::trWCStr(island::i18n::TextKey::UpdaterLogReqExit));
     for (const DWORD pid : pids) {
         WindowCloseContext context{pid};
         EnumWindows(closeProcessWindow, reinterpret_cast<LPARAM>(&context));
     }
-    if (waitNoAppProcesses(targetDir, 4000)) { log.write(L"同目录进程已退出"); return true; }
+    if (waitNoAppProcesses(targetDir, 4000)) { log.write(island::i18n::trWCStr(island::i18n::TextKey::UpdaterLogExited)); return true; }
     for (const DWORD pid : appProcessesInDirectory(targetDir)) {
         const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
         if (!process) continue;
@@ -822,8 +823,8 @@ bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, size_t& s
         WaitForSingleObject(process, 2000);
         CloseHandle(process);
     }
-    if (waitNoAppProcesses(targetDir, 2500)) { log.write(L"已结束未退出的同目录进程"); return true; }
-    err = L"无法关闭同目录的点屿进程，请手动退出后重试";
+    if (waitNoAppProcesses(targetDir, 2500)) { log.write(island::i18n::trWCStr(island::i18n::TextKey::UpdaterLogTerminated)); return true; }
+    err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrCloseProc);
     return false;
 }
 
@@ -835,7 +836,7 @@ bool copyReplace(const fs::path& src, const fs::path& dst, std::wstring& err) {
     ec.clear();
     fs::copy_file(src, temp, fs::copy_options::overwrite_existing, ec);
     if (ec) {
-        err = L"无法写入临时文件：" + dst.filename().wstring();
+        err = island::i18n::trWStr(island::i18n::TextKey::UpdaterErrWriteTemp) + dst.filename().wstring();
         return false;
     }
     for (int retry = 0; retry < 40; ++retry) {
@@ -845,7 +846,7 @@ bool copyReplace(const fs::path& src, const fs::path& dst, std::wstring& err) {
         Sleep(100);
     }
     fs::remove(temp, ec);
-    err = L"无法替换文件：" + dst.filename().wstring();
+    err = island::i18n::trWStr(island::i18n::TextKey::UpdaterErrReplaceFile) + dst.filename().wstring();
     return false;
 }
 
@@ -860,13 +861,13 @@ void rollbackFiles(const fs::path& targetDir, const fs::path& backupDir, const s
         const fs::path dst = targetDir / it->rel;
         if (it->existed) {
             std::wstring err;
-            if (copyReplace(backupDir / it->rel, dst, err)) log.write(L"已回滚文件：" + it->rel.wstring());
-            else log.write(L"回滚文件失败：" + it->rel.wstring() + L" " + err);
+            if (copyReplace(backupDir / it->rel, dst, err)) log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogRolledBack) + it->rel.wstring());
+            else log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogRollbackFail) + it->rel.wstring() + L" " + err);
         } else {
             ec.clear();
             fs::remove(dst, ec);
-            if (ec) log.write(L"回滚删除失败：" + it->rel.wstring());
-            else log.write(L"已移除新文件：" + it->rel.wstring());
+            if (ec) log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogRollbackDelFail) + it->rel.wstring());
+            else log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogRemovedNew) + it->rel.wstring());
         }
     }
 }
@@ -875,7 +876,7 @@ bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::
                   const std::vector<fs::path>& files, UpdateLog& log,
                   std::vector<ChangedFile>& changed, std::wstring& err) {
     for (const auto& rel : files) {
-        if (!safeRelative(rel)) { err = L"更新包包含无效路径"; return false; }
+        if (!safeRelative(rel)) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrInvalidPath); return false; }
         if (_wcsicmp(rel.begin()->wstring().c_str(), L"Data") == 0) continue;
         const fs::path src = srcRoot / rel;
         const fs::path dst = targetDir / rel;
@@ -894,7 +895,7 @@ bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::
             fs::create_directories(backup.parent_path(), ec);
             ec.clear();
             fs::copy_file(dst, backup, fs::copy_options::overwrite_existing, ec);
-            if (ec) { err = L"无法备份文件：" + rel.wstring(); return false; }
+            if (ec) { err = island::i18n::trWStr(island::i18n::TextKey::UpdaterErrBackupFile) + rel.wstring(); return false; }
             if (!copyReplace(src, dst, err)) return false;
             changed.push_back(ChangedFile{rel, true});
         } else {
@@ -902,7 +903,7 @@ bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::
             changed.push_back(ChangedFile{rel, false});
         }
     }
-    log.write(L"已替换 " + std::to_wstring(changed.size()) + L" 个文件");
+    log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogReplacedPrefix) + std::to_wstring(changed.size()) + island::i18n::trWCStr(island::i18n::TextKey::UpdaterLogReplacedSuffix));
     return true;
 }
 
@@ -934,7 +935,7 @@ void cleanupObsolete(const fs::path& targetDir, const RuntimeInventory& oldInv, 
         if (actual.empty() || _wcsicmp(actual.c_str(), hash.c_str()) != 0) continue;
         ec.clear();
         if (!fs::remove(file, ec) || ec) continue;
-        log.write(L"已清理旧版本文件：" + key);
+        log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogCleanedOld) + key);
         fs::path parent = file.parent_path();
         while (parent != targetDir && parent != targetDir.root_path()) {
             ec.clear();
@@ -961,7 +962,7 @@ fs::path systemTarPath() {
 
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
     std::error_code ec;
-    if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
+    if (!fs::is_regular_file(exe, ec)) { err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrExeNotFound); return false; }
     std::wstring command = island::quoteWinArg(exe.wstring());
     std::vector<wchar_t> buffer(command.begin(), command.end());
     buffer.push_back(L'\0');
@@ -969,7 +970,7 @@ bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool co
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), buffer.data(), nullptr, nullptr, FALSE, 0, nullptr, cwd.c_str(), &si, &pi)) {
-        err = L"无法启动程序：" + std::to_wstring(GetLastError());
+        err = island::i18n::trWStr(island::i18n::TextKey::UpdaterErrLaunchFailed) + std::to_wstring(GetLastError());
         log.write(err);
         return false;
     }
@@ -978,11 +979,11 @@ bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool co
         const DWORD wait = WaitForSingleObject(pi.hProcess, 4500);
         DWORD code = 0;
         ok = wait == WAIT_TIMEOUT && GetExitCodeProcess(pi.hProcess, &code) && code == STILL_ACTIVE;
-        if (!ok) err = L"新版启动后未能保持运行";
+        if (!ok) err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrExitedEarly);
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    if (ok) log.write(L"已启动：" + exe.wstring());
+    if (ok) log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogLaunched) + exe.wstring());
     else log.write(err);
     return ok;
 }
@@ -1051,7 +1052,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     ctx.hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE,
+        wc.lpszClassName, island::i18n::trWCStr(island::i18n::TextKey::UpdaterAppTitle), WS_POPUP | WS_VISIBLE,
         ctx.winX, ctx.winY, static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH),
         nullptr, nullptr, inst, nullptr);
     if (!ctx.hwnd) {
@@ -1075,11 +1076,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     std::thread worker([&]() {
         if (previewMode) {
-            setUi(L"正在下载更新 v" + version, L"已下载 14.2 MB / 24.8 MB · 来源 GitCode", L"57%", 0.57f);
+            setUi(island::i18n::trWStr(island::i18n::TextKey::UpdaterUiDownloadingV) + version, island::i18n::trWCStr(island::i18n::TextKey::UpdaterUiDemoDl), L"57%", 0.57f);
             Sleep(1800);
-            setUi(L"正在安装更新 v" + version, L"正在校验并替换文件，请勿关闭…", L"", -1.f);
+            setUi(island::i18n::trWStr(island::i18n::TextKey::UpdaterUiInstallingV) + version, island::i18n::trWCStr(island::i18n::TextKey::UpdaterUiVerifying), L"", -1.f);
             Sleep(1800);
-            setUi(L"更新已完成 v" + version, L"点屿已就绪，即将重新启动", L"100%", 1.f);
+            setUi(island::i18n::trWStr(island::i18n::TextKey::UpdaterUiCompletedV) + version, island::i18n::trWCStr(island::i18n::TextKey::UpdaterUiRestarting), L"100%", 1.f);
             Sleep(1200);
             exitCode.store(0, std::memory_order_release);
             ctx.quit.store(true, std::memory_order_release);
@@ -1088,7 +1089,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
         UpdateLog log;
         log.open(targetDir, version);
-        log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" + packageFile.wstring());
+        log.write(island::i18n::trWStr(island::i18n::TextKey::UpdaterLogStartInstall) + version + island::i18n::trWStr(island::i18n::TextKey::UpdaterLogTargetDir) + targetDir.wstring() + island::i18n::trWStr(island::i18n::TextKey::UpdaterLogPackageFile) + packageFile.wstring());
 
         const fs::path cacheRoot = packageFile.parent_path();
         const fs::path stageDir = cacheRoot / (L"stage-" + version);
@@ -1126,7 +1127,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                                         island::quoteWinArg(packageFile.wstring()),
                                                         island::quoteWinArg(stageDir.wstring()));
             if (!runCommandWait(tarPath, extractCmd)) {
-                err = L"解压更新包失败";
+                err = island::i18n::trWCStr(island::i18n::TextKey::UpdaterErrExtractFail);
                 return false;
             }
             srcRoot = resolvePayloadRoot(stageDir);
@@ -1155,7 +1156,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             parentWaited = true;
             if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
                 if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) {
-                    log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
+                    log.write(island::i18n::trWCStr(island::i18n::TextKey::UpdaterLogWaitTimeout));
                 }
                 CloseHandle(hp);
             }

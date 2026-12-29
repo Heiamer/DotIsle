@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -449,7 +450,7 @@ func wordmarkBuild() {
 }
 func drawWordmark(x, y, w, h float32, rgb uint32) {
 	wordmarkBuild()
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).Label("Dotisle Rossela 字标").IgnoreInput(true).
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).Label(tr(i18n.KeyUiSignature6c5b7e9c)).IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			scale := min(r.W/signatureWidth, r.H/signatureHeight)
 			tr := func(pt sigPoint) (float32, float32) {
@@ -475,7 +476,7 @@ func (a *App) drawSignature(x, y, w, h float32, elapsed float64, reduced bool) {
 	inkRGB := a.Palette.Scheme.OnSurface
 	dark := a.Palette.Dark
 
-	ui.Box().Style(s.Position(s.Absolute), s.Left(x-pad), s.Top(y-pad), s.Width(w+pad*2), s.Height(h+pad*2)).Label("Dotisle Rossela 字标").IgnoreInput(true).
+	ui.Box().Style(s.Position(s.Absolute), s.Left(x-pad), s.Top(y-pad), s.Width(w+pad*2), s.Height(h+pad*2)).Label(tr(i18n.KeyUiSignature6c5b7e9c)).IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			baseScale := float64(min(w/signatureWidth, h/signatureHeight))
 			cx0 := float64(r.X + r.W/2)

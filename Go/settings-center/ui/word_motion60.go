@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"math"
 	"time"
 
@@ -9,10 +10,10 @@ import (
 )
 
 var wordModes60 = [...]struct{ key, title string }{
-	{"None", "静止"}, {"Bounce", "弹跳"}, {"Wave", "波浪"}, {"Pop", "放大"},
-	{"Flip", "翻转"}, {"Swing", "摇摆"}, {"Glow", "浮光"}, {"Stretch", "拉伸"},
-	{"Kick", "踢踏"}, {"Tilt", "斜掠"}, {"Squeeze", "压缩"}, {"Drop", "落字"}, {"Shake", "震颤"},
-	{"Typewriter", "打字"}, {"JumpIn", "蹦字"}, {"WipeIn", "擦显"}, {"FadeIn", "淡入"},
+	{"None", tr(i18n.KeyUiWordMotion60581d8ac8)}, {"Bounce", tr(i18n.KeyUiWordMotion60278dab80)}, {"Wave", tr(i18n.KeyUiPagesIsland6b8475c7)}, {"Pop", tr(i18n.KeyUiWordMotion60D7f48a05)},
+	{"Flip", tr(i18n.KeyUiWordMotion606cf112c5)}, {"Swing", tr(i18n.KeyUiWordMotion606b6af142)}, {"Glow", tr(i18n.KeyUiWordMotion6053a7899a)}, {"Stretch", tr(i18n.KeyUiWordMotion608ac75bab)},
+	{"Kick", tr(i18n.KeyUiWordMotion6098657485)}, {"Tilt", tr(i18n.KeyUiWordMotion60467f29ac)}, {"Squeeze", tr(i18n.KeyUiWordMotion604b8163f5)}, {"Drop", tr(i18n.KeyUiWordMotion60E8605061)}, {"Shake", tr(i18n.KeyUiWordMotion60A624206d)},
+	{"Typewriter", tr(i18n.KeyUiWordMotion60869ac4a9)}, {"JumpIn", tr(i18n.KeyUiWordMotion60Ef94c6e2)}, {"WipeIn", tr(i18n.KeyUiWordMotion60Cbe5d981)}, {"FadeIn", tr(i18n.KeyUiWordMotion602d1be944)},
 }
 
 func (a *App) wordPicker60(t *tokens60, x, y, w float32) string {
@@ -73,7 +74,7 @@ func wordModeTitle60(key string) string {
 			return opt.title
 		}
 	}
-	return "静止"
+	return tr(i18n.KeyUiWordMotion60581d8ac8)
 }
 
 func stageWord60(ch rune, i int, at float64, mode string, ink, accent uint32, dy, alpha, scale float64) {

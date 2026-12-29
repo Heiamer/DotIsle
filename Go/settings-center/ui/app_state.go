@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"math"
 	"time"
 )
@@ -85,17 +86,17 @@ func timerSubtitle(timer map[string]any) string {
 	if s := stateString(timer, "", "subtitle"); s != "" {
 		return s
 	}
-	return "按自己的节奏，专心做完这一段。"
+	return tr(i18n.KeyUiAppStateB5396a82)
 }
 
 func timerStatusLine(timer map[string]any) string {
 	switch {
 	case stateBool(timer, "finished"):
-		return "这一段，已经完成。"
+		return tr(i18n.KeyUiAppStateBae45c96)
 	case stateBool(timer, "running"):
-		return "正在专注，按自己的节奏来。"
+		return tr(i18n.KeyUiAppStateB757f02f)
 	default:
-		return "已经暂停，准备好时再继续。"
+		return tr(i18n.KeyUiAppState46e752a8)
 	}
 }
 

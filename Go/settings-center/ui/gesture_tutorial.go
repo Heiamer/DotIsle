@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"fmt"
 	"strconv"
 	"time"
@@ -24,64 +25,64 @@ type practiceCopy struct {
 
 var practicePrompts = map[string]practiceCopy{
 	"": {
-		title:      "在你的灵动岛上试一试",
-		detail:     "欢迎使用点屿 DotIsle！接下来只需约 30 秒，直接在屏幕顶部的真实灵动岛上体验全部核心交互。练习期间会使用临时「练习卡片 A / B」，不会打断你当前的音乐、专注计时器或待办。",
-		actionHint: "1. 点击 / 悬停展开与收起 · 2. 鼠标滚轮切换多活动卡片 · 3. 右键一键隐藏与蓝条恢复",
-		proTip:     "进阶能力：按住胶囊沿屏幕左 / 顶 / 右边界拖动可吸附为侧边竖排歌词岛；也可在「灵动岛」设置中按需开启常驻微件或嵌入 Windows 任务栏。",
+		title:      tr(i18n.KeyUiGestureTutorial7e2e6b9f),
+		detail:     tr(i18n.KeyUiGestureTutorial565e4164),
+		actionHint: tr(i18n.KeyUiGestureTutorialA7b3d2a8),
+		proTip:     tr(i18n.KeyUiGestureTutorialFf0ad8d4),
 	},
 	"clickExpand": {
-		title:      "点击胶囊，展开卡片",
-		detail:     "抬头看屏幕顶部中央的「练习卡片 A」，用鼠标左键点击它一下。展开成功后会自动进入下一步。",
-		actionHint: "日常播歌时，收起态显示实时逐字歌词与进度，展开后可直接切歌、拖进度条、调节音量或切换多播放器来源。",
-		proTip:     "提示：如果你更喜欢免点击展开，完成教程后可在「灵动岛 → 交互与提示」切换为「悬停展开」。",
+		title:      tr(i18n.KeyUiGestureTutorialE2d616f1),
+		detail:     tr(i18n.KeyUiGestureTutorial9d1bee23),
+		actionHint: tr(i18n.KeyUiGestureTutorial42188429),
+		proTip:     tr(i18n.KeyUiGestureTutorialDeca2810),
 	},
 	"hoverExpand": {
-		title:      "移到胶囊上，展开卡片",
-		detail:     "把鼠标指针移到屏幕顶部的「练习卡片 A」上方并稍作停留（无需点击），展开成功后会自动进入下一步。",
-		actionHint: "日常播歌、番茄钟或待办提醒时，轻扫顶部胶囊即可快速展开控制台查看完整信息。",
-		proTip:     "提示：如需防误触，可随时在「灵动岛 → 交互与提示」改回「点击展开」。",
+		title:      tr(i18n.KeyUiGestureTutorial15cc87e7),
+		detail:     tr(i18n.KeyUiGestureTutorial60f35902),
+		actionHint: tr(i18n.KeyUiGestureTutorial36041c22),
+		proTip:     tr(i18n.KeyUiGestureTutorial767d2e3e),
 	},
 	"move": {
-		title:      "按住胶囊，沿屏边挪动灵动岛",
-		detail:     "按住顶部「练习卡片 A」拖拽一小段距离再松手。练习结束后会自动还原到初始位置。",
-		actionHint: "点屿支持沿当前显示器左 / 顶 / 右三边自由拖动定位。",
-		proTip:     "进阶玩法：拖近屏幕左侧或右侧边缘（出现蓝框预览）松手，即可自动变形为 36dp 侧边竖排歌词岛；拖回顶边看到蓝框松手即可还原顶部。",
+		title:      tr(i18n.KeyUiGestureTutorialD72a65c6),
+		detail:     tr(i18n.KeyUiGestureTutorial1ad931ee),
+		actionHint: tr(i18n.KeyUiGestureTutorial1cd3c03c),
+		proTip:     tr(i18n.KeyUiGestureTutorial78c45b75),
 	},
 	"clickCollapse": {
-		title:      "点击卡片空白处，收起",
-		detail:     "在刚才展开的「练习卡片 A」空白区域再点击一下，它会通过物理弹簧动画丝滑回弹为顶部胶囊。",
-		actionHint: "点击灵动岛外的其他应用窗口时，展开的卡片也会保持轻量不抢焦点。",
-		proTip:     "提示：侧边贴边模式与任务栏模式同样完整复用这套 120Hz 物理弹簧展开与收起动效。",
+		title:      tr(i18n.KeyUiGestureTutorialA44c8d69),
+		detail:     tr(i18n.KeyUiGestureTutorial5bdb1cad),
+		actionHint: tr(i18n.KeyUiGestureTutorial28bc1b91),
+		proTip:     tr(i18n.KeyUiGestureTutorial27462d2e),
 	},
 	"hoverCollapse": {
-		title:      "移开指针，收起卡片",
-		detail:     "把鼠标指针移出展开的「练习卡片 A」区域，稍等片刻它就会自动回弹收起为胶囊。",
-		actionHint: "内置三角防误收保持区，移向按钮时不会意外合拢。",
-		proTip:     "提示：可在「灵动岛 → 交互与提示」自由调整悬停延迟与自动收起时间。",
+		title:      tr(i18n.KeyUiGestureTutorialBb1e5011),
+		detail:     tr(i18n.KeyUiGestureTutorial3cf1de1e),
+		actionHint: tr(i18n.KeyUiGestureTutorialA8cee8ce),
+		proTip:     tr(i18n.KeyUiGestureTutorial4230db9c),
 	},
 	"swipe": {
-		title:      "滚动鼠标滚轮，切换活动",
-		detail:     "把指针放在顶部「练习卡片 A」胶囊上，向上或向下滚动鼠标滚轮。看到它切换成「练习卡片 B」即完成本步！",
-		actionHint: "当你同时运行音乐、番茄钟、待办或开启常驻模式时，在顶部或侧边胶囊上滚轮即可秒切不同活动。",
-		proTip:     "提示：拖拽手势已专属留给「沿屏幕边界拖动吸附（顶边 ↔ 侧边竖排歌词岛）」，与滚轮切卡零冲突！",
+		title:      tr(i18n.KeyUiGestureTutorial18f3a75e),
+		detail:     tr(i18n.KeyUiGestureTutorialDbc72692),
+		actionHint: tr(i18n.KeyUiGestureTutorialEf83dc25),
+		proTip:     tr(i18n.KeyUiGestureTutorial18673e31),
 	},
 	"hide": {
-		title:      "右键点击，暂时隐藏",
-		detail:     "在顶部练习胶囊上点击鼠标右键，把它暂时收起。下一步会立刻带你把它找回来。",
-		actionHint: "看剧或专注写文档不想被遮挡时，随时右键胶囊即可收起为极窄蓝色边条（展开态右键则打开快捷菜单）。",
-		proTip:     "提示：全屏游戏或全屏视频下，点屿默认会自动隐藏防打扰，退出全屏即刻恢复。",
+		title:      tr(i18n.KeyUiGestureTutorial8755ac00),
+		detail:     tr(i18n.KeyUiGestureTutorial16a7fc9d),
+		actionHint: tr(i18n.KeyUiGestureTutorial00261e19),
+		proTip:     tr(i18n.KeyUiGestureTutorial67293e51),
 	},
 	"recover": {
-		title:      "从任务栏托盘找回点屿",
-		detail:     "在任务栏右下角找到点屿图标（也可能在 ︿ 折叠区里），右键选择「显示 / 隐藏灵动岛」即可恢复。",
-		actionHint: "未开启常驻模式时，没有播放歌曲或运行计时器也会自动静默隐藏，不占屏幕空间。",
-		proTip:     "提示：通知弹窗（如 QQ 验证码与消息提醒）在侧边模式下也会恒定在屏幕顶部正中优雅弹出。",
+		title:      tr(i18n.KeyUiGestureTutorial1be47a07),
+		detail:     tr(i18n.KeyUiGestureTutorialF9c0c9b1),
+		actionHint: tr(i18n.KeyUiGestureTutorial7d28880b),
+		proTip:     tr(i18n.KeyUiGestureTutorial22148b04),
 	},
 	"done": {
-		title:      "实操完成，可以开始使用了",
-		detail:     "恭喜你已掌握点屿 DotIsle 的全部核心交互！点击下方「完成教程」后将不再弹出本引导（除非清除数据或重装）。",
-		actionHint: "上手推荐：① 拖向左右屏边体验侧边竖排双栏歌词 · ② 在「灵动岛」按需开启常驻监控微件或任务栏嵌入模式",
-		proTip:     "日后如果想重新复习手势，随时可在「灵动岛 → 交互与提示 → 练习手势」再次启动本教程。",
+		title:      tr(i18n.KeyUiGestureTutorial1b16d15a),
+		detail:     tr(i18n.KeyUiGestureTutorialAcb33a5d),
+		actionHint: tr(i18n.KeyUiGestureTutorialBe5262c3),
+		proTip:     tr(i18n.KeyUiGestureTutorial6316ddc7),
 	},
 }
 
@@ -132,7 +133,7 @@ func (a *App) syncGesturePractice(state map[string]any) {
 	} else if t.observed && !t.pending {
 		// A native timeout or desktop lock ended the temporary lesson.
 		t.step, t.index, t.total, t.observed = "", 0, 0, false
-		t.error = "练习已结束，灵动岛已恢复。可以重新开始。"
+		t.error = tr(i18n.KeyUiGestureTutorial116817ad)
 		a.Refresh()
 	}
 }
@@ -154,7 +155,7 @@ func (a *App) gesturePracticeAction(action string) {
 		return
 	}
 	if a.Win == nil || !a.Connected {
-		t.error = "尚未连接到灵动岛，请稍后重试。"
+		t.error = tr(i18n.KeyUiGestureTutorial005616d7)
 		return
 	}
 	t.pending, t.error = true, ""
@@ -170,9 +171,9 @@ func (a *App) gesturePracticeAction(action string) {
 			}
 			t.pending = false
 			if err != nil {
-				t.error = "未能连接灵动岛，请重试。"
+				t.error = tr(i18n.KeyUiGestureTutorial0a59d769)
 			} else if reply["success"] != true {
-				t.error = stateString(reply, "操作未成功，请重试。", "message")
+				t.error = stateString(reply, tr(i18n.KeyUiCommandsC571e7e9), "message")
 			} else if action == "start" {
 				t.applyPractice(reply["practice"])
 			} else {
@@ -185,7 +186,7 @@ func (a *App) gesturePracticeAction(action string) {
 			return
 		}
 		t.pending = false
-		t.error = "手势练习操作发生内部异常，请重试。"
+		t.error = tr(i18n.KeyUiGestureTutorial0c4e6bf5)
 	})
 }
 
@@ -202,22 +203,22 @@ func (a *App) gestureTutorialView(w, h float32) {
 		switch a.leafString("HiddenDisplay", "Strip") {
 		case "None":
 			copy = practiceCopy{
-				title:      "从任务栏托盘找回点屿",
-				detail:     "在任务栏右下角找到点屿图标（也可能在 ︿ 折叠区里），右键选择「显示 / 隐藏灵动岛」即可恢复。",
-				actionHint: "当前隐藏样式为「完全隐藏」，随时可通过托盘右键或快捷键找回。",
-				proTip:     "提示：如果希望隐藏后一键点回，可在「灵动岛 → 交互与提示」将隐藏样式设为「蓝色边条」。",
+				title:      tr(i18n.KeyUiGestureTutorial1be47a07),
+				detail:     tr(i18n.KeyUiGestureTutorialF9c0c9b1),
+				actionHint: tr(i18n.KeyUiGestureTutorialC58d2bb6),
+				proTip:     tr(i18n.KeyUiGestureTutorialE5db62c9),
 			}
 		default:
 			copy = practiceCopy{
-				title:      "点击顶部蓝色边条恢复",
-				detail:     "抬头看屏幕顶部中央出现的蓝色细边条，用鼠标左键点击它，灵动岛就会通过物理弹簧动画丝滑还原！",
-				actionHint: "在侧边模式下右键隐藏时，蓝色边条会停留在你隐藏前的同一侧边缘，绝不乱跑。",
-				proTip:     "提示：也可以在任务栏右下角托盘图标上右键，随时控制灵动岛显示 / 隐藏或打开设置。",
+				title:      tr(i18n.KeyUiGestureTutorial90ead864),
+				detail:     tr(i18n.KeyUiGestureTutorial5e0796a5),
+				actionHint: tr(i18n.KeyUiGestureTutorial2d30f467),
+				proTip:     tr(i18n.KeyUiGestureTutorialF1d11f40),
 			}
 		}
 	}
 	ui.Overlay(func() {
-		back := ui.Box().Key("gesture-tutorial-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(AlphaCol(0, .36))).Modal().Role(ui.RoleDialog).Label("灵动岛实操教程")
+		back := ui.Box().Key("gesture-tutorial-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(AlphaCol(0, .36))).Modal().Role(ui.RoleDialog).Label(tr(i18n.KeyUiGestureTutorial9ea08fbc))
 		if !t.mandatory {
 			back.OverlayShortcut(0, ui.KeyEscape, func() {
 				a.cancelGestureTutorial()
@@ -230,12 +231,12 @@ func (a *App) gestureTutorialView(w, h float32) {
 			panel := ui.Box().Style(s.Position(s.Absolute), s.Left((w-pw)/2), s.Top(max(float32(16), (h-ph)/2)), s.Width(pw), s.Height(ph))
 			modalSurface60(&panel, &colors)
 			panel.Children(func() {
-				heading := "点屿 DotIsle · 灵动岛实操教程"
+				heading := tr(i18n.KeyUiGestureTutorial26e37bc8)
 				if t.mandatory && t.step == "" {
-					heading = "欢迎使用点屿 DotIsle · 首次新手引导（仅提示一次）"
+					heading = tr(i18n.KeyUiGestureTutorial75978911)
 				}
 				if t.step != "" && t.step != "done" {
-					heading = fmt.Sprintf("点屿实操教程 · 第 %d / %d 步", t.index+1, t.total)
+					heading = fmt.Sprintf(tr(i18n.KeyUiGestureTutorial1dbcc496), t.index+1, t.total)
 				}
 				label60(heading, 24, 22, 13, colors.blue, 600, pw-48)
 				heading60(copy.title, 24, 52, 21, colors.text, pw-48)
@@ -268,7 +269,7 @@ func (a *App) gestureTutorialView(w, h float32) {
 				if copy.actionHint != "" {
 					// TODO(mygo 1.0): .Background(Col(colors.control)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cardTop), s.Width(pw-48), s.Height(68), s.Radius(12), s.Background(Col(colors.control))).Children(func() {
-						label60("操作要点", 14, 10, 11.5, colors.blue, 600, pw-76)
+						label60(tr(i18n.KeyUiGestureTutorialA8b0e45c), 14, 10, 11.5, colors.blue, 600, pw-76)
 						ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
 							// TODO(mygo 1.0): .Font(textFamily60(copy.actionHint)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							// TODO(mygo 1.0): .TextColor(Col(colors.text)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -283,7 +284,7 @@ func (a *App) gestureTutorialView(w, h float32) {
 				if copy.proTip != "" {
 					// TODO(mygo 1.0): .Background(AlphaCol(colors.blue, .08)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cardTop), s.Width(pw-48), s.Height(68), s.Radius(12), s.Background(AlphaCol(colors.blue, .08))).Children(func() {
-						label60("实用技巧", 14, 10, 11.5, colors.blue, 600, pw-76)
+						label60(tr(i18n.KeyUiGestureTutorialD89dc438), 14, 10, 11.5, colors.blue, 600, pw-76)
 						ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
 							// TODO(mygo 1.0): .Font(textFamily60(copy.proTip)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							// TODO(mygo 1.0): .TextColor(Col(colors.secondary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -296,20 +297,20 @@ func (a *App) gestureTutorialView(w, h float32) {
 				if t.error != "" {
 					label60(t.error, 24, statusY, 12, colors.red, 500, pw-48)
 				} else if t.step != "" && t.step != "done" {
-					label60("等待你在屏幕顶部的灵动岛上完成当前操作，完成后自动进入下一步…", 24, statusY, 12, colors.blue, 500, pw-48)
+					label60(tr(i18n.KeyUiGestureTutorial73761625), 24, statusY, 12, colors.blue, 500, pw-48)
 				} else if t.step == "" {
-					label60("完成或跳过后将写入本机数据目录，日后启动与升级不再重复弹出。", 24, statusY, 12, colors.secondary, 400, pw-48)
+					label60(tr(i18n.KeyUiGestureTutorialBd457d73), 24, statusY, 12, colors.secondary, 400, pw-48)
 				}
 
 				rule60(&colors, 24, ph-72, pw-48)
-				Button60(&colors, "跳过教程", 24, ph-58, 112, 36, "跳过教程", "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
+				Button60(&colors, tr(i18n.KeyUiGestureTutorial3eb4f886), 24, ph-58, 112, 36, tr(i18n.KeyUiGestureTutorial3eb4f886), "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
 				if t.step == "" || t.step == "done" {
-					label, action := "开始练习", "start"
+					label, action := tr(i18n.KeyUiGestureTutorial5c007a10), "start"
 					if t.step == "done" {
-						label, action = "完成教程", "finish"
+						label, action = tr(i18n.KeyUiGestureTutorial06b18f8b), "finish"
 					}
 					if t.pending {
-						label = "请稍候…"
+						label = tr(i18n.KeyUiGestureTutorial3b392421)
 					}
 					Button60(&colors, label, pw-164, ph-58, 140, 36, label, "", 0, !t.pending && a.Connected, func() { a.gesturePracticeAction(action) })
 				}

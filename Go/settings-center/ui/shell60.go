@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 	"fmt"
 	"math"
@@ -103,6 +104,7 @@ func (a *App) view60() {
 			logPanic(r)
 		}
 	}()
+	a.syncLocale()
 	a.releaseLayoutPreview()
 	if a.extensionEnabled(PageWidgets) {
 		a.loadOverview()
@@ -215,51 +217,51 @@ func (a *App) now60() time.Time {
 
 func (a *App) title60(page int) (string, string) {
 	today := a.now60()
-	weekdays := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
-	date := fmt.Sprintf("%d月%d日 %s", int(today.Month()), today.Day(), weekdays[int(today.Weekday())])
+	weekdays := [...]string{tr(i18n.KeyUiDesktopAppleD9636d4a), tr(i18n.KeyUiDesktopAppleDded7a48), tr(i18n.KeyUiDesktopAppleC80c6361), tr(i18n.KeyUiDesktopApple584bd4db), tr(i18n.KeyUiDesktopApple712173f5), tr(i18n.KeyUiDesktopApple9e51ca47), tr(i18n.KeyUiDesktopApple77bef63c)}
+	date := fmt.Sprintf(tr(i18n.KeyUiShell6019645221), int(today.Month()), today.Day(), weekdays[int(today.Weekday())])
 	switch page {
 	case PageHome, PageOverview60:
-		return "概览", fmt.Sprintf("%s · 音乐控制、待办专注、用机时长与系统状态一览", date)
+		return tr(i18n.KeyUiCoui205060421d), fmt.Sprintf(tr(i18n.KeyUiShell60F61474a0), date)
 	case PageIsland60:
-		return "灵动岛", "实时预览、外观圆角、屏幕常驻与上岛模块编排"
+		return tr(i18n.KeyUiCoui2049dca265), tr(i18n.KeyUiShell6023159181)
 	case PageFocus60, PageFocus, PageTodos:
 		total := len(a.todayTodos60())
-		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进 · 番茄钟与待办清单", total)
+		return tr(i18n.KeyUiCoui20Ffd7dc92), fmt.Sprintf(tr(i18n.KeyUiShell60B7bf75cb), total)
 	case PageQuota60:
 		state, settings := a.quotaState60()
 		readings := quotaReadings60(state)
 		catalog := quotaList60(state, "catalog")
 		if settings["enabled"] == true {
-			return "AI 额度", fmt.Sprintf("可选扩展模块，已接入 %d / %d 个来源", len(readings), len(catalog))
+			return tr(i18n.KeyWidgetQuotaTitle), fmt.Sprintf(tr(i18n.KeyUiShell60A476270e), len(readings), len(catalog))
 		}
-		return "AI 额度", "可选扩展模块 · 默认关闭"
+		return tr(i18n.KeyWidgetQuotaTitle), tr(i18n.KeyUiShell603bd3635f)
 	case PageCalendar60:
 		calState, calCfg := a.calendarState60()
 		sources := calendarList60(calState, "sources")
 		if calCfg["enabled"] == true {
-			return "日历同步", fmt.Sprintf("已接入 %d 个 ICS / CalDAV 日历源，临近日程自动上岛倒计时", len(sources))
+			return tr(i18n.KeyUiExtensionManagementFa0bc354), fmt.Sprintf(tr(i18n.KeyUiShell6034bfbee7), len(sources))
 		}
-		return "日历同步", "支持公网 HTTPS 的 ICS 订阅与 CalDAV 日历同步"
+		return tr(i18n.KeyUiExtensionManagementFa0bc354), tr(i18n.KeyUiShell6001947f71)
 	case PageMail60:
 		if len(a.mail.accounts) > 0 {
-			return "智能邮箱", fmt.Sprintf("已接入 %d 个邮箱账户 · 实时收发阅读、正文摘要与验证码上岛", len(a.mail.accounts))
+			return tr(i18n.KeyUiCoui20Dfb8560a), fmt.Sprintf(tr(i18n.KeyUiShell606067c858), len(a.mail.accounts))
 		}
-		return "智能邮箱", "新邮件正文摘要上岛、验证码直达与桌面级收发工作台"
+		return tr(i18n.KeyUiCoui20Dfb8560a), tr(i18n.KeyUiShell60022e826f)
 	case PageHydration60, PageSedentary60:
-		return "健康提醒", "喝水打卡与久坐起身守护，活跃用机自动计时"
+		return tr(i18n.KeyUiCoui207d5bbbe0), tr(i18n.KeyUiShell6065761c6c)
 	case PageWidgets:
-		return "桌面组件", pageDescription(PageWidgets)
+		return tr(i18n.KeyUiCoui204c54093a), pageDescription(PageWidgets)
 	case PageNotifications:
-		return "通知", pageDescription(PageNotifications)
+		return tr(i18n.KeyUiPagesHomeCards7a66c0d0), pageDescription(PageNotifications)
 	case PagePlugins:
-		return "插件", pageDescription(PagePlugins)
+		return tr(i18n.KeyWidgetPluginTitle), pageDescription(PagePlugins)
 	case PageModules60:
-		return "功能中心", "启用、停用或配置功能"
+		return tr(i18n.KeyUiCoui2087e5a91c), tr(i18n.KeyUiCoui2088137038)
 	case PageShelf60:
-		return "暂存与剪贴板", "文件暂存拖放中转、剪贴板历史搜索流与通知收件箱"
+		return tr(i18n.KeyUiCoui20135ec1b7), tr(i18n.KeyUiShell600d3361b2)
 	case PageSettings:
 		_, sec := settingLocation(settingLeaf(a.SettingsTab))
-		return "通用设置", sec.detail
+		return tr(i18n.KeyUiCoui20918a0a7c), sec.detail
 	}
 	return Pages[page%len(Pages)], date
 }
@@ -720,7 +722,7 @@ func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 	if t.highContrast {
 		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(Col(t.border)))
 	}
-	btn := ui.ButtonBase().Style(attrs...).Label("开关")
+	btn := ui.ButtonBase().Style(attrs...).Label(tr(i18n.KeyUiShell60D7716c4a))
 	if onClick != nil {
 		btn.OnClick(wrapClick(onClick))
 	}

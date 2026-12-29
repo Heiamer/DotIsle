@@ -3,6 +3,7 @@
 #include "yoga_skia_ui.h"
 #include "async_asset_cache.h"
 #include "accessibility_contrast_core.h"
+#include "i18n_core.h"
 
 #include <windows.h>
 
@@ -68,6 +69,7 @@ struct WidgetSnapshot {
     std::wstring kind;
     std::wstring size;
     std::wstring material = L"solidDark";
+    island::i18n::Locale locale = island::i18n::Locale::ZhCN;
     float opacity = 1.f;
     bool systemDark = false;
     bool systemHighContrast = false;

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"dotisle/settings/i18n"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -20,7 +21,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var errQuotaLogin = errors.New("官网暂未完成授权，请重试。")
+var errQuotaLogin = errors.New(tr(i18n.KeyUiQuotaBrowserLoginD281449d))
 var quotaLoginHTTP = &http.Client{Timeout: 14 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 type quotaSession struct {
@@ -119,7 +120,7 @@ func quotaOpenLogin(address string) error {
 	}
 	verb, _ := windows.UTF16PtrFromString("open")
 	if windows.ShellExecute(0, verb, value, nil, nil, 1) != nil {
-		return errors.New("无法打开默认浏览器。")
+		return errors.New(tr(i18n.KeyUiQuotaBrowserLoginD57d2194))
 	}
 	return nil
 }
@@ -209,7 +210,7 @@ func workBuddyLogin(ctx context.Context, client *http.Client, kind string, open 
 				return quotaSession{Token: token, User: uid, Domain: domain}, nil
 			}
 		}
-		return empty, errors.New("请使用 WorkBuddy 个人账户授权。")
+		return empty, errors.New(tr(i18n.KeyUiQuotaBrowserLoginA9f6bdb3))
 	}
 	return empty, errQuotaLogin
 }
@@ -295,7 +296,7 @@ func qianwenLogin(ctx context.Context, client *http.Client, kind string, open fu
 		case "complete":
 			return quotaSession{Token: res.Data.Credentials.AccessToken, Expires: res.Data.Credentials.ExpireTime}, nil
 		case "access_denied":
-			return empty, errors.New("已取消官网授权。")
+			return empty, errors.New(tr(i18n.KeyUiQuotaBrowserLoginCd387b97))
 		default:
 			return empty, errQuotaLogin
 		}

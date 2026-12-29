@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -81,9 +82,9 @@ func Verify(output string) (err error) {
 	for _, dark := range []bool{false, true} {
 		for i, route := range routes {
 			a := &App{Prefs: prefs.Default(), Data: filepath.Join(data, fmt.Sprint(i, dark)), Page: route.page, SettingsTab: route.tab,
-				State: map[string]any{"pendingPage": "", "title": "此刻，正在聆听", "artist": "验收示例", "position": float64(66), "duration": float64(240),
+				State: map[string]any{"pendingPage": "", "title": tr(i18n.KeyUiVerification6d52a883), "artist": tr(i18n.KeyUiVerification7cfe16c6), "position": float64(66), "duration": float64(240),
 					"settings":     map[string]any{"SettingsTheme": map[bool]string{false: "Light", true: "Dark"}[dark]},
-					"musicPreview": map[string]any{"coverPath": coverPath, "lyricFrame": map[string]any{"currentLine": "把这一刻留给自己"}}}}
+					"musicPreview": map[string]any{"coverPath": coverPath, "lyricFrame": map[string]any{"currentLine": tr(i18n.KeyUiVerificationC4469262)}}}}
 			if route.page >= PageOverview60 && route.page <= PageSedentary60 {
 				a.Shell60 = true
 			}
