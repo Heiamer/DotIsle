@@ -6,6 +6,7 @@ import (
 	"sync"
 	"weak"
 
+	"dotisle/settings/ui/core"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -147,7 +148,8 @@ func (a *App) requestRebuild() {
 	if st.building {
 		return
 	}
-	if g := a.clickGuard; g != nil {
+	bypassClickGuard := core.ShouldBypassClickGuard(padDragging, a.quotaDragActive60 || a.quotaOvDrag60, a.hasEditorSliderDrag())
+	if g := a.clickGuard; g != nil && !bypassClickGuard {
 		if st.pageSig.Peek() == a.Page && g.held() {
 			g.pending = true
 			g.flush.Start()

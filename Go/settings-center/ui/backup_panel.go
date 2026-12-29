@@ -7,6 +7,7 @@ import (
 
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+	"dotisle/settings/ui/core"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -78,118 +79,152 @@ func (a *App) backupSettingsSection(p *Palette, x, y, w float32) float32 {
 
 	cursor := couiCategory60(&t, "配置备份与恢复", x, y+8, w)
 
-	cardH := float32(304)
+	// 先按当前宽度动态估算多行折行后的高度，杜绝长路径、说明与诊断文案被硬截断或与下方控件重叠。
+	descW0 := max(float32(160), w-120)
+	descWAct := max(float32(160), w-170)
+	fullW := max(float32(160), w-40)
+	sub0 := "开启后导出包将安全打包剪贴板文本与关联图片（自动校验格式、体积并拦截路径穿越）"
+	sub1 := "自动脱敏移除邮箱授权码、API Key、Cookie、DPAPI 密文与日志路径，附带 SHA-256 校验和"
+	sub2 := "校验版本与 SHA-256 后弹出覆盖确认，采用两阶段事务写入并在崩溃时自动回滚恢复"
+	sub3 := "重置全部配置为默认值，需二次确认且重置前自动留存安全回滚点"
+	row0H := max(float32(64), 26+core.WrappedTextHeight(sub0, descW0, 12, LineHeight(12))+12)
+	row1H := max(float32(64), 26+core.WrappedTextHeight(sub1, descWAct, 12, LineHeight(12))+12)
+	row2H := max(float32(64), 26+core.WrappedTextHeight(sub2, descWAct, 12, LineHeight(12))+12)
+	row3H := max(float32(64), 26+core.WrappedTextHeight(sub3, descWAct, 12, LineHeight(12))+12)
+
+	cardH := float32(14) + row0H + 12 + row1H + 12 + row2H + 12 + row3H + 8
+
+	var importSummary string
+	importBlockH := float32(0)
 	if a.backup.confirmImportOpen {
-		cardH += 108
-	}
-	if a.backup.statusText != "" {
-		cardH += 56
-	}
-	if len(a.backup.reenterCredentials) > 0 {
-		cardH += 44 + float32(len(a.backup.reenterCredentials))*42
-	}
-	card60(&t, x, cursor, w, cardH, themes.RadiusCard60)
-
-	// 0. 导出开关：包含剪贴板历史及图片
-	rowY := cursor + 14
-	label60("包含剪贴板历史及图片", x+20, rowY+2, 14, t.text, 600, w-120).Style(style.Overflow(style.Clip))
-	label60("开启后导出包将安全打包剪贴板文本与关联图片（自动校验格式、体积并拦截路径穿越）", x+20, rowY+24, 12, t.secondary, 400, w-120).Style(style.Overflow(style.Clip))
-	Switch(p, "切换包含剪贴板历史及图片", x+w-64, rowY+12, a.backup.includeClipboard, func() {
-		a.backup.includeClipboard = !a.backup.includeClipboard
-		a.Refresh()
-	})
-
-	rowY += 64
-	rule60(&t, x+20, rowY, w-40)
-	rowY += 12
-
-	// 1. 导出配置备份
-	label60("导出配置备份", x+20, rowY+2, 14, t.text, 600, w-170).Style(style.Overflow(style.Clip))
-	label60("自动脱敏移除邮箱授权码、API Key、Cookie、DPAPI 密文与日志路径，附带 SHA-256 校验和", x+20, rowY+24, 12, t.secondary, 400, w-170).Style(style.Overflow(style.Clip))
-	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-	Button60(&t, "执行导出备份", x+w-132, rowY+8, 112, 34, "导出备份", "", 0, canAct, func() {
-		a.chooseExportBackupPath()
-	}).Label("执行导出备份").Style(style.Radius(17))
-
-	rowY += 64
-	rule60(&t, x+20, rowY, w-40)
-	rowY += 12
-
-	// 2. 导入配置备份
-	label60("导入配置备份", x+20, rowY+2, 14, t.text, 600, w-170).Style(style.Overflow(style.Clip))
-	label60("校验版本与 SHA-256 后弹出覆盖确认，采用两阶段事务写入并在崩溃时自动回滚恢复", x+20, rowY+24, 12, t.secondary, 400, w-170).Style(style.Overflow(style.Clip))
-	Button60(&t, "执行导入恢复", x+w-132, rowY+8, 112, 34, "导入恢复", "", 1, canAct, func() {
-		a.chooseImportBackupPath()
-	}).Label("执行导入恢复").Style(style.Radius(17))
-
-	rowY += 64
-	rule60(&t, x+20, rowY, w-40)
-	rowY += 12
-
-	// 3. 恢复出厂设置
-	label60("恢复出厂设置", x+20, rowY+2, 14, t.text, 600, w-170).Style(style.Overflow(style.Clip))
-	label60("重置全部配置为默认值，需二次确认且重置前自动留存安全回滚点", x+20, rowY+24, 12, t.secondary, 400, w-170).Style(style.Overflow(style.Clip))
-	Button60(&t, "执行恢复出厂", x+w-132, rowY+8, 112, 34, "恢复出厂", "", 1, canAct, func() {
-		a.backup.confirmResetOpen = true
-		a.Refresh()
-	}).Label("执行恢复出厂").Style(style.Radius(17))
-
-	// 4. 导入覆盖二次确认区块
-	if a.backup.confirmImportOpen {
-		rowY += 64
-		rule60(&t, x+20, rowY, w-40)
-		rowY += 12
 		pv := a.backup.pendingImportPreview
 		clipDesc := "不含剪贴板历史"
 		if pv.IncludesClipboard {
 			clipDesc = fmt.Sprintf("含 %d 条剪贴板历史与 %d 张图片", pv.ClipboardEntryCount, pv.ClipboardImageCount)
 		}
-		label60("确认覆盖导入该配置备份？", x+20, rowY, 13.5, t.text, 600, w-250).Style(style.Overflow(style.Clip))
-		summary := fmt.Sprintf("来源版本 v%s · 导出时间 %s · %s（导入前将自动留存回滚点）", pv.AppVersion, pv.ExportedAt, clipDesc)
-		label60(summary, x+20, rowY+22, 12, t.secondary, 400, w-40).Style(style.Overflow(style.Clip))
-		label60(a.backup.pendingImportPath, x+20, rowY+42, 11.5, t.secondary, 400, w-250).Style(style.Overflow(style.Clip))
+		importSummary = fmt.Sprintf("来源版本 v%s · 导出时间 %s · %s（导入前将自动留存回滚点）", pv.AppVersion, pv.ExportedAt, clipDesc)
+		sumH := core.WrappedTextHeight(importSummary, fullW, 12, LineHeight(12))
+		pathH := core.WrappedTextHeight(a.backup.pendingImportPath, fullW, 12, LineHeight(12))
+		importBlockH = 12 + 24 + sumH + 4 + pathH + 44
+		cardH += importBlockH
+	}
 
-		Button60(&t, "取消覆盖导入", x+w-230, rowY+48, 96, 32, "取消", "", 1, !a.backup.busy, func() {
+	statusBlockH := float32(0)
+	if a.backup.statusText != "" {
+		stH := core.WrappedTextHeight(a.backup.statusText, fullW, 12.5, LineHeight(12.5))
+		detH := float32(0)
+		if a.backup.statusDetail != "" {
+			detH = 4 + core.WrappedTextHeight(a.backup.statusDetail, fullW, 12, LineHeight(12))
+		}
+		statusBlockH = 12 + stH + detH + 12
+		cardH += statusBlockH
+	}
+
+	credBlockH := float32(0)
+	if len(a.backup.reenterCredentials) > 0 {
+		credBlockH = 12 + 24
+		for _, hint := range a.backup.reenterCredentials {
+			titleLine := fmt.Sprintf("• %s（位置：%s）", hint.TitleZh, hint.LocationZh)
+			credBlockH += core.WrappedTextHeight(titleLine, max(float32(140), w-48), 12, LineHeight(12)) + 2 +
+				core.WrappedTextHeight(hint.ReasonZh, max(float32(140), w-56), 12, LineHeight(12)) + 8
+		}
+		cardH += credBlockH
+	}
+
+	card60(&t, x, cursor, w, cardH, themes.RadiusCard60)
+
+	// 0. 导出开关：包含剪贴板历史及图片
+	rowY := cursor + 14
+	label60("包含剪贴板历史及图片", x+20, rowY+2, 14, t.text, 600, descW0)
+	wrappedLabel60(sub0, x+20, rowY+24, 12, t.secondary, 400, descW0)
+	Switch(p, "切换包含剪贴板历史及图片", x+w-64, rowY+12, a.backup.includeClipboard, func() {
+		a.backup.includeClipboard = !a.backup.includeClipboard
+		a.Refresh()
+	})
+
+	rowY += row0H
+	rule60(&t, x+20, rowY, w-40)
+	rowY += 12
+
+	// 1. 导出配置备份
+	label60("导出配置备份", x+20, rowY+2, 14, t.text, 600, descWAct)
+	wrappedLabel60(sub1, x+20, rowY+24, 12, t.secondary, 400, descWAct)
+	Button60(&t, "执行导出备份", x+w-132, rowY+8, 112, 34, "导出备份", "", 0, canAct, func() {
+		a.chooseExportBackupPath()
+	}).Label("执行导出备份").Style(style.Radius(17))
+
+	rowY += row1H
+	rule60(&t, x+20, rowY, w-40)
+	rowY += 12
+
+	// 2. 导入配置备份
+	label60("导入配置备份", x+20, rowY+2, 14, t.text, 600, descWAct)
+	wrappedLabel60(sub2, x+20, rowY+24, 12, t.secondary, 400, descWAct)
+	Button60(&t, "执行导入恢复", x+w-132, rowY+8, 112, 34, "导入恢复", "", 1, canAct, func() {
+		a.chooseImportBackupPath()
+	}).Label("执行导入恢复").Style(style.Radius(17))
+
+	rowY += row2H
+	rule60(&t, x+20, rowY, w-40)
+	rowY += 12
+
+	// 3. 恢复出厂设置
+	label60("恢复出厂设置", x+20, rowY+2, 14, t.text, 600, descWAct)
+	wrappedLabel60(sub3, x+20, rowY+24, 12, t.secondary, 400, descWAct)
+	Button60(&t, "执行恢复出厂", x+w-132, rowY+8, 112, 34, "恢复出厂", "", 1, canAct, func() {
+		a.backup.confirmResetOpen = true
+		a.Refresh()
+	}).Label("执行恢复出厂").Style(style.Radius(17))
+	rowY += row3H
+
+	// 4. 导入覆盖二次确认区块
+	if a.backup.confirmImportOpen {
+		rule60(&t, x+20, rowY, w-40)
+		rowY += 12
+		label60("确认覆盖导入该配置备份？", x+20, rowY, 13.5, t.text, 600, fullW)
+		rowY += 24
+		rowY += wrappedLabel60(importSummary, x+20, rowY, 12, t.secondary, 400, fullW) + 4
+		rowY += wrappedLabel60(a.backup.pendingImportPath, x+20, rowY, 12, t.secondary, 400, fullW) + 8
+
+		Button60(&t, "取消覆盖导入", x+w-230, rowY, 96, 32, "取消", "", 1, !a.backup.busy, func() {
 			a.backup.confirmImportOpen = false
 			a.backup.pendingImportPath = ""
 			a.Refresh()
 		}).Label("取消覆盖导入").Style(style.Radius(16))
 
-		Button60(&t, "确认覆盖导入", x+w-124, rowY+48, 104, 32, "确认导入", "", 0, canAct, func() {
+		Button60(&t, "确认覆盖导入", x+w-124, rowY, 104, 32, "确认导入", "", 0, canAct, func() {
 			target := a.backup.pendingImportPath
 			a.backup.confirmImportOpen = false
 			a.importBackupFromPath(target)
 		}).Label("确认覆盖导入").Style(style.Radius(16))
-		rowY += 44
+		rowY += 40
 	}
 
 	// 5. 状态反馈区块
 	if a.backup.statusText != "" {
-		rowY += 64
 		rule60(&t, x+20, rowY, w-40)
 		rowY += 10
 		col := t.blue
 		if a.backup.statusError {
 			col = t.red
 		}
-		label60(a.backup.statusText, x+20, rowY, 12.5, col, 600, w-40).Style(style.Overflow(style.Clip))
+		rowY += wrappedLabel60(a.backup.statusText, x+20, rowY, 12.5, col, 600, fullW) + 4
 		if a.backup.statusDetail != "" {
-			label60(a.backup.statusDetail, x+20, rowY+20, 11.5, t.secondary, 400, w-40).Style(style.Overflow(style.Clip))
+			rowY += wrappedLabel60(a.backup.statusDetail, x+20, rowY, 12, t.secondary, 400, fullW) + 6
 		}
+		rowY += 4
 	}
 
 	// 6. 迁移后需在新电脑重新填写的凭据清单
 	if len(a.backup.reenterCredentials) > 0 {
-		rowY += 56
 		rule60(&t, x+20, rowY, w-40)
 		rowY += 12
-		label60("需在新电脑重新填写的凭据清单", x+20, rowY, 13, t.text, 600, w-40).Style(style.Overflow(style.Clip))
+		label60("需在新电脑重新填写的凭据清单", x+20, rowY, 13, t.text, 600, fullW)
 		rowY += 24
 		for _, hint := range a.backup.reenterCredentials {
 			titleLine := fmt.Sprintf("• %s（位置：%s）", hint.TitleZh, hint.LocationZh)
-			label60(titleLine, x+24, rowY, 12, t.blue, 600, w-48).Style(style.Overflow(style.Clip))
-			label60(hint.ReasonZh, x+32, rowY+18, 11.5, t.secondary, 400, w-56).Style(style.Overflow(style.Clip))
-			rowY += 42
+			rowY += wrappedLabel60(titleLine, x+24, rowY, 12, t.blue, 600, max(float32(140), w-48)) + 2
+			rowY += wrappedLabel60(hint.ReasonZh, x+32, rowY, 12, t.secondary, 400, max(float32(140), w-56)) + 8
 		}
 	}
 

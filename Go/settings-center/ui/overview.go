@@ -488,7 +488,7 @@ func (a *App) overviewManager() {
 			})
 			viewH := h - 186
 			catalogScroll := a.overview.catalogScrollState()
-			catalog := ui.ScrollView().Scrollbars(false).Style(style.Position(style.Absolute), style.Left(0), style.Top(104), style.Width(dw), style.Height(viewH)).
+			catalog := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(0), style.Top(104), style.Width(dw), style.Height(viewH)).
 				TrackScroll(catalogScroll).Label("滚动组件预览")
 			catalog.Children(func() {
 				// TODO(mygo 1.0): .Height(a.overview.catalogHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})

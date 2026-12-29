@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"dotisle/settings/ui/core"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows/registry"
@@ -72,6 +73,8 @@ type fontPickerState struct {
 	query    string
 	selected string // "" means the default (Noto Sans SC)
 	current  string
+	querySig *ui.Signal[string]
+	scroll   ui.ScrollState
 }
 
 func (a *App) openFontPicker() {
@@ -80,7 +83,12 @@ func (a *App) openFontPicker() {
 	if current == defaultIslandFont {
 		selected = ""
 	}
-	a.fontPicker = &fontPickerState{current: current, selected: selected}
+	a.fontPicker = &fontPickerState{
+		current:  current,
+		selected: selected,
+		querySig: ui.NewSignal(""),
+	}
+	a.requestRebuild()
 }
 
 func (a *App) fontPickerPreviewFamily() string {
@@ -96,142 +104,145 @@ func (a *App) fontPickerPreviewFamily() string {
 // fontPickerView renders the dialog; call from dialogViews when a.fontPicker set.
 func (a *App) fontPickerView(w, h float32) {
 	p := a.fontPicker
+	if p == nil {
+		return
+	}
+	if p.querySig == nil {
+		p.querySig = ui.NewSignal(p.query)
+	}
 	s := &a.Palette.Scheme
-	mask := ui.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(AlphaCol(0, 0.5)))
-	// TODO(mygo 1.0): this handler changes a.fontPicker, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-	mask.OnClick(func() {
+	lay := core.ComputeFontPickerLayout(w, h)
+	px, py, pw, ph := lay.PanelX, lay.PanelY, lay.PanelW, lay.PanelH
+
+	dismiss := func() {
 		a.fontPicker = nil
-	})
-	px, py := (w-780)/2, (h-588)/2
-	overlay := Panel(&a.Palette, px, py, 780, 588, s.Surface)
+		a.requestRebuild()
+	}
+
+	mask := ui.Box().Key("font-picker-mask").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(AlphaCol(0, 0.5)))
+	mask.OnClick(dismiss)
+	overlay := Panel(&a.Palette, px, py, pw, ph, s.Surface)
 	overlayStyle(overlay, &a.Palette)
-	Label("选择字体 · 灵动岛", px+28, py+20, 24, s.OnSurface, true, 480)
-	IconButton(&a.Palette, "取消选择字体", px+780-64, py+16, 44, 44, "close", false, true, func() {
-		a.fontPicker = nil
+	overlay.OnClick(func() {})
+	Label("选择字体 · 灵动岛", px+28, py+20, 24, s.OnSurface, true, max(float32(180), pw-110))
+	IconButton(&a.Palette, "取消选择字体", px+pw-64, py+16, 44, 44, "close", false, true, dismiss)
+	Label("搜索本机已安装的字体；选中后先预览，确认才会应用。", px+28, py+58, 12, s.OnSurfaceVariant, false, max(float32(180), pw-56))
+
+	// 搜索框（底边与列表顶边保持 10px 清晰间距，彻底消除重叠）。
+	ui.Box().Style(
+		mygostyle.Position(mygostyle.Absolute),
+		mygostyle.Left(lay.SearchX), mygostyle.Top(lay.SearchY),
+		mygostyle.Width(lay.SearchW), mygostyle.Height(lay.SearchH),
+		mygostyle.Radius(12), mygostyle.Background(Col(s.High)),
+		mygostyle.BorderWidth(2), mygostyle.BorderColor(Col(s.Primary)),
+	)
+	ui.Effect(func() {
+		if v := p.querySig.Get(); v != p.query {
+			p.query = v
+			a.requestRebuild()
+		}
 	})
-	Label("搜索本机已安装的字体；选中后先预览，确认才会应用。", px+28, py+58, 12, s.OnSurfaceVariant, false, 780-56)
+	ui.TextInput(p.querySig).
+		Placeholder("搜索字体名称").
+		Style(
+			mygostyle.Position(mygostyle.Absolute),
+			mygostyle.Left(lay.SearchX+14), mygostyle.Top(lay.SearchY+6),
+			mygostyle.Width(max(float32(120), lay.SearchW-28)), mygostyle.Height(34),
+			mygostyle.FontSize(16), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent),
+		).FocusRing(false)
 
-	// Search field.
-	// TODO(mygo 1.0): .Left(px + 28) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Top(py + 84) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(px+28), mygostyle.Top(py+84), mygostyle.Width(420), mygostyle.Height(46), mygostyle.Radius(12), mygostyle.Background(Col(s.High)), mygostyle.BorderWidth(2), mygostyle.BorderColor(Col(s.Primary)))
-	querySig := ui.NewSignal(p.query)
-	ui.Effect(func() { p.query = querySig.Get() })
-	ui.TextInput(querySig).
-		Placeholder("搜索字体名称").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(px+42), mygostyle.Top(py+90), mygostyle.Width(392), mygostyle.Height(34), mygostyle.FontSize(16), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent)).FocusRing(false)
-
-	// Family list, nine visible rows with the chosen mark.
-	listTop := py + 128
-	listH := float32(588) - 128 - 84
-	visible := 9
-	rows := []string{}
+	// 字体列表：接入真正的 ui.ScrollView 与持久化 ScrollState，移除硬裁剪上限，全部本机字体均可滚动访问。
 	for _, family := range builtinFamilies {
 		ensurePreviewFont(family)
-		if p.query == "" || containsFold(family, p.query) {
-			rows = append(rows, family)
-		}
 	}
-	for _, family := range systemFamilies() {
-		if family == defaultIslandFont || family == "Noto Sans SC" {
-			continue
-		}
-		if p.query == "" || containsFold(family, p.query) {
-			rows = append(rows, family)
-		}
-	}
-	// TODO(mygo 1.0): .Left(px + 28) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Top(listTop) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	list := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(px+28), mygostyle.Top(listTop), mygostyle.Width(420), mygostyle.Height(listH), mygostyle.Overflow(mygostyle.Clip))
-	list.Children(func() {
-		start := 0
-		for i, family := range rows {
-			if i < start {
-				continue
-			}
-			if i-start >= visible*4 { // soft cap: the scroll container clips the rest
-				break
-			}
-			rowY := float32(i-start) * 34
-			chosen := p.selected == family
-			rowBase := mygostyle.Transparent
-			if chosen {
-				rowBase = Col(s.SecondaryContainer)
-			}
-			// TODO(mygo 1.0): .Top(rowY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			row := ui.ButtonBase().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Top(rowY), mygostyle.Width(420), mygostyle.Height(30), mygostyle.Radius(10), mygostyle.Background(rowBase)).Label("字体 " + family)
-			hoverLayer(&row, rowBase, s.OnSurface, true)
-			// TODO(mygo 1.0): this handler changes p.selected, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			row.OnClick(func() {
-				p.selected = family
-			})
-			ink := s.OnSurface
-			if chosen {
-				ink = s.OnSecondaryContainer
-			}
-			row.Children(func() {
-				Label(family, 14, 7, 15, ink, chosen, 380)
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if chosen {
-					if svg := Symbol("check"); svg != nil {
-						// TODO(mygo 1.0): .TextColor(Col(s.Primary)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						ui.Icon(svg).Style(mygostyle.FontSize(16), mygostyle.TextColor(Col(s.Primary)), mygostyle.Position(mygostyle.Absolute), mygostyle.Left(392), mygostyle.Top(8))
+	rows := core.FilterFontFamilies(builtinFamilies, systemFamilies(), defaultIslandFont, p.query)
+	totalListH := max(lay.ListH, float32(len(rows))*lay.RowPitch+4)
+	ui.ScrollView().Key("font-picker-list").Scrollbars(true).
+		Style(
+			mygostyle.Position(mygostyle.Absolute),
+			mygostyle.Left(lay.ListX), mygostyle.Top(lay.ListY),
+			mygostyle.Width(lay.ListW), mygostyle.Height(lay.ListH),
+		).
+		TrackScroll(ensureScroll(&p.scroll)).
+		Children(func() {
+			ui.Box().Style(mygostyle.Width(lay.ListW), mygostyle.Height(totalListH)).Children(func() {
+				rowW := max(float32(140), lay.ListW-10)
+				for i, family := range rows {
+					fam := family
+					rowY := float32(i) * lay.RowPitch
+					chosen := p.selected == fam
+					rowBase := mygostyle.Transparent
+					if chosen {
+						rowBase = Col(s.SecondaryContainer)
 					}
+					row := ui.ButtonBase().Key("font-row-"+fam).Style(
+						mygostyle.Position(mygostyle.Absolute),
+						mygostyle.Left(0), mygostyle.Top(rowY),
+						mygostyle.Width(rowW), mygostyle.Height(lay.RowHeight),
+						mygostyle.Radius(10), mygostyle.Background(rowBase),
+						mygostyle.Cursor(mygostyle.CursorPointer),
+					).Label("字体 " + fam)
+					hoverLayer(&row, rowBase, s.OnSurface, true)
+					row.OnClick(func() {
+						p.selected = fam
+						a.requestRebuild()
+					})
+					ink := s.OnSurface
+					if chosen {
+						ink = s.OnSecondaryContainer
+					}
+					row.Children(func() {
+						Label(fam, 14, 7, 15, ink, chosen, max(float32(80), rowW-44))
+						if chosen {
+							if svg := Symbol("check"); svg != nil {
+								ui.Icon(svg).Style(mygostyle.FontSize(16), mygostyle.TextColor(Col(s.Primary)), mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rowW-28), mygostyle.Top(8))
+							}
+						}
+					})
 				}
 			})
-		}
-	})
+		})
 	if len(rows) == 0 {
-		Label("没有匹配的字体", px+42, listTop+10, 14, s.OnSurfaceVariant, false, 392)
+		Label("没有匹配的字体", lay.ListX+14, lay.ListY+10, 14, s.OnSurfaceVariant, false, max(float32(120), lay.ListW-28))
 	}
 
-	// Preview pane.
+	// 预览区。
 	family := a.fontPickerPreviewFamily()
 	ensurePreviewFont(family)
-	rx := px + 472
-	rw := float32(780) - 500
-	Label("预览", rx, py+84, 13, s.OnSurfaceVariant, true, rw)
-	Panel(&a.Palette, rx, py+104, rw, 176, s.Container)
-	// TODO(mygo 1.0): .Left(rx + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Top(py + 122) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rx+14), mygostyle.Top(py+122), mygostyle.Width(rw-28), mygostyle.Height(44), mygostyle.Radius(10), mygostyle.Background(Col(s.High))).Children(func() {
-		ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(12), mygostyle.Top(0), mygostyle.Width(rw-52), mygostyle.Height(44), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center)).Children(func() {
-			// TODO(mygo 1.0): .Font(family) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .TextColor(Col(s.OnSurface)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	rx := lay.PreviewX
+	rw := lay.PreviewW
+	Label("预览", rx, lay.SearchY, 13, s.OnSurfaceVariant, true, rw)
+	Panel(&a.Palette, rx, lay.SearchY+20, rw, 176, s.Container)
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rx+14), mygostyle.Top(lay.SearchY+38), mygostyle.Width(max(float32(80), rw-28)), mygostyle.Height(44), mygostyle.Radius(10), mygostyle.Background(Col(s.High))).Children(func() {
+		ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(12), mygostyle.Top(0), mygostyle.Width(max(float32(60), rw-52)), mygostyle.Height(44), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center)).Children(func() {
 			ui.Text(fontSample).Style(mygostyle.Font(family), mygostyle.FontSize(19), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.SingleLine(true))
 		})
 	})
-	Label("示例文字", rx+14, py+180, 11, s.OnSurfaceVariant, false, rw-28)
+	Label("示例文字", rx+14, lay.SearchY+96, 11, s.OnSurfaceVariant, false, max(float32(80), rw-28))
 	name := p.selected
 	if name == "" {
 		name = map[bool]string{true: p.current, false: "默认字体"}[p.current != defaultIslandFont]
 	}
-	// TODO(mygo 1.0): .Left(rx + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Top(py + 204) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rx+14), mygostyle.Top(py+204), mygostyle.Width(rw-28), mygostyle.Height(40)).Children(func() {
-		CenteredText(name, 0, 0, rw-28, 40, 22, s.Primary, true)
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(rx+14), mygostyle.Top(lay.SearchY+120), mygostyle.Width(max(float32(80), rw-28)), mygostyle.Height(40)).Children(func() {
+		CenteredText(name, 0, 0, max(float32(80), rw-28), 40, 22, s.Primary, true)
 	})
-	Label("字体名称", rx+14, py+246, 11, s.OnSurfaceVariant, false, rw-28)
-	Label("选择只会预览；点确认更换后才会应用到灵动岛。", rx, py+300, 11, s.OnSurfaceVariant, false, rw)
+	Label("字体名称", rx+14, lay.SearchY+162, 11, s.OnSurfaceVariant, false, max(float32(80), rw-28))
+	Label("选择只会预览；点确认更换后才会应用到灵动岛。", rx, lay.SearchY+216, 11, s.OnSurfaceVariant, false, rw)
 	if p.selected != "" {
-		Label("确认后会立即重新排版展开卡片与胶囊。", rx, py+320, 11, s.OnSurfaceVariant, false, rw)
+		Label("确认后会立即重新排版展开卡片与胶囊。", rx, lay.SearchY+236, 11, s.OnSurfaceVariant, false, rw)
 	}
 
-	// Actions: reset / cancel / confirm (font_picker.rs panel tail).
-	Button(&a.Palette, "恢复默认", px+28, py+588-62, 150, 44, "恢复默认", "", true, true, func() {
+	// 底部操作按钮。
+	Button(&a.Palette, "恢复默认", px+28, lay.ActionsTopY, 150, 44, "恢复默认", "", true, true, func() {
 		a.pushNative("IslandFontFamily", defaultIslandFont)
 		a.pushToast("已恢复默认字体")
-		a.fontPicker = nil
+		dismiss()
 	})
-	Button(&a.Palette, "取消", px+780-256, py+588-62, 100, 44, "取消", "", true, true, func() {
-		a.fontPicker = nil
-	})
-	Button(&a.Palette, "确认更换", px+780-142, py+588-62, 114, 44, "确认更换", "", false,
+	Button(&a.Palette, "取消", px+pw-256, lay.ActionsTopY, 100, 44, "取消", "", true, true, dismiss)
+	Button(&a.Palette, "确认更换", px+pw-142, lay.ActionsTopY, 114, 44, "确认更换", "", false,
 		p.selected != "", func() {
 			a.pushNative("IslandFontFamily", p.selected)
 			a.pushToast("灵动岛字体已切换为 " + p.selected)
-			a.fontPicker = nil
+			dismiss()
 		})
 }

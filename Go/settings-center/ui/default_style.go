@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dotisle/settings/ui/core"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -91,6 +92,73 @@ func sliderVisual(p *Palette, w, h float32, fraction float64, enabled, pressed b
 	ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(fillW), style.Height(trackH), style.Radius(2), style.Background(fillCol))
 
 	knob := ui.Box().Style(style.Position(style.Absolute), style.Left(kx), style.Top((h-dotSize)/2), style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(Col(s.OnPrimary)), style.BorderWidth(1.5), style.BorderColor(Col(fillRGB)))
+	if !p.HighContrast {
+		knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .30)}))
+	}
+}
+
+// sliderVisualReactive 为 MyGo v1.0 保留模式滑块提供细粒度信号绑定渲染，
+// 直接订阅 fracSig 与 pressedSig，拖动与键盘微调时轨道填充与圆柄即时跟手。
+func sliderVisualReactive(p *Palette, w, h float32, fracSig *ui.Signal[float64], pressedSig *ui.Signal[bool], enabled bool) {
+	s := &p.Scheme
+	trackFill := AlphaCol(0x111114, 0.14)
+	fillRGB := s.Primary
+	if p.Dark {
+		trackFill = AlphaCol(0xFFFFFF, 0.12)
+	}
+	if p.HighContrast {
+		trackFill = Col(s.SecondaryContainer)
+		fillRGB = s.Primary
+	}
+	fillCol := Col(fillRGB)
+	if !enabled {
+		trackFill = AlphaCol(s.SecondaryContainer, .45)
+		fillCol = AlphaCol(fillRGB, .40)
+	}
+	const trackH float32 = 4
+	trackY := (h - trackH) / 2
+	readPressed := func() bool {
+		return pressedSig != nil && pressedSig.Get()
+	}
+
+	track := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(trackY), style.Width(w), style.Height(trackH), style.Radius(2), style.Background(trackFill)).IgnoreInput(true)
+	if p.HighContrast {
+		track.Style(style.BorderWidth(1), style.BorderColor(Col(s.Outline)))
+	}
+	ui.Box().Style(
+		style.Position(style.Absolute),
+		style.Left(0),
+		style.Top(trackY),
+		style.Width(func() float32 {
+			return core.ComputeSliderVisualMetrics(w, trackH, fracSig.Get(), readPressed()).FillWidth
+		}),
+		style.Height(trackH),
+		style.Radius(2),
+		style.Background(fillCol),
+	).IgnoreInput(true)
+
+	knob := ui.Box().Style(
+		style.Position(style.Absolute),
+		style.Left(func() float32 {
+			return core.ComputeSliderVisualMetrics(w, trackH, fracSig.Get(), readPressed()).KnobX
+		}),
+		style.Top(func() float32 {
+			dot := core.ComputeSliderVisualMetrics(w, trackH, fracSig.Get(), readPressed()).DotSize
+			return (h - dot) / 2
+		}),
+		style.Width(func() float32 {
+			return core.ComputeSliderVisualMetrics(w, trackH, fracSig.Get(), readPressed()).DotSize
+		}),
+		style.Height(func() float32 {
+			return core.ComputeSliderVisualMetrics(w, trackH, fracSig.Get(), readPressed()).DotSize
+		}),
+		style.Radius(func() float32 {
+			return core.ComputeSliderVisualMetrics(w, trackH, fracSig.Get(), readPressed()).DotSize / 2
+		}),
+		style.Background(Col(s.OnPrimary)),
+		style.BorderWidth(1.5),
+		style.BorderColor(Col(fillRGB)),
+	).IgnoreInput(true)
 	if !p.HighContrast {
 		knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x000000, .30)}))
 	}

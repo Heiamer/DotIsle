@@ -91,8 +91,7 @@ func (a *App) workflowDialog60() {
 	w, h := _sz.Width, _sz.Height
 	width, height := min(w-24, 620), min(h-32, 580)
 	edit := &a.workflowEdit60
-	open := true
-	a.dialogCard(&open, width, height, func(_ *Palette) {
+	a.dialogCard(width, height, func() bool { return !edit.pending }, a.closeWorkflow60, func(_ *Palette, dismiss func()) {
 		t := theme60(&a.Palette)
 		title := "编辑流程"
 		first := 0
@@ -110,9 +109,7 @@ func (a *App) workflowDialog60() {
 		heading60(title, 24, 22, 20, t.text, width-250)
 		frozen := edit.pending
 		stages := workflowUI.stages
-		// TODO(mygo 1.0): .Width(width - 48) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Height(height - 184) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.ScrollView().Key("workflow-stage-list").Style(style.Position(style.Absolute), style.Left(24), style.Top(65), style.Width(width-48), style.Height(height-184)).Children(func() {
+		ui.ScrollView().Key("workflow-stage-list").Scrollbars(true).Style(style.Position(style.Absolute), style.Left(24), style.Top(65), style.Width(width-48), style.Height(height-184)).Children(func() {
 			ui.Box().Style(style.Width(style.Fill), style.Height(float32(len(stages))*54)).Children(func() {
 				for i, stage := range stages {
 					y := float32(i) * 54
@@ -132,10 +129,7 @@ func (a *App) workflowDialog60() {
 		if edit.timer == nil && workflowUI.templateID == "" {
 			Button60(&t, "另存为模板", 255, y, 104, 32, "保存模板", "", 2, !frozen, a.openTemplateDialog)
 		}
-		Button60(&t, "取消", width-190, height-60, 75, 36, "取消", "", 1, !frozen, func() { open = false })
+		Button60(&t, "取消", width-190, height-60, 75, 36, "取消", "", 1, !frozen, dismiss)
 		Button60(&t, "保存流程", width-105, height-60, 81, 36, "保存", "", 0, !frozen, a.saveWorkflow60).Label("保存流程")
 	})
-	if !open && !edit.pending {
-		a.closeWorkflow60()
-	}
 }

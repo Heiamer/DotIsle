@@ -72,4 +72,27 @@ func TestClampWindowPosition(t *testing.T) {
 			t.Fatalf("expected unchanged when monitor list is empty, got %+v (changed=%v)", got, changed)
 		}
 	})
+
+	t.Run("1080p at 150 percent DPI shrinks window height to fit 1280x672 work area", func(t *testing.T) {
+		laptop150 := WorkArea{Left: 0, Top: 0, Right: 1280, Bottom: 672, Primary: true}
+		in := WindowRect{X: 30, Y: 10, Width: 1220, Height: 760}
+		got, changed := ClampWindowPosition(in, []WorkArea{laptop150})
+		if !changed {
+			t.Fatalf("expected changed=true when height 760 exceeds 672 work area")
+		}
+		if got.Height > laptop150.Height() || got.Y < laptop150.Top || got.Y+got.Height > laptop150.Bottom {
+			t.Fatalf("clamped rect %+v still exceeds 1280x672 work area", got)
+		}
+	})
+}
+
+func TestComputeInitialCenterBounds(t *testing.T) {
+	laptop150 := WorkArea{Left: 0, Top: 0, Right: 1280, Bottom: 672, Primary: true}
+	rect, minW, minH := ComputeInitialCenterBounds(1220, 760, []WorkArea{laptop150})
+	if rect.Height > 672 || rect.Width > 1280 {
+		t.Fatalf("expected initial bounds to fit 1280x672, got %+v", rect)
+	}
+	if minW > rect.Width || minH > rect.Height {
+		t.Fatalf("expected min bounds (%dx%d) <= initial (%dx%d)", minW, minH, rect.Width, rect.Height)
+	}
 }

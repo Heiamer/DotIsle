@@ -3,6 +3,7 @@ package ui
 import (
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
+	"dotisle/settings/ui/core"
 	"encoding/json"
 	"fmt"
 	"github.com/egoist/mygo/style"
@@ -402,7 +403,7 @@ func (a *App) musicLayoutEditor(p *Palette, x, y, w float32) float32 {
 	// TODO(mygo 1.0): .Width(rightW - 32) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	// TODO(mygo 1.0): .Height(panelH - inset - 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.ScrollView().Key("layout-inspector-"+itoa(e.Tab)).Style(style.Position(style.Absolute), style.Left(rightX+16), style.Top(y+inset), style.Width(rightW-32), style.Height(panelH-inset-16)).
-		Scrollbars(false).TrackScroll(ensureScroll(&e.Scroll)).Label("布局选项").Children(func() {
+		Scrollbars(true).TrackScroll(ensureScroll(&e.Scroll)).Label("布局选项").Children(func() {
 		// TODO(mygo 1.0): .Width(rightW - 32) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		// TODO(mygo 1.0): .Height(max(e.InspectorHeight, panelH-inset-16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Width(rightW-32), style.Height(max(e.InspectorHeight, panelH-inset-16))).Children(func() {
@@ -425,6 +426,20 @@ type editorSliderState struct {
 	Committed   float64
 	Initialized bool
 	sig         *ui.Signal[float64]
+	fracSig     *ui.Signal[float64]
+	pressedSig  *ui.Signal[bool]
+}
+
+func (a *App) hasEditorSliderDrag() bool {
+	if a == nil || a.musicEditor == nil {
+		return false
+	}
+	for _, st := range a.musicEditor.Sliders {
+		if st != nil && st.Held {
+			return true
+		}
+	}
+	return false
 }
 
 // Stream the draft during the captured gesture but record one undo entry at
@@ -447,6 +462,15 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 	} else if st.sig.Peek() != st.Value {
 		st.sig.Set(st.Value)
 	}
+	frac := core.LeafFraction(st.Value, lo, hi)
+	if st.fracSig == nil {
+		st.fracSig = ui.NewSignal(frac)
+	} else if st.fracSig.Peek() != frac {
+		st.fracSig.Set(frac)
+	}
+	if st.pressedSig == nil {
+		st.pressedSig = ui.NewSignal(st.Held)
+	}
 	knob := ui.SliderBase(st.sig, lo, hi).Style(style.Position(style.Absolute), style.Left(x), style.Top(y+24), style.Width(w), style.Height(28)).Label("布局" + label).
 		Disabled(e.Pending).DimDisabled(false).FocusRing(false)
 	app := currentBuildApp
@@ -459,12 +483,15 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 			if !st.Held {
 				st.Before = layoutJSON(e.Draft)
 				st.Held = true
+				st.pressedSig.Set(true)
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if st.Held {
 				st.Held = false
+				st.pressedSig.Set(false)
 				v := st.sig.Peek()
 				st.Value = v
+				st.fracSig.Set(core.LeafFraction(v, lo, hi))
 				if v != value {
 					set(v)
 					e.Draft.Enabled = true
@@ -486,6 +513,7 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 		}
 		v := st.sig.Peek()
 		st.Value = v
+		st.fracSig.Set(core.LeafFraction(v, lo, hi))
 		if st.Held {
 			set(v)
 			e.Draft.Enabled = true
@@ -494,11 +522,19 @@ func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, l
 		} else {
 			e.change(func(l *musicLayout) { set(v) })
 		}
+		if app != nil {
+			app.requestRebuild()
+		}
 	})
 	st.Last, st.Initialized = st.Value, true
 	Label(label, x, y, 12, p.Scheme.OnSurface, true, w-90)
-	Label(fmt.Sprintf("%.0f px", st.Value), x+w-78, y, 12, p.Scheme.OnSurfaceVariant, false, 78)
-	knob.Children(func() { sliderVisual(p, w, 28, (st.Value-lo)/(hi-lo), !e.Pending, st.Held) })
+	valBox := ui.Box().Style(style.Position(style.Absolute), style.Left(x+w-78), style.Top(y), style.Width(78))
+	valBox.Children(func() {
+		ui.Text(func() string {
+			return fmt.Sprintf("%.0f px", st.sig.Get())
+		}).Style(style.Font(UIFont), style.FontSize(12), style.FixedLineHeight(LineHeight(12)), style.TextColor(Col(p.Scheme.OnSurfaceVariant)), style.SingleLine(true))
+	})
+	knob.Children(func() { sliderVisualReactive(p, w, 28, st.fracSig, st.pressedSig, !e.Pending) })
 }
 
 func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {

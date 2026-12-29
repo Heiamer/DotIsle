@@ -395,40 +395,59 @@ func ToggleRow(p *Palette, label string, x, y, w float32, title, detail string, 
 // slow pipe round trip never snaps the knob back mid-drag. Idle frames follow the
 // committed value when it changed elsewhere (snapshot sync).
 type sliderDrag struct {
-	fracSig *ui.Signal[float64]
-	frac    float64
-	prev    float64
-	hadPrev bool
-	commit  float64
-	saw     bool
-	held    bool // the pointer was down in some build since the last release
-	pressed bool
+	fracSig    *ui.Signal[float64]
+	pressedSig *ui.Signal[bool]
+	frac       float64
+	prev       float64
+	hadPrev    bool
+	commit     float64
+	saw        bool
+	held       bool // the pointer was down in some build since the last release
+	pressed    bool
 }
 
 var sliderDrags = map[string]*sliderDrag{}
 
 func Slider(p *Palette, label string, x, y, w, h float32, committed float64, enabled bool, onCommit func(fraction float64)) *ui.Element {
-	return sliderControl(p, label, x, y, w, h, committed, enabled, onCommit, sliderVisual)
+	return sliderControl(p, label, x, y, w, h, committed, enabled, onCommit, sliderVisualReactive, sliderVisual)
 }
 
 // Seekbar keeps the native captured drag and keyboard contract with Kore's thin track.
 func Seekbar(p *Palette, label string, x, y, w, h float32, committed float64, enabled bool, onCommit func(float64)) *ui.Element {
-	return sliderControl(p, label, x, y, w, h, committed, enabled, onCommit, koreSeekVisual)
+	return sliderControl(p, label, x, y, w, h, committed, enabled, onCommit, koreSeekVisualReactive, koreSeekVisual)
 }
 
-func sliderControl(p *Palette, label string, x, y, w, h float32, committed float64, enabled bool, onCommit func(float64), visual func(*Palette, float32, float32, float64, bool, bool)) *ui.Element {
+func sliderControl(
+	p *Palette,
+	label string,
+	x, y, w, h float32,
+	committed float64,
+	enabled bool,
+	onCommit func(float64),
+	reactiveVisual func(*Palette, float32, float32, *ui.Signal[float64], *ui.Signal[bool], bool),
+	staticVisual func(*Palette, float32, float32, float64, bool, bool),
+) *ui.Element {
 	st := sliderDrags[label]
 	if st == nil {
 		v := clamp01(committed)
-		st = &sliderDrag{fracSig: ui.NewSignal(v), frac: v, commit: committed, saw: true}
+		st = &sliderDrag{
+			fracSig:    ui.NewSignal(v),
+			pressedSig: ui.NewSignal(false),
+			frac:       v,
+			commit:     v,
+			saw:        true,
+		}
 		sliderDrags[label] = st
 	}
 	if st.fracSig == nil {
 		st.fracSig = ui.NewSignal(st.frac)
 	}
+	if st.pressedSig == nil {
+		st.pressedSig = ui.NewSignal(st.pressed)
+	}
 	var e ui.Element
 	if enabled {
-		// Idle: follow the committed value when it changed elsewhere.
+		// 空闲态同步外部快照变更的提交值，拖拽期间保持本地预览值不被覆盖。
 		if !st.held && (!st.saw || st.commit != clamp01(committed)) {
 			st.commit = clamp01(committed)
 			st.saw = true
@@ -445,6 +464,7 @@ func sliderControl(p *Palette, label string, x, y, w, h float32, committed float
 				if ev.Button == 0 {
 					st.pressed = true
 					st.held = true
+					st.pressedSig.Set(true)
 					st.commit = clamp01(committed)
 					st.saw = true
 				}
@@ -452,6 +472,7 @@ func sliderControl(p *Palette, label string, x, y, w, h float32, committed float
 				if st.held {
 					st.pressed = false
 					st.held = false
+					st.pressedSig.Set(false)
 					v := clamp01(st.fracSig.Peek())
 					st.frac = v
 					st.commit = v
@@ -462,24 +483,23 @@ func sliderControl(p *Palette, label string, x, y, w, h float32, committed float
 				}
 			}
 		})
-		ui.Effect(func() {
-			v := clamp01(st.fracSig.Get())
-			if v != st.frac {
-				st.frac = v
-				if !st.held && knob.Focused() && onCommit != nil {
-					onCommit(v)
-					st.commit = v
-					st.saw = true
-				}
+		// 拖拽移动仅更新本地信号预览；非按压态下的方向键微调立即触发 onCommit。
+		knob.OnChange(func() {
+			v := clamp01(st.fracSig.Peek())
+			st.frac = v
+			if !st.held && onCommit != nil {
+				st.commit = v
+				st.saw = true
+				onCommit(v)
 			}
 		})
-		knob.Children(func() { visual(p, w, h, st.frac, true, st.pressed) })
+		knob.Children(func() { reactiveVisual(p, w, h, st.fracSig, st.pressedSig, true) })
 		st.prev = st.frac
 		st.hadPrev = true
 		e = knob
 	} else {
 		box := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h)).Label(label)
-		box.Children(func() { visual(p, w, h, committed, false, false) })
+		box.Children(func() { staticVisual(p, w, h, committed, false, false) })
 		e = box
 	}
 	return &e

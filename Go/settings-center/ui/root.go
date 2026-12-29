@@ -150,6 +150,9 @@ type App struct {
 	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
 	topSearchQuery20      string // 全局实时搜索词
 	sidebarFolded20       bool   // the user folded the sidebar to its icon rail
+	sidebarNavScroll      ui.ScrollState
+	settingsNavScroll60   ui.ScrollState
+	sponsorScroll         ui.ScrollState
 	shellW60              float32
 	islandAsideShown      bool // the island preview is pinned beside the settings
 	widgetGlassExpanded   bool // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
@@ -1401,7 +1404,7 @@ func (a *App) content(w, h float32) {
 			a.overviewPage(4, 9, bodyW-8)
 			return
 		}
-		scroller := ui.ScrollView().Scrollbars(false).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(ensureScroll(&a.Scroll[base]))
+		scroller := ui.ScrollView().Scrollbars(true).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(ensureScroll(&a.Scroll[base]))
 		scroller.Children(func() {
 			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]))
 			page.Children(func() {

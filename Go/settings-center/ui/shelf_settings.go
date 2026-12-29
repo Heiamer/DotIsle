@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"dotisle/settings/themes"
+	"dotisle/settings/ui/core"
 	s "github.com/egoist/mygo/style"
 )
 
@@ -57,22 +58,25 @@ func (a *App) shelfClipboardInboxSettings(p *Palette, x, y, w float32) float32 {
 	shelfMax := int(a.leafFloat("FileShelfMaxItems", 24))
 
 	cursor = couiCategory60(&t, "文件暂存架（拖拽中转）", x, cursor, w)
-	shelfH := float32(196)
+	shelfDesc := "支持将本地文件拖入灵动岛暂存，仅保存路径引用并拦截可执行文件直接运行"
+	shelfDescH := core.WrappedTextHeight(shelfDesc, w-120, 12, LineHeight(12))
+	shelfHeadH := max(float32(68), 38+shelfDescH+12)
+	shelfErrH := float32(0)
 	if shelfErr != "" {
-		shelfH += 24
+		shelfErrH = core.WrappedTextHeight(shelfErr, w-40, 11.5, LineHeight(11.5)) + 10
 	}
+	shelfH := shelfHeadH + 80 + 48 + shelfErrH
 	card60(&t, x, cursor, w, shelfH, themes.RadiusCard60)
 
-	label60("启用文件暂存架", x+20, cursor+16, 14, t.text, 600, w-120).Style(s.Overflow(s.Clip))
-	label60("支持将本地文件拖入灵动岛暂存，仅保存路径引用并拦截可执行文件直接运行", x+20, cursor+38, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
-	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+	label60("启用文件暂存架", x+20, cursor+16, 14, t.text, 600, w-120)
+	wrappedLabel60(shelfDesc, x+20, cursor+38, 12, t.secondary, 400, w-120)
 	toggle60(&t, x+w-62, cursor+22, shelfEnabled, func() {
 		a.pushNative("FileShelfEnabled", !shelfEnabled)
 	}).Disabled(!canAct).Label("启用文件暂存架开关")
 
-	rowY := cursor + 68
+	rowY := cursor + shelfHeadH
 	rule60(&t, x+20, rowY, w-40)
-	label60(fmt.Sprintf("最大暂存数量（当前 %d 个文件）", shelfCount), x+20, rowY+12, 13, t.text, 500, w-160).Style(s.Overflow(s.Clip))
+	label60(fmt.Sprintf("最大暂存数量（当前 %d 个文件）", shelfCount), x+20, rowY+12, 13, t.text, 500, w-160)
 	shelfOpts := []int{12, 24, 50, 100}
 	shelfLabels := []string{"12 个", "24 个", "50 个", "100 个"}
 	shelfSel := 1
@@ -95,7 +99,7 @@ func (a *App) shelfClipboardInboxSettings(p *Palette, x, y, w float32) float32 {
 		a.command("shelfClear", map[string]any{})
 	}).Label("清空文件暂存架").Style(s.Radius(15))
 	if shelfErr != "" {
-		label60(shelfErr, x+20, rowY+46, 11.5, t.red, 500, w-40).Style(s.Overflow(s.Clip))
+		wrappedLabel60(shelfErr, x+20, rowY+46, 11.5, t.red, 500, w-40)
 	}
 	cursor += shelfH + 18
 
@@ -110,29 +114,34 @@ func (a *App) shelfClipboardInboxSettings(p *Palette, x, y, w float32) float32 {
 	clipMaxBytes := int(a.leafFloat("ClipboardMaxItemBytes", 65536))
 
 	cursor = couiCategory60(&t, "剪贴板历史（隐私优先 · 默认关闭）", x, cursor, w)
-	clipH := float32(316)
+	clipDesc1 := fmt.Sprintf("默认关闭；已记录 %d 条，已拦截 %d 条敏感/密码管理器内容", clipCount, clipSkipped)
+	clipDesc2 := "识别 Windows 剪贴板隐私标记并自动忽略一次性验证码（fail-closed）"
+	clipHeadH := max(float32(68), 38+core.WrappedTextHeight(clipDesc1, w-120, 12, LineHeight(12))+12)
+	clipSensH := max(float32(60), 32+core.WrappedTextHeight(clipDesc2, w-120, 12, LineHeight(12))+12)
+	clipErrH := float32(0)
 	if clipErr != "" {
-		clipH += 24
+		clipErrH = core.WrappedTextHeight(clipErr, w-40, 11.5, LineHeight(11.5)) + 10
 	}
+	clipH := clipHeadH + clipSensH + 72 + 72 + 46 + clipErrH
 	card60(&t, x, cursor, w, clipH, themes.RadiusCard60)
 
-	label60("启用剪贴板历史", x+20, cursor+16, 14, t.text, 600, w-120).Style(s.Overflow(s.Clip))
-	label60(fmt.Sprintf("默认关闭；已记录 %d 条，已拦截 %d 条敏感/密码管理器内容", clipCount, clipSkipped), x+20, cursor+38, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+	label60("启用剪贴板历史", x+20, cursor+16, 14, t.text, 600, w-120)
+	wrappedLabel60(clipDesc1, x+20, cursor+38, 12, t.secondary, 400, w-120)
 	toggle60(&t, x+w-62, cursor+22, clipEnabled, func() {
 		a.pushNative("ClipboardHistoryEnabled", !clipEnabled)
 	}).Disabled(!canAct).Label("启用剪贴板历史开关")
 
-	rowY = cursor + 68
+	rowY = cursor + clipHeadH
 	rule60(&t, x+20, rowY, w-40)
-	label60("跳过密码管理器与验证码内容", x+20, rowY+12, 13.5, t.text, 600, w-120).Style(s.Overflow(s.Clip))
-	label60("识别 Windows 剪贴板隐私标记并自动忽略一次性验证码（fail-closed）", x+20, rowY+32, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+	label60("跳过密码管理器与验证码内容", x+20, rowY+12, 13.5, t.text, 600, w-120)
+	wrappedLabel60(clipDesc2, x+20, rowY+32, 12, t.secondary, 400, w-120)
 	toggle60(&t, x+w-62, rowY+16, clipExclude, func() {
 		a.pushNative("ClipboardExcludeSensitive", !clipExclude)
 	}).Disabled(!canAct).Label("跳过敏感剪贴板内容开关")
 
-	rowY += 60
+	rowY += clipSensH
 	rule60(&t, x+20, rowY, w-40)
-	label60("历史保留条数上限", x+20, rowY+10, 13, t.text, 500, w-40).Style(s.Overflow(s.Clip))
+	label60("历史保留条数上限", x+20, rowY+10, 13, t.text, 500, w-40)
 	clipOpts := []int{20, 50, 100, 200}
 	clipLabels := []string{"20 条", "50 条", "100 条", "200 条"}
 	clipSel := 1
@@ -151,7 +160,7 @@ func (a *App) shelfClipboardInboxSettings(p *Palette, x, y, w float32) float32 {
 
 	rowY += 72
 	rule60(&t, x+20, rowY, w-40)
-	label60("单条文本大小上限", x+20, rowY+10, 13, t.text, 500, w-40).Style(s.Overflow(s.Clip))
+	label60("单条文本大小上限", x+20, rowY+10, 13, t.text, 500, w-40)
 	sizeOpts := []int{16384, 65536, 131072, 262144}
 	sizeLabels := []string{"16 KB", "64 KB", "128 KB", "256 KB"}
 	sizeSel := 1
@@ -174,7 +183,7 @@ func (a *App) shelfClipboardInboxSettings(p *Palette, x, y, w float32) float32 {
 		a.command("clipboardClear", map[string]any{"includePinned": false})
 	}).Label("清空非置顶剪贴板历史").Style(s.Radius(15))
 	if clipErr != "" {
-		label60(clipErr, x+20, rowY+44, 11.5, t.red, 500, w-40).Style(s.Overflow(s.Clip))
+		wrappedLabel60(clipErr, x+20, rowY+44, 11.5, t.red, 500, w-40)
 	}
 	cursor += clipH + 18
 
@@ -187,21 +196,24 @@ func (a *App) shelfClipboardInboxSettings(p *Palette, x, y, w float32) float32 {
 	inboxMax := int(a.leafFloat("NotificationInboxMaxItems", 80))
 
 	cursor = couiCategory60(&t, "通知收件箱", x, cursor, w)
-	inboxH := float32(198)
+	inboxDesc := fmt.Sprintf("汇总系统通知与验证码快捷动作（共 %d 条，未读 %d 条）", inboxCount, inboxUnread)
+	inboxHeadH := max(float32(68), 38+core.WrappedTextHeight(inboxDesc, w-120, 12, LineHeight(12))+12)
+	inboxErrH := float32(0)
 	if inboxErr != "" {
-		inboxH += 24
+		inboxErrH = core.WrappedTextHeight(inboxErr, w-40, 11.5, LineHeight(11.5)) + 10
 	}
+	inboxH := inboxHeadH + 80 + 50 + inboxErrH
 	card60(&t, x, cursor, w, inboxH, themes.RadiusCard60)
 
-	label60("启用通知收件箱卡片", x+20, cursor+16, 14, t.text, 600, w-120).Style(s.Overflow(s.Clip))
-	label60(fmt.Sprintf("汇总系统通知与验证码快捷动作（共 %d 条，未读 %d 条）", inboxCount, inboxUnread), x+20, cursor+38, 12, t.secondary, 400, w-120).Style(s.Overflow(s.Clip))
+	label60("启用通知收件箱卡片", x+20, cursor+16, 14, t.text, 600, w-120)
+	wrappedLabel60(inboxDesc, x+20, cursor+38, 12, t.secondary, 400, w-120)
 	toggle60(&t, x+w-62, cursor+22, inboxEnabled, func() {
 		a.pushNative("NotificationInboxEnabled", !inboxEnabled)
 	}).Disabled(!canAct).Label("启用通知收件箱开关")
 
-	rowY = cursor + 68
+	rowY = cursor + inboxHeadH
 	rule60(&t, x+20, rowY, w-40)
-	label60("收件箱最大保留条数", x+20, rowY+12, 13, t.text, 500, w-40).Style(s.Overflow(s.Clip))
+	label60("收件箱最大保留条数", x+20, rowY+12, 13, t.text, 500, w-40)
 	inboxOpts := []int{40, 80, 120, 200}
 	inboxLabels := []string{"40 条", "80 条", "120 条", "200 条"}
 	inboxSel := 1
@@ -230,7 +242,7 @@ func (a *App) shelfClipboardInboxSettings(p *Palette, x, y, w float32) float32 {
 		a.command("inboxClear", map[string]any{})
 	}).Label("清空通知收件箱").Style(s.Radius(15))
 	if inboxErr != "" {
-		label60(inboxErr, x+20, rowY+46, 11.5, t.red, 500, w-40).Style(s.Overflow(s.Clip))
+		wrappedLabel60(inboxErr, x+20, rowY+46, 11.5, t.red, 500, w-40)
 	}
 
 	return cursor + inboxH + 16
