@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -311,13 +312,20 @@ bool isReparsePoint(const std::filesystem::path& p) noexcept {
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
-int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesystem::path& appDir, DWORD waitPid) {
-    if (waitPid != 0) {
-        HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, waitPid);
-        if (proc) {
-            WaitForSingleObject(proc, 30000);
-            CloseHandle(proc);
-        }
+void waitForPidBounded(DWORD pid, DWORD timeoutMs = 30000) noexcept {
+    if (pid == 0) return;
+    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (proc) {
+        WaitForSingleObject(proc, timeoutMs);
+        CloseHandle(proc);
+    }
+}
+
+int applyModuleUpdate(const std::filesystem::path& dataDir, const std::filesystem::path& appDir,
+                      DWORD waitPid, DWORD waitSettingsPid) {
+    waitForPidBounded(waitPid, 30000);
+    if (waitSettingsPid != 0 && waitSettingsPid != waitPid) {
+        waitForPidBounded(waitSettingsPid, 30000);
     }
     const auto pending = dataDir / "Cache" / "ModuleStage" / "pending-apply.txt";
     if (isReparsePoint(pending)) return 2;
@@ -377,12 +385,24 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     bool check = false;
     bool applyUpdate = false;
     DWORD waitPid = 0;
+    DWORD waitSettingsPid = 0;
     for (int index=1; args && index<count; ++index) {
         const std::wstring_view option(args.get()[index]);
         if (option==L"--module-check") check = true;
         if (option==L"--demo") SetEnvironmentVariableW(L"DOTISLE_POC_MEDIA",L"0");
         if (option==L"--apply-module-update") applyUpdate = true;
-        if (option==L"--wait-pid" && index + 1 < count) waitPid = static_cast<DWORD>(_wtoi(args.get()[index + 1]));
+        if (option==L"--wait-pid" && index + 1 < count) {
+            const long long parsed = _wtoll(args.get()[index + 1]);
+            if (parsed > 0 && parsed <= static_cast<long long>((std::numeric_limits<DWORD>::max)())) {
+                waitPid = static_cast<DWORD>(parsed);
+            }
+        }
+        if (option==L"--wait-settings-pid" && index + 1 < count) {
+            const long long parsed = _wtoll(args.get()[index + 1]);
+            if (parsed > 0 && parsed <= static_cast<long long>((std::numeric_limits<DWORD>::max)())) {
+                waitSettingsPid = static_cast<DWORD>(parsed);
+            }
+        }
     }
     auto fail = [check](const wchar_t* message) {
         if (!check) MessageBoxW(nullptr,message,L"点屿 · Native",MB_OK|MB_ICONERROR);
@@ -395,7 +415,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
         const auto selfLen = GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
         if (!selfLen || selfLen >= ARRAYSIZE(selfPath)) return 2;
         const auto appDir = std::filesystem::path(selfPath).parent_path();
-        return applyModuleUpdate(dataDir, appDir, waitPid);
+        return applyModuleUpdate(dataDir, appDir, waitPid, waitSettingsPid);
     }
     wchar_t path[32768]{};
     auto length = GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));

@@ -311,3 +311,116 @@ func TestBusyClientReleasesSingleInstancePipe(t *testing.T) {
 		t.Fatalf("got %d dials; expected a yield after 12 replies", got)
 	}
 }
+
+func TestPersistentClientIdleTTLZeroReconnectUnderPolling(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	srv := &fakePipeServer{handler: func(req map[string]any, _ int) ([]byte, bool, bool) {
+		if req["command"] == "close" {
+			return []byte(`{"success":true,"closed":true}` + "\n"), true, false
+		}
+		return []byte(`{"success":true}` + "\n"), false, false
+	}}
+	client := NewPersistentClient(PersistentClientConfig{
+		Dial:       srv.dial,
+		Now:        nowFn,
+		RetryDelay: time.Millisecond,
+	})
+	defer client.Close()
+
+	// Foreground 600ms polling (5 ticks) and background 2s polling (4 ticks) stay
+	// well below DefaultIdleTTL (3500ms) and reuse the same connection with zero reconnects.
+	for i := 0; i < 5; i++ {
+		if _, err := client.Do("state", nil); err != nil {
+			t.Fatalf("foreground poll %d failed: %v", i, err)
+		}
+		advance(600 * time.Millisecond)
+	}
+	for i := 0; i < 4; i++ {
+		if _, err := client.Do("state", nil); err != nil {
+			t.Fatalf("background poll %d failed: %v", i, err)
+		}
+		advance(2 * time.Second)
+	}
+
+	st := client.Stats()
+	if st.DialCount != 1 {
+		t.Fatalf("expected 1 dial across 600ms/2s polling, got %+v", st)
+	}
+	if st.ReconnectCount != 0 {
+		t.Fatalf("expected 0 reconnects, got %+v", st)
+	}
+	if st.IdleRotations != 0 {
+		t.Fatalf("expected 0 idle rotations, got %+v", st)
+	}
+}
+
+func TestPersistentClientIdleTTLRotatesGracefullyBeforeWrite(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var closeFrames atomic.Int64
+	var writeAttempts atomic.Int64
+	srv := &fakePipeServer{handler: func(req map[string]any, _ int) ([]byte, bool, bool) {
+		if req["command"] == "close" {
+			closeFrames.Add(1)
+			return []byte(`{"success":true,"closed":true}` + "\n"), true, false
+		}
+		if req["command"] == "update" {
+			writeAttempts.Add(1)
+		}
+		return []byte(`{"success":true}` + "\n"), false, false
+	}}
+	client := NewPersistentClient(PersistentClientConfig{
+		Dial:       srv.dial,
+		IdleTTL:    DefaultIdleTTL,
+		Now:        func() time.Time { return now },
+		RetryDelay: time.Millisecond,
+	})
+	defer client.Close()
+
+	if _, err := client.Do("state", nil); err != nil {
+		t.Fatalf("initial state failed: %v", err)
+	}
+	// Advance past DefaultIdleTTL (3500ms) but before ServerKeepAliveIdle (5000ms).
+	now = now.Add(3600 * time.Millisecond)
+
+	resp, err := client.Do("update", map[string]any{"key": "IslandTopGap", "value": 12})
+	if err != nil {
+		t.Fatalf("write after idle TTL rotation failed: %v", err)
+	}
+	if resp.Map["success"] != true {
+		t.Fatalf("unexpected write reply: %v", resp.Map)
+	}
+	st := client.Stats()
+	if st.IdleRotations != 1 || st.DialCount != 2 || st.ReconnectCount != 0 {
+		t.Fatalf("unexpected stats after proactive idle rotation: %+v", st)
+	}
+	if closeFrames.Load() != 1 {
+		t.Fatalf("expected 1 graceful close handshake frame, got %d", closeFrames.Load())
+	}
+	if writeAttempts.Load() != 1 {
+		t.Fatalf("expected write delivered exactly once, got %d", writeAttempts.Load())
+	}
+}
+
+func TestPersistentClientClampsIdleTTLBelowServerKeepAlive(t *testing.T) {
+	client := NewPersistentClient(PersistentClientConfig{
+		IdleTTL: 10 * time.Second,
+	})
+	if client.cfg.IdleTTL >= ServerKeepAliveIdle {
+		t.Fatalf("IdleTTL %v must stay strictly below ServerKeepAliveIdle %v", client.cfg.IdleTTL, ServerKeepAliveIdle)
+	}
+	if client.cfg.IdleTTL != DefaultIdleTTL {
+		t.Fatalf("oversized IdleTTL should fall back to DefaultIdleTTL (%v), got %v", DefaultIdleTTL, client.cfg.IdleTTL)
+	}
+}

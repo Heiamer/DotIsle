@@ -8,6 +8,7 @@
 #include "media.h"
 #include "model.h"
 #include "ipc_snapshot_cache.h"
+#include "media_session_core.h"
 #include <bit>
 #include <shellapi.h>
 #include <roapi.h>
@@ -122,11 +123,15 @@ static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server,
 
 static std::string reply(const Settings& server, Model& model,
                          ipc_cache::ResponseCache<ipc_cache::StateResponseKey>& stateCache,
-                         std::string_view line, bool& exitRequested) {
+                         std::string_view line, bool& exitRequested, bool& closeRequested) {
     JsonObject request{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(line),request) || request.GetNamedNumber(L"version",0) != 1)
         return "{\"success\":false,\"error\":\"invalid v1 request\",\"message\":\"invalid v1 request\"}\n";
     const auto command = request.GetNamedString(L"command",L"");
+    if (pipe_framing::isGracefulCloseCommand(std::wstring_view(command))) {
+        closeRequested = true;
+        return "{\"success\":true,\"closed\":true}\n";
+    }
     if (command == L"exit" || command==L"prepareUpdateExit" || command == L"ping" || command == L"heartbeat") {
         if (command==L"prepareUpdateExit" || command==L"exit") model.shutdown();
         exitRequested = command == L"exit" || command==L"prepareUpdateExit";
@@ -347,6 +352,9 @@ static std::string reply(const Settings& server, Model& model,
     state.SetNamedValue(L"currentLine",JsonValue::CreateStringValue(live ? live->line.c_str() : server.alternate.load() ? L"夜の向こう" : L"晚风经过海岸"));
     state.SetNamedValue(L"lyric",state.Lookup(L"currentLine"));
     state.SetNamedValue(L"canSeek",JsonValue::CreateBooleanValue(!live || live->canSeek));
+    const std::wstring seekStatusText = media_session::resolveSeekStatus(
+        static_cast<bool>(live), !live || live->canSeek, live ? std::wstring_view(live->source) : std::wstring_view{});
+    state.SetNamedValue(L"seekStatus",JsonValue::CreateStringValue(seekStatusText));
     state.SetNamedValue(L"hasCover",JsonValue::CreateBooleanValue(!live || live->artwork));
     state.SetNamedValue(L"coverVersion",JsonValue::CreateNumberValue(live ? live->coverVersion : 0));
     state.SetNamedValue(L"duration",JsonValue::CreateNumberValue(live ? live->duration : 216));
@@ -489,10 +497,11 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             });
         };
         bool exitRequested = false;
+        bool closeRequested = false;
         bool isFirstRequest = true;
         std::string leftover;
-        constexpr DWORD kKeepAliveIdleMs = 250;
-        while (WaitForSingleObject(server.stop.value, 0) == WAIT_TIMEOUT && !exitRequested) {
+        constexpr DWORD kKeepAliveIdleMs = pipe_framing::kKeepAliveIdleMs;
+        while (WaitForSingleObject(server.stop.value, 0) == WAIT_TIMEOUT && !exitRequested && !closeRequested) {
             pipe_framing::PipeRequestFrameReader frameReader(pipe_framing::kMaxPipeRequestBytes);
             if (!leftover.empty()) {
                 const auto nlPos = leftover.find('\n');
@@ -505,17 +514,25 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                     leftover.clear();
                 }
             }
-            const auto deadline = GetTickCount64() + (isFirstRequest ? 4000ULL : 2000ULL);
+            const uint64_t frameStartMs = GetTickCount64();
+            uint64_t frameDeadlineMs = frameStartMs + (isFirstRequest ? pipe_framing::kFirstRequestTimeoutMs : pipe_framing::kFrameBodyTimeoutMs);
+            bool hasStartedFrame = isFirstRequest || !frameReader.line().empty();
             bool clientDisconnected = false;
             while (frameReader.status() == pipe_framing::FrameStatus::Incomplete) {
-                if (GetTickCount64() >= deadline) {
+                const uint64_t nowMs = GetTickCount64();
+                const auto policy = pipe_framing::computeFrameReadPolicy(
+                    isFirstRequest, hasStartedFrame && !isFirstRequest, nowMs, frameDeadlineMs, kKeepAliveIdleMs);
+                if (policy.expired) {
                     clientDisconnected = true;
                     break;
                 }
-                const DWORD readTimeout = (!isFirstRequest && frameReader.line().empty()) ? kKeepAliveIdleMs : 2000;
-                if (!read(readTimeout)) {
+                if (!read(static_cast<DWORD>(policy.timeoutMs))) {
                     clientDisconnected = true;
                     break;
+                }
+                if (!hasStartedFrame) {
+                    hasStartedFrame = true;
+                    frameDeadlineMs = GetTickCount64() + pipe_framing::kFrameBodyTimeoutMs;
                 }
                 const std::string_view chunk(buffer, bytes);
                 const auto nlPos = chunk.find('\n');
@@ -556,7 +573,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                     if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
                 }
                 model.hotkey();
-                response = reply(server,model,stateCache,frameReader.line(),exitRequested);
+                response = reply(server,model,stateCache,frameReader.line(),exitRequested,closeRequested);
             }
             catch (const wchar_t* message) {
                 JsonObject failure;
@@ -572,6 +589,9 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             }
             if (exitRequested) {
                 read(250);
+                break;
+            }
+            if (closeRequested) {
                 break;
             }
         }

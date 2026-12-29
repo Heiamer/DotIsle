@@ -245,4 +245,26 @@ inline constexpr bool resolveSeekCapability(const SeekCapabilityInput& in) noexc
     return false;
 }
 
+// 按播放器真实静默进度能力生成 seekStatus 说明；可拖动或无实时会话时返回空串，绝不伪造可拖动状态。
+inline std::wstring resolveSeekStatus(bool hasLive, bool canSeek, std::wstring_view sourceId) {
+    if (!hasLive || canSeek) {
+        return {};
+    }
+    auto lowerEq = [](std::wstring_view a, std::wstring_view b) noexcept {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            wchar_t ca = a[i];
+            wchar_t cb = b[i];
+            if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca + (L'a' - L'A'));
+            if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb + (L'a' - L'A'));
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    if (lowerEq(sourceId, L"cloudmusic.exe")) {
+        return L"播放器尚未提供静默进度通道";
+    }
+    return L"当前播放器不支持进度定位";
+}
+
 } // namespace island::media_session

@@ -102,6 +102,40 @@ func TestSnapshotDeduplicatorPushesImmediatelyOnAnyKeyFieldChange(t *testing.T) 
 		{"todos.added", func(m map[string]any) { m["todos"] = []any{map[string]any{"id": "td1", "done": true}} }},
 		{"aiQuota.added", func(m map[string]any) { m["aiQuota"] = map[string]any{"percent": 82.0} }},
 		{"processId.changed", func(m map[string]any) { m["processId"] = float64(9999) }},
+		{"displays.added", func(m map[string]any) {
+			m["displays"] = []any{map[string]any{"id": "disp-2", "device": `\\.\DISPLAY2`, "primary": false}}
+		}},
+		{"settings.Animation", func(m map[string]any) { m["settings"].(map[string]any)["Animation"] = false }},
+		{"settings.ReduceMotionEnabled", func(m map[string]any) { m["settings"].(map[string]any)["ReduceMotionEnabled"] = true }},
+	}
+
+	// Verify BuildWidgetSnapshot does not fabricate Animation/ReduceMotionEnabled when absent,
+	// and forwards displays/Animation/ReduceMotionEnabled verbatim when present.
+	absent := BuildWidgetSnapshot(map[string]any{"settings": map[string]any{"WeatherCity": "Shanghai"}})
+	absentSettings := absent["settings"].(map[string]any)
+	if _, ok := absentSettings["Animation"]; ok {
+		t.Fatalf("Animation must not be fabricated when absent")
+	}
+	if _, ok := absentSettings["ReduceMotionEnabled"]; ok {
+		t.Fatalf("ReduceMotionEnabled must not be fabricated when absent")
+	}
+	if _, ok := absent["displays"]; ok {
+		t.Fatalf("displays must not be fabricated when absent")
+	}
+	present := BuildWidgetSnapshot(map[string]any{
+		"displays": []any{map[string]any{"id": "disp-1", "device": `\\.\DISPLAY1`}},
+		"settings": map[string]any{
+			"WeatherCity":         "Shanghai",
+			"Animation":           false,
+			"ReduceMotionEnabled": true,
+		},
+	})
+	presentSettings := present["settings"].(map[string]any)
+	if presentSettings["Animation"] != false || presentSettings["ReduceMotionEnabled"] != true {
+		t.Fatalf("expected Animation=false and ReduceMotionEnabled=true forwarded, got %#v", presentSettings)
+	}
+	if displays, ok := present["displays"].([]any); !ok || len(displays) != 1 {
+		t.Fatalf("expected displays array forwarded, got %#v", present["displays"])
 	}
 
 	for _, tc := range mutations {

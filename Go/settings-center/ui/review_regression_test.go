@@ -52,7 +52,10 @@ func TestCommandFailuresAndModuleExitAcknowledgement(t *testing.T) {
 			t.Fatal("toast must start when the reply arrives")
 		}
 	}
-	if !a.applyCommandReply("moduleApply", map[string]any{"success": true}, nil) {
+	if a.applyCommandReply("moduleApply", map[string]any{"success": true}, nil) {
+		t.Fatal("module apply without shouldExitForApply=true must keep the center open")
+	}
+	if !a.applyCommandReply("moduleApply", map[string]any{"success": true, "shouldExitForApply": true}, nil) {
 		t.Fatal("accepted module apply must release the center process")
 	}
 	if a.applyCommandReply("moduleStage", map[string]any{"success": true}, nil) {

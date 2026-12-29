@@ -3966,10 +3966,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             target = reinterpret_cast<HWND>(static_cast<uintptr_t>(hv.GetNumber()));
         }
         const auto res = clipboardHistory.restoreFocusAndPaste(field(value, L"id"), target, window);
+        const bool ok = res.pasted && res.errorCode.empty();
+        response.SetNamedValue(L"success", flag(ok));
         response.SetNamedValue(L"copied", flag(res.copied));
         response.SetNamedValue(L"pasted", flag(res.pasted));
         if (!res.errorCode.empty()) response.SetNamedValue(L"errorCode", str(res.errorCode));
-        response.SetNamedValue(L"message", str(res.message));
+        response.SetNamedValue(L"message", str(res.message.empty() && !ok ? L"剪贴板回贴失败" : res.message));
         return;
     }
     if (command == L"clipboardDragOut") {
@@ -4894,10 +4896,17 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             }
         } else if (command==L"aiSessionInstallHook") {
             // 一键安全幂等配置本地 Agent Hook（Claude Code / Cursor / Gemini CLI），严格拒写损坏 JSON、原子替换并注入 Bearer Token 认证
+            const auto tool = field(value, L"tool", L"all");
+            if (!ai_hook_install::isSupportedHookTool(std::wstring_view(tool))) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"errorCode", str(L"UNSUPPORTED_HOOK_TOOL"));
+                response.SetNamedValue(L"message", str(L"不支持的 Agent 工具类型，仅支持 claude / cursor / gemini / antigravity / all"));
+                response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
+                return;
+            }
             wchar_t upBuf[MAX_PATH]{};
             require(GetEnvironmentVariableW(L"USERPROFILE", upBuf, ARRAYSIZE(upBuf)) > 0, L"无法获取用户目录");
             const std::filesystem::path home(upBuf);
-            const auto tool = field(value, L"tool", L"all");
             std::filesystem::path curlConfigPath;
             const std::string hookToken = ai_session::http_security::loadOrCreatePersistedHookToken(directory, &curlConfigPath);
             require(!hookToken.empty() && !curlConfigPath.empty(), L"无法生成本地 Hook 认证令牌");
@@ -4924,6 +4933,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (tool == L"gemini" || tool == L"antigravity" || tool == L"all") {
                 installOne(home / L".gemini" / L"settings.json", {"BeforeTool", "AfterTool"});
             }
+            if (configuredCount == 0) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"message", str(L"未能写入 Hook 配置文件"));
+                response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
+                return;
+            }
             // 自动启用 AI 会话监控并启动带 Bearer Token 认证的本地 HTTP Hook 服务（19876）
             if (!invalidSettings) {
                 auto next = Object::Parse(config.Stringify());
@@ -4936,7 +4951,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 aiSessions.setConfig(aiSessionConfigFrom(config, !testPipe()));
                 if (!testPipe()) aiSessions.startHttpHookServer(19876, hookToken);
             }
-            replyMsg = configuredCount > 0 ? L"已一键写入本地 Agent Hook 并启用实时监听" : L"未能写入 Hook 配置文件";
+            replyMsg = L"已一键写入本地 Agent Hook 并启用实时监听";
+            response.SetNamedValue(L"success", flag(true));
             response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
         } else if (command==L"aiQuotaSourceAdd") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
@@ -5513,6 +5529,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
             std::wstring msg;
             bool started = updater.launchInstall(Path(selfPath).parent_path(), msg);
+            if (!started && msg.empty()) {
+                msg = L"无法启动更新安装程序，请稍后重试";
+            }
+            response.SetNamedValue(L"success", flag(started));
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
             response.SetNamedValue(L"message",str(msg));
             if (started && window) PostMessageW(window, WM_CLOSE, 0, 0);
@@ -5796,9 +5816,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 }
             }
         } else if (command==L"moduleApply") {
+            DWORD callerSettingsPid = 0;
+            if (auto pv = value.TryLookup(L"callerSettingsPid"); pv && pv.ValueType() == JsonValueType::Number) {
+                callerSettingsPid = static_cast<DWORD>(
+                    module_mgmt::parseCallerSettingsPid(pv.GetNumber(), static_cast<uint32_t>(GetCurrentProcessId())));
+            }
             outcome = moduleManager.apply(appDir, dataDir, testPipe());
             if (outcome.success && outcome.shouldExitForApply) {
-                if (!launchModuleApplyHelper()) {
+                if (!launchModuleApplyHelper(callerSettingsPid)) {
                     outcome.success = false;
                     outcome.shouldExitForApply = false;
                     outcome.messageZh = "无法启动模块安装助手";
@@ -7013,7 +7038,7 @@ void Model::initializeModules() {
     }
 }
 
-bool Model::launchModuleApplyHelper() {
+bool Model::launchModuleApplyHelper(DWORD callerSettingsPid) {
     if (directory.empty()) return false;
     wchar_t exePath[32768]{};
     const DWORD len = GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
@@ -7035,13 +7060,9 @@ bool Model::launchModuleApplyHelper() {
         pending.rollback, pending.rollbackFailed,
         wideToUtf8Model(exePath), wideToUtf8Model(forwarded),
         wideToUtf8Model(Path(exePath).parent_path().wstring()));
-    std::wstring helper = L"\"";
-    helper += exePath;
-    helper += L"\" --apply-module-update --wait-pid ";
-    helper += std::to_wstring(GetCurrentProcessId());
-    helper += L" --data-dir \"";
-    helper += directory.wstring();
-    helper += L"\"";
+    std::wstring helper = module_mgmt::buildModuleApplyHelperArgs(
+        exePath, static_cast<uint32_t>(GetCurrentProcessId()),
+        static_cast<uint32_t>(callerSettingsPid), directory.wstring());
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION info{};
     std::wstring mutableCmd = helper;
