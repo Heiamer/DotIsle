@@ -22,6 +22,7 @@
 #include "accessibility_core.h"
 #include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
+#include "media_hit_guard_core.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -35,6 +36,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <span>
 #include <winrt/base.h>
 
 namespace island {
@@ -81,8 +84,17 @@ struct BottomHint {
     Clock::time_point shownAt{}, hiddenAt{};
     ULONGLONG lastTickMs = 0;
     bool visible = false;
+    bool lastHovered = false;
+    bool lastFocused = false;
     accessibility::AutoDismissPausePolicy pausePolicy{};
     std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
+
+    uint64_t remainingDismissMs() const noexcept {
+        if (!visible || !pausePolicy.active) return 0ULL;
+        return (pausePolicy.elapsedMs < pausePolicy.durationMs)
+            ? (pausePolicy.durationMs - pausePolicy.elapsedMs)
+            : 0ULL;
+    }
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         auto* self = reinterpret_cast<BottomHint*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -126,6 +138,8 @@ struct BottomHint {
         }
         displayed.reset();
         visible = false;
+        lastHovered = false;
+        lastFocused = false;
         pausePolicy.reset();
         lastTickMs = 0;
     }
@@ -143,6 +157,8 @@ struct BottomHint {
                 hiddenAt = now;
             }
             displayed.reset();
+            lastHovered = false;
+            lastFocused = false;
             pausePolicy.reset();
             if (window && !visible && now - hiddenAt >= std::chrono::seconds(30)) clear();
             return;
@@ -159,9 +175,14 @@ struct BottomHint {
                     hovered = PtInRect(&rc, pt) != FALSE;
                 }
                 const bool focused = mainFocused || (GetFocus() == window);
+                lastHovered = hovered;
+                lastFocused = focused;
                 if (pausePolicy.tick(dtMs, hovered, focused)) {
                     ShowWindow(window, SW_HIDE);
                     visible = false;
+                    lastHovered = false;
+                    lastFocused = false;
+                    pausePolicy.reset();
                     hiddenAt = now;
                 }
             }
@@ -209,6 +230,16 @@ struct BottomHint {
         shownAt = now;
         lastTickMs = nowMs;
         pausePolicy.start(1600ULL);
+        {
+            bool hovered = false;
+            RECT rc{};
+            POINT pt{};
+            if (GetWindowRect(window, &rc) && GetCursorPos(&pt)) {
+                hovered = PtInRect(&rc, pt) != FALSE;
+            }
+            lastHovered = hovered;
+            lastFocused = mainFocused || (GetFocus() == window);
+        }
         visible = true;
         if (uiaHost) {
             accessibility::NativeSurfaceDescriptor desc{};
@@ -247,8 +278,12 @@ UINT queryMonitorDpiOrFallback(HMONITOR mon, UINT fallbackDpi) {
 }
 
 // 统一跨屏拖拽吸附检测：按光标所在目标显示器工作区、物理边界与目标显示器 DPI 判定，
-// 彻底修复负坐标副屏误判、垂直任务栏全屏拖拽劫持与无任务栏屏幕幽灵吸附。
-mm_runtime::DragSnapResult evaluateWin32DragSnap(POINT cursor, HMONITOR mon, UINT fallbackDpi) {
+// 支持底部与顶部水平任务栏吸附与顶部任务栏水平拖动防误脱离仲裁。
+mm_runtime::DragSnapResult evaluateWin32DragSnap(
+    POINT cursor,
+    HMONITOR mon,
+    UINT fallbackDpi,
+    bool draggingFromTopTaskbar = false) {
     mm_runtime::DragSnapInput in{};
     if (!mon) return {};
     MONITORINFO mi{sizeof(mi)};
@@ -257,6 +292,7 @@ mm_runtime::DragSnapResult evaluateWin32DragSnap(POINT cursor, HMONITOR mon, UIN
     in.monitorBounds = {mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom};
     in.workArea = {mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
     in.monitorDpi = queryMonitorDpiOrFallback(mon, fallbackDpi);
+    in.draggingFromTopTaskbar = draggingFromTopTaskbar;
     if (auto tbProbe = probeTaskbarForMonitor(mon)) {
         in.hasTaskbar = true;
         in.taskbarRect = {tbProbe->taskbar.left, tbProbe->taskbar.top, tbProbe->taskbar.right, tbProbe->taskbar.bottom};
@@ -264,6 +300,31 @@ mm_runtime::DragSnapResult evaluateWin32DragSnap(POINT cursor, HMONITOR mon, UIN
         in.taskbarRevealStrip = tbProbe->isRevealStrip;
     }
     return mm_runtime::evaluateDragSnap(in);
+}
+
+std::wstring resolveDisplayIdForMonitor(HMONITOR mon) {
+    if (!mon) return {};
+    for (const auto& scr : displays()) {
+        if (scr.handle == mon) return scr.id;
+    }
+    return {};
+}
+
+media_guard::LiveMediaGuardContext makeLiveMediaGuardContext(
+    bool isMusicCard,
+    const Media* media,
+    const Frame& frame) noexcept {
+    media_guard::LiveMediaGuardContext ctx{};
+    ctx.isMusicCard = isMusicCard;
+    ctx.hasLiveMediaController = (media != nullptr);
+    ctx.hasLiveTrack = (frame.live != nullptr);
+    if (frame.live) {
+        ctx.liveTrackKeyEmpty = frame.live->key.empty();
+        ctx.liveSource = frame.live->source;
+        ctx.liveCanSeek = frame.live->canSeek;
+    }
+    ctx.durationSec = frame.duration;
+    return ctx;
 }
 
 // 检测鼠标是否落入底部任务栏磁吸区（含 56dp 吸附缓冲带），并输出对应任务栏水平百分比 [0, 100]。
@@ -410,8 +471,12 @@ struct TaskbarHost {
 
     void ensureUiaHost();
 
-    bool syncPlacement(const Display& screen, const Activity& card) {
-        probe = probeTaskbarForMonitor(screen.handle);
+    mm_runtime::TaskbarPlacementStatus syncPlacement(
+        const Display& screen,
+        const Activity& card,
+        const std::optional<TaskbarProbe>& existingProbe,
+        uint64_t nowMs) {
+        probe = existingProbe;
         UINT targetDpi = render_lifecycle::sanitizeDpi(screen.dpi);
         double scale = static_cast<double>(render_lifecycle::dpiScale(targetDpi));
         MONITORINFO info{sizeof(info)};
@@ -430,12 +495,12 @@ struct TaskbarHost {
         const float cardW = musicDual ? MusicLayout::expandedWidth : ActivityLayout::widthFor(effectiveCard);
         const float cardH = musicDual ? MusicLayout::expandedHeight : ActivityLayout::heightFor(effectiveCard);
 
-        if (probe && !mm_runtime::isVerticalTaskbar(probe->edge) && !probe->isRevealStrip) {
+        if (probe && mm_runtime::isTaskbarHostSupported(true, probe->edge, probe->isRevealStrip)) {
             dock = computeDockPlacement(*probe, card.taskbar.align, card.taskbar.position,
                 taskbarCanvasWidth, card.taskbar.width, static_cast<double>(cardW), scale, card.taskbar.autoAvoidIcons);
             if (card.taskbar.autoAvoidIcons && dock.spaceTier == TaskbarSpaceTier::Hidden) {
                 clear();
-                return false;
+                return mm_runtime::TaskbarPlacementStatus::SpaceHidden;
             }
             isTop = (probe->edge == mm_runtime::TaskbarEdge::Top) || topDock(probe->taskbar, monitorRect);
             geom = computeTaskbarGeometry(dock, isTop, card.taskbar.width, cardW, cardH);
@@ -446,9 +511,9 @@ struct TaskbarHost {
                 winY = dock.winBottom - winH;
             }
         } else {
-            // 无任务栏屏幕、垂直任务栏或自动隐藏收起态不凭空伪造底部任务栏，避免幽灵遮挡
+            // 无任务栏屏幕、垂直任务栏或自动隐藏收起态不凭空伪造底部任务栏，交由顶部主岛接管显示
             clear();
-            return false;
+            return mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
         }
         topDocked = isTop;
 
@@ -461,7 +526,7 @@ struct TaskbarHost {
             RegisterClassW(&wc);
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 wc.lpszClassName, L"点屿 · 任务栏", WS_POPUP, winX, winY, winW, winH, nullptr, nullptr, wc.hInstance, nullptr);
-            if (!window) return false;
+            if (!window) return mm_runtime::TaskbarPlacementStatus::CreateFailed;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             dpi = targetDpi;
             needsRendererRebuild = false;
@@ -470,9 +535,10 @@ struct TaskbarHost {
             updateInputRegion(expanded);
             ensureUiaHost();
             // 首帧绘制完成后由 presentWindow() 显示，防止未绘先显导致空弹窗闪烁
-            return true;
+            return mm_runtime::TaskbarPlacementStatus::Mounted;
         }
-        if (dpi != targetDpi || needsRendererRebuild || !renderer.active()) {
+        const bool warpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
+        if (dpi != targetDpi || needsRendererRebuild || !renderer.active() || warpRetryDue) {
             dpi = targetDpi;
             needsRendererRebuild = false;
             regionCache = {};
@@ -484,7 +550,7 @@ struct TaskbarHost {
         const UINT showFlag = presentation.shouldShowDuringSync() ? SWP_SHOWWINDOW : 0u;
         SetWindowPos(window, HWND_TOPMOST, winX, winY, winW, winH, SWP_NOACTIVATE | showFlag);
         if (lastCapsule != geom.capsule || regionExpanded != expanded || !regionCache.valid) updateInputRegion(expanded);
-        return true;
+        return mm_runtime::TaskbarPlacementStatus::Mounted;
     }
 };
 
@@ -661,7 +727,9 @@ struct SideDockHost {
             // 首帧绘制完成后由 presentWindow() 显示，防止未绘先显导致空弹窗闪烁
             return true;
         }
-        if (dpi != targetDpi || needsRendererRebuild || !renderer.active()) {
+        const uint64_t nowMs = static_cast<uint64_t>(GetTickCount64());
+        const bool warpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
+        if (dpi != targetDpi || needsRendererRebuild || !renderer.active() || warpRetryDue) {
             dpi = targetDpi;
             needsRendererRebuild = false;
             regionCache = {};
@@ -1126,16 +1194,12 @@ struct Host {
     HWINEVENTHOOK fsMinimizeHook = nullptr;
     HWINEVENTHOOK fsMoveSizeHook = nullptr;
     HWINEVENTHOOK fsCloakHook = nullptr;
-    HWINEVENTHOOK fsFgLocationHook = nullptr;
-    HWINEVENTHOOK fsFgLifecycleHook = nullptr;
-    HWINEVENTHOOK fsTriggerLocationHook = nullptr;
-    HWINEVENTHOOK fsTriggerLifecycleHook = nullptr;
-    HWND watchedFgHwnd = nullptr;
-    DWORD watchedFgPid = 0;
-    DWORD watchedFgTid = 0;
-    HWND watchedTriggerHwnd = nullptr;
-    DWORD watchedTriggerPid = 0;
-    DWORD watchedTriggerTid = 0;
+    struct ScopedHookPair {
+        HWINEVENTHOOK locationHook = nullptr;
+        HWINEVENTHOOK lifecycleHook = nullptr;
+    };
+    std::map<mm_runtime::HookTargetKey, ScopedHookPair> fsScopedHooks;
+    std::vector<std::uint64_t> watchedFullscreenHwnds;
     static inline Host* g_activeHost = nullptr;
 
     void clearDragProcessHook() {
@@ -1176,39 +1240,61 @@ struct Host {
         }
     }
 
-    void clearScopedHookPair(HWINEVENTHOOK& locHook, HWINEVENTHOOK& lifeHook, HWND& targetHwnd, DWORD& pid, DWORD& tid) {
-        if (locHook) { UnhookWinEvent(locHook); locHook = nullptr; }
-        if (lifeHook) { UnhookWinEvent(lifeHook); lifeHook = nullptr; }
-        targetHwnd = nullptr;
-        pid = 0;
-        tid = 0;
+    void clearAllFullscreenTargetHooks() {
+        for (auto& [key, pair] : fsScopedHooks) {
+            (void)key;
+            if (pair.locationHook) UnhookWinEvent(pair.locationHook);
+            if (pair.lifecycleHook) UnhookWinEvent(pair.lifecycleHook);
+        }
+        fsScopedHooks.clear();
+        watchedFullscreenHwnds.clear();
     }
 
-    void syncFullscreenTargetHooks(HWND fgHwnd, HWND triggerHwnd) {
-        auto updatePair = [&](HWND desired, HWINEVENTHOOK& locHook, HWINEVENTHOOK& lifeHook, HWND& curHwnd, DWORD& curPid, DWORD& curTid) {
-            DWORD desiredPid = 0;
-            DWORD desiredTid = (desired && IsWindow(desired)) ? GetWindowThreadProcessId(desired, &desiredPid) : 0;
-            if (!desired || desiredPid == 0 || desiredTid == 0 || desiredPid == GetCurrentProcessId()) {
-                clearScopedHookPair(locHook, lifeHook, curHwnd, curPid, curTid);
-                return;
-            }
-            curHwnd = desired;
-            if (curPid == desiredPid && curTid == desiredTid && locHook && lifeHook) return;
-            if (locHook) { UnhookWinEvent(locHook); locHook = nullptr; }
-            if (lifeHook) { UnhookWinEvent(lifeHook); lifeHook = nullptr; }
-            curPid = desiredPid;
-            curTid = desiredTid;
-            locHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
-                &Host::onScopedFullscreenWinEvent, desiredPid, desiredTid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            lifeHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, nullptr,
-                &Host::onScopedFullscreenWinEvent, desiredPid, desiredTid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    void syncFullscreenTargetHooks(HWND fgHwnd, std::span<const HWND> triggerHwnds) {
+        std::vector<mm_runtime::HookTargetDescriptor> desired;
+        desired.reserve(1 + triggerHwnds.size());
+        auto pushTarget = [&](HWND target) {
+            if (!target || !IsWindow(target)) return;
+            DWORD pid = 0;
+            const DWORD tid = GetWindowThreadProcessId(target, &pid);
+            if (pid == 0 || tid == 0) return;
+            desired.push_back(mm_runtime::HookTargetDescriptor{
+                static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(target)),
+                static_cast<std::uint32_t>(pid),
+                static_cast<std::uint32_t>(tid),
+            });
         };
-        updatePair(fgHwnd, fsFgLocationHook, fsFgLifecycleHook, watchedFgHwnd, watchedFgPid, watchedFgTid);
-        if (triggerHwnd && triggerHwnd != fgHwnd) {
-            updatePair(triggerHwnd, fsTriggerLocationHook, fsTriggerLifecycleHook, watchedTriggerHwnd, watchedTriggerPid, watchedTriggerTid);
-        } else {
-            clearScopedHookPair(fsTriggerLocationHook, fsTriggerLifecycleHook, watchedTriggerHwnd, watchedTriggerPid, watchedTriggerTid);
+        pushTarget(fgHwnd);
+        for (HWND trig : triggerHwnds) pushTarget(trig);
+
+        std::vector<mm_runtime::HookTargetKey> currentKeys;
+        currentKeys.reserve(fsScopedHooks.size());
+        for (const auto& [k, v] : fsScopedHooks) {
+            (void)v;
+            currentKeys.push_back(k);
         }
+
+        const auto diff = mm_runtime::planFullscreenHookPoolDiff(
+            desired, currentKeys, static_cast<std::uint32_t>(GetCurrentProcessId()));
+
+        for (const auto& rem : diff.toRemove) {
+            if (auto it = fsScopedHooks.find(rem); it != fsScopedHooks.end()) {
+                if (it->second.locationHook) UnhookWinEvent(it->second.locationHook);
+                if (it->second.lifecycleHook) UnhookWinEvent(it->second.lifecycleHook);
+                fsScopedHooks.erase(it);
+            }
+        }
+        for (const auto& add : diff.toAdd) {
+            ScopedHookPair pair{};
+            pair.locationHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+                &Host::onScopedFullscreenWinEvent, add.pid, add.tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            pair.lifecycleHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, nullptr,
+                &Host::onScopedFullscreenWinEvent, add.pid, add.tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            if (pair.locationHook || pair.lifecycleHook) {
+                fsScopedHooks[add] = pair;
+            }
+        }
+        watchedFullscreenHwnds = diff.watchedHwnds;
     }
 
     void onGlobalFileDragChanged(bool active) {
@@ -1254,11 +1340,10 @@ struct Host {
     static void CALLBACK onScopedFullscreenWinEvent(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD) {
         if (!g_activeHost || g_activeHost->closing) return;
         if (host_idle::shouldAcceptScopedFullscreenEvent(
-                reinterpret_cast<std::uint64_t>(hwnd),
+                static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hwnd)),
                 static_cast<std::int32_t>(idObject),
                 static_cast<std::int32_t>(idChild),
-                reinterpret_cast<std::uint64_t>(g_activeHost->watchedFgHwnd),
-                reinterpret_cast<std::uint64_t>(g_activeHost->watchedTriggerHwnd))) {
+                g_activeHost->watchedFullscreenHwnds)) {
             g_activeHost->fullscreenDirty = true;
             g_activeHost->secondaryIslands.markFullscreenDirty();
         }
@@ -1589,15 +1674,8 @@ struct Host {
         }
         if (settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos)) hit = Control::cycle;
         if (hit==Control::translation && !card.translationButton) hit = Control::none;
-        auto isNeteaseSource = [](std::wstring_view src) {
-            std::wstring s(src);
-            std::ranges::transform(s, s.begin(), towlower);
-            return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
-        };
-        bool likeAllowed = !media || (frame.live && isNeteaseSource(frame.live->source));
-        bool seekAllowed = !media || (frame.live && (frame.live->canSeek || frame.duration > 0.f));
-        if (music && media && hit!=Control::cycle && hit!=Control::settings && hit!=Control::translation && ((hit==Control::like && !likeAllowed) || (hit==Control::seek && !seekAllowed) ||
-            (hit!=Control::surface && frame.live->key.empty()))) hit = Control::none;
+        const auto mediaGuardCtx = makeLiveMediaGuardContext(music, media.get(), frame);
+        hit = media_guard::filterLiveMediaControlHit(hit, mediaGuardCtx);
         if (message==WM_MOUSEMOVE) {
             TRACKMOUSEEVENT trackMouse{sizeof(trackMouse), TME_LEAVE, window, 0};
             TrackMouseEvent(&trackMouse);
@@ -1866,19 +1944,20 @@ struct Host {
                     const bool commitTaskbar = nearTaskbar || snapPreviewTaskbar;
                     const double commitTbPct = nearTaskbar ? tbPct : snapPreviewTaskbarPct;
                     const int commitEdge = nearLeft ? -1 : (nearRight ? 1 : snapPreviewEdge);
+                    const std::wstring targetDisplayId = resolveDisplayIdForMonitor(curMon);
                     snapPreviewTaskbar = false;
                     snapPreviewEdge = 0;
                     if (commitTaskbar) {
-                        settings.send(L"taskbarSnap", {}, commitTbPct);
+                        settings.send(L"taskbarSnap", mm_runtime::encodeDockCommandPayload(L"", targetDisplayId), commitTbPct);
                     } else if (commitEdge != 0) {
-                        const wchar_t* edgeStr = commitEdge > 0 ? L"Right" : L"Left";
-                        settings.send(L"sideDockSnap", edgeStr, snapPreviewYRatio);
+                        const std::wstring_view edgeStr = commitEdge > 0 ? L"Right" : L"Left";
+                        settings.send(L"sideDockSnap", mm_runtime::encodeDockCommandPayload(edgeStr, targetDisplayId), snapPreviewYRatio);
                     } else if (card.dragToSideDock && !card.floating) {
                         RECT wr{};
                         if (GetWindowRect(window, &wr) && hasMi) {
                             double workW = std::max(1.0, static_cast<double>(mi.rcWork.right - mi.rcWork.left));
                             double cx = ((wr.left + wr.right) * 0.5 - mi.rcWork.left) / workW;
-                            settings.send(L"topEdgeMoveX", {}, std::clamp(cx, 0.05, 0.95));
+                            settings.send(L"topEdgeMoveX", mm_runtime::encodeDockCommandPayload(L"", targetDisplayId), std::clamp(cx, 0.05, 0.95));
                         }
                         position(false);
                     } else if (card.floating) {
@@ -1935,14 +2014,39 @@ struct Host {
         }
         pressedStripExpandable = false;
         if (pressed==Control::seek) {
-            if (media) media->enqueue(pressed,*frame.live,frame.progress*frame.duration);
+            const auto rel = media_guard::resolveMediaReleaseAction(pressed, hit, mediaGuardCtx);
+            if (rel == media_guard::MediaReleaseAction::EnqueueSeek && media && frame.live && !frame.live->key.empty()) {
+                media->enqueue(pressed, *frame.live, frame.progress * frame.duration);
+            }
             SetEvent(settings.wake.value);
             return;
         }
         if (pressed!=hit) return;
-        if (media && (hit==Control::previous || hit==Control::next || hit==Control::play)) {
-            media->enqueue(hit,*frame.live);
-            activity = Clock::now();
+        const auto mediaRelease = media_guard::resolveMediaReleaseAction(pressed, hit, mediaGuardCtx);
+        if (mediaRelease == media_guard::MediaReleaseAction::EnqueueTransport) {
+            if (media && frame.live && !frame.live->key.empty()) {
+                media->enqueue(hit, *frame.live);
+                activity = Clock::now();
+            }
+            return;
+        }
+        if (mediaRelease == media_guard::MediaReleaseAction::SendFavoriteTrack) {
+            settings.send(L"favoriteTrack");
+            return;
+        }
+        if (mediaRelease == media_guard::MediaReleaseAction::DemoActionLike) {
+            action(7);
+            return;
+        }
+        if (mediaRelease == media_guard::MediaReleaseAction::DemoActionTrackSwitch) {
+            action(2);
+            return;
+        }
+        if (mediaRelease == media_guard::MediaReleaseAction::DemoActionPlayToggle) {
+            action(6);
+            return;
+        }
+        if (hit == Control::like || hit == Control::previous || hit == Control::next || hit == Control::play) {
             return;
         }
         switch (hit) {
@@ -2128,10 +2232,17 @@ struct Host {
             [this] { return registerTrayIcon(); },
             [this] { taskbar.clear(); },
             [this] { sideDock.clear(); },
-            [this] { secondaryIslands.clearAll(); },
             [this] {
+                secondaryIslands.clearAll();
+                secondaryIslands.invalidateTopology();
+            },
+            [this] {
+                fullscreenGuard.reset();
+                taskbarFullscreenGuard.reset();
+                fullscreenDirty = true;
                 if (window && !dragging) position(false);
                 dirty = true;
+                if (settings.wake.value) SetEvent(settings.wake.value);
             });
     }
 
@@ -2303,6 +2414,11 @@ struct Host {
             case Renderer::asyncAssetReadyMessage:
                 host->dirty = true;
                 return 0;
+            case multi_monitor::SecondaryHostManager::kDpiChangedMessage:
+                host->secondaryIslands.invalidateTopology();
+                host->dirty = true;
+                if (host->settings.wake.value) SetEvent(host->settings.wake.value);
+                return 0;
             case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
                 host->highContrastPalette = accessibility::contrast::querySystemHighContrastPalette();
                 host->dirty = true;
@@ -2314,6 +2430,9 @@ struct Host {
                     if (wcscmp(settingName, L"ImmersiveColorSet") == 0) {
                         Renderer::invalidateSystemAccent();
                         host->dirty = true;
+                    } else if (mm_runtime::isTaskbarLayoutSettingChange(settingName)) {
+                        host->dirty = true;
+                        if (host->settings.wake.value) SetEvent(host->settings.wake.value);
                     }
                 }
                 if (message == WM_SETTINGCHANGE && key == SPI_SETHIGHCONTRAST) {
@@ -2693,8 +2812,7 @@ struct Host {
         if (alive) alive->store(false, std::memory_order_release);
         syncRawInputRegistration(false);
         syncDragCaptureHook(false);
-        clearScopedHookPair(fsFgLocationHook, fsFgLifecycleHook, watchedFgHwnd, watchedFgPid, watchedFgTid);
-        clearScopedHookPair(fsTriggerLocationHook, fsTriggerLifecycleHook, watchedTriggerHwnd, watchedTriggerPid, watchedTriggerTid);
+        clearAllFullscreenTargetHooks();
         if (fsCloakHook) { UnhookWinEvent(fsCloakHook); fsCloakHook = nullptr; }
         if (fsMoveSizeHook) { UnhookWinEvent(fsMoveSizeHook); fsMoveSizeHook = nullptr; }
         if (fsMinimizeHook) { UnhookWinEvent(fsMinimizeHook); fsMinimizeHook = nullptr; }
@@ -2874,13 +2992,14 @@ struct Host {
                         settings.lastExternalForegroundHwnd.store(reinterpret_cast<uint64_t>(fgHwnd), std::memory_order_relaxed);
                     }
                 }
-                HWND watchTrigger = reinterpret_cast<HWND>(fsResult.triggerWindow);
-                if (!watchTrigger || watchTrigger == fgHwnd) {
-                    if (HWND secTrigger = secondaryIslands.activeTriggerWindow(fgHwnd)) {
-                        watchTrigger = secTrigger;
-                    }
+                std::vector<HWND> triggerList;
+                if (fsResult.triggerWindow != 0) {
+                    triggerList.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(fsResult.triggerWindow)));
                 }
-                syncFullscreenTargetHooks(fgHwnd, watchTrigger);
+                for (HWND secTrigger : secondaryIslands.activeTriggerWindows(fgHwnd)) {
+                    if (secTrigger) triggerList.push_back(secTrigger);
+                }
+                syncFullscreenTargetHooks(fgHwnd, triggerList);
                 if (detectedChanged || suppressedChanged) {
                     std::fprintf(stderr,"Fullscreen: detected=%d suppressed=%d (hwnd=0x%llx, reason=%u)\n",
                         static_cast<int>(full),
@@ -2959,23 +3078,35 @@ struct Host {
             const bool tbPreviewOnly = snapPreviewTaskbar && !card.taskbar.enabled && !suspended && !reset;
             bool taskbarActive = (card.taskbar.enabled || tbPreviewOnly) && !suspended && !reset;
             bool tbSuppressed = false;
-            bool tbSpaceHidden = false;
+            bool tbFullscreenSuppressed = false;
             bool tbIdleHidden = false;
+            auto tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
             if (taskbarActive) {
                 auto list = displays();
                 if (auto screen = resolveDisplay(list, card.display)) {
                     auto tbProbe = probeTaskbarForMonitor(screen->handle);
-                    tbSuppressed = !tbPreviewOnly && shouldSuppressTaskbar(
+                    const bool tbHostSupported = mm_runtime::isTaskbarHostSupported(
+                        tbProbe.has_value(),
+                        tbProbe ? tbProbe->edge : mm_runtime::TaskbarEdge::None,
+                        tbProbe ? tbProbe->isRevealStrip : false);
+                    tbFullscreenSuppressed = !tbPreviewOnly && tbHostSupported && shouldSuppressTaskbar(
                         screen->handle,
                         tbProbe,
                         taskbar.window,
                         &taskbarFullscreenGuard,
                         card.hideFullscreen);
-                    tbIdleHidden = !tbPreviewOnly && (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule);
-                    bool tbQuiet = tbIdleHidden || (!tbPreviewOnly && media && card.card == Card::music && !card.taskbar.alwaysShow &&
-                        card.idleState.phase == idle::Phase::Idle && card.idleState.activeSource == idle::Source::None);
-                    if (tbSuppressed || tbQuiet) {
+                    tbSuppressed = tbFullscreenSuppressed || (!tbPreviewOnly && !tbHostSupported);
+                    tbIdleHidden = !tbPreviewOnly && (
+                        (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule) ||
+                        (media && card.card == Card::music && !card.taskbar.alwaysShow &&
+                         card.idleState.phase == idle::Phase::Idle && card.idleState.activeSource == idle::Source::None));
+                    if (!tbHostSupported) {
+                        taskbarFullscreenGuard.reset();
                         taskbar.clear();
+                        tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
+                    } else if (tbFullscreenSuppressed || tbIdleHidden) {
+                        taskbar.clear();
+                        tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
                     } else if (taskbar.recovery.canAttempt(nowMs)) {
                         Activity tbCard = card;
                         if (tbPreviewOnly) {
@@ -2987,7 +3118,8 @@ struct Host {
                         const bool tbPrevExpanded = taskbar.expanded;
                         taskbar.expanded = !tbPreviewOnly && (settings.tier.load() != 0);
                         try {
-                            if (taskbar.syncPlacement(*screen, tbCard)) {
+                            tbPlacementStatus = taskbar.syncPlacement(*screen, tbCard, tbProbe, nowMs);
+                            if (tbPlacementStatus == mm_runtime::TaskbarPlacementStatus::Mounted) {
                                 if (taskbar.probe && isBehindTaskbar(taskbar.window, taskbar.probe->hwnd)) {
                                     SetWindowPos(taskbar.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                                 }
@@ -3033,10 +3165,9 @@ struct Host {
                                         if (card.card != Card::notice) dirty = false;
                                     }
                                 }
-                            } else {
-                                tbSpaceHidden = true;
                             }
                         } catch (HRESULT hr) {
+                            tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::CreateFailed;
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
                             taskbar.recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
@@ -3044,6 +3175,7 @@ struct Host {
                                 static_cast<unsigned long>(hr), static_cast<unsigned long>(removedReason),
                                 static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         } catch (const winrt::hresult_error& we) {
+                            tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::CreateFailed;
                             const HRESULT hr = static_cast<HRESULT>(we.code());
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
@@ -3052,21 +3184,26 @@ struct Host {
                                 static_cast<unsigned long>(hr),
                                 static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         } catch (const std::exception& se) {
+                            tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::CreateFailed;
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
                             taskbar.recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
                             std::fprintf(stderr, "[DotIsle] taskbar host std::exception: %s, backoff %llu ms (#%u)\n",
                                 se.what(), static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         } catch (...) {
+                            tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::CreateFailed;
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
                             taskbar.recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
                             std::fprintf(stderr, "[DotIsle] taskbar host unexpected error, backoff %llu ms (#%u)\n",
                                 static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         }
+                    } else {
+                        tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::CreateFailed;
                     }
                 } else {
                     taskbar.clear();
+                    tbPlacementStatus = mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
                 }
             } else {
                 taskbarFullscreenGuard.reset();
@@ -3455,9 +3592,17 @@ struct Host {
             topDragReady = externalTopDrag;
             if (topDragReady != regionTopDrag || frame.shelfDragHover != regionShelfDragHover) dirty = true;
             const bool shelfForceShow = frame.shelfDragHover || externalTopDrag;
-            // 事务化切模式：新宿主已就绪（或合法抑制/空间暂隐/空闲隐藏）时才隐藏主岛；当从侧边/任务栏拖回顶边预览或拖入文件时允许主岛显现
-            bool mainHiddenForTaskbar = !shelfForceShow && !snapPreviewTop && card.taskbar.enabled && card.card != Card::notice &&
-                (tbShown || tbSuppressed || tbSpaceHidden || tbIdleHidden);
+            // 事务化切模式：仅当任务栏岛正常挂载/空间避让或合法全屏/空闲隐藏时压制主岛；
+            // 无任务栏副屏、垂直任务栏、自动隐藏收起态或创建失败时由顶部主岛自动接管显示，消除双岛黑洞。
+            mm_runtime::MainIslandTaskbarFallbackInput tbFallbackIn{};
+            tbFallbackIn.shelfForceShow = shelfForceShow;
+            tbFallbackIn.snapPreviewTop = snapPreviewTop;
+            tbFallbackIn.taskbarModeEnabled = card.taskbar.enabled;
+            tbFallbackIn.isNoticeCard = (card.card == Card::notice);
+            tbFallbackIn.placementStatus = tbShown ? mm_runtime::TaskbarPlacementStatus::Mounted : tbPlacementStatus;
+            tbFallbackIn.taskbarFullscreenSuppressed = tbFullscreenSuppressed;
+            tbFallbackIn.taskbarIdleHidden = tbIdleHidden;
+            bool mainHiddenForTaskbar = mm_runtime::shouldHideMainIslandForTaskbar(tbFallbackIn);
             bool mainHiddenForSide = !shelfForceShow && (card.dockMode == L"Side" && card.dragToSideDock && !card.floating) &&
                 card.card != Card::notice && !snapPreviewTop && (sideShown || sideIdleHidden || islandQuietHidden);
             bool paused = !shelfForceShow && (suspended || mainHiddenForTaskbar || mainHiddenForSide || (!snapPreviewTop && islandQuietHidden));
@@ -3594,9 +3739,10 @@ struct Host {
                 mediaPaused = pacingDecision.suspendMedia;
                 media->suspend(pacingDecision.suspendMedia);
             }
-            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
+            const bool mainWarpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
+            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || mainWarpRetryDue || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
                 try {
-                    if (!renderer.active()) {
+                    if (!renderer.active() || mainWarpRetryDue) {
                         position(false);
                         renderer.ResumeRenderer(window,dpi);
                         ++settings.generation;
@@ -3853,6 +3999,25 @@ struct Host {
                         secondaryIslands.sync(card, frame, renderer, window,
                             manual || settings.locked || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode,
                             secondaryForceReset);
+                        // 若冷启动/重置 Z 序基线刚发现新的副屏全屏触发窗，立即同步多触发窗钩子池
+                        if (card.multiMonitor.enabled) {
+                            HWND fgNow = GetForegroundWindow();
+                            auto secTriggers = secondaryIslands.activeTriggerWindows(fgNow);
+                            bool needHookResync = false;
+                            for (HWND st : secTriggers) {
+                                const auto hVal = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(st));
+                                if (std::find(watchedFullscreenHwnds.begin(), watchedFullscreenHwnds.end(), hVal) == watchedFullscreenHwnds.end()) {
+                                    needHookResync = true;
+                                    break;
+                                }
+                            }
+                            if (needHookResync) {
+                                if (const auto mainTrig = settings.fullscreenTriggerWindow.load(); mainTrig != 0) {
+                                    secTriggers.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(mainTrig)));
+                                }
+                                syncFullscreenTargetHooks(fgNow, secTriggers);
+                            }
+                        }
                     } catch (...) {
                         secondaryIslands.clearAll();
                     }
@@ -3955,6 +4120,17 @@ struct Host {
             scheduleBackoffWake(renderRecovery);
             if (taskbarActive) scheduleBackoffWake(taskbar.recovery);
             if (sidePreviewActive || (sideModeActive && !sideIdleHidden)) scheduleBackoffWake(sideDock.recovery);
+            auto scheduleWarpRetryWake = [&](const std::optional<uint64_t>& nextRetryMs) {
+                if (!nextRetryMs) return;
+                const uint64_t waitMs = (*nextRetryMs > nowMs) ? (*nextRetryMs - nowMs) : 0u;
+                const auto wakeAt = now + std::chrono::milliseconds(waitMs);
+                if (!backoffWake || wakeAt < *backoffWake) {
+                    backoffWake = wakeAt;
+                }
+            };
+            if (!paused) scheduleWarpRetryWake(renderer.nextHardwareRecoveryMs(nowMs));
+            if (taskbarActive) scheduleWarpRetryWake(taskbar.renderer.nextHardwareRecoveryMs(nowMs));
+            if (sidePreviewActive || (sideModeActive && !sideIdleHidden)) scheduleWarpRetryWake(sideDock.renderer.nextHardwareRecoveryMs(nowMs));
             if (const auto secondaryWakeMs = secondaryIslands.earliestBackoffWakeMs(nowMs)) {
                 const uint64_t waitMs = (*secondaryWakeMs > nowMs) ? (*secondaryWakeMs - nowMs) : 0u;
                 const auto wakeAt = now + std::chrono::milliseconds(waitMs);
@@ -4000,8 +4176,16 @@ struct Host {
             waitIn.sideHoverLeaveDeadlineNs = toNs(sideDock.hoverLeaveAt + std::chrono::milliseconds(380));
             waitIn.quietHidePending = quiet && settings.tier == 0 && !noTrackQuiet && !islandQuietHidden;
             waitIn.quietHideDeadlineNs = toNs(missing + std::chrono::milliseconds(3005));
-            waitIn.bottomHidePending = bottom.visible;
-            waitIn.bottomHideDeadlineNs = toNs(bottom.shownAt + std::chrono::milliseconds(1605));
+            const auto bottomWait = host_idle::computeBottomHintWaitSchedule({
+                bottom.visible,
+                bottom.pausePolicy.active,
+                bottom.lastHovered,
+                bottom.lastFocused,
+                bottom.remainingDismissMs(),
+                waitIn.nowNs,
+            });
+            waitIn.bottomHidePending = bottomWait.pending;
+            waitIn.bottomHideDeadlineNs = bottomWait.deadlineNs;
             waitIn.bottomCleanupPending = (bottom.window != nullptr) && !bottom.visible;
             waitIn.bottomCleanupDeadlineNs = toNs(bottom.hiddenAt + std::chrono::seconds(30));
             waitIn.activeExternalDrag = sysDragActive && lbuttonDown && settings.fileShelfEnabled.load(std::memory_order_relaxed);
@@ -4198,10 +4382,8 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                 }
             }
         }
-        if (card.card == Card::music && host.media && hit != Control::surface && hit != Control::settings && hit != Control::translation &&
-            (hit == Control::like || (hit == Control::seek && !host.frame.live->canSeek) || host.frame.live->key.empty())) {
-            hit = Control::none;
-        }
+        const auto tbMediaGuardCtx = makeLiveMediaGuardContext(card.card == Card::music, host.media.get(), host.frame);
+        hit = media_guard::filterLiveMediaControlHit(hit, tbMediaGuardCtx);
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
@@ -4223,7 +4405,8 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             const float dx = static_cast<float>(screenPt.x - self->dragDown.x) / scale;
             const float dy = static_cast<float>(screenPt.y - self->dragDown.y) / scale;
             HMONITOR curMon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
-            const auto dragSnap = evaluateWin32DragSnap(screenPt, curMon, self->dpi);
+            const UINT curMonDpi = queryMonitorDpiOrFallback(curMon, self->dpi);
+            const auto dragSnap = evaluateWin32DragSnap(screenPt, curMon, curMonDpi, self->topDocked);
             const bool nearTopEdge = dragSnap.nearTop;
             const bool nearLeftEdge = dragSnap.nearLeft;
             const bool nearRightEdge = dragSnap.nearRight;
@@ -4266,18 +4449,19 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                 const double finalTopX = host.snapPreviewTopX;
                 const double finalYRatio = host.snapPreviewYRatio;
                 const int finalEdge = host.snapPreviewEdge;
+                const std::wstring targetDisplayId = resolveDisplayIdForMonitor(curMon);
                 host.snapPreviewTop = false;
                 host.snapPreviewEdge = 0;
                 self->pressed = Control::none;
                 ReleaseCapture();
                 if (nearTopEdge) {
-                    host.settings.send(L"sideDockToTop", {}, finalTopX);
+                    host.settings.send(L"sideDockToTop", mm_runtime::encodeDockCommandPayload(L"", targetDisplayId), finalTopX);
                 } else if (nearLeftEdge || finalEdge < 0) {
-                    host.settings.send(L"sideDockSnap", L"Left", finalYRatio);
+                    host.settings.send(L"sideDockSnap", mm_runtime::encodeDockCommandPayload(L"Left", targetDisplayId), finalYRatio);
                 } else if (nearRightEdge || finalEdge > 0) {
-                    host.settings.send(L"sideDockSnap", L"Right", finalYRatio);
+                    host.settings.send(L"sideDockSnap", mm_runtime::encodeDockCommandPayload(L"Right", targetDisplayId), finalYRatio);
                 } else if (nearTaskbar) {
-                    host.settings.send(L"taskbarSnap", {}, tbPct);
+                    host.settings.send(L"taskbarSnap", mm_runtime::encodeDockCommandPayload(L"", targetDisplayId), tbPct);
                 }
                 host.dirty = true;
                 return 0;
@@ -4302,17 +4486,40 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         self->pressed = Control::none;
         ReleaseCapture();
         host.dirty = true;
-        if (down == Control::seek) {
-            if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
-            return 0;
+        if (down == Control::seek || down == Control::like || down == Control::previous || down == Control::next || down == Control::play) {
+            const auto mediaAction = media_guard::resolveMediaReleaseAction(down, hit, tbMediaGuardCtx);
+            switch (mediaAction) {
+            case media_guard::MediaReleaseAction::EnqueueSeek:
+                if (host.media && host.frame.live) {
+                    host.media->enqueue(Control::seek, *host.frame.live, host.frame.progress * host.frame.duration);
+                }
+                SetEvent(host.settings.wake.value);
+                return 0;
+            case media_guard::MediaReleaseAction::SendFavoriteTrack:
+                host.settings.send(L"favoriteTrack", host.frame.live ? host.frame.live->key : std::wstring{});
+                host.activity = Clock::now();
+                return 0;
+            case media_guard::MediaReleaseAction::EnqueueTransport:
+                if (host.media && host.frame.live) {
+                    host.media->enqueue(hit, *host.frame.live);
+                    host.activity = Clock::now();
+                }
+                return 0;
+            case media_guard::MediaReleaseAction::DemoActionLike:
+                host.action(7);
+                return 0;
+            case media_guard::MediaReleaseAction::DemoActionTrackSwitch:
+                host.action(2);
+                return 0;
+            case media_guard::MediaReleaseAction::DemoActionPlayToggle:
+                host.action(6);
+                return 0;
+            case media_guard::MediaReleaseAction::None:
+                if (down == Control::seek) SetEvent(host.settings.wake.value);
+                return 0;
+            }
         }
         if (down != hit) return 0;
-        if (host.media && (hit == Control::previous || hit == Control::next || hit == Control::play)) {
-            host.media->enqueue(hit, *host.frame.live);
-            host.activity = Clock::now();
-            return 0;
-        }
         switch (hit) {
         case Control::translation: host.settings.send(L"translation"); break;
         case Control::settings:
@@ -4523,7 +4730,10 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         if (!self->expanded && self->pressed == Control::surface && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
             float dy = static_cast<float>(screenPt.y - self->dragDown.y) / scale;
             HMONITOR curMon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
-            const auto dragSnap = evaluateWin32DragSnap(screenPt, curMon, self->dpi);
+            const UINT curMonDpi = queryMonitorDpiOrFallback(curMon, self->dpi);
+            MONITORINFO curMi{sizeof(curMi)};
+            const RECT curWorkArea = (curMon && GetMonitorInfoW(curMon, &curMi)) ? curMi.rcWork : self->lastWorkArea;
+            const auto dragSnap = evaluateWin32DragSnap(screenPt, curMon, curMonDpi);
             const bool nearTopEdge = dragSnap.nearTop;
             const bool nearLeftEdge = dragSnap.nearLeft;
             const bool nearRightEdge = dragSnap.nearRight;
@@ -4533,23 +4743,25 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             if (message == WM_MOUSEMOVE) {
                 if (std::abs(dy) > 4.f || std::abs(screenPt.x - self->dragDown.x) > static_cast<int>(10.f * scale)) {
                     self->dragging = true;
-                    // 直接在 WM_MOUSEMOVE 里 1:1 移动原生窗口，画布内部零重排、零抽帧乱跑！
-                    const double safePx = sidedock::kSafeMarginDp * scale;
-                    const double capHPx = self->place.capsule.height * scale;
-                    const double capOffPx = self->lockedCapY * scale;
-                    const double minCapTop = static_cast<double>(self->lastWorkArea.top) + safePx;
-                    const double maxCapTop = std::max(minCapTop, static_cast<double>(self->lastWorkArea.bottom) - capHPx - safePx);
-                    const int minWinY = static_cast<int>(std::llround(minCapTop - capOffPx));
-                    const int maxWinY = static_cast<int>(std::llround(maxCapTop - capOffPx));
-                    const int newWinY = std::clamp<int>(static_cast<int>(self->dragStartWinY + (screenPt.y - self->dragDown.y)), minWinY, maxWinY);
-                    if (newWinY != self->place.winY) {
-                        self->place.winY = newWinY;
-                        SetWindowPos(hwnd, HWND_TOPMOST, self->place.winX, newWinY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+                    // 按光标所在显示器的实时工作区与 DPI 钳位，兼容负坐标与混合 DPI 跨屏拖拽
+                    mm_runtime::SideDockDragClampInput clampIn{};
+                    clampIn.cursorY = screenPt.y;
+                    clampIn.dragDownY = self->dragDown.y;
+                    clampIn.dragStartWinY = self->dragStartWinY;
+                    clampIn.workArea = {curWorkArea.left, curWorkArea.top, curWorkArea.right, curWorkArea.bottom};
+                    clampIn.monitorDpi = curMonDpi;
+                    clampIn.capsuleHeightDp = self->place.capsule.height;
+                    clampIn.lockedCapYDp = self->lockedCapY;
+                    clampIn.safeMarginDp = sidedock::kSafeMarginDp;
+                    const auto clampOut = mm_runtime::computeSideDockDragClamp(clampIn);
+                    if (clampOut.valid) {
+                        if (clampOut.clampedWinY != self->place.winY) {
+                            self->place.winY = clampOut.clampedWinY;
+                            SetWindowPos(hwnd, HWND_TOPMOST, self->place.winX, clampOut.clampedWinY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+                        }
+                        self->liveYRatio = clampOut.liveYRatio;
                     }
-                    const double curCapTop = static_cast<double>(newWinY) + capOffPx;
-                    self->liveYRatio = (maxCapTop > minCapTop)
-                        ? std::clamp((curCapTop - minCapTop) / (maxCapTop - minCapTop), 0.0, 1.0) : 0.0;
-                    // 拖到顶边时激活顶部蓝色预定位轮廓框；拖到底部任务栏时激活任务栏预览
+                    // 拖到顶边时激活顶部蓝色预定位轮廓框；拖到底部/顶部水平任务栏时激活任务栏预览
                     if (nearTaskbar) {
                         host.snapPreviewTaskbar = true;
                         host.snapPreviewTaskbarPct = tbPct;
@@ -4569,25 +4781,27 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                 }
                 return 0;
             }
-            // WM_LBUTTONUP：明确拖到任务栏、屏幕顶边或对侧边时切换形态，其余情况稳稳留在当前侧边
+            // WM_LBUTTONUP：明确拖到任务栏、屏幕顶边或对侧/跨屏侧边时切换形态，其余情况稳稳留在当前侧边
             bool wasDragging = self->dragging;
             self->dragging = false;
             double finalTopX = host.snapPreviewTopX;
             double finalTbPct = host.snapPreviewTaskbarPct;
             bool finalTb = host.snapPreviewTaskbar || nearTaskbar;
+            const std::wstring targetDisplayId = resolveDisplayIdForMonitor(curMon);
+            const bool crossMonitor = !targetDisplayId.empty() && targetDisplayId != card.display;
             host.snapPreviewTop = false;
             host.snapPreviewTaskbar = false;
             self->pressed = Control::none;
             ReleaseCapture();
             if (wasDragging) {
                 if (finalTb) {
-                    host.settings.send(L"taskbarSnap", {}, nearTaskbar ? tbPct : finalTbPct);
+                    host.settings.send(L"taskbarSnap", mm_runtime::encodeDockCommandPayload(L"", targetDisplayId), nearTaskbar ? tbPct : finalTbPct);
                 } else if (nearTopEdge) {
-                    host.settings.send(L"sideDockToTop", {}, finalTopX);
-                } else if (!self->place.rightEdge && nearRightEdge) {
-                    host.settings.send(L"sideDockSnap", L"Right", self->liveYRatio);
-                } else if (self->place.rightEdge && nearLeftEdge) {
-                    host.settings.send(L"sideDockSnap", L"Left", self->liveYRatio);
+                    host.settings.send(L"sideDockToTop", mm_runtime::encodeDockCommandPayload(L"", targetDisplayId), finalTopX);
+                } else if (nearRightEdge && (!self->place.rightEdge || crossMonitor)) {
+                    host.settings.send(L"sideDockSnap", mm_runtime::encodeDockCommandPayload(L"Right", targetDisplayId), self->liveYRatio);
+                } else if (nearLeftEdge && (self->place.rightEdge || crossMonitor)) {
+                    host.settings.send(L"sideDockSnap", mm_runtime::encodeDockCommandPayload(L"Left", targetDisplayId), self->liveYRatio);
                 } else {
                     host.settings.send(L"sideDockMoveY", {}, self->liveYRatio);
                 }
@@ -4598,7 +4812,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             return 0;
         }
 
-        // 展开态标准横向卡片命中与交互（与 TaskbarHost 完全一致）
+        // 展开态标准横向卡片命中与交互（与主岛 / TaskbarHost 共享媒体守卫）
         Control hit = Control::none;
         if (inCard) {
             float cx = x - self->place.card.left;
@@ -4609,6 +4823,8 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         } else if (inCapsule) {
             hit = Control::surface;
         }
+        const auto sdMediaGuardCtx = makeLiveMediaGuardContext(card.card == Card::music, host.media.get(), host.frame);
+        hit = media_guard::filterLiveMediaControlHit(hit, sdMediaGuardCtx);
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
@@ -4634,17 +4850,40 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         self->pressed = Control::none;
         ReleaseCapture();
         host.dirty = true;
-        if (down == Control::seek) {
-            if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
-            return 0;
+        if (down == Control::seek || down == Control::like || down == Control::previous || down == Control::next || down == Control::play) {
+            const auto mediaAction = media_guard::resolveMediaReleaseAction(down, hit, sdMediaGuardCtx);
+            switch (mediaAction) {
+            case media_guard::MediaReleaseAction::EnqueueSeek:
+                if (host.media && host.frame.live) {
+                    host.media->enqueue(Control::seek, *host.frame.live, host.frame.progress * host.frame.duration);
+                }
+                SetEvent(host.settings.wake.value);
+                return 0;
+            case media_guard::MediaReleaseAction::SendFavoriteTrack:
+                host.settings.send(L"favoriteTrack", host.frame.live ? host.frame.live->key : std::wstring{});
+                host.activity = Clock::now();
+                return 0;
+            case media_guard::MediaReleaseAction::EnqueueTransport:
+                if (host.media && host.frame.live) {
+                    host.media->enqueue(hit, *host.frame.live);
+                    host.activity = Clock::now();
+                }
+                return 0;
+            case media_guard::MediaReleaseAction::DemoActionLike:
+                host.action(7);
+                return 0;
+            case media_guard::MediaReleaseAction::DemoActionTrackSwitch:
+                host.action(2);
+                return 0;
+            case media_guard::MediaReleaseAction::DemoActionPlayToggle:
+                host.action(6);
+                return 0;
+            case media_guard::MediaReleaseAction::None:
+                if (down == Control::seek) SetEvent(host.settings.wake.value);
+                return 0;
+            }
         }
         if (down != hit) return 0;
-        if (host.media && (hit == Control::previous || hit == Control::next || hit == Control::play)) {
-            host.media->enqueue(hit, *host.frame.live);
-            host.activity = Clock::now();
-            return 0;
-        }
         switch (hit) {
         case Control::translation: host.settings.send(L"translation"); break;
         case Control::settings: host.settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings"); break;

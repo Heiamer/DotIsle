@@ -1,7 +1,9 @@
 #pragma once
 
 #include "fullscreen_guard.h"
+#include "multimonitor_runtime_core.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace island::fullscreen {
 
@@ -65,14 +68,16 @@ public:
     }
 
     /// 按当前显示器列表与前台窗口快照刷新全部逐屏 FullscreenGuard。
-    /// snapshotWindow(WindowHandle) 仅针对已记忆且非当前前台的触发窗口调用（O(M)，无 EnumWindows）。
+    /// snapshotWindow(WindowHandle) 仅针对已记忆且非当前前台的触发窗口调用（O(M)，无 EnumWindows）；
+    /// 当调用方在冷启动/拓扑变更/重置时提供可选 zOrderBaseline，则为无记忆触发窗的副屏建立初始 Z 序全屏基线。
     template <class SnapshotWindowFn>
     void refresh(
         std::span<const MonitorDescriptor> monitors,
         const WindowSnapshot& foreground,
         bool enabled,
         SnapshotWindowFn&& snapshotWindow,
-        std::int32_t coverTolerancePx = 2) {
+        std::int32_t coverTolerancePx = 2,
+        std::span<const mm_runtime::ZOrderWindowInfo> zOrderBaseline = {}) {
         std::unique_lock lock(mutex_);
 
         // Consume only events already observed. A WinEvent during lookup belongs to the next pass.
@@ -127,7 +132,24 @@ public:
                 }
             }
 
-            const EvaluationResult res = entry.guard.evaluate(input);
+            EvaluationResult res = entry.guard.evaluate(input);
+            if (enabled && !res.active && entry.guard.triggerWindow() == 0 && !zOrderBaseline.empty()) {
+                const mm_runtime::RectPx monRectPx{
+                    mon.bounds.left, mon.bounds.top, mon.bounds.right, mon.bounds.bottom};
+                if (const auto baselineHit = mm_runtime::findMonitorFullscreenZOrderTrigger(
+                        mon.monitorId, monRectPx, std::nullopt, zOrderBaseline, coverTolerancePx);
+                    baselineHit.has_value() && baselineHit->handle != 0) {
+                    const WindowSnapshot baselineSnap =
+                        (foreground.handle == baselineHit->handle && foreground.exists)
+                            ? foreground
+                            : snapshotWindow(baselineHit->handle);
+                    const EvaluationResult seeded = entry.guard.seedFromBaseline(
+                        baselineSnap, mon.monitorId, mon.bounds, coverTolerancePx);
+                    if (seeded.active) {
+                        res = seeded;
+                    }
+                }
+            }
             entry.status = MonitorFullscreenStatus{
                 true,
                 res.active,
@@ -185,18 +207,28 @@ public:
         return activeMonitorId_;
     }
 
-    /// 返回任一处于全屏状态的记忆触发窗口（可排除指定窗口，如当前前台或主屏触发窗口），
-    /// 供 Host 挂载作用域 WinEvent 钩子监听副屏非前台全屏窗口的销毁/隐藏/位置变化。
-    WindowHandle firstActiveTriggerWindow(WindowHandle excludeWindow = 0) const {
+    /// 返回所有处于全屏状态的记忆触发窗口集合（去重，可排除指定窗口，如当前前台窗口），
+    /// 供 Host 维护多屏全屏触发窗 WinEvent 钩子池，防止三屏及以上场景退出全屏漏恢复。
+    std::vector<WindowHandle> activeTriggerWindows(WindowHandle excludeWindow = 0) const {
         std::shared_lock lock(mutex_);
+        std::vector<WindowHandle> out;
         for (const auto& [monId, entry] : entries_) {
             (void)monId;
             const WindowHandle trig = entry.status.triggerWindow;
             if (entry.status.valid && entry.status.fullscreen && trig != 0 && trig != excludeWindow) {
-                return trig;
+                if (std::find(out.begin(), out.end(), trig) == out.end()) {
+                    out.push_back(trig);
+                }
             }
         }
-        return 0;
+        return out;
+    }
+
+    /// 返回任一处于全屏状态的记忆触发窗口（可排除指定窗口，如当前前台或主屏触发窗口），
+    /// 供 Host 挂载作用域 WinEvent 钩子监听副屏非前台全屏窗口的销毁/隐藏/位置变化。
+    WindowHandle firstActiveTriggerWindow(WindowHandle excludeWindow = 0) const {
+        const auto all = activeTriggerWindows(excludeWindow);
+        return all.empty() ? 0 : all.front();
     }
 
     /// 当前缓存追踪的物理显示器数量。
