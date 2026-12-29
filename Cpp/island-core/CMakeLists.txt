@@ -267,6 +267,9 @@ if(BUILD_TESTING)
 
   add_executable(crash_dump_and_log_test tests/crash_dump_and_log_test.cpp)
   target_include_directories(crash_dump_and_log_test PRIVATE src)
+  if(NOT WIN32)
+    target_link_libraries(crash_dump_and_log_test PRIVATE Threads::Threads)
+  endif()
   add_test(NAME crash_dump_and_log COMMAND crash_dump_and_log_test)
 
   add_executable(notification_lifecycle_core_test tests/notification_lifecycle_core_test.cpp)

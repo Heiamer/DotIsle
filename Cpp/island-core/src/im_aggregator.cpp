@@ -1,4 +1,5 @@
 #include "im_aggregator.h"
+#include "worker_lifecycle_guard.h"
 #include "json_escape.h"
 
 #include <algorithm>
@@ -1424,10 +1425,8 @@ struct UiaWorker::Impl {
     std::vector<CompletedProbe> completed;
     std::unordered_map<std::wstring, int64_t> lastProbeByConv;
     UiaProbeFn probeFn;
-    bool running = false;
     bool stopping = false;
-    bool joining = false;
-    std::thread thread;
+    island::worker_lifecycle::SingleWorkerGuard lifecycle;
 
     explicit Impl(UiaProbeFn fn) : probeFn(std::move(fn)) {}
 
@@ -1481,37 +1480,28 @@ UiaWorker::~UiaWorker() {
 }
 
 void UiaWorker::start() {
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    if (impl_->running || impl_->joining) return;
-    impl_->stopping = false;
-    impl_->running = true;
-    impl_->thread = std::thread([this]() { impl_->loop(); });
+    std::unique_lock<std::mutex> lock(impl_->mu);
+    impl_->lifecycle.startLocked(
+        lock,
+        [this]() { impl_->loop(); },
+        [this]() { impl_->stopping = false; },
+        /*waitWhileStopping=*/false);
 }
 
 void UiaWorker::stop() {
-    std::thread toJoin;
-    {
-        std::lock_guard<std::mutex> lock(impl_->mu);
-        if (!impl_->running || impl_->joining) return;
-        impl_->stopping = true;
-        impl_->joining = true;
-        impl_->pending.clear();
-        toJoin = std::move(impl_->thread);
-        impl_->running = false;
-    }
-    impl_->cv.notify_all();
-    if (toJoin.joinable()) {
-        toJoin.join();
-    }
-    {
-        std::lock_guard<std::mutex> lock(impl_->mu);
-        impl_->joining = false;
-    }
+    impl_->lifecycle.stop(
+        impl_->mu,
+        /*permanent=*/false,
+        [this]() {
+            impl_->stopping = true;
+            impl_->pending.clear();
+        },
+        [this]() { impl_->cv.notify_all(); });
 }
 
 bool UiaWorker::isRunning() const {
     std::lock_guard<std::mutex> lock(impl_->mu);
-    return impl_->running;
+    return impl_->lifecycle.isRunningLocked();
 }
 
 size_t UiaWorker::pendingCount() const {
@@ -1521,7 +1511,7 @@ size_t UiaWorker::pendingCount() const {
 
 bool UiaWorker::enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, UiaStatus* failStatusOut) {
     std::lock_guard<std::mutex> lock(impl_->mu);
-    if (impl_->joining) {
+    if (impl_->lifecycle.isStoppingLocked()) {
         if (failStatusOut) *failStatusOut = UiaStatus::Unavailable;
         return false;
     }

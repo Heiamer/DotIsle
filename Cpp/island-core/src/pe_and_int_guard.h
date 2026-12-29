@@ -5,10 +5,13 @@
 // 1. 杜绝 wechat4_uia.h / netease_native.cpp 中 uint32_t 加法回绕导致的 PE 头与节表越界读；
 // 2. 杜绝 netease_native.cpp 反汇编/符号执行中的 int64_t 算术溢出 UB（含 -INT64_MIN）。
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <type_traits>
 
 namespace island::pe_int_guard {
 
@@ -74,6 +77,58 @@ constexpr std::optional<int64_t> checkedSubI64(int64_t a, int64_t b) noexcept {
 // 无 UB 的无符号 64 位基址 + 有符号 64 位相对位移（按机器补码模 2^64 语义，避免 int64_t 溢出 UB）。
 constexpr uint64_t addU64SignedOffset(uint64_t base, int64_t signedOffset) noexcept {
     return base + static_cast<uint64_t>(signedOffset);
+}
+
+// 无 float-cast-overflow UB 的浮点转整数夹紧辅助：
+// - 非有限值（NaN / +Inf / -Inf）或非法区间直接返回 fallback；
+// - 对 64 位整型严格拦截 >= 2^63（int64_t）与 >= 2^64（uint64_t），避免 static_cast<double>(INT64_MAX) 向上舍入导致的 UB。
+template <typename T>
+inline T clampDoubleToInt(double value,
+                          T minVal = std::numeric_limits<T>::min(),
+                          T maxVal = std::numeric_limits<T>::max(),
+                          T fallback = T{0}) noexcept {
+    static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>, "T must be an integer type");
+    if (!std::isfinite(value) || minVal > maxVal) return fallback;
+
+    if constexpr (std::is_signed_v<T>) {
+        if constexpr (sizeof(T) >= 8) {
+            constexpr double kMinI64 = -9223372036854775808.0; // -2^63（精确）
+            constexpr double kExclusiveMaxI64 = 9223372036854775808.0; // 2^63（精确）
+            if (value <= kMinI64) return minVal;
+            if (value >= kExclusiveMaxI64) return maxVal;
+            return std::clamp(static_cast<T>(value), minVal, maxVal);
+        } else {
+            const double lo = static_cast<double>(minVal);
+            const double hi = static_cast<double>(maxVal);
+            if (value <= lo) return minVal;
+            if (value >= hi) return maxVal;
+            return static_cast<T>(value);
+        }
+    } else {
+        if (value <= 0.0) return minVal;
+        if constexpr (sizeof(T) >= 8) {
+            constexpr double kExclusiveMaxU64 = 18446744073709551616.0; // 2^64（精确）
+            if (value >= kExclusiveMaxU64) return maxVal;
+            return std::clamp(static_cast<T>(value), minVal, maxVal);
+        } else {
+            const double lo = static_cast<double>(minVal);
+            const double hi = static_cast<double>(maxVal);
+            if (value <= lo) return minVal;
+            if (value >= hi) return maxVal;
+            return static_cast<T>(value);
+        }
+    }
+}
+
+// 无 UB 的四舍五入浮点转整数辅助（先过滤非有限值并在 double 域 std::round，再经 clampDoubleToInt 转换）。
+template <typename T>
+inline T roundDoubleToInt(double value,
+                          T minVal = std::numeric_limits<T>::min(),
+                          T maxVal = std::numeric_limits<T>::max(),
+                          T fallback = T{0}) noexcept {
+    static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>, "T must be an integer type");
+    if (!std::isfinite(value) || minVal > maxVal) return fallback;
+    return clampDoubleToInt<T>(std::round(value), minVal, maxVal, fallback);
 }
 
 } // namespace island::pe_int_guard

@@ -10,6 +10,7 @@
 #include "config_backup.h"
 #include "ai_hook_install.h"
 #include "pipe_framing.h"
+#include "pe_and_int_guard.h"
 #include "settings_merge.h"
 #include "hotkey_engine.h"
 #include "launch_target_security.h"
@@ -787,16 +788,17 @@ static ai_session::Config aiSessionConfigFrom(const Object& config, bool default
         auto v = obj.TryLookup(k);
         return (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
     };
-    cfg.activeWindowSec = std::clamp<int64_t>(static_cast<int64_t>(readNum(L"activeWindowSec", 600.0)), 30, 3600);
+    cfg.activeWindowSec = pe_int_guard::clampDoubleToInt<int64_t>(readNum(L"activeWindowSec", 600.0), 30, 3600, 600);
     auto hasStaleThreshold = obj.TryLookup(L"staleThresholdSec");
-    double staleDef = (hasStaleThreshold && hasStaleThreshold.ValueType() == JsonValueType::Number)
+    double staleDef = (hasStaleThreshold && hasStaleThreshold.ValueType() == JsonValueType::Number &&
+                       std::isfinite(hasStaleThreshold.GetNumber()))
                           ? hasStaleThreshold.GetNumber()
                           : static_cast<double>(cfg.activeWindowSec);
-    cfg.staleThresholdSec = std::clamp<int64_t>(static_cast<int64_t>(staleDef), 30, 3600);
+    cfg.staleThresholdSec = pe_int_guard::clampDoubleToInt<int64_t>(staleDef, 30, 3600, cfg.activeWindowSec);
     cfg.staleRetentionSec = std::max<int64_t>(
         cfg.staleThresholdSec,
-        std::clamp<int64_t>(static_cast<int64_t>(readNum(L"staleRetentionSec", 1800.0)), 60, 7200));
-    cfg.approvalTimeoutSec = std::clamp<int64_t>(static_cast<int64_t>(readNum(L"approvalTimeoutSec", 300.0)), 5, 3600);
+        pe_int_guard::clampDoubleToInt<int64_t>(readNum(L"staleRetentionSec", 1800.0), 60, 7200, 1800));
+    cfg.approvalTimeoutSec = pe_int_guard::clampDoubleToInt<int64_t>(readNum(L"approvalTimeoutSec", 300.0), 5, 3600, 300);
     cfg.allowApproval = readBool(L"allowApproval", true);
     cfg.jumpToWindow = readBool(L"jumpToWindow", true);
     return cfg;
@@ -2681,7 +2683,10 @@ void Model::publish(bool animate) {
                     qm.remaining = static_cast<float>(std::clamp(rv.GetNumber(), 0.0, 100.0));
                 }
                 if (auto rsv = mObj.TryLookup(L"resetAt"); rsv && rsv.ValueType() == JsonValueType::Number) {
-                    qm.resetText = formatResetText(static_cast<int64_t>(rsv.GetNumber()));
+                    const double rawReset = rsv.GetNumber();
+                    if (std::isfinite(rawReset) && rawReset > 0.0 && rawReset < 9223372036854775808.0) {
+                        qm.resetText = formatResetText(static_cast<int64_t>(rawReset));
+                    }
                 }
                 if (!qm.label.empty() || qm.remaining >= 0.f) {
                     row.metrics.push_back(std::move(qm));
@@ -3071,14 +3076,14 @@ void Model::publish(bool animate) {
             pcfg.edgePeekAnchor = persistent::parseEdgeAnchor(field(po, L"edge_peek_anchor", L"top"));
             pcfg.idleContent = persistent::parseIdleContent(field(po, L"idle_content", L"clock"));
             pcfg.idleClockFormat = persistent::parseClockFormat(field(po, L"idle_clock_format", L"date_hm"));
-            pcfg.stripMaxTiles = static_cast<int>(std::lround(po.GetNamedNumber(L"strip_max_tiles", 10.0)));
-            pcfg.stripMaxWidth = static_cast<int>(std::lround(po.GetNamedNumber(L"strip_max_width", 960.0)));
+            pcfg.stripMaxTiles = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"strip_max_tiles", 10.0), 1, 64, 10);
+            pcfg.stripMaxWidth = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"strip_max_width", 960.0), 200, 4096, 960);
             pcfg.stripCompressOnMedia = po.GetNamedBoolean(L"strip_compress_on_media", true);
             pcfg.avoidMaximized = po.GetNamedBoolean(L"avoid_maximized", false);
-            pcfg.idleOpacity = static_cast<int>(std::lround(po.GetNamedNumber(L"idle_opacity", 55.0)));
+            pcfg.idleOpacity = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"idle_opacity", 55.0), 10, 100, 55);
             pcfg.expandTrigger = persistent::parseExpandTrigger(field(po, L"expand_trigger", L"hover"));
-            pcfg.hoverExpandDelayMs = static_cast<int>(std::lround(po.GetNamedNumber(L"hover_expand_delay_ms", 300.0)));
-            pcfg.collapseDelayMs = static_cast<int>(std::lround(po.GetNamedNumber(L"collapse_delay_ms", 450.0)));
+            pcfg.hoverExpandDelayMs = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"hover_expand_delay_ms", 300.0), 0, 5000, 300);
+            pcfg.collapseDelayMs = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"collapse_delay_ms", 450.0), 0, 5000, 450);
             pcfg.wheelPagingEnabled = po.GetNamedBoolean(L"wheel_paging_enabled", true);
             pcfg.globalClickThrough = po.GetNamedBoolean(L"global_click_through", false);
             pcfg.reducedMotion = po.GetNamedBoolean(L"reduced_motion", false);
@@ -6447,7 +6452,7 @@ void Model::flush() {
 
 void Model::shutdown() {
     flush();
-    updater.cancel();
+    updater.shutdown();
     calendarSync.stop();
     quotaMonitor.stop();
     aiSessions.stopHookServer();

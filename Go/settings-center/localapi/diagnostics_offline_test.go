@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -99,5 +101,99 @@ func TestOfflineDiagnosticsPostExport(t *testing.T) {
 	delResp.Body.Close()
 	if delResp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for DELETE, got %d", delResp.StatusCode)
+	}
+}
+
+func TestOfflineDiagnosticsPostExportBranchesAndSymlinkGuard(t *testing.T) {
+	// 1. 未设置诊断提供器时触发离线兜底，支持 JSON 请求体 {"format":"json"} 及省略参数默认 zip
+	dir := t.TempDir()
+	srv, err := Start(dir, func(command string, value any) (map[string]any, error) {
+		return nil, errors.New("island offline")
+	})
+	if err != nil {
+		t.Fatalf("localapi.Start: %v", err)
+	}
+	defer srv.Close()
+
+	jsonReq, err := http.NewRequest(
+		http.MethodPost,
+		"http://"+srv.address+"/api/v1/diagnostics/export",
+		strings.NewReader(`{"format":"json"}`),
+	)
+	if err != nil {
+		t.Fatalf("new json body request: %v", err)
+	}
+	jsonReq.Header.Set("Authorization", "Bearer "+srv.token)
+	jsonReq.Header.Set("Content-Type", "application/json")
+	jsonResp, err := http.DefaultClient.Do(jsonReq)
+	if err != nil {
+		t.Fatalf("POST json export failed: %v", err)
+	}
+	defer jsonResp.Body.Close()
+	if jsonResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for json body export, got %d", jsonResp.StatusCode)
+	}
+	var jsonPayload struct {
+		Success bool   `json:"success"`
+		Path    string `json:"path"`
+		Format  string `json:"format"`
+		Offline bool   `json:"offline"`
+	}
+	if err := json.NewDecoder(jsonResp.Body).Decode(&jsonPayload); err != nil {
+		t.Fatalf("decode json export response: %v", err)
+	}
+	if !jsonPayload.Success || !jsonPayload.Offline || jsonPayload.Format != "json" || !strings.HasSuffix(jsonPayload.Path, ".json") {
+		t.Fatalf("unexpected json export payload: %+v", jsonPayload)
+	}
+
+	// 省略 format 参数默认导出 zip
+	defReq, _ := http.NewRequest(http.MethodPost, "http://"+srv.address+"/api/v1/diagnostics/export", nil)
+	defReq.Header.Set("Authorization", "Bearer "+srv.token)
+	defResp, err := http.DefaultClient.Do(defReq)
+	if err != nil {
+		t.Fatalf("POST default export failed: %v", err)
+	}
+	defer defResp.Body.Close()
+	if defResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for default zip export, got %d", defResp.StatusCode)
+	}
+	var defPayload struct {
+		Format string `json:"format"`
+		Path   string `json:"path"`
+	}
+	if err := json.NewDecoder(defResp.Body).Decode(&defPayload); err != nil {
+		t.Fatalf("decode default export response: %v", err)
+	}
+	if defPayload.Format != "zip" || !strings.HasSuffix(defPayload.Path, ".zip") {
+		t.Fatalf("expected default zip export, got %+v", defPayload)
+	}
+
+	// 2. 空 dataDir 返回 HTTP 500
+	emptySrv := &Server{dataDir: "   "}
+	rec := httptest.NewRecorder()
+	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/v1/diagnostics/export", nil)
+	emptySrv.serveDiagnosticsExportToFile(rec, reqEmpty)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for empty dataDir, got %d", rec.Code)
+	}
+
+	// 3. Diagnostics 目录为符号链接时返回 HTTP 500
+	symDir := t.TempDir()
+	realTarget := filepath.Join(symDir, "real_diag")
+	if err := os.MkdirAll(realTarget, 0o755); err != nil {
+		t.Fatalf("mkdir real_diag: %v", err)
+	}
+	if err := os.Symlink(realTarget, filepath.Join(symDir, "Diagnostics")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation requires elevated privilege on Windows: %v", err)
+		}
+		t.Fatalf("symlink Diagnostics dir: %v", err)
+	}
+	symSrv := &Server{dataDir: symDir}
+	symRec := httptest.NewRecorder()
+	symReq := httptest.NewRequest(http.MethodPost, "/api/v1/diagnostics/export?format=json", nil)
+	symSrv.serveDiagnosticsExportToFile(symRec, symReq)
+	if symRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when Diagnostics dir is symlink, got %d", symRec.Code)
 	}
 }

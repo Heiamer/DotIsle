@@ -1,4 +1,5 @@
 #include "ai_session_http_security.h"
+#include "ai_session_hooks.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -253,12 +254,78 @@ void testPersistedTokenAndCurlConfig() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void testHttpBodyCompletenessAndJsonSurrogateDecoding() {
+    // 1. HTTP 请求体完整性校验（Content-Length: 0、读齐、超时 408、提前断连 400、停机 503）
+    {
+        const auto zeroOk = validateHttpBodyCompleteness(0, 0, BodyReadOutcome::Complete);
+        check(zeroOk.ok && zeroOk.statusCode == 200, "Content-Length: 0 must be accepted as complete");
+
+        const auto fullOk = validateHttpBodyCompleteness(42, 42, BodyReadOutcome::Complete);
+        check(fullOk.ok && fullOk.statusCode == 200, "exact Content-Length body must be accepted");
+
+        const auto extraOk = validateHttpBodyCompleteness(42, 50, BodyReadOutcome::Complete);
+        check(extraOk.ok && extraOk.statusCode == 200, "body with extra pipelined bytes >= Content-Length must be accepted");
+
+        const auto timedOut = validateHttpBodyCompleteness(100, 32, BodyReadOutcome::TimedOut);
+        check(!timedOut.ok && timedOut.statusCode == 408 && timedOut.errorCode == "request_body_timeout",
+              "truncated body due to timeout must return 408 Request Timeout");
+
+        const auto prematureEof = validateHttpBodyCompleteness(100, 32, BodyReadOutcome::PrematureEofOrError);
+        check(!prematureEof.ok && prematureEof.statusCode == 400 && prematureEof.errorCode == "incomplete_request_body",
+              "truncated body due to premature EOF/error must return 400 Bad Request");
+
+        const auto stopped = validateHttpBodyCompleteness(100, 32, BodyReadOutcome::ServerStopped);
+        check(!stopped.ok && stopped.statusCode == 503,
+              "truncated body due to server stop must return 503");
+    }
+
+    // 2. JSONL 字符串 \uXXXX UTF-16 代理对合并与孤立代理拒绝
+    {
+        using island::ai_session::hooks::decodeJsonStringLiteral;
+        using island::ai_session::hooks::isValidUtf8;
+
+        // 合法表情符号代理对 U+1F600 (\uD83D\uDE00) -> 4 字节 UTF-8 F0 9F 98 80
+        size_t pos = 0;
+        const auto emoji = decodeJsonStringLiteral("\"Fix bug \\uD83D\\uDE00 now\"", pos);
+        check(emoji.has_value() && *emoji == "Fix bug \xF0\x9F\x98\x80 now" && isValidUtf8(*emoji),
+              "valid UTF-16 surrogate pair must decode to valid 4-byte UTF-8");
+
+        // 连续代理对 U+1F680 + U+20000
+        pos = 0;
+        const auto multi = decodeJsonStringLiteral("\"\\uD83D\\uDE80\\uD840\\uDC00\"", pos);
+        check(multi.has_value() && *multi == "\xF0\x9F\x9A\x80\xF0\xA0\x80\x80" && isValidUtf8(*multi),
+              "consecutive surrogate pairs must decode to valid UTF-8");
+
+        // 普通 BMP 转义
+        pos = 0;
+        const auto bmp = decodeJsonStringLiteral("\"\\u4E2D\\u6587\\n\\t\"", pos);
+        check(bmp.has_value() && *bmp == "\xE4\xB8\xAD\xE6\x96\x87\n\t" && isValidUtf8(*bmp),
+              "BMP unicode escapes must remain valid");
+
+        // 孤立高代理（末尾、后接普通字符、后接非低代理 \uXXXX）、孤立低代理、截断与非法十六进制均拒绝
+        for (std::string_view bad : {
+                 std::string_view("\"\\uD83D\""),
+                 std::string_view("\"\\uD83Dabc\""),
+                 std::string_view("\"\\uD83D\\u0041\""),
+                 std::string_view("\"\\uD83D\\uD83D\""),
+                 std::string_view("\"\\uDE00\""),
+                 std::string_view("\"\\u12\""),
+                 std::string_view("\"\\u123G\""),
+             }) {
+            size_t p = 0;
+            check(!decodeJsonStringLiteral(bad, p).has_value(),
+                  "lone surrogate or malformed unicode escape must be rejected");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     testConstantTimeAndTokenGeneration();
     testHostAndOriginAndContentTypeGuards();
     testPersistedTokenAndCurlConfig();
+    testHttpBodyCompletenessAndJsonSurrogateDecoding();
     if (g_failures != 0) {
         std::fprintf(stderr, "ai_session_http_security_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);
         return 1;

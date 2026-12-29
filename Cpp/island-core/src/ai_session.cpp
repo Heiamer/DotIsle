@@ -197,55 +197,7 @@ private:
     }
 
     std::optional<std::string> parseString() {
-        if (pos_ >= src_.size() || src_[pos_] != '"') return std::nullopt;
-        ++pos_;
-        std::string out;
-        while (pos_ < src_.size()) {
-            char c = src_[pos_++];
-            if (c == '"') return out;
-            if (static_cast<unsigned char>(c) < 0x20) return std::nullopt;
-            if (c == '\\') {
-                if (pos_ >= src_.size()) return std::nullopt;
-                char e = src_[pos_++];
-                switch (e) {
-                case '"': out.push_back('"'); break;
-                case '\\': out.push_back('\\'); break;
-                case '/': out.push_back('/'); break;
-                case 'b': out.push_back('\b'); break;
-                case 'f': out.push_back('\f'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case 't': out.push_back('\t'); break;
-                case 'u': {
-                    if (pos_ + 4 > src_.size()) return std::nullopt;
-                    unsigned code = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = src_[pos_++];
-                        code <<= 4;
-                        if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
-                        else return std::nullopt;
-                    }
-                    if (code < 0x80) {
-                        out.push_back(static_cast<char>(code));
-                    } else if (code < 0x800) {
-                        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    }
-                    break;
-                }
-                default: return std::nullopt;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return std::nullopt;
+        return hooks::decodeJsonStringLiteral(src_, pos_);
     }
 
     std::optional<JsonNode> parseNumber() {
@@ -3353,15 +3305,34 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
     const std::string expectedToken = httpHookToken();
     char tmp[4096];
 
+    http_security::BodyReadOutcome readOutcome = http_security::BodyReadOutcome::Complete;
     while (!isStopped()) {
         const auto nowTp = std::chrono::steady_clock::now();
-        if (nowTp >= readDeadline) break;
+        if (nowTp >= readDeadline) {
+            readOutcome = http_security::BodyReadOutcome::TimedOut;
+            break;
+        }
         const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(readDeadline - nowTp).count();
         DWORD stepTimeoutMs = static_cast<DWORD>(std::clamp<int64_t>(remMs, 1, 5000));
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&stepTimeoutMs), sizeof(stepTimeoutMs));
 
         const int n = recv(client, tmp, sizeof(tmp), 0);
-        if (n <= 0) break;
+        if (n == 0) {
+            readOutcome = http_security::BodyReadOutcome::PrematureEofOrError;
+            break;
+        }
+        if (n < 0) {
+            const int wsaErr = WSAGetLastError();
+            if (wsaErr == WSAETIMEDOUT) {
+                if (std::chrono::steady_clock::now() >= readDeadline) {
+                    readOutcome = http_security::BodyReadOutcome::TimedOut;
+                    break;
+                }
+                continue;
+            }
+            readOutcome = http_security::BodyReadOutcome::PrematureEofOrError;
+            break;
+        }
         reqBuf.append(tmp, static_cast<size_t>(n));
         if (headerEnd == std::string::npos) {
             headerEnd = reqBuf.find("\r\n\r\n");
@@ -3380,6 +3351,7 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
             }
         }
         if (headerEnd != std::string::npos && reqBuf.size() >= headerEnd + 4 + parsedHead.contentLength) {
+            readOutcome = http_security::BodyReadOutcome::Complete;
             break;
         }
     }
@@ -3401,8 +3373,18 @@ void AiSessionTracker::handleHttpHookClient(HttpHookClientSlot* slot) {
         return;
     }
 
-    const std::string_view body(reqBuf.data() + headerEnd + 4,
-                                std::min<size_t>(parsedHead.contentLength, reqBuf.size() - (headerEnd + 4)));
+    const size_t receivedBodyBytes = reqBuf.size() - (headerEnd + 4);
+    const auto bodyCheck = http_security::validateHttpBodyCompleteness(
+        parsedHead.contentLength,
+        receivedBodyBytes,
+        isStopped() ? http_security::BodyReadOutcome::ServerStopped : readOutcome);
+    if (!bodyCheck.ok) {
+        sendHttpAndClose(bodyCheck.statusCode, bodyCheck.statusText,
+                         std::string("{\"error\":\"") + bodyCheck.errorCode + "\"}");
+        return;
+    }
+
+    const std::string_view body(reqBuf.data() + headerEnd + 4, parsedHead.contentLength);
     if (body.empty()) {
         sendHttpAndClose(200, "OK", "{}");
         return;

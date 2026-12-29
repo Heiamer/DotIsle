@@ -265,8 +265,24 @@ func ExportZIP(bundle DiagnosticBundle) ([]byte, error) {
 // WriteBundleToFile atomically writes a diagnostic package (format: "zip" or "json")
 // into dir and returns the resulting file path.
 func WriteBundleToFile(dir, format string, bundle DiagnosticBundle) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "", fmt.Errorf("diagnostics output directory is empty")
+	}
+	if info, err := os.Lstat(dir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", fmt.Errorf("diagnostics output directory is invalid or symlink: %s", dir)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
+	}
+	if info, err := os.Lstat(dir); err != nil {
+		return "", err
+	} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("diagnostics output directory is invalid or symlink: %s", dir)
 	}
 	ts := bundle.GeneratedAt.UTC().Format("20060102-150405")
 	ext := "zip"
@@ -298,6 +314,13 @@ func WriteBundleToFile(dir, format string, bundle DiagnosticBundle) (string, err
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if info, err := os.Lstat(target); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			return "", fmt.Errorf("diagnostics target path is symlink or directory: %s", target)
+		}
+	} else if !os.IsNotExist(err) {
 		return "", err
 	}
 	if err := os.Rename(tmpPath, target); err != nil {

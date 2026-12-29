@@ -5085,6 +5085,89 @@ int main() {
         std::filesystem::remove_all(tmpDir, ec);
     }
 
+    // UiaWorker 并发 stop() + 析构竞态屏障、停机期 enqueue 拒绝与停机后安全重启
+    {
+        for (int round = 0; round < 4; ++round) {
+            std::mutex barrierMu;
+            std::condition_variable barrierCv;
+            bool inProbe = false;
+            bool releaseProbe = false;
+            std::atomic<bool> probeFinished{false};
+            std::atomic<int> returnedEarly{0};
+
+            auto worker = std::make_unique<UiaWorker>([&](const UiaProbeRequest&) -> UiaProbeResult {
+                {
+                    std::lock_guard<std::mutex> lk(barrierMu);
+                    inProbe = true;
+                }
+                barrierCv.notify_all();
+                {
+                    std::unique_lock<std::mutex> lk(barrierMu);
+                    barrierCv.wait(lk, [&]() { return releaseProbe; });
+                }
+                probeFinished.store(true, std::memory_order_release);
+                UiaProbeResult r;
+                r.status = UiaStatus::Ok;
+                r.hasVerifiedBody = true;
+                r.body = L"verified";
+                return r;
+            });
+
+            worker->start();
+            CHECK(worker->isRunning(), "UiaWorker must be running after start()");
+
+            UiaProbeRequest req;
+            req.conversationId = L"conv-race-1";
+            req.generation = 1;
+            CHECK(worker->enqueue(req, 1000, 0), "UiaWorker enqueue must succeed before stop");
+
+            {
+                std::unique_lock<std::mutex> lk(barrierMu);
+                barrierCv.wait(lk, [&]() { return inProbe; });
+            }
+
+            std::thread s1([&]() {
+                worker->stop();
+                if (!probeFinished.load(std::memory_order_acquire)) {
+                    returnedEarly.fetch_add(1, std::memory_order_release);
+                }
+            });
+            std::thread s2([&]() {
+                worker->stop();
+                if (!probeFinished.load(std::memory_order_acquire)) {
+                    returnedEarly.fetch_add(1, std::memory_order_release);
+                }
+            });
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            // 停机期间 enqueue 必须被拒绝
+            UiaStatus rejStatus = UiaStatus::Ok;
+            UiaProbeRequest reqDuringStop;
+            reqDuringStop.conversationId = L"conv-during-stop";
+            reqDuringStop.generation = 2;
+            const bool enqDuringStop = worker->enqueue(reqDuringStop, 2000, 0, &rejStatus);
+            CHECK(!enqDuringStop && rejStatus == UiaStatus::Unavailable,
+                  "UiaWorker enqueue during Stopping must be rejected");
+
+            {
+                std::lock_guard<std::mutex> lk(barrierMu);
+                releaseProbe = true;
+            }
+            barrierCv.notify_all();
+
+            s1.join();
+            s2.join();
+            CHECK(returnedEarly.load(std::memory_order_acquire) == 0,
+                  "all concurrent UiaWorker::stop() callers must block until probe join completes");
+            CHECK(!worker->isRunning(), "UiaWorker must be idle after stop()");
+
+            // 停机后允许再次安全 start() 并优雅析构
+            worker->start();
+            CHECK(worker->isRunning(), "UiaWorker can safely restart after stop()");
+            worker.reset();
+        }
+    }
+
     if (g_failures > 0) {
         std::fprintf(stderr, "im_aggregator_test FAILED with %d failure(s).\n", g_failures);
         return 1;
