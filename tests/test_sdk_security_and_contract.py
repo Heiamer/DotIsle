@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -126,6 +128,32 @@ class SdkCommandContractSyncTests(unittest.TestCase):
 
 
 class PowerShellAndPythonSecurityHardeningTests(unittest.TestCase):
+    def test_powershell_public_commands_forward_portable_mode(self):
+        # Windows PowerShell 5.1 依靠 BOM 正确识别带有中文的模块与清单。
+        for path in (PS_MODULE_FILE, PS_MANIFEST_FILE):
+            self.assertTrue(path.read_bytes().startswith(bytes.fromhex("efbbbf")), path.name)
+        public = PS_MODULE_FILE.read_text(encoding="utf-8-sig").split("function DotIsle-")[1:]
+        self.assertTrue(public)
+        for block in public:
+            name = block.split()[0]
+            self.assertIn("[switch]$Portable", block, name)
+            calls = [line for line in block.splitlines() if "-DataDir $DataDir" in line]
+            self.assertTrue(calls, name)
+            for call in calls:
+                self.assertIn("-Portable:$Portable", call, name)
+
+        if shutil.which("pwsh"):
+            subprocess.run(
+                ["pwsh", "-NoProfile", "-NonInteractive", "-Command", """
+                $ErrorActionPreference = 'Stop'
+                $module = Import-Module ./DotIsle.psd1 -PassThru -DisableNameChecking
+                if (!$module.ExportedFunctions.Count) { throw '模块未导出函数' }
+                foreach ($fn in $module.ExportedFunctions.Values) {
+                    if (!$fn.Parameters.ContainsKey('Portable')) { throw $fn.Name }
+                }
+                """], cwd=PS_MANIFEST_FILE.parent, check=True, timeout=30,
+            )
+
     def test_powershell_sdk_enforces_loopback_no_redirect_and_appdata_first(self):
         psm1 = PS_MODULE_FILE.read_text(encoding="utf-8")
 

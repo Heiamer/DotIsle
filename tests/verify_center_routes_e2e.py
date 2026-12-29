@@ -2,7 +2,7 @@
 
 针对真实编译出的 LyricIsland.exe 与 LyricIsland.Center.exe，通过本机 LocalAPI
 依次触发全部 19 条 PendingPage 路由（覆盖 Pages60 全部 11 个主页面），逐一校验：
-1. LocalAPI settings 命令返回成功；
+1. LocalAPI settings 命令返回成功，控制中心确认本次路由请求；
 2. LyricIsland.Center.exe 进程存活且无退出码异常；
 3. 控制中心主窗口 HWND 非空、可见且尺寸有效；
 4. 客户区渲染帧非纯黑、非全透明、非单一纯色死窗；
@@ -503,6 +503,7 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
                 raise RuntimeError(
                     f"遍历路由 {route} 时 LyricIsland.exe 提前退出，退出码={app.process.returncode}"
                 )
+            previous_id = app.request("state")["pendingRequestId"]
             resp = client.open_settings(page=route)
             if not resp.get("success"):
                 route_results.append(
@@ -525,7 +526,12 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
                     )
                 try:
                     cur_state = app.request("state")
-                    if not cur_state.get("pendingPage"):
+                    if (
+                        cur_state.get("success") is True
+                        and cur_state.get("pendingRequestId") == previous_id + 1
+                        and "pendingPage" in cur_state
+                        and cur_state["pendingPage"] is None
+                    ):
                         pending_cleared = True
                         break
                 except (OSError, TimeoutError, RuntimeError) as exc:
@@ -533,10 +539,15 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
                 time.sleep(0.15)
             if not pending_cleared:
                 detail = f"（{last_state_error}）" if last_state_error else ""
-                print(
-                    f"[center-routes-e2e] 警告: 路由 {route} 的 pendingPage 在 10s 内未清空{detail}",
-                    file=sys.stderr,
+                route_results.append(
+                    {
+                        "route": route,
+                        "main_pages": entry["main_pages"],
+                        "passed": False,
+                        "detail": f"路由请求 {previous_id + 1} 在 10 秒内未获得控制中心确认{detail}",
+                    }
                 )
+                continue
 
             win_deadline = time.monotonic() + 15.0
             pid, hwnd, width, height = (0, 0, 0, 0)

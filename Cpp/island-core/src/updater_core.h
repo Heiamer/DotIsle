@@ -1121,6 +1121,8 @@ inline bool validateZipArchiveBytes(std::span<const uint8_t> data, std::wstring&
     constexpr uint32_t kEocdSig = 0x06054b50u;
     constexpr uint32_t kCdHeaderSig = 0x02014b50u;
     constexpr size_t kCdHeaderFixedSize = 46;
+    constexpr size_t kLocalHeaderSize = 30;
+    constexpr uint32_t kLocalHeaderSig = 0x04034b50u;
 
     if (data.size() < kEocdMinSize) {
         err = L"更新包不是有效的 ZIP 归档（长度不足）";
@@ -1166,7 +1168,7 @@ inline bool validateZipArchiveBytes(std::span<const uint8_t> data, std::wstring&
         return false;
     }
     if (static_cast<size_t>(cdOffset) > eocdPos ||
-        static_cast<size_t>(cdSize) > eocdPos - static_cast<size_t>(cdOffset)) {
+        static_cast<size_t>(cdSize) != eocdPos - static_cast<size_t>(cdOffset)) {
         err = L"更新包 ZIP 中央目录偏移或长度越界";
         return false;
     }
@@ -1212,7 +1214,28 @@ inline bool validateZipArchiveBytes(std::span<const uint8_t> data, std::wstring&
             return false;
         }
 
+        // 解压器可能读取本地文件头中的名称。两份名称必须完全相同，且数据不得跨入中央目录。
+        const size_t local = zip_detail::readLe32(data, cursor + 42);
+        if (local > cdOffset || cdOffset - local < kLocalHeaderSize ||
+            zip_detail::readLe32(data, local) != kLocalHeaderSig) {
+            err = L"更新包本地文件头无效";
+            return false;
+        }
+        const size_t available = cdOffset - local - kLocalHeaderSize;
+        const size_t localNameLen = zip_detail::readLe16(data, local + 26);
+        const size_t metadataLen = localNameLen + zip_detail::readLe16(data, local + 28);
+        const size_t compressedSize = zip_detail::readLe32(data, cursor + 20);
+        if (metadataLen > available || compressedSize > available - metadataLen ||
+            localNameLen != nameLen ||
+            std::string_view(reinterpret_cast<const char*>(data.data() + local + kLocalHeaderSize), localNameLen) != entryName) {
+            err = L"更新包本地文件头与中央目录不一致";
+            return false;
+        }
         cursor += kCdHeaderFixedSize + tailLen;
+    }
+    if (cursor != cdEnd) {
+        err = L"更新包中央目录条目数与长度不一致";
+        return false;
     }
 
     return true;

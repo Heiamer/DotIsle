@@ -176,6 +176,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.last_command(), ("islandSelect", "api:example.build"))
         client.cycle_component(-1)
         self.assertEqual(self.last_command(), ("islandCycle", -1))
+        client.identify_monitors()
+        self.assertEqual(self.last_command(), ("identifyMonitors", None))
         client.media_seek(42)
         self.assertEqual(self.last_command(), ("media", {"action": "seek", "seconds": 42.0}))
         client.media_next()
@@ -278,6 +280,8 @@ class SecurityBoundaryTests(unittest.TestCase):
             "http://localhost:18080",
             "http://0.0.0.0:18080",
             "http://[::1]:18080",
+            "http://[::1:18080",
+            "http://127.0.0.1:1３",
             "http://evil.example.com:18080",
             "http://192.168.1.10:18080",
             "http://user:pass@127.0.0.1:18080",

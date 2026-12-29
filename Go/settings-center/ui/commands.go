@@ -136,6 +136,10 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		return false
 	}
 	switch name {
+	case "identifyMonitors":
+		a.pushToast(stateString(reply, "已发送屏幕识别请求", "message"))
+	case "hotkeyUpdate", "hotkeyReset":
+		a.pushToast(stateString(reply, "全局快捷键已更新", "message"))
 	case "pluginActionInvoke":
 		a.pushToast(stateString(reply, "插件操作已提交", "message"))
 	case "pluginInstall":

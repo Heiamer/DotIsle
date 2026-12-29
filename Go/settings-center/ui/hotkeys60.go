@@ -283,7 +283,16 @@ func detectHotkeyConflict(bindings map[string]string, quickReminderHotkey, targe
 	return "", ""
 }
 
-func (a *App) pushIslandHotkeysMap(bindings map[string]string) {
+func (a *App) saveIslandHotkeys(actionID string, bindings map[string]string) {
+	// 在线只提交当前动作，避免连续录制时用旧快照覆盖刚保存的按键。
+	if a.Connected {
+		if actionID == "" {
+			a.command("hotkeyReset", nil)
+		} else {
+			a.command("hotkeyUpdate", map[string]any{"action": actionID, "hotkey": bindings[actionID]})
+		}
+		return
+	}
 	payload := make(map[string]any, len(islandHotkeyActions60))
 	for _, spec := range islandHotkeyActions60 {
 		payload[spec.ID] = bindings[spec.ID]
@@ -313,12 +322,7 @@ func (a *App) applyIslandHotkey(actionID, rawHotkey string) bool {
 	a.hotkeys60.errorAction = ""
 	a.hotkeys60.conflictAction = ""
 	a.hotkeys60.errorText = ""
-	a.pushIslandHotkeysMap(bindings)
-	if canonical == "" {
-		a.pushToast(fmt.Sprintf("已清空「%s」快捷键", islandHotkeyActionTitle(actionID)))
-	} else {
-		a.pushToast(fmt.Sprintf("已设置「%s」为 %s", islandHotkeyActionTitle(actionID), canonical))
-	}
+	a.saveIslandHotkeys(actionID, bindings)
 	return true
 }
 
@@ -329,8 +333,7 @@ func (a *App) resetIslandHotkeysToDefault() {
 	a.hotkeys60.errorAction = ""
 	a.hotkeys60.conflictAction = ""
 	a.hotkeys60.errorText = ""
-	a.pushIslandHotkeysMap(defaults)
-	a.pushToast("全局快捷键已恢复默认")
+	a.saveIslandHotkeys("", defaults)
 }
 
 func (a *App) islandHotkeysSection60(t *tokens60, x, y, w float32) float32 {
@@ -421,11 +424,8 @@ func (a *App) islandHotkeysSection60(t *tokens60, x, y, w float32) float32 {
 					a.hotkeys60.draftInput = recSig.Peek()
 				}).
 				OnSubmit(func() {
-					if a.applyIslandHotkey(spec.ID, a.hotkeys60.draftInput) {
-						a.requestRebuild()
-					} else {
-						a.requestRebuild()
-					}
+					a.applyIslandHotkey(spec.ID, a.hotkeys60.draftInput)
+					a.requestRebuild()
 				}).
 				OnTextKey(func(k ui.TextKey) bool {
 					canonical, cancel, clear, errMsg := formatCapturedHotkey(k.Mods, k.Key)

@@ -598,6 +598,18 @@ void testZipArchivePreflightBlocksZipSlipAndSymlinks() {
         CHECK(err.empty(), "valid ZIP must leave err empty");
     }
 
+    // 本地文件头和中央目录必须同名，条目计数应覆盖整个目录。
+    {
+        auto zip = buildSyntheticZip({{"first.txt", "a"}, {"second.txt", "b"}});
+        std::wstring err;
+        zip[30] = 'F';
+        CHECK(!validateZipArchiveBytes(zip, err), "mismatched local name must be rejected");
+        zip[30] = 'f';
+        zip[zip.size() - 22 + 8] = 1;
+        zip[zip.size() - 22 + 10] = 1;
+        CHECK(!validateZipArchiveBytes(zip, err), "unaccounted directory entries must be rejected");
+    }
+
     // 2. Zip Slip / 绝对路径 / 盘符 / 反斜杠越界 / 空字节必须 100% 拦截
     std::string nulName = "good";
     nulName.push_back('\0');

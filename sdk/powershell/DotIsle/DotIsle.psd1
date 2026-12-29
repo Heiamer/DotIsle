@@ -1,4 +1,4 @@
-@{
+﻿@{
     RootModule        = 'DotIsle.psm1'
     ModuleVersion     = '6.0.2'
     GUID              = 'b6f0c3a2-7d4e-4c1a-9f2b-5a8e1d3c7f40'

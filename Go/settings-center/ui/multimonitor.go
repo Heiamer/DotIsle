@@ -121,7 +121,6 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 	label60("支持在指定副屏镜像、仅主屏弹窗或随当前活动屏幕智能路由显示", x+20, cursor+40, 12, t.secondary, 400, w-230).Style(s.Overflow(s.Clip))
 	Button60(t, "mm-identify-monitors", x+w-174, cursor+20, 98, 30, "识别屏幕", "", ButtonKindSecondary, canWrite, func() {
 		a.command("identifyMonitors", map[string]any{})
-		a.pushToast("已在各显示器顶部显示屏幕编号（2 秒后自动隐藏）")
 	})
 	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 	toggle60(t, x+w-62, cursor+22, cfg.Enabled, func() {

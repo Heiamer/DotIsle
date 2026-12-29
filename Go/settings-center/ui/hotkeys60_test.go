@@ -78,13 +78,35 @@ func TestNormalizeAndFormatCapturedHotkey(t *testing.T) {
 	}
 }
 
+func TestOnlineHotkeyUpdatesSendOnlyEditedAction(t *testing.T) {
+	var commands []string
+	var values []any
+	app := &App{Connected: true, onCommand: func(name string, value any) {
+		commands = append(commands, name)
+		values = append(values, value)
+	}}
+	app.applyIslandHotkey("openClipboard", "Ctrl+Shift+V")
+	app.applyIslandHotkey("toggleTier", "")
+	app.resetIslandHotkeysToDefault()
+	if strings.Join(commands, ",") != "hotkeyUpdate,hotkeyUpdate,hotkeyReset" {
+		t.Fatalf("意外的快捷键命令序列 %v", commands)
+	}
+	want := []string{"Ctrl+Shift+V", ""}
+	for i, id := range []string{"openClipboard", "toggleTier"} {
+		payload := values[i].(map[string]any)
+		if len(payload) != 2 || payload["action"] != id || payload["hotkey"] != want[i] {
+			t.Fatalf("单项快捷键请求错误 %v", payload)
+		}
+	}
+}
+
 func TestIslandHotkeysApplyConflictClearResetAndSync(t *testing.T) {
 	var pushedKey string
 	var pushedVal map[string]any
 
 	var app *App
 	app = &App{
-		Connected: true,
+		Connected: false,
 		State: map[string]any{
 			"settings": map[string]any{
 				"QuickReminderHotkey": "Ctrl+Alt+R",
@@ -108,7 +130,7 @@ func TestIslandHotkeysApplyConflictClearResetAndSync(t *testing.T) {
 					pushedKey, _ = m["key"].(string)
 					if vm, ok := m["value"].(map[string]any); ok {
 						pushedVal = vm
-						// 模拟核心回写到 State.settings
+						// 模拟离线写入后的设置快照
 						app.State["settings"].(map[string]any)[pushedKey] = vm
 					}
 				}

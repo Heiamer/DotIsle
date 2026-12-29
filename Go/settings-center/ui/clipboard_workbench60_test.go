@@ -118,6 +118,9 @@ func TestClipboardThumbDecodeAndMainThreadBitmapCreation(t *testing.T) {
 	if resolved := app.resolveClipboardImagePath("../secret.png"); resolved != "" {
 		t.Fatalf("expected traversal path rejected, got %q", resolved)
 	}
+	if resolved := app.resolveClipboardImagePath(imgPath); resolved != "" {
+		t.Fatalf("剪贴板缓存应只接受相对路径，实际为 %q", resolved)
+	}
 }
 
 func TestClipboardLongTextExpandAndWrap(t *testing.T) {

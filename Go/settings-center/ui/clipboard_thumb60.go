@@ -14,15 +14,15 @@ import (
 	"strings"
 	"sync"
 
+	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
 const (
-	clipThumbMaxEntries = 32
-	clipThumbMaxWidth   = 112
-	clipThumbMaxHeight  = 72
-	clipThumbMaxBytes   = 16 * 1024 * 1024
+	clipThumbMaxWidth  = 112
+	clipThumbMaxHeight = 72
+	clipThumbMaxBytes  = 16 * 1024 * 1024
 )
 
 type clipThumbEntry struct {
@@ -40,6 +40,9 @@ type clipThumbCache struct {
 }
 
 var (
+	// 每次重建都会读取整份历史，容量小于列表时会反复淘汰、解码并触发重建。
+	clipThumbMaxEntries  = int(prefs.CanonicalNumericBounds["ClipboardMaxItems"].Max)
+	clipThumbDecodeSlots = make(chan struct{}, 2)
 	globalClipThumbCache = newClipThumbCache(clipThumbMaxEntries)
 	// clipThumbRunOnMain 保证所有 GPU 位图创建（ui.NewBitmap）严格在主线程执行；单元测试可注入同步派发器校验线程边界。
 	clipThumbRunOnMain = func(fn func()) {
@@ -137,8 +140,8 @@ func (a *App) resolveClipboardImagePath(relOrAbs string) string {
 	if cleaned == "" {
 		return ""
 	}
-	if filepath.IsAbs(cleaned) {
-		return filepath.Clean(cleaned)
+	if !filepath.IsLocal(cleaned) {
+		return ""
 	}
 	if strings.TrimSpace(a.Data) == "" {
 		return ""
@@ -170,6 +173,8 @@ func (a *App) clipboardThumbnailBitmap(relPath, hash string) *ui.Bitmap {
 		return nil
 	}
 	a.startAsync(func() {
+		clipThumbDecodeSlots <- struct{}{}
+		defer func() { <-clipThumbDecodeSlots }()
 		rgba, err := decodeClipboardThumbFile(fullPath, clipThumbMaxWidth, clipThumbMaxHeight)
 		if err != nil || rgba == nil {
 			globalClipThumbCache.markFailed(cacheKey)
@@ -194,7 +199,7 @@ func (a *App) clipboardThumbnailBitmap(relPath, hash string) *ui.Bitmap {
 
 func decodeClipboardThumbFile(path string, maxW, maxH int) (*image.RGBA, error) {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > clipThumbMaxBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > clipThumbMaxBytes {
 		return nil, errors.New("invalid clipboard image file")
 	}
 	raw, err := os.ReadFile(path)
@@ -205,6 +210,10 @@ func decodeClipboardThumbFile(path string, maxW, maxH int) (*image.RGBA, error) 
 	if len(raw) >= 54 && raw[0] == 'B' && raw[1] == 'M' {
 		src, err = decodeSimpleBMP(raw)
 	} else {
+		cfg, _, configErr := image.DecodeConfig(bytes.NewReader(raw))
+		if configErr != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > clipThumbMaxBytes/4 {
+			return nil, errors.New("invalid clipboard image dimensions")
+		}
 		src, _, err = image.Decode(bytes.NewReader(raw))
 	}
 	if err != nil || src == nil {

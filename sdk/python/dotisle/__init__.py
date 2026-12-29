@@ -118,7 +118,10 @@ def validate_loopback_base_url(base_url: Any) -> str:
     if not isinstance(base_url, str) or not base_url.strip():
         raise DotIsleError("无效的 baseUrl：必须为 http://127.0.0.1:<1-65535>")
     raw = base_url.strip()
-    parsed = urlsplit(raw)
+    try:
+        parsed = urlsplit(raw)
+    except ValueError as exc:
+        raise DotIsleError("无效的 baseUrl：地址格式错误") from exc
     if parsed.scheme != "http":
         raise DotIsleError(f"不安全的 baseUrl 协议 {parsed.scheme!r}：仅允许 http://127.0.0.1:<1-65535>")
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
@@ -128,7 +131,7 @@ def validate_loopback_base_url(base_url: Any) -> str:
     if parsed.query or parsed.fragment or parsed.path not in ("", "/"):
         raise DotIsleError("无效的 baseUrl：禁止包含路径、查询参数或片段")
     match = _LOOPBACK_BASE_URL_RE.match(raw)
-    if not match:
+    if not match or not raw.isascii():
         raise DotIsleError("无效的 baseUrl：必须严格符合 http://127.0.0.1:<1-65535>")
     port = int(match.group(1))
     if not 1 <= port <= 65535:
@@ -375,6 +378,10 @@ class DotIsleClient:
     def gesture_practice(self, practice_id: str, action: str) -> dict[str, Any]:
         """手势教程会话。action 为 start / finish / skip / cancel。"""
         return self.command("gesturePractice", {"id": practice_id, "action": action})
+
+    def identify_monitors(self) -> dict[str, Any]:
+        """请求在各显示器上短暂显示屏幕编号。"""
+        return self.command("identifyMonitors")
 
     # ---- 媒体 ----
     def media(self, action: str, seconds: float | None = None) -> dict[str, Any]:

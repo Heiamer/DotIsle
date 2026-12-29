@@ -1713,12 +1713,12 @@ void Model::recordRuntimeError(diagnostics::ErrorCategory category, std::string_
     }
 }
 
-bool Model::openValidatedMeetingUrl(const std::string& urlUtf8, View sourceTag, std::wstring* errOut) {
+// 成功返回空指针。错误消息由静态字符串提供，保证 IPC 捕获异常时仍然有效。
+const wchar_t* Model::openValidatedMeetingUrl(const std::string& urlUtf8, View sourceTag) {
     if (urlUtf8.empty() || !calendar::validateCalendarUrl(urlUtf8)) {
         recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
                            L"会议链接无效或不安全（仅允许公网 https:// 地址）", sourceTag);
-        if (errOut) *errOut = L"会议链接无效或不安全（仅允许公网 https:// 地址）";
-        return false;
+        return L"会议链接无效或不安全（仅允许公网 https:// 地址）";
     }
     launch_security::LaunchTargetPolicy meetingPolicy{};
     meetingPolicy.allowHttps = true;
@@ -1728,15 +1728,13 @@ bool Model::openValidatedMeetingUrl(const std::string& urlUtf8, View sourceTag, 
     if (!meetingCheck.ok) {
         recordRuntimeError(diagnostics::ErrorCategory::Ipc, "LAUNCH_TARGET_BLOCKED",
                            meetingCheck.errorWide, sourceTag);
-        if (errOut) *errOut = L"会议链接未通过安全策略校验";
-        return false;
+        return L"会议链接未通过安全策略校验";
     }
     const auto urlW = utf8ToWideModel(urlUtf8);
     if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
-        if (errOut) *errOut = L"无法打开会议链接";
-        return false;
+        return L"无法打开会议链接";
     }
-    return true;
+    return nullptr;
 }
 
 Array Model::recentErrorsJson() const {
@@ -4487,9 +4485,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
             if (activeCal) urlUtf8 = activeCal->meetingUrl;
         }
-        std::wstring meetingErr;
-        if (!openValidatedMeetingUrl(urlUtf8, L"calendarOpenMeeting", &meetingErr)) {
-            throw meetingErr.empty() ? L"无法打开会议链接" : meetingErr.c_str();
+        if (const auto* errorMessage = openValidatedMeetingUrl(urlUtf8, L"calendarOpenMeeting")) {
+            throw errorMessage;
         }
         response.SetNamedValue(L"message", str(L"已打开会议链接"));
     }
@@ -5707,12 +5704,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         }
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
     } else if (command==L"identifyMonitors") {
-        if (!testPipe() && window) {
-            PostMessageW(window, Settings::identifyMonitors, 0, 0);
+        if (!testPipe()) {
+            require(window && PostMessageW(window, Settings::identifyMonitors, 0, 0), L"无法发送屏幕识别请求");
         }
         response.SetNamedValue(L"identified", flag(true));
         response.SetNamedValue(L"durationMs", num(2000.0));
-        response.SetNamedValue(L"message", str(L"已在各显示器顶部显示屏幕编号"));
+        response.SetNamedValue(L"message", str(L"已发送屏幕识别请求，编号将显示 2 秒"));
     } else if (command==L"hotkeyStatus") {
         hotkey_engine::HotkeyConfigMap curCfg;
         hotkey_engine::HotkeyRegistrationReport curRep;
