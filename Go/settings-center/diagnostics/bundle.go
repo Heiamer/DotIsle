@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,8 +13,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var bundleWriteSeq atomic.Uint64
 
 type CrashDumpInfo struct {
 	Name       string    `json:"name"`
@@ -298,13 +303,45 @@ func WriteBundleToFile(dir, format string, bundle DiagnosticBundle) (string, err
 		return "", err
 	}
 
-	target := filepath.Join(dir, fmt.Sprintf("dotisle-diagnostics-%s.%s", ts, ext))
+	baseTarget := filepath.Join(dir, fmt.Sprintf("dotisle-diagnostics-%s.%s", ts, ext))
+	if info, err := os.Lstat(baseTarget); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			return "", fmt.Errorf("diagnostics target path is symlink or directory: %s", baseTarget)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	// 使用单调递增序号 + 随机十六进制后缀保证并发导出在 Windows 与 Linux 上均无目标路径冲突，
+	// 避免同一秒内多个 os.Rename 争抢同一目标文件触发 Windows Access Denied / sharing violation。
+	seq := bundleWriteSeq.Add(1)
+	var suffixBytes [4]byte
+	var suffixHex string
+	if _, randErr := rand.Read(suffixBytes[:]); randErr == nil {
+		suffixHex = hex.EncodeToString(suffixBytes[:])
+	} else {
+		suffixHex = fmt.Sprintf("%08x", uint32(time.Now().UnixNano()))
+	}
+	target := filepath.Join(dir, fmt.Sprintf("dotisle-diagnostics-%s-%04x-%s.%s", ts, seq, suffixHex, ext))
+	if info, err := os.Lstat(target); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			return "", fmt.Errorf("diagnostics target path is symlink or directory: %s", target)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
 	tmp, err := os.CreateTemp(dir, ".dotisle-diag-*.tmp")
 	if err != nil {
 		return "", err
 	}
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if _, err := tmp.Write(raw); err != nil {
 		_ = tmp.Close()
 		return "", err
@@ -316,15 +353,9 @@ func WriteBundleToFile(dir, format string, bundle DiagnosticBundle) (string, err
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	if info, err := os.Lstat(target); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-			return "", fmt.Errorf("diagnostics target path is symlink or directory: %s", target)
-		}
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		return "", err
 	}
+	renamed = true
 	return target, nil
 }

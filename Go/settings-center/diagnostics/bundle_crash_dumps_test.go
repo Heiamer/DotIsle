@@ -1,12 +1,14 @@
 package diagnostics
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -202,5 +204,86 @@ func TestWriteBundleToFileJsonAndSymlinkGuards(t *testing.T) {
 	after, err := os.ReadFile(protected)
 	if err != nil || string(after) != "DO_NOT_OVERWRITE" {
 		t.Fatalf("protected file behind symlink was modified: %q err=%v", string(after), err)
+	}
+}
+
+func TestWriteBundleToFileConcurrentUniqueAndValid(t *testing.T) {
+	dir := t.TempDir()
+	diagDir := filepath.Join(dir, "Diagnostics")
+	fixedNow := time.Date(2026, 12, 29, 6, 5, 42, 0, time.UTC)
+
+	const workers = 24
+	paths := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	startGate := make(chan struct{})
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startGate
+			format := "zip"
+			if idx%3 == 0 {
+				format = "json"
+			}
+			bundle := BuildBundle(BundleInput{
+				AppVersion: "6.0.0",
+				DataDir:    dir,
+				Now:        fixedNow,
+				Offline:    true,
+			})
+			paths[idx], errs[idx] = WriteBundleToFile(diagDir, format, bundle)
+		}(i)
+	}
+	close(startGate)
+	wg.Wait()
+
+	seen := make(map[string]struct{}, workers)
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d WriteBundleToFile failed: %v", i, errs[i])
+		}
+		p := paths[i]
+		if _, dup := seen[p]; dup {
+			t.Fatalf("concurrent WriteBundleToFile produced duplicate path %q", p)
+		}
+		seen[p] = struct{}{}
+
+		if i%3 == 0 {
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("read exported json %q: %v", p, err)
+			}
+			var parsed DiagnosticBundle
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				t.Fatalf("invalid exported json %q: %v", p, err)
+			}
+		} else {
+			zr, err := zip.OpenReader(p)
+			if err != nil {
+				t.Fatalf("open exported zip %q: %v", p, err)
+			}
+			if len(zr.File) != 5 {
+				_ = zr.Close()
+				t.Fatalf("exported zip %q has %d files, want 5", p, len(zr.File))
+			}
+			if err := zr.Close(); err != nil {
+				t.Fatalf("close exported zip %q: %v", p, err)
+			}
+		}
+	}
+
+	entries, err := os.ReadDir(diagDir)
+	if err != nil {
+		t.Fatalf("readdir %q: %v", diagDir, err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temp file found in diagnostics dir: %s", entry.Name())
+		}
+	}
+	if len(entries) != workers {
+		t.Fatalf("expected %d exported bundle files, got %d", workers, len(entries))
 	}
 }

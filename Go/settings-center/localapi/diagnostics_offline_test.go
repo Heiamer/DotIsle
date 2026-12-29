@@ -1,6 +1,7 @@
 package localapi
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -287,5 +288,111 @@ func TestOfflineDiagnosticsConcurrentEndpointsZeroDial(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("concurrent offline diagnostics took %v, expected immediate response", elapsed)
+	}
+}
+
+func TestOfflineDiagnosticsConcurrentZipExportIsolation(t *testing.T) {
+	dir := t.TempDir()
+	fixedNow := time.Date(2026, 12, 29, 6, 5, 42, 0, time.UTC)
+	var dialCalls atomic.Int32
+	srv, err := Start(dir, func(command string, value any) (map[string]any, error) {
+		dialCalls.Add(1)
+		return nil, errors.New("island offline")
+	})
+	if err != nil {
+		t.Fatalf("localapi.Start: %v", err)
+	}
+	defer srv.Close()
+
+	srv.SetDiagnosticsProvider(func() diagnostics.DiagnosticBundle {
+		return diagnostics.BuildBundle(diagnostics.BundleInput{
+			AppVersion: "6.0.0",
+			DataDir:    dir,
+			Now:        fixedNow,
+			Offline:    true,
+		})
+	})
+
+	const concurrency = 16
+	paths := make([]string, concurrency)
+	client := &http.Client{Timeout: 5 * time.Second}
+	startGate := make(chan struct{})
+	var wg sync.WaitGroup
+
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startGate
+			req, err := http.NewRequest(http.MethodPost, "http://"+srv.address+"/api/v1/diagnostics/export?format=zip", nil)
+			if err != nil {
+				t.Errorf("worker %d new request: %v", idx, err)
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+srv.token)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Errorf("worker %d POST export failed: %v", idx, err)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("worker %d status=%d, want 200", idx, resp.StatusCode)
+				return
+			}
+			var payload struct {
+				Success bool   `json:"success"`
+				Path    string `json:"path"`
+				Format  string `json:"format"`
+				Offline bool   `json:"offline"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+				t.Errorf("worker %d decode response: %v", idx, err)
+				return
+			}
+			if !payload.Success || !payload.Offline || payload.Format != "zip" || !strings.HasSuffix(payload.Path, ".zip") {
+				t.Errorf("worker %d unexpected payload: %+v", idx, payload)
+				return
+			}
+			paths[idx] = payload.Path
+		}(i)
+	}
+	close(startGate)
+	wg.Wait()
+
+	if dialCalls.Load() != 0 {
+		t.Fatalf("offline zip export unexpectedly invoked native bridge %d times", dialCalls.Load())
+	}
+
+	seen := make(map[string]struct{}, concurrency)
+	for i, p := range paths {
+		if p == "" {
+			t.Fatalf("worker %d did not return a valid export path", i)
+		}
+		if _, dup := seen[p]; dup {
+			t.Fatalf("concurrent POST /api/v1/diagnostics/export?format=zip returned duplicate path %q", p)
+		}
+		seen[p] = struct{}{}
+		zr, err := zip.OpenReader(p)
+		if err != nil {
+			t.Fatalf("worker %d exported invalid zip %q: %v", i, p, err)
+		}
+		if len(zr.File) != 5 {
+			_ = zr.Close()
+			t.Fatalf("worker %d zip %q has %d files, want 5", i, p, len(zr.File))
+		}
+		if err := zr.Close(); err != nil {
+			t.Fatalf("worker %d close zip %q: %v", i, p, err)
+		}
+	}
+
+	entries, err := os.ReadDir(filepath.Join(dir, "Diagnostics"))
+	if err != nil {
+		t.Fatalf("readdir Diagnostics: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temp file in Diagnostics dir: %s", entry.Name())
+		}
 	}
 }
