@@ -897,7 +897,10 @@ func (a *App) navigate(page int) {
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings {
-		a.settingsPanel = settingsPanelState{}
+		a.settingsPanel = settingsPanelState{
+			navScroll: *ui.NewScrollState(),
+			scroll:    *ui.NewScrollState(),
+		}
 	}
 	a.Page = page
 	a.requestRebuild()
@@ -937,7 +940,11 @@ func (a *App) openSettings(tab uint8) {
 		ensureScroll(&a.Scroll[PageSettings]).ScrollTo(0, 0)
 	}
 	if a.Page != PageSettings {
-		a.settingsPanel = settingsPanelState{returnPage: a.Page}
+		a.settingsPanel = settingsPanelState{
+			returnPage: a.Page,
+			navScroll:  *ui.NewScrollState(),
+			scroll:     *ui.NewScrollState(),
+		}
 	}
 	if a.Page != PageSettings || a.SettingsTab != tab {
 		a.settingsPanel.scroll, a.settingsPanel.bodyHeight = *ui.NewScrollState(), 0

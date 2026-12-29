@@ -34,7 +34,7 @@ var dialogUI struct {
 	quickTime   string
 	quickTitle  string
 	quickErr    string
-	quickScroll ui.ScrollState
+	quickScroll *ui.ScrollState
 
 	ruleShown    bool   // the dialog was rendered since the flag went up
 	ruleInitID   string // editID the draft was last prefilled for
@@ -47,7 +47,7 @@ var dialogUI struct {
 	ruleEnabled  bool
 	ruleErr      string
 	ruleRevision any // the edited rule's revision for appRuleAction
-	ruleScroll   ui.ScrollState
+	ruleScroll   *ui.ScrollState
 }
 
 // openQuickReminder is Action::QuickReminder (model.rs): raise the flag; the
@@ -128,7 +128,7 @@ func (a *App) quickReminderDialog(w, h float32) {
 		dialogUI.quickTime = ""
 		dialogUI.quickTitle = ""
 		dialogUI.quickErr = ""
-		dialogUI.quickScroll = *ui.NewScrollState()
+		dialogUI.quickScroll = ui.NewScrollState()
 		dialogUI.quickSeq++
 	}
 	// A text change clears the parse and the error like Model::input, then
@@ -164,7 +164,10 @@ func (a *App) quickReminderDialog(w, h float32) {
 			if dialogUI.quickToken != "" {
 				innerH = 236
 			}
-			scroller := ui.ScrollView().Key("quick-reminder-scroll").TrackScroll(ensureScroll(&dialogUI.quickScroll)).Style(
+			if dialogUI.quickScroll == nil {
+				dialogUI.quickScroll = ui.NewScrollState()
+			}
+			scroller := ui.ScrollView().Key("quick-reminder-scroll").TrackScroll(dialogUI.quickScroll).Style(
 				style.Position(style.Absolute), style.Left(0), style.Top(headerH), style.Width(dw), style.Height(bodyH),
 			)
 			scroller.Children(func() {
@@ -271,7 +274,7 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 		dialogUI.ruleShown = true
 		dialogUI.ruleInitID = editID
 		dialogUI.ruleErr = ""
-		dialogUI.ruleScroll = *ui.NewScrollState()
+		dialogUI.ruleScroll = ui.NewScrollState()
 		a.prefillRuleDraft(editID)
 	}
 	p := &a.Palette
@@ -305,7 +308,10 @@ func (a *App) ruleDialog(w, h float32, editID string) {
 			if narrowWay {
 				innerH = 474
 			}
-			scroller := ui.ScrollView().Key("rule-dialog-scroll").TrackScroll(ensureScroll(&dialogUI.ruleScroll)).Style(
+			if dialogUI.ruleScroll == nil {
+				dialogUI.ruleScroll = ui.NewScrollState()
+			}
+			scroller := ui.ScrollView().Key("rule-dialog-scroll").TrackScroll(dialogUI.ruleScroll).Style(
 				style.Position(style.Absolute), style.Left(0), style.Top(headerH), style.Width(dw), style.Height(bodyH),
 			)
 			scroller.Children(func() {

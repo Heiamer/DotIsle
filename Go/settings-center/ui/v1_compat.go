@@ -120,7 +120,9 @@ func (a *App) InitScrollStates() {
 	}
 	a.settingsPanel.navScroll = *ui.NewScrollState()
 	a.settingsPanel.scroll = *ui.NewScrollState()
-	a.updateNotes.scroll = *ui.NewScrollState()
+	if a.updateNotes != nil && a.updateNotes.scroll == nil {
+		a.updateNotes.scroll = ui.NewScrollState()
+	}
 	a.signals().scrollsReady = true
 }
 

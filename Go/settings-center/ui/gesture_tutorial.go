@@ -16,7 +16,7 @@ type gestureTutorial struct {
 	pending         bool
 	observed        bool
 	mandatory       bool
-	scroll          ui.ScrollState
+	scroll          *ui.ScrollState
 }
 
 type practiceCopy struct {
@@ -268,7 +268,10 @@ func (a *App) gestureTutorialView(w, h float32) {
 				}
 				innerH += 8
 
-				scroller := ui.ScrollView().Key("gesture-tutorial-scroll").TrackScroll(ensureScroll(&t.scroll)).Style(
+				if t.scroll == nil {
+					t.scroll = ui.NewScrollState()
+				}
+				scroller := ui.ScrollView().Key("gesture-tutorial-scroll").TrackScroll(t.scroll).Style(
 					s.Position(s.Absolute), s.Left(0), s.Top(bodyTop), s.Width(pw), s.Height(bodyH),
 				)
 				scroller.Children(func() {
