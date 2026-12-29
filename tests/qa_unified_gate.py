@@ -36,6 +36,10 @@ DEFAULT_SOAK_ROUNDS = 5
 DEFAULT_SOAK_OPS_PER_ROUND = 10
 DEFAULT_MAX_HANDLE_DELTA = 64
 DEFAULT_MAX_MEMORY_MB_DELTA = 32.0
+DEFAULT_MAX_GDI_DELTA = 32
+DEFAULT_MAX_USER_DELTA = 32
+GR_GDIOBJECTS = 0
+GR_USEROBJECTS = 1
 
 GO_LINUX_TEST_PACKAGES = [
     "./lyrics",
@@ -65,14 +69,18 @@ class SoakSample:
     working_set_bytes: int
     alive: bool
     rpc_ok: bool
+    gdi_objects: int = 0
+    user_objects: int = 0
 
 
 def evaluate_soak_samples(
     samples: list[SoakSample],
     max_handle_delta: int = DEFAULT_MAX_HANDLE_DELTA,
     max_memory_mb_delta: float = DEFAULT_MAX_MEMORY_MB_DELTA,
+    max_gdi_delta: int = DEFAULT_MAX_GDI_DELTA,
+    max_user_delta: int = DEFAULT_MAX_USER_DELTA,
 ) -> dict[str, Any]:
-    """评估 Soak 采样序列的句柄增长、内存增长与存活/RPC 稳定性。"""
+    """评估 Soak 采样序列的句柄增长、内存增长、GDI/USER 对象增长与存活/RPC 稳定性。"""
     errors: list[str] = []
     if len(samples) < 2:
         errors.append(f"Soak 采样点不足（至少需要 2 个，当前 {len(samples)} 个）")
@@ -81,6 +89,8 @@ def evaluate_soak_samples(
             "rounds": len(samples),
             "handle_delta": 0,
             "memory_mb_delta": 0.0,
+            "gdi_delta": 0,
+            "user_delta": 0,
             "errors": errors,
         }
 
@@ -93,12 +103,20 @@ def evaluate_soak_samples(
             errors.append(f"第 {sample.round_index} 轮句柄数无效: {sample.handle_count}")
         if sample.working_set_bytes < 0:
             errors.append(f"第 {sample.round_index} 轮内存值无效: {sample.working_set_bytes}")
+        if sample.gdi_objects < 0:
+            errors.append(f"第 {sample.round_index} 轮 GDI 对象数无效: {sample.gdi_objects}")
+        if sample.user_objects < 0:
+            errors.append(f"第 {sample.round_index} 轮 USER 对象数无效: {sample.user_objects}")
 
     base = samples[0]
     peak_handles = max(s.handle_count for s in samples)
     peak_ws = max(s.working_set_bytes for s in samples)
+    peak_gdi = max(s.gdi_objects for s in samples)
+    peak_user = max(s.user_objects for s in samples)
     handle_delta = peak_handles - base.handle_count
     memory_mb_delta = (peak_ws - base.working_set_bytes) / (1024.0 * 1024.0)
+    gdi_delta = peak_gdi - base.gdi_objects
+    user_delta = peak_user - base.user_objects
 
     if handle_delta > max_handle_delta:
         errors.append(
@@ -107,6 +125,14 @@ def evaluate_soak_samples(
     if memory_mb_delta > max_memory_mb_delta:
         errors.append(
             f"WorkingSet 内存增长超限: delta={memory_mb_delta:.2f} MiB (limit={max_memory_mb_delta:.2f} MiB)"
+        )
+    if gdi_delta > max_gdi_delta:
+        errors.append(
+            f"GDI 对象数增长超限: delta={gdi_delta} (base={base.gdi_objects}, peak={peak_gdi}, limit={max_gdi_delta})"
+        )
+    if user_delta > max_user_delta:
+        errors.append(
+            f"USER 对象数增长超限: delta={user_delta} (base={base.user_objects}, peak={peak_user}, limit={max_user_delta})"
         )
 
     return {
@@ -118,12 +144,18 @@ def evaluate_soak_samples(
         "baseline_memory_mb": round(base.working_set_bytes / (1024.0 * 1024.0), 2),
         "peak_memory_mb": round(peak_ws / (1024.0 * 1024.0), 2),
         "memory_mb_delta": round(memory_mb_delta, 2),
+        "baseline_gdi_objects": base.gdi_objects,
+        "peak_gdi_objects": peak_gdi,
+        "gdi_delta": gdi_delta,
+        "baseline_user_objects": base.user_objects,
+        "peak_user_objects": peak_user,
+        "user_delta": user_delta,
         "errors": errors,
     }
 
 
-def sample_windows_process_metrics(pid: int) -> tuple[int, int]:
-    """在真实 Windows 上读取目标进程的句柄数与 WorkingSetSize（字节）。"""
+def sample_windows_process_metrics(pid: int) -> tuple[int, int, int, int]:
+    """在真实 Windows 上读取目标进程的句柄数、WorkingSetSize（字节）、GDI 对象数与 USER 对象数。"""
     if os.name != "nt":
         raise RuntimeError("sample_windows_process_metrics 仅支持在 Windows 上执行")
 
@@ -143,6 +175,7 @@ def sample_windows_process_metrics(pid: int) -> tuple[int, int]:
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
 
     process_query_limited_info = 0x1000
     process_vm_read = 0x0010
@@ -161,6 +194,9 @@ def sample_windows_process_metrics(pid: int) -> tuple[int, int]:
     ]
     psapi.GetProcessMemoryInfo.restype = ctypes.c_int
 
+    user32.GetGuiResources.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    user32.GetGuiResources.restype = ctypes.c_uint32
+
     handle = kernel32.OpenProcess(process_query_limited_info | process_vm_read, 0, pid)
     if not handle:
         raise OSError(f"OpenProcess 失败 (pid={pid}, err={ctypes.get_last_error()})")
@@ -173,7 +209,20 @@ def sample_windows_process_metrics(pid: int) -> tuple[int, int]:
         counters.cb = ctypes.sizeof(ProcessMemoryCounters)
         if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
             raise OSError(f"GetProcessMemoryInfo 失败 (pid={pid}, err={ctypes.get_last_error()})")
-        return int(h_count.value), int(counters.WorkingSetSize)
+
+        ctypes.set_last_error(0)
+        gdi_count = int(user32.GetGuiResources(handle, GR_GDIOBJECTS))
+        gdi_err = ctypes.get_last_error()
+        if gdi_count == 0 and gdi_err != 0:
+            raise OSError(f"GetGuiResources(GR_GDIOBJECTS) 失败 (pid={pid}, err={gdi_err})")
+
+        ctypes.set_last_error(0)
+        user_count = int(user32.GetGuiResources(handle, GR_USEROBJECTS))
+        user_err = ctypes.get_last_error()
+        if user_count == 0 and user_err != 0:
+            raise OSError(f"GetGuiResources(GR_USEROBJECTS) 失败 (pid={pid}, err={user_err})")
+
+        return int(h_count.value), int(counters.WorkingSetSize), gdi_count, user_count
     finally:
         kernel32.CloseHandle(handle)
 
@@ -442,6 +491,8 @@ def run_soak_stage(
     ops_per_round: int = DEFAULT_SOAK_OPS_PER_ROUND,
     max_handle_delta: int = DEFAULT_MAX_HANDLE_DELTA,
     max_memory_mb_delta: float = DEFAULT_MAX_MEMORY_MB_DELTA,
+    max_gdi_delta: int = DEFAULT_MAX_GDI_DELTA,
+    max_user_delta: int = DEFAULT_MAX_USER_DELTA,
 ) -> dict[str, Any]:
     if os.name != "nt":
         return {
@@ -473,7 +524,7 @@ def run_soak_stage(
                 raise TimeoutError("Soak 预热期间未完成首帧渲染")
             time.sleep(0.05)
             warmup = proc.client.request("state")
-        h0, ws0 = sample_windows_process_metrics(proc.proc.pid)
+        h0, ws0, gdi0, user0 = sample_windows_process_metrics(proc.proc.pid)
         samples.append(
             SoakSample(
                 round_index=0,
@@ -481,6 +532,8 @@ def run_soak_stage(
                 working_set_bytes=ws0,
                 alive=proc.proc.poll() is None,
                 rpc_ok=warmup.get("success") is True,
+                gdi_objects=gdi0,
+                user_objects=user0,
             )
         )
 
@@ -502,7 +555,9 @@ def run_soak_stage(
                     round_ok = False
                     break
             alive = proc.proc.poll() is None
-            handles, ws = sample_windows_process_metrics(proc.proc.pid) if alive else (-1, -1)
+            handles, ws, gdi, user = (
+                sample_windows_process_metrics(proc.proc.pid) if alive else (-1, -1, -1, -1)
+            )
             samples.append(
                 SoakSample(
                     round_index=r,
@@ -510,6 +565,8 @@ def run_soak_stage(
                     working_set_bytes=ws,
                     alive=alive,
                     rpc_ok=round_ok,
+                    gdi_objects=gdi,
+                    user_objects=user,
                 )
             )
 
@@ -529,6 +586,8 @@ def run_soak_stage(
         samples,
         max_handle_delta=max_handle_delta,
         max_memory_mb_delta=max_memory_mb_delta,
+        max_gdi_delta=max_gdi_delta,
+        max_user_delta=max_user_delta,
     )
     analysis["errors"] = list(analysis["errors"]) + errors
     analysis["ok"] = analysis["ok"] and len(errors) == 0
@@ -614,6 +673,8 @@ def run_unified_gate(
     soak_ops_per_round: int = DEFAULT_SOAK_OPS_PER_ROUND,
     max_handle_delta: int = DEFAULT_MAX_HANDLE_DELTA,
     max_memory_mb_delta: float = DEFAULT_MAX_MEMORY_MB_DELTA,
+    max_gdi_delta: int = DEFAULT_MAX_GDI_DELTA,
+    max_user_delta: int = DEFAULT_MAX_USER_DELTA,
     skip_fuzz: bool = False,
 ) -> dict[str, Any]:
     report: dict[str, Any] = {
@@ -650,6 +711,8 @@ def run_unified_gate(
                 ops_per_round=soak_ops_per_round,
                 max_handle_delta=max_handle_delta,
                 max_memory_mb_delta=max_memory_mb_delta,
+                max_gdi_delta=max_gdi_delta,
+                max_user_delta=max_user_delta,
             )
         elif stage == "cross_ipc":
             report["stages"]["cross_ipc"] = run_cross_ipc_stage(
@@ -708,6 +771,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_MAX_MEMORY_MB_DELTA,
         help="Soak 允许的最大 WorkingSet 内存增长阈值（MiB）",
     )
+    parser.add_argument(
+        "--max-gdi-delta",
+        type=int,
+        default=DEFAULT_MAX_GDI_DELTA,
+        help="Soak 允许的最大 GDI 对象数增长阈值",
+    )
+    parser.add_argument(
+        "--max-user-delta",
+        type=int,
+        default=DEFAULT_MAX_USER_DELTA,
+        help="Soak 允许的最大 USER 对象数增长阈值",
+    )
     parser.add_argument("--skip-fuzz", action="store_true", help="跳过 Go 短时 Fuzz 烟测")
     parser.add_argument("--report", type=Path, help="输出 JSON 汇总报告路径")
     return parser
@@ -744,6 +819,8 @@ def main(argv: list[str] | None = None) -> int:
         soak_ops_per_round=args.soak_ops_per_round,
         max_handle_delta=args.max_handle_delta,
         max_memory_mb_delta=args.max_memory_mb_delta,
+        max_gdi_delta=args.max_gdi_delta,
+        max_user_delta=args.max_user_delta,
         skip_fuzz=args.skip_fuzz,
     )
     print_summary(report)

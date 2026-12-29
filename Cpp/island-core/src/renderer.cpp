@@ -219,8 +219,20 @@ struct AppIconAsyncService {
               [](const async_cache::DecodedBgraImage& img) { return img.valid(); },
               [](const async_cache::DecodedBgraImage& img) { return img.byteSize(); },
               [this](const std::wstring&) { notifyReady(); },
-              []() { (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); },
-              []() { CoUninitialize(); }) {}
+              []() {
+                  tlAppIconComInitialized() = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+              },
+              []() {
+                  if (tlAppIconComInitialized()) {
+                      tlAppIconComInitialized() = false;
+                      CoUninitialize();
+                  }
+              }) {}
+
+    static bool& tlAppIconComInitialized() noexcept {
+        thread_local bool initialized = false;
+        return initialized;
+    }
 
     static std::optional<async_cache::DecodedBgraImage> decodeAppIconWorker(const std::wstring& key) {
         if (key.empty()) return std::nullopt;

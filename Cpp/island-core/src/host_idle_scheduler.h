@@ -13,6 +13,30 @@ inline constexpr std::uint32_t kInfiniteWaitMs = 0xFFFFFFFFu;
 /// 活跃外部文件拖拽期间的高响应热区探测节拍（仅在用户按住左键且 SysDragImage 存在时启用）。
 inline constexpr std::int64_t kActiveDragPollIntervalNs = 33'333'333; // ~30Hz
 
+/// 卡片展开态外部点击收起探测节拍（毫秒）。
+inline constexpr std::int64_t kExpandedClickPollIntervalMs = 45;
+
+/// 展开态外部点击轮询资格输入（纯 C++23，无 Win32 依赖）。
+struct ExpandedPollInput {
+    bool expanded = false;
+    bool paused = false;
+    bool locked = false;
+    bool fullscreenSuppressed = false;
+    bool manualHidden = false;
+    bool cardEnabled = false;
+};
+
+/// 仅当卡片真实处于可见展开态且未被暂停、锁屏、全屏抑制、手动隐藏或禁用时，
+/// 才允许武装 45ms 外部点击收起轮询。
+[[nodiscard]] constexpr bool isExpandedClickPollEligible(const ExpandedPollInput& in) noexcept {
+    return in.expanded &&
+           !in.paused &&
+           !in.locked &&
+           !in.fullscreenSuppressed &&
+           !in.manualHidden &&
+           in.cardEnabled;
+}
+
 /// 主宿主单轮事件循环的全部活跃定时源快照（纯 C++23，无 Win32 头文件依赖）。
 /// 所有时间均使用同一单调时钟的纳秒时间戳（nowNs）。
 struct LoopWaitInput {

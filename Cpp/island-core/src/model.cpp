@@ -1260,6 +1260,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     }
     const auto aiCfg = aiSessionConfigFrom(config, !testPipe());
     aiSessions.setConfig(aiCfg);
+    aiSessions.setSuspended(server.locked || server.fullscreenSuppressed || server.manual || !enabled);
     aiSessions.setSearchPaths(ai_session::defaultSearchPaths(directory));
     aiSessions.startBackground([this] {
         aiSessionsDirty.store(true, std::memory_order_relaxed);
@@ -2531,7 +2532,7 @@ static Object widgetOptions(const Object& item) {
 void Model::refreshWidgetSources() {
     const auto primary = weatherCity();
     weather.select(primary);
-    desktopGpu = desktopDisk = desktopNet = desktopAudio = false;
+    desktopGpu = desktopDisk = desktopNet = desktopAudio = desktopBattery = false;
     std::vector<Text> cities;
     if (config.GetNamedBoolean(L"WidgetSystemEnabled",true)) {
         for (auto entry : config.GetNamedArray(L"DesktopWidgets",Array{})) {
@@ -2543,6 +2544,7 @@ void Model::refreshWidgetSources() {
             desktopDisk |= kind == L"diskSpeed" || kind == L"system" || kind == L"System";
             desktopNet |= kind == L"netSpeed";
             desktopAudio |= kind == L"volumeSlider";
+            desktopBattery |= kind == L"battery" || kind == L"wireless";
             if (kind != L"weather" && kind != L"daylight") continue;
             auto city = field(widgetOptions(item),L"city");
             if (!city.empty() && city != primary) {
@@ -3273,14 +3275,14 @@ void Model::snapshot(const Object& state) {
     snapshotVis.manualHidden = server.manual;
     snapshotVis.locked = server.locked;
     snapshotVis.fullscreen = server.fullscreenSuppressed;
-    snapshotVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
-        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    snapshotVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio;
     snapshotVis.production = server.media && !testPipe();
     telemetry::FeatureFlags snapshotFlags{};
     snapshotFlags.desktopGpu = desktopGpu;
     snapshotFlags.desktopNet = desktopNet;
     snapshotFlags.desktopDisk = desktopDisk;
     snapshotFlags.desktopAudio = desktopAudio;
+    snapshotFlags.desktopBattery = desktopBattery;
     const auto snapshotProbe = telemetry::evaluateProbes(snapshotVis, snapshotFlags);
     bool wantVolumePoll = false;
     if (desktopAudio && snapshotProbe.sampleSnapshotVolume && now >= nextVolume) {
@@ -6462,8 +6464,7 @@ DWORD Model::delay() const {
     ctx.visibility.manualHidden = server.manual;
     ctx.visibility.locked = server.locked;
     ctx.visibility.fullscreen = server.fullscreenSuppressed;
-    ctx.visibility.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
-        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    ctx.visibility.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio;
     ctx.soundsActive = sounds.active();
     ctx.timerRunning = running;
     ctx.noticeActive = noticeUntil != 0;
@@ -6487,6 +6488,8 @@ void Model::tick() {
         publish(false);
         SetEvent(server.wake.value);
     }
+    const bool aiStandby = server.locked || server.fullscreenSuppressed || server.manual || !enabled;
+    aiSessions.setSuspended(aiStandby);
     if (aiSessionsDirty.exchange(false, std::memory_order_relaxed)) {
         publish(false);
         SetEvent(server.wake.value);
@@ -6587,7 +6590,7 @@ void Model::tick() {
                     }
                     card.detail = std::move(detail);
                     card.value = tasks.now;
-                    pendingCalendarReminders.push_back(std::move(card));
+                    pendingCalendarReminders.enqueue(m.dedupeKey, m.startSec, m.endSec, std::move(card), nowUnix);
                 }
             }
         }
@@ -6598,8 +6601,7 @@ void Model::tick() {
     telemetryVis.manualHidden = server.manual;
     telemetryVis.locked = server.locked;
     telemetryVis.fullscreen = server.fullscreenSuppressed;
-    telemetryVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
-        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    telemetryVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio;
     telemetryVis.production = production;
     telemetry::FeatureFlags telemetryFlags{};
     telemetryFlags.wantIslandMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
@@ -6607,7 +6609,10 @@ void Model::tick() {
     telemetryFlags.desktopNet = desktopNet;
     telemetryFlags.desktopDisk = desktopDisk;
     telemetryFlags.desktopAudio = desktopAudio;
-    telemetryFlags.showDevicesOrReminders = config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    telemetryFlags.desktopBattery = desktopBattery;
+    telemetryFlags.showResidentDevices = config.GetNamedBoolean(L"IslandResidentShowDevices");
+    telemetryFlags.deviceRemindersEnabled = config.GetNamedBoolean(L"DeviceRemindersEnabled");
+    telemetryFlags.showDevicesOrReminders = telemetryFlags.showResidentDevices;
     if (telemetryVis.islandVisible() && config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
         auto po = config.GetNamedObject(L"persistent");
         if (field(po, L"mode", L"active_only") != L"active_only") {
@@ -6679,12 +6684,14 @@ void Model::tick() {
         }
     }
     if (allow && !phase && !noticeUntil && !pendingCalendarReminders.empty()) {
-        notice = std::move(pendingCalendarReminders.front());
-        pendingCalendarReminders.pop_front();
-        noticeKind = L"calendar";
-        noticeUntil = now + 6500;
-        track(L"calendar", notice);
-        changed = true;
+        Activity nextCalNotice;
+        if (pendingCalendarReminders.popNextValid(unixNowModel(), nextCalNotice)) {
+            notice = std::move(nextCalNotice);
+            noticeKind = L"calendar";
+            noticeUntil = now + 6500;
+            track(L"calendar", notice);
+            changed = true;
+        }
     }
     if (minute && tasks.today!=automation.date) {
         automation.date = tasks.today;

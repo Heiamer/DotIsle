@@ -31,6 +31,9 @@ FeatureFlags makeAllEnabledFlags() {
     flags.desktopNet = true;
     flags.desktopDisk = true;
     flags.desktopAudio = true;
+    flags.desktopBattery = true;
+    flags.showResidentDevices = true;
+    flags.deviceRemindersEnabled = true;
     flags.showDevicesOrReminders = true;
     flags.osdEnabled = true;
     flags.micHintEnabled = true;
@@ -175,13 +178,43 @@ void testManualHideAndDisabledBehavior() {
     FeatureFlags withDesktop = islandOnly;
     withDesktop.desktopDisk = true;
     withDesktop.desktopAudio = true;
+    withDesktop.desktopBattery = true;
+    withDesktop.showResidentDevices = true;
+    withDesktop.deviceRemindersEnabled = true;
     withDesktop.showDevicesOrReminders = true;
     const auto dDesktop = evaluateProbes(vis, withDesktop);
     CHECK(dDesktop.sampleTickMetrics, "desktop widget still samples when only manualHidden");
     CHECK(!dDesktop.collectGpu && !dDesktop.collectNet && dDesktop.collectDisk && !dDesktop.collectMic,
           "manualHidden collects only desktopDisk, not island GPU/Net/Mic");
-    CHECK(dDesktop.sampleDesktopBattery, "desktop battery allowed when unsuppressed");
+    CHECK(dDesktop.sampleDesktopBattery, "desktop battery widget allowed when unlocked");
     CHECK(dDesktop.sampleSnapshotVolume, "desktop volume allowed when unsuppressed");
+
+    // 仅开启 DeviceRemindersEnabled + IslandResidentShowDevices（无桌面电量小组件）时，
+    // 全屏/手动隐藏/禁用必须关闭 sampleDesktopBattery，不再每 30s 枚举蓝牙电量
+    FeatureFlags remindersOnly{};
+    remindersOnly.showResidentDevices = true;
+    remindersOnly.deviceRemindersEnabled = true;
+    remindersOnly.showDevicesOrReminders = true;
+    const auto dRemindersHidden = evaluateProbes(vis, remindersOnly);
+    CHECK(!dRemindersHidden.sampleDesktopBattery,
+          "manualHidden with no desktop battery widget blocks 30s bluetooth poll even when DeviceRemindersEnabled=true");
+
+    VisibilityState fsVis{};
+    fsVis.production = true;
+    fsVis.fullscreen = true;
+    const auto dRemindersFs = evaluateProbes(fsVis, remindersOnly);
+    CHECK(!dRemindersFs.sampleDesktopBattery,
+          "fullscreen with no desktop battery widget blocks 30s bluetooth poll even when DeviceRemindersEnabled=true");
+
+    VisibilityState visibleVis{};
+    visibleVis.production = true;
+    FeatureFlags devRemindersOnly{};
+    devRemindersOnly.deviceRemindersEnabled = true;
+    CHECK(!evaluateProbes(visibleVis, devRemindersOnly).sampleDesktopBattery,
+          "DeviceRemindersEnabled alone does not trigger 30s battery polling");
+    devRemindersOnly.showResidentDevices = true;
+    CHECK(evaluateProbes(visibleVis, devRemindersOnly).sampleDesktopBattery,
+          "visible island with showResidentDevices=true allows 30s battery polling");
 
     // enabled == false 同样拦截任务栏/侧边栏模式与 OSD
     vis.manualHidden = false;

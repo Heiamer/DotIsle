@@ -70,7 +70,7 @@ private:
     std::atomic<bool> aiSessionsDirty{false};
     calendar::CalendarSyncMonitor calendarSync;
     calendar_reminder::CalendarReminderEngine calendarReminderEngine;
-    std::deque<Activity> pendingCalendarReminders;
+    calendar_reminder::BoundedCalendarReminderQueue<Activity> pendingCalendarReminders;
     focus_timer::PhaseTransitionQueue<Activity> pendingTimerTransitions;
     ULONGLONG lastCalendarTick = 0;
     bool hasActiveCalendar = false;
@@ -122,7 +122,7 @@ private:
     std::shared_ptr<const Activity> cachedPersistentActivity;
     Weather weather;
     std::map<Text,Weather> otherCities;
-    bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;
+    bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false, desktopBattery = false;
     void refreshWidgetSources();
     Volume desktopVolume;
     ULONGLONG nextVolume = 0;

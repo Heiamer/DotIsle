@@ -3359,13 +3359,21 @@ struct Host {
             prevGlobalClickDown = anyClickDown;
 
             // 展开卡片点击外部任意位置自动优雅收起（不抢占窗口焦点，不拦截用户对外部应用的正常点击）
-            const bool expandedNow = (settings.tier == 2 || sideDock.expanded || taskbar.expanded) &&
+            const bool expandedRaw = (settings.tier == 2 || sideDock.expanded || taskbar.expanded) &&
                 card.card != Card::notice && !frame.hiddenStrip && !hiddenMini;
-            if (expandedNow && !wasExpandedState) {
+            const bool expandedClickEligible = host_idle::isExpandedClickPollEligible(host_idle::ExpandedPollInput{
+                .expanded = expandedRaw,
+                .paused = suspended,
+                .locked = settings.locked.load(),
+                .fullscreenSuppressed = fsSuppressed,
+                .manualHidden = manual,
+                .cardEnabled = card.enabled,
+            });
+            if (expandedClickEligible && !wasExpandedState) {
                 expandedSince = now;
             }
-            wasExpandedState = expandedNow;
-            if (clickEdge && expandedNow && !dragging && !sideDock.dragging && !taskbar.dragging &&
+            wasExpandedState = expandedClickEligible;
+            if (clickEdge && expandedClickEligible && !dragging && !sideDock.dragging && !taskbar.dragging &&
                 GetCapture() == nullptr && (now - expandedSince >= std::chrono::milliseconds(220))) {
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
@@ -3962,9 +3970,20 @@ struct Host {
                     backoffWake = wakeAt;
                 }
             }
-            // 卡片展开态维持 45ms 轻量外部点击检测周期，确保静止展开任意久点外部也能瞬间丝滑收起
-            if (expandedNow) {
-                const auto clickPollAt = waitNow + std::chrono::milliseconds(45);
+            // 仅当卡片处于真实可见展开态（非暂停/锁屏/全屏抑制/手动隐藏/禁用）时才武装 45ms 外部点击检测，
+            // 避免锁屏或全屏游戏期间主线程持续 22.2 Hz 无效唤醒。
+            const bool anyExpandedVisible = (settings.tier == 2 && !paused) ||
+                (sideDock.expanded && sideShown) || (taskbar.expanded && tbShown);
+            const bool expandedPollEligible = host_idle::isExpandedClickPollEligible(host_idle::ExpandedPollInput{
+                .expanded = expandedRaw && anyExpandedVisible,
+                .paused = suspended || (!anyExpandedVisible && paused),
+                .locked = settings.locked.load(),
+                .fullscreenSuppressed = fsSuppressed,
+                .manualHidden = manual,
+                .cardEnabled = card.enabled,
+            });
+            if (expandedPollEligible) {
+                const auto clickPollAt = waitNow + std::chrono::milliseconds(host_idle::kExpandedClickPollIntervalMs);
                 if (!backoffWake || clickPollAt < *backoffWake) {
                     backoffWake = clickPollAt;
                 }
@@ -4700,25 +4719,22 @@ int run(bool standalone) noexcept {
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT init = OleInitialize(nullptr);
     HRESULT error = S_OK;
-    auto shutdownDone = std::make_shared<std::atomic<bool>>(false);
+    std::optional<session_lifecycle::ShutdownWatchdog> exitWatchdog;
     try {
         check(init);
         Host host;
         host.open(standalone);
         host.loop();
-        // 主事件循环退出后启动 2.8s 防僵尸退出看门狗：
-        // 正常析构通常 <300ms 完成并取消看门狗；若任何后台 WinRT/BLE/网络线程阻塞析构，超时强制退出防止进程杀不干净
+        // 主事件循环退出后启动可立即唤醒并 join 的 2.8s 防僵尸退出看门狗（零 detach）：
+        // 正常析构与刷盘完成后立即 cancelAndJoin() 回收线程；仅当后台阻塞挂死超时才输出诊断日志并兜底退出。
         if (!standalone) {
-            std::thread([done = shutdownDone]() {
-                for (int i = 0; i < 28; ++i) {
-                    if (done->load(std::memory_order_acquire)) return;
-                    Sleep(100);
-                }
-                if (!done->load(std::memory_order_acquire)) {
-                    std::fflush(nullptr);
-                    ::_exit(0);
-                }
-            }).detach();
+            exitWatchdog.emplace(2800u, []() {
+                const char* msg = "[DotIsle] 退出看门狗超时（2800ms），仍有析构/后台线程未返回，执行兜底退出\n";
+                OutputDebugStringA(msg);
+                std::fputs(msg, stderr);
+                std::fflush(nullptr);
+                ::_exit(0);
+            });
         }
     } catch (HRESULT result) { error = result; }
       catch (const winrt::hresult_error& exception) { error = exception.code(); }
@@ -4727,7 +4743,10 @@ int run(bool standalone) noexcept {
     Renderer::shutdownThreadDispatcherQueue();
     if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
-    shutdownDone->store(true, std::memory_order_release);
+    if (exitWatchdog) {
+        exitWatchdog->cancelAndJoin();
+        exitWatchdog.reset();
+    }
     if (FAILED(error)) {
         char line[128];
         sprintf_s(line,"DotIsle POC failed: 0x%08lX\n",static_cast<unsigned long>(error));

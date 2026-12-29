@@ -26,9 +26,13 @@ ProbeDecision evaluateProbes(
         decision.collectMic = visible && flags.wantIslandMic;
     }
 
-    // 2. Model::tick 30s 无线设备电量轮询
+    // 2. Model::tick 30s 无线设备电量轮询：
+    // 仅在存在可见的灵动岛常驻设备展示（岛可见）或未锁屏桌面电量/无线小组件时轮询；
+    // 纯事件驱动的 DeviceRemindersEnabled 不再在全屏/隐藏/禁用态触发 30s 蓝牙枚举。
+    const bool wantIslandResidentDevices = flags.showResidentDevices || flags.showDevicesOrReminders;
     decision.sampleDesktopBattery =
-        visibility.production && desktopAllowed && flags.showDevicesOrReminders;
+        visibility.production &&
+        ((visible && wantIslandResidentDevices) || (desktopAllowed && flags.desktopBattery));
 
     // 3. Model::tick 任务栏/侧边栏模式 1.5s 指标与 10s 无线设备电量轮询
     const bool isDockIdleMode =

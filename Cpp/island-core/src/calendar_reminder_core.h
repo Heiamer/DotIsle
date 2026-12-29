@@ -12,11 +12,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace island::calendar_reminder {
@@ -223,6 +225,101 @@ private:
     std::unordered_map<std::string, int64_t> reminded_;
     bool diskCorrupted_ = false;
     std::string loadError_;
+};
+
+inline constexpr size_t kMaxPendingCalendarReminders = 16;
+inline constexpr int64_t kCalendarReminderNoEndGraceSec = 900; // 无 endSec 时，开始后 15 分钟视为过期
+
+/// 判定一条待展示的日程提醒在 nowSec 时刻是否已结束或超出有效期（基于真实日程时间戳，绝不伪造）。
+[[nodiscard]] constexpr bool isReminderExpired(int64_t startSec, int64_t endSec, int64_t nowSec) noexcept {
+    if (nowSec <= 0) return false;
+    if (endSec > 0 && nowSec >= endSec) {
+        return true;
+    }
+    if (endSec <= 0 && startSec > 0 && nowSec >= startSec + kCalendarReminderNoEndGraceSec) {
+        return true;
+    }
+    return false;
+}
+
+/// 有界且带过期淘汰的日程提醒待发队列（纯 C++23）：
+/// 防止长时间勿扰、全屏或锁屏期间内存无限膨胀，并在恢复展示前自动跳过已结束/过期会议。
+template <typename Payload>
+class BoundedCalendarReminderQueue {
+public:
+    struct Entry {
+        std::string dedupeKey;
+        int64_t startSec = 0;
+        int64_t endSec = 0;
+        Payload payload;
+    };
+
+    explicit BoundedCalendarReminderQueue(size_t maxCapacity = kMaxPendingCalendarReminders) noexcept
+        : maxCapacity_(std::max<size_t>(1, maxCapacity)) {}
+
+    bool enqueue(std::string dedupeKey, int64_t startSec, int64_t endSec, Payload payload, int64_t nowSec) {
+        pruneExpired(nowSec);
+        if (isReminderExpired(startSec, endSec, nowSec)) {
+            return false;
+        }
+        if (!dedupeKey.empty()) {
+            for (auto& existing : queue_) {
+                if (existing.dedupeKey == dedupeKey) {
+                    existing.startSec = startSec;
+                    existing.endSec = endSec;
+                    existing.payload = std::move(payload);
+                    return true;
+                }
+            }
+        }
+        while (queue_.size() >= maxCapacity_) {
+            queue_.pop_front();
+            ++evictedCount_;
+        }
+        queue_.push_back(Entry{std::move(dedupeKey), startSec, endSec, std::move(payload)});
+        return true;
+    }
+
+    bool popNextValid(int64_t nowSec, Payload& out) {
+        while (!queue_.empty()) {
+            auto front = std::move(queue_.front());
+            queue_.pop_front();
+            if (isReminderExpired(front.startSec, front.endSec, nowSec)) {
+                ++expiredDroppedCount_;
+                continue;
+            }
+            out = std::move(front.payload);
+            return true;
+        }
+        return false;
+    }
+
+    size_t pruneExpired(int64_t nowSec) {
+        size_t removed = 0;
+        for (auto it = queue_.begin(); it != queue_.end();) {
+            if (isReminderExpired(it->startSec, it->endSec, nowSec)) {
+                it = queue_.erase(it);
+                ++removed;
+                ++expiredDroppedCount_;
+            } else {
+                ++it;
+            }
+        }
+        return removed;
+    }
+
+    void clear() noexcept { queue_.clear(); }
+    [[nodiscard]] bool empty() const noexcept { return queue_.empty(); }
+    [[nodiscard]] size_t size() const noexcept { return queue_.size(); }
+    [[nodiscard]] size_t maxCapacity() const noexcept { return maxCapacity_; }
+    [[nodiscard]] size_t evictedCount() const noexcept { return evictedCount_; }
+    [[nodiscard]] size_t expiredDroppedCount() const noexcept { return expiredDroppedCount_; }
+
+private:
+    size_t maxCapacity_ = kMaxPendingCalendarReminders;
+    std::deque<Entry> queue_;
+    size_t evictedCount_ = 0;
+    size_t expiredDroppedCount_ = 0;
 };
 
 } // namespace island::calendar_reminder
