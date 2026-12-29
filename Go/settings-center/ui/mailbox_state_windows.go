@@ -252,7 +252,11 @@ func (a *App) syncMailRuntime(connected bool) {
 }
 
 func (a *App) startMail() {
-	a.mail.ctx, a.mail.cancel = context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	a.mail.ctx, a.mail.cancel = ctx, cancel
+	a.mailCancelMu.Lock()
+	a.mailCancel = cancel
+	a.mailCancelMu.Unlock()
 	accounts, err := mailbox.LoadAccounts(a.Data)
 	if err != nil {
 		a.mail.unreadable = !os.IsNotExist(err)
@@ -266,8 +270,24 @@ func (a *App) startMail() {
 	}
 }
 
-func (a *App) StopMail() {
+// CancelMailWorkers 可在任意线程（如 WM_ENDSESSION 监听线程）安全取消后台 IMAP 轮询协程，
+// 不触碰仅归属 UI 主线程的 a.mail 与 a.mailOpen 状态。
+func (a *App) CancelMailWorkers() {
+	if a == nil {
+		return
+	}
 	a.mailOtpEnabled.Store(false)
+	a.mailCancelMu.Lock()
+	cancel := a.mailCancel
+	a.mailCancel = nil
+	a.mailCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) StopMail() {
+	a.CancelMailWorkers()
 	a.mail.closeRead()
 	if a.mail.cancel != nil {
 		a.mail.cancel()

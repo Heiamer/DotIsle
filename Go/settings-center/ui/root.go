@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -59,11 +60,15 @@ type App struct {
 	mailOtpEnabled      atomic.Bool
 	mailNotifyMuted     atomic.Bool
 	mailPollGate        mailbox.PollGate
+	mailCancelMu        sync.Mutex
+	mailCancel          context.CancelFunc
 	mail                mailState
 	mailOpen            bool
 	calendarForm        calendarFormState
 	quotaFields         quotaFields
 	quotaSources        quotaSourcePanel
+	quotaLoginMu        sync.Mutex
+	quotaLoginCancel    context.CancelFunc
 	Prefs               prefs.Preferences
 	PrefsReadOnly       bool
 	PrefsLoadErr        error
@@ -196,6 +201,7 @@ type App struct {
 	fontPicker          *fontPickerState
 	EnableCityPrompt    bool
 	centerVisible       bool
+	dirtyWhileHidden    bool
 	cityPromptAsked     bool
 	cityPrompt          *cityPromptState
 	wechatWarning       *wechatWarning
@@ -583,7 +589,10 @@ func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 	a.diagMu.RUnlock()
 
 	connSnap := a.ConnTracker.Snapshot()
-	nativeDiag := a.nativeDiagnosticsSnapshot()
+	var nativeDiag map[string]any
+	if connSnap.Connected && !circuitOpen {
+		nativeDiag = a.nativeDiagnosticsSnapshot()
+	}
 	if circuitOpen || crashBundle != "" || recoveryNotice != "" {
 		merged := map[string]any{}
 		for k, v := range nativeDiag {
@@ -723,8 +732,18 @@ func (a *App) islandMasterEnabled() bool {
 	return a.Prefs.Island
 }
 
+// isCenterHidden 报告常驻控制中心窗口当前是否处于托盘隐藏态。
+// 无窗口或未绑定 ShowCenter 的无头测试环境不视为隐藏态。
+func (a *App) isCenterHidden() bool {
+	return a != nil && a.Win != nil && a.ShowCenter != nil && !a.centerVisible
+}
+
 // Refresh only queues a frame for a visible visit, never for the tray host.
 func (a *App) Refresh() {
+	if a.isCenterHidden() {
+		a.dirtyWhileHidden = true
+		return
+	}
 	a.requestRebuild()
 	if a.Win != nil && (a.centerVisible || a.ShowCenter == nil) {
 		a.Win.Invalidate()
@@ -1092,6 +1111,11 @@ func (a *App) View() {
 	ui.Dynamic(func() {
 		_ = st.rev.Get()
 		_ = ui.Current().Size().Get()
+		if a.isCenterHidden() {
+			a.dirtyWhileHidden = true
+			ui.Box()
+			return
+		}
 		prevApp := currentBuildApp
 		currentBuildApp = a
 		st.building = true

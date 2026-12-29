@@ -239,7 +239,7 @@ func decodeCoverAsync(path string, prevFailure coverFailureKind, prevSize int64,
 // coverBitmap returns the cached cover preview immediately, or schedules a
 // background decode on cache miss without blocking the UI thread.
 func (a *App) coverBitmap() *ui.Bitmap {
-	if a == nil || a.State == nil {
+	if a == nil || a.State == nil || a.isCenterHidden() {
 		return nil
 	}
 	preview, _ := a.State["musicPreview"].(map[string]any)
@@ -311,6 +311,11 @@ func (a *App) coverBitmap() *ui.Bitmap {
 				return
 			}
 			coverCache.inFlight = false
+			if res.ok && coverCache.refreshApp != nil && coverCache.refreshApp.isCenterHidden() {
+				coverCache.refreshApp = nil
+				coverCacheMu.Unlock()
+				return
+			}
 			if res.ok {
 				coverCache.path = path
 				coverCache.bmp = ui.NewBitmap(res.coverPixels)

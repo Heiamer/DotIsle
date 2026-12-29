@@ -19,6 +19,11 @@ import (
 	"time"
 )
 
+const (
+	minLrclibCooldown = 1 * time.Second
+	maxLrclibCooldown = 10 * time.Minute
+)
+
 var tbLrclib struct {
 	sync.Mutex
 	retryAt time.Time
@@ -31,7 +36,51 @@ func tbLrclibCooldownActive(now time.Time) bool {
 	return active
 }
 
+// parseRetryAfterDuration 解析 LRCLIB 的 Retry-After 响应头，并将冷却时长严格夹紧至
+// [minLrclibCooldown, maxLrclibCooldown]，避免超大秒数发生 int64 溢出或远期日期导致永久熔断。
+func parseRetryAfterDuration(header string, now time.Time) time.Duration {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return minLrclibCooldown
+	}
+	if seconds, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if seconds <= 0 {
+			return minLrclibCooldown
+		}
+		maxSeconds := int64(maxLrclibCooldown / time.Second)
+		if seconds >= maxSeconds {
+			return maxLrclibCooldown
+		}
+		return time.Duration(seconds) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) {
+		if strings.HasPrefix(raw, "-") {
+			return minLrclibCooldown
+		}
+		return maxLrclibCooldown
+	}
+	if date, err := http.ParseTime(raw); err == nil {
+		d := date.Sub(now)
+		if d < minLrclibCooldown {
+			return minLrclibCooldown
+		}
+		if d > maxLrclibCooldown {
+			return maxLrclibCooldown
+		}
+		return d
+	}
+	return minLrclibCooldown
+}
+
 func tbLrclibRecordCooldown(until time.Time) {
+	now := time.Now()
+	maxUntil := now.Add(maxLrclibCooldown)
+	if until.After(maxUntil) {
+		until = maxUntil
+	}
+	minUntil := now.Add(minLrclibCooldown)
+	if until.Before(minUntil) {
+		until = minUntil
+	}
 	tbLrclib.Lock()
 	if until.After(tbLrclib.retryAt) {
 		tbLrclib.retryAt = until
@@ -82,11 +131,9 @@ func (c *client) tbGet(ctx context.Context, endpoint, referer string) (any, erro
 			err = fmt.Errorf("%s HTTP %d", u.Hostname(), res.StatusCode)
 			retry = res.StatusCode == 429 || res.StatusCode >= 500 && res.StatusCode < 600 || readErr != nil
 			if lrclib && (res.StatusCode == 429 || res.StatusCode == 503) {
-				seconds, _ := strconv.ParseInt(res.Header.Get("Retry-After"), 10, 64)
-				if date, e := http.ParseTime(res.Header.Get("Retry-After")); e == nil {
-					seconds = int64(time.Until(date).Seconds())
-				}
-				tbLrclibRecordCooldown(time.Now().Add(time.Duration(max(1, seconds)) * time.Second))
+				now := time.Now()
+				cooldown := parseRetryAfterDuration(res.Header.Get("Retry-After"), now)
+				tbLrclibRecordCooldown(now.Add(cooldown))
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

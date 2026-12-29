@@ -21,7 +21,18 @@ var quotaProviders string
 //go:embed quota_logos/brands.png
 var quotaPNG []byte
 
-var quotaLogos = sync.OnceValue(func() map[string][2]*ui.Bitmap {
+var (
+	quotaLogosMu     sync.Mutex
+	quotaLogosCached map[string][2]*ui.Bitmap
+	quotaLogosLoaded bool
+)
+
+func quotaLogos() map[string][2]*ui.Bitmap {
+	quotaLogosMu.Lock()
+	defer quotaLogosMu.Unlock()
+	if quotaLogosLoaded {
+		return quotaLogosCached
+	}
 	rows := strings.Split(strings.TrimSpace(quotaProviders), "\n")
 	atlas, err := png.Decode(bytes.NewReader(quotaPNG))
 	if err != nil {
@@ -43,13 +54,23 @@ var quotaLogos = sync.OnceValue(func() map[string][2]*ui.Bitmap {
 			logos[id] = pair
 		}
 	}
-	return logos
-})
+	quotaLogosCached = logos
+	quotaLogosLoaded = true
+	return quotaLogosCached
+}
+
+func clearQuotaLogos() {
+	quotaLogosMu.Lock()
+	quotaLogosCached = nil
+	quotaLogosLoaded = false
+	quotaLogosMu.Unlock()
+}
 
 func quotaLogo(dark bool, x, y, size float32, provider string) {
-	pair, ok := quotaLogos()[strings.ToLower(strings.TrimSpace(provider))]
+	logos := quotaLogos()
+	pair, ok := logos[strings.ToLower(strings.TrimSpace(provider))]
 	if !ok {
-		pair = quotaLogos()["custom"]
+		pair = logos["custom"]
 	}
 	index := 0
 	if dark {

@@ -9,13 +9,15 @@ import (
 // sessionShutdown coordinates idempotent, thread-safe cleanup when Windows
 // signals WM_ENDSESSION (logoff / reboot) or when the resident center exits.
 type sessionShutdown struct {
-	mu       sync.Mutex
-	ended    bool
-	dataDir  string
-	closeAPI func()
-	stopHost func()
-	stopMail func()
-	quitApp  func()
+	mu               sync.Mutex
+	ended            bool
+	dataDir          string
+	closeAPI         func()
+	stopHost         func()
+	cancelBackground func()
+	runOnMain        func(func())
+	stopMail         func()
+	quitApp          func()
 }
 
 // removeLocalAPIEndpoint deletes a stale api-endpoint.json in dataDir if it
@@ -62,6 +64,8 @@ func (s *sessionShutdown) HandleEndSession(ending bool) bool {
 	s.ended = true
 	closeAPI := s.closeAPI
 	stopHost := s.stopHost
+	cancelBackground := s.cancelBackground
+	runOnMain := s.runOnMain
 	stopMail := s.stopMail
 	quitApp := s.quitApp
 	dataDir := s.dataDir
@@ -74,11 +78,21 @@ func (s *sessionShutdown) HandleEndSession(ending bool) bool {
 	if stopHost != nil {
 		stopHost()
 	}
-	if stopMail != nil {
-		stopMail()
+	if cancelBackground != nil {
+		cancelBackground()
 	}
-	if quitApp != nil {
-		quitApp()
+	uiCleanup := func() {
+		if stopMail != nil {
+			stopMail()
+		}
+		if quitApp != nil {
+			quitApp()
+		}
+	}
+	if runOnMain != nil {
+		runOnMain(uiCleanup)
+	} else {
+		uiCleanup()
 	}
 	return true
 }
@@ -100,10 +114,11 @@ type localAPIService interface {
 // so that once Close() is invoked (e.g., on WM_ENDSESSION or owner exit), concurrent
 // or subsequent Publish() calls never recreate api-endpoint.json or leak a server.
 type localAPILifecycle struct {
-	mu      sync.Mutex
-	service localAPIService
-	closed  bool
-	startFn func() (localAPIService, error)
+	mu        sync.Mutex
+	service   localAPIService
+	closed    bool
+	startFn   func() (localAPIService, error)
+	onStarted func()
 }
 
 // localAPIRawPublisher is an optional fast path implemented by *localapi.Server
@@ -120,6 +135,7 @@ func (l *localAPILifecycle) ensureStarted(onStarted func()) (localAPIService, bo
 	}
 	service := l.service
 	startFn := l.startFn
+	defaultOnStarted := l.onStarted
 	l.mu.Unlock()
 
 	if service == nil {
@@ -145,8 +161,13 @@ func (l *localAPILifecycle) ensureStarted(onStarted func()) (localAPIService, bo
 		l.mu.Unlock()
 		if service != started {
 			started.Close()
-		} else if onStarted != nil {
-			onStarted()
+		} else {
+			if defaultOnStarted != nil {
+				defaultOnStarted()
+			}
+			if onStarted != nil {
+				onStarted()
+			}
 		}
 	}
 	return service, true, nil
