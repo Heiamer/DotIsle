@@ -438,7 +438,8 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
         version = self.VERSION
 
         def make_fake_runner(*, overwrite_settings: bool = False, keep_legacy: bool = False,
-                             default_uninstall_purges: bool = False, purgedata_keeps: bool = False):
+                             default_uninstall_purges: bool = False, purgedata_keeps: bool = False,
+                             include_portable_marker: bool = False):
             def runner(cmd: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
                 exe = Path(cmd[0])
                 args = cmd[1:]
@@ -446,6 +447,9 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                 if dir_arg:
                     install_dir = Path(dir_arg[len("/DIR="):])
                     create_valid_runtime_tree(install_dir, version)
+                    portable_marker = install_dir / "Portable.json"
+                    if not include_portable_marker and portable_marker.exists():
+                        portable_marker.unlink()
                     (install_dir / "unins000.exe").write_bytes(b"MZ-unins")
                     if not keep_legacy:
                         for legacy in e2e_cpp_release.LEGACY_INSTALLER_BINARIES:
@@ -487,7 +491,7 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             setup_exe = Path(tmp) / f"DotIsle-{version}-Setup.exe"
             setup_exe.write_bytes(b"MZ-setup-stub")
 
-            # 正向：全部三态通过
+            # 正向：全部三态通过（安装目录按 installer_cpp.iss 契约不含 Portable.json）
             ok_res = e2e_cpp_release.verify_installer_states(
                 setup_exe, version,
                 run_cmd=make_fake_runner(),
@@ -495,6 +499,16 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                 allow_non_windows_runner=True,
             )
             self.assertTrue(ok_res["ok"], msg=str(ok_res))
+
+            # 负向 0：安装版目录误带 Portable.json 必须拦截
+            bad_portable = e2e_cpp_release.verify_installer_states(
+                setup_exe, version,
+                run_cmd=make_fake_runner(include_portable_marker=True),
+                probe_process=make_fake_probe(),
+                allow_non_windows_runner=True,
+            )
+            self.assertFalse(bad_portable["ok"])
+            self.assertTrue(any("Portable.json" in e for e in bad_portable["errors"]))
 
             # 负向 1：覆盖升级覆盖用户 Data/settings.json
             bad_settings = e2e_cpp_release.verify_installer_states(

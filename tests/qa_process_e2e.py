@@ -536,7 +536,7 @@ def verify_upgrade_contract(
     result.record("upgrade: 规范化 TopFraction<=0.95", abs(float(cfg.get("TopFraction", -1)) - 0.95) < 1e-6, f"got={cfg.get('TopFraction')!r}")
     result.record("upgrade: 规范化 CenterX<=0.95", abs(float(cfg.get("CenterX", -1)) - 0.95) < 1e-6, f"got={cfg.get('CenterX')!r}")
     if "IslandTopGap" in cfg:
-        result.record("upgrade: 规范化 IslandTopGap<=24", float(cfg.get("IslandTopGap", -1)) == 24.0, f"got={cfg.get('IslandTopGap')!r}")
+        result.record("upgrade: 规范化 IslandTopGap<=32", float(cfg.get("IslandTopGap", -1)) == 32.0, f"got={cfg.get('IslandTopGap')!r}")
     motion = cfg.get("Motion")
     if isinstance(motion, dict):
         result.record("upgrade: 保留嵌套 Motion.Radius=40", float(motion.get("Radius", -1)) == 40.0, f"got={motion.get('Radius')!r}")

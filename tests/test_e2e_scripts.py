@@ -80,7 +80,7 @@ class MockUpgradePipe:
             "TaskbarPosition": 100,
             "TaskbarWidth": 220,
             "CapsuleCornerRadius": 21,
-            "IslandTopGap": 24,
+            "IslandTopGap": 32,
             "TaskbarStyle": "Transparent",
             "TaskbarDockAlign": "Auto",
             "HiddenDisplay": "Strip",

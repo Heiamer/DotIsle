@@ -911,12 +911,13 @@ def verify_installer_states(
         )
 
     def verify_installed_layout(install_dir: Path) -> tuple[bool, list[str]]:
-        # 安装目录中会多出 unins000.exe，临时排除它后复用 verify_runtime_layout 的全部白名单/资源/音效校验
+        # 安装目录中会多出 unins000.exe，且按 build/installer_cpp.iss 契约排除便携版标记 Portable.json
         layout = verify_runtime_layout(install_dir, VERIFICATION_CONTRACT)
         filtered_errors = [
             e
             for e in layout["errors"]
             if not e.startswith("根目录存在非白名单二进制:")
+            and e != "缺少必需随包资源: Portable.json"
         ]
         # 如果存在除 unins000.exe 以外的额外二进制，必须报错
         found_bins = {
@@ -929,10 +930,14 @@ def verify_installer_states(
             filtered_errors.append(f"根目录存在非白名单二进制: {', '.join(extra_bins)}")
         if "unins000.exe" not in found_bins:
             filtered_errors.append("缺少卸载程序 unins000.exe")
+        if (install_dir / "Portable.json").exists():
+            filtered_errors.append("安装版目录不应包含便携版标记文件: Portable.json")
         return (not filtered_errors), filtered_errors
 
+    # 注意：临时目录前缀不得以 dotisle- / DotIsle 开头，否则卸载器 CleanupTempArtifacts()
+    # 会按合法临时残留清理规则删除 %LOCALAPPDATA%\Temp\dotisle-* 导致验收工作目录被一并清空。
     tmp_ctx = (
-        tempfile.TemporaryDirectory(prefix=f"dotisle-setup-3state-{version}-")
+        tempfile.TemporaryDirectory(prefix=f"setup-3state-{version}-")
         if scratch_dir is None
         else None
     )
@@ -979,6 +984,35 @@ def verify_installer_states(
             alive, detail = probe_fn(clean_dir / "LyricIsland.exe", [], cwd=clean_dir)
             if not alive:
                 fail_state("clean_install", f"洁净安装后冷启动失败: {detail}")
+
+        # 状态 3（置于洁净目录卸载前执行，避免后续升级态覆盖同 AppId 卸载记录）：
+        # 损坏配置恢复态（截断/非法 JSON 的 Data/settings.json 下主程序与控制中心均不得崩溃）
+        corrupt_state: dict[str, Any] = {"ok": True, "errors": []}
+        res["states"]["corrupted_config_recovery"] = corrupt_state
+        if clean_dir.is_dir() and (clean_dir / "LyricIsland.exe").is_file():
+            corrupt_data_dir = clean_dir / "Data"
+            corrupt_data_dir.mkdir(parents=True, exist_ok=True)
+            corrupt_file = corrupt_data_dir / "settings.json"
+            corrupt_file.write_bytes(b'{"broken_json": [1, 2, ')
+            alive_main, detail_main = probe_fn(
+                clean_dir / "LyricIsland.exe", ["--data-dir", str(corrupt_data_dir)], cwd=clean_dir
+            )
+            if not alive_main:
+                fail_state("corrupted_config_recovery", f"损坏配置下 LyricIsland.exe 崩溃: {detail_main}")
+            alive_center, detail_center = probe_fn(
+                clean_dir / "LyricIsland.Center.exe", ["--data-dir", str(corrupt_data_dir)], cwd=clean_dir
+            )
+            if not alive_center:
+                fail_state("corrupted_config_recovery", f"损坏配置下 LyricIsland.Center.exe 崩溃: {detail_center}")
+            # 清理 clean_dir 安装记录，确保下一阶段的覆盖升级安装处于干净注册表环境
+            if (clean_dir / "unins000.exe").is_file():
+                p_clean_uninst = run_silent_uninstall(clean_dir, work_root / "clean-uninstall.log", purge_data=True)
+                if p_clean_uninst.returncode != 0:
+                    fail_state("corrupted_config_recovery", f"洁净目录收尾卸载失败 (exit={p_clean_uninst.returncode})")
+                elif os.name == "nt" and run_cmd is None:
+                    time.sleep(2.0)
+        else:
+            fail_state("corrupted_config_recovery", "前置洁净安装未就绪，无法执行损坏配置恢复验证")
 
         # 状态 2：覆盖升级态（保留 Data/settings.json + 清理旧版残留 + 默认卸载保留数据 + /PURGEDATA 彻底清除）
         upgrade_dir = work_root / "upgrade-install"
@@ -1040,28 +1074,6 @@ def verify_installer_states(
                         time.sleep(2.0)
                     if sentinel_settings.exists():
                         fail_state("upgrade_install", "/PURGEDATA 静默卸载后仍残留 Data/settings.json")
-
-        # 状态 3：损坏配置恢复态（截断/非法 JSON 的 Data/settings.json 下主程序与控制中心均不得崩溃）
-        corrupt_state: dict[str, Any] = {"ok": True, "errors": []}
-        res["states"]["corrupted_config_recovery"] = corrupt_state
-        if clean_dir.is_dir() and (clean_dir / "LyricIsland.exe").is_file():
-            corrupt_data_dir = clean_dir / "Data"
-            corrupt_data_dir.mkdir(parents=True, exist_ok=True)
-            corrupt_file = corrupt_data_dir / "settings.json"
-            corrupt_file.write_bytes(b'{"broken_json": [1, 2, ')
-            alive_main, detail_main = probe_fn(clean_dir / "LyricIsland.exe", [], cwd=clean_dir)
-            if not alive_main:
-                fail_state("corrupted_config_recovery", f"损坏配置下 LyricIsland.exe 崩溃: {detail_main}")
-            alive_center, detail_center = probe_fn(clean_dir / "LyricIsland.Center.exe", [], cwd=clean_dir)
-            if not alive_center:
-                fail_state("corrupted_config_recovery", f"损坏配置下 LyricIsland.Center.exe 崩溃: {detail_center}")
-            # 清理 clean_dir 安装记录
-            if (clean_dir / "unins000.exe").is_file():
-                p_clean_uninst = run_silent_uninstall(clean_dir, work_root / "clean-uninstall.log", purge_data=True)
-                if p_clean_uninst.returncode != 0:
-                    fail_state("corrupted_config_recovery", f"洁净目录收尾卸载失败 (exit={p_clean_uninst.returncode})")
-        else:
-            fail_state("corrupted_config_recovery", "前置洁净安装未就绪，无法执行损坏配置恢复验证")
     finally:
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
