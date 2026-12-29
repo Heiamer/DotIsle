@@ -526,6 +526,7 @@ func RunWithControl(data string, ctrl *PumpControl) <-chan *State {
 
 func worker(data string, ctrl *PumpControl, out chan<- *State) {
 	defer close(out)
+	defer defaultClient.Close()
 	PumpTrace("worker start data=%s", data)
 	// Connect immediately. A missing island is started once, exactly like remote.rs.
 	var spawnedHandle windows.Handle
@@ -751,6 +752,12 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 				}
 			}
 			previous, previousRaw, lastError = state, stateResp.RawJSON, ""
+		}
+		// Proactively release the persistent Named Pipe slot before a sleep
+		// that already meets or exceeds DefaultIdleTTL (e.g. 5s hidden idle),
+		// since the connection would expire before the next poll anyway.
+		if ShouldReleaseIdleConnBeforeSleep(delay, DefaultIdleTTL) {
+			defaultClient.Close()
 		}
 		// Lyric frames, commands, mode transitions, and owner process exit wake
 		// immediately via WaitForMultipleObjects without per-tick OpenProcess.

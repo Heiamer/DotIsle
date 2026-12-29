@@ -12,9 +12,41 @@ namespace island::pipe_framing {
 inline constexpr std::size_t kMaxPipeRequestBytes = 65536;
 inline constexpr std::size_t kMaxPipeDrainBytes = 262144;
 inline constexpr std::size_t kPipeWriteChunkBytes = 32768;
+inline constexpr uint32_t kMaxPipeInstances = 4;
 inline constexpr uint32_t kKeepAliveIdleMs = 5000;
 inline constexpr uint32_t kFirstRequestTimeoutMs = 4000;
 inline constexpr uint32_t kFrameBodyTimeoutMs = 2000;
+
+inline bool isPipeDeadlineExpired(uint64_t nowMs, uint64_t deadlineMs) noexcept {
+  return deadlineMs != 0 && nowMs >= deadlineMs;
+}
+
+// Computes the next wait timeout for a single-threaded multi-slot Named Pipe
+// event loop: the minimum of modelDelayMs and the remaining time until the
+// earliest active slot deadline (0 if any slot deadline has already expired).
+inline uint32_t computePipeWaitTimeoutMs(uint32_t modelDelayMs,
+                                         uint64_t nowMs,
+                                         const uint64_t* activeDeadlinesMs,
+                                         std::size_t count) noexcept {
+  uint32_t waitMs = modelDelayMs;
+  if (!activeDeadlinesMs) {
+    return waitMs;
+  }
+  for (std::size_t i = 0; i < count; ++i) {
+    const uint64_t deadline = activeDeadlinesMs[i];
+    if (deadline == 0) {
+      continue;
+    }
+    if (nowMs >= deadline) {
+      return 0;
+    }
+    const uint64_t remaining = deadline - nowMs;
+    if (remaining < static_cast<uint64_t>(waitMs)) {
+      waitMs = static_cast<uint32_t>(remaining);
+    }
+  }
+  return waitMs;
+}
 
 struct FrameReadPolicy {
   uint32_t timeoutMs = kFrameBodyTimeoutMs;

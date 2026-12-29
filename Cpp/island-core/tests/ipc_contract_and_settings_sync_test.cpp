@@ -718,6 +718,26 @@ void testPipeKeepAliveAndGracefulClosePolicy() {
     CHECK(pf::isGracefulCloseCommand(L"close"));
     CHECK(!pf::isGracefulCloseCommand("exit"));
     CHECK(!pf::isGracefulCloseCommand("state"));
+
+    // Multi-instance Named Pipe pool guarantees secondary clients are never starved
+    // by a persistent keep-alive client (e.g. ControlCenter polling every 500ms/2s).
+    CHECK(pf::kMaxPipeInstances >= 4u);
+
+    // Deadline expiration & multi-slot wait timeout calculation.
+    CHECK(!pf::isPipeDeadlineExpired(1000, 0));
+    CHECK(!pf::isPipeDeadlineExpired(1000, 1001));
+    CHECK(pf::isPipeDeadlineExpired(1000, 1000));
+    CHECK(pf::isPipeDeadlineExpired(1500, 1000));
+
+    const uint64_t noDeadlines[4] = {0, 0, 0, 0};
+    CHECK(pf::computePipeWaitTimeoutMs(250u, 1000, noDeadlines, 4) == 250u);
+
+    const uint64_t futureDeadlines[4] = {0, 1400, 1120, 6000};
+    CHECK(pf::computePipeWaitTimeoutMs(500u, 1000, futureDeadlines, 4) == 120u);
+    CHECK(pf::computePipeWaitTimeoutMs(50u, 1000, futureDeadlines, 4) == 50u);
+
+    const uint64_t expiredDeadlines[4] = {0, 999, 5000, 0};
+    CHECK(pf::computePipeWaitTimeoutMs(500u, 1000, expiredDeadlines, 4) == 0u);
     ++g_passed;
 }
 

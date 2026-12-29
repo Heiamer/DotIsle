@@ -107,3 +107,28 @@ func TestPollIntervalForContextAdaptiveBackgroundCadence(t *testing.T) {
 		t.Fatalf("hidden with-widgets idle = %v, want 2s", got)
 	}
 }
+
+func TestShouldReleaseIdleConnBeforeSleep(t *testing.T) {
+	// Active foreground and 2s background polling stay strictly below DefaultIdleTTL
+	// and keep the persistent pipe open for zero-reconnect reuse.
+	if ShouldReleaseIdleConnBeforeSleep(90*time.Millisecond, DefaultIdleTTL) {
+		t.Fatal("90ms playback poll should keep persistent pipe open")
+	}
+	if ShouldReleaseIdleConnBeforeSleep(600*time.Millisecond, DefaultIdleTTL) {
+		t.Fatal("600ms foreground poll should keep persistent pipe open")
+	}
+	if ShouldReleaseIdleConnBeforeSleep(2*time.Second, DefaultIdleTTL) {
+		t.Fatal("2s background poll should keep persistent pipe open")
+	}
+	// Sleeps >= DefaultIdleTTL (e.g. 5s hidden background idle) would expire anyway
+	// and must proactively release the server pipe slot before sleeping.
+	if !ShouldReleaseIdleConnBeforeSleep(DefaultIdleTTL, DefaultIdleTTL) {
+		t.Fatal("delay == DefaultIdleTTL should release pipe before sleep")
+	}
+	if !ShouldReleaseIdleConnBeforeSleep(5*time.Second, DefaultIdleTTL) {
+		t.Fatal("5s hidden background sleep should release pipe before sleep")
+	}
+	if ShouldReleaseIdleConnBeforeSleep(5*time.Second, 0) {
+		t.Fatal("non-positive idleTTL must not trigger release")
+	}
+}

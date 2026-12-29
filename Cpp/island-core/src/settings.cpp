@@ -9,12 +9,15 @@
 #include "model.h"
 #include "ipc_snapshot_cache.h"
 #include "media_session_core.h"
+#include <array>
 #include <bit>
 #include <shellapi.h>
 #include <roapi.h>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <memory>
+#include <vector>
 #include <winrt/Windows.Data.Json.h>
 
 namespace island {
@@ -420,185 +423,462 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         SetLastError(ERROR_ACCESS_DENIED);
         winrt::throw_last_error();
     }
-    Handle pipe(CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, pipeSec->attributes()));
-    if (pipe.value == INVALID_HANDLE_VALUE) winrt::throw_last_error();
-    Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-    if (!ready.value) winrt::throw_last_error();
-    Model model(server,window);
+
+    struct PipeSlot {
+        enum class State {
+            Disconnected,
+            Connecting,
+            Reading,
+        };
+
+        Handle pipe;
+        Handle event;
+        OVERLAPPED ov{};
+        State state = State::Disconnected;
+        bool ioPending = false;
+        char buffer[4096]{};
+        pipe_framing::PipeRequestFrameReader frameReader{pipe_framing::kMaxPipeRequestBytes};
+        std::string leftover;
+        bool isFirstRequest = true;
+        bool hasStartedFrame = false;
+        uint64_t deadlineMs = 0;
+
+        PipeSlot(HANDLE pipeHandle, HANDLE eventHandle)
+            : pipe(pipeHandle), event(eventHandle) {}
+
+        void resetSession() {
+            frameReader = pipe_framing::PipeRequestFrameReader(pipe_framing::kMaxPipeRequestBytes);
+            leftover.clear();
+            isFirstRequest = true;
+            hasStartedFrame = false;
+            deadlineMs = 0;
+        }
+    };
+
+    constexpr std::size_t kSlotCount = static_cast<std::size_t>(pipe_framing::kMaxPipeInstances);
+    std::vector<std::unique_ptr<PipeSlot>> slots;
+    slots.reserve(kSlotCount);
+    for (std::size_t i = 0; i < kSlotCount; ++i) {
+        DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if (i == 0) {
+            openMode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        HANDLE rawPipe = CreateNamedPipeW(
+            path.c_str(),
+            openMode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            pipe_framing::kMaxPipeInstances,
+            65536,
+            65536,
+            0,
+            pipeSec->attributes());
+        if (rawPipe == INVALID_HANDLE_VALUE) {
+            winrt::throw_last_error();
+        }
+        HANDLE rawEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!rawEvent) {
+            CloseHandle(rawPipe);
+            winrt::throw_last_error();
+        }
+        slots.push_back(std::make_unique<PipeSlot>(rawPipe, rawEvent));
+    }
+
+    auto cancelSlotIo = [](PipeSlot& slot) noexcept {
+        if (slot.ioPending && slot.pipe.value != INVALID_HANDLE_VALUE) {
+            CancelIoEx(slot.pipe.value, &slot.ov);
+            DWORD drained = 0;
+            GetOverlappedResult(slot.pipe.value, &slot.ov, &drained, TRUE);
+            slot.ioPending = false;
+        }
+    };
+
+    struct SlotIoGuard {
+        std::vector<std::unique_ptr<PipeSlot>>& list;
+        decltype(cancelSlotIo)& cancel;
+        ~SlotIoGuard() {
+            for (auto& slotPtr : list) {
+                if (!slotPtr) continue;
+                cancel(*slotPtr);
+                if (slotPtr->state == PipeSlot::State::Reading && slotPtr->pipe.value != INVALID_HANDLE_VALUE) {
+                    DisconnectNamedPipe(slotPtr->pipe.value);
+                }
+                slotPtr->state = PipeSlot::State::Disconnected;
+            }
+        }
+    } slotIoGuard{slots, cancelSlotIo};
+
+    Model model(server, window);
     ipc_cache::ResponseCache<ipc_cache::StateResponseKey> stateCache;
-    HANDLE events[]{server.stop.value,ready.value,server.inputReady.value,server.activateEvent.value};
-    auto io = [&](auto operation, DWORD timeout, DWORD& bytes) {
+
+    auto slotIo = [&](PipeSlot& slot, auto operation, DWORD timeout, DWORD& bytes) {
         OVERLAPPED async{};
-        async.hEvent = ready.value;
-        ResetEvent(ready.value);
+        async.hEvent = slot.event.value;
+        ResetEvent(slot.event.value);
         if (!operation(&async)) {
             if (GetLastError() != ERROR_IO_PENDING) return false;
-            const auto end = GetTickCount64()+timeout;
+            HANDLE localEvents[]{server.stop.value, slot.event.value, server.inputReady.value, server.activateEvent.value};
+            const auto end = GetTickCount64() + timeout;
             while (true) {
-                auto now = GetTickCount64();
-                auto interval = timeout==INFINITE ? model.delay() : static_cast<DWORD>(std::min<ULONGLONG>(model.delay(),end>now ? end-now : 0));
-                auto result = MsgWaitForMultipleObjectsEx(4,events,interval,QS_HOTKEY,MWMO_INPUTAVAILABLE);
-                if (result==WAIT_OBJECT_0+1) break;
-                if (result==WAIT_TIMEOUT || result==WAIT_OBJECT_0+2 || result==WAIT_OBJECT_0+3 || result==WAIT_OBJECT_0+4) {
+                const auto now = GetTickCount64();
+                const auto interval = timeout == INFINITE
+                    ? model.delay()
+                    : static_cast<DWORD>(std::min<ULONGLONG>(model.delay(), end > now ? end - now : 0));
+                const auto result = MsgWaitForMultipleObjectsEx(4, localEvents, interval, QS_HOTKEY, MWMO_INPUTAVAILABLE);
+                if (result == WAIT_OBJECT_0 + 1) break;
+                if (result == WAIT_TIMEOUT || result == WAIT_OBJECT_0 + 2 || result == WAIT_OBJECT_0 + 3 || result == WAIT_OBJECT_0 + 4) {
                     try {
                         model.tick();
-                        if (result==WAIT_OBJECT_0+2) model.input();
-                        if (result==WAIT_OBJECT_0+3) {
+                        if (result == WAIT_OBJECT_0 + 2) model.input();
+                        if (result == WAIT_OBJECT_0 + 3) {
                             model.activateFromSecondInstance();
                             if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
                         }
-                        if (result==WAIT_OBJECT_0+4) model.hotkey();
+                        if (result == WAIT_OBJECT_0 + 4) model.hotkey();
                     } catch (...) {
-                        CancelIoEx(pipe.value,&async);
-                        GetOverlappedResult(pipe.value,&async,&bytes,TRUE);
+                        CancelIoEx(slot.pipe.value, &async);
+                        GetOverlappedResult(slot.pipe.value, &async, &bytes, TRUE);
                         throw;
                     }
-                    if (timeout==INFINITE || GetTickCount64()<end) continue;
+                    if (timeout == INFINITE || GetTickCount64() < end) continue;
                 }
-                CancelIoEx(pipe.value,&async);
-                GetOverlappedResult(pipe.value,&async,&bytes,TRUE);
+                CancelIoEx(slot.pipe.value, &async);
+                GetOverlappedResult(slot.pipe.value, &async, &bytes, TRUE);
                 return false;
             }
         }
-        return GetOverlappedResult(pipe.value,&async,&bytes,FALSE) != FALSE;
+        return GetOverlappedResult(slot.pipe.value, &async, &bytes, FALSE) != FALSE;
     };
-    started.set_value();
-    bool shutdownDone = false;
-    while (WaitForSingleObject(server.stop.value,0) == WAIT_TIMEOUT) {
-        DWORD bytes{};
-        bool connected = io([&](OVERLAPPED* async){ return ConnectNamedPipe(pipe.value,async); },INFINITE,bytes);
-        if (!connected && GetLastError()!=ERROR_PIPE_CONNECTED) {
-            DisconnectNamedPipe(pipe.value);
-            continue;
+
+    auto slotReadSync = [&](PipeSlot& slot, DWORD timeout, DWORD& outBytes) {
+        return slotIo(slot, [&](OVERLAPPED* async) {
+            return ReadFile(slot.pipe.value, slot.buffer, sizeof(slot.buffer), nullptr, async);
+        }, timeout, outBytes) && outBytes > 0;
+    };
+
+    auto writeFull = [&](PipeSlot& slot, std::string_view payload) {
+        const auto writeDeadline = GetTickCount64() + 8000;
+        return pipe_framing::writeAllChunks(payload, [&](const char* ptr, std::size_t len, std::size_t& outWritten) {
+            const auto now = GetTickCount64();
+            if (now >= writeDeadline) return false;
+            const DWORD rem = static_cast<DWORD>(std::min<ULONGLONG>(writeDeadline - now, 4000));
+            DWORD chunkWritten = 0;
+            if (!slotIo(slot, [&](OVERLAPPED* async) {
+                return WriteFile(slot.pipe.value, ptr, static_cast<DWORD>(len), nullptr, async);
+            }, rem, chunkWritten)) {
+                return false;
+            }
+            outWritten = static_cast<std::size_t>(chunkWritten);
+            return outWritten > 0;
+        });
+    };
+
+    auto startConnect = [&](PipeSlot& slot) {
+        cancelSlotIo(slot);
+        if (slot.state == PipeSlot::State::Reading) {
+            DisconnectNamedPipe(slot.pipe.value);
         }
-        if (!pipe_security::verifyConnectedPipeClient(pipe.value)) {
-            DisconnectNamedPipe(pipe.value);
-            continue;
+        slot.resetSession();
+        slot.state = PipeSlot::State::Connecting;
+        slot.ov = OVERLAPPED{};
+        slot.ov.hEvent = slot.event.value;
+        ResetEvent(slot.event.value);
+        if (ConnectNamedPipe(slot.pipe.value, &slot.ov)) {
+            slot.ioPending = false;
+            SetEvent(slot.event.value);
+            return;
         }
-        char buffer[4096];
-        auto read = [&](DWORD timeout) {
-            return io([&](OVERLAPPED* async){ return ReadFile(pipe.value,buffer,sizeof(buffer),nullptr,async); },timeout,bytes) && bytes;
-        };
-        auto writeFull = [&](std::string_view payload) {
-            const auto writeDeadline = GetTickCount64() + 8000;
-            return pipe_framing::writeAllChunks(payload, [&](const char* ptr, std::size_t len, std::size_t& outWritten) {
-                const auto now = GetTickCount64();
-                if (now >= writeDeadline) return false;
-                const DWORD rem = static_cast<DWORD>(std::min<ULONGLONG>(writeDeadline - now, 4000));
-                DWORD chunkWritten = 0;
-                if (!io([&](OVERLAPPED* async){
-                    return WriteFile(pipe.value, ptr, static_cast<DWORD>(len), nullptr, async);
-                }, rem, chunkWritten)) {
-                    return false;
+        const DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            slot.ioPending = true;
+        } else if (err == ERROR_PIPE_CONNECTED) {
+            slot.ioPending = false;
+            SetEvent(slot.event.value);
+        } else {
+            DisconnectNamedPipe(slot.pipe.value);
+            slot.state = PipeSlot::State::Disconnected;
+            slot.ioPending = false;
+        }
+    };
+
+    auto feedChunk = [](PipeSlot& slot, std::string_view chunk) {
+        if (!slot.hasStartedFrame) {
+            slot.hasStartedFrame = true;
+            slot.deadlineMs = GetTickCount64() + pipe_framing::kFrameBodyTimeoutMs;
+        }
+        const auto nlPos = chunk.find('\n');
+        if (nlPos != std::string_view::npos && nlPos + 1 < chunk.size()) {
+            slot.frameReader.append(chunk.substr(0, nlPos + 1));
+            slot.leftover.assign(chunk.data() + nlPos + 1, chunk.size() - (nlPos + 1));
+        } else {
+            slot.frameReader.append(chunk);
+        }
+    };
+
+    auto processReadyFrame = [&](PipeSlot& slot, bool& exitRequested) -> bool {
+        slot.isFirstRequest = false;
+        if (slot.frameReader.status() == pipe_framing::FrameStatus::TooLarge) {
+            // Drain remaining bytes of an oversized synchronous write (bounded) so the
+            // client can finish WriteFile and read the structured JSON error cleanly.
+            if (!slot.frameReader.sawNewlineWhileOversized()) {
+                std::size_t drained = 0;
+                const auto drainDeadline = GetTickCount64() + 500;
+                DWORD drainBytes = 0;
+                while (drained < pipe_framing::kMaxPipeDrainBytes &&
+                       GetTickCount64() < drainDeadline &&
+                       slotReadSync(slot, 150, drainBytes)) {
+                    drained += drainBytes;
+                    if (std::string_view(slot.buffer, drainBytes).find('\n') != std::string_view::npos) break;
                 }
-                outWritten = static_cast<std::size_t>(chunkWritten);
-                return outWritten > 0;
-            });
-        };
-        bool exitRequested = false;
+            }
+            const std::string errResp = pipe_framing::oversizedRequestErrorJson();
+            if (writeFull(slot, errResp)) {
+                DWORD drainAck = 0;
+                slotReadSync(slot, 250, drainAck);
+            }
+            return false;
+        }
         bool closeRequested = false;
-        bool isFirstRequest = true;
-        std::string leftover;
-        constexpr DWORD kKeepAliveIdleMs = pipe_framing::kKeepAliveIdleMs;
-        while (WaitForSingleObject(server.stop.value, 0) == WAIT_TIMEOUT && !exitRequested && !closeRequested) {
-            pipe_framing::PipeRequestFrameReader frameReader(pipe_framing::kMaxPipeRequestBytes);
-            if (!leftover.empty()) {
-                const auto nlPos = leftover.find('\n');
+        std::string response;
+        try {
+            model.tick();
+            if (WaitForSingleObject(server.inputReady.value, 0) == WAIT_OBJECT_0) model.input();
+            if (server.activateEvent.value && WaitForSingleObject(server.activateEvent.value, 0) == WAIT_OBJECT_0) {
+                model.activateFromSecondInstance();
+                if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
+            }
+            model.hotkey();
+            response = reply(server, model, stateCache, slot.frameReader.line(), exitRequested, closeRequested);
+        } catch (const wchar_t* message) {
+            JsonObject failure;
+            failure.SetNamedValue(L"success", flag(false));
+            failure.SetNamedValue(L"message", str(message));
+            response = winrt::to_string(failure.Stringify()) + "\n";
+        } catch (const winrt::hresult_error& failure) {
+            std::fprintf(stderr, "request failed: 0x%08lX %s\n",
+                         static_cast<unsigned long>(failure.code()),
+                         winrt::to_string(failure.message()).c_str());
+            response = "{\"success\":false,\"message\":\"invalid request field\"}\n";
+        } catch (...) {
+            response = "{\"success\":false,\"message\":\"invalid request or storage failure\"}\n";
+        }
+        if (!writeFull(slot, response)) {
+            return false;
+        }
+        if (exitRequested) {
+            DWORD drainAck = 0;
+            slotReadSync(slot, 250, drainAck);
+            return false;
+        }
+        if (closeRequested) {
+            return false;
+        }
+        slot.frameReader = pipe_framing::PipeRequestFrameReader(pipe_framing::kMaxPipeRequestBytes);
+        slot.hasStartedFrame = false;
+        slot.deadlineMs = GetTickCount64() + pipe_framing::kKeepAliveIdleMs;
+        return true;
+    };
+
+    auto armSlotRead = [&](PipeSlot& slot, bool& exitRequested) {
+        constexpr int kMaxSyncFramesPerTurn = 2;
+        int framesHandled = 0;
+        while (slot.state == PipeSlot::State::Reading && !exitRequested) {
+            if (!slot.leftover.empty()) {
+                if (!slot.hasStartedFrame) {
+                    slot.hasStartedFrame = true;
+                    slot.deadlineMs = GetTickCount64() + pipe_framing::kFrameBodyTimeoutMs;
+                }
+                const auto nlPos = slot.leftover.find('\n');
                 if (nlPos != std::string::npos) {
-                    const std::string_view chunk(leftover.data(), nlPos + 1);
-                    frameReader.append(chunk);
-                    leftover.erase(0, nlPos + 1);
+                    const std::string_view chunk(slot.leftover.data(), nlPos + 1);
+                    slot.frameReader.append(chunk);
+                    slot.leftover.erase(0, nlPos + 1);
                 } else {
-                    frameReader.append(leftover);
-                    leftover.clear();
+                    slot.frameReader.append(slot.leftover);
+                    slot.leftover.clear();
+                }
+                if (slot.frameReader.status() != pipe_framing::FrameStatus::Incomplete) {
+                    if (!processReadyFrame(slot, exitRequested)) {
+                        if (exitRequested) {
+                            DisconnectNamedPipe(slot.pipe.value);
+                            slot.state = PipeSlot::State::Disconnected;
+                        } else {
+                            startConnect(slot);
+                        }
+                        return;
+                    }
+                    ++framesHandled;
+                    if (framesHandled >= kMaxSyncFramesPerTurn && !slot.leftover.empty()) {
+                        SetEvent(slot.event.value);
+                        return;
+                    }
+                    continue;
                 }
             }
-            const uint64_t frameStartMs = GetTickCount64();
-            uint64_t frameDeadlineMs = frameStartMs + (isFirstRequest ? pipe_framing::kFirstRequestTimeoutMs : pipe_framing::kFrameBodyTimeoutMs);
-            bool hasStartedFrame = isFirstRequest || !frameReader.line().empty();
-            bool clientDisconnected = false;
-            while (frameReader.status() == pipe_framing::FrameStatus::Incomplete) {
-                const uint64_t nowMs = GetTickCount64();
-                const auto policy = pipe_framing::computeFrameReadPolicy(
-                    isFirstRequest, hasStartedFrame && !isFirstRequest, nowMs, frameDeadlineMs, kKeepAliveIdleMs);
-                if (policy.expired) {
-                    clientDisconnected = true;
-                    break;
-                }
-                if (!read(static_cast<DWORD>(policy.timeoutMs))) {
-                    clientDisconnected = true;
-                    break;
-                }
-                if (!hasStartedFrame) {
-                    hasStartedFrame = true;
-                    frameDeadlineMs = GetTickCount64() + pipe_framing::kFrameBodyTimeoutMs;
-                }
-                const std::string_view chunk(buffer, bytes);
-                const auto nlPos = chunk.find('\n');
-                if (nlPos != std::string_view::npos && nlPos + 1 < chunk.size()) {
-                    frameReader.append(chunk.substr(0, nlPos + 1));
-                    leftover.assign(chunk.data() + nlPos + 1, chunk.size() - (nlPos + 1));
-                } else {
-                    frameReader.append(chunk);
-                }
+            const uint64_t nowMs = GetTickCount64();
+            const auto policy = pipe_framing::computeFrameReadPolicy(
+                slot.isFirstRequest,
+                slot.hasStartedFrame && !slot.isFirstRequest,
+                nowMs,
+                slot.deadlineMs,
+                pipe_framing::kKeepAliveIdleMs);
+            if (policy.expired) {
+                startConnect(slot);
+                return;
             }
-            if (clientDisconnected && frameReader.status() == pipe_framing::FrameStatus::Incomplete) {
-                break;
-            }
-            isFirstRequest = false;
-            if (frameReader.status() == pipe_framing::FrameStatus::TooLarge) {
-                // Drain remaining bytes of an oversized synchronous write (bounded) so the
-                // client can finish WriteFile and read the structured JSON error cleanly.
-                if (!frameReader.sawNewlineWhileOversized()) {
-                    std::size_t drained = 0;
-                    const auto drainDeadline = GetTickCount64() + 500;
-                    while (drained < pipe_framing::kMaxPipeDrainBytes && GetTickCount64() < drainDeadline && read(150)) {
-                        drained += bytes;
-                        if (std::string_view(buffer, bytes).find('\n') != std::string_view::npos) break;
+            slot.ov = OVERLAPPED{};
+            slot.ov.hEvent = slot.event.value;
+            ResetEvent(slot.event.value);
+            if (ReadFile(slot.pipe.value, slot.buffer, sizeof(slot.buffer), nullptr, &slot.ov)) {
+                DWORD bytesRead = 0;
+                if (!GetOverlappedResult(slot.pipe.value, &slot.ov, &bytesRead, FALSE) || bytesRead == 0) {
+                    startConnect(slot);
+                    return;
+                }
+                feedChunk(slot, std::string_view(slot.buffer, bytesRead));
+                if (slot.frameReader.status() != pipe_framing::FrameStatus::Incomplete) {
+                    if (!processReadyFrame(slot, exitRequested)) {
+                        if (exitRequested) {
+                            DisconnectNamedPipe(slot.pipe.value);
+                            slot.state = PipeSlot::State::Disconnected;
+                        } else {
+                            startConnect(slot);
+                        }
+                        return;
+                    }
+                    ++framesHandled;
+                    if (framesHandled >= kMaxSyncFramesPerTurn) {
+                        SetEvent(slot.event.value);
+                        return;
                     }
                 }
-                const std::string errResp = pipe_framing::oversizedRequestErrorJson();
-                if (writeFull(errResp)) {
-                    read(250);
+                continue;
+            }
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                slot.ioPending = true;
+                return;
+            }
+            startConnect(slot);
+            return;
+        }
+    };
+
+    auto handleSlotEvent = [&](PipeSlot& slot, bool& exitRequested) {
+        if (slot.state == PipeSlot::State::Connecting) {
+            bool connected = false;
+            if (slot.ioPending) {
+                DWORD bytes = 0;
+                connected = GetOverlappedResult(slot.pipe.value, &slot.ov, &bytes, FALSE) != FALSE;
+                slot.ioPending = false;
+            } else {
+                connected = true;
+            }
+            ResetEvent(slot.event.value);
+            if (!connected || !pipe_security::verifyConnectedPipeClient(slot.pipe.value)) {
+                DisconnectNamedPipe(slot.pipe.value);
+                slot.state = PipeSlot::State::Disconnected;
+                startConnect(slot);
+                return;
+            }
+            slot.resetSession();
+            slot.state = PipeSlot::State::Reading;
+            slot.isFirstRequest = true;
+            slot.hasStartedFrame = true;
+            slot.deadlineMs = GetTickCount64() + pipe_framing::kFirstRequestTimeoutMs;
+            armSlotRead(slot, exitRequested);
+            return;
+        }
+        if (slot.state == PipeSlot::State::Reading) {
+            if (slot.ioPending) {
+                DWORD bytesRead = 0;
+                const BOOL ok = GetOverlappedResult(slot.pipe.value, &slot.ov, &bytesRead, FALSE);
+                slot.ioPending = false;
+                ResetEvent(slot.event.value);
+                if (!ok || bytesRead == 0) {
+                    startConnect(slot);
+                    return;
                 }
-                break;
-            }
-            std::string response;
-            try {
-                model.tick();
-                if (WaitForSingleObject(server.inputReady.value,0)==WAIT_OBJECT_0) model.input();
-                if (server.activateEvent.value && WaitForSingleObject(server.activateEvent.value,0)==WAIT_OBJECT_0) {
-                    model.activateFromSecondInstance();
-                    if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
+                feedChunk(slot, std::string_view(slot.buffer, bytesRead));
+                if (slot.frameReader.status() != pipe_framing::FrameStatus::Incomplete) {
+                    if (!processReadyFrame(slot, exitRequested)) {
+                        if (exitRequested) {
+                            DisconnectNamedPipe(slot.pipe.value);
+                            slot.state = PipeSlot::State::Disconnected;
+                        } else {
+                            startConnect(slot);
+                        }
+                        return;
+                    }
                 }
-                model.hotkey();
-                response = reply(server,model,stateCache,frameReader.line(),exitRequested,closeRequested);
+            } else {
+                ResetEvent(slot.event.value);
             }
-            catch (const wchar_t* message) {
-                JsonObject failure;
-                failure.SetNamedValue(L"success",flag(false));
-                failure.SetNamedValue(L"message",str(message));
-                response = winrt::to_string(failure.Stringify())+"\n";
-            } catch (const winrt::hresult_error& failure) {
-                std::fprintf(stderr,"request failed: 0x%08lX %s\n",static_cast<unsigned long>(failure.code()),winrt::to_string(failure.message()).c_str());
-                response = "{\"success\":false,\"message\":\"invalid request field\"}\n";
-            } catch (...) { response = "{\"success\":false,\"message\":\"invalid request or storage failure\"}\n"; }
-            if (!writeFull(response)) {
-                break;
-            }
-            if (exitRequested) {
-                read(250);
-                break;
-            }
-            if (closeRequested) {
-                break;
+            armSlotRead(slot, exitRequested);
+        }
+    };
+
+    for (auto& slotPtr : slots) {
+        startConnect(*slotPtr);
+    }
+
+    constexpr DWORD kFixedEvents = 3;
+    std::array<HANDLE, kFixedEvents + kSlotCount> waitHandles{};
+    waitHandles[0] = server.stop.value;
+    waitHandles[1] = server.inputReady.value;
+    waitHandles[2] = server.activateEvent.value;
+    for (std::size_t i = 0; i < kSlotCount; ++i) {
+        waitHandles[kFixedEvents + i] = slots[i]->event.value;
+    }
+
+    started.set_value();
+    bool shutdownDone = false;
+    bool exitRequested = false;
+    std::size_t roundRobinStart = 0;
+    while (WaitForSingleObject(server.stop.value, 0) == WAIT_TIMEOUT && !exitRequested) {
+        const uint64_t nowMs = GetTickCount64();
+        std::array<uint64_t, kSlotCount> activeDeadlines{};
+        for (std::size_t i = 0; i < kSlotCount; ++i) {
+            auto& slot = *slots[i];
+            if (slot.state == PipeSlot::State::Disconnected) {
+                startConnect(slot);
+            } else if (slot.state == PipeSlot::State::Reading) {
+                if (pipe_framing::isPipeDeadlineExpired(nowMs, slot.deadlineMs)) {
+                    startConnect(slot);
+                } else {
+                    activeDeadlines[i] = slot.deadlineMs;
+                }
             }
         }
-        DisconnectNamedPipe(pipe.value);
+        const DWORD interval = static_cast<DWORD>(pipe_framing::computePipeWaitTimeoutMs(
+            static_cast<uint32_t>(model.delay()), nowMs, activeDeadlines.data(), activeDeadlines.size()));
+        const DWORD totalHandles = static_cast<DWORD>(waitHandles.size());
+        const DWORD result = MsgWaitForMultipleObjectsEx(
+            totalHandles, waitHandles.data(), interval, QS_HOTKEY, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_OBJECT_0) {
+            break;
+        }
+        if (result == WAIT_TIMEOUT || result == WAIT_OBJECT_0 + 1 || result == WAIT_OBJECT_0 + 2 || result == WAIT_OBJECT_0 + totalHandles) {
+            model.tick();
+            if (result == WAIT_OBJECT_0 + 1) model.input();
+            if (result == WAIT_OBJECT_0 + 2) {
+                model.activateFromSecondInstance();
+                if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
+            }
+            if (result == WAIT_OBJECT_0 + totalHandles) model.hotkey();
+        }
+        // Fair round-robin sweep across all signaled pipe slots so a busy
+        // persistent client on slot 0 cannot starve secondary clients.
+        for (std::size_t offset = 0; offset < kSlotCount && !exitRequested; ++offset) {
+            const std::size_t idx = (roundRobinStart + offset) % kSlotCount;
+            auto& slot = *slots[idx];
+            if (WaitForSingleObject(slot.event.value, 0) == WAIT_OBJECT_0) {
+                handleSlotEvent(slot, exitRequested);
+            }
+        }
+        roundRobinStart = (roundRobinStart + 1) % kSlotCount;
         if (exitRequested) {
             shutdownDone = true;
-            PostMessageW(window,WM_CLOSE,0,0);
+            PostMessageW(window, WM_CLOSE, 0, 0);
             break;
         }
     }
