@@ -422,6 +422,31 @@ inline std::vector<std::wstring> collectUntrustedSearchDirsW() {
     return dirs;
 }
 
+inline std::wstring expandLongPathIfPossibleW(const std::wstring& p) {
+    if (p.empty()) return {};
+    const DWORD needed = GetLongPathNameW(p.c_str(), nullptr, 0);
+    if (needed == 0 || needed > 32768u) return p;
+    std::wstring out(needed, L'\0');
+    const DWORD got = GetLongPathNameW(p.c_str(), out.data(), needed);
+    if (got == 0 || got >= needed) return p;
+    out.resize(got);
+    return out;
+}
+
+inline std::vector<std::wstring> expandUntrustedDirsW(const std::vector<std::wstring>& untrustedDirs) {
+    std::vector<std::wstring> out;
+    out.reserve(untrustedDirs.size() * 2);
+    for (const auto& d : untrustedDirs) {
+        if (d.empty()) continue;
+        out.push_back(d);
+        const std::wstring expanded = expandLongPathIfPossibleW(d);
+        if (!expanded.empty() && expanded != d) {
+            out.push_back(expanded);
+        }
+    }
+    return out;
+}
+
 /// 校验候选本地 CLI 可执行文件：
 /// 1) 强制盘符绝对路径与严格 .exe（allowCmd==true 时允许 .cmd）语法；
 /// 2) 检查文件属性存在且非目录；
@@ -436,7 +461,8 @@ inline std::filesystem::path verifyTrustedCliFileW(const std::filesystem::path& 
     if (!isSafeCliExecutablePath(raw, allowCmd)) {
         return {};
     }
-    if (!allowInsideUntrusted && isPathInUntrustedDirs(raw, untrustedDirs)) {
+    const auto normalizedUntrusted = expandUntrustedDirsW(untrustedDirs);
+    if (!allowInsideUntrusted && isPathInUntrustedDirs(raw, normalizedUntrusted)) {
         return {};
     }
     const DWORD attrs = GetFileAttributesW(raw.c_str());
@@ -485,7 +511,7 @@ inline std::filesystem::path verifyTrustedCliFileW(const std::filesystem::path& 
                 if (!isSafeCliExecutablePath(finalPath, allowCmd)) {
                     return {};
                 }
-                if (!allowInsideUntrusted && isPathInUntrustedDirs(finalPath, untrustedDirs)) {
+                if (!allowInsideUntrusted && isPathInUntrustedDirs(finalPath, normalizedUntrusted)) {
                     return {};
                 }
             }
@@ -529,7 +555,7 @@ inline std::filesystem::path verifyTrustedCliFileW(const std::filesystem::path& 
     if (!isSafeCliExecutablePath(finalPath, allowCmd)) {
         return {};
     }
-    if (!allowInsideUntrusted && isPathInUntrustedDirs(finalPath, untrustedDirs)) {
+    if (!allowInsideUntrusted && isPathInUntrustedDirs(finalPath, normalizedUntrusted)) {
         return {};
     }
     return std::filesystem::path(finalPath);

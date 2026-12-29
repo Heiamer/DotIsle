@@ -340,18 +340,60 @@ inline bool evaluateModuleLoadPolicy(
 
 #ifdef _WIN32
 
+inline std::filesystem::path normalizeControlledRootWin32(const std::filesystem::path& p) {
+    if (p.empty()) return {};
+    HANDLE hDir = CreateFileW(
+        p.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (hDir != INVALID_HANDLE_VALUE) {
+        const DWORD needed = GetFinalPathNameByHandleW(hDir, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (needed > 0 && needed <= 32768u) {
+            std::wstring finalWide(needed, L'\0');
+            const DWORD got = GetFinalPathNameByHandleW(
+                hDir, finalWide.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            CloseHandle(hDir);
+            if (got > 0 && got < needed) {
+                finalWide.resize(got);
+                if (finalWide.size() >= 4 && finalWide.compare(0, 4, L"\\\\?\\") == 0 &&
+                    !(finalWide.size() >= 8 && _wcsnicmp(finalWide.c_str(), L"\\\\?\\UNC\\", 8) == 0)) {
+                    finalWide.erase(0, 4);
+                }
+                return std::filesystem::path(finalWide);
+            }
+        } else {
+            CloseHandle(hDir);
+        }
+    }
+    const std::wstring raw = p.wstring();
+    const DWORD longNeeded = GetLongPathNameW(raw.c_str(), nullptr, 0);
+    if (longNeeded > 0 && longNeeded <= 32768u) {
+        std::wstring longBuf(longNeeded, L'\0');
+        const DWORD longGot = GetLongPathNameW(raw.c_str(), longBuf.data(), longNeeded);
+        if (longGot > 0 && longGot < longNeeded) {
+            longBuf.resize(longGot);
+            return std::filesystem::path(longBuf);
+        }
+    }
+    return p;
+}
+
 inline std::vector<std::string> defaultControlledModuleRoots() {
     std::vector<std::string> roots;
     wchar_t selfPath[32768]{};
     const DWORD selfLen = GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
     if (selfLen > 0 && selfLen < ARRAYSIZE(selfPath)) {
         const auto appDir = std::filesystem::path(selfPath).parent_path();
-        if (!appDir.empty()) roots.push_back(detail::pathToUtf8String(appDir));
+        if (!appDir.empty()) roots.push_back(detail::pathToUtf8String(normalizeControlledRootWin32(appDir)));
     }
     wchar_t dataBuf[32768]{};
     const DWORD dataLen = GetEnvironmentVariableW(L"LYRICISLAND_NATIVE_DATA", dataBuf, ARRAYSIZE(dataBuf));
     if (dataLen > 0 && dataLen < ARRAYSIZE(dataBuf)) {
-        const std::filesystem::path dataDir(std::wstring(dataBuf, dataLen));
+        const std::filesystem::path dataDir = normalizeControlledRootWin32(std::filesystem::path(std::wstring(dataBuf, dataLen)));
         roots.push_back(detail::pathToUtf8String(dataDir / "Cache" / "ModuleStage"));
         roots.push_back(detail::pathToUtf8String(dataDir / "Cache" / "ModuleBackups"));
     }
@@ -800,7 +842,10 @@ inline std::optional<LockedModuleSession> verifyModuleBeforeExecutableLoad(
         } else {
             activePolicy.controlledRoots.reserve(controlledRoots.size());
             for (const auto& r : controlledRoots) {
-                if (!r.empty()) activePolicy.controlledRoots.push_back(detail::pathToUtf8String(r));
+                if (!r.empty()) {
+                    activePolicy.controlledRoots.push_back(
+                        detail::pathToUtf8String(normalizeControlledRootWin32(r)));
+                }
             }
         }
         activePolicy.hostProcessThumbprint = queryCurrentHostProcessThumbprint();
