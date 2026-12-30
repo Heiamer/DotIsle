@@ -1132,6 +1132,121 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
         self.assertEqual(len(errs), 3)
         self.assertTrue(all("Node.js 20" in e for e in errs))
 
+    def test_gitcode_post_publish_verification_requires_gitcode_token_env(self) -> None:
+        for wf_name in ("windows-cpp-release.yml", "publish-release-mirrors.yml"):
+            with self.subTest(workflow=wf_name):
+                data = gate.load_workflow_yaml(REPO_ROOT / ".github" / "workflows" / wf_name)
+                self.assertEqual(gate.validate_release_env_hardening(wf_name, data), [])
+
+                step = gate._find_step(data, "mirror-gitcode", "Anonymous GitCode post-publish verification")
+                self.assertIsNotNone(step)
+                assert step is not None
+                step.pop("env", None)
+                errs = gate.validate_release_env_hardening(wf_name, data)
+                self.assertTrue(
+                    any("GITCODE_TOKEN" in e and "Anonymous GitCode post-publish verification" in e for e in errs),
+                    msg=str(errs),
+                )
+
+    def test_all_checkout_steps_require_persist_credentials_false(self) -> None:
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        for wf_path in sorted(workflows_dir.glob("*.yml")):
+            data = gate.load_workflow_yaml(wf_path)
+            self.assertEqual(
+                gate.validate_checkout_persist_credentials(wf_path.name, data),
+                [],
+                msg=f"{wf_path.name} has checkout without persist-credentials: false",
+            )
+
+        bad_wf = {
+            "jobs": {
+                "build": {
+                    "steps": [
+                        {"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
+                        {
+                            "name": "Explicit true",
+                            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                            "with": {"persist-credentials": True},
+                        },
+                    ]
+                }
+            }
+        }
+        errs = gate.validate_checkout_persist_credentials("bad.yml", bad_wf)
+        self.assertEqual(len(errs), 2)
+        self.assertTrue(all("persist-credentials: false" in e for e in errs))
+
+    def test_ci_requires_standalone_workflow_and_package_manifest_gates(self) -> None:
+        ci_data = gate.load_workflow_yaml(REPO_ROOT / ".github" / "workflows" / "ci.yml")
+        self.assertEqual(gate.validate_ci_required_gates("ci.yml", ci_data), [])
+
+        stripped_ci = {
+            "jobs": {
+                "lint-and-python-tests": {
+                    "steps": [{"name": "Only ruff", "run": "ruff check --config ruff.toml ."}]
+                }
+            }
+        }
+        errs = gate.validate_ci_required_gates("ci.yml", stripped_ci)
+        self.assertEqual(len(errs), 2)
+        self.assertTrue(any("check_release_workflows.py" in e for e in errs))
+        self.assertTrue(any("generate_package_manifests.py --check" in e for e in errs))
+
+    def test_go_fuzz_discovery_covers_all_targets_and_rejects_omission(self) -> None:
+        discovered = gate.discover_go_fuzz_targets(REPO_ROOT)
+        self.assertGreaterEqual(len(discovered), 8)
+        self.assertIn("FuzzValidateBackupDataFiles", discovered)
+
+        for wf_name in ("ci.yml", "windows-cpp-release.yml"):
+            with self.subTest(workflow=wf_name):
+                data = gate.load_workflow_yaml(REPO_ROOT / ".github" / "workflows" / wf_name)
+                self.assertEqual(gate.validate_go_fuzz_coverage(wf_name, data, REPO_ROOT), [])
+
+        omitted_ci = {
+            "jobs": {
+                "go-test-and-build": {
+                    "steps": [
+                        {
+                            "name": "Hardcoded 7 fuzz targets",
+                            "run": (
+                                "go test -run='^$' -fuzz=^FuzzTbLyricsfile$ ./lyrics\n"
+                                "go test -run='^$' -fuzz=^FuzzParseJSON$ ./lyrics\n"
+                                "go test -run='^$' -fuzz=^FuzzTbScoreAndVariants$ ./lyrics\n"
+                                "go test -run='^$' -fuzz=^FuzzPreviewAndPlainHTML$ ./mailbox\n"
+                                "go test -run='^$' -fuzz=^FuzzValidateAccount$ ./mailbox\n"
+                                "go test -run='^$' -fuzz=^FuzzLocalAPICommandPayload$ ./localapi\n"
+                                "go test -run='^$' -fuzz=^FuzzParseJSONStrictAndBackupValidation$ ./prefs\n"
+                            ),
+                        }
+                    ]
+                }
+            }
+        }
+        errs = gate.validate_go_fuzz_coverage("ci.yml", omitted_ci, REPO_ROOT)
+        self.assertEqual(len(errs), 1)
+        self.assertIn("FuzzValidateBackupDataFiles", errs[0])
+
+    def test_workflow_template_sync_and_real_package_manifests_check(self) -> None:
+        self.assertEqual(gate.validate_workflow_template_sync(REPO_ROOT), [])
+
+        with tempfile.TemporaryDirectory(prefix="tpl-drift-") as tmp:
+            fake = Path(tmp)
+            (fake / ".github" / "workflows").mkdir(parents=True)
+            (fake / "tools" / "ci-templates").mkdir(parents=True)
+            (fake / ".github" / "workflows" / "ci.yml").write_text("name: A\n", encoding="utf-8")
+            (fake / "tools" / "ci-templates" / "ci.yml").write_text("name: B\n", encoding="utf-8")
+            drift = gate.validate_workflow_template_sync(fake)
+            self.assertEqual(len(drift), 1)
+            self.assertIn("ci.yml", drift[0])
+
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "tools" / "generate_package_manifests.py"), "--check", "--repo-root", str(REPO_ROOT)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

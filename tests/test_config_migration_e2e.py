@@ -9,13 +9,20 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.verification_contract import resolve_source_version
+
 CPP_BACKUP_H = REPO_ROOT / "Cpp" / "island-core" / "src" / "config_backup.h"
 CPP_BACKUP_CPP = REPO_ROOT / "Cpp" / "island-core" / "src" / "config_backup.cpp"
+CPP_VERSION_HEADER_IN = REPO_ROOT / "Cpp" / "island-core" / "src" / "dotisle_version.h.in"
 CPP_BACKUP_TEST = REPO_ROOT / "Cpp" / "island-core" / "tests" / "config_backup_test.cpp"
 CPP_SETTINGS_CPP = REPO_ROOT / "Cpp" / "island-core" / "src" / "settings.cpp"
 GO_PREFS_DIR = REPO_ROOT / "Go" / "settings-center" / "prefs"
@@ -148,59 +155,81 @@ class ConfigMigrationE2ETests(unittest.TestCase):
             return env_go
         return shutil.which("go")
 
+    def _render_dotisle_version_header(self, generated_dir: Path) -> Path:
+        self.assertTrue(
+            CPP_VERSION_HEADER_IN.is_file(),
+            f"缺少版本头文件模板: {CPP_VERSION_HEADER_IN}",
+        )
+        version = resolve_source_version(REPO_ROOT)
+        template = CPP_VERSION_HEADER_IN.read_text(encoding="utf-8")
+        self.assertIn(
+            "@PROJECT_VERSION@",
+            template,
+            f"版本头文件模板缺少 @PROJECT_VERSION@ 占位符: {CPP_VERSION_HEADER_IN}",
+        )
+        rendered = template.replace("@PROJECT_VERSION@", version)
+        generated_dir.mkdir(parents=True, exist_ok=True)
+        (generated_dir / "dotisle_version.h").write_text(rendered, encoding="utf-8")
+        return generated_dir
+
     def _compile_cpp_backup_binary(self, sources: list[Path], out_bin: Path, *, asan: bool = False) -> None:
-        if os.name == "nt":
-            cl = shutil.which("cl")
-            gxx = shutil.which("g++")
-            if cl:
+        with tempfile.TemporaryDirectory(prefix="dotisle_ver_hdr_") as gen_tmp:
+            generated_include_dir = self._render_dotisle_version_header(Path(gen_tmp))
+            if os.name == "nt":
+                cl = shutil.which("cl")
+                gxx = shutil.which("g++")
+                if cl:
+                    compile_cmd = [
+                        cl,
+                        "/nologo",
+                        "/std:c++latest",
+                        "/utf-8",
+                        "/EHsc",
+                        "/W4",
+                        f"/I{CPP_BACKUP_H.parent}",
+                        f"/I{generated_include_dir}",
+                        *(str(src) for src in sources),
+                        f"/Fe:{out_bin}",
+                    ]
+                    res = subprocess.run(
+                        compile_cmd,
+                        cwd=str(out_bin.parent),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, 0, f"MSVC C++ compile failed:\n{res.stdout}\n{res.stderr}")
+                    return
+                self.assertIsNotNone(gxx, "Windows 环境下必须具备 MSVC cl.exe 或 g++ 以编译跨语言互操作驱动")
+                assert gxx is not None
                 compile_cmd = [
-                    cl,
-                    "/nologo",
-                    "/std:c++latest",
-                    "/utf-8",
-                    "/EHsc",
-                    "/W4",
-                    f"/I{CPP_BACKUP_H.parent}",
+                    gxx,
+                    "-std=c++23",
+                    f"-I{CPP_BACKUP_H.parent}",
+                    f"-I{generated_include_dir}",
                     *(str(src) for src in sources),
-                    f"/Fe:{out_bin}",
+                    "-o",
+                    str(out_bin),
                 ]
-                res = subprocess.run(
-                    compile_cmd,
-                    cwd=str(out_bin.parent),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(res.returncode, 0, f"MSVC C++ compile failed:\n{res.stdout}\n{res.stderr}")
+                res = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
                 return
-            self.assertIsNotNone(gxx, "Windows 环境下必须具备 MSVC cl.exe 或 g++ 以编译跨语言互操作驱动")
+
+            gxx = shutil.which("g++")
+            self.assertIsNotNone(gxx, "POSIX 环境下必须具备 g++ 以编译 config_backup C++23 测试")
             assert gxx is not None
             compile_cmd = [
                 gxx,
                 "-std=c++23",
+                *(["-fsanitize=address,undefined", "-Wall", "-Wextra"] if asan else []),
                 f"-I{CPP_BACKUP_H.parent}",
+                f"-I{generated_include_dir}",
                 *(str(src) for src in sources),
                 "-o",
                 str(out_bin),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
-            return
-
-        gxx = shutil.which("g++")
-        self.assertIsNotNone(gxx, "POSIX 环境下必须具备 g++ 以编译 config_backup C++23 测试")
-        assert gxx is not None
-        compile_cmd = [
-            gxx,
-            "-std=c++23",
-            *(["-fsanitize=address,undefined", "-Wall", "-Wextra"] if asan else []),
-            f"-I{CPP_BACKUP_H.parent}",
-            *(str(src) for src in sources),
-            "-o",
-            str(out_bin),
-        ]
-        res = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
-        self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
 
     def test_native_cpp_and_go_cross_platform_suites_when_available(self) -> None:
         # 1. C++ config_backup_test：Windows 优先运行已构建产物，否则直接编译运行；POSIX 使用 g++ ASan/UBSan
@@ -408,6 +437,8 @@ func main() {
                 check=False,
             )
             self.assertEqual(r1.returncode, 0, f"C++ export failed:\n{r1.stderr}")
+            exported_cpp_backup = json.loads(cpp_backup.read_text(encoding="utf-8"))
+            self.assertEqual(exported_cpp_backup.get("appVersion"), resolve_source_version(REPO_ROOT))
 
             go_dst = tmp_path / "go_dst"
             go_dst.mkdir()

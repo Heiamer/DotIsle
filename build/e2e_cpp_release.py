@@ -363,6 +363,7 @@ def _is_windows() -> bool:
 def run_live_smoke(
     runtime: Path,
     *,
+    expected_version: str | None = None,
     pipe_request_fn: Callable[..., dict[str, Any]] | None = None,
     startup_timeout_s: float = 15.0,
     exit_timeout_s: float = 10.0,
@@ -432,12 +433,23 @@ def run_live_smoke(
                 )
                 return res
 
-            # 2. 探测 state 快照确认主循环存活
+            # 2. 探测 state 快照确认主循环存活并强校验运行时版本
             try:
                 state_resp = request_fn(pipe_name, "state", None, timeout_s=5.0, connect_timeout_s=2.0)
                 if state_resp.get("success") is True:
                     res["state_ok"] = True
-                    res["state_version"] = state_resp.get("version")
+                    actual_version = state_resp.get("version")
+                    res["state_version"] = actual_version
+                    if expected_version is not None:
+                        expected_base = expected_version.strip().split("-")[0]
+                        actual_str = actual_version.strip() if isinstance(actual_version, str) else ""
+                        res["expected_version"] = expected_base
+                        if not expected_base or not actual_str or actual_str != expected_base:
+                            res["ok"] = False
+                            res["errors"].append(
+                                f"隔离冷启动 state_version 版本不匹配: 实际 {actual_version!r} != 期望 {expected_base!r}"
+                            )
+                            return res
                 else:
                     res["ok"] = False
                     res["errors"].append(f"隔离冷启动 state 探活失败: {state_resp}")
@@ -744,7 +756,7 @@ def check_assets_gate(
                                 f"{portable_7z_name} 解包运行时校验失败: {e}" for e in rt_probe["errors"]
                             )
                         else:
-                            smoke_probe = run_live_smoke(rt_7z)
+                            smoke_probe = run_live_smoke(rt_7z, expected_version=version)
                             res["archives"][portable_7z_name]["live_smoke_ok"] = smoke_probe["ok"]
                             if not smoke_probe["ok"]:
                                 res["ok"] = False
@@ -1250,6 +1262,7 @@ def check_public_mirrors(
         while attempt < effective_attempts:
             req_headers = dict(headers)
             if use_token_fallback and env_token:
+                req_headers.update(_metadata_auth_headers(plat))
                 req_headers["Authorization"] = f"Bearer {env_token}"
             req = urllib.request.Request(url, headers=req_headers)
             try:
@@ -1523,7 +1536,7 @@ def main(argv: list[str] | None = None) -> int:
         rt = Path(args.runtime).resolve()
         report["gates"]["runtime"] = check_runtime_gate(rt)
         if args.live_smoke and report["gates"]["runtime"]["ok"]:
-            report["gates"]["live_smoke"] = run_live_smoke(rt)
+            report["gates"]["live_smoke"] = run_live_smoke(rt, expected_version=args.version)
     if args.assets and not args.public_only:
         report["gates"]["assets"] = check_assets_gate(
             Path(args.assets).resolve(),

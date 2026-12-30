@@ -1,5 +1,6 @@
 #pragma once
 #include "calendar_winhttp_guard.h"
+#include "dotisle_version.h"
 #include "store.h"
 #include "worker_lifecycle_guard.h"
 #include <atomic>
@@ -15,7 +16,7 @@ namespace island {
 // 便携包下载、SHA-256 校验，并拉起独立仿 Rust 悬浮卡片更新器 DotIsle.Updater.exe 完成热替换重启。
 class UpdaterService {
 public:
-    static constexpr const wchar_t* kCurrentVersion = L"6.0.2";
+    static constexpr const wchar_t* kCurrentVersion = DOTISLE_VERSION_WSTR;
 
     UpdaterService() = default;
     ~UpdaterService();
