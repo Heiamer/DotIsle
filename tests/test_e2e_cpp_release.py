@@ -19,10 +19,13 @@ from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = REPO_ROOT / "build"
-if str(BUILD_DIR) not in sys.path:
-    sys.path.insert(0, str(BUILD_DIR))
+TOOLS_DIR = REPO_ROOT / "tools"
+for _dir in (BUILD_DIR, TOOLS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
 import e2e_cpp_release
+from verification_contract import resolve_source_version
 
 
 def create_valid_runtime_tree(root: Path, version: str) -> None:
@@ -207,7 +210,7 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                         )
                     self.assertEqual(result["ok"], expected_ok, msg=str(result))
 
-    VERSION = "6.0.2"
+    VERSION = resolve_source_version(REPO_ROOT)
 
     def test_non_object_inventory_fails_even_with_correct_archive_hashes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -28,7 +28,8 @@ from typing import Any
 
 # 支持脚本作为顶层或模块导入
 TESTS_DIR = Path(__file__).resolve().parent
-TOOLS_DIR = TESTS_DIR.parent / "tools"
+REPO_ROOT = TESTS_DIR.parent
+TOOLS_DIR = REPO_ROOT / "tools"
 for _dir in (TESTS_DIR, TOOLS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
@@ -37,11 +38,14 @@ import qa_process_e2e
 from verification_contract import (
     configure_utf8_io,
     load_verification_contract,
+    resolve_source_version,
     verify_runtime_layout,
     verify_source_contract,
 )
 
 configure_utf8_io()
+
+DEFAULT_VERSION = resolve_source_version(REPO_ROOT)
 
 VERIFICATION_CONTRACT = load_verification_contract()
 CRYSTAL_HLSL_SHA256 = VERIFICATION_CONTRACT.crystal_shader_sha256
@@ -255,7 +259,7 @@ def run_full_e2e_gate(
 
 
 def print_gate_summary(report: dict[str, Any]) -> None:
-    version = report.get("version", "6.0.2")
+    version = report.get("version", DEFAULT_VERSION)
     is_gha = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
     print(f"=== DotIsle {version} 全链路 E2E 门禁报告 ===")
     gates = report.get("gates", {})
@@ -294,9 +298,9 @@ def print_gate_summary(report: dict[str, Any]) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DotIsle 6.0.2 全链路实机 E2E 与打包完整性验收门禁")
+    parser = argparse.ArgumentParser(description=f"DotIsle {DEFAULT_VERSION} 全链路实机 E2E 与打包完整性验收门禁")
     parser.add_argument("--repo", type=Path, default=Path("."), help="仓库根目录")
-    parser.add_argument("--version", default="6.0.2", help="目标版本号（默认 6.0.2）")
+    parser.add_argument("--version", default=DEFAULT_VERSION, help=f"目标版本号（默认 {DEFAULT_VERSION}）")
     parser.add_argument("--runtime", type=Path, help="已安装的运行时目录路径")
     parser.add_argument("--package-zip", type=Path, help="待校验的便携包 ZIP 文件路径")
     parser.add_argument("--package-only", action="store_true", help="仅校验源码锁与打包目录/ZIP 完整性（不启动实机进程）")

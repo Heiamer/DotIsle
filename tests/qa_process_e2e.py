@@ -41,8 +41,11 @@ from pathlib import Path
 from typing import Any
 
 TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
+REPO_ROOT = TESTS_DIR.parent
+TOOLS_DIR = REPO_ROOT / "tools"
+for _dir in (TESTS_DIR, TOOLS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
 from e2e_harness import (  # noqa: F401
     TEST_PIPE_PREFIX,
@@ -57,10 +60,11 @@ from e2e_harness import (  # noqa: F401
     validate_test_pipe_name,
 )
 from e2e_harness.mock_update import MockUpdateFeed
+from verification_contract import resolve_source_version
 
 configure_utf8_io()
 
-EXPECTED_APP_VERSION = "6.0.2"
+EXPECTED_APP_VERSION = resolve_source_version(REPO_ROOT)
 DEFAULT_SCENARIOS: tuple[str, ...] = (
     "clean_install",
     "upgrade",
@@ -73,7 +77,6 @@ DEFAULT_SCENARIOS: tuple[str, ...] = (
     "single_instance_handoff",
 )
 CORRUPTED_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "CompactWidth": 320, CORRUPTED_TAIL_DO_NOT_OVERWRITE\n'
-REPO_ROOT = TESTS_DIR.parent
 AGENT_HOOK_SCRIPT = REPO_ROOT / "sdk" / "agent-hook" / "dotisle-agent-hook.py"
 
 # 1c4681c8 之后新增的 36 个公开 Named Pipe IPC 命令（覆盖合法调用与负向参数/畸形 JSON 校验）

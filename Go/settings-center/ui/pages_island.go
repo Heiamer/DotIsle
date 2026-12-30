@@ -385,6 +385,9 @@ func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 		{"鼠标滚轮切换活动", "在灵动岛胶囊或卡片上滚动鼠标滚轮，切换音乐、计时与待办；与沿屏边拖拽吸附零冲突。", "SwipeActivities", true},
 	})
 	y = a.islandHeading(p, "隐藏行为", x, y, w)
+	if !a.Shell60 {
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"全屏时自动隐藏", "减少全屏播放时的渲染开销，退出全屏后恢复。", "HideIslandWhenFullscreen", true}})
+	}
 	y = a.islandChoices(p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
 		[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}, {"Mini", "Mini"}})
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
@@ -393,7 +396,6 @@ func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 		{"点击封面或歌名打开播放器", "只影响音乐卡片的封面和标题。", "MusicClickOpenApp", false},
 	})
 	if !a.Shell60 {
-		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"全屏时自动隐藏", "减少全屏播放时的渲染开销，退出全屏后恢复。", "HideIslandWhenFullscreen", true}})
 		y = a.islandHeading(p, "多显示器位置", x, y, w)
 		settingCard(x, y, w, 64, p.Scheme.Container)
 		Label("显示器", x+24, y+22, 15, p.Scheme.OnSurface, true, 100)
