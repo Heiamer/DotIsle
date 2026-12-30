@@ -1,5 +1,6 @@
 // Generic DotIsle service module DLL. Identity is selected at compile time via
 // DOTISLE_MODULE_ID so each packaged dotisle_<id>.dll describes itself correctly.
+#include "dotisle_version.h"
 #include <cstdint>
 #include <cstring>
 #include <new>
@@ -13,7 +14,7 @@
 namespace {
 
 constexpr const char* kModuleId = DOTISLE_MODULE_ID;
-constexpr const char* kModuleVersion = "6.0.2";
+constexpr const char* kModuleVersion = DOTISLE_VERSION_STR;
 
 std::string describeJson() {
     std::string json = "{\"ok\":true,\"value\":{\"id\":\"";

@@ -1,6 +1,7 @@
 #include "ai_quota.h"
 #include "ai_quota_catalog.h"
 #include "ai_quota_parse.h"
+#include "dotisle_version.h"
 #include "utf8_util.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -299,7 +300,7 @@ std::optional<std::string> httpRequestExternalSecure(
     }
 
     UniqueWinHttp hSession(WinHttpOpen(
-        L"DotIsle/6.0.2",
+        L"DotIsle/" DOTISLE_VERSION_WSTR,
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -505,7 +506,7 @@ std::optional<std::string> httpRequestLocalDaemon(
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
     if (std::wstring_view(host, uc.dwHostNameLength) != L"127.0.0.1") return std::nullopt;
 
-    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/6.0.2", WINHTTP_ACCESS_TYPE_NO_PROXY,
+    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/" DOTISLE_VERSION_WSTR, WINHTTP_ACCESS_TYPE_NO_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     if (!hSession) return std::nullopt;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
@@ -690,7 +691,7 @@ std::optional<std::string> httpRequestOfficialHttps(
 
     auto sendOnce = [&](DWORD accessType) -> std::optional<std::string> {
         UniqueWinHttp hSession(WinHttpOpen(
-            L"DotIsle/6.0.2",
+            L"DotIsle/" DOTISLE_VERSION_WSTR,
             accessType,
             WINHTTP_NO_PROXY_NAME,
             WINHTTP_NO_PROXY_BYPASS,
@@ -1178,7 +1179,7 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         return false;
     };
 
-    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"6.0.2"},"capabilities":{}}})")) {
+    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":")" DOTISLE_VERSION_STR R"("},"capabilities":{}}})")) {
         char chunk[4096];
         const ULONGLONG deadline = GetTickCount64() + std::max<DWORD>(codex_pipe::kDefaultCodexTimeoutMs, 12000);
         for (;;) {

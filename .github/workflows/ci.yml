@@ -26,6 +26,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -59,6 +61,16 @@ jobs:
         run: |
           python tools/verification_contract.py verify-versions --repo "$env:GITHUB_WORKSPACE" --check-workflows
           if ($LASTEXITCODE -ne 0) { throw 'Version consistency verification failed' }
+
+      - name: Verify release and CI workflow security & CTest coverage
+        run: |
+          python tools/check_release_workflows.py --repo-root "$env:GITHUB_WORKSPACE"
+          if ($LASTEXITCODE -ne 0) { throw 'Workflow security and CTest coverage gate failed' }
+
+      - name: Verify Scoop and WinGet package manifests (anti-drift)
+        run: |
+          python tools/generate_package_manifests.py --check --repo-root "$env:GITHUB_WORKSPACE"
+          if ($LASTEXITCODE -ne 0) { throw 'Package manifest anti-drift verification failed' }
 
       - name: Python syntax and Ruff lint check (full repository)
         run: |
@@ -116,6 +128,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache Go 1.27.3 toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -186,18 +200,29 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'go test -race failed' }
             & $env:GO_EXE test "-modfile=$modFile" -count=1 -timeout=60s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
             if ($LASTEXITCODE -ne 0) { throw 'MyGo hardware-only regression test failed' }
-            $fuzzTargets = @(
-              @('./lyrics', '^FuzzTbLyricsfile$'),
-              @('./lyrics', '^FuzzParseJSON$'),
-              @('./lyrics', '^FuzzTbScoreAndVariants$'),
-              @('./mailbox', '^FuzzPreviewAndPlainHTML$'),
-              @('./mailbox', '^FuzzValidateAccount$'),
-              @('./localapi', '^FuzzLocalAPICommandPayload$'),
-              @('./prefs', '^FuzzParseJSONStrictAndBackupValidation$')
-            )
-            foreach ($ft in $fuzzTargets) {
-              & $env:GO_EXE test @buildFlags -run='^$' "-fuzz=$($ft[1])" -fuzztime=3s $ft[0]
-              if ($LASTEXITCODE -ne 0) { throw "Go fuzz smoke test failed: $($ft[0]) $($ft[1])" }
+            $goPackages = @(& $env:GO_EXE list @buildFlags ./...)
+            if ($LASTEXITCODE -ne 0 -or $goPackages.Count -eq 0) { throw 'Failed to list Go packages for fuzz discovery' }
+            $discoveredFuzz = @()
+            foreach ($pkg in $goPackages) {
+              $pkgTrim = $pkg.Trim()
+              if ([string]::IsNullOrWhiteSpace($pkgTrim)) { continue }
+              $listOut = @(& $env:GO_EXE test @buildFlags -list '^Fuzz' $pkgTrim)
+              if ($LASTEXITCODE -ne 0) { throw "Failed to list Go fuzz targets in package: $pkgTrim" }
+              foreach ($line in $listOut) {
+                $name = $line.Trim()
+                if ($name -cmatch '\AFuzz[A-Za-z0-9_]+\z') {
+                  $discoveredFuzz += ,@($pkgTrim, $name)
+                }
+              }
+            }
+            if ($discoveredFuzz.Count -lt 8) {
+              throw "Expected at least 8 Go fuzz targets, discovered $($discoveredFuzz.Count)"
+            }
+            Write-Host "Discovered $($discoveredFuzz.Count) Go fuzz targets"
+            foreach ($ft in $discoveredFuzz) {
+              Write-Host "Running Go fuzz smoke: $($ft[0]) ^$($ft[1])$"
+              & $env:GO_EXE test @buildFlags -run='^$' "-fuzz=^$($ft[1])$" -fuzztime=3s $ft[0]
+              if ($LASTEXITCODE -ne 0) { throw "Go fuzz smoke test failed: $($ft[0]) ^$($ft[1])$" }
             }
           } finally {
             $env:CGO_ENABLED = $prevCgo
@@ -224,6 +249,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache Skia m151
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -335,6 +362,27 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Skia m151
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/skia-m151-x64
+          key: ${{ runner.os }}-skia-m151-x64-2e8514fb498f5528
+
+      - name: Prepare Skia m151
+        run: |
+          $skia = (Join-Path $env:RUNNER_TEMP 'skia-m151-x64').Replace('\', '/')
+          if (-not (Test-Path -LiteralPath "$skia/out/Release-x64/skia.lib")) {
+            $skiaZip = Join-Path $env:RUNNER_TEMP 'skia-m151-x64.zip'
+            Invoke-WebRequest 'https://github.com/aseprite/skia/releases/download/m151-a90155cff0/Skia-Windows-Release-x64.zip' -OutFile $skiaZip
+            $skiaHash = (Get-FileHash $skiaZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($skiaHash -ne '2e8514fb498f5528a2e9396eb8f16892c1b81cce504a7e7b1d38dcb2e1f12881') { throw "Skia checksum mismatch: $skiaHash" }
+            Expand-Archive $skiaZip $skia -Force
+            if (-not (Test-Path -LiteralPath "$skia/out/Release-x64/skia.lib")) { throw 'skia.lib missing after extraction' }
+          }
+          "DOTISLE_SKIA_DIR=$skia" >> $env:GITHUB_ENV
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -342,7 +390,7 @@ jobs:
       - name: Configure, build MSVC ASan (/fsanitize=address /Z7 /DEBUG) and run CTest
         env:
           SCCACHE_GHA_ENABLED: "true"
-          SCCACHE_GHA_VERSION: "cpp-asan-msvc-v1"
+          SCCACHE_GHA_VERSION: "cpp-asan-msvc-skia-v2"
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found at $vswhere" }
@@ -369,10 +417,11 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=sccache `
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             -DDOTISLE_ENABLE_ASAN=ON `
-            -DDOTISLE_SKIA_DIR=
+            "-DDOTISLE_SKIA_DIR=$env:DOTISLE_SKIA_DIR" `
+            -DDOTISLE_REQUIRE_SKIA=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
           $asanLog = Join-Path $env:RUNNER_TEMP 'cpp-asan-build.log'
-          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test desktop_widget_glass_test p2_security_hardening_test render_lifecycle_test 2>&1 | Tee-Object -FilePath $asanLog
+          cmake --build $bld --config Release --parallel --target dotisle_asan_tests 2>&1 | Tee-Object -FilePath $asanLog
           if ($LASTEXITCODE -ne 0) {
             Select-String -Path $asanLog -Pattern 'error C\d+|warning C\d+|fatal error|LNK\d+|RC\d+' | Select-Object -First 8 | ForEach-Object {
               Write-Host "::error::$($_.Line.Trim())"
@@ -472,6 +521,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

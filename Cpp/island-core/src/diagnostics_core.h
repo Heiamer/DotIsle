@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dotisle_version.h"
 #include "json_escape.h"
 
 #include <algorithm>
@@ -356,7 +357,7 @@ inline std::string escapeJsonString(std::string_view s) {
 }
 
 struct DiagnosticsBundleData {
-    std::string version = "6.0.2";
+    std::string version = DOTISLE_VERSION_STR;
     std::uint32_t processId = 0;
     std::int64_t generatedAtMs = 0;
     std::string dataDirectory;

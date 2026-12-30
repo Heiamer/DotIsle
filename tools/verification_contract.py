@@ -213,7 +213,7 @@ def verify_version_consistency(
         actual = m.group(1) if m else "<not-found>"
         record(rel_path, field, actual, expected, actual == expected)
 
-    # 1. C++ 单一真相源与安装更新说明路径
+    # 1. C++ 单一真相源、便携配置与安装更新说明路径
     record(
         "Cpp/island-core/CMakeLists.txt",
         "project_version",
@@ -227,6 +227,65 @@ def verify_version_consistency(
         r"install\(\s*FILES\s+\.\./\.\./release-notes/DotIsle-([0-9]+\.[0-9]+\.[0-9]+)-Notes\.md\b",
     )
 
+    portable_rel = "Cpp/island-core/Portable.json"
+    portable_path = repo_root / portable_rel
+    if not portable_path.is_file():
+        record(portable_rel, "version", "<missing>", base_version, False, f"缺少便携配置文件: {portable_rel}")
+    else:
+        try:
+            portable_doc = json.loads(portable_path.read_text(encoding="utf-8"))
+            portable_ver = (
+                str(portable_doc.get("version", "<not-found>"))
+                if isinstance(portable_doc, dict)
+                else "<invalid-root>"
+            )
+        except (OSError, ValueError) as exc:
+            portable_ver = f"<invalid-json: {exc}>"
+        record(portable_rel, "version", portable_ver, base_version, portable_ver == base_version)
+
+    # 1.5 防回退扫描：禁止在 Cpp/island-core/src/ 中重新引入硬编码运行时版本号字面量
+    cpp_src_dir = repo_root / "Cpp" / "island-core" / "src"
+    if cpp_src_dir.is_dir():
+        hardcoded_patterns = (
+            re.compile(r'DotIsle(?:-(?:Updater|Calendar))?/([0-9]+\.[0-9]+\.[0-9]+)\b'),
+            re.compile(r'点屿\s+DotIsle\s+([0-9]+\.[0-9]+\.[0-9]+)\b'),
+            re.compile(r'\bk(?:Current|BackupApp|Module|BuiltinModule)Version\s*=\s*L?"([0-9]+\.[0-9]+\.[0-9]+)"'),
+            re.compile(r'SetNamedValue\(\s*L"(?:version|bundleVersion|appVersion)"[^\n]{0,60}L?"([0-9]+\.[0-9]+\.[0-9]+)"'),
+            re.compile(r'(?:\b(?:appVersion|bundleVersion)\s*=\s*L?|\\?"(?:appVersion|bundleVersion|version)\\?"\s*(?:\]\s*=|[:=])\s*\\?")([0-9]+\.[0-9]+\.[0-9]+)'),
+            re.compile(r'\bstd::w?string\s+version\s*=\s*L?"([0-9]+\.[0-9]+\.[0-9]+)"'),
+        )
+        block_comment_re = re.compile(r"/\*.*?\*/", re.DOTALL)
+        cpp_violations: list[str] = []
+        for src_file in sorted(cpp_src_dir.rglob("*")):
+            if not src_file.is_file() or src_file.suffix.lower() not in {".h", ".hpp", ".c", ".cpp"}:
+                continue
+            raw_text = src_file.read_text(encoding="utf-8", errors="replace")
+            no_blocks = block_comment_re.sub(lambda m: "\n" * m.group(0).count("\n"), raw_text)
+            rel_src = src_file.relative_to(repo_root).as_posix()
+            for lineno, line in enumerate(no_blocks.splitlines(), start=1):
+                # 跳过整行注释（保留字符串内的 // 如 https://）
+                stripped = line.lstrip()
+                if stripped.startswith("//"):
+                    continue
+                for pat in hardcoded_patterns:
+                    m = pat.search(line)
+                    if m:
+                        cpp_violations.append(f"{rel_src}:{lineno} (硬编码 {m.group(1)})")
+                        break
+        record(
+            "Cpp/island-core/src",
+            "no_hardcoded_runtime_version",
+            "clean" if not cpp_violations else ", ".join(cpp_violations[:8]),
+            "clean",
+            not cpp_violations,
+            ""
+            if not cpp_violations
+            else (
+                "检测到 Cpp/island-core/src/ 存在硬编码运行时版本号，请改用 dotisle_version.h "
+                f"中的 DOTISLE_VERSION_STR / DOTISLE_VERSION_WSTR: {', '.join(cpp_violations[:8])}"
+            ),
+        )
+
     # 2. 更新说明文件存在性
     notes_rel = f"release-notes/DotIsle-{base_version}-Notes.md"
     notes_exists = (repo_root / notes_rel).is_file()
@@ -239,11 +298,18 @@ def verify_version_consistency(
         "" if notes_exists else f"缺少对应版本的更新说明文件: {notes_rel}",
     )
 
-    # 3. Go 资源文件与默认版本常量
+    # 3. Go 资源文件、清单与默认版本常量
     check_regex("Go/settings-center/resources.rc", "FILEVERSION", r"^\s*FILEVERSION\s+([0-9]+,[0-9]+,[0-9]+,[0-9]+)", comma_version, flags=re.MULTILINE)
     check_regex("Go/settings-center/resources.rc", "PRODUCTVERSION", r"^\s*PRODUCTVERSION\s+([0-9]+,[0-9]+,[0-9]+,[0-9]+)", comma_version, flags=re.MULTILINE)
     check_regex("Go/settings-center/resources.rc", "FileVersion", r'VALUE\s+"FileVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)\\0"')
     check_regex("Go/settings-center/resources.rc", "ProductVersion", r'VALUE\s+"ProductVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)\\0"')
+    check_regex(
+        "Go/settings-center/app.manifest",
+        "assemblyIdentity.version",
+        r"""<assemblyIdentity\b[^>]*\bversion\s*=\s*['"]([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)['"]""",
+        f"{base_version}.0",
+        flags=re.DOTALL,
+    )
     check_regex("Go/settings-center/consent/consent_windows.go", "fallback_version", r'return\s+"([0-9]+\.[0-9]+\.[0-9]+)"')
     check_regex("Go/settings-center/diagnostics/bundle.go", "fallback_version", r'ver\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
     check_regex("Go/settings-center/prefs/backup_migration.go", "MigrationAppVersion", r'MigrationAppVersion\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')

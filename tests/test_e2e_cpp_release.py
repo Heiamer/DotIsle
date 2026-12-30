@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -19,10 +20,13 @@ from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = REPO_ROOT / "build"
-if str(BUILD_DIR) not in sys.path:
-    sys.path.insert(0, str(BUILD_DIR))
+TOOLS_DIR = REPO_ROOT / "tools"
+for _dir in (BUILD_DIR, TOOLS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
 import e2e_cpp_release
+from verification_contract import resolve_source_version
 
 
 def create_valid_runtime_tree(root: Path, version: str) -> None:
@@ -207,7 +211,7 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                         )
                     self.assertEqual(result["ok"], expected_ok, msg=str(result))
 
-    VERSION = "6.0.2"
+    VERSION = resolve_source_version(REPO_ROOT)
 
     def test_non_object_inventory_fails_even_with_correct_archive_hashes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -834,6 +838,7 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             ):
                 smoke_ok = e2e_cpp_release.run_live_smoke(
                     runtime_dir,
+                    expected_version=f"{self.VERSION}-rc1",
                     pipe_request_fn=happy_pipe,
                     startup_timeout_s=1.0,
                     exit_timeout_s=1.0,
@@ -842,6 +847,8 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             self.assertTrue(smoke_ok["ok"], msg=str(smoke_ok))
             self.assertTrue(smoke_ok["ping_ok"])
             self.assertTrue(smoke_ok["state_ok"])
+            self.assertEqual(smoke_ok["state_version"], self.VERSION)
+            self.assertEqual(smoke_ok["expected_version"], self.VERSION)
             self.assertTrue(smoke_ok["graceful_exit"])
             self.assertIn("--data-dir", captured_popen["args"])
             self.assertIn("--startup", captured_popen["args"])
@@ -849,6 +856,41 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
             self.assertTrue(
                 captured_popen["env"]["LYRICISLAND_TEST_PIPE"].startswith(e2e_cpp_release.SMOKE_PIPE_PREFIX)
             )
+
+            # 2.5 run_live_smoke 版本不匹配与缺失分支（严禁回退或放行）
+            for label, bad_state_ver in (("mismatch", "6.0.2"), ("missing", None), ("empty", "")):
+                with self.subTest(case=label):
+                    def bad_ver_pipe(pipe_name, command, value=None, *, _ver=bad_state_ver, **kwargs):
+                        if command == "ping":
+                            return {"success": True}
+                        if command == "state":
+                            resp: dict[str, object] = {"success": True}
+                            if _ver is not None:
+                                resp["version"] = _ver
+                            return resp
+                        return {"success": True}
+
+                    with (
+                        patch.object(e2e_cpp_release, "_is_windows", return_value=True),
+                        patch.object(
+                            e2e_cpp_release.subprocess,
+                            "Popen",
+                            side_effect=lambda args, cwd, env: _FakeProc(args, cwd, env),
+                        ),
+                    ):
+                        smoke_bad_ver = e2e_cpp_release.run_live_smoke(
+                            runtime_dir,
+                            expected_version=self.VERSION,
+                            pipe_request_fn=bad_ver_pipe,
+                            startup_timeout_s=1.0,
+                            exit_timeout_s=1.0,
+                            poll_interval_s=0.01,
+                        )
+                    self.assertFalse(smoke_bad_ver["ok"], msg=str(smoke_bad_ver))
+                    self.assertTrue(
+                        any("state_version" in e and "不匹配" in e for e in smoke_bad_ver["errors"]),
+                        msg=str(smoke_bad_ver),
+                    )
 
             # 3. run_live_smoke 提前崩溃分支
             with (
@@ -977,6 +1019,136 @@ class E2eCppReleaseAssetsGateTests(unittest.TestCase):
                 {f"LyricIsland-{version}-SHA256.txt", f"LyricIsland-{version}-Portable.zip"},
             )
             self.assertEqual(len(seen_urls), 2)
+
+
+    def test_gitcode_http_418_fallback_sends_bearer_and_private_token_and_fail_closed_cases(self) -> None:
+        """GitCode 首次匿名下载返回 418 时降级同时携带 Authorization: Bearer 与 PRIVATE-TOKEN；无令牌或 403 维持 fail-closed。"""
+        version = self.VERSION
+        zip_name = f"LyricIsland-{version}-Portable.zip"
+        sha_name = f"LyricIsland-{version}-SHA256.txt"
+        zip_bytes = b"PK\x03\x04gitcode-ota-zip-payload"
+        sha_bytes = f"{hashlib.sha256(zip_bytes).hexdigest()}  {zip_name}\n".encode()
+
+        with tempfile.TemporaryDirectory(prefix="e2e-gitcode-418-") as tmp:
+            root = Path(tmp)
+            assets_dir = root / "mirror-ota"
+            assets_dir.mkdir()
+            (assets_dir / zip_name).write_bytes(zip_bytes)
+            (assets_dir / sha_name).write_bytes(sha_bytes)
+            (root / "Assets").mkdir()
+            (root / "Assets" / "UpdateSources.json").write_text(
+                json.dumps({"gitcodeRepository": "Heiamer/DotIsle"}),
+                encoding="utf-8",
+            )
+            manifest = root / "gitcode-manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "schema": "dotisle-mirror-publish-manifest-v1",
+                        "version": version,
+                        "tag": f"v{version}",
+                        "channels": {
+                            "gitcode": {
+                                "ok": True,
+                                "assets": {
+                                    zip_name: f"https://gitcode.com/Heiamer/DotIsle/releases/download/v{version}/{zip_name}",
+                                    sha_name: f"https://gitcode.com/Heiamer/DotIsle/releases/download/v{version}/{sha_name}",
+                                },
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            payloads = {zip_name: zip_bytes, sha_name: sha_bytes}
+            release_meta = json.dumps({"tag_name": f"v{version}", "assets": []}).encode("utf-8")
+
+            # 1. 有 GITCODE_TOKEN：首次匿名返回 418，降级重试同时携带 Authorization: Bearer 与 PRIVATE-TOKEN
+            seen_headers: list[tuple[str, dict[str, str]]] = []
+
+            def open_418_then_ok(request, *, timeout):
+                if request.full_url.endswith(f"/releases/tags/v{version}"):
+                    return io.BytesIO(release_meta)
+                name = request.full_url.rsplit("/", 1)[1]
+                hdrs = {k.lower(): v for k, v in request.header_items()}
+                seen_headers.append((name, hdrs))
+                if "authorization" not in hdrs and "private-token" not in hdrs:
+                    raise urllib.error.HTTPError(request.full_url, 418, "WAF Blocked", Message(), None)
+                if hdrs.get("authorization") != "Bearer gc-readonly-tok" or hdrs.get("private-token") != "gc-readonly-tok":
+                    raise urllib.error.HTTPError(request.full_url, 401, "Missing Dual Auth Headers", Message(), None)
+                return io.BytesIO(payloads[name])
+
+            with (
+                patch.dict(os.environ, {"GITCODE_TOKEN": "gc-readonly-tok"}, clear=False),
+                patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=open_418_then_ok),
+            ):
+                ok_res = e2e_cpp_release.check_public_mirrors(
+                    root,
+                    assets_dir,
+                    version,
+                    ["gitcode"],
+                    publish_manifests=[manifest],
+                    max_attempts=2,
+                    sleep_fn=lambda _s: None,
+                )
+            self.assertTrue(ok_res["ok"], msg=str(ok_res))
+            self.assertTrue(ok_res["platforms"]["gitcode"]["auth_fallback_used"])
+            # 每个附件首请求必须严格匿名，第二次请求同时携带双头
+            self.assertEqual(len(seen_headers), 4)
+            self.assertNotIn("authorization", seen_headers[0][1])
+            self.assertNotIn("private-token", seen_headers[0][1])
+            self.assertEqual(seen_headers[1][1].get("authorization"), "Bearer gc-readonly-tok")
+            self.assertEqual(seen_headers[1][1].get("private-token"), "gc-readonly-tok")
+
+            # 2. 无 GITCODE_TOKEN：418 必须 fail-closed，不得触发令牌降级
+            def always_418(request, *, timeout):
+                if request.full_url.endswith(f"/releases/tags/v{version}"):
+                    return io.BytesIO(release_meta)
+                hdrs = {k.lower(): v for k, v in request.header_items()}
+                self.assertNotIn("authorization", hdrs)
+                self.assertNotIn("private-token", hdrs)
+                raise urllib.error.HTTPError(request.full_url, 418, "WAF Blocked", Message(), None)
+
+            with (
+                patch.dict(os.environ, {"GITCODE_TOKEN": ""}, clear=False),
+                patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=always_418),
+            ):
+                no_tok_res = e2e_cpp_release.check_public_mirrors(
+                    root,
+                    assets_dir,
+                    version,
+                    ["gitcode"],
+                    publish_manifests=[manifest],
+                    max_attempts=2,
+                    sleep_fn=lambda _s: None,
+                )
+            self.assertFalse(no_tok_res["ok"])
+            self.assertFalse(no_tok_res["platforms"]["gitcode"]["auth_fallback_used"])
+
+            # 3. 附件下载返回 HTTP 403：即使存在 GITCODE_TOKEN 也严禁令牌绕过，保持 fail-closed
+            def always_403(request, *, timeout):
+                if request.full_url.endswith(f"/releases/tags/v{version}"):
+                    return io.BytesIO(release_meta)
+                hdrs = {k.lower(): v for k, v in request.header_items()}
+                self.assertNotIn("authorization", hdrs)
+                self.assertNotIn("private-token", hdrs)
+                raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", Message(), None)
+
+            with (
+                patch.dict(os.environ, {"GITCODE_TOKEN": "gc-readonly-tok"}, clear=False),
+                patch.object(e2e_cpp_release.urllib.request, "urlopen", side_effect=always_403),
+            ):
+                forbidden_res = e2e_cpp_release.check_public_mirrors(
+                    root,
+                    assets_dir,
+                    version,
+                    ["gitcode"],
+                    publish_manifests=[manifest],
+                    max_attempts=2,
+                    sleep_fn=lambda _s: None,
+                )
+            self.assertFalse(forbidden_res["ok"])
+            self.assertFalse(forbidden_res["platforms"]["gitcode"]["auth_fallback_used"])
 
 
 if __name__ == "__main__":

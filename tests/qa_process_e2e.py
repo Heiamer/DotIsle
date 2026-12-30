@@ -58,9 +58,16 @@ from e2e_harness import (  # noqa: F401
 )
 from e2e_harness.mock_update import MockUpdateFeed
 
+REPO_ROOT = TESTS_DIR.parent
+TOOLS_DIR = REPO_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from verification_contract import resolve_source_version
+
 configure_utf8_io()
 
-EXPECTED_APP_VERSION = "6.0.2"
+EXPECTED_APP_VERSION = resolve_source_version(REPO_ROOT)
 DEFAULT_SCENARIOS: tuple[str, ...] = (
     "clean_install",
     "upgrade",
@@ -73,7 +80,6 @@ DEFAULT_SCENARIOS: tuple[str, ...] = (
     "single_instance_handoff",
 )
 CORRUPTED_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "CompactWidth": 320, CORRUPTED_TAIL_DO_NOT_OVERWRITE\n'
-REPO_ROOT = TESTS_DIR.parent
 AGENT_HOOK_SCRIPT = REPO_ROOT / "sdk" / "agent-hook" / "dotisle-agent-hook.py"
 
 # 1c4681c8 之后新增的 36 个公开 Named Pipe IPC 命令（覆盖合法调用与负向参数/畸形 JSON 校验）

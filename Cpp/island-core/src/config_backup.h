@@ -1,5 +1,7 @@
 #pragma once
 
+#include "dotisle_version.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -14,7 +16,7 @@ namespace island::backup {
 
 inline constexpr int kBackupSchemaVersion = 1;
 inline constexpr int kMigrationJournalVersion = 1;
-inline constexpr std::string_view kBackupAppVersion = "6.0.2";
+inline constexpr std::string_view kBackupAppVersion = DOTISLE_VERSION_STR;
 inline constexpr std::size_t kMaxBackupBytes = 16u * 1024u * 1024u;
 inline constexpr std::size_t kMaxSingleClipboardImageBytes = 2u * 1024u * 1024u;
 inline constexpr std::size_t kMaxTotalClipboardImagesBytes = 6u * 1024u * 1024u;
