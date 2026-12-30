@@ -34,6 +34,12 @@ func TestResolvePendingPageCanonicalAndAliases(t *testing.T) {
 		{"updates", PendingPageAbout},
 		{"update", PendingPageAbout},
 		{"settings", PendingPageSettings},
+		{"clipboard", PendingPageClipboard},
+		{"peripherals", PendingPagePeripherals},
+		{"audio", PendingPagePeripherals},
+		{"bluetooth", PendingPagePeripherals},
+		{"usb", PendingPagePeripherals},
+		{"devices", PendingPagePeripherals},
 	}
 	for _, tc := range cases {
 		got, ok := ResolvePendingPage(tc.raw)

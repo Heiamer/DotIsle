@@ -28,6 +28,7 @@ enum class Icon : uint8_t {
     Close, Plus, List, Settings, Heart, HeartFilled, Speaker, Skip, Lap,
     Drop, Folder, Globe, Bolt, Clipboard, Waveform, Thermometer, Clock,
     LayoutSplit, LayoutLyrics, LayoutPlayer,
+    Repeat, RepeatOne, Shuffle, Lock, Unlock, ExternalLink,
     Count,
 };
 
@@ -93,6 +94,18 @@ inline const Shape& shapeOf(Icon icon) {
         {"M6 6.8h12 M4.2 12h15.6 M7.2 17.2h9.6", nullptr},
         // LayoutPlayer：纯播放器图标（圆角外框 + 居中播放三角 + 底部进度细条）
         {"M4.5 5.5A2.2 2.2 0 0 1 6.7 3.3h10.6a2.2 2.2 0 0 1 2.2 2.2v13a2.2 2.2 0 0 1-2.2 2.2H6.7a2.2 2.2 0 0 1-2.2-2.2z M7.6 17h8.8", "M10.2 8.2v5.8l4.9-2.9z"},
+        // Repeat：列表循环
+        {"M17 2.8l3.2 3.2-3.2 3.2 M4 11V9a3 3 0 0 1 3-3h13 M7 21.2L3.8 18 7 14.8 M20 13v2a3 3 0 0 1-3 3H4", nullptr},
+        // RepeatOne：单曲循环
+        {"M17 2.8l3.2 3.2-3.2 3.2 M4 11V9a3 3 0 0 1 3-3h13 M7 21.2L3.8 18 7 14.8 M20 13v2a3 3 0 0 1-3 3H4 M12 9.2v5.6 M10.6 10.6l1.4-1.4", nullptr},
+        // Shuffle：随机播放
+        {"M16.5 4H20v3.5 M4 18l5.5-5.5 M14.5 7.5L20 4 M16.5 20H20v-3.5 M4 6l16 14", nullptr},
+        // Lock：锁定会话
+        {"M6 10.5h12a1.8 1.8 0 0 1 1.8 1.8v6.9A1.8 1.8 0 0 1 18 21H6a1.8 1.8 0 0 1-1.8-1.8v-6.9A1.8 1.8 0 0 1 6 10.5z M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7", nullptr},
+        // Unlock：未锁定会话
+        {"M6 10.5h12a1.8 1.8 0 0 1 1.8 1.8v6.9A1.8 1.8 0 0 1 18 21H6a1.8 1.8 0 0 1-1.8-1.8v-6.9A1.8 1.8 0 0 1 6 10.5z M8.2 10.5V7.8a3.8 3.8 0 0 1 7.2-1.6", nullptr},
+        // ExternalLink：激活来源应用
+        {"M14 4.5h5.5V10 M10.5 13.5L19.5 4.5 M18 13.5v4.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 18V8a1.5 1.5 0 0 1 1.5-1.5H11", nullptr},
     }};
     return kShapes[static_cast<size_t>(icon)];
 }

@@ -16,16 +16,17 @@ var noticeClearArmAt time.Time
 
 // goHistoryEvent mirrors lyric-native history::Event (camelCase wire format).
 type goHistoryEvent struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	AppID    string `json:"appId"`
-	SourceID string `json:"sourceId"`
-	AppName  string `json:"appName"`
-	Title    string `json:"title"`
-	Body     string `json:"body"`
-	Date     string `json:"date"`
-	Clock    string `json:"clock"`
-	TodoID   string `json:"todoId"`
+	ID               string `json:"id"`
+	Kind             string `json:"kind"`
+	AppID            string `json:"appId"`
+	SourceID         string `json:"sourceId"`
+	AppName          string `json:"appName"`
+	Title            string `json:"title"`
+	Body             string `json:"body"`
+	Date             string `json:"date"`
+	Clock            string `json:"clock"`
+	TodoID           string `json:"todoId"`
+	VerificationCode string `json:"verificationCode"`
 }
 
 func (a *App) historyEvents() []goHistoryEvent {
@@ -43,16 +44,17 @@ func (a *App) historyEvents() []goHistoryEvent {
 			continue
 		}
 		events = append(events, goHistoryEvent{
-			ID:       stateString(value, "", "id"),
-			Kind:     stateString(value, "", "kind"),
-			AppID:    stateString(value, "", "appId"),
-			SourceID: notificationSourceID(value),
-			AppName:  stateString(value, "", "appName"),
-			Title:    stateString(value, "", "title"),
-			Body:     stateString(value, "", "body"),
-			Date:     stateString(value, "", "date"),
-			Clock:    stateString(value, "", "clock"),
-			TodoID:   stateString(value, "", "todoId"),
+			ID:               stateString(value, "", "id"),
+			Kind:             stateString(value, "", "kind"),
+			AppID:            stateString(value, "", "appId"),
+			SourceID:         notificationSourceID(value),
+			AppName:          stateString(value, "", "appName"),
+			Title:            stateString(value, "", "title"),
+			Body:             stateString(value, "", "body"),
+			Date:             stateString(value, "", "date"),
+			Clock:            stateString(value, "", "clock"),
+			TodoID:           stateString(value, "", "todoId"),
+			VerificationCode: NormalizeVerificationCode(stateString(value, "", "verificationCode")),
 		})
 	}
 	return events
@@ -229,9 +231,25 @@ func (a *App) historyRow(p *Palette, e goHistoryEvent, x, y, w float32) {
 	}
 	Label(app+" · "+e.Date+" "+e.Clock, textX, y+65, 11, s.OnSurfaceVariant, false, textW)
 	if e.Kind == "notice" {
-		Button(p, "打开来源", x+w-156, y+25, 132, 40, "打开来源", "arrow_forward", true, e.AppID != "", func() {
+		rx := x + w - 24
+		Button(p, "打开来源", rx-104, y+28, 104, 36, "打开来源", "arrow_forward", true, e.AppID != "", func() {
 			a.command("historyOpen", historyOpenPayload(e.ID, e.SourceID))
 		})
+		rx -= 112
+		if CanMuteNotificationEntry(e.AppID, e.AppName) {
+			Button(p, "静音应用-"+e.ID, rx-88, y+28, 88, 36, "静音应用", "", false, true, func() {
+				a.command("historyMuteApp", map[string]any{"appId": e.AppID, "appName": e.AppName})
+				a.pushToast("已静音该应用通知")
+			})
+			rx -= 96
+		}
+		if e.VerificationCode != "" {
+			code := e.VerificationCode
+			Button(p, "复制验证码-"+e.ID, rx-116, y+28, 116, 36, "复制 "+code, "", true, true, func() {
+				a.command("historyCopyCode", map[string]any{"id": e.ID, "code": code})
+				a.pushToast("已复制验证码 " + code)
+			})
+		}
 	} else if e.TodoID != "" {
 		Button(p, "查看待办", x+w-156, y+25, 132, 40, "查看待办", "", true, true, func() {
 			// Action::EditTodo(Some(id)): the shared Todo dialog, prefilled.

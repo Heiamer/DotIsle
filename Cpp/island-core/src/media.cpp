@@ -491,8 +491,12 @@ struct Backend {
     }
 
     unsigned lastSessionCount = 0, lastSessionIndex = 0;
+    std::vector<SessionSummary> lastSessions;
     std::wstring lockedSessionKey;
     bool pendingCycleSession = false;
+    std::optional<std::wstring> pendingSelectSessionKey;
+    std::optional<bool> pendingSetSessionLock;
+    bool pendingToggleSessionLock = false;
 
     void shutdown() {
         if (wakeAlive) wakeAlive->store(false, std::memory_order_release);
@@ -547,14 +551,53 @@ struct Backend {
         lastSessionCount = static_cast<unsigned>(valid.size());
 
         const bool cycling = std::exchange(pendingCycleSession, false);
-        const auto decision = cycling
-            ? media_session::cycleLockedSession(descriptors, lockedSessionKey)
-            : media_session::selectSession(descriptors, lockedSessionKey);
+        const auto explicitKey = std::exchange(pendingSelectSessionKey, std::nullopt);
+        const auto explicitLock = std::exchange(pendingSetSessionLock, std::nullopt);
+        const bool togglingLock = std::exchange(pendingToggleSessionLock, false);
+
+        std::wstring activeStableKey;
+        for (const auto& d : descriptors) {
+            if (d.isActive) {
+                activeStableKey = d.stableKey;
+                break;
+            }
+        }
+
+        media_session::SessionSelectionResult decision{};
+        if (explicitKey && !explicitKey->empty()) {
+            decision = media_session::selectSessionByKey(descriptors, *explicitKey);
+        } else if (cycling) {
+            decision = media_session::cycleLockedSession(descriptors, lockedSessionKey);
+        } else if (explicitLock.has_value()) {
+            if (*explicitLock) {
+                decision = media_session::toggleSessionLock(descriptors, activeStableKey, {});
+            } else {
+                decision = media_session::clearSessionLock(descriptors);
+            }
+        } else if (togglingLock) {
+            decision = media_session::toggleSessionLock(descriptors, activeStableKey, lockedSessionKey);
+        } else {
+            decision = media_session::selectSession(descriptors, lockedSessionKey);
+        }
 
         if (decision.lockCleared) {
             lockedSessionKey.clear();
         } else if (!decision.lockedKey.empty()) {
             lockedSessionKey = decision.lockedKey;
+        }
+
+        lastSessions.clear();
+        lastSessions.reserve(descriptors.size());
+        for (size_t i = 0; i < descriptors.size(); ++i) {
+            SessionSummary item;
+            item.stableKey = descriptors[i].stableKey;
+            item.sourceAppId = descriptors[i].sourceAppId;
+            item.playing = descriptors[i].playing;
+            item.isSelected = (static_cast<int>(i) == decision.selectedIndex);
+            if (item.isSelected && !sample.title.empty()) {
+                item.title = sample.title;
+            }
+            lastSessions.push_back(std::move(item));
         }
 
         if (decision.selectedIndex < 0 || static_cast<size_t>(decision.selectedIndex) >= valid.size()) {
@@ -1900,6 +1943,33 @@ void Media::cycleSession() {
     signal.notify_one();
 }
 
+void Media::selectSessionByKey(std::wstring key) {
+    {
+        std::lock_guard lock(mutex);
+        pendingSelectSessionKey = std::move(key);
+        wakeRequested = true;
+    }
+    signal.notify_one();
+}
+
+void Media::setSessionLocked(bool locked) {
+    {
+        std::lock_guard lock(mutex);
+        pendingSetSessionLock = locked;
+        wakeRequested = true;
+    }
+    signal.notify_one();
+}
+
+void Media::toggleSessionLock() {
+    {
+        std::lock_guard lock(mutex);
+        pendingToggleSessionLock = true;
+        wakeRequested = true;
+    }
+    signal.notify_one();
+}
+
 void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
     Backend backend(settings);
     backend.onWake = [this] { notifyWake(); };
@@ -1929,6 +1999,18 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
             eventWoken = std::exchange(wakeRequested, false);
             if (std::exchange(pendingCycleSession, false)) {
                 backend.pendingCycleSession = true;
+                eventWoken = true;
+            }
+            if (auto key = std::exchange(pendingSelectSessionKey, std::nullopt)) {
+                backend.pendingSelectSessionKey = std::move(key);
+                eventWoken = true;
+            }
+            if (auto lk = std::exchange(pendingSetSessionLock, std::nullopt)) {
+                backend.pendingSetSessionLock = lk;
+                eventWoken = true;
+            }
+            if (std::exchange(pendingToggleSessionLock, false)) {
+                backend.pendingToggleSessionLock = true;
                 eventWoken = true;
             }
             if (!commands.empty()) {
@@ -1984,6 +2066,12 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
                 current = backend.snapshot(command.id!=0);
                 current.sessionCount = backend.lastSessionCount;
                 current.sessionIndex = backend.lastSessionIndex;
+                current.sessions = backend.lastSessions;
+                current.lockedSessionKey = backend.lockedSessionKey;
+                current.sessionLocked = !backend.lockedSessionKey.empty();
+                if (current.sessionIndex < current.sessions.size() && !current.title.empty()) {
+                    current.sessions[current.sessionIndex].title = current.title;
+                }
                 backend.tracker.onSuccess();
                 backend.fallbackLogged = false;
                 if (command.id && command.key==current.key && !stop.stop_requested()) {

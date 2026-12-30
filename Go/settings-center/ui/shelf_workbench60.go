@@ -722,6 +722,12 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 	if inboxErr != "" {
 		cursor = StatusBanner60(t, themes.ToneCritical, "", inboxErr, "", x, cursor, w, "", nil) + 12
 	}
+	if ShouldShowInboxPermissionBanner(stateString(snap, "", "access")) {
+		permMsg := stateString(snap, "请在 Windows 设置 → 隐私与安全 → 通知中授予点屿通知访问权限。", "message")
+		cursor = StatusBanner60(t, themes.ToneWarning, "bell", "系统通知访问未授权", permMsg, x, cursor, w, "前往系统通知设置", func() {
+			a.command("inboxAction", map[string]any{"action": "openSettings"})
+		}) + 12
+	}
 
 	filtered := make([]map[string]any, 0, len(items))
 	for _, it := range items {
@@ -767,6 +773,9 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 			ui.Box().Style(s.Position(s.Absolute), s.Left(x+14), s.Top(cursor+22), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(t.blue))).IgnoreInput(true)
 		}
 		rightReserve := float32(150)
+		if CanMuteNotificationEntry(appID, appName) {
+			rightReserve += 76
+		}
 		if appID != "" {
 			rightReserve += 68
 		}
@@ -786,6 +795,13 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 			a.command("inboxRemove", map[string]any{"id": itemID})
 		})
 		rx -= 56
+		if CanMuteNotificationEntry(appID, appName) {
+			Button60(t, "inbox-mute-"+itemID, rx-68, btnY, 68, 30, "静音应用", "", ButtonKindSecondary, canAct, func() {
+				a.command("inboxAction", map[string]any{"id": itemID, "action": "muteApp"})
+				a.pushToast("已静音该应用通知")
+			})
+			rx -= 76
+		}
 		if !read {
 			Button60(t, "inbox-read-"+itemID, rx-64, btnY, 64, 30, "标已读", "", ButtonKindSecondary, canAct, func() {
 				a.command("inboxMarkRead", map[string]any{"id": itemID, "read": true})

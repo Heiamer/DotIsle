@@ -97,6 +97,12 @@ void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
         if (card.systemNotificationId != 0) {
             event.SetNamedValue(L"systemNotificationId",num(static_cast<double>(card.systemNotificationId)));
         }
+        Text otp = notification_lifecycle::isVerificationCodeValue(card.value)
+            ? card.value
+            : Notifications::extractVerificationCode(card.title + L" " + card.detail);
+        if (notification_lifecycle::isVerificationCodeValue(otp)) {
+            event.SetNamedValue(L"verificationCode", str(otp));
+        }
     }
     Array next;
     for (unsigned index=history.items.Size()>=200 ? history.items.Size()-199 : 0; index<history.items.Size(); ++index) next.Append(history.items.GetAt(index));

@@ -9,6 +9,8 @@
 #include <initguid.h>
 #include "crystal.h"
 #include "island_liquid_glass.h"
+#include "notification_lifecycle_core.h"
+#include "peripheral_notice_core.h"
 #ifdef DOTISLE_HAS_SKIA
 #include "skia_island_cards.h"
 #include "yoga_skia_ui.h"
@@ -2795,8 +2797,12 @@ struct Renderer::Resources {
                 drawCachedText(44, caps ? L"A" : num ? L"1" : card.running ? L"✓" : L"–", 12.5f, DWRITE_FONT_WEIGHT_BOLD,
                     10.f, 0.f, 24.f, h, DWRITE_TEXT_ALIGNMENT_CENTER, tone, 1.f);
             }
+            const bool hasActionBtns = peripheral_notice::hasInteractiveDeviceNoticeButtons(card);
+            const std::size_t btnCount = peripheral_notice::interactiveDeviceNoticeButtonCount(card);
             const float tx = device ? 50.f : 42.f;
-            const float trailing = batPct >= 0 ? 84.f : (card.value.empty() ? 0.f : 72.f);
+            const float trailing = hasActionBtns
+                ? peripheral_notice::trailingReservedWidthForDeviceNotice(true, btnCount)
+                : (batPct >= 0 ? 84.f : (card.value.empty() ? 0.f : 72.f));
             const bool twoLines = device && !card.detail.empty() && card.detail != card.value;
             drawCachedText(19, card.title, 14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx, twoLines ? 5.f : 0.f,
                 std::max(32.f, w - tx - trailing - 14.f), twoLines ? 21.f : h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
@@ -2804,7 +2810,19 @@ struct Renderer::Resources {
                 drawCachedText(20, card.detail, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, tx, 26.f,
                     std::max(32.f, w - tx - trailing - 14.f), 19.f, DWRITE_TEXT_ALIGNMENT_LEADING, icnSecondary, 0.72f);
             }
-            if (batPct >= 0) {
+            if (hasActionBtns) {
+                Matrix3x2F origin{};
+                dc->GetTransform(&origin);
+                for (std::size_t i = 0; i < btnCount; ++i) {
+                    const auto& btn = card.buttons[i];
+                    const Box box = peripheral_notice::computeDeviceNoticeButtonBox(w, h, i, btnCount);
+                    const Control ctrl = extensionButtonControl(static_cast<unsigned>(i));
+                    const bool primaryBtn = (i == 0);
+                    drawPillButton(box, btn.enabled, frame.hover == ctrl, frame.pressed == ctrl,
+                                   btn.label, 45 + static_cast<unsigned>(i), 1.f, origin, 12.f,
+                                   primaryBtn ? icnBlue : 0x3A3A3Cu, primaryBtn);
+                }
+            } else if (batPct >= 0) {
                 drawCachedText(21, card.value, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 92.f, 0.f, 44.f, h,
                     DWRITE_TEXT_ALIGNMENT_TRAILING, tone, 1.f, true);
                 drawBatteryGlyph(w - 43.f, cy - 6.8f, 29.f, batPct, isCharging, 1.f);
@@ -2853,11 +2871,28 @@ struct Renderer::Resources {
         }
         Matrix3x2F origin{};
         dc->GetTransform(&origin);
-        const bool overClose = frame.hasCursor && frame.cursorX >= (canvasWidth + frame.width) / 2 - 56;
-        drawCloseButton({w - 50.f, cy - 16.f, 32.f, 32.f}, overClose,
+        const bool showMute = notification_lifecycle::canShowNoticePopupMuteButton(false, false, !card.id.empty());
+        const float localCursorX = frame.hasCursor ? (frame.cursorX - (canvasWidth - frame.width) * 0.5f) : -1.f;
+        const float localCursorY = frame.hasCursor ? (frame.cursorY - frame.posY) : -1.f;
+        const auto closeRect = notification_lifecycle::computeNoticePopupCloseButtonBox(w, h);
+        const auto muteRect = notification_lifecycle::computeNoticePopupMuteButtonBox(w, h);
+        const bool overClose = frame.hasCursor && closeRect.contains(localCursorX, localCursorY);
+        const bool overMute = showMute && frame.hasCursor && muteRect.contains(localCursorX, localCursorY);
+        drawCloseButton({closeRect.left, closeRect.top, closeRect.width, closeRect.height}, overClose,
             frame.pressed == Control::surface && overClose, 1.f, origin);
+        if (showMute) {
+            const float mcx = muteRect.left + muteRect.width * 0.5f;
+            const float mcy = muteRect.top + muteRect.height * 0.5f;
+            const bool mutePressed = frame.pressed == Control::surface && overMute;
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(mutePressed ? 0.24f : overMute ? 0.20f : 0.12f);
+            dc->FillEllipse(Ellipse(Point2F(mcx, mcy), muteRect.width * 0.5f, muteRect.height * 0.5f), ink.Get());
+            drawCachedText(46, L"静", 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                muteRect.left, muteRect.top, muteRect.width, muteRect.height,
+                DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, overMute ? 0.98f : 0.80f);
+        }
         const float tx = tileX + tileSize + 14.f;
-        const float body = w - tx - 64.f;
+        const float body = w - tx - (showMute ? 102.f : 64.f);
         const float timeW = card.value.empty() ? 0.f : 72.f;
         const float ty = card.detail.empty() ? cy - 12.f : cy - 24.f;
         drawCachedText(19, card.title, 16.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx, ty, body - timeW, 24.f,

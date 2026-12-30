@@ -295,8 +295,7 @@ func (h *Host) start() error {
 			if decoder.Decode(&request) != nil {
 				break
 			}
-			switch request.Command {
-			case "widgetUpdate", "widgetRemove", "widgetPeekToggle", "pluginActionInvoke", "settings", "todoComplete", "todoSave", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media", "aiSessionRespond", "aiSessionFocus", "shelfAdd", "systemToggle":
+			if IsAllowedDesktopHostCommand(request.Command) {
 				reply, err := island.Request(request.Command, request.Value)
 				if err != nil || reply["success"] != true {
 					fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])

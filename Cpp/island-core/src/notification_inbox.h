@@ -46,6 +46,9 @@ public:
     unsigned markAllRead();
     bool remove(View id);
     void clear();
+    bool selectCardIndex(size_t index);
+    bool selectCardEntry(View id);
+    const Text& selectedEntryId() const { return selectedCardEntryId; }
 
     uint32_t findSystemNotificationId(View id) const;
     std::vector<uint32_t> collectSystemNotificationIds() const;
@@ -77,6 +80,7 @@ private:
     std::set<Text> dismissedIds;
     std::deque<Text> dismissedOrder;
     std::vector<InboxItem> entries;
+    Text selectedCardEntryId;
     unsigned lastSyncCount = 0;
     Text lastSyncTopId;
     Text lastSyncAccess;

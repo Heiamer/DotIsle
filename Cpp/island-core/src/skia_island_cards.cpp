@@ -270,9 +270,43 @@ void drawCoverArt(SkCanvas& c, const Frame& frame, const Box& b, float radius) {
     c.restore();
 }
 
-// 右上角唯一按钮：直接替换原设置钮，用于循环切换三种音乐卡片样式（并列 / 纯歌词 / 纯播放器）
+// 绘制单颗紧凑音乐辅助钮（循环 / 随机 / 会话锁定 / 激活来源应用 / 模式切换）
+void drawMusicAuxAction(SkCanvas& c, const Frame& frame, const Box& box, Control ctrl, Icon icon,
+                        bool active, bool enabled, float alphaMul, uint32_t activeRgb = 0xFF34C759u) {
+    if (alphaMul <= 0.01f) return;
+    const bool hot = enabled && (frame.hover == ctrl || frame.pressed == ctrl);
+    const bool pressed = enabled && frame.pressed == ctrl;
+    const float bgAlpha = (pressed ? 0.34f : hot ? 0.24f : active ? 0.20f : (alphaMul > 0.5f ? 0.09f : 0.0f)) * alphaMul;
+    if (bgAlpha > 0.005f) {
+        c.drawCircle(box.left + box.width * 0.5f, box.top + box.height * 0.5f, box.width * 0.5f,
+                     fillOf(argbF(bgAlpha, active ? activeRgb : 0xFFFFFFFFu)));
+    }
+    const float fgAlpha = (enabled ? (hot ? 0.98f : active ? 0.96f : 0.80f) : 0.28f) * alphaMul;
+    const uint32_t fgColor = active ? activeRgb : 0xFFFFFFFFu;
+    glyphs::drawIcon(c, icon, box.left + box.width * 0.5f, box.top + box.height * 0.5f, 15.f,
+                     argbF(fgAlpha, fgColor), 1.75f);
+}
+
+// 顶部及辅助操作组：循环模式 / 随机播放 / 会话锁定 / 激活来源应用 / 三模式切换钮
 void drawMusicTopActions(SkCanvas& c, const Frame& frame, float w, float alphaMul = 1.f) {
     if (alphaMul <= 0.01f) return;
+    const MusicCardMode mode = frame.musicCardMode;
+    const bool hasLive = frame.live && !frame.live->key.empty();
+    const bool canRepeat = !frame.live || (hasLive && frame.live->canChangeRepeat);
+    const bool canShuffle = !frame.live || (hasLive && frame.live->canChangeShuffle);
+    const bool repeatOn = frame.live && frame.live->repeatMode != RepeatMode::none;
+    const Icon repeatIcon = (frame.live && frame.live->repeatMode == RepeatMode::track) ? Icon::RepeatOne : Icon::Repeat;
+    const bool shuffleOn = frame.live && frame.live->shuffleActive;
+    const bool locked = frame.live && frame.live->sessionLocked;
+    const bool canActivate = hasLive && !frame.live->source.empty();
+
+    drawMusicAuxAction(c, frame, MusicLayout::repeatBox(w, mode), Control::repeatMode, repeatIcon, repeatOn, canRepeat, alphaMul);
+    drawMusicAuxAction(c, frame, MusicLayout::shuffleBox(w, mode), Control::shuffle, Icon::Shuffle, shuffleOn, canShuffle, alphaMul);
+    drawMusicAuxAction(c, frame, MusicLayout::sessionLockBox(w, mode), Control::sessionLock,
+                       locked ? Icon::Lock : Icon::Unlock, locked, hasLive, alphaMul, 0xFFF5A623u);
+    drawMusicAuxAction(c, frame, MusicLayout::activateAppBox(w, mode), Control::activateApp,
+                       Icon::ExternalLink, false, canActivate, alphaMul);
+
     const Box sw = MusicLayout::modeSwitchBox(w);
     const bool swHot = frame.hover == Control::musicModeSwitch || frame.pressed == Control::musicModeSwitch;
     const bool swPressed = frame.pressed == Control::musicModeSwitch;
@@ -282,8 +316,8 @@ void drawMusicTopActions(SkCanvas& c, const Frame& frame, float w, float alphaMu
                      fillOf(argbF(bgAlpha, 0xFFFFFFFFu)));
     }
     Icon modeIcon = Icon::LayoutSplit;
-    if (frame.musicCardMode == MusicCardMode::LyricsOnly) modeIcon = Icon::LayoutLyrics;
-    else if (frame.musicCardMode == MusicCardMode::PlayerOnly) modeIcon = Icon::LayoutPlayer;
+    if (mode == MusicCardMode::LyricsOnly) modeIcon = Icon::LayoutLyrics;
+    else if (mode == MusicCardMode::PlayerOnly) modeIcon = Icon::LayoutPlayer;
     glyphs::drawIcon(c, modeIcon, sw.left + sw.width * 0.5f, sw.top + sw.height * 0.5f, 18.f,
                      argbF((swHot ? 0.98f : 0.86f) * alphaMul, 0xFFFFFFFFu), 1.85f);
 }
@@ -526,6 +560,13 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
         h.u64(frame.live->wordEnd);
         h.i32(static_cast<int32_t>(frame.live->position));
         h.f32(static_cast<float>(frame.live->wordDuration));
+        h.i32(static_cast<int32_t>(frame.live->repeatMode));
+        h.i32(frame.live->canChangeRepeat ? 1 : 0);
+        h.i32(frame.live->shuffleActive ? 1 : 0);
+        h.i32(frame.live->canChangeShuffle ? 1 : 0);
+        h.i32(frame.live->canSeek ? 1 : 0);
+        h.i32(frame.live->sessionLocked ? 1 : 0);
+        h.wstr(frame.live->source);
     } else if (frame.activity) {
         h.wstr(frame.activity->title);
         h.wstr(frame.activity->detail);
@@ -551,10 +592,11 @@ bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale,
         : frame.activity ? frame.activity->detail : std::wstring{};
 
     const int duration = static_cast<int>(std::max(0.f, frame.duration));
-    const bool seeking = frame.pressed == Control::seek;
+    const bool seekAllowed = !frame.live || (!frame.live->key.empty() && frame.live->canSeek);
+    const bool seeking = seekAllowed && frame.pressed == Control::seek;
     const float seconds = frame.live && !seeking ? static_cast<float>(frame.live->position) : frame.progress * frame.duration;
     const int position = std::clamp(static_cast<int>(seconds), 0, duration);
-    const bool hotRail = seeking || frame.hover == Control::seek;
+    const bool hotRail = seekAllowed && (seeking || frame.hover == Control::seek);
 
     if (mode == MusicCardMode::LyricsOnly) {
         // ---- 模式 2：纯歌词极致纯净模式（464×192） ----

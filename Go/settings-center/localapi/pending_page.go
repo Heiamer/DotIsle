@@ -23,6 +23,8 @@ const (
 	PendingPageMusic           = "music"
 	PendingPageAbout           = "about"
 	PendingPageSettings        = "settings"
+	PendingPageClipboard       = "clipboard"
+	PendingPagePeripherals     = "peripherals"
 )
 
 var pendingPageTargets = map[string]string{
@@ -51,6 +53,12 @@ var pendingPageTargets = map[string]string{
 	"updates":         PendingPageAbout,
 	"update":          PendingPageAbout,
 	"settings":        PendingPageSettings,
+	"clipboard":       PendingPageClipboard,
+	"peripherals":     PendingPagePeripherals,
+	"audio":           PendingPagePeripherals,
+	"bluetooth":       PendingPagePeripherals,
+	"usb":             PendingPagePeripherals,
+	"devices":         PendingPagePeripherals,
 }
 
 func asciiLower(s string) string {

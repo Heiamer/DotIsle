@@ -1,4 +1,5 @@
 #include "notification_inbox.h"
+#include "notification_lifecycle_core.h"
 #include "activation.h"
 #include <algorithm>
 #include <cmath>
@@ -197,6 +198,9 @@ bool NotificationInbox::remove(View id) {
     if (dismissedIds.insert(it->id).second) dismissedOrder.push_back(it->id);
     readIds.erase(it->id);
     entries.erase(it);
+    if (selectedCardEntryId == id) {
+        selectedCardEntryId = entries.empty() ? Text{} : entries.front().id;
+    }
     enforceLimit();
     persist();
     return true;
@@ -208,8 +212,22 @@ void NotificationInbox::clear() {
         if (dismissedIds.insert(item.id).second) dismissedOrder.push_back(item.id);
     }
     entries.clear();
+    selectedCardEntryId.clear();
     enforceLimit();
     persist();
+}
+
+bool NotificationInbox::selectCardIndex(size_t index) {
+    if (index >= entries.size()) return false;
+    selectedCardEntryId = entries[index].id;
+    return true;
+}
+
+bool NotificationInbox::selectCardEntry(View id) {
+    auto it = std::ranges::find_if(entries, [&](const InboxItem& e) { return e.id == id; });
+    if (it == entries.end()) return false;
+    selectedCardEntryId = it->id;
+    return true;
 }
 
 uint32_t NotificationInbox::findSystemNotificationId(View id) const {
@@ -361,17 +379,27 @@ bool NotificationInbox::presentCard(Activity& card, bool enabled) const {
         guide.text = accessDetail.empty() ? L"请在 Windows 设置 → 隐私与安全 → 通知中授予权限" : accessDetail;
         card.blocks.push_back(std::move(guide));
         card.detail = card.blocks.front().text;
+        if (access == L"denied") {
+            card.buttons.push_back({L"openSettings", L"前往系统通知设置", true});
+        }
         card.buttons.push_back({L"refresh", L"刷新状态", true});
         return true;
     }
 
     const size_t shown = std::min<size_t>(entries.size(), 3);
+    std::vector<std::wstring> visibleIds;
+    visibleIds.reserve(shown);
+    for (size_t i = 0; i < shown; ++i) visibleIds.push_back(entries[i].id);
+    const int selIdxRaw = notification_lifecycle::resolveInboxSelectedIndex(visibleIds, selectedCardEntryId);
+    const size_t selIdx = selIdxRaw >= 0 ? static_cast<size_t>(selIdxRaw) : 0u;
+
     for (size_t i = 0; i < shown; ++i) {
         const auto& item = entries[i];
         ExtensionBlock block;
         block.kind = L"text";
         const auto& source = item.appName.empty() ? item.title : item.appName;
-        block.label = (item.read ? L"" : L"● ") + source;
+        const std::wstring prefix = (i == selIdx ? L"▸ " : L"") + std::wstring(item.read ? L"" : L"● ");
+        block.label = prefix + source;
         if (item.title != source) block.text = item.title;
         if (!item.body.empty() && item.body != item.title && item.body != source) {
             if (!block.text.empty()) block.text += L" · ";
@@ -380,17 +408,28 @@ bool NotificationInbox::presentCard(Activity& card, bool enabled) const {
         if (block.text.empty()) block.label.swap(block.text);
         card.blocks.push_back(std::move(block));
     }
-    const auto& top = entries.front();
-    card.detail = top.title.empty() ? top.body : top.title;
-    if (!top.verificationCode.empty()) {
-        card.buttons.push_back({L"copyCode:" + top.id, L"复制验证码", true});
-    } else if (!top.read) {
-        card.buttons.push_back({L"markRead:" + top.id, L"标为已读", true});
+    const auto& active = entries[selIdx];
+    card.detail = active.title.empty() ? active.body : active.title;
+    if (!active.verificationCode.empty()) {
+        card.buttons.push_back({L"copyCode:" + active.id, L"复制验证码", true});
+    } else if (!active.read) {
+        card.buttons.push_back({L"markRead:" + active.id, L"标为已读", true});
     } else {
         card.buttons.push_back({L"markAllRead", L"全部已读", unread > 0});
     }
-    card.buttons.push_back({L"remove:" + top.id, L"清除", true});
-    card.buttons.push_back({L"clear", L"全部清空", true});
+    if (!active.appId.empty()) {
+        card.buttons.push_back({L"openApp:" + active.id, L"打开应用", true});
+    }
+    if (!active.appId.empty() || !active.appName.empty()) {
+        card.buttons.push_back({L"muteApp:" + active.id, L"静音应用", true});
+    }
+    card.buttons.push_back({L"remove:" + active.id, L"清除", true});
+    if (shown > 1) {
+        const size_t nextIdx = notification_lifecycle::nextInboxSelectionIndex(selIdx, shown);
+        card.buttons.push_back({L"select:" + std::to_wstring(nextIdx), L"下一条", true});
+    } else {
+        card.buttons.push_back({L"clear", L"全部清空", true});
+    }
     return true;
 }
 

@@ -1,4 +1,5 @@
 #include "media_hit_guard_core.h"
+#include "media_session_core.h"
 
 #include <cstdio>
 
@@ -57,7 +58,7 @@ void testLiveMediaHitGuardFiltering() {
         CHECK(mg::filterLiveMediaControlHit(Control::like, noTrack) == Control::none);
     }
 
-    // 2. Live 网易云活跃曲目：允许 like / transport，seek 兼容 canSeek || duration > 0
+    // 2. Live 网易云活跃曲目：允许 like / transport，seek 严格要求 canSeek == true（绝不用 duration > 0 伪造）
     {
         mg::LiveMediaGuardContext netease{};
         netease.isMusicCard = true;
@@ -65,21 +66,31 @@ void testLiveMediaHitGuardFiltering() {
         netease.hasLiveTrack = true;
         netease.liveTrackKeyEmpty = false;
         netease.liveSource = L"cloudmusic.exe";
+        netease.hasLiveSource = true;
         netease.liveCanSeek = false;
+        netease.liveCanChangeRepeat = false;
+        netease.liveCanChangeShuffle = false;
         netease.durationSec = 215.f;
         CHECK(mg::filterLiveMediaControlHit(Control::like, netease) == Control::like);
         CHECK(mg::filterLiveMediaControlHit(Control::previous, netease) == Control::previous);
         CHECK(mg::filterLiveMediaControlHit(Control::next, netease) == Control::next);
         CHECK(mg::filterLiveMediaControlHit(Control::play, netease) == Control::play);
-        CHECK(mg::filterLiveMediaControlHit(Control::seek, netease) == Control::seek);
-
-        // !canSeek 且 duration <= 0 -> 阻断 seek
-        netease.durationSec = 0.f;
+        // 诚实进度守卫：canSeek == false 时即使 duration > 0 也必须阻断 seek
         CHECK(mg::filterLiveMediaControlHit(Control::seek, netease) == Control::none);
+        // 循环/随机能力位为 false 时必须阻断
+        CHECK(mg::filterLiveMediaControlHit(Control::repeatMode, netease) == Control::none);
+        CHECK(mg::filterLiveMediaControlHit(Control::shuffle, netease) == Control::none);
+        // 有来源应用时允许 activateApp 与 sessionLock
+        CHECK(mg::filterLiveMediaControlHit(Control::activateApp, netease) == Control::activateApp);
+        CHECK(mg::filterLiveMediaControlHit(Control::sessionLock, netease) == Control::sessionLock);
 
-        // canSeek == true 即使 duration == 0 也允许 seek
+        // canSeek / canChangeRepeat / canChangeShuffle 放开后允许命中
         netease.liveCanSeek = true;
+        netease.liveCanChangeRepeat = true;
+        netease.liveCanChangeShuffle = true;
         CHECK(mg::filterLiveMediaControlHit(Control::seek, netease) == Control::seek);
+        CHECK(mg::filterLiveMediaControlHit(Control::repeatMode, netease) == Control::repeatMode);
+        CHECK(mg::filterLiveMediaControlHit(Control::shuffle, netease) == Control::shuffle);
     }
 
     // 3. Live 非网易云活跃曲目（如 Spotify）：阻断 like，允许 transport
@@ -119,13 +130,23 @@ void testMediaReleaseActionResolution() {
         netease.hasLiveTrack = true;
         netease.liveTrackKeyEmpty = false;
         netease.liveSource = L"CloudMusic.exe";
+        netease.hasLiveSource = true;
         netease.liveCanSeek = false;
+        netease.liveCanChangeRepeat = true;
+        netease.liveCanChangeShuffle = true;
         netease.durationSec = 200.f;
         CHECK(mg::resolveMediaReleaseAction(Control::like, Control::like, netease) == mg::MediaReleaseAction::SendFavoriteTrack);
         CHECK(mg::resolveMediaReleaseAction(Control::play, Control::play, netease) == mg::MediaReleaseAction::EnqueueTransport);
         CHECK(mg::resolveMediaReleaseAction(Control::previous, Control::previous, netease) == mg::MediaReleaseAction::EnqueueTransport);
         CHECK(mg::resolveMediaReleaseAction(Control::next, Control::next, netease) == mg::MediaReleaseAction::EnqueueTransport);
-        // 拖动进度条松手即使光标移出进度条（hit != seek），仍应提交 EnqueueSeek
+        CHECK(mg::resolveMediaReleaseAction(Control::repeatMode, Control::repeatMode, netease) == mg::MediaReleaseAction::EnqueueRepeat);
+        CHECK(mg::resolveMediaReleaseAction(Control::shuffle, Control::shuffle, netease) == mg::MediaReleaseAction::EnqueueShuffle);
+        CHECK(mg::resolveMediaReleaseAction(Control::activateApp, Control::activateApp, netease) == mg::MediaReleaseAction::ActivateApp);
+        CHECK(mg::resolveMediaReleaseAction(Control::sessionLock, Control::sessionLock, netease) == mg::MediaReleaseAction::ToggleSessionLock);
+        // 诚实 seek：canSeek == false 时即使 duration > 0 也绝不提交 EnqueueSeek
+        CHECK(mg::resolveMediaReleaseAction(Control::seek, Control::surface, netease) == mg::MediaReleaseAction::None);
+        // canSeek == true 时拖动进度条松手即使光标移出进度条，仍应提交 EnqueueSeek
+        netease.liveCanSeek = true;
         CHECK(mg::resolveMediaReleaseAction(Control::seek, Control::surface, netease) == mg::MediaReleaseAction::EnqueueSeek);
         // 非 seek 按钮按下与松手不一致 -> None
         CHECK(mg::resolveMediaReleaseAction(Control::like, Control::surface, netease) == mg::MediaReleaseAction::None);
@@ -170,12 +191,59 @@ void testMediaReleaseActionResolution() {
     }
 }
 
+void testThreeModeMusicLayoutAndSessionLock() {
+    using island::MusicCardMode;
+    using island::MusicLayout;
+    // 外框尺寸零回归：Split 560x192 / LyricsOnly 464x192 / PlayerOnly 356x184
+    CHECK(MusicLayout::expandedWidthFor(MusicCardMode::Split) == 560.f);
+    CHECK(MusicLayout::expandedHeightFor(MusicCardMode::Split) == 192.f);
+    CHECK(MusicLayout::expandedWidthFor(MusicCardMode::LyricsOnly) == 464.f);
+    CHECK(MusicLayout::expandedHeightFor(MusicCardMode::LyricsOnly) == 192.f);
+    CHECK(MusicLayout::expandedWidthFor(MusicCardMode::PlayerOnly) == 356.f);
+    CHECK(MusicLayout::expandedHeightFor(MusicCardMode::PlayerOnly) == 184.f);
+
+    for (MusicCardMode mode : {MusicCardMode::Split, MusicCardMode::LyricsOnly, MusicCardMode::PlayerOnly}) {
+        const float w = MusicLayout::expandedWidthFor(mode);
+        const MusicLayout layout(w, 1.f, mode);
+        auto hitCenter = [&](const island::Box& b) {
+            return layout.hit(b.left + b.width * 0.5f, b.top + b.height * 0.5f);
+        };
+        CHECK(hitCenter(MusicLayout::modeSwitchBox(w)) == Control::musicModeSwitch);
+        CHECK(hitCenter(MusicLayout::repeatBox(w, mode)) == Control::repeatMode);
+        CHECK(hitCenter(MusicLayout::shuffleBox(w, mode)) == Control::shuffle);
+        CHECK(hitCenter(MusicLayout::sessionLockBox(w, mode)) == Control::sessionLock);
+        CHECK(hitCenter(MusicLayout::activateAppBox(w, mode)) == Control::activateApp);
+        CHECK(layout.hasSessionTarget);
+    }
+
+    namespace ms = island::media_session;
+    std::vector<ms::SessionDescriptor> sessions{
+        {L"CloudMusic.exe", L"", true, true, true},
+        {L"Spotify.exe", L"", false, false, false},
+    };
+    ms::assignStableSessionKeys(sessions);
+    // 1. 未锁定时 toggleSessionLock 锁定当前活跃会话
+    auto locked = ms::toggleSessionLock(sessions, sessions[0].stableKey, L"");
+    CHECK(locked.selectedIndex == 0);
+    CHECK(locked.lockedKey == L"cloudmusic.exe");
+    CHECK(!locked.lockCleared);
+    // 2. 已锁定时 toggleSessionLock 解除锁定
+    auto unlocked = ms::toggleSessionLock(sessions, sessions[0].stableKey, locked.lockedKey);
+    CHECK(unlocked.lockCleared);
+    CHECK(unlocked.lockedKey.empty());
+    // 3. 显式 clearSessionLock 解除锁定并按优先级选择
+    auto cleared = ms::clearSessionLock(sessions);
+    CHECK(cleared.lockCleared);
+    CHECK(cleared.selectedIndex == 0);
+}
+
 } // namespace
 
 int main() {
     testNeteaseSourceMatching();
     testLiveMediaHitGuardFiltering();
     testMediaReleaseActionResolution();
+    testThreeModeMusicLayoutAndSessionLock();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "media_hit_guard_core_test: %d/%d checks FAILED\n", gFailures, gChecks);

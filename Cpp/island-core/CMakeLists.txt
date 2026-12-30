@@ -251,6 +251,11 @@ if(BUILD_TESTING)
   add_test(NAME media_hit_guard_core COMMAND media_hit_guard_core_test)
   add_dependencies(render_lifecycle_test media_hit_guard_core_test)
 
+  add_executable(peripheral_notice_core_test tests/peripheral_notice_core_test.cpp)
+  target_include_directories(peripheral_notice_core_test PRIVATE include src)
+  add_test(NAME peripheral_notice_core COMMAND peripheral_notice_core_test)
+  add_dependencies(render_lifecycle_test peripheral_notice_core_test)
+
   add_executable(perf_cache_and_async_io_test tests/perf_cache_and_async_io_test.cpp)
   target_include_directories(perf_cache_and_async_io_test PRIVATE src)
   if(NOT WIN32)

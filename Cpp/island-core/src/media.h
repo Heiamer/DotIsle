@@ -28,6 +28,9 @@ public:
     void start(HWND window, const Settings& settings);
     void suspend(bool active);
     void cycleSession();
+    void selectSessionByKey(std::wstring key);
+    void setSessionLocked(bool locked);
+    void toggleSessionLock();
     uint64_t enqueue(Control control, const Playback& current, double seconds = 0);
     std::atomic<uint64_t> receipt{};
 private:
@@ -44,6 +47,9 @@ private:
     std::condition_variable_any signal;
     std::deque<Command> commands;
     bool pendingCycleSession = false;
+    std::optional<std::wstring> pendingSelectSessionKey;
+    std::optional<bool> pendingSetSessionLock;
+    bool pendingToggleSessionLock = false;
     bool suspended = false;
     bool wakeRequested = false;
     std::jthread worker;

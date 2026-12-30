@@ -24,6 +24,8 @@
 #include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
 #include "media_hit_guard_core.h"
+#include "notification_lifecycle_core.h"
+#include "peripheral_notice_core.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -323,6 +325,9 @@ media_guard::LiveMediaGuardContext makeLiveMediaGuardContext(
         ctx.liveTrackKeyEmpty = frame.live->key.empty();
         ctx.liveSource = frame.live->source;
         ctx.liveCanSeek = frame.live->canSeek;
+        ctx.liveCanChangeRepeat = frame.live->canChangeRepeat;
+        ctx.liveCanChangeShuffle = frame.live->canChangeShuffle;
+        ctx.hasLiveSource = !frame.live->source.empty();
     }
     ctx.durationSec = frame.duration;
     return ctx;
@@ -934,7 +939,7 @@ struct Host {
             return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
         };
         snap.likeAllowed = !media || (frame.live && isNeteaseSource(frame.live->source));
-        snap.seekAllowed = !media || (frame.live && (frame.live->canSeek || frame.duration > 0.f));
+        snap.seekAllowed = media_guard::isLiveSeekAllowed(makeLiveMediaGuardContext(true, media.get(), frame));
         snap.todoScroll = frame.todoScroll;
         snap.canvasWidthDip = canvasWidth;
         snap.topOffsetDip = top;
@@ -1713,6 +1718,9 @@ struct Host {
             const auto [allowBox, rejectBox] = ActivityLayout::compactSessionApprovalBoxes(frame.width, frame.height);
             if (allowBox.contains(xpos, ypos)) hit = Control::extensionFirst;
             else if (rejectBox.contains(xpos, ypos)) hit = Control::extensionSecond;
+        } else if (peripheral_notice::hasInteractiveDeviceNoticeButtons(card)) {
+            const Control devBtn = peripheral_notice::hitTestDeviceNoticeButton(card, frame.width, frame.height, xpos, ypos);
+            if (devBtn != Control::none) hit = devBtn;
         }
         if (settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos)) hit = Control::cycle;
         if (hit==Control::translation && !card.translationButton) hit = Control::none;
@@ -2065,9 +2073,24 @@ struct Host {
         }
         if (pressed!=hit) return;
         const auto mediaRelease = media_guard::resolveMediaReleaseAction(pressed, hit, mediaGuardCtx);
-        if (mediaRelease == media_guard::MediaReleaseAction::EnqueueTransport) {
+        if (mediaRelease == media_guard::MediaReleaseAction::EnqueueTransport ||
+            mediaRelease == media_guard::MediaReleaseAction::EnqueueRepeat ||
+            mediaRelease == media_guard::MediaReleaseAction::EnqueueShuffle) {
             if (media && frame.live && !frame.live->key.empty()) {
                 media->enqueue(hit, *frame.live);
+                activity = Clock::now();
+            }
+            return;
+        }
+        if (mediaRelease == media_guard::MediaReleaseAction::ActivateApp) {
+            if (frame.live && !frame.live->source.empty()) {
+                settings.send(L"activateApp", frame.live->source);
+            }
+            return;
+        }
+        if (mediaRelease == media_guard::MediaReleaseAction::ToggleSessionLock) {
+            if (media) {
+                media->toggleSessionLock();
                 activity = Clock::now();
             }
             return;
@@ -2088,7 +2111,8 @@ struct Host {
             action(6);
             return;
         }
-        if (hit == Control::like || hit == Control::previous || hit == Control::next || hit == Control::play) {
+        if (hit == Control::like || hit == Control::previous || hit == Control::next || hit == Control::play ||
+            hit == Control::repeatMode || hit == Control::shuffle || hit == Control::activateApp || hit == Control::sessionLock) {
             return;
         }
         switch (hit) {
@@ -2151,12 +2175,24 @@ struct Host {
             if (card.card==Card::notice) {
                 bool isOtp = card.device==DeviceKind::none && card.value.size()>=4 && card.value.size()<=8 &&
                     std::ranges::all_of(card.value, [](wchar_t c) { return c>=L'0' && c<=L'9'; });
+                const bool showMute = notification_lifecycle::canShowNoticePopupMuteButton(
+                    card.device != DeviceKind::none, isOtp, !card.id.empty());
+                const auto popupHit = notification_lifecycle::hitTestNoticePopupAction(
+                    frame.width, frame.height, xpos, ypos, showMute);
+                if (popupHit == notification_lifecycle::NoticePopupHit::MuteApp) {
+                    settings.send(L"muteNoticeApp", card.id);
+                    break;
+                }
+                if (popupHit == notification_lifecycle::NoticePopupHit::Close) {
+                    settings.send(L"dismissNotice");
+                    break;
+                }
                 if (isOtp && !settings.name.starts_with(L"LyricIsland.Settings.test.") && OpenClipboard(window)) {
                     writeVerificationCodeToOpenClipboard(card.value);
                     CloseClipboard();
                 } else if (card.id == L"dotisle:openMail") {
                     settings.send(L"settingsMail");
-                } else if (xpos < frame.width - 54.f && card.notificationClickOpenApp && !card.id.empty()) {
+                } else if (card.notificationClickOpenApp && !card.id.empty()) {
                     settings.send(L"activateApp",card.id);
                 }
                 settings.send(L"dismissNotice");
@@ -4028,11 +4064,13 @@ struct Host {
                     } else {
                         frame.lyricsHoverMix = 0.f;
                     }
+                    const bool interactiveDeviceNotice = isCompactDevice && peripheral_notice::hasInteractiveDeviceNoticeButtons(card);
+                    const auto devCapsule = peripheral_notice::computeDeviceNoticeCapsuleSize(interactiveDeviceNotice);
                     const double actW = static_cast<double>(ActivityLayout::widthFor(card.card));
                     const double actH = static_cast<double>(ActivityLayout::heightFor(card.card));
-                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : musicDualCard ? static_cast<double>(MusicLayout::expandedWidthFor(curMusicMode)) : tier==2 ? actW : tier ? 404. : compact));
-                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : musicDualCard ? static_cast<double>(MusicLayout::expandedHeightFor(curMusicMode)) : tier==2 ? actH : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
-                    double corner = frame.hiddenStrip ? 2.5 : (isEdgePeekTop ? 3. : (isCompactOsd ? 22. : isCompactDevice ? 24. : tier ? std::min<double>(card.radius,depth/2) : std::min<double>(isInlineThin ? 17.0 : static_cast<double>(card.capsuleRadius),depth/2)));
+                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? static_cast<double>(devCapsule.width) : musicDualCard ? static_cast<double>(MusicLayout::expandedWidthFor(curMusicMode)) : tier==2 ? actW : tier ? 404. : compact));
+                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? static_cast<double>(devCapsule.height) : musicDualCard ? static_cast<double>(MusicLayout::expandedHeightFor(curMusicMode)) : tier==2 ? actH : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
+                    double corner = frame.hiddenStrip ? 2.5 : (isEdgePeekTop ? 3. : (isCompactOsd ? 22. : isCompactDevice ? static_cast<double>(devCapsule.height * 0.5f) : tier ? std::min<double>(card.radius,depth/2) : std::min<double>(isInlineThin ? 17.0 : static_cast<double>(card.capsuleRadius),depth/2)));
                     double targetY = frame.hiddenStrip ? std::max<double>(1.0, top - card.gap + 1.0) : (isEdgePeekTop ? 0.0 : static_cast<double>(top));
 
                     MorphMode targetMode = MorphMode::Normal;
@@ -4681,7 +4719,8 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         self->pressed = Control::none;
         ReleaseCapture();
         host.dirty = true;
-        if (down == Control::seek || down == Control::like || down == Control::previous || down == Control::next || down == Control::play) {
+        if (down == Control::seek || down == Control::like || down == Control::previous || down == Control::next || down == Control::play ||
+            down == Control::repeatMode || down == Control::shuffle || down == Control::activateApp || down == Control::sessionLock) {
             const auto mediaAction = media_guard::resolveMediaReleaseAction(down, hit, tbMediaGuardCtx);
             switch (mediaAction) {
             case media_guard::MediaReleaseAction::EnqueueSeek:
@@ -4695,8 +4734,21 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                 host.activity = Clock::now();
                 return 0;
             case media_guard::MediaReleaseAction::EnqueueTransport:
+            case media_guard::MediaReleaseAction::EnqueueRepeat:
+            case media_guard::MediaReleaseAction::EnqueueShuffle:
                 if (host.media && host.frame.live) {
                     host.media->enqueue(hit, *host.frame.live);
+                    host.activity = Clock::now();
+                }
+                return 0;
+            case media_guard::MediaReleaseAction::ActivateApp:
+                if (host.frame.live && !host.frame.live->source.empty()) {
+                    host.settings.send(L"activateApp", host.frame.live->source);
+                }
+                return 0;
+            case media_guard::MediaReleaseAction::ToggleSessionLock:
+                if (host.media) {
+                    host.media->toggleSessionLock();
                     host.activity = Clock::now();
                 }
                 return 0;
@@ -5046,7 +5098,8 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         self->pressed = Control::none;
         ReleaseCapture();
         host.dirty = true;
-        if (down == Control::seek || down == Control::like || down == Control::previous || down == Control::next || down == Control::play) {
+        if (down == Control::seek || down == Control::like || down == Control::previous || down == Control::next || down == Control::play ||
+            down == Control::repeatMode || down == Control::shuffle || down == Control::activateApp || down == Control::sessionLock) {
             const auto mediaAction = media_guard::resolveMediaReleaseAction(down, hit, sdMediaGuardCtx);
             switch (mediaAction) {
             case media_guard::MediaReleaseAction::EnqueueSeek:
@@ -5060,8 +5113,21 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                 host.activity = Clock::now();
                 return 0;
             case media_guard::MediaReleaseAction::EnqueueTransport:
+            case media_guard::MediaReleaseAction::EnqueueRepeat:
+            case media_guard::MediaReleaseAction::EnqueueShuffle:
                 if (host.media && host.frame.live) {
                     host.media->enqueue(hit, *host.frame.live);
+                    host.activity = Clock::now();
+                }
+                return 0;
+            case media_guard::MediaReleaseAction::ActivateApp:
+                if (host.frame.live && !host.frame.live->source.empty()) {
+                    host.settings.send(L"activateApp", host.frame.live->source);
+                }
+                return 0;
+            case media_guard::MediaReleaseAction::ToggleSessionLock:
+                if (host.media) {
+                    host.media->toggleSessionLock();
                     host.activity = Clock::now();
                 }
                 return 0;

@@ -42,6 +42,9 @@ struct LiveMediaGuardContext {
     bool liveTrackKeyEmpty = true;
     std::wstring_view liveSource{};
     bool liveCanSeek = false;
+    bool liveCanChangeRepeat = false;
+    bool liveCanChangeShuffle = false;
+    bool hasLiveSource = false;
     float durationSec = 0.f;
 };
 
@@ -50,10 +53,28 @@ constexpr bool hasValidLiveTrack(const LiveMediaGuardContext& ctx) noexcept {
     return ctx.hasLiveTrack && !ctx.liveTrackKeyEmpty;
 }
 
-/// 实时媒体模式下的进度拖拽许可（支持 canSeek 或 duration > 0 兜底）。
+/// 实时媒体模式下的进度拖拽许可（诚实守卫：严格要求底层 liveCanSeek == true，禁止 duration > 0 伪造可拖动）。
 constexpr bool isLiveSeekAllowed(const LiveMediaGuardContext& ctx) noexcept {
     if (!ctx.hasLiveMediaController) return true;
-    return hasValidLiveTrack(ctx) && (ctx.liveCanSeek || ctx.durationSec > 0.f);
+    return hasValidLiveTrack(ctx) && ctx.liveCanSeek;
+}
+
+/// 实时媒体模式下的循环模式切换许可（严格绑定 SMTC IsRepeatEnabled）。
+constexpr bool isLiveRepeatAllowed(const LiveMediaGuardContext& ctx) noexcept {
+    if (!ctx.hasLiveMediaController) return true;
+    return hasValidLiveTrack(ctx) && ctx.liveCanChangeRepeat;
+}
+
+/// 实时媒体模式下的随机播放切换许可（严格绑定 SMTC IsShuffleEnabled）。
+constexpr bool isLiveShuffleAllowed(const LiveMediaGuardContext& ctx) noexcept {
+    if (!ctx.hasLiveMediaController) return true;
+    return hasValidLiveTrack(ctx) && ctx.liveCanChangeShuffle;
+}
+
+/// 实时媒体模式下的激活来源播放器许可（要求存在有效曲目及非空来源应用标识）。
+constexpr bool isLiveActivateAppAllowed(const LiveMediaGuardContext& ctx) noexcept {
+    if (!ctx.hasLiveMediaController) return false;
+    return hasValidLiveTrack(ctx) && (ctx.hasLiveSource || !ctx.liveSource.empty());
 }
 
 /// 实时媒体模式下的红心收藏许可（仅放行有效曲目且来源为网易云音乐）。
@@ -84,6 +105,15 @@ constexpr Control filterLiveMediaControlHit(Control hit, const LiveMediaGuardCon
     if (hit == Control::seek && !isLiveSeekAllowed(ctx)) {
         return Control::none;
     }
+    if (hit == Control::repeatMode && !isLiveRepeatAllowed(ctx)) {
+        return Control::none;
+    }
+    if (hit == Control::shuffle && !isLiveShuffleAllowed(ctx)) {
+        return Control::none;
+    }
+    if (hit == Control::activateApp && !isLiveActivateAppAllowed(ctx)) {
+        return Control::none;
+    }
     return hit;
 }
 
@@ -92,6 +122,10 @@ enum class MediaReleaseAction : std::uint8_t {
     None = 0,
     EnqueueSeek,
     EnqueueTransport,
+    EnqueueRepeat,
+    EnqueueShuffle,
+    ActivateApp,
+    ToggleSessionLock,
     SendFavoriteTrack,
     DemoActionLike,
     DemoActionTrackSwitch,
@@ -99,7 +133,7 @@ enum class MediaReleaseAction : std::uint8_t {
 };
 
 /// 统一三端（主岛 / 任务栏岛 / 侧边岛）鼠标释放时的媒体动作判定：
-/// - 实时媒体模式下派发 seek / previous / next / play 前再次校验 live != nullptr && !key.empty()，防止按下与释放间曲目消失引发空指针解引用；
+/// - 实时媒体模式下派发 seek / previous / next / play / repeat / shuffle 前再次校验 live != nullptr && !key.empty()，防止按下与释放间曲目消失引发空指针解引用；
 /// - 实时媒体模式下 Control::like 统一发送 favoriteTrack，仅演示模式回退 action(7)。
 constexpr MediaReleaseAction resolveMediaReleaseAction(
     Control downControl,
@@ -121,6 +155,21 @@ constexpr MediaReleaseAction resolveMediaReleaseAction(
         return (hitControl == Control::play)
             ? MediaReleaseAction::DemoActionPlayToggle
             : MediaReleaseAction::DemoActionTrackSwitch;
+    }
+    if (hitControl == Control::repeatMode) {
+        if (!ctx.hasLiveMediaController) return MediaReleaseAction::None;
+        return isLiveRepeatAllowed(ctx) ? MediaReleaseAction::EnqueueRepeat : MediaReleaseAction::None;
+    }
+    if (hitControl == Control::shuffle) {
+        if (!ctx.hasLiveMediaController) return MediaReleaseAction::None;
+        return isLiveShuffleAllowed(ctx) ? MediaReleaseAction::EnqueueShuffle : MediaReleaseAction::None;
+    }
+    if (hitControl == Control::activateApp) {
+        return isLiveActivateAppAllowed(ctx) ? MediaReleaseAction::ActivateApp : MediaReleaseAction::None;
+    }
+    if (hitControl == Control::sessionLock) {
+        if (!ctx.hasLiveMediaController || !hasValidLiveTrack(ctx)) return MediaReleaseAction::None;
+        return MediaReleaseAction::ToggleSessionLock;
     }
     if (hitControl == Control::like) {
         if (ctx.hasLiveMediaController) {

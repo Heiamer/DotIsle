@@ -57,7 +57,7 @@ PAGES60_MAIN_PAGES: tuple[str, ...] = (
     "扩展模块",
 )
 
-# 与 Go/settings-center/localapi/pending_page.go 中的 18 条规范路由 + timers 别名（共 19 条）严格对齐
+# 与 Go/settings-center/localapi/pending_page.go 中的 20 条规范路由 + timers 别名（共 21 条）严格对齐
 PENDING_PAGE_ROUTES: tuple[str, ...] = (
     "focus",
     "timers",
@@ -73,6 +73,8 @@ PENDING_PAGE_ROUTES: tuple[str, ...] = (
     "sedentary",
     "widgets",
     "notifications",
+    "clipboard",
+    "peripherals",
     "island",
     "layout",
     "music",

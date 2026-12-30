@@ -1471,7 +1471,8 @@ Node buildWireless(const WidgetSnapshot& s, const WidgetPalette& p, float w, flo
         const auto pct = static_cast<float>(std::clamp(d.percent, 0, 100));
         items.push_back({deviceIcon(d.name), d.name, pct, pct <= 20.f && !d.charging ? p.red : p.green});
     }
-    return macosRingGrid(items, p, w, h, !items.empty());
+    return macosRingGrid(items, p, w, h, !items.empty())
+        ->setHitTag(makeActionHitTag(WidgetActionId::OpenBluetoothSettings));
 }
 
 // ---------------- 6. 实时网速（桌面原生风格） ----------------
@@ -1655,19 +1656,19 @@ Node buildScreenTime(const WidgetSnapshot& s, const WidgetPalette& p, float w, f
 // ---------------- 9. 快捷开关（桌面原生风格） ----------------
 
 Node buildQuickToggle(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    struct Mode { const char* key; Icon icon; const char* name; int action; };
+    struct Mode { const char* key; Icon icon; const char* name; WidgetActionId action; };
     const Mode modes[] = {
-        {"wifi", Icon::Wifi, "Wi-Fi", 16},
-        {"bluetooth", Icon::Bluetooth, "蓝牙", 17},
-        {"mute", Icon::Mute, "静音", 13},
-        {"focus", Icon::Timer, "专注", 6},
-        {"display", Icon::Sun, "显示", 14},
-        {"power", Icon::Power, "睡眠", 22},
+        {"wifi", Icon::Wifi, "Wi-Fi", WidgetActionId::OpenNetworkSettings},
+        {"bluetooth", Icon::Bluetooth, "蓝牙", WidgetActionId::OpenBluetoothSettings},
+        {"mute", Icon::Mute, "静音", WidgetActionId::VolumeMute},
+        {"focus", Icon::Timer, "专注", WidgetActionId::FocusToggle},
+        {"display", Icon::Sun, "显示", WidgetActionId::OpenDisplaySettings},
+        {"power", Icon::Power, "睡眠", WidgetActionId::OpenPowerSettings},
     };
     const auto makeGlassTile = [&](const Mode& m) {
         auto tile = UiNode::col()->setGrow(1.f)->setPadXY(12.f, 10.f)->setJustify(Justify::SpaceBetween)
             ->setBg(p.subtleTileBg, 14.f)->setBorder(p.subtleBorder, 0.75f)
-            ->setHitTag("action:" + std::to_string(m.action));
+            ->setHitTag(makeActionHitTag(m.action));
         tile->add(iconNode(m.icon, 18.f, p.textPrimary, 2.0f));
         tile->add(UiNode::label(m.name, 12.5f, 600, p.textPrimary));
         return tile;
@@ -1685,7 +1686,7 @@ Node buildQuickToggle(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     }
     const Mode* m = &modes[0];
     for (const auto& cand : modes) if (s.toggleKind == cand.key) m = &cand;
-    const std::string tag = "action:" + std::to_string(m->action);
+    const std::string tag = makeActionHitTag(m->action);
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag(tag);
         root->add(iconNode(m->icon, 22.f, p.textPrimary, 2.0f));
@@ -1696,6 +1697,69 @@ Node buildQuickToggle(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
     root->add(iconNode(m->icon, 26.f, p.textPrimary, 2.0f));
     root->add(UiNode::label(m->name, 15.f, 700, p.textPrimary));
     return root;
+}
+
+/// macOS 风格独立控制矩阵（quickDock）与系统快捷入口（shortcuts）
+Node buildMacTileMatrix(const WidgetSnapshot& /*s*/, const WidgetPalette& p, float w, float h, bool isDock) {
+    struct Tile { Icon icon; const char* name; const char* sub; WidgetActionId action; };
+    const Tile dockTiles[4] = {
+        {Icon::Wifi, "网络", "Wi-Fi", WidgetActionId::OpenNetworkSettings},
+        {Icon::Bluetooth, "蓝牙", "外设", WidgetActionId::OpenBluetoothSettings},
+        {Icon::Sun, "显示", "亮度", WidgetActionId::OpenDisplaySettings},
+        {Icon::Power, "电源", "节能", WidgetActionId::OpenPowerSettings},
+    };
+    const Tile shortcutTiles[4] = {
+        {Icon::Settings, "设置", "系统", WidgetActionId::OpenSystemSettings},
+        {Icon::Clipboard, "剪贴板", "历史", WidgetActionId::OpenClipboard},
+        {Icon::Power, "电源", "管理", WidgetActionId::OpenPowerSettings},
+        {Icon::Cpu, "任务管", "性能", WidgetActionId::OpenTaskManager},
+    };
+    const Tile* tiles = isDock ? dockTiles : shortcutTiles;
+    const bool wide = w >= 260.f;
+    if (h < 100.f) {
+        auto root = UiNode::row()->setPadXY(12.f, 0.f)->setGap(8.f)->setAlign(Align::Center)->setJustify(Justify::SpaceEvenly);
+        const int n = w < 180.f ? 2 : 4;
+        for (int i = 0; i < n; ++i) {
+            root->add(roundButton(tiles[i].icon, 34.f, p.subtleTileBg, p.textPrimary, makeActionHitTag(tiles[i].action)));
+        }
+        return root;
+    }
+    auto root = UiNode::col()->setPad(12.f)->setGap(8.f)->setJustify(Justify::SpaceBetween);
+    for (int r = 0; r < 2; ++r) {
+        auto row = UiNode::row()->setGrow(1.f)->setGap(8.f);
+        for (int c0 = 0; c0 < 2; ++c0) {
+            const auto& t = tiles[r * 2 + c0];
+            const std::string tag = makeActionHitTag(t.action);
+            if (wide) {
+                auto cell = UiNode::row()->setGrow(1.f)->setPadXY(12.f, 8.f)->setGap(10.f)
+                                ->setBg(p.subtleTileBg, 14.f)->setBorder(p.subtleBorder, 0.75f)
+                                ->setAlign(Align::Center)->setHitTag(tag);
+                cell->add(iconNode(t.icon, 18.f, p.textPrimary, 1.9f));
+                auto txt = UiNode::col()->setGrow(1.f)->setGap(1.f);
+                txt->add(UiNode::label(t.name, 13.f, 700, p.textPrimary));
+                txt->add(UiNode::label(t.sub, 10.8f, 500, p.textSecondary));
+                cell->add(txt);
+                row->add(cell);
+            } else {
+                auto cell = UiNode::col()->setGrow(1.f)->setPad(6.f)->setGap(4.f)
+                                ->setBg(p.subtleTileBg, 13.f)->setBorder(p.subtleBorder, 0.75f)
+                                ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag(tag);
+                cell->add(iconNode(t.icon, 17.f, p.textPrimary, 1.9f));
+                cell->add(UiNode::label(t.name, 11.f, 600, p.textPrimary, TextAlign::Center));
+                row->add(cell);
+            }
+        }
+        root->add(row);
+    }
+    return root;
+}
+
+Node buildQuickDock(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
+    return buildMacTileMatrix(s, p, w, h, true);
+}
+
+Node buildShortcuts(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
+    return buildMacTileMatrix(s, p, w, h, false);
 }
 
 // ---------------- 10. 杂志日签（桌面原生风格） ----------------
@@ -1745,7 +1809,11 @@ Node buildMusic(const WidgetSnapshot& s, const WidgetPalette& p, float w, float 
         return col;
     };
     if (h < 100.f) {
-        if (w < 140.f) return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)->add(macCover(w - 24.f, 12.f));
+        if (w < 140.f) {
+            return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)
+                ->setHitTag(makeActionHitTag(WidgetActionId::MediaToggle))
+                ->add(macCover(w - 24.f, 12.f));
+        }
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
         root->add(macCover(h - 24.f, 10.f));
         root->add(names(13.5f)->setGrow(1.f));
@@ -2174,14 +2242,16 @@ Node buildHabitTracker(const WidgetSnapshot& s, const WidgetPalette& p, float w,
     const uint32_t checkInk = p.macosClearGlass ? p.onAccent : p.onAccent;
 
     if (h < 100.f) {
-        auto root = UiNode::row()->setPadXY(16.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
+        auto root = UiNode::row()->setPadXY(16.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween)
+            ->setHitTag(makeActionHitTag(WidgetActionId::HabitIncrement));
         root->add(UiNode::label(title, 13.f, 700, p.textPrimary));
         root->add(UiNode::label(std::to_string(count) + " / " + std::to_string(goal), 16.f, 600, p.textPrimary));
         return root;
     }
 
     const bool wide = w >= 260.f;
-    auto root = UiNode::col()->setPadXY(16.f, 14.f)->setJustify(Justify::SpaceBetween);
+    auto root = UiNode::col()->setPadXY(16.f, 14.f)->setJustify(Justify::SpaceBetween)
+        ->setHitTag(makeActionHitTag(WidgetActionId::HabitIncrement));
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Start);
     auto hL = UiNode::col()->setGap(2.f);
     hL->add(UiNode::label(title, 13.5f, 700, p.textPrimary));
@@ -2234,7 +2304,7 @@ Node buildWaterGoal(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
         l->add(iconNode(Icon::Drop, 16.f, accent, 1.9f));
         l->add(UiNode::label(std::to_string(drank) + " ml", 16.f, 600, p.textPrimary));
         root->add(l);
-        root->add(roundButton(Icon::Plus, 30.f, btnBg, btnFg, "action:3"));
+        root->add(roundButton(Icon::Plus, 30.f, btnBg, btnFg, makeActionHitTag(WidgetActionId::HydrationRecord)));
         return root;
     }
 
@@ -2245,7 +2315,7 @@ Node buildWaterGoal(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
         l->add(iconNode(Icon::Drop, 13.f, accent, 1.9f));
         l->add(UiNode::label("饮水", 12.5f, 700, p.textPrimary));
         top->add(l);
-        top->add(roundButton(Icon::Plus, 26.f, btnBg, btnFg, "action:3"));
+        top->add(roundButton(Icon::Plus, 26.f, btnBg, btnFg, makeActionHitTag(WidgetActionId::HydrationRecord)));
         root->add(top);
 
         auto mid = UiNode::row()->setGap(3.f)->setAlign(Align::End);
@@ -2274,7 +2344,8 @@ Node buildWaterGoal(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
 
     auto addBtn = UiNode::row()->setPadXY(12.f, 6.f)->setGap(5.f)
                       ->setBg(p.subtleTileBg, 99.f)->setBorder(p.subtleBorder, 0.7f)
-                      ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag("action:3");
+                      ->setAlign(Align::Center)->setJustify(Justify::Center)
+                      ->setHitTag(makeActionHitTag(WidgetActionId::HydrationRecord));
     addBtn->add(iconNode(Icon::Plus, 11.5f, accent, 2.1f));
     addBtn->add(UiNode::label("250 ml", 11.5f, 600, p.textPrimary));
     auto btnWrap = UiNode::row();
@@ -2292,7 +2363,8 @@ Node buildClipboard(const WidgetSnapshot& s, const WidgetPalette& p, float /*w*/
     const std::string ctype = s.clipboardKind.empty() ? "文本" : s.clipboardKind;
     const bool hasContent = (ctype != "空");
     if (h < 100.f) {
-        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setHitTag("action:21");
+        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)
+            ->setHitTag(makeActionHitTag(WidgetActionId::OpenClipboard));
         root->add(iconNode(Icon::Clipboard, 16.f, p.textPrimary, 1.8f));
         root->add(UiNode::label("剪贴板 · " + ctype, 13.f, 600, p.textPrimary));
         return root;
@@ -2535,7 +2607,7 @@ Node buildWhiteNoise(const WidgetSnapshot& s, const WidgetPalette& p, float w, f
         l->add(iconNode(Icon::Waveform, 16.f, p.textPrimary, 1.8f));
         l->add(UiNode::label(title, 13.f, 600, p.textPrimary));
         root->add(l);
-        root->add(roundButton(playing ? Icon::Pause : Icon::Play, 30.f, btnBg, btnFg, "action:18"));
+        root->add(roundButton(playing ? Icon::Pause : Icon::Play, 30.f, btnBg, btnFg, makeActionHitTag(WidgetActionId::ToggleWhiteNoise)));
         return root;
     }
 
@@ -2567,14 +2639,14 @@ Node buildWhiteNoise(const WidgetSnapshot& s, const WidgetPalette& p, float w, f
         }
     })->setShrink(0.f));
     if (wide) {
-        mid->add(roundButton(playing ? Icon::Pause : Icon::Play, 40.f, btnBg, btnFg, "action:18"));
+        mid->add(roundButton(playing ? Icon::Pause : Icon::Play, 40.f, btnBg, btnFg, makeActionHitTag(WidgetActionId::ToggleWhiteNoise)));
     }
     root->add(mid);
 
     auto bot = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
     bot->add(UiNode::label(playing ? "自然环境白噪音" : "轻点开始播放", 11.f, 500, p.textMuted));
     if (!wide) {
-        bot->add(roundButton(playing ? Icon::Pause : Icon::Play, 26.f, btnBg, btnFg, "action:18"));
+        bot->add(roundButton(playing ? Icon::Pause : Icon::Play, 26.f, btnBg, btnFg, makeActionHitTag(WidgetActionId::ToggleWhiteNoise)));
     }
     root->add(bot);
     return root;
@@ -2851,15 +2923,16 @@ Node buildNetQuality(const WidgetSnapshot& s, const WidgetPalette& p, float w, f
 Node buildLauncher(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     const std::string title = s.widgetTitle.empty() ? "快捷启动" : s.widgetTitle;
     const std::string target = s.launcherTarget.empty() ? "待配置应用" : s.launcherTarget;
+    const std::string launchTag = makeActionHitTag(s.launcherTarget.empty() ? WidgetActionId::Configure : WidgetActionId::LaunchPrimaryTarget);
     if (h < 100.f) {
-        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
+        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setHitTag(launchTag);
         root->add(UiNode::box()->setSize(32.f, 32.f)->setBg(p.subtleTileBg, 10.f)->setBorder(p.subtleBorder, 0.7f)->setShrink(0.f)
                       ->setAlign(Align::Center)->setJustify(Justify::Center)->add(iconNode(Icon::Play, 14.f, p.textPrimary, 1.9f)));
         root->add(UiNode::label(target, 13.f, 600, p.textPrimary)->setGrow(1.f));
         return root;
     }
     if (w < 260.f) {
-        auto root = UiNode::col()->setPad(15.f)->setJustify(Justify::SpaceBetween);
+        auto root = UiNode::col()->setPad(15.f)->setJustify(Justify::SpaceBetween)->setHitTag(launchTag);
         auto top = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Start);
         top->add(UiNode::box()->setSize(42.f, 42.f)->setBg(p.subtleTileBg, 13.f)->setBorder(p.subtleBorder, 0.7f)->setShrink(0.f)
                      ->setAlign(Align::Center)->setJustify(Justify::Center)->add(iconNode(Icon::Play, 18.f, p.textPrimary, 1.9f)));
@@ -2872,13 +2945,13 @@ Node buildLauncher(const WidgetSnapshot& s, const WidgetPalette& p, float w, flo
         return root;
     }
 
-    auto root = UiNode::row()->setPadXY(18.f, 15.f)->setGap(16.f)->setAlign(Align::Center);
+    auto root = UiNode::row()->setPadXY(18.f, 15.f)->setGap(16.f)->setAlign(Align::Center)->setHitTag(launchTag);
     auto left = UiNode::col()->setGrow(1.f)->setHeight(h - 32.f)->setJustify(Justify::SpaceBetween);
     auto top = UiNode::col()->setGap(3.f);
     top->add(UiNode::label(title, 14.f, 700, p.textPrimary));
     top->add(UiNode::label(target, 12.f, 500, p.textSecondary));
     left->add(top);
-    left->add(UiNode::label(s.launcherTarget.empty() ? "右键配置目标" : "一键直达", 11.f, 500, p.textMuted));
+    left->add(UiNode::label(s.launcherTarget.empty() ? "点击配置目标" : "一键直达", 11.f, 500, p.textMuted));
     root->add(left);
 
     const Icon icons[4] = {Icon::Play, Icon::Folder, Icon::Spark, Icon::Settings};
@@ -2911,8 +2984,11 @@ Node buildAppFolder(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
             for (int c0 = 0; c0 < side; ++c0) {
                 const int i = r * side + c0;
                 const bool filled = static_cast<size_t>(i) < count;
+                const std::string cellTag = filled
+                    ? makeAppFolderActionHitTag(static_cast<std::size_t>(i))
+                    : makeActionHitTag(WidgetActionId::Configure);
                 row->add(UiNode::box()->setSize(cell, cell)->setBg(p.subtleTileBg, rr)->setBorder(p.subtleBorder, 0.7f)->setShrink(0.f)
-                             ->setAlign(Align::Center)->setJustify(Justify::Center)
+                             ->setAlign(Align::Center)->setJustify(Justify::Center)->setHitTag(cellTag)
                              ->add(iconNode(icons[i % 4], cell * 0.40f, filled ? p.textPrimary : p.textMuted, 1.8f)));
             }
             col->add(row);
@@ -2920,8 +2996,11 @@ Node buildAppFolder(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
         return col;
     };
 
+    const std::string primaryFolderTag = count > 0
+        ? makeAppFolderActionHitTag(0)
+        : makeActionHitTag(WidgetActionId::Configure);
     if (h < 100.f) {
-        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
+        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setHitTag(primaryFolderTag);
         root->add(iconNode(Icon::Folder, 18.f, p.textPrimary, 1.8f));
         root->add(UiNode::label(s.widgetTitle.empty() ? "应用文件夹" : s.widgetTitle, 13.f, 600, p.textPrimary));
         return root;
@@ -2936,11 +3015,13 @@ Node buildAppFolder(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
         head->add(UiNode::label(std::to_string(count), 14.f, 600, p.textSecondary));
         root->add(head);
         if (count == 0) {
-            root->add(UiNode::label("右键添加常用应用", 12.f, 500, p.textMuted));
+            root->add(UiNode::label("点击添加常用应用", 12.f, 500, p.textMuted)
+                          ->setHitTag(makeActionHitTag(WidgetActionId::Configure)));
         } else {
             for (size_t i = 0; i < std::min<size_t>(7u, count); ++i) {
                 if (i > 0) root->add(UiNode::divider(p.divider));
-                auto row = UiNode::row()->setGap(9.f)->setAlign(Align::Center);
+                auto row = UiNode::row()->setGap(9.f)->setAlign(Align::Center)
+                               ->setHitTag(makeAppFolderActionHitTag(i));
                 row->add(iconNode(icons[i % 4], 14.f, p.textSecondary, 1.8f));
                 row->add(UiNode::label(s.appFolderItems[i], 13.f, 500, p.textPrimary)->setGrow(1.f));
                 root->add(row);
@@ -2957,7 +3038,8 @@ Node buildAppFolder(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
     num->add(UiNode::label(std::to_string(count), 32.f, 400, p.textPrimary)->setLineHeight(0.98f));
     num->add(UiNode::label("个应用", 11.5f, 500, p.textSecondary)->setLineHeight(1.36f));
     right->add(num);
-    right->add(UiNode::label(count > 0 ? "轻点快速启动" : "右键添加应用", 11.f, 500, p.textMuted));
+    right->add(UiNode::label(count > 0 ? "轻点快速启动" : "点击添加应用", 11.f, 500, p.textMuted)
+                   ->setHitTag(primaryFolderTag));
     root->add(right);
     return root;
 }

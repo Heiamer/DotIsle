@@ -158,4 +158,69 @@ inline bool cleanupWpnTempSnapshotFiles(const WpnTempSnapshotPaths& paths) noexc
     return allClean;
 }
 
+/// 灵动岛收件箱多条目选择状态机：按选中 ID 定位可见条目索引，条目被删后自动回落到首条。
+inline int resolveInboxSelectedIndex(const std::vector<std::wstring>& visibleIds,
+                                     std::wstring_view selectedId) noexcept {
+    if (visibleIds.empty()) return -1;
+    if (!selectedId.empty()) {
+        for (std::size_t i = 0; i < visibleIds.size(); ++i) {
+            if (visibleIds[i] == selectedId) {
+                return static_cast<int>(i);
+            }
+        }
+    }
+    return 0;
+}
+
+/// 灵动岛收件箱多条目循环切换索引。
+constexpr std::size_t nextInboxSelectionIndex(std::size_t currentIndex, std::size_t shownCount) noexcept {
+    if (shownCount <= 1u) return 0u;
+    return (currentIndex + 1u) % shownCount;
+}
+
+struct NoticePopupRect {
+    float left = 0.f;
+    float top = 0.f;
+    float width = 0.f;
+    float height = 0.f;
+
+    constexpr bool contains(float x, float y) const noexcept {
+        return width > 0.f && height > 0.f &&
+               x >= left && x <= left + width &&
+               y >= top && y <= top + height;
+    }
+};
+
+enum class NoticePopupHit : std::uint8_t {
+    Body = 0,
+    MuteApp = 1,
+    Close = 2,
+};
+
+/// 仅对标准应用通知弹窗（非设备胶囊、非验证码弹窗、且有真实来源标识）展示单应用静音钮。
+constexpr bool canShowNoticePopupMuteButton(bool isDevice, bool isOtp, bool hasSourceId) noexcept {
+    return !isDevice && !isOtp && hasSourceId;
+}
+
+/// 标准应用通知弹窗右侧关闭按钮矩形（与 renderer.cpp / host.cpp 100% 共享坐标）。
+constexpr NoticePopupRect computeNoticePopupCloseButtonBox(float w, float h) noexcept {
+    return NoticePopupRect{w - 50.f, h * 0.5f - 16.f, 32.f, 32.f};
+}
+
+/// 标准应用通知弹窗关闭按钮左侧的紧凑「静音该应用」按钮矩形（与关闭按钮间隔 6dp，零重叠）。
+constexpr NoticePopupRect computeNoticePopupMuteButtonBox(float w, float h) noexcept {
+    return NoticePopupRect{w - 88.f, h * 0.5f - 16.f, 32.f, 32.f};
+}
+
+/// 标准应用通知弹窗点击分区判定：优先命中关闭钮与静音钮，其余区域保持正文行为。
+constexpr NoticePopupHit hitTestNoticePopupAction(float w, float h, float x, float y, bool showMute) noexcept {
+    if (computeNoticePopupCloseButtonBox(w, h).contains(x, y)) {
+        return NoticePopupHit::Close;
+    }
+    if (showMute && computeNoticePopupMuteButtonBox(w, h).contains(x, y)) {
+        return NoticePopupHit::MuteApp;
+    }
+    return NoticePopupHit::Body;
+}
+
 } // namespace island::notification_lifecycle

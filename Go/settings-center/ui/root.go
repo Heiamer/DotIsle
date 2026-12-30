@@ -100,6 +100,7 @@ type App struct {
 	general60           generalSettingsState60
 	hotkeys60           hotkeyPanelState60
 	musicStage          musicStage60
+	peripherals         PeripheralsState
 	IslandTab           uint8
 	Scroll              [20]ui.ScrollState
 	contentH            [20]float32 // measured page content height, drives the scroll bounds
@@ -409,6 +410,20 @@ func (a *App) applyPendingPage() {
 		a.openSettings(3)
 	case localapi.PendingPageSettings:
 		a.openSettings(TabRoot)
+	case localapi.PendingPageClipboard:
+		if a.Shell60 {
+			a.shelfTab60 = 1
+			a.navigate(PageShelf60)
+		} else {
+			a.navigate(PagePlugins)
+		}
+	case localapi.PendingPagePeripherals:
+		if a.Shell60 {
+			a.navigate(PageOverview60)
+		} else {
+			a.openSettings(TabRoot)
+		}
+		a.refreshPeripherals()
 	default:
 		if a.Shell60 {
 			a.navigate(PageOverview60)

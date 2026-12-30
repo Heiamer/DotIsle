@@ -3518,10 +3518,12 @@ void Model::snapshot(const Object& state) {
         Object media;
         media.SetNamedValue(L"title",str(live->title));
         media.SetNamedValue(L"artist",str(live->artist));
+        media.SetNamedValue(L"source",str(live->source));
         media.SetNamedValue(L"playing",flag(live->playing));
         media.SetNamedValue(L"position",num(live->position));
         media.SetNamedValue(L"duration",num(live->duration));
         media.SetNamedValue(L"canSeek",flag(live->canSeek));
+        media.SetNamedValue(L"seekStatus",str(media_session::resolveSeekStatus(true, live->canSeek, live->source)));
         const wchar_t* repeatStr = live->repeatMode == RepeatMode::track ? L"track"
                                  : (live->repeatMode == RepeatMode::list ? L"list" : L"none");
         media.SetNamedValue(L"repeatMode",str(repeatStr));
@@ -3530,6 +3532,19 @@ void Model::snapshot(const Object& state) {
         media.SetNamedValue(L"canChangeShuffle",flag(live->canChangeShuffle));
         media.SetNamedValue(L"sessionCount",num(static_cast<double>(live->sessionCount)));
         media.SetNamedValue(L"sessionIndex",num(static_cast<double>(live->sessionIndex)));
+        media.SetNamedValue(L"sessionLocked",flag(live->sessionLocked));
+        media.SetNamedValue(L"lockedSessionKey",str(live->lockedSessionKey));
+        Array sessionsArr;
+        for (const auto& s : live->sessions) {
+            Object so;
+            so.SetNamedValue(L"stableKey", str(s.stableKey));
+            so.SetNamedValue(L"sourceAppId", str(s.sourceAppId));
+            so.SetNamedValue(L"title", str(s.title));
+            so.SetNamedValue(L"playing", flag(s.playing));
+            so.SetNamedValue(L"isSelected", flag(s.isSelected));
+            sessionsArr.Append(so);
+        }
+        media.SetNamedValue(L"sessions", sessionsArr);
         state.SetNamedValue(L"media",media);
     }
     if (!testPipe() && !directory.empty()) {
@@ -3901,6 +3916,31 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"pending", flag(true));
             return;
         }
+        if (action == L"selectSession") {
+            require(server.media != nullptr, L"媒体控制器未就绪");
+            auto sessionKey = field(value, L"sessionKey");
+            require(!sessionKey.empty(), L"缺少目标会话标识 sessionKey");
+            server.media->selectSessionByKey(std::move(sessionKey));
+            response.SetNamedValue(L"pending", flag(true));
+            return;
+        }
+        if (action == L"setSessionLock") {
+            require(server.media != nullptr, L"媒体控制器未就绪");
+            if (value.HasKey(L"locked")) {
+                server.media->setSessionLocked(value.GetNamedBoolean(L"locked", false));
+            } else {
+                server.media->toggleSessionLock();
+            }
+            response.SetNamedValue(L"pending", flag(true));
+            return;
+        }
+        if (action == L"activateApp") {
+            require(current && !current->source.empty(), L"当前没有可激活的来源播放器");
+            const bool activated = activateApplication(current->source);
+            response.SetNamedValue(L"activated", flag(activated));
+            response.SetNamedValue(L"source", str(current->source));
+            return;
+        }
         auto control = action==L"toggle" ? Control::play : action==L"previous" ? Control::previous :
             action==L"next" ? Control::next : action==L"seek" ? Control::seek :
             action==L"repeat" ? Control::repeatMode : action==L"shuffle" ? Control::shuffle : Control::none;
@@ -4251,6 +4291,66 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         }
         response.SetNamedValue(L"message", str(msg));
         response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"historyCopyCode") {
+        const Text id = field(value, L"id");
+        Text code = field(value, L"code");
+        if (code.empty() && !id.empty()) {
+            const auto items = notifications.list();
+            for (unsigned i = 0; i < items.Size(); ++i) {
+                if (items.GetAt(i).ValueType() != JsonValueType::Object) continue;
+                auto obj = items.GetObjectAt(i);
+                if (field(obj, L"id") != id) continue;
+                code = field(obj, L"verificationCode");
+                if (code.empty()) {
+                    code = Notifications::extractVerificationCode(field(obj, L"title") + L" " + field(obj, L"body"));
+                }
+                break;
+            }
+        }
+        require(notification_lifecycle::isVerificationCodeValue(code), L"该历史通知不包含可复制的验证码");
+        if (!testPipe()) {
+            require(OpenClipboard(window) != FALSE, L"验证码复制失败");
+            const bool copied = writeVerificationCodeToOpenClipboard(code);
+            CloseClipboard();
+            require(copied, L"验证码复制失败");
+        }
+        response.SetNamedValue(L"copied", flag(true));
+        response.SetNamedValue(L"code", str(code));
+        response.SetNamedValue(L"message", str(L"验证码已复制"));
+        return;
+    }
+    if (command == L"historyMuteApp") {
+        const Text appId = field(value, L"appId");
+        const Text appName = field(value, L"appName");
+        require(!appId.empty() || !appName.empty(), L"该历史通知缺少可静音的来源应用标识");
+        require(!invalidSettings, L"当前配置文件异常，无法写入应用静音规则");
+        auto next = Object::Parse(config.Stringify());
+        std::vector<std::wstring> blocked;
+        if (auto bv = next.TryLookup(L"NotificationBlockedApps"); bv && bv.ValueType() == JsonValueType::Array) {
+            for (const auto& entry : bv.GetArray()) {
+                if (entry.ValueType() == JsonValueType::String) {
+                    blocked.push_back(std::wstring(entry.GetString()));
+                }
+            }
+        }
+        bool blacklistEnabled = next.GetNamedBoolean(L"NotificationBlacklistEnabled", false);
+        const auto muteRes = notification_lifecycle::applyAppMuteToBlocklist(blocked, blacklistEnabled, appId, appName);
+        require(muteRes.applied, L"该应用标识无效，无法加入静音列表");
+        Array nextBlocked;
+        for (const auto& entry : blocked) nextBlocked.Append(str(entry));
+        next.SetNamedValue(L"NotificationBlockedApps", nextBlocked);
+        next.SetNamedValue(L"NotificationBlacklistEnabled", flag(blacklistEnabled));
+        saveSettings(next);
+        config = next;
+        centerSettings = nullptr;
+        response.SetNamedValue(L"muted", flag(true));
+        response.SetNamedValue(L"alreadyMuted", flag(muteRes.alreadyMuted));
+        response.SetNamedValue(L"mutedToken", str(muteRes.mutedToken));
+        response.SetNamedValue(L"message", str(muteRes.alreadyMuted ? L"该应用已在通知静音名单中" : L"已静音该应用通知"));
         publish(false);
         SetEvent(server.wake.value);
         return;
@@ -6050,6 +6150,40 @@ void Model::input() {
             }
             else if (event.command==L"devicesReset") devices.stop();
             else if (event.command==L"devicesChanged") devices.dirty();
+            else if (event.command==L"muteNoticeApp") {
+                if (!invalidSettings && (!event.id.empty() || !notice.title.empty())) {
+                    try {
+                        auto next = Object::Parse(config.Stringify());
+                        std::vector<std::wstring> blocked;
+                        if (auto bv = next.TryLookup(L"NotificationBlockedApps"); bv && bv.ValueType() == JsonValueType::Array) {
+                            for (const auto& entry : bv.GetArray()) {
+                                if (entry.ValueType() == JsonValueType::String) {
+                                    blocked.push_back(std::wstring(entry.GetString()));
+                                }
+                            }
+                        }
+                        bool blacklistEnabled = next.GetNamedBoolean(L"NotificationBlacklistEnabled", false);
+                        const auto muteRes = notification_lifecycle::applyAppMuteToBlocklist(
+                            blocked, blacklistEnabled, event.id, notice.title);
+                        if (muteRes.applied) {
+                            Array nextBlocked;
+                            for (const auto& entry : blocked) nextBlocked.Append(str(entry));
+                            next.SetNamedValue(L"NotificationBlockedApps", nextBlocked);
+                            next.SetNamedValue(L"NotificationBlacklistEnabled", flag(blacklistEnabled));
+                            saveSettings(next);
+                            config = next;
+                            centerSettings = nullptr;
+                        }
+                    } catch (...) {}
+                }
+                if (noticeKind == L"notice" && notice.systemNotificationId != 0 && !testPipe()) {
+                    notifications.dismissSystemNotification(notice.systemNotificationId);
+                }
+                notice.systemNotificationId = 0;
+                noticeUntil = 0;
+                noticeKind.clear();
+                publish(false);
+            }
             else if (event.command==L"dismissNotice") {
                 if (noticeKind == L"notice" && notice.systemNotificationId != 0 && !testPipe()) {
                     notifications.dismissSystemNotification(notice.systemNotificationId);
@@ -6412,6 +6546,14 @@ void Model::input() {
                                 notificationInbox.markRead(actionKey.substr(9), true);
                             } else if (actionKey.starts_with(L"copyCode:")) {
                                 notificationInbox.invokeAction(actionKey.substr(9), L"copyCode", window, !testPipe());
+                            } else if (actionKey.starts_with(L"openApp:")) {
+                                notificationInbox.invokeAction(actionKey.substr(8), L"openApp", window, !testPipe());
+                            } else if (actionKey.starts_with(L"select:")) {
+                                const auto selKey = actionKey.substr(7);
+                                if (selKey == L"0") notificationInbox.selectCardIndex(0);
+                                else if (selKey == L"1") notificationInbox.selectCardIndex(1);
+                                else if (selKey == L"2") notificationInbox.selectCardIndex(2);
+                                else notificationInbox.selectCardEntry(selKey);
                             } else if (actionKey.starts_with(L"muteApp:")) {
                                 const auto itemId = actionKey.substr(8);
                                 Object mutePayload;

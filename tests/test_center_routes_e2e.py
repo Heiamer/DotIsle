@@ -32,13 +32,13 @@ class CenterRoutesContractAndDetectorTests(unittest.TestCase):
 
         pending_text = PENDING_PAGE_GO.read_text(encoding="utf-8")
         canonical_routes = re.findall(r'PendingPage\w+\s*=\s*"([^"]+)"', pending_text)
-        self.assertEqual(len(canonical_routes), 18)
-        expected_19 = set(canonical_routes) | {"timers"}
-        self.assertEqual(len(center_e2e.PENDING_PAGE_ROUTES), 19)
-        self.assertEqual(set(center_e2e.PENDING_PAGE_ROUTES), expected_19)
+        self.assertEqual(len(canonical_routes), 20)
+        expected_21 = set(canonical_routes) | {"timers"}
+        self.assertEqual(len(center_e2e.PENDING_PAGE_ROUTES), 21)
+        self.assertEqual(set(center_e2e.PENDING_PAGE_ROUTES), expected_21)
 
         plan = center_e2e.build_route_plan()
-        self.assertEqual(len(plan), 19)
+        self.assertEqual(len(plan), 21)
         covered_pages = {p for item in plan for p in item["main_pages"]}
         self.assertEqual(covered_pages, set(go_pages))
 

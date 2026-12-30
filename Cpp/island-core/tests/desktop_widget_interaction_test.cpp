@@ -133,6 +133,61 @@ void testGlassCursorSpecularAndTextureComplexity() {
     CHECK(lumaAfter > lumaBefore);
 }
 
+void testWidgetActionContractAndMusicSeek() {
+    // 1) 强类型动作枚举编解码与双向一致
+    CHECK(makeActionHitTag(WidgetActionId::None).empty());
+    CHECK(makeActionHitTag(WidgetActionId::HydrationRecord) == "action:3");
+    CHECK(makeActionHitTag(WidgetActionId::HabitIncrement) == "action:4");
+    CHECK(makeActionHitTag(WidgetActionId::ToggleWhiteNoise) == "action:10");
+    CHECK(makeActionHitTag(WidgetActionId::OpenSystemSettings) == "action:15");
+    CHECK(makeActionHitTag(WidgetActionId::OpenBluetoothSettings) == "action:17");
+    CHECK(makeActionHitTag(WidgetActionId::MediaToggle) == "action:19");
+    CHECK(makeActionHitTag(WidgetActionId::OpenClipboard) == "action:21");
+    CHECK(makeActionHitTag(WidgetActionId::LaunchPrimaryTarget) == "action:24");
+    CHECK(makeActionHitTag(WidgetActionId::FocusReset) == "action:25");
+
+    CHECK(parseActionHitTag("action:3") == 3);
+    CHECK(parseActionHitTag("action:10") == 10);
+    CHECK(parseActionHitTag("action:25") == 25);
+
+    // 2) 非法动作标签严格拦截
+    CHECK(!parseActionHitTag("").has_value());
+    CHECK(!parseActionHitTag("action:").has_value());
+    CHECK(!parseActionHitTag("action:0").has_value());
+    CHECK(!parseActionHitTag("action:-3").has_value());
+    CHECK(!parseActionHitTag("action:abc").has_value());
+    CHECK(!parseActionHitTag("action:99").has_value());
+    CHECK(!parseActionHitTag("action:109").has_value());
+    CHECK(!parseActionHitTag("slider:music:h").has_value());
+
+    // 3) 应用文件夹槽位索引边界（0..8 -> 100..108，越界回落 Configure）
+    CHECK(makeAppFolderActionHitTag(0) == "action:100");
+    CHECK(makeAppFolderActionHitTag(8) == "action:108");
+    CHECK(makeAppFolderActionHitTag(9) == "action:1");
+    CHECK(parseActionHitTag("action:100") == 100);
+    CHECK(parseActionHitTag("action:108") == 108);
+    CHECK(appFolderIndexFromActionCode(100) == 0u);
+    CHECK(appFolderIndexFromActionCode(108) == 8u);
+    CHECK(!appFolderIndexFromActionCode(99).has_value());
+    CHECK(!appFolderIndexFromActionCode(109).has_value());
+
+    // 4) 音乐进度条秒数换算与诚实门控
+    const auto okMid = computeMusicSeekSeconds(0.5f, 240.0, true, true);
+    CHECK(okMid.has_value() && std::abs(*okMid - 120.0) < 1e-6);
+    const auto okClampHigh = computeMusicSeekSeconds(1.4f, 180.0, true, true);
+    CHECK(okClampHigh.has_value() && std::abs(*okClampHigh - 180.0) < 1e-6);
+    const auto okClampLow = computeMusicSeekSeconds(-0.2f, 180.0, true, true);
+    CHECK(okClampLow.has_value() && std::abs(*okClampLow - 0.0) < 1e-6);
+
+    // 无媒体、不支持 seek、零/负时长、NaN 均拒绝伪造跳转
+    CHECK(!computeMusicSeekSeconds(0.5f, 240.0, false, true).has_value());
+    CHECK(!computeMusicSeekSeconds(0.5f, 240.0, true, false).has_value());
+    CHECK(!computeMusicSeekSeconds(0.5f, 0.0, true, true).has_value());
+    CHECK(!computeMusicSeekSeconds(0.5f, -10.0, true, true).has_value());
+    CHECK(!computeMusicSeekSeconds(std::nanf(""), 240.0, true, true).has_value());
+    CHECK(!computeMusicSeekSeconds(0.5f, std::nan(""), true, true).has_value());
+}
+
 } // namespace
 
 int main() {
@@ -140,6 +195,7 @@ int main() {
     testWidgetDropClassificationSecurity();
     testStackDotsAndSpring();
     testGlassCursorSpecularAndTextureComplexity();
+    testWidgetActionContractAndMusicSeek();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_interaction_test FAILED (%d)\n", gFailures);
         return 1;

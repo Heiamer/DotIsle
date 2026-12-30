@@ -6,6 +6,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace island {
 struct Artwork {
@@ -46,6 +47,15 @@ constexpr const wchar_t* musicCardModeKey(MusicCardMode mode) noexcept {
     }
 }
 
+struct SessionSummary {
+    std::wstring stableKey;
+    std::wstring sourceAppId;
+    std::wstring title;
+    bool playing = false;
+    bool isSelected = false;
+    bool operator==(const SessionSummary&) const = default;
+};
+
 struct Playback {
     std::wstring key, source, title, artist, line, translation, nextLine, backend;
     std::wstring prevLine, prevTranslation, nextTranslation;
@@ -58,6 +68,9 @@ struct Playback {
     bool gsmtcAvailable = true, fallbackActive = false;
     RepeatMode repeatMode = RepeatMode::none;
     bool canChangeRepeat = false, shuffleActive = false, canChangeShuffle = false;
+    std::vector<SessionSummary> sessions;
+    std::wstring lockedSessionKey;
+    bool sessionLocked = false;
     bool operator==(const Playback&) const = default;
 
     std::wstring_view secondaryLyric(bool showTranslation, bool showNext) const {
@@ -74,7 +87,7 @@ enum class Control {
     close, todoNew, todoManage, residentFocus, residentTodo, residentCenter,
     extensionFirst, extensionSecond, extensionThird, extensionFourth,
     extensionFifth, extensionSixth, extensionSeventh, extensionEighth,
-    repeatMode, shuffle, musicModeSwitch
+    repeatMode, shuffle, musicModeSwitch, sessionLock, activateApp
 };
 inline constexpr unsigned kMaxExtensionButtons = 8;
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
@@ -314,7 +327,7 @@ struct MusicLayout {
             hasModeBar = true;
             hasButtons = true;
             hasRail = false;
-            hasSessionTarget = false;
+            hasSessionTarget = true;
             hasLyrics = true;
             buttonCount = 3;
             splitX = width;
@@ -403,8 +416,9 @@ struct MusicLayout {
     static constexpr Box coverBox{18.f, 18.f, 68.f, 68.f};
     static constexpr Box sourceBox{70.f, 70.f, 20.f, 20.f}; // 播放来源角标，压在封面右下角
 
-    // 点击封面：单会话唤起播放器，多会话切换播放源
+    // 点击封面：单会话唤起播放器，多会话切换播放源；纯歌词模式悬停浮层左上提供切源热区
     static Box sessionBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        if (m == MusicCardMode::LyricsOnly) return {18.f, 20.f, 36.f, 28.f};
         if (m == MusicCardMode::PlayerOnly || width >= 480.f) return coverBox;
         return {width - 122.f, 20.f, 70.f, 20.f};
     }
@@ -420,9 +434,51 @@ struct MusicLayout {
         return b;
     }
 
-    /// 右上角唯一操作钮：直接替换原设置按钮，用于循环切换三种音乐卡片模式
+    /// 右上角模式切换钮：用于循环切换三种音乐卡片模式
     static Box modeSwitchBox(float width) {
         return {width - 46.f, 20.f, 28.f, 28.f};
+    }
+
+    /// 循环播放按钮热区（三模式均不改变卡片外框，坐标与 Skia 渲染共享）
+    static Box repeatBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        if (m == MusicCardMode::LyricsOnly) {
+            const float mid = width * 0.5f;
+            return {mid - 86.f, 156.f, 28.f, 28.f};
+        }
+        return {width - 110.f, 20.f, 28.f, 28.f};
+    }
+
+    /// 随机播放按钮热区
+    static Box shuffleBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        if (m == MusicCardMode::LyricsOnly) {
+            const float mid = width * 0.5f;
+            return {mid - 38.f, 156.f, 28.f, 28.f};
+        }
+        return {width - 78.f, 20.f, 28.f, 28.f};
+    }
+
+    /// 会话锁定/解锁按钮热区
+    static Box sessionLockBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        if (m == MusicCardMode::LyricsOnly) {
+            const float mid = width * 0.5f;
+            return {mid + 10.f, 156.f, 28.f, 28.f};
+        }
+        if (m == MusicCardMode::PlayerOnly) {
+            return {width - 78.f, 52.f, 28.f, 28.f};
+        }
+        return {width - 142.f, 20.f, 28.f, 28.f};
+    }
+
+    /// 一键激活来源播放器按钮热区
+    static Box activateAppBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        if (m == MusicCardMode::LyricsOnly) {
+            const float mid = width * 0.5f;
+            return {mid + 58.f, 156.f, 28.f, 28.f};
+        }
+        if (m == MusicCardMode::PlayerOnly) {
+            return {width - 110.f, 52.f, 28.f, 28.f};
+        }
+        return {width - 174.f, 20.f, 28.f, 28.f};
     }
 
     // 歌词区内嵌容器，与外框保持对称留白
@@ -435,7 +491,13 @@ struct MusicLayout {
     }
 
     Control hit(float xpos, float ypos) const {
-        if (hasModeBar && modeSwitchBox(cardWidth).contains(xpos, ypos)) return Control::musicModeSwitch;
+        if (hasModeBar) {
+            if (modeSwitchBox(cardWidth).contains(xpos, ypos)) return Control::musicModeSwitch;
+            if (shuffleBox(cardWidth, mode).contains(xpos, ypos)) return Control::shuffle;
+            if (repeatBox(cardWidth, mode).contains(xpos, ypos)) return Control::repeatMode;
+            if (sessionLockBox(cardWidth, mode).contains(xpos, ypos)) return Control::sessionLock;
+            if (activateAppBox(cardWidth, mode).contains(xpos, ypos)) return Control::activateApp;
+        }
         if (hasSessionTarget && sessionHitBox(cardWidth, mode).contains(xpos, ypos)) return Control::sessionSwitch;
         if (hasRail && std::abs(ypos - railY) < 14.f && xpos >= railLeft - 4.f && xpos < railLeft + railWidth + 4.f) return Control::seek;
         if (hasButtons) {

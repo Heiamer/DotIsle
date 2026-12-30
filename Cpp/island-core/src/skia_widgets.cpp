@@ -1,4 +1,5 @@
 #include "skia_widgets.h"
+#include "desktop_widget_interaction_core.h"
 #include "desktop_widget_lunar.h"
 #include "skia_widget_glyphs.h"
 #include "declarative_widget_core.h"
@@ -27,6 +28,9 @@ namespace island::skia_widgets {
 namespace {
 
 using namespace island::skia_ui;
+using desktop_widget::WidgetActionId;
+using desktop_widget::makeActionHitTag;
+using desktop_widget::makeAppFolderActionHitTag;
 using glyphs::Icon;
 using Node = std::shared_ptr<UiNode>;
 
@@ -994,13 +998,13 @@ Node albumArt(const WidgetSnapshot& s, float side, float radius) {
 
 Node transportRow(const WidgetSnapshot& s, const WidgetPalette& p, float size, float gap) {
     auto row = UiNode::row()->setAlign(Align::Center)->setJustify(Justify::Center)->setGap(gap);
-    const auto button = [&](Icon icon, float side, const char* tag) {
+    const auto button = [&](Icon icon, float side, const std::string& tag) {
         return UiNode::box()->setSize(size * 1.5f, size * 1.5f)->setShrink(0.f)->setAlign(Align::Center)
             ->setJustify(Justify::Center)->setHitTag(tag)->add(iconNode(icon, side, p.textPrimary));
     };
-    row->add(button(Icon::Rewind, size, "action:18"));
-    row->add(button(s.musicPlaying ? Icon::Pause : Icon::Play, size * 1.15f, "action:19"));
-    row->add(button(Icon::Forward, size, "action:20"));
+    row->add(button(Icon::Rewind, size, makeActionHitTag(WidgetActionId::MediaPrevious)));
+    row->add(button(s.musicPlaying ? Icon::Pause : Icon::Play, size * 1.15f, makeActionHitTag(WidgetActionId::MediaToggle)));
+    row->add(button(Icon::Forward, size, makeActionHitTag(WidgetActionId::MediaNext)));
     return row;
 }
 
@@ -1008,7 +1012,9 @@ Node playbackBar(const WidgetSnapshot& s, const WidgetPalette& p) {
     const bool known = s.musicDuration > 0.0;
     const double position = std::clamp(s.musicPosition, 0.0, std::max(0.0, s.musicDuration));
     auto col = UiNode::col()->setGap(4.f);
-    col->add(UiNode::progressBar(5.f, known ? static_cast<float>(position / s.musicDuration) : 0.f, p.textPrimary, p.trackBg));
+    auto trackHit = UiNode::col()->setPadXY(0.f, 4.f)->setHitTag("slider:music:h");
+    trackHit->add(UiNode::progressBar(5.f, known ? static_cast<float>(position / s.musicDuration) : 0.f, p.textPrimary, p.trackBg));
+    col->add(trackHit);
     auto times = UiNode::row()->setJustify(Justify::SpaceBetween);
     times->add(UiNode::label(known ? durationText(position) : "—", 11.f, 500, p.textSecondary));
     times->add(UiNode::label(known ? "−" + durationText(s.musicDuration - position) : "—", 11.f, 500, p.textSecondary, TextAlign::Right));
@@ -1026,7 +1032,11 @@ Node buildMusicWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, 
         return col;
     };
     if (h < 100.f) {
-        if (w < 140.f) return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)->add(albumArt(s, w - 24.f, 14.f));
+        if (w < 140.f) {
+            return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)
+                ->setHitTag(makeActionHitTag(WidgetActionId::MediaToggle))
+                ->add(albumArt(s, w - 24.f, 14.f));
+        }
         auto root = UiNode::row()->setPadXY(12.f, 0.f)->setGap(11.f)->setAlign(Align::Center);
         root->add(albumArt(s, h - 24.f, 14.f));
         root->add(names(14.f)->setGrow(1.f));
@@ -1383,10 +1393,15 @@ Node buildWirelessWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
         items.push_back({deviceIcon(d.name), d.name, pct, pct <= 20.f && !d.charging ? p.red : p.green});
     }
     if (items.empty()) {
-        if (h < 100.f) return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)->add(iconNode(Icon::Headphones, 26.f, p.green));
-        return emptyState(Icon::Headphones, "无线设备电量", "连接蓝牙耳机、鼠标、键盘或手柄后自动显示实时电量", p, w, p.green);
+        if (h < 100.f) {
+            return UiNode::col()->setAlign(Align::Center)->setJustify(Justify::Center)
+                ->setHitTag(makeActionHitTag(WidgetActionId::OpenBluetoothSettings))
+                ->add(iconNode(Icon::Headphones, 26.f, p.green));
+        }
+        return emptyState(Icon::Headphones, "无线设备电量", "连接蓝牙耳机、鼠标、键盘或手柄后自动显示实时电量", p, w, p.green)
+            ->setHitTag(makeActionHitTag(WidgetActionId::OpenBluetoothSettings));
     }
-    return gaugeGrid(items, p, w, h, true);
+    return gaugeGrid(items, p, w, h, true)->setHitTag(makeActionHitTag(WidgetActionId::OpenBluetoothSettings));
 }
 
 Node buildAiQuotaWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
@@ -1637,8 +1652,8 @@ constexpr std::pair<std::wstring_view, Builder> kMacOSBuilders[] = {
     {L"cpuTemp", macos_theme::buildCpuTemp},
     {L"diskSpeed", macos_theme::buildDiskSpeed},
     {L"netQuality", macos_theme::buildNetQuality},
-    {L"quickDock", macos_theme::buildQuickToggle},
-    {L"shortcuts", macos_theme::buildQuickToggle},
+    {L"quickDock", macos_theme::buildQuickDock},
+    {L"shortcuts", macos_theme::buildShortcuts},
     {L"launcher", macos_theme::buildLauncher},
     {L"appFolder", macos_theme::buildAppFolder},
     {L"volumeSlider", macos_theme::buildVolumeSlider},

@@ -219,6 +219,47 @@ inline SessionSelectionResult selectSessionByKey(const std::vector<SessionDescri
     return res;
 }
 
+// 切换当前活跃会话的锁定状态：已锁定时解除锁定；未锁定时锁定到当前活跃（或高优先级）会话的稳定键。
+inline SessionSelectionResult toggleSessionLock(const std::vector<SessionDescriptor>& sessions,
+                                                std::wstring_view activeKey,
+                                                std::wstring_view currentLockedKey) {
+    SessionSelectionResult res{};
+    if (sessions.empty()) {
+        res.lockCleared = !currentLockedKey.empty();
+        return res;
+    }
+    if (!currentLockedKey.empty()) {
+        res.lockCleared = true;
+        int idx = findSessionIndexByKey(sessions, activeKey);
+        if (idx < 0) idx = selectByPriority(sessions);
+        res.selectedIndex = idx;
+        return res;
+    }
+    int idx = findSessionIndexByKey(sessions, activeKey);
+    if (idx < 0) {
+        for (size_t i = 0; i < sessions.size(); ++i) {
+            if (sessions[i].isActive) {
+                idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (idx < 0) idx = selectByPriority(sessions);
+    if (idx >= 0 && static_cast<size_t>(idx) < sessions.size()) {
+        res.selectedIndex = idx;
+        res.lockedKey = sessions[static_cast<size_t>(idx)].stableKey;
+    }
+    return res;
+}
+
+// 显式解除会话锁定并回落到优先级选择。
+inline SessionSelectionResult clearSessionLock(const std::vector<SessionDescriptor>& sessions) {
+    SessionSelectionResult res{};
+    res.lockCleared = true;
+    res.selectedIndex = selectByPriority(sessions);
+    return res;
+}
+
 struct SeekCapabilityInput {
     bool hasGsmtcTimeline = false;
     bool smtcPlaybackPositionEnabled = false;

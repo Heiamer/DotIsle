@@ -107,11 +107,15 @@ func (a *App) musicCard60(t *tokens60, x, y, w, h float32) {
 	if duration > 0 {
 		frac = clamp01(position / duration)
 	}
-	canSeek := a.Connected && hasTrack && duration > 0 && stateBool(a.State, "canSeek")
+	mediaSt := ParseMediaControlState(a.State)
+	canSeek := a.Connected && hasTrack && duration > 0 && mediaSt.CanSeek
 	barY := y + h - 38
 	label60(clock60(position), tx, barY+1, 12, t.muted, 400, 40)
 	a.overviewSeekbar60(t, tx+40, barY, max(60, tw-80), 18, frac, canSeek, func(f float64) { a.seekTo(f, duration) })
 	rightLabel60(clock60(duration), tx+tw-38, barY+1, 38, 12, t.muted, false)
+	if hasTrack && !mediaSt.CanSeek && mediaSt.SeekStatus != "" {
+		label60(mediaSt.SeekStatus, tx, barY-16, 11, t.muted, 400, tw)
+	}
 
 	playLabel, playIcon := "继续播放", "play_arrow"
 	if playing {
@@ -122,6 +126,37 @@ func (a *App) musicCard60(t *tokens60, x, y, w, h float32) {
 	a.mediaButton60(t, "上一首", "skip_previous", "previous", left, y+24, 36, false, enabled)
 	a.mediaButton60(t, playLabel, playIcon, "toggle", left+46, y+20, 44, true, enabled)
 	a.mediaButton60(t, "下一首", "skip_next", "next", left+100, y+24, 36, false, enabled)
+
+	// 辅助播控行：循环 / 随机 / 会话锁定 / 激活来源播放器（严格按真实能力位启禁）
+	auxY := y + 68
+	repeatKind := ButtonKindInset
+	if mediaSt.RepeatMode != "none" {
+		repeatKind = ButtonKindChipOn
+	}
+	Button60(t, "ov-media-repeat", left-12, auxY, 50, 22, RepeatModeLabel(mediaSt.RepeatMode), "", repeatKind, enabled && mediaSt.CanChangeRepeat, func() {
+		a.mediaCommand("repeat")
+	})
+	shuffleKind := ButtonKindInset
+	if mediaSt.ShuffleActive {
+		shuffleKind = ButtonKindChipOn
+	}
+	Button60(t, "ov-media-shuffle", left+42, auxY, 44, 22, "随机", "", shuffleKind, enabled && mediaSt.CanChangeShuffle, func() {
+		a.mediaCommand("shuffle")
+	})
+	lockLabel := "锁定"
+	lockKind := ButtonKindInset
+	if mediaSt.SessionLocked {
+		lockLabel = "已锁"
+		lockKind = ButtonKindChipOn
+	}
+	Button60(t, "ov-media-lock", left+90, auxY, 42, 22, lockLabel, "", lockKind, enabled, func() {
+		a.command("media", map[string]any{"action": "setSessionLock", "locked": !mediaSt.SessionLocked})
+	})
+	if mediaSt.Source != "" {
+		Button60(t, "ov-media-activate", tx+tw-68, y+12, 68, 22, "打开应用", "", ButtonKindInset, enabled, func() {
+			a.mediaCommand("activateApp")
+		})
+	}
 }
 
 func (a *App) mediaButton60(t *tokens60, label, icon, action string, x, y, size float32, primary, enabled bool) {

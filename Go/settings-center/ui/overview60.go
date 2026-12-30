@@ -218,6 +218,10 @@ func (a *App) overview60Page(x, y, w float32) float32 {
 		}
 		end += float32((len(extras)+cols-1)/cols) * (236 + gap)
 	}
+	end += gap
+	const peripheralsH float32 = 196
+	a.peripheralsCard60(&t, x, end, w, peripheralsH)
+	end += peripheralsH
 	return end
 }
 

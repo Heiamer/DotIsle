@@ -4789,7 +4789,9 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             if (d.actionTargets) {
                 auto& actions = d.actionTargets->emplace();
                 for (const auto& hb : hits) {
-                    if (hb.tag.starts_with("action:")) actions.push_back({Box{hb.x, hb.y, hb.w, hb.h}, std::atoi(hb.tag.c_str() + 7)});
+                    if (const auto parsed = desktop_widget::parseActionHitTag(hb.tag)) {
+                        actions.push_back({Box{hb.x, hb.y, hb.w, hb.h}, *parsed});
+                    }
                 }
             }
             if (d.todoTargets) {
@@ -5029,6 +5031,9 @@ struct WidgetWindow {
     int waterGoal=2000;
     double revision=0;
     bool locked = false;
+    bool hasMusic = false;
+    double musicDuration = 0.0;
+    bool musicCanSeek = false;
     Object timer{nullptr};
     Text previousClock;
     ULONGLONG tickStarted = 0;
@@ -5428,21 +5433,101 @@ void editBesideWidget(WidgetWindow& widget,WidgetField field,POINT cursor) {
 void arrangeWidgets(WidgetWindow& owner);
 
 void runWidgetAction(WidgetWindow& widget,int choice) {
+    using desktop_widget::WidgetActionId;
     Object value;
     value.SetNamedValue(L"id",str(widget.id));
-    if (choice==10) return toggleNoise(widget.id);
-    if ((choice>=14 && choice<=17) || (choice>=21 && choice<=23)) {
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::Configure)) {
+        value.SetNamedValue(L"page", str(L"widgets"));
+        value.SetNamedValue(L"action", str(L"widgetConfigure"));
+        sendWidgetCommand(L"settings", value);
+        return;
+    }
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::HydrationRecord)) {
+        sendWidgetCommand(L"hydrationRecord", value);
+        return;
+    }
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::HabitIncrement) ||
+        choice == desktop_widget::widgetActionCode(WidgetActionId::HabitDecrement)) {
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        auto config = widget.config ? Object::Parse(widget.config.Stringify()) : Object{};
+        auto day = localDate(now);
+        double count = field(config, L"day") == day ? reading(config, L"count", 0) : 0;
+        const double delta = (choice == desktop_widget::widgetActionCode(WidgetActionId::HabitIncrement)) ? 1.0 : -1.0;
+        config.SetNamedValue(L"day", str(day));
+        config.SetNamedValue(L"count", num(std::max(0.0, count + delta)));
+        value.SetNamedValue(L"config", config);
+        sendWidgetCommand(L"widgetUpdate", value);
+        return;
+    }
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::ToggleWhiteNoise)) return toggleNoise(widget.id);
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenClipboard)) {
+        value.SetNamedValue(L"page", str(L"clipboard"));
+        sendWidgetCommand(L"settings", value);
+        return;
+    }
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenBluetoothSettings)) {
+        value.SetNamedValue(L"page", str(L"peripherals"));
+        sendWidgetCommand(L"settings", value);
+        return;
+    }
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::LaunchPrimaryTarget) ||
+        desktop_widget::isAppFolderActionCode(choice)) {
+        Text target;
+        if (const auto slotIdx = desktop_widget::appFolderIndexFromActionCode(choice)) {
+            if (widget.config && widget.config.HasKey(L"items")) {
+                auto items = widget.config.GetNamedArray(L"items", Array{});
+                if (*slotIdx < items.Size()) {
+                    target = items.GetStringAt(static_cast<uint32_t>(*slotIdx));
+                }
+            }
+        } else if (widget.config) {
+            target = safeField(widget.config, L"target");
+        }
+        if (target.empty()) {
+            value.SetNamedValue(L"page", str(L"widgets"));
+            value.SetNamedValue(L"action", str(L"widgetConfigure"));
+            sendWidgetCommand(L"settings", value);
+            return;
+        }
+        launch_security::LaunchTargetPolicy launchPolicy{};
+        launchPolicy.allowHttps = true;
+        launchPolicy.allowMailto = false;
+        launchPolicy.allowLocalPath = true;
+        launchPolicy.allowControlledMsSettings = false;
+        launchPolicy.blockDangerousExtensions = true;
+        const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), launchPolicy);
+        if (!check.ok) {
+            const std::wstring logMsg = L"[DotIsle][Security] 已拦截非法桌面小组件启动目标: " + check.errorWide + L"\n";
+            OutputDebugStringW(logMsg.c_str());
+            return;
+        }
+        if (check.kind == launch_security::LaunchTargetKind::LocalPath) {
+            std::error_code ec;
+            if (!std::filesystem::exists(Path(target), ec) || ec) {
+                OutputDebugStringW(L"[DotIsle][Security] 桌面小组件本地启动目标不存在，已拒绝打开\n");
+                return;
+            }
+        }
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(widget.hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+            OutputDebugStringW(L"[DotIsle][Desktop] ShellExecuteW 打开桌面小组件目标失败\n");
+        }
+        return;
+    }
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenDisplaySettings) ||
+        choice == desktop_widget::widgetActionCode(WidgetActionId::OpenSystemSettings) ||
+        choice == desktop_widget::widgetActionCode(WidgetActionId::OpenNetworkSettings) ||
+        choice == desktop_widget::widgetActionCode(WidgetActionId::OpenPowerSettings) ||
+        choice == desktop_widget::widgetActionCode(WidgetActionId::OpenTaskManager)) {
         Text target;
         launch_security::LaunchTargetPolicy policy{};
         policy.allowHttps = false;
         policy.allowMailto = false;
-        if (choice==14) target=L"ms-settings:display";
-        if (choice==15) target=L"ms-settings:";
-        if (choice==16) target=L"ms-settings:network";
-        if (choice==17) target=L"ms-settings:bluetooth";
-        if (choice==21) target=L"ms-settings:clipboard";
-        if (choice==22) target=L"ms-settings:powersleep";
-        if (choice==23) {
+        if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenDisplaySettings)) target = L"ms-settings:display";
+        if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenSystemSettings)) target = L"ms-settings:";
+        if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenNetworkSettings)) target = L"ms-settings:network";
+        if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenPowerSettings)) target = L"ms-settings:powersleep";
+        if (choice == desktop_widget::widgetActionCode(WidgetActionId::OpenTaskManager)) {
             wchar_t dir[MAX_PATH]{};
             const UINT len = GetSystemDirectoryW(dir, MAX_PATH);
             if (len == 0 || len >= MAX_PATH) {
@@ -5469,7 +5554,7 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         }
         return;
     }
-    if (choice==25) {
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::FocusReset)) {
         if (!widget.timer) return;
         value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
         value.SetNamedValue(L"revision",widget.timer.Lookup(L"revision"));
@@ -5477,7 +5562,7 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         sendWidgetCommand(L"timerAction",value);
         return;
     }
-    if (choice==6) {
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::FocusToggle)) {
         if (widget.timer) {
             value.SetNamedValue(L"id",widget.timer.Lookup(L"id"));
             value.SetNamedValue(L"revision",widget.timer.Lookup(L"revision"));
@@ -5492,12 +5577,15 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
         sendWidgetCommand(L"timerCreate",timer);
         return;
     }
-    if (choice>=18 && choice<=20) {
-        value.SetNamedValue(L"action",str(choice==18 ? L"previous" : choice==19 ? L"toggle" : L"next"));
+    if (choice >= desktop_widget::widgetActionCode(WidgetActionId::MediaPrevious) &&
+        choice <= desktop_widget::widgetActionCode(WidgetActionId::MediaNext)) {
+        value.SetNamedValue(L"action", str(
+            choice == desktop_widget::widgetActionCode(WidgetActionId::MediaPrevious) ? L"previous" :
+            choice == desktop_widget::widgetActionCode(WidgetActionId::MediaToggle) ? L"toggle" : L"next"));
         sendWidgetCommand(L"media",value);
         return;
     }
-    if (choice==13) {
+    if (choice == desktop_widget::widgetActionCode(WidgetActionId::VolumeMute)) {
         value.SetNamedValue(L"step",num(5));
         value.SetNamedValue(L"mute",flag(true));
         sendWidgetCommand(L"widgetVolume",value);
@@ -5700,51 +5788,14 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         sendWidgetCommand(L"weatherRefresh",value);
         return;
     }
-    if (choice==3) {
-        sendWidgetCommand(L"hydrationRecord",value);
-        return;
+    if (choice==3 || choice==4 || choice==5 || choice==6 || choice==10 ||
+        (choice>=14 && choice<=25) || desktop_widget::isAppFolderActionCode(choice)) {
+        return runWidgetAction(widget, choice);
     }
-    if (choice==4 || choice==5) {
-        SYSTEMTIME now{};
-        GetLocalTime(&now);
-        auto config=widget.config ? Object::Parse(widget.config.Stringify()) : Object{};
-        auto day=localDate(now);
-        double count=field(config,L"day")==day ? reading(config,L"count",0) : 0;
-        config.SetNamedValue(L"day",str(day));
-        config.SetNamedValue(L"count",num(std::max(0.,count+(choice==4 ? 1 : -1))));
-        value.SetNamedValue(L"config",config);
-    }
-    if (choice==6 || choice==10 || (choice>=14 && choice<=23)) return runWidgetAction(widget,choice);
     if (choice>=11 && choice<=13) {
         value.SetNamedValue(L"step",num(choice==11 ? 10 : choice==12 ? 0 : 5));
         value.SetNamedValue(L"mute",flag(choice==13));
         sendWidgetCommand(L"widgetVolume",value);
-        return;
-    }
-    if (choice==24 || (choice>=100 && choice<=108)) {
-        if (choice>=100) target=items.GetStringAt(choice-100);
-        launch_security::LaunchTargetPolicy launchPolicy{};
-        launchPolicy.allowHttps = true;
-        launchPolicy.allowMailto = false;
-        launchPolicy.allowLocalPath = true;
-        launchPolicy.allowControlledMsSettings = false;
-        launchPolicy.blockDangerousExtensions = true;
-        const auto check = launch_security::ValidateLaunchTarget(std::wstring_view(target), launchPolicy);
-        if (!check.ok) {
-            const std::wstring logMsg = L"[DotIsle][Security] 已拦截非法桌面小组件启动目标: " + check.errorWide + L"\n";
-            OutputDebugStringW(logMsg.c_str());
-            return;
-        }
-        if (check.kind == launch_security::LaunchTargetKind::LocalPath) {
-            std::error_code ec;
-            if (!std::filesystem::exists(Path(target), ec) || ec) {
-                OutputDebugStringW(L"[DotIsle][Security] 桌面小组件本地启动目标不存在，已拒绝打开\n");
-                return;
-            }
-        }
-        if (reinterpret_cast<INT_PTR>(ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) <= 32) {
-            OutputDebugStringW(L"[DotIsle][Desktop] ShellExecuteW 打开桌面小组件目标失败\n");
-        }
         return;
     }
     if (choice>=60 && choice<=63) {
@@ -6517,6 +6568,13 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     Object v;
                     v.SetNamedValue(L"brightness", num(pct));
                     sendWidgetCommand(L"widgetVolume", v);
+                } else if (sl->kind == desktop_widget::SliderKind::MusicProgress) {
+                    if (const auto sec = desktop_widget::computeMusicSeekSeconds(frac, self->musicDuration, self->hasMusic, self->musicCanSeek)) {
+                        Object v;
+                        v.SetNamedValue(L"action", str(L"seek"));
+                        v.SetNamedValue(L"seconds", num(*sec));
+                        sendWidgetCommand(L"media", v);
+                    }
                 }
             }
             return 0;
@@ -6577,6 +6635,13 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     Object v;
                     v.SetNamedValue(L"brightness", num(pct));
                     sendWidgetCommand(L"widgetVolume", v);
+                } else if (self->activeSlider->kind == desktop_widget::SliderKind::MusicProgress) {
+                    if (const auto sec = desktop_widget::computeMusicSeekSeconds(frac, self->musicDuration, self->hasMusic, self->musicCanSeek)) {
+                        Object v;
+                        v.SetNamedValue(L"action", str(L"seek"));
+                        v.SetNamedValue(L"seconds", num(*sec));
+                        sendWidgetCommand(L"media", v);
+                    }
                 }
             }
             return 0;
@@ -6661,6 +6726,13 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     Object v;
                     v.SetNamedValue(L"brightness", num(pct));
                     sendWidgetCommand(L"widgetVolume", v);
+                } else if (sl.kind == desktop_widget::SliderKind::MusicProgress) {
+                    if (const auto sec = desktop_widget::computeMusicSeekSeconds(frac, self->musicDuration, self->hasMusic, self->musicCanSeek)) {
+                        Object v;
+                        v.SetNamedValue(L"action", str(L"seek"));
+                        v.SetNamedValue(L"seconds", num(*sec));
+                        sendWidgetCommand(L"media", v);
+                    }
                 }
             }
             self->sliderThrottle.reset();
@@ -7533,6 +7605,15 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         }
                         if (!timer || !timer.GetNamedBoolean(L"running",false)) widget.previousClock.clear();
                         widget.timer = timer;
+                    }
+                    if (auto mediaObj = namedObj(parsedRoot, L"media")) {
+                        widget.hasMusic = !safeField(mediaObj, L"title").empty();
+                        widget.musicDuration = std::max(0.0, reading(mediaObj, L"duration", 0.0));
+                        widget.musicCanSeek = mediaObj.GetNamedBoolean(L"canSeek", false);
+                    } else {
+                        widget.hasMusic = false;
+                        widget.musicDuration = 0.0;
+                        widget.musicCanSeek = false;
                     }
                     peers.push_back(&widget);
                     const bool hasXY = item.HasKey(L"x") && item.HasKey(L"y");

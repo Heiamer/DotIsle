@@ -496,20 +496,67 @@ func (a *App) musicPage(x, y, w float32) {
 
 	// Progress with the interpolated position; the knob previews the drag and
 	// commits the absolute-second seek on release.
+	mediaSt := ParseMediaControlState(a.State)
 	fraction, duration := a.mediaFraction()
 	Seekbar(p, "播放进度", px, y+164, avail, 28, fraction,
-		hasTrack && stateBool(a.State, "canSeek"), func(f float64) {
+		hasTrack && mediaSt.CanSeek, func(f float64) {
 			a.seekTo(f, duration)
 		})
 	a.playerControls(px+avail/2-88, y+218, true)
 
+	// 辅助控制栏：循环 / 随机 / 会话锁定 / 激活来源应用（严格按真实能力位启禁）
+	auxX := px
+	auxY := y + 258
+	Button(p, "循环模式", auxX, auxY, 84, 30, RepeatModeLabel(mediaSt.RepeatMode), "", mediaSt.RepeatMode != "none", hasTrack && mediaSt.CanChangeRepeat, func() {
+		a.mediaCommand("repeat")
+	})
+	Button(p, "随机播放", auxX+92, auxY, 72, 30, "随机", "", mediaSt.ShuffleActive, hasTrack && mediaSt.CanChangeShuffle, func() {
+		a.mediaCommand("shuffle")
+	})
+	lockText := "锁定会话"
+	if mediaSt.SessionLocked {
+		lockText = "解除锁定"
+	}
+	Button(p, "会话锁定", auxX+172, auxY, 84, 30, lockText, "", mediaSt.SessionLocked, hasTrack, func() {
+		a.command("media", map[string]any{"action": "setSessionLock", "locked": !mediaSt.SessionLocked})
+	})
+	if mediaSt.Source != "" {
+		Button(p, "打开来源应用", auxX+264, auxY, 96, 30, "打开播放器", "", false, hasTrack, func() {
+			a.mediaCommand("activateApp")
+		})
+	}
+
 	body := float32(320)
-	if hasTrack && !stateBool(a.State, "canSeek") {
-		statusText := stateString(a.State, "播放器尚未提供静默进度通道", "seekStatus")
+	if len(mediaSt.Sessions) > 1 {
+		Panel(p, x, y+body, w, 74, s.Container)
+		Label("活跃媒体会话（点击直选并自动暂停其他播放源）", x+24, y+body+12, 13, s.OnSurfaceVariant, true, w-48)
+		sx := x + 24
+		for i, sess := range mediaSt.Sessions {
+			if i >= 4 {
+				break
+			}
+			key := sess.StableKey
+			label := SessionDisplayLabel(sess)
+			pillW := float32(148)
+			if sx+pillW > x+w-24 {
+				break
+			}
+			Button(p, "选择会话-"+key, sx, y+body+36, pillW, 28, label, "", sess.IsSelected, true, func() {
+				a.command("media", map[string]any{"action": "selectSession", "sessionKey": key})
+			})
+			sx += pillW + 8
+		}
+		body += 92
+	}
+	if hasTrack && !mediaSt.CanSeek {
+		statusText := mediaSt.SeekStatus
+		if statusText == "" {
+			statusText = stateString(a.State, "当前播放器不支持进度定位", "seekStatus")
+		}
 		Panel(p, x, y+body, w, 64, s.Container)
 		Label("播放进度", x+24, y+body+12, 15, s.OnSurface, true, 200)
 		Label(statusText, x+24, y+body+38, 12, s.OnSurfaceVariant, false, w-280)
-		if src := stateString(a.State, "", "player"); equalFold(src, "cloudmusic.exe") &&
+		if src := mediaSt.Source; equalFold(src, "cloudmusic.exe") &&
 			statusText == "播放器尚未提供静默进度通道" {
 			Button(p, "查看连接状态", x+w-216, y+body+10, 192, 44,
 				"查看连接状态", "", true, true, func() {

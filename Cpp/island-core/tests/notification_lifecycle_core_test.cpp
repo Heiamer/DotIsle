@@ -82,12 +82,40 @@ void testPermissionBackoffReset() {
     check(!st.accessRequested, "manual refresh resets one-shot RequestAccessAsync gate");
 }
 
+void testInboxSelectionAndNoticePopupMuteHit() {
+    const std::vector<std::wstring> visible{L"n-1", L"n-2", L"n-3"};
+    check(resolveInboxSelectedIndex(visible, L"") == 0, "empty selection defaults to first");
+    check(resolveInboxSelectedIndex(visible, L"n-2") == 1, "existing selection resolves exact index");
+    check(resolveInboxSelectedIndex(visible, L"n-deleted") == 0, "deleted selection safely falls back to 0");
+    check(resolveInboxSelectedIndex({}, L"n-1") == -1, "empty list returns -1");
+    check(nextInboxSelectionIndex(0, 3) == 1, "next index advances 0 -> 1");
+    check(nextInboxSelectionIndex(2, 3) == 0, "next index wraps 2 -> 0");
+
+    check(canShowNoticePopupMuteButton(false, false, true), "standard app notice shows mute button");
+    check(!canShowNoticePopupMuteButton(true, false, true), "device capsule never shows mute button");
+    check(!canShowNoticePopupMuteButton(false, true, true), "otp popup never shows mute button");
+    check(!canShowNoticePopupMuteButton(false, false, false), "empty source id hides mute button");
+
+    const auto closeBox = computeNoticePopupCloseButtonBox(404.f, 92.f);
+    const auto muteBox = computeNoticePopupMuteButtonBox(404.f, 92.f);
+    check(muteBox.left + muteBox.width < closeBox.left, "mute button sits cleanly left of close button");
+    check(hitTestNoticePopupAction(404.f, 92.f, closeBox.left + 16.f, closeBox.top + 16.f, true) == NoticePopupHit::Close,
+          "close box hits Close");
+    check(hitTestNoticePopupAction(404.f, 92.f, muteBox.left + 16.f, muteBox.top + 16.f, true) == NoticePopupHit::MuteApp,
+          "mute box hits MuteApp when enabled");
+    check(hitTestNoticePopupAction(404.f, 92.f, muteBox.left + 16.f, muteBox.top + 16.f, false) == NoticePopupHit::Body,
+          "mute box falls through to Body when disabled");
+    check(hitTestNoticePopupAction(404.f, 92.f, 100.f, 46.f, true) == NoticePopupHit::Body,
+          "body area hits Body");
+}
+
 } // namespace
 
 int main() {
     testOtpDequeuePreservation();
     testAppMuteBlocklist();
     testPermissionBackoffReset();
+    testInboxSelectionAndNoticePopupMuteHit();
     if (g_failures != 0) {
         std::fprintf(stderr, "notification_lifecycle_core_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);
         return 1;

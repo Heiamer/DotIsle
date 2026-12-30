@@ -14,6 +14,107 @@
 
 namespace island::desktop_widget {
 
+/// 桌面小组件强类型左键/右键动作契约（编译期唯一真相源，消除分散魔法数字漂移）。
+enum class WidgetActionId : int {
+    None = 0,
+    Configure = 1,
+    WeatherRefresh = 2,
+    HydrationRecord = 3,
+    HabitIncrement = 4,
+    HabitDecrement = 5,
+    FocusToggle = 6,
+    OpenTimers = 7,
+    TodoNew = 8,
+    OpenTodos = 9,
+    ToggleWhiteNoise = 10,
+    VolumeUp = 11,
+    VolumeDown = 12,
+    VolumeMute = 13,
+    OpenDisplaySettings = 14,
+    OpenSystemSettings = 15,
+    OpenNetworkSettings = 16,
+    OpenBluetoothSettings = 17,
+    MediaPrevious = 18,
+    MediaToggle = 19,
+    MediaNext = 20,
+    OpenClipboard = 21,
+    OpenPowerSettings = 22,
+    OpenTaskManager = 23,
+    LaunchPrimaryTarget = 24,
+    FocusReset = 25,
+    AppFolderBase = 100,
+};
+
+inline constexpr std::size_t kMaxAppFolderActionSlots = 9u;
+
+[[nodiscard]] constexpr int widgetActionCode(WidgetActionId action) noexcept {
+    return static_cast<int>(action);
+}
+
+[[nodiscard]] constexpr bool isAppFolderActionCode(int code) noexcept {
+    return code >= widgetActionCode(WidgetActionId::AppFolderBase) &&
+           code < widgetActionCode(WidgetActionId::AppFolderBase) + static_cast<int>(kMaxAppFolderActionSlots);
+}
+
+[[nodiscard]] constexpr std::optional<std::size_t> appFolderIndexFromActionCode(int code) noexcept {
+    if (!isAppFolderActionCode(code)) return std::nullopt;
+    return static_cast<std::size_t>(code - widgetActionCode(WidgetActionId::AppFolderBase));
+}
+
+[[nodiscard]] inline std::string makeActionHitTag(WidgetActionId action) {
+    if (action == WidgetActionId::None) return {};
+    return "action:" + std::to_string(widgetActionCode(action));
+}
+
+[[nodiscard]] inline std::string makeAppFolderActionHitTag(std::size_t index) {
+    if (index >= kMaxAppFolderActionSlots) return makeActionHitTag(WidgetActionId::Configure);
+    return "action:" + std::to_string(widgetActionCode(WidgetActionId::AppFolderBase) + static_cast<int>(index));
+}
+
+/// 解析小组件动作命中标签（如 "action:10" / "action:102"），拦截非数字、负数、零或越界标签。
+[[nodiscard]] inline std::optional<int> parseActionHitTag(std::string_view tag) noexcept {
+    if (!tag.starts_with("action:")) return std::nullopt;
+    const std::string_view numPart = tag.substr(7);
+    if (numPart.empty() || numPart.size() > 6) return std::nullopt;
+    int value = 0;
+    for (char ch : numPart) {
+        if (ch < '0' || ch > '9') return std::nullopt;
+        value = value * 10 + (ch - '0');
+    }
+    if (value <= 0) return std::nullopt;
+    if (isAppFolderActionCode(value)) return value;
+    switch (static_cast<WidgetActionId>(value)) {
+    case WidgetActionId::Configure:
+    case WidgetActionId::WeatherRefresh:
+    case WidgetActionId::HydrationRecord:
+    case WidgetActionId::HabitIncrement:
+    case WidgetActionId::HabitDecrement:
+    case WidgetActionId::FocusToggle:
+    case WidgetActionId::OpenTimers:
+    case WidgetActionId::TodoNew:
+    case WidgetActionId::OpenTodos:
+    case WidgetActionId::ToggleWhiteNoise:
+    case WidgetActionId::VolumeUp:
+    case WidgetActionId::VolumeDown:
+    case WidgetActionId::VolumeMute:
+    case WidgetActionId::OpenDisplaySettings:
+    case WidgetActionId::OpenSystemSettings:
+    case WidgetActionId::OpenNetworkSettings:
+    case WidgetActionId::OpenBluetoothSettings:
+    case WidgetActionId::MediaPrevious:
+    case WidgetActionId::MediaToggle:
+    case WidgetActionId::MediaNext:
+    case WidgetActionId::OpenClipboard:
+    case WidgetActionId::OpenPowerSettings:
+    case WidgetActionId::OpenTaskManager:
+    case WidgetActionId::LaunchPrimaryTarget:
+    case WidgetActionId::FocusReset:
+        return value;
+    default:
+        return std::nullopt;
+    }
+}
+
 /// 滑块方向。
 enum class SliderOrientation : std::uint8_t {
     Horizontal = 0,
@@ -90,6 +191,19 @@ struct SliderHitSpec {
 
 [[nodiscard]] inline int sliderFractionToPercent(float frac) noexcept {
     return std::clamp(static_cast<int>(std::lround(std::clamp(frac, 0.0f, 1.0f) * 100.0f)), 0, 100);
+}
+
+/// 将音乐进度条拖动比例安全换算为目标秒数；无有效媒体、不支持定位或时长非法时返回 std::nullopt，杜绝伪造跳转。
+[[nodiscard]] inline std::optional<double> computeMusicSeekSeconds(
+    float fraction,
+    double durationSec,
+    bool hasMedia,
+    bool canSeek) noexcept {
+    if (!hasMedia || !canSeek) return std::nullopt;
+    if (!std::isfinite(durationSec) || durationSec <= 0.0) return std::nullopt;
+    if (!std::isfinite(fraction)) return std::nullopt;
+    const double clamped = std::clamp(static_cast<double>(fraction), 0.0, 1.0);
+    return clamped * durationSec;
 }
 
 /// 连续滑块拖动节流器（避免 120Hz 鼠标移动轰炸 IPC，同时确保松手最终值必达）。
