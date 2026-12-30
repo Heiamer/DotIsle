@@ -1,6 +1,7 @@
 #include "warp_pixel_check.h"
 #include "render_lifecycle.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #ifdef _WIN32
+#include "expanded_dock_geometry_core.h"
 #include "renderer.h"
 #include "morph.h"
 #include "settings_merge.h"
@@ -1284,6 +1286,132 @@ void testFiveCanonicalMaterialsAndSlimGlowMatrix() {
     ++g_passed;
 }
 
+void testSidebarAndTaskbarExpandedWarpMatrix() {
+    island::Renderer renderer;
+
+    const float sideCanvasW = island::expanded_dock::kSideCanvasMaxWidth;
+    const float sideCanvasH = island::expanded_dock::kSideCanvasMaxHeight;
+    const float tbCanvasW = island::expanded_dock::kTaskbarCanvasMaxWidth;
+    const float tbCanvasH = island::expanded_dock::kTaskbarCanvasMaxHeight;
+
+    // 1. 侧边栏模式：左/右贴边 + 音乐三模式（含 LyricsOnly 悬停浮层）+ AI 额度（480x248）+ 待办卡 + Morph 中间帧
+    const std::array<island::MusicCardMode, 3> musicModes = {
+        island::MusicCardMode::Split,
+        island::MusicCardMode::LyricsOnly,
+        island::MusicCardMode::PlayerOnly,
+    };
+    for (bool rightEdge : {false, true}) {
+        for (island::MusicCardMode mode : musicModes) {
+            auto act = makeTestActivity(island::Card::music, L"Side");
+            act->musicCardMode = island::musicCardModeKey(mode);
+            wp::PixelRegion focus{};
+            auto frame = makeFrameForMode(act, L"Side", focus);
+            frame.sideRight = rightEdge;
+            frame.musicCardMode = mode;
+            frame.prevMusicCardMode = mode;
+            frame.musicModeMix = 1.f;
+            frame.lyricsHoverMix = (mode == island::MusicCardMode::LyricsOnly) ? 1.f : 0.f;
+            const float cw = island::MusicLayout::expandedWidthFor(mode);
+            const float ch = island::MusicLayout::expandedHeightFor(mode);
+            const float cx = rightEdge ? (sideCanvasW - 10.f - cw) : 10.f;
+            frame.sideCapsule = {rightEdge ? (sideCanvasW - 36.f) : 0.f, 46.f, 36.f, 168.f};
+            frame.sideCard = {cx, 40.f, cw, ch};
+            frame.sideMorphBox = frame.sideCard;
+            frame.width = cw;
+            frame.height = ch;
+
+            const auto buf = renderer.renderOffscreenWarp(frame, 144, sideCanvasW, sideCanvasH);
+            CHECK(buf.usingWarp);
+            CHECK(buf.width > 0 && buf.height > 0);
+            const wp::PixelRegion cardDip{
+                static_cast<uint32_t>(cx), 40u,
+                static_cast<uint32_t>(cw), static_cast<uint32_t>(ch),
+            };
+            const auto stats = wp::evaluateBgraRegion(buf.bgra, buf.width, buf.height, wp::scaleDipRegion(cardDip, 1.5f));
+            CHECK(stats.nonTransparentPixels > 200u);
+        }
+
+        // 侧边栏 AI 额度大卡（480x248）与待办卡（404x168），含 sideMorphBox 未初始化兜底
+        for (island::Card c : {island::Card::quota, island::Card::todo}) {
+            auto act = makeTestActivity(c, L"Side");
+            wp::PixelRegion focus{};
+            auto frame = makeFrameForMode(act, L"Side", focus);
+            frame.sideRight = rightEdge;
+            const float cw = island::ActivityLayout::widthFor(c);
+            const float ch = island::ActivityLayout::heightFor(c);
+            const float cx = rightEdge ? (sideCanvasW - 10.f - cw) : 10.f;
+            frame.sideCard = {cx, 40.f, cw, ch};
+            frame.sideMorphBox = {0.f, 0.f, 0.f, 0.f}; // 验证 unseeded morphBox 不会渲染空白
+            frame.width = cw;
+            frame.height = ch;
+
+            const auto buf = renderer.renderOffscreenWarp(frame, 144, sideCanvasW, sideCanvasH);
+            CHECK(buf.usingWarp);
+            const wp::PixelRegion cardDip{
+                static_cast<uint32_t>(cx), 40u,
+                static_cast<uint32_t>(cw), static_cast<uint32_t>(ch),
+            };
+            const auto stats = wp::evaluateBgraRegion(buf.bgra, buf.width, buf.height, wp::scaleDipRegion(cardDip, 1.5f));
+            CHECK(stats.nonTransparentPixels > 200u);
+        }
+    }
+
+    // 2. 任务栏模式：底部与顶部停靠 + 音乐三模式 + AI 额度（480x248）+ 待办卡
+    for (bool topDocked : {false, true}) {
+        for (island::MusicCardMode mode : musicModes) {
+            auto act = makeTestActivity(island::Card::music, L"Taskbar");
+            act->musicCardMode = island::musicCardModeKey(mode);
+            wp::PixelRegion focus{};
+            auto frame = makeFrameForMode(act, L"Taskbar", focus);
+            frame.musicCardMode = mode;
+            frame.prevMusicCardMode = mode;
+            frame.musicModeMix = 1.f;
+            frame.lyricsHoverMix = (mode == island::MusicCardMode::LyricsOnly) ? 1.f : 0.f;
+            const float cw = island::MusicLayout::expandedWidthFor(mode);
+            const float ch = island::MusicLayout::expandedHeightFor(mode);
+            const float cx = (tbCanvasW - cw) * 0.5f;
+            const float cy = topDocked ? 58.f : (tbCanvasH - 48.f - 10.f - ch);
+            frame.taskbarCapsule = {200.f, topDocked ? 5.f : (tbCanvasH - 43.f), 320.f, 38.f};
+            frame.taskbarCard = {cx, cy, cw, ch};
+            frame.width = cw;
+            frame.height = ch;
+
+            const auto buf = renderer.renderOffscreenWarp(frame, 144, tbCanvasW, tbCanvasH);
+            CHECK(buf.usingWarp);
+            const wp::PixelRegion cardDip{
+                static_cast<uint32_t>(cx), static_cast<uint32_t>(cy),
+                static_cast<uint32_t>(cw), static_cast<uint32_t>(ch),
+            };
+            const auto stats = wp::evaluateBgraRegion(buf.bgra, buf.width, buf.height, wp::scaleDipRegion(cardDip, 1.5f));
+            CHECK(stats.nonTransparentPixels > 200u);
+        }
+
+        for (island::Card c : {island::Card::quota, island::Card::todo}) {
+            auto act = makeTestActivity(c, L"Taskbar");
+            wp::PixelRegion focus{};
+            auto frame = makeFrameForMode(act, L"Taskbar", focus);
+            const float cw = island::ActivityLayout::widthFor(c);
+            const float ch = island::ActivityLayout::heightFor(c);
+            const float cx = (tbCanvasW - cw) * 0.5f;
+            const float cy = topDocked ? 58.f : (tbCanvasH - 48.f - 10.f - ch);
+            frame.taskbarCapsule = {200.f, topDocked ? 5.f : (tbCanvasH - 43.f), 320.f, 38.f};
+            frame.taskbarCard = {cx, cy, cw, ch};
+            frame.width = cw;
+            frame.height = ch;
+
+            const auto buf = renderer.renderOffscreenWarp(frame, 144, tbCanvasW, tbCanvasH);
+            CHECK(buf.usingWarp);
+            const wp::PixelRegion cardDip{
+                static_cast<uint32_t>(cx), static_cast<uint32_t>(cy),
+                static_cast<uint32_t>(cw), static_cast<uint32_t>(ch),
+            };
+            const auto stats = wp::evaluateBgraRegion(buf.bgra, buf.width, buf.height, wp::scaleDipRegion(cardDip, 1.5f));
+            CHECK(stats.nonTransparentPixels > 200u);
+        }
+    }
+    ++g_passed;
+}
+
 #endif // _WIN32
 
 void testWarpActiveRecoveryPolicy() {
@@ -1316,6 +1444,7 @@ int main() {
     testLongWordMotion();
     testSoftRim();
     testFiveCanonicalMaterialsAndSlimGlowMatrix();
+    testSidebarAndTaskbarExpandedWarpMatrix();
     testWarpOffscreenDpiMatrix();
     testDualPaneLiquidGlassMusicCard();
     testRealHandleLeakRegression();

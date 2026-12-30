@@ -15,6 +15,7 @@
 #include "fullscreen_guard.h"
 #include "taskbar.h"
 #include "sidedock.h"
+#include "expanded_dock_geometry_core.h"
 #include "file_shelf.h"
 #include "drag_hotzone.h"
 #include "host_idle_scheduler.h"
@@ -345,7 +346,8 @@ struct TaskbarHost {
     UINT dpi = 96;
     bool hovered = false;
     bool hoverEntering = false;
-    Clock::time_point hoverEnterAt{};
+    bool hoverLeaving = false;
+    Clock::time_point hoverEnterAt{}, hoverLeaveAt{};
     bool expanded = false;
     bool topDocked = false;
     bool regionExpanded = false;
@@ -358,6 +360,12 @@ struct TaskbarHost {
     double livePosPct = 50.0;
     WindowRegionKey regionCache{};
     Box lastCapsule{};
+    Box lastCard{};
+    float builtSurfaceW = taskbarCanvasWidth;
+    float builtSurfaceH = taskbarCanvasHeight;
+    int pressedShelfIndex = -1;
+    int pressedShelfDelete = -1;
+    bool pressedShelfClear = false;
     TaskbarGeometry geom{};
     std::optional<TaskbarProbe> probe;
     Control hover = Control::none;
@@ -387,13 +395,19 @@ struct TaskbarHost {
                 window = nullptr;
             } else renderer.PauseRenderer();
         }
-        hovered = hoverEntering = expanded = topDocked = regionExpanded = hasCursor = dragging = false;
+        hovered = hoverEntering = hoverLeaving = expanded = topDocked = regionExpanded = hasCursor = dragging = false;
         needsRendererRebuild = false;
         presentation.onCleared();
         regionCache = {};
         hover = pressed = Control::none;
         probe.reset();
         lastCapsule = {};
+        lastCard = {};
+        builtSurfaceW = taskbarCanvasWidth;
+        builtSurfaceH = taskbarCanvasHeight;
+        pressedShelfIndex = -1;
+        pressedShelfDelete = -1;
+        pressedShelfClear = false;
     }
 
     void presentWindow() {
@@ -409,10 +423,11 @@ struct TaskbarHost {
         constexpr int guard = 2;
         // 费茨定律修复：底部任务栏命中区下沿延伸至任务栏最底边 0px（顶部任务栏上沿延伸至 0px）
         const Box hitCapsule = geom.capsuleHit.width > 0.f ? geom.capsuleHit : geom.capsule;
+        const float surfaceH = geom.surfaceHeightDp > 0.f ? geom.surfaceHeightDp : taskbarCanvasHeight;
         const auto capPx = render_lifecycle::computeTaskbarCapsuleRegionPx(
             {hitCapsule.left, hitCapsule.top, hitCapsule.width, hitCapsule.height},
             geom.topDock,
-            taskbarCanvasHeight,
+            surfaceH,
             dpi,
             guard);
         WindowRegionKey key{};
@@ -439,6 +454,7 @@ struct TaskbarHost {
         applyWindowRegion(window, key, regionCache);
         regionExpanded = isExpanded;
         lastCapsule = geom.capsule;
+        lastCard = isExpanded ? geom.card : Box{};
     }
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
@@ -476,7 +492,8 @@ struct TaskbarHost {
         const Display& screen,
         const Activity& card,
         const std::optional<TaskbarProbe>& existingProbe,
-        uint64_t nowMs) {
+        uint64_t nowMs,
+        MusicCardMode activeMusicMode) {
         probe = existingProbe;
         UINT targetDpi = render_lifecycle::sanitizeDpi(screen.dpi);
         double scale = static_cast<double>(render_lifecycle::dpiScale(targetDpi));
@@ -493,31 +510,31 @@ struct TaskbarHost {
         // 通知弹窗恒定由顶部主岛独立弹出，任务栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
         const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
         const bool musicDual = (effectiveCard == Card::music && !card.panel);
-        const MusicCardMode musicMode = parseMusicCardMode(card.musicCardMode);
-        const float cardW = musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
-        const float cardH = musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
+        const float cardW = musicDual ? MusicLayout::expandedWidthFor(activeMusicMode) : ActivityLayout::widthFor(effectiveCard);
+        const float cardH = musicDual ? MusicLayout::expandedHeightFor(activeMusicMode) : ActivityLayout::heightFor(effectiveCard);
 
         if (probe && mm_runtime::isTaskbarHostSupported(true, probe->edge, probe->isRevealStrip)) {
+            isTop = (probe->edge == mm_runtime::TaskbarEdge::Top) || topDock(probe->taskbar, monitorRect);
             dock = computeDockPlacement(*probe, card.taskbar.align, card.taskbar.position,
-                taskbarCanvasWidth, card.taskbar.width, static_cast<double>(cardW), scale, card.taskbar.autoAvoidIcons);
+                taskbarCanvasWidth, card.taskbar.width, static_cast<double>(cardW), scale,
+                card.taskbar.autoAvoidIcons, monitorRect, isTop);
             if (card.taskbar.autoAvoidIcons && dock.spaceTier == TaskbarSpaceTier::Hidden) {
                 clear();
                 return mm_runtime::TaskbarPlacementStatus::SpaceHidden;
             }
-            isTop = (probe->edge == mm_runtime::TaskbarEdge::Top) || topDock(probe->taskbar, monitorRect);
             geom = computeTaskbarGeometry(dock, isTop, card.taskbar.width, cardW, cardH);
             winX = dock.winX;
-            if (isTop) {
-                winY = probe->taskbar.top;
-            } else {
-                winY = dock.winBottom - winH;
-            }
+            winY = dock.winY;
+            winW = dock.winW;
+            winH = dock.winH;
         } else {
             // 无任务栏屏幕、垂直任务栏或自动隐藏收起态不凭空伪造底部任务栏，交由顶部主岛接管显示
             clear();
             return mm_runtime::TaskbarPlacementStatus::UnsupportedHost;
         }
         topDocked = isTop;
+        const float surfW = geom.surfaceWidthDp > 0.f ? geom.surfaceWidthDp : taskbarCanvasWidth;
+        const float surfH = geom.surfaceHeightDp > 0.f ? geom.surfaceHeightDp : taskbarCanvasHeight;
 
         if (!window) {
             WNDCLASSW wc{};
@@ -531,27 +548,40 @@ struct TaskbarHost {
             if (!window) return mm_runtime::TaskbarPlacementStatus::CreateFailed;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             dpi = targetDpi;
+            builtSurfaceW = surfW;
+            builtSurfaceH = surfH;
             needsRendererRebuild = false;
             presentation.onWindowCreated();
-            renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
+            renderer.ResumeRenderer(window, dpi, nullptr, surfW, surfH);
             updateInputRegion(expanded);
             ensureUiaHost();
             // 首帧绘制完成后由 presentWindow() 显示，防止未绘先显导致空弹窗闪烁
             return mm_runtime::TaskbarPlacementStatus::Mounted;
         }
         const bool warpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
-        if (dpi != targetDpi || needsRendererRebuild || !renderer.active() || warpRetryDue) {
+        const bool surfaceResized = expanded_dock::shouldRebuildSecondarySurface(builtSurfaceW, builtSurfaceH, surfW, surfH);
+        if (dpi != targetDpi || needsRendererRebuild || !renderer.active() || warpRetryDue || surfaceResized) {
             dpi = targetDpi;
+            builtSurfaceW = surfW;
+            builtSurfaceH = surfH;
             needsRendererRebuild = false;
             regionCache = {};
             presentation.onRendererReset();
             renderer.SuspendRenderer();
-            renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
+            renderer.ResumeRenderer(window, dpi, nullptr, surfW, surfH);
             updateInputRegion(expanded);
         }
         const UINT showFlag = presentation.shouldShowDuringSync() ? SWP_SHOWWINDOW : 0u;
         SetWindowPos(window, HWND_TOPMOST, winX, winY, winW, winH, SWP_NOACTIVATE | showFlag);
-        if (lastCapsule != geom.capsule || regionExpanded != expanded || !regionCache.valid) updateInputRegion(expanded);
+        const bool needRegionRefresh = expanded_dock::shouldRefreshTaskbarInputRegion(
+            {lastCapsule.left, lastCapsule.top, lastCapsule.width, lastCapsule.height},
+            {geom.capsule.left, geom.capsule.top, geom.capsule.width, geom.capsule.height},
+            {lastCard.left, lastCard.top, lastCard.width, lastCard.height},
+            {geom.card.left, geom.card.top, geom.card.width, geom.card.height},
+            regionExpanded,
+            expanded,
+            regionCache.valid);
+        if (needRegionRefresh) updateInputRegion(expanded);
         return mm_runtime::TaskbarPlacementStatus::Mounted;
     }
 };
@@ -589,6 +619,12 @@ struct SideDockHost {
     bool needsRendererRebuild = false;
     Box lastRegionBox{};
     bool lastRegionPreviewOnly = false;
+    float builtSurfaceW = sidedock::kCanvasWidth;
+    float builtSurfaceH = sidedock::kCanvasHeight;
+    bool lastRightEdge = false;
+    int pressedShelfIndex = -1;
+    int pressedShelfDelete = -1;
+    bool pressedShelfClear = false;
     render_lifecycle::HostPresentationGate presentation;
     render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
     accessibility::KeyboardNavigationState keyboardNav;
@@ -622,6 +658,11 @@ struct SideDockHost {
         regionCache = {};
         lastRegionBox = {};
         lastRegionPreviewOnly = false;
+        builtSurfaceW = sidedock::kCanvasWidth;
+        builtSurfaceH = sidedock::kCanvasHeight;
+        pressedShelfIndex = -1;
+        pressedShelfDelete = -1;
+        pressedShelfClear = false;
         hover = pressed = Control::none;
     }
 
@@ -686,7 +727,7 @@ struct SideDockHost {
 
     void ensureUiaHost();
 
-    bool syncPlacement(const Display& screen, const Activity& card, bool previewOnly, bool previewRight, double previewYRatio, float capsuleH, float capsuleW = sidedock::kCapsuleWidth) {
+    bool syncPlacement(const Display& screen, const Activity& card, bool previewOnly, bool previewRight, double previewYRatio, float capsuleH, float capsuleW, MusicCardMode activeMusicMode) {
         // 拖动全程由 WM_MOUSEMOVE 直接 1:1 移动窗口，绝不在这里重算 winY 或 capsule.top，彻底消灭抽帧乱跑！
         if (dragging && !previewOnly && window) return true;
         UINT targetDpi = render_lifecycle::sanitizeDpi(screen.dpi);
@@ -701,10 +742,9 @@ struct SideDockHost {
         // 通知弹窗恒定由顶部主岛独立弹出，侧边栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
         const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
         const bool musicDual = (effectiveCard == Card::music && !card.panel);
-        const MusicCardMode musicMode = parseMusicCardMode(card.musicCardMode);
-        float cardW = musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
+        float cardW = musicDual ? MusicLayout::expandedWidthFor(activeMusicMode) : ActivityLayout::widthFor(effectiveCard);
         // 音乐三模式展开大卡（并列 560x192 / 纯歌词 464x208 / 纯播放器 356x180）、AI 额度大卡与活动卡与顶部灵动岛 100% 一致
-        float cardH = musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
+        float cardH = musicDual ? MusicLayout::expandedHeightFor(activeMusicMode) : ActivityLayout::heightFor(effectiveCard);
         place = sidedock::computePlacement(work, rightEdge, yRatio, capsuleH, cardW, cardH, scale, capsuleW);
         if (!previewOnly) liveYRatio = place.clampedYRatio;
 
@@ -722,23 +762,33 @@ struct SideDockHost {
             if (!window) return false;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             dpi = targetDpi;
+            builtSurfaceW = place.surfaceW;
+            builtSurfaceH = place.surfaceH;
+            lastRightEdge = place.rightEdge;
             needsRendererRebuild = false;
             presentation.onWindowCreated();
-            renderer.ResumeRenderer(window, dpi, nullptr, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
+            renderer.ResumeRenderer(window, dpi, nullptr, place.surfaceW, place.surfaceH);
             updateInputRegion(place.capsule, previewOnly);
             ensureUiaHost();
             // 首帧绘制完成后由 presentWindow() 显示，防止未绘先显导致空弹窗闪烁
             return true;
         }
+        if (lastRightEdge != place.rightEdge || dpi != targetDpi) {
+            springsSeeded = false;
+            lastRightEdge = place.rightEdge;
+        }
         const uint64_t nowMs = static_cast<uint64_t>(GetTickCount64());
         const bool warpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
-        if (dpi != targetDpi || needsRendererRebuild || !renderer.active() || warpRetryDue) {
+        const bool surfaceResized = expanded_dock::shouldRebuildSecondarySurface(builtSurfaceW, builtSurfaceH, place.surfaceW, place.surfaceH);
+        if (dpi != targetDpi || needsRendererRebuild || !renderer.active() || warpRetryDue || surfaceResized) {
             dpi = targetDpi;
+            builtSurfaceW = place.surfaceW;
+            builtSurfaceH = place.surfaceH;
             needsRendererRebuild = false;
             regionCache = {};
             presentation.onRendererReset();
             renderer.SuspendRenderer();
-            renderer.ResumeRenderer(window, dpi, nullptr, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
+            renderer.ResumeRenderer(window, dpi, nullptr, place.surfaceW, place.surfaceH);
             updateInputRegion(lastRegionBox.width > 0.f ? lastRegionBox : place.capsule, previewOnly);
         }
         const UINT showFlag = presentation.shouldShowDuringSync() ? SWP_SHOWWINDOW : 0u;
@@ -771,6 +821,8 @@ struct Host {
     MusicCardMode lastMusicMode = MusicCardMode::Split;
     MusicCardMode prevMusicMode = MusicCardMode::Split;
     bool musicModeAnimActive = false;
+    Clock::time_point lyricsHoverTick = Clock::now();
+    std::optional<expanded_dock::DockModeKind> lastDockMode;
 
     MusicCardMode activeMusicCardMode(const Activity& card) const noexcept {
         if (localMusicModeOverride.has_value()) return *localMusicModeOverride;
@@ -3135,18 +3187,44 @@ struct Host {
             auto snapshot = frame.activity;
             const auto& card = *snapshot;
             const bool isSideMode = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating);
+            const bool isTaskbarMode = !isSideMode && card.taskbar.enabled;
+            const auto curDockMode = isSideMode
+                ? expanded_dock::DockModeKind::Side
+                : (isTaskbarMode ? expanded_dock::DockModeKind::Taskbar : expanded_dock::DockModeKind::Top);
+            if (lastDockMode.has_value()) {
+                const auto transition = expanded_dock::evaluateDockModeTransition(
+                    *lastDockMode, curDockMode, settings.tier.load());
+                if (transition.modeChanged) {
+                    if (transition.shouldCollapseTier) {
+                        settings.tier = 0;
+                        opening = false;
+                    }
+                    hovering = hoverEntering = hoverLeaving = false;
+                    frame.hover = frame.pressed = Control::none;
+                    frame.todoHoverRow = -1;
+                    frame.shelfHoverItem = -1;
+                    frame.shelfHoverDelete = -1;
+                    taskbar.hovered = taskbar.hoverEntering = taskbar.hoverLeaving = false;
+                    taskbar.hover = taskbar.pressed = Control::none;
+                    sideDock.hovered = sideDock.hoverEntering = sideDock.hoverLeaving = false;
+                    sideDock.hover = sideDock.pressed = Control::none;
+                    sideDock.springsSeeded = false;
+                    dirty = true;
+                }
+            }
+            lastDockMode = curDockMode;
             const bool fsSuppressed = settings.fullscreenSuppressed.load() && card.hideFullscreen;
             const bool sessionPaused = settings.locked.load() || powerOrSessionSuspended;
-            bool stripMode = !card.enabled && !card.taskbar.enabled && !isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !sessionPaused;
-            bool sideStripMode = !card.enabled && !card.taskbar.enabled && isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !sessionPaused;
+            bool stripMode = !card.enabled && !isTaskbarMode && !isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !sessionPaused;
+            bool sideStripMode = !card.enabled && !isTaskbarMode && isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !sessionPaused;
             if (!stripMode) { edgeRevealed = edgeEntering = edgeLeaving = false; }
             hiddenMini = false;
             bool suspended = manual || fsSuppressed || sessionPaused || (!card.enabled && !stripMode && !sideStripMode);
             frame.hiddenStrip = stripMode && !edgeRevealed;
-            const bool secondaryMusicVisible = fsSuppressed && !isSideMode && !card.taskbar.enabled &&
+            const bool secondaryMusicVisible = fsSuppressed && !isSideMode && !isTaskbarMode &&
                 card.multiMonitor.enabled && card.multiMonitor.perMonitorFullscreenHide &&
                 secondaryIslands.visibleWindowCount() > 0 && !card.mini;
-            const bool taskbarMusicVisible = card.taskbar.enabled && !fsSuppressed &&
+            const bool taskbarMusicVisible = isTaskbarMode && !fsSuppressed &&
                 taskbar.window != nullptr && IsWindowVisible(taskbar.window) != FALSE && taskbar.expanded;
             // 仅在屏幕上存在可见音波或律动光晕时唤醒 40Hz WASAPI 采样，迷你/隐藏/空闲省电态传空源立即休眠
             const bool showMusicPulse = music_pulse::shouldSampleMusicPulse(music_pulse::VisibilityInput{
@@ -3178,10 +3256,69 @@ struct Host {
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
             if (settings.bottomVisible.exchange(bottomShown)!=bottomShown) SetEvent(settings.wake.value);
 
-            // 任务栏/侧边/顶部共享实时音乐进度与逐字 wordFraction（避免主岛隐藏时进度条卡死）
+            // 任务栏/侧边/顶部共享实时音乐进度、三模式切换过渡与纯歌词悬停浮层驱动（避免主岛暂停时侧边/任务栏卡死）
             syncProgress();
+            const bool sharedEffectiveAnim = card.animation && !card.persistent.reducedMotion;
+            const MusicCardMode cfgMusicMode = parseMusicCardMode(card.musicCardMode);
+            if (localMusicModeOverride.has_value() && *localMusicModeOverride == cfgMusicMode) {
+                localMusicModeOverride.reset();
+            }
+            const MusicCardMode curMusicMode = activeMusicCardMode(card);
+            if (curMusicMode != lastMusicMode) {
+                prevMusicMode = lastMusicMode;
+                lastMusicMode = curMusicMode;
+                musicModeSwitchedAt = now;
+                musicModeAnimActive = sharedEffectiveAnim;
+                opening = true;
+                dirty = true;
+            }
+            frame.musicCardMode = curMusicMode;
+            frame.prevMusicCardMode = prevMusicMode;
+            if (musicModeAnimActive && sharedEffectiveAnim) {
+                constexpr float kModeAnimSec = 0.28f;
+                const float sinceSwitch = std::chrono::duration<float>(now - musicModeSwitchedAt).count();
+                if (sinceSwitch >= kModeAnimSec) {
+                    frame.musicModeMix = 1.f;
+                    prevMusicMode = curMusicMode;
+                    frame.prevMusicCardMode = curMusicMode;
+                    musicModeAnimActive = false;
+                } else {
+                    frame.musicModeMix = std::clamp(sinceSwitch / kModeAnimSec, 0.f, 1.f);
+                }
+            } else {
+                musicModeAnimActive = false;
+                prevMusicMode = curMusicMode;
+                frame.prevMusicCardMode = curMusicMode;
+                frame.musicModeMix = 1.f;
+            }
+            const float lyricsHoverDt = std::clamp(
+                std::chrono::duration<float>(now - lyricsHoverTick).count(), 0.f, 0.05f);
+            lyricsHoverTick = now;
+            bool lyricsHoverAnimating = false;
+            const bool anyExpandedMusic = (settings.tier.load() != 0 && card.card == Card::music && !card.panel);
+            if (anyExpandedMusic && curMusicMode == MusicCardMode::LyricsOnly) {
+                const bool hostHover = (frame.hover != Control::none || frame.pressed != Control::none) ||
+                    (isTaskbarMode && (taskbar.hover != Control::none || taskbar.pressed != Control::none)) ||
+                    (isSideMode && (sideDock.hover != Control::none || sideDock.pressed != Control::none));
+                const float targetHover = hostHover ? 1.f : 0.f;
+                if (sharedEffectiveAnim) {
+                    const float step = lyricsHoverDt / (targetHover > frame.lyricsHoverMix ? 0.18f : 0.22f);
+                    if (frame.lyricsHoverMix < targetHover) {
+                        frame.lyricsHoverMix = std::min(targetHover, frame.lyricsHoverMix + step);
+                    } else if (frame.lyricsHoverMix > targetHover) {
+                        frame.lyricsHoverMix = std::max(targetHover, frame.lyricsHoverMix - step);
+                    }
+                    if (std::abs(frame.lyricsHoverMix - targetHover) > 0.002f) {
+                        lyricsHoverAnimating = true;
+                    }
+                } else {
+                    frame.lyricsHoverMix = targetHover;
+                }
+            } else {
+                frame.lyricsHoverMix = 0.f;
+            }
 
-            // 任务栏悬停展开（150ms 停留防误触）
+            // 任务栏悬停展开（150ms 停留防误触）与悬停离开自动收起（仅 Hover 模式生效）
             if (taskbar.hoverEntering && now - taskbar.hoverEnterAt >= std::chrono::milliseconds(150)) {
                 taskbar.hoverEntering = false;
                 if (taskbar.hovered && settings.tier.load() == 0 && card.taskbar.expandTrigger == L"Hover") {
@@ -3190,11 +3327,20 @@ struct Host {
                     dirty = true;
                 }
             }
+            if (taskbar.hoverLeaving && now - taskbar.hoverLeaveAt >= std::chrono::milliseconds(380)) {
+                taskbar.hoverLeaving = false;
+                if (!taskbar.hovered && settings.tier.load() != 0 && isTaskbarMode &&
+                    expanded_dock::parseExpandTriggerKind(card.taskbar.expandTrigger) == expanded_dock::ExpandTriggerKind::Hover) {
+                    settings.tier = 0;
+                    activity = now;
+                    dirty = true;
+                }
+            }
 
             const uint64_t nowMs = static_cast<uint64_t>(GetTickCount64());
-            // 任务栏模式独立窗口与固定上限画布（720×260 DIP）生命周期管理（事务化切换 + 拖拽磁吸实时预览）
-            const bool tbPreviewOnly = snapPreviewTaskbar && !card.taskbar.enabled && !suspended && !reset;
-            bool taskbarActive = (card.taskbar.enabled || tbPreviewOnly) && !suspended && !reset;
+            // 任务栏模式独立窗口与固定上限画布（720×360 DIP）生命周期管理（事务化切换 + 拖拽磁吸实时预览）
+            const bool tbPreviewOnly = snapPreviewTaskbar && !isTaskbarMode && !suspended && !reset;
+            bool taskbarActive = (isTaskbarMode || tbPreviewOnly) && !suspended && !reset;
             bool tbSuppressed = false;
             bool tbFullscreenSuppressed = false;
             bool tbIdleHidden = false;
@@ -3236,12 +3382,12 @@ struct Host {
                         const bool tbPrevExpanded = taskbar.expanded;
                         taskbar.expanded = !tbPreviewOnly && (settings.tier.load() != 0);
                         try {
-                            tbPlacementStatus = taskbar.syncPlacement(*screen, tbCard, tbProbe, nowMs);
+                            tbPlacementStatus = taskbar.syncPlacement(*screen, tbCard, tbProbe, nowMs, curMusicMode);
                             if (tbPlacementStatus == mm_runtime::TaskbarPlacementStatus::Mounted) {
                                 if (taskbar.probe && isBehindTaskbar(taskbar.window, taskbar.probe->hwnd)) {
                                     SetWindowPos(taskbar.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                                 }
-                                const bool tbNeedsDraw = !tbWasShown || !taskbar.presentation.shouldShowDuringSync() || (tbPrevExpanded != taskbar.expanded) || dirty || (animate && now >= next);
+                                const bool tbNeedsDraw = !tbWasShown || !taskbar.presentation.shouldShowDuringSync() || (tbPrevExpanded != taskbar.expanded) || musicModeAnimActive || lyricsHoverAnimating || dirty || (animate && now >= next);
                                 if (tbNeedsDraw) {
                                     Frame tbFrame = frame;
                                     tbFrame.taskbar = true;
@@ -3343,7 +3489,8 @@ struct Host {
             }
             if (sideDock.hoverLeaving && now - sideDock.hoverLeaveAt >= std::chrono::milliseconds(380)) {
                 sideDock.hoverLeaving = false;
-                if (!sideDock.hovered && settings.tier.load() != 0 && card.dockMode == L"Side") {
+                if (!sideDock.hovered && settings.tier.load() != 0 && isSideMode &&
+                    expanded_dock::parseExpandTriggerKind(card.sideDock.expandTrigger) == expanded_dock::ExpandTriggerKind::Hover) {
                     settings.tier = 0;
                     activity = now;
                     dirty = true;
@@ -3468,13 +3615,13 @@ struct Host {
 
                     if (sideDock.recovery.canAttempt(nowMs)) {
                         try {
-                            if (sideDock.syncPlacement(*screen, card, sidePreviewActive, snapPreviewEdge > 0, snapPreviewYRatio, capH, capW)) {
+                            if (sideDock.syncPlacement(*screen, card, sidePreviewActive, snapPreviewEdge > 0, snapPreviewYRatio, capH, capW, curMusicMode)) {
                                 // 目标盒与圆角：正常竖胶囊 / 展开卡片 / 右键隐藏竖蓝条（6x72dp）三态统一四轴弹簧驱动
                                 Box targetBox = sideDock.place.capsule;
                                 double targetRad = sidedock::kInnerCornerRadius;
                                 if (sideStripMode) {
                                     const float sw = 6.f, sh = 72.f;
-                                    const float sx = sideDock.place.rightEdge ? (sidedock::kCanvasWidth - sw) : 0.f;
+                                    const float sx = sideDock.place.rightEdge ? (sideDock.place.surfaceW - sw) : 0.f;
                                     const float sy = sideDock.place.capsule.top + (sideDock.place.capsule.height - sh) * 0.5f;
                                     targetBox = {sx, sy, sw, sh};
                                     targetRad = 3.0;
@@ -3517,7 +3664,7 @@ struct Host {
                                 sideDock.updateInputRegion(morphBox, sidePreviewActive);
 
                                 const bool sideWasShown = sideDock.window && IsWindowVisible(sideDock.window);
-                                const bool sideNeedsDraw = !sideWasShown || !sideDock.presentation.shouldShowDuringSync() || sideMorphMoving || sidePreviewActive || dirty || (animate && now >= next);
+                                const bool sideNeedsDraw = !sideWasShown || !sideDock.presentation.shouldShowDuringSync() || sideMorphMoving || sidePreviewActive || musicModeAnimActive || lyricsHoverAnimating || dirty || (animate && now >= next);
                                 if (sideNeedsDraw) {
                                     Frame sdFrame = frame;
                                     sdFrame.sideDock = true;
@@ -3633,12 +3780,31 @@ struct Host {
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
                     bool insideIsland = false;
-                    if (isSideMode && sideDock.window) {
-                        RECT sr{};
-                        if (GetWindowRect(sideDock.window, &sr) && PtInRect(&sr, cur)) insideIsland = true;
-                    } else if (card.taskbar.enabled && taskbar.window) {
-                        RECT tr{};
-                        if (GetWindowRect(taskbar.window, &tr) && PtInRect(&tr, cur)) insideIsland = true;
+                    if (isSideMode && sideDock.window && IsWindowVisible(sideDock.window)) {
+                        POINT cpt = cur;
+                        if (ScreenToClient(sideDock.window, &cpt)) {
+                            const float sc = render_lifecycle::dpiScale(sideDock.dpi);
+                            const float lx = cpt.x / sc;
+                            const float ly = cpt.y / sc;
+                            insideIsland = expanded_dock::isPointInsideDockVisibleSurface(
+                                lx, ly,
+                                {sideDock.place.capsule.left, sideDock.place.capsule.top, sideDock.place.capsule.width, sideDock.place.capsule.height},
+                                {sideDock.place.card.left, sideDock.place.card.top, sideDock.place.card.width, sideDock.place.card.height},
+                                sideDock.expanded, 6.f);
+                        }
+                    } else if (isTaskbarMode && taskbar.window && IsWindowVisible(taskbar.window)) {
+                        POINT cpt = cur;
+                        if (ScreenToClient(taskbar.window, &cpt)) {
+                            const float sc = render_lifecycle::dpiScale(taskbar.dpi);
+                            const float lx = cpt.x / sc;
+                            const float ly = cpt.y / sc;
+                            const Box& capHit = taskbar.geom.capsuleHit.width > 0.f ? taskbar.geom.capsuleHit : taskbar.geom.capsule;
+                            insideIsland = expanded_dock::isPointInsideDockVisibleSurface(
+                                lx, ly,
+                                {capHit.left, capHit.top, capHit.width, capHit.height},
+                                {taskbar.geom.card.left, taskbar.geom.card.top, taskbar.geom.card.width, taskbar.geom.card.height},
+                                taskbar.expanded, 6.f);
+                        }
                     } else if (window) {
                         POINT cpt = cur;
                         if (ScreenToClient(window, &cpt)) {
@@ -3723,7 +3889,7 @@ struct Host {
             mm_runtime::MainIslandTaskbarFallbackInput tbFallbackIn{};
             tbFallbackIn.shelfForceShow = shelfForceShow;
             tbFallbackIn.snapPreviewTop = snapPreviewTop;
-            tbFallbackIn.taskbarModeEnabled = card.taskbar.enabled;
+            tbFallbackIn.taskbarModeEnabled = isTaskbarMode;
             tbFallbackIn.isNoticeCard = (card.card == Card::notice);
             tbFallbackIn.placementStatus = tbShown ? mm_runtime::TaskbarPlacementStatus::Mounted : tbPlacementStatus;
             tbFallbackIn.taskbarFullscreenSuppressed = tbFullscreenSuppressed;
@@ -3736,9 +3902,9 @@ struct Host {
             if (snapPreviewTop) frame.dual = false; // 顶部预定位蓝框绝不渲染卫星岛轮廓
             if (mainHiddenForSide && sideShown) {
                 bool sdPlayingAnim = !sideStripMode && !card.idleState.stopMediaAnimation && frame.playing && card.card == Card::music && card.animation;
-                animate = ticking || sideMorphMoving || (sideDock.expanded && elapsed(activity) < 8.f) || sdPlayingAnim || frame.rippleAge < 0.82f;
-                if (sideMorphMoving || frame.rippleAge < 0.82f) {
-                    next = now + std::chrono::nanoseconds(8333333); // 120Hz 丝滑弹簧 Morph
+                animate = ticking || sideMorphMoving || musicModeAnimActive || lyricsHoverAnimating || (sideDock.expanded && elapsed(activity) < 8.f) || sdPlayingAnim || frame.rippleAge < 0.82f;
+                if (sideMorphMoving || musicModeAnimActive || lyricsHoverAnimating || frame.rippleAge < 0.82f) {
+                    next = now + std::chrono::nanoseconds(8333333); // 120Hz 丝滑弹簧 Morph 与音乐模式切换
                 } else if (sdPlayingAnim || ticking) {
                     next = now + std::chrono::nanoseconds(16666667); // 60Hz 平滑歌词滚动与波浪
                 } else if (animate) {
@@ -3753,8 +3919,8 @@ struct Host {
                 bool tbWaveAnim = tbPlayingAnim && card.taskbar.coverProgressStyle == L"Wave";
                 const bool tbMeter = taskbar.expanded && showMusicPulse;
                 const bool tbParticles=tbPlayingAnim && taskbar.renderer.lyricParticlesActive(frame);
-                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles || tbMeter;
-                if (ticking || tbKaraoke || tbWaveAnim || tbParticles) {
+                animate = ticking || musicModeAnimActive || lyricsHoverAnimating || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim || tbParticles || tbMeter;
+                if (ticking || musicModeAnimActive || lyricsHoverAnimating || tbKaraoke || tbWaveAnim || tbParticles) {
                     next = now + std::chrono::nanoseconds(16666667);
                 } else if (animate) {
                     next = now + std::chrono::nanoseconds(33333333);
@@ -3977,57 +4143,7 @@ struct Host {
                     const bool isEdgePeekTop = (frame.persistentShape == persistent::Shape::EdgePeekTop);
                     const bool isInlineThin = (frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.stripStyle == persistent::StripStyle::Inline);
                     const bool musicDualCard = (tier == 2 && card.card == Card::music && !card.panel);
-                    const MusicCardMode cfgMusicMode = parseMusicCardMode(card.musicCardMode);
-                    if (localMusicModeOverride.has_value() && *localMusicModeOverride == cfgMusicMode) {
-                        localMusicModeOverride.reset();
-                    }
-                    const MusicCardMode curMusicMode = activeMusicCardMode(card);
-                    if (curMusicMode != lastMusicMode) {
-                        prevMusicMode = lastMusicMode;
-                        lastMusicMode = curMusicMode;
-                        musicModeSwitchedAt = now;
-                        musicModeAnimActive = effectiveAnim;
-                        opening = true;
-                    }
-                    frame.musicCardMode = curMusicMode;
-                    frame.prevMusicCardMode = prevMusicMode;
-                    if (musicModeAnimActive && effectiveAnim) {
-                        constexpr float kModeAnimSec = 0.28f;
-                        const float sinceSwitch = std::chrono::duration<float>(now - musicModeSwitchedAt).count();
-                        if (sinceSwitch >= kModeAnimSec) {
-                            frame.musicModeMix = 1.f;
-                            prevMusicMode = curMusicMode;
-                            frame.prevMusicCardMode = curMusicMode;
-                            musicModeAnimActive = false;
-                        } else {
-                            frame.musicModeMix = std::clamp(sinceSwitch / kModeAnimSec, 0.f, 1.f);
-                        }
-                    } else {
-                        musicModeAnimActive = false;
-                        prevMusicMode = curMusicMode;
-                        frame.prevMusicCardMode = curMusicMode;
-                        frame.musicModeMix = 1.f;
-                    }
-                    // 纯歌词模式悬停浮层平滑驱动：鼠标移入 0.18s 淡入「名字 + 三大金刚」，移出 0.22s 回归纯净歌词
-                    bool lyricsHoverAnimating = false;
-                    if (musicDualCard && curMusicMode == MusicCardMode::LyricsOnly) {
-                        const float targetHover = (frame.hover != Control::none || frame.pressed != Control::none) ? 1.f : 0.f;
-                        if (effectiveAnim) {
-                            const float step = static_cast<float>(dt) / (targetHover > frame.lyricsHoverMix ? 0.18f : 0.22f);
-                            if (frame.lyricsHoverMix < targetHover) {
-                                frame.lyricsHoverMix = std::min(targetHover, frame.lyricsHoverMix + step);
-                            } else if (frame.lyricsHoverMix > targetHover) {
-                                frame.lyricsHoverMix = std::max(targetHover, frame.lyricsHoverMix - step);
-                            }
-                            if (std::abs(frame.lyricsHoverMix - targetHover) > 0.002f) {
-                                lyricsHoverAnimating = true;
-                            }
-                        } else {
-                            frame.lyricsHoverMix = targetHover;
-                        }
-                    } else {
-                        frame.lyricsHoverMix = 0.f;
-                    }
+                    // musicCardMode / musicModeMix / lyricsHoverMix 已在上方三宿主共享阶段统一更新，此处直接复用 curMusicMode 与 lyricsHoverAnimating
                     const double actW = static_cast<double>(ActivityLayout::widthFor(card.card));
                     const double actH = static_cast<double>(ActivityLayout::heightFor(card.card));
                     double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : musicDualCard ? static_cast<double>(MusicLayout::expandedWidthFor(curMusicMode)) : tier==2 ? actW : tier ? 404. : compact));
@@ -4526,7 +4642,16 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         self->hovered = false;
         self->hasCursor = false;
         self->hoverEntering = false;
+        if (expanded_dock::shouldAutoCollapseOnMouseLeave(
+                self->expanded,
+                expanded_dock::parseExpandTriggerKind(host.frame.activity->taskbar.expandTrigger))) {
+            self->hoverLeaving = true;
+            self->hoverLeaveAt = Clock::now();
+        }
         self->hover = Control::none;
+        host.frame.todoHoverRow = -1;
+        host.frame.shelfHoverItem = -1;
+        host.frame.shelfHoverDelete = -1;
         host.dirty = true;
         return 0;
     case WM_CAPTURECHANGED:
@@ -4554,6 +4679,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
             self->hovered = true;
+            self->hoverLeaving = false;
             if (inCapsule && !self->expanded && card.taskbar.expandTrigger == L"Hover") {
                 self->hoverEntering = true;
                 self->hoverEnterAt = Clock::now();
@@ -4561,9 +4687,16 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             host.dirty = true;
         }
         Control hit = Control::none;
+        float cardX = 0.f, cardY = 0.f;
+        int todoRowHit = -1;
         if (inCard) {
-            float cx = x - self->geom.card.left;
-            float cy = y - self->geom.card.top;
+            const float cx = x - self->geom.card.left;
+            const float cy = y - self->geom.card.top;
+            const float canonW = ActivityLayout::widthFor(card.card);
+            const float canonH = ActivityLayout::heightFor(card.card);
+            const float zoom = std::max(0.01f, ActivityLayout::fitScale(self->geom.card.width, self->geom.card.height, card.card));
+            cardX = (cx - (self->geom.card.width - canonW * zoom) * 0.5f) / zoom;
+            cardY = (cy - (self->geom.card.height - canonH * zoom) * 0.5f) / zoom;
             MusicLayout layout(self->geom.card.width, scale, host.activeMusicCardMode(card));
             if (card.card != Card::music) hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy);
             else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
@@ -4584,6 +4717,29 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             self->pressed = hit;
             self->pressedPluginAction = pluginActionKey(card,hit);
             self->dragging = false;
+            self->pressedShelfIndex = -1;
+            self->pressedShelfDelete = -1;
+            self->pressedShelfClear = false;
+            if (inCard && card.card == Card::extension && card.id == L"shelf:main") {
+                if (!card.shelfTiles.empty() && ActivityLayout::shelfClearBox(ActivityLayout::width).contains(cardX, cardY)) {
+                    self->pressedShelfClear = true;
+                } else if (cardX >= ActivityLayout::ShelfGrid::left && cardX <= ActivityLayout::width - ActivityLayout::ShelfGrid::left &&
+                           cardY >= ActivityLayout::ShelfGrid::top && cardY <= ActivityLayout::ShelfGrid::top + ActivityLayout::ShelfGrid::cardH + 6.f) {
+                    const float maxX = ActivityLayout::ShelfGrid::maxScroll(ActivityLayout::width, card.shelfTiles.size());
+                    const float sx = std::clamp(host.frame.shelfScrollX, 0.f, maxX);
+                    for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
+                        const auto cb = ActivityLayout::ShelfGrid::cardBox(i, sx);
+                        if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
+                            self->pressedShelfDelete = static_cast<int>(i);
+                            break;
+                        }
+                        if (cb.contains(cardX, cardY)) {
+                            self->pressedShelfIndex = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                }
+            }
             if (!self->expanded && hit == Control::surface) {
                 GetCursorPos(&self->dragDown);
                 self->lastMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -4591,6 +4747,63 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                 if (GetMonitorInfoW(self->lastMonitor, &mi)) self->lastWorkArea = mi.rcWork;
                 self->livePosPct = card.taskbar.position;
             }
+            host.dirty = true;
+        }
+        if (inCard && card.card == Card::extension && card.id == L"shelf:main") {
+            const float maxX = ActivityLayout::ShelfGrid::maxScroll(ActivityLayout::width, card.shelfTiles.size());
+            host.frame.shelfScrollX = std::clamp(host.frame.shelfScrollX, 0.f, maxX);
+            int nextHoverItem = -1, nextHoverDel = -1;
+            if (cardX >= ActivityLayout::ShelfGrid::left && cardX <= ActivityLayout::width - ActivityLayout::ShelfGrid::left &&
+                cardY >= ActivityLayout::ShelfGrid::top && cardY <= ActivityLayout::ShelfGrid::top + ActivityLayout::ShelfGrid::cardH + 6.f) {
+                for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
+                    const auto cb = ActivityLayout::ShelfGrid::cardBox(i, host.frame.shelfScrollX);
+                    if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
+                        nextHoverItem = static_cast<int>(i);
+                        nextHoverDel = static_cast<int>(i);
+                        break;
+                    }
+                    if (cb.contains(cardX, cardY)) {
+                        nextHoverItem = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            if (host.frame.shelfHoverItem != nextHoverItem || host.frame.shelfHoverDelete != nextHoverDel) {
+                host.frame.shelfHoverItem = nextHoverItem;
+                host.frame.shelfHoverDelete = nextHoverDel;
+                host.dirty = true;
+            }
+            if (message == WM_LBUTTONUP && (self->pressedShelfClear || self->pressedShelfDelete >= 0 || self->pressedShelfIndex >= 0)) {
+                const bool doClear = self->pressedShelfClear && ActivityLayout::shelfClearBox(ActivityLayout::width).contains(cardX, cardY);
+                const int doDel = self->pressedShelfDelete;
+                self->pressedShelfClear = false;
+                self->pressedShelfDelete = -1;
+                self->pressedShelfIndex = -1;
+                self->pressed = Control::none;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (doClear) {
+                    host.settings.send(L"shelfClear");
+                    SetEvent(host.settings.wake.value);
+                } else if (doDel >= 0 && static_cast<size_t>(doDel) < card.shelfTiles.size() && nextHoverDel == doDel) {
+                    host.settings.send(L"shelfRemove", card.shelfTiles[static_cast<size_t>(doDel)].id);
+                    SetEvent(host.settings.wake.value);
+                }
+                host.dirty = true;
+                return 0;
+            }
+        } else if (host.frame.shelfHoverItem != -1 || host.frame.shelfHoverDelete != -1) {
+            host.frame.shelfHoverItem = -1;
+            host.frame.shelfHoverDelete = -1;
+            host.dirty = true;
+        }
+        if (inCard && card.card == Card::todo && !card.todoRows.empty()) {
+            const int row = ActivityLayout::todoRowAt(ActivityLayout::width, cardX, cardY);
+            const int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
+            const int start = std::clamp(host.frame.todoScroll, 0, maxScroll);
+            if (row >= 0 && start + row < static_cast<int>(card.todoRows.size())) todoRowHit = row;
+        }
+        if (host.frame.todoHoverRow != todoRowHit) {
+            host.frame.todoHoverRow = todoRowHit;
             host.dirty = true;
         }
         // 任务栏收起态胶囊支持拖拽切换：拖到顶边 -> 顶栏灵动岛；拖到左/右边 -> 侧边灵动岛；在任务栏水平拖动 -> 调节任务栏位置
@@ -4754,8 +4967,18 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             }
             break;
         case Control::surface:
-            if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
+            if (inCard && card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
                 host.settings.send(L"aiSessionFocus", card.id.substr(11));
+            } else if (inCard && card.card == Card::extension && card.id.starts_with(L"api:") && !card.displayLink.empty()) {
+                host.settings.send(L"apiDisplayOpen", card.id.substr(4));
+            } else if (inCard && todoRowHit >= 0) {
+                const int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
+                const int start = std::clamp(host.frame.todoScroll, 0, maxScroll);
+                if (start + todoRowHit < static_cast<int>(card.todoRows.size())) {
+                    host.settings.send(
+                        cardX >= ActivityLayout::width - 96.f ? L"todoSnooze" : L"todoComplete",
+                        card.todoRows[static_cast<size_t>(start + todoRowHit)].id);
+                }
             } else {
                 host.action(1);
             }
@@ -4861,11 +5084,16 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         self->hovered = false;
         self->hasCursor = false;
         self->hoverEntering = false;
-        if (self->expanded) {
+        if (expanded_dock::shouldAutoCollapseOnMouseLeave(
+                self->expanded,
+                expanded_dock::parseExpandTriggerKind(host.frame.activity->sideDock.expandTrigger))) {
             self->hoverLeaving = true;
             self->hoverLeaveAt = Clock::now();
         }
         self->hover = Control::none;
+        host.frame.todoHoverRow = -1;
+        host.frame.shelfHoverItem = -1;
+        host.frame.shelfHoverDelete = -1;
         host.dirty = true;
         return 0;
     case WM_CAPTURECHANGED:
@@ -5008,11 +5236,18 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             return 0;
         }
 
-        // 展开态标准横向卡片命中与交互（与主岛 / TaskbarHost 共享媒体守卫）
+        // 展开态标准横向卡片命中与交互（与主岛 / TaskbarHost 共享媒体守卫与 Todo/Shelf/API 交互）
         Control hit = Control::none;
+        float cardX = 0.f, cardY = 0.f;
+        int todoRowHit = -1;
         if (inCard) {
-            float cx = x - self->place.card.left;
-            float cy = y - self->place.card.top;
+            const float cx = x - self->place.card.left;
+            const float cy = y - self->place.card.top;
+            const float canonW = ActivityLayout::widthFor(card.card);
+            const float canonH = ActivityLayout::heightFor(card.card);
+            const float zoom = std::max(0.01f, ActivityLayout::fitScale(self->place.card.width, self->place.card.height, card.card));
+            cardX = (cx - (self->place.card.width - canonW * zoom) * 0.5f) / zoom;
+            cardY = (cy - (self->place.card.height - canonH * zoom) * 0.5f) / zoom;
             MusicLayout layout(self->place.card.width, scale, host.activeMusicCardMode(card));
             if (card.card != Card::music) hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy);
             else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
@@ -5025,6 +5260,86 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             SetCapture(hwnd);
             self->pressed = hit;
             self->pressedPluginAction = pluginActionKey(card,hit);
+            self->pressedShelfIndex = -1;
+            self->pressedShelfDelete = -1;
+            self->pressedShelfClear = false;
+            if (inCard && card.card == Card::extension && card.id == L"shelf:main") {
+                if (!card.shelfTiles.empty() && ActivityLayout::shelfClearBox(ActivityLayout::width).contains(cardX, cardY)) {
+                    self->pressedShelfClear = true;
+                } else if (cardX >= ActivityLayout::ShelfGrid::left && cardX <= ActivityLayout::width - ActivityLayout::ShelfGrid::left &&
+                           cardY >= ActivityLayout::ShelfGrid::top && cardY <= ActivityLayout::ShelfGrid::top + ActivityLayout::ShelfGrid::cardH + 6.f) {
+                    const float maxX = ActivityLayout::ShelfGrid::maxScroll(ActivityLayout::width, card.shelfTiles.size());
+                    const float sx = std::clamp(host.frame.shelfScrollX, 0.f, maxX);
+                    for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
+                        const auto cb = ActivityLayout::ShelfGrid::cardBox(i, sx);
+                        if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
+                            self->pressedShelfDelete = static_cast<int>(i);
+                            break;
+                        }
+                        if (cb.contains(cardX, cardY)) {
+                            self->pressedShelfIndex = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                }
+            }
+            host.dirty = true;
+        }
+        if (inCard && card.card == Card::extension && card.id == L"shelf:main") {
+            const float maxX = ActivityLayout::ShelfGrid::maxScroll(ActivityLayout::width, card.shelfTiles.size());
+            host.frame.shelfScrollX = std::clamp(host.frame.shelfScrollX, 0.f, maxX);
+            int nextHoverItem = -1, nextHoverDel = -1;
+            if (cardX >= ActivityLayout::ShelfGrid::left && cardX <= ActivityLayout::width - ActivityLayout::ShelfGrid::left &&
+                cardY >= ActivityLayout::ShelfGrid::top && cardY <= ActivityLayout::ShelfGrid::top + ActivityLayout::ShelfGrid::cardH + 6.f) {
+                for (size_t i = 0; i < card.shelfTiles.size(); ++i) {
+                    const auto cb = ActivityLayout::ShelfGrid::cardBox(i, host.frame.shelfScrollX);
+                    if (ActivityLayout::ShelfGrid::deleteHitBox(cb).contains(cardX, cardY)) {
+                        nextHoverItem = static_cast<int>(i);
+                        nextHoverDel = static_cast<int>(i);
+                        break;
+                    }
+                    if (cb.contains(cardX, cardY)) {
+                        nextHoverItem = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            if (host.frame.shelfHoverItem != nextHoverItem || host.frame.shelfHoverDelete != nextHoverDel) {
+                host.frame.shelfHoverItem = nextHoverItem;
+                host.frame.shelfHoverDelete = nextHoverDel;
+                host.dirty = true;
+            }
+            if (message == WM_LBUTTONUP && (self->pressedShelfClear || self->pressedShelfDelete >= 0 || self->pressedShelfIndex >= 0)) {
+                const bool doClear = self->pressedShelfClear && ActivityLayout::shelfClearBox(ActivityLayout::width).contains(cardX, cardY);
+                const int doDel = self->pressedShelfDelete;
+                self->pressedShelfClear = false;
+                self->pressedShelfDelete = -1;
+                self->pressedShelfIndex = -1;
+                self->pressed = Control::none;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (doClear) {
+                    host.settings.send(L"shelfClear");
+                    SetEvent(host.settings.wake.value);
+                } else if (doDel >= 0 && static_cast<size_t>(doDel) < card.shelfTiles.size() && nextHoverDel == doDel) {
+                    host.settings.send(L"shelfRemove", card.shelfTiles[static_cast<size_t>(doDel)].id);
+                    SetEvent(host.settings.wake.value);
+                }
+                host.dirty = true;
+                return 0;
+            }
+        } else if (host.frame.shelfHoverItem != -1 || host.frame.shelfHoverDelete != -1) {
+            host.frame.shelfHoverItem = -1;
+            host.frame.shelfHoverDelete = -1;
+            host.dirty = true;
+        }
+        if (inCard && card.card == Card::todo && !card.todoRows.empty()) {
+            const int row = ActivityLayout::todoRowAt(ActivityLayout::width, cardX, cardY);
+            const int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
+            const int start = std::clamp(host.frame.todoScroll, 0, maxScroll);
+            if (row >= 0 && start + row < static_cast<int>(card.todoRows.size())) todoRowHit = row;
+        }
+        if (host.frame.todoHoverRow != todoRowHit) {
+            host.frame.todoHoverRow = todoRowHit;
             host.dirty = true;
         }
         if (self->hover != hit) {
@@ -5117,8 +5432,18 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             }
             break;
         case Control::surface:
-            if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
+            if (inCard && card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
                 host.settings.send(L"aiSessionFocus", card.id.substr(11));
+            } else if (inCard && card.card == Card::extension && card.id.starts_with(L"api:") && !card.displayLink.empty()) {
+                host.settings.send(L"apiDisplayOpen", card.id.substr(4));
+            } else if (inCard && todoRowHit >= 0) {
+                const int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
+                const int start = std::clamp(host.frame.todoScroll, 0, maxScroll);
+                if (start + todoRowHit < static_cast<int>(card.todoRows.size())) {
+                    host.settings.send(
+                        cardX >= ActivityLayout::width - 96.f ? L"todoSnooze" : L"todoComplete",
+                        card.todoRows[static_cast<size_t>(start + todoRowHit)].id);
+                }
             } else {
                 host.action(1);
             }

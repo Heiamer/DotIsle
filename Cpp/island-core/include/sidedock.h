@@ -4,11 +4,12 @@
 #include <cmath>
 #include <string_view>
 #include "activity.h"
+#include "expanded_dock_geometry_core.h"
 
 namespace island::sidedock {
 
-constexpr float kCanvasWidth = 596.f;
-constexpr float kCanvasHeight = 460.f;
+constexpr float kCanvasWidth = expanded_dock::kSideCanvasMaxWidth;
+constexpr float kCanvasHeight = expanded_dock::kSideCanvasMaxHeight;
 constexpr float kCapsuleWidth = 36.f;
 constexpr float kCapsuleWidthIdle = 48.f;
 constexpr float kCapsuleHeightMedia = 168.f;
@@ -26,16 +27,18 @@ inline float sideTileHeight(std::wstring_view id) noexcept {
     return 38.f; // battery / devices / ai_quota / cpu / gpu / memory
 }
 constexpr float kInnerCornerRadius = 18.f;
-constexpr float kCardEdgeGap = 10.f;
+constexpr float kCardEdgeGap = expanded_dock::kSideCardEdgeGap;
 constexpr float kSnapTriggerDp = 24.f;
 constexpr float kDetachDragDp = 40.f;
-constexpr float kSafeMarginDp = 12.f;
+constexpr float kSafeMarginDp = expanded_dock::kSideSafeMarginDp;
 
 struct Placement {
     int winX = 0;
     int winY = 0;
     int winW = 596;
-    int winH = 360;
+    int winH = 460;
+    float surfaceW = kCanvasWidth;
+    float surfaceH = kCanvasHeight;
     double clampedYRatio = 0.45;
     bool rightEdge = false;
     bool stackUp = false;
@@ -72,58 +75,34 @@ inline Placement computePlacement(
     float cardHeightDp,
     double scale,
     float capsuleWidthDp = kCapsuleWidth) noexcept {
-    scale = std::max(1.0, scale);
-    const double workTop = static_cast<double>(workArea.top);
-    const double workBottom = static_cast<double>(workArea.bottom);
-    const double workHeight = std::max(240.0, workBottom - workTop);
-    const double safePx = kSafeMarginDp * scale;
-    const double capHPx = capsuleHeightDp * scale;
-    const double minTopPx = workTop + safePx;
-    const double maxTopPx = std::max(minTopPx, workBottom - capHPx - safePx);
-
-    const double clampedRatio = std::clamp(yRatio, 0.0, 1.0);
-    const double capTopScreenPx = std::clamp(minTopPx + (maxTopPx - minTopPx) * clampedRatio, minTopPx, maxTopPx);
-    const double capMidScreenPx = capTopScreenPx + capHPx * 0.5;
-    const double workMidPx = workTop + workHeight * 0.5;
-    const bool stackUp = (capMidScreenPx > workMidPx);
-
-    const int winW = static_cast<int>(std::ceil(kCanvasWidth * scale));
-    const int winH = static_cast<int>(std::ceil(kCanvasHeight * scale));
-    const int winX = rightEdge ? (workArea.right - winW) : workArea.left;
-
-    // 窗口 Y 轴定位确保竖胶囊与展开卡片均完整落在 workArea 内，绝不越过任务栏或顶边
-    const double cardHPx = cardHeightDp * scale;
-    double desiredWinTopPx = stackUp
-        ? (capTopScreenPx + capHPx - (kCanvasHeight - 16.f) * scale)
-        : (capTopScreenPx - 16.f * scale);
-    double minWinTop = workTop;
-    double maxWinTop = std::max(minWinTop, workBottom - static_cast<double>(winH));
-    int winY = static_cast<int>(std::llround(std::clamp(desiredWinTopPx, minWinTop, maxWinTop)));
-
-    float capY = static_cast<float>((capTopScreenPx - static_cast<double>(winY)) / scale);
-    capY = std::clamp(capY, 4.f, kCanvasHeight - capsuleHeightDp - 4.f);
-    const float capW = std::clamp(capsuleWidthDp, 6.f, 64.f);
-    const float capX = rightEdge ? (kCanvasWidth - capW) : 0.f;
-
-    const float cardX = rightEdge
-        ? (kCanvasWidth - kCardEdgeGap - cardWidthDp)
-        : kCardEdgeGap;
-    float cardY = stackUp
-        ? (capY + capsuleHeightDp - cardHeightDp)
-        : capY;
-    cardY = std::clamp(cardY, 8.f, kCanvasHeight - cardHeightDp - 8.f);
+    expanded_dock::SideDockPlacementInput in{};
+    in.workArea = {
+        static_cast<std::int32_t>(workArea.left),
+        static_cast<std::int32_t>(workArea.top),
+        static_cast<std::int32_t>(workArea.right),
+        static_cast<std::int32_t>(workArea.bottom),
+    };
+    in.rightEdge = rightEdge;
+    in.yRatio = yRatio;
+    in.capsuleHeightDp = capsuleHeightDp;
+    in.cardWidthDp = cardWidthDp;
+    in.cardHeightDp = cardHeightDp;
+    in.scale = scale;
+    in.capsuleWidthDp = capsuleWidthDp;
+    const auto core = expanded_dock::computeSideDockPlacementCore(in);
 
     Placement out{};
-    out.winX = winX;
-    out.winY = winY;
-    out.winW = winW;
-    out.winH = winH;
-    out.clampedYRatio = (maxTopPx > minTopPx) ? std::clamp((capTopScreenPx - minTopPx) / (maxTopPx - minTopPx), 0.0, 1.0) : 0.0;
-    out.rightEdge = rightEdge;
-    out.stackUp = stackUp;
-    out.capsule = {capX, capY, capW, capsuleHeightDp};
-    out.card = {cardX, cardY, cardWidthDp, cardHeightDp};
-    (void)cardHPx;
+    out.winX = core.winX;
+    out.winY = core.winY;
+    out.winW = core.winW;
+    out.winH = core.winH;
+    out.surfaceW = core.surfaceW;
+    out.surfaceH = core.surfaceH;
+    out.clampedYRatio = core.clampedYRatio;
+    out.rightEdge = core.rightEdge;
+    out.stackUp = core.stackUp;
+    out.capsule = {core.capsule.left, core.capsule.top, core.capsule.width, core.capsule.height};
+    out.card = {core.card.left, core.card.top, core.card.width, core.card.height};
     return out;
 }
 

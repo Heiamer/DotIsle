@@ -416,6 +416,10 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME batch2_power_lifecycle_cleanup COMMAND batch2_power_lifecycle_cleanup_test)
 
+  add_executable(expanded_dock_geometry_test tests/expanded_dock_geometry_test.cpp)
+  target_include_directories(expanded_dock_geometry_test PRIVATE include)
+  add_test(NAME expanded_dock_geometry COMMAND expanded_dock_geometry_test)
+
   if(WIN32)
     add_executable(island_media_fixture tests/fixture.cpp)
     target_link_libraries(island_media_fixture PRIVATE windowsapp user32)
@@ -557,6 +561,7 @@ if(WIN32)
       loop_c_reminder_backup_update_test
       p2_installer_autostart_single_instance_test
       batch2_power_lifecycle_cleanup_test
+      expanded_dock_geometry_test
       activity_test
       persistent_test
       updater_security_test

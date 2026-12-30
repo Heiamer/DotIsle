@@ -44,6 +44,11 @@ struct DockPlacement {
     double availableWidthDp = 480.;
     TaskbarSpaceTier spaceTier = TaskbarSpaceTier::Full;
     double effectiveCapsuleWidthDp = 340.;
+    int winY = 0;
+    int winW = 720;
+    int winH = 360;
+    double surfaceWidthDp = static_cast<double>(taskbarCanvasWidth);
+    double surfaceHeightDp = static_cast<double>(taskbarCanvasHeight);
 };
 
 /// 任务栏画布内的微条与展开卡共用几何（视觉 capsule 与 0px 贴边命中 capsuleHit 分离）。
@@ -55,6 +60,8 @@ struct TaskbarGeometry {
     bool showControls = true;
     float taskbarHeightDp = 48.f;
     TaskbarSpaceTier spaceTier = TaskbarSpaceTier::Full;
+    float surfaceWidthDp = taskbarCanvasWidth;
+    float surfaceHeightDp = taskbarCanvasHeight;
 };
 
 /// 判断任务栏是否仅剩自动隐藏的细条（<= 4px）。
@@ -81,7 +88,9 @@ DockPlacement computeDockPlacement(
     double capsuleWidthDp,
     double cardWidthDp,
     double scale,
-    bool autoAvoidIcons = true);
+    bool autoAvoidIcons = true,
+    std::optional<RECT> monitorRect = std::nullopt,
+    bool isTopDock = false);
 
 /// 根据停靠参数生成画布内微条（含 0px 贴边命中盒）和展开卡矩形。
 TaskbarGeometry computeTaskbarGeometry(

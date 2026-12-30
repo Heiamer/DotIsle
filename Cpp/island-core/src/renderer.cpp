@@ -6,6 +6,7 @@
 #include "quota_logos.h"
 #include "handles.h"
 #include "sidedock.h"
+#include "expanded_dock_geometry_core.h"
 #include <initguid.h>
 #include "crystal.h"
 #include "island_liquid_glass.h"
@@ -3317,7 +3318,7 @@ struct Renderer::Resources {
         // Layout the full card once in its own coordinate space. Never squeeze rows into a moving shell.
         const float availableW = frame.sideDock ? frame.sideMorphBox.width : frame.width;
         const float availableH = frame.sideDock ? frame.sideMorphBox.height : frame.height;
-        const float fit = ActivityLayout::fitScale(availableW, availableH);
+        const float fit = ActivityLayout::fitScale(availableW, availableH, card.card);
         const float expanded = revealBetween(fit, 0.58f, 0.86f);
         const float compact = 1.f - revealBetween(fit, 0.54f, 0.74f);
         // Keep the summary in the header until there is room for the full card.
@@ -5263,18 +5264,22 @@ struct Renderer::Resources {
             }
         }
 
-        // 4. 横向向内 Morph 展开标准 Tier M/L 卡片内容层（与顶栏展开卡片 100% 同源同款，含 560x192 双栏音乐卡）
+        // 4. 横向向内 Morph 展开标准 Tier M/L 卡片内容层（与顶栏展开卡片 100% 同源同款，含音乐三模式与全活动卡）
         const float cardAlpha = std::clamp((mix - 0.35f) / 0.65f, 0.f, 1.f);
         if (cardAlpha > 0.01f) {
+            const auto contentBox = expanded_dock::resolveSideDockMorphContentBox(
+                {morphL, morphT, morphW, morphH},
+                {cardBox.left, cardBox.top, cardBox.width, cardBox.height});
             Frame cardFrame = frame;
-            cardFrame.width = cardBox.width > 0.f ? cardBox.width : morphW;
-            cardFrame.height = cardBox.height > 0.f ? cardBox.height : morphH;
+            cardFrame.width = contentBox.width;
+            cardFrame.height = contentBox.height;
+            cardFrame.sideMorphBox = {contentBox.left, contentBox.top, contentBox.width, contentBox.height};
             cardFrame.radius = std::min(cardFrame.height * 0.5f, card.radius);
             bool panel = card.card == Card::music && card.panel;
-            const bool isDualMusic = (card.card == Card::music && !panel && cardFrame.width >= 480.f);
-            float side = isDualMusic ? MusicLayout::coverBox.width : 50.f;
-            float coverX = isDualMusic ? MusicLayout::coverBox.left : 18.f;
-            float coverY = isDualMusic ? MusicLayout::coverBox.top : 16.f;
+            const bool isModernMusic = (card.card == Card::music && !panel);
+            float side = isModernMusic ? MusicLayout::coverBox.width : 50.f;
+            float coverX = isModernMusic ? MusicLayout::coverBox.left : 18.f;
+            float coverY = isModernMusic ? MusicLayout::coverBox.top : 16.f;
             float center = coverY + side / 2.f;
             if (card.card == Card::music) {
                 transport.prepare(dc.Get(), demoCover, card.transport);
@@ -5291,12 +5296,14 @@ struct Renderer::Resources {
             if (panel) paintPanel(cardFrame, origin, cardAlpha, side, coverX, coverY, center);
             else if (card.card == Card::music) {
                 paintMusic(cardFrame, origin, cardAlpha, cardAlpha, side, coverX, coverY, center);
-                if (!isDualMusic) paintSessionPill(cardFrame, morphW);
+                if (expanded_dock::shouldPaintLegacySessionPill(true, panel)) paintSessionPill(cardFrame, morphW);
             }
             else paintActivity(cardFrame, cardAlpha);
             dc->PopAxisAlignedClip();
             dc->SetTransform(Matrix3x2F::Identity());
-            // 贴边精致微光引导握把条（指示可抽拉/轻点展开，悬停时柔亮）
+        }
+        // 贴边精致微光引导握把条（仅在收起竖胶囊态可见，指示可抽拉/轻点展开，悬停时柔亮）
+        if (pillAlpha > 0.01f) {
             const float gripX = rightEdge ? (morphL + morphW - 3.2f) : (morphL + 1.2f);
             const float gripH = std::min(22.f, morphH * 0.24f);
             const float gripY = morphT + (morphH - gripH) * 0.5f;
@@ -5742,10 +5749,10 @@ struct Renderer::Resources {
                 cardFrame.height = cardBox.height;
                 cardFrame.radius = std::min(cardBox.height * 0.5f, frame.activity->radius);
                 bool panel = frame.activity->card == Card::music && frame.activity->panel;
-                const bool isDualMusic = (frame.activity->card == Card::music && !panel && cardBox.width >= 480.f);
-                float side = isDualMusic ? MusicLayout::coverBox.width : 50.f;
-                float coverX = isDualMusic ? MusicLayout::coverBox.left : 18.f;
-                float coverY = isDualMusic ? MusicLayout::coverBox.top : 16.f;
+                const bool isModernMusic = (frame.activity->card == Card::music && !panel);
+                float side = isModernMusic ? MusicLayout::coverBox.width : 50.f;
+                float coverX = isModernMusic ? MusicLayout::coverBox.left : 18.f;
+                float coverY = isModernMusic ? MusicLayout::coverBox.top : 16.f;
                 float center = coverY + side / 2.f;
                 if (frame.activity->card == Card::music) {
                     transport.prepare(dc.Get(), demoCover, frame.activity->transport);
@@ -5771,7 +5778,7 @@ struct Renderer::Resources {
                 if (panel) paintPanel(cardFrame, origin, 1.f, side, coverX, coverY, center);
                 else if (frame.activity->card == Card::music) {
                     paintMusic(cardFrame, origin, 1.f, 1.f, side, coverX, coverY, center);
-                    if (!isDualMusic) paintSessionPill(cardFrame, cardBox.width);
+                    if (expanded_dock::shouldPaintLegacySessionPill(true, panel)) paintSessionPill(cardFrame, cardBox.width);
                 }
                 else paintActivity(cardFrame);
                 dc->PopAxisAlignedClip();

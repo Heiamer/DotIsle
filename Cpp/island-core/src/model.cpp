@@ -3079,7 +3079,8 @@ void Model::publish(bool animate) {
         next.sideDock.coverProgressStyle = (cps == L"Wave" || cps == L"Off") ? cps : L"Stroke";
         next.sideDock.englishRotate90 = sd.GetNamedBoolean(L"englishRotate90", true);
     }
-    next.taskbar.enabled = (next.dockMode == L"Taskbar") || config.GetNamedBoolean(L"TaskbarModeEnabled");
+    // 严格互斥不变式：仅当 dockMode == "Taskbar" 时启用任务栏宿主（兼容旧配置已在上方 dockMode 缺省回退中处理）
+    next.taskbar.enabled = (next.dockMode == L"Taskbar");
     next.taskbar.alwaysShow = config.GetNamedBoolean(L"TaskbarAlwaysShow");
     next.taskbar.transparent = field(config,L"TaskbarStyle")!=L"Pill";
     next.taskbar.align = field(config,L"TaskbarDockAlign", L"Auto");
