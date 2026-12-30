@@ -478,6 +478,9 @@ struct Renderer::Resources {
                        D2D1_INTERPOLATION_MODE_LINEAR);
         return true;
     }
+#else
+    struct SkiaLayerSlot {};
+    SkiaLayerSlot skiaMusicSlot, skiaMusicPrevSlot;
 #endif
     // COUI 17 MaterialBlurDefaults.PopupDark 真实壁纸模糊缓存与 KawaseBlur_Dither 微噪点画刷
     HWND hostWindow = nullptr;
@@ -6833,6 +6836,9 @@ struct Renderer::Resources {
     }
 
     void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center, SkiaLayerSlot* slotOverride = nullptr) {
+#ifndef DOTISLE_HAS_SKIA
+        (void)slotOverride;
+#endif
         const MusicCardMode mode = frame.musicCardMode;
         const MusicLayout layout(frame.width, scale, mode);
         const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0xE5B869u;

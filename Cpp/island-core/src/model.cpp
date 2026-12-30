@@ -21,6 +21,7 @@
 #include "renderer.h"
 #include "media.h"
 #include "media_fallback.h"
+#include "media_session_core.h"
 #include "displays.h"
 #include "multi_monitor.h"
 #include "multimonitor_runtime_core.h"
