@@ -192,9 +192,12 @@ func (a *App) islandAdvancedGroup60(t *tokens60, x, y, w float32) float32 {
 	switch tab {
 	case 130:
 		y = a.islandMultiMonitor60(t, x, y, w) + themes.CardGap60
-		y = a.islandHoverWheelCard60(t, x, y, w) + themes.CardGap60
 	}
-	return a.islandSettingsBody(&a.Palette, x, y, w, tab-TabIslandFirst)
+	y = a.islandSettingsBody(&a.Palette, x, y, w, tab-TabIslandFirst)
+	if tab == 130 {
+		y = a.islandHoverWheelCard60(t, x, y+themes.CardGap60, w)
+	}
+	return y
 }
 
 func clampInt60(v, lo, hi int) int {

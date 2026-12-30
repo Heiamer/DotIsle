@@ -5663,7 +5663,7 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
             if (!peer || peer == &widget) continue;
             if (!widget.stackId.empty() && peer->stackId == widget.stackId) continue;
             if (desktop_widget::canMergeIntoStack(
-                    wideToUtf8(widget.id), wideToUtf8(widget.size), widget.locked,
+                    wideToUtf8(widget.id), wideToUtf8(widget.size),
                     wideToUtf8(peer->id), wideToUtf8(peer->size), peer->locked)) {
                 sameSizeJoinPeers.push_back(peer);
             }
@@ -5695,7 +5695,8 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     }
 
     // 「移至显示器」子菜单：多显示器环境下跨屏迁移单个小组件或整个智能叠放组
-    const auto menuDisplays = enumerateWidgetDisplayDescriptors(JsonObject{});
+    extern std::vector<desktop_widget::WidgetDisplayDescriptor> enumerateWidgetDisplayDescriptors(const Object& parsedRoot);
+    const auto menuDisplays = enumerateWidgetDisplayDescriptors(Object{});
     if (menuDisplays.size() > 1) {
         HMENU dispMenu = CreatePopupMenu();
         const size_t limit = std::min<size_t>(menuDisplays.size(), 16);
@@ -5733,11 +5734,11 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         return;
     }
     if ((choice == 140 || choice == 141) && inStack && widget.peers) {
-        std::vector<desktop_widget::SmartStackMember> members;
+        std::vector<desktop_widget::SmartStackAutoCandidate> members;
         for (const auto* peer : *widget.peers) {
             if (peer && peer->stackId == widget.stackId) {
-                members.push_back(desktop_widget::SmartStackMember{
-                    wideToUtf8(peer->id), wideToUtf8(peer->stackId), peer->stackOrder, false
+                members.push_back(desktop_widget::SmartStackAutoCandidate{
+                    wideToUtf8(peer->id), wideToUtf8(peer->kind), peer->stackOrder
                 });
             }
         }
@@ -5765,13 +5766,13 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     if (choice >= 150 && choice < 166) {
         const size_t idx = choice - 150;
         if (idx < sameSizeJoinPeers.size()) {
-            auto* target = sameSizeJoinPeers[idx];
-            std::wstring targetStack = target->stackId;
+            auto* joinTarget = sameSizeJoinPeers[idx];
+            std::wstring targetStack = joinTarget->stackId;
             int nextOrder = 1;
             if (targetStack.empty()) {
-                targetStack = L"stack-" + target->id;
+                targetStack = L"stack-" + joinTarget->id;
                 Object targetPatch;
-                targetPatch.SetNamedValue(L"id", str(target->id));
+                targetPatch.SetNamedValue(L"id", str(joinTarget->id));
                 targetPatch.SetNamedValue(L"stackId", str(targetStack));
                 targetPatch.SetNamedValue(L"stackOrder", num(0));
                 sendWidgetCommand(L"widgetUpdate", targetPatch);
@@ -5788,8 +5789,8 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
             selfPatch.SetNamedValue(L"id", str(widget.id));
             selfPatch.SetNamedValue(L"stackId", str(targetStack));
             selfPatch.SetNamedValue(L"stackOrder", num(nextOrder));
-            selfPatch.SetNamedValue(L"x", num(target->x));
-            selfPatch.SetNamedValue(L"y", num(target->y));
+            selfPatch.SetNamedValue(L"x", num(joinTarget->x));
+            selfPatch.SetNamedValue(L"y", num(joinTarget->y));
             sendWidgetCommand(L"widgetUpdate", selfPatch);
         }
         return;
