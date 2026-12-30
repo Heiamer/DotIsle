@@ -41,11 +41,8 @@ from pathlib import Path
 from typing import Any
 
 TESTS_DIR = Path(__file__).resolve().parent
-REPO_ROOT = TESTS_DIR.parent
-TOOLS_DIR = REPO_ROOT / "tools"
-for _dir in (TESTS_DIR, TOOLS_DIR):
-    if str(_dir) not in sys.path:
-        sys.path.insert(0, str(_dir))
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
 from e2e_harness import (  # noqa: F401
     TEST_PIPE_PREFIX,
@@ -60,7 +57,6 @@ from e2e_harness import (  # noqa: F401
     validate_test_pipe_name,
 )
 from e2e_harness.mock_update import MockUpdateFeed
-from verification_contract import resolve_source_version
 
 REPO_ROOT = TESTS_DIR.parent
 TOOLS_DIR = REPO_ROOT / "tools"
