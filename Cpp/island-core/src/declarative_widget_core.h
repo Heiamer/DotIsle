@@ -25,6 +25,8 @@ inline constexpr std::size_t kMaxJsonBytes = 64u * 1024u;
 inline constexpr std::size_t kMaxNodeDepth = 12u;
 inline constexpr std::size_t kMaxNodeCount = 128u;
 inline constexpr std::size_t kMaxAllowedHosts = 8u;
+inline constexpr std::size_t kMaxExprLength = 256u;
+inline constexpr std::size_t kMaxExprDepth = 16u;
 
 /// 声明式组件运行期轻量值类型。
 using ScalarValue = std::variant<std::monostate, bool, double, std::string>;
@@ -478,6 +480,47 @@ inline bool getBool(const JObj& o, const char* k, bool def = false) {
     return def;
 }
 
+inline std::string_view trimAsciiWhitespace(std::string_view sv) noexcept {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+inline bool isSafeNumericExpr(std::string_view expr) noexcept {
+    if (expr.size() > kMaxExprLength) {
+        return false;
+    }
+    expr = trimAsciiWhitespace(expr);
+    if (expr.empty()) {
+        return true;
+    }
+    if (expr.size() >= 4 && expr.starts_with("{{") && expr.ends_with("}}")) {
+        expr = trimAsciiWhitespace(expr.substr(2, expr.size() - 4));
+    }
+    std::size_t depth = 0;
+    std::size_t maxDepth = 0;
+    for (char ch : expr) {
+        if (ch == '(') {
+            ++depth;
+            if (depth > maxDepth) {
+                maxDepth = depth;
+            }
+            if (maxDepth > kMaxExprDepth) {
+                return false;
+            }
+        } else if (ch == ')') {
+            if (depth > 0) {
+                --depth;
+            }
+        }
+    }
+    return true;
+}
+
 inline bool parseNode(
     const JVal& jv,
     const std::string& path,
@@ -517,10 +560,20 @@ inline bool parseNode(
     if (auto it = obj->find("value"); it != obj->end()) {
         if (auto* s = it->second.asStr()) out.valueExpr = *s;
         else if (auto* n = it->second.asNum()) out.valueExpr = std::to_string(*n);
+        if (!out.valueExpr.empty() && !isSafeNumericExpr(out.valueExpr)) {
+            errs.push_back({"EXPR_TOO_COMPLEX", path + ".value",
+                            "数值表达式长度超过 256 字节或嵌套深度超过 16 层安全上限"});
+            return false;
+        }
     }
     if (auto it = obj->find("max"); it != obj->end()) {
         if (auto* s = it->second.asStr()) out.maxExpr = *s;
         else if (auto* n = it->second.asNum()) out.maxExpr = std::to_string(*n);
+        if (!out.maxExpr.empty() && !isSafeNumericExpr(out.maxExpr)) {
+            errs.push_back({"EXPR_TOO_COMPLEX", path + ".max",
+                            "数值表达式长度超过 256 字节或嵌套深度超过 16 层安全上限"});
+            return false;
+        }
     }
 
     bool f = false;
@@ -828,16 +881,22 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
     return out;
 }
 
-/// 解析单个数值字面量、模板绑定或安全双参表达式（如 `ratio(state.cups, settings.goal)`）。
-[[nodiscard]] inline double resolveNumericValue(std::string_view expr, const EvalContext& ctx, double fallback = 0.0) {
-    while (!expr.empty() && expr.front() == ' ') expr.remove_prefix(1);
-    while (!expr.empty() && expr.back() == ' ') expr.remove_suffix(1);
+namespace detail {
+
+[[nodiscard]] inline double resolveNumericValueImpl(
+    std::string_view expr,
+    const EvalContext& ctx,
+    double fallback,
+    std::size_t depth) {
+    if (depth > kMaxExprDepth || expr.size() > kMaxExprLength) {
+        return fallback;
+    }
+    expr = trimAsciiWhitespace(expr);
     if (expr.empty()) return fallback;
 
     if (expr.size() >= 4 && expr.starts_with("{{") && expr.ends_with("}}")) {
-        expr = expr.substr(2, expr.size() - 4);
-        while (!expr.empty() && expr.front() == ' ') expr.remove_prefix(1);
-        while (!expr.empty() && expr.back() == ' ') expr.remove_suffix(1);
+        expr = trimAsciiWhitespace(expr.substr(2, expr.size() - 4));
+        if (expr.empty()) return fallback;
     }
 
     auto parseTwoArgs = [&](std::string_view fnPrefix, double& a, double& b) -> bool {
@@ -845,8 +904,8 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
         const std::string_view inner = expr.substr(fnPrefix.size(), expr.size() - fnPrefix.size() - 1);
         const std::size_t comma = inner.find(',');
         if (comma == std::string_view::npos) return false;
-        a = resolveNumericValue(inner.substr(0, comma), ctx, 0.0);
-        b = resolveNumericValue(inner.substr(comma + 1), ctx, 0.0);
+        a = resolveNumericValueImpl(inner.substr(0, comma), ctx, 0.0, depth + 1);
+        b = resolveNumericValueImpl(inner.substr(comma + 1), ctx, 0.0, depth + 1);
         return true;
     };
 
@@ -859,14 +918,24 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
     if (parseTwoArgs("max(", a, b)) return std::max(a, b);
     if (parseTwoArgs("min(", a, b)) return std::min(a, b);
 
-    if (auto val = detail::lookupBinding(expr, ctx)) {
-        if (auto n = detail::scalarToNumber(*val)) return *n;
+    if (auto val = lookupBinding(expr, ctx)) {
+        if (auto n = scalarToNumber(*val)) return *n;
     }
     const std::string tmp(expr);
     char* endPtr = nullptr;
     const double lit = std::strtod(tmp.c_str(), &endPtr);
     if (endPtr && *endPtr == '\0' && std::isfinite(lit)) return lit;
     return fallback;
+}
+
+} // namespace detail
+
+/// 解析单个数值字面量、模板绑定或安全双参表达式（如 `ratio(state.cups, settings.goal)`）。
+[[nodiscard]] inline double resolveNumericValue(std::string_view expr, const EvalContext& ctx, double fallback = 0.0) {
+    if (!detail::isSafeNumericExpr(expr)) {
+        return fallback;
+    }
+    return detail::resolveNumericValueImpl(expr, ctx, fallback, 0u);
 }
 
 /// 执行声明式组件的本地状态交互动作（带边界夹紧与跨天自动归零支持）。

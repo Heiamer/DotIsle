@@ -8,15 +8,23 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"dotisle/settings/prefs"
 )
 
 const (
-	DeckFormat          = "dotisle-deck"
-	WidgetPackageFormat = "dotisle-widget"
-	CurrentSchemaVer    = 1
-	MaxDeckWidgets      = 48
+	DeckFormat             = "dotisle-deck"
+	WidgetPackageFormat    = "dotisle-widget"
+	CurrentSchemaVer       = 1
+	MaxDeckWidgets         = 48
+	MaxNumericExprLength   = 256
+	MaxNumericExprDepth    = 16
+	maxAuditNodeDepth      = 12
+	maxAuditNodeCount      = 128
+	maxConfigSanitizeDepth = 16
 )
 
 var validIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$`)
@@ -114,40 +122,422 @@ func sanitizeMaterial(mat string) string {
 	}
 }
 
-func isDangerousLocalPath(v string) bool {
-	lower := strings.ToLower(strings.TrimSpace(v))
-	if strings.HasPrefix(lower, `\\`) || strings.HasPrefix(lower, "//") {
+// IsSafeNumericExpr 校验声明式小组件数值表达式（value / max）长度与括号嵌套深度，
+// 与 C++ 内核 declarative_widget_core.h 的 kMaxExprLength (256) / kMaxExprDepth (16) 保持一致。
+func IsSafeNumericExpr(expr string) bool {
+	if len(expr) > MaxNumericExprLength {
+		return false
+	}
+	trimmed := strings.Trim(expr, " \t\r\n")
+	if trimmed == "" {
 		return true
 	}
-	for _, ext := range []string{".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta", ".scr", ".reg"} {
-		if strings.HasSuffix(lower, ext) {
-			return true
+	if len(trimmed) >= 4 && strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
+		trimmed = strings.Trim(trimmed[2:len(trimmed)-2], " \t\r\n")
+	}
+	depth := 0
+	maxDepth := 0
+	for i := 0; i < len(trimmed); i++ {
+		switch trimmed[i] {
+		case '(':
+			depth++
+			if depth > maxDepth {
+				maxDepth = depth
+			}
+			if maxDepth > MaxNumericExprDepth {
+				return false
+			}
+		case ')':
+			if depth > 0 {
+				depth--
+			}
 		}
 	}
-	return false
+	return true
+}
+
+// 与 Cpp/island-core/src/launch_target_security.h 保持 1:1 对齐的 48 个危险可执行/脚本/快捷方式扩展名集合。
+var dangerousDeckExtensions = map[string]struct{}{
+	".exe": {}, ".com": {}, ".bat": {}, ".cmd": {},
+	".ps1": {}, ".ps2": {}, ".psc1": {}, ".ps1xml": {}, ".psm1": {}, ".psd1": {},
+	".vbs": {}, ".vbe": {}, ".js": {}, ".jse": {}, ".wsf": {}, ".wsh": {}, ".hta": {}, ".scr": {},
+	".msi": {}, ".msp": {}, ".msix": {}, ".appx": {}, ".pif": {},
+	".lnk": {}, ".url": {}, ".website": {}, ".scf": {},
+	".reg": {}, ".inf": {}, ".cpl": {}, ".chm": {}, ".msc": {},
+	".jar": {}, ".dll": {}, ".sys": {}, ".ocx": {},
+	".application": {}, ".appref-ms": {}, ".diagcab": {}, ".settingcontent-ms": {}, ".gadget": {},
+	".iso": {}, ".img": {}, ".vhd": {}, ".vhdx": {},
+	".py": {}, ".pyw": {}, ".sh": {},
+}
+
+func isDeckASCIIAlpha(ch byte) bool {
+	return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+}
+
+func isDeckASCIIDigit(ch byte) bool {
+	return ch >= '0' && ch <= '9'
+}
+
+func isDeckPathSep(ch byte) bool {
+	return ch == '\\' || ch == '/'
+}
+
+func isValidDeckHTTPSURL(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch <= 0x20 || ch == 0x7f || ch == '\\' {
+			return false
+		}
+	}
+	rest := raw[8:]
+	if rest == "" {
+		return false
+	}
+	pathSep := strings.IndexAny(rest, "/?#")
+	authority := rest
+	if pathSep >= 0 {
+		authority = rest[:pathSep]
+	}
+	if authority == "" || strings.ContainsRune(authority, '@') {
+		return false
+	}
+
+	host := authority
+	port := ""
+	if authority[0] == '[' {
+		closeIdx := strings.IndexByte(authority, ']')
+		if closeIdx <= 1 {
+			return false
+		}
+		host = authority[1:closeIdx]
+		for i := 0; i < len(host); i++ {
+			c := host[i]
+			hex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+			if !hex && c != ':' && c != '.' {
+				return false
+			}
+		}
+		if closeIdx+1 < len(authority) {
+			if authority[closeIdx+1] != ':' {
+				return false
+			}
+			port = authority[closeIdx+2:]
+			if port == "" {
+				return false
+			}
+		}
+	} else {
+		if colon := strings.LastIndexByte(authority, ':'); colon >= 0 {
+			host = authority[:colon]
+			port = authority[colon+1:]
+			if port == "" {
+				return false
+			}
+		}
+		if host == "" || host[0] == '.' || host[len(host)-1] == '.' || strings.Contains(host, "..") {
+			return false
+		}
+		for i := 0; i < len(host); i++ {
+			c := host[i]
+			if !isDeckASCIIAlpha(c) && !isDeckASCIIDigit(c) && c != '.' && c != '-' {
+				return false
+			}
+		}
+	}
+
+	if port != "" {
+		if len(port) > 5 {
+			return false
+		}
+		portNum := 0
+		for i := 0; i < len(port); i++ {
+			if !isDeckASCIIDigit(port[i]) {
+				return false
+			}
+			portNum = portNum*10 + int(port[i]-'0')
+		}
+		if portNum <= 0 || portNum > 65535 {
+			return false
+		}
+	}
+	return true
+}
+
+func hasDeckURISchemePrefix(target string) bool {
+	colon := strings.IndexByte(target, ':')
+	if colon <= 0 {
+		return false
+	}
+	if colon == 1 && isDeckASCIIAlpha(target[0]) {
+		// Windows 盘符路径（例如 C:\... 或 C:foo.txt）交给本地路径分支处理
+		return false
+	}
+	if !isDeckASCIIAlpha(target[0]) {
+		return false
+	}
+	for i := 1; i < colon; i++ {
+		c := target[i]
+		if !isDeckASCIIAlpha(c) && !isDeckASCIIDigit(c) && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSafeDeckLaunchTarget 严格校验桌搭配置中的启动目标、目录与快捷项路径，
+// 与 Cpp/island-core/src/launch_target_security.h 的路径/协议/扩展名策略保持一致。
+func IsSafeDeckLaunchTarget(target string) bool {
+	if len(target) == 0 || len(target) > 2048 {
+		return false
+	}
+	for i := 0; i < len(target); i++ {
+		if target[i] < 0x20 || target[i] == 0x7f {
+			return false
+		}
+	}
+	if target[0] == ' ' || target[len(target)-1] == ' ' {
+		return false
+	}
+
+	lowerPrefix := strings.ToLower(target)
+	if strings.HasPrefix(lowerPrefix, "https://") {
+		return isValidDeckHTTPSURL(target)
+	}
+	if hasDeckURISchemePrefix(target) {
+		return false
+	}
+
+	// 阻断 UNC（\\、//、\/、/\）、设备路径（\\.\、\\?\）与 NT 对象命名空间（\??\）
+	if len(target) >= 2 && isDeckPathSep(target[0]) && isDeckPathSep(target[1]) {
+		return false
+	}
+	if len(target) >= 4 && isDeckPathSep(target[0]) && target[1] == '?' && target[2] == '?' && isDeckPathSep(target[3]) {
+		return false
+	}
+
+	scanStart := 0
+	if len(target) >= 3 && isDeckASCIIAlpha(target[0]) && target[1] == ':' && isDeckPathSep(target[2]) {
+		scanStart = 3
+		for i := scanStart; i < len(target); i++ {
+			ch := target[i]
+			if ch == ':' || ch == '<' || ch == '>' || ch == '"' || ch == '|' || ch == '?' || ch == '*' {
+				return false
+			}
+		}
+	} else if target[0] == '/' {
+		if strings.ContainsAny(target, `\:`) {
+			return false
+		}
+		scanStart = 1
+	} else {
+		if strings.ContainsAny(target, `:<>|?*`) || strings.ContainsRune(target, '"') {
+			return false
+		}
+		scanStart = 0
+	}
+
+	// 逐段检查：禁止 `.` / `..` 目录穿越段，禁止段尾点号或空格
+	lastSegment := ""
+	for pos := scanStart; pos < len(target); {
+		for pos < len(target) && isDeckPathSep(target[pos]) {
+			pos++
+		}
+		if pos >= len(target) {
+			break
+		}
+		next := pos
+		for next < len(target) && !isDeckPathSep(target[next]) {
+			next++
+		}
+		seg := target[pos:next]
+		if seg == "." || seg == ".." {
+			return false
+		}
+		if last := seg[len(seg)-1]; last == '.' || last == ' ' {
+			return false
+		}
+		lastSegment = seg
+		pos = next
+	}
+
+	if lastSegment != "" {
+		if dot := strings.LastIndexByte(lastSegment, '.'); dot >= 0 {
+			ext := strings.ToLower(lastSegment[dot:])
+			if _, blocked := dangerousDeckExtensions[ext]; blocked {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isDangerousLocalPath(v string) bool {
+	return !IsSafeDeckLaunchTarget(v)
+}
+
+func isBlockedConfigKey(k string) bool {
+	if prefs.IsSensitiveKeyName(k) {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimSpace(k))
+	norm = strings.ReplaceAll(norm, "-", "_")
+	norm = strings.ReplaceAll(norm, ".", "_")
+	switch norm {
+	case "command", "shell", "exec", "powershell", "scriptpath", "script_path", "dllpath", "dll_path":
+		return true
+	default:
+		return false
+	}
 }
 
 func sanitizeWidgetConfig(cfg map[string]any) map[string]any {
-	if len(cfg) == 0 {
+	return sanitizeConfigMap(cfg, 0)
+}
+
+func sanitizeConfigMap(cfg map[string]any, depth int) map[string]any {
+	if len(cfg) == 0 || depth > maxConfigSanitizeDepth {
 		return nil
 	}
 	out := make(map[string]any, len(cfg))
 	for k, v := range cfg {
-		switch k {
-		case "command", "shell", "exec", "powershell", "apiKey", "token", "secret", "password":
-			// 导出的桌搭包严禁携带敏感凭据或命令字段
+		if strings.EqualFold(k, "declarativeSpec") {
+			// declarativeSpec 保留供 AuditWidgetSpec 严格沙箱审计，避免剥离其内部 schema 的 "key" 字段
+			out[k] = v
 			continue
-		case "target", "folder":
-			if s, ok := v.(string); ok && isDangerousLocalPath(s) {
+		}
+		if isBlockedConfigKey(k) {
+			// 导出的桌搭包严禁携带任意层级/大小写变体的敏感凭据或命令字段
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch lk {
+		case "target", "folder", "path":
+			if s, ok := v.(string); ok {
+				if isDangerousLocalPath(s) {
+					continue
+				}
+				out[k] = s
+				continue
+			}
+		case "items":
+			if arr, ok := v.([]any); ok {
+				cleanedItems := sanitizeLaunchItems(arr, depth+1)
+				if len(cleanedItems) > 0 {
+					out[k] = cleanedItems
+				}
 				continue
 			}
 		}
-		out[k] = v
+		if cleaned, keep := sanitizeConfigValue(v, depth+1); keep {
+			out[k] = cleaned
+		}
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
+}
+
+func sanitizeLaunchItems(items []any, depth int) []any {
+	if len(items) == 0 || depth > maxConfigSanitizeDepth {
+		return nil
+	}
+	out := make([]any, 0, len(items))
+	for _, elem := range items {
+		switch item := elem.(type) {
+		case string:
+			if !isDangerousLocalPath(item) {
+				out = append(out, item)
+			}
+		case map[string]any:
+			if hasUnsafeItemPathField(item) {
+				continue
+			}
+			if cleaned := sanitizeConfigMap(item, depth+1); len(cleaned) > 0 {
+				out = append(out, cleaned)
+			}
+		default:
+			if cleaned, keep := sanitizeConfigValue(elem, depth+1); keep {
+				out = append(out, cleaned)
+			}
+		}
+	}
+	return out
+}
+
+func hasUnsafeItemPathField(item map[string]any) bool {
+	for k, v := range item {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "target" || lk == "path" || lk == "folder" {
+			if s, ok := v.(string); ok && isDangerousLocalPath(s) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeConfigValue(v any, depth int) (any, bool) {
+	if depth > maxConfigSanitizeDepth {
+		return nil, false
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		cleaned := sanitizeConfigMap(val, depth)
+		if len(cleaned) == 0 {
+			return nil, false
+		}
+		return cleaned, true
+	case []any:
+		out := make([]any, 0, len(val))
+		for _, elem := range val {
+			if cleaned, keep := sanitizeConfigValue(elem, depth+1); keep {
+				out = append(out, cleaned)
+			}
+		}
+		return out, true
+	default:
+		return v, true
+	}
+}
+
+func auditDeckWidgetDeclarativeSpec(kind string, cfg map[string]any) error {
+	isDeclKind := strings.EqualFold(kind, "declarative") || strings.EqualFold(kind, "plugin")
+	var rawSpec any
+	foundSpec := false
+	for k, v := range cfg {
+		if strings.EqualFold(k, "declarativeSpec") {
+			rawSpec = v
+			foundSpec = true
+			break
+		}
+	}
+	if !foundSpec {
+		if isDeclKind {
+			return fmt.Errorf("安全沙箱拦截：%s 类型组件缺少 declarativeSpec 声明式规范", kind)
+		}
+		return nil
+	}
+
+	var specMap map[string]any
+	switch sp := rawSpec.(type) {
+	case map[string]any:
+		specMap = sp
+	case string:
+		trimmed := strings.TrimSpace(sp)
+		if trimmed == "" || len(trimmed) > 64*1024 {
+			return errors.New("安全沙箱拦截：declarativeSpec 声明式规范为空或超过 64 KiB 上限")
+		}
+		if err := json.Unmarshal([]byte(trimmed), &specMap); err != nil {
+			return fmt.Errorf("安全沙箱拦截：declarativeSpec JSON 解析失败：%w", err)
+		}
+	default:
+		return errors.New("安全沙箱拦截：declarativeSpec 必须是 JSON 对象或 JSON 字符串")
+	}
+	if _, err := AuditWidgetSpec(specMap); err != nil {
+		return fmt.Errorf("声明式组件沙箱审计失败：%w", err)
+	}
+	return nil
 }
 
 // ExportDeck builds a canonical, integrity-signed .dotisle-deck JSON payload from live state widgets.
@@ -219,6 +609,9 @@ func ExportDeck(name, description, author string, liveWidgets []any, glass map[s
 		if cfg, ok := m["config"].(map[string]any); ok {
 			entry.Config = sanitizeWidgetConfig(cfg)
 		}
+		if err := auditDeckWidgetDeclarativeSpec(entry.Kind, entry.Config); err != nil {
+			return nil, DeckFile{}, fmt.Errorf("第 %d 个小组件（%s）未通过安全审计：%w", len(deck.Widgets)+1, entry.ID, err)
+		}
 		deck.Widgets = append(deck.Widgets, entry)
 	}
 	digest, err := computeDeckDigest(deck)
@@ -284,6 +677,9 @@ func ParseAndValidateDeck(raw []byte) (DeckFile, error) {
 			w.Scale = 1.0
 		}
 		w.Config = sanitizeWidgetConfig(w.Config)
+		if err := auditDeckWidgetDeclarativeSpec(w.Kind, w.Config); err != nil {
+			return DeckFile{}, fmt.Errorf("第 %d 个小组件（%s）未通过安全审计：%w", i+1, w.ID, err)
+		}
 	}
 	return deck, nil
 }
@@ -426,6 +822,9 @@ func AuditWidgetSpec(spec map[string]any) (SandboxAudit, error) {
 			}
 		}
 	}
+	if err := auditSpecLayoutExpressions(spec); err != nil {
+		return SandboxAudit{}, err
+	}
 	if len(audit.AllowedHosts) > 0 || audit.AllowOpenURL {
 		audit.RiskLevel = "medium"
 		audit.SummaryZh = fmt.Sprintf("请求访问 %d 个公网白名单域名", len(audit.AllowedHosts))
@@ -435,6 +834,60 @@ func AuditWidgetSpec(spec map[string]any) (SandboxAudit, error) {
 		audit.SummaryZh = "纯离线运行 · 零网络与零系统权限"
 	}
 	return audit, nil
+}
+
+func auditSpecLayoutExpressions(spec map[string]any) error {
+	totalNodes := 0
+	if layouts, ok := spec["layouts"].(map[string]any); ok {
+		keys := make([]string, 0, len(layouts))
+		for k := range layouts {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if err := auditNodeExpressions(layouts[k], "$.layouts."+k, 1, &totalNodes); err != nil {
+				return err
+			}
+		}
+	}
+	if single, ok := spec["layout"]; ok {
+		if err := auditNodeExpressions(single, "$.layout", 1, &totalNodes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func auditNodeExpressions(raw any, path string, depth int, totalNodes *int) error {
+	if depth > maxAuditNodeDepth {
+		return fmt.Errorf("安全沙箱拦截：节点 %s 嵌套深度超过 %d 层安全上限", path, maxAuditNodeDepth)
+	}
+	*totalNodes++
+	if *totalNodes > maxAuditNodeCount {
+		return fmt.Errorf("安全沙箱拦截：组件节点总数超过 %d 个安全上限", maxAuditNodeCount)
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for _, field := range []string{"value", "max"} {
+		if s, ok := obj[field].(string); ok && s != "" {
+			if !IsSafeNumericExpr(s) {
+				return fmt.Errorf("安全沙箱拦截：节点 %s.%s 数值表达式长度超过 %d 字节或嵌套深度超过 %d 层安全上限",
+					path, field, MaxNumericExprLength, MaxNumericExprDepth)
+			}
+		}
+	}
+	if rawChildren, exists := obj["children"]; exists {
+		if arr, ok := rawChildren.([]any); ok {
+			for i, ch := range arr {
+				if err := auditNodeExpressions(ch, fmt.Sprintf("%s.children[%d]", path, i), depth+1, totalNodes); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func isSafePublicHost(hs string) bool {

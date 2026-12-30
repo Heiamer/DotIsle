@@ -10,10 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -83,23 +86,120 @@ func (c ProviderConfig) Normalize() ProviderConfig {
 	return out
 }
 
-// ValidateEndpoint 校验模型服务端点合法性（仅允许 https 或本机回环 http）。
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isExplicitLoopbackHost(host string) bool {
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+func isBlockedRemoteAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	if addr.Is4In6() {
+		return true
+	}
+	unmapped := addr.Unmap()
+	if !unmapped.IsGlobalUnicast() || unmapped.IsPrivate() || unmapped.IsLoopback() ||
+		unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() ||
+		unmapped.IsMulticast() || unmapped.IsUnspecified() || unmapped.IsInterfaceLocalMulticast() {
+		return true
+	}
+	if unmapped.Is4() && cgnatPrefix.Contains(unmapped) {
+		return true
+	}
+	return false
+}
+
+// isNonCanonicalNumericIP 拦截十进制整数、八进制、十六进制或缩写点分 IPv4 绕过形式（如 0x7f000001、2130706433、0177.0.0.1、127.1）。
+func isNonCanonicalNumericIP(host string) bool {
+	if host == "" {
+		return false
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		if strings.HasPrefix(p, "0x") || strings.HasPrefix(p, "0X") {
+			if len(p) == 2 {
+				return false
+			}
+			for i := 2; i < len(p); i++ {
+				c := p[i]
+				if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+					return false
+				}
+			}
+			continue
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isBlockedRemoteHostname(host string) bool {
+	if host == "" || host == "localhost" {
+		return true
+	}
+	for _, suf := range []string{".localhost", ".local", ".internal", ".lan", ".home", ".arpa"} {
+		if strings.HasSuffix(host, suf) {
+			return true
+		}
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return isBlockedRemoteAddr(addr)
+	}
+	if isNonCanonicalNumericIP(host) {
+		return true
+	}
+	return false
+}
+
+// ValidateEndpoint 校验模型服务端点合法性（仅允许公网 https 或显式本机回环 http）。
 func (c ProviderConfig) ValidateEndpoint() error {
 	cfg := c.Normalize()
+	for i := 0; i < len(cfg.BaseURL); i++ {
+		if cfg.BaseURL[i] <= 0x20 || cfg.BaseURL[i] == 0x7f {
+			return errors.New("API 地址包含非法空白或控制字符")
+		}
+	}
 	u, err := url.Parse(cfg.BaseURL)
 	if err != nil || u.Host == "" {
 		return errors.New("API 地址格式无效，请填写完整的 http(s):// 地址")
 	}
+	if u.User != nil {
+		return errors.New("出于安全考虑，API 地址禁止包含用户名或密码（userinfo）")
+	}
+	if u.RawQuery != "" || strings.Contains(cfg.BaseURL, "?") {
+		return errors.New("出于安全考虑，API 地址禁止包含查询参数")
+	}
+	if u.Fragment != "" || strings.Contains(cfg.BaseURL, "#") {
+		return errors.New("出于安全考虑，API 地址禁止包含片段标识（#）")
+	}
 	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return errors.New("API 地址缺少有效主机名")
+	}
 	switch scheme {
 	case "https":
+		if isBlockedRemoteHostname(host) {
+			return errors.New("出于安全考虑，HTTPS 模型端点禁止指向回环、私网、链路本地、云元数据或内网保留地址")
+		}
 		return nil
 	case "http":
-		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+		if isExplicitLoopbackHost(host) {
 			return nil
 		}
-		return errors.New("出于安全考虑，非本机地址必须使用 HTTPS")
+		return errors.New("出于安全考虑，非本机回环地址必须使用 HTTPS")
 	default:
 		return errors.New("API 地址仅支持 https 或本机回环 http 协议")
 	}
@@ -646,6 +746,17 @@ func validateNode(raw any, path string, depth int, totalNodes *int, issues *[]Va
 		})
 		return
 	}
+	for _, exprField := range []string{"value", "max"} {
+		if rawExpr, ok := obj[exprField].(string); ok && rawExpr != "" {
+			if !widgetdeck.IsSafeNumericExpr(rawExpr) {
+				*issues = append(*issues, ValidationIssue{
+					Code:      "EXPR_TOO_COMPLEX",
+					Path:      path + "." + exprField,
+					MessageZh: "数值表达式长度超过 256 字节或嵌套深度超过 16 层安全上限",
+				})
+			}
+		}
+	}
 	if rawChildren, exists := obj["children"]; exists {
 		arr, ok := rawChildren.([]any)
 		if !ok {
@@ -762,13 +873,93 @@ func RepairWidget(
 	return res, nil
 }
 
+func newProtectedModelTransport(allowLoopbackOnly bool) *http.Transport {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	var tr *http.Transport
+	if ok {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("解析模型端点地址失败：%w", err)
+		}
+		cleanHost := strings.ToLower(strings.TrimSuffix(host, "."))
+		var addrs []netip.Addr
+		if ip, parseErr := netip.ParseAddr(cleanHost); parseErr == nil {
+			addrs = []netip.Addr{ip}
+		} else {
+			resolved, lookupErr := net.DefaultResolver.LookupNetIP(ctx, "ip", cleanHost)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if len(resolved) == 0 {
+				return nil, errors.New("模型服务端点域名未解析到任何有效 IP 地址")
+			}
+			addrs = resolved
+		}
+		for _, ip := range addrs {
+			if allowLoopbackOnly {
+				if ip.Is4In6() || !ip.Unmap().IsLoopback() {
+					return nil, errors.New("本地模型端点仅允许连接到本机回环地址")
+				}
+			} else {
+				if isBlockedRemoteAddr(ip) {
+					return nil, errors.New("模型服务端点解析到受限内网、回环或云元数据地址，已阻断连接")
+				}
+			}
+		}
+		var lastErr error
+		for _, ip := range addrs {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		if lastErr == nil {
+			lastErr = errors.New("无法连接到模型服务端点")
+		}
+		return nil, lastErr
+	}
+	return tr
+}
+
+func buildProtectedHTTPClient(client *http.Client, cfg ProviderConfig) (*http.Client, error) {
+	u, err := url.Parse(cfg.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	isLocalLoopback := strings.EqualFold(u.Scheme, "http") && isExplicitLoopbackHost(strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")))
+
+	var effective http.Client
+	if client != nil {
+		effective = *client
+	} else {
+		effective = http.Client{
+			Timeout:   time.Duration(cfg.TimeoutSec) * time.Second,
+			Transport: newProtectedModelTransport(isLocalLoopback),
+		}
+	}
+	effective.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &effective, nil
+}
+
 func invokeModel(ctx context.Context, client *http.Client, cfg ProviderConfig, systemPrompt, userPrompt string) (string, error) {
-	if client == nil {
-		client = &http.Client{Timeout: time.Duration(cfg.TimeoutSec) * time.Second}
+	effectiveClient, err := buildProtectedHTTPClient(client, cfg)
+	if err != nil {
+		return "", err
 	}
 	var endpoint string
 	var payload []byte
-	var err error
 
 	if cfg.Provider == ProviderAnthropic {
 		endpoint = cfg.BaseURL + "/v1/messages"
@@ -815,11 +1006,14 @@ func invokeModel(ctx context.Context, client *http.Client, cfg ProviderConfig, s
 		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := effectiveClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求模型接口失败：%w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", fmt.Errorf("模型服务端点不允许重定向（HTTP %d）", resp.StatusCode)
+	}
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPResponseBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("读取模型响应失败：%w", err)
@@ -828,11 +1022,7 @@ func invokeModel(ctx context.Context, client *http.Client, cfg ProviderConfig, s
 		return "", errors.New("模型响应体积超过 512 KiB 安全上限")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := strings.TrimSpace(string(rawResp))
-		if len(snippet) > 180 {
-			snippet = snippet[:180] + "…"
-		}
-		return "", fmt.Errorf("模型服务返回 HTTP %d：%s", resp.StatusCode, snippet)
+		return "", fmt.Errorf("模型服务返回异常状态码 HTTP %d", resp.StatusCode)
 	}
 
 	if cfg.Provider == ProviderAnthropic {
@@ -950,25 +1140,100 @@ func NewStudioWorkspace(dataDir string) *StudioWorkspace {
 	return &StudioWorkspace{Dir: filepath.Join(dataDir, "WidgetStudio")}
 }
 
-// LoadProvider 读取本地 BYOK 配置；不存在时返回默认配置。
-func (w *StudioWorkspace) LoadProvider() ProviderConfig {
-	cfg := DefaultProviderConfig()
-	raw, err := os.ReadFile(filepath.Join(w.Dir, "provider.json"))
-	if err != nil {
-		return cfg
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return DefaultProviderConfig()
-	}
-	return cfg.Normalize()
+// storedProviderConfig 为 provider.json 落盘结构，严禁包含明文 apiKey 字段。
+type storedProviderConfig struct {
+	Provider    string `json:"provider"`
+	BaseURL     string `json:"baseUrl"`
+	APIKeyDPAPI string `json:"apiKeyDpapi,omitempty"`
+	Model       string `json:"model"`
+	TimeoutSec  int    `json:"timeoutSec,omitempty"`
 }
 
-// SaveProvider 以 0600 权限原子保存本地 BYOK 配置。
+// legacyStoredProviderConfig 仅用于反序列化兼容检测历史明文 apiKey 字段。
+type legacyStoredProviderConfig struct {
+	storedProviderConfig
+	LegacyAPIKey string `json:"apiKey,omitempty"`
+}
+
+// LoadProviderWithError 读取本地 BYOK 配置并返回解密/安全校验错误；
+// 损坏或跨机 DPAPI 密文不会伪造凭据，且不会清空原文件。
+func (w *StudioWorkspace) LoadProviderWithError() (ProviderConfig, error) {
+	cfg := DefaultProviderConfig()
+	providerPath := filepath.Join(w.Dir, "provider.json")
+	if err := checkSafeWorkspacePath(w.Dir, providerPath); err != nil {
+		return cfg, err
+	}
+	raw, err := os.ReadFile(providerPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	var disk legacyStoredProviderConfig
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return DefaultProviderConfig(), fmt.Errorf("解析 provider.json 失败：%w", err)
+	}
+	cfg = ProviderConfig{
+		Provider:   disk.Provider,
+		BaseURL:    disk.BaseURL,
+		Model:      disk.Model,
+		TimeoutSec: disk.TimeoutSec,
+	}.Normalize()
+
+	if strings.TrimSpace(disk.APIKeyDPAPI) != "" {
+		plain, decErr := unprotectAPIKey(strings.TrimSpace(disk.APIKeyDPAPI))
+		if decErr != nil {
+			return cfg, decErr
+		}
+		cfg.APIKey = strings.TrimSpace(plain)
+		return cfg, nil
+	}
+
+	if legacy := strings.TrimSpace(disk.LegacyAPIKey); legacy != "" {
+		if runtime.GOOS == "windows" {
+			migrated := cfg
+			migrated.APIKey = legacy
+			if err := w.SaveProvider(migrated); err != nil {
+				return cfg, fmt.Errorf("检测到历史明文 API Key，自动迁移为 DPAPI 加密失败：%w", err)
+			}
+			return migrated, nil
+		}
+		return cfg, errors.New("检测到历史明文 apiKey 字段，已拒绝加载；请重新配置并移除明文凭据")
+	}
+
+	return cfg, nil
+}
+
+// LoadProvider 读取本地 BYOK 配置；不存在或凭据解密失败时返回安全的非敏感配置（绝不伪造凭据）。
+func (w *StudioWorkspace) LoadProvider() ProviderConfig {
+	cfg, _ := w.LoadProviderWithError()
+	return cfg
+}
+
+// SaveProvider 以受保护权限与加密凭据原子保存本地 BYOK 配置（严禁落盘明文 apiKey）。
 func (w *StudioWorkspace) SaveProvider(cfg ProviderConfig) error {
-	if err := os.MkdirAll(w.Dir, 0o755); err != nil {
+	cfg = cfg.Normalize()
+	if err := checkSafeWorkspacePath(w.Dir, ""); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(cfg.Normalize(), "", "  ")
+	stored := storedProviderConfig{
+		Provider:   cfg.Provider,
+		BaseURL:    cfg.BaseURL,
+		Model:      cfg.Model,
+		TimeoutSec: cfg.TimeoutSec,
+	}
+	if cfg.APIKey != "" {
+		sealed, err := protectAPIKey(cfg.APIKey)
+		if err != nil {
+			return err
+		}
+		stored.APIKeyDPAPI = sealed
+	}
+	if err := os.MkdirAll(w.Dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(stored, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -977,7 +1242,11 @@ func (w *StudioWorkspace) SaveProvider(cfg ProviderConfig) error {
 
 // LoadDrafts 读取工作区保存的全部自定义小组件草稿。
 func (w *StudioWorkspace) LoadDrafts() []DraftRecord {
-	raw, err := os.ReadFile(filepath.Join(w.Dir, "drafts.json"))
+	draftsPath := filepath.Join(w.Dir, "drafts.json")
+	if err := checkSafeWorkspacePath(w.Dir, draftsPath); err != nil {
+		return nil
+	}
+	raw, err := os.ReadFile(draftsPath)
 	if err != nil {
 		return nil
 	}
@@ -990,7 +1259,10 @@ func (w *StudioWorkspace) LoadDrafts() []DraftRecord {
 
 // SaveDraft 按 ID 新增或更新一条草稿并持久化。
 func (w *StudioWorkspace) SaveDraft(rec DraftRecord) ([]DraftRecord, error) {
-	if err := os.MkdirAll(w.Dir, 0o755); err != nil {
+	if err := checkSafeWorkspacePath(w.Dir, ""); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(w.Dir, 0o700); err != nil {
 		return nil, err
 	}
 	rec.ID = strings.TrimSpace(rec.ID)
@@ -1030,6 +1302,9 @@ func (w *StudioWorkspace) SaveDraft(rec DraftRecord) ([]DraftRecord, error) {
 
 // DeleteDraft 按 ID 删除一条草稿。
 func (w *StudioWorkspace) DeleteDraft(id string) ([]DraftRecord, error) {
+	if err := checkSafeWorkspacePath(w.Dir, ""); err != nil {
+		return nil, err
+	}
 	drafts := w.LoadDrafts()
 	kept := make([]DraftRecord, 0, len(drafts))
 	for _, d := range drafts {
@@ -1037,7 +1312,7 @@ func (w *StudioWorkspace) DeleteDraft(id string) ([]DraftRecord, error) {
 			kept = append(kept, d)
 		}
 	}
-	if err := os.MkdirAll(w.Dir, 0o755); err != nil {
+	if err := os.MkdirAll(w.Dir, 0o700); err != nil {
 		return nil, err
 	}
 	raw, err := json.MarshalIndent(kept, "", "  ")
@@ -1048,14 +1323,6 @@ func (w *StudioWorkspace) DeleteDraft(id string) ([]DraftRecord, error) {
 		return nil, err
 	}
 	return kept, nil
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 func asString(v any) string {
