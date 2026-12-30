@@ -1,0 +1,20 @@
+#pragma once
+
+#include <string_view>
+
+#ifndef DOTISLE_VERSION_STR
+#define DOTISLE_VERSION_STR "@PROJECT_VERSION@"
+#endif
+
+#ifndef DOTISLE_VERSION_WSTR
+#define DOTISLE_VERSION_WSTR L"@PROJECT_VERSION@"
+#endif
+
+namespace dotisle::version {
+
+inline constexpr const char* kVersionCStr = DOTISLE_VERSION_STR;
+inline constexpr const wchar_t* kVersionWCStr = DOTISLE_VERSION_WSTR;
+inline constexpr std::string_view kVersionStr = DOTISLE_VERSION_STR;
+inline constexpr std::wstring_view kVersionWStr = DOTISLE_VERSION_WSTR;
+
+} // namespace dotisle::version

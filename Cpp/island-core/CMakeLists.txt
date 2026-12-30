@@ -5,6 +5,8 @@ else()
   set(_island_languages C CXX)
 endif()
 project(island_core VERSION 6.0.3 LANGUAGES ${_island_languages})
+configure_file(src/dotisle_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/dotisle_version.h" @ONLY)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WIN32 AND NOT MSVC)
   message(FATAL_ERROR "On Windows, use MSVC or clang-cl with a Windows SDK")
 endif()
@@ -28,6 +30,8 @@ if(WIN32)
   endif()
   if(DOTISLE_ENABLE_ASAN)
     add_compile_options("$<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:/fsanitize=address;/Z7>")
+    # 与预编译非 ASan skia.lib 链接时关闭 MSVC STL 容器 ASan 标注，避免 LNK2038 跨边界冲突
+    add_compile_definitions(_DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
     add_link_options(/DEBUG /INCREMENTAL:NO)
   else()
     add_compile_options($<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:/fsanitize=address>)
@@ -178,17 +182,14 @@ if(BUILD_TESTING)
   add_executable(desktop_widget_stack_peek_test tests/desktop_widget_stack_peek_test.cpp)
   target_include_directories(desktop_widget_stack_peek_test PRIVATE src)
   add_test(NAME desktop_widget_stack_peek COMMAND desktop_widget_stack_peek_test)
-  add_dependencies(desktop_widget_glass_test desktop_widget_stack_peek_test)
 
   add_executable(desktop_widget_interaction_test tests/desktop_widget_interaction_test.cpp)
   target_include_directories(desktop_widget_interaction_test PRIVATE src)
   add_test(NAME desktop_widget_interaction COMMAND desktop_widget_interaction_test)
-  add_dependencies(desktop_widget_glass_test desktop_widget_interaction_test)
 
   add_executable(declarative_widget_core_test tests/declarative_widget_core_test.cpp)
   target_include_directories(declarative_widget_core_test PRIVATE src)
   add_test(NAME declarative_widget_core COMMAND declarative_widget_core_test)
-  add_dependencies(desktop_widget_glass_test declarative_widget_core_test)
 
   add_executable(ai_quota_test tests/ai_quota_test.cpp)
   target_include_directories(ai_quota_test PRIVATE src)
@@ -240,7 +241,6 @@ if(BUILD_TESTING)
     target_compile_definitions(batch1_render_core_crashes_test PRIVATE DOTISLE_HAS_YOGA_FOR_TEST=1)
   endif()
   add_test(NAME batch1_render_core_crashes COMMAND batch1_render_core_crashes_test)
-  add_dependencies(render_lifecycle_test batch1_render_core_crashes_test)
 
   add_executable(multimonitor_runtime_test tests/multimonitor_runtime_test.cpp)
   target_include_directories(multimonitor_runtime_test PRIVATE src)
@@ -249,7 +249,6 @@ if(BUILD_TESTING)
   add_executable(media_hit_guard_core_test tests/media_hit_guard_core_test.cpp)
   target_include_directories(media_hit_guard_core_test PRIVATE include src)
   add_test(NAME media_hit_guard_core COMMAND media_hit_guard_core_test)
-  add_dependencies(render_lifecycle_test media_hit_guard_core_test)
 
   add_executable(perf_cache_and_async_io_test tests/perf_cache_and_async_io_test.cpp)
   target_include_directories(perf_cache_and_async_io_test PRIVATE src)
@@ -330,7 +329,6 @@ if(BUILD_TESTING)
     target_link_libraries(batch2_security_atomicity_dos_test PRIVATE Threads::Threads)
   endif()
   add_test(NAME batch2_security_atomicity_dos COMMAND batch2_security_atomicity_dos_test)
-  add_dependencies(ai_quota_test batch2_security_atomicity_dos_test)
 
   add_executable(loop_b_media_efficiency_test tests/loop_b_media_efficiency_test.cpp src/calendar_sync.cpp src/config_backup.cpp)
   target_include_directories(loop_b_media_efficiency_test PRIVATE src)
@@ -355,7 +353,6 @@ if(BUILD_TESTING)
   add_executable(utf8_and_json_util_test tests/utf8_and_json_util_test.cpp)
   target_include_directories(utf8_and_json_util_test PRIVATE src)
   add_test(NAME utf8_and_json_util COMMAND utf8_and_json_util_test)
-  add_dependencies(render_lifecycle_test utf8_and_json_util_test)
 
   add_executable(warp_render_regression_test tests/warp_render_regression_test.cpp)
   target_include_directories(warp_render_regression_test PRIVATE include src)
@@ -363,12 +360,10 @@ if(BUILD_TESTING)
     target_link_libraries(warp_render_regression_test PRIVATE island_host)
   endif()
   add_test(NAME warp_render_regression COMMAND warp_render_regression_test)
-  add_dependencies(render_lifecycle_test warp_render_regression_test)
 
   add_executable(backend_stability_wake_feedback_test tests/backend_stability_wake_feedback_test.cpp src/config_backup.cpp)
   target_include_directories(backend_stability_wake_feedback_test PRIVATE include src)
   add_test(NAME backend_stability_wake_feedback COMMAND backend_stability_wake_feedback_test)
-  add_dependencies(render_lifecycle_test backend_stability_wake_feedback_test)
 
   if(WIN32)
     add_executable(ipc_contract_and_settings_sync_test tests/ipc_contract_and_settings_sync_test.cpp)
@@ -378,7 +373,6 @@ if(BUILD_TESTING)
   endif()
   target_include_directories(ipc_contract_and_settings_sync_test PRIVATE include src)
   add_test(NAME ipc_contract_and_settings_sync COMMAND ipc_contract_and_settings_sync_test)
-  add_dependencies(render_lifecycle_test ipc_contract_and_settings_sync_test)
 
   add_executable(relay_ssrf_and_jsonl_tail_test tests/relay_ssrf_and_jsonl_tail_test.cpp src/ai_session.cpp)
   target_include_directories(relay_ssrf_and_jsonl_tail_test PRIVATE src)
@@ -388,7 +382,6 @@ if(BUILD_TESTING)
     target_link_libraries(relay_ssrf_and_jsonl_tail_test PRIVATE Threads::Threads)
   endif()
   add_test(NAME relay_ssrf_and_jsonl_tail COMMAND relay_ssrf_and_jsonl_tail_test)
-  add_dependencies(ai_quota_test relay_ssrf_and_jsonl_tail_test)
 
   add_executable(untrusted_parsers_fuzz_test tests/untrusted_parsers_fuzz_test.cpp src/calendar_sync.cpp src/config_backup.cpp src/media_fallback.cpp src/sources.cpp third_party/qq-lyric-codec/des.c)
   target_include_directories(untrusted_parsers_fuzz_test PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qq-lyric-codec")
@@ -398,12 +391,10 @@ if(BUILD_TESTING)
     target_link_libraries(untrusted_parsers_fuzz_test PRIVATE Threads::Threads)
   endif()
   add_test(NAME untrusted_parsers_fuzz COMMAND untrusted_parsers_fuzz_test)
-  add_dependencies(lyrics_test untrusted_parsers_fuzz_test)
 
   add_executable(music_pulse_core_test tests/music_pulse_core_test.cpp)
   target_include_directories(music_pulse_core_test PRIVATE src)
   add_test(NAME music_pulse_core COMMAND music_pulse_core_test)
-  add_dependencies(render_lifecycle_test music_pulse_core_test)
 
   add_executable(loop_c_reminder_backup_update_test tests/loop_c_reminder_backup_update_test.cpp src/config_backup.cpp)
   target_include_directories(loop_c_reminder_backup_update_test PRIVATE include src)
@@ -411,7 +402,6 @@ if(BUILD_TESTING)
     target_link_libraries(loop_c_reminder_backup_update_test PRIVATE Threads::Threads)
   endif()
   add_test(NAME loop_c_reminder_backup_update COMMAND loop_c_reminder_backup_update_test)
-  add_dependencies(render_lifecycle_test loop_c_reminder_backup_update_test)
 
   add_executable(p2_installer_autostart_single_instance_test tests/p2_installer_autostart_single_instance_test.cpp)
   target_include_directories(p2_installer_autostart_single_instance_test PRIVATE src)
@@ -425,7 +415,6 @@ if(BUILD_TESTING)
     target_link_libraries(batch2_power_lifecycle_cleanup_test PRIVATE Threads::Threads)
   endif()
   add_test(NAME batch2_power_lifecycle_cleanup COMMAND batch2_power_lifecycle_cleanup_test)
-  add_dependencies(render_lifecycle_test batch2_power_lifecycle_cleanup_test)
 
   if(WIN32)
     add_executable(island_media_fixture tests/fixture.cpp)
@@ -434,7 +423,7 @@ if(BUILD_TESTING)
     add_executable(activity_test tests/activity.cpp "${resources}")
     target_include_directories(activity_test PRIVATE src)
     target_link_libraries(activity_test PRIVATE island_host)
-    add_dependencies(activity_test dotisle_core media_hit_guard_core_test)
+    add_dependencies(activity_test dotisle_core)
     add_test(NAME activities COMMAND activity_test)
     add_executable(persistent_test tests/persistent_test.cpp src/persistent.cpp)
     target_include_directories(persistent_test PRIVATE include)
@@ -443,13 +432,10 @@ if(BUILD_TESTING)
     target_include_directories(updater_security_test PRIVATE src)
     target_link_libraries(updater_security_test PRIVATE winhttp ws2_32)
     add_test(NAME updater_security COMMAND updater_security_test)
-    add_dependencies(persistent_test updater_security_test)
-    add_dependencies(persistent_test updater_core_test)
     add_executable(idle_and_taskbar_test tests/idle_and_taskbar_test.cpp src/idle_fallback.cpp src/taskbar.cpp)
     target_include_directories(idle_and_taskbar_test PRIVATE include src)
     target_link_libraries(idle_and_taskbar_test PRIVATE dwmapi shell32 user32 gdi32 psapi)
     add_test(NAME idle_and_taskbar COMMAND idle_and_taskbar_test)
-    add_dependencies(idle_and_taskbar_test idle_sleep_and_d2d_cache_test)
     add_executable(media_fallback_test tests/media_fallback_test.cpp src/media_fallback.cpp src/sources.cpp)
     target_include_directories(media_fallback_test PRIVATE src)
     add_test(NAME media_fallback COMMAND media_fallback_test)
@@ -457,8 +443,6 @@ if(BUILD_TESTING)
     target_include_directories(ai_session_test PRIVATE src)
     target_link_libraries(ai_session_test PRIVATE advapi32 ws2_32)
     add_test(NAME ai_session COMMAND ai_session_test)
-    add_dependencies(ai_session_test ai_session_routing_test)
-    add_dependencies(ai_session_test ai_session_http_security_test)
     add_executable(calendar_sync_test tests/calendar_sync_test.cpp src/calendar_sync.cpp src/config_backup.cpp)
     target_include_directories(calendar_sync_test PRIVATE src)
     target_link_libraries(calendar_sync_test PRIVATE winhttp ws2_32 crypt32)
@@ -490,33 +474,10 @@ if(BUILD_TESTING)
     add_executable(desktop_widgets_42_test tests/desktop_widgets_42_test.cpp)
     add_dependencies(desktop_widgets_42_test dotisle_desktop)
     add_test(NAME desktop_widgets_42 COMMAND desktop_widgets_42_test)
-    add_dependencies(activity_test wic_decode_guard_test)
-    add_dependencies(activity_test telemetry_policy_test)
-    add_dependencies(activity_test ipc_snapshot_async_telemetry_test)
     add_executable(p2_security_hardening_test tests/p2_security_hardening_test.cpp src/calendar_sync.cpp src/config_backup.cpp)
     target_include_directories(p2_security_hardening_test PRIVATE src)
     target_link_libraries(p2_security_hardening_test PRIVATE winhttp ws2_32 crypt32 advapi32)
     add_test(NAME p2_security_hardening COMMAND p2_security_hardening_test)
-    add_dependencies(p2_security_hardening_test launch_target_security_test)
-    add_dependencies(ai_quota_test p2_security_hardening_test)
-    add_dependencies(activity_test render_lifecycle_test)
-    add_dependencies(activity_test multimonitor_runtime_test)
-    add_dependencies(activity_test backend_stability_wake_feedback_test)
-    add_dependencies(activity_test hotkey_engine_test)
-    add_dependencies(activity_test p1_p2_backend_core_test)
-    add_dependencies(activity_test loop_b_media_efficiency_test)
-    add_dependencies(activity_test accessibility_core_test)
-    add_dependencies(activity_test usb_system_core_test)
-    add_dependencies(activity_test perf_cache_and_async_io_test)
-    add_dependencies(activity_test perf_ipc_photo_ai_media_async_test)
-    add_dependencies(activity_test perf_async_fullscreen_guard_codex_pipe_test)
-    add_dependencies(activity_test backend_persistence_diagnostics_test)
-    add_dependencies(activity_test crash_dump_and_log_test)
-    add_dependencies(activity_test notification_lifecycle_core_test)
-    add_dependencies(activity_test loop_c_reminder_backup_update_test)
-    add_dependencies(activity_test p2_installer_autostart_single_instance_test)
-    add_dependencies(activity_test batch2_power_lifecycle_cleanup_test)
-    add_dependencies(activity_test music_pulse_core_test)
   endif()
 endif()
 
@@ -548,6 +509,70 @@ if(WIN32)
   endforeach()
   if(BUILD_TESTING)
     add_dependencies(warp_render_regression_test island_assets)
+    # 统一 ASan 聚合构建目标：覆盖全部核心产物与 Windows CTest 测试可执行文件
+    add_custom_target(dotisle_asan_tests)
+    add_dependencies(dotisle_asan_tests
+      LyricIsland
+      DotIsle.Updater
+      dotisle_core
+      dotisle_desktop
+      lyrics_test
+      idle_sleep_and_d2d_cache_test
+      desktop_widget_glass_test
+      desktop_widget_stack_peek_test
+      desktop_widget_interaction_test
+      declarative_widget_core_test
+      ai_quota_test
+      config_backup_test
+      wic_decode_guard_test
+      launch_target_security_test
+      telemetry_policy_test
+      ipc_snapshot_async_telemetry_test
+      render_lifecycle_test
+      batch1_render_core_crashes_test
+      multimonitor_runtime_test
+      media_hit_guard_core_test
+      perf_cache_and_async_io_test
+      perf_ipc_photo_ai_media_async_test
+      perf_async_fullscreen_guard_codex_pipe_test
+      ai_session_routing_test
+      ai_session_http_security_test
+      crash_dump_and_log_test
+      notification_lifecycle_core_test
+      updater_core_test
+      backend_persistence_diagnostics_test
+      hotkey_engine_test
+      p1_p2_backend_core_test
+      batch2_security_atomicity_dos_test
+      loop_b_media_efficiency_test
+      accessibility_core_test
+      usb_system_core_test
+      utf8_and_json_util_test
+      warp_render_regression_test
+      backend_stability_wake_feedback_test
+      ipc_contract_and_settings_sync_test
+      relay_ssrf_and_jsonl_tail_test
+      untrusted_parsers_fuzz_test
+      music_pulse_core_test
+      loop_c_reminder_backup_update_test
+      p2_installer_autostart_single_instance_test
+      batch2_power_lifecycle_cleanup_test
+      activity_test
+      persistent_test
+      updater_security_test
+      idle_and_taskbar_test
+      media_fallback_test
+      ai_session_test
+      calendar_sync_test
+      im_aggregator_test
+      multi_monitor_plugin_test
+      file_shelf_test
+      clipboard_history_test
+      notification_inbox_test
+      islandcn_cards_test
+      desktop_widgets_42_test
+      p2_security_hardening_test
+    )
   endif()
   install(TARGETS LyricIsland DotIsle.Updater dotisle_core dotisle_desktop dotisle_focus dotisle_todos dotisle_music dotisle_lyrics dotisle_notifications dotisle_history dotisle_automation dotisle_devices dotisle_osd dotisle_sound dotisle_widgets dotisle_themes dotisle_glow RUNTIME DESTINATION .)
   install(FILES ${fonts} "${assets}/Fonts/NotoSansSC.ttf" "${assets}/Fonts/NotoSansJP.ttf" DESTINATION Assets/Fonts)
