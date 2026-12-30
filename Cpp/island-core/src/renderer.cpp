@@ -6811,7 +6811,7 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
-    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center, SkiaLayerSlot* slotOverride = nullptr) {
+    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center, bool usePrevSkiaSlot = false) {
         const MusicCardMode mode = frame.musicCardMode;
         const MusicLayout layout(frame.width, scale, mode);
         const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0xE5B869u;
@@ -6835,7 +6835,7 @@ struct Renderer::Resources {
             if (!frame.live) demo.emplace(demoMusicFrame(frame));
             const Frame& contentFrame = demo ? *demo : frame;
             const uint64_t sig = skia_island::hashMusicDualCard(contentFrame, accentRgb, scale, dualLyrics);
-            SkiaLayerSlot& activeSlot = slotOverride ? *slotOverride : skiaMusicSlot;
+            SkiaLayerSlot& activeSlot = usePrevSkiaSlot ? skiaMusicPrevSlot : skiaMusicSlot;
             if (drawSkiaLayer(activeSlot, sig, frame.width, frame.height, expanded, [&](skia_island::RenderedLayer& out) {
                     return skia_island::renderMusicDualCard(contentFrame, accentRgb, scale, out, dualLyrics);
                 })) {
@@ -6858,6 +6858,8 @@ struct Renderer::Resources {
                 return;
             }
         }
+#else
+        (void)usePrevSkiaSlot;
 #endif
         auto pill = [&](float xpos, float ypos, float width, float height, float opacity) {
             ink->SetOpacity(opacity);
@@ -7067,7 +7069,7 @@ struct Renderer::Resources {
                     return c * c * (3.f - 2.f * c);
                 };
                 // 将指定模式的内容按其稳态逻辑尺寸渲染并丝滑贴合到当前实时弹簧壳体内，零折行抖动、零闪屏
-                auto paintFittedMode = [&](MusicCardMode mode, float alpha, float breathScale, SkiaLayerSlot* slotPtr) {
+                auto paintFittedMode = [&](MusicCardMode mode, float alpha, float breathScale, bool usePrevSkiaSlot) {
                     if (alpha <= 0.01f) return;
                     const float tgtW = MusicLayout::expandedWidthFor(mode);
                     const float tgtH = MusicLayout::expandedHeightFor(mode);
@@ -7079,7 +7081,7 @@ struct Renderer::Resources {
                                             std::abs(frame.height - tgtH) < 2.5f &&
                                             std::abs(breathScale - 1.f) < 0.002f;
                     if (nearSteady) {
-                        paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
+                        paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, usePrevSkiaSlot);
                         return;
                     }
                     // 弹簧展开/收缩过渡中：等比微缩放居中贴合，并在胶囊刚离开收起态时平滑适配壳体
@@ -7091,7 +7093,7 @@ struct Renderer::Resources {
                     dc->GetTransform(&prevTx);
                     dc->SetTransform(Matrix3x2F::Scale(s, s, Point2F(0.f, 0.f)) *
                                      Matrix3x2F::Translation(tx, ty) * prevTx);
-                    paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
+                    paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, usePrevSkiaSlot);
                     dc->SetTransform(prevTx);
                 };
 
@@ -7102,10 +7104,10 @@ struct Renderer::Resources {
                     const float inEase = smooth01((mix - 0.20f) / 0.80f);
                     const float outAlpha = (1.f - outEase) * eased;
                     const float inAlpha = inEase * std::max(expanded, eased);
-                    paintFittedMode(frame.prevMusicCardMode, outAlpha, std::lerp(1.f, 0.94f, outEase), &skiaMusicPrevSlot);
-                    paintFittedMode(frame.musicCardMode, inAlpha, std::lerp(0.95f, 1.f, inEase), &skiaMusicSlot);
+                    paintFittedMode(frame.prevMusicCardMode, outAlpha, std::lerp(1.f, 0.94f, outEase), true);
+                    paintFittedMode(frame.musicCardMode, inAlpha, std::lerp(0.95f, 1.f, inEase), false);
                 } else {
-                    paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f, &skiaMusicSlot);
+                    paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f, false);
                 }
             }
             return;

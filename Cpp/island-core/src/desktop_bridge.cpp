@@ -5506,6 +5506,8 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
     }
 }
 
+std::vector<desktop_widget::WidgetDisplayDescriptor> enumerateWidgetDisplayDescriptors(const Object& parsedRoot);
+
 void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     if (g_stop.load(std::memory_order_acquire)) return;
     g_activeMenuHwnd.store(widget.hwnd, std::memory_order_release);
@@ -5695,7 +5697,6 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     }
 
     // 「移至显示器」子菜单：多显示器环境下跨屏迁移单个小组件或整个智能叠放组
-    extern std::vector<desktop_widget::WidgetDisplayDescriptor> enumerateWidgetDisplayDescriptors(const Object& parsedRoot);
     const auto menuDisplays = enumerateWidgetDisplayDescriptors(Object{});
     if (menuDisplays.size() > 1) {
         HMENU dispMenu = CreatePopupMenu();

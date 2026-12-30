@@ -323,9 +323,9 @@ class ProcessE2eScriptTests(unittest.TestCase):
 
 class FullE2eGateScriptTests(unittest.TestCase):
     def test_source_gate_passes_on_real_repo_564(self) -> None:
-        res = qa_full_e2e_gate.check_source_gate(REPO_ROOT, "6.0.2")
+        res = qa_full_e2e_gate.check_source_gate(REPO_ROOT, "6.0.3")
         self.assertTrue(res["ok"], msg=str(res))
-        self.assertEqual(res["cmake_version"], "6.0.2")
+        self.assertEqual(res["cmake_version"], "6.0.3")
         self.assertEqual(res["crystal_hlsl_sha256"], qa_full_e2e_gate.CRYSTAL_HLSL_SHA256)
 
     def test_runtime_directory_completeness_valid_and_negative_cases(self) -> None:
@@ -361,14 +361,14 @@ class FullE2eGateScriptTests(unittest.TestCase):
     def test_package_zip_verification_and_package_only_cli(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gate-zip-") as tmp:
             tmp_dir = Path(tmp)
-            runtime = tmp_dir / "DotIsle-6.0.2"
+            runtime = tmp_dir / "DotIsle-6.0.3"
             create_valid_runtime_fixture(runtime)
 
-            zip_path = tmp_dir / "DotIsle-6.0.2-Portable.zip"
+            zip_path = tmp_dir / "DotIsle-6.0.3-Portable.zip"
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for p in runtime.rglob("*"):
                     if p.is_file():
-                        zf.write(p, f"DotIsle-6.0.2/{p.relative_to(runtime).as_posix()}")
+                        zf.write(p, f"DotIsle-6.0.3/{p.relative_to(runtime).as_posix()}")
 
             report_path = tmp_dir / "gate-report.json"
             rc = qa_full_e2e_gate.main(
@@ -376,7 +376,7 @@ class FullE2eGateScriptTests(unittest.TestCase):
                     "--repo",
                     str(REPO_ROOT),
                     "--version",
-                    "6.0.2",
+                    "6.0.3",
                     "--package-zip",
                     str(zip_path),
                     "--package-only",

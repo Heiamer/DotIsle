@@ -45,7 +45,7 @@
         'DotIsle-SendMailNotification', 'DotIsle-SyncPluginCards',
         'DotIsle-InstallPlugin', 'DotIsle-EnablePlugin', 'DotIsle-RemovePlugin', 'DotIsle-InvokePluginAction',
         'DotIsle-AddWidget', 'DotIsle-UpdateWidget', 'DotIsle-RemoveWidget', 'DotIsle-OpenWidgetLauncher',
-        'DotIsle-SetOverviewWidget', 'DotIsle-RemoveOverviewWidget',
+        'DotIsle-SwitchWidgetPeek', 'DotIsle-SetOverviewWidget', 'DotIsle-RemoveOverviewWidget',
         'DotIsle-AddShelfItem', 'DotIsle-RemoveShelfItem', 'DotIsle-ClearShelf', 'DotIsle-OpenShelfItem',
         'DotIsle-RevealShelfItem', 'DotIsle-StartShelfDragOut', 'DotIsle-CopyShelfItem',
         'DotIsle-PruneMissingShelfItems', 'DotIsle-PruneExpiredShelfItems', 'DotIsle-SetShelfItemPin',
