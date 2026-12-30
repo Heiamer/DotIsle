@@ -216,6 +216,7 @@ struct TaskbarDockResult {
     int winBottom = 0;
     double surfaceWidthDp = static_cast<double>(kTaskbarCanvasMaxWidth);
     double surfaceHeightDp = static_cast<double>(kTaskbarCanvasMaxHeight);
+    bool widthClampedByMonitor = false;
     double taskbarHeightDp = 48.0;
     double capsuleCenterDp = 360.0;
     double cardCenterDp = 360.0;
@@ -236,7 +237,7 @@ struct TaskbarDockResult {
     double tbRightPx,
     double cardWidthPx,
     double scale) noexcept {
-    const double margin = 4.0 * std::max(1.0, scale);
+    const double margin = 8.0 * std::max(1.0, scale);
     const double minLeft = tbLeftPx + margin;
     const double maxLeft = std::max(minLeft, tbRightPx - margin - cardWidthPx);
     return clampRange(desiredCardLeftPx, minLeft, maxLeft);
@@ -395,6 +396,7 @@ struct TaskbarDockResult {
     out.winBottom = tb.bottom;
     out.surfaceWidthDp = surfaceW;
     out.surfaceHeightDp = surfaceH;
+    out.widthClampedByMonitor = (winW < desiredWinW);
     out.taskbarHeightDp = tbHDp;
     out.capsuleCenterDp = (targetCapsuleCenterPx - winLeftPx) / scale;
     out.cardCenterDp = (cardCenterPx - winLeftPx) / scale;

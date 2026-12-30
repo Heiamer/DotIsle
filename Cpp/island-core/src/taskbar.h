@@ -49,6 +49,7 @@ struct DockPlacement {
     int winH = 360;
     double surfaceWidthDp = static_cast<double>(taskbarCanvasWidth);
     double surfaceHeightDp = static_cast<double>(taskbarCanvasHeight);
+    bool widthClampedByMonitor = false;
 };
 
 /// 任务栏画布内的微条与展开卡共用几何（视觉 capsule 与 0px 贴边命中 capsuleHit 分离）。

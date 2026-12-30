@@ -109,6 +109,7 @@ DockPlacement computeDockPlacement(
     out.winH = core.winH;
     out.surfaceWidthDp = core.surfaceWidthDp;
     out.surfaceHeightDp = core.surfaceHeightDp;
+    out.widthClampedByMonitor = core.widthClampedByMonitor;
     return out;
 }
 
@@ -124,7 +125,9 @@ TaskbarGeometry computeTaskbarGeometry(
     in.cardCenterDp = dock.cardCenterDp;
     in.effectiveCapsuleWidthDp = dock.effectiveCapsuleWidthDp;
     in.spaceTier = fromTaskbarSpaceTier(dock.spaceTier);
-    in.surfaceWidthDp = dock.surfaceWidthDp > 0.0 ? static_cast<float>(dock.surfaceWidthDp) : taskbarCanvasWidth;
+    in.surfaceWidthDp = dock.widthClampedByMonitor
+        ? static_cast<float>(dock.surfaceWidthDp)
+        : std::max(dock.surfaceWidthDp > 0.0 ? static_cast<float>(dock.surfaceWidthDp) : taskbarCanvasWidth, taskbarCanvasWidth);
     in.surfaceHeightDp = dock.surfaceHeightDp > 0.0 ? static_cast<float>(dock.surfaceHeightDp) : taskbarCanvasHeight;
     in.isTopDock = isTopDock;
     in.requestedCapsuleWidthDp = capsuleWidthDp;
