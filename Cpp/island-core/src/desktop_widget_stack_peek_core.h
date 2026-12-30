@@ -323,7 +323,56 @@ struct SmartStackAutoCandidate {
     return 0;
 }
 
+/// 校验两个组件是否允许合并为同尺寸智能叠放。
+[[nodiscard]] inline bool canMergeIntoStack(
+    std::string_view sourceId,
+    std::string_view sourceSize,
+    std::string_view targetId,
+    std::string_view targetSize,
+    bool targetLocked = false) noexcept {
+    if (sourceId.empty() || targetId.empty() || sourceId == targetId) return false;
+    if (sourceSize.empty() || targetSize.empty() || sourceSize != targetSize) return false;
+    if (targetLocked) return false;
+    return true;
+}
+
+/// 叠放成员顺序更新项。
+struct StackOrderUpdate {
+    std::string id;
+    int stackOrder = 0;
+};
+
+/// 在同叠放组成员列表中上移（delta < 0）或下移（delta > 0）指定成员顺序，返回规范化后的连续顺序。
+[[nodiscard]] inline std::vector<StackOrderUpdate> reorderStackMembers(
+    std::vector<SmartStackAutoCandidate> members,
+    std::string_view memberId,
+    int delta) {
+    if (members.size() < 2 || memberId.empty() || delta == 0) return {};
+    std::sort(members.begin(), members.end(), [](const SmartStackAutoCandidate& a, const SmartStackAutoCandidate& b) {
+        if (a.stackOrder != b.stackOrder) return a.stackOrder < b.stackOrder;
+        return a.id < b.id;
+    });
+    int idx = -1;
+    for (int i = 0; i < static_cast<int>(members.size()); ++i) {
+        if (members[static_cast<std::size_t>(i)].id == memberId) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) return {};
+    const int nextIdx = std::clamp(idx + (delta > 0 ? 1 : -1), 0, static_cast<int>(members.size()) - 1);
+    if (nextIdx == idx) return {};
+    std::swap(members[static_cast<std::size_t>(idx)], members[static_cast<std::size_t>(nextIdx)]);
+    std::vector<StackOrderUpdate> out;
+    out.reserve(members.size());
+    for (int i = 0; i < static_cast<int>(members.size()); ++i) {
+        out.push_back(StackOrderUpdate{members[static_cast<std::size_t>(i)].id, i});
+    }
+    return out;
+}
+
 /// 智能叠放上下文自动轮换决策器：
+/// - 当 smartRotateEnabled 为 false（组级或全局关闭智能轮换）时直接返回 std::nullopt；
 /// - 若用户在 manualOverrideHoldMs（默认 120 秒）内手动滚轮切换过该叠放组，则保持用户选择不被抢占；
 /// - 否则选取相关性得分最高的成员；若得分均为 0，返回 std::nullopt（沿用默认/上次激活项）。
 [[nodiscard]] inline std::optional<std::string> selectSmartStackAutoActive(
@@ -331,7 +380,9 @@ struct SmartStackAutoCandidate {
     const SmartStackContext& ctx,
     std::uint64_t nowMs,
     std::uint64_t lastManualSwitchMs = 0ULL,
-    std::uint64_t manualOverrideHoldMs = 120'000ULL) {
+    std::uint64_t manualOverrideHoldMs = 120'000ULL,
+    bool smartRotateEnabled = true) {
+    if (!smartRotateEnabled) return std::nullopt;
     if (members.size() < 2) return std::nullopt;
     if (lastManualSwitchMs > 0ULL && nowMs >= lastManualSwitchMs &&
         (nowMs - lastManualSwitchMs) < manualOverrideHoldMs) {

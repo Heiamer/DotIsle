@@ -901,4 +901,103 @@ constexpr RuntimePacingDecision evaluateRuntimePacingAndSuspension(const Runtime
     return out;
 }
 
+// ============================================================================
+// 7. 跟随鼠标屏去抖/迟滞跟踪器与副屏真交互输入门控
+// ============================================================================
+
+struct CursorMonitorConfig {
+    std::uint64_t debounceMs = 180;
+};
+
+struct CursorMonitorInput {
+    std::uint64_t nowMs = 0;
+    std::wstring cursorMonitorId;
+    bool hasValidCursor = false;
+    bool lockedByInteraction = false;
+};
+
+inline bool equalsIgnoreCaseMonitorId(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        wchar_t ca = a[i];
+        wchar_t cb = b[i];
+        if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca - L'A' + L'a');
+        if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb - L'A' + L'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+/// 纯 C++23 跟随鼠标屏去抖状态机：
+/// - 展开态/拖拽态锁定当前屏，防止鼠标划过边缘时目标屏抖动；
+/// - 跨屏停留满 debounceMs（默认 180ms）后才切换 committedMonitorId；
+/// - 无效光标坐标时保持原状态，绝不伪造显示器 ID。
+class CursorMonitorTracker {
+public:
+    const std::wstring& update(const CursorMonitorInput& in, CursorMonitorConfig cfg = {}) {
+        if (!in.hasValidCursor || in.cursorMonitorId.empty()) {
+            clearPending();
+            return committedMonitorId_;
+        }
+        if (in.lockedByInteraction) {
+            clearPending();
+            return committedMonitorId_;
+        }
+        if (committedMonitorId_.empty()) {
+            committedMonitorId_ = in.cursorMonitorId;
+            clearPending();
+            return committedMonitorId_;
+        }
+        if (equalsIgnoreCaseMonitorId(in.cursorMonitorId, committedMonitorId_)) {
+            clearPending();
+            return committedMonitorId_;
+        }
+        if (!hasPending_ || !equalsIgnoreCaseMonitorId(pendingMonitorId_, in.cursorMonitorId)) {
+            pendingMonitorId_ = in.cursorMonitorId;
+            pendingSinceMs_ = in.nowMs;
+            hasPending_ = true;
+        }
+        if (in.nowMs >= pendingSinceMs_ && (in.nowMs - pendingSinceMs_) >= cfg.debounceMs) {
+            committedMonitorId_ = pendingMonitorId_;
+            clearPending();
+        }
+        return committedMonitorId_;
+    }
+
+    const std::wstring& current() const noexcept { return committedMonitorId_; }
+    bool hasPending() const noexcept { return hasPending_; }
+
+    void reset() {
+        committedMonitorId_.clear();
+        clearPending();
+    }
+
+private:
+    void clearPending() {
+        pendingMonitorId_.clear();
+        pendingSinceMs_ = 0;
+        hasPending_ = false;
+    }
+
+    std::wstring committedMonitorId_;
+    std::wstring pendingMonitorId_;
+    std::uint64_t pendingSinceMs_ = 0;
+    bool hasPending_ = false;
+};
+
+struct SecondaryInputGateInput {
+    bool visible = false;
+    bool routedActive = false;
+    bool topDragReady = false;
+    bool shelfDragHover = false;
+    bool allowPointerInteraction = true;
+};
+
+/// 判定副屏灵动岛宿主窗口是否应解除 WS_EX_TRANSPARENT 承接真实鼠标/滚轮或拖拽输入。
+constexpr bool shouldSecondaryWindowAcceptInput(const SecondaryInputGateInput& in) noexcept {
+    if (!in.visible) return false;
+    if (in.topDragReady || in.shelfDragHover) return true;
+    return in.allowPointerInteraction && in.routedActive;
+}
+
 } // namespace island::mm_runtime

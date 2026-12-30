@@ -20,6 +20,7 @@
 #include <dwmapi.h>
 #include <ole2.h>
 #include <shellscalingapi.h>
+#include <windowsx.h>
 #include <winrt/base.h>
 #include <cstdio>
 #include <format>
@@ -54,6 +55,7 @@ std::wstring routingModeToString(RoutingMode mode) {
     case RoutingMode::Mirror: return L"Mirror";
     case RoutingMode::PrimaryOnly: return L"PrimaryOnly";
     case RoutingMode::ActiveMonitor: return L"ActiveMonitor";
+    case RoutingMode::CursorMonitor: return L"CursorMonitor";
     }
     return L"Mirror";
 }
@@ -70,6 +72,10 @@ RoutingMode routingModeFromString(const std::wstring& value, bool* valid) {
     if (value == L"ActiveMonitor") {
         if (valid) *valid = true;
         return RoutingMode::ActiveMonitor;
+    }
+    if (value == L"CursorMonitor") {
+        if (valid) *valid = true;
+        return RoutingMode::CursorMonitor;
     }
     if (valid) *valid = false;
     return RoutingMode::Mirror;
@@ -239,6 +245,7 @@ std::vector<SecondaryIslandPlan> planSecondaryIslands(
             routedActive = false;
             break;
         case RoutingMode::ActiveMonitor:
+        case RoutingMode::CursorMonitor:
             routedActive = !activeMonitorId.empty() &&
                 (equalsIgnoreCase(activeMonitorId, monitor.id) || equalsIgnoreCase(activeMonitorId, monitor.device));
             break;
@@ -482,6 +489,7 @@ struct SecondaryHostManager::Impl {
         bool sysDragRejected = false;
         bool topDragReady = false;
         bool shelfDragHover = false;
+        bool hoverTracking = false;
 
         void setClickThrough(bool enableClickThrough) {
             if (!window || clickThrough == enableClickThrough) return;
@@ -566,6 +574,44 @@ struct SecondaryHostManager::Impl {
                 }
                 return 0;
             }
+            case WM_MOUSEACTIVATE:
+                return MA_NOACTIVATE;
+            case WM_MOUSEMOVE:
+                if (!self->hoverTracking) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                    if (TrackMouseEvent(&tme)) self->hoverTracking = true;
+                }
+                if (self->ownerImpl && self->ownerImpl->inputCallbacks.onPointer) {
+                    self->ownerImpl->inputCallbacks.onPointer(msg, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), self->dpi);
+                }
+                return 0;
+            case WM_MOUSELEAVE:
+                self->hoverTracking = false;
+                if (self->ownerImpl && self->ownerImpl->inputCallbacks.onLeave) {
+                    self->ownerImpl->inputCallbacks.onLeave();
+                }
+                return 0;
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONUP:
+                if (self->ownerImpl && self->ownerImpl->inputCallbacks.onPointer) {
+                    self->ownerImpl->inputCallbacks.onPointer(msg, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), self->dpi);
+                }
+                return 0;
+            case WM_RBUTTONUP:
+                if (self->ownerImpl && self->ownerImpl->inputCallbacks.onRightClick) {
+                    self->ownerImpl->inputCallbacks.onRightClick();
+                }
+                return 0;
+            case WM_MOUSEWHEEL:
+                if (self->ownerImpl && self->ownerImpl->inputCallbacks.onWheel) {
+                    self->ownerImpl->inputCallbacks.onWheel(GET_WHEEL_DELTA_WPARAM(wp));
+                }
+                return 0;
+            case WM_MOUSEHWHEEL:
+                if (self->ownerImpl && self->ownerImpl->inputCallbacks.onWheel) {
+                    self->ownerImpl->inputCallbacks.onWheel(-GET_WHEEL_DELTA_WPARAM(wp));
+                }
+                return 0;
             case WM_GETOBJECT:
                 if (self->uiaHost) {
                     if (auto res = self->uiaHost->handleGetObject(wp, lp)) return *res;
@@ -709,11 +755,19 @@ struct SecondaryHostManager::Impl {
     bool lastPerMonitorFullscreenHide = true;
     render_lifecycle::TopologyCacheState topologyCache;
     SecondaryDropCallbacks dropCallbacks;
+    SecondaryInputCallbacks inputCallbacks;
+    mm_runtime::CursorMonitorTracker cursorTracker;
+    std::vector<std::wstring> lastAllowedProcesses;
     bool fileShelfEnabled = true;
 };
 
 SecondaryHostManager::SecondaryHostManager() : impl_(std::make_unique<Impl>()) {}
 SecondaryHostManager::~SecondaryHostManager() { clearAll(); }
+
+void SecondaryHostManager::setInputCallbacks(SecondaryInputCallbacks callbacks) {
+    if (!impl_) return;
+    impl_->inputCallbacks = std::move(callbacks);
+}
 
 void SecondaryHostManager::setDropCallbacks(SecondaryDropCallbacks callbacks) {
     if (!impl_) return;
@@ -804,6 +858,7 @@ void SecondaryHostManager::clearAll() {
     impl_->fullscreenCache.clear();
     impl_->cachedFullscreen.clear();
     impl_->cachedActiveMonId.clear();
+    impl_->cursorTracker.reset();
 }
 
 void SecondaryHostManager::invalidateTopology() {
@@ -909,8 +964,10 @@ void SecondaryHostManager::sync(
 
     // 复用逐屏 FullscreenGuard + Host WinEvent 标脏按需刷新，彻底消除每 250ms 渲染线程同步 EnumWindows
     const bool hideCfgChanged = (impl_->lastPerMonitorFullscreenHide != card.multiMonitor.perMonitorFullscreenHide);
-    if (hideCfgChanged) {
+    const bool allowListChanged = (impl_->lastAllowedProcesses != card.fullscreenAllowedProcesses);
+    if (hideCfgChanged || allowListChanged) {
         impl_->lastPerMonitorFullscreenHide = card.multiMonitor.perMonitorFullscreenHide;
+        impl_->lastAllowedProcesses = card.fullscreenAllowedProcesses;
         impl_->fullscreenCache.markDirty();
     }
     if (impl_->fullscreenCache.isDirty() || impl_->cachedFullscreen.empty() || monitorsRefreshed || effectiveForceReset) {
@@ -933,7 +990,7 @@ void SecondaryHostManager::sync(
         // 仅在冷启动、显示拓扑刷新、强制重置或开关变化等低频事件中执行单次 Z 序基线扫描，常态帧保持 O(M) 零 EnumWindows
         std::vector<mm_runtime::ZOrderWindowInfo> zOrderBaseline;
         if (card.multiMonitor.perMonitorFullscreenHide &&
-            (impl_->cachedFullscreen.empty() || monitorsRefreshed || effectiveForceReset || hideCfgChanged)) {
+            (impl_->cachedFullscreen.empty() || monitorsRefreshed || effectiveForceReset || hideCfgChanged || allowListChanged)) {
             zOrderBaseline = collectZOrderBaselineWindows(primaryWindow);
         }
         impl_->fullscreenCache.refresh(
@@ -945,7 +1002,8 @@ void SecondaryHostManager::sync(
                 return collectFullscreenWindowSnapshot(hwnd, primaryWindow);
             },
             2,
-            zOrderBaseline);
+            zOrderBaseline,
+            card.fullscreenAllowedProcesses);
         impl_->cachedFullscreen = impl_->fullscreenCache.snapshotByDisplayKey();
         impl_->cachedActiveMonId = impl_->fullscreenCache.activeDisplayKey();
         impl_->topologyCache.markProbesRefreshed(nowMs);
@@ -960,7 +1018,32 @@ void SecondaryHostManager::sync(
     params.topFraction = card.topFraction;
     params.gap = card.gap;
 
-    const auto plans = planSecondaryIslands(monitors, card.display, card.multiMonitor, impl_->cachedActiveMonId, impl_->cachedFullscreen, params);
+    std::wstring effectiveActiveMonId = impl_->cachedActiveMonId;
+    if (card.multiMonitor.routingMode == RoutingMode::CursorMonitor) {
+        POINT cur{};
+        std::wstring curMonId;
+        bool hasValidCursor = false;
+        if (GetCursorPos(&cur)) {
+            if (HMONITOR curMon = MonitorFromPoint(cur, MONITOR_DEFAULTTONULL)) {
+                const auto handle = reinterpret_cast<std::uintptr_t>(curMon);
+                for (const auto& m : monitors) {
+                    if (m.nativeHandle == handle) {
+                        curMonId = m.id;
+                        hasValidCursor = !curMonId.empty();
+                        break;
+                    }
+                }
+            }
+        }
+        const bool lockedByInteraction =
+            (baseFrame.height > 44.f || baseFrame.cardMix > 0.01f || baseFrame.morphActive || hasActiveTopDrag());
+        effectiveActiveMonId = impl_->cursorTracker.update(
+            mm_runtime::CursorMonitorInput{nowMs, std::move(curMonId), hasValidCursor, lockedByInteraction});
+    } else {
+        impl_->cursorTracker.reset();
+    }
+
+    const auto plans = planSecondaryIslands(monitors, card.display, card.multiMonitor, effectiveActiveMonId, impl_->cachedFullscreen, params);
     if (plans.empty()) {
         clearAll();
         return;
@@ -991,6 +1074,7 @@ void SecondaryHostManager::sync(
 
         if (!routing.allowRender) {
             if (slot && slot->window && slot->visible) {
+                slot->setClickThrough(true);
                 ShowWindow(slot->window, SW_HIDE);
                 slot->renderer.PauseRenderer();
                 slot->visible = false;
@@ -1133,10 +1217,19 @@ void SecondaryHostManager::sync(
                 slot->sysDragActive = secDragOut.nextSysDragActive;
                 slot->sysDragRejected = secDragOut.nextSysDragRejected;
                 slot->topDragReady = secDragOut.externalTopDrag;
-                slot->setClickThrough(!(slot->topDragReady || slot->shelfDragHover));
             } else if (slot->window) {
                 slot->topDragReady = false;
-                slot->setClickThrough(!slot->shelfDragHover);
+            }
+
+            if (slot->window) {
+                const bool acceptInput = mm_runtime::shouldSecondaryWindowAcceptInput(mm_runtime::SecondaryInputGateInput{
+                    .visible = true,
+                    .routedActive = plan.routedActive,
+                    .topDragReady = slot->topDragReady,
+                    .shelfDragHover = slot->shelfDragHover,
+                    .allowPointerInteraction = static_cast<bool>(impl_->inputCallbacks.onPointer),
+                });
+                slot->setClickThrough(!acceptInput);
             }
 
             if (slot->renderer.draw(secondaryFrame)) {

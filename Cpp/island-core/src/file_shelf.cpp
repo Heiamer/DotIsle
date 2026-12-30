@@ -838,7 +838,7 @@ std::vector<Text> FileShelf::collectDraggablePaths(View id) const {
     return result;
 }
 
-HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect, DWORD allowedEffects) {
+HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect, DWORD allowedEffects, DWORD preferredEffect) {
     std::vector<Text> valid;
     for (const auto& p : paths) {
         auto check = validateLocalPath(p);
@@ -849,8 +849,11 @@ HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect
         }
     }
     if (valid.empty()) return E_INVALIDARG;
-    const DWORD preferred = (allowedEffects & DROPEFFECT_COPY) ? DROPEFFECT_COPY
-                          : ((allowedEffects & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_LINK);
+    DWORD preferred = preferredEffect;
+    if (preferred == 0 || (allowedEffects & preferred) == 0) {
+        preferred = (allowedEffects & DROPEFFECT_COPY) ? DROPEFFECT_COPY
+                  : ((allowedEffects & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_LINK);
+    }
     auto* dataObject = new ShelfDataObject(std::move(valid), preferred);
     auto* dropSource = new ShelfDropSource();
     DWORD effect = DROPEFFECT_NONE;
@@ -946,6 +949,9 @@ bool FileShelf::presentCard(Activity& card, bool enabled, bool dragHover) const 
         tile.isDirectory = item.isDirectory;
         tile.missing = item.missing;
         card.shelfTiles.push_back(std::move(tile));
+    }
+    if (!entries.empty()) {
+        card.buttons.push_back({L"dragAll", L"全部拖出", true});
     }
     card.detail = entries.empty() ? L"松开鼠标，放入文件中转站" : entries.front().name;
     return true;

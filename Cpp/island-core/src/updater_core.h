@@ -1047,6 +1047,41 @@ inline UpdateReminderState computeUpdateReminderState(
     return s;
 }
 
+/// 纯 C++23 命令行参数解析：检测是否由独立更新器在静默升级成功后通过 --post-update 拉起。
+inline bool parsePostUpdateLaunchFlag(std::span<const std::wstring_view> args) noexcept {
+    for (const auto arg : args) {
+        if (arg == L"--post-update") {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 灵动岛与托盘新版本徽标纯状态投影（零 Win32 依赖，绝不伪造版本）。
+struct UpdateBadgeProjection {
+    bool visible = false;
+    std::wstring version;
+    std::wstring trayLabel;
+    std::wstring targetPage;
+};
+
+inline UpdateBadgeProjection projectUpdateBadgeState(
+    bool updateAvailable,
+    bool reminderActive,
+    std::wstring_view availableVersion) {
+    UpdateBadgeProjection p{};
+    if (!updateAvailable || !reminderActive) {
+        return p;
+    }
+    p.visible = true;
+    p.version = std::wstring(availableVersion);
+    p.trayLabel = p.version.empty()
+        ? L"发现新版本"
+        : (L"发现新版本 v" + p.version);
+    p.targetPage = L"about";
+    return p;
+}
+
 // ---------------------------------------------------------------------------
 // 5. OTA 更新包解压前纯 C++23 ZIP 中央目录 Zip Slip / 符号链接预检器
 // ---------------------------------------------------------------------------

@@ -37,6 +37,7 @@ enum class RoutingMode {
     Mirror,
     PrimaryOnly,
     ActiveMonitor,
+    CursorMonitor,
 };
 
 struct Config {
@@ -135,6 +136,11 @@ struct SecondaryDropCallbacks {
     std::function<void()> onRejectNonFile;
 };
 
+struct SecondaryInputCallbacks {
+    std::function<void(UINT msg, WPARAM wp, LPARAM lp, unsigned dpi)> onPointerEvent;
+    std::function<void(int wheelDelta)> onWheelEvent;
+};
+
 class SecondaryHostManager {
 public:
     static constexpr UINT kDpiChangedMessage = WM_APP + 62;
@@ -145,6 +151,7 @@ public:
     SecondaryHostManager& operator=(const SecondaryHostManager&) = delete;
 
     void setDropCallbacks(SecondaryDropCallbacks callbacks);
+    void setInputCallbacks(SecondaryInputCallbacks callbacks);
     void setFileShelfEnabled(bool enabled);
     bool hasActiveTopDrag() const;
     void identifyMonitors(uint32_t durationMs = 2000);

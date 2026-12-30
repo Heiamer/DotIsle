@@ -55,9 +55,59 @@ func NormalizeRoutingMode(raw string) string {
 		return "PrimaryOnly"
 	case "activemonitor", "active_monitor", "active":
 		return "ActiveMonitor"
+	case "cursormonitor", "cursor_monitor", "cursor":
+		return "CursorMonitor"
 	default:
 		return "Mirror"
 	}
+}
+
+const MaxFullscreenAllowedProcesses = 32
+
+// NormalizeProcessFileName 规范化进程文件名（去路径、去控制字符、转小写）。
+func NormalizeProcessFileName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(s, `/\`); idx >= 0 {
+		s = s[idx+1:]
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch < 0x20 || ch == 0x7F {
+			continue
+		}
+		if ch >= 'A' && ch <= 'Z' {
+			ch = ch - 'A' + 'a'
+		}
+		b.WriteByte(ch)
+	}
+	out := strings.TrimSpace(b.String())
+	return truncateUTF8Bytes(out, 128)
+}
+
+// SanitizeFullscreenAllowedProcesses 清洗并去重全屏免打扰白名单进程列表。
+func SanitizeFullscreenAllowedProcesses(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, entry := range raw {
+		norm := NormalizeProcessFileName(entry)
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+		if len(out) >= MaxFullscreenAllowedProcesses {
+			break
+		}
+	}
+	return out
 }
 
 // truncateUTF8Bytes 按 UTF-8 rune 边界安全截断字符串，避免截断在多字节字符中间。

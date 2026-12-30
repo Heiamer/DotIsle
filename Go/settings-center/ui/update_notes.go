@@ -46,36 +46,63 @@ func notesParagraphs(notes string) []string {
 	return paragraphs
 }
 
+// parseBundledReleaseNotes 是纯 Go 更新日志层级解析器：
+// 命中目标版本标题时记录起始标题层级 matchedLevel，仅在后续遇到 level <= matchedLevel
+// 的另一版本边界标题时终止，完整保留正文内更深层级的 ## / ### 分节标题与内容。
+func parseBundledReleaseNotes(content, version string) []string {
+	target := normalVersion(version)
+	if target == "" || strings.TrimSpace(content) == "" {
+		return nil
+	}
+	scanner := bufio.NewScanner(strings.NewReader(content))
+	var section strings.Builder
+	matched := false
+	matchedLevel := 0
+	for scanner.Scan() {
+		line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
+		heading := strings.TrimLeft(line, "#")
+		level := len(line) - len(heading)
+		if level > 0 && (len(heading) == 0 || heading[0] == ' ' || heading[0] == '\t') {
+			if matched {
+				if level <= matchedLevel {
+					break
+				}
+				section.WriteString(line + "\n")
+				if section.Len() > 24*1024 {
+					break
+				}
+				continue
+			}
+			cleanHeading := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(heading), "点屿 DotIsle "))
+			first, _, _ := strings.Cut(cleanHeading, " ")
+			if normalVersion(first) == target {
+				matched = true
+				matchedLevel = level
+			}
+			continue
+		}
+		if matched {
+			section.WriteString(line + "\n")
+			if section.Len() > 24*1024 {
+				break
+			}
+		}
+	}
+	return notesParagraphs(section.String())
+}
+
 func bundledNotes(dir, version string) []string {
 	for _, name := range []string{"ReleaseNotes.md", "发布说明.md", "CHANGELOG.md"} {
 		file, err := os.Open(filepath.Join(dir, name))
 		if err != nil {
 			continue
 		}
-		scanner := bufio.NewScanner(io.LimitReader(file, 256*1024))
-		var section strings.Builder
-		matched := false
-		for scanner.Scan() {
-			line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
-			heading := strings.TrimLeft(line, "#")
-			if level := len(line) - len(heading); level == 1 || level == 2 {
-				if matched {
-					break
-				}
-				heading = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(heading), "点屿 DotIsle "))
-				first, _, _ := strings.Cut(heading, " ")
-				matched = normalVersion(first) == version
-				continue
-			}
-			if matched {
-				section.WriteString(line + "\n")
-				if section.Len() > 24*1024 {
-					break
-				}
-			}
+		raw, readErr := io.ReadAll(io.LimitReader(file, 256*1024))
+		_ = file.Close()
+		if readErr != nil {
+			continue
 		}
-		file.Close()
-		if notes := notesParagraphs(section.String()); len(notes) != 0 {
+		if notes := parseBundledReleaseNotes(string(raw), version); len(notes) != 0 {
 			return notes
 		}
 	}
@@ -85,7 +112,8 @@ func bundledNotes(dir, version string) []string {
 func (a *App) notesReceiptPath() string { return filepath.Join(a.Data, "center-release-notes.json") }
 
 func (a *App) considerInstalledNotes() {
-	if !a.centerVisible || !a.Connected || a.updateNotes != nil || a.releaseVersion() == "" ||
+	postUpdate := a.State != nil && a.State["postUpdatePending"] == true
+	if (!a.centerVisible && !postUpdate) || !a.Connected || a.updateNotes != nil || a.releaseVersion() == "" ||
 		a.updateReviewLoading || a.signaturePending || !a.signatureStart.IsZero() || a.paletteOpen || a.navigationOpen || a.overview.manage ||
 		a.cityPrompt != nil || a.picker != nil || a.showRuleDialog || a.showQuickReminder || a.widgetEditor != nil || a.overviewEditor != nil || a.todoDialog || a.fontPicker != nil || a.gestureTutorial != nil {
 		return
@@ -96,6 +124,9 @@ func (a *App) considerInstalledNotes() {
 	}
 	a.notesCheckedVersion = version
 	if prefs.ReadReleaseNotesReceipt(a.notesReceiptPath()).Version != version {
+		if postUpdate && !a.centerVisible && a.ShowCenter != nil {
+			a.ShowCenter()
+		}
 		a.openInstalledNotes()
 	}
 }
@@ -127,6 +158,18 @@ func (a *App) dismissUpdateNotes() {
 			a.pushToast("更新内容已关闭，无法保存已读记录。")
 		}
 	}
+	a.Refresh()
+}
+
+func (a *App) skipReviewedUpdate() {
+	notes := a.updateNotes
+	if notes == nil || notes.channel == "" || a.updateDownloading || !a.Connected {
+		return
+	}
+	// 跳过远端新版本时不写入已安装版本的 center-release-notes.json 回执
+	a.updateNotes = nil
+	a.command("updateSkip", nil)
+	a.pushToast("已跳过版本 " + normalVersion(notes.version))
 	a.Refresh()
 }
 
@@ -212,6 +255,7 @@ func (a *App) updateNotesView(w, h float32) {
 				Button(p, "已读更新内容", dw-136, dh-62, 108, 40, "知道了", "", false, true, dismiss)
 				return
 			}
+			Button(p, "跳过此版本", 28, dh-62, 118, 40, "跳过此版本", "", true, !a.updateDownloading && a.Connected, a.skipReviewedUpdate)
 			Button(p, "稍后更新", dw-270, dh-62, 102, 40, "稍后", "", true, !a.updateDownloading, dismiss)
 			label := "确认下载"
 			if a.updateDownloading {

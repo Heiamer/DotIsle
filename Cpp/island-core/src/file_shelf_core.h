@@ -47,6 +47,36 @@ inline constexpr uint32_t kDropEffectCopy = 1u;
 inline constexpr uint32_t kDropEffectMove = 2u;
 inline constexpr uint32_t kDropEffectLink = 4u;
 
+enum class FileShelfDragMode {
+    Copy,
+    Move,
+};
+
+inline FileShelfDragMode parseFileShelfDragMode(std::string_view raw) noexcept {
+    if (raw == "move" || raw == "MOVE" || raw == "Move") {
+        return FileShelfDragMode::Move;
+    }
+    return FileShelfDragMode::Copy;
+}
+
+inline std::string_view fileShelfDragModeToString(FileShelfDragMode mode) noexcept {
+    return mode == FileShelfDragMode::Move ? "move" : "copy";
+}
+
+// 解析文件暂存架 OLE 拖出的允许效果与首选效果：
+// - Copy 模式仅允许复制与链接，避免误移动原文件；
+// - Move 模式允许移动/复制/链接，并以移动作为首选语义。
+inline uint32_t resolveAllowedDragEffects(FileShelfDragMode mode) noexcept {
+    if (mode == FileShelfDragMode::Move) {
+        return kDropEffectMove | kDropEffectCopy | kDropEffectLink;
+    }
+    return kDropEffectCopy | kDropEffectLink;
+}
+
+inline uint32_t resolvePreferredDragEffect(FileShelfDragMode mode) noexcept {
+    return mode == FileShelfDragMode::Move ? kDropEffectMove : kDropEffectCopy;
+}
+
 // 合并 DoDragDrop 返回值与目标通过 CFSTR_PERFORMEDDROPEFFECT 回写的真实效果。
 inline uint32_t resolveEffectiveDropEffect(uint32_t doDragDropEffect,
                                            uint32_t performedDropEffect) noexcept {

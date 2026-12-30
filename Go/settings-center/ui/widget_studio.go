@@ -17,19 +17,21 @@ import (
 
 // widgetStudioUIState 维护「点屿组件工坊 (AI)」与「桌搭方案」页面的交互草稿与异步任务状态。
 type widgetStudioUIState struct {
-	loaded        bool
-	provider      widgetstudio.ProviderConfig
-	drafts        []widgetstudio.DraftRecord
-	activeDraftID string
-	prompt        string
-	specJSON      string
-	targetSize    string
-	busy          bool
-	statusText    string
-	statusIsErr   bool
-	lastExport    string
-	deckStatus    string
-	deckIsErr     bool
+	loaded             bool
+	provider           widgetstudio.ProviderConfig
+	drafts             []widgetstudio.DraftRecord
+	activeDraftID      string
+	prompt             string
+	specJSON           string
+	targetSize         string
+	busy               bool
+	statusText         string
+	statusIsErr        bool
+	lastExport         string
+	deckStatus         string
+	deckIsErr          bool
+	pendingReplaceDeck *widgetdeck.DeckFile
+	replaceUndo        widgetdeck.ReplaceUndoSnapshot
 }
 
 func (a *App) widgetStudioState() *widgetStudioUIState {
@@ -81,18 +83,31 @@ func (a *App) widgetTopModeBar(t *tokens60, x, y, w float32) float32 {
 			label string
 		}{2, "wm-studio", "点屿组件工坊 (AI)"})
 	}
-	cx := x + 20
+	pad := float32(20)
+	if w < 520 {
+		pad = 12
+	}
+	cx := x + pad
 	for _, item := range tabs {
 		item := item
-		tw := max(float32(84), textWidth60(item.label, 13)+24)
+		tw := max(float32(76), textWidth60(item.label, 13)+20)
 		tabItem60(t, item.key, item.key, item.label, cx, y+4, tw, 34, a.widgetModeTab == item.idx, func() {
 			a.widgetModeTab = item.idx
 			a.requestRebuild()
 		})
 		cx += tw + 6
 	}
+	peekLabel := "顶层速览小组件"
 	peekW := float32(138)
-	Button60(t, "wm-quick-peek", x+w-20-peekW, y+6, peekW, 28, "顶层速览小组件", "", ButtonKindSecondary, a.Connected, func() {
+	if w < 460 {
+		peekLabel = "顶层速览"
+		peekW = 88
+	}
+	peekX := max(cx+8, x+w-pad-peekW)
+	if peekX+peekW > x+w-pad {
+		peekW = max(72, x+w-pad-peekX)
+	}
+	Button60(t, "wm-quick-peek", peekX, y+6, peekW, 28, peekLabel, "", ButtonKindSecondary, a.Connected, func() {
 		a.command("widgetPeekToggle", map[string]any{})
 		a.pushToast("已切换桌面小组件顶层速览")
 	})
@@ -107,24 +122,55 @@ func (a *App) widgetDeckPage(t *tokens60, x, y, w float32) float32 {
 	lw := w - 40
 	curY := y + 14
 
-	// 顶部操作卡：导出当前桌搭 / 从 .dotisle-deck 文件导入
-	card60(t, lx, curY, lw, 92, 0)
-	heading60("桌搭方案管理（.dotisle-deck）", lx+18, curY+14, 16, t.text, lw-320)
-	label60("支持一键套用精选布局，或导出/分享脱敏后的纯净桌搭文件（自动校验 SHA-256 完整性）", lx+18, curY+40, 12, t.secondary, 400, lw-320)
+	// 顶部操作卡：导出当前桌搭 / 从 .dotisle-deck 文件导入 / 撤销最近替换
+	topH := float32(92)
+	if st.replaceUndo.Active {
+		topH = 104
+	}
+	card60(t, lx, curY, lw, topH, 0)
+	titleMaxW := max(float32(180), lw-320)
+	heading60("桌搭方案管理（.dotisle-deck）", lx+18, curY+14, 16, t.text, titleMaxW)
+	label60("支持一键套用精选布局，或导出/分享脱敏后的纯净桌搭文件（自动校验 SHA-256 完整性）", lx+18, curY+40, 12, t.secondary, 400, titleMaxW)
 	if st.deckStatus != "" {
 		col := t.blue
 		if st.deckIsErr {
 			col = t.red
 		}
-		label60(st.deckStatus, lx+18, curY+64, 11.5, col, 500, lw-36)
+		statusW := lw - 36
+		if st.replaceUndo.Active {
+			statusW = max(140, lw-180)
+		}
+		label60(st.deckStatus, lx+18, curY+66, 11.5, col, 500, statusW)
 	}
-	Button60(t, "deck-export", lx+lw-290, curY+18, 134, 32, "导出当前桌搭", "", ButtonKindSecondary, a.widgetCount() > 0, func() {
+	Button60(t, "deck-export", lx+lw-290, curY+16, 134, 30, "导出当前桌搭", "", ButtonKindSecondary, a.widgetCount() > 0, func() {
 		a.exportCurrentDeck()
 	})
-	Button60(t, "deck-import", lx+lw-148, curY+18, 130, 32, "导入桌搭文件", "", ButtonKindPrimary, a.Connected, func() {
+	Button60(t, "deck-import", lx+lw-148, curY+16, 130, 30, "导入桌搭文件", "", ButtonKindPrimary, a.Connected, func() {
 		a.importDeckFromFile()
 	})
-	curY += 108
+	if st.replaceUndo.Active {
+		Button60(t, "deck-undo-replace", lx+lw-148, curY+60, 130, 28, "撤销本次替换", "", ButtonKindSecondary, a.Connected, func() {
+			a.undoLastDeckReplace()
+		})
+	}
+	curY += topH + 14
+
+	// 替换桌面二次确认条，防止误点清空当前桌搭
+	if st.pendingReplaceDeck != nil {
+		pending := *st.pendingReplaceDeck
+		card60(t, lx, curY, lw, 64, 0)
+		msg := fmt.Sprintf("确认用「%s」替换当前桌面上的 %d 个组件？（替换后仍支持一键撤销还原）", pending.Name, a.widgetCount())
+		label60(msg, lx+18, curY+22, 12.5, t.text, 500, max(160, lw-240))
+		Button60(t, "deck-replace-confirm", lx+lw-206, curY+16, 98, 32, "确认替换", "", ButtonKindPrimary, a.Connected, func() {
+			st.pendingReplaceDeck = nil
+			a.applyWidgetDeck(pending, true)
+		})
+		Button60(t, "deck-replace-cancel", lx+lw-100, curY+16, 82, 32, "取消", "", ButtonKindSecondary, true, func() {
+			st.pendingReplaceDeck = nil
+			a.requestRebuild()
+		})
+		curY += 78
+	}
 
 	// 官方精选 4 套桌搭（2 列卡片网格）
 	heading60("官方精选桌搭", lx, curY, 15, t.text, lw)
@@ -157,9 +203,16 @@ func (a *App) widgetDeckPage(t *tokens60, x, y, w float32) float32 {
 
 		btnW := (cardW - 46) / 2
 		Button60(t, "deck-replace-"+deck.ID, cx+18, cy+118, btnW, 32, "替换当前桌面", "", ButtonKindPrimary, a.Connected, func() {
+			if a.widgetCount() > 0 {
+				copyDeck := deck
+				st.pendingReplaceDeck = &copyDeck
+				a.requestRebuild()
+				return
+			}
 			a.applyWidgetDeck(deck, true)
 		})
 		Button60(t, "deck-append-"+deck.ID, cx+28+btnW, cy+118, btnW, 32, "追加到桌面", "", ButtonKindSecondary, a.Connected, func() {
+			st.pendingReplaceDeck = nil
 			a.applyWidgetDeck(deck, false)
 		})
 	}
@@ -172,7 +225,63 @@ func (a *App) applyWidgetDeck(deck widgetdeck.DeckFile, replace bool) {
 		a.pushToast("请先连接点屿核心服务")
 		return
 	}
-	if replace && a.State != nil {
+	st := a.widgetStudioState()
+	existingIDs := map[string]bool{}
+	var liveWidgets []any
+	var liveGlass map[string]any
+	if a.State != nil {
+		liveWidgets, _ = a.State["desktopWidgets"].([]any)
+		if settings, ok := a.State["settings"].(map[string]any); ok {
+			liveGlass, _ = settings["DesktopWidgetGlass"].(map[string]any)
+		}
+	}
+	if replace {
+		st.replaceUndo = widgetdeck.CaptureReplaceUndoSnapshot(deck.Name, liveWidgets, liveGlass, len(deck.Widgets))
+		for _, raw := range liveWidgets {
+			if m, ok := raw.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					a.command("widgetRemove", map[string]any{"id": id})
+				}
+			}
+		}
+	} else {
+		for _, raw := range liveWidgets {
+			if m, ok := raw.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					existingIDs[id] = true
+				}
+			}
+		}
+	}
+	payloads := deck.ToWidgetAddPayloads(existingIDs)
+	for _, payload := range payloads {
+		payload["style"] = "original"
+		a.command("widgetAdd", payload)
+	}
+	if len(deck.Glass) > 0 {
+		a.updateWidgetGlass(deck.Glass)
+	}
+	st.deckIsErr = false
+	if replace {
+		st.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件，可随时撤销还原）", deck.Name, len(payloads))
+	} else {
+		st.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件）", deck.Name, len(payloads))
+	}
+	a.pushToast(st.deckStatus)
+	a.requestRebuild()
+}
+
+func (a *App) undoLastDeckReplace() {
+	if !a.Connected {
+		a.pushToast("请先连接点屿核心服务")
+		return
+	}
+	st := a.widgetStudioState()
+	if !st.replaceUndo.Active {
+		return
+	}
+	snap := st.replaceUndo
+	if a.State != nil {
 		if list, ok := a.State["desktopWidgets"].([]any); ok {
 			for _, raw := range list {
 				if m, ok := raw.(map[string]any); ok {
@@ -183,31 +292,16 @@ func (a *App) applyWidgetDeck(deck widgetdeck.DeckFile, replace bool) {
 			}
 		}
 	}
-	for _, entry := range deck.Widgets {
-		payload := map[string]any{
-			"kind":     entry.Kind,
-			"size":     entry.Size,
-			"style":    "original",
-			"scale":    entry.Scale,
-			"material": entry.Material,
-			"opacity":  entry.Opacity,
-		}
-		if entry.StackID != "" {
-			payload["stackId"] = entry.StackID
-			payload["stackOrder"] = entry.StackOrder
-		}
-		if len(entry.Config) > 0 {
-			payload["config"] = entry.Config
-		}
+	restored := snap.BuildRestorePayloads()
+	for _, payload := range restored {
 		a.command("widgetAdd", payload)
 	}
-	st := a.widgetStudioState()
-	st.deckIsErr = false
-	if replace {
-		st.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
-	} else {
-		st.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
+	if len(snap.Glass) > 0 {
+		a.updateWidgetGlass(snap.Glass)
 	}
+	st.replaceUndo = widgetdeck.ReplaceUndoSnapshot{}
+	st.deckIsErr = false
+	st.deckStatus = fmt.Sprintf("已撤销「%s」替换，恢复原桌面 %d 款组件", snap.DeckName, len(restored))
 	a.pushToast(st.deckStatus)
 	a.requestRebuild()
 }

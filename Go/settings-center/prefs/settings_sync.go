@@ -322,6 +322,9 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	if _, ok := merged["FileShelfAutoClearAfterDrag"].(bool); !ok {
 		merged["FileShelfAutoClearAfterDrag"] = false
 	}
+	if mode, ok := merged["FileShelfDragMode"].(string); !ok || (mode != "copy" && mode != "move") {
+		merged["FileShelfDragMode"] = "copy"
+	}
 	{
 		b := CanonicalNumericBounds["CapsuleCornerRadius"]
 		if r, ok := asFiniteFloat(merged["CapsuleCornerRadius"]); !ok || r <= 0 {

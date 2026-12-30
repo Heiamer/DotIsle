@@ -181,6 +181,20 @@ func (p *CrashRecoveryPolicy) RecordBundlePath(path string) {
 	p.lastBundlePath = path
 }
 
+// Reset clears the sliding-window crash history and closes the circuit breaker
+// so the user can manually restart LyricIsland.exe and resume recovery tracking.
+func (p *CrashRecoveryPolicy) Reset() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.crashTimes = nil
+	p.circuitOpen = false
+	p.lastExitCode = 0
+	p.lastCrashAt = time.Time{}
+}
+
 // Snapshot returns a point-in-time copy of the crash recovery state.
 func (p *CrashRecoveryPolicy) Snapshot(now time.Time) CrashRecoverySnapshot {
 	if now.IsZero() {

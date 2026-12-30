@@ -855,6 +855,25 @@ int main() {
     OleUninitialize();
 #endif // _WIN32
 
+    // Cross-platform FileShelfDragMode tests
+    {
+        using namespace island::file_shelf_core;
+        expect(parseFileShelfDragMode("copy") == FileShelfDragMode::Copy, "parse copy");
+        expect(parseFileShelfDragMode("move") == FileShelfDragMode::Move, "parse move");
+        expect(parseFileShelfDragMode("MOVE") == FileShelfDragMode::Move, "parse MOVE");
+        expect(parseFileShelfDragMode("invalid") == FileShelfDragMode::Copy, "unknown drag mode defaults to copy");
+        expect(fileShelfDragModeToString(FileShelfDragMode::Copy) == "copy", "serialize copy");
+        expect(fileShelfDragModeToString(FileShelfDragMode::Move) == "move", "serialize move");
+        expect(resolveAllowedDragEffects(FileShelfDragMode::Copy) == (kDropEffectCopy | kDropEffectLink),
+               "copy mode allows copy+link only");
+        expect(resolvePreferredDragEffect(FileShelfDragMode::Copy) == kDropEffectCopy,
+               "copy mode prefers copy");
+        expect(resolveAllowedDragEffects(FileShelfDragMode::Move) == (kDropEffectMove | kDropEffectCopy | kDropEffectLink),
+               "move mode allows move+copy+link");
+        expect(resolvePreferredDragEffect(FileShelfDragMode::Move) == kDropEffectMove,
+               "move mode prefers move");
+    }
+
     std::printf("file_shelf_test: ALL PASS (%d checks)\n", g_checksPassed);
     return 0;
 }

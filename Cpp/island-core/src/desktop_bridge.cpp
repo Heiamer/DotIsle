@@ -5181,6 +5181,7 @@ struct WidgetWindow {
     std::wstring savedDisplay;
     std::wstring stackId;
     int stackOrder = 0;
+    bool stackAutoRotate = true;
     bool stackVisible = true;
     int stackSize = 1;
     int stackIndex = 0;
@@ -5654,10 +5655,60 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     add(36,L"锁定位置",widget.locked);
     add(43,L"整理此屏幕的小组件");
     add(47,L"顶层速览全部小组件");
-    if (widget.stackSize >= 2 && !widget.stackId.empty()) {
-        add(48,std::format(L"下一张叠放卡片  ({}/{})", widget.stackIndex + 1, widget.stackSize));
-        add(49,L"移出智能叠放");
+
+    // 「智能叠放」子菜单：加入同尺寸叠放 / 上移 / 下移 / 智能上下文轮换开关 / 移出叠放
+    std::vector<WidgetWindow*> sameSizeJoinPeers;
+    if (widget.peers && !widget.locked) {
+        for (auto* peer : *widget.peers) {
+            if (!peer || peer == &widget) continue;
+            if (!widget.stackId.empty() && peer->stackId == widget.stackId) continue;
+            if (desktop_widget::canMergeIntoStack(
+                    wideToUtf8(widget.id), wideToUtf8(widget.size), widget.locked,
+                    wideToUtf8(peer->id), wideToUtf8(peer->size), peer->locked)) {
+                sameSizeJoinPeers.push_back(peer);
+            }
+        }
     }
+    const bool inStack = widget.stackSize >= 2 && !widget.stackId.empty();
+    if (inStack || !sameSizeJoinPeers.empty()) {
+        HMENU stackMenu = CreatePopupMenu();
+        auto addStackItem = [&](UINT id, const std::wstring& label, bool checked = false) {
+            AppendMenuW(stackMenu, MF_STRING | (checked ? MF_CHECKED : 0), id, label.c_str());
+        };
+        if (inStack) {
+            addStackItem(48, std::format(L"下一张叠放卡片  ({}/{})", widget.stackIndex + 1, widget.stackSize));
+            addStackItem(140, L"在叠放中上移");
+            addStackItem(141, L"在叠放中下移");
+            addStackItem(142, L"智能上下文轮换", widget.stackAutoRotate);
+            AppendMenuW(stackMenu, MF_SEPARATOR, 0, nullptr);
+            addStackItem(49, L"移出智能叠放");
+        }
+        if (!sameSizeJoinPeers.empty()) {
+            if (inStack) AppendMenuW(stackMenu, MF_SEPARATOR, 0, nullptr);
+            const size_t limit = std::min<size_t>(sameSizeJoinPeers.size(), 16);
+            for (size_t i = 0; i < limit; ++i) {
+                addStackItem(static_cast<UINT>(150 + i),
+                             L"叠放到 " + sameSizeJoinPeers[i]->kind);
+            }
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(stackMenu), L"智能叠放");
+    }
+
+    // 「移至显示器」子菜单：多显示器环境下跨屏迁移单个小组件或整个智能叠放组
+    const auto menuDisplays = enumerateWidgetDisplayDescriptors(JsonObject{});
+    if (menuDisplays.size() > 1) {
+        HMENU dispMenu = CreatePopupMenu();
+        const size_t limit = std::min<size_t>(menuDisplays.size(), 16);
+        for (size_t i = 0; i < limit; ++i) {
+            const auto& d = menuDisplays[i];
+            std::wstring label = std::format(L"显示器 {}{}", i + 1, d.primary ? L"（主屏）" : L"");
+            const bool isCur = !widget.targetDisplay.empty() &&
+                               desktop_widget::displayDescriptorMatchesId(d, wideToUtf8(widget.targetDisplay));
+            AppendMenuW(dispMenu, MF_STRING | (isCur ? MF_CHECKED : 0), static_cast<UINT>(170 + i), label.c_str());
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(dispMenu), L"移至显示器");
+    }
+
     separator();
     add(37,L"管理小组件");
     add(38,L"删除小组件");
@@ -5679,6 +5730,103 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         patch.SetNamedValue(L"stackId", str(L""));
         patch.SetNamedValue(L"stackOrder", num(0));
         sendWidgetCommand(L"widgetUpdate", patch);
+        return;
+    }
+    if ((choice == 140 || choice == 141) && inStack && widget.peers) {
+        std::vector<desktop_widget::SmartStackMember> members;
+        for (const auto* peer : *widget.peers) {
+            if (peer && peer->stackId == widget.stackId) {
+                members.push_back(desktop_widget::SmartStackMember{
+                    wideToUtf8(peer->id), wideToUtf8(peer->stackId), peer->stackOrder, false
+                });
+            }
+        }
+        const auto reordered = desktop_widget::reorderStackMembers(
+            members, wideToUtf8(widget.id), choice == 140 ? -1 : 1);
+        for (const auto& m : reordered) {
+            Object patch;
+            patch.SetNamedValue(L"id", str(utf8ToWide(reinterpret_cast<const uint8_t*>(m.id.data()), m.id.size())));
+            patch.SetNamedValue(L"stackOrder", num(m.stackOrder));
+            sendWidgetCommand(L"widgetUpdate", patch);
+        }
+        return;
+    }
+    if (choice == 142 && inStack && widget.peers) {
+        const bool nextRotate = !widget.stackAutoRotate;
+        for (auto* peer : *widget.peers) {
+            if (!peer || peer->stackId != widget.stackId) continue;
+            Object patch;
+            patch.SetNamedValue(L"id", str(peer->id));
+            patch.SetNamedValue(L"stackAutoRotate", flag(nextRotate));
+            sendWidgetCommand(L"widgetUpdate", patch);
+        }
+        return;
+    }
+    if (choice >= 150 && choice < 166) {
+        const size_t idx = choice - 150;
+        if (idx < sameSizeJoinPeers.size()) {
+            auto* target = sameSizeJoinPeers[idx];
+            std::wstring targetStack = target->stackId;
+            int nextOrder = 1;
+            if (targetStack.empty()) {
+                targetStack = L"stack-" + target->id;
+                Object targetPatch;
+                targetPatch.SetNamedValue(L"id", str(target->id));
+                targetPatch.SetNamedValue(L"stackId", str(targetStack));
+                targetPatch.SetNamedValue(L"stackOrder", num(0));
+                sendWidgetCommand(L"widgetUpdate", targetPatch);
+            } else if (widget.peers) {
+                int maxOrder = -1;
+                for (const auto* peer : *widget.peers) {
+                    if (peer && peer->stackId == targetStack) {
+                        maxOrder = std::max(maxOrder, peer->stackOrder);
+                    }
+                }
+                nextOrder = maxOrder + 1;
+            }
+            Object selfPatch;
+            selfPatch.SetNamedValue(L"id", str(widget.id));
+            selfPatch.SetNamedValue(L"stackId", str(targetStack));
+            selfPatch.SetNamedValue(L"stackOrder", num(nextOrder));
+            selfPatch.SetNamedValue(L"x", num(target->x));
+            selfPatch.SetNamedValue(L"y", num(target->y));
+            sendWidgetCommand(L"widgetUpdate", selfPatch);
+        }
+        return;
+    }
+    if (choice >= 170 && choice < 186) {
+        const size_t idx = choice - 170;
+        if (idx < menuDisplays.size()) {
+            const auto& dest = menuDisplays[idx];
+            const std::string destIdUtf8 = !dest.id.empty() ? dest.id : dest.device;
+            const std::wstring destIdW = utf8ToWide(
+                reinterpret_cast<const uint8_t*>(destIdUtf8.data()), destIdUtf8.size());
+            desktop_widget::TargetMonitorMatch match{};
+            match.monitor = dest;
+            match.matchedSavedDisplay = true;
+            const auto prep = desktop_widget::prepareTargetMonitorPlacement(
+                widget.x, widget.y, widget.dpi, widget.w, widget.h, widget.scale,
+                destIdUtf8, match, dest.workArea);
+            std::vector<WidgetWindow*> group{&widget};
+            if (inStack && widget.peers) {
+                group.clear();
+                for (auto* peer : *widget.peers) {
+                    if (peer && peer->stackId == widget.stackId) {
+                        group.push_back(peer);
+                    }
+                }
+            }
+            for (auto* member : group) {
+                Object patch;
+                patch.SetNamedValue(L"id", str(member->id));
+                patch.SetNamedValue(L"x", num(prep.x));
+                patch.SetNamedValue(L"y", num(prep.y));
+                Object dp;
+                dp.SetNamedValue(L"display", str(destIdW));
+                patch.SetNamedValue(L"displayPosition", dp);
+                sendWidgetCommand(L"widgetUpdate", patch);
+            }
+        }
         return;
     }
     if (choice==40) return editBesideWidget(widget,primary,cursor);
@@ -5939,12 +6087,28 @@ desktop_glass::GlassParams g_desktopGlassParams{};
 void arrangeWidgets(WidgetWindow& owner) {
     const RECT rawWork = availableSpace(owner.x, owner.y);
     const RECT work = applyDesktopMargins(rawWork, g_desktopGlassParams);
+    std::vector<desktop_widget::ArrangeWidgetEntry> arrangeEntries;
+    std::unordered_map<std::string, WidgetWindow*> byId;
+    for (auto* peer : *owner.peers) {
+        if (!peer || !EqualRect(&peer->workArea, &rawWork)) continue;
+        const std::string idUtf8 = wideToUtf8(peer->id);
+        byId[idUtf8] = peer;
+        arrangeEntries.push_back(desktop_widget::ArrangeWidgetEntry{
+            idUtf8, wideToUtf8(peer->stackId), peer->stackVisible, peer->locked
+        });
+    }
+    const auto filtered = desktop_widget::filterWidgetsForArrange(arrangeEntries);
     std::vector<RECT> occupied;
     std::vector<WidgetWindow*> movable;
-    for (auto* peer : *owner.peers) {
-        if (!EqualRect(&peer->workArea, &rawWork)) continue;
-        if (peer->locked) occupied.push_back(peer->bounds());
-        else movable.push_back(peer);
+    for (const auto& id : filtered.lockedIds) {
+        if (auto it = byId.find(id); it != byId.end()) {
+            occupied.push_back(it->second->bounds());
+        }
+    }
+    for (const auto& id : filtered.movableIds) {
+        if (auto it = byId.find(id); it != byId.end()) {
+            movable.push_back(it->second);
+        }
     }
     std::stable_sort(movable.begin(),movable.end(),[](auto* a, auto* b) {
         return a->pixels().cy > b->pixels().cy;
@@ -5959,7 +6123,30 @@ void arrangeWidgets(WidgetWindow& owner) {
         }
         occupied.push_back(rect);
     }
-    for (size_t i = 0; i < movable.size(); ++i) positionWidget(*movable[i],occupied[reserved+i],true);
+    for (size_t i = 0; i < movable.size(); ++i) {
+        auto* leader = movable[i];
+        const RECT targetRect = occupied[reserved + i];
+        positionWidget(*leader, targetRect, true);
+        // 同步同叠放组隐藏成员的坐标与目标显示器，避免整理后翻牌跳回旧位
+        if (!leader->stackId.empty()) {
+            for (auto* peer : *owner.peers) {
+                if (!peer || peer == leader || peer->stackId != leader->stackId || peer->stackVisible) continue;
+                peer->x = targetRect.left;
+                peer->y = targetRect.top;
+                peer->targetDisplay = leader->targetDisplay;
+                Object patch;
+                patch.SetNamedValue(L"id", str(peer->id));
+                patch.SetNamedValue(L"x", num(peer->x));
+                patch.SetNamedValue(L"y", num(peer->y));
+                if (!leader->targetDisplay.empty()) {
+                    Object dp;
+                    dp.SetNamedValue(L"display", str(leader->targetDisplay));
+                    patch.SetNamedValue(L"displayPosition", dp);
+                }
+                sendWidgetCommand(L"widgetUpdate", patch);
+            }
+        }
+    }
 }
 const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM position) {
     const float eff = widget.effectiveScale();
@@ -7400,6 +7587,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     }
                     std::wstring nextStackId = safeField(item, L"stackId");
                     int nextStackOrder = static_cast<int>(std::lround(item.GetNamedNumber(L"stackOrder", 0.0)));
+                    bool nextStackAutoRotate = item.GetNamedBoolean(L"stackAutoRotate", true);
                     stackMembers.push_back(desktop_widget::SmartStackMember{
                         wideToUtf8(id), wideToUtf8(nextStackId), nextStackOrder, false
                     });
@@ -7422,6 +7610,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         ww->savedDisplay = nextDisplay;
                         ww->stackId = nextStackId;
                         ww->stackOrder = nextStackOrder;
+                        ww->stackAutoRotate = nextStackAutoRotate;
                         ww->dpi = monitorDpiForPoint(ww->x, ww->y);
                         const auto initPx = ww->pixels();
                         if (!nextDisplay.empty()) {
@@ -7487,9 +7676,11 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             it->second->needsPlacement = true;
                             it->second->dirty = true;
                         }
-                        if (it->second->stackId != nextStackId || it->second->stackOrder != nextStackOrder) {
+                        if (it->second->stackId != nextStackId || it->second->stackOrder != nextStackOrder ||
+                            it->second->stackAutoRotate != nextStackAutoRotate) {
                             it->second->stackId = nextStackId;
                             it->second->stackOrder = nextStackOrder;
+                            it->second->stackAutoRotate = nextStackAutoRotate;
                             it->second->needsPlacement = true;
                             it->second->dirty = true;
                         }
@@ -7607,16 +7798,26 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
 
                 std::map<std::string, std::vector<desktop_widget::SmartStackAutoCandidate>> stackCandidates;
+                std::unordered_map<std::string, bool> stackAutoRotateEnabled;
                 for (const auto* widget : peers) {
                     if (!widget || widget->stackId.empty()) continue;
-                    stackCandidates[wideToUtf8(widget->stackId)].push_back(desktop_widget::SmartStackAutoCandidate{
+                    const std::string sid = wideToUtf8(widget->stackId);
+                    stackCandidates[sid].push_back(desktop_widget::SmartStackAutoCandidate{
                         wideToUtf8(widget->id), wideToUtf8(widget->kind), widget->stackOrder
                     });
+                    if (!stackAutoRotateEnabled.contains(sid)) {
+                        stackAutoRotateEnabled[sid] = true;
+                    }
+                    if (!widget->stackAutoRotate) {
+                        stackAutoRotateEnabled[sid] = false;
+                    }
                 }
                 std::unordered_map<std::string, std::string> effectiveOverrides = g_stackActiveOverride;
                 for (const auto& [sid, members] : stackCandidates) {
                     const std::uint64_t lastManual = g_stackManualSwitchMs.contains(sid) ? g_stackManualSwitchMs[sid] : 0ULL;
-                    if (auto autoPick = desktop_widget::selectSmartStackAutoActive(members, stackCtx, syncNowMs, lastManual)) {
+                    const bool rotateOn = !stackAutoRotateEnabled.contains(sid) || stackAutoRotateEnabled[sid];
+                    if (auto autoPick = desktop_widget::selectSmartStackAutoActive(
+                            members, stackCtx, syncNowMs, lastManual, 120'000ULL, rotateOn)) {
                         effectiveOverrides[sid] = *autoPick;
                     }
                 }

@@ -592,8 +592,58 @@ int main() {
         }
     }
 
+    // 验收 17：悬停滚轮行为（hover_wheel_action）旧键迁移与局部滚动优先级路由
+    {
+        using namespace island::persistent;
+        CHECK(parseHoverWheelAction(L"cycle_cards") == HoverWheelAction::CycleCards, "17.1 parse cycle_cards");
+        CHECK(parseHoverWheelAction(L"volume") == HoverWheelAction::Volume, "17.1 parse volume");
+        CHECK(parseHoverWheelAction(L"media_track") == HoverWheelAction::MediaTrack, "17.1 parse media_track");
+        CHECK(parseHoverWheelAction(L"none") == HoverWheelAction::None, "17.1 parse none");
+        CHECK(parseHoverWheelAction(L"invalid") == HoverWheelAction::CycleCards, "17.1 unknown falls back to cycle_cards");
+        CHECK(hoverWheelActionToString(HoverWheelAction::MediaTrack) == L"media_track", "17.1 serialize media_track");
+
+        // 旧配置 wheel_paging_enabled 自动迁移
+        CHECK(resolveHoverWheelAction(std::nullopt, true) == HoverWheelAction::CycleCards, "17.2 legacy true -> cycle_cards");
+        CHECK(resolveHoverWheelAction(std::nullopt, false) == HoverWheelAction::None, "17.2 legacy false -> none");
+        CHECK(resolveHoverWheelAction(std::wstring_view(L"volume"), false) == HoverWheelAction::Volume, "17.2 explicit overrides legacy");
+
+        // 局部滚动（暂存架 / 待办）与音量控件悬停始终优先于全局 hover_wheel_action
+        WheelRouteInput in{};
+        in.tier = 2;
+        in.isShelfCard = true;
+        in.hasShelfTiles = true;
+        in.hoverWheelAction = HoverWheelAction::Volume;
+        CHECK(resolveIslandWheelRoute(in) == WheelRoute::ShelfScroll, "17.3 shelf local scroll wins over volume");
+
+        in = {};
+        in.tier = 2;
+        in.isTodoCard = true;
+        in.todoRowCount = 5;
+        in.hoverWheelAction = HoverWheelAction::MediaTrack;
+        CHECK(resolveIslandWheelRoute(in) == WheelRoute::TodoScroll, "17.3 todo local scroll wins over media_track");
+
+        in = {};
+        in.hoverAudioControl = true;
+        in.hoverWheelAction = HoverWheelAction::None;
+        CHECK(resolveIslandWheelRoute(in) == WheelRoute::AudioVolume, "17.3 audio hover wins over none");
+
+        in = {};
+        in.hoverWheelAction = HoverWheelAction::MediaTrack;
+        CHECK(resolveIslandWheelRoute(in) == WheelRoute::MediaTrack, "17.4 media_track routes to MediaTrack");
+
+        in.hoverWheelAction = HoverWheelAction::Volume;
+        CHECK(resolveIslandWheelRoute(in) == WheelRoute::AudioVolume, "17.4 volume routes to AudioVolume");
+
+        in.hoverWheelAction = HoverWheelAction::None;
+        CHECK(resolveIslandWheelRoute(in) == WheelRoute::None, "17.4 none routes to None");
+
+        in.hoverWheelAction = HoverWheelAction::CycleCards;
+        in.cardSwipe = true;
+        CHECK(resolveIslandWheelRoute(in) == WheelRoute::CycleCards, "17.4 cycle_cards routes to CycleCards");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 16 DotIsle persistent, toast & WNF/AUMID cache acceptance checks passed.");
+        std::puts("[PASS] All 17 DotIsle persistent, toast, wheel & WNF/AUMID cache acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

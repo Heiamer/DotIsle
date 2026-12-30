@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <array>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include "activity.h"
@@ -114,7 +115,8 @@ fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
     HMONITOR monitor,
     HWND selfWindow,
     bool enabled,
-    fullscreen::FullscreenGuard& guard);
+    fullscreen::FullscreenGuard& guard,
+    std::span<const std::wstring> allowedProcesses = {});
 
 /// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台/记忆全屏覆盖）。
 bool shouldSuppressTaskbar(
@@ -122,7 +124,8 @@ bool shouldSuppressTaskbar(
     const std::optional<TaskbarProbe>& probe,
     HWND selfWindow,
     fullscreen::FullscreenGuard* guard = nullptr,
-    bool enableFullscreenSuppression = true);
+    bool enableFullscreenSuppression = true,
+    std::span<const std::wstring> allowedProcesses = {});
 
 /// 检查窗口是否被任务栏压在更低的 Z-Order 层级。
 bool isBehindTaskbar(HWND win, HWND tbHwnd);

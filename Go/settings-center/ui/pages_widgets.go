@@ -27,15 +27,17 @@ type widgetLibraryEntry struct{ kind, label string }
 // widgetLibraryState holds page-local search and selection state. It lives outside
 // App.State because TextInput needs a stable string pointer across state packets.
 type widgetLibraryState struct {
-	query      string
-	selected   string
-	cardColors map[string]string
-	previews   map[widgetPreviewKey]widgetPreviewResult
-	pending    bool
-	previewGen uint64
-	previewRev *ui.Signal[uint64]
-	slotSigs   map[string]*ui.Signal[uint64]
-	sched      *widgetPreviewScheduler
+	query                    string
+	selected                 string
+	cardColors               map[string]string
+	previews                 map[widgetPreviewKey]widgetPreviewResult
+	pending                  bool
+	previewGen               uint64
+	previewRev               *ui.Signal[uint64]
+	slotSigs                 map[string]*ui.Signal[uint64]
+	sched                    *widgetPreviewScheduler
+	expandedStackWidgetID    string
+	confirmRemoveStackWidget string
 }
 
 func (s *widgetLibraryState) previewSig() *ui.Signal[uint64] {
@@ -1852,16 +1854,22 @@ func wMeter(x, y, w, h, progress float32, accent, track uint32) {
 // widgetRows lists the desktop widgets with size chips, material chips and remove (gallery tail).
 func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
+	libState := a.widgetLibraryState()
 	raw, _ := a.State["desktopWidgets"].([]any)
 	displays := displayChoices(a.State)
-	stackCounts := map[string]int{}
-	for _, item := range raw {
-		if widget, ok := item.(map[string]any); ok {
-			if sid := stateString(widget, "", "stackId"); sid != "" {
-				stackCounts[sid]++
-			}
-		}
+	type widgetRowMeta struct {
+		id              string
+		kind            string
+		size            string
+		stackID         string
+		stackOrder      int
+		stackAutoRotate bool
+		locked          bool
+		displayID       string
 	}
+	metas := make([]widgetRowMeta, 0, len(raw))
+	stackCounts := map[string]int{}
+	stackMembers := map[string][]widgetRowMeta{}
 	for _, item := range raw {
 		widget, ok := item.(map[string]any)
 		if !ok {
@@ -1870,6 +1878,53 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 		id, _ := widget["id"].(string)
 		kind := stateString(widget, "", "kind")
 		size := resolvedWidgetSize(kind, stateString(widget, "medium", "size"))
+		sid := stateString(widget, "", "stackId")
+		order := 0
+		if v, ok := stateFloat(widget, "stackOrder"); ok {
+			order = int(math.Round(v))
+		}
+		autoRotate := true
+		if v, ok := widget["stackAutoRotate"].(bool); ok {
+			autoRotate = v
+		}
+		locked, _ := widget["locked"].(bool)
+		dispID := ""
+		if dp, ok := widget["displayPosition"].(map[string]any); ok {
+			dispID = stateString(dp, "", "display")
+		}
+		meta := widgetRowMeta{
+			id:              id,
+			kind:            kind,
+			size:            size,
+			stackID:         sid,
+			stackOrder:      order,
+			stackAutoRotate: autoRotate,
+			locked:          locked,
+			displayID:       dispID,
+		}
+		metas = append(metas, meta)
+		if sid != "" {
+			stackCounts[sid]++
+			stackMembers[sid] = append(stackMembers[sid], meta)
+		}
+	}
+	for sid := range stackMembers {
+		slices.SortStableFunc(stackMembers[sid], func(a, b widgetRowMeta) int {
+			if a.stackOrder != b.stackOrder {
+				return cmp.Compare(a.stackOrder, b.stackOrder)
+			}
+			return cmp.Compare(a.id, b.id)
+		})
+	}
+	for idx, item := range raw {
+		widget, ok := item.(map[string]any)
+		if !ok || idx >= len(metas) {
+			continue
+		}
+		meta := metas[idx]
+		id := meta.id
+		kind := meta.kind
+		size := meta.size
 		curMat := normalizeWidgetMaterial(stateString(widget, "", "material"), a.Prefs.Dark)
 		opacity := 1.0
 		if v, ok := stateFloat(widget, "opacity"); ok {
@@ -1879,21 +1934,54 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 			}
 		}
 		hidden, _ := widget["hidden"].(bool)
-		stackID := stateString(widget, "", "stackId")
+		stackID := meta.stackID
+		inStack := stackID != "" && stackCounts[stackID] >= 2
+		// 统计同尺寸可合并的其它组件
+		var sameSizePeers []widgetRowMeta
+		if !inStack && !meta.locked {
+			for _, other := range metas {
+				if other.id != id && other.size == size && !other.locked {
+					sameSizePeers = append(sameSizePeers, other)
+				}
+			}
+		}
+		stackPanelOpen := libState.expandedStackWidgetID == id && (inStack || len(sameSizePeers) > 0)
 		cfgMap, _ := widget["config"].(map[string]any)
 		cardColor := strings.TrimSpace(stateString(cfgMap, "", "cardColor"))
 		rowH := float32(168)
 		if curMat == "colorCard" {
-			rowH = 212
+			rowH += 44
+		}
+		if len(displays) > 1 {
+			rowH += 40
+		}
+		if stackPanelOpen {
+			rowH += 46
 		}
 		Panel(p, x, y, w, rowH, s.Container)
 		Label(fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
-			x+22, y+16, 15, s.OnSurface, true, w-300)
+			x+22, y+16, 15, s.OnSurface, true, w-360)
 		Label(fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
-			x+22, y+42, 11, s.OnSurfaceVariant, false, w-300)
-		if stackCounts[stackID] >= 2 {
-			Chip(p, "wr-stack-"+id, x+w-346, y+12, 92, 26, "智能叠放 ("+itoa(stackCounts[stackID])+")", false, func() {
-				a.command("widgetUpdate", map[string]any{"id": id, "stackId": "", "stackOrder": 0})
+			x+22, y+42, 11, s.OnSurfaceVariant, false, w-360)
+		if inStack {
+			Chip(p, "wr-stack-"+id, x+w-352, y+12, 104, 28, "智能叠放 ("+itoa(stackCounts[stackID])+")", stackPanelOpen, func() {
+				if libState.expandedStackWidgetID == id {
+					libState.expandedStackWidgetID = ""
+				} else {
+					libState.expandedStackWidgetID = id
+				}
+				libState.confirmRemoveStackWidget = ""
+				a.requestRebuild()
+			})
+		} else if len(sameSizePeers) > 0 {
+			Chip(p, "wr-stack-join-"+id, x+w-344, y+12, 96, 28, "+ 加入叠放", stackPanelOpen, func() {
+				if libState.expandedStackWidgetID == id {
+					libState.expandedStackWidgetID = ""
+				} else {
+					libState.expandedStackWidgetID = id
+				}
+				libState.confirmRemoveStackWidget = ""
+				a.requestRebuild()
 			})
 		}
 		IconButton(p, "编辑桌面组件 "+id, x+w-238, y+12, 40, 40, "edit", false, true, func() { a.openWidgetEditor(id) })
@@ -1922,8 +2010,9 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 					a.command("widgetUpdate", map[string]any{"id": id, "material": mat.key})
 				})
 		}
+		curSubY := y + 160
 		if curMat == "colorCard" {
-			Label("彩卡色", x+22, y+168, 11, s.OnSurfaceVariant, true, 44)
+			Label("彩卡色", x+22, curSubY+8, 11, s.OnSurfaceVariant, true, 44)
 			defRGB := widgetDefaultCardColorRGB(kind)
 			curRGB := defRGB
 			colorDesc := "自动语义色"
@@ -1932,7 +2021,7 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 				colorDesc = strings.ToUpper(cardColor)
 			}
 			ui.Box().Style(
-				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+68), mygostyle.Top(y+164),
+				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+68), mygostyle.Top(curSubY+4),
 				mygostyle.Width(24), mygostyle.Height(24), mygostyle.Radius(7),
 				mygostyle.Background(Col(curRGB)),
 				mygostyle.BorderWidth(1), mygostyle.BorderColor(AlphaCol(s.OnSurface, 0.16)),
@@ -1940,7 +2029,7 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 			pickerKey := "widget-card-color-" + id
 			widgetID := id
 			widgetKind := kind
-			pickBtn := Button(p, pickerKey, x+100, y+160, 128, 32, colorDesc, "", true, a.Connected, func() {
+			pickBtn := Button(p, pickerKey, x+100, curSubY, 128, 32, colorDesc, "", true, a.Connected, func() {
 				a.openPickerCallback(pickerKey, kindLabel(widgetKind)+" · 彩卡颜色", curRGB, defRGB, func(hex string) {
 					a.command("widgetUpdate", map[string]any{
 						"id":          widgetID,
@@ -1955,12 +2044,153 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 			})
 			a.anchorPicker(pickBtn, pickerKey)
 			if cardColor != "" {
-				Button(p, "wr-color-reset-"+id, x+236, y+160, 84, 32, "恢复自动", "", true, a.Connected, func() {
+				Button(p, "wr-color-reset-"+id, x+236, curSubY, 84, 32, "恢复自动", "", true, a.Connected, func() {
 					a.command("widgetUpdate", map[string]any{
 						"id":          widgetID,
 						"configPatch": map[string]any{"cardColor": ""},
 					})
 				})
+			}
+			curSubY += 44
+		}
+		// 多显示器跨屏迁移快捷芯片（叠放组自动整组迁移）
+		if len(displays) > 1 {
+			Label("显示器", x+22, curSubY+8, 11, s.OnSurfaceVariant, true, 44)
+			dx := x + 68
+			for di, disp := range displays {
+				disp := disp
+				dispID := disp.id
+				dispLabel := disp.label
+				if dispLabel == "" {
+					dispLabel = fmt.Sprintf("显示器 %d", di+1)
+				}
+				cw := min(float32(132), max(float32(76), float32(len([]rune(dispLabel)))*12+24))
+				if dx+cw > x+w-16 {
+					break
+				}
+				selected := meta.displayID != "" && strings.EqualFold(meta.displayID, dispID)
+				Chip(p, "wr-disp-"+id+"-"+itoa(di), dx, curSubY+2, cw, 28, dispLabel, selected, func() {
+					targets := []string{id}
+					if inStack {
+						targets = targets[:0]
+						for _, m := range stackMembers[stackID] {
+							targets = append(targets, m.id)
+						}
+					}
+					for _, tid := range targets {
+						a.command("widgetUpdate", map[string]any{
+							"id":              tid,
+							"displayPosition": map[string]any{"display": dispID},
+						})
+					}
+					a.pushToast("已移至 " + dispLabel)
+				})
+				dx += cw + 8
+			}
+			curSubY += 40
+		}
+		// 智能叠放内联管理面板（排序 / 智能轮换开关 / 加入同尺寸叠放 / 二次确认移出）
+		if stackPanelOpen {
+			if inStack {
+				members := stackMembers[stackID]
+				pos := 0
+				groupAutoRotate := true
+				for mi, m := range members {
+					if m.id == id {
+						pos = mi
+					}
+					if !m.stackAutoRotate {
+						groupAutoRotate = false
+					}
+				}
+				Label(fmt.Sprintf("叠放管理 · 第 %d/%d 张", pos+1, len(members)), x+22, curSubY+10, 11.5, s.OnSurfaceVariant, true, 128)
+				bx := x + 154
+				Chip(p, "wr-stack-up-"+id, bx, curSubY+4, 56, 28, "上移", false, func() {
+					if pos <= 0 {
+						return
+					}
+					reordered := append([]widgetRowMeta(nil), members...)
+					reordered[pos-1], reordered[pos] = reordered[pos], reordered[pos-1]
+					for oi, m := range reordered {
+						a.command("widgetUpdate", map[string]any{"id": m.id, "stackOrder": oi})
+					}
+				})
+				bx += 62
+				Chip(p, "wr-stack-down-"+id, bx, curSubY+4, 56, 28, "下移", false, func() {
+					if pos+1 >= len(members) {
+						return
+					}
+					reordered := append([]widgetRowMeta(nil), members...)
+					reordered[pos+1], reordered[pos] = reordered[pos], reordered[pos+1]
+					for oi, m := range reordered {
+						a.command("widgetUpdate", map[string]any{"id": m.id, "stackOrder": oi})
+					}
+				})
+				bx += 62
+				rotLabel := "智能轮换：开"
+				if !groupAutoRotate {
+					rotLabel = "智能轮换：关"
+				}
+				Chip(p, "wr-stack-rot-"+id, bx, curSubY+4, 102, 28, rotLabel, groupAutoRotate, func() {
+					nextRot := !groupAutoRotate
+					for _, m := range members {
+						a.command("widgetUpdate", map[string]any{"id": m.id, "stackAutoRotate": nextRot})
+					}
+					if nextRot {
+						a.pushToast("已开启该叠放组的智能上下文轮换")
+					} else {
+						a.pushToast("已关闭该叠放组的智能上下文轮换")
+					}
+				})
+				bx += 110
+				if libState.confirmRemoveStackWidget == id {
+					Chip(p, "wr-stack-rm-ok-"+id, bx, curSubY+4, 76, 28, "确认移出", true, func() {
+						libState.confirmRemoveStackWidget = ""
+						libState.expandedStackWidgetID = ""
+						a.command("widgetUpdate", map[string]any{"id": id, "stackId": "", "stackOrder": 0})
+						a.pushToast("已移出智能叠放")
+					})
+					Chip(p, "wr-stack-rm-no-"+id, bx+82, curSubY+4, 52, 28, "取消", false, func() {
+						libState.confirmRemoveStackWidget = ""
+						a.requestRebuild()
+					})
+				} else {
+					Chip(p, "wr-stack-rm-"+id, bx, curSubY+4, 76, 28, "移出叠放", false, func() {
+						libState.confirmRemoveStackWidget = id
+						a.requestRebuild()
+					})
+				}
+			} else {
+				Label("叠放到同尺寸组件", x+22, curSubY+10, 11.5, s.OnSurfaceVariant, true, 120)
+				bx := x + 148
+				for pi, peer := range sameSizePeers {
+					peer := peer
+					lbl := kindLabel(peer.kind)
+					cw := min(float32(120), max(float32(68), float32(len([]rune(lbl)))*12+22))
+					if bx+cw > x+w-16 {
+						break
+					}
+					Chip(p, "wr-stack-merge-"+id+"-"+itoa(pi), bx, curSubY+4, cw, 28, lbl, false, func() {
+						targetStack := peer.stackID
+						nextOrder := 1
+						if targetStack == "" {
+							targetStack = "stack-" + peer.id
+							a.command("widgetUpdate", map[string]any{"id": peer.id, "stackId": targetStack, "stackOrder": 0})
+						} else {
+							maxOrder := -1
+							for _, m := range stackMembers[targetStack] {
+								if m.stackOrder > maxOrder {
+									maxOrder = m.stackOrder
+								}
+							}
+							nextOrder = maxOrder + 1
+						}
+						a.command("widgetUpdate", map[string]any{"id": id, "stackId": targetStack, "stackOrder": nextOrder})
+						libState.expandedStackWidgetID = ""
+						a.pushToast("已与「" + kindLabel(peer.kind) + "」组成智能叠放")
+					})
+					bx += cw + 8
+				}
 			}
 		}
 		y += rowH + 12

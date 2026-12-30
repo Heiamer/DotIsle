@@ -1,4 +1,5 @@
 #include "desktop_widget_stack_peek_core.h"
+#include "desktop_widget_sync.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -154,6 +155,56 @@ void testContextAutoRotation() {
     // 超过 120s 后恢复自动轮换
     pick = selectSmartStackAutoActive(members, ctx, 600'000ULL, 450'000ULL);
     CHECK(pick.has_value() && *pick == "m-ai");
+
+    // 关闭智能上下文轮换开关后，不自动切卡
+    CHECK(!selectSmartStackAutoActive(members, ctx, 600'000ULL, 0ULL, 120'000ULL, false).has_value());
+}
+
+void testStackManagementAndArrange() {
+    // 1. 同尺寸未锁定允许合并，不同尺寸或锁定禁止合并
+    CHECK(canMergeIntoStack("a", "small", "b", "small", false));
+    CHECK(!canMergeIntoStack("a", "small", "a", "small", false));
+    CHECK(!canMergeIntoStack("a", "small", "b", "medium", false));
+    CHECK(!canMergeIntoStack("a", "small", "b", "small", true));
+
+    // 2. 叠放成员上移/下移重排
+    std::vector<SmartStackAutoCandidate> members{
+        {"w1", "clock", 0},
+        {"w2", "music", 1},
+        {"w3", "weather", 2},
+    };
+    const auto movedUp = reorderStackMembers(members, "w2", -1);
+    CHECK(movedUp.size() == 3);
+    CHECK(movedUp[0].id == "w2" && movedUp[0].stackOrder == 0);
+    CHECK(movedUp[1].id == "w1" && movedUp[1].stackOrder == 1);
+    CHECK(movedUp[2].id == "w3" && movedUp[2].stackOrder == 2);
+
+    std::vector<SmartStackAutoCandidate> afterUp{
+        {"w2", "music", 0},
+        {"w1", "clock", 1},
+        {"w3", "weather", 2},
+    };
+    const auto movedDown = reorderStackMembers(afterUp, "w2", 1);
+    CHECK(movedDown.size() == 3);
+    CHECK(movedDown[0].id == "w1" && movedDown[0].stackOrder == 0);
+    CHECK(movedDown[1].id == "w2" && movedDown[1].stackOrder == 1);
+
+    // 3. 叠放感知整理：跳过隐藏成员
+    const std::vector<ArrangeWidgetEntry> entries{
+        {"w-lock", "", true, true},
+        {"w-lead", "s1", true, false},
+        {"w-hide", "s1", false, false},
+        {"w-solo", "", true, false},
+    };
+    const auto filtered = filterWidgetsForArrange(entries);
+    CHECK(filtered.lockedIds.size() == 1 && filtered.lockedIds[0] == "w-lock");
+    CHECK(filtered.movableIds.size() == 2);
+    CHECK(filtered.movableIds[0] == "w-lead" && filtered.movableIds[1] == "w-solo");
+
+    // 4. 整理后同步隐藏成员坐标与目标显示器
+    const auto syncs = computeStackFollowerSync("w-lead", "s1", 240, 120, "DISP-2", entries);
+    CHECK(syncs.size() == 1);
+    CHECK(syncs[0].id == "w-hide" && syncs[0].x == 240 && syncs[0].y == 120 && syncs[0].targetDisplay == "DISP-2");
 }
 
 } // namespace
@@ -163,6 +214,7 @@ int main() {
     testDragDropToStack();
     testWheelAndStepCycling();
     testContextAutoRotation();
+    testStackManagementAndArrange();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_stack_peek_test FAILED (%d)\n", gFailures);
         return 1;

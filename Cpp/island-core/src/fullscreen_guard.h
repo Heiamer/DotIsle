@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdint>
+#include <span>
+#include <string>
 #include <string_view>
 
 namespace island::fullscreen {
@@ -41,6 +43,7 @@ struct WindowSnapshot {
     bool captionedMaximized = false;  ///< 是否为带标题栏的普通最大化窗口
     Rect bounds{};                    ///< 窗口屏幕坐标矩形
     WindowRole role = WindowRole::NormalApp;
+    std::wstring processFileName;     ///< 窗口所属进程文件名（如 "msedge.exe"，用于全屏白名单）
 };
 
 /// 单次全屏免打扰状态评估输入。
@@ -51,6 +54,7 @@ struct EvaluationInput {
     std::int32_t coverTolerancePx = 2; ///< 全屏覆盖判定容差（像素，默认 2px）
     WindowSnapshot foreground{};       ///< 当前前台窗口实时快照
     WindowSnapshot remembered{};       ///< 已记忆触发窗口的实时状态快照
+    std::span<const std::wstring> allowedProcesses{}; ///< 全屏免打扰白名单进程（命中时保持灵动岛可见）
 };
 
 /// 状态机迁移与维持原因（用于诊断日志与单元测试精确断言）。
@@ -149,14 +153,59 @@ constexpr bool isTransientFocusRole(WindowRole role) noexcept {
            role == WindowRole::SystemTransient;
 }
 
+constexpr std::wstring_view extractProcessBasename(std::wstring_view raw) noexcept {
+    while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t' || raw.front() == L'\r' || raw.front() == L'\n')) {
+        raw.remove_prefix(1);
+    }
+    while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t' || raw.back() == L'\r' || raw.back() == L'\n')) {
+        raw.remove_suffix(1);
+    }
+    const auto slash = raw.find_last_of(L"\\/");
+    if (slash != std::wstring_view::npos) {
+        raw.remove_prefix(slash + 1);
+    }
+    return raw;
+}
+
+/// 规范化进程文件名（去路径、去控制符、修剪空白、转小写，最长 128 字符）。
+inline std::wstring normalizeProcessFileName(std::wstring_view raw) {
+    std::wstring_view base = extractProcessBasename(raw);
+    std::wstring out;
+    out.reserve(base.size() < 128 ? base.size() : 128);
+    for (wchar_t ch : base) {
+        if (ch < 0x20 || ch == 0x7F) continue;
+        out.push_back(detail::toLowerAscii(ch));
+        if (out.size() >= 128) break;
+    }
+    return out;
+}
+
+/// 判定进程名是否命中全屏白名单（大小写不敏感，支持带路径或纯文件名）。
+inline bool isProcessAllowedForFullscreen(
+    std::wstring_view processFileName,
+    std::span<const std::wstring> allowedProcesses) noexcept {
+    if (processFileName.empty() || allowedProcesses.empty()) return false;
+    const std::wstring_view target = extractProcessBasename(processFileName);
+    if (target.empty()) return false;
+    for (const auto& entry : allowedProcesses) {
+        const std::wstring_view cand = extractProcessBasename(entry);
+        if (!cand.empty() && detail::equalsAsciiIgnoreCase(target, cand)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// 判断给定窗口快照是否在目标显示器上满足全屏免打扰触发/维持条件。
-constexpr bool isEligibleFullscreenWindow(
+inline bool isEligibleFullscreenWindow(
     const WindowSnapshot& win,
     MonitorId targetMonitor,
     Rect targetMonitorBounds,
-    std::int32_t tolerancePx = 2) noexcept {
+    std::int32_t tolerancePx = 2,
+    std::span<const std::wstring> allowedProcesses = {}) noexcept {
     if (win.handle == 0 || !win.exists || !win.visible || win.minimized || win.cloaked) return false;
     if (win.role != WindowRole::NormalApp || win.captionedMaximized) return false;
+    if (isProcessAllowedForFullscreen(win.processFileName, allowedProcesses)) return false;
     if (targetMonitor != 0 && win.monitor != targetMonitor) return false;
     return coversMonitor(win.bounds, targetMonitorBounds, tolerancePx);
 }
@@ -192,12 +241,13 @@ public:
     }
 
     /// 冷启动/重置后由 Z 序基线扫描发现的非前台全屏窗口建立记忆基线（绝不伪造无效窗口状态）。
-    constexpr EvaluationResult seedFromBaseline(
+    EvaluationResult seedFromBaseline(
         const WindowSnapshot& baseline,
         MonitorId islandMonitor,
         Rect islandMonitorBounds,
-        std::int32_t coverTolerancePx = 2) noexcept {
-        if (!isEligibleFullscreenWindow(baseline, islandMonitor, islandMonitorBounds, coverTolerancePx)) {
+        std::int32_t coverTolerancePx = 2,
+        std::span<const std::wstring> allowedProcesses = {}) noexcept {
+        if (!isEligibleFullscreenWindow(baseline, islandMonitor, islandMonitorBounds, coverTolerancePx, allowedProcesses)) {
             return EvaluationResult{false, false, 0, 0, TransitionReason::Inactive};
         }
         triggerWindow_ = baseline.handle;
@@ -207,9 +257,9 @@ public:
         return EvaluationResult{true, true, triggerWindow_, triggerMonitor_, TransitionReason::EnteredFromZOrderBaseline};
     }
 
-    constexpr EvaluationResult evaluate(const EvaluationInput& in) noexcept {
+    EvaluationResult evaluate(const EvaluationInput& in) noexcept {
         const bool fgFullscreen = isEligibleFullscreenWindow(
-            in.foreground, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx);
+            in.foreground, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx, in.allowedProcesses);
 
         if (!in.enabled) {
             reset();
@@ -252,7 +302,7 @@ public:
             return EvaluationResult{false, false, 0, 0, TransitionReason::ExitedTargetInvalid};
         }
 
-        if (!isEligibleFullscreenWindow(in.remembered, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx)) {
+        if (!isEligibleFullscreenWindow(in.remembered, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx, in.allowedProcesses)) {
             reset();
             return EvaluationResult{false, false, 0, 0, TransitionReason::ExitedTargetNotFullscreen};
         }

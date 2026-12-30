@@ -23,6 +23,7 @@ enum class EdgeAnchor { Top, Left, Right };
 enum class IdleContent { Clock, Blank, WidgetPager };
 enum class ClockFormat { Hm24, Hms24, DateHm };
 enum class ExpandTrigger { Hover, Click };
+enum class HoverWheelAction { CycleCards, Volume, MediaTrack, None };
 enum class InteractMode { Expandable, PageOnly, DisplayOnly };
 
 enum class Shape {
@@ -85,6 +86,7 @@ struct Config {
     int hoverExpandDelayMs = 300;        // [150, 600]
     int collapseDelayMs = 450;           // [200, 1500]
     bool wheelPagingEnabled = true;
+    HoverWheelAction hoverWheelAction = HoverWheelAction::CycleCards;
     bool globalClickThrough = false;
     bool reducedMotion = false;
     std::vector<WidgetEntry> widgets;
@@ -299,6 +301,37 @@ ClockFormat parseClockFormat(std::wstring_view s);
 std::wstring clockFormatToString(ClockFormat f);
 ExpandTrigger parseExpandTrigger(std::wstring_view s);
 std::wstring expandTriggerToString(ExpandTrigger t);
+HoverWheelAction parseHoverWheelAction(std::wstring_view s);
+std::wstring hoverWheelActionToString(HoverWheelAction a);
+HoverWheelAction resolveHoverWheelAction(std::optional<std::wstring_view> explicitAction, bool legacyWheelPagingEnabled);
+
+enum class WheelRoute {
+    None,
+    ShelfScroll,
+    TodoScroll,
+    AudioVolume,
+    CycleCards,
+    MediaTrack,
+};
+
+struct WheelRouteInput {
+    int tier = 0;
+    bool isShelfCard = false;
+    bool hasShelfTiles = false;
+    bool isTodoCard = false;
+    size_t todoRowCount = 0;
+    bool hoverAudioControl = false;
+    bool cardSwipe = false;
+    bool wheelPagingEnabled = true;
+    HoverWheelAction hoverWheelAction = HoverWheelAction::CycleCards;
+};
+
+// 灵动岛滚轮事件确定性路由：
+// 1. 展开态暂存架横向滚动 / 待办清单纵向滚动拥有最高局部滚动优先级；
+// 2. 悬停在音量控件上始终调节音量；
+// 3. 其余区域按用户配置的 hover_wheel_action 路由（切换卡片 / 调节音量 / 切歌 / 禁用）。
+WheelRoute resolveIslandWheelRoute(const WheelRouteInput& in) noexcept;
+
 InteractMode parseInteractMode(std::wstring_view s);
 std::wstring interactModeToString(InteractMode m);
 

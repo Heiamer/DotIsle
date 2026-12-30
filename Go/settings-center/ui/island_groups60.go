@@ -192,6 +192,99 @@ func (a *App) islandAdvancedGroup60(t *tokens60, x, y, w float32) float32 {
 	switch tab {
 	case 130:
 		y = a.islandMultiMonitor60(t, x, y, w) + themes.CardGap60
+		y = a.islandHoverWheelCard60(t, x, y, w) + themes.CardGap60
 	}
 	return a.islandSettingsBody(&a.Palette, x, y, w, tab-TabIslandFirst)
+}
+
+func clampInt60(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// islandHoverWheelCard60 在所有常驻/活动/边缘模式中统一暴露悬停展开触发方式、展开/收起延迟滑块与滚轮行为配置。
+func (a *App) islandHoverWheelCard60(t *tokens60, x, y, w float32) float32 {
+	cfg := a.persistentConfigSnapshot()
+	expandTrigger := persistentStr(cfg, "expand_trigger", "hover")
+	hoverMs := clampInt60(persistentInt(cfg, "hover_expand_delay_ms", 300), 150, 600)
+	collapseMs := clampInt60(persistentInt(cfg, "collapse_delay_ms", 450), 200, 1500)
+	wheelAction := persistentStr(cfg, "hover_wheel_action", "")
+	if wheelAction == "" {
+		if persistentBool(cfg, "wheel_paging_enabled", true) {
+			wheelAction = "cycle_cards"
+		} else {
+			wheelAction = "none"
+		}
+	}
+
+	const cardH float32 = 312
+	card60(t, x, y, w, cardH, 0)
+	iy := cardHead60(t, "sliders", "悬停、延迟与滚轮交互", x, y, w) + 6
+	ix := x + 18
+	innerW := w - 36
+
+	// 1. 展开触发方式
+	label60("展开方式", ix, iy+6, 13, t.text, 500, 110)
+	trigIdx := 0
+	if expandTrigger == "click" {
+		trigIdx = 1
+	}
+	segmented60(t, []string{"悬停自动展开", "点击展开"}, ix+120, iy, innerW-120, 32, trigIdx, func(i int) {
+		if i == 1 {
+			cfg["expand_trigger"] = "click"
+		} else {
+			cfg["expand_trigger"] = "hover"
+		}
+		a.commitPersistentConfig(cfg)
+	})
+	iy += 46
+
+	// 2. 悬停展开延迟（150-600ms）
+	label60("悬停展开延迟", ix, iy, 13, t.text, 500, 140)
+	rightLabel60(fmt.Sprintf("%d ms", hoverMs), ix+innerW-88, iy, 88, 12.5, t.blue, true)
+	Slider(&a.Palette, "pm-hover-delay", ix, iy+24, innerW, 24, float64(hoverMs-150)/450.0, true, func(f float64) {
+		ms := clampInt60(150+int(f*450.0+0.5), 150, 600)
+		cfg["hover_expand_delay_ms"] = ms
+		a.commitPersistentConfig(cfg)
+	})
+	iy += 58
+
+	// 3. 离开自动收起延迟（200-1500ms）
+	label60("自动收起延迟", ix, iy, 13, t.text, 500, 140)
+	rightLabel60(fmt.Sprintf("%d ms", collapseMs), ix+innerW-88, iy, 88, 12.5, t.blue, true)
+	Slider(&a.Palette, "pm-collapse-delay", ix, iy+24, innerW, 24, float64(collapseMs-200)/1300.0, true, func(f float64) {
+		ms := clampInt60(200+int(f*1300.0+0.5), 200, 1500)
+		cfg["collapse_delay_ms"] = ms
+		a.commitPersistentConfig(cfg)
+	})
+	iy += 60
+
+	// 4. 悬停滚轮行为（切换卡片 / 调节音量 / 切歌 / 禁用）
+	rule60(t, ix, iy, innerW)
+	iy += 12
+	label60("悬停滚轮行为", ix, iy, 13, t.text, 500, innerW)
+	iy += 24
+	wheelKeys := []string{"cycle_cards", "volume", "media_track", "none"}
+	wheelLabels := []string{"切换卡片", "调节音量", "切歌", "禁用"}
+	wheelIdx := 0
+	for i, k := range wheelKeys {
+		if k == wheelAction {
+			wheelIdx = i
+			break
+		}
+	}
+	segmented60(t, wheelLabels, ix, iy, innerW, 34, wheelIdx, func(i int) {
+		if i < 0 || i >= len(wheelKeys) {
+			return
+		}
+		cfg["hover_wheel_action"] = wheelKeys[i]
+		cfg["wheel_paging_enabled"] = wheelKeys[i] == "cycle_cards"
+		a.commitPersistentConfig(cfg)
+	})
+	return y + cardH
 }

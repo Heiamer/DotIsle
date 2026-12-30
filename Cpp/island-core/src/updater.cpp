@@ -207,15 +207,11 @@ Object UpdaterService::snapshot() const {
 
 Object UpdaterService::releaseNotesReply() const {
     std::scoped_lock lock(mu);
-    static constexpr const wchar_t* kDefaultNotes =
-        L"点屿 DotIsle 6.0.2\n"
-        L"优化灵动岛展开动画、双行歌词和倒计时，更新常驻条与卫星岛。\n"
-        L"桌面小组件支持网格对齐，AI 额度使用透明品牌图标。";
     Object o;
     o.SetNamedValue(L"version", str(st.version));
     o.SetNamedValue(L"channel", str(st.channel));
     o.SetNamedValue(L"source", str(st.source));
-    o.SetNamedValue(L"releaseNotes", str(st.releaseNotes.empty() ? kDefaultNotes : st.releaseNotes));
+    o.SetNamedValue(L"releaseNotes", str(st.releaseNotes));
     return o;
 }
 

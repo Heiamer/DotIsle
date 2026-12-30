@@ -266,6 +266,10 @@ func (a *App) gestureTutorialView(w, h float32) {
 				if copy.proTip != "" {
 					innerH += cardH + 10
 				}
+				const idleChoiceH = float32(96)
+				if t.step == "done" {
+					innerH += idleChoiceH + 10
+				}
 				innerH += 8
 
 				if t.scroll == nil {
@@ -312,6 +316,23 @@ func (a *App) gestureTutorialView(w, h float32) {
 								label60("实用技巧", 14, 10, 11.5, colors.blue, 600, pw-76)
 								ui.Box().Style(s.Position(s.Absolute), s.Left(14), s.Top(28), s.Width(pw-76)).Children(func() {
 									ui.Text(copy.proTip).Style(s.Font(textFamily60(copy.proTip)), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(Col(colors.secondary)))
+								})
+							})
+							cy += cardH + 10
+						}
+
+						// 完成页：让用户直接决定空闲时是否保持极简时钟胶囊常驻
+						if t.step == "done" {
+							keepVisible := a.leafBool("IslandKeepVisibleEnabled", true)
+							selectedIdle := 0
+							if !keepVisible {
+								selectedIdle = 1
+							}
+							ui.Box().Style(s.Position(s.Absolute), s.Left(24), s.Top(cy), s.Width(pw-48), s.Height(idleChoiceH), s.Radius(12), s.Background(Col(colors.control))).Children(func() {
+								label60("空闲时灵动岛显示方式", 14, 10, 12, colors.text, 600, pw-76)
+								label60("首次安装默认在空闲时展示极简时钟胶囊，也可随时改为仅在有活动时显示", 14, 28, 11.5, colors.secondary, 400, pw-76).Style(s.Overflow(s.Clip))
+								segmented60(&colors, []string{"保持极简时钟胶囊", "仅在有活动时显示"}, 14, 52, pw-76, 32, selectedIdle, func(idx int) {
+									a.pushNative("IslandKeepVisibleEnabled", idx == 0)
 								})
 							})
 						}

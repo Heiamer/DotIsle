@@ -451,6 +451,30 @@ static multi_monitor::Config parseMultiMonitorConfigSafe(const Object& raw) {
     return multi_monitor::sanitizeConfig(cfg);
 }
 
+static std::vector<std::wstring> parseFullscreenAllowedProcessesSafe(const Array& arr) {
+    std::vector<std::wstring> out;
+    if (!arr) return out;
+    constexpr std::size_t kMaxFullscreenAllowedProcesses = 32;
+    for (auto item : arr) {
+        if (out.size() >= kMaxFullscreenAllowedProcesses) break;
+        if (item.ValueType() != JsonValueType::String) continue;
+        auto normalized = fullscreen::normalizeProcessFileName(std::wstring(item.GetString()));
+        if (normalized.empty()) continue;
+        if (std::ranges::find(out, normalized) == out.end()) {
+            out.push_back(std::move(normalized));
+        }
+    }
+    return out;
+}
+
+static Array normalizeFullscreenAllowedProcessesJson(const Array& arr) {
+    Array out;
+    for (const auto& name : parseFullscreenAllowedProcessesSafe(arr)) {
+        out.Append(str(name));
+    }
+    return out;
+}
+
 static Object normalizeMultiMonitorJson(const Object& raw) {
     const auto cfg = parseMultiMonitorConfigSafe(raw);
     Object out;
@@ -618,6 +642,8 @@ static void loadNormalizedSettingsFromFile(const Path& file, Object& outConfig) 
     next.SetNamedValue(L"ImAggregator", imConfigToJson(imConfigFromSettings(next)));
     auto mmRaw = next.TryLookup(L"MultiMonitor");
     next.SetNamedValue(L"MultiMonitor", normalizeMultiMonitorJson(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{}));
+    auto fsAllowRaw = next.TryLookup(L"FullscreenAllowedProcesses");
+    next.SetNamedValue(L"FullscreenAllowedProcesses", normalizeFullscreenAllowedProcessesJson(fsAllowRaw && fsAllowRaw.ValueType() == JsonValueType::Array ? fsAllowRaw.GetArray() : Array{}));
     auto pcRaw = next.TryLookup(L"PluginCards");
     next.SetNamedValue(L"PluginCards", normalizePluginCardsJson(pcRaw && pcRaw.ValueType() == JsonValueType::Object ? pcRaw.GetObject() : Object{}, false));
     outConfig = next;
@@ -1265,6 +1291,9 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             readIgnoredProcesses(config));
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
+        server.fileShelfDragMode.store(
+            field(config, L"FileShelfDragMode", L"copy") == L"move" ? 1 : 0,
+            std::memory_order_relaxed);
         notificationInbox.load(directory, NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
         notificationInbox.syncFromNotifications(notifications);
     }
@@ -1312,6 +1341,23 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             } catch (...) {
                 testTelemetryDelayMs = 0;
             }
+        }
+    }
+    {
+        int argCount = 0;
+        std::unique_ptr<LPWSTR, decltype(&LocalFree)> rawArgs(CommandLineToArgvW(GetCommandLineW(), &argCount), LocalFree);
+        std::vector<std::wstring_view> argViews;
+        if (rawArgs && argCount > 1) {
+            argViews.reserve(static_cast<size_t>(argCount - 1));
+            for (int i = 1; i < argCount; ++i) {
+                if (rawArgs.get()[i]) argViews.emplace_back(rawArgs.get()[i]);
+            }
+        }
+        if (updater_core::parsePostUpdateLaunchFlag(argViews)) {
+            postUpdatePending = true;
+            try {
+                showCenter(Object::Parse(LR"({"page":"about"})"));
+            } catch (...) {}
         }
     }
     initializeModules();
@@ -1882,6 +1928,9 @@ bool Model::reloadSettings(Text* outError, bool reloadData) {
         }
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
+        server.fileShelfDragMode.store(
+            field(config, L"FileShelfDragMode", L"copy") == L"move" ? 1 : 0,
+            std::memory_order_relaxed);
         notificationInbox.syncFromNotifications(notifications);
     }
     if (server.media && !testPipe()) {
@@ -2067,6 +2116,10 @@ bool Model::configure(View command,const Object& value) {
             if (auto en = mm.TryLookup(L"enabled"); en) require(en.ValueType() == JsonValueType::Boolean, L"多屏开关参数无效");
             if (auto pm = mm.TryLookup(L"perMonitorFullscreenHide"); pm) require(pm.ValueType() == JsonValueType::Boolean, L"逐屏全屏隐藏参数无效");
             data = normalizeMultiMonitorJson(mm);
+        }
+        else if (key==L"FullscreenAllowedProcesses") {
+            require(data.ValueType() == JsonValueType::Array, L"全屏白名单进程必须为数组");
+            data = normalizeFullscreenAllowedProcessesJson(data.GetArray());
         }
         else if (key==L"IslandHotkeys") {
             require(data.ValueType() == JsonValueType::Object, L"全局热键配置必须为对象");
@@ -2506,6 +2559,9 @@ bool Model::configure(View command,const Object& value) {
             clipIgnored);
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
+        server.fileShelfDragMode.store(
+            field(config, L"FileShelfDragMode", L"copy") == L"move" ? 1 : 0,
+            std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
     }
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
@@ -3062,6 +3118,8 @@ void Model::publish(bool animate) {
     {
         auto mmRaw = config.TryLookup(L"MultiMonitor");
         next.multiMonitor = parseMultiMonitorConfigSafe(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{});
+        auto fsAllowRaw = config.TryLookup(L"FullscreenAllowedProcesses");
+        next.fullscreenAllowedProcesses = parseFullscreenAllowedProcessesSafe(fsAllowRaw && fsAllowRaw.ValueType() == JsonValueType::Array ? fsAllowRaw.GetArray() : Array{});
     }
     next.floating = config.GetNamedBoolean(L"Floating");
     next.dockMode = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
@@ -3191,6 +3249,8 @@ void Model::publish(bool animate) {
     next.timerGlow = config.GetNamedBoolean(L"TimerGlowEnabled",false);
     next.updateGlow = config.GetNamedBoolean(L"UpdateGlowEnabled",false) && updater.transferring();
     next.updateAvailable = updater.updateAvailable();
+    next.updateReminderActive = updater.updateAvailable();
+    next.updateAvailableVersion = updater.availableVersion();
     next.musicGlowMode = field(config,L"MusicGlowMode",L"Breath");
     auto parseHex = [](View hex, unsigned fallback) -> unsigned {
         if (hex.size()==7 && hex.front()==L'#') return std::wcstoul(std::wstring(hex.substr(1)).c_str(),nullptr,16)&0xffffff;
@@ -3231,6 +3291,13 @@ void Model::publish(bool animate) {
             pcfg.hoverExpandDelayMs = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"hover_expand_delay_ms", 300.0), 0, 5000, 300);
             pcfg.collapseDelayMs = pe_int_guard::roundDoubleToInt<int>(po.GetNamedNumber(L"collapse_delay_ms", 450.0), 0, 5000, 450);
             pcfg.wheelPagingEnabled = po.GetNamedBoolean(L"wheel_paging_enabled", true);
+            std::optional<std::wstring_view> explicitWheel;
+            std::wstring explicitWheelBuf;
+            if (po.HasKey(L"hover_wheel_action")) {
+                explicitWheelBuf = field(po, L"hover_wheel_action");
+                if (!explicitWheelBuf.empty()) explicitWheel = explicitWheelBuf;
+            }
+            pcfg.hoverWheelAction = persistent::resolveHoverWheelAction(explicitWheel, pcfg.wheelPagingEnabled);
             pcfg.globalClickThrough = po.GetNamedBoolean(L"global_click_through", false);
             pcfg.reducedMotion = po.GetNamedBoolean(L"reduced_motion", false);
             if (po.HasKey(L"widgets") && po.Lookup(L"widgets").ValueType() == JsonValueType::Array) {
@@ -3686,6 +3753,7 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"hover_expand_delay_ms", num(pc.hoverExpandDelayMs));
         po.SetNamedValue(L"collapse_delay_ms", num(pc.collapseDelayMs));
         po.SetNamedValue(L"wheel_paging_enabled", flag(pc.wheelPagingEnabled));
+        po.SetNamedValue(L"hover_wheel_action", str(persistent::hoverWheelActionToString(pc.hoverWheelAction)));
         po.SetNamedValue(L"global_click_through", flag(pc.globalClickThrough));
         po.SetNamedValue(L"reduced_motion", flag(pc.reducedMotion));
         Array wa;
@@ -3714,6 +3782,7 @@ void Model::snapshot(const Object& state) {
         state.SetNamedValue(L"updateReminderActive", flag(updateAvail));
         state.SetNamedValue(L"updateAvailableVersion", str(updater.availableVersion()));
         state.SetNamedValue(L"updateCheckIntervalMs", num(static_cast<double>(updateScheduler.intervalMs())));
+        state.SetNamedValue(L"postUpdatePending", flag(postUpdatePending));
     }
     if (practice.active) {
         state.SetNamedValue(L"gesturePractice",practice.state());
@@ -4487,6 +4556,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     else if (command==L"settings") showCenter(value);
     else if (command==L"settingsFocus") showCenter(Object::Parse(LR"({"page":"focus"})"));
+    else if (command==L"settingsAbout") showCenter(Object::Parse(LR"({"page":"about"})"));
     else if (command==L"settingsCalendar") showCenter(Object::Parse(LR"({"page":"calendar"})"));
     else if (command==L"calendarOpenMeeting") {
         std::string urlUtf8 = wideToUtf8Model(clean(field(value, L"url"), 2048));
@@ -4501,7 +4571,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"message", str(L"已打开会议链接"));
     }
     else if (command==L"pageSeen") {
-        if (value.GetNamedNumber(L"requestId",pendingId)==pendingId) { pendingPage.clear(); pendingAction = nullptr; }
+        if (value.GetNamedNumber(L"requestId",pendingId)==pendingId) { pendingPage.clear(); pendingAction = nullptr; postUpdatePending = false; }
     } else if (command==L"pendingActionSeen") {
         pendingAction = nullptr;
     } else if (command==L"clearError") {
@@ -6349,6 +6419,13 @@ void Model::input() {
                     try {
                         if (cardKey == L"shelf:main") {
                             if (actionKey == L"clear") fileShelf.clear();
+                            else if (actionKey == L"dragAll") {
+                                auto paths = fileShelf.collectDraggablePaths({});
+                                if (!paths.empty()) {
+                                    server.pendingShelfDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+                                    PostMessageW(window, Settings::shelfDragStart, 0, 0);
+                                }
+                            }
                             else if (actionKey.starts_with(L"open:")) fileShelf.openItem(actionKey.substr(5));
                             else if (actionKey.starts_with(L"reveal:")) fileShelf.revealItem(actionKey.substr(7));
                             else if (actionKey.starts_with(L"drag:")) {

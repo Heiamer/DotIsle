@@ -237,6 +237,58 @@ inline bool widgetOccupiesCollisionSlot(bool stackVisible) noexcept {
     return stackVisible;
 }
 
+struct ArrangeWidgetEntry {
+    std::string id;
+    std::string stackId;
+    bool stackVisible = true;
+    bool locked = false;
+};
+
+struct ArrangeFilterResult {
+    std::vector<std::string> lockedIds;
+    std::vector<std::string> movableIds;
+};
+
+// 叠放感知的整理筛选：跳过叠放内隐藏成员，仅将可见主卡纳入锁定占位与网格重排。
+inline ArrangeFilterResult filterWidgetsForArrange(const std::vector<ArrangeWidgetEntry>& entries) {
+    ArrangeFilterResult out{};
+    for (const auto& e : entries) {
+        if (e.id.empty() || !widgetOccupiesCollisionSlot(e.stackVisible)) {
+            continue;
+        }
+        if (e.locked) {
+            out.lockedIds.push_back(e.id);
+        } else {
+            out.movableIds.push_back(e.id);
+        }
+    }
+    return out;
+}
+
+struct StackFollowerSyncUpdate {
+    std::string id;
+    int x = 0;
+    int y = 0;
+    std::string targetDisplay;
+};
+
+// 主卡完成整理或跨屏迁移后，为同 stackId 的隐藏成员生成坐标与目标显示器同步更新。
+inline std::vector<StackFollowerSyncUpdate> computeStackFollowerSync(
+    std::string_view leaderId,
+    std::string_view stackId,
+    int leaderX,
+    int leaderY,
+    std::string_view targetDisplay,
+    const std::vector<ArrangeWidgetEntry>& allEntries) {
+    std::vector<StackFollowerSyncUpdate> out;
+    if (stackId.empty()) return out;
+    for (const auto& e : allEntries) {
+        if (e.id.empty() || e.id == leaderId || e.stackId != stackId) continue;
+        out.push_back(StackFollowerSyncUpdate{e.id, leaderX, leaderY, std::string(targetDisplay)});
+    }
+    return out;
+}
+
 // Local saved coordinates may be treated as persisted only after the IPC write succeeds.
 inline bool persistWriteCommitted(bool writeSucceeded) noexcept {
     return writeSucceeded;

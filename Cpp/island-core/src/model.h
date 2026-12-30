@@ -171,7 +171,7 @@ private:
     unsigned coverSeq = 0;
     Activity notice;
     std::vector<Text> components;
-    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false;
+    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false, postUpdatePending = false;
     struct GesturePractice {
         bool active = false;
         Text owner;

@@ -477,6 +477,7 @@ fullscreen::WindowSnapshot collectFullscreenWindowSnapshot(HWND hwnd, HWND selfW
     snap.processId = static_cast<std::uint32_t>(winPid);
     const auto proc = queryProcessIdentity(winPid);
     snap.processCreateTime = proc.createTime;
+    snap.processFileName = fullscreen::normalizeProcessFileName(proc.imageBaseName);
 
     snap.visible = (IsWindowVisible(hwnd) != FALSE);
     snap.minimized = (IsIconic(hwnd) != FALSE);
@@ -502,9 +503,11 @@ fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
     HMONITOR monitor,
     HWND selfWindow,
     bool enabled,
-    fullscreen::FullscreenGuard& guard) {
+    fullscreen::FullscreenGuard& guard,
+    std::span<const std::wstring> allowedProcesses) {
     fullscreen::EvaluationInput input{};
     input.enabled = enabled;
+    input.allowedProcesses = allowedProcesses;
 
     MONITORINFO info{};
     info.cbSize = sizeof(info);
@@ -540,7 +543,8 @@ bool shouldSuppressTaskbar(
     const std::optional<TaskbarProbe>& probe,
     HWND selfWindow,
     fullscreen::FullscreenGuard* guard,
-    bool enableFullscreenSuppression) {
+    bool enableFullscreenSuppression,
+    std::span<const std::wstring> allowedProcesses) {
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return false;
     APPBARDATA data{};
@@ -554,10 +558,10 @@ bool shouldSuppressTaskbar(
         return false;
     }
     if (guard) {
-        return evaluateFullscreenOnMonitor(monitor, selfWindow, true, *guard).active;
+        return evaluateFullscreenOnMonitor(monitor, selfWindow, true, *guard, allowedProcesses).active;
     }
     fullscreen::FullscreenGuard statelessGuard;
-    return evaluateFullscreenOnMonitor(monitor, selfWindow, true, statelessGuard).active;
+    return evaluateFullscreenOnMonitor(monitor, selfWindow, true, statelessGuard, allowedProcesses).active;
 }
 
 bool isBehindTaskbar(HWND win, HWND tbHwnd) {

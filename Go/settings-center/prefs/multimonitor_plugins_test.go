@@ -52,3 +52,29 @@ func TestMultiMonitorAndPluginCardsSanitization(t *testing.T) {
 		t.Fatalf("unexpected sanitized plugin cards: %+v", pc)
 	}
 }
+
+func TestCursorMonitorAndFullscreenAllowlist(t *testing.T) {
+	if got := NormalizeRoutingMode("cursor_monitor"); got != "CursorMonitor" {
+		t.Fatalf("expected CursorMonitor, got %q", got)
+	}
+	if got := NormalizeRoutingMode("CursorMonitor"); got != "CursorMonitor" {
+		t.Fatalf("expected CursorMonitor, got %q", got)
+	}
+
+	got := SanitizeFullscreenAllowedProcesses([]string{
+		` C:\Program Files\Edge\MSEdge.EXE `,
+		"msedge.exe",
+		"/usr/bin/VLC.exe",
+		"   ",
+		"potplayermini64.exe",
+	})
+	want := []string{"msedge.exe", "vlc.exe", "potplayermini64.exe"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("index %d: expected %q, got %q", i, want[i], got[i])
+		}
+	}
+}

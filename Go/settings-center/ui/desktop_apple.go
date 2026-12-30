@@ -32,14 +32,6 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		rightW = w
 	}
 
-	// 非双栏窄宽兼容单列模式（保障独立 widgetLibraryPanel/appleWidgetsGallery 窄宽度测试）
-	if !split {
-		y = a.widgetLibraryPanel(p, x+16, y+10, w-32) + 14
-		y = a.widgetMaterialShowcase(p, x+16, y, w-32) + 14
-		y = a.widgetGlassConfigPanel(p, x+16, y, w-32) + 14
-		return a.appleWidgetsGridSection(p, s, &t, x+16, y, w-32)
-	}
-
 	if !enableWidgetStudioAI && a.widgetModeTab == 2 {
 		a.widgetModeTab = 0
 	}
@@ -49,6 +41,14 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	}
 	if enableWidgetStudioAI && a.widgetModeTab == 2 {
 		return a.widgetStudioPage(&t, x, y, w)
+	}
+
+	// 非双栏窄宽兼容单列模式（保障独立 widgetLibraryPanel/appleWidgetsGallery 窄宽度测试）
+	if !split {
+		y = a.widgetLibraryPanel(p, x+16, y+10, w-32) + 14
+		y = a.widgetMaterialShowcase(p, x+16, y, w-32) + 14
+		y = a.widgetGlassConfigPanel(p, x+16, y, w-32) + 14
+		return a.appleWidgetsGridSection(p, s, &t, x+16, y, w-32)
 	}
 
 	// -------- 左区：顶部标题与水平下划线分类 Tab + 紧凑搜索框 + 深空精品组件网格 --------

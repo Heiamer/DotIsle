@@ -24,6 +24,7 @@
 #include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
 #include "media_hit_guard_core.h"
+#include "updater_core.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -1479,6 +1480,12 @@ struct Host {
         const wchar_t* notifLabel = !card.notificationsEnabled ? L"开启通知"
             : (card.pauseNotifications ? L"恢复通知（已暂停）" : L"暂停通知（已开启）");
         AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel);
+        const auto badge = updater_core::projectUpdateBadgeState(
+            card.updateAvailable, card.updateReminderActive, card.updateAvailableVersion);
+        if (badge.visible) {
+            AppendMenuW(menu, MF_STRING, 9, badge.trayLabel.c_str());
+        }
+        AppendMenuW(menu, MF_STRING, 8, L"检查更新");
         AppendMenuW(menu, MF_STRING, 5, L"重启点屿");
         AppendMenuW(menu, MF_STRING, 4, L"退出");
         SetForegroundWindow(window);
@@ -1492,6 +1499,8 @@ struct Host {
         case 3: settings.send(L"settings"); break;
         case 7: settings.send(L"toggleAutoStart"); break;
         case 6: settings.send(L"toggleNotifications"); break;
+        case 8: settings.send(L"updateCheck"); break;
+        case 9: settings.send(L"settingsAbout"); break;
         case 5: {
             if (window) ShowWindow(window, SW_HIDE);
             bottom.clear();
@@ -1546,20 +1555,40 @@ struct Host {
         wheel %= WHEEL_DELTA;
         if (!steps) return;
         const auto& card = *frame.activity;
-        if (settings.tier==2 && card.card==Card::extension && card.id==L"shelf:main" && !card.shelfTiles.empty()) {
+        persistent::WheelRouteInput routeIn{};
+        routeIn.tier = settings.tier;
+        routeIn.isShelfCard = (card.card == Card::extension && card.id == L"shelf:main");
+        routeIn.hasShelfTiles = !card.shelfTiles.empty();
+        routeIn.isTodoCard = (card.card == Card::todo);
+        routeIn.todoRowCount = card.todoRows.size();
+        routeIn.hoverAudioControl = (frame.hover == Control::audio);
+        routeIn.cardSwipe = card.swipe;
+        routeIn.wheelPagingEnabled = card.persistent.wheelPagingEnabled;
+        routeIn.hoverWheelAction = card.persistent.hoverWheelAction;
+        const auto route = persistent::resolveIslandWheelRoute(routeIn);
+        if (route == persistent::WheelRoute::ShelfScroll) {
             const float maxX = ActivityLayout::ShelfGrid::maxScroll(ActivityLayout::width, card.shelfTiles.size());
             frame.shelfScrollX = std::clamp(frame.shelfScrollX + (steps > 0 ? -ActivityLayout::ShelfGrid::step : ActivityLayout::ShelfGrid::step), 0.f, maxX);
             dirty = true;
             return;
         }
-        if (settings.tier==2 && card.card==Card::todo && card.todoRows.size()>3) {
+        if (route == persistent::WheelRoute::TodoScroll) {
             int maxScroll = static_cast<int>(card.todoRows.size()) - 3;
             frame.todoScroll = std::clamp(frame.todoScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
             dirty = true;
             return;
         }
-        if (frame.hover==Control::audio) audio(steps*2,false);
-        else if (card.swipe || card.persistent.wheelPagingEnabled) {
+        if (route == persistent::WheelRoute::AudioVolume) {
+            audio(steps * 2, false);
+            return;
+        }
+        if (route == persistent::WheelRoute::MediaTrack) {
+            if (media && frame.live) {
+                media->enqueue(steps > 0 ? Control::previous : Control::next, *frame.live);
+            }
+            return;
+        }
+        if (route == persistent::WheelRoute::CycleCards) {
             pagerScrolledAt = Clock::now();
             const bool isCompactPager = (settings.tier == 0 && frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.layoutStyle == persistent::LayoutStyle::CompactPager);
             if (isCompactPager) {
@@ -1690,7 +1719,7 @@ struct Host {
     int pressedShelfDelete = -1;
     bool pressedShelfClear = false;
 
-    void pointer(UINT message, LPARAM param) {
+    void pointer(UINT message, LPARAM param, bool fromSecondary = false) {
         const float scale = dpi/96.f;
         const float xpos = GET_X_LPARAM(param)/scale - (canvasWidth-frame.width)/2;
         const float ypos = GET_Y_LPARAM(param)/scale - top;
@@ -1764,11 +1793,11 @@ struct Host {
             dirty = true;
         }
         if (message==WM_LBUTTONDOWN) {
-            SetCapture(window);
+            if (!fromSecondary) SetCapture(window);
             dragging = false;
             swiping = false;
             grab = down = {GET_X_LPARAM(param),GET_Y_LPARAM(param)};
-            ClientToScreen(window,&down);
+            if (!fromSecondary) ClientToScreen(window,&down);
             frame.pressed = hit;
             pressedPluginAction = pluginActionKey(card,hit);
             pressedStripTile.clear();
@@ -1867,8 +1896,15 @@ struct Host {
                     frame.pressed = Control::none;
                     ReleaseCapture();
                     if (!dragPath.empty()) {
+                        const auto dragMode = settings.fileShelfDragMode.load(std::memory_order_relaxed) == 1
+                            ? file_shelf_core::FileShelfDragMode::Move
+                            : file_shelf_core::FileShelfDragMode::Copy;
                         DWORD dropEffect = DROPEFFECT_NONE;
-                        FileShelf::startOleDrag({dragPath}, &dropEffect);
+                        FileShelf::startOleDrag(
+                            {dragPath},
+                            &dropEffect,
+                            static_cast<DWORD>(file_shelf_core::resolveAllowedDragEffects(dragMode)),
+                            static_cast<DWORD>(file_shelf_core::resolvePreferredDragEffect(dragMode)));
                         if (dropEffect != DROPEFFECT_NONE) {
                             settings.send(L"shelfDragCompleted", dragPath, static_cast<double>(dropEffect));
                             SetEvent(settings.wake.value);
@@ -1881,6 +1917,7 @@ struct Host {
             if (message == WM_LBUTTONUP && (pressedShelfClear || pressedShelfDelete >= 0 || pressedShelfIndex >= 0)) {
                 const bool doClear = pressedShelfClear && ActivityLayout::shelfClearBox(ActivityLayout::width).contains(cardX, cardY);
                 const int doDel = pressedShelfDelete;
+                const int doOpen = pressedShelfIndex;
                 pressedShelfClear = false;
                 pressedShelfDelete = -1;
                 pressedShelfIndex = -1;
@@ -1891,6 +1928,10 @@ struct Host {
                     SetEvent(settings.wake.value);
                 } else if (doDel >= 0 && static_cast<size_t>(doDel) < card.shelfTiles.size() && nextHoverDel == doDel) {
                     settings.send(L"shelfRemove", card.shelfTiles[static_cast<size_t>(doDel)].id);
+                    SetEvent(settings.wake.value);
+                } else if (doOpen >= 0 && static_cast<size_t>(doOpen) < card.shelfTiles.size() && nextHoverItem == doOpen &&
+                           !card.shelfTiles[static_cast<size_t>(doOpen)].missing) {
+                    settings.send(L"shelfOpen", card.shelfTiles[static_cast<size_t>(doOpen)].id);
                     SetEvent(settings.wake.value);
                 }
                 dirty = true;
@@ -2064,6 +2105,15 @@ struct Host {
             return;
         }
         if (pressed!=hit) return;
+        if (hit == Control::surface && card.updateAvailable && card.updateReminderActive &&
+            !frame.hiddenStrip && frame.width >= 72.f && frame.height >= 28.f) {
+            const float dx = xpos - (frame.width - 12.f);
+            const float dy = ypos - 10.f;
+            if ((dx * dx + dy * dy) <= (12.f * 12.f)) {
+                settings.send(L"settingsAbout");
+                return;
+            }
+        }
         const auto mediaRelease = media_guard::resolveMediaReleaseAction(pressed, hit, mediaGuardCtx);
         if (mediaRelease == media_guard::MediaReleaseAction::EnqueueTransport) {
             if (media && frame.live && !frame.live->key.empty()) {
@@ -2328,8 +2378,15 @@ struct Host {
             case Settings::shelfDragStart: {
                 auto paths = host->settings.pendingShelfDrag.exchange(nullptr);
                 if (paths && !paths->empty()) {
+                    const auto dragMode = host->settings.fileShelfDragMode.load(std::memory_order_relaxed) == 1
+                        ? file_shelf_core::FileShelfDragMode::Move
+                        : file_shelf_core::FileShelfDragMode::Copy;
                     DWORD dropEffect = DROPEFFECT_NONE;
-                    FileShelf::startOleDrag(*paths, &dropEffect);
+                    FileShelf::startOleDrag(
+                        *paths,
+                        &dropEffect,
+                        static_cast<DWORD>(file_shelf_core::resolveAllowedDragEffects(dragMode)),
+                        static_cast<DWORD>(file_shelf_core::resolvePreferredDragEffect(dragMode)));
                     if (dropEffect != DROPEFFECT_NONE) {
                         for (const auto& dragged : *paths) {
                             host->settings.send(L"shelfDragCompleted", dragged, static_cast<double>(dropEffect));
@@ -2769,6 +2826,55 @@ struct Host {
             dropTarget->Release();
             dropTarget = nullptr;
         }
+        secondaryIslands.setInputCallbacks(multi_monitor::SecondaryInputCallbacks{
+            .onPointer = [this, aliveGuard](UINT message, int clientX, int clientY, UINT secondaryDpi) {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                if (!frame.activity) return;
+                const float secScale = static_cast<float>(multi_monitor::clampDpi(secondaryDpi)) / 96.f;
+                const float mainScale = static_cast<float>(dpi) / 96.f;
+                const int mappedX = static_cast<int>(std::lround((static_cast<float>(clientX) / secScale) * mainScale));
+                const int mappedY = static_cast<int>(std::lround((static_cast<float>(clientY) / secScale) * mainScale));
+                pointer(message, MAKELPARAM(mappedX, mappedY), /*fromSecondary=*/true);
+            },
+            .onLeave = [this, aliveGuard]() {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                frame.hover = Control::none;
+                frame.hasCursor = false;
+                frame.todoHoverRow = -1;
+                frame.stripHoverTile = -1;
+                frame.edgePeekHovered = false;
+                hoverEntering = false;
+                edgeEntering = false;
+                if (edgeRevealed) {
+                    edgeLeaving = true;
+                    edgeLeaveAt = Clock::now();
+                }
+                if (hovering) {
+                    hoverLeaving = true;
+                    hoverLeaveAt = Clock::now();
+                }
+                dirty = true;
+            },
+            .onRightClick = [this, aliveGuard]() {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                if (!frame.activity) return;
+                if (frame.hiddenStrip || hiddenMini) {
+                    opening = true;
+                    activity = Clock::now();
+                    settings.send(L"toggleVisibility");
+                } else if (!frame.activity->taskbar.enabled && frame.activity->card != Card::notice) {
+                    settings.tier = 0;
+                    opening = false;
+                    activity = Clock::now();
+                    settings.send(L"toggleVisibility");
+                }
+                dirty = true;
+            },
+            .onWheel = [this, aliveGuard](int delta) {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                scroll(delta);
+            },
+        });
         secondaryIslands.setDropCallbacks(multi_monitor::SecondaryDropCallbacks{
             .onDrop = [this, aliveGuard](std::vector<std::wstring> paths) {
                 if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
@@ -2970,6 +3076,7 @@ struct Host {
         fullscreenGuard.reset();
         taskbarFullscreenGuard.reset();
         bool lastHideFullscreen = true;
+        std::vector<std::wstring> lastFullscreenAllowedProcesses;
         Clock::time_point renderRetry{};
         std::optional<Clock::time_point> retireRendererAt;
         while (!closing) {
@@ -3054,12 +3161,13 @@ struct Host {
                 dirty = true;
             }
             const bool hideFullscreenCfg = frame.activity ? frame.activity->hideFullscreen : true;
-            if (hideFullscreenCfg != lastHideFullscreen) {
+            const std::vector<std::wstring> emptyAllowedProcesses;
+            const auto& allowedFullscreenProcesses = frame.activity ? frame.activity->fullscreenAllowedProcesses : emptyAllowedProcesses;
+            if (hideFullscreenCfg != lastHideFullscreen || allowedFullscreenProcesses != lastFullscreenAllowedProcesses) {
                 lastHideFullscreen = hideFullscreenCfg;
-                if (!hideFullscreenCfg) {
-                    fullscreenGuard.reset();
-                    taskbarFullscreenGuard.reset();
-                }
+                lastFullscreenAllowedProcesses = allowedFullscreenProcesses;
+                fullscreenGuard.reset();
+                taskbarFullscreenGuard.reset();
                 fullscreenDirty = true;
             }
             if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
@@ -3069,7 +3177,7 @@ struct Host {
                 fullscreenDirty = false;
                 secondaryIslands.markFullscreenDirty();
                 HMONITOR islandMon = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
-                auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard);
+                auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard, allowedFullscreenProcesses);
                 const bool full = fsResult.fullscreenDetected;
                 const bool suppressed = fsResult.active;
                 settings.fullscreenTriggerWindow = fsResult.triggerWindow;
@@ -3212,7 +3320,8 @@ struct Host {
                         tbProbe,
                         taskbar.window,
                         &taskbarFullscreenGuard,
-                        card.hideFullscreen);
+                        card.hideFullscreen,
+                        card.fullscreenAllowedProcesses);
                     tbSuppressed = tbFullscreenSuppressed || (!tbPreviewOnly && !tbHostSupported);
                     tbIdleHidden = !tbPreviewOnly && (
                         (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule) ||

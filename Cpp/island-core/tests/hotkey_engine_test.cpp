@@ -27,6 +27,7 @@ void testDefaultsAndMetadata() {
   CHECK(defs.get(HotkeyAction::ToggleVisibility) == "Ctrl+Alt+F9");
   CHECK(defs.get(HotkeyAction::CycleActivity) == "Ctrl+Alt+F10");
   CHECK(defs.get(HotkeyAction::ExitApp) == "Ctrl+Alt+F11");
+  CHECK(defs.get(HotkeyAction::ToggleWidgetPeek) == "Ctrl+Alt+F8");
 
   CHECK(parseActionId("toggleTier") == HotkeyAction::ToggleTier);
   CHECK(parseActionId("toggleVisibility") == HotkeyAction::ToggleVisibility);
@@ -162,6 +163,7 @@ void testConflictDetection() {
   allDisabled.set(HotkeyAction::ToggleVisibility, "   ");
   allDisabled.set(HotkeyAction::CycleActivity, "");
   allDisabled.set(HotkeyAction::ExitApp, "");
+  allDisabled.set(HotkeyAction::ToggleWidgetPeek, "");
   auto vDisabled = validateBindings(allDisabled);
   CHECK(vDisabled.ok);
   for (const auto& b : vDisabled.canonicalConfig.bindings) {
@@ -246,13 +248,13 @@ void testRuntimeManagerRebindDisableAndRollback() {
       [&](int id) { return os.unreg(id); });
 
   // 1. Startup with one key occupied by another app (rollbackOnFailure=false):
-  //    must register the other 3 and honestly report conflict with err=1409.
+  //    must register the other 4 (including ToggleWidgetPeek default Ctrl+Alt+F8) and honestly report conflict with err=1409.
   os.occupiedByOtherApp = {kModControl | kModAlt, 0x76u};  // Ctrl+Alt+F7
   auto rep1 = mgr.applyConfig(HotkeyConfigMap::defaults(), "", false);
   CHECK(!rep1.allSucceeded);
-  CHECK(rep1.registeredCount == 3);
+  CHECK(rep1.registeredCount == 4);
   CHECK(rep1.failedCount == 1);
-  CHECK(rep1.disabledCount == kActionCount - 4);
+  CHECK(rep1.disabledCount == kActionCount - 5);
   CHECK(rep1.errorCode == "OS_HOTKEY_CONFLICT");
   CHECK(rep1.conflictHotkeyId == "toggleTier");
   CHECK(rep1.entries[0].status == RegistrationStatus::Conflict);
@@ -276,8 +278,8 @@ void testRuntimeManagerRebindDisableAndRollback() {
   cfg2.set(HotkeyAction::ExitApp, "");
   auto rep2 = mgr.applyConfig(cfg2, "", true);
   CHECK(rep2.allSucceeded);
-  CHECK(rep2.registeredCount == 3);
-  CHECK(rep2.disabledCount == kActionCount - 3);
+  CHECK(rep2.registeredCount == 4);
+  CHECK(rep2.disabledCount == kActionCount - 4);
   CHECK(rep2.failedCount == 0);
   CHECK(mgr.isRegistered(HotkeyAction::ToggleTier));
   CHECK(!mgr.isRegistered(HotkeyAction::ExitApp));
@@ -289,7 +291,7 @@ void testRuntimeManagerRebindDisableAndRollback() {
   cfgSwap.set(HotkeyAction::CycleActivity, "Ctrl+Alt+F9");
   auto repSwap = mgr.applyConfig(cfgSwap, "", true);
   CHECK(repSwap.allSucceeded);
-  CHECK(repSwap.registeredCount == 3);
+  CHECK(repSwap.registeredCount == 4);
 
   // 4. Update with OS conflict + rollbackOnFailure=true:
   //    must fail AND atomically restore previous registrations!
@@ -304,7 +306,7 @@ void testRuntimeManagerRebindDisableAndRollback() {
   CHECK(mgr.isRegistered(HotkeyAction::ToggleTier));
   CHECK(mgr.isRegistered(HotkeyAction::ToggleVisibility));
   CHECK(mgr.isRegistered(HotkeyAction::CycleActivity));
-  CHECK(os.idToKey.size() == 3);
+  CHECK(os.idToKey.size() == 4);
 
   // 5. Rollback restore failure must not claim the old hotkey is still registered.
   os.occupiedByOtherApp = {0, 0};
@@ -335,14 +337,14 @@ void testRuntimeManagerRebindDisableAndRollback() {
 
 void testWorkflowExtensionsAndSuggestion() {
   const auto defs = HotkeyConfigMap::defaults();
-  // All 6 new workflow hotkeys are default-disabled so existing bindings are untouched.
+  // 6 workflow hotkeys are default-disabled; ToggleWidgetPeek defaults to Ctrl+Alt+F8.
   CHECK(defs.get(HotkeyAction::OpenClipboard).empty());
   CHECK(defs.get(HotkeyAction::OpenFileShelf).empty());
   CHECK(defs.get(HotkeyAction::ApproveAiSession).empty());
   CHECK(defs.get(HotkeyAction::RejectAiSession).empty());
   CHECK(defs.get(HotkeyAction::ToggleFocusTimer).empty());
   CHECK(defs.get(HotkeyAction::JoinActiveMeeting).empty());
-  CHECK(defs.get(HotkeyAction::ToggleWidgetPeek).empty());
+  CHECK(defs.get(HotkeyAction::ToggleWidgetPeek) == "Ctrl+Alt+F8");
 
   CHECK(parseActionId("openClipboard") == HotkeyAction::OpenClipboard);
   CHECK(parseActionId("openFileShelf") == HotkeyAction::OpenFileShelf);
@@ -360,7 +362,7 @@ void testWorkflowExtensionsAndSuggestion() {
   CHECK(actionFromWin32Id(15) == HotkeyAction::JoinActiveMeeting);
   CHECK(actionFromWin32Id(16) == HotkeyAction::ToggleWidgetPeek);
 
-  // Legacy 4-key JSON still parses cleanly with new workflow actions defaulting to disabled.
+  // Legacy 4-key JSON still parses cleanly with workflow actions defaulting cleanly (ToggleWidgetPeek -> Ctrl+Alt+F8).
   HotkeyConfigMap legacyParsed;
   std::string errCode, errZh;
   CHECK(parseHotkeyConfigJson(
@@ -368,7 +370,7 @@ void testWorkflowExtensionsAndSuggestion() {
       legacyParsed, &errCode, &errZh, true));
   CHECK(legacyParsed.get(HotkeyAction::OpenClipboard).empty());
   CHECK(legacyParsed.get(HotkeyAction::JoinActiveMeeting).empty());
-  CHECK(legacyParsed.get(HotkeyAction::ToggleWidgetPeek).empty());
+  CHECK(legacyParsed.get(HotkeyAction::ToggleWidgetPeek) == "Ctrl+Alt+F8");
 
   // Alternative hotkey suggestion avoids current conflict, already-bound keys, and reserved keys.
   const auto pV = parseHotkey("Ctrl+Alt+V");

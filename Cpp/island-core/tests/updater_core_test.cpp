@@ -672,6 +672,26 @@ void testZipArchivePreflightBlocksZipSlipAndSymlinks() {
     }
 }
 
+void testPostUpdateFlagAndBadgeProjection() {
+    const std::array<std::wstring_view, 2> argsWithFlag = {L"--demo", L"--post-update"};
+    const std::array<std::wstring_view, 2> argsWithoutFlag = {L"--demo", L"--wait-pid"};
+    CHECK(parsePostUpdateLaunchFlag(argsWithFlag), "--post-update flag must be detected");
+    CHECK(!parsePostUpdateLaunchFlag(argsWithoutFlag), "absent --post-update must return false");
+    CHECK(!parsePostUpdateLaunchFlag({}), "empty args must return false");
+
+    const auto visible = projectUpdateBadgeState(true, true, L"6.0.4");
+    CHECK(visible.visible && visible.version == L"6.0.4" &&
+          visible.trayLabel == L"发现新版本 v6.0.4" && visible.targetPage == L"about",
+          "active unskipped update projects visible badge with about route");
+
+    const auto skipped = projectUpdateBadgeState(true, false, L"6.0.4");
+    CHECK(!skipped.visible && skipped.trayLabel.empty(),
+          "skipped update must suppress badge projection");
+
+    const auto none = projectUpdateBadgeState(false, false, L"");
+    CHECK(!none.visible, "no update available must keep badge hidden");
+}
+
 } // namespace
 
 int main() {
@@ -681,6 +701,7 @@ int main() {
     testPersistedSkippedVersionThreeStatesAndCorruptionProtection();
     testExitCodeForApplyOutcomeAllStages();
     testZipArchivePreflightBlocksZipSlipAndSymlinks();
+    testPostUpdateFlagAndBadgeProjection();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "updater_core_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);

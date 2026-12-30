@@ -4,10 +4,15 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +32,21 @@ import (
 // build every 90 ms while music plays. A lower percentage pulls the target close
 // to live data, and the soft limit only bites on a pathological page; the runtime
 // still exceeds it rather than fail an allocation.
+func openCrashBundleDirectory(bundlePath string) error {
+	clean := filepath.Clean(strings.TrimSpace(bundlePath))
+	if clean == "" || clean == "." {
+		return errors.New("诊断包路径为空")
+	}
+	if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+		return exec.Command("explorer.exe", "/select,"+clean).Start()
+	}
+	parent := filepath.Dir(clean)
+	if info, err := os.Stat(parent); err == nil && info.IsDir() {
+		return exec.Command("explorer.exe", parent).Start()
+	}
+	return fmt.Errorf("诊断包目录不存在：%s", parent)
+}
+
 func tuneGC() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(96 << 20)
@@ -133,6 +153,10 @@ func main() {
 		return island.LaunchCore(data)
 	}
 	app.OnReconnect = pumpCtrl.Wake
+	app.OnResetCrashCircuit = func() error {
+		return pumpCtrl.ResetCircuit()
+	}
+	app.OnOpenCrashBundleDir = openCrashBundleDirectory
 	center := &centerWindow{
 		app:          app,
 		released:     *warm,

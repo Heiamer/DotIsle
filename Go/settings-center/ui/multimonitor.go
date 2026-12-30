@@ -7,7 +7,10 @@ import (
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
+
+var fullscreenAllowlistDraft string
 
 type mmDisplayItem struct {
 	id      string
@@ -146,8 +149,8 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 		modeTitle = "多屏消息与展开路由模式（开启总开关或勾选下方副屏后生效）"
 	}
 	label60(modeTitle, x+20, rowY+12, 13, subTitleColor, 600, w-40).Style(s.Overflow(s.Clip))
-	modeLabels := []string{"全屏镜像", "仅主屏通知", "跟随活动屏"}
-	modeKeys := []string{"Mirror", "PrimaryOnly", "ActiveMonitor"}
+	modeLabels := []string{"全屏镜像", "仅主屏通知", "跟随活动屏", "跟随鼠标屏"}
+	modeKeys := []string{"Mirror", "PrimaryOnly", "ActiveMonitor", "CursorMonitor"}
 	selectedMode := 0
 	for i, k := range modeKeys {
 		if cfg.RoutingMode == k {
@@ -185,7 +188,7 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 	// 4. 副屏列表
 	if len(secondary) == 0 {
 		label60("当前仅检测到主显示器，接入扩展副屏后可在此单独启用副屏灵动岛。", x+20, rowY+16, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
-		return cursor + cardH
+		return a.islandFullscreenAllowlist60(t, x, cursor+cardH+12, w)
 	}
 
 	listHint := fmt.Sprintf("选择启用副屏（已检测到 %d 块扩展屏）", len(secondary))
@@ -213,5 +216,131 @@ func (a *App) islandMultiMonitor60(t *tokens60, x, y, w float32) float32 {
 		}).Disabled(!canWrite).Label("副屏开关 " + d.label)
 		rowY += dispRowH
 	}
-	return cursor + cardH
+	return a.islandFullscreenAllowlist60(t, x, cursor+cardH+12, w)
+}
+
+func (a *App) fullscreenAllowedProcesses() []string {
+	raw, _ := a.settings()["FullscreenAllowedProcesses"].([]any)
+	list := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		if str, ok := entry.(string); ok {
+			list = append(list, str)
+		}
+	}
+	return prefs.SanitizeFullscreenAllowedProcesses(list)
+}
+
+func (a *App) saveFullscreenAllowedProcesses(list []string) {
+	clean := prefs.SanitizeFullscreenAllowedProcesses(list)
+	raw := make([]any, 0, len(clean))
+	for _, item := range clean {
+		raw = append(raw, item)
+	}
+	a.pushNative("FullscreenAllowedProcesses", raw)
+}
+
+func (a *App) islandFullscreenAllowlist60(t *tokens60, x, y, w float32) float32 {
+	canWrite := a.Connected || a.onCommand != nil
+	list := a.fullscreenAllowedProcesses()
+	presets := []string{"msedge.exe", "chrome.exe", "vlc.exe", "potplayermini64.exe"}
+
+	const headerH = float32(66)
+	const inputRowH = float32(52)
+	const presetRowH = float32(44)
+	const itemRowH = float32(36)
+	listH := float32(38)
+	if len(list) > 0 {
+		listH = float32(len(list))*itemRowH + 12
+	}
+	cardH := headerH + inputRowH + presetRowH + listH + 12
+	card60(t, x, y, w, cardH, themes.RadiusCard60)
+
+	heading60("全屏免打扰白名单进程", x+20, y+14, 15, t.text, w-40)
+	label60("名单内的进程全屏播放或演示时仍保持灵动岛显示（不区分大小写，输入进程名如 msedge.exe）", x+20, y+38, 12, t.secondary, 400, w-40).Style(s.Overflow(s.Clip))
+
+	rowY := y + headerH
+	rule60(t, x+20, rowY, w-40)
+
+	commitAdd := func() {
+		if !canWrite {
+			return
+		}
+		norm := prefs.NormalizeProcessFileName(fullscreenAllowlistDraft)
+		if norm == "" {
+			return
+		}
+		next := append(append([]string{}, list...), norm)
+		a.saveFullscreenAllowedProcesses(next)
+		fullscreenAllowlistDraft = ""
+		a.requestRebuild()
+	}
+
+	draftSig := ui.NewSignal(fullscreenAllowlistDraft)
+	ui.Effect(func() { fullscreenAllowlistDraft = draftSig.Get() })
+	ti := ui.TextInput(draftSig).Placeholder("输入进程名，例如 msedge.exe / vlc.exe").OnSubmit(commitAdd)
+	input := ti.Style(s.Position(s.Absolute), s.Left(x+20), s.Top(rowY+10), s.Width(max(float32(140), w-132)), s.Height(34), s.FontSize(13), s.TextColor(Col(t.text)))
+	fieldStyle(&input, &a.Palette)
+	Button60(t, "fs-allow-add", x+w-100, rowY+10, 80, 34, "添加", "", ButtonKindPrimary, canWrite, commitAdd)
+
+	rowY += inputRowH
+	label60("常用快捷添加：", x+20, rowY+12, 12, t.secondary, 500, 92)
+	chipX := x + 114
+	for _, preset := range presets {
+		preset := preset
+		exists := false
+		for _, cur := range list {
+			if strings.EqualFold(cur, preset) {
+				exists = true
+				break
+			}
+		}
+		chipW := min(float32(126), max(float32(78), float32(len(preset))*7.2+20))
+		if chipX+chipW > x+w-20 {
+			break
+		}
+		kind := ButtonKindSecondary
+		if exists {
+			kind = ButtonKindChipOn
+		}
+		Button60(t, "fs-preset-"+preset, chipX, rowY+6, chipW, 28, preset, "", kind, canWrite, func() {
+			if exists {
+				filtered := make([]string, 0, len(list))
+				for _, cur := range list {
+					if !strings.EqualFold(cur, preset) {
+						filtered = append(filtered, cur)
+					}
+				}
+				a.saveFullscreenAllowedProcesses(filtered)
+			} else {
+				a.saveFullscreenAllowedProcesses(append(append([]string{}, list...), preset))
+			}
+		})
+		chipX += chipW + 8
+	}
+
+	rowY += presetRowH
+	rule60(t, x+20, rowY, w-40)
+	if len(list) == 0 {
+		label60("当前未配置白名单进程，所有全屏应用均自动隐藏灵动岛。", x+20, rowY+12, 12, t.muted, 400, w-40).Style(s.Overflow(s.Clip))
+		return y + cardH
+	}
+	rowY += 6
+	for i, proc := range list {
+		proc := proc
+		if i > 0 {
+			rule60(t, x+20, rowY, w-40)
+		}
+		label60(proc, x+20, rowY+9, 13, t.text, 500, w-120).Style(s.Overflow(s.Clip))
+		Button60(t, "fs-remove-"+proc, x+w-88, rowY+4, 68, 28, "移除", "", ButtonKindSecondary, canWrite, func() {
+			filtered := make([]string, 0, len(list))
+			for _, cur := range list {
+				if !strings.EqualFold(cur, proc) {
+					filtered = append(filtered, cur)
+				}
+			}
+			a.saveFullscreenAllowedProcesses(filtered)
+		})
+		rowY += itemRowH
+	}
+	return y + cardH
 }

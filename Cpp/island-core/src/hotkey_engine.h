@@ -64,7 +64,7 @@ inline constexpr std::array<HotkeyActionMeta, kActionCount> kActionTable = {{
     {HotkeyAction::RejectAiSession, 13, "rejectAiSession", "", "拒绝 AI 会话请求"},
     {HotkeyAction::ToggleFocusTimer, 14, "toggleFocusTimer", "", "开始/暂停专注计时"},
     {HotkeyAction::JoinActiveMeeting, 15, "joinActiveMeeting", "", "加入当前会议"},
-    {HotkeyAction::ToggleWidgetPeek, 16, "toggleWidgetPeek", "", "顶层速览桌面小组件"},
+    {HotkeyAction::ToggleWidgetPeek, 16, "toggleWidgetPeek", "Ctrl+Alt+F8", "顶层速览桌面小组件"},
 }};
 
 inline const HotkeyActionMeta& actionMeta(HotkeyAction action) noexcept {

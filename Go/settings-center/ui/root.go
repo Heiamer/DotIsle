@@ -57,64 +57,67 @@ const (
 // App is the whole control center state; the view reads it, click handlers and
 // the island pump mutate it on the main thread through Window.Update.
 type App struct {
-	mailOtpEnabled      atomic.Bool
-	mailNotifyMuted     atomic.Bool
-	mailPollGate        mailbox.PollGate
-	mailCancelMu        sync.Mutex
-	mailCancel          context.CancelFunc
-	mail                mailState
-	mailOpen            bool
-	calendarForm        calendarFormState
-	quotaFields         quotaFields
-	quotaSources        quotaSourcePanel
-	quotaLoginMu        sync.Mutex
-	quotaLoginCancel    context.CancelFunc
-	quotaLoginGen       uint64
-	Prefs               prefs.Preferences
-	PrefsReadOnly       bool
-	PrefsLoadErr        error
-	Data                string
-	StartupRecovery     prefs.MigrationRecoveryResult
-	StartupRecoveryErr  error
-	State               map[string]any
-	packetAt            time.Time
-	Connected           bool
-	ConnErr             string
-	ConnErrDetail       *diagnostics.ConnErrorInfo
-	ConnTracker         *diagnostics.ConnStatusTracker
-	ErrorRing           *diagnostics.ErrorRingBuffer
-	diagMu              sync.RWMutex
-	diagVersion         string
-	diagConfigSnap      map[string]any
-	diagPrefsSnap       map[string]any
-	diagPrefsStatus     diagnostics.PrefsDiagStatus
-	CrashCircuitOpen    bool
-	CrashBundlePath     string
-	RecoveryNotice      string
-	diagCircuitOpen     bool
-	diagCrashBundlePath string
-	diagRecoveryNotice  string
-	Page                int
-	SettingsTab         uint8
-	settingsPanel       settingsPanelState
-	general60           generalSettingsState60
-	hotkeys60           hotkeyPanelState60
-	musicStage          musicStage60
-	IslandTab           uint8
-	Scroll              [20]ui.ScrollState
-	contentH            [20]float32 // measured page content height, drives the scroll bounds
-	Palette             Palette
-	Win                 *mygo.Window
-	ShowCenter          func() // Restores the resident window or recreates it after idle release.
-	OnLaunchCore        func() error
-	OnReconnect         func()
-	OnExportDiagnostics func() (string, error)
-	asyncRequests       atomic.Int32
-	overview            overviewState
-	layout              prefs.CenterLayout
-	layoutLoaded        bool
-	navigationOpen      bool
-	clickGuard          *clickRefreshGuard
+	mailOtpEnabled        atomic.Bool
+	mailNotifyMuted       atomic.Bool
+	mailPollGate          mailbox.PollGate
+	mailCancelMu          sync.Mutex
+	mailCancel            context.CancelFunc
+	mail                  mailState
+	mailOpen              bool
+	calendarForm          calendarFormState
+	quotaFields           quotaFields
+	quotaSources          quotaSourcePanel
+	quotaLoginMu          sync.Mutex
+	quotaLoginCancel      context.CancelFunc
+	quotaLoginGen         uint64
+	Prefs                 prefs.Preferences
+	PrefsReadOnly         bool
+	PrefsLoadErr          error
+	Data                  string
+	StartupRecovery       prefs.MigrationRecoveryResult
+	StartupRecoveryErr    error
+	State                 map[string]any
+	packetAt              time.Time
+	Connected             bool
+	ConnErr               string
+	ConnErrDetail         *diagnostics.ConnErrorInfo
+	ConnTracker           *diagnostics.ConnStatusTracker
+	ErrorRing             *diagnostics.ErrorRingBuffer
+	diagMu                sync.RWMutex
+	diagVersion           string
+	diagConfigSnap        map[string]any
+	diagPrefsSnap         map[string]any
+	diagPrefsStatus       diagnostics.PrefsDiagStatus
+	CrashCircuitOpen      bool
+	CrashBundlePath       string
+	RecoveryNotice        string
+	diagCircuitOpen       bool
+	diagCrashBundlePath   string
+	diagRecoveryNotice    string
+	Page                  int
+	SettingsTab           uint8
+	settingsPanel         settingsPanelState
+	general60             generalSettingsState60
+	hotkeys60             hotkeyPanelState60
+	musicStage            musicStage60
+	IslandTab             uint8
+	Scroll                [20]ui.ScrollState
+	contentH              [20]float32 // measured page content height, drives the scroll bounds
+	Palette               Palette
+	Win                   *mygo.Window
+	ShowCenter            func() // Restores the resident window or recreates it after idle release.
+	OnLaunchCore          func() error
+	OnReconnect           func()
+	OnExportDiagnostics   func() (string, error)
+	OnResetCrashCircuit   func() error
+	OnOpenCrashBundleDir  func(path string) error
+	OnCopyCrashBundlePath func(path string) bool
+	asyncRequests         atomic.Int32
+	overview              overviewState
+	layout                prefs.CenterLayout
+	layoutLoaded          bool
+	navigationOpen        bool
+	clickGuard            *clickRefreshGuard
 
 	pluginImporting   bool
 	extensionPending  map[string]bool
@@ -686,6 +689,12 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 	if connected && connErr == "" {
 		a.ConnTracker.RecordConnected(now)
 		a.ConnErrDetail = nil
+		a.CrashCircuitOpen = false
+		a.RecoveryNotice = ""
+		a.diagMu.Lock()
+		a.diagCircuitOpen = false
+		a.diagRecoveryNotice = ""
+		a.diagMu.Unlock()
 	} else if connErr != "" || detail != nil {
 		var info diagnostics.ConnErrorInfo
 		if detail != nil {

@@ -1122,6 +1122,7 @@ bool ClipboardHistory::presentCard(Activity& card, bool enabled) const {
     }
     const auto& activeItem = entries[activeIdx];
     card.detail = activeItem.preview;
+    card.buttons.push_back({L"paste:" + activeItem.id, shown > 1 ? (L"粘贴 #" + std::to_wstring(activeIdx + 1)) : L"自动粘贴", true});
     card.buttons.push_back({L"copy:" + activeItem.id, shown > 1 ? (L"回写 #" + std::to_wstring(activeIdx + 1)) : L"回写复制", true});
     card.buttons.push_back({L"pin:" + activeItem.id, activeItem.pinned ? L"取消置顶" : L"置顶", true});
     card.buttons.push_back({L"remove:" + activeItem.id, L"删除", true});

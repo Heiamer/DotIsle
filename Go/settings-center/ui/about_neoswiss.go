@@ -547,7 +547,7 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 			label = "正在读取…"
 		}
 		by := y + 40
-		if phase == "ready" {
+		if phase == "ready" || phase == "available" {
 			by = y + 18
 		}
 		Button60(&t, "about-"+cmd, x+w-166, by, 146, 36, label, "", ButtonKindPrimary, a.Connected && !a.updateReviewLoading, func() {
@@ -557,6 +557,11 @@ func (a *App) aboutNeoSwissBody(p *Palette, x, y, w float32) float32 {
 				a.command(cmd, nil)
 			}
 		}).Label("更新" + cmd)
+	}
+	if phase == "available" {
+		Button60(&t, "about-skip", x+w-166, y+64, 146, 30, "跳过此版本", "", ButtonKindSecondary, a.Connected && !a.updateReviewLoading, func() {
+			a.command("updateSkip", nil)
+		}).Label("跳过此版本")
 	}
 	if phase == "ready" {
 		Button60(&t, "about-cancel", x+w-166, y+64, 146, 30, "取消更新", "", ButtonKindSecondary, a.Connected, func() { a.command("updateCancel", nil) }).Label("取消就绪的更新")

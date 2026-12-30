@@ -77,7 +77,8 @@ public:
         bool enabled,
         SnapshotWindowFn&& snapshotWindow,
         std::int32_t coverTolerancePx = 2,
-        std::span<const mm_runtime::ZOrderWindowInfo> zOrderBaseline = {}) {
+        std::span<const mm_runtime::ZOrderWindowInfo> zOrderBaseline = {},
+        std::span<const std::wstring> allowedProcesses = {}) {
         std::unique_lock lock(mutex_);
 
         // Consume only events already observed. A WinEvent during lookup belongs to the next pass.
@@ -122,6 +123,7 @@ public:
             input.islandMonitorBounds = mon.bounds;
             input.coverTolerancePx = coverTolerancePx;
             input.foreground = foreground;
+            input.allowedProcesses = allowedProcesses;
 
             if (enabled && entry.guard.triggerWindow() != 0) {
                 const WindowHandle rememberedHandle = entry.guard.triggerWindow();
@@ -144,7 +146,7 @@ public:
                             ? foreground
                             : snapshotWindow(baselineHit->handle);
                     const EvaluationResult seeded = entry.guard.seedFromBaseline(
-                        baselineSnap, mon.monitorId, mon.bounds, coverTolerancePx);
+                        baselineSnap, mon.monitorId, mon.bounds, coverTolerancePx, allowedProcesses);
                     if (seeded.active) {
                         res = seeded;
                     }

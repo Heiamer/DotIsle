@@ -369,6 +369,7 @@ type PumpControl struct {
 	hasSubscribers bool
 	closed         bool
 	closedCh       chan struct{}
+	resetCh        chan struct{}
 	wakeEvent      windows.Handle
 	wg             sync.WaitGroup
 }
@@ -380,6 +381,7 @@ func NewPumpControl(windowVisible bool) *PumpControl {
 	return &PumpControl{
 		windowVisible: windowVisible,
 		closedCh:      make(chan struct{}),
+		resetCh:       make(chan struct{}, 1),
 		wakeEvent:     ev,
 	}
 }
@@ -436,6 +438,36 @@ func (c *PumpControl) Wake() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.wakeLocked()
+}
+
+// ResetCircuit signals a circuit-broken state pump worker to reset its crash
+// recovery window, relaunch LyricIsland.exe, and resume polling.
+func (c *PumpControl) ResetCircuit() error {
+	if c == nil {
+		return errors.New("状态泵控制器未初始化")
+	}
+	c.mu.Lock()
+	closed := c.closed
+	ch := c.resetCh
+	c.mu.Unlock()
+	if closed {
+		return errors.New("状态泵已关闭，无法重置熔断")
+	}
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	c.Wake()
+	return nil
+}
+
+func (c *PumpControl) resetSignal() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	return c.resetCh
 }
 
 // Hold mu through SetEvent so Close cannot release and recycle the handle.
@@ -699,16 +731,44 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 		info := diagnostics.ClassifyConnError(errors.New(notice), "lifecycle", fmt.Sprintf("circuitOpen exitCode=0x%08X", exitCode), time.Now())
 		syncOwnerHandle(0)
 		pid = 0
+		previous = nil
 		connectedOnce = false
-		sendState(out, ctrl, &State{
+		lastError = notice
+		if !sendState(out, ctrl, &State{
 			Err:             notice,
 			ConnError:       &info,
 			Exited:          false,
 			CircuitOpen:     true,
 			CrashBundlePath: bundlePath,
 			RecoveryNotice:  notice,
-		})
-		return false
+		}) {
+			return false
+		}
+		// 熔断后进入低占用等待态，等待控制中心关闭或用户显式触发 ResetCircuit()
+		resetCh := ctrl.resetSignal()
+		if resetCh == nil {
+			<-ctrl.done()
+			return false
+		}
+		select {
+		case <-resetCh:
+		case <-ctrl.done():
+			return false
+		}
+		if ctrl.isClosed() {
+			return false
+		}
+		recovery.Reset()
+		lastError = ""
+		if !islandRunning() {
+			if h, p := spawnIsland(data); p != 0 {
+				ownerProc = h
+				ownerProcPID = p
+				pid = p
+				connectedOnce = false
+			}
+		}
+		return true
 	}
 	for {
 		if ctrl.isClosed() {

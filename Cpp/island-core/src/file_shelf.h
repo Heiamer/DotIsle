@@ -79,7 +79,8 @@ public:
     // Starts a real Win32 OLE DoDragDrop operation (must be called on STA UI thread with OleInitialize).
     static HRESULT startOleDrag(const std::vector<Text>& paths,
                                 DWORD* outEffect = nullptr,
-                                DWORD allowedEffects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                                DWORD allowedEffects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+                                DWORD preferredEffect = 0);
 
     // Creates a real Win32 OLE IDropTarget that validates dropped CF_HDROP files and notifies drag hover enter/leave.
     static IDropTarget* createDropTarget(std::function<void(std::vector<Text>)> onDrop,

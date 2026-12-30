@@ -145,11 +145,11 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "TransportTheme":"Layered","MusicExpandedLayout":"Console","MusicCardMode":"Split","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
         "LyricEmojiEnabled":false,"LyricSnowEnabled":false,"LyricPetalsEnabled":false,"LyricStarsEnabled":false,
         "Translation":true,"WordHighlight":true,"LyricTransition":"Slide","LyricWordMotion":"None","LyricProgressColor":"#DDF6FF","FontSize":14,
-        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
+        "HideIslandWhenFullscreen":true,"FullscreenAllowedProcesses":[],"IslandKeepVisibleEnabled":true,"IslandResidentShowTime":true,
         "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
         "QuickReminderHotkey":"",
-        "IslandHotkeys":{"toggleTier":"Ctrl+Alt+F7","toggleVisibility":"Ctrl+Alt+F9","cycleActivity":"Ctrl+Alt+F10","exitApp":"Ctrl+Alt+F11","openClipboard":"","openFileShelf":"","approveAiSession":"","rejectAiSession":"","toggleFocusTimer":"","joinActiveMeeting":"","toggleWidgetPeek":""},
+        "IslandHotkeys":{"toggleTier":"Ctrl+Alt+F7","toggleVisibility":"Ctrl+Alt+F9","cycleActivity":"Ctrl+Alt+F10","exitApp":"Ctrl+Alt+F11","openClipboard":"","openFileShelf":"","approveAiSession":"","rejectAiSession":"","toggleFocusTimer":"","joinActiveMeeting":"","toggleWidgetPeek":"Ctrl+Alt+F8"},
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
@@ -163,7 +163,7 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
         "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
         "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
-        "FileShelfEnabled":true,"FileShelfMaxItems":24,"FileShelfTtlHours":0,"FileShelfAutoClearAfterDrag":false,
+        "FileShelfEnabled":true,"FileShelfMaxItems":24,"FileShelfTtlHours":0,"FileShelfAutoClearAfterDrag":false,"FileShelfDragMode":"copy",
         "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,"ClipboardIgnoredProcesses":[],
         "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
         "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Gap":8,"Lock":false,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
@@ -591,6 +591,14 @@ inline void syncBidirectionalAliases(backup::JsonValue &config,
   }
   dst["Floating"] = backup::JsonValue(floating);
   dst["dragToSideDock"] = backup::JsonValue(dragSide);
+
+  // 升级兼容：老版本默认 IslandKeepVisibleEnabled=false；若旧配置已完成新手引导且未显式写入该键，保持 false 不破坏老用户习惯
+  if (inputObj && !inputHas("IslandKeepVisibleEnabled") && inputHas("GesturePracticeSeen")) {
+    const auto &seen = inputObj->at("GesturePracticeSeen");
+    if (seen.isBool() && seen.asBool()) {
+      dst["IslandKeepVisibleEnabled"] = backup::JsonValue(false);
+    }
+  }
 
   // TaskbarDockAlign <-> taskbar.alignMode and TaskbarPosition <-> taskbar.positionPct
   if (auto tbIt = dst.find("taskbar"); tbIt != dst.end() && tbIt->second.isObject()) {

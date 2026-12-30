@@ -959,10 +959,14 @@ fs::path systemTarPath() {
     return tar;
 }
 
-bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
+bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err, std::wstring_view extraArgs = {}) {
     std::error_code ec;
     if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
     std::wstring command = island::quoteWinArg(exe.wstring());
+    if (!extraArgs.empty()) {
+        command.push_back(L' ');
+        command.append(extraArgs);
+    }
     std::vector<wchar_t> buffer(command.begin(), command.end());
     buffer.push_back(L'\0');
     STARTUPINFOW si{};
@@ -1194,7 +1198,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             rollbackFiles(targetDir, backupDir, changed, log);
         };
         cb.launchMainApp = [&](bool confirm, std::wstring& err) -> bool {
-            return launchApp(targetDir / L"LyricIsland.exe", targetDir, log, confirm, err);
+            return launchApp(targetDir / L"LyricIsland.exe", targetDir, log, confirm, err, confirm ? L"--post-update" : L"");
         };
         cb.isMainAppRunning = [&]() -> bool {
             return mainAppRunningInDirectory(targetDir);

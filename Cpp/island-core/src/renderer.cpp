@@ -4092,6 +4092,15 @@ struct Renderer::Resources {
             wasGlowing = false;
             glowStopped = {};
         }
+        // 非侵入式新版本轻量圆点徽标：仅在存在未跳过的新版本且非隐藏边条态时叠加于胶囊右上内缘，绝不改变几何尺寸
+        if (card.updateAvailable && card.updateReminderActive && !frame.hiddenStrip && rect.width() >= 72.f && rect.height() >= 28.f) {
+            const float bx = rect.right - 12.f;
+            const float by = rect.top + 10.f;
+            D2D1_ELLIPSE outerDot{{bx, by}, 5.0f, 5.0f};
+            D2D1_ELLIPSE innerDot{{bx, by}, 3.2f, 3.2f};
+            dc->FillEllipse(outerDot, brush(0x0B1220u, 0.72f * cardAlpha));
+            dc->FillEllipse(innerDot, brush(0x38BDF8u, 0.96f * cardAlpha));
+        }
 
         // 横向顶栏/任务栏胶囊、纵向侧边栏竖胶囊及同步开启独立圆形 WUC 背板的卫星圆岛（仅凝光视效启用实时 HostBackdrop 透视层）
         const float shellW = rect.right - rect.left;

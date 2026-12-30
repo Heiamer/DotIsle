@@ -384,6 +384,30 @@ void testMonitorIdentifyOverlayPlans() {
     CHECK(plans[1].bounds.width() > plans[0].bounds.width()); // 144 DPI scales larger than 96 DPI
 }
 
+void testCursorMonitorRoutingMode() {
+    using namespace island::multi_monitor;
+
+    bool valid = false;
+    CHECK(routingModeFromString(L"CursorMonitor", &valid) == RoutingMode::CursorMonitor);
+    CHECK(valid);
+    CHECK(routingModeToString(RoutingMode::CursorMonitor) == L"CursorMonitor");
+
+    const MonitorInfo m1{L"MON-1", L"\\\\.\\DISPLAY1", L"Primary", {0, 0, 1920, 1040}, {0, 0, 1920, 1080}, 96, true, 1};
+    const MonitorInfo m2{L"MON-2", L"\\\\.\\DISPLAY2", L"Secondary", {1920, 0, 3840, 1040}, {1920, 0, 3840, 1080}, 96, false, 2};
+    const MonitorInfo m3{L"MON-3", L"\\\\.\\DISPLAY3", L"Third", {3840, 0, 5760, 1040}, {3840, 0, 5760, 1080}, 96, false, 3};
+
+    Config cfg;
+    cfg.enabled = true;
+    cfg.routingMode = RoutingMode::CursorMonitor;
+    cfg.enabledDisplays = {L"MON-2", L"MON-3"};
+
+    PlacementParams params{};
+    const auto plans = planSecondaryIslands({m1, m2, m3}, L"MON-1", cfg, L"MON-3", {}, params);
+    CHECK(plans.size() == 2);
+    CHECK(plans[0].monitor.id == L"MON-2" && !plans[0].routedActive);
+    CHECK(plans[1].monitor.id == L"MON-3" && plans[1].routedActive);
+}
+
 } // namespace
 
 int main() {
@@ -393,6 +417,7 @@ int main() {
     testPluginManifestValidationAdversarial();
     testPluginDirectoryScanAndZeroFakeCards();
     testMonitorIdentifyOverlayPlans();
+    testCursorMonitorRoutingMode();
 
     if (gFailures > 0) {
         std::fprintf(stderr, "multi_monitor_plugin_test FAILED with %d failure(s)\n", gFailures);

@@ -188,7 +188,9 @@ func (a *App) sidebarSponsorCard60(t *tokens60, y, sideW float32, folded bool) {
 // sidebarFoot60 shows the live connection state and the theme switch.
 func (a *App) sidebarFoot60(t *tokens60, y, sideW float32, folded bool) {
 	dot, text := t.green, "灵动岛运行中"
-	if !a.Connected {
+	if a.CrashCircuitOpen {
+		dot, text = t.red, "崩溃熔断"
+	} else if !a.Connected {
 		dot, text = t.orange, "等待连接"
 	}
 	w := sideW - 60
@@ -196,7 +198,9 @@ func (a *App) sidebarFoot60(t *tokens60, y, sideW float32, folded bool) {
 		w = 40
 	}
 	tooltip := text + "，点击查看教程"
-	if !a.Connected {
+	if a.CrashCircuitOpen {
+		tooltip = "主程序已触发崩溃熔断，点击打开恢复面板"
+	} else if !a.Connected {
 		tooltip = text + "，点击打开离线恢复面板"
 	}
 	status := ui.ButtonBase().Key("side20-status").Style(
@@ -210,6 +214,12 @@ func (a *App) sidebarFoot60(t *tokens60, y, sideW float32, folded bool) {
 	status.Children(func() {
 		if folded {
 			ui.Box().Style(s.Position(s.Absolute), s.Left(16), s.Top(16), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(dot))).IgnoreInput(true)
+			return
+		}
+		if a.CrashCircuitOpen {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(8), s.Top(7), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(t.red))).IgnoreInput(true)
+			label60("崩溃熔断", 22, 3, 12, t.red, 600, w-26).IgnoreInput(true)
+			label60("点击打开恢复面板", 22, 21, 11, t.secondary, 400, w-26).IgnoreInput(true)
 			return
 		}
 		connState := func() crychicfb.Connection {

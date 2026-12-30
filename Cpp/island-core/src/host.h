@@ -56,6 +56,7 @@ struct Settings {
     std::atomic<uint64_t> lastExternalForegroundHwnd{0};
     std::atomic<bool> clipboardEnabled{false};
     std::atomic<bool> fileShelfEnabled{true};
+    std::atomic<uint8_t> fileShelfDragMode{0}; // 0=copy, 1=move
     struct QuickReply {
         unsigned request{};
         std::wstring token,message;

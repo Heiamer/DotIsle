@@ -121,10 +121,12 @@ struct Activity {
     float acrylicCapsuleFrost = 40.f, acrylicCapsuleOpacity = 0.f;
     unsigned seedColor = 0xa9e6cd;
     bool coverBackground = false, expandedMonet = true, lyricColorFromCover = false, expandedCoverOverlay = false;
-    bool musicGlow = false, timerGlow = false, updateGlow = false, updateAvailable = false;
+    bool musicGlow = false, timerGlow = false, updateGlow = false, updateAvailable = false, updateReminderActive = false;
+    std::wstring updateAvailableVersion;
     std::wstring musicGlowMode = L"Breath";
     std::wstring display;
     multi_monitor::Config multiMonitor;
+    std::vector<std::wstring> fullscreenAllowedProcesses;
     bool floating = false, swipe = true;
     double topFraction = 0.015;
     Card card = Card::music;

@@ -178,7 +178,10 @@ func (a *App) view60() {
 				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(Col(t.canvas))).IgnoreInput(true)
 				a.couiDesktopSidebar20(&t, h)
 				a.couiDesktopHeader20(&t, w)
-				a.content60(&t, w, h)
+				sideW := a.desktopSideWidth20()
+				bodyW := max(float32(520), w-sideW)
+				bannerH := a.crashRecoveryBanner60(&t, sideW, couiDesktopTopH, bodyW)
+				a.content60(&t, w, h, bannerH)
 			})
 		}
 		if !opaqueOpening {
@@ -329,7 +332,7 @@ func caption60(t *tokens60, x, y float32, kind string, close bool, onClick func(
 // ---------------------------------------------------------------------------
 // Scrolling content
 
-func (a *App) content60(t *tokens60, w, h float32) {
+func (a *App) content60(t *tokens60, w, h, topBannerH float32) {
 	base := a.Page
 	if base < 0 || base >= len(a.Scroll) {
 		base = a.centerPage()
@@ -337,7 +340,7 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	sideW := a.desktopSideWidth20()
 	bodyX := sideW
 	bodyW := max(float32(520), w-sideW)
-	clipTop := couiDesktopTopH
+	clipTop := couiDesktopTopH + max(float32(0), topBannerH)
 	clipHeight := max(float32(200), h-clipTop)
 	clipH = float64(clipHeight)
 

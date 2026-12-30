@@ -81,6 +81,7 @@ Config Config::defaults() {
     c.hoverExpandDelayMs = 300;
     c.collapseDelayMs = 450;
     c.wheelPagingEnabled = true;
+    c.hoverWheelAction = HoverWheelAction::CycleCards;
     c.globalClickThrough = false;
     c.reducedMotion = false;
     c.widgets = {
@@ -514,6 +515,48 @@ ExpandTrigger parseExpandTrigger(std::wstring_view s) {
 }
 std::wstring expandTriggerToString(ExpandTrigger t) {
     return t == ExpandTrigger::Click ? L"click" : L"hover";
+}
+HoverWheelAction parseHoverWheelAction(std::wstring_view s) {
+    if (s == L"volume") return HoverWheelAction::Volume;
+    if (s == L"media_track") return HoverWheelAction::MediaTrack;
+    if (s == L"none") return HoverWheelAction::None;
+    return HoverWheelAction::CycleCards;
+}
+std::wstring hoverWheelActionToString(HoverWheelAction a) {
+    switch (a) {
+    case HoverWheelAction::Volume: return L"volume";
+    case HoverWheelAction::MediaTrack: return L"media_track";
+    case HoverWheelAction::None: return L"none";
+    default: return L"cycle_cards";
+    }
+}
+HoverWheelAction resolveHoverWheelAction(std::optional<std::wstring_view> explicitAction, bool legacyWheelPagingEnabled) {
+    if (explicitAction.has_value() && !explicitAction->empty()) {
+        return parseHoverWheelAction(*explicitAction);
+    }
+    return legacyWheelPagingEnabled ? HoverWheelAction::CycleCards : HoverWheelAction::None;
+}
+WheelRoute resolveIslandWheelRoute(const WheelRouteInput& in) noexcept {
+    if (in.tier == 2 && in.isShelfCard && in.hasShelfTiles) {
+        return WheelRoute::ShelfScroll;
+    }
+    if (in.tier == 2 && in.isTodoCard && in.todoRowCount > 3) {
+        return WheelRoute::TodoScroll;
+    }
+    if (in.hoverAudioControl) {
+        return WheelRoute::AudioVolume;
+    }
+    switch (in.hoverWheelAction) {
+    case HoverWheelAction::None:
+        return WheelRoute::None;
+    case HoverWheelAction::Volume:
+        return WheelRoute::AudioVolume;
+    case HoverWheelAction::MediaTrack:
+        return WheelRoute::MediaTrack;
+    case HoverWheelAction::CycleCards:
+    default:
+        return (in.cardSwipe || in.wheelPagingEnabled) ? WheelRoute::CycleCards : WheelRoute::None;
+    }
 }
 InteractMode parseInteractMode(std::wstring_view s) {
     if (s == L"expandable") return InteractMode::Expandable;

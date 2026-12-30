@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/island"
 	"dotisle/settings/themes"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -317,7 +318,10 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 
 	// 第二行批量操作与拖出快捷键提示
 	rule60(t, x+14, cursor+52, w-28)
-	label60("支持拖入屏幕顶部灵动岛，或直接拖出至微信、浏览器与任意应用", x+14, cursor+64, 12, t.secondary, 400, max(120, w-364)).Style(s.Overflow(s.Clip))
+	label60("支持拖入屏幕顶部灵动岛，或直接拖出至微信、浏览器与任意应用", x+14, cursor+64, 12, t.secondary, 400, max(80, w-454)).Style(s.Overflow(s.Clip))
+	Button60(t, "shelf-drag-all", x+w-432, cursor+59, 82, 28, "全部拖出", "", ButtonKindPrimary, canAct && len(items) > 0, func() {
+		a.command("shelfDragOut", map[string]any{})
+	})
 	Button60(t, "shelf-copy-all", x+w-344, cursor+59, 82, 28, "全部复制", "", ButtonKindSecondary, canAct && len(items) > 0, func() {
 		a.command("shelfCopyToClipboard", map[string]any{})
 	})
@@ -391,15 +395,26 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		fullPath := stateString(item, "", "path")
 		isDir := item["isDirectory"] == true
 		missing := item["missing"] == true
+		pinned := item["pinned"] == true
 		sizeBytes, _ := stateFloat(item, "sizeBytes")
 		addedAt, _ := stateFloat(item, "addedAt")
 
 		icName, extBadge, tone := shelfFileTone60(t, name, isDir, missing)
 		card60(t, cx, cy, cardW, cardH, themes.RadiusCard60)
+		if pinned {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(cx), s.Top(cy+14), s.Width(3), s.Height(cardH-28), s.Radius(1.5), s.Background(Col(t.blue))).IgnoreInput(true)
+		}
 		iconTile60(t, icName, cx+14, cy+14, 38, tone)
+		if pinned {
+			chip60(t, "置顶", cx+cardW-104, cy+16, 42, 20, t.blue, true)
+		}
 		chip60(t, extBadge, cx+cardW-56, cy+16, 42, 20, tone, false)
 
-		label60(name, cx+62, cy+14, 13.5, t.text, 600, cardW-124).Style(s.Overflow(s.Clip)).Tooltip(fullPath)
+		titleReserve := float32(124)
+		if pinned {
+			titleReserve = 170
+		}
+		label60(name, cx+62, cy+14, 13.5, t.text, 600, max(60, cardW-titleReserve)).Style(s.Overflow(s.Clip)).Tooltip(fullPath)
 		meta := formatBytesShort60(sizeBytes)
 		if isDir {
 			meta = "文件夹"
@@ -413,7 +428,7 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		label60(fullPath, cx+14, cy+64, 11, t.muted, 400, cardW-28).Style(s.Overflow(s.Clip)).Tooltip(fullPath)
 
 		rule60(t, cx+12, cy+88, cardW-24)
-		actW := (cardW - 56 - 18) / 4
+		actW := (cardW - 56 - 24) / 5
 		itemID := id
 		Button60(t, "shelf-drag-"+itemID, cx+12, cy+97, actW, 26, "拖出", "", ButtonKindPrimary, canAct && !missing, func() {
 			a.command("shelfDragOut", map[string]any{"id": itemID})
@@ -426,6 +441,9 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		})
 		Button60(t, "shelf-copy-"+itemID, cx+12+(actW+6)*3, cy+97, actW, 26, "复制", "", ButtonKindSecondary, canAct && !missing, func() {
 			a.command("shelfCopyToClipboard", map[string]any{"id": itemID})
+		})
+		Button60(t, "shelf-pin-"+itemID, cx+12+(actW+6)*4, cy+97, actW, 26, boolText(pinned, "取消置顶", "置顶"), "", boolBtnKind(pinned), canAct, func() {
+			a.command("shelfPin", map[string]any{"id": itemID, "pinned": !pinned})
 		})
 		delBtn := ui.ButtonBase().Key("shelf-del-"+itemID).Style(
 			s.Position(s.Absolute), s.Left(cx+cardW-32), s.Top(cy+97), s.Width(22), s.Height(26),
@@ -607,9 +625,9 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		if kind == "image" && thumbBmp != nil {
 			leftOffset = 84
 		}
-		rightReserve := float32(208)
+		rightReserve := float32(272)
 		if expandable {
-			rightReserve = 282
+			rightReserve = 346
 		}
 		textW := max(float32(120), w-leftOffset-rightReserve)
 
@@ -663,12 +681,44 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 			btnY = cursor + 12
 		}
 		if expandable {
-			Button60(t, "clip-expand-"+itemID, x+w-270, btnY, 68, 30, boolText(expanded, "收起", "展开全文"), "", ButtonKindSecondary, true, func() {
+			Button60(t, "clip-expand-"+itemID, x+w-334, btnY, 68, 30, boolText(expanded, "收起", "展开全文"), "", ButtonKindSecondary, true, func() {
 				a.toggleClipboardItemExpanded(itemID)
 				a.requestRebuild()
 			})
 		}
-		Button60(t, "clip-copy-"+itemID, x+w-196, btnY, 64, 30, "复制", "", ButtonKindPrimary, canAct, func() {
+		Button60(t, "clip-paste-"+itemID, x+w-260, btnY, 60, 30, "粘贴", "", ButtonKindPrimary, canAct, func() {
+			if a.onCommand != nil {
+				a.command("clipboardPaste", map[string]any{"id": itemID})
+				return
+			}
+			a.startAsync(func() {
+				reply, err := island.Request("clipboardPaste", map[string]any{"id": itemID})
+				a.applyAsync(func() {
+					if err != nil {
+						a.pushToast("自动粘贴失败：" + err.Error())
+						return
+					}
+					msg := stateString(reply, "", "message")
+					if reply["pasted"] == true {
+						if msg == "" {
+							msg = "已自动粘贴到上一个活动窗口"
+						}
+						a.pushToast(msg)
+					} else if reply["copied"] == true {
+						if msg == "" {
+							msg = "已回写到系统剪贴板，请手动 Ctrl+V 粘贴"
+						}
+						a.pushToast(msg)
+					} else {
+						if msg == "" {
+							msg = "剪贴板自动粘贴未成功，请重试"
+						}
+						a.pushToast(msg)
+					}
+				})
+			}, nil)
+		})
+		Button60(t, "clip-copy-"+itemID, x+w-194, btnY, 62, 30, "复制", "", ButtonKindSecondary, canAct, func() {
 			a.command("clipboardCopy", map[string]any{"id": itemID})
 			a.pushToast("已回写到系统剪贴板")
 		})
@@ -813,7 +863,7 @@ func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 // 折叠式高级参数抽屉（完整对接 6.0 后端 TTL 过期、拖出自动清理、单条体积与隐私策略）
 
 func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) float32 {
-	cardH := float32(406)
+	cardH := float32(454)
 	card60(t, x, y, w, cardH, themes.RadiusCard60)
 	heading60("工作台参数与隐私策略", x+18, y+14, 14, t.text, 240)
 	rule60(t, x+18, y+44, w-36)
@@ -836,8 +886,28 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 		a.pushNative("FileShelfAutoClearAfterDrag", !autoClearDrag)
 	}).Disabled(!canAct).Label("拖出后自动移出暂存架")
 
-	// 3. 文件暂存自动过期时长（TTL）
+	// 2.5 默认拖出语义（复制 / 移动）
 	rowY += 56
+	rule60(t, x+18, rowY, w-36)
+	dragMode := a.leafString("FileShelfDragMode", "copy")
+	dragModeSel := 0
+	if dragMode == "move" {
+		dragModeSel = 1
+	}
+	label60("默认拖出语义", x+18, rowY+14, 12.5, t.text, 500, 120)
+	segmented60(t, []string{"复制文件（安全默认）", "移动文件"}, x+144, rowY+8, w-162, 30, dragModeSel, func(idx int) {
+		if !canAct {
+			return
+		}
+		if idx == 1 {
+			a.pushNative("FileShelfDragMode", "move")
+		} else {
+			a.pushNative("FileShelfDragMode", "copy")
+		}
+	})
+
+	// 3. 文件暂存自动过期时长（TTL）
+	rowY += 48
 	rule60(t, x+18, rowY, w-36)
 	ttlCur := int(a.leafFloat("FileShelfTtlHours", 0))
 	ttlOpts := []int{0, 24, 72, 168}

@@ -713,6 +713,102 @@ void testSecondaryDpiAndCrossMonitorSideDockPayload() {
     }
 }
 
+void testCursorMonitorTrackerAndSecondaryInputGate() {
+    using namespace island::mm_runtime;
+
+    CursorMonitorTracker tracker;
+    // 无效坐标绝不伪造显示器 ID
+    CHECK(tracker.update({100, L"", false, false}).empty());
+    CHECK(tracker.current().empty());
+
+    // 首次有效观测立即生效
+    CHECK(tracker.update({200, L"MON-1", true, false}) == L"MON-1");
+    CHECK(!tracker.hasPending());
+
+    // 跨屏未满 180ms 去抖阈值不切换
+    CHECK(tracker.update({250, L"MON-2", true, false}) == L"MON-1");
+    CHECK(tracker.hasPending());
+    CHECK(tracker.update({429, L"MON-2", true, false}) == L"MON-1");
+
+    // 满 180ms 后切换至 MON-2
+    CHECK(tracker.update({430, L"MON-2", true, false}) == L"MON-2");
+    CHECK(!tracker.hasPending());
+
+    // 展开态/拖拽态锁定当前屏，不抖动切换
+    CHECK(tracker.update({500, L"MON-1", true, true}) == L"MON-2");
+    CHECK(tracker.update({900, L"MON-1", true, true}) == L"MON-2");
+    CHECK(!tracker.hasPending());
+
+    // 无效坐标时维持原屏不清空/不伪造
+    CHECK(tracker.update({950, L"", false, false}) == L"MON-2");
+
+    // 副屏真交互输入门控
+    CHECK(!shouldSecondaryWindowAcceptInput({false, true, false, false, true}));
+    CHECK(shouldSecondaryWindowAcceptInput({true, true, false, false, true}));
+    CHECK(!shouldSecondaryWindowAcceptInput({true, false, false, false, true}));
+    CHECK(shouldSecondaryWindowAcceptInput({true, false, true, false, false}));
+    CHECK(shouldSecondaryWindowAcceptInput({true, false, false, true, false}));
+    CHECK(!shouldSecondaryWindowAcceptInput({true, true, false, false, false}));
+}
+
+void testFullscreenAllowedProcessesBypass() {
+    using namespace island::fullscreen;
+
+    CHECK(normalizeProcessFileName(L"  C:\\Program Files\\Edge\\MSEdge.EXE ") == L"msedge.exe");
+    CHECK(normalizeProcessFileName(L"") == L"");
+
+    const std::vector<std::wstring> allowList{L"msedge.exe", L"vlc.exe"};
+    CHECK(isProcessAllowedForFullscreen(L"MSEdge.exe", allowList));
+    CHECK(isProcessAllowedForFullscreen(L"C:\\Tools\\VLC.EXE", allowList));
+    CHECK(!isProcessAllowedForFullscreen(L"eldenring.exe", allowList));
+
+    // 主屏 FullscreenGuard：白名单进程全屏时不触发隐藏，非白名单进程全屏时正常隐藏
+    FullscreenGuard guard;
+    EvaluationInput in{};
+    in.enabled = true;
+    in.islandMonitor = 1001;
+    in.islandMonitorBounds = {0, 0, 1920, 1080};
+    in.foreground.handle = 0x5001;
+    in.foreground.exists = true;
+    in.foreground.visible = true;
+    in.foreground.monitor = 1001;
+    in.foreground.bounds = {0, 0, 1920, 1080};
+    in.foreground.processFileName = L"msedge.exe";
+    in.allowedProcesses = allowList;
+    const auto allowedRes = guard.evaluate(in);
+    CHECK(!allowedRes.active);
+    CHECK(!allowedRes.fullscreenDetected);
+
+    in.foreground.handle = 0x5002;
+    in.foreground.processFileName = L"game.exe";
+    const auto blockedRes = guard.evaluate(in);
+    CHECK(blockedRes.active);
+    CHECK(blockedRes.fullscreenDetected);
+
+    // 副屏 MultiMonitorFullscreenCache 同步共享白名单
+    MultiMonitorFullscreenCache cache;
+    const std::vector<MonitorDescriptor> targets{
+        {1001, L"MON-1", {0, 0, 1920, 1080}},
+        {2002, L"MON-2", {1920, 0, 3840, 1080}},
+    };
+    WindowSnapshot fgVlc{};
+    fgVlc.handle = 0x6001;
+    fgVlc.exists = true;
+    fgVlc.visible = true;
+    fgVlc.monitor = 2002;
+    fgVlc.bounds = {1920, 0, 3840, 1080};
+    fgVlc.processFileName = L"vlc.exe";
+    cache.refresh(targets, fgVlc, true, [](WindowHandle) { return WindowSnapshot{}; }, 2, {}, allowList);
+    CHECK(!cache.isFullscreen(2002));
+
+    WindowSnapshot fgGame = fgVlc;
+    fgGame.handle = 0x6002;
+    fgGame.processFileName = L"cyberpunk2077.exe";
+    cache.markDirty();
+    cache.refresh(targets, fgGame, true, [](WindowHandle) { return WindowSnapshot{}; }, 2, {}, allowList);
+    CHECK(cache.isFullscreen(2002));
+}
+
 } // namespace
 
 int main() {
@@ -725,6 +821,8 @@ int main() {
     testTaskbarFallbackAndTopTaskbarDragSnap();
     testMultiMonitorFullscreenZOrderBaselineAndHookPool();
     testSecondaryDpiAndCrossMonitorSideDockPayload();
+    testCursorMonitorTrackerAndSecondaryInputGate();
+    testFullscreenAllowedProcessesBypass();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "multimonitor_runtime_test: %d/%d checks FAILED\n", gFailures, gChecks);
