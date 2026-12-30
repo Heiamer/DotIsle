@@ -356,9 +356,9 @@ func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 		y += 128
 	}
 	y = a.islandHeading(p, "出现与退场", x, y, w)
-	on := a.islandBool("IslandKeepVisibleEnabled", false)
+	on := a.islandBool("IslandKeepVisibleEnabled", true)
 	if a.Shell60 && a.Page == PageIsland60 {
-		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"灵动岛常驻", "空闲时循环显示你选择的内容。", "IslandKeepVisibleEnabled", false}})
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"灵动岛常驻", "空闲时循环显示你选择的内容。", "IslandKeepVisibleEnabled", true}})
 	} else {
 		settingCard(x, y, w, 88, s.Container)
 		ToggleRow(p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {

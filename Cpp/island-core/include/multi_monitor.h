@@ -137,8 +137,10 @@ struct SecondaryDropCallbacks {
 };
 
 struct SecondaryInputCallbacks {
-    std::function<void(UINT msg, WPARAM wp, LPARAM lp, unsigned dpi)> onPointerEvent;
-    std::function<void(int wheelDelta)> onWheelEvent;
+    std::function<void(UINT msg, int clientX, int clientY, UINT dpi)> onPointer;
+    std::function<void()> onLeave;
+    std::function<void()> onRightClick;
+    std::function<void(int wheelDelta)> onWheel;
 };
 
 class SecondaryHostManager {
