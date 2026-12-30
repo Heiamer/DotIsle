@@ -1,5 +1,6 @@
 #include "clipboard_history_core.h"
 #include "config_backup.h"
+#include "dotisle_version.h"
 #include "pipe_framing.h"
 #include "settings_merge.h"
 
@@ -81,7 +82,8 @@ int main() {
     auto exp = exportConfigBackup(dir, exportPath);
     CHECK(exp.success, "2. export with UTF-8 BOM succeeds");
     CHECK(exp.bundle.schemaVersion == 1, "2. schemaVersion == 1");
-    CHECK(exp.bundle.appVersion == "6.0.2", "2. appVersion == 6.0.2");
+    CHECK(exp.bundle.appVersion == DOTISLE_VERSION_STR,
+          "2. appVersion == DOTISLE_VERSION_STR");
     CHECK(exp.bundle.exportedAt.size() == 20 &&
               exp.bundle.exportedAt.back() == 'Z',
           "2. exportedAt is real UTC ISO-8601");

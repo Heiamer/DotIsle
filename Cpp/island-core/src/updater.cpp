@@ -1,5 +1,6 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
+#include "dotisle_version.h"
 #include "updater_core.h"
 #include "updater_http.h"
 #include "updater_security.h"
@@ -208,7 +209,7 @@ Object UpdaterService::snapshot() const {
 Object UpdaterService::releaseNotesReply() const {
     std::scoped_lock lock(mu);
     static constexpr const wchar_t* kDefaultNotes =
-        L"点屿 DotIsle 6.0.2\n"
+        L"点屿 DotIsle " DOTISLE_VERSION_WSTR L"\n"
         L"优化灵动岛展开动画、双行歌词和倒计时，更新常驻条与卫星岛。\n"
         L"桌面小组件支持网格对齐，AI 额度使用透明品牌图标。";
     Object o;

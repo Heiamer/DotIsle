@@ -477,6 +477,21 @@ def validate_release_env_hardening(
                 )
             )
 
+        gitcode_verify_step = _find_step(
+            data, "mirror-gitcode", "Anonymous GitCode post-publish verification"
+        )
+        if gitcode_verify_step is None:
+            errors.append(
+                f"{workflow_name} [mirror-gitcode]: missing 'Anonymous GitCode post-publish verification' step"
+            )
+        else:
+            verify_env = gitcode_verify_step.get("env") or {}
+            if verify_env.get("GITCODE_TOKEN") != "${{ secrets.GITCODE_TOKEN }}":
+                errors.append(
+                    f"{workflow_name} [mirror-gitcode / Anonymous GitCode post-publish verification]: "
+                    "must bind GITCODE_TOKEN via env (`${{ secrets.GITCODE_TOKEN }}`) for HTTP 418 WAF fallback"
+                )
+
         if not isinstance(jobs.get("release-summary"), dict):
             errors.append(f"{workflow_name}: missing fail-closed 'release-summary' gate job")
 
@@ -563,6 +578,21 @@ def validate_release_env_hardening(
                     MAX_TAG_SYNC_TIMEOUT_SECONDS,
                 )
             )
+
+        gitcode_verify_step = _find_step(
+            data, "mirror-gitcode", "Anonymous GitCode post-publish verification"
+        )
+        if gitcode_verify_step is None:
+            errors.append(
+                f"{workflow_name} [mirror-gitcode]: missing 'Anonymous GitCode post-publish verification' step"
+            )
+        else:
+            verify_env = gitcode_verify_step.get("env") or {}
+            if verify_env.get("GITCODE_TOKEN") != "${{ secrets.GITCODE_TOKEN }}":
+                errors.append(
+                    f"{workflow_name} [mirror-gitcode / Anonymous GitCode post-publish verification]: "
+                    "must bind GITCODE_TOKEN via env (`${{ secrets.GITCODE_TOKEN }}`) for HTTP 418 WAF fallback"
+                )
 
         if not isinstance(jobs.get("mirrors-summary"), dict):
             errors.append(f"{workflow_name}: missing fail-closed 'mirrors-summary' gate job")
@@ -1026,6 +1056,141 @@ def verify_workflow_ctest_coverage(
     return errors
 
 
+def validate_checkout_persist_credentials(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Verify every `actions/checkout` step explicitly sets `with.persist-credentials: false`."""
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        for idx, step in enumerate(job.get("steps") or [], start=1):
+            if not isinstance(step, dict):
+                continue
+            uses = str(step.get("uses") or "").strip()
+            if not uses.startswith("actions/checkout@"):
+                continue
+            with_cfg = step.get("with")
+            persist = with_cfg.get("persist-credentials") if isinstance(with_cfg, dict) else None
+            if persist is not False:
+                step_name = step.get("name") or f"step #{idx}"
+                errors.append(
+                    f"{workflow_name} [{job_id} / {step_name}]: "
+                    "`actions/checkout` must explicitly set `with.persist-credentials: false`"
+                )
+    return errors
+
+
+def validate_ci_required_gates(
+    workflow_name: str, data: dict[str, Any]
+) -> list[str]:
+    """Verify `ci.yml` runs workflow security and package manifest anti-drift checks as standalone steps."""
+    if Path(workflow_name).stem != "ci":
+        return []
+
+    errors: list[str] = []
+    jobs = data.get("jobs") or {}
+    lint_job = jobs.get("lint-and-python-tests") if isinstance(jobs, dict) else None
+    if not isinstance(lint_job, dict):
+        return [f"{workflow_name}: missing 'lint-and-python-tests' job"]
+
+    steps = [s for s in (lint_job.get("steps") or []) if isinstance(s, dict)]
+    has_workflow_gate = False
+    has_manifest_gate = False
+    for step in steps:
+        run_script = str(step.get("run") or "")
+        if "tools/check_release_workflows.py" in run_script:
+            has_workflow_gate = True
+        if (
+            "tools/generate_package_manifests.py" in run_script
+            and "--check" in run_script
+        ):
+            has_manifest_gate = True
+
+    if not has_workflow_gate:
+        errors.append(
+            f"{workflow_name} [lint-and-python-tests]: "
+            "missing standalone step running `tools/check_release_workflows.py`"
+        )
+    if not has_manifest_gate:
+        errors.append(
+            f"{workflow_name} [lint-and-python-tests]: "
+            "missing standalone step running `tools/generate_package_manifests.py --check`"
+        )
+    return errors
+
+
+def discover_go_fuzz_targets(repo_root: Path) -> set[str]:
+    """Discover all `func Fuzz...` test function names in `Go/settings-center/**/*_test.go`."""
+    go_root = repo_root / "Go" / "settings-center"
+    if not go_root.is_dir():
+        return set()
+    fuzz_re = re.compile(r"^\s*func\s+(Fuzz[A-Za-z0-9_]+)\s*\(\s*[A-Za-z0-9_]+\s+\*testing\.F\s*\)", re.MULTILINE)
+    found: set[str] = set()
+    for test_file in sorted(go_root.rglob("*_test.go")):
+        if not test_file.is_file():
+            continue
+        text = test_file.read_text(encoding="utf-8", errors="replace")
+        found.update(fuzz_re.findall(text))
+    return found
+
+
+def validate_go_fuzz_coverage(
+    workflow_name: str, data: dict[str, Any], repo_root: Path
+) -> list[str]:
+    """Verify `ci.yml` and `windows-cpp-release.yml` dynamically discover all Go `^Fuzz` targets (or cover 100%)."""
+    stem = Path(workflow_name).stem
+    if stem not in ("ci", "windows-cpp-release"):
+        return []
+
+    expected_targets = discover_go_fuzz_targets(repo_root)
+    if not expected_targets:
+        return []
+
+    jobs = data.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        return [f"{workflow_name}: invalid jobs section"]
+
+    target_job_id = "go-test-and-build" if stem == "ci" else "build"
+    job = jobs.get(target_job_id)
+    if not isinstance(job, dict):
+        return [f"{workflow_name}: missing '{target_job_id}' job for Go fuzz verification"]
+
+    fuzz_runs: list[str] = []
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        run_script = str(step.get("run") or "")
+        if "-fuzz=" in run_script:
+            fuzz_runs.append(run_script)
+
+    if not fuzz_runs:
+        return [f"{workflow_name} [{target_job_id}]: missing Go fuzz execution step"]
+
+    combined = "\n".join(fuzz_runs)
+    # 优先要求动态 `-list '^Fuzz'` 发现并带非零/最小数量门禁断言
+    uses_dynamic_discovery = (
+        bool(re.search(r"-list\s+['\"]\^Fuzz['\"]", combined))
+        and bool(re.search(r"\bthrow\b", combined))
+        and "-fuzz=" in combined
+    )
+    if uses_dynamic_discovery:
+        return []
+
+    # 若未启用动态发现，则必须覆盖源码中解析出的全部 Fuzz* 目标（零遗漏）
+    missing = sorted(t for t in expected_targets if t not in combined)
+    if missing:
+        return [
+            f"{workflow_name} [{target_job_id}]: Go fuzz step neither uses dynamic `-list '^Fuzz'` "
+            f"discovery nor covers all {len(expected_targets)} fuzz targets; missing: {', '.join(missing)}"
+        ]
+    return []
+
+
 def validate_workflow_template_sync(repo_root: Path) -> list[str]:
     """Verify `.github/workflows/*.{yml,yaml}` stay byte-synchronized with `tools/ci-templates/`."""
     errors: list[str] = []
@@ -1073,6 +1238,9 @@ def run_all_checks(repo_root: Path) -> tuple[bool, list[str]]:
         errors.extend(scan_workflow_run_interpolations(wf_path.name, data))
         errors.extend(validate_action_sha_pinning(wf_path.name, data))
         errors.extend(validate_node24_action_pins(wf_path.name, data))
+        errors.extend(validate_checkout_persist_credentials(wf_path.name, data))
+        errors.extend(validate_ci_required_gates(wf_path.name, data))
+        errors.extend(validate_go_fuzz_coverage(wf_path.name, data, repo_root))
         errors.extend(validate_release_concurrency(wf_path.name, data))
         errors.extend(validate_release_env_hardening(wf_path.name, data))
         errors.extend(validate_release_rc_guard(wf_path.name, data))

@@ -478,9 +478,6 @@ struct Renderer::Resources {
                        D2D1_INTERPOLATION_MODE_LINEAR);
         return true;
     }
-#else
-    struct SkiaLayerSlot {};
-    SkiaLayerSlot skiaMusicSlot, skiaMusicPrevSlot;
 #endif
     // COUI 17 MaterialBlurDefaults.PopupDark 真实壁纸模糊缓存与 KawaseBlur_Dither 微噪点画刷
     HWND hostWindow = nullptr;
@@ -6835,9 +6832,10 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
+#ifdef DOTISLE_HAS_SKIA
     void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center, SkiaLayerSlot* slotOverride = nullptr) {
-#ifndef DOTISLE_HAS_SKIA
-        (void)slotOverride;
+#else
+    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center) {
 #endif
         const MusicCardMode mode = frame.musicCardMode;
         const MusicLayout layout(frame.width, scale, mode);
@@ -7094,7 +7092,11 @@ struct Renderer::Resources {
                     return c * c * (3.f - 2.f * c);
                 };
                 // 将指定模式的内容按其稳态逻辑尺寸渲染并丝滑贴合到当前实时弹簧壳体内，零折行抖动、零闪屏
+#ifdef DOTISLE_HAS_SKIA
                 auto paintFittedMode = [&](MusicCardMode mode, float alpha, float breathScale, SkiaLayerSlot* slotPtr) {
+#else
+                auto paintFittedMode = [&](MusicCardMode mode, float alpha, float breathScale) {
+#endif
                     if (alpha <= 0.01f) return;
                     const float tgtW = MusicLayout::expandedWidthFor(mode);
                     const float tgtH = MusicLayout::expandedHeightFor(mode);
@@ -7106,7 +7108,11 @@ struct Renderer::Resources {
                                             std::abs(frame.height - tgtH) < 2.5f &&
                                             std::abs(breathScale - 1.f) < 0.002f;
                     if (nearSteady) {
+#ifdef DOTISLE_HAS_SKIA
                         paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
+#else
+                        paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center);
+#endif
                         return;
                     }
                     // 弹簧展开/收缩过渡中：等比微缩放居中贴合，并在胶囊刚离开收起态时平滑适配壳体
@@ -7118,7 +7124,11 @@ struct Renderer::Resources {
                     dc->GetTransform(&prevTx);
                     dc->SetTransform(Matrix3x2F::Scale(s, s, Point2F(0.f, 0.f)) *
                                      Matrix3x2F::Translation(tx, ty) * prevTx);
+#ifdef DOTISLE_HAS_SKIA
                     paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
+#else
+                    paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center);
+#endif
                     dc->SetTransform(prevTx);
                 };
 
@@ -7129,10 +7139,19 @@ struct Renderer::Resources {
                     const float inEase = smooth01((mix - 0.20f) / 0.80f);
                     const float outAlpha = (1.f - outEase) * eased;
                     const float inAlpha = inEase * std::max(expanded, eased);
+#ifdef DOTISLE_HAS_SKIA
                     paintFittedMode(frame.prevMusicCardMode, outAlpha, std::lerp(1.f, 0.94f, outEase), &skiaMusicPrevSlot);
                     paintFittedMode(frame.musicCardMode, inAlpha, std::lerp(0.95f, 1.f, inEase), &skiaMusicSlot);
+#else
+                    paintFittedMode(frame.prevMusicCardMode, outAlpha, std::lerp(1.f, 0.94f, outEase));
+                    paintFittedMode(frame.musicCardMode, inAlpha, std::lerp(0.95f, 1.f, inEase));
+#endif
                 } else {
+#ifdef DOTISLE_HAS_SKIA
                     paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f, &skiaMusicSlot);
+#else
+                    paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f);
+#endif
                 }
             }
             return;
