@@ -2092,6 +2092,9 @@ bool Model::configure(View command,const Object& value) {
         else if (key==L"MusicExpandedLayout") {
             auto ml = data.GetString();
             require(ml==L"Console" || ml==L"SideBySide" || ml==L"Separated" || ml==L"LyricFocus" || ml==L"LyricRight" || ml==L"Immersive",L"音乐展开布局无效");
+        } else if (key==L"MusicCardMode") {
+            auto mm = data.GetString();
+            require(mm==L"Split" || mm==L"LyricsOnly" || mm==L"PlayerOnly",L"音乐卡片模式无效");
         } else if (key==L"ClassicCapsuleMaterial" || key==L"IslandMaterial" || key==L"MiniMaterial" || key==L"MiniExpandedMaterial" || key==L"PopupMaterial") {
             auto mat = data.GetString();
             require(mat==L"LiquidGlass" || mat==L"MonetFrost" || mat==L"MonetGlass" || mat==L"MonetBlur" || mat==L"ColorCard" || mat==L"SolidDark" || mat==L"SolidLight" ||
@@ -3170,10 +3173,11 @@ void Model::publish(bool animate) {
     }
     next.transport = field(config,L"TransportTheme");
     next.musicLayout = field(config,L"MusicExpandedLayout",L"Console");
-    next.classicMaterial = field(config,L"ClassicCapsuleMaterial",L"SolidDark");
-    next.islandMaterial = field(config,L"IslandMaterial",L"SolidDark");
-    next.miniMaterial = field(config,L"MiniMaterial",L"SolidDark");
-    next.popupMaterial = field(config,L"PopupMaterial",L"SolidDark");
+    next.musicCardMode = field(config,L"MusicCardMode",L"Split");
+    next.classicMaterial = field(config,L"ClassicCapsuleMaterial",L"LiquidGlass");
+    next.islandMaterial = field(config,L"IslandMaterial",L"LiquidGlass");
+    next.miniMaterial = field(config,L"MiniMaterial",L"LiquidGlass");
+    next.popupMaterial = field(config,L"PopupMaterial",L"LiquidGlass");
     next.colorSource = field(config,L"IslandColorSource",L"Content");
     next.acrylicCardFrost = static_cast<float>(std::clamp(config.GetNamedNumber(L"AcrylicCardFrost",40.),0.,100.));
     next.acrylicCardOpacity = static_cast<float>(std::clamp(config.GetNamedNumber(L"AcrylicCardOpacity",60.),0.,100.));
@@ -6631,6 +6635,14 @@ void Model::input() {
             else if (event.command==L"translation") {
                 value.SetNamedValue(L"key",str(L"Translation"));
                 value.SetNamedValue(L"value",flag(!config.GetNamedBoolean(L"Translation")));
+                dispatch(L"update",value,response);
+            }
+            else if (event.command==L"musicCardMode") {
+                const auto modeStr = event.id.empty()
+                    ? Text(musicCardModeKey(nextMusicCardMode(parseMusicCardMode(field(config, L"MusicCardMode", L"Split")))))
+                    : event.id;
+                value.SetNamedValue(L"key",str(L"MusicCardMode"));
+                value.SetNamedValue(L"value",str(modeStr));
                 dispatch(L"update",value,response);
             }
             else if (event.command==L"timerCreate") {

@@ -1259,7 +1259,9 @@ int main() {
         checkBackupResetAndClipboardSync();
         checkIpcSnapshotCacheAndAsyncTelemetry();
     } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
-      catch (const winrt::hresult_error& error) { std::fprintf(stderr,"%s\n",winrt::to_string(error.message()).c_str()); return 1; }
+      catch (const winrt::hresult_error& error) { std::fprintf(stderr,"winrt 0x%08lX: %s\n",static_cast<unsigned long>(error.code().value),winrt::to_string(error.message()).c_str()); return 1; }
       catch (const wchar_t* error) { std::fwprintf(stderr,L"%ls\n",error); return 1; }
+      catch (HRESULT hr) { std::fprintf(stderr,"HRESULT 0x%08lX\n",static_cast<unsigned long>(hr)); return 1; }
+      catch (...) { std::fprintf(stderr,"unknown exception\n"); return 1; }
     winrt::uninit_apartment();
 }

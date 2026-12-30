@@ -28,6 +28,7 @@ var islandHotkeyActions60 = []islandHotkeyActionSpec{
 	{ID: "rejectAiSession", Title: "拒绝 AI 会话", Detail: "一键拒绝等待确认的 AI 会话请求", DefaultHotkey: ""},
 	{ID: "toggleFocusTimer", Title: "开始/暂停专注计时", Detail: "切换首个专注计时器的运行与暂停", DefaultHotkey: ""},
 	{ID: "joinActiveMeeting", Title: "快速入会", Detail: "打开当前日程倒计时关联的会议链接", DefaultHotkey: ""},
+	{ID: "toggleWidgetPeek", Title: "顶层速览桌面小组件", Detail: "一键在任意应用窗口之上浮现桌面小组件", DefaultHotkey: ""},
 }
 
 type hotkeyPanelState60 struct {

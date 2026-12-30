@@ -863,6 +863,7 @@ void testConsentLocaleTrimmingAndLocalizedErrors() {
 int main() {
 #ifdef _WIN32
     winrt::init_apartment();
+    try {
 #endif
     testModuleManagementPeAndLifecycle();
     testSettingsMergePartialAndAliases();
@@ -874,6 +875,22 @@ int main() {
     testConsentLocaleTrimmingAndLocalizedErrors();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "ipc_test std::exception: %s\n", e.what());
+        return 1;
+    } catch (const winrt::hresult_error& e) {
+        std::fprintf(stderr, "ipc_test winrt 0x%08lX: %s\n", static_cast<unsigned long>(e.code().value), winrt::to_string(e.message()).c_str());
+        return 1;
+    } catch (const wchar_t* msg) {
+        std::fwprintf(stderr, L"ipc_test wchar: %ls\n", msg);
+        return 1;
+    } catch (HRESULT hr) {
+        std::fprintf(stderr, "ipc_test HRESULT 0x%08lX\n", static_cast<unsigned long>(hr));
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "ipc_test unknown exception\n");
+        return 1;
+    }
     winrt::uninit_apartment();
 #endif
     std::printf("ipc_contract_and_settings_sync_test: %d/%d groups PASSED\n", g_passed, g_passed);

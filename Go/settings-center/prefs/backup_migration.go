@@ -22,7 +22,7 @@ import (
 const (
 	MigrationSchemaVersion       = 1
 	MigrationJournalVersion      = 1
-	MigrationAppVersion          = "6.0.2"
+	MigrationAppVersion          = "6.0.3"
 	MaxBackupBytes               = 16 * 1024 * 1024
 	MaxSingleClipboardImageBytes = 2 * 1024 * 1024
 	MaxTotalClipboardImagesBytes = 6 * 1024 * 1024
@@ -2397,7 +2397,7 @@ const coreDefaultsJSON = `{
 	"ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
 	"IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
 	"CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":false,"ExpandedCoverOverlay":false,
-	"ClassicCapsuleMaterial":"SolidDark","IslandMaterial":"SolidDark","MiniMaterial":"SolidDark","MiniExpandedMaterial":"SolidDark","PopupMaterial":"SolidDark",
+	"ClassicCapsuleMaterial":"LiquidGlass","IslandMaterial":"LiquidGlass","MiniMaterial":"LiquidGlass","MiniExpandedMaterial":"LiquidGlass","PopupMaterial":"LiquidGlass",
 	"AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
 	"MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,
 	"MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
@@ -2416,7 +2416,7 @@ const coreDefaultsJSON = `{
 	"WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
 	"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
 	"IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
-	"TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
+	"TransportTheme":"Layered","MusicExpandedLayout":"Console","MusicCardMode":"Split","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
 	"LyricEmojiEnabled":false,"LyricSnowEnabled":false,"LyricPetalsEnabled":false,"LyricStarsEnabled":false,
 	"Translation":true,"WordHighlight":true,"LyricTransition":"Slide","LyricWordMotion":"None","LyricProgressColor":"#DDF6FF","FontSize":14,
 	"HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,

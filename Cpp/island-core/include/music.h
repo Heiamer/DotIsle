@@ -15,6 +15,37 @@ struct Artwork {
 
 enum class RepeatMode : uint8_t { none = 0, track = 1, list = 2 };
 
+/// 灵动岛音乐展开卡三种展示模式（循环切换：并列 -> 纯歌词 -> 纯播放器）
+enum class MusicCardMode : uint8_t {
+    Split = 0,      ///< 并列模式（560×192：左播放器 + 右歌词）
+    LyricsOnly = 1, ///< 纯歌词模式（464×192：默认仅大视野居中歌词；鼠标悬停浮现歌名与三大金刚播放键）
+    PlayerOnly = 2, ///< 纯播放器模式（356×184：紧凑经典封面 + 进度条 + 五键控制带）
+};
+
+constexpr MusicCardMode nextMusicCardMode(MusicCardMode mode) noexcept {
+    switch (mode) {
+    case MusicCardMode::Split: return MusicCardMode::LyricsOnly;
+    case MusicCardMode::LyricsOnly: return MusicCardMode::PlayerOnly;
+    case MusicCardMode::PlayerOnly:
+    default: return MusicCardMode::Split;
+    }
+}
+
+constexpr MusicCardMode parseMusicCardMode(std::wstring_view raw) noexcept {
+    if (raw == L"LyricsOnly" || raw == L"lyricsOnly" || raw == L"Lyrics") return MusicCardMode::LyricsOnly;
+    if (raw == L"PlayerOnly" || raw == L"playerOnly" || raw == L"Player") return MusicCardMode::PlayerOnly;
+    return MusicCardMode::Split;
+}
+
+constexpr const wchar_t* musicCardModeKey(MusicCardMode mode) noexcept {
+    switch (mode) {
+    case MusicCardMode::LyricsOnly: return L"LyricsOnly";
+    case MusicCardMode::PlayerOnly: return L"PlayerOnly";
+    case MusicCardMode::Split:
+    default: return L"Split";
+    }
+}
+
 struct Playback {
     std::wstring key, source, title, artist, line, translation, nextLine, backend;
     std::wstring prevLine, prevTranslation, nextTranslation;
@@ -43,7 +74,7 @@ enum class Control {
     close, todoNew, todoManage, residentFocus, residentTodo, residentCenter,
     extensionFirst, extensionSecond, extensionThird, extensionFourth,
     extensionFifth, extensionSixth, extensionSeventh, extensionEighth,
-    repeatMode, shuffle
+    repeatMode, shuffle, musicModeSwitch
 };
 inline constexpr unsigned kMaxExtensionButtons = 8;
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
@@ -239,20 +270,97 @@ struct Button {
 
 struct MusicLayout {
     static constexpr float expandedWidth = 560.f, expandedHeight = 192.f;
+    static constexpr float lyricsOnlyWidth = 464.f, lyricsOnlyHeight = 192.f;
+    static constexpr float playerOnlyWidth = 356.f, playerOnlyHeight = 184.f;
     static constexpr float compactRow = 128.f, compactRailLeft = 63.f, compactRailY = 84.f;
+
+    static constexpr float expandedWidthFor(MusicCardMode m) noexcept {
+        switch (m) {
+        case MusicCardMode::LyricsOnly: return lyricsOnlyWidth;
+        case MusicCardMode::PlayerOnly: return playerOnlyWidth;
+        case MusicCardMode::Split:
+        default: return expandedWidth;
+        }
+    }
+    static constexpr float expandedHeightFor(MusicCardMode m) noexcept {
+        switch (m) {
+        case MusicCardMode::LyricsOnly: return lyricsOnlyHeight;
+        case MusicCardMode::PlayerOnly: return playerOnlyHeight;
+        case MusicCardMode::Split:
+        default: return expandedHeight;
+        }
+    }
+
+    MusicCardMode mode = MusicCardMode::Split;
     bool dualPane = false;
+    bool hasModeBar = false;
+    bool hasButtons = true;
+    bool hasRail = true;
+    bool hasSessionTarget = true;
+    bool hasLyrics = false;
+    size_t buttonCount = 5;
     float cardWidth = 404.f;
     float splitX = 272.f;
     float row = compactRow;
     float railLeft = compactRailLeft;
     float railY = compactRailY;
     float railWidth = 278.f;
-    std::array<Button,5> buttons;
+    std::array<Button,5> buttons{};
 
-    MusicLayout(float width, float scale) : cardWidth(width) {
+    MusicLayout(float width, float scale, MusicCardMode m = MusicCardMode::Split) : mode(m), cardWidth(width) {
         auto snap = [scale](float value) { return std::nearbyint(value*scale)/scale; };
-        if (width >= 480.f) {
+        if (m == MusicCardMode::LyricsOnly) {
+            dualPane = false;
+            hasModeBar = true;
+            hasButtons = true;
+            hasRail = false;
+            hasSessionTarget = false;
+            hasLyrics = true;
+            buttonCount = 3;
+            splitX = width;
+            railLeft = 0.f;
+            railWidth = 0.f;
+            railY = 0.f;
+            row = 122.f;
+            const float mid = width * 0.5f;
+            buttons = {
+                Button{Control::previous, snap(mid - 82.f), 46.f},
+                Button{Control::play, snap(mid), 58.f},
+                Button{Control::next, snap(mid + 82.f), 46.f},
+                Button{Control::none, 0.f, 0.f},
+                Button{Control::none, 0.f, 0.f},
+            };
+        } else if (m == MusicCardMode::PlayerOnly) {
+            dualPane = false;
+            hasModeBar = true;
+            hasButtons = true;
+            hasRail = true;
+            hasSessionTarget = true;
+            hasLyrics = false;
+            buttonCount = 5;
+            splitX = width;
+            railLeft = 58.f;
+            railWidth = std::max(80.f, width - railLeft * 2.f);
+            railY = 105.f;
+            row = 144.f;
+            const float leftEdge = 36.f;
+            const float rightEdge = width - 36.f;
+            const float step = (rightEdge - leftEdge) / 4.f;
+            buttons = {
+                Button{Control::like, snap(leftEdge), 40.f},
+                Button{Control::previous, snap(leftEdge + step), 44.f},
+                Button{Control::play, snap(leftEdge + step * 2.f), 48.f},
+                Button{Control::next, snap(leftEdge + step * 3.f), 44.f},
+                Button{Control::audio, snap(rightEdge), 40.f},
+            };
+        } else if (width >= 480.f) {
             dualPane = true;
+            hasModeBar = true;
+            hasButtons = true;
+            hasRail = true;
+            hasSessionTarget = true;
+            hasLyrics = true;
+            buttonCount = 5;
             splitX = snap(width * 0.50f);
             railLeft = 60.f;
             railWidth = std::max(80.f, splitX - railLeft - 62.f);
@@ -270,6 +378,12 @@ struct MusicLayout {
             };
         } else {
             dualPane = false;
+            hasModeBar = false;
+            hasButtons = true;
+            hasRail = true;
+            hasSessionTarget = true;
+            hasLyrics = false;
+            buttonCount = 5;
             splitX = width;
             railLeft = compactRailLeft;
             railWidth = std::max(40.f, width - railLeft * 2.f);
@@ -289,15 +403,15 @@ struct MusicLayout {
     static constexpr Box coverBox{18.f, 18.f, 68.f, 68.f};
     static constexpr Box sourceBox{70.f, 70.f, 20.f, 20.f}; // 播放来源角标，压在封面右下角
 
-    // 宽卡点封面：单会话唤起播放器，多会话切换播放源
-    static Box sessionBox(float width) {
-        if (width >= 480.f) return coverBox;
+    // 点击封面：单会话唤起播放器，多会话切换播放源
+    static Box sessionBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        if (m == MusicCardMode::PlayerOnly || width >= 480.f) return coverBox;
         return {width - 122.f, 20.f, 70.f, 20.f};
     }
 
     /// 满足 WCAG 2.2 最小 24x24 DIP 命中热区的会话切换盒（不改变视觉绘制矩形）
-    static Box sessionHitBox(float width) {
-        Box b = sessionBox(width);
+    static Box sessionHitBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        Box b = sessionBox(width, m);
         if (b.height < 24.f) {
             const float cy = b.top + b.height * 0.5f;
             b.height = 24.f;
@@ -306,22 +420,29 @@ struct MusicLayout {
         return b;
     }
 
-    static Box settingsBox(float width) {
+    /// 右上角唯一操作钮：直接替换原设置按钮，用于循环切换三种音乐卡片模式
+    static Box modeSwitchBox(float width) {
         return {width - 46.f, 20.f, 28.f, 28.f};
     }
 
-    // 歌词区内嵌容器，与外框和左侧控制栏严格保持 16/18dp 对称留白
-    static Box lyricBox(float width) {
+    // 歌词区内嵌容器，与外框保持对称留白
+    static Box lyricBox(float width, MusicCardMode m = MusicCardMode::Split) {
+        if (m == MusicCardMode::LyricsOnly) {
+            return {24.f, 18.f, std::max(120.f, width - 48.f), lyricsOnlyHeight - 36.f};
+        }
         const float left = std::round(width * 0.50f) + 16.f;
         return {left, 18.f, width - 18.f - left, expandedHeight - 36.f};
     }
 
     Control hit(float xpos, float ypos) const {
-        if (dualPane && settingsBox(cardWidth).contains(xpos, ypos)) return Control::settings;
-        if (sessionHitBox(cardWidth).contains(xpos, ypos)) return Control::sessionSwitch;
-        if (std::abs(ypos - railY) < 14.f && xpos >= railLeft - 4.f && xpos < railLeft + railWidth + 4.f) return Control::seek;
-        for (const auto& button : buttons) {
-            if (std::abs(xpos - button.center) < button.size / 2.f && std::abs(ypos - row) < button.size / 2.f) return button.control;
+        if (hasModeBar && modeSwitchBox(cardWidth).contains(xpos, ypos)) return Control::musicModeSwitch;
+        if (hasSessionTarget && sessionHitBox(cardWidth, mode).contains(xpos, ypos)) return Control::sessionSwitch;
+        if (hasRail && std::abs(ypos - railY) < 14.f && xpos >= railLeft - 4.f && xpos < railLeft + railWidth + 4.f) return Control::seek;
+        if (hasButtons) {
+            for (size_t i = 0; i < buttonCount && i < buttons.size(); ++i) {
+                const auto& button = buttons[i];
+                if (std::abs(xpos - button.center) < button.size / 2.f && std::abs(ypos - row) < button.size / 2.f) return button.control;
+            }
         }
         return Control::surface;
     }

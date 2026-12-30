@@ -256,19 +256,36 @@ Target openLayer(RenderedLayer& out, float w, float h, float sc) {
 
 // ---------------- 音乐 ----------------
 
-void drawCoverArt(SkCanvas& c, const Frame& frame) {
-    const Box b = MusicLayout::coverBox;
+void drawCoverArt(SkCanvas& c, const Frame& frame, const Box& b, float radius) {
     const SkRect rc = SkRect::MakeXYWH(b.left, b.top, b.width, b.height);
     c.save();
-    c.clipRRect(SkRRect::MakeRectXY(rc, 16.f, 16.f), true);
+    c.clipRRect(SkRRect::MakeRectXY(rc, radius, radius), true);
     if (auto art = makeArtworkImage(frame.live ? frame.live->artwork : nullptr)) {
         c.drawImageRect(art, rc, SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear));
     } else {
         c.drawRect(rc, fillOf(0xFF2C2C2Eu));
-        glyphs::drawIcon(c, Icon::Note, b.left + b.width * 0.5f, b.top + b.height * 0.5f, 34.f, 0x99FFFFFFu);
+        glyphs::drawIcon(c, Icon::Note, b.left + b.width * 0.5f, b.top + b.height * 0.5f, b.width * 0.50f, 0x99FFFFFFu);
     }
     if (frame.hover == Control::sessionSwitch) c.drawRect(rc, fillOf(0x33000000u));
     c.restore();
+}
+
+// 右上角唯一按钮：直接替换原设置钮，用于循环切换三种音乐卡片样式（并列 / 纯歌词 / 纯播放器）
+void drawMusicTopActions(SkCanvas& c, const Frame& frame, float w, float alphaMul = 1.f) {
+    if (alphaMul <= 0.01f) return;
+    const Box sw = MusicLayout::modeSwitchBox(w);
+    const bool swHot = frame.hover == Control::musicModeSwitch || frame.pressed == Control::musicModeSwitch;
+    const bool swPressed = frame.pressed == Control::musicModeSwitch;
+    const float bgAlpha = (swPressed ? 0.34f : swHot ? 0.24f : (alphaMul > 0.5f ? 0.11f : 0.0f)) * alphaMul;
+    if (bgAlpha > 0.005f) {
+        c.drawCircle(sw.left + sw.width * 0.5f, sw.top + sw.height * 0.5f, sw.width * 0.5f,
+                     fillOf(argbF(bgAlpha, 0xFFFFFFFFu)));
+    }
+    Icon modeIcon = Icon::LayoutSplit;
+    if (frame.musicCardMode == MusicCardMode::LyricsOnly) modeIcon = Icon::LayoutLyrics;
+    else if (frame.musicCardMode == MusicCardMode::PlayerOnly) modeIcon = Icon::LayoutPlayer;
+    glyphs::drawIcon(c, modeIcon, sw.left + sw.width * 0.5f, sw.top + sw.height * 0.5f, 18.f,
+                     argbF((swHot ? 0.98f : 0.86f) * alphaMul, 0xFFFFFFFFu), 1.85f);
 }
 
 // 为超长滚动歌词区域施加左右边缘柔和羽化渐隐遮罩，彻底消除边缘硬切半字
@@ -287,8 +304,8 @@ void applyHorizontalEdgeFade(SkCanvas& c, float x, float y, float w, float h, bo
     c.drawRect(SkRect::MakeXYWH(x, y, w, h), mask);
 }
 
-// 逐字歌词：按真实字宽丝滑扫光点亮；超长时平滑跟随演唱位置横移并施加左右羽化渐隐
-void drawKaraokeLine(SkCanvas& c, const Frame& frame, const std::wstring& line, float x, float y, float w, float h, float size, uint32_t sung, float alphaMul) {
+// 逐字歌词：按真实字宽丝滑扫光点亮；超长时平滑跟随演唱位置横移并施加左右羽化渐隐；支持居中模式
+void drawKaraokeLine(SkCanvas& c, const Frame& frame, const std::wstring& line, float x, float y, float w, float h, float size, uint32_t sung, float alphaMul, bool centered = false) {
     const std::string text = wideToUtf8(line);
     const size_t from = std::min<size_t>(frame.live->wordStart, line.size());
     const size_t to = std::clamp<size_t>(frame.live->wordEnd, from, line.size());
@@ -301,22 +318,23 @@ void drawKaraokeLine(SkCanvas& c, const Frame& frame, const std::wstring& line, 
     const float totalW = measureLabel(text, size, 700);
     const float maxShift = std::max(0.f, totalW - w);
     const float shift = std::clamp(edge - w * 0.56f, 0.f, maxShift);
-    const bool fadeLeft = shift > 2.f;
-    const bool fadeRight = (totalW - shift) > (w + 2.f);
+    const float baseX = (centered && totalW < w) ? (x + (w - totalW) * 0.5f) : (x - shift);
+    const bool fadeLeft = maxShift > 0.f && shift > 2.f;
+    const bool fadeRight = maxShift > 0.f && (totalW - shift) > (w + 2.f);
 
     const SkRect bounds = SkRect::MakeXYWH(x, y - 2.f, w, h + 4.f);
     c.saveLayer(&bounds, nullptr);
     c.clipRect(bounds, true);
     const uint32_t unsungCol = argbF(island::accessibility::contrast::tokens::kIslandLyricUnsungAlpha * alphaMul, 0xFFFFFFFFu);
     const uint32_t sungCol = argbF(alphaMul, sung);
-    drawLabel(c, text, x - shift, y + h * 0.5f, size, 700, unsungCol);
+    drawLabel(c, text, baseX, y + h * 0.5f, size, 700, unsungCol);
     // 已唱部分 + 右沿 10dp 柔和扫光羽化过渡
-    const float sungEnd = x - shift + edge;
+    const float sungEnd = baseX + edge;
     if (sungEnd > x) {
         const SkRect sungBounds = SkRect::MakeXYWH(x, y - 2.f, std::min(w, sungEnd - x + 10.f), h + 4.f);
         c.saveLayer(&sungBounds, nullptr);
         c.clipRect(sungBounds, true);
-        drawLabel(c, text, x - shift, y + h * 0.5f, size, 700, sungCol);
+        drawLabel(c, text, baseX, y + h * 0.5f, size, 700, sungCol);
         const float softW = 10.f;
         const float g0 = std::max(x, sungEnd - softW * 0.35f);
         const float g1 = sungEnd + softW * 0.65f;
@@ -332,16 +350,56 @@ void drawKaraokeLine(SkCanvas& c, const Frame& frame, const std::wstring& line, 
     c.restore();
 }
 
-void drawLyrics(SkCanvas& c, const Frame& frame, float sc, unsigned accentRgb, LyricPass& lyrics) {
-    const Box box = MusicLayout::lyricBox(frame.width);
+// 计算超长单行歌词平滑横向跑马灯位移（0.9s 起跑停顿 -> 38 DIP/s 匀速平滑滚完 -> 1.2s 尾部停留 -> 循环）
+float computeMarqueeShift(float totalW, float viewW, float ageSec, bool animate) noexcept {
+    if (!animate || totalW <= viewW + 2.f) return 0.f;
+    const float overflow = totalW - viewW + 8.f;
+    constexpr float kLeadHold = 0.90f;
+    constexpr float kSpeed = 38.f;
+    constexpr float kTailHold = 1.20f;
+    const float scrollDur = std::max(0.6f, overflow / kSpeed);
+    const float cycle = kLeadHold + scrollDur + kTailHold;
+    const float t = (ageSec > 0.f) ? std::fmod(ageSec, cycle) : 0.f;
+    if (t <= kLeadHold) return 0.f;
+    if (t >= kLeadHold + scrollDur) return overflow;
+    const float u = (t - kLeadHold) / scrollDur;
+    return overflow * u;
+}
+
+void drawMarqueeLine(SkCanvas& c, float sc, const std::string& text, float x, float y, float w, float h,
+                     float size, int weight, uint32_t color, TextAlign align, float ageSec, bool animate) {
+    const float totalW = measureLabel(text, size, weight);
+    if (totalW <= w + 2.f) {
+        drawTextInBox(c, x, y, w, h, sc, text, size, weight, color, align, 1);
+        return;
+    }
+    const float shift = computeMarqueeShift(totalW, w, ageSec, animate);
+    const bool fadeLeft = shift > 2.f;
+    const bool fadeRight = (totalW - shift) > (w + 2.f);
+    const SkRect lb = SkRect::MakeXYWH(x, y - 2.f, w, h + 4.f);
+    c.saveLayer(&lb, nullptr);
+    c.clipRect(lb, true);
+    drawLabel(c, text, x - shift, y + h * 0.5f, size, weight, color);
+    applyHorizontalEdgeFade(c, x, y - 2.f, w, h + 4.f, fadeLeft, fadeRight);
+    c.restore();
+}
+
+void drawLyrics(SkCanvas& c, const Frame& frame, float sc, unsigned accentRgb, LyricPass& lyrics, float opacityMul = 1.f) {
+    if (opacityMul <= 0.01f) return;
+    const bool solo = (frame.musicCardMode == MusicCardMode::LyricsOnly);
+    const Box box = MusicLayout::lyricBox(frame.width, frame.musicCardMode);
     const float x = box.left, w = box.width;
+    const TextAlign align = solo ? TextAlign::Center : TextAlign::Left;
     const std::wstring empty;
     const auto& prev = frame.live ? frame.live->prevLine : empty;
     const auto& next = frame.live ? frame.live->nextLine : empty;
     const auto& now = frame.live && !frame.live->line.empty() ? frame.live->line : next;
+    const float clipTop = solo ? 18.f : 50.f;
+    const float clipBottom = box.top + box.height - 4.f;
     if (now.empty()) {
-        drawTextInBox(c, x, 78.f, w, 24.f, sc, "暂无歌词", 16.f, 600, kTextSec);
-        drawTextInBox(c, x, 102.f, w, 20.f, sc, "找到歌词后会自动显示", 13.f, 500, kTextMut);
+        const float midY = clipTop + (clipBottom - clipTop) * 0.5f;
+        drawTextInBox(c, x, midY - 22.f, w, 24.f, sc, "暂无歌词", solo ? 18.f : 16.f, 600, argbF(0.72f * opacityMul, 0xFFFFFFFFu), align);
+        drawTextInBox(c, x, midY + 4.f, w, 20.f, sc, "找到歌词后会自动显示", 13.f, 500, argbF(0.46f * opacityMul, 0xFFFFFFFFu), align);
         return;
     }
     // 切句弹簧滚滚动效（0.42s easeOutQuart 上推 + 焦点渐亮）
@@ -349,60 +407,50 @@ void drawLyrics(SkCanvas& c, const Frame& frame, float sc, unsigned accentRgb, L
     const float inv = 1.f - rawT;
     const float eased = 1.f - inv * inv * inv * inv;
     const float slideY = (1.f - eased) * 18.f;
-    const float focusAlpha = std::lerp(0.62f, 1.f, eased);
-    const float prevAlpha = std::lerp(0.85f, 0.50f, eased);
-    const float nextAlpha = std::lerp(0.18f, 0.50f, eased);
+    const float focusAlpha = std::lerp(0.62f, 1.f, eased) * opacityMul;
+    const float prevAlpha = std::lerp(0.85f, solo ? 0.52f : 0.50f, eased) * opacityMul;
+    const float nextAlpha = std::lerp(0.18f, solo ? 0.52f : 0.50f, eased) * opacityMul;
 
     const bool translated = frame.activity && frame.activity->translation && !frame.live->translation.empty() && frame.live->translation != now;
     const bool karaoke = frame.activity && frame.activity->wordHighlight && frame.live->wordDuration > 0.0 &&
         frame.live->wordEnd > frame.live->wordStart && frame.live->wordEnd <= now.size();
-    constexpr float size = 18.f;
-    const float nowTotalW = measureLabel(wideToUtf8(now), size, 700);
-    const bool wrap = !lyrics.overlay && !karaoke && !translated && nowTotalW > w;
-    const float nowH = wrap ? 46.f : 26.f;
+    const bool allowMarquee = frame.playing && (!frame.activity || (frame.activity->animation && !frame.activity->persistent.reducedMotion));
+    const float size = solo ? 22.f : 18.f;
+    const float subSize = solo ? 14.f : 13.f;
+    const float rowStep = solo ? 30.f : 26.f;
+    const float nowH = solo ? 32.f : 26.f;
     const bool hasNext = !next.empty() && next != now;
-    const float total = (prev.empty() ? 0.f : 26.f) + nowH + (translated ? 21.f : 0.f) + (hasNext ? 26.f : 0.f);
-    const float clipTop = 50.f;
-    const float clipBottom = box.top + box.height - 4.f;
+    const float total = (prev.empty() ? 0.f : rowStep) + nowH + (translated ? 24.f : 0.f) + (hasNext ? rowStep : 0.f);
     float y = clipTop + (clipBottom - clipTop - total) * 0.5f + slideY;
 
     c.save();
     c.clipRect(SkRect::MakeXYWH(x - 2.f, clipTop - 2.f, w + 4.f, clipBottom - clipTop + 4.f), true);
     if (!prev.empty()) {
-        drawTextInBox(c, x, y, w, 20.f, sc, wideToUtf8(prev), 13.f, 500, argbF(prevAlpha, 0xFFFFFFFFu));
-        y += 26.f;
+        drawTextInBox(c, x, y, w, 21.f, sc, wideToUtf8(prev), subSize, 500, argbF(prevAlpha, 0xFFFFFFFFu), align);
+        y += rowStep;
     }
     if (lyrics.overlay) {
         lyrics.center = y + nowH * .5f - slideY;
     } else if (karaoke) {
-        // 默认纯净 Apple Music 高光白；仅在用户主动开启「封面取色」或显式自定义颜色时着色
+        // 默认纯净高光白；仅在用户主动开启「封面取色」或显式自定义颜色时着色
         unsigned rgb = 0xFFFFFFu;
         if (frame.activity->lyricColorFromCover && accentRgb) {
             rgb = accentRgb;
         } else if (frame.activity->lyricColor && frame.activity->lyricColor != 0xddf6ffu && frame.activity->lyricColor != 0xa9e6cdu) {
             rgb = frame.activity->lyricColor;
         }
-        drawKaraokeLine(c, frame, now, x, y, w, nowH, size, rgbToArgb(rgb), focusAlpha);
-    } else if (!wrap && nowTotalW > w + 2.f) {
-        // 非逐字模式但单行超长：按歌词进度缓慢平滑滚动 + 边缘羽化渐隐
-        const float scrollPhase = std::clamp(frame.wordFraction, 0.f, 1.f);
-        const float maxShift = std::max(0.f, nowTotalW - w);
-        const float shift = maxShift * scrollPhase;
-        const SkRect lb = SkRect::MakeXYWH(x, y - 2.f, w, nowH + 4.f);
-        c.saveLayer(&lb, nullptr);
-        c.clipRect(lb, true);
-        drawLabel(c, wideToUtf8(now), x - shift, y + nowH * 0.5f, size, 700, argbF(focusAlpha, 0xFFFFFFFFu));
-        applyHorizontalEdgeFade(c, x, y - 2.f, w, nowH + 4.f, shift > 2.f, (nowTotalW - shift) > (w + 2.f));
-        c.restore();
+        drawKaraokeLine(c, frame, now, x, y, w, nowH, size, rgbToArgb(rgb), focusAlpha, solo);
     } else {
-        drawTextInBox(c, x, y, w, nowH, sc, wideToUtf8(now), size, 700, argbF(focusAlpha, 0xFFFFFFFFu), TextAlign::Left, wrap ? 2 : 1);
+        drawMarqueeLine(c, sc, wideToUtf8(now), x, y, w, nowH, size, 700,
+                        argbF(focusAlpha, 0xFFFFFFFFu), align, lyrics.lineAge, allowMarquee);
     }
     y += nowH;
     if (translated) {
-        drawTextInBox(c, x, y, w, 21.f, sc, wideToUtf8(frame.live->translation), 13.f, 500, argbF(0.68f * focusAlpha, 0xFFFFFFFFu));
-        y += 21.f;
+        drawMarqueeLine(c, sc, wideToUtf8(frame.live->translation), x, y, w, 22.f, subSize, 500,
+                        argbF(0.72f * focusAlpha, 0xFFFFFFFFu), align, lyrics.lineAge, allowMarquee);
+        y += 22.f;
     }
-    if (hasNext) drawTextInBox(c, x, y + 6.f, w, 20.f, sc, wideToUtf8(next), 13.f, 500, argbF(nextAlpha, 0xFFFFFFFFu));
+    if (hasNext) drawTextInBox(c, x, y + 6.f, w, 21.f, sc, wideToUtf8(next), subSize, 500, argbF(nextAlpha, 0xFFFFFFFFu), align);
     c.restore();
 }
 
@@ -410,8 +458,11 @@ void drawLyrics(SkCanvas& c, const Frame& frame, float sc, unsigned accentRgb, L
 
 uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, const LyricPass& lyrics) noexcept {
     Hasher h;
+    h.i32(static_cast<int32_t>(frame.musicCardMode));
+    h.i32(static_cast<int32_t>(std::lround(std::clamp(frame.lyricsHoverMix, 0.f, 1.f) * 60.f)));
     h.f32(std::round(frame.width));
     h.f32(std::round(frame.height));
+    h.f32(std::round(frame.radius));
     h.f32(dpiScale);
     h.u64(accentRgb);
     h.i32(static_cast<int32_t>(frame.hover));
@@ -431,6 +482,25 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
     h.i32(static_cast<int32_t>(std::lround(frame.wordFraction * 100.f)));
     h.i32(static_cast<int32_t>(std::lround(lyrics.progress * 60.f)));
     h.i32(lyrics.overlay ? 1 : 0);
+    // 超长歌词/译文自动横向跑马灯滚动位姿入签（短歌词位移恒为 0，保持零多余重绘）
+    if (frame.musicCardMode != MusicCardMode::PlayerOnly && frame.live && !lyrics.overlay) {
+        const bool solo = (frame.musicCardMode == MusicCardMode::LyricsOnly);
+        const bool allowMarquee = frame.playing && (!frame.activity || (frame.activity->animation && !frame.activity->persistent.reducedMotion));
+        const Box lbox = MusicLayout::lyricBox(frame.width, frame.musicCardMode);
+        const std::wstring& nowRef = !frame.live->line.empty() ? frame.live->line : frame.live->nextLine;
+        const bool karaoke = frame.activity && frame.activity->wordHighlight && frame.live->wordDuration > 0.0 &&
+            frame.live->wordEnd > frame.live->wordStart && frame.live->wordEnd <= nowRef.size();
+        if (!karaoke && !nowRef.empty()) {
+            const float totalW = measureLabel(wideToUtf8(nowRef), solo ? 22.f : 18.f, 700);
+            const float sh = computeMarqueeShift(totalW, lbox.width, lyrics.lineAge, allowMarquee);
+            h.i32(static_cast<int32_t>(std::lround(sh * 2.f)));
+        }
+        if (frame.activity && frame.activity->translation && !frame.live->translation.empty() && frame.live->translation != nowRef) {
+            const float subW = measureLabel(wideToUtf8(frame.live->translation), solo ? 14.f : 13.f, 500);
+            const float subSh = computeMarqueeShift(subW, lbox.width, lyrics.lineAge, allowMarquee);
+            h.i32(static_cast<int32_t>(std::lround(subSh * 2.f)));
+        }
+    }
     h.i32(frame.highContrast ? 1 : 0);
     h.u64(frame.hcWindowBg);
     h.u64(frame.hcWindowText);
@@ -467,70 +537,161 @@ void adaptBgraForLightShell(RenderedLayer& out) noexcept;
 
 bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, RenderedLayer& out, LyricPass& lyrics) {
     const float w = frame.width, h = frame.height;
-    if (w < 460.f || h < 140.f) return false;
+    if (w < 300.f || h < 140.f) return false;
     const float sc = std::clamp(dpiScale, 0.5f, 4.f);
     const Target target = openLayer(out, w, h, sc);
     if (!target.canvas) return false;
     SkCanvas& c = *target.canvas;
 
-    const MusicLayout layout(w, sc);
-
-    drawCoverArt(c, frame);
+    const MusicCardMode mode = frame.musicCardMode;
+    const MusicLayout layout(w, sc, mode);
     const std::wstring title = frame.live && !frame.live->title.empty() ? frame.live->title
         : frame.activity && !frame.activity->title.empty() ? frame.activity->title : L"未在播放";
     const std::wstring artist = frame.live && !frame.live->artist.empty() ? frame.live->artist
         : frame.activity ? frame.activity->detail : std::wstring{};
-    auto names = UiNode::col()->setJustify(Justify::Center)->setGap(2.f);
-    names->add(UiNode::label(wideToUtf8(title), 17.f, 600, kTextPri, TextAlign::Left, 2)->setLineHeight(1.2f));
-    if (!artist.empty()) names->add(UiNode::label(wideToUtf8(artist), 14.f, 500, kTextSec));
-    paintSubtreeAt(c, 98.f, 18.f, layout.splitX - 114.f, 68.f, sc, names);
 
-    // 进度：时间在两端严格对齐封面左缘与中轴留白，进度条垂直居中
     const int duration = static_cast<int>(std::max(0.f, frame.duration));
     const bool seeking = frame.pressed == Control::seek;
     const float seconds = frame.live && !seeking ? static_cast<float>(frame.live->position) : frame.progress * frame.duration;
     const int position = std::clamp(static_cast<int>(seconds), 0, duration);
     const bool hotRail = seeking || frame.hover == Control::seek;
-    // 自定义进度和律动在缓存层上用 D2D 绘制，音量变化无需重排整卡。
-    if (!frame.activity || frame.activity->style.standardRail()) {
-        drawBar(c, layout.railLeft, layout.railY, layout.railWidth, hotRail ? 9.f : 6.f, frame.progress, kTextPri);
-    }
-    drawTextInBox(c, 18.f, layout.railY - 9.f, 38.f, 18.f, sc, duration > 0 ? formatClockSec(position, false) : "—", 12.f, 500, kTextSec);
-    if (duration > 0) {
-        drawTextInBox(c, layout.splitX - 58.f, layout.railY - 9.f, 42.f, 18.f, sc, formatClockSec(duration - position, true), 12.f, 500, kTextSec, TextAlign::Right);
-    }
 
-    for (const auto& btn : layout.buttons) {
-        const bool hot = frame.hover == btn.control, pressed = frame.pressed == btn.control;
-        if (hot || pressed) c.drawCircle(btn.center, layout.row, btn.size * 0.5f, fillOf(argbF(pressed ? 0.24f : 0.14f, 0xFFFFFFFFu)));
-        Icon icon = Icon::Play;
-        float size = 30.f;
-        uint32_t color = kTextPri;
-        switch (btn.control) {
-        case Control::like: icon = frame.liked ? Icon::HeartFilled : Icon::Heart; size = 21.f; color = frame.liked ? kPink : kTextSec; break;
-        case Control::previous: icon = Icon::Rewind; break;
-        case Control::next: icon = Icon::Forward; break;
-        case Control::audio: icon = frame.muted ? Icon::Mute : Icon::Speaker; size = 21.f; color = kTextSec; break;
-        default: icon = frame.playing ? Icon::Pause : Icon::Play; size = 36.f; break;
+    if (mode == MusicCardMode::LyricsOnly) {
+        // ---- 模式 2：纯歌词极致纯净模式（464×192） ----
+        // 默认静止态：仅显示居中大视野多行歌词，零封面、零歌名、零进度条、零多余元素；
+        // 鼠标放上去（lyricsHoverMix > 0）：柔暗歌词并丝滑浮现「歌名/歌手 + 三大金刚播放键 + 右上切换钮」（绝无进度条）
+        const float rawHover = std::clamp(frame.lyricsHoverMix, 0.f, 1.f);
+        const float hoverMix = rawHover * rawHover * (3.f - 2.f * rawHover);
+        const float lyricDim = std::lerp(1.f, 0.14f, hoverMix);
+        drawLyrics(c, frame, sc, accentRgb, lyrics, lyricDim);
+
+        if (hoverMix > 0.01f) {
+            // 严格沿胶囊内缩圆角绘制柔和压暗幕布，确保四角 0px 溢出外壳
+            const float maskR = std::clamp(frame.radius - 0.5f, 0.f, std::min(w, h) * 0.5f);
+            fillRound(c, {0.5f, 0.5f, w - 1.f, h - 1.f}, maskR, argbF(0.38f * hoverMix, 0xFF0A0A0Du));
+            const float hoverScale = std::lerp(0.95f, 1.f, hoverMix);
+            c.save();
+            c.translate(w * 0.5f, h * 0.5f);
+            c.scale(hoverScale, hoverScale);
+            c.translate(-w * 0.5f, -h * 0.5f);
+
+            // 顶部居中清爽歌名 + 歌手（左右各预留 56dp 避开右上角模式切换钮）
+            const float titleW = std::max(100.f, w - 116.f);
+            drawTextInBox(c, 58.f, 22.f, titleW, 25.f, sc, wideToUtf8(title), 17.f, 600,
+                          argbF(0.98f * hoverMix, 0xFFFFFFFFu), TextAlign::Center);
+            if (!artist.empty()) {
+                drawTextInBox(c, 58.f, 48.f, titleW, 20.f, sc, wideToUtf8(artist), 13.5f, 500,
+                              argbF(0.68f * hoverMix, 0xFFFFFFFFu), TextAlign::Center);
+            }
+
+            // 正中央三大金刚播放键（上一首 / 播放暂停 / 下一首），宽敞大气、无进度条
+            for (size_t i = 0; i < layout.buttonCount && i < layout.buttons.size(); ++i) {
+                const auto& btn = layout.buttons[i];
+                const bool hot = frame.hover == btn.control;
+                const bool pressed = frame.pressed == btn.control;
+                const bool isPlay = btn.control == Control::play;
+                const float circleAlpha = isPlay
+                    ? (pressed ? 0.34f : hot ? 0.26f : 0.14f)
+                    : (pressed ? 0.24f : hot ? 0.16f : 0.0f);
+                if (circleAlpha > 0.005f) {
+                    c.drawCircle(btn.center, layout.row, btn.size * 0.5f,
+                                 fillOf(argbF(circleAlpha * hoverMix, 0xFFFFFFFFu)));
+                }
+                Icon icon = Icon::Play;
+                float iconSize = 32.f;
+                switch (btn.control) {
+                case Control::previous: icon = Icon::Rewind; iconSize = 32.f; break;
+                case Control::next: icon = Icon::Forward; iconSize = 32.f; break;
+                default: icon = frame.playing ? Icon::Pause : Icon::Play; iconSize = 40.f; break;
+                }
+                glyphs::drawIcon(c, icon, btn.center, layout.row, iconSize,
+                                 argbF(0.98f * hoverMix, 0xFFFFFFFFu), 2.0f);
+            }
+            c.restore();
         }
-        glyphs::drawIcon(c, icon, btn.center, layout.row, size, color, 1.9f);
-    }
-    if (frame.hover == Control::audio && frame.volume >= 0) {
-        drawBar(c, layout.buttons[4].center - 20.f, h - 13.f, 40.f, 4.f, static_cast<float>(frame.volume) / 100.f, kTextPri);
-    }
+        // 右上角唯一模式切换钮：静止态完全隐藏，鼠标移入后随浮层同步丝滑浮现
+        drawMusicTopActions(c, frame, w, hoverMix);
+    } else if (mode == MusicCardMode::PlayerOnly) {
+        // ---- 模式 3：纯播放器紧凑经典卡（356×184） ----
+        drawCoverArt(c, frame, MusicLayout::coverBox, 16.f);
+        auto names = UiNode::col()->setJustify(Justify::Center)->setGap(2.f);
+        names->add(UiNode::label(wideToUtf8(title), 17.f, 600, kTextPri, TextAlign::Left, 2)->setLineHeight(1.18f));
+        if (!artist.empty()) names->add(UiNode::label(wideToUtf8(artist), 13.5f, 500, kTextSec));
+        // 右上仅留单颗模式切换钮，标题区宽度充裕（w - 152）
+        paintSubtreeAt(c, 98.f, 18.f, std::max(80.f, w - 152.f), 68.f, sc, names);
+        drawMusicTopActions(c, frame, w, 1.f);
 
-    // 右侧歌词区与整张玻璃卡片浑然一体，以严格居中的竖向发丝分隔线对称划分左右两栏（左右均留 16dp 呼吸间距）
-    const Box lyric = MusicLayout::lyricBox(w);
-    fillRound(c, {layout.splitX, 22.f, 1.f, h - 44.f}, 0.5f, 0x1AFFFFFFu);
-    if (frame.live && frame.live->sessionCount > 1) {
-        drawTextInBox(c, lyric.left + 34.f, 24.f, 120.f, 20.f, sc,
-                      "播放源 " + std::to_string(frame.live->sessionIndex + 1) + "/" + std::to_string(frame.live->sessionCount), 13.f, 500, kTextSec);
+        if (!frame.activity || frame.activity->style.standardRail()) {
+            drawBar(c, layout.railLeft, layout.railY, layout.railWidth, hotRail ? 9.f : 6.f, frame.progress, kTextPri);
+        }
+        drawTextInBox(c, 18.f, layout.railY - 9.f, 36.f, 18.f, sc, duration > 0 ? formatClockSec(position, false) : "—", 12.f, 500, kTextSec);
+        if (duration > 0) {
+            drawTextInBox(c, w - 56.f, layout.railY - 9.f, 40.f, 18.f, sc, formatClockSec(duration - position, true), 12.f, 500, kTextSec, TextAlign::Right);
+        }
+        for (size_t i = 0; i < layout.buttonCount && i < layout.buttons.size(); ++i) {
+            const auto& btn = layout.buttons[i];
+            const bool hot = frame.hover == btn.control, pressed = frame.pressed == btn.control;
+            if (hot || pressed) c.drawCircle(btn.center, layout.row, btn.size * 0.5f, fillOf(argbF(pressed ? 0.24f : 0.14f, 0xFFFFFFFFu)));
+            Icon icon = Icon::Play;
+            float size = 30.f;
+            uint32_t color = kTextPri;
+            switch (btn.control) {
+            case Control::like: icon = frame.liked ? Icon::HeartFilled : Icon::Heart; size = 21.f; color = frame.liked ? kPink : kTextSec; break;
+            case Control::previous: icon = Icon::Rewind; break;
+            case Control::next: icon = Icon::Forward; break;
+            case Control::audio: icon = frame.muted ? Icon::Mute : Icon::Speaker; size = 21.f; color = kTextSec; break;
+            default: icon = frame.playing ? Icon::Pause : Icon::Play; size = 36.f; break;
+            }
+            glyphs::drawIcon(c, icon, btn.center, layout.row, size, color, 1.9f);
+        }
+        if (frame.hover == Control::audio && frame.volume >= 0) {
+            drawBar(c, layout.buttons[4].center - 20.f, h - 11.f, 40.f, 4.f, static_cast<float>(frame.volume) / 100.f, kTextPri);
+        }
+    } else {
+        // ---- 模式 1：经典双栏并列模式（560×192） ----
+        drawCoverArt(c, frame, MusicLayout::coverBox, 16.f);
+        auto names = UiNode::col()->setJustify(Justify::Center)->setGap(2.f);
+        names->add(UiNode::label(wideToUtf8(title), 17.f, 600, kTextPri, TextAlign::Left, 2)->setLineHeight(1.2f));
+        if (!artist.empty()) names->add(UiNode::label(wideToUtf8(artist), 14.f, 500, kTextSec));
+        paintSubtreeAt(c, 98.f, 18.f, layout.splitX - 114.f, 68.f, sc, names);
+
+        if (!frame.activity || frame.activity->style.standardRail()) {
+            drawBar(c, layout.railLeft, layout.railY, layout.railWidth, hotRail ? 9.f : 6.f, frame.progress, kTextPri);
+        }
+        drawTextInBox(c, 18.f, layout.railY - 9.f, 38.f, 18.f, sc, duration > 0 ? formatClockSec(position, false) : "—", 12.f, 500, kTextSec);
+        if (duration > 0) {
+            drawTextInBox(c, layout.splitX - 58.f, layout.railY - 9.f, 42.f, 18.f, sc, formatClockSec(duration - position, true), 12.f, 500, kTextSec, TextAlign::Right);
+        }
+
+        for (size_t i = 0; i < layout.buttonCount && i < layout.buttons.size(); ++i) {
+            const auto& btn = layout.buttons[i];
+            const bool hot = frame.hover == btn.control, pressed = frame.pressed == btn.control;
+            if (hot || pressed) c.drawCircle(btn.center, layout.row, btn.size * 0.5f, fillOf(argbF(pressed ? 0.24f : 0.14f, 0xFFFFFFFFu)));
+            Icon icon = Icon::Play;
+            float size = 30.f;
+            uint32_t color = kTextPri;
+            switch (btn.control) {
+            case Control::like: icon = frame.liked ? Icon::HeartFilled : Icon::Heart; size = 21.f; color = frame.liked ? kPink : kTextSec; break;
+            case Control::previous: icon = Icon::Rewind; break;
+            case Control::next: icon = Icon::Forward; break;
+            case Control::audio: icon = frame.muted ? Icon::Mute : Icon::Speaker; size = 21.f; color = kTextSec; break;
+            default: icon = frame.playing ? Icon::Pause : Icon::Play; size = 36.f; break;
+            }
+            glyphs::drawIcon(c, icon, btn.center, layout.row, size, color, 1.9f);
+        }
+        if (frame.hover == Control::audio && frame.volume >= 0) {
+            drawBar(c, layout.buttons[4].center - 20.f, h - 13.f, 40.f, 4.f, static_cast<float>(frame.volume) / 100.f, kTextPri);
+        }
+
+        const Box lyric = MusicLayout::lyricBox(w, mode);
+        fillRound(c, {layout.splitX, 22.f, 1.f, h - 44.f}, 0.5f, 0x1AFFFFFFu);
+        if (frame.live && frame.live->sessionCount > 1) {
+            drawTextInBox(c, lyric.left + 34.f, 24.f, 108.f, 20.f, sc,
+                          "播放源 " + std::to_string(frame.live->sessionIndex + 1) + "/" + std::to_string(frame.live->sessionCount), 13.f, 500, kTextSec);
+        }
+        drawMusicTopActions(c, frame, w, 1.f);
+        drawLyrics(c, frame, sc, accentRgb, lyrics, 1.f);
     }
-    const Box gear = MusicLayout::settingsBox(w);
-    const bool gearHot = frame.hover == Control::settings || frame.pressed == Control::settings;
-    if (gearHot) c.drawCircle(gear.left + gear.width * 0.5f, gear.top + gear.height * 0.5f, gear.width * 0.5f, fillOf(0x33FFFFFFu));
-    glyphs::drawIcon(c, Icon::Settings, gear.left + gear.width * 0.5f, gear.top + gear.height * 0.5f, 19.f, gearHot ? kTextPri : kTextSec);
-    drawLyrics(c, frame, sc, accentRgb, lyrics);
 
     // 仅在用户主动滚轮切卡（pagerDotsAlpha > 0.02f）期间临时显示页码指示点，静止时彻底隐藏
     if (frame.pagerTotal > 1 && frame.pagerDotsAlpha > 0.02f) {

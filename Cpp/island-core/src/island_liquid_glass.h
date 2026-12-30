@@ -86,16 +86,16 @@ inline IslandLiquidGlassParams makeLuminousGlassParams(
     p.tintG = ag;
     p.tintB = ab;
 
-    // 单级 DWM 12px 实时模糊背板之上，前景按逆向真值曲线由顶 0.92 丝滑过渡至底 0.62（展开态）/ 0.86->0.70（胶囊态）：
-    // 白底上顶 RGB(~24) -> 中 RGB(~60) -> 底 RGB(~96)（零白灰断层、对比度 5.2~15.8:1），彩底 100% 保留原生彩度与鲜活透光
+    // 单级 DWM 12px 实时模糊背板之上，前景由顶 0.94 柔滑过渡至底 0.80（展开态）/ 0.90->0.81（胶囊态）：
+    // 纯白网页下彻底消除下半截灰白断层，保持黑曜通透玻璃质感与底部莫奈微光；彩底与暗底 100% 鲜活透色
     (void)isExpanded;
     if (overlayOnly) {
         p.veilCenterAlpha = wucAlreadyBlended
-            ? std::lerp(0.72f, 0.84f, expMix)
-            : std::lerp(0.86f, 0.92f, expMix);
+            ? std::lerp(0.80f, 0.88f, expMix)
+            : std::lerp(0.90f, 0.94f, expMix);
         p.veilEdgeAlpha = 0.0f;
     } else {
-        p.veilCenterAlpha = std::lerp(0.74f, 0.82f, expMix);
+        p.veilCenterAlpha = std::lerp(0.78f, 0.86f, expMix);
         p.veilEdgeAlpha = 0.10f;
     }
     p.specularBoost = std::lerp(0.92f, 1.00f, expMix);

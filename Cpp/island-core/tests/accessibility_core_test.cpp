@@ -135,16 +135,31 @@ void testIslandTargetsAreSeparateAndInsideMargins() {
     }
     checkTargets(resident, w, h);
 
-    constexpr float mw = MusicLayout::expandedWidth;
-    const MusicLayout music(mw, 1.f);
-    std::vector<Box> player{MusicLayout::coverBox, MusicLayout::settingsBox(mw)};
-    for (const auto& button : music.buttons) {
-        CHECK(music.hit(button.center, music.row) == button.control);
-        player.push_back({button.center - button.size * 0.5f, music.row - button.size * 0.5f, button.size, button.size});
+    // 音乐展开卡三种模式（并列 / 纯歌词 / 纯播放器）：热区与唯一模式切换钮均不重叠且不出界
+    for (const auto mode : {MusicCardMode::Split, MusicCardMode::LyricsOnly, MusicCardMode::PlayerOnly}) {
+        const float mw = MusicLayout::expandedWidthFor(mode);
+        const float mh = MusicLayout::expandedHeightFor(mode);
+        const MusicLayout music(mw, 1.f, mode);
+        const Box swBox = MusicLayout::modeSwitchBox(mw);
+        CHECK(music.hit(swBox.left + swBox.width * 0.5f, swBox.top + swBox.height * 0.5f) == Control::musicModeSwitch);
+        std::vector<Box> player{swBox};
+        if (music.hasSessionTarget) {
+            const Box sessBox = MusicLayout::sessionHitBox(mw, mode);
+            CHECK(music.hit(sessBox.left + sessBox.width * 0.5f, sessBox.top + sessBox.height * 0.5f) == Control::sessionSwitch);
+            player.push_back(sessBox);
+        }
+        if (music.hasRail) {
+            CHECK(music.hit(music.railLeft + music.railWidth * 0.5f, music.railY) == Control::seek);
+        }
+        if (music.hasButtons) {
+            for (size_t i = 0; i < music.buttonCount && i < music.buttons.size(); ++i) {
+                const auto& button = music.buttons[i];
+                CHECK(music.hit(button.center, music.row) == button.control);
+                player.push_back({button.center - button.size * 0.5f, music.row - button.size * 0.5f, button.size, button.size});
+            }
+        }
+        checkTargets(player, mw, mh);
     }
-    CHECK(music.hit(50.f, 50.f) == Control::sessionSwitch);
-    CHECK(music.hit(music.railLeft + music.railWidth * 0.5f, music.railY) == Control::seek);
-    checkTargets(player, mw, MusicLayout::expandedHeight);
 }
 
 void testEmptyAndHiddenStates() {
@@ -223,14 +238,32 @@ void testExpandedMusicDefaultAndPanelLayouts() {
     CHECK(seekNode->controlType == ControlType::Slider);
     CHECK(seekNode->bounds.height >= 24.0);
 
-    // Dual-pane expanded music (560x192) also exposes settings entry
+    // Dual-pane expanded music (560x192) exposes mode switch & seek (settings button replaced by modeSwitch)
     auto dualMusicSnap = snap;
     dualMusicSnap.frameWidthDip = MusicLayout::expandedWidth;
     dualMusicSnap.frameHeightDip = MusicLayout::expandedHeight;
     const auto dualMusicTree = buildSemanticTree(dualMusicSnap);
     assertUniqueRuntimeIds(dualMusicTree);
-    CHECK(dualMusicTree.findByAutomationId(L"dotisle.action.settings") != nullptr);
+    CHECK(dualMusicTree.findByAutomationId(L"dotisle.media.modeSwitch") != nullptr);
+    CHECK(dualMusicTree.findByAutomationId(L"dotisle.action.settings") == nullptr);
     CHECK(dualMusicTree.findByAutomationId(L"dotisle.media.seek") != nullptr);
+
+    // LyricsOnly mode (464x192) exposes 3 core playback controls + modeSwitch, no seek bar
+    auto lyricsOnlySnap = snap;
+    auto lyricsAct = std::make_shared<Activity>(*snap.activity);
+    lyricsAct->musicCardMode = L"LyricsOnly";
+    lyricsOnlySnap.activity = lyricsAct;
+    lyricsOnlySnap.frameWidthDip = MusicLayout::lyricsOnlyWidth;
+    lyricsOnlySnap.frameHeightDip = MusicLayout::lyricsOnlyHeight;
+    const auto lyricsOnlyTree = buildSemanticTree(lyricsOnlySnap);
+    assertUniqueRuntimeIds(lyricsOnlyTree);
+    CHECK(lyricsOnlyTree.findByAutomationId(L"dotisle.media.previous") != nullptr);
+    CHECK(lyricsOnlyTree.findByAutomationId(L"dotisle.media.play") != nullptr);
+    CHECK(lyricsOnlyTree.findByAutomationId(L"dotisle.media.next") != nullptr);
+    CHECK(lyricsOnlyTree.findByAutomationId(L"dotisle.media.like") == nullptr);
+    CHECK(lyricsOnlyTree.findByAutomationId(L"dotisle.media.audio") == nullptr);
+    CHECK(lyricsOnlyTree.findByAutomationId(L"dotisle.media.seek") == nullptr);
+    CHECK(lyricsOnlyTree.findByAutomationId(L"dotisle.media.modeSwitch") != nullptr);
 
     const auto* likeNode = tree.findByAutomationId(L"dotisle.media.like");
     CHECK(likeNode != nullptr);

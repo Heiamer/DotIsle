@@ -52,7 +52,7 @@ func TestLegacyMaterialAliasesNormalizeReadOnlyToCanonical(t *testing.T) {
 		"Glass":          "LiquidGlass",
 		"glass":          "LiquidGlass",
 		"LiquidGlass":    "LiquidGlass",
-		"":               "SolidDark",
+		"":               "LiquidGlass",
 	}
 	for alias, want := range cases {
 		for _, key := range islandMaterialKeys60 {
@@ -80,14 +80,14 @@ func TestMaterialDefaultsAndExplicitSavedValuesAreDistinct(t *testing.T) {
 	}
 	fresh := map[string]any{}
 	for _, key := range islandMaterialKeys60 {
-		if def := islandMaterialDefaults60[key]; def != "SolidDark" {
-			t.Errorf("fresh default %s = %q, want SolidDark", key, def)
+		if def := islandMaterialDefaults60[key]; def != "LiquidGlass" {
+			t.Errorf("fresh default %s = %q, want LiquidGlass", key, def)
 		}
-		if got := materialSelectedValue60(fresh, key, islandMaterialDefaults60[key]); got != "SolidDark" {
-			t.Errorf("fresh %s selected %q, want SolidDark", key, got)
+		if got := materialSelectedValue60(fresh, key, islandMaterialDefaults60[key]); got != "LiquidGlass" {
+			t.Errorf("fresh %s selected %q, want LiquidGlass", key, got)
 		}
-		if got := materialSelectedValue60(map[string]any{key: ""}, key, islandMaterialDefaults60[key]); got != "SolidDark" {
-			t.Errorf("empty %s selected %q, want SolidDark", key, got)
+		if got := materialSelectedValue60(map[string]any{key: ""}, key, islandMaterialDefaults60[key]); got != "LiquidGlass" {
+			t.Errorf("empty %s selected %q, want LiquidGlass", key, got)
 		}
 	}
 	if migrated := migrateIslandMaterialSettings60(fresh); len(migrated) != 0 {

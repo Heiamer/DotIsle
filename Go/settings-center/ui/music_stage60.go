@@ -524,7 +524,7 @@ func (a *App) stageActiveMaterial60() string {
 		}
 	}
 	settings := a.settings()
-	native := materialSelectedValue60(settings, "IslandMaterial", "SolidDark")
+	native := materialSelectedValue60(settings, "IslandMaterial", "LiquidGlass")
 	if !m.expandedDemo {
 		if v, ok := settings["ClassicCapsuleMaterial"].(string); ok && v != "" {
 			native = normalizeIslandMaterialValue60(v)

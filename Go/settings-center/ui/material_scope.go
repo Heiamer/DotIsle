@@ -1,9 +1,9 @@
 // Material scope: DotIsle 6.0 refines island surface materials into five distinct finishes:
-//   - 凝光视效 (LiquidGlass): 16px creamy blur + uniform translucent glass + bottom Monet bloom + dual-arc rim light
+//   - 凝光视效 (LiquidGlass): 16px creamy blur + uniform translucent glass + bottom Monet bloom + dual-arc rim light (default)
 //   - 云母材质 (MonetFrost): Windows 11 native blurred wallpaper Mica + dark Mica luminosity/tint + subtle top bevel
 //   - 莫奈毛玻璃 (MonetGlass): desktop-widget-grade 24px frost + adaptive Monet dark veil + 135° soft rim
 //   - 流彩渐变 (ColorCard): vibrant adaptive gradient surface from cover/Monet accent
-//   - 曜黑哑光 (SolidDark): deep matte obsidian with maximum contrast (default)
+//   - 曜黑哑光 (SolidDark): deep matte obsidian with maximum contrast
 //
 // Legacy keys (Obsidian, SmokedCrystal, AcrylicClassic, Acrylic, LightField, Glass, SolidLight, Luminous, Mica)
 // map read-only to their corresponding current key without mutating saved snapshots.
@@ -30,11 +30,11 @@ var islandMaterialKeys60 = [...]string{
 
 // islandMaterialDefaults60 mirrors the native fresh-install defaults.
 var islandMaterialDefaults60 = map[string]string{
-	"ClassicCapsuleMaterial": "SolidDark",
-	"IslandMaterial":         "SolidDark",
-	"MiniMaterial":           "SolidDark",
-	"MiniExpandedMaterial":   "SolidDark",
-	"PopupMaterial":          "SolidDark",
+	"ClassicCapsuleMaterial": "LiquidGlass",
+	"IslandMaterial":         "LiquidGlass",
+	"MiniMaterial":           "LiquidGlass",
+	"MiniExpandedMaterial":   "LiquidGlass",
+	"PopupMaterial":          "LiquidGlass",
 }
 
 // normalizeIslandMaterialValue60 maps legacy identifiers to the five unified
@@ -54,7 +54,7 @@ func normalizeIslandMaterialValue60(value string) string {
 	case "soliddark", "solidlight", "obsidian", "smokedcrystal", "acrylic", "acrylicclassic":
 		return "SolidDark"
 	default:
-		return "SolidDark"
+		return "LiquidGlass"
 	}
 }
 

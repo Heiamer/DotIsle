@@ -11,8 +11,8 @@ import (
 )
 
 func TestIslandHotkeysContractMatchesCppHotkeyEngine(t *testing.T) {
-	if len(islandHotkeyActions60) != 10 {
-		t.Fatalf("expected 10 island hotkey actions, got %d", len(islandHotkeyActions60))
+	if len(islandHotkeyActions60) != 11 {
+		t.Fatalf("expected 11 island hotkey actions, got %d", len(islandHotkeyActions60))
 	}
 	// 读取 C++ hotkey_engine.h 校验双端动作 ID 与默认值完全一致
 	headerPath := filepath.Join("..", "..", "..", "Cpp", "island-core", "src", "hotkey_engine.h")

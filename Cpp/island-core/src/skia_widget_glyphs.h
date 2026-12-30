@@ -27,6 +27,7 @@ enum class Icon : uint8_t {
     Play, Pause, Rewind, Forward, Reset, ArrowDown, ArrowUp,
     Close, Plus, List, Settings, Heart, HeartFilled, Speaker, Skip, Lap,
     Drop, Folder, Globe, Bolt, Clipboard, Waveform, Thermometer, Clock,
+    LayoutSplit, LayoutLyrics, LayoutPlayer,
     Count,
 };
 
@@ -86,6 +87,12 @@ inline const Shape& shapeOf(Icon icon) {
         {"M4 12v.1 M7.2 8.4v7.2 M10.4 5.4v13.2 M13.6 7.8v8.4 M16.8 9.6v4.8 M20 12v.1", nullptr},
         {"M14 14.8V5.6a2 2 0 1 0-4 0v9.2a3.6 3.6 0 1 0 4 0z", "M12 16a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2z"},
         {"M12 3.4a8.6 8.6 0 1 0 0 17.2 8.6 8.6 0 1 0 0-17.2z M12 7.5V12l3.4 2.2", nullptr},
+        // LayoutSplit：双栏并列图标（圆角框 + 中央竖线 + 右侧歌词细线）
+        {"M4.5 5.8A2.3 2.3 0 0 1 6.8 3.5h10.4a2.3 2.3 0 0 1 2.3 2.3v12.4a2.3 2.3 0 0 1-2.3 2.3H6.8a2.3 2.3 0 0 1-2.3-2.3z M12 4.2v15.6 M14.8 9.2h2.4 M14.8 12.6h2.4 M14.8 16h1.6", nullptr},
+        // LayoutLyrics：纯歌词图标（三道长短错落的居中柔润歌词行）
+        {"M6 6.8h12 M4.2 12h15.6 M7.2 17.2h9.6", nullptr},
+        // LayoutPlayer：纯播放器图标（圆角外框 + 居中播放三角 + 底部进度细条）
+        {"M4.5 5.5A2.2 2.2 0 0 1 6.7 3.3h10.6a2.2 2.2 0 0 1 2.2 2.2v13a2.2 2.2 0 0 1-2.2 2.2H6.7a2.2 2.2 0 0 1-2.2-2.2z M7.6 17h8.8", "M10.2 8.2v5.8l4.9-2.9z"},
     }};
     return kShapes[static_cast<size_t>(icon)];
 }

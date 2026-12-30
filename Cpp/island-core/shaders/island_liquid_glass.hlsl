@@ -324,37 +324,37 @@ D2D_PS_ENTRY(IslandLiquidGlass) {
 
     // =========================================================================
     // 模式 2：凝光视效前景光学层（叠于单级 DWM 12px 实时模糊背板之上，0 闪烁）
-    // 严格拟合实机参考岛逐像素逆向曲线（高度连续插值，展开/收起全程零阶跃）：
-    //   v=0.00 -> 黑曜深邃(0.92, 白底~24), v=0.50 -> 暗透玻璃(0.77, 白底~60), v=1.00 -> 通透底玻(0.62, 白底~96)
-    //   + 贴底 12dp 柔和莫奈取色凝光底晕 + 克制高级的顶弱底亮玻璃棱边（绝无惨白硬框与灰白断层）
+    // 上深下润连续透射（展开态 0.94 -> 0.80，胶囊态 0.90 -> 0.81）：
+    //   白底上保持深邃黑曜玻璃质感（彻底消除下半截发灰泛白），彩底 100% 鲜活透色，
+    //   + 贴底 12~18dp 莫奈取色柔光底晕 + 克制清脆的玻璃双弧细边
     // =========================================================================
     if (mode >= 1.5) {
-        // 1) 逆向拟合丝滑垂直透明曲线（单级 12px 模糊背板 + 纯黑渐变透射：白底对比度 5.2~15.8:1，彩底 100% 鲜活透色）
+        // 1) 深邃通透垂直渐变曲线：白底下端保持暗玻（~RGB 54，绝不泛灰），保留 20% 实时磨砂透底
         float baseAlpha = clamp(veil.a, 0.0, 0.96);
-        float gradT = smoothstep(0.05, 0.96, vPos);
+        float gradT = smoothstep(0.08, 0.96, vPos);
         float expMix = smoothstep(46.0, 128.0, extent.y);
-        float minRatio = lerp(0.81, 0.67, expMix);
-        float bodyAlpha = baseAlpha * lerp(1.00, minRatio, pow(gradT, 1.08));
-        float3 baseRgb = lerp(float3(0.012, 0.014, 0.020), float3(0.032, 0.036, 0.048), gradT);
+        float minRatio = lerp(0.90, 0.85, expMix);
+        float bodyAlpha = baseAlpha * lerp(1.00, minRatio, pow(gradT, 1.20));
+        float3 baseRgb = lerp(float3(0.012, 0.014, 0.020), float3(0.022, 0.025, 0.035), gradT);
         float3 outRgb = baseRgb * bodyAlpha;
         float outA = bodyAlpha;
 
         // 2) 贴底弧线内侧 12~18dp 柔和莫奈取色凝光底晕（实时跟随专辑封面 / 壁纸色相）
-        float mistA = saturate(monetBloom.x * 0.32) * lighting.y;
-        float3 mistRgb = lerp(monetGrad, float3(1.0, 0.98, 1.0), 0.12);
+        float mistA = saturate(monetBloom.x * 0.36) * lighting.y;
+        float3 mistRgb = lerp(monetGrad, float3(1.0, 0.98, 1.0), 0.10);
         outRgb = outRgb * (1.0 - mistA) + mistRgb * mistA;
         outA = outA + mistA * (1.0 - outA);
 
         // 3) 紧贴底弧内侧 4~7dp 的莫奈棱镜凝光折射带
-        float causticA = saturate(monetBloom.y * 0.46) * lighting.y;
-        float3 causticRgb = lerp(monetGrad, float3(1.0, 1.0, 1.0), 0.22);
+        float causticA = saturate(monetBloom.y * 0.52) * lighting.y;
+        float3 causticRgb = lerp(monetGrad, float3(1.0, 1.0, 1.0), 0.20);
         outRgb = outRgb * (1.0 - causticA) + causticRgb * causticA;
         outA = outA + causticA * (1.0 - outA);
 
-        // 4) 克制温润的玻璃内壁聚光柔晕（底部略亮于顶部，复刻参考岛贴底 12px 柔光增亮曲线）
-        float frostBias = lerp(0.55, 1.10, smoothstep(0.35, 1.0, vPos));
+        // 4) 克制细腻的玻璃内壁聚光柔晕（严控白雾浓度，避免在浅背景上把下半部分漂白）
+        float frostBias = lerp(0.32, 0.58, smoothstep(0.35, 1.0, vPos));
         float frostA = saturate(innerFrost * frostBias);
-        float3 frostRgb = lerp(float3(0.92, 0.95, 1.00), causticRgb, saturate(botArc * 0.55));
+        float3 frostRgb = lerp(float3(0.92, 0.95, 1.00), causticRgb, saturate(botArc * 0.65));
         outRgb = outRgb * (1.0 - frostA) + frostRgb * frostA;
         outA = outA + frostA * (1.0 - outA);
 

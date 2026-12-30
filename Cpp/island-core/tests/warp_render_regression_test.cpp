@@ -1042,6 +1042,47 @@ void testDualPaneLiquidGlassMusicCard() {
 
         const std::wstring dir(capDir);
         island::Renderer capRenderer;
+        // 实拍音乐展开卡全部三种模式（并列 / 纯歌词静止 / 纯歌词悬停三大金刚 / 纯播放器）及纯白网页凝光对照
+        const std::pair<island::MusicCardMode, const wchar_t*> kMusicModes[] = {
+            {island::MusicCardMode::Split, L"island_music_split.png"},
+            {island::MusicCardMode::LyricsOnly, L"island_music_lyrics_only.png"},
+            {island::MusicCardMode::PlayerOnly, L"island_music_player_only.png"},
+        };
+        for (const auto& [mMode, fname] : kMusicModes) {
+            island::Frame mf = frame;
+            mf.musicCardMode = mMode;
+            mf.prevMusicCardMode = mMode;
+            mf.musicModeMix = 1.f;
+            mf.lyricsHoverMix = 0.f;
+            mf.width = island::MusicLayout::expandedWidthFor(mMode);
+            mf.height = island::MusicLayout::expandedHeightFor(mMode);
+            const auto mbuf = capRenderer.renderOffscreenWarp(mf, 144u, island::canvasWidth, island::canvasHeight);
+            if (!mbuf.bgra.empty()) saveBgraPng(dir + L"\\" + fname, mbuf);
+            if (mMode == island::MusicCardMode::Split && !mbuf.bgra.empty()) {
+                // 纯白网页底图合成实拍，专门验收凝光视效在白底下的深邃均匀质感（杜绝下半截发灰泛白）
+                island::OffscreenPixelBuffer whiteComp = mbuf;
+                for (std::size_t idx = 0; idx + 3 < whiteComp.bgra.size(); idx += 4u) {
+                    const float sa = static_cast<float>(whiteComp.bgra[idx + 3]) / 255.f;
+                    whiteComp.bgra[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteComp.bgra[idx + 0]) + 255.f * (1.f - sa), 0.f, 255.f));
+                    whiteComp.bgra[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteComp.bgra[idx + 1]) + 255.f * (1.f - sa), 0.f, 255.f));
+                    whiteComp.bgra[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteComp.bgra[idx + 2]) + 255.f * (1.f - sa), 0.f, 255.f));
+                    whiteComp.bgra[idx + 3] = 255u;
+                }
+                saveBgraPng(dir + L"\\island_music_white_bg.png", whiteComp);
+            }
+        }
+        {
+            island::Frame hf = frame;
+            hf.musicCardMode = island::MusicCardMode::LyricsOnly;
+            hf.prevMusicCardMode = island::MusicCardMode::LyricsOnly;
+            hf.musicModeMix = 1.f;
+            hf.lyricsHoverMix = 1.f;
+            hf.hover = island::Control::play;
+            hf.width = island::MusicLayout::expandedWidthFor(island::MusicCardMode::LyricsOnly);
+            hf.height = island::MusicLayout::expandedHeightFor(island::MusicCardMode::LyricsOnly);
+            const auto hbuf = capRenderer.renderOffscreenWarp(hf, 144u, island::canvasWidth, island::canvasHeight);
+            if (!hbuf.bgra.empty()) saveBgraPng(dir + L"\\island_music_lyrics_hover.png", hbuf);
+        }
         const std::pair<island::Card, const wchar_t*> kCards[] = {
             {island::Card::timer, L"island_skia_timer.png"},
             {island::Card::todo, L"island_skia_todo.png"},

@@ -21,6 +21,10 @@ void expect(bool cond, const char* msg) {
 void verifyPreviewPng(Renderer& renderer, const Frame& frame, const char* label) {
     const std::wstring png = renderer.preview(frame, std::nullopt);
     const bool validPng = png.starts_with(L"data:image/png;base64,") || png.starts_with(L"iVBORw0KGgo");
+    if (!(validPng && png.size() > 500)) {
+        std::fprintf(stderr, "DEBUG preview[%s]: len=%zu prefix='%.*ls'\n",
+                     label, png.size(), static_cast<int>(std::min<size_t>(24, png.size())), png.c_str());
+    }
     expect(validPng && png.size() > 500, label);
 }
 

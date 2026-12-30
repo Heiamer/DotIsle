@@ -353,7 +353,8 @@ inline bool isMusicControlEnabled(const IslandAccessibilitySnapshot& snap, Contr
 
 inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilitySnapshot& snap, const Activity& card) {
     const float scale = std::max(0.25f, snap.dpiScale);
-    const MusicLayout layout(snap.frameWidthDip, scale);
+    const MusicCardMode mode = parseMusicCardMode(card.musicCardMode);
+    const MusicLayout layout(snap.frameWidthDip, scale, mode);
 
     auto makeMusicButton = [&](std::wstring id, std::wstring name, Control ctrl, const Box& box, bool enabled) {
         SemanticNode node;
@@ -404,40 +405,43 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
             appendNode(tree, std::move(seek));
         }
     } else {
-        for (const auto& btn : layout.buttons) {
-            const Box b{
-                btn.center - btn.size * 0.5f,
-                layout.row - btn.size * 0.5f,
-                btn.size,
-                btn.size,
-            };
-            switch (btn.control) {
-            case Control::like:
-                makeMusicButton(L"dotisle.media.like", snap.liked ? L"取消收藏" : L"收藏歌曲",
-                                Control::like, b, isMusicControlEnabled(snap, Control::like));
-                break;
-            case Control::previous:
-                makeMusicButton(L"dotisle.media.previous", L"上一曲",
-                                Control::previous, b, isMusicControlEnabled(snap, Control::previous));
-                break;
-            case Control::play:
-                makeMusicButton(L"dotisle.media.play", snap.playing ? L"暂停播放" : L"开始播放",
-                                Control::play, b, isMusicControlEnabled(snap, Control::play));
-                break;
-            case Control::next:
-                makeMusicButton(L"dotisle.media.next", L"下一曲",
-                                Control::next, b, isMusicControlEnabled(snap, Control::next));
-                break;
-            case Control::audio:
-                makeMusicButton(L"dotisle.media.audio", snap.muted ? L"取消静音" : L"音量与静音",
-                                Control::audio, b, isMusicControlEnabled(snap, Control::audio));
-                break;
-            default:
-                break;
+        if (layout.hasButtons) {
+            for (size_t i = 0; i < layout.buttonCount && i < layout.buttons.size(); ++i) {
+                const auto& btn = layout.buttons[i];
+                const Box b{
+                    btn.center - btn.size * 0.5f,
+                    layout.row - btn.size * 0.5f,
+                    btn.size,
+                    btn.size,
+                };
+                switch (btn.control) {
+                case Control::like:
+                    makeMusicButton(L"dotisle.media.like", snap.liked ? L"取消收藏" : L"收藏歌曲",
+                                    Control::like, b, isMusicControlEnabled(snap, Control::like));
+                    break;
+                case Control::previous:
+                    makeMusicButton(L"dotisle.media.previous", L"上一曲",
+                                    Control::previous, b, isMusicControlEnabled(snap, Control::previous));
+                    break;
+                case Control::play:
+                    makeMusicButton(L"dotisle.media.play", snap.playing ? L"暂停播放" : L"开始播放",
+                                    Control::play, b, isMusicControlEnabled(snap, Control::play));
+                    break;
+                case Control::next:
+                    makeMusicButton(L"dotisle.media.next", L"下一曲",
+                                    Control::next, b, isMusicControlEnabled(snap, Control::next));
+                    break;
+                case Control::audio:
+                    makeMusicButton(L"dotisle.media.audio", snap.muted ? L"取消静音" : L"音量与静音",
+                                    Control::audio, b, isMusicControlEnabled(snap, Control::audio));
+                    break;
+                default:
+                    break;
+                }
             }
         }
-        // 音乐播放进度条（Slider，满足 24 DIP 最小命中高度）
-        {
+        // 音乐播放进度条（仅带进度条的模式注册；满足 24 DIP 最小命中高度）
+        if (layout.hasRail) {
             const int pct = static_cast<int>(std::lround(std::clamp(snap.progress, 0.f, 1.f) * 100.f));
             const Box railHit{layout.railLeft, layout.railY - 12.f, std::max(24.f, layout.railWidth), 24.f};
             SemanticNode seek;
@@ -456,13 +460,17 @@ inline void buildMusicExpandedNodes(SemanticTree& tree, const IslandAccessibilit
             seek.invokable = seek.enabled;
             appendNode(tree, std::move(seek));
         }
-        if (layout.dualPane) {
-            makeMusicButton(L"dotisle.action.settings", L"打开设置",
-                            Control::settings, MusicLayout::settingsBox(snap.frameWidthDip), true);
+        if (layout.hasModeBar) {
+            const std::wstring modeLabel = mode == MusicCardMode::LyricsOnly
+                ? L"切换音乐卡片样式（当前：纯歌词）"
+                : (mode == MusicCardMode::PlayerOnly ? L"切换音乐卡片样式（当前：纯播放器）"
+                                                     : L"切换音乐卡片样式（当前：并列）");
+            makeMusicButton(L"dotisle.media.modeSwitch", modeLabel,
+                            Control::musicModeSwitch, MusicLayout::modeSwitchBox(snap.frameWidthDip), true);
         }
-        if (snap.live && snap.live->sessionCount > 1) {
+        if (layout.hasSessionTarget && snap.live && snap.live->sessionCount > 1) {
             makeMusicButton(L"dotisle.media.sessionSwitch", L"切换媒体源",
-                            Control::sessionSwitch, MusicLayout::sessionHitBox(snap.frameWidthDip), true);
+                            Control::sessionSwitch, MusicLayout::sessionHitBox(snap.frameWidthDip, mode), true);
         }
     }
 

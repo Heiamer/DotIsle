@@ -493,8 +493,9 @@ struct TaskbarHost {
         // 通知弹窗恒定由顶部主岛独立弹出，任务栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
         const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
         const bool musicDual = (effectiveCard == Card::music && !card.panel);
-        const float cardW = musicDual ? MusicLayout::expandedWidth : ActivityLayout::widthFor(effectiveCard);
-        const float cardH = musicDual ? MusicLayout::expandedHeight : ActivityLayout::heightFor(effectiveCard);
+        const MusicCardMode musicMode = parseMusicCardMode(card.musicCardMode);
+        const float cardW = musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
+        const float cardH = musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
 
         if (probe && mm_runtime::isTaskbarHostSupported(true, probe->edge, probe->isRevealStrip)) {
             dock = computeDockPlacement(*probe, card.taskbar.align, card.taskbar.position,
@@ -700,9 +701,10 @@ struct SideDockHost {
         // 通知弹窗恒定由顶部主岛独立弹出，侧边栏遇到 Card::notice 时保持原本音乐卡尺寸，严禁压扁成 404x92 导致音乐内容溢框
         const Card effectiveCard = (card.card == Card::notice) ? Card::music : card.card;
         const bool musicDual = (effectiveCard == Card::music && !card.panel);
-        float cardW = musicDual ? MusicLayout::expandedWidth : ActivityLayout::widthFor(effectiveCard);
-        // 音乐双栏大卡（560x192）、AI 额度大卡（480x248）与活动卡（404x168）与顶部灵动岛 100% 一致
-        float cardH = musicDual ? MusicLayout::expandedHeight : ActivityLayout::heightFor(effectiveCard);
+        const MusicCardMode musicMode = parseMusicCardMode(card.musicCardMode);
+        float cardW = musicDual ? MusicLayout::expandedWidthFor(musicMode) : ActivityLayout::widthFor(effectiveCard);
+        // 音乐三模式展开大卡（并列 560x192 / 纯歌词 464x208 / 纯播放器 356x180）、AI 额度大卡与活动卡与顶部灵动岛 100% 一致
+        float cardH = musicDual ? MusicLayout::expandedHeightFor(musicMode) : ActivityLayout::heightFor(effectiveCard);
         place = sidedock::computePlacement(work, rightEdge, yRatio, capsuleH, cardW, cardH, scale, capsuleW);
         if (!previewOnly) liveYRatio = place.clampedYRatio;
 
@@ -763,8 +765,35 @@ struct Host {
         });
     }
     bool demoDual = false, hovering = false;
-    Clock::time_point hoverLeaveAt{}, edgeEnterAt{}, edgeLeaveAt{}, pagerScrolledAt{}, hoverEnterAt{};
+    Clock::time_point hoverLeaveAt{}, edgeEnterAt{}, edgeLeaveAt{}, pagerScrolledAt{}, hoverEnterAt{}, musicModeSwitchedAt{};
     bool hoverLeaving = false, hoverEntering = false, edgeEntering = false, edgeLeaving = false, edgeRevealed = false, regionStrip = false;
+    std::optional<MusicCardMode> localMusicModeOverride;
+    MusicCardMode lastMusicMode = MusicCardMode::Split;
+    MusicCardMode prevMusicMode = MusicCardMode::Split;
+    bool musicModeAnimActive = false;
+
+    MusicCardMode activeMusicCardMode(const Activity& card) const noexcept {
+        if (localMusicModeOverride.has_value()) return *localMusicModeOverride;
+        return parseMusicCardMode(card.musicCardMode);
+    }
+
+    void cycleMusicCardMode() {
+        const MusicCardMode cur = frame.activity ? activeMusicCardMode(*frame.activity) : frame.musicCardMode;
+        const MusicCardMode next = nextMusicCardMode(cur);
+        prevMusicMode = cur;
+        lastMusicMode = next;
+        localMusicModeOverride = next;
+        musicModeSwitchedAt = Clock::now();
+        musicModeAnimActive = true;
+        frame.prevMusicCardMode = cur;
+        frame.musicCardMode = next;
+        frame.musicModeMix = 0.f;
+        opening = true;
+        dirty = true;
+        activity = Clock::now();
+        settings.send(L"musicCardMode", musicCardModeKey(next));
+        SetEvent(settings.wake.value);
+    }
     int persistentPageIndex = 0;
     int pendingSwitchDir = 1;
     Spring switchSlide{0};
@@ -837,9 +866,13 @@ struct Host {
             if (request->layout) { sample.activity = request->layout; sample.layoutPreview = true; sample.age = 8; }
             sample.dual = request->mode==1;
             const bool previewMusicDual = request->mode == 2 && sample.activity && sample.activity->card == Card::music && !sample.activity->panel;
+            const MusicCardMode previewMusicMode = sample.activity ? activeMusicCardMode(*sample.activity) : MusicCardMode::Split;
+            sample.musicCardMode = previewMusicMode;
+            sample.prevMusicCardMode = previewMusicMode;
+            sample.musicModeMix = 1.f;
             const Card previewCard = sample.activity ? sample.activity->card : Card::clock;
-            sample.width = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedWidth : ActivityLayout::widthFor(previewCard)) : sample.dual ? 288.f : 250.f;
-            sample.height = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedHeight : ActivityLayout::heightFor(previewCard)) : request->mini ? 14.f : 42.f;
+            sample.width = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedWidthFor(previewMusicMode) : ActivityLayout::widthFor(previewCard)) : sample.dual ? 288.f : 250.f;
+            sample.height = request->mode == 2 ? (previewMusicDual ? MusicLayout::expandedHeightFor(previewMusicMode) : ActivityLayout::heightFor(previewCard)) : request->mini ? 14.f : 42.f;
             sample.radius = std::min(sample.height/2,request->radius);
             sample.previewGap = request->gap;
             sample.hover = sample.pressed = Control::none;
@@ -1074,6 +1107,7 @@ struct Host {
             }
             switch (node.control) {
             case Control::translation: settings.send(L"translation"); break;
+            case Control::musicModeSwitch: cycleMusicCardMode(); break;
             case Control::settings:
                 settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
                 break;
@@ -1660,8 +1694,8 @@ struct Host {
         const float scale = dpi/96.f;
         const float xpos = GET_X_LPARAM(param)/scale - (canvasWidth-frame.width)/2;
         const float ypos = GET_Y_LPARAM(param)/scale - top;
-        MusicLayout layout(frame.width,scale);
         const auto& card = *frame.activity;
+        MusicLayout layout(frame.width,scale,activeMusicCardMode(card));
         bool music = card.card==Card::music;
         bool inMain = xpos >= -2.f && xpos <= frame.width + 2.f && ypos >= -2.f && ypos <= frame.height + 2.f;
         bool inSat = settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos);
@@ -2059,6 +2093,7 @@ struct Host {
         }
         switch (hit) {
         case Control::translation: settings.send(L"translation"); break;
+        case Control::musicModeSwitch: cycleMusicCardMode(); break;
         case Control::settings:
             settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
             break;
@@ -2986,8 +3021,9 @@ struct Host {
                 ScreenToClient(window, &cur);
                 const float sc = dpi / 96.f;
                 const bool keepMusicDual = frame.activity && frame.activity->card == Card::music && !frame.activity->panel;
-                const float keepW = keepMusicDual ? MusicLayout::expandedWidth : 404.f;
-                const float keepH = keepMusicDual ? MusicLayout::expandedHeight : 168.f;
+                const MusicCardMode keepMusicMode = frame.activity ? activeMusicCardMode(*frame.activity) : MusicCardMode::Split;
+                const float keepW = keepMusicDual ? MusicLayout::expandedWidthFor(keepMusicMode) : 404.f;
+                const float keepH = keepMusicDual ? MusicLayout::expandedHeightFor(keepMusicMode) : 168.f;
                 const persistent::RectF sRect{(canvasWidth - 250.f) * 0.5f, top, (canvasWidth + 250.f) * 0.5f, top + 42.f};
                 const persistent::RectF mRect{(canvasWidth - keepW) * 0.5f, top, (canvasWidth + keepW) * 0.5f, top + keepH};
                 if (persistent::isInsideKeepZone(cur.x / sc, cur.y / sc, sRect, mRect)) {
@@ -3941,10 +3977,61 @@ struct Host {
                     const bool isEdgePeekTop = (frame.persistentShape == persistent::Shape::EdgePeekTop);
                     const bool isInlineThin = (frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.stripStyle == persistent::StripStyle::Inline);
                     const bool musicDualCard = (tier == 2 && card.card == Card::music && !card.panel);
+                    const MusicCardMode cfgMusicMode = parseMusicCardMode(card.musicCardMode);
+                    if (localMusicModeOverride.has_value() && *localMusicModeOverride == cfgMusicMode) {
+                        localMusicModeOverride.reset();
+                    }
+                    const MusicCardMode curMusicMode = activeMusicCardMode(card);
+                    if (curMusicMode != lastMusicMode) {
+                        prevMusicMode = lastMusicMode;
+                        lastMusicMode = curMusicMode;
+                        musicModeSwitchedAt = now;
+                        musicModeAnimActive = effectiveAnim;
+                        opening = true;
+                    }
+                    frame.musicCardMode = curMusicMode;
+                    frame.prevMusicCardMode = prevMusicMode;
+                    if (musicModeAnimActive && effectiveAnim) {
+                        constexpr float kModeAnimSec = 0.28f;
+                        const float sinceSwitch = std::chrono::duration<float>(now - musicModeSwitchedAt).count();
+                        if (sinceSwitch >= kModeAnimSec) {
+                            frame.musicModeMix = 1.f;
+                            prevMusicMode = curMusicMode;
+                            frame.prevMusicCardMode = curMusicMode;
+                            musicModeAnimActive = false;
+                        } else {
+                            frame.musicModeMix = std::clamp(sinceSwitch / kModeAnimSec, 0.f, 1.f);
+                        }
+                    } else {
+                        musicModeAnimActive = false;
+                        prevMusicMode = curMusicMode;
+                        frame.prevMusicCardMode = curMusicMode;
+                        frame.musicModeMix = 1.f;
+                    }
+                    // 纯歌词模式悬停浮层平滑驱动：鼠标移入 0.18s 淡入「名字 + 三大金刚」，移出 0.22s 回归纯净歌词
+                    bool lyricsHoverAnimating = false;
+                    if (musicDualCard && curMusicMode == MusicCardMode::LyricsOnly) {
+                        const float targetHover = (frame.hover != Control::none || frame.pressed != Control::none) ? 1.f : 0.f;
+                        if (effectiveAnim) {
+                            const float step = static_cast<float>(dt) / (targetHover > frame.lyricsHoverMix ? 0.18f : 0.22f);
+                            if (frame.lyricsHoverMix < targetHover) {
+                                frame.lyricsHoverMix = std::min(targetHover, frame.lyricsHoverMix + step);
+                            } else if (frame.lyricsHoverMix > targetHover) {
+                                frame.lyricsHoverMix = std::max(targetHover, frame.lyricsHoverMix - step);
+                            }
+                            if (std::abs(frame.lyricsHoverMix - targetHover) > 0.002f) {
+                                lyricsHoverAnimating = true;
+                            }
+                        } else {
+                            frame.lyricsHoverMix = targetHover;
+                        }
+                    } else {
+                        frame.lyricsHoverMix = 0.f;
+                    }
                     const double actW = static_cast<double>(ActivityLayout::widthFor(card.card));
                     const double actH = static_cast<double>(ActivityLayout::heightFor(card.card));
-                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : musicDualCard ? static_cast<double>(MusicLayout::expandedWidth) : tier==2 ? actW : tier ? 404. : compact));
-                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : musicDualCard ? static_cast<double>(MusicLayout::expandedHeight) : tier==2 ? actH : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
+                    double destination = frame.hiddenStrip ? 56. : (isEdgePeekTop ? 120. : (isCompactOsd ? 220. : isCompactDevice ? 276. : musicDualCard ? static_cast<double>(MusicLayout::expandedWidthFor(curMusicMode)) : tier==2 ? actW : tier ? 404. : compact));
+                    double depth = frame.hiddenStrip ? 5. : (isEdgePeekTop ? 6. : (isCompactOsd ? 44. : isCompactDevice ? 48. : musicDualCard ? static_cast<double>(MusicLayout::expandedHeightFor(curMusicMode)) : tier==2 ? actH : tier==1 ? 92. : (card.mini || hiddenMini) ? 14. : (isInlineThin ? 34. : 42.)));
                     double corner = frame.hiddenStrip ? 2.5 : (isEdgePeekTop ? 3. : (isCompactOsd ? 22. : isCompactDevice ? 24. : tier ? std::min<double>(card.radius,depth/2) : std::min<double>(isInlineThin ? 17.0 : static_cast<double>(card.capsuleRadius),depth/2)));
                     double targetY = frame.hiddenStrip ? std::max<double>(1.0, top - card.gap + 1.0) : (isEdgePeekTop ? 0.0 : static_cast<double>(top));
 
@@ -4033,6 +4120,7 @@ struct Host {
                         frame.miniAlpha = (!frame.hiddenStrip && (hiddenMini || card.mini) && tier != 2) ? 1.f : 0.f;
                         frame.cardAlpha = (!frame.hiddenStrip && tier == 2) ? 1.f : 0.f;
                     }
+                    if (musicModeAnimActive || lyricsHoverAnimating) moving = true;
                     if (std::abs(switchSlide.position)>0.05 || std::abs(switchSlide.velocity)>0.05) {
                         moving |= switchSlide.step(0.0, dt, true, card.motion);
                         frame.switchOffset = static_cast<float>(switchSlide.position);
@@ -4140,7 +4228,10 @@ struct Host {
                     bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
                          std::ranges::any_of(frame.stripTiles, [](const auto& t) { return t.id == L"system_load"; }));
-                    const auto interval = fastAnim || updateGlowAnim
+                    const bool lyricScroll60 = musicDualCard && frame.playing && effectiveAnim &&
+                        frame.musicCardMode != MusicCardMode::PlayerOnly && frame.live &&
+                        (!frame.live->line.empty() || !frame.live->translation.empty());
+                    const auto interval = fastAnim || updateGlowAnim || lyricScroll60
                         ? std::chrono::nanoseconds(fastAnim && effectiveAnim ? 8333333 : 16666667)
                         : (needs1Hz && !glowAnim && !waveAnim ? std::chrono::seconds(1) : std::chrono::nanoseconds(33333333));
                     if (dirty || now-next>=interval) next = now;
@@ -4473,7 +4564,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         if (inCard) {
             float cx = x - self->geom.card.left;
             float cy = y - self->geom.card.top;
-            MusicLayout layout(self->geom.card.width, scale);
+            MusicLayout layout(self->geom.card.width, scale, host.activeMusicCardMode(card));
             if (card.card != Card::music) hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy);
             else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
         } else if (inCapsule) {
@@ -4576,7 +4667,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             host.dirty = true;
         }
         if (self->pressed == Control::seek && inCard) {
-            MusicLayout layout(self->geom.card.width, scale);
+            MusicLayout layout(self->geom.card.width, scale, host.activeMusicCardMode(card));
             float cx = x - self->geom.card.left;
             float left = card.panel ? card.panel->boxes[6].left + 4 : layout.railLeft;
             float length = card.panel ? card.panel->boxes[6].width - 8 : layout.railWidth;
@@ -4626,6 +4717,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         if (down != hit) return 0;
         switch (hit) {
         case Control::translation: host.settings.send(L"translation"); break;
+        case Control::musicModeSwitch: host.cycleMusicCardMode(); break;
         case Control::settings:
             host.settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
             break;
@@ -4921,7 +5013,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         if (inCard) {
             float cx = x - self->place.card.left;
             float cy = y - self->place.card.top;
-            MusicLayout layout(self->place.card.width, scale);
+            MusicLayout layout(self->place.card.width, scale, host.activeMusicCardMode(card));
             if (card.card != Card::music) hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy);
             else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
         } else if (inCapsule) {
@@ -4940,7 +5032,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             host.dirty = true;
         }
         if (self->pressed == Control::seek && inCard) {
-            MusicLayout layout(self->place.card.width, scale);
+            MusicLayout layout(self->place.card.width, scale, host.activeMusicCardMode(card));
             float cx = x - self->place.card.left;
             float left = card.panel ? card.panel->boxes[6].left + 4 : layout.railLeft;
             float length = card.panel ? card.panel->boxes[6].width - 8 : layout.railWidth;
@@ -4990,6 +5082,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         if (down != hit) return 0;
         switch (hit) {
         case Control::translation: host.settings.send(L"translation"); break;
+        case Control::musicModeSwitch: host.cycleMusicCardMode(); break;
         case Control::settings: host.settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings"); break;
         case Control::todoManage: host.settings.send(L"settingsFocus"); break;
         case Control::residentCenter: host.settings.send(L"settings"); break;

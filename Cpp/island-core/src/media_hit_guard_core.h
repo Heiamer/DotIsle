@@ -71,6 +71,7 @@ constexpr Control filterLiveMediaControlHit(Control hit, const LiveMediaGuardCon
         hit == Control::surface ||
         hit == Control::cycle ||
         hit == Control::settings ||
+        hit == Control::musicModeSwitch ||
         hit == Control::translation) {
         return hit;
     }

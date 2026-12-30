@@ -440,7 +440,7 @@ struct Renderer::Resources {
             dipW = dipH = 0.f;
         }
     };
-    SkiaLayerSlot skiaMusicSlot, skiaActivitySlot, skiaStripSlot;
+    SkiaLayerSlot skiaMusicSlot, skiaMusicPrevSlot, skiaActivitySlot, skiaStripSlot;
     skia_island::LyricPass dualLyrics;
 
     bool drawSkiaLayer(SkiaLayerSlot& slot, uint64_t sig, float dipW, float dipH, float opacity,
@@ -526,6 +526,7 @@ struct Renderer::Resources {
     std::array<std::wstring,96> cached;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
+    std::chrono::steady_clock::time_point lyricLineShownAt{};
     bool lyricSwapping = false;
     float lyricSwapDuration = .28f;
     std::optional<float> lyricSampleSeconds;
@@ -2115,6 +2116,9 @@ struct Renderer::Resources {
         const float size = subtitle.empty() ? card.fontSize : std::min(card.fontSize, 16.f);
         const float smaller = std::clamp(size * 0.78f, 10.f, 12.f);
         if (primary!=line || compactFont!=size || subtitle!=cached[6] || smaller!=secondFont) {
+            if (primary != line) {
+                lyricLineShownAt = std::chrono::steady_clock::now();
+            }
             // 仅在真正切换歌词行时记录上一句用于平滑垂直滚动过渡（字号微调不触发）
             if (!primary.empty() && primary!=line && card.animation && !card.persistent.reducedMotion) {
                 prevCompactLine = labels[4];
@@ -2314,7 +2318,7 @@ struct Renderer::Resources {
     }
 
     void controls(const Frame& frame, float opacity, const Matrix3x2F& origin,const PanelGeometry* panel = nullptr) {
-        MusicLayout layout(frame.width,scale);
+        MusicLayout layout(frame.width,scale,frame.musicCardMode);
         auto isNetease = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
@@ -2386,7 +2390,7 @@ struct Renderer::Resources {
                 draw({control,box.left+box.width/2,size},box.top+box.height/2,std::min(box.width,box.height)/size);
             }
         } else {
-            for (const auto& button : layout.buttons) draw(button,layout.row,1);
+            for (size_t i = 0; i < layout.buttonCount && i < layout.buttons.size(); ++i) draw(layout.buttons[i],layout.row,1);
         }
         dc->SetTransform(origin);
     }
@@ -4131,10 +4135,10 @@ struct Renderer::Resources {
             if (drawIslandMaterialShader(sp)) {
                 shaderPaintedBorder = true;
             } else {
-                // 卫星圆岛或自定义几何回退：与主胶囊凝光视效像素级同色同透明度（顶 0.86 -> 中 0.78 -> 底 0.70）+ 底部莫奈微彩
-                const float topA = liveFrost ? 0.86f : 0.92f;
-                const float midA = liveFrost ? 0.78f : 0.86f;
-                const float botA = liveFrost ? 0.70f : 0.80f;
+                // 卫星圆岛或自定义几何回退：与主胶囊凝光视效像素级同色同透明度（顶 0.90 -> 中 0.85 -> 底 0.80）+ 底部莫奈微彩
+                const float topA = liveFrost ? 0.90f : 0.94f;
+                const float midA = liveFrost ? 0.85f : 0.89f;
+                const float botA = liveFrost ? 0.80f : 0.84f;
                 if (auto* veil = makeGrad({
                         {0.00f, ColorF(0x030406u, topA)},
                         {0.52f, ColorF(0x06070au, midA)},
@@ -6726,7 +6730,7 @@ struct Renderer::Resources {
 
 #ifdef DOTISLE_HAS_SKIA
     void paintDualLyric(const Frame& frame, float opacity) {
-        const Box box = MusicLayout::lyricBox(frame.width);
+        const Box box = MusicLayout::lyricBox(frame.width, frame.musicCardMode);
         auto* line = labels[0].Get();
         if (line->GetMaxWidth() != 1024.f) check(line->SetMaxWidth(1024.f));
         DWRITE_TEXT_METRICS metrics{};
@@ -6793,8 +6797,9 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
-    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center) {
-        const MusicLayout layout(frame.width, scale);
+    void paintMusicDualExpanded(const Frame& frame, const Matrix3x2F& origin, float expanded, float side, float coverX, float coverY, float center, SkiaLayerSlot* slotOverride = nullptr) {
+        const MusicCardMode mode = frame.musicCardMode;
+        const MusicLayout layout(frame.width, scale, mode);
         const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0xE5B869u;
         const auto& style = frame.activity->style;
         auto paintCustomRail = [&] {
@@ -6805,21 +6810,37 @@ struct Renderer::Resources {
 #ifdef DOTISLE_HAS_SKIA
         {
             dualLyrics.progress = lyricProgress(frame);
-            dualLyrics.overlay = frame.live && !frame.live->line.empty() && labels[0] &&
+            dualLyrics.lineAge = lyricSampleSeconds.value_or(
+                lyricLineShownAt == std::chrono::steady_clock::time_point{}
+                    ? 0.f
+                    : std::max(0.f, std::chrono::duration<float>(std::chrono::steady_clock::now() - lyricLineShownAt).count()));
+            dualLyrics.overlay = layout.hasLyrics && frame.live && !frame.live->line.empty() && labels[0] &&
                 (frame.activity->animatesWords() || LyricParticles::visible(frame) ||
                  frame.activity->lyricTransition != Activity::LyricTransition::Slide);
             std::optional<Frame> demo;
             if (!frame.live) demo.emplace(demoMusicFrame(frame));
             const Frame& contentFrame = demo ? *demo : frame;
             const uint64_t sig = skia_island::hashMusicDualCard(contentFrame, accentRgb, scale, dualLyrics);
-            if (drawSkiaLayer(skiaMusicSlot, sig, frame.width, frame.height, expanded, [&](skia_island::RenderedLayer& out) {
+            SkiaLayerSlot& activeSlot = slotOverride ? *slotOverride : skiaMusicSlot;
+            if (drawSkiaLayer(activeSlot, sig, frame.width, frame.height, expanded, [&](skia_island::RenderedLayer& out) {
                     return skia_island::renderMusicDualCard(contentFrame, accentRgb, scale, out, dualLyrics);
                 })) {
-                if (!style.standardRail()) paintCustomRail();
-                paintMusicBars(frame, MusicLayout::lyricBox(frame.width).left, 34.f, expanded,
-                    frame.highContrast ? frame.hcWindowText : accentRgb, true);
-                if (dualLyrics.overlay) paintDualLyric(frame, expanded);
-                paintSourceBadge(frame, expanded);
+                if (layout.hasRail && !style.standardRail()) paintCustomRail();
+                if (mode != MusicCardMode::LyricsOnly) {
+                    const float barsX = mode == MusicCardMode::PlayerOnly
+                        ? (frame.width - 52.f)
+                        : MusicLayout::lyricBox(frame.width, mode).left;
+                    const float barsY = mode == MusicCardMode::PlayerOnly ? 68.f : 34.f;
+                    paintMusicBars(frame, barsX, barsY, expanded,
+                        frame.highContrast ? frame.hcWindowText : accentRgb, true);
+                    paintSourceBadge(frame, expanded);
+                }
+                if (dualLyrics.overlay && layout.hasLyrics && (mode != MusicCardMode::LyricsOnly || frame.lyricsHoverMix < 0.85f)) {
+                    const float lyricAlpha = mode == MusicCardMode::LyricsOnly
+                        ? expanded * std::lerp(1.f, 0.14f, std::clamp(frame.lyricsHoverMix, 0.f, 1.f))
+                        : expanded;
+                    paintDualLyric(frame, lyricAlpha);
+                }
                 return;
             }
         }
@@ -6833,34 +6854,39 @@ struct Renderer::Resources {
         const float w = frame.width;
         const float h = frame.height;
 
-        // 1) 右侧歌词容器与设置钮
-        const Box lyricBox = MusicLayout::lyricBox(w);
-        ink->SetColor(ColorF(ColorF::White));
-        ink->SetOpacity(0.12f * expanded);
-        dc->FillRoundedRectangle(RoundedRect(RectF(lyricBox.left, lyricBox.top, lyricBox.left + lyricBox.width, lyricBox.top + lyricBox.height), 16.f, 16.f), ink.Get());
-        if (frame.live && frame.live->sessionCount > 1) {
-            drawCachedUiText(L"播放源 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount),
-                lyricBox.left + 18.f, 26.f, 120.f, 20.f, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.65f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        }
+        // 1) 右上角唯一模式切换按钮（D2D1 降级路径与 Skia 路径 100% 对齐坐标，原设置按钮已替换）
         {
-            // 右上设置齿轮钮（对齐 MusicLayout::settingsBox）
-            const Box gearBox = MusicLayout::settingsBox(w);
-            const float gcx = gearBox.left + gearBox.width * 0.5f;
-            const float gcy = gearBox.top + gearBox.height * 0.5f;
-            const bool gearHot = frame.hover == Control::settings || frame.pressed == Control::settings;
-            if (gearHot) {
-                ink->SetColor(ColorF(ColorF::White));
-                ink->SetOpacity((frame.pressed == Control::settings ? 0.22f : 0.14f) * expanded);
-                dc->FillEllipse(Ellipse(Point2F(gcx, gcy), 11.f, 11.f), ink.Get());
-            }
+            const Box swBox = MusicLayout::modeSwitchBox(w);
+            const float scx = swBox.left + swBox.width * 0.5f;
+            const float scy = swBox.top + swBox.height * 0.5f;
+            const float swAlphaMul = mode == MusicCardMode::LyricsOnly
+                ? std::clamp(frame.lyricsHoverMix, 0.f, 1.f)
+                : 1.f;
+            const bool swHot = frame.hover == Control::musicModeSwitch || frame.pressed == Control::musicModeSwitch;
             ink->SetColor(ColorF(ColorF::White));
-            ink->SetOpacity((gearHot ? 0.94f : 0.58f) * expanded);
-            dc->DrawEllipse(Ellipse(Point2F(gcx, gcy), 4.6f, 4.6f), ink.Get(), 1.35f);
-            dc->FillEllipse(Ellipse(Point2F(gcx, gcy), 1.6f, 1.6f), ink.Get());
-            for (int t = 0; t < 8; ++t) {
-                const float ang = static_cast<float>(t) * 0.78539816f;
-                const float ca = std::cos(ang), sa = std::sin(ang);
-                dc->DrawLine(Point2F(gcx + ca * 5.0f, gcy + sa * 5.0f), Point2F(gcx + ca * 7.0f, gcy + sa * 7.0f), ink.Get(), 1.35f);
+            ink->SetOpacity((frame.pressed == Control::musicModeSwitch ? 0.30f : swHot ? 0.22f : 0.10f) * expanded * swAlphaMul);
+            dc->FillEllipse(Ellipse(Point2F(scx, scy), 12.f, 12.f), ink.Get());
+            ink->SetOpacity((swHot ? 0.96f : 0.80f) * expanded * swAlphaMul);
+            if (mode == MusicCardMode::LyricsOnly) {
+                dc->DrawLine(Point2F(scx - 5.f, scy - 4.f), Point2F(scx + 5.f, scy - 4.f), ink.Get(), 1.4f);
+                dc->DrawLine(Point2F(scx - 7.f, scy), Point2F(scx + 7.f, scy), ink.Get(), 1.6f);
+                dc->DrawLine(Point2F(scx - 4.f, scy + 4.f), Point2F(scx + 4.f, scy + 4.f), ink.Get(), 1.4f);
+            } else if (mode == MusicCardMode::PlayerOnly) {
+                dc->DrawRoundedRectangle(RoundedRect(RectF(scx - 6.f, scy - 6.f, scx + 6.f, scy + 6.f), 2.5f, 2.5f), ink.Get(), 1.3f);
+                dc->DrawLine(Point2F(scx - 3.5f, scy + 3.5f), Point2F(scx + 3.5f, scy + 3.5f), ink.Get(), 1.2f);
+            } else {
+                dc->DrawRoundedRectangle(RoundedRect(RectF(scx - 6.f, scy - 6.f, scx + 6.f, scy + 6.f), 2.5f, 2.5f), ink.Get(), 1.3f);
+                dc->DrawLine(Point2F(scx, scy - 5.5f), Point2F(scx, scy + 5.5f), ink.Get(), 1.2f);
+            }
+        }
+        const Box lyricBox = MusicLayout::lyricBox(w, mode);
+        if (layout.dualPane) {
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(0.12f * expanded);
+            dc->FillRoundedRectangle(RoundedRect(RectF(lyricBox.left, lyricBox.top, lyricBox.left + lyricBox.width, lyricBox.top + lyricBox.height), 16.f, 16.f), ink.Get());
+            if (frame.live && frame.live->sessionCount > 1) {
+                drawCachedUiText(L"播放源 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount),
+                    lyricBox.left + 18.f, 26.f, 120.f, 20.f, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.65f * expanded, DWRITE_TEXT_ALIGNMENT_LEADING, true);
             }
         }
 
@@ -6943,17 +6969,19 @@ struct Renderer::Resources {
             }
         }
 
-        // 左栏底部 5 枚均匀分布播控钮 + 音量悬停细轨
-        controls(frame, expanded, origin);
-        if (frame.hover == Control::audio && frame.volume >= 0) {
-            const float vx = std::clamp(layout.buttons[4].center - 21.f, layout.railLeft, splitX - 60.f);
-            ink->SetColor(ColorF(ColorF::White));
-            pill(vx, h - 13.f, 42.f, 3.f, 0.22f * expanded);
-            if (frame.volume > 0) pill(vx, h - 13.f, 42.f * frame.volume / 100.f, 3.f, expanded);
+        if (layout.hasButtons) {
+            // 底部 5 枚均匀分布播控钮 + 音量悬停细轨
+            controls(frame, expanded, origin);
+            if (frame.hover == Control::audio && frame.volume >= 0) {
+                const float vx = std::clamp(layout.buttons[4].center - 21.f, layout.railLeft, splitX - 60.f);
+                ink->SetColor(ColorF(ColorF::White));
+                pill(vx, h - 13.f, 42.f, 3.f, 0.22f * expanded);
+                if (frame.volume > 0) pill(vx, h - 13.f, 42.f * frame.volume / 100.f, 3.f, expanded);
+            }
         }
 
-        // 4) 右栏：三层电影级双语歌词视窗（上一句淡灰 + 当前句纯白加粗/逐字高亮 + 下一句预告淡灰）
-        {
+        // 4) 歌词区（并列模式与纯歌词模式渲染；纯播放器模式跳过）
+        if (layout.hasLyrics) {
             const float lx = lyricBox.left + 18.f;
             const float lw = lyricBox.width - 36.f;
             dc->PushAxisAlignedClip(RectF(lx - 2.f, 48.f, lx + lw + 2.f, h - 16.f), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -7020,19 +7048,50 @@ struct Renderer::Resources {
             const float dualAlpha = std::clamp((frame.height - 56.f) / 64.f, 0.f, 1.f);
             const float eased = dualAlpha * dualAlpha * (3.f - 2.f * dualAlpha);
             if (eased > 0.01f && frame.width >= 200.f) {
-                if (frame.width < 556.f || frame.height < 188.f) {
-                    const float sx = frame.width / 560.f;
-                    const float sy = frame.height / 192.f;
-                    Frame scaled = frame;
-                    scaled.width = 560.f;
-                    scaled.height = 192.f;
+                auto smooth01 = [](float v) noexcept {
+                    const float c = std::clamp(v, 0.f, 1.f);
+                    return c * c * (3.f - 2.f * c);
+                };
+                // 将指定模式的内容按其稳态逻辑尺寸渲染并丝滑贴合到当前实时弹簧壳体内，零折行抖动、零闪屏
+                auto paintFittedMode = [&](MusicCardMode mode, float alpha, float breathScale, SkiaLayerSlot* slotPtr) {
+                    if (alpha <= 0.01f) return;
+                    const float tgtW = MusicLayout::expandedWidthFor(mode);
+                    const float tgtH = MusicLayout::expandedHeightFor(mode);
+                    Frame modeFrame = frame;
+                    modeFrame.musicCardMode = mode;
+                    modeFrame.width = tgtW;
+                    modeFrame.height = tgtH;
+                    const bool nearSteady = std::abs(frame.width - tgtW) < 2.5f &&
+                                            std::abs(frame.height - tgtH) < 2.5f &&
+                                            std::abs(breathScale - 1.f) < 0.002f;
+                    if (nearSteady) {
+                        paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
+                        return;
+                    }
+                    // 弹簧展开/收缩过渡中：等比微缩放居中贴合，并在胶囊刚离开收起态时平滑适配壳体
+                    const float fitScale = std::min(1.f, std::min(frame.width / tgtW, frame.height / tgtH));
+                    const float s = std::max(0.25f, fitScale * breathScale);
+                    const float tx = (frame.width - tgtW * s) * 0.5f;
+                    const float ty = (frame.height - tgtH * s) * 0.5f;
                     D2D1_MATRIX_3X2_F prevTx{};
                     dc->GetTransform(&prevTx);
-                    dc->SetTransform(Matrix3x2F::Scale(sx, sy, Point2F(0.f, 0.f)) * prevTx);
-                    paintMusicDualExpanded(scaled, origin, eased, side, coverX, coverY, center);
+                    dc->SetTransform(Matrix3x2F::Scale(s, s, Point2F(0.f, 0.f)) *
+                                     Matrix3x2F::Translation(tx, ty) * prevTx);
+                    paintMusicDualExpanded(modeFrame, origin, alpha, side, coverX, coverY, center, slotPtr);
                     dc->SetTransform(prevTx);
+                };
+
+                const bool crossFading = frame.musicModeMix < 0.999f && frame.prevMusicCardMode != frame.musicCardMode;
+                if (crossFading) {
+                    const float mix = std::clamp(frame.musicModeMix, 0.f, 1.f);
+                    const float outEase = smooth01(mix / 0.45f);
+                    const float inEase = smooth01((mix - 0.20f) / 0.80f);
+                    const float outAlpha = (1.f - outEase) * eased;
+                    const float inAlpha = inEase * std::max(expanded, eased);
+                    paintFittedMode(frame.prevMusicCardMode, outAlpha, std::lerp(1.f, 0.94f, outEase), &skiaMusicPrevSlot);
+                    paintFittedMode(frame.musicCardMode, inAlpha, std::lerp(0.95f, 1.f, inEase), &skiaMusicSlot);
                 } else {
-                    paintMusicDualExpanded(frame, origin, std::max(expanded, eased), side, coverX, coverY, center);
+                    paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f, &skiaMusicSlot);
                 }
             }
             return;
@@ -7265,6 +7324,7 @@ void Renderer::PauseRenderer() {
     resources->sideFeatherLayer.Reset();
 #ifdef DOTISLE_HAS_SKIA
     resources->skiaMusicSlot.reset();
+    resources->skiaMusicPrevSlot.reset();
     resources->skiaActivitySlot.reset();
     resources->skiaStripSlot.reset();
 #endif

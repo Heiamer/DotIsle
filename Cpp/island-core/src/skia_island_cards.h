@@ -17,6 +17,7 @@ struct RenderedLayer {
 // 当前行使用原生逐字特效时，排版仍由同一个歌词视窗给出。
 struct LyricPass {
     float progress = 1.f;
+    float lineAge = 0.f; // 当前句切入后的已停留秒数，驱动超长歌词平滑横向自动滚动
     bool overlay = false;
     float center = 0.f;
 };

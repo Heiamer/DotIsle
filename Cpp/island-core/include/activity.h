@@ -111,10 +111,11 @@ struct Activity {
     ProgressStyle style;
     std::wstring transport = L"Layered";
     std::wstring musicLayout = L"Console";
-    std::wstring classicMaterial = L"SolidDark";
-    std::wstring islandMaterial = L"SolidDark";
-    std::wstring miniMaterial = L"SolidDark";
-    std::wstring popupMaterial = L"SolidDark";
+    std::wstring musicCardMode = L"Split"; // Split / LyricsOnly / PlayerOnly
+    std::wstring classicMaterial = L"LiquidGlass";
+    std::wstring islandMaterial = L"LiquidGlass";
+    std::wstring miniMaterial = L"LiquidGlass";
+    std::wstring popupMaterial = L"LiquidGlass";
     std::wstring colorSource = L"Content";
     float acrylicCardFrost = 40.f, acrylicCardOpacity = 60.f;
     float acrylicCapsuleFrost = 40.f, acrylicCapsuleOpacity = 0.f;

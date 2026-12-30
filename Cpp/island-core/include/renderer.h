@@ -29,6 +29,10 @@ struct Frame {
     std::wstring previousClock;
     float tickMix = 1.f;
     float age = 0, rippleAge = 2, progress = 78.f/216;
+    MusicCardMode musicCardMode = MusicCardMode::Split;
+    MusicCardMode prevMusicCardMode = MusicCardMode::Split;
+    float musicModeMix = 1.f;   // 音乐展开卡三模式平滑过渡进度 [0.0, 1.0]
+    float lyricsHoverMix = 0.f; // 纯歌词模式鼠标悬停浮层渐显进度 [0.0, 1.0]
     std::array<float, 5> musicPulse{};
     float steadyTime = 0.f; // 单调递增时钟相位（秒），供循环扫光等持续动效使用，绝不随交互重置跳帧
     bool alternate = false, playing = true, dual = false;

@@ -284,7 +284,7 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 		rule60(t, left, cur, inner)
 	}
 	// 5 档灵动岛原生材质：凝光视效 / 云母材质 / 莫奈毛玻璃 / 流彩渐变 / 曜黑哑光（同心内嵌圆角轨道分组）
-	curMat := materialSelectedValue60(a.settings(), "IslandMaterial", "SolidDark")
+	curMat := materialSelectedValue60(a.settings(), "IslandMaterial", "LiquidGlass")
 	label60("灵动岛材质", left, cur+14, themes.TypeBodyStrong60.Size, t.text, 600, 140)
 	rightLabel60("五档原生渲染材质 · 实时生效", right-220, cur+15, 220, 12, t.muted, false)
 	const trayPad float32 = 4
