@@ -51,9 +51,9 @@ func TestIslandGroupsSearchAndStrip60(t *testing.T) {
 				if err := tt.Click("搜索功能与设置"); err != nil {
 					t.Fatal(err)
 				}
-				tt.Type("交互与提示")
+				tt.Type("多屏与交互")
 				tt.Frame()
-				islandClick60(t, tt, "交互与提示")
+				islandClick60(t, tt, "多屏与交互")
 			}
 			tt.Frame()
 			if a.Page != PageIsland60 || a.islandBaseTab != 2 || a.Scroll[PageIsland60].Y() != 0 || !tt.HasText("多显示器与副屏灵动岛") || !tt.HasText("高级") || tt.HasText("更多设置") {

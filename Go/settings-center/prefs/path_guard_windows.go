@@ -12,6 +12,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// IsSymlinkOrReparsePath 检查目标路径是否为符号链接或 Windows 重解析点。
+func IsSymlinkOrReparsePath(path string) bool {
+	return isSymlinkOrReparsePath(path)
+}
+
 func isSymlinkOrReparsePath(path string) bool {
 	if path == "" {
 		return false

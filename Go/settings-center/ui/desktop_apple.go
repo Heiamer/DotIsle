@@ -115,7 +115,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		}
 		a.pushToast("正在添加「" + widgetKindLabel(kind) + "」到桌面…")
 		a.command("widgetAdd", a.widgetAddPayload(kind, resolvedWidgetSize(kind, a.widgetLibrarySize())))
-	}).Key("wl-add").Label("wl-add")
+	}).Key("wl-add").Label("添加到桌面")
 	ry += 44
 	rule60(&t, rightX, ry, rightW)
 	ry += 14

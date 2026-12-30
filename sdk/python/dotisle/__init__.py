@@ -27,7 +27,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 __version__ = "6.0.2"
 API_VERSION = 1
@@ -35,8 +36,8 @@ API_VERSION = 1
 # 与 Go/settings-center/localapi/commands.go 的 featureCommands 保持一致。
 COMMANDS: dict[str, tuple[str, ...]] = {
     "island": ("toggleVisibility", "expand", "collapse", "islandSelect", "islandCycle", "dismissNotice",
-               "islandPreview", "updatePersistent", "gesturePractice"),
-    "media": ("media", "favorite", "neteaseEnableSilent", "playbackProgressPreview", "musicLayoutPreview"),
+               "islandPreview", "updatePersistent", "gesturePractice", "identifyMonitors"),
+    "media": ("media", "favorite", "neteaseEnableSilent", "playbackProgressPreview"),
     "timers": ("timerCreate", "timerAction", "timerWorkflowEdit", "workflowTemplateSave",
                "workflowTemplateDelete", "focusResume", "focusResumeDismiss"),
     "todos": ("todos", "todoSave", "todoRestore", "todoComplete", "todoDelete", "todoSnooze",
@@ -79,6 +80,7 @@ BUILTIN_ICONS = (
 )
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}[a-z0-9]$|^[a-z0-9]$")
+_LOOPBACK_BASE_URL_RE = re.compile(r"^http://127\.0\.0\.1:([1-9]\d{0,4})/?$")
 _IMAGE_MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                 ".bmp": "image/bmp", ".gif": "image/gif", ".ico": "image/x-icon"}
 
@@ -90,6 +92,51 @@ class DotIsleError(RuntimeError):
         super().__init__(message)
         self.status = status
         self.payload = payload
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """禁止任何 30x 自动重定向，防止本机 Bearer Token 经重定向泄露到外部主机。"""
+
+    def redirect_request(self, req: Request, fp: Any, code: int, msg: str,
+                         headers: Any, newurl: str) -> Request | None:
+        if fp is not None:
+            try:
+                fp.close()
+            except OSError:
+                pass
+        raise DotIsleError(
+            f"点屿本地 API 禁止自动跟随 HTTP {code} 重定向（已阻断以保护本机凭证）",
+            status=code,
+        )
+
+
+_OPENER = build_opener(ProxyHandler({}), _NoRedirectHandler())
+
+
+def validate_loopback_base_url(base_url: Any) -> str:
+    """严格校验 baseUrl 必须为 http://127.0.0.1:<1-65535>，拒绝外部域名/IP、非 http 协议与凭据注入。"""
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise DotIsleError("无效的 baseUrl：必须为 http://127.0.0.1:<1-65535>")
+    raw = base_url.strip()
+    try:
+        parsed = urlsplit(raw)
+    except ValueError as exc:
+        raise DotIsleError("无效的 baseUrl：地址格式错误") from exc
+    if parsed.scheme != "http":
+        raise DotIsleError(f"不安全的 baseUrl 协议 {parsed.scheme!r}：仅允许 http://127.0.0.1:<1-65535>")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise DotIsleError("不安全的 baseUrl：禁止包含用户名或密码凭据")
+    if parsed.hostname != "127.0.0.1":
+        raise DotIsleError(f"不安全的 baseUrl 主机 {parsed.hostname!r}：仅允许 127.0.0.1 本机回环地址")
+    if parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        raise DotIsleError("无效的 baseUrl：禁止包含路径、查询参数或片段")
+    match = _LOOPBACK_BASE_URL_RE.match(raw)
+    if not match or not raw.isascii():
+        raise DotIsleError("无效的 baseUrl：必须严格符合 http://127.0.0.1:<1-65535>")
+    port = int(match.group(1))
+    if not 1 <= port <= 65535:
+        raise DotIsleError(f"无效的 baseUrl 端口 {port}：有效范围为 1..65535")
+    return f"http://127.0.0.1:{port}"
 
 
 def _compact(fields: dict[str, Any]) -> dict[str, Any]:
@@ -117,8 +164,15 @@ def icon_from_file(path: str | os.PathLike[str]) -> str:
 
 
 def find_endpoint(data_dir: str | os.PathLike[str] | None = None,
-                  endpoint_file: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """读取 api-endpoint.json。未指定时依次检查 DOTISLE_DATA、./Data 与 %APPDATA%\\DotIsle\\V3。"""
+                  endpoint_file: str | os.PathLike[str] | None = None,
+                  *,
+                  portable: bool = False) -> dict[str, Any]:
+    """读取 api-endpoint.json。
+
+    默认优先检查显式参数、DOTISLE_DATA 与 %APPDATA%\\DotIsle\\V3；
+    仅当显式开启 portable=True 时才回退读取当前工作目录下的 ./Data/api-endpoint.json，
+    防止不可信工作目录劫持本机发现文件。
+    """
     candidates: list[Path] = []
     if endpoint_file:
         candidates.append(Path(endpoint_file))
@@ -127,15 +181,17 @@ def find_endpoint(data_dir: str | os.PathLike[str] | None = None,
     env = os.environ.get("DOTISLE_DATA")
     if env:
         candidates.append(Path(env) / "api-endpoint.json")
-    candidates.append(Path.cwd() / "Data" / "api-endpoint.json")
     appdata = os.environ.get("APPDATA")
     if appdata:
         candidates.append(Path(appdata) / "DotIsle" / "V3" / "api-endpoint.json")
+    if portable:
+        candidates.append(Path.cwd() / "Data" / "api-endpoint.json")
     for candidate in candidates:
         if candidate.is_file():
             discovery = json.loads(candidate.read_text(encoding="utf-8"))
             if int(discovery.get("apiVersion", 0)) != API_VERSION:
                 raise DotIsleError(f"不支持的 API 版本: {discovery.get('apiVersion')!r}")
+            discovery["baseUrl"] = validate_loopback_base_url(discovery.get("baseUrl"))
             return discovery
     raise FileNotFoundError("未找到 api-endpoint.json；请确认点屿已启动并传入数据目录")
 
@@ -144,13 +200,16 @@ class DotIsleClient:
     """点屿本地 API 客户端。token 只保存在内存中，不会被记录到日志。"""
 
     def __init__(self, data_dir: str | os.PathLike[str] | None = None, *,
-                 endpoint: dict[str, Any] | None = None, timeout: float = 20.0):
-        self._discovery = endpoint or find_endpoint(data_dir)
+                 endpoint: dict[str, Any] | None = None, timeout: float = 20.0,
+                 portable: bool = False):
+        discovery = dict(endpoint) if endpoint is not None else find_endpoint(data_dir, portable=portable)
+        discovery["baseUrl"] = validate_loopback_base_url(discovery.get("baseUrl"))
+        self._discovery = discovery
         self._timeout = timeout
 
     @property
     def base_url(self) -> str:
-        return str(self._discovery["baseUrl"])
+        return validate_loopback_base_url(self._discovery.get("baseUrl"))
 
     @property
     def version(self) -> str:
@@ -165,7 +224,7 @@ class DotIsleClient:
             headers["Content-Type"] = "application/json"
         request = Request(url, data=data, headers=headers, method=method)
         try:
-            with urlopen(request, timeout=self._timeout) as response:
+            with _OPENER.open(request, timeout=self._timeout) as response:
                 return json.load(response)
         except HTTPError as error:
             try:
@@ -320,6 +379,10 @@ class DotIsleClient:
         """手势教程会话。action 为 start / finish / skip / cancel。"""
         return self.command("gesturePractice", {"id": practice_id, "action": action})
 
+    def identify_monitors(self) -> dict[str, Any]:
+        """请求在各显示器上短暂显示屏幕编号。"""
+        return self.command("identifyMonitors")
+
     # ---- 媒体 ----
     def media(self, action: str, seconds: float | None = None) -> dict[str, Any]:
         """媒体控制。action 为 toggle / next / previous / seek；seek 需提供 seconds（>=0）。"""
@@ -350,10 +413,6 @@ class DotIsleClient:
     def preview_playback_progress(self, **options: Any) -> dict[str, Any]:
         """生成播放进度条预览图。options 如 width、ink、rail、animate、bar、thumb、thumbOn、spin、glow。"""
         return self.command("playbackProgressPreview", _compact(options))
-
-    def preview_music_layout(self, **options: Any) -> dict[str, Any]:
-        """生成音乐展开布局预览。options 为布局配置对象（enabled、transportTheme、barStyle 等）。"""
-        return self.command("musicLayoutPreview", _compact(options))
 
     # ---- 计时器 / 专注 / 流程 ----
     def timer_create(self, mode: str = "countdown", name: str = "", *,

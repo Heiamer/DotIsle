@@ -808,7 +808,10 @@ void testRealHandleLeakRegression() {
             CHECK(renderer.draw(frame));
             CHECK(!renderer.lyricTransitionActive());
             renderer.PauseRenderer();
-            renderer.draw(frame);
+            // 休眠暂停期间 preview 不应唤醒主渲染器；恢复绘制后再次生成离屏预览必须安全懒重建且零泄漏
+            CHECK(renderer.preview(sample, std::nullopt).empty());
+            CHECK(renderer.draw(frame));
+            CHECK(!renderer.preview(sample, std::nullopt).empty());
             renderer.SuspendRenderer();
             renderer.ResetRenderer();
         }
@@ -1146,6 +1149,100 @@ void testDualPaneLiquidGlassMusicCard() {
     ++g_passed;
 }
 
+void testFiveCanonicalMaterialsAndSlimGlowMatrix() {
+    using namespace island;
+    const std::wstring materials[] = {
+        L"LiquidGlass",
+        L"MonetFrost",
+        L"MonetGlass",
+        L"ColorCard",
+        L"SolidDark",
+    };
+    const UINT dpis[] = {96u, 144u, 192u};
+
+    Renderer renderer;
+    std::vector<std::vector<uint8_t>> compactMaterialFrames144;
+    compactMaterialFrames144.reserve(std::size(materials));
+
+    // 1. 五档规范材质 × 三档 DPI（100%/150%/200%）胶囊渲染与纤薄律动柔光像素断言
+    for (const auto& mat : materials) {
+        for (UINT dpi : dpis) {
+            auto act = makeActivityForCard(Card::music, L"Top");
+            act->classicMaterial = mat;
+            act->islandMaterial = mat;
+            act->miniMaterial = mat;
+            act->popupMaterial = mat;
+            act->animation = true;
+            act->persistent.reducedMotion = false;
+            act->musicGlowMode = L"Rhythm";
+            act->musicGlow = false;
+            act->timerGlow = false;
+            act->updateGlow = false;
+
+            wp::PixelRegion focusDip{};
+            auto frame = makeFrameForMode(act, L"Top", focusDip);
+            frame.width = 250.f;
+            frame.height = 42.f;
+            frame.radius = 21.f;
+            frame.musicPulse = {0.f, 0.f, 0.f, 0.f, 0.f};
+            focusDip = wp::PixelRegion{
+                static_cast<uint32_t>((canvasWidth - frame.width) * 0.5f),
+                static_cast<uint32_t>(frame.posY),
+                static_cast<uint32_t>(frame.width),
+                static_cast<uint32_t>(frame.height),
+            };
+
+            const auto offBuf = renderer.renderOffscreenWarp(frame, dpi, canvasWidth, canvasHeight);
+            CHECK(offBuf.usingWarp);
+            CHECK(offBuf.width == wp::expectedPhysicalPixels(canvasWidth, dpi));
+            CHECK(offBuf.height == wp::expectedPhysicalPixels(canvasHeight, dpi));
+
+            const auto focusPx = scaleFocusRegion(focusDip, dpi, offBuf.width, offBuf.height);
+            const auto offEval = wp::evaluateRenderedSurface(offBuf.bgra, offBuf.width, offBuf.height, focusPx, 64u);
+            CHECK(offEval.nonBlank);
+            CHECK(offEval.hasOpaqueCore);
+            CHECK(offEval.hasColorDetail);
+            CHECK(offEval.cornersTransparent);
+
+            if (dpi == 144u) {
+                compactMaterialFrames144.push_back(offBuf.bgra);
+            }
+
+            // 开启音乐律动纤薄柔光并注入真实 WASAPI 峰值脉冲，验证外沿柔光 alpha 增量与纤薄扩散范围
+            act->musicGlow = true;
+            frame.musicPulse = {0.35f, 0.62f, 0.92f, 0.58f, 0.28f};
+            const auto onBuf = renderer.renderOffscreenWarp(frame, dpi, canvasWidth, canvasHeight);
+            CHECK(onBuf.usingWarp);
+            CHECK(onBuf.width == offBuf.width && onBuf.height == offBuf.height);
+
+            const double scale = static_cast<double>(dpi) / 96.0;
+            const int bottomPx = static_cast<int>(std::round((frame.posY + frame.height) * scale));
+            const int scanDepth = std::max(8, static_cast<int>(std::ceil(14.0 * scale)));
+            int peakDelta = 0;
+            int reachPx = 0;
+            for (int d = 0; d < scanDepth && bottomPx + d < static_cast<int>(onBuf.height); ++d) {
+                const std::size_t p = (static_cast<std::size_t>(bottomPx + d) * onBuf.width + onBuf.width / 2u) * 4u;
+                CHECK(p + 3u < onBuf.bgra.size());
+                const int delta = static_cast<int>(onBuf.bgra[p + 3u]) - static_cast<int>(offBuf.bgra[p + 3u]);
+                if (delta > peakDelta) peakDelta = delta;
+                if (delta > 0) reachPx = d + 1;
+            }
+            const double reachDip = static_cast<double>(reachPx) / scale;
+            CHECK(peakDelta >= 12 && peakDelta <= 220);
+            CHECK(reachPx > 0 && reachDip <= 14.0);
+        }
+    }
+
+    // 2. 五档规范材质在 150% DPI 下须呈现出各自可区分的像素外观（避免材质别名塌缩为同一渲染结果）
+    CHECK(compactMaterialFrames144.size() == 5u);
+    for (std::size_t i = 0; i < compactMaterialFrames144.size(); ++i) {
+        for (std::size_t j = i + 1; j < compactMaterialFrames144.size(); ++j) {
+            CHECK(compactMaterialFrames144[i] != compactMaterialFrames144[j]);
+        }
+    }
+    ++g_passed;
+}
+
 #endif // _WIN32
 
 void testWarpActiveRecoveryPolicy() {
@@ -1177,6 +1274,7 @@ int main() {
     testDockWordMotion();
     testLongWordMotion();
     testSoftRim();
+    testFiveCanonicalMaterialsAndSlimGlowMatrix();
     testWarpOffscreenDpiMatrix();
     testDualPaneLiquidGlassMusicCard();
     testRealHandleLeakRegression();

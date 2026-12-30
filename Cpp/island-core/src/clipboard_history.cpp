@@ -1071,6 +1071,35 @@ Object ClipboardHistory::snapshot() const {
     return out;
 }
 
+size_t ClipboardHistory::selectedCardIndex() const {
+    const size_t shown = std::min<size_t>(entries.size(), kCardVisibleEntries);
+    if (shown == 0) return 0;
+    if (!selectedCardEntryId.empty()) {
+        for (size_t i = 0; i < shown; ++i) {
+            if (entries[i].id == selectedCardEntryId) return i;
+        }
+    }
+    return 0;
+}
+
+bool ClipboardHistory::selectCardIndex(size_t index) {
+    const size_t shown = std::min<size_t>(entries.size(), kCardVisibleEntries);
+    if (index >= shown) return false;
+    selectedCardEntryId = entries[index].id;
+    return true;
+}
+
+bool ClipboardHistory::selectCardEntry(View id) {
+    const size_t shown = std::min<size_t>(entries.size(), kCardVisibleEntries);
+    for (size_t i = 0; i < shown; ++i) {
+        if (entries[i].id == id) {
+            selectedCardEntryId = entries[i].id;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ClipboardHistory::presentCard(Activity& card, bool enabled) const {
     if (!enabled || entries.empty()) return false;
     card.card = Card::extension;
@@ -1080,20 +1109,26 @@ bool ClipboardHistory::presentCard(Activity& card, bool enabled) const {
     card.blocks.clear();
     card.buttons.clear();
 
-    const size_t shown = std::min<size_t>(entries.size(), 3);
+    const size_t shown = std::min<size_t>(entries.size(), kCardVisibleEntries);
+    const size_t activeIdx = selectedCardIndex();
     for (size_t i = 0; i < shown; ++i) {
         const auto& item = entries[i];
         ExtensionBlock block;
         block.kind = L"text";
-        block.label = item.pinned ? L"置顶" : (L"#" + std::to_wstring(i + 1));
+        const std::wstring baseLabel = item.pinned ? L"置顶" : (L"#" + std::to_wstring(i + 1));
+        block.label = (i == activeIdx) ? (L"▶ " + baseLabel) : baseLabel;
         block.text = item.preview;
         card.blocks.push_back(std::move(block));
     }
-    const auto& top = entries.front();
-    card.detail = top.preview;
-    card.buttons.push_back({L"copy:" + top.id, L"回写复制", true});
-    card.buttons.push_back({L"pin:" + top.id, top.pinned ? L"取消置顶" : L"置顶", true});
-    card.buttons.push_back({L"remove:" + top.id, L"删除", true});
+    const auto& activeItem = entries[activeIdx];
+    card.detail = activeItem.preview;
+    card.buttons.push_back({L"copy:" + activeItem.id, shown > 1 ? (L"回写 #" + std::to_wstring(activeIdx + 1)) : L"回写复制", true});
+    card.buttons.push_back({L"pin:" + activeItem.id, activeItem.pinned ? L"取消置顶" : L"置顶", true});
+    card.buttons.push_back({L"remove:" + activeItem.id, L"删除", true});
+    if (shown > 1) {
+        const size_t nextIdx = (activeIdx + 1) % shown;
+        card.buttons.push_back({L"select:" + std::to_wstring(nextIdx), L"切换 #" + std::to_wstring(nextIdx + 1), true});
+    }
     card.buttons.push_back({L"clear", L"清空", true});
     return true;
 }

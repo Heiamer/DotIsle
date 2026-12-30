@@ -1133,7 +1133,7 @@ def verify_expanded_ipc_commands_contract(
     r_cal_meet_ssrf = client.request("calendarOpenMeeting", {"url": "http://127.0.0.1/meet"})
     res.record(
         "ipc: calendarOpenMeeting 拒绝非公网 HTTPS 会议链接",
-        r_cal_meet_ssrf.get("success") is False,
+        r_cal_meet_ssrf.get("success") is False and "会议链接" in str(r_cal_meet_ssrf.get("message", "")),
         str(r_cal_meet_ssrf)[:140],
     )
 

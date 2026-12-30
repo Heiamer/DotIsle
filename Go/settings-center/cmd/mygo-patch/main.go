@@ -311,6 +311,11 @@ func (r *Renderer) trimIdleTextures() {
 // presentParams returns`},
 	},
 	"internal/text/dwrite_windows.go": {
+		// DotIsle: 引入 golang.org/x/sys/windows 替代旧式 syscall.UTF16PtrFromString。
+		{`	"github.com/egoist/mygo/internal/scene"
+	"golang.org/x/text/width"`, `	"github.com/egoist/mygo/internal/scene"
+	"golang.org/x/sys/windows"
+	"golang.org/x/text/width"`},
 		// DotIsle text tuning: after the system's rendering parameters are
 		// read, replace them with a macOS-leaning preset and turn ClearType
 		// off, so glyphs get grayscale antialiasing. The helpers live in the
@@ -493,7 +498,7 @@ func (e *dwrite) registerFileAt(path, family string) error {
 	if e.factory5 == 0 {
 		return errors.New("mygo: adding fonts needs Windows 10 version 1703 or later")
 	}
-	name, err := syscall.UTF16PtrFromString(path)
+	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
 	}

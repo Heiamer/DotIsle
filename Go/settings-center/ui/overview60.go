@@ -271,7 +271,7 @@ func (a *App) musicStatus60() (string, string) {
 // bars fall back to a plain box with no input and no pointer affordance.
 func (a *App) overviewSeekbar60(t *tokens60, x, y, w, h float32, fraction float64, enabled bool, onCommit func(float64)) {
 	control := sliderControl(&a.Palette, "概览播放进度", x, y, w, h, fraction, enabled, onCommit,
-		func(_ *Palette, w, h float32, frac float64, enabled, _ bool) {
+		func(_ *Palette, w, h float32, fracSig *ui.Signal[float64], _ *ui.Signal[bool], enabled bool) {
 			railX, railW := float32(4), w-8
 			railY := (h - 4) / 2
 			var track, fill style.Color
@@ -280,20 +280,26 @@ func (a *App) overviewSeekbar60(t *tokens60, x, y, w, h float32, fraction float6
 			} else {
 				track, fill = AlphaCol(t.muted, .22), AlphaCol(t.muted, .40)
 			}
-			// TODO(mygo 1.0): .Background(track) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Position(style.Absolute), style.Left(railX), style.Top(railY), style.Width(railW), style.Height(4), style.Radius(2), style.Background(track)).IgnoreInput(true)
-			if frac > 0 {
-				// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(style.Position(style.Absolute), style.Left(railX), style.Top(railY), style.Width(railW*float32(clamp01(frac))), style.Height(4), style.Radius(2), style.Background(fill)).IgnoreInput(true)
+			readFrac := func() float32 {
+				if fracSig == nil {
+					return 0
+				}
+				return float32(clamp01(fracSig.Get()))
 			}
+			ui.Box().Style(style.Position(style.Absolute), style.Left(railX), style.Top(railY), style.Width(railW), style.Height(4), style.Radius(2), style.Background(track)).IgnoreInput(true)
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(railX), style.Top(railY),
+				style.Width(func() float32 { return railW * readFrac() }),
+				style.Height(4), style.Radius(2), style.Background(fill),
+			).IgnoreInput(true)
 			if enabled {
-				// TODO(mygo 1.0): .Left(railX + float32(clamp01(frac))*(railW-10)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(Col(t.onBlue)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				knob := ui.Box().Style(style.Position(style.Absolute), style.Left(railX+float32(clamp01(frac))*(railW-10)), style.Top((h-10)/2), style.Width(10), style.Height(10), style.Radius(5), style.Background(Col(t.onBlue))).IgnoreInput(true)
-				// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+				knob := ui.Box().Style(
+					style.Position(style.Absolute),
+					style.Left(func() float32 { return railX + readFrac()*(railW-10) }),
+					style.Top((h-10)/2), style.Width(10), style.Height(10), style.Radius(5), style.Background(Col(t.onBlue)),
+				).IgnoreInput(true)
 				knob.Style(style.BorderWidth(1), style.BorderColor(Col(t.blue)))
 				if !t.dark && !t.highContrast {
-					// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
 					knob.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0x0F172A, .18)}))
 				}
 			}

@@ -945,18 +945,18 @@ void cleanupObsolete(const fs::path& targetDir, const RuntimeInventory& oldInv, 
 }
 
 fs::path systemTarPath() {
+    // 严格锁定系统目录 System32\tar.exe，禁止 SearchPathW 或裸名回退，防止 PATH / 当前目录劫持
     wchar_t dir[MAX_PATH]{};
     const UINT length = GetSystemDirectoryW(dir, MAX_PATH);
-    if (length > 0 && length < MAX_PATH) {
-        const fs::path tar = fs::path(dir) / L"tar.exe";
-        std::error_code ec;
-        if (fs::exists(tar, ec)) return tar;
+    if (length == 0 || length >= MAX_PATH) {
+        return {};
     }
-    wchar_t resolved[32768]{};
-    if (SearchPathW(nullptr, L"tar.exe", nullptr, ARRAYSIZE(resolved), resolved, nullptr) > 0) {
-        return fs::path(resolved);
+    const fs::path tar = fs::path(dir) / L"tar.exe";
+    std::error_code ec;
+    if (!fs::is_regular_file(tar, ec) || ec) {
+        return {};
     }
-    return L"tar.exe";
+    return tar;
 }
 
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
@@ -1117,10 +1117,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             return sha256File(packageFile);
         };
         cb.extractPackage = [&](std::wstring& err) -> bool {
+            // 调用系统 tar.exe 解压前先执行纯 C++ ZIP 中央目录预检，阻断 Zip Slip 与符号链接越界写入
+            if (!island::updater_core::validateZipArchiveForExtract(packageFile, err)) {
+                log.write(L"更新包解压前安全预检未通过：" + err);
+                return false;
+            }
+            const fs::path tarPath = systemTarPath();
+            if (tarPath.empty()) {
+                err = L"未找到系统内置的 System32\\tar.exe，已中止解压";
+                log.write(err);
+                return false;
+            }
             std::error_code ec;
             fs::remove_all(stageDir, ec);
             fs::create_directories(stageDir, ec);
-            const fs::path tarPath = systemTarPath();
             const std::wstring extractCmd = std::format(L"{} -xf {} -C {}",
                                                         island::quoteWinArg(tarPath.wstring()),
                                                         island::quoteWinArg(packageFile.wstring()),

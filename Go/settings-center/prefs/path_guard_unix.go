@@ -9,6 +9,11 @@ import (
 	"syscall"
 )
 
+// IsSymlinkOrReparsePath 检查目标路径是否为符号链接。
+func IsSymlinkOrReparsePath(path string) bool {
+	return isSymlinkOrReparsePath(path)
+}
+
 func isSymlinkOrReparsePath(path string) bool {
 	if path == "" {
 		return false

@@ -39,6 +39,10 @@ var CanonicalNumericBounds = map[string]NumericBound{
 	"NotificationInboxMaxItems": {Min: 10, Max: 200, Fallback: 80},
 	"IslandTopGap":              {Min: 0, Max: 32, Fallback: 3},
 	"CapsuleCornerRadius":       {Min: 8, Max: 32, Fallback: 21},
+	"NotificationVolume":        {Min: 0, Max: 100, Fallback: 35},
+	"TodoVolume":                {Min: 0, Max: 100, Fallback: 45},
+	"DeviceVolume":              {Min: 0, Max: 100, Fallback: 55},
+	"TimerVolume":               {Min: 0, Max: 100, Fallback: 55},
 }
 
 // CanonicalMotionBounds is the single source of truth on the Go side for Motion.* numeric ranges.
@@ -73,6 +77,10 @@ var canonicalNumericBoundKeys = []string{
 	"ClipboardMaxItemBytes",
 	"NotificationInboxMaxItems",
 	"IslandTopGap",
+	"NotificationVolume",
+	"TodoVolume",
+	"DeviceVolume",
+	"TimerVolume",
 }
 
 var flatImHintToNested = map[string]string{
@@ -225,6 +233,20 @@ func ensureSubMap(root map[string]any, key string) map[string]any {
 	return sub
 }
 
+// 旧配置可能只有文件路径。必须在原始输入中判断来源是否缺失，合并后已经填入默认的 Builtin。
+func normalizeSoundSources(merged, input map[string]any) {
+	for _, prefix := range []string{"Notification", "Todo", "Device", "Timer"} {
+		key := prefix + "SoundSource"
+		if source, _ := input[key].(string); source == "Builtin" || source == "Custom" {
+			continue
+		}
+		merged[key] = "Builtin"
+		if path, _ := merged[prefix+"SoundPath"].(string); path != "" {
+			merged[key] = "Custom"
+		}
+	}
+}
+
 // NormalizeSyncedSettingsMap merges in onto canonical defaults, migrates and removes
 // legacy flat Motion*/Spring*/MotionLock aliases, and synchronizes bidirectional
 // dockMode / TaskbarModeEnabled / TaskbarDockAlign / TaskbarPosition aliases.
@@ -289,6 +311,13 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	// Clamp top-level canonical numeric fields using the shared bounds table.
 	for _, key := range canonicalNumericBoundKeys {
 		clampToBound(merged, key, CanonicalNumericBounds[key])
+	}
+	normalizeSoundSources(merged, in)
+	if hd, ok := merged["HiddenDisplay"].(string); !ok || (hd != "None" && hd != "Strip") {
+		merged["HiddenDisplay"] = "Strip"
+	}
+	if sm, ok := merged["IslandSizeMode"].(string); !ok || sm != "Classic" {
+		merged["IslandSizeMode"] = "Classic"
 	}
 	if _, ok := merged["FileShelfAutoClearAfterDrag"].(bool); !ok {
 		merged["FileShelfAutoClearAfterDrag"] = false
@@ -542,6 +571,11 @@ func ApplyPartialSettingUpdate(settings map[string]any, key string, value any) m
 func ApplyPartialSettingUpdateWithOptions(settings map[string]any, key string, value any, syncReducedMotion bool) map[string]any {
 	next := NormalizeSyncedSettingsMap(settings)
 	switch key {
+	case "NotificationSoundPath", "TodoSoundPath", "DeviceSoundPath", "TimerSoundPath":
+		if path, ok := value.(string); ok {
+			next[key] = path
+			delete(next, strings.TrimSuffix(key, "Path")+"Source")
+		}
 	case "ProgressBarThumbSelection":
 		if shape, ok := value.(string); ok {
 			layout := ensureSubMap(next, "MusicCustomLayout")

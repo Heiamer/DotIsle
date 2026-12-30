@@ -116,6 +116,7 @@ func main() {
 		SettingsTab:        ui.TabRoot,
 		EnableCityPrompt:   true,
 	}
+	app.InitScrollStates()
 	if prefsLoadErr != nil {
 		app.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_STARTUP_LOAD_FAILED", prefsLoadErr.Error(), "startup")
 	}
@@ -128,6 +129,10 @@ func main() {
 	defer host.Stop()
 	pumpCtrl := island.NewPumpControl(!*warm)
 	defer pumpCtrl.Close()
+	app.OnLaunchCore = func() error {
+		return island.LaunchCore(data)
+	}
+	app.OnReconnect = pumpCtrl.Wake
 	center := &centerWindow{
 		app:          app,
 		released:     *warm,

@@ -251,6 +251,21 @@ func spawnIsland(data string) (windows.Handle, uint32) {
 	return 0, 0
 }
 
+// LaunchCore 启动同目录（或 DOTISLE_MODULE_DIR）下的 LyricIsland.exe 主程序；若主程序已在运行则直接返回 nil。
+func LaunchCore(data string) error {
+	if islandRunning() {
+		return nil
+	}
+	handle, pid := spawnIsland(data)
+	if pid == 0 {
+		return errors.New("未找到同目录下的 LyricIsland.exe，请检查安装目录")
+	}
+	if handle != 0 {
+		_ = windows.CloseHandle(handle)
+	}
+	return nil
+}
+
 func startIsland(path, data string) (windows.Handle, uint32) {
 	cmd := exec.Command(path, "--from-settings", "--data-dir", data)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW

@@ -362,6 +362,28 @@ void testPluginDirectoryScanAndZeroFakeCards() {
     CHECK(disabledRes.cards.empty());
 }
 
+void testMonitorIdentifyOverlayPlans() {
+    using namespace island::multi_monitor;
+
+    const MonitorInfo m1{L"MON-1", L"\\\\.\\DISPLAY1", L"显示器 1 · 主屏 (1920×1080)", {0, 0, 1920, 1040}, {0, 0, 1920, 1080}, 96, true, 1};
+    const MonitorInfo m2{L"MON-2", L"\\\\.\\DISPLAY2", L"显示器 2 (2560×1440)", {1920, 0, 4480, 1400}, {1920, 0, 4480, 1440}, 144, false, 2};
+    const MonitorInfo invalid{L"MON-BAD", L"\\\\.\\DISPLAY3", L"Invalid", {0, 0, 0, 0}, {0, 0, 0, 0}, 96, false, 3};
+
+    const auto plans = planMonitorIdentifyOverlays({m1, m2, invalid});
+    CHECK(plans.size() == 2);
+    CHECK(plans[0].number == 1);
+    CHECK(plans[0].monitorId == L"MON-1");
+    CHECK(plans[0].bounds.valid());
+    CHECK(plans[0].bounds.left >= m1.workArea.left && plans[0].bounds.right <= m1.workArea.right);
+    CHECK(plans[0].bounds.top >= m1.workArea.top && plans[0].bounds.bottom <= m1.workArea.bottom);
+
+    CHECK(plans[1].number == 2);
+    CHECK(plans[1].monitorId == L"MON-2");
+    CHECK(plans[1].bounds.valid());
+    CHECK(plans[1].bounds.left >= m2.workArea.left && plans[1].bounds.right <= m2.workArea.right);
+    CHECK(plans[1].bounds.width() > plans[0].bounds.width()); // 144 DPI scales larger than 96 DPI
+}
+
 } // namespace
 
 int main() {
@@ -370,6 +392,7 @@ int main() {
     testMultiMonitorRoutingModeDecisions();
     testPluginManifestValidationAdversarial();
     testPluginDirectoryScanAndZeroFakeCards();
+    testMonitorIdentifyOverlayPlans();
 
     if (gFailures > 0) {
         std::fprintf(stderr, "multi_monitor_plugin_test FAILED with %d failure(s)\n", gFailures);

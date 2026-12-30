@@ -874,7 +874,7 @@ bool parseIcsTimestamp(
     if (val.empty()) return false;
 
     const bool forceDate = asciiUpper(valueTypeParam) == "DATE";
-    if (forceDate || (val.size() == 8 && val.find('T') == std::string::npos)) {
+    if (forceDate || (val.size() == 8 && !val.contains('T'))) {
         if (val.size() != 8) return false;
         int y = 0, m = 0, d = 0;
         if (!parseUnsignedInt(std::string_view(val).substr(0, 4), y) ||
@@ -1399,11 +1399,11 @@ int scoreMeetingUrlDomainInternal(std::string_view url) {
     }
     // 飞书/钉钉主域名下显式会议路径也按 Tier 1 识别
     if ((hostMatchesSuffix(host, "feishu.cn") || hostMatchesSuffix(host, "larksuite.com")) &&
-        (path.find("/vc/") != std::string::npos || path.find("/meeting") != std::string::npos)) {
+        (path.contains("/vc/") || path.contains("/meeting"))) {
         return 100;
     }
     if (hostMatchesSuffix(host, "dingtalk.com") &&
-        (path.find("/meeting") != std::string::npos || path.find("/video") != std::string::npos)) {
+        (path.contains("/meeting") || path.contains("/video"))) {
         return 100;
     }
 
@@ -1803,7 +1803,7 @@ bool parseHttpsUrl(std::string_view url, ParsedUrl& out, std::string* errorOut) 
         if (errorOut) *errorOut = "缺少服务器主机名";
         return false;
     }
-    if (authority.find('@') != std::string_view::npos) {
+    if (authority.contains('@')) {
         if (errorOut) *errorOut = "禁止在 URL 中嵌入明文凭据，请使用安全凭据栏";
         return false;
     }
@@ -1879,7 +1879,7 @@ bool validateCalendarUrl(std::string_view url, std::string* errorOut) {
     }
 
     // 域名至少包含一个点，且不含非法主机名字符
-    if (parsed.host.find('.') == std::string::npos) {
+    if (!parsed.host.contains('.')) {
         if (errorOut) *errorOut = "禁止访问无后缀内网主机名";
         return false;
     }
@@ -2365,7 +2365,7 @@ std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
         std::string_view inner = xmlBody.substr(contentStart, closeLt - contentStart);
         std::string trimmed = trimAscii(inner);
         std::string extracted;
-        if (trimmed.find("<![CDATA[") != std::string::npos) {
+        if (trimmed.contains("<![CDATA[")) {
             size_t cp = 0;
             while (cp < trimmed.size()) {
                 auto cdStart = trimmed.find("<![CDATA[", cp);
@@ -2387,7 +2387,7 @@ std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
         } else {
             extracted = unescapeXmlEntities(trimmed);
         }
-        if (extracted.find("BEGIN:VCALENDAR") != std::string::npos || extracted.find("BEGIN:VEVENT") != std::string::npos) {
+        if (extracted.contains("BEGIN:VCALENDAR") || extracted.contains("BEGIN:VEVENT")) {
             results.push_back(std::move(extracted));
         }
         pos = closeEnd;
@@ -2483,7 +2483,7 @@ std::vector<CalendarEvent> parseIcsEvents(
     }
 
     std::string unfolded = unfoldIcsLines(icsText);
-    if (unfolded.find("BEGIN:VCALENDAR") == std::string::npos && unfolded.find("BEGIN:VEVENT") == std::string::npos) {
+    if (!unfolded.contains("BEGIN:VCALENDAR") && !unfolded.contains("BEGIN:VEVENT")) {
         if (errorOut) *errorOut = "无效的 ICS 日历格式（缺少 VCALENDAR/VEVENT）";
         return events;
     }
@@ -2992,27 +2992,27 @@ namespace {
 
 bool isTlsTransportError(const std::string& err) {
     const std::string lower = asciiLower(err);
-    return lower.find("tls") != std::string::npos ||
-           lower.find("ssl") != std::string::npos ||
-           lower.find("cert") != std::string::npos ||
-           lower.find("certificate") != std::string::npos ||
-           lower.find("证书") != std::string::npos ||
-           lower.find("12175") != std::string::npos ||
-           lower.find("12037") != std::string::npos ||
-           lower.find("12038") != std::string::npos ||
-           lower.find("12044") != std::string::npos ||
-           lower.find("12045") != std::string::npos ||
-           lower.find("12057") != std::string::npos ||
-           lower.find("12169") != std::string::npos;
+    return lower.contains("tls") ||
+           lower.contains("ssl") ||
+           lower.contains("cert") ||
+           lower.contains("certificate") ||
+           lower.contains("证书") ||
+           lower.contains("12175") ||
+           lower.contains("12037") ||
+           lower.contains("12038") ||
+           lower.contains("12044") ||
+           lower.contains("12045") ||
+           lower.contains("12057") ||
+           lower.contains("12169");
 }
 
 bool isSsrfOrBlockedError(const std::string& err) {
     const std::string lower = asciiLower(err);
-    return lower.find("ssrf") != std::string::npos ||
-           lower.find("私有") != std::string::npos ||
-           lower.find("回环") != std::string::npos ||
-           lower.find("非公网") != std::string::npos ||
-           lower.find("内网") != std::string::npos;
+    return lower.contains("ssrf") ||
+           lower.contains("私有") ||
+           lower.contains("回环") ||
+           lower.contains("非公网") ||
+           lower.contains("内网");
 }
 
 int64_t elapsedMs(std::chrono::steady_clock::time_point start) {
@@ -3273,9 +3273,9 @@ CalendarSourceTestResult testCalendarSourceDryRun(
                 auto parsed = parseIcsEvents(blob, srcId, srcName, windowStart, windowEnd, nullptr);
                 events.insert(events.end(), std::make_move_iterator(parsed.begin()), std::make_move_iterator(parsed.end()));
             }
-        } else if (resp.body.find("BEGIN:VCALENDAR") != std::string::npos) {
+        } else if (resp.body.contains("BEGIN:VCALENDAR")) {
             events = parseIcsEvents(resp.body, srcId, srcName, windowStart, windowEnd, &parseErr);
-        } else if (asciiLower(resp.body).find("multistatus") == std::string::npos) {
+        } else if (!asciiLower(resp.body).contains("multistatus")) {
             parseErr = "CalDAV 响应不包含有效的 calendar-data 或 ICS 数据";
         }
     } else {
@@ -3589,9 +3589,9 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
                     auto parsed = parseIcsEvents(blob, src.id, src.name, windowStart, windowEnd, nullptr);
                     srcEvents.insert(srcEvents.end(), std::make_move_iterator(parsed.begin()), std::make_move_iterator(parsed.end()));
                 }
-            } else if (resp.body.find("BEGIN:VCALENDAR") != std::string::npos) {
+            } else if (resp.body.contains("BEGIN:VCALENDAR")) {
                 srcEvents = parseIcsEvents(resp.body, src.id, src.name, windowStart, windowEnd, &parseErr);
-            } else if (asciiLower(resp.body).find("multistatus") == std::string::npos) {
+            } else if (!asciiLower(resp.body).contains("multistatus")) {
                 parseErr = "CalDAV 响应不包含有效的 calendar-data 或 ICS 数据";
             }
         } else {

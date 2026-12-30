@@ -13,7 +13,7 @@ event = client.wait_action("demo.build", timeout=60)
 print(event["index"], event["option"])
 ```
 
-- 数据目录省略时依次查找 `DOTISLE_DATA`、`./Data/api-endpoint.json` 与 `%APPDATA%\DotIsle\V3\api-endpoint.json`。
+- 数据目录省略时依次查找 `DOTISLE_DATA` 与 `%APPDATA%\DotIsle\V3\api-endpoint.json`。显式设置 `portable=True` 时，最后再查找当前工作目录中的 `./Data/api-endpoint.json`。
 - `push` 的 `icon` 支持 `builtin_icon(name)`、本地图片绝对路径或 `icon_from_file(path)`。
 - `progress` 为 0..1；`indeterminate=True` 显示流光不确定进度条。
 - `link` / `url` / `path` 使展开卡片可点击打开本地文件、文件夹或链接。
@@ -27,8 +27,8 @@ print(event["index"], event["option"])
 | --- | --- |
 | 通用 | `capabilities()` `status()` `state()` `command()` `public_commands()` `wait_state()` |
 | 展示条目 | `push()` `push_message()` `remove()` `wait_action()` |
-| 灵动岛 | `expand()` `collapse()` `toggle_visibility()` `set_island_state()` `select_component()` `cycle_component()` `dismiss_notice()` `preview_island()` `update_persistent()` `gesture_practice()` |
-| 媒体 | `media()` `media_toggle()` `media_next()` `media_previous()` `media_seek()` `favorite()` `netease_enable_silent()` `preview_playback_progress()` `preview_music_layout()` |
+| 灵动岛 | `expand()` `collapse()` `toggle_visibility()` `set_island_state()` `select_component()` `cycle_component()` `dismiss_notice()` `preview_island()` `update_persistent()` `gesture_practice()` `identify_monitors()` |
+| 媒体 | `media()` `media_toggle()` `media_next()` `media_previous()` `media_seek()` `favorite()` `netease_enable_silent()` `preview_playback_progress()` |
 | 计时 / 专注 | `timer_create()` `timer_action()` `timer_workflow_edit()` `workflow_template_save()` `workflow_template_delete()` `focus_resume()` `focus_resume_dismiss()` |
 | 待办 / 快速提醒 | `todos()` `todo_save()` `todo_restore()` `todo_complete()` `todo_delete()` `todo_snooze()` `quick_reminder_preview()` `quick_reminder_commit()` |
 | 通知 / 提示 / 音效 | `toggle_notifications()` `notification_preview()` `notification_source_icon()` `history_clear()` `history_open()` `sound_preview()` `device_sound_preview()` `device_preview()` `osd_preview()` `sound_select()` `reset_builtin_sounds()` `app_rule_save()` `app_rule_action()` `app_rule_clear_usage()` `foreground_info()` |

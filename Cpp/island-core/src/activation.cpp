@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "handles.h"
+#include "launch_target_security.h"
 #include "utf8_util.h"
 #include "im_aggregator.h"
 #include "wechat4_logic.h"
@@ -223,8 +224,8 @@ bool activateApplication(std::wstring_view appId) {
         }
     }
 
-    // 3. 兜底使用 shell:AppsFolder 公共协议
-    if (id.find(L'\\') == std::wstring::npos && id.find(L'/') == std::wstring::npos) {
+    // 3. 兜底使用 shell:AppsFolder 公共协议（调用 ShellExecuteW 前强制校验 AUMID 合法性）
+    if (launch_security::isValidAumid(id)) {
         std::wstring target = L"shell:AppsFolder\\" + id;
         auto res = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
         if (res > 32) return true;

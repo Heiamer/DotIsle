@@ -395,14 +395,15 @@ func ToggleRow(p *Palette, label string, x, y, w float32, title, detail string, 
 // slow pipe round trip never snaps the knob back mid-drag. Idle frames follow the
 // committed value when it changed elsewhere (snapshot sync).
 type sliderDrag struct {
-	fracSig *ui.Signal[float64]
-	frac    float64
-	prev    float64
-	hadPrev bool
-	commit  float64
-	saw     bool
-	held    bool // the pointer was down in some build since the last release
-	pressed bool
+	fracSig    *ui.Signal[float64]
+	frac       float64
+	prev       float64
+	hadPrev    bool
+	commit     float64
+	saw        bool
+	held       bool // the pointer was down in some build since the last release
+	pressed    bool
+	pressedSig *ui.Signal[bool]
 }
 
 var sliderDrags = map[string]*sliderDrag{}
@@ -416,15 +417,18 @@ func Seekbar(p *Palette, label string, x, y, w, h float32, committed float64, en
 	return sliderControl(p, label, x, y, w, h, committed, enabled, onCommit, koreSeekVisual)
 }
 
-func sliderControl(p *Palette, label string, x, y, w, h float32, committed float64, enabled bool, onCommit func(float64), visual func(*Palette, float32, float32, float64, bool, bool)) *ui.Element {
+func sliderControl(p *Palette, label string, x, y, w, h float32, committed float64, enabled bool, onCommit func(float64), visual func(*Palette, float32, float32, *ui.Signal[float64], *ui.Signal[bool], bool)) *ui.Element {
 	st := sliderDrags[label]
 	if st == nil {
 		v := clamp01(committed)
-		st = &sliderDrag{fracSig: ui.NewSignal(v), frac: v, commit: committed, saw: true}
+		st = &sliderDrag{fracSig: ui.NewSignal(v), pressedSig: ui.NewSignal(false), frac: v, commit: committed, saw: true}
 		sliderDrags[label] = st
 	}
 	if st.fracSig == nil {
 		st.fracSig = ui.NewSignal(st.frac)
+	}
+	if st.pressedSig == nil {
+		st.pressedSig = ui.NewSignal(st.pressed)
 	}
 	var e ui.Element
 	if enabled {
@@ -444,6 +448,7 @@ func sliderControl(p *Palette, label string, x, y, w, h float32, committed float
 			case ui.PointerPress:
 				if ev.Button == 0 {
 					st.pressed = true
+					st.pressedSig.Set(true)
 					st.held = true
 					st.commit = clamp01(committed)
 					st.saw = true
@@ -451,6 +456,7 @@ func sliderControl(p *Palette, label string, x, y, w, h float32, committed float
 			case ui.PointerRelease, ui.PointerCancel:
 				if st.held {
 					st.pressed = false
+					st.pressedSig.Set(false)
 					st.held = false
 					v := clamp01(st.fracSig.Peek())
 					st.frac = v
@@ -473,13 +479,15 @@ func sliderControl(p *Palette, label string, x, y, w, h float32, committed float
 				}
 			}
 		})
-		knob.Children(func() { visual(p, w, h, st.frac, true, st.pressed) })
+		knob.Children(func() { visual(p, w, h, st.fracSig, st.pressedSig, true) })
 		st.prev = st.frac
 		st.hadPrev = true
 		e = knob
 	} else {
+		staticFrac := ui.NewSignal(clamp01(committed))
+		staticPressed := ui.NewSignal(false)
 		box := ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h)).Label(label)
-		box.Children(func() { visual(p, w, h, committed, false, false) })
+		box.Children(func() { visual(p, w, h, staticFrac, staticPressed, false) })
 		e = box
 	}
 	return &e
