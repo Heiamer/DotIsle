@@ -89,14 +89,22 @@ type pickerState struct {
 	hex, err           string
 	hexSig             *ui.Signal[string]
 	anchor             ui.Rect
+	onCommit           func(hex string)
+	onReset            func()
 }
 
 func (a *App) openPicker(key, title string, current, def uint32) {
+	a.openPickerCallback(key, title, current, def, nil, nil)
+}
+
+// openPickerCallback 打开复用的 Color Card 取色板，并在提交或重置时回调自定义处理函数（用于按组件自定义彩卡颜色等场景）。
+func (a *App) openPickerCallback(key, title string, current, def uint32, onCommit func(hex string), onReset func()) {
 	a.paletteOpen = false
 	hex := fmt.Sprintf("#%06X", current)
 	a.picker = &pickerState{
 		key: key, title: title, original: current, fallback: def,
 		hsv: hsvFromRgb(current), hex: hex, hexSig: ui.NewSignal(hex),
+		onCommit: onCommit, onReset: onReset,
 	}
 	a.Refresh()
 }
@@ -135,10 +143,18 @@ func (a *App) pickerSave() {
 		p.err = "请输入 6 位 HEX 色值"
 		return
 	}
+	hex := fmt.Sprintf("#%06X", rgb)
+	if p.onCommit != nil {
+		commit := p.onCommit
+		a.picker = nil
+		commit(hex)
+		a.toast, a.toastAt = "颜色已更新", a.frameNow
+		return
+	}
 	if p.key == "IslandDynamicSeedColor" {
 		a.pushNative("IslandColorSource", "Custom")
 	}
-	a.pushNative(p.key, fmt.Sprintf("#%06X", rgb))
+	a.pushNative(p.key, hex)
 	a.picker = nil
 	a.toast, a.toastAt = "颜色已更新", a.frameNow
 }
@@ -279,6 +295,12 @@ func (a *App) colorPickerView(w, h float32) {
 					reset := ui.ButtonBase().Key("color-reset").Style(style.Position(style.Absolute), style.Left(8), style.Top(7), style.Width(40), style.Height(40), style.Radius(20), style.Cursor(style.CursorPointer)).Label("恢复默认颜色").Tooltip("恢复默认颜色")
 					reset.OnClick(func() {
 						p.setRGB(p.fallback)
+						if p.onReset != nil {
+							resetFn := p.onReset
+							a.picker = nil
+							resetFn()
+							a.toast, a.toastAt = "已恢复自动语义色", a.frameNow
+						}
 						a.requestRebuild()
 					})
 					reset.Children(func() {

@@ -133,7 +133,7 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "CalendarSources":[],
         "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
         "DesktopWidgets":[],"DesktopWidgetSizes":{},
-        "DesktopWidgetGlass":{"backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"pauseOnOccluded":true,"liveCaptureFps":30,"cornerPreset":"medium","marginLeft":16,"marginTop":16,"marginRight":16,"marginBottom":16,"customFontFamily":""},
+        "DesktopWidgetGlass":{"backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"pauseOnOccluded":true,"liveCaptureFps":30,"cornerPreset":"medium","widgetTheme":"default","marginLeft":16,"marginTop":16,"marginRight":16,"marginBottom":16,"customFontFamily":""},
         "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
         "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
@@ -763,6 +763,11 @@ inline backup::JsonValue normalizeSettingsJsonValue(
         it == g.end() || !it->second.isString() ||
         (it->second.asString() != "small" && it->second.asString() != "medium" && it->second.asString() != "large")) {
       g["cornerPreset"] = backup::JsonValue(std::string("medium"));
+    }
+    if (auto it = g.find("widgetTheme");
+        it == g.end() || !it->second.isString() ||
+        (it->second.asString() != "default" && it->second.asString() != "macos")) {
+      g["widgetTheme"] = backup::JsonValue(std::string("default"));
     }
     if (auto it = g.find("customFontFamily"); it == g.end() || !it->second.isString()) {
       g["customFontFamily"] = backup::JsonValue(std::string(""));

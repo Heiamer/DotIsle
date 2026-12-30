@@ -78,6 +78,7 @@ struct WidgetSnapshot {
     std::wstring kind;
     std::wstring size;
     std::wstring material = L"solidDark";
+    std::wstring cardColor; ///< 彩色动态卡可选自定义颜色（留空为自动语义色，支持 #RRGGBB 或预设键）
     float opacity = 1.f;
     bool systemDark = false;
     bool systemHighContrast = false;
@@ -98,6 +99,8 @@ struct WidgetSnapshot {
 
     // 时钟表盘与世界时钟
     std::string clockFace = "classic";
+    bool clockShowSeconds = false;
+    bool clockHour12 = false;
     std::vector<WorldCityEntry> worldCities;
 
     // 专注计时与统计
@@ -142,6 +145,10 @@ struct WidgetSnapshot {
     int weatherHumidity = kMissing;
     int weatherCode = 0;
     bool weatherIsDay = true;
+    std::string weatherSunrise;
+    std::string weatherSunset;
+    int weatherSunriseMin = -1;
+    int weatherSunsetMin = -1;
     std::vector<HourlyForecast> weatherHourly;
     std::vector<DailyForecast> weatherDaily;
 

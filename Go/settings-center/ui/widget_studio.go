@@ -61,7 +61,10 @@ func (a *App) widgetStudioState() *widgetStudioUIState {
 	return st
 }
 
-// widgetTopModeBar 渲染桌面小组件工作台顶部的三段切换栏与顶层速览触发按钮。
+// enableWidgetStudioAI 控制「点屿组件工坊 (AI)」是否对外启用；当前暂不启用，保留实现以便后续随时恢复。
+const enableWidgetStudioAI = false
+
+// widgetTopModeBar 渲染桌面小组件工作台顶部的模式切换栏与顶层速览触发按钮。
 func (a *App) widgetTopModeBar(t *tokens60, x, y, w float32) float32 {
 	tabs := []struct {
 		idx   int
@@ -70,7 +73,13 @@ func (a *App) widgetTopModeBar(t *tokens60, x, y, w float32) float32 {
 	}{
 		{0, "wm-library", "组件库"},
 		{1, "wm-decks", "桌搭方案"},
-		{2, "wm-studio", "点屿组件工坊 (AI)"},
+	}
+	if enableWidgetStudioAI {
+		tabs = append(tabs, struct {
+			idx   int
+			key   string
+			label string
+		}{2, "wm-studio", "点屿组件工坊 (AI)"})
 	}
 	cx := x + 20
 	for _, item := range tabs {

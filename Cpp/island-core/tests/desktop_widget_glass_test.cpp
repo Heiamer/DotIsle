@@ -65,6 +65,12 @@ int main() {
     expect(materialNeedsBackdrop(WidgetMaterialKind::MonetFrost), "monetFrost needs backdrop");
     expect(!materialNeedsBackdrop(WidgetMaterialKind::ColorCard), "colorCard does not need backdrop");
     expect(!materialNeedsBackdrop(WidgetMaterialKind::SolidDark), "solidDark does not need backdrop");
+    expect(parseWidgetTheme(L"default") == WidgetTheme::Default, "default widgetTheme parse");
+    expect(parseWidgetTheme(L"macos") == WidgetTheme::MacOS, "macos widgetTheme parse");
+    expect(parseWidgetThemeUtf8("macos") == WidgetTheme::MacOS, "macos utf8 widgetTheme parse");
+    expect(parseWidgetTheme(L"unknown") == WidgetTheme::Default, "unknown widgetTheme falls back to default");
+    expect(cornerRadiusForPreset(CornerPreset::Medium, 164.0f, 164.0f, WidgetTheme::Default) == 28.0f, "default medium corner is 28");
+    expect(cornerRadiusForPreset(CornerPreset::Medium, 164.0f, 164.0f, WidgetTheme::MacOS) == 27.0f, "macos medium corner is 27");
 
     // 2. GlassParams 边界裁剪与 NaN/Inf 防御
     {
@@ -149,6 +155,33 @@ int main() {
         const auto lightSynth = synthesizeGlassBackdrop(makeSolidImage(120, 120, 232, 248, 240), WidgetMaterialKind::LiquidGlass, pRefract, extractMonetPalette(makeSolidImage(32, 32, 232, 248, 240)), 24.0f, 1.0f);
         expect(!darkSynth.preferDarkText, "dark backdrop glass uses light foreground text");
         expect(lightSynth.preferDarkText, "light backdrop glass uses dark foreground text");
+
+        // 3D 液态玻璃立体字形折射掩码引擎测试（精确 2D EDT + 折射弯折 + 外部透明悬浮）
+        {
+            const auto alpine = makeAlpinePreviewBackdrop(160, 120);
+            std::vector<std::uint8_t> mask(160u * 120u, 0u);
+            for (std::uint32_t y = 26; y < 94; ++y) {
+                for (std::uint32_t x = 36; x < 124; ++x) {
+                    const float dx = static_cast<float>(x) - 80.0f;
+                    const float dy = static_cast<float>(y) - 60.0f;
+                    if (dx * dx + dy * dy <= 30.0f * 30.0f) {
+                        mask[static_cast<std::size_t>(y) * 160u + x] = 255u;
+                    }
+                }
+            }
+            LiquidGlassGlyphParams gp;
+            gp.refraction = 0.95f;
+            gp.dispersion = 0.40f;
+            const auto sculpted = synthesizeLiquidGlassFromMask(alpine, mask, gp, 1.0f);
+            expect(sculpted.valid(), "sculpted liquid glass glyph output valid");
+            expect(sculpted.pixels[3] == 0u, "far corner outside glyph mask remains transparent");
+            expect(sculpted.pixels[(60u * 160u + 80u) * 4u + 3] == 255u, "center of glyph mask is opaque");
+            LiquidGlassGlyphParams gpNoRefract = gp;
+            gpNoRefract.refraction = 0.0f;
+            gpNoRefract.dispersion = 0.0f;
+            const auto sculptedFlat = synthesizeLiquidGlassFromMask(alpine, mask, gpNoRefract, 1.0f);
+            expect(sculpted.pixels != sculptedFlat.pixels, "glyph refraction visibly warps underlying alpine backdrop");
+        }
     }
 
     // 5b. 可读性：任何壁纸上，卡片中央与前景主文字的对比度都不低于 4.5:1
@@ -186,6 +219,16 @@ int main() {
         expect(sunny.topRgb != night.topRgb, "day vs night weather colorCard differs");
         expect(snow.preferDarkText, "snow weather colorCard uses dark text");
         expect(mintNote.preferDarkText && mintNote.topRgb == 0xCCEFE1u, "mint note colorCard matches");
+
+        // 按组件自定义彩色动态卡颜色（#RRGGBB 深色/浅色自动推导对比度、预设键与非法回退）
+        const auto customDark = computeDynamicCardPalette(L"clock", 0, true, L"", L"#5B4A8A");
+        const auto customLight = computeDynamicCardPalette(L"clock", 0, true, L"", L"#E6F4EC");
+        const auto customPreset = computeDynamicCardPalette(L"todos", 0, true, L"", L"forest");
+        const auto customInvalid = computeDynamicCardPalette(L"weather", 0, true, L"", L"not-a-color");
+        expect(!customDark.preferDarkText && customDark.topRgb != customDark.bottomRgb, "custom dark #RRGGBB generates light-text gradient");
+        expect(customLight.preferDarkText && customLight.topRgb != customLight.bottomRgb, "custom light #RRGGBB generates dark-text gradient");
+        expect(!customPreset.preferDarkText && customPreset.topRgb == 0x1F5E4Bu, "custom preset forest matches");
+        expect(customInvalid.topRgb == sunny.topRgb, "invalid custom cardColor falls back to semantic palette");
     }
 
     // 7. 全屏/最大化窗口遮挡休眠判定测试

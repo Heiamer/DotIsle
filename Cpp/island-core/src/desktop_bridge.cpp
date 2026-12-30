@@ -460,6 +460,7 @@ desktop_glass::GlassParams parseGlassParamsFromSnapshot(const Object& snapshot) 
     params.pauseOnOccluded = glass.GetNamedBoolean(L"pauseOnOccluded", params.pauseOnOccluded);
     params.liveCaptureFps = static_cast<std::uint32_t>(std::lround(glass.GetNamedNumber(L"liveCaptureFps", static_cast<double>(params.liveCaptureFps))));
     params.cornerPreset = desktop_glass::parseCornerPreset(safeField(glass, L"cornerPreset", L"medium"));
+    params.widgetTheme = desktop_glass::parseWidgetTheme(safeField(glass, L"widgetTheme", L"default"));
     params.marginLeft = static_cast<int>(std::lround(glass.GetNamedNumber(L"marginLeft", static_cast<double>(params.marginLeft))));
     params.marginTop = static_cast<int>(std::lround(glass.GetNamedNumber(L"marginTop", static_cast<double>(params.marginTop))));
     params.marginRight = static_cast<int>(std::lround(glass.GetNamedNumber(L"marginRight", static_cast<double>(params.marginRight))));
@@ -557,7 +558,7 @@ AppleTokens tokensFor(const WidgetRenderData& d, bool hasBackdropPref = false, b
         bool isDay = true;
         extractWeatherCardHints(d, code, isDay);
         const auto pal = desktop_glass::computeDynamicCardPalette(
-            d.kind, code, isDay, safeField(d.config, L"noteColor"));
+            d.kind, code, isDay, safeField(d.config, L"noteColor"), safeField(d.config, L"cardColor"));
         t.light = pal.preferDarkText;
         t.cardBg = pal.topRgb;
         t.cardBgTop = pal.topRgb;
@@ -2566,7 +2567,8 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         drawText(rt, brush, fDial.Get(), L"9", D2D1::RectF(cx - nr - 8.f, cy - 7.f, cx - nr + 8.f, cy + 7.f), c.textPrimary);
         const float hAng = ((d.now.wHour % 12) + d.now.wMinute / 60.f) * kPi / 6.f;
         const float mAng = (d.now.wMinute + d.now.wSecond / 60.f) * kPi / 30.f;
-        const float sAng = d.now.wSecond * kPi / 30.f;
+        const float secSmooth = static_cast<float>(d.now.wSecond) + static_cast<float>(d.now.wMilliseconds) / 1000.f;
+        const float sAng = secSmooth * kPi / 30.f;
         auto cap = roundStroke(d2d);
         brush->SetColor(D2D1::ColorF(c.textPrimary, 1.f));
         rt->DrawLine(D2D1::Point2F(cx, cy), D2D1::Point2F(cx + std::sin(hAng) * r * 0.56f, cy - std::cos(hAng) * r * 0.56f), brush, 3.6f, cap.Get());
@@ -4326,6 +4328,24 @@ void fillWeatherSnapshot(const WidgetRenderData& d, skia_widgets::WidgetSnapshot
     auto data = d.widgetData ? d.widgetData : namedObj(d.snapshot, L"weather");
     const auto city = safeField(d.config, L"city", safeField(data, L"city", safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity")));
     sk.weatherCity = skia_ui::wideToUtf8(city);
+    if (data) {
+        const auto riseW = safeField(data, L"sunrise");
+        const auto setW = safeField(data, L"sunset");
+        if (!riseW.empty() && riseW != L"—") {
+            const int rm = parseClockMinutes(riseW, -1);
+            if (rm >= 0) {
+                sk.weatherSunrise = skia_ui::wideToUtf8(riseW);
+                sk.weatherSunriseMin = rm;
+            }
+        }
+        if (!setW.empty() && setW != L"—") {
+            const int sm = parseClockMinutes(setW, -1);
+            if (sm >= 0) {
+                sk.weatherSunset = skia_ui::wideToUtf8(setW);
+                sk.weatherSunsetMin = sm;
+            }
+        }
+    }
     if (!data || !data.HasKey(L"temperature")) return;
     const auto whole = [](const Object& obj, View key, int fallback) {
         return static_cast<int>(std::lround(reading(obj, key, static_cast<double>(fallback))));
@@ -4385,10 +4405,15 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             const std::uint32_t synthW = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipW * dpiScale)));
             const std::uint32_t synthH = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipH * dpiScale)));
             if (!srcBackdrop || !srcBackdrop->valid()) {
-                // 控制中心预览不抓取用户桌面壁纸，使用纯净中性光影画布经原生 Skia 引擎真实渲染
+                // 控制中心预览画廊绝不强塞假蓝白壁纸：双主题统一使用纯净无渐变中性画布
                 localBackdrop = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
                 effectiveMonet = desktop_glass::extractMonetPalette(localBackdrop);
                 srcBackdrop = &localBackdrop;
+            } else {
+                // 真实桌面壁纸切片：使用当前小组件背后局部切片亮度决策前景明暗，避免半亮半暗壁纸下深蓝区误刷白底
+                const auto localPal = desktop_glass::extractMonetPalette(*srcBackdrop);
+                effectiveMonet.averageLuma = localPal.averageLuma;
+                effectiveMonet.preferDarkText = localPal.preferDarkText;
             }
         }
 
@@ -4396,6 +4421,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         sk.kind = d.kind;
         sk.size = d.size;
         sk.material = d.material;
+        sk.cardColor = safeField(d.config, L"cardColor");
         sk.opacity = d.opacity;
         sk.systemDark = d.systemDark;
         const auto hcPal = accessibility::contrast::querySystemHighContrastPalette();
@@ -4408,6 +4434,10 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
 
         if (const auto titleCfg = safeField(d.config, L"title"); !titleCfg.empty()) sk.widgetTitle = skia_ui::wideToUtf8(titleCfg);
         if (const auto face = safeField(d.config, L"faceStyle"); !face.empty()) sk.clockFace = skia_ui::wideToUtf8(face);
+        if (d.config) {
+            sk.clockShowSeconds = d.config.GetNamedBoolean(L"showSeconds", false);
+            sk.clockHour12 = d.config.GetNamedBoolean(L"hour12", false);
+        }
         if (const auto mode = safeField(d.config, L"toggleKind"); !mode.empty()) sk.toggleKind = skia_ui::wideToUtf8(mode);
 
         // 1) 待办（同时统计今日已完成与总数，供效率三环/今日概览使用）
@@ -4844,7 +4874,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         const desktop_glass::BgraImage* srcBackdrop = d.backdrop;
         desktop_glass::MonetPalette effectiveMonet = d.monetPalette;
         if (!srcBackdrop || !srcBackdrop->valid()) {
-            // 控制中心预览不抓取用户桌面壁纸，统一使用纯净中性丝绸光影底板真实渲染
+            // 控制中心预览画廊绝不强塞假蓝白壁纸：双主题统一使用纯净无渐变中性画布
             localSynthetic = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
             effectiveMonet = desktop_glass::extractMonetPalette(localSynthetic);
             srcBackdrop = &localSynthetic;
@@ -4856,14 +4886,20 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             glassRes.preferDarkText = pal.preferDarkText;
             hasGlassSurface = false;
         } else {
-            const float outerR = desktop_glass::cornerRadiusForPreset(d.glassParams.cornerPreset, w, h);
+            const float outerR = desktop_glass::cornerRadiusForPreset(
+                d.glassParams.cornerPreset, w, h, d.glassParams.widgetTheme);
+            const std::optional<bool> forcedDark =
+                (d.glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS && mat == desktop_glass::WidgetMaterialKind::LiquidGlass)
+                    ? std::optional<bool>(effectiveMonet.averageLuma < 0.78f)
+                    : std::nullopt;
             glassRes = desktop_glass::synthesizeGlassBackdrop(
                 *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity, dpiScale,
-                std::nullopt, desktop_glass::CursorHighlight{d.hovered, d.cursorNormX, d.cursorNormY, 0.85f});
+                forcedDark, desktop_glass::CursorHighlight{d.hovered, d.cursorNormX, d.cursorNormY, 0.85f});
             hasGlassSurface = glassRes.image.valid();
         }
     }
-    const float resolvedCornerR = desktop_glass::cornerRadiusForPreset(d.glassParams.cornerPreset, w, h);
+    const float resolvedCornerR = desktop_glass::cornerRadiusForPreset(
+        d.glassParams.cornerPreset, w, h, d.glassParams.widgetTheme);
     const AppleTokens c = tokensFor(d, hasGlassSurface || framelessGlassClock, glassRes.preferDarkText);
 
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -5549,6 +5585,13 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         add(75, L"开关 · 电源睡眠", tkMode == L"power");
     }
     if (kind==L"glassClock") {
+        const std::wstring fs = safeField(widget.config, L"faceStyle", L"sculpted");
+        add(90, L"风格 · 液态玻璃雕塑", fs.empty() || fs == L"sculpted" || fs == L"classic");
+        add(91, L"风格 · 双行巨幅立雕", fs == L"stacked");
+        add(92, L"风格 · 衬线水晶立雕", fs == L"editorial");
+        add(93, L"风格 · 液态水滴胶囊", fs == L"capsule");
+        add(94, L"风格 · 刻度环绕数字", fs == L"rim" || fs == L"digitalRim");
+        separator();
         const bool secOn = widget.config && widget.config.GetNamedBoolean(L"showSeconds", false);
         const bool h12On = widget.config && widget.config.GetNamedBoolean(L"hour12", false);
         add(76, L"显示秒数", secOn);
@@ -5579,6 +5622,32 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     add(33,L"流光玻璃",curMat==desktop_glass::WidgetMaterialKind::LiquidGlass);
     add(34,L"莫奈毛玻璃",curMat==desktop_glass::WidgetMaterialKind::MonetFrost);
     add(44,L"彩色动态卡",curMat==desktop_glass::WidgetMaterialKind::ColorCard);
+    if (curMat == desktop_glass::WidgetMaterialKind::ColorCard) {
+        const std::wstring curCardColor = safeField(widget.config, L"cardColor");
+        HMENU colorMenu = CreatePopupMenu();
+        auto addColor = [&](UINT id, const std::wstring& label, bool checked) {
+            AppendMenuW(colorMenu, MF_STRING | (checked ? MF_CHECKED : 0u), id, label.c_str());
+        };
+        addColor(120, L"自动语义色", curCardColor.empty() || curCardColor == L"auto");
+        AppendMenuW(colorMenu, MF_SEPARATOR, 0, nullptr);
+        struct ColorPresetItem { UINT id; const wchar_t* label; const wchar_t* hex; };
+        static constexpr ColorPresetItem kCardPresets[] = {
+            {121, L"晴空蔚蓝",   L"#2C76D6"},
+            {122, L"丝绒莓红",   L"#A92D4B"},
+            {123, L"冰川青蓝",   L"#2D7FB8"},
+            {124, L"森林苔绿",   L"#256B54"},
+            {125, L"陶土暖橙",   L"#B44B32"},
+            {126, L"午夜蓝靛",   L"#2E3E6E"},
+            {127, L"暮光紫罗兰", L"#5B4A8A"},
+            {128, L"纯净白瓷",   L"#F5F6FA"},
+        };
+        for (const auto& preset : kCardPresets) {
+            addColor(preset.id, preset.label, _wcsicmp(curCardColor.c_str(), preset.hex) == 0);
+        }
+        AppendMenuW(colorMenu, MF_SEPARATOR, 0, nullptr);
+        addColor(129, L"打开控制中心取色板…", false);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(colorMenu), L"彩卡自定义颜色");
+    }
     add(45,L"纯黑曜石",curMat==desktop_glass::WidgetMaterialKind::SolidDark);
     add(46,L"纯白极简",curMat==desktop_glass::WidgetMaterialKind::SolidLight);
     add(35,L"完全不透明",widget.opacity>=.999f);
@@ -5694,6 +5763,14 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         sendWidgetCommand(L"widgetUpdate", value);
         return;
     }
+    if (choice>=90 && choice<=94) {
+        static constexpr const wchar_t* kGlassFaces[]{L"sculpted", L"stacked", L"editorial", L"capsule", L"rim"};
+        Object patch;
+        patch.SetNamedValue(L"faceStyle", str(kGlassFaces[choice - 90]));
+        value.SetNamedValue(L"configPatch", patch);
+        sendWidgetCommand(L"widgetUpdate", value);
+        return;
+    }
     if (choice==76 || choice==77) {
         Object patch;
         if (choice==76) {
@@ -5710,6 +5787,23 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     if (choice>=82 && choice<=87) {
         value.SetNamedValue(L"size", str(std::to_wstring(choice - 80) + L"x2"));
         sendWidgetCommand(L"widgetUpdate", value);
+        return;
+    }
+    if (choice>=120 && choice<=128) {
+        static constexpr const wchar_t* kCardHexes[]{
+            L"", L"#2C76D6", L"#A92D4B", L"#2D7FB8", L"#256B54",
+            L"#B44B32", L"#2E3E6E", L"#5B4A8A", L"#F5F6FA",
+        };
+        Object patch;
+        patch.SetNamedValue(L"cardColor", str(kCardHexes[choice - 120]));
+        value.SetNamedValue(L"configPatch", patch);
+        sendWidgetCommand(L"widgetUpdate", value);
+        return;
+    }
+    if (choice==129) {
+        value.SetNamedValue(L"page", str(L"widgets"));
+        value.SetNamedValue(L"action", str(L"widgetConfigure"));
+        sendWidgetCommand(L"settings", value);
         return;
     }
     if (choice>=30 && choice<=32) value.SetNamedValue(L"size",str(choice==30 ? L"small" : choice==31 ? L"medium" : L"large"));
@@ -6631,7 +6725,8 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                       static_cast<unsigned>(nowSt.wDay));
                         if (island::declarative_widget::applyDeclarativeAction(parsed.spec, target.actionId, state, dayBuf)) {
                             const std::string nextJson = island::declarative_widget::serializeStateJson(state);
-                            const std::wstring nextW = utf8ToWide(nextJson);
+                            const std::wstring nextW = utf8ToWide(
+                                reinterpret_cast<const uint8_t*>(nextJson.data()), nextJson.size());
                             Object cfgPatch;
                             cfgPatch.SetNamedValue(L"declarativeState", str(nextW));
                             Object req;
@@ -6855,6 +6950,7 @@ std::uint64_t computeWidgetRenderHash(
     h.mixU32(static_cast<std::uint32_t>(ww.stackIndex));
     h.mixByte(systemDark ? 1u : 0u);
     h.mixByte(static_cast<std::uint8_t>(glassParams.cornerPreset));
+    h.mixByte(static_cast<std::uint8_t>(glassParams.widgetTheme));
     h.mixString(glassParams.customFontFamily);
     h.mixU32(static_cast<std::uint32_t>(ww.waterGoal));
     const auto matKind = desktop_glass::parseMaterialKind(ww.material, systemDark);
@@ -6892,7 +6988,8 @@ std::uint64_t computeWidgetRenderHash(
     } else {
         h.mixByte(0);
     }
-    const auto gran = desktop_widget::classifyWidgetTimeGranularity(ww.kind, ww.size);
+    const auto gran = desktop_widget::classifyWidgetSweepGranularity(
+        ww.kind, ww.size, safeField(ww.config, L"faceStyle"));
     const bool isUptime = (ww.kind == L"uptime" || ww.kind == L"photoFrame");
     h.mixU64(desktop_widget::computeTimeBucket(gran, clockNow, isUptime));
 
@@ -7793,7 +7890,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
 
                 desktop_widget::WidgetScheduleEntry entry{};
-                entry.granularity = desktop_widget::classifyWidgetTimeGranularity(ww->kind, ww->size);
+                entry.granularity = desktop_widget::classifyWidgetSweepGranularity(
+                    ww->kind, ww->size, safeField(ww->config, L"faceStyle"));
                 entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame" || ww->kind == L"polaroidMemories");
                 entry.clockFlipAnimating = stillFlipping;
                 entry.clockFlipRemainingMs = flipRemainingMs;
@@ -7936,7 +8034,15 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
         // 生成两张真实感壁纸桌面全景拼贴验收板（注入完整样板数据，直观检验装满真实内容后的苹果级观感）
         {
             const std::wstring sampleSnapJson =
-                LR"({"weather":{"city":"杭州","temperature":22,"code":0,"high":25,"low":16,"sunrise":"06:48","sunset":"17:32","day":1},)"
+                LR"({"weather":{"city":"杭州","temperature":15,"code":3,"high":16,"low":11,"sunrise":"06:48","sunset":"17:32","day":1,)"
+                LR"("forecast":[)"
+                LR"({"date":"2099-12-30","low":11,"high":16,"code":3,"hours":[{"hour":12,"temperature":15,"code":3},{"hour":13,"temperature":16,"code":3},{"hour":14,"temperature":15,"code":3},{"hour":15,"temperature":16,"code":2},{"hour":16,"temperature":15,"code":3},{"hour":17,"temperature":14,"code":3}]},)"
+                LR"({"date":"2099-12-31","low":12,"high":16,"code":61},)"
+                LR"({"date":"2099-12-32","low":14,"high":17,"code":61},)"
+                LR"({"date":"2099-12-33","low":10,"high":15,"code":3},)"
+                LR"({"date":"2099-12-34","low":9,"high":16,"code":0})"
+                LR"(]},)"
+                LR"("screenTime":{"todayMs":8100000},)"
                 LR"("media":{"title":"慢慢展开","artist":"清晨电台","playing":true,"position":94,"duration":236},)"
                 LR"("todos":[{"id":"t1","title":"整理产品视觉走查清单","time":"15:00","completed":false,"daily":true},)"
                 LR"({"id":"t2","title":"傍晚公园慢跑 30 分钟","time":"18:30","completed":false,"daily":true},)"
@@ -7953,7 +8059,7 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
                 noteCfg = Object::Parse(LR"({"title":"灵感备忘","text":"把今天过得从容一点\n读完两章书，傍晚出去散步\n给周末的旅行整理清单"})");
                 annivCfg = Object::Parse(LR"({"title":"下一次海边旅行","date":"2027-01-23"})");
                 countCfg = Object::Parse(LR"({"title":"新品发布节点","date":"2027-01-09"})");
-                schedCfg = Object::Parse(LR"({"title":"产品设计评审","deadline":"2026-12-29 14:30"})");
+                schedCfg = Object::Parse(LR"({"title":"产品设计评审","deadline":"2027-01-05 14:30"})");
             } catch (...) {}
 
             struct Placement { const wchar_t* kind; const wchar_t* size; const wchar_t* mat; int x; int y; Object cfg; };
@@ -8149,6 +8255,511 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
                         if (_wfopen_s(&fp, outPath.c_str(), L"wb") == 0 && fp) {
                             fwrite(labPng.data(), 1, labPng.size(), fp);
                             fclose(fp);
+                        }
+                    }
+                }
+            }
+
+            // 生成 macOS 主题液态玻璃展示板（macos_liquid_glass_showcase.png）
+            {
+                const UINT boardW = 1280u, boardH = 740u;
+                desktop_glass::BgraImage bg = desktop_glass::makeMacOSPreviewBackdrop(boardW, boardH);
+                desktop_glass::MonetPalette boardMonet = desktop_glass::extractMonetPalette(bg);
+                const TextKit macFonts;
+                std::vector<uint8_t> cardPx;
+                struct MacItem { const wchar_t* kind; const wchar_t* size; int x; int y; desktop_glass::WidgetTheme theme; };
+                const std::vector<MacItem> macItems = {
+                    // 第一行：完整复刻 macOS 实机顶行（小月历、小天气、实时网速、提醒事项、中天气）
+                    {L"calendar", L"small", 28, 28, desktop_glass::WidgetTheme::MacOS},
+                    {L"weather", L"small", 210, 28, desktop_glass::WidgetTheme::MacOS},
+                    {L"netSpeed", L"small", 392, 28, desktop_glass::WidgetTheme::MacOS},
+                    {L"todos", L"small", 574, 28, desktop_glass::WidgetTheme::MacOS},
+                    {L"weather", L"medium", 756, 28, desktop_glass::WidgetTheme::MacOS},
+                    // 第二行：中日程+月历、大时间轴日历、实机模拟表盘时钟、无线设备电量
+                    {L"calendar", L"medium", 28, 212, desktop_glass::WidgetTheme::MacOS},
+                    {L"calendar", L"large", 392, 212, desktop_glass::WidgetTheme::MacOS},
+                    {L"clock", L"small", 756, 212, desktop_glass::WidgetTheme::MacOS},
+                    {L"wireless", L"small", 938, 212, desktop_glass::WidgetTheme::MacOS},
+                    // 下排：天气详情+多日预报中卡、模拟表盘 Clock II、音乐液态玻璃卡
+                    {L"weatherForecast", L"medium", 28, 396, desktop_glass::WidgetTheme::MacOS},
+                    {L"analogClock", L"small", 756, 396, desktop_glass::WidgetTheme::MacOS},
+                    {L"daylight", L"small", 938, 396, desktop_glass::WidgetTheme::MacOS},
+                    {L"music", L"medium", 756, 566, desktop_glass::WidgetTheme::MacOS},
+                };
+                for (const auto& item : macItems) {
+                    auto [cw, ch] = widgetDimensions(item.size);
+                    desktop_glass::BgraImage slice;
+                    slice.width = cw;
+                    slice.height = ch;
+                    slice.pixels.resize(static_cast<size_t>(cw) * ch * 4u, 255u);
+                    for (UINT sy = 0; sy < ch; ++sy) {
+                        const UINT by = std::min(boardH - 1u, static_cast<UINT>(std::max(0, item.y)) + sy);
+                        for (UINT sx = 0; sx < cw; ++sx) {
+                            const UINT bx = std::min(boardW - 1u, static_cast<UINT>(std::max(0, item.x)) + sx);
+                            std::memcpy(&slice.pixels[(static_cast<size_t>(sy) * cw + sx) * 4u],
+                                        &bg.pixels[(static_cast<size_t>(by) * boardW + bx) * 4u], 4u);
+                        }
+                    }
+                    WidgetRenderData rd;
+                    rd.kind = item.kind;
+                    rd.size = item.size;
+                    rd.material = L"liquidGlass";
+                    rd.glassParams.widgetTheme = item.theme;
+                    rd.backdrop = &slice;
+                    rd.monetPalette = boardMonet;
+                    rd.snapshot = sampleSnap;
+                    GetLocalTime(&rd.now);
+                    if (renderCardToBitmap(verifyCtx.wic.Get(), verifyCtx.d2d.Get(), macFonts, cw, ch, rd, cardPx, nullptr, 1.0f)) {
+                        for (UINT sy = 0; sy < ch; ++sy) {
+                            const UINT by = static_cast<UINT>(item.y) + sy;
+                            if (by >= boardH) continue;
+                            for (UINT sx = 0; sx < cw; ++sx) {
+                                const UINT bx = static_cast<UINT>(item.x) + sx;
+                                if (bx >= boardW) continue;
+                                const size_t sIdx = (static_cast<size_t>(sy) * cw + sx) * 4u;
+                                const size_t dIdx = (static_cast<size_t>(by) * boardW + bx) * 4u;
+                                const float a = static_cast<float>(cardPx[sIdx + 3]) / 255.0f;
+                                const float invA = 1.0f - a;
+                                for (int chIdx = 0; chIdx < 3; ++chIdx) {
+                                    const float outV = static_cast<float>(cardPx[sIdx + chIdx]) + static_cast<float>(bg.pixels[dIdx + chIdx]) * invA;
+                                    bg.pixels[dIdx + chIdx] = static_cast<uint8_t>(std::clamp(std::lround(outV), 0L, 255L));
+                                }
+                                bg.pixels[dIdx + 3] = 255u;
+                            }
+                        }
+                    }
+                }
+                ComPtr<IWICBitmap> macBmp;
+                if (SUCCEEDED(verifyCtx.wic->CreateBitmapFromMemory(
+                        boardW, boardH, GUID_WICPixelFormat32bppPBGRA, boardW * 4u,
+                        static_cast<UINT>(bg.pixels.size()), bg.pixels.data(), &macBmp)) && macBmp) {
+                    std::vector<uint8_t> macPng;
+                    if (encodeWicToPng(verifyCtx.wic.Get(), macBmp.Get(), boardW, boardH, macPng) && !macPng.empty()) {
+                        auto outPath = std::filesystem::path(dir) / L"macos_liquid_glass_showcase.png";
+                        FILE* fp = nullptr;
+                        if (_wfopen_s(&fp, outPath.c_str(), L"wb") == 0 && fp) {
+                            fwrite(macPng.data(), 1, macPng.size(), fp);
+                            fclose(fp);
+                        }
+                    }
+                }
+
+                // 第二张 macOS 主题内容全家福展示板（完整验证全部 macOS 时钟系列 + 天气 Daily/Forecast + Reminders/Notes/ScreenTime）
+                desktop_glass::BgraImage bg2 = desktop_glass::makeMacOSPreviewBackdrop(boardW, boardH);
+                desktop_glass::MonetPalette monet2 = desktop_glass::extractMonetPalette(bg2);
+                struct MacItem2 { const wchar_t* kind; const wchar_t* size; int x; int y; Object cfg; };
+                Object rimClockCfg{nullptr};
+                try { rimClockCfg = Object::Parse(LR"({"faceStyle":"rim"})"); } catch (...) {}
+                const std::vector<MacItem2> macItems2 = {
+                    // 第一行：macOS 全套 6 款实机时钟（Clock Digital / Clock I / Clock II / Clock III / City Digital / World Clock 2x2）
+                    {L"glassClock", L"small", 28, 28, rimClockCfg},
+                    {L"clock", L"small", 210, 28, Object{nullptr}},
+                    {L"analogClock", L"small", 392, 28, Object{nullptr}},
+                    {L"squareClock", L"small", 574, 28, Object{nullptr}},
+                    {L"flipClock", L"small", 756, 28, Object{nullptr}},
+                    {L"worldClock", L"small", 938, 28, Object{nullptr}},
+                    // 第二行：World Clock 横排 4 城 + Weather Daily Forecast 小卡 + Weather Large 完整预测 + Daylight 日落弧
+                    {L"clock", L"medium", 28, 212, Object{nullptr}},
+                    {L"weatherForecast", L"small", 392, 212, Object{nullptr}},
+                    {L"daylight", L"small", 574, 212, Object{nullptr}},
+                    {L"weather", L"large", 756, 212, Object{nullptr}},
+                    // 第三行：Reminders 中卡 + Notes 顶栏玻璃条 + ScreenTime 24h 柱状图 + Stocks 中卡网速
+                    {L"todos", L"medium", 28, 396, Object{nullptr}},
+                    {L"note", L"medium", 392, 396, noteCfg},
+                    {L"screenTime", L"medium", 28, 574, Object{nullptr}},
+                    {L"netSpeed", L"medium", 392, 574, Object{nullptr}},
+                };
+                for (const auto& item : macItems2) {
+                    auto [cw, ch] = widgetDimensions(item.size);
+                    if (item.x + static_cast<int>(cw) > static_cast<int>(boardW) ||
+                        item.y + static_cast<int>(ch) > static_cast<int>(boardH)) {
+                        continue;
+                    }
+                    desktop_glass::BgraImage slice;
+                    slice.width = cw;
+                    slice.height = ch;
+                    slice.pixels.resize(static_cast<size_t>(cw) * ch * 4u, 255u);
+                    for (UINT sy = 0; sy < ch; ++sy) {
+                        const UINT by = std::min(boardH - 1u, static_cast<UINT>(std::max(0, item.y)) + sy);
+                        for (UINT sx = 0; sx < cw; ++sx) {
+                            const UINT bx = std::min(boardW - 1u, static_cast<UINT>(std::max(0, item.x)) + sx);
+                            std::memcpy(&slice.pixels[(static_cast<size_t>(sy) * cw + sx) * 4u],
+                                        &bg2.pixels[(static_cast<size_t>(by) * boardW + bx) * 4u], 4u);
+                        }
+                    }
+                    WidgetRenderData rd;
+                    rd.kind = item.kind;
+                    rd.size = item.size;
+                    rd.material = L"liquidGlass";
+                    rd.glassParams.widgetTheme = desktop_glass::WidgetTheme::MacOS;
+                    rd.backdrop = &slice;
+                    rd.monetPalette = monet2;
+                    rd.snapshot = sampleSnap;
+                    rd.config = item.cfg;
+                    GetLocalTime(&rd.now);
+                    if (renderCardToBitmap(verifyCtx.wic.Get(), verifyCtx.d2d.Get(), macFonts, cw, ch, rd, cardPx, nullptr, 1.0f)) {
+                        for (UINT sy = 0; sy < ch; ++sy) {
+                            const UINT by = static_cast<UINT>(item.y) + sy;
+                            if (by >= boardH) continue;
+                            for (UINT sx = 0; sx < cw; ++sx) {
+                                const UINT bx = static_cast<UINT>(item.x) + sx;
+                                if (bx >= boardW) continue;
+                                const size_t sIdx = (static_cast<size_t>(sy) * cw + sx) * 4u;
+                                const size_t dIdx = (static_cast<size_t>(by) * boardW + bx) * 4u;
+                                const float a = static_cast<float>(cardPx[sIdx + 3]) / 255.0f;
+                                const float invA = 1.0f - a;
+                                for (int chIdx = 0; chIdx < 3; ++chIdx) {
+                                    const float outV = static_cast<float>(cardPx[sIdx + chIdx]) + static_cast<float>(bg2.pixels[dIdx + chIdx]) * invA;
+                                    bg2.pixels[dIdx + chIdx] = static_cast<uint8_t>(std::clamp(std::lround(outV), 0L, 255L));
+                                }
+                                bg2.pixels[dIdx + 3] = 255u;
+                            }
+                        }
+                    }
+                }
+                ComPtr<IWICBitmap> macBmp2;
+                if (SUCCEEDED(verifyCtx.wic->CreateBitmapFromMemory(
+                        boardW, boardH, GUID_WICPixelFormat32bppPBGRA, boardW * 4u,
+                        static_cast<UINT>(bg2.pixels.size()), bg2.pixels.data(), &macBmp2)) && macBmp2) {
+                    std::vector<uint8_t> macPng2;
+                    if (encodeWicToPng(verifyCtx.wic.Get(), macBmp2.Get(), boardW, boardH, macPng2) && !macPng2.empty()) {
+                        auto outPath2 = std::filesystem::path(dir) / L"macos_widgets_gallery_board.png";
+                        FILE* fp = nullptr;
+                        if (_wfopen_s(&fp, outPath2.c_str(), L"wb") == 0 && fp) {
+                            fwrite(macPng2.data(), 1, macPng2.size(), fp);
+                            fclose(fp);
+                        }
+                    }
+                }
+
+                // 第三张 macOS 主题扩展组件全覆盖验收板（验证补齐的全部 25 款扩展小组件）
+                const UINT extW = 1480u, extH = 920u;
+                desktop_glass::BgraImage bg3 = desktop_glass::makeMacOSPreviewBackdrop(extW, extH);
+                desktop_glass::MonetPalette monet3 = desktop_glass::extractMonetPalette(bg3);
+                const std::vector<MacItem2> macItems3 = {
+                    // 第 1 行：效率与日程
+                    {L"yearProgress", L"medium", 24, 24, Object{nullptr}},
+                    {L"uptime", L"small", 384, 24, Object{nullptr}},
+                    {L"anniversary", L"small", 564, 24, annivCfg},
+                    {L"countdown", L"small", 744, 24, countCfg},
+                    {L"schedule", L"medium", 924, 24, schedCfg},
+                    {L"clipboard", L"small", 1284, 24, Object{nullptr}},
+                    // 第 2 行：健康、习惯与媒体
+                    {L"activityRings", L"medium", 24, 206, Object{nullptr}},
+                    {L"habitTracker", L"medium", 384, 206, Object{nullptr}},
+                    {L"waterGoal", L"medium", 744, 206, Object{nullptr}},
+                    {L"whiteNoise", L"medium", 1104, 206, Object{nullptr}},
+                    // 第 3 行：桌搭与硬件监控
+                    {L"vinylRecord", L"medium", 24, 388, Object{nullptr}},
+                    {L"moonPhase", L"medium", 384, 388, Object{nullptr}},
+                    {L"systemPro", L"medium", 744, 388, Object{nullptr}},
+                    {L"storage", L"medium", 1104, 388, Object{nullptr}},
+                    // 第 4 行：硬件细节与系统控制
+                    {L"cpuTemp", L"small", 24, 570, Object{nullptr}},
+                    {L"diskSpeed", L"small", 204, 570, Object{nullptr}},
+                    {L"netQuality", L"small", 384, 570, Object{nullptr}},
+                    {L"volumeSlider", L"small", 564, 570, Object{nullptr}},
+                    {L"appFolder", L"small", 744, 570, Object{nullptr}},
+                    {L"launcher", L"small", 924, 570, Object{nullptr}},
+                    {L"dropzone", L"medium", 1104, 570, Object{nullptr}},
+                    // 第 5 行：AI Agent 看板、回忆相册、相框与自定义声明式组件
+                    {L"aiAgentBoard", L"medium", 24, 750, Object{nullptr}},
+                    {L"polaroidMemories", L"medium", 384, 750, Object{nullptr}},
+                    {L"photoFrame", L"small", 744, 750, Object{nullptr}},
+                    {L"declarative", L"small", 924, 750, Object{nullptr}},
+                    {L"quote", L"medium", 1104, 750, Object{nullptr}},
+                };
+                for (const auto& item : macItems3) {
+                    auto [cw, ch] = widgetDimensions(item.size);
+                    if (item.x + static_cast<int>(cw) > static_cast<int>(extW) ||
+                        item.y + static_cast<int>(ch) > static_cast<int>(extH)) {
+                        continue;
+                    }
+                    desktop_glass::BgraImage slice;
+                    slice.width = cw;
+                    slice.height = ch;
+                    slice.pixels.resize(static_cast<size_t>(cw) * ch * 4u, 255u);
+                    for (UINT sy = 0; sy < ch; ++sy) {
+                        const UINT by = std::min(extH - 1u, static_cast<UINT>(std::max(0, item.y)) + sy);
+                        for (UINT sx = 0; sx < cw; ++sx) {
+                            const UINT bx = std::min(extW - 1u, static_cast<UINT>(std::max(0, item.x)) + sx);
+                            std::memcpy(&slice.pixels[(static_cast<size_t>(sy) * cw + sx) * 4u],
+                                        &bg3.pixels[(static_cast<size_t>(by) * extW + bx) * 4u], 4u);
+                        }
+                    }
+                    WidgetRenderData rd;
+                    rd.kind = item.kind;
+                    rd.size = item.size;
+                    rd.material = L"liquidGlass";
+                    rd.glassParams.widgetTheme = desktop_glass::WidgetTheme::MacOS;
+                    rd.backdrop = &slice;
+                    rd.monetPalette = monet3;
+                    rd.snapshot = sampleSnap;
+                    rd.config = item.cfg;
+                    GetLocalTime(&rd.now);
+                    if (renderCardToBitmap(verifyCtx.wic.Get(), verifyCtx.d2d.Get(), macFonts, cw, ch, rd, cardPx, nullptr, 1.0f)) {
+                        for (UINT sy = 0; sy < ch; ++sy) {
+                            const UINT by = static_cast<UINT>(item.y) + sy;
+                            if (by >= extH) continue;
+                            for (UINT sx = 0; sx < cw; ++sx) {
+                                const UINT bx = static_cast<UINT>(item.x) + sx;
+                                if (bx >= extW) continue;
+                                const size_t sIdx = (static_cast<size_t>(sy) * cw + sx) * 4u;
+                                const size_t dIdx = (static_cast<size_t>(by) * extW + bx) * 4u;
+                                const float a = static_cast<float>(cardPx[sIdx + 3]) / 255.0f;
+                                const float invA = 1.0f - a;
+                                for (int chIdx = 0; chIdx < 3; ++chIdx) {
+                                    const float outV = static_cast<float>(cardPx[sIdx + chIdx]) + static_cast<float>(bg3.pixels[dIdx + chIdx]) * invA;
+                                    bg3.pixels[dIdx + chIdx] = static_cast<uint8_t>(std::clamp(std::lround(outV), 0L, 255L));
+                                }
+                                bg3.pixels[dIdx + 3] = 255u;
+                            }
+                        }
+                    }
+                }
+                ComPtr<IWICBitmap> macBmp3;
+                if (SUCCEEDED(verifyCtx.wic->CreateBitmapFromMemory(
+                        extW, extH, GUID_WICPixelFormat32bppPBGRA, extW * 4u,
+                        static_cast<UINT>(bg3.pixels.size()), bg3.pixels.data(), &macBmp3)) && macBmp3) {
+                    std::vector<uint8_t> macPng3;
+                    if (encodeWicToPng(verifyCtx.wic.Get(), macBmp3.Get(), extW, extH, macPng3) && !macPng3.empty()) {
+                        auto outPath3 = std::filesystem::path(dir) / L"macos_widgets_extended_board.png";
+                        FILE* fp = nullptr;
+                        if (_wfopen_s(&fp, outPath3.c_str(), L"wb") == 0 && fp) {
+                            fwrite(macPng3.data(), 1, macPng3.size(), fp);
+                            fclose(fp);
+                        }
+                    }
+                }
+
+                // 第四张：双场景（上半雪山白云 + 下半暖杏柔光）4 款 3D 液态玻璃折射时钟全家福验收板
+                {
+                    const UINT clkW = 1280u, clkH = 740u;
+                    const UINT topH = 420u;
+                    const UINT botH = clkH - topH;
+                    desktop_glass::BgraImage bgTop = desktop_glass::makeAlpinePreviewBackdrop(clkW, topH);
+                    desktop_glass::BgraImage bgBot = desktop_glass::makeWarmPeachPreviewBackdrop(clkW, botH);
+                    desktop_glass::BgraImage bg4;
+                    bg4.width = clkW;
+                    bg4.height = clkH;
+                    bg4.pixels.resize(static_cast<size_t>(clkW) * clkH * 4u, 255u);
+                    std::memcpy(bg4.pixels.data(), bgTop.pixels.data(), bgTop.pixels.size());
+                    std::memcpy(bg4.pixels.data() + bgTop.pixels.size(), bgBot.pixels.data(), bgBot.pixels.size());
+                    Object cfgSculpted{nullptr}, cfgStacked{nullptr}, cfgEditorial{nullptr}, cfgCapsule{nullptr};
+                    try {
+                        cfgSculpted = Object::Parse(LR"({"faceStyle":"sculpted"})");
+                        cfgStacked = Object::Parse(LR"({"faceStyle":"stacked"})");
+                        cfgEditorial = Object::Parse(LR"({"faceStyle":"editorial"})");
+                        cfgCapsule = Object::Parse(LR"({"faceStyle":"capsule"})");
+                    } catch (...) {}
+
+                    struct AlpineClockItem { const wchar_t* size; int x; int y; Object cfg; WORD hour; WORD min; WORD month; WORD day; WORD dow; };
+                    const std::vector<AlpineClockItem> alpineClocks = {
+                        // 上半幅（蓝天白云 + 自然雪山）：
+                        // 1) 超宽巨幅 21:58 液态玻璃雕塑（1:1 对标雪山原图）
+                        {L"6x2", 34, 140, cfgSculpted, 21, 58, 12, 25, 5},
+                        // 2) 右侧巨幅双行立雕 21 / 58
+                        {L"large", 760, 42, cfgStacked, 21, 58, 12, 25, 5},
+                        // 下半幅（暖杏粉柔光丝绸）：
+                        // 3) 9:41 同款暖杏液态玻璃雕塑（1:1 对标暖粉原图）
+                        {L"medium", 36, 488, cfgSculpted, 9, 41, 12, 3, 4},
+                        // 4) 衬线水晶立雕
+                        {L"medium", 412, 488, cfgEditorial, 9, 41, 12, 3, 4},
+                        // 5) 独立悬浮液态水滴胶囊
+                        {L"medium", 788, 488, cfgCapsule, 9, 41, 12, 3, 4},
+                    };
+                    for (const auto& item : alpineClocks) {
+                        auto [cw, ch] = widgetDimensions(item.size);
+                        if (item.x + static_cast<int>(cw) > static_cast<int>(clkW) ||
+                            item.y + static_cast<int>(ch) > static_cast<int>(clkH)) {
+                            continue;
+                        }
+                        desktop_glass::BgraImage slice;
+                        slice.width = cw;
+                        slice.height = ch;
+                        slice.pixels.resize(static_cast<size_t>(cw) * ch * 4u, 255u);
+                        for (UINT sy = 0; sy < ch; ++sy) {
+                            const UINT by = std::min(clkH - 1u, static_cast<UINT>(std::max(0, item.y)) + sy);
+                            for (UINT sx = 0; sx < cw; ++sx) {
+                                const UINT bx = std::min(clkW - 1u, static_cast<UINT>(std::max(0, item.x)) + sx);
+                                std::memcpy(&slice.pixels[(static_cast<size_t>(sy) * cw + sx) * 4u],
+                                            &bg4.pixels[(static_cast<size_t>(by) * clkW + bx) * 4u], 4u);
+                            }
+                        }
+                        SYSTEMTIME demoClockTime{};
+                        GetLocalTime(&demoClockTime);
+                        demoClockTime.wMonth = item.month;
+                        demoClockTime.wDay = item.day;
+                        demoClockTime.wDayOfWeek = item.dow;
+                        demoClockTime.wHour = item.hour;
+                        demoClockTime.wMinute = item.min;
+                        demoClockTime.wSecond = 30;
+                        WidgetRenderData rd;
+                        rd.kind = L"glassClock";
+                        rd.size = item.size;
+                        rd.material = L"liquidGlass";
+                        rd.glassParams.widgetTheme = desktop_glass::WidgetTheme::MacOS;
+                        rd.backdrop = &slice;
+                        rd.monetPalette = desktop_glass::extractMonetPalette(slice);
+                        rd.snapshot = sampleSnap;
+                        rd.config = item.cfg;
+                        rd.now = demoClockTime;
+                        if (renderCardToBitmap(verifyCtx.wic.Get(), verifyCtx.d2d.Get(), macFonts, cw, ch, rd, cardPx, nullptr, 1.0f)) {
+                            for (UINT sy = 0; sy < ch; ++sy) {
+                                const UINT by = static_cast<UINT>(item.y) + sy;
+                                if (by >= clkH) continue;
+                                for (UINT sx = 0; sx < cw; ++sx) {
+                                    const UINT bx = static_cast<UINT>(item.x) + sx;
+                                    if (bx >= clkW) continue;
+                                    const size_t sIdx = (static_cast<size_t>(sy) * cw + sx) * 4u;
+                                    const size_t dIdx = (static_cast<size_t>(by) * clkW + bx) * 4u;
+                                    const float a = static_cast<float>(cardPx[sIdx + 3]) / 255.0f;
+                                    const float invA = 1.0f - a;
+                                    for (int chIdx = 0; chIdx < 3; ++chIdx) {
+                                        const float outV = static_cast<float>(cardPx[sIdx + chIdx]) + static_cast<float>(bg4.pixels[dIdx + chIdx]) * invA;
+                                        bg4.pixels[dIdx + chIdx] = static_cast<uint8_t>(std::clamp(std::lround(outV), 0L, 255L));
+                                    }
+                                    bg4.pixels[dIdx + 3] = 255u;
+                                }
+                            }
+                        }
+                    }
+                    ComPtr<IWICBitmap> clkBmp;
+                    if (SUCCEEDED(verifyCtx.wic->CreateBitmapFromMemory(
+                            clkW, clkH, GUID_WICPixelFormat32bppPBGRA, clkW * 4u,
+                            static_cast<UINT>(bg4.pixels.size()), bg4.pixels.data(), &clkBmp)) && clkBmp) {
+                        std::vector<uint8_t> clkPng;
+                        if (encodeWicToPng(verifyCtx.wic.Get(), clkBmp.Get(), clkW, clkH, clkPng) && !clkPng.empty()) {
+                            auto outPath4 = std::filesystem::path(dir) / L"macos_liquid_glass_clocks_showcase.png";
+                            FILE* fp = nullptr;
+                            if (_wfopen_s(&fp, outPath4.c_str(), L"wb") == 0 && fp) {
+                                fwrite(clkPng.data(), 1, clkPng.size(), fp);
+                                fclose(fp);
+                            }
+                        }
+                    }
+                }
+
+                // 第五张：纯白漫画壁纸晶透玻璃 + 新版莫奈毛玻璃 + 现代彩色动态卡全材质验图板
+                {
+                    const UINT wW = 1480u, wH = 820u;
+                    const UINT whiteBandH = 408u;
+                    desktop_glass::BgraImage board5;
+                    board5.width = wW;
+                    board5.height = wH;
+                    board5.pixels.resize(static_cast<size_t>(wW) * wH * 4u, 255u);
+                    // 上半幅：纯白底漫画插画壁纸（模拟用户真机纯白底壁纸）
+                    for (UINT y = 0; y < whiteBandH; ++y) {
+                        const float v = static_cast<float>(y) / static_cast<float>(whiteBandH);
+                        const size_t row = static_cast<size_t>(y) * wW * 4u;
+                        for (UINT x = 0; x < wW; ++x) {
+                            const float u = static_cast<float>(x) / static_cast<float>(wW);
+                            float r = 0.992f, g = 0.992f, b = 0.996f;
+                            const float s1 = std::abs(std::sin(u * 16.f + v * 5.f) - 0.12f);
+                            const float s2 = std::abs(std::cos(u * 11.f - v * 9.f));
+                            if (s1 < 0.032f) { r = 0.54f; g = 0.56f; b = 0.66f; }
+                            else if (s2 < 0.025f) { r = 0.90f; g = 0.70f; b = 0.76f; }
+                            const size_t idx = row + static_cast<size_t>(x) * 4u;
+                            board5.pixels[idx + 0] = static_cast<uint8_t>(std::lround(b * 255.f));
+                            board5.pixels[idx + 1] = static_cast<uint8_t>(std::lround(g * 255.f));
+                            board5.pixels[idx + 2] = static_cast<uint8_t>(std::lround(r * 255.f));
+                            board5.pixels[idx + 3] = 255u;
+                        }
+                    }
+                    // 下半幅：柔和彩光壁纸（展示新版莫奈毛玻璃与现代彩色动态卡）
+                    desktop_glass::BgraImage lowerBg = desktop_glass::makeMacOSPreviewBackdrop(wW, wH - whiteBandH);
+                    std::memcpy(board5.pixels.data() + static_cast<size_t>(whiteBandH) * wW * 4u,
+                                lowerBg.pixels.data(), lowerBg.pixels.size());
+
+                    struct MatCase { const wchar_t* kind; const wchar_t* size; const wchar_t* mat; int x; int y; desktop_glass::WidgetTheme theme; };
+                    const std::vector<MatCase> cases = {
+                        // 第 1 行（纯白壁纸 · macOS 主题晶透玻璃）：时钟 + 液态玻璃 10:35 + 实时网速 + 日落
+                        {L"clock", L"small", L"liquidGlass", 24, 24, desktop_glass::WidgetTheme::MacOS},
+                        {L"glassClock", L"medium", L"liquidGlass", 206, 24, desktop_glass::WidgetTheme::MacOS},
+                        {L"netSpeed", L"medium", L"liquidGlass", 564, 24, desktop_glass::WidgetTheme::MacOS},
+                        {L"daylight", L"medium", L"liquidGlass", 922, 24, desktop_glass::WidgetTheme::MacOS},
+                        {L"todos", L"small", L"liquidGlass", 1280, 24, desktop_glass::WidgetTheme::MacOS},
+                        // 第 2 行（纯白壁纸 · 点屿原生晶透玻璃 & macOS 浅色莫奈毛玻璃对比）
+                        {L"weather", L"medium", L"liquidGlass", 24, 212, desktop_glass::WidgetTheme::Default},
+                        {L"music", L"medium", L"liquidGlass", 382, 212, desktop_glass::WidgetTheme::Default},
+                        {L"calendar", L"medium", L"monetFrost", 740, 212, desktop_glass::WidgetTheme::MacOS},
+                        {L"system", L"medium", L"monetFrost", 1098, 212, desktop_glass::WidgetTheme::MacOS},
+                        // 第 3 行（彩光壁纸 · 新版莫奈毛玻璃 + 现代彩色动态卡：天气/音乐/备忘录/网速）
+                        {L"quote", L"medium", L"monetFrost", 24, 434, desktop_glass::WidgetTheme::MacOS},
+                        {L"weather", L"medium", L"colorCard", 382, 434, desktop_glass::WidgetTheme::MacOS},
+                        {L"music", L"medium", L"colorCard", 740, 434, desktop_glass::WidgetTheme::MacOS},
+                        {L"note", L"medium", L"colorCard", 1098, 434, desktop_glass::WidgetTheme::MacOS},
+                        // 第 4 行（现代彩色动态卡全览：日历/网速Stocks/专注/快捷/效率三环/饮水）
+                        {L"calendar", L"medium", L"colorCard", 24, 622, desktop_glass::WidgetTheme::MacOS},
+                        {L"netSpeed", L"medium", L"colorCard", 382, 622, desktop_glass::WidgetTheme::MacOS},
+                        {L"focus", L"small", L"colorCard", 740, 622, desktop_glass::WidgetTheme::MacOS},
+                        {L"waterGoal", L"small", L"colorCard", 922, 622, desktop_glass::WidgetTheme::MacOS},
+                        {L"quickToggle", L"small", L"colorCard", 1104, 622, desktop_glass::WidgetTheme::MacOS},
+                        {L"activityRings", L"small", L"colorCard", 1286, 622, desktop_glass::WidgetTheme::Default},
+                    };
+                    for (const auto& item : cases) {
+                        auto [cw, ch] = widgetDimensions(item.size);
+                        if (item.x + static_cast<int>(cw) > static_cast<int>(wW) ||
+                            item.y + static_cast<int>(ch) > static_cast<int>(wH)) {
+                            continue;
+                        }
+                        desktop_glass::BgraImage slice;
+                        slice.width = cw;
+                        slice.height = ch;
+                        slice.pixels.resize(static_cast<size_t>(cw) * ch * 4u, 255u);
+                        for (UINT sy = 0; sy < ch; ++sy) {
+                            const UINT by = std::min(wH - 1u, static_cast<UINT>(std::max(0, item.y)) + sy);
+                            for (UINT sx = 0; sx < cw; ++sx) {
+                                const UINT bx = std::min(wW - 1u, static_cast<UINT>(std::max(0, item.x)) + sx);
+                                std::memcpy(&slice.pixels[(static_cast<size_t>(sy) * cw + sx) * 4u],
+                                            &board5.pixels[(static_cast<size_t>(by) * wW + bx) * 4u], 4u);
+                            }
+                        }
+                        WidgetRenderData rd;
+                        rd.kind = item.kind;
+                        rd.size = item.size;
+                        rd.material = item.mat;
+                        rd.glassParams.widgetTheme = item.theme;
+                        rd.backdrop = &slice;
+                        rd.monetPalette = desktop_glass::extractMonetPalette(slice);
+                        rd.snapshot = sampleSnap;
+                        if (std::wstring_view(item.kind) == L"note") rd.config = noteCfg;
+                        if (std::wstring_view(item.kind) == L"quickToggle" && std::wstring_view(item.mat) == L"colorCard") {
+                            try { rd.config = Object::Parse(LR"({"cardColor":"#7E4A9E"})"); } catch (...) {}
+                        }
+                        GetLocalTime(&rd.now);
+                        if (renderCardToBitmap(verifyCtx.wic.Get(), verifyCtx.d2d.Get(), macFonts, cw, ch, rd, cardPx, nullptr, 1.0f)) {
+                            for (UINT sy = 0; sy < ch; ++sy) {
+                                const UINT by = static_cast<UINT>(item.y) + sy;
+                                if (by >= wH) continue;
+                                for (UINT sx = 0; sx < cw; ++sx) {
+                                    const UINT bx = static_cast<UINT>(item.x) + sx;
+                                    if (bx >= wW) continue;
+                                    const size_t sIdx = (static_cast<size_t>(sy) * cw + sx) * 4u;
+                                    const size_t dIdx = (static_cast<size_t>(by) * wW + bx) * 4u;
+                                    const float a = static_cast<float>(cardPx[sIdx + 3]) / 255.0f;
+                                    const float invA = 1.0f - a;
+                                    for (int chIdx = 0; chIdx < 3; ++chIdx) {
+                                        const float outV = static_cast<float>(cardPx[sIdx + chIdx]) + static_cast<float>(board5.pixels[dIdx + chIdx]) * invA;
+                                        board5.pixels[dIdx + chIdx] = static_cast<uint8_t>(std::clamp(std::lround(outV), 0L, 255L));
+                                    }
+                                    board5.pixels[dIdx + 3] = 255u;
+                                }
+                            }
+                        }
+                    }
+                    ComPtr<IWICBitmap> b5Bmp;
+                    if (SUCCEEDED(verifyCtx.wic->CreateBitmapFromMemory(
+                            wW, wH, GUID_WICPixelFormat32bppPBGRA, wW * 4u,
+                            static_cast<UINT>(board5.pixels.size()), board5.pixels.data(), &b5Bmp)) && b5Bmp) {
+                        std::vector<uint8_t> b5Png;
+                        if (encodeWicToPng(verifyCtx.wic.Get(), b5Bmp.Get(), wW, wH, b5Png) && !b5Png.empty()) {
+                            auto outPath5 = std::filesystem::path(dir) / L"white_wallpaper_crystal_and_colorcards.png";
+                            FILE* fp = nullptr;
+                            if (_wfopen_s(&fp, outPath5.c_str(), L"wb") == 0 && fp) {
+                                fwrite(b5Png.data(), 1, b5Png.size(), fp);
+                                fclose(fp);
+                            }
                         }
                     }
                 }

@@ -2205,6 +2205,11 @@ bool Model::configure(View command,const Object& value) {
                     const auto p = v.GetString();
                     require(p == L"small" || p == L"medium" || p == L"large", L"圆角档位无效");
                     existing.SetNamedValue(k, v);
+                } else if (k == L"widgetTheme") {
+                    require(v.ValueType()==JsonValueType::String, L"小组件主题必须为字符串");
+                    const auto wt = v.GetString();
+                    require(wt == L"default" || wt == L"macos", L"小组件主题无效");
+                    existing.SetNamedValue(k, v);
                 } else if (k == L"marginLeft" || k == L"marginTop" || k == L"marginRight" || k == L"marginBottom") {
                     require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"桌面安全边距必须为数字");
                     existing.SetNamedValue(k, num(std::clamp(std::round(v.GetNumber()), 0.0, 160.0)));

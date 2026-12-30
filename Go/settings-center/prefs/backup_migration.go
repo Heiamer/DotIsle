@@ -2411,7 +2411,7 @@ const coreDefaultsJSON = `{
 	"CalendarSources":[],
 	"AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
 	"DesktopWidgets":[],"DesktopWidgetSizes":{},
-	"DesktopWidgetGlass":{"backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"pauseOnOccluded":true,"liveCaptureFps":30,"cornerPreset":"medium","marginLeft":16,"marginTop":16,"marginRight":16,"marginBottom":16,"customFontFamily":""},
+	"DesktopWidgetGlass":{"backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"pauseOnOccluded":true,"liveCaptureFps":30,"cornerPreset":"medium","widgetTheme":"default","marginLeft":16,"marginTop":16,"marginRight":16,"marginBottom":16,"customFontFamily":""},
 	"ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
 	"WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
 	"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,

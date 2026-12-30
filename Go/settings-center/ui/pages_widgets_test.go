@@ -43,8 +43,8 @@ func widgetEntryKinds(entries []widgetLibraryEntry) string {
 }
 
 func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
-	if len(widgetKindLabels) != 50 {
-		t.Fatalf("widgetKindLabels = %d, want 50", len(widgetKindLabels))
+	if len(widgetKindLabels) != 53 {
+		t.Fatalf("widgetKindLabels = %d, want 53", len(widgetKindLabels))
 	}
 	seen := map[string]string{}
 	for _, entry := range widgetKindLabels {
@@ -57,7 +57,7 @@ func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
 		}
 		seen[entry.kind] = category
 	}
-	want := map[string]int{"效率与日程": 21, "音乐与桌搭": 13, "硬件与性能": 16}
+	want := map[string]int{"效率与日程": 22, "音乐与桌搭": 14, "硬件与性能": 17}
 	app := newTestApp(t)
 	total := 0
 	for category, n := range want {
@@ -171,10 +171,30 @@ func TestWidgetGlassConfigPanelUpdatesSettings(t *testing.T) {
 	if lastVal["cornerPreset"] != "large" {
 		t.Fatalf("expected cornerPreset large, got %v", lastVal["cornerPreset"])
 	}
+	sigBefore := app.previewGlassSignature("solidDark")
+	if err := tt.Click("macOS 主题"); err != nil {
+		t.Fatalf("click macos theme: %v", err)
+	}
+	if lastVal["widgetTheme"] != "macos" {
+		t.Fatalf("expected widgetTheme macos, got %v", lastVal["widgetTheme"])
+	}
+	sigAfter := app.previewGlassSignature("solidDark")
+	if sigBefore == sigAfter {
+		t.Fatalf("previewGlassSignature did not change across theme switch: %q", sigBefore)
+	}
+	if err := tt.Click("点屿原生"); err != nil {
+		t.Fatalf("click default theme: %v", err)
+	}
+	if lastVal["widgetTheme"] != "default" {
+		t.Fatalf("expected widgetTheme default, got %v", lastVal["widgetTheme"])
+	}
+	if err := tt.Click("macOS 主题"); err != nil {
+		t.Fatalf("click macos theme again: %v", err)
+	}
 	if err := tt.Click("恢复默认"); err != nil {
 		t.Fatalf("click reset: %v", err)
 	}
-	if lastVal["backdropMode"] != "wallpaper" || lastVal["borderEnabled"] != true || lastVal["cornerPreset"] != "medium" {
+	if lastVal["backdropMode"] != "wallpaper" || lastVal["borderEnabled"] != true || lastVal["cornerPreset"] != "medium" || lastVal["widgetTheme"] != "default" {
 		t.Fatalf("reset did not restore defaults: %v", lastVal)
 	}
 }
@@ -266,8 +286,27 @@ func TestWidgetLibrarySearchRetainsCategoryFilter(t *testing.T) {
 		t.Errorf("天气 under 效率与日程 = %q, want weather", got)
 	}
 	app.widgetLibraryState().query = "   "
-	if got := len(app.widgetLibraryEntries()); got != 21 {
-		t.Errorf("blank query under 效率与日程 = %d entries, want 21", got)
+	if got := len(app.widgetLibraryEntries()); got != 22 {
+		t.Errorf("blank query under 效率与日程 = %d entries, want 22", got)
+	}
+}
+
+func TestWidgetStudioAIHiddenByDefault(t *testing.T) {
+	if enableWidgetStudioAI {
+		t.Fatal("enableWidgetStudioAI should be false while hidden")
+	}
+	app := newTestApp(t)
+	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+	app.widgetModeTab = 2
+	tt := ui.NewTester(app.viewDynamic(func() {
+		app.appleWidgetsGallery(0, 0, 1180)
+	}), 1180, 760)
+	tt.Frame()
+	if tt.HasText("点屿组件工坊 (AI)") {
+		t.Fatal("Widget Studio AI tab should be hidden")
+	}
+	if app.widgetModeTab != 0 {
+		t.Fatalf("widgetModeTab = %d, want reset to 0 when studio is hidden", app.widgetModeTab)
 	}
 }
 
@@ -592,5 +631,65 @@ func TestWidgetLibraryOpacityHelpers(t *testing.T) {
 		if got := widgetLibraryOpacityValue(widgetLibraryOpacityFraction(c.value)); math.Abs(got-c.value) > 1e-9 {
 			t.Errorf("round trip %v -> %v", c.value, got)
 		}
+	}
+}
+
+func TestWidgetColorCardPerKindAndPickerCallback(t *testing.T) {
+	app := newTestApp(t)
+	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+	app.setWidgetLibraryValue("_material", "colorCard")
+
+	// 1) 不同组件类型的彩卡自定义颜色互相隔离
+	app.setWidgetLibraryCardColor("weather", "#2C76D6")
+	app.setWidgetLibraryCardColor("music", "#A92D4B")
+	if got := app.widgetLibraryCardColor("weather"); got != "#2C76D6" {
+		t.Fatalf("weather cardColor = %q, want #2C76D6", got)
+	}
+	if got := app.widgetLibraryCardColor("music"); got != "#A92D4B" {
+		t.Fatalf("music cardColor = %q, want #A92D4B", got)
+	}
+	if got := app.widgetLibraryCardColor("clock"); got != "" {
+		t.Fatalf("clock cardColor = %q, want empty", got)
+	}
+
+	// 2) widgetAddPayload 仅在 colorCard 材质下携带当前组件的自定义颜色
+	pWeather := app.widgetAddPayload("weather", "medium")
+	cfg, _ := pWeather["config"].(map[string]any)
+	if cfg == nil || cfg["cardColor"] != "#2C76D6" {
+		t.Fatalf("weather payload config = %v, want cardColor=#2C76D6", pWeather["config"])
+	}
+	pClock := app.widgetAddPayload("clock", "small")
+	if _, hasCfg := pClock["config"]; hasCfg {
+		t.Fatalf("un-customized clock should not force config, got %v", pClock["config"])
+	}
+	app.setWidgetLibraryValue("_material", "liquidGlass")
+	pGlass := app.widgetAddPayload("weather", "medium")
+	if _, hasCfg := pGlass["config"]; hasCfg {
+		t.Fatalf("liquidGlass material should not attach cardColor config, got %v", pGlass["config"])
+	}
+
+	// 3) ColorPicker 回调提交可直接写回组件自定义色而不误发原生全局设置
+	var committed string
+	var resetCalled bool
+	app.openPickerCallback("wl-card-color-weather", "天气 · 彩卡颜色", 0x2C76D6, 0x2C76D6, func(hex string) {
+		committed = hex
+		app.setWidgetLibraryCardColor("weather", hex)
+	}, func() {
+		resetCalled = true
+		app.setWidgetLibraryCardColor("weather", "")
+	})
+	if app.picker == nil {
+		t.Fatal("picker should be open")
+	}
+	app.picker.setRGB(0x5B4A8A)
+	app.pickerSave()
+	if app.picker != nil {
+		t.Fatal("picker should close after save")
+	}
+	if committed != "#5B4A8A" || app.widgetLibraryCardColor("weather") != "#5B4A8A" {
+		t.Fatalf("committed = %q, weather cardColor = %q, want #5B4A8A", committed, app.widgetLibraryCardColor("weather"))
+	}
+	if resetCalled {
+		t.Fatal("reset should not fire during normal save")
 	}
 }

@@ -17,6 +17,7 @@ enum class TimeGranularity : std::uint8_t {
     Day,        ///< 仅依赖年月日/星期，仅在跨午夜（00:00:00）时唤醒
     Minute,     ///< 依赖时:分或运行时长（分钟），仅在整分边界（:00 秒）唤醒
     Second,     ///< 依赖秒针或秒级进度条，仅在整秒边界（.000 毫秒）唤醒
+    Sweep,      ///< 模拟表盘连续扫秒（约 30fps / 33ms 步进，遮挡与锁屏时仍自动休眠）
 };
 
 /// 跨平台本地时间快照（纯 C++23，不依赖 Win32 SYSTEMTIME）。
@@ -126,6 +127,27 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
     return TimeGranularity::None;
 }
 
+/// 桌面运行时调度粒度：在原有粒度基础上，为带连续扫秒秒针的模拟表盘启用 Sweep（30fps）。
+constexpr TimeGranularity classifyWidgetSweepGranularity(
+    std::wstring_view kind,
+    std::wstring_view size,
+    std::wstring_view faceStyle = L"") noexcept {
+    const bool isStrip = (size == L"1x1" || size == L"2x1" || size == L"4x1");
+    if (kind == L"analogClock") {
+        return TimeGranularity::Sweep;
+    }
+    if (kind == L"squareClock" && faceStyle != L"digitalRim") {
+        return TimeGranularity::Sweep;
+    }
+    if (kind == L"clock" && !isStrip && faceStyle != L"digitalRim") {
+        return TimeGranularity::Sweep;
+    }
+    if (kind == L"worldClock" && size == L"large") {
+        return TimeGranularity::Sweep;
+    }
+    return classifyWidgetTimeGranularity(kind, size);
+}
+
 /// 计算指定时间粒度下的当前“时间桶”编号：只有时间桶推进时，时间维度才视为变脏。
 constexpr std::uint64_t computeTimeBucket(
     TimeGranularity granularity,
@@ -148,6 +170,11 @@ constexpr std::uint64_t computeTimeBucket(
     case TimeGranularity::Second:
         return (dayKey << 20) |
                static_cast<std::uint64_t>(now.hour * 3600u + now.minute * 60u + now.second);
+    case TimeGranularity::Sweep: {
+        const std::uint64_t secOfDay = static_cast<std::uint64_t>(now.hour * 3600u + now.minute * 60u + now.second);
+        const std::uint64_t subFrame = static_cast<std::uint64_t>(std::min<std::uint16_t>(999u, now.millisecond) / 33u);
+        return (dayKey << 25) | (secOfDay * 31ULL + subFrame);
+    }
     case TimeGranularity::None:
     default:
         return 0;
@@ -171,6 +198,10 @@ constexpr std::uint32_t msUntilNextTimeBoundary(
     const std::uint32_t hr = std::min<std::uint32_t>(23u, now.hour);
 
     switch (granularity) {
+    case TimeGranularity::Sweep: {
+        const std::uint32_t rem = 33u - (ms % 33u);
+        return std::max<std::uint32_t>(1u, rem);
+    }
     case TimeGranularity::Second:
         return std::max<std::uint32_t>(1u, 1000u - ms);
     case TimeGranularity::Minute:

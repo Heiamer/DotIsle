@@ -46,6 +46,45 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
+thread_local bool gGlassTextShadowEnabled = false;
+
+struct ScopedGlassTextShadow {
+    bool prev = false;
+    explicit ScopedGlassTextShadow(bool enable) noexcept : prev(gGlassTextShadowEnabled) {
+        gGlassTextShadowEnabled = enable;
+    }
+    ~ScopedGlassTextShadow() noexcept {
+        gGlassTextShadowEnabled = prev;
+    }
+};
+
+void drawTextWithOptionalGlassShadow(
+    SkCanvas& canvas,
+    std::string_view text,
+    float x,
+    float y,
+    const SkFont& font,
+    uint32_t color) {
+    if (gGlassTextShadowEnabled) {
+        const float alpha = static_cast<float>((color >> 24) & 0xFFu) / 255.f;
+        const float r = static_cast<float>((color >> 16) & 0xFFu) / 255.f;
+        const float g = static_cast<float>((color >> 8) & 0xFFu) / 255.f;
+        const float b = static_cast<float>(color & 0xFFu) / 255.f;
+        const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        if (alpha >= 0.40f && luma >= 0.65f) {
+            SkPaint sp;
+            sp.setAntiAlias(true);
+            sp.setColor(argbF(alpha * 0.14f, 0x000000u));
+            sp.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 1.15f));
+            canvas.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, x, y + 0.55f, font, sp);
+        }
+    }
+    SkPaint tp;
+    tp.setAntiAlias(true);
+    tp.setColor(color);
+    canvas.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, x, y, font, tp);
+}
+
 std::wstring moduleDirectory() {
     wchar_t path[MAX_PATH]{};
     HMODULE hm = nullptr;
@@ -77,7 +116,8 @@ struct FontCache {
         if (w <= 450) return 400;
         if (w <= 550) return 500;
         if (w <= 650) return 600;
-        return 700;
+        if (w <= 750) return 700;
+        return 800;
     }
 
     void ensureInitLocked() {
@@ -86,7 +126,7 @@ struct FontCache {
         mgr = SkFontMgr_New_DirectWrite();
         if (!mgr) return;
 
-        // 优先加载点屿随包 GoogleSansFlex（数字与拉丁字形媲美 SF Pro）
+        // 优先加载点屿随包 GoogleSansFlex（数字与拉丁字形清晰锐利）
         const std::filesystem::path baseDir = moduleDirectory();
         const std::pair<int, const wchar_t*> bundledLatin[] = {
             {400, L"Assets\\Fonts\\GoogleSansFlex-Regular.ttf"},
@@ -104,20 +144,24 @@ struct FontCache {
                 }
             }
         }
-        // 随包 NotoSansSC 是可变字体，默认实例字重为 100，必须按字重逐一派生
+        // 随包 NotoSansSC 是可变字体，默认实例字重为 100，按六档精确字重派生（300 轻体略调至 350 贴合轻盈细体观感，另补 800 极粗）
         const auto notoSc = baseDir / L"Assets\\Fonts\\NotoSansSC.ttf";
         std::error_code ec;
         if (std::filesystem::is_regular_file(notoSc, ec)) {
             if (auto tf = mgr->makeFromFile(wideToUtf8(notoSc.wstring()).c_str())) {
-                for (const int wt : {300, 400, 500, 600, 700}) {
+                const std::pair<int, float> notoWeights[] = {
+                    {300, 350.f}, {400, 420.f}, {500, 520.f}, {600, 620.f}, {700, 720.f}, {800, 820.f},
+                };
+                for (const auto& [wt, axisVal] : notoWeights) {
                     const SkFontArguments::VariationPosition::Coordinate axis{
-                        SkSetFourByteTag('w', 'g', 'h', 't'), static_cast<float>(wt)};
+                        SkSetFourByteTag('w', 'g', 'h', 't'), axisVal};
                     SkFontArguments args;
                     args.setVariationDesignPosition({&axis, 1});
                     if (auto face = tf->makeClone(args)) cjkFaces[wt] = std::move(face);
                 }
-                // 随包拉丁字体没有细体，大号温度数字借用同一字体的细体
+                // 随包拉丁字体没有细体/极粗：300 借用 350 细体，800 优先复用 Bold
                 if (auto light = cjkFaces.find(300); light != cjkFaces.end()) latinFaces[300] = light->second;
+                if (auto bold = latinFaces.find(700); bold != latinFaces.end()) latinFaces[800] = bold->second;
             }
         }
     }
@@ -183,15 +227,41 @@ FontCache& fontCache() {
     return *ptr;
 }
 
-bool hasNonAscii(std::string_view s) noexcept {
-    for (unsigned char ch : s) {
-        if (ch >= 0x80u) return true;
+bool needsCjkFace(std::string_view s) noexcept {
+    // 仅当包含真正需要 CJK 字体渲染的码点时才切到 NotoSansSC；
+    // 常见拉丁排版符号（如度号 ° U+00B0、中点 · U+00B7、减号 − U+2212、短横 – U+2013、箭头 ↑↓ U+2191/2193）
+    // 保留走 GoogleSansFlex，确保 "15°" 等温度大数字与纯数字时钟保持完全一致的几何字形与精确字重！
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c0 = static_cast<unsigned char>(s[i]);
+        if (c0 < 0x80u) {
+            ++i;
+            continue;
+        }
+        // UTF-8 2-byte: U+00B0 (°) = C2 B0, U+00B7 (·) = C2 B7
+        if (c0 == 0xC2u && i + 1 < s.size()) {
+            const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            if (c1 == 0xB0u || c1 == 0xB7u) {
+                i += 2;
+                continue;
+            }
+        }
+        // UTF-8 3-byte: U+2013 (–) = E2 80 93, U+2212 (−) = E2 88 92
+        if (c0 == 0xE2u && i + 2 < s.size()) {
+            const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+            if ((c1 == 0x80u && c2 == 0x93u) || (c1 == 0x88u && c2 == 0x92u)) {
+                i += 3;
+                continue;
+            }
+        }
+        return true;
     }
     return false;
 }
 
 SkFont makeFont(float size, int weight, std::string_view text, bool serif) {
-    const bool cjk = hasNonAscii(text);
+    const bool cjk = needsCjkFace(text);
     sk_sp<SkTypeface> tf = fontCache().getFace(weight, cjk, serif);
     SkFont font(tf, size);
     font.setSubpixel(true);
@@ -286,14 +356,14 @@ std::vector<std::string> wrapLines(const SkFont& font, std::string_view text, fl
     return out;
 }
 
-// 构造苹果连续曲率超椭圆（Continuous Corner Squircle）路径
+// 构造连续曲率超椭圆（Continuous Corner Squircle）路径
 SkPath makeSquirclePath(float x, float y, float w, float h, float r) {
     const float maxR = std::min(w, h) * 0.5f;
     const float rad = std::clamp(r, 0.f, maxR);
     if (rad <= 0.5f) {
         return SkPath::Rect(SkRect::MakeXYWH(x, y, w, h));
     }
-    // 苹果连续曲率拉长角控点：平滑度显著高于普通四分之一圆弧
+    // 连续曲率拉长角控点：平滑度显著高于普通四分之一圆弧
     const float k = std::min(rad * 1.28f, maxR);
     const float c = rad * 0.44f;
     SkPathBuilder pb;
@@ -330,6 +400,7 @@ void paintShell(SkCanvas& canvas, float dipW, float dipH, float dpiScale, const 
         desktop_glass::BgraImage fallback;
         const desktop_glass::BgraImage* source = shell.backdrop;
         if (!source || !source->valid()) {
+            // 控制中心预览画廊绝不强塞假花哨壁纸，双主题统一使用纯净中性无渐变画布
             fallback = desktop_glass::makeSyntheticPreviewBackdrop(pxW, pxH, shell.darkSurface);
             source = &fallback;
         }
@@ -363,17 +434,17 @@ void paintShell(SkCanvas& canvas, float dipW, float dipH, float dpiScale, const 
         }
         canvas.drawPath(squircle, bgPaint);
 
-        // 彩色动态卡顶部柔和环境天光
+        // 彩色动态卡顶部柔和环境天光（对角极轻柔玻璃薄釉，赋予瓷感与深彩层次）
         if (shell.material == desktop_glass::WidgetMaterialKind::ColorCard) {
             SkColor4f sheenCols[2] = {
-                SkColor4f::FromColor(argbF(0.14f * alpha, 0xFFFFFFu)),
+                SkColor4f::FromColor(argbF((shell.darkSurface ? 0.12f : 0.35f) * alpha, 0xFFFFFFu)),
                 SkColor4f::FromColor(0x00FFFFFFu),
             };
-            SkPoint pts[2] = {{0.f, 0.f}, {0.f, dipH * 0.55f}};
+            SkPoint pts[2] = {{0.f, 0.f}, {dipW * 0.45f, dipH * 0.62f}};
             SkPaint sheen;
             sheen.setAntiAlias(true);
             sheen.setShader(SkShaders::LinearGradient(pts, {{sheenCols, {}, SkTileMode::kClamp}, {}}));
-            canvas.drawRect(SkRect::MakeWH(dipW, dipH * 0.55f), sheen);
+            canvas.drawRect(SkRect::MakeWH(dipW, dipH), sheen);
         }
     }
 
@@ -556,9 +627,6 @@ void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float pare
             font.getMetrics(&fm);
             const float lineH = std::ceil(node.fontSize * node.lineHeightScale);
             const auto lines = wrapLines(font, node.text, w, node.maxLines);
-            SkPaint tp;
-            tp.setAntiAlias(true);
-            tp.setColor(node.textArgb);
             const float baselineOffset = (lineH - (fm.fDescent - fm.fAscent)) * 0.5f - fm.fAscent;
             for (size_t i = 0; i < lines.size(); ++i) {
                 const auto& line = lines[i];
@@ -568,7 +636,7 @@ void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float pare
                 if (node.textAlign == TextAlign::Center) tx = x + (w - tw) * 0.5f;
                 else if (node.textAlign == TextAlign::Right) tx = x + w - tw;
                 const float ty = y + static_cast<float>(i) * lineH + baselineOffset;
-                canvas.drawSimpleText(line.data(), line.size(), SkTextEncoding::kUTF8, tx, ty, font, tp);
+                drawTextWithOptionalGlassShadow(canvas, line, tx, ty, font, node.textArgb);
             }
         }
         break;
@@ -867,22 +935,112 @@ void drawRoundedRectPath(SkCanvas& canvas, float x, float y, float w, float h, f
     }
 }
 
-float measureLabel(std::string_view text, float size, int weight) {
-    return makeFont(size, weight, text, false).measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+float measureLabel(std::string_view text, float size, int weight, bool serif) {
+    return makeFont(size, weight, text, serif).measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
 }
 
-void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, uint32_t color, TextAlign align) {
+void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, uint32_t color, TextAlign align, bool serif) {
     if (text.empty()) return;
-    const SkFont font = makeFont(size, weight, text, false);
+    const SkFont font = makeFont(size, weight, text, serif);
     SkFontMetrics fm{};
     font.getMetrics(&fm);
     const float width = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
     const float left = align == TextAlign::Center ? x - width * 0.5f : align == TextAlign::Right ? x - width : x;
     const float capHeight = fm.fCapHeight > 0.f ? fm.fCapHeight : size * 0.7f;
-    SkPaint paint;
-    paint.setAntiAlias(true);
-    paint.setColor(color);
-    canvas.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, left, centerY + capHeight * 0.5f, font, paint);
+    drawTextWithOptionalGlassShadow(canvas, text, left, centerY + capHeight * 0.5f, font, color);
+}
+
+void drawInflatedGlyphLabel(
+    SkCanvas& canvas,
+    std::string_view text,
+    float x,
+    float centerY,
+    float size,
+    int weight,
+    float inflateRatio,
+    uint32_t color,
+    TextAlign align,
+    bool serif) {
+    if (text.empty()) return;
+    const SkFont font = makeFont(size, weight, text, serif);
+    SkFontMetrics fm{};
+    font.getMetrics(&fm);
+    const float width = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+    const float left = align == TextAlign::Center ? x - width * 0.5f : align == TextAlign::Right ? x - width : x;
+    const float capHeight = fm.fCapHeight > 0.f ? fm.fCapHeight : size * 0.7f;
+    const float baselineY = centerY + capHeight * 0.5f;
+
+    SkPaint p;
+    p.setAntiAlias(true);
+    p.setColor(color);
+    if (inflateRatio > 0.002f) {
+        p.setStyle(SkPaint::kStrokeAndFill_Style);
+        p.setStrokeWidth(size * inflateRatio);
+        p.setStrokeCap(SkPaint::kRound_Cap);
+        p.setStrokeJoin(SkPaint::kRound_Join);
+    }
+    canvas.drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, left, baselineY, font, p);
+}
+
+void drawLiquidGlassSculptedMask(
+    SkCanvas& targetCanvas,
+    float x,
+    float y,
+    float dipW,
+    float dipH,
+    const desktop_glass::BgraImage* backdrop,
+    const desktop_glass::LiquidGlassGlyphParams& gp,
+    const std::function<void(SkCanvas& maskCanvas)>& drawMaskFn) {
+    if (dipW < 4.f || dipH < 4.f || !drawMaskFn) return;
+    const float sc = std::clamp(std::abs(targetCanvas.getTotalMatrix().getScaleX()), 0.5f, 4.0f);
+    const uint32_t pxW = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(dipW * sc)));
+    const uint32_t pxH = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(dipH * sc)));
+
+    // 1. 光栅化抗锯齿单通道 Alpha 掩码
+    std::vector<uint8_t> alphaMask(static_cast<size_t>(pxW) * pxH, 0u);
+    const SkImageInfo maskInfo = SkImageInfo::MakeA8(static_cast<int>(pxW), static_cast<int>(pxH));
+    auto maskSurf = SkSurfaces::WrapPixels(maskInfo, alphaMask.data(), static_cast<size_t>(pxW));
+    if (!maskSurf) return;
+    SkCanvas& mc = *maskSurf->getCanvas();
+    mc.clear(SK_ColorTRANSPARENT);
+    mc.scale(sc, sc);
+    drawMaskFn(mc);
+
+    // 2. 准备与掩码严格同尺寸的壁纸切片（若宿主无壁纸切片则自动回退到高清风景/流光预览底图）
+    desktop_glass::BgraImage alignedBg;
+    if (backdrop && backdrop->valid()) {
+        if (backdrop->width == pxW && backdrop->height == pxH) {
+            alignedBg = *backdrop;
+        } else {
+            alignedBg.width = pxW;
+            alignedBg.height = pxH;
+            alignedBg.pixels.resize(static_cast<size_t>(pxW) * pxH * 4u, 255u);
+            const float sxStep = static_cast<float>(backdrop->width) / static_cast<float>(pxW);
+            const float syStep = static_cast<float>(backdrop->height) / static_cast<float>(pxH);
+            for (uint32_t py = 0; py < pxH; ++py) {
+                const float sy = (static_cast<float>(py) + 0.5f) * syStep - 0.5f;
+                const size_t row = static_cast<size_t>(py) * pxW * 4u;
+                for (uint32_t px = 0; px < pxW; ++px) {
+                    const float sx = (static_cast<float>(px) + 0.5f) * sxStep - 0.5f;
+                    float r = 0.f, g = 0.f, b = 0.f;
+                    desktop_glass::detail::sampleBilinear(*backdrop, sx, sy, r, g, b);
+                    const size_t idx = row + static_cast<size_t>(px) * 4u;
+                    alignedBg.pixels[idx + 0] = desktop_glass::detail::toByte(b);
+                    alignedBg.pixels[idx + 1] = desktop_glass::detail::toByte(g);
+                    alignedBg.pixels[idx + 2] = desktop_glass::detail::toByte(r);
+                    alignedBg.pixels[idx + 3] = 255u;
+                }
+            }
+        }
+    } else {
+        alignedBg = desktop_glass::makeAlpinePreviewBackdrop(pxW, pxH);
+    }
+
+    // 3. 逐像素物理折射合成并绘回主画布
+    const desktop_glass::BgraImage glass = desktop_glass::synthesizeLiquidGlassFromMask(alignedBg, alphaMask, gp, sc);
+    if (auto img = makeImageFromBgra(glass)) {
+        targetCanvas.drawImageRect(img, SkRect::MakeXYWH(x, y, dipW, dipH), SkSamplingOptions(SkFilterMode::kLinear));
+    }
 }
 
 bool renderWidgetTreeToBgra(
@@ -929,7 +1087,10 @@ bool renderWidgetTreeToBgra(
         canvas.clipPath(clipSquircle, true);
     }
     if (outHits) outHits->clear();
-    paintNodeRecursive(canvas, ygRoot, *root, 0.f, 0.f, outHits);
+    {
+        ScopedGlassTextShadow shadowGuard(shell.glassTextShadow);
+        paintNodeRecursive(canvas, ygRoot, *root, 0.f, 0.f, outHits);
+    }
     if (shell.stackSize >= 2) {
         const auto dots = desktop_widget::computeStackIndicatorDots(dipW, dipH, shell.stackSize, shell.stackIndex);
         if (!dots.empty()) {

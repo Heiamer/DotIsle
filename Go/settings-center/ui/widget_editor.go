@@ -12,13 +12,13 @@ import (
 )
 
 type widgetEditorState struct {
-	id, kind, title, value, field, label, err string
-	config                                    map[string]any
-	limit                                     int
-	saving                                    bool
-	appFolder                                 appFolderEditor
-	opacity, scale                            string
-	minimum, maximum, initial                 int
+	id, kind, material, cardColor, title, value, field, label, err string
+	config                                                         map[string]any
+	limit                                                          int
+	saving                                                         bool
+	appFolder                                                      appFolderEditor
+	opacity, scale                                                 string
+	minimum, maximum, initial                                      int
 }
 
 func (a *App) openWidgetEditor(id string) {
@@ -31,12 +31,18 @@ func (a *App) openWidgetEditor(id string) {
 		if !ok || stateString(item, "", "id") != id {
 			continue
 		}
-		e := &widgetEditorState{id: id, kind: stateString(item, "", "kind"), config: map[string]any{}}
+		e := &widgetEditorState{
+			id:       id,
+			kind:     stateString(item, "", "kind"),
+			material: normalizeWidgetMaterial(stateString(item, "", "material"), a.Prefs.Dark),
+			config:   map[string]any{},
+		}
 		if config, ok := item["config"].(map[string]any); ok {
 			for key, value := range config {
 				e.config[key] = value
 			}
 		}
+		e.cardColor = strings.TrimSpace(stateString(e.config, "", "cardColor"))
 		opacity, ok := stateFloat(item, "opacity")
 		if _, scaled := item["scale"]; !ok || (!scaled && math.Abs(opacity-0.88) < 0.001) {
 			opacity = 1
@@ -76,6 +82,8 @@ func (a *App) openWidgetEditor(id string) {
 			e.field, e.label, e.limit = "city", "城市 · 可附省份或国家", 100
 		case "squareClock":
 			e.field, e.label, e.limit = "faceStyle", "表盘风格 · square / digitalRim / minimal / classic", 20
+		case "glassClock":
+			e.field, e.label, e.limit = "faceStyle", "立体玻璃风格 · sculpted / stacked / editorial / capsule / rim", 20
 		case "quickToggle":
 			e.field, e.label, e.limit = "toggleKind", "开关类型 · wifi / bluetooth / mute / focus / display / power", 20
 		case "worldClock":
@@ -159,6 +167,9 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 		config[key] = value
 	}
 	config["title"] = e.title
+	if e.material == "colorCard" {
+		config["cardColor"] = strings.TrimSpace(e.cardColor)
+	}
 	if e.field != "" {
 		config[e.field] = value
 	}
@@ -206,6 +217,10 @@ func (a *App) widgetEditorView() {
 	}
 	height += 78
 	errorTop += 78
+	if e.material == "colorCard" {
+		height += 54
+		errorTop += 54
+	}
 	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
 	dialogBaseCompat(&open, dismiss, func(backdrop, panel ui.Element) {
 		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
@@ -237,6 +252,40 @@ func (a *App) widgetEditorView() {
 			}
 			a.dialogField(p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
 			a.dialogField(p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
+			if e.material == "colorCard" {
+				colorRowY := errorTop - 130
+				defRGB := widgetDefaultCardColorRGB(e.kind)
+				curRGB := defRGB
+				colorText := "自动语义色"
+				if parsed, ok := parseHexColor(e.cardColor); ok {
+					curRGB = parsed
+					colorText = strings.ToUpper(e.cardColor)
+				}
+				Label("彩卡颜色", 28, colorRowY+10, 12, s.OnSurfaceVariant, true, 68)
+				ui.Box().Style(
+					style.Position(style.Absolute), style.Left(102), style.Top(colorRowY+6),
+					style.Width(28), style.Height(28), style.Radius(8),
+					style.Background(Col(curRGB)),
+					style.BorderWidth(1), style.BorderColor(AlphaCol(s.OnSurface, 0.16)),
+				).IgnoreInput(true)
+				pickerKey := "widget-editor-color-" + e.id
+				pickBtn := Button(p, pickerKey, 140, colorRowY+4, 152, 32, colorText, "", true, !e.saving, func() {
+					a.openPickerCallback(pickerKey, widgetKindLabel(e.kind)+" · 彩卡颜色", curRGB, defRGB, func(hex string) {
+						e.cardColor = hex
+						a.Refresh()
+					}, func() {
+						e.cardColor = ""
+						a.Refresh()
+					})
+				})
+				a.anchorPicker(pickBtn, pickerKey)
+				if e.cardColor != "" {
+					Button(p, "widget-editor-color-reset", 302, colorRowY+4, 88, 32, "恢复自动", "", true, !e.saving, func() {
+						e.cardColor = ""
+						a.Refresh()
+					})
+				}
+			}
 			if e.err != "" {
 				Label(e.err, 28, errorTop, 12, s.Error, false, 504)
 			}

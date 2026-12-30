@@ -97,6 +97,36 @@ int main() {
         expect(lg != sd && mf != sd && cc != sd && lg != mf, "liquidGlass/monetFrost/colorCard/solidDark visually differ");
     }
 
+    // 校验 default 主题与 macos 主题经 dotisle_desktop_preview 真实渲染且视觉输出互异
+    {
+        auto renderThemed = [&](const char* kind, const char* size, const char* theme) -> std::vector<uint8_t> {
+            std::string payload = std::string(R"({"snapshot":{"widgetSystemEnabled":true,"settings":{"WeatherCity":"Shanghai","DesktopWidgetGlass":{"widgetTheme":")") +
+                theme + R"(","backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"cornerPreset":"medium"}},)" +
+                R"("weather":{"city":"Los Angeles","temp":15,"condition":"Cloudy","high":16,"low":11},)" +
+                R"("todos":[{"id":"t1","title":"核对天气小组件","time":"2-3PM","completed":false}]},)" +
+                R"("placement":{"id":"w-theme-cmp","kind":")" + kind + R"(","size":")" + size + R"(","material":"liquidGlass","opacity":1.0}})";
+            std::vector<uint8_t> buf(1024 * 1024);
+            ptrdiff_t n = preview(reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), buf.data(), buf.size());
+            expect(n > 500 && static_cast<size_t>(n) <= buf.size(), "themed preview rendered valid PNG");
+            expect(std::memcmp(buf.data(), kPngSig, 8) == 0, "themed preview has PNG magic");
+            buf.resize(static_cast<size_t>(n));
+            return buf;
+        };
+        for (const auto& [k, sz] : std::vector<std::pair<const char*, const char*>>{
+                 {"clock", "small"}, {"calendar", "small"}, {"calendar", "medium"}, {"weather", "medium"}, {"todos", "small"},
+                 {"yearProgress", "medium"}, {"uptime", "small"}, {"anniversary", "small"}, {"countdown", "small"},
+                 {"schedule", "medium"}, {"activityRings", "medium"}, {"habitTracker", "medium"}, {"waterGoal", "medium"},
+                 {"hydration", "small"}, {"whiteNoise", "medium"}, {"vinylRecord", "medium"}, {"moonPhase", "medium"},
+                 {"photoFrame", "small"}, {"polaroidMemories", "medium"}, {"storage", "medium"}, {"systemPro", "medium"},
+                 {"cpuTemp", "small"}, {"diskSpeed", "small"}, {"netQuality", "small"}, {"launcher", "small"},
+                 {"appFolder", "small"}, {"volumeSlider", "small"}, {"clipboard", "small"}, {"dropzone", "medium"},
+                 {"aiAgentBoard", "medium"}, {"declarative", "small"}}) {
+            auto defPng = renderThemed(k, sz, "default");
+            auto macPng = renderThemed(k, sz, "macos");
+            expect(defPng != macPng, "default and macos widget themes produce distinct visual renders");
+        }
+    }
+
     // 回归测试 1：从全新未初始化 COM 的 OS 线程多轮顺序调用 dotisle_desktop_preview（完整 JSON 载荷）
     {
         std::atomic<bool> freshOk{false};

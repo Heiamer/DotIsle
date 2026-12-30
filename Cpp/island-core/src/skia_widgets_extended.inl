@@ -225,7 +225,7 @@ Node buildSquareClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
 }
 
 /// 3. 透明玻璃时钟（超大超轻锁屏级通透排版，零多余框线）
-Node buildGlassClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
+[[maybe_unused]] Node buildGlassClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(16.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::Center);
         root->add(UiNode::label(clockText(s.now), w < 140.f ? 22.f : 32.f, 200, p.textPrimary));
@@ -259,10 +259,7 @@ Node buildWorldClockWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     std::vector<WorldCityEntry> cities = s.worldCities;
     if (cities.empty()) {
         cities = {
-            {"北京", s.now.wHour, s.now.wMinute, 0, s.now.wHour >= 6 && s.now.wHour < 18, true},
-            {"东京", (s.now.wHour + 1) % 24, s.now.wMinute, 1, ((s.now.wHour + 1) % 24) >= 6 && ((s.now.wHour + 1) % 24) < 18, true},
-            {"伦敦", (s.now.wHour + 16) % 24, s.now.wMinute, -8, ((s.now.wHour + 16) % 24) >= 6 && ((s.now.wHour + 16) % 24) < 18, true},
-            {"纽约", (s.now.wHour + 11) % 24, s.now.wMinute, -13, ((s.now.wHour + 11) % 24) >= 6 && ((s.now.wHour + 11) % 24) < 18, true},
+            {"本地时间", s.now.wHour, s.now.wMinute, 0, s.now.wHour >= 6 && s.now.wHour < 18, true},
         };
     }
 
@@ -1113,18 +1110,21 @@ Node buildWhiteNoiseWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     return root;
 }
 
-/// 21. 昼夜日照（天文正弦太阳轨迹弧 + 地平线 + 实时太阳光晕点）
+/// 21. 昼夜日照（真实天气日出日落驱动的正弦太阳轨迹弧 + 地平线 + 实时太阳光晕点）
 Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    const float curHour = static_cast<float>(s.now.wHour) + static_cast<float>(s.now.wMinute) / 60.f;
-    const float sunrise = 6.45f;
-    const float sunset = 17.85f;
-    const bool isDay = (curHour >= sunrise && curHour <= sunset);
+    const int nowMin = static_cast<int>(s.now.wHour) * 60 + static_cast<int>(s.now.wMinute);
+    const bool hasSun = (s.weatherSunriseMin >= 0 && s.weatherSunsetMin > s.weatherSunriseMin &&
+                         !s.weatherSunrise.empty() && !s.weatherSunset.empty());
+    const float curHour = static_cast<float>(nowMin) / 60.f;
+    const float riseHour = hasSun ? static_cast<float>(s.weatherSunriseMin) / 60.f : 6.f;
+    const float setHour = hasSun ? static_cast<float>(s.weatherSunsetMin) / 60.f : 18.f;
+    const bool isDay = hasSun ? (nowMin >= s.weatherSunriseMin && nowMin <= s.weatherSunsetMin) : s.weatherIsDay;
     const std::string city = s.weatherCity.empty() ? "本地日照" : s.weatherCity;
 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(iconNode(isDay ? Icon::Sun : Icon::Moon, 18.f, isDay ? p.amber : p.purple, 2.f));
-        root->add(UiNode::label(isDay ? "日落 17:51" : "日出 06:27", 14.f, 700, p.textPrimary));
+        root->add(UiNode::label(hasSun ? (isDay ? ("日落 " + s.weatherSunset) : ("日出 " + s.weatherSunrise)) : "—", 14.f, 700, p.textPrimary));
         return root;
     }
 
@@ -1135,17 +1135,21 @@ Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
     l->add(iconNode(isDay ? Icon::Sun : Icon::Moon, 15.f, isDay ? p.amber : p.purple, 2.f));
     l->add(UiNode::label(city, 13.5f, 700, p.textPrimary));
     head->add(l);
-    head->add(UiNode::label(isDay ? "白昼" : "星夜", 11.5f, 600, isDay ? p.amber : p.purple));
+    head->add(UiNode::label(hasSun ? (isDay ? "白昼" : "星夜") : "等待天气", 11.5f, 600, hasSun ? (isDay ? p.amber : p.purple) : p.textMuted));
     root->add(head);
 
     const float chartW = w - 36.f;
     const float chartH = h >= 260.f ? 170.f : 72.f;
-    root->add(UiNode::custom(chartW, chartH, [curHour, isDay, p](SkCanvas& c, float x, float y, float cw, float ch) {
+    root->add(UiNode::custom(chartW, chartH, [curHour, riseHour, setHour, hasSun, isDay, p](SkCanvas& c, float x, float y, float cw, float ch) {
         const float horizY = y + ch * 0.58f;
         const float amp = ch * 0.40f;
-        // 细地平线
+        const float noonHour = (riseHour + setHour) * 0.5f;
+        const float halfDay = std::max(3.f, (setHour - riseHour) * 0.5f);
+        auto sunVal = [&](float hr) -> float {
+            const float rel = (hr - noonHour) / halfDay;
+            return std::cos(std::clamp(rel, -1.8f, 1.8f) * (kPi * 0.5f));
+        };
         c.drawLine(x, horizY, x + cw, horizY, strokePaint(p.divider, 1.f));
-        // 正弦太阳轨迹（0..24h，12h 最高）
         SkPathBuilder dayPb, nightPb;
         bool inDay = false, inNight = false;
         const int steps = 48;
@@ -1153,7 +1157,7 @@ Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
             const float t = static_cast<float>(i) / static_cast<float>(steps);
             const float hr = t * 24.f;
             const float px = x + cw * t;
-            const float py = horizY - std::sin((hr - 6.f) / 24.f * 2.f * kPi) * amp;
+            const float py = horizY - sunVal(hr) * amp;
             if (py <= horizY) {
                 if (!inDay) { dayPb.moveTo(px, py); inDay = true; } else dayPb.lineTo(px, py);
                 inNight = false;
@@ -1162,22 +1166,32 @@ Node buildDaylightWidget(const WidgetSnapshot& s, const WidgetPalette& p, float 
                 inDay = false;
             }
         }
-        c.drawPath(nightPb.detach(), strokePaint(withAlpha(p.purple, 0.55f), 2.f));
-        c.drawPath(dayPb.detach(), strokePaint(p.amber, 2.5f));
+        c.drawPath(nightPb.detach(), strokePaint(withAlpha(p.purple, hasSun ? 0.55f : 0.25f), 2.f));
+        c.drawPath(dayPb.detach(), strokePaint(hasSun ? p.amber : p.textMuted, 2.5f));
 
-        // 当前太阳/月亮位置点
-        const float st = curHour / 24.f;
-        const float sx = x + cw * st;
-        const float sy = horizY - std::sin((curHour - 6.f) / 24.f * 2.f * kPi) * amp;
-        const uint32_t dotCol = isDay ? p.amber : p.purple;
-        c.drawCircle(sx, sy, 8.5f, fillPaint(withAlpha(dotCol, 0.28f)));
-        c.drawCircle(sx, sy, 4.5f, fillPaint(dotCol));
+        if (hasSun) {
+            const float st = curHour / 24.f;
+            const float sx = x + cw * st;
+            const float sy = horizY - sunVal(curHour) * amp;
+            const uint32_t dotCol = isDay ? p.amber : p.purple;
+            c.drawCircle(sx, sy, 8.5f, fillPaint(withAlpha(dotCol, 0.28f)));
+            c.drawCircle(sx, sy, 4.5f, fillPaint(dotCol));
+        }
     })->setShrink(0.f));
 
     auto foot = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);
-    foot->add(UiNode::label("日出 06:27", 11.5f, 600, p.textSecondary));
-    if (wide) foot->add(UiNode::label("日照 11时24分", 11.f, 500, p.textMuted));
-    foot->add(UiNode::label("日落 17:51", 11.5f, 600, p.textSecondary));
+    if (hasSun) {
+        const int spanMin = std::max(0, s.weatherSunsetMin - s.weatherSunriseMin);
+        foot->add(UiNode::label("日出 " + s.weatherSunrise, 11.5f, 600, p.textSecondary));
+        if (wide) {
+            foot->add(UiNode::label("日照 " + std::to_string(spanMin / 60) + "时" + fmt2(spanMin % 60) + "分", 11.f, 500, p.textMuted));
+        }
+        foot->add(UiNode::label("日落 " + s.weatherSunset, 11.5f, 600, p.textSecondary));
+    } else {
+        foot->add(UiNode::label("日出 —", 11.5f, 600, p.textMuted));
+        if (wide) foot->add(UiNode::label("等待天气日照数据", 11.f, 500, p.textMuted));
+        foot->add(UiNode::label("日落 —", 11.5f, 600, p.textMuted));
+    }
     root->add(foot);
     return root;
 }
@@ -1490,18 +1504,18 @@ Node buildDiskSpeedWidget(const WidgetSnapshot& s, const WidgetPalette& p, float
     return root;
 }
 
-/// 28. 网络延迟监测（心跳延迟柱阵 + 大毫秒数，零灰框套娃）
+/// 28. 网络延迟监测（真实延迟分级信号条 + 毫秒读数，零假数据）
 Node buildNetQualityWidget(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    const float ping = s.netPingMs >= 0.f ? s.netPingMs : 24.f;
     const bool live = (s.netPingMs >= 0.f);
-    const uint32_t col = ping < 50.f ? p.green : (ping < 120.f ? p.amber : p.red);
-    const char* grade = ping < 50.f ? "极佳" : (ping < 120.f ? "良好" : "波动");
+    const float ping = live ? s.netPingMs : 0.f;
+    const uint32_t col = !live ? p.textMuted : (ping < 50.f ? p.green : (ping < 120.f ? p.amber : p.red));
+    const char* grade = !live ? "等待测速" : (ping < 50.f ? "极佳" : (ping < 120.f ? "良好" : "波动"));
     const std::string msStr = live ? std::to_string(static_cast<int>(std::lround(ping))) : "—";
 
     if (h < 100.f) {
         auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
         root->add(iconNode(Icon::Wifi, 17.f, col, 2.f));
-        root->add(UiNode::label(live ? (msStr + " ms") : "监测中", 16.f, 700, p.textPrimary));
+        root->add(UiNode::label(live ? (msStr + " ms") : "—", 16.f, 700, p.textPrimary));
         return root;
     }
 
@@ -1512,26 +1526,25 @@ Node buildNetQualityWidget(const WidgetSnapshot& s, const WidgetPalette& p, floa
     hL->add(iconNode(Icon::Wifi, 15.f, col, 2.f));
     hL->add(UiNode::label("网络延迟", 13.5f, 700, p.textPrimary));
     head->add(hL);
-    head->add(pillTag(live ? grade : "在线", withAlpha(col, 0.16f), col, 11.f));
+    head->add(pillTag(grade, withAlpha(col, 0.16f), col, 11.f));
     root->add(head);
 
     auto num = UiNode::row()->setGap(5.f)->setAlign(Align::End);
-    num->add(UiNode::label(live ? msStr : "18", wide ? 34.f : 28.f, 700, p.textPrimary)->setLineHeight(0.95f));
-    num->add(UiNode::label("ms", 13.f, 600, p.textSecondary)->setLineHeight(1.3f));
+    num->add(UiNode::label(msStr, wide ? 34.f : 28.f, 700, p.textPrimary)->setLineHeight(0.95f));
+    if (live) num->add(UiNode::label("ms", 13.f, 600, p.textSecondary)->setLineHeight(1.3f));
     root->add(num);
 
     const float barW = w - 36.f;
-    root->add(UiNode::custom(barW, 28.f, [p, col, wide](SkCanvas& c, float x, float y, float cw, float ch) {
-        static constexpr float kH[18] = {0.42f, 0.48f, 0.38f, 0.52f, 0.45f, 0.62f, 0.40f, 0.46f, 0.50f,
-                                         0.44f, 0.72f, 0.48f, 0.41f, 0.46f, 0.54f, 0.43f, 0.47f, 0.45f};
-        const int n = wide ? 18 : 10;
-        const float gap = 4.f;
-        const float bw = (cw - gap * static_cast<float>(n - 1)) / static_cast<float>(n);
-        for (int i = 0; i < n; ++i) {
-            const float bh = std::max(6.f, ch * kH[i]);
+    const int litBars = !live ? 0 : (ping < 30.f ? 5 : (ping < 60.f ? 4 : (ping < 110.f ? 3 : (ping < 200.f ? 2 : 1))));
+    root->add(UiNode::custom(barW, 24.f, [col, track = p.trackBg, litBars](SkCanvas& c, float x, float y, float cw, float ch) {
+        constexpr int kSteps = 5;
+        const float gap = 6.f;
+        const float bw = (cw - gap * static_cast<float>(kSteps - 1)) / static_cast<float>(kSteps);
+        for (int i = 0; i < kSteps; ++i) {
+            const float bh = std::max(5.f, ch * (0.28f + 0.18f * static_cast<float>(i)));
             const float bx = x + static_cast<float>(i) * (bw + gap);
-            const uint32_t bc = kH[i] > 0.68f ? p.amber : col;
-            c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(bx, y + ch - bh, bw, bh), 2.5f, 2.5f), fillPaint(bc));
+            c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(bx, y + ch - bh, bw, bh), 3.f, 3.f),
+                        fillPaint(i < litBars ? col : track));
         }
     })->setShrink(0.f));
 
@@ -2159,7 +2172,7 @@ Node buildDeclarativeWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
             else if (dn.icon == "moon") ic = Icon::Moon;
             else if (dn.icon == "clock") ic = Icon::Clock;
             else if (dn.icon == "check") ic = Icon::Check;
-            else if (dn.icon == "music") ic = Icon::Music;
+            else if (dn.icon == "music") ic = Icon::Note;
             else if (dn.icon == "bolt") ic = Icon::Bolt;
             out = iconNode(ic, dn.fontSize > 13.f ? dn.fontSize : 18.f, resolveColor(dn.color, p.blue), 2.f);
         } else if (dn.type == "ring") {

@@ -35,6 +35,8 @@ constexpr float kPad = 18.f;
 
 struct WidgetPalette {
     bool dark = true;
+    bool macos = false;
+    bool macosClearGlass = false;
     uint32_t textPrimary = 0u;
     uint32_t textSecondary = 0u;
     uint32_t textMuted = 0u;
@@ -64,7 +66,9 @@ uint32_t monetTone(uint32_t accentRgb, float hueShift, bool dark) {
 
 WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
     using desktop_glass::WidgetMaterialKind;
+    using desktop_glass::WidgetTheme;
     const auto material = desktop_glass::parseMaterialKind(snap.material, snap.systemDark);
+    const bool isMacOS = (snap.glassParams.widgetTheme == WidgetTheme::MacOS);
     shell.material = material;
     shell.glassParams = snap.glassParams;
     shell.monet = snap.monet;
@@ -72,30 +76,49 @@ WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
     shell.opacity = std::clamp(snap.opacity, 0.1f, 1.f);
 
     bool dark = true;
+    bool colorCardRichTint = false; // 有色深彩渐变卡（非黑曜石底），内部强调色用纯白/高对比柔白避免撞色
+    uint32_t colorCardAccent = 0xFFFFFFFFu;
     switch (material) {
     case WidgetMaterialKind::SolidLight:
         dark = false;
-        shell.solidBgTop = 0xFFFFFFFFu;
-        shell.solidBgBot = 0xFFF4F5F8u;
+        shell.solidBgTop = isMacOS ? 0xFFFFFFFFu : 0xFFFFFFFFu;
+        shell.solidBgBot = isMacOS ? 0xFFF4F5F8u : 0xFFF4F5F8u;
         break;
     case WidgetMaterialKind::SolidDark:
-        shell.solidBgTop = 0xFF23252Bu;
-        shell.solidBgBot = 0xFF17181Du;
+        shell.solidBgTop = isMacOS ? 0xFF1C1C1Eu : 0xFF23252Bu;
+        shell.solidBgBot = isMacOS ? 0xFF141416u : 0xFF17181Du;
         break;
     case WidgetMaterialKind::ColorCard: {
-        const auto card = desktop_glass::computeDynamicCardPalette(snap.kind, snap.weatherCode, snap.weatherIsDay);
+        const auto card = desktop_glass::computeDynamicCardPalette(
+            snap.kind, snap.weatherCode, snap.weatherIsDay, L"", snap.cardColor);
         dark = !card.preferDarkText;
         shell.solidBgTop = argb(0xFF, card.topRgb);
         shell.solidBgBot = argb(0xFF, card.bottomRgb);
+        colorCardAccent = argb(0xFF, card.accentRgb);
+        // 识别饱和彩色渐变卡（含按组件自定义的任意深彩），防止彩色按钮与底色撞色
+        float tr = 0.f, tg = 0.f, tb = 0.f, th = 0.f, ts = 0.f, tl = 0.f;
+        desktop_glass::detail::unpackRgb(card.topRgb, tr, tg, tb);
+        desktop_glass::detail::rgbToHsl(tr, tg, tb, th, ts, tl);
+        colorCardRichTint = dark && (ts >= 0.24f && tl >= 0.14f);
         break;
     }
+    case WidgetMaterialKind::LiquidGlass:
+        // 双主题统一真·晶透玻璃自适应：
+        // - macOS 主题在极亮/纯白壁纸（averageLuma >= 0.72）切浅底清澈水晶+深炭字，彻底杜绝纯白壁纸压灰；
+        //   在中亮彩图/蓝海浪/夜景壁纸保持晶透白字；
+        // - 点屿原生主题采用 0.54 均衡阈值，同样零灰蒙蒙。
+        dark = isMacOS ? (snap.monet.averageLuma < 0.78f) : (snap.monet.averageLuma < 0.56f);
+        break;
     default:
         dark = !snap.monet.preferDarkText;
         break;
     }
     shell.darkSurface = dark;
+    shell.glassTextShadow = (material == WidgetMaterialKind::LiquidGlass && dark);
 
     WidgetPalette p;
+    p.macos = isMacOS;
+    p.macosClearGlass = isMacOS && (material == WidgetMaterialKind::LiquidGlass);
     if (snap.systemHighContrast && snap.highContrastPalette.enabled) {
         const auto& hc = snap.highContrastPalette;
         shell.material = hc.darkSurface ? WidgetMaterialKind::SolidDark : WidgetMaterialKind::SolidLight;
@@ -103,7 +126,9 @@ WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
         shell.solidBgBot = argb(0xFF, hc.windowBg);
         shell.opacity = 1.f;
         shell.darkSurface = hc.darkSurface;
+        shell.glassTextShadow = false;
         p.dark = hc.darkSurface;
+        p.macosClearGlass = false;
         p.textPrimary = argb(0xFF, hc.windowText);
         p.textSecondary = argb(0xFF, hc.windowText);
         p.textMuted = argb(0xFF, hc.disabledText);
@@ -124,14 +149,53 @@ WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
 
     namespace ct = island::accessibility::contrast::tokens;
     p.dark = dark;
+    if (p.macosClearGlass) {
+        if (dark) {
+            // 深/彩壁纸 macOS 液态玻璃：通透纯白单色水晶色阶
+            p.textPrimary = 0xFAFFFFFFu;
+            p.textSecondary = 0xC4FFFFFFu;
+            p.textMuted = 0x82FFFFFFu;
+            p.divider = 0x26FFFFFFu;
+            p.pillBg = 0x26FFFFFFu;
+            p.subtleTileBg = 0x20FFFFFFu;
+            p.subtleBorder = 0x30FFFFFFu;
+            p.trackBg = 0x2CFFFFFFu;
+            p.red = 0xFAFFFFFFu;
+            p.blue = 0xF2FFFFFFu;
+            p.green = 0xE8FFFFFFu;
+            p.amber = 0xF0FFFFFFu;
+            p.purple = 0xE4FFFFFFu;
+            p.onAccent = 0xFF2B3442u;
+            p.weather = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xDCFFFFFFu};
+        } else {
+            // 纯白/浅亮壁纸 macOS 液态玻璃：清澈透明水晶底 + 温润深炭墨水单色阶（绝不灰蒙蒙）
+            p.textPrimary = 0xEA1C1F26u;
+            p.textSecondary = 0xA81C1F26u;
+            p.textMuted = 0x6E1C1F26u;
+            p.divider = 0x1A000000u;
+            p.pillBg = 0x12000000u;
+            p.subtleTileBg = 0x0E000000u;
+            p.subtleBorder = 0x18000000u;
+            p.trackBg = 0x1A000000u;
+            p.red = 0xE01C1F26u;
+            p.blue = 0xDC1C1F26u;
+            p.green = 0xD81C1F26u;
+            p.amber = 0xDC1C1F26u;
+            p.purple = 0xD41C1F26u;
+            p.onAccent = 0xFAFFFFFFu;
+            p.weather = {0xE01C1F26u, 0xE01C1F26u, 0xE01C1F26u, 0xB81C1F26u};
+        }
+        return p;
+    }
+
     const uint32_t ink = dark ? ct::kWidgetDarkInk : ct::kWidgetLightInk;
     p.textPrimary = argb(0xFF, ink);
-    p.textSecondary = argbF(dark ? 0.78f : 0.72f, ink);
+    p.textSecondary = argbF(dark ? 0.80f : 0.72f, ink);
     p.textMuted = argbF(dark ? ct::kWidgetDarkMutedAlpha : ct::kWidgetLightMutedAlpha, ink);
-    p.divider = argbF(dark ? 0.18f : 0.14f, ink);
-    p.pillBg = argbF(dark ? 0.14f : 0.08f, ink);
-    p.subtleTileBg = argbF(dark ? 0.09f : 0.06f, ink);
-    p.subtleBorder = argbF(dark ? 0.16f : 0.12f, ink);
+    p.divider = argbF(dark ? 0.18f : 0.12f, ink);
+    p.pillBg = argbF(dark ? 0.18f : 0.08f, ink);
+    p.subtleTileBg = argbF(dark ? 0.14f : 0.055f, ink);
+    p.subtleBorder = argbF(dark ? 0.22f : 0.10f, ink);
     p.trackBg = argbF(dark ? ct::kWidgetDarkTrackAlpha : ct::kWidgetLightTrackAlpha, ink);
     if (material == WidgetMaterialKind::MonetFrost) {
         const uint32_t a = snap.monet.accentRgb;
@@ -142,6 +206,33 @@ WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
         p.purple = monetTone(a, -46.f, dark);
         p.onAccent = dark ? 0xFF181A20u : 0xFFFFFFFFu;
         p.weather = {p.amber, p.amber, p.textPrimary, p.blue};
+    } else if (colorCardRichTint) {
+        // 现代彩色渐变卡片内部：统一纯净白阶 + 专属点缀色，绝不与饱和底色撞色！
+        p.textPrimary = 0xFAFFFFFFu;
+        p.textSecondary = 0xD2FFFFFFu;
+        p.textMuted = 0x98FFFFFFu;
+        p.divider = 0x28FFFFFFu;
+        p.pillBg = 0x28FFFFFFu;
+        p.subtleTileBg = 0x22FFFFFFu;
+        p.subtleBorder = 0x30FFFFFFu;
+        p.trackBg = 0x30FFFFFFu;
+        p.red = 0xFAFFFFFFu;
+        p.blue = 0xFAFFFFFFu;
+        p.green = 0xFAFFFFFFu;
+        p.amber = colorCardAccent;
+        p.purple = 0xF0FFFFFFu;
+        p.onAccent = 0xFF1C1C1Eu;
+        p.weather = {0xFFFFD60Au, 0xFFFDE68Au, 0xFFFFFFFFu, 0xFFE0F2FEu};
+    } else if (isMacOS || material == WidgetMaterialKind::ColorCard) {
+        // macOS 主题及所有官方标准彩色动态卡（纯白卡 / 石墨黑卡）：统一现代高对比系统色
+        p.red = dark ? 0xFFFF453Au : 0xFFFF3B30u;
+        p.blue = dark ? 0xFF0A84FFu : 0xFF007AFFu;
+        p.green = dark ? 0xFF30D158u : 0xFF34C759u;
+        p.amber = dark ? 0xFFFF9F0Au : 0xFFFF9500u;
+        p.purple = dark ? 0xFFBF5AF2u : 0xFFAF52DEu;
+        p.weather.cloud = dark ? 0xFFFFFFFFu : 0xFF525A66u;
+        p.weather.sun = dark ? 0xFFFFD60Au : 0xFFFF9500u;
+        p.weather.moon = dark ? 0xFFFFE08Au : 0xFF5E5CE6u;
     } else {
         p.red = dark ? ct::kWidgetDarkRed : ct::kWidgetLightRed;
         p.blue = dark ? ct::kWidgetDarkBlue : ct::kWidgetLightBlue;
@@ -307,9 +398,9 @@ float squareRadius(float angle, float half) {
 }
 
 void drawHands(SkCanvas& c, const SYSTEMTIME& t, float cx, float cy, float r, const WidgetPalette& p, uint32_t secondColor) {
-    const float sec = static_cast<float>(t.wSecond);
-    const float minute = t.wMinute + sec / 60.f;
-    const float hour = t.wHour % 12 + minute / 60.f;
+    const float sec = static_cast<float>(t.wSecond) + static_cast<float>(t.wMilliseconds) / 1000.f;
+    const float minute = static_cast<float>(t.wMinute) + sec / 60.f;
+    const float hour = static_cast<float>(t.wHour % 12) + minute / 60.f;
     const auto hand = [&](float turns, float from, float to, float width, uint32_t color) {
         const float a = turns * 2.f * kPi - kPi * 0.5f;
         c.drawLine(cx + std::cos(a) * from, cy + std::sin(a) * from,
@@ -1495,8 +1586,69 @@ Node buildQuickToggleWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
 }
 
 #include "skia_widgets_extended.inl"
+#include "skia_widgets_macos.inl"
 
 using Builder = Node (*)(const WidgetSnapshot&, const WidgetPalette&, float, float);
+
+constexpr std::pair<std::wstring_view, Builder> kMacOSBuilders[] = {
+    // 核心 16 款主力小组件
+    {L"clock", macos_theme::buildClock},
+    {L"calendar", macos_theme::buildCalendar},
+    {L"todos", macos_theme::buildTodos},
+    {L"focus", macos_theme::buildFocus},
+    {L"weather", macos_theme::buildWeather},
+    {L"lunarCalendar", macos_theme::buildLunarCalendar},
+    {L"music", macos_theme::buildMusic},
+    {L"vinylRecord", macos_theme::buildVinylRecord},
+    {L"moonPhase", macos_theme::buildMoonPhase},
+    {L"photoFrame", macos_theme::buildPhotoFrame},
+    {L"quote", macos_theme::buildQuote},
+    {L"system", macos_theme::buildSystem},
+    {L"aiQuota", macos_theme::buildAiQuota},
+    {L"wireless", macos_theme::buildWireless},
+    {L"netSpeed", macos_theme::buildNetSpeed},
+    {L"quickToggle", macos_theme::buildQuickToggle},
+    // 扩展全量小组件（实现 54/54 + hydration 别名 100% 全覆盖）
+    {L"analogClock", macos_theme::buildMinimalDialClock},
+    {L"squareClock", macos_theme::buildSquareClock},
+    {L"glassClock", macos_theme::buildLiquidGlassClock},
+    {L"worldClock", macos_theme::buildWorldClock},
+    {L"yearProgress", macos_theme::buildYearProgress},
+    {L"uptime", macos_theme::buildUptime},
+    {L"note", macos_theme::buildNote},
+    {L"anniversary", macos_theme::buildAnniversary},
+    {L"countdown", macos_theme::buildCountdown},
+    {L"schedule", macos_theme::buildSchedule},
+    {L"today", macos_theme::buildTodayUpNext},
+    {L"miniCalendar", macos_theme::buildDateCard},
+    {L"pomodoro", macos_theme::buildFocus},
+    {L"focusStats", macos_theme::buildScreenTime},
+    {L"screenTime", macos_theme::buildScreenTime},
+    {L"activityRings", macos_theme::buildActivityRings},
+    {L"habitTracker", macos_theme::buildHabitTracker},
+    {L"waterGoal", macos_theme::buildWaterGoal},
+    {L"hydration", macos_theme::buildWaterGoal},
+    {L"whiteNoise", macos_theme::buildWhiteNoise},
+    {L"daylight", macos_theme::buildDaylight},
+    {L"weatherForecast", macos_theme::buildWeather},
+    {L"battery", macos_theme::buildWireless},
+    {L"storage", macos_theme::buildStorage},
+    {L"systemPro", macos_theme::buildSystemPro},
+    {L"cpuTemp", macos_theme::buildCpuTemp},
+    {L"diskSpeed", macos_theme::buildDiskSpeed},
+    {L"netQuality", macos_theme::buildNetQuality},
+    {L"quickDock", macos_theme::buildQuickToggle},
+    {L"shortcuts", macos_theme::buildQuickToggle},
+    {L"launcher", macos_theme::buildLauncher},
+    {L"appFolder", macos_theme::buildAppFolder},
+    {L"volumeSlider", macos_theme::buildVolumeSlider},
+    {L"clipboard", macos_theme::buildClipboard},
+    {L"dropzone", macos_theme::buildDropzone},
+    {L"polaroidMemories", macos_theme::buildPolaroidMemories},
+    {L"aiAgentBoard", macos_theme::buildAiAgentBoard},
+    {L"flipClock", macos_theme::buildCityDigitalClock},
+    {L"declarative", macos_theme::buildDeclarative},
+};
 
 constexpr std::pair<std::wstring_view, Builder> kBuilders[] = {
     // 核心 16 款主力小组件
@@ -1506,7 +1658,7 @@ constexpr std::pair<std::wstring_view, Builder> kBuilders[] = {
     {L"quote", buildQuoteWidget}, {L"system", buildSystemWidget}, {L"aiQuota", buildAiQuotaWidget},
     {L"wireless", buildWirelessWidget}, {L"netSpeed", buildNetSpeedWidget}, {L"quickToggle", buildQuickToggleWidget},
     // 扩展 35 款全量原创 Skia+Yoga 小组件（实现 51/51 全覆盖）
-    {L"analogClock", buildAnalogClockWidget}, {L"squareClock", buildSquareClockWidget}, {L"glassClock", buildGlassClockWidget},
+    {L"analogClock", buildAnalogClockWidget}, {L"squareClock", buildSquareClockWidget}, {L"glassClock", macos_theme::buildLiquidGlassClock},
     {L"worldClock", buildWorldClockWidget}, {L"yearProgress", buildYearProgressWidget}, {L"uptime", buildUptimeWidget},
     {L"note", buildNoteWidget}, {L"anniversary", buildAnniversaryWidget}, {L"countdown", buildCountdownWidget},
     {L"schedule", buildScheduleWidget}, {L"today", buildTodayWidget}, {L"miniCalendar", buildMiniCalendarWidget},
@@ -1523,7 +1675,28 @@ constexpr std::pair<std::wstring_view, Builder> kBuilders[] = {
     {L"flipClock", buildFlipClockWidget}, {L"declarative", buildDeclarativeWidget},
 };
 
-Builder findBuilder(std::wstring_view kind) noexcept {
+constexpr bool allDefaultBuildersHaveMacOSVariant() noexcept {
+    for (const auto& [name, _] : kBuilders) {
+        bool found = false;
+        for (const auto& [mName, mFn] : kMacOSBuilders) {
+            if (mName == name && mFn != nullptr) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+static_assert(allDefaultBuildersHaveMacOSVariant(),
+              "Every widget kind in kBuilders must have an explicit macOS theme builder in kMacOSBuilders");
+
+Builder findBuilder(std::wstring_view kind, bool macosTheme = false) noexcept {
+    if (macosTheme) {
+        for (const auto& [name, builder] : kMacOSBuilders) {
+            if (name == kind) return builder;
+        }
+    }
     for (const auto& [name, builder] : kBuilders) {
         if (name == kind) return builder;
     }
@@ -1545,11 +1718,21 @@ bool renderSkiaWidget(
     uint32_t& outPxW,
     uint32_t& outPxH,
     std::vector<skia_ui::HitBox>* outHits) {
-    const Builder build = findBuilder(snap.kind);
+    const bool macosTheme = (snap.glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS);
+    const Builder build = findBuilder(snap.kind, macosTheme);
     if (!build) return false;
     ShellStyle shell;
     const WidgetPalette palette = makePalette(snap, shell);
-    shell.cornerRadius = desktop_glass::cornerRadiusForPreset(snap.glassParams.cornerPreset, dipW, dipH);
+    const auto matKind = desktop_glass::parseMaterialKind(snap.material, snap.systemDark);
+    if (snap.kind == L"glassClock" &&
+        desktop_glass::materialNeedsBackdrop(matKind) &&
+        !snap.systemHighContrast &&
+        snap.clockFace != "rim" && snap.clockFace != "digitalRim") {
+        // 无底框 3D 液态玻璃雕塑数字时钟直接悬浮于壁纸之上，跳过卡片外壳绘制
+        shell.frameless = true;
+    }
+    shell.cornerRadius = desktop_glass::cornerRadiusForPreset(
+        snap.glassParams.cornerPreset, dipW, dipH, snap.glassParams.widgetTheme);
     shell.cursorHighlight = snap.cursorHighlight;
     shell.stackSize = snap.stackSize;
     shell.stackIndex = snap.stackIndex;

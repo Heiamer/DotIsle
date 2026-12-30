@@ -342,6 +342,9 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 		if cp, ok := g["cornerPreset"].(string); !ok || (cp != "small" && cp != "medium" && cp != "large") {
 			g["cornerPreset"] = "medium"
 		}
+		if wt, ok := g["widgetTheme"].(string); !ok || (wt != "default" && wt != "macos") {
+			g["widgetTheme"] = "default"
+		}
 		if _, ok := g["customFontFamily"].(string); !ok {
 			g["customFontFamily"] = ""
 		}

@@ -40,11 +40,14 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		return a.appleWidgetsGridSection(p, s, &t, x+16, y, w-32)
 	}
 
+	if !enableWidgetStudioAI && a.widgetModeTab == 2 {
+		a.widgetModeTab = 0
+	}
 	y = a.widgetTopModeBar(&t, x, y, w)
 	if a.widgetModeTab == 1 {
 		return a.widgetDeckPage(&t, x, y, w)
 	}
-	if a.widgetModeTab == 2 {
+	if enableWidgetStudioAI && a.widgetModeTab == 2 {
 		return a.widgetStudioPage(&t, x, y, w)
 	}
 
@@ -111,16 +114,33 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			return
 		}
 		a.pushToast("正在添加「" + widgetKindLabel(kind) + "」到桌面…")
-		a.command("widgetAdd", map[string]any{
-			"kind": kind, "size": resolvedWidgetSize(kind, a.widgetLibrarySize()), "style": "original",
-			"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
-		})
+		a.command("widgetAdd", a.widgetAddPayload(kind, resolvedWidgetSize(kind, a.widgetLibrarySize())))
 	}).Key("wl-add").Label("wl-add")
 	ry += 44
 	rule60(&t, rightX, ry, rightW)
 	ry += 14
 
-	// 五档光学材质 2 列紧凑网格（3 行共 114px，给检查器底部留足 180px+ 从容呼吸空白）
+	// 小组件视觉主题一键切换（点屿原生 / macOS 主题）
+	cfg := a.widgetGlassSettings()
+	wtKey, _ := cfg["widgetTheme"].(string)
+	wtIdx := 0
+	if wtKey == "macos" {
+		wtIdx = 1
+	}
+	heading60("小组件主题", rx, ry, 13, t.text, rw)
+	ry += 24
+	segmented60(&t, []string{"点屿原生", "macOS 主题"}, rx, ry, rw, 30, wtIdx, func(i int) {
+		wt := "default"
+		if i == 1 {
+			wt = "macos"
+		}
+		a.updateWidgetGlass(map[string]any{"widgetTheme": wt})
+	})
+	ry += 42
+	rule60(&t, rightX, ry, rightW)
+	ry += 14
+
+	// 五档光学材质 2 列紧凑网格（3 行共 114px，给检查器底部留足呼吸空白）
 	heading60("材质", rx, ry, 13, t.text, rw)
 	ry += 24
 	matSwatches := map[string]uint32{
@@ -159,6 +179,46 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		})
 	}
 	ry += float32((len(widgetMaterials)+1)/2)*38 + 4
+
+	// 当材质为彩色动态卡时，提供按当前选中组件独立定制的 ColorPicker 取色板入口
+	if a.widgetLibraryMaterial() == "colorCard" && hasSelection {
+		customHex := a.widgetLibraryCardColor(selectedKind)
+		defRGB := widgetDefaultCardColorRGB(selectedKind)
+		curRGB := defRGB
+		hexText := "自动语义色"
+		if parsed, ok := parseHexColor(customHex); ok {
+			curRGB = parsed
+			hexText = strings.ToUpper(customHex)
+		}
+		label60("彩卡颜色 · "+widgetKindLabel(selectedKind), rx, ry+4, 12, t.secondary, 500, rw)
+		ry += 24
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Left(rx), style.Top(ry+3),
+			style.Width(26), style.Height(26), style.Radius(7),
+			style.Background(Col(curRGB)),
+			style.BorderWidth(1), style.BorderColor(AlphaCol(t.text, 0.16)),
+		).IgnoreInput(true)
+		pickerKey := "wl-card-color-" + selectedKind
+		targetKind := selectedKind
+		pickW := rw - 34
+		if customHex != "" {
+			pickW = rw - 34 - 66
+		}
+		pickBtn := Button60(&t, pickerKey, rx+34, ry, pickW, 32, hexText, "", ButtonKindSecondary, true, func() {
+			a.openPickerCallback(pickerKey, widgetKindLabel(targetKind)+" · 彩卡颜色", curRGB, defRGB, func(hex string) {
+				a.setWidgetLibraryCardColor(targetKind, hex)
+			}, func() {
+				a.setWidgetLibraryCardColor(targetKind, "")
+			})
+		})
+		a.anchorPicker(pickBtn, pickerKey)
+		if customHex != "" {
+			Button60(&t, "wl-card-color-reset", rx+rw-58, ry, 58, 32, "自动", "", ButtonKindSecondary, true, func() {
+				a.setWidgetLibraryCardColor(targetKind, "")
+			})
+		}
+		ry += 40
+	}
 
 	ry += 6
 	rule60(&t, rightX, ry, rightW)
@@ -207,7 +267,6 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	ry += 14
 
 	// 光学玻璃、圆角与桌面网格精调摘要/展开
-	cfg := a.widgetGlassSettings()
 	mode, _ := cfg["backdropMode"].(string)
 	isLive := mode == "live"
 	heading60("背景与圆角", rx, ry, 13, t.text, rw-72)
@@ -216,7 +275,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			"backdropMode": "wallpaper", "refraction": 0.65, "dispersion": 0.35,
 			"blur": 0.55, "saturation": 1.35, "specularAngle": 135.0,
 			"borderEnabled": true, "tintStrength": 0.32, "pauseOnOccluded": true,
-			"liveCaptureFps": 30.0, "cornerPreset": "medium",
+			"liveCaptureFps": 30.0, "cornerPreset": "medium", "widgetTheme": "default",
 			"marginLeft": 16.0, "marginTop": 16.0, "marginRight": 16.0, "marginBottom": 16.0,
 		})
 	})
@@ -362,10 +421,7 @@ func (a *App) appleWidgetsGridSection(p *Palette, s *themes.Scheme, t *tokens60,
 					a.widgetLibraryState().selected = entry.kind
 					a.setWidgetSize(entry.kind, size)
 					a.pushToast("正在添加「" + entry.label + "」到桌面…")
-					a.command("widgetAdd", map[string]any{
-						"kind": entry.kind, "size": size, "style": "original",
-						"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
-					})
+					a.command("widgetAdd", a.widgetAddPayload(entry.kind, size))
 				})
 		}
 		y += float32((len(cards)+columns-1)/columns)*(cardH+gap) + 12

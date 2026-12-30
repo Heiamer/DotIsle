@@ -29,6 +29,7 @@ type widgetLibraryEntry struct{ kind, label string }
 type widgetLibraryState struct {
 	query      string
 	selected   string
+	cardColors map[string]string
 	previews   map[widgetPreviewKey]widgetPreviewResult
 	pending    bool
 	previewGen uint64
@@ -84,6 +85,7 @@ var widgetLegacyKindLabels = map[string]string{
 	"whiteNoise": "白噪音氛围", "daylight": "昼夜日照", "miniCalendar": "极简周历",
 	"glassClock": "透明玻璃时钟", "squareClock": "方形刻度表盘",
 	"weatherForecast": "多维气象预报", "netQuality": "网络延迟监测",
+	"declarative": "自定义声明式组件",
 }
 
 // 全量 50 款原生 Skia + Yoga 桌面小组件（效率与日程 21 / 音乐与桌搭 13 / 硬件与性能 16）。
@@ -109,7 +111,7 @@ var widgetKindLabels = []widgetLibraryEntry{
 	{"appFolder", "应用文件夹"}, {"volumeSlider", "音量与亮度"},
 	{"clipboard", "剪贴板速览"}, {"dropzone", "文件暂存台"},
 	{"polaroidMemories", "时光拍立得相册"}, {"aiAgentBoard", "AI Agent 看板"},
-	{"flipClock", "拟物翻页时钟"}, {"declarative", "自定义声明式组件"},
+	{"flipClock", "拟物翻页时钟"},
 }
 
 // 桌面小组件提供 5 档材质，涵盖晶透玻璃、莫奈毛玻璃、彩色动态卡与纯色极简。
@@ -171,6 +173,87 @@ func (a *App) setWidgetLibraryValue(key, value string) {
 
 func (a *App) widgetLibraryMaterial() string {
 	return normalizeWidgetMaterial(a.widgetLibraryValue("_material", ""), a.Prefs.Dark)
+}
+
+// widgetLibraryCardColor 返回组件库中指定组件类型（kind）当前自定义的彩色动态卡色值（留空表示自动语义色）。
+func (a *App) widgetLibraryCardColor(kind string) string {
+	if kind == "" || a.widgetLibrary == nil || a.widgetLibrary.cardColors == nil {
+		return ""
+	}
+	return strings.TrimSpace(a.widgetLibrary.cardColors[kind])
+}
+
+// setWidgetLibraryCardColor 按组件类型（kind）独立设置或清除画廊中的彩卡自定义颜色，并立即刷新对应预览。
+func (a *App) setWidgetLibraryCardColor(kind, hex string) {
+	if kind == "" {
+		return
+	}
+	st := a.widgetLibraryState()
+	if st.cardColors == nil {
+		st.cardColors = map[string]string{}
+	}
+	hex = strings.TrimSpace(hex)
+	if hex == "" {
+		delete(st.cardColors, kind)
+	} else {
+		st.cardColors[kind] = hex
+	}
+	a.cancelPendingWidgetPreviews()
+	a.Refresh()
+}
+
+// widgetDefaultCardColorRGB 返回某组件类型在彩色动态卡材质下的默认语义参考色（供取色板打开时初值对齐）。
+func widgetDefaultCardColorRGB(kind string) uint32 {
+	switch kind {
+	case "weather", "weatherForecast", "daylight":
+		return 0x2C76D6
+	case "music", "vinylRecord":
+		return 0xA92D4B
+	case "hydration", "waterGoal":
+		return 0x2D7FB8
+	case "habitTracker", "uptime":
+		return 0x256B54
+	case "whiteNoise":
+		return 0x245F70
+	case "focus", "pomodoro":
+		return 0xB44B32
+	case "anniversary":
+		return 0xB04865
+	case "countdown", "yearProgress":
+		return 0xA3682E
+	case "quickToggle", "quickDock", "shortcuts", "launcher", "appFolder", "volumeSlider", "dropzone":
+		return 0x354574
+	case "quote", "polaroidMemories":
+		return 0x423A63
+	case "moonPhase", "aiQuota", "aiAgentBoard", "declarative":
+		return 0x242D4A
+	case "clock", "analogClock", "worldClock", "squareClock", "glassClock", "flipClock",
+		"systemPro", "netSpeed", "netQuality", "diskSpeed", "cpuTemp", "activityRings":
+		return 0x22242B
+	case "note":
+		return 0xFBF7EE
+	default:
+		return 0xF5F6FA
+	}
+}
+
+// widgetAddPayload 构建 widgetAdd 命令参数，当材质为彩色动态卡且当前组件已自定义颜色时自动附带 config.cardColor。
+func (a *App) widgetAddPayload(kind, size string) map[string]any {
+	mat := a.widgetLibraryMaterial()
+	payload := map[string]any{
+		"kind":     kind,
+		"size":     size,
+		"style":    "original",
+		"scale":    1.25,
+		"material": mat,
+		"opacity":  a.widgetLibraryOpacity(),
+	}
+	if mat == "colorCard" {
+		if hex := a.widgetLibraryCardColor(kind); hex != "" {
+			payload["config"] = map[string]any{"cardColor": hex}
+		}
+	}
+	return payload
 }
 
 func (a *App) widgetLibraryOpacity() float64 {
@@ -577,10 +660,7 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 			if !ok {
 				return
 			}
-			a.command("widgetAdd", map[string]any{
-				"kind": kind, "size": resolvedWidgetSize(kind, a.widgetLibrarySize()), "style": "original",
-				"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
-			})
+			a.command("widgetAdd", a.widgetAddPayload(kind, resolvedWidgetSize(kind, a.widgetLibrarySize())))
 		})
 	return y + panelH
 }
@@ -668,6 +748,7 @@ func (a *App) widgetGlassSettings() map[string]any {
 		"pauseOnOccluded":  true,
 		"liveCaptureFps":   30.0,
 		"cornerPreset":     "medium",
+		"widgetTheme":      "default",
 		"marginLeft":       16.0,
 		"marginTop":        16.0,
 		"marginRight":      16.0,
@@ -683,6 +764,9 @@ func (a *App) widgetGlassSettings() map[string]any {
 	}
 	if cp, ok := raw["cornerPreset"].(string); ok && (cp == "small" || cp == "medium" || cp == "large") {
 		out["cornerPreset"] = cp
+	}
+	if wt, ok := raw["widgetTheme"].(string); ok && (wt == "default" || wt == "macos") {
+		out["widgetTheme"] = wt
 	}
 	if cf, ok := raw["customFontFamily"].(string); ok {
 		out["customFontFamily"] = cf
@@ -755,9 +839,13 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		} else if cp == "large" {
 			cpText = "大圆角"
 		}
+		themeText := "点屿原生"
+		if wt, _ := cfg["widgetTheme"].(string); wt == "macos" {
+			themeText = "macOS 主题"
+		}
 		refr, _ := stateFloat(cfg, "refraction")
 		heading60("光学玻璃、圆角与桌面网格", x+18, y+15, 14, t.text, 210)
-		summary := fmt.Sprintf("%s  ·  %s  ·  折射 %d%%", modeText, cpText, int(math.Round(refr*100)))
+		summary := fmt.Sprintf("%s  ·  %s  ·  %s  ·  折射 %d%%", themeText, modeText, cpText, int(math.Round(refr*100)))
 		label60(summary, x+210, y+17, 12, t.secondary, 400, max(120, w-360)).Style(mygostyle.Overflow(mygostyle.Clip))
 		Button60(&t, "wg-expand", x+w-108, y+11, 90, 28, "展开精调", "", 1, true, func() {
 			a.widgetGlassExpanded = true
@@ -766,9 +854,9 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		return y + barH
 	}
 
-	panelH := float32(416)
+	panelH := float32(458)
 	if isLive {
-		panelH = 468
+		panelH = 510
 	}
 	card60(&t, x, y, w, panelH, themes.RadiusCard60)
 	heading60("光学玻璃、圆角与桌面网格", x+24, y+16, 15, t.text, w-256)
@@ -789,6 +877,7 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 			"pauseOnOccluded":  true,
 			"liveCaptureFps":   30.0,
 			"cornerPreset":     "medium",
+			"widgetTheme":      "default",
 			"marginLeft":       16.0,
 			"marginTop":        16.0,
 			"marginRight":      16.0,
@@ -797,13 +886,28 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		})
 	})
 
+	// 桌面小组件视觉主题切换（点屿原生 / macOS 主题）
+	wtKey, _ := cfg["widgetTheme"].(string)
+	wtIdx := 0
+	if wtKey == "macos" {
+		wtIdx = 1
+	}
+	Label("小组件主题", x+24, y+56, 12, s.OnSurface, true, 120)
+	segmented60(&t, []string{"点屿原生", "macOS 主题"}, x+132, y+50, w-156, 32, wtIdx, func(i int) {
+		wt := "default"
+		if i == 1 {
+			wt = "macos"
+		}
+		a.updateWidgetGlass(map[string]any{"widgetTheme": wt})
+	})
+
 	// 双模背景采样分段切换
 	modeIdx := 0
 	if isLive {
 		modeIdx = 1
 	}
-	Label("背景采样模式", x+24, y+56, 12, s.OnSurface, true, 120)
-	segmented60(&t, []string{"壁纸直读（节能莫奈）", "实时映出背后窗口"}, x+132, y+50, w-156, 32, modeIdx, func(i int) {
+	Label("背景采样模式", x+24, y+98, 12, s.OnSurface, true, 120)
+	segmented60(&t, []string{"壁纸直读（节能莫奈）", "实时映出背后窗口"}, x+132, y+92, w-156, 32, modeIdx, func(i int) {
 		m := "wallpaper"
 		if i == 1 {
 			m = "live"
@@ -817,18 +921,18 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	rightX := x + 24 + halfW + colGap
 
 	pauseOnOccluded, _ := cfg["pauseOnOccluded"].(bool)
-	Label("全屏/最大化遮挡自动休眠", x+24, y+98, 12, s.OnSurface, true, halfW-64)
-	Switch(p, "wg-pause-occluded", x+24+halfW-52, y+94, pauseOnOccluded, func() {
+	Label("全屏/最大化遮挡自动休眠", x+24, y+140, 12, s.OnSurface, true, halfW-64)
+	Switch(p, "wg-pause-occluded", x+24+halfW-52, y+136, pauseOnOccluded, func() {
 		a.updateWidgetGlass(map[string]any{"pauseOnOccluded": !pauseOnOccluded})
 	})
 
 	borderEnabled, _ := cfg["borderEnabled"].(bool)
-	Label("玻璃菲涅尔高光描边", rightX, y+98, 12, s.OnSurface, true, halfW-64)
-	Switch(p, "wg-border-enabled", rightX+halfW-52, y+94, borderEnabled, func() {
+	Label("玻璃菲涅尔高光描边", rightX, y+140, 12, s.OnSurface, true, halfW-64)
+	Switch(p, "wg-border-enabled", rightX+halfW-52, y+136, borderEnabled, func() {
 		a.updateWidgetGlass(map[string]any{"borderEnabled": !borderEnabled})
 	})
 
-	rule60(&t, x+24, y+132, w-48)
+	rule60(&t, x+24, y+174, w-48)
 
 	// 6 项光学精调滑块（2 列 × 3 行）
 	type glassSlider struct {
@@ -848,7 +952,7 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		col := i % 2
 		row := i / 2
 		sx := x + 24 + float32(col)*(halfW+colGap)
-		sy := y + 144 + float32(row)*54
+		sy := y + 186 + float32(row)*54
 		cur, _ := stateFloat(cfg, item.key)
 		frac := clamp01((cur - item.min) / (item.max - item.min))
 		valLabel := fmt.Sprintf("%d%%", int(math.Round(cur*100)))
@@ -869,7 +973,7 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	}
 
 	// 三档圆角 + 四边独立安全边距
-	rule60(&t, x+24, y+310, w-48)
+	rule60(&t, x+24, y+352, w-48)
 	cpKey, _ := cfg["cornerPreset"].(string)
 	cpIdx := 1
 	if cpKey == "small" {
@@ -877,8 +981,8 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	} else if cpKey == "large" {
 		cpIdx = 2
 	}
-	Label("全局圆角档位", x+24, y+326, 12, s.OnSurface, true, 100)
-	segmented60(&t, []string{"小圆角 (20)", "中圆角 (28)", "大圆角 (38)"}, x+132, y+320, w-156, 32, cpIdx, func(i int) {
+	Label("全局圆角档位", x+24, y+368, 12, s.OnSurface, true, 100)
+	segmented60(&t, []string{"小圆角 (20)", "中圆角 (28)", "大圆角 (38)"}, x+132, y+362, w-156, 32, cpIdx, func(i int) {
 		presets := []string{"small", "medium", "large"}
 		a.updateWidgetGlass(map[string]any{"cornerPreset": presets[i]})
 	})
@@ -892,7 +996,7 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	for i, m := range margins {
 		m := m
 		mx := x + 24 + float32(i)*(mColW+12)
-		my := y + 362
+		my := y + 404
 		cur, _ := stateFloat(cfg, m.key)
 		Label(fmt.Sprintf("%s %dpx", m.label, int(math.Round(cur))), mx, my, 11, s.OnSurfaceVariant, true, mColW)
 		Slider(p, "wg-margin-"+m.key, mx, my+18, mColW, 22, clamp01(cur/160.0), true, func(f float64) {
@@ -901,7 +1005,7 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 	}
 
 	if isLive {
-		rule60(&t, x+24, y+410, w-48)
+		rule60(&t, x+24, y+452, w-48)
 		fpsVal, _ := stateFloat(cfg, "liveCaptureFps")
 		fpsOpts := []int{15, 30, 45, 60}
 		fpsLabels := []string{"15 FPS", "30 FPS（均衡）", "45 FPS", "60 FPS"}
@@ -911,8 +1015,8 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 				fpsIdx = i
 			}
 		}
-		Label("实时采样上限", x+24, y+428, 12, s.OnSurface, true, 120)
-		segmented60(&t, fpsLabels, x+132, y+422, w-156, 32, fpsIdx, func(i int) {
+		Label("实时采样上限", x+24, y+470, 12, s.OnSurface, true, 120)
+		segmented60(&t, fpsLabels, x+132, y+464, w-156, 32, fpsIdx, func(i int) {
 			a.updateWidgetGlass(map[string]any{"liveCaptureFps": float64(fpsOpts[i])})
 		})
 	}
@@ -1776,7 +1880,13 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 		}
 		hidden, _ := widget["hidden"].(bool)
 		stackID := stateString(widget, "", "stackId")
-		Panel(p, x, y, w, 168, s.Container)
+		cfgMap, _ := widget["config"].(map[string]any)
+		cardColor := strings.TrimSpace(stateString(cfgMap, "", "cardColor"))
+		rowH := float32(168)
+		if curMat == "colorCard" {
+			rowH = 212
+		}
+		Panel(p, x, y, w, rowH, s.Container)
 		Label(fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
 			x+22, y+16, 15, s.OnSurface, true, w-300)
 		Label(fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
@@ -1812,7 +1922,48 @@ func (a *App) widgetRows(p *Palette, x, y, w float32) float32 {
 					a.command("widgetUpdate", map[string]any{"id": id, "material": mat.key})
 				})
 		}
-		y += 180
+		if curMat == "colorCard" {
+			Label("彩卡色", x+22, y+168, 11, s.OnSurfaceVariant, true, 44)
+			defRGB := widgetDefaultCardColorRGB(kind)
+			curRGB := defRGB
+			colorDesc := "自动语义色"
+			if parsed, ok := parseHexColor(cardColor); ok {
+				curRGB = parsed
+				colorDesc = strings.ToUpper(cardColor)
+			}
+			ui.Box().Style(
+				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x+68), mygostyle.Top(y+164),
+				mygostyle.Width(24), mygostyle.Height(24), mygostyle.Radius(7),
+				mygostyle.Background(Col(curRGB)),
+				mygostyle.BorderWidth(1), mygostyle.BorderColor(AlphaCol(s.OnSurface, 0.16)),
+			).IgnoreInput(true)
+			pickerKey := "widget-card-color-" + id
+			widgetID := id
+			widgetKind := kind
+			pickBtn := Button(p, pickerKey, x+100, y+160, 128, 32, colorDesc, "", true, a.Connected, func() {
+				a.openPickerCallback(pickerKey, kindLabel(widgetKind)+" · 彩卡颜色", curRGB, defRGB, func(hex string) {
+					a.command("widgetUpdate", map[string]any{
+						"id":          widgetID,
+						"configPatch": map[string]any{"cardColor": hex},
+					})
+				}, func() {
+					a.command("widgetUpdate", map[string]any{
+						"id":          widgetID,
+						"configPatch": map[string]any{"cardColor": ""},
+					})
+				})
+			})
+			a.anchorPicker(pickBtn, pickerKey)
+			if cardColor != "" {
+				Button(p, "wr-color-reset-"+id, x+236, y+160, 84, 32, "恢复自动", "", true, a.Connected, func() {
+					a.command("widgetUpdate", map[string]any{
+						"id":          widgetID,
+						"configPatch": map[string]any{"cardColor": ""},
+					})
+				})
+			}
+		}
+		y += rowH + 12
 	}
 	return y
 }

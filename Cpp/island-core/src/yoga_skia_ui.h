@@ -166,6 +166,7 @@ struct ShellStyle {
     uint32_t solidBgTop = 0xFF1C1C1Eu;
     uint32_t solidBgBot = 0xFF1C1C1Eu;
     bool frameless = false;
+    bool glassTextShadow = false; ///< 液态玻璃浅色前景文字的极微弱光学可读性投影
     desktop_glass::CursorHighlight cursorHighlight{};
     int stackSize = 1;
     int stackIndex = 0;
@@ -187,12 +188,26 @@ bool renderWidgetTreeToBgra(
 std::string wideToUtf8(std::wstring_view ws);
 
 /// 测量单行文字宽度
-float measureLabel(std::string_view text, float size, int weight);
+float measureLabel(std::string_view text, float size, int weight, bool serif = false);
 
 /// 在自绘回调中写单行文字；centerY 对齐大写字母与数字的视觉中线
-void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, uint32_t color, TextAlign align = TextAlign::Left);
+void drawLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, uint32_t color, TextAlign align = TextAlign::Left, bool serif = false);
 
-/// 使用 Skia 绘制苹果级连续曲率圆角超椭圆路径
+/// 在掩码或画布上绘制圆润饱满的胖圆头数字/文字（通过圆角扩张描边呈现圆润饱满重字重体积感）
+void drawInflatedGlyphLabel(SkCanvas& canvas, std::string_view text, float x, float centerY, float size, int weight, float inflateRatio, uint32_t color, TextAlign align = TextAlign::Center, bool serif = false);
+
+/// 将任意 Skia 矢量/文字掩码合成为 3D 液态玻璃物理折射雕塑并绘制到目标画布（自动适配当前 DPI 与壁纸切片）
+void drawLiquidGlassSculptedMask(
+    SkCanvas& targetCanvas,
+    float x,
+    float y,
+    float dipW,
+    float dipH,
+    const desktop_glass::BgraImage* backdrop,
+    const desktop_glass::LiquidGlassGlyphParams& gp,
+    const std::function<void(SkCanvas& maskCanvas)>& drawMaskFn);
+
+/// 使用 Skia 绘制连续曲率圆角超椭圆路径
 void drawRoundedRectPath(SkCanvas& canvas, float x, float y, float w, float h, float r, uint32_t fillArgb, uint32_t strokeArgb = 0u, float strokeW = 0.f);
 
 /// 在 COM 反初始化（CoUninitialize / OleUninitialize）之前主动释放静态 DirectWrite 字体缓存

@@ -12,9 +12,9 @@ import (
 )
 
 type widgetPreviewKey struct {
-	kind, size, material, source, glassSig string
-	opacity                                float64
-	revision                               float64
+	kind, size, material, source, glassSig, cardColor string
+	opacity                                           float64
+	revision                                          float64
 }
 
 type widgetPreviewResult struct {
@@ -128,22 +128,22 @@ func (a *App) clearWidgetPreviewCache() {
 	a.widgetLibrary.previews = nil
 }
 
-// previewGlassSignature 仅提取真正影响卡片静态预览视觉的参数，
-// 避免切换壁纸直读/实时背后窗口或边距等参数时造成全部预览缓存无效重绘。
+// previewGlassSignature 提取影响卡片静态预览视觉的全局参数（主题与圆角对全材质生效，
+// 折射/模糊/染色等光学参数仅对液态玻璃与莫奈毛玻璃生效），保证切主题与切材质 0ms 精准刷新且缓存互不污染。
 func (a *App) previewGlassSignature(material string) string {
-	if material != "liquidGlass" && material != "monetFrost" {
-		return ""
-	}
 	cfg := a.widgetGlassSettings()
 	subset := map[string]any{
-		"cornerPreset":  cfg["cornerPreset"],
-		"refraction":    cfg["refraction"],
-		"dispersion":    cfg["dispersion"],
-		"blur":          cfg["blur"],
-		"saturation":    cfg["saturation"],
-		"specularAngle": cfg["specularAngle"],
-		"tintStrength":  cfg["tintStrength"],
-		"borderEnabled": cfg["borderEnabled"],
+		"cornerPreset": cfg["cornerPreset"],
+		"widgetTheme":  cfg["widgetTheme"],
+	}
+	if material == "liquidGlass" || material == "monetFrost" {
+		subset["refraction"] = cfg["refraction"]
+		subset["dispersion"] = cfg["dispersion"]
+		subset["blur"] = cfg["blur"]
+		subset["saturation"] = cfg["saturation"]
+		subset["specularAngle"] = cfg["specularAngle"]
+		subset["tintStrength"] = cfg["tintStrength"]
+		subset["borderEnabled"] = cfg["borderEnabled"]
 	}
 	if raw, err := json.Marshal(subset); err == nil {
 		return string(raw)
@@ -315,7 +315,7 @@ func (a *App) runWidgetPreviewWorker(state *widgetLibraryState, sc *widgetPrevie
 				state.previews = make(map[widgetPreviewKey]widgetPreviewResult, 64)
 			}
 			for old := range state.previews {
-				if old.source == job.key.source && old.size == job.key.size && old.material == job.key.material && old.glassSig == job.key.glassSig && old != job.key {
+				if old.source == job.key.source && old.size == job.key.size && old.material == job.key.material && old.glassSig == job.key.glassSig && old.cardColor == job.key.cardColor && old != job.key {
 					delete(state.previews, old)
 				}
 			}
@@ -350,7 +350,11 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 	id := stateString(source, "library-"+kind, "id")
 	revision, _ := source["revision"].(float64)
 	glassSig := a.previewGlassSignature(material)
-	key := widgetPreviewKey{kind, size, material, id, glassSig, a.widgetLibraryOpacity(), revision}
+	cardColor := ""
+	if material == "colorCard" {
+		cardColor = a.widgetLibraryCardColor(kind)
+	}
+	key := widgetPreviewKey{kind, size, material, id, glassSig, cardColor, a.widgetLibraryOpacity(), revision}
 	slot := kind + ":" + size + ":" + material
 	slotSig := state.slotSig(slot)
 	ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h)).IgnoreInput(true).Children(func() {
@@ -382,8 +386,18 @@ func (a *App) widgetPreviewWithMaterial(kind, size, material string, x, y, w, h 
 				"material": key.material,
 				"opacity":  key.opacity,
 			}
+			var cfgClone map[string]any
 			if config, ok := source["config"].(map[string]any); ok {
-				placement["config"] = cloneMapShallow(config)
+				cfgClone = cloneMapShallow(config)
+			}
+			if cardColor != "" {
+				if cfgClone == nil {
+					cfgClone = map[string]any{}
+				}
+				cfgClone["cardColor"] = cardColor
+			}
+			if cfgClone != nil {
+				placement["config"] = cfgClone
 			}
 			var snapJSON json.RawMessage
 			if example {

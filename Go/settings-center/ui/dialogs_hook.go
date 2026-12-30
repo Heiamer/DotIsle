@@ -169,9 +169,6 @@ func (a *App) dialogViews(w, h float32) {
 		a.cityPromptView()
 		return
 	}
-	if a.picker != nil {
-		a.colorPickerView(w, h)
-	}
 	if a.showRuleDialog {
 		a.ruleDialog(w, h, a.ruleEditID)
 	}
@@ -189,6 +186,9 @@ func (a *App) dialogViews(w, h float32) {
 	}
 	if a.fontPicker != nil {
 		a.fontPickerView(w, h)
+	}
+	if a.picker != nil {
+		a.colorPickerView(w, h)
 	}
 	a.gestureTutorialView(w, h)
 }
