@@ -176,17 +176,51 @@ jobs:
           }
           "DOTISLE_SKIA_DIR=$skia" >> $env:GITHUB_ENV
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
       - name: Build C++23 native core, desktop bridge, updater and run CTest
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_VERSION: "cpp-release-msvc-v1"
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found at $vswhere" }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vsPath)) {
+            throw 'Failed to locate Visual Studio installation with VC x64 tools'
+          }
+          $devShellDll = Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+          if (-not (Test-Path -LiteralPath $devShellDll)) { throw "Microsoft.VisualStudio.DevShell.dll not found at $devShellDll" }
+          Import-Module $devShellDll
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $ninjaDir = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+          if (Test-Path -LiteralPath (Join-Path $ninjaDir 'ninja.exe')) {
+            $env:PATH = "$ninjaDir;$env:PATH"
+          }
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            throw 'ninja.exe not found in PATH or Visual Studio CMake Ninja directory'
+          }
           $cpp=Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
           $bld=Join-Path $env:RUNNER_TEMP 'cpp-build'
-          cmake -S $cpp -B $bld -A x64 "-DDOTISLE_SKIA_DIR=$env:DOTISLE_SKIA_DIR" -DDOTISLE_REQUIRE_SKIA=ON
+          cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            "-DDOTISLE_SKIA_DIR=$env:DOTISLE_SKIA_DIR" `
+            -DDOTISLE_REQUIRE_SKIA=ON
           if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
           cmake --build $bld --config Release --parallel
           if($LASTEXITCODE -ne 0){throw 'C++ Release build failed'}
           ctest --test-dir $bld -C Release --output-on-failure --timeout 90
           if($LASTEXITCODE -ne 0){throw 'CTest suite failed'}
           "CPP_BUILD_DIR=$bld" >> $env:GITHUB_ENV
+
+      - name: Show sccache statistics
+        if: always()
+        run: |
+          sccache --show-stats
 
       - name: Cache Go 1.27.3 toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -251,18 +285,29 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'Go center race tests failed'}
             & $goExe test "-modfile=$modFile" -count=1 -timeout=60s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
             if($LASTEXITCODE -ne 0){throw 'MyGo hardware-only regression test failed'}
-            $fuzzTargets = @(
-              @('./lyrics', '^FuzzTbLyricsfile$'),
-              @('./lyrics', '^FuzzParseJSON$'),
-              @('./lyrics', '^FuzzTbScoreAndVariants$'),
-              @('./mailbox', '^FuzzPreviewAndPlainHTML$'),
-              @('./mailbox', '^FuzzValidateAccount$'),
-              @('./localapi', '^FuzzLocalAPICommandPayload$'),
-              @('./prefs', '^FuzzParseJSONStrictAndBackupValidation$')
-            )
-            foreach ($ft in $fuzzTargets) {
-              & $goExe test @buildFlags -run='^$' "-fuzz=$($ft[1])" -fuzztime=3s $ft[0]
-              if($LASTEXITCODE -ne 0){throw "Go fuzz smoke test failed: $($ft[0]) $($ft[1])"}
+            $goPackages = @(& $goExe list @buildFlags ./...)
+            if($LASTEXITCODE -ne 0 -or $goPackages.Count -eq 0){throw 'Failed to list Go packages for fuzz discovery'}
+            $discoveredFuzz = @()
+            foreach ($pkg in $goPackages) {
+              $pkgTrim = $pkg.Trim()
+              if ([string]::IsNullOrWhiteSpace($pkgTrim)) { continue }
+              $listOut = @(& $goExe test @buildFlags -list '^Fuzz' $pkgTrim)
+              if($LASTEXITCODE -ne 0){throw "Failed to list Go fuzz targets in package: $pkgTrim"}
+              foreach ($line in $listOut) {
+                $name = $line.Trim()
+                if ($name -cmatch '\AFuzz[A-Za-z0-9_]+\z') {
+                  $discoveredFuzz += ,@($pkgTrim, $name)
+                }
+              }
+            }
+            if ($discoveredFuzz.Count -lt 8) {
+              throw "Expected at least 8 Go fuzz targets, discovered $($discoveredFuzz.Count)"
+            }
+            Write-Host "Discovered $($discoveredFuzz.Count) Go fuzz targets"
+            foreach ($ft in $discoveredFuzz) {
+              Write-Host "Running Go fuzz smoke: $($ft[0]) ^$($ft[1])$"
+              & $goExe test @buildFlags -run='^$' "-fuzz=^$($ft[1])$" -fuzztime=3s $ft[0]
+              if($LASTEXITCODE -ne 0){throw "Go fuzz smoke test failed: $($ft[0]) ^$($ft[1])$"}
             }
           } finally {
             $env:CGO_ENABLED = $prevCgo
@@ -716,6 +761,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'GitCode mirror publish failed' }
 
       - name: Anonymous GitCode post-publish verification
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
         run: |
           python build/e2e_cpp_release.py `
             --repo "$env:GITHUB_WORKSPACE" `

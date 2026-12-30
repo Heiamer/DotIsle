@@ -1,4 +1,5 @@
 #include "model.h"
+#include "dotisle_version.h"
 #include "utf8_util.h"
 #include "ai_quota_catalog.h"
 #include "ai_session_http_security.h"
@@ -3769,8 +3770,8 @@ void Model::snapshot(const Object& state) {
         cachedPersistentActivity = activity;
     }
     state.SetNamedValue(L"persistent", cachedPersistent);
-    state.SetNamedValue(L"version",str(L"6.0.2"));
-    state.SetNamedValue(L"bundleVersion",str(L"6.0.2"));
+    state.SetNamedValue(L"version",str(DOTISLE_VERSION_WSTR));
+    state.SetNamedValue(L"bundleVersion",str(DOTISLE_VERSION_WSTR));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -4737,7 +4738,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         Object diag;
         diag.SetNamedValue(L"schemaVersion", num(2));
         diag.SetNamedValue(L"redacted", flag(true));
-        diag.SetNamedValue(L"version",str(L"6.0.2"));
+        diag.SetNamedValue(L"version",str(DOTISLE_VERSION_WSTR));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"generatedAtMs", num(static_cast<double>(unixNowModel() * 1000LL)));
         diag.SetNamedValue(L"dataDirectory",str(utf8ToWideModel(diagnostics::redactSensitiveText(wideToUtf8Model(server.data), 512))));

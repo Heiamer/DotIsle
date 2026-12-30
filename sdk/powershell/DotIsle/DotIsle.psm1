@@ -1446,10 +1446,10 @@ function DotIsle-OpenWidgetLauncher {
 }
 
 function DotIsle-SwitchWidgetPeek {
-    <# .SYNOPSIS 切换桌面小组件快速呼出（置顶浮层预览）状态。 #>
+    <# .SYNOPSIS 切换桌面小组件顶层速览状态。 #>
     [CmdletBinding()]
     param([string]$DataDir, [switch]$Portable)
-    Invoke-DotIsleCommand -Name 'widgetPeekToggle' -Body @{} -DataDir $DataDir -Portable:$Portable
+    Invoke-DotIsleCommand -Name 'widgetPeekToggle' -DataDir $DataDir -Portable:$Portable
 }
 
 function DotIsle-SetOverviewWidget {
@@ -1896,8 +1896,8 @@ Export-ModuleMember -Function @(
     'DotIsle-RemoveCalendarSource', 'DotIsle-TestCalendarSource', 'DotIsle-OpenCalendarMeeting',
     'DotIsle-SendMailNotification', 'DotIsle-SyncPluginCards',
     'DotIsle-InstallPlugin', 'DotIsle-EnablePlugin', 'DotIsle-RemovePlugin', 'DotIsle-InvokePluginAction',
-    'DotIsle-AddWidget', 'DotIsle-UpdateWidget', 'DotIsle-RemoveWidget', 'DotIsle-OpenWidgetLauncher',
-    'DotIsle-SwitchWidgetPeek', 'DotIsle-SetOverviewWidget', 'DotIsle-RemoveOverviewWidget',
+    'DotIsle-AddWidget', 'DotIsle-UpdateWidget', 'DotIsle-RemoveWidget', 'DotIsle-OpenWidgetLauncher', 'DotIsle-SwitchWidgetPeek',
+    'DotIsle-SetOverviewWidget', 'DotIsle-RemoveOverviewWidget',
     'DotIsle-AddShelfItem', 'DotIsle-RemoveShelfItem', 'DotIsle-ClearShelf', 'DotIsle-OpenShelfItem',
     'DotIsle-RevealShelfItem', 'DotIsle-StartShelfDragOut', 'DotIsle-CopyShelfItem',
     'DotIsle-PruneMissingShelfItems', 'DotIsle-PruneExpiredShelfItems', 'DotIsle-SetShelfItemPin',

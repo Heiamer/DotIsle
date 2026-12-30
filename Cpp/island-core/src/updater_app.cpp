@@ -1,6 +1,7 @@
 // 独立纯 C++23 点屿更新器（DotIsle.Updater.exe）：
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
+#include "dotisle_version.h"
 #include "utf8_util.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -1004,7 +1005,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     DWORD parentPid = 0;
     fs::path targetDir, packageFile;
     std::wstring rawTarget, rawPackage;
-    std::wstring version = L"6.0.2", expectedSha;
+    std::wstring version = DOTISLE_VERSION_WSTR, expectedSha;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];

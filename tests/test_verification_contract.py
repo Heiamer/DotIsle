@@ -125,11 +125,12 @@ class VerificationContractTests(unittest.TestCase):
         self.assertTrue(any("拒绝静默跳过" in e for e in res["errors"]))
 
     def test_verify_version_consistency_passes_on_repo_and_detects_drift(self) -> None:
-        # 1. 当前仓库主干默认模式必须通过（非 workflow 文件全部与 CMakeLists.txt 6.0.3 一致）
-        res = vc.verify_version_consistency(REPO_ROOT)
+        # 1. 当前仓库主干默认模式与 --check-workflows 必须通过（全栈与 CMakeLists.txt 单一真相源一致）
+        expected_version = vc.resolve_source_version(REPO_ROOT)
+        res = vc.verify_version_consistency(REPO_ROOT, check_workflows=True)
         self.assertTrue(res["ok"], msg=str(res["errors"]))
-        self.assertEqual(res["source_version"], "6.0.3")
-        self.assertEqual(vc.main(["verify-versions", "--repo", str(REPO_ROOT)]), 0)
+        self.assertEqual(res["source_version"], expected_version)
+        self.assertEqual(vc.main(["verify-versions", "--repo", str(REPO_ROOT), "--check-workflows"]), 0)
 
         # 2. 构造隔离临时仓库验证：单一真相源漂移可被精确检出，且 --check-workflows 开关可控
         with tempfile.TemporaryDirectory(prefix="vc-versions-") as tmp:
@@ -139,10 +140,21 @@ class VerificationContractTests(unittest.TestCase):
                     "project(island_core VERSION 6.0.0 LANGUAGES CXX)\n"
                     "install(FILES ../../release-notes/DotIsle-6.0.0-Notes.md DESTINATION . RENAME ReleaseNotes.md)\n"
                 ),
+                "Cpp/island-core/Portable.json": '{"portable":true,"version":"6.0.0","channel":"native-preview"}\n',
+                "Cpp/island-core/src/clean.cpp": (
+                    '#include "dotisle_version.h"\n'
+                    'constexpr const char* kVer = DOTISLE_VERSION_STR;\n'
+                ),
                 "release-notes/DotIsle-6.0.0-Notes.md": "# 6.0.0\n",
                 "Go/settings-center/resources.rc": (
                     'FILEVERSION 6,0,0,0\nPRODUCTVERSION 6,0,0,0\n'
                     'VALUE "FileVersion", "6.0.0\\0"\nVALUE "ProductVersion", "6.0.0\\0"\n'
+                ),
+                "Go/settings-center/app.manifest": (
+                    "<assembly><dependency><dependentAssembly>"
+                    "<assemblyIdentity type='win32' name='Microsoft.Windows.Common-Controls' "
+                    "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' />"
+                    "</dependentAssembly></dependency></assembly>\n"
                 ),
                 "Go/settings-center/consent/consent_windows.go": 'package consent\nfunc v() string { return "6.0.0" }\n',
                 "Go/settings-center/diagnostics/bundle.go": 'package diagnostics\nfunc b() { ver = "6.0.0" }\n',
@@ -180,7 +192,18 @@ class VerificationContractTests(unittest.TestCase):
             self.assertTrue(any("windows-cpp-release.yml" in e for e in bad_wf["errors"]))
             self.assertEqual(vc.main(["verify-versions", "--repo", str(fake), "--check-workflows"]), 1)
 
-            # 非 workflow 文件漂移必须立即拦截（含 Scoop 与 WinGet 清单）
+            # 非 workflow 文件漂移必须立即拦截（含 Portable.json、Go app.manifest、C++ 硬编码、Scoop 与 WinGet 清单）
+            (fake / "Cpp/island-core/Portable.json").write_text('{"portable":true,"version":"5.6.4"}\n', encoding="utf-8")
+            (fake / "Go/settings-center/app.manifest").write_text(
+                "<assembly><dependency><dependentAssembly>"
+                "<assemblyIdentity type='win32' name='Microsoft.Windows.Common-Controls' "
+                "version='5.6.4.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' />"
+                "</dependentAssembly></dependency></assembly>\n",
+                encoding="utf-8",
+            )
+            (fake / "Cpp/island-core/src/regressed.cpp").write_text(
+                'const wchar_t* ua = L"DotIsle/5.6.4";\n', encoding="utf-8"
+            )
             (fake / "build/installer_cpp.iss").write_text('#define AppVersion "5.6.4"\n', encoding="utf-8")
             (fake / "sdk/python/pyproject.toml").write_text('[project]\nversion = "5.6.4"\n', encoding="utf-8")
             (fake / "packaging/scoop/dotisle.json").write_text('{"version": "5.6.4"}\n', encoding="utf-8")
@@ -191,6 +214,9 @@ class VerificationContractTests(unittest.TestCase):
             bad_drift = vc.verify_version_consistency(fake)
             self.assertFalse(bad_drift["ok"])
             joined = "\n".join(bad_drift["errors"])
+            self.assertIn("Cpp/island-core/Portable.json", joined)
+            self.assertIn("Go/settings-center/app.manifest", joined)
+            self.assertIn("Cpp/island-core/src/regressed.cpp", joined)
             self.assertIn("build/installer_cpp.iss", joined)
             self.assertIn("sdk/python/pyproject.toml", joined)
             self.assertIn("packaging/scoop/dotisle.json", joined)

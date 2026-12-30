@@ -2,6 +2,7 @@
 
 #include "atomic_file_replace.h"
 #include "config_backup.h"
+#include "dotisle_version.h"
 #include "json_escape.h"
 #include "pending_apply_security.h"
 #include "utf8_util.h"
@@ -30,7 +31,7 @@
 namespace island::module_mgmt {
 
 inline constexpr std::uintmax_t kMaxModuleDllBytes = 64u * 1024u * 1024u;
-inline constexpr std::string_view kBuiltinModuleVersion = "6.0.2";
+inline constexpr std::string_view kBuiltinModuleVersion = DOTISLE_VERSION_STR;
 
 struct ModuleDescriptor {
     std::string_view id;

@@ -62,6 +62,13 @@ from e2e_harness import (  # noqa: F401
 from e2e_harness.mock_update import MockUpdateFeed
 from verification_contract import resolve_source_version
 
+REPO_ROOT = TESTS_DIR.parent
+TOOLS_DIR = REPO_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from verification_contract import resolve_source_version
+
 configure_utf8_io()
 
 EXPECTED_APP_VERSION = resolve_source_version(REPO_ROOT)

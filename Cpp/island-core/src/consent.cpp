@@ -1,6 +1,7 @@
 // 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
 #include "consent_i18n.h"
+#include "dotisle_version.h"
 #include "store.h"
 #include "accessibility_core.h"
 #include "accessibility_contrast_core.h"
@@ -670,7 +671,7 @@ bool consent(const Path& data) {
     require(decision != -1, copy.errOpenTermsW);
     if (decision != IDOK) return false;
 
-    auto receipt = Object::Parse(LR"({"accepted":true,"appVersion":"6.0.2","revision":"2026-11-17.1"})");
+    auto receipt = Object::Parse(LR"({"accepted":true,"appVersion":")" DOTISLE_VERSION_WSTR LR"(","revision":"2026-11-17.1"})");
     receipt.SetNamedValue(L"sha256", str(digest(raw)));
     receipt.SetNamedValue(L"acceptedAtUnix", num(static_cast<double>(std::time(nullptr))));
     saveJson(file, receipt);

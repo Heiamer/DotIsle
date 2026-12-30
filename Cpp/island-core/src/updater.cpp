@@ -1,5 +1,6 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
+#include "dotisle_version.h"
 #include "updater_core.h"
 #include "updater_http.h"
 #include "updater_security.h"

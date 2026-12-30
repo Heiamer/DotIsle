@@ -1,3 +1,4 @@
+#include "dotisle_version.h"
 #include "host.h"
 #include <cstdint>
 #include <roapi.h>
@@ -17,7 +18,7 @@ extern "C" __declspec(dllexport) Buffer dotisle_service_call(const uint8_t* ptr,
         if (ptr && len && len<=4*1024*1024 && (SUCCEEDED(init) || init==RPC_E_CHANGED_MODE)) {
             auto request = JsonObject::Parse(winrt::to_hstring(std::string_view(reinterpret_cast<const char*>(ptr),len)));
             auto method = request.GetNamedString(L"method",L"");
-            if (method==L"describe") result = R"({"ok":true,"value":{"id":"core","version":"6.0.2","abi":1,"coreApi":1,"coreMin":1,"coreMax":1,"dataSchema":1,"dependencies":[]}})";
+            if (method==L"describe") result = R"({"ok":true,"value":{"id":"core","version":")" DOTISLE_VERSION_STR R"(","abi":1,"coreApi":1,"coreMin":1,"coreMax":1,"dataSchema":1,"dependencies":[]}})";
             else if (method==L"health") result = R"({"ok":true,"value":{"success":true,"commands":0}})";
             else result = R"({"ok":false,"error":"bootstrap module has no service commands"})";
         }
