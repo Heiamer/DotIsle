@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: Heiamer.DotIsle
+PackageVersion: 6.0.3
+InstallerLocale: zh-CN
+Platform:
+- Windows.Desktop
+MinimumOSVersion: 10.0.19041.0
+InstallerType: inno
+Scope: user
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/Heiamer/DotIsle/releases/download/v6.0.3/DotIsle-6.0.3-Setup.exe
+  InstallerSha256: 04F117BDC2937337C8E35ACE0BD993FA739B3C65091BF2183C62ADB11DF68901
+ManifestType: installer
+ManifestVersion: 1.6.0

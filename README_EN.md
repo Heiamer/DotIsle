@@ -21,7 +21,7 @@
 <p>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ Download Latest Release</strong></a> &nbsp;·&nbsp;
   <a href="#-sponsor--support"><strong>💖 Sponsor</strong></a> &nbsp;·&nbsp;
-  <a href="release-notes/DotIsle-6.0.2-Notes.md">6.0.2 Release Notes</a> &nbsp;·&nbsp;
+  <a href="release-notes/DotIsle-6.0.3-Notes.md">6.0.3 Release Notes</a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
   <a href="https://github.com/Heiamer/DotIsle/issues">Issues</a> &nbsp;·&nbsp;
   <a href="docs/PLUGIN-DEVELOPMENT_EN.md">Plugin Development Guide</a>
@@ -132,10 +132,10 @@ ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 # 2. Build Go/MyGo hardware-only control center (always via build.cmd)
 cmd /c "cd /d Go\settings-center && build.cmd"
 
-# 3. Assemble runtime and run 6.0.2 E2E acceptance gate
-cmake --install Cpp/island-core/build-native --config Release --prefix publish/DotIsle-6.0.2
-Copy-Item Go/settings-center/LyricIsland.Center.exe publish/DotIsle-6.0.2/LyricIsland.Center.exe -Force
-python build/e2e_cpp_release.py --repo . --version 6.0.2 --runtime publish/DotIsle-6.0.2 --report validation/e2e-report.json
+# 3. Assemble runtime and run 6.0.3 E2E acceptance gate
+cmake --install Cpp/island-core/build-native --config Release --prefix publish/DotIsle-6.0.3
+Copy-Item Go/settings-center/LyricIsland.Center.exe publish/DotIsle-6.0.3/LyricIsland.Center.exe -Force
+python build/e2e_cpp_release.py --repo . --version 6.0.3 --runtime publish/DotIsle-6.0.3 --report validation/e2e-report.json
 ```
 
 - **Automated Three-Mirror CI**: [.github/workflows/windows-cpp-release.yml](.github/workflows/windows-cpp-release.yml) builds, runs unit & tri-state installer E2E gates, and publishes to **GitHub, GitCode, and Gitee**.

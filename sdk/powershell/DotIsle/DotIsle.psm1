@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 Set-StrictMode -Version Latest
 
-$script:DotIsleVersion = '6.0.2'
+$script:DotIsleVersion = '6.0.3'
 $script:DotIsleCommandGroups = [ordered]@{
     island        = @('toggleVisibility', 'expand', 'collapse', 'islandSelect', 'islandCycle', 'dismissNotice', 'islandPreview', 'updatePersistent', 'gesturePractice', 'identifyMonitors')
     media         = @('media', 'favorite', 'neteaseEnableSilent', 'playbackProgressPreview')

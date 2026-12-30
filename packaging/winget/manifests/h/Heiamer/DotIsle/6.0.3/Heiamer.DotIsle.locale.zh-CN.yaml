@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+PackageIdentifier: Heiamer.DotIsle
+PackageVersion: 6.0.3
+PackageLocale: zh-CN
+Publisher: Heiamer
+PublisherUrl: https://github.com/Heiamer/DotIsle
+PublisherSupportUrl: https://github.com/Heiamer/DotIsle/issues
+PackageName: 点屿 DotIsle
+PackageUrl: https://github.com/Heiamer/DotIsle
+License: MIT
+LicenseUrl: https://github.com/Heiamer/DotIsle/blob/main/LICENSE
+ShortDescription: 原生 Windows 桌面灵动岛，集成歌词、通知、计时与桌面小组件。
+Tags:
+- 点屿
+- 灵动岛
+- 歌词
+- 桌面小组件
+- 通知
+ReleaseNotesUrl: https://github.com/Heiamer/DotIsle/releases/tag/v6.0.3
+ManifestType: locale
+ManifestVersion: 1.6.0

@@ -21,7 +21,7 @@
 <p>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ 下载最新正式版</strong></a> &nbsp;·&nbsp;
   <a href="#-支持与赞助"><strong>💖 赞助支持</strong></a> &nbsp;·&nbsp;
-  <a href="release-notes/DotIsle-6.0.2-Notes.md">6.0.2 更新说明</a> &nbsp;·&nbsp;
+  <a href="release-notes/DotIsle-6.0.3-Notes.md">6.0.3 更新说明</a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
   <a href="https://github.com/Heiamer/DotIsle/issues">反馈问题</a> &nbsp;·&nbsp;
   <a href="docs/PLUGIN-DEVELOPMENT.md">插件开发指南</a>
@@ -145,10 +145,10 @@ ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 # 2. 编译 Go/MyGo 硬件渲染控制中心（必须通过 build.cmd，严禁裸 go build）
 cmd /c "cd /d Go\settings-center && build.cmd"
 
-# 3. 组装运行时并执行 6.0.2 全链路 E2E 门禁验收
-cmake --install Cpp/island-core/build-native --config Release --prefix publish/DotIsle-6.0.2
-Copy-Item Go/settings-center/LyricIsland.Center.exe publish/DotIsle-6.0.2/LyricIsland.Center.exe -Force
-python build/e2e_cpp_release.py --repo . --version 6.0.2 --runtime publish/DotIsle-6.0.2 --report validation/e2e-report.json
+# 3. 组装运行时并执行 6.0.3 全链路 E2E 门禁验收
+cmake --install Cpp/island-core/build-native --config Release --prefix publish/DotIsle-6.0.3
+Copy-Item Go/settings-center/LyricIsland.Center.exe publish/DotIsle-6.0.3/LyricIsland.Center.exe -Force
+python build/e2e_cpp_release.py --repo . --version 6.0.3 --runtime publish/DotIsle-6.0.3 --report validation/e2e-report.json
 ```
 
 - **CI 自动化发布**：仓库内置 [Windows C++ 3.0 三源镜像发布工作流](.github/workflows/windows-cpp-release.yml)，自动完成 C++23 与 Go 构建、全量测试、三态安装器与 E2E 门禁验收，并同步发布至 **GitHub + GitCode + Gitee** 三源镜像。
