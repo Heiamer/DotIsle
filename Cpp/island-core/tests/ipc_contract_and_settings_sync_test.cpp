@@ -710,15 +710,40 @@ void testWindowsModelIpcParityAndDockSync() {
                 expectDeckRejected(p);
             }
             {
-                const bool prevInvalid = model.invalidSettings;
-                model.invalidSettings = true;
-                Array widgets;
-                widgets.Append(makeWidget(L"corrupt-1", L"clock"));
-                Object p;
-                p.SetNamedValue(L"mode", str(L"append"));
-                p.SetNamedValue(L"widgets", widgets);
-                expectDeckRejected(p);
-                model.invalidSettings = prevInvalid;
+                // Real disk-backed corrupted settings.json must cause widgetDeckApply to reject atomically and preserve file on disk
+                const auto corruptDir = tempRoot / "corrupt_deck_settings";
+                std::filesystem::create_directories(corruptDir);
+                const auto corruptFile = corruptDir / "settings.json";
+                const std::string corruptPayload = "{ corrupted json";
+                writeBytes(corruptFile, std::vector<uint8_t>(corruptPayload.begin(), corruptPayload.end()));
+
+                Settings corruptServer;
+                corruptServer.name = L"LyricIsland.Settings.test.cpp.deck_corrupt";
+                corruptServer.data = corruptDir;
+                corruptServer.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                corruptServer.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+                {
+                    Model corruptModel(corruptServer, host);
+                    Array widgets;
+                    widgets.Append(makeWidget(L"corrupt-1", L"clock"));
+                    Object p;
+                    p.SetNamedValue(L"mode", str(L"append"));
+                    p.SetNamedValue(L"widgets", widgets);
+                    Object resp;
+                    bool threw = false;
+                    try {
+                        corruptModel.dispatch(L"widgetDeckApply", p, resp);
+                    } catch (...) {
+                        threw = true;
+                    }
+                    CHECK(threw);
+                    const auto afterBytes = readBytes(corruptFile);
+                    const std::string afterStr(afterBytes.begin(), afterBytes.end());
+                    CHECK(afterStr == corruptPayload);
+                    corruptModel.shutdown();
+                }
+                SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr);
             }
         }
 
