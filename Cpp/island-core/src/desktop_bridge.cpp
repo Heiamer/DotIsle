@@ -6173,7 +6173,9 @@ struct QuickPeekBackdrop {
                 : g_quickPeek.onBackdropClick(now);
             if (exited) {
                 ShowWindow(h, SW_HIDE);
-                g_quickPeekBackdrop.visible = false;
+                if (auto* self = reinterpret_cast<QuickPeekBackdrop*>(GetWindowLongPtrW(h, GWLP_USERDATA))) {
+                    self->visible = false;
+                }
                 if (g_activePeersRef) {
                     for (auto* peer : *g_activePeersRef) {
                         if (peer && peer->hwnd && peer->stackVisible) {
@@ -6207,6 +6209,7 @@ struct QuickPeekBackdrop {
             L"DotIsleWidgetQuickPeekBackdrop", L"", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (hwnd) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             const BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(desktop_widget::QuickPeekState::kActiveBackdropAlpha * 255.f), 0L, 255L));
             SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
         }
@@ -7328,7 +7331,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         uint64_t seenVersion = 0;
         uint64_t seenWallpaperSeq = g_wallpaperInvalidateSeq.load(std::memory_order_acquire);
         desktop_cache::DisplayTopologyCache displayTopologyCache;
-        std::vector<desktop_widget::DisplayDescriptor> cachedDisplayDescriptors;
+        std::vector<desktop_widget::WidgetDisplayDescriptor> cachedDisplayDescriptors;
         desktop_cache::OcclusionCheckThrottle occlusionThrottle;
         uint64_t historyGeneration = 0;
         uint64_t liveCaptureFrame = 0;
