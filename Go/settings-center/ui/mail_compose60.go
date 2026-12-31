@@ -32,6 +32,7 @@ func (m *mailState) cleanupComposeTempDir() {
 }
 
 func (m *mailState) resetCompose() {
+	m.composeSendSeq++
 	m.cleanupComposeTempDir()
 	m.composeTo, m.composeCc, m.composeBcc, m.composeSubject, m.composeBody = "", "", "", "", ""
 	m.composeInReplyTo, m.composeStart, m.composeFiles = "", "", nil
@@ -140,20 +141,26 @@ func (a *App) editDraft(read *mailRead) {
 	a.startAsync(func() {
 		defer cancel()
 		dir, err := os.MkdirTemp("", "dotisle-draft-*")
+		queued := false
+		defer func() {
+			if !queued && dir != "" {
+				_ = os.RemoveAll(dir)
+			}
+		}()
 		var staged []string
 		if err == nil {
-			usedNames := map[string]int{}
+			usedNames := map[string]bool{}
 			for i, file := range attachments {
 				name := strings.TrimSpace(filepath.Base(file.Name))
 				if name == "" || name == "." || name == ".." {
 					name = fmt.Sprintf("attachment-%d", i+1)
 				}
-				if count := usedNames[name]; count > 0 {
-					ext := filepath.Ext(name)
-					stem := strings.TrimSuffix(name, ext)
-					name = fmt.Sprintf("%s-%d%s", stem, count+1, ext)
+				ext := filepath.Ext(name)
+				stem := strings.TrimSuffix(name, ext)
+				for suffix := 2; usedNames[strings.ToLower(name)]; suffix++ {
+					name = fmt.Sprintf("%s-%d%s", stem, suffix, ext)
 				}
-				usedNames[name]++
+				usedNames[strings.ToLower(name)] = true
 				dst := filepath.Join(dir, name)
 				if fetchErr := writeMailAttachment(ctx, dst, func(fctx context.Context, f *os.File) error {
 					return mailSaveAttachmentFunc(fctx, entry.account, folder, read.validity, read.message.UID, file, f)
@@ -170,9 +177,13 @@ func (a *App) editDraft(read *mailRead) {
 			staged = nil
 		}
 		a.applyAsync(func() {
-			if m.composeSendSeq == seq {
-				m.sending = false
+			if m.composeSendSeq != seq {
+				if dir != "" {
+					_ = os.RemoveAll(dir)
+				}
+				return
 			}
+			m.sending = false
 			if m.account(entry.account.ID()) != entry || m.read != read {
 				if dir != "" {
 					_ = os.RemoveAll(dir)
@@ -200,10 +211,12 @@ func (a *App) editDraft(read *mailRead) {
 			m.composeStart = m.composeText()
 			a.Refresh()
 		})
+		queued = true
 	}, func(any) {
-		if m.composeSendSeq == seq {
-			m.sending = false
+		if m.composeSendSeq != seq {
+			return
 		}
+		m.sending = false
 		a.pushToast("加载草稿附件时发生内部异常，原草稿已保留。")
 		a.Refresh()
 	})
@@ -249,9 +262,31 @@ func (m *mailState) outgoing() mailbox.OutgoingMail {
 func (a *App) finishCompose(entry *mailAccountState, run func(context.Context) (string, error)) {
 	m := &a.mail
 	draft := m.composeDraft
+	// 发送任务接管目录，避免收起、重置或移除账户时删除尚在读取的附件。
+	tempDir := m.composeTempDir
+	m.composeTempDir = ""
 	m.composeSendSeq++
 	seq := m.composeSendSeq
 	m.sending, m.discarding = true, false
+	complete := func() bool {
+		if m.composeSendSeq != seq {
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
+			}
+			return false
+		}
+		m.sending = false
+		if m.account(entry.account.ID()) != entry {
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
+			}
+			if m.composeFrom == entry.account.ID() {
+				m.closeCompose()
+			}
+			return false
+		}
+		return true
+	}
 	a.Refresh()
 	ctx, cancel := context.WithTimeout(entry.ctx, 90*time.Second)
 	a.startAsync(func() {
@@ -261,19 +296,16 @@ func (a *App) finishCompose(entry *mailAccountState, run func(context.Context) (
 			_ = mailbox.Purge(ctx, entry.account, draft.folder, draft.validity, []uint32{draft.uid})
 		}
 		a.applyAsync(func() {
-			if m.composeSendSeq == seq {
-				m.sending = false
-			}
-			if m.account(entry.account.ID()) != entry {
-				if m.composeFrom == entry.account.ID() {
-					m.closeCompose()
-				}
-				a.Refresh()
+			if !complete() {
 				return
 			}
 			if err != nil {
+				m.composeTempDir = tempDir
 				a.pushToast(err.Error())
 				return
+			}
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
 			}
 			m.closeCompose()
 			a.pushToast(done)
@@ -283,9 +315,10 @@ func (a *App) finishCompose(entry *mailAccountState, run func(context.Context) (
 			}
 		})
 	}, func(any) {
-		if m.composeSendSeq == seq {
-			m.sending = false
+		if !complete() {
+			return
 		}
+		m.composeTempDir = tempDir
 		a.pushToast("处理邮件时发生内部异常，内容仍在，请重试。")
 	})
 }
@@ -394,6 +427,7 @@ func writeMailAttachment(ctx context.Context, path string, fetch func(context.Co
 		return err
 	}
 	defer os.Remove(f.Name())
+	defer f.Close()
 	err = fetch(ctx, f)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr

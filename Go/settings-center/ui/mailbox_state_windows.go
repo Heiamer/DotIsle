@@ -252,7 +252,8 @@ func (a *App) StopMail() {
 		a.mail.cancel()
 	}
 	a.mailOpen = false
-	a.mail = mailState{}
+	// 保留操作序号，防止重启邮箱后旧回调与新任务序号碰撞。
+	a.mail = mailState{composeSendSeq: a.mail.composeSendSeq}
 }
 
 func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
@@ -466,7 +467,6 @@ func (a *App) removeMail(entry *mailAccountState) {
 		if m.composeFrom == removedID {
 			wasSending := m.sending
 			wasComposing := m.composing || m.composeDirty()
-			m.composeSendSeq++
 			m.closeCompose()
 			if wasSending {
 				a.pushToast("已移除发件账户，当前发送/存草稿已取消。")

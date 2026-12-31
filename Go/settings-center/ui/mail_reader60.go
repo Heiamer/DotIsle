@@ -289,7 +289,7 @@ func (a *App) mailCompose60(t *tokens60, x, w, h float32) {
 		label60("发件人："+entry.account.Address, x+116, 18, 12, t.secondary, 400, w-116-60)
 	}
 	shellIconButton60(t, "mail-compose-hide", "收起，稍后继续写", "close", x+w-44, 10, 32, func() {
-		if m.composing = false; !m.composeDirty() {
+		if m.composing = false; !m.composeDirty() && !m.sending {
 			m.closeCompose()
 		}
 		a.Refresh()
