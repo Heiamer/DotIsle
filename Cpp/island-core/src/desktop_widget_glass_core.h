@@ -412,8 +412,16 @@ inline void boxBlurPass(
 
 /// 超椭圆（指数 n = 2.5）圆角矩形有向距离场（Signed Distance Field）。
 inline float superellipseSdf(float px, float py, float halfW, float halfH, float radius) noexcept {
+    if (!std::isfinite(px) || !std::isfinite(py) ||
+        !std::isfinite(halfW) || !std::isfinite(halfH) ||
+        halfW <= 0.0f || halfH <= 0.0f) {
+        return 0.0f;
+    }
     constexpr float kExp = 2.5f;
-    const float r = std::clamp(radius, 2.0f, std::min(halfW, halfH));
+    const float maxR = std::max(0.0f, std::min(halfW, halfH));
+    const float minR = std::min(2.0f, maxR);
+    const float safeRadius = std::isfinite(radius) ? radius : 0.0f;
+    const float r = std::clamp(safeRadius, minR, maxR);
     const float qx = std::max(0.0f, std::abs(px) - (halfW - r));
     const float qy = std::max(0.0f, std::abs(py) - (halfH - r));
     if (qx <= 0.0f && qy <= 0.0f) {
@@ -806,14 +814,19 @@ inline GlassBackdropResult synthesizeGlassBackdrop(
     GlassParams params = rawParams;
     params.clamp();
     const bool liquid = material == WidgetMaterialKind::LiquidGlass;
-    const float cardOpacity = std::clamp(opacity, 0.05f, 1.0f);
-    const float px1 = std::clamp(pixelScale, 0.5f, 4.0f);
+    const float safeOpacity = std::isfinite(opacity) ? opacity : 1.0f;
+    const float safePixelScale = std::isfinite(pixelScale) ? pixelScale : 1.0f;
+    const float safeCornerRadius = std::isfinite(cornerRadiusPx) ? cornerRadiusPx : 0.0f;
+    const float cardOpacity = std::clamp(safeOpacity, 0.05f, 1.0f);
+    const float px1 = std::clamp(safePixelScale, 0.5f, 4.0f);
     const std::uint32_t w = rawBackdrop.width;
     const std::uint32_t h = rawBackdrop.height;
     const float halfW = static_cast<float>(w) * 0.5f;
     const float halfH = static_cast<float>(h) * 0.5f;
     const float minDim = std::min(static_cast<float>(w), static_cast<float>(h));
-    const float radius = std::clamp(cornerRadiusPx, 4.0f, minDim * 0.5f);
+    const float maxRadius = std::max(0.0f, minDim * 0.5f);
+    const float minRadius = std::min(4.0f, maxRadius);
+    const float radius = std::clamp(safeCornerRadius, minRadius, maxRadius);
 
     // 双尺度光学滤波（点屿原生与 macOS 主题统一共享真·晶透液态玻璃光学引擎）：
     // - LiquidGlass：中心清澈透亮（默认仅极轻 1px 抗锯齿微柔，彻底告别“毛玻璃发糊感”，隔着玻璃能清晰看见背后壁纸细节；

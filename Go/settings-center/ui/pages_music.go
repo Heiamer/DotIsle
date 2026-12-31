@@ -560,7 +560,7 @@ func (a *App) musicPage(x, y, w float32) {
 }
 
 func (a *App) shiftOffset(delta int) {
-	before := a.Prefs
+	before := a.Prefs.Clone()
 	a.Prefs.OffsetMs += delta
 	if a.Prefs.OffsetMs < -10000 {
 		a.Prefs.OffsetMs = -10000

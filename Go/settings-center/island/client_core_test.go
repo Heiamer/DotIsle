@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -686,4 +687,216 @@ func TestPersistentClientConcurrentDoIdleReleaseAndCloseRace(t *testing.T) {
 	client.Close()
 	// Allow any in-flight AfterFunc callback to observe closed state cleanly.
 	time.Sleep(20 * time.Millisecond)
+}
+
+func TestPersistentClientStateCoalescedPanicRecoveryUnblocksWaiters(t *testing.T) {
+	dialStarted := make(chan struct{})
+	releasePanic := make(chan struct{})
+	var dialCalls atomic.Int32
+
+	client := NewPersistentClient(PersistentClientConfig{
+		Dial: func() (PipeConn, error) {
+			n := dialCalls.Add(1)
+			if n == 1 {
+				close(dialStarted)
+				<-releasePanic
+				panic("simulated dial panic")
+			}
+			cConn, sConn := net.Pipe()
+			go func() {
+				defer sConn.Close()
+				r := bufio.NewReader(sConn)
+				if _, err := r.ReadBytes('\n'); err != nil {
+					return
+				}
+				_, _ = sConn.Write([]byte(`{"success":true,"recovered":true}` + "\n"))
+			}()
+			return cConn, nil
+		},
+		RetryDelay: 5 * time.Millisecond,
+		MaxBackoff: 10 * time.Millisecond,
+	})
+	defer client.Close()
+
+	leaderPanicked := make(chan any, 1)
+	go func() {
+		defer func() {
+			leaderPanicked <- recover()
+		}()
+		_, _ = client.Do("state", nil)
+	}()
+
+	<-dialStarted
+
+	const waiters = 4
+	waiterErrs := make(chan error, waiters)
+	for i := 0; i < waiters; i++ {
+		go func() {
+			_, err := client.Do("state", nil)
+			waiterErrs <- err
+		}()
+	}
+
+	// Ensure waiters have joined the coalesced inflightState call.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if client.Stats().CoalescedRequests >= waiters {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	close(releasePanic)
+
+	select {
+	case r := <-leaderPanicked:
+		if r == nil {
+			t.Fatal("expected leader panic to propagate to leader caller")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader goroutine did not exit after panic")
+	}
+
+	for i := 0; i < waiters; i++ {
+		select {
+		case err := <-waiterErrs:
+			if err == nil {
+				t.Fatal("waiter must receive a real error when leader panics, not a forged success")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("coalesced waiter deadlocked after leader panic")
+		}
+	}
+
+	// Subsequent state request must recover cleanly without hanging.
+	resp, err := client.Do("state", nil)
+	if err != nil {
+		t.Fatalf("subsequent state request after panic recovery failed: %v", err)
+	}
+	if ok, _ := resp.Map["recovered"].(bool); !ok {
+		t.Fatalf("unexpected recovery response: %#v", resp.Map)
+	}
+}
+
+func TestPersistentClientBoundedResponseLineLimits(t *testing.T) {
+	// 1) Pure unit tests of readBoundedLine boundaries.
+	exactLine := []byte(`{"ok":true}` + "\n") // 12 bytes
+	got, err := readBoundedLine(bufio.NewReaderSize(newSliceReader(exactLine), 16), len(exactLine))
+	if err != nil || string(got) != string(exactLine) {
+		t.Fatalf("exact boundary failed: got=%q err=%v", got, err)
+	}
+
+	overByOne := []byte(`{"ok":true}x` + "\n") // 13 bytes > 12
+	if _, err := readBoundedLine(bufio.NewReaderSize(newSliceReader(overByOne), 16), len(exactLine)); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge for max+1, got %v", err)
+	}
+
+	noNewline := make([]byte, 256)
+	for i := range noNewline {
+		noNewline[i] = 'a'
+	}
+	if _, err := readBoundedLine(bufio.NewReaderSize(newSliceReader(noNewline), 16), 64); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge for no-newline stream, got %v", err)
+	}
+
+	// 2) PersistentClient roundTrip enforces MaxResponseBytes and closes polluted conn.
+	const limit = 128
+	var connCount atomic.Int32
+	client := NewPersistentClient(PersistentClientConfig{
+		MaxResponseBytes: limit,
+		ReaderBufferSize: 32,
+		RetryDelay:       5 * time.Millisecond,
+		MaxBackoff:       10 * time.Millisecond,
+		Dial: func() (PipeConn, error) {
+			n := connCount.Add(1)
+			cConn, sConn := net.Pipe()
+			go func() {
+				defer sConn.Close()
+				r := bufio.NewReader(sConn)
+				if _, err := r.ReadBytes('\n'); err != nil {
+					return
+				}
+				if n == 1 {
+					// Send oversized payload (> limit) without newline.
+					big := make([]byte, limit+64)
+					for i := range big {
+						big[i] = 'x'
+					}
+					_, _ = sConn.Write(big)
+					return
+				}
+				_, _ = sConn.Write([]byte(`{"success":true}` + "\n"))
+			}()
+			return cConn, nil
+		},
+	})
+	defer client.Close()
+
+	// Mutation command does not retry after write delivery; must fail with ErrResponseTooLarge and drop conn.
+	if _, err := client.Do("update", map[string]any{"k": "v"}); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge from roundTrip, got %v", err)
+	}
+	// Next call must dial a fresh connection and succeed.
+	if _, err := client.Do("update", map[string]any{"k": "v2"}); err != nil {
+		t.Fatalf("follow-up request on fresh connection failed: %v", err)
+	}
+
+	// 3) gracefulCloseConnLocked caps oversized close reply (> 4 KiB) without OOM or hang.
+	client2 := NewPersistentClient(PersistentClientConfig{
+		ReaderBufferSize: 64,
+		Dial: func() (PipeConn, error) {
+			cConn, sConn := net.Pipe()
+			go func() {
+				defer sConn.Close()
+				r := bufio.NewReader(sConn)
+				for {
+					line, err := r.ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					var req map[string]any
+					_ = json.Unmarshal(line, &req)
+					if req["command"] == "close" {
+						oversized := make([]byte, gracefulCloseMaxResponseBytes+512)
+						for i := range oversized {
+							oversized[i] = 'z'
+						}
+						_, _ = sConn.Write(oversized)
+						return
+					}
+					_, _ = sConn.Write([]byte(`{"success":true}` + "\n"))
+				}
+			}()
+			return cConn, nil
+		},
+	})
+	if _, err := client2.Do("state", nil); err != nil {
+		t.Fatalf("initial state failed: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		client2.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close() hung on oversized graceful close response")
+	}
+}
+
+type sliceReader struct {
+	data []byte
+	pos  int
+}
+
+func newSliceReader(b []byte) *sliceReader { return &sliceReader{data: b} }
+
+func (s *sliceReader) Read(p []byte) (int, error) {
+	if s.pos >= len(s.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, s.data[s.pos:])
+	s.pos += n
+	return n, nil
 }

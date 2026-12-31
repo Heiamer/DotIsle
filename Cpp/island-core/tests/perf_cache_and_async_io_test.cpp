@@ -453,6 +453,80 @@ void testAsyncAssetLoaderAndBoundaryCases() {
               "async_loader: ensureRunning restarts worker after shutdown");
         loader.shutdown();
     }
+
+    // 6. Batch 7 Item 12：统一单调时钟源（ClockFn 注入）、waitFor 过期负缓存清理与 failureCooldownMs=0
+    {
+        std::atomic<std::uint64_t> fakeClock{500'000ULL};
+        std::atomic<int> attempts{0};
+        AsyncLoaderConfig cfg{};
+        cfg.maxCacheEntries = 4;
+        cfg.failureCooldownMs = 1'000ULL;
+
+        AsyncAssetLoader<std::wstring, int> loader(
+            cfg,
+            [&](const std::wstring&) -> std::optional<int> {
+                const int n = attempts.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n == 1) return std::nullopt; // 首次失败进入冷却
+                return 42;
+            },
+            [](int v) { return v > 0; },
+            [](int) -> std::size_t { return sizeof(int); },
+            {},
+            {},
+            {},
+            [&]() { return fakeClock.load(std::memory_order_relaxed); });
+
+        // 1-arg tryGetOrEnqueue 与 worker 共享同一 fakeClock，不再与外部 GetTickCount64() 混用
+        (void)loader.tryGetOrEnqueue(L"flaky.key");
+        const auto failRes = loader.waitFor(L"flaky.key", 2000ULL);
+        check(failRes.status == AsyncLookupStatus::FailedCooldown && attempts.load() == 1,
+              "async_loader: unified clock enters FailedCooldown immediately after failure");
+
+        // 冷却期内即使通过兼容 2-arg 传入截然不同的旧时钟值（如 10ULL），也不得提前击穿冷却
+        fakeClock.store(500'500ULL, std::memory_order_relaxed);
+        const auto stillCool = loader.tryGetOrEnqueue(L"flaky.key", 10ULL);
+        check(stillCool.status == AsyncLookupStatus::FailedCooldown && attempts.load() == 1,
+              "async_loader: cooldown honors internal steady clock regardless of legacy caller timestamp");
+
+        // 推进时钟跨过 1000ms 冷却期：waitFor 应自动清除过期负缓存并立即返回 Pending（而非误报 FailedCooldown 或白等 2s）
+        fakeClock.store(501'500ULL, std::memory_order_relaxed);
+        const auto expiredWait = loader.waitFor(L"flaky.key", 2000ULL);
+        check(expiredWait.status == AsyncLookupStatus::Pending && loader.stats().negativeEntries == 0,
+              "async_loader: waitFor evicts expired negative entry and returns Pending immediately");
+
+        // 再次入队并成功恢复
+        (void)loader.tryGetOrEnqueue(L"flaky.key");
+        const auto recovered = loader.waitFor(L"flaky.key", 2000ULL);
+        check(recovered.status == AsyncLookupStatus::Ready && recovered.value.has_value() && *recovered.value == 42,
+              "async_loader: key recovers cleanly after cooldown expiry");
+        loader.shutdown();
+    }
+
+    // 7. failureCooldownMs == 0 不写入负缓存，可立即重试
+    {
+        std::atomic<int> attempts{0};
+        AsyncLoaderConfig cfg{};
+        cfg.maxCacheEntries = 2;
+        cfg.failureCooldownMs = 0ULL;
+
+        AsyncAssetLoader<int, int> loader(
+            cfg,
+            [&](int) -> std::optional<int> {
+                return attempts.fetch_add(1, std::memory_order_relaxed) == 0 ? std::nullopt : std::optional<int>(7);
+            },
+            [](int v) { return v > 0; },
+            [](int) -> std::size_t { return sizeof(int); });
+
+        (void)loader.tryGetOrEnqueue(9);
+        const auto first = loader.waitFor(9, 2000ULL);
+        check(first.status == AsyncLookupStatus::Pending && loader.stats().negativeEntries == 0,
+              "async_loader: zero failureCooldownMs skips negative cache");
+        (void)loader.tryGetOrEnqueue(9);
+        const auto second = loader.waitFor(9, 2000ULL);
+        check(second.status == AsyncLookupStatus::Ready && second.value.has_value() && *second.value == 7,
+              "async_loader: zero failureCooldownMs allows immediate retry");
+        loader.shutdown();
+    }
 }
 
 } // namespace

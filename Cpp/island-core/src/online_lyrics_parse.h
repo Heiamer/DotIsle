@@ -413,6 +413,7 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
         size_t lastTokenEnd = body.size();
         const char openCh = isKrc ? '<' : '(';
         const char closeCh = isKrc ? '>' : ')';
+        constexpr size_t kMaxWordTagInnerBytes = 64;
         for (size_t i = 0; i < body.size(); ++i) {
             if (tags.size() >= kMaxWordsPerLine) {
                 if (isQrc) break;
@@ -424,30 +425,52 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
                 }
             }
             if (body[i] != openCh) continue;
-            const auto end = body.find(closeCh, i + 1);
-            if (end == std::string_view::npos) break;
+            // 有界扫描窗口：仅在 kMaxWordTagInnerBytes 字节内查找闭括号；
+            // 若先遇到新的开括号则立即快进至该位置重新判定，消除畸形长行的 O(N^2) 退化。
+            const size_t scanLimit = std::min(body.size(), i + 1 + kMaxWordTagInnerBytes + 1);
+            size_t end = std::string_view::npos;
+            size_t nestedOpen = std::string_view::npos;
+            for (size_t j = i + 1; j < scanLimit; ++j) {
+                const char ch = body[j];
+                if (ch == openCh) {
+                    nestedOpen = j;
+                    break;
+                }
+                if (ch == closeCh) {
+                    end = j;
+                    break;
+                }
+            }
+            if (nestedOpen != std::string_view::npos) {
+                i = nestedOpen - 1;
+                continue;
+            }
+            if (end == std::string_view::npos) {
+                i = scanLimit - 1;
+                continue;
+            }
             std::string_view inside = body.substr(i + 1, end - i - 1);
             const auto c1 = inside.find(',');
-            if (c1 == std::string_view::npos) continue;
+            if (c1 == std::string_view::npos) { i = end; continue; }
             std::string_view s1 = inside.substr(0, c1);
             std::string_view rest2 = inside.substr(c1 + 1);
             const auto c2 = rest2.find(',');
-            if ((isYrc || isKrc) && c2 == std::string_view::npos) continue;
-            if (isQrc && c2 != std::string_view::npos) continue;
+            if ((isYrc || isKrc) && c2 == std::string_view::npos) { i = end; continue; }
+            if (isQrc && c2 != std::string_view::npos) { i = end; continue; }
             std::string_view s2 = (c2 == std::string_view::npos) ? rest2 : rest2.substr(0, c2);
             int64_t v1 = 0, v2 = 0;
             const auto p1 = std::from_chars(s1.data(), s1.data() + s1.size(), v1);
             const auto p2 = std::from_chars(s2.data(), s2.data() + s2.size(), v2);
             if (p1.ec == std::errc{} && p1.ptr == s1.data() + s1.size() &&
                 p2.ec == std::errc{} && p2.ptr == s2.data() + s2.size()) {
-                if (isQrc && (v1 < 0 || v2 < 0)) continue;
+                if (isQrc && (v1 < 0 || v2 < 0)) { i = end; continue; }
                 if (tags.size() >= kMaxWordsPerLine) {
                     lastTokenEnd = i;
                     break;
                 }
                 tags.push_back({i, end + 1, v1, v2});
-                i = end;
             }
+            i = end;
         }
 
         LyricLine ln;

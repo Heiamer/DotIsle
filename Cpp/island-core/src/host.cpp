@@ -834,6 +834,7 @@ struct Host {
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
     render_lifecycle::RenderRecoveryState renderRecovery;
+    render_lifecycle::LifecycleRecoveryState lifecycleRecovery;
     Clock::time_point clockTick{};
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
@@ -2010,6 +2011,9 @@ struct Host {
                         applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                             render_lifecycle::SystemLifecycleEvent::DragEnded, dpiChanged, false));
                     }
+                    if (lifecycleRecovery.pendingReposition) {
+                        position(lifecycleRecovery.pendingRendererReset);
+                    }
                 }
                 return;
             }
@@ -2174,11 +2178,24 @@ struct Host {
     }
 
     void position(bool recreate = true) {
-        if (positioning || dragging) return;
+        if (positioning || dragging) {
+            lifecycleRecovery.onPositionDeferred(
+                dragging ? render_lifecycle::LifecycleDeferReason::Dragging
+                         : render_lifecycle::LifecycleDeferReason::ReentrantPositioning,
+                recreate);
+            if (recreate) reset = true;
+            return;
+        }
         auto list = displays();
         const auto& card = frame.activity;
         auto screen = resolveDisplay(list,card ? card->display : L"");
-        if (!screen) return;
+        if (!screen) {
+            lifecycleRecovery.onPositionDeferred(
+                render_lifecycle::LifecycleDeferReason::NoDisplayAvailable,
+                recreate);
+            if (recreate) reset = true;
+            return;
+        }
         // 通知弹窗恒定固定在屏幕顶部居中，绝不随侧边模式或顶边偏移漂移
         const bool isNotice = (card && card->card == Card::notice);
         double effCenter = isNotice ? 0.5 : (snapPreviewTop ? snapPreviewTopX : (card ? card->center : 0.5));
@@ -2212,15 +2229,19 @@ struct Host {
         positioning = false;
         auto resolution = render_lifecycle::sanitizeDpi(GetDpiForWindow(window));
         reset |= recreate || resolution!=dpi;
+        if (reset) lifecycleRecovery.pendingRendererReset = true;
+        lifecycleRecovery.onPositionCompleted();
         dpi = resolution;
     }
 
     void applyLifecycleAction(const render_lifecycle::LifecycleAction& act) {
+        lifecycleRecovery.recordAction(act);
         if (act.setLocked.has_value()) {
             settings.locked = *act.setLocked;
         }
         if (act.invalidateTopology) {
             secondaryIslands.invalidateTopology();
+            lifecycleRecovery.consumePendingTopologySync();
         }
         if (act.resetBackoff) {
             renderRecovery.reset();
@@ -2245,10 +2266,11 @@ struct Host {
         } else if (act.resetRenderer || (act.setLocked.has_value() && !*act.setLocked)) {
             powerOrSessionSuspended = false;
         }
-        if (act.forceReposition) {
-            position(act.resetRenderer);
-        } else if (act.resetRenderer) {
+        if (act.resetRenderer) {
             reset = true;
+        }
+        if (act.forceReposition || lifecycleRecovery.pendingReposition) {
+            position(act.resetRenderer || lifecycleRecovery.pendingRendererReset);
         }
         if (act.markDirty) {
             dirty = true;
@@ -3760,6 +3782,15 @@ struct Host {
                     next = now + std::chrono::nanoseconds(33333333);
                 }
             }
+            if (lifecycleRecovery.pendingReposition && !positioning && !dragging) {
+                auto retryList = displays();
+                if (lifecycleRecovery.shouldRetryReposition(positioning, dragging, !retryList.empty())) {
+                    position(lifecycleRecovery.pendingRendererReset);
+                }
+            }
+            if (lifecycleRecovery.pendingRendererReset) {
+                reset = true;
+            }
             bool secondaryForceReset = false;
             if (reset || paused) {
                 if (renderer.active() && (reset || settings.visible)) {
@@ -3773,6 +3804,7 @@ struct Host {
                     SetEvent(settings.wake.value);
                 }
                 if (reset) {
+                    lifecycleRecovery.consumePendingReset();
                     secondaryForceReset = true;
                     if (!renderRecovery.inBackoff(nowMs)) renderRetry = {};
                     renderer.ResetRenderer();

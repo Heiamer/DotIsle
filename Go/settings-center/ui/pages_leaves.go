@@ -511,7 +511,7 @@ func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	y = leafChoices(p, x, y, w, "外观模式", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}},
 		a.leafString("SettingsTheme", "System"), func(value string) {
-			before := a.Prefs
+			before := a.Prefs.Clone()
 			a.Prefs.ThemeMode = value
 			a.Prefs.Dark = value == "Dark"
 			if !a.savePrefs() {
@@ -527,7 +527,7 @@ func (a *App) appearanceColorsBody(p *Palette, x, y, w float32) float32 {
 	})
 	animationOn := !a.reducedMotion()
 	ToggleRow(p, "减少动态效果", x+24, y+88, w-48, "减少动态效果", "保留状态反馈，减少弹性与过渡", !animationOn, func() {
-		before := a.Prefs
+		before := a.Prefs.Clone()
 		a.Prefs.ReducedMotion = animationOn
 		if !a.savePrefs() {
 			a.Prefs = before
@@ -580,7 +580,7 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 			settingSeparator(p, x+16, top, w-32)
 		}
 		settingToggleRow(p, key, row[0], details[i], x+16, top, w-32, on, func() {
-			before := a.Prefs
+			before := a.Prefs.Clone()
 			*stored[i] = !on
 			if !a.savePrefs() {
 				a.Prefs = before
@@ -726,7 +726,7 @@ func leafUpdateStatus(phase string) string {
 
 func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 	setTheme := func(value string) {
-		before := a.Prefs
+		before := a.Prefs.Clone()
 		a.Prefs.ThemeMode = value
 		a.Prefs.Dark = value == "Dark"
 		if !a.savePrefs() {

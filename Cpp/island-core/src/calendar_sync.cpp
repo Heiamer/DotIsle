@@ -1465,8 +1465,17 @@ std::string unescapeXmlEntities(std::string_view s) {
     out.reserve(s.size());
     for (size_t i = 0; i < s.size(); ++i) {
         if (s[i] == '&') {
-            auto semi = s.find(';', i + 1);
-            if (semi != std::string_view::npos && semi - i <= 10) {
+            // 仅在 10 字节局部窗口内查找 ';'，遇下一个 '&' 立即中止，保证严格 O(N) 线性时间
+            const size_t limit = std::min(s.size(), i + 11);
+            size_t semi = std::string_view::npos;
+            for (size_t j = i + 1; j < limit; ++j) {
+                if (s[j] == '&') break;
+                if (s[j] == ';') {
+                    semi = j;
+                    break;
+                }
+            }
+            if (semi != std::string_view::npos) {
                 std::string_view ent = s.substr(i + 1, semi - i - 1);
                 if (ent == "lt") { out.push_back('<'); i = semi; continue; }
                 if (ent == "gt") { out.push_back('>'); i = semi; continue; }
@@ -2324,18 +2333,30 @@ std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
     std::vector<std::string> results;
     std::string lower = asciiLower(xmlBody);
     size_t pos = 0;
+    size_t minLtBound = 0;
     while (pos < xmlBody.size()) {
         auto tagPos = lower.find("calendar-data", pos);
         if (tagPos == std::string::npos) break;
-        auto lt = lower.rfind('<', tagPos);
+        // 在单调左边界 [minLtBound, tagPos] 内逆向定位 '<'，遇 '>' 提前中止，消除无界 rfind('<') 的 O(N^2) 回扫
+        size_t lt = std::string::npos;
+        for (size_t k = tagPos; ; --k) {
+            const char ch = lower[k];
+            if (ch == '<') {
+                lt = k;
+                break;
+            }
+            if (ch == '>' || k == minLtBound) break;
+        }
         if (lt == std::string::npos || (lt + 1 < lower.size() && lower[lt + 1] == '/')) {
             pos = tagPos + 13;
+            minLtBound = pos;
             continue;
         }
         auto gt = xmlBody.find('>', tagPos);
         if (gt == std::string_view::npos) break;
         if (gt > lt && xmlBody[gt - 1] == '/') {
             pos = gt + 1;
+            minLtBound = pos;
             continue;
         }
         // 提取精确开标签限定名（如 "c:calendar-data" 或 "calendar-data"）
@@ -2344,6 +2365,7 @@ std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
         std::string qname = lower.substr(lt + 1, nameEnd - (lt + 1));
         if (!qname.ends_with("calendar-data")) {
             pos = gt + 1;
+            minLtBound = pos;
             continue;
         }
         size_t contentStart = gt + 1;
@@ -2392,6 +2414,7 @@ std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
             results.push_back(std::move(extracted));
         }
         pos = closeEnd;
+        minLtBound = pos;
     }
     return results;
 }

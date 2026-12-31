@@ -195,7 +195,7 @@ func tryPipe(command string, value any) (map[string]any, bool, error) {
 	}
 	delivered := true
 	reader := bufio.NewReaderSize(file, 1<<16)
-	response, err := reader.ReadBytes('\n')
+	response, err := readBoundedLine(reader, DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, delivered, err
 	}

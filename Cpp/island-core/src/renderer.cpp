@@ -2589,7 +2589,7 @@ struct Renderer::Resources {
         }
         // 2. 查询后台异步解码缓存；一次性预览和首帧等待解码完成，避免通知卡先画出回退字。
         appIconAsyncService().loader.ensureRunning();
-        auto lookup = appIconAsyncService().loader.tryGetOrEnqueue(cacheKey, GetTickCount64());
+        auto lookup = appIconAsyncService().loader.tryGetOrEnqueue(cacheKey);
         if (lookup.status == async_cache::AsyncLookupStatus::Pending) {
             lookup = appIconAsyncService().loader.waitFor(cacheKey, 800);
         }

@@ -523,22 +523,66 @@ inline bool parseNode(
         else if (auto* n = it->second.asNum()) out.maxExpr = std::to_string(*n);
     }
 
-    bool f = false;
-    out.width = static_cast<float>(getNum(*obj, "width", -1.0, &f));
-    out.height = static_cast<float>(getNum(*obj, "height", -1.0, &f));
-    out.grow = static_cast<float>(getNum(*obj, "grow", 0.0, &f));
-    out.pad = static_cast<float>(getNum(*obj, "pad", -1.0, &f));
-    out.gap = static_cast<float>(getNum(*obj, "gap", -1.0, &f));
-    out.radius = static_cast<float>(getNum(*obj, "radius", -1.0, &f));
-    out.fontSize = std::clamp(static_cast<float>(getNum(*obj, "fontSize", 13.0, &f)), 8.f, 72.f);
-    out.fontWeight = std::clamp(static_cast<int>(std::lround(getNum(*obj, "fontWeight", 500.0, &f))), 300, 800);
-    out.thickness = std::clamp(static_cast<float>(getNum(*obj, "thickness", 8.0, &f)), 2.f, 24.f);
+    constexpr double kMaxReasonableFloat = 1e6;
+    auto parseBoundedFloat = [&](const char* key, float defVal, float& target) -> bool {
+        auto it = obj->find(key);
+        if (it == obj->end()) {
+            target = defVal;
+            return true;
+        }
+        const auto* n = it->second.asNum();
+        if (!n) {
+            target = defVal;
+            return true;
+        }
+        if (!std::isfinite(*n) || std::abs(*n) > kMaxReasonableFloat) {
+            errs.push_back({"NUMERIC_OUT_OF_RANGE", path + "." + key,
+                            std::string(key) + " 数值非有限或超出合理范围"});
+            return false;
+        }
+        target = static_cast<float>(*n);
+        return true;
+    };
+
+    float rawFontSize = 13.f;
+    float rawThickness = 8.f;
+    if (!parseBoundedFloat("width", -1.f, out.width) ||
+        !parseBoundedFloat("height", -1.f, out.height) ||
+        !parseBoundedFloat("grow", 0.f, out.grow) ||
+        !parseBoundedFloat("pad", -1.f, out.pad) ||
+        !parseBoundedFloat("gap", -1.f, out.gap) ||
+        !parseBoundedFloat("radius", -1.f, out.radius) ||
+        !parseBoundedFloat("fontSize", 13.f, rawFontSize) ||
+        !parseBoundedFloat("thickness", 8.f, rawThickness)) {
+        return false;
+    }
+    out.fontSize = std::clamp(rawFontSize, 8.f, 72.f);
+    out.thickness = std::clamp(rawThickness, 2.f, 24.f);
+
+    {
+        bool foundFw = false;
+        const double rawFw = getNum(*obj, "fontWeight", 500.0, &foundFw);
+        if (foundFw && !std::isfinite(rawFw)) {
+            errs.push_back({"NUMERIC_OUT_OF_RANGE", path + ".fontWeight", "fontWeight 必须为有限数值"});
+            return false;
+        }
+        const double clampedFw = std::clamp(rawFw, 300.0, 800.0);
+        out.fontWeight = static_cast<int>(std::lround(clampedFw));
+    }
 
     if (auto it = obj->find("series"); it != obj->end()) {
         if (const auto* arr = it->second.asArr()) {
             out.series.reserve(std::min<std::size_t>(arr->size(), 64u));
             for (std::size_t i = 0; i < std::min<std::size_t>(arr->size(), 64u); ++i) {
-                if (const auto* n = (*arr)[i].asNum()) out.series.push_back(static_cast<float>(*n));
+                if (const auto* n = (*arr)[i].asNum()) {
+                    if (!std::isfinite(*n) || std::abs(*n) > kMaxReasonableFloat) {
+                        errs.push_back({"NUMERIC_OUT_OF_RANGE",
+                                        path + ".series[" + std::to_string(i) + "]",
+                                        "series 数值非有限或超出合理范围"});
+                        return false;
+                    }
+                    out.series.push_back(static_cast<float>(*n));
+                }
             }
         }
     }
@@ -642,7 +686,12 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
     }
 
     bool foundVer = false;
-    res.spec.schemaVersion = static_cast<int>(std::lround(detail::getNum(*root, "schemaVersion", 0.0, &foundVer)));
+    const double rawVer = detail::getNum(*root, "schemaVersion", 0.0, &foundVer);
+    if (foundVer && std::isfinite(rawVer) && rawVer >= 1.0 && rawVer <= 1000000.0 && std::floor(rawVer) == rawVer) {
+        res.spec.schemaVersion = static_cast<int>(rawVer);
+    } else {
+        res.spec.schemaVersion = 0;
+    }
     if (!foundVer || res.spec.schemaVersion != kSchemaVersion) {
         res.errors.push_back({"SCHEMA_VERSION_UNSUPPORTED", "$.schemaVersion", "schemaVersion 必须为 1"});
     }

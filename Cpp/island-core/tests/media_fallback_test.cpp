@@ -1,4 +1,5 @@
 #include "media_fallback.h"
+#include "media_lyrics_policy.h"
 #include "media_polling.h"
 #include <atomic>
 #include <chrono>
@@ -649,6 +650,48 @@ void testAttentionGuardControllerLifecycle() {
     CHECK(loopExits.load() == 11);
 }
 
+void testMediaLyricsPolicyProtectionAndUpgrade() {
+    using namespace island::media_lyrics;
+
+    OnlineLyricsTriggerInput firstFrameLocal{};
+    firstFrameLocal.hasTitle = true;
+    firstFrameLocal.onlineLyricsEnabled = true;
+    firstFrameLocal.hasLyrics = true;
+    firstFrameLocal.hasRealTimeline = false;
+    firstFrameLocal.sampleDuration = 0.0;
+    firstFrameLocal.enrichedDuration = 0.0;
+    firstFrameLocal.currentSource = LyricsSourceKind::LocalOrCache;
+    const auto dLocal = evaluateOnlineLyricsTrigger(firstFrameLocal);
+    CHECK(!dLocal.clearExistingLyrics);
+    CHECK(dLocal.shouldRequest);
+
+    OnlineLyricsTriggerInput delayedId{};
+    delayedId.hasTitle = true;
+    delayedId.onlineLyricsEnabled = true;
+    delayedId.onlineAttempted = true;
+    delayedId.hasLyrics = true;
+    delayedId.hasRealTimeline = true;
+    delayedId.sampleDuration = 180.0;
+    delayedId.songIdArrived = true;
+    delayedId.currentSource = LyricsSourceKind::OnlineFuzzy;
+    const auto dUpgrade = evaluateOnlineLyricsTrigger(delayedId);
+    CHECK(!dUpgrade.clearExistingLyrics);
+    CHECK(dUpgrade.shouldRequest);
+    CHECK(dUpgrade.advanceLyricsGen);
+
+    OnlineLyricsMergeInput merge{};
+    merge.currentSource = LyricsSourceKind::OnlineFuzzy;
+    merge.hasCurrentLyrics = true;
+    merge.incomingHasLrc = true;
+    merge.incomingExactSongId = true;
+    const auto mRes = evaluateOnlineLyricsMerge(merge);
+    CHECK(mRes.shouldReplaceLyrics);
+    CHECK(mRes.nextSource == LyricsSourceKind::OnlineExactSongId);
+
+    merge.incomingHasLrc = false;
+    CHECK(!evaluateOnlineLyricsMerge(merge).shouldReplaceLyrics);
+}
+
 } // namespace
 
 int main() {
@@ -663,6 +706,7 @@ int main() {
     testNeteaseNativeAndCdpProbeBackoff();
     testExpiringPidMapLongRunCleanup();
     testAttentionGuardControllerLifecycle();
+    testMediaLyricsPolicyProtectionAndUpgrade();
 
     std::printf("media_fallback_test: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

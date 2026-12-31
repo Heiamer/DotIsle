@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"sync"
@@ -34,7 +35,39 @@ const (
 	DefaultIdleTTL = 3500 * time.Millisecond
 	// gracefulCloseTimeout bounds the best-effort close handshake frame.
 	gracefulCloseTimeout = 150 * time.Millisecond
+	// DefaultMaxResponseBytes caps single-line JSON responses from the native pipe (2 MiB).
+	DefaultMaxResponseBytes = 2 << 20
+	// gracefulCloseMaxResponseBytes caps the close handshake reply frame (4 KiB).
+	gracefulCloseMaxResponseBytes = 4 << 10
 )
+
+// ErrResponseTooLarge is returned when a pipe response line exceeds the configured byte limit.
+var ErrResponseTooLarge = errors.New("island: response line exceeds maximum allowed bytes")
+
+// readBoundedLine reads one '\n'-delimited line up to maxBytes bytes (including '\n')
+// without unbounded buffer growth. Returns ErrResponseTooLarge as soon as the limit is exceeded.
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxResponseBytes
+	}
+	var out []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(out)+len(frag) > maxBytes {
+			return nil, ErrResponseTooLarge
+		}
+		if len(frag) > 0 {
+			out = append(out, frag...)
+		}
+		if err == nil {
+			return out, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, err
+	}
+}
 
 var gracefulCloseFrame = []byte(`{"version":1,"command":"close","value":null}` + "\n")
 
@@ -69,6 +102,8 @@ type PersistentClientConfig struct {
 	Now func() time.Time
 	// ReaderBufferSize sets the bufio.Reader buffer size (default 64 KiB).
 	ReaderBufferSize int
+	// MaxResponseBytes caps a single response line read from the pipe (default DefaultMaxResponseBytes, 2 MiB).
+	MaxResponseBytes int
 }
 
 type inflightStateCall struct {
@@ -132,6 +167,9 @@ func NewPersistentClient(cfg PersistentClientConfig) *PersistentClient {
 	}
 	if cfg.ReaderBufferSize <= 0 {
 		cfg.ReaderBufferSize = 1 << 16
+	}
+	if cfg.MaxResponseBytes <= 0 {
+		cfg.MaxResponseBytes = DefaultMaxResponseBytes
 	}
 	return &PersistentClient{cfg: cfg}
 }
@@ -201,7 +239,7 @@ func (c *PersistentClient) gracefulCloseConnLocked() {
 	}
 	_ = c.conn.SetDeadline(time.Now().Add(gracefulCloseTimeout))
 	if n, err := c.conn.Write(gracefulCloseFrame); err == nil && n == len(gracefulCloseFrame) && c.reader != nil {
-		_, _ = c.reader.ReadBytes('\n')
+		_, _ = readBoundedLine(c.reader, gracefulCloseMaxResponseBytes)
 	}
 	c.statsMu.Lock()
 	c.stats.GracefulCloses++
@@ -279,10 +317,37 @@ func (c *PersistentClient) doStateCoalesced() (Response, error) {
 	c.inflightState = call
 	c.inflightMu.Unlock()
 
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		if r := recover(); r != nil {
+			call.err = fmt.Errorf("island: state request panicked: %v", r)
+			close(call.done)
+			c.inflightMu.Lock()
+			if c.inflightState == call {
+				c.inflightState = nil
+			}
+			c.inflightMu.Unlock()
+			panic(r)
+		}
+		if call.err == nil {
+			call.err = errors.New("island: state request aborted")
+		}
+		close(call.done)
+		c.inflightMu.Lock()
+		if c.inflightState == call {
+			c.inflightState = nil
+		}
+		c.inflightMu.Unlock()
+	}()
+
 	resp, err := c.doWithRetry("state", nil)
 
 	call.resp = resp
 	call.err = err
+	completed = true
 	close(call.done)
 
 	c.inflightMu.Lock()
@@ -408,7 +473,7 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 	}
 	delivered := true
 
-	raw, err := c.reader.ReadBytes('\n')
+	raw, err := readBoundedLine(c.reader, c.cfg.MaxResponseBytes)
 	if err != nil {
 		c.closeConnLocked()
 		if reused {

@@ -277,6 +277,26 @@ int main() {
         expect(newMoon.illumination < 0.05, "Lunar New Year new moon illumination < 5%");
     }
 
+    // 9. 极小尺寸 superellipseSdf 与 synthesizeGlassBackdrop 零 clamp 断言失败/零 UB 校验
+    {
+        const float nanVal = std::numeric_limits<float>::quiet_NaN();
+        const float infVal = std::numeric_limits<float>::infinity();
+        for (float dim : {0.0f, -1.0f, 0.5f, 1.5f, 2.0f, 3.0f, 4.0f, nanVal, infVal}) {
+            const float d1 = superellipseSdf(0.0f, 0.0f, dim, dim, 12.0f);
+            const float d2 = superellipseSdf(0.5f, 0.5f, dim, 2.0f, nanVal);
+            expect(std::isfinite(d1), "superellipseSdf returns finite distance for extreme half-extents");
+            expect(std::isfinite(d2), "superellipseSdf returns finite distance for NaN radius");
+        }
+
+        for (std::uint32_t sz : {1u, 4u, 6u, 7u, 8u}) {
+            const auto tiny = makeSolidImage(sz, sz, 90, 120, 150);
+            const auto monet = extractMonetPalette(tiny);
+            const auto g = synthesizeGlassBackdrop(tiny, WidgetMaterialKind::LiquidGlass, GlassParams{}, monet, 28.0f, 1.0f, 1.0f, true);
+            expect(g.image.width == sz && g.image.height == sz && g.image.pixels.size() == static_cast<std::size_t>(sz) * sz * 4u,
+                   "synthesizeGlassBackdrop succeeds safely on tiny dimensions");
+        }
+    }
+
     std::printf("PASS: desktop_widget_glass_test\n");
     return 0;
 }

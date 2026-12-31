@@ -1,5 +1,6 @@
 #include "desktop_widget_glass_core.h"
 #include "desktop_widget_interaction_core.h"
+#include "desktop_widget_scheduler.h"
 
 #include <cmath>
 #include <cstdio>
@@ -133,6 +134,53 @@ void testGlassCursorSpecularAndTextureComplexity() {
     CHECK(lumaAfter > lumaBefore);
 }
 
+void testDeclarativeAndAiAgentBoardSchedulingAndHash() {
+    // 1. declarative 归类为 Minute 粒度，aiAgentBoard 保持事件驱动 None 粒度
+    CHECK(classifyWidgetTimeGranularity(L"declarative", L"2x2") == TimeGranularity::Minute);
+    CHECK(classifyWidgetTimeGranularity(L"aiAgentBoard", L"2x2") == TimeGranularity::None);
+
+    // 2. 仅有 declarative 组件在桌面时，等待超时必须指向下一个整分边界而非无限阻塞
+    const WidgetScheduleEntry declOnly[] = {
+        WidgetScheduleEntry{classifyWidgetTimeGranularity(L"declarative", L"2x2"), false, false, 0u},
+    };
+    LocalClockTime now{};
+    now.hour = 14;
+    now.minute = 25;
+    now.second = 12;
+    now.millisecond = 250;
+    const std::uint32_t waitMs = computeDesktopWaitTimeoutMs(declOnly, now);
+    CHECK(waitMs != kInfiniteWaitMs);
+    CHECK(waitMs > 47'000u && waitMs <= 48'500u);
+
+    // 3. ContentHasher 对 aiSessions 与 systemMetrics 变化敏感（确保 shouldRepaintWidget 正确触发重绘）
+    auto hashAi = [](std::wstring_view state, std::wstring_view status, std::uint32_t count) {
+        ContentHasher h;
+        h.mixString(L"aiAgentBoard");
+        h.mixU32(count);
+        h.mixString(state);
+        h.mixString(status);
+        return h.finish();
+    };
+    const std::uint64_t ai1 = hashAi(L"running", L"editing", 1);
+    const std::uint64_t ai2 = hashAi(L"approval", L"waiting", 1);
+    CHECK(ai1 != ai2);
+    CHECK(shouldRepaintWidget(false, true, false, ai2, ai1));
+    CHECK(!shouldRepaintWidget(false, true, false, ai1, ai1));
+
+    auto hashDeclMetrics = [](int cpu, int mem, int battery) {
+        ContentHasher h;
+        h.mixString(L"declarative");
+        h.mixU32(static_cast<std::uint32_t>(cpu));
+        h.mixU32(static_cast<std::uint32_t>(mem));
+        h.mixU32(static_cast<std::uint32_t>(battery));
+        return h.finish();
+    };
+    const std::uint64_t m1 = hashDeclMetrics(12, 48, 85);
+    const std::uint64_t m2 = hashDeclMetrics(76, 48, 85);
+    CHECK(m1 != m2);
+    CHECK(shouldRepaintWidget(false, true, false, m2, m1));
+}
+
 } // namespace
 
 int main() {
@@ -140,6 +188,7 @@ int main() {
     testWidgetDropClassificationSecurity();
     testStackDotsAndSpring();
     testGlassCursorSpecularAndTextureComplexity();
+    testDeclarativeAndAiAgentBoardSchedulingAndHash();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_interaction_test FAILED (%d)\n", gFailures);
         return 1;

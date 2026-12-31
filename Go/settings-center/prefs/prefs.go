@@ -61,6 +61,21 @@ func Default() Preferences {
 	}
 }
 
+// Clone returns a deep copy of Preferences so in-place mutations to Backgrounds or
+// LocalFolders cannot corrupt rollback snapshots, while preserving nil vs empty slices.
+func (p Preferences) Clone() Preferences {
+	out := p
+	if p.Backgrounds != nil {
+		out.Backgrounds = make([]Background, len(p.Backgrounds))
+		copy(out.Backgrounds, p.Backgrounds)
+	}
+	if p.LocalFolders != nil {
+		out.LocalFolders = make([]string, len(p.LocalFolders))
+		copy(out.LocalFolders, p.LocalFolders)
+	}
+	return out
+}
+
 var knownPrefKeys = map[string]bool{
 	"backgrounds":        true,
 	"dark":               true,

@@ -212,6 +212,7 @@ public:
     using ReadyCallback = std::function<void(const Key&)>;
     using ThreadInitFn = std::function<void()>;
     using ThreadCleanupFn = std::function<void()>;
+    using ClockFn = std::function<std::uint64_t()>;
 
     AsyncAssetLoader(
         AsyncLoaderConfig cfg,
@@ -220,7 +221,8 @@ public:
         SizeFn sizer,
         ReadyCallback onReady = {},
         ThreadInitFn onThreadStart = {},
-        ThreadCleanupFn onThreadExit = {})
+        ThreadCleanupFn onThreadExit = {},
+        ClockFn clock = {})
         : cfg_(cfg),
           cache_(cfg.maxCacheEntries, cfg.maxCacheBytes),
           loader_(std::move(loader)),
@@ -228,7 +230,8 @@ public:
           sizer_(std::move(sizer)),
           onReady_(std::move(onReady)),
           onThreadStart_(std::move(onThreadStart)),
-          onThreadExit_(std::move(onThreadExit)) {}
+          onThreadExit_(std::move(onThreadExit)),
+          clock_(std::move(clock)) {}
 
     ~AsyncAssetLoader() {
         shutdown();
@@ -238,7 +241,9 @@ public:
     AsyncAssetLoader& operator=(const AsyncAssetLoader&) = delete;
 
     /// 非阻塞查询缓存；未命中且不在失败冷却期内则投递后台任务并立即返回 Pending。
-    AsyncLookup<Result> tryGetOrEnqueue(const Key& key, std::uint64_t nowMs) {
+    /// 冷却判定统一使用内部单调时钟（或构造注入的测试时钟），避免跨时钟域混比导致空转或永久冷却。
+    AsyncLookup<Result> tryGetOrEnqueue(const Key& key) {
+        const std::uint64_t nowMs = currentNowMs();
         std::lock_guard lk(mu_);
         if (auto cached = cache_.get(key)) {
             return AsyncLookup<Result>{AsyncLookupStatus::Ready, std::move(cached)};
@@ -270,6 +275,11 @@ public:
         return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
     }
 
+    /// 兼容旧签名的重载：忽略外部异源时间戳，统一委派给内部单调时钟重载以杜绝跨时钟域偏差。
+    AsyncLookup<Result> tryGetOrEnqueue(const Key& key, std::uint64_t /*ignoredExternalNowMs*/) {
+        return tryGetOrEnqueue(key);
+    }
+
     /// 预览等一次性渲染可等待后台结果；超时仍返回当前状态，不把 Pending 当成永久失败。
     AsyncLookup<Result> waitFor(const Key& key, std::uint64_t timeoutMs) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -279,7 +289,13 @@ public:
                 return AsyncLookup<Result>{AsyncLookupStatus::Ready, std::move(cached)};
             }
             if (auto negIt = failedUntil_.find(key); negIt != failedUntil_.end()) {
-                return AsyncLookup<Result>{AsyncLookupStatus::FailedCooldown, std::nullopt};
+                if (currentNowMs() < negIt->second) {
+                    return AsyncLookup<Result>{AsyncLookupStatus::FailedCooldown, std::nullopt};
+                }
+                failedUntil_.erase(negIt);
+                if (inFlight_.find(key) == inFlight_.end()) {
+                    return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
+                }
             }
             if (stopped_) {
                 return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
@@ -288,8 +304,11 @@ public:
                 if (auto cached = cache_.get(key)) {
                     return AsyncLookup<Result>{AsyncLookupStatus::Ready, std::move(cached)};
                 }
-                if (failedUntil_.find(key) != failedUntil_.end()) {
-                    return AsyncLookup<Result>{AsyncLookupStatus::FailedCooldown, std::nullopt};
+                if (auto negIt = failedUntil_.find(key); negIt != failedUntil_.end()) {
+                    if (currentNowMs() < negIt->second) {
+                        return AsyncLookup<Result>{AsyncLookupStatus::FailedCooldown, std::nullopt};
+                    }
+                    failedUntil_.erase(negIt);
                 }
                 return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
             }
@@ -386,6 +405,15 @@ private:
             std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
     }
 
+    std::uint64_t currentNowMs() const noexcept {
+        if (clock_) {
+            try {
+                return clock_();
+            } catch (...) {}
+        }
+        return steadyNowMs();
+    }
+
     void ensureWorkerStartedLocked() {
         if (!worker_.joinable() && !stopped_) {
             worker_ = std::thread([this]() { workerLoop(); });
@@ -442,10 +470,14 @@ private:
                     ++jobsCompleted_;
                     notifyCb = onReady_;
                 } else {
-                    if (failedUntil_.size() >= cfg_.maxNegativeEntries) {
-                        failedUntil_.clear();
+                    if (cfg_.failureCooldownMs > 0) {
+                        if (failedUntil_.size() >= cfg_.maxNegativeEntries) {
+                            failedUntil_.clear();
+                        }
+                        failedUntil_[key] = currentNowMs() + cfg_.failureCooldownMs;
+                    } else {
+                        failedUntil_.erase(key);
                     }
-                    failedUntil_[key] = steadyNowMs() + cfg_.failureCooldownMs;
                     ++jobsFailed_;
                 }
             }
@@ -478,6 +510,7 @@ private:
     ReadyCallback onReady_;
     ThreadInitFn onThreadStart_;
     ThreadCleanupFn onThreadExit_;
+    ClockFn clock_;
     std::thread worker_;
     bool stopped_ = false;
     std::uint64_t jobsEnqueued_ = 0;

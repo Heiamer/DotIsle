@@ -607,6 +607,78 @@ void testOrchestrateDeviceResumeAndActiveWarpRecovery() {
     ++g_passed;
 }
 
+void testLifecycleRecoveryLatchAndConsume() {
+    using rl::LifecycleDeferReason;
+    using rl::LifecycleRecoveryState;
+    using rl::SystemLifecycleEvent;
+
+    // 1. 所有 8 类系统生命周期事件在 dragging/positioning/NoDisplayAvailable 下均不丢单
+    const SystemLifecycleEvent events[] = {
+        SystemLifecycleEvent::PowerResumeAutomatic,
+        SystemLifecycleEvent::PowerResumeSuspend,
+        SystemLifecycleEvent::SessionUnlock,
+        SystemLifecycleEvent::SessionRemoteConnect,
+        SystemLifecycleEvent::SessionConsoleConnect,
+        SystemLifecycleEvent::DisplayChange,
+        SystemLifecycleEvent::DpiChange,
+        SystemLifecycleEvent::PowerSuspend,
+    };
+    const LifecycleDeferReason reasons[] = {
+        LifecycleDeferReason::Dragging,
+        LifecycleDeferReason::ReentrantPositioning,
+        LifecycleDeferReason::NoDisplayAvailable,
+    };
+
+    for (auto ev : events) {
+        const auto action = rl::evaluateSystemLifecycleEvent(ev, false, false);
+        for (auto reason : reasons) {
+            LifecycleRecoveryState state;
+            state.recordAction(action);
+            if (action.resetRenderer) {
+                CHECK(state.pendingRendererReset);
+                CHECK(state.hasPendingRecovery());
+            }
+            if (action.forceReposition) {
+                CHECK(state.pendingReposition);
+                state.onPositionDeferred(reason, action.resetRenderer);
+                CHECK(state.lastDeferReason == reason);
+                CHECK(!state.shouldRetryReposition(true, false, true));
+                CHECK(!state.shouldRetryReposition(false, true, true));
+                CHECK(!state.shouldRetryReposition(false, false, false));
+                CHECK(state.shouldRetryReposition(false, false, true));
+                state.onPositionCompleted();
+                CHECK(!state.pendingReposition);
+                CHECK(state.lastDeferReason == LifecycleDeferReason::None);
+            }
+            if (action.resetRenderer) {
+                CHECK(state.consumePendingReset());
+                CHECK(!state.consumePendingReset());
+            }
+            if (action.invalidateTopology) {
+                CHECK(state.consumePendingTopologySync());
+                CHECK(!state.consumePendingTopologySync());
+            }
+            CHECK(!state.hasPendingRecovery());
+        }
+    }
+
+    // 2. 组合场景：拖拽期间发生 DisplayChange，锁存 reset + reposition + topology，挂起时 clearAll
+    {
+        LifecycleRecoveryState state;
+        const auto disp = rl::evaluateSystemLifecycleEvent(SystemLifecycleEvent::DisplayChange, false, true);
+        state.recordAction(disp);
+        state.onPositionDeferred(LifecycleDeferReason::Dragging, true);
+        CHECK(state.pendingRendererReset && state.pendingReposition && state.pendingTopologySync);
+        CHECK(state.hasPendingRecovery());
+        CHECK(state.consumePendingReset());
+        CHECK(!state.pendingRendererReset && state.pendingReposition && state.hasPendingRecovery());
+        state.clearAll();
+        CHECK(!state.hasPendingRecovery());
+        CHECK(state.lastDeferReason == LifecycleDeferReason::None);
+    }
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -621,6 +693,7 @@ int main() {
     testModalMenuLifecycleUnwindOnShutdown();
     testLyricsPipeLineBufferAndTimeout();
     testOrchestrateDeviceResumeAndActiveWarpRecovery();
+    testLifecycleRecoveryLatchAndConsume();
     std::printf("render_lifecycle_test: %d/%d groups PASSED\n", g_passed, g_passed);
     return 0;
 }

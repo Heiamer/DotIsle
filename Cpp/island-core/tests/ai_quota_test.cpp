@@ -1,6 +1,7 @@
 #include "ai_quota_catalog.h"
 #include "ai_quota_parse.h"
 
+#include <cfenv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -316,6 +317,60 @@ void testQuotaTimestampAndMoneyBoundarySafety() {
     CHECK(formatMoneyUtf8(99.5, "POINTS") == "99.50 POINTS");
 }
 
+void testCheckedFloatToIntGuardsNoUbOrFeInvalid() {
+    using namespace island::ai_quota_parse;
+    const double nanVal = std::numeric_limits<double>::quiet_NaN();
+    const double posInf = std::numeric_limits<double>::infinity();
+    const double negInf = -posInf;
+
+    std::feclearexcept(FE_INVALID);
+
+    // 1. checkedDoubleToUint64
+    CHECK(checkedDoubleToUint64(0.0, 0ULL, 100ULL) == 0ULL);
+    CHECK(checkedDoubleToUint64(100.0, 0ULL, 100ULL) == 100ULL);
+    CHECK(!checkedDoubleToUint64(-1.0, 0ULL, 100ULL).has_value());
+    CHECK(!checkedDoubleToUint64(101.0, 0ULL, 100ULL).has_value());
+    CHECK(!checkedDoubleToUint64(nanVal, 0ULL, 100ULL).has_value());
+    CHECK(!checkedDoubleToUint64(posInf, 0ULL, 100ULL).has_value());
+    CHECK(!checkedDoubleToUint64(negInf, 0ULL, 100ULL).has_value());
+    CHECK(!checkedDoubleToUint64(1e30, 0ULL, UINT64_MAX).has_value());
+    CHECK(!checkedDoubleToUint64(1e100, 0ULL, UINT64_MAX).has_value());
+    CHECK(!checkedDoubleToUint64(18446744073709551616.0, 0ULL, UINT64_MAX).has_value()); // 2^64
+
+    // 2. checkedDoubleToInt (window_minutes)
+    CHECK(checkedDoubleToInt(300.0, 1, kMaxQuotaWindowMinutes) == 300);
+    CHECK(!checkedDoubleToInt(0.0, 1, kMaxQuotaWindowMinutes).has_value());
+    CHECK(!checkedDoubleToInt(-5.0, 1, kMaxQuotaWindowMinutes).has_value());
+    CHECK(!checkedDoubleToInt(1e30, 1, kMaxQuotaWindowMinutes).has_value());
+    CHECK(!checkedDoubleToInt(nanVal, 1, kMaxQuotaWindowMinutes).has_value());
+
+    // 3. checkedDoubleToPid
+    CHECK(checkedDoubleToPid(4242.0) == 4242u);
+    CHECK(!checkedDoubleToPid(0.0).has_value());
+    CHECK(!checkedDoubleToPid(-1.0).has_value());
+    CHECK(!checkedDoubleToPid(42.5).has_value());
+    CHECK(!checkedDoubleToPid(1e30).has_value());
+    CHECK(!checkedDoubleToPid(nanVal).has_value());
+
+    // 4. checkedDoubleToTcpPort
+    CHECK(checkedDoubleToTcpPort(1.0) == 1u);
+    CHECK(checkedDoubleToTcpPort(65535.0) == 65535u);
+    CHECK(!checkedDoubleToTcpPort(0.0).has_value());
+    CHECK(!checkedDoubleToTcpPort(-1.0).has_value());
+    CHECK(!checkedDoubleToTcpPort(65536.0).has_value());
+    CHECK(!checkedDoubleToTcpPort(8080.5).has_value());
+    CHECK(!checkedDoubleToTcpPort(1e30).has_value());
+    CHECK(!checkedDoubleToTcpPort(nanVal).has_value());
+
+    // 5. pe_int_guard::roundDoubleToInt (maxLines / general int)
+    CHECK(island::pe_int_guard::roundDoubleToInt<int>(3.0, 1, 6, 3) == 3);
+    CHECK(island::pe_int_guard::roundDoubleToInt<int>(1e30, 1, 6, 3) == 6);
+    CHECK(island::pe_int_guard::roundDoubleToInt<int>(-1e30, 1, 6, 3) == 1);
+    CHECK(island::pe_int_guard::roundDoubleToInt<int>(nanVal, 1, 6, 3) == 3);
+
+    CHECK(std::fetestexcept(FE_INVALID) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -325,6 +380,7 @@ int main() {
     testMalformedJsonTypeSafetyContract();
     testAntigravityWeeklyOnlyCountsGemini();
     testQuotaTimestampAndMoneyBoundarySafety();
+    testCheckedFloatToIntGuardsNoUbOrFeInvalid();
     std::printf("ai_quota_test PASS\n");
     return 0;
 }

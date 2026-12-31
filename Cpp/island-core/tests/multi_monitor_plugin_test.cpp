@@ -394,6 +394,24 @@ int main() {
     testPluginDirectoryScanAndZeroFakeCards();
     testMonitorIdentifyOverlayPlans();
 
+    {
+        using namespace island::plugin_cards;
+        for (const char* badVal : {"1e30", "-1e30", "1e100", "2147483648"}) {
+            const std::string json = std::string(R"({
+                "schemaVersion": 1,
+                "id": "overflow-maxlines",
+                "name": "Overflow",
+                "version": "1.0.0",
+                "card": { "title": "Bad", "maxLines": )") + badVal + R"( }
+            })";
+            PluginManifest manifest;
+            std::string errCode;
+            std::string errMsg;
+            CHECK(!validatePluginManifestJson(json, manifest, &errCode, &errMsg));
+            CHECK(errCode == "INVALID_MAX_LINES");
+        }
+    }
+
     if (gFailures > 0) {
         std::fprintf(stderr, "multi_monitor_plugin_test FAILED with %d failure(s)\n", gFailures);
         return 1;

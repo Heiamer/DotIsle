@@ -337,6 +337,80 @@ inline LifecycleAction evaluateSystemLifecycleEvent(
     return a;
 }
 
+/// 生命周期重定位延迟原因（用于日志诊断与单测断言）。
+enum class LifecycleDeferReason : std::uint8_t {
+    None = 0,
+    Dragging,
+    ReentrantPositioning,
+    NoDisplayAvailable,
+};
+
+/// 确定性持久化生命周期恢复协调器（纯 C++23，零 Win32 依赖）：
+/// 将渲染器重置、重定位与拓扑同步状态从瞬时 Host::position() 调用中解耦，
+/// 即使 position() 因拖拽重入或显示器短暂不可用提前返回，也绝不丢失任何恢复请求。
+struct LifecycleRecoveryState {
+    bool pendingRendererReset = false;
+    bool pendingReposition = false;
+    bool pendingTopologySync = false;
+    LifecycleDeferReason lastDeferReason = LifecycleDeferReason::None;
+
+    void recordAction(const LifecycleAction& act) noexcept {
+        if (act.resetRenderer) {
+            pendingRendererReset = true;
+        }
+        if (act.forceReposition) {
+            pendingReposition = true;
+        }
+        if (act.invalidateTopology) {
+            pendingTopologySync = true;
+        }
+        if (act.suspendRenderer && !act.resetRenderer) {
+            pendingReposition = false;
+            lastDeferReason = LifecycleDeferReason::None;
+        }
+    }
+
+    void onPositionDeferred(LifecycleDeferReason reason, bool recreateRequested) noexcept {
+        pendingReposition = true;
+        lastDeferReason = reason;
+        if (recreateRequested) {
+            pendingRendererReset = true;
+        }
+    }
+
+    void onPositionCompleted() noexcept {
+        pendingReposition = false;
+        lastDeferReason = LifecycleDeferReason::None;
+    }
+
+    [[nodiscard]] bool shouldRetryReposition(bool positioning, bool dragging, bool hasDisplay) const noexcept {
+        return pendingReposition && !positioning && !dragging && hasDisplay;
+    }
+
+    bool consumePendingReset() noexcept {
+        const bool wasPending = pendingRendererReset;
+        pendingRendererReset = false;
+        return wasPending;
+    }
+
+    bool consumePendingTopologySync() noexcept {
+        const bool wasPending = pendingTopologySync;
+        pendingTopologySync = false;
+        return wasPending;
+    }
+
+    [[nodiscard]] bool hasPendingRecovery() const noexcept {
+        return pendingRendererReset || pendingReposition || pendingTopologySync;
+    }
+
+    void clearAll() noexcept {
+        pendingRendererReset = false;
+        pendingReposition = false;
+        pendingTopologySync = false;
+        lastDeferReason = LifecycleDeferReason::None;
+    }
+};
+
 // 多屏拓扑缓存与热拔插即时失效状态机（消除旧显示器滞留 2.5s 问题）
 class TopologyCacheState {
 public:

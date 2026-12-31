@@ -156,6 +156,59 @@ void testContextAutoRotation() {
     CHECK(pick.has_value() && *pick == "m-ai");
 }
 
+void testQuickPeekDisableAndScopeUnwindCleanup() {
+    QuickPeekState peek;
+    // 1. 激活 QuickPeek 后关闭整个桌面小组件系统 -> 必须立即退出且 backdrop 隐藏
+    CHECK(peek.enter(1000ULL));
+    CHECK(peek.isActive());
+    CHECK(peek.onWidgetSystemDisabled(1200ULL));
+    CHECK(!peek.isActive());
+
+    // 2. 幂等：非激活状态重复调用返回 false
+    CHECK(!peek.onWidgetSystemDisabled(1300ULL));
+    CHECK(!peek.isActive());
+
+    // 3. 重新启用桌面小组件后可再次正常进入并退出 QuickPeek
+    CHECK(peek.enter(2000ULL));
+    CHECK(peek.isActive());
+    CHECK(peek.onWidgetSystemDisabled(2100ULL));
+    CHECK(!peek.isActive());
+
+    // 4. 模拟 RAII 作用域守卫在正常返回与异常展开时清零外部指针引用（ASan stack-use-after-return 校验）
+    int* globalRef = nullptr;
+    bool backdropVisible = true;
+    struct ScopeGuard {
+        int*& ref;
+        bool& visible;
+        ~ScopeGuard() {
+            visible = false;
+            ref = nullptr;
+        }
+    };
+    {
+        int localPeers = 42;
+        globalRef = &localPeers;
+        ScopeGuard guard{globalRef, backdropVisible};
+        CHECK(globalRef != nullptr && *globalRef == 42);
+    }
+    CHECK(globalRef == nullptr);
+    CHECK(!backdropVisible);
+
+    bool caught = false;
+    try {
+        int localPeers = 99;
+        globalRef = &localPeers;
+        backdropVisible = true;
+        ScopeGuard guard{globalRef, backdropVisible};
+        throw 1;
+    } catch (int) {
+        caught = true;
+    }
+    CHECK(caught);
+    CHECK(globalRef == nullptr);
+    CHECK(!backdropVisible);
+}
+
 } // namespace
 
 int main() {
@@ -163,6 +216,7 @@ int main() {
     testDragDropToStack();
     testWheelAndStepCycling();
     testContextAutoRotation();
+    testQuickPeekDisableAndScopeUnwindCleanup();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_stack_peek_test FAILED (%d)\n", gFailures);
         return 1;

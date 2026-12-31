@@ -531,7 +531,7 @@ func (a *App) importBackground(src string) error {
 		os.Remove(dst)
 		return errors.New("无法保存背景图片")
 	}
-	old := a.Prefs
+	old := a.Prefs.Clone()
 	if len(a.Prefs.Backgrounds) == 0 {
 		a.Prefs.Backgrounds = make([]prefs.Background, 6)
 	}

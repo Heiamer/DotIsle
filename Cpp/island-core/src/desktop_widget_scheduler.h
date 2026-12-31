@@ -91,7 +91,7 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         return TimeGranularity::Second;
     }
 
-    // 分钟级展示组件（含透明玻璃大时钟、翻页时钟、拍立得相册与磁盘容量）
+    // 分钟级展示组件（含透明玻璃大时钟、翻页时钟、拍立得相册、磁盘容量与声明式自定义小组件）
     if (kind == L"glassClock" ||
         kind == L"flipClock" ||
         kind == L"worldClock" ||
@@ -102,7 +102,8 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         kind == L"photoFrame" ||
         kind == L"polaroidMemories" ||
         kind == L"storage" ||
-        kind == L"moonPhase") {
+        kind == L"moonPhase" ||
+        kind == L"declarative") {
         return TimeGranularity::Minute;
     }
 
@@ -122,8 +123,8 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
     // 其余组件（note / appFolder / launcher / dropzone /
     // music / weather / battery / wireless / system / systemPro / cpuTemp / diskSpeed /
     // netSpeed / focus / pomodoro / focusStats / screenTime / activityRings / quickDock /
-    // shortcuts / hydration / waterGoal / aiQuota / volumeSlider / clipboard / whiteNoise / plugin）
-    // 均为纯快照/交互/剪贴板事件驱动。
+    // shortcuts / hydration / waterGoal / aiQuota / aiAgentBoard / volumeSlider / clipboard / whiteNoise / plugin）
+    // 均为纯快照/交互/剪贴板事件驱动（aiAgentBoard 由快照中 aiSessions 变更触发唤醒与哈希失效，不引入多余定时轮询）。
     return TimeGranularity::None;
 }
 

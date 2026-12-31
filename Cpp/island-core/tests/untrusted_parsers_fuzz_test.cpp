@@ -1589,6 +1589,43 @@ void testNeteaseCdpAndLyricsParserFuzz() {
     std::printf("[PASS] testNeteaseCdpAndLyricsParserFuzz\n");
 }
 
+void testCalDavXmlAndEntityLinearTimeDos() {
+    using namespace island::calendar;
+
+    // 1. 构造 32KB / 128KB / 512KB / 4MB 畸形未闭合 calendar-data 与连续 '&' 负载，校验线性时间 O(N)
+    const std::size_t sizes[] = {32'000u, 128'000u, 512'000u, 4'000'000u};
+    for (std::size_t n : sizes) {
+        const std::string malformedXml = "<C:calendar-data" + std::string(n, ' ') + "calendar-data";
+        const auto blobs1 = extractCalDavCalendarData(malformedXml);
+        CHECK(blobs1.empty());
+
+        const std::string ampFlood =
+            "<C:calendar-data>BEGIN:VCALENDAR\r\n" + std::string(n, '&') + "</C:calendar-data>";
+        const auto blobs2 = extractCalDavCalendarData(ampFlood);
+        CHECK(blobs2.size() == 1u);
+        if (blobs2.size() == 1u) {
+            CHECK(blobs2[0].size() == 17u + n);
+        }
+    }
+
+    // 2. 边界语义校验："&&&&&amp;"、10 字节以内实体（含 &#13;/&#10;/&#xA;）vs 11 字节超长实体、CDATA 交错
+    {
+        const std::string xml =
+            "<D:multistatus>"
+            "<C:calendar-data>BEGIN:VCALENDAR\r\n&amp;&lt;&gt;&quot;&apos;&&&&&amp;&#13;&#10;&#xA;&abcdefghijk;</C:calendar-data>"
+            "<C:calendar-data><![CDATA[BEGIN:VCALENDAR\r\nSUMMARY:A&amp;B\r\nEND:VCALENDAR]]></C:calendar-data>"
+            "</D:multistatus>";
+        const auto blobs = extractCalDavCalendarData(xml);
+        CHECK(blobs.size() == 2u);
+        if (blobs.size() == 2u) {
+            CHECK(blobs[0] == "BEGIN:VCALENDAR\r\n&<>\"'&&&&&\r\n\n&abcdefghijk;");
+            CHECK(blobs[1].find("SUMMARY:A&amp;B") != std::string::npos);
+        }
+    }
+
+    std::printf("[PASS] testCalDavXmlAndEntityLinearTimeDos\n");
+}
+
 } // namespace
 
 int main() {
@@ -1608,6 +1645,7 @@ int main() {
     testConfigBackupDataFilesFuzz();
     testClipboardHistoryParserFuzz();
     testNeteaseCdpAndLyricsParserFuzz();
+    testCalDavXmlAndEntityLinearTimeDos();
 
     std::printf("untrusted_parsers_fuzz_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

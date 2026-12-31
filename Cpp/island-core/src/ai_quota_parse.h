@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config_backup.h"
+#include "pe_and_int_guard.h"
 
 #include <algorithm>
 #include <charconv>
@@ -20,6 +21,50 @@ namespace island::ai_quota_parse {
 inline constexpr size_t kMaxQuotaResponseBytes = 512 * 1024;
 inline constexpr double kMaxQuotaMoney = 1e12;
 inline constexpr int64_t kMaxQuotaTimestampSec = 4102444800LL; // 2100-01-01T00:00:00Z
+inline constexpr uint64_t kMaxQuotaWindowMinutes = 5256000ULL; // 10 年（分钟）
+
+// 严格检查外部 JSON 浮点数是否为合法无符号 64 位整数范围内的有限值（杜绝 float-cast-overflow UB）。
+[[nodiscard]] inline std::optional<uint64_t> checkedDoubleToUint64(
+    double v,
+    uint64_t minVal = 0,
+    uint64_t maxVal = std::numeric_limits<uint64_t>::max()) noexcept {
+    constexpr double kExclusiveMaxU64 = 18446744073709551616.0; // 2^64（精确）
+    if (!std::isfinite(v) || v < 0.0 || v >= kExclusiveMaxU64 || minVal > maxVal) {
+        return std::nullopt;
+    }
+    const uint64_t u = static_cast<uint64_t>(v);
+    if (u < minVal || u > maxVal) return std::nullopt;
+    return u;
+}
+
+// 严格检查外部 JSON 浮点数是否为 [minVal, maxVal] 内的精确有限 int 整数。
+[[nodiscard]] inline std::optional<int> checkedDoubleToInt(
+    double v,
+    int minVal = std::numeric_limits<int>::min(),
+    int maxVal = std::numeric_limits<int>::max()) noexcept {
+    if (!std::isfinite(v) || minVal > maxVal) return std::nullopt;
+    if (v < static_cast<double>(minVal) || v > static_cast<double>(maxVal)) return std::nullopt;
+    if (std::trunc(v) != v) return std::nullopt;
+    return static_cast<int>(v);
+}
+
+// 严格校验守护进程发现文件中的 PID：必须为 [1, UINT32_MAX] 内的有限整数。
+[[nodiscard]] inline std::optional<uint32_t> checkedDoubleToPid(double v) noexcept {
+    if (!std::isfinite(v) || v < 1.0 || v > static_cast<double>(std::numeric_limits<uint32_t>::max())) {
+        return std::nullopt;
+    }
+    if (std::trunc(v) != v) return std::nullopt;
+    return static_cast<uint32_t>(v);
+}
+
+// 严格校验本地 TCP 端口号：必须为 [1, 65535] 内的有限整数。
+[[nodiscard]] inline std::optional<uint16_t> checkedDoubleToTcpPort(double v) noexcept {
+    if (!std::isfinite(v) || v < 1.0 || v > 65535.0) {
+        return std::nullopt;
+    }
+    if (std::trunc(v) != v) return std::nullopt;
+    return static_cast<uint16_t>(v);
+}
 
 struct ParsedMetric {
     std::string label;

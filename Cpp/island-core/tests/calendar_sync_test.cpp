@@ -1354,6 +1354,28 @@ void testCancelGroupAndCoordinatorCancellation() {
     }
 }
 
+void testCalDavXmlLinearTimeAndEntityBoundaries() {
+    const std::string ampFlood =
+        "<C:calendar-data>BEGIN:VCALENDAR\r\n" + std::string(128'000u, '&') + "&amp;</C:calendar-data>";
+    const auto blobs = extractCalDavCalendarData(ampFlood);
+    CHECK(blobs.size() == 1u);
+    if (blobs.size() == 1u) {
+        CHECK(blobs[0].size() == 17u + 128'001u);
+    }
+
+    const std::string openTagFlood =
+        "<C:calendar-data" + std::string(128'000u, 'x') + "calendar-data";
+    CHECK(extractCalDavCalendarData(openTagFlood).empty());
+
+    const std::string entityMix =
+        "<C:calendar-data>BEGIN:VCALENDAR\r\n&&&&&amp;&#13;&#10;&#xA;&abcdefghijk;</C:calendar-data>";
+    const auto mixBlobs = extractCalDavCalendarData(entityMix);
+    CHECK(mixBlobs.size() == 1u);
+    if (mixBlobs.size() == 1u) {
+        CHECK(mixBlobs[0] == "BEGIN:VCALENDAR\r\n&&&&&\r\n\n&abcdefghijk;");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1370,6 +1392,7 @@ int main() {
     testWorkerCancellationNoSpinAndRecovery();
     testStopRaceAndRemoveSourceBackoffReset();
     testCancelGroupAndCoordinatorCancellation();
+    testCalDavXmlLinearTimeAndEntityBoundaries();
 #ifdef _WIN32
     testRealWinHttpSsrfCallbackLoopback();
 #endif

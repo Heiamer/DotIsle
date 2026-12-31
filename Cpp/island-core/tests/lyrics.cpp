@@ -940,6 +940,58 @@ int testAppleTtmlEndToEndAndAdversarial() {
     return 0;
 }
 
+int testWordLinesLinearTimeDosProtection() {
+    using namespace island::lyrics_parse;
+    // 1. 畸形未闭合括号/尖括号大负载线性时间保护（20KB / 80KB / 320KB / 1MB 均需在毫秒级完成）
+    const std::size_t sizes[] = {20'000u, 80'000u, 320'000u, 1'000'000u};
+    for (std::size_t n : sizes) {
+        const std::string yrcOpen = "[0,1000]" + std::string(n, '(');
+        const std::string krcOpen = "[0,1000]" + std::string(n, '<');
+        const std::string qrcUnclosed = "[0,1000]abc" + std::string(n, '(') + "tail";
+        const std::string yrcLongTag = "[0,1000](" + std::string(n, '1');
+
+        const auto r1 = parseWordLines(yrcOpen, "Yrc");
+        const auto r2 = parseWordLines(krcOpen, "Krc");
+        const auto r3 = parseWordLines(qrcUnclosed, "Qrc");
+        const auto r4 = parseWordLines(yrcLongTag, "Yrc");
+        CHECK(r1.size() <= kMaxOutputLines);
+        CHECK(r2.size() <= kMaxOutputLines);
+        CHECK(r3.size() <= kMaxOutputLines);
+        CHECK(r4.size() <= kMaxOutputLines);
+    }
+
+    // 2. 正常歌词中携带括号 (Chorus) / (Live) 与尖括号 <feat. A> 不被误吞或破坏
+    {
+        const std::string yrcWithParen = "[0,4000](0,1000,0)Hello (Chorus)(1000,1000,0) World";
+        const auto res = parseWordLines(yrcWithParen, "Yrc");
+        CHECK(res.size() == 1);
+        CHECK(res[0].words.size() == 2);
+        CHECK(res[0].words[0].text == "Hello (Chorus)");
+        CHECK(res[0].words[1].text == " World");
+        CHECK(res[0].text == "Hello (Chorus) World");
+    }
+    {
+        const std::string krcWithAngle = "[0,4000]<0,1000,0>Song <Live><1000,1000,0> Ver";
+        const auto res = parseWordLines(krcWithAngle, "Krc");
+        CHECK(res.size() == 1);
+        CHECK(res[0].words.size() == 2);
+        CHECK(res[0].words[0].text == "Song <Live>");
+        CHECK(res[0].words[1].text == " Ver");
+        CHECK(res[0].text == "Song <Live> Ver");
+    }
+    {
+        const std::string qrcWithParen = "[0,4000]Hey (Live)(0,1000) Now(1000,1000)";
+        const auto res = parseWordLines(qrcWithParen, "Qrc");
+        CHECK(res.size() == 1);
+        CHECK(res[0].words.size() == 2);
+        CHECK(res[0].words[0].text == "Hey (Live)");
+        CHECK(res[0].words[1].text == " Now");
+    }
+
+    std::printf("[PASS] testWordLinesLinearTimeDosProtection\n");
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -980,6 +1032,7 @@ int main() {
     if (testAppleTtmlJsonUnescapeAndSurrogates() != 0) return 15;
     if (testAppleTtmlTimestampParsingAndBounds() != 0) return 16;
     if (testAppleTtmlEndToEndAndAdversarial() != 0) return 17;
-    std::printf("ALL ONLINE LYRICS & APPLE TTML PARSE TESTS PASSED (8 suites)\n");
+    if (testWordLinesLinearTimeDosProtection() != 0) return 18;
+    std::printf("ALL ONLINE LYRICS & APPLE TTML PARSE TESTS PASSED (9 suites)\n");
     return 0;
 }

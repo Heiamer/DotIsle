@@ -1,6 +1,7 @@
 #include "media.h"
 #include "dotisle_version.h"
 #include "media_fallback.h"
+#include "media_lyrics_policy.h"
 #include "media_polling.h"
 #include "media_session_core.h"
 #include "music_pulse_core.h"
@@ -363,7 +364,10 @@ struct Backend {
     OnlineLyrics online;
     QqTransport qq;
     uint64_t trackGen = 0;
+    uint64_t lyricsGen = 0;
+    media_lyrics::LyricsSourceKind lyricsSource = media_lyrics::LyricsSourceKind::None;
     bool onlineAttempted = false;
+    bool onlineRequestUsedExactSongId = false;
     std::wstring onlineRequestedSongId;
     std::wstring sampleAlbum;
     Clock::time_point trackSwitchedAt{};
@@ -647,9 +651,12 @@ struct Backend {
     void loadLyrics() {
         online.cancel();
         ++trackGen;
+        ++lyricsGen;
         coverAsync.cancel(trackGen);
         onlineAttempted = false;
+        onlineRequestUsedExactSongId = false;
         onlineRequestedSongId.clear();
+        lyricsSource = media_lyrics::LyricsSourceKind::None;
         trackSwitchedAt = Clock::now();
         enrichedDuration = 0.0;
         synthPosition = 0.0;
@@ -681,12 +688,18 @@ struct Backend {
             auto drive = GetDriveTypeW(root.c_str());
             if (drive!=DRIVE_FIXED && drive!=DRIVE_REMOVABLE && drive!=DRIVE_RAMDISK) continue;
             lyrics.load(path,sample.artist,sample.title);
-            if (!lyrics.empty()) return;
+            if (!lyrics.empty()) {
+                lyricsSource = media_lyrics::LyricsSourceKind::LocalOrCache;
+                return;
+            }
         }
         lyrics.load(folder,sample.artist,sample.title);
         if (lyrics.empty()) {
             lyrics.loadPlayerCache(sample.artist, sample.title, sample.source,
                                    sample.duration, trackStartedUnixMs, &OnlineLyrics::decodeKrcToEnhancedLrc);
+        }
+        if (!lyrics.empty()) {
+            lyricsSource = media_lyrics::LyricsSourceKind::LocalOrCache;
         }
     }
 
@@ -1104,19 +1117,57 @@ struct Backend {
                 // 当时长刚就绪时再补查一次 Apple Music TTML 本地缓存
                 lyrics.loadPlayerCache(sample.artist, sample.title, sample.source,
                                        sample.duration, trackStartedUnixMs, &OnlineLyrics::decodeKrcToEnhancedLrc);
+                if (!lyrics.empty()) {
+                    lyricsSource = media_lyrics::LyricsSourceKind::LocalOrCache;
+                }
             }
-            if ((!onlineAttempted && !waitNativeId && (lyrics.empty() || enrichedDuration <= 0.0)) ||
-                songIdArrived) {
+            const bool hasRealTimeline = hasGsmtcTimeline || usedNeteaseTimeline || usedQqTimeline;
+            const auto trigger = media_lyrics::evaluateOnlineLyricsTrigger({
+                .hasTitle = !sample.title.empty(),
+                .testMode = testMode,
+                .onlineLyricsEnabled = true,
+                .onlineAttempted = onlineAttempted,
+                .waitNativeId = waitNativeId,
+                .hasLyrics = !lyrics.empty(),
+                .hasRealTimeline = hasRealTimeline,
+                .songIdArrived = songIdArrived,
+                .sampleDuration = sample.duration,
+                .enrichedDuration = enrichedDuration,
+                .currentSource = lyricsSource,
+            });
+            if (trigger.shouldRequest) {
                 onlineAttempted = true;
                 onlineRequestedSongId = currentSongId;
-                ++trackGen;
-                lyrics = {};
-                online.request(trackGen, sample.key, sample.source, sample.artist, sample.title,
+                onlineRequestUsedExactSongId = !currentSongId.empty();
+                if (trigger.advanceLyricsGen) {
+                    ++lyricsGen;
+                }
+                if (trigger.clearExistingLyrics) {
+                    lyrics = {};
+                    lyricsSource = media_lyrics::LyricsSourceKind::None;
+                }
+                online.request(lyricsGen, sample.key, sample.source, sample.artist, sample.title,
                                sampleAlbum, currentSongId, sample.duration, folder);
-            } else if (auto res = online.poll(trackGen)) {
+            } else if (auto res = online.poll(lyricsGen)) {
                 if (res->key == sample.key) {
-                    if (lyrics.empty() && !res->lrc.empty()) lyrics.parse(res->lrc);
-                    if (res->durationSeconds > 0.0) enrichedDuration = res->durationSeconds;
+                    const auto merge = media_lyrics::evaluateOnlineLyricsMerge({
+                        .currentSource = lyricsSource,
+                        .hasCurrentLyrics = !lyrics.empty(),
+                        .incomingHasLrc = !res->lrc.empty(),
+                        .incomingExactSongId = onlineRequestUsedExactSongId,
+                        .incomingDurationSeconds = res->durationSeconds,
+                    });
+                    if (merge.shouldReplaceLyrics) {
+                        Lyrics parsed{};
+                        parsed.parse(res->lrc);
+                        if (!parsed.empty()) {
+                            lyrics = std::move(parsed);
+                            lyricsSource = merge.nextSource;
+                        }
+                    }
+                    if (merge.shouldUpdateDuration) {
+                        enrichedDuration = res->durationSeconds;
+                    }
                 }
             }
         }
@@ -1165,16 +1216,52 @@ struct Backend {
     void applyFallbackLyrics(const std::wstring& songId, std::wstring_view qqRealtimeLyric = {}) {
         if (!sample.title.empty() && !testMode && policy && policy->onlineLyrics) {
             const bool songIdArrived = !songId.empty() && songId != onlineRequestedSongId;
-            if ((lyrics.empty() && !onlineAttempted) || songIdArrived) {
+            const auto trigger = media_lyrics::evaluateOnlineLyricsTrigger({
+                .hasTitle = !sample.title.empty(),
+                .testMode = testMode,
+                .onlineLyricsEnabled = true,
+                .onlineAttempted = onlineAttempted,
+                .waitNativeId = false,
+                .hasLyrics = !lyrics.empty(),
+                .hasRealTimeline = sample.duration > 0.0,
+                .songIdArrived = songIdArrived,
+                .sampleDuration = sample.duration,
+                .enrichedDuration = enrichedDuration,
+                .currentSource = lyricsSource,
+            });
+            if (trigger.shouldRequest) {
                 onlineAttempted = true;
                 onlineRequestedSongId = songId;
-                ++trackGen;
-                lyrics = {};
-                online.request(trackGen, sample.key, sample.source, sample.artist, sample.title,
+                onlineRequestUsedExactSongId = !songId.empty();
+                if (trigger.advanceLyricsGen) {
+                    ++lyricsGen;
+                }
+                if (trigger.clearExistingLyrics) {
+                    lyrics = {};
+                    lyricsSource = media_lyrics::LyricsSourceKind::None;
+                }
+                online.request(lyricsGen, sample.key, sample.source, sample.artist, sample.title,
                                sampleAlbum, songId, sample.duration, folder);
-            } else if (auto res = online.poll(trackGen)) {
-                if (res->key == sample.key && lyrics.empty() && !res->lrc.empty()) {
-                    lyrics.parse(res->lrc);
+            } else if (auto res = online.poll(lyricsGen)) {
+                if (res->key == sample.key) {
+                    const auto merge = media_lyrics::evaluateOnlineLyricsMerge({
+                        .currentSource = lyricsSource,
+                        .hasCurrentLyrics = !lyrics.empty(),
+                        .incomingHasLrc = !res->lrc.empty(),
+                        .incomingExactSongId = onlineRequestUsedExactSongId,
+                        .incomingDurationSeconds = res->durationSeconds,
+                    });
+                    if (merge.shouldReplaceLyrics) {
+                        Lyrics parsed{};
+                        parsed.parse(res->lrc);
+                        if (!parsed.empty()) {
+                            lyrics = std::move(parsed);
+                            lyricsSource = merge.nextSource;
+                        }
+                    }
+                    if (merge.shouldUpdateDuration) {
+                        enrichedDuration = res->durationSeconds;
+                    }
                 }
             }
         }
@@ -1194,8 +1281,11 @@ struct Backend {
     void loadFallbackLyrics() {
         online.cancel();
         ++trackGen;
+        ++lyricsGen;
         onlineAttempted = false;
+        onlineRequestUsedExactSongId = false;
         onlineRequestedSongId.clear();
+        lyricsSource = media_lyrics::LyricsSourceKind::None;
         trackSwitchedAt = Clock::now();
         trackStartedUnixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -1214,13 +1304,19 @@ struct Backend {
                 auto drive = GetDriveTypeW(root.c_str());
                 if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE && drive != DRIVE_RAMDISK) continue;
                 lyrics.load(path, sample.artist, sample.title);
-                if (!lyrics.empty()) return;
+                if (!lyrics.empty()) {
+                    lyricsSource = media_lyrics::LyricsSourceKind::LocalOrCache;
+                    return;
+                }
             }
         }
         lyrics.load(folder, sample.artist, sample.title);
         if (lyrics.empty()) {
             lyrics.loadPlayerCache(sample.artist, sample.title, sample.source,
                                    sample.duration, trackStartedUnixMs, &OnlineLyrics::decodeKrcToEnhancedLrc);
+        }
+        if (!lyrics.empty()) {
+            lyricsSource = media_lyrics::LyricsSourceKind::LocalOrCache;
         }
     }
 
@@ -1592,8 +1688,10 @@ struct Backend {
         if (!sample.key.empty() || sample.failed || !sample.ready || sample.backend != L"Desktop Fallback") {
             sample = {};
             lyrics = {};
+            lyricsSource = media_lyrics::LyricsSourceKind::None;
             online.cancel();
             ++trackGen;
+            ++lyricsGen;
             coverAsync.cancel(trackGen);
             fetchedCdpCoverUrl.clear();
         }

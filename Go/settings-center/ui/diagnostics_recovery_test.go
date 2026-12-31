@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/localapi"
 	"dotisle/settings/prefs"
 )
@@ -300,5 +301,57 @@ func TestConfirmOverwriteCorruptPrefsBacksUpThenWrites(t *testing.T) {
 	}
 	if loaded.Schema != 3 {
 		t.Fatalf("expected schema 3 after confirmed overwrite, got %d", loaded.Schema)
+	}
+}
+
+func TestEnsureDiagnosticsConcurrentDataRace(t *testing.T) {
+	dir := t.TempDir()
+	app := &App{
+		Data:      dir,
+		onCommand: func(string, any) {},
+	}
+
+	const workers = 8
+	const iters = 30
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				switch (id + i) % 4 {
+				case 0:
+					app.RecordRuntimeError(diagnostics.CategoryIPC, "TEST_ERR", "msg", "ctx")
+				case 1:
+					_ = app.ConnErrorStatus()
+				case 2:
+					_ = app.BuildDiagnosticBundle()
+				case 3:
+					app.ApplyCrashRecoveryState(false, "", "notice")
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	// All concurrent writes must land in the single initialized ErrorRing instance.
+	bundle := app.BuildDiagnosticBundle()
+	if len(bundle.ErrorRing.Entries) == 0 {
+		t.Fatal("expected recorded runtime errors in ErrorRing")
+	}
+
+	// Pre-injected instances must be preserved without overwriting.
+	preTracker := diagnostics.NewConnStatusTracker()
+	preTracker.RecordConnected(time.Now())
+	appPartial := &App{
+		Data:        dir,
+		ConnTracker: preTracker,
+	}
+	snap := appPartial.ConnErrorStatus()
+	if !snap.Connected {
+		t.Fatal("pre-injected ConnTracker must be preserved by ensureDiagnostics")
+	}
+	if appPartial.ErrorRing == nil {
+		t.Fatal("missing ErrorRing must be lazily initialized alongside pre-injected ConnTracker")
 	}
 }

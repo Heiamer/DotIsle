@@ -4,6 +4,7 @@
 #include "calendar_sync.h"
 #include "clipboard_core.h"
 #include "file_shelf_core.h"
+#include "media_lyrics_policy.h"
 #include "media_session_core.h"
 #include "usb_system_core.h"
 
@@ -426,6 +427,111 @@ void testFileShelfAndClipboardCore() {
     EXPECT(txtPaths.empty());
 }
 
+// ============================================================================
+// Batch 7 Item 3：在线歌词触发/合并策略与本地歌词保护（严禁误清）
+// ============================================================================
+void testMediaLyricsPolicyStateMachine() {
+    using namespace island::media_lyrics;
+
+    // 1. 首帧已有本地/缓存歌词且有真实时间轴 -> 不清歌词、不发在线请求
+    {
+        OnlineLyricsTriggerInput in{};
+        in.hasTitle = true;
+        in.onlineLyricsEnabled = true;
+        in.hasLyrics = true;
+        in.hasRealTimeline = true;
+        in.sampleDuration = 210.0;
+        in.currentSource = LyricsSourceKind::LocalOrCache;
+        const auto d = evaluateOnlineLyricsTrigger(in);
+        EXPECT(!d.clearExistingLyrics);
+        EXPECT(!d.shouldRequest);
+    }
+
+    // 2. 首帧已有本地/缓存歌词但缺少真实时间轴且 duration == 0 -> 仅发在线请求补时长，严禁清现有歌词！
+    {
+        OnlineLyricsTriggerInput in{};
+        in.hasTitle = true;
+        in.onlineLyricsEnabled = true;
+        in.hasLyrics = true;
+        in.hasRealTimeline = false;
+        in.sampleDuration = 0.0;
+        in.enrichedDuration = 0.0;
+        in.currentSource = LyricsSourceKind::LocalOrCache;
+        const auto d = evaluateOnlineLyricsTrigger(in);
+        EXPECT(!d.clearExistingLyrics);
+        EXPECT(d.shouldRequest);
+        EXPECT(d.advanceLyricsGen);
+    }
+
+    // 3. 延迟到达 exact songId：若当前仅有模糊在线歌词 -> 不清现有歌词，触发精确 songId 升级
+    {
+        OnlineLyricsTriggerInput in{};
+        in.hasTitle = true;
+        in.onlineLyricsEnabled = true;
+        in.onlineAttempted = true;
+        in.hasLyrics = true;
+        in.hasRealTimeline = true;
+        in.sampleDuration = 200.0;
+        in.songIdArrived = true;
+        in.currentSource = LyricsSourceKind::OnlineFuzzy;
+        const auto d = evaluateOnlineLyricsTrigger(in);
+        EXPECT(!d.clearExistingLyrics);
+        EXPECT(d.shouldRequest);
+        EXPECT(d.advanceLyricsGen);
+    }
+
+    // 4. 延迟到达 exact songId：若当前已有本地/缓存歌词且无需补时长 -> 不清、不重查
+    {
+        OnlineLyricsTriggerInput in{};
+        in.hasTitle = true;
+        in.onlineLyricsEnabled = true;
+        in.onlineAttempted = true;
+        in.hasLyrics = true;
+        in.hasRealTimeline = true;
+        in.sampleDuration = 200.0;
+        in.songIdArrived = true;
+        in.currentSource = LyricsSourceKind::LocalOrCache;
+        const auto d = evaluateOnlineLyricsTrigger(in);
+        EXPECT(!d.clearExistingLyrics);
+        EXPECT(!d.shouldRequest);
+    }
+
+    // 5. 合并策略：断网/空返回永不覆盖现有歌词；本地歌词不被在线覆盖但可吸收时长；精确 songId 可升级模糊歌词
+    {
+        OnlineLyricsMergeInput m{};
+        m.currentSource = LyricsSourceKind::LocalOrCache;
+        m.hasCurrentLyrics = true;
+        m.incomingHasLrc = true;
+        m.incomingExactSongId = true;
+        m.incomingDurationSeconds = 245.0;
+        const auto rLocal = evaluateOnlineLyricsMerge(m);
+        EXPECT(!rLocal.shouldReplaceLyrics);
+        EXPECT(rLocal.nextSource == LyricsSourceKind::LocalOrCache);
+        EXPECT(rLocal.shouldUpdateDuration);
+
+        m.currentSource = LyricsSourceKind::OnlineFuzzy;
+        m.incomingHasLrc = false;
+        m.incomingDurationSeconds = 0.0;
+        const auto rEmpty = evaluateOnlineLyricsMerge(m);
+        EXPECT(!rEmpty.shouldReplaceLyrics);
+        EXPECT(!rEmpty.shouldUpdateDuration);
+
+        m.incomingHasLrc = true;
+        m.incomingExactSongId = true;
+        const auto rUpgrade = evaluateOnlineLyricsMerge(m);
+        EXPECT(rUpgrade.shouldReplaceLyrics);
+        EXPECT(rUpgrade.nextSource == LyricsSourceKind::OnlineExactSongId);
+
+        // 无歌词时直接采纳非空模糊在线歌词
+        m.currentSource = LyricsSourceKind::None;
+        m.hasCurrentLyrics = false;
+        m.incomingExactSongId = false;
+        const auto rInitial = evaluateOnlineLyricsMerge(m);
+        EXPECT(rInitial.shouldReplaceLyrics);
+        EXPECT(rInitial.nextSource == LyricsSourceKind::OnlineFuzzy);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -436,6 +542,7 @@ int main() {
     testBluetoothDeviceDispatcher();
     testLowBatteryAlertStateMachine();
     testFileShelfAndClipboardCore();
+    testMediaLyricsPolicyStateMachine();
 
     if (gFailures > 0) {
         std::cerr << "loop_b_media_efficiency_test failed with " << gFailures << " error(s).\n";

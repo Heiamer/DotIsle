@@ -943,9 +943,11 @@ std::optional<LocalReading> parseCodexLimits(const JsonObject& limits, int64_t a
             resetAt = at + static_cast<int64_t>(*ri);
         }
         if (resetAt > 0 && resetAt <= nowSec) continue;
-        if (used && mins && *mins > 0) {
+        if (used && mins) {
+            auto wmOpt = ai_quota_parse::checkedDoubleToUint64(*mins, 1, ai_quota_parse::kMaxQuotaWindowMinutes);
+            if (!wmOpt) continue;
             double left = 100.0 - std::clamp(*used, 0.0, 100.0);
-            uint64_t wm = static_cast<uint64_t>(*mins);
+            uint64_t wm = *wmOpt;
             std::wstring period = (wm == 300) ? L"5 小时"
                                 : (wm == 10080 ? L"每周"
                                 : ((wm % 1440 == 0) ? (std::to_wstring(wm / 1440) + L" 天")
@@ -1160,14 +1162,15 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         while (auto line = sm.takeLine()) {
             JsonObject reply{nullptr};
             if (!JsonObject::TryParse(utf8ToWide(*line), reply) || !reply) continue;
-            auto id = jsonNum(reply, L"id");
-            if (id && static_cast<int>(*id) == 1) {
+            auto idNum = jsonNum(reply, L"id");
+            auto id = idNum ? ai_quota_parse::checkedDoubleToInt(*idNum) : std::nullopt;
+            if (id && *id == 1) {
                 if (!writeLine(R"({"method":"initialized","params":{}})") ||
                     !writeLine(R"({"id":2,"method":"account/rateLimits/read","params":null})")) {
                     sm.markError();
                     return true;
                 }
-            } else if (id && static_cast<int>(*id) == 2) {
+            } else if (id && *id == 2) {
                 auto resVal = reply.TryLookup(L"result");
                 if (resVal && resVal.ValueType() == JsonValueType::Object) {
                     result = parseCodexRateLimitResult(resVal.GetObject(), nowSec);
@@ -1752,26 +1755,31 @@ LocalReading sampleAntigravity(int64_t nowSec, calendar::CancelGroup* cancelGrou
                 if (!f.read(raw.data(), static_cast<std::streamsize>(sz))) continue;
                 JsonObject d{nullptr};
                 if (!JsonObject::TryParse(utf8ToWide(raw), d) || !d) continue;
-                if (auto pid = jsonNum(d, L"pid"); pid && *pid > 0 && !isProcessAlive(static_cast<DWORD>(*pid))) {
-                    continue;
+                if (auto pidNum = jsonNum(d, L"pid")) {
+                    auto validPid = ai_quota_parse::checkedDoubleToPid(*pidNum);
+                    if (!validPid || !isProcessAlive(static_cast<DWORD>(*validPid))) {
+                        continue;
+                    }
                 }
                 auto token = jsonStr(d, L"csrfToken");
-                auto httpPort = jsonNum(d, L"httpPort");
-                auto httpsPort = jsonNum(d, L"httpsPort");
+                auto httpPortNum = jsonNum(d, L"httpPort");
+                auto httpsPortNum = jsonNum(d, L"httpsPort");
+                auto httpPort = httpPortNum ? ai_quota_parse::checkedDoubleToTcpPort(*httpPortNum) : std::nullopt;
+                auto httpsPort = httpsPortNum ? ai_quota_parse::checkedDoubleToTcpPort(*httpsPortNum) : std::nullopt;
                 if (token.empty() || (!httpPort && !httpsPort)) continue;
                 ++probed;
 
                 std::vector<std::wstring> urls;
-                if (httpPort && *httpPort > 0) {
-                    urls.push_back(L"http://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpPort)) +
+                if (httpPort) {
+                    urls.push_back(L"http://127.0.0.1:" + std::to_wstring(*httpPort) +
                                    L"/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary");
-                    urls.push_back(L"http://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpPort)) +
+                    urls.push_back(L"http://127.0.0.1:" + std::to_wstring(*httpPort) +
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
-                if (httpsPort && *httpsPort > 0) {
-                    urls.push_back(L"https://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpsPort)) +
+                if (httpsPort) {
+                    urls.push_back(L"https://127.0.0.1:" + std::to_wstring(*httpsPort) +
                                    L"/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary");
-                    urls.push_back(L"https://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpsPort)) +
+                    urls.push_back(L"https://127.0.0.1:" + std::to_wstring(*httpsPort) +
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
                 for (const auto& u : urls) {

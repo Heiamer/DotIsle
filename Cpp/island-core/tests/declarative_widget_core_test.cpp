@@ -168,12 +168,65 @@ void testStateJsonRoundtrip() {
     CHECK(!mergeStateJson("{bad", restored));
 }
 
+void testNumericOverflowAndRangeValidation() {
+    // 1. 巨型 width / height / fontWeight / schemaVersion / series 必须在 UBSan 下零 UB 并被安全拒绝
+    const auto hugeWidth = parseAndValidateSpec(R"({
+        "schemaVersion": 1,
+        "id": "huge-width",
+        "name": "超界宽度",
+        "layout": {"type": "box", "width": 1e100, "height": -1e100}
+    })");
+    CHECK(!hugeWidth.ok);
+    bool hasRangeErr = false;
+    for (const auto& err : hugeWidth.errors) {
+        if (err.code == "NUMERIC_OUT_OF_RANGE") hasRangeErr = true;
+    }
+    CHECK(hasRangeErr);
+
+    const auto hugeSeries = parseAndValidateSpec(R"({
+        "schemaVersion": 1,
+        "id": "huge-series",
+        "name": "超界折线",
+        "layout": {"type": "sparkline", "series": [1e100, -1e100, 2.5]}
+    })");
+    CHECK(!hugeSeries.ok);
+
+    const auto hugeWeight = parseAndValidateSpec(R"({
+        "schemaVersion": 1,
+        "id": "huge-weight",
+        "name": "超界字重",
+        "layout": {"type": "text", "text": "hello", "fontWeight": 1e30}
+    })");
+    CHECK(hugeWeight.ok);
+    const auto* hwLay = selectLayoutForSize(hugeWeight.spec, "small");
+    CHECK(hwLay != nullptr && hwLay->fontWeight == 800);
+
+    const auto negWeight = parseAndValidateSpec(R"({
+        "schemaVersion": 1,
+        "id": "neg-weight",
+        "name": "负超界字重",
+        "layout": {"type": "text", "text": "hello", "fontWeight": -1e30}
+    })");
+    CHECK(negWeight.ok);
+    const auto* nwLay = selectLayoutForSize(negWeight.spec, "small");
+    CHECK(nwLay != nullptr && nwLay->fontWeight == 300);
+
+    const auto hugeSchema = parseAndValidateSpec(R"({
+        "schemaVersion": 1e30,
+        "id": "huge-schema",
+        "name": "超界版本",
+        "layout": {"type": "text", "text": "hello"}
+    })");
+    CHECK(!hugeSchema.ok);
+}
+
 } // namespace
 
 int main() {
     testValidSpecEvaluationAndActions();
     testSandboxSecurityRejectsDangerousSpecs();
     testStateJsonRoundtrip();
+    testNumericOverflowAndRangeValidation();
     if (gFailures != 0) {
         std::fprintf(stderr, "declarative_widget_core_test FAILED (%d)\n", gFailures);
         return 1;

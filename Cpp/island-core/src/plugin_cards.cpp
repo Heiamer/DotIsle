@@ -1,9 +1,11 @@
 #include "plugin_cards.h"
+#include "pe_and_int_guard.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <variant>
 
@@ -540,8 +542,14 @@ bool parseManifestJson(const std::string& jsonText, const std::string& expectedD
             errorOut = {out.id, "INVALID_MAX_LINES", "Plugin card maxLines must be a number"};
             return false;
         }
-        const int ml = static_cast<int>(std::lround(maxLinesNode->asNumber()));
-        out.maxLines = std::clamp(ml, 1, static_cast<int>(kMaxLinesPerCard));
+        const double raw = maxLinesNode->asNumber();
+        if (!std::isfinite(raw) ||
+            raw < static_cast<double>(std::numeric_limits<int>::min()) ||
+            raw > static_cast<double>(std::numeric_limits<int>::max())) {
+            errorOut = {out.id, "INVALID_MAX_LINES", "Plugin card maxLines must be a finite 32-bit integer"};
+            return false;
+        }
+        out.maxLines = pe_int_guard::roundDoubleToInt<int>(raw, 1, static_cast<int>(kMaxLinesPerCard), 1);
     } else {
         out.maxLines = 2;
     }

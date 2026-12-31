@@ -87,6 +87,10 @@ public:
         return exit(QuickPeekExitReason::SessionSuspended, nowMs);
     }
 
+    bool onWidgetSystemDisabled(std::uint64_t nowMs) noexcept {
+        return exit(QuickPeekExitReason::Disabled, nowMs);
+    }
+
 private:
     bool active_ = false;
     std::uint64_t enteredAtMs_ = 0ULL;

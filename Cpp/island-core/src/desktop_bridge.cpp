@@ -2166,7 +2166,7 @@ struct PhotoAsyncService {
                     std::lock_guard lk(catalogMu);
                     catalog.erase(job.key.folder);
                 }
-                loader.tryGetOrEnqueue(job.key, nowMs);
+                loader.tryGetOrEnqueue(job.key);
                 g_photoCacheGeneration.fetch_add(1, std::memory_order_release);
                 std::lock_guard wlk(g_wakeMutex);
                 if (g_wakeEvent) SetEvent(g_wakeEvent);
@@ -2192,7 +2192,7 @@ struct PhotoAsyncService {
 
     PhotoFrame currentFrame(const async_cache::PhotoRequestKey& key, std::uint64_t nowMs) {
         loader.ensureRunning();
-        const auto lookup = loader.tryGetOrEnqueue(key, nowMs);
+        const auto lookup = loader.tryGetOrEnqueue(key);
         if (lookup.status == async_cache::AsyncLookupStatus::Ready && lookup.value) {
             const auto& frame = *lookup.value;
             lastGoodFrames.put(key.folder, frame);
@@ -6149,14 +6149,7 @@ struct QuickPeekBackdrop {
                 ? g_quickPeek.onEscapeKey(now)
                 : g_quickPeek.onBackdropClick(now);
             if (exited) {
-                ShowWindow(h, SW_HIDE);
-                if (g_activePeersRef) {
-                    for (auto* peer : *g_activePeersRef) {
-                        if (peer && peer->hwnd && peer->stackVisible) {
-                            SetWindowPos(peer->hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                        }
-                    }
-                }
+                g_quickPeekBackdrop.sync(false, g_activePeersRef);
                 std::lock_guard wlk(g_wakeMutex);
                 if (g_wakeEvent) SetEvent(g_wakeEvent);
             }
@@ -7042,6 +7035,10 @@ std::uint64_t computeWidgetRenderHash(
         hashNamedJson(h, parsedRoot, L"plugins");
     } else if (k == L"photoFrame") {
         h.mixU64(g_photoCacheGeneration.load(std::memory_order_acquire));
+    } else if (k == L"aiAgentBoard") {
+        hashNamedJson(h, parsedRoot, L"aiSessions");
+    } else if (k == L"declarative") {
+        hashNamedJson(h, parsedRoot, L"systemMetrics");
     }
     return h.finish();
 }
@@ -7286,6 +7283,14 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         std::vector<uint8_t> sharedPixels;
         std::map<std::wstring, std::unique_ptr<WidgetWindow>> windows;
         std::vector<WidgetWindow*> peers;
+        // 作用域 RAII 守卫（声明晚于 peers，保证无论正常返回还是异常展开均先于 peers 析构，杜绝悬空指针与暗幕残留）
+        struct QuickPeekScopeCleanup {
+            ~QuickPeekScopeCleanup() noexcept {
+                g_quickPeek.onWidgetSystemDisabled(GetTickCount64());
+                g_quickPeekBackdrop.destroy();
+                g_activePeersRef = nullptr;
+            }
+        } quickPeekGuard;
         std::vector<desktop_widget::WidgetScheduleEntry> scheduleEntries;
         desktop_widget::WidgetPositionPersistQueue persistQueue{250};
         desktop_glass::Win32DesktopBackdropService backdropService;
@@ -7715,6 +7720,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     occupied.push_back(widget->bounds());
                 }
                 flushPositionEntries(persistQueue.collectDue(syncNowMs), syncNowMs);
+            } else {
+                g_quickPeek.onWidgetSystemDisabled(syncNowMs);
+                g_quickPeekBackdrop.sync(false, nullptr);
             }
 
             for (auto it = windows.begin(); it != windows.end();) {
@@ -7939,6 +7947,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         }
 
         flushPositionEntries(persistQueue.flushAll(), GetTickCount64());
+        g_quickPeek.onWidgetSystemDisabled(GetTickCount64());
         g_quickPeekBackdrop.destroy();
         g_activePeersRef = nullptr;
         if (editor.window) DestroyWindow(editor.window);

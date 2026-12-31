@@ -416,3 +416,88 @@ func TestWallpaperErrorSurfacesWithoutABitmap(t *testing.T) {
 		t.Fatal("the blur radius did not change the cached bitmap")
 	}
 }
+
+func TestImportBackgroundRollbackRestoresSliceOnFailure(t *testing.T) {
+	srcDir := t.TempDir()
+	img := checker(64, 48, 8)
+	srcPath := writeImage(t, srcDir, "new_wall.png", img, func(f *os.File) error { return png.Encode(f, img) })
+
+	origSlot := prefs.Background{
+		Path:       `C:\existing\wallpaper.png`,
+		Enabled:    false,
+		Opacity:    0.45,
+		Brightness: 0.9,
+		Blur:       6,
+		Mode:       "Contain",
+	}
+
+	// Case 1: PrefsReadOnly == true
+	t.Run("read_only_guard", func(t *testing.T) {
+		data := t.TempDir()
+		a := newTestApp(t)
+		a.Data = data
+		a.PrefsReadOnly = true
+		a.Prefs.Backgrounds = make([]prefs.Background, 6)
+		a.Prefs.Backgrounds[0] = origSlot
+
+		if err := a.importBackground(srcPath); err == nil {
+			t.Fatal("expected importBackground to fail under PrefsReadOnly")
+		}
+		if a.Prefs.Backgrounds[0] != origSlot {
+			t.Fatalf("rollback corrupted Backgrounds[0]: got %+v, want %+v", a.Prefs.Backgrounds[0], origSlot)
+		}
+		entries, _ := os.ReadDir(filepath.Join(data, "Backgrounds"))
+		if len(entries) != 0 {
+			t.Fatalf("failed import must remove newly written PNG, found %d files", len(entries))
+		}
+	})
+
+	// Case 2: Offline corrupt settings.json refuses overwrite
+	t.Run("corrupt_settings_json", func(t *testing.T) {
+		data := t.TempDir()
+		corruptPath := filepath.Join(data, "settings.json")
+		if err := os.WriteFile(corruptPath, []byte("{corrupt json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := newTestApp(t)
+		a.Data = data
+		a.Connected = false
+		a.Prefs.Backgrounds = make([]prefs.Background, 6)
+		a.Prefs.Backgrounds[0] = origSlot
+
+		if err := a.importBackground(srcPath); err == nil {
+			t.Fatal("expected importBackground to fail when settings.json is corrupt")
+		}
+		if a.Prefs.Backgrounds[0] != origSlot {
+			t.Fatalf("rollback corrupted Backgrounds[0]: got %+v, want %+v", a.Prefs.Backgrounds[0], origSlot)
+		}
+		entries, _ := os.ReadDir(filepath.Join(data, "Backgrounds"))
+		if len(entries) != 0 {
+			t.Fatalf("failed import must remove newly written PNG, found %d files", len(entries))
+		}
+	})
+
+	// Case 3: Unwritable target (preferences.json is a directory) + nil initial Backgrounds slice
+	t.Run("unwritable_prefs_and_nil_slice", func(t *testing.T) {
+		data := t.TempDir()
+		prefsPath, _, _ := prefs.Paths(data)
+		if err := os.MkdirAll(prefsPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		a := newTestApp(t)
+		a.Data = data
+		a.Connected = true
+		a.Prefs.Backgrounds = nil
+
+		if err := a.importBackground(srcPath); err == nil {
+			t.Fatal("expected importBackground to fail when preferences.json cannot be written")
+		}
+		if a.Prefs.Backgrounds != nil {
+			t.Fatalf("rollback must restore nil Backgrounds slice, got %+v", a.Prefs.Backgrounds)
+		}
+		entries, _ := os.ReadDir(filepath.Join(data, "Backgrounds"))
+		if len(entries) != 0 {
+			t.Fatalf("failed import must remove newly written PNG, found %d files", len(entries))
+		}
+	})
+}

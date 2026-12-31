@@ -438,27 +438,37 @@ func (a *App) applyPendingPage() {
 // Refresh the UI keeps showing the pre-packet values until the next input event.
 // A nil state (transient pipe failure) keeps the last good snapshot instead of
 // flashing the whole UI back to defaults until the stream recovers.
-func (a *App) ensureDiagnostics() {
+func (a *App) ensureDiagnostics() (*diagnostics.ConnStatusTracker, *diagnostics.ErrorRingBuffer) {
+	a.diagMu.RLock()
+	tracker, ring := a.ConnTracker, a.ErrorRing
+	a.diagMu.RUnlock()
+	if tracker != nil && ring != nil {
+		return tracker, ring
+	}
+	a.diagMu.Lock()
 	if a.ConnTracker == nil {
 		a.ConnTracker = diagnostics.NewConnStatusTracker()
 	}
 	if a.ErrorRing == nil {
 		a.ErrorRing = diagnostics.NewErrorRingBuffer(64)
 	}
+	tracker, ring = a.ConnTracker, a.ErrorRing
+	a.diagMu.Unlock()
+	return tracker, ring
 }
 
 // RecordRuntimeError appends a structured error event into the control center's
 // bounded error ring buffer for diagnostics queries and bundle exports.
 func (a *App) RecordRuntimeError(category diagnostics.ErrorCategory, code, message, ctx string) {
-	a.ensureDiagnostics()
-	a.ErrorRing.Push(category, code, message, ctx, "settings-center", time.Now())
+	_, ring := a.ensureDiagnostics()
+	ring.Push(category, code, message, ctx, "settings-center", time.Now())
 }
 
 // ConnErrorStatus returns a thread-safe snapshot of IPC connection health and
 // retained structured disconnection details.
 func (a *App) ConnErrorStatus() diagnostics.ConnStatusSnapshot {
-	a.ensureDiagnostics()
-	return a.ConnTracker.Snapshot()
+	tracker, _ := a.ensureDiagnostics()
+	return tracker.Snapshot()
 }
 
 // SyncPrefsDiagnostics snapshots preferences health (read-only/corrupt state and
@@ -554,7 +564,7 @@ func (a *App) nativeDiagnosticsSnapshot(connected bool) map[string]any {
 // ApplyCrashRecoveryState records crash recovery / circuit breaker status so the
 // settings center stays alive and includes crash metadata in offline diagnostics.
 func (a *App) ApplyCrashRecoveryState(circuitOpen bool, bundlePath, notice string) {
-	a.ensureDiagnostics()
+	_, ring := a.ensureDiagnostics()
 	a.CrashCircuitOpen = circuitOpen
 	if bundlePath != "" {
 		a.CrashBundlePath = bundlePath
@@ -576,7 +586,7 @@ func (a *App) ApplyCrashRecoveryState(circuitOpen bool, bundlePath, notice strin
 		if circuitOpen {
 			code = "ISLAND_CRASH_CIRCUIT_OPEN"
 		}
-		a.ErrorRing.Push(diagnostics.CategoryIPC, code, notice, bundlePath, "crash-recovery", time.Now())
+		ring.Push(diagnostics.CategoryIPC, code, notice, bundlePath, "crash-recovery", time.Now())
 	}
 }
 
@@ -597,7 +607,7 @@ func (a *App) ExportOfflineDiagnostics(format string) (string, error) {
 // localapi or export to JSON/ZIP on any goroutine, including when LyricIsland.exe
 // is offline or in crash circuit-open state.
 func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
-	a.ensureDiagnostics()
+	tracker, ring := a.ensureDiagnostics()
 	a.diagMu.RLock()
 	ver := a.diagVersion
 	cfgSnap := a.diagConfigSnap
@@ -608,7 +618,7 @@ func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 	recoveryNotice := a.diagRecoveryNotice
 	a.diagMu.RUnlock()
 
-	connSnap := a.ConnTracker.Snapshot()
+	connSnap := tracker.Snapshot()
 	var nativeDiag map[string]any
 	if connSnap.Connected && !circuitOpen {
 		nativeDiag = a.nativeDiagnosticsSnapshot(connSnap.Connected)
@@ -636,7 +646,7 @@ func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
 		ConfigSnapshot:    cfgSnap,
 		PrefsSnapshot:     prefsSnap,
 		NativeDiagnostics: nativeDiag,
-		ErrorRing:         a.ErrorRing.Snapshot(),
+		ErrorRing:         ring.Snapshot(),
 		LogFiles:          diagnosticLogFiles(a.Data),
 	})
 }
@@ -648,7 +658,7 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 // ApplyPacketWithError installs one island snapshot along with structured
 // disconnection metadata when IPC fails.
 func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr string, detail *diagnostics.ConnErrorInfo) {
-	a.ensureDiagnostics()
+	tracker, ring := a.ensureDiagnostics()
 	now := time.Now()
 	if state != nil {
 		a.State = state
@@ -684,7 +694,7 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 	a.syncMailRuntime(connected)
 	a.ConnErr = connErr
 	if connected && connErr == "" {
-		a.ConnTracker.RecordConnected(now)
+		tracker.RecordConnected(now)
 		a.ConnErrDetail = nil
 	} else if connErr != "" || detail != nil {
 		var info diagnostics.ConnErrorInfo
@@ -693,9 +703,9 @@ func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr
 		} else {
 			info = diagnostics.ClassifyConnError(errors.New(connErr), "state", "packet", now)
 		}
-		recorded := a.ConnTracker.RecordFailure(info)
+		recorded := tracker.RecordFailure(info)
 		a.ConnErrDetail = &recorded
-		a.ErrorRing.Push(diagnostics.CategoryIPC, recorded.Code, recorded.Reason, recorded.Context, "island-pump", now)
+		ring.Push(diagnostics.CategoryIPC, recorded.Code, recorded.Reason, recorded.Context, "island-pump", now)
 	}
 	a.packetAt = now
 	if a.shouldRefreshForPacket(state, connected, connErr) {
@@ -962,7 +972,7 @@ func (a *App) openSettings(tab uint8) {
 }
 
 func (a *App) toggleDark() {
-	before := a.Prefs
+	before := a.Prefs.Clone()
 	a.Prefs.Dark = !resolveSettingsDark(&a.Prefs, a.settings(), a.State["settingsDark"])
 	// config.rs validate_setting only accepts "System"/"Light"/"Dark" strings for
 	// SettingsTheme; a structured value is rejected and the island keeps the old theme.
