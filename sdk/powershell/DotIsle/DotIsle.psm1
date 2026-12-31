@@ -1453,7 +1453,7 @@ function DotIsle-SwitchWidgetPeek {
 }
 
 function DotIsle-ApplyWidgetDeck {
-    <# .SYNOPSIS 原子应用桌面小组件套装（支持可选玻璃参数同步）。 #>
+    <# .SYNOPSIS 原子应用桌面小组件套装（Body 约定 mode='replace'|'append'、widgets 与可选 glass）。 #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][hashtable]$Body,

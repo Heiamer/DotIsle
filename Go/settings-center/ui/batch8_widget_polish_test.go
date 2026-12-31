@@ -281,8 +281,11 @@ func TestApplyWidgetDeckAtomicPayloadReentrancyAndErrorHandling(t *testing.T) {
 	if cmd != "widgetDeckApply" {
 		t.Fatalf("expected widgetDeckApply command, got %q", cmd)
 	}
-	if pl["replace"] != false {
-		t.Fatalf("expected replace=false, got %v", pl["replace"])
+	if pl["mode"] != "append" {
+		t.Fatalf("expected mode=\"append\", got %#v", pl["mode"])
+	}
+	if _, hasLegacyReplace := pl["replace"]; hasLegacyReplace {
+		t.Fatalf("must not send legacy boolean \"replace\" key, got %#v", pl["replace"])
 	}
 	widgets, _ := pl["widgets"].([]map[string]any)
 	if len(widgets) != 1 {
@@ -302,8 +305,12 @@ func TestApplyWidgetDeckAtomicPayloadReentrancyAndErrorHandling(t *testing.T) {
 		t.Fatal("expected glass config in widgetDeckApply payload")
 	}
 
-	// 失败场景：错误返回时严禁报成功
+	// 替换模式 + 失败场景：确认发出 mode="replace" 且错误返回时严禁报成功
+	var replacePayload map[string]any
 	app.onAsyncRequest = func(name string, value any) (map[string]any, error) {
+		mu.Lock()
+		replacePayload, _ = value.(map[string]any)
+		mu.Unlock()
 		return nil, errors.New("pipe disconnected")
 	}
 	app.applyWidgetDeck(deck, true)
@@ -311,6 +318,15 @@ func TestApplyWidgetDeckAtomicPayloadReentrancyAndErrorHandling(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for failed applyWidgetDeck")
+	}
+	mu.Lock()
+	rpl := replacePayload
+	mu.Unlock()
+	if rpl["mode"] != "replace" {
+		t.Fatalf("expected mode=\"replace\", got %#v", rpl["mode"])
+	}
+	if _, hasLegacyReplace := rpl["replace"]; hasLegacyReplace {
+		t.Fatalf("must not send legacy boolean \"replace\" key in replace mode, got %#v", rpl["replace"])
 	}
 	if !app.widgetStudioState().deckIsErr {
 		t.Fatalf("expected deckIsErr=true on IPC failure, status=%q", app.widgetStudioState().deckStatus)

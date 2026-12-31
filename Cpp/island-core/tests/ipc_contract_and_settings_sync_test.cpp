@@ -591,6 +591,137 @@ void testWindowsModelIpcParityAndDockSync() {
             expectUpdate(L"TopFraction", 0.96, false);
         }
 
+        // 8. Real Model::dispatch("widgetDeckApply") append/replace/fallback/atomic-rejection contract
+        {
+            auto makeWidget = [](const wchar_t* id, const wchar_t* kind) {
+                Object w;
+                w.SetNamedValue(L"id", str(id));
+                w.SetNamedValue(L"kind", str(kind));
+                w.SetNamedValue(L"size", str(L"small"));
+                return w;
+            };
+            auto currentWidgetIds = [&]() {
+                Object snapNow;
+                model.snapshot(snapNow);
+                auto arr = snapNow.GetNamedArray(L"desktopWidgets", Array{});
+                std::vector<std::wstring> ids;
+                for (unsigned i = 0; i < arr.Size(); ++i) {
+                    ids.push_back(field(arr.GetObjectAt(i), L"id"));
+                }
+                return ids;
+            };
+
+            // 8a. Seed initial widget via mode="replace"
+            {
+                Array widgets;
+                widgets.Append(makeWidget(L"deck-base-1", L"clock"));
+                Object payload;
+                payload.SetNamedValue(L"mode", str(L"replace"));
+                payload.SetNamedValue(L"widgets", widgets);
+                Object resp;
+                model.dispatch(L"widgetDeckApply", payload, resp);
+                const auto ids = currentWidgetIds();
+                CHECK(ids.size() == 1u && ids[0] == L"deck-base-1");
+            }
+
+            // 8b. mode="append" must preserve existing widgets and append new ones + sync glass atomically
+            {
+                Array widgets;
+                widgets.Append(makeWidget(L"deck-append-1", L"weather"));
+                Object glass;
+                glass.SetNamedValue(L"backdropMode", str(L"live"));
+                glass.SetNamedValue(L"refraction", num(0.72));
+                Object payload;
+                payload.SetNamedValue(L"mode", str(L"append"));
+                payload.SetNamedValue(L"widgets", widgets);
+                payload.SetNamedValue(L"glass", glass);
+                Object resp;
+                model.dispatch(L"widgetDeckApply", payload, resp);
+                const auto ids = currentWidgetIds();
+                CHECK(ids.size() == 2u && ids[0] == L"deck-base-1" && ids[1] == L"deck-append-1");
+                CHECK(field(resp.GetNamedObject(L"DesktopWidgetGlass"), L"backdropMode") == L"live");
+            }
+
+            // 8c. Defensive compatibility: missing "mode" with "replace": false must append (never wipe!)
+            {
+                Array widgets;
+                widgets.Append(makeWidget(L"deck-compat-1", L"calendar"));
+                Object payload;
+                payload.SetNamedValue(L"replace", flag(false));
+                payload.SetNamedValue(L"widgets", widgets);
+                Object resp;
+                model.dispatch(L"widgetDeckApply", payload, resp);
+                const auto ids = currentWidgetIds();
+                CHECK(ids.size() == 3u && ids[0] == L"deck-base-1" && ids[1] == L"deck-append-1" && ids[2] == L"deck-compat-1");
+            }
+
+            // 8d. mode="replace" explicitly replaces existing widgets
+            {
+                Array widgets;
+                widgets.Append(makeWidget(L"deck-final-1", L"clock"));
+                Object payload;
+                payload.SetNamedValue(L"mode", str(L"replace"));
+                payload.SetNamedValue(L"widgets", widgets);
+                Object resp;
+                model.dispatch(L"widgetDeckApply", payload, resp);
+                const auto ids = currentWidgetIds();
+                CHECK(ids.size() == 1u && ids[0] == L"deck-final-1");
+            }
+
+            // 8e. Negative atomic rejection: invalid mode, conflicting mode+replace, >48 quota, invalidSettings
+            auto expectDeckRejected = [&](const Object& badPayload) {
+                Object resp;
+                bool threw = false;
+                try {
+                    model.dispatch(L"widgetDeckApply", badPayload, resp);
+                } catch (...) {
+                    threw = true;
+                }
+                CHECK(threw);
+                const auto ids = currentWidgetIds();
+                CHECK(ids.size() == 1u && ids[0] == L"deck-final-1");
+            };
+            {
+                Array widgets;
+                widgets.Append(makeWidget(L"bad-mode-1", L"clock"));
+                Object p;
+                p.SetNamedValue(L"mode", str(L"merge"));
+                p.SetNamedValue(L"widgets", widgets);
+                expectDeckRejected(p);
+            }
+            {
+                Array widgets;
+                widgets.Append(makeWidget(L"conflict-1", L"clock"));
+                Object p;
+                p.SetNamedValue(L"mode", str(L"append"));
+                p.SetNamedValue(L"replace", flag(true));
+                p.SetNamedValue(L"widgets", widgets);
+                expectDeckRejected(p);
+            }
+            {
+                Array widgets;
+                for (int i = 0; i < 48; ++i) {
+                    const std::wstring id = L"over-" + std::to_wstring(i);
+                    widgets.Append(makeWidget(id.c_str(), L"clock"));
+                }
+                Object p;
+                p.SetNamedValue(L"mode", str(L"append"));
+                p.SetNamedValue(L"widgets", widgets);
+                expectDeckRejected(p);
+            }
+            {
+                const bool prevInvalid = model.invalidSettings;
+                model.invalidSettings = true;
+                Array widgets;
+                widgets.Append(makeWidget(L"corrupt-1", L"clock"));
+                Object p;
+                p.SetNamedValue(L"mode", str(L"append"));
+                p.SetNamedValue(L"widgets", widgets);
+                expectDeckRejected(p);
+                model.invalidSettings = prevInvalid;
+            }
+        }
+
         model.shutdown();
     }
 

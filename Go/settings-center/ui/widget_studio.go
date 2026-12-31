@@ -211,8 +211,12 @@ func (a *App) applyWidgetDeck(deck widgetdeck.DeckFile, replace bool) {
 		}
 	}
 	widgetsPayload := deck.ToWidgetAddPayloads(existingIDs)
+	mode := "append"
+	if replace {
+		mode = "replace"
+	}
 	payload := map[string]any{
-		"replace": replace,
+		"mode":    mode,
 		"widgets": widgetsPayload,
 	}
 	if len(deck.Glass) > 0 {

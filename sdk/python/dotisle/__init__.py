@@ -739,6 +739,14 @@ class DotIsleClient:
         """启动 launcher 类型桌面组件。"""
         return self.command("widgetLaunch", {"id": widget_id})
 
+    def widget_deck_apply(self, widgets: list[dict[str, Any]], *, mode: str = "replace",
+                          glass: dict[str, Any] | None = None) -> dict[str, Any]:
+        """原子应用桌面组件套装。mode 为 replace（替换）或 append（追加），可选同步 glass 参数。"""
+        payload: dict[str, Any] = {"mode": mode, "widgets": list(widgets)}
+        if glass is not None:
+            payload["glass"] = glass
+        return self.command("widgetDeckApply", payload)
+
     def overview_widget_set(self, kind: str, *, config: dict[str, Any] | None = None,
                             widget_id: str | None = None) -> dict[str, Any]:
         payload = _compact({"kind": kind, "config": config or {}, "id": widget_id})

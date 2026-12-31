@@ -21,6 +21,70 @@ void testDeckModeParsing() {
     expect(parseDeckApplyMode(L"replace", mode) && mode == DeckApplyMode::Replace, "replace 应解析为 Replace");
     expect(parseDeckApplyMode(L"append", mode) && mode == DeckApplyMode::Append, "append 应解析为 Append");
     expect(!parseDeckApplyMode(L"merge", mode), "未知模式应被拒绝");
+
+    // 权威字段 mode 路径
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"append", false, false, false);
+        expect(r.ok && r.mode == DeckApplyMode::Append, "mode=append 应解析为 Append");
+    }
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"replace", false, false, false);
+        expect(r.ok && r.mode == DeckApplyMode::Replace, "mode=replace 应解析为 Replace");
+    }
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"merge", false, false, false);
+        expect(!r.ok && !r.errorMessage.empty(), "非法 mode 字符串必须报错");
+    }
+    {
+        const auto r = resolveDeckApplyMode(true, false, L"", false, false, false);
+        expect(!r.ok && !r.errorMessage.empty(), "非字符串 mode 必须报错");
+    }
+
+    // 防呆兼容：mode 缺失或为空时，读取布尔字段 replace，绝不允许 replace=false 静默回落为 Replace
+    {
+        const auto r = resolveDeckApplyMode(false, false, L"", true, true, false);
+        expect(r.ok && r.mode == DeckApplyMode::Append, "mode 缺失且 replace=false 必须解析为 Append");
+    }
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"", true, true, false);
+        expect(r.ok && r.mode == DeckApplyMode::Append, "mode 为空且 replace=false 必须解析为 Append");
+    }
+    {
+        const auto r = resolveDeckApplyMode(false, false, L"", true, true, true);
+        expect(r.ok && r.mode == DeckApplyMode::Replace, "mode 缺失且 replace=true 应解析为 Replace");
+    }
+    {
+        const auto r = resolveDeckApplyMode(false, false, L"", true, false, false);
+        expect(!r.ok && !r.errorMessage.empty(), "非布尔 replace 必须报错");
+    }
+
+    // 冲突检测：mode 与 replace 同时显式存在且语义冲突时必须明确报错
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"append", true, true, true);
+        expect(!r.ok && !r.errorMessage.empty(), "mode=append 与 replace=true 冲突必须报错");
+    }
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"replace", true, true, false);
+        expect(!r.ok && !r.errorMessage.empty(), "mode=replace 与 replace=false 冲突必须报错");
+    }
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"append", true, false, false);
+        expect(!r.ok && !r.errorMessage.empty(), "mode=append 且 replace 非布尔必须报错");
+    }
+
+    // 一致组合与默认缺省
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"append", true, true, false);
+        expect(r.ok && r.mode == DeckApplyMode::Append, "mode=append 与 replace=false 一致应允许");
+    }
+    {
+        const auto r = resolveDeckApplyMode(true, true, L"replace", true, true, true);
+        expect(r.ok && r.mode == DeckApplyMode::Replace, "mode=replace 与 replace=true 一致应允许");
+    }
+    {
+        const auto r = resolveDeckApplyMode(false, false, L"", false, false, false);
+        expect(r.ok && r.mode == DeckApplyMode::Replace, "mode 与 replace 均缺省时默认 Replace");
+    }
 }
 
 void testDeckBatchQuotaValidation() {

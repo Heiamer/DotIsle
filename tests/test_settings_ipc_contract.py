@@ -208,6 +208,57 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         self.assertIn("updater_core::savePersistedUpdaterState", updater_cpp)
         self.assertIn("updater.reloadPersistedState();", model_cpp)
 
+    def test_widget_deck_apply_cross_language_contract(self) -> None:
+        widget_studio_go = (GO_UI_DIR / "widget_studio.go").read_text(encoding="utf-8")
+        commands_go = GO_COMMANDS_GO.read_text(encoding="utf-8")
+        model_cpp = CPP_MODEL_CPP.read_text(encoding="utf-8")
+        deck_core_h = (REPO_ROOT / "Cpp" / "island-core" / "src" / "widget_deck_apply_core.h").read_text(
+            encoding="utf-8"
+        )
+        py_sdk = (REPO_ROOT / "sdk" / "python" / "dotisle" / "__init__.py").read_text(encoding="utf-8")
+        ps_sdk = (REPO_ROOT / "sdk" / "powershell" / "DotIsle" / "DotIsle.psm1").read_text(encoding="utf-8-sig")
+
+        # 1. Go applyWidgetDeck must send canonical "mode" ("replace" | "append"), "widgets", optional "glass",
+        #    and must NOT send legacy boolean "replace": replace.
+        m_apply = re.search(
+            r"func\s+\(a\s+\*App\)\s+applyWidgetDeck\([^)]*\)\s*\{(.*?)^}",
+            widget_studio_go,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(m_apply, "无法在 widget_studio.go 中定位 applyWidgetDeck")
+        apply_body = m_apply.group(1)
+        self.assertIn('"widgetDeckApply"', apply_body)
+        self.assertIn('"mode":', apply_body)
+        self.assertIn('"replace"', apply_body)
+        self.assertIn('"append"', apply_body)
+        self.assertIn('"widgets":', apply_body)
+        self.assertIn('payload["glass"]', apply_body)
+        self.assertNotRegex(apply_body, r'"replace"\s*:\s*replace')
+
+        # 2. C++ model.cpp must read L"mode", defensively support L"replace", L"widgets", L"glass",
+        #    and delegate mode resolution & batch validation to widget_deck_apply_core.h.
+        m_cpp = re.search(
+            r'command==L"widgetDeckApply"\)\s*\{(.*?)\}\s*else if\s*\(command==L"widgetPeekToggle"\)',
+            model_cpp,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_cpp, "无法在 model.cpp 中定位 widgetDeckApply 分支")
+        cpp_body = m_cpp.group(1)
+        self.assertIn('L"mode"', cpp_body)
+        self.assertIn('L"replace"', cpp_body)
+        self.assertIn('L"widgets"', cpp_body)
+        self.assertIn('L"glass"', cpp_body)
+        self.assertIn("widget_deck::resolveDeckApplyMode(", cpp_body)
+        self.assertIn("widget_deck::validateDeckApplyBatch(", cpp_body)
+        self.assertIn("resolveDeckApplyMode(", deck_core_h)
+
+        # 3. LocalAPI whitelist and Python / PowerShell SDKs are aligned on widgetDeckApply + mode contract.
+        self.assertIn('"widgetDeckApply"', commands_go)
+        self.assertIn('"widgetDeckApply"', py_sdk)
+        self.assertIn("def widget_deck_apply(", py_sdk)
+        self.assertIn("'widgetDeckApply'", ps_sdk)
+        self.assertIn("function DotIsle-ApplyWidgetDeck", ps_sdk)
+
 
 if __name__ == "__main__":
     unittest.main()

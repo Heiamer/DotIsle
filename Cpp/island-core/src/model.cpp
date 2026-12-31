@@ -5635,9 +5635,37 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(overviewEdit ? L"overviewWidgets" : L"desktopWidgets",list);
     } else if (command==L"widgetDeckApply") {
         require(!invalidSettings, L"设置文件异常，原文件已保留");
-        widget_deck::DeckApplyMode applyMode = widget_deck::DeckApplyMode::Replace;
-        const auto modeStr = field(value, L"mode", L"replace");
-        require(widget_deck::parseDeckApplyMode(modeStr, applyMode), L"布局包应用模式无效");
+        bool hasMode = false;
+        bool modeIsString = false;
+        std::wstring rawMode;
+        if (value.HasKey(L"mode")) {
+            auto mv = value.Lookup(L"mode");
+            if (mv && mv.ValueType() != JsonValueType::Null) {
+                hasMode = true;
+                if (mv.ValueType() == JsonValueType::String) {
+                    modeIsString = true;
+                    const auto s = mv.GetString();
+                    rawMode.assign(s.c_str(), s.size());
+                }
+            }
+        }
+        bool hasReplace = false;
+        bool replaceIsBool = false;
+        bool replaceValue = false;
+        if (value.HasKey(L"replace")) {
+            auto rv = value.Lookup(L"replace");
+            if (rv && rv.ValueType() != JsonValueType::Null) {
+                hasReplace = true;
+                if (rv.ValueType() == JsonValueType::Boolean) {
+                    replaceIsBool = true;
+                    replaceValue = rv.GetBoolean();
+                }
+            }
+        }
+        const auto modeRes = widget_deck::resolveDeckApplyMode(
+            hasMode, modeIsString, rawMode, hasReplace, replaceIsBool, replaceValue);
+        require(modeRes.ok, modeRes.errorMessage.c_str());
+        const widget_deck::DeckApplyMode applyMode = modeRes.mode;
         require(value.HasKey(L"widgets") && value.Lookup(L"widgets").ValueType() == JsonValueType::Array,
                 L"布局包组件列表无效");
         auto incoming = value.GetNamedArray(L"widgets");

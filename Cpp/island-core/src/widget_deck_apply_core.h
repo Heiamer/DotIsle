@@ -24,6 +24,12 @@ struct DeckApplyValidationResult {
     std::wstring errorMessage;
 };
 
+struct DeckApplyModeResolveResult {
+    bool ok = false;
+    DeckApplyMode mode = DeckApplyMode::Replace;
+    std::wstring errorMessage;
+};
+
 [[nodiscard]] inline bool parseDeckApplyMode(std::wstring_view raw, DeckApplyMode& outMode) noexcept {
     if (raw.empty() || raw == L"replace") {
         outMode = DeckApplyMode::Replace;
@@ -34,6 +40,59 @@ struct DeckApplyValidationResult {
         return true;
     }
     return false;
+}
+
+/// 解析 widgetDeckApply 的应用模式（以 "mode": "replace" | "append" 为权威字段）：
+/// - 若 "mode" 显式存在且非空，仅接受 "replace" / "append"，非法字符串或非字符串类型明确报错；
+/// - 若 "mode" 缺失或为空，防呆兼容读取布尔字段 "replace"（false -> Append, true -> Replace），
+///   绝不允许 "replace": false 静默回落成替换；
+/// - 若 "mode" 与 "replace" 同时显式存在且语义冲突，或 "replace" 非布尔值，均明确报错防止误删。
+[[nodiscard]] inline DeckApplyModeResolveResult resolveDeckApplyMode(
+    bool hasMode,
+    bool modeIsString,
+    std::wstring_view rawMode,
+    bool hasReplace,
+    bool replaceIsBool,
+    bool replaceValue) {
+    DeckApplyModeResolveResult res{};
+    if (hasMode && !modeIsString) {
+        res.errorMessage = L"布局包应用模式无效";
+        return res;
+    }
+    const bool modeExplicit = hasMode && !rawMode.empty();
+    if (modeExplicit) {
+        DeckApplyMode parsed = DeckApplyMode::Replace;
+        if (!parseDeckApplyMode(rawMode, parsed)) {
+            res.errorMessage = L"布局包应用模式无效";
+            return res;
+        }
+        if (hasReplace) {
+            if (!replaceIsBool) {
+                res.errorMessage = L"布局包替换标志无效";
+                return res;
+            }
+            const DeckApplyMode replaceMode = replaceValue ? DeckApplyMode::Replace : DeckApplyMode::Append;
+            if (replaceMode != parsed) {
+                res.errorMessage = L"布局包应用模式参数冲突";
+                return res;
+            }
+        }
+        res.ok = true;
+        res.mode = parsed;
+        return res;
+    }
+    if (hasReplace) {
+        if (!replaceIsBool) {
+            res.errorMessage = L"布局包替换标志无效";
+            return res;
+        }
+        res.ok = true;
+        res.mode = replaceValue ? DeckApplyMode::Replace : DeckApplyMode::Append;
+        return res;
+    }
+    res.ok = true;
+    res.mode = DeckApplyMode::Replace;
+    return res;
 }
 
 /// 校验整包替换/追加落盘前的组件总数上限（<= 48），避免中途失败造成桌面半损坏。

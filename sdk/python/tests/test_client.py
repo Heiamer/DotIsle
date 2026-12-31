@@ -266,6 +266,21 @@ class ClientTests(unittest.TestCase):
         self.assertIn("productivity", COMMANDS)
         self.assertEqual(len(COMMANDS["productivity"]), 24)
 
+    def test_widget_deck_apply_sends_canonical_mode_payload(self):
+        client = DotIsleClient(self.data_dir)
+        widgets = [{"id": "w1", "kind": "clock", "size": "small"}]
+        glass = {"backdropMode": "live", "refraction": 0.72}
+        client.widget_deck_apply(widgets, mode="append", glass=glass)
+        cmd, body = self.last_command()
+        self.assertEqual(cmd, "widgetDeckApply")
+        self.assertEqual(body, {"mode": "append", "widgets": widgets, "glass": glass})
+        self.assertNotIn("replace", body)
+
+        client.widget_deck_apply(widgets, mode="replace")
+        cmd2, body2 = self.last_command()
+        self.assertEqual(cmd2, "widgetDeckApply")
+        self.assertEqual(body2, {"mode": "replace", "widgets": widgets})
+
 
 class SecurityBoundaryTests(unittest.TestCase):
     def test_validate_loopback_base_url_rejects_external_scheme_credentials_and_bad_ports(self):
