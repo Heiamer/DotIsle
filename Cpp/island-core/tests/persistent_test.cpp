@@ -592,8 +592,72 @@ int main() {
         }
     }
 
+    // 验收 17：常驻配置快照完整性与 avoid_maximized 整包往返保真（防止下发快照漏字段导致 UI 弹回与静默抹除）
+    {
+        auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        cfg.stripStyle = StripStyle::Stacked;
+        cfg.stripMaxTiles = 6;
+        cfg.stripMaxWidth = 1080;
+        cfg.stripCompressOnMedia = false;
+        cfg.avoidMaximized = true;
+        cfg.idleOpacity = 72;
+        cfg.expandTrigger = ExpandTrigger::Click;
+        cfg.hoverExpandDelayMs = 420;
+        cfg.collapseDelayMs = 680;
+        cfg.wheelPagingEnabled = false;
+        cfg.globalClickThrough = true;
+        cfg.reducedMotion = false;
+
+        std::unordered_map<std::wstring, std::wstring> strs;
+        std::unordered_map<std::wstring, int> nums;
+        std::unordered_map<std::wstring, bool> bools;
+        visitConfigSnapshotFields(
+            cfg,
+            [&](const wchar_t* key, const std::wstring& val) { strs[key] = val; },
+            [&](const wchar_t* key, int val) { nums[key] = val; },
+            [&](const wchar_t* key, bool val) { bools[key] = val; });
+
+        CHECK(strs.size() + nums.size() + bools.size() == 17, "17. snapshot emits all 17 scalar persistent fields");
+        CHECK(bools.contains(L"avoid_maximized") && bools[L"avoid_maximized"] == true,
+              "17. snapshot includes avoid_maximized=true");
+        CHECK(strs.contains(L"strip_style") && strs[L"strip_style"] == L"stacked",
+              "17. snapshot includes strip_style");
+        CHECK(nums.contains(L"strip_max_width") && nums[L"strip_max_width"] == 1080,
+              "17. snapshot includes strip_max_width");
+        CHECK(nums.contains(L"idle_opacity") && nums[L"idle_opacity"] == 72,
+              "17. snapshot includes idle_opacity");
+
+        // 模拟控制中心修改另一项设置（如 reduced_motion=true）后整包回传并反序列化，avoid_maximized 必须保持 true
+        bools[L"reduced_motion"] = true;
+        auto roundTrip = Config::defaults();
+        roundTrip.mode = parseMode(strs[L"mode"]);
+        roundTrip.layoutStyle = parseLayoutStyle(strs[L"layout_style"]);
+        roundTrip.stripStyle = parseStripStyle(strs[L"strip_style"]);
+        roundTrip.edgePeekAnchor = parseEdgeAnchor(strs[L"edge_peek_anchor"]);
+        roundTrip.idleContent = parseIdleContent(strs[L"idle_content"]);
+        roundTrip.idleClockFormat = parseClockFormat(strs[L"idle_clock_format"]);
+        roundTrip.stripMaxTiles = nums[L"strip_max_tiles"];
+        roundTrip.stripMaxWidth = nums[L"strip_max_width"];
+        roundTrip.stripCompressOnMedia = bools[L"strip_compress_on_media"];
+        roundTrip.avoidMaximized = bools[L"avoid_maximized"];
+        roundTrip.idleOpacity = nums[L"idle_opacity"];
+        roundTrip.expandTrigger = parseExpandTrigger(strs[L"expand_trigger"]);
+        roundTrip.hoverExpandDelayMs = nums[L"hover_expand_delay_ms"];
+        roundTrip.collapseDelayMs = nums[L"collapse_delay_ms"];
+        roundTrip.wheelPagingEnabled = bools[L"wheel_paging_enabled"];
+        roundTrip.globalClickThrough = bools[L"global_click_through"];
+        roundTrip.reducedMotion = bools[L"reduced_motion"];
+
+        CHECK(roundTrip.avoidMaximized == true, "17. avoid_maximized survives full-package update round-trip");
+        CHECK(roundTrip.reducedMotion == true, "17. updated sibling field applied");
+        CHECK(roundTrip.stripMaxWidth == 1080 && roundTrip.idleOpacity == 72,
+              "17. strip_max_width and idle_opacity survive round-trip");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 16 DotIsle persistent, toast & WNF/AUMID cache acceptance checks passed.");
+        std::puts("[PASS] All 17 DotIsle persistent, toast & WNF/AUMID cache acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

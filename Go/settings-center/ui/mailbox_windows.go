@@ -97,7 +97,7 @@ func (a *App) mailAccountPicker() {
 	Label("新邮件上岛", 24, 60, 13, s.OnSurface, false, 80)
 	t := theme60(p)
 	notify := !a.mailNotifyMuted.Load()
-	toggle60(&t, 106, 56, notify, func() { a.mailNotifyMuted.Store(notify) }).Label("新邮件上岛").AccessSelected(notify)
+	toggle60(&t, 106, 56, notify, func() { a.setMailNotifyMuted(notify) }).Label("新邮件上岛").AccessSelected(notify)
 	codes := a.settings()["VerificationCodeEnabled"] != false
 	Label("验证码上岛", 176, 60, 13, s.OnSurface, false, 80)
 	toggle60(&t, 258, 56, codes, func() { a.pushNative("VerificationCodeEnabled", !codes) }).Label("验证码上岛").AccessSelected(codes)
@@ -115,7 +115,12 @@ func (a *App) mailAccountPicker() {
 		entry := m.accounts[start+i]
 		address := entry.account.Address
 		y := float32(139 + i*49)
-		Button(p, "切换至 "+address, 24, y, w-48, 38, "", "", true, true, func() { m.selectAccount(entry.account.ID()); a.Refresh() }).Tooltip(address)
+		Button(p, "切换至 "+address, 24, y, w-48, 38, "", "", true, true, func() {
+			m.selectAccount(entry.account.ID())
+			m.filterTab, m.searchQuery = entry.filter, entry.text
+			a.mailOpen = a.mailOpen && a.Page != PageMail60
+			a.Refresh()
+		}).Tooltip(address)
 		Label(address, 40, y+10, 14, s.OnSurface, true, w-162).IgnoreInput(true)
 		if entry == m.active() {
 			Label("当前账户", w-101, y+11, 12, s.OnSurfaceVariant, false, 66).IgnoreInput(true)

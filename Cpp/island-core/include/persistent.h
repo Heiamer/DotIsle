@@ -302,4 +302,26 @@ std::wstring expandTriggerToString(ExpandTrigger t);
 InteractMode parseInteractMode(std::wstring_view s);
 std::wstring interactModeToString(InteractMode m);
 
+// 常驻模式快照标量字段遍历（作为 model.cpp 下发快照与单元测试的单一真相源，防止字段漏传导致设置弹回/被覆写）
+template <typename OnStr, typename OnNum, typename OnBool>
+inline void visitConfigSnapshotFields(const Config& pc, OnStr&& onStr, OnNum&& onNum, OnBool&& onBool) {
+    onStr(L"mode", modeToString(pc.mode));
+    onStr(L"layout_style", layoutStyleToString(pc.layoutStyle));
+    onStr(L"strip_style", stripStyleToString(pc.stripStyle));
+    onStr(L"edge_peek_anchor", edgeAnchorToString(pc.edgePeekAnchor));
+    onStr(L"idle_content", idleContentToString(pc.idleContent));
+    onStr(L"idle_clock_format", clockFormatToString(pc.idleClockFormat));
+    onNum(L"strip_max_tiles", pc.stripMaxTiles);
+    onNum(L"strip_max_width", pc.stripMaxWidth);
+    onBool(L"strip_compress_on_media", pc.stripCompressOnMedia);
+    onBool(L"avoid_maximized", pc.avoidMaximized);
+    onNum(L"idle_opacity", pc.idleOpacity);
+    onStr(L"expand_trigger", expandTriggerToString(pc.expandTrigger));
+    onNum(L"hover_expand_delay_ms", pc.hoverExpandDelayMs);
+    onNum(L"collapse_delay_ms", pc.collapseDelayMs);
+    onBool(L"wheel_paging_enabled", pc.wheelPagingEnabled);
+    onBool(L"global_click_through", pc.globalClickThrough);
+    onBool(L"reduced_motion", pc.reducedMotion);
+}
+
 } // namespace island::persistent

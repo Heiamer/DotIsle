@@ -14,6 +14,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	mailLetterScrollKey        = "mail-letter-body"
+	mailComposeAttachScrollKey = "mail-compose-attachments"
+)
+
 // targets are the messages a toolbar button acts on.
 func (m *mailState) targets() []uint32 {
 	var out []uint32
@@ -70,7 +75,7 @@ func (a *App) mailToolbar60(t *tokens60, entry *mailAccountState, uids []uint32,
 	}
 	single := len(m.picked) == 0
 	labels := right-left > 640
-	place := func(key, text, icon string, kind int, keepText bool, run func()) {
+	placeEnabled := func(key, text, icon string, kind int, keepText, enabled bool, run func()) {
 		shown := text
 		if !labels && !keepText {
 			shown = ""
@@ -82,11 +87,22 @@ func (a *App) mailToolbar60(t *tokens60, entry *mailAccountState, uids []uint32,
 		if left+width > right {
 			return
 		}
-		Button60(t, "mail-act-"+key, left, 10, width, 32, shown, icon, kind, true, run).Label(text).Tooltip(text)
+		Button60(t, "mail-act-"+key, left, 10, width, 32, shown, icon, kind, enabled, run).Label(text).Tooltip(text)
 		left += width + 6
 	}
+	place := func(key, text, icon string, kind int, keepText bool, run func()) {
+		placeEnabled(key, text, icon, kind, keepText, true, run)
+	}
 	if single && entry.role() == mailbox.RoleDrafts {
-		place("edit", "继续编辑", "edit", ButtonKindPrimary, true, func() { m.editDraft(m.read) })
+		ready := m.read.canEditDraft() && !m.sending
+		btnText := "继续编辑"
+		if m.read != nil && !m.read.loaded {
+			btnText = "加载中…"
+			if m.read.loadErr {
+				btnText = "无法编辑"
+			}
+		}
+		placeEnabled("edit", btnText, "edit", ButtonKindPrimary, true, ready, func() { a.editDraft(m.read) })
 	} else if single {
 		msg := m.read.message
 		place("reply", "回复", "reply", ButtonKindPrimary, true, func() { m.openComposeReply(msg) })
@@ -148,9 +164,13 @@ func (a *App) mailLetter60(t *tokens60, read *mailRead, x, y, w, h float32) {
 	const pad float32 = 24
 	msg, inner := read.message, min(w-2*pad, 820)
 	text := a.mail.readText(msg.UID)
-	key := fmt.Sprintf("mail-letter-%s-%d", read.account.account.ID(), msg.UID)
-	scroll := a.namedScroll(key)
-	view := ui.ScrollView().Key(key).TrackScroll(scroll).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h))
+	scroll := a.namedScroll(mailLetterScrollKey)
+	readKey := fmt.Sprintf("%s:%d", read.account.account.ID(), msg.UID)
+	if a.mail.lastReadScrollKey != readKey {
+		a.mail.lastReadScrollKey = readKey
+		scroll.ScrollTo(0, 0)
+	}
+	view := ui.ScrollView().Key(mailLetterScrollKey).TrackScroll(scroll).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h))
 	if a.Win != nil {
 		attachSmoothWheel(&view, scroll, 2.2)
 	}
@@ -231,6 +251,32 @@ func (a *App) mailLinks60(t *tokens60, links []string, w float32) {
 // ---------------------------------------------------------------------------
 // Compose
 
+const (
+	mailComposeFootH60      float32 = 56
+	mailComposeAttachRowH60 float32 = 34
+	mailComposeAttachMaxH60 float32 = 136
+	mailComposeMinBodyH60   float32 = 120
+	mailComposeBodyPadY60   float32 = 12
+)
+
+// mailComposeLayout60 计算写信面板中附件区、正文区与底部发送栏的严格不重叠几何布局。
+func mailComposeLayout60(y, h float32, attachCount int) (attachTop, attachH, bodyTop, bodyH, footTop float32) {
+	footTop = max(0, h-mailComposeFootH60)
+	avail := max(0, footTop-y)
+	attachTop = y
+	if attachCount > 0 {
+		contentH := float32(attachCount) * mailComposeAttachRowH60
+		maxAttachH := min(mailComposeAttachMaxH60, max(0, avail-(mailComposeMinBodyH60+2*mailComposeBodyPadY60)))
+		if maxAttachH == 0 && avail > 80 {
+			maxAttachH = min(float32(68), avail*0.35)
+		}
+		attachH = min(contentH, maxAttachH)
+	}
+	bodyTop = attachTop + attachH + mailComposeBodyPadY60
+	bodyH = max(0, footTop-bodyTop-mailComposeBodyPadY60)
+	return attachTop, attachH, bodyTop, bodyH, footTop
+}
+
 func (a *App) mailCompose60(t *tokens60, x, w, h float32) {
 	m := &a.mail
 	entry := m.account(m.composeFrom)
@@ -271,21 +317,41 @@ func (a *App) mailCompose60(t *tokens60, x, w, h float32) {
 		field("密送", "其他收件人看不到", &m.composeBcc, 0)
 	}
 	field("主题", "", &m.composeSubject, 0)
-	for i, path := range m.composeFiles {
-		icon60("paperclip", x+20, y+10, 15, t.secondary).IgnoreInput(true)
-		label60(filepath.Base(path), x+44, y+8, 13, t.text, 400, w-120).Tooltip(path)
-		Button60(t, fmt.Sprintf("mail-unattach-%d", i), x+w-72, y+3, 52, 28, "移除", "", ButtonKindText, !m.sending, func() { m.composeFiles = slices.Delete(m.composeFiles, i, i+1) }).Label("移除附件 " + filepath.Base(path))
-		y += 34
+	attachTop, attachH, bodyTop, bodyH, footTop := mailComposeLayout60(y, h, len(m.composeFiles))
+	if len(m.composeFiles) > 0 && attachH > 0 {
+		attachScroll := a.namedScroll(mailComposeAttachScrollKey)
+		attachView := ui.ScrollView().Key(mailComposeAttachScrollKey).TrackScroll(attachScroll).Style(
+			s.Position(s.Absolute), s.Left(x), s.Top(attachTop), s.Width(w), s.Height(attachH),
+		)
+		if a.Win != nil {
+			attachSmoothWheel(&attachView, attachScroll, 1.8)
+		}
+		attachView.Children(func() {
+			contentH := float32(len(m.composeFiles)) * mailComposeAttachRowH60
+			ui.Box().Style(s.Width(w), s.Height(contentH)).Children(func() {
+				for i, path := range m.composeFiles {
+					rowY := float32(i) * mailComposeAttachRowH60
+					icon60("paperclip", 20, rowY+10, 15, t.secondary).IgnoreInput(true)
+					label60(filepath.Base(path), 44, rowY+8, 13, t.text, 400, w-120).Tooltip(path)
+					idx := i
+					Button60(t, fmt.Sprintf("mail-unattach-%d", idx), w-72, rowY+3, 52, 28, "移除", "", ButtonKindText, !m.sending, func() {
+						if idx >= 0 && idx < len(m.composeFiles) {
+							m.composeFiles = slices.Delete(m.composeFiles, idx, idx+1)
+						}
+					}).Label("移除附件 " + filepath.Base(path))
+				}
+			})
+		})
+		rule60(t, x+20, attachTop+attachH-1, w-40)
 	}
 
-	const footH float32 = 56
 	body := a.namedStringSignal("mail-body", m.composeBody)
 	ui.Effect(func() { m.composeBody = body.Get() })
-	ui.TextAreaBase(body).Placeholder("输入正文").Disabled(m.sending).Style(s.Position(s.Absolute), s.Left(x+20), s.Top(y+12), s.Width(w-40), s.Height(max(80, h-y-24-footH)),
+	ui.TextAreaBase(body).Placeholder("输入正文").Disabled(m.sending).Style(s.Position(s.Absolute), s.Left(x+20), s.Top(bodyTop), s.Width(w-40), s.Height(bodyH),
 		s.Font(UIFont), s.FontSize(14), s.FixedLineHeight(24), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0)).Label("邮件正文")
 
-	rule60(t, x, h-footH, w)
-	foot, left := h-footH+12, x+20
+	rule60(t, x, footTop, w)
+	foot, left := footTop+12, x+20
 	place := func(label, text, icon string, kind int, run func()) {
 		width := buttonW60(text, icon)
 		Button60(t, label, left, foot, width, 32, text, icon, kind, !m.sending, run).Label(label)

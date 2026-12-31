@@ -247,7 +247,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
 	}
 	icon60("search", ox+24, oy+56, 15, t.secondary).IgnoreInput(true)
-	querySig := ui.NewSignal(state.query)
+	querySig := a.namedStringSignal("settings-panel-search", state.query)
 	ui.TextInputBase(querySig).
 		Placeholder("搜索设置…").
 		OnChange(func() {
@@ -269,7 +269,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 				return true
 			}
 			return false
-		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
+		}).Key("settings-panel-search").Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
 
 	query := strings.TrimSpace(state.query)
 	top := oy + 96

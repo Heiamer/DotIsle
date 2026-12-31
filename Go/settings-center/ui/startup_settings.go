@@ -7,6 +7,7 @@ import (
 // LoadStartupSettings reads the persisted opening switch once, before the first
 // frame. It never waits for the pipe; later snapshots override this fallback.
 func (a *App) LoadStartupSettings() {
+	a.syncMailNotifyPref()
 	if a.startupSettingsLoaded {
 		return
 	}

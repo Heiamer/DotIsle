@@ -492,9 +492,11 @@ func (a *App) SyncPrefsDiagnostics() {
 		"island":             a.Prefs.Island,
 		"alwaysOnTop":        a.Prefs.AlwaysOnTop,
 		"reminderSound":      a.Prefs.ReminderSound,
+		"mailNotifyMuted":    a.Prefs.MailNotifyMuted,
 		"controlCenterTheme": a.Prefs.ControlCenterTheme,
 		"fontScope":          a.Prefs.FontScope,
 	}
+	a.syncMailNotifyPref()
 	a.diagMu.Lock()
 	a.diagPrefsStatus = st
 	a.diagPrefsSnap = prefsSnap
@@ -1007,6 +1009,29 @@ func (a *App) savePrefs() bool {
 	}
 	a.SyncPrefsDiagnostics()
 	return true
+}
+
+func (a *App) syncMailNotifyPref() {
+	if a == nil {
+		return
+	}
+	a.mailNotifyMuted.Store(a.Prefs.MailNotifyMuted)
+}
+
+func (a *App) setMailNotifyMuted(muted bool) {
+	if a == nil {
+		return
+	}
+	prev := a.Prefs.MailNotifyMuted
+	a.Prefs.MailNotifyMuted = muted
+	if !a.savePrefs() {
+		a.Prefs.MailNotifyMuted = prev
+		a.mailNotifyMuted.Store(prev)
+		a.Refresh()
+		return
+	}
+	a.mailNotifyMuted.Store(muted)
+	a.Refresh()
 }
 
 // confirmOverwriteCorruptPrefs backs up a corrupt preferences.json and then writes

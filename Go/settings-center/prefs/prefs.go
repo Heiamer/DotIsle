@@ -40,6 +40,7 @@ type Preferences struct {
 	Island             bool         `json:"island"`
 	AlwaysOnTop        bool         `json:"alwaysOnTop"`
 	ReminderSound      bool         `json:"reminderSound"`
+	MailNotifyMuted    bool         `json:"mailNotifyMuted,omitempty"`
 	LocalFolders       []string     `json:"localFolders"`
 	ControlCenterTheme string       `json:"controlCenterTheme"`
 	FontScope          string       `json:"fontScope"`
@@ -76,6 +77,7 @@ var knownPrefKeys = map[string]bool{
 	"island":             true,
 	"alwaysOnTop":        true,
 	"reminderSound":      true,
+	"mailNotifyMuted":    true,
 	"localFolders":       true,
 	"controlCenterTheme": true,
 	"fontScope":          true,
