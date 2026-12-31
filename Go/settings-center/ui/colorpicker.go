@@ -86,6 +86,7 @@ type pickerState struct {
 	key, title         string
 	original, fallback uint32
 	hsv                hsv
+	hsvSig             *ui.Signal[hsv]
 	hex, err           string
 	hexSig             *ui.Signal[string]
 	anchor             ui.Rect
@@ -101,9 +102,10 @@ func (a *App) openPicker(key, title string, current, def uint32) {
 func (a *App) openPickerCallback(key, title string, current, def uint32, onCommit func(hex string), onReset func()) {
 	a.paletteOpen = false
 	hex := fmt.Sprintf("#%06X", current)
+	initialHSV := hsvFromRgb(current)
 	a.picker = &pickerState{
 		key: key, title: title, original: current, fallback: def,
-		hsv: hsvFromRgb(current), hex: hex, hexSig: ui.NewSignal(hex),
+		hsv: initialHSV, hsvSig: ui.NewSignal(initialHSV), hex: hex, hexSig: ui.NewSignal(hex),
 		onCommit: onCommit, onReset: onReset,
 	}
 	a.Refresh()
@@ -121,6 +123,9 @@ func (p *pickerState) setRGB(rgb uint32) {
 		next.h = p.hsv.h
 	}
 	p.hsv, p.hex, p.err = next, fmt.Sprintf("#%06X", rgb), ""
+	if p.hsvSig != nil {
+		p.hsvSig.Set(p.hsv)
+	}
 	if p.hexSig != nil {
 		p.hexSig.Set(p.hex)
 	}
@@ -129,6 +134,9 @@ func (p *pickerState) setRGB(rgb uint32) {
 func (p *pickerState) updateHex() {
 	nextHex := fmt.Sprintf("#%06X", p.hsv.rgb())
 	p.hex, p.err = nextHex, ""
+	if p.hsvSig != nil {
+		p.hsvSig.Set(p.hsv)
+	}
 	if p.hexSig != nil {
 		p.hexSig.Set(nextHex)
 	}
@@ -183,6 +191,9 @@ func (a *App) colorPickerView(w, h float32) {
 	if p.hexSig == nil {
 		p.hexSig = ui.NewSignal(p.hex)
 	}
+	if p.hsvSig == nil {
+		p.hsvSig = ui.NewSignal(p.hsv)
+	}
 	previousHSV := p.hsv
 	ui.Overlay(func() {
 		back := ui.Box().Key("color-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(w), style.Height(h)).
@@ -223,6 +234,7 @@ func (a *App) colorPickerView(w, h float32) {
 				padClick(&pad, padW, padH, func(x, y float64) {
 					p.hsv.s, p.hsv.v = x, 1-y
 					p.updateHex()
+				}, func() {
 					a.requestRebuild()
 				})
 				pad.OnShortcut(0, ui.KeyLeft, func() {
@@ -245,12 +257,15 @@ func (a *App) colorPickerView(w, h float32) {
 					p.updateHex()
 					a.requestRebuild()
 				})
-				pad.Style(ui.GradientFill(ui.LinearGradient{From: Col(0xFFFFFF), To: Col(hsv{p.hsv.h, 1, 1}.rgb()), Angle: 90}))
 				pad.Children(func() {
-					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), ui.GradientFill(ui.LinearGradient{From: AlphaCol(0, 0), To: Col(0), Angle: 180})).IgnoreInput(true)
-					x := max(float32(12), min(float32(p.hsv.s)*padW, padW-12))
-					y := max(float32(12), min(float32(1-p.hsv.v)*padH, padH-12))
-					ui.Box().Style(style.Position(style.Absolute), style.Left(x-11), style.Top(y-11), style.Width(22), style.Height(22), style.Radius(11), style.BorderWidth(3.5), style.BorderColor(Col(0xFFFFFF)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0, .24)})).IgnoreInput(true)
+					ui.Dynamic(func() {
+						cur := p.hsvSig.Get()
+						ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(padW), style.Height(padH), ui.GradientFill(ui.LinearGradient{From: Col(0xFFFFFF), To: Col(hsv{cur.h, 1, 1}.rgb()), Angle: 90})).IgnoreInput(true)
+						ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(padW), style.Height(padH), ui.GradientFill(ui.LinearGradient{From: AlphaCol(0, 0), To: Col(0), Angle: 180})).IgnoreInput(true)
+						x := max(float32(12), min(float32(cur.s)*padW, padW-12))
+						y := max(float32(12), min(float32(1-cur.v)*padH, padH-12))
+						ui.Box().Style(style.Position(style.Absolute), style.Left(x-11), style.Top(y-11), style.Width(22), style.Height(22), style.Radius(11), style.BorderWidth(3.5), style.BorderColor(Col(0xFFFFFF)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: AlphaCol(0, .24)})).IgnoreInput(true)
+					})
 				})
 
 				const hueW, hueH = float32(264), float32(30)
@@ -258,6 +273,7 @@ func (a *App) colorPickerView(w, h float32) {
 				padClick(&hue, hueW, hueH, func(x, _ float64) {
 					p.hsv.h = math.Mod(.94-x+1, 1)
 					p.updateHex()
+				}, func() {
 					a.requestRebuild()
 				})
 				hue.OnShortcut(0, ui.KeyLeft, func() {
@@ -278,8 +294,11 @@ func (a *App) colorPickerView(w, h float32) {
 				}
 				hue.Style(ui.GradientFill(ui.LinearGradient{Angle: 90, Stops: stops}))
 				hue.Children(func() {
-					x := 15 + float32(math.Mod(.94-p.hsv.h+1, 1))*(hueW-30)
-					ui.Box().Style(style.Position(style.Absolute), style.Left(x-11), style.Top(4), style.Width(22), style.Height(22), style.Radius(11), style.BorderWidth(3.5), style.BorderColor(Col(0xFFFFFF)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(0, .16)})).IgnoreInput(true)
+					ui.Dynamic(func() {
+						cur := p.hsvSig.Get()
+						x := 15 + float32(math.Mod(.94-cur.h+1, 1))*(hueW-30)
+						ui.Box().Style(style.Position(style.Absolute), style.Left(x-11), style.Top(4), style.Width(22), style.Height(22), style.Radius(11), style.BorderWidth(3.5), style.BorderColor(Col(0xFFFFFF)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: AlphaCol(0, .16)})).IgnoreInput(true)
+					})
 				})
 				shuffle := ui.ButtonBase().Key("color-shuffle").Style(style.Position(style.Absolute), style.Left(294), style.Top(407), style.Width(48), style.Height(48), style.Radius(24), style.Background(Col(t.inset)), style.Cursor(style.CursorPointer)).Label("随机颜色").Tooltip("随机颜色")
 				hoverLayer(&shuffle, Col(t.inset), t.text, true)
@@ -307,7 +326,10 @@ func (a *App) colorPickerView(w, h float32) {
 						a.requestRebuild()
 					})
 					reset.Children(func() {
-						ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(p.hsv.rgb()))).IgnoreInput(true)
+						ui.Dynamic(func() {
+							cur := p.hsvSig.Get()
+							ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(24), style.Height(24), style.Radius(12), style.Background(Col(cur.rgb()))).IgnoreInput(true)
+						})
 					})
 					ui.Effect(func() {
 						v := p.hexSig.Get()
@@ -320,6 +342,9 @@ func (a *App) colorPickerView(w, h float32) {
 									next.h = p.hsv.h
 								}
 								p.hsv = next
+								if p.hsvSig != nil {
+									p.hsvSig.Set(p.hsv)
+								}
 							}
 							a.requestAnimFrame()
 						}
@@ -350,7 +375,7 @@ func (a *App) colorPickerView(w, h float32) {
 var padDragging bool
 
 // PointerPosition is local to the element. Keep capture when dragging outside.
-func padClick(e *ui.Element, w, h float32, onPoint func(fx, fy float64)) {
+func padClick(e *ui.Element, w, h float32, onPoint func(fx, fy float64), onDone func()) {
 	e.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -363,7 +388,11 @@ func padClick(e *ui.Element, w, h float32, onPoint func(fx, fy float64)) {
 				onPoint(clamp01(float64(ev.X/w)), clamp01(float64(ev.Y/h)))
 			}
 		case ui.PointerRelease, ui.PointerCancel:
+			wasDragging := padDragging
 			padDragging = false
+			if wasDragging && onDone != nil {
+				onDone()
+			}
 		}
 	})
 }
