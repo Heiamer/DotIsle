@@ -11,7 +11,7 @@ $script:DotIsleCommandGroups = [ordered]@{
     system        = @('toggleMicMute', 'widgetVolume', 'weatherSetCity', 'weatherLocate', 'weatherRefresh', 'collectLogs', 'synchronize', 'clearError', 'usbList', 'usbEject', 'usbOpen', 'systemToggleStatus', 'systemToggle', 'audioOutputList', 'audioOutputSwitch', 'bluetoothDeviceList', 'bluetoothDeviceControl')
     settings      = @('settings', 'settingsFocus', 'update', 'reloadSettings', 'resetMotion', 'resetAppearance', 'resetSettingsColors', 'toggleAutoStart', 'hotkeyStatus', 'hotkeyUpdate', 'hotkeyReset')
     extensions    = @('extensionSetEnabled', 'reminderPluginConfigure', 'hydrationRecord', 'aiQuotaConfigure', 'aiQuotaRefresh', 'aiQuotaSourceAdd', 'aiQuotaSourceRemove', 'aiQuotaSourceTrigger', 'aiSessionConfigure', 'aiSessionRefresh', 'aiSessionRespond', 'aiSessionFocus', 'aiSessionInstallHook', 'calendarConfigure', 'calendarRefresh', 'calendarSourceAdd', 'calendarSourceRemove', 'calendarTestSource', 'calendarOpenMeeting', 'mailNotify', 'pluginCardsRefresh', 'pluginInstall', 'pluginEnable', 'pluginRemove', 'pluginActionInvoke')
-    widgets       = @('widgetAdd', 'widgetUpdate', 'widgetRemove', 'widgetLaunch', 'widgetPeekToggle', 'overviewWidgetSet', 'overviewWidgetRemove')
+    widgets       = @('widgetAdd', 'widgetUpdate', 'widgetRemove', 'widgetDeckApply', 'widgetLaunch', 'widgetPeekToggle', 'overviewWidgetSet', 'overviewWidgetRemove')
     productivity  = @('shelfAdd', 'shelfRemove', 'shelfClear', 'shelfOpen', 'shelfReveal', 'shelfDragOut', 'shelfCopyToClipboard', 'shelfPruneMissing', 'shelfPruneExpired', 'shelfPin', 'clipboardCapture', 'clipboardSearch', 'clipboardCopy', 'clipboardPaste', 'clipboardDragOut', 'clipboardPin', 'clipboardRemove', 'clipboardClear', 'inboxMarkRead', 'inboxMarkAllRead', 'inboxRemove', 'inboxClear', 'inboxAction', 'inboxRefresh')
     updates       = @('updateChannel', 'updateSource', 'updateCheck', 'updateDownload', 'updateCancel', 'updateReview', 'updateInstall', 'updateSkip', 'updateUnskip')
     modules       = @('moduleRefresh', 'moduleStage', 'moduleApply', 'moduleCancel', 'moduleRollback')
@@ -1452,6 +1452,16 @@ function DotIsle-SwitchWidgetPeek {
     Invoke-DotIsleCommand -Name 'widgetPeekToggle' -DataDir $DataDir -Portable:$Portable
 }
 
+function DotIsle-ApplyWidgetDeck {
+    <# .SYNOPSIS 原子应用桌面小组件套装（支持可选玻璃参数同步）。 #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Body,
+        [string]$DataDir, [switch]$Portable
+    )
+    Invoke-DotIsleCommand -Name 'widgetDeckApply' -Body $Body -DataDir $DataDir -Portable:$Portable
+}
+
 function DotIsle-SetOverviewWidget {
     <# .SYNOPSIS 添加或更新概览组件。 #>
     [CmdletBinding()]
@@ -1896,7 +1906,7 @@ Export-ModuleMember -Function @(
     'DotIsle-RemoveCalendarSource', 'DotIsle-TestCalendarSource', 'DotIsle-OpenCalendarMeeting',
     'DotIsle-SendMailNotification', 'DotIsle-SyncPluginCards',
     'DotIsle-InstallPlugin', 'DotIsle-EnablePlugin', 'DotIsle-RemovePlugin', 'DotIsle-InvokePluginAction',
-    'DotIsle-AddWidget', 'DotIsle-UpdateWidget', 'DotIsle-RemoveWidget', 'DotIsle-OpenWidgetLauncher', 'DotIsle-SwitchWidgetPeek',
+    'DotIsle-AddWidget', 'DotIsle-UpdateWidget', 'DotIsle-RemoveWidget', 'DotIsle-ApplyWidgetDeck', 'DotIsle-OpenWidgetLauncher', 'DotIsle-SwitchWidgetPeek',
     'DotIsle-SetOverviewWidget', 'DotIsle-RemoveOverviewWidget',
     'DotIsle-AddShelfItem', 'DotIsle-RemoveShelfItem', 'DotIsle-ClearShelf', 'DotIsle-OpenShelfItem',
     'DotIsle-RevealShelfItem', 'DotIsle-StartShelfDragOut', 'DotIsle-CopyShelfItem',

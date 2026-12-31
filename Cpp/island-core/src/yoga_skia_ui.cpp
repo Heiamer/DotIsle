@@ -1113,8 +1113,8 @@ bool renderWidgetTreeToBgra(
                 canvas.drawCircle(dot.cx, dot.cy, dot.radius, dotPaint);
                 if (outHits && dot.hitW > 0.f && dot.hitH > 0.f) {
                     outHits->push_back(HitBox{
-                        dot.hitX, dot.hitY, dot.hitW, dot.hitH,
-                        "stackDot:" + std::to_string(dot.pageIndex)
+                        "stackDot:" + std::to_string(dot.pageIndex),
+                        dot.hitX, dot.hitY, dot.hitW, dot.hitH
                     });
                 }
             }

@@ -59,7 +59,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
                    "calendarConfigure", "calendarRefresh", "calendarSourceAdd", "calendarSourceRemove",
                    "calendarTestSource", "calendarOpenMeeting", "mailNotify",
                    "pluginCardsRefresh", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
-    "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "widgetPeekToggle",
+    "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetDeckApply", "widgetLaunch", "widgetPeekToggle",
                 "overviewWidgetSet", "overviewWidgetRemove"),
     "productivity": ("shelfAdd", "shelfRemove", "shelfClear", "shelfOpen", "shelfReveal", "shelfDragOut",
                      "shelfCopyToClipboard", "shelfPruneMissing", "shelfPruneExpired", "shelfPin",
