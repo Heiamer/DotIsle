@@ -6,6 +6,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"dotisle/settings/prefs"
@@ -170,23 +171,43 @@ func islandRangeCommitPayload(key string, val float64) (string, any) {
 }
 
 // islandRange shows the value under the knob while it is being dragged.
+type islandRangeSpec struct {
+	title, key    string
+	def, min, max float64
+	unit          string
+}
+
 func (a *App) islandRange(p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string) float32 {
+	return a.islandRanges(p, x, y, w, islandRangeSpec{title, key, def, min, max, unit})
+}
+
+// islandRanges puts related sliders into one card.
+func (a *App) islandRanges(p *Palette, x, y, w float32, rows ...islandRangeSpec) float32 {
 	t := theme60(p)
-	value := a.islandFloat(key, def)
-	fraction := (value - min) / (max - min)
-	if st := sliderDrags[key]; st != nil && math.Abs(st.frac-clamp01(fraction)) > 1e-6 {
-		value = min + st.frac*(max-min)
-	}
-	text := fmt.Sprintf("%.0f %s", value, unit)
-	if max-min <= 5 {
-		text = trimFloat(value) + " " + unit
-	}
-	return rangeRow60(&t, x, y, w, title, text, func(x, y, w float32) {
-		Slider(p, key, x, y, w, 28, fraction, true, func(f float64) {
-			commitKey, commitVal := islandRangeCommitPayload(key, islandRangeCommitValue(min, max, f))
-			a.pushNative(commitKey, commitVal)
+	const pad, rowH = themes.CardPad60, themes.RowHeight56
+	card60(&t, x, y, w, rowH*float32(len(rows)), 0)
+	for i, row := range rows {
+		value := a.islandFloat(row.key, row.def)
+		fraction := (value - row.min) / (row.max - row.min)
+		if st := sliderDrags[row.key]; st != nil && math.Abs(st.frac-clamp01(fraction)) > 1e-6 {
+			value = row.min + st.frac*(row.max-row.min)
+		}
+		text := fmt.Sprintf("%.0f %s", value, row.unit)
+		if row.max-row.min <= 5 {
+			text = trimFloat(value) + " " + row.unit
+		}
+		if i > 0 {
+			rule60(&t, x+pad, y, w-2*pad)
+		}
+		rangeLine60(&t, x, y, w, row.title, text, func(x, y, w float32) {
+			Slider(p, row.key, x, y, w, 28, fraction, true, func(f float64) {
+				commitKey, commitVal := islandRangeCommitPayload(row.key, islandRangeCommitValue(row.min, row.max, f))
+				a.pushNative(commitKey, commitVal)
+			})
 		})
-	})
+		y += rowH
+	}
+	return y + themes.CardGap60
 }
 
 func trimFloat(v float64) string {
@@ -241,19 +262,18 @@ func (a *App) islandSettingsBody(p *Palette, x, y, w float32, tab uint8) float32
 func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{{
 		"随歌词调整灵动岛宽度", "根据当前歌词和译文自动伸缩；关闭后使用固定宽度。", "AutoCompactWidth", true}})
-	if a.Shell60 {
-		t := theme60(p)
-		Button60(&t, "岛屿形态与位置", x, y, 182, 36, "岛屿形态与位置", "", ButtonKindSecondary, true, func() { a.showIslandGroup60(0, 0) })
-		y += 50
+	if !a.Shell60 {
+		y = a.islandHeading(p, "音乐展开排版", x, y, w)
+		Label("音乐布局 · 光屿画廊（固定）", x, y-4, 12, p.Scheme.OnSurfaceVariant, false, w-8)
+		y += 26
 	}
-	y = a.islandHeading(p, "音乐展开排版", x, y, w)
-	Label("音乐布局 · 光屿画廊（固定）", x, y-4, 12, p.Scheme.OnSurfaceVariant, false, w-8)
-	y += 26
 	y = a.islandHeading(p, "胶囊尺寸", x, y, w)
 	fontSize := prefs.CanonicalNumericBounds["FontSize"]
-	y = a.islandRange(p, x, y, w, "基础宽度", "CompactWidth", 260, 180, 420, "px")
-	y = a.islandRange(p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 260, 600, "px")
-	y = a.islandRange(p, x, y, w, "歌词字号", "FontSize", fontSize.Fallback, fontSize.Min, fontSize.Max, "px")
+	y = a.islandRanges(p, x, y, w,
+		islandRangeSpec{"基础宽度", "CompactWidth", 260, 180, 420, "px"},
+		islandRangeSpec{"自适应宽度上限", "AutoCompactMaxWidth", 420, 260, 600, "px"},
+		islandRangeSpec{"歌词字号", "FontSize", fontSize.Fallback, fontSize.Min, fontSize.Max, "px"},
+	)
 	Button(p, "推荐字号", x, y, 180, 34, "应用 V3 推荐字号 · 14", "", true, true, func() {
 		a.pushNative("FontSize", 14.0)
 	})
@@ -285,6 +305,9 @@ func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
 	y += 166
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{{
 		"计时数字等宽", "灵动岛与桌面组件的番茄钟、倒计时和秒表使用等宽数字，秒数跳动时不抖动。", "TimerMonoDigits", true}})
+	if a.Shell60 {
+		return y // Lyric content is set under 音乐与歌词, its effects under 动效.
+	}
 	y = a.islandHeading(p, "歌词显示", x, y, w)
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"逐字高亮", "跟随演唱进度点亮原文。", "WordHighlight", true},
@@ -298,6 +321,11 @@ func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
 
 // islandTabMaterial is tab 129: 材质与取色.
 func (a *App) islandTabMaterial(p *Palette, x, y, w float32) float32 {
+	return a.islandMaterialDetails60(p, x, a.islandColors60(p, x, y, w), w)
+}
+
+// islandColors60 chooses where the island takes its colors from.
+func (a *App) islandColors60(p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(p, "动态色彩", x, y, w)
 	y = a.islandChoices(p, x, y, w, "灵动岛颜色来源", "IslandColorSource", "Content",
 		[][2]string{{"专辑封面", "Content"}, {"系统强调色", "System"}, {"自选主色", "Custom"}})
@@ -307,13 +335,23 @@ func (a *App) islandTabMaterial(p *Palette, x, y, w float32) float32 {
 	})
 	a.anchorPicker(entry, "IslandDynamicSeedColor")
 	y += 64
-	y = a.islandToggles(p, x, y, w, []islandToggleRow{
+	rows := []islandToggleRow{
 		{"胶囊动态色彩", "让收起时的胶囊本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
 		{"展开卡片动态色彩", "卡片和播放进度条跟随选定色源；关闭后进度条使用展开卡片组件色。", "ExpandedMonetEnabled", true},
 		{"歌词进度涂色", "跟随演唱进度填充原文歌词。", "WordHighlight", true},
 		{"歌词填色动态色彩", "开启后用专辑封面强调色点亮已唱歌词；默认关闭并使用纯净高光白。", "LyricColorFromCover", false},
 		{"封面磨砂叠层", "在晶透玻璃 / 莫奈毛玻璃展开卡片中叠加氛围色场封面。", "ExpandedCoverOverlay", false},
-	})
+	}
+	if a.Shell60 {
+		rows = slices.DeleteFunc(rows, func(row islandToggleRow) bool {
+			return row.key == "WordHighlight" || row.key == "LyricColorFromCover"
+		})
+	}
+	return a.islandToggles(p, x, y, w, rows)
+}
+
+// islandMaterialDetails60 sets each surface on its own.
+func (a *App) islandMaterialDetails60(p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(p, "固定颜色", x, y, w)
 	y = a.islandColorRow(p, x, y, w, "展开卡片文字", "ExpandedTextColor", "#FFFFFF")
 	y = a.islandColorRow(p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#A9E6CD")
@@ -332,23 +370,24 @@ func (a *App) islandTabMaterial(p *Palette, x, y, w float32) float32 {
 	opacityBound := prefs.CanonicalNumericBounds["IslandOpacity"]
 	y = a.islandRange(p, x, y, w, "灵动岛整体透明度", "IslandOpacity", opacityBound.Fallback, opacityBound.Min, opacityBound.Max, "%")
 	y = a.islandHeading(p, "亚克力叠层", x, y, w)
-	y = a.islandRange(p, x, y, w, "展开卡片磨砂", "AcrylicCardFrost", 40, 0, 100, "%")
-	y = a.islandRange(p, x, y, w, "展开卡片叠层强度", "AcrylicCardOpacity", 60, 0, 100, "%")
-	y = a.islandRange(p, x, y, w, "胶囊磨砂", "AcrylicCapsuleFrost", 40, 0, 100, "%")
-	y = a.islandRange(p, x, y, w, "胶囊叠层强度", "AcrylicCapsuleOpacity", 0, 0, 100, "%")
+	y = a.islandRanges(p, x, y, w,
+		islandRangeSpec{"展开卡片磨砂", "AcrylicCardFrost", 40, 0, 100, "%"},
+		islandRangeSpec{"展开卡片叠层强度", "AcrylicCardOpacity", 60, 0, 100, "%"},
+		islandRangeSpec{"胶囊磨砂", "AcrylicCapsuleFrost", 40, 0, 100, "%"},
+		islandRangeSpec{"胶囊叠层强度", "AcrylicCapsuleOpacity", 0, 0, 100, "%"},
+	)
 	return y
 }
 
 // islandTabGestures is tab 130: 交互与系统提示.
 func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
+	return a.islandResidentBody60(p, x, a.islandInteractionBody60(p, x, y, w), w)
+}
+
+// islandInteractionBody60 covers how the island reacts to the pointer and when it hides.
+func (a *App) islandInteractionBody60(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	if a.Shell60 && a.Page == PageIsland60 {
-		t := theme60(p)
-		card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
-		y = SettingRow60(&t, x+themes.CardPad60, y, w-2*themes.CardPad60, "认识你的灵动岛", "在实际灵动岛上练习展开、切换、隐藏与找回。", false, func(rx, ry, rh float32) {
-			Button60(&t, "练习手势", rx-108, ry+(rh-30)/2, 108, 30, "练习手势", "play_arrow", ButtonKindSecondary, true, a.startGestureTutorial)
-		}) + themes.CardGap60
-	} else {
+	if !a.Shell60 || a.Page != PageIsland60 {
 		settingCard(x, y, w, 104, s.PrimaryContainer)
 		Label("认识你的灵动岛", x+24, y+19, 18, s.OnPrimaryContainer, true, w-230)
 		Label("在实际灵动岛上练习展开、切换、隐藏与找回", x+24, y+54, 12, s.OnPrimaryContainer, false, w-230)
@@ -356,24 +395,6 @@ func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 		y += 128
 	}
 	y = a.islandHeading(p, "出现与退场", x, y, w)
-	on := a.islandBool("IslandKeepVisibleEnabled", false)
-	if a.Shell60 && a.Page == PageIsland60 {
-		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"灵动岛常驻", "空闲时循环显示你选择的内容。", "IslandKeepVisibleEnabled", false}})
-	} else {
-		settingCard(x, y, w, 88, s.Container)
-		ToggleRow(p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
-			a.pushNative("IslandKeepVisibleEnabled", !on)
-		})
-		y += 104
-	}
-	if on {
-		y = a.islandHeading(p, "常驻轮播内容", x, y, w)
-		y = a.islandToggles(p, x, y, w, []islandToggleRow{
-			{"时间", "显示本地时间。当没有可轮播的内容时，也会显示时间。", "IslandResidentShowTime", true},
-			{"系统占用", "同时显示 CPU 与内存的当前占用率。", "IslandResidentShowSystem", false},
-			{"设备电量", "逐个显示已连接的无线设备。没有连接时跳过。", "IslandResidentShowDevices", false},
-		})
-	}
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"暂停音乐后隐藏", "有计时器等活动或开启常驻时继续显示。", "HideWhenPaused", true},
 		{"始终置顶", "不抢占键盘焦点。", "AlwaysOnTop", true},
@@ -400,14 +421,15 @@ func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 		a.islandDisplayPicker(x+w-234, y+14, 210, 36)
 		y += 80
 	}
-	y = a.persistentModeCard(p, x, y, w)
-	y = a.dockAndIdleCards(p, x, y, w)
 	y = a.islandHeading(p, "系统状态提示", x, y, w)
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"系统状态提示", "大小写锁定、数字锁定、麦克风静音与触控板状态。", "SystemStateHintsEnabled", true},
 	})
 	y = a.islandChoices(p, x, y, w, "提示位置", "SystemStateHintPlacement", "Island",
 		[][2]string{{"灵动岛内", "Island"}, {"屏幕下方", "Bottom"}})
+	if a.Shell60 && a.Page == PageIsland60 {
+		return y
+	}
 	Button(p, "切换显示", x, y, 152, 44, "显示 / 隐藏", "dialpad", true, true, func() {
 		a.command("toggleVisibility", nil)
 	})
@@ -415,6 +437,37 @@ func (a *App) islandTabGestures(p *Palette, x, y, w float32) float32 {
 		a.command("notificationPreview", nil)
 	})
 	return y + 64
+}
+
+// islandResidentBody60 covers what stays on screen while nothing is happening.
+func (a *App) islandResidentBody60(p *Palette, x, y, w float32) float32 {
+	s := &p.Scheme
+	on := a.islandBool("IslandKeepVisibleEnabled", false)
+	if a.Shell60 && a.Page == PageIsland60 {
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{{"灵动岛常驻", "空闲时循环显示你选择的内容。", "IslandKeepVisibleEnabled", false}})
+	} else {
+		settingCard(x, y, w, 88, s.Container)
+		ToggleRow(p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
+			a.pushNative("IslandKeepVisibleEnabled", !on)
+		})
+		y += 104
+	}
+	if on {
+		y = a.islandHeading(p, "常驻轮播内容", x, y, w)
+		y = a.islandToggles(p, x, y, w, []islandToggleRow{
+			{"时间", "显示本地时间。当没有可轮播的内容时，也会显示时间。", "IslandResidentShowTime", true},
+			{"系统占用", "同时显示 CPU 与内存的当前占用率。", "IslandResidentShowSystem", false},
+			{"设备电量", "逐个显示已连接的无线设备。没有连接时跳过。", "IslandResidentShowDevices", false},
+		})
+	}
+	if a.Shell60 && a.Page == PageIsland60 {
+		t := theme60(p)
+		y = a.islandPersistent60(&t, x, y, w) + themes.CardGap60
+		y = a.islandStripDetails60(&t, x, y, w)
+	} else {
+		y = a.persistentModeCard(p, x, y, w)
+	}
+	return a.dockAndIdleCards(p, x, y, w)
 }
 
 // islandTabMotion is tab 131: 光效、动效与圆角.
@@ -439,13 +492,24 @@ func (a *App) islandTabMotion(p *Palette, x, y, w float32) float32 {
 	a.wordPicker60(&t, x+16, y+14, w-32)
 	label60("需要逐字时间轴；打字、蹦字、擦显、淡入会逐字显示。", x+18, y+wordH+28, 12, t.secondary, 400, w-36)
 	y += wordH + 82
+	return a.islandMotionCurve60(p, x, a.islandGlow60(p, x, y, w), w)
+}
+
+// islandGlow60 is the light around the island's edge.
+func (a *App) islandGlow60(p *Palette, x, y, w float32) float32 {
+	t := theme60(p)
 	y = a.islandHeading(p, "边缘柔光", x, y, w)
-	card60(&t, x, y, w, 252, 0)
-	for i, row := range []struct{ title, hint, key string }{
+	rows := []struct{ title, hint, key string }{
 		{"音乐光晕", "沿岛边缘轻轻呼吸，暂停后淡出", "MusicGlowEnabled"},
 		{"计时运行光晕", "计时过程中显示，暂停时渐隐", "TimerGlowEnabled"},
 		{"更新微光", "下载和校验时显示一圈雾蓝色微光", "UpdateGlowEnabled"},
-	} {
+	}
+	if a.Shell60 && a.Page == PageIsland60 {
+		rows = rows[1:] // The stage above already switches the music glow.
+	}
+	modeY := y + float32(len(rows))*64
+	card60(&t, x, y, w, modeY-y+60, 0)
+	for i, row := range rows {
 		row := row
 		yy := y + float32(i)*64
 		on := a.leafBool(row.key, false)
@@ -454,11 +518,14 @@ func (a *App) islandTabMotion(p *Palette, x, y, w float32) float32 {
 		toggle60(&t, x+w-60, yy+20, on, func() { a.pushNative(row.key, !on) }).Key(row.key).Label(row.title).AccessSelected(on)
 		rule60(&t, x+18, yy+63, w-36)
 	}
-	label60("音乐光晕方式", x+18, y+212, 14, t.text, 500, w-224)
-	segmented60(&t, []string{"柔和呼吸", "音乐律动"}, x+w-200, y+205, 182, 34, boolInt(a.islandString("MusicGlowMode", "Breath") == "Rhythm"), func(i int) {
+	label60("音乐光晕方式", x+18, modeY+20, 14, t.text, 500, w-224)
+	segmented60(&t, []string{"柔和呼吸", "音乐律动"}, x+w-200, modeY+13, 182, 34, boolInt(a.islandString("MusicGlowMode", "Breath") == "Rhythm"), func(i int) {
 		a.pushNative("MusicGlowMode", []string{"Breath", "Rhythm"}[i])
 	})
-	y += 272
+	return modeY + 60 + themes.CardGap60
+}
+
+func (a *App) islandMotionCurve60(p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(p, "动效曲线与弹簧", x, y, w)
 	y = a.motionCurveEditor(p, x, y, w)
 	// def/min/max mirror island_settings.rs motion rows; the ranges must stay
@@ -474,13 +541,15 @@ func (a *App) islandTabMotion(p *Palette, x, y, w float32) float32 {
 	springStiff := prefs.CanonicalSpringBounds["Stiffness"]
 	springDamp := prefs.CanonicalSpringBounds["Damping"]
 	capRadius := prefs.CanonicalNumericBounds["CapsuleCornerRadius"]
-	y = a.islandRange(p, x, y, w, "动效时长", "MotionDuration", motionDur.Fallback, motionDur.Min, motionDur.Max, "ms")
-	y = a.islandRange(p, x, y, w, "收起时长", "MotionCollapseDuration", motionCollapse.Fallback, motionCollapse.Min, motionCollapse.Max, "ms")
-	y = a.islandRange(p, x, y, w, "卡片间距", "MotionGap", motionGap.Fallback, motionGap.Min, motionGap.Max, "px")
-	y = a.islandRange(p, x, y, w, "弹簧质量", "SpringMass", springMass.Fallback, springMass.Min, springMass.Max, "")
-	y = a.islandRange(p, x, y, w, "弹簧刚度", "SpringStiffness", springStiff.Fallback, springStiff.Min, springStiff.Max, "")
-	y = a.islandRange(p, x, y, w, "弹簧阻尼", "SpringDamping", springDamp.Fallback, springDamp.Min, springDamp.Max, "")
-	y = a.islandRange(p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", capRadius.Fallback, capRadius.Min, capRadius.Max, "px")
+	y = a.islandRanges(p, x, y, w,
+		islandRangeSpec{"动效时长", "MotionDuration", motionDur.Fallback, motionDur.Min, motionDur.Max, "ms"},
+		islandRangeSpec{"收起时长", "MotionCollapseDuration", motionCollapse.Fallback, motionCollapse.Min, motionCollapse.Max, "ms"},
+		islandRangeSpec{"卡片间距", "MotionGap", motionGap.Fallback, motionGap.Min, motionGap.Max, "px"},
+		islandRangeSpec{"弹簧质量", "SpringMass", springMass.Fallback, springMass.Min, springMass.Max, ""},
+		islandRangeSpec{"弹簧刚度", "SpringStiffness", springStiff.Fallback, springStiff.Min, springStiff.Max, ""},
+		islandRangeSpec{"弹簧阻尼", "SpringDamping", springDamp.Fallback, springDamp.Min, springDamp.Max, ""},
+		islandRangeSpec{"胶囊圆角", "CapsuleCornerRadius", capRadius.Fallback, capRadius.Min, capRadius.Max, "px"},
+	)
 	return y
 }
 
@@ -530,6 +599,9 @@ func (a *App) islandTabPlayers(p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(p, "歌词同步", x, y, w)
 	offsetBound := prefs.CanonicalNumericBounds["OffsetMilliseconds"]
 	y = a.islandRange(p, x, y, w, "同步偏移", "OffsetMilliseconds", offsetBound.Fallback, offsetBound.Min, offsetBound.Max, "ms")
+	if a.Shell60 {
+		return y
+	}
 	y = a.islandToggles(p, x, y, w, []islandToggleRow{
 		{"在线补全歌曲信息", "信息缺失时补全封面、歌名与歌词。", "OnlineSongInfo", true},
 	})

@@ -270,7 +270,7 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 	const inset = themes.SpaceXS60
 	// 基础外观卡保持清爽聚焦：四档原生材质（内嵌圆角分组轨道） + 悬空距 + 全屏隐藏 + 显示器 + 圆角 + 双胶囊；其余字体/尺寸等均归入「高级设置」二级菜单
 	const matRowH float32 = 96
-	const h = 3*row + matRowH + 2*themes.RowHeight56 + 2*inset
+	const h = 3*row + matRowH + 3*themes.RowHeight56 + 2*inset
 	card60(t, x, y, w, h, themes.RadiusCard60)
 	left, right := x+pad, x+w-pad
 	inner := right - left
@@ -283,6 +283,10 @@ func (a *App) islandAppearanceGroup20(t *tokens60, x, y, w float32) float32 {
 		cur += row
 		rule60(t, left, cur, inner)
 	}
+	islandOn := a.islandMasterEnabled()
+	cur = SettingRow60(t, left, cur, inner, "显示灵动岛", "关闭后可从这里或托盘找回。", true, func(rx, ry, rh float32) {
+		toggle60(t, rx-36, ry+(rh-24)/2, islandOn, func() { a.command("toggleVisibility", nil) }).Label("灵动岛显示")
+	})
 	// 5 档灵动岛原生材质：凝光视效 / 云母材质 / 莫奈毛玻璃 / 流彩渐变 / 曜黑哑光（同心内嵌圆角轨道分组）
 	curMat := materialSelectedValue60(a.settings(), "IslandMaterial", "LiquidGlass")
 	label60("灵动岛材质", left, cur+14, themes.TypeBodyStrong60.Size, t.text, 600, 140)

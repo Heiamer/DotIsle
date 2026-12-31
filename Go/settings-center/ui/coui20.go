@@ -33,8 +33,8 @@ func (a *App) desktopSideWidth20() float32 {
 	return couiDesktopSideExpandedW
 }
 
-// couiDesktopSidebar20 is the shell's navigation: brand, destinations in two
-// groups, then settings and the connection state at the foot.
+// couiDesktopSidebar20 is the shell's navigation: brand, destinations grouped by
+// purpose, then the feature hub, settings and connection state at the foot.
 func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 	sideW, folded := a.desktopSideWidth20(), a.sidebarFolded60()
 	sideBg := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(sideW), s.Height(h), s.Background(Col(t.sidebar))).DragWindow()
@@ -54,55 +54,27 @@ func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 		heading60("点屿", 54, 19, 15.5, t.text, 96).IgnoreInput(true)
 	}
 
-	main := []navItem60{
-		{PageOverview60, "概览", "overview"},
-		{PageIsland60, "灵动岛", "island"},
+	groups := a.sideNavGroups60()
+	count := 0
+	for _, group := range groups {
+		count += len(group.items)
 	}
-	if a.hubModuleEnabled("focus") {
-		main = append(main, navItem60{PageFocus60, "专注与待办", "timer"})
-	}
-	extra := []navItem60{}
-	if a.hubModuleEnabled("widgets") {
-		extra = append(extra, navItem60{PageWidgets, "桌面组件", "layers"})
-	}
-	if a.hubModuleEnabled("quota") {
-		extra = append(extra, navItem60{PageQuota60, "AI 额度", "gauge"})
-	}
-	if a.hubModuleEnabled("shelf") {
-		extra = append(extra, navItem60{PageShelf60, "暂存与剪贴板", "widgets"})
-	}
-	if a.hubModuleEnabled("mail") {
-		extra = append(extra, navItem60{PageMail60, "智能邮箱", "mail"})
-	}
-	if a.hubModuleEnabled("calendar") {
-		extra = append(extra, navItem60{PageCalendar60, "日程日历", "calendar"})
-	}
-	if a.hubModuleEnabled("hydration") || a.hubModuleEnabled("sedentary") {
-		extra = append(extra, navItem60{PageHydration60, "健康提醒", "water"})
-	}
-	if a.hubModuleEnabled("notifications") {
-		extra = append(extra, navItem60{PageNotifications, "通知与 IM", "volume_up"})
-	}
-	if a.hubModuleEnabled("plugins") {
-		extra = append(extra, navItem60{PagePlugins, "插件与 API", "puzzle"})
-	}
-	extra = append(extra, navItem60{PageModules60, "功能中心", "widgets"})
 
-	footH := float32(58)
-	sponsorReserve := float32(78)
+	footH, sponsorReserve, sepH := float32(58), float32(78), float32(34)
 	if folded {
-		footH = 92
-		sponsorReserve = 46
+		footH, sponsorReserve, sepH = 92, 46, 12
 	}
+	const pinnedPitch float32 = 42
+	pinned := []navItem60{{PageModules60, "功能中心", "widgets"}, {PageSettings, "通用设置", "settings"}}
+	pinnedTop := h - footH - float32(len(pinned))*pinnedPitch - 6
 	navTop := couiDesktopTopH + 8
-	sponsorTop := h - footH - 50 - sponsorReserve
-	navBottom := sponsorTop - 10
-	navAvailH := max(float32(100), navBottom-navTop)
-	sepH := float32(42)
-	if folded {
-		sepH = 22
-	}
-	totalNavH := float32(len(main)+len(extra))*42 + sepH + 10
+	sponsorTop := pinnedTop - sponsorReserve
+	navAvailH := max(float32(100), sponsorTop-10-navTop)
+	fixedH := float32(len(groups)-1)*sepH + 4
+	// Rows tighten before the list has to scroll.
+	pitch := min(float32(42), max(float32(34), (navAvailH-fixedH)/float32(max(count, 1))))
+	totalNavH := float32(count)*pitch + fixedH
+
 	navScrollSt := a.namedScroll("side20-nav-scroll")
 	navScroller := ui.ScrollView().Key("side20-nav-scroll").Scrollbars(false).TrackScroll(navScrollSt).Style(
 		s.Position(s.Absolute), s.Left(0), s.Top(navTop), s.Width(sideW-1), s.Height(navAvailH),
@@ -113,22 +85,79 @@ func (a *App) couiDesktopSidebar20(t *tokens60, h float32) {
 	navScroller.Children(func() {
 		ui.Box().Style(s.Width(sideW-1), s.Height(max(navAvailH, totalNavH))).Children(func() {
 			y := float32(2)
-			y = a.couiSideNavItems20(t, main, y, sideW)
-			if folded {
-				rule60(t, 16, y+9, sideW-32)
-				y += 20
-			} else {
-				label60("扩展", 20, y+16, 12, t.muted, 600, 100).IgnoreInput(true)
-				y += 38
+			for _, group := range groups {
+				if group.name != "" {
+					if folded {
+						rule60(t, 16, y+sepH/2-2, sideW-32)
+					} else {
+						label60(group.name, 20, y+11, 12, t.muted, 600, 100).IgnoreInput(true)
+					}
+					y += sepH
+				}
+				y = a.couiSideNavItems20(t, group.items, y, sideW, pitch)
 			}
-			a.couiSideNavItems20(t, extra, y, sideW)
 		})
 	})
 
 	a.sidebarSponsorCard60(t, sponsorTop, sideW, folded)
-	a.couiSideNavItems20(t, []navItem60{{PageSettings, "通用设置", "settings"}}, h-footH-48, sideW)
+	a.couiSideNavItems20(t, pinned, pinnedTop, sideW, pinnedPitch)
 	rule60(t, 0, h-footH, sideW-1)
 	a.sidebarFoot60(t, h-footH, sideW, folded)
+}
+
+type navGroup60 struct {
+	name  string
+	items []navItem60
+}
+
+// sideNavGroups60 lists the enabled destinations by purpose. The feature hub
+// and settings are pinned below the list, so they never scroll out of reach.
+func (a *App) sideNavGroups60() []navGroup60 {
+	all := []struct {
+		name  string
+		items []struct {
+			on   bool
+			item navItem60
+		}
+	}{
+		{"", []struct {
+			on   bool
+			item navItem60
+		}{
+			{true, navItem60{PageIsland60, "灵动岛", "island"}},
+			{a.hubModuleEnabled("widgets"), navItem60{PageWidgets, "桌面组件", "layers"}},
+		}},
+		{"效率", []struct {
+			on   bool
+			item navItem60
+		}{
+			{a.hubModuleEnabled("focus"), navItem60{PageFocus60, "专注与待办", "timer"}},
+			{a.hubModuleEnabled("calendar"), navItem60{PageCalendar60, "日程日历", "calendar"}},
+			{a.hubModuleEnabled("mail"), navItem60{PageMail60, "智能邮箱", "mail"}},
+			{a.hubModuleEnabled("shelf"), navItem60{PageShelf60, "暂存与剪贴板", "clipboard"}},
+		}},
+		{"提醒与监控", []struct {
+			on   bool
+			item navItem60
+		}{
+			{a.hubModuleEnabled("notifications"), navItem60{PageNotifications, "通知与 IM", "bell"}},
+			{a.hubModuleEnabled("hydration") || a.hubModuleEnabled("sedentary"), navItem60{PageHydration60, "健康提醒", "water"}},
+			{a.hubModuleEnabled("quota"), navItem60{PageQuota60, "AI 额度", "gauge"}},
+		}},
+	}
+	groups := make([]navGroup60, 0, len(all))
+	for _, spec := range all {
+		group := navGroup60{name: spec.name}
+		for _, entry := range spec.items {
+			if entry.on {
+				group.items = append(group.items, entry.item)
+			}
+		}
+		if len(group.items) > 0 {
+			groups = append(groups, group)
+		}
+	}
+	return groups
 }
 
 // sidebarSponsorCard60 在左侧导航栏「通用设置」正上方展示精致的赞助支持卡片，点击唤起原生双码赞助弹窗。
@@ -260,8 +289,8 @@ func shellIconButton60(t *tokens60, key, label, icon string, x, y, size float32,
 }
 
 // couiSideNavItems20 lays out one group of destinations and returns its end.
-func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float32) float32 {
-	const itemH, pitch float32 = 38, 42
+func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW, pitch float32) float32 {
+	itemH := pitch - 4
 	folded := a.sidebarFolded60()
 	padX := float32(12)
 	if folded {
@@ -279,7 +308,8 @@ func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float3
 	if selectedIdx >= 0 && len(items) > 1 {
 		c := ui.Current()
 		springKey := fmt.Sprintf("side20-pill-%d", items[0].page)
-		pillY := namedSpringValue(springKey, y+float32(selectedIdx)*pitch, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		// Spring the row, not the position: the group itself moves with the window height.
+		pillY := y + pitch*namedSpringValue(springKey, float32(selectedIdx), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
 		ui.Box().Style(
 			s.Position(s.Absolute), s.Left(padX), s.Top(pillY), s.Width(itemW), s.Height(itemH),
 			s.Radius(themes.RadiusControl60), s.Background(activeFill60(t)),
@@ -329,11 +359,11 @@ func (a *App) couiSideNavItems20(t *tokens60, items []navItem60, y, sideW float3
 		})
 		btn.Children(func() {
 			if folded {
-				icon60(item.icon, (itemW-18)/2, 10, 18, ink).IgnoreInput(true)
+				icon60(item.icon, (itemW-18)/2, (itemH-18)/2, 18, ink).IgnoreInput(true)
 				return
 			}
-			icon60(item.icon, 11, 10, 18, ink).IgnoreInput(true)
-			label60(item.label, 40, 10, 13.5, ink, weight, itemW-48).IgnoreInput(true)
+			icon60(item.icon, 11, (itemH-18)/2, 18, ink).IgnoreInput(true)
+			label60(item.label, 40, (itemH-18)/2, 13.5, ink, weight, itemW-48).IgnoreInput(true)
 		})
 	}
 	return y + float32(len(items))*pitch
@@ -434,9 +464,9 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.startGestureTutorial()
 			a.Refresh()
 		}},
-		{"概览", "音乐控制、用机时长、今日待办、专注计时与系统状态一览", "首页 主页 功能概览 音乐 用机 日历 状态", "页面", func() {
+		{"用机时长与日历", "今日用机时长、系统状态与月历", "首页 主页 概览 用机 日历 天气 电量 CPU", "页面", func() {
 			a.topSearchQuery20 = ""
-			a.navigate(PageOverview60)
+			a.navigate(PageFocus60)
 		}},
 		{"功能中心", "启用、停用或配置功能", "扩展模块", "页面", func() {
 			a.topSearchQuery20 = ""
@@ -449,6 +479,10 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 		{"灵动岛", "实时预览、外观圆角、顶距与上岛模块编排", "灵动岛 预览 形态 迷你 圆角 顶距 全屏", "页面", func() {
 			a.topSearchQuery20 = ""
 			a.navigate(PageIsland60)
+		}},
+		{"灵动岛常驻与停靠", "空闲时的常驻内容、屏幕小条、任务栏嵌入与侧边停靠", "常驻 小条 停靠 贴边 任务栏 空闲 灵动岛", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.showIslandGroup60(2, 1)
 		}},
 		{"多显示器与副屏灵动岛", "配置副屏镜像、仅主屏通知或跟随活动屏，支持逐屏全屏自动隐藏", "多显示器 副屏 双屏 路由 全屏 隐藏 灵动岛 交互 手势", "页面", func() {
 			a.topSearchQuery20 = ""
@@ -474,9 +508,14 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 		}})
 	}
 	if a.hubModuleEnabled("notifications") {
+		entries = append(entries, quickEntry{"通知收件箱", "按未读或验证码回看系统通知", "收件箱 通知 验证码 未读", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.notifTab60 = 1
+			a.navigate(PageNotifications)
+		}})
 		entries = append(entries, quickEntry{"IM 消息聚合", "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持 Windows UIA 正文读取", "IM 消息 聚合 微信 QQ Discord Telegram 钉钉 飞书 企业微信 UIA 正文 通知", "设置", func() {
 			a.topSearchQuery20 = ""
-			a.openSettings(2)
+			a.openSettings(tabMessages60)
 		}})
 	}
 	if a.hubModuleEnabled("plugins") {
@@ -486,7 +525,7 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 		}})
 	}
 	if a.hubModuleEnabled("shelf") {
-		entries = append(entries, quickEntry{"暂存架与剪贴板", "可视化文件暂存架、剪贴板历史搜索流与通知收件箱工作台", "效率 暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码", "扩展", func() {
+		entries = append(entries, quickEntry{"暂存架与剪贴板", "文件暂存拖放中转与剪贴板历史", "效率 暂存架 文件 拖放 剪贴板 历史 隐私", "扩展", func() {
 			a.topSearchQuery20 = ""
 			a.navigate(PageShelf60)
 		}})
@@ -576,31 +615,44 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 	return cursor + cardH
 }
 
+type pageAction60 struct {
+	label, text, icon string
+	kind              int
+	run               func()
+}
+
+// buttonW60 is the width a Button60 needs to show its text in full.
+func buttonW60(text, icon string) float32 {
+	w := textWidth60(text, 13) + 28
+	if icon != "" {
+		w += 24
+	}
+	return w
+}
+
+// pageActions60 lays actions out right to left; the first one sits rightmost.
+func pageActions60(t *tokens60, right, y float32, actions ...pageAction60) {
+	for _, action := range actions {
+		w := buttonW60(action.text, action.icon)
+		Button60(t, action.label, right-w, y, w, 32, action.text, action.icon, action.kind, true, action.run).Label(action.label)
+		right -= w + themes.SpaceSM60
+	}
+}
+
 // couiPageActions20 在单行顶栏右侧放置页面主操作胶囊。
 func (a *App) couiPageActions20(t *tokens60, page int, right, y float32) {
+	tutorial := pageAction60{"30 秒教程", "30 秒教程", "play_arrow", ButtonKindSecondary, func() {
+		a.startGestureTutorial()
+		a.Refresh()
+	}}
 	switch page {
-	case PageHome, PageOverview60:
-		const buttonW = 78
-		Button60(t, "编辑布局", right-buttonW, y, buttonW, 32, "编辑布局", "", 1, true, func() {
-			a.layoutEdit60 = true
-			a.layoutDraft60 = a.visibleCards60()
-			a.requestRebuild()
-		})
 	case PageShelf60:
-		cfgLabel := "参数设置"
-		if a.shelfConfigOpen60 {
-			cfgLabel = "收起设置"
-		}
-		Button60(t, "暂存架参数设置", right-86, y, 86, 32, cfgLabel, "sliders", 1, true, func() {
+		pageActions60(t, right, y, pageAction60{"暂存架参数设置", boolText(a.shelfConfigOpen60, "收起设置", "参数设置"), "sliders", ButtonKindSecondary, func() {
 			a.shelfConfigOpen60 = !a.shelfConfigOpen60
 			a.requestRebuild()
-		})
+		}})
 	case PageIsland60:
-		Button60(t, "30 秒教程", right-180, y, 90, 32, "30 秒教程", "play_arrow", 1, true, func() {
-			a.startGestureTutorial()
-			a.Refresh()
-		})
-		Button60(t, "恢复默认", right-82, y, 82, 32, "恢复默认", "", 1, true, func() {
+		pageActions60(t, right, y, pageAction60{"恢复默认", "恢复默认", "", ButtonKindSecondary, func() {
 			d := a.islandDraft
 			d.sizeMode = "classic"
 			d.topGap = 3
@@ -613,20 +665,21 @@ func (a *App) couiPageActions20(t *tokens60, page int, right, y float32) {
 			a.islandDraft = d
 			a.applyIsland60()
 			a.pushToast("已恢复灵动岛默认外观与模块配置")
-		})
+		}}, tutorial)
 	case PageModules60:
-		Button60(t, "30 秒教程", right-92, y, 92, 32, "30 秒教程", "play_arrow", 1, true, func() {
-			a.startGestureTutorial()
-			a.Refresh()
-		})
-	case PageSettings:
-		Button60(t, "关闭设置", right-72, y, 72, 32, "返回", "", 1, true, a.closeSettings).Label("关闭设置")
-	case PageFocus60, PageFocus, PageTodos:
-		weekLabel := "本周复盘"
-		if a.focusView60 == 1 {
-			weekLabel = "返回今日"
+		if a.hubModuleEnabled("plugins") {
+			pageActions60(t, right, y, pageAction60{"管理插件", "管理插件", "puzzle", ButtonKindSecondary, func() {
+				a.openSettings(tabExtensions)
+			}}, tutorial)
+			return
 		}
-		Button60(t, "本周概览", right-192, y, 88, 32, weekLabel, "", 1, true, func() {
+		pageActions60(t, right, y, tutorial)
+	case PageSettings:
+		pageActions60(t, right, y, pageAction60{"关闭设置", "返回", "", ButtonKindSecondary, a.closeSettings})
+	case PageFocus60, PageFocus, PageTodos:
+		pageActions60(t, right, y, pageAction60{"新建待办", "新建待办", "add", ButtonKindPrimary, func() {
+			a.openTodoDialog("")
+		}}, pageAction60{"本周概览", boolText(a.focusView60 == 1, "返回今日", "本周复盘"), "", ButtonKindSecondary, func() {
 			if a.focusView60 == 1 {
 				a.focusView60 = 0
 				a.todoFilter60 = 0
@@ -634,34 +687,33 @@ func (a *App) couiPageActions20(t *tokens60, page int, right, y float32) {
 				a.focusView60 = 1
 			}
 			a.requestRebuild()
-		})
-		Button60(t, "新建待办", right-96, y, 96, 32, "新建待办", "add", 0, true, func() {
-			a.openTodoDialog("")
-		})
+		}})
+	case PageNotifications:
+		paused := a.notificationsPaused()
+		pageActions60(t, right, y, pageAction60{"通知设置", "通知设置", "settings", ButtonKindSecondary, func() {
+			a.openSettings(242)
+		}}, pageAction60{boolText(paused, "恢复通知", "暂停通知"), boolText(paused, "恢复通知", "暂停通知"), boolText(paused, "play_arrow", "pause"), ButtonKindSecondary, func() {
+			a.pushNative("PauseNotifications", !paused)
+		}})
 	case PageQuota60:
-		const addW = 92
-		Button60(t, "添加来源", right-addW, y, addW, 32, "添加来源", "add", 0, true, func() {
-			a.quotaSources.open = true
-			a.Refresh()
-		})
-	case PageMail60:
-		label := "添加邮箱"
-		if len(a.mail.accounts) > 0 {
-			label = "管理账户"
+		state, settings := a.quotaState60()
+		if settings["enabled"] == true && len(quotaReadings60(state)) > 0 {
+			busy := state["pending"] == true
+			w := buttonW60("全部刷新", "restart_alt")
+			Button60(t, "立即刷新全部", right-w, y, w, 32, boolText(busy, "正在读取", "全部刷新"), "restart_alt", ButtonKindSecondary, a.Connected && !busy, func() {
+				a.command("aiQuotaRefresh", nil)
+			}).Label("立即刷新全部")
 		}
-		Button60(t, "添加邮箱", right-96, y, 96, 32, label, "plus", 0, true, func() {
-			if len(a.mail.accounts) == 0 {
+	case PageMail60:
+		if len(a.mail.accounts) == 0 {
+			pageActions60(t, right, y, pageAction60{"添加邮箱", "添加邮箱", "plus", ButtonKindPrimary, func() {
 				a.mail.clearForm()
 				a.mail.adding, a.mail.managing, a.mail.status = true, false, ""
-			} else {
-				a.mail.adding, a.mail.managing = false, true
-			}
-			a.mailOpen = true
-			a.Refresh()
-		})
+				a.mailOpen = true
+				a.Refresh()
+			}})
+		}
 	case PageCalendar60:
 		a.calendarHeader60(t, right, y)
-	case PageHydration60, PageSedentary60:
-		a.hydrationHeader60(t, right)
 	}
 }

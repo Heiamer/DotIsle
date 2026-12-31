@@ -343,8 +343,6 @@ func (a *App) islandHotkeysSection60(t *tokens60, x, y, w float32) float32 {
 	const headerH = float32(60)
 	const rowH = float32(62)
 
-	y = SectionHeader60(t, "全局快捷键", "", x, y, w)
-
 	bindings := a.islandHotkeyBindings()
 	canWrite := a.Connected || a.onCommand != nil || a.Data != ""
 

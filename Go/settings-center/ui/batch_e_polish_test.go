@@ -179,7 +179,7 @@ func TestBatchELocalizeIPCError(t *testing.T) {
 }
 
 // TestBatchESearchGatingAndPaths 验证扩展搜索受 hubModuleEnabled 门禁过滤，
-// 残留“布局编辑器”已清理，手势教程路径统一为“灵动岛 → 高级设置 → 多屏与交互”。
+// 残留“布局编辑器”已清理，手势教程路径统一为“灵动岛 → 交互”。
 func TestBatchESearchGatingAndPaths(t *testing.T) {
 	for step, cp := range practicePrompts {
 		if strings.Contains(cp.proTip, "交互与提示") {

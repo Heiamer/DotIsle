@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"dotisle/settings/island"
@@ -54,9 +55,14 @@ type mailState struct {
 	searchQuery                                       string
 	inlineRead                                        bool
 	composing, sending                                bool
-	composeTo, composeSubject, composeBody            string
-	composeInReplyTo                                  string
-	deleteConfirmUID                                  uint32
+	showCodes, composeMore, discarding                bool
+	composeFrom, composeTo, composeCc, composeBcc     string
+	composeSubject, composeBody                       string
+	composeInReplyTo, composeStart                    string
+	composeFiles                                      []string
+	composeDraft                                      mailDraftRef
+	picked                                            map[uint32]bool
+	purge                                             []uint32 // 已点过一次「彻底删除」的邮件
 	managing, adding, working, unreadable, confirming bool
 	address, server, secret, status                   string
 	read                                              *mailRead
@@ -88,6 +94,14 @@ type mailAccountState struct {
 	validity    uint32
 	page        int
 	loaded      bool
+
+	folders       []mailbox.Folder
+	folder, text  string
+	filter        int
+	more, loading bool
+	request       int
+	listError     string
+	edits         atomic.Int64 // 本地改动次数，让改动前发出的轮询结果作废
 }
 
 type mailRead struct {
@@ -98,62 +112,27 @@ type mailRead struct {
 	status        string
 	preview       *mailbox.SealedPreview
 	extractedCode string
+	attachments   []mailbox.Attachment
 }
 
 func isCodeLikeMessage(msg mailbox.Message) bool {
 	return mailOtpKeywordRe.MatchString(msg.Subject)
 }
 
-func (m *mailState) totalUnread() int {
-	total := 0
-	for _, entry := range m.accounts {
-		total += entry.unreadCount
-	}
-	return total
-}
-
 func (m *mailState) filteredMessages(entry *mailAccountState) []mailbox.Message {
 	if entry == nil {
 		return nil
 	}
-	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
-	if m.filterTab == 0 && q == "" {
+	if m.filterTab == 0 {
 		return entry.messages
 	}
 	out := make([]mailbox.Message, 0, len(entry.messages))
 	for _, msg := range entry.messages {
-		switch m.filterTab {
-		case 1:
-			if !msg.Unread {
-				continue
-			}
-		case 2:
-			if !isCodeLikeMessage(msg) {
-				continue
-			}
-		case 3:
-			if !msg.Flagged {
-				continue
-			}
+		if m.filterTab == 1 && msg.Unread || m.filterTab == 2 && isCodeLikeMessage(msg) || m.filterTab == 3 && msg.Flagged {
+			out = append(out, msg)
 		}
-		if q != "" {
-			if !strings.Contains(strings.ToLower(msg.Subject), q) &&
-				!strings.Contains(strings.ToLower(msg.From), q) {
-				continue
-			}
-		}
-		out = append(out, msg)
 	}
 	return out
-}
-
-func (a *App) refreshAllMail() {
-	for _, entry := range a.mail.accounts {
-		select {
-		case entry.refresh <- struct{}{}:
-		default:
-		}
-	}
 }
 
 func (m *mailState) account(id string) *mailAccountState {
@@ -169,49 +148,13 @@ func (m *mailState) active() *mailAccountState { return m.account(m.activeID) }
 
 func (m *mailState) closeRead() {
 	m.inlineRead = false
-	m.deleteConfirmUID = 0
+	m.purge = nil
 	if m.read != nil {
 		if m.read.cancel != nil {
 			m.read.cancel()
 		}
 		m.read = nil
 	}
-}
-
-func (m *mailState) openComposeNew() {
-	m.closeRead()
-	m.composing = true
-	m.sending = false
-	m.composeTo = ""
-	m.composeSubject = ""
-	m.composeBody = ""
-	m.composeInReplyTo = ""
-}
-
-func (m *mailState) openComposeReply(msg mailbox.Message) {
-	m.composing = true
-	m.sending = false
-	to := strings.TrimSpace(msg.FromAddr)
-	if to == "" {
-		if _, after, ok := strings.Cut(msg.From, "<"); ok {
-			to = strings.TrimSpace(strings.TrimSuffix(after, ">"))
-		} else {
-			to = strings.TrimSpace(msg.From)
-		}
-	}
-	m.composeTo = to
-	subj := mailSubject(msg)
-	if !strings.HasPrefix(strings.ToLower(subj), "re:") {
-		subj = "Re: " + subj
-	}
-	m.composeSubject = subj
-	m.composeBody = ""
-	m.composeInReplyTo = msg.MessageID
-}
-
-func (m *mailState) closeCompose() {
-	m.composing = false
-	m.sending = false
 }
 
 func (m *mailState) acceptsRead(read *mailRead) bool {
@@ -223,7 +166,10 @@ func (m *mailState) selectAccount(id string) {
 		return
 	}
 	m.closeRead()
-	m.activeID = id
+	m.activeID, m.picked, m.showCodes = id, nil, false
+	if !m.composeDirty() {
+		m.closeCompose()
+	}
 	m.managing, m.confirming, m.adding = false, false, false
 	m.status = ""
 }
@@ -300,7 +246,8 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 	ctx, cancel := context.WithCancel(a.mail.ctx)
 	entry := &mailAccountState{account: account, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), status: "正在检查收件箱…"}
 	if initial != nil {
-		entry.messages, entry.unreadCount, entry.validity, entry.loaded = initial.Messages, initial.UnreadCount, initial.Validity, true
+		entry.unreadCount = initial.UnreadCount
+		entry.mergeRecent(*initial)
 	}
 	a.mail.accounts = append(a.mail.accounts, entry)
 	go func() {
@@ -311,16 +258,20 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 		pollOnce := func() (interval time.Duration, ok bool) {
 			pollCtx, stopPoll := context.WithTimeout(ctx, 30*time.Second)
 			defer stopPoll()
+			edits := entry.edits.Load()
 			session, err := mailbox.Open(pollCtx, account)
 			var inbox mailbox.Inbox
+			var folders []mailbox.Folder
 			if err == nil {
 				defer session.Close()
-				inbox, err = session.Recent()
+				if inbox, err = session.Recent(); err == nil {
+					folders, _ = session.Folders()
+				}
 			}
 			if ctx.Err() != nil {
 				return 0, false
 			}
-			status := "已连接 · 只读收件箱"
+			status := "已连接"
 			interval = 45 * time.Second
 			if err != nil {
 				status, interval = err.Error(), 90*time.Second
@@ -330,12 +281,26 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 					return
 				}
 				entry.status = status
-				if err == nil {
-					if a.mail.read != nil && a.mail.read.account == entry && entry.validity != inbox.Validity {
+				if err == nil && entry.edits.Load() == edits {
+					if a.mail.read != nil && a.mail.read.account == entry && entry.showsRecent() && entry.validity != inbox.Validity {
 						a.mail.closeRead()
 					}
-					entry.messages, entry.unreadCount, entry.validity, entry.loaded = inbox.Messages, inbox.UnreadCount, inbox.Validity, true
-					entry.page = min(entry.page, max(0, (len(inbox.Messages)-1)/mailPageSize))
+					entry.unreadCount = inbox.UnreadCount
+					for _, folder := range folders {
+						if folder.Role == mailbox.RoleInbox {
+							entry.unreadCount = folder.Unread
+						}
+					}
+					if len(folders) > 0 {
+						entry.folders = folders
+					}
+					entry.mergeRecent(inbox)
+				} else if err != nil && !entry.loaded {
+					entry.listError = status
+				}
+				typing := a.mail.composing && a.Page == PageMail60 && !a.mailOpen
+				if typing {
+					return // A rebuild would interrupt text being composed by an input method.
 				}
 				if a.mailOpen || a.Page == PageMail60 {
 					a.Refresh()
@@ -460,6 +425,7 @@ func (a *App) connectMail() {
 			m.clearForm()
 			a.watchMail(account, &inbox)
 			m.selectAccount(account.ID())
+			a.mailOpen = a.mailOpen && a.Page != PageMail60
 		})
 	}, func(any) {
 		if a.mail.ctx != mailSession {
@@ -519,12 +485,14 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 	keepInline := m.inlineRead
 	m.closeRead()
 	m.inlineRead = keepInline
-	ctx, cancel := context.WithTimeout(entry.ctx, 14*time.Second)
+	ctx, cancel := context.WithTimeout(entry.ctx, 20*time.Second)
+	folder := entry.box()
 	read := &mailRead{account: entry, message: message, validity: entry.validity, cancel: cancel, status: "正在加载邮件…"}
 	m.read = read
 	a.startAsync(func() {
 		defer cancel()
-		text, err := mailbox.Body(ctx, entry.account, read.validity, message.UID)
+		letter, err := mailbox.Read(ctx, entry.account, folder, read.validity, message.UID)
+		text := letter.Text
 		var preview *mailbox.SealedPreview
 		code := ""
 		if err == nil && text != "" {
@@ -535,11 +503,12 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 			if (!a.mailOpen && !m.inlineRead) || !m.acceptsRead(read) {
 				return
 			}
+			read.attachments = letter.Attachments
 			switch {
 			case err != nil:
 				read.status = "暂时无法读取正文，请刷新收件箱后重试。"
 			case preview == nil:
-				read.status = "这封邮件没有可显示的纯文本。"
+				read.status = "这封邮件没有文字内容。"
 			default:
 				read.preview, read.status, read.extractedCode = preview, "", code
 				if code != "" {
@@ -552,171 +521,5 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 			return
 		}
 		read.status = "读取邮件时发生内部异常，请刷新收件箱后重试。"
-	})
-}
-
-func (a *App) toggleMailSeen(entry *mailAccountState, uid uint32, seen bool) {
-	if entry == nil || entry.validity == 0 || entry.ctx == nil {
-		return
-	}
-	validity := entry.validity
-	// 乐观更新本地状态
-	applyLocal := func(unread bool) {
-		count := 0
-		for i := range entry.messages {
-			if entry.messages[i].UID == uid {
-				entry.messages[i].Unread = unread
-			}
-			if entry.messages[i].Unread {
-				count++
-			}
-		}
-		entry.unreadCount = count
-		if a.mail.read != nil && a.mail.read.account == entry && a.mail.read.message.UID == uid {
-			a.mail.read.message.Unread = unread
-		}
-	}
-	applyLocal(!seen)
-	a.Refresh()
-	ctx, cancel := context.WithTimeout(entry.ctx, 12*time.Second)
-	a.startAsync(func() {
-		defer cancel()
-		err := mailbox.SetSeen(ctx, entry.account, validity, uid, seen)
-		a.applyAsync(func() {
-			if err != nil {
-				applyLocal(seen)
-				a.pushToast("更新已读状态失败：" + err.Error())
-				return
-			}
-			if seen {
-				a.pushToast("已标记为已读")
-			} else {
-				a.pushToast("已标记为未读")
-			}
-		})
-	}, func(any) {
-		applyLocal(seen)
-		a.pushToast("更新已读状态时发生内部异常，已恢复原状态。")
-	})
-}
-
-func (a *App) toggleMailFlagged(entry *mailAccountState, uid uint32, flagged bool) {
-	if entry == nil || entry.validity == 0 || entry.ctx == nil {
-		return
-	}
-	validity := entry.validity
-	applyLocal := func(val bool) {
-		for i := range entry.messages {
-			if entry.messages[i].UID == uid {
-				entry.messages[i].Flagged = val
-			}
-		}
-		if a.mail.read != nil && a.mail.read.account == entry && a.mail.read.message.UID == uid {
-			a.mail.read.message.Flagged = val
-		}
-	}
-	applyLocal(flagged)
-	a.Refresh()
-	ctx, cancel := context.WithTimeout(entry.ctx, 12*time.Second)
-	a.startAsync(func() {
-		defer cancel()
-		err := mailbox.SetFlagged(ctx, entry.account, validity, uid, flagged)
-		a.applyAsync(func() {
-			if err != nil {
-				applyLocal(!flagged)
-				a.pushToast("更新星标失败：" + err.Error())
-				return
-			}
-			if flagged {
-				a.pushToast("已添加星标")
-			} else {
-				a.pushToast("已取消星标")
-			}
-		})
-	}, func(any) {
-		applyLocal(!flagged)
-		a.pushToast("更新星标状态时发生内部异常，已恢复原状态。")
-	})
-}
-
-// deleteMail 彻底删除收件箱中的指定邮件，并同步刷新本地列表与未读计数。
-func (a *App) deleteMail(entry *mailAccountState, uid uint32) {
-	if entry == nil || entry.validity == 0 || entry.ctx == nil {
-		return
-	}
-	validity := entry.validity
-	a.mail.deleteConfirmUID = 0
-	a.pushToast("正在删除邮件…")
-	ctx, cancel := context.WithTimeout(entry.ctx, 14*time.Second)
-	a.startAsync(func() {
-		defer cancel()
-		err := mailbox.Delete(ctx, entry.account, validity, uid)
-		a.applyAsync(func() {
-			if err != nil {
-				a.pushToast("删除邮件失败：" + err.Error())
-				return
-			}
-			entry.messages = slices.DeleteFunc(entry.messages, func(x mailbox.Message) bool { return x.UID == uid })
-			unread := 0
-			for _, x := range entry.messages {
-				if x.Unread {
-					unread++
-				}
-			}
-			entry.unreadCount = unread
-			if a.mail.read != nil && a.mail.read.account == entry && a.mail.read.message.UID == uid {
-				a.mail.closeRead()
-			}
-			a.pushToast("已删除该邮件")
-			a.Refresh()
-		})
-	}, func(any) {
-		a.pushToast("删除邮件时发生内部异常，请刷新重试。")
-	})
-}
-
-// sendComposedMail 通过 TLS SMTP 发送当前起草的新邮件或回复邮件。
-func (a *App) sendComposedMail() {
-	m := &a.mail
-	entry := m.active()
-	if entry == nil || entry.ctx == nil || m.sending {
-		return
-	}
-	outgoing := mailbox.OutgoingMail{
-		To:        strings.TrimSpace(m.composeTo),
-		Subject:   strings.TrimSpace(m.composeSubject),
-		Body:      m.composeBody,
-		InReplyTo: m.composeInReplyTo,
-	}
-	if outgoing.To == "" {
-		a.pushToast("请填写收件人邮箱地址")
-		return
-	}
-	if strings.TrimSpace(outgoing.Body) == "" {
-		a.pushToast("请填写邮件正文内容")
-		return
-	}
-	m.sending = true
-	a.pushToast("正在通过加密 SMTP 发送邮件…")
-	a.Refresh()
-	ctx, cancel := context.WithTimeout(entry.ctx, 18*time.Second)
-	a.startAsync(func() {
-		defer cancel()
-		err := mailbox.SendMail(ctx, entry.account, outgoing)
-		a.applyAsync(func() {
-			m.sending = false
-			if err != nil {
-				a.pushToast("发信失败：" + err.Error())
-				a.Refresh()
-				return
-			}
-			m.closeCompose()
-			a.pushToast("邮件已成功发送至 " + outgoing.To)
-			a.Refresh()
-		})
-	}, func(any) {
-		m.sending = false
-		a.pushToast("发信时发生内部异常，请稍后重试。")
-		a.Refresh()
 	})
 }

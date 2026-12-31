@@ -12,8 +12,8 @@ import (
 )
 
 // shelfWorkbench60Page 「暂存与剪贴板」6.0 效率工作台：
-// 顶部三合一状态概览卡（点击直达对应分区）+ 三段切换（文件暂存架 / 剪贴板历史 / 通知收件箱）+ 可折叠高级参数抽屉，
-// 完整对接原生本地文件/文件夹选取、Win32 OLE 拖出、TTL 自动过期清理、隐私剪贴板检索与通知收件箱筛选。
+// 顶部两张状态卡（点击切换分区，右侧为总开关）+ 当前分区内容 + 可折叠高级参数抽屉，
+// 完整对接原生本地文件/文件夹选取、Win32 OLE 拖出、TTL 自动过期清理、隐私剪贴板检索。通知收件箱位于「通知与 IM」页。
 func (a *App) shelfWorkbench60Page(x, y, w float32) float32 {
 	t := theme60(&a.Palette)
 	canAct := a.Connected || a.onCommand != nil
@@ -26,52 +26,7 @@ func (a *App) shelfWorkbench60Page(x, y, w float32) float32 {
 	clipItems := shelfListItems60(clipSnap)
 	inboxItems := shelfListItems60(inboxSnap)
 
-	// 顶部三合一效率概览卡（文件暂存 / 剪贴板历史 / 通知收件箱）
-	cursor = a.shelfOverviewStrip60(&t, x, cursor, w, shelfSnap, clipSnap, inboxSnap, len(shelfItems), len(clipItems), len(inboxItems)) + 14
-
-	// 工作台三段导航条 + 当前分区实时总开关
-	tabs := []string{
-		fmt.Sprintf("文件暂存架 (%d)", len(shelfItems)),
-		fmt.Sprintf("剪贴板历史 (%d)", len(clipItems)),
-		fmt.Sprintf("通知收件箱 (%d)", len(inboxItems)),
-	}
-	segW := min(float32(430), w)
-	segmented60(&t, tabs, x, cursor, segW, 34, a.shelfTab60, func(idx int) {
-		a.shelfTab60 = idx
-		a.requestRebuild()
-	})
-
-	renderSectionToggle := func(tx, ty, availW float32) {
-		switch a.shelfTab60 {
-		case 0:
-			on := a.leafBool("FileShelfEnabled", true)
-			label60(boolText(on, "拖放暂存已启用", "暂存架已停用"), tx+availW-154, ty+8, 12, boolColor(on, t.green, t.muted), 500, 104)
-			toggle60(&t, tx+availW-44, ty+5, on, func() {
-				a.pushNative("FileShelfEnabled", !on)
-			}).Disabled(!canAct).Label("启用文件暂存架")
-		case 1:
-			on := a.leafBool("ClipboardHistoryEnabled", false)
-			label60(boolText(on, "剪贴板监听中", "监听未开启"), tx+availW-154, ty+8, 12, boolColor(on, t.green, t.muted), 500, 104)
-			toggle60(&t, tx+availW-44, ty+5, on, func() {
-				a.pushNative("ClipboardHistoryEnabled", !on)
-			}).Disabled(!canAct).Label("启用剪贴板历史")
-		case 2:
-			on := a.leafBool("NotificationInboxEnabled", true)
-			label60(boolText(on, "收件箱同步中", "收件箱已停用"), tx+availW-154, ty+8, 12, boolColor(on, t.green, t.muted), 500, 104)
-			toggle60(&t, tx+availW-44, ty+5, on, func() {
-				a.pushNative("NotificationInboxEnabled", !on)
-			}).Disabled(!canAct).Label("启用通知收件箱")
-		}
-	}
-	if w-segW >= 240 {
-		renderSectionToggle(x, cursor, w)
-		cursor += 46
-	} else {
-		// 窄窗下自动将分区总开关折行至分段导航下方，确保任意合法窗口宽度下均可操作。
-		cursor += 42
-		renderSectionToggle(x, cursor, w)
-		cursor += 40
-	}
+	cursor = a.shelfOverviewStrip60(&t, x, cursor, w, clipSnap, len(shelfItems), len(clipItems), canAct) + 14
 
 	// 可折叠高级参数设置面板（含 TTL 自动过期、拖出后自动移出、隐私保护与体积上限）
 	if a.shelfConfigOpen60 {
@@ -88,17 +43,13 @@ func (a *App) shelfWorkbench60Page(x, y, w float32) float32 {
 	}
 }
 
-// shelfOverviewStrip60 渲染顶部三张紧凑状态指标卡，直观呈现三项升级功能当前状态并支持点击直切。
-func (a *App) shelfOverviewStrip60(t *tokens60, x, y, w float32, shelfSnap, clipSnap, inboxSnap map[string]any, shelfCnt, clipCnt, inboxCnt int) float32 {
-	const gap float32 = 12
-	const cardH float32 = 78
+// shelfOverviewStrip60 draws one card per section: click to open it, switch it on the right.
+func (a *App) shelfOverviewStrip60(t *tokens60, x, y, w float32, clipSnap map[string]any, shelfCnt, clipCnt int, canAct bool) float32 {
+	const gap, cardH = themes.CardGap60, float32(78)
 	shelfOn := a.leafBool("FileShelfEnabled", true)
 	clipOn := a.leafBool("ClipboardHistoryEnabled", false)
-	inboxOn := a.leafBool("NotificationInboxEnabled", true)
 	shelfMax := int(a.leafFloat("FileShelfMaxItems", 24))
 	ttlHours := int(a.leafFloat("FileShelfTtlHours", 0))
-	clipSkipped := mapIntField(clipSnap, "privacySkipped")
-	unread := mapIntField(inboxSnap, "unreadCount")
 
 	shelfMeta := fmt.Sprintf("容量上限 %d · 永久保留", shelfMax)
 	if ttlHours > 0 {
@@ -107,43 +58,32 @@ func (a *App) shelfOverviewStrip60(t *tokens60, x, y, w float32, shelfSnap, clip
 	if a.leafBool("FileShelfAutoClearAfterDrag", false) {
 		shelfMeta = fmt.Sprintf("容量上限 %d · 拖出后自动清理", shelfMax)
 	}
-	clipMeta := fmt.Sprintf("已拦截敏感/密码 %d 条", clipSkipped)
+	clipMeta := fmt.Sprintf("已拦截敏感/密码 %d 条", mapIntField(clipSnap, "privacySkipped"))
 	if !clipOn {
 		clipMeta = "隐私优先 · 默认关闭"
 	}
-	inboxMeta := fmt.Sprintf("%d 条未读 · 支持验证码直达", unread)
-	if !inboxOn {
-		inboxMeta = "同步已暂停"
-	}
 
-	cards := [3]struct {
-		tab                int
-		icon, title, value string
-		meta, badge        string
-		tone               uint32
-		activeBadge        bool
+	cards := [2]struct {
+		icon, title, value, meta string
+		key, toggle              string
+		tone                     uint32
+		on                       bool
 	}{
-		{0, "folder", "文件暂存架", fmt.Sprintf("%d 项", shelfCnt), shelfMeta, boolText(shelfOn, "运行中", "已停用"), boolColor(shelfOn, t.blue, t.muted), shelfOn},
-		{1, "clipboard", "剪贴板历史", fmt.Sprintf("%d 条", clipCnt), clipMeta, boolText(clipOn, "监听中", "未开启"), boolColor(clipOn, t.green, t.muted), clipOn},
-		{2, "bell", "通知收件箱", fmt.Sprintf("%d 条", inboxCnt), inboxMeta, boolText(inboxOn, "同步中", "已停用"), boolColor(inboxOn, t.orange, t.muted), inboxOn},
+		{"folder", "文件暂存架", fmt.Sprintf("%d 项", shelfCnt), shelfMeta, "FileShelfEnabled", "启用文件暂存架", boolColor(shelfOn, t.blue, t.muted), shelfOn},
+		{"clipboard", "剪贴板历史", fmt.Sprintf("%d 条", clipCnt), clipMeta, "ClipboardHistoryEnabled", "启用剪贴板历史", boolColor(clipOn, t.green, t.muted), clipOn},
 	}
-
-	cw := (w - gap*2) / 3
-	if w < 660 {
-		for i, c := range cards {
-			cy := y + float32(i)*(cardH+8)
-			a.renderShelfSummaryCard60(t, x, cy, w, cardH, c.tab, c.icon, c.title, c.value, c.meta, c.badge, c.tone, c.activeBadge)
-		}
-		return y + 3*cardH + 16
-	}
+	cw := (w - gap) / 2
 	for i, c := range cards {
 		cx := x + float32(i)*(cw+gap)
-		a.renderShelfSummaryCard60(t, cx, y, cw, cardH, c.tab, c.icon, c.title, c.value, c.meta, c.badge, c.tone, c.activeBadge)
+		a.renderShelfSummaryCard60(t, cx, y, cw, cardH, i, c.icon, c.title, c.value, c.meta, c.tone)
+		toggle60(t, cx+cw-52, y+(cardH-24)/2, c.on, func() {
+			a.pushNative(c.key, !c.on)
+		}).Disabled(!canAct).Label(c.toggle)
 	}
 	return y + cardH
 }
 
-func (a *App) renderShelfSummaryCard60(t *tokens60, x, y, w, h float32, tab int, icon, title, value, meta, badge string, tone uint32, activeBadge bool) {
+func (a *App) renderShelfSummaryCard60(t *tokens60, x, y, w, h float32, tab int, icon, title, value, meta string, tone uint32) {
 	selected := a.shelfTab60 == tab
 	btn := ui.ButtonBase().Key(fmt.Sprintf("shelf-overview-%d", tab)).Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
@@ -162,7 +102,6 @@ func (a *App) renderShelfSummaryCard60(t *tokens60, x, y, w, h float32, tab int,
 		iconTile60(t, icon, 14, 20, 38, tone)
 		label60(title, 62, 11, 12.5, t.secondary, 500, w-132).IgnoreInput(true)
 		heading60(value, 62, 30, 16, t.text, w-132).IgnoreInput(true)
-		chip60(t, badge, w-66, 12, 54, 20, tone, activeBadge)
 		label60(meta, 62, 54, 11, t.muted, 400, w-74).Style(s.Overflow(s.Clip)).IgnoreInput(true)
 	})
 }
@@ -284,13 +223,13 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 
 	// 顶部快捷操作条：原生选文件 / 选文件夹 + 粘贴路径直添 + 批量操作
 	card60(t, x, cursor, w, 98, themes.RadiusCard60)
-	pathSig := ui.NewSignal(a.shelfPathDraft60)
+	pathSig := a.namedStringSignal("shelf-path", a.shelfPathDraft60)
 	ui.Effect(func() {
 		if v := pathSig.Get(); v != a.shelfPathDraft60 {
 			a.shelfPathDraft60 = v
 		}
 	})
-	inputW := max(float32(180), w-292)
+	inputW := max(float32(180), w-304)
 	inputBox := ui.Box().Style(
 		s.Position(s.Absolute), s.Left(x+14), s.Top(cursor+12), s.Width(inputW), s.Height(32),
 		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t),
@@ -397,9 +336,10 @@ func (a *App) shelfFilesTab60(t *tokens60, x, y, w float32, canAct bool, snap ma
 		icName, extBadge, tone := shelfFileTone60(t, name, isDir, missing)
 		card60(t, cx, cy, cardW, cardH, themes.RadiusCard60)
 		iconTile60(t, icName, cx+14, cy+14, 38, tone)
-		chip60(t, extBadge, cx+cardW-56, cy+16, 42, 20, tone, false)
+		badgeW := badgeWidth60(extBadge)
+		chip60(t, extBadge, cx+cardW-14-badgeW, cy+16, badgeW, 20, tone, false)
 
-		label60(name, cx+62, cy+14, 13.5, t.text, 600, cardW-124).Style(s.Overflow(s.Clip)).Tooltip(fullPath)
+		label60(name, cx+62, cy+14, 13.5, t.text, 600, cardW-86-badgeW).Style(s.Overflow(s.Clip)).Tooltip(fullPath)
 		meta := formatBytesShort60(sizeBytes)
 		if isDir {
 			meta = "文件夹"
@@ -481,7 +421,8 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 			a.requestRebuild()
 		}
 	})
-	searchW := max(float32(180), w-280)
+	captureW, clearW := buttonW60("抓取当前剪贴板", "add"), buttonW60("清空非置顶", "delete")
+	searchW := max(float32(180), w-44-captureW-clearW)
 	searchBox := ui.Box().Key("clip-search-box").Style(
 		s.Position(s.Absolute), s.Left(x+14), s.Top(cursor+12), s.Width(searchW), s.Height(32),
 		s.Radius(themes.RadiusControl60), s.Background(Col(t.inset)), s.BorderWidth(1), hairline60(t),
@@ -493,10 +434,10 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 			Style(s.Position(s.Absolute), s.Left(30), s.Top(6), s.Width(searchW-38), s.Height(20), s.FixedLineHeight(20),
 				s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0))
 	})
-	Button60(t, "clip-capture-now", x+w-254, cursor+12, 128, 32, "抓取当前剪贴板", "add", ButtonKindPrimary, canAct && clipEnabled, func() {
+	Button60(t, "clip-capture-now", x+w-22-clearW-captureW, cursor+12, captureW, 32, "抓取当前剪贴板", "add", ButtonKindPrimary, canAct && clipEnabled, func() {
 		a.command("clipboardCapture", map[string]any{})
 	})
-	Button60(t, "清空非置顶剪贴板历史", x+w-118, cursor+12, 104, 32, "清空非置顶", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
+	Button60(t, "清空非置顶剪贴板历史", x+w-14-clearW, cursor+12, clearW, 32, "清空非置顶", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
 		a.command("clipboardClear", map[string]any{"includePinned": false})
 	})
 
@@ -607,9 +548,9 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 		if kind == "image" && thumbBmp != nil {
 			leftOffset = 84
 		}
-		rightReserve := float32(208)
+		rightReserve := float32(232)
 		if expandable {
-			rightReserve = 282
+			rightReserve = 316
 		}
 		textW := max(float32(120), w-leftOffset-rightReserve)
 
@@ -663,19 +604,19 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 			btnY = cursor + 12
 		}
 		if expandable {
-			Button60(t, "clip-expand-"+itemID, x+w-270, btnY, 68, 30, boolText(expanded, "收起", "展开全文"), "", ButtonKindSecondary, true, func() {
+			Button60(t, "clip-expand-"+itemID, x+w-304, btnY, 78, 30, boolText(expanded, "收起", "展开全文"), "", ButtonKindSecondary, true, func() {
 				a.toggleClipboardItemExpanded(itemID)
 				a.requestRebuild()
 			})
 		}
-		Button60(t, "clip-copy-"+itemID, x+w-196, btnY, 64, 30, "复制", "", ButtonKindPrimary, canAct, func() {
+		Button60(t, "clip-copy-"+itemID, x+w-218, btnY, 60, 30, "复制", "", ButtonKindPrimary, canAct, func() {
 			a.command("clipboardCopy", map[string]any{"id": itemID})
 			a.pushToast("已回写到系统剪贴板")
 		})
-		Button60(t, "clip-pin-"+itemID, x+w-126, btnY, 64, 30, boolText(pinned, "取消置顶", "置顶"), "", ButtonKindSecondary, canAct, func() {
+		Button60(t, "clip-pin-"+itemID, x+w-150, btnY, 82, 30, boolText(pinned, "取消置顶", "置顶"), "", ButtonKindSecondary, canAct, func() {
 			a.command("clipboardPin", map[string]any{"id": itemID, "pinned": !pinned})
 		})
-		Button60(t, "clip-del-"+itemID, x+w-56, btnY, 44, 30, "删", "", ButtonKindSecondary, canAct, func() {
+		Button60(t, "clip-del-"+itemID, x+w-60, btnY, 48, 30, "删", "", ButtonKindSecondary, canAct, func() {
 			a.command("clipboardRemove", map[string]any{"id": itemID})
 		})
 		cursor += rowH + 10
@@ -687,133 +628,100 @@ func (a *App) shelfClipboardTab60(t *tokens60, x, y, w float32, canAct bool, sna
 // Tab 2: 通知收件箱工作台（支持全部 / 未读 / 验证码三维筛选与一键打开来源应用）
 
 func (a *App) shelfInboxTab60(t *tokens60, x, y, w float32, canAct bool, snap map[string]any, items []map[string]any) float32 {
-	cursor := y
-	unread := mapIntField(snap, "unreadCount")
-	inboxErr := stateString(snap, "", "error")
-
-	card60(t, x, cursor, w, 118, themes.RadiusCard60)
-	label60(fmt.Sprintf("共 %d 条系统通知 · %d 条未读", len(items), unread), x+16, cursor+14, 13.5, t.text, 600, max(120, w-340))
-	label60("专注系统通知与验证码归档回看；实时暂停、权限与 IM 消息聚合请前往「通知与 IM」。", x+16, cursor+36, 11.5, t.secondary, 400, max(120, w-340)).Style(s.Overflow(s.Clip))
-	Button60(t, "收件箱全部已读", x+w-312, cursor+10, 92, 30, "全部已读", "", ButtonKindSecondary, canAct && unread > 0, func() {
-		a.command("inboxMarkAllRead", map[string]any{})
-	})
-	Button60(t, "刷新通知收件箱", x+w-212, cursor+10, 92, 30, "刷新状态", "", ButtonKindSecondary, canAct, func() {
-		a.command("inboxRefresh", map[string]any{})
-	})
-	Button60(t, "清空通知收件箱", x+w-112, cursor+10, 96, 30, "清空收件箱", "delete", ButtonKindSecondary, canAct && len(items) > 0, func() {
+	const gap, rowH = themes.CardGap60, float32(62)
+	segmented60(t, []string{"全部", "未读", "验证码"}, x, y, 240, 34, a.inboxFilter60, func(i int) { a.inboxFilter60 = i })
+	right := x + w
+	place := func(label, text, icon string, kind int, enabled bool, run func()) {
+		width := buttonW60(text, icon)
+		right -= width
+		Button60(t, label, right, y+1, width, 32, text, icon, kind, canAct && enabled, run).Label(label)
+		right -= themes.SpaceSM60
+	}
+	sure := time.Since(a.inboxClearAt60) < 4*time.Second
+	place("清空通知收件箱", boolText(sure, "确认清空", "清空"), "delete", boolKind(sure), len(items) > 0, func() {
+		if !sure {
+			a.inboxClearAt60 = time.Now()
+			return
+		}
+		a.inboxClearAt60 = time.Time{}
 		a.command("inboxClear", map[string]any{})
 	})
-	rule60(t, x+16, cursor+62, w-32)
-	segInboxW := min(float32(280), w-164)
-	if !a.hubModuleEnabled("notifications") {
-		segInboxW = min(float32(280), w-32)
+	place("收件箱全部已读", "全部已读", "", ButtonKindSecondary, mapIntField(snap, "unreadCount") > 0, func() { a.command("inboxMarkAllRead", map[string]any{}) })
+	place("刷新通知收件箱", "刷新", "", ButtonKindSecondary, true, func() { a.command("inboxRefresh", map[string]any{}) })
+	y += 34 + gap
+	if problem := stateString(snap, "", "error"); problem != "" {
+		y = StatusBanner60(t, themes.ToneCritical, "", problem, "", x, y, w, "", nil) + gap
 	}
-	segmented60(t, []string{"全部通知", "仅未读", "含验证码"}, x+16, cursor+74, max(float32(180), segInboxW), 28, a.inboxFilter60, func(idx int) {
-		a.inboxFilter60 = idx
-		a.requestRebuild()
-	})
-	if a.hubModuleEnabled("notifications") {
-		Button60(t, "跳转通知与IM", x+w-132, cursor+74, 116, 28, "前往通知与 IM", "", ButtonKindText, true, func() {
-			a.navigate(PageNotifications)
+
+	var shown []map[string]any
+	for _, item := range items {
+		if a.inboxFilter60 == 1 && item["read"] == true || a.inboxFilter60 == 2 && stateString(item, "", "verificationCode") == "" {
+			continue
+		}
+		shown = append(shown, item)
+	}
+	if len(shown) == 0 {
+		title := []string{"收件箱是空的", "没有未读通知", "没有验证码"}[min(max(a.inboxFilter60, 0), 2)]
+		EmptyState60(t, "inbox", title, "新收到的系统通知和验证码会出现在这里。", x, y, w, 212, "", nil)
+		return y + 212
+	}
+	card60(t, x, y, w, rowH*float32(len(shown)), themes.RadiusCard60)
+	for i, item := range shown {
+		a.inboxRow60(t, item, x, y+float32(i)*rowH, w, rowH, canAct, i > 0)
+	}
+	return y + rowH*float32(len(shown))
+}
+
+func (a *App) inboxRow60(t *tokens60, item map[string]any, x, y, w, h float32, canAct, divider bool) {
+	const pad = themes.CardPad60
+	if divider {
+		rule60(t, x+pad+14, y, w-2*pad-14)
+	}
+	id, title, body := stateString(item, "", "id"), stateString(item, "", "title"), stateString(item, "", "body")
+	unread, code := item["read"] != true, stateString(item, "", "verificationCode")
+	if title == "" {
+		title, body = boolText(body == "", "通知", body), ""
+	}
+	if unread {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(x+pad-4), s.Top(y+(h-8)/2), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(t.blue))).IgnoreInput(true)
+	}
+	right := x + w - pad
+	place := func(key, text string, kind int, run func()) {
+		width := buttonW60(text, "")
+		right -= width
+		Button60(t, key+id, right, y+(h-30)/2, width, 30, text, "", kind, canAct, run).Label(text + " " + title)
+		right -= 6
+	}
+	place("inbox-del-", "删除", ButtonKindSecondary, func() { a.command("inboxRemove", map[string]any{"id": id}) })
+	if unread {
+		place("inbox-read-", "已读", ButtonKindSecondary, func() { a.command("inboxMarkRead", map[string]any{"id": id, "read": true}) })
+	}
+	if stateString(item, "", "appId") != "" {
+		place("inbox-open-", "打开", ButtonKindSecondary, func() { a.command("inboxAction", map[string]any{"id": id, "action": "openApp"}) })
+	}
+	if code != "" {
+		place("inbox-otp-", "复制 "+code, ButtonKindPrimary, func() {
+			a.command("inboxAction", map[string]any{"id": id, "action": "copyCode"})
+			a.pushToast("已复制验证码 " + code)
 		})
 	}
-	cursor += 130
-
-	if inboxErr != "" {
-		cursor = StatusBanner60(t, themes.ToneCritical, "", inboxErr, "", x, cursor, w, "", nil) + 12
+	source := strings.Trim(stateString(item, "系统通知", "appName")+" · "+stateString(item, "", "clock"), " ·")
+	rightLabel60(source, right-136, y+(h-18)/2, 130, 12, t.muted, false)
+	left := x + pad + 14
+	textW := right - 146 - left
+	if body == "" {
+		label60(title, left, y+(h-20)/2, 13.5, t.text, boolWeight(unread, 600, 400), textW).Tooltip(title)
+		return
 	}
-
-	filtered := make([]map[string]any, 0, len(items))
-	for _, it := range items {
-		read := it["read"] == true
-		otp := stateString(it, "", "verificationCode")
-		switch a.inboxFilter60 {
-		case 1:
-			if read {
-				continue
-			}
-		case 2:
-			if otp == "" {
-				continue
-			}
-		}
-		filtered = append(filtered, it)
-	}
-
-	if len(filtered) == 0 {
-		emptyTitle := "收件箱暂无通知"
-		if a.inboxFilter60 == 1 {
-			emptyTitle = "所有通知均已读"
-		} else if a.inboxFilter60 == 2 {
-			emptyTitle = "暂无含验证码的通知"
-		}
-		EmptyState60(t, "bell", emptyTitle, "系统通知、IM 消息与验证码到达后将自动汇集于此，方便随时回看、一键复制或打开来源应用。", x, cursor, w, 196, "", nil)
-		return cursor + 208
-	}
-
-	for _, it := range filtered {
-		id := stateString(it, "", "id")
-		appName := stateString(it, "系统通知", "appName")
-		appID := stateString(it, "", "appId")
-		title := stateString(it, "", "title")
-		body := stateString(it, "", "body")
-		clock := stateString(it, "", "clock")
-		read := it["read"] == true
-		otp := stateString(it, "", "verificationCode")
-
-		rowH := float32(78)
-		card60(t, x, cursor, w, rowH, themes.RadiusCard60)
-		if !read {
-			ui.Box().Style(s.Position(s.Absolute), s.Left(x+14), s.Top(cursor+22), s.Width(8), s.Height(8), s.Radius(4), s.Background(Col(t.blue))).IgnoreInput(true)
-		}
-		rightReserve := float32(150)
-		if appID != "" {
-			rightReserve += 68
-		}
-		if otp != "" {
-			rightReserve += 130
-		}
-		label60(appName+" · "+clock, x+30, cursor+12, 11.5, t.secondary, 500, max(120, w-rightReserve-40))
-		label60(boolText(title != "", title, body), x+30, cursor+30, 14, t.text, 600, max(120, w-rightReserve-40)).Style(s.Overflow(s.Clip))
-		if title != "" && body != "" {
-			label60(body, x+30, cursor+52, 12, t.secondary, 400, max(120, w-rightReserve-40)).Style(s.Overflow(s.Clip))
-		}
-
-		itemID := id
-		btnY := cursor + (rowH-30)/2
-		rx := x + w - 16
-		Button60(t, "inbox-del-"+itemID, rx-48, btnY, 48, 30, "删除", "", ButtonKindSecondary, canAct, func() {
-			a.command("inboxRemove", map[string]any{"id": itemID})
-		})
-		rx -= 56
-		if !read {
-			Button60(t, "inbox-read-"+itemID, rx-64, btnY, 64, 30, "标已读", "", ButtonKindSecondary, canAct, func() {
-				a.command("inboxMarkRead", map[string]any{"id": itemID, "read": true})
-			})
-			rx -= 72
-		}
-		if appID != "" {
-			Button60(t, "inbox-open-"+itemID, rx-60, btnY, 60, 30, "打开", "", ButtonKindSecondary, canAct, func() {
-				a.command("inboxAction", map[string]any{"id": itemID, "action": "openApp"})
-			})
-			rx -= 68
-		}
-		if otp != "" {
-			Button60(t, "inbox-otp-"+itemID, rx-124, btnY, 124, 30, "复制 "+otp, "", ButtonKindPrimary, canAct, func() {
-				a.command("inboxAction", map[string]any{"id": itemID, "action": "copyCode"})
-				a.pushToast("已复制验证码 " + otp)
-			})
-		}
-		cursor += rowH + 10
-	}
-	return cursor + 8
+	label60(title, left, y+12, 13.5, t.text, boolWeight(unread, 600, 400), textW).Tooltip(title)
+	label60(body, left, y+34, 12, t.secondary, 400, textW).Tooltip(body)
 }
 
 // ---------------------------------------------------------------------------
 // 折叠式高级参数抽屉（完整对接 6.0 后端 TTL 过期、拖出自动清理、单条体积与隐私策略）
 
 func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) float32 {
-	cardH := float32(406)
+	cardH := float32(358)
 	card60(t, x, y, w, cardH, themes.RadiusCard60)
 	heading60("工作台参数与隐私策略", x+18, y+14, 14, t.text, 240)
 	rule60(t, x+18, y+44, w-36)
@@ -910,25 +818,6 @@ func (a *App) shelfConfigDrawer60(t *tokens60, x, y, w float32, canAct bool) flo
 	segmented60(t, byteLabels, x+144, rowY+8, w-162, 30, byteSel, func(idx int) {
 		if canAct && idx >= 0 && idx < len(byteOpts) {
 			a.pushNative("ClipboardMaxItemBytes", byteOpts[idx])
-		}
-	})
-
-	// 7. 收件箱保留上限
-	rowY += 48
-	inboxMax := int(a.leafFloat("NotificationInboxMaxItems", 80))
-	inboxOpts := []int{40, 80, 120, 200}
-	inboxLabels := []string{"40 条", "80 条", "120 条", "200 条"}
-	inboxSel := 1
-	for i, v := range inboxOpts {
-		if inboxMax == v {
-			inboxSel = i
-			break
-		}
-	}
-	label60("收件箱保留上限", x+18, rowY+14, 12.5, t.text, 500, 120)
-	segmented60(t, inboxLabels, x+144, rowY+8, w-162, 30, inboxSel, func(idx int) {
-		if canAct && idx >= 0 && idx < len(inboxOpts) {
-			a.pushNative("NotificationInboxMaxItems", inboxOpts[idx])
 		}
 	})
 

@@ -2,10 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"dotisle/settings/themes"
-
-	s "github.com/egoist/mygo/style"
 )
 
 type hubModuleSpec struct {
@@ -39,17 +39,17 @@ func (a *App) hubModulesCatalog() []hubModuleSpec {
 	return []hubModuleSpec{
 		{id: "media", group: "影音与系统", name: "音乐与歌词", icon: "music_note", desc: "选择播放器，调整歌词同步和卡片布局。",
 			isEnabled: mediaOn, onToggle: mediaToggle, openAction: func(a *App) { a.navigate(PageIsland60) }},
-		{id: "notifications", group: "影音与系统", name: "通知与 IM 消息", icon: "volume_up", desc: "管理消息通道、免打扰和提示音。",
+		{id: "notifications", group: "影音与系统", name: "通知与 IM 消息", icon: "volume_up", desc: "查看通知记录与收件箱，管理免打扰。",
 			isEnabled: notifOn, onToggle: notifToggle, openAction: func(a *App) { a.navigate(PageNotifications) }},
 		{id: "bluetooth", group: "影音与系统", name: "蓝牙外设提醒", icon: "bluetooth", desc: "选择需要连接和低电量提醒的设备。",
 			isEnabled: btOn, onToggle: btToggle, openAction: func(a *App) { a.openSettings(5) }},
 		{id: "focus", group: "效率与桌面", name: "专注与待办", icon: "timer", desc: "使用番茄钟、倒计时、秒表和今日待办。",
 			isEnabled: focusOn, onToggle: focusToggle, openAction: func(a *App) { a.navigate(PageFocus60) }},
-		{id: "shelf", group: "效率与桌面", name: "暂存架与剪贴板", icon: "widgets", desc: "文件暂存拖放中转、剪贴板历史流与通知收件箱。",
+		{id: "shelf", group: "效率与桌面", name: "暂存架与剪贴板", icon: "widgets", desc: "文件暂存拖放中转与剪贴板历史。",
 			isEnabled: shelfOn, onToggle: shelfToggle, openAction: func(a *App) { a.navigate(PageShelf60) }},
 		hubExtension("widgets", "效率与桌面", "桌面小组件", "folder", "添加桌面小组件，调整尺寸和样式。", PageWidgets),
 		hubExtension("quota", "连接与智能", "AI 额度与会话", "bolt", "查看服务余量，管理编程会话审批。", PageQuota60),
-		hubExtension("mail", "连接与智能", "智能邮箱", "mail", "正文摘要上岛、30 封收件箱阅读、TLS SMTP 写信回复与验证码直达。", PageMail60),
+		hubExtension("mail", "连接与智能", "智能邮箱", "mail", "收发邮件，新邮件与验证码上岛并直达。", PageMail60),
 		hubExtension("calendar", "连接与智能", "日历同步", "calendar", "管理日历订阅、会议提醒和入会链接。", PageCalendar60),
 		hubExtension("hydration", "健康与生态", "喝水提醒", "water", "设置提醒间隔和杯量，记录今日饮水。", PageHydration60),
 		hubExtension("sedentary", "健康与生态", "久坐提醒", "stand", "设置连续用机多久后提醒起身。", PageSedentary60),
@@ -105,7 +105,7 @@ func (m hubModuleSpec) status(a *App, on bool) (themes.StatusTone60, string, str
 			return themes.ToneWarning, "待配置", "进入配置，添加你的第一个邮箱账户。"
 		}
 		for _, account := range a.mail.accounts {
-			if account != nil && account.status != "" && account.status != "正在检查收件箱…" && account.status != "已连接 · 只读收件箱" {
+			if account != nil && account.status != "" && account.status != "正在检查收件箱…" && account.status != "已连接" {
 				return themes.ToneWarning, "连接异常", "进入配置，检查邮箱账户并刷新收件箱。"
 			}
 		}
@@ -133,21 +133,21 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 	card60(t, x, y, w, hubCardHeight, themes.RadiusCard60)
 
 	iconTile60(t, m.icon, x+pad, y+14, 34, boolColor(on, t.blue, t.muted))
-	heading60(m.name, x+pad+44, y+21, 14, t.text, w-2*pad-54-badgeWidth60(status)).Style(s.Overflow(s.Clip))
-	Badge60(t, tone, status, x+w-pad-badgeWidth60(status), y+20)
-
-	label60(detail, x+pad, y+60, 12, t.secondary, 400, w-2*pad).Style(s.Overflow(s.Clip))
-	rule60(t, x+pad, y+96, w-2*pad)
-
+	nameW := w - 2*pad - 44 - 48
+	if tone == themes.ToneWarning || !a.Connected || a.extensionPending[m.id] {
+		badgeW := badgeWidth60(status)
+		Badge60(t, tone, status, x+w-pad-48-badgeW, y+20)
+		nameW -= badgeW + 6
+	} else if m.id == "focus" || m.id == "media" && a.hasTrack() {
+		detail = status
+	}
+	heading60(m.name, x+pad+44, y+21, 14, t.text, nameW)
 	if m.onToggle != nil {
-		toggle60(t, x+pad, y+107, on, func() {
+		toggle60(t, x+w-pad-36, y+19, on, func() {
 			if available {
 				m.onToggle(a, !on)
 			}
 		}).Key("hub-switch-" + m.id).Label(m.name).Disabled(!available)
-		label60(boolText(on, "已启用", "已停用"), x+pad+44, y+110, 12, t.muted, 400, 72)
-	} else {
-		label60("始终可用", x+pad, y+110, 12, t.muted, 400, 110)
 	}
 
 	action := "配置"
@@ -155,25 +155,26 @@ func (a *App) hubCard60(t *tokens60, m hubModuleSpec, x, y, w float32) {
 		action = "启用"
 	}
 	canOpen := m.onToggle == nil || available || (m.id == "plugins" && on)
-	Button60(t, m.id, x+w-pad-76, y+105, 76, 30, action, "", ButtonKindSecondary, canOpen, func() {
+	const actionW float32 = 64
+	Button60(t, m.id, x+w-pad-actionW, y+hubCardHeight-42, actionW, 30, action, "", ButtonKindSecondary, canOpen, func() {
 		if !on {
 			m.onToggle(a, true)
 			return
 		}
 		m.openAction(a)
 	}).Key("hub-action-" + m.id).Label(action + m.name)
+
+	ui.Text(detail).Tooltip(detail).Style(style.Position(style.Absolute), style.Left(x+pad), style.Top(y+58), style.Width(w-2*pad-actionW-12),
+		style.Font(UIFont), style.FontSize(12), style.FixedLineHeight(18), style.MaxLines(2), style.TextColor(Col(t.secondary)))
 }
 
-const hubCardHeight float32 = 144
+const hubCardHeight float32 = 104
 
 func (a *App) modulesHubPage(x, y, w float32) float32 {
 	t := theme60(&a.Palette)
 	const gap = themes.CardGap60
-	cursor := y + themes.SpaceMD60
-	if a.Connected {
-		label60("可自由开启或停用任意模块；启用的扩展会自动出现在左侧导航栏「扩展」分组下。", x, cursor, themes.TypeBody60.Size, t.secondary, themes.TypeBody60.Weight, w)
-		cursor += themes.TypeBody60.LineHeight + gap
-	} else {
+	cursor := y
+	if !a.Connected {
 		cursor = StatusBanner60(&t, themes.ToneWarning, "", "请启动点屿主程序，连接后即可启停功能和导入插件。", "", x, cursor, w, "", nil) + gap
 	}
 	filters := []string{"全部", "影音与系统", "效率与桌面", "连接与智能", "健康与生态"}

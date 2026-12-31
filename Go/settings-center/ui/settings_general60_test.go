@@ -113,7 +113,7 @@ func TestSettingsGeneral60Navigation(t *testing.T) {
 	a, tt := navigationTester60(t)
 	click := func(name string) { t.Helper(); generalClick60(t, tt, name) }
 	click("通用设置")
-	if a.SettingsTab != 4 || tt.HasText("配置备份与恢复") || tt.HasText("查看概览") || tt.HasText("字体作用范围") {
+	if a.SettingsTab != 4 || tt.HasText("配置备份与恢复") || tt.HasText("查看用机时长") || tt.HasText("字体作用范围") {
 		t.Fatal("unexpected initial settings groups")
 	}
 	recordUIFixFrame(t, "general", tt)
@@ -121,7 +121,7 @@ func TestSettingsGeneral60Navigation(t *testing.T) {
 	scroll.ScrollTo(0, scroll.MaxY())
 	tt.Frame()
 	click("展开天气与日常")
-	if !tt.HasText("查看概览") || !a.general60.dailyOpen {
+	if !tt.HasText("查看用机时长") || !a.general60.dailyOpen {
 		t.Fatal("daily group did not open")
 	}
 	click("展开备份与恢复")
@@ -141,10 +141,15 @@ func TestSettingsGeneral60Navigation(t *testing.T) {
 	}
 	scroll.ScrollTo(0, 0)
 	tt.Frame()
-	click("设置分类 效率工具")
-	if a.SettingsTab != 11 || scroll.Y() != 0 {
-		t.Fatal("privacy route")
+	if _, ok := tt.AccessByRole(ui.RoleButton, "设置分类 效率工具"); ok {
+		t.Fatal("shelf options must live on the shelf page only")
 	}
+	a.openSettings(tabShelfClipboardInbox)
+	if a.Page != PageShelf60 || !a.shelfConfigOpen60 {
+		t.Fatal("the old shelf settings route must open the shelf options")
+	}
+	tt.Frame()
+	click("通用设置")
 	click("设置分类 关于与更新")
 	if a.SettingsTab != 3 {
 		t.Fatal("about route")
@@ -153,7 +158,7 @@ func TestSettingsGeneral60Navigation(t *testing.T) {
 		name string
 		tab  uint8
 	}{
-		{"设置分类 音乐与歌词", 132}, {"设置分组 歌词与本地文件", 1}, {"设置分类 通知与提醒", 2}, {"设置分组 设备连接", 5}, {"设置分组 提醒音效", 6}, {"设置分组 按应用提醒", 7}, {"设置分类 计时与待办", 8}, {"设置分类 扩展管理", 10},
+		{"设置分类 音乐与歌词", 132}, {"设置分组 歌词与本地文件", 1}, {"设置分类 通知与提醒", 2}, {"设置分组 设备连接", 5}, {"设置分组 提醒音效", 6}, {"设置分组 按应用提醒", 7}, {"设置分类 计时与待办", 8}, {"设置分类 插件管理", 10},
 	} {
 		click(tc.name)
 		if a.SettingsTab != tc.tab || scroll.Y() != 0 {
@@ -173,8 +178,8 @@ func TestSettingsGeneral60Navigation(t *testing.T) {
 	scroll.ScrollTo(0, scroll.MaxY())
 	tt.Frame()
 	click("收起备份与恢复")
-	click("查看概览")
-	if a.Page != PageOverview60 || !tt.HasText("今日用机时长") {
+	click("查看用机时长")
+	if a.Page != PageFocus60 || !tt.HasText("今日用机时长") {
 		t.Fatalf("overview route=%d", a.Page)
 	}
 	other, otherTT := navigationTester60(t)
@@ -191,7 +196,7 @@ func TestSettingsGeneral60Aliases(t *testing.T) {
 	for _, cat := range settingsCategories {
 		count += len(cat.sections)
 	}
-	if count != 17 {
+	if count != 19 {
 		t.Fatalf("public settings leaves=%d", count)
 	}
 	for _, tc := range []struct{ in, leaf, want uint8 }{{TabRoot, 4, 4}, {240, 128, 128}, {241, 132, 132}, {242, 2, 2}, {243, 8, 8}, {244, 4, 4}, {245, 3, 3}, {246, 9, 4}, {9, 9, 4}} {
@@ -233,17 +238,17 @@ func TestSettingsGeneral60Save(t *testing.T) {
 	check("StartupSignatureEnabled", "StartupSignatureEnabled", false)
 	check("StartupGreetingEnabled", "StartupGreetingEnabled", false)
 	check("专注与待办", "ControlCenterStartPage", "timers")
-	check("深色", "SettingsTheme", "Dark")
+	generalClick60(t, tt, "设置分组 外观与主题")
+	check("外观深色", "SettingsTheme", "Dark")
 	if !a.Prefs.Dark {
 		t.Fatal("theme preference not saved")
 	}
 	a.PrefsReadOnly = true
 	before := calls
-	generalClick60(t, tt, "浅色")
+	generalClick60(t, tt, "外观浅色")
 	if !a.Prefs.Dark || calls != before {
 		t.Fatal("failed local save changed theme")
 	}
-	generalClick60(t, tt, "设置分类 控制中心外观")
 	if a.SettingsTab != 0 || !tt.HasText("备份并覆盖") || !tt.HasText("重新加载") || tt.HasText("自定义图片背景") {
 		t.Fatal("appearance recovery or wallpaper visibility")
 	}

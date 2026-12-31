@@ -204,29 +204,3 @@ func (a *App) statusCard60(t *tokens60, x, y, w, h float32) {
 		}
 	}
 }
-
-func (a *App) quickCard60(t *tokens60, x, y, w, h float32) {
-	card60(t, x, y, w, h, 0)
-	top := cardHead60(t, "sliders", "快捷控制", x, y, w)
-	islandOn := a.islandMasterEnabled()
-	notifyOn := a.settings()["NotificationsEnabled"] != false
-	fullHide := a.settings()["HideIslandWhenFullscreen"] != false
-	rows := [...]struct {
-		title  string
-		on     bool
-		toggle func()
-	}{
-		{"灵动岛显示", islandOn, func() { a.command("toggleVisibility", nil) }},
-		{"系统通知上岛", notifyOn, func() { a.pushNative("NotificationsEnabled", !notifyOn) }},
-		{"全屏自动隐藏", fullHide, func() { a.pushNative("HideIslandWhenFullscreen", !fullHide) }},
-	}
-	rowH := min(float32(54), (h-46-8)/float32(len(rows)))
-	for i, row := range rows {
-		rowY := top + 4 + float32(i)*rowH
-		if i > 0 {
-			rule60(t, x+16, rowY, w-32)
-		}
-		label60(row.title, x+16, rowY+(rowH-18)/2, 13, t.text, 400, w-80)
-		toggle60(t, x+w-52, rowY+(rowH-24)/2, row.on, row.toggle).Label(row.title)
-	}
-}

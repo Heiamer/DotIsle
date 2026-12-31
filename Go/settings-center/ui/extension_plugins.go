@@ -13,7 +13,7 @@ func (a *App) extensionFooter(t *tokens60, x, y, w float32) {
 	rule60(t, x, y, w)
 	const h = themes.ControlHMD60
 	top := y + (extensionFooterHeight-h)/2
-	if len(a.plugins()) == 0 {
+	if a.Shell60 || len(a.plugins()) == 0 {
 		hint := "选择包含 manifest.json 的插件文件夹"
 		if !a.Connected {
 			hint = "请启动点屿主程序，连接后即可导入插件。"
@@ -61,6 +61,8 @@ func (a *App) extensionPluginRows(t *tokens60, x, y, w float32) float32 {
 	y = SectionHeader60(t, "已导入插件", "", x, y, w)
 	const pad, rowH = themes.CardPad60, themes.RowHeight56
 	height := rowH * float32(len(entries))
+	pinW := buttonW60("放到专注页", "")
+	deskW := buttonW60("放到桌面", "")
 	card60(t, x, y, w, height, themes.RadiusCard60)
 	available := a.Connected && !a.pluginImporting
 	for i, entry := range entries {
@@ -69,6 +71,21 @@ func (a *App) extensionPluginRows(t *tokens60, x, y, w float32) float32 {
 		enabled := entry["enabled"] == true
 		rowY := y + rowH*float32(i)
 		textX, textW := x+pad+34, w-2*pad-34-132
+		usable := enabled && stateString(entry, "", "error") == ""
+		right := x + w - pad - 126
+		place := func(key, text string, width float32, on bool, run func()) {
+			Button60(t, key+id, right-width, rowY+(rowH-themes.ControlHSM60)/2, width, themes.ControlHSM60, text, "", ButtonKindSecondary, on, run).Label(key + name)
+			right -= width + themes.SpaceSM60
+			textW -= width + themes.SpaceSM60
+		}
+		if a.extensionEnabled(PageWidgets) && len(pluginBlocks(entry, "desktop")) > 0 {
+			place("添加插件到桌面 ", "放到桌面", deskW, available && usable && a.widgetCount() < 16, func() {
+				a.command("widgetAdd", map[string]any{"kind": "plugin", "size": "large", "config": map[string]any{"pluginId": id, "title": name}})
+			})
+		}
+		if len(pluginBlocks(entry, "overview")) > 0 {
+			place("添加插件到专注页 ", "放到专注页", pinW, usable, func() { a.addPluginCard(id) })
+		}
 		if i > 0 {
 			rule60(t, textX, rowY, w-2*pad-34)
 		}

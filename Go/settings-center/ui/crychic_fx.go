@@ -131,7 +131,6 @@ func playCenterCue(cue sound.Cue) {
 	sound.Play(cue)
 }
 
-func playTapCue()    { playCenterCue(sound.Tap) }
 func playToggleCue() { playCenterCue(sound.Toggle) }
 func playSelectCue() { playCenterCue(sound.Select) }
 func playOpenCue()   { playCenterCue(sound.Open) }
@@ -152,11 +151,11 @@ func crychicPress(e ui.Element) ui.Element {
 // isLiveTelemetryPage 判断当前控制中心页面是否展示高频跳变的实时播放秒数/计时/监控数据。
 func (a *App) isLiveTelemetryPage() bool {
 	switch a.Page {
-	case PageHome, PageOverview60, PageFocus60, PageFocus, PageTodos, PageQuota60:
+	case PageHome, PageFocus60, PageFocus, PageTodos, PageQuota60:
 		return true
 	case PageIsland60:
-		// 仅动效预演页需要跟随高频帧，基础/模块/高级配置页只需响应配置与切歌变化
-		return a.islandBaseTab == islandMotionStage60
+		// 仅基础页的播放器与动效预演需要跟随高频帧，其余配置页只需响应配置与切歌变化
+		return a.islandBaseTab == islandMotionStage60 || a.islandBaseTab == 0
 	default:
 		return false
 	}
@@ -168,8 +167,7 @@ func (a *App) hasActiveModalDialog() bool {
 	if a == nil {
 		return false
 	}
-	return a.layoutEdit60 ||
-		a.showSponsorDialog ||
+	return a.showSponsorDialog ||
 		a.showOfflineRecovery ||
 		a.showQuickReminder ||
 		a.showRuleDialog ||
@@ -203,6 +201,10 @@ func (a *App) shouldRefreshForPacket(state map[string]any, connected bool, connE
 	}
 	// 任意模态弹窗打开期间暂停背景心跳整树重建，防止弹窗半透明闪烁、滚动条回弹或输入中断
 	if a.hasActiveModalDialog() {
+		return false
+	}
+	// 写邮件时同样暂停，避免打断输入法组字
+	if a.Page == PageMail60 && a.mail.composing {
 		return false
 	}
 	if a.isLiveTelemetryPage() {

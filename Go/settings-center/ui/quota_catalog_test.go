@@ -123,16 +123,13 @@ func TestQuota60CursorToggleDispatchesConfigure(t *testing.T) {
 		gotPayload, _ = value.(map[string]any)
 	}
 
-	t60 := theme60(&a.Palette)
-	tt := ui.NewTester(func() {
-		a.quotaAgents60(&t60, 20, 20, 320, a.State["aiQuota"].(map[string]any), settings, nil)
-	}, 360, 340)
+	a.quotaSubPage60 = quotaViewSources
+	tt := ui.NewTester(a.View, 1220, 1400)
 	tt.Frame()
-	if !tt.HasText("Cursor") {
-		t.Fatalf("Cursor agent row not rendered: %v", tt.Texts())
+	tt.Frame()
+	if err := tt.Click("读取 Cursor"); err != nil {
+		t.Fatal(err)
 	}
-	// 第 4 行（index=3）为 Cursor，开关中心位于 x = 20 + 320 - 60 + 20 = 300, y = 20 + 64 + 3*52 + 12 + 12 = 264
-	tt.ClickAt(ui.Point{X: 300, Y: 264})
 	tt.Frame()
 	if gotCmd != "aiQuotaConfigure" || gotPayload["cursor"] != true || gotPayload["enabled"] != true {
 		t.Fatalf("cursor toggle failed: cmd=%q payload=%+v toast=%q", gotCmd, gotPayload, a.toast)
@@ -488,18 +485,16 @@ func TestQuota20CatalogCardDoesNotPreselectUnimplementedSource(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 1400)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
-	// 点击进入二级「数据源与 Hook 接入」子页面
-	if err := tt.Click("数据源与 Hook 接入"); err != nil {
-		t.Fatalf("enter data sources subpage failed: %v", err)
+	if err := tt.Click("来源与接入"); err != nil {
+		t.Fatal(err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if err := tt.Click("接入 豆包"); err != nil {
-		t.Fatalf("doubao catalog card missing: %v", err)
+	if _, ok := tt.AccessByRole(ui.RoleButton, "添加 豆包"); ok {
+		t.Fatal("a source that cannot be read is offered")
 	}
-	tt.Frame()
-	if a.quotaSources.selected != "" {
-		t.Fatalf("unimplemented source must not be preselected into the form, got %q", a.quotaSources.selected)
+	if !tt.HasText("暂不支持读取：豆包") {
+		t.Fatalf("unsupported source is not explained: %v", tt.Texts())
 	}
 }
 

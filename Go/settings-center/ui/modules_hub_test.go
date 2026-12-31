@@ -62,7 +62,7 @@ func TestHubReminderRoutes(t *testing.T) {
 				}
 				if !target.enabled {
 					a.navigate(target.page)
-					if a.Page != PageOverview60 {
+					if a.Page != PageIsland60 {
 						t.Fatal("disabled reminder opened")
 					}
 					tt.Frame()
@@ -88,7 +88,7 @@ func TestHubReminderRoutes(t *testing.T) {
 				}
 				reminders[target.id] = map[string]any{"enabled": false}
 				a.ApplyPacket(packet, true, "")
-				if a.Page != PageOverview60 {
+				if a.Page != PageIsland60 {
 					t.Fatal("disabled reminder remained open")
 				}
 			})
@@ -240,9 +240,9 @@ func TestHubPluginListActions(t *testing.T) {
 	a.pluginImporting = false
 	a.Refresh()
 	tt.Frame()
-	clickUniqueHubButton(t, tt, "插件视图")
-	if a.Page != PagePlugins {
-		t.Fatal("plugin views did not open")
+	a.navigate(PagePlugins)
+	if a.Page != PageSettings || a.SettingsTab != tabExtensions {
+		t.Fatal("plugins must have a single page")
 	}
 }
 

@@ -159,6 +159,13 @@ func (a *App) toggleExtension(id string, enabled bool) {
 func (a *App) extensionSettings(p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
 	const pad, rowH = themes.CardPad60, themes.RowHeight56
+	if a.Shell60 {
+		card60(&t, x, y, w, rowH, themes.RadiusCard60)
+		y = generalAction60(&t, x, y, w, "功能开关", "额度、日历、邮箱、健康提醒与桌面组件在功能中心启停。", "前往功能中心", ButtonKindSecondary, true, func() {
+			a.navigate(PageModules60)
+		})
+		return a.extensionPluginRows(&t, x, y, w)
+	}
 	y = SectionHeader60(&t, "功能开关", "", x, y, w)
 	card60(&t, x, y, w, rowH*float32(len(extensions60)), themes.RadiusCard60)
 	for i, extension := range extensions60 {

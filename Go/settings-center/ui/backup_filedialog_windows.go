@@ -13,8 +13,13 @@ const ofnOverwritePrompt = 0x00000002
 
 var procGetSaveFileName = comdlg32.NewProc("GetSaveFileNameW")
 
-// saveBackupFileDialog 打开 Windows 原生保存对话框，返回所选 .json 路径；取消返回空字符串。
+// saveBackupFileDialog 选择 .json 备份的保存位置。
 func saveBackupFileDialog(owner uintptr, title, filter, defaultName, initialDir string) string {
+	return saveFileDialog(owner, title, filter, defaultName, initialDir, "json")
+}
+
+// saveFileDialog 打开 Windows 原生保存对话框，返回所选路径；取消返回空字符串。
+func saveFileDialog(owner uintptr, title, filter, defaultName, initialDir, extension string) string {
 	utf16Ptr := func(s string) *uint16 {
 		p, _ := windows.UTF16PtrFromString(s)
 		return p
@@ -34,7 +39,10 @@ func saveBackupFileDialog(owner uintptr, title, filter, defaultName, initialDir 
 	if initialDir != "" {
 		initPtr = utf16Ptr(initialDir)
 	}
-	defExt := utf16Ptr("json")
+	var defExt *uint16
+	if extension != "" {
+		defExt = utf16Ptr(extension)
+	}
 	ofn := openFileName{
 		StructSize: uint32(unsafe.Sizeof(openFileName{})),
 		Owner:      owner,

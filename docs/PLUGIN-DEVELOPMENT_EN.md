@@ -2,7 +2,7 @@
 
 [简体中文](PLUGIN-DEVELOPMENT.md)
 
-DotIsle 6.0.0 supports clickable plugin cards in the expanded island, Control Center Overview, and Skia desktop widgets. DotIsle reads a UTF-8 `manifest.json` and an optional `state.json` from the folder you import. Start producer scripts yourself in a separate process.
+DotIsle 6.0.0 supports clickable plugin cards in the expanded island, the Control Center's Focus & To-dos page (专注与待办), and Skia desktop widgets. DotIsle reads a UTF-8 `manifest.json` and an optional `state.json` from the folder you import. Start producer scripts yourself in a separate process.
 
 ## Make your first clickable card
 
@@ -33,8 +33,8 @@ DotIsle 6.0.0 supports clickable plugin cards in the expanded island, Control Ce
    ```
 
 2. In Control Center, open **System Settings → Extension Management** and click **Import Plugin** (导入插件). Select the entire `my-timer` folder. **My First Plugin** should appear in the list with its switch on.
-3. Open **Plugin Views** (插件视图) from the bottom bar, choose **Add to Overview**, then open **Overview**. Click **Start 2 minutes**. A native timer should appear in the island and start counting down. You can also confirm the timer by finding **My Plugin Timer** on the timers page. Each click creates a new timer, which you can delete on that page.
-4. To use the card in another location, copy the array under `views.overview` to `views.island` or `views.desktop`. For the island, scroll through activities over the island, select the plugin, and expand it. For the desktop, choose **Add to Desktop** in **Plugin Views**.
+3. In the plugin's row, choose **放到专注页** (add to the focus page), then open **专注与待办** and scroll down. Click **Start 2 minutes**. A native timer should appear in the island and start counting down. You can also confirm the timer by finding **My Plugin Timer** on the timers page. Each click creates a new timer, which you can delete on that page.
+4. To use the card in another location, copy the array under `views.overview` to `views.island` or `views.desktop`. For the island, scroll through activities over the island, select the plugin, and expand it. For the desktop, choose **放到桌面** (add to desktop) in the plugin's row.
 
 The [first-button example](../examples/plugins/first-button) includes all three locations with Chinese labels. It is under `Examples/first-button` in the portable archive.
 

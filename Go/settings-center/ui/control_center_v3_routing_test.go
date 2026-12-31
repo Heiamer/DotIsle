@@ -27,7 +27,7 @@ func TestShell60SettingsSearchRoutingAndNoHijack132(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
 		a.State["pendingPage"] = ""
-		a.Page = PageOverview60
+		a.Page = PageIsland60
 
 		// Tab 132 ("播放器与同步") belongs to "音乐与歌词" and must NOT be hijacked.
 		a.openSettingsSearchMatch(132)
@@ -46,7 +46,7 @@ func TestShell60SettingsSearchRoutingAndNoHijack132(t *testing.T) {
 			{128, 3, 0, true},
 			{129, 3, 1, true},
 			{130, 2, 0, false},
-			{131, 3, 2, true},
+			{131, islandMotionStage60, 1, true},
 			{tabIslandProgressStyles, islandMotionStage60, 0, false},
 		}
 		for _, tc := range islandCases {
@@ -87,7 +87,7 @@ func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
 		a.State["pendingPage"] = ""
-		a.Page = PageOverview60
+		a.Page = PageIsland60
 		a.openSettings(TabRoot)
 
 		tt := ui.NewTester(a.viewDynamic(func() {
@@ -116,7 +116,7 @@ func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
 		a.State["pendingPage"] = ""
-		a.Page = PageOverview60
+		a.Page = PageIsland60
 		a.openSettings(TabRoot)
 
 		tt := ui.NewTester(a.viewDynamic(func() {
@@ -160,7 +160,7 @@ func TestApplyPendingPageLayoutAndFallback(t *testing.T) {
 	t.Run("Shell60 routes pendingPage layout to PageIsland60 motion stage", func(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
-		a.Page = PageOverview60
+		a.Page = PageIsland60
 
 		a.State["pendingPage"] = "  LaYoUt  "
 		a.State["pendingRequestId"] = float64(101)
@@ -206,9 +206,9 @@ func TestApplyPendingPageLayoutAndFallback(t *testing.T) {
 		a.State["pendingPage"] = "not-a-real-route"
 		a.State["pendingRequestId"] = float64(104)
 		a.applyPendingPage()
-		if a.Page != PageOverview60 || acks != 1 {
-			t.Fatalf("unknown pendingPage under Shell60: got (page=%d, acks=%d), want (PageOverview60=%d, 1)",
-				a.Page, acks, PageOverview60)
+		if a.Page != PageIsland60 || acks != 1 {
+			t.Fatalf("unknown pendingPage under Shell60: got (page=%d, acks=%d), want (PageIsland60=%d, 1)",
+				a.Page, acks, PageIsland60)
 		}
 	})
 }

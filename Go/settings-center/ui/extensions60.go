@@ -3,10 +3,7 @@
 // reminderPluginConfigure、hydrationRecord）与 6.0 视觉规范。
 package ui
 
-import (
-	"fmt"
-	"strconv"
-)
+import "strconv"
 
 // chipSelectRow60 is a row of equal chips with one choice.
 func chipSelectRow60(t *tokens60, prefix string, labels []string, selected int, x, y, w, h float32, gap float32, onPick func(int)) {
@@ -37,17 +34,4 @@ func (a *App) reminderPluginMap60(id string) (map[string]any, bool) {
 	values, _ := a.State["reminderPlugins"].(map[string]any)
 	val, ok := values[id].(map[string]any)
 	return val, ok
-}
-
-func (a *App) hydrationHeader60(t *tokens60, right float32) {
-	val, ok := a.reminderPluginMap60("hydration")
-	serving, hasServ := stateFloat(val, "servingMl")
-	if !hasServ || serving <= 0 {
-		serving = 250
-	}
-	available := a.Connected && ok
-	label := fmt.Sprintf("记录 +%dmL", int(serving))
-	Button60(t, "顶部记录喝水", right-116, 10, 116, 32, label, "plus", 0, available, func() {
-		a.command("hydrationRecord", nil)
-	})
 }

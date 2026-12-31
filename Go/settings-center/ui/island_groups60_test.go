@@ -37,16 +37,23 @@ func TestIslandGroupsSearchAndStrip60(t *testing.T) {
 			tt.Frame()
 			islandClick60(t, tt, "模块")
 			tt.Frame()
-			if !tt.HasText("屏幕小条") || !tt.HasText("上岛模块与顺序") {
-				t.Fatal("module group is incomplete")
+			if tt.HasText("屏幕小条") || !tt.HasText("上岛模块与顺序") {
+				t.Fatal("module group must hold the modules only")
+			}
+			islandClick60(t, tt, "常驻显示")
+			tt.Frame()
+			if !tt.HasText("屏幕小条") || tt.HasText("更多设置") {
+				t.Fatal("resident group must hold the strip and all its options")
 			}
 			a.Scroll[PageIsland60].ScrollTo(0, 100)
 			tt.Frame()
 			if a.Scroll[PageIsland60].Y() == 0 {
-				t.Fatal("test requires a scrolled module group")
+				t.Fatal("test requires a scrolled resident group")
 			}
 			if route == "strip" {
-				islandClick60(t, tt, "更多设置")
+				a.Scroll[PageIsland60].ScrollTo(0, 0)
+				tt.Frame()
+				islandClick60(t, tt, "交互")
 			} else {
 				if err := tt.Click("搜索功能与设置"); err != nil {
 					t.Fatal(err)
@@ -56,11 +63,13 @@ func TestIslandGroupsSearchAndStrip60(t *testing.T) {
 				islandClick60(t, tt, "多屏与交互")
 			}
 			tt.Frame()
-			if a.Page != PageIsland60 || a.islandBaseTab != 2 || a.Scroll[PageIsland60].Y() != 0 || !tt.HasText("多显示器与副屏灵动岛") || !tt.HasText("高级") || tt.HasText("更多设置") {
+			if a.Page != PageIsland60 || a.islandBaseTab != 2 || a.Scroll[PageIsland60].Y() != 0 || !tt.HasText("多显示器与副屏灵动岛") || a.islandAdvSubTab != 0 || tt.HasText("屏幕小条") {
 				t.Fatalf("not at advanced/130: page=%d tab=%d y=%v %v", a.Page, a.islandBaseTab, a.Scroll[PageIsland60].Y(), tt.Texts())
 			}
 			recordUIFixFrame(t, "advanced-"+route, tt)
 			want := !a.multiMonitorConfig().Enabled
+			a.Scroll[PageIsland60].ScrollTo(0, a.Scroll[PageIsland60].MaxY())
+			tt.Frame()
 			b := islandClick60(t, tt, "副屏灵动岛总开关")
 			if enabled != want {
 				t.Fatalf("no effective MultiMonitor toggle: got %v want %v", enabled, want)
@@ -94,29 +103,29 @@ func TestIslandGroupsAdvancedTargets60(t *testing.T) {
 	}
 	tt.Frame()
 	recordUIFixFrame(t, "basic", tt)
-	if tt.HasText("多屏与交互") || tt.HasText("纯净听歌党") || !tt.HasText("顶部悬空距") {
+	if tt.HasText("副屏灵动岛") || tt.HasText("上岛模块与顺序") || tt.HasText("纯净听歌党") || !tt.HasText("顶部悬空距") {
 		t.Fatal(tt.Texts())
 	}
-	islandClick60(t, tt, "高级设置")
 	for _, tc := range []struct {
 		label, marker string
 		base, sub     int
 	}{
-		{"尺寸与排版", "随歌词调整灵动岛宽度", 3, 0},
-		{"材质与取色", "灵动岛颜色来源", 3, 1},
-		{"光效与动效", "音乐光晕", 3, 2},
-		{"多屏与交互", "副屏灵动岛", 2, 0},
+		{"外观", "随歌词调整灵动岛宽度", 3, 0},
+		{"展开细节", "固定颜色", 3, 1},
+		{"动效", "计时运行光晕", islandMotionStage60, 0},
+		{"交互", "副屏灵动岛", 2, 0},
 	} {
+		a.Scroll[PageIsland60].ScrollTo(0, 0)
+		tt.Frame()
+		if tc.label == "展开细节" {
+			a.Scroll[PageIsland60].ScrollTo(0, a.Scroll[PageIsland60].MaxY())
+			tt.Frame()
+		}
 		islandClick60(t, tt, tc.label)
 		_, found := tt.Find(tc.marker)
 		if a.Page != PageIsland60 || a.islandBaseTab != tc.base || a.islandAdvSubTab != tc.sub || !found {
 			t.Fatalf("%s landed at %d/%d: %v", tc.label, a.islandBaseTab, a.islandAdvSubTab, tt.Texts())
 		}
-	}
-	islandClick60(t, tt, "尺寸与排版")
-	islandClick60(t, tt, "岛屿形态与位置")
-	if a.islandBaseTab != 0 || !tt.HasText("显示所在屏幕") {
-		t.Fatal("missing link back to basic position controls")
 	}
 }
 
@@ -171,11 +180,15 @@ func TestIslandGroupsNarrow60(t *testing.T) {
 	if tt.HasText("迷你胶囊") || tt.HasText("灵动岛形态") {
 		t.Fatal("mini capsule / island form selector must be removed from basic settings")
 	}
+	a.Scroll[PageIsland60].ScrollTo(0, 220)
+	tt.Frame()
 	before := a.islandDraft.hideFullscreen
 	islandClick60(t, tt, "全屏应用自动隐藏")
 	if sent["HideIslandWhenFullscreen"] != !before {
 		t.Fatal(sent)
 	}
+	a.Scroll[PageIsland60].ScrollTo(0, 0)
+	tt.Frame()
 	islandClick60(t, tt, "快速配置")
 	recordUIFixFrame(t, "narrow-quick", tt)
 	var lastBottom float32
@@ -187,8 +200,7 @@ func TestIslandGroupsNarrow60(t *testing.T) {
 		}
 		lastBottom = b.Y + b.H
 	}
-	islandClick60(t, tt, "高级设置")
-	islandClick60(t, tt, "光效与动效")
+	islandClick60(t, tt, "动效")
 	if !tt.HasText("音乐光晕") {
 		t.Fatal(tt.Texts())
 	}

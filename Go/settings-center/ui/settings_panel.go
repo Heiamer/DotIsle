@@ -23,14 +23,17 @@ type settingCategory struct {
 	sections   []settingSection
 }
 
-const tabExtensions = 10
+const (
+	tabExtensions = 10
+	tabHotkeys60  = 12
+	tabMessages60 = 13
+)
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动、主题、快捷键与高级设置。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 快捷键 降雪 字体加载"},
-	}},
-	{"控制中心外观", "palette", []settingSection{
-		{0, "主题与背景", "选择明暗主题、动态取色、对比度与动效。", "颜色 深色 壁纸 背景 莫奈 减少动态效果 增强颜色对比 取色来源 自定义"},
+		{4, "启动与窗口", "启动、天气与备份。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 降雪 字体加载"},
+		{0, "外观与主题", "选择明暗主题、动态取色、对比度与动效。", "颜色 深色 壁纸 背景 莫奈 减少动态效果 增强颜色对比 取色来源 自定义"},
+		{tabHotkeys60, "快捷键", "录制、清空或恢复全局快捷键。", "全局快捷键 热键 录制 剪贴板 暂存架 专注计时 快速入会 AI 会话"},
 	}},
 	{"灵动岛", "island", []settingSection{
 		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊"},
@@ -44,7 +47,8 @@ var settingsCategories = []settingCategory{
 		{1, "歌词与本地文件", "设置翻译、高亮和本地歌词匹配。", "翻译 逐字 歌词路径 歌词柔光 LRC"},
 	}},
 	{"通知与提醒", "bell", []settingSection{
-		{2, "应用通知", "配置通知的接收、筛选与历史保留。", "微信 QQ 屏蔽 暂停 允许列表 清理"},
+		{2, "应用通知", "配置通知的接收、筛选与历史保留。", "屏蔽 暂停 允许列表 清理 收件箱 验证码"},
+		{tabMessages60, "消息聚合", "选择要聚合未读消息的聊天应用。", "IM 微信 QQ Discord Telegram 钉钉 飞书 企业微信"},
 		{5, "设备连接", "设置耳机、手柄等设备的连接提醒。", "蓝牙 电量 键盘 鼠标"},
 		{6, "提醒音效", "为通知、计时和设备连接选择提示音。", "声音 音量 铃声"},
 		{7, "按应用提醒", "管理进入应用和使用时长规则。", "提醒规则 应用规则 限时"},
@@ -52,8 +56,8 @@ var settingsCategories = []settingCategory{
 	{"计时与待办", "timer", []settingSection{
 		{8, "计时与待办偏好", "设置锁屏暂停、到期提醒和待办默认颜色。", "专注 番茄钟 颜色"},
 	}},
-	{"扩展管理", "puzzle", []settingSection{
-		{tabExtensions, "扩展管理", "管理扩展功能与本地插件。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
+	{"插件管理", "puzzle", []settingSection{
+		{tabExtensions, "插件管理", "导入、启停和移除本地插件。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
 	}},
 	{"效率工具", "clipboard", []settingSection{
 		{tabShelfClipboardInbox, "暂存架、剪贴板与收件箱", "配置文件暂存架、剪贴板历史与通知收件箱。", "暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码"},
@@ -61,6 +65,11 @@ var settingsCategories = []settingCategory{
 	{"关于与更新", "info", []settingSection{
 		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub"},
 	}},
+}
+
+// settingCategoryHidden60 reports categories whose options live on a page of their own.
+func (a *App) settingCategoryHidden60(name string) bool {
+	return a.Shell60 && (name == "灵动岛" || name == "效率工具")
 }
 
 func settingLeaf(tab uint8) uint8 {
@@ -269,7 +278,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 		if query == "" {
 			visible := make([]int, 0, len(settingsCategories))
 			for i, category := range settingsCategories {
-				if a.Shell60 && category.name == "灵动岛" {
+				if a.settingCategoryHidden60(category.name) {
 					continue
 				}
 				visible = append(visible, i)
@@ -335,8 +344,8 @@ func (a *App) settingsNav60(t *tokens60, w, h float32) {
 	const itemH, pitch float32 = 36, 40
 	rowIdx := 0
 	for i, category := range settingsCategories {
-		// Shell60 下灵动岛全部二级设置已统一整合到主页一级导航「灵动岛 → 高级设置」，通用设置中不再重复展示
-		if a.Shell60 && category.name == "灵动岛" {
+		// Shell60 下灵动岛全部二级设置已统一整合到主页一级导航「灵动岛」，通用设置中不再重复展示
+		if a.settingCategoryHidden60(category.name) {
 			continue
 		}
 		selected := i == active
@@ -375,9 +384,6 @@ func (a *App) settingsInlinePage60(x, y, w float32) float32 {
 	if section.tab != 4 {
 		a.settingsPanel.generalTarget = 0
 	}
-	heading60(group.name, x, y+4, 18, t.text, w)
-	label60(section.detail, x, y+31, 13, t.muted, 400, w)
-	y += 60
 	if len(group.sections) > 1 {
 		y = a.settingsSubcategories(&t, group.sections, section.tab, x, y, w) + themes.SpaceLG60
 	}

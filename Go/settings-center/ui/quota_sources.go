@@ -20,6 +20,7 @@ import (
 )
 
 type quotaSourcePanel struct {
+	direct                                                             bool // 从来源页直接打开某一项，完成或返回时关闭
 	cancel                                                             context.CancelFunc
 	open, busy                                                         bool
 	page, triggerPage                                                  int
@@ -383,6 +384,9 @@ func (a *App) addQuotaSource() {
 				v.site = ""
 				v.code = ""
 				a.pushToast(status)
+				if v.direct {
+					*v = quotaSourcePanel{}
+				}
 			}
 			a.Refresh()
 		})
@@ -427,8 +431,9 @@ func (a *App) quotaSourcesDialog() {
 			Label("AI 额度来源", 24, 22, 21, s.OnSurface, true, w-110)
 			IconButton(p, "关闭额度来源", w-67, 14, 44, 44, "close", false, !v.busy, dismiss)
 			if v.editingTrigger != "" {
-				Button(p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, true, func() {
+				Button(p, "返回来源列表", 24, 72, 116, 34, boolText(v.direct, "返回", "返回列表"), "", false, true, func() {
 					v.editingTrigger, v.trigger = "", ""
+					v.open = !v.direct
 					a.Refresh()
 				})
 				quotaLogo(p.Dark, 24, 121, 26, v.editingProvider)
@@ -444,13 +449,14 @@ func (a *App) quotaSourcesDialog() {
 				Button(p, "保存上岛触发方式", w-168, h-58, 144, 36, "保存上岛设置", "", true, a.Connected, func() {
 					a.command("aiQuotaSourceTrigger", map[string]any{"id": v.editingTrigger, "agent": quotaTriggerValue(v.trigger)})
 					v.editingTrigger, v.trigger = "", ""
+					v.open = !v.direct
 					a.Refresh()
 				})
 				return
 			}
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.selected != "" {
-				Button(p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, !v.busy, func() {
+				Button(p, "返回来源列表", 24, 72, 116, 34, boolText(v.direct, "返回", "返回列表"), "", false, !v.busy, func() {
 					v.selected = ""
 					v.mode = ""
 					v.authKind = ""
@@ -462,6 +468,7 @@ func (a *App) quotaSourcesDialog() {
 					v.accessKey = ""
 					v.code = ""
 					v.status = ""
+					v.open = !v.direct
 					a.Refresh()
 				})
 				quotaLogo(p.Dark, 24, 121, 26, v.selected)

@@ -6,12 +6,9 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"dotisle/settings/island"
 	"dotisle/settings/prefs"
-	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -62,47 +59,6 @@ func (u *usageTracker60) observe(state map[string]any, now time.Time) {
 	u.lastToday, u.lastFocus = today, focusTotal
 }
 
-var defaultCards60 = []string{"music", "usage", "todos", "focus", "calendar", "quick"}
-
-func (a *App) overviewOptions60() []string {
-	options := append([]string{}, defaultCards60...)
-	for _, key := range prefs.OverviewCardIDs {
-		if key != "widget:screenTime" && key != "widget:calendar" && !containsString(options, key) {
-			options = append(options, key)
-		}
-	}
-	return append(options, a.pluginCardIDs()...)
-}
-
-func overviewLabel60(key string) string {
-	switch key {
-	case "music":
-		return "音乐与歌词"
-	case "usage":
-		return "用机时长"
-	case "todos":
-		return "今日待办"
-	case "calendar":
-		return "日历与状态"
-	}
-	return overviewName(key)
-}
-
-func (a *App) visibleCards60() []string {
-	keys := a.layout.OverviewCards
-	if keys == nil {
-		keys = defaultCards60
-	}
-	out := make([]string, 0, len(keys))
-	options := a.overviewOptions60()
-	for _, key := range keys {
-		if containsString(options, key) && !containsString(out, key) {
-			out = append(out, key)
-		}
-	}
-	return out
-}
-
 func containsString(items []string, value string) bool {
 	for _, item := range items {
 		if item == value {
@@ -111,8 +67,6 @@ func containsString(items []string, value string) bool {
 	}
 	return false
 }
-
-func (a *App) cardVisible60(key string) bool { return containsString(a.visibleCards60(), key) }
 
 func (a *App) saveCenterLayout60() {
 	if a.Data == "" {
@@ -123,134 +77,11 @@ func (a *App) saveCenterLayout60() {
 	}
 }
 
-// overview60Page is a two-column board: what is happening on the left, what to
-// do next on the right. At the default window size it needs no scrolling.
-func (a *App) overview60Page(x, y, w float32) float32 {
-	a.usage60.observe(a.State, a.now60())
-	t := theme60(&a.Palette)
-	const pad, top, gap = themes.PageX60, themes.PageTop60, themes.CardGap60
-	visible := a.visibleCards60()
-	x, y, w = x+pad, y+top, w-2*pad
-	if len(visible) == 0 {
-		EmptyState60(&t, "overview", "没有显示的概览卡片", "点右上角「编辑布局」选择要显示的内容。", x, y, w, 240, "", nil)
-		return y + 240
-	}
-	shown := func(key string) bool { return containsString(visible, key) }
-	extras := []string{}
-	for _, key := range visible {
-		if !containsString(defaultCards60, key) {
-			extras = append(extras, key)
-		}
-	}
-
-	if w < 720 {
-		for _, key := range visible {
-			h := overviewHeights60[key]
-			if h == 0 {
-				h = 236
-			}
-			a.overviewItem60(&t, key, x, y, w, h)
-			y += h + gap
-		}
-		a.statusCard60(&t, x, y, w, 260)
-		return y + 260
-	}
-
-	const sideW float32 = 316
-	side := shown("focus") || shown("todos") || shown("quick")
-	mainW := w
-	if side {
-		mainW = w - sideW - gap
-	}
-	height := max(float32(clipH)-2*top, 660)
-
-	// Left: music, usage, then system state beside the calendar.
-	left := y
-	if shown("music") {
-		a.overviewItem60(&t, "music", x, left, mainW, 124)
-		left += 124 + gap
-	}
-	lowerH := float32(292)
-	if shown("usage") {
-		h := max(200, y+height-left-gap-lowerH)
-		a.overviewItem60(&t, "usage", x, left, mainW, h)
-		left += h + gap
-	}
-	if shown("calendar") {
-		half := (mainW - gap) / 2
-		a.statusCard60(&t, x, left, half, lowerH)
-		a.overviewItem60(&t, "calendar", x+half+gap, left, half, lowerH)
-	} else {
-		a.statusCard60(&t, x, left, mainW, lowerH)
-	}
-	left += lowerH
-
-	// Right: the running timer, today's list, then switches.
-	right, sideX := y, x+mainW+gap
-	if shown("focus") {
-		a.overviewItem60(&t, "focus", sideX, right, sideW, 238)
-		right += 238 + gap
-	}
-	quickH := float32(0)
-	if shown("quick") {
-		quickH = 168 + gap
-	}
-	if shown("todos") {
-		h := max(200, y+height-right-quickH)
-		a.overviewItem60(&t, "todos", sideX, right, sideW, h)
-		right += h + gap
-	}
-	if shown("quick") {
-		a.overviewItem60(&t, "quick", sideX, right, sideW, 168)
-		right += 168
-	}
-
-	end := max(left, right)
-	if len(extras) > 0 {
-		end += gap
-		cols := 2
-		if w >= 900 {
-			cols = 3
-		}
-		cw := (w - gap*float32(cols-1)) / float32(cols)
-		for i, key := range extras {
-			a.overviewItem60(&t, key, x+float32(i%cols)*(cw+gap), end+float32(i/cols)*(236+gap), cw, 236)
-		}
-		end += float32((len(extras)+cols-1)/cols) * (236 + gap)
-	}
-	return end
-}
-
-// overviewHeights60 are the single-column heights of the built-in cards.
-var overviewHeights60 = map[string]float32{"music": 124, "usage": 250, "todos": 320, "focus": 238, "calendar": 280, "quick": 200}
-
 func boolText(cond bool, a, b string) string {
 	if cond {
 		return a
 	}
 	return b
-}
-
-func (a *App) overviewItem60(t *tokens60, key string, x, y, w, h float32) {
-	attrs := []style.Attr{style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h)}
-	ui.Box().Key("overview-card-" + key).Style(attrs...).Children(func() {
-		switch key {
-		case "music":
-			a.musicCard60(t, 0, 0, w, h)
-		case "usage":
-			a.usageCard60(t, 0, 0, w, h)
-		case "todos":
-			a.todosCard60(t, 0, 0, w, h)
-		case "focus":
-			a.focusCard60(t, 0, 0, w, h)
-		case "calendar":
-			a.calendarCard60(t, 0, 0, w, h)
-		case "quick":
-			a.quickCard60(t, 0, 0, w, h)
-		default:
-			a.renderOverviewCard(overviewRect{key, 0, 0, w, h})
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -462,44 +293,6 @@ func (a *App) focusTask60() (goTodo, bool) {
 	return goTodo{}, false
 }
 
-func (a *App) todoRow60(t *tokens60, todo goTodo, x, y, w, h float32, date string) {
-	done := todoDone(todo, date)
-	selected := a.focusTaskID60 == todo.ID
-	if !selected && a.focusTaskID60 == "" {
-		if focus, ok := a.focusTask60(); ok && focus.ID == todo.ID {
-			selected = true
-		}
-	}
-	row := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y+1), style.Width(w), style.Height(h-2), style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer),
-		style.Hover(style.Background(hoverFill60(t)))).Label("选择待办：" + todo.Title)
-	row.OnClick(func() {
-		a.focusTaskID60 = todo.ID
-		a.requestRebuild()
-	})
-	row.Children(func() {
-		h := h - 2
-		a.todoCheck60(t, todo, 10, (h-16)/2, done, selected)
-		ink, weight := t.text, 400
-		if done {
-			ink = t.muted
-		} else if selected {
-			weight = 500
-		}
-		when, whenInk := todo.Time, t.muted
-		if when == "" {
-			when = "今日"
-		}
-		if selected && !done {
-			when, whenInk = "当前任务", t.focus
-			if timer, ok := a.currentGoTimer60(); ok && (timer.TodoID == todo.ID || timer.TodoID == "") {
-				when = boolText(timer.Running, "计时中", "已暂停")
-			}
-		}
-		label60(todo.Title, 36, (h-18)/2, 13, ink, weight, w-110).Tooltip(todo.Title)
-		rightLabel60(when, w-72, (h-16)/2, 60, 12, whenInk, false)
-	})
-}
-
 // todoCheck60 is the round check in front of a todo; the one being timed is
 // drawn as a dot.
 func (a *App) todoCheck60(t *tokens60, todo goTodo, x, y float32, done, active bool) {
@@ -522,23 +315,6 @@ func (a *App) todoCheck60(t *tokens60, todo goTodo, x, y float32, done, active b
 		} else if active {
 			ui.Box().Style(style.Position(style.Absolute), style.Left(3.4), style.Top(3.4), style.Width(6), style.Height(6), style.Radius(3), style.Background(Col(t.focus))).IgnoreInput(true)
 		}
-	})
-}
-
-func (a *App) sendQuickTodo60() {
-	title := strings.TrimSpace(a.overviewTodoDraft)
-	if title == "" {
-		return
-	}
-	date, _ := a.todoNow()
-	payload := map[string]any{"id": "", "title": title, "date": date, "time": "", "content": "", "daily": false, "color": "#0088FF"}
-	a.overviewTodoDraft = ""
-	a.startAsync(func() {
-		reply, err := island.Request("todoSave", payload)
-		a.applyAsync(func() {
-			a.applyCommandReply("todoSave", reply, err)
-			a.Refresh()
-		})
 	})
 }
 
@@ -710,80 +486,4 @@ func weatherLabel60(weather map[string]any) string {
 		return "雷雨"
 	}
 	return "天气更新中"
-}
-
-func (a *App) layoutEditor60(t *tokens60, w, h float32) {
-	const width float32 = 480
-	height := min(float32(550), h-32)
-	listH := height - 155
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep a.layoutEdit60 in a *ui.Signal and pass it
-	dialogBaseCompat(&a.layoutEdit60, a.requestRebuild, func(backdrop, panel ui.Element) {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		backdrop.Style(style.Background(AlphaCol(0, .30)))
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		panel.Style(style.Width(width)).Style(style.Height(height))
-		modalSurface60(&panel, t)
-		panel.Children(func() {
-			heading60("自定义概览布局", 26, 22, 20, t.text, 300)
-			label60("选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
-			options := a.overviewOptions60()
-			// TODO(mygo 1.0): .Height(listH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ovScrollSt := a.namedScroll("overview-visibility-list")
-			ovScroller := ui.ScrollView().Key("overview-visibility-list").Scrollbars(true).TrackScroll(ovScrollSt).Style(style.Position(style.Absolute), style.Left(24), style.Top(80), style.Width(width-48), style.Height(listH))
-			if a.Win != nil {
-				attachSmoothWheel(&ovScroller, ovScrollSt, 2.2)
-			}
-			ovScroller.Children(func() {
-				// TODO(mygo 1.0): .Height(float32(len(options)) * 42) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Style(style.Width(style.Fill), style.Height(float32(len(options))*42)).Children(func() {
-					for i, key := range options {
-						rowY := float32(i) * 42
-						label := overviewLabel60(key)
-						label60(label, 6, rowY+10, 13, t.text, 400, 322)
-						on := containsString(a.layoutDraft60, key)
-						// TODO(mygo 1.0): toggle60 no longer takes a context: give the key to the element it makes with .Key
-						toggle60(t, width-104, rowY+6, on, func() {
-							if on {
-								a.layoutDraft60 = removeString(a.layoutDraft60, key)
-							} else {
-								a.layoutDraft60 = append(a.layoutDraft60, key)
-							}
-						}).Label("显示" + label).Role(ui.RoleCheckBox).Checked(on)
-					}
-				})
-			})
-			footer := height - 58
-			Button60(t, "恢复默认", 26, footer, 100, 36, "恢复默认", "", 1, true, func() {
-				a.layoutDraft60 = append([]string{}, defaultCards60...)
-			})
-			Button60(t, "取消", 260, footer, 88, 36, "取消", "", 1, true, func() { a.layoutEdit60 = false })
-			Button60(t, "保存", 358, footer, 96, 36, "保存", "", 0, true, func() {
-				saved := make([]string, 0, len(a.layoutDraft60))
-				for _, key := range options {
-					if containsString(a.layoutDraft60, key) {
-						saved = append(saved, key)
-					}
-				}
-				for _, key := range a.layout.OverviewCards {
-					if prefs.ValidPluginKey(key) && !containsString(options, key) {
-						saved = append(saved, key)
-					}
-				}
-				a.layout.OverviewCards = saved
-				a.saveCenterLayout60()
-				a.layoutEdit60 = false
-			})
-		})
-	})
-}
-
-func removeString(items []string, value string) []string {
-	out := []string{}
-	for _, item := range items {
-		if item != value {
-			out = append(out, item)
-		}
-	}
-	return out
 }

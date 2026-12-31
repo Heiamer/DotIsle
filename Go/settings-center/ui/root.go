@@ -127,7 +127,6 @@ type App struct {
 	focusView60           int
 	todoFilter60          int
 	focusTaskID60         string
-	overviewTodoDraft     string
 	todoDraft60           string
 	shelfTab60            int    // 暂存架与剪贴板工作台分段: 0=文件暂存架, 1=剪贴板历史, 2=通知收件箱
 	shelfConfigOpen60     bool   // 是否展开底部/顶部参数配置抽屉
@@ -137,18 +136,21 @@ type App struct {
 	clipKindFilter60      int             // 剪贴板类型筛选: 0=全部, 1=文本, 2=图片, 3=文件, 4=已置顶
 	clipExpanded60        map[string]bool // 剪贴板长文本展开态（按条目 ID 记录）
 	inboxFilter60         int             // 通知收件箱筛选: 0=全部, 1=未读, 2=验证码
+	inboxClearAt60        time.Time
 	quotaSearch60         string
-	quotaTab60            int
-	quotaSubPage60        int   // 0=时间轴主视图, 1=数据源与 Hook 接入二级页
-	quotaSpan60           int   // 0=1小时, 1=1天, 2=7天(默认), 3=30天
-	quotaOffsetSec60      int64 // 时间轴水平拖动偏移秒数（正=看未来, 负=看过去）
+	quotaSubPage60        int // quotaViewNow, quotaViewSources, quotaViewTrend
+	quotaSpan60           int // 0=1小时, 1=1天, 2=7天(默认), 3=30天
+	quotaSpanPicked60     bool
+	quotaRemove60         string // 已点过一次「移除」的来源
+	quotaOffsetSec60      int64  // 时间轴水平拖动偏移秒数（正=看未来, 负=看过去）
 	quotaDragActive60     bool
 	quotaOvDrag60         bool
 	quotaDragStartX60     float32
 	quotaDragBaseOff60    int64
 	islandPreview60       int
 	islandBaseTab         int // 灵动岛统一工作台分段 Tab: 0=外观与模块, 1=空闲常驻条, 2=多屏与交互, 3=材质与光效
-	islandAdvSubTab       int // 材质与光效子分段: 0=尺寸与排版(128), 1=材质与取色(129), 2=光效与动效(131)
+	islandAdvSubTab       int // base 2: 0=交互, 1=常驻显示; base 3 与动效页: 1=展开细节
+	islandReveal60        bool
 	activePreset20        string
 	modulesFilter20       int // 扩展模块中心分类筛选: 0=全部, 1=影音与系统, 2=效率与桌面, 3=连接与智能, 4=健康与生态
 	nativeIslandPreview60 nativeIslandPreview60
@@ -157,14 +159,16 @@ type App struct {
 	islandApplyDone       chan struct{}
 	usage60               usageTracker60
 	workflowEdit60        workflowEdit60
-	layoutEdit60          bool
-	layoutDraft60         []string
 	calendarMonthOffset60 int
 	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
 	topSearchQuery20      string // 全局实时搜索词
 	sidebarFolded20       bool   // the user folded the sidebar to its icon rail
 	shellW60              float32
 	islandAsideShown      bool // the island preview is pinned beside the settings
+	widgetSplit60         bool // the widget page is wide enough for its two-column layout
+	widgetAsideShown      bool // the widget inspector is pinned beside the gallery
+	widgetInspectorH      float32
+	notifTab60            int  // 通知页分段: 0=通知记录, 1=收件箱
 	widgetGlassExpanded   bool // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
 
 	todoDialog  bool
@@ -350,11 +354,7 @@ func (a *App) applyPendingPage() {
 			a.navigate(PageTodos)
 		}
 	case localapi.PendingPageOverview:
-		if a.Shell60 {
-			a.navigate(PageOverview60)
-		} else {
-			a.navigate(PageHome)
-		}
+		a.navigate(a.overviewLandingPage())
 	case localapi.PendingPageGestureTutorial:
 		a.forceGestureTutorial()
 	case localapi.PendingPagePlugins:
@@ -411,7 +411,7 @@ func (a *App) applyPendingPage() {
 		a.openSettings(TabRoot)
 	default:
 		if a.Shell60 {
-			a.navigate(PageOverview60)
+			a.navigate(a.overviewLandingPage())
 		} else {
 			a.openSettings(TabRoot)
 		}
@@ -878,18 +878,22 @@ func (a *App) pref(key string) any { return a.settings()[key] }
 
 func (a *App) overviewLandingPage() int {
 	if a.Shell60 {
-		return PageOverview60
+		return PageIsland60
 	}
 	return PageHome
 }
 
 // navigate switches the top-level page (Action::Navigate).
 func (a *App) navigate(page int) {
-	if !a.extensionEnabled(page) {
+	if !a.extensionEnabled(page) || a.Shell60 && (page == PageHome || page == PageOverview60) {
 		page = a.overviewLandingPage()
 	}
 	if page == PageSettings {
 		a.openSettings(TabRoot)
+		return
+	}
+	if a.Shell60 && page == PagePlugins {
+		a.openSettings(tabExtensions)
 		return
 	}
 	traceEvent("navigate -> %d", page)
@@ -909,12 +913,12 @@ func (a *App) navigate(page int) {
 }
 
 func (a *App) dismissPageDialogs60() {
+	a.quotaRemove60, a.calendarForm.removing = "", ""
 	a.musicStage.playing = false
 	a.musicStage.start = time.Time{}
 	if a.cityPrompt != nil && !a.cityPrompt.saving {
 		a.cityPrompt = nil
 	}
-	a.layoutEdit60 = false
 	a.islandModuleDrag60 = islandModuleDrag60{}
 	if a.workflowEdit60.timer != nil {
 		a.closeWorkflow60()
@@ -926,6 +930,11 @@ func (a *App) dismissPageDialogs60() {
 // The main window owns a single settings panel. Generic open requests bring
 // the existing panel back without losing its route, search or scroll position.
 func (a *App) openSettings(tab uint8) {
+	if a.Shell60 && tab == tabShelfClipboardInbox {
+		a.shelfConfigOpen60 = true
+		a.navigate(PageShelf60)
+		return
+	}
 	a.navigationOpen, a.paletteOpen = false, false
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings && tab == TabRoot {

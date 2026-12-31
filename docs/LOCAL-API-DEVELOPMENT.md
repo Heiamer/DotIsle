@@ -60,7 +60,7 @@ POST 请求使用 `Content-Type: application/json`，最多 48 KiB。命令请�
 | 显示与隐藏切换 | `toggleVisibility` | `null` |
 | 活动选择 | `islandSelect` | `"api:example.build"` 或快照中 `components` 列出的其他 ID |
 | 活动切换 | `islandCycle` | `-1` 向前或 `1` 向后 |
-| 打开扩展管理 | `settings` | `{"page":"extensions"}` |
+| 打开插件管理 | `settings` | `{"page":"extensions"}` |
 | 切换媒体播放 | `media` | `{"action":"toggle"}`，另有 `next`、`previous`、`seek`。跳转加 `seconds` |
 | 创建倒计时 | `timerCreate` | `{"mode":"countdown","name":"构建计时","duration":300,"startPaused":true}` |
 | 操作计时器 | `timerAction` | `{"id":"创建时返回的 ID","action":"resume"}`。常用操作还有 `pause`、`reset`、`restart` 和 `delete` |

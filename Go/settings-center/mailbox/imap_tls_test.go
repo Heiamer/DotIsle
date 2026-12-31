@@ -148,3 +148,10 @@ func TestReadOnlyInboxAndNewMailOnLocalTLS(t *testing.T) {
 		t.Fatal("storeFlagClient accepted mismatched UIDVALIDITY")
 	}
 }
+
+func storeFlagClient(c *imapclient.Client, validity, uid uint32, flag imap.Flag, add bool) error {
+	if err := selectFolder(c, "INBOX", validity, false); err != nil {
+		return err
+	}
+	return storeFlags(c, []uint32{uid}, flag, add)
+}

@@ -1,5 +1,5 @@
-// Package mailbox implements direct, read-only IMAP over TLS. There is no
-// helper server, notification database access, or persistence of mail content.
+// Package mailbox implements a direct IMAP and SMTP client over TLS. There is no
+// helper server, notification database access, or local persistence of mail content.
 package mailbox
 
 import (
@@ -26,7 +26,13 @@ import (
 	"golang.org/x/net/html"
 )
 
-const bodyLimit = 96 * 1024
+const (
+	bodyLimit = 96 * 1024
+	bodyRunes = 6000
+
+	letterLimit = 1024 * 1024
+	letterRunes = 60000
+)
 
 type Account struct{ Address, Server, Secret string }
 type Message struct {
@@ -34,6 +40,7 @@ type Message struct {
 	Subject, From string
 	FromAddr      string // 纯发件人邮箱地址，便于一键回复自动填入收件人
 	MessageID     string // RFC 5322 Message-ID，回复时写入 In-Reply-To
+	To, Cc, Bcc   string // 逗号分隔的邮箱地址
 	Date          time.Time
 	Unread        bool
 	Flagged       bool
@@ -182,7 +189,7 @@ func (s *Session) Body(validity, uid uint32) (string, error) {
 		return "", errors.New("邮箱会话已关闭")
 	}
 	if s.selected && s.validity == validity {
-		text, err := fetchBody(s.client, uid)
+		text, err := fetchBody(s.client, uid, bodyLimit, bodyRunes)
 		if err != nil {
 			s.selected = false
 			s.validity = 0
@@ -225,16 +232,29 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 	}
 	var ids imap.SeqSet
 	ids.AddRange(start, data.NumMessages)
-	rows, err := c.Fetch(ids, &imap.FetchOptions{UID: true, Flags: true, Envelope: true, InternalDate: true}).Collect()
+	rows, err := c.Fetch(ids, listFetchOptions).Collect()
 	if err != nil {
 		return Inbox{}, errors.New("无法读取最近邮件")
 	}
+	out.Messages = messagesFrom(rows)
+	for _, msg := range out.Messages {
+		if msg.Unread {
+			out.UnreadCount++
+		}
+	}
+	return out, nil
+}
+
+var listFetchOptions = &imap.FetchOptions{UID: true, Flags: true, Envelope: true, InternalDate: true}
+
+// messagesFrom converts fetched envelopes, newest first.
+func messagesFrom(rows []*imapclient.FetchMessageBuffer) []Message {
+	var out []Message
 	for _, row := range rows {
 		if row.UID == 0 || row.Envelope == nil {
 			continue
 		}
-		name := "未知发件人"
-		fromAddr := ""
+		name, fromAddr := "未知发件人", ""
 		if from := row.Envelope.From; len(from) > 0 {
 			fromAddr = strings.TrimSpace(from[0].Addr())
 			name = fromAddr
@@ -242,102 +262,32 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 				name = from[0].Name + " <" + name + ">"
 			}
 		}
-		seen, flagged := false, false
-		for _, fl := range row.Flags {
-			if fl == imap.FlagSeen {
-				seen = true
-			} else if fl == imap.FlagFlagged {
-				flagged = true
-			}
-		}
-		unread := !seen
-		if unread {
-			out.UnreadCount++
-		}
-		out.Messages = append(out.Messages, Message{
+		out = append(out, Message{
 			UID:       uint32(row.UID),
 			Subject:   clean(row.Envelope.Subject, 180),
 			From:      clean(name, 180),
 			FromAddr:  fromAddr,
 			MessageID: clean(row.Envelope.MessageID, 180),
+			To:        addressList(row.Envelope.To),
+			Cc:        addressList(row.Envelope.Cc),
+			Bcc:       addressList(row.Envelope.Bcc),
 			Date:      row.InternalDate,
-			Unread:    unread,
-			Flagged:   flagged,
+			Unread:    !slices.Contains(row.Flags, imap.FlagSeen),
+			Flagged:   slices.Contains(row.Flags, imap.FlagFlagged),
 		})
 	}
-	slices.SortFunc(out.Messages, func(a, b Message) int { return cmp.Compare(b.UID, a.UID) })
-	return out, nil
+	slices.SortFunc(out, func(a, b Message) int { return cmp.Compare(b.UID, a.UID) })
+	return out
 }
 
-// SetSeen 仅在用户主动点击「标为已读 / 标为未读」时显式更新单封邮件的 \Seen 标志。
-func SetSeen(ctx context.Context, account Account, validity, uid uint32, seen bool) error {
-	return storeFlag(ctx, account, validity, uid, imap.FlagSeen, seen)
-}
-
-// SetFlagged 仅在用户主动点击「星标 / 取消星标」时显式更新单封邮件的 \Flagged 标志。
-func SetFlagged(ctx context.Context, account Account, validity, uid uint32, flagged bool) error {
-	return storeFlag(ctx, account, validity, uid, imap.FlagFlagged, flagged)
-}
-
-// Delete 删除指定 UID 的邮件（标记 \Deleted 并执行 EXPUNGE），仅在用户主动确认删除后调用。
-func Delete(ctx context.Context, account Account, validity, uid uint32) error {
-	if validity == 0 || uid == 0 {
-		return errors.New("请刷新收件箱后重试")
+func addressList(list []imap.Address) string {
+	var out []string
+	for i := range list {
+		if addr := list[i].Addr(); addr != "" {
+			out = append(out, clean(addr, 254))
+		}
 	}
-	c, closeFn, err := connect(ctx, account)
-	if err != nil {
-		return err
-	}
-	defer closeFn()
-	data, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: false}).Wait()
-	if err != nil || data.UIDValidity != validity {
-		return errors.New("收件箱已变化，请刷新")
-	}
-	if err := c.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{
-		Op:     imap.StoreFlagsAdd,
-		Silent: true,
-		Flags:  []imap.Flag{imap.FlagDeleted},
-	}, nil).Close(); err != nil {
-		return errors.New("标记删除邮件失败")
-	}
-	if err := c.Expunge().Close(); err != nil {
-		return errors.New("彻底清理已删邮件失败")
-	}
-	return nil
-}
-
-func storeFlag(ctx context.Context, account Account, validity, uid uint32, flag imap.Flag, add bool) error {
-	if validity == 0 || uid == 0 {
-		return errors.New("请刷新收件箱后重试")
-	}
-	c, close, err := connect(ctx, account)
-	if err != nil {
-		return err
-	}
-	defer close()
-	return storeFlagClient(c, validity, uid, flag, add)
-}
-
-func storeFlagClient(c *imapclient.Client, validity, uid uint32, flag imap.Flag, add bool) error {
-	if validity == 0 || uid == 0 {
-		return errors.New("请刷新收件箱后重试")
-	}
-	data, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: false}).Wait()
-	if err != nil || data.UIDValidity != validity {
-		return errors.New("收件箱已变化，请刷新")
-	}
-	op := imap.StoreFlagsDel
-	if add {
-		op = imap.StoreFlagsAdd
-	}
-	if err := c.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{
-		Op:     op,
-		Silent: true,
-		Flags:  []imap.Flag{flag},
-	}, nil).Close(); err != nil {
-		return errors.New("更新邮件状态失败")
-	}
-	return nil
+	return strings.Join(out, ", ")
 }
 
 // WebmailURL 返回常用邮箱对应的网页版收件箱入口，便于一键跳转回复。
@@ -391,11 +341,11 @@ func readBody(c *imapclient.Client, validity, uid uint32) (string, error) {
 	if err != nil || data.UIDValidity != validity {
 		return "", errors.New("收件箱已变化，请刷新")
 	}
-	return fetchBody(c, uid)
+	return fetchBody(c, uid, bodyLimit, bodyRunes)
 }
 
-func fetchBody(c *imapclient.Client, uid uint32) (string, error) {
-	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: bodyLimit}}
+func fetchBody(c *imapclient.Client, uid uint32, limit int64, runes int) (string, error) {
+	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: limit}}
 	cmd := c.Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}})
 	defer cmd.Close()
 	row := cmd.Next()
@@ -411,7 +361,7 @@ func fetchBody(c *imapclient.Client, uid uint32) (string, error) {
 			break
 		}
 		if body, ok := item.(imapclient.FetchItemDataBodySection); ok {
-			raw, err := io.ReadAll(io.LimitReader(body.Literal, bodyLimit))
+			raw, err := io.ReadAll(io.LimitReader(body.Literal, limit))
 			if err != nil {
 				return "", errors.New("无法读取邮件正文")
 			}
@@ -419,7 +369,7 @@ func fetchBody(c *imapclient.Client, uid uint32) (string, error) {
 			if err := cmd.Close(); err != nil {
 				return "", err
 			}
-			return preview(raw), nil
+			return previewText(raw, limit, runes), nil
 		}
 	}
 	if err := cmd.Close(); err != nil {
@@ -446,7 +396,9 @@ func clean(s string, max int) string {
 	return s
 }
 
-func preview(raw []byte) string {
+func preview(raw []byte) string { return previewText(raw, bodyLimit, bodyRunes) }
+
+func previewText(raw []byte, limit int64, runes int) string {
 	r, err := message.CreateReader(bytes.NewReader(raw))
 	if r == nil {
 		return ""
@@ -465,17 +417,17 @@ func preview(raw []byte) string {
 		}
 		media, _, _ := h.ContentType()
 		if media == "text/plain" || media == "text/html" || media == "" {
-			raw, _ := io.ReadAll(io.LimitReader(part.Body, bodyLimit))
+			raw, _ := io.ReadAll(io.LimitReader(part.Body, limit))
 			if media == "text/html" {
 				if htmlFallback == "" {
 					htmlFallback = plainHTML(raw)
 				}
-			} else if s := cleanBody(strings.ToValidUTF8(string(raw), "\uFFFD"), 6000); s != "" {
+			} else if s := cleanBody(strings.ToValidUTF8(string(raw), "\uFFFD"), runes); s != "" {
 				return s
 			}
 		}
 	}
-	return cleanBody(htmlFallback, 6000)
+	return cleanBody(htmlFallback, runes)
 }
 
 func cleanBody(s string, max int) string {

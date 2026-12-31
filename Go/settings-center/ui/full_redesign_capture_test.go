@@ -95,7 +95,6 @@ func TestFullRedesignCaptures(t *testing.T) {
 		setup func(*App)
 	}{
 		{"01-home-dark.png", PageHome, true, nil},
-		{"02-overview-dark.png", PageOverview60, true, nil},
 		{"03-island-dark.png", PageIsland60, true, nil},
 		{"04-quota-dark.png", PageQuota60, true, nil},
 		{"05-widgets-dark.png", PageWidgets, true, nil},

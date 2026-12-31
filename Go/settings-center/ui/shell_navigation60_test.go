@@ -12,6 +12,7 @@ func navigationTester60(t *testing.T) (*App, *ui.Tester) {
 	a := newTestApp(t)
 	a.Shell60 = true
 	a.Connected = false
+	a.Page = PageIsland60
 	a.State["pendingPage"] = ""
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
@@ -28,44 +29,35 @@ func TestShellNavigationDeduplicatedOverviewAndIsland(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	// 默认进入去重后的统一「概览」工作台，不再存在重复的「首页」侧栏项
-	if !a.navSelected60(PageOverview60) || !tt.HasText("今日用机时长") {
-		t.Fatal("default landing must be the unified overview workbench")
+	for _, gone := range []string{"首页", "概览", "滚动视图", "编辑布局"} {
+		if _, ok := tt.AccessByRole(ui.RoleButton, gone); ok {
+			t.Fatalf("%s must be gone", gone)
+		}
 	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, "首页"); ok {
-		t.Fatal("redundant 首页 sidebar item must be removed")
+	a.navigate(PageOverview60)
+	if a.Page != PageIsland60 {
+		t.Fatalf("the old overview route landed on page=%d, want the island page", a.Page)
 	}
+	tt.Frame()
 	for _, text := range tt.Texts() {
 		if len(text) == 3 && text[1:] == "/6" {
 			t.Fatalf("sidebar still shows an extension count %q", text)
 		}
 	}
 
-	// 滚动视图已彻底移除，保留默认卡片视图与自定义布局
-	if _, ok := tt.AccessByRole(ui.RoleButton, "滚动视图"); ok {
-		t.Fatal("scroll view button must be completely removed")
-	}
-	click("编辑布局")
-	if !a.layoutEdit60 {
-		t.Fatal("overview editor did not open")
-	}
-	click("取消")
-	if a.layoutEdit60 {
-		t.Fatal("overview editor did not close on cancel")
-	}
-
-	// 音乐岛与歌词动效预演已归位到「灵动岛 → 动效预演」专属页面
 	click("灵动岛")
 	if a.Page != PageIsland60 || !tt.HasText("实时预览") {
 		t.Fatalf("island page missing preview: page=%d", a.Page)
 	}
-	click("动效预演")
+	click("动效")
 	if a.islandBaseTab != islandMotionStage60 || (!tt.HasText("暂停示例") && !tt.HasText("播放示例")) {
 		t.Fatalf("island motion stage missing: tab=%d", a.islandBaseTab)
 	}
-	click("概览")
-	if a.Page != PageOverview60 {
-		t.Fatalf("clicking 概览 landed on page=%d, want %d", a.Page, PageOverview60)
+	click("专注与待办")
+	for _, want := range []string{"今日用机时长", "系统与外设", "待办清单", "专注计时"} {
+		if !tt.HasText(want) {
+			t.Fatalf("%s is no longer reachable", want)
+		}
 	}
 }
 
@@ -114,9 +106,8 @@ func TestShellNavigationGlobalSearch(t *testing.T) {
 		tab           uint8
 		base, sub     int
 	}{
-		{"首页", "概览", PageOverview60, 0, 0, 0},
-		{"概览", "概览", PageOverview60, 0, 0, 0},
-		{"功能概览", "概览", PageOverview60, 0, 0, 0},
+		{"首页", "用机时长与日历", PageFocus60, 0, 0, 0},
+		{"概览", "用机时长与日历", PageFocus60, 0, 0, 0},
 		{"功能中心", "功能中心", PageModules60, 0, 0, 0},
 		{"扩展模块", "功能中心", PageModules60, 0, 0, 0},
 		{"通用设置", "通用设置", PageSettings, 4, 0, 0},
@@ -126,17 +117,11 @@ func TestShellNavigationGlobalSearch(t *testing.T) {
 		{"尺寸与排版", "尺寸与排版", PageIsland60, 0, 3, 0},
 		{"材质与取色", "材质与取色", PageIsland60, 0, 3, 1},
 		{"多屏与交互", "多屏与交互", PageIsland60, 0, 2, 0},
-		{"圆角", "光效与动效", PageIsland60, 0, 3, 2},
+		{"圆角", "光效与动效", PageIsland60, 0, islandMotionStage60, 1},
 		{"滑块样式", "播放进度样式", PageIsland60, 0, islandMotionStage60, 0},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			a, tt := navigationTester60(t)
-			if tc.page == PageOverview60 {
-				if err := tt.Click("功能中心"); err != nil {
-					t.Fatal(err)
-				}
-				tt.Frame()
-			}
 			if err := tt.Click("搜索功能与设置"); err != nil {
 				t.Fatal(err)
 			}

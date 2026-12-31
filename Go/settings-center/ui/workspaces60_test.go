@@ -45,10 +45,7 @@ func TestWorkspaces60Frames(t *testing.T) {
 				t.Fatal("plan tab did not switch")
 			}
 			a.navigate(PageMail60)
-			capture("mail", "新邮件上岛", "验证码上岛", "登录 QQ 邮箱", "手动配置 IMAP")
-			if err := tt.Click("新邮件上岛"); err != nil || !a.mailNotifyMuted.Load() {
-				t.Fatalf("mail notification switch: %v", err)
-			}
+			capture("mail", "登录 QQ 邮箱", "手动配置 IMAP")
 			account := &mailAccountState{
 				account: mailbox.Account{Address: "studio@example.invalid", Server: "mail.example.invalid"},
 				loaded:  true, unreadCount: 1, status: "本地示例",

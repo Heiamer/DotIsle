@@ -40,7 +40,7 @@ func TestTextMacOSDPICaptures(t *testing.T) {
 		t.Run(sc.name, func(t *testing.T) {
 			a := newTestApp(t)
 			a.Shell60 = true
-			a.Page = PageOverview60
+			a.Page = PageIsland60
 			installFixture60(a, cover)
 			a.ensureIslandDraft60()
 			tt := ui.NewTester(a.View, WindowW60, WindowH60)

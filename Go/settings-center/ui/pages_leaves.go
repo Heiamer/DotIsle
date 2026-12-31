@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 
 	"dotisle/settings/prefs"
@@ -41,6 +42,16 @@ func (a *App) leafSettingsBody(p *Palette, x, y, w float32, tab uint8) float32 {
 		return a.focusPrefsBody(p, x, y, w)
 	case 9:
 		return a.moduleManagerBody(p, x, y, w)
+	case tabHotkeys60:
+		t := theme60(p)
+		y = a.islandHotkeysSection60(&t, x, y, w) + themes.CardGap60
+		hotkey := a.leafString("QuickReminderHotkey", "")
+		if hotkey == "" {
+			hotkey = "尚未设置"
+		}
+		return a.leafEditRow(p, x, y, w, "QuickReminderHotkey", "一句话提醒快捷键", hotkey, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
+	case tabMessages60:
+		return a.messagePrefsBody60(p, x, y, w)
 	}
 	return y
 }
@@ -50,6 +61,14 @@ func (a *App) leafSettingsBody(p *Palette, x, y, w float32, tab uint8) float32 {
 type leafToggleRow struct {
 	title, detail, key string
 	def                bool
+}
+
+// leafLead is the heading of a leaf's first section, which the Shell60 tab row already names.
+func (a *App) leafLead(p *Palette, title string, x, y, w float32) float32 {
+	if a.Shell60 {
+		return y
+	}
+	return leafHeading(p, title, x, y, w)
 }
 
 func leafHeading(p *Palette, title string, x, y, w float32) float32 {
@@ -109,13 +128,18 @@ func leafChoices(p *Palette, x, y, w float32, title string, options [][2]string,
 // rangeRow60 is a card with title, slider and live value on one line. slider
 // draws the control into the box it is given.
 func rangeRow60(t *tokens60, x, y, w float32, title, value string, slider func(x, y, w float32)) float32 {
-	const pad, h, valueW = themes.CardPad60, themes.RowHeight56, float32(64)
+	const h = themes.RowHeight56
 	card60(t, x, y, w, h, 0)
+	rangeLine60(t, x, y, w, title, value, slider)
+	return y + h + themes.CardGap60
+}
+
+func rangeLine60(t *tokens60, x, y, w float32, title, value string, slider func(x, y, w float32)) {
+	const pad, h, valueW = themes.CardPad60, themes.RowHeight56, float32(64)
 	trackW := min(float32(320), w-2*pad-valueW-150)
 	label60(title, x+pad, y+(h-19)/2, themes.TypeBodyStrong60.Size, t.text, 500, w-2*pad-valueW-trackW-12).Tooltip(title)
 	slider(x+w-pad-valueW-trackW, y+(h-28)/2, trackW)
 	rightLabel60(value, x+w-pad-valueW, y+(h-18)/2, valueW, 13, t.secondary, false)
-	return y + h + themes.CardGap60
 }
 
 func (a *App) leafRange(p *Palette, x, y, w float32, title, key string, def, min, max float64, unit string, onCommit func(float64)) float32 {
@@ -571,14 +595,23 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 		"使用现有音乐服务补全歌曲信息和歌词",
 	}
 	stored := [3]*bool{&a.Prefs.Translation, &a.Prefs.WordHighlight, &a.Prefs.Online}
-	settingCard(x, y, w, float32(len(rows))*settingToggleH, s.Container)
+	count := len(rows)
+	if a.Shell60 {
+		count-- // Word highlight is switched beside its preview on the island page.
+	}
+	settingCard(x, y, w, float32(count)*settingToggleH, s.Container)
+	line := 0
 	for i, row := range rows {
 		key := row[1]
+		if a.Shell60 && key == "WordHighlight" {
+			continue
+		}
 		on := a.leafBool(key, *stored[i])
-		top := y + float32(i)*settingToggleH
-		if i > 0 {
+		top := y + float32(line)*settingToggleH
+		if line > 0 {
 			settingSeparator(p, x+16, top, w-32)
 		}
+		line++
 		settingToggleRow(p, key, row[0], details[i], x+16, top, w-32, on, func() {
 			before := a.Prefs
 			*stored[i] = !on
@@ -589,7 +622,14 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 			a.pushNative(key, !on)
 		})
 	}
-	y += float32(len(rows))*settingToggleH + themes.CardGap60
+	y += float32(count)*settingToggleH + themes.CardGap60
+	if a.Shell60 {
+		y = a.leafToggles(p, x, y, w, []leafToggleRow{
+			{"收起时显示翻译", "在胶囊的原文下方显示译文。", "CompactTranslation", true},
+			{"中文双行", "没有翻译时显示下一句。", "ChineseTwoLine", true},
+			{"显示译按钮", "在展开卡片的歌词旁显示语言切换按钮。", "TranslationButton", true},
+		})
+	}
 	// 本地歌词 folder panel.
 	folders := a.localLyricFolders()
 	settingCard(x, y, w, 62, s.Container)
@@ -622,6 +662,9 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 		}
 		y += h + 16
 	}
+	if a.Shell60 {
+		return y
+	}
 	// preferences_ui.rs extra(tab 1): Action::IslandSettings(4) → tab 132.
 	y = leafAction(p, x, y, w, "播放器与歌词来源", "管理播放器排除列表、在线补全与同步偏移。", "播放器与同步", func() {
 		a.openSettings(132)
@@ -632,7 +675,7 @@ func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
 // ---- tab 2 · 应用通知与历史 (preferences_ui.rs extra tab 2) -----------------------------
 
 func (a *App) notificationPrefsBody(p *Palette, x, y, w float32) float32 {
-	y = leafHeading(p, "应用通知", x, y, w)
+	y = a.leafLead(p, "应用通知", x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"验证码灵动岛", "识别通知中的验证码，点击即可复制；遵循应用筛选和暂停设置。", "VerificationCodeEnabled", true},
 		{"接收应用通知", "在灵动岛显示 Windows 通知。", "NotificationsEnabled", true},
@@ -648,6 +691,30 @@ func (a *App) notificationPrefsBody(p *Palette, x, y, w float32) float32 {
 	y = leafAction(p, x, y, w, "通知预览", "用本地示例检查横幅外观。", "预览通知", func() {
 		a.command("notificationPreview", nil)
 	})
+	y = leafHeading(p, "通知记录", x, y, w)
+	y = a.leafToggles(p, x, y, w, []leafToggleRow{
+		{"保留通知历史", "仅保留点屿实际接收的记录。", "NotificationHistoryEnabled", true},
+	})
+	y = a.leafRange(p, x, y, w, "历史保留时间", "NotificationHistoryDays", 7, 1, 30, "天", func(v float64) {
+		a.pushNative("NotificationHistoryDays", int(v))
+	})
+	if a.Shell60 {
+		t := theme60(p)
+		limits := [][2]string{{"40 条", "40"}, {"80 条", "80"}, {"120 条", "120"}, {"200 条", "200"}}
+		card60(&t, x, y, w, generalChoiceH60(w, len(limits)), 0)
+		return generalChoice60(&t, x, y, w, "收件箱保留", limits, strconv.Itoa(int(a.leafFloat("NotificationInboxMaxItems", 80))), false, func(value string) {
+			n, _ := strconv.Atoi(value)
+			a.pushNative("NotificationInboxMaxItems", n)
+		}) + themes.CardGap60
+	}
+	return leafAction(p, x, y, w, "通知中心", "查看与清理已接收的记录。", "打开通知中心", func() {
+		a.navigate(PageNotifications)
+	})
+}
+
+// ---- tab 13 · 消息聚合 ----------------------------------------------------------------
+
+func (a *App) messagePrefsBody60(p *Palette, x, y, w float32) float32 {
 	y = leafHeading(p, "消息灵动岛", x, y, w)
 	t60 := theme60(p)
 	y += a.imAggregatorCard60(&t60, x, y, w) + 16
@@ -661,16 +728,6 @@ func (a *App) notificationPrefsBody(p *Palette, x, y, w float32) float32 {
 		Label(status, x+8, y, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 		y += 25
 	}
-	y = leafHeading(p, "通知记录", x, y, w)
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{
-		{"保留通知历史", "仅保留点屿实际接收的记录。", "NotificationHistoryEnabled", true},
-	})
-	y = a.leafRange(p, x, y, w, "历史保留时间", "NotificationHistoryDays", 7, 1, 30, "天", func(v float64) {
-		a.pushNative("NotificationHistoryDays", int(v))
-	})
-	y = leafAction(p, x, y, w, "通知中心", "查看与清理已接收的记录。", "打开通知中心", func() {
-		a.navigate(PageNotifications)
-	})
 	return y
 }
 
@@ -736,7 +793,7 @@ func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 		a.pushNative("SettingsTheme", value)
 	}
 	if a.Shell60 {
-		return a.generalWindow60(p, x, y, w, setTheme)
+		return a.generalWindow60(p, x, y, w)
 	}
 	s := &p.Scheme
 	y = leafHeading(p, "启动与窗口", x, y, w)
@@ -811,7 +868,7 @@ func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 // ---- tab 5 · 设备连接提醒 (preferences_ui.rs extra tab 5) -------------------------------
 
 func (a *App) devicesBody(p *Palette, x, y, w float32) float32 {
-	y = leafHeading(p, "设备连接", x, y, w)
+	y = a.leafLead(p, "设备连接", x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"设备连接提醒", "识别设备接入和移除。", "DeviceRemindersEnabled", true},
 		{"耳机连接", "有线与蓝牙耳机接入时提醒。", "HeadphoneConnectionRemindersEnabled", true},
@@ -825,7 +882,7 @@ func (a *App) devicesBody(p *Palette, x, y, w float32) float32 {
 		a.command("devicePreview", map[string]any{"kind": "headphones", "connected": true})
 	})
 	y = leafAction(p, x, y, w, "系统状态提示", "大小写、小键盘、麦克风和触控板状态。", "前往设置", func() {
-		a.openSettings(130)
+		a.openSettingsSearchMatch(130)
 	})
 	return y
 }
@@ -1044,7 +1101,7 @@ func leafMinF(a, b float32) float32 {
 
 func (a *App) appRulesBody(p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	y = leafHeading(p, "按应用提醒", x, y, w)
+	y = a.leafLead(p, "按应用提醒", x, y, w)
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"进入应用时提醒", "进入指定应用时显示预设提醒。", "AppEntryRemindersEnabled", false},
 		{"前台使用时长提醒", "按每天累计前台使用时间提醒。", "AppUsageRemindersEnabled", false},

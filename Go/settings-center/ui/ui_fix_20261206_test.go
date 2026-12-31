@@ -31,19 +31,13 @@ func clickUIFix(t *testing.T, tester *ui.Tester, label string) {
 	tester.Frame()
 }
 
-func TestUIFixOverviewVisibility(t *testing.T) {
-	// 验证概览首页恢复，且灵动岛页的 Issue #30 新手速查与 30 秒教程交互正常。
+func TestUIFixIslandGuide(t *testing.T) {
+	// 验证灵动岛页的 Issue #30 新手速查与 30 秒教程交互正常。
 	a := newTestApp(t)
-	a.Shell60, a.Page = true, PageOverview60
+	a.Shell60, a.Page = true, PageFocus60
 	tester := ui.NewTester(a.View, 1200, 1100)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	tester.Frame()
-	if _, ok := tester.Find("概览"); !ok {
-		t.Fatal("概览入口应显示在左侧导航轨首位")
-	}
-	clickUIFix(t, tester, "编辑布局")
-	clickUIFix(t, tester, "取消")
-
 	a.navigate(PageIsland60)
 	tester.Frame()
 	clickUIFix(t, tester, "展开指南")
@@ -62,7 +56,7 @@ func TestUIFixOverviewVisibility(t *testing.T) {
 
 func TestUIFixIslandModuleDrag(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60, a.Page = true, PageIsland60
+	a.Shell60, a.Page, a.islandBaseTab = true, PageIsland60, 1
 	a.onRequest = func(_ string, _ any) (map[string]any, error) { return map[string]any{"success": true}, nil }
 	tester := ui.NewTester(a.View, 1200, 2200)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
@@ -120,7 +114,7 @@ func TestUIFixWorkflowEditorAndSettingsRoute(t *testing.T) {
 
 func TestUIFixPageMotion(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60, a.Page = true, PageOverview60
+	a.Shell60, a.Page = true, PageFocus60
 	tester := ui.NewTester(a.View, 1200, 820)
 	tester.SetPreferences(ui.Preferences{TextScale: 1})
 	tester.Frame()
@@ -139,7 +133,7 @@ func TestUIFixPageMotion(t *testing.T) {
 	recordUIFixFrame(t, "13-page-settled", tester)
 
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
-	a.Page = PageOverview60
+	a.Page = PageFocus60
 	a.Refresh()
 	tester.Frame()
 	a.Page = PageIsland60

@@ -1,10 +1,20 @@
 package ui
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 )
+
+// manyPlugins60 makes the plugin list taller than the window.
+func manyPlugins60() []any {
+	plugins := make([]any, 16)
+	for i := range plugins {
+		plugins[i] = map[string]any{"id": fmt.Sprintf("plugin-%d", i), "name": fmt.Sprintf("示例 %d", i), "enabled": true}
+	}
+	return plugins
+}
 
 func TestSettingsScroll60Routes(t *testing.T) {
 	for _, tc := range []struct {
@@ -18,6 +28,8 @@ func TestSettingsScroll60Routes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, tt := navigationTester60(t)
+			a.State["plugins"] = manyPlugins60()
+			a.general60.dailyOpen, a.general60.backupOpen = true, true
 			a.openSettings(tc.from)
 			tt.Frame()
 			tt.Frame()
@@ -82,6 +94,8 @@ func TestSettingsScroll60Routes(t *testing.T) {
 
 func TestSettingsScroll60Search(t *testing.T) {
 	a, tt := navigationTester60(t)
+	a.State["plugins"] = manyPlugins60()
+	a.general60.dailyOpen, a.general60.backupOpen = true, true
 	a.openSettings(4)
 	tt.Frame()
 	tt.Frame()

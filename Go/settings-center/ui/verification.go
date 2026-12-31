@@ -72,7 +72,6 @@ func Verify(output string) (err error) {
 	routes = append(routes, route{"gesture-tutorial", PageSettings, 130, false}, route{"gesture-recovery", PageSettings, 130, false}, route{"motion-curve-editor", PageSettings, 131, false})
 	// DotIsle 1.0 B-E production routes behind App.Shell60.
 	routes = append(routes,
-		route{"overview-60", PageOverview60, TabRoot, false},
 		route{"island-60", PageIsland60, TabRoot, false},
 		route{"focus-60", PageFocus60, TabRoot, false},
 		route{"quota-60", PageQuota60, TabRoot, false},

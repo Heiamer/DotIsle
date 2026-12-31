@@ -98,7 +98,7 @@ func TestStage60MaterialsAndAnimationsDistinct(t *testing.T) {
 	aMail.Page = PageMail60
 	ttMail := ui.NewTester(aMail.View, WindowW60, WindowH60)
 	ttMail.Frame()
-	for _, want := range []string{"智能邮箱", "桌面级邮箱工作台", "新邮件正文摘要上岛", "原生 TLS SMTP 写信与回复", "双向同步与原生 TLS 发信"} {
+	for _, want := range []string{"智能邮箱", "在点屿里收发邮件", "查找全部邮件", "写信、回复、转发", "双向同步与原生 TLS 发信"} {
 		if !ttMail.HasText(want) {
 			t.Fatalf("mail 6.0 UI missing expected text %q", want)
 		}
@@ -112,7 +112,7 @@ func TestStage60MaterialsAndAnimationsDistinct(t *testing.T) {
 	aShelf.Page = PageShelf60
 	ttShelf := ui.NewTester(aShelf.View, WindowW60, WindowH60)
 	ttShelf.Frame()
-	for _, want := range []string{"文件暂存架", "剪贴板历史", "通知收件箱", "选择本地文件", "选择文件夹", "拖入灵动岛即暂存"} {
+	for _, want := range []string{"文件暂存架", "剪贴板历史", "选择本地文件", "选择文件夹", "拖入灵动岛即暂存"} {
 		if !ttShelf.HasText(want) {
 			t.Fatalf("shelf 6.0 UI missing expected text %q", want)
 		}

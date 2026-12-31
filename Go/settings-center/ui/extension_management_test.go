@@ -16,7 +16,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Shell60 = true
-	a.navigate(PageOverview60)
+	a.navigate(PageIsland60)
 	packet := map[string]any{
 		"settings": map[string]any{"MailExtensionEnabled": false, "WidgetSystemEnabled": false},
 		"aiQuota":  map[string]any{"settings": map[string]any{"enabled": false}},
@@ -33,13 +33,13 @@ func TestExtensionManagementNavigation(t *testing.T) {
 			t.Fatalf("disabled extension is visible in the sidebar: %s", extension.id)
 		}
 		a.navigate(extension.page)
-		if a.Page != PageOverview60 {
+		if a.Page != PageIsland60 {
 			t.Fatalf("disabled extension can be opened: %s", extension.id)
 		}
 	}
 	packet["pendingPage"] = "hydration"
 	a.ApplyPacket(packet, true, "")
-	if a.Page != PageOverview60 {
+	if a.Page != PageIsland60 {
 		t.Fatal("disabled extension opened from an island request")
 	}
 	delete(packet, "pendingPage")
@@ -51,13 +51,16 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
+	if err := tt.Click("前往功能中心"); err != nil || a.Page != PageModules60 {
+		t.Fatalf("plugin settings must lead to the feature switches: page=%d err=%v", a.Page, err)
+	}
+	catalog := map[string]hubModuleSpec{}
+	for _, module := range a.hubModulesCatalog() {
+		catalog[module.id] = module
+	}
 	for _, extension := range extensions60 {
-		if _, ok := tt.Find(extension.name + " · 已关闭"); !ok {
-			t.Fatalf("missing management switch for %s", extension.id)
-		}
-		if err := tt.Click(extension.name + " · 已关闭"); err != nil {
-			t.Fatal(err)
-		}
+		module := catalog[extension.id]
+		clickHubAction(t, tt, "筛选 "+module.group, "启用"+module.name)
 		if command != "extensionSetEnabled" || payload["id"] != extension.id || payload["enabled"] != true {
 			t.Fatalf("incorrect management mutation: %s %v", command, payload)
 		}
@@ -76,7 +79,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	}
 	a.closeSettings()
 	tt.Frame()
-	for _, label := range []string{"概览", "灵动岛", "功能中心", "通用设置"} {
+	for _, label := range []string{"灵动岛", "功能中心", "通用设置"} {
 		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
 			t.Fatalf("missing fixed navigation button %q", label)
 		}
@@ -97,7 +100,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	reminders["hydration"] = map[string]any{"enabled": false}
 	a.ApplyPacket(packet, true, "")
 	a.closeSettings()
-	if a.Page != PageOverview60 {
+	if a.Page != PageIsland60 {
 		t.Fatal("closing settings returned to a disabled page")
 	}
 }
@@ -131,7 +134,7 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	settings["WidgetSystemEnabled"] = false
 	a.ApplyPacket(packet, true, "")
 	a.closeSettings()
-	if a.Page != PageOverview60 || a.widgetEditor != nil || a.overviewEditor != nil ||
+	if a.Page != PageIsland60 || a.widgetEditor != nil || a.overviewEditor != nil ||
 		a.widgetExamples != nil || a.widgetLibrary != nil || a.widgetSizes != nil {
 		t.Fatal("disabling must discard widget editors and previews and leave the widget page")
 	}

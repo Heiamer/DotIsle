@@ -52,10 +52,6 @@ func TestMusicStage60Audition(t *testing.T) {
 	if !a.musicStage.playing || calls != 0 {
 		t.Fatal("offline demo must loop smoothly on its own without sending commands")
 	}
-	click("光效与动效设置")
-	if a.Page != PageIsland60 || a.islandBaseTab != 3 || a.islandAdvSubTab != 2 {
-		t.Fatal("motion shortcut missed the advanced section")
-	}
 }
 
 func TestWordMotion60(t *testing.T) {
@@ -159,13 +155,6 @@ func TestLyricLayers60(t *testing.T) {
 			t.Fatal("wrong effect update", keys)
 		}
 	}
-	click("光效与动效设置")
-	tt.Advance(time.Second)
-	tt.Frame()
-	click("Emoji")
-	if len(keys) != 5 || keys[4] != "LyricEmojiEnabled" {
-		t.Fatal("advanced setting is not wired")
-	}
 }
 
 func TestLyricTransition60(t *testing.T) {
@@ -206,14 +195,6 @@ func TestLyricTransition60(t *testing.T) {
 		a.Refresh()
 		tt.Frame()
 		recordUIFixFrame(t, "lyric-"+want, tt)
-	}
-	selectMode("光效与动效设置")
-	tt.Advance(time.Second)
-	tt.Frame()
-	recordUIFixFrame(t, "motion-settings", tt)
-	selectMode("翻页")
-	if len(sent) != 9 || sent[8] != "Flip" {
-		t.Fatal("motion tab and home picker disagree")
 	}
 	a.navigate(PageWidgets)
 	tt.Frame()

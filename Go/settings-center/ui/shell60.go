@@ -188,9 +188,6 @@ func (a *App) view60() {
 			}
 			a.toastView(pal)
 			a.paletteView(w, h)
-			if (a.Page == PageOverview60 || a.Page == PageHome) && a.layoutEdit60 {
-				a.layoutEditor60(&t, w, h)
-			}
 		}
 		a.opening(w, h)
 	})
@@ -207,9 +204,6 @@ type navItem60 struct {
 }
 
 func (a *App) navSelected60(page int) bool {
-	if page == PageOverview60 {
-		return a.Page == PageOverview60 || a.Page == PageHome
-	}
 	if page == PageSettings {
 		return a.Page == PageSettings
 	}
@@ -218,6 +212,9 @@ func (a *App) navSelected60(page int) bool {
 	}
 	if page == PageHydration60 {
 		return a.Page == PageHydration60 || a.Page == PageSedentary60
+	}
+	if page == PageModules60 {
+		return a.Page == PageModules60 || a.Page == PagePlugins
 	}
 	return a.Page == page
 }
@@ -246,8 +243,6 @@ func (a *App) title60(page int) (string, string) {
 	weekdays := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
 	date := fmt.Sprintf("%d月%d日 %s", int(today.Month()), today.Day(), weekdays[int(today.Weekday())])
 	switch page {
-	case PageHome, PageOverview60:
-		return "概览", fmt.Sprintf("%s · 音乐控制、待办专注、用机时长与系统状态一览", date)
 	case PageIsland60:
 		return "灵动岛", "实时预览、外观圆角、屏幕常驻与上岛模块编排"
 	case PageFocus60, PageFocus, PageTodos:
@@ -256,21 +251,20 @@ func (a *App) title60(page int) (string, string) {
 	case PageQuota60:
 		state, settings := a.quotaState60()
 		readings := quotaReadings60(state)
-		catalog := quotaList60(state, "catalog")
 		if settings["enabled"] == true {
-			return "AI 额度", fmt.Sprintf("可选扩展模块，已接入 %d / %d 个来源", len(readings), len(catalog))
+			return "AI 额度", fmt.Sprintf("已接入 %d 个来源", len(readings))
 		}
-		return "AI 额度", "可选扩展模块 · 默认关闭"
+		return "AI 额度", "查看各个 AI 工具还剩多少额度"
 	case PageCalendar60:
 		calState, calCfg := a.calendarState60()
 		sources := calendarList60(calState, "sources")
 		if calCfg["enabled"] == true {
-			return "日历同步", fmt.Sprintf("已接入 %d 个 ICS / CalDAV 日历源，临近日程自动上岛倒计时", len(sources))
+			return "日程日历", fmt.Sprintf("已添加 %d 个日历", len(sources))
 		}
-		return "日历同步", "支持公网 HTTPS 的 ICS 订阅与 CalDAV 日历同步"
+		return "日程日历", "在灵动岛查看日程并提前提醒"
 	case PageMail60:
-		if len(a.mail.accounts) > 0 {
-			return "智能邮箱", fmt.Sprintf("已接入 %d 个邮箱账户 · 实时收发阅读、正文摘要与验证码上岛", len(a.mail.accounts))
+		if entry := a.mail.active(); entry != nil {
+			return "智能邮箱", entry.account.Address + " · " + entry.status
 		}
 		return "智能邮箱", "新邮件正文摘要上岛、验证码直达与桌面级收发工作台"
 	case PageHydration60, PageSedentary60:
@@ -278,16 +272,16 @@ func (a *App) title60(page int) (string, string) {
 	case PageWidgets:
 		return "桌面组件", pageDescription(PageWidgets)
 	case PageNotifications:
-		return "通知", pageDescription(PageNotifications)
+		return "通知与 IM", pageDescription(PageNotifications)
 	case PagePlugins:
 		return "插件", pageDescription(PagePlugins)
 	case PageModules60:
-		return "功能中心", "启用、停用或配置功能"
+		return "功能中心", "启用的功能会自动出现在左侧导航栏"
 	case PageShelf60:
-		return "暂存与剪贴板", "文件暂存拖放中转、剪贴板历史搜索流与通知收件箱"
+		return "暂存与剪贴板", "文件暂存拖放中转与剪贴板历史"
 	case PageSettings:
-		_, sec := settingLocation(settingLeaf(a.SettingsTab))
-		return "通用设置", sec.detail
+		idx, sec := settingLocation(settingLeaf(a.SettingsTab))
+		return settingsCategories[idx].name, sec.detail
 	}
 	return Pages[page%len(Pages)], date
 }
@@ -362,8 +356,17 @@ func (a *App) content60(t *tokens60, w, h float32) {
 	if !searching && base == PageIsland60 {
 		asideW = a.islandAsideW60(bodyW)
 	}
+	if !searching && base == PageWidgets {
+		asideW = a.widgetAsideW60(bodyW)
+	}
+	if !searching && base == PageMail60 && len(a.mail.accounts) > 0 {
+		body.Children(func() { a.mailClient60(t, bodyW, clipHeight) })
+		return
+	}
 	pageW := bodyW - navW - asideW
-	a.islandAsideShown = asideW > 0
+	a.islandAsideShown = asideW > 0 && base == PageIsland60
+	a.widgetAsideShown = asideW > 0 && base == PageWidgets
+	a.widgetSplit60 = base == PageWidgets && bodyW >= widgetSplitMin60
 	body.Children(func() {
 		scrollSt := ensureScroll(&a.Scroll[base])
 		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(navW), style.Top(0), style.Width(pageW), style.Height(scrollH)).TrackScroll(scrollSt)
@@ -398,7 +401,10 @@ func (a *App) content60(t *tokens60, w, h float32) {
 		if navW > 0 {
 			a.settingsNav60(t, navW, clipHeight)
 		}
-		if asideW > 0 {
+		if a.widgetAsideShown {
+			a.widgetAside60(t, pageW, asideW, clipHeight)
+		}
+		if a.islandAsideShown {
 			a.islandAside60(t, pageW, themes.PageTop60, asideW-themes.PageX60)
 		}
 		if showExtFooter {
@@ -411,12 +417,25 @@ func (a *App) pageBody60(w float32, page int) float32 {
 	return a.pageBody60WithTop(w, page, 0)
 }
 
+// pageMaxW60 caps pages made of forms and lists, whose rows get hard to follow
+// when stretched. Boards and galleries (0) use the whole width.
+func pageMaxW60(page int) float32 {
+	switch page {
+	case PageSettings:
+		return 920
+	case PageModules60, PageShelf60, PageCalendar60, PageMail60, PageHydration60, PageSedentary60, PageNotifications, PagePlugins:
+		return 1200
+	}
+	return 0
+}
+
 func (a *App) pageBody60WithTop(w float32, page int, y float32) float32 {
 	x := float32(0)
+	if limit := pageMaxW60(page); limit > 0 && w > limit {
+		x, w = (w-limit)/2, limit
+	}
 	const padX, padTop = themes.PageX60, themes.PageTop60
 	switch page {
-	case PageHome, PageOverview60:
-		return a.overview60Page(x, y, w)
 	case PageIsland60:
 		return a.island20Page(x, y, w)
 	case PageModules60:
@@ -438,7 +457,7 @@ func (a *App) pageBody60WithTop(w float32, page int, y float32) float32 {
 	case PageWidgets:
 		return a.widgetsPage(x, y, w)
 	case PageNotifications:
-		return a.notificationsPage(x+padX, y+padTop, w-padX*2)
+		return a.notificationsPage60(x+padX, y+padTop, w-padX*2)
 	case PagePlugins:
 		return a.pluginsPage(x+padX, y+padTop, w-padX*2)
 	}

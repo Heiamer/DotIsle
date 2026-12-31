@@ -333,7 +333,6 @@ func (a *App) stageControls60(t *tokens60, x, y, w float32, effects [3]bool) (mo
 		hint = "点击即生效"
 	}
 	label60(hint, x+110, y+15, 12, t.muted, 400, 200)
-	Button60(t, "stage-motion", x+w-138, y+8, 130, 30, "光效与动效设置", "", ButtonKindText, true, func() { a.openUnifiedIslandSetting(131) })
 
 	slot := (w - 32) / float32(len(musicOptions60))
 	for i, opt := range musicOptions60 {

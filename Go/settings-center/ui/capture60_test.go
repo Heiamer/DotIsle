@@ -37,23 +37,19 @@ func TestShell60Captures(t *testing.T) {
 		want          []string
 	}
 	cases := []captureCase{
-		{name: "B-overview-light", page: PageOverview60, width: WindowW60, height: WindowH60, want: []string{"今日用机时长", "今日待办", "专注计时", "正在播放"}},
-		{name: "B-overview-dark", page: PageOverview60, dark: true, width: WindowW60, height: WindowH60, want: []string{"今日用机时长", "今日待办"}},
-		{name: "B-overview-narrow", page: PageOverview60, width: 680, height: WindowH60, want: []string{"今日用机时长", "专注计时"}},
-		{name: "B-overview-long-strings", page: PageOverview60, width: WindowW60, height: WindowH60, setup: func(a *App) {
+		{name: "B-focus-long-strings", page: PageFocus60, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.State["title"] = "在每一个平凡而又值得记住的漫长日子里听见自己的声音"
 			a.State["artist"] = "一位名字非常非常长的独立音乐人 · 来自远方的现场录音"
 			a.State["todos"] = []any{
 				map[string]any{"id": "long-1", "title": "核对 Windows 100% 缩放与 200% 高 DPI 下中文排版、卡片裁切与长文本省略", "date": "2026-12-02", "time": "18:42", "completed": false},
 				map[string]any{"id": "long-2", "title": "整理所有设备连接提醒、验证码、专注与喝水模块的边界状态", "date": "2026-12-02", "time": "16:00", "completed": false},
 			}
-		}, want: []string{"在每一个平凡而又值得记住的漫长日子里听见自己的声音"}},
-		{name: "B-overview-missing-data", page: PageOverview60, width: WindowW60, height: WindowH60, setup: func(a *App) {
+		}, want: []string{"待办清单"}},
+		{name: "B-focus-missing-data", page: PageFocus60, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			for _, key := range []string{"title", "artist", "todos", "timers", "screenTime", "weather", "systemMetrics", "hydrationToday", "aiQuota", "widgetData"} {
 				delete(a.State, key)
 			}
-		}, want: []string{"正在连接", "等待用机数据", "今天还没有待办", "选择一件待办，开始专注"}},
-		{name: "B-overview-compact", page: PageOverview60, width: 900, height: 680, want: []string{"今日待办"}},
+		}, want: []string{"等待用机数据"}},
 		{name: "D-focus-light", page: PageFocus60, width: WindowW60, height: WindowH60, want: []string{"专注中", "待办清单", "整理季度复盘 PPT"}},
 		{name: "D-focus-dark", page: PageFocus60, dark: true, width: WindowW60, height: WindowH60, want: []string{"专注中", "待办清单"}},
 		{name: "D-focus-plan", page: PageFocus60, width: WindowW60, height: WindowH60, setup: func(a *App) { a.todoFilter60 = 1 }, want: []string{"待办清单", "计划", "预约周六牙医"}},

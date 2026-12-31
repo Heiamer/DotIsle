@@ -78,8 +78,8 @@ func (a *App) mailAddForm() {
 	a.dialogFieldInput(p, 24, formTop, w-48, "邮箱地址", &m.address, 254, false, m.working)
 	a.dialogFieldInput(p, 24, formTop+dialogFieldHeight+gap, w-48, "IMAP 域名 · QQ / 163 / 126 可留空", &m.server, 253, false, m.working)
 	a.dialogFieldInput(p, 24, formTop+2*(dialogFieldHeight+gap), w-48, "IMAP 授权码", &m.secret, 256, true, m.working)
-	Label("只读收件箱，授权码用 Windows 用户级加密保存。", 24, 344, 12, s.OnSurfaceVariant, false, w-48)
-	Label("正文只加密暂存，不落盘、不标已读；只检查新邮件验证码。", 24, 370, 12, s.OnSurfaceVariant, false, w-48)
+	Label("授权码用 Windows 用户级加密保存在本机，邮件直接与邮箱服务器收发。", 24, 344, 12, s.OnSurfaceVariant, false, w-48)
+	Label("邮件正文不会保存到硬盘。打开未读邮件会标为已读，并同步到服务器。", 24, 370, 12, s.OnSurfaceVariant, false, w-48)
 	if len(m.accounts) != 0 {
 		Button(p, "返回邮箱账户", 24, h-62, 135, 38, "返回邮箱账户", "", true, !m.working, func() {
 			m.clearForm()
@@ -94,8 +94,18 @@ func (a *App) mailAccountPicker() {
 	m, p := &a.mail, &a.Palette
 	s := &p.Scheme
 	const w = mailDialogWidth
-	Label("每个邮箱独立收信和检测新验证码。", 24, 60, 12, s.OnSurfaceVariant, false, w-48)
-	Button(p, "返回收件箱", 24, 84, 120, 36, "返回收件箱", "", true, true, func() { m.selectAccount(m.activeID); a.Refresh() })
+	Label("新邮件上岛", 24, 60, 13, s.OnSurface, false, 80)
+	t := theme60(p)
+	notify := !a.mailNotifyMuted.Load()
+	toggle60(&t, 106, 56, notify, func() { a.mailNotifyMuted.Store(notify) }).Label("新邮件上岛").AccessSelected(notify)
+	codes := a.settings()["VerificationCodeEnabled"] != false
+	Label("验证码上岛", 176, 60, 13, s.OnSurface, false, 80)
+	toggle60(&t, 258, 56, codes, func() { a.pushNative("VerificationCodeEnabled", !codes) }).Label("验证码上岛").AccessSelected(codes)
+	Button(p, "返回收件箱", 24, 84, 120, 36, "返回收件箱", "", true, true, func() {
+		m.selectAccount(m.activeID)
+		a.mailOpen = a.mailOpen && a.Page != PageMail60
+		a.Refresh()
+	})
 	Button(p, "添加邮箱", w-144, 84, 120, 36, "添加邮箱", "", false, len(m.accounts) < mailbox.MaxAccounts, func() {
 		m.clearForm()
 		m.adding, m.status = true, ""
@@ -112,6 +122,12 @@ func (a *App) mailAccountPicker() {
 		}
 	}
 	a.mailPageButtons("账户", m.accountPage, len(m.accounts), func(page int) { m.accountPage = page })
+	if entry := m.active(); a.Page == PageMail60 && entry != nil {
+		if m.confirming {
+			Label("将移除 "+entry.account.Address+" 的本机凭据，邮件不受影响。", 24, 425, 12, s.OnSurfaceVariant, false, w-48)
+		}
+		a.mailRemoveActions(entry)
+	}
 }
 
 func (a *App) mailPageButtons(kind string, page, count int, setPage func(int)) {

@@ -49,16 +49,13 @@ func (a *App) addPluginCard(id string) {
 	if a.Shell60 {
 		a.loadCenterLayout()
 		cards := a.layout.OverviewCards
-		if cards == nil {
-			cards = defaultCards60
-		}
 		if containsString(cards, key) {
-			a.pushToast("已经添加到概览")
+			a.pushToast("已经添加到「专注与待办」")
 			return
 		}
 		a.layout.OverviewCards = append(append([]string{}, cards...), key)
 		a.saveCenterLayout60()
-		a.pushToast("已添加到概览")
+		a.pushToast("已添加到「专注与待办」页底部")
 		return
 	}
 	a.loadOverview()
@@ -295,7 +292,9 @@ func (a *App) pluginCard(r overviewRect) {
 	s := &a.Palette.Scheme
 	title := stateString(p, id, "name")
 	a.cardHeader(r, title)
-	IconButton(&a.Palette, "管理插件 "+id, r.x+r.w-50, r.y+10, 32, 32, "more_horiz", false, true, func() { a.navigate(PagePlugins) })
+	if !a.Shell60 {
+		IconButton(&a.Palette, "管理插件 "+id, r.x+r.w-50, r.y+10, 32, 32, "more_horiz", false, true, func() { a.navigate(PagePlugins) })
+	}
 	if p["enabled"] != true || stateString(p, "", "error") != "" {
 		Label("插件未启用或已移除", r.x+20, r.y+80, 13, s.OnSurfaceVariant, false, r.w-40)
 		return

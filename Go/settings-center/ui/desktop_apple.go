@@ -20,10 +20,12 @@ import (
 func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
 	t := theme60(p)
-	split := w >= 920
+	split := w >= 920 || a.widgetSplit60
 	var leftW, rightX, rightW float32
 	if split {
-		rightW = 316
+		if !a.widgetAsideShown {
+			rightW = 316
+		}
 		leftW = w - rightW
 		rightX = x + leftW
 	} else {
@@ -95,7 +97,45 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	ly += 48
 	leftEnd := a.appleWidgetsGridSection(p, s, &t, lx, ly, lw)
 
-	// -------- 右区：316px 固定属性与材质检查器（1px 竖线分割） --------
+	if a.widgetAsideShown {
+		return leftEnd
+	}
+	totalH := max(leftEnd, a.widgetInspector60(p, &t, rightX, y, rightW))
+	ui.Box().Style(style.Position(style.Absolute), style.Left(rightX), style.Top(y), style.Width(1), style.Height(max(float32(clipH), totalH-y)), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+	return totalH
+}
+
+// widgetAsideW60 is the width of the pinned inspector, 0 when the page stacks.
+func (a *App) widgetAsideW60(w float32) float32 {
+	switch {
+	case a.widgetModeTab != 0 || w < widgetSplitMin60:
+		return 0
+	case w < 920:
+		return 280
+	}
+	return 316
+}
+
+const widgetSplitMin60 float32 = 760
+
+// widgetAside60 scrolls on its own, so the options stay in reach however far
+// down the gallery the chosen widget is.
+func (a *App) widgetAside60(t *tokens60, x, w, h float32) {
+	ui.ScrollView().Key("widget-inspector").Scrollbars(false).TrackScroll(a.namedScroll("widget-inspector")).Style(
+		style.Position(style.Absolute), style.Left(x), style.Top(0), style.Width(w), style.Height(h),
+	).Children(func() {
+		ui.Box().Style(style.Width(w), style.Height(max(h, a.widgetInspectorH))).Children(func() {
+			if end := a.widgetInspector60(&a.Palette, t, 0, 0, w); end != a.widgetInspectorH {
+				a.widgetInspectorH = end
+				a.requestAnimFrame()
+			}
+		})
+	})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(0), style.Width(1), style.Height(h), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
+}
+
+// widgetInspector60 holds the options of the selected widget.
+func (a *App) widgetInspector60(p *Palette, t *tokens60, rightX, y, rightW float32) float32 {
 	rx := rightX + 18
 	rw := rightW - 36
 	ry := y + 16
@@ -108,7 +148,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	heading60(selectedLabel, rx, ry, 14.5, t.text, rw)
 	label60("在左侧点击任意组件预览即可选中", rx, ry+22, 12, t.muted, 400, rw)
 	ry += 48
-	Button60(&t, "wl-add", rx, ry, rw, 32, "+ 添加到桌面", "", ButtonKindPrimary, a.widgetLibraryCanAdd(hasSelection), func() {
+	Button60(t, "wl-add", rx, ry, rw, 32, "+ 添加到桌面", "", ButtonKindPrimary, a.widgetLibraryCanAdd(hasSelection), func() {
 		kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
 		if !ok {
 			return
@@ -117,7 +157,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		a.command("widgetAdd", a.widgetAddPayload(kind, resolvedWidgetSize(kind, a.widgetLibrarySize())))
 	}).Key("wl-add").Label("添加到桌面")
 	ry += 44
-	rule60(&t, rightX, ry, rightW)
+	rule60(t, rightX, ry, rightW)
 	ry += 14
 
 	// 小组件视觉主题一键切换（点屿原生 / macOS 主题）
@@ -129,7 +169,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	}
 	heading60("小组件主题", rx, ry, 13, t.text, rw)
 	ry += 24
-	segmented60(&t, []string{"点屿原生", "macOS 主题"}, rx, ry, rw, 30, wtIdx, func(i int) {
+	segmented60(t, []string{"点屿原生", "macOS 主题"}, rx, ry, rw, 30, wtIdx, func(i int) {
 		wt := "default"
 		if i == 1 {
 			wt = "macos"
@@ -137,7 +177,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		a.updateWidgetGlass(map[string]any{"widgetTheme": wt})
 	})
 	ry += 42
-	rule60(&t, rightX, ry, rightW)
+	rule60(t, rightX, ry, rightW)
 	ry += 14
 
 	// 五档光学材质 2 列紧凑网格（3 行共 114px，给检查器底部留足呼吸空白）
@@ -204,7 +244,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		if customHex != "" {
 			pickW = rw - 34 - 66
 		}
-		pickBtn := Button60(&t, pickerKey, rx+34, ry, pickW, 32, hexText, "", ButtonKindSecondary, true, func() {
+		pickBtn := Button60(t, pickerKey, rx+34, ry, pickW, 32, hexText, "", ButtonKindSecondary, true, func() {
 			a.openPickerCallback(pickerKey, widgetKindLabel(targetKind)+" · 彩卡颜色", curRGB, defRGB, func(hex string) {
 				a.setWidgetLibraryCardColor(targetKind, hex)
 			}, func() {
@@ -213,7 +253,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		})
 		a.anchorPicker(pickBtn, pickerKey)
 		if customHex != "" {
-			Button60(&t, "wl-card-color-reset", rx+rw-58, ry, 58, 32, "自动", "", ButtonKindSecondary, true, func() {
+			Button60(t, "wl-card-color-reset", rx+rw-58, ry, 58, 32, "自动", "", ButtonKindSecondary, true, func() {
 				a.setWidgetLibraryCardColor(targetKind, "")
 			})
 		}
@@ -221,7 +261,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	}
 
 	ry += 6
-	rule60(&t, rightX, ry, rightW)
+	rule60(t, rightX, ry, rightW)
 	ry += 14
 
 	// 组件尺寸 3 格紧凑选择
@@ -263,14 +303,14 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	rightLabel60(fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rx+rw-38, ry+4, 38, 12, t.secondary, false)
 	ry += 38
 
-	rule60(&t, rightX, ry, rightW)
+	rule60(t, rightX, ry, rightW)
 	ry += 14
 
 	// 光学玻璃、圆角与桌面网格精调摘要/展开
 	mode, _ := cfg["backdropMode"].(string)
 	isLive := mode == "live"
 	heading60("背景与圆角", rx, ry, 13, t.text, rw-72)
-	Button60(&t, "wg-reset-side", rx+rw-68, ry-3, 68, 24, "恢复默认", "", 2, true, func() {
+	Button60(t, "wg-reset-side", rx+rw-68, ry-3, 68, 24, "恢复默认", "", 2, true, func() {
 		a.updateWidgetGlass(map[string]any{
 			"backdropMode": "wallpaper", "refraction": 0.65, "dispersion": 0.35,
 			"blur": 0.55, "saturation": 1.35, "specularAngle": 135.0,
@@ -284,7 +324,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	if isLive {
 		modeIdx = 1
 	}
-	segmented60(&t, []string{"壁纸直读", "实时背后窗口"}, rx, ry, rw, 28, modeIdx, func(i int) {
+	segmented60(t, []string{"壁纸直读", "实时背后窗口"}, rx, ry, rw, 28, modeIdx, func(i int) {
 		m := "wallpaper"
 		if i == 1 {
 			m = "live"
@@ -299,15 +339,11 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	} else if cpKey == "large" {
 		cpIdx = 2
 	}
-	segmented60(&t, []string{"小圆角", "中圆角", "大圆角"}, rx, ry, rw, 28, cpIdx, func(i int) {
+	segmented60(t, []string{"小圆角", "中圆角", "大圆角"}, rx, ry, rw, 28, cpIdx, func(i int) {
 		a.updateWidgetGlass(map[string]any{"cornerPreset": []string{"small", "medium", "large"}[i]})
 	})
 	ry += 40
-	rightEnd := ry + 16
-
-	totalH := max(leftEnd, rightEnd)
-	ui.Box().Style(style.Position(style.Absolute), style.Left(rightX), style.Top(y), style.Width(1), style.Height(max(float32(clipH), totalH-y)), style.Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))).IgnoreInput(true)
-	return totalH
+	return ry + 16
 }
 
 func boolWeight(cond bool, a, b int) int {

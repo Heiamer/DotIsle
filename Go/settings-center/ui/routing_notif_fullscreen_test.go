@@ -10,7 +10,7 @@ func TestApplyPendingPageFocusCalendarSettings(t *testing.T) {
 	t.Run("Shell60 routes focus calendar and settings", func(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
-		a.Page = PageOverview60
+		a.Page = PageIsland60
 		a.State["calendarSync"] = map[string]any{
 			"settings": map[string]any{"enabled": true},
 		}
@@ -60,8 +60,8 @@ func TestApplyPendingPageFocusCalendarSettings(t *testing.T) {
 		a.State["pendingPage"] = "calendar"
 		a.State["pendingRequestId"] = float64(10)
 		a.applyPendingPage()
-		if a.Page != PageOverview60 {
-			t.Fatalf("disabled calendar extension should fall back to PageOverview60, got %d", a.Page)
+		if a.Page != PageIsland60 {
+			t.Fatalf("disabled calendar extension should fall back to PageIsland60, got %d", a.Page)
 		}
 	})
 
@@ -93,16 +93,14 @@ func TestApplyPendingPageFocusCalendarSettings(t *testing.T) {
 	})
 }
 
-func TestOverviewQuickCardNotificationKeyContract(t *testing.T) {
+func TestNotificationSwitchKeyContract(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Shell60 = true
-	a.Page = PageOverview60
+	a.openSettings(2)
 	a.State["pendingPage"] = ""
 	a.settings()["StartupSignatureEnabled"] = false
 	a.settings()["NotificationsEnabled"] = false
-	a.layoutLoaded = true
-	a.layout.OverviewCards = []string{"quick"}
 
 	type updateEvent struct {
 		key   string
@@ -127,9 +125,9 @@ func TestOverviewQuickCardNotificationKeyContract(t *testing.T) {
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
-	btn, ok := tt.AccessByRole(ui.RoleButton, "系统通知上岛")
+	btn, ok := tt.AccessByRole(ui.RoleButton, "NotificationsEnabled")
 	if !ok {
-		t.Fatal("overview quick card missing '系统通知上岛' toggle button")
+		t.Fatal("notification settings lost their master switch")
 	}
 	cx := btn.Bounds.X + btn.Bounds.W/2
 	cy := btn.Bounds.Y + btn.Bounds.H/2
@@ -160,10 +158,8 @@ func TestFullscreenSuppressionDecoupledFromMasterSwitch(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Shell60 = true
-	a.Page = PageOverview60
+	a.Page = PageIsland60
 	a.Prefs.Island = true
-	a.layoutLoaded = true
-	a.layout.OverviewCards = []string{"quick"}
 
 	// Simulate native snapshot during fullscreen DND:
 	// user master switch enabled=true, runtime window hidden (islandVisible=false),
@@ -192,13 +188,13 @@ func TestFullscreenSuppressionDecoupledFromMasterSwitch(t *testing.T) {
 		t.Fatal("expected a.Prefs.Island to stay true during fullscreen DND")
 	}
 
-	// Render overview quick card and verify the master switch renders in ON state (tok.blue track)
+	// Render the island page and verify the master switch renders in ON state (tok.blue track)
 	// rather than OFF state during fullscreen DND.
 	tt := ui.NewTester(a.View, 1280, 900)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleButton, "灵动岛显示"); !ok {
-		t.Fatal("overview quick card missing '灵动岛显示' toggle button")
+		t.Fatal("island page missing '灵动岛显示' toggle button")
 	}
 
 	// When user explicitly disables the island (islandEnabled=false), master switch must be false.

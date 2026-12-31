@@ -14,19 +14,19 @@ import (
 func (a *App) focus20Page(x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
-	const pad, top, gap = float32(20), float32(16), themes.CardGap60
+	const pad, top, gap = themes.PageX60, themes.PageTop60, themes.CardGap60
 	x, y, w = x+pad, y+top, w-2*pad
 	if w < 720 {
 		a.focusSessionCard60(&t, x, y, w, 520)
 		y += 520 + gap
 		a.todoListCard60(&t, x, y, w, 480)
-		return y + 480
+		return a.todayDetails60(&t, x, y+480+gap, w)
 	}
-	const timerW float32 = 340
-	h := max(float32(clipH)-2*top, 580)
+	timerW := min(float32(440), max(float32(340), w*.32))
+	h := min(max(float32(clipH)-2*top-56, 560), 720)
 	a.todoListCard60(&t, x, y, w-timerW-gap, h)
 	a.focusSessionCard60(&t, x+w-timerW, y, timerW, h)
-	return y + h
+	return a.todayDetails60(&t, x, y+h+gap, w)
 }
 
 var focusModes60 = [...]string{"pomodoro", "countdown", "stopwatch", "workflow"}

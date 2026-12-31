@@ -153,17 +153,27 @@ func TestCalendarPageCOUI17HeaderAndFormSubmit(t *testing.T) {
 	}, 980, 960)
 	tt.Frame()
 
-	for _, want := range []string{"日历同步与灵动岛日程倒计时", "从其他应用导入", "本地 .ics 文件", "Apple iCloud", "飞书日历", "工作会议", "架构评审会", "入会"} {
+	for _, want := range []string{"接下来 24 小时", "我的日历", "同步日历", "工作会议", "架构评审会", "入会", "添加日历"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected calendar workbench text %q: %v", want, tt.Texts())
 		}
 	}
 
-	// 点击顶栏「订阅链接」展开表单，用 webcal:// 提交验证自动规范化为 https://
-	if err := tt.Click("订阅链接"); err != nil {
-		t.Fatalf("failed to click subscription button: %v", err)
+	// 添加日历 → 选择来源 → 填写，webcal:// 自动规范化为 https://
+	view := ui.NewTester(a.viewDynamic(func() {
+		a.calendarHeader60(&tkn, 960, 14)
+		a.calendar60Page(16, 64, 940)
+	}), 980, 960)
+	view.Frame()
+	for _, label := range []string{"添加日历", "导入 飞书日历"} {
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		view.Frame()
 	}
-	tt.Frame()
+	if !a.calendarForm.open || !view.HasText("填写日历信息") {
+		t.Fatalf("choosing a source did not open its form: %v", view.Texts())
+	}
 	a.calendarForm.name = "研发周会"
 	a.calendarForm.rawURL = "webcal://cal.example.com/dev.ics"
 	a.submitCalendarSourceForm()

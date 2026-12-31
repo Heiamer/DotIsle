@@ -14,7 +14,6 @@ const (
 	generalDaily60 generalTarget60 = iota + 1
 	generalIsland60
 	generalBackup60
-	generalHotkeys60
 )
 
 func (a *App) revealGeneralSearch60(query string) {
@@ -24,8 +23,6 @@ func (a *App) revealGeneralSearch60(query string) {
 		a.settingsPanel.generalTarget = generalDaily60
 	case containsFold("紧凑尺寸 恢复尺寸 字体加载 选择字体", query):
 		a.settingsPanel.generalTarget = generalIsland60
-	case containsFold("全局快捷键 快捷键 热键 剪贴板 暂存架 专注计时 快速入会 AI 会话", query):
-		a.settingsPanel.generalTarget = generalHotkeys60
 	default:
 		a.settingsPanel.generalTarget = 0
 		ensureScroll(&a.Scroll[PageSettings]).ScrollTo(0, 0)
@@ -122,26 +119,28 @@ func (a *App) generalDisclosure60(t *tokens60, x, y, w float32, title, detail st
 	}) + themes.CardGap60
 }
 
-func (a *App) generalWindow60(p *Palette, x, y, w float32, setTheme func(string)) float32 {
+func (a *App) generalWindow60(p *Palette, x, y, w float32) float32 {
 	const gap = themes.CardGap60
 	t := theme60(p)
-	y = SectionHeader60(&t, "启动与窗口", "", x, y, w)
 	rows := []leafToggleRow{
 		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
 		{"设置开场动画", "打开控制中心时播放动画，点击可跳过。", "StartupSignatureEnabled", true},
 		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	}
-	card60(&t, x, y, w, float32(len(rows))*themes.RowHeight56+generalChoiceH60(w, 5)+generalChoiceH60(w, 3), themes.RadiusCard60)
+	card60(&t, x, y, w, float32(len(rows))*themes.RowHeight56+generalChoiceH60(w, 4), themes.RadiusCard60)
 	for _, row := range rows {
 		on := a.leafBool(row.key, row.def)
 		y = generalToggle60(&t, x, y, w, row.title, row.detail, row.key, on, true, func() { a.pushNative(row.key, !on) })
 	}
 	startPage := a.leafString("ControlCenterStartPage", "overview")
-	if startPage == "todos" || startPage == "focus" {
+	switch startPage {
+	case "todos", "focus":
 		startPage = "timers"
+	case "overview":
+		startPage = "island"
 	}
-	y = generalChoice60(&t, x, y, w, "控制中心打开页面", [][2]string{{"概览", "overview"}, {"灵动岛", "island"}, {"专注与待办", "timers"}, {"桌面组件", "widgets"}, {"通用设置", "settings"}}, startPage, true, func(value string) { a.pushNative("ControlCenterStartPage", value) })
-	y = generalChoice60(&t, x, y, w, "界面主题", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}}, a.leafString("SettingsTheme", "System"), false, setTheme) + gap + 6
+	y = generalChoice60(&t, x, y, w, "控制中心打开页面", [][2]string{{"灵动岛", "island"}, {"专注与待办", "timers"}, {"桌面组件", "widgets"}, {"通用设置", "settings"}}, startPage, true, func(value string) { a.pushNative("ControlCenterStartPage", value) })
+	y += gap + 6
 	y = SectionHeader60(&t, "快速提醒", "", x, y, w)
 	card60(&t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
 	canQuick := a.Connected || a.onCommand != nil
@@ -150,14 +149,7 @@ func (a *App) generalWindow60(p *Palette, x, y, w float32, setTheme func(string)
 		quickDetail = "连接灵动岛后可解析并创建一句话提醒。"
 	}
 	y = generalAction60(&t, x, y, w, "一句话提醒", quickDetail, "一句话创建提醒", ButtonKindSecondary, canQuick, a.openQuickReminder) + gap
-	hotkey := a.leafString("QuickReminderHotkey", "")
-	if hotkey == "" {
-		hotkey = "尚未设置"
-	}
-	y = a.leafEditRow(p, x, y, w, "QuickReminderHotkey", "全局快捷键", hotkey, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
-	a.revealGeneral60(generalHotkeys60, y+6)
-	y = a.islandHotkeysSection60(&t, x, y+6, w)
-	y = SectionHeader60(&t, "高级设置", "", x, y+6, w)
+	y = SectionHeader60(&t, "更多", "", x, y+6, w)
 	a.revealGeneral60(generalDaily60, y)
 	y = a.generalDisclosure60(&t, x, y, w, "天气与日常", "所在城市、降水提醒与用机时长", &a.general60.dailyOpen, generalDaily60)
 	if a.general60.dailyOpen {
@@ -173,7 +165,7 @@ func (a *App) generalWindow60(p *Palette, x, y, w float32, setTheme func(string)
 		})
 		alerts := a.leafBool("WeatherAlertsEnabled", true)
 		y = generalToggle60(&t, x, y, w, "降水与降雪提醒", "预计提前约两小时提醒，精度取决于天气数据。", "WeatherAlertsEnabled", alerts, true, func() { a.pushNative("WeatherAlertsEnabled", !alerts) })
-		y = generalAction60(&t, x, y, w, "用机时长", "本机累计，锁屏、休眠或连续 5 分钟无操作时暂停。", "查看概览", ButtonKindSecondary, true, func() { a.navigate(PageOverview60) }) + gap
+		y = generalAction60(&t, x, y, w, "用机时长", "本机累计，锁屏、休眠或连续 5 分钟无操作时暂停。", "查看用机时长", ButtonKindSecondary, true, func() { a.navigate(PageFocus60) }) + gap
 	}
 	a.revealGeneral60(generalIsland60, y)
 	// 灵动岛字体与紧凑尺寸设置已统一归位至「灵动岛」主页面，通用设置保持纯净系统选项

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"math"
 	"strconv"
 
 	"dotisle/settings/themes"
@@ -304,9 +306,15 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 	ix := x + pad
 	iy := y + 18
 	heading60("屏幕小条", ix, iy, 15, t.text, innerW-120)
-	Button60(t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
-		a.openSettingsSearchMatch(130)
-	})
+	if !a.Shell60 || a.islandBaseTab != 2 || a.islandAdvSubTab != 1 {
+		Button60(t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
+			if a.Shell60 {
+				a.showIslandGroup60(2, 1)
+				return
+			}
+			a.openSettings(130)
+		})
+	}
 	iy += 24
 	label60("把一排常用信息放在屏幕上，随时都能看到。", ix, iy, 12, t.secondary, 400, innerW)
 	iy += 22
@@ -451,4 +459,53 @@ func (a *App) islandPersistent60(t *tokens60, x, y, w float32) float32 {
 		iy += 8 + 16 + 16
 	}
 	return y + cardH
+}
+
+// islandStripDetails60 holds the finer strip options, shown while the strip is on.
+func (a *App) islandStripDetails60(t *tokens60, x, y, w float32) float32 {
+	cfg := a.persistentConfigSnapshot()
+	if persistentStr(cfg, "mode", "always_on") == "active_only" {
+		return y
+	}
+	set := func(key string, value any) {
+		cfg[key] = value
+		a.commitPersistentConfig(cfg)
+	}
+	y = SectionHeader60(t, "小条细节", "", x, y, w)
+	if persistentStr(cfg, "expand_trigger", "hover") == "hover" {
+		delay := persistentInt(cfg, "hover_expand_delay_ms", 300)
+		y = rangeRow60(t, x, y, w, "停留多久才打开", fmt.Sprintf("%.1f 秒", float64(delay)/1000), func(sx, sy, sw float32) {
+			Slider(&a.Palette, "pm-hover-delay", sx, sy, sw, 28, clamp01(float64(delay-150)/450), true, func(f float64) {
+				set("hover_expand_delay_ms", math.Round(150+clamp01(f)*450))
+			})
+		})
+	}
+	type toggleRow struct {
+		title, detail, key string
+		def                bool
+	}
+	rows := []toggleRow{{"减弱动画", "少一些弹跳和缩放，看起来更安静。", "reduced_motion", false}}
+	title, options := "一行最多显示几个", [][2]string{{"2 个", "2"}, {"4 个", "4"}, {"6 个", "6"}, {"8 个", "8"}}
+	current := fmt.Sprint(persistentInt(cfg, "strip_max_tiles", 10))
+	pick := func(v string) {
+		n, _ := strconv.Atoi(v)
+		set("strip_max_tiles", float64(n))
+	}
+	if persistentStr(cfg, "layout_style", "inline_strip") == "compact_pager" {
+		rows = append(rows, toggleRow{"滚轮切换内容", "用鼠标滚轮切换显示的内容。", "wheel_paging_enabled", true})
+		title, options = "平时显示什么", [][2]string{{"时间日期", "clock"}, {"不显示", "blank"}, {"选中的内容", "widget_pager"}}
+		current = persistentStr(cfg, "idle_content", "clock")
+		pick = func(v string) { set("idle_content", v) }
+	} else {
+		rows = append(rows,
+			toggleRow{"放音乐时自动缩短", "放音乐或计时时，小条自动变短。", "strip_compress_on_media", true},
+			toggleRow{"窗口最大化时变淡", "窗口最大化时自动变淡，减少遮挡。", "avoid_maximized", false})
+	}
+	card60(t, x, y, w, generalChoiceH60(w, len(options))+float32(len(rows))*themes.RowHeight56, 0)
+	y = generalChoice60(t, x, y, w, title, options, current, true, pick)
+	for i, row := range rows {
+		on := persistentBool(cfg, row.key, row.def)
+		y = generalToggle60(t, x, y, w, row.title, row.detail, "pm-"+row.key, on, i < len(rows)-1, func() { set(row.key, !on) })
+	}
+	return y + themes.CardGap60
 }

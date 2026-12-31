@@ -27,7 +27,7 @@ func TestMailAccountsSwitchAndRemoveIndependently(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				t.Cleanup(cancel)
 				return &mailAccountState{account: account, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), loaded: true,
-					status: "已连接 · 只读收件箱", validity: 42, messages: []mailbox.Message{{UID: 7, Subject: subject}}}
+					status: "已连接", validity: 42, messages: []mailbox.Message{{UID: 7, Subject: subject}}}
 			}
 			first, second := fixture(one, "第一个邮箱的验证邮件"), fixture(two, "第二个邮箱的验证邮件")
 			a.mail.accounts = []*mailAccountState{first, second}

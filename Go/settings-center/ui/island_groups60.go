@@ -13,16 +13,26 @@ const (
 	islandMotionStage60 = 6
 )
 
-// Search and in-page navigation share the same base/sub pair.
-var islandAdvanced60 = [...]struct {
+// islandSections60 is the page's single tab row.
+var islandSections60 = [...]struct {
 	name      string
-	tab       uint8
 	base, sub int
 }{
-	{"多屏与交互", 130, 2, 0},
-	{"尺寸与排版", 128, 3, 0},
-	{"材质与取色", 129, 3, 1},
-	{"光效与动效", 131, 3, 2},
+	{"基础", 0, 0},
+	{"模块", 1, 0},
+	{"常驻显示", 2, 1},
+	{"交互", 2, 0},
+	{"外观", 3, 0},
+	{"动效", islandMotionStage60, 0},
+}
+
+func (a *App) islandSection60() int {
+	for i, section := range islandSections60 {
+		if section.base == a.islandBaseTab && (section.base != 2 || section.sub == a.islandAdvSubTab) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (a *App) showIslandGroup60(base, sub int) {
@@ -32,52 +42,61 @@ func (a *App) showIslandGroup60(base, sub int) {
 	a.navigate(PageIsland60)
 }
 
+// openUnifiedIslandSetting maps a settings route to its tab; the finer routes
+// open that tab's details and scroll to them.
 func (a *App) openUnifiedIslandSetting(tab uint8) {
-	if tab == tabIslandProgressStyles {
-		a.showIslandGroup60(islandMotionStage60, 0)
-		return
+	base, sub := 0, 0
+	switch tab {
+	case 128:
+		base = 3
+	case 129:
+		base, sub = 3, 1
+	case 130:
+		base = 2
+	case 131:
+		base, sub = islandMotionStage60, 1
+	case tabIslandProgressStyles:
+		base = islandMotionStage60
 	}
-	for _, section := range islandAdvanced60 {
-		if tab == section.tab {
-			a.showIslandGroup60(section.base, section.sub)
-			return
-		}
+	a.showIslandGroup60(base, sub)
+	a.islandReveal60 = sub == 1
+}
+
+// islandDetails60 is the row that folds a tab's rarely used options.
+func (a *App) islandDetails60(t *tokens60, x, y, w float32, title, detail string) (float32, bool) {
+	open := a.islandAdvSubTab == 1
+	if a.islandReveal60 {
+		a.islandReveal60 = false
+		top := y
+		requestAnimFrame(func() {
+			if a.Page == PageIsland60 && a.islandAdvSubTab == 1 {
+				ensureScroll(&a.Scroll[PageIsland60]).ScrollTo(0, top)
+			}
+		})
 	}
-	a.showIslandGroup60(0, 0)
+	card60(t, x, y, w, themes.RowHeight56, themes.RadiusCard60)
+	y = generalAction60(t, x, y, w, title, detail, boolText(open, "收起细节", "展开细节"), ButtonKindSecondary, true, func() {
+		a.islandAdvSubTab = 1 - a.islandAdvSubTab
+	})
+	return y + themes.CardGap60, open
 }
 
 func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 	const gap = themes.CardGap60
-	group := 0
-	switch a.islandBaseTab {
-	case 1:
-		group = 1
-	case islandMotionStage60:
-		group = 2
-	case 2, 3:
-		group = 3
-	}
-	const tabH float32 = 38
+	group := a.islandSection60()
+	const tabH, actionW float32 = 38, 92
 	quick := a.islandBaseTab == islandQuickConfig60
-	tabs := [...]struct {
-		name string
-		base int
-		w    float32
-	}{
-		{"基础", 0, 62},
-		{"模块", 1, 62},
-		{"动效预演", islandMotionStage60, 84},
-		{"高级设置", 2, 84},
-	}
+	tabs := islandSections60
 	// 内嵌圆角分组胶囊轨道 + 跨重建物理弹簧滑块底托，丝滑切换同级视图且零闪烁
 	const trayPad float32 = 3
 	var totalTabsW float32 = trayPad * 2
-	var tabLefts [len(tabs)]float32
+	var tabLefts, tabWidths [len(tabs)]float32
 	curX := x + trayPad
 	for i, tab := range tabs {
-		tabLefts[i] = curX
-		totalTabsW += tab.w
-		curX += tab.w + 2
+		tabW := textWidth60(tab.name, 13) + 26
+		tabLefts[i], tabWidths[i] = curX, tabW
+		totalTabsW += tabW
+		curX += tabW + 2
 		if i > 0 {
 			totalTabsW += 2
 		}
@@ -90,9 +109,8 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		c := ui.Current()
 		reduced := t.reducedMotion || c.Preferences().ReduceMotion
 		thumbX := namedSpringValue("island-group-x", tabLefts[group], motionSettle, reduced)
-		thumbW := namedSpringValue("island-group-w", tabs[group].w, motionSettle, reduced)
 		thumb := ui.Box().Style(
-			style.Position(style.Absolute), style.Left(thumbX), style.Top(y+trayPad), style.Width(thumbW), style.Height(tabH-trayPad*2),
+			style.Position(style.Absolute), style.Left(thumbX), style.Top(y+trayPad), style.Width(tabWidths[group]), style.Height(tabH-trayPad*2),
 			style.Radius(themes.RadiusControl60), style.Background(Col(t.controlSelected)),
 		).IgnoreInput(true)
 		if t.highContrast {
@@ -102,10 +120,10 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		}
 	}
 	for i, tab := range tabs {
-		i, tab := i, tab
+		tabW := tabWidths[i]
 		selected := group == i && !quick
-		btn := ui.ButtonBase().Key("island-section-"+tab.name).Label(tab.name).AccessSelected(selected).Style(
-			style.Position(style.Absolute), style.Left(tabLefts[i]), style.Top(y+trayPad), style.Width(tab.w), style.Height(tabH-trayPad*2),
+		btn := ui.ButtonBase().Key("island-section-"+tab.name).Label(tab.name).Tooltip(tab.name).AccessSelected(selected).Style(
+			style.Position(style.Absolute), style.Left(tabLefts[i]), style.Top(y+trayPad), style.Width(tabW), style.Height(tabH-trayPad*2),
 			style.Radius(themes.RadiusControl60), style.Cursor(style.CursorPointer), style.Pressed(style.Scale(0.97)),
 			poseOnlySnappy,
 		)
@@ -118,11 +136,11 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		btn.OnClick(wrapClick(func() {
 			if i != group || quick {
 				playSelectCue()
-				a.showIslandGroup60(tab.base, 0)
+				a.showIslandGroup60(tab.base, tab.sub)
 			}
 		}))
 		btn.Children(func() {
-			centered60(tab.name, 0, 0, tab.w, tabH-trayPad*2, 13, ink, weight).IgnoreInput(true)
+			centered60(tab.name, 0, 0, tabW, tabH-trayPad*2, 13, ink, weight).IgnoreInput(true)
 		})
 	}
 	action, target := "快速配置", islandQuickConfig60
@@ -130,26 +148,47 @@ func (a *App) islandGroups60(t *tokens60, x, y, w float32) float32 {
 		action, target = "返回基础", 0
 	}
 	if a.islandBaseTab == 1 {
-		Button60(t, "island-goto-modules", x+w-116, y+3, 116, 32, "管理扩展模块", "", ButtonKindText, true, func() { a.navigate(PageModules60) })
+		Button60(t, "island-goto-modules", x+w-actionW, y+3, actionW, 32, "管理模块", "", ButtonKindText, true, func() { a.navigate(PageModules60) })
 	} else {
-		Button60(t, "island-open-quick", x+w-92, y+3, 92, 32, action, "", ButtonKindSecondary, true, func() { a.showIslandGroup60(target, 0) })
+		Button60(t, "island-open-quick", x+w-actionW, y+3, actionW, 32, action, "", ButtonKindSecondary, true, func() { a.showIslandGroup60(target, 0) })
 	}
 	y += tabH + gap
 	switch a.islandBaseTab {
 	case islandQuickConfig60:
 		return a.islandPresets20(t, x, y, w)
 	case islandMotionStage60:
-		return a.musicStageView60(t, x, y, w)
+		p := &a.Palette
+		y = a.musicStageView60(t, x, y, w) + gap
+		y = a.islandGlow60(p, x, y, w)
+		y, open := a.islandDetails60(t, x, y, w, "形变曲线与弹簧", "展开收起的时长、手感和圆角，默认值适合大多数人。")
+		if open {
+			y = a.islandMotionCurve60(p, x, y, w)
+		}
+		return y
 	case 1:
 		y = a.islandModulesGroup20(t, x, y, w) + gap
-		y = a.islandPersistent60(t, x, y, w) + gap
 		return a.islandModuleRoutingSummary60(t, x, y, w)
-	case 2, 3:
-		return a.islandAdvancedGroup60(t, x, y, w)
-	default:
-		y = a.islandAppearanceGroup20(t, x, y, w) + gap
+	case 3:
+		p := &a.Palette
+		y = a.islandTabSize(p, x, y, w)
+		y = a.islandColors60(p, x, y, w)
+		y, open := a.islandDetails60(t, x, y, w, "颜色与材质细节", "固定颜色、分别设置材质、透明度与磨砂。")
+		if open {
+			y = a.islandMaterialDetails60(p, x, y, w)
+		}
+		return y
+	case 2:
+		if a.islandAdvSubTab == 1 {
+			return a.islandResidentBody60(&a.Palette, x, y, w)
+		}
+		if len(a.multiMonitorDisplays()) > 1 {
+			y = a.islandMultiMonitor60(t, x, y, w) + gap
+			return a.islandInteractionBody60(&a.Palette, x, y, w)
+		}
+		return a.islandMultiMonitor60(t, x, a.islandInteractionBody60(&a.Palette, x, y, w), w)
 	}
-	return a.islandModulesGroup20(t, x, y, w)
+	a.musicCard60(t, x, y, w, 124)
+	return a.islandAppearanceGroup20(t, x, y+124+gap, w)
 }
 
 // islandModuleRoutingSummary60 explains what wins when several things want the island.
@@ -173,25 +212,4 @@ func (a *App) islandModuleRoutingSummary60(t *tokens60, x, y, w float32) float32
 		label60(row[1], x+44, rowY+31, 12, t.muted, 400, w-60)
 	}
 	return y + h
-}
-
-func (a *App) islandAdvancedGroup60(t *tokens60, x, y, w float32) float32 {
-	labels := make([]string, len(islandAdvanced60))
-	selected := 0
-	for i, section := range islandAdvanced60 {
-		labels[i] = section.name
-		if section.base == a.islandBaseTab && (section.base != 3 || section.sub == a.islandAdvSubTab) {
-			selected = i
-		}
-	}
-	segmented60(t, labels, x, y, w, 34, selected, func(i int) {
-		a.openUnifiedIslandSetting(islandAdvanced60[i].tab)
-	})
-	y += 34 + themes.CardGap60
-	tab := islandAdvanced60[selected].tab
-	switch tab {
-	case 130:
-		y = a.islandMultiMonitor60(t, x, y, w) + themes.CardGap60
-	}
-	return a.islandSettingsBody(&a.Palette, x, y, w, tab-TabIslandFirst)
 }

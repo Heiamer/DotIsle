@@ -208,7 +208,6 @@ func TestView60ActiveHeaderOmitsMaximize(t *testing.T) {
 		page int
 	}{
 		{"PageIsland60", PageIsland60},
-		{"PageOverview60", PageOverview60},
 		{"PageFocus60", PageFocus60},
 	}
 	for _, tc := range pages {
@@ -268,7 +267,7 @@ func TestView60ActiveHeaderOmitsMaximize(t *testing.T) {
 func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 	a := applyTestApp60(t)
 	a.Shell60 = true
-	a.Page = PageIsland60
+	a.Page, a.islandBaseTab = PageIsland60, 1
 	a.State["pendingPage"] = ""
 	beforePanics := view60PanicCount.Load()
 	tt := ui.NewTester(a.view60, 1220, 1200)
@@ -425,7 +424,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			}
 
 			// 1. Overview page: verify completed todo check icon, calendar "today" badge, and seekbar knob pixels.
-			a.Page = PageOverview60
+			a.Page = PageFocus60
 			tt := ui.NewTester(a.viewDynamic(a.view60), 1220, 1600)
 			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			tt.Frame()
@@ -451,6 +450,11 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			}
 
 			// Overview music seekbar (overview60.go:432-434): solid-pixel check of knob center vs blue rail.
+			a.Page, a.islandBaseTab = PageIsland60, 0
+			a.Refresh()
+			tt.Frame()
+			tt.Frame()
+			img = tt.Image()
 			seekRect, ok := tt.Find("概览播放进度")
 			if !ok {
 				t.Fatalf("%s: Overview missing music seekbar '概览播放进度'", mode.name)
@@ -478,6 +482,14 @@ func TestRenderedControlsContrast60(t *testing.T) {
 					mode.name, seekFillRGB, seekUnfilledRGB, ratio, mode.minVisual)
 			}
 
+			a.Page = PageFocus60
+			a.Refresh()
+			tt.Frame()
+			tt.Frame()
+			a.Scroll[PageFocus60].ScrollTo(0, a.Scroll[PageFocus60].MaxY())
+			tt.Frame()
+			tt.Frame()
+			img = tt.Image()
 			now := a.now60()
 			monthLabel := fmt.Sprintf("%d 年 %d 月", now.Year(), int(now.Month()))
 			monthRect, ok := tt.Find(monthLabel)

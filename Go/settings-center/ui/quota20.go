@@ -1,11 +1,8 @@
-// DotIsle 6.0 高标准 AI 额度工作台（主时间轴轨道 + 二级数据源与 Hook 一键接入）。
-// - 一级主视图：时间轴轨道总览（1h / 1d / 7d / 30d 时间跨度、按服务商分组的多窗口剩余轨道、历史消耗折线与未来自动重置虚线标尺）+ AI 会话追踪。
-// - 二级子视图：数据源与 Hook 接入（2 列连接检测卡片，覆盖 Antigravity / Codex / Cursor / Claude Code / OpenCode / Qoder / TRAE / CodeBuddy 本机一键检测、每五分钟采集开关与 Hook 一键写入，以及全部 41 个扩展来源目录）。
+// AI 额度的用量时间轴与 AI 会话卡片；剩余额度与来源见 quota_now60.go、quota_sources60.go。
 package ui
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -20,35 +17,6 @@ type quotaTimelinePoint struct {
 	label     string
 	remaining float64
 	resetAt   int64
-}
-
-type quotaCoreToolSpec struct {
-	id       string
-	name     string
-	desc     string
-	localKey string
-	hookTool string // 支持一键配置本地 Hook 的工具键（claude / cursor / gemini）
-	collects bool
-}
-
-var quotaCoreTools60 = [...]quotaCoreToolSpec{
-	{"antigravity", "Antigravity", "agy CLI 1.1.11+ · 模型额度", "antigravity", "gemini", true},
-	{"codex", "Codex", "本地 App Server · 额度窗口与重置", "codex", "", true},
-	{"cursor", "Cursor", "本机账号会话 · 套餐额度与账期", "cursor", "cursor", true},
-	{"claude", "Claude Code", "本地用量记录与会话 Hook 审批", "claude", "claude", true},
-	{"opencode", "OpenCode", "本地 CLI 与 API 额度窗口", "", "", false},
-	{"qoder", "Qoder", "本地 CLI 与官方 Agent SDK 积分", "", "", false},
-	{"trae", "TRAE", "TraeCode 基础与奖励用量监测", "", "", false},
-	{"codebuddy", "CodeBuddy", "CodeBuddy 本机工具检测与积分", "", "", false},
-}
-
-func (a *App) quota20Page(x, y, w float32) float32 {
-	t := theme60(&a.Palette)
-	state, settings := a.quotaState60()
-	if a.quotaSubPage60 == 1 {
-		return a.quotaDataSourcesSubPage60(&t, state, settings, x, y, w)
-	}
-	return a.quotaTimelineMainPage60(&t, state, settings, x, y, w)
 }
 
 func quotaSpanDurationSec60(span int) int64 {
@@ -70,19 +38,12 @@ func quotaFormatResetCountdown60(resetAt int64, now int64) string {
 	}
 	diff := resetAt - now
 	if diff >= 86400 {
-		return fmt.Sprintf("↻ %.1f天", float64(diff)/86400.0)
+		return fmt.Sprintf("%.1f 天后", float64(diff)/86400.0)
 	}
 	if diff >= 3600 {
-		return fmt.Sprintf("↻ %.1f小时", float64(diff)/3600.0)
+		return fmt.Sprintf("%.1f 小时后", float64(diff)/3600.0)
 	}
-	return fmt.Sprintf("↻ %d分钟", max(1, int(diff/60)))
-}
-
-func quotaFormatResetDate60(resetAt int64) string {
-	if resetAt <= 0 {
-		return ""
-	}
-	return time.Unix(resetAt, 0).Format("2006/1/2 15:04")
+	return fmt.Sprintf("%d 分钟后", max(1, int(diff/60)))
 }
 
 // quotaFormatResetShort60 根据与当前日期的关系格式化简明重置时刻（当天显示 21:24，跨天显示 12/31 11:57）。
@@ -163,109 +124,7 @@ func quotaProviderAccent60(t *tokens60, provider string) uint32 {
 	}
 }
 
-// =============================================================================
-// 一级主视图：可拖动时间轴轨道仪表台（含重置节点精确标注）
-// =============================================================================
-
-func (a *App) quotaTimelineMainPage60(t *tokens60, state, settings map[string]any, x, y, w float32) float32 {
-	allReadings := quotaReadings60(state)
-	history := quotaHistoryFromState60(state)
-	pending := state["pending"] == true
-	enabled := settings["enabled"] == true
-	const gap float32 = 14
-	cursor := y
-
-	// 1) 顶部时间轴工具栏（跨度分段 + 回到现在 + 状态徽标 + 刷新 + 进入二级数据源按钮）
-	const barH float32 = 52
-	card60(t, x, cursor, w, barH, themes.RadiusCard60)
-	if a.quotaSpan60 < 0 || a.quotaSpan60 > 3 {
-		a.quotaSpan60 = 2
-	}
-	spanLabels := []string{"1 小时", "1 天", "7 天", "30 天"}
-	segmented60(t, spanLabels, x+14, cursor+10, 232, 32, a.quotaSpan60, func(i int) {
-		a.quotaSpan60 = i
-		a.quotaOffsetSec60 = 0
-		a.requestRebuild()
-	})
-
-	infoX := x + 258
-	if a.quotaOffsetSec60 != 0 {
-		Button60(t, "时间轴回到现在", infoX, cursor+11, 78, 30, "回到现在", "", ButtonKindInset, true, func() {
-			a.quotaOffsetSec60 = 0
-			a.requestRebuild()
-		})
-		infoX += 88
-	}
-
-	statusText := "未启用监控"
-	statusCol := t.muted
-	if pending {
-		statusText = "正在实时采集…"
-		statusCol = t.blue
-	} else if enabled {
-		statusText = fmt.Sprintf("可左右拖动轨道 · 已连 %d 源", len(allReadings))
-		statusCol = t.green
-	}
-	if w >= 760 && infoX+176 < x+w-282 {
-		ui.Box().Style(style.Position(style.Absolute), style.Left(infoX+4), style.Top(cursor+22), style.Width(7), style.Height(7), style.Radius(3.5), style.Background(Col(statusCol))).IgnoreInput(true)
-		label60(statusText, infoX+17, cursor+17, 12, t.secondary, 500, x+w-282-infoX-20).Style(style.Overflow(style.Clip))
-	}
-
-	// 右侧操作组：刷新全部 + 二级「数据源与 Hook 接入」入口
-	Button60(t, "进入数据源与接入", x+w-178, cursor+10, 164, 32, "数据源与 Hook 接入", "tune", ButtonKindPrimary, true, func() {
-		a.quotaSubPage60 = 1
-		a.requestRebuild()
-	})
-	Button60(t, "立即刷新全部", x+w-274, cursor+10, 88, 32, "立即刷新", "refresh", ButtonKindSecondary, a.Connected, func() {
-		a.command("aiQuotaRefresh", nil)
-	})
-	cursor += barH + gap
-
-	// 2) 轨道时间轴主画布
-	cursor = a.quotaTimelineBoard60(t, state, settings, allReadings, history, x, cursor, w) + gap
-
-	// 3) 底部保留本机 AI 会话实时追踪与上岛审批控制
-	cursor = a.quotaSessions60(t, x, cursor, w)
-	return cursor
-}
-
-func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, readings []map[string]any, history []quotaTimelinePoint, x, y, w float32) float32 {
-	// 无已接入来源时：渲染高质感一键扫描引导板
-	if len(readings) == 0 {
-		const emptyH float32 = 176
-		card60(t, x, y, w, emptyH, themes.RadiusCard60)
-		detected, _ := state["detectedTools"].(map[string]any)
-		foundNames := make([]string, 0, 4)
-		for _, spec := range quotaCoreTools60[:4] {
-			if info, ok := detected[spec.id].(map[string]any); ok && info["installed"] == true {
-				foundNames = append(foundNames, spec.name)
-			}
-		}
-		heading60("AI 额度时间轴", x+24, y+22, 16, t.text, 220)
-		desc := "一键检测本机 Antigravity / Codex / Cursor / Claude 实时额度，并在时间轴中追踪每小时、每周消耗与重置节点。"
-		if len(foundNames) > 0 {
-			desc = "已在本机检测到 " + strings.Join(foundNames, "、") + "，点击下方按钮即可一键开启实时额度采集。"
-		}
-		label60(desc, x+24, y+50, 13, t.secondary, 400, w-48)
-
-		Button60(t, "一键检测本机AI工具", x+24, y+104, 196, 38, "一键扫描并读取本机额度", "bolt", ButtonKindPrimary, a.Connected, func() {
-			a.sendQuotaConfig60(settings, map[string]any{
-				"enabled":     true,
-				"antigravity": true,
-				"codex":       true,
-				"cursor":      true,
-				"claude":      true,
-			})
-			a.command("aiQuotaRefresh", nil)
-			a.pushToast("已自动启用本机 AI 工具并开始采集额度")
-		})
-		Button60(t, "前往数据源配置", x+232, y+104, 168, 38, "进入数据源与 Hook 配置", "", ButtonKindSecondary, true, func() {
-			a.quotaSubPage60 = 1
-			a.requestRebuild()
-		})
-		return y + emptyH
-	}
-
+func (a *App) quotaTimelineBoard60(t *tokens60, readings []map[string]any, history []quotaTimelinePoint, x, y, w float32) float32 {
 	const overviewH float32 = 58
 	const rulerH float32 = 30
 	const groupHeadH float32 = 40
@@ -391,7 +250,7 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 	// 轨道表头 + 时间刻度尺
 	rulerY := y + overviewH
 	label60("额度轨道", x+16, rulerY+7, 11.5, t.muted, 600, leftColW-80)
-	rightLabel60("UTC+08:00", x+leftColW-76, rulerY+7, 64, 10.5, t.muted, false)
+	rightLabel60(time.Now().Format("UTC-07:00"), x+leftColW-76, rulerY+7, 64, 10.5, t.muted, false)
 	trackX := x + leftColW
 	trackW := w - leftColW
 	ui.Box().Style(style.Position(style.Absolute), style.Left(trackX), style.Top(rulerY), style.Width(1), style.Height(totalH-overviewH), style.Background(AlphaCol(t.text, 0.08))).IgnoreInput(true)
@@ -440,7 +299,6 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 		provider := stateString(r, "", "provider")
 		name := stateString(r, "AI 来源", "name")
 		plan := stateString(r, "", "plan")
-		status := stateString(r, "", "status")
 		accent := quotaProviderAccent60(t, provider)
 
 		// 服务商分组行
@@ -448,31 +306,13 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 		quotaLogo(t.dark, x+16, curY+10, 20, provider)
 		heading60(name, x+44, curY+11, 13.5, t.text, 120)
 		if plan != "" {
-			pw := min(float32(92), textWidth60(plan, 11)+16)
+			pw := min(float32(120), badgeWidth60(plan))
 			chip60(t, plan, x+44+min(float32(106), textWidth60(name, 13.5)+10), curY+10, pw, 20, accent, false)
 		}
-		// 分组右侧快捷上岛开关与单源刷新
-		if _, hasToggle := quotaIslandSettingKeyFromState60(state, provider); hasToggle {
-			label60("上岛", x+w-156, curY+12, 11.5, t.muted, 400, 32)
-			a.quotaIslandToggle60(t, provider, settings, x+w-124, curY+8)
-		}
-		provCopy := provider
-		Button60(t, "检测 "+name, x+w-78, curY+7, 64, 26, "检测", "", ButtonKindSecondary, a.Connected, func() {
-			a.command("aiQuotaRefresh", map[string]any{"provider": provCopy})
-		})
 		rule60(t, x, curY+groupHeadH-1, w)
 		curY += groupHeadH
 
 		metrics, _ := r["metrics"].([]any)
-		if len(metrics) == 0 {
-			label60("状态", x+20, curY+12, 12.5, t.text, 500, leftColW-32)
-			label60(status, x+20, curY+32, 11.5, t.secondary, 400, leftColW-32).Style(style.Overflow(style.Clip))
-			label60("暂无数值读数 · 请点击右上「检测」或进入数据源页检查配置", trackX+16, curY+21, 12, t.muted, 400, trackW-32)
-			rule60(t, x, curY+trackRowH-1, w)
-			curY += trackRowH
-			continue
-		}
-
 		for mIdx, item := range metrics {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -596,8 +436,8 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 				resetShort := quotaFormatResetShort60(rowReset, nowSec)
 				if rowReset >= winStart && rowReset <= winEnd {
 					rx := trackX + trackW*float32(rowReset-winStart)/float32(spanSec)
-					tagTxt := "↻ " + resetShort + " 重置"
-					tagW := min(float32(154), textWidth60(tagTxt, 10.5)+14)
+					tagTxt := resetShort + " 重置"
+					tagW := min(float32(200), textWidth60(tagTxt, 12)+14)
 					tagX := rx + 6
 					if tagX+tagW > trackX+trackW-44 {
 						tagX = max(trackX+4, rx-tagW-6)
@@ -610,8 +450,8 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 						label60(tagTxt, 7, 2.5, 10.5, t.text, 600, tagW-10).IgnoreInput(true)
 					})
 				} else if rowReset > winEnd {
-					tagTxt := "↻ " + resetShort + " →"
-					tagW := min(float32(210), textWidth60(tagTxt, 10.5)+26)
+					tagTxt := resetShort + " 重置 →"
+					tagW := min(float32(220), textWidth60(tagTxt, 12)+22)
 					targetReset := rowReset
 					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-r-%d-%d", rIdx, mIdx)).Style(
 						style.Position(style.Absolute), style.Left(trackX+trackW-tagW-8), style.Top(curY+29), style.Width(tagW), style.Height(22),
@@ -629,8 +469,8 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 						centered60(tagTxt, 4, 0, tagW-8, 22, 10.5, t.text, 500).IgnoreInput(true)
 					})
 				} else if rowReset < winStart {
-					tagTxt := "← ↻ " + resetShort
-					tagW := min(float32(210), textWidth60(tagTxt, 10.5)+26)
+					tagTxt := "← " + resetShort
+					tagW := min(float32(220), textWidth60(tagTxt, 12)+22)
 					targetReset := rowReset
 					jumpBtn := ui.ButtonBase().Key(fmt.Sprintf("quota-jump-l-%d-%d", rIdx, mIdx)).Style(
 						style.Position(style.Absolute), style.Left(trackX+8), style.Top(curY+29), style.Width(tagW), style.Height(22),
@@ -649,451 +489,12 @@ func (a *App) quotaTimelineBoard60(t *tokens60, state, settings map[string]any, 
 				}
 			}
 
-			rightLabel60("100 %", trackX+trackW-46, curY+5, 38, 10, t.muted, false)
 			rule60(t, x, curY+trackRowH-1, w)
 			curY += trackRowH
 		}
 	}
 
 	return y + totalH
-}
-
-// =============================================================================
-// 二级子视图：数据源连接检测 & Hook 一键接入
-// =============================================================================
-
-func (a *App) quotaDataSourcesSubPage60(t *tokens60, state, settings map[string]any, x, y, w float32) float32 {
-	catalog := quotaList60(state, "catalog")
-	allReadings := quotaReadings60(state)
-	detected, _ := state["detectedTools"].(map[string]any)
-	pending := state["pending"] == true
-	sessionsRaw, _ := a.State["aiSessions"].(map[string]any)
-	hookStatus, _ := sessionsRaw["hookStatus"].(map[string]any)
-
-	const gap float32 = 14
-	cursor := y
-
-	// 1) 二级页顶部导航栏（返回时间轴 + 标题 + 一键配置全部 Hook + 重新检测安装）
-	const headH float32 = 54
-	card60(t, x, cursor, w, headH, themes.RadiusCard60)
-	Button60(t, "返回时间轴", x+12, cursor+11, 104, 32, "返回时间轴", "arrow_back", ButtonKindSecondary, true, func() {
-		a.quotaSubPage60 = 0
-		a.requestRebuild()
-	})
-	heading60("数据源与 Hook 接入", x+128, cursor+16, 15, t.text, 180)
-
-	Button60(t, "重新检测安装", x+w-128, cursor+11, 114, 32, "重新检测安装", "refresh", ButtonKindSecondary, a.Connected, func() {
-		a.command("aiQuotaRefresh", nil)
-		a.pushToast("正在重新扫描本机 AI 工具与最新额度…")
-	})
-	Button60(t, "一键配置全部Hook", x+w-274, cursor+11, 138, 32, "一键配全部 Hook", "bolt", ButtonKindPrimary, a.Connected, func() {
-		a.command("aiSessionInstallHook", map[string]any{"tool": "all"})
-		a.pushToast("已为 Claude / Cursor / Gemini CLI 一键写入点屿 Hook")
-	})
-	cursor += headH + gap
-
-	// 2) 预警阈值与总开关精简控制行
-	cursor = a.quotaThresholdRow60(t, settings, x, cursor, w) + gap
-
-	// 3) 核心 8 大本机 AI 工具 2 列工业连接检测卡片（严格对标图四）
-	cursor = couiCategory60(t, "连接检测 · 核心本机 AI 工具与 Hook", x, cursor, w)
-	readingByProv := make(map[string]map[string]any, len(allReadings))
-	for _, r := range allReadings {
-		if p := stateString(r, "", "provider"); p != "" {
-			readingByProv[p] = r
-		}
-	}
-
-	cols := 2
-	if w < 680 {
-		cols = 1
-	}
-	cardW := (w - gap*float32(cols-1)) / float32(cols)
-
-	// 按行计算动态高度，保证有 4 条模型的 Antigravity 卡片完整展现不裁剪
-	rowCount := (len(quotaCoreTools60) + cols - 1) / cols
-	for rowIdx := 0; rowIdx < rowCount; rowIdx++ {
-		rowH := float32(146)
-		for c := 0; c < cols; c++ {
-			idx := rowIdx*cols + c
-			if idx >= len(quotaCoreTools60) {
-				break
-			}
-			spec := quotaCoreTools60[idx]
-			if r, ok := readingByProv[spec.id]; ok {
-				metrics, _ := r["metrics"].([]any)
-				if len(metrics) > 0 {
-					needH := float32(138 + min(5, len(metrics))*24)
-					if needH > rowH {
-						rowH = needH
-					}
-				}
-			}
-		}
-
-		for c := 0; c < cols; c++ {
-			idx := rowIdx*cols + c
-			if idx >= len(quotaCoreTools60) {
-				break
-			}
-			spec := quotaCoreTools60[idx]
-			cx := x + float32(c)*(cardW+gap)
-			cy := cursor
-			a.renderCoreSourceCard60(t, spec, settings, readingByProv[spec.id], detected, hookStatus, pending, cx, cy, cardW, rowH)
-		}
-		cursor += rowH + gap
-	}
-
-	// 4) 其余 41 个全目录来源（支持分类与关键词搜索，点卡片打开配置弹窗）
-	cursor = a.quotaCatalogFilterBar60(t, len(catalog), x, cursor, w) + 10
-	filteredCatalog := a.filteredQuotaCatalog20(catalog, allReadings)
-	cursor = a.quotaCatalogGrid20(t, settings, filteredCatalog, allReadings, x, cursor, w)
-	return cursor
-}
-
-func (a *App) renderCoreSourceCard60(t *tokens60, spec quotaCoreToolSpec, settings, reading, detected, hookStatus map[string]any, pending bool, x, y, w, h float32) {
-	card60(t, x, y, w, h, themes.RadiusCard60)
-
-	found := false
-	if info, ok := detected[spec.id].(map[string]any); ok {
-		found = info["installed"] == true
-	}
-	metrics, _ := reading["metrics"].([]any)
-	hasData := len(metrics) > 0
-	hooked := spec.hookTool != "" && hookStatus != nil && hookStatus[spec.hookTool] == true
-
-	// 顶部：Logo + 标题 + 状态胶囊（对标图四右上角「可获取 / 待配置 / 未验证 / 仅检测安装」）
-	quotaLogo(t.dark, x+16, y+15, 22, spec.id)
-	heading60(spec.name, x+46, y+16, 14.5, t.text, w-156)
-
-	badgeTxt, badgeCol := "未验证", t.secondary
-	switch {
-	case pending && spec.localKey != "" && settings[spec.localKey] == true:
-		badgeTxt, badgeCol = "检测中", t.blue
-	case hasData:
-		badgeTxt, badgeCol = "可获取", t.green
-	case !spec.collects:
-		if found {
-			badgeTxt, badgeCol = "已找到工具", t.blue
-		} else {
-			badgeTxt, badgeCol = "待配置", t.orange
-		}
-	case !found:
-		badgeTxt, badgeCol = "未找到 CLI", t.orange
-	}
-	bw := textWidth60(badgeTxt, 11.5) + 20
-	chip60(t, badgeTxt, x+w-16-bw, y+14, bw, 22, badgeCol, false)
-
-	// 描述行 + 安装检测结果
-	installStr := "未找到安装"
-	if found {
-		if spec.id == "antigravity" {
-			installStr = "已找到 CLI"
-		} else {
-			installStr = "已找到工具"
-		}
-	}
-	descLine := spec.desc + " · " + installStr
-	if hooked {
-		descLine += " · Hook 已就绪"
-	}
-	label60(descLine, x+16, y+46, 12, t.secondary, 400, w-32).Style(style.Overflow(style.Clip))
-
-	// 中部：多窗口实测额度列表（完全复刻图四 Antigravity 卡片清晰两列对齐！）
-	midY := y + 72
-	if hasData {
-		shown := min(5, len(metrics))
-		for i := 0; i < shown; i++ {
-			m, ok := metrics[i].(map[string]any)
-			if !ok {
-				continue
-			}
-			mLabel := stateString(m, "额度", "label")
-			rem, okRem := stateFloat(m, "remaining")
-			resetF, _ := stateFloat(m, "resetAt")
-			valStr := stateString(m, "—", "value")
-			if okRem {
-				valStr = fmt.Sprintf("%.1f%%", rem)
-				if resetF > 0 {
-					valStr += " · " + quotaFormatResetDate60(int64(resetF)) + " 重置"
-				}
-			}
-			ry := midY + float32(i)*23
-			label60(mLabel, x+16, ry, 12, t.secondary, 500, w*0.44).Style(style.Overflow(style.Clip))
-			rightLabel60(valStr, x+w*0.44, ry, w*0.56-16, 12, t.text, true)
-		}
-	} else {
-		hint := "点击右下角「立即检测」一键拉取本机实时额度"
-		if !spec.collects {
-			hint = "可在下方全部来源目录中配置 API Key 或中转站接入"
-		} else if !found {
-			hint = "未在默认路径发现本机安装；安装并登录后即可一键检测"
-		}
-		if reading != nil {
-			if st := stateString(reading, "", "status"); st != "" && st != "可获取" {
-				hint = "最近状态：" + st
-			}
-		}
-		label60(hint, x+16, midY+4, 11.5, t.muted, 400, w-32).Style(style.Overflow(style.Clip))
-	}
-
-	// 底部操作栏：左「每五分钟采集」+ 右「一键配 Hook」+「立即检测」
-	footY := y + h - 42
-	rule60(t, x+16, footY-6, w-32)
-	if spec.localKey != "" {
-		enabled5m := settings["enabled"] == true && settings[spec.localKey] == true
-		toggle60(t, x+16, footY+3, enabled5m, func() {
-			a.sendQuotaConfig60(settings, map[string]any{
-				"enabled":     true,
-				spec.localKey: !enabled5m,
-			})
-		}).Label(spec.name + " 每五分钟采集").Disabled(!a.Connected)
-		label60("每五分钟采集", x+58, footY+7, 11.5, t.secondary, 500, 88)
-	} else {
-		label60("扩展目录接入", x+16, footY+7, 11.5, t.muted, 400, 96)
-	}
-
-	btnRight := x + w - 16
-	if spec.collects {
-		btnRight -= 82
-		provId := spec.id
-		Button60(t, "立即检测 "+spec.name, btnRight, footY+1, 82, 28, "立即检测", "refresh", ButtonKindSecondary, a.Connected, func() {
-			a.command("aiQuotaRefresh", map[string]any{"provider": provId})
-			a.pushToast("正在检测 " + spec.name + " 实时额度…")
-		})
-		btnRight -= 8
-	}
-	if spec.hookTool != "" {
-		hookLbl := "一键配 Hook"
-		hookKind := ButtonKindInset
-		if hooked {
-			hookLbl = "Hook 已配"
-			hookKind = ButtonKindText
-		}
-		hw := float32(88)
-		btnRight -= hw
-		hkTool := spec.hookTool
-		Button60(t, "配置Hook "+spec.name, btnRight, footY+1, hw, 28, hookLbl, "", hookKind, a.Connected, func() {
-			a.command("aiSessionInstallHook", map[string]any{"tool": hkTool})
-			a.pushToast("已为 " + spec.name + " 写入点屿 Hook 配置")
-		})
-	}
-}
-
-func (a *App) quotaThresholdRow60(t *tokens60, settings map[string]any, x, y, w float32) float32 {
-	const h float32 = 54
-	card60(t, x, y, w, h, themes.RadiusCard60)
-	enabled := settings["enabled"] == true
-	label60("额度监控总开关", x+16, y+17, 13, t.text, 600, 108)
-	toggle60(t, x+126, y+15, enabled, func() {
-		a.sendQuotaConfig60(settings, map[string]any{"enabled": !enabled})
-	}).Label("AI 额度监控").Disabled(!a.Connected)
-
-	fh := 20
-	if v, ok := stateFloat(settings, "fiveHour"); ok {
-		fh = int(math.Round(v))
-	}
-	wk := 10
-	if v, ok := stateFloat(settings, "weekly"); ok {
-		wk = int(math.Round(v))
-	}
-	if w >= 680 {
-		rx := x + w - 16
-		// 每周低额阈值
-		Button60(t, "周加", rx-26, y+13, 26, 28, "+", "", ButtonKindSecondary, a.Connected && wk < 95, func() {
-			a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, wk+5)})
-		})
-		centered60(fmt.Sprintf("%d%%", wk), rx-64, y+13, 38, 28, 12.5, t.text, 500)
-		Button60(t, "周减", rx-90, y+13, 26, 28, "−", "", ButtonKindSecondary, a.Connected && wk > 5, func() {
-			a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, wk-5)})
-		})
-		label60("周低额提醒", rx-162, y+18, 12, t.secondary, 400, 68)
-
-		rx -= 184
-		Button60(t, "5h加", rx-26, y+13, 26, 28, "+", "", ButtonKindSecondary, a.Connected && fh < 95, func() {
-			a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, fh+5)})
-		})
-		centered60(fmt.Sprintf("%d%%", fh), rx-64, y+13, 38, 28, 12.5, t.text, 500)
-		Button60(t, "5h减", rx-90, y+13, 26, 28, "−", "", ButtonKindSecondary, a.Connected && fh > 5, func() {
-			a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, fh-5)})
-		})
-		label60("5h低额提醒", rx-162, y+18, 12, t.secondary, 400, 68)
-	}
-	return y + h
-}
-
-func (a *App) quotaCatalogFilterBar60(t *tokens60, totalCatalog int, x, y, w float32) float32 {
-	const h float32 = 44
-	card60(t, x, y, w, h, themes.RadiusCard60)
-	filters := []string{fmt.Sprintf("全部目录 %d", totalCatalog), "本机 Agent", "聚合中转", "官方 / 网页"}
-	tabX := x + 12
-	for i, label := range filters {
-		i, label := i, label
-		tw := max(float32(76), textWidth60(label, 12.5)+20)
-		tabItem60(t, fmt.Sprintf("quota-tab-%d", i), label, label, tabX, y+5, tw, 34, a.quotaTab60 == i, func() {
-			a.quotaTab60 = i
-		})
-		tabX += tw + 4
-	}
-	if w >= 640 {
-		const searchW float32 = 176
-		sx := x + w - searchW - 12
-		ui.Box().Style(style.Position(style.Absolute), style.Left(sx), style.Top(y+8), style.Width(searchW), style.Height(28), style.Radius(themes.RadiusControl60), style.Background(Col(t.inset)), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))).
-			Children(func() {
-				icon60("search", 8, 6.5, 14, t.muted)
-				qSig := ui.NewSignal(a.quotaSearch60)
-				ui.Effect(func() {
-					v := qSig.Get()
-					if v != a.quotaSearch60 {
-						a.quotaSearch60 = v
-						a.requestRebuild()
-					}
-				})
-				ui.TextInputBase(qSig).
-					Placeholder("筛选扩展来源…").
-					Style(style.Position(style.Absolute), style.Left(26), style.Top(5), style.Width(searchW-32), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
-					Label("搜索 AI 额度来源")
-			})
-	}
-	return y + h
-}
-
-// filteredQuotaCatalog20 根据顶部搜索框与当前分类分段筛选全部 41 个来源模板。
-func (a *App) filteredQuotaCatalog20(catalog, allReadings []map[string]any) []map[string]any {
-	q := strings.ToLower(strings.TrimSpace(a.quotaSearch60))
-	out := make([]map[string]any, 0, len(catalog))
-	for _, entry := range catalog {
-		id := stateString(entry, "", "id")
-		name := stateString(entry, id, "name")
-		mode := stateString(entry, "", "mode")
-		_, hasAgent := entry["suggestedAgent"]
-		suggested := hasAgent && entry["suggestedAgent"] != nil
-
-		if q != "" {
-			hay := strings.ToLower(id + " " + name + " " + mode)
-			if !strings.Contains(hay, q) {
-				continue
-			}
-		}
-		switch a.quotaTab60 {
-		case 1: // 本机 Agent
-			if mode != "local" && !suggested {
-				continue
-			}
-		case 2: // 聚合中转
-			if mode != "relay" && id != "openrouter" {
-				continue
-			}
-		case 3: // 官方 / 网页
-			if mode != "key" && mode != "cloud-ak" && mode != "browser" && mode != "custom" {
-				continue
-			}
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-func quotaModeBadge20(t *tokens60, mode string, suggested bool) (string, uint32) {
-	switch mode {
-	case "local":
-		return "本机免配", t.green
-	case "browser":
-		return "网页登录", t.blue
-	case "relay":
-		return "聚合中转", t.orange
-	case "cloud-ak":
-		return "云账单", t.water
-	case "custom":
-		return "自定义", t.secondary
-	default:
-		if suggested {
-			return "Agent 联动", t.focus
-		}
-		return "API 密钥", t.focus
-	}
-}
-
-// quotaCatalogGrid20 将全部 41 个 AI 与 Agent 来源平铺为 4 列卡片，点击任意卡片直接打开对应配置页。
-func (a *App) quotaCatalogGrid20(t *tokens60, settings map[string]any, catalog, allReadings []map[string]any, x, y, w float32) float32 {
-	if len(catalog) == 0 {
-		const h float32 = 96
-		card60(t, x, y, w, h, themes.RadiusCard60)
-		centered60("没有匹配的 AI 额度来源", x, y+34, w, 24, 14, t.secondary, 500)
-		return y + h
-	}
-
-	readingByProvider := make(map[string]map[string]any, len(allReadings))
-	for _, r := range allReadings {
-		if p := stateString(r, "", "provider"); p != "" {
-			readingByProvider[p] = r
-		}
-	}
-
-	const gap float32 = 12
-	cols := 4
-	if w < 760 {
-		cols = 2
-	} else if w < 940 {
-		cols = 3
-	}
-	cardW := (w - gap*float32(cols-1)) / float32(cols)
-	const cardH float32 = 104
-
-	for i, entry := range catalog {
-		id := stateString(entry, "", "id")
-		name := stateString(entry, id, "name")
-		mode := stateString(entry, "", "mode")
-		suggested := stateString(entry, "", "suggestedAgent")
-		col, row := i%cols, i/cols
-		cx := x + float32(col)*(cardW+gap)
-		cy := y + float32(row)*(cardH+gap)
-
-		btn := ui.ButtonBase().Key("quota-cat-"+id).Style(
-			style.Position(style.Absolute), style.Left(cx), style.Top(cy), style.Width(cardW), style.Height(cardH),
-			style.Radius(themes.RadiusCard60), style.Background(Col(t.surface)), style.Cursor(style.CursorPointer),
-			style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)),
-			style.Hover(style.Background(Col(t.inset))),
-		).Label("接入 " + name)
-		btn.OnClick(func() {
-			v := &a.quotaSources
-			v.open = true
-			cap := parseQuotaProviderCap(entry)
-			if cap.SupportsLocalToggle || !cap.SamplerImplemented {
-				v.selected = ""
-			} else {
-				v.selected = id
-				v.mode = mode
-				v.title = name
-				v.suggestedAgent = suggested
-				v.trigger = suggested
-				v.triggerPage = quotaAgentPage(suggested)
-				v.name, v.site, v.secret, v.accessKey, v.code, v.status = "", "", "", "", "", ""
-			}
-			a.Refresh()
-		})
-
-		badgeText, badgeCol := quotaModeBadge20(t, mode, suggested != "")
-		r, connected := readingByProvider[id]
-
-		btn.Children(func() {
-			quotaLogo(t.dark, 14, 14, 26, id)
-			chip60(t, badgeText, cardW-76, 15, 62, 22, badgeCol, false)
-			heading60(name, 14, 48, 13.5, t.text, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
-			if connected {
-				if pct, ok := quotaPercentValue60(r); ok {
-					label60(fmt.Sprintf("● 已接入 · 剩 %d%%", pct), 14, 72, 12, t.green, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
-				} else {
-					label60("● 已接入 · 点击管理 ›", 14, 72, 12, t.green, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
-				}
-			} else {
-				label60("点击一键接入 ›", 14, 72, 12, t.blue, 500, cardW-28).Style(style.Overflow(style.Clip)).IgnoreInput(true)
-			}
-		})
-	}
-
-	rows := (len(catalog) + cols - 1) / cols
-	return y + float32(rows)*cardH + float32(rows-1)*gap
 }
 
 // quotaSessions60 呈现本地 AI 编程会话追踪、实时状态与 HTTP Hook 交互审批控制。
@@ -1127,7 +528,7 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 	}
 
 	const headerH float32 = 88
-	const rowH float32 = 60
+	const rowH float32 = 64
 	const rowGap float32 = 8
 	bodyH := float32(52)
 	if enabled && len(sessions) > 0 {
@@ -1139,7 +540,7 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 	card60(t, x, y, w, totalH, themes.RadiusCard60)
 
 	heading60("AI 会话追踪", x+18, y+14, 14, t.text, 120)
-	label60("实时追踪本机 Claude / Codex / Gemini 会话与 HTTP Hook 交互审批", x+118, y+16, 12, t.muted, 400, max(float32(120), w-296)).Style(style.Overflow(style.Clip))
+	label60("查看正在运行的工具，并直接审批它的操作", x+118, y+16, 12, t.muted, 400, max(float32(120), w-296)).Style(style.Overflow(style.Clip))
 
 	Button60(t, "刷新会话", x+w-146, y+12, 70, 26, "刷新", "", 1, a.Connected && enabled, func() {
 		a.command("aiSessionRefresh", nil)
@@ -1188,7 +589,7 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 
 	bodyY := y + headerH + 6
 	if !enabled {
-		label60("开启后将仅在检测到真实运行中的本地 AI 编码 Agent 进程与活跃会话时上岛展示", x+18, bodyY+10, 12, t.muted, 400, w-36).Style(style.Overflow(style.Clip))
+		label60("开启后，工具运行时会显示在灵动岛和这里。", x+18, bodyY+10, 12, t.muted, 400, w-36).Style(style.Overflow(style.Clip))
 		return y + totalH
 	}
 	if len(sessions) == 0 {
@@ -1243,7 +644,7 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 		btnRight := x + w - 30
 		if canFocus {
 			btnRight -= 66
-			Button60(t, "跳回 "+title, btnRight, ry+22, 66, 32, "跳回", "", 1, a.Connected, func() {
+			Button60(t, "跳回 "+title, btnRight, ry+16, 66, 32, "跳回", "", 1, a.Connected, func() {
 				a.command("aiSessionFocus", map[string]any{"sessionId": sid})
 			})
 			btnRight -= 8
@@ -1257,25 +658,26 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 				return m
 			}
 			btnRight -= 66
-			Button60(t, "交还终端 "+title, btnRight, ry+22, 66, 32, "交还", "", 1, a.Connected, func() {
+			Button60(t, "交还终端 "+title, btnRight, ry+16, 66, 32, "交还", "", 1, a.Connected, func() {
 				a.command("aiSessionRespond", makeRespondArgs("handoff"))
 			})
 			btnRight -= 8
 			btnRight -= 60
-			Button60(t, "拒绝 "+title, btnRight, ry+22, 60, 32, "拒绝", "", 1, a.Connected, func() {
+			Button60(t, "拒绝 "+title, btnRight, ry+16, 60, 32, "拒绝", "", 1, a.Connected, func() {
 				a.command("aiSessionRespond", makeRespondArgs("reject"))
 			})
 			btnRight -= 8
 			btnRight -= 60
-			Button60(t, "批准 "+title, btnRight, ry+22, 60, 32, "批准", "", 0, a.Connected, func() {
+			Button60(t, "批准 "+title, btnRight, ry+16, 60, 32, "批准", "", 0, a.Connected, func() {
 				a.command("aiSessionRespond", makeRespondArgs("approve"))
 			})
 			btnRight -= 10
 		}
 
 		textMaxW := max(float32(100), btnRight-(x+34))
-		heading60(title, x+32, ry+14, 14, t.text, max(float32(80), textMaxW-82)).Style(style.Overflow(style.Clip))
-		chip60(t, statusLabel, x+32+min(float32(220), max(float32(80), textMaxW-82)), ry+12, 72, 22, statusCol, false)
+		titleW := min(textWidth60(title, 14)+8, max(float32(80), textMaxW-82))
+		heading60(title, x+32, ry+11, 14, t.text, max(float32(80), textMaxW-82)).Style(style.Overflow(style.Clip))
+		chip60(t, statusLabel, x+32+titleW, ry+10, badgeWidth60(statusLabel), 22, statusCol, false)
 
 		detail := "活跃会话监听中"
 		if feedback != "" {
@@ -1285,7 +687,7 @@ func (a *App) quotaSessions60(t *tokens60, x, y, w float32) float32 {
 		} else if tool != "" {
 			detail = "当前工具：" + tool
 		}
-		label60(detail, x+32, ry+42, 12, t.secondary, 400, textMaxW).Style(style.Overflow(style.Clip))
+		label60(detail, x+32, ry+36, 12, t.secondary, 400, textMaxW).Style(style.Overflow(style.Clip))
 	}
 
 	return y + totalH

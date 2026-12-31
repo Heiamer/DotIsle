@@ -3,7 +3,10 @@
 package ui
 
 import (
+	"fmt"
 	"time"
+
+	"dotisle/settings/themes"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -92,6 +95,37 @@ func (a *App) openWindowsNotificationSettings() {
 	a.pushToast("已打开 Windows 系统通知设置")
 }
 
+// notificationsPage60 holds the received records and the inbox side by side as tabs.
+func (a *App) notificationsPage60(x, y, w float32) float32 {
+	t := theme60(&a.Palette)
+	inbox := a.inboxSnapshotMap()
+	const tabH float32 = 38
+	left := x
+	for i, text := range []string{"通知记录", fmt.Sprintf("收件箱 %d", mapIntField(inbox, "unreadCount"))} {
+		tabW := textWidth60(text, 13) + 28
+		tabItem60(&t, fmt.Sprintf("notif-tab-%d", i), []string{"通知记录", "通知收件箱"}[i], text, left, y, tabW, tabH, a.notifTab60 == i, func() {
+			a.notifTab60 = i
+			ensureScroll(&a.Scroll[PageNotifications]).ScrollTo(0, 0)
+			a.requestRebuild()
+		})
+		left += tabW + 4
+	}
+	rule60(&t, x, y+tabH-1, w)
+	canAct := a.Connected || a.onCommand != nil
+	if a.notifTab60 == 1 {
+		on := a.leafBool("NotificationInboxEnabled", true)
+		rightLabel60(boolText(on, "收件箱同步中", "收件箱已停用"), x+w-154, y+10, 104, 12, boolColor(on, t.green, t.muted), false)
+		toggle60(&t, x+w-36, y+5, on, func() {
+			a.pushNative("NotificationInboxEnabled", !on)
+		}).Disabled(!canAct).Label("启用通知收件箱")
+	}
+	y += tabH + themes.SpaceLG60
+	if a.notifTab60 == 1 {
+		return a.shelfInboxTab60(&t, x, y, w, canAct, inbox, shelfListItems60(inbox))
+	}
+	return a.notificationHistory60(&t, x, y, w)
+}
+
 // notificationsPage mirrors notification_center.rs render().
 func (a *App) notificationsPage(x, y, w float32) float32 {
 	p := &a.Palette
@@ -162,13 +196,14 @@ func (a *App) notificationsPage(x, y, w float32) float32 {
 				a.pushToast("再次点击“确认清理？”以清空全部通知记录")
 			}
 		})
-		Label("管理通知暂停、全类型历史与 IM 聚合规则；按未读或验证码集中回看请前往「通知收件箱」。", 2, 42, 12, s.OnSurfaceVariant, false, w-4)
-		ly = 72
-		Segmented(p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) {
+		filters := []string{"全部", "应用通知", "待办", "计时", "设备"}
+		pick := func(index int) {
 			noticeFilter = uint8(index)
 			a.requestRebuild()
-		})
-		ly += 56
+		}
+		Label("管理通知暂停、全类型历史与 IM 聚合规则；按未读或验证码集中回看请前往「通知收件箱」。", 2, 42, 12, s.OnSurfaceVariant, false, w-4)
+		Segmented(p, 0, 72, w, filters, int(noticeFilter), pick)
+		ly = 128
 		if banner {
 			detail := stateString(a.State, "连接后显示 Windows 通知访问状态", "notificationState", "message")
 			Panel(p, 0, ly, w, 72, s.High)

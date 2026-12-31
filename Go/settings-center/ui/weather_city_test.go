@@ -52,9 +52,11 @@ func cityTestApp(t *testing.T) *App {
 
 func TestOverviewWeatherCanReopenAfterDismissal(t *testing.T) {
 	a := cityTestApp(t)
-	a.Shell60, a.Page, a.cityPromptAsked = true, PageOverview60, true
+	a.Shell60, a.Page, a.cityPromptAsked = true, PageFocus60, true
 	a.State["systemMetrics"] = map[string]any{"cpuPercent": float64(0), "memoryPercent": float64(58)}
 	tt := ui.NewTester(a.View, 1220, 1200)
+	tt.Frame()
+	a.Scroll[PageFocus60].ScrollTo(0, a.Scroll[PageFocus60].MaxY())
 	tt.Frame()
 	if err := tt.Click("设置天气城市"); err != nil {
 		t.Fatal(err)

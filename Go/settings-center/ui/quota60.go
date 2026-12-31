@@ -4,52 +4,14 @@
 package ui
 
 import (
-	"cmp"
 	"fmt"
-	"math"
-	"slices"
 	"strings"
-
-	s "github.com/egoist/mygo/style"
 )
 
 func (a *App) quotaState60() (map[string]any, map[string]any) {
 	state, _ := a.State["aiQuota"].(map[string]any)
 	settings, _ := state["settings"].(map[string]any)
 	return state, settings
-}
-
-func (a *App) quotaAgents60(t *tokens60, x, y, w float32, state, settings map[string]any, readings []map[string]any) {
-	agents := quotaLocalToggleList(state)
-	cardH := max(float32(285), float32(76)+float32(len(agents))*52)
-	card60(t, x, y, w, cardH, 14)
-	heading60("本机 Agent 自动上岛", x+20, y+18, 14, t.text, w-40)
-	label60("零配置读取本地认证与实时余量", x+20, y+39, 12, t.secondary, 400, w-40)
-	for i, agent := range agents {
-		rowY := y + 64 + float32(i)*52
-		quotaLogo(t.dark, x+20, rowY+9, 28, agent.ID)
-		label60(quotaAgentDisplayName60(agent), x+58, rowY+4, 13, t.text, 600, w-130)
-		detail, ink := "等待连接", t.secondary
-		for _, row := range readings {
-			if stateString(row, "", "provider") != agent.ID {
-				continue
-			}
-			detail = stateString(row, detail, "plan")
-			if status := stateString(row, "", "status"); status != "" {
-				if quotaNeedsAuth60(status) {
-					detail, ink = status, t.red
-				} else if detail == "等待连接" {
-					detail = status
-				}
-			}
-			break
-		}
-		label60(detail, x+58, rowY+25, 12, ink, 400, w-130).Style(s.Overflow(s.Clip))
-		a.quotaIslandToggle60(t, agent.ID, settings, x+w-60, rowY+12)
-		if i < len(agents)-1 {
-			rule60(t, x+20, rowY+50, w-40)
-		}
-	}
 }
 
 func (a *App) sendQuotaConfig60(settings map[string]any, overrides map[string]any) {
@@ -103,33 +65,6 @@ func quotaNeedsAuth60(status string) bool {
 	return false
 }
 
-func quotaPercentValue60(row map[string]any) (int, bool) {
-	for _, key := range []string{"fiveHour", "weekly"} {
-		if value, ok := stateFloat(row, key); ok && value >= 0 && value <= 100 {
-			return int(math.Round(value)), true
-		}
-	}
-	if metrics, ok := row["metrics"].([]any); ok {
-		for _, raw := range metrics {
-			metric, _ := raw.(map[string]any)
-			if token, ok := metric["tokenQuota"].(map[string]any); ok {
-				remaining, rok := stateFloat(token, "remaining")
-				total, tok := stateFloat(token, "total")
-				if rok && tok && total > 0 {
-					return int(math.Round(remaining / total * 100)), true
-				}
-			}
-			if value := stateString(metric, "", "value"); strings.HasSuffix(value, "%") {
-				var percent int
-				if n, err := fmt.Sscanf(value, "%d%%", &percent); err == nil && n > 0 {
-					return percent, true
-				}
-			}
-		}
-	}
-	return 0, false
-}
-
 func quotaDetailText60(row map[string]any) string {
 	if metrics, ok := row["metrics"].([]any); ok && len(metrics) > 0 {
 		metric, _ := metrics[0].(map[string]any)
@@ -163,61 +98,6 @@ func quotaCompactNumber60(value float64) string {
 		}
 	}
 	return fmt.Sprintf("%.0f", value)
-}
-
-func (a *App) filteredQuotaReadings60(state map[string]any) []map[string]any {
-	readings := quotaReadings60(state)
-	query := strings.ToLower(strings.TrimSpace(a.quotaSearch60))
-	filtered := []map[string]any{}
-	for _, row := range readings {
-		name := strings.ToLower(stateString(row, "", "name"))
-		provider := strings.ToLower(stateString(row, "", "provider"))
-		if query != "" && !strings.Contains(name, query) && !strings.Contains(provider, query) {
-			continue
-		}
-		if !a.quotaTabMatches60(state, row) {
-			continue
-		}
-		filtered = append(filtered, row)
-	}
-	slices.SortStableFunc(filtered, func(a, b map[string]any) int {
-		pa, oka := quotaPercentValue60(a)
-		pb, okb := quotaPercentValue60(b)
-		if !oka {
-			pa = -1
-		}
-		if !okb {
-			pb = -1
-		}
-		return cmp.Compare(pb, pa)
-	})
-	return filtered
-}
-
-func (a *App) quotaTabMatches60(state map[string]any, row map[string]any) bool {
-	if a.quotaTab60 == 0 {
-		return true
-	}
-	provider := stateString(row, "", "provider")
-	mode, suggested := "", false
-	for _, entry := range quotaList60(state, "catalog") {
-		if stateString(entry, "", "id") == provider {
-			mode = stateString(entry, "", "mode")
-			if _, ok := entry["suggestedAgent"]; ok && entry["suggestedAgent"] != nil {
-				suggested = true
-			}
-			break
-		}
-	}
-	switch a.quotaTab60 {
-	case 1:
-		return mode == "local" || suggested
-	case 2:
-		return mode == "relay"
-	case 3:
-		return mode == "key" || mode == "cloud-ak" || mode == "browser" || mode == "custom"
-	}
-	return true
 }
 
 // quotaProviderCap 表示由 C++ aiQuota.catalog 下发的单一事实能力元数据。
@@ -392,16 +272,4 @@ func quotaIslandSettingKey60(provider string) (settingKey string, supported bool
 		}
 	}
 	return "", false
-}
-
-func (a *App) quotaIslandToggle60(t *tokens60, provider string, settings map[string]any, x, y float32) {
-	state, _ := a.quotaState60()
-	settingKey, supported := quotaIslandSettingKeyFromState60(state, provider)
-	if !supported || settingKey == "" {
-		return
-	}
-	on := settings[settingKey] == true
-	toggle60(t, x, y, on, func() {
-		a.sendQuotaConfig60(settings, map[string]any{settingKey: !on, "enabled": true})
-	})
 }

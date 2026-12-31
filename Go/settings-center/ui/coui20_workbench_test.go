@@ -37,12 +37,12 @@ func TestCOUI17AllUpgradedPagesRenderCleanly(t *testing.T) {
 	}{
 		{"island20", func() { a.island20Page(16, 16, 940) }, "30 秒教程"},
 		{"modulesHub", func() { a.modulesHubPage(16, 16, 940) }, "暂存架与剪贴板"},
-		{"settingsInline", func() { a.settingsInlinePage60(16, 16, 940) }, "通用与窗口"},
+		{"settingsInline", func() { a.settingsInlinePage60(16, 16, 940) }, "启动与窗口"},
 		{"focus20", func() { a.focus20Page(16, 16, 940) }, "待办清单"},
 		{"health20", func() { a.health20Page(16, 16, 940) }, "喝水提醒"},
 		{"quota20", func() { a.quota20Page(16, 16, 940) }, "AI 会话追踪"},
-		{"calendar60", func() { a.calendar60Page(16, 16, 940) }, "日历同步与灵动岛日程倒计时"},
-		{"mail20", func() { a.mail20Page(16, 16, 940) }, "智能邮箱助手"},
+		{"calendar60", func() { a.calendar60Page(16, 16, 940) }, "从哪里添加日历"},
+		{"mail20", func() { a.mail20Page(16, 16, 940) }, "快速接入邮箱"},
 	}
 
 	for _, tc := range pages {
