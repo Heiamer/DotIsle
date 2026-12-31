@@ -754,6 +754,22 @@ void testSecondaryDpiAndCrossMonitorSideDockPayload() {
         CHECK(withBaseline.triggerWindow == 0x5002);
         CHECK(withBaseline.reason == TransitionReason::EnteredFromZOrderBaseline);
 
+        // 关闭后在任务栏/控制中心获得焦点时重开，不得用基线扫描复活旧全屏目标。
+        guard.reset();
+        for (const auto role : {WindowRole::SystemTransient, WindowRole::ControlCenter,
+                                WindowRole::DotIsleSelf, WindowRole::DesktopShell}) {
+            auto transientInput = evalIn;
+            transientInput.foreground = fgSecondary;
+            transientInput.foreground.monitor = primaryMonId;
+            transientInput.foreground.role = role;
+            const auto transient = evaluateWithOptionalBaseline(guard, transientInput, true, zOrder);
+            CHECK(!transient.active);
+            CHECK(guard.triggerWindow() == 0);
+            guard.reset();
+        }
+        const auto reseeded = evaluateWithOptionalBaseline(guard, evalIn, true, zOrder);
+        CHECK(reseeded.active);
+
         // 全屏窗口关闭后自动退出抑制
         WindowSnapshot closedFs = bgBorderlessFs;
         closedFs.exists = false;

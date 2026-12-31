@@ -534,7 +534,8 @@ fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
         input.remembered = collectFullscreenWindowSnapshot(rememberedHwnd, selfWindow);
     }
 
-    if (!allowBaselineScan || !enabled || guard.triggerWindow() != 0) {
+    if (!allowBaselineScan || !enabled || guard.triggerWindow() != 0 ||
+        input.foreground.role != fullscreen::WindowRole::NormalApp) {
         return guard.evaluate(input);
     }
 

@@ -328,7 +328,8 @@ constexpr EvaluationResult evaluateWithOptionalBaseline(
     bool allowBaselineScan,
     const CandidateRange& zOrderSnapshots) noexcept {
     EvaluationResult res = guard.evaluate(in);
-    if (!allowBaselineScan || !in.enabled || res.active || guard.triggerWindow() != 0) {
+    if (!allowBaselineScan || !in.enabled || res.active || guard.triggerWindow() != 0 ||
+        in.foreground.role != WindowRole::NormalApp) {
         return res;
     }
     for (const auto& snap : zOrderSnapshots) {
