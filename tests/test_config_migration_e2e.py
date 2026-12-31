@@ -239,21 +239,21 @@ class ConfigMigrationE2ETests(unittest.TestCase):
             if prebuilt is not None and prebuilt.is_file():
                 run_res = subprocess.run([str(prebuilt)], capture_output=True, text=True, check=False)
                 self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
-                self.assertIn("all 18 test suites passed", run_res.stdout)
+                self.assertIn("all 27 test suites passed", run_res.stdout)
             else:
                 with tempfile.TemporaryDirectory(prefix="dotisle_cpp_e2e_") as tmp:
                     bin_path = Path(tmp) / "config_backup_test.exe"
                     self._compile_cpp_backup_binary([CPP_BACKUP_CPP, CPP_BACKUP_TEST], bin_path)
                     run_res = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
                     self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
-                    self.assertIn("all 18 test suites passed", run_res.stdout)
+                    self.assertIn("all 27 test suites passed", run_res.stdout)
         else:
             with tempfile.TemporaryDirectory(prefix="dotisle_cpp_e2e_") as tmp:
                 bin_path = Path(tmp) / "config_backup_test"
                 self._compile_cpp_backup_binary([CPP_BACKUP_CPP, CPP_BACKUP_TEST], bin_path, asan=True)
                 run_res = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
                 self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
-                self.assertIn("all 18 test suites passed", run_res.stdout)
+                self.assertIn("all 27 test suites passed", run_res.stdout)
 
         # 2. 强制执行 Go prefs 测试（严禁静默跳过）
         go_bin = self._find_go_bin()
