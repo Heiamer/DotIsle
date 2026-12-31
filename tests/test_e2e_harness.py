@@ -270,6 +270,8 @@ class MockExpandedIpcPipe:
             return {"success": True, "unskipped": True}
         if command == "perfDiagnostics":
             return {"success": True, "snapshotFullHits": 1}
+        if command == "widgetPeekToggle":
+            return {"success": True, "widgetPeekPulse": 1}
         return {"success": False, "message": "当前原生版不支持该命令"}
 
 

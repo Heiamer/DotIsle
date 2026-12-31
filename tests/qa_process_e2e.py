@@ -123,6 +123,7 @@ EXPANDED_IPC_COMMANDS: tuple[str, ...] = (
     "updateSkip",
     "updateUnskip",
     "perfDiagnostics",
+    "widgetPeekToggle",
 )
 
 
@@ -140,6 +141,8 @@ def build_legacy_upgrade_settings() -> dict[str, Any]:
         "TaskbarStyle": "InvalidLegacyStyle",
         "TaskbarDockAlign": "InvalidLegacyAlign",
         "HiddenDisplay": "InvalidLegacyHidden",
+        "MusicCardMode": "InvalidLegacyMusicMode",
+        "DesktopWidgetGlass": {"widgetTheme": "invalidLegacyTheme"},
         "IslandOpacity": 250,
         "TopFraction": 1.5,
         "CenterX": 1.5,
@@ -538,6 +541,15 @@ def verify_upgrade_contract(
     result.record("upgrade: 修正无效 TaskbarStyle", cfg.get("TaskbarStyle") == "Transparent", f"got={cfg.get('TaskbarStyle')!r}")
     result.record("upgrade: 修正无效 TaskbarDockAlign", cfg.get("TaskbarDockAlign") == "Auto", f"got={cfg.get('TaskbarDockAlign')!r}")
     result.record("upgrade: 修正无效 HiddenDisplay", cfg.get("HiddenDisplay") == "Strip", f"got={cfg.get('HiddenDisplay')!r}")
+    if "MusicCardMode" in cfg:
+        result.record("upgrade: 修正无效 MusicCardMode", cfg.get("MusicCardMode") == "Split", f"got={cfg.get('MusicCardMode')!r}")
+    widget_glass = cfg.get("DesktopWidgetGlass")
+    if isinstance(widget_glass, dict) and "widgetTheme" in widget_glass:
+        result.record(
+            "upgrade: 修正无效 DesktopWidgetGlass.widgetTheme",
+            widget_glass.get("widgetTheme") == "default",
+            f"got={widget_glass.get('widgetTheme')!r}",
+        )
     result.record("upgrade: 规范化 IslandOpacity<=100", float(cfg.get("IslandOpacity", -1)) == 100.0, f"got={cfg.get('IslandOpacity')!r}")
     result.record("upgrade: 规范化 TopFraction<=0.95", abs(float(cfg.get("TopFraction", -1)) - 0.95) < 1e-6, f"got={cfg.get('TopFraction')!r}")
     result.record("upgrade: 规范化 CenterX<=0.95", abs(float(cfg.get("CenterX", -1)) - 0.95) < 1e-6, f"got={cfg.get('CenterX')!r}")
@@ -1215,6 +1227,13 @@ def verify_expanded_ipc_commands_contract(
         "ipc: perfDiagnostics 在测试管道返回缓存诊断指标",
         r_perf.get("success") is True and "snapshotFullHits" in r_perf,
         str(r_perf)[:160],
+    )
+
+    r_peek = client.request("widgetPeekToggle")
+    res.record(
+        "ipc: widgetPeekToggle 顶层速览触发成功",
+        r_peek.get("success") is True,
+        str(r_peek)[:140],
     )
 
     # 9. 畸形 JSON / 非对象 JSON / 未知命令负向校验与服务存活验证

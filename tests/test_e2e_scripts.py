@@ -89,6 +89,8 @@ class MockUpgradePipe:
             "TaskbarStyle": "Transparent",
             "TaskbarDockAlign": "Auto",
             "HiddenDisplay": "Strip",
+            "MusicCardMode": "Split",
+            "DesktopWidgetGlass": {"widgetTheme": "default"},
             "IslandOpacity": 100,
             "TopFraction": 0.95,
             "CenterX": 0.95,
@@ -178,6 +180,8 @@ class ProcessE2eScriptTests(unittest.TestCase):
     def test_upgrade_contract_rejects_unnormalized_display_settings(self) -> None:
         for field_name, bad_val in (
             ("HiddenDisplay", "InvalidLegacyHidden"),
+            ("MusicCardMode", "InvalidLegacyMusicMode"),
+            ("DesktopWidgetGlass", {"widgetTheme": "invalidLegacyTheme"}),
             ("TaskbarDockAlign", "InvalidLegacyAlign"),
             ("IslandOpacity", 250),
             ("TopFraction", 1.5),

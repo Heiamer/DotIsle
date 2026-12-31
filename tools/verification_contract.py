@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -257,7 +258,7 @@ def verify_version_consistency(
         block_comment_re = re.compile(r"/\*.*?\*/", re.DOTALL)
         cpp_violations: list[str] = []
         for src_file in sorted(cpp_src_dir.rglob("*")):
-            if not src_file.is_file() or src_file.suffix.lower() not in {".h", ".hpp", ".c", ".cpp"}:
+            if not src_file.is_file() or src_file.suffix.lower() not in {".h", ".hpp", ".c", ".cpp", ".inl"}:
                 continue
             raw_text = src_file.read_text(encoding="utf-8", errors="replace")
             no_blocks = block_comment_re.sub(lambda m: "\n" * m.group(0).count("\n"), raw_text)
@@ -303,13 +304,75 @@ def verify_version_consistency(
     check_regex("Go/settings-center/resources.rc", "PRODUCTVERSION", r"^\s*PRODUCTVERSION\s+([0-9]+,[0-9]+,[0-9]+,[0-9]+)", comma_version, flags=re.MULTILINE)
     check_regex("Go/settings-center/resources.rc", "FileVersion", r'VALUE\s+"FileVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)\\0"')
     check_regex("Go/settings-center/resources.rc", "ProductVersion", r'VALUE\s+"ProductVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)\\0"')
-    check_regex(
-        "Go/settings-center/app.manifest",
-        "assemblyIdentity.version",
-        r"""<assemblyIdentity\b[^>]*\bversion\s*=\s*['"]([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)['"]""",
-        f"{base_version}.0",
-        flags=re.DOTALL,
-    )
+    manifest_rel = "Go/settings-center/app.manifest"
+    manifest_path = repo_root / manifest_rel
+    if not manifest_path.is_file():
+        record(manifest_rel, "Common-Controls.version", "<missing>", "6.0.0.0", False, f"缺少清单文件: {manifest_rel}")
+    else:
+        def _local_tag(tag: str) -> str:
+            return tag.split("}", 1)[1] if "}" in tag else tag
+
+        try:
+            manifest_root = ET.fromstring(manifest_path.read_text(encoding="utf-8", errors="replace"))
+        except ET.ParseError as exc:
+            record(
+                manifest_rel,
+                "xml_syntax",
+                f"<parse-error: {exc}>",
+                "valid-xml",
+                False,
+                f"清单 XML 解析失败 ({manifest_rel}): {exc}",
+            )
+        else:
+            common_ctrl_versions: list[str] = []
+            for dep in manifest_root:
+                if _local_tag(dep.tag) != "dependency":
+                    continue
+                for dep_asm in dep:
+                    if _local_tag(dep_asm.tag) != "dependentAssembly":
+                        continue
+                    for ident in dep_asm:
+                        if _local_tag(ident.tag) == "assemblyIdentity" and ident.attrib.get("name") == "Microsoft.Windows.Common-Controls":
+                            common_ctrl_versions.append(ident.attrib.get("version", "<missing>"))
+
+            if not common_ctrl_versions:
+                record(
+                    manifest_rel,
+                    "Common-Controls.version",
+                    "<not-found>",
+                    "6.0.0.0",
+                    False,
+                    f"{manifest_rel} 缺少 Microsoft.Windows.Common-Controls 依赖声明",
+                )
+            else:
+                cc_ver = common_ctrl_versions[0]
+                cc_ok = all(v == "6.0.0.0" for v in common_ctrl_versions)
+                record(
+                    manifest_rel,
+                    "Common-Controls.version",
+                    cc_ver if len(common_ctrl_versions) == 1 else ", ".join(common_ctrl_versions),
+                    "6.0.0.0",
+                    cc_ok,
+                    ""
+                    if cc_ok
+                    else (
+                        f"{manifest_rel} 中 Microsoft.Windows.Common-Controls 版本必须固定为 Win32 SxS "
+                        f"要求的 6.0.0.0（当前为 {', '.join(common_ctrl_versions)}）"
+                    ),
+                )
+
+            top_identities = [child for child in manifest_root if _local_tag(child.tag) == "assemblyIdentity"]
+            for idx, top_ident in enumerate(top_identities):
+                top_ver = top_ident.attrib.get("version", "<missing>")
+                top_expected = f"{base_version}.0"
+                field_name = "assemblyIdentity.version" if idx == 0 else f"assemblyIdentity[{idx}].version"
+                record(
+                    manifest_rel,
+                    field_name,
+                    top_ver,
+                    top_expected,
+                    top_ver == top_expected,
+                )
     check_regex("Go/settings-center/consent/consent_windows.go", "fallback_version", r'return\s+"([0-9]+\.[0-9]+\.[0-9]+)"')
     check_regex("Go/settings-center/diagnostics/bundle.go", "fallback_version", r'ver\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
     check_regex("Go/settings-center/prefs/backup_migration.go", "MigrationAppVersion", r'MigrationAppVersion\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')

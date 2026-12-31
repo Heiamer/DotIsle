@@ -739,6 +739,10 @@ class DotIsleClient:
         """启动 launcher 类型桌面组件。"""
         return self.command("widgetLaunch", {"id": widget_id})
 
+    def widget_peek_toggle(self) -> dict[str, Any]:
+        """切换桌面小组件顶层速览（Peek）状态。"""
+        return self.command("widgetPeekToggle")
+
     def overview_widget_set(self, kind: str, *, config: dict[str, Any] | None = None,
                             widget_id: str | None = None) -> dict[str, Any]:
         payload = _compact({"kind": kind, "config": config or {}, "id": widget_id})

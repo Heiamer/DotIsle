@@ -203,6 +203,35 @@ class PowerShellAndPythonSecurityHardeningTests(unittest.TestCase):
             with self.assertRaises(dotisle.DotIsleError):
                 dotisle.validate_loopback_base_url(bad)
 
+    def test_python_sdk_widget_peek_toggle_and_command_coverage_ratchet(self):
+        self.assertTrue(
+            callable(getattr(dotisle.DotIsleClient, "widget_peek_toggle", None)),
+            "DotIsleClient 必须提供 widget_peek_toggle() 便捷方法",
+        )
+        py_src = (PY_SDK_DIR / "dotisle" / "__init__.py").read_text(encoding="utf-8")
+        invoked_cmds = set(re.findall(r'self\.command\(\s*"([A-Za-z]+)"', py_src))
+        # set_island_state 动态分发 expand / collapse / toggleVisibility
+        for mapped in ("expand", "collapse", "toggleVisibility"):
+            if f'"{mapped}"' in py_src:
+                invoked_cmds.add(mapped)
+
+        # widgets 分组所有命令必须 100% 拥有 Python SDK 便捷方法
+        widget_cmds = set(dotisle.COMMANDS["widgets"])
+        missing_widget_cmds = sorted(widget_cmds - invoked_cmds)
+        self.assertEqual(
+            missing_widget_cmds,
+            [],
+            f"Python SDK 缺少 widgets 分组命令封装: {missing_widget_cmds}",
+        )
+        # 棘轮下限：已封装的公开命令数不得回退（防止新增命令只加到 COMMANDS 却漏写方法）
+        all_cmds = {cmd for cmds in dotisle.COMMANDS.values() for cmd in cmds}
+        covered = invoked_cmds & all_cmds
+        self.assertGreaterEqual(
+            len(covered),
+            76,
+            f"Python SDK 便捷方法覆盖命令数回退: {len(covered)} < 76",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

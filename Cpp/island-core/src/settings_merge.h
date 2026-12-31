@@ -759,6 +759,12 @@ inline backup::JsonValue normalizeSettingsJsonValue(
        it->second.asString() != "Dark")) {
     dst["SettingsTheme"] = backup::JsonValue(std::string("System"));
   }
+  if (auto it = dst.find("MusicCardMode");
+      it == dst.end() || !it->second.isString() ||
+      (it->second.asString() != "Split" && it->second.asString() != "LyricsOnly" &&
+       it->second.asString() != "PlayerOnly")) {
+    dst["MusicCardMode"] = backup::JsonValue(std::string("Split"));
+  }
   {
     auto &glassVal = dst["DesktopWidgetGlass"];
     if (!glassVal.isObject()) {

@@ -35,7 +35,7 @@ print(event["index"], event["option"])
 | 系统 | `toggle_mic_mute()` `widget_volume()` `weather_set_city()` `weather_locate()` `weather_refresh()` `collect_logs()` `synchronize()` `clear_error()` `usb_list()` `usb_eject()` `usb_open()` `system_toggle_status()` `system_toggle()` |
 | 设置 | `open_settings()` `open_focus_settings()` `update_setting()` `reset_motion()` `reset_appearance()` `reset_settings_colors()` `toggle_autostart()` `hotkey_status()` `hotkey_update()` `hotkey_reset()` |
 | 扩展 / 插件 | `extension_set_enabled()` `reminder_plugin_configure()` `hydration_record()` `ai_quota_configure()` `ai_quota_refresh()` `ai_quota_source_add()` `ai_quota_source_remove()` `ai_quota_source_trigger()` `plugin_install()` `plugin_enable()` `plugin_remove()` `plugin_action_invoke()` |
-| 组件 | `widget_add()` `widget_update()` `widget_remove()` `widget_launch()` `overview_widget_set()` `overview_widget_remove()` |
+| 组件 | `widget_add()` `widget_update()` `widget_remove()` `widget_launch()` `widget_peek_toggle()` `overview_widget_set()` `overview_widget_remove()` |
 | 更新 | `update_channel()` `update_source()` `update_check()` `update_download()` `update_cancel()` `update_review()` `update_install()` |
 
 ```python

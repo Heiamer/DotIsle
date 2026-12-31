@@ -879,10 +879,14 @@ func BuildWidgetAddPayload(specJSON, size, material string, opacity float64) (ma
 	if len(issues) > 0 {
 		return nil, summary, errors.New(issues[0].MessageZh)
 	}
-	if size == "" {
+	switch size {
+	case "small", "medium", "large":
+	default:
 		size = "medium"
 	}
-	if material == "" {
+	switch material {
+	case "liquidGlass", "monetFrost", "colorCard", "solidDark", "solidLight":
+	default:
 		material = "liquidGlass"
 	}
 	if opacity < 0.05 || opacity > 1.0 {

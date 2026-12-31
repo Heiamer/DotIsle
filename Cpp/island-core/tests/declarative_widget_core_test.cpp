@@ -168,12 +168,94 @@ void testStateJsonRoundtrip() {
     CHECK(!mergeStateJson("{bad", restored));
 }
 
+void testSecurityBoundariesAndDeepExpressions() {
+    EvalContext ctx{};
+    ctx.state["cups"] = 3.0;
+    ctx.settings["goal"] = 8.0;
+
+    // 1) 8,500 层嵌套 add(1,...) 表达式防栈溢出（在 1 MiB 线程栈下必须安全返回有限值）
+    std::string deepExpr;
+    constexpr int kDeepLevels = 8500;
+    deepExpr.reserve(static_cast<std::size_t>(kDeepLevels) * 7u + 4u);
+    for (int i = 0; i < kDeepLevels; ++i) deepExpr += "add(1,";
+    deepExpr += "1";
+    for (int i = 0; i < kDeepLevels; ++i) deepExpr.push_back(')');
+    const double deepVal = resolveNumericValue(deepExpr, ctx, -1.0);
+    CHECK(std::isfinite(deepVal));
+
+    // 2) 括号感知逗号切分：支持嵌套表达式求值
+    CHECK(std::abs(resolveNumericValue("add(min(1,2), 3)", ctx) - 4.0) < 1e-6);
+    CHECK(std::abs(resolveNumericValue("max(sub(10, 3), add(2, 4))", ctx) - 7.0) < 1e-6);
+    CHECK(std::abs(resolveNumericValue("ratio(add(1, 3), max(4, 8))", ctx) - 0.5) < 1e-6);
+
+    // 3) isSafeAllowedHost 拦截十六进制 IPv4（0x7f.0.0.1）、八进制 IPv4 与空标签域名（foo..bar）
+    CHECK(!detail::isSafeAllowedHost("0x7f.0.0.1"));
+    CHECK(!detail::isSafeAllowedHost("0x7f.0x0.0x0.0x1"));
+    CHECK(!detail::isSafeAllowedHost("0177.0.0.1"));
+    CHECK(!detail::isSafeAllowedHost("foo..bar"));
+    CHECK(!detail::isSafeAllowedHost("-bad.example.com"));
+    CHECK(!detail::isSafeAllowedHost("bad-.example.com"));
+    CHECK(detail::isSafeAllowedHost("api.github.com"));
+
+    // 4) MiniJsonParser::parseString 拦截孤立 UTF-16 代理项（\uD800 / \uDC00），放行合法代理对
+    const auto loneHigh = parseAndValidateSpec(
+        R"({"schemaVersion":1,"id":"surr-hi","name":"孤立高代理\uD800","layout":{"type":"text","text":"x"}})");
+    CHECK(!loneHigh.ok);
+    const auto loneLow = parseAndValidateSpec(
+        R"({"schemaVersion":1,"id":"surr-lo","name":"孤立低代理\uDC00","layout":{"type":"text","text":"x"}})");
+    CHECK(!loneLow.ok);
+    const auto validPair = parseAndValidateSpec(
+        R"({"schemaVersion":1,"id":"surr-ok","name":"合法表情\uD83D\uDE00","layout":{"type":"text","text":"ok"}})");
+    CHECK(validPair.ok);
+
+    // 5) parseNode 拒绝 1e308 导致的 float +inf（包括尺寸字段与 series 数组）
+    const auto infWidth = parseAndValidateSpec(
+        R"({"schemaVersion":1,"id":"inf-w","name":"溢出宽度","layout":{"type":"box","width":1e308}})");
+    CHECK(!infWidth.ok);
+    const auto infSeries = parseAndValidateSpec(
+        R"({"schemaVersion":1,"id":"inf-s","name":"溢出序列","layout":{"type":"sparkline","series":[1,1e308]}})");
+    CHECK(!infSeries.ok);
+
+    // 6) 嵌套 layout 节点中的 command / shell 禁用字段必须被递归拦截
+    const auto nestedCmd = parseAndValidateSpec(R"({
+        "schemaVersion": 1,
+        "id": "nested-cmd",
+        "name": "嵌套命令注入",
+        "layout": {
+            "type": "column",
+            "children": [
+                {"type": "text", "text": "ok", "command": "calc.exe"}
+            ]
+        }
+    })");
+    CHECK(!nestedCmd.ok);
+    bool sawForbidden = false;
+    for (const auto& e : nestedCmd.errors) {
+        if (e.code == "SANDBOX_FORBIDDEN_FIELD") sawForbidden = true;
+    }
+    CHECK(sawForbidden);
+
+    const auto nestedShell = parseAndValidateSpec(R"({
+        "schemaVersion": 1,
+        "id": "nested-shell",
+        "name": "嵌套Shell注入",
+        "layouts": {
+            "2x2": {
+                "type": "box",
+                "shell": "powershell -enc AAA"
+            }
+        }
+    })");
+    CHECK(!nestedShell.ok);
+}
+
 } // namespace
 
 int main() {
     testValidSpecEvaluationAndActions();
     testSandboxSecurityRejectsDangerousSpecs();
     testStateJsonRoundtrip();
+    testSecurityBoundariesAndDeepExpressions();
     if (gFailures != 0) {
         std::fprintf(stderr, "declarative_widget_core_test FAILED (%d)\n", gFailures);
         return 1;

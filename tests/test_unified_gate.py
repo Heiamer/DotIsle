@@ -185,12 +185,64 @@ class UnifiedGateTests(unittest.TestCase):
         self.assertAlmostEqual(args.max_memory_mb_delta, 24.5)
         self.assertTrue(args.skip_fuzz)
 
-    def test_go_linux_test_packages_includes_themes(self) -> None:
-        self.assertIn("./themes", qa_unified_gate.GO_LINUX_TEST_PACKAGES)
+    def test_go_linux_test_packages_includes_themes_and_v603_packages(self) -> None:
+        for required_pkg in ("./themes", "./widgetstudio", "./widgetdeck"):
+            self.assertIn(required_pkg, qa_unified_gate.GO_LINUX_TEST_PACKAGES)
         self.assertEqual(
             len(qa_unified_gate.GO_LINUX_TEST_PACKAGES),
             len(set(qa_unified_gate.GO_LINUX_TEST_PACKAGES)),
         )
+
+    def test_discover_go_fuzz_targets_parses_multi_package_output_and_enforces_floor(self) -> None:
+        def fake_run(cmd: list[str], **_kwargs: Any) -> Any:
+            if cmd[1] == "list":
+                return mock.Mock(returncode=0, stdout="./lyrics\n./widgetstudio\n./widgetdeck\n", stderr="")
+            pkg = cmd[-1]
+            outputs = {
+                "./lyrics": "FuzzTbLyricsfile\nFuzzParseJSON\nok  \tdotisle/settings/lyrics\t0.001s\n",
+                "./widgetstudio": "FuzzExtractJSONSpecAndValidateSpec\nFuzzImportDotIsleWidget\n?   \tno test\n",
+                "./widgetdeck": "FuzzParseAndValidateDeck\nFuzzParseWidgetPackageAndAudit\n",
+            }
+            return mock.Mock(returncode=0, stdout=outputs.get(pkg, ""), stderr="")
+
+        with mock.patch.object(qa_unified_gate.subprocess, "run", side_effect=fake_run):
+            targets, errs = qa_unified_gate.discover_go_fuzz_targets(
+                REPO_ROOT / "Go" / "settings-center",
+                "/usr/bin/go",
+                min_targets=6,
+            )
+        self.assertEqual(errs, [])
+        self.assertEqual(
+            targets,
+            [
+                ("./lyrics", "FuzzTbLyricsfile"),
+                ("./lyrics", "FuzzParseJSON"),
+                ("./widgetstudio", "FuzzExtractJSONSpecAndValidateSpec"),
+                ("./widgetstudio", "FuzzImportDotIsleWidget"),
+                ("./widgetdeck", "FuzzParseAndValidateDeck"),
+                ("./widgetdeck", "FuzzParseWidgetPackageAndAudit"),
+            ],
+        )
+
+        # 数量低于下限时必须显式报错
+        with mock.patch.object(qa_unified_gate.subprocess, "run", side_effect=fake_run):
+            _, floor_errs = qa_unified_gate.discover_go_fuzz_targets(
+                REPO_ROOT / "Go" / "settings-center",
+                "/usr/bin/go",
+                min_targets=12,
+            )
+        self.assertTrue(any("不足" in e for e in floor_errs), msg=str(floor_errs))
+
+        # 命令返回非零时必须显式报错，绝不静默跳过
+        fail_run = mock.Mock(returncode=1, stdout="", stderr="broken package")
+        with mock.patch.object(qa_unified_gate.subprocess, "run", return_value=fail_run):
+            _, cmd_errs = qa_unified_gate.discover_go_fuzz_targets(
+                REPO_ROOT / "Go" / "settings-center",
+                "/usr/bin/go",
+                packages=["./widgetstudio"],
+                min_targets=1,
+            )
+        self.assertTrue(any("失败" in e for e in cmd_errs), msg=str(cmd_errs))
 
     def test_run_unit_stage_orchestrates_python_sdk_and_node_timeline_tests(self) -> None:
         recorded: list[tuple[str, list[str], Path, dict[str, str] | None]] = []

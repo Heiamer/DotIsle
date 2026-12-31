@@ -396,6 +396,10 @@ if(BUILD_TESTING)
   target_include_directories(music_pulse_core_test PRIVATE src)
   add_test(NAME music_pulse_core COMMAND music_pulse_core_test)
 
+  add_executable(music_mode_layout_test tests/music_mode_layout_test.cpp)
+  target_include_directories(music_mode_layout_test PRIVATE include src)
+  add_test(NAME music_mode_layout COMMAND music_mode_layout_test)
+
   add_executable(loop_c_reminder_backup_update_test tests/loop_c_reminder_backup_update_test.cpp src/config_backup.cpp)
   target_include_directories(loop_c_reminder_backup_update_test PRIVATE include src)
   if(NOT WIN32)
@@ -554,6 +558,7 @@ if(WIN32)
       relay_ssrf_and_jsonl_tail_test
       untrusted_parsers_fuzz_test
       music_pulse_core_test
+      music_mode_layout_test
       loop_c_reminder_backup_update_test
       p2_installer_autostart_single_instance_test
       batch2_power_lifecycle_cleanup_test

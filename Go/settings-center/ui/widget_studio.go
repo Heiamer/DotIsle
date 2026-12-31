@@ -172,41 +172,52 @@ func (a *App) applyWidgetDeck(deck widgetdeck.DeckFile, replace bool) {
 		a.pushToast("请先连接点屿核心服务")
 		return
 	}
-	if replace && a.State != nil {
+	if len(deck.Widgets) == 0 {
+		st := a.widgetStudioState()
+		st.deckIsErr = true
+		st.deckStatus = "桌搭方案不包含任何小组件"
+		a.pushToast(st.deckStatus)
+		a.requestRebuild()
+		return
+	}
+	var existingIDs map[string]bool
+	if replace {
+		if a.State != nil {
+			if list, ok := a.State["desktopWidgets"].([]any); ok {
+				for _, raw := range list {
+					if m, ok := raw.(map[string]any); ok {
+						if id, _ := m["id"].(string); id != "" {
+							a.command("widgetRemove", map[string]any{"id": id})
+						}
+					}
+				}
+			}
+		}
+	} else if a.State != nil {
 		if list, ok := a.State["desktopWidgets"].([]any); ok {
+			existingIDs = make(map[string]bool, len(list)*2)
 			for _, raw := range list {
 				if m, ok := raw.(map[string]any); ok {
 					if id, _ := m["id"].(string); id != "" {
-						a.command("widgetRemove", map[string]any{"id": id})
+						existingIDs[id] = true
+					}
+					if sid, _ := m["stackId"].(string); sid != "" {
+						existingIDs[sid] = true
 					}
 				}
 			}
 		}
 	}
-	for _, entry := range deck.Widgets {
-		payload := map[string]any{
-			"kind":     entry.Kind,
-			"size":     entry.Size,
-			"style":    "original",
-			"scale":    entry.Scale,
-			"material": entry.Material,
-			"opacity":  entry.Opacity,
-		}
-		if entry.StackID != "" {
-			payload["stackId"] = entry.StackID
-			payload["stackOrder"] = entry.StackOrder
-		}
-		if len(entry.Config) > 0 {
-			payload["config"] = entry.Config
-		}
+	payloads := deck.ToWidgetAddPayloads(existingIDs)
+	for _, payload := range payloads {
 		a.command("widgetAdd", payload)
 	}
 	st := a.widgetStudioState()
 	st.deckIsErr = false
 	if replace {
-		st.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
+		st.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件）", deck.Name, len(payloads))
 	} else {
-		st.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
+		st.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件）", deck.Name, len(payloads))
 	}
 	a.pushToast(st.deckStatus)
 	a.requestRebuild()

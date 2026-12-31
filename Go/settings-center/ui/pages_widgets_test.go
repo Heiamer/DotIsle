@@ -693,3 +693,110 @@ func TestWidgetColorCardPerKindAndPickerCallback(t *testing.T) {
 		t.Fatal("reset should not fire during normal save")
 	}
 }
+
+func TestWidgetEditorColorCardResetGlassClockAndPreviewCacheIsolation(t *testing.T) {
+	type cmdCall struct {
+		action  string
+		payload map[string]any
+	}
+	var calls []cmdCall
+
+	app := newTestApp(t)
+	app.Connected = true
+	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+	app.onCommand = func(action string, value any) {
+		payload, _ := value.(map[string]any)
+		calls = append(calls, cmdCall{action: action, payload: payload})
+	}
+
+	// 1) colorpicker 点击 color-reset 真实触发 onReset 回调并清除自定义彩卡色
+	app.setWidgetLibraryValue("_material", "colorCard")
+	app.setWidgetLibraryCardColor("weather", "#7E4A9E")
+	var resetFired bool
+	app.openPickerCallback("wl-card-color-weather", "天气 · 彩卡颜色", 0x7E4A9E, 0x2B6CB0, func(hex string) {
+		app.setWidgetLibraryCardColor("weather", hex)
+	}, func() {
+		resetFired = true
+		app.setWidgetLibraryCardColor("weather", "")
+	})
+	tt := ui.NewTester(app.viewDynamic(func() {
+		app.colorPickerView(1180, 760)
+	}), 1180, 760)
+	tt.Frame()
+	resetInfo, ok := tt.AccessNamed("恢复默认颜色")
+	if !ok {
+		t.Fatalf("color-reset button (恢复默认颜色) not found in colorPickerView")
+	}
+	tt.ClickAt(ui.Point{
+		X: resetInfo.Bounds.X + resetInfo.Bounds.W/2,
+		Y: resetInfo.Bounds.Y + resetInfo.Bounds.H/2,
+	})
+	tt.Frame()
+	if !resetFired || app.picker != nil || app.widgetLibraryCardColor("weather") != "" {
+		t.Fatalf("color-reset did not fire onReset cleanly: resetFired=%v picker=%v color=%q",
+			resetFired, app.picker, app.widgetLibraryCardColor("weather"))
+	}
+
+	// 2) widget_editor.go: glassClock 的 faceStyle 与 colorCard 的 cardColor 编辑保存
+	app.State = map[string]any{
+		"settings": map[string]any{
+			"DesktopWidgetGlass": map[string]any{"widgetTheme": "default"},
+		},
+		"desktopWidgets": []any{
+			map[string]any{
+				"id":       "w-glass-1",
+				"kind":     "glassClock",
+				"size":     "small",
+				"material": "colorCard",
+				"opacity":  0.95,
+				"scale":    1.0,
+				"config": map[string]any{
+					"faceStyle": "sculpted",
+					"cardColor": "#7E4A9E",
+				},
+			},
+		},
+	}
+	app.openWidgetEditor("w-glass-1")
+	if app.widgetEditor == nil || app.widgetEditor.field != "faceStyle" || app.widgetEditor.cardColor != "#7E4A9E" {
+		t.Fatalf("openWidgetEditor(glassClock) unexpected state: %+v", app.widgetEditor)
+	}
+	app.widgetEditor.value = "editorial"
+	app.widgetEditor.cardColor = "#2B6CB0"
+	app.saveWidgetEditor(app.widgetEditor)
+	foundUpdate := false
+	for _, c := range calls {
+		if c.action == "widgetUpdate" {
+			cfg, _ := c.payload["config"].(map[string]any)
+			if cfg != nil && cfg["faceStyle"] == "editorial" && cfg["cardColor"] == "#2B6CB0" {
+				foundUpdate = true
+			}
+		}
+	}
+	if !foundUpdate {
+		t.Fatalf("saveWidgetEditor did not emit expected faceStyle & cardColor update, calls=%+v", calls)
+	}
+
+	// 3) widgetTheme 在 default 与 macos 间切换写回 DesktopWidgetGlass.widgetTheme
+	calls = nil
+	app.updateWidgetGlass(map[string]any{"widgetTheme": "macos"})
+	foundTheme := false
+	for _, c := range calls {
+		if c.action == "update" {
+			if glass, ok := c.payload["DesktopWidgetGlass"].(map[string]any); ok && glass["widgetTheme"] == "macos" {
+				foundTheme = true
+			}
+		}
+	}
+	if !foundTheme {
+		t.Fatalf("updateWidgetGlass(widgetTheme=macos) did not emit update command, calls=%+v", calls)
+	}
+
+	// 4) widget_native_preview.go: widgetPreviewKey 按 cardColor 严格隔离缓存键
+	k1 := widgetPreviewKey{"weather", "medium", "colorCard", "library-weather", "", "#7E4A9E", 1.0, 0, false}
+	k2 := widgetPreviewKey{"weather", "medium", "colorCard", "library-weather", "", "#2B6CB0", 1.0, 0, false}
+	k3 := widgetPreviewKey{"weather", "medium", "colorCard", "library-weather", "", "", 1.0, 0, false}
+	if k1 == k2 || k1 == k3 || k2 == k3 {
+		t.Fatalf("widgetPreviewKey must isolate distinct cardColor values: %+v vs %+v vs %+v", k1, k2, k3)
+	}
+}

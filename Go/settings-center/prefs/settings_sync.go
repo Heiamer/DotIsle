@@ -336,6 +336,11 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 		merged["DesktopWidgetSizes"] = map[string]any{}
 	}
 
+	// Ensure MusicCardMode is always normalized to canonical Split / LyricsOnly / PlayerOnly.
+	if mcm, ok := merged["MusicCardMode"].(string); !ok || (mcm != "Split" && mcm != "LyricsOnly" && mcm != "PlayerOnly") {
+		merged["MusicCardMode"] = "Split"
+	}
+
 	// Ensure DesktopWidgetGlass is always normalized within canonical bounds.
 	{
 		g := ensureSubMap(merged, "DesktopWidgetGlass")

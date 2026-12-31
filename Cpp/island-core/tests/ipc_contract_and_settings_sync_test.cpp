@@ -858,6 +858,37 @@ void testConsentLocaleTrimmingAndLocalizedErrors() {
     ++g_passed;
 }
 
+void testMusicCardModeAndWidgetThemeNormalization() {
+    namespace sm = island::settings_merge;
+    namespace bk = island::backup;
+
+    // 合法值 Split / LyricsOnly / PlayerOnly 与 widgetTheme=macos 保留
+    for (const char* mode : {"Split", "LyricsOnly", "PlayerOnly"}) {
+        bk::JsonValue in;
+        std::string err;
+        std::string raw = std::string(R"({"MusicCardMode":")") + mode + R"(","DesktopWidgetGlass":{"widgetTheme":"macos"}})";
+        CHECK(bk::parseJsonStrict(raw, in, &err));
+        const auto norm = sm::normalizeSettingsJsonValue(in, false);
+        CHECK(norm.asObject().at("MusicCardMode").asString() == mode);
+        CHECK(norm.asObject().at("DesktopWidgetGlass").asObject().at("widgetTheme").asString() == "macos");
+    }
+
+    // 非法枚举与类型错误必须收敛到默认 Split / default
+    for (const char* raw : {
+             R"({"MusicCardMode":"InvalidMode","DesktopWidgetGlass":{"widgetTheme":"neon"}})",
+             R"({"MusicCardMode":123,"DesktopWidgetGlass":{"widgetTheme":456}})",
+             R"({"MusicCardMode":"","DesktopWidgetGlass":{"widgetTheme":""}})",
+         }) {
+        bk::JsonValue in;
+        std::string err;
+        CHECK(bk::parseJsonStrict(raw, in, &err));
+        const auto norm = sm::normalizeSettingsJsonValue(in, false);
+        CHECK(norm.asObject().at("MusicCardMode").asString() == "Split");
+        CHECK(norm.asObject().at("DesktopWidgetGlass").asObject().at("widgetTheme").asString() == "default");
+    }
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -873,6 +904,7 @@ int main() {
     testModuleApplyPidAndAiHookWhitelistAndNoOpWrite();
     testHourlyTrackingBucketsAndSeekStatus();
     testConsentLocaleTrimmingAndLocalizedErrors();
+    testMusicCardModeAndWidgetThemeNormalization();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
     } catch (const std::exception& e) {

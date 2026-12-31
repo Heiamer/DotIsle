@@ -228,6 +228,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.last_command(), ("widgetAdd", {"kind": "plugin", "size": "large", "config": {"pluginId": "example.hello"}}))
         client.widget_update("w-1", config_patch={"city": "上海"})
         self.assertEqual(self.last_command(), ("widgetUpdate", {"id": "w-1", "configPatch": {"city": "上海"}}))
+        client.widget_peek_toggle()
+        self.assertEqual(self.last_command(), ("widgetPeekToggle", None))
         client.weather_set_city("上海")
         self.assertEqual(self.last_command(), ("weatherSetCity", {"city": "上海"}))
         client.update_channel("beta")

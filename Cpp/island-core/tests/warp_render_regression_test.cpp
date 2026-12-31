@@ -993,6 +993,99 @@ void testDualPaneLiquidGlassMusicCard() {
         }
     }
 
+    // 无条件在每次 WARP 回归中校验音乐展开卡全部三种模式（Split / LyricsOnly 静止与悬停 / PlayerOnly）及纯白底图凝光对比
+    island::OffscreenPixelBuffer splitBuf;
+    island::OffscreenPixelBuffer lyricsIdleBuf;
+    island::OffscreenPixelBuffer lyricsHoverBuf;
+    island::OffscreenPixelBuffer playerOnlyBuf;
+    island::OffscreenPixelBuffer whiteCompBuf;
+    {
+        auto renderMusicMode = [&](island::MusicCardMode mMode, float hoverMix, island::Control hoverCtrl) {
+            island::Frame mf = frame;
+            mf.musicCardMode = mMode;
+            mf.prevMusicCardMode = mMode;
+            mf.musicModeMix = 1.f;
+            mf.lyricsHoverMix = hoverMix;
+            mf.hover = hoverCtrl;
+            mf.width = island::MusicLayout::expandedWidthFor(mMode);
+            mf.height = island::MusicLayout::expandedHeightFor(mMode);
+            const auto mbuf = renderer.renderOffscreenWarp(mf, 144u, island::canvasWidth, island::canvasHeight);
+            CHECK(mbuf.usingWarp);
+            CHECK(mbuf.width == wp::expectedPhysicalPixels(island::canvasWidth, 144u));
+            CHECK(mbuf.height == wp::expectedPhysicalPixels(island::canvasHeight, 144u));
+            const wp::PixelRegion mFocus{
+                wp::expectedPhysicalPixels((island::canvasWidth - mf.width) * 0.5f, 144u),
+                wp::expectedPhysicalPixels(mf.posY, 144u),
+                wp::expectedPhysicalPixels(mf.width, 144u),
+                wp::expectedPhysicalPixels(mf.height, 144u),
+            };
+            const auto mEval = wp::evaluateRenderedSurface(mbuf.bgra, mbuf.width, mbuf.height, mFocus, 128u);
+            CHECK(mEval.nonBlank);
+            CHECK(mEval.hasOpaqueCore);
+            CHECK(mEval.hasColorDetail);
+            CHECK(mEval.cornersTransparent);
+            return mbuf;
+        };
+
+        splitBuf = renderMusicMode(island::MusicCardMode::Split, 0.f, island::Control::none);
+        lyricsIdleBuf = renderMusicMode(island::MusicCardMode::LyricsOnly, 0.f, island::Control::none);
+        lyricsHoverBuf = renderMusicMode(island::MusicCardMode::LyricsOnly, 1.f, island::Control::play);
+        playerOnlyBuf = renderMusicMode(island::MusicCardMode::PlayerOnly, 0.f, island::Control::none);
+
+        // 三种模式及纯歌词悬停态像素必须互异（防止模式分支退化或悬停控制带失效）
+        CHECK(splitBuf.bgra != lyricsIdleBuf.bgra);
+        CHECK(splitBuf.bgra != playerOnlyBuf.bgra);
+        CHECK(lyricsIdleBuf.bgra != playerOnlyBuf.bgra);
+        CHECK(lyricsHoverBuf.bgra != lyricsIdleBuf.bgra);
+
+        // 纯歌词悬停态的三大金刚控制带区域必须产生明显像素差异
+        {
+            const float lw = island::MusicLayout::expandedWidthFor(island::MusicCardMode::LyricsOnly);
+            const wp::PixelRegion ctrlRegion{
+                wp::expectedPhysicalPixels((island::canvasWidth - lw) * 0.5f + 110.f, 144u),
+                wp::expectedPhysicalPixels(frame.posY + 90.f, 144u),
+                wp::expectedPhysicalPixels(lw - 220.f, 144u),
+                wp::expectedPhysicalPixels(70.f, 144u),
+            };
+            const auto idleCtrl = wp::analyzeBgraRegion(lyricsIdleBuf.bgra.data(), lyricsIdleBuf.width, lyricsIdleBuf.height, ctrlRegion, 8u);
+            const auto hoverCtrl = wp::analyzeBgraRegion(lyricsHoverBuf.bgra.data(), lyricsHoverBuf.width, lyricsHoverBuf.height, ctrlRegion, 8u);
+            CHECK(idleCtrl.validBounds && hoverCtrl.validBounds);
+            CHECK(std::abs(hoverCtrl.meanLuma - idleCtrl.meanLuma) > 0.5 || std::abs(hoverCtrl.lumaVariance - idleCtrl.lumaVariance) > 5.0);
+        }
+
+        // 纯白网页底图合成：验证凝光材质在白底下保持深邃均匀质感（杜绝下半截发灰泛白）
+        whiteCompBuf = splitBuf;
+        for (std::size_t idx = 0; idx + 3 < whiteCompBuf.bgra.size(); idx += 4u) {
+            const float sa = static_cast<float>(whiteCompBuf.bgra[idx + 3]) / 255.f;
+            whiteCompBuf.bgra[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteCompBuf.bgra[idx + 0]) + 255.f * (1.f - sa), 0.f, 255.f));
+            whiteCompBuf.bgra[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteCompBuf.bgra[idx + 1]) + 255.f * (1.f - sa), 0.f, 255.f));
+            whiteCompBuf.bgra[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteCompBuf.bgra[idx + 2]) + 255.f * (1.f - sa), 0.f, 255.f));
+            whiteCompBuf.bgra[idx + 3] = 255u;
+        }
+        const float sw = island::MusicLayout::expandedWidthFor(island::MusicCardMode::Split);
+        const float sh = island::MusicLayout::expandedHeightFor(island::MusicCardMode::Split);
+        const uint32_t cardLeftPx = wp::expectedPhysicalPixels((island::canvasWidth - sw) * 0.5f + 24.f, 144u);
+        const uint32_t cardInnerW = wp::expectedPhysicalPixels(sw - 48.f, 144u);
+        const wp::PixelRegion topHalf{
+            cardLeftPx,
+            wp::expectedPhysicalPixels(frame.posY + 16.f, 144u),
+            cardInnerW,
+            wp::expectedPhysicalPixels(sh * 0.40f, 144u),
+        };
+        const wp::PixelRegion bottomHalf{
+            cardLeftPx,
+            wp::expectedPhysicalPixels(frame.posY + sh * 0.52f, 144u),
+            cardInnerW,
+            wp::expectedPhysicalPixels(sh * 0.40f, 144u),
+        };
+        const auto topStats = wp::analyzeBgraRegion(whiteCompBuf.bgra.data(), whiteCompBuf.width, whiteCompBuf.height, topHalf, 8u);
+        const auto botStats = wp::analyzeBgraRegion(whiteCompBuf.bgra.data(), whiteCompBuf.width, whiteCompBuf.height, bottomHalf, 8u);
+        CHECK(topStats.validBounds && botStats.validBounds);
+        CHECK(topStats.meanLuma < 190.0);
+        CHECK(botStats.meanLuma < 190.0);
+        CHECK(std::abs(botStats.meanLuma - topStats.meanLuma) < 75.0);
+    }
+
     // 若指定 DOTISLE_ISLAND_CAPTURE_DIR，则额外真机 WARP 实拍全部 6 类 Skia+Yoga 展开活动卡与常驻胶囊长条
     wchar_t capDir[MAX_PATH]{};
     if (GetEnvironmentVariableW(L"DOTISLE_ISLAND_CAPTURE_DIR", capDir, ARRAYSIZE(capDir)) > 0) {
@@ -1042,47 +1135,11 @@ void testDualPaneLiquidGlassMusicCard() {
 
         const std::wstring dir(capDir);
         island::Renderer capRenderer;
-        // 实拍音乐展开卡全部三种模式（并列 / 纯歌词静止 / 纯歌词悬停三大金刚 / 纯播放器）及纯白网页凝光对照
-        const std::pair<island::MusicCardMode, const wchar_t*> kMusicModes[] = {
-            {island::MusicCardMode::Split, L"island_music_split.png"},
-            {island::MusicCardMode::LyricsOnly, L"island_music_lyrics_only.png"},
-            {island::MusicCardMode::PlayerOnly, L"island_music_player_only.png"},
-        };
-        for (const auto& [mMode, fname] : kMusicModes) {
-            island::Frame mf = frame;
-            mf.musicCardMode = mMode;
-            mf.prevMusicCardMode = mMode;
-            mf.musicModeMix = 1.f;
-            mf.lyricsHoverMix = 0.f;
-            mf.width = island::MusicLayout::expandedWidthFor(mMode);
-            mf.height = island::MusicLayout::expandedHeightFor(mMode);
-            const auto mbuf = capRenderer.renderOffscreenWarp(mf, 144u, island::canvasWidth, island::canvasHeight);
-            if (!mbuf.bgra.empty()) saveBgraPng(dir + L"\\" + fname, mbuf);
-            if (mMode == island::MusicCardMode::Split && !mbuf.bgra.empty()) {
-                // 纯白网页底图合成实拍，专门验收凝光视效在白底下的深邃均匀质感（杜绝下半截发灰泛白）
-                island::OffscreenPixelBuffer whiteComp = mbuf;
-                for (std::size_t idx = 0; idx + 3 < whiteComp.bgra.size(); idx += 4u) {
-                    const float sa = static_cast<float>(whiteComp.bgra[idx + 3]) / 255.f;
-                    whiteComp.bgra[idx + 0] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteComp.bgra[idx + 0]) + 255.f * (1.f - sa), 0.f, 255.f));
-                    whiteComp.bgra[idx + 1] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteComp.bgra[idx + 1]) + 255.f * (1.f - sa), 0.f, 255.f));
-                    whiteComp.bgra[idx + 2] = static_cast<uint8_t>(std::clamp(static_cast<float>(whiteComp.bgra[idx + 2]) + 255.f * (1.f - sa), 0.f, 255.f));
-                    whiteComp.bgra[idx + 3] = 255u;
-                }
-                saveBgraPng(dir + L"\\island_music_white_bg.png", whiteComp);
-            }
-        }
-        {
-            island::Frame hf = frame;
-            hf.musicCardMode = island::MusicCardMode::LyricsOnly;
-            hf.prevMusicCardMode = island::MusicCardMode::LyricsOnly;
-            hf.musicModeMix = 1.f;
-            hf.lyricsHoverMix = 1.f;
-            hf.hover = island::Control::play;
-            hf.width = island::MusicLayout::expandedWidthFor(island::MusicCardMode::LyricsOnly);
-            hf.height = island::MusicLayout::expandedHeightFor(island::MusicCardMode::LyricsOnly);
-            const auto hbuf = capRenderer.renderOffscreenWarp(hf, 144u, island::canvasWidth, island::canvasHeight);
-            if (!hbuf.bgra.empty()) saveBgraPng(dir + L"\\island_music_lyrics_hover.png", hbuf);
-        }
+        if (!splitBuf.bgra.empty()) saveBgraPng(dir + L"\\island_music_split.png", splitBuf);
+        if (!lyricsIdleBuf.bgra.empty()) saveBgraPng(dir + L"\\island_music_lyrics_only.png", lyricsIdleBuf);
+        if (!playerOnlyBuf.bgra.empty()) saveBgraPng(dir + L"\\island_music_player_only.png", playerOnlyBuf);
+        if (!whiteCompBuf.bgra.empty()) saveBgraPng(dir + L"\\island_music_white_bg.png", whiteCompBuf);
+        if (!lyricsHoverBuf.bgra.empty()) saveBgraPng(dir + L"\\island_music_lyrics_hover.png", lyricsHoverBuf);
         const std::pair<island::Card, const wchar_t*> kCards[] = {
             {island::Card::timer, L"island_skia_timer.png"},
             {island::Card::todo, L"island_skia_todo.png"},

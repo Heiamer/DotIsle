@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+#include "png_pixel_assert_helper.h"
+
 #pragma comment(lib, "ole32.lib")
 
 namespace {
@@ -22,6 +24,21 @@ void expect(bool cond, const char* msg) {
         std::fprintf(stderr, "FAIL: %s\n", msg);
         throw std::runtime_error(msg);
     }
+}
+
+dotisle_test::PngPixelStats assertValidWidgetPngBytes(const std::vector<uint8_t>& bytes, const std::string& label) {
+    expect(bytes.size() > 500, (label + ": png size > 500 bytes").c_str());
+    expect(std::memcmp(bytes.data(), kPngSig, 8) == 0, (label + ": valid PNG magic header").c_str());
+    dotisle_test::PngPixelStats st;
+    std::string err;
+    if (!dotisle_test::decodePngStatsFromBytes(bytes.data(), bytes.size(), st, err)) {
+        expect(false, (label + ": WIC PNG decode failed: " + err).c_str());
+    }
+    expect(st.width >= 64 && st.height >= 64, (label + ": decoded PNG dimensions >= 64x64").c_str());
+    expect(st.nonZeroAlphaPixels > st.totalPixels / 10, (label + ": decoded PNG has >10% visible pixels").c_str());
+    expect(st.lumaStdDev > 1.0, (label + ": decoded PNG is not a flat/blank frame (lumaStdDev > 1.0)").c_str());
+    expect(st.distinctQuantizedColors >= 4, (label + ": decoded PNG has >= 4 distinct quantized colors").c_str());
+    return st;
 }
 
 std::vector<uint8_t> readBytes(const std::filesystem::path& p) {
@@ -45,6 +62,29 @@ std::string buildRichPreviewPayload(const char* id, const char* kind, const char
 } // namespace
 
 int main() {
+    // 0) 解码器与像素门禁负向自测：确保截断/损坏字节被 WIC 拒绝，且纯透明/纯黑假帧无法通过像素统计断言
+    {
+        dotisle_test::PngPixelStats badStats;
+        std::string err;
+        expect(!dotisle_test::decodePngStatsFromBytes(nullptr, 0, badStats, err), "WIC rejects null/empty PNG");
+        const uint8_t truncated[12]{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 1};
+        expect(!dotisle_test::decodePngStatsFromBytes(truncated, sizeof(truncated), badStats, err), "WIC rejects truncated PNG");
+        dotisle_test::PngDecodedImage flatBlank;
+        flatBlank.width = 64;
+        flatBlank.height = 64;
+        flatBlank.bgra.assign(64u * 64u * 4u, 0u);
+        auto blankStats = dotisle_test::computePngStats(flatBlank);
+        expect(blankStats.nonZeroAlphaPixels == 0 && blankStats.lumaStdDev == 0.0, "blank transparent buffer detected as zero-visible");
+        for (size_t i = 0; i < 64u * 64u; ++i) {
+            flatBlank.bgra[i * 4 + 0] = 32;
+            flatBlank.bgra[i * 4 + 1] = 32;
+            flatBlank.bgra[i * 4 + 2] = 32;
+            flatBlank.bgra[i * 4 + 3] = 255;
+        }
+        auto flatStats = dotisle_test::computePngStats(flatBlank);
+        expect(flatStats.lumaStdDev < 0.01 && flatStats.distinctQuantizedColors == 1, "flat uniform buffer detected as lumaStdDev==0");
+    }
+
     wchar_t exePath[MAX_PATH]{};
     expect(GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0, "GetModuleFileNameW");
     auto dllPath = std::filesystem::path(exePath).parent_path() / L"dotisle_desktop.dll";
@@ -76,8 +116,7 @@ int main() {
     for (const auto& entry : std::filesystem::directory_iterator(outDir)) {
         if (entry.path().extension() != L".png") continue;
         auto bytes = readBytes(entry.path());
-        expect(bytes.size() > 500, "png size > 500 bytes");
-        expect(std::memcmp(bytes.data(), kPngSig, 8) == 0, "valid PNG magic header");
+        assertValidWidgetPngBytes(bytes, "verify/" + entry.path().filename().string());
         ++pngCount;
     }
     expect(pngCount >= 90, "all 42+ widgets rendered in both solidLight and solidDark (>= 90 PNGs)");
@@ -97,20 +136,26 @@ int main() {
         expect(lg != sd && mf != sd && cc != sd && lg != mf, "liquidGlass/monetFrost/colorCard/solidDark visually differ");
     }
 
-    // 校验 default 主题与 macos 主题经 dotisle_desktop_preview 真实渲染且视觉输出互异
+    // 校验 default 主题与 macos 主题经 dotisle_desktop_preview 真实渲染且视觉输出互异，并覆盖 55/55 全量 macOS 主题小组件
     {
-        auto renderThemed = [&](const char* kind, const char* size, const char* theme) -> std::vector<uint8_t> {
+        auto renderPreviewCustom = [&](const char* kind, const char* size, const char* material, const char* theme, const std::string& extraConfigJson) -> std::vector<uint8_t> {
+            std::string cfg = extraConfigJson.empty() ? std::string("{}") : extraConfigJson;
             std::string payload = std::string(R"({"snapshot":{"widgetSystemEnabled":true,"settings":{"WeatherCity":"Shanghai","DesktopWidgetGlass":{"widgetTheme":")") +
                 theme + R"(","backdropMode":"wallpaper","refraction":0.65,"dispersion":0.35,"blur":0.55,"saturation":1.35,"specularAngle":135,"borderEnabled":true,"tintStrength":0.32,"cornerPreset":"medium"}},)" +
                 R"("weather":{"city":"Los Angeles","temp":15,"condition":"Cloudy","high":16,"low":11},)" +
+                R"("systemMetrics":{"cpuPercent":38,"memoryPercent":56,"gpuPercent":29,"rxKiB":240,"txKiB":95},)" +
                 R"("todos":[{"id":"t1","title":"核对天气小组件","time":"2-3PM","completed":false}]},)" +
-                R"("placement":{"id":"w-theme-cmp","kind":")" + kind + R"(","size":")" + size + R"(","material":"liquidGlass","opacity":1.0}})";
+                R"("placement":{"id":"w-theme-cmp","kind":")" + kind + R"(","size":")" + size + R"(","material":")" + material +
+                R"(","opacity":1.0,"config":)" + cfg + R"(}})";
             std::vector<uint8_t> buf(1024 * 1024);
             ptrdiff_t n = preview(reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), buf.data(), buf.size());
-            expect(n > 500 && static_cast<size_t>(n) <= buf.size(), "themed preview rendered valid PNG");
+            expect(n > 500 && static_cast<size_t>(n) <= buf.size(), (std::string("preview ") + kind + "/" + material + "/" + theme + " returned valid PNG byte count").c_str());
             expect(std::memcmp(buf.data(), kPngSig, 8) == 0, "themed preview has PNG magic");
             buf.resize(static_cast<size_t>(n));
             return buf;
+        };
+        auto renderThemed = [&](const char* kind, const char* size, const char* theme) -> std::vector<uint8_t> {
+            return renderPreviewCustom(kind, size, "liquidGlass", theme, "");
         };
         for (const auto& [k, sz] : std::vector<std::pair<const char*, const char*>>{
                  {"clock", "small"}, {"calendar", "small"}, {"calendar", "medium"}, {"weather", "medium"}, {"todos", "small"},
@@ -123,8 +168,88 @@ int main() {
                  {"aiAgentBoard", "medium"}, {"declarative", "small"}}) {
             auto defPng = renderThemed(k, sz, "default");
             auto macPng = renderThemed(k, sz, "macos");
-            expect(defPng != macPng, "default and macos widget themes produce distinct visual renders");
+            assertValidWidgetPngBytes(defPng, std::string("default/") + k);
+            assertValidWidgetPngBytes(macPng, std::string("macos/") + k);
+            expect(defPng != macPng, (std::string("default and macos widget themes differ for ") + k).c_str());
         }
+
+        // 55/55 全量 macOS 主题小组件（与 skia_widgets.cpp::kMacOSBuilders 逐项对齐）
+        static constexpr std::pair<const char*, const char*> kAll55MacOSWidgets[]{
+            {"clock", "small"}, {"calendar", "medium"}, {"todos", "medium"}, {"focus", "small"},
+            {"weather", "medium"}, {"lunarCalendar", "medium"}, {"music", "medium"}, {"vinylRecord", "medium"},
+            {"moonPhase", "medium"}, {"photoFrame", "small"}, {"quote", "medium"}, {"system", "medium"},
+            {"aiQuota", "medium"}, {"wireless", "small"}, {"netSpeed", "small"}, {"quickToggle", "medium"},
+            {"analogClock", "small"}, {"squareClock", "small"}, {"glassClock", "small"}, {"worldClock", "medium"},
+            {"yearProgress", "medium"}, {"uptime", "small"}, {"note", "small"}, {"anniversary", "small"},
+            {"countdown", "small"}, {"schedule", "medium"}, {"today", "medium"}, {"miniCalendar", "small"},
+            {"pomodoro", "small"}, {"focusStats", "medium"}, {"screenTime", "medium"}, {"activityRings", "medium"},
+            {"habitTracker", "medium"}, {"waterGoal", "medium"}, {"hydration", "small"}, {"whiteNoise", "medium"},
+            {"daylight", "medium"}, {"weatherForecast", "medium"}, {"battery", "small"}, {"storage", "medium"},
+            {"systemPro", "medium"}, {"cpuTemp", "small"}, {"diskSpeed", "small"}, {"netQuality", "small"},
+            {"quickDock", "medium"}, {"shortcuts", "medium"}, {"launcher", "small"}, {"appFolder", "small"},
+            {"volumeSlider", "small"}, {"clipboard", "small"}, {"dropzone", "medium"}, {"polaroidMemories", "medium"},
+            {"aiAgentBoard", "medium"}, {"flipClock", "medium"}, {"declarative", "small"},
+        };
+        static_assert(std::size(kAll55MacOSWidgets) == 55, "kAll55MacOSWidgets must cover all 55 macOS theme widget kinds");
+        for (const auto& [kind, sz] : kAll55MacOSWidgets) {
+            auto macPng = renderThemed(kind, sz, "macos");
+            assertValidWidgetPngBytes(macPng, std::string("macos55/") + kind);
+        }
+
+        // 5 材质矩阵 + 自定义 cardColor 真实像素级差分断言
+        static constexpr const char* kAll5Materials[]{"solidDark", "solidLight", "liquidGlass", "monetFrost", "colorCard"};
+        std::vector<std::vector<uint8_t>> matPngs;
+        matPngs.reserve(5);
+        for (const char* mat : kAll5Materials) {
+            auto png = renderPreviewCustom("weather", "medium", mat, "macos", "");
+            assertValidWidgetPngBytes(png, std::string("mat5/weather/") + mat);
+            matPngs.push_back(std::move(png));
+        }
+        for (size_t i = 0; i < matPngs.size(); ++i) {
+            for (size_t j = i + 1; j < matPngs.size(); ++j) {
+                double mad = 0.0, ratio = 0.0;
+                std::string err;
+                expect(dotisle_test::computePngMeanAbsDiff(
+                    matPngs[i].data(), matPngs[i].size(),
+                    matPngs[j].data(), matPngs[j].size(),
+                    mad, ratio, err), ("material pairwise diff decode failed: " + err).c_str());
+                expect(mad > 0.5 && ratio > 0.02,
+                    (std::string("materials ") + kAll5Materials[i] + " vs " + kAll5Materials[j] + " must visually differ").c_str());
+            }
+        }
+        auto purpleCard = renderPreviewCustom("clock", "small", "colorCard", "default", R"({"cardColor":"#7E4A9E"})");
+        auto blueCard = renderPreviewCustom("clock", "small", "colorCard", "default", R"({"cardColor":"#2B6CB0"})");
+        auto purpleStats = assertValidWidgetPngBytes(purpleCard, "colorCard/#7E4A9E");
+        auto blueStats = assertValidWidgetPngBytes(blueCard, "colorCard/#2B6CB0");
+        {
+            double mad = 0.0, ratio = 0.0;
+            std::string err;
+            expect(dotisle_test::computePngMeanAbsDiff(
+                purpleCard.data(), purpleCard.size(),
+                blueCard.data(), blueCard.size(),
+                mad, ratio, err), ("cardColor diff failed: " + err).c_str());
+            expect(mad > 2.0 && ratio > 0.15, "custom cardColor #7E4A9E vs #2B6CB0 produces substantial pixel shift");
+            expect(purpleStats.meanR > blueStats.meanR + 5.0, "purple #7E4A9E cardColor has higher meanR than blue #2B6CB0");
+        }
+
+        // Schema v1 declarative 真实小组件（small/medium）+ 非法 Schema 安全降级渲染验证
+        const std::string validDeclarativeCfg =
+            R"({"declarativeSpec":{"schemaVersion":1,"title":"系统状态","subtitle":"实时","elements":[{"type":"text","text":"CPU 38%","size":16,"weight":"bold"},{"type":"progress","value":0.38,"max":1.0,"color":"#38BDF8"},{"type":"badge","text":"正常","color":"#22C55E"}]}})";
+        auto declSmall = renderPreviewCustom("declarative", "small", "solidDark", "default", validDeclarativeCfg);
+        auto declMedium = renderPreviewCustom("declarative", "medium", "liquidGlass", "macos", validDeclarativeCfg);
+        auto declSmallStats = assertValidWidgetPngBytes(declSmall, "declarative/v1/small");
+        auto declMediumStats = assertValidWidgetPngBytes(declMedium, "declarative/v1/medium");
+        expect(declMediumStats.width > declSmallStats.width, "declarative medium widget is wider than small widget");
+
+        auto declInvalidVersion = renderPreviewCustom(
+            "declarative", "small", "solidDark", "default",
+            R"({"declarativeSpec":{"schemaVersion":99,"elements":[]}})");
+        assertValidWidgetPngBytes(declInvalidVersion, "declarative/invalid-schemaVersion-fallback");
+
+        auto declMalformed = renderPreviewCustom(
+            "declarative", "small", "solidDark", "macos",
+            R"({"declarativeSpec":"{invalid-json"})");
+        assertValidWidgetPngBytes(declMalformed, "declarative/malformed-json-fallback");
     }
 
     // 回归测试 1：从全新未初始化 COM 的 OS 线程多轮顺序调用 dotisle_desktop_preview（完整 JSON 载荷）

@@ -14,6 +14,7 @@
 #include "clipboard_core.h"
 #include "clipboard_history_core.h"
 #include "config_backup.h"
+#include "declarative_widget_core.h"
 #include "media_fallback.h"
 #include "netease_cdp_core.h"
 #include "notification_text.h"
@@ -1589,6 +1590,100 @@ void testNeteaseCdpAndLyricsParserFuzz() {
     std::printf("[PASS] testNeteaseCdpAndLyricsParserFuzz\n");
 }
 
+void testDeclarativeWidgetCoreFuzz() {
+    using namespace island::declarative_widget;
+
+    DeterministicRng rng(0xD3C1A2A71E0603ULL);
+    const std::string seedSpec = R"json({
+        "schemaVersion": 1,
+        "id": "fuzz-water",
+        "name": "模糊测试打卡",
+        "supportedSizes": ["2x2", "4x2"],
+        "permissions": {"allowedHosts": ["api.github.com"], "allowSystemMetrics": true},
+        "settings": [{"key": "goal", "type": "number", "default": 8, "min": 1, "max": 20}],
+        "initialState": {"cups": 2, "done": false},
+        "actions": {
+            "inc": {"op": "increment", "key": "cups", "step": 1, "min": 0, "max": 20},
+            "tog": {"op": "toggle", "key": "done"},
+            "rst": {"op": "resetDaily", "key": "cups"}
+        },
+        "layouts": {
+            "2x2": {
+                "type": "column",
+                "children": [
+                    {"type": "ring", "value": "ratio(state.cups, settings.goal)", "label": "{{state.cups}}/{{settings.goal}}"},
+                    {"type": "button", "text": "+1", "action": "inc"}
+                ]
+            }
+        }
+    })json";
+
+    EvalContext ctx{};
+    ctx.state["cups"] = 2.0;
+    ctx.settings["goal"] = 8.0;
+    ctx.cpuPct = 35.f;
+    ctx.memPct = 52.f;
+    ctx.hourText = "10";
+    ctx.minuteText = "45";
+    ctx.dateKey = "2026-12-30";
+
+    // 450 轮种子变异 + 随机字节输入，覆盖全部核心公开接口
+    for (int round = 0; round < 450; ++round) {
+        std::string payload;
+        if (round % 3 == 0) {
+            payload = seedSpec;
+            const int edits = 1 + static_cast<int>(rng.nextU64() % 12u);
+            for (int e = 0; e < edits && !payload.empty(); ++e) {
+                const std::size_t idx = static_cast<std::size_t>(rng.nextU64() % payload.size());
+                const unsigned op = static_cast<unsigned>(rng.nextU64() % 4u);
+                if (op == 0) {
+                    payload[idx] = static_cast<char>(rng.nextU64() & 0xFFu);
+                } else if (op == 1) {
+                    payload.erase(idx, 1);
+                } else if (op == 2 && payload.size() < 8192u) {
+                    payload.insert(idx, 1, static_cast<char>(rng.nextU64() & 0xFFu));
+                } else {
+                    const std::size_t len = std::min<std::size_t>(payload.size() - idx, 16u);
+                    payload.resize(idx + len);
+                }
+            }
+        } else if (round % 3 == 1) {
+            const std::size_t len = static_cast<std::size_t>(rng.nextU64() % 512u);
+            payload.resize(len);
+            for (std::size_t i = 0; i < len; ++i) {
+                payload[i] = static_cast<char>(rng.nextU64() & 0xFFu);
+            }
+        } else {
+            // 构造深嵌套表达式或主机名变异输入
+            payload = R"json({"schemaVersion":1,"id":"f-)json" + std::to_string(round) +
+                      R"json(","name":"n","layout":{"type":"ring","value":")json" +
+                      std::string(static_cast<std::size_t>(rng.nextU64() % 64u), '(') +
+                      R"json(add(min(1,2),3))"}})json";
+        }
+
+        const auto parsed = parseAndValidateSpec(payload);
+        if (parsed.ok) {
+            (void)selectLayoutForSize(parsed.spec, (round % 2 == 0) ? "small" : "medium");
+            auto st = parsed.spec.initialState;
+            (void)applyDeclarativeAction(parsed.spec, "inc", st, "2026-12-30");
+            (void)applyDeclarativeAction(parsed.spec, "tog", st, "2026-12-30");
+            (void)applyDeclarativeAction(parsed.spec, "rst", st, "2026-12-31");
+            const std::string encoded = serializeStateJson(st);
+            std::map<std::string, ScalarValue> merged;
+            CHECK(mergeStateJson(encoded, merged));
+        }
+
+        (void)resolveTemplateText(payload, ctx);
+        const double numVal = resolveNumericValue(payload, ctx, 0.0);
+        CHECK(std::isfinite(numVal));
+        (void)detail::isSafeAllowedHost(payload.substr(0, std::min<std::size_t>(payload.size(), 160u)));
+        std::map<std::string, ScalarValue> stateBuf;
+        (void)mergeStateJson(payload, stateBuf);
+    }
+
+    std::printf("[PASS] testDeclarativeWidgetCoreFuzz\n");
+}
+
 } // namespace
 
 int main() {
@@ -1608,6 +1703,7 @@ int main() {
     testConfigBackupDataFilesFuzz();
     testClipboardHistoryParserFuzz();
     testNeteaseCdpAndLyricsParserFuzz();
+    testDeclarativeWidgetCoreFuzz();
 
     std::printf("untrusted_parsers_fuzz_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

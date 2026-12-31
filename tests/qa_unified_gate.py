@@ -17,6 +17,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,18 +49,85 @@ GO_LINUX_TEST_PACKAGES = [
     "./localapi",
     "./consent",
     "./themes",
+    "./widgetstudio",
+    "./widgetdeck",
     "./cmd/mygo-patch",
 ]
 
-GO_FUZZ_TARGETS: list[tuple[str, str]] = [
-    ("./lyrics", "FuzzTbLyricsfile"),
-    ("./lyrics", "FuzzParseJSON"),
-    ("./lyrics", "FuzzTbScoreAndVariants"),
-    ("./mailbox", "FuzzPreviewAndPlainHTML"),
-    ("./mailbox", "FuzzValidateAccount"),
-    ("./prefs", "FuzzParseJSONStrictAndBackupValidation"),
-    ("./localapi", "FuzzLocalAPICommandPayload"),
-]
+MIN_GO_FUZZ_TARGETS = 12
+_GO_FUZZ_NAME_RE = re.compile(r"^Fuzz[A-Za-z0-9_]+$")
+
+
+def discover_go_fuzz_targets(
+    go_dir: Path,
+    go_bin: str,
+    *,
+    build_flags: list[str] | None = None,
+    packages: list[str] | None = None,
+    min_targets: int = MIN_GO_FUZZ_TARGETS,
+    timeout_s: float = 60.0,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """动态发现 Go 模块中全部 Fuzz* 目标（与 tools/ci-templates/ci.yml 保持 1:1 对齐）。"""
+    flags = list(build_flags or [])
+    errors: list[str] = []
+
+    if packages is None:
+        list_pkgs_cmd = [go_bin, "list", *flags, "./..."]
+        try:
+            proc = subprocess.run(
+                list_pkgs_cmd,
+                cwd=str(go_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [], [f"动态枚举 Go 包失败 ({' '.join(list_pkgs_cmd)}): {exc}"]
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            return [], [f"go list 失败 (rc={proc.returncode}): {detail}"]
+        pkg_list = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        if not pkg_list:
+            return [], ["go list 未返回任何 Go 包，无法发现 Fuzz 目标"]
+    else:
+        pkg_list = list(packages)
+
+    discovered: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for pkg in pkg_list:
+        list_fuzz_cmd = [go_bin, "test", *flags, "-list", "^Fuzz", pkg]
+        try:
+            proc = subprocess.run(
+                list_fuzz_cmd,
+                cwd=str(go_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"枚举 Go Fuzz 目标失败 ({pkg}): {exc}")
+            continue
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            errors.append(f"go test -list '^Fuzz' {pkg} 失败 (rc={proc.returncode}): {detail}")
+            continue
+        for raw_line in proc.stdout.splitlines():
+            name = raw_line.strip()
+            if _GO_FUZZ_NAME_RE.match(name):
+                pair = (pkg, name)
+                if pair not in seen:
+                    seen.add(pair)
+                    discovered.append(pair)
+
+    if len(discovered) < min_targets:
+        errors.append(
+            f"动态发现的 Go Fuzz 目标数不足: 实际 {len(discovered)} < 最低要求 {min_targets}"
+        )
+    return discovered, errors
 
 
 @dataclass(frozen=True)
@@ -447,29 +515,45 @@ def run_unit_stage(
                 )
                 steps.append(patch_step)
                 if patch_step["ok"]:
-                    go_cmd = [
-                        go_bin,
-                        "test",
-                        f"-modfile={mod_file}",
-                        "-tags=dotisle_mygo_fontfile",
-                        "-count=1",
-                        "./...",
-                    ]
+                    win_flags = [f"-modfile={mod_file}", "-tags=dotisle_mygo_fontfile"]
+                    go_cmd = [go_bin, "test", *win_flags, "-count=1", "./..."]
                     steps.append(_run_subprocess_step("go-unit-tests", go_cmd, cwd=go_dir, timeout_s=240.0))
+                    if not skip_fuzz:
+                        fuzz_targets, fuzz_errs = discover_go_fuzz_targets(
+                            go_dir,
+                            go_bin,
+                            build_flags=win_flags,
+                            packages=None,
+                        )
+                        errors.extend(fuzz_errs)
+                        for pkg, target in fuzz_targets:
+                            steps.append(
+                                _run_subprocess_step(
+                                    f"go-fuzz-{target}",
+                                    [go_bin, "test", *win_flags, "-run=^$", f"-fuzz=^{target}$", "-fuzztime=1s", pkg],
+                                    cwd=go_dir,
+                                    timeout_s=90.0,
+                                )
+                            )
         else:
             go_cmd = [go_bin, "test", "-count=1", "-race", *GO_LINUX_TEST_PACKAGES]
             steps.append(_run_subprocess_step("go-unit-tests", go_cmd, cwd=go_dir, timeout_s=240.0))
-
-        if not skip_fuzz:
-            for pkg, target in GO_FUZZ_TARGETS:
-                steps.append(
-                    _run_subprocess_step(
-                        f"go-fuzz-{target}",
-                        [go_bin, "test", "-run=^$", f"-fuzz=^{target}$", "-fuzztime=1s", pkg],
-                        cwd=go_dir,
-                        timeout_s=90.0,
-                    )
+            if not skip_fuzz:
+                fuzz_targets, fuzz_errs = discover_go_fuzz_targets(
+                    go_dir,
+                    go_bin,
+                    packages=GO_LINUX_TEST_PACKAGES,
                 )
+                errors.extend(fuzz_errs)
+                for pkg, target in fuzz_targets:
+                    steps.append(
+                        _run_subprocess_step(
+                            f"go-fuzz-{target}",
+                            [go_bin, "test", "-run=^$", f"-fuzz=^{target}$", "-fuzztime=1s", pkg],
+                            cwd=go_dir,
+                            timeout_s=90.0,
+                        )
+                    )
 
     # 3. 可选 CMake CTest
     if build_dir is not None:

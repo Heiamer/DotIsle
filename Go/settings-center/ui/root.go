@@ -388,6 +388,10 @@ func (a *App) applyPendingPage() {
 			a.navigate(PagePlugins)
 		}
 	case localapi.PendingPageWidgets:
+		a.widgetModeTab = 0
+		a.navigate(PageWidgets)
+	case localapi.PendingPageWidgetDecks:
+		a.widgetModeTab = 1
 		a.navigate(PageWidgets)
 	case localapi.PendingPageNotifications:
 		a.navigate(PageNotifications)

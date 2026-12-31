@@ -17,6 +17,7 @@ const (
 	PendingPageHydration       = "hydration"
 	PendingPageSedentary       = "sedentary"
 	PendingPageWidgets         = "widgets"
+	PendingPageWidgetDecks     = "widgetDecks"
 	PendingPageNotifications   = "notifications"
 	PendingPageIsland          = "island"
 	PendingPageLayout          = "layout"
@@ -42,6 +43,8 @@ var pendingPageTargets = map[string]string{
 	"stand":           PendingPageSedentary,
 	"reminders":       PendingPageSedentary,
 	"widgets":         PendingPageWidgets,
+	"widgetdecks":     PendingPageWidgetDecks,
+	"decks":           PendingPageWidgetDecks,
 	"notifications":   PendingPageNotifications,
 	"island":          PendingPageIsland,
 	"layout":          PendingPageLayout,

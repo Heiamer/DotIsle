@@ -57,7 +57,7 @@ PAGES60_MAIN_PAGES: tuple[str, ...] = (
     "扩展模块",
 )
 
-# 与 Go/settings-center/localapi/pending_page.go 中的 18 条规范路由 + timers 别名（共 19 条）严格对齐
+# 与 Go/settings-center/localapi/pending_page.go 中的 19 条规范路由 + timers 别名（共 20 条）严格对齐
 PENDING_PAGE_ROUTES: tuple[str, ...] = (
     "focus",
     "timers",
@@ -72,6 +72,7 @@ PENDING_PAGE_ROUTES: tuple[str, ...] = (
     "hydration",
     "sedentary",
     "widgets",
+    "widgetDecks",
     "notifications",
     "island",
     "layout",
@@ -579,18 +580,32 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
             frame = analyze_bgra_frame(pixels, width, height)
             log_files = list(app.data.rglob("*.log"))
             panic_hits = scan_logs_for_panic(log_files)
-            ok = bool(frame.get("passed")) and not panic_hits
-            route_results.append(
-                {
-                    "route": route,
-                    "main_pages": entry["main_pages"],
-                    "passed": ok,
-                    "pid": pid,
-                    "hwnd": hex(hwnd),
-                    "frame": frame,
-                    "panic_hits": panic_hits,
+            peek_check: dict[str, Any] | None = None
+            peek_ok = True
+            if route == "widgetDecks":
+                before_pulse = int(app.request("state").get("widgetPeekPulse", 0) or 0)
+                peek_resp = client.command("widgetPeekToggle", {})
+                after_pulse = int(peek_resp.get("widgetPeekPulse", 0) or 0)
+                peek_ok = bool(peek_resp.get("success")) and after_pulse > before_pulse
+                peek_check = {
+                    "success": bool(peek_resp.get("success")),
+                    "before_pulse": before_pulse,
+                    "after_pulse": after_pulse,
+                    "passed": peek_ok,
                 }
-            )
+            ok = bool(frame.get("passed")) and not panic_hits and peek_ok
+            route_entry: dict[str, Any] = {
+                "route": route,
+                "main_pages": entry["main_pages"],
+                "passed": ok,
+                "pid": pid,
+                "hwnd": hex(hwnd),
+                "frame": frame,
+                "panic_hits": panic_hits,
+            }
+            if peek_check is not None:
+                route_entry["widget_peek_toggle"] = peek_check
+            route_results.append(route_entry)
     finally:
         if center_pid > 0:
             _close_center_process_win32(center_pid, center_hwnd)

@@ -208,6 +208,20 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         self.assertIn("updater_core::savePersistedUpdaterState", updater_cpp)
         self.assertIn("updater.reloadPersistedState();", model_cpp)
 
+    def test_music_card_mode_and_widget_theme_contract_aligned(self) -> None:
+        cpp_defaults = load_cpp_canonical_defaults()
+        go_defaults = load_go_canonical_defaults()
+        self.assertEqual(cpp_defaults.get("MusicCardMode"), "Split")
+        self.assertEqual(go_defaults.get("MusicCardMode"), "Split")
+        self.assertEqual(cpp_defaults.get("DesktopWidgetGlass", {}).get("widgetTheme"), "default")
+        self.assertEqual(go_defaults.get("DesktopWidgetGlass", {}).get("widgetTheme"), "default")
+
+        cpp_merge = CPP_MERGE_H.read_text(encoding="utf-8")
+        go_sync = (REPO_ROOT / "Go" / "settings-center" / "prefs" / "settings_sync.go").read_text(encoding="utf-8")
+        for token in ('"MusicCardMode"', '"Split"', '"LyricsOnly"', '"PlayerOnly"', '"widgetTheme"', '"macos"'):
+            self.assertIn(token, cpp_merge)
+            self.assertIn(token, go_sync)
+
 
 if __name__ == "__main__":
     unittest.main()

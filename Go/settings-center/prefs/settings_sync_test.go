@@ -828,3 +828,37 @@ func TestIslandEditorCanonicalDefaultsColdStartAndOutOfRange(t *testing.T) {
 		t.Fatalf("out-of-range fallback want TopGap=3 Radius=30, got TopGap=%v Radius=%v", repaired.TopGap, repaired.ExpandedCornerRadius)
 	}
 }
+
+func TestMusicCardModeAndWidgetThemeNormalization(t *testing.T) {
+	for _, mode := range []string{"Split", "LyricsOnly", "PlayerOnly"} {
+		norm := NormalizeSyncedSettingsMap(map[string]any{
+			"MusicCardMode": mode,
+			"DesktopWidgetGlass": map[string]any{
+				"widgetTheme": "macos",
+			},
+		})
+		if norm["MusicCardMode"] != mode {
+			t.Fatalf("MusicCardMode want %q, got %v", mode, norm["MusicCardMode"])
+		}
+		g, _ := norm["DesktopWidgetGlass"].(map[string]any)
+		if g["widgetTheme"] != "macos" {
+			t.Fatalf("DesktopWidgetGlass.widgetTheme want macos, got %v", g["widgetTheme"])
+		}
+	}
+
+	for _, bad := range []any{"InvalidMode", "", 123, nil} {
+		norm := NormalizeSyncedSettingsMap(map[string]any{
+			"MusicCardMode": bad,
+			"DesktopWidgetGlass": map[string]any{
+				"widgetTheme": bad,
+			},
+		})
+		if norm["MusicCardMode"] != "Split" {
+			t.Fatalf("invalid MusicCardMode(%v) must fallback to Split, got %v", bad, norm["MusicCardMode"])
+		}
+		g, _ := norm["DesktopWidgetGlass"].(map[string]any)
+		if g["widgetTheme"] != "default" {
+			t.Fatalf("invalid widgetTheme(%v) must fallback to default, got %v", bad, g["widgetTheme"])
+		}
+	}
+}

@@ -132,48 +132,54 @@ class VerificationContractTests(unittest.TestCase):
         self.assertEqual(res["source_version"], expected_version)
         self.assertEqual(vc.main(["verify-versions", "--repo", str(REPO_ROOT), "--check-workflows"]), 0)
 
-        # 2. 构造隔离临时仓库验证：单一真相源漂移可被精确检出，且 --check-workflows 开关可控
+        # 2. 构造隔离临时仓库验证：非 6.0.0 主次版本（6.1.0）升级时 Common-Controls 固定 6.0.0.0 通过，
+        # 且各类漂移与 --check-workflows 开关均可被精确检出
         with tempfile.TemporaryDirectory(prefix="vc-versions-") as tmp:
             fake = Path(tmp)
             files = {
                 "Cpp/island-core/CMakeLists.txt": (
-                    "project(island_core VERSION 6.0.0 LANGUAGES CXX)\n"
-                    "install(FILES ../../release-notes/DotIsle-6.0.0-Notes.md DESTINATION . RENAME ReleaseNotes.md)\n"
+                    "project(island_core VERSION 6.1.0 LANGUAGES CXX)\n"
+                    "install(FILES ../../release-notes/DotIsle-6.1.0-Notes.md DESTINATION . RENAME ReleaseNotes.md)\n"
                 ),
-                "Cpp/island-core/Portable.json": '{"portable":true,"version":"6.0.0","channel":"native-preview"}\n',
+                "Cpp/island-core/Portable.json": '{"portable":true,"version":"6.1.0","channel":"native-preview"}\n',
                 "Cpp/island-core/src/clean.cpp": (
                     '#include "dotisle_version.h"\n'
                     'constexpr const char* kVer = DOTISLE_VERSION_STR;\n'
                 ),
-                "release-notes/DotIsle-6.0.0-Notes.md": "# 6.0.0\n",
+                "Cpp/island-core/src/clean_widgets.inl": (
+                    '#include "dotisle_version.h"\n'
+                    'constexpr const char* kWidgetVer = DOTISLE_VERSION_STR;\n'
+                ),
+                "release-notes/DotIsle-6.1.0-Notes.md": "# 6.1.0\n",
                 "Go/settings-center/resources.rc": (
-                    'FILEVERSION 6,0,0,0\nPRODUCTVERSION 6,0,0,0\n'
-                    'VALUE "FileVersion", "6.0.0\\0"\nVALUE "ProductVersion", "6.0.0\\0"\n'
+                    'FILEVERSION 6,1,0,0\nPRODUCTVERSION 6,1,0,0\n'
+                    'VALUE "FileVersion", "6.1.0\\0"\nVALUE "ProductVersion", "6.1.0\\0"\n'
                 ),
                 "Go/settings-center/app.manifest": (
-                    "<assembly><dependency><dependentAssembly>"
+                    '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'
+                    "<dependency><dependentAssembly>"
                     "<assemblyIdentity type='win32' name='Microsoft.Windows.Common-Controls' "
                     "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' />"
                     "</dependentAssembly></dependency></assembly>\n"
                 ),
-                "Go/settings-center/consent/consent_windows.go": 'package consent\nfunc v() string { return "6.0.0" }\n',
-                "Go/settings-center/diagnostics/bundle.go": 'package diagnostics\nfunc b() { ver = "6.0.0" }\n',
-                "Go/settings-center/prefs/backup_migration.go": 'package prefs\nconst MigrationAppVersion = "6.0.0"\n',
-                "build/installer_cpp.iss": '#define AppVersion "6.0.0"\n',
-                "sdk/python/pyproject.toml": '[project]\nversion = "6.0.0"\n',
-                "sdk/python/dotisle/__init__.py": '__version__ = "6.0.0"\n',
-                "sdk/python/README.md": "# DotIsle Python SDK (6.0.0)\n",
-                "sdk/powershell/DotIsle/DotIsle.psd1": "@{\n    ModuleVersion = '6.0.0'\n}\n",
-                "sdk/powershell/DotIsle/DotIsle.psm1": "$script:DotIsleVersion = '6.0.0'\n",
-                "sdk/powershell/README.md": "# DotIsle PowerShell SDK (6.0.0)\n",
-                "README.md": "python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime out\n",
-                "README_EN.md": "python build/e2e_cpp_release.py --repo . --version 6.0.0 --runtime out\n",
-                "AGENTS.md": "$ver = '6.0.0'\n",
-                "packaging/scoop/dotisle.json": '{"version": "6.0.0"}\n',
-                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.yaml": "PackageVersion: 6.0.0\n",
-                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.installer.yaml": "PackageVersion: 6.0.0\n",
-                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.locale.en-US.yaml": "PackageVersion: 6.0.0\n",
-                "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.locale.zh-CN.yaml": "PackageVersion: 6.0.0\n",
+                "Go/settings-center/consent/consent_windows.go": 'package consent\nfunc v() string { return "6.1.0" }\n',
+                "Go/settings-center/diagnostics/bundle.go": 'package diagnostics\nfunc b() { ver = "6.1.0" }\n',
+                "Go/settings-center/prefs/backup_migration.go": 'package prefs\nconst MigrationAppVersion = "6.1.0"\n',
+                "build/installer_cpp.iss": '#define AppVersion "6.1.0"\n',
+                "sdk/python/pyproject.toml": '[project]\nversion = "6.1.0"\n',
+                "sdk/python/dotisle/__init__.py": '__version__ = "6.1.0"\n',
+                "sdk/python/README.md": "# DotIsle Python SDK (6.1.0)\n",
+                "sdk/powershell/DotIsle/DotIsle.psd1": "@{\n    ModuleVersion = '6.1.0'\n}\n",
+                "sdk/powershell/DotIsle/DotIsle.psm1": "$script:DotIsleVersion = '6.1.0'\n",
+                "sdk/powershell/README.md": "# DotIsle PowerShell SDK (6.1.0)\n",
+                "README.md": "python build/e2e_cpp_release.py --repo . --version 6.1.0 --runtime out\n",
+                "README_EN.md": "python build/e2e_cpp_release.py --repo . --version 6.1.0 --runtime out\n",
+                "AGENTS.md": "$ver = '6.1.0'\n",
+                "packaging/scoop/dotisle.json": '{"version": "6.1.0"}\n',
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.1.0/Heiamer.DotIsle.yaml": "PackageVersion: 6.1.0\n",
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.1.0/Heiamer.DotIsle.installer.yaml": "PackageVersion: 6.1.0\n",
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.1.0/Heiamer.DotIsle.locale.en-US.yaml": "PackageVersion: 6.1.0\n",
+                "packaging/winget/manifests/h/Heiamer/DotIsle/6.1.0/Heiamer.DotIsle.locale.zh-CN.yaml": "PackageVersion: 6.1.0\n",
                 ".github/workflows/windows-cpp-release.yml": '        default: "5.5.9"\n',
             }
             for rel, content in files.items():
@@ -181,7 +187,7 @@ class VerificationContractTests(unittest.TestCase):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(content, encoding="utf-8")
 
-            # 默认不阻断 workflow，但输出 workflow_warnings
+            # 默认不阻断 workflow，但输出 workflow_warnings；且 6.1.0 搭配 Common-Controls 6.0.0.0 必须通过
             ok_default = vc.verify_version_consistency(fake)
             self.assertTrue(ok_default["ok"], msg=str(ok_default["errors"]))
             self.assertEqual(len(ok_default["workflow_warnings"]), 1)
@@ -192,31 +198,67 @@ class VerificationContractTests(unittest.TestCase):
             self.assertTrue(any("windows-cpp-release.yml" in e for e in bad_wf["errors"]))
             self.assertEqual(vc.main(["verify-versions", "--repo", str(fake), "--check-workflows"]), 1)
 
-            # 非 workflow 文件漂移必须立即拦截（含 Portable.json、Go app.manifest、C++ 硬编码、Scoop 与 WinGet 清单）
+            # 顶层 <assemblyIdentity> 存在且版本等于 6.1.0.0 时通过，漂移时拦截
+            (fake / "Go/settings-center/app.manifest").write_text(
+                '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'
+                "<assemblyIdentity type='win32' name='Heiamer.DotIsle.Center' version='6.1.0.0' />"
+                "<dependency><dependentAssembly>"
+                "<assemblyIdentity type='win32' name='Microsoft.Windows.Common-Controls' "
+                "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' />"
+                "</dependentAssembly></dependency></assembly>\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(vc.verify_version_consistency(fake)["ok"])
+
+            (fake / "Go/settings-center/app.manifest").write_text(
+                '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'
+                "<assemblyIdentity type='win32' name='Heiamer.DotIsle.Center' version='6.0.0.0' />"
+                "<dependency><dependentAssembly>"
+                "<assemblyIdentity type='win32' name='Microsoft.Windows.Common-Controls' "
+                "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' />"
+                "</dependentAssembly></dependency></assembly>\n",
+                encoding="utf-8",
+            )
+            bad_top_id = vc.verify_version_consistency(fake)
+            self.assertFalse(bad_top_id["ok"])
+            self.assertTrue(any("assemblyIdentity.version" in e for e in bad_top_id["errors"]))
+
+            # 畸形 XML 必须清晰报错拦截而不抛未捕获异常
+            (fake / "Go/settings-center/app.manifest").write_text("<assembly><broken", encoding="utf-8")
+            bad_xml = vc.verify_version_consistency(fake)
+            self.assertFalse(bad_xml["ok"])
+            self.assertTrue(any("XML 解析失败" in e for e in bad_xml["errors"]))
+
+            # 非 workflow 文件漂移必须立即拦截（含 Portable.json、误改 Common-Controls=6.1.0.0、C++ .cpp/.inl 硬编码、Scoop 与 WinGet 清单）
             (fake / "Cpp/island-core/Portable.json").write_text('{"portable":true,"version":"5.6.4"}\n', encoding="utf-8")
             (fake / "Go/settings-center/app.manifest").write_text(
                 "<assembly><dependency><dependentAssembly>"
                 "<assemblyIdentity type='win32' name='Microsoft.Windows.Common-Controls' "
-                "version='5.6.4.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' />"
+                "version='6.1.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' />"
                 "</dependentAssembly></dependency></assembly>\n",
                 encoding="utf-8",
             )
             (fake / "Cpp/island-core/src/regressed.cpp").write_text(
                 'const wchar_t* ua = L"DotIsle/5.6.4";\n', encoding="utf-8"
             )
+            (fake / "Cpp/island-core/src/regressed_widget.inl").write_text(
+                'constexpr const char* kModuleVersion = "6.1.0";\n', encoding="utf-8"
+            )
             (fake / "build/installer_cpp.iss").write_text('#define AppVersion "5.6.4"\n', encoding="utf-8")
             (fake / "sdk/python/pyproject.toml").write_text('[project]\nversion = "5.6.4"\n', encoding="utf-8")
             (fake / "packaging/scoop/dotisle.json").write_text('{"version": "5.6.4"}\n', encoding="utf-8")
             (
                 fake
-                / "packaging/winget/manifests/h/Heiamer/DotIsle/6.0.0/Heiamer.DotIsle.installer.yaml"
+                / "packaging/winget/manifests/h/Heiamer/DotIsle/6.1.0/Heiamer.DotIsle.installer.yaml"
             ).write_text("PackageVersion: 5.6.4\n", encoding="utf-8")
             bad_drift = vc.verify_version_consistency(fake)
             self.assertFalse(bad_drift["ok"])
             joined = "\n".join(bad_drift["errors"])
             self.assertIn("Cpp/island-core/Portable.json", joined)
             self.assertIn("Go/settings-center/app.manifest", joined)
+            self.assertIn("Common-Controls", joined)
             self.assertIn("Cpp/island-core/src/regressed.cpp", joined)
+            self.assertIn("Cpp/island-core/src/regressed_widget.inl", joined)
             self.assertIn("build/installer_cpp.iss", joined)
             self.assertIn("sdk/python/pyproject.toml", joined)
             self.assertIn("packaging/scoop/dotisle.json", joined)

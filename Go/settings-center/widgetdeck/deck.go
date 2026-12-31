@@ -307,13 +307,23 @@ func (d DeckFile) ToWidgetAddPayloads(existingIDs map[string]bool) []map[string]
 			}
 		}
 		used[id] = true
+		size := sanitizeSize(w.Size)
+		material := sanitizeMaterial(w.Material)
+		opacity := w.Opacity
+		if opacity < 0.05 || opacity > 1.0 {
+			opacity = 1.0
+		}
+		scale := w.Scale
+		if scale < 0.75 || scale > 2.0 {
+			scale = 1.0
+		}
 		item := map[string]any{
 			"id":       id,
 			"kind":     w.Kind,
-			"size":     w.Size,
-			"material": w.Material,
-			"opacity":  w.Opacity,
-			"scale":    w.Scale,
+			"size":     size,
+			"material": material,
+			"opacity":  opacity,
+			"scale":    scale,
 			"hidden":   false,
 			"locked":   w.Locked,
 		}
@@ -324,7 +334,14 @@ func (d DeckFile) ToWidgetAddPayloads(existingIDs map[string]bool) []map[string]
 		if w.StackID != "" {
 			mapped, ok := stackRemap[w.StackID]
 			if !ok {
-				mapped = fmt.Sprintf("stack-%s-%d", d.ID, len(stackRemap)+1)
+				for idx := len(stackRemap) + 1; ; idx++ {
+					candidate := fmt.Sprintf("stack-%s-%d", d.ID, idx)
+					if !used[candidate] {
+						mapped = candidate
+						break
+					}
+				}
+				used[mapped] = true
 				stackRemap[w.StackID] = mapped
 			}
 			item["stackId"] = mapped
@@ -373,14 +390,15 @@ func ParseWidgetPackage(raw []byte) (WidgetPackage, SandboxAudit, error) {
 	if pkg.Format != WidgetPackageFormat || pkg.SchemaVersion != CurrentSchemaVer {
 		return WidgetPackage{}, SandboxAudit{}, errors.New("组件包格式或版本不受支持")
 	}
-	if pkg.ChecksumSHA256 != "" {
-		expected, err := computeWidgetPackageDigest(pkg)
-		if err != nil {
-			return WidgetPackage{}, SandboxAudit{}, err
-		}
-		if !strings.EqualFold(pkg.ChecksumSHA256, expected) {
-			return WidgetPackage{}, SandboxAudit{}, errors.New("组件包 SHA-256 完整性校验失败")
-		}
+	if strings.TrimSpace(pkg.ChecksumSHA256) == "" {
+		return WidgetPackage{}, SandboxAudit{}, errors.New("组件包缺少 SHA-256 完整性摘要")
+	}
+	expected, err := computeWidgetPackageDigest(pkg)
+	if err != nil {
+		return WidgetPackage{}, SandboxAudit{}, err
+	}
+	if !strings.EqualFold(pkg.ChecksumSHA256, expected) {
+		return WidgetPackage{}, SandboxAudit{}, errors.New("组件包 SHA-256 完整性校验失败")
 	}
 	audit, err := AuditWidgetSpec(pkg.Spec)
 	if err != nil {

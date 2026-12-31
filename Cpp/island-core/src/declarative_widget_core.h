@@ -259,15 +259,49 @@ private:
                             return false;
                         }
                     }
-                    if (cp < 0x80u) {
-                        out.push_back(static_cast<char>(cp));
-                    } else if (cp < 0x800u) {
-                        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                    if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                        err = "Unicode 转义包含孤立低代理项";
+                        return false;
+                    }
+                    unsigned fullCp = cp;
+                    if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                        if (pos_ + 6 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u') {
+                            err = "Unicode 转义包含孤立高代理项";
+                            return false;
+                        }
+                        pos_ += 2;
+                        unsigned low = 0;
+                        for (int i = 0; i < 4; ++i) {
+                            const char h = s_[pos_++];
+                            low <<= 4;
+                            if (h >= '0' && h <= '9') low |= static_cast<unsigned>(h - '0');
+                            else if (h >= 'a' && h <= 'f') low |= static_cast<unsigned>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') low |= static_cast<unsigned>(h - 'A' + 10);
+                            else {
+                                err = "Unicode 代理项转义包含非法十六进制字符";
+                                return false;
+                            }
+                        }
+                        if (low < 0xDC00u || low > 0xDFFFu) {
+                            err = "Unicode 高代理项后未紧跟合法低代理项";
+                            return false;
+                        }
+                        fullCp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                    }
+                    if (fullCp < 0x80u) {
+                        out.push_back(static_cast<char>(fullCp));
+                    } else if (fullCp < 0x800u) {
+                        out.push_back(static_cast<char>(0xC0u | (fullCp >> 6)));
+                        out.push_back(static_cast<char>(0x80u | (fullCp & 0x3Fu)));
+                    } else if (fullCp < 0x10000u) {
+                        out.push_back(static_cast<char>(0xE0u | (fullCp >> 12)));
+                        out.push_back(static_cast<char>(0x80u | ((fullCp >> 6) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | (fullCp & 0x3Fu)));
                     } else {
-                        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-                        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        out.push_back(static_cast<char>(0xF0u | (fullCp >> 18)));
+                        out.push_back(static_cast<char>(0x80u | ((fullCp >> 12) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | ((fullCp >> 6) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | (fullCp & 0x3Fu)));
                     }
                     break;
                 }
@@ -422,13 +456,37 @@ inline bool isSafeAllowedHost(std::string_view raw) {
         return false;
     }
     if (host.find('.') == std::string::npos || host.front() == '.' || host.back() == '.') return false;
-    // 禁止纯数字/点分 IPv4 直接绕过域名审计
-    bool allDigitsOrDots = true;
-    for (unsigned char c : host) {
-        if (!std::isalnum(c) && c != '-' && c != '.') return false;
-        if (c != '.' && !std::isdigit(c)) allDigitsOrDots = false;
+    // 校验每个 DNS 标签（拒绝空标签如 foo..bar、首尾短横线、非法字符及纯数字/十六进制 IPv4 绕过）
+    auto isNumericIpv4Label = [](std::string_view label) -> bool {
+        if (label.empty()) return false;
+        if (label.size() > 2 && label[0] == '0' && label[1] == 'x') {
+            for (std::size_t i = 2; i < label.size(); ++i) {
+                if (!std::isxdigit(static_cast<unsigned char>(label[i]))) return false;
+            }
+            return true;
+        }
+        for (unsigned char c : label) {
+            if (!std::isdigit(c)) return false;
+        }
+        return true;
+    };
+    bool allNumericLabels = true;
+    std::size_t labelStart = 0;
+    while (labelStart <= host.size()) {
+        const std::size_t dot = host.find('.', labelStart);
+        const std::size_t labelEnd = (dot == std::string::npos) ? host.size() : dot;
+        const std::string_view label(host.data() + labelStart, labelEnd - labelStart);
+        if (label.empty() || label.size() > 63u || label.front() == '-' || label.back() == '-') {
+            return false;
+        }
+        for (unsigned char c : label) {
+            if (!std::isalnum(c) && c != '-') return false;
+        }
+        if (!isNumericIpv4Label(label)) allNumericLabels = false;
+        if (dot == std::string::npos) break;
+        labelStart = dot + 1;
     }
-    if (allDigitsOrDots) return false;
+    if (allNumericLabels) return false;
     return true;
 }
 
@@ -498,6 +556,13 @@ inline bool parseNode(
         errs.push_back({"NODE_NOT_OBJECT", path, "布局节点必须是 JSON 对象"});
         return false;
     }
+    for (const char* forbidden : {"command", "shell", "exec", "powershell", "scriptPath", "dllPath"}) {
+        if (obj->contains(forbidden)) {
+            errs.push_back({"SANDBOX_FORBIDDEN_FIELD", path + "." + forbidden,
+                            std::string("安全沙箱拦截：布局节点禁止包含 ") + forbidden + " 字段"});
+            return false;
+        }
+    }
     out.type = getStr(*obj, "type");
     if (!isKnownNodeType(out.type)) {
         errs.push_back({"UNKNOWN_NODE_TYPE", path + ".type", "不支持的原生声明式组件原语：" + out.type});
@@ -523,22 +588,52 @@ inline bool parseNode(
         else if (auto* n = it->second.asNum()) out.maxExpr = std::to_string(*n);
     }
 
-    bool f = false;
-    out.width = static_cast<float>(getNum(*obj, "width", -1.0, &f));
-    out.height = static_cast<float>(getNum(*obj, "height", -1.0, &f));
-    out.grow = static_cast<float>(getNum(*obj, "grow", 0.0, &f));
-    out.pad = static_cast<float>(getNum(*obj, "pad", -1.0, &f));
-    out.gap = static_cast<float>(getNum(*obj, "gap", -1.0, &f));
-    out.radius = static_cast<float>(getNum(*obj, "radius", -1.0, &f));
-    out.fontSize = std::clamp(static_cast<float>(getNum(*obj, "fontSize", 13.0, &f)), 8.f, 72.f);
-    out.fontWeight = std::clamp(static_cast<int>(std::lround(getNum(*obj, "fontWeight", 500.0, &f))), 300, 800);
-    out.thickness = std::clamp(static_cast<float>(getNum(*obj, "thickness", 8.0, &f)), 2.f, 24.f);
+    auto readFiniteFloat = [&](const char* key, double def, float& dst) -> bool {
+        bool foundNum = false;
+        const double raw = getNum(*obj, key, def, &foundNum);
+        const float narrowed = static_cast<float>(raw);
+        if (!std::isfinite(raw) || !std::isfinite(narrowed)) {
+            errs.push_back({"NON_FINITE_NUMBER", path + "." + key, std::string("数值字段超出有限浮点范围：") + key});
+            return false;
+        }
+        dst = narrowed;
+        return true;
+    };
+    float fontSizeVal = 13.f;
+    float thicknessVal = 8.f;
+    if (!readFiniteFloat("width", -1.0, out.width) ||
+        !readFiniteFloat("height", -1.0, out.height) ||
+        !readFiniteFloat("grow", 0.0, out.grow) ||
+        !readFiniteFloat("pad", -1.0, out.pad) ||
+        !readFiniteFloat("gap", -1.0, out.gap) ||
+        !readFiniteFloat("radius", -1.0, out.radius) ||
+        !readFiniteFloat("fontSize", 13.0, fontSizeVal) ||
+        !readFiniteFloat("thickness", 8.0, thicknessVal)) {
+        return false;
+    }
+    bool foundWeight = false;
+    const double rawWeight = getNum(*obj, "fontWeight", 500.0, &foundWeight);
+    if (!std::isfinite(rawWeight)) {
+        errs.push_back({"NON_FINITE_NUMBER", path + ".fontWeight", "数值字段超出有限浮点范围：fontWeight"});
+        return false;
+    }
+    out.fontSize = std::clamp(fontSizeVal, 8.f, 72.f);
+    out.fontWeight = std::clamp(static_cast<int>(std::lround(std::clamp(rawWeight, 300.0, 800.0))), 300, 800);
+    out.thickness = std::clamp(thicknessVal, 2.f, 24.f);
 
     if (auto it = obj->find("series"); it != obj->end()) {
         if (const auto* arr = it->second.asArr()) {
             out.series.reserve(std::min<std::size_t>(arr->size(), 64u));
             for (std::size_t i = 0; i < std::min<std::size_t>(arr->size(), 64u); ++i) {
-                if (const auto* n = (*arr)[i].asNum()) out.series.push_back(static_cast<float>(*n));
+                if (const auto* n = (*arr)[i].asNum()) {
+                    const float fv = static_cast<float>(*n);
+                    if (!std::isfinite(*n) || !std::isfinite(fv)) {
+                        errs.push_back({"NON_FINITE_NUMBER", path + ".series[" + std::to_string(i) + "]",
+                                        "series 包含超出有限浮点范围的数值"});
+                        return false;
+                    }
+                    out.series.push_back(fv);
+                }
             }
         }
     }
@@ -828,8 +923,31 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
     return out;
 }
 
-/// 解析单个数值字面量、模板绑定或安全双参表达式（如 `ratio(state.cups, settings.goal)`）。
-[[nodiscard]] inline double resolveNumericValue(std::string_view expr, const EvalContext& ctx, double fallback = 0.0) {
+namespace detail {
+
+inline constexpr int kMaxExprDepth = 32;
+
+inline std::size_t findTopLevelComma(std::string_view inner) noexcept {
+    int parenDepth = 0;
+    for (std::size_t i = 0; i < inner.size(); ++i) {
+        const char ch = inner[i];
+        if (ch == '(') {
+            ++parenDepth;
+        } else if (ch == ')') {
+            if (parenDepth > 0) --parenDepth;
+        } else if (ch == ',' && parenDepth == 0) {
+            return i;
+        }
+    }
+    return std::string_view::npos;
+}
+
+[[nodiscard]] inline double resolveNumericValueImpl(
+    std::string_view expr,
+    const EvalContext& ctx,
+    double fallback,
+    int depth) {
+    if (depth > kMaxExprDepth) return fallback;
     while (!expr.empty() && expr.front() == ' ') expr.remove_prefix(1);
     while (!expr.empty() && expr.back() == ' ') expr.remove_suffix(1);
     if (expr.empty()) return fallback;
@@ -843,10 +961,10 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
     auto parseTwoArgs = [&](std::string_view fnPrefix, double& a, double& b) -> bool {
         if (!expr.starts_with(fnPrefix) || expr.back() != ')') return false;
         const std::string_view inner = expr.substr(fnPrefix.size(), expr.size() - fnPrefix.size() - 1);
-        const std::size_t comma = inner.find(',');
+        const std::size_t comma = findTopLevelComma(inner);
         if (comma == std::string_view::npos) return false;
-        a = resolveNumericValue(inner.substr(0, comma), ctx, 0.0);
-        b = resolveNumericValue(inner.substr(comma + 1), ctx, 0.0);
+        a = resolveNumericValueImpl(inner.substr(0, comma), ctx, 0.0, depth + 1);
+        b = resolveNumericValueImpl(inner.substr(comma + 1), ctx, 0.0, depth + 1);
         return true;
     };
 
@@ -854,19 +972,32 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
     if (parseTwoArgs("ratio(", a, b)) {
         return b > 1e-6 ? std::clamp(a / b, 0.0, 1.0) : 0.0;
     }
-    if (parseTwoArgs("sub(", a, b)) return a - b;
-    if (parseTwoArgs("add(", a, b)) return a + b;
+    if (parseTwoArgs("sub(", a, b)) {
+        const double v = a - b;
+        return std::isfinite(v) ? v : fallback;
+    }
+    if (parseTwoArgs("add(", a, b)) {
+        const double v = a + b;
+        return std::isfinite(v) ? v : fallback;
+    }
     if (parseTwoArgs("max(", a, b)) return std::max(a, b);
     if (parseTwoArgs("min(", a, b)) return std::min(a, b);
 
-    if (auto val = detail::lookupBinding(expr, ctx)) {
-        if (auto n = detail::scalarToNumber(*val)) return *n;
+    if (auto val = lookupBinding(expr, ctx)) {
+        if (auto n = scalarToNumber(*val)) return std::isfinite(*n) ? *n : fallback;
     }
     const std::string tmp(expr);
     char* endPtr = nullptr;
     const double lit = std::strtod(tmp.c_str(), &endPtr);
     if (endPtr && *endPtr == '\0' && std::isfinite(lit)) return lit;
     return fallback;
+}
+
+} // namespace detail
+
+/// 解析单个数值字面量、模板绑定或安全双参表达式（如 `ratio(state.cups, settings.goal)`）。
+[[nodiscard]] inline double resolveNumericValue(std::string_view expr, const EvalContext& ctx, double fallback = 0.0) {
+    return detail::resolveNumericValueImpl(expr, ctx, fallback, 0);
 }
 
 /// 执行声明式组件的本地状态交互动作（带边界夹紧与跨天自动归零支持）。
