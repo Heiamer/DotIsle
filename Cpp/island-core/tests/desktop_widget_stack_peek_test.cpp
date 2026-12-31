@@ -26,16 +26,23 @@ void testQuickPeekLifecycle() {
     CHECK(!peek.wantsTopmost());
     CHECK(!peek.bypassOcclusionSleep());
     CHECK(peek.backdropAlpha() == 0.0f);
+    CHECK(!peek.pulseBaselineInitialized());
 
-    // 外部脉冲 1：进入顶层速览
-    CHECK(peek.applyExternalPulse(1, 1000));
+    // 首帧仅记录历史脉冲基线，不误弹全屏遮罩
+    CHECK(!peek.applyExternalPulse(5, 900));
+    CHECK(peek.pulseBaselineInitialized());
+    CHECK(peek.seenPulseSeq() == 5ULL);
+    CHECK(!peek.isActive());
+
+    // 外部脉冲 6：进入顶层速览
+    CHECK(peek.applyExternalPulse(6, 1000));
     CHECK(peek.isActive());
     CHECK(peek.wantsTopmost());
     CHECK(peek.bypassOcclusionSleep());
     CHECK(peek.backdropAlpha() > 0.2f);
 
     // 重复相同脉冲不触发翻转
-    CHECK(!peek.applyExternalPulse(1, 1050));
+    CHECK(!peek.applyExternalPulse(6, 1050));
     CHECK(peek.isActive());
 
     // Esc 退出
@@ -43,8 +50,8 @@ void testQuickPeekLifecycle() {
     CHECK(!peek.isActive());
     CHECK(peek.lastExitReason() == QuickPeekExitReason::EscapeKey);
 
-    // 脉冲 2 再次进入，点击暗背景退出
-    CHECK(peek.applyExternalPulse(2, 1600));
+    // 脉冲 7 再次进入，点击暗背景退出
+    CHECK(peek.applyExternalPulse(7, 1600));
     CHECK(peek.isActive());
     CHECK(peek.onBackdropClick(1900));
     CHECK(!peek.isActive());
@@ -56,6 +63,12 @@ void testQuickPeekLifecycle() {
     CHECK(!peek.isActive());
     CHECK(peek.lastExitReason() == QuickPeekExitReason::SessionSuspended);
 
+    // 失焦（Alt+Tab / Win 键）自动退出
+    CHECK(peek.enter(2200));
+    CHECK(peek.onFocusLost(2300));
+    CHECK(!peek.isActive());
+    CHECK(peek.lastExitReason() == QuickPeekExitReason::FocusLost);
+
     // 120ms 防抖保护
     CHECK(peek.toggle(2500));
     CHECK(peek.isActive());
@@ -63,6 +76,62 @@ void testQuickPeekLifecycle() {
     CHECK(peek.isActive());
     CHECK(peek.toggle(2700));
     CHECK(!peek.isActive());
+}
+
+void testQuickPeekReconcileAndStackHelpers() {
+    QuickPeekState peek;
+    // 首帧带历史脉冲 3 -> 吸收基线不弹遮罩
+    auto p0 = reconcileQuickPeekFrame(peek, true, 2u, 3ULL, 1000ULL, false);
+    CHECK(!p0.changed && !p0.backdropVisible && !peek.isActive());
+
+    // 新脉冲 4 -> 进入速览
+    auto p1 = reconcileQuickPeekFrame(peek, true, 2u, 4ULL, 1100ULL, false);
+    CHECK(p1.changed && p1.backdropVisible && p1.promoteVisibleWidgetsTopmost && peek.isActive());
+
+    // 速览态下叠放翻页出现新可见组件 -> 需要置顶提升
+    auto p2 = reconcileQuickPeekFrame(peek, true, 2u, 4ULL, 1200ULL, true);
+    CHECK(!p2.changed && p2.backdropVisible && p2.promoteVisibleWidgetsTopmost);
+
+    // 关闭小组件系统 -> 单帧强制退出速览并隐藏遮罩
+    auto p3 = reconcileQuickPeekFrame(peek, false, 0u, 4ULL, 1300ULL, false);
+    CHECK(p3.changed && !p3.backdropVisible && p3.restoreBottomZOrder && !peek.isActive());
+    CHECK(peek.lastExitReason() == QuickPeekExitReason::Disabled);
+
+    // 叠放感知整理：同 stackId 仅代表项参与碰撞占位，隐藏成员跟随代表项
+    std::vector<StackArrangeItem> arrangeItems{
+        {"solo-1", "", true, false, 160, 160},
+        {"st-a", "stack-1", false, false, 160, 160},
+        {"st-b", "stack-1", true, false, 160, 160},
+        {"st-c", "stack-1", false, false, 160, 160},
+        {"lk-a", "stack-lk", true, false, 160, 160},
+        {"lk-b", "stack-lk", false, true, 160, 160},
+    };
+    const auto plan = planStackAwareArrange(arrangeItems);
+    CHECK(plan.movableRepresentativeIds.size() == 2u);
+    CHECK(plan.lockedRepresentativeIds.size() == 1u);
+    CHECK(plan.followerToRepresentative.at("st-a") == "st-b");
+    CHECK(plan.followerToRepresentative.at("st-c") == "st-b");
+    CHECK(plan.followerToRepresentative.at("lk-b") == "lk-a");
+
+    // 叠放尺寸一致性：全员支持 large -> 同步全组；存在不支持 large -> 目标移出叠放
+    const std::vector<StackSizeMember> allSupport{
+        {"w1", "clock", "s1"},
+        {"w2", "weather", "s1"},
+    };
+    const auto sp1 = planStackSizeChange(allSupport, "w1", "s1", "large");
+    CHECK(sp1.syncAllMembers && !sp1.ungroupTarget && sp1.syncedMemberIds.size() == 2u);
+
+    const std::vector<StackSizeMember> mixedSupport{
+        {"w1", "clock", "s2"},
+        {"w2", "volumeSlider", "s2"},
+    };
+    const auto sp2 = planStackSizeChange(mixedSupport, "w1", "s2", "large");
+    CHECK(!sp2.syncAllMembers && sp2.ungroupTarget);
+
+    // 悬停状态复位
+    WidgetHoverState hs{true, true, 0.82f, 0.14f};
+    resetWidgetHoverState(hs);
+    CHECK(!hs.hovered && !hs.trackingMouse && hs.cursorNormX == 0.5f && hs.cursorNormY == 0.5f);
 }
 
 void testDragDropToStack() {
@@ -160,6 +229,7 @@ void testContextAutoRotation() {
 
 int main() {
     testQuickPeekLifecycle();
+    testQuickPeekReconcileAndStackHelpers();
     testDragDropToStack();
     testWheelAndStepCycling();
     testContextAutoRotation();

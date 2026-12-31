@@ -107,6 +107,7 @@ func (a *App) openWidgetEditor(id string) {
 				e.value = strconv.Itoa(int(n))
 			}
 		}
+		a.clearWidgetEditorSignals()
 		a.widgetEditor = e
 		return
 	}
@@ -188,6 +189,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 			} else if reply["success"] != true {
 				e.err = stateString(reply, "保存失败，请重试", "message")
 			} else {
+				a.clearWidgetEditorSignals()
 				a.widgetEditor = nil
 			}
 		})
@@ -200,12 +202,18 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	})
 }
 
+func (a *App) clearWidgetEditorSignals() {
+	a.clearNamedStringSignalsWithPrefix("widget-editor-text-")
+	a.clearNamedStringSignalsWithPrefix("app-folder-items-")
+}
+
 func (a *App) widgetEditorView() {
 	e, p := a.widgetEditor, &a.Palette
 	s := &p.Scheme
 	open := true
 	dismiss := func() {
 		if !e.saving {
+			a.clearWidgetEditorSignals()
 			a.widgetEditor = nil
 			a.requestRebuild()
 		}
@@ -241,9 +249,8 @@ func (a *App) widgetEditorView() {
 				field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(158), style.Width(504), style.Height(122))
 				surfaceStyle(&field, p, s.Container, FieldRadius)
 				Label(e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
-				valSig := ui.NewSignal(e.value)
-				ui.Effect(func() { e.value = valSig.Get() })
-				ui.TextAreaBase(valSig).MaxLength(e.limit).Style(style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
+				a.persistentTextArea("widget-editor-text-"+e.id, &e.value, false, e.limit,
+					style.Position(style.Absolute), style.Left(42), style.Top(190), style.Width(476), style.Height(78), style.Font(UIFont), style.FontSize(14), style.TextColor(Col(s.OnSurface)))
 			} else if e.field != "" {
 				a.dialogField(p, 28, configTop, 504, e.label, &e.value, e.limit)
 			}

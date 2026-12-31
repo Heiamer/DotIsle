@@ -68,6 +68,7 @@ struct DeclarativeNode {
     std::string action;
     std::string align;
     std::string justify;
+    std::string textAlign;  // "left" | "center" | "right"
     std::string transition; // "spring" | "none"
     std::string valueExpr;  // 数值表达式或模板（供 ring / progressBar）
     std::string maxExpr;    // 分母表达式或模板
@@ -79,6 +80,7 @@ struct DeclarativeNode {
     float radius = -1.f;
     float fontSize = 13.f;
     int fontWeight = 500;
+    int maxLines = 1;
     float thickness = 8.f;
     std::vector<float> series;
     std::vector<DeclarativeNode> children;
@@ -512,6 +514,7 @@ inline bool parseNode(
     out.action = getStr(*obj, "action");
     out.align = getStr(*obj, "align");
     out.justify = getStr(*obj, "justify");
+    out.textAlign = getStr(*obj, "textAlign");
     out.transition = getStr(*obj, "transition", "none");
 
     if (auto it = obj->find("value"); it != obj->end()) {
@@ -532,6 +535,7 @@ inline bool parseNode(
     out.radius = static_cast<float>(getNum(*obj, "radius", -1.0, &f));
     out.fontSize = std::clamp(static_cast<float>(getNum(*obj, "fontSize", 13.0, &f)), 8.f, 72.f);
     out.fontWeight = std::clamp(static_cast<int>(std::lround(getNum(*obj, "fontWeight", 500.0, &f))), 300, 800);
+    out.maxLines = std::clamp(static_cast<int>(std::lround(getNum(*obj, "maxLines", 1.0, &f))), 1, 4);
     out.thickness = std::clamp(static_cast<float>(getNum(*obj, "thickness", 8.0, &f)), 2.f, 24.f);
 
     if (auto it = obj->find("series"); it != obj->end()) {
@@ -869,6 +873,23 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
     return fallback;
 }
 
+/// 解析 ring / progressBar 的最终进度比例 [0.0, 1.0]：
+/// - 若提供了 maxExpr，则按 value / max 计算；max <= 0 或无效时诚实返回 0.0（严禁伪造比例）；
+/// - 若未提供 maxExpr，则将 valueExpr 直接夹紧到 [0.0, 1.0]。
+[[nodiscard]] inline float resolveProgressFraction(
+    std::string_view valueExpr,
+    std::string_view maxExpr,
+    const EvalContext& ctx) {
+    const double val = resolveNumericValue(valueExpr, ctx, 0.0);
+    if (!std::isfinite(val)) return 0.0f;
+    if (!maxExpr.empty()) {
+        const double maxVal = resolveNumericValue(maxExpr, ctx, 0.0);
+        if (!std::isfinite(maxVal) || maxVal <= 1e-6) return 0.0f;
+        return static_cast<float>(std::clamp(val / maxVal, 0.0, 1.0));
+    }
+    return static_cast<float>(std::clamp(val, 0.0, 1.0));
+}
+
 /// 执行声明式组件的本地状态交互动作（带边界夹紧与跨天自动归零支持）。
 inline bool applyDeclarativeAction(
     const DeclarativeWidgetSpec& spec,
@@ -942,6 +963,47 @@ inline bool mergeStateJson(std::string_view jsonUtf8, std::map<std::string, Scal
         state[k] = detail::jvalToScalar(v);
     }
     return true;
+}
+
+/// 按 schema.settings 声明白名单将用户配置 JSON 合并进 EvalContext::settings（拒绝未声明键与非法类型）。
+inline bool mergeSettingsJson(
+    std::string_view jsonUtf8,
+    const std::vector<SettingDef>& defs,
+    std::map<std::string, ScalarValue>& outSettings) {
+    if (jsonUtf8.empty() || jsonUtf8.size() > 16u * 1024u || defs.empty()) return false;
+    detail::MiniJsonParser parser(jsonUtf8);
+    detail::JVal root{};
+    std::string err;
+    if (!parser.parse(root, err)) return false;
+    const auto* obj = root.asObj();
+    if (!obj) return false;
+    bool appliedAny = false;
+    for (const auto& sd : defs) {
+        auto it = obj->find(sd.key);
+        if (it == obj->end()) continue;
+        const auto& jv = it->second;
+        if (sd.type == "number") {
+            if (const auto* n = jv.asNum(); n && std::isfinite(*n)) {
+                double v = *n;
+                if (sd.hasRange) {
+                    v = std::clamp(v, sd.minVal, sd.maxVal);
+                }
+                outSettings[sd.key] = v;
+                appliedAny = true;
+            }
+        } else if (sd.type == "boolean") {
+            if (const auto* b = jv.asBool()) {
+                outSettings[sd.key] = *b;
+                appliedAny = true;
+            }
+        } else {
+            if (const auto* s = jv.asStr()) {
+                outSettings[sd.key] = s->size() > 128u ? s->substr(0, 128u) : *s;
+                appliedAny = true;
+            }
+        }
+    }
+    return appliedAny;
 }
 
 /// 将声明式组件运行期状态表序列化为紧凑 JSON 对象字符串。

@@ -91,7 +91,7 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         return TimeGranularity::Second;
     }
 
-    // 分钟级展示组件（含透明玻璃大时钟、翻页时钟、拍立得相册与磁盘容量）
+    // 分钟级展示组件（含透明玻璃大时钟、翻页时钟、拍立得相册、磁盘容量与声明式时间绑定）
     if (kind == L"glassClock" ||
         kind == L"flipClock" ||
         kind == L"worldClock" ||
@@ -102,7 +102,8 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         kind == L"photoFrame" ||
         kind == L"polaroidMemories" ||
         kind == L"storage" ||
-        kind == L"moonPhase") {
+        kind == L"moonPhase" ||
+        kind == L"declarative") {
         return TimeGranularity::Minute;
     }
 
@@ -119,7 +120,7 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         return TimeGranularity::Day;
     }
 
-    // 其余组件（note / appFolder / launcher / dropzone /
+    // 其余组件（note / appFolder / launcher / dropzone / aiAgentBoard /
     // music / weather / battery / wireless / system / systemPro / cpuTemp / diskSpeed /
     // netSpeed / focus / pomodoro / focusStats / screenTime / activityRings / quickDock /
     // shortcuts / hydration / waterGoal / aiQuota / volumeSlider / clipboard / whiteNoise / plugin）
@@ -127,11 +128,39 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
     return TimeGranularity::None;
 }
 
+/// 统一判定使用 uptime 分钟桶（GetTickCount64()/60000）而非墙钟分钟桶的组件集合，
+/// 确保 computeWidgetRenderHash 与调度器循环 100% 一致（避免极性/边界错位导致漏刷）。
+[[nodiscard]] constexpr bool isUptimeBucketWidget(std::wstring_view kind) noexcept {
+    return kind == L"uptime" || kind == L"photoFrame" || kind == L"polaroidMemories";
+}
+
+/// 声明每个组件种类在内容哈希中依赖的外部数据源集合，供单元测试与桥接层共享单一真源。
+struct WidgetHashDependencies {
+    bool aiSessions = false;
+    bool systemMetrics = false;
+    bool photoCacheGeneration = false;
+};
+
+[[nodiscard]] constexpr WidgetHashDependencies classifyWidgetHashDependencies(
+    std::wstring_view kind) noexcept {
+    WidgetHashDependencies deps{};
+    if (kind == L"aiAgentBoard") {
+        deps.aiSessions = true;
+    } else if (kind == L"declarative") {
+        deps.systemMetrics = true;
+    } else if (kind == L"photoFrame" || kind == L"polaroidMemories") {
+        deps.photoCacheGeneration = true;
+    }
+    return deps;
+}
+
 /// 桌面运行时调度粒度：在原有粒度基础上，为带连续扫秒秒针的模拟表盘启用 Sweep（30fps）。
+/// 注意：worldClock large 仅在 macOS 主题下才渲染带秒针的四表盘，默认主题为纯数字分钟级展示。
 constexpr TimeGranularity classifyWidgetSweepGranularity(
     std::wstring_view kind,
     std::wstring_view size,
-    std::wstring_view faceStyle = L"") noexcept {
+    std::wstring_view faceStyle = L"",
+    bool isMacosTheme = false) noexcept {
     const bool isStrip = (size == L"1x1" || size == L"2x1" || size == L"4x1");
     if (kind == L"analogClock") {
         return TimeGranularity::Sweep;
@@ -142,7 +171,7 @@ constexpr TimeGranularity classifyWidgetSweepGranularity(
     if (kind == L"clock" && !isStrip && faceStyle != L"digitalRim") {
         return TimeGranularity::Sweep;
     }
-    if (kind == L"worldClock" && size == L"large") {
+    if (kind == L"worldClock" && size == L"large" && isMacosTheme) {
         return TimeGranularity::Sweep;
     }
     return classifyWidgetTimeGranularity(kind, size);

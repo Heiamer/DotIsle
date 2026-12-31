@@ -3,6 +3,8 @@
 #include "yoga_skia_ui.h"
 #include "async_asset_cache.h"
 #include "accessibility_contrast_core.h"
+#include "macos_widget_telemetry_core.h"
+#include "macos_widget_layout_core.h"
 
 #include <windows.h>
 
@@ -181,6 +183,10 @@ struct WidgetSnapshot {
     float netPingMs = -1.f;
     uint64_t uptimeSec = 0;
     std::vector<float> cpuHistory;
+    std::vector<float> memHistory;
+    std::vector<float> gpuHistory;
+    std::vector<float> diskHistory;
+    std::vector<float> cpuTempHistory;
 
     // 本机电量与存储空间
     int hostBatteryPct = -1;
@@ -213,9 +219,10 @@ struct WidgetSnapshot {
     int systemBrightnessPct = -1;
     std::string toggleKind = "wifi";
 
-    // 声明式原生小组件描述 JSON 与持久化运行态 JSON（供 kind == L"declarative" 或声明式插件使用）
+    // 声明式原生小组件描述 JSON、持久化运行态 JSON 与用户配置覆盖 JSON（供 kind == L"declarative" 或声明式插件使用）
     std::string declarativeSpecJson;
     std::string declarativeStateJson;
+    std::string declarativeSettingsJson;
 };
 
 /// 该组件种类是否由 Skia + Yoga 渲染器负责

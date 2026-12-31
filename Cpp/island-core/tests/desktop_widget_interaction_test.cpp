@@ -133,6 +133,23 @@ void testGlassCursorSpecularAndTextureComplexity() {
     CHECK(lumaAfter > lumaBefore);
 }
 
+void testStackDotsHitRectAndSlidingWindow() {
+    const auto dots9 = computeStackIndicatorDots(160.f, 160.f, 9, 7);
+    CHECK(dots9.size() == 6u);
+    CHECK(dots9.front().pageIndex == 3);
+    CHECK(dots9.back().pageIndex == 8);
+    int activeCount = 0;
+    for (const auto& d : dots9) {
+        CHECK(d.hitW >= 16.f && d.hitH >= 8.f);
+        CHECK(d.hitX <= d.cx && d.cx <= d.hitX + d.hitW);
+        if (d.active) {
+            CHECK(d.pageIndex == 7);
+            ++activeCount;
+        }
+    }
+    CHECK(activeCount == 1);
+}
+
 } // namespace
 
 int main() {
@@ -140,6 +157,7 @@ int main() {
     testWidgetDropClassificationSecurity();
     testStackDotsAndSpring();
     testGlassCursorSpecularAndTextureComplexity();
+    testStackDotsHitRectAndSlidingWindow();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_interaction_test FAILED (%d)\n", gFailures);
         return 1;

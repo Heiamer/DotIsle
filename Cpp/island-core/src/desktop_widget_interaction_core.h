@@ -240,12 +240,17 @@ inline bool isSafeAppOrLinkExtensionUtf8(std::string_view ext) noexcept {
     return out;
 }
 
-/// 智能叠放右侧极简页码圆点几何。
+/// 智能叠放右侧极简页码圆点几何（含真实页码与 16 DIP 宽点击命中热区）。
 struct StackIndicatorDot {
     float cx = 0.0f;
     float cy = 0.0f;
     float radius = 2.0f;
     bool active = false;
+    int pageIndex = 0;
+    float hitX = 0.0f;
+    float hitY = 0.0f;
+    float hitW = 0.0f;
+    float hitH = 0.0f;
 };
 
 [[nodiscard]] inline std::vector<StackIndicatorDot> computeStackIndicatorDots(
@@ -255,20 +260,35 @@ struct StackIndicatorDot {
     int activeIndex) {
     std::vector<StackIndicatorDot> dots;
     if (stackSize < 2 || cardDipW < 80.0f || cardDipH < 80.0f) return dots;
-    const int count = std::min(stackSize, 6);
-    const int clampedActive = std::clamp(activeIndex, 0, count - 1);
+    constexpr int kMaxVisibleDots = 6;
+    const int count = std::min(stackSize, kMaxVisibleDots);
+    const int clampedActive = std::clamp(activeIndex, 0, stackSize - 1);
+    int windowStart = 0;
+    if (stackSize > kMaxVisibleDots) {
+        windowStart = std::clamp(clampedActive - count / 2, 0, stackSize - count);
+    }
     constexpr float spacing = 8.0f;
+    constexpr float hitW = 16.0f;
+    constexpr float hitH = 8.0f;
     const float totalH = static_cast<float>(count - 1) * spacing;
     const float startY = cardDipH * 0.5f - totalH * 0.5f;
     const float cx = cardDipW - 7.5f;
+    const float hitX = std::max(0.0f, cardDipW - hitW);
     dots.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
-        const bool isActive = (i == clampedActive);
+        const int pageIdx = windowStart + i;
+        const bool isActive = (pageIdx == clampedActive);
+        const float cy = startY + static_cast<float>(i) * spacing;
         dots.push_back(StackIndicatorDot{
             cx,
-            startY + static_cast<float>(i) * spacing,
+            cy,
             isActive ? 2.6f : 1.8f,
             isActive,
+            pageIdx,
+            hitX,
+            cy - hitH * 0.5f,
+            hitW,
+            hitH,
         });
     }
     return dots;

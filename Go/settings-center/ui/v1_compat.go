@@ -2,6 +2,7 @@ package ui
 
 import (
 	"runtime"
+	"strings"
 	"sync"
 	"weak"
 
@@ -68,6 +69,75 @@ func (a *App) namedStringSignal(key string, current string) *ui.Signal[string] {
 		sig.Set(current)
 	}
 	return sig
+}
+
+// clearNamedStringSignal 移除指定键的持久字符串信号，防止弹窗关闭或切换编辑目标时串值或侧表无限增长。
+func (a *App) clearNamedStringSignal(key string) {
+	if a == nil || key == "" {
+		return
+	}
+	st := a.signals()
+	if st.strSigs != nil {
+		delete(st.strSigs, key)
+	}
+}
+
+// clearNamedStringSignalsWithPrefix 清理指定前缀对应的全部临时持久字符串信号。
+func (a *App) clearNamedStringSignalsWithPrefix(prefix string) {
+	if a == nil || prefix == "" {
+		return
+	}
+	st := a.signals()
+	if st.strSigs == nil {
+		return
+	}
+	for k := range st.strSigs {
+		if strings.HasPrefix(k, prefix) {
+			delete(st.strSigs, k)
+		}
+	}
+}
+
+// persistentStringSignal 绑定 App 级持久字符串信号与目标字符串指针：
+// - 外部修改 *target 后在建树时仅当值变化才同步写回信号；
+// - 用户输入修改信号时仅当值真实变化才写回 *target，并按需触发非构建期的 a.Refresh()，避免递归重建与失焦。
+func (a *App) persistentStringSignal(key string, target *string, refreshOnChange bool) *ui.Signal[string] {
+	current := ""
+	if target != nil {
+		current = *target
+	}
+	sig := a.namedStringSignal(key, current)
+	ui.Effect(func() {
+		v := sig.Get()
+		if target == nil || v == *target {
+			return
+		}
+		*target = v
+		if refreshOnChange && a != nil && !a.signals().building {
+			a.Refresh()
+		}
+	})
+	return sig
+}
+
+// persistentTextInput 构造绑定持久字符串信号与稳定 Key 的单行文本输入框，根治动态子树重建失焦。
+func (a *App) persistentTextInput(key string, target *string, refreshOnChange bool, placeholder, label string, attrs ...s.Attr) {
+	sig := a.persistentStringSignal(key, target, refreshOnChange)
+	input := ui.TextInputBase(sig).Key(key).Placeholder(placeholder).Style(attrs...)
+	if label != "" {
+		input.Label(label)
+	}
+	input.FocusRing(false)
+}
+
+// persistentTextArea 构造绑定持久字符串信号与稳定 Key 的多行文本域，根治弹窗刷新重建失焦。
+func (a *App) persistentTextArea(key string, target *string, refreshOnChange bool, maxLength int, attrs ...s.Attr) {
+	sig := a.persistentStringSignal(key, target, refreshOnChange)
+	area := ui.TextAreaBase(sig)
+	if maxLength > 0 {
+		area.MaxLength(maxLength)
+	}
+	area.Key(key).Style(attrs...)
 }
 
 // namedScroll 返回按 App 实例持久化的 ScrollState，防止整树刷新时弹窗或侧栏滚动位置自动弹回顶部。

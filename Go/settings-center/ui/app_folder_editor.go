@@ -158,10 +158,8 @@ func (a *App) appFolderEditorFields(p *Palette, e *widgetEditorState, y float32)
 	Label("名称|目标|图标路径", 28, y+18, 11, s.OnSurfaceVariant, false, 504)
 	field := ui.Box().Style(style.Position(style.Absolute), style.Left(28), style.Top(y+38), style.Width(504), style.Height(88))
 	surfaceStyle(&field, p, s.Container, FieldRadius)
-	itemsSig := ui.NewSignal(state.items)
-	ui.Effect(func() { state.items = itemsSig.Get() })
-	ui.TextAreaBase(itemsSig).
-		MaxLength(16*1024+15).Style(style.Position(style.Absolute), style.Left(40), style.Top(y+46), style.Width(480), style.Height(72), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(s.OnSurface)))
+	a.persistentTextArea("app-folder-items-"+e.id, &state.items, false, 16*1024+15,
+		style.Position(style.Absolute), style.Left(40), style.Top(y+46), style.Width(480), style.Height(72), style.Font(UIFont), style.FontSize(13), style.TextColor(Col(s.OnSurface)))
 
 	items, _ := parseAppFolderEditorItems(state.items)
 	items = items[:min(len(items), 9)]

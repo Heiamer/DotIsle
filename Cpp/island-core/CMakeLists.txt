@@ -191,6 +191,18 @@ if(BUILD_TESTING)
   target_include_directories(declarative_widget_core_test PRIVATE src)
   add_test(NAME declarative_widget_core COMMAND declarative_widget_core_test)
 
+  add_executable(widget_deck_apply_core_test tests/widget_deck_apply_core_test.cpp)
+  target_include_directories(widget_deck_apply_core_test PRIVATE src)
+  add_test(NAME widget_deck_apply_core COMMAND widget_deck_apply_core_test)
+
+  add_executable(macos_widget_telemetry_core_test tests/macos_widget_telemetry_core_test.cpp)
+  target_include_directories(macos_widget_telemetry_core_test PRIVATE src)
+  add_test(NAME macos_widget_telemetry_core COMMAND macos_widget_telemetry_core_test)
+
+  add_executable(macos_widget_layout_core_test tests/macos_widget_layout_core_test.cpp)
+  target_include_directories(macos_widget_layout_core_test PRIVATE src)
+  add_test(NAME macos_widget_layout_core COMMAND macos_widget_layout_core_test)
+
   add_executable(ai_quota_test tests/ai_quota_test.cpp)
   target_include_directories(ai_quota_test PRIVATE src)
   add_test(NAME ai_quota COMMAND ai_quota_test)
@@ -522,6 +534,9 @@ if(WIN32)
       desktop_widget_stack_peek_test
       desktop_widget_interaction_test
       declarative_widget_core_test
+      widget_deck_apply_core_test
+      macos_widget_telemetry_core_test
+      macos_widget_layout_core_test
       ai_quota_test
       config_backup_test
       wic_decode_guard_test

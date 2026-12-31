@@ -2090,6 +2090,9 @@ Node buildDeclarativeWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
     for (const auto& sd : parsed.spec.settings) {
         ctx.settings[sd.key] = sd.defaultValue;
     }
+    if (!s.declarativeSettingsJson.empty()) {
+        dw::mergeSettingsJson(s.declarativeSettingsJson, parsed.spec.settings, ctx.settings);
+    }
     char dateBuf[16], hhBuf[8], mmBuf[8];
     std::snprintf(dateBuf, sizeof(dateBuf), "%04u-%02u-%02u",
                   static_cast<unsigned>(s.now.wYear ? s.now.wYear : 2026),
@@ -2147,6 +2150,11 @@ Node buildDeclarativeWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
         if (j == "evenly") return Justify::SpaceEvenly;
         return Justify::Start;
     };
+    auto parseTextAlign = [](std::string_view ta) noexcept -> TextAlign {
+        if (ta == "center") return TextAlign::Center;
+        if (ta == "right") return TextAlign::Right;
+        return TextAlign::Left;
+    };
 
     std::function<Node(const dw::DeclarativeNode&)> compileNode = [&](const dw::DeclarativeNode& dn) -> Node {
         Node out;
@@ -2160,7 +2168,9 @@ Node buildDeclarativeWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
             return UiNode::divider(resolveColor(dn.color, p.divider));
         } else if (dn.type == "text") {
             const std::string resolved = dw::resolveTemplateText(dn.text, ctx);
-            out = UiNode::label(resolved, dn.fontSize, dn.fontWeight, resolveColor(dn.color, p.textPrimary));
+            out = UiNode::label(resolved, dn.fontSize, dn.fontWeight, resolveColor(dn.color, p.textPrimary),
+                                parseTextAlign(dn.textAlign), dn.maxLines);
+            if (dn.width <= 0.f) out->setShrink(1.f);
         } else if (dn.type == "badge") {
             const uint32_t col = resolveColor(dn.color, p.blue);
             out = pillTag(dw::resolveTemplateText(dn.text.empty() ? dn.label : dn.text, ctx),
@@ -2177,12 +2187,12 @@ Node buildDeclarativeWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
             out = iconNode(ic, dn.fontSize > 13.f ? dn.fontSize : 18.f, resolveColor(dn.color, p.blue), 2.f);
         } else if (dn.type == "ring") {
             const float dia = dn.width > 0.f ? dn.width : (h < 180.f ? 84.f : 104.f);
-            const float frac = static_cast<float>(std::clamp(dw::resolveNumericValue(dn.valueExpr, ctx, 0.0), 0.0, 1.0));
+            const float frac = dw::resolveProgressFraction(dn.valueExpr, dn.maxExpr, ctx);
             const std::string centerTxt = dw::resolveTemplateText(dn.label, ctx);
             out = UiNode::ring(dia, dn.thickness, frac, resolveColor(dn.color, p.blue), p.trackBg,
                                centerTxt, std::max(12.f, dia * 0.20f), p.textPrimary);
         } else if (dn.type == "progressBar") {
-            const float frac = static_cast<float>(std::clamp(dw::resolveNumericValue(dn.valueExpr, ctx, 0.0), 0.0, 1.0));
+            const float frac = dw::resolveProgressFraction(dn.valueExpr, dn.maxExpr, ctx);
             out = UiNode::progressBar(dn.height > 0.f ? dn.height : 8.f, frac, resolveColor(dn.color, p.blue), p.trackBg);
         } else if (dn.type == "sparkline") {
             out = UiNode::sparkline(dn.series, resolveColor(dn.color, p.blue));

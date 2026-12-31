@@ -30,6 +30,7 @@ type widgetStudioUIState struct {
 	lastExport    string
 	deckStatus    string
 	deckIsErr     bool
+	deckApplying  bool
 }
 
 func (a *App) widgetStudioState() *widgetStudioUIState {
@@ -100,6 +101,22 @@ func (a *App) widgetTopModeBar(t *tokens60, x, y, w float32) float32 {
 	return y + 40
 }
 
+// widgetDeckHeaderMetrics 根据可用宽度与状态文本动态计算桌搭顶部操作卡几何，防止长路径或中文错误提示与副标题/按钮碰撞截断。
+func widgetDeckHeaderMetrics(lw float32, status string) (subtitleH, statusY, cardH float32) {
+	const subtitleText = "支持一键套用精选布局，或导出/分享脱敏后的纯净桌搭文件（自动校验 SHA-256 完整性）"
+	subAvailW := max(float32(180), lw-320)
+	subLines := max(1, int((textWidth60(subtitleText, 12)+subAvailW-1)/subAvailW))
+	subtitleH = float32(subLines) * 18
+	statusY = 40 + subtitleH + 6
+	if strings.TrimSpace(status) == "" {
+		return subtitleH, statusY, max(float32(92), 40+subtitleH+16)
+	}
+	statusAvailW := max(float32(200), lw-36)
+	statusLines := max(1, int((textWidth60(status, 11.5)+statusAvailW-1)/statusAvailW))
+	statusH := float32(statusLines) * 17
+	return subtitleH, statusY, max(float32(92), statusY+statusH+14)
+}
+
 // widgetDeckPage 渲染「桌搭方案」页面：官方 4 套桌搭一键应用 + .dotisle-deck 导出/导入。
 func (a *App) widgetDeckPage(t *tokens60, x, y, w float32) float32 {
 	st := a.widgetStudioState()
@@ -107,24 +124,26 @@ func (a *App) widgetDeckPage(t *tokens60, x, y, w float32) float32 {
 	lw := w - 40
 	curY := y + 14
 
-	// 顶部操作卡：导出当前桌搭 / 从 .dotisle-deck 文件导入
-	card60(t, lx, curY, lw, 92, 0)
-	heading60("桌搭方案管理（.dotisle-deck）", lx+18, curY+14, 16, t.text, lw-320)
-	label60("支持一键套用精选布局，或导出/分享脱敏后的纯净桌搭文件（自动校验 SHA-256 完整性）", lx+18, curY+40, 12, t.secondary, 400, lw-320)
+	// 顶部操作卡：导出当前桌搭 / 从 .dotisle-deck 文件导入（动态高度适配长路径与中文报错）
+	_, statusOffsetY, headerCardH := widgetDeckHeaderMetrics(lw, st.deckStatus)
+	card60(t, lx, curY, lw, headerCardH, 0)
+	heading60("桌搭方案管理（.dotisle-deck）", lx+18, curY+14, 16, t.text, max(180, lw-320))
+	label60("支持一键套用精选布局，或导出/分享脱敏后的纯净桌搭文件（自动校验 SHA-256 完整性）", lx+18, curY+40, 12, t.secondary, 400, max(180, lw-320))
 	if st.deckStatus != "" {
 		col := t.blue
 		if st.deckIsErr {
 			col = t.red
 		}
-		label60(st.deckStatus, lx+18, curY+64, 11.5, col, 500, lw-36)
+		label60(st.deckStatus, lx+18, curY+statusOffsetY, 11.5, col, 500, max(200, lw-36))
 	}
-	Button60(t, "deck-export", lx+lw-290, curY+18, 134, 32, "导出当前桌搭", "", ButtonKindSecondary, a.widgetCount() > 0, func() {
+	canApply := a.Connected && !st.deckApplying
+	Button60(t, "deck-export", lx+lw-290, curY+18, 134, 32, "导出当前桌搭", "", ButtonKindSecondary, a.widgetCount() > 0 && !st.deckApplying, func() {
 		a.exportCurrentDeck()
 	})
-	Button60(t, "deck-import", lx+lw-148, curY+18, 130, 32, "导入桌搭文件", "", ButtonKindPrimary, a.Connected, func() {
+	Button60(t, "deck-import", lx+lw-148, curY+18, 130, 32, "导入桌搭文件", "", ButtonKindPrimary, canApply, func() {
 		a.importDeckFromFile()
 	})
-	curY += 108
+	curY += headerCardH + 16
 
 	// 官方精选 4 套桌搭（2 列卡片网格）
 	heading60("官方精选桌搭", lx, curY, 15, t.text, lw)
@@ -156,10 +175,10 @@ func (a *App) widgetDeckPage(t *tokens60, x, y, w float32) float32 {
 		label60("包含："+strings.Join(kinds, " · "), cx+18, cy+84, 11.5, t.muted, 400, cardW-36)
 
 		btnW := (cardW - 46) / 2
-		Button60(t, "deck-replace-"+deck.ID, cx+18, cy+118, btnW, 32, "替换当前桌面", "", ButtonKindPrimary, a.Connected, func() {
+		Button60(t, "deck-replace-"+deck.ID, cx+18, cy+118, btnW, 32, "替换当前桌面", "", ButtonKindPrimary, canApply, func() {
 			a.applyWidgetDeck(deck, true)
 		})
-		Button60(t, "deck-append-"+deck.ID, cx+28+btnW, cy+118, btnW, 32, "追加到桌面", "", ButtonKindSecondary, a.Connected, func() {
+		Button60(t, "deck-append-"+deck.ID, cx+28+btnW, cy+118, btnW, 32, "追加到桌面", "", ButtonKindSecondary, canApply, func() {
 			a.applyWidgetDeck(deck, false)
 		})
 	}
@@ -168,48 +187,98 @@ func (a *App) widgetDeckPage(t *tokens60, x, y, w float32) float32 {
 }
 
 func (a *App) applyWidgetDeck(deck widgetdeck.DeckFile, replace bool) {
+	st := a.widgetStudioState()
 	if !a.Connected {
-		a.pushToast("请先连接点屿核心服务")
+		st.deckIsErr = true
+		st.deckStatus = "请先连接点屿核心服务"
+		a.pushToast(st.deckStatus)
+		a.requestRebuild()
 		return
 	}
-	if replace && a.State != nil {
+	if st.deckApplying {
+		return
+	}
+	existingIDs := map[string]bool{}
+	if !replace && a.State != nil {
 		if list, ok := a.State["desktopWidgets"].([]any); ok {
 			for _, raw := range list {
 				if m, ok := raw.(map[string]any); ok {
 					if id, _ := m["id"].(string); id != "" {
-						a.command("widgetRemove", map[string]any{"id": id})
+						existingIDs[id] = true
 					}
 				}
 			}
 		}
 	}
-	for _, entry := range deck.Widgets {
-		payload := map[string]any{
-			"kind":     entry.Kind,
-			"size":     entry.Size,
-			"style":    "original",
-			"scale":    entry.Scale,
-			"material": entry.Material,
-			"opacity":  entry.Opacity,
-		}
-		if entry.StackID != "" {
-			payload["stackId"] = entry.StackID
-			payload["stackOrder"] = entry.StackOrder
-		}
-		if len(entry.Config) > 0 {
-			payload["config"] = entry.Config
-		}
-		a.command("widgetAdd", payload)
+	widgetsPayload := deck.ToWidgetAddPayloads(existingIDs)
+	payload := map[string]any{
+		"replace": replace,
+		"widgets": widgetsPayload,
 	}
-	st := a.widgetStudioState()
+	if len(deck.Glass) > 0 {
+		payload["glass"] = deck.Glass
+	}
+
+	st.deckApplying = true
 	st.deckIsErr = false
 	if replace {
-		st.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
+		st.deckStatus = fmt.Sprintf("正在替换应用桌搭「%s」…", deck.Name)
 	} else {
-		st.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
+		st.deckStatus = fmt.Sprintf("正在追加桌搭「%s」…", deck.Name)
 	}
-	a.pushToast(st.deckStatus)
 	a.requestRebuild()
+
+	a.startAsync(func() {
+		reply, err := a.requestIslandAsync("widgetDeckApply", payload)
+		a.applyAsync(func() {
+			cur := a.widgetStudioState()
+			cur.deckApplying = false
+			if err != nil {
+				cur.deckIsErr = true
+				cur.deckStatus = "应用桌搭失败：" + localizeIPCError(err)
+				a.pushToast(cur.deckStatus)
+				a.requestRebuild()
+				return
+			}
+			if reply["success"] != true {
+				cur.deckIsErr = true
+				cur.deckStatus = "应用桌搭失败：" + stateString(reply, "请检查桌搭配置或重试", "message")
+				a.pushToast(cur.deckStatus)
+				a.requestRebuild()
+				return
+			}
+			if a.State == nil {
+				a.State = map[string]any{}
+			}
+			if widgets, ok := reply["desktopWidgets"].([]any); ok {
+				a.State["desktopWidgets"] = widgets
+			}
+			if glass, ok := reply["DesktopWidgetGlass"].(map[string]any); ok && len(glass) > 0 {
+				settings, ok := a.State["settings"].(map[string]any)
+				if !ok || settings == nil {
+					settings = map[string]any{}
+					a.State["settings"] = settings
+				}
+				settings["DesktopWidgetGlass"] = glass
+				a.cancelPendingWidgetPreviews()
+			}
+			cur.deckIsErr = false
+			if replace {
+				cur.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件）", deck.Name, len(widgetsPayload))
+			} else {
+				cur.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件）", deck.Name, len(widgetsPayload))
+			}
+			a.pushToast(cur.deckStatus)
+			a.requestRebuild()
+		})
+	}, func(any) {
+		cur := a.widgetStudioState()
+		cur.deckApplying = false
+		cur.deckIsErr = true
+		cur.deckStatus = "应用桌搭时发生内部异常，请重试"
+		a.pushToast(cur.deckStatus)
+		a.requestRebuild()
+	})
 }
 
 func (a *App) exportCurrentDeck() {
@@ -350,9 +419,9 @@ func (a *App) widgetStudioPage(t *tokens60, x, y, w float32) float32 {
 
 	// 三列输入框：API 地址 / 模型名称 / API Key
 	fieldW := (lw - 60) / 3
-	a.studioTextField(t, lx+18, curY+52, fieldW, "API 地址", "https://api.openai.com/v1", &st.provider.BaseURL)
-	a.studioTextField(t, lx+30+fieldW, curY+52, fieldW, "模型名称", "gpt-4o-mini / deepseek-chat", &st.provider.Model)
-	a.studioTextField(t, lx+42+fieldW*2, curY+52, fieldW, "API Key（本地 Ollama 可留空）", "sk-...", &st.provider.APIKey)
+	a.studioTextField(t, "studio-base-url", lx+18, curY+52, fieldW, "API 地址", "https://api.openai.com/v1", &st.provider.BaseURL)
+	a.studioTextField(t, "studio-model", lx+30+fieldW, curY+52, fieldW, "模型名称", "gpt-4o-mini / deepseek-chat", &st.provider.Model)
+	a.studioTextField(t, "studio-api-key", lx+42+fieldW*2, curY+52, fieldW, "API Key（本地 Ollama 可留空）", "sk-...", &st.provider.APIKey)
 	label60("安全声明：AI 仅输出受控的 DotIsle Schema v1 原生声明式 JSON，严禁任意脚本执行或未授权联网。", lx+18, curY+118, 11.5, t.muted, 400, lw-36)
 	curY += 160
 
@@ -376,7 +445,7 @@ func (a *App) widgetStudioPage(t *tokens60, x, y, w float32) float32 {
 		sx += 64
 	}
 
-	a.studioTextField(t, lx+18, curY+44, lw-36, "", "例如：做一个极简每日喝水打卡卡，目标 8 杯，带环形进度条和 +1 杯按钮…", &st.prompt)
+	a.studioTextField(t, "studio-prompt", lx+18, curY+44, lw-36, "", "例如：做一个极简每日喝水打卡卡，目标 8 杯，带环形进度条和 +1 杯按钮…", &st.prompt)
 
 	// 动作按钮组
 	btnY := curY + 90
@@ -508,39 +577,22 @@ func (a *App) widgetStudioPage(t *tokens60, x, y, w float32) float32 {
 	card60(t, rightX, jsonY, rightW, jsonCardH, 0)
 	heading60("声明式组件规范 JSON（DotIsle Schema v1，支持直接编辑）", rightX+16, jsonY+12, 13, t.text, rightW-32)
 	ui.Box().Style(style.Position(style.Absolute), style.Left(rightX+14), style.Top(jsonY+38), style.Width(rightW-28), style.Height(jsonCardH-52), style.Radius(8), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Background(Col(t.inset))).IgnoreInput(true)
-	specSig := ui.NewSignal(st.specJSON)
-	ui.Effect(func() {
-		if v := specSig.Get(); v != st.specJSON {
-			st.specJSON = v
-			a.Refresh()
-		}
-	})
-	ui.TextInputBase(specSig).
-		Placeholder("在此粘贴或编辑 DotIsle Schema v1 JSON…").
-		Style(style.Position(style.Absolute), style.Left(rightX+22), style.Top(jsonY+46), style.Width(rightW-44), style.Height(jsonCardH-68), style.Font(UIFont), style.FontSize(11.5), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
-		Label("声明式组件规范 JSON").FocusRing(false)
+	a.persistentTextInput("studio-spec-json", &st.specJSON, true, "在此粘贴或编辑 DotIsle Schema v1 JSON…", "声明式组件规范 JSON",
+		style.Position(style.Absolute), style.Left(rightX+22), style.Top(jsonY+46), style.Width(rightW-44), style.Height(jsonCardH-68), style.Font(UIFont), style.FontSize(11.5), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent))
 
 	rightEnd := jsonY + jsonCardH
 	return max(leftEnd, rightEnd) + 20
 }
 
-func (a *App) studioTextField(t *tokens60, x, y, w float32, title, placeholder string, target *string) {
+func (a *App) studioTextField(t *tokens60, key string, x, y, w float32, title, placeholder string, target *string) {
 	top := y
 	if title != "" {
 		label60(title, x, y, 11.5, t.secondary, 500, w)
 		top += 18
 	}
 	ui.Box().Style(style.Position(style.Absolute), style.Left(x), style.Top(top), style.Width(w), style.Height(32), style.Radius(themes.RadiusControl60), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Background(Col(t.inset))).IgnoreInput(true)
-	sig := ui.NewSignal(*target)
-	ui.Effect(func() {
-		if v := sig.Get(); v != *target {
-			*target = v
-		}
-	})
-	ui.TextInputBase(sig).
-		Placeholder(placeholder).
-		Style(style.Position(style.Absolute), style.Left(x+10), style.Top(top+7), style.Width(w-20), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
-		Label(firstStudioLabel(title, placeholder)).FocusRing(false)
+	a.persistentTextInput(key, target, false, placeholder, firstStudioLabel(title, placeholder),
+		style.Position(style.Absolute), style.Left(x+10), style.Top(top+7), style.Width(w-20), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent))
 }
 
 func firstStudioLabel(a, b string) string {

@@ -22,6 +22,15 @@ enum class QuickPeekExitReason : std::uint8_t {
     BackdropClick,
     SessionSuspended,
     Disabled,
+    FocusLost,
+};
+
+/// 顶层速览单帧对账结果：由桌面宿主在每轮快照同步末尾统一执行，避免状态机与窗口可见性脱节。
+struct QuickPeekReconcilePlan {
+    bool changed = false;
+    bool backdropVisible = false;
+    bool restoreBottomZOrder = false;
+    bool promoteVisibleWidgetsTopmost = false;
 };
 
 /// 顶层速览状态机：控制所有桌面小组件在桌面底层（HWND_BOTTOM）与全窗口顶层速览（HWND_TOPMOST）之间切换。
@@ -36,6 +45,13 @@ public:
     [[nodiscard]] float backdropAlpha() const noexcept { return active_ ? kActiveBackdropAlpha : 0.0f; }
     [[nodiscard]] QuickPeekExitReason lastExitReason() const noexcept { return lastExitReason_; }
     [[nodiscard]] std::uint64_t seenPulseSeq() const noexcept { return seenPulseSeq_; }
+    [[nodiscard]] bool pulseBaselineInitialized() const noexcept { return pulseBaselineInitialized_; }
+
+    /// 显式记录启动/重连首帧的脉冲基线，避免把历史已触发过的脉冲误判为新按下的热键。
+    void seedExternalPulse(std::uint64_t pulseSeq) noexcept {
+        seenPulseSeq_ = pulseSeq;
+        pulseBaselineInitialized_ = true;
+    }
 
     bool enter(std::uint64_t nowMs) noexcept {
         if (active_) return false;
@@ -66,7 +82,13 @@ public:
     }
 
     /// 消费来自内核快照的顶层速览脉冲序号，保证每次热键或 IPC 触发只翻转一次状态。
+    /// 首帧仅吸收快照中的历史脉冲基线而不误弹全屏遮罩。
     bool applyExternalPulse(std::uint64_t pulseSeq, std::uint64_t nowMs) noexcept {
+        if (!pulseBaselineInitialized_) {
+            seenPulseSeq_ = pulseSeq;
+            pulseBaselineInitialized_ = true;
+            return false;
+        }
         if (pulseSeq == 0ULL || pulseSeq == seenPulseSeq_) return false;
         seenPulseSeq_ = pulseSeq;
         if (active_) {
@@ -87,13 +109,62 @@ public:
         return exit(QuickPeekExitReason::SessionSuspended, nowMs);
     }
 
+    bool onFocusLost(std::uint64_t nowMs) noexcept {
+        return exit(QuickPeekExitReason::FocusLost, nowMs);
+    }
+
+    bool onWidgetSystemDisabled(std::uint64_t nowMs) noexcept {
+        return exit(QuickPeekExitReason::Disabled, nowMs);
+    }
+
 private:
     bool active_ = false;
+    bool pulseBaselineInitialized_ = false;
     std::uint64_t enteredAtMs_ = 0ULL;
     std::uint64_t lastTransitionMs_ = 0ULL;
     std::uint64_t seenPulseSeq_ = 0ULL;
     QuickPeekExitReason lastExitReason_ = QuickPeekExitReason::None;
 };
+
+/// 单帧对账函数：在禁用小组件系统、无可见组件、历史脉冲基线吸收、或速览态叠放翻页/新组件出现时统一收口遮罩与 Z 序。
+[[nodiscard]] inline QuickPeekReconcilePlan reconcileQuickPeekFrame(
+    QuickPeekState& state,
+    bool widgetSystemEnabled,
+    std::size_t visibleWidgetCount,
+    std::uint64_t pulseSeq,
+    std::uint64_t nowMs,
+    bool hasNewlyVisibleWidget = false) noexcept {
+    QuickPeekReconcilePlan plan{};
+    if (!widgetSystemEnabled || visibleWidgetCount == 0u) {
+        // 即使当前关闭/无组件，也更新脉冲基线，避免重新开启后被旧脉冲误触发
+        if (!state.pulseBaselineInitialized()) {
+            state.seedExternalPulse(pulseSeq);
+        } else if (pulseSeq > state.seenPulseSeq()) {
+            state.seedExternalPulse(pulseSeq);
+        }
+        if (state.onWidgetSystemDisabled(nowMs)) {
+            plan.changed = true;
+            plan.backdropVisible = false;
+            plan.restoreBottomZOrder = true;
+        }
+        return plan;
+    }
+
+    const bool toggled = state.applyExternalPulse(pulseSeq, nowMs);
+    if (toggled) {
+        plan.changed = true;
+        plan.backdropVisible = state.isActive();
+        plan.restoreBottomZOrder = !state.isActive();
+        plan.promoteVisibleWidgetsTopmost = state.isActive();
+        return plan;
+    }
+
+    plan.backdropVisible = state.isActive();
+    if (state.isActive() && hasNewlyVisibleWidget) {
+        plan.promoteVisibleWidgetsTopmost = true;
+    }
+    return plan;
+}
 
 /// 拖动叠放候选组件描述。
 struct StackDragCandidate {
@@ -353,6 +424,157 @@ struct SmartStackAutoCandidate {
     }
     if (bestScore <= 0 || bestId.empty()) return std::nullopt;
     return bestId;
+}
+
+/// 叠放感知整理输入项。
+struct StackArrangeItem {
+    std::string id;
+    std::string stackId;
+    bool visible = true;
+    bool locked = false;
+    int widthPx = 0;
+    int heightPx = 0;
+};
+
+/// 叠放感知整理规划：
+/// - 独立组件与每个叠放组的代表项（优先取当前可见成员）各占 1 个碰撞槽；
+/// - 叠放组内所有非代表成员统一跟随代表项的最终坐标（followTargetId），避免整理把同组拆散或错位。
+struct StackArrangePlan {
+    std::vector<std::string> lockedRepresentativeIds;
+    std::vector<std::string> movableRepresentativeIds;
+    std::unordered_map<std::string, std::string> followerToRepresentative;
+};
+
+[[nodiscard]] inline StackArrangePlan planStackAwareArrange(
+    const std::vector<StackArrangeItem>& items) {
+    StackArrangePlan plan{};
+    std::unordered_map<std::string, std::vector<std::size_t>> byStack;
+    std::vector<std::string> stackOrderKeys;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& it = items[i];
+        if (it.id.empty()) continue;
+        if (it.stackId.empty()) {
+            if (it.locked) {
+                plan.lockedRepresentativeIds.push_back(it.id);
+            } else {
+                plan.movableRepresentativeIds.push_back(it.id);
+            }
+        } else {
+            if (!byStack.contains(it.stackId)) {
+                stackOrderKeys.push_back(it.stackId);
+            }
+            byStack[it.stackId].push_back(i);
+        }
+    }
+
+    for (const auto& sid : stackOrderKeys) {
+        const auto& indices = byStack[sid];
+        if (indices.empty()) continue;
+        std::size_t repIdx = indices.front();
+        bool anyLocked = false;
+        for (std::size_t idx : indices) {
+            if (items[idx].locked) anyLocked = true;
+            if (items[idx].visible) {
+                repIdx = idx;
+                break;
+            }
+        }
+        // 确保检查所有成员的 locked 状态（即使提前命中了 visible 成员）
+        for (std::size_t idx : indices) {
+            if (items[idx].locked) {
+                anyLocked = true;
+                break;
+            }
+        }
+        const std::string& repId = items[repIdx].id;
+        if (anyLocked) {
+            plan.lockedRepresentativeIds.push_back(repId);
+        } else {
+            plan.movableRepresentativeIds.push_back(repId);
+        }
+        for (std::size_t idx : indices) {
+            if (idx != repIdx) {
+                plan.followerToRepresentative[items[idx].id] = repId;
+            }
+        }
+    }
+    return plan;
+}
+
+/// 纯 C++23 判定指定小组件种类是否支持目标尺寸（与 desktop_bridge::supportsLargeWidget 同源）。
+[[nodiscard]] constexpr bool widgetKindSupportsSize(
+    std::string_view kind,
+    std::string_view targetSize) noexcept {
+    if (targetSize != "large" && targetSize != "4x4" && targetSize != "Large") {
+        return true;
+    }
+    return kind == "clock" || kind == "calendar" || kind == "weather" || kind == "music" ||
+           kind == "system" || kind == "systemPro" || kind == "todos" || kind == "note" ||
+           kind == "worldClock" || kind == "aiQuota" || kind == "photoFrame" ||
+           kind == "appFolder" || kind == "plugin" || kind == "glassClock" ||
+           kind == "lunarCalendar" || kind == "moonPhase" || kind == "vinylRecord" ||
+           kind == "weatherForecast" || kind == "polaroidMemories" ||
+           kind == "aiAgentBoard" || kind == "flipClock" || kind == "declarative";
+}
+
+struct StackSizeMember {
+    std::string id;
+    std::string kind;
+    std::string stackId;
+};
+
+struct StackSizeChangePlan {
+    bool syncAllMembers = false;
+    bool ungroupTarget = false;
+    std::vector<std::string> syncedMemberIds;
+};
+
+/// 叠放组成员修改尺寸时的同尺寸一致性规划：
+/// - 若同叠放组内所有成员均支持 targetSize，则整组同步切换尺寸，保持叠放几何一致；
+/// - 若存在成员不支持 targetSize（例如不支持 large），则自动将目标组件移出当前叠放（清空 stackId/stackOrder），避免大小卡混叠。
+[[nodiscard]] inline StackSizeChangePlan planStackSizeChange(
+    const std::vector<StackSizeMember>& allWidgets,
+    std::string_view targetId,
+    std::string_view targetStackId,
+    std::string_view targetSize) {
+    StackSizeChangePlan plan{};
+    if (targetId.empty() || targetStackId.empty() || targetSize.empty()) {
+        return plan;
+    }
+    std::vector<std::string> groupIds;
+    bool allSupport = true;
+    for (const auto& w : allWidgets) {
+        if (w.stackId != targetStackId) continue;
+        groupIds.push_back(w.id);
+        if (!widgetKindSupportsSize(w.kind, targetSize)) {
+            allSupport = false;
+        }
+    }
+    if (groupIds.size() <= 1u) {
+        return plan;
+    }
+    if (allSupport) {
+        plan.syncAllMembers = true;
+        plan.syncedMemberIds = std::move(groupIds);
+    } else {
+        plan.ungroupTarget = true;
+    }
+    return plan;
+}
+
+/// 隐藏或叠放切页时统一复位组件悬停追光状态，防止再次切回时残留悬停高亮。
+struct WidgetHoverState {
+    bool hovered = false;
+    bool trackingMouse = false;
+    float cursorNormX = 0.5f;
+    float cursorNormY = 0.5f;
+};
+
+constexpr void resetWidgetHoverState(WidgetHoverState& st) noexcept {
+    st.hovered = false;
+    st.trackingMouse = false;
+    st.cursorNormX = 0.5f;
+    st.cursorNormY = 0.5f;
 }
 
 } // namespace island::desktop_widget

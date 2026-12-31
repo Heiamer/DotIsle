@@ -16,6 +16,8 @@
 #include "hotkey_engine.h"
 #include "launch_target_security.h"
 #include "usb_system_win32.h"
+#include "widget_deck_apply_core.h"
+#include "desktop_widget_stack_peek_core.h"
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <tlhelp32.h>
@@ -2214,47 +2216,50 @@ bool Model::configure(View command,const Object& value) {
         else if (key==L"DesktopWidgetGlass") {
             require(data.ValueType()==JsonValueType::Object, L"光学玻璃设置必须为对象");
             auto existing = next.GetNamedObject(L"DesktopWidgetGlass", Object{});
-            for (const auto& kv : data.GetObject()) {
-                const auto k = kv.Key();
-                const auto v = kv.Value();
-                if (k == L"backdropMode") {
-                    require(v.ValueType()==JsonValueType::String, L"背景采样模式必须为字符串");
-                    const auto m = v.GetString();
-                    require(m == L"wallpaper" || m == L"live", L"背景采样模式无效");
-                    existing.SetNamedValue(k, v);
-                } else if (k == L"borderEnabled" || k == L"pauseOnOccluded") {
-                    require(v.ValueType()==JsonValueType::Boolean, L"光学玻璃开关必须为布尔值");
-                    existing.SetNamedValue(k, v);
-                } else if (k == L"refraction" || k == L"dispersion" || k == L"blur" || k == L"tintStrength") {
-                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"光学玻璃参数必须为数字");
-                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 1.0)));
-                } else if (k == L"saturation") {
-                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"背景饱和度必须为数字");
-                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 2.0)));
-                } else if (k == L"specularAngle") {
-                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"高光角度必须为数字");
-                    existing.SetNamedValue(k, num(std::clamp(v.GetNumber(), 0.0, 360.0)));
-                } else if (k == L"liveCaptureFps") {
-                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"实时采样帧率必须为数字");
-                    existing.SetNamedValue(k, num(std::clamp(std::round(v.GetNumber()), 15.0, 60.0)));
-                } else if (k == L"cornerPreset") {
-                    require(v.ValueType()==JsonValueType::String, L"圆角档位必须为字符串");
-                    const auto p = v.GetString();
-                    require(p == L"small" || p == L"medium" || p == L"large", L"圆角档位无效");
-                    existing.SetNamedValue(k, v);
-                } else if (k == L"widgetTheme") {
-                    require(v.ValueType()==JsonValueType::String, L"小组件主题必须为字符串");
-                    const auto wt = v.GetString();
-                    require(wt == L"default" || wt == L"macos", L"小组件主题无效");
-                    existing.SetNamedValue(k, v);
-                } else if (k == L"marginLeft" || k == L"marginTop" || k == L"marginRight" || k == L"marginBottom") {
-                    require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"桌面安全边距必须为数字");
-                    existing.SetNamedValue(k, num(std::clamp(std::round(v.GetNumber()), 0.0, 160.0)));
-                } else if (k == L"customFontFamily") {
-                    require(v.ValueType()==JsonValueType::String, L"自定义字体名称必须为字符串");
-                    existing.SetNamedValue(k, str(clean(Text(v.GetString()), 80)));
+            auto mergeGlass = [&](const Object& dst, const Object& patch) {
+                for (const auto& kv : patch) {
+                    const auto k = kv.Key();
+                    const auto v = kv.Value();
+                    if (k == L"backdropMode") {
+                        require(v.ValueType()==JsonValueType::String, L"背景采样模式必须为字符串");
+                        const auto m = v.GetString();
+                        require(widget_deck::isValidBackdropMode(std::wstring_view(m.c_str(), m.size())), L"背景采样模式无效");
+                        dst.SetNamedValue(k, v);
+                    } else if (k == L"borderEnabled" || k == L"pauseOnOccluded") {
+                        require(v.ValueType()==JsonValueType::Boolean, L"光学玻璃开关必须为布尔值");
+                        dst.SetNamedValue(k, v);
+                    } else if (k == L"refraction" || k == L"dispersion" || k == L"blur" || k == L"tintStrength") {
+                        require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"光学玻璃参数必须为数字");
+                        dst.SetNamedValue(k, num(widget_deck::clampUnit(v.GetNumber())));
+                    } else if (k == L"saturation") {
+                        require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"背景饱和度必须为数字");
+                        dst.SetNamedValue(k, num(widget_deck::clampSaturation(v.GetNumber())));
+                    } else if (k == L"specularAngle") {
+                        require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"高光角度必须为数字");
+                        dst.SetNamedValue(k, num(widget_deck::clampSpecularAngle(v.GetNumber())));
+                    } else if (k == L"liveCaptureFps") {
+                        require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"实时采样帧率必须为数字");
+                        dst.SetNamedValue(k, num(widget_deck::clampLiveCaptureFps(v.GetNumber())));
+                    } else if (k == L"cornerPreset") {
+                        require(v.ValueType()==JsonValueType::String, L"圆角档位必须为字符串");
+                        const auto p = v.GetString();
+                        require(widget_deck::isValidCornerPreset(std::wstring_view(p.c_str(), p.size())), L"圆角档位无效");
+                        dst.SetNamedValue(k, v);
+                    } else if (k == L"widgetTheme") {
+                        require(v.ValueType()==JsonValueType::String, L"小组件主题必须为字符串");
+                        const auto wt = v.GetString();
+                        require(widget_deck::isValidWidgetTheme(std::wstring_view(wt.c_str(), wt.size())), L"小组件主题无效");
+                        dst.SetNamedValue(k, v);
+                    } else if (k == L"marginLeft" || k == L"marginTop" || k == L"marginRight" || k == L"marginBottom") {
+                        require(v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber()), L"桌面安全边距必须为数字");
+                        dst.SetNamedValue(k, num(widget_deck::clampDesktopMargin(v.GetNumber())));
+                    } else if (k == L"customFontFamily") {
+                        require(v.ValueType()==JsonValueType::String, L"自定义字体名称必须为字符串");
+                        dst.SetNamedValue(k, str(clean(Text(v.GetString()), 80)));
+                    }
                 }
-            }
+            };
+            mergeGlass(existing, data.GetObject());
             data = existing;
         }
         else if (key==L"SystemStateHintPlacement") require(data.GetString()==L"Island" || data.GetString()==L"Bottom",L"系统状态提示位置无效");
@@ -5537,6 +5542,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else if (command==L"widgetUpdate") {
             auto id = field(value,L"id");
             require(!id.empty() && locate(list,id)<list.Size(),L"组件已移除");
+            Text activeStackId;
+            bool syncXY = false;
+            JsonValue syncedX{nullptr};
+            JsonValue syncedY{nullptr};
+            bool sizeUpdated = false;
+            Text nextSize;
             for (unsigned i = 0; i < list.Size(); ++i) {
                 auto existing = list.GetObjectAt(i);
                 if (field(existing,L"id")==id) {
@@ -5548,8 +5559,65 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                         } else existing.SetNamedValue(pair.Key(),pair.Value());
                     }
                     existing.SetNamedValue(L"revision",num(existing.GetNamedNumber(L"revision",0)+1));
+                    activeStackId = field(existing, L"stackId");
+                    const bool clearingStack = value.HasKey(L"stackId") && activeStackId.empty();
+                    if (!clearingStack && !activeStackId.empty() && (value.HasKey(L"x") || value.HasKey(L"y"))) {
+                        syncXY = true;
+                        if (value.HasKey(L"x")) syncedX = value.Lookup(L"x");
+                        if (value.HasKey(L"y")) syncedY = value.Lookup(L"y");
+                    }
+                    if (!clearingStack && !activeStackId.empty() && value.HasKey(L"size") &&
+                        value.Lookup(L"size").ValueType() == JsonValueType::String) {
+                        sizeUpdated = true;
+                        nextSize = field(existing, L"size");
+                    }
                     list.SetAt(i, existing);
                     break;
+                }
+            }
+            // 同叠放组坐标原子同步：拖动或定位主卡片时同步隐藏成员的 x/y，避免滚轮切页后跳回旧位置
+            if (!overviewEdit && syncXY && !activeStackId.empty()) {
+                for (unsigned i = 0; i < list.Size(); ++i) {
+                    auto peer = list.GetObjectAt(i);
+                    if (field(peer, L"id") == id || field(peer, L"stackId") != activeStackId) continue;
+                    if (syncedX) peer.SetNamedValue(L"x", syncedX);
+                    if (syncedY) peer.SetNamedValue(L"y", syncedY);
+                    peer.SetNamedValue(L"revision", num(peer.GetNamedNumber(L"revision", 0) + 1));
+                    list.SetAt(i, peer);
+                }
+            }
+            // 同叠放组尺寸一致性保护：全员支持目标尺寸则整组同步，否则将目标组件移出叠放
+            if (!overviewEdit && sizeUpdated && !activeStackId.empty() && !nextSize.empty()) {
+                std::vector<desktop_widget::StackSizeMember> members;
+                members.reserve(list.Size());
+                for (unsigned i = 0; i < list.Size(); ++i) {
+                    auto item = list.GetObjectAt(i);
+                    members.push_back(desktop_widget::StackSizeMember{
+                        wideToUtf8Model(field(item, L"id")),
+                        wideToUtf8Model(field(item, L"kind")),
+                        wideToUtf8Model(field(item, L"stackId")),
+                    });
+                }
+                const auto sizePlan = desktop_widget::planStackSizeChange(
+                    members, wideToUtf8Model(id), wideToUtf8Model(activeStackId), wideToUtf8Model(nextSize));
+                if (sizePlan.syncAllMembers) {
+                    for (unsigned i = 0; i < list.Size(); ++i) {
+                        auto peer = list.GetObjectAt(i);
+                        if (field(peer, L"id") == id || field(peer, L"stackId") != activeStackId) continue;
+                        peer.SetNamedValue(L"size", str(nextSize));
+                        peer.SetNamedValue(L"revision", num(peer.GetNamedNumber(L"revision", 0) + 1));
+                        list.SetAt(i, peer);
+                    }
+                } else if (sizePlan.ungroupTarget) {
+                    for (unsigned i = 0; i < list.Size(); ++i) {
+                        auto target = list.GetObjectAt(i);
+                        if (field(target, L"id") != id) continue;
+                        target.SetNamedValue(L"stackId", str(L""));
+                        target.SetNamedValue(L"stackOrder", num(0));
+                        target.SetNamedValue(L"revision", num(target.GetNamedNumber(L"revision", 0) + 1));
+                        list.SetAt(i, target);
+                        break;
+                    }
                 }
             }
         } else if (command==L"widgetRemove") {
@@ -5565,6 +5633,95 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         refreshWidgetSources();
         centerSettings = nullptr;
         response.SetNamedValue(overviewEdit ? L"overviewWidgets" : L"desktopWidgets",list);
+    } else if (command==L"widgetDeckApply") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        widget_deck::DeckApplyMode applyMode = widget_deck::DeckApplyMode::Replace;
+        const auto modeStr = field(value, L"mode", L"replace");
+        require(widget_deck::parseDeckApplyMode(modeStr, applyMode), L"布局包应用模式无效");
+        require(value.HasKey(L"widgets") && value.Lookup(L"widgets").ValueType() == JsonValueType::Array,
+                L"布局包组件列表无效");
+        auto incoming = value.GetNamedArray(L"widgets");
+        auto next = Object::Parse(config.Stringify());
+        auto existingList = next.GetNamedArray(L"DesktopWidgets", Array{});
+        const auto batchCheck = widget_deck::validateDeckApplyBatch(
+            existingList.Size(), incoming.Size(), applyMode, invalidSettings);
+        require(batchCheck.ok, batchCheck.errorMessage.c_str());
+
+        Array merged;
+        if (applyMode == widget_deck::DeckApplyMode::Append) {
+            for (unsigned i = 0; i < existingList.Size(); ++i) {
+                merged.Append(existingList.GetAt(i));
+            }
+        }
+        for (unsigned i = 0; i < incoming.Size(); ++i) {
+            require(incoming.GetAt(i).ValueType() == JsonValueType::Object, L"布局包组件条目格式无效");
+            Object item = Object::Parse(incoming.GetAt(i).Stringify());
+            auto id = field(item, L"id");
+            if (id.empty()) {
+                id = uniqueId(L"w-");
+                item.SetNamedValue(L"id", str(id));
+            }
+            if (!item.HasKey(L"hidden")) item.SetNamedValue(L"hidden", flag(false));
+            merged.Append(item);
+        }
+        next.SetNamedValue(L"DesktopWidgets", merged);
+
+        if (value.HasKey(L"glass")) {
+            auto gv = value.Lookup(L"glass");
+            if (gv && gv.ValueType() != JsonValueType::Null) {
+                require(gv.ValueType() == JsonValueType::Object, L"光学玻璃设置必须为对象");
+                auto existingGlass = next.GetNamedObject(L"DesktopWidgetGlass", Object{});
+                for (const auto& kv : gv.GetObject()) {
+                    const auto k = kv.Key();
+                    const auto v = kv.Value();
+                    if (k == L"backdropMode") {
+                        require(v.ValueType() == JsonValueType::String, L"背景采样模式必须为字符串");
+                        const auto m = v.GetString();
+                        require(widget_deck::isValidBackdropMode(std::wstring_view(m.c_str(), m.size())), L"背景采样模式无效");
+                        existingGlass.SetNamedValue(k, v);
+                    } else if (k == L"borderEnabled" || k == L"pauseOnOccluded") {
+                        require(v.ValueType() == JsonValueType::Boolean, L"光学玻璃开关必须为布尔值");
+                        existingGlass.SetNamedValue(k, v);
+                    } else if (k == L"refraction" || k == L"dispersion" || k == L"blur" || k == L"tintStrength") {
+                        require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"光学玻璃参数必须为数字");
+                        existingGlass.SetNamedValue(k, num(widget_deck::clampUnit(v.GetNumber())));
+                    } else if (k == L"saturation") {
+                        require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"背景饱和度必须为数字");
+                        existingGlass.SetNamedValue(k, num(widget_deck::clampSaturation(v.GetNumber())));
+                    } else if (k == L"specularAngle") {
+                        require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"高光角度必须为数字");
+                        existingGlass.SetNamedValue(k, num(widget_deck::clampSpecularAngle(v.GetNumber())));
+                    } else if (k == L"liveCaptureFps") {
+                        require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"实时采样帧率必须为数字");
+                        existingGlass.SetNamedValue(k, num(widget_deck::clampLiveCaptureFps(v.GetNumber())));
+                    } else if (k == L"cornerPreset") {
+                        require(v.ValueType() == JsonValueType::String, L"圆角档位必须为字符串");
+                        const auto p = v.GetString();
+                        require(widget_deck::isValidCornerPreset(std::wstring_view(p.c_str(), p.size())), L"圆角档位无效");
+                        existingGlass.SetNamedValue(k, v);
+                    } else if (k == L"widgetTheme") {
+                        require(v.ValueType() == JsonValueType::String, L"小组件主题必须为字符串");
+                        const auto wt = v.GetString();
+                        require(widget_deck::isValidWidgetTheme(std::wstring_view(wt.c_str(), wt.size())), L"小组件主题无效");
+                        existingGlass.SetNamedValue(k, v);
+                    } else if (k == L"marginLeft" || k == L"marginTop" || k == L"marginRight" || k == L"marginBottom") {
+                        require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"桌面安全边距必须为数字");
+                        existingGlass.SetNamedValue(k, num(widget_deck::clampDesktopMargin(v.GetNumber())));
+                    } else if (k == L"customFontFamily") {
+                        require(v.ValueType() == JsonValueType::String, L"自定义字体名称必须为字符串");
+                        existingGlass.SetNamedValue(k, str(clean(Text(v.GetString()), 80)));
+                    }
+                }
+                next.SetNamedValue(L"DesktopWidgetGlass", existingGlass);
+            }
+        }
+
+        saveSettings(next);
+        config = next;
+        refreshWidgetSources();
+        centerSettings = nullptr;
+        response.SetNamedValue(L"desktopWidgets", merged);
+        response.SetNamedValue(L"DesktopWidgetGlass", next.GetNamedObject(L"DesktopWidgetGlass", Object{}));
     } else if (command==L"widgetPeekToggle") {
         ++widgetPeekPulse;
         markStateChanged();

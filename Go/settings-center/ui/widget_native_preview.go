@@ -191,8 +191,9 @@ func (a *App) refreshVisibleWidgetPreviews() {
 func (a *App) previewGlassSignature(material string) string {
 	cfg := a.widgetGlassSettings()
 	subset := map[string]any{
-		"cornerPreset": cfg["cornerPreset"],
-		"widgetTheme":  cfg["widgetTheme"],
+		"cornerPreset":     cfg["cornerPreset"],
+		"widgetTheme":      cfg["widgetTheme"],
+		"customFontFamily": cfg["customFontFamily"],
 	}
 	if material == "liquidGlass" || material == "monetFrost" {
 		subset["refraction"] = cfg["refraction"]

@@ -1111,6 +1111,12 @@ bool renderWidgetTreeToBgra(
                     ? (shell.darkSurface ? 0xF5FFFFFFu : 0xF0111827u)
                     : (shell.darkSurface ? 0x66FFFFFFu : 0x55111827u));
                 canvas.drawCircle(dot.cx, dot.cy, dot.radius, dotPaint);
+                if (outHits && dot.hitW > 0.f && dot.hitH > 0.f) {
+                    outHits->push_back(HitBox{
+                        dot.hitX, dot.hitY, dot.hitW, dot.hitH,
+                        "stackDot:" + std::to_string(dot.pageIndex)
+                    });
+                }
             }
         }
     }

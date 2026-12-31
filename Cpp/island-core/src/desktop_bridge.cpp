@@ -416,6 +416,11 @@ struct DeclTarget {
     std::string actionId;
 };
 
+struct StackDotTarget {
+    Box box{};
+    int pageIndex = 0;
+};
+
 struct WidgetRenderData {
     Text previousClock;
     float tickMix = 1.f;
@@ -424,6 +429,7 @@ struct WidgetRenderData {
     std::vector<desktop_widget::SliderHitSpec>* sliderTargets = nullptr;
     std::vector<AiTarget>* aiTargets = nullptr;
     std::vector<DeclTarget>* declTargets = nullptr;
+    std::vector<StackDotTarget>* stackDotTargets = nullptr;
     std::wstring kind;
     std::wstring size;
     std::wstring id;
@@ -2037,7 +2043,7 @@ Text timeLeft(const Text& date, const SYSTEMTIME& now, bool timed) {
 }
 
 thread_local Text noiseOwner;
-thread_local std::array<std::vector<float>,5> history;
+thread_local std::array<std::vector<float>,7> history;
 
 namespace {
 
@@ -4591,8 +4597,12 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         }
         sk.uptimeSec = GetTickCount64() / 1000ULL;
         sk.cpuHistory = history[0];
+        sk.memHistory = history[1];
+        sk.gpuHistory = history[2];
         sk.netDownHistory = history[3];
         sk.netUpHistory = history[4];
+        sk.diskHistory = history[5];
+        sk.cpuTempHistory = history[6];
 
         // 6b) 本地存储空间 / 剪贴板 / 应用文件夹 / 快捷启动 / 暂存台
         if (d.kind == L"storage") {
@@ -4744,6 +4754,20 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                     sk.declarativeStateJson = skia_ui::wideToUtf8(std::wstring_view(stStr.c_str(), stStr.size()));
                 }
             }
+            if (d.config) {
+                const wchar_t* settingsKey = d.config.HasKey(L"declarativeSettings")
+                    ? L"declarativeSettings"
+                    : (d.config.HasKey(L"settings") ? L"settings" : nullptr);
+                if (settingsKey) {
+                    auto setVal = d.config.Lookup(settingsKey);
+                    if (setVal && setVal.ValueType() == JsonValueType::String) {
+                        sk.declarativeSettingsJson = skia_ui::wideToUtf8(std::wstring_view(setVal.GetString()));
+                    } else if (setVal && setVal.ValueType() == JsonValueType::Object) {
+                        auto setStr = setVal.Stringify();
+                        sk.declarativeSettingsJson = skia_ui::wideToUtf8(std::wstring_view(setStr.c_str(), setStr.size()));
+                    }
+                }
+            }
         }
 
         // 10) 专辑封面路径透传（snapshot.musicPreview.coverPath 指向有效本地图片，安全解码并单条缓存）
@@ -4835,6 +4859,17 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                         dt.box = Box{hb.x, hb.y, hb.w, hb.h};
                         dt.actionId = hb.tag.substr(5);
                         d.declTargets->push_back(std::move(dt));
+                    }
+                }
+            }
+            if (d.stackDotTargets) {
+                d.stackDotTargets->clear();
+                for (const auto& hb : hits) {
+                    if (hb.tag.starts_with("stackDot:") && hb.tag.size() > 9) {
+                        StackDotTarget sdt{};
+                        sdt.box = Box{hb.x, hb.y, hb.w, hb.h};
+                        sdt.pageIndex = std::atoi(hb.tag.c_str() + 9);
+                        d.stackDotTargets->push_back(sdt);
                     }
                 }
             }
@@ -5165,6 +5200,17 @@ struct WidgetWindow {
         const float py = GET_Y_LPARAM(pos) / eff;
         for (const auto& dt : declTargets) {
             if (dt.box.contains(px, py)) return dt;
+        }
+        return std::nullopt;
+    }
+    std::vector<StackDotTarget> stackDotTargets;
+    std::optional<int> pressedStackDot;
+    std::optional<int> stackDotAt(LPARAM pos) const {
+        const float eff = effectiveScale();
+        const float px = GET_X_LPARAM(pos) / eff;
+        const float py = GET_Y_LPARAM(pos) / eff;
+        for (const auto& sdt : stackDotTargets) {
+            if (sdt.box.contains(px, py)) return sdt.pageIndex;
         }
         return std::nullopt;
     }
@@ -5920,7 +5966,26 @@ void positionWidget(WidgetWindow& widget, RECT rect, bool save) {
     if (dpiChanged) widget.dirty = true;
     widget.workArea = availableSpace(widget.x,widget.y);
     const auto sz = widget.pixels();
-    SetWindowPos(widget.hwnd, HWND_BOTTOM, widget.x, widget.y, sz.cx, sz.cy, SWP_NOACTIVATE);
+    const HWND zTarget = g_quickPeek.wantsTopmost() ? HWND_TOPMOST : HWND_BOTTOM;
+    SetWindowPos(widget.hwnd, zTarget, widget.x, widget.y, sz.cx, sz.cy, SWP_NOACTIVATE);
+    // 同步本地同叠放组隐藏成员坐标，确保滚轮或点击页码切页后立即落位在最新位置
+    if (!widget.stackId.empty() && widget.peers) {
+        for (auto* peer : *widget.peers) {
+            if (!peer || peer == &widget || peer->stackId != widget.stackId) continue;
+            peer->x = widget.x;
+            peer->y = widget.y;
+            peer->dpi = nextDpi;
+            peer->workArea = widget.workArea;
+            peer->saved = {widget.x, widget.y};
+            peer->hasSavedCoords = true;
+            peer->autoPlace = false;
+            peer->needsPlacement = false;
+            if (peer->hwnd) {
+                const auto psz = peer->pixels();
+                SetWindowPos(peer->hwnd, zTarget, peer->x, peer->y, psz.cx, psz.cy, SWP_NOACTIVATE);
+            }
+        }
+    }
     if (!save) return;
     Object position;
     position.SetNamedValue(L"id",str(widget.id));
@@ -5939,12 +6004,30 @@ desktop_glass::GlassParams g_desktopGlassParams{};
 void arrangeWidgets(WidgetWindow& owner) {
     const RECT rawWork = availableSpace(owner.x, owner.y);
     const RECT work = applyDesktopMargins(rawWork, g_desktopGlassParams);
-    std::vector<RECT> occupied;
-    std::vector<WidgetWindow*> movable;
+    std::vector<desktop_widget::StackArrangeItem> arrangeItems;
+    std::unordered_map<std::string, WidgetWindow*> byId;
     for (auto* peer : *owner.peers) {
-        if (!EqualRect(&peer->workArea, &rawWork)) continue;
-        if (peer->locked) occupied.push_back(peer->bounds());
-        else movable.push_back(peer);
+        if (!peer || !EqualRect(&peer->workArea, &rawWork)) continue;
+        const std::string uid = wideToUtf8(peer->id);
+        const auto px = peer->pixels();
+        arrangeItems.push_back(desktop_widget::StackArrangeItem{
+            uid, wideToUtf8(peer->stackId), peer->stackVisible, peer->locked, px.cx, px.cy
+        });
+        byId[uid] = peer;
+    }
+    const auto plan = desktop_widget::planStackAwareArrange(arrangeItems);
+    std::vector<RECT> occupied;
+    for (const auto& lid : plan.lockedRepresentativeIds) {
+        if (auto it = byId.find(lid); it != byId.end()) {
+            occupied.push_back(it->second->bounds());
+        }
+    }
+    std::vector<WidgetWindow*> movable;
+    movable.reserve(plan.movableRepresentativeIds.size());
+    for (const auto& mid : plan.movableRepresentativeIds) {
+        if (auto it = byId.find(mid); it != byId.end()) {
+            movable.push_back(it->second);
+        }
     }
     std::stable_sort(movable.begin(),movable.end(),[](auto* a, auto* b) {
         return a->pixels().cy > b->pixels().cy;
@@ -6142,6 +6225,22 @@ struct QuickPeekBackdrop {
     HWND hwnd = nullptr;
     bool visible = false;
 
+    static bool isExemptTarget(HWND backdropHwnd, HWND target) {
+        if (!target) return false;
+        if (target == backdropHwnd) return true;
+        if (editor.window && (target == editor.window || IsChild(editor.window, target))) return true;
+        if (g_activePeersRef) {
+            for (const auto* peer : *g_activePeersRef) {
+                if (peer && peer->hwnd && target == peer->hwnd) return true;
+            }
+        }
+        wchar_t cls[64]{};
+        if (GetClassNameW(target, cls, 64) > 0 && std::wstring_view(cls) == L"#32768") {
+            return true; // Win32 右键弹出菜单豁免
+        }
+        return false;
+    }
+
     static LRESULT CALLBACK backdropProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || (m == WM_KEYDOWN && w == VK_ESCAPE)) {
             const auto now = GetTickCount64();
@@ -6149,16 +6248,33 @@ struct QuickPeekBackdrop {
                 ? g_quickPeek.onEscapeKey(now)
                 : g_quickPeek.onBackdropClick(now);
             if (exited) {
-                ShowWindow(h, SW_HIDE);
-                if (g_activePeersRef) {
-                    for (auto* peer : *g_activePeersRef) {
-                        if (peer && peer->hwnd && peer->stackVisible) {
-                            SetWindowPos(peer->hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                        }
-                    }
-                }
+                g_quickPeekBackdrop.sync(false, g_activePeersRef);
                 std::lock_guard wlk(g_wakeMutex);
                 if (g_wakeEvent) SetEvent(g_wakeEvent);
+            }
+            return 0;
+        }
+        if (m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) {
+            HWND nextFocus = reinterpret_cast<HWND>(l);
+            if (g_quickPeek.isActive() && !isExemptTarget(h, nextFocus)) {
+                if (g_quickPeek.onFocusLost(GetTickCount64())) {
+                    g_quickPeekBackdrop.sync(false, g_activePeersRef);
+                    std::lock_guard wlk(g_wakeMutex);
+                    if (g_wakeEvent) SetEvent(g_wakeEvent);
+                }
+            }
+            return 0;
+        }
+        if (m == WM_ACTIVATEAPP && w == FALSE) {
+            if (g_quickPeek.isActive()) {
+                HWND fg = GetForegroundWindow();
+                if (!isExemptTarget(h, fg)) {
+                    if (g_quickPeek.onFocusLost(GetTickCount64())) {
+                        g_quickPeekBackdrop.sync(false, g_activePeersRef);
+                        std::lock_guard wlk(g_wakeMutex);
+                        if (g_wakeEvent) SetEvent(g_wakeEvent);
+                    }
+                }
             }
             return 0;
         }
@@ -6275,6 +6391,30 @@ bool cycleWidgetStackMember(WidgetWindow& self, int stepDelta) {
     if (!res.changed || res.nextActiveId.empty()) return false;
     const std::string sid = wideToUtf8(self.stackId);
     g_stackActiveOverride[sid] = res.nextActiveId;
+    g_stackManualSwitchMs[sid] = GetTickCount64();
+    std::lock_guard wlk(g_wakeMutex);
+    if (g_wakeEvent) SetEvent(g_wakeEvent);
+    return true;
+}
+
+bool selectWidgetStackPage(WidgetWindow& self, int pageIndex) {
+    if (!self.peers || self.stackId.empty() || pageIndex < 0) return false;
+    std::vector<std::pair<int, std::string>> ordered;
+    for (const auto* peer : *self.peers) {
+        if (peer && peer->stackId == self.stackId) {
+            ordered.emplace_back(peer->stackOrder, wideToUtf8(peer->id));
+        }
+    }
+    if (ordered.size() < 2) return false;
+    std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+        if (a.first != b.first) return a.first < b.first;
+        return a.second < b.second;
+    });
+    const int clampedIdx = std::clamp(pageIndex, 0, static_cast<int>(ordered.size()) - 1);
+    const std::string targetId = ordered[static_cast<std::size_t>(clampedIdx)].second;
+    if (targetId == wideToUtf8(self.id)) return false;
+    const std::string sid = wideToUtf8(self.stackId);
+    g_stackActiveOverride[sid] = targetId;
     g_stackManualSwitchMs[sid] = GetTickCount64();
     std::lock_guard wlk(g_wakeMutex);
     if (g_wakeEvent) SetEvent(g_wakeEvent);
@@ -6494,6 +6634,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->sliderThrottle.reset();
             self->pressedAi.reset();
             self->pressedDecl.reset();
+            self->pressedStackDot.reset();
             self->pressedPluginButton.clear();
             self->pressedTodo.clear();
             self->pressedAction = 0;
@@ -6501,6 +6642,11 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONDOWN:
+        if (self) if (auto dotPage = self->stackDotAt(lp)) {
+            self->pressedStackDot = *dotPage;
+            SetCapture(hwnd);
+            return 0;
+        }
         if (self) if (auto sl = self->sliderAt(lp)) {
             self->activeSlider = *sl;
             self->sliderThrottle.reset();
@@ -6645,6 +6791,15 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP:
+        if (self && self->pressedStackDot) {
+            const int targetPage = *self->pressedStackDot;
+            self->pressedStackDot.reset();
+            ReleaseCapture();
+            if (auto hitPage = self->stackDotAt(lp); hitPage && *hitPage == targetPage) {
+                selectWidgetStackPage(*self, targetPage);
+            }
+            return 0;
+        }
         if (self && self->activeSlider) {
             const auto sl = *self->activeSlider;
             self->activeSlider.reset();
@@ -6988,9 +7143,10 @@ std::uint64_t computeWidgetRenderHash(
     } else {
         h.mixByte(0);
     }
+    const bool isMacosTheme = (glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS);
     const auto gran = desktop_widget::classifyWidgetSweepGranularity(
-        ww.kind, ww.size, safeField(ww.config, L"faceStyle"));
-    const bool isUptime = (ww.kind == L"uptime" || ww.kind == L"photoFrame");
+        ww.kind, ww.size, safeField(ww.config, L"faceStyle"), isMacosTheme);
+    const bool isUptime = desktop_widget::isUptimeBucketWidget(ww.kind);
     h.mixU64(desktop_widget::computeTimeBucket(gran, clockNow, isUptime));
 
     const auto& k = ww.kind;
@@ -7032,6 +7188,10 @@ std::uint64_t computeWidgetRenderHash(
         hashNamedJson(h, parsedRoot, k.c_str());
     } else if (k == L"aiQuota") {
         hashNamedJson(h, parsedRoot, L"aiQuota");
+    } else if (k == L"aiAgentBoard") {
+        hashNamedJson(h, parsedRoot, L"aiSessions");
+    } else if (k == L"declarative") {
+        hashNamedJson(h, parsedRoot, L"systemMetrics");
     } else if (k == L"volumeSlider") {
         hashNamedJson(h, parsedRoot, L"systemMetrics");
     } else if (k == L"clipboard") {
@@ -7040,7 +7200,7 @@ std::uint64_t computeWidgetRenderHash(
         h.mixByte(noiseOwner == ww.id ? 1u : 0u);
     } else if (k == L"plugin") {
         hashNamedJson(h, parsedRoot, L"plugins");
-    } else if (k == L"photoFrame") {
+    } else if (k == L"photoFrame" || k == L"polaroidMemories") {
         h.mixU64(g_photoCacheGeneration.load(std::memory_order_acquire));
     }
     return h.finish();
@@ -7347,7 +7507,11 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             if (snapshotUpdated) {
                 auto sys = namedObj(parsedRoot, L"systemMetrics");
                 if (sys) {
-                    const wchar_t* keys[] = {L"cpuPercent", L"memoryPercent", L"gpuPercent", L"rxKiB", L"txKiB"};
+                    const wchar_t* keys[] = {
+                        L"cpuPercent", L"memoryPercent", L"gpuPercent",
+                        L"rxKiB", L"txKiB",
+                        L"diskPercent", L"cpuTemperature"
+                    };
                     bool anySample = false;
                     for (size_t i = 0; i < history.size(); ++i) {
                         auto& samples = history[i];
@@ -7358,7 +7522,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                                 anySample = true;
                             }
                         } else {
-                            samples.push_back(static_cast<float>(i < 3 ? value / 100 : value));
+                            const bool isPct = (i < 3u || i == 5u);
+                            samples.push_back(static_cast<float>(isPct ? value / 100.0 : value));
                             if (samples.size() > 60) samples.erase(samples.begin());
                             anySample = true;
                         }
@@ -7375,6 +7540,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             std::map<std::wstring, bool> alive;
             peers.clear();
             const ULONGLONG syncNowMs = GetTickCount64();
+            bool anyNewlyVisibleWidget = false;
+            std::size_t visibleWidgetCount = 0;
             if (widgetSystemOn) {
                 const auto displayDescriptors = enumerateWidgetDisplayDescriptors(parsedRoot);
                 auto arr = namedArr(parsedRoot, L"desktopWidgets");
@@ -7464,8 +7631,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                                     }
                                 });
                             ww->syncAccessibility(false);
-                            SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, createPx.cx, createPx.cy,
+                            SetWindowPos(ww->hwnd, g_quickPeek.wantsTopmost() ? HWND_TOPMOST : HWND_BOTTOM, ww->x, ww->y, createPx.cx, createPx.cy,
                                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                            anyNewlyVisibleWidget = true;
                         }
                         it = windows.emplace(id, std::move(ww)).first;
                     } else {
@@ -7639,15 +7807,29 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     if (widget->stackVisible != visible) {
                         widget->stackVisible = visible;
                         if (widget->hwnd) {
-                            ShowWindow(widget->hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+                            if (visible) {
+                                anyNewlyVisibleWidget = true;
+                                if (g_quickPeek.wantsTopmost()) {
+                                    SetWindowPos(widget->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                                } else {
+                                    ShowWindow(widget->hwnd, SW_SHOWNOACTIVATE);
+                                }
+                            } else {
+                                desktop_widget::WidgetHoverState hs{
+                                    widget->hovered, widget->trackingMouse, widget->cursorNormX, widget->cursorNormY
+                                };
+                                desktop_widget::resetWidgetHoverState(hs);
+                                widget->hovered = hs.hovered;
+                                widget->trackingMouse = hs.trackingMouse;
+                                widget->cursorNormX = hs.cursorNormX;
+                                widget->cursorNormY = hs.cursorNormY;
+                                ShowWindow(widget->hwnd, SW_HIDE);
+                            }
                         }
                         if (visible) widget->dirty = true;
                     }
-                }
-                const std::uint64_t peekPulse = static_cast<std::uint64_t>(
-                    std::max(0.0, parsedRoot.GetNamedNumber(L"widgetPeekPulse", 0.0)));
-                if (g_quickPeek.applyExternalPulse(peekPulse, syncNowMs)) {
-                    g_quickPeekBackdrop.sync(g_quickPeek.isActive(), &peers);
+                    if (widget->stackVisible) ++visibleWidgetCount;
                 }
                 const uint64_t curRecoverySeq = g_sessionRecoverySeq.load(std::memory_order_acquire);
                 const bool sessionRecoveredThisSync = (curRecoverySeq != seenSessionRecoverySeq);
@@ -7715,6 +7897,21 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     occupied.push_back(widget->bounds());
                 }
                 flushPositionEntries(persistQueue.collectDue(syncNowMs), syncNowMs);
+            }
+            // 无论小组件系统开关状态或可见组件数量如何，每帧均执行一次速览对账，确保关闭/清零时单帧收口遮罩
+            const std::uint64_t peekPulse = static_cast<std::uint64_t>(
+                std::max(0.0, parsedRoot.GetNamedNumber(L"widgetPeekPulse", 0.0)));
+            const auto peekPlan = desktop_widget::reconcileQuickPeekFrame(
+                g_quickPeek, widgetSystemOn, visibleWidgetCount, peekPulse, syncNowMs, anyNewlyVisibleWidget);
+            if (peekPlan.changed) {
+                g_quickPeekBackdrop.sync(peekPlan.backdropVisible, &peers);
+            } else if (peekPlan.promoteVisibleWidgetsTopmost) {
+                for (auto* peer : peers) {
+                    if (peer && peer->hwnd && peer->stackVisible) {
+                        SetWindowPos(peer->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    }
+                }
             }
 
             for (auto it = windows.begin(); it != windows.end();) {
@@ -7846,6 +8043,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         rd.aiTargets = &aiTargets;
                         std::vector<DeclTarget> declTargets;
                         rd.declTargets = &declTargets;
+                        std::vector<StackDotTarget> stackDotTargets;
+                        rd.stackDotTargets = &stackDotTargets;
                         rd.kind = ww->kind;
                         rd.size = ww->size;
                         rd.material = ww->material;
@@ -7880,6 +8079,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             ww->sliderTargets = std::move(sliders);
                             ww->aiTargets = std::move(aiTargets);
                             ww->declTargets = std::move(declTargets);
+                            ww->stackDotTargets = std::move(stackDotTargets);
                             ww->pluginButtons = ww->kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
                             presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(pxSz.cx), static_cast<UINT>(pxSz.cy), sharedPixels, &ww->gdiSurface);
                             ww->dirty = false;
@@ -7891,8 +8091,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
                 desktop_widget::WidgetScheduleEntry entry{};
                 entry.granularity = desktop_widget::classifyWidgetSweepGranularity(
-                    ww->kind, ww->size, safeField(ww->config, L"faceStyle"));
-                entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame" || ww->kind == L"polaroidMemories");
+                    ww->kind, ww->size, safeField(ww->config, L"faceStyle"),
+                    glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS);
+                entry.isUptime = desktop_widget::isUptimeBucketWidget(ww->kind);
                 entry.clockFlipAnimating = stillFlipping;
                 entry.clockFlipRemainingMs = flipRemainingMs;
                 scheduleEntries.push_back(entry);

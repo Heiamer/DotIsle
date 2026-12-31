@@ -830,35 +830,54 @@ Node buildCalendar(const WidgetSnapshot& s, const WidgetPalette& p, float w, flo
     lHead->add(UiNode::label(std::to_string(s.now.wDay), 34.f, 400, p.textPrimary)->setLineHeight(1.02f));
     leftCol->add(lHead);
     leftCol->add(UiNode::custom(colW, h - 94.f, [s, p](SkCanvas& c, float x, float y, float bw, float bh) {
-        const int baseHour = std::clamp(static_cast<int>(s.now.wHour), 8, 16);
+        std::vector<island::macos_telemetry::TimelineEventInput> evInputs;
+        evInputs.reserve(s.todos.size());
+        for (const auto& t : s.todos) {
+            evInputs.push_back({t.title, t.timeText});
+        }
         constexpr int kSlots = 7;
-        const float rowH = bh / static_cast<float>(kSlots);
+        const auto tl = island::macos_telemetry::layoutCalendarTimeline(evInputs, s.now.wHour, s.now.wMinute, kSlots);
+        const bool hasUntimed = !tl.untimedTitles.empty();
+        const float untimedH = hasUntimed ? 22.f : 0.f;
+        const float gridH = std::max(40.f, bh - untimedH - 8.f);
+        const float rowH = gridH / static_cast<float>(kSlots);
+
         for (int i = 0; i < kSlots; ++i) {
             const float ly = y + static_cast<float>(i) * rowH + 8.f;
-            drawLabel(c, std::to_string((baseHour + i) % 24), x + 16.f, ly, 10.f, 600, p.textMuted, TextAlign::Right);
+            drawLabel(c, std::to_string((tl.window.startHour + i) % 24), x + 16.f, ly, 10.f, 600, p.textMuted, TextAlign::Right);
             c.drawLine(x + 24.f, ly, x + bw, ly, strokePaint(p.divider, 0.7f));
         }
-        const float nowFrac = static_cast<float>(s.now.wMinute) / 60.f;
-        const float nowY = y + 8.f + nowFrac * rowH;
+        const float nowY = y + 8.f + tl.window.nowFraction * gridH;
         c.drawCircle(x + 24.f, nowY, 3.0f, fillPaint(p.textPrimary));
         c.drawLine(x + 24.f, nowY, x + bw, nowY, strokePaint(p.textPrimary, 1.25f));
 
-        const size_t nEv = std::min<size_t>(2u, s.todos.size());
-        for (size_t i = 0; i < nEv; ++i) {
-            const float ey = y + 8.f + static_cast<float>(2 + i * 2) * rowH;
-            const float eh = std::min(rowH * 1.15f, y + bh - ey - 2.f);
-            if (eh < 22.f) break;
-            const SkRect box = SkRect::MakeXYWH(x + 24.f, ey, bw - 24.f, eh);
+        const float trackX = x + 24.f;
+        const float trackW = std::max(24.f, bw - 24.f);
+        for (size_t i = 0; i < tl.timedEvents.size(); ++i) {
+            const auto& ev = tl.timedEvents[i];
+            const float colGap = ev.columnCount > 1 ? 3.f : 0.f;
+            const float cellW = (trackW - colGap * static_cast<float>(ev.columnCount - 1)) / static_cast<float>(ev.columnCount);
+            const float ex = trackX + static_cast<float>(ev.column) * (cellW + colGap);
+            const float ey = y + 8.f + ev.topFrac * gridH;
+            const float eh = std::min(std::max(20.f, ev.heightFrac * gridH), y + 8.f + gridH - ey - 2.f);
+            if (eh < 18.f) continue;
+            const SkRect box = SkRect::MakeXYWH(ex, ey, cellW, eh);
             c.drawRRect(SkRRect::MakeRectXY(box, 6.f, 6.f), fillPaint(p.subtleTileBg));
             c.drawRRect(SkRRect::MakeRectXY(box, 6.f, 6.f), strokePaint(p.subtleBorder, 0.7f));
-            c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(box.left() + 4.f, box.top() + 5.f, 2.5f, eh - 10.f), 1.5f, 1.5f),
-                        fillPaint(i == 0 ? p.red : p.blue));
-            drawTextBlock(c, s.todos[i].title, box.left() + 11.f, box.top() + 3.f, box.width() - 14.f, eh * 0.55f,
-                          11.f, 600, p.textPrimary, TextAlign::Left, 1);
-            if (!s.todos[i].timeText.empty()) {
-                drawTextBlock(c, s.todos[i].timeText, box.left() + 11.f, box.top() + eh * 0.52f, box.width() - 14.f, eh * 0.42f,
-                              9.5f, 500, p.textSecondary, TextAlign::Left, 1);
+            c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(box.left() + 4.f, box.top() + 4.f, 2.5f, eh - 8.f), 1.5f, 1.5f),
+                        fillPaint((i % 2 == 0) ? p.red : p.blue));
+            drawTextBlock(c, ev.title, box.left() + 10.f, box.top() + 2.f, box.width() - 12.f, eh * 0.56f,
+                          10.5f, 600, p.textPrimary, TextAlign::Left, 1);
+            if (!ev.timeText.empty() && eh >= 26.f) {
+                drawTextBlock(c, ev.timeText, box.left() + 10.f, box.top() + eh * 0.52f, box.width() - 12.f, eh * 0.42f,
+                              9.f, 500, p.textSecondary, TextAlign::Left, 1);
             }
+        }
+        if (hasUntimed) {
+            const float uy = y + bh - untimedH + 2.f;
+            const std::string tag = "待办: " + tl.untimedTitles.front() +
+                (tl.untimedTitles.size() > 1 ? (" +" + std::to_string(tl.untimedTitles.size() - 1)) : "");
+            drawTextBlock(c, tag, x, uy, bw, untimedH - 2.f, 9.8f, 500, p.textSecondary, TextAlign::Left, 1);
         }
     })->setShrink(0.f));
     root->add(leftCol);
@@ -1125,17 +1144,18 @@ Node buildWeather(const WidgetSnapshot& s, const WidgetPalette& p, float w, floa
         return root;
     }
 
-    // weatherForecast 中卡：详情与多日预报双栏布局
+    // weatherForecast 中卡：详情与多日预报双栏布局（严格预算，确保 4x2=340px 不裁切右栏高温）
     if (s.kind == L"weatherForecast" && w >= 260.f && h < 260.f && !s.weatherDaily.empty()) {
-        auto root = UiNode::row()->setPadLTRB(15.f, 13.f, 15.f, 12.f)->setGap(14.f)->setAlign(Align::Stretch);
-        auto left = UiNode::col()->setWidth(134.f)->setShrink(0.f)->setJustify(Justify::SpaceBetween);
+        const auto wb = island::macos_layout::computeWeatherForecastMediumBudget(w);
+        auto root = UiNode::row()->setPadLTRB(wb.padX, wb.padTop, wb.padX, wb.padBottom)->setGap(wb.colGap)->setAlign(Align::Stretch);
+        auto left = UiNode::col()->setWidth(wb.leftWidth)->setShrink(0.f)->setJustify(Justify::SpaceBetween);
         auto top = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Start);
         auto tl = UiNode::col()->setGap(0.f);
-        tl->add(UiNode::label(city, 13.f, 700, p.textPrimary));
-        tl->add(UiNode::label(temp, 34.f, 300, p.textPrimary)->setLineHeight(1.0f));
+        tl->add(UiNode::label(city, 12.5f, 700, p.textPrimary));
+        tl->add(UiNode::label(temp, 32.f, 300, p.textPrimary)->setLineHeight(1.0f));
         top->add(tl);
         auto tr = UiNode::col()->setAlign(Align::End)->setGap(1.f);
-        tr->add(macosWeatherIcon(s.weatherCode, s.weatherIsDay, 16.f, p));
+        tr->add(macosWeatherIcon(s.weatherCode, s.weatherIsDay, 15.f, p));
         if (s.hasWeatherRange) {
             tr->add(UiNode::label("↑" + std::to_string(s.weatherHigh) + "°", 10.f, 600, p.textPrimary, TextAlign::Right));
             tr->add(UiNode::label("↓" + std::to_string(s.weatherLow) + "°", 10.f, 500, p.textSecondary, TextAlign::Right));
@@ -1150,21 +1170,21 @@ Node buildWeather(const WidgetSnapshot& s, const WidgetPalette& p, float w, floa
         d1->add(UiNode::label(s.weatherFeels != kMissing
                                   ? (desc + " · 体感 " + std::to_string(s.weatherFeels) + "°")
                                   : desc,
-                              10.5f, 500, p.textSecondary));
+                              10.f, 500, p.textSecondary));
         details->add(d1);
         auto d2 = UiNode::col()->setGap(0.f);
         d2->add(UiNode::label("相对湿度", 10.f, 700, p.textPrimary));
         d2->add(UiNode::label(s.weatherHumidity != kMissing
                                   ? (std::to_string(s.weatherHumidity) + "%")
                                   : (s.hasWeatherRange ? ("温差 " + std::to_string(s.weatherHigh - s.weatherLow) + "°") : "—"),
-                              10.5f, 500, p.textSecondary));
+                              10.f, 500, p.textSecondary));
         details->add(d2);
         left->add(details);
         root->add(left);
 
         root->add(UiNode::divider(p.divider, true));
 
-        // 右栏：4 日多日预报（桌面原生风格）
+        // 右栏：4 日多日预报（动态温条宽度，杜绝右侧裁切）
         auto right = UiNode::col()->setGrow(1.f)->setJustify(Justify::SpaceBetween);
         int lowest = s.weatherDaily.front().low;
         int highest = s.weatherDaily.front().high;
@@ -1177,17 +1197,17 @@ Node buildWeather(const WidgetSnapshot& s, const WidgetPalette& p, float w, floa
             const float span = static_cast<float>(std::max(1, highest - lowest));
             const float from = static_cast<float>(d.low - lowest) / span;
             const float to = static_cast<float>(d.high - lowest) / span;
-            auto r = UiNode::row()->setAlign(Align::Center)->setGap(6.f);
-            r->add(UiNode::label(d.label, 11.5f, 600, p.textPrimary)->setWidth(32.f));
-            r->add(macosWeatherIcon(d.code, true, 16.f, p));
-            r->add(UiNode::label(std::to_string(d.low) + "°", 11.f, 500, p.textSecondary, TextAlign::Right)->setWidth(24.f));
-            r->add(UiNode::custom(44.f, 4.f, [=, track = p.trackBg, barCol = p.macosClearGlass ? p.textPrimary : p.amber](SkCanvas& c, float x, float y, float bw, float bh) {
+            auto r = UiNode::row()->setAlign(Align::Center)->setGap(wb.rowGap);
+            r->add(UiNode::label(d.label, 11.f, 600, p.textPrimary)->setWidth(wb.dayLabelWidth)->setShrink(0.f));
+            r->add(macosWeatherIcon(d.code, true, wb.iconSize, p));
+            r->add(UiNode::label(std::to_string(d.low) + "°", 10.5f, 500, p.textSecondary, TextAlign::Right)->setWidth(wb.tempWidth)->setShrink(0.f));
+            r->add(UiNode::custom(wb.barWidth, 4.f, [=, track = p.trackBg, barCol = p.macosClearGlass ? p.textPrimary : p.amber](SkCanvas& c, float x, float y, float bw, float bh) {
                 c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(x, y, bw, bh), bh * 0.5f, bh * 0.5f), fillPaint(track));
                 const float fw = std::max(bh, bw * (to - from));
                 const float fl = std::min(x + bw * from, x + bw - fw);
                 c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(fl, y, fw, bh), bh * 0.5f, bh * 0.5f), fillPaint(barCol));
-            })->setShrink(0.f));
-            r->add(UiNode::label(std::to_string(d.high) + "°", 11.f, 600, p.textPrimary, TextAlign::Right)->setWidth(24.f));
+            })->setGrow(1.f)->setShrink(1.f));
+            r->add(UiNode::label(std::to_string(d.high) + "°", 10.5f, 600, p.textPrimary, TextAlign::Right)->setWidth(wb.tempWidth)->setShrink(0.f));
             right->add(r);
         }
         root->add(right);
@@ -1284,6 +1304,30 @@ Node buildDaylight(const WidgetSnapshot& s, const WidgetPalette& p, float w, flo
                                 : s.weatherIsDay;
     const float riseFrac = hasSun ? std::clamp(static_cast<float>(s.weatherSunriseMin) / 1440.f, 0.05f, 0.45f) : 0.25f;
     const float setFrac = hasSun ? std::clamp(static_cast<float>(s.weatherSunsetMin) / 1440.f, 0.55f, 0.95f) : 0.75f;
+    const auto tier = island::macos_layout::classifyMacosWidgetTier(w, h);
+    if (tier != island::macos_layout::MacosWidgetTier::Standard) {
+        const auto cb = island::macos_layout::computeCompactHeightBudget(w, h);
+        const std::string primaryTime = hasSun ? (daytime ? s.weatherSunset : s.weatherSunrise) : "—";
+        if (tier == island::macos_layout::MacosWidgetTier::CompactSquare) {
+            auto root = UiNode::col()->setPadXY(cb.padX, cb.padY)->setAlign(Align::Center)->setJustify(Justify::Center)->setGap(4.f);
+            root->add(macosWeatherIcon(0, true, 16.f, p, true));
+            root->add(UiNode::label(primaryTime, 15.f, 700, p.textPrimary, TextAlign::Center));
+            return root;
+        }
+        auto root = UiNode::row()->setPadXY(cb.padX, cb.padY)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
+        auto left = UiNode::row()->setGap(6.f)->setAlign(Align::Center);
+        left->add(macosWeatherIcon(0, true, 16.f, p, true));
+        auto info = UiNode::col()->setGap(1.f);
+        info->add(UiNode::label(hasSun ? (daytime ? "日落" : "日出") : "日出日落", 10.5f, 700, p.textSecondary));
+        info->add(UiNode::label(primaryTime, 18.f, 600, p.textPrimary));
+        left->add(info);
+        root->add(left);
+        if (cb.showSecondaryLine) {
+            root->add(UiNode::label(hasSun ? (daytime ? ("日出 " + s.weatherSunrise) : ("日落 " + s.weatherSunset)) : "等待数据",
+                                    11.f, 500, p.textSecondary, TextAlign::Right));
+        }
+        return root;
+    }
     auto root = UiNode::col()->setPadLTRB(15.f, 13.f, 15.f, 12.f)->setJustify(Justify::SpaceBetween);
     auto top = UiNode::col()->setGap(1.f);
     auto badge = UiNode::row()->setGap(4.f)->setAlign(Align::Center);
@@ -1779,7 +1823,6 @@ Node buildMusic(const WidgetSnapshot& s, const WidgetPalette& p, float w, float 
 
 Node buildFocus(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     const std::string clock = s.focusActive && !s.focusClock.empty() ? s.focusClock : fmt2(s.focusMinutes) + ":00";
-    const float left = s.focusActive ? 1.f - std::clamp(s.focusProgress, 0.f, 1.f) : 0.f;
     const Icon icon = s.focusRunning ? Icon::Pause : Icon::Play;
     const uint32_t btnBg = p.macosClearGlass ? p.pillBg : p.red;
     const uint32_t btnFg = p.macosClearGlass ? p.textPrimary : p.onAccent;
@@ -1799,8 +1842,10 @@ Node buildFocus(const WidgetSnapshot& s, const WidgetPalette& p, float w, float 
             const float stroke = std::max(4.5f, dia * 0.056f);
             const float r = std::min(bw, bh) * 0.5f - stroke;
             c.drawCircle(cx, cy, r, strokePaint(p.trackBg, stroke));
-            const float frac = s.focusActive ? std::clamp(left, 0.02f, 1.f) : 0.25f;
-            c.drawArc(SkRect::MakeLTRB(cx - r, cy - r, cx + r, cy + r), -90.f, 360.f * frac, false, strokePaint(ringCol, stroke));
+            const float frac = island::macos_telemetry::resolveFocusRingFraction(s.focusActive, s.focusProgress);
+            if (frac > 0.001f) {
+                c.drawArc(SkRect::MakeLTRB(cx - r, cy - r, cx + r, cy + r), -90.f, 360.f * frac, false, strokePaint(ringCol, stroke));
+            }
             drawLabel(c, clock, cx, cy, dia * 0.22f, 500, p.textPrimary, TextAlign::Center);
         })->setShrink(0.f);
     };
@@ -2489,6 +2534,38 @@ Node buildPolaroidMemories(const WidgetSnapshot& s, const WidgetPalette& p, floa
                   static_cast<unsigned>(s.now.wDay ? s.now.wDay : 1));
     const std::string dateStr(dateBuf);
     auto img = makeSkImage(s.photoImage);
+    const auto tier = island::macos_layout::classifyMacosWidgetTier(w, h);
+    if (tier != island::macos_layout::MacosWidgetTier::Standard) {
+        const auto cb = island::macos_layout::computeCompactHeightBudget(w, h);
+        if (img) {
+            auto root = UiNode::custom(w, h, [img](SkCanvas& c, float x, float y, float bw, float bh) {
+                drawImageCover(c, img, SkRect::MakeXYWH(x, y, bw, bh));
+                SkColor4f colors[2] = {SkColor4f::FromColor(0x00000000u), SkColor4f::FromColor(0x9A000000u)};
+                SkPoint pts[2] = {{x, y + bh * 0.45f}, {x, y + bh}};
+                SkPaint paint;
+                paint.setShader(SkShaders::LinearGradient(pts, {{colors, {}, SkTileMode::kClamp}, {}}));
+                c.drawRect(SkRect::MakeXYWH(x, y + bh * 0.45f, bw, bh * 0.55f), paint);
+            });
+            root->setJustify(Justify::End)->setPadXY(cb.padX, cb.padY);
+            root->add(UiNode::label(caption, tier == island::macos_layout::MacosWidgetTier::CompactSquare ? 11.f : 13.f, 700, 0xFAFFFFFFu));
+            return root;
+        }
+        if (tier == island::macos_layout::MacosWidgetTier::CompactSquare) {
+            auto root = UiNode::col()->setPadXY(cb.padX, cb.padY)->setAlign(Align::Center)->setJustify(Justify::Center)->setGap(4.f);
+            root->add(iconNode(Icon::Photo, 18.f, p.textPrimary, 1.8f));
+            root->add(UiNode::label("回忆", 11.f, 700, p.textPrimary, TextAlign::Center));
+            return root;
+        }
+        auto root = UiNode::row()->setPadXY(cb.padX, cb.padY)->setGap(8.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
+        auto left = UiNode::row()->setGap(7.f)->setAlign(Align::Center)->setGrow(1.f);
+        left->add(iconNode(Icon::Photo, 16.f, p.textPrimary, 1.8f));
+        left->add(UiNode::label(caption, 13.f, 700, p.textPrimary)->setGrow(1.f)->setShrink(1.f));
+        root->add(left);
+        if (cb.showSecondaryLine) {
+            root->add(UiNode::label(dateStr, 10.5f, 500, p.textMuted, TextAlign::Right)->setShrink(0.f));
+        }
+        return root;
+    }
 
     if (img) {
         auto root = UiNode::custom(w, h, [img](SkCanvas& c, float x, float y, float bw, float bh) {
@@ -2637,14 +2714,19 @@ Node buildSystemPro(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
     if (h < 100.f || w < 260.f) {
         return buildSystem(s, p, w, h);
     }
-    struct RowMetric { const char* name; std::string sub; float val; float phase; };
+    struct RowMetric {
+        const char* name;
+        std::string sub;
+        float val;
+        const std::vector<float>* hist;
+    };
     const std::string cpuSub = s.cpuTempC >= 0.f ? (std::to_string(static_cast<int>(std::lround(s.cpuTempC))) + "°C") : "处理器";
     const std::string gpuSub = s.gpuTempC >= 0.f ? (std::to_string(static_cast<int>(std::lround(s.gpuTempC))) + "°C") : "图形核心";
     const RowMetric rows[4] = {
-        {"CPU", cpuSub, s.cpuPct, 0.2f},
-        {"内存", "系统内存", s.memPct, 1.3f},
-        {"GPU", gpuSub, s.gpuPct, 2.4f},
-        {"磁盘", "存储活动", s.diskPct, 3.5f},
+        {"CPU", cpuSub, s.cpuPct, &s.cpuHistory},
+        {"内存", "系统内存", s.memPct, &s.memHistory},
+        {"GPU", gpuSub, s.gpuPct, &s.gpuHistory},
+        {"磁盘", "存储活动", s.diskPct, &s.diskHistory},
     };
     const size_t show = h >= 260.f ? 4u : 3u;
     const uint32_t lineCol = p.macosClearGlass ? p.textPrimary : p.blue;
@@ -2659,23 +2741,17 @@ Node buildSystemPro(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
         r->add(left);
 
         const float sparkW = std::max(60.f, w - 180.f);
-        const float norm = m.val < 0.f ? 0.24f : std::clamp(m.val / 100.f, 0.08f, 0.92f);
-        r->add(UiNode::custom(sparkW, 24.f, [hist = (i == 0 ? s.cpuHistory : std::vector<float>{}), norm, phase = m.phase, lineCol, divCol = p.divider]
+        const auto series = island::macos_telemetry::normalizePercentHistory(*m.hist);
+        r->add(UiNode::custom(sparkW, 24.f, [series, lineCol, divCol = p.divider]
             (SkCanvas& c, float x, float y, float cw, float ch) {
             c.drawLine(x, y + ch * 0.5f, x + cw, y + ch * 0.5f, strokePaint(divCol, 0.6f));
+            if (!series.hasCurve) return;
             SkPathBuilder pb;
-            constexpr int kN = 18;
-            for (int k = 0; k <= kN; ++k) {
-                const float t = static_cast<float>(k) / static_cast<float>(kN);
-                float v = norm;
-                if (hist.size() >= 4) {
-                    const size_t idx = std::min(hist.size() - 1, static_cast<size_t>(t * static_cast<float>(hist.size() - 1)));
-                    v = std::clamp(hist[idx] / 100.f, 0.08f, 0.94f);
-                } else {
-                    v = std::clamp(norm + 0.14f * std::sin(t * kPi * 3.8f + phase) + 0.06f * std::cos(t * kPi * 6.2f), 0.10f, 0.90f);
-                }
+            const size_t n = series.points.size();
+            for (size_t k = 0; k < n; ++k) {
+                const float t = static_cast<float>(k) / static_cast<float>(n - 1u);
                 const float px = x + cw * t;
-                const float py = y + ch - 3.f - v * (ch - 6.f);
+                const float py = y + ch - 3.f - series.points[k] * (ch - 6.f);
                 if (k == 0) pb.moveTo(px, py); else pb.lineTo(px, py);
             }
             c.drawPath(pb.detach(), strokePaint(lineCol, 1.5f));
@@ -2688,11 +2764,10 @@ Node buildSystemPro(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
     return root;
 }
 
-/// 46. 硬件温度（macOS Stocks 单指标曲线 + 轻盈大温度读数）
+/// 46. 硬件温度（macOS Stocks 单指标真实采样曲线 + 轻盈大温度读数，无真实历史时不虚构波纹）
 Node buildCpuTemp(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
     const float temp = s.cpuTempC;
     const bool valid = (temp >= 0.f);
-    const float frac = valid ? std::clamp((temp - 25.f) / 70.f, 0.08f, 1.f) : 0.f;
     const uint32_t accent = p.macosClearGlass ? p.textPrimary : (!valid ? p.textMuted : (temp < 60.f ? p.green : (temp < 80.f ? p.amber : p.red)));
     const char* badge = !valid ? "等待读数" : (temp < 60.f ? "凉爽" : (temp < 80.f ? "温热" : "偏高"));
     const std::string tStr = valid ? std::to_string(static_cast<int>(std::lround(temp))) + "°" : "—";
@@ -2716,16 +2791,21 @@ Node buildCpuTemp(const WidgetSnapshot& s, const WidgetPalette& p, float w, floa
 
     const float chartW = w - 32.f;
     const float chartH = h >= 260.f ? 120.f : 42.f;
-    root->add(UiNode::custom(chartW, chartH, [frac, accent, divCol = p.divider](SkCanvas& c, float x, float y, float cw, float ch) {
+    const auto tempSeries = valid ? island::macos_telemetry::normalizeTemperatureHistory(s.cpuTempHistory)
+                                  : island::macos_telemetry::NormalizedSeries{};
+    root->add(UiNode::custom(chartW, chartH, [tempSeries, valid, accent, divCol = p.divider, muted = p.textMuted](SkCanvas& c, float x, float y, float cw, float ch) {
         c.drawLine(x, y + ch * 0.52f, x + cw, y + ch * 0.52f, strokePaint(divCol, 0.6f));
+        if (!tempSeries.hasCurve) {
+            drawLabel(c, valid ? "采样中" : "无传感器读数", x + cw * 0.5f, y + ch * 0.52f, 10.5f, 500, muted, TextAlign::Center);
+            return;
+        }
         SkPathBuilder linePb, areaPb;
-        const float base = std::clamp(frac, 0.14f, 0.88f);
+        const size_t n = tempSeries.points.size();
         float lastX = x;
-        for (int i = 0; i <= 22; ++i) {
-            const float t = static_cast<float>(i) / 22.f;
-            const float v = std::clamp(base * (0.78f + 0.22f * t) + 0.06f * std::sin(t * kPi * 3.5f), 0.10f, 0.92f);
+        for (size_t i = 0; i < n; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(n - 1u);
             const float px = x + cw * t;
-            const float py = y + ch - 3.f - v * (ch - 8.f);
+            const float py = y + ch - 3.f - tempSeries.points[i] * (ch - 8.f);
             if (i == 0) {
                 linePb.moveTo(px, py);
                 areaPb.moveTo(px, y + ch);
@@ -2962,29 +3042,61 @@ Node buildAppFolder(const WidgetSnapshot& s, const WidgetPalette& p, float w, fl
     return root;
 }
 
-/// 51. 音量与亮度（严格复刻 macOS 控制中心双竖向半透明白玻璃滑块，完整保留 slider:volume:v / slider:brightness:v）
+/// 51. 音量与亮度（严格复刻 macOS 控制中心竖向/紧凑滑块，未采集时诚实显示 "—"/0 填充，完整保留 slider:* 热区）
 Node buildVolumeSlider(const WidgetSnapshot& s, const WidgetPalette& p, float w, float h) {
-    const int vol = s.systemVolumePct < 0 ? 68 : s.systemVolumePct;
-    const int bri = s.systemBrightnessPct < 0 ? 80 : s.systemBrightnessPct;
-    const float volF = s.systemMuted ? 0.f : std::clamp(vol / 100.f, 0.f, 1.f);
-    const float briF = std::clamp(bri / 100.f, 0.f, 1.f);
+    const auto vol = island::macos_telemetry::resolveSliderReading(s.systemVolumePct, s.systemMuted);
+    const auto bri = island::macos_telemetry::resolveSliderReading(s.systemBrightnessPct, false);
 
     if (h < 100.f) {
-        auto root = UiNode::row()->setPadXY(14.f, 0.f)->setGap(10.f)->setAlign(Align::Center);
+        const auto cl = island::macos_layout::computeCompactVolumeLayout(w, h);
+        if (cl.isVertical) {
+            auto root = UiNode::col()->setPadXY(cl.padX, cl.padY)->setAlign(Align::Center)->setJustify(Justify::Center);
+            root->add(UiNode::custom(cl.trackWidth, cl.trackHeight, [vol, muted = s.systemMuted, p](SkCanvas& c, float x, float y, float bw, float bh) {
+                const float rr = std::min(12.f, bw * 0.3f);
+                const SkRRect clip = SkRRect::MakeRectXY(SkRect::MakeXYWH(x, y, bw, bh), rr, rr);
+                c.save();
+                c.clipRRect(clip, true);
+                c.drawRect(SkRect::MakeXYWH(x, y, bw, bh), fillPaint(p.subtleTileBg));
+                const float fillH = bh * vol.fraction;
+                if (fillH > 1.f) {
+                    const uint32_t liquidCol = p.dark ? 0xE8FFFFFFu : (p.macosClearGlass ? 0xCC1C1F26u : withAlpha(p.blue, 0.88f));
+                    c.drawRect(SkRect::MakeXYWH(x, y + bh - fillH, bw, fillH), fillPaint(liquidCol));
+                }
+                c.restore();
+                c.drawRRect(clip, strokePaint(p.subtleBorder, 0.8f));
+                const uint32_t onLiquidInk = p.dark ? 0xFF283546u : 0xFAFFFFFFu;
+                const uint32_t ink = vol.fraction > 0.45f ? onLiquidInk : p.textPrimary;
+                glyphs::drawIcon(c, muted ? Icon::Mute : Icon::Speaker, x + bw * 0.5f, y + bh * 0.34f, 14.f, ink, 1.8f);
+                drawLabel(c, vol.label, x + bw * 0.5f, y + bh * 0.72f, 11.5f, 700, ink, TextAlign::Center);
+            })->setShrink(0.f)->setHitTag(cl.hitTag));
+            return root;
+        }
+        auto root = UiNode::row()->setPadXY(cl.padX, cl.padY)->setGap(8.f)->setAlign(Align::Center);
         root->add(iconNode(s.systemMuted ? Icon::Mute : Icon::Speaker, 16.f, p.textPrimary, 1.9f));
-        root->add(slimProgressBar(std::max(50.f, w - 104.f), 7.f, volF, p.textPrimary, p.trackBg));
-        root->add(UiNode::label(std::to_string(vol) + "%", 12.5f, 600, p.textPrimary));
+        auto track = UiNode::custom(cl.trackWidth, cl.trackHeight, [vol, p](SkCanvas& c, float x, float y, float bw, float bh) {
+            const float barH = 7.f;
+            const float by = y + (bh - barH) * 0.5f;
+            c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(x, by, bw, barH), barH * 0.5f, barH * 0.5f), fillPaint(p.trackBg));
+            const float fw = bw * vol.fraction;
+            if (fw > 1.f) {
+                c.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(x, by, std::max(barH, fw), barH), barH * 0.5f, barH * 0.5f), fillPaint(p.textPrimary));
+            }
+        })->setGrow(1.f)->setShrink(1.f)->setHitTag(cl.hitTag);
+        root->add(track);
+        if (cl.showPercentText) {
+            root->add(UiNode::label(vol.label, 12.f, 600, p.textPrimary, TextAlign::Right)->setWidth(36.f)->setShrink(0.f));
+        }
         return root;
     }
 
-    auto makeMacSlider = [&](float cw, float ch, float frac, Icon icon, const char* name, int pct, std::string tag) {
+    auto makeMacSlider = [&](float cw, float ch, const island::macos_telemetry::SliderReadingState& rd, Icon icon, const char* name, std::string tag) {
         return UiNode::custom(cw, ch, [=, clear = p.macosClearGlass, dark = p.dark](SkCanvas& c, float x, float y, float bw, float bh) {
             const float rr = std::min(16.f, bw * 0.34f);
             const SkRRect clip = SkRRect::MakeRectXY(SkRect::MakeXYWH(x, y, bw, bh), rr, rr);
             c.save();
             c.clipRRect(clip, true);
             c.drawRect(SkRect::MakeXYWH(x, y, bw, bh), fillPaint(p.subtleTileBg));
-            const float fillH = bh * std::clamp(frac, 0.f, 1.f);
+            const float fillH = bh * std::clamp(rd.fraction, 0.f, 1.f);
             if (fillH > 1.f) {
                 const uint32_t liquidCol = dark ? 0xE8FFFFFFu : (clear ? 0xCC1C1F26u : withAlpha(p.blue, 0.88f));
                 c.drawRect(SkRect::MakeXYWH(x, y + bh - fillH, bw, fillH), fillPaint(liquidCol));
@@ -2992,9 +3104,9 @@ Node buildVolumeSlider(const WidgetSnapshot& s, const WidgetPalette& p, float w,
             c.restore();
             c.drawRRect(clip, strokePaint(p.subtleBorder, 0.8f));
             const uint32_t onLiquidInk = dark ? 0xFF283546u : 0xFAFFFFFFu;
-            const uint32_t botInk = frac > 0.24f ? onLiquidInk : p.textPrimary;
-            const uint32_t midInk = frac > 0.56f ? onLiquidInk : p.textPrimary;
-            drawLabel(c, std::to_string(pct) + "%", x + bw * 0.5f, y + bh * 0.46f, 16.5f, 600, midInk, TextAlign::Center);
+            const uint32_t botInk = rd.fraction > 0.24f ? onLiquidInk : p.textPrimary;
+            const uint32_t midInk = rd.fraction > 0.56f ? onLiquidInk : p.textPrimary;
+            drawLabel(c, rd.label, x + bw * 0.5f, y + bh * 0.46f, 16.5f, 600, midInk, TextAlign::Center);
             if (bw >= 92.f) {
                 drawLabel(c, name, x + bw * 0.5f, y + bh * 0.62f, 10.8f, 500, withAlpha(botInk, 0.78f), TextAlign::Center);
             }
@@ -3005,8 +3117,8 @@ Node buildVolumeSlider(const WidgetSnapshot& s, const WidgetPalette& p, float w,
     const float capH = h - 26.f;
     const float capW = (w - 26.f - 10.f) * 0.5f;
     auto root = UiNode::row()->setPad(13.f)->setGap(10.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
-    root->add(makeMacSlider(capW, capH, volF, s.systemMuted ? Icon::Mute : Icon::Speaker, "音量", vol, "slider:volume:v"));
-    root->add(makeMacSlider(capW, capH, briF, Icon::Sun, "亮度", bri, "slider:brightness:v"));
+    root->add(makeMacSlider(capW, capH, vol, s.systemMuted ? Icon::Mute : Icon::Speaker, "音量", "slider:volume:v"));
+    root->add(makeMacSlider(capW, capH, bri, Icon::Sun, "亮度", "slider:brightness:v"));
     return root;
 }
 
@@ -3056,6 +3168,34 @@ Node buildAiAgentBoard(const WidgetSnapshot& s, const WidgetPalette& p, float w,
         if (a.status == "running") return "运行中";
         return "待机";
     };
+
+    const auto tier = island::macos_layout::classifyMacosWidgetTier(w, h);
+    if (tier != island::macos_layout::MacosWidgetTier::Standard) {
+        const auto cb = island::macos_layout::computeCompactHeightBudget(w, h);
+        if (tier == island::macos_layout::MacosWidgetTier::CompactSquare) {
+            auto root = UiNode::col()->setPadXY(cb.padX, cb.padY)->setAlign(Align::Center)->setJustify(Justify::Center)->setGap(3.f);
+            root->add(iconNode(Icon::Spark, 16.f, p.textPrimary, 1.8f));
+            root->add(UiNode::label(std::to_string(s.aiAgents.size()), 18.f, 700, p.textPrimary, TextAlign::Center));
+            if (!s.aiAgents.empty()) root->setHitTag("ai:focus:" + s.aiAgents.front().id);
+            return root;
+        }
+        auto root = UiNode::row()->setPadXY(cb.padX, cb.padY)->setGap(8.f)->setAlign(Align::Center)->setJustify(Justify::SpaceBetween);
+        auto left = UiNode::row()->setGap(6.f)->setAlign(Align::Center)->setGrow(1.f);
+        left->add(iconNode(Icon::Spark, 15.f, p.textPrimary, 1.8f));
+        if (s.aiAgents.empty()) {
+            left->add(UiNode::label("暂无活跃 Agent", 12.f, 600, p.textSecondary)->setGrow(1.f)->setShrink(1.f));
+            root->add(left);
+            root->add(UiNode::label("0", 14.f, 700, p.textMuted, TextAlign::Right)->setShrink(0.f));
+        } else {
+            const auto& first = s.aiAgents.front();
+            const std::string name = first.displayName.empty() ? "AI Agent" : first.displayName;
+            left->add(UiNode::label(name, 12.5f, 700, p.textPrimary)->setGrow(1.f)->setShrink(1.f));
+            root->add(left);
+            root->add(UiNode::label(statusLabel(first), 11.f, 600, first.waitingApproval ? (p.macosClearGlass ? p.textPrimary : p.amber) : p.textSecondary, TextAlign::Right)->setShrink(0.f));
+            root->setHitTag("ai:focus:" + first.id);
+        }
+        return root;
+    }
 
     auto root = UiNode::col()->setPadXY(16.f, 14.f)->setGap(8.f)->setJustify(Justify::SpaceBetween);
     auto head = UiNode::row()->setJustify(Justify::SpaceBetween)->setAlign(Align::Center);

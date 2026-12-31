@@ -32,14 +32,6 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		rightW = w
 	}
 
-	// 非双栏窄宽兼容单列模式（保障独立 widgetLibraryPanel/appleWidgetsGallery 窄宽度测试）
-	if !split {
-		y = a.widgetLibraryPanel(p, x+16, y+10, w-32) + 14
-		y = a.widgetMaterialShowcase(p, x+16, y, w-32) + 14
-		y = a.widgetGlassConfigPanel(p, x+16, y, w-32) + 14
-		return a.appleWidgetsGridSection(p, s, &t, x+16, y, w-32)
-	}
-
 	if !enableWidgetStudioAI && a.widgetModeTab == 2 {
 		a.widgetModeTab = 0
 	}
@@ -49,6 +41,14 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	}
 	if enableWidgetStudioAI && a.widgetModeTab == 2 {
 		return a.widgetStudioPage(&t, x, y, w)
+	}
+
+	// 非双栏窄宽兼容单列模式（保障独立 widgetLibraryPanel/appleWidgetsGallery 窄宽度测试）
+	if !split {
+		y = a.widgetLibraryPanel(p, x+16, y+10, w-32) + 14
+		y = a.widgetMaterialShowcase(p, x+16, y, w-32) + 14
+		y = a.widgetGlassConfigPanel(p, x+16, y, w-32) + 14
+		return a.appleWidgetsGridSection(p, s, &t, x+16, y, w-32)
 	}
 
 	// -------- 左区：顶部标题与水平下划线分类 Tab + 紧凑搜索框 + 深空精品组件网格 --------
@@ -62,16 +62,8 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	ui.Box().Style(style.Position(style.Absolute), style.Left(searchX), style.Top(ly), style.Width(searchW), style.Height(30), style.Radius(themes.RadiusControl60), style.BorderWidth(1), style.BorderColor(AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)), style.Background(Col(t.inset))).IgnoreInput(true)
 	icon60("search", searchX+9, ly+7, 15, t.muted).IgnoreInput(true)
 	libState := a.widgetLibraryState()
-	querySig := ui.NewSignal(libState.query)
-	ui.Effect(func() {
-		if v := querySig.Get(); v != libState.query {
-			libState.query = v
-			a.Refresh()
-		}
-	})
-	ui.TextInputBase(querySig).
-		Placeholder("搜索组件名称或键…").Style(style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+6), style.Width(searchW-38), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).
-		Label("搜索组件").FocusRing(false)
+	a.persistentTextInput("widget-library-search", &libState.query, true, "搜索组件名称或键…", "搜索组件",
+		style.Position(style.Absolute), style.Left(searchX+30), style.Top(ly+6), style.Width(searchW-38), style.Height(18), style.FixedLineHeight(18), style.Font(UIFont), style.FontSize(12), style.TextColor(Col(t.text)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent))
 
 	ly += 38
 	rule60(&t, x, ly+34, leftW)
@@ -93,6 +85,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 		cx += cw + 4
 	}
 	ly += 48
+	ly = a.widgetGlassConfigPanel(p, lx, ly, lw) + 14
 	leftEnd := a.appleWidgetsGridSection(p, s, &t, lx, ly, lw)
 
 	// -------- 右区：316px 固定属性与材质检查器（1px 竖线分割） --------
@@ -271,13 +264,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	isLive := mode == "live"
 	heading60("背景与圆角", rx, ry, 13, t.text, rw-72)
 	Button60(&t, "wg-reset-side", rx+rw-68, ry-3, 68, 24, "恢复默认", "", 2, true, func() {
-		a.updateWidgetGlass(map[string]any{
-			"backdropMode": "wallpaper", "refraction": 0.65, "dispersion": 0.35,
-			"blur": 0.55, "saturation": 1.35, "specularAngle": 135.0,
-			"borderEnabled": true, "tintStrength": 0.32, "pauseOnOccluded": true,
-			"liveCaptureFps": 30.0, "cornerPreset": "medium", "widgetTheme": "default",
-			"marginLeft": 16.0, "marginTop": 16.0, "marginRight": 16.0, "marginBottom": 16.0,
-		})
+		a.updateWidgetGlass(defaultWidgetGlassSettings())
 	})
 	ry += 28
 	modeIdx := 0
@@ -302,7 +289,16 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 	segmented60(&t, []string{"小圆角", "中圆角", "大圆角"}, rx, ry, rw, 28, cpIdx, func(i int) {
 		a.updateWidgetGlass(map[string]any{"cornerPreset": []string{"small", "medium", "large"}[i]})
 	})
-	ry += 40
+	ry += 38
+	toggleLabel := "高级精调"
+	if a.widgetGlassExpanded {
+		toggleLabel = "收起精调"
+	}
+	Button60(&t, "wg-toggle-side", rx, ry, rw, 28, toggleLabel, "", ButtonKindSecondary, true, func() {
+		a.widgetGlassExpanded = !a.widgetGlassExpanded
+		a.Refresh()
+	})
+	ry += 38
 	rightEnd := ry + 16
 
 	totalH := max(leftEnd, rightEnd)

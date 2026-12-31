@@ -168,12 +168,81 @@ void testStateJsonRoundtrip() {
     CHECK(!mergeStateJson("{bad", restored));
 }
 
+void testTypographyProgressAndSettingsMerge() {
+    const std::string specJson = R"json({
+      "schemaVersion": 1,
+      "id": "batch8-rich-card",
+      "name": "Batch 8 声明式富排版",
+      "settings": [
+        {"key": "goal", "label": "目标", "type": "number", "default": 8, "min": 1, "max": 20},
+        {"key": "showSub", "label": "副标题", "type": "boolean", "default": true},
+        {"key": "titleText", "label": "标题", "type": "string", "default": "默认"}
+      ],
+      "initialState": {"done": 4, "ratio": 0.65},
+      "layouts": {
+        "2x2": {
+          "type": "column",
+          "children": [
+            {"type": "text", "text": "{{settings.titleText}}", "maxLines": 9, "textAlign": "center"},
+            {"type": "text", "text": "right", "maxLines": 0, "textAlign": "right"},
+            {"type": "progressBar", "value": "{{state.done}}", "max": "{{settings.goal}}"}
+          ]
+        }
+      }
+    })json";
+
+    const auto parsed = parseAndValidateSpec(specJson);
+    CHECK(parsed.ok);
+    const auto& root = parsed.spec.layouts.at("2x2");
+    CHECK(root.children.size() == 3u);
+    CHECK(root.children[0].maxLines == 4);
+    CHECK(root.children[0].textAlign == "center");
+    CHECK(root.children[1].maxLines == 1);
+    CHECK(root.children[1].textAlign == "right");
+
+    EvalContext ctx{};
+    ctx.state = parsed.spec.initialState;
+    for (const auto& sd : parsed.spec.settings) {
+        ctx.settings[sd.key] = sd.defaultValue;
+    }
+
+    // 有效分母：4 / 8 = 0.5
+    const float fValid = resolveProgressFraction("{{state.done}}", "{{settings.goal}}", ctx);
+    CHECK(fValid > 0.49f && fValid < 0.51f);
+
+    // 无效/零分母：诚实返回 0.0
+    ctx.settings["goal"] = 0.0;
+    CHECK(resolveProgressFraction("{{state.done}}", "{{settings.goal}}", ctx) == 0.0f);
+    CHECK(resolveProgressFraction("{{state.done}}", "{{settings.missing}}", ctx) == 0.0f);
+
+    // 未提供 maxExpr：直接夹紧 [0, 1]
+    const float fDirect = resolveProgressFraction("{{state.ratio}}", "", ctx);
+    CHECK(fDirect > 0.64f && fDirect < 0.66f);
+
+    // mergeSettingsJson：白名单过滤 + 数值范围夹紧 + 非法类型忽略
+    const bool merged = mergeSettingsJson(
+        R"json({"goal": 99, "showSub": false, "titleText": "自定义", "injected": "evil"})json",
+        parsed.spec.settings,
+        ctx.settings);
+    CHECK(merged);
+    CHECK(std::get<double>(ctx.settings["goal"]) == 20.0);
+    CHECK(std::get<bool>(ctx.settings["showSub"]) == false);
+    CHECK(std::get<std::string>(ctx.settings["titleText"]) == "自定义");
+    CHECK(ctx.settings.find("injected") == ctx.settings.end());
+
+    // 非法类型不应覆盖合法值
+    const bool wrongType = mergeSettingsJson(R"json({"goal": "not-a-number"})json", parsed.spec.settings, ctx.settings);
+    CHECK(!wrongType);
+    CHECK(std::get<double>(ctx.settings["goal"]) == 20.0);
+}
+
 } // namespace
 
 int main() {
     testValidSpecEvaluationAndActions();
     testSandboxSecurityRejectsDangerousSpecs();
     testStateJsonRoundtrip();
+    testTypographyProgressAndSettingsMerge();
     if (gFailures != 0) {
         std::fprintf(stderr, "declarative_widget_core_test FAILED (%d)\n", gFailures);
         return 1;

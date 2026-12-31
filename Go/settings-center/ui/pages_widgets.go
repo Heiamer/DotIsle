@@ -548,16 +548,8 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX), mygostyle.Top(y+16), mygostyle.Width(searchW), mygostyle.Height(34), mygostyle.Radius(8), mygostyle.BorderWidth(1), mygostyle.BorderColor(Col(t.border)), mygostyle.Background(Col(t.inset))).IgnoreInput(true)
 	icon60("search", searchX+10, y+24, 18, t.secondary).IgnoreInput(true)
 	libState := a.widgetLibraryState()
-	querySig := ui.NewSignal(libState.query)
-	ui.Effect(func() {
-		if v := querySig.Get(); v != libState.query {
-			libState.query = v
-			a.Refresh()
-		}
-	})
-	ui.TextInputBase(querySig).
-		Placeholder("搜索时钟、天气、网速等组件…").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+36), mygostyle.Top(y+24), mygostyle.Width(searchW-48), mygostyle.Height(18), mygostyle.FixedLineHeight(18), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent)).Label("搜索组件").
-		FocusRing(false)
+	a.persistentTextInput("widget-library-search", &libState.query, true, "搜索时钟、天气、网速等组件…", "搜索组件",
+		mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+36), mygostyle.Top(y+24), mygostyle.Width(searchW-48), mygostyle.Height(18), mygostyle.FixedLineHeight(18), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent))
 
 	categories := []struct {
 		key, label string
@@ -734,9 +726,9 @@ func (a *App) widgetMaterialShowcase(p *Palette, x, y, w float32) float32 {
 	return top + float32(rows)*cardH + float32(rows-1)*gap
 }
 
-// widgetGlassSettings 读取当前全局光学玻璃与外观布局设置（带规范化默认值）。
-func (a *App) widgetGlassSettings() map[string]any {
-	out := map[string]any{
+// defaultWidgetGlassSettings 返回 DesktopWidgetGlass 的唯一真源默认配置（含 customFontFamily）。
+func defaultWidgetGlassSettings() map[string]any {
+	return map[string]any{
 		"backdropMode":     "wallpaper",
 		"refraction":       0.65,
 		"dispersion":       0.35,
@@ -755,6 +747,11 @@ func (a *App) widgetGlassSettings() map[string]any {
 		"marginBottom":     16.0,
 		"customFontFamily": "",
 	}
+}
+
+// widgetGlassSettings 读取当前全局光学玻璃与外观布局设置（带规范化默认值）。
+func (a *App) widgetGlassSettings() map[string]any {
+	out := defaultWidgetGlassSettings()
 	raw, _ := a.settings()["DesktopWidgetGlass"].(map[string]any)
 	if raw == nil {
 		return out
@@ -844,9 +841,9 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 			themeText = "macOS 主题"
 		}
 		refr, _ := stateFloat(cfg, "refraction")
-		heading60("光学玻璃、圆角与桌面网格", x+18, y+15, 14, t.text, 210)
+		heading60("光学玻璃、圆角与桌面网格", x+18, y+15, 14, t.text, 188)
 		summary := fmt.Sprintf("%s  ·  %s  ·  %s  ·  折射 %d%%", themeText, modeText, cpText, int(math.Round(refr*100)))
-		label60(summary, x+210, y+17, 12, t.secondary, 400, max(120, w-360)).Style(mygostyle.Overflow(mygostyle.Clip))
+		label60(summary, x+208, y+17, 12, t.secondary, 400, max(100, w-326)).Style(mygostyle.Overflow(mygostyle.Clip))
 		Button60(&t, "wg-expand", x+w-108, y+11, 90, 28, "展开精调", "", 1, true, func() {
 			a.widgetGlassExpanded = true
 			a.Refresh()
@@ -859,31 +856,13 @@ func (a *App) widgetGlassConfigPanel(p *Palette, x, y, w float32) float32 {
 		panelH = 510
 	}
 	card60(&t, x, y, w, panelH, themes.RadiusCard60)
-	heading60("光学玻璃、圆角与桌面网格", x+24, y+16, 15, t.text, w-256)
+	heading60("光学玻璃、圆角与桌面网格", x+24, y+16, 15, t.text, max(160, w-256))
 	Button60(&t, "wg-collapse", x+w-24-184, y+13, 82, 28, "收起面板", "", 2, true, func() {
 		a.widgetGlassExpanded = false
 		a.Refresh()
 	})
 	Button(p, "wg-reset", x+w-24-92, y+13, 92, 28, "恢复默认", "", true, true, func() {
-		a.updateWidgetGlass(map[string]any{
-			"backdropMode":     "wallpaper",
-			"refraction":       0.65,
-			"dispersion":       0.35,
-			"blur":             0.55,
-			"saturation":       1.35,
-			"specularAngle":    135.0,
-			"borderEnabled":    true,
-			"tintStrength":     0.32,
-			"pauseOnOccluded":  true,
-			"liveCaptureFps":   30.0,
-			"cornerPreset":     "medium",
-			"widgetTheme":      "default",
-			"marginLeft":       16.0,
-			"marginTop":        16.0,
-			"marginRight":      16.0,
-			"marginBottom":     16.0,
-			"customFontFamily": "",
-		})
+		a.updateWidgetGlass(defaultWidgetGlassSettings())
 	})
 
 	// 桌面小组件视觉主题切换（点屿原生 / macOS 主题）

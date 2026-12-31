@@ -568,7 +568,7 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 	}
 	clipH = 1700 // isolated gallery render uses the tester viewport, not a prior page clip
 	for i := range app.Scroll {
-		app.Scroll[i].ScrollTo(0, 520) // gallery cards start below the library, material and collapsed glass summary
+		app.Scroll[i].ScrollTo(0, 560) // gallery cards start below top mode bar (40px), library, material and collapsed glass summary
 	}
 	tt := ui.NewTester(app.viewDynamic(func() {
 		app.appleWidgetsGallery(0, 0, 900)
@@ -577,13 +577,13 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 		t.Fatalf("gallery initial selection = %q, %v; want clock", kind, ok)
 	}
 	// The first card's preview stage is the explicit selection target.
-	tt.ClickAt(ui.Point{X: 60, Y: 680})
+	tt.ClickAt(ui.Point{X: 60, Y: 720})
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "clock" {
 		t.Fatalf("first card selected %q, want clock", got)
 	}
 	// The second card is calendar; clicking its stage moves the selection.
-	tt.ClickAt(ui.Point{X: 500, Y: 680})
+	tt.ClickAt(ui.Point{X: 500, Y: 720})
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "calendar" {
 		t.Fatalf("second card selected %q, want calendar", got)

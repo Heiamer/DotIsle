@@ -278,9 +278,25 @@ void testDesktopWidgetScheduler() {
               classifyWidgetTimeGranularity(L"weather", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"systemPro", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"aiQuota", L"medium") == TimeGranularity::None &&
+              classifyWidgetTimeGranularity(L"aiAgentBoard", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"clipboard", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"focus", L"small") == TimeGranularity::None,
               "desktop_scheduler: event-driven static/snapshot widgets classified as None");
+        check(classifyWidgetTimeGranularity(L"declarative", L"medium") == TimeGranularity::Minute,
+              "desktop_scheduler: declarative widget classified as Minute");
+        check(isUptimeBucketWidget(L"uptime") &&
+              isUptimeBucketWidget(L"photoFrame") &&
+              isUptimeBucketWidget(L"polaroidMemories") &&
+              !isUptimeBucketWidget(L"clock"),
+              "desktop_scheduler: isUptimeBucketWidget unified across uptime/photoFrame/polaroidMemories");
+        check(classifyWidgetHashDependencies(L"aiAgentBoard").aiSessions &&
+              classifyWidgetHashDependencies(L"declarative").systemMetrics &&
+              classifyWidgetHashDependencies(L"polaroidMemories").photoCacheGeneration &&
+              classifyWidgetHashDependencies(L"photoFrame").photoCacheGeneration,
+              "desktop_scheduler: hash dependencies cover aiAgentBoard/declarative/polaroidMemories");
+        check(classifyWidgetSweepGranularity(L"worldClock", L"large", L"", false) == TimeGranularity::Minute &&
+              classifyWidgetSweepGranularity(L"worldClock", L"large", L"", true) == TimeGranularity::Sweep,
+              "desktop_scheduler: worldClock large sweeps only under macOS theme");
     }
 
     // 2. 无组件或全静态组件 -> INFINITE 睡眠（零 500ms/1s/15s 轮询）
