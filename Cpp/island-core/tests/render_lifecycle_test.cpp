@@ -604,6 +604,42 @@ void testOrchestrateDeviceResumeAndActiveWarpRecovery() {
         CHECK(backoff.consecutiveFallbacks() == 0);
         CHECK(!rl::nextActiveWarpHardwareRecoveryMs(true, true, backoff, now).has_value());
     }
+
+    // 5. 缺陷 #12：多副屏最早唤醒时间合并渲染退避与 WARP 硬件恢复重试时间点
+    {
+        struct FakeSecondary {
+            rl::RenderRecoveryState recovery{rl::RenderRecoveryState::kDefaultSecondaryBackoffMs};
+            std::optional<uint64_t> warpWakeMs;
+        };
+        std::vector<FakeSecondary> items(2);
+        // 初始均无退避且无 WARP 重试 -> nullopt（保持零唤醒）
+        auto eval = [&](uint64_t nowMs) {
+            return rl::computeEarliestSecondaryWakeMs(
+                items,
+                nowMs,
+                [](const FakeSecondary& s) -> const rl::RenderRecoveryState* { return &s.recovery; },
+                [](const FakeSecondary& s) -> std::optional<uint64_t> { return s.warpWakeMs; });
+        };
+        CHECK(!eval(1000).has_value());
+
+        // 仅 WARP 重试到期时间存在 -> 返回 WARP 时间点
+        items[0].warpWakeMs = 6000;
+        auto w1 = eval(1000);
+        CHECK(w1.has_value() && *w1 == 6000);
+
+        // 同时存在更早的渲染退避时间点 -> 取二者最小值
+        items[1].recovery.recordFailure(1000, static_cast<int32_t>(0x887A0005u));
+        const uint64_t expectedBackoffMs = items[1].recovery.nextRetryMs();
+        CHECK(expectedBackoffMs > 1000 && expectedBackoffMs < 6000);
+        auto w2 = eval(1000);
+        CHECK(w2.has_value() && *w2 == expectedBackoffMs);
+
+        // WARP 重试时间已过期（<= nowMs） -> 钳制为 nowMs 立即唤醒重试
+        items[1].recovery.reset();
+        items[0].warpWakeMs = 5000;
+        auto w3 = eval(7000);
+        CHECK(w3.has_value() && *w3 == 7000);
+    }
     ++g_passed;
 }
 

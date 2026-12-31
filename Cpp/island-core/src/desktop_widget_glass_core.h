@@ -1671,4 +1671,176 @@ inline bool areAllWidgetsOccluded(
     return true;
 }
 
+/// 对源背景像素做 FNV-1a 内容哈希，用于在壁纸/Live 采集/位置裁切变化时精确失效玻璃缓存。
+inline std::uint64_t hashBackdropImage(const BgraImage& img) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) noexcept {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(img.width);
+    mix(img.height);
+    const std::size_t n = img.pixels.size();
+    mix(n);
+    if (n == 0) return h;
+    // 每个像素都参与哈希，确保局部背景变化不会复用旧底图。
+    for (std::size_t i = 0; i + 3u < n; i += 4u) {
+        const std::uint32_t px =
+            static_cast<std::uint32_t>(img.pixels[i]) |
+            (static_cast<std::uint32_t>(img.pixels[i + 1u]) << 8) |
+            (static_cast<std::uint32_t>(img.pixels[i + 2u]) << 16) |
+            (static_cast<std::uint32_t>(img.pixels[i + 3u]) << 24);
+        mix(px);
+    }
+    if (n >= 4u) {
+        const std::size_t last = n - 4u;
+        const std::uint32_t tail =
+            static_cast<std::uint32_t>(img.pixels[last]) |
+            (static_cast<std::uint32_t>(img.pixels[last + 1u]) << 8) |
+            (static_cast<std::uint32_t>(img.pixels[last + 2u]) << 16) |
+            (static_cast<std::uint32_t>(img.pixels[last + 3u]) << 24);
+        mix(tail);
+    }
+    return h;
+}
+
+/// 玻璃底图合成缓存键：覆盖采样源内容哈希、尺寸、材质、全部外观参数、DPI、深浅模式与悬停高光。
+struct GlassSynthesisCacheKey {
+    std::uint64_t backdropHash = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    WidgetMaterialKind material = WidgetMaterialKind::SolidDark;
+    BackdropSampleMode backdropMode = BackdropSampleMode::Wallpaper;
+    CornerPreset cornerPreset = CornerPreset::Medium;
+    WidgetTheme widgetTheme = WidgetTheme::Default;
+    std::int32_t refractionQ = 0;
+    std::int32_t dispersionQ = 0;
+    std::int32_t blurQ = 0;
+    std::int32_t saturationQ = 0;
+    std::int32_t specularAngleQ = 0;
+    std::int32_t tintStrengthQ = 0;
+    bool borderEnabled = true;
+    std::int32_t cornerRadiusQ = 0;
+    std::int32_t opacityQ = 0;
+    std::int32_t dpiScaleQ = 0;
+    std::int8_t forcedDarkTri = -1; // -1=nullopt, 0=false, 1=true
+    std::uint32_t monetAccent = 0;
+    std::uint32_t monetSeed = 0;
+    std::uint32_t monetLightTint = 0;
+    std::uint32_t monetDarkTint = 0;
+    std::int32_t monetLumaQ = 0;
+    bool monetPreferDark = false;
+    bool cursorHovered = false;
+    std::int32_t cursorNormXQ = 0;
+    std::int32_t cursorNormYQ = 0;
+    std::int32_t cursorStrengthQ = 0;
+
+    bool operator==(const GlassSynthesisCacheKey&) const noexcept = default;
+};
+
+inline GlassSynthesisCacheKey makeGlassSynthesisCacheKey(
+    const BgraImage& backdrop,
+    WidgetMaterialKind material,
+    const GlassParams& params,
+    const MonetPalette& monet,
+    float cornerRadiusPx,
+    float opacity,
+    float dpiScale,
+    std::optional<bool> forcedDark,
+    const CursorHighlight& cursorHighlight) noexcept {
+    auto q1000 = [](float v) noexcept -> std::int32_t {
+        return static_cast<std::int32_t>(std::lround(v * 1000.0f));
+    };
+    GlassSynthesisCacheKey key{};
+    key.backdropHash = hashBackdropImage(backdrop);
+    key.width = backdrop.width;
+    key.height = backdrop.height;
+    key.material = material;
+    key.backdropMode = params.backdropMode;
+    key.cornerPreset = params.cornerPreset;
+    key.widgetTheme = params.widgetTheme;
+    key.refractionQ = q1000(params.refraction);
+    key.dispersionQ = q1000(params.dispersion);
+    key.blurQ = q1000(params.blur);
+    key.saturationQ = q1000(params.saturation);
+    key.specularAngleQ = q1000(params.specularAngle);
+    key.tintStrengthQ = q1000(params.tintStrength);
+    key.borderEnabled = params.borderEnabled;
+    key.cornerRadiusQ = q1000(cornerRadiusPx);
+    key.opacityQ = q1000(opacity);
+    key.dpiScaleQ = q1000(dpiScale);
+    key.forcedDarkTri = forcedDark.has_value() ? (*forcedDark ? std::int8_t{1} : std::int8_t{0}) : std::int8_t{-1};
+    key.monetAccent = monet.accentRgb;
+    key.monetSeed = monet.seedRgb;
+    key.monetLightTint = monet.lightTintRgb;
+    key.monetDarkTint = monet.darkTintRgb;
+    key.monetLumaQ = q1000(monet.averageLuma);
+    key.monetPreferDark = monet.preferDarkText;
+    key.cursorHovered = cursorHighlight.active;
+    if (cursorHighlight.active) {
+        key.cursorNormXQ = q1000(cursorHighlight.normX);
+        key.cursorNormYQ = q1000(cursorHighlight.normY);
+        key.cursorStrengthQ = q1000(cursorHighlight.intensity);
+    }
+    return key;
+}
+
+/// 有限容量玻璃底图合成 LRU 缓存（纯 C++23，零虚假静态跳过：任一真实输入变化即失效重算）。
+class GlassSynthesisCache {
+public:
+    explicit GlassSynthesisCache(std::size_t maxEntries = 24u) noexcept
+        : maxEntries_(maxEntries == 0u ? 1u : maxEntries) {}
+
+    const GlassBackdropResult& getOrSynthesize(
+        const BgraImage& backdrop,
+        WidgetMaterialKind material,
+        const GlassParams& params,
+        const MonetPalette& monet,
+        float cornerRadiusPx,
+        float opacity = 1.0f,
+        float dpiScale = 1.0f,
+        std::optional<bool> forcedDark = std::nullopt,
+        CursorHighlight cursorHighlight = {}) {
+        const GlassSynthesisCacheKey key = makeGlassSynthesisCacheKey(
+            backdrop, material, params, monet, cornerRadiusPx, opacity, dpiScale, forcedDark, cursorHighlight);
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            if (entries_[i].key == key) {
+                ++hits_;
+                if (i + 1u < entries_.size()) {
+                    auto item = std::move(entries_[i]);
+                    entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+                    entries_.push_back(std::move(item));
+                }
+                return entries_.back().result;
+            }
+        }
+        ++misses_;
+        GlassBackdropResult res = synthesizeGlassBackdrop(
+            backdrop, material, params, monet, cornerRadiusPx, opacity, dpiScale, forcedDark, cursorHighlight);
+        if (entries_.size() >= maxEntries_) {
+            entries_.erase(entries_.begin());
+        }
+        entries_.push_back(Entry{key, std::move(res)});
+        return entries_.back().result;
+    }
+
+    void clear() noexcept {
+        entries_.clear();
+    }
+
+    std::size_t size() const noexcept { return entries_.size(); }
+    std::uint64_t hits() const noexcept { return hits_; }
+    std::uint64_t misses() const noexcept { return misses_; }
+
+private:
+    struct Entry {
+        GlassSynthesisCacheKey key{};
+        GlassBackdropResult result{};
+    };
+    std::size_t maxEntries_ = 24u;
+    std::vector<Entry> entries_;
+    std::uint64_t hits_ = 0;
+    std::uint64_t misses_ = 0;
+};
+
 } // namespace island::desktop_glass

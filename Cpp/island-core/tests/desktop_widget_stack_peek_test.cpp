@@ -163,6 +163,19 @@ int main() {
     testDragDropToStack();
     testWheelAndStepCycling();
     testContextAutoRotation();
+    // 缺陷 #8：极端天气预警开关（WeatherAlertsEnabled）门控测试
+    CHECK(!island::desktop_widget::shouldTriggerWeatherAlert(0, true));
+    CHECK(!island::desktop_widget::shouldTriggerWeatherAlert(3, true));
+    CHECK(island::desktop_widget::shouldTriggerWeatherAlert(65, true));
+    CHECK(island::desktop_widget::shouldTriggerWeatherAlert(75, true));
+    CHECK(island::desktop_widget::shouldTriggerWeatherAlert(95, true));
+    CHECK(island::desktop_widget::shouldTriggerWeatherAlert(99, true));
+    // 关闭开关时即使遇到暴雨/雷暴/冰雹也严格拦截，不触发预警
+    CHECK(!island::desktop_widget::shouldTriggerWeatherAlert(65, false));
+    CHECK(!island::desktop_widget::shouldTriggerWeatherAlert(75, false));
+    CHECK(!island::desktop_widget::shouldTriggerWeatherAlert(95, false));
+    CHECK(!island::desktop_widget::shouldTriggerWeatherAlert(99, false));
+
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_stack_peek_test FAILED (%d)\n", gFailures);
         return 1;

@@ -865,12 +865,70 @@ std::size_t SecondaryHostManager::visibleWindowCount() const {
 
 std::optional<uint64_t> SecondaryHostManager::earliestBackoffWakeMs(uint64_t nowMs) const {
     if (!impl_) return std::nullopt;
-    return render_lifecycle::computeEarliestBackoffWakeMs(
+    return render_lifecycle::computeEarliestSecondaryWakeMs(
         impl_->instances,
         nowMs,
         [](const auto& entry) -> const render_lifecycle::RenderRecoveryState* {
             return entry.second ? &entry.second->recovery : nullptr;
+        },
+        [nowMs](const auto& entry) -> std::optional<uint64_t> {
+            if (!entry.second || !entry.second->window || !entry.second->visible) {
+                return std::nullopt;
+            }
+            return entry.second->renderer.nextHardwareRecoveryMs(nowMs);
         });
+}
+
+bool SecondaryHostManager::isCursorInSecondaryTopDragZone(
+    POINT cursor,
+    bool fileShelfEnabled,
+    double cardCenter,
+    bool floating) const {
+    if (!impl_ || !fileShelfEnabled || impl_->instances.empty()) return false;
+    HMONITOR curMon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL);
+    if (!curMon) return false;
+    for (const auto& [id, inst] : impl_->instances) {
+        if (!inst || !inst->window || !inst->dragDropRegistered || inst->sysDragRejected) continue;
+        if (inst->topDragReady || inst->shelfDragHover || inst->sysDragActive) return true;
+        HMONITOR instMon = MonitorFromWindow(inst->window, MONITOR_DEFAULTTONEAREST);
+        if (instMon != curMon) continue;
+        drag_hotzone::ExternalTopDragInput secIn{};
+        secIn.fileShelfEnabled = true;
+        secIn.lbuttonDown = true;
+        secIn.cardCenter = cardCenter;
+        secIn.floating = floating;
+        secIn.hasCursor = true;
+        secIn.cursor = {cursor.x, cursor.y};
+        secIn.hostMonitorId = reinterpret_cast<uint64_t>(instMon);
+        secIn.cursorMonitorId = reinterpret_cast<uint64_t>(curMon);
+        secIn.hostMonitorDpi = inst->dpi > 0 ? inst->dpi : 96u;
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(instMon, &mi)) {
+            secIn.hasHostMonitorRect = true;
+            secIn.hostMonitorRect = {mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom};
+            secIn.hostWorkArea = {mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+        }
+        RECT winRc{};
+        if (GetWindowRect(inst->window, &winRc) && winRc.right > winRc.left && winRc.bottom > winRc.top) {
+            secIn.hasWindowRect = true;
+            secIn.windowRect = {winRc.left, winRc.top, winRc.right, winRc.bottom};
+        }
+        const auto zone = drag_hotzone::computeTopHotzone(secIn);
+        if (zone.valid && zone.rect.containsInclusive(secIn.cursor)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SecondaryHostManager::hasPendingHardwareRecovery(uint64_t nowMs) const {
+    if (!impl_) return false;
+    for (const auto& [id, inst] : impl_->instances) {
+        if (inst && inst->window && inst->visible && inst->renderer.shouldRetryHardwareRecovery(nowMs)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void SecondaryHostManager::sync(
@@ -1069,7 +1127,7 @@ void SecondaryHostManager::sync(
                     slot->window, [](const accessibility::SemanticNode&) {});
                 slot->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
             } else {
-                if (!slot->renderer.active()) {
+                if (!slot->renderer.active() || slot->renderer.shouldRetryHardwareRecovery(nowMs)) {
                     slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
                 }
                 slot->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);

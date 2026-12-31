@@ -21,6 +21,14 @@ var extensions60 = [...]extension60{
 	{"widgets", "小组件系统", "folder", "管理桌面小组件，关闭后停止组件宿主。", PageWidgets},
 }
 
+func (a *App) reminderPluginEnabled60(id string) bool {
+	if a.layout.DisabledModules != nil && a.layout.DisabledModules[id] {
+		return false
+	}
+	settings, _ := a.reminderPluginMap60(id)
+	return settings["enabled"] == true
+}
+
 func (a *App) hubModuleEnabled(id string) bool {
 	if a.layout.DisabledModules != nil && a.layout.DisabledModules[id] {
 		return false
@@ -35,9 +43,11 @@ func (a *App) hubModuleEnabled(id string) bool {
 	case "calendar":
 		return a.extensionEnabled(PageCalendar60)
 	case "hydration":
-		return a.extensionEnabled(PageHydration60)
+		return a.reminderPluginEnabled60("hydration")
 	case "sedentary":
-		return a.extensionEnabled(PageSedentary60)
+		return a.reminderPluginEnabled60("sedentary")
+	case "media":
+		return a.islandBool("MediaEnabled", true)
 	case "bluetooth":
 		return a.islandBool("DeviceRemindersEnabled", true)
 	case "notifications":
@@ -57,17 +67,28 @@ func (a *App) setHubModuleEnabled(id string, enabled bool) {
 		delete(a.layout.DisabledModules, id)
 	} else {
 		a.layout.DisabledModules[id] = true
+		if id == "shelf" && a.retainDisabledPage60 == PageShelf60 {
+			a.retainDisabledPage60 = 0
+		}
+		if (id == "hydration" || id == "sedentary") && (a.retainDisabledPage60 == PageHydration60 || a.retainDisabledPage60 == PageSedentary60) {
+			a.retainDisabledPage60 = 0
+		}
 	}
 	a.saveCenterLayout60()
 	switch id {
 	case "widgets", "quota", "mail", "calendar", "hydration", "sedentary":
 		a.toggleExtension(id, enabled)
+	case "media":
+		a.pushNative("MediaEnabled", enabled)
 	case "bluetooth":
 		a.pushNative("DeviceRemindersEnabled", enabled)
 	case "notifications":
 		a.pushNative("NotificationsEnabled", enabled)
 	case "shelf":
 		a.pushNative("FileShelfEnabled", enabled)
+		if !enabled {
+			a.pushNative("ClipboardHistoryEnabled", false)
+		}
 	}
 	a.requestRebuild()
 }
@@ -87,13 +108,16 @@ func (a *App) extensionEnabled(page int) bool {
 			return enabled
 		}
 		return !a.startupWidgetsOff
-	case PageHydration60, PageSedentary60:
-		id := "hydration"
-		if page == PageSedentary60 {
-			id = "sedentary"
+	case PageHydration60:
+		if !a.Shell60 {
+			return a.reminderPluginEnabled60("hydration")
 		}
-		settings, _ := a.reminderPluginMap60(id)
-		return settings["enabled"] == true
+		return a.reminderPluginEnabled60("hydration") || a.reminderPluginEnabled60("sedentary")
+	case PageSedentary60:
+		if a.Shell60 {
+			return a.reminderPluginEnabled60("hydration") || a.reminderPluginEnabled60("sedentary")
+		}
+		return a.reminderPluginEnabled60("sedentary")
 	case PageShelf60:
 		return a.hubModuleEnabled("shelf")
 	case PageNotifications:
@@ -105,8 +129,15 @@ func (a *App) extensionEnabled(page int) bool {
 	}
 }
 
+func (a *App) isRetainedDisabledPage60(page int) bool {
+	if a.retainDisabledPage60 != page {
+		return false
+	}
+	return page == PageHydration60 || page == PageSedentary60 || page == PageShelf60
+}
+
 func (a *App) syncExtensionPages() {
-	if !a.extensionEnabled(a.Page) {
+	if !a.extensionEnabled(a.Page) && !a.isRetainedDisabledPage60(a.Page) {
 		a.navigate(a.overviewLandingPage())
 	}
 	if a.Page == PageSettings && !a.extensionEnabled(a.settingsPanel.returnPage) {

@@ -171,9 +171,12 @@ type App struct {
 	notifTab60            int  // 通知页分段: 0=通知记录, 1=收件箱
 	widgetGlassExpanded   bool // 小组件页高级光学与网格参数是否展开（默认折叠为单行摘要条）
 
-	todoDialog  bool
-	editTodoID  string
-	lastPending string
+	todoDialog           bool
+	editTodoID           string
+	todoEditID60         string
+	todoEditDraft60      string
+	retainDisabledPage60 int
+	lastPending          string
 
 	// Focus page extras (workflow editor lives in the Go front-end draft).
 	workflowDraftError string
@@ -900,6 +903,7 @@ func (a *App) navigate(page int) {
 	}
 	traceEvent("navigate -> %d", page)
 	if page != a.Page {
+		a.retainDisabledPage60 = 0
 		a.dismissPageDialogs60()
 	}
 	a.navigationOpen = false
@@ -916,6 +920,7 @@ func (a *App) navigate(page int) {
 
 func (a *App) dismissPageDialogs60() {
 	a.quotaRemove60, a.calendarForm.removing = "", ""
+	a.todoEditID60, a.todoEditDraft60 = "", ""
 	a.musicStage.playing = false
 	a.musicStage.start = time.Time{}
 	if a.cityPrompt != nil && !a.cityPrompt.saving {
@@ -933,6 +938,10 @@ func (a *App) dismissPageDialogs60() {
 // the existing panel back without losing its route, search or scroll position.
 func (a *App) openSettings(tab uint8) {
 	if a.Shell60 && tab == tabShelfClipboardInbox {
+		if !a.hubModuleEnabled("shelf") {
+			a.navigate(PageModules60)
+			return
+		}
 		a.shelfConfigOpen60 = true
 		a.navigate(PageShelf60)
 		return

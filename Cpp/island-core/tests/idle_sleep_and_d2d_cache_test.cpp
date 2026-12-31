@@ -1,6 +1,9 @@
 #include "host_idle_scheduler.h"
 #include "desktop_widget_scheduler.h"
 #include "desktop_render_cache.h"
+#include "expanded_card_dispatch_core.h"
+#include "../include/music.h"
+#include "frame_pacing_core.h"
 
 #include <array>
 #include <cstdint>
@@ -353,6 +356,132 @@ void testDesktopWidgetScheduler() {
         check(shouldRepaintWidget(false, false, false, h1, h1),
               "desktop_scheduler: first paint always executes even if hashes match");
     }
+
+    // 5. 缺陷 #9：非玻璃但含秒级/翻页动画组件同样参与遮挡休眠探测，纯静态无玻璃组件则跳过扫描
+    {
+        check(!shouldCheckOcclusion(true, true, false, false, false, false),
+              "desktop_scheduler: non-glass static-only widgets skip occlusion polling");
+        check(shouldCheckOcclusion(true, true, false, false, false, true),
+              "desktop_scheduler: non-glass timed/animated widgets enable occlusion check");
+        check(!shouldCheckOcclusion(true, true, false, false, true, true),
+              "desktop_scheduler: sessionSuspended skips occlusion check even for timed widgets");
+        check(shouldCheckOcclusion(true, true, true, false, false, false),
+              "desktop_scheduler: glass widgets still enable occlusion check");
+    }
+}
+
+void testExpandedCardDispatchAndPrimaryFramePacing() {
+    // 缺陷 #5：任务栏 / 侧边栏展开态待办与文件中转站卡片交互分发
+    {
+        using namespace island::expanded_dispatch;
+        const auto completeAct = resolveTodoSurfaceAction(true, 5, 2, 404.f, 80.f, 64.f);
+        check(completeAct.kind == TodoSurfaceActionKind::Complete && completeAct.itemIndex == 2,
+              "expanded_dispatch: todo left-side click dispatches Complete with scroll offset");
+        const auto snoozeAct = resolveTodoSurfaceAction(true, 5, 2, 404.f, 350.f, 98.f);
+        check(snoozeAct.kind == TodoSurfaceActionKind::Snooze && snoozeAct.itemIndex == 3,
+              "expanded_dispatch: todo right-side click dispatches Snooze with scroll offset");
+        const auto missAct = resolveTodoSurfaceAction(true, 5, 0, 404.f, 80.f, 20.f);
+        check(missAct.kind == TodoSurfaceActionKind::None,
+              "expanded_dispatch: click outside todo rows returns None");
+
+        const auto clearHit = hitTestShelfCard(true, 3, 404.f, 0.f, 310.f, 24.f);
+        check(clearHit.kind == ShelfHitKind::ClearButton,
+              "expanded_dispatch: shelf clear button hit-tests accurately");
+        ShelfPressState clearPress{};
+        clearPress.pressedClear = true;
+        const auto clearRel = resolveShelfReleaseAction(clearPress, clearHit, 3);
+        check(clearRel.kind == ShelfReleaseActionKind::ClearAll && clearRel.consumed,
+              "expanded_dispatch: shelf clear release dispatches ClearAll and consumes event");
+
+        const auto card0 = ShelfGridGeometry::cardBox(0, 0.f);
+        const auto delBox0 = ShelfGridGeometry::deleteHitBox(card0);
+        const auto delHit = hitTestShelfCard(true, 3, 404.f, 0.f, delBox0.left + 8.f, delBox0.top + 8.f);
+        check(delHit.kind == ShelfHitKind::DeleteButton && delHit.itemIndex == 0,
+              "expanded_dispatch: shelf item delete button hit-tests accurately");
+        ShelfPressState delPress{};
+        delPress.pressedDeleteIndex = 0;
+        const auto delRel = resolveShelfReleaseAction(delPress, delHit, 3);
+        check(delRel.kind == ShelfReleaseActionKind::RemoveItem && delRel.itemIndex == 0 && delRel.consumed,
+              "expanded_dispatch: shelf delete release dispatches RemoveItem(0) and consumes event");
+
+        const auto itemHit = hitTestShelfCard(true, 3, 404.f, 0.f, card0.left + 20.f, card0.top + 40.f);
+        check(itemHit.kind == ShelfHitKind::ItemCard && itemHit.itemIndex == 0,
+              "expanded_dispatch: shelf item card hit-tests accurately");
+        ShelfPressState itemPress{};
+        itemPress.pressedItemIndex = 0;
+        const auto itemRel = resolveShelfReleaseAction(itemPress, itemHit, 3);
+        check(itemRel.kind == ShelfReleaseActionKind::OpenItem && itemRel.itemIndex == 0 && itemRel.consumed,
+              "expanded_dispatch: shelf item release consumes event instead of collapsing card");
+    }
+
+    // 展开态输入必须与实际渲染坐标一致，覆盖行边界、删除热区与清空按钮外侧。
+    {
+        using namespace island::expanded_dispatch;
+        const auto second = resolveTodoSurfaceAction(true, 3, 0, 404.f, 50.f, 85.f);
+        check(second.kind == TodoSurfaceActionKind::Complete && second.itemIndex == 1,
+              "expanded_dispatch: rendered second todo row operates on second item");
+        check(hitTestTodoRowIndex(true, 3, 404.f, 20.f, 50.f) == 0,
+              "expanded_dispatch: top edge of rendered first todo row remains clickable");
+        check(hitTestTodoRowIndex(true, 1, 404.f, 50.f, 100.f) == -1,
+              "expanded_dispatch: empty todo rows have no hover target");
+        const auto item = hitTestShelfCard(true, 3, 404.f, 0.f, 50.f, 50.f);
+        check(item.kind == ShelfHitKind::ItemCard && item.itemIndex == 0,
+              "expanded_dispatch: top edge of rendered shelf item remains clickable");
+        const auto delBox = island::ActivityLayout::ShelfGrid::deleteHitBox(
+            island::ActivityLayout::ShelfGrid::cardBox(0, 0.f));
+        const auto del = hitTestShelfCard(true, 3, 404.f, 0.f,
+            delBox.left + delBox.width / 2.f, delBox.top + delBox.height / 2.f);
+        check(del.kind == ShelfHitKind::DeleteButton && del.itemIndex == 0,
+              "expanded_dispatch: rendered shelf delete button matches its hit target");
+        check(hitTestShelfCard(true, 3, 404.f, 0.f, 290.f, 28.f).kind == ShelfHitKind::None,
+              "expanded_dispatch: clicking outside rendered clear button never clears all files");
+    }
+
+    // 缺陷 #10：顶部 5px 隐藏微条与 14px 迷你胶囊收起态帧率门控（严禁后台 30FPS 空转）
+    {
+        using namespace island::frame_pacing;
+        PrimaryFramePacingInput base{};
+        base.presented = true;
+        base.isMusicCard = true;
+        base.framePlaying = true;
+        base.cardAnimation = true;
+        base.effectiveAnim = true;
+        base.musicGlow = true;
+        base.updateGlow = true;
+        base.glowFading = true;
+        base.lyricParticlesActive = true;
+        base.karaokeActive = true;
+        base.musicDualCard = true;
+        base.lyricScroll60Eligible = true;
+        base.frameAgeSec = 10.f;
+
+        PrimaryFramePacingInput hiddenIn = base;
+        hiddenIn.hiddenStrip = true;
+        hiddenIn.frameHeight = 5.f;
+        const auto hiddenOut = evaluatePrimaryFramePacing(hiddenIn);
+        check(!hiddenOut.animate && !hiddenOut.glowAnim && !hiddenOut.waveAnim && !hiddenOut.updateGlowAnim && !hiddenOut.lyricScroll60,
+              "frame_pacing: hiddenStrip suppresses invisible glow/wave/karaoke/lyric animations (zero 30FPS spin)");
+
+        PrimaryFramePacingInput miniIn = base;
+        miniIn.cardMini = true;
+        miniIn.tier = 0;
+        miniIn.frameHeight = 14.f;
+        miniIn.updateGlow = false;
+        const auto miniOut = evaluatePrimaryFramePacing(miniIn);
+        check(!miniOut.animate && !miniOut.glowAnim && !miniOut.waveAnim && !miniOut.lyricScroll60,
+              "frame_pacing: mini collapsed capsule (tier=0) suppresses invisible glow/wave animations");
+
+        PrimaryFramePacingInput miniExpandedIn = miniIn;
+        miniExpandedIn.tier = 2;
+        miniExpandedIn.frameHeight = 192.f;
+        const auto miniExpandedOut = evaluatePrimaryFramePacing(miniExpandedIn);
+        check(miniExpandedOut.animate && miniExpandedOut.glowAnim && miniExpandedOut.lyricScroll60,
+              "frame_pacing: mini expanded card (tier=2) keeps glow and lyric scroll active");
+
+        const auto normalOut = evaluatePrimaryFramePacing(base);
+        check(normalOut.animate && normalOut.glowAnim && normalOut.waveAnim && normalOut.intervalNs == kInterval120HzNs,
+              "frame_pacing: normal playing music card preserves 120Hz fastAnim pacing");
+    }
 }
 
 void testDesktopRenderCache() {
@@ -433,6 +562,7 @@ void testDesktopRenderCache() {
 int main() {
     testHostIdleScheduler();
     testDesktopWidgetScheduler();
+    testExpandedCardDispatchAndPrimaryFramePacing();
     testDesktopRenderCache();
     std::printf("\nSummary: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

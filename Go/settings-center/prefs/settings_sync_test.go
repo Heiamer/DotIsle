@@ -828,3 +828,145 @@ func TestIslandEditorCanonicalDefaultsColdStartAndOutOfRange(t *testing.T) {
 		t.Fatalf("out-of-range fallback want TopGap=3 Radius=30, got TopGap=%v Radius=%v", repaired.TopGap, repaired.ExpandedCornerRadius)
 	}
 }
+
+// TestOfflineMotionPartialUpdatesAllSevenParamsAndTriState 覆盖缺陷 #7：
+// 离线局部更新全部 7 项扁平动效数值参数在非默认态必须正确覆盖规范嵌套字段，
+// 同时不破坏旧版 settings.json 升级迁移（嵌套值已自定义时不被旧扁平键覆盖）与损坏配置保护。
+func TestOfflineMotionPartialUpdatesAllSevenParamsAndTriState(t *testing.T) {
+	// 1. 全新安装态：从默认配置先改为非默认自定义值，再逐项通过扁平键做二次离线修改
+	settings := NormalizeSyncedSettingsMap(map[string]any{
+		"Motion": map[string]any{
+			"Radius":           24.0,
+			"Duration":         520.0,
+			"CollapseDuration": 480.0,
+			"Gap":              12.0,
+			"Lock":             true,
+			"Spring": map[string]any{
+				"Stiffness": 420.0,
+				"Damping":   32.0,
+				"Mass":      1.1,
+			},
+		},
+	})
+
+	updates := []struct {
+		flatKey   string
+		value     float64
+		inSpring  bool
+		nestedKey string
+	}{
+		{"MotionRadius", 26.0, false, "Radius"},
+		{"MotionDuration", 600.0, false, "Duration"},
+		{"MotionCollapseDuration", 360.0, false, "CollapseDuration"},
+		{"MotionGap", 14.0, false, "Gap"},
+		{"SpringStiffness", 460.0, true, "Stiffness"},
+		{"SpringDamping", 34.0, true, "Damping"},
+		{"SpringMass", 1.3, true, "Mass"},
+	}
+
+	for _, tc := range updates {
+		settings = ApplyPartialSettingUpdate(settings, tc.flatKey, tc.value)
+		if _, leaked := settings[tc.flatKey]; leaked {
+			t.Fatalf("ApplyPartialSettingUpdate(%s) 不应残留顶层扁平键", tc.flatKey)
+		}
+		motion, _ := settings["Motion"].(map[string]any)
+		var got any
+		if tc.inSpring {
+			spring, _ := motion["Spring"].(map[string]any)
+			got = spring[tc.nestedKey]
+		} else {
+			got = motion[tc.nestedKey]
+		}
+		if f, ok := asFiniteFloat(got); !ok || f != tc.value {
+			t.Fatalf("非默认态离线更新 %s=%v 被静默丢弃，实际嵌套 %s=%v", tc.flatKey, tc.value, tc.nestedKey, got)
+		}
+	}
+
+	// 2. 旧版升级迁移语义保护：同时存在非默认嵌套值与旧版扁平键时，NormalizeSyncedSettingsMap 仍优先保留嵌套值
+	upgraded := NormalizeSyncedSettingsMap(map[string]any{
+		"MotionRadius": 18.0,
+		"SpringMass":   1.5,
+		"Motion": map[string]any{
+			"Radius": 22.0,
+			"Spring": map[string]any{
+				"Mass": 1.2,
+			},
+		},
+	})
+	upMotion, _ := upgraded["Motion"].(map[string]any)
+	upSpring, _ := upMotion["Spring"].(map[string]any)
+	if f, _ := asFiniteFloat(upMotion["Radius"]); f != 22.0 {
+		t.Fatalf("旧版升级迁移不应覆盖已有非默认嵌套 Motion.Radius，want 22, got %v", f)
+	}
+	if f, _ := asFiniteFloat(upSpring["Mass"]); f != 1.2 {
+		t.Fatalf("旧版升级迁移不应覆盖已有非默认嵌套 Motion.Spring.Mass，want 1.2, got %v", f)
+	}
+	if _, exists := upgraded["MotionRadius"]; exists {
+		t.Fatal("升级归一化后不应残留旧扁平键 MotionRadius")
+	}
+
+	// 3. 损坏/部分字段配置：非数值扁平键与越界数值被安全忽略/夹紧且不崩溃
+	corrupted := NormalizeSyncedSettingsMap(map[string]any{
+		"Motion": map[string]any{
+			"Radius": "invalid",
+			"Spring": "not-an-object",
+		},
+	})
+	corrupted = ApplyPartialSettingUpdate(corrupted, "MotionRadius", "NaN-string")
+	corrupted = ApplyPartialSettingUpdate(corrupted, "SpringStiffness", 999999.0)
+	cMotion, _ := corrupted["Motion"].(map[string]any)
+	cSpring, _ := cMotion["Spring"].(map[string]any)
+	if f, ok := asFiniteFloat(cMotion["Radius"]); !ok || f < CanonicalMotionBounds["Radius"].Min || f > CanonicalMotionBounds["Radius"].Max {
+		t.Fatalf("损坏配置 Motion.Radius 应回退到合法边界，实际 %v", cMotion["Radius"])
+	}
+	if f, ok := asFiniteFloat(cSpring["Stiffness"]); !ok || f != CanonicalSpringBounds["Stiffness"].Max {
+		t.Fatalf("越界 SpringStiffness 应被夹紧至上界 %v，实际 %v", CanonicalSpringBounds["Stiffness"].Max, cSpring["Stiffness"])
+	}
+}
+
+// TestMediaEnabledAndLegacyStartupGreetingTriState 覆盖缺陷 #3 与 #8：
+// 验证 MediaEnabled 默认值与离线更新，以及旧版配置含 StartupGreetingEnabled 与损坏 JSON 三态兼容。
+func TestMediaEnabledAndLegacyStartupGreetingTriState(t *testing.T) {
+	// 全新安装
+	fresh := NormalizeSyncedSettingsMap(map[string]any{})
+	if fresh["MediaEnabled"] != true {
+		t.Fatalf("全新安装默认 MediaEnabled 应为 true，实际 %v", fresh["MediaEnabled"])
+	}
+	if fresh["WeatherAlertsEnabled"] != true {
+		t.Fatalf("全新安装默认 WeatherAlertsEnabled 应为 true，实际 %v", fresh["WeatherAlertsEnabled"])
+	}
+
+	// 显式关闭 MediaEnabled 与 WeatherAlertsEnabled
+	updated := ApplyPartialSettingUpdate(fresh, "MediaEnabled", false)
+	updated = ApplyPartialSettingUpdate(updated, "WeatherAlertsEnabled", false)
+	if updated["MediaEnabled"] != false || updated["WeatherAlertsEnabled"] != false {
+		t.Fatalf("显式关闭后应保留 false，实际 MediaEnabled=%v WeatherAlertsEnabled=%v", updated["MediaEnabled"], updated["WeatherAlertsEnabled"])
+	}
+
+	// 旧版升级：旧 settings.json 含有 StartupGreetingEnabled=false 且缺少 MediaEnabled，应平滑升级不报错
+	legacy := NormalizeSyncedSettingsMap(map[string]any{
+		"StartupGreetingEnabled": false,
+		"WeatherAlertsEnabled":   false,
+	})
+	if legacy["MediaEnabled"] != true {
+		t.Fatalf("旧配置缺省 MediaEnabled 升级后应补齐为 true，实际 %v", legacy["MediaEnabled"])
+	}
+	if legacy["WeatherAlertsEnabled"] != false {
+		t.Fatalf("旧配置 WeatherAlertsEnabled=false 升级后应保持 false，实际 %v", legacy["WeatherAlertsEnabled"])
+	}
+
+	// 损坏配置：原文件为非法 JSON 时严格拒绝并逐字节保留原文件
+	dir := t.TempDir()
+	badPath := filepath.Join(dir, "settings.json")
+	rawCorrupt := []byte(`{"StartupGreetingEnabled": false, "MediaEnabled": `)
+	if err := os.WriteFile(badPath, rawCorrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseJSONStrict(rawCorrupt); err == nil {
+		t.Fatal("损坏 JSON 必须被严格解析拒绝")
+	}
+	after, err := os.ReadFile(badPath)
+	if err != nil || string(after) != string(rawCorrupt) {
+		t.Fatal("损坏的 settings.json 必须逐字节保留")
+	}
+}

@@ -502,7 +502,8 @@ fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
     HMONITOR monitor,
     HWND selfWindow,
     bool enabled,
-    fullscreen::FullscreenGuard& guard) {
+    fullscreen::FullscreenGuard& guard,
+    bool allowBaselineScan) {
     fullscreen::EvaluationInput input{};
     input.enabled = enabled;
 
@@ -532,7 +533,45 @@ fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
         HWND rememberedHwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(guard.triggerWindow()));
         input.remembered = collectFullscreenWindowSnapshot(rememberedHwnd, selfWindow);
     }
-    return guard.evaluate(input);
+
+    if (!allowBaselineScan || !enabled || guard.triggerWindow() != 0 ||
+        input.foreground.role != fullscreen::WindowRole::NormalApp) {
+        return guard.evaluate(input);
+    }
+
+    const auto directRes = guard.evaluate(input);
+    if (directRes.active || guard.triggerWindow() != 0) {
+        return directRes;
+    }
+
+    // 仅在冷启动/显示拓扑重置且常规 O(1) 判定未命中时，按 Z 序扫描目标显示器已有全屏窗口建立基线
+    struct BaselineScanCtx {
+        HMONITOR targetMonitor = nullptr;
+        HWND selfWindow = nullptr;
+        std::vector<fullscreen::WindowSnapshot> snapshots;
+    };
+    BaselineScanCtx scanCtx{monitor, selfWindow, {}};
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* ctx = reinterpret_cast<BaselineScanCtx*>(lp);
+            if (!ctx || !hwnd || hwnd == ctx->selfWindow || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+                return TRUE;
+            }
+            if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != ctx->targetMonitor) {
+                return TRUE;
+            }
+            auto snap = collectFullscreenWindowSnapshot(hwnd, ctx->selfWindow);
+            if (snap.exists && snap.visible && !snap.minimized && !snap.cloaked &&
+                snap.role == fullscreen::WindowRole::NormalApp) {
+                ctx->snapshots.push_back(snap);
+                // 同显示器最靠前的可见常规窗口已足以判定是否全屏或已覆盖全屏窗，提前结束枚举
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&scanCtx));
+
+    return fullscreen::evaluateWithOptionalBaseline(guard, input, true, scanCtx.snapshots);
 }
 
 bool shouldSuppressTaskbar(

@@ -280,6 +280,13 @@ private:
     std::unordered_map<std::string, State> states_;
 };
 
+/// 判定恶劣天气码在当前配置下是否应触发天气告警（真实消费 WeatherAlertsEnabled）。
+[[nodiscard]] constexpr bool shouldTriggerWeatherAlert(
+    int weatherCode,
+    bool weatherAlertsEnabled) noexcept {
+    return weatherAlertsEnabled && weatherCode >= 65 && weatherCode <= 99;
+}
+
 /// 智能叠放上下文信号（全部来自真实系统/会话快照，严禁虚构读数）。
 struct SmartStackContext {
     bool musicPlaying = false;

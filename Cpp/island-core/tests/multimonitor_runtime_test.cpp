@@ -711,6 +711,125 @@ void testSecondaryDpiAndCrossMonitorSideDockPayload() {
         CHECK(displayOnly.primaryValue.empty());
         CHECK(displayOnly.targetDisplayId == L"\\\\.\\DISPLAY3");
     }
+
+    // 4. 缺陷 #11：主屏 FullscreenGuard 冷启动/拓扑刷新可选 Z 序基线扫描
+    {
+        using namespace island::fullscreen;
+        FullscreenGuard guard;
+        const MonitorId primaryMonId = 1001;
+        const MonitorId secondaryMonId = 2002;
+        const Rect primaryBounds{0, 0, 1920, 1080};
+
+        // 冷启动时前台焦点在副屏普通窗口上，主屏上已有无边框全屏游戏
+        WindowSnapshot fgSecondary{};
+        fgSecondary.handle = 0x5001;
+        fgSecondary.exists = true;
+        fgSecondary.visible = true;
+        fgSecondary.monitor = secondaryMonId;
+        fgSecondary.bounds = Rect{2000, 120, 2800, 700};
+
+        WindowSnapshot bgBorderlessFs{};
+        bgBorderlessFs.handle = 0x5002;
+        bgBorderlessFs.exists = true;
+        bgBorderlessFs.visible = true;
+        bgBorderlessFs.monitor = primaryMonId;
+        bgBorderlessFs.bounds = primaryBounds;
+
+        EvaluationInput evalIn{};
+        evalIn.enabled = true;
+        evalIn.islandMonitor = primaryMonId;
+        evalIn.islandMonitorBounds = primaryBounds;
+        evalIn.foreground = fgSecondary;
+
+        const std::vector<WindowSnapshot> zOrder{fgSecondary, bgBorderlessFs};
+
+        // 常态帧不带基线扫描：保持 O(1) 零全枚举，返回 Inactive
+        const auto noBaseline = evaluateWithOptionalBaseline(guard, evalIn, false, zOrder);
+        CHECK(!noBaseline.active);
+        CHECK(noBaseline.reason == TransitionReason::Inactive);
+
+        // 冷启动/拓扑刷新开启基线扫描：立即识别主屏无边框全屏并建立记忆
+        const auto withBaseline = evaluateWithOptionalBaseline(guard, evalIn, true, zOrder);
+        CHECK(withBaseline.active);
+        CHECK(withBaseline.triggerWindow == 0x5002);
+        CHECK(withBaseline.reason == TransitionReason::EnteredFromZOrderBaseline);
+
+        // 关闭后在任务栏/控制中心获得焦点时重开，不得用基线扫描复活旧全屏目标。
+        guard.reset();
+        for (const auto role : {WindowRole::SystemTransient, WindowRole::ControlCenter,
+                                WindowRole::DotIsleSelf, WindowRole::DesktopShell}) {
+            auto transientInput = evalIn;
+            transientInput.foreground = fgSecondary;
+            transientInput.foreground.monitor = primaryMonId;
+            transientInput.foreground.role = role;
+            const auto transient = evaluateWithOptionalBaseline(guard, transientInput, true, zOrder);
+            CHECK(!transient.active);
+            CHECK(guard.triggerWindow() == 0);
+            guard.reset();
+        }
+        const auto reseeded = evaluateWithOptionalBaseline(guard, evalIn, true, zOrder);
+        CHECK(reseeded.active);
+
+        // Scenario 8 回归：关闭 HideIslandWhenFullscreen 清空记忆 -> 前台切到 Shell_TrayWnd
+        // 临时焦点且背后仍有全屏窗 -> 重新开启 HideIslandWhenFullscreen（allowBaselineScan=false）
+        // 不得复活旧全屏压制；仅当全屏窗重新成为前台时通过 O(1) 路径立即命中。
+        {
+            FullscreenGuard toggleGuard;
+            EvaluationInput fsFgInput{};
+            fsFgInput.enabled = true;
+            fsFgInput.islandMonitor = primaryMonId;
+            fsFgInput.islandMonitorBounds = primaryBounds;
+            fsFgInput.foreground = bgBorderlessFs;
+            const auto initialFs = evaluateWithOptionalBaseline(toggleGuard, fsFgInput, false, zOrder);
+            CHECK(initialFs.active);
+            CHECK(toggleGuard.triggerWindow() == 0x5002);
+
+            // 关闭 HideIslandWhenFullscreen 清空记忆
+            toggleGuard.reset();
+            EvaluationInput disabledInput = fsFgInput;
+            disabledInput.enabled = false;
+            const auto disabledRes = evaluateWithOptionalBaseline(toggleGuard, disabledInput, false, zOrder);
+            CHECK(!disabledRes.active);
+            CHECK(disabledRes.fullscreenDetected);
+            CHECK(toggleGuard.triggerWindow() == 0);
+
+            // 前台切换到 Shell_TrayWnd 临时焦点，背后全屏窗仍在 Z 序中
+            WindowSnapshot trayFg{};
+            trayFg.handle = 0x5099;
+            trayFg.exists = true;
+            trayFg.visible = true;
+            trayFg.monitor = primaryMonId;
+            trayFg.role = WindowRole::SystemTransient;
+            trayFg.bounds = Rect{0, 1040, 1920, 1080};
+
+            EvaluationInput reenableTrayInput{};
+            reenableTrayInput.enabled = true;
+            reenableTrayInput.islandMonitor = primaryMonId;
+            reenableTrayInput.islandMonitorBounds = primaryBounds;
+            reenableTrayInput.foreground = trayFg;
+            const std::vector<WindowSnapshot> trayZOrder{trayFg, bgBorderlessFs};
+
+            const auto reenabledUnderTray = evaluateWithOptionalBaseline(
+                toggleGuard, reenableTrayInput, false, trayZOrder);
+            CHECK(!reenabledUnderTray.active);
+            CHECK(toggleGuard.triggerWindow() == 0);
+
+            // 当全屏窗本身切回前台时，无需基线扫描即可通过 O(1) 路径立即恢复压制
+            const auto foregroundAgain = evaluateWithOptionalBaseline(
+                toggleGuard, fsFgInput, false, trayZOrder);
+            CHECK(foregroundAgain.active);
+            CHECK(toggleGuard.triggerWindow() == 0x5002);
+        }
+
+        // 全屏窗口关闭后自动退出抑制
+        WindowSnapshot closedFs = bgBorderlessFs;
+        closedFs.exists = false;
+        closedFs.visible = false;
+        evalIn.remembered = closedFs;
+        const auto afterExit = evaluateWithOptionalBaseline(guard, evalIn, false, zOrder);
+        CHECK(!afterExit.active);
+        CHECK(afterExit.reason == TransitionReason::ExitedTargetInvalid);
+    }
 }
 
 } // namespace

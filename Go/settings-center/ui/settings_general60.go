@@ -125,7 +125,6 @@ func (a *App) generalWindow60(p *Palette, x, y, w float32) float32 {
 	rows := []leafToggleRow{
 		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
 		{"设置开场动画", "打开控制中心时播放动画，点击可跳过。", "StartupSignatureEnabled", true},
-		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	}
 	card60(&t, x, y, w, float32(len(rows))*themes.RowHeight56+generalChoiceH60(w, 4), themes.RadiusCard60)
 	for _, row := range rows {

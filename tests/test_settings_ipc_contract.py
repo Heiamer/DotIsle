@@ -136,8 +136,10 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         self.assertIn('"MotionGap", motionGap.Fallback, motionGap.Min, motionGap.Max', pages_island)
         self.assertIn('{L"MotionGap",0,24}', model_cpp)
 
-        # SpringMass: fractional step commit helper used in islandRange
-        self.assertIn("islandRangeCommitValue(min, max, f)", pages_island)
+        # 每行使用自己的范围保留 SpringMass 小数精度，再映射为规范嵌套配置提交。
+        self.assertIn("islandRangeCommitValue(row.min, row.max, f)", pages_island)
+        self.assertIn("islandRangeCommitPayload(row.key,", pages_island)
+        self.assertIn("a.pushNative(commitKey, commitVal)", pages_island)
 
         # OffsetMilliseconds: [-10000, 10000] aligned across settings_merge, prefs, and model.cpp
         self.assertIn("std::abs(data.GetNumber())<=10000", model_cpp)

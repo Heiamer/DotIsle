@@ -77,6 +77,7 @@ func (a *App) shelfOverviewStrip60(t *tokens60, x, y, w float32, clipSnap map[st
 		cx := x + float32(i)*(cw+gap)
 		a.renderShelfSummaryCard60(t, cx, y, cw, cardH, i, c.icon, c.title, c.value, c.meta, c.tone)
 		toggle60(t, cx+cw-52, y+(cardH-24)/2, c.on, func() {
+			a.retainDisabledPage60 = PageShelf60
 			a.pushNative(c.key, !c.on)
 		}).Disabled(!canAct).Label(c.toggle)
 	}

@@ -404,7 +404,8 @@ void paintShell(SkCanvas& canvas, float dipW, float dipH, float dpiScale, const 
             fallback = desktop_glass::makeSyntheticPreviewBackdrop(pxW, pxH, shell.darkSurface);
             source = &fallback;
         }
-        const auto glass = desktop_glass::synthesizeGlassBackdrop(
+        static thread_local desktop_glass::GlassSynthesisCache skiaGlassCache{24u};
+        const auto& glass = skiaGlassCache.getOrSynthesize(
             *source, shell.material, shell.glassParams, shell.monet,
             shell.cornerRadius * static_cast<float>(source->width) / dipW, alpha,
             static_cast<float>(source->width) / dipW, shell.darkSurface,
