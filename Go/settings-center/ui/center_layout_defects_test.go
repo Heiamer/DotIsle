@@ -81,6 +81,56 @@ func TestHealthNavigationAndInPageToggleRetention(t *testing.T) {
 	_ = sent
 }
 
+// TestHubHealthReenableClearsLegacyDisabledModules 覆盖缺陷 #1 边界：
+// 当历史布局状态中 DisabledModules["hydration"] 或 DisabledModules["sedentary"] 为 true 时，
+// 在功能中心通过卡片的 onToggle 重新开启必须清除对应 DisabledModules 标记并下发 extensionSetEnabled。
+func TestHubHealthReenableClearsLegacyDisabledModules(t *testing.T) {
+	for _, tc := range []struct {
+		id     string
+		action string
+	}{
+		{id: "hydration", action: "启用喝水提醒"},
+		{id: "sedentary", action: "启用久坐提醒"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			a, tt := navigationTester60(t)
+			a.layout.DisabledModules = map[string]bool{tc.id: true}
+			reminders := map[string]any{
+				"hydration": map[string]any{"enabled": tc.id == "hydration"},
+				"sedentary": map[string]any{"enabled": tc.id == "sedentary"},
+			}
+			packet := map[string]any{
+				"settings":        map[string]any{"MailExtensionEnabled": false},
+				"reminderPlugins": reminders,
+			}
+			a.ApplyPacket(packet, true, "")
+			tt.Frame()
+
+			if a.hubModuleEnabled(tc.id) {
+				t.Fatalf("DisabledModules[%q]=true 时 hubModuleEnabled 应为 false", tc.id)
+			}
+
+			var cmds []map[string]any
+			a.onCommand = func(cmd string, v any) {
+				if cmd == "extensionSetEnabled" {
+					cmds = append(cmds, v.(map[string]any))
+				}
+			}
+
+			clickHubAction(t, tt, "筛选 健康与生态", tc.action)
+			if a.layout.DisabledModules[tc.id] {
+				t.Fatalf("在功能中心点击开启 %q 后未清除 DisabledModules 遗留状态", tc.id)
+			}
+			if len(cmds) != 1 || cmds[0]["id"] != tc.id || cmds[0]["enabled"] != true {
+				t.Fatalf("在功能中心开启 %q 下发命令错误: %+v", tc.id, cmds)
+			}
+			if !a.hubModuleEnabled(tc.id) {
+				t.Fatalf("清除 DisabledModules[%q] 且后端插件已启用后，hubModuleEnabled 应恢复为 true", tc.id)
+			}
+		})
+	}
+}
+
 // TestShelfHubDualDisableAndInPageRetention 覆盖缺陷 #2：
 // 功能中心关闭暂存架必须同时关闭 FileShelfEnabled 与 ClipboardHistoryEnabled，
 // 且在暂存页内关闭文件暂存架时不得立即踢出当前页。
