@@ -1952,7 +1952,6 @@ struct Host {
                 MONITORINFO mi{sizeof(mi)};
                 bool hasMi = GetMonitorInfoW(curMon, &mi) != FALSE;
                 const UINT monDpi = queryMonitorDpiOrFallback(curMon, dpi);
-                const float sc = render_lifecycle::dpiScale(monDpi);
                 const auto dragSnap = hasMi ? evaluateWin32DragSnap(cursor, curMon, monDpi) : mm_runtime::DragSnapResult{};
                 double tbPct = dragSnap.taskbarPosPct;
                 const bool nearTaskbar = dragSnap.nearTaskbar;
