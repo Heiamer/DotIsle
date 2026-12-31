@@ -4718,10 +4718,21 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                            static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
                     host.settings.send(L"shelfRemove", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
                     SetEvent(host.settings.wake.value);
+                } else if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::OpenItem &&
+                           shelfAction.itemIndex >= 0 &&
+                           static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
+                    host.settings.send(L"shelfOpen", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
+                    SetEvent(host.settings.wake.value);
                 }
                 host.dirty = true;
                 return 0;
             }
+        } else if (message == WM_LBUTTONUP && self->shelfPress.active()) {
+            self->shelfPress.reset();
+            self->pressed = Control::none;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            host.dirty = true;
+            return 0;
         }
         if (self->expanded && inCard && card.card == Card::todo && !card.todoRows.empty()) {
             const int rowHit = expanded_dispatch::hitTestTodoRowIndex(
@@ -5242,10 +5253,21 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                            static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
                     host.settings.send(L"shelfRemove", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
                     SetEvent(host.settings.wake.value);
+                } else if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::OpenItem &&
+                           shelfAction.itemIndex >= 0 &&
+                           static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
+                    host.settings.send(L"shelfOpen", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
+                    SetEvent(host.settings.wake.value);
                 }
                 host.dirty = true;
                 return 0;
             }
+        } else if (message == WM_LBUTTONUP && self->shelfPress.active()) {
+            self->shelfPress.reset();
+            self->pressed = Control::none;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            host.dirty = true;
+            return 0;
         }
         if (self->expanded && inCard && card.card == Card::todo && !card.todoRows.empty()) {
             const int rowHit = expanded_dispatch::hitTestTodoRowIndex(

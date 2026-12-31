@@ -2,6 +2,7 @@
 #include "desktop_widget_scheduler.h"
 #include "desktop_render_cache.h"
 #include "expanded_card_dispatch_core.h"
+#include "../include/music.h"
 #include "frame_pacing_core.h"
 
 #include <array>
@@ -411,6 +412,29 @@ void testExpandedCardDispatchAndPrimaryFramePacing() {
         const auto itemRel = resolveShelfReleaseAction(itemPress, itemHit, 3);
         check(itemRel.kind == ShelfReleaseActionKind::OpenItem && itemRel.itemIndex == 0 && itemRel.consumed,
               "expanded_dispatch: shelf item release consumes event instead of collapsing card");
+    }
+
+    // 展开态输入必须与实际渲染坐标一致，覆盖行边界、删除热区与清空按钮外侧。
+    {
+        using namespace island::expanded_dispatch;
+        const auto second = resolveTodoSurfaceAction(true, 3, 0, 404.f, 50.f, 85.f);
+        check(second.kind == TodoSurfaceActionKind::Complete && second.itemIndex == 1,
+              "expanded_dispatch: rendered second todo row operates on second item");
+        check(hitTestTodoRowIndex(true, 3, 404.f, 20.f, 50.f) == 0,
+              "expanded_dispatch: top edge of rendered first todo row remains clickable");
+        check(hitTestTodoRowIndex(true, 1, 404.f, 50.f, 100.f) == -1,
+              "expanded_dispatch: empty todo rows have no hover target");
+        const auto item = hitTestShelfCard(true, 3, 404.f, 0.f, 50.f, 50.f);
+        check(item.kind == ShelfHitKind::ItemCard && item.itemIndex == 0,
+              "expanded_dispatch: top edge of rendered shelf item remains clickable");
+        const auto delBox = island::ActivityLayout::ShelfGrid::deleteHitBox(
+            island::ActivityLayout::ShelfGrid::cardBox(0, 0.f));
+        const auto del = hitTestShelfCard(true, 3, 404.f, 0.f,
+            delBox.left + delBox.width / 2.f, delBox.top + delBox.height / 2.f);
+        check(del.kind == ShelfHitKind::DeleteButton && del.itemIndex == 0,
+              "expanded_dispatch: rendered shelf delete button matches its hit target");
+        check(hitTestShelfCard(true, 3, 404.f, 0.f, 290.f, 28.f).kind == ShelfHitKind::None,
+              "expanded_dispatch: clicking outside rendered clear button never clears all files");
     }
 
     // 缺陷 #10：顶部 5px 隐藏微条与 14px 迷你胶囊收起态帧率门控（严禁后台 30FPS 空转）

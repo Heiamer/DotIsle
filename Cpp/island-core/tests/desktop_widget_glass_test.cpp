@@ -327,6 +327,37 @@ int main() {
         expect(cache.size() <= 8u, "GlassSynthesisCache enforces bounded LRU capacity");
     }
 
+    // 大图局部像素和莫奈底色变化都必须使缓存失效，结果须与直接合成逐像素相同。
+    {
+        BgraImage bg;
+        bg.width = bg.height = 164;
+        bg.pixels.assign(164u * 164u * 4u, 180u);
+        GlassParams p{};
+        p.blur = 0.f;
+        p.tintStrength = 0.1f;
+        MonetPalette monet{};
+        GlassSynthesisCache cache;
+        const auto initial = cache.getOrSynthesize(bg, WidgetMaterialKind::LiquidGlass, p, monet, 4.f).image.pixels;
+        const std::size_t pixel = (82u * 164u + 82u) * 4u;
+        bg.pixels[pixel] = bg.pixels[pixel + 1u] = bg.pixels[pixel + 2u] = 1u;
+        const auto fresh = synthesizeGlassBackdrop(bg, WidgetMaterialKind::LiquidGlass, p, monet, 4.f).image.pixels;
+        const auto cached = cache.getOrSynthesize(bg, WidgetMaterialKind::LiquidGlass, p, monet, 4.f).image.pixels;
+        expect(initial != fresh && cached == fresh && cache.misses() == 2,
+               "glass cache detects an interior pixel update in a production-size backdrop");
+
+        BgraImage small;
+        small.width = small.height = 32;
+        small.pixels.assign(32u * 32u * 4u, 180u);
+        GlassSynthesisCache tintCache;
+        (void)tintCache.getOrSynthesize(small, WidgetMaterialKind::MonetFrost, p, monet, 4.f);
+        monet.lightTintRgb = 0xF02020u;
+        monet.darkTintRgb = 0x20F020u;
+        const auto tintFresh = synthesizeGlassBackdrop(small, WidgetMaterialKind::MonetFrost, p, monet, 4.f).image.pixels;
+        const auto tintCached = tintCache.getOrSynthesize(small, WidgetMaterialKind::MonetFrost, p, monet, 4.f).image.pixels;
+        expect(tintCached == tintFresh && tintCache.misses() == 2,
+               "glass cache invalidates when the Monet tint palette changes");
+    }
+
     std::printf("PASS: desktop_widget_glass_test\n");
     return 0;
 }

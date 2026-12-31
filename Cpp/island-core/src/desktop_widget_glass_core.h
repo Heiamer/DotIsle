@@ -1683,9 +1683,8 @@ inline std::uint64_t hashBackdropImage(const BgraImage& img) noexcept {
     const std::size_t n = img.pixels.size();
     mix(n);
     if (n == 0) return h;
-    // 兼顾精确度与 O(1) 小开销：小/中图（<=16KB）全扫，大图按均匀步长采样并固定纳入四角/中心/边缘
-    const std::size_t stride = n <= 16384u ? 4u : std::max<std::size_t>(4u, (n / 1024u) & ~std::size_t{3u});
-    for (std::size_t i = 0; i + 3u < n; i += stride) {
+    // 每个像素都参与哈希，确保局部背景变化不会复用旧底图。
+    for (std::size_t i = 0; i + 3u < n; i += 4u) {
         const std::uint32_t px =
             static_cast<std::uint32_t>(img.pixels[i]) |
             (static_cast<std::uint32_t>(img.pixels[i + 1u]) << 8) |
@@ -1726,6 +1725,9 @@ struct GlassSynthesisCacheKey {
     std::int32_t dpiScaleQ = 0;
     std::int8_t forcedDarkTri = -1; // -1=nullopt, 0=false, 1=true
     std::uint32_t monetAccent = 0;
+    std::uint32_t monetSeed = 0;
+    std::uint32_t monetLightTint = 0;
+    std::uint32_t monetDarkTint = 0;
     std::int32_t monetLumaQ = 0;
     bool monetPreferDark = false;
     bool cursorHovered = false;
@@ -1769,6 +1771,9 @@ inline GlassSynthesisCacheKey makeGlassSynthesisCacheKey(
     key.dpiScaleQ = q1000(dpiScale);
     key.forcedDarkTri = forcedDark.has_value() ? (*forcedDark ? std::int8_t{1} : std::int8_t{0}) : std::int8_t{-1};
     key.monetAccent = monet.accentRgb;
+    key.monetSeed = monet.seedRgb;
+    key.monetLightTint = monet.lightTintRgb;
+    key.monetDarkTint = monet.darkTintRgb;
     key.monetLumaQ = q1000(monet.averageLuma);
     key.monetPreferDark = monet.preferDarkText;
     key.cursorHovered = cursorHighlight.active;

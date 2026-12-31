@@ -109,6 +109,9 @@ func (a *App) extensionEnabled(page int) bool {
 		}
 		return !a.startupWidgetsOff
 	case PageHydration60:
+		if !a.Shell60 {
+			return a.reminderPluginEnabled60("hydration")
+		}
 		return a.reminderPluginEnabled60("hydration") || a.reminderPluginEnabled60("sedentary")
 	case PageSedentary60:
 		if a.Shell60 {

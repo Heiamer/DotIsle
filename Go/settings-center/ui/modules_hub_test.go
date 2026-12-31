@@ -96,8 +96,17 @@ func TestHubReminderRoutes(t *testing.T) {
 				}
 				reminders[target.id] = map[string]any{"enabled": false}
 				a.ApplyPacket(packet, true, "")
-				if a.Page != PageIsland60 {
-					t.Fatal("disabled reminder remained open")
+				otherID := "hydration"
+				if target.id == otherID {
+					otherID = "sedentary"
+				}
+				otherEnabled := reminders[otherID].(map[string]any)["enabled"] == true
+				expectedPage := PageIsland60
+				if otherEnabled {
+					expectedPage = target.page
+				}
+				if a.Page != expectedPage {
+					t.Fatalf("关闭一项后健康页状态错误: page=%d want=%d otherEnabled=%v", a.Page, expectedPage, otherEnabled)
 				}
 			})
 		}

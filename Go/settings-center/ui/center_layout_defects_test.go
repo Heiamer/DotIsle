@@ -52,11 +52,14 @@ func TestHealthNavigationAndInPageToggleRetention(t *testing.T) {
 			sent = append(sent, v.(map[string]any))
 		}
 	}
-	if btn, ok := tt.AccessByRole(ui.RoleSwitch, "启用喝水提醒"); ok {
-		tt.ClickAt(btn.Bounds.Center())
-		tt.Frame()
-	} else {
-		a.retainDisabledPage60 = a.Page
+	btn, ok := tt.AccessByRole(ui.RoleButton, "喝水定时提醒")
+	if !ok || btn.Disabled {
+		t.Fatal("未找到可操作的喝水提醒开关")
+	}
+	tt.ClickAt(btn.Bounds.Center())
+	tt.Frame()
+	if len(sent) != 1 || sent[0]["id"] != "hydration" || sent[0]["enabled"] != false {
+		t.Fatalf("喝水提醒页内开关未下发关闭指令: %v", sent)
 	}
 	reminders["hydration"] = map[string]any{"enabled": false}
 	a.ApplyPacket(packet, true, "")
@@ -65,7 +68,16 @@ func TestHealthNavigationAndInPageToggleRetention(t *testing.T) {
 	}
 
 	// 再在页内关闭久坐，双关后由于页内防踢出标记仍在，不得立即踢回灵动岛页
-	a.retainDisabledPage60 = PageHydration60
+	tt.Frame()
+	btn, ok = tt.AccessByRole(ui.RoleButton, "久坐定时提醒")
+	if !ok || btn.Disabled {
+		t.Fatal("未找到可操作的久坐提醒开关")
+	}
+	tt.ClickAt(btn.Bounds.Center())
+	tt.Frame()
+	if len(sent) != 2 || sent[1]["id"] != "sedentary" || sent[1]["enabled"] != false {
+		t.Fatalf("久坐提醒页内开关未下发关闭指令: %v", sent)
+	}
 	reminders["sedentary"] = map[string]any{"enabled": false}
 	a.ApplyPacket(packet, true, "")
 	if a.Page != PageHydration60 {
@@ -78,7 +90,39 @@ func TestHealthNavigationAndInPageToggleRetention(t *testing.T) {
 	if a.Page != PageIsland60 {
 		t.Fatalf("双关后离开再重入健康页应回弹至 PageIsland60，实际 page=%d", a.Page)
 	}
-	_ = sent
+}
+
+// 页内重新开启此前在功能中心停用的提醒，必须清除布局中对应的禁用标记。
+func TestHealthInPageReenableClearsHubDisabledFlag(t *testing.T) {
+	a, tt := navigationTester60(t)
+	a.layout.DisabledModules = map[string]bool{"hydration": true}
+	reminders := map[string]any{
+		"hydration": map[string]any{"enabled": false},
+		"sedentary": map[string]any{"enabled": true},
+	}
+	packet := map[string]any{"settings": map[string]any{}, "reminderPlugins": reminders}
+	a.ApplyPacket(packet, true, "")
+	a.navigate(PageHydration60)
+	tt.Frame()
+	calls := 0
+	a.onCommand = func(cmd string, value any) {
+		payload, _ := value.(map[string]any)
+		if cmd != "reminderPluginConfigure" || payload["id"] != "hydration" || payload["enabled"] != true {
+			t.Fatalf("unexpected command %s %v", cmd, value)
+		}
+		calls++
+	}
+	btn, ok := tt.AccessByRole(ui.RoleButton, "喝水定时提醒")
+	if !ok || btn.Disabled {
+		t.Fatal("未找到可操作的喝水提醒开关")
+	}
+	tt.ClickAt(btn.Bounds.Center())
+	tt.Frame()
+	reminders["hydration"] = map[string]any{"enabled": true}
+	a.ApplyPacket(packet, true, "")
+	if calls != 1 || a.layout.DisabledModules["hydration"] || !a.hubModuleEnabled("hydration") {
+		t.Fatalf("页内开启后功能中心仍保留禁用态: calls=%d disabled=%v", calls, a.layout.DisabledModules)
+	}
 }
 
 // TestHubHealthReenableClearsLegacyDisabledModules 覆盖缺陷 #1 边界：

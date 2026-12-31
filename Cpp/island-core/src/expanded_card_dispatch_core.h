@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/music.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +16,7 @@ struct RectF {
     float height = 0.f;
 
     constexpr bool contains(float x, float y) const noexcept {
-        return x >= left && x <= left + width && y >= top && y <= top + height;
+        return x >= left && x < left + width && y >= top && y < top + height;
     }
 };
 
@@ -33,22 +34,19 @@ struct TodoSurfaceAction {
 
 /// 与 ActivityLayout::hit 一致的待办列表行命中计算（纯 C++23，供主岛、任务栏与侧边停靠共用）。
 /// 返回可视行偏移 [0, 2]，未命中返回 -1。
-constexpr int hitTestTodoRowIndex(
+inline int hitTestTodoRowIndex(
     bool isTodoCard,
     std::size_t todoCount,
     float cardWidth,
     float cardX,
     float cardY) noexcept {
     if (!isTodoCard || todoCount == 0) return -1;
-    if (cardX < 18.f || cardX > cardWidth - 18.f || cardY < 54.f || cardY >= 156.f) {
-        return -1;
-    }
-    const int row = static_cast<int>((cardY - 54.f) / 34.f);
-    return (row >= 0 && row < 3) ? row : -1;
+    const int row = ActivityLayout::todoRowAt(cardWidth, cardX, cardY);
+    return row >= 0 && static_cast<std::size_t>(row) < todoCount ? row : -1;
 }
 
 /// 根据滚动偏移与点击横坐标（右侧 96dp 为稍后提醒热区，其余为勾选完成）解析待办动作。
-constexpr TodoSurfaceAction resolveTodoSurfaceAction(
+inline TodoSurfaceAction resolveTodoSurfaceAction(
     bool isTodoCard,
     std::size_t todoCount,
     int todoScroll,
@@ -57,7 +55,7 @@ constexpr TodoSurfaceAction resolveTodoSurfaceAction(
     float cardY) noexcept {
     const int rowHit = hitTestTodoRowIndex(isTodoCard, todoCount, cardWidth, cardX, cardY);
     if (rowHit < 0) return {};
-    const int maxScroll = std::max(0, static_cast<int>(todoCount) - 3);
+    const int maxScroll = std::max(0, static_cast<int>(todoCount) - static_cast<int>(ActivityLayout::todoVisibleRows));
     const int start = std::clamp(todoScroll, 0, maxScroll);
     const int idx = start + rowHit;
     if (idx < 0 || static_cast<std::size_t>(idx) >= todoCount) return {};
@@ -70,31 +68,31 @@ constexpr TodoSurfaceAction resolveTodoSurfaceAction(
 
 /// 文件中转站（shelf:main）卡片网格几何常量（与 ActivityLayout::ShelfGrid 对齐）。
 struct ShelfGridGeometry {
-    static constexpr float kLeft = 18.f;
-    static constexpr float kTop = 58.f;
-    static constexpr float kCardW = 84.f;
-    static constexpr float kCardH = 82.f;
-    static constexpr float kGap = 8.f;
-    static constexpr float kDefaultCardWidth = 404.f;
+    static constexpr float kLeft = ActivityLayout::ShelfGrid::left;
+    static constexpr float kTop = ActivityLayout::ShelfGrid::top;
+    static constexpr float kCardW = ActivityLayout::ShelfGrid::cardW;
+    static constexpr float kCardH = ActivityLayout::ShelfGrid::cardH;
+    static constexpr float kGap = ActivityLayout::ShelfGrid::gap;
+    static constexpr float kDefaultCardWidth = ActivityLayout::width;
 
-    static constexpr RectF clearBox(float cardWidth = kDefaultCardWidth) noexcept {
-        return {cardWidth - 116.f, 16.f, 64.f, 24.f};
+    static RectF fromBox(const Box& box) noexcept {
+        return {box.left, box.top, box.width, box.height};
     }
 
-    static constexpr float maxScroll(float cardWidth, std::size_t count) noexcept {
-        if (count == 0) return 0.f;
-        const float content = static_cast<float>(count) * kCardW
-            + static_cast<float>(count - 1) * kGap;
-        const float view = std::max(1.f, cardWidth - kLeft * 2.f);
-        return std::max(0.f, content - view);
+    static RectF clearBox(float cardWidth = kDefaultCardWidth) noexcept {
+        return fromBox(ActivityLayout::shelfClearBox(cardWidth));
     }
 
-    static constexpr RectF cardBox(std::size_t index, float scrollX) noexcept {
-        return {kLeft + static_cast<float>(index) * (kCardW + kGap) - scrollX, kTop, kCardW, kCardH};
+    static float maxScroll(float cardWidth, std::size_t count) noexcept {
+        return ActivityLayout::ShelfGrid::maxScroll(cardWidth, count);
     }
 
-    static constexpr RectF deleteHitBox(RectF card) noexcept {
-        return {card.left + card.width - 24.f, card.top - 2.f, 26.f, 26.f};
+    static RectF cardBox(std::size_t index, float scrollX) noexcept {
+        return fromBox(ActivityLayout::ShelfGrid::cardBox(index, scrollX));
+    }
+
+    static RectF deleteHitBox(RectF card) noexcept {
+        return fromBox(ActivityLayout::ShelfGrid::deleteHitBox(Box{card.left, card.top, card.width, card.height}));
     }
 };
 
@@ -111,7 +109,7 @@ struct ShelfHitResult {
 };
 
 /// 判定展开态文件中转站卡片上的点击/悬停热区。
-constexpr ShelfHitResult hitTestShelfCard(
+inline ShelfHitResult hitTestShelfCard(
     bool isShelfCard,
     std::size_t tileCount,
     float cardWidth,
