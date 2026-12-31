@@ -113,22 +113,17 @@ func (a *App) openWidgetEditor(id string) {
 	a.pushToast("组件已移除")
 }
 
-func (a *App) saveWidgetEditor(e *widgetEditorState) {
-	if a.Win == nil || e.saving {
-		return
-	}
+func buildWidgetEditorUpdatePayload(e *widgetEditorState) (map[string]any, string) {
 	opacity, errOpacity := strconv.Atoi(strings.TrimSpace(e.opacity))
 	scale, errScale := strconv.Atoi(strings.TrimSpace(e.scale))
 	if errOpacity != nil || opacity < 5 || opacity > 100 || errScale != nil || scale < 75 || scale > 200 {
-		e.err = "不透明度请输入 5–100，缩放请输入 75–200"
-		return
+		return nil, "不透明度请输入 5–100，缩放请输入 75–200"
 	}
 	var value any = strings.TrimSpace(e.value)
 	if e.maximum > 0 {
 		n, err := strconv.Atoi(value.(string))
 		if err != nil || n < e.minimum || n > e.maximum {
-			e.err = "请输入有效范围内的整数"
-			return
+			return nil, "请输入有效范围内的整数"
 		}
 		value = n
 	} else if value != "" {
@@ -137,8 +132,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 		case "drive":
 			drive := strings.ToUpper(strings.TrimRight(text, ":/\\"))
 			if len(drive) != 1 || drive[0] < 'A' || drive[0] > 'Z' {
-				e.err = "请输入盘符，例如 D:"
-				return
+				return nil, "请输入盘符，例如 D:"
 			}
 			value = drive + ":"
 		case "date", "deadline":
@@ -147,8 +141,7 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 				layout += " 15:04"
 			}
 			if _, err := time.ParseInLocation(layout, text, time.Local); err != nil {
-				e.err = "日期或时间无效"
-				return
+				return nil, "日期或时间无效"
 			}
 		}
 	}
@@ -157,14 +150,12 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 		var err string
 		appItems, err = parseAppFolderEditorItems(e.appFolder.items)
 		if err != "" {
-			e.err = err
-			return
+			return nil, err
 		}
 	}
-	e.saving = true
 	config := map[string]any{}
-	for key, value := range e.config {
-		config[key] = value
+	for key, val := range e.config {
+		config[key] = val
 	}
 	config["title"] = e.title
 	if e.material == "colorCard" {
@@ -176,8 +167,26 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	if e.kind == "appFolder" {
 		config["items"] = appItems
 	}
+	return map[string]any{
+		"id":      e.id,
+		"config":  config,
+		"opacity": float64(opacity) / 100,
+		"scale":   float64(scale) / 100,
+	}, ""
+}
+
+func (a *App) saveWidgetEditor(e *widgetEditorState) {
+	if a.Win == nil || e.saving {
+		return
+	}
+	payload, errMsg := buildWidgetEditorUpdatePayload(e)
+	if errMsg != "" {
+		e.err = errMsg
+		return
+	}
+	e.saving = true
 	a.startAsync(func() {
-		reply, err := island.Request("widgetUpdate", map[string]any{"id": e.id, "config": config, "opacity": float64(opacity) / 100, "scale": float64(scale) / 100})
+		reply, err := island.Request("widgetUpdate", payload)
 		a.applyAsync(func() {
 			if a.widgetEditor != e {
 				return

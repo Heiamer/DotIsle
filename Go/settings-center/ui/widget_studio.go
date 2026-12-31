@@ -235,7 +235,7 @@ func (a *App) exportCurrentDeck() {
 			glass, _ = settings["DesktopWidgetGlass"].(map[string]any)
 		}
 	}
-	data, _, err := widgetdeck.ExportDeck(
+	data, deck, err := widgetdeck.ExportDeck(
 		"我的点屿桌搭 "+time.Now().Format("01-02"),
 		"由点屿控制中心导出的桌面小组件布局方案",
 		"DotIsle 用户",
@@ -245,6 +245,13 @@ func (a *App) exportCurrentDeck() {
 	if err != nil {
 		st.deckIsErr = true
 		st.deckStatus = "导出失败：" + err.Error()
+		a.pushToast(st.deckStatus)
+		a.requestRebuild()
+		return
+	}
+	if len(deck.Widgets) == 0 {
+		st.deckIsErr = true
+		st.deckStatus = "当前桌面没有可导出的小组件"
 		a.pushToast(st.deckStatus)
 		a.requestRebuild()
 		return

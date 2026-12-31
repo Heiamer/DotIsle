@@ -763,18 +763,18 @@ func TestWidgetEditorColorCardResetGlassClockAndPreviewCacheIsolation(t *testing
 	}
 	app.widgetEditor.value = "editorial"
 	app.widgetEditor.cardColor = "#2B6CB0"
-	app.saveWidgetEditor(app.widgetEditor)
-	foundUpdate := false
-	for _, c := range calls {
-		if c.action == "widgetUpdate" {
-			cfg, _ := c.payload["config"].(map[string]any)
-			if cfg != nil && cfg["faceStyle"] == "editorial" && cfg["cardColor"] == "#2B6CB0" {
-				foundUpdate = true
-			}
-		}
+	payload, errMsg := buildWidgetEditorUpdatePayload(app.widgetEditor)
+	if errMsg != "" || payload == nil {
+		t.Fatalf("buildWidgetEditorUpdatePayload failed: err=%q payload=%+v", errMsg, payload)
 	}
-	if !foundUpdate {
-		t.Fatalf("saveWidgetEditor did not emit expected faceStyle & cardColor update, calls=%+v", calls)
+	cfg, _ := payload["config"].(map[string]any)
+	if payload["id"] != "w-glass-1" || cfg == nil || cfg["faceStyle"] != "editorial" || cfg["cardColor"] != "#2B6CB0" {
+		t.Fatalf("buildWidgetEditorUpdatePayload did not produce expected faceStyle & cardColor update: %+v", payload)
+	}
+	badEditor := *app.widgetEditor
+	badEditor.opacity = "3"
+	if badPayload, badErr := buildWidgetEditorUpdatePayload(&badEditor); badErr == "" || badPayload != nil {
+		t.Fatalf("expected invalid opacity to fail validation: err=%q payload=%+v", badErr, badPayload)
 	}
 
 	// 3) widgetTheme 在 default 与 macos 间切换写回 DesktopWidgetGlass.widgetTheme
@@ -782,8 +782,8 @@ func TestWidgetEditorColorCardResetGlassClockAndPreviewCacheIsolation(t *testing
 	app.updateWidgetGlass(map[string]any{"widgetTheme": "macos"})
 	foundTheme := false
 	for _, c := range calls {
-		if c.action == "update" {
-			if glass, ok := c.payload["DesktopWidgetGlass"].(map[string]any); ok && glass["widgetTheme"] == "macos" {
+		if c.action == "update" && c.payload["key"] == "DesktopWidgetGlass" {
+			if glass, ok := c.payload["value"].(map[string]any); ok && glass["widgetTheme"] == "macos" {
 				foundTheme = true
 			}
 		}
