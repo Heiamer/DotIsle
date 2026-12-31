@@ -277,6 +277,56 @@ int main() {
         expect(newMoon.illumination < 0.05, "Lunar New Year new moon illumination < 5%");
     }
 
+    // 9. 缺陷 #9：液态玻璃合成缓存（GlassSynthesisCache）命中、失效与容量上限校验
+    {
+        BgraImage bgA;
+        bgA.width = 48;
+        bgA.height = 48;
+        bgA.pixels.assign(48u * 48u * 4u, 180u);
+        BgraImage bgB = bgA;
+        bgB.pixels[100] = 42u;
+
+        const std::uint64_t hashA1 = hashBackdropImage(bgA);
+        const std::uint64_t hashA2 = hashBackdropImage(bgA);
+        const std::uint64_t hashB = hashBackdropImage(bgB);
+        expect(hashA1 != 0 && hashA1 == hashA2, "backdrop hash is deterministic");
+        expect(hashA1 != hashB, "backdrop hash changes when pixels change");
+
+        GlassParams p{};
+        p.backdropMode = BackdropSampleMode::Wallpaper;
+        p.refraction = 0.7f;
+        p.dispersion = 0.25f;
+        p.blur = 0.65f;
+        p.saturation = 1.15f;
+        p.specularAngle = 45.f;
+        p.tintStrength = 0.14f;
+        p.borderEnabled = true;
+
+        MonetPalette monet = extractMonetPalette(bgA);
+        GlassSynthesisCache cache(8u);
+
+        const auto& res1 = cache.getOrSynthesize(bgA, WidgetMaterialKind::LiquidGlass, p, monet, 16.f, 1.0f, 1.0f, std::nullopt, {});
+        const auto& res2 = cache.getOrSynthesize(bgA, WidgetMaterialKind::LiquidGlass, p, monet, 16.f, 1.0f, 1.0f, std::nullopt, {});
+        expect(cache.misses() == 1 && cache.hits() == 1 && res1.image.valid() && res1.image.pixels == res2.image.pixels,
+               "GlassSynthesisCache hits on identical key without re-synthesizing");
+
+        // 悬停高光移动、背景像素变更均触发失效重算
+        CursorHighlight hover{true, 0.8f, 0.2f, 0.85f};
+        (void)cache.getOrSynthesize(bgA, WidgetMaterialKind::LiquidGlass, p, monet, 16.f, 1.0f, 1.0f, std::nullopt, hover);
+        expect(cache.misses() == 2, "GlassSynthesisCache misses when cursor specular moves");
+
+        (void)cache.getOrSynthesize(bgB, WidgetMaterialKind::LiquidGlass, p, monet, 16.f, 1.0f, 1.0f, std::nullopt, {});
+        expect(cache.misses() == 3, "GlassSynthesisCache misses when backdrop pixels change");
+
+        // 超出容量上限自动 LRU 淘汰，防止内存无界增长
+        for (int i = 0; i < 16; ++i) {
+            BgraImage bgLoop = bgA;
+            bgLoop.pixels[0] = static_cast<std::uint8_t>(i * 13);
+            (void)cache.getOrSynthesize(bgLoop, WidgetMaterialKind::LiquidGlass, p, monet, 16.f, 1.0f, 1.0f, std::nullopt, {});
+        }
+        expect(cache.size() <= 8u, "GlassSynthesisCache enforces bounded LRU capacity");
+    }
+
     std::printf("PASS: desktop_widget_glass_test\n");
     return 0;
 }

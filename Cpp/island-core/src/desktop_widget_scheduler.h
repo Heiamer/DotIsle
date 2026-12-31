@@ -270,17 +270,19 @@ inline constexpr std::uint32_t kOccludedTimedRecheckFloorMs = 2000u;
 
 /// 判定当前轮次是否需要执行全量 EnumWindows 遮挡检测：
 /// - 锁屏/电源挂起、关闭 pauseOnOccluded 或无可见组件时直接跳过；
-/// - 既无玻璃材质组件也无 Live 实时背景需求时，跳过冗余全量 EnumWindows。
+/// - 只要存在玻璃材质组件、Live 实时背景或含扫秒/高频定时的活跃组件，即执行遮挡检测，
+///   确保非玻璃扫秒时钟等定时组件在被全屏窗口遮挡时同样能进入休眠并在解除遮挡后恢复。
 [[nodiscard]] constexpr bool shouldCheckOcclusion(
     bool pauseOnOccluded,
     bool hasVisibleWidgets,
     bool anyGlassWidget,
     bool liveModeRequested,
-    bool sessionSuspended) noexcept {
+    bool sessionSuspended,
+    bool hasTimedOrAnimatedWidgets = false) noexcept {
     if (sessionSuspended || !pauseOnOccluded || !hasVisibleWidgets) {
         return false;
     }
-    return anyGlassWidget || liveModeRequested;
+    return anyGlassWidget || liveModeRequested || hasTimedOrAnimatedWidgets;
 }
 
 struct DesktopEffectiveWaitInput {

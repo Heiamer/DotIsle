@@ -711,6 +711,58 @@ void testSecondaryDpiAndCrossMonitorSideDockPayload() {
         CHECK(displayOnly.primaryValue.empty());
         CHECK(displayOnly.targetDisplayId == L"\\\\.\\DISPLAY3");
     }
+
+    // 4. 缺陷 #11：主屏 FullscreenGuard 冷启动/拓扑刷新可选 Z 序基线扫描
+    {
+        using namespace island::fullscreen;
+        FullscreenGuard guard;
+        const MonitorId primaryMonId = 1001;
+        const MonitorId secondaryMonId = 2002;
+        const Rect primaryBounds{0, 0, 1920, 1080};
+
+        // 冷启动时前台焦点在副屏普通窗口上，主屏上已有无边框全屏游戏
+        WindowSnapshot fgSecondary{};
+        fgSecondary.handle = 0x5001;
+        fgSecondary.exists = true;
+        fgSecondary.visible = true;
+        fgSecondary.monitor = secondaryMonId;
+        fgSecondary.bounds = Rect{2000, 120, 2800, 700};
+
+        WindowSnapshot bgBorderlessFs{};
+        bgBorderlessFs.handle = 0x5002;
+        bgBorderlessFs.exists = true;
+        bgBorderlessFs.visible = true;
+        bgBorderlessFs.monitor = primaryMonId;
+        bgBorderlessFs.bounds = primaryBounds;
+
+        EvaluationInput evalIn{};
+        evalIn.enabled = true;
+        evalIn.islandMonitor = primaryMonId;
+        evalIn.islandMonitorBounds = primaryBounds;
+        evalIn.foreground = fgSecondary;
+
+        const std::vector<WindowSnapshot> zOrder{fgSecondary, bgBorderlessFs};
+
+        // 常态帧不带基线扫描：保持 O(1) 零全枚举，返回 Inactive
+        const auto noBaseline = evaluateWithOptionalBaseline(guard, evalIn, false, zOrder);
+        CHECK(!noBaseline.active);
+        CHECK(noBaseline.reason == TransitionReason::Inactive);
+
+        // 冷启动/拓扑刷新开启基线扫描：立即识别主屏无边框全屏并建立记忆
+        const auto withBaseline = evaluateWithOptionalBaseline(guard, evalIn, true, zOrder);
+        CHECK(withBaseline.active);
+        CHECK(withBaseline.triggerWindow == 0x5002);
+        CHECK(withBaseline.reason == TransitionReason::EnteredFromZOrderBaseline);
+
+        // 全屏窗口关闭后自动退出抑制
+        WindowSnapshot closedFs = bgBorderlessFs;
+        closedFs.exists = false;
+        closedFs.visible = false;
+        evalIn.remembered = closedFs;
+        const auto afterExit = evaluateWithOptionalBaseline(guard, evalIn, false, zOrder);
+        CHECK(!afterExit.active);
+        CHECK(afterExit.reason == TransitionReason::ExitedTargetInvalid);
+    }
 }
 
 } // namespace

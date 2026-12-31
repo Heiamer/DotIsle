@@ -4892,7 +4892,8 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                 (d.glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS && mat == desktop_glass::WidgetMaterialKind::LiquidGlass)
                     ? std::optional<bool>(effectiveMonet.averageLuma < 0.78f)
                     : std::nullopt;
-            glassRes = desktop_glass::synthesizeGlassBackdrop(
+            static thread_local desktop_glass::GlassSynthesisCache d2dGlassCache{24u};
+            glassRes = d2dGlassCache.getOrSynthesize(
                 *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity, dpiScale,
                 forcedDark, desktop_glass::CursorHighlight{d.hovered, d.cursorNormX, d.cursorNormY, 0.85f});
             hasGlassSurface = glassRes.image.valid();
@@ -5196,6 +5197,16 @@ struct WidgetWindow {
     RECT bounds() const { return {x, y, x + pixels().cx, y + pixels().cy}; }
     bool dirty = true;
     bool hasPaintedOnce = false;
+    bool backdropCacheValid = false;
+    std::uint64_t backdropCacheGen = 0;
+    std::uint64_t backdropCacheLiveFrame = 0;
+    int backdropCacheX = 0;
+    int backdropCacheY = 0;
+    int backdropCacheW = 0;
+    int backdropCacheH = 0;
+    desktop_glass::BackdropSampleMode backdropCacheMode = desktop_glass::BackdropSampleMode::Wallpaper;
+    desktop_glass::BgraImage cachedSampledBackdrop;
+    desktop_glass::MonetPalette cachedMonetPalette;
     bool clipboardListening = false;
     bool captureExcluded = false;
     ULONGLONG lastDragPaintMs = 0;
@@ -7603,7 +7614,13 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
                 if (auto wObj = namedObj(parsedRoot, L"weather")) {
                     const int wCode = static_cast<int>(wObj.GetNamedNumber(L"code", 0.0));
-                    stackCtx.weatherAlert = (wCode >= 65 && wCode <= 99);
+                    bool weatherAlertsEnabled = true;
+                    if (auto sObj = namedObj(parsedRoot, L"settings")) {
+                        if (auto v = sObj.TryLookup(L"WeatherAlertsEnabled"); v && v.ValueType() == JsonValueType::Boolean) {
+                            weatherAlertsEnabled = v.GetBoolean();
+                        }
+                    }
+                    stackCtx.weatherAlert = desktop_widget::shouldTriggerWeatherAlert(wCode, weatherAlertsEnabled);
                 }
 
                 std::map<std::string, std::vector<desktop_widget::SmartStackAutoCandidate>> stackCandidates;
@@ -7782,6 +7799,16 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             }
 
             const bool liveModeRequested = (glassParams.backdropMode == desktop_glass::BackdropSampleMode::Live);
+            bool anyTimedOrAnimatedWidget = false;
+            for (const auto& [id, ww] : windows) {
+                if (!ww || !ww->hwnd || !ww->stackVisible) continue;
+                const auto gran = desktop_widget::classifyWidgetSweepGranularity(
+                    ww->kind, ww->size, safeField(ww->config, L"faceStyle"));
+                if (gran != desktop_widget::TimeGranularity::None || !ww->previousClock.empty()) {
+                    anyTimedOrAnimatedWidget = true;
+                    break;
+                }
+            }
             // 全屏/最大化窗口遮挡智能休眠：顶层速览态强制绕过遮挡休眠，确保呼出即清晰渲染
             bool occludedSleep = false;
             if (!g_quickPeek.bypassOcclusionSleep() && desktop_widget::shouldCheckOcclusion(
@@ -7789,7 +7816,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     !visibleWidgetRects.empty(),
                     anyGlassWidget,
                     liveModeRequested,
-                    sessionSuspended)) {
+                    sessionSuspended,
+                    anyTimedOrAnimatedWidget)) {
                 const auto occluders = desktop_glass::Win32DesktopBackdropService::collectOccluderWindows(selfHwnds);
                 occludedSleep = desktop_glass::areAllWidgetsOccluded(visibleWidgetRects, occluders);
             }
@@ -7865,13 +7893,41 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         const auto pxSz = ww->pixels();
                         const auto matKind = desktop_glass::parseMaterialKind(ww->material, systemDark);
                         if (desktop_glass::materialNeedsBackdrop(matKind)) {
-                            const RECT sr{ww->x, ww->y, ww->x + pxSz.cx, ww->y + pxSz.cy};
-                            if (backdropService.sampleBackdropForRect(
-                                    wic.Get(), sr,
-                                    static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cx)),
-                                    static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cy)),
-                                    glassParams.backdropMode, sampledBackdrop, rd.monetPalette)) {
-                                rd.backdrop = &sampledBackdrop;
+                            const std::uint64_t curBackdropGen = backdropService.generation();
+                            const std::uint64_t curLiveFrame = (glassParams.backdropMode == desktop_glass::BackdropSampleMode::Live) ? liveCaptureFrame : 0ULL;
+                            const bool cacheHit = ww->backdropCacheValid &&
+                                ww->cachedSampledBackdrop.valid() &&
+                                ww->backdropCacheGen == curBackdropGen &&
+                                ww->backdropCacheLiveFrame == curLiveFrame &&
+                                ww->backdropCacheX == ww->x &&
+                                ww->backdropCacheY == ww->y &&
+                                ww->backdropCacheW == pxSz.cx &&
+                                ww->backdropCacheH == pxSz.cy &&
+                                ww->backdropCacheMode == glassParams.backdropMode;
+                            if (cacheHit) {
+                                rd.backdrop = &ww->cachedSampledBackdrop;
+                                rd.monetPalette = ww->cachedMonetPalette;
+                            } else {
+                                const RECT sr{ww->x, ww->y, ww->x + pxSz.cx, ww->y + pxSz.cy};
+                                if (backdropService.sampleBackdropForRect(
+                                        wic.Get(), sr,
+                                        static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cx)),
+                                        static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cy)),
+                                        glassParams.backdropMode, sampledBackdrop, rd.monetPalette)) {
+                                    ww->cachedSampledBackdrop = std::move(sampledBackdrop);
+                                    ww->cachedMonetPalette = rd.monetPalette;
+                                    ww->backdropCacheGen = curBackdropGen;
+                                    ww->backdropCacheLiveFrame = curLiveFrame;
+                                    ww->backdropCacheX = ww->x;
+                                    ww->backdropCacheY = ww->y;
+                                    ww->backdropCacheW = pxSz.cx;
+                                    ww->backdropCacheH = pxSz.cy;
+                                    ww->backdropCacheMode = glassParams.backdropMode;
+                                    ww->backdropCacheValid = true;
+                                    rd.backdrop = &ww->cachedSampledBackdrop;
+                                } else {
+                                    ww->backdropCacheValid = false;
+                                }
                             }
                         }
                         if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, effScale, &ww->renderSurface)) {

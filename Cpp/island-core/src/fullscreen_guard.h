@@ -317,4 +317,40 @@ constexpr bool allowLiveUpdates(const RuntimeGateInput& in) noexcept {
     return !in.manualHidden && !in.sessionLocked && !in.suppressedByFullscreen;
 }
 
+/// 带可选 Z 序基线扫描的单显示器全屏评估：
+/// - 常规路径直接执行 O(1) 前台+记忆窗口评估，不触发全枚举；
+/// - 仅在冷启动/拓扑重置等显式 allowBaselineScan=true 且常规评估未激活、当前无记忆窗口时，
+///   按 Z 序从候选快照中查找本显示器上已存在的合法全屏窗口（如焦点在副屏但主屏已有全屏游戏）并建立记忆基线。
+template <class CandidateRange>
+constexpr EvaluationResult evaluateWithOptionalBaseline(
+    FullscreenGuard& guard,
+    const EvaluationInput& in,
+    bool allowBaselineScan,
+    const CandidateRange& zOrderSnapshots) noexcept {
+    EvaluationResult res = guard.evaluate(in);
+    if (!allowBaselineScan || !in.enabled || res.active || guard.triggerWindow() != 0) {
+        return res;
+    }
+    for (const auto& snap : zOrderSnapshots) {
+        if (!snap.exists || !snap.visible || snap.minimized || snap.cloaked) continue;
+        if (snap.role == WindowRole::DotIsleSelf ||
+            snap.role == WindowRole::ControlCenter ||
+            snap.role == WindowRole::SystemTransient ||
+            snap.role == WindowRole::DesktopShell) {
+            continue;
+        }
+        if (in.islandMonitor != 0 && snap.monitor != in.islandMonitor) continue;
+        // 若 Z 序更靠前的是同显示器普通非全屏可见窗口，说明全屏窗口已被遮挡覆盖，停止向下扫描
+        if (isEligibleFullscreenWindow(snap, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx)) {
+            const EvaluationResult seeded = guard.seedFromBaseline(
+                snap, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx);
+            if (seeded.active) {
+                return seeded;
+            }
+        }
+        break;
+    }
+    return res;
+}
+
 } // namespace island::fullscreen

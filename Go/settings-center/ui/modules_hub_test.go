@@ -61,13 +61,21 @@ func TestHubReminderRoutes(t *testing.T) {
 					}
 				}
 				if !target.enabled {
-					a.navigate(target.page)
-					if a.Page != PageIsland60 {
-						t.Fatal("disabled reminder opened")
+					if !tc.water && !tc.sit {
+						a.navigate(target.page)
+						if a.Page != PageIsland60 {
+							t.Fatal("disabled reminder opened when both reminders are off")
+						}
+					} else {
+						a.navigate(target.page)
+						if a.Page != target.page {
+							t.Fatalf("combined health page should remain reachable when another reminder is enabled, got page=%d", a.Page)
+						}
+						a.navigate(PageIsland60)
 					}
 					tt.Frame()
 					clickHubAction(t, tt, "筛选 健康与生态", "启用"+target.name)
-					if calls != 1 || a.Page != PageModules60 || a.extensionEnabled(target.page) {
+					if calls != 1 || a.Page != PageModules60 || a.hubModuleEnabled(target.id) {
 						t.Fatalf("did not wait for reply, page=%d calls=%d", a.Page, calls)
 					}
 					reminders[target.id] = map[string]any{"enabled": true}

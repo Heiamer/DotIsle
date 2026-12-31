@@ -194,139 +194,147 @@ func sortTodosByTime60(items []goTodo) {
 
 func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date string, active bool) {
 	done := todoDone(todo, date)
-	row := ui.ButtonBase().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer), ui.Animate(&ui.Transition{Animation: ui.Snappy})).Label("待办：" + todo.Title)
-	hoveredSig := ui.NewSignal(false)
-	row.OnHover(func(in bool) { hoveredSig.Set(in) })
-	if active {
-		row.Style(s.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha)))
-	} else {
-		row.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
-	}
-	row.OnClick(func() {
-		if !done {
-			a.focusTaskID60 = todo.ID
-			a.todoFilter60 = 0
-			a.focusView60 = 0
-		}
-	})
-	row.Children(func() {
-		a.todoCheck60(t, todo, 10, (h-16)/2, done, active)
-		ink := t.text
-		weight := 400
-		if done {
-			ink = t.muted
-		} else if active {
-			weight = 500
-		}
-		titleX := float32(36)
-		label60(todo.Title, titleX, (h-18)/2, 13, ink, weight, w-210)
-
-		right := a.todoRowWhen60(todo, date, done, active)
-		now := a.now60()
-		tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
-		tag := ""
-		tagUrgency := 0 // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
-		if !done {
-			if todo.Daily {
-				tag = "每天"
-			} else if todo.Date == "" || todo.Date == date {
-				if todo.Time != "" {
-					tag = "今天 " + todo.Time
-					if due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+todo.Time, time.Local); err == nil {
-						diff := due.Sub(now)
-						if diff < 0 {
-							tagUrgency = 2
-						} else if diff <= 2*time.Hour {
-							tagUrgency = 1
-						}
-					}
-				} else {
-					tag = "今天"
-				}
-			} else if todo.Date < date {
-				tag = "已逾期"
-				tagUrgency = 2
-			} else if todo.Date == tomorrowStr {
-				tag = "明天"
-			} else if len(todo.Date) == 10 {
-				tag = todo.Date[5:]
-			} else {
-				tag = todo.Date
-			}
-		}
-		hovered := hoveredSig.Peek()
-		actionReserve := float32(12)
-		if hovered {
-			actionReserve = 48
-		}
-		rightEnd := w - actionReserve
-		rightW := float32(0)
-		if done || active {
-			rightW = textWidth60(right, 12) + 8
-			rightInk := t.muted
-			rightBold := false
-			if active && !done {
-				rightInk, rightBold = t.focus, true
-			}
-			rightLabel60(right, rightEnd-rightW, (h-16)/2, rightW, 12, rightInk, rightBold)
-		}
-
-		// §6.3 日期标签统一中性风格（bg.inset + secondary）；仅逾期用 sem.critical，2小时内用 sem.warning
-		if !done && tag != "" && !active {
-			tagColor := t.secondary
-			tagBg := Col(t.inset)
-			switch tagUrgency {
-			case 1:
-				tagColor = t.orange
-				tagBg = AlphaCol(t.orange, t.spec.SemTagBgAlpha())
-			case 2:
-				tagColor = t.red
-				tagBg = AlphaCol(t.red, t.spec.SemTagBgAlpha())
-			}
-			chipW := textWidth60(tag, 12) + 16
-			chipX := rightEnd - chipW
-			if rightW > 0 {
-				chipX = rightEnd - rightW - 10 - chipW
-			}
-			ui.Box().Style(s.Position(s.Absolute), s.Left(chipX), s.Top((h-22)/2), s.Width(chipW), s.Height(22), s.Radius(11), s.Background(tagBg)).IgnoreInput(true)
-			centered60(tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
-		}
-		// 保持子节点数量稳定，仅悬停时展示图钉与跳转箭头
-		pinAlpha := 0.0
-		if hovered {
-			pinAlpha = 0.85
-		}
-		pinColor := AlphaCol(t.secondary, pinAlpha)
-		if active && hovered {
-			pinColor = AlphaCol(t.focus, 1)
-		}
-		ui.Box().Style(s.Position(s.Absolute), s.Left(w-40), s.Top((h-14)/2), s.Width(14), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			if pinAlpha == 0 {
-				return
-			}
-			var pin ui.Path
-			pin.MoveTo(r.X+4, r.Y+2)
-			pin.LineTo(r.X+10, r.Y+2)
-			pin.LineTo(r.X+8.5, r.Y+7)
-			pin.LineTo(r.X+11, r.Y+9)
-			pin.LineTo(r.X+3, r.Y+9)
-			pin.LineTo(r.X+5.5, r.Y+7)
-			pin.Close()
-			pin.MoveTo(r.X+7, r.Y+9)
-			pin.LineTo(r.X+7, r.Y+13.5)
-			pc.StrokePath(&pin, 1.2, pinColor)
+	if a.todoEditID60 == todo.ID {
+		ui.Box().Key("todo-row-edit-"+todo.ID).Style(
+			s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+			s.Radius(themes.RadiusControl60), s.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha)),
+		).Children(func() {
+			inputW := max(float32(100), w-124)
+			todoInput60(t, 8, (h-30)/2, inputW, 30, "编辑待办标题", "输入待办标题…", &a.todoEditDraft60, func() {
+				a.saveEditedFocusTodo60(todo)
+			})
+			Button60(t, "todo-edit-save-"+todo.ID, w-108, (h-28)/2, 48, 28, "保存", "", ButtonKindPrimary, true, func() {
+				a.saveEditedFocusTodo60(todo)
+			}).Label("保存待办 " + todo.Title)
+			Button60(t, "todo-edit-cancel-"+todo.ID, w-54, (h-28)/2, 48, 28, "取消", "", ButtonKindSecondary, true, func() {
+				a.cancelEditFocusTodo60()
+			}).Label("取消编辑 " + todo.Title)
 		})
-		ui.Box().Style(s.Position(s.Absolute), s.Left(w-22), s.Top((h-14)/2), s.Width(13), s.Height(14)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			if !hovered {
-				return
+		return
+	}
+
+	const actionZoneW float32 = 62
+	rowBox := ui.Box().Key("todo-row-"+todo.ID).Style(
+		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+		s.Radius(themes.RadiusControl60), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	)
+	if active {
+		rowBox.Style(s.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha)))
+	} else {
+		rowBox.Style(s.Hover(s.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))))
+	}
+	rowBox.Children(func() {
+		rowBtn := ui.ButtonBase().Key("todo-row-main-"+todo.ID).Style(
+			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(max(float32(60), w-actionZoneW)), s.Height(h),
+			s.Radius(themes.RadiusControl60), s.Cursor(s.CursorPointer),
+		).Label("待办：" + todo.Title)
+		rowBtn.OnClick(func() {
+			if !done {
+				a.focusTaskID60 = todo.ID
+				a.todoFilter60 = 0
+				a.focusView60 = 0
 			}
-			var path ui.Path
-			path.MoveTo(r.X+1, r.Y+13)
-			path.LineTo(r.X+12, r.Y+1)
-			path.MoveTo(r.X+4, r.Y+1)
-			path.LineTo(r.X+12, r.Y+1)
-			path.LineTo(r.X+12, r.Y+9)
-			pc.StrokePath(&path, 1.2, Col(t.blue))
+		})
+		rowBtn.Children(func() {
+			a.todoCheck60(t, todo, 10, (h-16)/2, done, active)
+			ink := t.text
+			weight := 400
+			if done {
+				ink = t.muted
+			} else if active {
+				weight = 500
+			}
+			titleX := float32(36)
+			label60(todo.Title, titleX, (h-18)/2, 13, ink, weight, max(float32(60), w-226))
+
+			right := a.todoRowWhen60(todo, date, done, active)
+			now := a.now60()
+			tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
+			tag := ""
+			tagUrgency := 0 // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
+			if !done {
+				if todo.Daily {
+					tag = "每天"
+				} else if todo.Date == "" || todo.Date == date {
+					if todo.Time != "" {
+						tag = "今天 " + todo.Time
+						if due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+todo.Time, time.Local); err == nil {
+							diff := due.Sub(now)
+							if diff < 0 {
+								tagUrgency = 2
+							} else if diff <= 2*time.Hour {
+								tagUrgency = 1
+							}
+						}
+					} else {
+						tag = "今天"
+					}
+				} else if todo.Date < date {
+					tag = "已逾期"
+					tagUrgency = 2
+				} else if todo.Date == tomorrowStr {
+					tag = "明天"
+				} else if len(todo.Date) == 10 {
+					tag = todo.Date[5:]
+				} else {
+					tag = todo.Date
+				}
+			}
+			rightEnd := max(float32(60), w-actionZoneW-8)
+			rightW := float32(0)
+			if done || active {
+				rightW = textWidth60(right, 12) + 8
+				rightInk := t.muted
+				rightBold := false
+				if active && !done {
+					rightInk, rightBold = t.focus, true
+				}
+				rightLabel60(right, rightEnd-rightW, (h-16)/2, rightW, 12, rightInk, rightBold)
+			}
+
+			// §6.3 日期标签统一中性风格（bg.inset + secondary）；仅逾期用 sem.critical，2小时内用 sem.warning
+			if !done && tag != "" && !active {
+				tagColor := t.secondary
+				tagBg := Col(t.inset)
+				switch tagUrgency {
+				case 1:
+					tagColor = t.orange
+					tagBg = AlphaCol(t.orange, t.spec.SemTagBgAlpha())
+				case 2:
+					tagColor = t.red
+					tagBg = AlphaCol(t.red, t.spec.SemTagBgAlpha())
+				}
+				chipW := textWidth60(tag, 12) + 16
+				chipX := rightEnd - chipW
+				if rightW > 0 {
+					chipX = rightEnd - rightW - 10 - chipW
+				}
+				ui.Box().Style(s.Position(s.Absolute), s.Left(chipX), s.Top((h-22)/2), s.Width(chipW), s.Height(22), s.Radius(11), s.Background(tagBg)).IgnoreInput(true)
+				centered60(tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
+			}
+		})
+
+		// 右侧独立可交互操作按钮：编辑与删除，不与整行关联点击冲突
+		editBtn := ui.ButtonBase().Key("todo-edit-"+todo.ID).Style(
+			s.Position(s.Absolute), s.Left(w-56), s.Top((h-24)/2), s.Width(24), s.Height(24),
+			s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverFill60(t))),
+		).Label("编辑待办 " + todo.Title).Tooltip("编辑待办")
+		editBtn.OnClick(func() {
+			a.startEditFocusTodo60(todo)
+		})
+		editBtn.Children(func() {
+			icon60("edit", 5, 5, 14, t.secondary).IgnoreInput(true)
+		})
+
+		delBtn := ui.ButtonBase().Key("todo-delete-"+todo.ID).Style(
+			s.Position(s.Absolute), s.Left(w-28), s.Top((h-24)/2), s.Width(24), s.Height(24),
+			s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(AlphaCol(t.red, 0.14))),
+		).Label("删除待办 " + todo.Title).Tooltip("删除待办")
+		delBtn.OnClick(func() {
+			a.deleteFocusTodo60(todo)
+		})
+		delBtn.Children(func() {
+			icon60("delete", 5, 5, 14, t.red).IgnoreInput(true)
 		})
 	})
 }
@@ -382,6 +390,64 @@ func parseTodoColor60(text string) uint32 {
 		}
 	}
 	return value
+}
+
+func (a *App) startEditFocusTodo60(todo goTodo) {
+	a.todoEditID60 = todo.ID
+	a.todoEditDraft60 = todo.Title
+	a.requestRebuild()
+}
+
+func (a *App) cancelEditFocusTodo60() {
+	a.todoEditID60 = ""
+	a.todoEditDraft60 = ""
+	a.requestRebuild()
+}
+
+func (a *App) saveEditedFocusTodo60(todo goTodo) {
+	title := strings.TrimSpace(a.todoEditDraft60)
+	if title == "" {
+		a.cancelEditFocusTodo60()
+		return
+	}
+	color := todo.Color
+	if color == "" {
+		color = "#0088FF"
+	}
+	payload := map[string]any{
+		"id":      todo.ID,
+		"title":   title,
+		"date":    todo.Date,
+		"time":    todo.Time,
+		"content": todo.Content,
+		"daily":   todo.Daily,
+		"color":   color,
+	}
+	a.todoEditID60 = ""
+	a.todoEditDraft60 = ""
+	if a.onCommand != nil {
+		a.onCommand("todoSave", payload)
+		a.requestRebuild()
+		return
+	}
+	a.startAsync(func() {
+		reply, err := island.Request("todoSave", payload)
+		a.applyAsync(func() {
+			a.applyCommandReply("todoSave", reply, err)
+			a.Refresh()
+		})
+	})
+}
+
+func (a *App) deleteFocusTodo60(todo goTodo) {
+	if a.focusTaskID60 == todo.ID {
+		a.focusTaskID60 = ""
+	}
+	if a.todoEditID60 == todo.ID {
+		a.todoEditID60 = ""
+		a.todoEditDraft60 = ""
+	}
+	a.command("todoDelete", map[string]any{"id": todo.ID})
 }
 
 func (a *App) sendFocusTodo60(date string) {

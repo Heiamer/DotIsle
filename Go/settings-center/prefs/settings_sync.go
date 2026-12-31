@@ -657,9 +657,46 @@ func ApplyPartialSettingUpdateWithOptions(settings map[string]any, key string, v
 			next["LocalFolders"] = cloneJSONValue(value)
 			next["LocalFoldersConfigured"] = true
 		}
-	case "MotionRadius", "MotionDuration", "MotionCollapseDuration", "MotionGap",
-		"MotionLock", "SpringStiffness", "SpringDamping", "SpringMass":
-		next[key] = cloneJSONValue(value)
+	case "MotionRadius":
+		if f, ok := asFiniteFloat(value); ok {
+			ensureSubMap(next, "Motion")["Radius"] = f
+		}
+		delete(next, key)
+	case "MotionDuration":
+		if f, ok := asFiniteFloat(value); ok {
+			ensureSubMap(next, "Motion")["Duration"] = f
+		}
+		delete(next, key)
+	case "MotionCollapseDuration":
+		if f, ok := asFiniteFloat(value); ok {
+			ensureSubMap(next, "Motion")["CollapseDuration"] = f
+		}
+		delete(next, key)
+	case "MotionGap":
+		if f, ok := asFiniteFloat(value); ok {
+			ensureSubMap(next, "Motion")["Gap"] = f
+		}
+		delete(next, key)
+	case "MotionLock":
+		if b, ok := value.(bool); ok {
+			ensureSubMap(next, "Motion")["Lock"] = b
+		}
+		delete(next, key)
+	case "SpringStiffness":
+		if f, ok := asFiniteFloat(value); ok {
+			ensureSubMap(ensureSubMap(next, "Motion"), "Spring")["Stiffness"] = f
+		}
+		delete(next, key)
+	case "SpringDamping":
+		if f, ok := asFiniteFloat(value); ok {
+			ensureSubMap(ensureSubMap(next, "Motion"), "Spring")["Damping"] = f
+		}
+		delete(next, key)
+	case "SpringMass":
+		if f, ok := asFiniteFloat(value); ok {
+			ensureSubMap(ensureSubMap(next, "Motion"), "Spring")["Mass"] = f
+		}
+		delete(next, key)
 	case "dockMode":
 		if s, ok := value.(string); ok {
 			next["dockMode"] = s

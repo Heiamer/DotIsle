@@ -5,6 +5,7 @@
 
 namespace island {
 struct MediaPolicy {
+    bool enabled = true;
     bool selectedOnly = false, browser = false, onlineLyrics = true;
     uint16_t neteaseCdpPort = 9223;
     std::vector<std::wstring> selected, ignored, folders;

@@ -32,6 +32,7 @@ func (a *App) healthHead60(t *tokens60, x, y, w float32, id, icon, title, detail
 	heading60(title, x+68, y+16, 15, t.text, w-140)
 	label60(detail, x+68, y+38, 12, t.secondary, 400, w-140)
 	toggle60(t, x+w-themes.CardPad60-36, y+23, on, func() {
+		a.retainDisabledPage60 = a.Page
 		a.command("reminderPluginConfigure", map[string]any{"id": id, "enabled": !on})
 	}).Label(label).Disabled(!a.Connected)
 }

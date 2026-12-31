@@ -31,7 +31,7 @@ const (
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动、天气与备份。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 降雪 字体加载"},
+		{4, "启动与窗口", "启动、天气与备份。", "开机 开机启动 所在城市 城市 天气 降水 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 降雪 字体加载"},
 		{0, "外观与主题", "选择明暗主题、动态取色、对比度与动效。", "颜色 深色 壁纸 背景 莫奈 减少动态效果 增强颜色对比 取色来源 自定义"},
 		{tabHotkeys60, "快捷键", "录制、清空或恢复全局快捷键。", "全局快捷键 热键 录制 剪贴板 暂存架 专注计时 快速入会 AI 会话"},
 	}},
@@ -117,6 +117,16 @@ func searchSettings(query string, matches []uint8) []uint8 {
 
 func (a *App) searchSettings(query string, matches []uint8) []uint8 {
 	matches = searchSettings(query, matches)
+	if a.Shell60 && !a.hubModuleEnabled("shelf") {
+		filtered := matches[:0]
+		for _, tab := range matches {
+			if tab == tabShelfClipboardInbox {
+				continue
+			}
+			filtered = append(filtered, tab)
+		}
+		matches = filtered
+	}
 	if a.extensionEnabled(PageWidgets) && containsFold("小组件系统 桌面组件 概览组件 widgets", query) && !slices.Contains(matches, tabExtensions) {
 		matches = append(matches, tabExtensions)
 	}
@@ -154,6 +164,15 @@ func isUnifiedIslandSettingTab(tab uint8) bool {
 func (a *App) openSettingsSearchMatch(tab uint8) {
 	if a.Shell60 && isUnifiedIslandSettingTab(tab) {
 		a.openUnifiedIslandSetting(tab)
+		return
+	}
+	if a.Shell60 && tab == tabShelfClipboardInbox {
+		if a.hubModuleEnabled("shelf") {
+			a.shelfConfigOpen60 = true
+			a.navigate(PageShelf60)
+		} else {
+			a.navigate(PageModules60)
+		}
 		return
 	}
 	a.openSettings(tab)

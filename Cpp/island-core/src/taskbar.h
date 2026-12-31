@@ -110,11 +110,13 @@ fullscreen::WindowRole classifyFullscreenWindowRole(HWND hwnd, HWND selfWindow);
 fullscreen::WindowSnapshot collectFullscreenWindowSnapshot(HWND hwnd, HWND selfWindow);
 
 /// 使用触发窗口记忆状态机评估指定显示器当前是否应维持全屏免打扰。
+/// allowBaselineScan 仅在冷启动/拓扑重置等需要重建基线时置 true，常规路径保持 O(1) 零全枚举。
 fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
     HMONITOR monitor,
     HWND selfWindow,
     bool enabled,
-    fullscreen::FullscreenGuard& guard);
+    fullscreen::FullscreenGuard& guard,
+    bool allowBaselineScan = false);
 
 /// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台/记忆全屏覆盖）。
 bool shouldSuppressTaskbar(
