@@ -398,14 +398,23 @@ function DotIsle-ShowMonitorIdentify {
 # ---------------------------------------------------------------------------
 
 function DotIsle-InvokeMediaAction {
-    <# .SYNOPSIS 媒体控制：Toggle / Next / Previous / Seek（需 -Seconds）。 #>
+    <# .SYNOPSIS 媒体控制：Toggle / Next / Previous / Seek（需 -Seconds）/ Repeat / Shuffle / CycleSession。 #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('Toggle', 'Next', 'Previous', 'Seek')][string]$Action,
+        [Parameter(Mandatory)][ValidateSet('Toggle', 'Next', 'Previous', 'Seek', 'Repeat', 'Shuffle', 'CycleSession')][string]$Action,
         [double]$Seconds,
         [string]$DataDir, [switch]$Portable
     )
-    $name = $Action.ToLowerInvariant()
+    $actionMap = @{
+        toggle       = 'toggle'
+        next         = 'next'
+        previous     = 'previous'
+        seek         = 'seek'
+        repeat       = 'repeat'
+        shuffle      = 'shuffle'
+        cyclesession = 'cycleSession'
+    }
+    $name = $actionMap[$Action.ToLowerInvariant()]
     $body = [ordered]@{ action = $name }
     if ($PSBoundParameters.ContainsKey('Seconds')) { $body.seconds = $Seconds }
     if ($name -eq 'seek' -and -not $PSBoundParameters.ContainsKey('Seconds')) { throw 'Seek 需要 -Seconds。' }
@@ -1116,10 +1125,10 @@ function DotIsle-ResetHotkeys {
 # ---------------------------------------------------------------------------
 
 function DotIsle-EnableExtension {
-    <# .SYNOPSIS 开关内置扩展：mail / widgets / quota / hydration / sedentary。 #>
+    <# .SYNOPSIS 开关内置扩展：mail / widgets / quota / hydration / sedentary / calendar。 #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('mail', 'widgets', 'quota', 'hydration', 'sedentary')][string]$Id,
+        [Parameter(Mandatory)][ValidateSet('mail', 'widgets', 'quota', 'hydration', 'sedentary', 'calendar')][string]$Id,
         [switch]$Disabled,
         [string]$DataDir, [switch]$Portable
     )
@@ -1808,14 +1817,15 @@ function DotIsle-SyncModules {
 }
 
 function DotIsle-StageModule {
-    <# .SYNOPSIS 下载并暂存指定扩展模块版本。 #>
+    <# .SYNOPSIS 下载并暂存指定扩展模块版本（需提供 -Id 与 -Path）。 #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$Path,
         [hashtable]$Options = @{},
         [string]$DataDir, [switch]$Portable
     )
-    $body = [ordered]@{ id = $Id }
+    $body = [ordered]@{ id = $Id; path = $Path }
     foreach ($key in $Options.Keys) { $body[$key] = $Options[$key] }
     Invoke-DotIsleCommand -Name 'moduleStage' -Body $body -DataDir $DataDir -Portable:$Portable
 }

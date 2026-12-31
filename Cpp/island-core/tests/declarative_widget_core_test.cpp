@@ -2,6 +2,9 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -168,12 +171,95 @@ void testStateJsonRoundtrip() {
     CHECK(!mergeStateJson("{bad", restored));
 }
 
+void testSharedContractVectorsAndRuntimeHelpers() {
+    namespace fs = std::filesystem;
+    const fs::path vecPath = fs::path(__FILE__).parent_path() / ".." / ".." / ".." / "tests" / "declarative_widget_contract_vectors.json";
+    std::ifstream in(vecPath, std::ios::binary);
+    CHECK(in.good());
+    if (in.good()) {
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        const std::string raw = ss.str();
+        detail::JVal root;
+        std::string err;
+        detail::MiniJsonParser parser(raw);
+        CHECK(parser.parse(root, err));
+        const auto* rootObj = root.asObj();
+        CHECK(rootObj != nullptr);
+        if (rootObj) {
+            const auto it = rootObj->find("vectors");
+            CHECK(it != rootObj->end() && it->second.isArr());
+            if (it != rootObj->end() && it->second.isArr()) {
+                const auto& arr = *it->second.asArr();
+                CHECK(arr.size() >= 15u);
+                for (const auto& item : arr) {
+                    const auto* vo = item.asObj();
+                    CHECK(vo != nullptr);
+                    if (!vo) continue;
+                    const std::string name = detail::getStr(*vo, "name");
+                    const bool expectOk = detail::getBool(*vo, "expectOk", false);
+                    const bool prependBom = detail::getBool(*vo, "prependBom", false);
+                    std::string specJson = detail::getStr(*vo, "specJson");
+                    if (prependBom) specJson = std::string("\xEF\xBB\xBF") + specJson;
+                    const auto res = parseAndValidateSpec(specJson);
+                    if (res.ok != expectOk) {
+                        std::fprintf(stderr, "vector '%s' mismatch: expectOk=%d got=%d\n",
+                                     name.c_str(), expectOk ? 1 : 0, res.ok ? 1 : 0);
+                        ++gFailures;
+                    }
+                }
+            }
+        }
+    }
+
+    // Test mergeInstanceSettings (defaults + override + range clamping) and applyDailyResetIfNeeded
+    const std::string specStr = R"({
+        "schemaVersion": 1,
+        "id": "water-helper-test",
+        "name": "喝水测试",
+        "settings": [
+            {"key": "goal", "label": "目标", "type": "number", "default": 8, "min": 1, "max": 20},
+            {"key": "unit", "label": "单位", "type": "string", "default": "杯"}
+        ],
+        "initialState": {"cups": 0},
+        "actions": {
+            "add": {"op": "increment", "stateKey": "cups", "step": 1},
+            "midnight": {"op": "resetDaily", "stateKey": "cups"}
+        },
+        "layouts": {"2x2": {"type": "text", "text": "{{state.cups}}/{{settings.goal}}"}}
+    })";
+    const auto parsed = parseAndValidateSpec(specStr);
+    CHECK(parsed.ok);
+
+    std::map<std::string, ScalarValue> mergedSettings;
+    mergeInstanceSettings(parsed.spec, R"({"goal": 99, "unit": "ml"})", mergedSettings);
+    CHECK(std::get<double>(mergedSettings["goal"]) == 20.0);
+    CHECK(std::get<std::string>(mergedSettings["unit"]) == "ml");
+
+    mergeInstanceSettings(parsed.spec, R"({"settings": {"goal": 12}})", mergedSettings);
+    CHECK(std::get<double>(mergedSettings["goal"]) == 12.0);
+    CHECK(std::get<std::string>(mergedSettings["unit"]) == "杯");
+
+    std::map<std::string, ScalarValue> st = parsed.spec.initialState;
+    st["cups"] = 6.0;
+    CHECK(!applyDailyResetIfNeeded(parsed.spec, st, ""));
+    CHECK(std::get<double>(st["cups"]) == 6.0);
+    CHECK(applyDailyResetIfNeeded(parsed.spec, st, "2026-06-01"));
+    CHECK(std::get<double>(st["cups"]) == 0.0);
+    st["cups"] = 3.0;
+    CHECK(!applyDailyResetIfNeeded(parsed.spec, st, "2026-06-01"));
+    CHECK(std::get<double>(st["cups"]) == 3.0);
+    CHECK(applyDailyResetIfNeeded(parsed.spec, st, "2026-06-02"));
+    CHECK(std::get<double>(st["cups"]) == 0.0);
+}
+
 } // namespace
 
 int main() {
     testValidSpecEvaluationAndActions();
     testSandboxSecurityRejectsDangerousSpecs();
     testStateJsonRoundtrip();
+    testSharedContractVectorsAndRuntimeHelpers();
     if (gFailures != 0) {
         std::fprintf(stderr, "declarative_widget_core_test FAILED (%d)\n", gFailures);
         return 1;

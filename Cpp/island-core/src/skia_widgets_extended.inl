@@ -2087,19 +2087,24 @@ Node buildDeclarativeWidget(const WidgetSnapshot& s, const WidgetPalette& p, flo
     if (!s.declarativeStateJson.empty()) {
         dw::mergeStateJson(s.declarativeStateJson, ctx.state);
     }
-    for (const auto& sd : parsed.spec.settings) {
-        ctx.settings[sd.key] = sd.defaultValue;
+    dw::mergeInstanceSettings(parsed.spec, s.declarativeSettingsJson, ctx.settings);
+    if (s.now.wYear > 0 && s.now.wMonth >= 1 && s.now.wMonth <= 12 &&
+        s.now.wDay >= 1 && s.now.wDay <= 31) {
+        char dateBuf[16];
+        std::snprintf(dateBuf, sizeof(dateBuf), "%04u-%02u-%02u",
+                      static_cast<unsigned>(s.now.wYear),
+                      static_cast<unsigned>(s.now.wMonth),
+                      static_cast<unsigned>(s.now.wDay));
+        ctx.dateKey = dateBuf;
     }
-    char dateBuf[16], hhBuf[8], mmBuf[8];
-    std::snprintf(dateBuf, sizeof(dateBuf), "%04u-%02u-%02u",
-                  static_cast<unsigned>(s.now.wYear ? s.now.wYear : 2026),
-                  static_cast<unsigned>(s.now.wMonth ? s.now.wMonth : 1),
-                  static_cast<unsigned>(s.now.wDay ? s.now.wDay : 1));
+    char hhBuf[8], mmBuf[8];
     std::snprintf(hhBuf, sizeof(hhBuf), "%02u", static_cast<unsigned>(s.now.wHour));
     std::snprintf(mmBuf, sizeof(mmBuf), "%02u", static_cast<unsigned>(s.now.wMinute));
-    ctx.dateKey = dateBuf;
     ctx.hourText = hhBuf;
     ctx.minuteText = mmBuf;
+    if (!ctx.dateKey.empty()) {
+        dw::applyDailyResetIfNeeded(parsed.spec, ctx.state, ctx.dateKey);
+    }
     if (parsed.spec.permissions.allowSystemMetrics) {
         ctx.cpuPct = s.cpuPct;
         ctx.memPct = s.memPct;

@@ -1031,8 +1031,9 @@ func (a *App) confirmOverwriteCorruptPrefs() error {
 	return nil
 }
 
-// reloadProtectedPrefs 从磁盘重新加载偏好配置：当用户在外部修复了损坏配置或解除只读锁后，
-// 成功加载会清除只读标记与加载错误，并让本地缓存存储下次访问时重新读取。
+// reloadProtectedPrefs 从磁盘重新加载双存储配置（preferences.json + settings.json）：
+// 当用户在外部修复损坏配置、导入有效备份或恢复出厂设置后，仅当两份受保护存储均解析合法时
+// 才清除只读标记与加载错误，并同步诊断状态，让本地缓存存储下次访问时重新读取。
 func (a *App) reloadProtectedPrefs() error {
 	path, _, _ := prefs.Paths(a.Data)
 	loaded, _, err := prefs.LoadWithRecovery(path)
@@ -1044,6 +1045,16 @@ func (a *App) reloadProtectedPrefs() error {
 		return err
 	}
 	a.Prefs = loaded
+	if strings.TrimSpace(a.Data) != "" {
+		if _, settingsErr := prefs.LoadSettingsMap(a.Data); settingsErr != nil {
+			settingsPath := filepath.Join(a.Data, "settings.json")
+			a.PrefsLoadErr = settingsErr
+			a.PrefsReadOnly = prefs.IsCorrupt(path) || prefs.IsCorrupt(settingsPath)
+			a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_RELOAD_FAILED", settingsErr.Error(), "reloadProtectedPrefs")
+			a.SyncPrefsDiagnostics()
+			return settingsErr
+		}
+	}
 	a.PrefsReadOnly = false
 	a.PrefsLoadErr = nil
 	a.overview.loaded = false

@@ -277,6 +277,7 @@ func (a *App) appleWidgetsGallery(x, y, w float32) float32 {
 			"borderEnabled": true, "tintStrength": 0.32, "pauseOnOccluded": true,
 			"liveCaptureFps": 30.0, "cornerPreset": "medium", "widgetTheme": "default",
 			"marginLeft": 16.0, "marginTop": 16.0, "marginRight": 16.0, "marginBottom": 16.0,
+			"customFontFamily": "",
 		})
 	})
 	ry += 28

@@ -62,6 +62,7 @@ struct Volume {
     int level = -1;
     bool muted = false;
     void apply(int delta = 0, bool toggle = false);
+    bool setLevel(int levelPct);
 };
 
 // 返回基于 CoreAudio + IPolicyConfig 的默认音频输出设备枚举与切换调度器。

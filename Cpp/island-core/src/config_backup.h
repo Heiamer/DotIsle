@@ -41,6 +41,7 @@ inline constexpr std::string_view kAllowedSubsystemDataFiles[] = {
     "extensions-v1.json",
     "history.json",
     "notification_inbox.json",
+    "WidgetStudio/drafts.json",
 };
 
 bool isAllowedSubsystemDataFile(std::string_view name);

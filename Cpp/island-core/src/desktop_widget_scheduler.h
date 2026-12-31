@@ -127,11 +127,13 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
     return TimeGranularity::None;
 }
 
-/// 桌面运行时调度粒度：在原有粒度基础上，为带连续扫秒秒针的模拟表盘启用 Sweep（30fps）。
+/// 桌面运行时调度粒度：在原有粒度基础上，为带连续扫秒秒针的模拟表盘启用 Sweep（30fps），
+/// 并为开启 `showSeconds` 的玻璃大时钟提升为 Second 秒级刷新。
 constexpr TimeGranularity classifyWidgetSweepGranularity(
     std::wstring_view kind,
     std::wstring_view size,
-    std::wstring_view faceStyle = L"") noexcept {
+    std::wstring_view faceStyle = L"",
+    bool showSeconds = false) noexcept {
     const bool isStrip = (size == L"1x1" || size == L"2x1" || size == L"4x1");
     if (kind == L"analogClock") {
         return TimeGranularity::Sweep;
@@ -144,6 +146,9 @@ constexpr TimeGranularity classifyWidgetSweepGranularity(
     }
     if (kind == L"worldClock" && size == L"large") {
         return TimeGranularity::Sweep;
+    }
+    if (kind == L"glassClock" && showSeconds) {
+        return TimeGranularity::Second;
     }
     return classifyWidgetTimeGranularity(kind, size);
 }

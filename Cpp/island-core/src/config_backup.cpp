@@ -3093,6 +3093,54 @@ bool isSensitiveValueString(std::string_view value) {
   return false;
 }
 
+bool isDeclarativeSpecSchemaKeyPath(std::string_view prefix,
+                                    std::string_view key) {
+  if (key != "key") {
+    return false;
+  }
+  constexpr std::string_view kNeedle = "declarativeSpec.";
+  std::size_t pos = std::string_view::npos;
+  if (prefix.starts_with(kNeedle)) {
+    pos = kNeedle.size();
+  } else {
+    const std::size_t dotPos = prefix.rfind(".declarativeSpec.");
+    if (dotPos == std::string_view::npos) {
+      return false;
+    }
+    pos = dotPos + 1 + kNeedle.size();
+  }
+  const std::string_view tail = prefix.substr(pos);
+  auto isBracketedIndex = [](std::string_view s) -> bool {
+    if (s.size() < 3 || s.front() != '[' || s.back() != ']') {
+      return false;
+    }
+    for (std::size_t i = 1; i + 1 < s.size(); ++i) {
+      if (s[i] < '0' || s[i] > '9') {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (tail.starts_with("settings") && isBracketedIndex(tail.substr(8))) {
+    return true;
+  }
+  if (tail.starts_with("actions")) {
+    const std::string_view rest = tail.substr(7);
+    if (isBracketedIndex(rest)) {
+      return true;
+    }
+    if (rest.size() >= 2 && rest.front() == '.') {
+      const std::string_view actionId = rest.substr(1);
+      if (actionId.find('.') == std::string_view::npos &&
+          actionId.find('[') == std::string_view::npos &&
+          actionId.find(']') == std::string_view::npos) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 std::size_t stripSensitiveFields(JsonValue &value,
                                  std::vector<std::string> *strippedKeys,
                                  std::string_view prefix) {
@@ -3102,7 +3150,8 @@ std::size_t stripSensitiveFields(JsonValue &value,
     for (auto it = obj.begin(); it != obj.end();) {
       const std::string fullPath =
           prefix.empty() ? it->first : (std::string(prefix) + "." + it->first);
-      const bool keySensitive = isSensitiveKeyName(it->first);
+      const bool keyExempt = isDeclarativeSpecSchemaKeyPath(prefix, it->first);
+      const bool keySensitive = !keyExempt && isSensitiveKeyName(it->first);
       const bool valSensitive =
           it->second.isString() && isSensitiveValueString(it->second.asString());
       if (keySensitive || valSensitive) {
@@ -4656,6 +4705,17 @@ ResetResult factoryResetConfig(const fs::path &dataDir, bool confirmed) {
   const std::string settingsBytes = serializePrettyJson(defs);
   if (!atomicWriteFile(settingsPath, settingsBytes, result.error)) {
     return result;
+  }
+
+  // 同步清理组件工坊本地敏感凭据（WidgetStudio/provider.json，含明文 apiKey，严禁留存至回滚快照）
+  // 与历史草稿文件（WidgetStudio/drafts.json）。
+  for (std::string_view rel :
+       {"WidgetStudio/provider.json", "WidgetStudio/drafts.json"}) {
+    fs::path targetPath;
+    if (isSafeDataSubpath(dataDir, rel, targetPath)) {
+      std::error_code rmEc;
+      fs::remove(targetPath, rmEc);
+    }
   }
 
   result.success = true;

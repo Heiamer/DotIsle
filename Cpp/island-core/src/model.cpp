@@ -13,6 +13,7 @@
 #include "pipe_framing.h"
 #include "pe_and_int_guard.h"
 #include "settings_merge.h"
+#include "desktop_widget_interaction_core.h"
 #include "hotkey_engine.h"
 #include "launch_target_security.h"
 #include "usb_system_win32.h"
@@ -3172,13 +3173,21 @@ void Model::publish(bool animate) {
         auto geometry = layoutGeometry(layout,next.fontSize);
         next.panel = geometry;
     }
+    auto normModeWide = [](View raw) -> Text {
+        const std::string norm = settings_merge::normalizeMusicCardMode(narrow(raw));
+        return widen(norm);
+    };
+    auto normMaterialWide = [](View raw) -> Text {
+        const std::string norm = settings_merge::normalizeIslandMaterial(narrow(raw));
+        return widen(norm);
+    };
     next.transport = field(config,L"TransportTheme");
     next.musicLayout = field(config,L"MusicExpandedLayout",L"Console");
-    next.musicCardMode = field(config,L"MusicCardMode",L"Split");
-    next.classicMaterial = field(config,L"ClassicCapsuleMaterial",L"LiquidGlass");
-    next.islandMaterial = field(config,L"IslandMaterial",L"LiquidGlass");
-    next.miniMaterial = field(config,L"MiniMaterial",L"LiquidGlass");
-    next.popupMaterial = field(config,L"PopupMaterial",L"LiquidGlass");
+    next.musicCardMode = normModeWide(field(config,L"MusicCardMode",L"Split"));
+    next.classicMaterial = normMaterialWide(field(config,L"ClassicCapsuleMaterial",L"LiquidGlass"));
+    next.islandMaterial = normMaterialWide(field(config,L"IslandMaterial",L"LiquidGlass"));
+    next.miniMaterial = normMaterialWide(field(config,L"MiniMaterial",L"LiquidGlass"));
+    next.popupMaterial = normMaterialWide(field(config,L"PopupMaterial",L"LiquidGlass"));
     next.colorSource = field(config,L"IslandColorSource",L"Content");
     next.acrylicCardFrost = static_cast<float>(std::clamp(config.GetNamedNumber(L"AcrylicCardFrost",40.),0.,100.));
     next.acrylicCardOpacity = static_cast<float>(std::clamp(config.GetNamedNumber(L"AcrylicCardOpacity",60.),0.,100.));
@@ -4954,7 +4963,42 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         centerSettings = nullptr;
         response.SetNamedValue(L"reminderPlugins",rp);
     } else if (command==L"widgetVolume") {
-        desktopVolume.apply(static_cast<int>(integer(value,L"step",5,0,10))-5,value.GetNamedBoolean(L"mute",false));
+        desktop_widget::WidgetVolumePayloadInput volIn{};
+        volIn.hasBrightness = value.HasKey(L"brightness");
+        if (value.HasKey(L"level")) {
+            volIn.hasLevel = true;
+            if (auto lv = value.TryLookup(L"level"); lv && lv.ValueType() == JsonValueType::Number) {
+                volIn.levelIsNumber = true;
+                volIn.levelVal = lv.GetNumber();
+            }
+        }
+        if (value.HasKey(L"step")) {
+            volIn.hasStep = true;
+            if (auto sv = value.TryLookup(L"step"); sv && sv.ValueType() == JsonValueType::Number) {
+                volIn.stepIsNumber = true;
+                volIn.stepVal = sv.GetNumber();
+            }
+        }
+        volIn.mute = value.GetNamedBoolean(L"mute", false);
+        const auto parsedVol = desktop_widget::parseWidgetVolumeCommand(volIn);
+        if (!parsedVol.ok) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(parsedVol.errorCode)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(parsedVol.messageZh)));
+            return;
+        }
+        if (parsedVol.action == desktop_widget::WidgetVolumeAction::SetAbsoluteLevel) {
+            if (!desktopVolume.setLevel(parsedVol.levelPct)) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"errorCode", str(L"AUDIO_ENDPOINT_UNAVAILABLE"));
+                response.SetNamedValue(L"message", str(L"当前未检测到可用的系统音频输出端点，无法设置音量"));
+                return;
+            }
+            response.SetNamedValue(L"level", num(desktopVolume.level));
+            response.SetNamedValue(L"muted", flag(desktopVolume.muted));
+        } else {
+            desktopVolume.apply(parsedVol.stepDelta, parsedVol.muteToggle);
+        }
         nextVolume = 0;
     } else if (command==L"hydrationRecord") {
         if (hydrationDate != tasks.today) { hydrationDate = tasks.today; hydrationDrankMl = 0; }
@@ -6641,10 +6685,13 @@ void Model::input() {
             else if (event.command==L"musicCardMode") {
                 const auto modeStr = event.id.empty()
                     ? Text(musicCardModeKey(nextMusicCardMode(parseMusicCardMode(field(config, L"MusicCardMode", L"Split")))))
-                    : event.id;
+                    : widen(settings_merge::normalizeMusicCardMode(narrow(event.id)));
                 value.SetNamedValue(L"key",str(L"MusicCardMode"));
                 value.SetNamedValue(L"value",str(modeStr));
                 dispatch(L"update",value,response);
+                if (!response.GetNamedBoolean(L"success", false)) {
+                    publish(false);
+                }
             }
             else if (event.command==L"timerCreate") {
                 value.SetNamedValue(L"mode",str(event.id));

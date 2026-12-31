@@ -2148,6 +2148,22 @@ def run_single_instance_handoff_scenario(
             f"ping={ping_after.get('success')}, state={state_after.get('success')}",
         )
 
+        # 验证管道回退协议：无 version 字段的旧载荷必须被服务端拒绝，v1 settings 唤醒载荷必须成功
+        no_ver_resp = primary.client.send_raw_line(b'{"command":"settings"}\n', timeout_s=5.0)
+        res.record(
+            "single-instance: 无版本号管道载荷被服务端明确拒绝 (success=False)",
+            no_ver_resp.get("success") is False,
+            f"resp={no_ver_resp!r}",
+        )
+        v1_wake_resp = primary.client.send_raw_line(
+            b'{"version":1,"command":"settings"}\n', timeout_s=5.0
+        )
+        res.record(
+            "single-instance: v1 settings 管道回退唤醒命令被主实例成功受理",
+            v1_wake_resp.get("success") is True,
+            f"resp={v1_wake_resp!r}",
+        )
+
         ok_stop, stop_detail = primary.graceful_stop()
         res.record("single-instance: 主实例优雅退出 (exit=0)", ok_stop, stop_detail)
     except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:

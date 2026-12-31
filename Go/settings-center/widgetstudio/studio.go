@@ -476,7 +476,7 @@ func ExtractJSONSpec(raw string) (string, error) {
 // ValidateSpec 对声明式组件 JSON 执行与 C++ 内核一致的 Schema v1 与能力沙箱校验。
 func ValidateSpec(specJSON string) (*ParsedSpecSummary, []ValidationIssue) {
 	var issues []ValidationIssue
-	trimmed := strings.TrimSpace(specJSON)
+	trimmed := strings.TrimSpace(strings.TrimPrefix(specJSON, "\xef\xbb\xbf"))
 	if trimmed == "" || len(trimmed) > maxSpecBytes {
 		return nil, []ValidationIssue{{
 			Code:      "SPEC_SIZE_INVALID",
@@ -547,7 +547,15 @@ func ValidateSpec(specJSON string) (*ParsedSpecSummary, []ValidationIssue) {
 					MessageZh: "不支持的交互动作类型：" + op,
 				})
 			}
-			if strings.TrimSpace(asString(ao["stateKey"])) == "" {
+			stateKey := strings.TrimSpace(asString(ao["stateKey"]))
+			legacyKey := strings.TrimSpace(asString(ao["key"]))
+			if stateKey != "" && legacyKey != "" && stateKey != legacyKey {
+				issues = append(issues, ValidationIssue{
+					Code:      "CONFLICTING_ACTION_KEY",
+					Path:      "$.actions." + aid,
+					MessageZh: "交互动作同时包含冲突的 stateKey 与旧版 key 字段",
+				})
+			} else if stateKey == "" && legacyKey == "" {
 				issues = append(issues, ValidationIssue{
 					Code:      "MISSING_STATE_KEY",
 					Path:      "$.actions." + aid + ".stateKey",
@@ -950,6 +958,22 @@ func NewStudioWorkspace(dataDir string) *StudioWorkspace {
 	return &StudioWorkspace{Dir: filepath.Join(dataDir, "WidgetStudio")}
 }
 
+// DraftLoadStatus 表示 drafts.json 的加载状态（区分缺失、正常与语法损坏）。
+type DraftLoadStatus int
+
+const (
+	DraftStatusMissing DraftLoadStatus = iota
+	DraftStatusOK
+	DraftStatusCorrupt
+)
+
+// ErrDraftsCorruptReadOnly 表示 drafts.json 处于损坏只读保护态，禁止静默覆写原文件。
+var ErrDraftsCorruptReadOnly = errors.New("DRAFTS_CORRUPT_READONLY: drafts.json 已损坏并处于只读隔离保护态，请先执行隔离归档后再保存")
+
+func stripUTF8BOM(raw []byte) []byte {
+	return bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+}
+
 // LoadProvider 读取本地 BYOK 配置；不存在时返回默认配置。
 func (w *StudioWorkspace) LoadProvider() ProviderConfig {
 	cfg := DefaultProviderConfig()
@@ -957,6 +981,7 @@ func (w *StudioWorkspace) LoadProvider() ProviderConfig {
 	if err != nil {
 		return cfg
 	}
+	raw = stripUTF8BOM(raw)
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return DefaultProviderConfig()
 	}
@@ -975,21 +1000,56 @@ func (w *StudioWorkspace) SaveProvider(cfg ProviderConfig) error {
 	return writeFileAtomic(filepath.Join(w.Dir, "provider.json"), raw, 0o600)
 }
 
+// LoadDraftsWithStatus 读取工作区保存的全部自定义小组件草稿并返回明确加载状态。
+// 带 UTF-8 BOM 头的合法 JSON 会自动剥离 BOM 并正常解析；语法损坏时返回 DraftStatusCorrupt 与具体错误。
+func (w *StudioWorkspace) LoadDraftsWithStatus() ([]DraftRecord, DraftLoadStatus, error) {
+	path := filepath.Join(w.Dir, "drafts.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, DraftStatusMissing, nil
+		}
+		return nil, DraftStatusCorrupt, fmt.Errorf("DRAFTS_READ_FAILED: 读取草稿文件失败：%w", err)
+	}
+	clean := stripUTF8BOM(raw)
+	var out []DraftRecord
+	if err := json.Unmarshal(clean, &out); err != nil {
+		return nil, DraftStatusCorrupt, fmt.Errorf("%w（%v）", ErrDraftsCorruptReadOnly, err)
+	}
+	return out, DraftStatusOK, nil
+}
+
 // LoadDrafts 读取工作区保存的全部自定义小组件草稿。
 func (w *StudioWorkspace) LoadDrafts() []DraftRecord {
-	raw, err := os.ReadFile(filepath.Join(w.Dir, "drafts.json"))
-	if err != nil {
-		return nil
-	}
-	var out []DraftRecord
-	if err := json.Unmarshal(raw, &out); err != nil {
+	out, status, _ := w.LoadDraftsWithStatus()
+	if status != DraftStatusOK {
 		return nil
 	}
 	return out
 }
 
+// QuarantineCorruptDrafts 将损坏的 drafts.json 显式归档为带真实时间戳的 .corrupt.<timestamp> 副本，
+// 以便保留用户原文件并解除只读保护允许新建草稿库。
+func (w *StudioWorkspace) QuarantineCorruptDrafts() (string, error) {
+	src := filepath.Join(w.Dir, "drafts.json")
+	if _, err := os.Stat(src); err != nil {
+		return "", err
+	}
+	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
+	dst := filepath.Join(w.Dir, "drafts.json.corrupt."+ts)
+	if err := os.Rename(src, dst); err != nil {
+		return "", fmt.Errorf("隔离归档损坏草稿文件失败：%w", err)
+	}
+	return dst, nil
+}
+
 // SaveDraft 按 ID 新增或更新一条草稿并持久化。
+// 当 drafts.json 处于损坏只读保护态时严格拒绝覆写，原文件字节保持不变。
 func (w *StudioWorkspace) SaveDraft(rec DraftRecord) ([]DraftRecord, error) {
+	drafts, status, loadErr := w.LoadDraftsWithStatus()
+	if status == DraftStatusCorrupt {
+		return nil, loadErr
+	}
 	if err := os.MkdirAll(w.Dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -1006,7 +1066,6 @@ func (w *StudioWorkspace) SaveDraft(rec DraftRecord) ([]DraftRecord, error) {
 	}
 	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 
-	drafts := w.LoadDrafts()
 	replaced := false
 	for i := range drafts {
 		if drafts[i].ID == rec.ID {
@@ -1029,8 +1088,12 @@ func (w *StudioWorkspace) SaveDraft(rec DraftRecord) ([]DraftRecord, error) {
 }
 
 // DeleteDraft 按 ID 删除一条草稿。
+// 当 drafts.json 处于损坏只读保护态时严格拒绝覆写，原文件字节保持不变。
 func (w *StudioWorkspace) DeleteDraft(id string) ([]DraftRecord, error) {
-	drafts := w.LoadDrafts()
+	drafts, status, loadErr := w.LoadDraftsWithStatus()
+	if status == DraftStatusCorrupt {
+		return nil, loadErr
+	}
 	kept := make([]DraftRecord, 0, len(drafts))
 	for _, d := range drafts {
 		if d.ID != id {
@@ -1081,8 +1144,13 @@ func isSafeID(id string) bool {
 	if len(id) < 2 || len(id) > 64 {
 		return false
 	}
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+	c0 := id[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		r := id[i]
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
 			continue
 		}
 		return false

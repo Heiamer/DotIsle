@@ -1,6 +1,7 @@
 package widgetdeck
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,19 +24,22 @@ var validIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$`)
 
 // DeckWidgetEntry describes a single desktop widget slot inside a shareable .dotisle-deck layout.
 type DeckWidgetEntry struct {
-	ID         string         `json:"id"`
-	Kind       string         `json:"kind"`
-	Size       string         `json:"size"`
-	Material   string         `json:"material,omitempty"`
-	Opacity    float64        `json:"opacity,omitempty"`
-	Scale      float64        `json:"scale,omitempty"`
-	X          int            `json:"x,omitempty"`
-	Y          int            `json:"y,omitempty"`
-	HasCoords  bool           `json:"hasCoords,omitempty"`
-	StackID    string         `json:"stackId,omitempty"`
-	StackOrder int            `json:"stackOrder,omitempty"`
-	Locked     bool           `json:"locked,omitempty"`
-	Config     map[string]any `json:"config,omitempty"`
+	ID              string         `json:"id"`
+	Kind            string         `json:"kind"`
+	Size            string         `json:"size"`
+	Style           string         `json:"style,omitempty"`
+	Material        string         `json:"material,omitempty"`
+	DisplayPosition string         `json:"displayPosition,omitempty"`
+	Opacity         float64        `json:"opacity,omitempty"`
+	Scale           float64        `json:"scale,omitempty"`
+	X               int            `json:"x,omitempty"`
+	Y               int            `json:"y,omitempty"`
+	HasCoords       bool           `json:"hasCoords,omitempty"`
+	StackID         string         `json:"stackId,omitempty"`
+	StackOrder      int            `json:"stackOrder,omitempty"`
+	Locked          bool           `json:"locked,omitempty"`
+	Hidden          bool           `json:"hidden,omitempty"`
+	Config          map[string]any `json:"config,omitempty"`
 }
 
 // DeckFile is a portable, integrity-checked desktop layout preset (.dotisle-deck).
@@ -94,15 +98,36 @@ func computeWidgetPackageDigest(p WidgetPackage) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func sanitizeSize(size string) string {
-	switch strings.ToLower(strings.TrimSpace(size)) {
-	case "small", "2x2":
-		return "small"
-	case "large", "4x4":
-		return "large"
-	default:
-		return "medium"
+func stripUTF8BOM(raw []byte) []byte {
+	return bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+}
+
+var allowedWidgetSizes = map[string]string{
+	"small":  "small",
+	"medium": "medium",
+	"large":  "large",
+	"1x1":    "1x1",
+	"2x1":    "2x1",
+	"2x2":    "2x2",
+	"3x2":    "3x2",
+	"4x1":    "4x1",
+	"4x2":    "4x2",
+	"4x4":    "4x4",
+	"5x2":    "5x2",
+	"6x2":    "6x2",
+	"7x2":    "7x2",
+}
+
+func sanitizeSize(size string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(size))
+	if canon, ok := allowedWidgetSizes[norm]; ok {
+		return canon, nil
 	}
+	return "", fmt.Errorf("不支持的小组件尺寸规格：%q", size)
+}
+
+func isValidCoord(v int) bool {
+	return v >= -32768 && v <= 32768
 }
 
 func sanitizeMaterial(mat string) string {
@@ -183,6 +208,10 @@ func ExportDeck(name, description, author string, liveWidgets []any, glass map[s
 			id = fmt.Sprintf("w-%d", idx+1)
 		}
 		size, _ := m["size"].(string)
+		normSize, sizeErr := sanitizeSize(size)
+		if sizeErr != nil {
+			return nil, DeckFile{}, fmt.Errorf("导出第 %d 个小组件（%s）失败：%w", idx+1, kind, sizeErr)
+		}
 		mat, _ := m["material"].(string)
 		opacity := 1.0
 		if v, ok := m["opacity"].(float64); ok && v >= 0.05 && v <= 1.0 {
@@ -195,16 +224,25 @@ func ExportDeck(name, description, author string, liveWidgets []any, glass map[s
 		entry := DeckWidgetEntry{
 			ID:       id,
 			Kind:     strings.TrimSpace(kind),
-			Size:     sanitizeSize(size),
+			Size:     normSize,
 			Material: sanitizeMaterial(mat),
 			Opacity:  opacity,
 			Scale:    scale,
 		}
+		if st, ok := m["style"].(string); ok && strings.TrimSpace(st) != "" {
+			entry.Style = strings.TrimSpace(st)
+		}
+		if dp, ok := m["displayPosition"].(string); ok && strings.TrimSpace(dp) != "" {
+			entry.DisplayPosition = strings.TrimSpace(dp)
+		}
 		if xv, okX := m["x"].(float64); okX {
 			if yv, okY := m["y"].(float64); okY {
-				entry.X = int(xv)
-				entry.Y = int(yv)
-				entry.HasCoords = true
+				xi, yi := int(xv), int(yv)
+				if isValidCoord(xi) && isValidCoord(yi) {
+					entry.X = xi
+					entry.Y = yi
+					entry.HasCoords = true
+				}
 			}
 		}
 		if sid, ok := m["stackId"].(string); ok && strings.TrimSpace(sid) != "" {
@@ -215,6 +253,9 @@ func ExportDeck(name, description, author string, liveWidgets []any, glass map[s
 		}
 		if lk, ok := m["locked"].(bool); ok {
 			entry.Locked = lk
+		}
+		if hd, ok := m["hidden"].(bool); ok {
+			entry.Hidden = hd
 		}
 		if cfg, ok := m["config"].(map[string]any); ok {
 			entry.Config = sanitizeWidgetConfig(cfg)
@@ -235,6 +276,7 @@ func ExportDeck(name, description, author string, liveWidgets []any, glass map[s
 
 // ParseAndValidateDeck parses, verifies integrity, and sanitizes an imported .dotisle-deck file.
 func ParseAndValidateDeck(raw []byte) (DeckFile, error) {
+	raw = stripUTF8BOM(raw)
 	if len(raw) == 0 || len(raw) > 2*1024*1024 {
 		return DeckFile{}, errors.New("桌搭方案文件为空或超过 2 MiB 上限")
 	}
@@ -275,8 +317,17 @@ func ParseAndValidateDeck(raw []byte) (DeckFile, error) {
 		if !validIDRe.MatchString(w.ID) {
 			w.ID = fmt.Sprintf("deck-w-%d", i+1)
 		}
-		w.Size = sanitizeSize(w.Size)
+		normSize, sizeErr := sanitizeSize(w.Size)
+		if sizeErr != nil {
+			return DeckFile{}, fmt.Errorf("第 %d 个小组件（%s）尺寸无效：%w", i+1, w.Kind, sizeErr)
+		}
+		w.Size = normSize
+		w.Style = strings.TrimSpace(w.Style)
+		w.DisplayPosition = strings.TrimSpace(w.DisplayPosition)
 		w.Material = sanitizeMaterial(w.Material)
+		if w.HasCoords && (!isValidCoord(w.X) || !isValidCoord(w.Y)) {
+			return DeckFile{}, fmt.Errorf("第 %d 个小组件（%s）坐标超出多屏合法范围：(%d, %d)", i+1, w.Kind, w.X, w.Y)
+		}
 		if w.Opacity < 0.05 || w.Opacity > 1.0 {
 			w.Opacity = 1.0
 		}
@@ -289,11 +340,20 @@ func ParseAndValidateDeck(raw []byte) (DeckFile, error) {
 }
 
 // ToWidgetAddPayloads converts a validated DeckFile into normalized widgetAdd IPC payloads.
-func (d DeckFile) ToWidgetAddPayloads(existingIDs map[string]bool) []map[string]any {
+// Optional existingStackIDs prevents stackId collisions when appending the same or another deck repeatedly.
+func (d DeckFile) ToWidgetAddPayloads(existingIDs map[string]bool, existingStackIDs ...map[string]bool) []map[string]any {
 	used := make(map[string]bool, len(existingIDs)+len(d.Widgets))
 	for k, v := range existingIDs {
 		if v {
 			used[k] = true
+		}
+	}
+	usedStacks := make(map[string]bool)
+	for _, sMap := range existingStackIDs {
+		for k, v := range sMap {
+			if v {
+				usedStacks[k] = true
+			}
 		}
 	}
 	stackRemap := map[string]string{}
@@ -314,8 +374,14 @@ func (d DeckFile) ToWidgetAddPayloads(existingIDs map[string]bool) []map[string]
 			"material": w.Material,
 			"opacity":  w.Opacity,
 			"scale":    w.Scale,
-			"hidden":   false,
+			"hidden":   w.Hidden,
 			"locked":   w.Locked,
+		}
+		if w.Style != "" {
+			item["style"] = w.Style
+		}
+		if w.DisplayPosition != "" {
+			item["displayPosition"] = w.DisplayPosition
 		}
 		if w.HasCoords {
 			item["x"] = w.X
@@ -324,8 +390,13 @@ func (d DeckFile) ToWidgetAddPayloads(existingIDs map[string]bool) []map[string]
 		if w.StackID != "" {
 			mapped, ok := stackRemap[w.StackID]
 			if !ok {
-				mapped = fmt.Sprintf("stack-%s-%d", d.ID, len(stackRemap)+1)
+				baseIdx := len(stackRemap) + 1
+				mapped = fmt.Sprintf("stack-%s-%d", d.ID, baseIdx)
+				for suffix := 2; usedStacks[mapped]; suffix++ {
+					mapped = fmt.Sprintf("stack-%s-%d-%d", d.ID, baseIdx, suffix)
+				}
 				stackRemap[w.StackID] = mapped
+				usedStacks[mapped] = true
 			}
 			item["stackId"] = mapped
 			item["stackOrder"] = w.StackOrder
@@ -363,6 +434,7 @@ func ExportWidgetPackage(spec map[string]any) ([]byte, WidgetPackage, error) {
 
 // ParseWidgetPackage parses and audits an imported .dotisle-widget file.
 func ParseWidgetPackage(raw []byte) (WidgetPackage, SandboxAudit, error) {
+	raw = stripUTF8BOM(raw)
 	if len(raw) == 0 || len(raw) > 256*1024 {
 		return WidgetPackage{}, SandboxAudit{}, errors.New("组件包为空或超过 256 KiB 安全上限")
 	}

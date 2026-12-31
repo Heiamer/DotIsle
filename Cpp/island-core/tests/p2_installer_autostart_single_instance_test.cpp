@@ -178,6 +178,20 @@ void testSingleInstanceActivation() {
         const auto action = resolveDuplicateInstance(true, ops);
         check(action == DuplicateAction::ActivationFailed, "both paths failed -> ActivationFailed");
     }
+
+    // 管道回退 v1 载荷与严格响应校验
+    {
+        const auto payload = buildPipeFallbackSettingsPayload();
+        check(payload == "{\"version\":1,\"command\":\"settings\"}\n", "v1 pipe fallback payload matches server contract");
+        check(isPipeFallbackSuccessResponse("{\"success\":true}\n"), "valid success:true line accepted");
+        check(isPipeFallbackSuccessResponse("  {\"success\": true, \"message\": \"ok\"} \r\n"), "valid success:true with whitespace accepted");
+        check(!isPipeFallbackSuccessResponse("{\"success\":false,\"error\":\"invalid v1 request\"}\n"), "invalid v1 request rejected");
+        check(!isPipeFallbackSuccessResponse("{\"success\":\"true\"}\n"), "string true rejected");
+        check(!isPipeFallbackSuccessResponse("{\"message\":\"ok\"}\n"), "missing success rejected");
+        check(!isPipeFallbackSuccessResponse("{\"success\":true"), "truncated JSON rejected");
+        check(!isPipeFallbackSuccessResponse(""), "empty response rejected");
+        check(!isPipeFallbackSuccessResponse("not-json"), "malformed JSON rejected");
+    }
 }
 
 void testConsentI18n() {

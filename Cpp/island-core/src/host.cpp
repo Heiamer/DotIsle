@@ -24,6 +24,7 @@
 #include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
 #include "media_hit_guard_core.h"
+#include "settings_merge.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -767,30 +768,50 @@ struct Host {
     bool demoDual = false, hovering = false;
     Clock::time_point hoverLeaveAt{}, edgeEnterAt{}, edgeLeaveAt{}, pagerScrolledAt{}, hoverEnterAt{}, musicModeSwitchedAt{};
     bool hoverLeaving = false, hoverEntering = false, edgeEntering = false, edgeLeaving = false, edgeRevealed = false, regionStrip = false;
-    std::optional<MusicCardMode> localMusicModeOverride;
+    settings_merge::MusicModeOverrideState musicModeOverride;
     MusicCardMode lastMusicMode = MusicCardMode::Split;
     MusicCardMode prevMusicMode = MusicCardMode::Split;
     bool musicModeAnimActive = false;
 
+    static std::int64_t steadyNowMs(Clock::time_point tp) noexcept {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count();
+    }
+
+    static std::string_view musicCardModeNarrow(MusicCardMode m) noexcept {
+        switch (m) {
+        case MusicCardMode::LyricsOnly: return "LyricsOnly";
+        case MusicCardMode::PlayerOnly: return "PlayerOnly";
+        case MusicCardMode::Split:
+        default: return "Split";
+        }
+    }
+
+    static MusicCardMode parseMusicCardModeNarrow(std::string_view s) noexcept {
+        if (s == "LyricsOnly") return MusicCardMode::LyricsOnly;
+        if (s == "PlayerOnly") return MusicCardMode::PlayerOnly;
+        return MusicCardMode::Split;
+    }
+
     MusicCardMode activeMusicCardMode(const Activity& card) const noexcept {
-        if (localMusicModeOverride.has_value()) return *localMusicModeOverride;
-        return parseMusicCardMode(card.musicCardMode);
+        const MusicCardMode auth = parseMusicCardMode(card.musicCardMode);
+        return parseMusicCardModeNarrow(musicModeOverride.effectiveMode(musicCardModeNarrow(auth)));
     }
 
     void cycleMusicCardMode() {
+        const auto now = Clock::now();
         const MusicCardMode cur = frame.activity ? activeMusicCardMode(*frame.activity) : frame.musicCardMode;
         const MusicCardMode next = nextMusicCardMode(cur);
         prevMusicMode = cur;
         lastMusicMode = next;
-        localMusicModeOverride = next;
-        musicModeSwitchedAt = Clock::now();
+        musicModeOverride.begin(musicCardModeNarrow(cur), musicCardModeNarrow(next), steadyNowMs(now));
+        musicModeSwitchedAt = now;
         musicModeAnimActive = true;
         frame.prevMusicCardMode = cur;
         frame.musicCardMode = next;
         frame.musicModeMix = 0.f;
         opening = true;
         dirty = true;
-        activity = Clock::now();
+        activity = now;
         settings.send(L"musicCardMode", musicCardModeKey(next));
         SetEvent(settings.wake.value);
     }
@@ -3978,9 +3999,7 @@ struct Host {
                     const bool isInlineThin = (frame.persistentShape == persistent::Shape::TierS_Strip && card.persistent.stripStyle == persistent::StripStyle::Inline);
                     const bool musicDualCard = (tier == 2 && card.card == Card::music && !card.panel);
                     const MusicCardMode cfgMusicMode = parseMusicCardMode(card.musicCardMode);
-                    if (localMusicModeOverride.has_value() && *localMusicModeOverride == cfgMusicMode) {
-                        localMusicModeOverride.reset();
-                    }
+                    musicModeOverride.reconcile(musicCardModeNarrow(cfgMusicMode), steadyNowMs(now));
                     const MusicCardMode curMusicMode = activeMusicCardMode(card);
                     if (curMusicMode != lastMusicMode) {
                         prevMusicMode = lastMusicMode;

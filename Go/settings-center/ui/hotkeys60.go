@@ -367,7 +367,7 @@ func (a *App) islandHotkeysSection60(t *tokens60, x, y, w float32) float32 {
 	card60(t, x, y, w, cardH, themes.RadiusCard60)
 
 	// 顶部标题行与一键恢复默认
-	label60("灵动岛与效率工作流全局快捷键（共 10 项）", x+pad, y+12, 13.5, t.text, 600, max(120, w-2*pad-116)).Style(s.Overflow(s.Clip))
+	label60(fmt.Sprintf("灵动岛与效率工作流全局快捷键（共 %d 项）", len(islandHotkeyActions60)), x+pad, y+12, 13.5, t.text, 600, max(120, w-2*pad-116)).Style(s.Overflow(s.Clip))
 	label60("点击「录制」后直接按下组合键，按 Esc 取消、Backspace 清空，修改后实时同步至核心", x+pad, y+33, 11.5, t.secondary, 400, max(120, w-2*pad-116)).Style(s.Overflow(s.Clip))
 	Button60(t, "hotkey-reset-defaults", x+w-pad-104, y+15, 104, 30, "恢复默认", "", ButtonKindSecondary, canWrite, func() {
 		a.resetIslandHotkeysToDefault()

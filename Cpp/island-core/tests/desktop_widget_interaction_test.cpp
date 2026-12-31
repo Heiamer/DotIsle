@@ -1,9 +1,11 @@
 #include "desktop_widget_glass_core.h"
 #include "desktop_widget_interaction_core.h"
+#include "desktop_widget_scheduler.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -133,6 +135,107 @@ void testGlassCursorSpecularAndTextureComplexity() {
     CHECK(lumaAfter > lumaBefore);
 }
 
+void testWidgetVolumeCommandContract() {
+    // 1) 绝对音量 level（含 0/42/100 及越界钳位）
+    {
+        WidgetVolumePayloadInput in{};
+        in.hasLevel = true;
+        in.levelIsNumber = true;
+        in.levelVal = 42.0;
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(cmd.ok);
+        CHECK(cmd.action == WidgetVolumeAction::SetAbsoluteLevel);
+        CHECK(cmd.levelPct == 42);
+    }
+    {
+        WidgetVolumePayloadInput in{};
+        in.hasLevel = true;
+        in.levelIsNumber = true;
+        in.levelVal = -15.0;
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(cmd.ok);
+        CHECK(cmd.action == WidgetVolumeAction::SetAbsoluteLevel);
+        CHECK(cmd.levelPct == 0);
+    }
+    {
+        WidgetVolumePayloadInput in{};
+        in.hasLevel = true;
+        in.levelIsNumber = true;
+        in.levelVal = 180.0;
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(cmd.ok);
+        CHECK(cmd.action == WidgetVolumeAction::SetAbsoluteLevel);
+        CHECK(cmd.levelPct == 100);
+    }
+    // 非法 level（NaN / 非数值）必须报错
+    {
+        WidgetVolumePayloadInput in{};
+        in.hasLevel = true;
+        in.levelIsNumber = true;
+        in.levelVal = std::numeric_limits<double>::quiet_NaN();
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(!cmd.ok);
+        CHECK(cmd.errorCode == "INVALID_VOLUME_LEVEL");
+    }
+    {
+        WidgetVolumePayloadInput in{};
+        in.hasLevel = true;
+        in.levelIsNumber = false;
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(!cmd.ok);
+        CHECK(cmd.errorCode == "INVALID_VOLUME_LEVEL");
+    }
+
+    // 2) brightness 载荷必须显式拒绝（即使同时携带 level）
+    {
+        WidgetVolumePayloadInput in{};
+        in.hasBrightness = true;
+        in.hasLevel = true;
+        in.levelIsNumber = true;
+        in.levelVal = 50.0;
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(!cmd.ok);
+        CHECK(cmd.errorCode == "UNSUPPORTED_BRIGHTNESS");
+    }
+
+    // 3) 相对步进 step 与 mute 兼容
+    {
+        WidgetVolumePayloadInput in{};
+        in.hasStep = true;
+        in.stepIsNumber = true;
+        in.stepVal = 7.0;
+        in.mute = false;
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(cmd.ok);
+        CHECK(cmd.action == WidgetVolumeAction::AdjustRelative);
+        CHECK(cmd.stepDelta == 2);
+        CHECK(!cmd.muteToggle);
+    }
+    {
+        WidgetVolumePayloadInput in{};
+        in.mute = true;
+        const auto cmd = parseWidgetVolumeCommand(in);
+        CHECK(cmd.ok);
+        CHECK(cmd.action == WidgetVolumeAction::AdjustRelative);
+        CHECK(cmd.stepDelta == 0);
+        CHECK(cmd.muteToggle);
+    }
+}
+
+void testGlassClockShowSecondsScheduling() {
+    // 默认或 showSeconds == false 时为分钟级
+    CHECK(classifyWidgetSweepGranularity(L"glassClock", L"4x2", L"sculpted") == TimeGranularity::Minute);
+    CHECK(classifyWidgetSweepGranularity(L"glassClock", L"4x2", L"sculpted", false) == TimeGranularity::Minute);
+    // showSeconds == true 时为秒级
+    CHECK(classifyWidgetSweepGranularity(L"glassClock", L"4x2", L"sculpted", true) == TimeGranularity::Second);
+    CHECK(classifyWidgetSweepGranularity(L"glassClock", L"5x2", L"editorial", true) == TimeGranularity::Second);
+    // 时间桶在跨秒时必须推进
+    const LocalClockTime t0{2026, 6, 15, 10, 20, 30, 100, 1000};
+    const LocalClockTime t1{2026, 6, 15, 10, 20, 31, 100, 2000};
+    CHECK(computeTimeBucket(TimeGranularity::Minute, t0) == computeTimeBucket(TimeGranularity::Minute, t1));
+    CHECK(computeTimeBucket(TimeGranularity::Second, t0) != computeTimeBucket(TimeGranularity::Second, t1));
+}
+
 } // namespace
 
 int main() {
@@ -140,6 +243,8 @@ int main() {
     testWidgetDropClassificationSecurity();
     testStackDotsAndSpring();
     testGlassCursorSpecularAndTextureComplexity();
+    testWidgetVolumeCommandContract();
+    testGlassClockShowSecondsScheduling();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_interaction_test FAILED (%d)\n", gFailures);
         return 1;

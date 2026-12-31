@@ -2,9 +2,11 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/style"
@@ -488,9 +490,19 @@ func (a *App) importBackupFromPath(srcPath string) {
 		if strings.TrimSpace(a.Data) != "" {
 			if reloadErr := a.reloadProtectedPrefs(); reloadErr != nil {
 				a.backup.statusError = true
-				a.backup.statusText = "配置备份已导入，但偏好设置热重载失败：" + reloadErr.Error()
+				a.backup.statusText = "配置备份已导入，但双存储热重载失败：" + reloadErr.Error()
 				a.backup.statusDetail = srcPath
-				a.pushToast("偏好设置热重载失败")
+				a.pushToast("配置热重载失败")
+				return
+			}
+			settingsPath := filepath.Join(a.Data, "settings.json")
+			if writeErr := prefs.CheckWritable(settingsPath); writeErr != nil {
+				a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_STILL_READONLY", writeErr.Error(), "backupImport")
+				a.SyncPrefsDiagnostics()
+				a.backup.statusError = true
+				a.backup.statusText = "配置备份已导入，但主设置文件仍处于只读保护态：" + writeErr.Error()
+				a.backup.statusDetail = settingsPath
+				a.pushToast("主设置仍处于只读保护，未能解锁")
 				return
 			}
 			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
@@ -528,11 +540,28 @@ func (a *App) confirmFactoryReset() {
 			if reloadErr := a.reloadProtectedPrefs(); reloadErr != nil {
 				if owErr := a.confirmOverwriteCorruptPrefs(); owErr != nil {
 					a.backup.statusError = true
-					a.backup.statusText = "已恢复出厂配置，但偏好设置热重载失败：" + reloadErr.Error()
+					a.backup.statusText = "已恢复出厂配置，但双存储热重载失败：" + reloadErr.Error()
 					a.backup.statusDetail = owErr.Error()
-					a.pushToast("偏好设置热重载失败")
+					a.pushToast("配置热重载失败")
 					return
 				}
+				if reloadErr2 := a.reloadProtectedPrefs(); reloadErr2 != nil {
+					a.backup.statusError = true
+					a.backup.statusText = "已恢复出厂配置，但双存储校验仍未通过：" + reloadErr2.Error()
+					a.backup.statusDetail = ""
+					a.pushToast("配置热重载失败")
+					return
+				}
+			}
+			settingsPath := filepath.Join(a.Data, "settings.json")
+			if writeErr := prefs.CheckWritable(settingsPath); writeErr != nil {
+				a.RecordRuntimeError(diagnostics.CategoryPrefs, "SETTINGS_STILL_READONLY", writeErr.Error(), "factoryReset")
+				a.SyncPrefsDiagnostics()
+				a.backup.statusError = true
+				a.backup.statusText = "已恢复出厂配置，但主设置文件仍处于只读保护态：" + writeErr.Error()
+				a.backup.statusDetail = settingsPath
+				a.pushToast("主设置仍处于只读保护，未能解锁")
+				return
 			}
 			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 		}

@@ -2538,8 +2538,91 @@ int main() {
           "26c. deprecated IslandSizeMode==Mini converges to Classic");
   }
 
+  // Suite 27: Batch 5 — WidgetStudio drafts backup/reset, declarativeSpec schema key exemption,
+  // MusicCardMode & 5-material normalization, and MusicModeOverrideState timeout/rollback.
+  {
+    // 27a. stripSensitiveFields preserves declarativeSpec.settings[i].key and declarativeSpec.actions.*.key
+    JsonValue specDoc;
+    CHECK(parseJsonStrict(
+              R"({"declarativeSpec":{"settings":[{"key":"goal","default":8},{"key":"sk-live-secret-token-123456","default":1}],"actions":{"addCup":{"op":"increment","key":"cups"},"reset":{"op":"reset","stateKey":"cups"}}},"apiKey":"sk-should-strip"})",
+              specDoc, nullptr),
+          "27a. parse declarativeSpec redaction sample");
+    std::vector<std::string> stripped;
+    stripSensitiveFields(specDoc, &stripped, "root");
+    const auto &rootObj = specDoc.asObject();
+    CHECK(!rootObj.contains("apiKey"), "27a. top-level apiKey must be stripped");
+    const auto &ds = rootObj.at("declarativeSpec").asObject();
+    const auto &settingsArr = ds.at("settings").asArray();
+    CHECK(settingsArr.size() == 2u && settingsArr[0].asObject().contains("key") &&
+              settingsArr[0].asObject().at("key").asString() == "goal",
+          "27a. declarativeSpec.settings[0].key='goal' must be preserved");
+    CHECK(!settingsArr[1].asObject().contains("key"),
+          "27a. secret-like value inside declarativeSpec.settings[1].key must still be stripped");
+    const auto &actionsObj = ds.at("actions").asObject();
+    CHECK(actionsObj.at("addCup").asObject().contains("key") &&
+              actionsObj.at("addCup").asObject().at("key").asString() == "cups",
+          "27a. declarativeSpec.actions.addCup.key='cups' must be preserved");
+
+    // 27b. WidgetStudio/drafts.json included in backup allowlist and cleaned on factory reset
+    bool foundDrafts = false;
+    for (std::string_view p : kAllowedSubsystemDataFiles) {
+      if (p == "WidgetStudio/drafts.json") foundDrafts = true;
+    }
+    CHECK(foundDrafts, "27b. WidgetStudio/drafts.json present in kAllowedSubsystemDataFiles");
+
+    const fs::path resetDir = makeTempDir("batch5_factory_reset");
+    fs::create_directories(resetDir / "WidgetStudio");
+    BackupError berr;
+    CHECK(atomicWriteFile(resetDir / "settings.json", R"({"Language":"zh-CN"})", berr),
+          "27b. seed settings.json");
+    CHECK(atomicWriteFile(resetDir / "WidgetStudio" / "provider.json", R"({"apiKey":"sk-123"})", berr),
+          "27b. seed WidgetStudio/provider.json");
+    CHECK(atomicWriteFile(resetDir / "WidgetStudio" / "drafts.json", R"([{"id":"d1"}])", berr),
+          "27b. seed WidgetStudio/drafts.json");
+    CHECK(factoryResetConfig(resetDir, true).success,
+          "27b. factoryResetConfig succeeds");
+    CHECK(!fs::exists(resetDir / "WidgetStudio" / "provider.json"),
+          "27b. factoryResetConfig removes WidgetStudio/provider.json");
+    CHECK(!fs::exists(resetDir / "WidgetStudio" / "drafts.json"),
+          "27b. factoryResetConfig removes WidgetStudio/drafts.json");
+    std::error_code ec;
+    fs::remove_all(resetDir, ec);
+
+    // 27c. MusicCardMode & 5 material keys normalization
+    JsonValue matIn;
+    CHECK(parseJsonStrict(
+              R"({"MusicCardMode":"lyrics","ClassicCapsuleMaterial":"Mica","IslandMaterial":"Obsidian","MiniMaterial":"MonetBlur","MiniExpandedMaterial":"ColorCard","PopupMaterial":"UnknownMat"})",
+              matIn, nullptr),
+          "27c. parse music mode & material sample");
+    const JsonValue matNorm = island::settings_merge::normalizeSettingsJsonValue(matIn, false);
+    const auto &mm = matNorm.asObject();
+    CHECK(mm.at("MusicCardMode").asString() == "LyricsOnly", "27c. MusicCardMode alias normalized");
+    CHECK(mm.at("ClassicCapsuleMaterial").asString() == "MonetFrost", "27c. Mica -> MonetFrost");
+    CHECK(mm.at("IslandMaterial").asString() == "SolidDark", "27c. Obsidian -> SolidDark");
+    CHECK(mm.at("MiniMaterial").asString() == "MonetGlass", "27c. MonetBlur -> MonetGlass");
+    CHECK(mm.at("MiniExpandedMaterial").asString() == "ColorCard", "27c. ColorCard preserved");
+    CHECK(mm.at("PopupMaterial").asString() == "LiquidGlass", "27c. invalid material -> LiquidGlass");
+
+    // 27d. MusicModeOverrideState bounded timeout and rollback
+    island::settings_merge::MusicModeOverrideState ov;
+    ov.begin("Split", "LyricsOnly", 1000);
+    CHECK(ov.effectiveMode("Split") == "LyricsOnly", "27d. optimistic mode active before timeout");
+    CHECK(!ov.reconcile("Split", 2000), "27d. still pending before 2500ms timeout");
+    CHECK(ov.effectiveMode("Split") == "LyricsOnly", "27d. still optimistic at +1000ms");
+    CHECK(ov.reconcile("Split", 3500), "27d. clears on 2500ms timeout");
+    CHECK(ov.effectiveMode("Split") == "Split", "27d. rolls back to authoritative Split after timeout");
+
+    ov.begin("Split", "PlayerOnly", 5000);
+    CHECK(ov.reconcile("PlayerOnly", 5100), "27d. clears immediately on authoritative match");
+    CHECK(!ov.pendingMode.has_value(), "27d. pendingMode cleared after confirmation");
+
+    ov.begin("Split", "LyricsOnly", 6000);
+    CHECK(ov.reconcile("Split", 6050, true), "27d. clears immediately on forceRollback");
+    CHECK(ov.effectiveMode("Split") == "Split", "27d. forceRollback restores authoritative mode");
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 8 settings_merge/BOM/write-guard/pipe_framing/clipboard_core/utf8-strict/batch-c suites, 26 total).\n");
+    std::printf("[PASS] config_backup_test: all 27 test suites passed.\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",

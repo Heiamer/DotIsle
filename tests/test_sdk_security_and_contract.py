@@ -126,6 +126,37 @@ class SdkCommandContractSyncTests(unittest.TestCase):
             f"PowerShell SDK 缺少以下 Go localapi 命令的封装函数: {missing}",
         )
 
+    def test_every_go_command_has_python_typed_wrapper_and_powershell_param_contracts(self):
+        go_commands = parse_go_feature_commands()
+        all_go_cmds = {cmd for cmds in go_commands.values() for cmd in cmds}
+
+        py_src = (PY_SDK_DIR / "dotisle" / "__init__.py").read_text(encoding="utf-8")
+        py_invoked = set(re.findall(r'self\.command\("([A-Za-z]+)"', py_src))
+        for mapped in ("expand", "collapse", "toggleVisibility"):
+            if f'"{mapped}"' in py_src:
+                py_invoked.add(mapped)
+        missing_py = sorted(all_go_cmds - py_invoked)
+        self.assertEqual(
+            missing_py,
+            [],
+            f"Python SDK 缺少以下 Go localapi 命令的类型化方法: {missing_py}",
+        )
+
+        psm1 = PS_MODULE_FILE.read_text(encoding="utf-8-sig")
+        ext_match = re.search(r"function DotIsle-EnableExtension\s*\{(.*?)\n\}", psm1, re.DOTALL)
+        self.assertIsNotNone(ext_match)
+        self.assertIn("'calendar'", ext_match.group(1))
+
+        stage_match = re.search(r"function DotIsle-StageModule\s*\{(.*?)\n\}", psm1, re.DOTALL)
+        self.assertIsNotNone(stage_match)
+        self.assertIn("[Parameter(Mandatory)][string]$Path", stage_match.group(1))
+        self.assertIn("path = $Path", stage_match.group(1))
+
+        media_match = re.search(r"function DotIsle-InvokeMediaAction\s*\{(.*?)\n\}", psm1, re.DOTALL)
+        self.assertIsNotNone(media_match)
+        for token in ("'Repeat'", "'Shuffle'", "'CycleSession'", "cycleSession"):
+            self.assertIn(token, media_match.group(1))
+
 
 class PowerShellAndPythonSecurityHardeningTests(unittest.TestCase):
     def test_powershell_public_commands_forward_portable_mode(self):

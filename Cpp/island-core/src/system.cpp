@@ -140,6 +140,25 @@ void Volume::apply(int delta, bool toggle) {
     muted = state != FALSE;
 }
 
+bool Volume::setLevel(int levelPct) {
+    auto volume = endpoint(eRender);
+    if (!volume) return false;
+    const int clamped = std::clamp(levelPct, 0, 100);
+    const float scalar = static_cast<float>(clamped) / 100.0f;
+    if (FAILED(volume->SetMasterVolumeLevelScalar(scalar, nullptr))) return false;
+    BOOL state = FALSE;
+    if (SUCCEEDED(volume->GetMute(&state))) {
+        if (clamped > 0 && state) {
+            if (SUCCEEDED(volume->SetMute(FALSE, nullptr))) {
+                state = FALSE;
+            }
+        }
+        muted = state != FALSE;
+    }
+    level = clamped;
+    return true;
+}
+
 static std::optional<bool> readTouchpad() {
     DWORD value = 1, size = sizeof(value);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad\\Status",

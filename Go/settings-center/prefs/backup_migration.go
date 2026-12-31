@@ -1597,6 +1597,48 @@ func isAllowedKeyForStructuredArray(arrayName, key string) bool {
 	}
 }
 
+func isDeclarativeSpecSchemaKeyPath(prefix, key string) bool {
+	if key != "key" {
+		return false
+	}
+	const needle = "declarativeSpec."
+	var tail string
+	if strings.HasPrefix(prefix, needle) {
+		tail = prefix[len(needle):]
+	} else if idx := strings.LastIndex(prefix, "."+needle); idx >= 0 {
+		tail = prefix[idx+1+len(needle):]
+	} else {
+		return false
+	}
+	isBracketedIndex := func(s string) bool {
+		if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
+			return false
+		}
+		for i := 1; i+1 < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if strings.HasPrefix(tail, "settings") && isBracketedIndex(tail[len("settings"):]) {
+		return true
+	}
+	if strings.HasPrefix(tail, "actions") {
+		rest := tail[len("actions"):]
+		if isBracketedIndex(rest) {
+			return true
+		}
+		if len(rest) >= 2 && rest[0] == '.' {
+			actionID := rest[1:]
+			if !strings.ContainsAny(actionID, ".[]") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // StripSensitiveFields 递归剥离敏感字段、DPAPI 密文、第三方原始配置与本机日志/缓存路径。
 func StripSensitiveFields(v any, prefix string, stripped *[]string) any {
 	switch x := v.(type) {
@@ -1614,7 +1656,8 @@ func StripSensitiveFields(v any, prefix string, stripped *[]string) any {
 				fullPath = prefix + "." + k
 			}
 			valStr, isStr := val.(string)
-			if IsSensitiveKeyName(k) || (isStr && IsSensitiveValueString(valStr)) {
+			keyExempt := isDeclarativeSpecSchemaKeyPath(prefix, k)
+			if (!keyExempt && IsSensitiveKeyName(k)) || (isStr && IsSensitiveValueString(valStr)) {
 				if stripped != nil {
 					*stripped = append(*stripped, fullPath)
 				}
@@ -1929,6 +1972,7 @@ var AllowedSubsystemDataFiles = []string{
 	"extensions-v1.json",
 	"history.json",
 	"notification_inbox.json",
+	"WidgetStudio/drafts.json",
 }
 
 func IsAllowedSubsystemDataFile(name string) bool {
@@ -2656,6 +2700,20 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 	if st, ok := dst["SettingsTheme"].(string); !ok || (st != "System" && st != "Light" && st != "Dark") {
 		dst["SettingsTheme"] = "System"
 	}
+	if mode, ok := dst["MusicCardMode"].(string); ok {
+		norm, _ := NormalizeMusicCardMode(mode)
+		dst["MusicCardMode"] = norm
+	} else {
+		dst["MusicCardMode"] = "Split"
+	}
+	for _, key := range IslandMaterialKeys {
+		if raw, ok := dst[key].(string); ok {
+			norm, _ := NormalizeIslandMaterial(raw)
+			dst[key] = norm
+		} else {
+			dst[key] = "LiquidGlass"
+		}
+	}
 
 	return StripSensitiveFields(dst, "settings", nil).(map[string]any)
 }
@@ -3344,6 +3402,26 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 		}
 	}
 	cleanupTransactionArtifacts(dataDir)
+
+	// 事务提交并清理临时产物后，逐一校验落盘的受保护配置文件；
+	// 仅当磁盘文件可合法解析为 JSON 对象时才调用 ClearCorrupt 解除只读保护锁（回滚分支严禁提前解锁）。
+	for _, pf := range plan {
+		if pf.relPath != "settings.json" && pf.relPath != "preferences.json" {
+			continue
+		}
+		targetPath, ok := safeDataSubpath(dataDir, pf.relPath)
+		if !ok {
+			continue
+		}
+		diskBytes, readErr := os.ReadFile(targetPath)
+		if readErr != nil {
+			continue
+		}
+		checkObj := make(map[string]any)
+		if _, parseErr := UnmarshalJSONObject(diskBytes, &checkObj); parseErr == nil {
+			ClearCorrupt(targetPath)
+		}
+	}
 
 	mergedCats := append([]StrippedCategorySummary{}, preview.StrippedCategories...)
 	mergedCats = append(mergedCats, SummarizeStrippedCategories(strippedKeys)...)

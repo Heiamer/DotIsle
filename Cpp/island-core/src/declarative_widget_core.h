@@ -392,13 +392,23 @@ private:
 };
 
 inline bool isValidWidgetId(std::string_view id) noexcept {
-    if (id.size() < 2 || id.size() > 48) return false;
+    if (id.size() < 2 || id.size() > 64) return false;
     const unsigned char c0 = static_cast<unsigned char>(id[0]);
     if (!std::isalnum(c0)) return false;
     for (unsigned char c : id) {
         if (!std::isalnum(c) && c != '-' && c != '_' && c != '.') return false;
     }
     return true;
+}
+
+inline std::string_view stripUtf8Bom(std::string_view in) noexcept {
+    if (in.size() >= 3 &&
+        static_cast<unsigned char>(in[0]) == 0xEF &&
+        static_cast<unsigned char>(in[1]) == 0xBB &&
+        static_cast<unsigned char>(in[2]) == 0xBF) {
+        return in.substr(3);
+    }
+    return in;
 }
 
 inline std::string toLowerAscii(std::string_view in) {
@@ -410,15 +420,16 @@ inline std::string toLowerAscii(std::string_view in) {
 
 /// 严格域名白名单安全校验：拒绝内网 IP、localhost、通配符、协议头、端口与非法主机名。
 inline bool isSafeAllowedHost(std::string_view raw) {
-    if (raw.empty() || raw.size() > 128) return false;
+    if (raw.size() < 4 || raw.size() > 253) return false;
     const std::string host = toLowerAscii(raw);
     if (host.find("://") != std::string::npos || host.find('/') != std::string::npos ||
         host.find(':') != std::string::npos || host.find('*') != std::string::npos ||
-        host.find(' ') != std::string::npos) {
+        host.find(' ') != std::string::npos || host.find("..") != std::string::npos) {
         return false;
     }
     if (host == "localhost" || host == "ip6-localhost" || host.ends_with(".local") ||
-        host.ends_with(".internal") || host.ends_with(".lan")) {
+        host.ends_with(".localhost") || host.ends_with(".internal") ||
+        host.ends_with(".lan") || host.ends_with(".home") || host.ends_with(".arpa")) {
         return false;
     }
     if (host.find('.') == std::string::npos || host.front() == '.' || host.back() == '.') return false;
@@ -616,6 +627,7 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
 /// 解析并严格校验声明式原生小组件 JSON（含能力沙箱与结构边界检查）。
 [[nodiscard]] inline ParseResult parseAndValidateSpec(std::string_view jsonUtf8) {
     ParseResult res{};
+    jsonUtf8 = detail::stripUtf8Bom(jsonUtf8);
     if (jsonUtf8.empty() || jsonUtf8.size() > kMaxJsonBytes) {
         res.errors.push_back({"SPEC_SIZE_INVALID", "$", "声明式组件描述为空或超过 64 KiB 大小上限"});
         return res;
@@ -649,11 +661,11 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
 
     res.spec.id = detail::getStr(*root, "id");
     if (!detail::isValidWidgetId(res.spec.id)) {
-        res.errors.push_back({"INVALID_WIDGET_ID", "$.id", "组件 ID 须为 2–48 位字母/数字/短横线/下划线"});
+        res.errors.push_back({"INVALID_WIDGET_ID", "$.id", "组件 ID 须为 2–64 位字母/数字/短横线/下划线/点号"});
     }
     res.spec.name = detail::getStr(*root, "name");
-    if (res.spec.name.empty() || res.spec.name.size() > 64) {
-        res.errors.push_back({"INVALID_WIDGET_NAME", "$.name", "组件名称不能为空且不超过 64 字节"});
+    if (res.spec.name.empty() || res.spec.name.size() > 80) {
+        res.errors.push_back({"INVALID_WIDGET_NAME", "$.name", "组件名称不能为空且不超过 80 字节"});
     }
     res.spec.description = detail::getStr(*root, "description");
     res.spec.author = detail::getStr(*root, "author");
@@ -738,9 +750,16 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
                 ActionDef ad{};
                 ad.id = aid;
                 ad.op = detail::getStr(*defObj, "op");
-                ad.stateKey = detail::getStr(*defObj, "key");
+                const std::string primaryKey = detail::getStr(*defObj, "stateKey");
+                const std::string legacyKey = detail::getStr(*defObj, "key");
+                if (!primaryKey.empty() && !legacyKey.empty() && primaryKey != legacyKey) {
+                    res.errors.push_back({"CONFLICTING_ACTION_KEY", "$.actions." + aid,
+                                          "动作同时声明了不同的 stateKey 与 key，请仅保留规范字段 stateKey"});
+                    continue;
+                }
+                ad.stateKey = !primaryKey.empty() ? primaryKey : legacyKey;
                 if (!detail::isKnownActionOp(ad.op) || ad.stateKey.empty()) {
-                    res.errors.push_back({"INVALID_ACTION", "$.actions." + aid, "动作 op 不支持或缺少状态字段 key"});
+                    res.errors.push_back({"INVALID_ACTION", "$.actions." + aid, "动作 op 不支持或缺少状态字段 stateKey"});
                     continue;
                 }
                 ad.step = detail::getNum(*defObj, "step", 1.0);
@@ -760,7 +779,7 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
         if (const auto* lo = it->second.asObj()) {
             for (const auto& [slot, nodeVal] : *lo) {
                 DeclarativeNode node;
-                if (detail::parseNode(nodeVal, "$.layouts." + slot, 0, totalNodes, node, res.errors)) {
+                if (detail::parseNode(nodeVal, "$.layouts." + slot, 1, totalNodes, node, res.errors)) {
                     res.spec.layouts[slot] = std::move(node);
                 }
             }
@@ -769,7 +788,7 @@ inline std::optional<ScalarValue> lookupBinding(std::string_view key, const Eval
         }
     } else if (auto it2 = root->find("layout"); it2 != root->end()) {
         DeclarativeNode node;
-        if (detail::parseNode(it2->second, "$.layout", 0, totalNodes, node, res.errors)) {
+        if (detail::parseNode(it2->second, "$.layout", 1, totalNodes, node, res.errors)) {
             res.spec.layouts["default"] = std::move(node);
         }
     } else {
@@ -930,6 +949,7 @@ inline bool applyDeclarativeAction(
 
 /// 将持久化 JSON 字符串合并到声明式组件运行期状态表中（仅接受标量字段）。
 inline bool mergeStateJson(std::string_view jsonUtf8, std::map<std::string, ScalarValue>& state) {
+    jsonUtf8 = detail::stripUtf8Bom(jsonUtf8);
     if (jsonUtf8.empty() || jsonUtf8.size() > 16u * 1024u) return false;
     detail::MiniJsonParser parser(jsonUtf8);
     detail::JVal root{};
@@ -940,6 +960,73 @@ inline bool mergeStateJson(std::string_view jsonUtf8, std::map<std::string, Scal
     for (const auto& [k, v] : *obj) {
         if (k.empty() || k.size() > 64u) continue;
         state[k] = detail::jvalToScalar(v);
+    }
+    return true;
+}
+
+/// 将声明式组件默认值与实例级设置覆盖 JSON 合并到 outSettings（含数值范围夹紧）。
+inline void mergeInstanceSettings(
+    const DeclarativeWidgetSpec& spec,
+    std::string_view settingsOverrideJson,
+    std::map<std::string, ScalarValue>& outSettings) {
+    outSettings.clear();
+    std::unordered_map<std::string, const SettingDef*> defByKey;
+    defByKey.reserve(spec.settings.size());
+    for (const auto& sd : spec.settings) {
+        outSettings[sd.key] = sd.defaultValue;
+        defByKey[sd.key] = &sd;
+    }
+    settingsOverrideJson = detail::stripUtf8Bom(settingsOverrideJson);
+    if (settingsOverrideJson.empty() || settingsOverrideJson.size() > 16u * 1024u) return;
+    detail::MiniJsonParser parser(settingsOverrideJson);
+    detail::JVal root{};
+    std::string err;
+    if (!parser.parse(root, err)) return;
+    const auto* obj = root.asObj();
+    if (!obj) return;
+    if (auto it = obj->find("settings"); it != obj->end()) {
+        if (const auto* nested = it->second.asObj()) {
+            obj = nested;
+        }
+    }
+    for (const auto& [k, v] : *obj) {
+        if (k.empty() || k.size() > 64u) continue;
+        ScalarValue sv = detail::jvalToScalar(v);
+        if (std::holds_alternative<std::monostate>(sv)) continue;
+        if (auto dit = defByKey.find(k); dit != defByKey.end() && dit->second->hasRange) {
+            if (auto num = detail::scalarToNumber(sv)) {
+                sv = std::clamp(*num, dit->second->minVal, dit->second->maxVal);
+            }
+        }
+        outSettings[k] = std::move(sv);
+    }
+}
+
+/// 当真实宿主日期键跨天时自动执行所有 resetDaily 动作；空日期键直接跳过（严禁伪造日期）。
+inline bool applyDailyResetIfNeeded(
+    const DeclarativeWidgetSpec& spec,
+    std::map<std::string, ScalarValue>& state,
+    std::string_view todayDateKey) {
+    if (todayDateKey.empty()) return false;
+    bool hasResetDaily = false;
+    for (const auto& [aid, ad] : spec.actions) {
+        if (ad.op == "resetDaily") {
+            hasResetDaily = true;
+            break;
+        }
+    }
+    if (!hasResetDaily) return false;
+    const auto dayIt = state.find("_day");
+    const std::string prevDay = (dayIt != state.end()) ? detail::scalarToString(dayIt->second) : std::string{};
+    if (prevDay == todayDateKey) return false;
+    state["_day"] = std::string(todayDateKey);
+    for (const auto& [aid, ad] : spec.actions) {
+        if (ad.op != "resetDaily") continue;
+        if (auto initIt = spec.initialState.find(ad.stateKey); initIt != spec.initialState.end()) {
+            state[ad.stateKey] = initIt->second;
+        } else {
+            state[ad.stateKey] = 0.0;
+        }
     }
     return true;
 }

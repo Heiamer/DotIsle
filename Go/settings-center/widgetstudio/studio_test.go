@@ -3,8 +3,11 @@ package widgetstudio
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -194,5 +197,90 @@ func TestStudioWorkspacePersistence(t *testing.T) {
 	afterDel, err := ws.DeleteDraft("my-water")
 	if err != nil || len(afterDel) != 0 {
 		t.Fatalf("DeleteDraft failed: err=%v len=%d", err, len(afterDel))
+	}
+}
+
+func TestSharedDeclarativeContractVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "declarative_widget_contract_vectors.json"))
+	if err != nil {
+		t.Fatalf("read shared vectors failed: %v", err)
+	}
+	var doc struct {
+		Vectors []struct {
+			Name       string `json:"name"`
+			ExpectOk   bool   `json:"expectOk"`
+			PrependBom bool   `json:"prependBom"`
+			SpecJSON   string `json:"specJson"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal shared vectors failed: %v", err)
+	}
+	if len(doc.Vectors) < 15 {
+		t.Fatalf("expected >= 15 shared vectors, got %d", len(doc.Vectors))
+	}
+	for _, v := range doc.Vectors {
+		spec := v.SpecJSON
+		if v.PrependBom {
+			spec = "\xef\xbb\xbf" + spec
+		}
+		_, issues := ValidateSpec(spec)
+		gotOk := len(issues) == 0
+		if gotOk != v.ExpectOk {
+			t.Fatalf("vector %s mismatch: expectOk=%v gotOk=%v issues=%+v", v.Name, v.ExpectOk, gotOk, issues)
+		}
+	}
+}
+
+func TestCorruptDraftsReadOnlyProtectionAndQuarantineAndBOM(t *testing.T) {
+	dir := t.TempDir()
+	ws := NewStudioWorkspace(dir)
+	studioDir := filepath.Join(dir, "WidgetStudio")
+	if err := os.MkdirAll(studioDir, 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+
+	// BOM-prefixed provider.json loads cleanly
+	provPath := filepath.Join(studioDir, "provider.json")
+	if err := os.WriteFile(provPath, append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"provider":"openai","baseUrl":"https://api.deepseek.com/v1","model":"deepseek-chat"}`)...), 0o600); err != nil {
+		t.Fatalf("write BOM provider.json failed: %v", err)
+	}
+	if got := ws.LoadProvider(); got.Model != "deepseek-chat" {
+		t.Fatalf("expected BOM provider.json to load, got %+v", got)
+	}
+
+	// Corrupt drafts.json enters read-only protection and refuses silent overwrite
+	draftsPath := filepath.Join(studioDir, "drafts.json")
+	corruptRaw := []byte("{not-valid-json-drafts")
+	if err := os.WriteFile(draftsPath, corruptRaw, 0o600); err != nil {
+		t.Fatalf("write corrupt drafts.json failed: %v", err)
+	}
+	_, status, loadErr := ws.LoadDraftsWithStatus()
+	if loadErr == nil || status != DraftStatusCorrupt {
+		t.Fatalf("expected DraftStatusCorrupt status with error, got status=%v err=%v", status, loadErr)
+	}
+	if _, err := ws.SaveDraft(DraftRecord{ID: "new-draft", Name: "新草稿", SpecJSON: BuiltinTemplates()[0].SpecJSON}); !errors.Is(err, ErrDraftsCorruptReadOnly) {
+		t.Fatalf("expected ErrDraftsCorruptReadOnly on SaveDraft, got %v", err)
+	}
+	if _, err := ws.DeleteDraft("new-draft"); !errors.Is(err, ErrDraftsCorruptReadOnly) {
+		t.Fatalf("expected ErrDraftsCorruptReadOnly on DeleteDraft, got %v", err)
+	}
+	// Verify corrupt file was untouched on disk
+	stillRaw, err := os.ReadFile(draftsPath)
+	if err != nil || string(stillRaw) != string(corruptRaw) {
+		t.Fatalf("corrupt drafts.json must not be overwritten before quarantine")
+	}
+
+	// Quarantine moves corrupt file aside and unlocks writes
+	backupPath, err := ws.QuarantineCorruptDrafts()
+	if err != nil || backupPath == "" {
+		t.Fatalf("QuarantineCorruptDrafts failed: path=%q err=%v", backupPath, err)
+	}
+	if _, err := os.Stat(backupPath); err != nil {
+		t.Fatalf("expected quarantined backup file at %s: %v", backupPath, err)
+	}
+	saved, err := ws.SaveDraft(DraftRecord{ID: "recovered", Name: "恢复草稿", SpecJSON: BuiltinTemplates()[0].SpecJSON})
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("SaveDraft after quarantine failed: err=%v len=%d", err, len(saved))
 	}
 }

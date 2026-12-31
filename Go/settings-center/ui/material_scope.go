@@ -9,7 +9,7 @@
 // map read-only to their corresponding current key without mutating saved snapshots.
 package ui
 
-import "strings"
+import "dotisle/settings/prefs"
 
 var materialOptions = [5][2]string{
 	{"凝光视效", "LiquidGlass"},
@@ -20,13 +20,7 @@ var materialOptions = [5][2]string{
 }
 
 // All five island material keys covered by the compatibility contract.
-var islandMaterialKeys60 = [...]string{
-	"ClassicCapsuleMaterial",
-	"IslandMaterial",
-	"MiniMaterial",
-	"MiniExpandedMaterial",
-	"PopupMaterial",
-}
+var islandMaterialKeys60 = prefs.IslandMaterialKeys
 
 // islandMaterialDefaults60 mirrors the native fresh-install defaults.
 var islandMaterialDefaults60 = map[string]string{
@@ -40,22 +34,8 @@ var islandMaterialDefaults60 = map[string]string{
 // normalizeIslandMaterialValue60 maps legacy identifiers to the five unified
 // material keys ("LiquidGlass", "MonetFrost", "MonetGlass", "ColorCard", "SolidDark").
 func normalizeIslandMaterialValue60(value string) string {
-	canonical := strings.ToLower(strings.TrimSpace(value))
-	canonical = strings.NewReplacer("-", "", "_", "", " ", "").Replace(canonical)
-	switch canonical {
-	case "liquidglass", "glass", "lumen", "lightfield", "luminous", "luminousglass":
-		return "LiquidGlass"
-	case "monetfrost", "mica", "micaalt":
-		return "MonetFrost"
-	case "monetglass", "monetblur":
-		return "MonetGlass"
-	case "colorcard":
-		return "ColorCard"
-	case "soliddark", "solidlight", "obsidian", "smokedcrystal", "acrylic", "acrylicclassic":
-		return "SolidDark"
-	default:
-		return "LiquidGlass"
-	}
+	norm, _ := prefs.NormalizeIslandMaterial(value)
+	return norm
 }
 
 // migrateIslandMaterialSettings60 returns a shallow copy with the five material

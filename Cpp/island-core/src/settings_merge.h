@@ -7,6 +7,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -280,7 +282,113 @@ inline std::string normalizeLanguageCode(std::string_view lang) {
   return "zh-CN";
 }
 
+inline std::string canonicalizeEnumToken(std::string_view raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char c : raw) {
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '-' || c == '_') {
+      continue;
+    }
+    out.push_back(static_cast<char>(std::tolower(c)));
+  }
+  return out;
+}
+
 } // namespace detail
+
+inline constexpr std::array<std::string_view, 5> kIslandMaterialKeys = {
+    "ClassicCapsuleMaterial",
+    "IslandMaterial",
+    "MiniMaterial",
+    "MiniExpandedMaterial",
+    "PopupMaterial",
+};
+
+inline std::string normalizeMusicCardMode(std::string_view raw,
+                                          bool *wasKnown = nullptr) {
+  const std::string token = detail::canonicalizeEnumToken(raw);
+  if (token == "split") {
+    if (wasKnown) *wasKnown = true;
+    return "Split";
+  }
+  if (token == "lyricsonly" || token == "lyrics") {
+    if (wasKnown) *wasKnown = true;
+    return "LyricsOnly";
+  }
+  if (token == "playeronly" || token == "player") {
+    if (wasKnown) *wasKnown = true;
+    return "PlayerOnly";
+  }
+  if (wasKnown) *wasKnown = false;
+  return "Split";
+}
+
+inline std::string normalizeIslandMaterial(std::string_view raw,
+                                           bool *wasKnown = nullptr) {
+  const std::string token = detail::canonicalizeEnumToken(raw);
+  if (token == "liquidglass" || token == "glass" || token == "lumen" ||
+      token == "lightfield" || token == "luminous" || token == "luminousglass") {
+    if (wasKnown) *wasKnown = true;
+    return "LiquidGlass";
+  }
+  if (token == "monetfrost" || token == "mica" || token == "micaalt") {
+    if (wasKnown) *wasKnown = true;
+    return "MonetFrost";
+  }
+  if (token == "monetglass" || token == "monetblur") {
+    if (wasKnown) *wasKnown = true;
+    return "MonetGlass";
+  }
+  if (token == "colorcard") {
+    if (wasKnown) *wasKnown = true;
+    return "ColorCard";
+  }
+  if (token == "soliddark" || token == "solidlight" || token == "obsidian" ||
+      token == "smokedcrystal" || token == "acrylic" ||
+      token == "acrylicclassic") {
+    if (wasKnown) *wasKnown = true;
+    return "SolidDark";
+  }
+  if (wasKnown) *wasKnown = false;
+  return "LiquidGlass";
+}
+
+/// 纯 C++23 音乐卡片形态乐观切换状态机：带 2500ms 有界超时与失败/只读强制回滚，杜绝乐观态死锁。
+struct MusicModeOverrideState {
+  static constexpr std::int64_t kTimeoutMs = 2500;
+  std::optional<std::string> pendingMode;
+  std::string rollbackMode = "Split";
+  std::int64_t startedAtMs = 0;
+
+  void begin(std::string_view currentAuthoritativeMode,
+             std::string_view targetMode,
+             std::int64_t nowMs) {
+    rollbackMode = normalizeMusicCardMode(currentAuthoritativeMode);
+    pendingMode = normalizeMusicCardMode(targetMode);
+    startedAtMs = nowMs;
+  }
+
+  /// 与内核权威配置和单调时钟对账；当确认一致、超时或显式回滚时清除乐观态并返回 true。
+  bool reconcile(std::string_view authoritativeMode,
+                 std::int64_t nowMs,
+                 bool forceRollback = false) {
+    if (!pendingMode.has_value()) return false;
+    const std::string auth = normalizeMusicCardMode(authoritativeMode);
+    const bool confirmed = (*pendingMode == auth);
+    const bool timedOut = (nowMs >= startedAtMs && (nowMs - startedAtMs) >= kTimeoutMs);
+    if (forceRollback || confirmed || timedOut) {
+      pendingMode.reset();
+      return true;
+    }
+    return false;
+  }
+
+  [[nodiscard]] std::string effectiveMode(
+      std::string_view authoritativeMode) const {
+    if (pendingMode.has_value()) return *pendingMode;
+    return normalizeMusicCardMode(authoritativeMode);
+  }
+};
 
 // Bounded recursive deep-merge: merges src into dst in-place.
 // - Nested JSON objects merge recursively up to kMaxSettingsMergeDepth.
@@ -722,6 +830,21 @@ inline backup::JsonValue normalizeSettingsJsonValue(
         backup::JsonValue(detail::normalizeTransportTheme(it->second.asString()));
   } else {
     dst["TransportTheme"] = backup::JsonValue(std::string("Layered"));
+  }
+  if (auto it = dst.find("MusicCardMode");
+      it != dst.end() && it->second.isString()) {
+    dst["MusicCardMode"] =
+        backup::JsonValue(normalizeMusicCardMode(it->second.asString()));
+  } else {
+    dst["MusicCardMode"] = backup::JsonValue(std::string("Split"));
+  }
+  for (std::string_view matKey : kIslandMaterialKeys) {
+    const std::string keyStr(matKey);
+    if (auto it = dst.find(keyStr); it != dst.end() && it->second.isString()) {
+      dst[keyStr] = backup::JsonValue(normalizeIslandMaterial(it->second.asString()));
+    } else {
+      dst[keyStr] = backup::JsonValue(std::string("LiquidGlass"));
+    }
   }
   if (auto it = dst.find("Language");
       it != dst.end() && it->second.isString()) {

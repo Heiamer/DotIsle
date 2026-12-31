@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,7 +205,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(path, "/api/v1/display/"):
 		if method(http.MethodDelete) {
-			s.call(w, r, "apiDisplayRemove", map[string]string{"id": strings.TrimPrefix(path, "/api/v1/display/")})
+			rawID := strings.TrimPrefix(path, "/api/v1/display/")
+			decodedID, err := url.PathUnescape(rawID)
+			if err != nil || decodedID == "" || strings.ContainsAny(decodedID, "/\\") || strings.Contains(decodedID, "..") {
+				fail(w, 400, "invalid display id")
+				return
+			}
+			s.call(w, r, "apiDisplayRemove", map[string]string{"id": decodedID})
 		}
 	case strings.HasPrefix(path, "/api/v1/commands/"):
 		if !method(http.MethodPost) {
@@ -277,8 +284,14 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, name string, value
 			message = "native command rejected"
 		}
 		payload := map[string]any{"success": false, "error": message}
-		if code, ok := reply["errorCode"].(string); ok && code != "" {
-			payload["errorCode"] = code
+		for k, v := range reply {
+			if k == "success" || k == "message" || k == "error" || v == nil {
+				continue
+			}
+			if str, ok := v.(string); ok && str == "" {
+				continue
+			}
+			payload[k] = v
 		}
 		send(w, 422, payload)
 		return

@@ -4744,6 +4744,28 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                     sk.declarativeStateJson = skia_ui::wideToUtf8(std::wstring_view(stStr.c_str(), stStr.size()));
                 }
             }
+            if (d.config) {
+                if (d.config.HasKey(L"declarativeSettings")) {
+                    auto setVal = d.config.Lookup(L"declarativeSettings");
+                    if (setVal && setVal.ValueType() == JsonValueType::String) {
+                        sk.declarativeSettingsJson = skia_ui::wideToUtf8(std::wstring_view(setVal.GetString()));
+                    } else if (setVal && setVal.ValueType() == JsonValueType::Object) {
+                        auto setStr = setVal.Stringify();
+                        sk.declarativeSettingsJson = skia_ui::wideToUtf8(std::wstring_view(setStr.c_str(), setStr.size()));
+                    }
+                } else if (d.config.HasKey(L"settings")) {
+                    auto setVal = d.config.Lookup(L"settings");
+                    if (setVal && setVal.ValueType() == JsonValueType::String) {
+                        sk.declarativeSettingsJson = skia_ui::wideToUtf8(std::wstring_view(setVal.GetString()));
+                    } else if (setVal && setVal.ValueType() == JsonValueType::Object) {
+                        auto setStr = setVal.Stringify();
+                        sk.declarativeSettingsJson = skia_ui::wideToUtf8(std::wstring_view(setStr.c_str(), setStr.size()));
+                    }
+                } else {
+                    auto cfgStr = d.config.Stringify();
+                    sk.declarativeSettingsJson = skia_ui::wideToUtf8(std::wstring_view(cfgStr.c_str(), cfgStr.size()));
+                }
+            }
         }
 
         // 10) 专辑封面路径透传（snapshot.musicPreview.coverPath 指向有效本地图片，安全解码并单条缓存）
@@ -6513,10 +6535,6 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     Object v;
                     v.SetNamedValue(L"level", num(pct));
                     sendWidgetCommand(L"widgetVolume", v);
-                } else if (sl->kind == desktop_widget::SliderKind::Brightness) {
-                    Object v;
-                    v.SetNamedValue(L"brightness", num(pct));
-                    sendWidgetCommand(L"widgetVolume", v);
                 }
             }
             return 0;
@@ -6572,10 +6590,6 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (self->activeSlider->kind == desktop_widget::SliderKind::Volume) {
                     Object v;
                     v.SetNamedValue(L"level", num(pct));
-                    sendWidgetCommand(L"widgetVolume", v);
-                } else if (self->activeSlider->kind == desktop_widget::SliderKind::Brightness) {
-                    Object v;
-                    v.SetNamedValue(L"brightness", num(pct));
                     sendWidgetCommand(L"widgetVolume", v);
                 }
             }
@@ -6657,10 +6671,6 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     Object v;
                     v.SetNamedValue(L"level", num(pct));
                     sendWidgetCommand(L"widgetVolume", v);
-                } else if (sl.kind == desktop_widget::SliderKind::Brightness) {
-                    Object v;
-                    v.SetNamedValue(L"brightness", num(pct));
-                    sendWidgetCommand(L"widgetVolume", v);
                 }
             }
             self->sliderThrottle.reset();
@@ -6718,12 +6728,21 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         }
                         SYSTEMTIME nowSt{};
                         GetLocalTime(&nowSt);
-                        char dayBuf[16];
-                        std::snprintf(dayBuf, sizeof(dayBuf), "%04u-%02u-%02u",
-                                      static_cast<unsigned>(nowSt.wYear),
-                                      static_cast<unsigned>(nowSt.wMonth),
-                                      static_cast<unsigned>(nowSt.wDay));
-                        if (island::declarative_widget::applyDeclarativeAction(parsed.spec, target.actionId, state, dayBuf)) {
+                        std::string dayKey;
+                        if (nowSt.wYear > 0 && nowSt.wMonth >= 1 && nowSt.wMonth <= 12 &&
+                            nowSt.wDay >= 1 && nowSt.wDay <= 31) {
+                            char dayBuf[16];
+                            std::snprintf(dayBuf, sizeof(dayBuf), "%04u-%02u-%02u",
+                                          static_cast<unsigned>(nowSt.wYear),
+                                          static_cast<unsigned>(nowSt.wMonth),
+                                          static_cast<unsigned>(nowSt.wDay));
+                            dayKey = dayBuf;
+                        }
+                        const bool dailyChanged = !dayKey.empty() &&
+                            island::declarative_widget::applyDailyResetIfNeeded(parsed.spec, state, dayKey);
+                        const bool actionChanged =
+                            island::declarative_widget::applyDeclarativeAction(parsed.spec, target.actionId, state, dayKey);
+                        if (dailyChanged || actionChanged) {
                             const std::string nextJson = island::declarative_widget::serializeStateJson(state);
                             const std::wstring nextW = utf8ToWide(
                                 reinterpret_cast<const uint8_t*>(nextJson.data()), nextJson.size());
@@ -6988,8 +7007,9 @@ std::uint64_t computeWidgetRenderHash(
     } else {
         h.mixByte(0);
     }
+    const bool showSeconds = ww.config && ww.config.GetNamedBoolean(L"showSeconds", false);
     const auto gran = desktop_widget::classifyWidgetSweepGranularity(
-        ww.kind, ww.size, safeField(ww.config, L"faceStyle"));
+        ww.kind, ww.size, safeField(ww.config, L"faceStyle"), showSeconds);
     const bool isUptime = (ww.kind == L"uptime" || ww.kind == L"photoFrame");
     h.mixU64(desktop_widget::computeTimeBucket(gran, clockNow, isUptime));
 
@@ -7890,8 +7910,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
 
                 desktop_widget::WidgetScheduleEntry entry{};
+                const bool showSeconds = ww->config && ww->config.GetNamedBoolean(L"showSeconds", false);
                 entry.granularity = desktop_widget::classifyWidgetSweepGranularity(
-                    ww->kind, ww->size, safeField(ww->config, L"faceStyle"));
+                    ww->kind, ww->size, safeField(ww->config, L"faceStyle"), showSeconds);
                 entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame" || ww->kind == L"polaroidMemories");
                 entry.clockFlipAnimating = stillFlipping;
                 entry.clockFlipRemainingMs = flipRemainingMs;

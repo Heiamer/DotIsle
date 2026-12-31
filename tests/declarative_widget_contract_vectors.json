@@ -1,0 +1,86 @@
+{
+  "description": "Shared DotIsle Declarative Widget Schema v1 contract vectors verified symmetrically by both Go (widgetstudio.ValidateSpec) and C++ (declarative_widget::parseAndValidateSpec).",
+  "vectors": [
+    {
+      "name": "valid_stateKey_canonical",
+      "expectOk": true,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"water-tracker-v1\",\"name\":\"每日喝水打卡\",\"supportedSizes\":[\"2x2\",\"4x2\"],\"permissions\":{\"allowedHosts\":[\"api.example.com\"],\"allowSystemMetrics\":false,\"allowOpenUrl\":false},\"settings\":[{\"key\":\"goal\",\"label\":\"目标\",\"type\":\"number\",\"default\":8,\"min\":1,\"max\":20}],\"initialState\":{\"cups\":0},\"actions\":{\"addCup\":{\"op\":\"increment\",\"stateKey\":\"cups\",\"step\":1,\"min\":0,\"max\":20}},\"layouts\":{\"2x2\":{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"{{state.cups}}/{{settings.goal}}\"},{\"type\":\"button\",\"text\":\"+1\",\"action\":\"addCup\"}]}}}"
+    },
+    {
+      "name": "valid_legacy_key_fallback",
+      "expectOk": true,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"legacy-action-key\",\"name\":\"兼容旧版动作键\",\"initialState\":{\"count\":1},\"actions\":{\"inc\":{\"op\":\"increment\",\"key\":\"count\",\"step\":1}},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"{{state.count}}\"}}}"
+    },
+    {
+      "name": "valid_same_stateKey_and_key",
+      "expectOk": true,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"same-key-ok\",\"name\":\"同名键兼容\",\"initialState\":{\"count\":0},\"actions\":{\"inc\":{\"op\":\"increment\",\"stateKey\":\"count\",\"key\":\"count\",\"step\":1}},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"{{state.count}}\"}}}"
+    },
+    {
+      "name": "reject_conflicting_stateKey_and_key",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"conflict-action-key\",\"name\":\"冲突动作键\",\"initialState\":{\"a\":0,\"b\":0},\"actions\":{\"inc\":{\"op\":\"increment\",\"stateKey\":\"a\",\"key\":\"b\",\"step\":1}},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"{{state.a}}\"}}}"
+    },
+    {
+      "name": "reject_missing_action_key",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"missing-action-key\",\"name\":\"缺失动作键\",\"actions\":{\"inc\":{\"op\":\"increment\",\"step\":1}},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"hi\"}}}"
+    },
+    {
+      "name": "valid_id_64_bytes",
+      "expectOk": true,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"a123456789012345678901234567890123456789012345678901234567890123\",\"name\":\"64字节ID合法\",\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"ok\"}}}"
+    },
+    {
+      "name": "reject_id_65_bytes",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"a1234567890123456789012345678901234567890123456789012345678901234\",\"name\":\"65字节ID拒绝\",\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"no\"}}}"
+    },
+    {
+      "name": "valid_name_80_bytes",
+      "expectOk": true,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"name-80b-ok\",\"name\":\"12345678901234567890123456789012345678901234567890123456789012345678901234567890\",\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"ok\"}}}"
+    },
+    {
+      "name": "reject_name_81_bytes",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"name-81b-no\",\"name\":\"123456789012345678901234567890123456789012345678901234567890123456789012345678901\",\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"no\"}}}"
+    },
+    {
+      "name": "reject_dot_localhost_host",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"bad-host-1\",\"name\":\"非法主机\",\"permissions\":{\"allowedHosts\":[\"sub.localhost\"]},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"no\"}}}"
+    },
+    {
+      "name": "reject_dot_home_host",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"bad-host-2\",\"name\":\"非法主机\",\"permissions\":{\"allowedHosts\":[\"nas.home\"]},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"no\"}}}"
+    },
+    {
+      "name": "reject_dot_arpa_host",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"bad-host-3\",\"name\":\"非法主机\",\"permissions\":{\"allowedHosts\":[\"1.0.0.127.in-addr.arpa\"]},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"no\"}}}"
+    },
+    {
+      "name": "reject_ipv4_host",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"bad-host-4\",\"name\":\"非法主机\",\"permissions\":{\"allowedHosts\":[\"127.0.0.1\"]},\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"no\"}}}"
+    },
+    {
+      "name": "valid_utf8_bom_prefix",
+      "expectOk": true,
+      "prependBom": true,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"bom-spec-ok\",\"name\":\"带BOM规范\",\"layouts\":{\"2x2\":{\"type\":\"text\",\"text\":\"ok\"}}}"
+    },
+    {
+      "name": "valid_depth_12",
+      "expectOk": true,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"depth-12-ok\",\"name\":\"12层深度合法\",\"layouts\":{\"2x2\":{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"text\",\"text\":\"leaf\"}]}]}]}]}]}]}]}]}]}]}]}}}"
+    },
+    {
+      "name": "reject_depth_13",
+      "expectOk": false,
+      "specJson": "{\"schemaVersion\":1,\"id\":\"depth-13-no\",\"name\":\"13层深度拒绝\",\"layouts\":{\"2x2\":{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"box\",\"children\":[{\"type\":\"text\",\"text\":\"too-deep\"}]}]}]}]}]}]}]}]}]}]}]}]}}}"
+    }
+  ]
+}

@@ -213,9 +213,10 @@ struct WidgetSnapshot {
     int systemBrightnessPct = -1;
     std::string toggleKind = "wifi";
 
-    // 声明式原生小组件描述 JSON 与持久化运行态 JSON（供 kind == L"declarative" 或声明式插件使用）
+    // 声明式原生小组件描述 JSON、持久化运行态 JSON 与实例设置覆写 JSON（供 kind == L"declarative" 或声明式插件使用）
     std::string declarativeSpecJson;
     std::string declarativeStateJson;
+    std::string declarativeSettingsJson;
 };
 
 /// 该组件种类是否由 Skia + Yoga 渲染器负责

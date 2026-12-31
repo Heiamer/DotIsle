@@ -29,19 +29,24 @@ func TestLoopCFullSubsystemDataFilesBackupAndRestore(t *testing.T) {
 	}
 
 	sampleFiles := map[string]string{
-		"todos.json":              `[{"id":"td1","title":"Go Backup Test","done":false}]`,
-		"timers.json":             `[{"id":"tm1","title":"Pomodoro","mode":"pomodoro"}]`,
-		"workflows.json":          `[{"id":"wf1","name":"Focus Flow"}]`,
-		"focus-stats.json":        `{"2026-03-10":{"focusMs":1800000}}`,
-		"screen-time.json":        `{"2026-03-10":{"activeMs":5400000}}`,
-		"rules.json":              `[{"id":"r1","process":"goland64.exe","limitMinutes":60}]`,
-		"usage.json":              `{"goland64.exe":90000}`,
-		"extensions-v1.json":      `[{"id":"ext.test","enabled":true,"apiKey":"sk-should-strip-999"}]`,
-		"history.json":            `[{"id":"h1","kind":"timer","title":"Finished"}]`,
-		"notification_inbox.json": `[{"id":"ni1","title":"Standup in 5m"}]`,
+		"todos.json":               `[{"id":"td1","title":"Go Backup Test","done":false}]`,
+		"timers.json":              `[{"id":"tm1","title":"Pomodoro","mode":"pomodoro"}]`,
+		"workflows.json":           `[{"id":"wf1","name":"Focus Flow"}]`,
+		"focus-stats.json":         `{"2026-03-10":{"focusMs":1800000}}`,
+		"screen-time.json":         `{"2026-03-10":{"activeMs":5400000}}`,
+		"rules.json":               `[{"id":"r1","process":"goland64.exe","limitMinutes":60}]`,
+		"usage.json":               `{"goland64.exe":90000}`,
+		"extensions-v1.json":       `[{"id":"ext.test","enabled":true,"apiKey":"sk-should-strip-999"}]`,
+		"history.json":             `[{"id":"h1","kind":"timer","title":"Finished"}]`,
+		"notification_inbox.json":  `[{"id":"ni1","title":"Standup in 5m"}]`,
+		"WidgetStudio/drafts.json": `[{"id":"d1","name":"Draft"}]`,
 	}
 	for name, body := range sampleFiles {
-		if err := os.WriteFile(filepath.Join(srcDir, name), []byte(body), 0o600); err != nil {
+		dst := filepath.Join(srcDir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+		if err := os.WriteFile(dst, []byte(body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}

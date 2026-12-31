@@ -293,4 +293,75 @@ struct SpringScalar {
     }
 };
 
+/// 桌面音量小组件命令解析结果（纯 C++23，零 Win32 依赖）。
+enum class WidgetVolumeAction : std::uint8_t {
+    Invalid = 0,
+    SetAbsoluteLevel,
+    AdjustRelative,
+};
+
+struct WidgetVolumePayloadInput {
+    bool hasBrightness = false;
+    bool hasLevel = false;
+    bool levelIsNumber = false;
+    double levelVal = 0.0;
+    bool hasStep = false;
+    bool stepIsNumber = false;
+    double stepVal = 5.0;
+    bool mute = false;
+};
+
+struct WidgetVolumeCommand {
+    bool ok = false;
+    WidgetVolumeAction action = WidgetVolumeAction::Invalid;
+    int levelPct = 0;
+    int stepDelta = 0;
+    bool muteToggle = false;
+    std::string errorCode;
+    std::string messageZh;
+};
+
+/// 解析并校验 `widgetVolume` 命令载荷：
+/// - 显式拒绝任何 `brightness` 载荷（严禁实现亮度调节）；
+/// - 优先支持绝对音量 `level`（校验有限数值后钳位到 [0, 100]）；
+/// - 兼容原有相对步进 `step`（0..10 映射为 -5..+5）与 `mute` 切换。
+[[nodiscard]] inline WidgetVolumeCommand parseWidgetVolumeCommand(
+    const WidgetVolumePayloadInput& in) {
+    WidgetVolumeCommand out{};
+    if (in.hasBrightness) {
+        out.ok = false;
+        out.action = WidgetVolumeAction::Invalid;
+        out.errorCode = "UNSUPPORTED_BRIGHTNESS";
+        out.messageZh = "不支持通过桌面音量接口调节系统亮度";
+        return out;
+    }
+    if (in.hasLevel) {
+        if (!in.levelIsNumber || !std::isfinite(in.levelVal)) {
+            out.ok = false;
+            out.action = WidgetVolumeAction::Invalid;
+            out.errorCode = "INVALID_VOLUME_LEVEL";
+            out.messageZh = "音量 level 必须为有限数值";
+            return out;
+        }
+        out.ok = true;
+        out.action = WidgetVolumeAction::SetAbsoluteLevel;
+        out.levelPct = std::clamp(static_cast<int>(std::lround(in.levelVal)), 0, 100);
+        return out;
+    }
+    if (in.hasStep && (!in.stepIsNumber || !std::isfinite(in.stepVal))) {
+        out.ok = false;
+        out.action = WidgetVolumeAction::Invalid;
+        out.errorCode = "INVALID_VOLUME_STEP";
+        out.messageZh = "音量 step 必须为有限数值";
+        return out;
+    }
+    const double rawStep = in.hasStep ? in.stepVal : 5.0;
+    const int clampedStep = std::clamp(static_cast<int>(std::lround(rawStep)), 0, 10);
+    out.ok = true;
+    out.action = WidgetVolumeAction::AdjustRelative;
+    out.stepDelta = clampedStep - 5;
+    out.muteToggle = in.mute;
+    return out;
+}
+
 } // namespace island::desktop_widget

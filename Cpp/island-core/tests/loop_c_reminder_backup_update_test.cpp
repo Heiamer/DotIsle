@@ -508,20 +508,22 @@ void testFullConfigBackupCoverage() {
   writeTextFile(srcDir / "extensions-v1.json", R"([{"id":"ext.demo","enabled":true,"apiKey":"sk-secret-123456"}])");
   writeTextFile(srcDir / "history.json", R"([{"id":"h1","kind":"timer","title":"Done"}])");
   writeTextFile(srcDir / "notification_inbox.json", R"([{"id":"ni1","title":"Meeting soon"}])");
+  fs::create_directories(srcDir / "WidgetStudio");
+  writeTextFile(srcDir / "WidgetStudio" / "drafts.json", R"([{"id":"d1","name":"Draft"}])");
   // Non-whitelisted secret file must NEVER be exported
   writeTextFile(srcDir / "mail-account.dpapi", "BINARY_DPAPI_SECRET");
 
   const auto exp = exportConfigBackup(srcDir);
   EXPECT_TRUE(exp.success);
-  EXPECT_EQ(exp.dataFileCount, 10u);
+  EXPECT_EQ(exp.dataFileCount, std::size(kAllowedSubsystemDataFiles));
   EXPECT_TRUE(exp.bundle.dataFiles.has_value());
   EXPECT_TRUE(exp.json.find("sk-secret-123456") == std::string::npos);
   EXPECT_TRUE(exp.json.find("BINARY_DPAPI_SECRET") == std::string::npos);
 
-  // Import into fresh destination directory -> all 10 subsystem files restored
+  // Import into fresh destination directory -> all whitelisted subsystem files restored
   const auto imp = importConfigBackupBytes(dstDir, exp.json);
   EXPECT_TRUE(imp.success);
-  EXPECT_EQ(imp.dataFilesRestoredCount, 10u);
+  EXPECT_EQ(imp.dataFilesRestoredCount, std::size(kAllowedSubsystemDataFiles));
   for (std::string_view fileName : kAllowedSubsystemDataFiles) {
     EXPECT_TRUE(fs::exists(dstDir / std::string(fileName)));
   }

@@ -127,9 +127,10 @@ func (p *pickerState) setRGB(rgb uint32) {
 }
 
 func (p *pickerState) updateHex() {
-	p.hex, p.err = fmt.Sprintf("#%06X", p.hsv.rgb()), ""
+	nextHex := fmt.Sprintf("#%06X", p.hsv.rgb())
+	p.hex, p.err = nextHex, ""
 	if p.hexSig != nil {
-		p.hexSig.Set(p.hex)
+		p.hexSig.Set(nextHex)
 	}
 }
 
@@ -222,6 +223,7 @@ func (a *App) colorPickerView(w, h float32) {
 				padClick(&pad, padW, padH, func(x, y float64) {
 					p.hsv.s, p.hsv.v = x, 1-y
 					p.updateHex()
+					a.requestRebuild()
 				})
 				pad.OnShortcut(0, ui.KeyLeft, func() {
 					p.hsv.s = clamp01(p.hsv.s - .01)

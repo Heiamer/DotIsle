@@ -112,6 +112,52 @@ var musicCustomLayoutStylePairs = [][2]string{
 	{"ProgressBarThumbSpin", "thumbSpin"},
 }
 
+// IslandMaterialKeys lists the five island material keys covered by the normalization contract.
+var IslandMaterialKeys = [...]string{
+	"ClassicCapsuleMaterial",
+	"IslandMaterial",
+	"MiniMaterial",
+	"MiniExpandedMaterial",
+	"PopupMaterial",
+}
+
+func canonicalizeEnumToken(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.NewReplacer("-", "", "_", "", " ", "").Replace(s)
+}
+
+// NormalizeMusicCardMode maps canonical or legacy MusicCardMode values to Split/LyricsOnly/PlayerOnly.
+func NormalizeMusicCardMode(raw string) (string, bool) {
+	switch canonicalizeEnumToken(raw) {
+	case "split":
+		return "Split", true
+	case "lyricsonly", "lyrics":
+		return "LyricsOnly", true
+	case "playeronly", "player":
+		return "PlayerOnly", true
+	default:
+		return "Split", false
+	}
+}
+
+// NormalizeIslandMaterial maps canonical or legacy island material values to the five 6.0 materials.
+func NormalizeIslandMaterial(raw string) (string, bool) {
+	switch canonicalizeEnumToken(raw) {
+	case "liquidglass", "glass", "lumen", "lightfield", "luminous", "luminousglass":
+		return "LiquidGlass", true
+	case "monetfrost", "mica", "micaalt":
+		return "MonetFrost", true
+	case "monetglass", "monetblur":
+		return "MonetGlass", true
+	case "colorcard":
+		return "ColorCard", true
+	case "soliddark", "solidlight", "obsidian", "smokedcrystal", "acrylic", "acrylicclassic":
+		return "SolidDark", true
+	default:
+		return "LiquidGlass", false
+	}
+}
+
 func normalizeTransportTheme(name string) string {
 	switch name {
 	case "Ripple":
@@ -318,6 +364,20 @@ func NormalizeSyncedSettingsMap(in map[string]any) map[string]any {
 	}
 	if sm, ok := merged["IslandSizeMode"].(string); !ok || sm != "Classic" {
 		merged["IslandSizeMode"] = "Classic"
+	}
+	if mode, ok := merged["MusicCardMode"].(string); ok {
+		norm, _ := NormalizeMusicCardMode(mode)
+		merged["MusicCardMode"] = norm
+	} else {
+		merged["MusicCardMode"] = "Split"
+	}
+	for _, key := range IslandMaterialKeys {
+		if raw, ok := merged[key].(string); ok {
+			norm, _ := NormalizeIslandMaterial(raw)
+			merged[key] = norm
+		} else {
+			merged[key] = "LiquidGlass"
+		}
 	}
 	if _, ok := merged["FileShelfAutoClearAfterDrag"].(bool); !ok {
 		merged["FileShelfAutoClearAfterDrag"] = false

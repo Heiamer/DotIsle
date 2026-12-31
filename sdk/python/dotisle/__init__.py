@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 __version__ = "6.0.3"
@@ -205,6 +205,9 @@ class DotIsleClient:
         discovery = dict(endpoint) if endpoint is not None else find_endpoint(data_dir, portable=portable)
         discovery["baseUrl"] = validate_loopback_base_url(discovery.get("baseUrl"))
         self._discovery = discovery
+        self._data_dir = data_dir
+        self._portable = portable
+        self._auto_discover = endpoint is None
         self._timeout = timeout
 
     @property
@@ -216,31 +219,46 @@ class DotIsleClient:
         return __version__
 
     def _request(self, method: str, path: str, body: Any = ...) -> Any:
-        url = self.base_url + path
-        headers = {"Authorization": "Bearer " + str(self._discovery["token"])}
         data = None
         if body is not ...:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        request = Request(url, data=data, headers=headers, method=method)
-        try:
-            with _OPENER.open(request, timeout=self._timeout) as response:
-                return json.load(response)
-        except HTTPError as error:
+
+        for attempt in range(2):
+            url = self.base_url + path
+            headers = {"Authorization": "Bearer " + str(self._discovery["token"])}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            request = Request(url, data=data, headers=headers, method=method)
             try:
-                payload: Any = None
+                with _OPENER.open(request, timeout=self._timeout) as response:
+                    return json.load(response)
+            except HTTPError as error:
                 try:
-                    payload = json.loads(error.read().decode("utf-8"))
-                except (OSError, UnicodeDecodeError, ValueError):
-                    payload = None
-                message = ""
-                if isinstance(payload, dict):
-                    message = str(payload.get("error") or payload.get("message") or "")
-                raise DotIsleError(message or f"HTTP {error.code}", error.code, payload) from None
-            finally:
-                error.close()
-        except URLError as error:
-            raise DotIsleError(f"无法连接点屿本地服务: {error.reason}") from None
+                    payload: Any = None
+                    try:
+                        payload = json.loads(error.read().decode("utf-8"))
+                    except (OSError, UnicodeDecodeError, ValueError):
+                        payload = None
+                    if error.code == 403 and attempt == 0 and self._auto_discover:
+                        try:
+                            refreshed = find_endpoint(self._data_dir, portable=self._portable)
+                        except (FileNotFoundError, OSError, ValueError, DotIsleError):
+                            refreshed = None
+                        if refreshed is not None and (
+                            refreshed.get("token") != self._discovery.get("token")
+                            or refreshed.get("baseUrl") != self._discovery.get("baseUrl")
+                        ):
+                            self._discovery = refreshed
+                            continue
+                    message = ""
+                    if isinstance(payload, dict):
+                        message = str(payload.get("error") or payload.get("message") or "")
+                    raise DotIsleError(message or f"HTTP {error.code}", error.code, payload) from None
+                finally:
+                    error.close()
+            except URLError as error:
+                raise DotIsleError(f"无法连接点屿本地服务: {error.reason}") from None
+        raise DotIsleError("请求重试后仍然失败", 403)
 
     # ---- 只读端点与通用调用 ----
     def capabilities(self) -> dict[str, Any]:
@@ -254,7 +272,9 @@ class DotIsleClient:
 
     def command(self, name: str, value: Any = None) -> dict[str, Any]:
         """调用任意公开功能命令（完整列表见 COMMANDS 或 capabilities()["commands"]）。"""
-        return self._request("POST", "/api/v1/commands/" + name, value)
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("命令名不能为空")
+        return self._request("POST", "/api/v1/commands/" + quote(name, safe=""), value)
 
     def public_commands(self) -> dict[str, list[str]]:
         """从能力表读取按分组排列的公开命令；旧版原生未返回分组时回退到本地目录。"""
@@ -319,7 +339,9 @@ class DotIsleClient:
         return self.push(id, title, detail, **kwargs)
 
     def remove(self, id: str) -> dict[str, Any]:
-        return self._request("DELETE", "/api/v1/display/" + id)
+        if not isinstance(id, str) or not id.strip():
+            raise ValueError("展示条目 id 不能为空")
+        return self._request("DELETE", "/api/v1/display/" + quote(id, safe=""))
 
     def wait_action(self, display_id: str | None = None, *, after_sequence: int = 0,
                     timeout: float = 20.0, interval: float = 0.25) -> dict[str, Any] | None:
@@ -627,6 +649,22 @@ class DotIsleClient:
             payload["enabled"] = bool(enabled)
         return self.command("systemToggle", payload)
 
+    def audio_output_list(self) -> dict[str, Any]:
+        """列出可用音频输出设备。"""
+        return self.command("audioOutputList")
+
+    def audio_output_switch(self, device_id: str) -> dict[str, Any]:
+        """切换默认音频输出设备。"""
+        return self.command("audioOutputSwitch", {"id": device_id})
+
+    def bluetooth_device_list(self) -> dict[str, Any]:
+        """列出蓝牙音频/外设设备。"""
+        return self.command("bluetoothDeviceList")
+
+    def bluetooth_device_control(self, device_id: str, action: str, **fields: Any) -> dict[str, Any]:
+        """控制蓝牙设备（如 connect / disconnect）。"""
+        return self.command("bluetoothDeviceControl", _compact({"id": device_id, "action": action, **fields}))
+
     # ---- 设置 ----
     def open_settings(self, page: str | None = None, action: str | None = None,
                       target_id: str | None = None) -> dict[str, Any]:
@@ -639,6 +677,10 @@ class DotIsleClient:
     def update_setting(self, key: str, value: Any) -> dict[str, Any]:
         """修改一项设置，键名与类型见 state()["settings"] 或原生默认设置。"""
         return self.command("update", {"key": key, "value": value})
+
+    def reload_settings(self) -> dict[str, Any]:
+        """强制核心重新从磁盘加载 settings.json。"""
+        return self.command("reloadSettings")
 
     def reset_motion(self) -> dict[str, Any]:
         return self.command("resetMotion")
@@ -669,7 +711,7 @@ class DotIsleClient:
 
     # ---- 扩展与插件 ----
     def extension_set_enabled(self, extension_id: str, enabled: bool) -> dict[str, Any]:
-        """开关内置扩展。extension_id 为 mail / widgets / quota / hydration / sedentary。"""
+        """开关内置扩展。extension_id 为 mail / widgets / quota / hydration / sedentary / calendar。"""
         return self.command("extensionSetEnabled", {"id": extension_id, "enabled": bool(enabled)})
 
     def reminder_plugin_configure(self, extension_id: str, *, enabled: bool | None = None,
@@ -700,6 +742,58 @@ class DotIsleClient:
 
     def ai_quota_source_trigger(self, source_id: str, agent: str | None = None) -> dict[str, Any]:
         return self.command("aiQuotaSourceTrigger", _compact({"id": source_id, "agent": agent}))
+
+    def ai_session_configure(self, config: dict[str, Any]) -> dict[str, Any]:
+        """更新 AI 会话监控配置。"""
+        return self.command("aiSessionConfigure", config)
+
+    def ai_session_refresh(self) -> dict[str, Any]:
+        """刷新 AI 会话状态。"""
+        return self.command("aiSessionRefresh")
+
+    def ai_session_respond(self, session_id: str, action: str, **fields: Any) -> dict[str, Any]:
+        """审批或拒绝 AI 会话请求。"""
+        return self.command("aiSessionRespond", _compact({"id": session_id, "action": action, **fields}))
+
+    def ai_session_focus(self, session_id: str) -> dict[str, Any]:
+        """聚焦 AI 会话对应的终端/编辑器窗口。"""
+        return self.command("aiSessionFocus", {"id": session_id})
+
+    def ai_session_install_hook(self, agent: str | None = None, **fields: Any) -> dict[str, Any]:
+        """安装或修复 AI 会话 Hook。"""
+        return self.command("aiSessionInstallHook", _compact({"agent": agent, **fields}) or {})
+
+    def calendar_configure(self, config: dict[str, Any]) -> dict[str, Any]:
+        """更新日程提醒配置。"""
+        return self.command("calendarConfigure", config)
+
+    def calendar_refresh(self) -> dict[str, Any]:
+        """立即刷新日程订阅。"""
+        return self.command("calendarRefresh")
+
+    def calendar_source_add(self, source: dict[str, Any]) -> dict[str, Any]:
+        """新增或更新日程来源。"""
+        return self.command("calendarSourceAdd", source)
+
+    def calendar_source_remove(self, source_id: str) -> dict[str, Any]:
+        """删除日程来源。"""
+        return self.command("calendarSourceRemove", {"id": source_id})
+
+    def calendar_test_source(self, source: dict[str, Any]) -> dict[str, Any]:
+        """测试日程来源连通性。"""
+        return self.command("calendarTestSource", source)
+
+    def calendar_open_meeting(self, event_id: str | None = None, url: str | None = None) -> dict[str, Any]:
+        """打开当前或指定会议链接。"""
+        return self.command("calendarOpenMeeting", _compact({"id": event_id, "url": url}) or {})
+
+    def mail_notify(self, **fields: Any) -> dict[str, Any]:
+        """推送或触发邮件扩展通知。"""
+        return self.command("mailNotify", _compact(fields) or {})
+
+    def plugin_cards_refresh(self) -> dict[str, Any]:
+        """刷新已安装的插件卡片。"""
+        return self.command("pluginCardsRefresh")
 
     def plugin_install(self, path: str) -> dict[str, Any]:
         return self.command("pluginInstall", {"path": path})
@@ -739,6 +833,10 @@ class DotIsleClient:
         """启动 launcher 类型桌面组件。"""
         return self.command("widgetLaunch", {"id": widget_id})
 
+    def widget_peek_toggle(self) -> dict[str, Any]:
+        """切换桌面小组件置顶速览（Peek）状态。"""
+        return self.command("widgetPeekToggle")
+
     def overview_widget_set(self, kind: str, *, config: dict[str, Any] | None = None,
                             widget_id: str | None = None) -> dict[str, Any]:
         payload = _compact({"kind": kind, "config": config or {}, "id": widget_id})
@@ -746,6 +844,80 @@ class DotIsleClient:
 
     def overview_widget_remove(self, widget_id: str | None = None, kind: str | None = None) -> dict[str, Any]:
         return self.command("overviewWidgetRemove", _compact({"id": widget_id, "kind": kind}))
+
+    # ---- 效率与生产力（文件中转站 / 剪贴板 / 通知收件箱） ----
+    def shelf_add(self, paths: Iterable[str]) -> dict[str, Any]:
+        """向文件中转站添加本地路径。"""
+        return self.command("shelfAdd", {"paths": list(paths)})
+
+    def shelf_remove(self, item_id: str) -> dict[str, Any]:
+        return self.command("shelfRemove", {"id": item_id})
+
+    def shelf_clear(self) -> dict[str, Any]:
+        return self.command("shelfClear")
+
+    def shelf_open(self, item_id: str) -> dict[str, Any]:
+        return self.command("shelfOpen", {"id": item_id})
+
+    def shelf_reveal(self, item_id: str) -> dict[str, Any]:
+        return self.command("shelfReveal", {"id": item_id})
+
+    def shelf_drag_out(self, item_id: str) -> dict[str, Any]:
+        return self.command("shelfDragOut", {"id": item_id})
+
+    def shelf_copy_to_clipboard(self, item_id: str) -> dict[str, Any]:
+        return self.command("shelfCopyToClipboard", {"id": item_id})
+
+    def shelf_prune_missing(self) -> dict[str, Any]:
+        return self.command("shelfPruneMissing")
+
+    def shelf_prune_expired(self) -> dict[str, Any]:
+        return self.command("shelfPruneExpired")
+
+    def shelf_pin(self, item_id: str, pinned: bool = True) -> dict[str, Any]:
+        return self.command("shelfPin", {"id": item_id, "pinned": bool(pinned)})
+
+    def clipboard_capture(self) -> dict[str, Any]:
+        return self.command("clipboardCapture")
+
+    def clipboard_search(self, query: str = "", *, limit: int | None = None) -> dict[str, Any]:
+        return self.command("clipboardSearch", _compact({"query": query, "limit": limit}))
+
+    def clipboard_copy(self, item_id: str) -> dict[str, Any]:
+        return self.command("clipboardCopy", {"id": item_id})
+
+    def clipboard_paste(self, item_id: str) -> dict[str, Any]:
+        return self.command("clipboardPaste", {"id": item_id})
+
+    def clipboard_drag_out(self, item_id: str) -> dict[str, Any]:
+        return self.command("clipboardDragOut", {"id": item_id})
+
+    def clipboard_pin(self, item_id: str, pinned: bool = True) -> dict[str, Any]:
+        return self.command("clipboardPin", {"id": item_id, "pinned": bool(pinned)})
+
+    def clipboard_remove(self, item_id: str) -> dict[str, Any]:
+        return self.command("clipboardRemove", {"id": item_id})
+
+    def clipboard_clear(self) -> dict[str, Any]:
+        return self.command("clipboardClear")
+
+    def inbox_mark_read(self, item_id: str) -> dict[str, Any]:
+        return self.command("inboxMarkRead", {"id": item_id})
+
+    def inbox_mark_all_read(self) -> dict[str, Any]:
+        return self.command("inboxMarkAllRead")
+
+    def inbox_remove(self, item_id: str) -> dict[str, Any]:
+        return self.command("inboxRemove", {"id": item_id})
+
+    def inbox_clear(self) -> dict[str, Any]:
+        return self.command("inboxClear")
+
+    def inbox_action(self, item_id: str, action: str, **fields: Any) -> dict[str, Any]:
+        return self.command("inboxAction", _compact({"id": item_id, "action": action, **fields}))
+
+    def inbox_refresh(self) -> dict[str, Any]:
+        return self.command("inboxRefresh")
 
     # ---- 更新 ----
     def update_channel(self, channel: str) -> dict[str, Any]:
@@ -770,6 +942,31 @@ class DotIsleClient:
 
     def update_install(self) -> dict[str, Any]:
         return self.command("updateInstall")
+
+    def update_skip(self, version: str | None = None) -> dict[str, Any]:
+        """跳过指定或当前发现的更新版本。"""
+        return self.command("updateSkip", _compact({"version": version}) or {})
+
+    def update_unskip(self, version: str | None = None) -> dict[str, Any]:
+        """取消跳过指定更新版本。"""
+        return self.command("updateUnskip", _compact({"version": version}) or {})
+
+    # ---- 模块热更 ----
+    def module_refresh(self) -> dict[str, Any]:
+        return self.command("moduleRefresh")
+
+    def module_stage(self, module_id: str, path: str, **options: Any) -> dict[str, Any]:
+        """暂存扩展模块包（需提供 module_id 与本地安装包 path）。"""
+        return self.command("moduleStage", _compact({"id": module_id, "path": path, **options}))
+
+    def module_apply(self, module_id: str, **options: Any) -> dict[str, Any]:
+        return self.command("moduleApply", _compact({"id": module_id, **options}))
+
+    def module_cancel(self, module_id: str) -> dict[str, Any]:
+        return self.command("moduleCancel", {"id": module_id})
+
+    def module_rollback(self, module_id: str) -> dict[str, Any]:
+        return self.command("moduleRollback", {"id": module_id})
 
 
 def connect(data_dir: str | os.PathLike[str] | None = None, **kwargs: Any) -> DotIsleClient:

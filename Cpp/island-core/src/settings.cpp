@@ -920,15 +920,30 @@ static bool signalExistingInstancePipeFallback(const std::wstring& pipeName) {
     if (!WaitNamedPipeW(pipePath.c_str(), 1200)) return false;
     Handle client(CreateFileW(pipePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr));
     if (client.value == INVALID_HANDLE_VALUE) return false;
-    static constexpr std::string_view kPayload = "{\"command\":\"settings\"}\n";
+    const std::string_view payload = single_instance::buildPipeFallbackSettingsPayload();
     DWORD written = 0;
-    if (!WriteFile(client.value, kPayload.data(), static_cast<DWORD>(kPayload.size()), &written, nullptr) ||
-        written != kPayload.size()) {
+    if (!WriteFile(client.value, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) ||
+        written != payload.size()) {
         return false;
     }
-    char resp[512]{};
-    DWORD readBytes = 0;
-    return ReadFile(client.value, resp, sizeof(resp), &readBytes, nullptr) != FALSE && readBytes > 0;
+    constexpr std::size_t kMaxRespBytes = 4096;
+    std::string resp;
+    resp.reserve(256);
+    char chunk[256]{};
+    while (resp.size() < kMaxRespBytes) {
+        DWORD readBytes = 0;
+        const DWORD toRead = static_cast<DWORD>(std::min<std::size_t>(sizeof(chunk), kMaxRespBytes - resp.size()));
+        if (!ReadFile(client.value, chunk, toRead, &readBytes, nullptr) || readBytes == 0) {
+            break;
+        }
+        resp.append(chunk, readBytes);
+        const std::size_t nl = resp.find('\n');
+        if (nl != std::string::npos) {
+            resp.resize(nl);
+            break;
+        }
+    }
+    return single_instance::isPipeFallbackSuccessResponse(resp);
 }
 
 static bool activateRunningInstance(const std::wstring& pipeName) {

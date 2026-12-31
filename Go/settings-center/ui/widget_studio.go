@@ -172,41 +172,48 @@ func (a *App) applyWidgetDeck(deck widgetdeck.DeckFile, replace bool) {
 		a.pushToast("请先连接点屿核心服务")
 		return
 	}
-	if replace && a.State != nil {
+	existingIDs := map[string]bool{}
+	existingStackIDs := map[string]bool{}
+	if a.State != nil {
 		if list, ok := a.State["desktopWidgets"].([]any); ok {
 			for _, raw := range list {
 				if m, ok := raw.(map[string]any); ok {
-					if id, _ := m["id"].(string); id != "" {
-						a.command("widgetRemove", map[string]any{"id": id})
+					id, _ := m["id"].(string)
+					if replace {
+						if id != "" {
+							a.command("widgetRemove", map[string]any{"id": id})
+						}
+					} else {
+						if id != "" {
+							existingIDs[id] = true
+						}
+						if sid, _ := m["stackId"].(string); strings.TrimSpace(sid) != "" {
+							existingStackIDs[strings.TrimSpace(sid)] = true
+						}
 					}
 				}
 			}
 		}
 	}
-	for _, entry := range deck.Widgets {
-		payload := map[string]any{
-			"kind":     entry.Kind,
-			"size":     entry.Size,
-			"style":    "original",
-			"scale":    entry.Scale,
-			"material": entry.Material,
-			"opacity":  entry.Opacity,
-		}
-		if entry.StackID != "" {
-			payload["stackId"] = entry.StackID
-			payload["stackOrder"] = entry.StackOrder
-		}
-		if len(entry.Config) > 0 {
-			payload["config"] = entry.Config
-		}
+	payloads := deck.ToWidgetAddPayloads(existingIDs, existingStackIDs)
+	for _, payload := range payloads {
 		a.command("widgetAdd", payload)
+	}
+	glassSynced := false
+	if len(deck.Glass) > 0 {
+		a.updateWidgetGlass(deck.Glass)
+		glassSynced = true
 	}
 	st := a.widgetStudioState()
 	st.deckIsErr = false
+	glassNote := ""
+	if glassSynced {
+		glassNote = "，已同步全局玻璃主题"
+	}
 	if replace {
-		st.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
+		st.deckStatus = fmt.Sprintf("已替换应用桌搭「%s」（%d 款组件%s）", deck.Name, len(payloads), glassNote)
 	} else {
-		st.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件）", deck.Name, len(deck.Widgets))
+		st.deckStatus = fmt.Sprintf("已追加桌搭「%s」（%d 款组件%s）", deck.Name, len(payloads), glassNote)
 	}
 	a.pushToast(st.deckStatus)
 	a.requestRebuild()

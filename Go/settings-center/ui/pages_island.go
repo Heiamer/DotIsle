@@ -249,6 +249,8 @@ func (a *App) islandTabSize(p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(p, "音乐展开排版", x, y, w)
 	Label("音乐布局 · 光屿画廊（固定）", x, y-4, 12, p.Scheme.OnSurfaceVariant, false, w-8)
 	y += 26
+	y = a.islandChoices(p, x, y, w, "音乐卡片形态", "MusicCardMode", "Split",
+		[][2]string{{"分栏", "Split"}, {"纯歌词", "LyricsOnly"}, {"纯播放器", "PlayerOnly"}})
 	y = a.islandHeading(p, "胶囊尺寸", x, y, w)
 	fontSize := prefs.CanonicalNumericBounds["FontSize"]
 	y = a.islandRange(p, x, y, w, "基础宽度", "CompactWidth", 260, 180, 420, "px")
