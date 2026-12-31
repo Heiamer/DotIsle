@@ -3174,12 +3174,12 @@ void Model::publish(bool animate) {
         next.panel = geometry;
     }
     auto normModeWide = [](View raw) -> Text {
-        const std::string norm = settings_merge::normalizeMusicCardMode(narrow(raw));
-        return widen(norm);
+        const std::string norm = settings_merge::normalizeMusicCardMode(wideToUtf8Model(raw));
+        return utf8ToWideModel(norm);
     };
     auto normMaterialWide = [](View raw) -> Text {
-        const std::string norm = settings_merge::normalizeIslandMaterial(narrow(raw));
-        return widen(norm);
+        const std::string norm = settings_merge::normalizeIslandMaterial(wideToUtf8Model(raw));
+        return utf8ToWideModel(norm);
     };
     next.transport = field(config,L"TransportTheme");
     next.musicLayout = field(config,L"MusicExpandedLayout",L"Console");
@@ -6685,7 +6685,7 @@ void Model::input() {
             else if (event.command==L"musicCardMode") {
                 const auto modeStr = event.id.empty()
                     ? Text(musicCardModeKey(nextMusicCardMode(parseMusicCardMode(field(config, L"MusicCardMode", L"Split")))))
-                    : widen(settings_merge::normalizeMusicCardMode(narrow(event.id)));
+                    : utf8ToWideModel(settings_merge::normalizeMusicCardMode(wideToUtf8Model(event.id)));
                 value.SetNamedValue(L"key",str(L"MusicCardMode"));
                 value.SetNamedValue(L"value",str(modeStr));
                 dispatch(L"update",value,response);
