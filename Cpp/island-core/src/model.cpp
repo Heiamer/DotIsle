@@ -5544,8 +5544,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             require(!id.empty() && locate(list,id)<list.Size(),L"组件已移除");
             Text activeStackId;
             bool syncXY = false;
-            JsonValue syncedX{nullptr};
-            JsonValue syncedY{nullptr};
+            IJsonValue syncedX{nullptr};
+            IJsonValue syncedY{nullptr};
             bool sizeUpdated = false;
             Text nextSize;
             for (unsigned i = 0; i < list.Size(); ++i) {

@@ -5957,6 +5957,9 @@ std::vector<desktop_widget::WidgetDisplayDescriptor> enumerateWidgetDisplayDescr
     return list;
 }
 
+// 顶层速览（Quick Peek）状态（桌面宿主 UI 线程独占，供 positionWidget 与快览协调共用）
+thread_local desktop_widget::QuickPeekState g_quickPeek;
+
 void positionWidget(WidgetWindow& widget, RECT rect, bool save) {
     widget.x = rect.left;
     widget.y = rect.top;
@@ -6214,8 +6217,7 @@ struct DesktopGridOverlay {
     }
 } g_gridOverlay;
 
-// 顶层速览（Quick Peek）与智能叠放（Smart Stack）运行时协调状态（桌面宿主 UI 线程独占）
-thread_local desktop_widget::QuickPeekState g_quickPeek;
+// 智能叠放（Smart Stack）运行时协调状态（桌面宿主 UI 线程独占）
 thread_local desktop_widget::SmartStackWheelController g_stackWheel;
 thread_local std::unordered_map<std::string, std::string> g_stackActiveOverride;
 thread_local std::unordered_map<std::string, std::uint64_t> g_stackManualSwitchMs;
@@ -6241,45 +6243,7 @@ struct QuickPeekBackdrop {
         return false;
     }
 
-    static LRESULT CALLBACK backdropProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-        if (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || (m == WM_KEYDOWN && w == VK_ESCAPE)) {
-            const auto now = GetTickCount64();
-            const bool exited = (m == WM_KEYDOWN)
-                ? g_quickPeek.onEscapeKey(now)
-                : g_quickPeek.onBackdropClick(now);
-            if (exited) {
-                g_quickPeekBackdrop.sync(false, g_activePeersRef);
-                std::lock_guard wlk(g_wakeMutex);
-                if (g_wakeEvent) SetEvent(g_wakeEvent);
-            }
-            return 0;
-        }
-        if (m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) {
-            HWND nextFocus = reinterpret_cast<HWND>(l);
-            if (g_quickPeek.isActive() && !isExemptTarget(h, nextFocus)) {
-                if (g_quickPeek.onFocusLost(GetTickCount64())) {
-                    g_quickPeekBackdrop.sync(false, g_activePeersRef);
-                    std::lock_guard wlk(g_wakeMutex);
-                    if (g_wakeEvent) SetEvent(g_wakeEvent);
-                }
-            }
-            return 0;
-        }
-        if (m == WM_ACTIVATEAPP && w == FALSE) {
-            if (g_quickPeek.isActive()) {
-                HWND fg = GetForegroundWindow();
-                if (!isExemptTarget(h, fg)) {
-                    if (g_quickPeek.onFocusLost(GetTickCount64())) {
-                        g_quickPeekBackdrop.sync(false, g_activePeersRef);
-                        std::lock_guard wlk(g_wakeMutex);
-                        if (g_wakeEvent) SetEvent(g_wakeEvent);
-                    }
-                }
-            }
-            return 0;
-        }
-        return DefWindowProcW(h, m, w, l);
-    }
+    static LRESULT CALLBACK backdropProc(HWND h, UINT m, WPARAM w, LPARAM l);
 
     void ensureWindow() {
         if (hwnd) return;
@@ -6345,6 +6309,46 @@ struct QuickPeekBackdrop {
         visible = false;
     }
 } g_quickPeekBackdrop;
+
+LRESULT CALLBACK QuickPeekBackdrop::backdropProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || (m == WM_KEYDOWN && w == VK_ESCAPE)) {
+        const auto now = GetTickCount64();
+        const bool exited = (m == WM_KEYDOWN)
+            ? g_quickPeek.onEscapeKey(now)
+            : g_quickPeek.onBackdropClick(now);
+        if (exited) {
+            g_quickPeekBackdrop.sync(false, g_activePeersRef);
+            std::lock_guard wlk(g_wakeMutex);
+            if (g_wakeEvent) SetEvent(g_wakeEvent);
+        }
+        return 0;
+    }
+    if (m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) {
+        HWND nextFocus = reinterpret_cast<HWND>(l);
+        if (g_quickPeek.isActive() && !isExemptTarget(h, nextFocus)) {
+            if (g_quickPeek.onFocusLost(GetTickCount64())) {
+                g_quickPeekBackdrop.sync(false, g_activePeersRef);
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
+            }
+        }
+        return 0;
+    }
+    if (m == WM_ACTIVATEAPP && w == FALSE) {
+        if (g_quickPeek.isActive()) {
+            HWND fg = GetForegroundWindow();
+            if (!isExemptTarget(h, fg)) {
+                if (g_quickPeek.onFocusLost(GetTickCount64())) {
+                    g_quickPeekBackdrop.sync(false, g_activePeersRef);
+                    std::lock_guard wlk(g_wakeMutex);
+                    if (g_wakeEvent) SetEvent(g_wakeEvent);
+                }
+            }
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
 
 std::optional<desktop_widget::StackDropMatch> findWidgetStackDropTarget(const WidgetWindow& self) {
     if (!self.peers || self.locked) return std::nullopt;
