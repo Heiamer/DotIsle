@@ -646,7 +646,7 @@ struct SecondaryHostManager::Impl {
 
                 const double scale = static_cast<double>(clampDpi(dpi)) / 96.0;
                 mm_runtime::IdentifyOverlayBgStyle bgStyle{};
-                bgStyle.radiusPx = static_cast<float>(std::max(12.0, std::lround(18.0 * scale)));
+                bgStyle.radiusPx = static_cast<float>(std::max<double>(12.0, static_cast<double>(std::lround(18.0 * scale))));
                 bgStyle.borderWidthPx = static_cast<float>(std::max(1.0, 1.5 * scale));
                 mm_runtime::rasterizeIdentifyOverlayBackground(
                     width, height, bgStyle, std::span<std::uint32_t>(dstPixels, pixelCount));

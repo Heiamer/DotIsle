@@ -1,3 +1,4 @@
+#include "desktop_widget_scheduler.h"
 #include "desktop_widget_stack_peek_core.h"
 
 #include <cstdio>
@@ -185,6 +186,30 @@ void testQuickPeekStackZOrderDisplayChangeAndWheelPrune() {
     CHECK(wheel.trackedCount() == 0);
 }
 
+void testPolaroidSingleSourceMinuteTickAndPhotoCache() {
+    // 单源辅助函数覆盖 uptime / photoFrame / polaroidMemories，排除非相关组件
+    CHECK(widgetUsesUptimeMinuteTick(L"uptime"));
+    CHECK(widgetUsesUptimeMinuteTick(L"photoFrame"));
+    CHECK(widgetUsesUptimeMinuteTick(L"polaroidMemories"));
+    CHECK(!widgetUsesUptimeMinuteTick(L"clock"));
+    CHECK(!widgetUsesUptimeMinuteTick(L"music"));
+
+    CHECK(widgetUsesPhotoCacheGeneration(L"photoFrame"));
+    CHECK(widgetUsesPhotoCacheGeneration(L"polaroidMemories"));
+    CHECK(!widgetUsesPhotoCacheGeneration(L"uptime"));
+    CHECK(!widgetUsesPhotoCacheGeneration(L"clock"));
+
+    // 验证 polaroidMemories 通过单源 isUptime 判定在跨分钟边界时哈希时间桶与调度器同步推进
+    const auto gran = classifyWidgetSweepGranularity(L"polaroidMemories", L"medium", L"");
+    const bool isUptime = widgetUsesUptimeMinuteTick(L"polaroidMemories");
+    const LocalClockTime t0{2026, 12, 31, 10, 5, 10, 0, 10'000ULL};
+    const LocalClockTime t1{2026, 12, 31, 10, 5, 59, 900, 59'900ULL};
+    const LocalClockTime t2{2026, 12, 31, 10, 6, 0, 0, 60'000ULL};
+    CHECK(computeTimeBucket(gran, t0, isUptime) == computeTimeBucket(gran, t1, isUptime));
+    CHECK(computeTimeBucket(gran, t1, isUptime) != computeTimeBucket(gran, t2, isUptime));
+    CHECK(msUntilNextTimeBoundary(gran, t1, isUptime) == 100u);
+}
+
 } // namespace
 
 int main() {
@@ -193,6 +218,7 @@ int main() {
     testWheelAndStepCycling();
     testContextAutoRotation();
     testQuickPeekStackZOrderDisplayChangeAndWheelPrune();
+    testPolaroidSingleSourceMinuteTickAndPhotoCache();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_stack_peek_test FAILED (%d)\n", gFailures);
         return 1;

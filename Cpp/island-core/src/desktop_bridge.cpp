@@ -7020,7 +7020,7 @@ std::uint64_t computeWidgetRenderHash(
     }
     const auto gran = desktop_widget::classifyWidgetSweepGranularity(
         ww.kind, ww.size, safeField(ww.config, L"faceStyle"));
-    const bool isUptime = (ww.kind == L"uptime" || ww.kind == L"photoFrame");
+    const bool isUptime = desktop_widget::widgetUsesUptimeMinuteTick(ww.kind);
     h.mixU64(desktop_widget::computeTimeBucket(gran, clockNow, isUptime));
 
     const auto& k = ww.kind;
