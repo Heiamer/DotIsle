@@ -800,7 +800,6 @@ func (a *App) windowBody(p *Palette, x, y, w float32) float32 {
 	y = a.leafToggles(p, x, y, w, []leafToggleRow{
 		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
 		{"设置开场动画", "全屏字符矩阵解码拼字并变身 Rossela 字标，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
-		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	})
 	y = leafHeading(p, "天气与日常", x, y, w)
 	y = leafAction(p, x, y, w, "所在城市", "定位后确认，或手动设置天气和降水提醒的城市。", "设置城市", func() {

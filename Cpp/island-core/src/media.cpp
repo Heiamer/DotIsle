@@ -779,6 +779,18 @@ struct Backend {
         }
         force |= policy!=next;
         policy = std::move(next);
+        if (policy && !policy->enabled) {
+            if (active) switchSession(nullptr);
+            qq.disconnect();
+            missingSince = {};
+            sample = {};
+            sample.ready = true;
+            sample.failed = false;
+            sample.gsmtcAvailable = true;
+            sample.fallbackActive = false;
+            sample.backend = L"Windows GSMTC";
+            return sample;
+        }
         auto selected = select();
         if (!selected && active && !force) {
             if (missingSince==Clock::time_point{}) missingSince = Clock::now();
@@ -1235,6 +1247,18 @@ struct Backend {
         policy = std::move(next);
         lastSessionCount = 0;
         lastSessionIndex = 0;
+        if (policy && !policy->enabled) {
+            qq.disconnect();
+            sample = {};
+            sample.ready = true;
+            sample.failed = false;
+            sample.gsmtcAvailable = false;
+            sample.fallbackActive = false;
+            sample.backend = L"Desktop Fallback";
+            activeFallbackChannel = FallbackChannel::none;
+            fallbackHwnd = nullptr;
+            return sample;
+        }
 
         if (!hasExclusiveFallbackAdapters(policy.get(), pinned)) {
             sample = {};

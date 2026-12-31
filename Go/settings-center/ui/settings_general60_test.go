@@ -236,7 +236,9 @@ func TestSettingsGeneral60Save(t *testing.T) {
 	}
 	check("AutoStart", "AutoStart", true)
 	check("StartupSignatureEnabled", "StartupSignatureEnabled", false)
-	check("StartupGreetingEnabled", "StartupGreetingEnabled", false)
+	if tt.HasText("开机问候") {
+		t.Fatal("StartupGreetingEnabled 开关已下线，不应继续展示在通用设置中")
+	}
 	check("专注与待办", "ControlCenterStartPage", "timers")
 	generalClick60(t, tt, "设置分组 外观与主题")
 	check("外观深色", "SettingsTheme", "Dark")

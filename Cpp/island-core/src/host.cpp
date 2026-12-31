@@ -24,6 +24,8 @@
 #include "accessibility_contrast_core.h"
 #include "accessibility_uia.h"
 #include "media_hit_guard_core.h"
+#include "expanded_card_dispatch_core.h"
+#include "frame_pacing_core.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -363,6 +365,8 @@ struct TaskbarHost {
     Control hover = Control::none;
     Control pressed = Control::none;
     std::wstring pressedPluginAction;
+    expanded_dispatch::ShelfPressState shelfPress{};
+    POINT shelfDown{};
     bool needsRendererRebuild = false;
     render_lifecycle::HostPresentationGate presentation;
     render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
@@ -392,6 +396,7 @@ struct TaskbarHost {
         presentation.onCleared();
         regionCache = {};
         hover = pressed = Control::none;
+        shelfPress.reset();
         probe.reset();
         lastCapsule = {};
     }
@@ -586,6 +591,8 @@ struct SideDockHost {
     Control hover = Control::none;
     Control pressed = Control::none;
     std::wstring pressedPluginAction;
+    expanded_dispatch::ShelfPressState shelfPress{};
+    POINT shelfDown{};
     bool needsRendererRebuild = false;
     Box lastRegionBox{};
     bool lastRegionPreviewOnly = false;
@@ -623,6 +630,7 @@ struct SideDockHost {
         lastRegionBox = {};
         lastRegionPreviewOnly = false;
         hover = pressed = Control::none;
+        shelfPress.reset();
     }
 
     void presentWindow() {
@@ -1221,6 +1229,7 @@ struct Host {
     bool regionTopDrag = false;
     bool regionShelfDragHover = false;
     bool fullscreenDirty = true;
+    bool fullscreenNeedsBaseline = true;
     fullscreen::FullscreenGuard fullscreenGuard;
     fullscreen::FullscreenGuard taskbarFullscreenGuard;
     bool lockKeysDirty = true;
@@ -2283,6 +2292,7 @@ struct Host {
                 fullscreenGuard.reset();
                 taskbarFullscreenGuard.reset();
                 fullscreenDirty = true;
+                fullscreenNeedsBaseline = true;
                 if (window && !dragging) position(false);
                 dirty = true;
                 if (settings.wake.value) SetEvent(settings.wake.value);
@@ -2409,12 +2419,14 @@ struct Host {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                         render_lifecycle::SystemLifecycleEvent::SessionUnlock, false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenNeedsBaseline = true;
                     host->lockKeysDirty = true;
                     host->settings.send(L"unlock");
                 } else if (key == WTS_CONSOLE_CONNECT) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                         render_lifecycle::SystemLifecycleEvent::SessionConsoleConnect, false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenNeedsBaseline = true;
                     host->lockKeysDirty = true;
                 } else if (key == WTS_CONSOLE_DISCONNECT) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -2423,6 +2435,7 @@ struct Host {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                         render_lifecycle::SystemLifecycleEvent::SessionRemoteConnect, false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenNeedsBaseline = true;
                     host->lockKeysDirty = true;
                 } else if (key == WTS_REMOTE_DISCONNECT) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -2489,6 +2502,7 @@ struct Host {
                         message == WM_DISPLAYCHANGE ? render_lifecycle::SystemLifecycleEvent::DisplayChange : render_lifecycle::SystemLifecycleEvent::WorkAreaChange,
                         false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenNeedsBaseline = true;
                 }
                 break;
             case WM_GETOBJECT:
@@ -3067,9 +3081,11 @@ struct Host {
             }
             if (fullscreenDirty || reset) {
                 fullscreenDirty = false;
+                const bool allowBaselineScan = fullscreenNeedsBaseline || reset;
+                fullscreenNeedsBaseline = false;
                 secondaryIslands.markFullscreenDirty();
                 HMONITOR islandMon = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
-                auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard);
+                auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard, allowBaselineScan);
                 const bool full = fsResult.fullscreenDetected;
                 const bool suppressed = fsResult.active;
                 settings.fullscreenTriggerWindow = fsResult.triggerWindow;
@@ -3716,6 +3732,21 @@ struct Host {
             sysDragRejected = topDragOut.nextSysDragRejected;
             const bool externalTopDrag = topDragOut.externalTopDrag;
             topDragReady = externalTopDrag;
+            // 副屏顶部拖拽唤醒：静止态下光标拖拽文件进入副屏顶部热区时立即唤醒主循环驱动 secondaryIslands.sync()
+            bool secondaryTopDragWake = false;
+            if (card.multiMonitor.enabled && topDragIn.fileShelfEnabled && !topDragIn.locked &&
+                !topDragIn.hostDragging && !topDragIn.hasHostCapture && lbuttonDown) {
+                if (secondaryIslands.hasActiveTopDrag()) {
+                    secondaryTopDragWake = true;
+                } else {
+                    POINT secCur{};
+                    if (GetCursorPos(&secCur) &&
+                        secondaryIslands.isCursorInSecondaryTopDragZone(secCur, true, card.center, card.floating)) {
+                        secondaryTopDragWake = true;
+                    }
+                }
+                if (secondaryTopDragWake) dirty = true;
+            }
             if (topDragReady != regionTopDrag || frame.shelfDragHover != regionShelfDragHover) dirty = true;
             const bool shelfForceShow = frame.shelfDragHover || externalTopDrag;
             // 事务化切模式：仅当任务栏岛正常挂载/空间避让或合法全屏/空闲隐藏时压制主岛；
@@ -3784,12 +3815,17 @@ struct Host {
                 const bool globalSuspended = manual || sessionPaused || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
                 if (!reset && paused) {
                     if (card.multiMonitor.enabled && !globalSuspended && fsSuppressed && card.multiMonitor.perMonitorFullscreenHide) {
-                        if (dirty || now >= next || secondaryIslands.visibleWindowCount() == 0 || secondaryIslands.isFullscreenDirty()) {
+                        const bool secWarpRetryDue = secondaryIslands.hasPendingHardwareRecovery(nowMs);
+                        if (dirty || now >= next || secondaryTopDragWake || secWarpRetryDue || secondaryIslands.visibleWindowCount() == 0 || secondaryIslands.isFullscreenDirty()) {
                             frame.age = card.animation ? elapsed(activity) : 8.f;
                             frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
                             try {
                                 secondaryIslands.setFileShelfEnabled(settings.fileShelfEnabled.load(std::memory_order_relaxed));
                                 secondaryIslands.sync(card, frame, renderer, window, false, false);
+                                // 主屏全屏暂停期间仍为副屏全屏触发窗口绑定事件钩子，保证副屏全屏退出后能第一时间恢复显示
+                                HWND fgNow = GetForegroundWindow();
+                                auto secTriggers = secondaryIslands.activeTriggerWindows(fgNow);
+                                syncFullscreenTargetHooks(fgNow, secTriggers);
                             } catch (...) {
                                 secondaryIslands.clearAll();
                             }
@@ -3868,7 +3904,8 @@ struct Host {
                 media->suspend(pacingDecision.suspendMedia);
             }
             const bool mainWarpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
-            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || mainWarpRetryDue || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
+            const bool secondaryWarpRetryDue = card.multiMonitor.enabled && secondaryIslands.hasPendingHardwareRecovery(nowMs);
+            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || mainWarpRetryDue || secondaryWarpRetryDue || secondaryTopDragWake || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
                 try {
                     if (!renderer.active() || mainWarpRetryDue) {
                         position(false);
@@ -4210,30 +4247,50 @@ struct Host {
                         delivered = card.delivery;
                         settings.send(L"delivered",card.id,delivered);
                     }
-                    bool karaoke = frame.live && frame.playing && card.card==Card::music && (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) && effectiveAnim &&
+                    const bool karaokeRaw = frame.live && frame.playing && card.card==Card::music && (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) && effectiveAnim &&
                         frame.height>=32 && frame.live->wordDuration>0 && frame.wordFraction<1 && elapsed(sampled)<0.12f;
-                    bool updateGlowAnim = effectiveAnim && card.updateGlow && frame.height >= 36.f && !frame.hiddenStrip;
-                    bool glowAnim = effectiveAnim && (renderer.glowFading() || (card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running));
-                    // 只要有可见的音波律动条（收起态 5 根频谱条 / 卫星 3 根频谱条）、动态进度条或无限旋转计时环，持续推进动画帧，防止 8 秒后卡死
-                    const bool extIndeterminateAnim = card.animation && card.card == Card::extension && card.displayIndeterminate && tier == 2;
-                    bool waveAnim = renderer.lyricParticlesActive(frame) || (card.animation && (
-                        (card.card==Card::music && frame.playing && !card.mini && effectiveAnim) ||
-                        (frame.dual && card.secondary==L"music" && frame.playing && tier==0 && effectiveAnim) ||
-                        (card.card==Card::timer && card.timerIndefinite && card.running) ||
-                        extIndeterminateAnim
-                    ));
-                    bool fastAnim = ticking || moving || pending || karaoke || (extIndeterminateAnim && effectiveAnim) ||
-                        (card.card == Card::music && effectiveAnim && renderer.lyricTransitionActive()) || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
-                    // §7.1 四档帧率状态机：P3 静态待机态（非 120Hz 动效）降频至 Event1Hz 或 EventDriven（0% 轮询）
-                    bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
+                    // §7.1 四档帧率状态机：P3 静态待机态（非 120Hz 动效）降频至 Event1Hz 或 EventDriven（0% 轮询），
+                    // 且顶部 5px 隐藏微条与 14px 迷你胶囊收起态严格门控不可见光效/音波/歌词空转。
+                    const bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
                          std::ranges::any_of(frame.stripTiles, [](const auto& t) { return t.id == L"system_load"; }));
-                    const bool lyricScroll60 = musicDualCard && frame.playing && effectiveAnim &&
-                        frame.musicCardMode != MusicCardMode::PlayerOnly && frame.live &&
+                    const bool lyricScrollEligible = frame.musicCardMode != MusicCardMode::PlayerOnly && frame.live &&
                         (!frame.live->line.empty() || !frame.live->translation.empty());
-                    const auto interval = fastAnim || updateGlowAnim || lyricScroll60
-                        ? std::chrono::nanoseconds(fastAnim && effectiveAnim ? 8333333 : 16666667)
-                        : (needs1Hz && !glowAnim && !waveAnim ? std::chrono::seconds(1) : std::chrono::nanoseconds(33333333));
+                    frame_pacing::PrimaryFramePacingInput fpIn{};
+                    fpIn.presented = presented;
+                    fpIn.hiddenStrip = frame.hiddenStrip;
+                    fpIn.cardMini = card.mini;
+                    fpIn.tier = tier;
+                    fpIn.frameHeight = frame.height;
+                    fpIn.frameAgeSec = frame.age;
+                    fpIn.rippleAgeSec = frame.rippleAge;
+                    fpIn.pagerDotsAlpha = frame.pagerDotsAlpha;
+                    fpIn.isPureIdleStandby = isPureIdleStandby;
+                    fpIn.isMusicCard = (card.card == Card::music);
+                    fpIn.isTimerCard = (card.card == Card::timer);
+                    fpIn.isExtensionCard = (card.card == Card::extension);
+                    fpIn.musicDualCard = musicDualCard;
+                    fpIn.dualMusicSatellite = (frame.dual && card.secondary == L"music");
+                    fpIn.framePlaying = frame.playing;
+                    fpIn.timerRunning = card.running;
+                    fpIn.timerIndefinite = card.timerIndefinite;
+                    fpIn.displayIndeterminate = card.displayIndeterminate;
+                    fpIn.cardAnimation = card.animation;
+                    fpIn.effectiveAnim = effectiveAnim;
+                    fpIn.updateGlow = card.updateGlow;
+                    fpIn.musicGlow = card.musicGlow;
+                    fpIn.timerGlow = card.timerGlow;
+                    fpIn.glowFading = renderer.glowFading();
+                    fpIn.lyricParticlesActive = renderer.lyricParticlesActive(frame);
+                    fpIn.lyricTransitionActive = renderer.lyricTransitionActive();
+                    fpIn.karaokeActive = karaokeRaw;
+                    fpIn.lyricScroll60Eligible = lyricScrollEligible;
+                    fpIn.ticking = ticking;
+                    fpIn.moving = moving;
+                    fpIn.pending = pending;
+                    fpIn.needs1Hz = needs1Hz;
+                    const auto fpOut = frame_pacing::evaluatePrimaryFramePacing(fpIn);
+                    const auto interval = std::chrono::nanoseconds(fpOut.intervalNs);
                     if (dirty || now-next>=interval) next = now;
                     next += interval;
                     dirty = false;
@@ -4241,7 +4298,7 @@ struct Host {
                         renderRetry = now+std::chrono::milliseconds(16);
                         next = renderRetry;
                     }
-                    animate = !presented || updateGlowAnim || fastAnim || glowAnim || waveAnim || (needs1Hz && isPureIdleStandby) || (frame.age < 8 && !isPureIdleStandby);
+                    animate = fpOut.animate;
                 } catch (HRESULT result) {
                     const HRESULT removedReason = renderer.deviceRemovedReason();
                     renderRecovery.recordFailure(nowMs, static_cast<int32_t>(result), static_cast<int32_t>(removedReason));
@@ -4383,7 +4440,7 @@ struct Host {
             waitIn.bottomHideDeadlineNs = bottomWait.deadlineNs;
             waitIn.bottomCleanupPending = (bottom.window != nullptr) && !bottom.visible;
             waitIn.bottomCleanupDeadlineNs = toNs(bottom.hiddenAt + std::chrono::seconds(30));
-            waitIn.activeExternalDrag = sysDragActive && lbuttonDown && settings.fileShelfEnabled.load(std::memory_order_relaxed);
+            waitIn.activeExternalDrag = (sysDragActive || secondaryIslands.hasActiveTopDrag()) && lbuttonDown && settings.fileShelfEnabled.load(std::memory_order_relaxed);
 
             const auto waitPlan = host_idle::computeLoopWaitPlan(waitIn);
             if (waitPlan.armWaitableTimer) {
@@ -4579,11 +4636,27 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         }
         const auto tbMediaGuardCtx = makeLiveMediaGuardContext(card.card == Card::music, host.media.get(), host.frame);
         hit = media_guard::filterLiveMediaControlHit(hit, tbMediaGuardCtx);
+        const bool tbShelfCard = self->expanded && inCard && card.card == Card::extension && card.id == L"shelf:main";
+        const float tbCardX = x - self->geom.card.left;
+        const float tbCardY = y - self->geom.card.top;
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
             self->pressedPluginAction = pluginActionKey(card,hit);
             self->dragging = false;
+            self->shelfPress.reset();
+            if (tbShelfCard) {
+                GetCursorPos(&self->shelfDown);
+                const auto shelfHit = expanded_dispatch::hitTestShelfCard(
+                    true, card.shelfTiles.size(), self->geom.card.width, host.frame.shelfScrollX, tbCardX, tbCardY);
+                if (shelfHit.kind == expanded_dispatch::ShelfHitKind::ClearButton) {
+                    self->shelfPress.pressedClear = true;
+                } else if (shelfHit.kind == expanded_dispatch::ShelfHitKind::DeleteButton) {
+                    self->shelfPress.pressedDeleteIndex = shelfHit.itemIndex;
+                } else if (shelfHit.kind == expanded_dispatch::ShelfHitKind::ItemCard) {
+                    self->shelfPress.pressedItemIndex = shelfHit.itemIndex;
+                }
+            }
             if (!self->expanded && hit == Control::surface) {
                 GetCursorPos(&self->dragDown);
                 self->lastMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -4592,6 +4665,80 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                 self->livePosPct = card.taskbar.position;
             }
             host.dirty = true;
+        }
+        // 任务栏展开态文件中转站卡片：悬停、清空、单条删除与原生 OLE 拖出
+        if (tbShelfCard) {
+            const float maxX = expanded_dispatch::ShelfGridGeometry::maxScroll(self->geom.card.width, card.shelfTiles.size());
+            host.frame.shelfScrollX = std::clamp(host.frame.shelfScrollX, 0.f, maxX);
+            const auto shelfHit = expanded_dispatch::hitTestShelfCard(
+                true, card.shelfTiles.size(), self->geom.card.width, host.frame.shelfScrollX, tbCardX, tbCardY);
+            const int nextHoverItem = (shelfHit.kind == expanded_dispatch::ShelfHitKind::DeleteButton ||
+                shelfHit.kind == expanded_dispatch::ShelfHitKind::ItemCard) ? shelfHit.itemIndex : -1;
+            const int nextHoverDel = (shelfHit.kind == expanded_dispatch::ShelfHitKind::DeleteButton) ? shelfHit.itemIndex : -1;
+            if (host.frame.shelfHoverItem != nextHoverItem || host.frame.shelfHoverDelete != nextHoverDel) {
+                host.frame.shelfHoverItem = nextHoverItem;
+                host.frame.shelfHoverDelete = nextHoverDel;
+                host.dirty = true;
+            }
+            if (self->shelfPress.pressedItemIndex >= 0 &&
+                static_cast<std::size_t>(self->shelfPress.pressedItemIndex) < card.shelfTiles.size() &&
+                message == WM_MOUSEMOVE && GetCapture() == hwnd) {
+                POINT cur{};
+                GetCursorPos(&cur);
+                if (std::hypot((cur.x - self->shelfDown.x) / scale, (cur.y - self->shelfDown.y) / scale) > 5.f) {
+                    const auto dragPath = card.shelfTiles[static_cast<std::size_t>(self->shelfPress.pressedItemIndex)].path;
+                    self->shelfPress.reset();
+                    self->pressed = Control::none;
+                    ReleaseCapture();
+                    if (!dragPath.empty()) {
+                        DWORD dropEffect = DROPEFFECT_NONE;
+                        FileShelf::startOleDrag({dragPath}, &dropEffect);
+                        if (dropEffect != DROPEFFECT_NONE) {
+                            host.settings.send(L"shelfDragCompleted", dragPath, static_cast<double>(dropEffect));
+                            SetEvent(host.settings.wake.value);
+                        }
+                    }
+                    host.dirty = true;
+                    return 0;
+                }
+            }
+            if (message == WM_LBUTTONUP && self->shelfPress.active()) {
+                const auto shelfAction = expanded_dispatch::resolveShelfReleaseAction(
+                    self->shelfPress, shelfHit, card.shelfTiles.size());
+                self->shelfPress.reset();
+                self->pressed = Control::none;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::ClearAll) {
+                    host.settings.send(L"shelfClear");
+                    SetEvent(host.settings.wake.value);
+                } else if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::RemoveItem &&
+                           shelfAction.itemIndex >= 0 &&
+                           static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
+                    host.settings.send(L"shelfRemove", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
+                    SetEvent(host.settings.wake.value);
+                } else if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::OpenItem &&
+                           shelfAction.itemIndex >= 0 &&
+                           static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
+                    host.settings.send(L"shelfOpen", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
+                    SetEvent(host.settings.wake.value);
+                }
+                host.dirty = true;
+                return 0;
+            }
+        } else if (message == WM_LBUTTONUP && self->shelfPress.active()) {
+            self->shelfPress.reset();
+            self->pressed = Control::none;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            host.dirty = true;
+            return 0;
+        }
+        if (self->expanded && inCard && card.card == Card::todo && !card.todoRows.empty()) {
+            const int rowHit = expanded_dispatch::hitTestTodoRowIndex(
+                true, card.todoRows.size(), self->geom.card.width, tbCardX, tbCardY);
+            if (host.frame.todoHoverRow != rowHit) {
+                host.frame.todoHoverRow = rowHit;
+                host.dirty = true;
+            }
         }
         // 任务栏收起态胶囊支持拖拽切换：拖到顶边 -> 顶栏灵动岛；拖到左/右边 -> 侧边灵动岛；在任务栏水平拖动 -> 调节任务栏位置
         if (!self->expanded && self->pressed == Control::surface && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
@@ -4754,6 +4901,17 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             }
             break;
         case Control::surface:
+            if (self->expanded && inCard && card.card == Card::todo && !card.todoRows.empty()) {
+                const auto todoAct = expanded_dispatch::resolveTodoSurfaceAction(
+                    true, card.todoRows.size(), host.frame.todoScroll, self->geom.card.width, tbCardX, tbCardY);
+                if (todoAct.kind != expanded_dispatch::TodoSurfaceActionKind::None &&
+                    todoAct.itemIndex < card.todoRows.size()) {
+                    host.settings.send(
+                        todoAct.kind == expanded_dispatch::TodoSurfaceActionKind::Snooze ? L"todoSnooze" : L"todoComplete",
+                        card.todoRows[todoAct.itemIndex].id);
+                    break;
+                }
+            }
             if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
                 host.settings.send(L"aiSessionFocus", card.id.substr(11));
             } else {
@@ -5021,11 +5179,101 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         }
         const auto sdMediaGuardCtx = makeLiveMediaGuardContext(card.card == Card::music, host.media.get(), host.frame);
         hit = media_guard::filterLiveMediaControlHit(hit, sdMediaGuardCtx);
+        const bool sdShelfCard = self->expanded && inCard && card.card == Card::extension && card.id == L"shelf:main";
+        const float sdCardX = x - self->place.card.left;
+        const float sdCardY = y - self->place.card.top;
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
             self->pressedPluginAction = pluginActionKey(card,hit);
+            self->shelfPress.reset();
+            if (sdShelfCard) {
+                GetCursorPos(&self->shelfDown);
+                const auto shelfHit = expanded_dispatch::hitTestShelfCard(
+                    true, card.shelfTiles.size(), self->place.card.width, host.frame.shelfScrollX, sdCardX, sdCardY);
+                if (shelfHit.kind == expanded_dispatch::ShelfHitKind::ClearButton) {
+                    self->shelfPress.pressedClear = true;
+                } else if (shelfHit.kind == expanded_dispatch::ShelfHitKind::DeleteButton) {
+                    self->shelfPress.pressedDeleteIndex = shelfHit.itemIndex;
+                } else if (shelfHit.kind == expanded_dispatch::ShelfHitKind::ItemCard) {
+                    self->shelfPress.pressedItemIndex = shelfHit.itemIndex;
+                }
+            }
             host.dirty = true;
+        }
+        // 侧边吸附展开态文件中转站卡片：悬停、清空、单条删除与原生 OLE 拖出
+        if (sdShelfCard) {
+            const float maxX = expanded_dispatch::ShelfGridGeometry::maxScroll(self->place.card.width, card.shelfTiles.size());
+            host.frame.shelfScrollX = std::clamp(host.frame.shelfScrollX, 0.f, maxX);
+            const auto shelfHit = expanded_dispatch::hitTestShelfCard(
+                true, card.shelfTiles.size(), self->place.card.width, host.frame.shelfScrollX, sdCardX, sdCardY);
+            const int nextHoverItem = (shelfHit.kind == expanded_dispatch::ShelfHitKind::DeleteButton ||
+                shelfHit.kind == expanded_dispatch::ShelfHitKind::ItemCard) ? shelfHit.itemIndex : -1;
+            const int nextHoverDel = (shelfHit.kind == expanded_dispatch::ShelfHitKind::DeleteButton) ? shelfHit.itemIndex : -1;
+            if (host.frame.shelfHoverItem != nextHoverItem || host.frame.shelfHoverDelete != nextHoverDel) {
+                host.frame.shelfHoverItem = nextHoverItem;
+                host.frame.shelfHoverDelete = nextHoverDel;
+                host.dirty = true;
+            }
+            if (self->shelfPress.pressedItemIndex >= 0 &&
+                static_cast<std::size_t>(self->shelfPress.pressedItemIndex) < card.shelfTiles.size() &&
+                message == WM_MOUSEMOVE && GetCapture() == hwnd) {
+                POINT cur{};
+                GetCursorPos(&cur);
+                if (std::hypot((cur.x - self->shelfDown.x) / scale, (cur.y - self->shelfDown.y) / scale) > 5.f) {
+                    const auto dragPath = card.shelfTiles[static_cast<std::size_t>(self->shelfPress.pressedItemIndex)].path;
+                    self->shelfPress.reset();
+                    self->pressed = Control::none;
+                    ReleaseCapture();
+                    if (!dragPath.empty()) {
+                        DWORD dropEffect = DROPEFFECT_NONE;
+                        FileShelf::startOleDrag({dragPath}, &dropEffect);
+                        if (dropEffect != DROPEFFECT_NONE) {
+                            host.settings.send(L"shelfDragCompleted", dragPath, static_cast<double>(dropEffect));
+                            SetEvent(host.settings.wake.value);
+                        }
+                    }
+                    host.dirty = true;
+                    return 0;
+                }
+            }
+            if (message == WM_LBUTTONUP && self->shelfPress.active()) {
+                const auto shelfAction = expanded_dispatch::resolveShelfReleaseAction(
+                    self->shelfPress, shelfHit, card.shelfTiles.size());
+                self->shelfPress.reset();
+                self->pressed = Control::none;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::ClearAll) {
+                    host.settings.send(L"shelfClear");
+                    SetEvent(host.settings.wake.value);
+                } else if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::RemoveItem &&
+                           shelfAction.itemIndex >= 0 &&
+                           static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
+                    host.settings.send(L"shelfRemove", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
+                    SetEvent(host.settings.wake.value);
+                } else if (shelfAction.kind == expanded_dispatch::ShelfReleaseActionKind::OpenItem &&
+                           shelfAction.itemIndex >= 0 &&
+                           static_cast<std::size_t>(shelfAction.itemIndex) < card.shelfTiles.size()) {
+                    host.settings.send(L"shelfOpen", card.shelfTiles[static_cast<std::size_t>(shelfAction.itemIndex)].id);
+                    SetEvent(host.settings.wake.value);
+                }
+                host.dirty = true;
+                return 0;
+            }
+        } else if (message == WM_LBUTTONUP && self->shelfPress.active()) {
+            self->shelfPress.reset();
+            self->pressed = Control::none;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            host.dirty = true;
+            return 0;
+        }
+        if (self->expanded && inCard && card.card == Card::todo && !card.todoRows.empty()) {
+            const int rowHit = expanded_dispatch::hitTestTodoRowIndex(
+                true, card.todoRows.size(), self->place.card.width, sdCardX, sdCardY);
+            if (host.frame.todoHoverRow != rowHit) {
+                host.frame.todoHoverRow = rowHit;
+                host.dirty = true;
+            }
         }
         if (self->hover != hit) {
             self->hover = hit;
@@ -5117,6 +5365,17 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             }
             break;
         case Control::surface:
+            if (self->expanded && inCard && card.card == Card::todo && !card.todoRows.empty()) {
+                const auto todoAct = expanded_dispatch::resolveTodoSurfaceAction(
+                    true, card.todoRows.size(), host.frame.todoScroll, self->place.card.width, sdCardX, sdCardY);
+                if (todoAct.kind != expanded_dispatch::TodoSurfaceActionKind::None &&
+                    todoAct.itemIndex < card.todoRows.size()) {
+                    host.settings.send(
+                        todoAct.kind == expanded_dispatch::TodoSurfaceActionKind::Snooze ? L"todoSnooze" : L"todoComplete",
+                        card.todoRows[todoAct.itemIndex].id);
+                    break;
+                }
+            }
             if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
                 host.settings.send(L"aiSessionFocus", card.id.substr(11));
             } else {

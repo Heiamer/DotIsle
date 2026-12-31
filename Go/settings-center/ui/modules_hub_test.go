@@ -61,13 +61,21 @@ func TestHubReminderRoutes(t *testing.T) {
 					}
 				}
 				if !target.enabled {
-					a.navigate(target.page)
-					if a.Page != PageIsland60 {
-						t.Fatal("disabled reminder opened")
+					if !tc.water && !tc.sit {
+						a.navigate(target.page)
+						if a.Page != PageIsland60 {
+							t.Fatal("disabled reminder opened when both reminders are off")
+						}
+					} else {
+						a.navigate(target.page)
+						if a.Page != target.page {
+							t.Fatalf("combined health page should remain reachable when another reminder is enabled, got page=%d", a.Page)
+						}
+						a.navigate(PageIsland60)
 					}
 					tt.Frame()
 					clickHubAction(t, tt, "筛选 健康与生态", "启用"+target.name)
-					if calls != 1 || a.Page != PageModules60 || a.extensionEnabled(target.page) {
+					if calls != 1 || a.Page != PageModules60 || a.hubModuleEnabled(target.id) {
 						t.Fatalf("did not wait for reply, page=%d calls=%d", a.Page, calls)
 					}
 					reminders[target.id] = map[string]any{"enabled": true}
@@ -88,8 +96,17 @@ func TestHubReminderRoutes(t *testing.T) {
 				}
 				reminders[target.id] = map[string]any{"enabled": false}
 				a.ApplyPacket(packet, true, "")
-				if a.Page != PageIsland60 {
-					t.Fatal("disabled reminder remained open")
+				otherID := "hydration"
+				if target.id == otherID {
+					otherID = "sedentary"
+				}
+				otherEnabled := reminders[otherID].(map[string]any)["enabled"] == true
+				expectedPage := PageIsland60
+				if otherEnabled {
+					expectedPage = target.page
+				}
+				if a.Page != expectedPage {
+					t.Fatalf("关闭一项后健康页状态错误: page=%d want=%d otherEnabled=%v", a.Page, expectedPage, otherEnabled)
 				}
 			})
 		}

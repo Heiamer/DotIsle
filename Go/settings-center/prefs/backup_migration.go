@@ -2420,7 +2420,7 @@ const coreDefaultsJSON = `{
 	"LyricEmojiEnabled":false,"LyricSnowEnabled":false,"LyricPetalsEnabled":false,"LyricStarsEnabled":false,
 	"Translation":true,"WordHighlight":true,"LyricTransition":"Slide","LyricWordMotion":"None","LyricProgressColor":"#DDF6FF","FontSize":14,
 	"HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
-	"IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
+	"IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"MediaEnabled":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
 	"TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
 	"QuickReminderHotkey":"",
 	"IslandHotkeys":{"toggleTier":"Ctrl+Alt+F7","toggleVisibility":"Ctrl+Alt+F9","cycleActivity":"Ctrl+Alt+F10","exitApp":"Ctrl+Alt+F11","openClipboard":"","openFileShelf":"","approveAiSession":"","rejectAiSession":"","toggleFocusTimer":"","joinActiveMeeting":"","toggleWidgetPeek":""},

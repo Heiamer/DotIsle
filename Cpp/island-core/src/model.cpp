@@ -316,6 +316,7 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
         auto v = config.TryLookup(key);
         return (v && v.ValueType()==JsonValueType::Boolean) ? v.GetBoolean() : fallback;
     };
+    policy->enabled = readBool(L"MediaEnabled", true);
     policy->browser = readBool(L"BrowserMediaEnabled", false);
     policy->selectedOnly = field(config,L"PlayerResponseMode")==L"Selected";
     policy->onlineLyrics = readBool(L"OnlineSongInfo", true);
@@ -2469,7 +2470,7 @@ bool Model::configure(View command,const Object& value) {
         if (noticeKind==L"notice" || noticeKind==L"notificationPreview") noticeUntil = 0;
     }
     if (setting==L"DeviceRemindersEnabled" || setting==L"TodoRemindersEnabled" || setting==L"NotificationsEnabled") sounds.poll(false);
-    if (setting==L"SelectedSources" || setting==L"IgnoredSources" || setting==L"PlayerResponseMode" || setting==L"BrowserMediaEnabled" || setting==L"LocalFolders" || setting==L"OnlineSongInfo" || setting==L"NeteaseCdpPort") {
+    if (setting==L"MediaEnabled" || setting==L"SelectedSources" || setting==L"IgnoredSources" || setting==L"PlayerResponseMode" || setting==L"BrowserMediaEnabled" || setting==L"LocalFolders" || setting==L"OnlineSongInfo" || setting==L"NeteaseCdpPort") {
         auto policy = policyOf(next);
         if (*policy!=*server.mediaPolicy.load()) server.mediaPolicy.store(std::move(policy));
         config = next;
