@@ -3073,8 +3073,6 @@ struct Host {
                 if (!hideFullscreenCfg) {
                     fullscreenGuard.reset();
                     taskbarFullscreenGuard.reset();
-                } else {
-                    fullscreenNeedsBaseline = true;
                 }
                 fullscreenDirty = true;
             }

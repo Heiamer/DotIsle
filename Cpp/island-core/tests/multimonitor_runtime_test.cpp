@@ -770,6 +770,57 @@ void testSecondaryDpiAndCrossMonitorSideDockPayload() {
         const auto reseeded = evaluateWithOptionalBaseline(guard, evalIn, true, zOrder);
         CHECK(reseeded.active);
 
+        // Scenario 8 回归：关闭 HideIslandWhenFullscreen 清空记忆 -> 前台切到 Shell_TrayWnd
+        // 临时焦点且背后仍有全屏窗 -> 重新开启 HideIslandWhenFullscreen（allowBaselineScan=false）
+        // 不得复活旧全屏压制；仅当全屏窗重新成为前台时通过 O(1) 路径立即命中。
+        {
+            FullscreenGuard toggleGuard;
+            EvaluationInput fsFgInput{};
+            fsFgInput.enabled = true;
+            fsFgInput.islandMonitor = primaryMonId;
+            fsFgInput.islandMonitorBounds = primaryBounds;
+            fsFgInput.foreground = bgBorderlessFs;
+            const auto initialFs = evaluateWithOptionalBaseline(toggleGuard, fsFgInput, false, zOrder);
+            CHECK(initialFs.active);
+            CHECK(toggleGuard.triggerWindow() == 0x5002);
+
+            // 关闭 HideIslandWhenFullscreen 清空记忆
+            toggleGuard.reset();
+            EvaluationInput disabledInput = fsFgInput;
+            disabledInput.enabled = false;
+            const auto disabledRes = evaluateWithOptionalBaseline(toggleGuard, disabledInput, false, zOrder);
+            CHECK(!disabledRes.active);
+            CHECK(disabledRes.fullscreenDetected);
+            CHECK(toggleGuard.triggerWindow() == 0);
+
+            // 前台切换到 Shell_TrayWnd 临时焦点，背后全屏窗仍在 Z 序中
+            WindowSnapshot trayFg{};
+            trayFg.handle = 0x5099;
+            trayFg.exists = true;
+            trayFg.visible = true;
+            trayFg.monitor = primaryMonId;
+            trayFg.role = WindowRole::SystemTransient;
+            trayFg.bounds = Rect{0, 1040, 1920, 1080};
+
+            EvaluationInput reenableTrayInput{};
+            reenableTrayInput.enabled = true;
+            reenableTrayInput.islandMonitor = primaryMonId;
+            reenableTrayInput.islandMonitorBounds = primaryBounds;
+            reenableTrayInput.foreground = trayFg;
+            const std::vector<WindowSnapshot> trayZOrder{trayFg, bgBorderlessFs};
+
+            const auto reenabledUnderTray = evaluateWithOptionalBaseline(
+                toggleGuard, reenableTrayInput, false, trayZOrder);
+            CHECK(!reenabledUnderTray.active);
+            CHECK(toggleGuard.triggerWindow() == 0);
+
+            // 当全屏窗本身切回前台时，无需基线扫描即可通过 O(1) 路径立即恢复压制
+            const auto foregroundAgain = evaluateWithOptionalBaseline(
+                toggleGuard, fsFgInput, false, trayZOrder);
+            CHECK(foregroundAgain.active);
+            CHECK(toggleGuard.triggerWindow() == 0x5002);
+        }
+
         // 全屏窗口关闭后自动退出抑制
         WindowSnapshot closedFs = bgBorderlessFs;
         closedFs.exists = false;
