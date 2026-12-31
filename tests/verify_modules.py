@@ -86,11 +86,13 @@ def run(a):
         identifier=app.create(dict(mode='countdown',duration=600,name='module acceptance'))
         assert 'DLL-PROBE' not in app.timer(identifier)['subtitle']
         stage(app,a.probe)
+        dirty_timer_id=app.create(dict(mode='countdown',duration=900,name='pre-apply-dirty-persist'))
         state,result=apply(app)
         assert sha(focus)==sha(a.probe)
         assert any(t['id']==identifier and 'DLL-PROBE' in t['subtitle'] for t in state['timers']),state['timers']
+        assert any(t['id']==dirty_timer_id and t.get('name')=='pre-apply-dirty-persist' for t in state['timers']),state['timers']
         assert sha(runtime/'dotisle_core.dll')==report['coreHashBefore']
-        report['checks'].append('focus-only DLL changes behavior while CORE remains byte-identical')
+        report['checks'].append('focus-only DLL changes behavior while CORE remains byte-identical and pre-apply dirty state persists')
         reply=request_ready(app,'moduleRollback',dict(id='focus'))
         assert reply['success'],reply
         observed=await_state(app,lambda v:v.get('moduleManagement',{}).get('phase') in ('staged','failed'))

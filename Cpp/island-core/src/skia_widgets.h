@@ -86,6 +86,7 @@ struct WidgetSnapshot {
     desktop_glass::GlassParams glassParams{};
     desktop_glass::MonetPalette monet{};
     const desktop_glass::BgraImage* backdrop = nullptr;
+    const desktop_glass::BgraImage* preSynthesizedGlass = nullptr;
     desktop_glass::CursorHighlight cursorHighlight{};
     int stackSize = 1;
     int stackIndex = 0;

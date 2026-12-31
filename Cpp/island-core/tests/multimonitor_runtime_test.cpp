@@ -713,6 +713,114 @@ void testSecondaryDpiAndCrossMonitorSideDockPayload() {
     }
 }
 
+void testVerticalTopEdgeDragIdentifyAlphaAndSecondaryDragHover() {
+    using namespace island::mm_runtime;
+
+    // 1. 纵屏上下拓扑拖拽：向上拖入上方副屏（cursor.y < down.y，负坐标 + 150% DPI）不再锁死 Y
+    {
+        TopEdgeDragInput in{};
+        in.down = {960, 20};
+        in.grab = {200, 16};
+        in.cursor = {960, -240}; // 拖入上方纵屏负坐标
+        in.winWidth = 400;
+        in.workArea = {0, -1080, 1920, 0};
+        in.monitorBounds = {0, -1080, 1920, 0};
+        in.startDpi = 96;
+        in.targetDpi = 144;
+        in.startMonitorId = 1;
+        in.targetMonitorId = 2;
+        const auto res = computeTopEdgeDragPosition(in);
+        CHECK(res.detachedVertical);
+        CHECK(res.pos.y == -256);
+        CHECK(res.pos.x == 760);
+
+        // 拖回同屏顶边（|vertical| <= 44dp）时恢复贴顶 Y，不卡死在旧 wr.top
+        TopEdgeDragInput back{};
+        back.down = {960, 20};
+        back.grab = {200, 16};
+        back.cursor = {1040, 30};
+        back.winWidth = 400;
+        back.workArea = {0, 0, 1920, 1040};
+        back.monitorBounds = {0, 0, 1920, 1080};
+        back.startDpi = 96;
+        back.targetDpi = 96;
+        back.startMonitorId = 1;
+        back.targetMonitorId = 1;
+        back.gapDp = 3.0;
+        back.topOffsetDp = 14.0;
+        back.currentWindowTop = 260;
+        const auto backRes = computeTopEdgeDragPosition(back);
+        CHECK(!backRes.detachedVertical);
+        CHECK(backRes.pos.y == -11);
+    }
+
+    // 2. IdentifyOverlay 32位预乘 Alpha 光栅化：圆角外四角 Alpha 严格为 0，中心与边框正常预乘
+    {
+        constexpr int W = 176;
+        constexpr int H = 96;
+        std::vector<std::uint32_t> pixels(static_cast<std::size_t>(W * H), 0xFFFFFFFFu);
+        IdentifyOverlayBgStyle style{};
+        style.radiusPx = 18.0f;
+        style.borderWidthPx = 2.0f;
+        rasterizeIdentifyOverlayBackground(W, H, style, pixels);
+
+        auto alphaAt = [&](int x, int y) -> std::uint8_t {
+            return static_cast<std::uint8_t>((pixels[static_cast<std::size_t>(y * W + x)] >> 24) & 0xFFu);
+        };
+        // 四角严格透明（0），彻底消除黑角
+        CHECK(alphaAt(0, 0) == 0u);
+        CHECK(alphaAt(W - 1, 0) == 0u);
+        CHECK(alphaAt(0, H - 1) == 0u);
+        CHECK(alphaAt(W - 1, H - 1) == 0u);
+        // 中心内部不透明且符合 bgA
+        CHECK(alphaAt(W / 2, H / 2) == style.bgA);
+        // 顶边中点位于描边上，Alpha 接近 borderA
+        CHECK(alphaAt(W / 2, 1) >= 200u);
+    }
+
+    // 3. SecondaryDragHoverCoordinator 聚合悬停与异常退出补发 onDragHover(false)
+    {
+        SecondaryDragHoverCoordinator coord;
+        CHECK(!coord.anyHovered());
+        auto t1 = coord.setMonitorHover(L"MON2", true);
+        CHECK(t1.has_value() && *t1 == true);
+        // 重复进入同一副屏或进入另一副屏不重复广播 true
+        CHECK(!coord.setMonitorHover(L"MON2", true).has_value());
+        CHECK(!coord.setMonitorHover(L"MON3", true).has_value());
+        CHECK(coord.hoveredCount() == 2u);
+        // 副屏 MON2 隐藏/注销，MON3 仍悬停 -> 不应误发 false
+        CHECK(!coord.clearMonitor(L"MON2"));
+        CHECK(coord.anyHovered());
+        // 副屏 MON3 拔出/销毁 -> 必须返回 true 提示补发 onDragHover(false)
+        CHECK(coord.clearMonitor(L"MON3"));
+        CHECK(!coord.anyHovered());
+        // 幂等再清空不再重复补发
+        CHECK(!coord.clearAll());
+
+        CHECK(coord.setMonitorHover(L"MON2", true).value_or(false));
+        CHECK(coord.clearAll());
+        CHECK(!coord.anyHovered());
+    }
+
+    // 4. 副屏暂停/空闲拖放与 WARP 硬件恢复门控
+    {
+        SecondaryLoopGateInput idle{};
+        CHECK(!shouldSyncSecondaryInPausedLoop(idle));
+
+        SecondaryLoopGateInput dragIn{};
+        dragIn.sysDragActive = true;
+        CHECK(shouldSyncSecondaryInPausedLoop(dragIn));
+
+        SecondaryLoopGateInput warpDue{};
+        warpDue.secondaryHardwareRecoveryDue = true;
+        CHECK(shouldSyncSecondaryInPausedLoop(warpDue));
+
+        CHECK(shouldKeepExternalDragActive(true, true, false, true));
+        CHECK(!shouldKeepExternalDragActive(false, true, true, true));
+        CHECK(!shouldKeepExternalDragActive(true, false, true, true));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -725,6 +833,7 @@ int main() {
     testTaskbarFallbackAndTopTaskbarDragSnap();
     testMultiMonitorFullscreenZOrderBaselineAndHookPool();
     testSecondaryDpiAndCrossMonitorSideDockPayload();
+    testVerticalTopEdgeDragIdentifyAlphaAndSecondaryDragHover();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "multimonitor_runtime_test: %d/%d checks FAILED\n", gFailures, gChecks);

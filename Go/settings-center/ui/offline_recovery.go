@@ -93,6 +93,7 @@ func (a *App) offlineRecoveryDialogView(w, h float32) {
 			IconButton(p, "关闭离线恢复面板", dw-54, 14, 36, 36, "close", false, true, func() {
 				open = false
 				a.showOfflineRecovery = false
+				a.requestRebuild()
 			})
 
 			label60("当前未检测到灵动岛主程序在线。您可以直接启动主程序、立即触发重连，或导出离线诊断包以排查原因。", 24, 54, 12.5, t.secondary, 400, dw-48)

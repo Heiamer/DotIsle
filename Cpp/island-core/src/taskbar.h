@@ -2,8 +2,10 @@
 #include <windows.h>
 #include <array>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 #include "activity.h"
 #include "fullscreen_guard.h"
 #include "multimonitor_runtime_core.h"
@@ -109,12 +111,16 @@ fullscreen::WindowRole classifyFullscreenWindowRole(HWND hwnd, HWND selfWindow);
 /// 采集指定 Win32 窗口的实时存在性、可见性、最小化与屏幕矩形快照。
 fullscreen::WindowSnapshot collectFullscreenWindowSnapshot(HWND hwnd, HWND selfWindow);
 
+/// 采集当前顶层可见窗口的 Z 序基线快照（仅用于冷启动、拓扑/任务栏重建与免打扰开关切换等低频基线扫描）。
+std::vector<mm_runtime::ZOrderWindowInfo> collectZOrderBaselineWindows(HWND selfWindow);
+
 /// 使用触发窗口记忆状态机评估指定显示器当前是否应维持全屏免打扰。
 fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
     HMONITOR monitor,
     HWND selfWindow,
     bool enabled,
-    fullscreen::FullscreenGuard& guard);
+    fullscreen::FullscreenGuard& guard,
+    std::span<const mm_runtime::ZOrderWindowInfo> zOrderBaseline = {});
 
 /// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台/记忆全屏覆盖）。
 bool shouldSuppressTaskbar(
@@ -122,7 +128,8 @@ bool shouldSuppressTaskbar(
     const std::optional<TaskbarProbe>& probe,
     HWND selfWindow,
     fullscreen::FullscreenGuard* guard = nullptr,
-    bool enableFullscreenSuppression = true);
+    bool enableFullscreenSuppression = true,
+    std::span<const mm_runtime::ZOrderWindowInfo> zOrderBaseline = {});
 
 /// 检查窗口是否被任务栏压在更低的 Z-Order 层级。
 bool isBehindTaskbar(HWND win, HWND tbHwnd);

@@ -160,6 +160,7 @@ struct ShellStyle {
     desktop_glass::GlassParams glassParams{};
     desktop_glass::MonetPalette monet{};
     const desktop_glass::BgraImage* backdrop = nullptr;
+    const desktop_glass::BgraImage* preSynthesizedGlass = nullptr; ///< 命中组件级玻璃背景缓存时直接绘制，跳过逐帧合成
     float cornerRadius = 28.f;
     float opacity = 1.f;
     bool darkSurface = true;

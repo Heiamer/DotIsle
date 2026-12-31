@@ -760,6 +760,19 @@ func (a *App) isCenterHidden() bool {
 	return a != nil && a.Win != nil && a.ShowCenter != nil && !a.centerVisible
 }
 
+// CollapseHiddenView 在常驻托盘隐藏宽限期到期后主动触发一次视图重建，
+// 使 View() 命中 isCenterHidden() 分支并将 Retained UI 树折叠为空 ui.Box()。
+func (a *App) CollapseHiddenView() {
+	if !a.isCenterHidden() {
+		return
+	}
+	a.dirtyWhileHidden = true
+	st := a.signals()
+	if !st.building {
+		st.rev.Set(st.rev.Peek() + 1)
+	}
+}
+
 // Refresh only queues a frame for a visible visit, never for the tray host.
 func (a *App) Refresh() {
 	if a.isCenterHidden() {

@@ -156,6 +156,35 @@ void testContextAutoRotation() {
     CHECK(pick.has_value() && *pick == "m-ai");
 }
 
+void testQuickPeekStackZOrderDisplayChangeAndWheelPrune() {
+    // 1. 速览态下切换叠放卡片必须置顶于暗幕之上，常态落桌面底层，隐藏走 Hide
+    CHECK(decideStackVisibilityZOrder(true, true) == StackVisibilityZOrderAction::ShowTopmostAboveBackdrop);
+    CHECK(decideStackVisibilityZOrder(true, false) == StackVisibilityZOrderAction::ShowBottom);
+    CHECK(decideStackVisibilityZOrder(false, true) == StackVisibilityZOrderAction::Hide);
+    CHECK(decideStackVisibilityZOrder(false, false) == StackVisibilityZOrderAction::Hide);
+
+    // 2. 显示器拓扑变更通知：仅在速览激活时返回 true 要求重算暗幕虚拟屏矩形
+    QuickPeekState peek;
+    CHECK(!peek.onDisplayTopologyChanged());
+    CHECK(peek.enter(1000));
+    CHECK(peek.onDisplayTopologyChanged());
+    CHECK(peek.onBackdropClick(1200));
+    CHECK(!peek.onDisplayTopologyChanged());
+
+    // 3. 滚轮控制器 prune 清理已解散叠放组，clearAll 全量清空
+    SmartStackWheelController wheel;
+    CHECK(wheel.consumeWheel("stack-keep", -120, 1000) == 1);
+    CHECK(wheel.consumeWheel("stack-gone", -120, 1000) == 1);
+    CHECK(wheel.trackedCount() == 2);
+
+    const std::unordered_set<std::string> alive{"stack-keep"};
+    CHECK(wheel.prune(alive) == 1);
+    CHECK(wheel.trackedCount() == 1);
+
+    wheel.clearAll();
+    CHECK(wheel.trackedCount() == 0);
+}
+
 } // namespace
 
 int main() {
@@ -163,6 +192,7 @@ int main() {
     testDragDropToStack();
     testWheelAndStepCycling();
     testContextAutoRotation();
+    testQuickPeekStackZOrderDisplayChangeAndWheelPrune();
     if (gFailures != 0) {
         std::fprintf(stderr, "desktop_widget_stack_peek_test FAILED (%d)\n", gFailures);
         return 1;

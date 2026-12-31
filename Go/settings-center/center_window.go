@@ -141,6 +141,7 @@ func (c *centerWindow) show() {
 				// idle frame buffers and textures separately from our bitmap caches.
 				if !c.AllowIdleExit() {
 					c.app.ReleaseCenterCaches()
+					c.app.CollapseHiddenView()
 					go debug.FreeOSMemory()
 					return
 				}

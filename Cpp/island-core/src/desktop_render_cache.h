@@ -144,4 +144,99 @@ struct CacheStats {
 /// 进程级 TextFormat 缓存容量上限（防止异常动态字号导致无界增长）。
 inline constexpr std::size_t kMaxTextFormatCacheEntries = 256;
 
+/// 桌面玻璃材质背景合成缓存键：
+/// 只要组件屏幕矩形、尺寸、DPI、壁纸版本号、Live 捕获帧号、材质与光学参数、悬停光斑未变化，
+/// 直接复用已合成的 GlassBackdropResult，跳过逐帧壁纸切片与 CPU 模糊折射重算。
+struct GlassBackdropCacheKey {
+    std::int32_t screenX = 0;
+    std::int32_t screenY = 0;
+    std::uint32_t outW = 0;
+    std::uint32_t outH = 0;
+    std::uint32_t materialKind = 0;
+    std::uint32_t widgetTheme = 0;
+    std::uint32_t cornerPreset = 0;
+    std::uint32_t opacityMilli = 1000;
+    std::uint32_t blurMilli = 0;
+    std::uint32_t tintMilli = 0;
+    std::uint32_t rimMilli = 0;
+    std::uint32_t refractionMilli = 0;
+    std::uint32_t dpiMilli = 1000;
+    std::uint64_t wallpaperGeneration = 0;
+    std::uint64_t liveCaptureFrame = 0;
+    bool systemDark = true;
+    bool hovered = false;
+    std::int32_t cursorNormXMilli = 500;
+    std::int32_t cursorNormYMilli = 500;
+
+    constexpr bool valid() const noexcept {
+        return outW > 0 && outH > 0 && dpiMilli > 0;
+    }
+
+    constexpr bool operator==(const GlassBackdropCacheKey&) const noexcept = default;
+};
+
+constexpr CacheAction evaluateGlassBackdropCache(
+    const GlassBackdropCacheKey& cachedKey,
+    const GlassBackdropCacheKey& requestedKey,
+    bool hasCachedResult) noexcept {
+    if (!hasCachedResult || !requestedKey.valid()) {
+        return CacheAction::Rebuild;
+    }
+    return (cachedKey == requestedKey) ? CacheAction::Reuse : CacheAction::Rebuild;
+}
+
+/// 显示器拓扑枚举缓存控制器：仅在首次或拓扑版本号变化时触发重新枚举。
+class DisplayTopologyCache {
+public:
+    constexpr bool needsRefresh(std::uint64_t currentTopologySeq) const noexcept {
+        return !initialized_ || seenSeq_ != currentTopologySeq;
+    }
+
+    constexpr void markSynced(std::uint64_t currentTopologySeq) noexcept {
+        initialized_ = true;
+        seenSeq_ = currentTopologySeq;
+    }
+
+    constexpr void invalidate() noexcept {
+        initialized_ = false;
+    }
+
+    constexpr bool initialized() const noexcept { return initialized_; }
+
+private:
+    bool initialized_ = false;
+    std::uint64_t seenSeq_ = 0;
+};
+
+/// 遮挡检测节流器：防止 30fps 扫秒时钟在每帧触发全量 EnumWindows，按 250ms 周期复查并复用上次结果。
+class OcclusionCheckThrottle {
+public:
+    static constexpr std::uint64_t kDefaultIntervalMs = 250ULL;
+
+    constexpr bool shouldProbe(std::uint64_t nowMs, bool force = false, std::uint64_t intervalMs = kDefaultIntervalMs) const noexcept {
+        if (force || !hasSample_) return true;
+        if (nowMs < lastProbeMs_) return true;
+        return (nowMs - lastProbeMs_) >= intervalMs;
+    }
+
+    constexpr void record(std::uint64_t nowMs, bool occluded) noexcept {
+        hasSample_ = true;
+        lastProbeMs_ = nowMs;
+        lastOccluded_ = occluded;
+    }
+
+    constexpr bool lastOccluded() const noexcept { return hasSample_ && lastOccluded_; }
+
+    constexpr void reset() noexcept {
+        hasSample_ = false;
+        lastProbeMs_ = 0;
+        lastOccluded_ = false;
+    }
+
+private:
+    bool hasSample_ = false;
+    std::uint64_t lastProbeMs_ = 0;
+    bool lastOccluded_ = false;
+};
+
 } // namespace island::desktop_cache

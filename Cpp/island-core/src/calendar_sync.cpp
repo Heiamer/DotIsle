@@ -3335,6 +3335,7 @@ void CalendarSyncMonitor::setTransportForTesting(DnsResolverFn dnsResolver, Http
 bool CalendarSyncMonitor::shouldPoll(const CalendarConfig& cfg, int64_t nowSec) const noexcept {
     if (!cfg.enabled) return false;
     int64_t due = nextPollSec_.load(std::memory_order_acquire);
+    if (due == kNoSourcesPollSentinel) return false;
     return due == 0 || nowSec >= due;
 }
 
@@ -3354,14 +3355,21 @@ void CalendarSyncMonitor::triggerRefresh(
         return;
     }
     if (!clamped.enabled || sources.empty()) {
-        ++latestGen_;
-        events_.clear();
-        statuses_.clear();
-        lastError_.clear();
-        lastPollSec_ = 0;
-        pending_.store(false);
-        nextPollSec_.store(0, std::memory_order_release);
-        stateRev_.fetch_add(1, std::memory_order_release);
+        const bool hadState = !events_.empty() || !statuses_.empty() || !lastError_.empty() ||
+            lastPollSec_ != 0 || pending_.load(std::memory_order_acquire);
+        // 启用日历但无源时写入静默哨兵，阻止 shouldPoll 在每个 tick 空转重入并递增 stateRev_
+        nextPollSec_.store(
+            (clamped.enabled && sources.empty()) ? kNoSourcesPollSentinel : 0,
+            std::memory_order_release);
+        if (hadState) {
+            ++latestGen_;
+            events_.clear();
+            statuses_.clear();
+            lastError_.clear();
+            lastPollSec_ = 0;
+            pending_.store(false);
+            stateRev_.fetch_add(1, std::memory_order_release);
+        }
         return;
     }
     if (!force && lastPollSec_ > 0 && (now - lastPollSec_) < static_cast<int64_t>(clamped.refreshMinutes) * 60) {

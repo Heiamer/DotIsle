@@ -56,6 +56,8 @@ func (a *App) EndCenterVisit() {
 	a.signaturePending = false
 	a.signatureStart = time.Time{}
 	a.cancelOverviewGesture()
+	a.quotaSources.Cancel()
+	a.CancelQuotaLogin()
 }
 
 func (a *App) configuredWeatherCity() string {

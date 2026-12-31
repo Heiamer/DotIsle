@@ -426,6 +426,68 @@ void testDesktopRenderCache() {
         check(map.size() == 4 && map.at(f2) == 1 && map.at(f3) == 2 && map.at(f4) == 3 && map.at(f5) == 4,
               "d2d_cache: TextFormat cache key reuses identical specs and separates distinct specs");
     }
+
+    // 5. 扫秒/秒级非玻璃时钟也必须参与遮挡检测，且拍立得与相框共用单源刷新判定
+    {
+        using namespace island::desktop_widget;
+        check(shouldCheckOcclusion(true, true, false, false, false, true),
+              "scheduler: non-glass sweep-second clock enables occlusion sleep check");
+        check(!shouldCheckOcclusion(true, true, false, false, false, false),
+              "scheduler: static non-glass widget still skips redundant EnumWindows");
+        check(isHighFrequencyGranularity(TimeGranularity::Sweep) &&
+              isHighFrequencyGranularity(TimeGranularity::Second) &&
+              !isHighFrequencyGranularity(TimeGranularity::Minute),
+              "scheduler: high frequency granularity classification");
+        check(widgetUsesUptimeMinuteTick(L"polaroidMemories") &&
+              widgetUsesUptimeMinuteTick(L"photoFrame") &&
+              widgetUsesUptimeMinuteTick(L"uptime") &&
+              widgetUsesPhotoCacheGeneration(L"polaroidMemories") &&
+              widgetUsesPhotoCacheGeneration(L"photoFrame") &&
+              !widgetUsesPhotoCacheGeneration(L"clock"),
+              "scheduler: polaroidMemories shares single-source uptime and photo cache generation");
+    }
+
+    // 6. 玻璃背景缓存键命中与失效 + 拓扑缓存 + 遮挡探测节流
+    {
+        GlassBackdropCacheKey k1{};
+        k1.screenX = 120;
+        k1.screenY = 80;
+        k1.outW = 320;
+        k1.outH = 320;
+        k1.dpiMilli = 1500;
+        k1.wallpaperGeneration = 7;
+
+        GlassBackdropCacheKey kSame = k1;
+        GlassBackdropCacheKey kMoved = k1;
+        kMoved.screenX = 140;
+        GlassBackdropCacheKey kNewWall = k1;
+        kNewWall.wallpaperGeneration = 8;
+
+        check(evaluateGlassBackdropCache(k1, kSame, true) == CacheAction::Reuse,
+              "glass_cache: identical key reuses synthesized glass backdrop");
+        check(evaluateGlassBackdropCache(k1, kSame, false) == CacheAction::Rebuild,
+              "glass_cache: missing cached image triggers rebuild");
+        check(evaluateGlassBackdropCache(k1, kMoved, true) == CacheAction::Rebuild,
+              "glass_cache: widget move invalidates glass backdrop cache");
+        check(evaluateGlassBackdropCache(k1, kNewWall, true) == CacheAction::Rebuild,
+              "glass_cache: wallpaper generation bump invalidates glass backdrop cache");
+
+        DisplayTopologyCache topo;
+        check(topo.needsRefresh(1), "topo_cache: initial state needs refresh");
+        topo.markSynced(1);
+        check(!topo.needsRefresh(1), "topo_cache: unchanged topology skips re-enumeration");
+        check(topo.needsRefresh(2), "topo_cache: seq bump triggers re-enumeration");
+
+        OcclusionCheckThrottle throttle;
+        check(throttle.shouldProbe(1000), "occlusion_throttle: first probe allowed");
+        throttle.record(1000, true);
+        check(!throttle.shouldProbe(1100) && throttle.lastOccluded(),
+              "occlusion_throttle: skips probe within 250ms and preserves last result");
+        check(throttle.shouldProbe(1250), "occlusion_throttle: probes again at 250ms boundary");
+        throttle.reset();
+        check(throttle.shouldProbe(1260) && !throttle.lastOccluded(),
+              "occlusion_throttle: reset clears cached state");
+    }
 }
 
 } // namespace

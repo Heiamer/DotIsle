@@ -84,6 +84,9 @@ func (a *App) triggerProgressPreviewImageLoad(state *progressPreviewState, key p
 				return
 			}
 			state.loading = false
+			if a.isCenterHidden() {
+				return
+			}
 			stage := a.Page == PageIsland60 && a.islandBaseTab == islandMotionStage60
 			if !a.Connected || (!stage && (a.Page != PageSettings || a.SettingsTab != 133)) {
 				return
@@ -122,6 +125,9 @@ func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progre
 				return
 			}
 			state.loading = false
+			if a.isCenterHidden() {
+				return
+			}
 			stage := a.Page == PageIsland60 && a.islandBaseTab == islandMotionStage60
 			if !a.Connected || (!stage && (a.Page != PageSettings || a.SettingsTab != 133)) {
 				return

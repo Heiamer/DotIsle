@@ -30,6 +30,10 @@ func (a *App) ReleaseCenterCaches() {
 	a.clearProgressPreviewCache()
 	a.clearNotificationIconCache()
 	a.clearAppFolderPreviewCache()
+	globalClipThumbCache.clear()
+	a.lightField.canvas = nil
+	a.lightField.hasLast = false
+	a.widgetExamples = nil
 }
 
 // CanIdleExit preserves widget ownership and edits not yet stored by the island.

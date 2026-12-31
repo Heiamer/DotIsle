@@ -3,6 +3,7 @@ package island
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,6 +43,8 @@ var gracefulCloseFrame = []byte(`{"version":1,"command":"close","value":null}` +
 type PersistentClientConfig struct {
 	// Dial opens a new connection to the target pipe (may block up to its own deadline).
 	Dial func() (PipeConn, error)
+	// DialContext optionally opens a new connection honoring ctx cancellation.
+	DialContext func(context.Context) (PipeConn, error)
 	// PipeKey optionally identifies the current target pipe name (e.g. from env);
 	// when the key changes, any cached connection is closed before dialing.
 	PipeKey func() string
@@ -247,20 +250,36 @@ func (c *PersistentClient) backoffDelay(round int) time.Duration {
 // are coalesced so only one pipe round trip runs at a time. Mutations are never
 // deduplicated and are never replayed once delivered.
 func (c *PersistentClient) Do(command string, value any) (Response, error) {
-	if command == "state" && value == nil {
-		return c.doStateCoalesced()
-	}
-	return c.doWithRetry(command, value)
+	return c.DoContext(context.Background(), command, value)
 }
 
-func (c *PersistentClient) doStateCoalesced() (Response, error) {
+// DoContext executes one IPC command while honoring ctx cancellation for dial,
+// retry backoff, singleflight waits, and in-flight pipe reads/writes.
+func (c *PersistentClient) DoContext(ctx context.Context, command string, value any) (Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
+	if command == "state" && value == nil {
+		return c.doStateCoalescedContext(ctx)
+	}
+	return c.doWithRetryContext(ctx, command, value)
+}
+
+func (c *PersistentClient) doStateCoalescedContext(ctx context.Context) (Response, error) {
 	c.inflightMu.Lock()
 	if call := c.inflightState; call != nil {
 		c.inflightMu.Unlock()
 		c.statsMu.Lock()
 		c.stats.CoalescedRequests++
 		c.statsMu.Unlock()
-		<-call.done
+		select {
+		case <-call.done:
+		case <-ctx.Done():
+			return Response{}, ctx.Err()
+		}
 		if call.err != nil {
 			return Response{}, call.err
 		}
@@ -279,7 +298,7 @@ func (c *PersistentClient) doStateCoalesced() (Response, error) {
 	c.inflightState = call
 	c.inflightMu.Unlock()
 
-	resp, err := c.doWithRetry("state", nil)
+	resp, err := c.doWithRetryContext(ctx, "state", nil)
 
 	call.resp = resp
 	call.err = err
@@ -294,7 +313,7 @@ func (c *PersistentClient) doStateCoalesced() (Response, error) {
 	return resp, err
 }
 
-func (c *PersistentClient) doWithRetry(command string, value any) (Response, error) {
+func (c *PersistentClient) doWithRetryContext(ctx context.Context, command string, value any) (Response, error) {
 	readonly := command == "state"
 	attempts := 2
 	if readonly {
@@ -309,21 +328,36 @@ func (c *PersistentClient) doWithRetry(command string, value any) (Response, err
 
 	var last error
 	for round := 0; round < attempts; round++ {
-		if round > 0 {
-			time.Sleep(c.backoffDelay(round - 1))
+		if err := ctx.Err(); err != nil {
+			return Response{}, err
 		}
-		resp, delivered, reusedStale, err := c.roundTrip(line)
+		if round > 0 {
+			timer := time.NewTimer(c.backoffDelay(round - 1))
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return Response{}, ctx.Err()
+			}
+		}
+		resp, delivered, reusedStale, err := c.roundTripContext(ctx, line)
 		if err == nil {
 			return resp, nil
+		}
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
 		}
 		last = err
 		// If a reused persistent connection failed because the server closed an
 		// idle keep-alive pipe before reading our request, immediately redial
 		// without sleeping so fast reconnect has zero backoff latency.
 		if reusedStale && (!delivered || readonly) {
-			resp2, delivered2, _, err2 := c.roundTrip(line)
+			resp2, delivered2, _, err2 := c.roundTripContext(ctx, line)
 			if err2 == nil {
 				return resp2, nil
+			}
+			if ctx.Err() != nil {
+				return Response{}, ctx.Err()
 			}
 			last = err2
 			if delivered2 && !readonly {
@@ -340,12 +374,18 @@ func (c *PersistentClient) doWithRetry(command string, value any) (Response, err
 	return Response{}, last
 }
 
-// roundTrip executes a single write+read on the persistent connection (dialing
-// if necessary). reusedStale is true when the failure happened on a previously
-// established connection (e.g. server idle disconnect / broken pipe).
-func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) {
+// roundTripContext executes a single write+read on the persistent connection (dialing
+// if necessary) while honoring ctx cancellation. reusedStale is true when the failure
+// happened on a previously established connection (e.g. server idle disconnect / broken pipe).
+func (c *PersistentClient) roundTripContext(ctx context.Context, line []byte) (Response, bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return Response{}, false, false, err
+	}
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Response{}, false, false, err
+	}
 
 	c.activitySeq++
 	c.stopIdleTimerLocked()
@@ -363,10 +403,17 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 
 	reused := false
 	if c.conn == nil {
-		if c.cfg.Dial == nil {
+		var (
+			conn PipeConn
+			err  error
+		)
+		if c.cfg.DialContext != nil {
+			conn, err = c.cfg.DialContext(ctx)
+		} else if c.cfg.Dial != nil {
+			conn, err = c.cfg.Dial()
+		} else {
 			return Response{}, false, false, errors.New("pipe dialer not configured")
 		}
-		conn, err := c.cfg.Dial()
 		if err != nil {
 			c.consecutiveFail++
 			return Response{}, false, false, err
@@ -387,12 +434,25 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 	}
 
 	deadline := time.Now().Add(c.timeout())
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
 	if err := c.conn.SetDeadline(deadline); err != nil {
 		c.closeConnLocked()
 		if reused {
 			c.recordReconnect()
 		}
 		return Response{}, false, reused, err
+	}
+
+	// Cancel in-flight overlapped pipe I/O immediately if ctx is cancelled.
+	var stopCancel func() bool
+	if ctx.Done() != nil {
+		activeConn := c.conn
+		stopCancel = context.AfterFunc(ctx, func() {
+			_ = activeConn.SetDeadline(time.Now())
+		})
+		defer stopCancel()
 	}
 
 	n, err := c.conn.Write(line)
@@ -404,6 +464,9 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 		if reused {
 			c.recordReconnect()
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Response{}, n > 0, reused, ctxErr
+		}
 		return Response{}, n > 0, reused, err
 	}
 	delivered := true
@@ -413,6 +476,9 @@ func (c *PersistentClient) roundTrip(line []byte) (Response, bool, bool, error) 
 		c.closeConnLocked()
 		if reused {
 			c.recordReconnect()
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Response{}, delivered, reused, ctxErr
 		}
 		// Even an empty EOF cannot distinguish idle closure from a lost reply
 		// after a successful mutation. Only the caller may retry read-only state.

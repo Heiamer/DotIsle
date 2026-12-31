@@ -127,7 +127,7 @@ static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server,
 
 static std::string reply(const Settings& server, Model& model,
                          ipc_cache::ResponseCache<ipc_cache::StateResponseKey>& stateCache,
-                         std::string_view line, bool& exitRequested, bool& closeRequested) {
+                         std::string_view line, pipe_framing::ShutdownCoordinator& shutdownCoord, bool& closeRequested) {
     JsonObject request{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(line),request) || request.GetNamedNumber(L"version",0) != 1)
         return "{\"success\":false,\"error\":\"invalid v1 request\",\"message\":\"invalid v1 request\"}\n";
@@ -137,8 +137,9 @@ static std::string reply(const Settings& server, Model& model,
         return "{\"success\":true,\"closed\":true}\n";
     }
     if (command == L"exit" || command==L"prepareUpdateExit" || command == L"ping" || command == L"heartbeat") {
-        if (command==L"prepareUpdateExit" || command==L"exit") model.shutdown();
-        exitRequested = command == L"exit" || command==L"prepareUpdateExit";
+        if (command==L"prepareUpdateExit" || command==L"exit") {
+            shutdownCoord.requestExitAndShutdown([&] { model.shutdown(); });
+        }
         return "{\"success\":true}\n";
     }
     if (command == L"restart") {
@@ -154,8 +155,7 @@ static std::string reply(const Settings& server, Model& model,
         if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
-            model.shutdown();
-            exitRequested = true;
+            shutdownCoord.requestExitAndShutdown([&] { model.shutdown(); });
             return "{\"success\":true,\"restarted\":true}\n";
         }
         return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法启动新实例\"}\n";
@@ -301,7 +301,7 @@ static std::string reply(const Settings& server, Model& model,
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         if (command == L"moduleApply" && state.GetNamedBoolean(L"success", false) &&
             state.GetNamedBoolean(L"shouldExitForApply", false)) {
-            exitRequested = true;
+            shutdownCoord.requestExitAndShutdown([&] { model.shutdown(); });
         }
         return winrt::to_string(state.Stringify())+"\n";
     }
@@ -443,6 +443,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         bool isFirstRequest = true;
         bool hasStartedFrame = false;
         uint64_t deadlineMs = 0;
+        pipe_framing::PipeConnectBackoff connectBackoff{};
 
         PipeSlot(HANDLE pipeHandle, HANDLE eventHandle)
             : pipe(pipeHandle), event(eventHandle) {}
@@ -585,19 +586,23 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         ResetEvent(slot.event.value);
         if (ConnectNamedPipe(slot.pipe.value, &slot.ov)) {
             slot.ioPending = false;
+            slot.connectBackoff.reset();
             SetEvent(slot.event.value);
             return;
         }
         const DWORD err = GetLastError();
         if (err == ERROR_IO_PENDING) {
             slot.ioPending = true;
+            slot.connectBackoff.reset();
         } else if (err == ERROR_PIPE_CONNECTED) {
             slot.ioPending = false;
+            slot.connectBackoff.reset();
             SetEvent(slot.event.value);
         } else {
             DisconnectNamedPipe(slot.pipe.value);
             slot.state = PipeSlot::State::Disconnected;
             slot.ioPending = false;
+            slot.connectBackoff.recordFailure(GetTickCount64());
         }
     };
 
@@ -615,7 +620,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         }
     };
 
-    auto processReadyFrame = [&](PipeSlot& slot, bool& exitRequested) -> bool {
+    auto processReadyFrame = [&](PipeSlot& slot, pipe_framing::ShutdownCoordinator& shutdownCoord) -> bool {
         slot.isFirstRequest = false;
         if (slot.frameReader.status() == pipe_framing::FrameStatus::TooLarge) {
             // Drain remaining bytes of an oversized synchronous write (bounded) so the
@@ -648,7 +653,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 if (server.activateAckEvent.value) SetEvent(server.activateAckEvent.value);
             }
             model.hotkey();
-            response = reply(server, model, stateCache, slot.frameReader.line(), exitRequested, closeRequested);
+            response = reply(server, model, stateCache, slot.frameReader.line(), shutdownCoord, closeRequested);
         } catch (const wchar_t* message) {
             JsonObject failure;
             failure.SetNamedValue(L"success", flag(false));
@@ -665,7 +670,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         if (!writeFull(slot, response)) {
             return false;
         }
-        if (exitRequested) {
+        if (shutdownCoord.exitRequested) {
             DWORD drainAck = 0;
             slotReadSync(slot, 250, drainAck);
             return false;
@@ -679,10 +684,10 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         return true;
     };
 
-    auto armSlotRead = [&](PipeSlot& slot, bool& exitRequested) {
+    auto armSlotRead = [&](PipeSlot& slot, pipe_framing::ShutdownCoordinator& shutdownCoord) {
         constexpr int kMaxSyncFramesPerTurn = 2;
         int framesHandled = 0;
-        while (slot.state == PipeSlot::State::Reading && !exitRequested) {
+        while (slot.state == PipeSlot::State::Reading && !shutdownCoord.exitRequested) {
             if (!slot.leftover.empty()) {
                 if (!slot.hasStartedFrame) {
                     slot.hasStartedFrame = true;
@@ -698,8 +703,8 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                     slot.leftover.clear();
                 }
                 if (slot.frameReader.status() != pipe_framing::FrameStatus::Incomplete) {
-                    if (!processReadyFrame(slot, exitRequested)) {
-                        if (exitRequested) {
+                    if (!processReadyFrame(slot, shutdownCoord)) {
+                        if (shutdownCoord.exitRequested) {
                             DisconnectNamedPipe(slot.pipe.value);
                             slot.state = PipeSlot::State::Disconnected;
                         } else {
@@ -737,8 +742,8 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 }
                 feedChunk(slot, std::string_view(slot.buffer, bytesRead));
                 if (slot.frameReader.status() != pipe_framing::FrameStatus::Incomplete) {
-                    if (!processReadyFrame(slot, exitRequested)) {
-                        if (exitRequested) {
+                    if (!processReadyFrame(slot, shutdownCoord)) {
+                        if (shutdownCoord.exitRequested) {
                             DisconnectNamedPipe(slot.pipe.value);
                             slot.state = PipeSlot::State::Disconnected;
                         } else {
@@ -764,7 +769,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         }
     };
 
-    auto handleSlotEvent = [&](PipeSlot& slot, bool& exitRequested) {
+    auto handleSlotEvent = [&](PipeSlot& slot, pipe_framing::ShutdownCoordinator& shutdownCoord) {
         if (slot.state == PipeSlot::State::Connecting) {
             bool connected = false;
             if (slot.ioPending) {
@@ -786,7 +791,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             slot.isFirstRequest = true;
             slot.hasStartedFrame = true;
             slot.deadlineMs = GetTickCount64() + pipe_framing::kFirstRequestTimeoutMs;
-            armSlotRead(slot, exitRequested);
+            armSlotRead(slot, shutdownCoord);
             return;
         }
         if (slot.state == PipeSlot::State::Reading) {
@@ -801,8 +806,8 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 }
                 feedChunk(slot, std::string_view(slot.buffer, bytesRead));
                 if (slot.frameReader.status() != pipe_framing::FrameStatus::Incomplete) {
-                    if (!processReadyFrame(slot, exitRequested)) {
-                        if (exitRequested) {
+                    if (!processReadyFrame(slot, shutdownCoord)) {
+                        if (shutdownCoord.exitRequested) {
                             DisconnectNamedPipe(slot.pipe.value);
                             slot.state = PipeSlot::State::Disconnected;
                         } else {
@@ -814,7 +819,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             } else {
                 ResetEvent(slot.event.value);
             }
-            armSlotRead(slot, exitRequested);
+            armSlotRead(slot, shutdownCoord);
         }
     };
 
@@ -832,16 +837,20 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     }
 
     started.set_value();
-    bool shutdownDone = false;
-    bool exitRequested = false;
+    pipe_framing::ShutdownCoordinator shutdownCoord{};
     std::size_t roundRobinStart = 0;
-    while (WaitForSingleObject(server.stop.value, 0) == WAIT_TIMEOUT && !exitRequested) {
+    while (WaitForSingleObject(server.stop.value, 0) == WAIT_TIMEOUT && !shutdownCoord.exitRequested) {
         const uint64_t nowMs = GetTickCount64();
         std::array<uint64_t, kSlotCount> activeDeadlines{};
         for (std::size_t i = 0; i < kSlotCount; ++i) {
             auto& slot = *slots[i];
             if (slot.state == PipeSlot::State::Disconnected) {
-                startConnect(slot);
+                if (slot.connectBackoff.isDue(nowMs)) {
+                    startConnect(slot);
+                }
+                if (slot.state == PipeSlot::State::Disconnected && slot.connectBackoff.retryAtMs != 0) {
+                    activeDeadlines[i] = slot.connectBackoff.retryAtMs;
+                }
             } else if (slot.state == PipeSlot::State::Reading) {
                 if (pipe_framing::isPipeDeadlineExpired(nowMs, slot.deadlineMs)) {
                     startConnect(slot);
@@ -869,24 +878,21 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         }
         // Fair round-robin sweep across all signaled pipe slots so a busy
         // persistent client on slot 0 cannot starve secondary clients.
-        for (std::size_t offset = 0; offset < kSlotCount && !exitRequested; ++offset) {
+        for (std::size_t offset = 0; offset < kSlotCount && !shutdownCoord.exitRequested; ++offset) {
             const std::size_t idx = (roundRobinStart + offset) % kSlotCount;
             auto& slot = *slots[idx];
             if (WaitForSingleObject(slot.event.value, 0) == WAIT_OBJECT_0) {
-                handleSlotEvent(slot, exitRequested);
+                handleSlotEvent(slot, shutdownCoord);
             }
         }
         roundRobinStart = (roundRobinStart + 1) % kSlotCount;
-        if (exitRequested) {
-            shutdownDone = true;
+        if (shutdownCoord.exitRequested) {
+            shutdownCoord.runOnce([&] { model.shutdown(); });
             PostMessageW(window, WM_CLOSE, 0, 0);
             break;
         }
     }
-    if (!shutdownDone) {
-        model.tick();
-        model.shutdown();
-    }
+    shutdownCoord.finalizeOnLoopExit([&] { model.tick(); }, [&] { model.shutdown(); });
 }
 
 bool Settings::send(std::wstring command,std::wstring id,double revision) {

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -24,6 +25,8 @@ constexpr int kMaxRefreshMinutes = 1440;
 constexpr int kDefaultLeadMinutes = 15;
 constexpr int kMinLeadMinutes = 1;
 constexpr int kMaxLeadMinutes = 180;
+/// 启用日历但当前无任何订阅源时写入 nextPollSec_ 的静默哨兵值，阻断空轮询与 stateRev_ 空转自增。
+constexpr int64_t kNoSourcesPollSentinel = std::numeric_limits<int64_t>::max();
 
 enum class SourceKind {
     Ics,

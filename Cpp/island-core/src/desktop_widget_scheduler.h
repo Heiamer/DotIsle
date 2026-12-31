@@ -148,6 +148,21 @@ constexpr TimeGranularity classifyWidgetSweepGranularity(
     return classifyWidgetTimeGranularity(kind, size);
 }
 
+/// 单源判定：哪些桌面组件使用 uptime 分钟桶（开机时长与本地相册轮播）。
+[[nodiscard]] constexpr bool widgetUsesUptimeMinuteTick(std::wstring_view kind) noexcept {
+    return kind == L"uptime" || kind == L"photoFrame" || kind == L"polaroidMemories";
+}
+
+/// 单源判定：哪些桌面组件依赖异步相册解码版本号（g_photoCacheGeneration）触发重绘。
+[[nodiscard]] constexpr bool widgetUsesPhotoCacheGeneration(std::wstring_view kind) noexcept {
+    return kind == L"photoFrame" || kind == L"polaroidMemories";
+}
+
+/// 判定调度粒度是否属于高频周期重绘（30fps 扫秒或 1Hz 秒级），被全屏/最大化窗口遮挡时应进入休眠。
+[[nodiscard]] constexpr bool isHighFrequencyGranularity(TimeGranularity g) noexcept {
+    return g == TimeGranularity::Sweep || g == TimeGranularity::Second;
+}
+
 /// 计算指定时间粒度下的当前“时间桶”编号：只有时间桶推进时，时间维度才视为变脏。
 constexpr std::uint64_t computeTimeBucket(
     TimeGranularity granularity,
@@ -270,17 +285,19 @@ inline constexpr std::uint32_t kOccludedTimedRecheckFloorMs = 2000u;
 
 /// 判定当前轮次是否需要执行全量 EnumWindows 遮挡检测：
 /// - 锁屏/电源挂起、关闭 pauseOnOccluded 或无可见组件时直接跳过；
-/// - 既无玻璃材质组件也无 Live 实时背景需求时，跳过冗余全量 EnumWindows。
+/// - 存在玻璃材质组件、Live 实时背景需求或高频定时器组件（扫秒/秒级时钟）时执行遮挡检测，
+///   防止非玻璃扫秒表盘绕过遮挡休眠持续 30fps 空绘。
 [[nodiscard]] constexpr bool shouldCheckOcclusion(
     bool pauseOnOccluded,
     bool hasVisibleWidgets,
     bool anyGlassWidget,
     bool liveModeRequested,
-    bool sessionSuspended) noexcept {
+    bool sessionSuspended,
+    bool hasHighFreqTimer = false) noexcept {
     if (sessionSuspended || !pauseOnOccluded || !hasVisibleWidgets) {
         return false;
     }
-    return anyGlassWidget || liveModeRequested;
+    return anyGlassWidget || liveModeRequested || hasHighFreqTimer;
 }
 
 struct DesktopEffectiveWaitInput {

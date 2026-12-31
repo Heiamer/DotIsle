@@ -858,6 +858,85 @@ void testConsentLocaleTrimmingAndLocalizedErrors() {
     ++g_passed;
 }
 
+void testShutdownCoordinatorAllExitPathsAndPipeBackoff() {
+    using namespace island::pipe_framing;
+
+    // 1. moduleApply with success && shouldExitForApply=true runs shutdown once before reply
+    {
+        ShutdownCoordinator coord{};
+        int shutdownCalls = 0;
+        int tickCalls = 0;
+        CHECK(coord.requestExitAndShutdown([&] { ++shutdownCalls; }));
+        CHECK(coord.exitRequested);
+        CHECK(coord.shutdownExecuted);
+        CHECK(shutdownCalls == 1);
+        // Loop-break runOnce + post-loop finalize must both be no-ops.
+        CHECK(!coord.runOnce([&] { ++shutdownCalls; }));
+        CHECK(!coord.finalizeOnLoopExit([&] { ++tickCalls; }, [&] { ++shutdownCalls; }));
+        CHECK(shutdownCalls == 1);
+        CHECK(tickCalls == 0);
+    }
+
+    // 2. moduleApply failure / shouldExitForApply=false must not request exit or shutdown
+    {
+        ShutdownCoordinator coord{};
+        int shutdownCalls = 0;
+        int tickCalls = 0;
+        CHECK(!coord.exitRequested);
+        CHECK(!coord.shutdownExecuted);
+        // Later stop event exits loop -> finalizeOnLoopExit runs tick + shutdown once.
+        CHECK(coord.finalizeOnLoopExit([&] { ++tickCalls; }, [&] { ++shutdownCalls; }));
+        CHECK(tickCalls == 1);
+        CHECK(shutdownCalls == 1);
+        CHECK(!coord.finalizeOnLoopExit([&] { ++tickCalls; }, [&] { ++shutdownCalls; }));
+        CHECK(shutdownCalls == 1);
+    }
+
+    // 3. exit / prepareUpdateExit / restart paths are idempotent even if invoked twice
+    {
+        ShutdownCoordinator coord{};
+        int shutdownCalls = 0;
+        CHECK(coord.requestExitAndShutdown([&] { ++shutdownCalls; }));
+        CHECK(!coord.requestExitAndShutdown([&] { ++shutdownCalls; }));
+        CHECK(shutdownCalls == 1);
+    }
+
+    // 4. PipeConnectBackoff exponential sequence: 50 -> 100 -> 200 -> 400 -> 800 -> 1000 cap
+    {
+        PipeConnectBackoff backoff{};
+        CHECK(backoff.isDue(0));
+        backoff.recordFailure(1000);
+        CHECK(backoff.currentMs == 50);
+        CHECK(backoff.retryAtMs == 1050);
+        CHECK(!backoff.isDue(1049));
+        CHECK(backoff.isDue(1050));
+
+        // Verify computePipeWaitTimeoutMs sleeps for backoff instead of 0ms spin
+        const uint64_t deadlines[1] = {backoff.retryAtMs};
+        CHECK(computePipeWaitTimeoutMs(60000, 1000, deadlines, 1) == 50);
+
+        backoff.recordFailure(1050);
+        CHECK(backoff.currentMs == 100);
+        backoff.recordFailure(1150);
+        CHECK(backoff.currentMs == 200);
+        backoff.recordFailure(1350);
+        CHECK(backoff.currentMs == 400);
+        backoff.recordFailure(1750);
+        CHECK(backoff.currentMs == 800);
+        backoff.recordFailure(2550);
+        CHECK(backoff.currentMs == 1000);
+        backoff.recordFailure(3550);
+        CHECK(backoff.currentMs == 1000);
+
+        backoff.reset();
+        CHECK(backoff.currentMs == 0);
+        CHECK(backoff.retryAtMs == 0);
+        CHECK(backoff.isDue(0));
+    }
+
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -873,6 +952,7 @@ int main() {
     testModuleApplyPidAndAiHookWhitelistAndNoOpWrite();
     testHourlyTrackingBucketsAndSeekStatus();
     testConsentLocaleTrimmingAndLocalizedErrors();
+    testShutdownCoordinatorAllExitPathsAndPipeBackoff();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
     } catch (const std::exception& e) {

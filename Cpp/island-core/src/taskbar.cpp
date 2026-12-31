@@ -498,11 +498,79 @@ fullscreen::WindowSnapshot collectFullscreenWindowSnapshot(HWND hwnd, HWND selfW
     return snap;
 }
 
+std::vector<mm_runtime::ZOrderWindowInfo> collectZOrderBaselineWindows(HWND selfWindow) {
+    struct EnumCtx {
+        HWND selfWindow = nullptr;
+        DWORD selfPid = 0;
+        std::vector<mm_runtime::ZOrderWindowInfo> windows;
+    };
+    EnumCtx ctx{};
+    ctx.selfWindow = selfWindow;
+    ctx.selfPid = GetCurrentProcessId();
+    ctx.windows.reserve(64);
+
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<EnumCtx*>(lp);
+            if (!c || !hwnd || !IsWindowVisible(hwnd)) return TRUE;
+
+            mm_runtime::ZOrderWindowInfo info{};
+            info.handle = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hwnd));
+            info.visible = true;
+            info.minimized = (IsIconic(hwnd) != FALSE);
+            if (info.minimized) return TRUE;
+
+            DWORD cloaked = 0;
+            if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+                info.cloaked = (cloaked != 0);
+            }
+            if (info.cloaked) return TRUE;
+
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            info.isSelfProcess = (pid != 0 && pid == c->selfPid);
+            const auto role = classifyFullscreenWindowRole(hwnd, c->selfWindow);
+            info.isShellOrSystem = (role != fullscreen::WindowRole::NormalApp);
+
+            const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            info.isTopmost = (exStyle & WS_EX_TOPMOST) != 0;
+            info.isToolWindow = (exStyle & WS_EX_TOOLWINDOW) != 0;
+            info.isTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
+            info.isNoActivate = (exStyle & WS_EX_NOACTIVATE) != 0;
+            info.isOwned = (GetWindow(hwnd, GW_OWNER) != nullptr);
+            info.zoomed = (IsZoomed(hwnd) != FALSE);
+            info.captionedMaximized = ((style & WS_CAPTION) == WS_CAPTION) && info.zoomed;
+
+            if (HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)) {
+                info.monitorId = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mon));
+            }
+
+            RECT frameRect{};
+            if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frameRect, sizeof(frameRect)))) {
+                GetWindowRect(hwnd, &frameRect);
+            }
+            info.frameBounds = {frameRect.left, frameRect.top, frameRect.right, frameRect.bottom};
+
+            RECT clientRect{};
+            if (GetClientRect(hwnd, &clientRect)) {
+                POINT pts[2] = {{clientRect.left, clientRect.top}, {clientRect.right, clientRect.bottom}};
+                MapWindowPoints(hwnd, nullptr, pts, 2);
+                info.clientBounds = {pts[0].x, pts[0].y, pts[1].x, pts[1].y};
+            }
+            c->windows.push_back(info);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return ctx.windows;
+}
+
 fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
     HMONITOR monitor,
     HWND selfWindow,
     bool enabled,
-    fullscreen::FullscreenGuard& guard) {
+    fullscreen::FullscreenGuard& guard,
+    std::span<const mm_runtime::ZOrderWindowInfo> zOrderBaseline) {
     fullscreen::EvaluationInput input{};
     input.enabled = enabled;
 
@@ -532,7 +600,31 @@ fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
         HWND rememberedHwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(guard.triggerWindow()));
         input.remembered = collectFullscreenWindowSnapshot(rememberedHwnd, selfWindow);
     }
-    return guard.evaluate(input);
+    fullscreen::EvaluationResult res = guard.evaluate(input);
+    if (enabled && !res.active && guard.triggerWindow() == 0 && !zOrderBaseline.empty()) {
+        const mm_runtime::RectPx monRectPx{
+            input.islandMonitorBounds.left,
+            input.islandMonitorBounds.top,
+            input.islandMonitorBounds.right,
+            input.islandMonitorBounds.bottom,
+        };
+        if (const auto baselineHit = mm_runtime::findMonitorFullscreenZOrderTrigger(
+                input.islandMonitor, monRectPx, std::nullopt, zOrderBaseline, input.coverTolerancePx);
+            baselineHit.has_value() && baselineHit->handle != 0) {
+            const fullscreen::WindowSnapshot baselineSnap =
+                (input.foreground.handle == baselineHit->handle && input.foreground.exists)
+                    ? input.foreground
+                    : collectFullscreenWindowSnapshot(
+                          reinterpret_cast<HWND>(static_cast<std::uintptr_t>(baselineHit->handle)),
+                          selfWindow);
+            const fullscreen::EvaluationResult seeded = guard.seedFromBaseline(
+                baselineSnap, input.islandMonitor, input.islandMonitorBounds, input.coverTolerancePx);
+            if (seeded.active) {
+                res = seeded;
+            }
+        }
+    }
+    return res;
 }
 
 bool shouldSuppressTaskbar(
@@ -540,7 +632,8 @@ bool shouldSuppressTaskbar(
     const std::optional<TaskbarProbe>& probe,
     HWND selfWindow,
     fullscreen::FullscreenGuard* guard,
-    bool enableFullscreenSuppression) {
+    bool enableFullscreenSuppression,
+    std::span<const mm_runtime::ZOrderWindowInfo> zOrderBaseline) {
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return false;
     APPBARDATA data{};
@@ -554,10 +647,10 @@ bool shouldSuppressTaskbar(
         return false;
     }
     if (guard) {
-        return evaluateFullscreenOnMonitor(monitor, selfWindow, true, *guard).active;
+        return evaluateFullscreenOnMonitor(monitor, selfWindow, true, *guard, zOrderBaseline).active;
     }
     fullscreen::FullscreenGuard statelessGuard;
-    return evaluateFullscreenOnMonitor(monitor, selfWindow, true, statelessGuard).active;
+    return evaluateFullscreenOnMonitor(monitor, selfWindow, true, statelessGuard, zOrderBaseline).active;
 }
 
 bool isBehindTaskbar(HWND win, HWND tbHwnd) {

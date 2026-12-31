@@ -172,6 +172,14 @@ func (a *App) clearWidgetPreviewCache() {
 	}
 	a.cancelPendingWidgetPreviews()
 	a.widgetLibrary.previews = nil
+	clear(a.widgetLibrary.slotSigs)
+	if a.widgetLibrary.sched != nil {
+		sc := a.widgetLibrary.sched
+		sc.mu.Lock()
+		sc.exampleDay = ""
+		sc.exampleJSON = nil
+		sc.mu.Unlock()
+	}
 }
 
 // refreshVisibleWidgetPreviews 在深浅色主题切换时取消旧排队任务并触发当前可见预览槽位按新主题重新渲染，

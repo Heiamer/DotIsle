@@ -221,6 +221,24 @@ inline std::optional<uint64_t> computeEarliestBackoffWakeMs(
     return earliest;
 }
 
+// 合并多实例渲染失败退避时间与独立设备 WARP 硬件恢复重试时间，返回最早唤醒截止时间。
+template <class Range, class RecoveryGetter, class WarpNextGetter>
+inline std::optional<uint64_t> computeEarliestRecoveryWakeMs(
+    const Range& items,
+    uint64_t nowMs,
+    RecoveryGetter&& getRecovery,
+    WarpNextGetter&& getWarpNextMs) noexcept {
+    std::optional<uint64_t> earliest = computeEarliestBackoffWakeMs(items, nowMs, getRecovery);
+    for (const auto& item : items) {
+        const std::optional<uint64_t> warpMs = getWarpNextMs(item, nowMs);
+        if (!warpMs.has_value()) continue;
+        if (!earliest.has_value() || *warpMs < *earliest) {
+            earliest = *warpMs;
+        }
+    }
+    return earliest;
+}
+
 // 系统电源 / 会话 / RDP / 显示拓扑 / DPI / 拖拽事件到恢复动作的纯映射
 enum class SystemLifecycleEvent {
     PowerSuspend,

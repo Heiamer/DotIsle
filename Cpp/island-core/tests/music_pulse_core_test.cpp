@@ -2,6 +2,7 @@
 // 纯 C++23，支持 Linux GCC ASan/UBSan 与 Windows MSVC Release/ASan CTest。
 
 #include "music_pulse_core.h"
+#include "host_anim_gate.h"
 
 #include <array>
 #include <cmath>
@@ -293,6 +294,85 @@ void testPulseEnvelopeFilterAndRhythmGlowCoupling() {
     std::printf("[PASS] testPulseEnvelopeFilterAndRhythmGlowCoupling\n");
 }
 
+void testTaskbarSideVisibilityWaitBackoffAndHostAnimGate() {
+    using namespace island::music_pulse;
+    using namespace island::host_anim;
+
+    // 1. 任务栏模式收起态与侧边停靠隐藏态不得唤醒 40Hz 采样
+    VisibilityInput vis{};
+    vis.mediaAvailable = true;
+    vis.cardEnabled = true;
+    vis.playing = true;
+    vis.hasLiveTrackKey = true;
+    vis.animationEnabled = true;
+    vis.isMusicCardOrDualMusic = true;
+    CHECK(shouldSampleMusicPulse(vis));
+
+    vis.taskbarEnabled = true;
+    vis.taskbarMusicVisible = false;
+    CHECK(!shouldSampleMusicPulse(vis));
+    vis.taskbarMusicVisible = true;
+    CHECK(shouldSampleMusicPulse(vis));
+
+    vis.taskbarEnabled = false;
+    vis.taskbarMusicVisible = false;
+    vis.sideDockActive = true;
+    vis.sideMusicVisible = false;
+    CHECK(!shouldSampleMusicPulse(vis));
+    vis.sideMusicVisible = true;
+    CHECK(shouldSampleMusicPulse(vis));
+
+    // 2. 无计量器时等待间隔退避至 1000ms（或设备失效防抖 150ms），消除 40Hz 空醒
+    CHECK(computeSampleWaitMs(true, kSteadyMetersRefreshMs) == kActiveSampleIntervalMs);
+    CHECK(computeSampleWaitMs(false, kEmptyMetersRefreshMs) == kEmptyMetersRefreshMs);
+    CHECK(computeSampleWaitMs(false, kDeviceInvalidatedDebounceMs) == kDeviceInvalidatedDebounceMs);
+
+    // 3. 隐藏微条/矮壳态必须彻底关闭流光、音波与跑马灯动画，允许零功耗休眠
+    HostAnimGateInput hiddenIn{};
+    hiddenIn.effectiveAnim = true;
+    hiddenIn.cardAnimation = true;
+    hiddenIn.hiddenStrip = true;
+    hiddenIn.height = 6.f;
+    hiddenIn.updateGlow = true;
+    hiddenIn.glowFading = true;
+    hiddenIn.isMusicCard = true;
+    hiddenIn.musicGlow = true;
+    hiddenIn.playing = true;
+    hiddenIn.musicDualCard = true;
+    hiddenIn.musicLyricMarqueeActive = true;
+    hiddenIn.presented = true;
+    hiddenIn.frameAge = 1.f;
+    const auto hiddenOut = evaluateHostAnimGate(hiddenIn);
+    CHECK(hiddenOut.shellHidden);
+    CHECK(!hiddenOut.updateGlowAnim);
+    CHECK(!hiddenOut.glowAnim);
+    CHECK(!hiddenOut.waveAnim);
+    CHECK(!hiddenOut.lyricScroll60);
+    CHECK(!hiddenOut.animate);
+
+    // 4. 可见双栏音乐卡：短歌词不触发 60FPS 跑马灯；超长溢出歌词触发 60FPS
+    HostAnimGateInput visibleIn{};
+    visibleIn.effectiveAnim = true;
+    visibleIn.cardAnimation = true;
+    visibleIn.height = 192.f;
+    visibleIn.isMusicCard = true;
+    visibleIn.playing = true;
+    visibleIn.musicDualCard = true;
+    visibleIn.musicLyricMarqueeActive = false;
+    visibleIn.presented = true;
+    const auto shortOut = evaluateHostAnimGate(visibleIn);
+    CHECK(!shortOut.lyricScroll60);
+    CHECK(shortOut.intervalNs == kInterval30HzNs);
+
+    visibleIn.musicLyricMarqueeActive = true;
+    const auto longOut = evaluateHostAnimGate(visibleIn);
+    CHECK(longOut.lyricScroll60);
+    CHECK(longOut.intervalNs == kInterval60HzNs);
+    CHECK(longOut.animate);
+
+    std::printf("[PASS] testTaskbarSideVisibilityWaitBackoffAndHostAnimGate\n");
+}
+
 } // namespace
 
 int main() {
@@ -300,6 +380,7 @@ int main() {
     testAudioSourceShortCircuitAndPreparse();
     testDeviceInvalidationAndRecoveryStateMachine();
     testPulseEnvelopeFilterAndRhythmGlowCoupling();
+    testTaskbarSideVisibilityWaitBackoffAndHostAnimGate();
 
     std::printf("music_pulse_core_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

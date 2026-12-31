@@ -1354,6 +1354,42 @@ void testCancelGroupAndCoordinatorCancellation() {
     }
 }
 
+void testEmptySourcesNoPollAndNoStateRevChurn() {
+    CalendarSyncMonitor monitor;
+    CalendarConfig cfg{};
+    cfg.enabled = true;
+    cfg.refreshMinutes = 15;
+    cfg.leadMinutes = 15;
+
+    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "dotisle_cal_empty_test";
+    const int64_t nowSec = 1781481600;
+
+    // 首次启用但无订阅源：应立即进入静默哨兵态，后续 shouldPoll 返回 false 且不反复递增 stateRev
+    const uint64_t revBefore = monitor.snapshotRevision();
+    monitor.triggerRefresh(cfg, {}, tempDir, false);
+    CHECK(!monitor.shouldPoll(cfg, nowSec));
+    CHECK(!monitor.shouldPoll(cfg, nowSec + 3600));
+    const uint64_t revAfterFirst = monitor.snapshotRevision();
+    CHECK(revAfterFirst == revBefore); // 原本就无旧状态，幂等不递增
+
+    // 反复调用空源 triggerRefresh 不产生任何 stateRev 抖动
+    for (int i = 0; i < 10; ++i) {
+        monitor.triggerRefresh(cfg, {}, tempDir, false);
+    }
+    CHECK(monitor.snapshotRevision() == revAfterFirst);
+    CHECK(!monitor.shouldPoll(cfg, nowSec + 7200));
+
+    // 禁用日历后再重新启用但仍无源，依然保持静默
+    cfg.enabled = false;
+    monitor.triggerRefresh(cfg, {}, tempDir, false);
+    CHECK(!monitor.shouldPoll(cfg, nowSec));
+    cfg.enabled = true;
+    monitor.triggerRefresh(cfg, {}, tempDir, false);
+    CHECK(!monitor.shouldPoll(cfg, nowSec));
+
+    monitor.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1370,6 +1406,7 @@ int main() {
     testWorkerCancellationNoSpinAndRecovery();
     testStopRaceAndRemoveSourceBackoffReset();
     testCancelGroupAndCoordinatorCancellation();
+    testEmptySourcesNoPollAndNoStateRevChurn();
 #ifdef _WIN32
     testRealWinHttpSsrfCallbackLoopback();
 #endif

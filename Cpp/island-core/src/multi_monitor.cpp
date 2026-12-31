@@ -388,84 +388,17 @@ std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors) {
     return {};
 }
 
-namespace {
-
-std::vector<mm_runtime::ZOrderWindowInfo> collectZOrderBaselineWindows(HWND primaryWindow) {
-    struct EnumCtx {
-        HWND primaryWindow = nullptr;
-        DWORD selfPid = 0;
-        std::vector<mm_runtime::ZOrderWindowInfo> windows;
-    };
-    EnumCtx ctx{};
-    ctx.primaryWindow = primaryWindow;
-    ctx.selfPid = GetCurrentProcessId();
-    ctx.windows.reserve(64);
-
-    EnumWindows(
-        [](HWND hwnd, LPARAM lp) -> BOOL {
-            auto* c = reinterpret_cast<EnumCtx*>(lp);
-            if (!c || !hwnd || !IsWindowVisible(hwnd)) return TRUE;
-
-            mm_runtime::ZOrderWindowInfo info{};
-            info.handle = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hwnd));
-            info.visible = true;
-            info.minimized = (IsIconic(hwnd) != FALSE);
-            if (info.minimized) return TRUE;
-
-            DWORD cloaked = 0;
-            if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
-                info.cloaked = (cloaked != 0);
-            }
-            if (info.cloaked) return TRUE;
-
-            DWORD pid = 0;
-            GetWindowThreadProcessId(hwnd, &pid);
-            info.isSelfProcess = (pid != 0 && pid == c->selfPid);
-            const auto role = classifyFullscreenWindowRole(hwnd, c->primaryWindow);
-            info.isShellOrSystem = (role != fullscreen::WindowRole::NormalApp);
-
-            const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            info.isTopmost = (exStyle & WS_EX_TOPMOST) != 0;
-            info.isToolWindow = (exStyle & WS_EX_TOOLWINDOW) != 0;
-            info.isTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
-            info.isNoActivate = (exStyle & WS_EX_NOACTIVATE) != 0;
-            info.isOwned = (GetWindow(hwnd, GW_OWNER) != nullptr);
-            info.zoomed = (IsZoomed(hwnd) != FALSE);
-            info.captionedMaximized = ((style & WS_CAPTION) == WS_CAPTION) && info.zoomed;
-
-            if (HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)) {
-                info.monitorId = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mon));
-            }
-
-            RECT frameRect{};
-            if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frameRect, sizeof(frameRect)))) {
-                GetWindowRect(hwnd, &frameRect);
-            }
-            info.frameBounds = {frameRect.left, frameRect.top, frameRect.right, frameRect.bottom};
-
-            RECT clientRect{};
-            if (GetClientRect(hwnd, &clientRect)) {
-                POINT pts[2] = {{clientRect.left, clientRect.top}, {clientRect.right, clientRect.bottom}};
-                MapWindowPoints(hwnd, nullptr, pts, 2);
-                info.clientBounds = {pts[0].x, pts[0].y, pts[1].x, pts[1].y};
-            }
-
-            c->windows.push_back(info);
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&ctx));
-
-    return ctx.windows;
-}
-
-} // namespace
-
 struct SecondaryHostManager::Impl {
+    void notifyDragHoverChange(std::optional<bool> transition);
+    void clearMonitorDragHover(const std::wstring& monitorId);
+    void clearAllDragHover();
+
     struct Instance {
         HWND window{};
         HWND primaryWindow{};
         Impl* ownerImpl{};
+        std::wstring monitorId;
+        MonitorInfo lastMonitorInfo{};
         Renderer renderer;
         UINT dpi = 96;
         bool dpiDirty = false;
@@ -473,6 +406,8 @@ struct SecondaryHostManager::Impl {
         bool visible = false;
         bool lastTopmost = true;
         bool clickThrough = true;
+        uint64_t boundHardwareGen = 0;
+        bool usingSharedDevice = false;
         std::wstring monitorLabel;
         render_lifecycle::RenderRecoveryState recovery{render_lifecycle::RenderRecoveryState::kDefaultSecondaryBackoffMs};
         std::unique_ptr<accessibility::IslandUiaHost> uiaHost;
@@ -507,6 +442,9 @@ struct SecondaryHostManager::Impl {
             topDragReady = false;
             shelfDragHover = false;
             setClickThrough(true);
+            if (ownerImpl && !monitorId.empty()) {
+                ownerImpl->clearMonitorDragHover(monitorId);
+            }
         }
 
         void ensureDropTarget(const SecondaryDropCallbacks& cb, bool shelfEnabled) {
@@ -522,20 +460,29 @@ struct SecondaryHostManager::Impl {
                     sysDragActive = false;
                     topDragReady = false;
                     setClickThrough(true);
+                    if (ownerImpl && !monitorId.empty()) {
+                        ownerImpl->clearMonitorDragHover(monitorId);
+                    }
                     if (onDrop) onDrop(std::move(paths));
                 },
-                [this, onHover = cb.onDragHover](bool entering) {
+                [this](bool entering) {
                     shelfDragHover = entering;
                     if (!entering && !topDragReady) {
                         setClickThrough(true);
                     }
-                    if (onHover) onHover(entering);
+                    if (ownerImpl && !monitorId.empty()) {
+                        ownerImpl->notifyDragHoverChange(
+                            ownerImpl->dragHoverCoord.setMonitorHover(monitorId, entering));
+                    }
                 },
                 [this, onReject = cb.onRejectNonFile]() {
                     sysDragRejected = true;
                     topDragReady = false;
                     shelfDragHover = false;
                     setClickThrough(true);
+                    if (ownerImpl && !monitorId.empty()) {
+                        ownerImpl->clearMonitorDragHover(monitorId);
+                    }
                     if (onReject) onReject();
                 });
             if (dropTarget) {
@@ -545,6 +492,60 @@ struct SecondaryHostManager::Impl {
                     dropTarget->Release();
                     dropTarget = nullptr;
                 }
+            }
+        }
+
+        void updateDragHotzone(const Activity& card, bool shelfEnabled, bool globalFileDragActive) {
+            if (window && dragDropRegistered && shelfEnabled) {
+                const bool lbuttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+                drag_hotzone::ExternalTopDragInput secDragIn{};
+                secDragIn.fileShelfEnabled = shelfEnabled;
+                secDragIn.sysDragRejected = sysDragRejected;
+                secDragIn.lbuttonDown = lbuttonDown;
+                secDragIn.sysDragActive = sysDragActive;
+                secDragIn.cardCenter = card.center;
+                secDragIn.floating = card.floating;
+                secDragIn.hostMonitorDpi = lastMonitorInfo.dpi;
+                if (lbuttonDown && !secDragIn.sysDragRejected) {
+                    POINT cur{};
+                    if (GetCursorPos(&cur)) {
+                        secDragIn.hasCursor = true;
+                        secDragIn.cursor = {cur.x, cur.y};
+                        HMONITOR secMon = reinterpret_cast<HMONITOR>(lastMonitorInfo.nativeHandle);
+                        if (!secMon) secMon = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+                        HMONITOR curMon = MonitorFromPoint(cur, MONITOR_DEFAULTTONULL);
+                        secDragIn.hostMonitorId = reinterpret_cast<uint64_t>(secMon);
+                        secDragIn.cursorMonitorId = reinterpret_cast<uint64_t>(curMon);
+                        const Rect& monRect = lastMonitorInfo.monitorBounds.valid() ? lastMonitorInfo.monitorBounds : lastMonitorInfo.workArea;
+                        if (monRect.valid()) {
+                            secDragIn.hasHostMonitorRect = true;
+                            secDragIn.hostMonitorRect = {
+                                static_cast<int>(monRect.left), static_cast<int>(monRect.top),
+                                static_cast<int>(monRect.right), static_cast<int>(monRect.bottom)};
+                            secDragIn.hostWorkArea = {
+                                static_cast<int>(lastMonitorInfo.workArea.left), static_cast<int>(lastMonitorInfo.workArea.top),
+                                static_cast<int>(lastMonitorInfo.workArea.right), static_cast<int>(lastMonitorInfo.workArea.bottom)};
+                        }
+                        RECT secWinRc{};
+                        if (GetWindowRect(window, &secWinRc) && secWinRc.right > secWinRc.left && secWinRc.bottom > secWinRc.top) {
+                            secDragIn.hasWindowRect = true;
+                            secDragIn.windowRect = {secWinRc.left, secWinRc.top, secWinRc.right, secWinRc.bottom};
+                        }
+                        const auto zone = drag_hotzone::computeTopHotzone(secDragIn);
+                        if (zone.valid && zone.rect.containsInclusive(secDragIn.cursor)) {
+                            secDragIn.sysDragImageWindowPresent = sysDragActive || globalFileDragActive ||
+                                (FindWindowW(L"SysDragImage", nullptr) != nullptr);
+                        }
+                    }
+                }
+                const auto secDragOut = drag_hotzone::evaluateExternalTopDrag(secDragIn);
+                sysDragActive = secDragOut.nextSysDragActive;
+                sysDragRejected = secDragOut.nextSysDragRejected;
+                topDragReady = secDragOut.externalTopDrag;
+                setClickThrough(!(topDragReady || shelfDragHover));
+            } else if (window) {
+                topDragReady = false;
+                setClickThrough(!shelfDragHover);
             }
         }
 
@@ -617,6 +618,123 @@ struct SecondaryHostManager::Impl {
         std::wstring label;
         unsigned dpi = 96;
 
+        void presentPremultipliedLayered(int x, int y, int width, int height) {
+            if (!window || width <= 0 || height <= 0) return;
+
+            HDC screenDc = GetDC(nullptr);
+            if (!screenDc) return;
+            HDC memDc = CreateCompatibleDC(screenDc);
+            HDC maskDc = CreateCompatibleDC(screenDc);
+
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = width;
+            bmi.bmiHeader.biHeight = -height; // top-down 32-bit BGRA
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            void* bgBits = nullptr;
+            void* textBits = nullptr;
+            HBITMAP bgBmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bgBits, nullptr, 0);
+            HBITMAP textBmp = CreateDIBSection(maskDc, &bmi, DIB_RGB_COLORS, &textBits, nullptr, 0);
+
+            if (memDc && maskDc && bgBmp && textBmp && bgBits && textBits) {
+                const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+                auto* dstPixels = static_cast<std::uint32_t*>(bgBits);
+                auto* maskPixels = static_cast<std::uint32_t*>(textBits);
+
+                const double scale = static_cast<double>(clampDpi(dpi)) / 96.0;
+                mm_runtime::IdentifyOverlayBgStyle bgStyle{};
+                bgStyle.radiusPx = static_cast<float>(std::max(12.0, std::lround(18.0 * scale)));
+                bgStyle.borderWidthPx = static_cast<float>(std::max(1.0, 1.5 * scale));
+                mm_runtime::rasterizeIdentifyOverlayBackground(
+                    width, height, bgStyle, std::span<std::uint32_t>(dstPixels, pixelCount));
+
+                auto compositeTextPass = [&](const std::wstring& text, HFONT font, RECT textRc, UINT flags,
+                                             std::uint8_t tr, std::uint8_t tg, std::uint8_t tb) {
+                    std::fill_n(maskPixels, pixelCount, 0u);
+                    HGDIOBJ oldMaskBmp = SelectObject(maskDc, textBmp);
+                    HGDIOBJ oldFont = SelectObject(maskDc, font);
+                    SetBkMode(maskDc, TRANSPARENT);
+                    SetTextColor(maskDc, RGB(255, 255, 255));
+                    DrawTextW(maskDc, text.c_str(), -1, &textRc, flags);
+                    GdiFlush();
+                    SelectObject(maskDc, oldFont);
+                    SelectObject(maskDc, oldMaskBmp);
+
+                    for (std::size_t i = 0; i < pixelCount; ++i) {
+                        const std::uint32_t mp = maskPixels[i];
+                        const std::uint32_t covByte = std::max({(mp >> 16) & 0xFFu, (mp >> 8) & 0xFFu, mp & 0xFFu});
+                        if (covByte == 0u) continue;
+                        const float sa = static_cast<float>(covByte) / 255.0f;
+                        const float invSa = 1.0f - sa;
+                        const std::uint32_t dp = dstPixels[i];
+                        const float da = static_cast<float>((dp >> 24) & 0xFFu) / 255.0f;
+                        const float dr = static_cast<float>((dp >> 16) & 0xFFu);
+                        const float dg = static_cast<float>((dp >> 8) & 0xFFu);
+                        const float db = static_cast<float>(dp & 0xFFu);
+
+                        const float outA = std::clamp(sa + da * invSa, 0.0f, 1.0f);
+                        const float outR = std::clamp(static_cast<float>(tr) * sa + dr * invSa, 0.0f, 255.0f);
+                        const float outG = std::clamp(static_cast<float>(tg) * sa + dg * invSa, 0.0f, 255.0f);
+                        const float outB = std::clamp(static_cast<float>(tb) * sa + db * invSa, 0.0f, 255.0f);
+                        dstPixels[i] =
+                            (static_cast<std::uint32_t>(std::lround(outA * 255.0f)) << 24) |
+                            (static_cast<std::uint32_t>(std::lround(outR)) << 16) |
+                            (static_cast<std::uint32_t>(std::lround(outG)) << 8) |
+                            static_cast<std::uint32_t>(std::lround(outB));
+                    }
+                };
+
+                RECT fullRc{0, 0, width, height};
+                RECT numRc = fullRc;
+                numRc.top += static_cast<int>(std::lround(6.0 * scale));
+                numRc.bottom = fullRc.top + static_cast<int>(std::lround(58.0 * scale));
+                HFONT numFont = CreateFontW(
+                    -std::max(28, static_cast<int>(std::lround(42.0 * scale))), 0, 0, 0, FW_BOLD,
+                    FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                if (numFont) {
+                    compositeTextPass(std::to_wstring(number), numFont, numRc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE, 255, 255, 255);
+                    DeleteObject(numFont);
+                }
+
+                RECT lblRc = fullRc;
+                lblRc.left += static_cast<int>(std::lround(10.0 * scale));
+                lblRc.right -= static_cast<int>(std::lround(10.0 * scale));
+                lblRc.top = numRc.bottom;
+                lblRc.bottom -= static_cast<int>(std::lround(8.0 * scale));
+                HFONT lblFont = CreateFontW(
+                    -std::max(11, static_cast<int>(std::lround(13.0 * scale))), 0, 0, 0, FW_SEMIBOLD,
+                    FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+                if (lblFont) {
+                    compositeTextPass(label, lblFont, lblRc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 191, 219, 254);
+                    DeleteObject(lblFont);
+                }
+
+                HGDIOBJ oldBgBmp = SelectObject(memDc, bgBmp);
+                POINT dstPt{x, y};
+                SIZE sz{width, height};
+                POINT srcPt{0, 0};
+                BLENDFUNCTION blend{};
+                blend.BlendOp = AC_SRC_OVER;
+                blend.SourceConstantAlpha = 255;
+                blend.AlphaFormat = AC_SRC_ALPHA;
+                UpdateLayeredWindow(window, screenDc, &dstPt, &sz, memDc, &srcPt, 0, &blend, ULW_ALPHA);
+                SelectObject(memDc, oldBgBmp);
+            }
+
+            if (textBmp) DeleteObject(textBmp);
+            if (bgBmp) DeleteObject(bgBmp);
+            if (maskDc) DeleteDC(maskDc);
+            if (memDc) DeleteDC(memDc);
+            ReleaseDC(nullptr, screenDc);
+        }
+
         static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto* self = reinterpret_cast<IdentifyOverlayInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
             switch (msg) {
@@ -627,57 +745,6 @@ struct SecondaryHostManager::Impl {
                     return 0;
                 }
                 break;
-            case WM_PAINT: {
-                PAINTSTRUCT ps{};
-                HDC hdc = BeginPaint(hwnd, &ps);
-                if (hdc && self) {
-                    RECT rc{};
-                    GetClientRect(hwnd, &rc);
-                    const double scale = static_cast<double>(clampDpi(self->dpi)) / 96.0;
-                    const int radius = std::max(12, static_cast<int>(std::lround(18.0 * scale)));
-                    HBRUSH bgBrush = CreateSolidBrush(RGB(18, 22, 30));
-                    HPEN borderPen = CreatePen(PS_SOLID, std::max(1, static_cast<int>(std::lround(1.5 * scale))), RGB(96, 165, 250));
-                    HGDIOBJ oldBrush = SelectObject(hdc, bgBrush);
-                    HGDIOBJ oldPen = SelectObject(hdc, borderPen);
-                    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-                    SelectObject(hdc, oldPen);
-                    SelectObject(hdc, oldBrush);
-                    DeleteObject(borderPen);
-                    DeleteObject(bgBrush);
-
-                    SetBkMode(hdc, TRANSPARENT);
-                    SetTextColor(hdc, RGB(255, 255, 255));
-                    HFONT numFont = CreateFontW(
-                        -std::max(28, static_cast<int>(std::lround(42.0 * scale))), 0, 0, 0, FW_BOLD,
-                        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-                    HGDIOBJ oldFont = SelectObject(hdc, numFont);
-                    RECT numRc = rc;
-                    numRc.top += static_cast<int>(std::lround(6.0 * scale));
-                    numRc.bottom = rc.top + static_cast<int>(std::lround(58.0 * scale));
-                    const std::wstring numStr = std::to_wstring(self->number);
-                    DrawTextW(hdc, numStr.c_str(), -1, &numRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    SelectObject(hdc, oldFont);
-                    DeleteObject(numFont);
-
-                    SetTextColor(hdc, RGB(191, 219, 254));
-                    HFONT lblFont = CreateFontW(
-                        -std::max(11, static_cast<int>(std::lround(13.0 * scale))), 0, 0, 0, FW_SEMIBOLD,
-                        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
-                    HGDIOBJ oldLblFont = SelectObject(hdc, lblFont);
-                    RECT lblRc = rc;
-                    lblRc.left += static_cast<int>(std::lround(10.0 * scale));
-                    lblRc.right -= static_cast<int>(std::lround(10.0 * scale));
-                    lblRc.top = numRc.bottom;
-                    lblRc.bottom -= static_cast<int>(std::lround(8.0 * scale));
-                    DrawTextW(hdc, self->label.c_str(), -1, &lblRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                    SelectObject(hdc, oldLblFont);
-                    DeleteObject(lblFont);
-                }
-                EndPaint(hwnd, &ps);
-                return 0;
-            }
             case WM_NCDESTROY:
                 if (self) {
                     self->window = nullptr;
@@ -709,8 +776,28 @@ struct SecondaryHostManager::Impl {
     bool lastPerMonitorFullscreenHide = true;
     render_lifecycle::TopologyCacheState topologyCache;
     SecondaryDropCallbacks dropCallbacks;
+    mm_runtime::SecondaryDragHoverCoordinator dragHoverCoord;
+    uint64_t mainHardwareGen = 0;
     bool fileShelfEnabled = true;
 };
+
+void SecondaryHostManager::Impl::notifyDragHoverChange(std::optional<bool> transition) {
+    if (transition.has_value() && dropCallbacks.onDragHover) {
+        dropCallbacks.onDragHover(*transition);
+    }
+}
+
+void SecondaryHostManager::Impl::clearMonitorDragHover(const std::wstring& monitorId) {
+    if (dragHoverCoord.clearMonitor(monitorId) && dropCallbacks.onDragHover) {
+        dropCallbacks.onDragHover(false);
+    }
+}
+
+void SecondaryHostManager::Impl::clearAllDragHover() {
+    if (dragHoverCoord.clearAll() && dropCallbacks.onDragHover) {
+        dropCallbacks.onDragHover(false);
+    }
+}
 
 SecondaryHostManager::SecondaryHostManager() : impl_(std::make_unique<Impl>()) {}
 SecondaryHostManager::~SecondaryHostManager() { clearAll(); }
@@ -734,12 +821,42 @@ void SecondaryHostManager::setFileShelfEnabled(bool enabled) {
             inst->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
         }
     }
+    if (!enabled) {
+        impl_->clearAllDragHover();
+    }
 }
 
 bool SecondaryHostManager::hasActiveTopDrag() const {
     if (!impl_) return false;
     for (const auto& [id, inst] : impl_->instances) {
         if (inst && (inst->topDragReady || inst->shelfDragHover)) return true;
+    }
+    return impl_->dragHoverCoord.anyHovered();
+}
+
+void SecondaryHostManager::syncDragHotzones(const Activity& card, bool globalFileDragActive) {
+    if (!impl_) return;
+    for (auto& [id, inst] : impl_->instances) {
+        if (!inst || !inst->window || !inst->visible) continue;
+        inst->updateDragHotzone(card, impl_->fileShelfEnabled, globalFileDragActive);
+    }
+}
+
+void SecondaryHostManager::setMainHardwareGeneration(uint64_t generation) {
+    if (!impl_) return;
+    impl_->mainHardwareGen = generation;
+}
+
+bool SecondaryHostManager::hasHardwareRecoveryDue(uint64_t nowMs) const {
+    if (!impl_) return false;
+    for (const auto& [id, inst] : impl_->instances) {
+        if (!inst || !inst->window || !inst->visible) continue;
+        if (!inst->usingSharedDevice && inst->renderer.shouldRetryHardwareRecovery(nowMs)) {
+            return true;
+        }
+        if (inst->usingSharedDevice && inst->boundHardwareGen != impl_->mainHardwareGen) {
+            return true;
+        }
     }
     return false;
 }
@@ -789,10 +906,13 @@ void SecondaryHostManager::identifyMonitors(uint32_t durationMs) {
             nullptr);
         if (!overlay->window) continue;
         SetWindowLongPtrW(overlay->window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(overlay.get()));
-        SetLayeredWindowAttributes(overlay->window, 0, 232, LWA_ALPHA);
+        overlay->presentPremultipliedLayered(
+            static_cast<int>(plan.bounds.left),
+            static_cast<int>(plan.bounds.top),
+            static_cast<int>(plan.bounds.width()),
+            static_cast<int>(plan.bounds.height()));
         SetTimer(overlay->window, Impl::IdentifyOverlayInstance::kDismissTimerId, safeDuration, nullptr);
         ShowWindow(overlay->window, SW_SHOWNOACTIVATE);
-        UpdateWindow(overlay->window);
         impl_->identifyOverlays.push_back(std::move(overlay));
     }
 }
@@ -800,6 +920,7 @@ void SecondaryHostManager::identifyMonitors(uint32_t durationMs) {
 void SecondaryHostManager::clearAll() {
     if (!impl_) return;
     impl_->instances.clear();
+    impl_->clearAllDragHover();
     impl_->identifyOverlays.clear();
     impl_->fullscreenCache.clear();
     impl_->cachedFullscreen.clear();
@@ -811,6 +932,7 @@ void SecondaryHostManager::invalidateTopology() {
     for (auto& [id, inst] : impl_->instances) {
         if (inst) inst->revokeDropTarget();
     }
+    impl_->clearAllDragHover();
     impl_->identifyOverlays.clear();
     impl_->topologyCache.invalidate();
     impl_->fullscreenCache.invalidateTopology();
@@ -865,11 +987,16 @@ std::size_t SecondaryHostManager::visibleWindowCount() const {
 
 std::optional<uint64_t> SecondaryHostManager::earliestBackoffWakeMs(uint64_t nowMs) const {
     if (!impl_) return std::nullopt;
-    return render_lifecycle::computeEarliestBackoffWakeMs(
+    return render_lifecycle::computeEarliestRecoveryWakeMs(
         impl_->instances,
         nowMs,
         [](const auto& entry) -> const render_lifecycle::RenderRecoveryState* {
             return entry.second ? &entry.second->recovery : nullptr;
+        },
+        [](const auto& entry, uint64_t t) -> std::optional<uint64_t> {
+            if (!entry.second || !entry.second->window || !entry.second->visible) return std::nullopt;
+            if (entry.second->usingSharedDevice) return std::nullopt;
+            return entry.second->renderer.nextHardwareRecoveryMs(t);
         });
 }
 
@@ -990,10 +1117,16 @@ void SecondaryHostManager::sync(
         const auto routing = evaluateSecondaryRouting(plan, isNotice, isExpanded);
 
         if (!routing.allowRender) {
-            if (slot && slot->window && slot->visible) {
-                ShowWindow(slot->window, SW_HIDE);
-                slot->renderer.PauseRenderer();
-                slot->visible = false;
+            if (slot) {
+                slot->topDragReady = false;
+                slot->shelfDragHover = false;
+                slot->setClickThrough(true);
+                impl_->clearMonitorDragHover(plan.monitor.id);
+                if (slot->window && slot->visible) {
+                    ShowWindow(slot->window, SW_HIDE);
+                    slot->renderer.PauseRenderer();
+                    slot->visible = false;
+                }
             }
             continue;
         }
@@ -1020,6 +1153,8 @@ void SecondaryHostManager::sync(
         if (!slot) slot = std::make_unique<Impl::Instance>();
         slot->ownerImpl = impl_.get();
         slot->primaryWindow = primaryWindow;
+        slot->monitorId = plan.monitor.id;
+        slot->lastMonitorInfo = plan.monitor;
 
         const UINT targetDpi = plan.monitor.dpi;
         if (effectiveForceReset) {
@@ -1064,13 +1199,24 @@ void SecondaryHostManager::sync(
                 slot->lastTopmost = card.topmost;
                 slot->monitorLabel = plan.monitor.label;
                 slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
+                slot->usingSharedDevice = (sharedRenderer != nullptr);
+                slot->boundHardwareGen = impl_->mainHardwareGen;
                 slot->lastBounds = plan.bounds;
                 slot->uiaHost = std::make_unique<accessibility::IslandUiaHost>(
                     slot->window, [](const accessibility::SemanticNode&) {});
                 slot->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
             } else {
-                if (!slot->renderer.active()) {
+                const bool sharedHardwareReady = (sharedRenderer != nullptr && !sharedRenderer->usingWarp());
+                const bool sharedGenAdvanced = (sharedRenderer != nullptr && slot->usingSharedDevice &&
+                                                slot->boundHardwareGen != impl_->mainHardwareGen);
+                const bool sharedUpgradedToHardware = (sharedHardwareReady &&
+                                                       (!slot->usingSharedDevice || slot->renderer.usingWarp()));
+                const bool independentWarpRetry = (!slot->usingSharedDevice &&
+                                                   slot->renderer.shouldRetryHardwareRecovery(nowMs));
+                if (!slot->renderer.active() || sharedGenAdvanced || sharedUpgradedToHardware || independentWarpRetry) {
                     slot->renderer.ResumeRenderer(slot->window, targetDpi, sharedRenderer, canvasWidth, canvasHeight, /*bottomHint=*/false);
+                    slot->usingSharedDevice = (sharedRenderer != nullptr);
+                    slot->boundHardwareGen = impl_->mainHardwareGen;
                 }
                 slot->ensureDropTarget(impl_->dropCallbacks, impl_->fileShelfEnabled);
                 if (slot->lastBounds != plan.bounds || slot->lastTopmost != card.topmost) {
@@ -1088,56 +1234,7 @@ void SecondaryHostManager::sync(
             }
 
             // 复用 drag_hotzone 为副屏灵动岛宿主评估顶部 OLE 拖放热区，仅在拖拽文件进入该副屏顶部热区时临时开放输入承接 IDropTarget。
-            if (slot->window && slot->dragDropRegistered && impl_->fileShelfEnabled) {
-                const bool lbuttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-                drag_hotzone::ExternalTopDragInput secDragIn{};
-                secDragIn.fileShelfEnabled = impl_->fileShelfEnabled;
-                secDragIn.sysDragRejected = slot->sysDragRejected;
-                secDragIn.lbuttonDown = lbuttonDown;
-                secDragIn.sysDragActive = slot->sysDragActive;
-                secDragIn.cardCenter = card.center;
-                secDragIn.floating = card.floating;
-                secDragIn.hostMonitorDpi = plan.monitor.dpi;
-                if (lbuttonDown && !secDragIn.sysDragRejected) {
-                    POINT cur{};
-                    if (GetCursorPos(&cur)) {
-                        secDragIn.hasCursor = true;
-                        secDragIn.cursor = {cur.x, cur.y};
-                        HMONITOR secMon = reinterpret_cast<HMONITOR>(plan.monitor.nativeHandle);
-                        if (!secMon) secMon = MonitorFromWindow(slot->window, MONITOR_DEFAULTTONEAREST);
-                        HMONITOR curMon = MonitorFromPoint(cur, MONITOR_DEFAULTTONULL);
-                        secDragIn.hostMonitorId = reinterpret_cast<uint64_t>(secMon);
-                        secDragIn.cursorMonitorId = reinterpret_cast<uint64_t>(curMon);
-                        const Rect& monRect = plan.monitor.monitorBounds.valid() ? plan.monitor.monitorBounds : plan.monitor.workArea;
-                        if (monRect.valid()) {
-                            secDragIn.hasHostMonitorRect = true;
-                            secDragIn.hostMonitorRect = {
-                                static_cast<int>(monRect.left), static_cast<int>(monRect.top),
-                                static_cast<int>(monRect.right), static_cast<int>(monRect.bottom)};
-                            secDragIn.hostWorkArea = {
-                                static_cast<int>(plan.monitor.workArea.left), static_cast<int>(plan.monitor.workArea.top),
-                                static_cast<int>(plan.monitor.workArea.right), static_cast<int>(plan.monitor.workArea.bottom)};
-                        }
-                        RECT secWinRc{};
-                        if (GetWindowRect(slot->window, &secWinRc) && secWinRc.right > secWinRc.left && secWinRc.bottom > secWinRc.top) {
-                            secDragIn.hasWindowRect = true;
-                            secDragIn.windowRect = {secWinRc.left, secWinRc.top, secWinRc.right, secWinRc.bottom};
-                        }
-                        const auto zone = drag_hotzone::computeTopHotzone(secDragIn);
-                        if (zone.valid && zone.rect.containsInclusive(secDragIn.cursor)) {
-                            secDragIn.sysDragImageWindowPresent = slot->sysDragActive || (FindWindowW(L"SysDragImage", nullptr) != nullptr);
-                        }
-                    }
-                }
-                const auto secDragOut = drag_hotzone::evaluateExternalTopDrag(secDragIn);
-                slot->sysDragActive = secDragOut.nextSysDragActive;
-                slot->sysDragRejected = secDragOut.nextSysDragRejected;
-                slot->topDragReady = secDragOut.externalTopDrag;
-                slot->setClickThrough(!(slot->topDragReady || slot->shelfDragHover));
-            } else if (slot->window) {
-                slot->topDragReady = false;
-                slot->setClickThrough(!slot->shelfDragHover);
-            }
+            slot->updateDragHotzone(card, impl_->fileShelfEnabled, false);
 
             if (slot->renderer.draw(secondaryFrame)) {
                 slot->recovery.recordSuccess();

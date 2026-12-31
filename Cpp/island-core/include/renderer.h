@@ -118,6 +118,7 @@ public:
     bool draw(const Frame& frame);
     bool lyricTransitionActive() const noexcept;
     bool lyricParticlesActive(const Frame& frame) const noexcept;
+    bool musicLyricMarqueeActive(const Frame& frame) const noexcept;
     bool glowFading() const noexcept;
     OffscreenPixelBuffer renderLyricTransitionWarp(const Frame& before, const Frame& after, float seconds, UINT dpi, float wordAt = -1.f);
     OffscreenPixelBuffer renderOffscreenWarp(const Frame& frame, UINT dpi = 96, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);

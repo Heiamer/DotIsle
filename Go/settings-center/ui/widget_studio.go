@@ -3,9 +3,11 @@ package ui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"dotisle/settings/themes"
@@ -15,21 +17,57 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	deckImportMaxBytes         int64 = 2 << 20   // 2 MiB
+	studioWidgetImportMaxBytes int64 = 256 << 10 // 256 KiB
+)
+
+var studioOpenFileDialog = openFileDialog
+
+// readBoundedRegularFile 先校验普通文件且体积未超上限，再使用 io.LimitReader 有界读取，
+// 防止用户选中超大非配置文件时全量读盘触发 OOM。
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("仅支持导入普通文件")
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("文件体积超过上限（最大允许 %d KiB）", maxBytes/1024)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("文件体积超过上限（最大允许 %d KiB）", maxBytes/1024)
+	}
+	return data, nil
+}
+
 // widgetStudioUIState 维护「点屿组件工坊 (AI)」与「桌搭方案」页面的交互草稿与异步任务状态。
 type widgetStudioUIState struct {
-	loaded        bool
-	provider      widgetstudio.ProviderConfig
-	drafts        []widgetstudio.DraftRecord
-	activeDraftID string
-	prompt        string
-	specJSON      string
-	targetSize    string
-	busy          bool
-	statusText    string
-	statusIsErr   bool
-	lastExport    string
-	deckStatus    string
-	deckIsErr     bool
+	loaded           bool
+	provider         widgetstudio.ProviderConfig
+	drafts           []widgetstudio.DraftRecord
+	activeDraftID    string
+	prompt           string
+	specJSON         string
+	targetSize       string
+	busy             bool
+	statusText       string
+	statusIsErr      bool
+	lastExport       string
+	deckStatus       string
+	deckIsErr        bool
+	importDialogOpen atomic.Bool
 }
 
 func (a *App) widgetStudioState() *widgetStudioUIState {
@@ -259,16 +297,21 @@ func (a *App) exportCurrentDeck() {
 }
 
 func (a *App) importDeckFromFile() {
+	st := a.widgetStudioState()
+	if !st.importDialogOpen.CompareAndSwap(false, true) {
+		return
+	}
 	var owner uintptr
 	if a.Win != nil {
 		owner = a.Win.NativeHandle()
 	}
 	a.startAsync(func() {
-		p := openFileDialog(owner, "导入点屿桌搭方案 (.dotisle-deck)", "点屿桌搭方案 (*.dotisle-deck;*.json)\x00*.dotisle-deck;*.json\x00所有文件\x00*.*\x00\x00", "")
+		defer st.importDialogOpen.Store(false)
+		p := studioOpenFileDialog(owner, "导入点屿桌搭方案 (.dotisle-deck)", "点屿桌搭方案 (*.dotisle-deck;*.json)\x00*.dotisle-deck;*.json\x00所有文件\x00*.*\x00\x00", "")
 		if strings.TrimSpace(p) == "" {
 			return
 		}
-		raw, err := os.ReadFile(p)
+		raw, err := readBoundedRegularFile(p, deckImportMaxBytes)
 		if err != nil {
 			a.applyAsync(func() {
 				st := a.widgetStudioState()
@@ -711,16 +754,21 @@ func (a *App) exportStudioWidgetPackage() {
 }
 
 func (a *App) importStudioWidgetPackage() {
+	st := a.widgetStudioState()
+	if !st.importDialogOpen.CompareAndSwap(false, true) {
+		return
+	}
 	var owner uintptr
 	if a.Win != nil {
 		owner = a.Win.NativeHandle()
 	}
 	a.startAsync(func() {
-		p := openFileDialog(owner, "导入点屿声明式组件包 (.dotisle-widget)", "点屿组件包 (*.dotisle-widget;*.json)\x00*.dotisle-widget;*.json\x00所有文件\x00*.*\x00\x00", "")
+		defer st.importDialogOpen.Store(false)
+		p := studioOpenFileDialog(owner, "导入点屿声明式组件包 (.dotisle-widget)", "点屿组件包 (*.dotisle-widget;*.json)\x00*.dotisle-widget;*.json\x00所有文件\x00*.*\x00\x00", "")
 		if strings.TrimSpace(p) == "" {
 			return
 		}
-		raw, err := os.ReadFile(p)
+		raw, err := readBoundedRegularFile(p, studioWidgetImportMaxBytes)
 		if err != nil {
 			a.applyAsync(func() {
 				st := a.widgetStudioState()

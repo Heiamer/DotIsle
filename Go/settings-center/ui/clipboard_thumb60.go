@@ -31,12 +31,14 @@ type clipThumbEntry struct {
 }
 
 type clipThumbCache struct {
-	mu       sync.Mutex
-	maxCap   int
-	order    *list.List // front = MRU, back = LRU
-	entries  map[string]*list.Element
-	inFlight map[string]bool
-	failed   map[string]bool
+	mu           sync.Mutex
+	maxCap       int
+	failedMaxCap int
+	order        *list.List // front = MRU, back = LRU
+	entries      map[string]*list.Element
+	inFlight     map[string]bool
+	failedOrder  *list.List // front = MRU, back = LRU
+	failed       map[string]*list.Element
 }
 
 var (
@@ -58,12 +60,15 @@ func newClipThumbCache(maxCap int) *clipThumbCache {
 	if maxCap <= 0 {
 		maxCap = clipThumbMaxEntries
 	}
+	failedCap := max(64, maxCap*2)
 	return &clipThumbCache{
-		maxCap:   maxCap,
-		order:    list.New(),
-		entries:  make(map[string]*list.Element, maxCap),
-		inFlight: make(map[string]bool),
-		failed:   make(map[string]bool),
+		maxCap:       maxCap,
+		failedMaxCap: failedCap,
+		order:        list.New(),
+		entries:      make(map[string]*list.Element, maxCap),
+		inFlight:     make(map[string]bool),
+		failedOrder:  list.New(),
+		failed:       make(map[string]*list.Element),
 	}
 }
 
@@ -81,7 +86,10 @@ func (c *clipThumbCache) put(key string, bmp *ui.Bitmap) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.inFlight, key)
-	delete(c.failed, key)
+	if failedElem, ok := c.failed[key]; ok {
+		c.failedOrder.Remove(failedElem)
+		delete(c.failed, key)
+	}
 	if elem, ok := c.entries[key]; ok {
 		elem.Value.(*clipThumbEntry).bmp = bmp
 		c.order.MoveToFront(elem)
@@ -100,11 +108,31 @@ func (c *clipThumbCache) put(key string, bmp *ui.Bitmap) {
 	}
 }
 
-func (c *clipThumbCache) markFailed(key string) {
+func (c *clipThumbCache) clearInFlight(key string) {
 	c.mu.Lock()
 	delete(c.inFlight, key)
-	c.failed[key] = true
 	c.mu.Unlock()
+}
+
+func (c *clipThumbCache) markFailed(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.inFlight, key)
+	if elem, ok := c.failed[key]; ok {
+		c.failedOrder.MoveToFront(elem)
+		return
+	}
+	elem := c.failedOrder.PushFront(key)
+	c.failed[key] = elem
+	for c.failedOrder.Len() > c.failedMaxCap {
+		tail := c.failedOrder.Back()
+		if tail == nil {
+			break
+		}
+		evictedKey := tail.Value.(string)
+		delete(c.failed, evictedKey)
+		c.failedOrder.Remove(tail)
+	}
 }
 
 func (c *clipThumbCache) tryBegin(key string) bool {
@@ -113,7 +141,7 @@ func (c *clipThumbCache) tryBegin(key string) bool {
 	if _, ok := c.entries[key]; ok {
 		return false
 	}
-	if c.inFlight[key] || c.failed[key] {
+	if _, failed := c.failed[key]; failed || c.inFlight[key] {
 		return false
 	}
 	c.inFlight[key] = true
@@ -126,11 +154,18 @@ func (c *clipThumbCache) len() int {
 	return c.order.Len()
 }
 
+func (c *clipThumbCache) failedLen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failedOrder.Len()
+}
+
 func (c *clipThumbCache) clear() {
 	c.mu.Lock()
 	c.order.Init()
 	clear(c.entries)
 	clear(c.inFlight)
+	c.failedOrder.Init()
 	clear(c.failed)
 	c.mu.Unlock()
 }
@@ -185,6 +220,10 @@ func (a *App) clipboardThumbnailBitmap(relPath, hash string) *ui.Bitmap {
 			dispatch = a.onApplyAsync
 		}
 		dispatch(func() {
+			if a.isCenterHidden() {
+				globalClipThumbCache.clearInFlight(cacheKey)
+				return
+			}
 			bmp := clipThumbNewBitmap(rgba)
 			if bmp == nil {
 				globalClipThumbCache.markFailed(cacheKey)

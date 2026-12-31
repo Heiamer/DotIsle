@@ -8,6 +8,7 @@ package island
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,10 +109,25 @@ func openPipeOverlapped(name string) (*os.File, error) {
 
 // dialPipe opens one overlapped named-pipe connection within the 2s connect deadline.
 func dialPipe() (PipeConn, error) {
+	return dialPipeContext(context.Background())
+}
+
+// dialPipeContext opens one overlapped named-pipe connection within the 2s connect deadline
+// while honoring ctx cancellation.
+func dialPipeContext(ctx context.Context) (PipeConn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	name := `\\.\pipe\` + pipeName()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if waitNamedPipe(name, 100) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			f, err := openPipeOverlapped(name)
 			if err == nil {
 				return f, nil
@@ -126,12 +142,19 @@ func dialPipe() (PipeConn, error) {
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("灵动岛未连接，请先启动主程序。")
 		}
-		time.Sleep(15 * time.Millisecond)
+		timer := time.NewTimer(15 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
 	}
 }
 
 var defaultClient = NewPersistentClient(PersistentClientConfig{
 	Dial:        dialPipe,
+	DialContext: dialPipeContext,
 	PipeKey:     pipeName,
 	ReadTimeout: func() time.Duration { return pipeReadTimeout },
 	RetryDelay:  120 * time.Millisecond,
@@ -145,9 +168,17 @@ func requestResp(command string, value any) (Response, error) {
 	return defaultClient.Do(command, value)
 }
 
+func requestRespContext(ctx context.Context, command string, value any) (Response, error) {
+	return defaultClient.DoContext(ctx, command, value)
+}
+
 // request performs one pipe round trip with the Rust client's retry rules.
 func request(command string, value any) (map[string]any, error) {
-	resp, err := requestResp(command, value)
+	return requestContext(context.Background(), command, value)
+}
+
+func requestContext(ctx context.Context, command string, value any) (map[string]any, error) {
+	resp, err := requestRespContext(ctx, command, value)
 	if err != nil {
 		return nil, err
 	}
@@ -874,5 +905,10 @@ func processAlive(pid uint32) bool {
 // Request exposes a command for callers outside the worker loop, sharing the
 // persistent pipe connection and in-flight state deduplication.
 func Request(command string, value any) (map[string]any, error) {
-	return request(command, value)
+	return requestContext(context.Background(), command, value)
+}
+
+// RequestContext is the cancellable counterpart of Request for shutdown-sensitive callers.
+func RequestContext(ctx context.Context, command string, value any) (map[string]any, error) {
+	return requestContext(ctx, command, value)
 }

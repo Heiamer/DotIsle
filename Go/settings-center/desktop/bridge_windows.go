@@ -5,6 +5,7 @@ package desktop
 
 import (
 	"bytes"
+	"context"
 	"dotisle/settings/island"
 	"encoding/json"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
@@ -135,6 +135,8 @@ type hostProcess struct {
 	input   *os.File
 	updates chan []byte
 	done    chan error
+	ctx     context.Context
+	cancel  context.CancelFunc
 }
 
 const HostFlag = "desktop-widget-host"
@@ -203,14 +205,16 @@ func (h *Host) retryStartAndReplay(raw []byte) error {
 // while music layout editing in the center remains usable.
 func (h *Host) Apply(state map[string]any) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	sched := h.ensureSchedulerLocked()
 	settings, _ := state["settings"].(map[string]any)
 	items, _ := state["desktopWidgets"].([]any)
 	if settings["WidgetSystemEnabled"] == false || len(items) == 0 {
-		h.stopLocked()
+		worker := h.detachWorkerLocked(false)
+		h.mu.Unlock()
+		waitHostProcessExit(worker)
 		return nil
 	}
+	defer h.mu.Unlock()
 	if h.worker != nil {
 		select {
 		case err := <-h.worker.done:
@@ -282,7 +286,15 @@ func (h *Host) start() error {
 		write.Close()
 		return fmt.Errorf("无法启动桌面组件宿主：%w", err)
 	}
-	worker := &hostProcess{process: cmd.Process, input: write, updates: make(chan []byte, 1), done: make(chan error, 1)}
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	worker := &hostProcess{
+		process: cmd.Process,
+		input:   write,
+		updates: make(chan []byte, 1),
+		done:    make(chan error, 1),
+		ctx:     workerCtx,
+		cancel:  workerCancel,
+	}
 	h.worker = worker
 	h.dedup.Reset()
 	go func() {
@@ -297,9 +309,11 @@ func (h *Host) start() error {
 			}
 			switch request.Command {
 			case "widgetUpdate", "widgetRemove", "widgetPeekToggle", "pluginActionInvoke", "settings", "todoComplete", "todoSave", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media", "aiSessionRespond", "aiSessionFocus", "shelfAdd", "systemToggle":
-				reply, err := island.Request(request.Command, request.Value)
+				reply, err := island.RequestContext(worker.ctx, request.Command, request.Value)
 				if err != nil || reply["success"] != true {
-					fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])
+					if worker.ctx.Err() == nil {
+						fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])
+					}
 				}
 			}
 		}
@@ -330,37 +344,54 @@ func (h *Host) onWorkerExited(worker *hostProcess) {
 }
 
 func (h *Host) closeWorker() {
+	if h.worker == nil {
+		return
+	}
+	if h.worker.cancel != nil {
+		h.worker.cancel()
+	}
 	close(h.worker.updates)
 	h.worker.input.Close()
 	h.worker = nil
 	h.dedup.Reset()
 }
 
-func (h *Host) Stop() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (h *Host) detachWorkerLocked(stopScheduler bool) *hostProcess {
 	if h.scheduler != nil {
-		h.scheduler.Stop()
-	}
-	h.stopLocked()
-}
-
-func (h *Host) stopLocked() {
-	if h.scheduler != nil {
-		h.scheduler.Clear()
-	}
-	if worker := h.worker; worker != nil {
-		// Close stdin first so RunHost exits dotisle_desktop_run cleanly via
-		// EOF -> dotisle_desktop_stop(), falling back to Kill() only if stuck.
-		h.closeWorker()
-		select {
-		case <-worker.done:
-		case <-time.After(500 * time.Millisecond):
-			_ = worker.process.Kill()
-			<-worker.done
+		if stopScheduler {
+			h.scheduler.Stop()
+		} else {
+			h.scheduler.Clear()
 		}
 	}
+	worker := h.worker
+	if worker != nil {
+		// Close stdin and cancel in-flight pipe requests under lock first so RunHost
+		// exits dotisle_desktop_run cleanly via EOF -> dotisle_desktop_stop().
+		h.closeWorker()
+	}
 	h.dedup.Reset()
+	return worker
+}
+
+func waitHostProcessExit(worker *hostProcess) {
+	if worker == nil {
+		return
+	}
+	var killFn func()
+	if worker.process != nil {
+		killFn = func() {
+			_ = worker.process.Kill()
+		}
+	}
+	waitWorkerShutdown(worker.done, killFn, defaultWorkerGraceTimeout, defaultWorkerKillTimeout)
+}
+
+func (h *Host) Stop() {
+	h.mu.Lock()
+	worker := h.detachWorkerLocked(true)
+	h.mu.Unlock()
+	waitHostProcessExit(worker)
 }
 
 // RunHost runs in the dedicated child. EOF also stops it if its center exits

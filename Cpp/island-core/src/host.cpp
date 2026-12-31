@@ -18,6 +18,7 @@
 #include "file_shelf.h"
 #include "drag_hotzone.h"
 #include "host_idle_scheduler.h"
+#include "host_anim_gate.h"
 #include "session_lifecycle.h"
 #include "render_lifecycle.h"
 #include "accessibility_core.h"
@@ -1221,6 +1222,8 @@ struct Host {
     bool regionTopDrag = false;
     bool regionShelfDragHover = false;
     bool fullscreenDirty = true;
+    bool fullscreenBaselineNeeded = true;
+    uint64_t mainHardwareDeviceGen = 1;
     fullscreen::FullscreenGuard fullscreenGuard;
     fullscreen::FullscreenGuard taskbarFullscreenGuard;
     bool lockKeysDirty = true;
@@ -1336,6 +1339,23 @@ struct Host {
         watchedFullscreenHwnds = diff.watchedHwnds;
     }
 
+    void resyncAllFullscreenHooks() {
+        HWND fgNow = GetForegroundWindow();
+        std::vector<HWND> triggerList;
+        if (const auto mainTrig = settings.fullscreenTriggerWindow.load(); mainTrig != 0) {
+            triggerList.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(mainTrig)));
+        }
+        if (const auto tbTrig = taskbarFullscreenGuard.triggerWindow(); tbTrig != 0) {
+            triggerList.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(tbTrig)));
+        }
+        if (frame.activity && frame.activity->multiMonitor.enabled) {
+            for (HWND secTrigger : secondaryIslands.activeTriggerWindows(fgNow)) {
+                if (secTrigger) triggerList.push_back(secTrigger);
+            }
+        }
+        syncFullscreenTargetHooks(fgNow, triggerList);
+    }
+
     void onGlobalFileDragChanged(bool active) {
         if (settings.locked || closing || !window) return;
         if (active) {
@@ -1346,7 +1366,14 @@ struct Host {
             // 这里绝不修改 sysDragRejected，避免被拒的非文件拖拽在图像窗口重建后重新弹岛。
             // sysDragRejected 只由主循环在左键松开（evaluateExternalTopDrag 中 !lbuttonDown）时复位。
             sysDragActive = true;
+            if (frame.activity && frame.activity->multiMonitor.enabled) {
+                secondaryIslands.syncDragHotzones(*frame.activity, true);
+                PostMessageW(window, WM_NULL, 0, 0);
+            }
         } else {
+            if (frame.activity && frame.activity->multiMonitor.enabled) {
+                secondaryIslands.syncDragHotzones(*frame.activity, false);
+            }
             if (!sysDragActive && !topDragReady && !frame.shelfDragHover) return;
             sysDragActive = false;
             topDragReady = false;
@@ -1963,14 +1990,23 @@ struct Host {
                             snapPreviewEdge = 0;
                             RECT wr{};
                             GetWindowRect(window, &wr);
-                            int winW = wr.right - wr.left;
-                            int maxClampedX = std::max<int>(mi.rcWork.left, mi.rcWork.right - winW);
-                            int clampedX = std::clamp<int>(cursor.x - grab.x, mi.rcWork.left, maxClampedX);
-                            // 往下拉超过 44dp 时让灵动岛跟手移动，直觉引导拖往任务栏或侧边
-                            int targetY = (vertical > 44.f)
-                                ? std::clamp<int>(cursor.y - grab.y, mi.rcWork.top, mi.rcMonitor.bottom - static_cast<int>(64.f * sc))
-                                : wr.top;
-                            pendingPos = {clampedX, targetY};
+                            mm_runtime::TopEdgeDragInput dragIn{};
+                            dragIn.cursor = {cursor.x, cursor.y};
+                            dragIn.down = {down.x, down.y};
+                            dragIn.grab = {grab.x, grab.y};
+                            dragIn.winWidth = wr.right - wr.left;
+                            dragIn.workArea = {mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+                            dragIn.monitorBounds = {mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom};
+                            dragIn.startDpi = dpi;
+                            dragIn.targetDpi = monDpi;
+                            dragIn.startMonitorId = static_cast<std::uint64_t>(
+                                reinterpret_cast<std::uintptr_t>(MonitorFromPoint(down, MONITOR_DEFAULTTONEAREST)));
+                            dragIn.targetMonitorId = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(curMon));
+                            dragIn.gapDp = card.gap;
+                            dragIn.topOffsetDp = static_cast<double>(top);
+                            dragIn.currentWindowTop = wr.top;
+                            const auto dragRes = mm_runtime::computeTopEdgeDragPosition(dragIn);
+                            pendingPos = {dragRes.pos.x, dragRes.pos.y};
                             pendingMove = true;
                             dirty = true;
                         }
@@ -2283,6 +2319,7 @@ struct Host {
                 fullscreenGuard.reset();
                 taskbarFullscreenGuard.reset();
                 fullscreenDirty = true;
+                fullscreenBaselineNeeded = true;
                 if (window && !dragging) position(false);
                 dirty = true;
                 if (settings.wake.value) SetEvent(settings.wake.value);
@@ -2409,12 +2446,14 @@ struct Host {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                         render_lifecycle::SystemLifecycleEvent::SessionUnlock, false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenBaselineNeeded = true;
                     host->lockKeysDirty = true;
                     host->settings.send(L"unlock");
                 } else if (key == WTS_CONSOLE_CONNECT) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                         render_lifecycle::SystemLifecycleEvent::SessionConsoleConnect, false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenBaselineNeeded = true;
                     host->lockKeysDirty = true;
                 } else if (key == WTS_CONSOLE_DISCONNECT) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -2423,6 +2462,7 @@ struct Host {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
                         render_lifecycle::SystemLifecycleEvent::SessionRemoteConnect, false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenBaselineNeeded = true;
                     host->lockKeysDirty = true;
                 } else if (key == WTS_REMOTE_DISCONNECT) {
                     host->applyLifecycleAction(render_lifecycle::evaluateSystemLifecycleEvent(
@@ -2489,6 +2529,7 @@ struct Host {
                         message == WM_DISPLAYCHANGE ? render_lifecycle::SystemLifecycleEvent::DisplayChange : render_lifecycle::SystemLifecycleEvent::WorkAreaChange,
                         false, host->dragging));
                     host->fullscreenDirty = true;
+                    host->fullscreenBaselineNeeded = true;
                 }
                 break;
             case WM_GETOBJECT:
@@ -3059,17 +3100,25 @@ struct Host {
                 if (!hideFullscreenCfg) {
                     fullscreenGuard.reset();
                     taskbarFullscreenGuard.reset();
+                } else {
+                    fullscreenBaselineNeeded = true;
                 }
                 fullscreenDirty = true;
             }
             if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
                 syncDragCaptureHook(settings.fileShelfEnabled.load(std::memory_order_relaxed) && !settings.locked.load(std::memory_order_relaxed));
             }
-            if (fullscreenDirty || reset) {
+            if (fullscreenDirty || reset || fullscreenBaselineNeeded) {
+                const bool runBaseline = hideFullscreenCfg && (fullscreenBaselineNeeded || reset);
                 fullscreenDirty = false;
+                fullscreenBaselineNeeded = false;
                 secondaryIslands.markFullscreenDirty();
                 HMONITOR islandMon = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
-                auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard);
+                std::vector<mm_runtime::ZOrderWindowInfo> zOrderBaseline;
+                if (runBaseline) {
+                    zOrderBaseline = collectZOrderBaselineWindows(window);
+                }
+                auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard, zOrderBaseline);
                 const bool full = fsResult.fullscreenDetected;
                 const bool suppressed = fsResult.active;
                 settings.fullscreenTriggerWindow = fsResult.triggerWindow;
@@ -3084,14 +3133,7 @@ struct Host {
                         settings.lastExternalForegroundHwnd.store(reinterpret_cast<uint64_t>(fgHwnd), std::memory_order_relaxed);
                     }
                 }
-                std::vector<HWND> triggerList;
-                if (fsResult.triggerWindow != 0) {
-                    triggerList.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(fsResult.triggerWindow)));
-                }
-                for (HWND secTrigger : secondaryIslands.activeTriggerWindows(fgHwnd)) {
-                    if (secTrigger) triggerList.push_back(secTrigger);
-                }
-                syncFullscreenTargetHooks(fgHwnd, triggerList);
+                resyncAllFullscreenHooks();
                 if (detectedChanged || suppressedChanged) {
                     std::fprintf(stderr,"Fullscreen: detected=%d suppressed=%d (hwnd=0x%llx, reason=%u)\n",
                         static_cast<int>(full),
@@ -3148,7 +3190,8 @@ struct Host {
                 secondaryIslands.visibleWindowCount() > 0 && !card.mini;
             const bool taskbarMusicVisible = card.taskbar.enabled && !fsSuppressed &&
                 taskbar.window != nullptr && IsWindowVisible(taskbar.window) != FALSE && taskbar.expanded;
-            // 仅在屏幕上存在可见音波或律动光晕时唤醒 40Hz WASAPI 采样，迷你/隐藏/空闲省电态传空源立即休眠
+            const bool sideMusicVisible = isSideMode && !suspended && !sideStripMode && !card.mini;
+            // 仅在屏幕上存在可见音波或律动光晕时唤醒 40Hz WASAPI 采样，迷你/隐藏/任务栏收起/空闲省电态传空源立即休眠
             const bool showMusicPulse = music_pulse::shouldSampleMusicPulse(music_pulse::VisibilityInput{
                 .mediaAvailable = static_cast<bool>(media),
                 .cardEnabled = card.enabled,
@@ -3165,6 +3208,9 @@ struct Host {
                 .stopMediaAnimation = card.idleState.stopMediaAnimation,
                 .secondaryMusicVisible = secondaryMusicVisible,
                 .taskbarMusicVisible = taskbarMusicVisible,
+                .taskbarEnabled = card.taskbar.enabled,
+                .sideDockActive = isSideMode,
+                .sideMusicVisible = sideMusicVisible,
             });
             std::wstring_view audioSource;
             if (showMusicPulse) audioSource = frame.live->source.empty() ? L"*" : std::wstring_view(frame.live->source);
@@ -3784,12 +3830,26 @@ struct Host {
                 const bool globalSuspended = manual || sessionPaused || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
                 if (!reset && paused) {
                     if (card.multiMonitor.enabled && !globalSuspended && fsSuppressed && card.multiMonitor.perMonitorFullscreenHide) {
-                        if (dirty || now >= next || secondaryIslands.visibleWindowCount() == 0 || secondaryIslands.isFullscreenDirty()) {
+                        const bool secHwRetryDue = secondaryIslands.hasHardwareRecoveryDue(nowMs);
+                        const bool secTopDrag = secondaryIslands.hasActiveTopDrag();
+                        if (mm_runtime::shouldSyncSecondaryInPausedLoop({
+                                dirty,
+                                now >= next,
+                                secondaryIslands.visibleWindowCount() == 0,
+                                secondaryIslands.isFullscreenDirty(),
+                                sysDragActive,
+                                secTopDrag,
+                                secHwRetryDue,
+                            })) {
                             frame.age = card.animation ? elapsed(activity) : 8.f;
                             frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
                             try {
                                 secondaryIslands.setFileShelfEnabled(settings.fileShelfEnabled.load(std::memory_order_relaxed));
                                 secondaryIslands.sync(card, frame, renderer, window, false, false);
+                                if (sysDragActive || secTopDrag) {
+                                    secondaryIslands.syncDragHotzones(card, sysDragActive);
+                                }
+                                resyncAllFullscreenHooks();
                             } catch (...) {
                                 secondaryIslands.clearAll();
                             }
@@ -3868,11 +3928,20 @@ struct Host {
                 media->suspend(pacingDecision.suspendMedia);
             }
             const bool mainWarpRetryDue = renderer.shouldRetryHardwareRecovery(nowMs);
-            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || mainWarpRetryDue || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
+            const bool secondaryWarpRetryDue = card.multiMonitor.enabled && secondaryIslands.hasHardwareRecoveryDue(nowMs);
+            if (!paused && card.multiMonitor.enabled && (sysDragActive || secondaryIslands.hasActiveTopDrag())) {
+                secondaryIslands.setFileShelfEnabled(settings.fileShelfEnabled.load(std::memory_order_relaxed));
+                secondaryIslands.syncDragHotzones(card, sysDragActive);
+            }
+            if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || mainWarpRetryDue || secondaryWarpRetryDue || dirty || (card.multiMonitor.enabled && secondaryIslands.isFullscreenDirty()) || (animate && now>=next))) {
                 try {
                     if (!renderer.active() || mainWarpRetryDue) {
                         position(false);
                         renderer.ResumeRenderer(window,dpi);
+                        if (mainWarpRetryDue && !renderer.usingWarp()) {
+                            ++mainHardwareDeviceGen;
+                            secondaryIslands.setMainHardwareGeneration(mainHardwareDeviceGen);
+                        }
                         ++settings.generation;
                         last = now = Clock::now();
                         dirty = true;
@@ -4182,22 +4251,7 @@ struct Host {
                             secondaryForceReset);
                         // 若冷启动/重置 Z 序基线刚发现新的副屏全屏触发窗，立即同步多触发窗钩子池
                         if (card.multiMonitor.enabled) {
-                            HWND fgNow = GetForegroundWindow();
-                            auto secTriggers = secondaryIslands.activeTriggerWindows(fgNow);
-                            bool needHookResync = false;
-                            for (HWND st : secTriggers) {
-                                const auto hVal = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(st));
-                                if (std::find(watchedFullscreenHwnds.begin(), watchedFullscreenHwnds.end(), hVal) == watchedFullscreenHwnds.end()) {
-                                    needHookResync = true;
-                                    break;
-                                }
-                            }
-                            if (needHookResync) {
-                                if (const auto mainTrig = settings.fullscreenTriggerWindow.load(); mainTrig != 0) {
-                                    secTriggers.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(mainTrig)));
-                                }
-                                syncFullscreenTargetHooks(fgNow, secTriggers);
-                            }
+                            resyncAllFullscreenHooks();
                         }
                     } catch (...) {
                         secondaryIslands.clearAll();
@@ -4212,28 +4266,48 @@ struct Host {
                     }
                     bool karaoke = frame.live && frame.playing && card.card==Card::music && (card.wordHighlight || card.animatesWords() || card.lyricEmoji || card.lyricSnow || card.lyricPetals || card.lyricStars) && effectiveAnim &&
                         frame.height>=32 && frame.live->wordDuration>0 && frame.wordFraction<1 && elapsed(sampled)<0.12f;
-                    bool updateGlowAnim = effectiveAnim && card.updateGlow && frame.height >= 36.f && !frame.hiddenStrip;
-                    bool glowAnim = effectiveAnim && (renderer.glowFading() || (card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running));
                     // 只要有可见的音波律动条（收起态 5 根频谱条 / 卫星 3 根频谱条）、动态进度条或无限旋转计时环，持续推进动画帧，防止 8 秒后卡死
                     const bool extIndeterminateAnim = card.animation && card.card == Card::extension && card.displayIndeterminate && tier == 2;
-                    bool waveAnim = renderer.lyricParticlesActive(frame) || (card.animation && (
-                        (card.card==Card::music && frame.playing && !card.mini && effectiveAnim) ||
-                        (frame.dual && card.secondary==L"music" && frame.playing && tier==0 && effectiveAnim) ||
-                        (card.card==Card::timer && card.timerIndefinite && card.running) ||
-                        extIndeterminateAnim
-                    ));
-                    bool fastAnim = ticking || moving || pending || karaoke || (extIndeterminateAnim && effectiveAnim) ||
-                        (card.card == Card::music && effectiveAnim && renderer.lyricTransitionActive()) || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
                     // §7.1 四档帧率状态机：P3 静态待机态（非 120Hz 动效）降频至 Event1Hz 或 EventDriven（0% 轮询）
                     bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
                          std::ranges::any_of(frame.stripTiles, [](const auto& t) { return t.id == L"system_load"; }));
-                    const bool lyricScroll60 = musicDualCard && frame.playing && effectiveAnim &&
-                        frame.musicCardMode != MusicCardMode::PlayerOnly && frame.live &&
-                        (!frame.live->line.empty() || !frame.live->translation.empty());
-                    const auto interval = fastAnim || updateGlowAnim || lyricScroll60
-                        ? std::chrono::nanoseconds(fastAnim && effectiveAnim ? 8333333 : 16666667)
-                        : (needs1Hz && !glowAnim && !waveAnim ? std::chrono::seconds(1) : std::chrono::nanoseconds(33333333));
+                    const bool musicMarqueeActive = musicDualCard && frame.playing && effectiveAnim &&
+                        renderer.musicLyricMarqueeActive(frame);
+                    const auto animGate = host_anim::evaluateHostAnimGate(host_anim::HostAnimGateInput{
+                        .effectiveAnim = effectiveAnim,
+                        .cardAnimation = card.animation,
+                        .hiddenStrip = frame.hiddenStrip,
+                        .hiddenMini = hiddenMini,
+                        .height = frame.height,
+                        .updateGlow = card.updateGlow,
+                        .glowFading = renderer.glowFading(),
+                        .isMusicCard = card.card == Card::music,
+                        .musicGlow = card.musicGlow,
+                        .playing = frame.playing,
+                        .isTimerCard = card.card == Card::timer,
+                        .timerGlow = card.timerGlow,
+                        .timerRunning = card.running,
+                        .timerIndefinite = card.timerIndefinite,
+                        .cardMini = card.mini,
+                        .dualMusicTier0 = frame.dual && card.secondary == L"music" && tier == 0,
+                        .extIndeterminateAnim = extIndeterminateAnim,
+                        .lyricParticlesActive = renderer.lyricParticlesActive(frame),
+                        .lyricTransitionActive = renderer.lyricTransitionActive(),
+                        .musicDualCard = musicDualCard,
+                        .musicLyricMarqueeActive = musicMarqueeActive,
+                        .ticking = ticking,
+                        .moving = moving,
+                        .pending = pending,
+                        .karaoke = karaoke,
+                        .rippleAge = frame.rippleAge,
+                        .pagerDotsAlpha = frame.pagerDotsAlpha,
+                        .needs1Hz = needs1Hz,
+                        .isPureIdleStandby = isPureIdleStandby,
+                        .presented = presented,
+                        .frameAge = frame.age,
+                    });
+                    const auto interval = std::chrono::nanoseconds(animGate.intervalNs);
                     if (dirty || now-next>=interval) next = now;
                     next += interval;
                     dirty = false;
@@ -4241,7 +4315,7 @@ struct Host {
                         renderRetry = now+std::chrono::milliseconds(16);
                         next = renderRetry;
                     }
-                    animate = !presented || updateGlowAnim || fastAnim || glowAnim || waveAnim || (needs1Hz && isPureIdleStandby) || (frame.age < 8 && !isPureIdleStandby);
+                    animate = animGate.animate;
                 } catch (HRESULT result) {
                     const HRESULT removedReason = renderer.deviceRemovedReason();
                     renderRecovery.recordFailure(nowMs, static_cast<int32_t>(result), static_cast<int32_t>(removedReason));
@@ -4383,7 +4457,11 @@ struct Host {
             waitIn.bottomHideDeadlineNs = bottomWait.deadlineNs;
             waitIn.bottomCleanupPending = (bottom.window != nullptr) && !bottom.visible;
             waitIn.bottomCleanupDeadlineNs = toNs(bottom.hiddenAt + std::chrono::seconds(30));
-            waitIn.activeExternalDrag = sysDragActive && lbuttonDown && settings.fileShelfEnabled.load(std::memory_order_relaxed);
+            waitIn.activeExternalDrag = mm_runtime::shouldKeepExternalDragActive(
+                settings.fileShelfEnabled.load(std::memory_order_relaxed),
+                lbuttonDown,
+                sysDragActive,
+                secondaryIslands.hasActiveTopDrag());
 
             const auto waitPlan = host_idle::computeLoopWaitPlan(waitIn);
             if (waitPlan.armWaitableTimer) {

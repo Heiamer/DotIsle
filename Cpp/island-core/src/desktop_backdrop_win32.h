@@ -105,6 +105,7 @@ public:
     void invalidateWallpaper() {
         wallpaperKey_.clear();
         monitors_.clear();
+        liveCaptureSurface_.reset();
         ++generation_;
     }
 
@@ -493,7 +494,7 @@ private:
         return true;
     }
 
-    static bool captureLiveScreenRegion(
+    bool captureLiveScreenRegion(
         const RECT& screenRect,
         std::uint32_t outW,
         std::uint32_t outH,
@@ -503,10 +504,9 @@ private:
         if (srcW <= 0 || srcH <= 0 || outW == 0 || outH == 0) return false;
 
         ScreenDc screen;
-        WidgetGdiSurface surface;
-        if (!surface.ensure(screen.dc, outW, outH)) return false;
+        if (!liveCaptureSurface_.ensure(screen.dc, outW, outH)) return false;
         const HDC screenDc = screen.dc;
-        const HDC memDc = surface.memDc;
+        const HDC memDc = liveCaptureSurface_.memDc;
         SetStretchBltMode(memDc, HALFTONE);
         const BOOL ok = (srcW == static_cast<int>(outW) && srcH == static_cast<int>(outH))
             ? BitBlt(memDc, 0, 0, static_cast<int>(outW), static_cast<int>(outH),
@@ -520,7 +520,7 @@ private:
             out.height = outH;
             out.pixels.resize(static_cast<std::size_t>(outW) * outH * 4u);
             GdiFlush();
-            std::memcpy(out.pixels.data(), surface.bits, out.pixels.size());
+            std::memcpy(out.pixels.data(), liveCaptureSurface_.bits, out.pixels.size());
             // 强制不透明 Alpha 并执行黑帧自检（防止 DRM/锁定桌面返回全零黑帧）
             std::uint64_t energy = 0;
             for (std::size_t i = 0; i < out.pixels.size(); i += 4u) {
@@ -536,6 +536,7 @@ private:
     std::wstring wallpaperKey_;
     std::vector<MonitorBackdrop> monitors_;
     MonetPalette fallbackMonet_{};
+    WidgetGdiSurface liveCaptureSurface_;
     ULONGLONG lastWallpaperCheckMs_ = 0;
     std::uint64_t generation_ = 0;
 };

@@ -42,10 +42,13 @@ struct VisibilityInput {
     bool stopMediaAnimation = false;
     bool secondaryMusicVisible = false;
     bool taskbarMusicVisible = false;
+    bool taskbarEnabled = false;
+    bool sideDockActive = false;
+    bool sideMusicVisible = false;
 };
 
 /// 仅当屏幕上存在可见音波条或律动光晕时返回 true；
-/// 迷你态、靠边隐藏态、空闲省电停动画态或全屏避让（且无副屏/任务栏可见音波）返回 false，
+/// 迷你态、靠边隐藏态、空闲省电停动画态、任务栏收起态或全屏避让（且无副屏/任务栏/侧边可见音波）返回 false，
 /// 促使采样线程立即释放 WASAPI 计量器并进入零功耗休眠。
 inline bool shouldSampleMusicPulse(const VisibilityInput& in) noexcept {
     if (!in.mediaAvailable || !in.cardEnabled || in.manualHidden || in.sessionPaused) {
@@ -57,8 +60,9 @@ inline bool shouldSampleMusicPulse(const VisibilityInput& in) noexcept {
     if (!in.isMusicCardOrDualMusic || in.stopMediaAnimation) {
         return false;
     }
-    const bool mainIslandVisible = !in.fullscreenSuppressed && !in.miniMode && !in.hiddenStrip;
-    return mainIslandVisible || in.secondaryMusicVisible || in.taskbarMusicVisible;
+    const bool mainIslandVisible = !in.fullscreenSuppressed && !in.miniMode && !in.hiddenStrip &&
+        !in.taskbarEnabled && !in.sideDockActive;
+    return mainIslandVisible || in.secondaryMusicVisible || in.taskbarMusicVisible || in.sideMusicVisible;
 }
 
 /// 判断音频源是否应直接短路绑定系统默认渲染端点，跳过全量进程与会话枚举。
@@ -178,6 +182,18 @@ inline MeterRefreshAction decidePostPollRefresh(const PeakPollOutcome& outcome,
     }
     action.nextRefreshDelayMs = hadMeters ? kSteadyMetersRefreshMs : kEmptyMetersRefreshMs;
     return action;
+}
+
+/// 活跃采样周期（40Hz = 25ms）。
+inline constexpr std::int64_t kActiveSampleIntervalMs = 25;
+
+/// 计算采样线程下一次 wait_for 的等待毫秒数：
+/// 有计量器时按 25ms（40Hz）采样；无计量器时直接按刷新退避间隔休眠（150ms 设备重建或 1000ms 空源重试），避免 40Hz 空醒。
+inline std::int64_t computeSampleWaitMs(bool hasMeters, std::int64_t nextRefreshDelayMs) noexcept {
+    if (hasMeters) {
+        return kActiveSampleIntervalMs;
+    }
+    return std::clamp(nextRefreshDelayMs, kDeviceInvalidatedDebounceMs, kEmptyMetersRefreshMs);
 }
 
 /// 5 柱音波包络平滑、自适应动态范围（AGC）、衰减与静音归零滤波器。

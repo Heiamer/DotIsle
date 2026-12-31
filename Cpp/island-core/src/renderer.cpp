@@ -7113,14 +7113,22 @@ struct Renderer::Resources {
 #endif
                 } else {
 #ifdef DOTISLE_HAS_SKIA
+                    skiaMusicPrevSlot.reset();
                     paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f, &skiaMusicSlot);
 #else
                     paintFittedMode(frame.musicCardMode, std::max(expanded, eased), 1.f);
 #endif
                 }
+            } else {
+#ifdef DOTISLE_HAS_SKIA
+                skiaMusicPrevSlot.reset();
+#endif
             }
             return;
         }
+#ifdef DOTISLE_HAS_SKIA
+        skiaMusicPrevSlot.reset();
+#endif
         auto pill = [&](float xpos, float ypos, float width, float height, float opacity) {
             ink->SetOpacity(opacity);
             float corner = std::min(width,height)/2;
@@ -7553,6 +7561,16 @@ bool Renderer::lyricParticlesActive(const Frame& f) const noexcept {
 bool Renderer::lyricTransitionActive() const noexcept {
     return resources && resources->lyricSwapping &&
         std::chrono::duration<float>(std::chrono::steady_clock::now()-resources->lyricSwapAt).count() < resources->lyricSwapDuration;
+}
+bool Renderer::musicLyricMarqueeActive(const Frame& f) const noexcept {
+    if (!resources || !f.live || !f.playing || f.musicCardMode == MusicCardMode::PlayerOnly) {
+        return false;
+    }
+#ifdef DOTISLE_HAS_SKIA
+    return skia_island::musicDualCardNeedsMarquee(f);
+#else
+    return false;
+#endif
 }
 OffscreenPixelBuffer Renderer::renderLyricTransitionWarp(const Frame& before, const Frame& after, float seconds, UINT dpi, float wordAt) {
     if (!retainedDevice || !retainedDevice->warp)

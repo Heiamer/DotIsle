@@ -901,4 +901,220 @@ constexpr RuntimePacingDecision evaluateRuntimePacingAndSuspension(const Runtime
     return out;
 }
 
+// ============================================================================
+// 7. 沿边跨屏拖拽定位计算（支持上下纵屏 cursor.y < down.y、负坐标与混合 DPI）
+// ============================================================================
+
+struct TopEdgeDragInput {
+    PointPx cursor{};
+    PointPx down{};
+    PointPx grab{};
+    std::int32_t winWidth = 0;
+    RectPx workArea{};
+    RectPx monitorBounds{};
+    unsigned startDpi = 96;
+    unsigned targetDpi = 96;
+    std::uint64_t startMonitorId = 0;
+    std::uint64_t targetMonitorId = 0;
+    double gapDp = 3.0;
+    double topOffsetDp = 14.0;
+    bool hasNeighborAbove = false;
+    std::int32_t currentWindowTop = 0;
+};
+
+struct TopEdgeDragResult {
+    PointPx pos{};
+    bool detachedVertical = false;
+    constexpr bool operator==(const TopEdgeDragResult&) const = default;
+};
+
+inline TopEdgeDragResult computeTopEdgeDragPosition(const TopEdgeDragInput& in) noexcept {
+    TopEdgeDragResult out{};
+    const double targetScale = dpiScale(in.targetDpi);
+    const double startScale = dpiScale(in.startDpi);
+    const std::int32_t maxClampedX = std::max<std::int32_t>(in.workArea.left, in.workArea.right - in.winWidth);
+    const std::int32_t clampedX = std::clamp<std::int32_t>(in.cursor.x - in.grab.x, in.workArea.left, maxClampedX);
+
+    const double verticalDp = static_cast<double>(in.cursor.y - in.down.y) / startScale;
+    const bool crossedMonitor = (in.startMonitorId != 0 && in.targetMonitorId != 0 &&
+                                 in.startMonitorId != in.targetMonitorId);
+    const bool pulledUpOrDown = (std::abs(verticalDp) > 44.0) || crossedMonitor;
+    out.detachedVertical = pulledUpOrDown;
+
+    const RectPx monBounds = in.monitorBounds.valid() ? in.monitorBounds : in.workArea;
+    const std::int32_t minFollowY = in.workArea.top;
+    const std::int32_t maxFollowY = std::max<std::int32_t>(
+        minFollowY,
+        monBounds.bottom - static_cast<std::int32_t>(std::llround(64.0 * targetScale)));
+
+    if (pulledUpOrDown) {
+        out.pos = {clampedX, std::clamp<std::int32_t>(in.cursor.y - in.grab.y, minFollowY, maxFollowY)};
+        return out;
+    }
+
+    const std::int32_t rawDockedY = in.workArea.top +
+        static_cast<std::int32_t>(std::llround((in.gapDp - in.topOffsetDp) * targetScale));
+    const std::int32_t minDockedY = in.hasNeighborAbove
+        ? monBounds.top
+        : (in.workArea.top - static_cast<std::int32_t>(std::llround(in.topOffsetDp * targetScale)));
+    const std::int32_t dockedY = std::clamp<std::int32_t>(rawDockedY, minDockedY, maxFollowY);
+    out.pos = {clampedX, dockedY};
+    return out;
+}
+
+// ============================================================================
+// 8. 屏幕编号识别浮层 32 位预乘 Alpha BGRA 圆角背景光栅化（消除圆角外黑框）
+// ============================================================================
+
+struct IdentifyOverlayBgStyle {
+    std::uint8_t bgR = 18;
+    std::uint8_t bgG = 22;
+    std::uint8_t bgB = 30;
+    std::uint8_t bgA = 232;
+    std::uint8_t borderR = 96;
+    std::uint8_t borderG = 165;
+    std::uint8_t borderB = 250;
+    std::uint8_t borderA = 242;
+    float radiusPx = 18.0f;
+    float borderWidthPx = 1.5f;
+};
+
+// 将圆角矩形背景与描边逐像素抗锯齿光栅化为 32 位预乘 BGRA（0xAARRGGBB），
+// 圆角外部四角 Alpha 严格为 0，配合 Win32 UpdateLayeredWindow (AC_SRC_ALPHA) 彻底消除黑角。
+inline void rasterizeIdentifyOverlayBackground(
+    int width,
+    int height,
+    const IdentifyOverlayBgStyle& style,
+    std::span<std::uint32_t> premulBgra) noexcept {
+    if (width <= 0 || height <= 0) return;
+    const std::size_t expected = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (premulBgra.size() < expected) return;
+
+    const float halfW = static_cast<float>(width) * 0.5f;
+    const float halfH = static_cast<float>(height) * 0.5f;
+    const float maxR = std::min(halfW, halfH);
+    const float r = std::clamp(style.radiusPx, 0.0f, maxR);
+    const float bw = std::clamp(style.borderWidthPx, 0.5f, std::max(0.5f, maxR));
+    const float boxX = halfW - r;
+    const float boxY = halfH - r;
+
+    auto packPremul = [](float rCh, float gCh, float bCh, float aCh) noexcept -> std::uint32_t {
+        const float a = std::clamp(aCh, 0.0f, 1.0f);
+        const auto aByte = static_cast<std::uint32_t>(std::lround(a * 255.0f));
+        const auto rByte = static_cast<std::uint32_t>(std::lround(std::clamp(rCh, 0.0f, 255.0f) * a));
+        const auto gByte = static_cast<std::uint32_t>(std::lround(std::clamp(gCh, 0.0f, 255.0f) * a));
+        const auto bByte = static_cast<std::uint32_t>(std::lround(std::clamp(bCh, 0.0f, 255.0f) * a));
+        return (aByte << 24) | (rByte << 16) | (gByte << 8) | bByte;
+    };
+
+    const float bgAlpha = static_cast<float>(style.bgA) / 255.0f;
+    const float borderAlpha = static_cast<float>(style.borderA) / 255.0f;
+
+    for (int y = 0; y < height; ++y) {
+        const float py = (static_cast<float>(y) + 0.5f) - halfH;
+        const float qy = std::abs(py) - boxY;
+        const std::size_t rowOff = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+        for (int x = 0; x < width; ++x) {
+            const float px = (static_cast<float>(x) + 0.5f) - halfW;
+            const float qx = std::abs(px) - boxX;
+            const float ox = std::max(qx, 0.0f);
+            const float oy = std::max(qy, 0.0f);
+            const float outsideDist = std::hypot(ox, oy);
+            const float insideDist = std::min(std::max(qx, qy), 0.0f);
+            const float sdf = outsideDist + insideDist - r; // <= 0 inside, > 0 outside
+
+            const float outerCov = std::clamp(0.5f - sdf, 0.0f, 1.0f);
+            if (outerCov <= 0.0f) {
+                premulBgra[rowOff + static_cast<std::size_t>(x)] = 0u;
+                continue;
+            }
+            const float innerCov = std::clamp(0.5f - (sdf + bw), 0.0f, 1.0f);
+            const float borderWeight = std::clamp(outerCov - innerCov, 0.0f, 1.0f);
+            const float fillWeight = innerCov;
+            const float totalWeight = fillWeight + borderWeight;
+            if (totalWeight <= 0.0f) {
+                premulBgra[rowOff + static_cast<std::size_t>(x)] = 0u;
+                continue;
+            }
+            const float wFill = fillWeight / totalWeight;
+            const float wBorder = borderWeight / totalWeight;
+            const float outR = static_cast<float>(style.bgR) * wFill + static_cast<float>(style.borderR) * wBorder;
+            const float outG = static_cast<float>(style.bgG) * wFill + static_cast<float>(style.borderG) * wBorder;
+            const float outB = static_cast<float>(style.bgB) * wFill + static_cast<float>(style.borderB) * wBorder;
+            const float outA = (bgAlpha * wFill + borderAlpha * wBorder) * outerCov;
+            premulBgra[rowOff + static_cast<std::size_t>(x)] = packPremul(outR, outG, outB, outA);
+        }
+    }
+}
+
+// ============================================================================
+// 9. 副屏拖放悬停聚合协调器与主循环拖放/WARP 门控（纯 C++23）
+// ============================================================================
+
+class SecondaryDragHoverCoordinator {
+public:
+    // 记录指定副屏的悬停状态变更；仅当聚合悬停态在 false<->true 之间跳变时返回应派发给主宿主的布尔值。
+    std::optional<bool> setMonitorHover(std::wstring_view monitorId, bool entering) {
+        const bool wasAny = !hoveredMonitors_.empty();
+        auto it = std::find(hoveredMonitors_.begin(), hoveredMonitors_.end(), monitorId);
+        if (entering) {
+            if (it == hoveredMonitors_.end()) {
+                hoveredMonitors_.emplace_back(monitorId);
+            }
+        } else {
+            if (it != hoveredMonitors_.end()) {
+                hoveredMonitors_.erase(it);
+            }
+        }
+        const bool isAny = !hoveredMonitors_.empty();
+        if (wasAny != isAny) {
+            return isAny;
+        }
+        return std::nullopt;
+    }
+
+    // 副屏隐藏、注销拖放目标、销毁或拔出时调用；若聚合悬停态因此归零返回 true，提示宿主必须补发 onDragHover(false)。
+    bool clearMonitor(std::wstring_view monitorId) {
+        const auto change = setMonitorHover(monitorId, false);
+        return change.has_value() && !*change;
+    }
+
+    // clearAll / invalidateTopology / 禁用文件架时调用；若之前存在悬停态返回 true，提示宿主必须补发 onDragHover(false)。
+    bool clearAll() {
+        const bool wasAny = !hoveredMonitors_.empty();
+        hoveredMonitors_.clear();
+        return wasAny;
+    }
+
+    bool anyHovered() const noexcept { return !hoveredMonitors_.empty(); }
+    std::size_t hoveredCount() const noexcept { return hoveredMonitors_.size(); }
+
+private:
+    std::vector<std::wstring> hoveredMonitors_;
+};
+
+struct SecondaryLoopGateInput {
+    bool dirty = false;
+    bool nextFrameDue = false;
+    bool visibleSecondaryEmpty = false;
+    bool fullscreenDirty = false;
+    bool sysDragActive = false;
+    bool secondaryTopDragActive = false;
+    bool secondaryHardwareRecoveryDue = false;
+};
+
+constexpr bool shouldSyncSecondaryInPausedLoop(const SecondaryLoopGateInput& in) noexcept {
+    return in.dirty || in.nextFrameDue || in.visibleSecondaryEmpty ||
+           in.fullscreenDirty || in.sysDragActive || in.secondaryTopDragActive ||
+           in.secondaryHardwareRecoveryDue;
+}
+
+constexpr bool shouldKeepExternalDragActive(
+    bool fileShelfEnabled,
+    bool lbuttonDown,
+    bool mainSysDragActive,
+    bool secondaryTopDragActive) noexcept {
+    return fileShelfEnabled && lbuttonDown && (mainSysDragActive || secondaryTopDragActive);
+}
+
 } // namespace island::mm_runtime

@@ -395,6 +395,12 @@ void paintShell(SkCanvas& canvas, float dipW, float dipH, float dpiScale, const 
     if (shell.frameless) return;
     const float alpha = std::clamp(shell.opacity, 0.08f, 1.0f);
     if (desktop_glass::materialNeedsBackdrop(shell.material)) {
+        if (shell.preSynthesizedGlass && shell.preSynthesizedGlass->valid()) {
+            if (auto image = makeImageFromBgra(*shell.preSynthesizedGlass)) {
+                canvas.drawImageRect(image, SkRect::MakeWH(dipW, dipH), SkSamplingOptions(SkFilterMode::kLinear));
+            }
+            return;
+        }
         const auto pxW = static_cast<uint32_t>(std::max(1L, std::lround(dipW * dpiScale)));
         const auto pxH = static_cast<uint32_t>(std::max(1L, std::lround(dipH * dpiScale)));
         desktop_glass::BgraImage fallback;

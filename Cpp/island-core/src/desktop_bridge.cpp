@@ -97,6 +97,7 @@ std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
 std::atomic<uint64_t> g_photoCacheGeneration{0};
 std::atomic<uint64_t> g_wallpaperInvalidateSeq{0};
+std::atomic<uint64_t> g_displayTopologySeq{0};
 std::atomic<bool> g_desktopSessionSuspended{false};
 std::atomic<uint64_t> g_sessionRecoverySeq{0};
 UINT g_taskbarCreatedMsg = 0;
@@ -115,6 +116,7 @@ void handleDesktopSystemEvent(island::desktop_widget::DesktopSystemEvent ev) noe
     }
     if (tr.markNeedsPlacement || tr.markDirty || tr.reanchorBottom) {
         g_sessionRecoverySeq.fetch_add(1, std::memory_order_release);
+        g_displayTopologySeq.fetch_add(1, std::memory_order_release);
     }
     if (tr.wakeLoop) {
         std::lock_guard wlk(g_wakeMutex);
@@ -442,6 +444,7 @@ struct WidgetRenderData {
     bool hovered = false;
     float cursorNormX = 0.5f;
     float cursorNormY = 0.5f;
+    const desktop_glass::GlassBackdropResult* preSynthesizedGlass = nullptr;
 };
 
 desktop_glass::GlassParams parseGlassParamsFromSnapshot(const Object& snapshot) {
@@ -4244,8 +4247,20 @@ struct WidgetRenderSurface {
     ComPtr<IWICBitmapScaler> scaler;
     PhotoRenderSurfaceCache photoCache;
     float cachedCornerRadius = 0.f;
+    desktop_cache::GlassBackdropCacheKey glassKey{};
+    desktop_glass::GlassBackdropResult cachedGlassRes{};
+    desktop_glass::MonetPalette cachedMonet{};
+    bool hasCachedGlass = false;
+
+    void resetGlassCache() noexcept {
+        glassKey = {};
+        cachedGlassRes = {};
+        cachedMonet = {};
+        hasCachedGlass = false;
+    }
 
     void reset() {
+        resetGlassCache();
         photoCache.clear();
         scaler.Reset();
         shell.Reset();
@@ -4430,6 +4445,9 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         sk.glassParams = d.glassParams;
         sk.monet = effectiveMonet;
         sk.backdrop = srcBackdrop;
+        sk.preSynthesizedGlass = (d.preSynthesizedGlass && d.preSynthesizedGlass->image.valid())
+            ? &d.preSynthesizedGlass->image
+            : nullptr;
         sk.now = d.now;
 
         if (const auto titleCfg = safeField(d.config, L"title"); !titleCfg.empty()) sk.widgetTitle = skia_ui::wideToUtf8(titleCfg);
@@ -4868,34 +4886,39 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
     desktop_glass::GlassBackdropResult glassRes;
     bool hasGlassSurface = false;
     if (desktop_glass::materialNeedsBackdrop(mat)) {
-        const std::uint32_t synthW = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipW * dpiScale)));
-        const std::uint32_t synthH = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipH * dpiScale)));
-        desktop_glass::BgraImage localSynthetic;
-        const desktop_glass::BgraImage* srcBackdrop = d.backdrop;
-        desktop_glass::MonetPalette effectiveMonet = d.monetPalette;
-        if (!srcBackdrop || !srcBackdrop->valid()) {
-            // 控制中心预览画廊绝不强塞假蓝白壁纸：双主题统一使用纯净无渐变中性画布
-            localSynthetic = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
-            effectiveMonet = desktop_glass::extractMonetPalette(localSynthetic);
-            srcBackdrop = &localSynthetic;
-        }
-        if (framelessGlassClock) {
-            // 透明玻璃大时钟直接借壁纸亮度决策字色，无厚重底板框
-            const auto pal = desktop_glass::extractMonetPalette(*srcBackdrop);
-            glassRes.averageLuma = pal.averageLuma;
-            glassRes.preferDarkText = pal.preferDarkText;
-            hasGlassSurface = false;
+        if (!framelessGlassClock && d.preSynthesizedGlass && d.preSynthesizedGlass->image.valid()) {
+            glassRes = *d.preSynthesizedGlass;
+            hasGlassSurface = true;
         } else {
-            const float outerR = desktop_glass::cornerRadiusForPreset(
-                d.glassParams.cornerPreset, w, h, d.glassParams.widgetTheme);
-            const std::optional<bool> forcedDark =
-                (d.glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS && mat == desktop_glass::WidgetMaterialKind::LiquidGlass)
-                    ? std::optional<bool>(effectiveMonet.averageLuma < 0.78f)
-                    : std::nullopt;
-            glassRes = desktop_glass::synthesizeGlassBackdrop(
-                *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity, dpiScale,
-                forcedDark, desktop_glass::CursorHighlight{d.hovered, d.cursorNormX, d.cursorNormY, 0.85f});
-            hasGlassSurface = glassRes.image.valid();
+            const std::uint32_t synthW = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipW * dpiScale)));
+            const std::uint32_t synthH = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(std::lround(dipH * dpiScale)));
+            desktop_glass::BgraImage localSynthetic;
+            const desktop_glass::BgraImage* srcBackdrop = d.backdrop;
+            desktop_glass::MonetPalette effectiveMonet = d.monetPalette;
+            if (!srcBackdrop || !srcBackdrop->valid()) {
+                // 控制中心预览画廊绝不强塞假蓝白壁纸：双主题统一使用纯净无渐变中性画布
+                localSynthetic = desktop_glass::makeSyntheticPreviewBackdrop(synthW, synthH, d.systemDark);
+                effectiveMonet = desktop_glass::extractMonetPalette(localSynthetic);
+                srcBackdrop = &localSynthetic;
+            }
+            if (framelessGlassClock) {
+                // 透明玻璃大时钟直接借壁纸亮度决策字色，无厚重底板框
+                const auto pal = desktop_glass::extractMonetPalette(*srcBackdrop);
+                glassRes.averageLuma = pal.averageLuma;
+                glassRes.preferDarkText = pal.preferDarkText;
+                hasGlassSurface = false;
+            } else {
+                const float outerR = desktop_glass::cornerRadiusForPreset(
+                    d.glassParams.cornerPreset, w, h, d.glassParams.widgetTheme);
+                const std::optional<bool> forcedDark =
+                    (d.glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS && mat == desktop_glass::WidgetMaterialKind::LiquidGlass)
+                        ? std::optional<bool>(effectiveMonet.averageLuma < 0.78f)
+                        : std::nullopt;
+                glassRes = desktop_glass::synthesizeGlassBackdrop(
+                    *srcBackdrop, mat, d.glassParams, effectiveMonet, outerR * dpiScale, d.opacity, dpiScale,
+                    forcedDark, desktop_glass::CursorHighlight{d.hovered, d.cursorNormX, d.cursorNormY, 0.85f});
+                hasGlassSurface = glassRes.image.valid();
+            }
         }
     }
     const float resolvedCornerR = desktop_glass::cornerRadiusForPreset(
@@ -6150,6 +6173,7 @@ struct QuickPeekBackdrop {
                 : g_quickPeek.onBackdropClick(now);
             if (exited) {
                 ShowWindow(h, SW_HIDE);
+                g_quickPeekBackdrop.visible = false;
                 if (g_activePeersRef) {
                     for (auto* peer : *g_activePeersRef) {
                         if (peer && peer->hwnd && peer->stackVisible) {
@@ -6864,6 +6888,12 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (msg == WM_DISPLAYCHANGE || wp == SPI_SETDESKWALLPAPER) {
                 g_wallpaperInvalidateSeq.fetch_add(1, std::memory_order_release);
             }
+            if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA) {
+                g_displayTopologySeq.fetch_add(1, std::memory_order_release);
+                if (g_quickPeek.onDisplayTopologyChanged()) {
+                    g_quickPeekBackdrop.sync(true, self ? self->peers : g_activePeersRef);
+                }
+            }
             if (self && self->peers) {
                 for (auto* peer : *self->peers) {
                     if (!peer) continue;
@@ -7040,7 +7070,7 @@ std::uint64_t computeWidgetRenderHash(
         h.mixByte(noiseOwner == ww.id ? 1u : 0u);
     } else if (k == L"plugin") {
         hashNamedJson(h, parsedRoot, L"plugins");
-    } else if (k == L"photoFrame") {
+    } else if (desktop_widget::widgetUsesPhotoCacheGeneration(k)) {
         h.mixU64(g_photoCacheGeneration.load(std::memory_order_acquire));
     }
     return h.finish();
@@ -7205,6 +7235,12 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         }
         struct WakeCleanup {
             ~WakeCleanup() noexcept {
+                g_quickPeekBackdrop.destroy();
+                g_activePeersRef = nullptr;
+                g_quickPeek = {};
+                g_stackWheel.clearAll();
+                g_stackActiveOverride.clear();
+                g_stackManualSwitchMs.clear();
                 g_gridOverlay.destroy();
                 photoAsyncService().shutdown();
 #ifdef DOTISLE_HAS_SKIA
@@ -7291,6 +7327,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         desktop_glass::Win32DesktopBackdropService backdropService;
         uint64_t seenVersion = 0;
         uint64_t seenWallpaperSeq = g_wallpaperInvalidateSeq.load(std::memory_order_acquire);
+        desktop_cache::DisplayTopologyCache displayTopologyCache;
+        std::vector<desktop_widget::DisplayDescriptor> cachedDisplayDescriptors;
+        desktop_cache::OcclusionCheckThrottle occlusionThrottle;
         uint64_t historyGeneration = 0;
         uint64_t liveCaptureFrame = 0;
         ULONGLONG lastLiveCaptureMs = 0;
@@ -7376,7 +7415,12 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             peers.clear();
             const ULONGLONG syncNowMs = GetTickCount64();
             if (widgetSystemOn) {
-                const auto displayDescriptors = enumerateWidgetDisplayDescriptors(parsedRoot);
+                const uint64_t curTopoSeq = g_displayTopologySeq.load(std::memory_order_acquire);
+                if (displayTopologyCache.needsRefresh(curTopoSeq) || cachedDisplayDescriptors.empty()) {
+                    cachedDisplayDescriptors = enumerateWidgetDisplayDescriptors(parsedRoot);
+                    displayTopologyCache.markSynced(curTopoSeq);
+                }
+                const auto& displayDescriptors = cachedDisplayDescriptors;
                 auto arr = namedArr(parsedRoot, L"desktopWidgets");
                 std::vector<desktop_widget::SmartStackMember> stackMembers;
                 for (uint32_t i = 0; arr && i < arr.Size(); ++i) {
@@ -7607,11 +7651,22 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
 
                 std::map<std::string, std::vector<desktop_widget::SmartStackAutoCandidate>> stackCandidates;
+                std::unordered_set<std::string> aliveStackIds;
                 for (const auto* widget : peers) {
                     if (!widget || widget->stackId.empty()) continue;
-                    stackCandidates[wideToUtf8(widget->stackId)].push_back(desktop_widget::SmartStackAutoCandidate{
+                    const std::string sid = wideToUtf8(widget->stackId);
+                    aliveStackIds.insert(sid);
+                    stackCandidates[sid].push_back(desktop_widget::SmartStackAutoCandidate{
                         wideToUtf8(widget->id), wideToUtf8(widget->kind), widget->stackOrder
                     });
+                }
+                // 清理已解散叠放组的残留滚轮/手动覆盖状态，防止长期驻留哈希表无限增长
+                g_stackWheel.prune(aliveStackIds);
+                for (auto oit = g_stackActiveOverride.begin(); oit != g_stackActiveOverride.end();) {
+                    oit = aliveStackIds.contains(oit->first) ? std::next(oit) : g_stackActiveOverride.erase(oit);
+                }
+                for (auto mit = g_stackManualSwitchMs.begin(); mit != g_stackManualSwitchMs.end();) {
+                    mit = aliveStackIds.contains(mit->first) ? std::next(mit) : g_stackManualSwitchMs.erase(mit);
                 }
                 std::unordered_map<std::string, std::string> effectiveOverrides = g_stackActiveOverride;
                 for (const auto& [sid, members] : stackCandidates) {
@@ -7638,8 +7693,17 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     }
                     if (widget->stackVisible != visible) {
                         widget->stackVisible = visible;
+                        const auto zAction = desktop_widget::decideStackVisibilityZOrder(visible, g_quickPeek.isActive());
                         if (widget->hwnd) {
-                            ShowWindow(widget->hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+                            if (zAction == desktop_widget::StackVisibilityZOrderAction::Hide) {
+                                ShowWindow(widget->hwnd, SW_HIDE);
+                                widget->renderSurface.resetGlassCache();
+                            } else if (zAction == desktop_widget::StackVisibilityZOrderAction::ShowTopmostAboveBackdrop) {
+                                ShowWindow(widget->hwnd, SW_SHOWNOACTIVATE);
+                                SetWindowPos(widget->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            } else {
+                                ShowWindow(widget->hwnd, SW_SHOWNOACTIVATE);
+                            }
                         }
                         if (visible) widget->dirty = true;
                     }
@@ -7753,6 +7817,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             }
 
             bool anyGlassWidget = false;
+            bool anyHighFreqTimer = false;
             std::vector<desktop_glass::ScreenRect> visibleWidgetRects;
             std::vector<HWND> selfHwnds;
             visibleWidgetRects.reserve(windows.size());
@@ -7771,10 +7836,19 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 if (desktop_glass::materialNeedsBackdrop(desktop_glass::parseMaterialKind(ww->material, systemDark))) {
                     anyGlassWidget = true;
                 }
+                const auto gran = desktop_widget::classifyWidgetSweepGranularity(
+                    ww->kind, ww->size, safeField(ww->config, L"faceStyle"));
+                if (desktop_widget::isHighFrequencyGranularity(gran)) {
+                    anyHighFreqTimer = true;
+                }
             }
 
             const bool sessionSuspended = g_desktopSessionSuspended.load(std::memory_order_acquire);
             if (sessionSuspended) {
+                occlusionThrottle.reset();
+                for (auto& [id, ww] : windows) {
+                    if (ww) ww->renderSurface.resetGlassCache();
+                }
                 if (g_quickPeek.onSessionSuspended(nowMs)) {
                     g_quickPeekBackdrop.sync(false, g_activePeersRef);
                 }
@@ -7782,16 +7856,24 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             }
 
             const bool liveModeRequested = (glassParams.backdropMode == desktop_glass::BackdropSampleMode::Live);
-            // 全屏/最大化窗口遮挡智能休眠：顶层速览态强制绕过遮挡休眠，确保呼出即清晰渲染
+            // 全屏/最大化窗口遮挡智能休眠：顶层速览态强制绕过遮挡休眠；高频扫秒时钟同样参与遮挡休眠并按 250ms 节流探测
             bool occludedSleep = false;
             if (!g_quickPeek.bypassOcclusionSleep() && desktop_widget::shouldCheckOcclusion(
                     glassParams.pauseOnOccluded,
                     !visibleWidgetRects.empty(),
                     anyGlassWidget,
                     liveModeRequested,
-                    sessionSuspended)) {
-                const auto occluders = desktop_glass::Win32DesktopBackdropService::collectOccluderWindows(selfHwnds);
-                occludedSleep = desktop_glass::areAllWidgetsOccluded(visibleWidgetRects, occluders);
+                    sessionSuspended,
+                    anyHighFreqTimer)) {
+                if (occlusionThrottle.shouldProbe(nowMs, liveModeRequested)) {
+                    const auto occluders = desktop_glass::Win32DesktopBackdropService::collectOccluderWindows(selfHwnds);
+                    occludedSleep = desktop_glass::areAllWidgetsOccluded(visibleWidgetRects, occluders);
+                    occlusionThrottle.record(nowMs, occludedSleep);
+                } else {
+                    occludedSleep = occlusionThrottle.lastOccluded();
+                }
+            } else {
+                occlusionThrottle.reset();
             }
 
             if (!occludedSleep && anyGlassWidget && wic) {
@@ -7864,15 +7946,64 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         const float effScale = ww->effectiveScale();
                         const auto pxSz = ww->pixels();
                         const auto matKind = desktop_glass::parseMaterialKind(ww->material, systemDark);
+                        const bool isFramelessGlassClock = (ww->kind == L"glassClock") && desktop_glass::materialNeedsBackdrop(matKind);
                         if (desktop_glass::materialNeedsBackdrop(matKind)) {
-                            const RECT sr{ww->x, ww->y, ww->x + pxSz.cx, ww->y + pxSz.cy};
-                            if (backdropService.sampleBackdropForRect(
-                                    wic.Get(), sr,
-                                    static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cx)),
-                                    static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cy)),
-                                    glassParams.backdropMode, sampledBackdrop, rd.monetPalette)) {
-                                rd.backdrop = &sampledBackdrop;
+                            const auto outW = static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cx));
+                            const auto outH = static_cast<std::uint32_t>(std::max<LONG>(1, pxSz.cy));
+                            desktop_cache::GlassBackdropCacheKey reqGlassKey{};
+                            reqGlassKey.screenX = ww->x;
+                            reqGlassKey.screenY = ww->y;
+                            reqGlassKey.outW = outW;
+                            reqGlassKey.outH = outH;
+                            reqGlassKey.materialKind = static_cast<std::uint32_t>(matKind);
+                            reqGlassKey.widgetTheme = static_cast<std::uint32_t>(glassParams.widgetTheme);
+                            reqGlassKey.cornerPreset = static_cast<std::uint32_t>(glassParams.cornerPreset);
+                            reqGlassKey.opacityMilli = static_cast<std::uint32_t>(std::lround(std::clamp(ww->opacity, 0.f, 1.f) * 1000.f));
+                            reqGlassKey.blurMilli = static_cast<std::uint32_t>(std::lround(glassParams.blur * 1000.f));
+                            reqGlassKey.tintMilli = static_cast<std::uint32_t>(std::lround(glassParams.tintStrength * 1000.f));
+                            reqGlassKey.rimMilli = static_cast<std::uint32_t>(glassParams.borderEnabled ? 1u : 0u);
+                            reqGlassKey.refractionMilli = static_cast<std::uint32_t>(std::lround(glassParams.refraction * 1000.f));
+                            reqGlassKey.dpiMilli = static_cast<std::uint32_t>(std::lround(effScale * 1000.f));
+                            reqGlassKey.wallpaperGeneration = backdropService.generation();
+                            reqGlassKey.liveCaptureFrame = liveModeRequested ? liveCaptureFrame : 0ULL;
+                            reqGlassKey.systemDark = systemDark;
+                            reqGlassKey.hovered = ww->hovered;
+                            reqGlassKey.cursorNormXMilli = ww->hovered ? static_cast<std::int32_t>(std::lround(ww->cursorNormX * 100.f)) : 50;
+                            reqGlassKey.cursorNormYMilli = ww->hovered ? static_cast<std::int32_t>(std::lround(ww->cursorNormY * 100.f)) : 50;
+
+                            if (!isFramelessGlassClock &&
+                                desktop_cache::evaluateGlassBackdropCache(
+                                    ww->renderSurface.glassKey, reqGlassKey, ww->renderSurface.hasCachedGlass) == desktop_cache::CacheAction::Reuse) {
+                                rd.monetPalette = ww->renderSurface.cachedMonet;
+                                rd.preSynthesizedGlass = &ww->renderSurface.cachedGlassRes;
+                            } else {
+                                const RECT sr{ww->x, ww->y, ww->x + pxSz.cx, ww->y + pxSz.cy};
+                                if (backdropService.sampleBackdropForRect(
+                                        wic.Get(), sr, outW, outH,
+                                        glassParams.backdropMode, sampledBackdrop, rd.monetPalette)) {
+                                    rd.backdrop = &sampledBackdrop;
+                                    if (!isFramelessGlassClock && sampledBackdrop.valid()) {
+                                        const float outerR = desktop_glass::cornerRadiusForPreset(
+                                            glassParams.cornerPreset, static_cast<float>(ww->w), static_cast<float>(ww->h), glassParams.widgetTheme);
+                                        const std::optional<bool> forcedDark =
+                                            (glassParams.widgetTheme == desktop_glass::WidgetTheme::MacOS && matKind == desktop_glass::WidgetMaterialKind::LiquidGlass)
+                                                ? std::optional<bool>(rd.monetPalette.averageLuma < 0.78f)
+                                                : std::nullopt;
+                                        ww->renderSurface.cachedGlassRes = desktop_glass::synthesizeGlassBackdrop(
+                                            sampledBackdrop, matKind, glassParams, rd.monetPalette,
+                                            outerR * effScale, ww->opacity, effScale,
+                                            forcedDark, desktop_glass::CursorHighlight{ww->hovered, ww->cursorNormX, ww->cursorNormY, 0.85f});
+                                        if (ww->renderSurface.cachedGlassRes.image.valid()) {
+                                            ww->renderSurface.glassKey = reqGlassKey;
+                                            ww->renderSurface.cachedMonet = rd.monetPalette;
+                                            ww->renderSurface.hasCachedGlass = true;
+                                            rd.preSynthesizedGlass = &ww->renderSurface.cachedGlassRes;
+                                        }
+                                    }
+                                }
                             }
+                        } else {
+                            ww->renderSurface.resetGlassCache();
                         }
                         if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, effScale, &ww->renderSurface)) {
                             ww->todoTargets = std::move(targets);
@@ -7892,7 +8023,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 desktop_widget::WidgetScheduleEntry entry{};
                 entry.granularity = desktop_widget::classifyWidgetSweepGranularity(
                     ww->kind, ww->size, safeField(ww->config, L"faceStyle"));
-                entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame" || ww->kind == L"polaroidMemories");
+                entry.isUptime = desktop_widget::widgetUsesUptimeMinuteTick(ww->kind);
                 entry.clockFlipAnimating = stillFlipping;
                 entry.clockFlipRemainingMs = flipRemainingMs;
                 scheduleEntries.push_back(entry);

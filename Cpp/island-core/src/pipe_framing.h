@@ -223,4 +223,66 @@ std::string resolveHistoryOpenSource(const HistoryOpenRequest &req,
   return {};
 }
 
+// Pure C++23 coordinator guaranteeing Model::shutdown() runs exactly once
+// across every IPC exit path (exit, prepareUpdateExit, restart, moduleApply)
+// and stop-event fallback, preventing unpersisted state loss on hot updates.
+struct ShutdownCoordinator {
+  bool exitRequested = false;
+  bool shutdownExecuted = false;
+
+  void requestExit() noexcept { exitRequested = true; }
+
+  template <typename ShutdownFn>
+  bool runOnce(ShutdownFn &&fn) {
+    if (shutdownExecuted) {
+      return false;
+    }
+    shutdownExecuted = true;
+    fn();
+    return true;
+  }
+
+  template <typename ShutdownFn>
+  bool requestExitAndShutdown(ShutdownFn &&fn) {
+    exitRequested = true;
+    return runOnce(std::forward<ShutdownFn>(fn));
+  }
+
+  template <typename TickFn, typename ShutdownFn>
+  bool finalizeOnLoopExit(TickFn &&tickFn, ShutdownFn &&shutdownFn) {
+    if (shutdownExecuted) {
+      return false;
+    }
+    tickFn();
+    shutdownExecuted = true;
+    shutdownFn();
+    return true;
+  }
+};
+
+// Exponential backoff for repeated ConnectNamedPipe failures so a broken pipe
+// slot never busy-spins the single-threaded IPC loop.
+struct PipeConnectBackoff {
+  static constexpr uint32_t kInitialMs = 50;
+  static constexpr uint32_t kMaxMs = 1000;
+
+  uint32_t currentMs = 0;
+  uint64_t retryAtMs = 0;
+
+  void recordFailure(uint64_t nowMs) noexcept {
+    currentMs =
+        (currentMs == 0) ? kInitialMs : std::min(currentMs * 2u, kMaxMs);
+    retryAtMs = nowMs + currentMs;
+  }
+
+  void reset() noexcept {
+    currentMs = 0;
+    retryAtMs = 0;
+  }
+
+  bool isDue(uint64_t nowMs) const noexcept {
+    return retryAtMs == 0 || nowMs >= retryAtMs;
+  }
+};
+
 } // namespace island::pipe_framing

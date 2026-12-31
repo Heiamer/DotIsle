@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace island::desktop_widget {
@@ -85,6 +86,11 @@ public:
 
     bool onSessionSuspended(std::uint64_t nowMs) noexcept {
         return exit(QuickPeekExitReason::SessionSuspended, nowMs);
+    }
+
+    /// 显示器分辨率/工作区变化时，若正处于顶层速览态则返回 true，通知宿主同步刷新暗幕虚拟屏尺寸与置顶 Z 序。
+    [[nodiscard]] bool onDisplayTopologyChanged() const noexcept {
+        return active_;
     }
 
 private:
@@ -272,6 +278,28 @@ public:
         states_.erase(stackId);
     }
 
+    /// 清理已解散或已删除叠放组的残留滚轮状态，防止长期驻留哈希表无限增长。
+    std::size_t prune(const std::unordered_set<std::string>& aliveStackIds) {
+        std::size_t removed = 0;
+        for (auto it = states_.begin(); it != states_.end();) {
+            if (!aliveStackIds.contains(it->first)) {
+                it = states_.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+        return removed;
+    }
+
+    void clearAll() noexcept {
+        states_.clear();
+    }
+
+    [[nodiscard]] std::size_t trackedCount() const noexcept {
+        return states_.size();
+    }
+
 private:
     struct State {
         int accumDelta = 0;
@@ -353,6 +381,25 @@ struct SmartStackAutoCandidate {
     }
     if (bestScore <= 0 || bestId.empty()) return std::nullopt;
     return bestId;
+}
+
+/// 智能叠放卡片可见性切换时应执行的 Z 序动作：
+/// 在顶层速览态下切换叠放卡片，必须将新显示卡片重新置于顶层暗幕之上（ShowTopmostAboveBackdrop），防止掉到暗幕后方不可交互。
+enum class StackVisibilityZOrderAction : std::uint8_t {
+    Hide = 0,
+    ShowBottom,
+    ShowTopmostAboveBackdrop,
+};
+
+[[nodiscard]] constexpr StackVisibilityZOrderAction decideStackVisibilityZOrder(
+    bool becomingVisible,
+    bool quickPeekActive) noexcept {
+    if (!becomingVisible) {
+        return StackVisibilityZOrderAction::Hide;
+    }
+    return quickPeekActive
+        ? StackVisibilityZOrderAction::ShowTopmostAboveBackdrop
+        : StackVisibilityZOrderAction::ShowBottom;
 }
 
 } // namespace island::desktop_widget

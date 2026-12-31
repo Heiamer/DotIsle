@@ -147,6 +147,9 @@ public:
     void setDropCallbacks(SecondaryDropCallbacks callbacks);
     void setFileShelfEnabled(bool enabled);
     bool hasActiveTopDrag() const;
+    void syncDragHotzones(const Activity& card, bool globalFileDragActive);
+    void setMainHardwareGeneration(uint64_t generation);
+    bool hasHardwareRecoveryDue(uint64_t nowMs) const;
     void identifyMonitors(uint32_t durationMs = 2000);
     void dismissIdentifyOverlays();
 

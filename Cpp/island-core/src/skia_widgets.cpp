@@ -73,6 +73,7 @@ WidgetPalette makePalette(const WidgetSnapshot& snap, ShellStyle& shell) {
     shell.glassParams = snap.glassParams;
     shell.monet = snap.monet;
     shell.backdrop = snap.backdrop;
+    shell.preSynthesizedGlass = snap.preSynthesizedGlass;
     shell.opacity = std::clamp(snap.opacity, 0.1f, 1.f);
 
     bool dark = true;

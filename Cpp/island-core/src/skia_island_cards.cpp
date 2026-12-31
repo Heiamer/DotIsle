@@ -454,7 +454,59 @@ void drawLyrics(SkCanvas& c, const Frame& frame, float sc, unsigned accentRgb, L
     c.restore();
 }
 
+struct CachedLyricWidthEntry {
+    std::wstring text;
+    float size = 0.f;
+    int weight = 0;
+    float width = 0.f;
+    bool valid = false;
+};
+
+float measureLyricWidthCached(const std::wstring& text, float size, int weight) noexcept {
+    if (text.empty()) return 0.f;
+    static constexpr size_t kSlots = 4;
+    static std::array<CachedLyricWidthEntry, kSlots> cache{};
+    static size_t nextEvict = 0;
+    for (const auto& entry : cache) {
+        if (entry.valid && entry.size == size && entry.weight == weight && entry.text == text) {
+            return entry.width;
+        }
+    }
+    const float w = measureLabel(wideToUtf8(text), size, weight);
+    auto& slot = cache[nextEvict % kSlots];
+    ++nextEvict;
+    slot.text = text;
+    slot.size = size;
+    slot.weight = weight;
+    slot.width = w;
+    slot.valid = true;
+    return w;
+}
+
 } // namespace
+
+bool musicDualCardNeedsMarquee(const Frame& frame) noexcept {
+    if (frame.musicCardMode == MusicCardMode::PlayerOnly || !frame.live || !frame.playing) {
+        return false;
+    }
+    if (frame.activity && (!frame.activity->animation || frame.activity->persistent.reducedMotion)) {
+        return false;
+    }
+    const bool solo = (frame.musicCardMode == MusicCardMode::LyricsOnly);
+    const Box lbox = MusicLayout::lyricBox(frame.width, frame.musicCardMode);
+    const std::wstring& nowRef = !frame.live->line.empty() ? frame.live->line : frame.live->nextLine;
+    const bool karaoke = frame.activity && frame.activity->wordHighlight && frame.live->wordDuration > 0.0 &&
+        frame.live->wordEnd > frame.live->wordStart && frame.live->wordEnd <= nowRef.size();
+    if (!karaoke && !nowRef.empty()) {
+        const float totalW = measureLyricWidthCached(nowRef, solo ? 22.f : 18.f, 700);
+        if (totalW > lbox.width + 2.f) return true;
+    }
+    if (frame.activity && frame.activity->translation && !frame.live->translation.empty() && frame.live->translation != nowRef) {
+        const float subW = measureLyricWidthCached(frame.live->translation, solo ? 14.f : 13.f, 500);
+        if (subW > lbox.width + 2.f) return true;
+    }
+    return false;
+}
 
 uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, const LyricPass& lyrics) noexcept {
     Hasher h;
@@ -491,12 +543,12 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
         const bool karaoke = frame.activity && frame.activity->wordHighlight && frame.live->wordDuration > 0.0 &&
             frame.live->wordEnd > frame.live->wordStart && frame.live->wordEnd <= nowRef.size();
         if (!karaoke && !nowRef.empty()) {
-            const float totalW = measureLabel(wideToUtf8(nowRef), solo ? 22.f : 18.f, 700);
+            const float totalW = measureLyricWidthCached(nowRef, solo ? 22.f : 18.f, 700);
             const float sh = computeMarqueeShift(totalW, lbox.width, lyrics.lineAge, allowMarquee);
             h.i32(static_cast<int32_t>(std::lround(sh * 2.f)));
         }
         if (frame.activity && frame.activity->translation && !frame.live->translation.empty() && frame.live->translation != nowRef) {
-            const float subW = measureLabel(wideToUtf8(frame.live->translation), solo ? 14.f : 13.f, 500);
+            const float subW = measureLyricWidthCached(frame.live->translation, solo ? 14.f : 13.f, 500);
             const float subSh = computeMarqueeShift(subW, lbox.width, lyrics.lineAge, allowMarquee);
             h.i32(static_cast<int32_t>(std::lround(subSh * 2.f)));
         }

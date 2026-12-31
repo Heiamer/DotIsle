@@ -604,6 +604,43 @@ void testOrchestrateDeviceResumeAndActiveWarpRecovery() {
         CHECK(backoff.consecutiveFallbacks() == 0);
         CHECK(!rl::nextActiveWarpHardwareRecoveryMs(true, true, backoff, now).has_value());
     }
+
+    // 5. computeEarliestRecoveryWakeMs merges RenderRecoveryState backoff and independent WARP recovery
+    {
+        struct DummySlot {
+            rl::RenderRecoveryState recovery{rl::RenderRecoveryState::kDefaultSecondaryBackoffMs};
+            rl::HardwareRecoveryBackoff warpBackoff{};
+            bool active = true;
+            bool usingWarp = false;
+        };
+        std::vector<DummySlot> slots(2);
+        const uint64_t now = 50000;
+        // Slot 0: failed render backoff (100ms -> 50100)
+        slots[0].recovery.recordFailure(now, rl::kHrDxgiDeviceRemoved);
+        // Slot 1: independent WARP fallback (5000ms -> 55000)
+        slots[1].usingWarp = true;
+        slots[1].warpBackoff.recordWarpFallback(now);
+
+        auto earliest = rl::computeEarliestRecoveryWakeMs(
+            slots,
+            now,
+            [](const DummySlot& s) { return &s.recovery; },
+            [](const DummySlot& s, uint64_t t) {
+                return rl::nextActiveWarpHardwareRecoveryMs(s.active, s.usingWarp, s.warpBackoff, t);
+            });
+        CHECK(earliest.has_value() && *earliest == 50100);
+
+        // Once slot 0 recovers, slot 1's independent WARP recovery deadline (55000) is returned
+        slots[0].recovery.recordSuccess();
+        earliest = rl::computeEarliestRecoveryWakeMs(
+            slots,
+            now + 200,
+            [](const DummySlot& s) { return &s.recovery; },
+            [](const DummySlot& s, uint64_t t) {
+                return rl::nextActiveWarpHardwareRecoveryMs(s.active, s.usingWarp, s.warpBackoff, t);
+            });
+        CHECK(earliest.has_value() && *earliest == 55000);
+    }
     ++g_passed;
 }
 

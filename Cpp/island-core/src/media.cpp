@@ -1803,6 +1803,7 @@ void MusicPulse::poll(std::stop_token stop) {
             lock.unlock();
             std::array<float, 5> nextLevels{};
             // 仅在无锁区域包裹 WASAPI 调用异常，彻底消除 unique_lock 异常重入死锁风险
+            std::int64_t nextWaitMs = music_pulse::kEmptyMetersRefreshMs;
             try {
                 const auto now = Clock::now();
                 if (now >= refreshAt) {
@@ -1831,17 +1832,19 @@ void MusicPulse::poll(std::stop_token stop) {
                     // 设备切换或全部计量器失效时立即触发 150ms 防抖重建，消除最长 3 秒假死
                     refreshAt = now + std::chrono::milliseconds(refreshAction.nextRefreshDelayMs);
                 }
+                nextWaitMs = music_pulse::computeSampleWaitMs(!meters.empty(), refreshAction.nextRefreshDelayMs);
                 nextLevels = filter.step(outcome.peak);
             } catch (...) {
                 meters.clear();
                 enumerator.Reset();
                 filter.reset();
                 refreshAt = Clock::now() + std::chrono::milliseconds(music_pulse::kDeviceInvalidatedDebounceMs);
+                nextWaitMs = music_pulse::computeSampleWaitMs(false, music_pulse::kDeviceInvalidatedDebounceMs);
                 nextLevels = {};
             }
             lock.lock();
             if (source == active) levels = nextLevels;
-            signal.wait_for(lock, stop, 25ms, [&] { return source != active; });
+            signal.wait_for(lock, stop, std::chrono::milliseconds(nextWaitMs), [&] { return source != active; });
         }
     }
 }
