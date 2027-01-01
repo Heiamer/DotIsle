@@ -645,61 +645,71 @@ func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
 	heading60("上岛模块", x+22, y+18, 15, t.text, 180)
 	const rowH float32 = 60
 	drag := &a.islandModuleDrag60
+	dragSig := a.islandModuleDragSignal60()
 	for i, key := range a.islandDraft.order {
 		idx := i
 		modKey := key
 		label := islandModuleLabels60[key]
 		cursor := y + 52 + float32(i)*rowH
 		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(s.Position(s.Absolute), s.Left(x+16), s.Top(cursor+12), s.Width(24), s.Height(36), s.Radius(6), s.Cursor(s.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
-		var startY float32
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
 			case ui.PointerPress:
 				if ev.Button != 0 {
 					return
 				}
-				*drag = islandModuleDrag60{key: modKey, target: idx}
-				startY = ev.Window.Y
-				a.requestRebuild()
+				*drag = islandModuleDrag60{key: modKey, startY: ev.Window.Y, target: idx}
+				dragSig.Set(*drag)
 			case ui.PointerMove:
 				if drag.key != modKey {
 					return
 				}
-				drag.dy = ev.Window.Y - startY
+				drag.dy = ev.Window.Y - drag.startY
 				nextTarget := min(len(a.islandDraft.order)-1, max(0, idx+int(math.Round(float64(drag.dy/rowH)))))
 				if nextTarget != drag.target {
 					drag.target = nextTarget
-					a.requestRebuild()
 				}
+				dragSig.Set(*drag)
 			case ui.PointerRelease:
 				if drag.key == modKey {
 					a.moveIslandModule60(idx, drag.target)
 					*drag = islandModuleDrag60{}
+					dragSig.Set(*drag)
 					a.requestRebuild()
 				}
 			case ui.PointerCancel:
 				if drag.key == modKey {
 					*drag = islandModuleDrag60{}
+					dragSig.Set(*drag)
 					a.requestRebuild()
 				}
 			}
 		})
-		if drag.key != "" && drag.target == i {
-			ui.Box().Style(s.Position(s.Absolute), s.Left(x+44), s.Top(cursor+2), s.Width(w-66), s.Height(rowH-4), s.Radius(8), s.Background(Col(t.rowActive))).IgnoreInput(true)
-		} else if i > 0 {
+		if i > 0 {
 			rule60(t, x+22, cursor, w-44)
 		}
-		dotColor := t.muted
-		if drag.key == key {
-			handle.Style(s.Background(Col(t.rowActive)), s.Cursor(s.CursorGrabbing))
-			dotColor = t.blue
-		} else {
-			handle.Style(s.Hover(s.Background(Col(t.rowActive))))
-		}
+		ui.Box().Style(s.Position(s.Absolute), s.Left(x+44), s.Top(cursor+2), s.Width(w-66), s.Height(rowH-4), s.Radius(8), s.Background(func() s.Color {
+			state := dragSig.Get()
+			if state.key != "" && state.target == idx {
+				return Col(t.rowActive)
+			}
+			return s.Transparent
+		})).IgnoreInput(true)
+		handle.Style(s.Dynamic(func() s.Attr {
+			if dragSig.Get().key == modKey {
+				return s.Of(s.Background(Col(t.rowActive)), s.Cursor(s.CursorGrabbing))
+			}
+			return s.Of(s.Background(s.Transparent), s.Cursor(s.CursorGrab))
+		}), s.Hover(s.Background(Col(t.rowActive))))
 		handle.Children(func() {
 			for col := 0; col < 2; col++ {
 				for row := 0; row < 3; row++ {
-					ui.Box().Style(s.Position(s.Absolute), s.Left(8+float32(col)*5), s.Top(10+float32(row)*6.5), s.Width(2.5), s.Height(2.5), s.Radius(1.25), s.Background(Col(dotColor))).IgnoreInput(true)
+					ui.Box().Style(s.Position(s.Absolute), s.Left(8+float32(col)*5), s.Top(10+float32(row)*6.5), s.Width(2.5), s.Height(2.5), s.Radius(1.25), s.Background(func() s.Color {
+						if dragSig.Get().key == modKey {
+							return Col(t.blue)
+						}
+						return Col(t.muted)
+					})).IgnoreInput(true)
 				}
 			}
 		})
@@ -719,8 +729,19 @@ func (a *App) islandModules60(t *tokens60, x, y, w, h float32) {
 
 type islandModuleDrag60 struct {
 	key    string
+	startY float32
 	dy     float32
 	target int
+}
+
+// 拖拽提示仅更新绑定样式，避免整树重建取消指针捕获。
+func (a *App) islandModuleDragSignal60() *ui.Signal[islandModuleDrag60] {
+	if a.islandModuleDragSig60 == nil {
+		a.islandModuleDragSig60 = ui.NewSignal(a.islandModuleDrag60)
+	} else if a.islandModuleDragSig60.Peek() != a.islandModuleDrag60 {
+		a.islandModuleDragSig60.Set(a.islandModuleDrag60)
+	}
+	return a.islandModuleDragSig60
 }
 
 func (a *App) moveIslandModule60(from, to int) {
@@ -775,6 +796,9 @@ func (a *App) applyIsland60(only ...string) {
 		updates = slices.DeleteFunc(updates, func(update islandNativeUpdate60) bool {
 			return !slices.Contains(only, update.key)
 		})
+	}
+	for _, update := range updates {
+		a.clearDisabledModuleForNativeKey(update.key, update.value)
 	}
 	preFailures := []string{}
 	if quotaFailure != "" {

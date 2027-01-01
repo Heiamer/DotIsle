@@ -155,6 +155,7 @@ type App struct {
 	modulesFilter20       int // 扩展模块中心分类筛选: 0=全部, 1=影音与系统, 2=效率与桌面, 3=连接与智能, 4=健康与生态
 	nativeIslandPreview60 nativeIslandPreview60
 	islandModuleDrag60    islandModuleDrag60
+	islandModuleDragSig60 *ui.Signal[islandModuleDrag60]
 	islandDraft           islandDraft60
 	islandApplyDone       chan struct{}
 	usage60               usageTracker60
@@ -175,6 +176,9 @@ type App struct {
 	editTodoID           string
 	todoEditID60         string
 	todoEditDraft60      string
+	todoDraftSig60       *ui.Signal[string]
+	todoEditDraftSig60   *ui.Signal[string]
+	todoInputFocused60   bool
 	retainDisabledPage60 int
 	lastPending          string
 
@@ -495,9 +499,11 @@ func (a *App) SyncPrefsDiagnostics() {
 		"island":             a.Prefs.Island,
 		"alwaysOnTop":        a.Prefs.AlwaysOnTop,
 		"reminderSound":      a.Prefs.ReminderSound,
+		"mailNotifyMuted":    a.Prefs.MailNotifyMuted,
 		"controlCenterTheme": a.Prefs.ControlCenterTheme,
 		"fontScope":          a.Prefs.FontScope,
 	}
+	a.syncMailNotifyPref()
 	a.diagMu.Lock()
 	a.diagPrefsStatus = st
 	a.diagPrefsSnap = prefsSnap
@@ -919,12 +925,19 @@ func (a *App) navigate(page int) {
 func (a *App) dismissPageDialogs60() {
 	a.quotaRemove60, a.calendarForm.removing = "", ""
 	a.todoEditID60, a.todoEditDraft60 = "", ""
+	a.todoInputFocused60 = false
+	if a.todoEditDraftSig60 != nil {
+		a.todoEditDraftSig60.Set("")
+	}
 	a.musicStage.playing = false
 	a.musicStage.start = time.Time{}
 	if a.cityPrompt != nil && !a.cityPrompt.saving {
 		a.cityPrompt = nil
 	}
 	a.islandModuleDrag60 = islandModuleDrag60{}
+	if a.islandModuleDragSig60 != nil {
+		a.islandModuleDragSig60.Set(a.islandModuleDrag60)
+	}
 	if a.workflowEdit60.timer != nil {
 		a.closeWorkflow60()
 	}
@@ -1018,6 +1031,29 @@ func (a *App) savePrefs() bool {
 	return true
 }
 
+func (a *App) syncMailNotifyPref() {
+	if a == nil {
+		return
+	}
+	a.mailNotifyMuted.Store(a.Prefs.MailNotifyMuted)
+}
+
+func (a *App) setMailNotifyMuted(muted bool) {
+	if a == nil {
+		return
+	}
+	prev := a.Prefs.MailNotifyMuted
+	a.Prefs.MailNotifyMuted = muted
+	if !a.savePrefs() {
+		a.Prefs.MailNotifyMuted = prev
+		a.mailNotifyMuted.Store(prev)
+		a.Refresh()
+		return
+	}
+	a.mailNotifyMuted.Store(muted)
+	a.Refresh()
+}
+
 // confirmOverwriteCorruptPrefs backs up a corrupt preferences.json and then writes
 // the current in-memory preferences. Ordinary Save remains blocked while read-only.
 func (a *App) confirmOverwriteCorruptPrefs() error {
@@ -1102,6 +1138,7 @@ func (a *App) mirrorSettingToPreferencesWithOptions(key string, value any, syncR
 //   - Offline (!a.Connected): Go may atomically persist settings.json only when it
 //     is not corrupt; State C errors are never masked by CoreDefaultsMap().
 func (a *App) pushNative(key string, value any) {
+	a.clearDisabledModuleForNativeKey(key, value)
 	payload := map[string]any{"key": key, "value": value}
 	if key == "Animation" {
 		// The center presents one toggle for both native motion flags.

@@ -190,8 +190,17 @@ func (a *App) hasActiveModalDialog() bool {
 }
 
 // shouldRefreshForPacket 在静态设置页过滤仅因后台播放进度/逐字歌词/频谱心跳导致的无效整树重建，
-// 彻底消灭「后台放歌时静态设置页按钮和卡片一闪一闪」的现象；单元测试（a.Win == nil）始终放行。
+// 静态设置页过滤播放心跳；拖拽与待办输入保护在无窗口的测试环境中同样生效。
 func (a *App) shouldRefreshForPacket(state map[string]any, connected bool, connErr string) bool {
+	if a != nil {
+		if a.islandModuleDrag60.key != "" {
+			return false
+		}
+		if (a.Page == PageFocus60 || a.Page == PageTodos || a.Page == PageHome) &&
+			(a.todoEditID60 != "" || a.todoInputFocused60 || strings.TrimSpace(a.todoDraft60) != "") {
+			return false
+		}
+	}
 	if a == nil || a.Win == nil {
 		if a != nil {
 			a.lastPacketDigest60 = ""

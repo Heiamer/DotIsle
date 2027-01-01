@@ -38,3 +38,46 @@ func TestUnreadablePreferencesReportsError(t *testing.T) {
 		t.Fatal("read failure must not be treated as a missing file")
 	}
 }
+
+func TestMailNotifyMutedPersistenceAndLegacyDefault(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "preferences.json")
+
+	// 旧版配置不含 mailNotifyMuted 字段时默认开启（muted=false）
+	if err := os.WriteFile(path, []byte(`{"schema":3,"dark":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := Load(path)
+	if err != nil {
+		t.Fatalf("load legacy prefs: %v", err)
+	}
+	if legacy.MailNotifyMuted {
+		t.Fatal("legacy preferences without mailNotifyMuted should default to enabled (muted=false)")
+	}
+
+	// 关闭新邮件上岛（muted=true）并重新加载后保持 true
+	legacy.MailNotifyMuted = true
+	if err := Save(path, &legacy); err != nil {
+		t.Fatalf("save muted=true: %v", err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("reload muted=true: %v", err)
+	}
+	if !reloaded.MailNotifyMuted {
+		t.Fatal("MailNotifyMuted=true did not persist across reload")
+	}
+
+	// 恢复开启（muted=false）并重新加载后保持 false
+	reloaded.MailNotifyMuted = false
+	if err := Save(path, &reloaded); err != nil {
+		t.Fatalf("save muted=false: %v", err)
+	}
+	reloaded2, err := Load(path)
+	if err != nil {
+		t.Fatalf("reload muted=false: %v", err)
+	}
+	if reloaded2.MailNotifyMuted {
+		t.Fatal("MailNotifyMuted=false did not persist across reload")
+	}
+}

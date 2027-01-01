@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,13 +13,27 @@ import (
 	"dotisle/settings/mailbox"
 )
 
+// mailSaveAttachmentFunc 默认指向 mailbox.SaveAttachment，便于单元测试注入附件拉取行为。
+var mailSaveAttachmentFunc = func(ctx context.Context, account mailbox.Account, folder string, validity, uid uint32, file mailbox.Attachment, w io.Writer) error {
+	return mailbox.SaveAttachment(ctx, account, folder, validity, uid, file, w)
+}
+
 // mailDraftRef is the server draft being edited, removed once it is replaced.
 type mailDraftRef struct {
 	folder        string
 	validity, uid uint32
 }
 
+func (m *mailState) cleanupComposeTempDir() {
+	if m.composeTempDir != "" {
+		_ = os.RemoveAll(m.composeTempDir)
+		m.composeTempDir = ""
+	}
+}
+
 func (m *mailState) resetCompose() {
+	m.composeSendSeq++
+	m.cleanupComposeTempDir()
 	m.composeTo, m.composeCc, m.composeBcc, m.composeSubject, m.composeBody = "", "", "", "", ""
 	m.composeInReplyTo, m.composeStart, m.composeFiles = "", "", nil
 	m.composeMore, m.discarding, m.composeDraft = false, false, mailDraftRef{}
@@ -82,14 +98,127 @@ func (m *mailState) forward(msg mailbox.Message) {
 	})
 }
 
-func (m *mailState) editDraft(read *mailRead) {
+func (m *mailState) editDraft(read *mailRead) bool {
+	if !read.canEditDraft() {
+		return false
+	}
 	msg := read.message
 	m.startCompose(func() {
 		m.composeTo, m.composeCc, m.composeBcc = msg.To, msg.Cc, msg.Bcc
 		m.composeSubject, m.composeBody = msg.Subject, m.readText(msg.UID)
-		if len(read.attachments) == 0 {
+		if len(read.attachments) == 0 && read.account != nil {
 			m.composeDraft = mailDraftRef{read.account.box(), read.validity, msg.UID}
 		}
+	})
+	return true
+}
+
+func (a *App) editDraft(read *mailRead) {
+	m := &a.mail
+	if !read.canEditDraft() || m.sending {
+		return
+	}
+	if len(read.attachments) == 0 {
+		m.editDraft(read)
+		a.Refresh()
+		return
+	}
+	entry := read.account
+	if entry == nil || entry.ctx == nil {
+		m.editDraft(read)
+		a.pushToast("草稿包含附件且当前账户离线，已保留服务器原草稿，请重新添加附件或到网页版编辑。")
+		a.Refresh()
+		return
+	}
+	folder := entry.box()
+	attachments := slices.Clone(read.attachments)
+	m.composeSendSeq++
+	seq := m.composeSendSeq
+	m.sending = true
+	a.pushToast("正在加载草稿附件…")
+	a.Refresh()
+	ctx, cancel := context.WithTimeout(entry.ctx, 2*time.Minute)
+	a.startAsync(func() {
+		defer cancel()
+		dir, err := os.MkdirTemp("", "dotisle-draft-*")
+		queued := false
+		defer func() {
+			if !queued && dir != "" {
+				_ = os.RemoveAll(dir)
+			}
+		}()
+		var staged []string
+		if err == nil {
+			usedNames := map[string]bool{}
+			for i, file := range attachments {
+				name := strings.TrimSpace(filepath.Base(file.Name))
+				if name == "" || name == "." || name == ".." {
+					name = fmt.Sprintf("attachment-%d", i+1)
+				}
+				ext := filepath.Ext(name)
+				stem := strings.TrimSuffix(name, ext)
+				for suffix := 2; usedNames[strings.ToLower(name)]; suffix++ {
+					name = fmt.Sprintf("%s-%d%s", stem, suffix, ext)
+				}
+				usedNames[strings.ToLower(name)] = true
+				dst := filepath.Join(dir, name)
+				if fetchErr := writeMailAttachment(ctx, dst, func(fctx context.Context, f *os.File) error {
+					return mailSaveAttachmentFunc(fctx, entry.account, folder, read.validity, read.message.UID, file, f)
+				}); fetchErr != nil {
+					err = fetchErr
+					break
+				}
+				staged = append(staged, dst)
+			}
+		}
+		if err != nil && dir != "" {
+			_ = os.RemoveAll(dir)
+			dir = ""
+			staged = nil
+		}
+		a.applyAsync(func() {
+			if m.composeSendSeq != seq {
+				if dir != "" {
+					_ = os.RemoveAll(dir)
+				}
+				return
+			}
+			m.sending = false
+			if m.account(entry.account.ID()) != entry || m.read != read {
+				if dir != "" {
+					_ = os.RemoveAll(dir)
+				}
+				a.Refresh()
+				return
+			}
+			if !m.editDraft(read) {
+				if dir != "" {
+					_ = os.RemoveAll(dir)
+				}
+				a.Refresh()
+				return
+			}
+			if err != nil {
+				// 附件未能完整暂存，严禁绑定 composeDraft，防止 finishCompose 误 Purge 服务器原草稿
+				m.composeDraft = mailDraftRef{}
+				a.pushToast("部分草稿附件未能加载，已保留服务器原草稿，请重新添加附件或到网页版编辑。")
+				a.Refresh()
+				return
+			}
+			m.composeTempDir = dir
+			m.composeFiles = staged
+			m.composeDraft = mailDraftRef{folder, read.validity, read.message.UID}
+			m.composeStart = m.composeText()
+			a.Refresh()
+		})
+		queued = true
+	}, func(any) {
+		if m.composeSendSeq != seq {
+			return
+		}
+		m.sending = false
+		a.pushToast("加载草稿附件时发生内部异常，原草稿已保留。")
+		a.Refresh()
 	})
 }
 
@@ -133,7 +262,31 @@ func (m *mailState) outgoing() mailbox.OutgoingMail {
 func (a *App) finishCompose(entry *mailAccountState, run func(context.Context) (string, error)) {
 	m := &a.mail
 	draft := m.composeDraft
+	// 发送任务接管目录，避免收起、重置或移除账户时删除尚在读取的附件。
+	tempDir := m.composeTempDir
+	m.composeTempDir = ""
+	m.composeSendSeq++
+	seq := m.composeSendSeq
 	m.sending, m.discarding = true, false
+	complete := func() bool {
+		if m.composeSendSeq != seq {
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
+			}
+			return false
+		}
+		m.sending = false
+		if m.account(entry.account.ID()) != entry {
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
+			}
+			if m.composeFrom == entry.account.ID() {
+				m.closeCompose()
+			}
+			return false
+		}
+		return true
+	}
 	a.Refresh()
 	ctx, cancel := context.WithTimeout(entry.ctx, 90*time.Second)
 	a.startAsync(func() {
@@ -143,13 +296,16 @@ func (a *App) finishCompose(entry *mailAccountState, run func(context.Context) (
 			_ = mailbox.Purge(ctx, entry.account, draft.folder, draft.validity, []uint32{draft.uid})
 		}
 		a.applyAsync(func() {
-			if m.account(entry.account.ID()) != entry {
+			if !complete() {
 				return
 			}
-			m.sending = false
 			if err != nil {
+				m.composeTempDir = tempDir
 				a.pushToast(err.Error())
 				return
+			}
+			if tempDir != "" {
+				_ = os.RemoveAll(tempDir)
 			}
 			m.closeCompose()
 			a.pushToast(done)
@@ -159,15 +315,22 @@ func (a *App) finishCompose(entry *mailAccountState, run func(context.Context) (
 			}
 		})
 	}, func(any) {
-		m.sending = false
+		if !complete() {
+			return
+		}
+		m.composeTempDir = tempDir
 		a.pushToast("处理邮件时发生内部异常，内容仍在，请重试。")
 	})
 }
 
 func (a *App) sendComposedMail() {
 	m := &a.mail
+	if m.sending {
+		return
+	}
 	entry := m.account(m.composeFrom)
-	if entry == nil || entry.ctx == nil || m.sending {
+	if entry == nil || entry.ctx == nil {
+		a.pushToast("发件账户已不存在，请重新选择账户后再试。")
 		return
 	}
 	out := m.outgoing()
@@ -198,8 +361,12 @@ func (a *App) sendComposedMail() {
 
 func (a *App) saveMailDraft() {
 	m := &a.mail
+	if m.sending {
+		return
+	}
 	entry := m.account(m.composeFrom)
-	if entry == nil || entry.ctx == nil || m.sending {
+	if entry == nil || entry.ctx == nil {
+		a.pushToast("发件账户已不存在，请重新选择账户后再试。")
 		return
 	}
 	out, folder := m.outgoing(), entry.folderFor(mailbox.RoleDrafts)
@@ -260,6 +427,7 @@ func writeMailAttachment(ctx context.Context, path string, fetch func(context.Co
 		return err
 	}
 	defer os.Remove(f.Name())
+	defer f.Close()
 	err = fetch(ctx, f)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr

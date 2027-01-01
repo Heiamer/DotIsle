@@ -31,12 +31,12 @@ const (
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动、天气与备份。", "开机 开机启动 所在城市 城市 天气 降水 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 恢复尺寸 快速提醒 降雪 字体加载"},
+		{4, "启动与窗口", "启动、天气与备份。", "开机 开机启动 所在城市 城市 天气 降水 开场动画 托盘 关闭 隐藏 启动页 用机时长 快速提醒 降雪"},
 		{0, "外观与主题", "选择明暗主题、动态取色、对比度与动效。", "颜色 深色 壁纸 背景 莫奈 减少动态效果 增强颜色对比 取色来源 自定义"},
 		{tabHotkeys60, "快捷键", "录制、清空或恢复全局快捷键。", "全局快捷键 热键 录制 剪贴板 暂存架 专注计时 快速入会 AI 会话"},
 	}},
 	{"灵动岛", "island", []settingSection{
-		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊"},
+		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊 紧凑 紧凑尺寸 恢复尺寸 字体 选择字体 更改字体 字体加载"},
 		{129, "材质与取色", "设置胶囊和展开卡片的材质与颜色。", "耀光玻璃 亚克力 莫奈 动态取色 透明度"},
 		{130, "多屏与交互", "调整常驻、悬停、拖动、手势、多屏和系统状态提示。", "交互 提示 托盘 位置 教程 cpu 时间 电量 滑动 全屏 自动隐藏 游戏 多屏 副屏"},
 		{131, "光效与动效", "调整光效、形变曲线和圆角。", "动画 高光 过渡"},
@@ -44,7 +44,7 @@ var settingsCategories = []settingCategory{
 	}},
 	{"音乐与歌词", "music_note", []settingSection{
 		{132, "播放器与同步", "选择媒体来源，调整同步偏移。", "浏览器 媒体源 播放器 歌词延时"},
-		{1, "歌词与本地文件", "设置翻译、高亮和本地歌词匹配。", "翻译 逐字 歌词路径 歌词柔光 LRC"},
+		{1, "歌词与本地文件", "设置翻译、高亮和本地歌词匹配。", "翻译 逐字 歌词路径 LRC"},
 	}},
 	{"通知与提醒", "bell", []settingSection{
 		{2, "应用通知", "配置通知的接收、筛选与历史保留。", "屏蔽 暂停 允许列表 清理 收件箱 验证码"},
@@ -266,7 +266,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 		searchBox.Style(s.BorderWidth(1), s.BorderColor(Col(t.border)))
 	}
 	icon60("search", ox+24, oy+56, 15, t.secondary).IgnoreInput(true)
-	querySig := ui.NewSignal(state.query)
+	querySig := a.namedStringSignal("settings-panel-search", state.query)
 	ui.TextInputBase(querySig).
 		Placeholder("搜索设置…").
 		OnChange(func() {
@@ -288,7 +288,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 				return true
 			}
 			return false
-		}).Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
+		}).Key("settings-panel-search").Style(s.Position(s.Absolute), s.Left(ox+47), s.Top(oy+57), s.Width(w-68), s.Height(19), s.FixedLineHeight(19), s.Font(textFamily60("搜索设置")), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).Label("搜索设置")
 
 	query := strings.TrimSpace(state.query)
 	top := oy + 96

@@ -39,6 +39,7 @@ func TestLoopCFullSubsystemDataFilesBackupAndRestore(t *testing.T) {
 		"extensions-v1.json":      `[{"id":"ext.test","enabled":true,"apiKey":"sk-should-strip-999"}]`,
 		"history.json":            `[{"id":"h1","kind":"timer","title":"Finished"}]`,
 		"notification_inbox.json": `[{"id":"ni1","title":"Standup in 5m"}]`,
+		"center-layout.json":      `{"sidebar":"expanded","overviewView":"cards","disabledModules":{"shelf":false}}`,
 	}
 	for name, body := range sampleFiles {
 		if err := os.WriteFile(filepath.Join(srcDir, name), []byte(body), 0o600); err != nil {

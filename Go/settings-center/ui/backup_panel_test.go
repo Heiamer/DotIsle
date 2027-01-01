@@ -269,6 +269,9 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 		restored.Dark = true
 		restored.Monet = false
 		restored.ControlCenterTheme = "Gallery"
+		if err := prefs.SaveCenterLayout(filepath.Join(dataDir, "center-layout.json"), prefs.CenterLayout{DisabledModules: map[string]bool{"mail": true}}); err != nil {
+			return nil, err
+		}
 		if err := prefs.Save(prefsPath, &restored); err != nil {
 			return nil, err
 		}
@@ -289,8 +292,11 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 		t.Fatalf("expected in-memory prefs hot-reloaded after import, got dark=%v monet=%v theme=%q",
 			a.Prefs.Dark, a.Prefs.Monet, a.Prefs.ControlCenterTheme)
 	}
-	if a.overview.loaded || a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
+	if a.overview.loaded || !a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
 		t.Fatal("expected cached local store flags to reset after import hot-reload")
+	}
+	if !a.layout.DisabledModules["mail"] {
+		t.Fatal("导入后的邮箱禁用标记未立即热重载")
 	}
 
 	// 修改另一偏好并保存：不得用旧内存覆写刚恢复的 Dark/Monet/ControlCenterTheme
@@ -320,6 +326,9 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 			return nil, err
 		}
 		_ = os.Remove(filepath.Join(dataDir, "settings.json"))
+		if err := os.Remove(filepath.Join(dataDir, "center-layout.json")); err != nil {
+			return nil, err
+		}
 		return map[string]any{
 			"success":      true,
 			"reset":        true,
@@ -337,8 +346,11 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 		t.Fatalf("expected in-memory prefs reloaded to defaults after factory reset, got dark=%v monet=%v theme=%q",
 			a.Prefs.Dark, a.Prefs.Monet, a.Prefs.ControlCenterTheme)
 	}
-	if a.overview.loaded || a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
+	if a.overview.loaded || !a.layoutLoaded || a.islandDraft.loaded || a.startupSettingsLoaded {
 		t.Fatal("expected cached local store flags to reset after factory reset reload")
+	}
+	if a.layout.DisabledModules["mail"] {
+		t.Fatal("恢复出厂后的旧邮箱禁用标记未清除")
 	}
 	a.Prefs.WordHighlight = false
 	if !a.savePrefs() {

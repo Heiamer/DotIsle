@@ -192,6 +192,19 @@ static void testTaskbarFittsAndAvoidance() {
     CHECK(std::abs(smallDock.taskbarHeightDp - 32.0) < 0.1);
     auto smallGeom = computeTaskbarGeometry(smallDock, false, 340.0f);
     CHECK(smallGeom.capsule.height <= 30.f);
+
+    // 7. 缺陷 #10：Full 档位但可用空间在 [260, 340) 之间时，胶囊宽度必须按 effectiveCapsuleWidthDp 收窄，禁止溢出遮挡应用图标
+    probe.taskbar = {0, 1032, 1920, 1080};
+    probe.tray = RECT{1720, 1032, 1920, 1080};
+    probe.appIcons = RECT{290, 1032, 1500, 1080}; // 左侧可用空间约 290dp，属于 Full 档但 < 340dp
+    auto constrainedFullDock = computeDockPlacement(probe, L"Left", 0.0, taskbarCanvasWidth, 340.0, 404.0, 1.0, true);
+    CHECK(constrainedFullDock.spaceTier == TaskbarSpaceTier::Full);
+    CHECK(constrainedFullDock.effectiveCapsuleWidthDp > 0.0);
+    CHECK(constrainedFullDock.effectiveCapsuleWidthDp < 340.0);
+    auto constrainedFullGeom = computeTaskbarGeometry(constrainedFullDock, false, 340.0f);
+    CHECK(constrainedFullGeom.showControls);
+    CHECK(constrainedFullGeom.capsule.width <= static_cast<float>(constrainedFullDock.effectiveCapsuleWidthDp) + 0.5f);
+    CHECK(constrainedFullGeom.capsule.width < 340.0f);
 }
 
 static void testHandleLeakZeroRegression() {

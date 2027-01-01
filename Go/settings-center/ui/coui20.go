@@ -411,6 +411,8 @@ func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 		label60("查找页面、功能与设置", x+78, 21, 12.5, t.muted, 400, max(100, actionsRight-x-150))
 		Button60(t, "取消搜索", actionsRight-64, barY, 64, barH, "取消", "", ButtonKindSecondary, true, func() {
 			a.topSearchQuery20 = ""
+			a.namedStringSignal("top-search-20", "")
+			a.requestRebuild()
 		})
 		return
 	}
@@ -424,10 +426,10 @@ func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 }
 
 func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
-	query := ui.NewSignal(a.topSearchQuery20)
+	query := a.namedStringSignal("top-search-20", a.topSearchQuery20)
 	searchBox := crychicinput.SearchInput(query, crychicinput.SearchInputOptions{
 		Placeholder: "搜索功能与设置",
-	}).Style(
+	}).Key("top-search-20").Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
 		s.Radius(h/2), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t),
 		s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)),
@@ -488,9 +490,9 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(130)
 		}},
-		{"灵动岛材质、光效与排版", "调整胶囊尺寸、磨砂玻璃/液态玻璃、光效与弹簧曲线", "材质 磨砂 液态 玻璃 莫奈 取色 光效 动效 尺寸 排版 灵动岛", "页面", func() {
+		{"灵动岛材质、光效与排版", "调整胶囊尺寸、字体、磨砂玻璃/液态玻璃、光效与弹簧曲线", "材质 磨砂 液态 玻璃 莫奈 取色 光效 动效 尺寸 排版 紧凑 紧凑尺寸 恢复尺寸 字体 选择字体 更改字体 字体加载 灵动岛", "页面", func() {
 			a.topSearchQuery20 = ""
-			a.openUnifiedIslandSetting(129)
+			a.openUnifiedIslandSetting(128)
 		}},
 		{"播放进度样式", "在动效预演中设置进度条和滑块", "进度条 滑块 音乐卡片", "页面", func() {
 			a.topSearchQuery20 = ""

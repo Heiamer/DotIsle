@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -60,7 +61,10 @@ type mailState struct {
 	composeSubject, composeBody                       string
 	composeInReplyTo, composeStart                    string
 	composeFiles                                      []string
+	composeTempDir                                    string
 	composeDraft                                      mailDraftRef
+	composeSendSeq                                    uint64
+	lastReadScrollKey                                 string
 	picked                                            map[uint32]bool
 	purge                                             []uint32 // 已点过一次「彻底删除」的邮件
 	managing, adding, working, unreadable, confirming bool
@@ -113,6 +117,12 @@ type mailRead struct {
 	preview       *mailbox.SealedPreview
 	extractedCode string
 	attachments   []mailbox.Attachment
+	loaded        bool
+	loadErr       bool
+}
+
+func (r *mailRead) canEditDraft() bool {
+	return r != nil && r.loaded && !r.loadErr
 }
 
 func isCodeLikeMessage(msg mailbox.Message) bool {
@@ -198,6 +208,7 @@ func (a *App) syncMailRuntime(connected bool) {
 }
 
 func (a *App) startMail() {
+	a.syncMailNotifyPref()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.mail.ctx, a.mail.cancel = ctx, cancel
 	a.mailCancelMu.Lock()
@@ -235,11 +246,14 @@ func (a *App) CancelMailWorkers() {
 func (a *App) StopMail() {
 	a.CancelMailWorkers()
 	a.mail.closeRead()
+	a.mail.closeCompose()
+	a.namedScroll(mailLetterScrollKey).ScrollTo(0, 0)
 	if a.mail.cancel != nil {
 		a.mail.cancel()
 	}
 	a.mailOpen = false
-	a.mail = mailState{}
+	// 保留操作序号，防止重启邮箱后旧回调与新任务序号碰撞。
+	a.mail = mailState{composeSendSeq: a.mail.composeSendSeq}
 }
 
 func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
@@ -251,6 +265,20 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 	}
 	a.mail.accounts = append(a.mail.accounts, entry)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				errMsg := fmt.Sprintf("邮箱同步异常已自动降级: %v", r)
+				mygo.RunOnMain(func() {
+					if ctx.Err() != nil || a.mail.account(account.ID()) != entry {
+						return
+					}
+					entry.status = errMsg
+					if a.mailOpen || a.Page == PageMail60 {
+						a.Refresh()
+					}
+				})
+			}
+		}()
 		var cursor mailbox.InboxCursor
 		if initial != nil {
 			cursor.Observe(*initial)
@@ -448,12 +476,26 @@ func (a *App) removeMail(entry *mailAccountState) {
 	m.confirming, m.unreadable = false, false
 	m.status = ""
 	if entry != nil {
+		removedID := entry.account.ID()
 		m.closeRead()
+		if m.composeFrom == removedID {
+			wasSending := m.sending
+			wasComposing := m.composing || m.composeDirty()
+			m.closeCompose()
+			if wasSending {
+				a.pushToast("已移除发件账户，当前发送/存草稿已取消。")
+			} else if wasComposing {
+				a.pushToast("已移除发件账户，写信窗口已重置。")
+			}
+		}
 		entry.cancel()
 		m.accounts = slices.DeleteFunc(m.accounts, func(x *mailAccountState) bool { return x == entry })
 		m.activeID = ""
 		if len(m.accounts) != 0 {
 			m.selectAccount(m.accounts[0].account.ID())
+			a.mailOpen = a.mailOpen && a.Page != PageMail60
+		} else if a.Page == PageMail60 {
+			a.mailOpen = false
 		}
 		m.accountPage = min(m.accountPage, max(0, (len(m.accounts)-1)/mailPageSize))
 	}
@@ -489,6 +531,8 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 	folder := entry.box()
 	read := &mailRead{account: entry, message: message, validity: entry.validity, cancel: cancel, status: "正在加载邮件…"}
 	m.read = read
+	m.lastReadScrollKey = fmt.Sprintf("%s:%d", entry.account.ID(), message.UID)
+	a.namedScroll(mailLetterScrollKey).ScrollTo(0, 0)
 	a.startAsync(func() {
 		defer cancel()
 		letter, err := mailbox.Read(ctx, entry.account, folder, read.validity, message.UID)
@@ -506,10 +550,13 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 			read.attachments = letter.Attachments
 			switch {
 			case err != nil:
+				read.loaded, read.loadErr = false, true
 				read.status = "暂时无法读取正文，请刷新收件箱后重试。"
 			case preview == nil:
+				read.loaded, read.loadErr = true, false
 				read.status = "这封邮件没有文字内容。"
 			default:
+				read.loaded, read.loadErr = true, false
 				read.preview, read.status, read.extractedCode = preview, "", code
 				if code != "" {
 					m.recordCode(code, mailSubject(message), entry.account.Address, time.Now())
@@ -520,6 +567,7 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 		if (!a.mailOpen && !m.inlineRead) || !m.acceptsRead(read) {
 			return
 		}
+		read.loaded, read.loadErr = false, true
 		read.status = "读取邮件时发生内部异常，请刷新收件箱后重试。"
 	})
 }

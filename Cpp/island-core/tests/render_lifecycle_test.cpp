@@ -643,6 +643,106 @@ void testOrchestrateDeviceResumeAndActiveWarpRecovery() {
     ++g_passed;
 }
 
+void testIslandFontFamilyResolutionAndSharedHardwareWarpRecovery() {
+    using namespace island::render_lifecycle;
+    // 1. Issue #2: IslandFontFamily 解析（默认回退链 vs 自定义系统字体）
+    {
+        const auto jp = resolveIslandFontFamily(L"", L"夜の向こう");
+        CHECK(jp.family == L"Noto Sans JP" && !jp.useSystemCollection);
+
+        const auto zh = resolveIslandFontFamily(L"", L"晚风经过海岸");
+        CHECK(zh.family == L"Noto Sans SC" && !zh.useSystemCollection);
+
+        const auto en = resolveIslandFontFamily(L"", L"Afterglow - DotIsle");
+        CHECK(en.family == L"Google Sans Flex" && !en.useSystemCollection);
+
+        // 恢复默认（写入 "Noto Sans SC" 或 "默认"）时同样回退到默认链
+        const auto resetEn = resolveIslandFontFamily(L"Noto Sans SC", L"Hello World");
+        CHECK(resetEn.family == L"Google Sans Flex" && !resetEn.useSystemCollection);
+        const auto resetJp = resolveIslandFontFamily(L"  默认字体  ", L"あいう");
+        CHECK(resetJp.family == L"Noto Sans JP" && !resetJp.useSystemCollection);
+
+        // 自定义系统字体优先使用且走系统字体集合
+        const auto custom = resolveIslandFontFamily(L"  Microsoft YaHei  ", L"Hello 晚风");
+        CHECK(custom.family == L"Microsoft YaHei" && custom.useSystemCollection);
+
+        // 指定内置非默认字体（Google Sans Flex / Noto Sans JP）走私有字体集合
+        const auto bundled = resolveIslandFontFamily(L"Google Sans Flex", L"晚风经过海岸");
+        CHECK(bundled.family == L"Google Sans Flex" && !bundled.useSystemCollection);
+        CHECK(!resolveIslandFontFamily(L"Space Mono", L"音乐").useSystemCollection);
+        CHECK(!resolveIslandFontFamily(L"Doto", L"音乐").useSystemCollection);
+    }
+
+    // 2. Issue #6: 副屏从私有 WARP 切回共享硬件设备后，释放残留 WARP 设备、重置退避，连续 60 帧重建次数为 0
+    {
+        HardwareRecoveryBackoff backoff;
+        backoff.recordWarpFallback(1000);
+        bool hasRetained = true;
+        bool retainedWarp = true;
+        bool droppedRetained = false;
+
+        const auto outcome = orchestrateDeviceResume(
+            /*ownsDevice=*/false,
+            backoff,
+            10000,
+            [&]() { return hasRetained; },
+            [&]() { return retainedWarp; },
+            []() { return kHrOk; },
+            [&]() { hasRetained = false; retainedWarp = false; droppedRetained = true; },
+            []() {},
+            []() {},
+            []() { return false; },
+            []() { return false; },
+            []() { return false; },
+            []() { return true; },
+            /*sharedDeviceIsWarp=*/false);
+
+        CHECK(outcome.succeeded);
+        CHECK(!outcome.usingWarp);
+        CHECK(droppedRetained);
+        CHECK(!hasRetained);
+        CHECK(backoff.consecutiveFallbacks() == 0);
+
+        int rebuildsOver60Frames = 0;
+        for (int frame = 0; frame < 60; ++frame) {
+            const uint64_t nowMs = 10000 + static_cast<uint64_t>(frame) * 16u;
+            if (shouldAttemptActiveWarpHardwareRecovery(/*rendererActive=*/true, outcome.usingWarp, backoff, nowMs)) {
+                ++rebuildsOver60Frames;
+            }
+        }
+        CHECK(rebuildsOver60Frames == 0);
+    }
+
+    // 3. 若共享设备本身仍是 WARP，仍需释放副屏私有残留设备并如实报告 usingWarp = true
+    {
+        HardwareRecoveryBackoff backoff;
+        backoff.recordWarpFallback(2000);
+        bool hasRetained = true;
+        bool retainedWarp = true;
+        const auto outcome = orchestrateDeviceResume(
+            /*ownsDevice=*/false,
+            backoff,
+            20000,
+            [&]() { return hasRetained; },
+            [&]() { return retainedWarp; },
+            []() { return kHrOk; },
+            [&]() { hasRetained = false; retainedWarp = false; },
+            []() {},
+            []() {},
+            []() { return false; },
+            []() { return false; },
+            []() { return false; },
+            []() { return true; },
+            /*sharedDeviceIsWarp=*/true);
+        CHECK(outcome.succeeded);
+        CHECK(outcome.usingWarp);
+        CHECK(!hasRetained);
+        CHECK(backoff.inBackoff(20000));
+        CHECK(!shouldAttemptActiveWarpHardwareRecovery(true, outcome.usingWarp, backoff, 20016));
+    }
+    ++g_passed;
+}
+
 } // namespace
 
 int main() {
@@ -657,6 +757,7 @@ int main() {
     testModalMenuLifecycleUnwindOnShutdown();
     testLyricsPipeLineBufferAndTimeout();
     testOrchestrateDeviceResumeAndActiveWarpRecovery();
+    testIslandFontFamilyResolutionAndSharedHardwareWarpRecovery();
     std::printf("render_lifecycle_test: %d/%d groups PASSED\n", g_passed, g_passed);
     return 0;
 }

@@ -51,7 +51,7 @@ func (a *App) todoListCard60(t *tokens60, x, y, w, h float32) {
 
 	const inputH float32 = 38
 	inputY := y + 60
-	todoInput60(t, x+16, inputY, w-32-76, inputH, "添加新待办", "添加新待办…", &a.todoDraft60, func() { a.sendFocusTodo60(date) })
+	todoInputKeyed60(t, x+16, inputY, w-32-76, inputH, "focus-todo-add", "添加新待办", "添加新待办…", &a.todoDraft60, &a.todoDraftSig60, &a.todoInputFocused60, func() { a.sendFocusTodo60(date) })
 	Button60(t, "todo-submit", x+w-16-68, inputY, 68, inputH, "添加", "", ButtonKindPrimary, true, func() {
 		if strings.TrimSpace(a.todoDraft60) != "" {
 			a.sendFocusTodo60(date)
@@ -200,7 +200,7 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 			s.Radius(themes.RadiusControl60), s.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha)),
 		).Children(func() {
 			inputW := max(float32(100), w-124)
-			todoInput60(t, 8, (h-30)/2, inputW, 30, "编辑待办标题", "输入待办标题…", &a.todoEditDraft60, func() {
+			todoInputKeyed60(t, 8, (h-30)/2, inputW, 30, "focus-todo-edit-"+todo.ID, "编辑待办标题", "输入待办标题…", &a.todoEditDraft60, &a.todoEditDraftSig60, &a.todoInputFocused60, func() {
 				a.saveEditedFocusTodo60(todo)
 			})
 			Button60(t, "todo-edit-save-"+todo.ID, w-108, (h-28)/2, 48, 28, "保存", "", ButtonKindPrimary, true, func() {
@@ -233,6 +233,7 @@ func (a *App) todoListRow60(t *tokens60, todo goTodo, x, y, w, h float32, date s
 				a.focusTaskID60 = todo.ID
 				a.todoFilter60 = 0
 				a.focusView60 = 0
+				a.requestRebuild()
 			}
 		})
 		rowBtn.Children(func() {
@@ -395,12 +396,19 @@ func parseTodoColor60(text string) uint32 {
 func (a *App) startEditFocusTodo60(todo goTodo) {
 	a.todoEditID60 = todo.ID
 	a.todoEditDraft60 = todo.Title
+	if a.todoEditDraftSig60 != nil {
+		a.todoEditDraftSig60.Set(todo.Title)
+	}
 	a.requestRebuild()
 }
 
 func (a *App) cancelEditFocusTodo60() {
 	a.todoEditID60 = ""
 	a.todoEditDraft60 = ""
+	a.todoInputFocused60 = false
+	if a.todoEditDraftSig60 != nil {
+		a.todoEditDraftSig60.Set("")
+	}
 	a.requestRebuild()
 }
 
@@ -423,13 +431,12 @@ func (a *App) saveEditedFocusTodo60(todo goTodo) {
 		"daily":   todo.Daily,
 		"color":   color,
 	}
-	a.todoEditID60 = ""
-	a.todoEditDraft60 = ""
 	if a.onCommand != nil {
+		a.cancelEditFocusTodo60()
 		a.onCommand("todoSave", payload)
-		a.requestRebuild()
 		return
 	}
+	a.cancelEditFocusTodo60()
 	a.startAsync(func() {
 		reply, err := island.Request("todoSave", payload)
 		a.applyAsync(func() {
@@ -444,8 +451,7 @@ func (a *App) deleteFocusTodo60(todo goTodo) {
 		a.focusTaskID60 = ""
 	}
 	if a.todoEditID60 == todo.ID {
-		a.todoEditID60 = ""
-		a.todoEditDraft60 = ""
+		a.cancelEditFocusTodo60()
 	}
 	a.command("todoDelete", map[string]any{"id": todo.ID})
 }
@@ -457,6 +463,9 @@ func (a *App) sendFocusTodo60(date string) {
 	}
 	payload := map[string]any{"id": "", "title": title, "date": date, "time": "", "content": "", "daily": false, "color": "#0088FF"}
 	a.todoDraft60 = ""
+	if a.todoDraftSig60 != nil {
+		a.todoDraftSig60.Set("")
+	}
 	a.startAsync(func() {
 		reply, err := island.Request("todoSave", payload)
 		a.applyAsync(func() {

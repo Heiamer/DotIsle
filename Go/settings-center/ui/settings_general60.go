@@ -12,7 +12,6 @@ type generalTarget60 uint8
 
 const (
 	generalDaily60 generalTarget60 = iota + 1
-	generalIsland60
 	generalBackup60
 )
 
@@ -21,8 +20,6 @@ func (a *App) revealGeneralSearch60(query string) {
 	case containsFold("所在城市 天气 降水 降雪 用机时长", query):
 		a.general60.dailyOpen = true
 		a.settingsPanel.generalTarget = generalDaily60
-	case containsFold("紧凑尺寸 恢复尺寸 字体加载 选择字体", query):
-		a.settingsPanel.generalTarget = generalIsland60
 	default:
 		a.settingsPanel.generalTarget = 0
 		ensureScroll(&a.Scroll[PageSettings]).ScrollTo(0, 0)
@@ -166,7 +163,6 @@ func (a *App) generalWindow60(p *Palette, x, y, w float32) float32 {
 		y = generalToggle60(&t, x, y, w, "降水与降雪提醒", "预计提前约两小时提醒，精度取决于天气数据。", "WeatherAlertsEnabled", alerts, true, func() { a.pushNative("WeatherAlertsEnabled", !alerts) })
 		y = generalAction60(&t, x, y, w, "用机时长", "本机累计，锁屏、休眠或连续 5 分钟无操作时暂停。", "查看用机时长", ButtonKindSecondary, true, func() { a.navigate(PageFocus60) }) + gap
 	}
-	a.revealGeneral60(generalIsland60, y)
 	// 灵动岛字体与紧凑尺寸设置已统一归位至「灵动岛」主页面，通用设置保持纯净系统选项
 	a.checkPendingBackupRecovery()
 	a.revealGeneral60(generalBackup60, y)

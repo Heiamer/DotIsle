@@ -581,7 +581,6 @@ func (a *App) artworkSeed() float64 {
 // ---- tab 1 · 歌词与本地文件 (views.rs group + extra tab 1) -----------------------------
 
 func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{{"当前歌词柔光", "只在音乐展开卡片的当前歌词周围加柔光。", "MusicLyricGlow", true}})
 	s := &p.Scheme
 	y = leafHeading(p, "聆听偏好", x, y, w)
 	rows := [][2]string{
@@ -991,11 +990,11 @@ func (a *App) soundSection(p *Palette, x, y, w float32, index int,
 		}
 		return s.Container
 	}())
-	headerHit := ui.ButtonBase().Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w-100), style.Height(76), style.Cursor(style.CursorPointer)).Label("切换" + title)
+	headerHit := ui.ButtonBase().Key(fmt.Sprintf("sound-section-%d", index)).Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w-100), style.Height(76), style.Cursor(style.CursorPointer)).Label("切换" + title)
 	hoverLayer(&headerHit, style.Transparent, ink, true)
-	// TODO(mygo 1.0): this handler changes leafSoundOpen[index], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	headerHit.OnClick(func() {
 		leafSoundOpen[index] = !leafSoundOpen[index]
+		a.requestRebuild()
 	})
 	Label(title, x+24, y+14, 14, ink, true, w-250)
 	volumeNow := math.Round(a.leafFloat(volume, level))

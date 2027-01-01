@@ -483,6 +483,8 @@ endif()
 
 if(WIN32)
   file(GLOB fonts CONFIGURE_DEPENDS "${assets}/Fonts/GoogleSansFlex-*.ttf")
+  # 字体选择器提供的随包字体必须进入构建运行时与安装包。
+  list(APPEND fonts "${assets}/Fonts/SpaceMono-Regular.ttf" "${assets}/Fonts/Doto.ttf")
   set(symbols "${assets}/MaterialSymbols/play_arrow.svg" "${assets}/MaterialSymbols/pause.svg" "${assets}/MaterialSymbols/skip_previous.svg" "${assets}/MaterialSymbols/skip_next.svg")
   add_custom_target(island_assets
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Fonts"

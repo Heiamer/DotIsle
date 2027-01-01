@@ -4650,11 +4650,51 @@ ResetResult factoryResetConfig(const fs::path &dataDir, bool confirmed) {
   }
 
   const auto settingsPath = dataDir / "settings.json";
+  fs::path layoutPath;
+  if (!isSafeDataSubpath(dataDir, "center-layout.json", layoutPath)) {
+    result.error = {"UNSAFE_PATH", "布局文件路径不安全，恢复出厂设置已中止", "Unsafe layout path"};
+    return result;
+  }
+  const auto originalSettings = readFileWithStatus(settingsPath, true);
+  if (originalSettings.status == ReadFileStatus::Failed) {
+    result.error = originalSettings.error;
+    return result;
+  }
+  const auto originalLayout = readFileWithStatus(layoutPath, true);
+  if (originalLayout.status == ReadFileStatus::Failed) {
+    result.error = originalLayout.error;
+    return result;
+  }
+  if (originalLayout.status == ReadFileStatus::Ok) {
+    // 布局可能损坏，仍保留精确原文，不能仅依赖脱敏 JSON 备份。
+    const auto layoutBackup = dataDir / "backups" / ("center-layout-before-reset-" + formatTimestampForFilename() + ".json");
+    if (!atomicWriteFile(layoutBackup, originalLayout.bytes, result.error)) return result;
+  }
   const auto rollbackPath = createRollbackSnapshot(dataDir, settingsPath);
 
   JsonValue defs = defaultSettingsObject();
   const std::string settingsBytes = serializePrettyJson(defs);
   if (!atomicWriteFile(settingsPath, settingsBytes, result.error)) {
+    return result;
+  }
+
+  // 恢复出厂设置时同步清理控制中心布局文件（含 DisabledModules），避免旧禁用标记继续锁死模块与导航
+  std::error_code layoutEc;
+  fs::remove(layoutPath, layoutEc);
+  if (layoutEc) {
+    BackupError restoreError;
+    bool restored = false;
+    if (originalSettings.status == ReadFileStatus::Ok) {
+      restored = atomicWriteFile(settingsPath, originalSettings.bytes, restoreError);
+    } else {
+      std::error_code restoreEc;
+      fs::remove(settingsPath, restoreEc);
+      restored = !restoreEc;
+    }
+    result.error = {restored ? "LAYOUT_RESET_FAILED" : "RESET_ROLLBACK_FAILED",
+                    restored ? "布局文件清理失败，原设置已恢复" : "布局文件清理及设置回滚失败，请从备份恢复",
+                    layoutEc.message()};
+    result.rollbackPath = rollbackPath;
     return result;
   }
 

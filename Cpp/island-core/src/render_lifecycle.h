@@ -776,6 +776,63 @@ inline std::optional<uint64_t> nextActiveWarpHardwareRecoveryMs(
     return backoff.nextRetryMs();
 }
 
+/// 纯 C++23 灵动岛字体解析器：
+/// - configuredFamily 为空或为默认占位（"Noto Sans SC" / "Default" / "默认" / "默认字体"）时，
+///   保持原有默认回退链（日文假名 -> Noto Sans JP，CJK -> Noto Sans SC，拉丁/数字 -> Google Sans Flex），
+///   且 useSystemCollection = false（走内置私有字体集）。
+/// - configuredFamily 为有效自定义字体名时，优先使用用户指定字体；
+///   若属于内置私有字体（Noto Sans SC / Noto Sans JP / Google Sans Flex / Space Mono / Doto），useSystemCollection = false，
+///   否则 useSystemCollection = true（走系统字体集以支持任意已安装系统字体）。
+struct ResolvedFontFamily {
+    std::wstring family;
+    bool useSystemCollection = false;
+
+    bool operator==(const ResolvedFontFamily&) const = default;
+};
+
+inline std::wstring_view trimWideWhitespace(std::wstring_view value) noexcept {
+    while (!value.empty() && (value.front() == L' ' || value.front() == L'\t' || value.front() == L'\r' || value.front() == L'\n')) {
+        value.remove_prefix(1);
+    }
+    while (!value.empty() && (value.back() == L' ' || value.back() == L'\t' || value.back() == L'\r' || value.back() == L'\n')) {
+        value.remove_suffix(1);
+    }
+    return value;
+}
+
+inline bool isDefaultIslandFontFamily(std::wstring_view configuredFamily) noexcept {
+    const std::wstring_view trimmed = trimWideWhitespace(configuredFamily);
+    return trimmed.empty() ||
+        trimmed == L"Noto Sans SC" ||
+        trimmed == L"Default" ||
+        trimmed == L"default" ||
+        trimmed == L"默认" ||
+        trimmed == L"默认字体";
+}
+
+inline ResolvedFontFamily resolveIslandFontFamily(std::wstring_view configuredFamily, std::wstring_view text) {
+    const std::wstring_view trimmed = trimWideWhitespace(configuredFamily);
+    if (!isDefaultIslandFontFamily(trimmed)) {
+        const bool isBundled =
+            trimmed == L"Noto Sans JP" ||
+            trimmed == L"Google Sans Flex" ||
+            trimmed == L"Space Mono" ||
+            trimmed == L"Doto";
+        return ResolvedFontFamily{std::wstring(trimmed), !isBundled};
+    }
+    for (wchar_t point : text) {
+        if (point >= 0x3040 && point <= 0x30ff) {
+            return ResolvedFontFamily{L"Noto Sans JP", false};
+        }
+    }
+    for (wchar_t point : text) {
+        if (point >= 0x2e80) {
+            return ResolvedFontFamily{L"Noto Sans SC", false};
+        }
+    }
+    return ResolvedFontFamily{L"Google Sans Flex", false};
+}
+
 /// ResumeRenderer 纯 C++23 设备恢复与单次健康硬件重建编排结果。
 struct ResumeDeviceOutcome {
     bool succeeded = false;
@@ -813,7 +870,8 @@ inline ResumeDeviceOutcome orchestrateDeviceResume(
     HasStashedWarpFn&& hasStashedWarp,
     CreateHardwareFn&& createHardware,
     CreateWarpFn&& createWarp,
-    BuildResourcesFn&& buildResources) {
+    BuildResourcesFn&& buildResources,
+    bool sharedDeviceIsWarp = false) {
     ResumeDeviceOutcome out{};
 
     // 1. 恢复前预检保留的非 WARP 硬件设备是否已失效（如休眠唤醒 / GPU TDR）
@@ -847,8 +905,8 @@ inline ResumeDeviceOutcome orchestrateDeviceResume(
     // 4. 使用当前设备建图
     if (buildResources()) {
         out.succeeded = true;
-        out.usingWarp = hasRetained() && isRetainedWarp();
         if (ownsDevice && hasRetained()) {
+            out.usingWarp = isRetainedWarp();
             if (isRetainedWarp()) {
                 if (!backoff.inBackoff(nowMs)) {
                     backoff.recordWarpFallback(nowMs);
@@ -856,6 +914,20 @@ inline ResumeDeviceOutcome orchestrateDeviceResume(
             } else {
                 backoff.recordHardwareSuccess();
             }
+        } else if (!ownsDevice) {
+            // 副屏切回主屏共享设备时释放残留的私有 WARP 设备，并在共享设备为硬件设备时重置退避，
+            // 防止 usingWarp() 永久滞留 true 引发每帧销毁/重建交换链风暴。
+            if (hasRetained()) {
+                dropRetained();
+            }
+            if (!sharedDeviceIsWarp) {
+                backoff.recordHardwareSuccess();
+            } else if (!backoff.inBackoff(nowMs)) {
+                backoff.recordWarpFallback(nowMs);
+            }
+            out.usingWarp = sharedDeviceIsWarp;
+        } else {
+            out.usingWarp = false;
         }
         return out;
     }

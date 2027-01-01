@@ -508,20 +508,21 @@ void testFullConfigBackupCoverage() {
   writeTextFile(srcDir / "extensions-v1.json", R"([{"id":"ext.demo","enabled":true,"apiKey":"sk-secret-123456"}])");
   writeTextFile(srcDir / "history.json", R"([{"id":"h1","kind":"timer","title":"Done"}])");
   writeTextFile(srcDir / "notification_inbox.json", R"([{"id":"ni1","title":"Meeting soon"}])");
+  writeTextFile(srcDir / "center-layout.json", R"({"sidebar":"expanded","disabledModules":{"shelf":true}})");
   // Non-whitelisted secret file must NEVER be exported
   writeTextFile(srcDir / "mail-account.dpapi", "BINARY_DPAPI_SECRET");
 
   const auto exp = exportConfigBackup(srcDir);
   EXPECT_TRUE(exp.success);
-  EXPECT_EQ(exp.dataFileCount, 10u);
+  EXPECT_EQ(exp.dataFileCount, std::size(kAllowedSubsystemDataFiles));
   EXPECT_TRUE(exp.bundle.dataFiles.has_value());
   EXPECT_TRUE(exp.json.find("sk-secret-123456") == std::string::npos);
   EXPECT_TRUE(exp.json.find("BINARY_DPAPI_SECRET") == std::string::npos);
 
-  // Import into fresh destination directory -> all 10 subsystem files restored
+  // Import into fresh destination directory -> all subsystem files (including center-layout.json) restored
   const auto imp = importConfigBackupBytes(dstDir, exp.json);
   EXPECT_TRUE(imp.success);
-  EXPECT_EQ(imp.dataFilesRestoredCount, 10u);
+  EXPECT_EQ(imp.dataFilesRestoredCount, std::size(kAllowedSubsystemDataFiles));
   for (std::string_view fileName : kAllowedSubsystemDataFiles) {
     EXPECT_TRUE(fs::exists(dstDir / std::string(fileName)));
   }
@@ -529,6 +530,37 @@ void testFullConfigBackupCoverage() {
   EXPECT_TRUE(readTextFile(dstDir / "todos.json").find("Review PR") != std::string::npos);
   EXPECT_TRUE(readTextFile(dstDir / "timers.json").find("Deep Work") != std::string::npos);
   EXPECT_TRUE(readTextFile(dstDir / "extensions-v1.json").find("sk-secret-123456") == std::string::npos);
+  EXPECT_TRUE(readTextFile(dstDir / "center-layout.json").find("disabledModules") != std::string::npos);
+
+  // Factory reset must remove stale center-layout.json so old DisabledModules cannot lock modules
+  const auto resetRes = factoryResetConfig(dstDir, true);
+  EXPECT_TRUE(resetRes.success);
+  EXPECT_TRUE(!fs::exists(dstDir / "center-layout.json"));
+
+  // 布局路径无法清理时，恢复出厂设置必须报错且保留原配置。
+  const auto blockedDir = makeTempDir("reset-blocked-layout");
+  const std::string originalSettings = R"({"Language":"en-US","MediaEnabled":false})";
+  writeTextFile(blockedDir / "settings.json", originalSettings);
+  fs::create_directory(blockedDir / "center-layout.json");
+  writeTextFile(blockedDir / "center-layout.json" / "keep.txt", "必须保留");
+  const auto blockedReset = factoryResetConfig(blockedDir, true);
+  EXPECT_TRUE(!blockedReset.success);
+  EXPECT_TRUE(readTextFile(blockedDir / "settings.json") == originalSettings);
+  EXPECT_TRUE(fs::exists(blockedDir / "center-layout.json" / "keep.txt"));
+
+  // 损坏布局在清理前仍须留下精确原文副本。
+  const auto corruptDir = makeTempDir("reset-corrupt-layout");
+  writeTextFile(corruptDir / "settings.json", originalSettings);
+  const std::string corruptLayout = "{损坏布局";
+  writeTextFile(corruptDir / "center-layout.json", corruptLayout);
+  EXPECT_TRUE(factoryResetConfig(corruptDir, true).success);
+  bool preservedCorruptLayout = false;
+  for (const auto& entry : fs::directory_iterator(corruptDir / "backups")) {
+    if (entry.path().filename().string().starts_with("center-layout-before-reset-") && readTextFile(entry.path()) == corruptLayout) {
+      preservedCorruptLayout = true;
+    }
+  }
+  EXPECT_TRUE(preservedCorruptLayout);
 
   // Reject disallowed file names in dataFiles
   {
