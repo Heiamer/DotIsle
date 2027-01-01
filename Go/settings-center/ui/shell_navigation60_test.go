@@ -113,7 +113,7 @@ func TestShellNavigationGlobalSearch(t *testing.T) {
 		{"通用设置", "通用设置", PageSettings, 4, 0, 0},
 		{"备份", "配置备份与恢复", PageSettings, 4, 0, 0},
 		{"播放器与同步", "播放器与同步", PageSettings, 132, 0, 0},
-		{"歌词柔光", "歌词与本地文件", PageSettings, 1, 0, 0},
+		{"歌词路径", "歌词与本地文件", PageSettings, 1, 0, 0},
 		{"尺寸与排版", "尺寸与排版", PageIsland60, 0, 3, 0},
 		{"材质与取色", "材质与取色", PageIsland60, 0, 3, 1},
 		{"多屏与交互", "多屏与交互", PageIsland60, 0, 2, 0},

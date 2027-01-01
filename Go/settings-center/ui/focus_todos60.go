@@ -431,13 +431,12 @@ func (a *App) saveEditedFocusTodo60(todo goTodo) {
 		"daily":   todo.Daily,
 		"color":   color,
 	}
-	a.todoEditID60 = ""
-	a.todoEditDraft60 = ""
 	if a.onCommand != nil {
+		a.cancelEditFocusTodo60()
 		a.onCommand("todoSave", payload)
-		a.requestRebuild()
 		return
 	}
+	a.cancelEditFocusTodo60()
 	a.startAsync(func() {
 		reply, err := island.Request("todoSave", payload)
 		a.applyAsync(func() {
@@ -452,8 +451,7 @@ func (a *App) deleteFocusTodo60(todo goTodo) {
 		a.focusTaskID60 = ""
 	}
 	if a.todoEditID60 == todo.ID {
-		a.todoEditID60 = ""
-		a.todoEditDraft60 = ""
+		a.cancelEditFocusTodo60()
 	}
 	a.command("todoDelete", map[string]any{"id": todo.ID})
 }

@@ -422,6 +422,7 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 	}
 
 	drag := &a.islandModuleDrag60
+	dragSig := a.islandModuleDragSignal60()
 	for i, key := range a.islandDraft.order {
 		idx := i
 		modKey := key
@@ -430,9 +431,13 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 		if i > 0 {
 			rule60(t, x+96, cursor, w-118)
 		}
-		if drag.key != "" && drag.target == i {
-			ui.Box().Style(style.Position(style.Absolute), style.Left(x+12), style.Top(cursor+4), style.Width(w-24), style.Height(rowH-8), style.Radius(10), style.Background(Col(t.rowActive))).IgnoreInput(true)
-		}
+		ui.Box().Style(style.Position(style.Absolute), style.Left(x+12), style.Top(cursor+4), style.Width(w-24), style.Height(rowH-8), style.Radius(10), style.Background(func() style.Color {
+			state := dragSig.Get()
+			if state.key != "" && state.target == idx {
+				return Col(t.rowActive)
+			}
+			return style.Transparent
+		})).IgnoreInput(true)
 
 		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(style.Position(style.Absolute), style.Left(x+14), style.Top(cursor+(rowH-36)/2), style.Width(28), style.Height(36), style.Radius(8), style.Cursor(style.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
 		handle.OnPointer(func(ev ui.PointerEvent) {
@@ -442,7 +447,7 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 					return
 				}
 				*drag = islandModuleDrag60{key: modKey, startY: ev.Window.Y, target: idx}
-				a.requestRebuild()
+				dragSig.Set(*drag)
 			case ui.PointerMove:
 				if drag.key != modKey {
 					return
@@ -451,33 +456,39 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 				nextTarget := min(len(a.islandDraft.order)-1, max(0, idx+int(math.Round(float64(drag.dy/rowH)))))
 				if nextTarget != drag.target {
 					drag.target = nextTarget
-					a.requestRebuild()
 				}
+				dragSig.Set(*drag)
 			case ui.PointerRelease:
 				if drag.key == modKey {
 					a.moveIslandModule60(idx, drag.target)
 					*drag = islandModuleDrag60{}
+					dragSig.Set(*drag)
 					a.applyIsland60()
 					a.requestRebuild()
 				}
 			case ui.PointerCancel:
 				if drag.key == modKey {
 					*drag = islandModuleDrag60{}
+					dragSig.Set(*drag)
 					a.requestRebuild()
 				}
 			}
 		})
-		dotColor := t.muted
-		if drag.key == key {
-			handle.Style(style.Background(Col(t.rowActive)), style.Cursor(style.CursorGrabbing))
-			dotColor = t.blue
-		} else {
-			handle.Style(style.Hover(style.Background(Col(t.rowActive))))
-		}
+		handle.Style(style.Dynamic(func() style.Attr {
+			if dragSig.Get().key == modKey {
+				return style.Of(style.Background(Col(t.rowActive)), style.Cursor(style.CursorGrabbing))
+			}
+			return style.Of(style.Background(style.Transparent), style.Cursor(style.CursorGrab))
+		}), style.Hover(style.Background(Col(t.rowActive))))
 		handle.Children(func() {
 			for col := 0; col < 2; col++ {
 				for row := 0; row < 3; row++ {
-					ui.Box().Style(style.Position(style.Absolute), style.Left(10+float32(col)*5), style.Top(10+float32(row)*6.5), style.Width(2.5), style.Height(2.5), style.Radius(1.25), style.Background(Col(dotColor))).IgnoreInput(true)
+					ui.Box().Style(style.Position(style.Absolute), style.Left(10+float32(col)*5), style.Top(10+float32(row)*6.5), style.Width(2.5), style.Height(2.5), style.Radius(1.25), style.Background(func() style.Color {
+						if dragSig.Get().key == modKey {
+							return Col(t.blue)
+						}
+						return Col(t.muted)
+					})).IgnoreInput(true)
 				}
 			}
 		})

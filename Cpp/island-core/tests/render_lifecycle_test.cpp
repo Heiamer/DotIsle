@@ -669,6 +669,8 @@ void testIslandFontFamilyResolutionAndSharedHardwareWarpRecovery() {
         // 指定内置非默认字体（Google Sans Flex / Noto Sans JP）走私有字体集合
         const auto bundled = resolveIslandFontFamily(L"Google Sans Flex", L"晚风经过海岸");
         CHECK(bundled.family == L"Google Sans Flex" && !bundled.useSystemCollection);
+        CHECK(!resolveIslandFontFamily(L"Space Mono", L"音乐").useSystemCollection);
+        CHECK(!resolveIslandFontFamily(L"Doto", L"音乐").useSystemCollection);
     }
 
     // 2. Issue #6: 副屏从私有 WARP 切回共享硬件设备后，释放残留 WARP 设备、重置退避，连续 60 帧重建次数为 0
@@ -735,6 +737,8 @@ void testIslandFontFamilyResolutionAndSharedHardwareWarpRecovery() {
         CHECK(outcome.succeeded);
         CHECK(outcome.usingWarp);
         CHECK(!hasRetained);
+        CHECK(backoff.inBackoff(20000));
+        CHECK(!shouldAttemptActiveWarpHardwareRecovery(true, outcome.usingWarp, backoff, 20016));
     }
     ++g_passed;
 }

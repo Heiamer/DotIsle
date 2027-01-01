@@ -1,5 +1,6 @@
 #include "yoga_skia_ui.h"
 #include "desktop_widget_interaction_core.h"
+#include "render_lifecycle.h"
 
 #include <yoga/Yoga.h>
 
@@ -47,6 +48,7 @@ namespace {
 constexpr float kPi = 3.14159265358979323846f;
 
 thread_local bool gGlassTextShadowEnabled = false;
+thread_local std::wstring gFontFamily;
 
 struct ScopedGlassTextShadow {
     bool prev = false;
@@ -109,6 +111,7 @@ struct FontCache {
     std::unordered_map<int, sk_sp<SkTypeface>> latinFaces;
     std::unordered_map<int, sk_sp<SkTypeface>> cjkFaces;
     std::unordered_map<int, sk_sp<SkTypeface>> serifFaces;
+    std::unordered_map<std::wstring, sk_sp<SkTypeface>> customFaces;
     bool initialized = false;
 
     static int normalizeWeight(int w) noexcept {
@@ -166,11 +169,38 @@ struct FontCache {
         }
     }
 
-    sk_sp<SkTypeface> getFace(int weight, bool preferCjk, bool serif) {
+    sk_sp<SkTypeface> getFace(int weight, bool preferCjk, bool serif, std::wstring_view family = {}) {
         std::lock_guard lk(mu);
         ensureInitLocked();
         if (!mgr) return nullptr;
         const int w = normalizeWeight(weight);
+        if (!family.empty() && !serif) {
+            const std::wstring key = std::wstring(family) + L"|" + std::to_wstring(w);
+            if (auto it = customFaces.find(key); it != customFaces.end()) return it->second;
+            sk_sp<SkTypeface> tf;
+            if (family == L"Google Sans Flex") {
+                if (auto it = latinFaces.find(w); it != latinFaces.end()) tf = it->second;
+            } else if (family == L"Noto Sans JP" || family == L"Space Mono" || family == L"Doto") {
+                const wchar_t* file = family == L"Space Mono" ? L"SpaceMono-Regular.ttf" : family == L"Doto" ? L"Doto.ttf" : L"NotoSansJP.ttf";
+                const auto fontPath = std::filesystem::path(moduleDirectory()) / L"Assets" / L"Fonts" / file;
+                tf = mgr->makeFromFile(wideToUtf8(fontPath.wstring()).c_str());
+                if (tf) {
+                    const SkFontArguments::VariationPosition::Coordinate axis{SkSetFourByteTag('w', 'g', 'h', 't'), static_cast<float>(w)};
+                    SkFontArguments args;
+                    args.setVariationDesignPosition({&axis, 1});
+                    if (auto weighted = tf->makeClone(args)) tf = std::move(weighted);
+                }
+            }
+            if (!tf) {
+                const SkFontStyle st(w, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant);
+                tf = mgr->matchFamilyStyle(wideToUtf8(family).c_str(), st);
+            }
+            if (tf) {
+                if (customFaces.size() >= 96u) customFaces.clear();
+                customFaces.emplace(key, tf);
+                return tf;
+            }
+        }
         if (serif) {
             if (auto it = serifFaces.find(w); it != serifFaces.end()) return it->second;
             SkFontStyle st(w, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant);
@@ -198,6 +228,7 @@ struct FontCache {
     void reset() noexcept {
         std::lock_guard lk(mu);
         serifFaces.clear();
+        customFaces.clear();
         cjkFaces.clear();
         latinFaces.clear();
         mgr.reset();
@@ -262,7 +293,7 @@ bool needsCjkFace(std::string_view s) noexcept {
 
 SkFont makeFont(float size, int weight, std::string_view text, bool serif) {
     const bool cjk = needsCjkFace(text);
-    sk_sp<SkTypeface> tf = fontCache().getFace(weight, cjk, serif);
+    sk_sp<SkTypeface> tf = fontCache().getFace(weight, cjk, serif, gFontFamily);
     SkFont font(tf, size);
     font.setSubpixel(true);
     font.setEdging(SkFont::Edging::kSubpixelAntiAlias);
@@ -784,6 +815,17 @@ void paintNodeRecursive(SkCanvas& canvas, YGNodeRef yg, UiNode& node, float pare
 }
 
 } // namespace
+
+ScopedFontFamily::ScopedFontFamily(std::wstring_view family) {
+    const auto trimmed = render_lifecycle::trimWideWhitespace(family);
+    std::wstring next = render_lifecycle::isDefaultIslandFontFamily(trimmed) ? std::wstring{} : std::wstring(trimmed);
+    previous_ = std::move(gFontFamily);
+    gFontFamily = std::move(next);
+}
+
+ScopedFontFamily::~ScopedFontFamily() noexcept {
+    gFontFamily = std::move(previous_);
+}
 
 // ---------------- UiNode 工厂与链式配置 ----------------
 

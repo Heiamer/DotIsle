@@ -706,9 +706,9 @@ static void checkTaskbar() {
     expect(!fullscreenFrame(monitor, monitor, true), "maximized captioned window is not fullscreen");
 
     auto gBottom = computeTaskbarGeometry(p1, false, 640.f);
-    expect(gBottom.capsule.width == 640.f && gBottom.card.top + gBottom.card.height < gBottom.capsule.top, "bottom taskbar expands upward at 640dp");
+    expect(gBottom.capsule.width == static_cast<float>(p1.effectiveCapsuleWidthDp) && gBottom.card.top + gBottom.card.height < gBottom.capsule.top, "bottom taskbar clamps capsule width and expands upward");
     auto gTop = computeTaskbarGeometry(p1, true, 640.f);
-    expect(gTop.capsule.width == 640.f && gTop.card.top > gTop.capsule.top + gTop.capsule.height, "top taskbar expands downward at 640dp");
+    expect(gTop.capsule.width == static_cast<float>(p1.effectiveCapsuleWidthDp) && gTop.card.top > gTop.capsule.top + gTop.capsule.height, "top taskbar clamps capsule width and expands downward");
 
     auto btns = taskbarWidgetButtons(Box{12.f, 200.f, 256.f, 38.f});
     for (size_t i = 0; i < btns.size(); ++i) {

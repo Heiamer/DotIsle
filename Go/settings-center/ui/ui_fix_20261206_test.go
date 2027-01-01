@@ -69,8 +69,13 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	}
 	x, y := from.X+from.W/2, from.Y+from.H/2
 	tester.Press(ui.Point{X: x, Y: y}, 0)
+	tester.Frame()
+	if a.islandModuleDrag60.key != "music" {
+		t.Fatal("按下后指针捕获被重建取消")
+	}
 	for i := 1; i <= 10; i++ {
 		tester.MoveTo(ui.Point{X: x, Y: y + float32(i)*11})
+		tester.Frame()
 	}
 	tester.Frame()
 	recordUIFixFrame(t, "03-module-drag-target", tester)

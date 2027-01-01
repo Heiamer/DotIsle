@@ -22,20 +22,20 @@ func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 	}
 	click("设置分类 音乐与歌词")
 	click("设置分组 歌词与本地文件")
-	if a.SettingsTab != 1 || !tt.HasText("当前歌词柔光") {
+	if a.SettingsTab != 1 || !tt.HasText("聆听偏好") {
 		t.Fatal("lyrics leaf not reached directly")
 	}
 	click("搜索设置")
-	tt.Type("歌词柔光")
+	tt.Type("歌词路径")
 	tt.Frame()
 	// A generic open request reuses the panel, including an active query.
 	a.openSettings(TabRoot)
 	tt.Frame()
-	if a.settingsPanel.query != "歌词柔光" || a.SettingsTab != 1 {
+	if a.settingsPanel.query != "歌词路径" || a.SettingsTab != 1 {
 		t.Fatal("reopen reset the active panel")
 	}
 	click("设置搜索结果 歌词与本地文件")
-	if a.SettingsTab != 1 || !tt.HasText("当前歌词柔光") {
+	if a.SettingsTab != 1 || !tt.HasText("聆听偏好") {
 		t.Fatal("search did not open the leaf")
 	}
 	a.openSettings(130)

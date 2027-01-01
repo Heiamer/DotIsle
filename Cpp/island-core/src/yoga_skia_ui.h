@@ -187,6 +187,17 @@ bool renderWidgetTreeToBgra(
 /// 宽字符串转 UTF-8（供小组件渲染数据转换使用）
 std::string wideToUtf8(std::wstring_view ws);
 
+/// 仅为当前线程的灵动岛绘制和测量应用字体，离开作用域后恢复，避免影响桌面小组件。
+class ScopedFontFamily final {
+public:
+    explicit ScopedFontFamily(std::wstring_view family);
+    ~ScopedFontFamily() noexcept;
+    ScopedFontFamily(const ScopedFontFamily&) = delete;
+    ScopedFontFamily& operator=(const ScopedFontFamily&) = delete;
+private:
+    std::wstring previous_;
+};
+
 /// 测量单行文字宽度
 float measureLabel(std::string_view text, float size, int weight, bool serif = false);
 

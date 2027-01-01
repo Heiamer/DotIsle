@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"dotisle/settings/mailbox"
+	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -104,29 +105,29 @@ func TestIssue3NoLyricDisplayBatchedSinglePush(t *testing.T) {
 func TestIssue4DisabledModulesClearAndStateCReadOnlyGuard(t *testing.T) {
 	a := newTestApp(t)
 	a.layout.DisabledModules = map[string]bool{
-		"system":  true,
-		"weather": true,
+		"notifications": true,
+		"media":         true,
 	}
 
-	a.pushNative("WeatherEnabled", true)
-	if a.layout.DisabledModules["weather"] {
-		t.Fatal("通过 pushNative 开启 WeatherEnabled 后必须清除 DisabledModules[weather]")
+	a.pushNative("NotificationsEnabled", true)
+	if a.layout.DisabledModules["notifications"] {
+		t.Fatal("重新开启通知后必须清除 notifications 禁用标记")
 	}
-	if !a.layout.DisabledModules["system"] {
-		t.Fatal("不应误清除未操作的 DisabledModules[system]")
-	}
-
-	a.pushNative("SystemMonitorEnabled", true)
-	if a.layout.DisabledModules["system"] {
-		t.Fatal("通过 pushNative 开启 SystemMonitorEnabled 后必须清除 DisabledModules[system]")
+	if !a.layout.DisabledModules["media"] {
+		t.Fatal("不应清除未操作的媒体禁用标记")
 	}
 
-	a.layout.DisabledModules["devices"] = true
+	a.pushNative("MediaEnabled", true)
+	if a.layout.DisabledModules["media"] {
+		t.Fatal("重新开启媒体后必须清除 media 禁用标记")
+	}
+
+	a.layout.DisabledModules["bluetooth"] = true
 	a.ensureIslandDraft60()
 	a.islandDraft.modules["devices"] = true
 	a.applyIsland60("DeviceRemindersEnabled")
-	if a.layout.DisabledModules["devices"] {
-		t.Fatal("通过 applyIsland60 开启 DeviceRemindersEnabled 后必须清除 DisabledModules[devices]")
+	if a.layout.DisabledModules["bluetooth"] {
+		t.Fatal("重新开启设备提醒后必须清除 bluetooth 禁用标记")
 	}
 
 	// State C: PrefsReadOnly 时拒绝覆盖损坏的 center-layout.json
@@ -194,7 +195,10 @@ func TestIssue8SearchRoutingForFontAndCompactSize(t *testing.T) {
 	}
 
 	a, tt := navigationTester60(t)
-	a.topSearchQuery20 = "字体"
+	if err := tt.Click("搜索功能与设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("字体")
 	tt.Frame()
 	if !tt.HasText("灵动岛材质、光效与排版") {
 		t.Fatal("搜索「字体」未命中「灵动岛材质、光效与排版」")
@@ -206,8 +210,14 @@ func TestIssue8SearchRoutingForFontAndCompactSize(t *testing.T) {
 	if a.Page != PageIsland60 {
 		t.Fatalf("点击字体搜索项后应进入灵动岛页，实际 page=%d", a.Page)
 	}
+	if a.islandBaseTab != 3 || a.islandAdvSubTab != 0 {
+		t.Fatalf("字体搜索未路由至尺寸与排版：%d/%d", a.islandBaseTab, a.islandAdvSubTab)
+	}
 
-	a.topSearchQuery20 = "紧凑尺寸"
+	if err := tt.Click("搜索功能与设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("紧凑尺寸")
 	tt.Frame()
 	if !tt.HasText("灵动岛材质、光效与排版") {
 		t.Fatal("搜索「紧凑尺寸」未命中「灵动岛材质、光效与排版」")
@@ -223,9 +233,14 @@ func TestIssue12MailNarrowBulkBarVisibleWhenPicked(t *testing.T) {
 	a.Connected = true
 	a.Page = PageMail60
 	a.State["settings"] = map[string]any{"MailExtensionEnabled": true}
+	a.layout.DisabledModules = map[string]bool{"mail": false}
+	if err := prefs.SaveCenterLayout(filepath.Join(a.Data, "center-layout.json"), a.layout); err != nil {
+		t.Fatal(err)
+	}
 	a.mail.accounts = []*mailAccountState{
 		{
 			account: mailbox.Account{Address: "user@example.com"},
+			folders: []mailbox.Folder{{Name: "INBOX", Role: mailbox.RoleInbox}, {Name: "Trash", Role: mailbox.RoleTrash}, {Name: "Archive", Role: mailbox.RoleArchive}},
 			messages: []mailbox.Message{
 				{UID: 10, Subject: "第一封邮件", From: "Alice", Unread: true},
 				{UID: 11, Subject: "第二封邮件", From: "Bob", Unread: false},
@@ -243,8 +258,8 @@ func TestIssue12MailNarrowBulkBarVisibleWhenPicked(t *testing.T) {
 	if !tt.HasText("已选 2 封") {
 		t.Fatal("窄窗口多选邮件后未展示「已选 2 封」批量操作栏")
 	}
-	for _, label := range []string{"标为已读", "加星标", "移动到", "移至废纸篓", "取消"} {
-		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
+	for _, label := range []string{"标为已读", "加星标", "移动到", "归档", "删除", "取消"} {
+		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("窄窗口批量操作栏缺少按钮: %s", label)
 		}
 	}
@@ -275,11 +290,13 @@ func TestIssue13FontPickerSearchScrollAndConfirm(t *testing.T) {
 	}
 	tt.Frame()
 
-	if !tt.HasText("选择灵动岛字体") {
+	if !tt.HasText("选择字体 · 灵动岛") {
 		t.Fatal("字体选择器弹窗未渲染")
 	}
-	a.fontPicker.query = "Cascadia"
-	a.fontPicker.querySig.Set("Cascadia")
+	if err := tt.Click("搜索字体名称"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Cascadia")
 	tt.Frame()
 
 	if !tt.HasText("Cascadia Mono") {
@@ -293,7 +310,7 @@ func TestIssue13FontPickerSearchScrollAndConfirm(t *testing.T) {
 		t.Fatalf("点击字体行后 selected=%q，期望 Cascadia Mono", a.fontPicker.selected)
 	}
 
-	if err := tt.Click("确定"); err != nil {
+	if err := tt.Click("确认更换"); err != nil {
 		t.Fatalf("点击确定按钮失败: %v", err)
 	}
 	tt.Frame()
@@ -337,5 +354,25 @@ func TestIssue14FocusTodoInputHeartbeatGuardAndSignals(t *testing.T) {
 	a.todoEditID60 = ""
 	if !a.shouldRefreshForPacket(map[string]any{"settings": map[string]any{}}, true, "") {
 		t.Fatal("待办编辑结束后应恢复心跳刷新")
+	}
+	// 保存、删除或退出页面后，不得留下新引入的焦点标志阻止后续心跳。
+	a.todoEditDraftSig60 = ui.NewSignal("编辑内容")
+	a.todoInputFocused60 = true
+	a.todoEditID60 = "todo-1"
+	a.onCommand = func(string, any) {}
+	a.todoEditDraft60 = "保存内容"
+	a.saveEditedFocusTodo60(goTodo{ID: "todo-1", Title: "原标题"})
+	if a.todoInputFocused60 || a.todoEditDraftSig60.Peek() != "" {
+		t.Fatal("保存待办后未释放编辑焦点与持久信号")
+	}
+	a.todoEditID60, a.todoEditDraft60, a.todoInputFocused60 = "todo-2", "删除内容", true
+	a.deleteFocusTodo60(goTodo{ID: "todo-2"})
+	if a.todoInputFocused60 || a.todoEditID60 != "" {
+		t.Fatal("删除正在编辑的待办后未释放焦点")
+	}
+	a.todoInputFocused60 = true
+	a.dismissPageDialogs60()
+	if a.todoInputFocused60 || a.todoEditDraftSig60.Peek() != "" {
+		t.Fatal("退出页面后未释放待办编辑状态")
 	}
 }

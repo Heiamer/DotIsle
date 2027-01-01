@@ -155,6 +155,7 @@ type App struct {
 	modulesFilter20       int // 扩展模块中心分类筛选: 0=全部, 1=影音与系统, 2=效率与桌面, 3=连接与智能, 4=健康与生态
 	nativeIslandPreview60 nativeIslandPreview60
 	islandModuleDrag60    islandModuleDrag60
+	islandModuleDragSig60 *ui.Signal[islandModuleDrag60]
 	islandDraft           islandDraft60
 	islandApplyDone       chan struct{}
 	usage60               usageTracker60
@@ -924,12 +925,19 @@ func (a *App) navigate(page int) {
 func (a *App) dismissPageDialogs60() {
 	a.quotaRemove60, a.calendarForm.removing = "", ""
 	a.todoEditID60, a.todoEditDraft60 = "", ""
+	a.todoInputFocused60 = false
+	if a.todoEditDraftSig60 != nil {
+		a.todoEditDraftSig60.Set("")
+	}
 	a.musicStage.playing = false
 	a.musicStage.start = time.Time{}
 	if a.cityPrompt != nil && !a.cityPrompt.saving {
 		a.cityPrompt = nil
 	}
 	a.islandModuleDrag60 = islandModuleDrag60{}
+	if a.islandModuleDragSig60 != nil {
+		a.islandModuleDragSig60.Set(a.islandModuleDrag60)
+	}
 	if a.workflowEdit60.timer != nil {
 		a.closeWorkflow60()
 	}

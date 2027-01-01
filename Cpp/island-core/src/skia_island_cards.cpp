@@ -457,6 +457,7 @@ void drawLyrics(SkCanvas& c, const Frame& frame, float sc, unsigned accentRgb, L
 } // namespace
 
 uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, const LyricPass& lyrics) noexcept {
+    const ScopedFontFamily fontFamily(frame.activity ? std::wstring_view(frame.activity->fontFamily) : std::wstring_view{});
     Hasher h;
     h.i32(static_cast<int32_t>(frame.musicCardMode));
     h.i32(static_cast<int32_t>(std::lround(std::clamp(frame.lyricsHoverMix, 0.f, 1.f) * 60.f)));
@@ -505,6 +506,7 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
     h.u64(frame.hcWindowBg);
     h.u64(frame.hcWindowText);
     if (frame.activity) {
+        h.wstr(frame.activity->fontFamily);
         h.i32(frame.activity->translation ? 1 : 0);
         h.i32(frame.activity->wordHighlight ? 1 : 0);
         h.i32(frame.activity->lyricColorFromCover ? 1 : 0);
@@ -536,6 +538,7 @@ uint64_t hashMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScal
 void adaptBgraForLightShell(RenderedLayer& out) noexcept;
 
 bool renderMusicDualCard(const Frame& frame, unsigned accentRgb, float dpiScale, RenderedLayer& out, LyricPass& lyrics) {
+    const ScopedFontFamily fontFamily(frame.activity ? std::wstring_view(frame.activity->fontFamily) : std::wstring_view{});
     const float w = frame.width, h = frame.height;
     if (w < 300.f || h < 140.f) return false;
     const float sc = std::clamp(dpiScale, 0.5f, 4.f);
@@ -1079,6 +1082,7 @@ uint64_t hashExpandedActivity(const Frame& frame, unsigned tintRgb, float dpiSca
     h.i32(frame.todoScroll);
     h.i32(frame.todoHoverRow);
     h.wstr(card.id);
+    h.wstr(card.fontFamily);
     h.wstr(card.title);
     h.wstr(card.detail);
     h.wstr(card.value);
@@ -1151,6 +1155,7 @@ void adaptBgraForLightShell(RenderedLayer& out) noexcept {
 
 bool renderExpandedActivity(const Frame& frame, unsigned tintRgb, float dpiScale, RenderedLayer& out) {
     if (!frame.activity || !supportsExpandedActivity(*frame.activity)) return false;
+    const ScopedFontFamily fontFamily(frame.activity->fontFamily);
     const float sc = std::clamp(dpiScale, 0.5f, 4.f);
     const float cw = ActivityLayout::widthFor(frame.activity->card);
     const float ch = ActivityLayout::heightFor(frame.activity->card);
@@ -1177,6 +1182,7 @@ uint64_t hashInlineStrip(const Frame& frame, float dpiScale) noexcept {
     Hasher h;
     if (!frame.activity || frame.stripTiles.empty()) return 0;
     const auto& card = *frame.activity;
+    h.wstr(card.fontFamily);
     h.f32(dpiScale);
     h.wstr(card.classicMaterial);
     h.i32(static_cast<int32_t>(card.persistent.stripStyle));
@@ -1219,6 +1225,7 @@ uint64_t hashInlineStrip(const Frame& frame, float dpiScale) noexcept {
 bool renderInlineStrip(const Frame& frame, float dpiScale, float& outDipW, float& outDipH, RenderedLayer& out) {
     if (!frame.activity || frame.stripTiles.empty()) return false;
     const auto& card = *frame.activity;
+    const ScopedFontFamily fontFamily(card.fontFamily);
     const bool thin = card.persistent.stripStyle == persistent::StripStyle::Inline;
     outDipH = thin ? 34.f : 42.f;
     outDipW = frame.stripTiles.back().x + frame.stripTiles.back().width + frame.stripTiles.front().x;

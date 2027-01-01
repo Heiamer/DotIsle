@@ -140,7 +140,7 @@ func (a *App) fontPickerView(w, h float32) {
 		}
 	})
 	ui.TextInput(p.querySig).Key("font-picker-query").
-		Placeholder("搜索字体名称").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(px+42), mygostyle.Top(py+90), mygostyle.Width(392), mygostyle.Height(34), mygostyle.FontSize(16), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent)).FocusRing(false)
+		Placeholder("搜索字体名称").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(px+42), mygostyle.Top(py+90), mygostyle.Width(392), mygostyle.Height(34), mygostyle.FontSize(16), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent)).FocusRing(false).Label("搜索字体名称")
 
 	// Scrollable family list with all matching rows.
 	listTop := py + 138

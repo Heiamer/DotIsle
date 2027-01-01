@@ -537,6 +537,31 @@ void testFullConfigBackupCoverage() {
   EXPECT_TRUE(resetRes.success);
   EXPECT_TRUE(!fs::exists(dstDir / "center-layout.json"));
 
+  // 布局路径无法清理时，恢复出厂设置必须报错且保留原配置。
+  const auto blockedDir = makeTempDir("reset-blocked-layout");
+  const std::string originalSettings = R"({"Language":"en-US","MediaEnabled":false})";
+  writeTextFile(blockedDir / "settings.json", originalSettings);
+  fs::create_directory(blockedDir / "center-layout.json");
+  writeTextFile(blockedDir / "center-layout.json" / "keep.txt", "必须保留");
+  const auto blockedReset = factoryResetConfig(blockedDir, true);
+  EXPECT_TRUE(!blockedReset.success);
+  EXPECT_TRUE(readTextFile(blockedDir / "settings.json") == originalSettings);
+  EXPECT_TRUE(fs::exists(blockedDir / "center-layout.json" / "keep.txt"));
+
+  // 损坏布局在清理前仍须留下精确原文副本。
+  const auto corruptDir = makeTempDir("reset-corrupt-layout");
+  writeTextFile(corruptDir / "settings.json", originalSettings);
+  const std::string corruptLayout = "{损坏布局";
+  writeTextFile(corruptDir / "center-layout.json", corruptLayout);
+  EXPECT_TRUE(factoryResetConfig(corruptDir, true).success);
+  bool preservedCorruptLayout = false;
+  for (const auto& entry : fs::directory_iterator(corruptDir / "backups")) {
+    if (entry.path().filename().string().starts_with("center-layout-before-reset-") && readTextFile(entry.path()) == corruptLayout) {
+      preservedCorruptLayout = true;
+    }
+  }
+  EXPECT_TRUE(preservedCorruptLayout);
+
   // Reject disallowed file names in dataFiles
   {
     JsonValue badDf = JsonValue::Object{

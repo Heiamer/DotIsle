@@ -354,7 +354,7 @@ struct Renderer::Device {
         bool addedAny = false;
         for (const auto& item : fs::directory_iterator(dir, ec)) {
             const auto name = item.path().filename().wstring();
-            if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" && name != L"NotoSansJP.ttf") continue;
+            if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" && name != L"NotoSansJP.ttf" && name != L"SpaceMono-Regular.ttf" && name != L"Doto.ttf") continue;
             ComPtr<IDWriteFontFile> font;
             check(write->CreateFontFileReference(item.path().c_str(), nullptr, &font));
             check(builder->AddFontFile(font.Get()));
@@ -479,6 +479,7 @@ struct Renderer::Resources {
 #endif
     // COUI 17 MaterialBlurDefaults.PopupDark 真实壁纸模糊缓存与 KawaseBlur_Dither 微噪点画刷
     HWND hostWindow = nullptr;
+    bool deviceIsWarp = false;
     ComPtr<ID2D1Bitmap1> wallpaperBlurred;
     std::wstring wallpaperPath;
     std::chrono::steady_clock::time_point wallpaperCheckedAt{};
@@ -795,24 +796,28 @@ struct Renderer::Resources {
                           DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
                           DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER, bool mono = false) {
         if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
+        const auto resolvedFont = render_lifecycle::isDefaultIslandFontFamily(activeFontFamily)
+            ? render_lifecycle::ResolvedFontFamily{L"Microsoft YaHei UI", true} : resolveFont(s);
         const uint64_t fmtKey = (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
                               | (static_cast<uint64_t>(wt) << 8)
                               | static_cast<uint64_t>(align) | (mono ? 0x80u : 0u);
+        uint64_t familyKey = fmtKey;
+        if (!mono) for (wchar_t ch : resolvedFont.family) familyKey = (familyKey ^ static_cast<uint64_t>(ch)) * 1099511628211ULL;
         IDWriteTextFormat* fmtPtr = nullptr;
-        if (auto it = uiFmtCache.find(fmtKey); it != uiFmtCache.end()) {
+        if (auto it = uiFmtCache.find(familyKey); it != uiFmtCache.end()) {
             fmtPtr = it->second.Get();
         } else {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
-            if (FAILED(write->CreateTextFormat(mono ? L"Consolas" : L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
+            if (FAILED(write->CreateTextFormat(mono ? L"Consolas" : resolvedFont.family.c_str(), mono || resolvedFont.useSystemCollection ? nullptr : collection.Get(), wt, DWRITE_FONT_STYLE_NORMAL,
                                                DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &fmt))) return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             fmtPtr = fmt.Get();
-            uiFmtCache.emplace(fmtKey, std::move(fmt));
+            uiFmtCache.emplace(familyKey, std::move(fmt));
         }
-        uint64_t hash = 14695981039346656037ULL ^ fmtKey;
+        uint64_t hash = 14695981039346656037ULL ^ familyKey;
         auto mix = [&](uint64_t v) { hash ^= v; hash *= 1099511628211ULL; };
         mix(static_cast<uint64_t>(std::lround(w * 2.f)));
         mix(static_cast<uint64_t>(std::lround(h * 2.f)));
@@ -843,16 +848,19 @@ struct Renderer::Resources {
 
     float measureUiTextWidth(std::wstring_view s, float sz, DWRITE_FONT_WEIGHT wt) {
         if (!write || s.empty()) return 0.f;
-        const uint64_t fmtKey = (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
+        const auto resolvedFont = render_lifecycle::isDefaultIslandFontFamily(activeFontFamily)
+            ? render_lifecycle::ResolvedFontFamily{L"Microsoft YaHei UI", true} : resolveFont(s);
+        uint64_t fmtKey = (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
                               | (static_cast<uint64_t>(wt) << 8)
                               | static_cast<uint64_t>(DWRITE_TEXT_ALIGNMENT_LEADING);
+        for (wchar_t ch : resolvedFont.family) fmtKey = (fmtKey ^ static_cast<uint64_t>(ch)) * 1099511628211ULL;
         IDWriteTextFormat* fmtPtr = nullptr;
         if (auto it = uiFmtCache.find(fmtKey); it != uiFmtCache.end()) {
             fmtPtr = it->second.Get();
         } else {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
-            if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
+            if (FAILED(write->CreateTextFormat(resolvedFont.family.c_str(), resolvedFont.useSystemCollection ? nullptr : collection.Get(), wt, DWRITE_FONT_STYLE_NORMAL,
                                                DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &fmt))) return 0.f;
             fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -1394,8 +1402,8 @@ struct Renderer::Resources {
         const float resolution = static_cast<float>(dpi);
         scale = resolution / 96;
         auto shared = sharedDevice ? sharedDevice->resources.get() : nullptr;
-        if (shared && shared->gpu) gpu = shared->gpu;
-        else if (retained && retained->gpu) gpu = retained->gpu;
+        if (shared && shared->gpu) { gpu = shared->gpu; deviceIsWarp = shared->deviceIsWarp; }
+        else if (retained && retained->gpu) { gpu = retained->gpu; deviceIsWarp = retained->warp; }
         else check(E_POINTER);
         ComPtr<IDXGIDevice1> dxgi;
         check(gpu.As(&dxgi));
@@ -2113,6 +2121,12 @@ struct Renderer::Resources {
         compactFont = 0.f;
         secondFont = 0.f;
         miniFont = 0.f;
+        uiFmtCache.clear();
+        stripLayoutCache.clear();
+        prevCompactLine.Reset();
+        prevCompactSub.Reset();
+        prevExpandedLine.Reset();
+        lyricSwapping = false;
         sideVertLayout.Reset();
         sideVertText.clear();
         sideTransLayout.Reset();
@@ -2213,6 +2227,7 @@ struct Renderer::Resources {
     float compactWidth(const Frame& frame) {
         if (!frame.activity) return render_lifecycle::fallbackCompactWidth(false, 250.f, frame.dual);
         const auto& card = *frame.activity;
+        syncFontFamily(card.fontFamily);
         if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
             const auto copy = compactAiSessionCopy(card);
             const float actionW = measureUiTextWidth(copy.action, 13.5f, DWRITE_FONT_WEIGHT_BOLD);
@@ -7523,8 +7538,10 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* sharedDevic
             // 副屏恢复切回主屏共享硬件设备时，释放残留的私有 WARP 设备并重置退避，
             // 防止 usingWarp() 持续返回 true 导致每帧销毁并重建 DXGI/DComp 资源。
             retainedDevice.reset();
-            if (!sharedDevice || !sharedDevice->usingWarp()) {
+            if (!resources->deviceIsWarp) {
                 hwRetry->backoff.recordHardwareSuccess();
+            } else if (!hwRetry->backoff.inBackoff(nowMs)) {
+                hwRetry->backoff.recordWarpFallback(nowMs);
             }
         }
     } catch (...) {
@@ -7623,6 +7640,7 @@ HRESULT Renderer::deviceRemovedReason() const noexcept {
     return S_OK;
 }
 bool Renderer::usingWarp() const noexcept {
+    if (resources) return resources->deviceIsWarp;
     return retainedDevice && retainedDevice->warp;
 }
 bool Renderer::shouldRetryHardwareRecovery(uint64_t nowMs) const noexcept {

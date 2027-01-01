@@ -781,7 +781,7 @@ inline std::optional<uint64_t> nextActiveWarpHardwareRecoveryMs(
 ///   保持原有默认回退链（日文假名 -> Noto Sans JP，CJK -> Noto Sans SC，拉丁/数字 -> Google Sans Flex），
 ///   且 useSystemCollection = false（走内置私有字体集）。
 /// - configuredFamily 为有效自定义字体名时，优先使用用户指定字体；
-///   若属于内置私有字体（Noto Sans SC / Noto Sans JP / Google Sans Flex），useSystemCollection = false，
+///   若属于内置私有字体（Noto Sans SC / Noto Sans JP / Google Sans Flex / Space Mono / Doto），useSystemCollection = false，
 ///   否则 useSystemCollection = true（走系统字体集以支持任意已安装系统字体）。
 struct ResolvedFontFamily {
     std::wstring family;
@@ -800,19 +800,24 @@ inline std::wstring_view trimWideWhitespace(std::wstring_view value) noexcept {
     return value;
 }
 
-inline ResolvedFontFamily resolveIslandFontFamily(std::wstring_view configuredFamily, std::wstring_view text) {
+inline bool isDefaultIslandFontFamily(std::wstring_view configuredFamily) noexcept {
     const std::wstring_view trimmed = trimWideWhitespace(configuredFamily);
-    const bool isDefaultPlaceholder =
-        trimmed.empty() ||
+    return trimmed.empty() ||
         trimmed == L"Noto Sans SC" ||
         trimmed == L"Default" ||
         trimmed == L"default" ||
         trimmed == L"默认" ||
         trimmed == L"默认字体";
-    if (!isDefaultPlaceholder) {
+}
+
+inline ResolvedFontFamily resolveIslandFontFamily(std::wstring_view configuredFamily, std::wstring_view text) {
+    const std::wstring_view trimmed = trimWideWhitespace(configuredFamily);
+    if (!isDefaultIslandFontFamily(trimmed)) {
         const bool isBundled =
             trimmed == L"Noto Sans JP" ||
-            trimmed == L"Google Sans Flex";
+            trimmed == L"Google Sans Flex" ||
+            trimmed == L"Space Mono" ||
+            trimmed == L"Doto";
         return ResolvedFontFamily{std::wstring(trimmed), !isBundled};
     }
     for (wchar_t point : text) {
@@ -917,6 +922,8 @@ inline ResumeDeviceOutcome orchestrateDeviceResume(
             }
             if (!sharedDeviceIsWarp) {
                 backoff.recordHardwareSuccess();
+            } else if (!backoff.inBackoff(nowMs)) {
+                backoff.recordWarpFallback(nowMs);
             }
             out.usingWarp = sharedDeviceIsWarp;
         } else {

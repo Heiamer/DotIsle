@@ -15,6 +15,10 @@
 #include <objbase.h>
 #include <windows.h>
 #include <wincodec.h>
+#ifdef DOTISLE_HAS_SKIA
+#include "skia_island_cards.h"
+#include "yoga_skia_ui.h"
+#endif
 #endif
 
 namespace wp = island::warp_pixel;
@@ -283,6 +287,51 @@ wp::PixelRegion scaleFocusRegion(wp::PixelRegion dip, UINT dpi, UINT surfaceW, U
     out.height = (out.y + h <= surfaceH) ? h : (surfaceH - out.y);
     return out;
 }
+
+#ifdef DOTISLE_HAS_SKIA
+void testSkiaIslandFontHotReload() {
+    using namespace island;
+    auto act = makeActivityForCard(Card::music, L"Top");
+    wp::PixelRegion focus{};
+    auto frame = makeFrameForMode(act, L"Top", focus);
+    frame.width = 356.f;
+    frame.height = 184.f;
+    frame.musicCardMode = MusicCardMode::PlayerOnly;
+    skia_island::LyricPass lyrics{};
+    skia_island::RenderedLayer initial, changed, restored;
+    CHECK(skia_island::renderMusicDualCard(frame, 0x5BA8FFu, 1.f, initial, lyrics));
+    const auto initialHash = skia_island::hashMusicDualCard(frame, 0x5BA8FFu, 1.f, lyrics);
+    const float defaultWidth = skia_ui::measureLabel("iiiiWWWW", 18.f, 600);
+    {
+        const skia_ui::ScopedFontFamily font(L"Consolas");
+        CHECK(std::abs(skia_ui::measureLabel("iiiiWWWW", 18.f, 600) - defaultWidth) > 1.f);
+    }
+    CHECK(skia_ui::measureLabel("iiiiWWWW", 18.f, 600) == defaultWidth);
+    act->fontFamily = L"Consolas";
+    CHECK(skia_island::hashMusicDualCard(frame, 0x5BA8FFu, 1.f, lyrics) != initialHash);
+    CHECK(skia_island::renderMusicDualCard(frame, 0x5BA8FFu, 1.f, changed, lyrics));
+    CHECK(initial.bgra != changed.bgra);
+    act->fontFamily.clear();
+    CHECK(skia_island::renderMusicDualCard(frame, 0x5BA8FFu, 1.f, restored, lyrics));
+    CHECK(restored.bgra == initial.bgra);
+    for (const auto family : {L"Space Mono", L"Doto"}) {
+        act->fontFamily = family;
+        CHECK(skia_island::renderMusicDualCard(frame, 0x5BA8FFu, 1.f, changed, lyrics));
+        CHECK(initial.bgra != changed.bgra);
+    }
+
+    act = makeActivityForCard(Card::todo, L"Top");
+    frame = makeFrameForMode(act, L"Top", focus);
+    CHECK(skia_island::renderExpandedActivity(frame, 0x5BA8FFu, 1.f, initial));
+    const auto activityHash = skia_island::hashExpandedActivity(frame, 0x5BA8FFu, 1.f);
+    act->fontFamily = L"Consolas";
+    CHECK(skia_island::hashExpandedActivity(frame, 0x5BA8FFu, 1.f) != activityHash);
+    CHECK(skia_island::renderExpandedActivity(frame, 0x5BA8FFu, 1.f, changed));
+    CHECK(initial.bgra != changed.bgra);
+    CHECK(skia_ui::measureLabel("iiiiWWWW", 18.f, 600) == defaultWidth);
+    ++g_passed;
+}
+#endif
 
 void testWarpOffscreenCardAndDockMatrix() {
     const island::Card cards[] = {
@@ -1307,6 +1356,9 @@ int main() {
     testWarpActiveRecoveryPolicy();
 #ifdef _WIN32
     ComScope com;
+#ifdef DOTISLE_HAS_SKIA
+    testSkiaIslandFontHotReload();
+#endif
     testWarpOffscreenCardAndDockMatrix();
     testWarpMotionFrames();
     testLyricTransitions();
