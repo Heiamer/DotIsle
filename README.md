@@ -172,7 +172,7 @@ python build/e2e_cpp_release.py --repo . --version 6.0.3 --runtime publish/DotIs
 | 支持者 ID | 寄语 / 备注 |
 | :--- | :--- |
 | **爱发电用户_cd84b** | 感谢对点屿的支持与鼓励 |
-| **Adrian.**（B站 helisec） | 感谢对点屿的支持与鼓励 |
+| **helisec** | 感谢对点屿的支持与鼓励 |
 | **爱发电用户_6a8c8** | 感谢对点屿的支持与鼓励 |
 
 - **⭐ 点亮 Star**：点击页面右上角 **Star**，或分享给同样喜欢桌面美化的朋友。
