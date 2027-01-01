@@ -411,6 +411,8 @@ func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 		label60("查找页面、功能与设置", x+78, 21, 12.5, t.muted, 400, max(100, actionsRight-x-150))
 		Button60(t, "取消搜索", actionsRight-64, barY, 64, barH, "取消", "", ButtonKindSecondary, true, func() {
 			a.topSearchQuery20 = ""
+			a.namedStringSignal("top-search-20", "")
+			a.requestRebuild()
 		})
 		return
 	}
@@ -424,10 +426,10 @@ func (a *App) couiDesktopHeader20(t *tokens60, w float32) {
 }
 
 func (a *App) headerSearch60(t *tokens60, x, y, w, h float32, searching bool) {
-	query := ui.NewSignal(a.topSearchQuery20)
+	query := a.namedStringSignal("top-search-20", a.topSearchQuery20)
 	searchBox := crychicinput.SearchInput(query, crychicinput.SearchInputOptions{
 		Placeholder: "搜索功能与设置",
-	}).Style(
+	}).Key("top-search-20").Style(
 		s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h),
 		s.Radius(h/2), s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t),
 		s.Font(UIFont), s.FontSize(12.5), s.TextColor(Col(t.text)),

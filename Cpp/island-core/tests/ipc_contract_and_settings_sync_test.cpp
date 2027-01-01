@@ -591,6 +591,39 @@ void testWindowsModelIpcParityAndDockSync() {
             expectUpdate(L"TopFraction", 0.96, false);
         }
 
+        // 7b. Persistent snapshot includes avoid_maximized and preserves it across sibling full-package updates
+        {
+            Object p1;
+            p1.SetNamedValue(L"mode", str(L"always_on"));
+            p1.SetNamedValue(L"layout_style", str(L"inline_strip"));
+            p1.SetNamedValue(L"avoid_maximized", flag(true));
+            p1.SetNamedValue(L"reduced_motion", flag(false));
+            Object req1;
+            req1.SetNamedValue(L"persistent", p1);
+            Object resp1;
+            model.dispatch(L"updatePersistent", req1, resp1);
+
+            Object snap1;
+            model.snapshot(snap1);
+            auto po1 = snap1.GetNamedObject(L"persistent");
+            CHECK(po1.HasKey(L"avoid_maximized"));
+            CHECK(po1.GetNamedBoolean(L"avoid_maximized", false) == true);
+            CHECK(po1.GetNamedBoolean(L"reduced_motion", true) == false);
+
+            // Simulate settings-center full-package commit toggling reduced_motion while keeping snapshot fields
+            po1.SetNamedValue(L"reduced_motion", flag(true));
+            Object req2;
+            req2.SetNamedValue(L"persistent", po1);
+            Object resp2;
+            model.dispatch(L"updatePersistent", req2, resp2);
+
+            Object snap2;
+            model.snapshot(snap2);
+            auto po2 = snap2.GetNamedObject(L"persistent");
+            CHECK(po2.GetNamedBoolean(L"avoid_maximized", false) == true);
+            CHECK(po2.GetNamedBoolean(L"reduced_motion", false) == true);
+        }
+
         model.shutdown();
     }
 

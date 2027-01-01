@@ -3677,19 +3677,11 @@ void Model::snapshot(const Object& state) {
     if (!cachedPersistent || cachedPersistentActivity != activity) {
         const auto& pc = activity->persistent;
         Object po;
-        po.SetNamedValue(L"mode", str(persistent::modeToString(pc.mode)));
-        po.SetNamedValue(L"layout_style", str(persistent::layoutStyleToString(pc.layoutStyle)));
-        po.SetNamedValue(L"edge_peek_anchor", str(persistent::edgeAnchorToString(pc.edgePeekAnchor)));
-        po.SetNamedValue(L"idle_content", str(persistent::idleContentToString(pc.idleContent)));
-        po.SetNamedValue(L"idle_clock_format", str(persistent::clockFormatToString(pc.idleClockFormat)));
-        po.SetNamedValue(L"strip_max_tiles", num(pc.stripMaxTiles));
-        po.SetNamedValue(L"strip_compress_on_media", flag(pc.stripCompressOnMedia));
-        po.SetNamedValue(L"expand_trigger", str(persistent::expandTriggerToString(pc.expandTrigger)));
-        po.SetNamedValue(L"hover_expand_delay_ms", num(pc.hoverExpandDelayMs));
-        po.SetNamedValue(L"collapse_delay_ms", num(pc.collapseDelayMs));
-        po.SetNamedValue(L"wheel_paging_enabled", flag(pc.wheelPagingEnabled));
-        po.SetNamedValue(L"global_click_through", flag(pc.globalClickThrough));
-        po.SetNamedValue(L"reduced_motion", flag(pc.reducedMotion));
+        persistent::visitConfigSnapshotFields(
+            pc,
+            [&](const wchar_t* key, const std::wstring& val) { po.SetNamedValue(key, str(val)); },
+            [&](const wchar_t* key, int val) { po.SetNamedValue(key, num(val)); },
+            [&](const wchar_t* key, bool val) { po.SetNamedValue(key, flag(val)); });
         Array wa;
         for (const auto& w : pc.widgets) {
             Object wi;
