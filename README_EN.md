@@ -155,7 +155,7 @@ Please include your ID in the donation note so we can register you on the acknow
 | Supporter ID | Note |
 | :--- | :--- |
 | **爱发电用户_cd84b** | Thank you for supporting DotIsle |
-| **helisec** | Thank you for supporting DotIsle |
+| **b站helisec** | Thank you for supporting DotIsle |
 | **爱发电用户_6a8c8** | Thank you for supporting DotIsle |
 
 - **⭐ Star this repo** on GitHub if DotIsle brightens your desktop.
