@@ -193,6 +193,7 @@ struct Activity {
     unsigned expandedTextColor = 0xffffff;
     unsigned expandedComponentColor = 0xa9e6cd;
     float fontSize = 14;
+    std::wstring fontFamily;
     float opacity = 1, center = 0.5f, radius = 30, gap = 3, capsuleRadius = 21;
     int componentIndex = 0, componentCount = 0;
     bool hasSatellite() const { return satelliteEnabled && !mini && !secondary.empty(); }

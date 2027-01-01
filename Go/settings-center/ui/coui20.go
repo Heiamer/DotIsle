@@ -488,9 +488,9 @@ func (a *App) couiSearchResultsView20(t *tokens60, x, y, w float32) float32 {
 			a.topSearchQuery20 = ""
 			a.openUnifiedIslandSetting(130)
 		}},
-		{"灵动岛材质、光效与排版", "调整胶囊尺寸、磨砂玻璃/液态玻璃、光效与弹簧曲线", "材质 磨砂 液态 玻璃 莫奈 取色 光效 动效 尺寸 排版 灵动岛", "页面", func() {
+		{"灵动岛材质、光效与排版", "调整胶囊尺寸、字体、磨砂玻璃/液态玻璃、光效与弹簧曲线", "材质 磨砂 液态 玻璃 莫奈 取色 光效 动效 尺寸 排版 紧凑 紧凑尺寸 恢复尺寸 字体 选择字体 更改字体 字体加载 灵动岛", "页面", func() {
 			a.topSearchQuery20 = ""
-			a.openUnifiedIslandSetting(129)
+			a.openUnifiedIslandSetting(128)
 		}},
 		{"播放进度样式", "在动效预演中设置进度条和滑块", "进度条 滑块 音乐卡片", "页面", func() {
 			a.topSearchQuery20 = ""

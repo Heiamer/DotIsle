@@ -1,5 +1,6 @@
 #include "calendar_sync.h"
 #include "clipboard_core.h"
+#include "expanded_card_dispatch_core.h"
 #include "file_shelf_core.h"
 #include "hotkey_engine.h"
 #include "settings_merge.h"
@@ -289,6 +290,38 @@ void testSettingsMergeDefaultsAndClamp() {
   CHECK(merged.asObject().at("FileShelfAutoClearAfterDrag").asBool() == true);
 }
 
+void testExpandedSurfaceAndShelfDispatch() {
+  using namespace island::expanded_dispatch;
+
+  // Issue #15: 中转站单击松手路由为 OpenItem；拖拽取消/移出卡片后不触发误打开
+  ShelfPressState press{};
+  press.pressedItemIndex = 1;
+  const auto openAct = resolveShelfReleaseAction(press, {ShelfHitKind::ItemCard, 1}, 3);
+  CHECK(openAct.kind == ShelfReleaseActionKind::OpenItem && openAct.itemIndex == 1 && openAct.consumed);
+
+  const auto missAct = resolveShelfReleaseAction(press, {ShelfHitKind::ItemCard, 2}, 3);
+  CHECK(missAct.kind == ShelfReleaseActionKind::None && missAct.consumed);
+
+  // Issue #16: 主岛/任务栏/侧边停靠收起态与展开态表面点击路由
+  // 1. 任务栏收起态点击 AI 会话胶囊 -> 必须展开（ToggleExpand），不得直接切焦点
+  CHECK(resolveSurfaceClickAction(false, false, true, L"ai_session:abc", L"") ==
+        SurfaceClickActionKind::ToggleExpand);
+  // 2. 展开态但点击落在胶囊而非卡片内 -> 必须收起（ToggleExpand）
+  CHECK(resolveSurfaceClickAction(true, false, true, L"ai_session:abc", L"") ==
+        SurfaceClickActionKind::ToggleExpand);
+  // 3. 展开态且点击在卡片内：ai_session:* 触发聚焦
+  CHECK(resolveSurfaceClickAction(true, true, true, L"ai_session:abc", L"") ==
+        SurfaceClickActionKind::AiSessionFocus);
+  // 4. 展开态且点击在卡片内：带 displayLink 的 api:* 触发打开外链
+  CHECK(resolveSurfaceClickAction(true, true, true, L"api:ext1", L"https://example.com") ==
+        SurfaceClickActionKind::ApiDisplayOpen);
+  // 5. 不带 displayLink 的 api:* 或非扩展卡 -> 正常切换展开/收起
+  CHECK(resolveSurfaceClickAction(true, true, true, L"api:ext1", L"") ==
+        SurfaceClickActionKind::ToggleExpand);
+  CHECK(resolveSurfaceClickAction(true, true, false, L"api:ext1", L"https://example.com") ==
+        SurfaceClickActionKind::ToggleExpand);
+}
+
 }  // namespace
 
 int main() {
@@ -296,11 +329,12 @@ int main() {
   testFileShelfCoreTtlMissingAndHDrop();
   testCalendarTestSourceDryRunStages();
   testSettingsMergeDefaultsAndClamp();
+  testExpandedSurfaceAndShelfDispatch();
 
   if (g_failures > 0) {
     std::fprintf(stderr, "p1_p2_backend_core_test FAILED (%d failures)\n", g_failures);
     return 1;
   }
-  std::printf("p1_p2_backend_core_test PASSED (all 4 suites)\n");
+  std::printf("p1_p2_backend_core_test PASSED (all 5 suites)\n");
   return 0;
 }

@@ -192,7 +192,7 @@ TaskbarGeometry computeTaskbarGeometry(
     geom.showControls = (dock.spaceTier == TaskbarSpaceTier::Full);
     geom.taskbarHeightDp = static_cast<float>(std::clamp(dock.taskbarHeightDp, 32.0, 76.0));
     constexpr float cardGap = 10.f;
-    float capW = (dock.spaceTier == TaskbarSpaceTier::Compact && dock.effectiveCapsuleWidthDp > 0.0)
+    float capW = (dock.effectiveCapsuleWidthDp > 0.0)
         ? std::clamp(static_cast<float>(dock.effectiveCapsuleWidthDp), 140.f, 640.f)
         : std::clamp(capsuleWidthDp, 140.f, 640.f);
     // Win11 小任务栏（32dp）下自动压薄胶囊高度，防止视觉溢出

@@ -832,6 +832,34 @@ void testSecondaryDpiAndCrossMonitorSideDockPayload() {
     }
 }
 
+void testPausedPrimaryFullscreenHookPoolRetention() {
+    using namespace island::mm_runtime;
+    // Issue #9: 主屏全屏暂停且焦点切到副屏普通窗时，合并后的目标列表必须仍保留主屏全屏触发窗，
+    // 确保 planFullscreenHookPoolDiff 不会把主屏全屏窗的作用域钩子卸载。
+    const std::uint64_t primaryFsHwnd = 0x1001;
+    const std::uint64_t secondaryFgHwnd = 0x2002;
+    const std::vector<std::uint64_t> secTriggers = {secondaryFgHwnd};
+    const auto merged = mergeFullscreenHookTargets(primaryFsHwnd, secTriggers);
+    CHECK(merged.size() == 2);
+    CHECK(std::find(merged.begin(), merged.end(), primaryFsHwnd) != merged.end());
+    CHECK(std::find(merged.begin(), merged.end(), secondaryFgHwnd) != merged.end());
+
+    const std::vector<HookTargetDescriptor> desiredDescriptors = {
+        {merged[0], 4100u, 5100u},
+        {merged[1], 4200u, 5200u},
+    };
+    const std::vector<HookTargetKey> currentKeys = {{4100u, 5100u}};
+    const auto diff = planFullscreenHookPoolDiff(desiredDescriptors, currentKeys, /*selfPid=*/9999u);
+    CHECK(diff.toRemove.empty());
+    CHECK(diff.toAdd.size() == 1 && diff.toAdd[0] == (HookTargetKey{4200u, 5200u}));
+    CHECK(std::find(diff.watchedHwnds.begin(), diff.watchedHwnds.end(), primaryFsHwnd) != diff.watchedHwnds.end());
+
+    // 去重与忽略 0 句柄
+    const std::vector<std::uint64_t> dupTriggers = {0, primaryFsHwnd, secondaryFgHwnd, secondaryFgHwnd};
+    const auto deduped = mergeFullscreenHookTargets(primaryFsHwnd, dupTriggers);
+    CHECK(deduped.size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -844,6 +872,7 @@ int main() {
     testTaskbarFallbackAndTopTaskbarDragSnap();
     testMultiMonitorFullscreenZOrderBaselineAndHookPool();
     testSecondaryDpiAndCrossMonitorSideDockPayload();
+    testPausedPrimaryFullscreenHookPoolRetention();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "multimonitor_runtime_test: %d/%d checks FAILED\n", gFailures, gChecks);

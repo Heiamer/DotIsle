@@ -59,6 +59,35 @@ func (a *App) hubModuleEnabled(id string) bool {
 	}
 }
 
+func (a *App) clearDisabledModule(id string) {
+	if id == "" || a.layout.DisabledModules == nil || !a.layout.DisabledModules[id] {
+		return
+	}
+	delete(a.layout.DisabledModules, id)
+	a.saveCenterLayout60()
+}
+
+func (a *App) clearDisabledModuleForNativeKey(key string, value any) {
+	enabled, ok := value.(bool)
+	if !ok || !enabled {
+		return
+	}
+	switch key {
+	case "NotificationsEnabled":
+		a.clearDisabledModule("notifications")
+	case "DeviceRemindersEnabled":
+		a.clearDisabledModule("bluetooth")
+	case "MediaEnabled":
+		a.clearDisabledModule("media")
+	case "FileShelfEnabled", "ClipboardHistoryEnabled":
+		a.clearDisabledModule("shelf")
+	case "MailExtensionEnabled":
+		a.clearDisabledModule("mail")
+	case "WidgetSystemEnabled":
+		a.clearDisabledModule("widgets")
+	}
+}
+
 func (a *App) setHubModuleEnabled(id string, enabled bool) {
 	if a.layout.DisabledModules == nil {
 		a.layout.DisabledModules = map[string]bool{}
@@ -163,6 +192,9 @@ func (a *App) syncExtensionPages() {
 }
 
 func (a *App) toggleExtension(id string, enabled bool) {
+	if enabled {
+		a.clearDisabledModule(id)
+	}
 	payload := map[string]any{"id": id, "enabled": enabled}
 	if a.onCommand != nil {
 		a.onCommand("extensionSetEnabled", payload)

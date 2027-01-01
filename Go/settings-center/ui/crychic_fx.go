@@ -207,6 +207,15 @@ func (a *App) shouldRefreshForPacket(state map[string]any, connected bool, connE
 	if a.Page == PageMail60 && a.mail.composing {
 		return false
 	}
+	// 灵动岛模块拖拽排序期间暂停外部心跳整树覆盖，避免重置拖拽态或导致落点错位跳底
+	if a.islandModuleDrag60.key != "" {
+		return false
+	}
+	// 专注/待办页输入新待办或行内编辑期间暂停高频心跳整树重建，避免打断打字与中文 IME 组字
+	if (a.Page == PageFocus60 || a.Page == PageTodos || a.Page == PageHome) &&
+		(a.todoEditID60 != "" || a.todoInputFocused60 || strings.TrimSpace(a.todoDraft60) != "") {
+		return false
+	}
 	if a.isLiveTelemetryPage() {
 		a.lastPacketDigest60 = ""
 		a.lastPacketPage60 = a.Page

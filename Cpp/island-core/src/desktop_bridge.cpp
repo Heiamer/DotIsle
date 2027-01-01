@@ -5673,7 +5673,9 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     add(37,L"管理小组件");
     add(38,L"删除小组件");
     if (g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
+    SetForegroundWindow(widget.hwnd);
     UINT choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,cursor.x,cursor.y,widget.hwnd,nullptr);
+    PostMessageW(widget.hwnd, WM_NULL, 0, 0);
     if (!choice || g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     if (choice==43) return arrangeWidgets(widget);
     if (choice==47) {

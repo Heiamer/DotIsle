@@ -175,6 +175,9 @@ type App struct {
 	editTodoID           string
 	todoEditID60         string
 	todoEditDraft60      string
+	todoDraftSig60       *ui.Signal[string]
+	todoEditDraftSig60   *ui.Signal[string]
+	todoInputFocused60   bool
 	retainDisabledPage60 int
 	lastPending          string
 
@@ -1102,6 +1105,7 @@ func (a *App) mirrorSettingToPreferencesWithOptions(key string, value any, syncR
 //   - Offline (!a.Connected): Go may atomically persist settings.json only when it
 //     is not corrupt; State C errors are never masked by CoreDefaultsMap().
 func (a *App) pushNative(key string, value any) {
+	a.clearDisabledModuleForNativeKey(key, value)
 	payload := map[string]any{"key": key, "value": value}
 	if key == "Animation" {
 		// The center presents one toggle for both native motion flags.

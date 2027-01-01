@@ -533,7 +533,7 @@ struct Renderer::Resources {
     LyricParticles particles;
     std::optional<PanelGeometry> cachedPanel;
     std::shared_ptr<const Artwork> lastArt;
-    std::wstring primary, lastTitle, lastArtist, lastTranslation;
+    std::wstring primary, lastTitle, lastArtist, lastTranslation, activeFontFamily;
     float compactFont = 14, secondFont = 0, measuredLine = 0, miniFont = 0, measuredMini = 0;
     bool hasLyrics = false, liveLabels = false;
     float scale;
@@ -2077,9 +2077,10 @@ struct Renderer::Resources {
         }
     }
 
-    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float width = 230) {
+    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float width = 230, bool useSystemCollection = false) {
         ComPtr<IDWriteTextFormat> format;
-        check(write->CreateTextFormat(family,std::wstring_view(family)==L"Consolas" ? nullptr : collection.Get(),weight,DWRITE_FONT_STYLE_NORMAL,
+        IDWriteFontCollection* fontCollection = (useSystemCollection || std::wstring_view(family)==L"Consolas") ? nullptr : collection.Get();
+        check(write->CreateTextFormat(family,fontCollection,weight,DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,size,L"zh-CN",&format));
         check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         if (index<=6 || index>=18) {
@@ -2095,10 +2096,39 @@ struct Renderer::Resources {
         check(layout->SetCharacterSpacing(0,size<=14 ? size*0.008f : 0,0,{0,UINT32_MAX}));
     }
 
-    static const wchar_t* familyOf(std::wstring_view value) {
-        for (auto point : value) if (point>=0x3040 && point<=0x30ff) return L"Noto Sans JP";
-        for (auto point : value) if (point>=0x2e80) return L"Noto Sans SC";
-        return L"Google Sans Flex";
+    render_lifecycle::ResolvedFontFamily resolveFont(std::wstring_view value) const {
+        return render_lifecycle::resolveIslandFontFamily(activeFontFamily, value);
+    }
+
+    void labelResolved(size_t index, std::wstring_view text, float size, DWRITE_FONT_WEIGHT weight, float width = 230) {
+        const auto resolved = resolveFont(text);
+        label(index, text, resolved.family.c_str(), size, weight, width, resolved.useSystemCollection);
+    }
+
+    void syncFontFamily(const std::wstring& nextFamily) {
+        if (activeFontFamily == nextFamily) return;
+        activeFontFamily = nextFamily;
+        primary.clear();
+        liveLabels = false;
+        compactFont = 0.f;
+        secondFont = 0.f;
+        miniFont = 0.f;
+        sideVertLayout.Reset();
+        sideVertText.clear();
+        sideTransLayout.Reset();
+        sideTransText.clear();
+        for (size_t i = 0; i < std::size(labels); ++i) {
+            if (i >= 7 && i <= 17) continue; // Consolas 等宽数字槽位
+            labels[i].Reset();
+            cached[i].clear();
+        }
+        labelResolved(0, L"晚风经过海岸", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        labelResolved(1, L"Afterglow - DotIsle", 13.5f, DWRITE_FONT_WEIGHT_NORMAL);
+        labelResolved(2, L"夜の向こう", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        labelResolved(3, L"Nightfall - DotIsle", 13.5f, DWRITE_FONT_WEIGHT_NORMAL);
+        labelResolved(4, L"晚风经过海岸", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        labelResolved(5, L"夜の向こう", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        labelResolved(26, L"译", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20);
     }
 
     float measure(unsigned index) {
@@ -2131,12 +2161,12 @@ struct Renderer::Resources {
             primary = line;
             compactFont = size;
             secondFont = smaller;
-            label(0,line,familyOf(line),17.5f,DWRITE_FONT_WEIGHT_SEMI_BOLD,262);
-            label(4,line,familyOf(line),compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,1024);
+            labelResolved(0,line,17.5f,DWRITE_FONT_WEIGHT_SEMI_BOLD,262);
+            labelResolved(4,line,compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,1024);
             measuredLine = measure(4);
             cached[6] = subtitle;
             if (!subtitle.empty()) {
-                label(6,subtitle,familyOf(subtitle),secondFont,DWRITE_FONT_WEIGHT_NORMAL,1024);
+                labelResolved(6,subtitle,secondFont,DWRITE_FONT_WEIGHT_NORMAL,1024);
                 measuredLine = std::max(measuredLine,measure(6));
             } else labels[6].Reset();
         }
@@ -2155,7 +2185,7 @@ struct Renderer::Resources {
             }
             if (!translation.empty()) secondary = translation;
             if (secondary.empty()) secondary = L"DotIsle";
-            label(1,secondary,familyOf(secondary),13.5f,DWRITE_FONT_WEIGHT_NORMAL,262);
+            labelResolved(1,secondary,13.5f,DWRITE_FONT_WEIGHT_NORMAL,262);
         }
     }
 
@@ -2172,7 +2202,7 @@ struct Renderer::Resources {
         }
         if (labels[25] && miniFont==size && cached[25]==text) return;
         miniFont = size;
-        label(25,text,familyOf(text),size,DWRITE_FONT_WEIGHT_SEMI_BOLD,1024);
+        labelResolved(25,text,size,DWRITE_FONT_WEIGHT_SEMI_BOLD,1024);
         measuredMini = measure(25);
         check(labels[25]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
         check(labels[25]->SetMaxHeight(14));
@@ -2404,7 +2434,11 @@ struct Renderer::Resources {
             auto index = 27+id;
             if (!box.width || (!changed && labels[index] && cached[index]==content)) return;
             auto weight = id==1 || id==3 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
-            label(index,content,(id==7 || id==8) ? L"Consolas" : familyOf(content),std::min(size,box.height*0.79f),weight,box.width);
+            if (id==7 || id==8) {
+                label(index,content,L"Consolas",std::min(size,box.height*0.79f),weight,box.width,true);
+            } else {
+                labelResolved(index,content,std::min(size,box.height*0.79f),weight,box.width);
+            }
             auto alignment = id==7 ? 0u : id==8 ? 2u : panel.alignment;
             check(labels[index]->SetTextAlignment(alignment==0 ? DWRITE_TEXT_ALIGNMENT_LEADING :
                 alignment==1 ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING));
@@ -2876,9 +2910,11 @@ struct Renderer::Resources {
             std::to_wstring(static_cast<int>(h * 10)) + L"|" + std::to_wstring(weight) + (monoDigits ? L"m" : L"");
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
-            const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
-                ? L"Google Sans Flex" : familyOf(content);
-            label(slot, content, fam, size, weight, std::max(8.f, w));
+            if (monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos) {
+                label(slot, content, L"Google Sans Flex", size, weight, std::max(8.f, w));
+            } else {
+                labelResolved(slot, content, size, weight, std::max(8.f, w));
+            }
             check(labels[slot]->SetTextAlignment(align));
             check(labels[slot]->SetMaxHeight(std::max(10.f, h)));
             check(labels[slot]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
@@ -5085,7 +5121,8 @@ struct Renderer::Resources {
                         sideVertLatin = latin;
                         sideLyricSince = std::chrono::steady_clock::now();
                         ComPtr<IDWriteTextFormat> fmt;
-                        check(write->CreateTextFormat(familyOf(lyric), collection.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        const auto lyricFont = resolveFont(lyric);
+                        check(write->CreateTextFormat(lyricFont.family.c_str(), lyricFont.useSystemCollection ? nullptr : collection.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.f, L"zh-CN", &fmt));
                         check(fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
                         if (!latin) {
@@ -5129,7 +5166,8 @@ struct Renderer::Resources {
                     if (hasTrans && (!sideTransLayout || sideTransText != trans)) {
                         sideTransText = trans;
                         ComPtr<IDWriteTextFormat> tfmt;
-                        check(write->CreateTextFormat(familyOf(trans), collection.Get(), DWRITE_FONT_WEIGHT_NORMAL,
+                        const auto transFont = resolveFont(trans);
+                        check(write->CreateTextFormat(transFont.family.c_str(), transFont.useSystemCollection ? nullptr : collection.Get(), DWRITE_FONT_WEIGHT_NORMAL,
                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.f, L"zh-CN", &tfmt));
                         check(tfmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
                         check(tfmt->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
@@ -5358,7 +5396,7 @@ struct Renderer::Resources {
         auto prepLabel = [&](size_t idx, std::wstring_view content, float size, DWRITE_FONT_WEIGHT weight, float maxW) {
             if (!labels[idx] || cached[idx] != content) {
                 cached[idx] = content;
-                label(idx, content, familyOf(content), size, weight, std::max(40.f, maxW));
+                labelResolved(idx, content, size, weight, std::max(40.f, maxW));
             } else if (std::abs(labels[idx]->GetMaxWidth() - std::max(40.f, maxW)) > 1.f) {
                 check(labels[idx]->SetMaxWidth(std::max(40.f, maxW)));
             }
@@ -5665,11 +5703,12 @@ struct Renderer::Resources {
                 }
             }
         }
+        if (frame.activity) syncFontFamily(frame.activity->fontFamily);
         if (frame.live) updateText(frame);
         else if (!frame.bottom && compactFont!=frame.activity->fontSize) {
             compactFont = frame.activity->fontSize;
-            label(4,L"晚风经过海岸",L"Noto Sans SC",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
-            label(5,L"夜の向こう",L"Noto Sans JP",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
+            labelResolved(4,L"晚风经过海岸",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
+            labelResolved(5,L"夜の向こう",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
         }
         if (frame.topSnapPreview) {
             updateWucBackdrop(false, 0, 0, 0, 0, 0);
@@ -7478,6 +7517,13 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* sharedDevic
                     hwRetry->backoff.recordWarpFallback(nowMs);
                 }
             } else {
+                hwRetry->backoff.recordHardwareSuccess();
+            }
+        } else if (!ownsDevice) {
+            // 副屏恢复切回主屏共享硬件设备时，释放残留的私有 WARP 设备并重置退避，
+            // 防止 usingWarp() 持续返回 true 导致每帧销毁并重建 DXGI/DComp 资源。
+            retainedDevice.reset();
+            if (!sharedDevice || !sharedDevice->usingWarp()) {
                 hwRetry->backoff.recordHardwareSuccess();
             }
         }

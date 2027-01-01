@@ -834,6 +834,7 @@ struct Host {
     MorphMode lastMorphMode = MorphMode::Normal;
     Clock::time_point morphOrigin = Clock::now();
     float candidate = 250, lastCompactCfg = 260, lastMaxCompactCfg = 420, lastFontCfg = 14;
+    std::wstring lastFontFamilyCfg;
     Clock::time_point candidateSince{};
     bool manual = false, dirty = true, reset = false, closing = false, opening = true, powerOrSessionSuspended = false;
     bool prevGlobalClickDown = false, wasExpandedState = false;
@@ -1890,6 +1891,7 @@ struct Host {
             if (message == WM_LBUTTONUP && (pressedShelfClear || pressedShelfDelete >= 0 || pressedShelfIndex >= 0)) {
                 const bool doClear = pressedShelfClear && ActivityLayout::shelfClearBox(ActivityLayout::width).contains(cardX, cardY);
                 const int doDel = pressedShelfDelete;
+                const int doOpen = pressedShelfIndex;
                 pressedShelfClear = false;
                 pressedShelfDelete = -1;
                 pressedShelfIndex = -1;
@@ -1900,6 +1902,9 @@ struct Host {
                     SetEvent(settings.wake.value);
                 } else if (doDel >= 0 && static_cast<size_t>(doDel) < card.shelfTiles.size() && nextHoverDel == doDel) {
                     settings.send(L"shelfRemove", card.shelfTiles[static_cast<size_t>(doDel)].id);
+                    SetEvent(settings.wake.value);
+                } else if (doOpen >= 0 && static_cast<size_t>(doOpen) < card.shelfTiles.size() && nextHoverItem == doOpen && nextHoverDel != doOpen) {
+                    settings.send(L"shelfOpen", card.shelfTiles[static_cast<size_t>(doOpen)].id);
                     SetEvent(settings.wake.value);
                 }
                 dirty = true;
@@ -2140,13 +2145,15 @@ struct Host {
                 else if (!frame.live->source.empty()) settings.send(L"activateApp",frame.live->source);
             }
             break;
-        case Control::surface:
-            if (settings.tier==2 && card.card==Card::extension && card.id.starts_with(L"ai_session:")) {
+        case Control::surface: {
+            const auto surfaceAct = expanded_dispatch::resolveSurfaceClickAction(
+                settings.tier == 2, true, card.card == Card::extension, card.id, card.displayLink);
+            if (surfaceAct == expanded_dispatch::SurfaceClickActionKind::AiSessionFocus) {
                 settings.send(L"aiSessionFocus", card.id.substr(11));
                 break;
             }
-            if (settings.tier==2 && card.card==Card::extension && card.id.starts_with(L"api:") && !card.displayLink.empty()) {
-                settings.send(L"apiDisplayOpen",card.id.substr(4));
+            if (surfaceAct == expanded_dispatch::SurfaceClickActionKind::ApiDisplayOpen) {
+                settings.send(L"apiDisplayOpen", card.id.substr(4));
                 break;
             }
             if (todoRowHit >= 0) {
@@ -2178,6 +2185,7 @@ struct Host {
             }
             if (settings.tier!=0 || card.clickAnywhere || card.mini || (xpos>=10 && xpos<=40 && ypos>=6 && ypos<=36)) action(1);
             break;
+        }
         default: break;
         }
     }
@@ -3822,9 +3830,13 @@ struct Host {
                             try {
                                 secondaryIslands.setFileShelfEnabled(settings.fileShelfEnabled.load(std::memory_order_relaxed));
                                 secondaryIslands.sync(card, frame, renderer, window, false, false);
-                                // 主屏全屏暂停期间仍为副屏全屏触发窗口绑定事件钩子，保证副屏全屏退出后能第一时间恢复显示
+                                // 主屏全屏暂停期间仍为副屏与主屏全屏触发窗口绑定事件钩子，保证焦点切到副屏时
+                                // 主屏全屏窗口退出/关闭后主屏灵动岛也能第一时间恢复显示
                                 HWND fgNow = GetForegroundWindow();
                                 auto secTriggers = secondaryIslands.activeTriggerWindows(fgNow);
+                                if (const auto mainTrig = settings.fullscreenTriggerWindow.load(); mainTrig != 0) {
+                                    secTriggers.push_back(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(mainTrig)));
+                                }
                                 syncFullscreenTargetHooks(fgNow, secTriggers);
                             } catch (...) {
                                 secondaryIslands.clearAll();
@@ -3920,11 +3932,12 @@ struct Host {
                     unsigned tier = hiddenMini ? 0 : (card.card==Card::notice ? 1 : settings.tier.load());
                     float desired = renderer.compactWidth(frame);
                     float compact = settings.compactTarget.load();
-                    bool sizeCfgChanged = lastCompactCfg != card.compactWidth || lastMaxCompactCfg != card.maxCompact || lastFontCfg != card.fontSize;
+                    bool sizeCfgChanged = lastCompactCfg != card.compactWidth || lastMaxCompactCfg != card.maxCompact || lastFontCfg != card.fontSize || lastFontFamilyCfg != card.fontFamily;
                     if (sizeCfgChanged) {
                         lastCompactCfg = card.compactWidth;
                         lastMaxCompactCfg = card.maxCompact;
                         lastFontCfg = card.fontSize;
+                        lastFontFamilyCfg = card.fontFamily;
                     }
                     bool pending = false;
                     if (desired!=candidate) {
@@ -4912,10 +4925,17 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                     break;
                 }
             }
-            if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
+            switch (expanded_dispatch::resolveSurfaceClickAction(
+                self->expanded, inCard, card.card == Card::extension, card.id, card.displayLink)) {
+            case expanded_dispatch::SurfaceClickActionKind::AiSessionFocus:
                 host.settings.send(L"aiSessionFocus", card.id.substr(11));
-            } else {
+                break;
+            case expanded_dispatch::SurfaceClickActionKind::ApiDisplayOpen:
+                host.settings.send(L"apiDisplayOpen", card.id.substr(4));
+                break;
+            case expanded_dispatch::SurfaceClickActionKind::ToggleExpand:
                 host.action(1);
+                break;
             }
             break;
         default: break;
@@ -5376,10 +5396,17 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                     break;
                 }
             }
-            if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
+            switch (expanded_dispatch::resolveSurfaceClickAction(
+                self->expanded, inCard, card.card == Card::extension, card.id, card.displayLink)) {
+            case expanded_dispatch::SurfaceClickActionKind::AiSessionFocus:
                 host.settings.send(L"aiSessionFocus", card.id.substr(11));
-            } else {
+                break;
+            case expanded_dispatch::SurfaceClickActionKind::ApiDisplayOpen:
+                host.settings.send(L"apiDisplayOpen", card.id.substr(4));
+                break;
+            case expanded_dispatch::SurfaceClickActionKind::ToggleExpand:
                 host.action(1);
+                break;
             }
             break;
         default: break;
