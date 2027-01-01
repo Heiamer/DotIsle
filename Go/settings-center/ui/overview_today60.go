@@ -12,23 +12,49 @@ import (
 
 // todoInput60 is the one-line field that adds a todo on Enter.
 func todoInput60(t *tokens60, x, y, w, h float32, label, hint string, draft *string, submit func()) {
+	todoInputKeyed60(t, x, y, w, h, "", label, hint, draft, nil, nil, submit)
+}
+
+func todoInputKeyed60(t *tokens60, x, y, w, h float32, key, label, hint string, draft *string, sigPtr **ui.Signal[string], focused *bool, submit func()) {
 	field := ui.Box().Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(w), s.Height(h), s.Radius(themes.RadiusControl60),
 		s.Background(Col(t.surface)), s.BorderWidth(1), hairline60(t))
+	if key != "" {
+		field.Key(key + "-box")
+	}
 	field.Children(func() {
 		icon60("add", 10, (h-17)/2, 15, t.muted).IgnoreInput(true)
-		text := ui.NewSignal(*draft)
+		var text *ui.Signal[string]
+		if sigPtr != nil {
+			if *sigPtr == nil {
+				*sigPtr = ui.NewSignal(*draft)
+			} else if (*sigPtr).Peek() != *draft {
+				(*sigPtr).Set(*draft)
+			}
+			text = *sigPtr
+		} else {
+			text = ui.NewSignal(*draft)
+		}
 		ui.Effect(func() { *draft = text.Get() })
-		ui.TextInputBase(text).Placeholder(hint).
+		input := ui.TextInputBase(text).Placeholder(hint).
 			OnTextKey(func(k ui.TextKey) bool {
 				if k.Mods != 0 || k.Key != ui.KeyEnter {
 					return false
 				}
 				*draft = k.Text()
+				if sigPtr != nil && *sigPtr != nil {
+					(*sigPtr).Set(*draft)
+				}
 				submit()
 				return true
 			}).
 			Style(s.Position(s.Absolute), s.Left(32), s.Top((h-20)/2), s.Width(w-44), s.Height(18), s.FixedLineHeight(18), s.Font(UIFont), s.FontSize(13), s.TextColor(Col(t.text)), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent)).
 			Label(label)
+		if key != "" {
+			input.Key(key)
+		}
+		if focused != nil {
+			input.OnFocus(func(isFocused bool) { *focused = isFocused })
+		}
 	})
 }
 

@@ -1929,6 +1929,7 @@ var AllowedSubsystemDataFiles = []string{
 	"extensions-v1.json",
 	"history.json",
 	"notification_inbox.json",
+	"center-layout.json",
 }
 
 func IsAllowedSubsystemDataFile(name string) bool {

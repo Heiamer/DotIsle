@@ -201,4 +201,30 @@ constexpr ShelfReleaseAction resolveShelfReleaseAction(
     return {ShelfReleaseActionKind::None, -1, true};
 }
 
+/// 顶岛、任务栏与侧边停靠统一的 Control::surface 点击路由判定：
+/// 仅在展开态且点击落于卡片区域内时，才对 ai_session:* 触发聚焦、对带外链的 api:* 触发打开外链；
+/// 收起态或点击胶囊表面一律返回 ToggleExpand，确保任务栏收起态点击 AI 胶囊能正常展开详情/审批卡。
+enum class SurfaceClickActionKind : std::uint8_t {
+    ToggleExpand = 0,
+    AiSessionFocus,
+    ApiDisplayOpen,
+};
+
+constexpr SurfaceClickActionKind resolveSurfaceClickAction(
+    bool expanded,
+    bool inCard,
+    bool isExtensionCard,
+    std::wstring_view cardId,
+    std::wstring_view displayLink) noexcept {
+    if (expanded && inCard && isExtensionCard) {
+        if (cardId.starts_with(L"ai_session:")) {
+            return SurfaceClickActionKind::AiSessionFocus;
+        }
+        if (cardId.starts_with(L"api:") && !displayLink.empty()) {
+            return SurfaceClickActionKind::ApiDisplayOpen;
+        }
+    }
+    return SurfaceClickActionKind::ToggleExpand;
+}
+
 } // namespace island::expanded_dispatch

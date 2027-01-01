@@ -265,6 +265,20 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 	}
 	a.mail.accounts = append(a.mail.accounts, entry)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				errMsg := fmt.Sprintf("邮箱同步异常已自动降级: %v", r)
+				mygo.RunOnMain(func() {
+					if ctx.Err() != nil || a.mail.account(account.ID()) != entry {
+						return
+					}
+					entry.status = errMsg
+					if a.mailOpen || a.Page == PageMail60 {
+						a.Refresh()
+					}
+				})
+			}
+		}()
 		var cursor mailbox.InboxCursor
 		if initial != nil {
 			cursor.Observe(*initial)

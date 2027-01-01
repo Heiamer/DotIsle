@@ -69,7 +69,10 @@ func containsString(items []string, value string) bool {
 }
 
 func (a *App) saveCenterLayout60() {
-	if a.Data == "" {
+	if a.Data == "" || a.PrefsReadOnly {
+		return
+	}
+	if prefs.IsCorrupt(filepath.Join(a.Data, "settings.json")) || prefs.IsCorrupt(filepath.Join(a.Data, "center-layout.json")) {
 		return
 	}
 	if err := prefs.SaveCenterLayout(filepath.Join(a.Data, "center-layout.json"), a.layout); err != nil {

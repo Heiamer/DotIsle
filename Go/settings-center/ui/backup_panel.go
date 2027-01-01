@@ -493,6 +493,8 @@ func (a *App) importBackupFromPath(srcPath string) {
 				a.pushToast("偏好设置热重载失败")
 				return
 			}
+			a.layoutLoaded = false
+			a.loadCenterLayout()
 			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 		}
 		a.backup.statusError = false
@@ -534,6 +536,8 @@ func (a *App) confirmFactoryReset() {
 					return
 				}
 			}
+			a.layoutLoaded = false
+			a.loadCenterLayout()
 			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 		}
 		a.backup.statusError = false

@@ -42,15 +42,43 @@ func (a *App) pushNestedField(objKey, field string, val any) {
 	a.pushNative(objKey, map[string]any{field: val})
 }
 
-func (a *App) pushNoLyricField(field, val string) {
+func (a *App) pushNoLyricFields(fields map[string]string) {
+	if len(fields) == 0 {
+		return
+	}
 	cur := map[string]any{}
 	if existing, ok := a.nestedObj("taskbar")["noLyricDisplay"].(map[string]any); ok {
 		for k, v := range existing {
 			cur[k] = v
 		}
 	}
-	cur[field] = val
+	for k, v := range fields {
+		cur[k] = v
+	}
+	// 同步更新本地乐观快照，避免同帧后续读取或连续切换读到陈旧的 noLyricDisplay。
+	if a.State == nil {
+		a.State = map[string]any{}
+	}
+	settingsMap, _ := a.State["settings"].(map[string]any)
+	if settingsMap == nil {
+		settingsMap = map[string]any{}
+		a.State["settings"] = settingsMap
+	}
+	tb, _ := settingsMap["taskbar"].(map[string]any)
+	if tb == nil {
+		tb = map[string]any{}
+		settingsMap["taskbar"] = tb
+	}
+	optimistic := make(map[string]any, len(cur))
+	for k, v := range cur {
+		optimistic[k] = v
+	}
+	tb["noLyricDisplay"] = optimistic
 	a.pushNestedField("taskbar", "noLyricDisplay", cur)
+}
+
+func (a *App) pushNoLyricField(field, val string) {
+	a.pushNoLyricFields(map[string]string{field: val})
 }
 
 func (a *App) noLyricPolicy(field, def string) string {
@@ -277,9 +305,11 @@ func (a *App) dockAndIdleCards(p *Palette, x, y, w float32) float32 {
 		}
 		SegmentedKeyed(p, "taskbar.noLyric", x+24, curY+52, w-48, []string{"显示歌名", "显示歌手", "留空"}, nfIdx, func(i int) {
 			v := nfOpts[i]
-			a.pushNoLyricField("searching", v)
-			a.pushNoLyricField("instrumental", v)
-			a.pushNoLyricField("notFound", v)
+			a.pushNoLyricFields(map[string]string{
+				"searching":    v,
+				"instrumental": v,
+				"notFound":     v,
+			})
 		})
 		y += tbH + 16
 	}

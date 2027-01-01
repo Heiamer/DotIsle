@@ -901,4 +901,24 @@ constexpr RuntimePacingDecision evaluateRuntimePacingAndSuspension(const Runtime
     return out;
 }
 
+/// 合并主屏与副屏的全屏触发窗句柄集合（去重且忽略 0），防止主屏全屏暂停且焦点切至副屏时
+/// 遗漏主屏触发窗导致作用域事件钩子被同帧卸载、退出全屏后主屏灵动岛永久卡死隐藏。
+inline std::vector<std::uint64_t> mergeFullscreenHookTargets(
+    std::uint64_t primaryTriggerHwnd,
+    std::span<const std::uint64_t> secondaryTriggerHwnds) {
+    std::vector<std::uint64_t> merged;
+    merged.reserve(secondaryTriggerHwnds.size() + (primaryTriggerHwnd != 0 ? 1u : 0u));
+    auto appendUnique = [&](std::uint64_t h) {
+        if (h == 0) return;
+        if (std::find(merged.begin(), merged.end(), h) == merged.end()) {
+            merged.push_back(h);
+        }
+    };
+    for (std::uint64_t h : secondaryTriggerHwnds) {
+        appendUnique(h);
+    }
+    appendUnique(primaryTriggerHwnd);
+    return merged;
+}
+
 } // namespace island::mm_runtime

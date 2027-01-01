@@ -435,23 +435,23 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 		}
 
 		handle := ui.ButtonBase().Key("island-module-handle-"+key).Style(style.Position(style.Absolute), style.Left(x+14), style.Top(cursor+(rowH-36)/2), style.Width(28), style.Height(36), style.Radius(8), style.Cursor(style.CursorGrab)).Label("拖动调整" + label[0] + "顺序")
-		var startY float32
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
 			case ui.PointerPress:
 				if ev.Button != 0 {
 					return
 				}
-				*drag = islandModuleDrag60{key: modKey, target: idx}
-				startY = ev.Window.Y
+				*drag = islandModuleDrag60{key: modKey, startY: ev.Window.Y, target: idx}
+				a.requestRebuild()
 			case ui.PointerMove:
 				if drag.key != modKey {
 					return
 				}
-				drag.dy = ev.Window.Y - startY
+				drag.dy = ev.Window.Y - drag.startY
 				nextTarget := min(len(a.islandDraft.order)-1, max(0, idx+int(math.Round(float64(drag.dy/rowH)))))
 				if nextTarget != drag.target {
 					drag.target = nextTarget
+					a.requestRebuild()
 				}
 			case ui.PointerRelease:
 				if drag.key == modKey {

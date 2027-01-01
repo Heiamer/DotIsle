@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -44,12 +45,12 @@ func (a *App) mailClient60(t *tokens60, w, h float32) {
 		if reading {
 			a.mailReader60(t, entry, x, rest, h, true)
 		} else {
-			a.mailList60(t, entry, x, rest, h)
+			a.mailList60(t, entry, x, rest, h, true)
 		}
 		return
 	}
 	listW := min(float32(380), max(float32(300), rest*.36))
-	a.mailList60(t, entry, x, listW, h)
+	a.mailList60(t, entry, x, listW, h, false)
 	a.mailReader60(t, entry, x+listW, rest-listW, h, false)
 }
 
@@ -229,7 +230,7 @@ func (a *App) mailNav60(t *tokens60, entry *mailAccountState, w, h float32) {
 // ---------------------------------------------------------------------------
 // Message list
 
-func (a *App) mailList60(t *tokens60, entry *mailAccountState, x, w, h float32) {
+func (a *App) mailList60(t *tokens60, entry *mailAccountState, x, w, h float32, narrow bool) {
 	m := &a.mail
 	mailRuleV60(t, x+w-1, h)
 	if m.showCodes {
@@ -271,7 +272,12 @@ func (a *App) mailList60(t *tokens60, entry *mailAccountState, x, w, h float32) 
 			})
 		}
 	})
-	const tabsY, listY float32 = 88, 128
+	const tabsY float32 = 88
+	listY := float32(128)
+	narrowBulk := narrow && len(m.picked) > 0
+	if narrowBulk {
+		listY += 40
+	}
 	rule60(t, x, listY-1, w-1)
 	messages := m.filteredMessages(entry)
 	if len(m.picked) > 0 {
@@ -283,9 +289,16 @@ func (a *App) mailList60(t *tokens60, entry *mailAccountState, x, w, h float32) 
 					m.pick(msg.UID)
 				}
 			}
+			a.requestRebuild()
 		})
 		label60(fmt.Sprintf("已选 %d 封", len(m.picked)), x+80, tabsY+9, 13, t.text, 500, 90)
-		Button60(t, "mail-pick-cancel", x+w-66, tabsY+4, 52, 28, "取消", "", ButtonKindText, true, func() { m.picked = nil })
+		Button60(t, "mail-pick-cancel", x+w-66, tabsY+4, 52, 28, "取消", "", ButtonKindText, true, func() {
+			m.picked = nil
+			a.requestRebuild()
+		})
+		if narrowBulk {
+			a.mailNarrowBulkBar60(t, entry, x+12, tabsY+38, w-24)
+		}
 	} else {
 		left := x + 8
 		for i, name := range []string{"全部", "未读", "验证码", "星标"} {
@@ -453,4 +466,61 @@ func (a *App) mailCodes60(t *tokens60, x, w, h float32) {
 		}).Label("复制验证码 " + rec.Code)
 		rule60(t, x+16, y+61, w-17)
 	}
+}
+
+// mailNarrowBulkBar60 在窄窗（右侧阅读栏隐藏）多选态下直接于列表顶栏展示批量操作按钮，
+// 复用与 mailToolbar60 一致的已读/星标/归档/移动/删除逻辑。
+func (a *App) mailNarrowBulkBar60(t *tokens60, entry *mailAccountState, x, y, w float32) {
+	m := &a.mail
+	uids := m.targets()
+	if len(uids) == 0 {
+		return
+	}
+	unread, starred := false, true
+	for _, msg := range entry.messages {
+		if slices.Contains(uids, msg.UID) {
+			unread = unread || msg.Unread
+			starred = starred && msg.Flagged
+		}
+	}
+	left, right := x, x+w
+	place := func(key, text, icon string, kind int, run func()) {
+		const width float32 = 34
+		if left+width > right {
+			return
+		}
+		Button60(t, "mail-narrow-act-"+key, left, y, width, 30, "", icon, kind, true, run).Label(text).Tooltip(text)
+		left += width + 6
+	}
+	place("seen", boolText(unread, "标为已读", "标为未读"), boolText(unread, "mail_open", "mail"), ButtonKindSecondary, func() {
+		a.markMail(entry, uids, unread)
+	})
+	place("star", boolText(starred, "取消星标", "加星标"), "star", boolKind60(starred), func() {
+		a.starMail(entry, uids, !starred)
+	})
+	if archive := entry.folderFor(mailbox.RoleArchive); archive != "" && archive != entry.box() {
+		place("archive", "归档", "archive", ButtonKindSecondary, func() {
+			a.moveMail(entry, uids, archive)
+		})
+	}
+	if left+78 <= right && len(entry.folders) > 1 {
+		ui.ButtonBase().Key("mail-narrow-act-move").Label("移动到").PopoverMenuButton(func(menu *ui.Menu) {
+			a.mailMoveMenu60(menu, entry, uids)
+		}).Style(
+			s.Position(s.Absolute), s.Left(left), s.Top(y), s.Width(78), s.Height(30), s.Radius(themes.RadiusControl60), s.BorderWidth(1), hairline60(t),
+			s.Background(Col(boolColor(t.dark, t.control, t.surface))), s.Hover(s.Background(hoverFill60(t))), s.Cursor(s.CursorPointer),
+		).Children(func() {
+			label60("移动到", 10, 5, 12.5, t.text, 500, 44).IgnoreInput(true)
+			ui.Box().Style(s.Position(s.Absolute), s.Left(56), s.Top(8), s.Width(14), s.Height(14), s.Rotate(90)).IgnoreInput(true).Children(func() {
+				icon60("chevron_right", 0, 0, 14, t.muted).IgnoreInput(true)
+			})
+		})
+		left += 84
+	}
+	purge := slices.Equal(m.purge, uids)
+	trash := entry.folderFor(mailbox.RoleTrash)
+	final := trash == "" || trash == entry.box()
+	place("delete", boolText(final, "彻底删除", "删除"), "delete", boolKind(purge), func() {
+		a.trashMail(entry, uids)
+	})
 }

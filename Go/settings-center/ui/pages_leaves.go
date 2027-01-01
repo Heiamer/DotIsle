@@ -581,7 +581,6 @@ func (a *App) artworkSeed() float64 {
 // ---- tab 1 · 歌词与本地文件 (views.rs group + extra tab 1) -----------------------------
 
 func (a *App) lyricBody(p *Palette, x, y, w float32) float32 {
-	y = a.leafToggles(p, x, y, w, []leafToggleRow{{"当前歌词柔光", "只在音乐展开卡片的当前歌词周围加柔光。", "MusicLyricGlow", true}})
 	s := &p.Scheme
 	y = leafHeading(p, "聆听偏好", x, y, w)
 	rows := [][2]string{

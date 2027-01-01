@@ -4658,6 +4658,10 @@ ResetResult factoryResetConfig(const fs::path &dataDir, bool confirmed) {
     return result;
   }
 
+  // 恢复出厂设置时同步清理控制中心布局文件（含 DisabledModules），避免旧禁用标记继续锁死模块与导航
+  std::error_code layoutEc;
+  fs::remove(dataDir / "center-layout.json", layoutEc);
+
   result.success = true;
   result.rollbackPath = rollbackPath;
   result.language = "zh-CN";

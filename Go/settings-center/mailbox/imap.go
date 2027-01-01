@@ -361,6 +361,9 @@ func fetchBody(c *imapclient.Client, uid uint32, limit int64, runes int) (string
 			break
 		}
 		if body, ok := item.(imapclient.FetchItemDataBodySection); ok {
+			if body.Literal == nil {
+				continue
+			}
 			raw, err := io.ReadAll(io.LimitReader(body.Literal, limit))
 			if err != nil {
 				return "", errors.New("无法读取邮件正文")

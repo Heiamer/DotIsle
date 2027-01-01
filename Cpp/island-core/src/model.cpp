@@ -3168,6 +3168,7 @@ void Model::publish(bool animate) {
     next.translation = config.GetNamedBoolean(L"Translation");
     applyLyricEffects(next,config);
     next.fontSize = static_cast<float>(std::clamp(config.GetNamedNumber(L"FontSize"),11.,20.));
+    next.fontFamily = field(config,L"IslandFontFamily");
     auto layout = config.GetNamedObject(L"MusicCustomLayout");
     if (layout.GetNamedBoolean(L"enabled")) {
         auto geometry = layoutGeometry(layout,next.fontSize);
@@ -6187,6 +6188,14 @@ void Model::input() {
                     }
                     publish(true);
                     SetEvent(server.wake.value);
+                }
+            }
+            else if (event.command==L"shelfOpen") {
+                if (!event.id.empty()) {
+                    try {
+                        fileShelf.openItem(event.id);
+                    } catch (const wchar_t* message) { error = message; }
+                      catch (...) {}
                 }
             }
             else if (event.command==L"shelfRemove") {
